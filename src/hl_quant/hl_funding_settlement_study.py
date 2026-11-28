@@ -436,13 +436,13 @@ def evaluate_settlement_strategies(
                 t_cl, n_cl = _clustered_t_stat(sub, strat, cost_bps=0.0)
                 net_t_cl, _ = _clustered_t_stat(sub, strat, cost_bps=maker_rt_bps)
 
-                # Ex-Top1-Coin robustness audit (protects against single-coin outliers like INIT)
+                # Ex-Top1-Coin robustness audit (drops largest positive contributor to test gain concentration)
                 top1_coin = ""
                 ex_mu = mu
                 ex_t = t_stat
                 if "coin" in sub.columns and sub["coin"].nunique() >= 2:
                     coin_contrib = sub.groupby("coin")[strat].sum()
-                    top1_coin = str(coin_contrib.abs().idxmax())
+                    top1_coin = str(coin_contrib.idxmax())
                     ex_vals = sub[sub["coin"] != top1_coin][strat].to_numpy(dtype=np.float64)
                     if len(ex_vals) >= 2:
                         ex_mu = float(np.mean(ex_vals))
@@ -576,16 +576,18 @@ async def fetch_settlement_dataset(
                     await _push_cooldown(delay)
                     await asyncio.sleep(delay)
                     continue
-                return []
-            return []
+                return None
+            return None
 
-        async def _fetch_paginated_funding(coin: str, c_start: int) -> list[dict[str, Any]]:
+        async def _fetch_paginated_funding(coin: str, c_start: int) -> list[dict[str, Any]] | None:
             all_rows: list[dict[str, Any]] = []
             cursor = c_start
             for _ in range(5):  # up to 2,500 hours (~104 days)
                 page = await _post_with_retry(
                     {"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": now_ms}
                 )
+                if page is None:
+                    return None
                 if not page:
                     break
                 all_rows.extend(page)

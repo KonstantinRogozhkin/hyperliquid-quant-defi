@@ -801,10 +801,12 @@ def _load_benchmarks(
     ap_state = _read_json(data_root / "hl_autopilot" / "state.json")
     ap_source_day: str | None = None
     if isinstance(ap_state, dict):
-        last_ms = int(_f(ap_state.get("last_tick_ms")))
+        marks_ms = int(_f(ap_state.get("cta_marks_ts_ms")))
+        clamped_now = bool((ap_state.get("risk_telemetry") or {}).get("nav_guard_triggered"))
+        last_ms = marks_ms if marks_ms > 0 else (0 if clamped_now else int(_f(ap_state.get("last_tick_ms"))))
         if last_ms > 0:
             ap_source_day = datetime.fromtimestamp(last_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
-        else:
+        elif not clamped_now:
             obs_raw = str(ap_state.get("observed_at_utc") or "").strip()
             if len(obs_raw) >= 10 and obs_raw[4:5] == "-" and obs_raw[7:8] == "-":
                 ap_source_day = obs_raw[:10]

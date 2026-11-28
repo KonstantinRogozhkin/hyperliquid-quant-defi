@@ -320,8 +320,11 @@ def compute_crisis_cta_weights(
     for coin, tw in target_w.items():
         pw = float(prev.get(coin, 0.0))
         opens_flat = abs(pw) < 1e-9 and abs(tw) >= cfg.cta_min_open_weight
+        closes_flat = abs(pw) >= 1e-9 and abs(tw) < cfg.cta_min_open_weight
         flips_sign = pw * tw < 0.0
-        if abs(tw - pw) < cfg.cta_weight_deadband and not opens_flat and not flips_sign:
+        if closes_flat:
+            final_w[coin] = 0.0
+        elif abs(tw - pw) < cfg.cta_weight_deadband and not opens_flat and not flips_sign:
             final_w[coin] = pw
             unchanged_coins.add(coin)
         else:
@@ -353,7 +356,12 @@ def compute_crisis_cta_weights(
         asset_details[coin]["weight"] = round(fw, 4)
         asset_details[coin]["target_weight"] = round(target_w[coin], 4)
 
-    out_weights = {c: (pw if c in unchanged_coins else fw) for c, fw in final_w.items() for pw in [float(prev.get(c, 0.0))]}
+    out_weights = {
+        c: (pw if c in unchanged_coins else fw)
+        for c, fw in final_w.items()
+        for pw in [float(prev.get(c, 0.0))]
+        if abs(pw if c in unchanged_coins else fw) > 1e-9
+    }
     gross_final = round(sum(abs(w) for w in out_weights.values()), 4)
     net_final = round(sum(out_weights.values()), 4)
     return {
@@ -460,11 +468,18 @@ def collect_desk_sleeve_metrics(data_root: Path, *, default_hlp_apr_pct: float =
             for p in cd_pos.values()
             if isinstance(p, dict)
         )
+        cd_net_usd = sum(
+            (1.0 if _f(p.get("hl_sign"), -1.0 if "short hl" in str(p.get("direction") or "").lower() else 1.0) > 0 else -1.0)
+            * (_f(p.get("hl_notional_usd")) - _f(p.get("other_notional_usd")))
+            for p in cd_pos.values()
+            if isinstance(p, dict) and p.get("hl_notional_usd") is not None and p.get("other_notional_usd") is not None
+        )
         out["cross_dex_paper"] = {
             "active": True,
             "equity_usd": cd_eq,
             "starting_capital_usd": _f(cd_st.get("starting_capital_usd"), 100_000.0),
             "leverage": round(cd_gross / cd_eq, 3),
+            "net_exposure_frac": round(cd_net_usd / cd_eq, 6),
             "positions_count": len(cd_pos),
             "deployed_frac": round(min(1.0, max(0.0, cd_locked / cd_eq)), 6),
             "returns": cd_rets,
@@ -488,11 +503,17 @@ def collect_desk_sleeve_metrics(data_root: Path, *, default_hlp_apr_pct: float =
             if isinstance(p, dict)
         )
         h3_locked = sum(_f(p.get("margin_locked_usd")) for p in h3_pos.values() if isinstance(p, dict))
+        h3_net_usd = sum(
+            _f(p.get("long_notional_usd")) - _f(p.get("short_notional_usd"))
+            for p in h3_pos.values()
+            if isinstance(p, dict) and (p.get("long_notional_usd") is not None or p.get("short_notional_usd") is not None)
+        )
         out["hip3_paper"] = {
             "active": True,
             "equity_usd": h3_eq,
             "starting_capital_usd": _f(h3_st.get("starting_capital_usd"), 50_000.0),
             "leverage": round(h3_gross / h3_eq, 3),
+            "net_exposure_frac": round(h3_net_usd / h3_eq, 6),
             "positions_count": len(h3_pos),
             "deployed_frac": round(min(1.0, max(0.0, h3_locked / h3_eq)), 6),
             "returns": h3_rets,
@@ -635,23 +656,25 @@ def compute_autopilot_target_weights(
         for n in eligible_mn:
             raw[n] = max(DEFAULT_BASE_WEIGHTS.get(n, 0.15), 0.05)
 
-    # Normalize & iteratively clip to max_single_sleeve_weight
+    # Normalize & iteratively water-fill clip to max_single_sleeve_weight (preserving already-capped sleeves)
     tot = sum(raw.values()) or 1.0
     mn_weights = {n: raw[n] / tot * mn_budget for n in eligible_mn}
+    capped: set[str] = set()
     for _ in range(10):
-        over = [n for n, w in mn_weights.items() if w > cfg.max_single_sleeve_weight + 1e-9]
+        over = [n for n, w in mn_weights.items() if n not in capped and w > cfg.max_single_sleeve_weight + 1e-9]
         if not over:
             break
         excess = sum(mn_weights[n] - cfg.max_single_sleeve_weight for n in over)
         for n in over:
             mn_weights[n] = cfg.max_single_sleeve_weight
-        under = [n for n in mn_weights if n not in over]
+            capped.add(n)
+        under = [n for n in mn_weights if n not in capped]
         if not under:
             reserve_w += excess
             break
-        u_sum = sum(mn_weights[n] for n in under) or float(len(under))
+        u_sum = sum(mn_weights[n] for n in under)
         for n in under:
-            share = (mn_weights[n] / u_sum) if sum(mn_weights[x] for x in under) > 0 else (1.0 / len(under))
+            share = (mn_weights[n] / u_sum) if u_sum > 0 else (1.0 / len(under))
             mn_weights[n] += excess * share
 
     final = {
@@ -888,7 +911,7 @@ def run_autopilot_tick(
     # 2. Compute target master weights
     target_weights = compute_autopilot_target_weights(
         sleeves,
-        cta_active=bool(cta_snap["weights"]),
+        cta_active=any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values()),
         cfg=cfg,
     )
 
@@ -1098,9 +1121,23 @@ def run_autopilot_tick(
         accrued_perf_fee_usd = 0.0
     else:
         if prev_period != period_key and prev_accrued > 0 and start_cap > 0:
-            perf_fee_usd = round(prev_accrued, 4)
-            prev_pre_perf = prev_pre_perf - perf_fee_usd
-            hwm_share = max(hwm_share, round(prev_pre_perf / start_cap, 6))
+            # Cap crystallized prior-period fee by post-boundary-move HWM excess so a boundary loss
+            # never locks in a phantom performance fee, while new-period gains accrue in the new period.
+            post_move_fee_base = prev_pre_perf * (1.0 + tick_gross_ret)
+            est_mgmt = (
+                round(post_move_fee_base * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
+                if mgmt_hours > 0
+                else 0.0
+            )
+            post_move_net = max(post_move_fee_base - est_mgmt, 1.0)
+            max_cryst = max(
+                0.0,
+                round((post_move_net / start_cap - hwm_share) * start_cap * (cfg.perf_fee_pct / 100.0), 4),
+            )
+            perf_fee_usd = min(round(prev_accrued, 4), max_cryst)
+            if perf_fee_usd > 0:
+                prev_pre_perf = prev_pre_perf - perf_fee_usd
+                hwm_share = max(hwm_share, round(prev_pre_perf / start_cap, 6))
         pre_fee = prev_pre_perf * (1.0 + tick_gross_ret)
         mgmt_fee_usd = (
             round(pre_fee * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
@@ -1240,6 +1277,7 @@ def run_autopilot_tick(
             "cum_perf_fee_usd": round(float(state.get("cum_perf_fee_usd", 0.0)) + perf_fee_usd, 4),
             "cum_rebalance_cost_usd": round(float(state.get("cum_rebalance_cost_usd", 0.0)) + rebal_cost_usd, 4),
             "last_tick_ms": ts_ms,
+            "cta_marks_ts_ms": int(state.get("cta_marks_ts_ms") or prev_ms) if nav_guard_triggered else ts_ms,
             "observed_at_utc": obs_utc,
             "target_weights": target_weights,
             "actual_weights": actual_weights,

@@ -37,12 +37,17 @@ def _load_dotenv(path: Path) -> None:
         return
     for raw in path.read_text().splitlines():
         line = raw.strip()
+        if line.startswith("export "):
+            line = line[7:].strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
         k = k.strip()
+        v = v.strip()
+        if v and v[0] not in {'"', "'"} and " #" in v:
+            v = v.split(" #", 1)[0].strip()
         if k and not os.environ.get(k):
-            os.environ[k] = v.strip().strip('"').strip("'")
+            os.environ[k] = v.strip('"').strip("'")
 
 
 _DEFAULT_SZ_DECIMALS: dict[str, int] = {
@@ -102,7 +107,7 @@ def _replay_sz_decimals(coin: str, l2_df: pd.DataFrame) -> int:
 
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".tmp{path.suffix}")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     tmp.write_text(content, encoding="utf-8")
     tmp.replace(path)
 
@@ -217,11 +222,11 @@ def main(
         json.dumps({"params": params.to_dict(), "summaries": {k: v.to_dict() for k, v in summaries.items()}}, indent=2),
     )
     if not quotes_df.empty:
-        quotes_tmp = output_dir / "quotes.tmp.parquet"
+        quotes_tmp = output_dir / f".quotes.tmp.{os.getpid()}.parquet"
         quotes_df.to_parquet(quotes_tmp, index=False)
         quotes_tmp.replace(output_dir / "quotes.parquet")
     if not fills_df.empty:
-        fills_tmp = output_dir / "fills.tmp.parquet"
+        fills_tmp = output_dir / f".fills.tmp.{os.getpid()}.parquet"
         fills_df.to_parquet(fills_tmp, index=False)
         fills_tmp.replace(output_dir / "fills.parquet")
 

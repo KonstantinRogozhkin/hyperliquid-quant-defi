@@ -850,12 +850,12 @@ def run_spot_perp_paper_tick(
 
             pos["last_spot_px"] = cur_spot
             pos["last_perp_px"] = cur_perp
-            pos["spot_notional_usd"] = round(spot_notional, 2)
-            pos["perp_notional_usd"] = round(perp_notional, 2)
-            pos["perp_margin_usd"] = round(perp_margin, 2)
+            pos["spot_notional_usd"] = round(spot_notional, 4)
+            pos["perp_notional_usd"] = round(perp_notional, 4)
+            pos["perp_margin_usd"] = round(perp_margin, 4)
             pos["effective_perp_leverage"] = round(perp_notional / max(perp_margin, 1.0), 3)
             pos["perp_liq_distance_pct"] = round(
-                max(0.0, (perp_margin / max(perp_notional, 1.0) - mmr) * 100.0), 2
+                max(0.0, (perp_margin / max(perp_notional, 1.0) - mmr) / (1.0 + mmr) * 100.0), 2
             )
             pos["hours_held"] = round(float(pos.get("hours_held", 0.0)) + pos_dt_hours, 2)
             pos["live_funding_apr_pct"] = opp.funding_apr_pct
@@ -866,7 +866,10 @@ def run_spot_perp_paper_tick(
                 pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - float(pos.get("cum_cost_usd", 0.0)),
                 4,
             )
-            pos["payback_achieved"] = bool(pos["cum_funding_usd"] >= float(pos.get("entry_cost_usd", 0.0)))
+            est_rt_cost = float(pos.get("entry_cost_usd", 0.0)) + perp_notional * (
+                cfg.one_way_fee_bps + float(pos.get("entry_l2_slip_bps", 3.0))
+            ) / 1e4
+            pos["payback_achieved"] = bool(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] >= est_rt_cost)
 
             tick_funding_usd += fund_pnl
             tick_basis_mtm_usd += basis_pnl
@@ -945,12 +948,13 @@ def run_spot_perp_paper_tick(
                     shortfall = max(0.0, target_margin - float(pos["perp_margin_usd"]))
                     topup = min(shortfall, max(0.0, free_cash))
                     if topup > 1.0:
-                        pos["perp_margin_usd"] = round(float(pos["perp_margin_usd"]) + topup, 2)
-                        free_cash = round(free_cash - topup, 2)
+                        pos["perp_margin_usd"] = round(float(pos["perp_margin_usd"]) + topup, 4)
+                        free_cash = round(free_cash - topup, 4)
                         pos["effective_perp_leverage"] = round(perp_ntl / max(pos["perp_margin_usd"], 1.0), 3)
                         mmr_top = _PerpMMR(pos.get("max_leverage", 10))
                         pos["perp_liq_distance_pct"] = round(
-                            max(0.0, (pos["perp_margin_usd"] / max(perp_ntl, 1.0) - mmr_top) * 100.0), 2
+                            max(0.0, (pos["perp_margin_usd"] / max(perp_ntl, 1.0) - mmr_top) / (1.0 + mmr_top) * 100.0),
+                            2,
                         )
                         state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
                         trade_rows.append(
@@ -1051,7 +1055,7 @@ def run_spot_perp_paper_tick(
                         else float(pos["perp_margin_usd"])
                     )
                     released_usd = float(pos["spot_notional_usd"]) + perp_rem - exit_cost
-                    free_cash = round(free_cash + released_usd, 2)
+                    free_cash = round(free_cash + released_usd, 4)
                     state["closed_positions_count"] = int(state.get("closed_positions_count", 0)) + 1
                     trade_rows.append(
                         {
@@ -1095,11 +1099,11 @@ def run_spot_perp_paper_tick(
             if abs(hlp_usd - target_hlp) / max(cur_equity, 1.0) > 0.02:
                 delta_hlp = target_hlp - hlp_usd
                 if delta_hlp > 0 and free_cash - delta_hlp >= min_free_cash:
-                    hlp_usd = round(hlp_usd + delta_hlp, 2)
-                    free_cash = round(free_cash - delta_hlp, 2)
+                    hlp_usd = round(hlp_usd + delta_hlp, 4)
+                    free_cash = round(free_cash - delta_hlp, 4)
                 elif delta_hlp < 0:
-                    hlp_usd = round(hlp_usd + delta_hlp, 2)
-                    free_cash = round(free_cash - delta_hlp, 2)
+                    hlp_usd = round(hlp_usd + delta_hlp, 4)
+                    free_cash = round(free_cash - delta_hlp, 4)
 
             lev = max(1.0, float(cfg.target_perp_leverage))
             cap_eff = lev / (lev + 1.0)
@@ -1129,11 +1133,14 @@ def run_spot_perp_paper_tick(
                 perp_margin = alloc_eq - notional
                 entry_slip = float(opp.entry_l2_slip_bps) if opp.entry_l2_slip_bps is not None else 3.0
                 entry_cost = notional * (cfg.one_way_fee_bps + entry_slip) / 1e4
-                perp_margin_after_fee = max(perp_margin - entry_cost, 1.0)
+                if perp_margin <= entry_cost:
+                    continue
+                perp_margin_after_fee = perp_margin - entry_cost
                 qty = notional / opp.spot_mid_px
 
                 tick_costs_usd += entry_cost
-                free_cash = round(free_cash - alloc_eq, 2)
+                free_cash = round(free_cash - alloc_eq, 4)
+                mmr_open = _PerpMMR(opp.max_leverage)
                 positions[opp.base_symbol] = {
                     "base_symbol": opp.base_symbol,
                     "spot_pair": opp.spot_pair,
@@ -1142,17 +1149,17 @@ def run_spot_perp_paper_tick(
                     "is_proxy_hedge": opp.is_proxy_hedge,
                     "only_isolated": opp.only_isolated,
                     "max_leverage": opp.max_leverage,
-                    "qty": round(qty, 8),
+                    "qty": qty,
                     "entry_spot_px": opp.spot_mid_px,
                     "entry_perp_px": opp.perp_mark_px,
                     "last_spot_px": opp.spot_mid_px,
                     "last_perp_px": opp.perp_mark_px,
-                    "spot_notional_usd": round(notional, 2),
-                    "perp_notional_usd": round(qty * opp.perp_mark_px, 2),
-                    "perp_margin_usd": round(perp_margin_after_fee, 2),
+                    "spot_notional_usd": round(notional, 4),
+                    "perp_notional_usd": round(qty * opp.perp_mark_px, 4),
+                    "perp_margin_usd": round(perp_margin_after_fee, 4),
                     "effective_perp_leverage": round((qty * opp.perp_mark_px) / perp_margin_after_fee, 3),
                     "perp_liq_distance_pct": round(
-                        max(0.0, (perp_margin_after_fee / max(qty * opp.perp_mark_px, 1.0) - _PerpMMR(opp.max_leverage)) * 100.0),
+                        max(0.0, (perp_margin_after_fee / max(qty * opp.perp_mark_px, 1.0) - mmr_open) / (1.0 + mmr_open) * 100.0),
                         2,
                     ),
                     "entry_funding_apr_pct": opp.funding_apr_pct,
@@ -1242,11 +1249,11 @@ def run_spot_perp_paper_tick(
                 "liquidation_equity_usd": liquidation_equity_usd,
                 "share_price": share_price,
                 "return_pct": ret_pct,
-                "hlp_reserve_usd": round(hlp_usd, 2),
+                "hlp_reserve_usd": round(hlp_usd, 4),
                 "hlp_reserve_share_pct": round(hlp_usd / max(final_equity, 1.0) * 100.0, 2),
                 "hlp_apr_pct": hlp_apr,
                 "hlp_tvl_usd": scan.hlp_tvl_usd,
-                "free_cash_usd": round(free_cash, 2),
+                "free_cash_usd": round(free_cash, 4),
                 "blended_portfolio_apr_pct": blended_portfolio_apr_pct,
                 "cum_funding_usd": round(float(state.get("cum_funding_usd", 0.0)) + tick_funding_usd, 4),
                 "cum_hlp_yield_usd": round(float(state.get("cum_hlp_yield_usd", 0.0)) + tick_hlp_usd, 4),

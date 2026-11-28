@@ -231,6 +231,7 @@ def compute_v3_virtual_depth_and_slippage(
     token0_usd: float,
     clips_usd: tuple[float, ...] = (5_000.0, 25_000.0, 100_000.0),
     side: str = "sell",
+    tick_spacing_bps: float | None = None,
 ) -> tuple[float, dict[float, float]]:
     """Compute concentrated-liquidity active-tick virtual depth (USD) and exact average slippage (bps).
 
@@ -242,6 +243,11 @@ def compute_v3_virtual_depth_and_slippage(
     - ``side="sell"`` (token0 into the pool): ``dV / (V_virt + dV) * 1e4`` bps;
     - ``side="buy"`` (token0 out of the pool): ``dV / (V_virt - dV) * 1e4`` bps, capped at 9999 when
       ``dV >= V_virt`` (the clip would drain the active tick's virtual reserve).
+
+    When ``tick_spacing_bps`` is provided (live ``slot0`` reads without multi-tick bitmap walking),
+    only ``~0.5 * V_virt * (tick_spacing_bps / 1e4)`` of real reserve is guaranteed inside the active
+    tick; clips exceeding that real tick capacity incur a conservative liquidity-cliff penalty so single
+    narrow LP ranges cannot fake multi-$100k depth.
     """
     if side not in ("sell", "buy"):
         raise ValueError(f"side must be 'sell' or 'buy', got {side!r}")
@@ -254,12 +260,25 @@ def compute_v3_virtual_depth_and_slippage(
     v_depth_usd = x_virt_human * token0_usd
     if v_depth_usd <= 0 or not math.isfinite(v_depth_usd):
         return 0.0, {c: 9999.0 for c in clips_usd}
+
+    real_tick_usd: float | None = None
+    if tick_spacing_bps is not None and tick_spacing_bps > 0:
+        # Half-tick real capacity assuming symmetric position around current price inside [tickLower, tickUpper]
+        real_tick_usd = max(1.0, 0.5 * v_depth_usd * (float(tick_spacing_bps) / 1e4))
+
     def _impact_bps(clip: float) -> float:
         if side == "sell":
-            return min((clip / (v_depth_usd + clip)) * 1e4, 9999.0)
-        if clip >= v_depth_usd:
+            base_imp = (clip / (v_depth_usd + clip)) * 1e4
+        elif clip >= v_depth_usd:
             return 9999.0
-        return min((clip / (v_depth_usd - clip)) * 1e4, 9999.0)
+        else:
+            base_imp = (clip / (v_depth_usd - clip)) * 1e4
+        if real_tick_usd is not None and clip > real_tick_usd:
+            # Beyond the guaranteed active-tick reserve, liquidity may drop sharply across unquoted ticks
+            overflow_ratio = (clip - real_tick_usd) / real_tick_usd
+            cliff_bps = float(tick_spacing_bps or 0.0) * min(overflow_ratio, 500.0)
+            base_imp += cliff_bps
+        return min(base_imp, 9999.0)
 
     impacts = {c: round(_impact_bps(c), 2) for c in clips_usd}
     return round(v_depth_usd, 2), impacts
@@ -630,6 +649,7 @@ def scan_hyperevm_vs_hypercore_arb(
             dec0=int(st["dec0"]),
             token0_usd=token0_usd,
             side=token0_side,
+            tick_spacing_bps=max(1.0, float(pool.fee_bps) * 2.0),
         )
         core_legs = 2.0 if pool.core_quote_perp is not None else 1.0
         stable_legs = 1.0 if pool.quote_symbol == "USDT0" else 0.0

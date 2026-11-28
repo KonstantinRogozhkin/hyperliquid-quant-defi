@@ -347,11 +347,13 @@ def run_cross_dex_paper_tick(
             pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - float(pos.get("cum_cost_usd", 0.0)),
             4,
         )
-        pos["payback_achieved"] = bool(pos["cum_funding_usd"] >= float(pos.get("entry_cost_usd", 0.0)))
         # Liquidation view: net PnL if both legs were closed now (fees + entry-observed L2 slip).
         est_exit_cost = _estimate_exit_cost_usd(cfg, other_dex, hl_notional, oth_notional, pos)
         pos["est_exit_cost_usd"] = round(est_exit_cost, 4)
         pos["liquidation_net_pnl_usd"] = round(pos["net_pnl_usd"] - est_exit_cost, 4)
+        pos["payback_achieved"] = bool(
+            (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= (float(pos.get("cum_cost_usd", 0.0)) + est_exit_cost)
+        )
 
         tick_funding_usd += fund_pnl
         tick_basis_mtm_usd += basis_pnl
@@ -469,7 +471,7 @@ def run_cross_dex_paper_tick(
             pos["cum_cost_usd"] = round(float(pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
             final_net = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - pos["cum_cost_usd"], 4)
             state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
-            if (pos["cum_funding_usd"] + max(0.0, pos["cum_basis_mtm_usd"])) >= pos["cum_cost_usd"]:
+            if (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= pos["cum_cost_usd"]:
                 state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
             trade_rows.append(
                 {
