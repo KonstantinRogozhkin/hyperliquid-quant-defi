@@ -257,10 +257,11 @@ def train_liquidity_stats(
     expected_train_hours: int,
     min_train_daily_vol_usd: float = 5_000_000.0,
     min_train_coverage: float = 0.80,
+    max_price_log_diff: float = 0.15,
 ) -> LiquidityStats:
-    """Compute train-only coverage and median daily notional volume (zero test leakage)."""
+    """Compute train-only coverage, price parity, and median daily notional volume (zero test leakage)."""
     train = panel[panel.index < split_hour_ms]
-    valid_px = train["hl_close"].notna() & train["cex_close"].notna()
+    valid_px = (train["hl_close"] > 0) & (train["cex_close"] > 0) & train["hl_close"].notna() & train["cex_close"].notna()
     train_hours = int(valid_px.sum())
     coverage = float(train_hours / expected_train_hours) if expected_train_hours > 0 else 0.0
     hl_med = _median_daily_notional(train, "hl_notional_usd")
@@ -272,6 +273,11 @@ def train_liquidity_stats(
         reasons.append(f"coverage<{min_train_coverage:.2f}")
     if min_med < min_train_daily_vol_usd:
         reasons.append(f"min_daily_vol<{min_train_daily_vol_usd:.0f}")
+    if train_hours > 0 and max_price_log_diff > 0:
+        log_ratio = np.log(train.loc[valid_px, "hl_close"] / train.loc[valid_px, "cex_close"]).abs()
+        med_diff = float(log_ratio.median())
+        if not math.isfinite(med_diff) or med_diff > max_price_log_diff:
+            reasons.append(f"price_parity_mismatch:{med_diff:.3f}>{max_price_log_diff:.2f}")
     return LiquidityStats(
         coin=coin,
         train_hours=train_hours,

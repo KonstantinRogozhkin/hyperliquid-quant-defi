@@ -424,8 +424,10 @@ def build_funding_carry_weights(market: WideMarket, params: dict[str, Any]) -> t
         bn_spread = (market.hl_rate_h - market.binance_rate_h).shift(1).rolling(lb, min_periods=lb).mean() * HOURS_PER_YEAR
         okx_spread = (market.hl_rate_h - market.okx_rate_h).shift(1).rolling(lb, min_periods=lb).mean() * HOURS_PER_YEAR
         hl_px = market.hl_close.shift(1)
-        bn_px = market.binance_close.ffill(limit=2).shift(1)
-        okx_px = market.okx_close.ffill(limit=2).shift(1).copy()
+        # Bound CEX close ffill to <= 6 hours so transient 1-bar gaps do not drop an active hedge,
+        # while genuine CEX halts/delistings (> 6h missing) expire instead of staying unhedged forever.
+        bn_px = market.binance_close.shift(1).ffill(limit=6)
+        okx_px = market.okx_close.shift(1).ffill(limit=6).copy()
         k_cols = [c for c in okx_px.columns if len(c) > 1 and c.startswith("k") and c[1].isupper()]
         if k_cols:
             okx_k = okx_px[k_cols]
@@ -447,17 +449,49 @@ def build_funding_carry_weights(market: WideMarket, params: dict[str, Any]) -> t
             okx_daily = okx_daily.fillna(market.okx_notional.shift(1).expanding(min_periods=1).mean() * 24.0)
             okx_ok = okx_ok & (okx_daily >= min_vol)
 
-        score = by_spread.where(by_ok)
-        choice = pd.DataFrame("bybit", index=by_spread.index, columns=by_spread.columns, dtype=object)
-
-        use_bn = bn_ok & (bn_spread.abs() > score.abs().fillna(-1.0))
-        score = score.where(~use_bn, bn_spread)
-        choice = choice.where(~use_bn, "binance")
-
-        use_okx = okx_ok & (okx_spread.abs() > score.abs().fillna(-1.0))
-        score = score.where(~use_okx, okx_spread)
-        choice = choice.where(~use_okx, "okx")
-        venue_choice = choice
+        switch_hysteresis_apr = float(params.get("venue_switch_apr", 0.02))
+        by_arr = by_spread.where(by_ok).to_numpy(dtype=float)
+        bn_arr = bn_spread.where(bn_ok).to_numpy(dtype=float)
+        okx_arr = okx_spread.where(okx_ok).to_numpy(dtype=float)
+        t_len, n_cols = by_arr.shape
+        score_out = np.full((t_len, n_cols), np.nan, dtype=float)
+        choice_out = np.full((t_len, n_cols), "bybit", dtype=object)
+        prev_venue = ["bybit"] * n_cols
+        prev_sgn = np.zeros(n_cols, dtype=np.int8)
+        v_names = ("bybit", "binance", "okx")
+        for i in range(t_len):
+            row_vals = (by_arr[i], bn_arr[i], okx_arr[i])
+            for j in range(n_cols):
+                cands = [(v_names[k], row_vals[k][j]) for k in range(3) if math.isfinite(row_vals[k][j])]
+                if not cands:
+                    prev_sgn[j] = 0
+                    continue
+                best_v, best_s = max(cands, key=lambda kv: abs(kv[1]))
+                if prev_sgn[j] != 0:
+                    # Keep the held venue & sign while its own spread remains in-band above exit_apr
+                    # unless a same-sign alternative beats it by >= switch_hysteresis_apr.
+                    held_dict = dict(cands)
+                    held_s = held_dict.get(prev_venue[j])
+                    if held_s is not None and (1 if held_s > 0 else -1) == prev_sgn[j] and abs(held_s) >= exit_apr:
+                        same_sgn_best = [
+                            (vn, sv) for vn, sv in cands if (1 if sv > 0 else -1) == prev_sgn[j]
+                        ]
+                        top_v, top_s = max(same_sgn_best, key=lambda kv: abs(kv[1]))
+                        if top_v != prev_venue[j] and abs(top_s) >= abs(held_s) + switch_hysteresis_apr:
+                            best_v, best_s = top_v, top_s
+                        else:
+                            best_v, best_s = prev_venue[j], held_s
+                score_out[i, j] = best_s
+                choice_out[i, j] = best_v
+                if prev_sgn[j] != 0 and (1 if best_s > 0 else -1) == prev_sgn[j] and abs(best_s) >= exit_apr:
+                    prev_venue[j] = best_v
+                elif abs(best_s) >= entry_apr:
+                    prev_sgn[j] = 1 if best_s > 0 else -1
+                    prev_venue[j] = best_v
+                else:
+                    prev_sgn[j] = 0
+        score = pd.DataFrame(score_out, index=by_spread.index, columns=by_spread.columns)
+        venue_choice = pd.DataFrame(choice_out, index=by_spread.index, columns=by_spread.columns, dtype=object)
     else:
         score = by_spread
 

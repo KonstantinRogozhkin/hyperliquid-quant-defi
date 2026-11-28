@@ -116,7 +116,7 @@ def collect_funding(
     observed = now_ms if now_ms is not None else current_time_ms()
     _check_window(start_ms, end_ms, observed)
     if venue == "binance":
-        pages, events = _binance_funding(client, symbol, start_ms, end_ms, max_pages)
+        pages, events = _binance_funding(client, symbol, start_ms, end_ms, max_pages, observed_ms=observed)
     elif venue == "bybit":
         pages, events = _bybit_funding(client, symbol, start_ms, end_ms, max_pages)
     elif venue == "okx":
@@ -149,15 +149,20 @@ def collect_funding(
     )
 
 
-def _binance_funding(client, symbol, start_ms, end_ms, max_pages):
+def _binance_funding(client, symbol, start_ms, end_ms, max_pages, *, observed_ms: int | None = None):
     pages: list[Any] = []
     events: dict[int, float] = {}
     cursor = start_ms
+    query_end_ms = (
+        min(observed_ms, end_ms + 59_999)
+        if (observed_ms is not None and end_ms % HOUR_MS == 0 and observed_ms > end_ms)
+        else end_ms
+    )
     while True:
         _page_guard(pages, max_pages, symbol)
         page = client.get(
             "/fapi/v1/fundingRate",
-            {"symbol": symbol, "startTime": cursor, "endTime": end_ms, "limit": BINANCE_FUNDING_LIMIT},
+            {"symbol": symbol, "startTime": cursor, "endTime": query_end_ms, "limit": BINANCE_FUNDING_LIMIT},
         )
         if not isinstance(page, list):
             raise CexDataError(f"binance fundingRate returned {type(page).__name__}")
@@ -166,12 +171,13 @@ def _binance_funding(client, symbol, start_ms, end_ms, max_pages):
             if item.get("symbol") != symbol:
                 raise CexDataError(f"binance fundingRate returned {item.get('symbol')!r} for {symbol!r}")
             t = int(item["fundingTime"])
-            if start_ms <= t <= end_ms:
+            canon_hour = (t // HOUR_MS) * HOUR_MS
+            if start_ms <= t <= query_end_ms and start_ms <= canon_hour <= end_ms:
                 events[t] = float(item["fundingRate"])
         if len(page) < BINANCE_FUNDING_LIMIT:
             break
         last = max(int(item["fundingTime"]) for item in page)
-        if last >= end_ms or last < cursor:
+        if last >= query_end_ms or last < cursor:
             break
         cursor = last + 1
     return pages, events
@@ -369,9 +375,9 @@ def _okx_funding(client, symbol, start_ms, end_ms, max_pages):
     return pages, events
 
 
-# Immutable Hyperliquid k*-listed bases (kPEPE, kSHIB, kBONK, kFLOKI, kLUNC, kDOGS, kNEIRO).
-# 1-token HL coins such as CAT or MOG are intentionally excluded and okx_symbol NEVER mutates this!
-OKX_DEFAULT_HL_KILO_BASES: frozenset[str] = frozenset({"PEPE", "SHIB", "BONK", "FLOKI", "LUNC", "DOGS", "NEIRO"})
+# Immutable Hyperliquid k*-listed bases (kPEPE, kSHIB, kBONK, kFLOKI, kLUNC, kNEIRO).
+# 1-token HL coins such as DOGS, CAT, or MOG are intentionally excluded and okx_symbol NEVER mutates this!
+OKX_DEFAULT_HL_KILO_BASES: frozenset[str] = frozenset({"PEPE", "SHIB", "BONK", "FLOKI", "LUNC", "NEIRO"})
 OKX_KILO_BASES: frozenset[str] = OKX_DEFAULT_HL_KILO_BASES
 
 

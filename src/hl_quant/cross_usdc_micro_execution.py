@@ -1082,6 +1082,32 @@ def _extract_venue_order_id(venue: str, order_resp: Any) -> str | None:
     return None
 
 
+def _binance_ioc_filled_quantity(order_resp: Any) -> Decimal:
+    if not isinstance(order_resp, Mapping):
+        return Decimal("0")
+    raw = order_resp.get("executedQty")
+    if raw in (None, ""):
+        return Decimal("0")
+    try:
+        return max(Decimal("0"), _decimal(raw, field="binance_executed_qty"))
+    except MicroExecutionError:
+        return Decimal("0")
+
+
+def _bybit_ioc_filled_quantity(order_resp: Any) -> Decimal:
+    if not isinstance(order_resp, Mapping):
+        return Decimal("0")
+    res = order_resp.get("result")
+    src = res if isinstance(res, Mapping) else order_resp
+    raw = src.get("cumExecQty")
+    if raw in (None, ""):
+        return Decimal("0")
+    try:
+        return max(Decimal("0"), _decimal(raw, field="bybit_cum_exec_qty"))
+    except MicroExecutionError:
+        return Decimal("0")
+
+
 def _filter_order_fills(
     rows: Iterable[Mapping[str, Any]],
     *,
@@ -1104,6 +1130,7 @@ class MicroExecutionRunner:
         self._preflight_passed_at: float | None = None
         self._preflight_assets: set[str] = set()
         self._last_preflight_status: str | None = None
+        self._consumed_confirmations: set[tuple[str, str]] = set()
 
     def _market_snapshot(self, asset: str) -> tuple[dict[str, Any], int]:
         symbol, perp = f"{asset}USDC", f"{asset}PERP"
@@ -1208,9 +1235,15 @@ class MicroExecutionRunner:
                 hl_max_lev = _float(hl_u_row.get("maxLeverage"))
                 bybit_lev_filter = data["bybit_instrument"].get("leverageFilter") or {}
                 bybit_max_lev = _float(bybit_lev_filter.get("maxLeverage"))
+                bybit_one_way = all(
+                    int(r.get("positionIdx") or 0) == 0
+                    for r in (data.get("bybit_positions") or [])
+                    if isinstance(r, Mapping)
+                )
                 leverage_supported = (
                     (hl_max_lev is None or hl_max_lev >= float(self.contract.required_perp_leverage))
                     and (bybit_max_lev is None or bybit_max_lev >= float(self.contract.required_perp_leverage))
+                    and bybit_one_way
                 )
                 binance_price = _best_price(market["binance"], venue="binance", side="buy")
                 bybit_price = _best_price(market["bybit"], venue="bybit", side="sell")
@@ -1355,7 +1388,8 @@ class MicroExecutionRunner:
         deadline = time.monotonic() + 2.0
         expected_list = tuple(expected_venues)
         while True:
-            query_end_ms = max(end_ms, int(time.time() * 1000))
+            # Allow +10s clock-skew margin so fills stamped ahead of host clock (within recvWindow=5000ms) are never missed.
+            query_end_ms = max(end_ms, int(time.time() * 1000)) + 10_000
             raw_rows, _ = _run_parallel({
                 "binance": lambda q_end=query_end_ms: self.binance.fills(symbol=symbol, start_ms=query_start_ms, end_ms=q_end),
                 "bybit": lambda q_end=query_end_ms: self.bybit.fills(symbol=perp, start_ms=query_start_ms, end_ms=q_end),
@@ -1386,6 +1420,7 @@ class MicroExecutionRunner:
         asset: str,
         *,
         filled: Mapping[str, Decimal] | None = None,
+        pre_entry: Mapping[str, Decimal] | None = None,
         books: Mapping[str, Mapping[str, Any]],
         client_tag: str,
     ) -> bool:
@@ -1411,9 +1446,25 @@ class MicroExecutionRunner:
             live_hyper_szi = _decimal(hyper_row.get("szi"), field="hyperliquid_position_size") if hyper_row else Decimal("0")
 
             known_map = dict(filled) if filled else {}
-            binance_qty = min(live_binance_qty, max(Decimal("0"), known_map["binance"])) if "binance" in known_map else live_binance_qty
-            bybit_qty = min(live_bybit_qty, max(Decimal("0"), known_map["bybit"])) if "bybit" in known_map else live_bybit_qty
-            hyper_abs_qty = min(abs(live_hyper_szi), max(Decimal("0"), known_map["hyperliquid"])) if "hyperliquid" in known_map else abs(live_hyper_szi)
+            pre_map = dict(pre_entry) if pre_entry else {}
+            bn_delta = max(Decimal("0"), live_binance_qty - pre_map["binance"]) if "binance" in pre_map else Decimal("0")
+            by_delta = max(Decimal("0"), live_bybit_qty - pre_map["bybit"]) if "bybit" in pre_map else Decimal("0")
+            hl_delta = max(Decimal("0"), abs(live_hyper_szi) - pre_map["hyperliquid"]) if "hyperliquid" in pre_map else Decimal("0")
+            binance_qty = (
+                min(live_binance_qty, max(Decimal("0"), known_map.get("binance", Decimal("0")), bn_delta))
+                if ("binance" in known_map or "binance" in pre_map)
+                else live_binance_qty
+            )
+            bybit_qty = (
+                min(live_bybit_qty, max(Decimal("0"), known_map.get("bybit", Decimal("0")), by_delta))
+                if ("bybit" in known_map or "bybit" in pre_map)
+                else live_bybit_qty
+            )
+            hyper_abs_qty = (
+                min(abs(live_hyper_szi), max(Decimal("0"), known_map.get("hyperliquid", Decimal("0")), hl_delta))
+                if ("hyperliquid" in known_map or "hyperliquid" in pre_map)
+                else abs(live_hyper_szi)
+            )
 
             bybit_step, _, _, bybit_tick = _bybit_constraints(self.bybit.instrument(perp))
             hyper_step, _, hyper_sz_decimals = _hyperliquid_constraints(
@@ -1518,6 +1569,8 @@ class MicroExecutionRunner:
             raise PreflightBlocked("one_time_confirmation_missing_or_mismatched")
         if asset not in self.contract.assets:
             raise MicroExecutionError("asset_not_in_contract")
+        if (confirmation, asset) in self._consumed_confirmations:
+            raise PreflightBlocked("one_time_confirmation_already_consumed")
         if self.contract.execution_mode != "mainnet_only":
             # Binance/Bybit clients are mainnet-only; a testnet_only contract must never reach them.
             raise PreflightBlocked("execution_mode_not_supported_by_mainnet_clients")
@@ -1599,14 +1652,54 @@ class MicroExecutionRunner:
         # Verify Binance Spot free USDC covers the protected limit buy BEFORE submitting live perp shorts!
         if b_avail_usdc < b_qty * protected["binance"]:
             raise PreflightBlocked("insufficient_binance_spot_usdc")
+        self._consumed_confirmations.add((confirmation, asset))
+        pre_bn_qty = _binance_free_balance(b_account, asset)
+        pre_by_rows = self.bybit.positions(perp) if hasattr(self.bybit, "positions") else []
+        pre_by_row = next((r for r in pre_by_rows if abs(_float(r.get("size")) or 0.0) > 0.0), None)
+        pre_by_qty = _decimal(pre_by_row.get("size"), field="bybit_position_size") if pre_by_row else Decimal("0")
+        pre_hl_state = self.hyperliquid.state() if hasattr(self.hyperliquid, "state") else {}
+        pre_hl_row = next(
+            (
+                (r.get("position") or {})
+                for r in (pre_hl_state.get("assetPositions") or [])
+                if (r.get("position") or {}).get("coin") == asset
+                and abs(_float((r.get("position") or {}).get("szi")) or 0.0) > 0.0
+            ),
+            None,
+        )
+        pre_hl_abs = abs(_decimal(pre_hl_row.get("szi"), field="hyperliquid_position_size")) if pre_hl_row else Decimal("0")
+        pre_entry = {"binance": pre_bn_qty, "bybit": pre_by_qty, "hyperliquid": pre_hl_abs}
         if hasattr(self.bybit, "set_leverage"):
             self.bybit.set_leverage(perp, self.contract.required_perp_leverage)
         if hasattr(self.hyperliquid, "set_leverage"):
-            self.hyperliquid.set_leverage(asset, int(self.contract.required_perp_leverage), is_cross=True)
+            try:
+                self.hyperliquid.set_leverage(asset, int(self.contract.required_perp_leverage), is_cross=True)
+            except MicroExecutionError:
+                hl_mode = str(self.hyperliquid.account_mode() or "") if hasattr(self.hyperliquid, "account_mode") else ""
+                if hl_mode != "portfolioMargin":
+                    raise
         start_ms = int(time.time() * 1000)
         tag = f"micro-{self.contract.run_id[-10:]}-{asset.lower()}"
         known_open: dict[str, Decimal] = {"binance": Decimal("0")}
         exit_books: dict[str, Any] | None = None
+
+        def _unwind_and_status(
+            known_legs: Mapping[str, Decimal] | None,
+            unwind_books: Mapping[str, Mapping[str, Any]],
+        ) -> tuple[bool, str]:
+            try:
+                sig_params = self._safe_unwind.__code__.co_varnames
+            except AttributeError:
+                sig_params = ()
+            if "pre_entry" in sig_params:
+                ok = self._safe_unwind(asset, filled=known_legs, pre_entry=pre_entry, books=unwind_books, client_tag=tag)
+            else:
+                ok = self._safe_unwind(asset, filled=known_legs, books=unwind_books, client_tag=tag)
+            if not ok:
+                self._preflight_passed_at = None
+                self._last_preflight_status = "blocked"
+            return ok, ("failed_safe_unwind" if ok else "failed_manual_intervention")
+
         try:
             perp_orders, _ = _run_parallel({
                 "bybit": lambda: self.bybit.create_ioc(symbol=perp, side="Sell", quantity=y_qty, price=protected["bybit"], client_id=f"{tag}-yi", reduce_only=False),
@@ -1625,14 +1718,20 @@ class MicroExecutionRunner:
                 sides={"bybit": "sell", "hyperliquid": "sell"},
                 order_ids=entry_oids,
             )
-            y_filled, _ = _aggregate_fills(perp_fills["bybit"], venue="bybit", side="sell", symbol=perp)
+            y_indexed, _ = _aggregate_fills(perp_fills["bybit"], venue="bybit", side="sell", symbol=perp)
+            y_filled = y_indexed if y_indexed >= y_qty * Decimal("0.999") else max(y_indexed, _bybit_ioc_filled_quantity(perp_orders["bybit"]))
+            if y_filled < y_qty and hasattr(self.bybit, "positions"):
+                cur_by_rows = self.bybit.positions(perp)
+                cur_by_row = next((r for r in cur_by_rows if abs(_float(r.get("size")) or 0.0) > 0.0), None)
+                cur_by_qty = _decimal(cur_by_row.get("size"), field="bybit_position_size") if cur_by_row else Decimal("0")
+                y_filled = max(y_filled, min(y_qty, max(Decimal("0"), cur_by_qty - pre_by_qty)))
             h_indexed, _ = _aggregate_fills(perp_fills["hyperliquid"], venue="hyperliquid", side="sell", symbol=asset)
             h_filled = h_indexed if h_indexed >= h_qty * Decimal("0.999") else max(h_indexed, _hyperliquid_ioc_filled_quantity(perp_orders["hyperliquid"]))
             filled = {"binance": Decimal("0"), "bybit": y_filled, "hyperliquid": h_filled}
             known_open = dict(filled)
             if y_filled != y_qty or h_filled != h_qty:
-                unwound = self._safe_unwind(asset, filled=filled, books=books, client_tag=tag)
-                return {"asset": asset, "status": "failed_safe_unwind" if unwound else "failed_manual_intervention", "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": None, "entry": {"fills": {"bybit": _aggregate_fills(perp_fills["bybit"], venue="bybit", side="sell", symbol=perp)[1], "hyperliquid": _aggregate_fills(perp_fills["hyperliquid"], venue="hyperliquid", side="sell", symbol=asset)[1]}}, "safe_unwind_attempted": True}
+                _, st_code = _unwind_and_status(filled, books)
+                return {"asset": asset, "status": st_code, "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": None, "entry": {"fills": {"bybit": _aggregate_fills(perp_fills["bybit"], venue="bybit", side="sell", symbol=perp)[1], "hyperliquid": _aggregate_fills(perp_fills["hyperliquid"], venue="hyperliquid", side="sell", symbol=asset)[1]}}, "safe_unwind_attempted": True}
             short_filled_qty = y_filled + h_filled
             max_spot_budget = min(
                 max(Decimal("0"), self.contract.per_asset_gross + gross_tol - y_filled * y_price - h_filled * h_price),
@@ -1662,8 +1761,8 @@ class MicroExecutionRunner:
                 or spot_qty * protected["binance"] > b_avail_usdc
                 or prospective_delta > self.contract.max_delta_mismatch_fraction
             ):
-                unwound = self._safe_unwind(asset, filled=filled, books=books, client_tag=tag)
-                return {"asset": asset, "status": "failed_safe_unwind" if unwound else "failed_manual_intervention", "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": None, "safe_unwind_attempted": True}
+                _, st_code = _unwind_and_status(filled, books)
+                return {"asset": asset, "status": st_code, "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": None, "safe_unwind_attempted": True}
             known_open = {"bybit": y_filled, "hyperliquid": h_filled}
             b_order = self.binance.create_ioc(symbol=symbol, side="BUY", quantity=spot_qty, price=protected["binance"], client_id=f"{tag}-bi")
             entry_oids["binance"] = _extract_venue_order_id("binance", b_order)
@@ -1676,12 +1775,16 @@ class MicroExecutionRunner:
                 sides={"binance": "buy", "bybit": "sell", "hyperliquid": "sell"},
                 order_ids=entry_oids,
             )
-            b_filled, b_summary = _aggregate_fills(all_fills["binance"], venue="binance", side="buy", symbol=symbol)
+            b_indexed, b_summary = _aggregate_fills(all_fills["binance"], venue="binance", side="buy", symbol=symbol)
+            b_filled = b_indexed if b_indexed >= spot_qty * Decimal("0.999") else max(b_indexed, _binance_ioc_filled_quantity(b_order))
+            if b_filled < spot_qty and hasattr(self.binance, "account"):
+                cur_bn_qty = _binance_free_balance(self.binance.account(), asset)
+                b_filled = max(b_filled, min(spot_qty, max(Decimal("0"), cur_bn_qty - pre_bn_qty)))
             filled["binance"] = b_filled
             known_open = dict(filled)
             if b_filled != spot_qty or int(time.time() * 1000) - start_ms > self.contract.entry_deadline_seconds * 1000:
-                unwound = self._safe_unwind(asset, filled=filled, books=books, client_tag=tag)
-                return {"asset": asset, "status": "failed_safe_unwind" if unwound else "failed_manual_intervention", "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": None, "entry": {"fills": {"binance": b_summary}}, "safe_unwind_attempted": True}
+                _, st_code = _unwind_and_status(filled, books)
+                return {"asset": asset, "status": st_code, "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": None, "entry": {"fills": {"binance": b_summary}}, "safe_unwind_attempted": True}
             binance_base_fee = sum(
                 (
                     _decimal(row.get("commission", "0"), field="binance_base_fee")
@@ -1702,22 +1805,22 @@ class MicroExecutionRunner:
             )
             entry_snapshot = self._account_snapshot(asset)
             if delta_mismatch > self.contract.max_delta_mismatch_fraction or not entry_snapshot["liquidation_distance_passed"]:
-                unwound = self._safe_unwind(asset, filled=known_open, books=books, client_tag=tag)
-                return {"asset": asset, "status": "failed_safe_unwind" if unwound else "failed_manual_intervention", "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "safe_unwind_attempted": True}
+                _, st_code = _unwind_and_status(known_open, books)
+                return {"asset": asset, "status": st_code, "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "safe_unwind_attempted": True}
             time.sleep(self.contract.hold_seconds)
             exit_books, exit_span = self._market_snapshot(asset)
             if exit_span > self.contract.max_snapshot_sync_span_ms:
                 # Prefer the (slightly unsynchronized) exit books over 60s-old entry books for unwind pricing.
-                unwound = self._safe_unwind(asset, filled=known_open, books=exit_books, client_tag=tag)
-                return {"asset": asset, "status": "failed_safe_unwind" if unwound else "failed_manual_intervention", "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "safe_unwind_attempted": True}
+                _, st_code = _unwind_and_status(known_open, exit_books)
+                return {"asset": asset, "status": st_code, "entry_span_ms": int(time.time() * 1000) - start_ms, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "safe_unwind_attempted": True}
             # Close all three legs promptly; the spot order first avoids holding an accidental net long.
             exit_start = int(time.time() * 1000)
             binance_exit_available = _binance_free_balance(self.binance.account(), asset)
             binance_exit_qty = round_to_step(min(binance_position_qty, binance_exit_available), b_step)
             binance_exit_bid = _best_price(exit_books["binance"], venue="binance", side="sell")
             if binance_exit_qty < b_min or binance_exit_qty * binance_exit_bid < b_min_notional:
-                unwound = self._safe_unwind(asset, filled=known_open, books=exit_books, client_tag=tag)
-                return {"asset": asset, "status": "failed_safe_unwind" if unwound else "failed_manual_intervention", "entry_span_ms": exit_start - start_ms, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "safe_unwind_attempted": True}
+                _, st_code = _unwind_and_status(known_open, exit_books)
+                return {"asset": asset, "status": st_code, "entry_span_ms": exit_start - start_ms, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "safe_unwind_attempted": True}
             exit_orders, _ = _run_parallel({
                 "binance": lambda: self.binance.create_ioc(symbol=symbol, side="SELL", quantity=binance_exit_qty, price=protected_limit(binance_exit_bid, side="sell", adverse_bps=self.contract.max_adverse_execution_bps, tick=b_tick), client_id=f"{tag}-bo"),
                 "bybit": lambda: self.bybit.create_ioc(symbol=perp, side="Buy", quantity=y_filled, price=protected_limit(_best_price(exit_books["bybit"], venue="bybit", side="buy"), side="buy", adverse_bps=self.contract.max_adverse_execution_bps, tick=y_tick), client_id=f"{tag}-yo", reduce_only=True),
@@ -1749,9 +1852,13 @@ class MicroExecutionRunner:
                 sides={"binance": "sell", "bybit": "buy", "hyperliquid": "buy"},
                 order_ids=exit_oids,
             )
+            b_exit_idx = _aggregate_fills(exit_fills["binance"], venue="binance", side="sell", symbol=symbol)[0]
+            b_exit_filled = b_exit_idx if b_exit_idx >= binance_exit_qty * Decimal("0.999") else max(b_exit_idx, _binance_ioc_filled_quantity(exit_orders["binance"]))
+            y_exit_idx = _aggregate_fills(exit_fills["bybit"], venue="bybit", side="buy", symbol=perp)[0]
+            y_exit_filled = y_exit_idx if y_exit_idx >= y_filled * Decimal("0.999") else max(y_exit_idx, _bybit_ioc_filled_quantity(exit_orders["bybit"]))
             h_exit_indexed = _aggregate_fills(exit_fills["hyperliquid"], venue="hyperliquid", side="buy", symbol=asset)[0]
             h_exit_filled = h_exit_indexed if h_exit_indexed >= h_filled * Decimal("0.999") else max(h_exit_indexed, _hyperliquid_ioc_filled_quantity(exit_orders["hyperliquid"]))
-            exit_qty = {"binance": _aggregate_fills(exit_fills["binance"], venue="binance", side="sell", symbol=symbol)[0], "bybit": _aggregate_fills(exit_fills["bybit"], venue="bybit", side="buy", symbol=perp)[0], "hyperliquid": h_exit_filled}
+            exit_qty = {"binance": b_exit_filled, "bybit": y_exit_filled, "hyperliquid": h_exit_filled}
             exit_ok = exit_qty == {"binance": binance_exit_qty, "bybit": y_filled, "hyperliquid": h_filled}
             exit_snapshot = self._account_snapshot(asset)
             binance_remaining = _binance_asset_balance(self.binance.account(), asset)
@@ -1759,15 +1866,22 @@ class MicroExecutionRunner:
             binance_flat = binance_remaining < b_step or binance_remaining * binance_post_exit_bid < b_min_notional
             exit_snapshot["binance"] = {"has_target_position": not binance_flat, "dust_only": binance_remaining > 0 and binance_flat}
             if not exit_ok or not binance_flat or exit_snapshot["bybit"]["has_target_position"] or exit_snapshot["hyperliquid"]["has_target_position"]:
-                unwound = self._safe_unwind(asset, filled={"binance": max(Decimal("0"), binance_position_qty - exit_qty["binance"]), "bybit": max(Decimal("0"), y_filled - exit_qty["bybit"]), "hyperliquid": max(Decimal("0"), h_filled - exit_qty["hyperliquid"])}, books=exit_books, client_tag=tag)
-                return {"asset": asset, "status": "failed_safe_unwind" if unwound else "failed_manual_intervention", "entry_span_ms": exit_start - start_ms, "exit_span_ms": int(time.time() * 1000) - exit_start, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "exit_snapshot": exit_snapshot, "safe_unwind_attempted": True}
+                _, st_code = _unwind_and_status(
+                    {
+                        "binance": max(Decimal("0"), binance_position_qty - exit_qty["binance"]),
+                        "bybit": max(Decimal("0"), y_filled - exit_qty["bybit"]),
+                        "hyperliquid": max(Decimal("0"), h_filled - exit_qty["hyperliquid"]),
+                    },
+                    exit_books,
+                )
+                return {"asset": asset, "status": st_code, "entry_span_ms": exit_start - start_ms, "exit_span_ms": int(time.time() * 1000) - exit_start, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "exit_snapshot": exit_snapshot, "safe_unwind_attempted": True}
             return {"asset": asset, "status": "completed", "entry_span_ms": exit_start - start_ms - self.contract.hold_seconds * 1000, "exit_span_ms": int(time.time() * 1000) - exit_start, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "exit_snapshot": exit_snapshot, "entry": {"fills": {"binance": b_summary, "bybit": _aggregate_fills(all_fills["bybit"], venue="bybit", side="sell", symbol=perp)[1], "hyperliquid": _aggregate_fills(all_fills["hyperliquid"], venue="hyperliquid", side="sell", symbol=asset)[1]}}, "exit": {"fills": {"binance": _aggregate_fills(exit_fills["binance"], venue="binance", side="sell", symbol=symbol)[1], "bybit": _aggregate_fills(exit_fills["bybit"], venue="bybit", side="buy", symbol=perp)[1], "hyperliquid": _aggregate_fills(exit_fills["hyperliquid"], venue="hyperliquid", side="buy", symbol=asset)[1]}}, "implementation_shortfall_bps": {"binance_entry": _shortfall_bps(all_fills["binance"], venue="binance", symbol=symbol, side="buy", arrival_price=b_price), "bybit_entry": _shortfall_bps(all_fills["bybit"], venue="bybit", symbol=perp, side="sell", arrival_price=y_price), "hyperliquid_entry": _shortfall_bps(all_fills["hyperliquid"], venue="hyperliquid", symbol=asset, side="sell", arrival_price=h_price), }, "safe_unwind_attempted": False}
         except Exception as error:
             # Unwind only legs that were submitted/filled in this run, preferring fresh exit_books when available.
-            unwound = self._safe_unwind(asset, filled=known_open, books=exit_books or books, client_tag=tag)
+            _, st_code = _unwind_and_status(known_open, exit_books or books)
             return {
                 "asset": asset,
-                "status": "failed_safe_unwind" if unwound else "failed_manual_intervention",
+                "status": st_code,
                 "entry_span_ms": int(time.time() * 1000) - start_ms,
                 "delta_mismatch_fraction": None,
                 "safe_error": _safe_error_code(error),

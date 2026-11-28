@@ -144,7 +144,7 @@ def build_risk_snapshot(
     dd = ex.drawdown_pct(oracle_eq, hwm)
     foreign = set(foreign_coins or ())
 
-    resting_unwind_coins: set[str] = set()
+    unwind_sz_by_coin: dict[str, float] = {}
     for oo in account.open_orders:
         if not isinstance(oo, dict) or oo.get("isTrigger") is True:
             continue
@@ -156,9 +156,23 @@ def build_risk_snapshot(
             continue
         oo_side = str(oo.get("side") or "").upper()
         closes_dir = (szi_oo > 0 and oo_side in {"A", "S", "SELL"}) or (szi_oo < 0 and oo_side in {"B", "BUY"})
-        is_reduce_only = bool(oo["reduceOnly"]) if ("reduceOnly" in oo and oo["reduceOnly"] is not None) else True
-        if closes_dir and is_reduce_only:
-            resting_unwind_coins.add(c_oo)
+        has_explicit_sz = ("sz" in oo and oo["sz"] is not None) or ("origSz" in oo and oo["origSz"] is not None)
+        if has_explicit_sz:
+            raw_sz_val = oo.get("sz") if oo.get("sz") is not None else oo.get("origSz")
+            oo_sz = abs(float(raw_sz_val or 0.0))
+        else:
+            oo_sz = abs(szi_oo) if oo.get("reduceOnly") is True else 0.0
+        if "reduceOnly" in oo and oo["reduceOnly"] is not None:
+            is_reduce_only = bool(oo["reduceOnly"])
+        else:
+            is_reduce_only = 0.0 < oo_sz <= abs(szi_oo) * 1.001
+        if closes_dir and is_reduce_only and oo_sz > 0.0:
+            unwind_sz_by_coin[c_oo] = unwind_sz_by_coin.get(c_oo, 0.0) + oo_sz
+    resting_unwind_coins = {
+        c_oo
+        for c_oo, tot_u_sz in unwind_sz_by_coin.items()
+        if tot_u_sz >= 0.5 * abs(float(account.positions_sz.get(c_oo, 0.0) or 0.0))
+    }
 
     per_coin: list[dict[str, Any]] = []
     gross = 0.0

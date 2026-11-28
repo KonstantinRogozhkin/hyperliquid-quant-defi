@@ -176,7 +176,7 @@ def _markout_at_horizon_bps(
 
 
 def count_audit_actions(audit_log_path: Path | None, *, min_ts_ms: int | None = None) -> int:
-    """Count API actions recorded by the executor: every placement attempt + every cancel (skipping dry-run)."""
+    """Count API actions recorded by the executor: placements, cancels (incl. failed), and leverage updates."""
     if audit_log_path is None or not audit_log_path.is_file():
         return 0
     n = 0
@@ -197,7 +197,9 @@ def count_audit_actions(audit_log_path: Path | None, *, min_ts_ms: int | None = 
         live_orders = [
             o for o in (rec.get("orders") or []) if isinstance(o, dict) and o.get("mode") != "dry_run"
         ]
-        n += len(live_orders) + int(rec.get("cancelled_count") or 0)
+        lev_actions = len(rec.get("leverage_updates") or []) if isinstance(rec.get("leverage_updates"), list) else 0
+        failed_cancels = len(rec.get("cancel_failed_coins") or []) if isinstance(rec.get("cancel_failed_coins"), list) else 0
+        n += len(live_orders) + int(rec.get("cancelled_count") or 0) + lev_actions + failed_cancels
     return n
 
 
@@ -584,6 +586,95 @@ def extract_audit_oids(audit_log_path: Path | None, *, min_ts_ms: int | None = N
     return oids
 
 
+def _evaluate_audit_alo_fill_rate(
+    audit_log_path: Path | None,
+    *,
+    filled_oids: set[int],
+    resting_oids: set[int],
+    fill_by_oid_vol: dict[int, float],
+    observed_at_ms: int = 0,
+    min_ts_ms: int | None = None,
+    resting_grace_ms: int = 3_600_000,
+) -> float | None:
+    """Compute true ALO fill rate excluding fresh still-resting orders and passive orphan-unwind cycles.
+
+    * Orders placed within ``resting_grace_ms`` of ``observed_at_ms`` that are still resting on the
+      book have not completed their execution window yet (e.g. ``:22`` attribution running 10m after
+      ``:10`` rebalance) and are excluded from the denominator.
+    * Passive ``orphan_unwind_only`` cycles on empty/1-sided Testnet books are excluded.
+    * Rejected ALO orders carrying ``order.tif == 'Alo'`` count in the denominator as unfilled attempts.
+    * When ``order.notional_usd > 0`` is logged, partial fills receive proportional credit ``<= 1.0``.
+    """
+    if audit_log_path is None or not audit_log_path.is_file():
+        return None
+    oid_meta: dict[int, tuple[int, float]] = {}  # oid -> (rec_ts_ms, target_notional_usd)
+    rejected_alo = 0
+    for line in audit_log_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("mode") == "dry_run":
+            continue
+        rec_ts = int(rec.get("ts_ms") or 0)
+        if min_ts_ms is not None and 0 < rec_ts < min_ts_ms:
+            continue
+        if rec.get("derisk_mode") == "orphan_unwind_only":
+            continue
+        orphan_coins = set((rec.get("orphan_positions") or {}).keys()) if isinstance(rec.get("orphan_positions"), dict) else set()
+        for ord_rec in rec.get("orders") or []:
+            if not isinstance(ord_rec, dict) or ord_rec.get("mode") == "dry_run":
+                continue
+            ord_info = ord_rec.get("order") if isinstance(ord_rec.get("order"), dict) else {}
+            ord_coin = str(ord_info.get("coin") or "")
+            if ord_coin and ord_coin in orphan_coins and bool(ord_info.get("reduce_only")):
+                continue
+            target_ntl = _f(ord_info.get("notional_usd"))
+            is_alo = str(ord_info.get("tif") or "Alo").lower() == "alo"
+            resp = ord_rec.get("response") or {}
+            statuses, err_msg = extract_hl_order_statuses(resp)
+            if err_msg is not None:
+                if ord_info and is_alo:
+                    rejected_alo += 1
+                continue
+            for st in statuses:
+                if not isinstance(st, dict):
+                    continue
+                if st.get("error"):
+                    if ord_info and is_alo:
+                        rejected_alo += 1
+                    continue
+                for key in ("resting", "filled"):
+                    if key in st and isinstance(st[key], dict) and "oid" in st[key]:
+                        oid = int(st[key]["oid"])
+                        oid_meta[oid] = (rec_ts, target_ntl)
+
+    denom = float(rejected_alo)
+    numer = 0.0
+    for oid, (rec_ts, target_ntl) in oid_meta.items():
+        is_fresh_resting = (
+            oid in resting_oids
+            and oid not in filled_oids
+            and rec_ts > 0
+            and observed_at_ms > 0
+            and 0 <= (observed_at_ms - rec_ts) < resting_grace_ms
+        )
+        if is_fresh_resting:
+            continue
+        denom += 1.0
+        if oid in filled_oids:
+            if target_ntl > 0.0 and oid in fill_by_oid_vol:
+                numer += min(1.0, max(0.0, fill_by_oid_vol[oid] / target_ntl))
+            else:
+                numer += 1.0
+    if denom <= 0.0:
+        return None
+    return numer / denom * 100.0
+
+
 def compute_net_deposited_capital_usd(
     ledger_updates: list[dict[str, Any]] | None,
     account_address: str,
@@ -777,11 +868,18 @@ def compute_post_trade_attribution(
     withdrawable = _f(ch.get("withdrawable"))
     spot_usdc = 0.0
     spot_hold = 0.0
+    non_usdc_spot_usd = 0.0
+    usd_spot_stables = {"USDH", "USDE", "USDT", "USDT0"}
     for bal in spot.get("balances") or []:
-        if str(bal.get("coin")) == "USDC":
+        c_b = str(bal.get("coin") or "").strip()
+        if c_b == "USDC":
             spot_usdc = _f(bal.get("total"))
             spot_hold = _f(bal.get("hold"))
-            break
+        elif c_b:
+            tot_b = _f(bal.get("total"))
+            px_b = mids.get(c_b, 1.0 if c_b.upper() in usd_spot_stables else 0.0)
+            if tot_b > 0 and px_b > 0:
+                non_usdc_spot_usd += tot_b * px_b
 
     # Map open positions
     pos_map: dict[str, dict[str, Any]] = {}
@@ -795,14 +893,21 @@ def compute_post_trade_attribution(
     if abstraction:
         is_unified = abstraction in {"unifiedAccount", "portfolioMargin"}
     else:
-        is_unified = spot_usdc > 0 and withdrawable <= 0.0 and (spot_hold > 0.0 or perps_eq <= 0.0)
-    if is_unified and spot_usdc > 0:
+        is_unified = (
+            (spot_usdc > 0 or non_usdc_spot_usd > 0)
+            and withdrawable <= 0.0
+            and (
+                (perps_eq <= 0.0 and (spot_hold > 0.0 or bool(pos_map)))
+                or (spot_hold > 0.0 and perps_eq > 0.0 and spot_hold >= 0.9 * perps_eq)
+            )
+        )
+    if is_unified and (spot_usdc > 0 or non_usdc_spot_usd > 0):
         # Verified against HL ``portfolio`` API: Unified Account ``spot.USDC.total``
-        # already reflects locked perp margin and live unrealized PnL.
-        total_eq = spot_usdc
+        # already reflects locked perp margin and live unrealized PnL; add non-USDC Spot holdings.
+        total_eq = max(0.0, spot_usdc) + non_usdc_spot_usd
         eff_withdrawable = max(0.0, spot_usdc - spot_hold)
     else:
-        total_eq = perps_eq + spot_usdc
+        total_eq = perps_eq + max(0.0, spot_usdc) + non_usdc_spot_usd
         eff_withdrawable = withdrawable
 
     # Aggregate fills by coin
@@ -830,15 +935,16 @@ def compute_post_trade_attribution(
         sz = abs(_f(fl.get("sz")))
         notional = px * sz
         raw_fee = _f(fl.get("fee"))
+        builder_fee = _f(fl.get("builderFee"))
         fee_tok = str(fl.get("feeToken") or "USDC").strip().upper()
         if fee_tok in usd_fee_tokens:
-            fee = raw_fee
+            fee = raw_fee + builder_fee
         elif fee_tok == coin.upper() and px > 0:
-            fee = raw_fee * px
+            fee = raw_fee * px + builder_fee
         elif mids.get(fee_tok, 0.0) > 0:
-            fee = raw_fee * mids[fee_tok]
+            fee = raw_fee * mids[fee_tok] + builder_fee
         else:
-            fee = 0.0
+            fee = builder_fee
         closed_pnl = _f(fl.get("closedPnl"))
         crossed = bool(fl.get("crossed", False))
         if "oid" in fl and fl["oid"] is not None:
@@ -888,17 +994,6 @@ def compute_post_trade_attribution(
                 tot_mk_den += notional
                 mk_fills_used += 1
 
-    # Aggregate funding payments by coin
-    fund_by_coin: dict[str, float] = {}
-    tot_funding = 0.0
-    for item in funding:
-        delta = item.get("delta") if isinstance(item.get("delta"), dict) else item
-        coin = str(delta.get("coin") or "").strip()
-        usdc = _f(delta.get("usdc"))
-        if coin:
-            fund_by_coin[coin] = fund_by_coin.get(coin, 0.0) + usdc
-        tot_funding += usdc
-
     # Audit ALO order fill rate against local executor audit trail (window-aligned when userFills is truncated)
     audit_min_ts_ms: int | None = None
     if (len(fills) >= 1900 or snapshot.get("fills_complete") is False) and not snapshot.get("fills_complete"):
@@ -909,6 +1004,21 @@ def compute_post_trade_attribution(
         ]
         if fill_times:
             audit_min_ts_ms = min(fill_times)
+
+    # Aggregate funding payments by coin (window-aligned to audit_min_ts_ms when userFills is truncated)
+    fund_by_coin: dict[str, float] = {}
+    tot_funding = 0.0
+    for item in funding:
+        f_time = int(_f(item.get("time")))
+        if audit_min_ts_ms is not None and snapshot.get("fills_complete") is False and 0 < f_time < audit_min_ts_ms:
+            continue
+        delta = item.get("delta") if isinstance(item.get("delta"), dict) else item
+        coin = str(delta.get("coin") or "").strip()
+        usdc = _f(delta.get("usdc"))
+        if coin:
+            fund_by_coin[coin] = fund_by_coin.get(coin, 0.0) + usdc
+        tot_funding += usdc
+
     audit_oids = extract_audit_oids(audit_log_path, min_ts_ms=audit_min_ts_ms)
     # Fill OWNERSHIP must use every audited order: an order placed before the userFills window
     # boundary can still fill inside it. The window filter applies only to rate/count metrics.
@@ -916,7 +1026,14 @@ def compute_post_trade_attribution(
     resting_oids = {int(o["oid"]) for o in open_orders if isinstance(o, dict) and o.get("oid") is not None}
     audit_filled = len(audit_oids & filled_oids)
     audit_resting = len(audit_oids & resting_oids)
-    real_alo_fill_rate = (audit_filled / len(audit_oids) * 100.0) if audit_oids else None
+    real_alo_fill_rate = _evaluate_audit_alo_fill_rate(
+        audit_log_path,
+        filled_oids=filled_oids,
+        resting_oids=resting_oids,
+        fill_by_oid_vol=fill_by_oid_vol,
+        observed_at_ms=int(snapshot.get("observed_at_ms") or 0),
+        min_ts_ms=audit_min_ts_ms,
+    )
 
     # Build per-coin rows & liquidation audit
     all_coins = sorted(set(pos_map.keys()) | set(fill_stats.keys()) | set(fund_by_coin.keys()))

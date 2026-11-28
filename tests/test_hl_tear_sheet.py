@@ -15,17 +15,21 @@ def test_alo_fill_rate_throttle_scales_down_xs_rev_below_85_pct():
     s_ok = pt.apply_alo_fill_rate_throttle(sleeves, 92.0)
     assert [s.weight for s in s_ok] == [s.weight for s in sleeves]
 
-    # At 77.5% (halfway between 85% and 70%) -> xs_rev/xs_mom scaled by 0.5 and renormalized -> carry weight grows
+    # At 77.5% (halfway between 85% and 70%) -> xs_rev/xs_mom scaled by 0.5, carry stays at 0.40 (throttled share in cash)
     s_mid = pt.apply_alo_fill_rate_throttle(sleeves, 77.5)
     by_name_mid = {s.spec.name: s.weight for s in s_mid}
-    assert sum(by_name_mid.values()) == pytest.approx(1.0, abs=1e-4)
-    assert by_name_mid["carry_best_cex_L168_in5"] > 0.50
+    assert by_name_mid["carry_best_cex_L168_in5"] == pytest.approx(0.400, abs=1e-4)
+    assert sum(by_name_mid.values()) == pytest.approx(0.700, abs=1e-4)
 
-    # At 65% (<= 70% halt) -> high-turnover price reversal sleeves fully throttled out, 100% carry!
+    # At 65% (<= 70% halt) -> high-turnover price reversal sleeves fully throttled out; carry stays 0.40 (60% cash)!
     s_low = pt.apply_alo_fill_rate_throttle(sleeves, 65.0)
     assert len(s_low) == 1
     assert s_low[0].spec.name == "carry_best_cex_L168_in5"
-    assert s_low[0].weight == pytest.approx(1.0)
+    assert s_low[0].weight == pytest.approx(0.400)
+
+    # If all sleeves are high-turnover reversal and fill rate <= 70%, returns [] (flat), never 100% unthrottled!
+    rev_only = [s for s in sleeves if s.spec.family == "hl_xs_price_reversal_mom"]
+    assert pt.apply_alo_fill_rate_throttle(rev_only, 65.0) == []
 
 
 def test_tear_sheet_collection_and_rendering(tmp_path: Path):

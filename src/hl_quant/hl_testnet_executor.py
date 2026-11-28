@@ -11,8 +11,10 @@ Safety contract:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+import fcntl
 import html
 import json
 import math
@@ -20,7 +22,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Protocol
+from typing import Any, Iterator, Protocol
 
 import httpx
 
@@ -186,7 +188,10 @@ def round_hl_price(px: float, sz_decimals: int, *, side: str = "buy") -> float:
     decimals = min(max_dec, sig_dec)
     factor = 10.0**decimals
     if side == "buy":
-        return math.floor(px * factor + 1e-12) / factor
+        rounded = math.floor(px * factor + 1e-12) / factor
+        if rounded <= 0.0:
+            raise ValueError(f"price {px} rounds to 0 at sz_decimals={sz_decimals}")
+        return rounded
     return math.ceil(px * factor - 1e-12) / factor
 
 
@@ -446,27 +451,82 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
     spot_payload = spot_resp.json()
     spot_balances = (spot_payload.get("balances") or []) if isinstance(spot_payload, dict) else []
     is_unified_acct = abstraction in {"unifiedAccount", "portfolioMargin"} if abstraction else False
+    usd_spot_stables = {"USDH", "USDE", "USDT", "USDT0"}
+    non_usdc_coins = [
+        str(b.get("coin") or "").strip()
+        for b in spot_balances
+        if isinstance(b, dict)
+        and str(b.get("coin") or "").strip() not in {"", "USDC"}
+        and float(b.get("total", 0.0) or 0.0) > 1e-12
+    ]
+    spot_px_by_coin: dict[str, float] = {s: 1.0 for s in usd_spot_stables}
+    if non_usdc_coins:
+        try:
+            sm_resp = _post_testnet_info(client, {"type": "spotMetaAndAssetCtxs"})
+            sm_val = sm_resp.json()
+            if isinstance(sm_val, list) and len(sm_val) == 2 and isinstance(sm_val[0], dict):
+                tokens = sm_val[0].get("tokens") or []
+                u_pairs = sm_val[0].get("universe") or []
+                s_ctxs = sm_val[1] or []
+                tok_idx_to_name = {
+                    int(t["index"]): str(t.get("name") or "").strip()
+                    for t in tokens
+                    if isinstance(t, dict) and t.get("index") is not None
+                }
+                for pair_u, s_ctx in zip(u_pairs, s_ctxs, strict=False):
+                    if not (isinstance(pair_u, dict) and isinstance(s_ctx, dict)):
+                        continue
+                    p_toks = pair_u.get("tokens") or []
+                    if len(p_toks) == 2 and int(p_toks[1]) == 0:  # quoted in USDC (token 0)
+                        b_name = tok_idx_to_name.get(int(p_toks[0]), "")
+                        m_px = float(s_ctx.get("midPx") or s_ctx.get("markPx") or 0.0)
+                        if b_name and math.isfinite(m_px) and m_px > 0:
+                            spot_px_by_coin[b_name] = m_px
+        except Exception:
+            pass
+    non_usdc_spot_usd = 0.0
+    for bal in spot_balances:
+        if not isinstance(bal, dict):
+            continue
+        c_bal = str(bal.get("coin") or "").strip()
+        if c_bal in {"", "USDC"}:
+            continue
+        tot_b = float(bal.get("total", 0.0) or 0.0)
+        px_b = spot_px_by_coin.get(c_bal, 1.0 if c_bal.upper() in usd_spot_stables else 0.0)
+        if tot_b > 0 and px_b > 0:
+            non_usdc_spot_usd += tot_b * px_b
+
+    usdc_found = False
     for bal in spot_balances:
         if str(bal.get("coin")) == "USDC":
+            usdc_found = True
             spot_total = float(bal.get("total", 0.0))
             spot_hold = float(bal.get("hold", 0.0))
-            if spot_total > 0:
+            if spot_total > 0 or is_unified_acct or non_usdc_spot_usd > 0:
                 if abstraction:
                     is_unified = abstraction in {"unifiedAccount", "portfolioMargin"}
                 else:
-                    is_unified = withdrawable <= 0.0 and (spot_hold > 0.0 or perps_eq <= 0.0)
+                    # Standard Accounts at 100% Perp margin have perps_eq > 0, withdrawable == 0, and spot_hold == 0;
+                    # Unified Accounts mirror locked perp equity inside spot.USDC.hold (spot_hold >= 0.9 * perps_eq).
+                    is_unified = withdrawable <= 0.0 and (
+                        (perps_eq <= 0.0 and (spot_hold > 0.0 or bool(positions_sz)))
+                        or (spot_hold > 0.0 and perps_eq > 0.0 and spot_hold >= 0.9 * perps_eq)
+                    )
                 is_unified_acct = is_unified
                 if is_unified:
-                    equity = spot_total
-                    perps_equity = spot_total
+                    equity = max(0.0, spot_total) + non_usdc_spot_usd
+                    perps_equity = equity
                     free_margin = max(0.0, spot_total - spot_hold)
                 else:
                     # Standard Account: separate Perps and Spot wallets; Spot USDC cannot
                     # margin Perps without an explicit usdClassTransfer.
-                    equity = perps_eq + spot_total
+                    equity = perps_eq + max(0.0, spot_total) + non_usdc_spot_usd
                     perps_equity = perps_eq
                     free_margin = max(0.0, perps_eq - used_margin)
             break
+    if not usdc_found and is_unified_acct and non_usdc_spot_usd > 0:
+        equity = non_usdc_spot_usd
+        perps_equity = non_usdc_spot_usd
 
     open_orders: list[dict[str, Any]] = []
     got_open_orders = False
@@ -708,6 +768,11 @@ def _emit_sliced_alo_leg(
         return []
 
     n_slices = max(1, int(math.ceil(delta_usd / max(float(max_child_usd), 1.0))))
+    if is_full_close and n_slices > 1 and float(min_order_usd) > 0:
+        # Hyperliquid only exempts reduceOnly < $10 when a SINGLE order closes 100% of the position;
+        # cap slice count so every child slice meets min_order_usd (collapsing to 1 slice if < 2 * min_order_usd).
+        max_valid_slices = max(1, int(math.floor((total_sz * limit_px) / float(min_order_usd))))
+        n_slices = min(n_slices, max_valid_slices)
     base_slice_sz = round_hl_size(total_sz / n_slices, sz_decimals)
     if base_slice_sz <= 0 or (not is_full_close and base_slice_sz * limit_px < eff_min_usd):
         base_slice_sz = total_sz
@@ -1025,7 +1090,12 @@ def orphan_residual_notional_usd(
         cur = float(cur_sz or 0.0)
         if abs(cur) <= 1e-12 or coin in bbo:
             continue
-        ntl = float(account.position_notional_usd.get(coin, 0.0) or 0.0)
+        ref = float(reference_px[coin]) if (reference_px and coin in reference_px and reference_px[coin] is not None) else 0.0
+        if math.isfinite(ref) and ref > 0.0:
+            ntl = cur * ref
+        else:
+            raw_ntl = float(account.position_notional_usd.get(coin, 0.0) or 0.0)
+            ntl = math.copysign(abs(raw_ntl), cur) if raw_ntl != 0.0 else 0.0
         keep_frac = max(0.0, 1.0 - planned.get(coin, 0.0) / abs(cur)) if assume_unwinds_fill else 1.0
         out[coin] = ntl * keep_frac
     return out
@@ -1359,6 +1429,22 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
             tmp.unlink(missing_ok=True)
 
 
+@contextmanager
+def hwm_file_lock(path: Path) -> Iterator[None]:
+    """Exclusive cross-process flock serializing executor and risk-probe updates to ``hl_testnet_hwm.json``."""
+    lock_path = path.with_name(f".{path.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def save_high_water_mark(
     path: Path,
     value: float,
@@ -1371,9 +1457,13 @@ def save_high_water_mark(
         try:
             prev = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(prev, dict):
-                for k in ("pre_reanchor_hwm_usd", "reanchored_at_ms", "reanchored_streak_ms"):
-                    if k in prev:
-                        payload[k] = prev[k]
+                prev_hwm = float(prev.get("high_water_mark_usd") or 0.0)
+                pre_reanchor = float(prev.get("pre_reanchor_hwm_usd") or 0.0)
+                # Clear stale re-anchor metadata once equity genuinely surpasses the pre-reanchor peak.
+                if float(value) <= max(prev_hwm, pre_reanchor) + 1e-6:
+                    for k in ("pre_reanchor_hwm_usd", "reanchored_at_ms", "reanchored_streak_ms"):
+                        if k in prev:
+                            payload[k] = prev[k]
         except (OSError, ValueError, TypeError):
             pass
     payload["high_water_mark_usd"] = float(value)
@@ -1651,6 +1741,8 @@ def _order_record_succeeded(rec: Any) -> bool:
         return True
     statuses, err_msg = extract_hl_order_statuses(resp)
     if err_msg is not None:
+        return False
+    if isinstance(resp, dict) and "response" in resp and not statuses:
         return False
     if any(isinstance(st, dict) and st.get("error") for st in statuses):
         return False
@@ -2191,17 +2283,20 @@ def neutralize_target_weights(
     be traded this cycle, keeping the *total* account dollar-neutral.
     """
     clean = {c: float(w) for c, w in weights.items() if math.isfinite(w) and abs(w) >= 1e-4}
+    eff_fixed = float(fixed_net_weight) if math.isfinite(fixed_net_weight) else 0.0
     if len(clean) < 2:
         if len(clean) == 1:
             if max_gross < 1e-4:
                 return {}
             c, w = next(iter(clean.items()))
             cap = min(max_gross, max_single_coin_weight) if max_single_coin_weight > 0 else max_gross
+            if abs(eff_fixed) >= 1e-4:
+                # Offset locked orphan net exposure instead of ignoring fixed_net_weight on a 1-coin book.
+                w = -eff_fixed
             if abs(w) > cap:
                 w = math.copysign(cap, w)
             return {c: round(w, 6)} if abs(w) >= 1e-4 else {}
         return clean
-    eff_fixed = float(fixed_net_weight) if math.isfinite(fixed_net_weight) else 0.0
     mean_w = (sum(clean.values()) + eff_fixed) / len(clean)
     centered = {c: w - mean_w for c, w in clean.items()}
     gross = sum(abs(w) for w in centered.values())

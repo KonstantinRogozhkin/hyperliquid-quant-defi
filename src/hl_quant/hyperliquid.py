@@ -190,13 +190,17 @@ def collect_funding(
     """Funding history for one perp over ``[start_ms, end_ms]`` (paged by 500 rows)."""
     observed = now_ms if now_ms is not None else current_time_ms()
     _check_window(start_ms, end_ms, observed)
+    # Hyperliquid stamps ``:00`` settlements ~1-900 ms after the exact hour boundary
+    # (e.g. ``1795881600070``). Extend the API query window by up to 59.999s within ``observed``
+    # while still filtering strictly by canonical settlement hour ``<= end_ms``.
+    query_end_ms = min(observed, end_ms + 59_999) if (end_ms % FUNDING_STEP_MS == 0 and observed > end_ms) else end_ms
     pages: list[Any] = []
     records: dict[int, dict[str, Any]] = {}
     cursor = start_ms
     while True:
         if len(pages) >= max_pages:
             raise HyperliquidError(f"funding pagination exceeded {max_pages} pages for {coin}")
-        page = client.info({"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": end_ms})
+        page = client.info({"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": query_end_ms})
         if not isinstance(page, list):
             raise HyperliquidError(f"fundingHistory returned {type(page).__name__}, expected list")
         pages.append(page)
@@ -205,12 +209,13 @@ def collect_funding(
             if item["coin"] != coin:
                 raise HyperliquidError(f"fundingHistory returned coin {item['coin']!r} for {coin!r}")
             ts = int(item["time"])
-            if start_ms <= ts <= end_ms:
+            canon_hour = (ts // FUNDING_STEP_MS) * FUNDING_STEP_MS
+            if start_ms <= ts <= query_end_ms and start_ms <= canon_hour <= end_ms:
                 records[ts] = item
         if len(page) < FUNDING_PAGE_LIMIT:
             break
         last = max(int(item["time"]) for item in page)
-        if last >= end_ms or last < cursor:
+        if last >= query_end_ms or last < cursor:
             break
         cursor = last + 1
 
