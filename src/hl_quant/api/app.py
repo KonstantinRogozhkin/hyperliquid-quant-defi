@@ -283,6 +283,8 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         "free_margin_usd": _opt_float(rec.get("free_margin_usd")),
         "drawdown_pct": _opt_float(rec.get("drawdown_pct")),
         "orphan_notional_usd": _opt_float(rec.get("orphan_notional_usd")),
+        "capital_base_usd": _opt_float(rec.get("capital_base_usd")),
+        "capital_loss_pct": _opt_float(rec.get("capital_loss_pct")),
     }
 
 

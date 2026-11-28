@@ -12,8 +12,8 @@
 flowchart TD
     STATE["Целевые веса метамодели<br/>(data/paper/hl_metamodel/state.json)"] --> FILT["Фильтр листинга Testnet +<br/>исключение onlyIsolated (ZRO и др.)"]
     FILT --> NEUT["Доллар-нейтрализация<br/>sum(w)=0, gross ≤ 0.90"]
-    NEUT --> KS{"Pre-Trade Kill-Switch<br/>• DD от HWM < 5%<br/>• Free margin ≥ 20%<br/>• Stale book ≤ 30с"}
-    KS -->|"Риск аккаунта<br/>(DD / маржа / gross / cap)"| DERISK["Отмена всех ордеров →<br/>reduce-only de-risk<br/>(DD ≥ лимита: flatten всего)"]
+    NEUT --> KS{"Pre-Trade Kill-Switch<br/>• DD от HWM < 5%<br/>• Убыток от депозита < 10%<br/>• Free margin ≥ 20%<br/>• Stale book ≤ 30с"}
+    KS -->|"Риск аккаунта<br/>(DD / capital floor / маржа / gross / cap)"| DERISK["Отмена всех ордеров →<br/>reduce-only de-risk<br/>(DD или capital floor: flatten всего)"]
     KS -->|"Разрыв фида<br/>(missing_quote)"| GAP["Стоп ребаланса;<br/>reduce-only закрытие сирот по oracle"]
     KS -->|"Битые данные<br/>(non-finite / stale)"| HALT["Полная остановка:<br/>ни одного ордера"]
     KS -->|"OK"| CANCEL["Отмена устаревших ордеров"]
@@ -36,13 +36,15 @@ flowchart TD
    - В режиме `unifiedAccount` / `portfolioMargin` поле `spot.USDC.total` уже включает заблокированную маржу Perps и живой Unrealized PnL (проверено до 6-го знака против `portfolio.day.accountValueHistory`).
    - `equity_usd = spot.USDC.total`, `free_margin_usd = max(0, spot.USDC.total - spot.USDC.hold)` — без двойного учёта маржи и без ложных срабатываний drawdown kill-switch.
 5. **Kill-switch не замораживает убытки:**
-   - Нарушения риска аккаунта (`drawdown_limit`, `low_free_margin`, `gross_leverage`, `coin_cap`) отменяют все ордера адреса и затем ставят только `reduce_only` ALO к целевым весам. При пробое drawdown-лимита (`flatten_on_drawdown=True`) закрываются все позиции.
+   - Нарушения риска аккаунта (`drawdown_limit`, `capital_floor`, `low_free_margin`, `gross_leverage`, `coin_cap`) отменяют все ордера адреса и затем ставят только `reduce_only` ALO к целевым весам. При пробое drawdown-лимита или capital floor (`flatten_on_drawdown=True`) закрываются все позиции.
+   - `capital_floor` — накопленный убыток относительно чистого внешнего капитала (депозиты − выводы, `net_external_flow_usd`) ≥ `max_capital_loss_pct` (по умолчанию 10%, `--max-capital-loss-pct`, `0` отключает). В отличие от `drawdown_limit` он **не** снимается re-anchoring'ом HWM: серия 5%-ных просадок не может накопиться в неограниченный убыток. Повторный запуск — только оператором (поднять лимит или довнести капитал). При недоступном ledger используется последний сохранённый `net_external_flow_usd`.
    - `missing_quote` (разрыв фида Testnet) останавливает ребаланс по BBO, но разрешает пассивное закрытие сирот.
    - `non_finite_*`, `zero_or_negative_equity`, `stale_feed` — полная остановка без единого ордера.
    - Режим цикла пишется в аудит как `derisk_mode`: `flatten`, `reduce_only`, `orphan_unwind_only` или `none`.
 6. **Сироты (позиции без двустороннего стакана) закрываются:** `plan_orphan_unwind_orders` ставит `reduce_only` ALO по oracle-цене (`metaAndAssetCtxs`) с учётом уцелевшей стороны стакана: продажа строго выше лучшего bid, покупка строго ниже лучшего ask. Если монета всё ещё в целях стратегии, урезается только излишек сверх целевого размера, а позиция противоположного знака закрывается полностью.
 7. **Изоляция от MM на общем адресе:** id ордеров из `data/paper/hl_mm_testnet/mm_audit.jsonl` и монеты из `HL_MM_COINS` (или `--mm-coins`) считаются чужими. Executor не отменяет эти ордера (кроме аварии по риску аккаунта) и не закрывает в ноль нецелевой инвентарь MM; его gross резервируется при нейтрализации и учитывается в gross kill-switch.
 8. **HWM с мультипликативным учётом выводов и пост-flatten re-anchoring:** в `hl_testnet_hwm.json` вместе с пиком хранится `net_external_flow_usd` (внешние USDC-потоки из `userNonFundingLedgerUpdates` без внутренних `accountClassTransfer`) и метка аварийного закрытия. При выводе капитала пик масштабируется **мультипликативно** пропорционально доле оставшегося капитала, сохраняя инвариантной текущую процентную просадку `DD%` (в отличие от аддитивного вычитания, которое раздувало относительную просадку оставшегося баланса и могло ложно защёлкивать `drawdown_limit`), а при депозите сдвигается аддитивно без ложной фиксации прибыли. После срабатывания `derisk_mode == "flatten"` и завершения периода охлаждения (post-flatten cooldown) на плоском портфеле HWM автоматически перепривязывается (re-anchoring) к текущему `oracle_adjusted_equity_usd`, исключая вечную блокировку экзекутора после отработанной просадки. Если ledger временно недоступен, сохранённый пик не перезаписывается.
+9. **Истинная максимальная просадка:** так как HWM экзекутора перепривязывается после flatten, просадка от него не годится как историческая. 15-минутный risk probe ведёт отдельный трекер `hl_testnet_drawdown.json` (`--drawdown-state`): пик equity, сдвигаемый только внешними потоками (с собственной базой `net_external_flow_usd`) и никогда не перепривязываемый, и максимум просадки от него. При первом запуске пик берётся из `pre_reanchor_hwm_usd`, а максимум — из наибольшего `drawdown_pct` в аудит-логе. В `/metrics`: `hl_testnet_peak_equity_usd`, `hl_testnet_drawdown_from_peak_pct`, `hl_testnet_max_drawdown_pct`, `hl_testnet_capital_loss_pct`, `hl_testnet_capital_floor_headroom_pct`; `hl_strategy_max_dd_pct{strategy="testnet_alo_live"}` берётся из трекера, а `hl_testnet_drawdown_pct` по-прежнему показывает просадку от HWM kill-switch'а.
 
 ---
 

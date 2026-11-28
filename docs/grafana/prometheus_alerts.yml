@@ -120,6 +120,16 @@ groups:
           summary: "CRITICAL: Testnet equity {{ $value | humanize }}% below HWM (kill-switch at 5%)"
           description: "15m risk probe shows live Testnet drawdown > 3.5%. Check hl_testnet_unrealized_pnl_oracle_usd vs mark and orphan positions in /api/v1/overview testnet_risk."
 
+      - alert: HLTestnetCapitalFloorNear
+        expr: hl_testnet_capital_floor_headroom_pct < 2.0 and on() hl_worker_job_enabled{worker_job="testnet_risk_probe"} == 1
+        for: 5m
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "CRITICAL: Testnet {{ $value | humanize }} pp from the capital-floor kill-switch"
+          description: "Cumulative Testnet loss vs net deposited capital is within 2 pp of max_capital_loss_pct (default 10%). Unlike the HWM drawdown gate, the capital floor is never re-anchored: once it trips the executor flattens and stays halted until an operator raises --max-capital-loss-pct or adds capital."
+
   - name: hyperliquid-quant-defi-warning
     interval: 60s
     rules:

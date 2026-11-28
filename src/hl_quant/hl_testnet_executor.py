@@ -42,6 +42,11 @@ class RiskLimits:
     max_gross_leverage: float = 1.5
     max_single_coin_weight: float = 0.25
     max_drawdown_pct: float = 5.0
+    # Cumulative loss floor vs net external capital (deposits - withdrawals). Unlike the HWM
+    # drawdown gate it is never re-anchored after a flatten cooldown, so repeated 5% drawdown
+    # episodes cannot compound into an unbounded loss; re-arming needs an operator (raise the
+    # limit or add capital). ``0`` disables the floor.
+    max_capital_loss_pct: float = 10.0
     min_free_margin_pct: float = 20.0
     max_stale_feed_sec: float = 30.0
     max_child_usd: float = 1_000.0
@@ -71,7 +76,9 @@ DATA_INTEGRITY_VIOLATIONS = ("non_finite", "zero_or_negative_equity", "stale_fee
 # ``missing_quote`` feed gap still allows reduce-only oracle-priced unwinds of orphan positions.
 HARD_DATA_VIOLATIONS = ("non_finite", "zero_or_negative_equity", "stale_feed")
 # Kill-switch reasons describing account risk: block new exposure but keep reducing it.
-ACCOUNT_RISK_VIOLATIONS = ("drawdown_limit", "low_free_margin", "gross_leverage", "coin_cap")
+ACCOUNT_RISK_VIOLATIONS = ("drawdown_limit", "capital_floor", "low_free_margin", "gross_leverage", "coin_cap")
+# Account-risk reasons that flatten every position (``limits.flatten_on_drawdown``).
+FLATTEN_VIOLATIONS = ("drawdown_limit", "capital_floor")
 
 
 def safe_int(raw: Any) -> int | None:
@@ -544,6 +551,18 @@ def drawdown_pct(equity_usd: float, high_water_mark_usd: float) -> float:
     return max(0.0, (1.0 - equity_usd / high_water_mark_usd) * 100.0)
 
 
+def capital_loss_pct(equity_usd: float, capital_base_usd: float | None) -> float | None:
+    """Percent loss of ``equity_usd`` versus net external capital (``None`` when the base is unknown)."""
+    if (
+        capital_base_usd is None
+        or not math.isfinite(capital_base_usd)
+        or capital_base_usd <= 0
+        or not math.isfinite(equity_usd)
+    ):
+        return None
+    return max(0.0, (1.0 - equity_usd / capital_base_usd) * 100.0)
+
+
 def check_kill_switch(
     account: AccountSnapshot,
     target_weights: dict[str, float],
@@ -554,11 +573,14 @@ def check_kill_switch(
     now_ms: int | None = None,
     retained_coins: set[str] | None = None,
     oracle_equity_usd: float | None = None,
+    capital_base_usd: float | None = None,
 ) -> list[str]:
     """Return list of risk violations; non-empty list halts new entries and cancels open orders.
 
     ``retained_coins`` are held non-target coins the planner will *not* close (another engine's
     inventory), so their notional counts toward gross leverage even when quoted.
+    ``capital_base_usd`` is the net external capital (deposits - withdrawals) behind the
+    ``capital_floor`` gate; when unknown the floor is not evaluated.
     """
     retained = set(retained_coins or ())
     now = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -584,6 +606,11 @@ def check_kill_switch(
         dd_pct = drawdown_pct(eff_dd_eq, high_water_mark_usd)
         if dd_pct >= limits.max_drawdown_pct:
             reasons.append(f"drawdown_limit:{dd_pct:.2f}%>={limits.max_drawdown_pct:.2f}%")
+
+    if limits.max_capital_loss_pct > 0:
+        cap_loss = capital_loss_pct(eff_dd_eq, capital_base_usd)
+        if cap_loss is not None and cap_loss >= limits.max_capital_loss_pct:
+            reasons.append(f"capital_floor:{cap_loss:.2f}%>={limits.max_capital_loss_pct:.2f}%")
 
     free_pct = (account.free_margin_usd / perp_eq) * 100.0 if perp_eq > 0 else 0.0
     if free_pct < limits.min_free_margin_pct:
@@ -1675,6 +1702,7 @@ def execute_rebalance_cycle(
     foreign_coins: set[str] | None = None,
     orphan_target_weights: dict[str, float] | None = None,
     oracle_equity_usd: float | None = None,
+    capital_base_usd: float | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -1692,7 +1720,9 @@ def execute_rebalance_cycle(
       (reduce-only, oracle-priced) — ``orphan_unwind_only``;
     * account-risk violations (drawdown, free margin, gross, coin cap) cancel every open order and
       keep submitting reduce-only orders toward de-risked targets (``reduce_only``); a drawdown
-      breach flattens every position instead (``flatten``, ``limits.flatten_on_drawdown``).
+      breach flattens every position instead (``flatten``, ``limits.flatten_on_drawdown``);
+    * a ``capital_floor`` breach (cumulative loss vs ``capital_base_usd``) also flattens and, unlike
+      the HWM drawdown gate, stays latched across HWM re-anchors until equity recovers above it.
     """
     cycle_mode = "dry_run" if isinstance(adapter, DryRunAdapter) else "testnet_live"
     hwm = max(float(high_water_mark_usd or 0.0), 0.0) or account.equity_usd
@@ -1721,6 +1751,7 @@ def execute_rebalance_cycle(
         now_ms=now_ms,
         retained_coins=foreign,
         oracle_equity_usd=oracle_equity_usd,
+        capital_base_usd=capital_base_usd,
     )
     # Persist the account view the kill-switch evaluated, so the audit trail (and /metrics) show
     # equity, drawdown and orphan exposure even on cycles where nothing trips.
@@ -1736,8 +1767,13 @@ def execute_rebalance_cycle(
         "drawdown_pct": round(drawdown_pct(eff_dd_eq, hwm), 4),
         "orphan_notional_usd": round(orphan_notional_usd, 4),
     }
+    cap_loss = capital_loss_pct(eff_dd_eq, capital_base_usd)
+    if cap_loss is not None:
+        account_fields["capital_base_usd"] = round(float(capital_base_usd or 0.0), 6)
+        account_fields["capital_loss_pct"] = round(cap_loss, 4)
 
     _, account_risk, drawdown_breach = classify_violations(violations)
+    drawdown_breach = drawdown_breach or any(v.startswith(FLATTEN_VIOLATIONS) for v in violations)
     hard_data = any(v.startswith(HARD_DATA_VIOLATIONS) for v in violations)
     # Reduce-only de-risking is allowed unless the account snapshot itself is untrustworthy; a
     # missing-quote feed gap only removes the affected coins from the BBO planner.

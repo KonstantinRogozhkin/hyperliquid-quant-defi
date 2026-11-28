@@ -347,6 +347,8 @@ def render_prometheus_metrics(
                     testnet_last_ok = True
                 elif (
                     derisk_mode == "flatten"
+                    # A capital-floor flatten stays latched across HWM re-anchors (operator re-arm).
+                    and not any(v.startswith("capital_floor") for v in viols)
                     and isinstance(risk_snap, dict)
                     and probe_ms is not None
                     and probe_ms > audit_ms
@@ -437,6 +439,31 @@ def render_prometheus_metrics(
             "hl_testnet_live_orphan_unrealized_pnl_usd",
             risk.get("orphan_unrealized_pnl_usd"),
             help_text="Mark-based unrealized PnL of live Testnet orphan positions USD",
+        )
+        b.emit(
+            "hl_testnet_peak_equity_usd",
+            risk.get("peak_equity_usd"),
+            help_text="All-time flow-adjusted Testnet peak equity USD (never re-anchored)",
+        )
+        b.emit(
+            "hl_testnet_drawdown_from_peak_pct",
+            risk.get("drawdown_from_peak_pct"),
+            help_text="Live Testnet drawdown below the all-time peak equity, percent",
+        )
+        b.emit(
+            "hl_testnet_max_drawdown_pct",
+            risk.get("max_drawdown_pct"),
+            help_text="All-time maximum Testnet drawdown below peak equity, percent (survives HWM re-anchors)",
+        )
+        b.emit(
+            "hl_testnet_capital_loss_pct",
+            risk.get("capital_loss_pct"),
+            help_text="Live Testnet loss versus net deposited capital, percent",
+        )
+        b.emit(
+            "hl_testnet_capital_floor_headroom_pct",
+            risk.get("capital_floor_headroom_pct"),
+            help_text="Percentage points left before the executor capital-floor kill-switch",
         )
         obs_ms = _num(risk.get("observed_at_ms"))
         if obs_ms is not None and obs_ms > 0:
@@ -1156,6 +1183,12 @@ def render_prometheus_metrics(
             testnet_dd = round(max(0.0, (1.0 - eq / testnet_hwm_val) * 100.0), 4)
         else:
             testnet_dd = 0.0
+        # The executor HWM is re-anchored after a drawdown flatten, so ``testnet_dd`` alone would
+        # understate the historical maximum: prefer the probe's never-re-anchored peak tracker.
+        peak_dd = _num(risk.get("drawdown_from_peak_pct")) if isinstance(risk, dict) else None
+        all_time_dd = _num(risk.get("max_drawdown_pct")) if isinstance(risk, dict) else None
+        testnet_cur_dd = round(max(testnet_dd, peak_dd), 4) if (peak_dd is not None and risk_newer) else testnet_dd
+        testnet_max_dd = round(max(testnet_dd, testnet_cur_dd, all_time_dd or 0.0), 4)
         total_open_pos += pos_cnt
         _emit_strategy_row(
             b,
@@ -1173,9 +1206,9 @@ def render_prometheus_metrics(
             live_apr_pct=0.0,
             open_positions=pos_cnt,
             leverage=lev_val,
-            max_dd_pct=testnet_dd,
+            max_dd_pct=testnet_max_dd,
             share_price=round(eq / sc, 6) if sc > 0 else 1.0,
-            current_dd_pct=0.0 if testnet_frozen_disabled else testnet_dd,
+            current_dd_pct=0.0 if testnet_frozen_disabled else testnet_cur_dd,
         )
 
     if hlp_apr_val is not None or hlp_tvl_val is not None:
