@@ -88,6 +88,14 @@ def _quarter_key(dt: datetime | None) -> tuple[int, int] | None:
     return (dt.year, (dt.month - 1) // 3)
 
 
+def _period_key(dt: datetime | None, mode: str) -> tuple[int, int] | None:
+    if dt is None:
+        return None
+    if mode == "month":
+        return (dt.year, dt.month)
+    return (dt.year, (dt.month - 1) // 3)
+
+
 def simulate_hwm_net_series(
     dates: list[str],
     gross_shares: list[float],
@@ -102,13 +110,14 @@ def simulate_hwm_net_series(
     if mgmt_fee_annual_pct <= 0.0 and perf_fee_pct <= 0.0:
         return [round(float(x), 6) for x in gross_shares]
 
-    use_quarterly = crystallization == "quarter"
+    cryst_mode = str(crystallization or "step").strip().lower()
+    use_periodic = cryst_mode in ("quarter", "month")
     net: list[float] = [float(gross_shares[0])]
     pre_perf = float(gross_shares[0])
     accrued_perf = 0.0
     hwm = float(gross_shares[0])
     prev_dt = _to_utc_dt(dates[0]) if dates else None
-    prev_q = _quarter_key(prev_dt)
+    prev_q = _period_key(prev_dt, cryst_mode) if use_periodic else None
 
     for i in range(1, len(gross_shares)):
         prev_g = float(gross_shares[i - 1])
@@ -120,8 +129,8 @@ def simulate_hwm_net_series(
         else:
             dt_days = 1.0
 
-        if use_quarterly:
-            cur_q = _quarter_key(cur_dt)
+        if use_periodic:
+            cur_q = _period_key(cur_dt, cryst_mode)
             if prev_q is not None and cur_q is not None and cur_q != prev_q and accrued_perf > 0.0:
                 post_move_base = pre_perf * (1.0 + gross_r)
                 est_mgmt = post_move_base * (mgmt_fee_annual_pct / 100.0) * (dt_days / TRADING_DAYS_PER_YEAR)
@@ -530,6 +539,8 @@ def compute_series_performance(
     max_dd_n, dd_rec_net_days, underwater_net_days = _compute_drawdown_stats(
         dates_dt, net_s, inception_share=inception_share
     )
+    cur_dd_g = _current_drawdown_pct(gross_shares, inception_share=inception_share)
+    cur_dd_n = _current_drawdown_pct(net_s, inception_share=inception_share)
     elapsed_days = max((dates_dt[-1] - dates_dt[0]).total_seconds() / 86_400.0, 0.0) if dates_dt else 0.0
     obs_count = len(dates)
     if intraday_dates and intraday_gross_shares and len(intraday_dates) == len(intraday_gross_shares):
@@ -542,11 +553,21 @@ def compute_series_performance(
                 intra_dt.append(d_i)
             except Exception:
                 intra_dt.append(datetime.now(tz=timezone.utc))
-        tick_dd_g, _, _ = _compute_drawdown_stats(intra_dt, intraday_gross_shares, inception_share=inception_share)
+        tick_dd_g, tick_rec_g, tick_under_g = _compute_drawdown_stats(
+            intra_dt, intraday_gross_shares, inception_share=inception_share
+        )
         max_dd_g = max(max_dd_g, tick_dd_g)
+        dd_rec_days = tick_rec_g
+        underwater_days = tick_under_g
+        cur_dd_g = max(cur_dd_g, _current_drawdown_pct(intraday_gross_shares, inception_share=inception_share))
         if intraday_net_shares and len(intraday_net_shares) == len(intraday_dates):
-            tick_dd_n, _, _ = _compute_drawdown_stats(intra_dt, intraday_net_shares, inception_share=inception_share)
+            tick_dd_n, tick_rec_n, tick_under_n = _compute_drawdown_stats(
+                intra_dt, intraday_net_shares, inception_share=inception_share
+            )
             max_dd_n = max(max_dd_n, tick_dd_n)
+            dd_rec_net_days = tick_rec_n
+            underwater_net_days = tick_under_n
+            cur_dd_n = max(cur_dd_n, _current_drawdown_pct(intraday_net_shares, inception_share=inception_share))
         obs_count = max(obs_count, len(intraday_dates))
         if intra_dt:
             elapsed_days = max(elapsed_days, (intra_dt[-1] - intra_dt[0]).total_seconds() / 86_400.0)
@@ -574,8 +595,8 @@ def compute_series_performance(
         "sortino_net": sortino_n,
         "max_dd_gross_pct": max_dd_g,
         "max_dd_net_pct": max_dd_n,
-        "current_dd_gross_pct": _current_drawdown_pct(gross_shares, inception_share=inception_share),
-        "current_dd_net_pct": _current_drawdown_pct(net_s, inception_share=inception_share),
+        "current_dd_gross_pct": cur_dd_g,
+        "current_dd_net_pct": cur_dd_n,
         "dd_recovery_days": dd_rec_days,
         "current_underwater_days": underwater_days,
         "dd_recovery_net_days": dd_rec_net_days,
@@ -856,30 +877,52 @@ def _load_daily_share_series_from_ticks(
     base_cap = start_cap if start_cap > 0 else float(work["_eq"].iloc[0])
     work["_date"] = pd.to_datetime(work["_ts"], unit="ms", utc=True).dt.strftime("%Y-%m-%d")
 
-    def _extract_net_shares(frame: pd.DataFrame, gross_ref: list[float]) -> list[float] | None:
+    def _heal_autopilot_net_series_in_frame(frame: pd.DataFrame) -> pd.Series | None:
         if not net_col or net_col not in frame.columns:
             return None
         net_vals = pd.to_numeric(frame[net_col], errors="coerce")
         valid_net = net_vals.dropna()
         if valid_net.empty or not (valid_net > 0).all():
             return None
-        refund = 0.0
         if (
             state_path.parent.name == "hl_autopilot"
             and not st.get("perf_fee_migrated_v2")
             and _f(st.get("cum_perf_fee_usd")) > 0.0
         ):
+            c_mode = str(st.get("perf_fee_crystallization") or "quarter").strip().lower()
             q_set = {
-                _quarter_key(datetime.fromtimestamp(int(t) / 1000.0, tz=timezone.utc))
-                for t in work["_ts"].dropna().tolist()
+                _period_key(datetime.fromtimestamp(int(t) / 1000.0, tz=timezone.utc), c_mode)
+                for t in frame["_ts"].dropna().tolist()
                 if int(t) > 0
             }
             if len(q_set) <= 1:
-                refund = _f(st.get("cum_perf_fee_usd"))
+                leg_fee = _f(st.get("cum_perf_fee_usd"))
+                perf_rate = max(0.0, _f(st.get("perf_fee_pct"), 10.0) / 100.0)
+                eq_s = frame["_eq"]
+                if "perf_fee_usd" in frame.columns:
+                    cum_ded = pd.to_numeric(frame["perf_fee_usd"], errors="coerce").fillna(0.0).clip(lower=0.0).cumsum()
+                else:
+                    fee_gap = (eq_s - net_vals).clip(lower=0.0).fillna(0.0)
+                    run_max = eq_s.cummax().fillna(base_cap)
+                    est_pf = ((run_max - base_cap + 0.01).clip(lower=0.0) * perf_rate).where(run_max > base_cap, 0.0)
+                    raw_ded = np.minimum(leg_fee, np.minimum(fee_gap, est_pf))
+                    cum_ded = np.minimum(fee_gap, pd.Series(raw_ded, index=frame.index, dtype=float).cummax())
+                pre_p = net_vals + cum_ded
+                acc_c = ((pre_p - base_cap).clip(lower=0.0) * perf_rate) if perf_rate > 0.0 else 0.0
+                return pre_p - acc_c
+        return net_vals
+
+    healed_work_net = _heal_autopilot_net_series_in_frame(work)
+    if healed_work_net is not None:
+        work["_healed_net"] = healed_work_net
+
+    def _extract_net_shares(frame: pd.DataFrame, gross_ref: list[float]) -> list[float] | None:
+        if "_healed_net" not in frame.columns:
+            return None
         out_net: list[float] = []
-        for nv, gv in zip(net_vals.tolist(), gross_ref, strict=False):
+        for nv, gv in zip(frame["_healed_net"].tolist(), gross_ref, strict=False):
             if pd.notna(nv) and float(nv) > 0:
-                out_net.append(round((float(nv) + refund) / base_cap, 6))
+                out_net.append(round(float(nv) / base_cap, 6))
             else:
                 out_net.append(gv)
         return out_net
@@ -940,22 +983,36 @@ def _load_intraday_share_series(
         net_vals = pd.to_numeric(work[net_col], errors="coerce")
         valid_net = net_vals.dropna()
         if not valid_net.empty and (valid_net > 0).all():
-            refund = 0.0
+            healed_vals = net_vals
             if (
                 state_path.parent.name == "hl_autopilot"
                 and not st.get("perf_fee_migrated_v2")
                 and _f(st.get("cum_perf_fee_usd")) > 0.0
             ):
+                c_mode = str(st.get("perf_fee_crystallization") or crystallization or "quarter").strip().lower()
                 q_set = {
-                    _quarter_key(datetime.fromtimestamp(int(t) / 1000.0, tz=timezone.utc))
+                    _period_key(datetime.fromtimestamp(int(t) / 1000.0, tz=timezone.utc), c_mode)
                     for t in work["_ts"].dropna().tolist()
                     if int(t) > 0
                 }
                 if len(q_set) <= 1:
-                    refund = _f(st.get("cum_perf_fee_usd"))
+                    leg_fee = _f(st.get("cum_perf_fee_usd"))
+                    perf_rate = max(0.0, _f(st.get("perf_fee_pct"), perf_fee_pct) / 100.0)
+                    eq_s = work["_eq"]
+                    if "perf_fee_usd" in work.columns:
+                        cum_ded = pd.to_numeric(work["perf_fee_usd"], errors="coerce").fillna(0.0).clip(lower=0.0).cumsum()
+                    else:
+                        fee_gap = (eq_s - net_vals).clip(lower=0.0).fillna(0.0)
+                        run_max = eq_s.cummax().fillna(base_cap)
+                        est_pf = ((run_max - base_cap + 0.01).clip(lower=0.0) * perf_rate).where(run_max > base_cap, 0.0)
+                        raw_ded = np.minimum(leg_fee, np.minimum(fee_gap, est_pf))
+                        cum_ded = np.minimum(fee_gap, pd.Series(raw_ded, index=work.index, dtype=float).cummax())
+                    pre_p = net_vals + cum_ded
+                    acc_c = ((pre_p - base_cap).clip(lower=0.0) * perf_rate) if perf_rate > 0.0 else 0.0
+                    healed_vals = pre_p - acc_c
             net_s = [
-                round((float(nv) + refund) / base_cap, 6) if (pd.notna(nv) and float(nv) > 0) else gv
-                for nv, gv in zip(net_vals.tolist(), gross_s, strict=False)
+                round(float(nv) / base_cap, 6) if (pd.notna(nv) and float(nv) > 0) else gv
+                for nv, gv in zip(healed_vals.tolist(), gross_s, strict=False)
             ]
     if net_s is None:
         net_s = simulate_net_series_from_inception(
@@ -1298,25 +1355,30 @@ def _leverage_history_stats(
     max_tick_ms = 0
     df = _read_parquet_cached(ticks_path, parquet_cache)
     if df is not None and not df.empty:
-        ts_col = next((c for c in ("ts_ms", "tick_ms", "tick_hour_ms") if c in df.columns), None)
-        ts = pd.to_numeric(df[ts_col], errors="coerce") if (ts_col is not None and not df.empty) else None
+        work_df = df
+        if "nav_guard_triggered" in work_df.columns:
+            ng = work_df["nav_guard_triggered"].map(lambda v: bool(v) if pd.notna(v) else False)
+            if (~ng).any():
+                work_df = work_df[~ng]
+        ts_col = next((c for c in ("ts_ms", "tick_ms", "tick_hour_ms") if c in work_df.columns), None)
+        ts = pd.to_numeric(work_df[ts_col], errors="coerce") if (ts_col is not None and not work_df.empty) else None
         if ts is not None and ts.notna().any():
             max_tick_ms = int(ts.max())
             ref_ms = int(now_ms) if now_ms is not None else max_tick_ms
             mask = ts >= ref_ms - int(window_days * 86_400_000)
-            if "gross_leverage" in df.columns:
-                lev = pd.to_numeric(df.loc[mask, "gross_leverage"], errors="coerce")
-                if {"gross_notional_usd", "equity_usd"} <= set(df.columns) and lev.isna().any():
-                    ntl = pd.to_numeric(df.loc[mask, "gross_notional_usd"], errors="coerce")
-                    eq = pd.to_numeric(df.loc[mask, "equity_usd"], errors="coerce")
+            if "gross_leverage" in work_df.columns:
+                lev = pd.to_numeric(work_df.loc[mask, "gross_leverage"], errors="coerce")
+                if {"gross_notional_usd", "equity_usd"} <= set(work_df.columns) and lev.isna().any():
+                    ntl = pd.to_numeric(work_df.loc[mask, "gross_notional_usd"], errors="coerce")
+                    eq = pd.to_numeric(work_df.loc[mask, "equity_usd"], errors="coerce")
                     lev = lev.fillna(ntl / eq.where(eq > 0))
-            elif {"gross_hl", "gross_cex"} <= set(df.columns):  # metamodel paper_tracker ledger
-                lev = pd.to_numeric(df.loc[mask, "gross_hl"], errors="coerce") + pd.to_numeric(
-                    df.loc[mask, "gross_cex"], errors="coerce"
+            elif {"gross_hl", "gross_cex"} <= set(work_df.columns):  # metamodel paper_tracker ledger
+                lev = pd.to_numeric(work_df.loc[mask, "gross_hl"], errors="coerce") + pd.to_numeric(
+                    work_df.loc[mask, "gross_cex"], errors="coerce"
                 )
-            elif {"gross_notional_usd", "equity_usd"} <= set(df.columns):
-                ntl = pd.to_numeric(df.loc[mask, "gross_notional_usd"], errors="coerce")
-                eq = pd.to_numeric(df.loc[mask, "equity_usd"], errors="coerce")
+            elif {"gross_notional_usd", "equity_usd"} <= set(work_df.columns):
+                ntl = pd.to_numeric(work_df.loc[mask, "gross_notional_usd"], errors="coerce")
+                eq = pd.to_numeric(work_df.loc[mask, "equity_usd"], errors="coerce")
                 lev = ntl / eq.where(eq > 0)
             else:
                 lev = pd.Series(dtype=float)
@@ -1381,7 +1443,7 @@ def build_consolidated_risk_exposure(
     def _state_ts(s: dict[str, Any] | None) -> int:
         if not isinstance(s, dict):
             return 0
-        return int(_f(s.get("last_tick_ms") or s.get("last_hour_ms") or s.get("ts_ms")))
+        return int(_f(s.get("last_tick_ms") or s.get("last_tick_hour_ms") or s.get("last_hour_ms") or s.get("ts_ms")))
 
     desk_state_ms = max((_state_ts(s) for s in (ap, sp, cd, h3, mm)), default=0)
     eff_now_ms: int | None = now_ms if now_ms is not None else (desk_state_ms if desk_state_ms > 0 else int(time.time() * 1000))
@@ -1570,6 +1632,31 @@ def build_consolidated_risk_exposure(
             tn_lev = round(tn_ntl_a / tn_eq_a, 3)
         else:
             tn_lev = round(tn_lev, 3)
+        tn_hist_levs: list[float] = []
+        tn_audit_path = data_root / "hl_testnet_audit.jsonl"
+        if tn_audit_path.is_file():
+            cutoff_30d = (eff_now_ms or int(time.time() * 1000)) - 30 * 86_400_000
+            try:
+                for line in tn_audit_path.read_text(encoding="utf-8").splitlines():
+                    s_ln = line.strip()
+                    if not s_ln:
+                        continue
+                    try:
+                        rec = json.loads(s_ln)
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict) or str(rec.get("mode") or "") == "dry_run":
+                        continue
+                    ts_r = int(_f(rec.get("ts_ms")))
+                    eq_r = _f(rec.get("equity_usd"))
+                    ntl_r = _f(rec.get("total_notional_usd")) + _f(rec.get("orphan_notional_usd"))
+                    if ts_r >= cutoff_30d and eq_r > 0.0 and ntl_r >= 0.0:
+                        tn_hist_levs.append(ntl_r / eq_r)
+            except OSError:
+                pass
+        tn_hist_levs.append(tn_lev)
+        tn_lev_avg = round(sum(tn_hist_levs) / len(tn_hist_levs), 3)
+        tn_lev_max = round(max(tn_hist_levs), 3)
         tn_net_pct = 0.0
         if tn_risk and _f(tn_risk.get("equity_usd")) > 0:
             tn_signed_usd = sum(
@@ -1581,8 +1668,8 @@ def build_consolidated_risk_exposure(
                 "id": "testnet_alo_live",
                 "strategy": STRATEGY_NAMES["testnet_alo_live"],
                 "current_leverage": tn_lev,
-                "leverage_30d_avg": tn_lev,
-                "leverage_30d_max": tn_lev,
+                "leverage_30d_avg": tn_lev_avg,
+                "leverage_30d_max": tn_lev_max,
                 "net_exposure_pct": tn_net_pct,
                 "nav_guard_triggers": 0,
             }
@@ -1636,14 +1723,14 @@ def _with_inception_anchor(
 
 def _load_testnet_live_series(
     data_root: Path,
-) -> tuple[list[str], list[float], list[str], list[float], float | None, float]:
-    """Load Live Testnet ALO share series + persisted all-time max drawdown from local Testnet artifacts."""
+) -> tuple[list[str], list[float], list[str], list[float], float | None, float, float]:
+    """Load Live Testnet ALO share series + persisted all-time & current drawdowns from local Testnet artifacts."""
     audit_path = data_root / "hl_testnet_audit.jsonl"
     risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
     attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
     dd_doc = _read_json(data_root / "hl_testnet_drawdown.json")
     if not audit_path.is_file() and risk is None and attr is None:
-        return [], [], [], [], None, 0.0
+        return [], [], [], [], None, 0.0, 0.0
 
     dep_cap = 0.0
     if attr is not None:
@@ -1651,7 +1738,7 @@ def _load_testnet_live_series(
     if risk is not None:
         dep_cap = max(dep_cap, _f(risk.get("capital_base_usd")))
 
-    pts: list[tuple[int, float]] = []
+    pts: list[tuple[int, float, float | None]] = []
     if audit_path.is_file():
         try:
             for line in audit_path.read_text(encoding="utf-8").splitlines():
@@ -1666,14 +1753,15 @@ def _load_testnet_live_series(
                     continue
                 t_ms = int(_f(rec.get("ts_ms")))
                 eq = _f(rec.get("equity_usd"))
-                if dep_cap <= 0.0 and _f(rec.get("capital_base_usd")) > 0.0:
-                    dep_cap = _f(rec.get("capital_base_usd"))
+                rec_base = _f(rec.get("capital_base_usd"))
+                if dep_cap <= 0.0 and rec_base > 0.0:
+                    dep_cap = rec_base
                 if t_ms > 0 and eq > 0.0:
-                    pts.append((t_ms, eq))
+                    pts.append((t_ms, eq, rec_base if rec_base > 0.0 else None))
         except OSError:
             pass
 
-    for snap in (attr, risk):
+    for snap, is_attr in ((attr, True), (risk, False)):
         if not isinstance(snap, dict):
             continue
         t_ms = int(_f(snap.get("observed_at_ms")))
@@ -1681,22 +1769,36 @@ def _load_testnet_live_series(
             dt_obs = _to_utc_dt(str(snap.get("observed_at_utc") or ""))
             t_ms = int(dt_obs.timestamp() * 1000) if dt_obs is not None else 0
         eq = _f(snap.get("equity_usd"))
+        flow_opt: float | None = None
+        if is_attr:
+            if snap.get("net_external_flow_usd") is not None:
+                flow_opt = _f(snap.get("net_external_flow_usd"))
+            elif _f(snap.get("deposited_capital_usd")) > 0.0:
+                flow_opt = _f(snap.get("deposited_capital_usd"))
+        else:
+            if _f(snap.get("capital_base_usd")) > 0.0:
+                flow_opt = _f(snap.get("capital_base_usd"))
+            elif isinstance(attr, dict) and attr.get("net_external_flow_usd") is not None:
+                flow_opt = _f(attr.get("net_external_flow_usd"))
         if t_ms > 0 and eq > 0.0:
-            pts.append((t_ms, eq))
+            pts.append((t_ms, eq, flow_opt))
 
     if not pts:
-        return [], [], [], [], None, 0.0
+        return [], [], [], [], None, 0.0, 0.0
 
     pts.sort(key=lambda x: x[0])
     base_cap = dep_cap if dep_cap > 0.0 else pts[0][1]
     intra_dates = [
-        datetime.fromtimestamp(t / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t, _ in pts
+        datetime.fromtimestamp(t / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t, _, _ in pts
     ]
-    intra_shares = [round(eq / base_cap, 6) for _, eq in pts]
+    intra_shares = [
+        max(0.0, round(1.0 + (eq - (fl if fl is not None else base_cap)) / base_cap, 6))
+        for _, eq, fl in pts
+    ]
     cur_eq = pts[-1][1]
 
     by_day: dict[str, float] = {}
-    for (t, _), sp in zip(pts, intra_shares, strict=False):
+    for (t, _, _), sp in zip(pts, intra_shares, strict=False):
         day_s = datetime.fromtimestamp(t / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
         by_day[day_s] = sp
     if len(by_day) >= 2:
@@ -1711,7 +1813,19 @@ def _load_testnet_live_series(
         _f((dd_doc or {}).get("max_drawdown_pct")),
         0.0,
     )
-    return daily_dates, daily_shares, intra_dates, intra_shares, cur_eq, round(persisted_max_dd, 2)
+    peak_eq = max(_f((risk or {}).get("peak_equity_usd")), _f((dd_doc or {}).get("peak_equity_usd")), 0.0)
+    persisted_cur_dd = _f((risk or {}).get("drawdown_from_peak_pct"))
+    if persisted_cur_dd <= 0.0 and peak_eq > cur_eq > 0.0 and pts[-1][2] in (None, base_cap):
+        persisted_cur_dd = (peak_eq - cur_eq) / peak_eq * 100.0
+    return (
+        daily_dates,
+        daily_shares,
+        intra_dates,
+        intra_shares,
+        cur_eq,
+        round(persisted_max_dd, 2),
+        round(max(0.0, persisted_cur_dd), 2),
+    )
 
 
 def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
@@ -1776,6 +1890,10 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
     parquet_cache: dict[Path, pd.DataFrame] = {}
 
     for spec in strategy_specs:
+        st_spec = _read_json(spec["state"]) or {}
+        cryst_mode = str(st_spec.get("perf_fee_crystallization") or "quarter").strip().lower()
+        if cryst_mode not in ("quarter", "month", "step"):
+            cryst_mode = "quarter"
         dates, gross_s, net_s, cur_eq = _load_daily_share_series_from_ticks(
             spec["ticks"], spec["state"], net_col=spec["net_col"], parquet_cache=parquet_cache
         )
@@ -1787,11 +1905,11 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             net_col=spec["net_col"],
             mgmt_fee_pct=spec["mgmt"],
             perf_fee_pct=spec["perf"],
-            crystallization="quarter",
+            crystallization=cryst_mode,
             parquet_cache=parquet_cache,
         )
         # Loader divides by starting_capital_usd (or the first equity if absent) -> inception share 1.0.
-        # Derive daily net_s from exact intraday timestamps (quarterly HWM + exact elapsed hours) when available
+        # Derive daily net_s from exact intraday timestamps (periodic HWM + exact elapsed hours) when available
         # so multi-day histories never overcharge a full 24h day-1 management fee before launch.
         if net_s is None:
             if intra_dates and intra_n and len(intra_dates) == len(intra_n):
@@ -1810,7 +1928,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
                     inception_share=1.0,
                     mgmt_fee_annual_pct=spec["mgmt"],
                     perf_fee_pct=spec["perf"],
-                    crystallization="quarter",
+                    crystallization=cryst_mode,
                 )
         row = compute_series_performance(
             strategy_id=spec["id"],
@@ -1846,7 +1964,9 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         corr_inputs[spec["id"]] = ser
         ols_strat_inputs[spec["id"]] = (spec["name"], ser)
 
-    tn_dates, tn_gross, tn_intra_d, tn_intra_g, tn_eq, tn_persisted_dd = _load_testnet_live_series(data_root)
+    tn_dates, tn_gross, tn_intra_d, tn_intra_g, tn_eq, tn_persisted_dd, tn_persisted_cur_dd = _load_testnet_live_series(
+        data_root
+    )
     if tn_dates and tn_gross:
         tn_row = compute_series_performance(
             strategy_id="testnet_alo_live",
@@ -1865,9 +1985,13 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             intraday_net_shares=tn_intra_g or None,
         )
         tn_row["fee_schedule"] = "Live Testnet (Maker ALO)"
-        if tn_persisted_dd > _f(tn_row.get("max_dd_gross_pct")):
-            tn_row["max_dd_gross_pct"] = tn_persisted_dd
-            tn_row["max_dd_net_pct"] = tn_persisted_dd
+        if tn_persisted_cur_dd > _f(tn_row.get("current_dd_gross_pct")):
+            tn_row["current_dd_gross_pct"] = tn_persisted_cur_dd
+            tn_row["current_dd_net_pct"] = tn_persisted_cur_dd
+        eff_tn_max_dd = max(tn_persisted_dd, _f(tn_row.get("current_dd_gross_pct")))
+        if eff_tn_max_dd > _f(tn_row.get("max_dd_gross_pct")):
+            tn_row["max_dd_gross_pct"] = eff_tn_max_dd
+            tn_row["max_dd_net_pct"] = eff_tn_max_dd
         leaderboard.append(tn_row)
         tn_c_dates, tn_c_g, tn_c_n = _with_inception_anchor(tn_dates, tn_gross, tn_gross)
         curves["testnet_alo_live"] = {

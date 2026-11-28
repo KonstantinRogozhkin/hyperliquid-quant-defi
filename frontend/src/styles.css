@@ -382,6 +382,30 @@ th {
   background: var(--green);
 }
 
+.bar-fill-amber {
+  background: var(--amber);
+}
+
+.payback-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.08), rgba(56, 189, 248, 0.08));
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.payback-strip-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+  font-size: 13px;
+}
+
 /* ───────── Tooltips & language toggle ───────── */
 .tip-anchor {
   cursor: help;

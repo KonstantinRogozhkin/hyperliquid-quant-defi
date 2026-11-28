@@ -584,7 +584,10 @@ class BybitClient:
         require_mainnet_execution_opt_in()
         lev_txt = _text(leverage)
         rows = self.positions(symbol)
-        if rows and all(str(r.get("leverage") or "") == lev_txt for r in rows if r.get("leverage") not in (None, "")):
+        if rows and all(
+            r.get("leverage") not in (None, "") and _decimal(r.get("leverage"), field="bybit_leverage") == leverage
+            for r in rows
+        ):
             return {"retCode": 0, "status": "already_set"}
         try:
             return self._private(
@@ -599,7 +602,10 @@ class BybitClient:
             )
         except MicroExecutionError:
             after = self.positions(symbol)
-            if after and all(str(r.get("leverage") or "") == lev_txt for r in after if r.get("leverage") not in (None, "")):
+            if after and all(
+                r.get("leverage") not in (None, "") and _decimal(r.get("leverage"), field="bybit_leverage") == leverage
+                for r in after
+            ):
                 return {"retCode": 0, "status": "already_set"}
             raise
 
@@ -1852,6 +1858,19 @@ class MicroExecutionRunner:
                 ),
                 Decimal("0"),
             )
+            if b_indexed < b_filled and binance_base_fee <= 0:
+                order_fills = b_order.get("fills") if isinstance(b_order, Mapping) else None
+                if isinstance(order_fills, list) and order_fills:
+                    binance_base_fee = sum(
+                        (
+                            _decimal(row.get("commission", "0"), field="binance_base_fee")
+                            for row in order_fills
+                            if isinstance(row, Mapping) and str(row.get("commissionAsset") or "") == asset
+                        ),
+                        Decimal("0"),
+                    )
+                elif b_fee_rate > 0:
+                    binance_base_fee = b_filled * b_fee_rate
             binance_position_qty = max(Decimal("0"), b_filled - binance_base_fee)
             known_open = {"binance": binance_position_qty, "bybit": y_filled, "hyperliquid": h_filled}
             entry_completed = True
@@ -1897,35 +1916,39 @@ class MicroExecutionRunner:
                 ),
             })
             if exit_errors:
-                succeeded_exit = tuple(v for v in ("binance", "bybit", "hyperliquid") if v in exit_orders)
-                partial_oids = {v: _extract_venue_order_id(v, exit_orders[v]) for v in succeeded_exit}
-                partial_fills = (
-                    self._wait_fills(
-                        asset,
-                        start_ms=exit_start,
-                        end_ms=int(time.time() * 1000),
-                        expected_venues=succeeded_exit,
-                        expected_quantities={"binance": binance_exit_qty, "bybit": y_filled, "hyperliquid": h_filled},
-                        sides={"binance": "sell", "bybit": "buy", "hyperliquid": "buy"},
-                        order_ids=partial_oids,
-                    )
-                    if succeeded_exit
-                    else {}
+                partial_oids = {
+                    v: _extract_venue_order_id(v, exit_orders[v]) if v in exit_orders else None
+                    for v in ("binance", "bybit", "hyperliquid")
+                }
+                partial_fills = self._wait_fills(
+                    asset,
+                    start_ms=exit_start,
+                    end_ms=int(time.time() * 1000),
+                    expected_venues=("binance", "bybit", "hyperliquid"),
+                    expected_quantities={"binance": binance_exit_qty, "bybit": y_filled, "hyperliquid": h_filled},
+                    sides={"binance": "sell", "bybit": "buy", "hyperliquid": "buy"},
+                    order_ids=partial_oids,
                 )
+                b_idx = _aggregate_fills(partial_fills.get("binance") or [], venue="binance", side="sell", symbol=symbol)[0]
+                b_done = b_idx
                 if "binance" in exit_orders:
-                    b_idx = _aggregate_fills(partial_fills.get("binance") or [], venue="binance", side="sell", symbol=symbol)[0]
-                    b_done = max(b_idx, _binance_ioc_filled_quantity(exit_orders["binance"]))
+                    b_done = max(b_done, _binance_ioc_filled_quantity(exit_orders["binance"]))
                     if b_done <= 0 and not exit_orders["binance"]:
                         b_done = binance_exit_qty
-                    known_open["binance"] = max(Decimal("0"), binance_position_qty - b_done)
-                if "bybit" in exit_orders:
-                    y_idx = _aggregate_fills(partial_fills.get("bybit") or [], venue="bybit", side="buy", symbol=perp)[0]
-                    y_done = max(y_idx, _bybit_ioc_filled_quantity(exit_orders["bybit"]))
-                    known_open["bybit"] = max(Decimal("0"), y_filled - y_done)
-                if "hyperliquid" in exit_orders:
-                    h_idx = _aggregate_fills(partial_fills.get("hyperliquid") or [], venue="hyperliquid", side="buy", symbol=asset)[0]
-                    h_done = max(h_idx, _hyperliquid_ioc_filled_quantity(exit_orders["hyperliquid"]))
-                    known_open["hyperliquid"] = max(Decimal("0"), h_filled - h_done)
+                rem_bn = max(Decimal("0"), binance_position_qty - b_done)
+                if hasattr(self.binance, "account"):
+                    try:
+                        cur_bn_after = _binance_free_balance(self.binance.account(), asset)
+                        rem_bn = min(rem_bn, max(Decimal("0"), cur_bn_after - pre_bn_qty))
+                    except Exception:
+                        pass
+                known_open["binance"] = rem_bn
+                y_idx = _aggregate_fills(partial_fills.get("bybit") or [], venue="bybit", side="buy", symbol=perp)[0]
+                y_done = max(y_idx, _bybit_ioc_filled_quantity(exit_orders["bybit"])) if "bybit" in exit_orders else y_idx
+                known_open["bybit"] = max(Decimal("0"), y_filled - y_done)
+                h_idx = _aggregate_fills(partial_fills.get("hyperliquid") or [], venue="hyperliquid", side="buy", symbol=asset)[0]
+                h_done = max(h_idx, _hyperliquid_ioc_filled_quantity(exit_orders["hyperliquid"])) if "hyperliquid" in exit_orders else h_idx
+                known_open["hyperliquid"] = max(Decimal("0"), h_filled - h_done)
                 raise next(iter(exit_errors.values()))
             exit_oids: dict[str, str | None] = {
                 "binance": _extract_venue_order_id("binance", exit_orders["binance"]),

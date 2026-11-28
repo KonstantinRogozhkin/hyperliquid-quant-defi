@@ -294,6 +294,28 @@ export function AnalyticsRiskTab({
   const risk = analytics?.risk_exposure;
   const dayUnit = t("d", "д");
   const modeLabel = feeMode === "gross" ? t("GROSS", "БРУТТО") : t("NET", "НЕТТО");
+  const catLabel = (cat: string): string => {
+    if (lang !== "ru") return cat;
+    const map: Record<string, string> = {
+      "Multi-Strategy": "Мульти-стратегия",
+      "Market Neutral": "Рыночно-нейтральная",
+      "Multi-Factor": "Мульти-факторная",
+      "Execution Validation": "Проверка исполнения",
+      "Live Testnet": "Живой Testnet",
+      "Vault Benchmark": "Бенчмарк хранилища",
+      Benchmark: "Бенчмарк",
+    };
+    return map[cat] ?? cat;
+  };
+  const feeLabel = (fs: string): string => {
+    if (lang !== "ru" || !fs) return fs;
+    return fs
+      .replace("mgmt", "упр.")
+      .replace("perf (HWM)", "за результат (HWM)")
+      .replace("perf", "за результат")
+      .replace("Zero fees", "Без комиссий")
+      .replace("Execution fees only", "Только биржевые комиссии");
+  };
 
   return (
     <div className="stack">
@@ -406,7 +428,7 @@ export function AnalyticsRiskTab({
             >
               {categories.map((c) => (
                 <option key={c} value={c}>
-                  {c === "ALL" ? t("All Categories", "Все категории") : c}
+                  {c === "ALL" ? t("All Categories", "Все категории") : catLabel(c)}
                 </option>
               ))}
             </select>
@@ -495,10 +517,10 @@ export function AnalyticsRiskTab({
                   <tr key={r.id}>
                     <td>
                       <strong>{r.name}</strong>
-                      <div className="section-sub">{r.fee_schedule}</div>
+                      <div className="section-sub">{feeLabel(r.fee_schedule)}</div>
                     </td>
                     <td>
-                      <span className={`badge ${r.is_benchmark ? "badge-warn" : "badge-cyan"}`}>{r.category}</span>
+                      <span className={`badge ${r.is_benchmark ? "badge-warn" : "badge-cyan"}`}>{catLabel(r.category)}</span>
                     </td>
                     {(["7d", "30d", "ytd", "all_time"] as const).map((k) => {
                       const val = h[k];

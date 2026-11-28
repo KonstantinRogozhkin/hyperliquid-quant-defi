@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnalyticsRiskTab } from "./components/AnalyticsRiskTab";
+import { CapitalPaybackTab } from "./components/CapitalPaybackTab";
 import { EquityCurveChart, KappaCalibrationChart } from "./components/Charts";
 import { KpiLabel, SectionTitle, Th, Tip } from "./components/Tooltip";
 import { LangProvider, LangToggle, useLang, type Lang } from "./i18n";
 import type { AnalyticsPayload, BuildInfo, CoinAttributionRow, OverviewPayload, SettlementStat } from "./types";
 
-type TabId = "overview" | "analytics" | "frontier" | "crossdex" | "onchain" | "execution" | "ops";
+type TabId = "overview" | "analytics" | "payback" | "frontier" | "crossdex" | "onchain" | "execution" | "ops";
 
 const TABS: Array<{ id: TabId; en: string; ru: string }> = [
   { id: "overview", en: "Overview & Metamodel", ru: "Обзор и метамодель" },
   { id: "analytics", en: "Analytics & Risk", ru: "Аналитика и риски" },
+  { id: "payback", en: "Capital & Payback", ru: "Окупаемость и капитал" },
   { id: "frontier", en: "HIP-3 · Boros · Yield", ru: "HIP-3 · Boros · Доходность" },
   { id: "crossdex", en: "5-DEX & Paper", ru: "5-DEX и paper" },
   { id: "onchain", en: "On-Chain Alpha", ru: "On-chain альфа" },
@@ -368,7 +370,9 @@ function Desk() {
   }, [data]);
 
   const crossDexFiltered = useMemo(() => {
-    return (data?.cross_dex_all ?? []).filter((r) => r.spread_apr_pct >= crossDexMinApr);
+    const rows = data?.cross_dex_all ?? [];
+    if (crossDexMinApr <= 0) return rows;
+    return rows.filter((r) => (num(r.spread_apr_pct) ?? -Infinity) >= crossDexMinApr);
   }, [data, crossDexMinApr]);
 
   const { settlementFiltered, verifiedSettlementSet } = useMemo(() => {
@@ -457,6 +461,22 @@ function Desk() {
     ? (data.attribution.adl_warnings as string[]).filter(Boolean)
     : [];
   const tnRisk = data?.testnet_risk ?? null;
+  const tnRiskNewer =
+    tnRisk !== null &&
+    (!data?.attribution ||
+      ((num(tnRisk.observed_at_ms) ?? 0) > 0 &&
+        (num(tnRisk.observed_at_ms) ?? 0) > (num(data?.attribution?.observed_at_ms) ?? 0)));
+  const liveTnEquityUsd = tnRiskNewer
+    ? (num(tnRisk.oracle_adjusted_equity_usd) ?? num(tnRisk.equity_usd) ?? data?.attribution?.equity_usd)
+    : data?.attribution?.equity_usd;
+  const liveTnOpenPos = tnRiskNewer
+    ? (num(tnRisk.open_positions) ?? data?.attribution?.open_positions_count)
+    : data?.attribution?.open_positions_count;
+  const primaryPayback = useMemo(() => {
+    const pb = data?.payback;
+    if (!pb?.strategies?.length) return null;
+    return pb.strategies.find((s) => s.strategy_id === pb.primary_strategy_id) ?? pb.strategies[0];
+  }, [data]);
 
   return (
     <div className="app-shell">
@@ -528,8 +548,47 @@ function Desk() {
             <AnalyticsRiskTab analytics={analytics} overview={data} analyticsError={analyticsError} />
           )}
 
+          {tab === "payback" && <CapitalPaybackTab payback={data?.payback} overview={data} />}
+
           {tab === "overview" && (
             <div className="stack">
+              {primaryPayback && (
+                <section className="payback-strip" data-testid="overview-payback-strip">
+                  <div className="payback-strip-metrics">
+                    <span>
+                      <strong>{lang === "ru" ? primaryPayback.label_ru : primaryPayback.label_en}:</strong>{" "}
+                      <span className="mono">
+                        {fmtUsd(primaryPayback.current_equity_usd)} / {fmtUsd(primaryPayback.starting_capital_usd, 0)}
+                      </span>
+                    </span>
+                    <span className="mono">
+                      {primaryPayback.status_code === "in_profit" ? (
+                        <span className="pos">
+                          {t("Surplus", "Сверх старта")} +{fmtUsd(primaryPayback.profit_above_start_usd)}
+                        </span>
+                      ) : (
+                        <span className="warn">
+                          {t("To breakeven", "До нуля")} +{fmtUsd(primaryPayback.breakeven_required_usd)}
+                        </span>
+                      )}
+                    </span>
+                    <span className={`mono ${signCls(primaryPayback.net_carry_per_day_usd)}`}>
+                      {t("Pace", "Скорость")}:{" "}
+                      {primaryPayback.net_carry_per_day_usd >= 0 ? "+" : ""}
+                      {fmtUsd(primaryPayback.net_carry_per_day_usd)}/{t("d", "д")} (
+                      {fmtPct(primaryPayback.current_net_apr_pct, 1)} APR)
+                    </span>
+                    <span className="mono">
+                      {lang === "ru" ? primaryPayback.status_ru : primaryPayback.status_en} ·{" "}
+                      {t("Fees recovered", "Отбито комиссий")} {primaryPayback.fees_recovered_pct.toFixed(0)}%
+                    </span>
+                  </div>
+                  <button type="button" className="btn btn-sm" onClick={() => setTab("payback")}>
+                    {t("Capital & Payback →", "Окупаемость и капитал →")}
+                  </button>
+                </section>
+              )}
+
               <section className="kpi-grid">
                 <div className="card">
                   <KpiLabel k="kpiMetaEquity" />
@@ -541,7 +600,7 @@ function Desk() {
                 </div>
                 <div className="card">
                   <KpiLabel k="kpiTestnetEquity" />
-                  <div className="kpi-value">{fmtUsd(data?.attribution?.equity_usd)}</div>
+                  <div className="kpi-value">{fmtUsd(liveTnEquityUsd)}</div>
                   <div className="kpi-sub">
                     {t("Maker", "Мейкер")} {fmtPct(data?.attribution?.maker_volume_share_pct, 1, false)} ·{" "}
                     {t("ALO Fill", "Исп. ALO")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)}
@@ -1173,7 +1232,17 @@ function Desk() {
                             <td className="num">{fmtUsd(pos.leg_notional_usd, 0)}</td>
                             <td className="num">{fx(pos.hours_held, 1, t("h", "ч"))}</td>
                             <td className="num">{fmtPct(pos.entry_spread_apr_pct, 1)}</td>
-                            <td className={`num ${pos.live_spread_apr_pct >= 10 ? "pos" : pos.live_spread_apr_pct < 0 ? "neg" : "warn"}`}>
+                            <td
+                              className={`num ${
+                                num(pos.live_spread_apr_pct) === null
+                                  ? "muted"
+                                  : pos.live_spread_apr_pct >= 10
+                                    ? "pos"
+                                    : pos.live_spread_apr_pct < 0
+                                      ? "neg"
+                                      : "warn"
+                              }`}
+                            >
                               {fmtPct(pos.live_spread_apr_pct, 1)}
                             </td>
                             <td className="num">{fmtBps(pos.entry_exec_basis_bps, 2)}</td>
@@ -1613,9 +1682,9 @@ function Desk() {
               <section className="kpi-grid">
                 <div className="card">
                   <KpiLabel k="kpiTnEquity" />
-                  <div className="kpi-value">{fmtUsd(data?.attribution?.equity_usd)}</div>
+                  <div className="kpi-value">{fmtUsd(liveTnEquityUsd)}</div>
                   <div className="kpi-sub">
-                    {t("Open pos", "Открыто поз.")}: {String(data?.attribution?.open_positions_count ?? "—")} ·{" "}
+                    {t("Open pos", "Открыто поз.")}: {String(liveTnOpenPos ?? "—")} ·{" "}
                     {t("Fills", "Исполнений")}: {String(data?.attribution?.total_fills ?? "—")}
                   </div>
                 </div>
@@ -1852,6 +1921,9 @@ function Desk() {
                                 : "",
                               rec.oracle_band_blocked_coins?.length
                                 ? `${t("oracle band blocked", "блок расх. оракула")}: ${rec.oracle_band_blocked_coins.join(", ")}`
+                                : "",
+                              rec.thin_book_blocked_coins?.length
+                                ? `${t("thin book blocked", "блок тонкого стакана")}: ${rec.thin_book_blocked_coins.join(", ")}`
                                 : "",
                               rec.skipped_unquoted_coins?.length
                                 ? `${t("skipped (no BBO)", "пропущено (нет BBO)")}: ${rec.skipped_unquoted_coins.join(", ")}`

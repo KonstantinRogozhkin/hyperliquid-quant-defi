@@ -751,7 +751,7 @@ class WorkerScheduler:
                     ).replace(tzinfo=timezone.utc)
                 except ValueError:
                     pass
-            prior_alerted = bool(prev.get("alerted_failed")) or restored_state == "failed"
+            prior_alerted = bool(prev["alerted_failed"]) if "alerted_failed" in prev else (restored_state == "failed")
             if prior_alerted and enabled:
                 self._alerted_failed_jobs.add(job.name)
             prev_alert_utc = prev.get("last_failure_alert_utc")
@@ -1171,7 +1171,7 @@ class WorkerScheduler:
             healthy_finish = exit_code == 0 or degraded_retained
             with self._status_lock:
                 entry = self._state[job.name]
-                was_failed = prev_failed or (job.name in self._alerted_failed_jobs)
+                was_failed = (job.name in self._alerted_failed_jobs) or prev_failed
                 entry["state"] = "ok" if healthy_finish else ("interrupted" if interrupted else "failed")
                 entry["last_finished_at_utc"] = end_utc_str
                 entry["last_exit_code"] = exit_code
@@ -1191,13 +1191,9 @@ class WorkerScheduler:
                         entry["alerted_failed"] = False
                 elif not interrupted:
                     entry["runs_failed"] = int(entry["runs_failed"]) + 1
-                    if not self.telegram_enabled:
-                        self._alerted_failed_jobs.add(job.name)
-                        entry["alerted_failed"] = True
+                    entry["alerted_failed"] = job.name in self._alerted_failed_jobs
                 else:
-                    # Preserve prior failure memory across a shutdown interruption so the next ok run sends recovery.
-                    if prev_failed:
-                        self._alerted_failed_jobs.add(job.name)
+                    # Preserve prior failure-alert memory across a shutdown interruption.
                     entry["alerted_failed"] = job.name in self._alerted_failed_jobs
                 final_err = entry["last_error"]
             print(f"[hl-worker] finished {job.name} rc={exit_code} in {duration:.1f}s", flush=True)
@@ -1315,7 +1311,7 @@ class WorkerScheduler:
                 wall_ok = last_dt is None or (now_dt - last_dt).total_seconds() >= self.alert_cooldown_s
                 if mono_ok and wall_ok:
                     should_send = True
-            elif was_failed:
+            elif was_failed and job.name in self._alerted_failed_jobs:
                 should_send = True
                 recovered = True
         if not should_send:

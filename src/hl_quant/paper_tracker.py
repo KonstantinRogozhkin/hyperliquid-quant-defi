@@ -662,10 +662,39 @@ def run_paper_tick(
                 pre_trade_legs[coin] = _cex_legs(p)
 
         # 2. Compute new target weights (with optional micro-turnover deadband) and L2-priced costs
-        raw_targets = {c: t for c, t in all_raw_targets.items() if c not in stale_excluded}
+        # Never open a fresh coin or add a new CEX hedge leg onto a dead live feed; if an already-held
+        # coin tries to switch/add an unquotable CEX venue, retain its existing held legs untouched.
+        raw_targets: dict[str, dict[str, Any]] = {}
+        live_frozen_coins: set[str] = set()
+        for c, t in all_raw_targets.items():
+            if c in stale_excluded:
+                continue
+            if _live_feed_ok(c):
+                raw_targets[c] = t
+            elif c in prev_pos:
+                old_p = prev_pos[c]
+                old_legs = pre_trade_legs[c]
+                if set(_cex_legs(t)).issubset(set(old_legs)):
+                    raw_targets[c] = t
+                else:
+                    live_frozen_coins.add(c)
+                    raw_targets[c] = {
+                        "hl_weight": round(pre_trade_hw[c], 6),
+                        "cex_legs": {v: round(w, 6) for v, w in old_legs.items()},
+                        "cex_weight": round(sum(old_legs.values()), 6),
+                        "cex_venue": old_p.get("cex_venue") or t.get("cex_venue") or "",
+                    }
+        for c in prev_pos:
+            if c not in raw_targets and c not in all_raw_targets and c not in stale_excluded and not _live_feed_ok(c):
+                # Allow full exit when feed is down only if offline (cex_mid_prices is None); otherwise
+                # held_missing at the top of run_paper_tick already handles missing held feeds.
+                pass
         targets: dict[str, dict[str, Any]] = {}
-        untouched_coins: set[str] = set()
+        untouched_coins: set[str] = set(live_frozen_coins)
         for coin, t in raw_targets.items():
+            if coin in live_frozen_coins:
+                targets[coin] = t
+                continue
             if rebalance_deadband_weight > 0.0 and coin in prev_pos:
                 old_p = prev_pos[coin]
                 old_hw = pre_trade_hw[coin]

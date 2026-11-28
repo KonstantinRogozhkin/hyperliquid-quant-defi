@@ -32,17 +32,31 @@ from hl_quant import hl_testnet_risk as risk  # noqa: E402
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
+def _strip_inline_comment(val: str) -> str:
+    s = val.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
+        return s[1:-1]
+    for i, ch in enumerate(s):
+        if ch == "#" and (i == 0 or s[i - 1].isspace()):
+            return s[:i].strip()
+    return s
+
+
 def _load_dotenv(path: Path) -> None:
     if not path.is_file():
         return
-    for raw in path.read_text().splitlines():
+    for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") or line.startswith("export\t"):
+            line = line[6:].strip()
+        if "=" not in line:
             continue
         k, v = line.split("=", 1)
         k = k.strip()
         if k and not os.environ.get(k):
-            os.environ[k] = v.strip().strip('"').strip("'")
+            os.environ[k] = _strip_inline_comment(v)
 
 
 @app.command()
@@ -56,11 +70,18 @@ def main(
         None,
         help="Probe-owned all-time peak/max-drawdown tracker (defaults to hwm_state.parent / hl_testnet_drawdown.json)",
     ),
-    max_capital_loss_pct: float = typer.Option(
-        ex.RiskLimits().max_capital_loss_pct, help="Executor capital-floor limit, for headroom reporting only"
+    max_capital_loss_pct: float | None = typer.Option(
+        None, help="Executor capital-floor limit, for headroom reporting only"
     ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
+    eff_max_cap_loss = max_capital_loss_pct
+    if eff_max_cap_loss is None:
+        raw_env_cap = os.getenv("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
+        try:
+            eff_max_cap_loss = float(raw_env_cap) if raw_env_cap else ex.RiskLimits().max_capital_loss_pct
+        except ValueError:
+            eff_max_cap_loss = ex.RiskLimits().max_capital_loss_pct
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     if not account_addr:
         raise typer.BadParameter("HL_TESTNET_ACCOUNT_ADDRESS is required for the Testnet risk probe")
@@ -122,10 +143,16 @@ def main(
                     else 0.0
                 )
                 base_max_gross = max(0.0, min(0.90, limits.max_gross_leverage) - mm_gross_w)
+                raw_alt_env = os.getenv("HL_TESTNET_MAX_ALT_WEIGHT", "").strip()
+                try:
+                    alt_cap = float(raw_alt_env) if raw_alt_env else 0.08
+                except ValueError:
+                    alt_cap = 0.08
                 target_weights = ex.neutralize_target_weights(
                     raw_targets,
                     max_gross=base_max_gross,
                     max_single_coin_weight=limits.max_single_coin_weight,
+                    max_alt_coin_weight=alt_cap,
                 )
         except Exception:
             target_weights = None
@@ -227,7 +254,7 @@ def main(
     )
     capital_base = cur_net_flow if cur_net_flow is not None else raw_prev_net_flow
     snapshot.update(
-        risk.capital_floor_fields(tracker_eq, capital_base, max_capital_loss_pct=max_capital_loss_pct)
+        risk.capital_floor_fields(tracker_eq, capital_base, max_capital_loss_pct=eff_max_cap_loss)
     )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     tmp = output_json.with_name(f".{output_json.name}.{os.getpid()}.{threading.get_ident()}.tmp")

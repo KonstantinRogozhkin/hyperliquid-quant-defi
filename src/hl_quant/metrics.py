@@ -1171,33 +1171,39 @@ def render_prometheus_metrics(
             beta_btc=beta,
         )
 
-    if isinstance(attr, dict):
-        attr_ms = _obs_ms(attr)
+    if isinstance(attr, dict) or isinstance(risk, dict):
+        attr_d = attr if isinstance(attr, dict) else {}
+        attr_ms = _obs_ms(attr_d) if attr_d else None
         risk_ms = _obs_ms(risk) if isinstance(risk, dict) else None
         risk_newer = isinstance(risk, dict) and (
-            (risk_ms is not None and (attr_ms is None or risk_ms > attr_ms))
+            not attr_d
+            or (risk_ms is not None and (attr_ms is None or risk_ms > attr_ms))
             or (risk_ms is None and attr_ms is None)
         )
         eq_risk = _num(risk.get("equity_usd")) if (risk_newer and isinstance(risk, dict)) else None
-        eq = eq_risk if eq_risk is not None else (_num(attr.get("equity_usd")) or 0.0)
-        attr_net_pnl = _num(attr.get("net_attributed_pnl_usd")) or 0.0
-        dep_sc = _num(attr.get("deposited_capital_usd"))
-        net_flow_attr = _num(attr.get("net_external_flow_usd"))
-        acct_ret = _num(attr.get("account_return_pct"))
+        eq = eq_risk if eq_risk is not None else (_num(attr_d.get("equity_usd")) or 0.0)
+        attr_net_pnl = _num(attr_d.get("net_attributed_pnl_usd")) or 0.0
+        dep_sc = _num(attr_d.get("deposited_capital_usd"))
+        if (dep_sc is None or dep_sc <= 0.0) and isinstance(risk, dict):
+            dep_sc = _num(risk.get("capital_base_usd"))
+        net_flow_attr = _num(attr_d.get("net_external_flow_usd"))
+        if net_flow_attr is None and isinstance(risk, dict) and _num(risk.get("capital_base_usd")) is not None:
+            net_flow_attr = _num(risk.get("capital_base_usd"))
+        acct_ret = _num(attr_d.get("account_return_pct"))
         if dep_sc is not None and dep_sc > 0.0:
             sc = round(dep_sc, 4)
             if net_flow_attr is not None:
                 net_pnl = round(eq - net_flow_attr, 4)
             elif acct_ret is not None and not risk_newer:
                 net_pnl = round(sc * (acct_ret / 100.0), 4)
-            elif acct_ret is not None and _num(attr.get("equity_usd")) is not None:
-                implied_flow = (_num(attr.get("equity_usd")) or 0.0) - sc * (acct_ret / 100.0)
+            elif acct_ret is not None and _num(attr_d.get("equity_usd")) is not None:
+                implied_flow = (_num(attr_d.get("equity_usd")) or 0.0) - sc * (acct_ret / 100.0)
                 net_pnl = round(eq - implied_flow, 4)
             else:
                 net_pnl = round(eq - sc, 4)
             ret = round(net_pnl / sc * 100.0, 4) if (risk_newer or acct_ret is None) else round(acct_ret, 4)
         else:
-            attr_eq = _num(attr.get("equity_usd"))
+            attr_eq = _num(attr_d.get("equity_usd"))
             base_eq = attr_eq if attr_eq is not None else eq
             sc = round(max(base_eq - attr_net_pnl, 1.0), 4)
             net_pnl = round(eq - sc, 4) if risk_newer else attr_net_pnl
@@ -1205,13 +1211,13 @@ def render_prometheus_metrics(
         pos_cnt = (
             int(_num(risk.get("open_positions")) or 0)
             if (risk_newer and isinstance(risk, dict) and _num(risk.get("open_positions")) is not None)
-            else int(_num(attr.get("open_positions_count")) or 0)
+            else int(_num(attr_d.get("open_positions_count")) or 0)
         )
-        tot_notional = sum(abs(_num(c.get("position_usd")) or 0.0) for c in (attr.get("per_coin") or []) if isinstance(c, dict))
+        tot_notional = sum(abs(_num(c.get("position_usd")) or 0.0) for c in (attr_d.get("per_coin") or []) if isinstance(c, dict))
         lev_risk = _num(risk.get("gross_leverage")) if (risk_newer and isinstance(risk, dict)) else None
         lev_val = round(lev_risk, 4) if lev_risk is not None else (round(tot_notional / max(eq, 1.0), 3) if eq > 0 else 0.0)
-        liq_w = len(attr.get("liq_warnings") or [])
-        adl_w = len(attr.get("adl_warnings") or [])
+        liq_w = len(attr_d.get("liq_warnings") or [])
+        adl_w = len(attr_d.get("adl_warnings") or [])
         dd_risk = _num(risk.get("drawdown_pct")) if (risk_newer and isinstance(risk, dict)) else None
         if eq <= 0.0 and testnet_hwm_val is not None and testnet_hwm_val > 0.0:
             testnet_dd = 100.0
@@ -1227,6 +1233,12 @@ def render_prometheus_metrics(
         all_time_dd = _num(risk.get("max_drawdown_pct")) if isinstance(risk, dict) else None
         testnet_cur_dd = round(max(testnet_dd, peak_dd), 4) if (peak_dd is not None and risk_newer) else testnet_dd
         testnet_max_dd = round(max(testnet_dd, testnet_cur_dd, all_time_dd or 0.0), 4)
+        _, _, tn_sh90, tn_beta = _lb_fields("testnet_alo_live", ret)
+        tn_share = (
+            max(0.0, round(1.0 + ret / 100.0, 6))
+            if (net_flow_attr is not None and dep_sc is not None and dep_sc > 0.0 and abs(net_flow_attr - dep_sc) > 1e-6)
+            else (round(eq / sc, 6) if sc > 0 else 1.0)
+        )
         total_open_pos += pos_cnt
         _emit_strategy_row(
             b,
@@ -1239,14 +1251,16 @@ def render_prometheus_metrics(
             return_pct=ret,
             net_return_pct=ret,
             net_pnl_usd=net_pnl,
-            funding_pnl_usd=_num(attr.get("funding_pnl_usd")) or 0.0,
-            costs_usd=abs(_num(attr.get("fees_usd")) or 0.0),
+            funding_pnl_usd=_num(attr_d.get("funding_pnl_usd")) or 0.0,
+            costs_usd=abs(_num(attr_d.get("fees_usd")) or 0.0),
             live_apr_pct=0.0,
             open_positions=pos_cnt,
             leverage=lev_val,
             max_dd_pct=testnet_max_dd,
-            share_price=round(eq / sc, 6) if sc > 0 else 1.0,
+            share_price=tn_share,
             current_dd_pct=0.0 if testnet_frozen_disabled else testnet_cur_dd,
+            sharpe_90d=tn_sh90,
+            beta_btc=tn_beta,
         )
 
     if hlp_apr_val is not None or hlp_tvl_val is not None:

@@ -277,8 +277,9 @@ def _simulate_on_union(panel: pd.DataFrame, union_idx: pd.Index, params: Params,
     if "hl_close" in sub.columns and "cex_close" in sub.columns:
         valid = sub["hl_close"].replace(0.0, np.nan).notna() & sub["cex_close"].replace(0.0, np.nan).notna()
         if valid.any():
+            first_valid = int(sub.index[valid][0])
             last_valid = int(sub.index[valid][-1])
-            sub = sub[sub.index <= last_valid]
+            sub = sub[(sub.index >= first_valid) & (sub.index <= last_valid)]
         else:
             sub = sub.iloc[0:0]
     if sub.empty:
@@ -290,14 +291,15 @@ def _simulate_on_union(panel: pd.DataFrame, union_idx: pd.Index, params: Params,
                 "basis_pnl": 0.0,
                 "cost_pnl": 0.0,
                 "ret": 0.0,
+                "tradable": 0.0,
             },
             index=union_idx,
         )
-    sim_active = simulate(sub, params, costs)
+    sim_active = simulate(sub, params, costs).assign(tradable=1.0)
     if sim_active.index.equals(union_idx):
         return sim_active
     aligned = sim_active.reindex(union_idx)
-    for col in ("position", "funding_pnl", "basis_pnl", "cost_pnl", "ret"):
+    for col in ("position", "funding_pnl", "basis_pnl", "cost_pnl", "ret", "tradable"):
         aligned[col] = aligned[col].fillna(0.0)
     return aligned
 
