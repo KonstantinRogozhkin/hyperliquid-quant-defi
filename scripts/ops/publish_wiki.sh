@@ -15,18 +15,20 @@ fi
 # (one click on https://github.com/KonstantinRogozhkin/hyperliquid-quant-defi/wiki/_new).
 SCRIPT_PATH="${0:A}"
 ROOT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/../.." && pwd)"
-WIKI_URL="https://github.com/KonstantinRogozhkin/hyperliquid-quant-defi.wiki.git"
-TMP_DIR="/tmp/hl_quant_wiki_pub_$$"
+WIKI_URL="${HL_WIKI_URL:-https://github.com/KonstantinRogozhkin/hyperliquid-quant-defi.wiki.git}"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hl_quant_wiki_pub.XXXXXX")"
+WIKI_DIR="${TMP_DIR}/repo"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-git clone "${WIKI_URL}" "${TMP_DIR}"
-cp "${ROOT_DIR}"/docs/wiki/*.md "${TMP_DIR}/"
-cd "${TMP_DIR}"
+git clone "${WIKI_URL}" "${WIKI_DIR}"
+rm -f "${WIKI_DIR}"/*.md
+cp "${ROOT_DIR}"/docs/wiki/*.md "${WIKI_DIR}/"
+cd "${WIKI_DIR}"
 git add -A
 if git diff --cached --quiet; then
   echo "Wiki is already up to date."
   exit 0
 fi
 git commit -m "docs(wiki): sync technical documentation from docs/wiki"
-git push origin master
+git push origin HEAD
 echo "Published wiki pages to ${WIKI_URL}"

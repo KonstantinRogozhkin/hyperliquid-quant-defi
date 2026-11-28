@@ -39,22 +39,43 @@ def _require_env(name: str) -> str:
     return val
 
 
+_SECRET_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+_SECRET_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+
+
+def _redact_snippet(text: str) -> str:
+    s = _SECRET_TOKEN_RE.sub("bot[REDACTED]", text)
+    return _SECRET_HEX64_RE.sub("0x[REDACTED_KEY]", s)
+
+
 def upsert_env_var(env_text: str, key: str, value: str) -> str:
     """Replace ``KEY=...`` in Dokploy dotenv text or append it cleanly without touching other keys."""
-    pattern = re.compile(rf"(?m)^{re.escape(key)}=.*$")
+    pattern = re.compile(rf"(?m)^[ \t]*(?:export[ \t]+)?{re.escape(key)}[ \t]*=[^\r\n]*$")
     line = f"{key}={value}"
-    if pattern.search(env_text):
-        return pattern.sub(line, env_text, count=1)
+    matches = list(pattern.finditer(env_text))
+    if matches:
+        replaced = False
+        out_lines: list[str] = []
+        for raw_ln in env_text.splitlines(keepends=True):
+            stripped = raw_ln.rstrip("\r\n")
+            eol = raw_ln[len(stripped) :]
+            if pattern.fullmatch(stripped):
+                if not replaced:
+                    out_lines.append(f"{line}{eol}")
+                    replaced = True
+            else:
+                out_lines.append(raw_ln)
+        return "".join(out_lines)
     if env_text and not env_text.endswith("\n"):
         return f"{env_text}\n{line}\n"
     return f"{env_text}{line}\n"
 
 
 def extract_env_var(env_text: str, key: str) -> str | None:
-    match = re.search(rf"(?m)^\s*{re.escape(key)}\s*=\s*(.*)$", env_text or "")
-    if not match:
+    matches = list(re.finditer(rf"(?m)^[ \t]*(?:export[ \t]+)?{re.escape(key)}[ \t]*=[ \t]*(.*)$", env_text or ""))
+    if not matches:
         return None
-    raw = match.group(1).strip()
+    raw = matches[-1].group(1).strip()
     if not raw:
         return ""
     if raw[0] in ('"', "'"):
@@ -96,7 +117,9 @@ class DokployClient:
             try:
                 err_body = exc.read()
                 if err_body:
-                    snippet = err_body.decode("utf-8", errors="replace").strip().replace("\n", " ")[:200]
+                    snippet = _redact_snippet(
+                        err_body.decode("utf-8", errors="replace").strip().replace("\n", " ")[:200]
+                    )
             except Exception:
                 snippet = ""
             detail = f"HTTP {exc.code}" + (f": {snippet}" if snippet else "")
@@ -185,14 +208,16 @@ def _worker_heartbeat_is_fresh(raw_ts: object, *, max_age_s: float = 300.0) -> b
     for fmt in ("%Y-%m-%d %H:%M:%S UTC", "%Y-%m-%d %H:%M UTC"):
         try:
             dt = datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
-            return (datetime.now(tz=timezone.utc) - dt).total_seconds() <= max_age_s
+            age_s = (datetime.now(tz=timezone.utc) - dt).total_seconds()
+            return -60.0 <= age_s <= max_age_s
         except ValueError:
             continue
     try:
         dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return (datetime.now(tz=timezone.utc) - dt).total_seconds() <= max_age_s
+        age_s = (datetime.now(tz=timezone.utc) - dt).total_seconds()
+        return -60.0 <= age_s <= max_age_s
     except ValueError:
         return False
 

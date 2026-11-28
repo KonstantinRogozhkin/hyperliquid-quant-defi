@@ -219,19 +219,18 @@ def fetch_lighter_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
         mid = item.get("market_id")
         if not sym or mid is None or int(mid) not in fund_by_mid:
             continue
-        bid = _f(
-            item.get("best_bid_price")
-            or item.get("best_bid")
-            or item.get("bid_price")
-            or item.get("bid")
+        bid = next(
+            (v for v in (_f(item.get(k)) for k in ("best_bid_price", "best_bid", "bid_price", "bid")) if v > 0),
+            0.0,
         )
-        ask = _f(
-            item.get("best_ask_price")
-            or item.get("best_ask")
-            or item.get("ask_price")
-            or item.get("ask")
+        ask = next(
+            (v for v in (_f(item.get(k)) for k in ("best_ask_price", "best_ask", "ask_price", "ask")) if v > 0),
+            0.0,
         )
-        mark_cand = _f(item.get("mark_price") or item.get("index_price"))
+        mark_cand = next(
+            (v for v in (_f(item.get(k)) for k in ("mark_price", "index_price")) if v > 0),
+            0.0,
+        )
         sp_bps: float | None = None
         if bid > 0 and ask >= bid and (ask - bid) / (0.5 * (ask + bid)) <= 0.20:
             px = 0.5 * (bid + ask)
@@ -273,7 +272,7 @@ def fetch_extended_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
         if not name.endswith("-USD"):
             continue
         st = item.get("marketStats") or {}
-        px = _f(st.get("markPrice"), _f(st.get("lastPrice")))
+        px = _f(st.get("markPrice")) if _f(st.get("markPrice")) > 0 else _f(st.get("lastPrice"))
         if px <= 0:
             continue
         coin = _normalize_coin(name.split("-")[0])
@@ -482,7 +481,7 @@ def scan_cross_dex_opportunities(
 
         hourly_spread_bps = abs(h.funding_rate_h - o.funding_rate_h) * 1e4
         total_cost_bps = (
-            float(round_trip_fee_bps) + bridge_rebalance_drag_bps
+            float(round_trip_fee_bps) + float(bridge_rebalance_drag_bps)
             if round_trip_fee_bps is not None
             else default_round_trip_fee_bps(o.dex, bridge_drag_bps=bridge_rebalance_drag_bps)
         )
@@ -517,7 +516,7 @@ def enrich_opportunities_with_l2_depth(
     *,
     top_n: int = 12,
     round_trip_fee_bps: float | None = None,
-    bridge_drag_bps: float = 1.5,
+    bridge_drag_bps: float = 2.0,
     info_url: str = HL_INFO_URL,
 ) -> pd.DataFrame:
     """Fetch live L2 books on both venues for top-N rows and compute $10k/$50k executable entry & slippage."""

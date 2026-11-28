@@ -13,7 +13,9 @@ import App, {
   workerLiveness,
 } from "../App";
 import { signCls as riskSignCls } from "../components/AnalyticsRiskTab";
+import { MultiSeriesChart } from "../components/Charts";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { LangProvider, ruPlural } from "../i18n";
 import type { BuildInfo, OverviewPayload } from "../types";
 
 const BASE_SHA = "3b4d8f21aa5fa13082fec5635eedd0252989f3a1";
@@ -2154,5 +2156,31 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
     expect(screen.queryByText(/NaN tps/)).toBeNull();
     expect(screen.getByText(/— tps/)).toBeInTheDocument();
+  });
+
+  it("handles fractional Russian plurals, neutral near-zero returns, and tight-span Y-axis ticks", () => {
+    expect(ruPlural(21, "тик", "тика", "тиков")).toBe("тик");
+    expect(ruPlural(21.5, "день", "дня", "дней")).toBe("дня");
+    expect(ruPlural(Number.NaN, "тик", "тика", "тиков")).toBe("тиков");
+    expect(riskSignCls(-0.001, 2)).toBe("");
+
+    const { container } = render(
+      <LangProvider>
+        <MultiSeriesChart
+          series={[
+            {
+              id: "spot_perp",
+              name: "Spot+Perp",
+              color: "#10b981",
+              values: [0.0, 0.08, 0.16],
+              dates: ["2026-11-27T16:00:00Z", "2026-11-27T20:00:00Z", "2026-11-28T00:00:00Z"],
+            },
+          ]}
+          dates={["2026-11-27T16:00:00Z", "2026-11-27T20:00:00Z", "2026-11-28T00:00:00Z"]}
+        />
+      </LangProvider>,
+    );
+    expect(container.textContent).toContain("+0.16%");
+    expect(container.textContent).toContain("+0.08%");
   });
 });

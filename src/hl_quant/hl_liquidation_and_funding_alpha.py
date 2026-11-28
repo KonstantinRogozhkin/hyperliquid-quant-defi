@@ -407,7 +407,8 @@ def compute_hourly_settlement_microstructure(
                 continue
             else:
                 rate_t = funding_hourly
-            # Causal side decision at T-5m uses the most recent prior settled rate when present in history.
+            # Causal side decision at T-5m uses the prior settled rate f(T0 - 1h) when present in history
+            # (run_liquidation_and_funding_alpha_scan fetches startTime = start_ms - 1h so T0 - 1h is present).
             prev_rate = hist.get(ts - hour_ms)
             decision_rate = prev_rate if (prev_rate is not None and math.isfinite(prev_rate) and abs(prev_rate) > 0) else rate_t
             sgn_t = -1.0 if decision_rate > 0 else 1.0
@@ -592,7 +593,12 @@ async def run_liquidation_and_funding_alpha_scan(
                     fh = await _req_with_retry(
                         "POST",
                         info_url,
-                        json_body={"type": "fundingHistory", "coin": p["coin"], "startTime": start_ms, "endTime": now_ms},
+                        json_body={
+                            "type": "fundingHistory",
+                            "coin": p["coin"],
+                            "startTime": start_ms - 3_600_000,
+                            "endTime": now_ms,
+                        },
                     )
                     history = parse_funding_history(fh.json() if fh is not None and fh.status_code == 200 else [])
                     raw_candles = r.json() or []

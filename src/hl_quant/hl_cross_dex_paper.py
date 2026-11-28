@@ -734,10 +734,6 @@ def run_cross_dex_paper_tick(
     state["gross_notional_usd"] = gross_notional_usd
     state["gross_leverage"] = gross_leverage
 
-    tmp_st = state_path.with_suffix(".tmp.json")
-    tmp_st.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    tmp_st.replace(state_path)
-
     tick_row = {
         "ts_ms": ts_ms,
         "dt_hours": round(dt_hours, 3),
@@ -754,8 +750,13 @@ def run_cross_dex_paper_tick(
         "closed_count": sum(1 for t in trade_rows if t["action"] == "CLOSE"),
         "nav_guard_triggered": nav_guard_triggered,
     }
+    # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
     _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _append_parquet(state_dir / "trades.parquet", trade_rows)
+
+    tmp_st = state_path.with_suffix(".tmp.json")
+    tmp_st.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp_st.replace(state_path)
 
     return {
         "status": "ok",

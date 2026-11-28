@@ -414,6 +414,7 @@ def build_dashboard() -> dict[str, Any]:
                         [
                             {"id": "decimals", "value": 2},
                             {"id": "unit", "value": "suffix:x"},
+                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
                             {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": None}, {"color": "yellow", "value": 2.0}, {"color": "red", "value": 3.0}]}},
                         ],
                     ),
@@ -674,12 +675,17 @@ def build_dashboard() -> dict[str, Any]:
             next_id(),
             "Carry PnL Attribution — Cumulative Funding vs Basis MTM vs Costs (USD)",
             [
-                _target("A", "(hl_spot_perp_funding_usd or vector(0)) + (hl_spot_perp_hlp_yield_usd or vector(0))", legend="Spot+Perp Funding+HLP"),
+                _target("A", "(sum(hl_spot_perp_funding_usd) or vector(0)) + (sum(hl_spot_perp_hlp_yield_usd) or vector(0))", legend="Spot+Perp Funding+HLP"),
                 _target("B", "hl_hip3_paper_funding_usd", legend="HIP-3 Funding"),
                 _target("C", "hl_cross_dex_paper_funding_usd", legend="Cross-DEX Funding"),
                 _target(
                     "D",
-                    "-((hl_spot_perp_costs_usd or vector(0)) + (hl_hip3_paper_costs_usd or vector(0)) + (hl_cross_dex_paper_costs_usd or vector(0)))",
+                    "(sum(hl_spot_perp_basis_mtm_usd) or vector(0)) + (sum(hl_hip3_paper_basis_mtm_usd) or vector(0)) + (sum(hl_cross_dex_paper_basis_mtm_usd) or vector(0))",
+                    legend="Total Basis MTM",
+                ),
+                _target(
+                    "E",
+                    "-((sum(hl_spot_perp_costs_usd) or vector(0)) + (sum(hl_hip3_paper_costs_usd) or vector(0)) + (sum(hl_cross_dex_paper_costs_usd) or vector(0)))",
                     legend="Total Carry Costs",
                 ),
             ],
@@ -930,6 +936,7 @@ def build_dashboard() -> dict[str, Any]:
                         [
                             {"id": "unit", "value": "percent"},
                             {"id": "decimals", "value": 1},
+                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
                             {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "yellow", "value": 25}, {"color": "green", "value": 50}]}},
                         ],
                     ),
@@ -937,6 +944,7 @@ def build_dashboard() -> dict[str, Any]:
                         "ADL Rank",
                         [
                             {"id": "decimals", "value": 2},
+                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
                             {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": None}, {"color": "yellow", "value": 2.0}, {"color": "red", "value": 4.0}]}},
                         ],
                     ),

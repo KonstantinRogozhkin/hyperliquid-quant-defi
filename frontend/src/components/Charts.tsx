@@ -11,7 +11,8 @@ export interface SeriesLine {
 
 function parseDateMs(raw: string): number | null {
   if (!raw) return null;
-  const iso = raw.includes("T") ? raw : `${raw}T00:00:00Z`;
+  const trimmed = raw.trim();
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T00:00:00Z` : trimmed.replace(/ UTC$/, "Z");
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
 }
@@ -93,19 +94,23 @@ export function MultiSeriesChart({
         role="img"
         aria-label="Multi-strategy cumulative performance chart"
       >
-        {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
-          const y = pt + (height - pt - pb) * frac;
-          const rawTick = maxVal - span * frac;
-          const v = Math.abs(rawTick) < 0.05 ? 0 : rawTick;
-          return (
-            <g key={idx}>
-              <line x1={pl} y1={y} x2={width - pr} y2={y} stroke="#1e293b" strokeWidth="1" />
-              <text x={4} y={y + 3} fill="#94a3b8" fontSize="10" fontFamily="monospace">
-                {v >= 0 ? `+${v.toFixed(1)}%` : `${v.toFixed(1)}%`}
-              </text>
-            </g>
-          );
-        })}
+        {(() => {
+          const tickDigits = span < 0.04 ? 3 : span < 0.4 ? 2 : 1;
+          const zeroEps = 0.5 * Math.pow(10, -tickDigits);
+          return [0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
+            const y = pt + (height - pt - pb) * frac;
+            const rawTick = maxVal - span * frac;
+            const v = Math.abs(rawTick) < zeroEps ? 0 : rawTick;
+            return (
+              <g key={idx}>
+                <line x1={pl} y1={y} x2={width - pr} y2={y} stroke="#1e293b" strokeWidth="1" />
+                <text x={4} y={y + 3} fill="#94a3b8" fontSize="10" fontFamily="monospace">
+                  {v >= 0 ? `+${v.toFixed(tickDigits)}%` : `${v.toFixed(tickDigits)}%`}
+                </text>
+              </g>
+            );
+          });
+        })()}
         {zeroY !== null && (
           <line x1={pl} y1={zeroY} x2={width - pr} y2={zeroY} stroke="#475569" strokeDasharray="4 4" strokeWidth="1" />
         )}
@@ -190,7 +195,10 @@ export function OlsScatterChart({
   strategyName: string;
 }) {
   const { t } = useLang();
-  if (points.length < 3 || beta === null) {
+  const validPoints = points.filter(
+    (p) => Number.isFinite(p.factor_ret_pct) && Number.isFinite(p.strat_ret_pct),
+  );
+  if (validPoints.length < 3 || beta === null || !Number.isFinite(beta)) {
     return (
       <div className="muted">
         {t(
@@ -208,8 +216,8 @@ export function OlsScatterChart({
   const pt = 14;
   const pb = 28;
 
-  const xs = points.map((p) => p.factor_ret_pct);
-  const ys = points.map((p) => p.strat_ret_pct);
+  const xs = validPoints.map((p) => p.factor_ret_pct);
+  const ys = validPoints.map((p) => p.strat_ret_pct);
   const maxAbsX = Math.max(Math.max(...xs.map(Math.abs)), 0.5);
   const maxAbsY = Math.max(Math.max(...ys.map(Math.abs)), 0.25);
 
@@ -239,7 +247,7 @@ export function OlsScatterChart({
           strokeWidth="2"
         />
       )}
-      {points.map((p, idx) => (
+      {validPoints.map((p, idx) => (
         <circle key={idx} cx={sx(p.factor_ret_pct)} cy={sy(p.strat_ret_pct)} r="3.2" fill="#38bdf8" fillOpacity="0.8" />
       ))}
       <text x={pl} y={height - 6} fill="#94a3b8" fontSize="10" fontFamily="monospace">
@@ -320,10 +328,15 @@ export function EquityCurveChart({
           {t("Min", "Мин")} ${minVal.toLocaleString("en-US", { maximumFractionDigits: 2 })} · {t("Max", "Макс")} $
           {maxVal.toLocaleString("en-US", { maximumFractionDigits: 2 })}
         </span>
-        <span className={`mono ${pct > 0 ? "pos" : pct < 0 ? "neg" : ""}`}>
-          {pct >= 0 ? "+" : ""}
-          {pct.toFixed(3)}% ({tickSummary})
-        </span>
+        {(() => {
+          const normPct = Math.abs(pct) < 0.0005 ? 0 : pct;
+          return (
+            <span className={`mono ${normPct > 0 ? "pos" : normPct < 0 ? "neg" : ""}`}>
+              {normPct >= 0 ? "+" : ""}
+              {normPct.toFixed(3)}% ({tickSummary})
+            </span>
+          );
+        })()}
       </div>
     </div>
   );
@@ -331,7 +344,12 @@ export function EquityCurveChart({
 
 export function KappaCalibrationChart({ cal }: { cal: CoinCalibration }) {
   const { t } = useLang();
-  const curve = cal.depth_curve ?? [];
+  const curve = (cal.depth_curve ?? []).filter(
+    (c) =>
+      Number.isFinite(c.delta_bps) &&
+      Number.isFinite(c.lambda_per_sec) &&
+      Number.isFinite(c.fitted_lambda),
+  );
   if (curve.length === 0) {
     return <div className="muted">{t("No calibration points yet.", "Точек калибровки пока нет.")}</div>;
   }

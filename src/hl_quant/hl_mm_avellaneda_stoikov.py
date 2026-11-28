@@ -2418,6 +2418,11 @@ async def _sync_coin_quotes_atomic(
                     "sz": order.sz,
                     "reduce_only": bool(order.reduce_only),
                 }
+            elif status == "filled":
+                modified += 1
+                if new_oid is not None:
+                    all_mm_oids.add(new_oid)
+                active_orders.pop(side_k, None)
             else:
                 # Modify rejected/failed: prev_oid may STILL rest live on the book (e.g. ALO cross
                 # rejection, HTTP 429, or transport timeout) OR may have already filled/cancelled.
@@ -2683,6 +2688,11 @@ async def run_multi_coin_mm_ws_session(
     lead_stop = asyncio.Event()
     lead_wakeup = asyncio.Event()
     lead_task: asyncio.Task[None] | None = None
+    mempool_priority_ok = True
+    ambiguous_by_coin: dict[str, list[dict[str, Any]]] = {c: [] for c in coin_list}
+    unsynced_fill_oids: set[int] = set()
+    ws_fills_unsynced = False
+    ws_live_init_ok = True
 
     try:
         meta = fetch_testnet_meta(http)
@@ -2706,10 +2716,6 @@ async def run_multi_coin_mm_ws_session(
         except Exception:
             funding_apr_by_coin = {}
 
-        mempool_priority_ok = True
-        ambiguous_by_coin: dict[str, list[dict[str, Any]]] = {c: [] for c in coin_list}
-        ws_fills_unsynced = False
-        ws_live_init_ok = True
         if execute_live:
             if account_address:
                 # HyperCore mempool cancel/ALO prioritization is ONLY active in Standard account mode;
@@ -2785,6 +2791,7 @@ async def run_multi_coin_mm_ws_session(
             if key in seen_fill_keys:
                 return
             seen_fill_keys.add(key)
+            unsynced_fill_oids.discard(f_oid)
             ledgers[c_name].on_fill(f_side, f_px, f_sz, fee_usd=float(fl.get("fee", 0.0)))
             stats[c_name]["fills"].append(
                 {
@@ -2815,8 +2822,11 @@ async def run_multi_coin_mm_ws_session(
                 for fl in data.get("fills") or []:
                     if isinstance(fl, dict):
                         _ingest_live_fill(fl, default_ts_ms=recv_ms, check_session_window=False)
-                if data.get("fills") or data.get("isSnapshot") is True:
+                if data.get("isSnapshot") is True:
+                    unsynced_fill_oids.clear()
                     ws_fills_unsynced = False
+                elif data.get("fills"):
+                    ws_fills_unsynced = bool(unsynced_fill_oids)
                 return True
 
             if channel == "orderUpdates" and isinstance(data, list) and execute_live:
@@ -2839,13 +2849,16 @@ async def run_multi_coin_mm_ws_session(
                                             active_orders[c_name][side_k]["sz"] = rem_val
                                         else:
                                             active_orders[c_name].pop(side_k, None)
-                                            ws_fills_unsynced = True
+                                            if not any(f.get("oid") == oid_int for f in stats[c_name]["fills"]):
+                                                unsynced_fill_oids.add(oid_int)
+                                                ws_fills_unsynced = True
                                 else:
                                     active_orders[c_name].pop(side_k, None)
                                     # Hold new quotes until matching userFills updates inventory!
                                     if "fill" in status_str.lower() and not any(
                                         f.get("oid") == oid_int for f in stats[c_name]["fills"]
                                     ):
+                                        unsynced_fill_oids.add(oid_int)
                                         ws_fills_unsynced = True
                 return True
 
@@ -2983,18 +2996,21 @@ async def run_multi_coin_mm_ws_session(
                 oo_chk = await asyncio.to_thread(fetch_open_orders_checked, http, account_address)
                 uf_chk = await asyncio.to_thread(fetch_user_fills_checked, http, account_address)
                 if uf_chk is not None:
-                    if oo_chk is not None and ambiguous_by_coin[c_name]:
-                        st["placed"] += _reconcile_ambiguous_submissions(
-                            c_name,
-                            ambiguous_by_coin[c_name],
-                            oo=oo_chk,
-                            uf=uf_chk,
-                            active_orders=active_orders[c_name],
-                            all_mm_oids=all_mm_oids[c_name],
-                            started_ms=started_ms,
-                        )
+                    if oo_chk is not None:
+                        for k_coin in coin_list:
+                            if ambiguous_by_coin[k_coin]:
+                                stats[k_coin]["placed"] += _reconcile_ambiguous_submissions(
+                                    k_coin,
+                                    ambiguous_by_coin[k_coin],
+                                    oo=oo_chk,
+                                    uf=uf_chk,
+                                    active_orders=active_orders[k_coin],
+                                    all_mm_oids=all_mm_oids[k_coin],
+                                    started_ms=started_ms,
+                                )
                     for fl in uf_chk:
                         _ingest_live_fill(fl, default_ts_ms=recv_ms, check_session_window=True)
+                    unsynced_fill_oids.clear()
                     ws_fills_unsynced = False
                 if ambiguous_by_coin[c_name]:
                     ws_reconcile_halt = "ambiguous_placement_unreconciled"

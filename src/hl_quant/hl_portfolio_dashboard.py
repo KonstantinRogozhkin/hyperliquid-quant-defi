@@ -59,7 +59,30 @@ def _mask_dashboard_addr(addr: object) -> str:
     return s
 
 
-def normalize_autopilot_state(autopilot: dict[str, Any] | None) -> dict[str, Any] | None:
+def _single_period_in_ticks(ticks_path: Path | None, cryst_mode: str) -> bool | None:
+    if ticks_path is None or not ticks_path.is_file():
+        return None
+    df = _read_parquet_cached(ticks_path)
+    if df is None or df.empty:
+        return None
+    ts_col = next((c for c in ("tick_ms", "ts_ms") if c in df.columns), None)
+    if ts_col is None:
+        return None
+    periods: set[str] = set()
+    for raw_t in pd.to_numeric(df[ts_col], errors="coerce").dropna().tolist():
+        t_i = int(raw_t)
+        if t_i <= 0:
+            continue
+        d = datetime.fromtimestamp(t_i / 1000.0, tz=timezone.utc)
+        periods.add(f"{d.year}-{d.month:02d}" if cryst_mode == "month" else f"{d.year}-Q{(d.month - 1) // 3 + 1}")
+    return len(periods) <= 1 if periods else None
+
+
+def normalize_autopilot_state(
+    autopilot: dict[str, Any] | None,
+    *,
+    ticks_path: Path | None = None,
+) -> dict[str, Any] | None:
     """Ensure legacy Autopilot states expose post-rebalance drift and clean pre-PR37 intra-tick perf fees."""
     if not isinstance(autopilot, dict):
         return autopilot
@@ -82,14 +105,31 @@ def normalize_autopilot_state(autopilot: dict[str, Any] | None) -> dict[str, Any
             "max_weight_drift_pct": post_drift,
         }
     cryst_mode = str(out.get("perf_fee_crystallization") or "quarter").lower()
-    if (
-        cryst_mode == "quarter"
-        and _nf(out.get("cum_perf_fee_usd")) > 0.0
-        and _nf(out.get("gross_share_price"), 1.0) < 1.0
-        and _nf(out.get("hwm_net_share_price"), 1.0) <= 1.0001
-        and "perf_fee_period" not in out
-    ):
-        out["cum_perf_fee_usd"] = 0.0
+    legacy_fee = _nf(out.get("cum_perf_fee_usd"))
+    cur_hwm = _nf(out.get("hwm_net_share_price"), 1.0)
+    if cryst_mode in ("quarter", "month") and not out.get("perf_fee_migrated_v2") and (legacy_fee > 0.0 or cur_hwm > 1.0):
+        single_period = _single_period_in_ticks(ticks_path, cryst_mode)
+        should_clean = single_period is True or (
+            single_period is None
+            and _nf(out.get("gross_share_price"), 1.0) < 1.0
+            and cur_hwm <= 1.005
+        )
+        if should_clean:
+            out["cum_perf_fee_usd"] = 0.0
+            out["hwm_net_share_price"] = 1.0
+            if legacy_fee > 0.0 and "net_equity_usd" in out:
+                start_cap = max(1.0, _nf(out.get("starting_capital_usd"), 250_000.0))
+                accrued = max(0.0, _nf(out.get("accrued_perf_fee_usd")))
+                pre_perf = _nf(out.get("pre_perf_net_equity_usd"), _nf(out.get("net_equity_usd")) + accrued) + legacy_fee
+                perf_rate = 0.10
+                new_accrued = round(max(0.0, (pre_perf / start_cap - 1.0) * start_cap * perf_rate), 4)
+                new_net = round(pre_perf - new_accrued, 2)
+                new_share = round(new_net / start_cap, 6)
+                out["pre_perf_net_equity_usd"] = round(pre_perf, 4)
+                out["accrued_perf_fee_usd"] = new_accrued
+                out["net_equity_usd"] = new_net
+                out["net_share_price"] = new_share
+                out["net_return_pct"] = round((new_share - 1.0) * 100.0, 4)
     return out
 
 
@@ -164,7 +204,10 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
     spot_perp_scan = _read_json(data_root / "hl_spot_perp_paper" / "snapshot.json") or _read_json(
         data_root / "hl_spot_perp_arb" / "snapshot.json"
     )
-    autopilot = normalize_autopilot_state(_read_json(data_root / "hl_autopilot" / "state.json"))
+    autopilot = normalize_autopilot_state(
+        _read_json(data_root / "hl_autopilot" / "state.json"),
+        ticks_path=data_root / "hl_autopilot" / "ticks.parquet",
+    )
     autopilot_ticks = _read_parquet_records(data_root / "hl_autopilot" / "ticks.parquet", limit=720)
     boros_snap = _read_json(data_root / "hl_boros" / "snapshot.json")
     yield_snap = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")

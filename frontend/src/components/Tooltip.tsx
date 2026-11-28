@@ -92,13 +92,20 @@ export function Tip({
         hide();
       }
     };
+    const onDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        hide();
+      }
+    };
     window.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
     document.addEventListener("pointerdown", onPointerDownOutside);
+    document.addEventListener("keydown", onDocKeyDown);
     return () => {
       window.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", hide);
       document.removeEventListener("pointerdown", onPointerDownOutside);
+      document.removeEventListener("keydown", onDocKeyDown);
     };
   }, [pos, hide]);
 

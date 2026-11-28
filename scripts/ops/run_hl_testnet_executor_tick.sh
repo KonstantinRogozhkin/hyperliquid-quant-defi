@@ -40,6 +40,9 @@ CMD=(
   --max-child-usd "${HL_TESTNET_MAX_CHILD_USD:-250}"
   --neutralize-net
 )
+if [[ -n "${HL_TESTNET_MAX_CAPITAL_LOSS_PCT:-}" ]]; then
+  CMD+=(--max-capital-loss-pct "${HL_TESTNET_MAX_CAPITAL_LOSS_PCT}")
+fi
 if [[ "${HL_TESTNET_TELEGRAM}" == "1" || "${HL_TESTNET_TELEGRAM:l}" == "true" ]]; then
   CMD+=(--telegram)
 fi

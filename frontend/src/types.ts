@@ -26,6 +26,8 @@ export interface WorkerJobStatus {
   last_error?: string | null;
   runs_ok: number;
   runs_failed: number;
+  alerted_failed?: boolean;
+  last_failure_alert_utc?: string | null;
   next_run_utc: string;
 }
 
@@ -84,6 +86,8 @@ export interface TestnetAuditRecord {
   free_margin_usd?: number | null;
   drawdown_pct?: number | null;
   orphan_notional_usd?: number | null;
+  capital_base_usd?: number | null;
+  capital_loss_pct?: number | null;
   orphan_unwind_count?: number;
   blocked_isolated_coins: string[];
   blocked_leverage_coins?: string[];
@@ -99,12 +103,22 @@ export interface TestnetRiskSnapshot {
   observed_at_ms?: number;
   observed_at_utc?: string | null;
   equity_usd: number;
+  oracle_adjusted_equity_usd?: number;
   free_margin_usd: number;
   high_water_mark_usd: number;
+  hwm_reanchored_at_ms?: number | null;
+  peak_equity_usd?: number;
+  drawdown_from_peak_pct?: number;
+  max_drawdown_pct?: number;
+  capital_base_usd?: number | null;
+  capital_loss_pct?: number | null;
+  capital_floor_loss_pct?: number | null;
+  capital_floor_headroom_pct?: number | null;
   drawdown_pct: number;
   kill_switch_drawdown_pct?: number;
   drawdown_headroom_pct?: number;
   open_positions: number;
+  unknown_books?: number;
   gross_notional_usd: number;
   gross_leverage: number | null;
   unrealized_pnl_mark_usd?: number;
@@ -337,6 +351,12 @@ export interface OverviewPayload {
     equity_usd: number;
     return_pct: number;
     active_positions: number;
+    cum_funding_usd?: number;
+    cum_costs_usd?: number;
+    nav_guard_triggers?: number;
+    nav_guard_triggered?: boolean;
+    gross_hl?: number;
+    gross_cex?: number;
   } | null;
   paper_ticks?: PaperTick[];
   paper_positions?: PaperPositionRow[];
@@ -568,6 +588,9 @@ export interface LeaderboardRow {
   share_price_net: number | null;
   spot_price_usd?: number | null;
   days_tracked: number;
+  observations?: number;
+  elapsed_days?: number;
+  apy_min_days?: number;
   gross_returns: HorizonMetrics;
   gross_apy: HorizonMetrics;
   net_returns: HorizonMetrics;
@@ -578,6 +601,8 @@ export interface LeaderboardRow {
   sortino_net: number | null;
   max_dd_gross_pct: number;
   max_dd_net_pct: number;
+  current_dd_gross_pct?: number;
+  current_dd_net_pct?: number;
   /** Longest completed peak-to-recovery span in days (null if no drawdown has recovered yet). */
   dd_recovery_days: number | null;
   /** Length of the still-open drawdown in days (0 at a high-water mark). */
@@ -604,6 +629,7 @@ export interface AnalyticsCurve {
   dates: string[];
   gross_shares: number[];
   net_shares: number[];
+  inception_share?: number;
 }
 
 export interface OlsScatterPoint {

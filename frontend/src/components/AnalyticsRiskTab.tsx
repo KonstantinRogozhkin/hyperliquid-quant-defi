@@ -4,7 +4,20 @@ import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { useLang } from "../i18n";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
 
-const SERIES_COLORS = ["#10b981", "#38bdf8", "#a855f7", "#f59e0b", "#ec4899", "#94a3b8", "#f97316", "#22d3ee"];
+const SERIES_COLORS = [
+  "#10b981",
+  "#38bdf8",
+  "#a855f7",
+  "#f59e0b",
+  "#ec4899",
+  "#94a3b8",
+  "#f97316",
+  "#22d3ee",
+  "#84cc16",
+  "#eab308",
+  "#f43f5e",
+  "#6366f1",
+];
 const MONTHS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_LABELS_RU = ["Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"];
@@ -109,7 +122,9 @@ export function AnalyticsRiskTab({
 
     const parseMs = (raw: string): number | null => {
       if (!raw) return null;
-      const ms = Date.parse(raw.includes("T") ? raw : `${raw}T00:00:00Z`);
+      const trimmed = raw.trim();
+      const iso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T00:00:00Z` : trimmed.replace(/ UTC$/, "Z");
+      const ms = Date.parse(iso);
       return Number.isFinite(ms) ? ms : null;
     };
 
@@ -181,7 +196,8 @@ export function AnalyticsRiskTab({
       if (subShares.length === 0) return;
       if (subDates.length > longestDates.length) longestDates = subDates;
       const cleanShares: number[] = [];
-      let lastValid = 1;
+      const firstValid = subShares.find((raw) => typeof raw === "number" && Number.isFinite(raw) && raw > 0);
+      let lastValid = firstValid ?? 1;
       for (const raw of subShares) {
         if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
           lastValid = raw;
@@ -486,7 +502,7 @@ export function AnalyticsRiskTab({
                     </td>
                     {(["7d", "30d", "ytd", "all_time"] as const).map((k) => {
                       const val = h[k];
-                      const cls = val === null ? "muted" : val > 0 ? "pos" : val < 0 ? "neg" : "";
+                      const cls = val === null || val === undefined ? "muted" : signCls(val, 2);
                       return (
                         <td key={k} className={`num ${cls}`}>
                           {fmtNum(val, 2, "%", true)}

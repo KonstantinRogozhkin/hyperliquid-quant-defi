@@ -448,6 +448,9 @@ def evaluate_settlement_strategies(
                         ex_mu = float(np.mean(ex_vals))
                         ex_sd = float(np.std(ex_vals, ddof=1))
                         ex_t = (ex_mu / (ex_sd / math.sqrt(len(ex_vals)))) if ex_sd > 1e-9 else 0.0
+                    elif len(ex_vals) == 1:
+                        ex_mu = float(ex_vals[0])
+                        ex_t = 0.0
 
                 out_rows.append(
                     StrategyBucketStats(
@@ -744,12 +747,15 @@ def format_settlement_study_markdown(stats_df: pd.DataFrame, meta: dict[str, Any
     # ~44 bucket x strategy cells are tested at once: control the false-discovery rate across
     # them (Benjamini–Hochberg on the conservative holdout t = min(t, clustered t)) so a lone
     # t ~ 2-4 on a small N cannot pass as an edge by multiple-comparison luck.
-    fdr_pass = dict(
-        zip(
-            common_idx,
-            benjamini_hochberg([conservative_holdout_p_value(hld.loc[k]) for k in common_idx], SETTLEMENT_FDR_Q),
+    if "fdr_pass" in hld.columns and hld["fdr_pass"].notna().all():
+        fdr_pass = {k: bool(hld.loc[k, "fdr_pass"]) for k in common_idx}
+    else:
+        fdr_pass = dict(
+            zip(
+                common_idx,
+                benjamini_hochberg([conservative_holdout_p_value(hld.loc[k]) for k in common_idx], SETTLEMENT_FDR_Q),
+            )
         )
-    )
     for b_name, strat in common_idx:
         d = dev.loc[(b_name, strat)]
         h = hld.loc[(b_name, strat)]
@@ -821,12 +827,15 @@ def format_settlement_study_telegram_rich_html(stats_df: pd.DataFrame, meta: dic
     ]
     if not hld.empty:
         common_idx = [k for k in dev.index if k in hld.index] if not dev.empty else list(hld.index)
-        fdr_ok = dict(
-            zip(
-                common_idx,
-                benjamini_hochberg([conservative_holdout_p_value(hld.loc[k]) for k in common_idx], SETTLEMENT_FDR_Q),
+        if "fdr_pass" in hld.columns and hld["fdr_pass"].notna().all():
+            fdr_ok = {k: bool(hld.loc[k, "fdr_pass"]) for k in hld.index}
+        else:
+            fdr_ok = dict(
+                zip(
+                    common_idx,
+                    benjamini_hochberg([conservative_holdout_p_value(hld.loc[k]) for k in common_idx], SETTLEMENT_FDR_Q),
+                )
             )
-        )
         top_h = hld.sort_values("mean_gross_bps", ascending=False).head(6)
         for (b_name, strat), h in top_h.iterrows():
             d_row = dev.loc[(b_name, strat)] if (not dev.empty and (b_name, strat) in dev.index) else None

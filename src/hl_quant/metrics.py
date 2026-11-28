@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 import math
 from typing import Any
 
+from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
+
 PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
 
@@ -179,7 +181,7 @@ def _emit_strategy_row(
     if sharpe_90d is not None:
         b.emit("hl_strategy_sharpe_90d", sharpe_90d, help_text="Trailing 90D Sharpe ratio (>=5 calendar days)", labels=lbl)
     if beta_btc is not None:
-        b.emit("hl_strategy_beta_btc", beta_btc, help_text="OLS beta against BTC daily log returns", labels=lbl)
+        b.emit("hl_strategy_beta_btc", beta_btc, help_text="OLS beta against BTC daily simple returns", labels=lbl)
 
 
 def render_prometheus_metrics(
@@ -342,7 +344,11 @@ def render_prometheus_metrics(
                     and int(_num(risk_snap.get("unknown_books")) or 0) == 0
                     and int(_num(risk_snap.get("unmanaged_orphan_positions")) or 0) == 0
                     and (_num(risk_snap.get("drawdown_pct")) or 0.0)
-                    < (_num(risk_snap.get("kill_switch_drawdown_pct")) or 5.0)
+                    < (
+                        _num(risk_snap.get("kill_switch_drawdown_pct"))
+                        if _num(risk_snap.get("kill_switch_drawdown_pct")) is not None
+                        else 5.0
+                    )
                 ):
                     testnet_last_ok = True
                 elif (
@@ -356,7 +362,11 @@ def render_prometheus_metrics(
                     and (_num(risk_snap.get("gross_leverage")) or 0.0) <= 0.01
                     and int(_num(risk_snap.get("unmanaged_orphan_positions")) or 0) == 0
                     and (_num(risk_snap.get("drawdown_pct")) or 0.0)
-                    < (_num(risk_snap.get("kill_switch_drawdown_pct")) or 5.0)
+                    < (
+                        _num(risk_snap.get("kill_switch_drawdown_pct"))
+                        if _num(risk_snap.get("kill_switch_drawdown_pct")) is not None
+                        else 5.0
+                    )
                     and (
                         (_num(risk_snap.get("hwm_reanchored_at_ms")) or 0.0) > audit_ms
                         or (
@@ -771,7 +781,8 @@ def render_prometheus_metrics(
             top_apr = max(_num(o.get("funding_apr_pct")) or 0.0 for o in elig)
             b.emit("hl_spot_perp_scan_top_apr_pct", top_apr, help_text="Top L2-eligible HyperCore Spot+Perp funding APR %")
 
-    ap_st = overview.get("autopilot")
+    raw_ap_st = overview.get("autopilot")
+    ap_st = normalize_autopilot_state(raw_ap_st) if isinstance(raw_ap_st, dict) else raw_ap_st
     ap_nav_guards = 0
     if isinstance(ap_st, dict):
         ap_nav_guards = int(ap_st.get("nav_guard_triggers", 0) or 0)
@@ -988,7 +999,10 @@ def render_prometheus_metrics(
             starting_capital_usd=sc,
             return_pct=ret,
             net_return_pct=net_r_st if net_r_st is not None else net_r,
-            net_pnl_usd=round((_num(ap_st.get("net_equity_usd")) or eq) - sc, 2),
+            net_pnl_usd=round(
+                (_num(ap_st.get("net_equity_usd")) if _num(ap_st.get("net_equity_usd")) is not None else eq) - sc,
+                2,
+            ),
             funding_pnl_usd=0.0,
             costs_usd=round(
                 (_num(ap_st.get("cum_rebalance_cost_usd")) or 0.0)
@@ -1168,10 +1182,19 @@ def render_prometheus_metrics(
         eq = eq_risk if eq_risk is not None else (_num(attr.get("equity_usd")) or 0.0)
         attr_net_pnl = _num(attr.get("net_attributed_pnl_usd")) or 0.0
         dep_sc = _num(attr.get("deposited_capital_usd"))
+        net_flow_attr = _num(attr.get("net_external_flow_usd"))
         acct_ret = _num(attr.get("account_return_pct"))
         if dep_sc is not None and dep_sc > 0.0:
             sc = round(dep_sc, 4)
-            net_pnl = round(eq - sc, 4)
+            if net_flow_attr is not None:
+                net_pnl = round(eq - net_flow_attr, 4)
+            elif acct_ret is not None and not risk_newer:
+                net_pnl = round(sc * (acct_ret / 100.0), 4)
+            elif acct_ret is not None and _num(attr.get("equity_usd")) is not None:
+                implied_flow = (_num(attr.get("equity_usd")) or 0.0) - sc * (acct_ret / 100.0)
+                net_pnl = round(eq - implied_flow, 4)
+            else:
+                net_pnl = round(eq - sc, 4)
             ret = round(net_pnl / sc * 100.0, 4) if (risk_newer or acct_ret is None) else round(acct_ret, 4)
         else:
             attr_eq = _num(attr.get("equity_usd"))

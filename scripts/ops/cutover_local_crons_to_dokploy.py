@@ -53,7 +53,7 @@ DEFAULT_REQUIRED_JOBS = (
 BEGIN_RE = re.compile(r"^#\s*BEGIN\s+(?:hyperliquid-quant-defi|Spy2Money\s+BackTester(?:\s+hl|\s+hyperliquid)?)\s+(?P<label>.+?)\s*$")
 END_RE = re.compile(r"^#\s*END\s+(?:hyperliquid-quant-defi|Spy2Money\s+BackTester(?:\s+hl|\s+hyperliquid)?)\s+(?P<label>.+?)\s*$")
 STRAY_HL_LINE_RE = re.compile(
-    r"(?:hyperliquid-quant-defi/scripts/ops/|scripts/analytics/(?:run_hl_|collect_hyperliquid_|run_cross_dex_)[^\s#]*\.py)"
+    r"(?:hyperliquid-quant-defi/scripts/ops/|scripts/ops/run_(?:hl_|hyperliquid_)[^\s#]*\.sh|scripts/analytics/(?:run_hl_|collect_hyperliquid_|run_cross_dex_)[^\s#]*\.py)"
 )
 TESTNET_MARKER_RE = re.compile(r"(testnet\s+executor|run_hl_testnet_executor(?:_tick\.sh|\.py))", re.IGNORECASE)
 
@@ -143,7 +143,7 @@ def verify_dokploy_stack(
         raise RuntimeError(f"Missing build SHA in build-info probes (fe={fe_sha!r}, be={be_sha!r})")
     if not allow_sha_mismatch and fe_sha != be_sha:
         raise RuntimeError(f"Frontend/backend SHA mismatch: fe={fe_sha} vs be={be_sha}")
-    if expected_sha and be_sha != expected_sha.strip():
+    if expected_sha and not allow_sha_mismatch and be_sha != expected_sha.strip():
         raise RuntimeError(f"Deployed backend SHA {be_sha} != expected {expected_sha.strip()}")
 
     sched = fetcher(f"{base}/api/v1/scheduler/status")
@@ -156,9 +156,9 @@ def verify_dokploy_stack(
         raise RuntimeError("worker_status is missing heartbeat_utc")
     heartbeat_dt = _parse_iso_utc(heartbeat_raw)
     heartbeat_age = (now - heartbeat_dt).total_seconds()
-    if heartbeat_age > max_heartbeat_age_sec:
+    if heartbeat_age > max_heartbeat_age_sec or heartbeat_age < -60.0:
         raise RuntimeError(
-            f"Dokploy worker heartbeat is stale: {heartbeat_age:.1f}s old (> {max_heartbeat_age_sec:.0f}s limit)"
+            f"Dokploy worker heartbeat is stale or invalid: {heartbeat_age:.1f}s old (limit {max_heartbeat_age_sec:.0f}s)"
         )
 
     jobs_raw = worker.get("jobs")
@@ -185,6 +185,8 @@ def verify_dokploy_stack(
     worker_sha = str(worker.get("build_sha") or "").strip()
     warnings: list[str] = []
 
+    if expected_sha and not allow_sha_mismatch and worker_sha and worker_sha != expected_sha.strip():
+        raise RuntimeError(f"Deployed worker SHA {worker_sha} != expected {expected_sha.strip()}")
     if worker_sha and not allow_sha_mismatch and worker_sha != be_sha:
         warnings.append(f"worker build_sha ({worker_sha[:12]}) differs from backend ({be_sha[:12]})")
 
@@ -393,7 +395,12 @@ def save_crontab_backup(text: str, backup_dir: Path = DEFAULT_BACKUP_DIR) -> Pat
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     path = backup_dir / f"crontab_{ts}.txt"
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, text.encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
     tmp.replace(path)
     return path
 

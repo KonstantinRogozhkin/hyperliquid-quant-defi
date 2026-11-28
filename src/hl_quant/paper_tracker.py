@@ -642,7 +642,6 @@ def run_paper_tick(
         forced_stale_exits = []
         stale_excluded = set(state.get("stale_excluded_coins") or [])
     else:
-        (state_dir / "held_missing.json").unlink(missing_ok=True)
         mtm_equity = max(equity + price_pnl_usd + fund_pnl_usd, 1e-9)
 
         # Compute pre-trade drifted weights from held coin quantities so zero-trade round-trips net to $0.00.
@@ -708,7 +707,8 @@ def run_paper_tick(
             dhw_s = abs(old_hw)
             dcw_s = sum(abs(v) for v in old_legs.values())
             q_s = quotes.get(coin)
-            l2_sp_s = q_s.spread_bps if q_s is not None else float(stale_p.get("l2_spread_bps") or 10.0)
+            raw_stale_sp = stale_p.get("l2_spread_bps")
+            l2_sp_s = q_s.spread_bps if q_s is not None else float(raw_stale_sp if raw_stale_sp is not None else 10.0)
             hl_eff_s = hl_fee_bps + hl_frac * l2_sp_s
             cex_eff_s = cex_fee_bps + l2_spread_fraction * l2_sp_s
             stale_cost_usd = -mtm_equity * (dhw_s * hl_eff_s + dcw_s * cex_eff_s) / 1e4
@@ -894,6 +894,8 @@ def run_paper_tick(
     tmp_state = state_path.with_suffix(".tmp.json")
     tmp_state.write_text(json.dumps(state_out, indent=2))
     tmp_state.replace(state_path)
+    if not nav_guard_triggered:
+        (state_dir / "held_missing.json").unlink(missing_ok=True)
 
     return {"status": "ok", "forced_stale_exits": forced_stale_exits, **tick_row, "trades_count": len(trade_rows), "quotes_count": len(quotes)}
 

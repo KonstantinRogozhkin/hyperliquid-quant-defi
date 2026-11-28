@@ -1033,6 +1033,12 @@
                 "value": "suffix:x"
               },
               {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
                 "id": "thresholds",
                 "value": {
                   "mode": "absolute",
@@ -2336,7 +2342,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(hl_spot_perp_funding_usd or vector(0)) + (hl_spot_perp_hlp_yield_usd or vector(0))",
+          "expr": "(sum(hl_spot_perp_funding_usd) or vector(0)) + (sum(hl_spot_perp_hlp_yield_usd) or vector(0))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2363,7 +2369,16 @@
         },
         {
           "refId": "D",
-          "expr": "-((hl_spot_perp_costs_usd or vector(0)) + (hl_hip3_paper_costs_usd or vector(0)) + (hl_cross_dex_paper_costs_usd or vector(0)))",
+          "expr": "(sum(hl_spot_perp_basis_mtm_usd) or vector(0)) + (sum(hl_hip3_paper_basis_mtm_usd) or vector(0)) + (sum(hl_cross_dex_paper_basis_mtm_usd) or vector(0))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "Total Basis MTM"
+        },
+        {
+          "refId": "E",
+          "expr": "-((sum(hl_spot_perp_costs_usd) or vector(0)) + (sum(hl_hip3_paper_costs_usd) or vector(0)) + (sum(hl_cross_dex_paper_costs_usd) or vector(0)))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3457,6 +3472,12 @@
                 "value": 1
               },
               {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
                 "id": "thresholds",
                 "value": {
                   "mode": "absolute",
@@ -3487,6 +3508,12 @@
               {
                 "id": "decimals",
                 "value": 2
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
               },
               {
                 "id": "thresholds",

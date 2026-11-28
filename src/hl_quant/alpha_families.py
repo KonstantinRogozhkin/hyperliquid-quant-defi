@@ -758,7 +758,7 @@ def build_ml_walkforward_weights(
     mask = causal_liquid_mask(market, min_daily_vol_usd=min_vol, require_bybit=False)
     feats = (
         feature_cache
-        if feature_cache is not None
+        if feature_cache
         else build_ml_feature_panel(market, min_vol_usd=min_vol, liquid_mask=mask)
     )
     feat_names = sorted(feats.keys())

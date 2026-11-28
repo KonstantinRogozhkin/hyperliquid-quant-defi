@@ -68,6 +68,8 @@ export function useLang() {
 }
 
 export function ruPlural(n: number, one: string, few: string, many: string): string {
+  if (!Number.isFinite(n)) return many;
+  if (!Number.isInteger(n)) return few;
   const mod100 = Math.abs(Math.trunc(n)) % 100;
   const mod10 = mod100 % 10;
   if (mod100 >= 11 && mod100 <= 14) return many;

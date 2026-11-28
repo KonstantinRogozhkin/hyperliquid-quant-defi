@@ -163,8 +163,8 @@ def main(
     slippage_bps: float = typer.Option(0.0),
     leverage: float = typer.Option(1.0),
 ) -> None:
-    if venue not in cex.VENUES:
-        raise typer.BadParameter(f"venue must be one of {cex.VENUES}")
+    if venue not in ("binance", "bybit"):
+        raise typer.BadParameter("venue must be one of ('binance', 'bybit')")
     if rank_by not in ("best_sharpe", "mean_sharpe", "mean_apr"):
         raise typer.BadParameter("rank_by must be best_sharpe, mean_sharpe, or mean_apr")
 
@@ -172,6 +172,7 @@ def main(
     now = hl.current_time_ms()
     floor_hour_ms = now - now % fa.HOUR_MS
     end_ms = floor_hour_ms
+    candle_end_ms = floor_hour_ms - 1
     start_ms = floor_hour_ms - days * 24 * fa.HOUR_MS
     costs = fa.Costs(hl_fee_bps=hl_fee_bps, cex_fee_bps=cex_fee_bps, slippage_bps_per_leg=slippage_bps, leverage=leverage)
 
@@ -201,10 +202,10 @@ def main(
                 hl_b = _fetch_or_reuse(
                     raw / "hyperliquid",
                     "candles",
-                    {"coin": coin, "interval": "1h", "start_ms": start_ms, "end_ms": end_ms},
+                    {"coin": coin, "interval": "1h", "start_ms": start_ms, "end_ms": candle_end_ms},
                     base_url=hl_client.base_url,
                     provider=hl.PROVIDER,
-                    fetch_fn=lambda c=coin: hl.collect_candles(hl_client, c, "1h", start_ms, end_ms, now_ms=now),
+                    fetch_fn=lambda c=coin: hl.collect_candles(hl_client, c, "1h", start_ms, candle_end_ms, now_ms=now),
                 )
                 cex_f = _fetch_or_reuse(
                     raw / venue,
@@ -217,10 +218,10 @@ def main(
                 cex_b = _fetch_or_reuse(
                     raw / venue,
                     f"{venue}_klines",
-                    {"coin": sym, "interval": "1h", "start_ms": start_ms, "end_ms": end_ms},
+                    {"coin": sym, "interval": "1h", "start_ms": start_ms, "end_ms": candle_end_ms},
                     base_url=cex_client.base_url,
                     provider=venue,
-                    fetch_fn=lambda s=sym: cex.collect_klines_1h(cex_client, venue, s, start_ms, end_ms, now_ms=now),
+                    fetch_fn=lambda s=sym: cex.collect_klines_1h(cex_client, venue, s, start_ms, candle_end_ms, now_ms=now),
                 )
                 dfs = [_load_rows(hl_f), _load_rows(cex_f), _load_rows(hl_b), _load_rows(cex_b)]
                 if any(df is None or df.empty for df in dfs):

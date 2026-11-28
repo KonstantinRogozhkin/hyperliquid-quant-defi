@@ -22,6 +22,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm
+from hl_quant.hl_analytics_risk import _read_parquet_cached as _shared_read_parquet_cached
 
 _LATENCY_TTL_S = 300.0
 _latency_lock = threading.Lock()
@@ -48,26 +49,9 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
-_TS_PARQUET_CACHE: dict[Path, tuple[int, int, pd.DataFrame]] = {}
-_TS_PARQUET_LOCK = threading.Lock()
-
-
 def _read_parquet_cached(path: Path) -> pd.DataFrame:
-    key = path.resolve()
-    try:
-        st = path.stat()
-        with _TS_PARQUET_LOCK:
-            cached = _TS_PARQUET_CACHE.get(key)
-            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                return cached[2]
-        df = pd.read_parquet(path)
-        with _TS_PARQUET_LOCK:
-            if len(_TS_PARQUET_CACHE) > 32:
-                _TS_PARQUET_CACHE.clear()
-            _TS_PARQUET_CACHE[key] = (st.st_mtime_ns, st.st_size, df)
-        return df
-    except Exception:
-        return pd.DataFrame()
+    df = _shared_read_parquet_cached(path)
+    return df if df is not None else pd.DataFrame()
 
 
 def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
@@ -109,7 +93,7 @@ def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
             )
             gross_hl = (
                 round(float(ticks["gross_hl"].iloc[-1]), 6)
-                if "gross_hl" in ticks.columns
+                if "gross_hl" in ticks.columns and pd.notna(ticks["gross_hl"].iloc[-1])
                 else round(
                     sum(abs(float(p.get("hl_weight") or 0.0)) for p in pos_map.values() if isinstance(p, dict)),
                     6,
@@ -117,7 +101,7 @@ def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
             )
             gross_cex = (
                 round(float(ticks["gross_cex"].iloc[-1]), 6)
-                if "gross_cex" in ticks.columns
+                if "gross_cex" in ticks.columns and pd.notna(ticks["gross_cex"].iloc[-1])
                 else round(
                     sum(
                         sum(abs(float(w)) for w in p["cex_legs"].values())
@@ -146,10 +130,7 @@ def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
     cross_dex_top: list[dict[str, Any]] = []
     cd_p = data_root / "hl_cross_dex_v2" / "opportunities.parquet"
     if cd_p.is_file():
-        try:
-            cdf = pd.read_parquet(cd_p)
-        except Exception:
-            cdf = pd.DataFrame()
+        cdf = _read_parquet_cached(cd_p)
         if not cdf.empty:
             cross_dex_top = cdf.head(5).to_dict(orient="records")
 
@@ -274,7 +255,8 @@ def format_tear_sheet_telegram_rich_html(d: dict[str, Any]) -> str:
     attr = d.get("attribution") or {}
     evm = d.get("hyperevm") or {}
     lat = d.get("latency_bench") or {}
-    hlp = ((evm.get("vaults") or [{}])[0])
+    hlp_list = [v for v in (evm.get("vaults") or []) if isinstance(v, dict)]
+    hlp = hlp_list[0] if hlp_list else {}
     maker_tg = (
         f"Maker {float(attr['maker_volume_share_pct']):.0f}%"
         if attr.get("maker_volume_share_pct") is not None
