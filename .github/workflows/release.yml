@@ -9,6 +9,7 @@ on:
       - "config/**"
       - "frontend/**"
       - "docker/**"
+      - ".dockerignore"
       - "pyproject.toml"
       - "uv.lock"
       - "docker-compose.dokploy.yml"

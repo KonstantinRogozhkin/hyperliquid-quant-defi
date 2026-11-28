@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
     DATA["Публичные 1h данные<br/>HL × Bybit × Binance × OKX<br/>(hyperliquid.py, cex_perp_public.py)"] --> MASK["Каузальный фильтр<br/>ликвидности + Price-Parity<br/>(|log(HL/Bybit)| ≤ 0.05)"]
-    MASK --> FAM["6 ортогональных семейств<br/>48 гипотез (alpha_families.py)<br/>Colab Fleet (3 воркера)"]
+    MASK --> FAM["6 ортогональных семейств<br/>58 гипотез (48 базовых + 10 slow xs_rev)<br/>Colab Fleet (3 воркера)"]
     FAM --> DEV["Dev OOF (75 дней, 5 фолдов)<br/>Гейт отбора + веса метамодели<br/>(metamodel.py)"]
     DEV --> HOLD["Неприкосновенный Holdout<br/>(последние 45 дней)<br/>Full + Ex-INIT аудит"]
     HOLD --> MC["Монте-Карло стресс исполнения<br/>и одноногой маржи (500 путей)<br/>(execution_stress.py)"]

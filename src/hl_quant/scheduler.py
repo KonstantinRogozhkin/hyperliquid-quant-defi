@@ -20,6 +20,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -33,6 +34,18 @@ import typer
 from hl_quant import paper_tracker as pt
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+
+
+_WORKER_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+_WORKER_HEX64_RE = re.compile(r"\b0x[0-9a-fA-F]{64}\b")
+_WORKER_EVM40_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+
+
+def _redact_worker_error(raw: str) -> str:
+    s = _WORKER_BOT_TOKEN_RE.sub("bot[REDACTED]", raw)
+    s = _WORKER_HEX64_RE.sub("0x[REDACTED_KEY]", s)
+    s = _WORKER_EVM40_RE.sub(lambda m: f"{m.group(0)[:6]}...{m.group(0)[-4:]}", s)
+    return s
 
 
 def _env_float(name: str, default: float) -> float:
@@ -802,8 +815,9 @@ class WorkerScheduler:
             proc = subprocess.Popen(cmd, env=env, stderr=err_file, start_new_session=True)
         except Exception as exc:
             err_file.close()
-            self._thread_local.last_stderr = f"spawn_failed: {exc}"[:240]
-            print(f"[hl-worker] job failed to spawn: {exc}", flush=True)
+            red = _redact_worker_error(str(exc))
+            self._thread_local.last_stderr = f"spawn_failed: {red}"[:240]
+            print(f"[hl-worker] job failed to spawn: {red}", flush=True)
             return 1
         with self._procs_lock:
             self._active_procs.add(proc)
@@ -853,7 +867,7 @@ class WorkerScheduler:
                     if rc_final != 0:
                         lines = [ln.strip() for ln in raw_err.splitlines() if ln.strip()]
                         if lines:
-                            self._thread_local.last_stderr = lines[-1][:240]
+                            self._thread_local.last_stderr = _redact_worker_error(lines[-1])[:240]
             finally:
                 err_file.close()
         return rc_final
@@ -887,7 +901,10 @@ class WorkerScheduler:
                 entry = self._state[job.name]
                 entry["enabled"] = enabled
                 entry["status_reason"] = reason
-                if not enabled and entry["state"] != "running":
+                preserve_forced_once = (
+                    target_only == job.name and entry.get("state") in ("running", "ok", "failed", "interrupted")
+                )
+                if not enabled and entry["state"] != "running" and not preserve_forced_once:
                     entry["state"] = "disabled"
                 entry["next_run_utc"] = job.next_run_utc(now).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -933,8 +950,9 @@ class WorkerScheduler:
                         "jobs": merged_jobs,
                     }
                 else:
+                    ext_running_overrides: dict[str, dict[str, Any]] = {}
                     if disk_doc is not None and not target_only:
-                        # Absorb newer external `--run-once` completions for jobs not currently running in-process.
+                        # Absorb newer external `--run-once` runs/completions for jobs not currently running in-process.
                         disk_jobs_raw = disk_doc.get("jobs")
                         if isinstance(disk_jobs_raw, list):
                             for ditem in disk_jobs_raw:
@@ -949,6 +967,14 @@ class WorkerScheduler:
                                 mem_entry = self._state[jn]
                                 if mem_entry.get("state") == "running":
                                     continue
+                                if ditem.get("state") == "running":
+                                    d_start = _parse_status_utc(ditem.get("last_started_at_utc"))
+                                    if d_start is not None and 0.0 <= (now - d_start).total_seconds() <= 1800.0:
+                                        ext_running_overrides[jn] = dict(ditem)
+                                        prev_st = self._last_started_dt.get(jn)
+                                        if prev_st is None or d_start > prev_st:
+                                            self._last_started_dt[jn] = d_start
+                                        continue
                                 disk_total = int(ditem.get("runs_ok", 0)) + int(ditem.get("runs_failed", 0))
                                 mem_total = int(mem_entry.get("runs_ok", 0)) + int(mem_entry.get("runs_failed", 0))
                                 if disk_total > mem_total:
@@ -966,6 +992,20 @@ class WorkerScheduler:
                                     ):
                                         if k in ditem:
                                             mem_entry[k] = ditem[k]
+                                    d_started = _parse_status_utc(ditem.get("last_started_at_utc"))
+                                    if d_started is not None:
+                                        prev_started = self._last_started_dt.get(jn)
+                                        if prev_started is None or d_started > prev_started:
+                                            self._last_started_dt[jn] = d_started
+                                    if bool(ditem.get("alerted_failed")):
+                                        self._alerted_failed_jobs.add(jn)
+                                        alert_dt = _parse_status_utc(ditem.get("last_failure_alert_utc"))
+                                        if alert_dt is not None:
+                                            self._last_failure_alert_dt[jn] = alert_dt
+                                    else:
+                                        self._alerted_failed_jobs.discard(jn)
+                                        self._last_failure_alert_dt.pop(jn, None)
+                                        self._last_failure_alert_mono.pop(jn, None)
                     payload = {
                         "service": "hl-worker",
                         "build_sha": os.environ.get("HL_BUILD_SHA", "dev"),
@@ -973,7 +1013,10 @@ class WorkerScheduler:
                         "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
                         "telegram_enabled": self.telegram_enabled,
                         "testnet_execution_enabled": _testnet_exec_enabled()[0],
-                        "jobs": [dict(self._state[j.name]) for j in self.jobs],
+                        "jobs": [
+                            dict(ext_running_overrides.get(j.name) or self._state[j.name])
+                            for j in self.jobs
+                        ],
                     }
                 _write_json_atomic(self.status_path, payload)
                 return payload
@@ -1319,6 +1362,14 @@ class WorkerScheduler:
                 col = int(meta.get("coins_collected") or 0)
                 if req > 0 and col < int(math.ceil(0.8 * req)):
                     return True
+                try:
+                    import pandas as pd
+
+                    df_st = pd.read_parquet(sentinel)
+                except Exception:
+                    df_st = None
+                if df_st is not None and (df_st.empty or "net_t_stat_clustered" not in df_st.columns):
+                    return True
             elif job_name == "testnet_attribution":
                 doc = json.loads(sentinel.read_text(encoding="utf-8"))
                 if not isinstance(doc, dict) or "observed_at_utc" not in doc:
@@ -1342,8 +1393,9 @@ class WorkerScheduler:
 
     def run_bootstrap_readonly(self) -> None:
         """Seed missing or degraded read-only snapshots on startup so every dashboard tab is healthy."""
-        missing_jobs: list[JobSpec] = []
-        refresh_jobs: list[JobSpec] = []
+        slow_studies = {"mm_calibration", "settlement_study"}
+        fast_jobs: list[JobSpec] = []
+        heavy_jobs: list[JobSpec] = []
         for job in self.jobs:
             if not (job.bootstrap_eligible and job.readonly):
                 continue
@@ -1351,11 +1403,14 @@ class WorkerScheduler:
             if not enabled:
                 continue
             sentinel = self._bootstrap_sentinel_for(job.name)
-            if sentinel is None or not sentinel.is_file():
-                missing_jobs.append(job)
-            elif self._bootstrap_needs_refresh(job.name, sentinel):
-                refresh_jobs.append(job)
-        all_jobs = [*missing_jobs, *refresh_jobs]
+            needs_seed = sentinel is None or not sentinel.is_file() or self._bootstrap_needs_refresh(job.name, sentinel)
+            if not needs_seed:
+                continue
+            if job.name in slow_studies:
+                heavy_jobs.append(job)
+            else:
+                fast_jobs.append(job)
+        all_jobs = [*fast_jobs, *heavy_jobs]
         if not all_jobs:
             return
         names = ", ".join(j.name for j in all_jobs)

@@ -51,6 +51,11 @@ HL_ENABLE_TESTNET_EXECUTION=false
 HL_TESTNET_PRIVATE_KEY=
 HL_TESTNET_ACCOUNT_ADDRESS=
 HL_TESTNET_MAX_CHILD_USD=250
+
+# Optional backend security & diagnostics flags
+HL_METRICS_BEARER_TOKEN=
+HL_EXPOSE_ACCOUNT_ADDRESS=false
+HL_ENABLE_API_DOCS=false
 ```
 
 3. In the Dokploy **Domains** tab, attach your HTTPS domain (e.g. `hl.example.com`) to:

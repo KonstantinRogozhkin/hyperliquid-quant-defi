@@ -29,8 +29,10 @@ trap 'rm -f "${SHORT_CRON}"' EXIT
 UTC_OFFSET_H="$("${PYTHON_HELPER}" -c 'import datetime as d; print(round((d.datetime.now().astimezone().utcoffset().total_seconds()) / 3600))')"
 HL_4H_HOURS="$("${PYTHON_HELPER}" -c 'import sys; off=int(sys.argv[1]); print(",".join(str(x) for x in sorted({(h + off) % 24 for h in (0, 4, 8, 12, 16, 20)})))' "${UTC_OFFSET_H}")"
 HL_ATTR_HOUR="$("${PYTHON_HELPER}" -c 'import sys; off=int(sys.argv[1]); print((9 + off) % 24)' "${UTC_OFFSET_H}")"
-if [[ "${UTC_OFFSET_H}" == "0" && "$(uname -s)" != "Darwin" ]]; then
+if [[ "$(uname -s)" != "Darwin" ]]; then
   CRON_TZ_HEADER="CRON_TZ=UTC"
+  HL_4H_HOURS="0,4,8,12,16,20"
+  HL_ATTR_HOUR="9"
 else
   CRON_TZ_HEADER="# CRON_TZ=UTC (hours mapped to local UTC offset ${UTC_OFFSET_H}h for BSD/Vixie cron)"
 fi
@@ -42,7 +44,8 @@ if [[ "${HL_FORCE_LOCAL_CRONS:-0}" != "1" ]] && printf "%s\n" "${EXISTING_CRONTA
   echo "Re-installing local crons would double-run jobs alongside the Dokploy hl-worker. Set HL_FORCE_LOCAL_CRONS=1 to override." >&2
   exit 3
 fi
-printf "%s\n" "${EXISTING_CRONTAB}" > "${BACKUP_PATH}"
+(umask 077 && printf "%s\n" "${EXISTING_CRONTAB}" > "${BACKUP_PATH}")
+chmod 600 "${BACKUP_PATH}"
 
 # Strip all 7 old/current Hyperliquid cron blocks cleanly, preserving unrelated crons
 {

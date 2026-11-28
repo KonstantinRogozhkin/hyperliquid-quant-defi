@@ -1,7 +1,17 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import App, { FETCH_TIMEOUT_MS, fmtPct, fmtUsd, fx, parseUtcTs, signCls, workerLiveness } from "../App";
+import App, {
+  FETCH_TIMEOUT_MS,
+  fmtPct,
+  fmtUsd,
+  fx,
+  parseUtcTs,
+  settlementDisplayTStat,
+  settlementEffectiveTStat,
+  signCls,
+  workerLiveness,
+} from "../App";
 import { signCls as riskSignCls } from "../components/AnalyticsRiskTab";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import type { BuildInfo, OverviewPayload } from "../types";
@@ -2112,5 +2122,37 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     // Ex-top1 net <= 0 and Dev loser both suppress .pos
     expect(within(settleSection).getByText("35.00 bps").closest("td")).not.toHaveClass("pos");
     expect(within(settleSection).getByText("26.00 bps").closest("td")).not.toHaveClass("pos");
+  });
+
+  it("never displays positive gross t-stat on losing net settlement rows and guards NaN tps", async () => {
+    const losingNetRow = {
+      strategy: "post_unwind_fade_15m",
+      bucket: "APR<=-50% + pre15m>0",
+      split: "holdout",
+      events: 45,
+      mean_gross_bps: 2.24,
+      t_stat: 2.23,
+      t_stat_clustered: 2.15,
+      win_rate_pct: 48.0,
+      net_maker_bps: -0.76,
+      net_taker_bps: -6.76,
+    };
+    expect(settlementDisplayTStat(losingNetRow)).toBeLessThan(0);
+    expect(settlementEffectiveTStat(losingNetRow)).toBeLessThan(0);
+
+    vi.stubGlobal(
+      "fetch",
+      mockFetch(
+        makeOverview({
+          latency_bench: { iterations: 3000, p50_us: 5.5, p95_us: 6.2, p99_us: 7.1, throughput_ticks_per_sec: Number.NaN },
+          boros: { active_markets_count: 0, hl_and_spread_count: 0, markets: [] },
+          yield_stack: { strategies: [] },
+        }),
+      ),
+    );
+    render(<App />);
+    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    expect(screen.queryByText(/NaN tps/)).toBeNull();
+    expect(screen.getByText(/— tps/)).toBeInTheDocument();
   });
 });

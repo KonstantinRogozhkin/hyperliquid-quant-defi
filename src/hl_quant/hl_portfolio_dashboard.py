@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import html
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -49,12 +50,22 @@ def _read_parquet_records(path: Path, limit: int | None = None, *, head: bool = 
         return []
 
 
+def _mask_dashboard_addr(addr: object) -> str:
+    s = str(addr or "—").strip()
+    if os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return s
+    if len(s) == 42 and s.lower().startswith("0x") and all(ch in "0123456789abcdefABCDEF" for ch in s[2:]):
+        return f"{s[:6]}...{s[-4:]}"
+    return s
+
+
 def normalize_autopilot_state(autopilot: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Ensure legacy pre-PR30 Autopilot states expose post-rebalance ``max_weight_drift_pct``."""
+    """Ensure legacy Autopilot states expose post-rebalance drift and clean pre-PR37 intra-tick perf fees."""
     if not isinstance(autopilot, dict):
         return autopilot
-    ap_rt = autopilot.get("risk_telemetry")
-    ap_sleeves = autopilot.get("sleeves")
+    out = dict(autopilot)
+    ap_rt = out.get("risk_telemetry")
+    ap_sleeves = out.get("sleeves")
     if (
         isinstance(ap_rt, dict)
         and "pre_rebalance_max_drift_pct" not in ap_rt
@@ -65,15 +76,21 @@ def normalize_autopilot_state(autopilot: dict[str, Any] | None) -> dict[str, Any
             max((abs(_nf(s.get("drift_pct"))) for s in ap_sleeves if isinstance(s, dict)), default=0.0),
             3,
         )
-        return {
-            **autopilot,
-            "risk_telemetry": {
-                **ap_rt,
-                "pre_rebalance_max_drift_pct": _nf(ap_rt.get("max_weight_drift_pct")),
-                "max_weight_drift_pct": post_drift,
-            },
+        out["risk_telemetry"] = {
+            **ap_rt,
+            "pre_rebalance_max_drift_pct": _nf(ap_rt.get("max_weight_drift_pct")),
+            "max_weight_drift_pct": post_drift,
         }
-    return autopilot
+    cryst_mode = str(out.get("perf_fee_crystallization") or "quarter").lower()
+    if (
+        cryst_mode == "quarter"
+        and _nf(out.get("cum_perf_fee_usd")) > 0.0
+        and _nf(out.get("gross_share_price"), 1.0) < 1.0
+        and _nf(out.get("hwm_net_share_price"), 1.0) <= 1.0001
+        and "perf_fee_period" not in out
+    ):
+        out["cum_perf_fee_usd"] = 0.0
+    return out
 
 
 def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
@@ -296,8 +313,19 @@ def _settlement_row_net_t_clustered(hv_row: Any) -> float:
     if has_get and ("net_t_stat_clustered" in hv_row):
         v = _finite_opt(hv_row.get("net_t_stat_clustered"))
         return v if v is not None else -math.inf
-    v = _finite_opt(hv_row.get("t_stat_clustered") if has_get else None)
-    return v if v is not None else -math.inf
+    if has_get and ("t_stat_clustered" in hv_row):
+        gross_cl = _finite_opt(hv_row.get("t_stat_clustered"))
+        if gross_cl is None:
+            return -math.inf
+        gross_mu = _nf(hv_row.get("mean_gross_bps"), 0.0)
+        net_mu = _nf(hv_row.get("net_maker_bps"), 0.0)
+        if net_mu <= 0.0:
+            if abs(gross_mu) > 1e-9 and abs(gross_cl) > 1e-9:
+                se_cl = abs(gross_mu / gross_cl)
+                return net_mu / se_cl if se_cl > 1e-12 else -math.inf
+            return -math.inf
+        return gross_cl
+    return _settlement_row_net_t_stat(hv_row)
 
 
 def _settlement_row_holdout_p(hv_row: Any) -> float:
@@ -861,7 +889,7 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
       </div>
       <div class="card">
         <h3>Пост-трейд атрибуция Hyperliquid Testnet</h3>
-        <div class="meta-line">Адрес: <code>{_e(attr.get('account_address', '—'))}</code> · Сделок: <b>{_ni(attr.get('total_fills'), 0)}</b> · Оборот: <b>${_nf(attr.get('total_volume_usd'), 0):,.1f}</b> · Maker: <b>{_nf(attr.get('maker_volume_share_pct'), 0):.1f}%</b> · Fee: <b>{_nf(attr.get('effective_fee_bps'), 0):.2f} б.п.</b></div>
+        <div class="meta-line">Адрес: <code>{_e(_mask_dashboard_addr(attr.get('account_address', '—')))}</code> · Сделок: <b>{_ni(attr.get('total_fills'), 0)}</b> · Оборот: <b>${_nf(attr.get('total_volume_usd'), 0):,.1f}</b> · Maker: <b>{_nf(attr.get('maker_volume_share_pct'), 0):.1f}%</b> · Fee: <b>{_nf(attr.get('effective_fee_bps'), 0):.2f} б.п.</b></div>
         <div class="meta-line">Риски: <b>{tn_liq_warns}</b> ликв. · <b>{tn_adl_warns}</b> ADL-алертов · API Quota: <code>{_e(tn_api_txt)}</code> · защита <code>onlyIsolated</code> + <code>cross:3x</code> + <code>:55–:59</code>.</div>
       </div>
     </div>
@@ -1029,7 +1057,7 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
   </section>
 
   <footer>
-    hyperliquid-quant-defi · Self-contained offline HTML portfolio showcase · Все боевые ордера изолированы в Hyperliquid Testnet · 135 unit-тестов passed · 7 live crons
+    hyperliquid-quant-defi · Self-contained offline HTML portfolio showcase · Все боевые ордера изолированы в Hyperliquid Testnet · 510+ unit-тестов passed · 16 UTC worker jobs
   </footer>
 </div>
 <script>

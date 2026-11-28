@@ -6,6 +6,8 @@
 
 ## 1. Prometheus / VictoriaMetrics Scrape Config
 
+> Set `HL_METRICS_BEARER_TOKEN` in Dokploy Environment (`docker-compose.dokploy.yml` forwards it to `backend`) to require `Authorization: Bearer <token>` on public `/api/v1/metrics` scrapes.
+
 ```yaml
 scrape_configs:
   - job_name: "hyperliquid-quant-defi"
@@ -13,6 +15,8 @@ scrape_configs:
     scrape_timeout: 15s
     metrics_path: /api/v1/metrics
     scheme: https
+    # authorization:
+    #   credentials: "<HL_METRICS_BEARER_TOKEN>"
     static_configs:
       - targets:
           - hl-quant.example.com

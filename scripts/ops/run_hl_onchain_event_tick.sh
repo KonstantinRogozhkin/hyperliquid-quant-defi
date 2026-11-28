@@ -14,7 +14,12 @@ fi
 
 SCRIPT_PATH="${0:A}"
 ROOT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/../.." && pwd)"
-PYTHON_BIN="${PYTHON_BIN:-${ROOT_DIR}/.venv/bin/python}"
+DEFAULT_PYTHON_BIN="${ROOT_DIR}/.venv/bin/python"
+if [[ -x "${DEFAULT_PYTHON_BIN}" ]]; then
+  PYTHON_BIN="${PYTHON_BIN:-${DEFAULT_PYTHON_BIN}}"
+else
+  PYTHON_BIN="${PYTHON_BIN:-python3}"
+fi
 export PYTHONPATH="${ROOT_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"
 LOCK_FILE="${HL_LOCK_FILE:-${ROOT_DIR}/.neira/state/locks/hl_onchain_event_tick.flock}"
 
@@ -28,8 +33,9 @@ RUN_TIME="$(date -u +%H%M)"
 LOG_DIR="${BACKTESTER_LOG_DIR:-${ROOT_DIR}/.neira/logs/runs/${RUN_DATE}/${RUN_TIME}/hl_onchain_events}"
 mkdir -p "${LOG_DIR}"
 
+HL_ONCHAIN_TELEGRAM="${HL_ONCHAIN_TELEGRAM:-1}"
 CMD=("${PYTHON_BIN}" "${ROOT_DIR}/scripts/analytics/run_hl_onchain_event_tick.py")
-if [[ "${HL_ONCHAIN_TELEGRAM:-1}" == "1" ]]; then
+if [[ "${HL_ONCHAIN_TELEGRAM}" == "1" || "${HL_ONCHAIN_TELEGRAM:l}" == "true" ]]; then
   CMD+=(--telegram-on-alert)
 fi
 CMD+=("$@")

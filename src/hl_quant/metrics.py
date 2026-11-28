@@ -29,7 +29,7 @@ def _fmt_labels(labels: dict[str, object] | None) -> str:
 
 
 def _fmt_value(value: float) -> str:
-    if value == 0.0:
+    if abs(value) < 5e-7:
         return "0"
     if float(int(value)) == value and abs(value) < 1e15:
         return str(int(value))
@@ -872,6 +872,17 @@ def render_prometheus_metrics(
     def _lb_current_dd(lb_id: str) -> float | None:
         return _num((lb_by_id.get(lb_id) or {}).get("current_dd_gross_pct"))
 
+    def _lb_net_pnl_usd(lb_id: str, sc_val: float, eq_val: float) -> float:
+        row = lb_by_id.get(lb_id)
+        if isinstance(row, dict) and sc_val > 0.0:
+            sp_net = _num(row.get("share_price_net"))
+            if sp_net is not None:
+                return round(sc_val * (sp_net - 1.0), 2)
+            nr = _num((row.get("net_returns") or {}).get("all_time"))
+            if nr is not None:
+                return round(sc_val * (nr / 100.0), 2)
+        return round(eq_val - sc_val, 2)
+
     s_meta = overview.get("settlement_last_attempt") or overview.get("settlement_meta")
     if isinstance(s_meta, dict):
         degraded_val: bool | None = None
@@ -979,7 +990,11 @@ def render_prometheus_metrics(
             net_return_pct=net_r_st if net_r_st is not None else net_r,
             net_pnl_usd=round((_num(ap_st.get("net_equity_usd")) or eq) - sc, 2),
             funding_pnl_usd=0.0,
-            costs_usd=_num(ap_st.get("cum_rebalance_cost_usd")) or 0.0,
+            costs_usd=round(
+                (_num(ap_st.get("cum_rebalance_cost_usd")) or 0.0)
+                + (_num((ap_st.get("cta_state") or {}).get("cum_cost_usd")) or 0.0),
+                4,
+            ),
             live_apr_pct=ap_live_apr,
             open_positions=active_sleeves,
             leverage=_num(ap_rt.get("gross_leverage")) or 0.0,
@@ -1009,7 +1024,7 @@ def render_prometheus_metrics(
             starting_capital_usd=sc,
             return_pct=ret,
             net_return_pct=net_r,
-            net_pnl_usd=round(eq - sc, 2),
+            net_pnl_usd=_lb_net_pnl_usd("spot_perp", sc, eq),
             funding_pnl_usd=round((_num(sp.get("cum_funding_usd")) or 0.0) + (_num(sp.get("cum_hlp_yield_usd")) or 0.0), 4),
             costs_usd=_num(sp.get("cum_costs_usd")) or 0.0,
             live_apr_pct=_num(sp.get("blended_portfolio_apr_pct")) or 0.0,
@@ -1048,7 +1063,7 @@ def render_prometheus_metrics(
             starting_capital_usd=sc,
             return_pct=ret,
             net_return_pct=net_r,
-            net_pnl_usd=round(eq - sc, 2),
+            net_pnl_usd=_lb_net_pnl_usd("cross_dex", sc, eq),
             funding_pnl_usd=_num(cdp.get("cum_funding_usd")) or 0.0,
             costs_usd=_num(cdp.get("cum_costs_usd")) or 0.0,
             live_apr_pct=round(weighted_apr, 2),
@@ -1088,7 +1103,7 @@ def render_prometheus_metrics(
             starting_capital_usd=sc,
             return_pct=ret,
             net_return_pct=net_r,
-            net_pnl_usd=round(eq - sc, 2),
+            net_pnl_usd=_lb_net_pnl_usd("hip3_paper", sc, eq),
             funding_pnl_usd=_num(hp.get("cum_funding_usd")) or 0.0,
             costs_usd=_num(hp.get("cum_costs_usd")) or 0.0,
             live_apr_pct=round(weighted_apr, 2),
@@ -1129,7 +1144,7 @@ def render_prometheus_metrics(
             starting_capital_usd=sc,
             return_pct=ret,
             net_return_pct=net_r,
-            net_pnl_usd=round(eq - sc, 2),
+            net_pnl_usd=_lb_net_pnl_usd("metamodel", sc, eq),
             funding_pnl_usd=_num(paper.get("cum_funding_usd")) or 0.0,
             costs_usd=abs(_num(paper.get("cum_costs_usd")) or 0.0),
             live_apr_pct=0.0,
