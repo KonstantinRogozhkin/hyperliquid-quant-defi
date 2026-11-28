@@ -93,6 +93,7 @@ export interface TestnetAuditRecord {
   blocked_leverage_coins?: string[];
   cancel_failed_coins?: string[];
   oracle_band_blocked_coins?: string[];
+  thin_book_blocked_coins?: string[];
   rejected_count?: number;
   foreign_coins?: string[];
   skipped_unquoted_coins?: string[];
@@ -438,6 +439,119 @@ export interface OverviewPayload {
   spot_perp_paper?: SpotPerpPaperState | null;
   spot_perp_scan?: SpotPerpScanSnapshot | null;
   autopilot?: AutopilotState | null;
+  payback?: PaybackPayload | null;
+}
+
+export interface PaybackHistoryPoint {
+  date: string;
+  equity_usd: number;
+}
+
+export interface PaybackForecastPoint {
+  day_offset: number;
+  date: string;
+  current_pace_usd: number;
+  target_mode_usd: number;
+  conservative_usd: number;
+}
+
+export interface PaybackStrategyRow {
+  strategy_id: string;
+  label_en: string;
+  label_ru: string;
+  category: string;
+  is_live: boolean;
+  starting_capital_usd: number;
+  current_equity_usd: number;
+  net_delta_usd: number;
+  net_delta_pct: number;
+  gap_to_start_usd: number;
+  profit_above_start_usd: number;
+  sunk_entry_fees_usd: number;
+  est_exit_cost_usd: number;
+  total_fee_budget_usd: number;
+  breakeven_required_usd: number;
+  earned_carry_usd: number;
+  basis_mtm_usd: number;
+  fees_recovered_pct: number;
+  raw_fees_recovered_pct: number;
+  gross_carry_per_day_usd: number;
+  mgmt_fee_per_day_usd: number;
+  net_carry_per_day_usd: number;
+  net_carry_per_month_usd: number;
+  current_net_apr_pct: number;
+  target_working_apr_pct: number;
+  conservative_apr_pct: number;
+  open_positions_count: number;
+  active_notional_usd: number;
+  reserve_notional_usd: number;
+  eta_breakeven_days: number | null;
+  eta_breakeven_date_utc: string | null;
+  eta_target_mode_days: number | null;
+  status_code: "in_profit" | "recovering" | "in_cash_waiting" | "churn_exceeds_carry" | string;
+  status_en: string;
+  status_ru: string;
+  history: PaybackHistoryPoint[];
+  forecast_30d: PaybackForecastPoint[];
+  forecast_90d: PaybackForecastPoint[];
+}
+
+export interface PaybackOpenPositionRow {
+  strategy_id: string;
+  strategy_label_en: string;
+  strategy_label_ru: string;
+  symbol: string;
+  direction: string;
+  notional_usd: number;
+  hours_held: number | null;
+  entry_plus_exit_cost_usd: number;
+  earned_carry_usd: number;
+  basis_mtm_usd: number;
+  net_pnl_usd: number;
+  payback_pct: number;
+  carry_per_day_usd: number;
+  live_apr_pct: number;
+  eta_breakeven_hours: number | null;
+  status_code: string;
+  status_en: string;
+  status_ru: string;
+}
+
+export interface PaybackChurnRow {
+  strategy_id: string;
+  label_en: string;
+  label_ru: string;
+  days_observed: number;
+  daily_carry_usd: number;
+  daily_fee_burn_usd: number;
+  fee_to_carry_ratio: number | null;
+  verdict: "healthy_carry" | "idle_cash" | "fee_churn_warning" | "thin_book_outlier" | string;
+  note_en: string;
+  note_ru: string;
+  worst_coin: string | null;
+  worst_coin_pnl_usd: number | null;
+  worst_coin_share_pct: number | null;
+  best_coin: string | null;
+  best_coin_pnl_usd: number | null;
+  recovery_days_at_15pct_apr: number | null;
+  thin_book_guards_active: boolean;
+  thin_book_guards?: {
+    max_entry_spread_bps: number;
+    min_entry_top5_depth_usd: number;
+    min_entry_depth_order_mult: number;
+    max_entry_oracle_dev_pct: number;
+    max_alt_coin_weight_pct: number;
+    max_exit_oracle_collar_pct: number;
+  };
+  recent_blocked_coins: string[];
+}
+
+export interface PaybackPayload {
+  generated_at_utc: string;
+  primary_strategy_id: string;
+  strategies: PaybackStrategyRow[];
+  open_positions: PaybackOpenPositionRow[];
+  churn_detectors: PaybackChurnRow[];
 }
 
 export interface SpotPerpOpportunity {

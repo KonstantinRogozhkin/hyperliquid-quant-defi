@@ -823,12 +823,24 @@ def _heal_legacy_single_period_perf_fee(
     if ticks_df is not None and not ticks_df.empty and legacy_fee > 0.0 and "net_equity_usd" in ticks_df.columns:
         try:
             fixed_df = ticks_df.copy()
+            net_series = pd.to_numeric(fixed_df["net_equity_usd"], errors="coerce")
+            eq_col_name = "equity_usd" if "equity_usd" in fixed_df.columns else ("gross_equity_usd" if "gross_equity_usd" in fixed_df.columns else None)
+            eq_series = pd.to_numeric(fixed_df[eq_col_name], errors="coerce") if eq_col_name else net_series
+            perf_rate = max(0.0, float(cfg.perf_fee_pct) / 100.0)
             if "perf_fee_usd" in fixed_df.columns:
                 cum_deducted = pd.to_numeric(fixed_df["perf_fee_usd"], errors="coerce").fillna(0.0).clip(lower=0.0).cumsum()
                 fixed_df["perf_fee_usd"] = 0.0
             else:
-                cum_deducted = pd.Series(legacy_fee, index=fixed_df.index, dtype=float)
-            healed_col = (pd.to_numeric(fixed_df["net_equity_usd"], errors="coerce") + cum_deducted).round(2)
+                fee_gap = (eq_series - net_series).clip(lower=0.0).fillna(0.0)
+                run_max_eq = eq_series.cummax().fillna(start_cap_m)
+                est_peak_fee = ((run_max_eq - start_cap_m + 0.01).clip(lower=0.0) * perf_rate).where(
+                    run_max_eq > start_cap_m, 0.0
+                )
+                raw_ded = np.minimum(legacy_fee, np.minimum(fee_gap, est_peak_fee))
+                cum_deducted = np.minimum(fee_gap, pd.Series(raw_ded, index=fixed_df.index, dtype=float).cummax())
+            pre_perf_col = net_series + cum_deducted
+            accrued_col = ((pre_perf_col - start_cap_m).clip(lower=0.0) * perf_rate) if perf_rate > 0.0 else 0.0
+            healed_col = (pre_perf_col - accrued_col).round(2)
             fixed_df["net_equity_usd"] = healed_col
             if "net_share_price" in fixed_df.columns:
                 fixed_df["net_share_price"] = (healed_col / start_cap_m).round(6)
@@ -1305,58 +1317,70 @@ def run_autopilot_tick(
         cta_state["assets"] = cta_snap["assets"]
 
     # 5. Consolidated Risk Telemetry (weighted leverage, 30D avg/max, look-through venue breakdown)
-    weighted_lev = 0.0
-    venue_breakdown: dict[str, float] = {}
+    prev_rt = state.get("risk_telemetry") if isinstance(state.get("risk_telemetry"), dict) else None
+    if nav_guard_triggered and prev_rt:
+        weighted_lev = round(_f(prev_rt.get("gross_leverage")), 3)
+        venue_breakdown = {
+            str(k): round(_f(v), 2)
+            for k, v in (prev_rt.get("venue_breakdown_usd") or {}).items()
+            if _f(v) > 0
+        }
+        lev_30d_avg, lev_30d_max = spa._compute_30d_leverage_stats(ticks_path, weighted_lev, ts_ms)
+        cta_dir_pct = round(_f(prev_rt.get("cta_directional_exposure_pct")), 3)
+        net_dir_pct = round(_f(prev_rt.get("net_directional_exposure_pct")), 3)
+    else:
+        weighted_lev = 0.0
+        venue_breakdown = {}
 
-    def _add_venue(label: str, amount_usd: float) -> None:
-        if amount_usd <= 0:
-            return
-        canon = "Cash / USDC" if label in ("Free USDC Reserve", "Free USDC Buffer") else label
-        venue_breakdown[canon] = round(venue_breakdown.get(canon, 0.0) + amount_usd, 2)
+        def _add_venue(label: str, amount_usd: float) -> None:
+            if amount_usd <= 0:
+                return
+            canon = "Cash / USDC" if label in ("Free USDC Reserve", "Free USDC Buffer") else label
+            venue_breakdown[canon] = round(venue_breakdown.get(canon, 0.0) + amount_usd, 2)
 
-    for k, usd in alloc_usd.items():
-        if usd <= 0:
-            continue
-        w = usd / max(gross_equity, 1.0)
-        if k == "crisis_cta":
-            lev_k = float(cta_state.get("gross_leverage", live_cta_gross_lev))
-            dep_frac = min(1.0, max(0.0, lev_k))
-            _add_venue("HyperCore Perp (CTA)", usd * dep_frac)
-            _add_venue("Cash / USDC", usd * (1.0 - dep_frac))
-        elif k in sleeves:
-            s_info = sleeves[k]
-            lev_k = float(s_info.get("leverage", 1.0))
-            venue_k = str(s_info.get("venue", "HyperCore"))
-            sub_venues = s_info.get("venue_breakdown_usd")
-            s_eq = _f(s_info.get("equity_usd"))
-            if k == "spot_perp_paper" and isinstance(sub_venues, dict) and sub_venues and s_eq > 0:
-                scale = usd / s_eq
-                used = 0.0
-                for sv_lbl, sv_amt in sub_venues.items():
-                    part = max(0.0, _f(sv_amt)) * scale
-                    used += part
-                    _add_venue(str(sv_lbl), part)
-                _add_venue("Cash / USDC", usd - used)
-            else:
-                dep_frac = min(1.0, max(0.0, _f(s_info.get("deployed_frac"), 1.0)))
-                _add_venue(venue_k, usd * dep_frac)
+        for k, usd in alloc_usd.items():
+            if usd <= 0:
+                continue
+            w = usd / max(gross_equity, 1.0)
+            if k == "crisis_cta":
+                lev_k = float(cta_state.get("gross_leverage", live_cta_gross_lev))
+                dep_frac = min(1.0, max(0.0, lev_k))
+                _add_venue("HyperCore Perp (CTA)", usd * dep_frac)
                 _add_venue("Cash / USDC", usd * (1.0 - dep_frac))
-        else:
-            lev_k = 1.0
-            _add_venue("HyperCore", usd)
-        weighted_lev += w * lev_k
+            elif k in sleeves:
+                s_info = sleeves[k]
+                lev_k = float(s_info.get("leverage", 1.0))
+                venue_k = str(s_info.get("venue", "HyperCore"))
+                sub_venues = s_info.get("venue_breakdown_usd")
+                s_eq = _f(s_info.get("equity_usd"))
+                if k == "spot_perp_paper" and isinstance(sub_venues, dict) and sub_venues and s_eq > 0:
+                    scale = usd / s_eq
+                    used = 0.0
+                    for sv_lbl, sv_amt in sub_venues.items():
+                        part = max(0.0, _f(sv_amt)) * scale
+                        used += part
+                        _add_venue(str(sv_lbl), part)
+                    _add_venue("Cash / USDC", usd - used)
+                else:
+                    dep_frac = min(1.0, max(0.0, _f(s_info.get("deployed_frac"), 1.0)))
+                    _add_venue(venue_k, usd * dep_frac)
+                    _add_venue("Cash / USDC", usd * (1.0 - dep_frac))
+            else:
+                lev_k = 1.0
+                _add_venue("HyperCore", usd)
+            weighted_lev += w * lev_k
 
-    weighted_lev = round(weighted_lev, 3)
-    lev_30d_avg, lev_30d_max = spa._compute_30d_leverage_stats(ticks_path, weighted_lev, ts_ms)
-    cta_net_for_dir = float(cta_state.get("net_exposure", live_cta_net_exp))
-    cta_dir_pct = round(actual_weights.get("crisis_cta", 0.0) * cta_net_for_dir * 100.0, 3)
-    # Residual delta of the "neutral" sleeves (e.g. spot_perp spot-vs-perp drift) is directional too.
-    sleeve_dir_pct = sum(
-        actual_weights.get(k, 0.0) * _f(sleeves[k].get("net_exposure_frac"))
-        for k in sleeves
-        if k not in ("crisis_cta", "hlp_savings_reserve")
-    ) * 100.0
-    net_dir_pct = round(cta_dir_pct + sleeve_dir_pct, 3)
+        weighted_lev = round(weighted_lev, 3)
+        lev_30d_avg, lev_30d_max = spa._compute_30d_leverage_stats(ticks_path, weighted_lev, ts_ms)
+        cta_net_for_dir = float(cta_state.get("net_exposure", live_cta_net_exp))
+        cta_dir_pct = round(actual_weights.get("crisis_cta", 0.0) * cta_net_for_dir * 100.0, 3)
+        # Residual delta of the "neutral" sleeves (e.g. spot_perp spot-vs-perp drift) is directional too.
+        sleeve_dir_pct = sum(
+            actual_weights.get(k, 0.0) * _f(sleeves[k].get("net_exposure_frac"))
+            for k in sleeves
+            if k not in ("crisis_cta", "hlp_savings_reserve")
+        ) * 100.0
+        net_dir_pct = round(cta_dir_pct + sleeve_dir_pct, 3)
 
     sleeve_summary = []
     for k in target_weights:

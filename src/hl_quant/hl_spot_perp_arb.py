@@ -683,6 +683,10 @@ def _compute_30d_leverage_stats(ticks_path: Path, current_leverage: float, now_m
         try:
             df = pd.read_parquet(ticks_path)
             if not df.empty and "gross_leverage" in df.columns and "tick_ms" in df.columns:
+                if "nav_guard_triggered" in df.columns:
+                    ng = df["nav_guard_triggered"].map(lambda v: bool(v) if pd.notna(v) else False)
+                    if (~ng).any():
+                        df = df[~ng]
                 cutoff = now_ms - 30 * 24 * 3_600_000
                 recent = df[df["tick_ms"] >= cutoff]["gross_leverage"].dropna().astype(float).tolist()
                 vals = recent + [current_leverage]

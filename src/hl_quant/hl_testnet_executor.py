@@ -39,6 +39,9 @@ class AssetSpec:
     margin_mode: str = "normal"
 
 
+LIQUID_MAJOR_COINS = frozenset({"BTC", "ETH", "SOL", "HYPE"})
+
+
 @dataclass(frozen=True, slots=True)
 class RiskLimits:
     max_gross_leverage: float = 1.5
@@ -69,7 +72,22 @@ class RiskLimits:
     unwind_unquoted_orphans: bool = True
     # Do not OPEN exposure where the thin Testnet book mid deviates from the oracle by more than
     # this (reduce-only orders are still allowed): joining a dislocated book buys the dislocation.
-    max_entry_oracle_dev_pct: float = 10.0
+    max_entry_oracle_dev_pct: float = 1.0
+    # Thin-book entry spread & top-5 L2 depth guards (prevent entering empty/gapped Testnet alts like WLFI).
+    max_entry_spread_bps: float = 0.0
+    min_entry_top5_depth_usd: float = 250.0
+    min_entry_depth_order_mult: float = 5.0
+    # Optional tighter weight cap for non-major altcoins (0 falls back to max_single_coin_weight).
+    max_alt_coin_weight: float = 0.0
+    # Passive ALO price collar around oracle on reduce-only closes when free margin is healthy.
+    max_exit_oracle_collar_pct: float = 3.0
+
+    def coin_weight_cap(self, coin: str) -> float:
+        base_cap = float(self.max_single_coin_weight)
+        alt_cap = float(self.max_alt_coin_weight)
+        if alt_cap > 0.0 and str(coin or "").strip().upper() not in LIQUID_MAJOR_COINS:
+            return min(base_cap, alt_cap) if base_cap > 0.0 else alt_cap
+        return base_cap
 
 
 # Kill-switch reasons caused by untrustworthy inputs: no BBO-based rebalancing on them (fail-closed).
@@ -261,6 +279,24 @@ def fetch_testnet_meta(client: httpx.Client) -> dict[str, AssetSpec]:
 
 
 BookTop = tuple[float | None, float | None, int]
+BookDepthUSD = tuple[float, float]
+
+
+def _top_n_depth_usd(side_levels: Any, n: int = 5) -> float:
+    if not isinstance(side_levels, list):
+        return 0.0
+    total = 0.0
+    for lv in side_levels[: max(1, int(n))]:
+        if not isinstance(lv, dict):
+            continue
+        try:
+            px = float(lv.get("px", 0.0) or 0.0)
+            sz = float(lv.get("sz", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(px) and px > 0 and math.isfinite(sz) and sz > 0:
+            total += px * sz
+    return total
 
 
 def _level_px(side: Any) -> float | None:
@@ -351,6 +387,37 @@ def strip_own_orders_from_l2_levels(
     return cleaned
 
 
+def fetch_testnet_book_tops_and_depth(
+    client: httpx.Client,
+    coins: list[str],
+    *,
+    open_orders: list[dict[str, Any]] | None = None,
+    depth_levels: int = 5,
+) -> tuple[dict[str, BookTop], dict[str, BookDepthUSD]]:
+    """Return ``(book_tops, book_depth_usd)`` from one ``l2Book`` call per coin.
+
+    ``book_depth_usd[coin]`` holds ``(top_n_bid_usd, top_n_ask_usd)`` after stripping our own
+    resting orders so thin-book entry filters see genuine Resting counterparty liquidity.
+    """
+    out: dict[str, BookTop] = {}
+    depths: dict[str, BookDepthUSD] = {}
+    for coin in sorted(set(coins)):
+        resp = _post_testnet_info(client, {"type": "l2Book", "coin": coin})
+        book = resp.json()
+        levels = book.get("levels") if isinstance(book, dict) else None
+        if not (isinstance(levels, list) and len(levels) == 2):
+            out[coin] = (None, None, 0)
+            depths[coin] = (0.0, 0.0)
+            continue
+        eff_levels = strip_own_orders_from_l2_levels(levels, open_orders, coin) if open_orders else levels
+        # Exchange-side book time, so the stale-feed gate measures real quote age.
+        book_ms = book.get("time")
+        observed_ms = int(book_ms) if isinstance(book_ms, (int, float)) and book_ms > 0 else int(time.time() * 1000)
+        out[coin] = (_level_px(eff_levels[0]), _level_px(eff_levels[1]), observed_ms)
+        depths[coin] = (_top_n_depth_usd(eff_levels[0], depth_levels), _top_n_depth_usd(eff_levels[1], depth_levels))
+    return out, depths
+
+
 def fetch_testnet_book_tops(
     client: httpx.Client,
     coins: list[str],
@@ -364,20 +431,7 @@ def fetch_testnet_book_tops(
     genuine feed failure apart from an illiquid market. When ``open_orders`` is supplied, our own
     resting liquidity is stripped first so a self-quote never fakes a two-sided book.
     """
-    out: dict[str, BookTop] = {}
-    for coin in sorted(set(coins)):
-        resp = _post_testnet_info(client, {"type": "l2Book", "coin": coin})
-        book = resp.json()
-        levels = book.get("levels") if isinstance(book, dict) else None
-        if not (isinstance(levels, list) and len(levels) == 2):
-            out[coin] = (None, None, 0)
-            continue
-        eff_levels = strip_own_orders_from_l2_levels(levels, open_orders, coin) if open_orders else levels
-        # Exchange-side book time, so the stale-feed gate measures real quote age.
-        book_ms = book.get("time")
-        observed_ms = int(book_ms) if isinstance(book_ms, (int, float)) and book_ms > 0 else int(time.time() * 1000)
-        out[coin] = (_level_px(eff_levels[0]), _level_px(eff_levels[1]), observed_ms)
-    return out
+    return fetch_testnet_book_tops_and_depth(client, coins, open_orders=open_orders)[0]
 
 
 def two_sided_bbo(tops: dict[str, BookTop]) -> dict[str, tuple[float, float, int]]:
@@ -524,9 +578,15 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
                     perps_equity = perps_eq
                     free_margin = max(0.0, perps_eq - used_margin)
             break
-    if not usdc_found and is_unified_acct and non_usdc_spot_usd > 0:
-        equity = non_usdc_spot_usd
-        perps_equity = non_usdc_spot_usd
+    if not usdc_found and non_usdc_spot_usd > 0:
+        if is_unified_acct:
+            equity = non_usdc_spot_usd
+            perps_equity = non_usdc_spot_usd
+            free_margin = max(0.0, non_usdc_spot_usd - used_margin)
+        else:
+            equity = perps_eq + non_usdc_spot_usd
+            perps_equity = perps_eq
+            free_margin = max(0.0, perps_eq - used_margin)
 
     open_orders: list[dict[str, Any]] = []
     got_open_orders = False
@@ -695,8 +755,9 @@ def check_kill_switch(
         reasons.append(f"gross_leverage:{gross:.2f}x>{limits.max_gross_leverage:.2f}x")
 
     for coin, w in target_weights.items():
-        if abs(w) > limits.max_single_coin_weight + 1e-9:
-            reasons.append(f"coin_cap:{coin}={abs(w):.2f}>{limits.max_single_coin_weight:.2f}")
+        cap_w = limits.coin_weight_cap(coin)
+        if cap_w > 0 and abs(w) > cap_w + 1e-9:
+            reasons.append(f"coin_cap:{coin}={abs(w):.2f}>{cap_w:.2f}")
 
     for coin, w in target_weights.items():
         if coin not in bbo:
@@ -825,6 +886,37 @@ def _emit_sliced_alo_leg(
     return out
 
 
+def _collared_reduce_only_px(
+    side: str,
+    bid: float,
+    ask: float,
+    sz_decimals: int,
+    *,
+    ref_px: float | None = None,
+    max_collar_pct: float = 3.0,
+    apply_collar: bool = True,
+) -> float:
+    """Passive ALO close price bounded within ``max_collar_pct`` of oracle when margin is healthy.
+
+    Prevents a stop/de-risk close from dumping into an empty Testnet book 25-30% off fair value
+    (e.g. WLFI) while remaining strictly post-only ALO (sell >= ask >= bid, buy <= bid <= ask).
+    """
+    raw_px = bid if side == "buy" else ask
+    if (
+        apply_collar
+        and max_collar_pct > 0
+        and ref_px is not None
+        and math.isfinite(ref_px)
+        and ref_px > 0
+    ):
+        collar_frac = max(0.0, float(max_collar_pct) / 100.0)
+        if side == "sell":
+            raw_px = max(raw_px, float(ref_px) * (1.0 - collar_frac))
+        else:
+            raw_px = min(raw_px, float(ref_px) * (1.0 + collar_frac))
+    return round_hl_price(raw_px, sz_decimals, side=side)
+
+
 def plan_rebalance_orders(
     account: AccountSnapshot,
     target_weights: dict[str, float],
@@ -835,6 +927,8 @@ def plan_rebalance_orders(
     funding_apr_by_coin: dict[str, float] | None = None,
     now_ms: int | None = None,
     exclude_coins: set[str] | None = None,
+    reference_px: dict[str, float] | None = None,
+    apply_exit_collar: bool = True,
 ) -> list[PlannedOrder]:
     """Reconcile live Testnet positions vs target weights and emit sliced post-only ``ALO`` child orders.
 
@@ -849,6 +943,7 @@ def plan_rebalance_orders(
     planned: list[PlannedOrder] = []
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     fund_map = funding_apr_by_coin or {}
+    refs = reference_px or {}
     perp_eq = max(0.0, effective_perp_equity_usd(account))
 
     for coin in all_coins:
@@ -859,6 +954,8 @@ def plan_rebalance_orders(
         mid = 0.5 * (bid + ask)
         if mid <= 0:
             continue
+        raw_ref = refs.get(coin)
+        coin_ref = float(raw_ref) if raw_ref is not None and math.isfinite(float(raw_ref)) and float(raw_ref) > 0 else None
 
         cur_sz = float(account.positions_sz.get(coin, 0.0))
         target_w = float(target_weights.get(coin, 0.0))
@@ -870,8 +967,15 @@ def plan_rebalance_orders(
         # Split sign-flip rebalances into (1) full reduce-only close to 0 + (2) fresh entry from 0.
         if abs(cur_sz) > 1e-12 and abs(target_sz) > 1e-12 and (cur_sz > 0) != (target_sz > 0):
             close_side = "sell" if cur_sz > 0 else "buy"
-            close_raw_px = bid if close_side == "buy" else ask
-            close_px = round_hl_price(close_raw_px, spec.sz_decimals, side=close_side)
+            close_px = _collared_reduce_only_px(
+                close_side,
+                bid,
+                ask,
+                spec.sz_decimals,
+                ref_px=coin_ref,
+                max_collar_pct=limits.max_exit_oracle_collar_pct,
+                apply_collar=apply_exit_collar,
+            )
             close_orders = _emit_sliced_alo_leg(
                 coin,
                 close_side,
@@ -920,8 +1024,19 @@ def plan_rebalance_orders(
         if side == "buy" and not reduce_only and is_pre_settlement_neg_funding_trap(ts_ms, fund_map.get(coin, 0.0), limits):
             # Defer naive pre-:00 long entry on extreme negative funding until after :00 unwind
             continue
-        raw_px = bid if side == "buy" else ask
-        limit_px = round_hl_price(raw_px, spec.sz_decimals, side=side)
+        if reduce_only:
+            limit_px = _collared_reduce_only_px(
+                side,
+                bid,
+                ask,
+                spec.sz_decimals,
+                ref_px=coin_ref,
+                max_collar_pct=limits.max_exit_oracle_collar_pct,
+                apply_collar=apply_exit_collar,
+            )
+        else:
+            raw_px = bid if side == "buy" else ask
+            limit_px = round_hl_price(raw_px, spec.sz_decimals, side=side)
         planned.extend(
             _emit_sliced_alo_leg(
                 coin,
@@ -1457,13 +1572,36 @@ def save_high_water_mark(
         try:
             prev = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(prev, dict):
+                if "reanchored_streak_ms" in prev:
+                    payload["reanchored_streak_ms"] = prev["reanchored_streak_ms"]
                 prev_hwm = float(prev.get("high_water_mark_usd") or 0.0)
                 pre_reanchor = float(prev.get("pre_reanchor_hwm_usd") or 0.0)
-                # Clear stale re-anchor metadata once equity genuinely surpasses the pre-reanchor peak.
+                prev_flow_raw = prev.get("net_external_flow_usd")
+                prev_flow = float(prev_flow_raw) if prev_flow_raw is not None and math.isfinite(float(prev_flow_raw)) else None
+                prev_eq_raw = prev.get("last_equity_usd")
+                prev_last_eq = float(prev_eq_raw) if prev_eq_raw is not None and math.isfinite(float(prev_eq_raw)) else None
+                if pre_reanchor > 0.0 and prev_flow is not None and net_external_flow_usd is not None:
+                    pre_reanchor = flow_adjusted_high_water_mark(
+                        pre_reanchor,
+                        prev_flow,
+                        net_external_flow_usd,
+                        current_equity_usd=last_equity_usd,
+                        pre_flow_equity_usd=prev_last_eq,
+                    )
+                if prev_hwm > 0.0 and prev_flow is not None and net_external_flow_usd is not None:
+                    prev_hwm = flow_adjusted_high_water_mark(
+                        prev_hwm,
+                        prev_flow,
+                        net_external_flow_usd,
+                        current_equity_usd=last_equity_usd,
+                        pre_flow_equity_usd=prev_last_eq,
+                    )
+                # Clear stale re-anchor metadata once equity genuinely surpasses the flow-adjusted pre-reanchor peak.
                 if float(value) <= max(prev_hwm, pre_reanchor) + 1e-6:
-                    for k in ("pre_reanchor_hwm_usd", "reanchored_at_ms", "reanchored_streak_ms"):
-                        if k in prev:
-                            payload[k] = prev[k]
+                    if pre_reanchor > 0.0:
+                        payload["pre_reanchor_hwm_usd"] = float(pre_reanchor)
+                    if "reanchored_at_ms" in prev:
+                        payload["reanchored_at_ms"] = prev["reanchored_at_ms"]
         except (OSError, ValueError, TypeError):
             pass
     payload["high_water_mark_usd"] = float(value)
@@ -1619,11 +1757,26 @@ def reanchor_hwm_after_flatten(
     if streak_start_ms is None or (int(now_ms) - streak_start_ms) < float(cooldown_hours) * 3_600_000.0:
         return stored_hwm, False
 
+    existing_pre_reanchor = 0.0
     if hwm_path.is_file():
         try:
             existing = json.loads(hwm_path.read_text(encoding="utf-8"))
-            if isinstance(existing, dict) and safe_int(existing.get("reanchored_streak_ms")) == streak_start_ms:
-                return stored_hwm, False
+            if isinstance(existing, dict):
+                if safe_int(existing.get("reanchored_streak_ms")) == streak_start_ms:
+                    return stored_hwm, False
+                raw_pre = existing.get("pre_reanchor_hwm_usd")
+                if raw_pre is not None and math.isfinite(float(raw_pre)) and float(raw_pre) > 0:
+                    existing_pre_reanchor = float(raw_pre)
+                    ex_flow = existing.get("net_external_flow_usd")
+                    ex_eq = existing.get("last_equity_usd")
+                    if ex_flow is not None and net_external_flow_usd is not None:
+                        existing_pre_reanchor = flow_adjusted_high_water_mark(
+                            existing_pre_reanchor,
+                            float(ex_flow),
+                            net_external_flow_usd,
+                            current_equity_usd=oracle_equity_usd,
+                            pre_flow_equity_usd=float(ex_eq) if ex_eq is not None else None,
+                        )
         except (OSError, ValueError, TypeError):
             pass
 
@@ -1632,7 +1785,7 @@ def reanchor_hwm_after_flatten(
         payload: dict[str, Any] = {
             "high_water_mark_usd": new_hwm,
             "last_equity_usd": new_hwm,
-            "pre_reanchor_hwm_usd": float(stored_hwm),
+            "pre_reanchor_hwm_usd": float(max(stored_hwm, existing_pre_reanchor)),
             "reanchored_at_ms": int(now_ms),
             "reanchored_streak_ms": int(streak_start_ms),
         }
@@ -1726,6 +1879,40 @@ def oracle_band_blocked_coins(
     return out
 
 
+def thin_book_blocked_coins(
+    bbo: dict[str, tuple[float, float, int]],
+    limits: RiskLimits,
+    *,
+    book_depth_usd: dict[str, BookDepthUSD] | None = None,
+    order_notional_by_coin: dict[str, float] | None = None,
+) -> set[str]:
+    """Coins whose two-sided book is too wide or too shallow to open new exposure safely."""
+    out: set[str] = set()
+    order_ntls = order_notional_by_coin or {}
+    for coin, (bid, ask, _) in bbo.items():
+        mid = 0.5 * (bid + ask)
+        if mid <= 0:
+            out.add(coin)
+            continue
+        if limits.max_entry_spread_bps > 0:
+            spread_bps = ((ask - bid) / mid) * 10_000.0
+            if spread_bps > limits.max_entry_spread_bps + 1e-9:
+                out.add(coin)
+                continue
+        if book_depth_usd is not None and coin in book_depth_usd and (
+            limits.min_entry_top5_depth_usd > 0 or limits.min_entry_depth_order_mult > 0
+        ):
+            bid_d, ask_d = book_depth_usd[coin]
+            ord_ntl = max(0.0, float(order_ntls.get(coin, 0.0) or 0.0))
+            req_depth = max(
+                float(limits.min_entry_top5_depth_usd),
+                ord_ntl * max(0.0, float(limits.min_entry_depth_order_mult)),
+            )
+            if req_depth > 0 and (bid_d + 1e-9 < req_depth or ask_d + 1e-9 < req_depth):
+                out.add(coin)
+    return out
+
+
 def _accepted_notional_usd(orders: list[PlannedOrder], records: list[dict[str, Any]]) -> float:
     return round(sum(o.notional_usd for o, r in zip(orders, records, strict=False) if _order_record_succeeded(r)), 2)
 
@@ -1795,6 +1982,7 @@ def execute_rebalance_cycle(
     orphan_target_weights: dict[str, float] | None = None,
     oracle_equity_usd: float | None = None,
     capital_base_usd: float | None = None,
+    book_depth_usd: dict[str, BookDepthUSD] | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -1891,10 +2079,66 @@ def execute_rebalance_cycle(
         except Exception as exc:
             cancelled = [{"mode": cycle_mode, "error": f"{type(exc).__name__}: {exc}", "requests": orders_to_cancel}]
     # Never stack new exposure on a coin whose old orders may still rest, and never open exposure
-    # into a book that is dislocated from the oracle; reduce-only orders remain allowed for both.
+    # into a book that is dislocated from the oracle or too thin/wide; reduce-only orders remain allowed.
     cancel_failed = cancel_failed_coins(cancelled, orders_to_cancel) if orders_to_cancel else set()
     oracle_blocked = oracle_band_blocked_coins(bbo, reference_px, limits)
-    entry_blocked = cancel_failed | oracle_blocked
+    perp_eq_for_collar = effective_perp_equity_usd(account)
+    free_pct_for_collar = (account.free_margin_usd / perp_eq_for_collar * 100.0) if perp_eq_for_collar > 0 else 0.0
+    healthy_margin_for_collar = free_pct_for_collar >= limits.min_free_margin_pct
+    est_entry_notional_by_coin: dict[str, float] = {}
+    if perp_eq_for_collar > 0:
+        for c_t, w_t in target_weights.items():
+            if c_t not in bbo:
+                continue
+            mid_t = 0.5 * (bbo[c_t][0] + bbo[c_t][1])
+            cur_ntl_t = float(account.positions_sz.get(c_t, 0.0) or 0.0) * mid_t
+            tgt_ntl_t = perp_eq_for_collar * float(w_t)
+            if cur_ntl_t * tgt_ntl_t < 0:
+                est_entry_notional_by_coin[c_t] = abs(tgt_ntl_t)
+            elif abs(tgt_ntl_t) > abs(cur_ntl_t):
+                est_entry_notional_by_coin[c_t] = abs(tgt_ntl_t) - abs(cur_ntl_t)
+    thin_blocked = thin_book_blocked_coins(
+        bbo,
+        limits,
+        book_depth_usd=book_depth_usd,
+        order_notional_by_coin=est_entry_notional_by_coin,
+    )
+    entry_blocked = cancel_failed | oracle_blocked | thin_blocked
+
+    # Track uncancelled open orders by (coin, side) so cancel failures never stack duplicate reduce-only closes.
+    uncancelled_by_coin_side: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    if cancel_failed:
+        for oo in orders_to_cancel:
+            if not isinstance(oo, dict):
+                continue
+            c_oo = str(oo.get("coin") or "").strip()
+            if c_oo not in cancel_failed:
+                continue
+            s_raw = str(oo.get("side") or "").strip().upper()
+            s_norm = "buy" if s_raw in {"B", "BUY"} else ("sell" if s_raw in {"A", "S", "SELL"} else "")
+            if s_norm:
+                uncancelled_by_coin_side.setdefault((c_oo, s_norm), []).append(oo)
+
+    def _allow_order_with_cancel_failed(order: PlannedOrder) -> bool:
+        if order.coin not in cancel_failed:
+            return True
+        if not order.reduce_only:
+            return False
+        same_side_oo = uncancelled_by_coin_side.get((order.coin, order.side))
+        if not same_side_oo:
+            return True
+        if not flatten:
+            return False
+        if not all(bool(o_rest.get("reduceOnly")) for o_rest in same_side_oo):
+            return False
+        rest_sz = 0.0
+        for o_rest in same_side_oo:
+            try:
+                rest_sz += abs(float(o_rest.get("sz", o_rest.get("origSz", 0.0)) or 0.0))
+            except (TypeError, ValueError):
+                return False
+        cur_abs = abs(float(account.positions_sz.get(order.coin, 0.0) or 0.0))
+        return rest_sz + 1e-9 < cur_abs
 
     orphan_unwinds: list[PlannedOrder] = []
     if limits.unwind_unquoted_orphans and not hard_data:
@@ -1930,12 +2174,15 @@ def execute_rebalance_cycle(
                     c: (0.0 if float(account.positions_sz.get(c, 0.0) or 0.0) * float(w) < 0 else float(w))
                     for c, w in target_weights.items()
                 }
-                # 2) Enforce single-coin cap so a coin_cap violation trims down to max_single_coin_weight.
-                if limits.max_single_coin_weight > 0:
-                    plan_targets = {
-                        c: math.copysign(min(abs(w), limits.max_single_coin_weight), w)
-                        for c, w in plan_targets.items()
-                    }
+                # 2) Enforce single-coin / altcoin cap so a coin_cap violation trims down to coin_weight_cap.
+                plan_targets = {
+                    c: (
+                        math.copysign(min(abs(w), limits.coin_weight_cap(c)), w)
+                        if limits.coin_weight_cap(c) > 0
+                        else w
+                    )
+                    for c, w in plan_targets.items()
+                }
                 # 3) On gross_leverage breach, scale quoted targets so total gross <= 0.95 * max_gross_leverage.
                 perp_eq_derisk = effective_perp_equity_usd(account)
                 if any(v.startswith("gross_leverage") for v in violations) and perp_eq_derisk > 0:
@@ -1971,10 +2218,16 @@ def execute_rebalance_cycle(
                     funding_apr_by_coin=funding_apr_by_coin,
                     now_ms=now_ms,
                     exclude_coins=set() if flatten else foreign,
+                    reference_px=reference_px,
+                    apply_exit_collar=healthy_margin_for_collar,
                 )
                 if o.reduce_only
             ] + orphan_unwinds
-        derisk_orders = [o for o in derisk_orders if o.reduce_only or o.coin not in entry_blocked]
+        derisk_orders = [
+            o
+            for o in derisk_orders
+            if (o.reduce_only or o.coin not in entry_blocked) and _allow_order_with_cancel_failed(o)
+        ]
         placed = _submit_alo_orders(adapter, derisk_orders)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count
@@ -1990,6 +2243,7 @@ def execute_rebalance_cycle(
             "orphan_unwind_count": len(orphan_unwinds),
             "cancel_failed_coins": sorted(cancel_failed),
             "oracle_band_blocked_coins": sorted(oracle_blocked),
+            "thin_book_blocked_coins": sorted(thin_blocked),
             "high_water_mark_usd": hwm,
             "skipped_unquoted_coins": skipped_unquoted,
             "orphan_positions": orphan_positions,
@@ -2007,6 +2261,8 @@ def execute_rebalance_cycle(
             funding_apr_by_coin=funding_apr_by_coin,
             now_ms=now_ms,
             exclude_coins=foreign,
+            reference_px=reference_px,
+            apply_exit_collar=healthy_margin_for_collar,
         )
         leverage_updates: list[dict[str, Any]] = []
         blocked_isolated_coins: set[str] = set()
@@ -2063,9 +2319,11 @@ def execute_rebalance_cycle(
                 (blocked_isolated_coins if spec.only_isolated else blocked_leverage_coins).add(coin)
 
         blocked = blocked_isolated_coins | blocked_leverage_coins | entry_blocked
-        surviving = [o for o in planned if o.reduce_only or o.coin not in blocked]
+        surviving = [
+            o for o in planned if (o.reduce_only or o.coin not in blocked) and _allow_order_with_cancel_failed(o)
+        ]
 
-        # EXEC-10: When oracle_blocked / leverage / funding-trap drops non-reduce-only entry orders
+        # EXEC-10: When oracle_blocked / thin_blocked / leverage / funding-trap drops non-reduce-only entry orders
         # on one side of a two-sided rebalance, scale down opposing non-reduce-only entry legs
         # proportionally so we never open large unhedged directional beta.
         unblocked_baseline = plan_rebalance_orders(
@@ -2077,12 +2335,15 @@ def execute_rebalance_cycle(
             funding_apr_by_coin=None,
             now_ms=0,
             exclude_coins=foreign,
+            reference_px=reference_px,
+            apply_exit_collar=healthy_margin_for_collar,
         )
         asymmetry_dropped_coins = (
             blocked_isolated_coins
             | blocked_leverage_coins
             | cancel_failed
             | oracle_blocked
+            | thin_blocked
             | ({o.coin for o in unblocked_baseline if not o.reduce_only} - {o.coin for o in planned if not o.reduce_only})
         )
         if asymmetry_dropped_coins:
@@ -2251,6 +2512,7 @@ def execute_rebalance_cycle(
             "orphan_unwind_count": len(orphan_unwinds),
             "cancel_failed_coins": sorted(cancel_failed),
             "oracle_band_blocked_coins": sorted(oracle_blocked),
+            "thin_book_blocked_coins": sorted(thin_blocked),
             "high_water_mark_usd": hwm,
             "leverage_updates": leverage_updates,
             "blocked_isolated_coins": sorted(blocked_isolated_coins),
@@ -2275,13 +2537,23 @@ def neutralize_target_weights(
     *,
     max_gross: float = 0.90,
     max_single_coin_weight: float = 0.25,
+    max_alt_coin_weight: float = 0.0,
     fixed_net_weight: float = 0.0,
 ) -> dict[str, float]:
-    """Re-center signed weights so ``sum(w) + fixed_net_weight == 0`` while honoring gross & single-coin caps.
+    """Re-center signed weights so ``sum(w) + fixed_net_weight == 0`` while honoring gross & per-coin caps.
 
     ``fixed_net_weight`` represents signed exposure locked in unquoted orphan positions that cannot
-    be traded this cycle, keeping the *total* account dollar-neutral.
+    be traded this cycle, keeping the *total* account dollar-neutral. When ``max_alt_coin_weight > 0``,
+    non-major altcoins (outside ``LIQUID_MAJOR_COINS``) are capped at ``max_alt_coin_weight`` while
+    liquid majors retain ``max_single_coin_weight``.
     """
+    def _cap_for(coin: str) -> float:
+        base_cap = float(max_single_coin_weight)
+        alt_cap = float(max_alt_coin_weight)
+        if alt_cap > 0.0 and str(coin or "").strip().upper() not in LIQUID_MAJOR_COINS:
+            return min(base_cap, alt_cap) if base_cap > 0.0 else alt_cap
+        return base_cap
+
     clean = {c: float(w) for c, w in weights.items() if math.isfinite(w) and abs(w) >= 1e-4}
     eff_fixed = float(fixed_net_weight) if math.isfinite(fixed_net_weight) else 0.0
     if len(clean) < 2:
@@ -2289,7 +2561,8 @@ def neutralize_target_weights(
             if max_gross < 1e-4:
                 return {}
             c, w = next(iter(clean.items()))
-            cap = min(max_gross, max_single_coin_weight) if max_single_coin_weight > 0 else max_gross
+            c_cap = _cap_for(c)
+            cap = min(max_gross, c_cap) if c_cap > 0 else max_gross
             if abs(eff_fixed) >= 1e-4:
                 # Offset locked orphan net exposure instead of ignoring fixed_net_weight on a 1-coin book.
                 w = -eff_fixed
@@ -2299,30 +2572,70 @@ def neutralize_target_weights(
         return clean
     mean_w = (sum(clean.values()) + eff_fixed) / len(clean)
     centered = {c: w - mean_w for c, w in clean.items()}
-    gross = sum(abs(w) for w in centered.values())
-    max_abs = max((abs(w) for w in centered.values()), default=0.0)
-    scale = 1.0
-    if gross > max_gross and gross > 1e-9:
-        scale = min(scale, max_gross / gross)
-    if max_single_coin_weight > 0 and max_abs > max_single_coin_weight:
-        scale = min(scale, max_single_coin_weight / max_abs)
-    if scale < 1.0:
-        centered = {c: w * scale for c, w in centered.items()}
-        # Re-adjust mean if scaled down while offsetting a non-zero fixed_net_weight
-        if abs(eff_fixed) > 1e-6 and len(centered) >= 2:
-            rem_shift = (sum(centered.values()) + eff_fixed) / len(centered)
-            shifted = {c: w - rem_shift for c, w in centered.items()}
-            if (
-                sum(abs(w) for w in shifted.values()) <= max_gross + 1e-6
-                and max((abs(w) for w in shifted.values()), default=0.0) <= (max_single_coin_weight or 1e9) + 1e-6
-            ):
-                centered = shifted
+    if max_alt_coin_weight > 0.0:
+        # Active-set waterfilling projection: cap non-major altcoins at max_alt_coin_weight while
+        # keeping sum(centered) + eff_fixed == 0 across unpinned coins.
+        if max_gross >= 0 and sum(abs(w) for w in centered.values()) > max_gross and sum(abs(w) for w in centered.values()) > 1e-9:
+            g_scale = max_gross / sum(abs(w) for w in centered.values())
+            centered = {c: w * g_scale for c, w in centered.items()}
+        pinned: dict[str, float] = {}
+        working = dict(centered)
+        for _ in range(len(working) + 2):
+            free_coins = [c for c in working if c not in pinned]
+            if not free_coins:
+                break
+            resid = (sum(pinned.values()) + sum(working[c] for c in free_coins) + eff_fixed) / len(free_coins)
+            for c in free_coins:
+                working[c] -= resid
+            newly_pinned = False
+            for c in free_coins:
+                c_cap = _cap_for(c)
+                if c_cap > 0 and abs(working[c]) > c_cap + 1e-9:
+                    pinned[c] = math.copysign(c_cap, working[c])
+                    working[c] = pinned[c]
+                    newly_pinned = True
+            if not newly_pinned:
+                break
+        centered = working
+        gross_now = sum(abs(w) for w in centered.values())
+        if gross_now > max_gross + 1e-9 and gross_now > 1e-9:
+            s_g = max_gross / gross_now
+            centered = {c: w * s_g for c, w in centered.items()}
+        if abs(eff_fixed) <= 1e-6:
+            pos_sum = sum(w for w in centered.values() if w > 0)
+            neg_sum = -sum(w for w in centered.values() if w < 0)
+            if abs(pos_sum - neg_sum) > 1e-5 and pos_sum > 1e-9 and neg_sum > 1e-9:
+                tgt_side = min(pos_sum, neg_sum)
+                centered = {
+                    c: (w * (tgt_side / pos_sum) if w > 0 else w * (tgt_side / neg_sum))
+                    for c, w in centered.items()
+                }
+            elif (pos_sum == 0 or neg_sum == 0) and abs(pos_sum - neg_sum) > 1e-5:
+                return {}
+    else:
+        gross = sum(abs(w) for w in centered.values())
+        max_abs = max((abs(w) for w in centered.values()), default=0.0)
+        scale = 1.0
+        if gross > max_gross and gross > 1e-9:
+            scale = min(scale, max_gross / gross)
+        if max_single_coin_weight > 0 and max_abs > max_single_coin_weight:
+            scale = min(scale, max_single_coin_weight / max_abs)
+        if scale < 1.0:
+            centered = {c: w * scale for c, w in centered.items()}
+            # Re-adjust mean if scaled down while offsetting a non-zero fixed_net_weight
+            if abs(eff_fixed) > 1e-6 and len(centered) >= 2:
+                rem_shift = (sum(centered.values()) + eff_fixed) / len(centered)
+                shifted = {c: w - rem_shift for c, w in centered.items()}
+                if (
+                    sum(abs(w) for w in shifted.values()) <= max_gross + 1e-6
+                    and max((abs(w) for w in shifted.values()), default=0.0) <= (max_single_coin_weight or 1e9) + 1e-6
+                ):
+                    centered = shifted
     out = {c: round(w, 6) for c, w in centered.items() if abs(w) >= 1e-4}
-    if max_single_coin_weight > 0:
-        out = {
-            c: (math.copysign(max_single_coin_weight, w) if abs(w) > max_single_coin_weight else w)
-            for c, w in out.items()
-        }
+    out = {
+        c: (math.copysign(_cap_for(c), w) if (_cap_for(c) > 0 and abs(w) > _cap_for(c)) else w)
+        for c, w in out.items()
+    }
     return out
 
 
@@ -2364,6 +2677,11 @@ def format_testnet_telegram_rich_html(
         parts.append(
             f"<p><b>ℹ️ Пропущены (пустой стакан Testnet):</b> "
             f"{html.escape(', '.join(result['skipped_unquoted_coins']))}</p>"
+        )
+    if result.get("thin_book_blocked_coins"):
+        parts.append(
+            f"<p><b>🛡 Блок тонкого стакана (спред/глубина):</b> "
+            f"{html.escape(', '.join(result['thin_book_blocked_coins']))}</p>"
         )
 
     orders = result.get("orders") or []

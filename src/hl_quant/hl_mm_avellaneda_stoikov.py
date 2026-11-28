@@ -531,11 +531,11 @@ def fetch_clearinghouse_state_checked(
 def _is_ambiguous_order_status(status: str) -> bool:
     """True when an order response did not carry a definite acceptance OID or explicit exchange error."""
     s = str(status or "").strip()
-    return (
-        not s
-        or s in {"unknown", "invalid_response", "err"}
-        or s.startswith("ambiguous_exception")
-    )
+    if s in {"resting", "filled", "simulated_alo", "simulated_modify"}:
+        return False
+    if s.startswith("error:"):
+        return False
+    return True
 
 
 def _adopt_matching_open_orders_for_cleanup(
@@ -818,6 +818,9 @@ def compute_as_quotes(
         else:
             bid_usd = params.base_order_usd * (1.0 + 0.5 * abs(q_norm))
             ask_usd = params.base_order_usd * max(0.0, 1.0 - 0.85 * abs(q_norm))
+        if params.max_inventory_usd > 0:
+            bid_usd = min(bid_usd, max(0.0, params.max_inventory_usd - inv_usd))
+            ask_usd = min(ask_usd, max(0.0, params.max_inventory_usd + inv_usd))
 
     bid_sz = round_hl_size(bid_usd / bid_px, spec.sz_decimals) if (bid_px and bid_usd >= params.min_order_usd) else 0.0
     if bid_px is None or bid_sz <= 0 or bid_sz * bid_px < params.min_order_usd:
@@ -1043,12 +1046,20 @@ def simulate_avellaneda_stoikov_on_l2(
 
     trades_by_idx: dict[int, list[tuple[str, float, float]]] = {}
     if trades_df is not None and not trades_df.empty:
-        t_ts = trades_df[tr_col_name].to_numpy(dtype=np.int64)
-        l2_ts = df[ts_col].to_numpy(dtype=np.int64)
-        bins = np.searchsorted(l2_ts, t_ts, side="left")
-        for b_idx, row in zip(bins, trades_df.itertuples(index=False), strict=False):
-            if 0 <= int(b_idx) < len(df):
-                trades_by_idx.setdefault(int(b_idx), []).append((str(row.side), float(row.px), float(row.sz)))
+        tdf_sim = trades_df
+        if "book_time_ms" in df.columns and "trade_time_ms" in tdf_sim.columns:
+            valid_bt = pd.to_numeric(df["book_time_ms"], errors="coerce")
+            valid_bt = valid_bt[valid_bt > 0]
+            if not valid_bt.empty:
+                min_bt_ms = int(valid_bt.min()) - 1_000
+                tdf_sim = tdf_sim[pd.to_numeric(tdf_sim["trade_time_ms"], errors="coerce").fillna(0) >= min_bt_ms]
+        if not tdf_sim.empty:
+            t_ts = tdf_sim[tr_col_name].to_numpy(dtype=np.int64)
+            l2_ts = df[ts_col].to_numpy(dtype=np.int64)
+            bins = np.searchsorted(l2_ts, t_ts, side="left")
+            for b_idx, row in zip(bins, tdf_sim.itertuples(index=False), strict=False):
+                if 0 <= int(b_idx) < len(df):
+                    trades_by_idx.setdefault(int(b_idx), []).append((str(row.side), float(row.px), float(row.sz)))
 
     half_spreads: list[float] = []
     sigmas: list[float] = []
@@ -1881,6 +1892,7 @@ def run_live_mm_session(
     maker_vol = sum(f["notional_usd"] for f in fills if not f.get("crossed", False))
     tot_vol = sum(f["notional_usd"] for f in fills)
     assert spec is not None and ledger is not None
+    rest_api_reqs = quotes_placed + quotes_cancelled + cleanup_cancelled + dead_man_refreshes
     summary = MMSessionSummary(
         mode="testnet_live_mm" if execute_live else "testnet_dry_run_mm",
         coin=coin,
@@ -1911,6 +1923,7 @@ def run_live_mm_session(
         flattened_exit_sz=round(flattened_exit_sz, spec.sz_decimals),
         dead_man_refreshes=dead_man_refreshes,
         dms_left_armed=dms_left_armed,
+        api_requests_per_usd_vol=round(rest_api_reqs / max(ledger.volume_usd, 1.0), 3),
     )
     return summary, pd.DataFrame(fills), pd.DataFrame(quote_rows)
 
@@ -1985,6 +1998,12 @@ def calibrate_as_arrival_intensity(
     if trades_df is not None and not trades_df.empty:
         tdf = trades_df.sort_values(t_col_sel)
         tdf = tdf[tdf[t_col_sel] >= int(ts[0])]
+        if "book_time_ms" in df.columns and "trade_time_ms" in tdf.columns:
+            valid_bt = pd.to_numeric(df["book_time_ms"], errors="coerce")
+            valid_bt = valid_bt[valid_bt > 0]
+            if not valid_bt.empty:
+                min_bt_ms = int(valid_bt.min()) - 1_000
+                tdf = tdf[pd.to_numeric(tdf["trade_time_ms"], errors="coerce").fillna(0) >= min_bt_ms]
         tr_ts = tdf[t_col_sel].to_numpy(dtype=np.int64)
         tr_px = tdf["px"].to_numpy(dtype=np.float64)
         tr_is_buy = tdf["side"].astype(str).isin({"buy", "B"}).to_numpy()
@@ -2690,7 +2709,7 @@ async def run_multi_coin_mm_ws_session(
     lead_task: asyncio.Task[None] | None = None
     mempool_priority_ok = True
     ambiguous_by_coin: dict[str, list[dict[str, Any]]] = {c: [] for c in coin_list}
-    unsynced_fill_oids: set[int] = set()
+    unsynced_fill_oids: dict[int, int] = {}
     ws_fills_unsynced = False
     ws_live_init_ok = True
 
@@ -2791,7 +2810,7 @@ async def run_multi_coin_mm_ws_session(
             if key in seen_fill_keys:
                 return
             seen_fill_keys.add(key)
-            unsynced_fill_oids.discard(f_oid)
+            unsynced_fill_oids.pop(f_oid, None)
             ledgers[c_name].on_fill(f_side, f_px, f_sz, fee_usd=float(fl.get("fee", 0.0)))
             stats[c_name]["fills"].append(
                 {
@@ -2806,7 +2825,7 @@ async def run_multi_coin_mm_ws_session(
                 }
             )
 
-        async def _handle_message(msg: dict[str, Any], recv_ms: int) -> bool:
+        async def _handle_message(msg: dict[str, Any], recv_ms: int, *, synthetic_wakeup: bool = False) -> bool:
             channel = msg.get("channel")
             data = msg.get("data")
 
@@ -2850,7 +2869,7 @@ async def run_multi_coin_mm_ws_session(
                                         else:
                                             active_orders[c_name].pop(side_k, None)
                                             if not any(f.get("oid") == oid_int for f in stats[c_name]["fills"]):
-                                                unsynced_fill_oids.add(oid_int)
+                                                unsynced_fill_oids[oid_int] = recv_ms
                                                 ws_fills_unsynced = True
                                 else:
                                     active_orders[c_name].pop(side_k, None)
@@ -2858,7 +2877,7 @@ async def run_multi_coin_mm_ws_session(
                                     if "fill" in status_str.lower() and not any(
                                         f.get("oid") == oid_int for f in stats[c_name]["fills"]
                                     ):
-                                        unsynced_fill_oids.add(oid_int)
+                                        unsynced_fill_oids[oid_int] = recv_ms
                                         ws_fills_unsynced = True
                 return True
 
@@ -2896,29 +2915,63 @@ async def run_multi_coin_mm_ws_session(
                 book = parse_bbo_snapshot(c_name, data, prev_imbalance5=latest_imb5[c_name], now_ms=recv_ms)
                 if book is None:
                     return True
-                stats[c_name]["bbo_ticks"] += 1
+                if not synthetic_wakeup:
+                    stats[c_name]["bbo_ticks"] += 1
             else:
                 book = parse_l2_snapshot(c_name, data, now_ms=recv_ms)
                 if book is None:
                     return True
                 latest_imb5[c_name] = book.imbalance5
 
-            last_valid_book_mono[c_name] = time.monotonic()
-            latest_books[c_name] = book
             st = stats[c_name]
-            st["ticks"] += 1
-            last_mids[c_name] = book.mid_px
-            _append_monotonic_mid(st["mids_series"], book.observed_ms if execute_live else recv_ms, book.mid_px)
+            if not synthetic_wakeup:
+                last_valid_book_mono[c_name] = time.monotonic()
+                latest_books[c_name] = book
+                st["ticks"] += 1
+                last_mids[c_name] = book.mid_px
+                _append_monotonic_mid(st["mids_series"], book.observed_ms if execute_live else recv_ms, book.mid_px)
 
-            # Dry-run touch fills
-            if not execute_live:
-                ao = active_orders[c_name]
-                for side_k in list(ao.keys()):
-                    o = ao[side_k]
-                    if (side_k == "buy" and book.best_ask <= o["px"]) or (side_k == "sell" and book.best_bid >= o["px"]):
-                        ledgers[c_name].on_fill(side_k, o["px"], o["sz"])
-                        st["fills"].append({"coin": c_name, "ts_ms": recv_ms, "oid": o.get("oid"), "side": side_k, "px": o["px"], "sz": o["sz"], "notional_usd": o["px"] * o["sz"], "crossed": False})
-                        ao.pop(side_k, None)
+                # Dry-run touch fills
+                if not execute_live:
+                    ao = active_orders[c_name]
+                    for side_k in list(ao.keys()):
+                        o = ao[side_k]
+                        if (side_k == "buy" and book.best_ask <= o["px"]) or (side_k == "sell" and book.best_bid >= o["px"]):
+                            ledgers[c_name].on_fill(side_k, o["px"], o["sz"])
+                            st["fills"].append({"coin": c_name, "ts_ms": recv_ms, "oid": o.get("oid"), "side": side_k, "px": o["px"], "sz": o["sz"], "notional_usd": o["px"] * o["sz"], "crossed": False})
+                            ao.pop(side_k, None)
+
+            # Reconcile pending ambiguous submissions & unsynced WS fills BEFORE drawdown/markout/quoting
+            ws_reconcile_halt: str | None = None
+            if execute_live and (ambiguous_by_coin[c_name] or ws_fills_unsynced):
+                if not account_address:
+                    st["halt_events"].append("ambiguous_placement_halt")
+                    return False
+                oo_chk = await asyncio.to_thread(fetch_open_orders_checked, http, account_address)
+                uf_chk = await asyncio.to_thread(fetch_user_fills_checked, http, account_address)
+                if uf_chk is not None:
+                    if oo_chk is not None:
+                        for k_coin in coin_list:
+                            if ambiguous_by_coin[k_coin]:
+                                stats[k_coin]["placed"] += _reconcile_ambiguous_submissions(
+                                    k_coin,
+                                    ambiguous_by_coin[k_coin],
+                                    oo=oo_chk,
+                                    uf=uf_chk,
+                                    active_orders=active_orders[k_coin],
+                                    all_mm_oids=all_mm_oids[k_coin],
+                                    started_ms=started_ms,
+                                )
+                    for fl in uf_chk:
+                        _ingest_live_fill(fl, default_ts_ms=recv_ms, check_session_window=True)
+                    stale_fill_cutoff = recv_ms - 5_000
+                    for u_oid in [oid_k for oid_k, ts_v in unsynced_fill_oids.items() if ts_v <= stale_fill_cutoff]:
+                        unsynced_fill_oids.pop(u_oid, None)
+                    ws_fills_unsynced = bool(unsynced_fill_oids)
+                if ambiguous_by_coin[c_name]:
+                    ws_reconcile_halt = "ambiguous_placement_unreconciled"
+                elif ws_fills_unsynced:
+                    ws_reconcile_halt = "user_fills_unavailable" if uf_chk is None else "unsynced_order_fill_pending"
 
             # Portfolio-level HWM drawdown circuit breaker (includes realized PnL even before all coins tick)
             nonlocal peak_port_net_pnl
@@ -2988,40 +3041,12 @@ async def run_multi_coin_mm_ws_session(
             if not can_act and eff_interval_ms > min_action_interval_ms and elapsed_ms >= min_action_interval_ms:
                 st["rate_limit_throttles"] += 1
 
-            ws_reconcile_halt: str | None = None
-            if execute_live and (ambiguous_by_coin[c_name] or ws_fills_unsynced):
-                if not account_address:
-                    st["halt_events"].append("ambiguous_placement_halt")
-                    return False
-                oo_chk = await asyncio.to_thread(fetch_open_orders_checked, http, account_address)
-                uf_chk = await asyncio.to_thread(fetch_user_fills_checked, http, account_address)
-                if uf_chk is not None:
-                    if oo_chk is not None:
-                        for k_coin in coin_list:
-                            if ambiguous_by_coin[k_coin]:
-                                stats[k_coin]["placed"] += _reconcile_ambiguous_submissions(
-                                    k_coin,
-                                    ambiguous_by_coin[k_coin],
-                                    oo=oo_chk,
-                                    uf=uf_chk,
-                                    active_orders=active_orders[k_coin],
-                                    all_mm_oids=all_mm_oids[k_coin],
-                                    started_ms=started_ms,
-                                )
-                    for fl in uf_chk:
-                        _ingest_live_fill(fl, default_ts_ms=recv_ms, check_session_window=True)
-                    unsynced_fill_oids.clear()
-                    ws_fills_unsynced = False
-                if ambiguous_by_coin[c_name]:
-                    ws_reconcile_halt = "ambiguous_placement_unreconciled"
-                elif ws_fills_unsynced:
-                    ws_reconcile_halt = "user_fills_unavailable"
-
             eff_halt = ws_reconcile_halt or adverse_halt or dec.halt_reason
             if eff_halt:
                 st["halt_events"].append(eff_halt)
                 to_c = [{"coin": c_name, "oid": o["oid"]} for o in active_orders[c_name].values() if o.get("oid") is not None]
-                if to_c:
+                if to_c and can_act:
+                    st["api_attempts"] += len(to_c)
                     try:
                         c_resps = await asyncio.to_thread(adapter.cancel_all_open_orders, to_c)
                     except Exception as exc:
@@ -3031,9 +3056,9 @@ async def run_multi_coin_mm_ws_session(
                         active_orders[c_name].clear()
                     elif _cancel_response_confirmed_gone(c_resps):
                         active_orders[c_name].clear()
-                else:
+                    last_action_mono[c_name] = now_mono
+                elif not to_c:
                     active_orders[c_name].clear()
-                last_action_mono[c_name] = now_mono
             elif can_act:
                 st["half_spreads"].append(dec.half_spread_bps)
                 st["sigmas"].append(dec.sigma_tau_bps)
@@ -3069,24 +3094,25 @@ async def run_multi_coin_mm_ws_session(
                 if pl or md or cn:
                     last_action_mono[c_name] = time.monotonic()
 
-            quote_rows.append(
-                {
-                    "coin": c_name,
-                    "ts_ms": recv_ms,
-                    "mid_px": book.mid_px,
-                    "fair_px": dec.fair_px,
-                    "reservation_px": dec.reservation_px,
-                    "sigma_tau_bps": dec.sigma_tau_bps,
-                    "lead_impulse_bps": round(lead_imp, 2),
-                    "q_norm": dec.q_norm,
-                    "skew_bps": dec.skew_bps,
-                    "half_spread_bps": dec.half_spread_bps,
-                    "bid_px": dec.bid_px,
-                    "ask_px": dec.ask_px,
-                    "inventory_sz": ledgers[c_name].net_sz,
-                    "net_pnl_usd": ledgers[c_name].net_pnl_usd(book.mid_px),
-                }
-            )
+            if not synthetic_wakeup:
+                quote_rows.append(
+                    {
+                        "coin": c_name,
+                        "ts_ms": recv_ms,
+                        "mid_px": book.mid_px,
+                        "fair_px": dec.fair_px,
+                        "reservation_px": dec.reservation_px,
+                        "sigma_tau_bps": dec.sigma_tau_bps,
+                        "lead_impulse_bps": round(lead_imp, 2),
+                        "q_norm": dec.q_norm,
+                        "skew_bps": dec.skew_bps,
+                        "half_spread_bps": dec.half_spread_bps,
+                        "bid_px": dec.bid_px,
+                        "ask_px": dec.ask_px,
+                        "inventory_sz": ledgers[c_name].net_sz,
+                        "net_pnl_usd": ledgers[c_name].net_pnl_usd(book.mid_px),
+                    }
+                )
             return True
 
         if not ws_live_init_ok:
@@ -3163,8 +3189,12 @@ async def run_multi_coin_mm_ws_session(
                             if wake_task in done_tasks and recv_task not in done_tasks:
                                 lead_wakeup.clear()
                                 wake_ms = int(time.time() * 1000)
+                                wake_mono = time.monotonic()
                                 for c_wake, bk_prev in list(latest_books.items()):
-                                    if active_orders.get(c_wake):
+                                    if (
+                                        active_orders.get(c_wake)
+                                        and (wake_mono - last_valid_book_mono[c_wake]) <= MAX_BOOK_STALENESS_FOR_DMS_SEC
+                                    ):
                                         re_msg = {
                                             "channel": "bbo",
                                             "data": {
@@ -3176,7 +3206,7 @@ async def run_multi_coin_mm_ws_session(
                                                 ],
                                             },
                                         }
-                                        keep_w = await _handle_message(re_msg, wake_ms)
+                                        keep_w = await _handle_message(re_msg, wake_ms, synthetic_wakeup=True)
                                         if not keep_w:
                                             stop_session = True
                                             break
@@ -3335,6 +3365,33 @@ async def run_multi_coin_mm_ws_session(
                     await asyncio.to_thread(adapter.cancel_all_open_orders, leftovers)
                 except Exception:
                     pass
+
+        # 1c. Final post-cancel REST fill reconciliation BEFORE flatten_on_exit computes unwind_sz
+        if execute_live and account_address and (any(all_mm_oids.values()) or any(ambiguous_by_coin.values())):
+            uf_post_cancel = await asyncio.to_thread(fetch_user_fills_checked, http, account_address)
+            oo_post_cancel = (
+                await asyncio.to_thread(fetch_open_orders_checked, http, account_address)
+                if any(ambiguous_by_coin.values())
+                else []
+            )
+            if uf_post_cancel is None or oo_post_cancel is None:
+                ws_fills_unsynced = True
+            else:
+                now_post_ms = int(time.time() * 1000)
+                for cn in coin_list:
+                    if ambiguous_by_coin[cn]:
+                        stats[cn]["placed"] += _reconcile_ambiguous_submissions(
+                            cn,
+                            ambiguous_by_coin[cn],
+                            oo=oo_post_cancel,
+                            uf=uf_post_cancel,
+                            active_orders=active_orders[cn],
+                            all_mm_oids=all_mm_oids[cn],
+                            started_ms=started_ms,
+                        )
+                for fl in uf_post_cancel:
+                    _ingest_live_fill(fl, default_ts_ms=now_post_ms, check_session_window=True)
+                ws_fills_unsynced = False
 
         # 2. Optional flatten-on-exit per coin (only when initial position & fills are verified)
         if flatten_on_exit and ws_live_init_ok and not ws_fills_unsynced:

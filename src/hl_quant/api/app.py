@@ -25,6 +25,7 @@ from fastapi.responses import PlainTextResponse
 import pandas as pd
 
 from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload
+from hl_quant.hl_payback import build_payback_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.metrics import PROMETHEUS_CONTENT_TYPE, render_prometheus_metrics
 
@@ -84,11 +85,12 @@ def _sanitize_json_inner(value: Any, expose_addr: bool) -> Any:
     if value is None or value is pd.NaT or isinstance(value, (bool, int)):
         return None if value is pd.NaT else value
     if isinstance(value, str):
-        if "bot" in value or "0x" in value:
-            s = _BOT_TOKEN_RE.sub("bot[REDACTED]", value)
-            s = re.sub(r"\b0x[0-9a-fA-F]{64}\b", "0x[REDACTED_KEY]", s)
-            return s
-        return value
+        s = value
+        if "bot" in s:
+            s = _BOT_TOKEN_RE.sub("bot[REDACTED]", s)
+        if len(s) >= 64:
+            s = _HEX64_RE.sub("0x[REDACTED_KEY]", s)
+        return s
     if isinstance(value, float):
         if math.isnan(value) or math.isinf(value):
             return None
@@ -324,6 +326,7 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         "blocked_leverage_coins": list(rec.get("blocked_leverage_coins") or []),
         "cancel_failed_coins": list(rec.get("cancel_failed_coins") or []),
         "oracle_band_blocked_coins": list(rec.get("oracle_band_blocked_coins") or []),
+        "thin_book_blocked_coins": list(rec.get("thin_book_blocked_coins") or []),
         "foreign_coins": list(rec.get("foreign_coins") or []),
         "skipped_unquoted_coins": list(rec.get("skipped_unquoted_coins") or []),
         # None = field absent (pre-field record), {} = executor reported no orphans.
@@ -464,6 +467,7 @@ def create_app(
         payload["paper_positions"] = _read_metamodel_positions(resolved_data_root)
         payload["testnet_audit_recent"] = _read_testnet_audit_tail(resolved_data_root, limit=15)
         payload["testnet_risk"] = _read_json(resolved_data_root / "hl_testnet_risk" / "latest.json")
+        payload["payback"] = build_payback_payload(resolved_data_root, overview=payload)
         return payload
 
     def _build_overview_payload(*, sanitized: bool = False) -> dict[str, Any]:
@@ -645,6 +649,15 @@ def create_app(
     def analytics_risk(response: Response) -> dict[str, Any]:
         _no_store(response)
         return _build_analytics_cached(sanitized=True)
+
+    @app.get("/api/v1/payback")
+    def payback_telemetry(response: Response) -> dict[str, Any]:
+        _no_store(response)
+        ov = _build_overview_payload(sanitized=True)
+        pb = ov.get("payback") if isinstance(ov, dict) else None
+        if isinstance(pb, dict):
+            return pb
+        return _cached_subroute("payback", lambda: build_payback_payload(resolved_data_root))
 
     @app.get("/api/v1/events/latest")
     def events_latest(response: Response) -> dict[str, Any]:

@@ -1,5 +1,5 @@
 import { useLang } from "../i18n";
-import type { CoinCalibration, OlsScatterPoint } from "../types";
+import type { CoinCalibration, OlsScatterPoint, PaybackForecastPoint, PaybackHistoryPoint } from "../types";
 
 export interface SeriesLine {
   id: string;
@@ -384,5 +384,190 @@ export function KappaCalibrationChart({ cal }: { cal: CoinCalibration }) {
         {maxY.toFixed(3)}
       </text>
     </svg>
+  );
+}
+
+export function PaybackFanChart({
+  history,
+  forecast,
+  startingCapitalUsd,
+  etaDays,
+  etaDateUtc,
+}: {
+  history: PaybackHistoryPoint[];
+  forecast: PaybackForecastPoint[];
+  startingCapitalUsd: number;
+  etaDays: number | null;
+  etaDateUtc: string | null;
+}) {
+  const { t } = useLang();
+  const histClean = history.filter((p) => Number.isFinite(p.equity_usd) && p.equity_usd > 0);
+  const fcClean = forecast.filter(
+    (p) =>
+      Number.isFinite(p.current_pace_usd) &&
+      Number.isFinite(p.target_mode_usd) &&
+      Number.isFinite(p.conservative_usd),
+  );
+  if (histClean.length === 0 || fcClean.length < 2) {
+    return (
+      <div className="muted">
+        {t("Awaiting capital trajectory observations...", "Ожидание точек траектории капитала...")}
+      </div>
+    );
+  }
+
+  const width = 820;
+  const height = 240;
+  const pl = 70;
+  const pr = 22;
+  const pt = 18;
+  const pb = 30;
+  const innerW = width - pl - pr;
+  const innerH = height - pt - pb;
+
+  // Split X axis cleanly: 36% realized history (left of Today), 64% forward 30d/90d fan (right of Today)
+  const todayX = pl + innerW * 0.36;
+  const maxDayOffset = Math.max(...fcClean.map((f) => f.day_offset), 1);
+
+  const allVals = [
+    startingCapitalUsd,
+    ...histClean.map((h) => h.equity_usd),
+    ...fcClean.flatMap((f) => [f.current_pace_usd, f.target_mode_usd, f.conservative_usd]),
+  ];
+  const rawMin = Math.min(...allVals);
+  const rawMax = Math.max(...allVals);
+  const pad = Math.max((rawMax - rawMin) * 0.12, startingCapitalUsd * 0.001, 1);
+  const minVal = rawMin - pad;
+  const maxVal = rawMax + pad;
+  const span = Math.max(maxVal - minVal, 1e-6);
+
+  const sy = (v: number) => pt + innerH - ((v - minVal) / span) * innerH;
+  const sxHist = (idx: number) =>
+    histClean.length <= 1 ? todayX : pl + ((todayX - pl) * idx) / (histClean.length - 1);
+  const sxFc = (dayOffset: number) => todayX + ((width - pr - todayX) * dayOffset) / maxDayOffset;
+
+  const startY = sy(startingCapitalUsd);
+  const histPolyline = histClean.map((p, i) => `${sxHist(i).toFixed(1)},${sy(p.equity_usd).toFixed(1)}`).join(" ");
+  const curPolyline = fcClean.map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.current_pace_usd).toFixed(1)}`).join(" ");
+  const tgtPolyline = fcClean.map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.target_mode_usd).toFixed(1)}`).join(" ");
+  const consPolyline = fcClean.map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.conservative_usd).toFixed(1)}`).join(" ");
+
+  // Shaded cone between Target Working Mode and Conservative scenario
+  const conePolygon = [
+    ...fcClean.map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.target_mode_usd).toFixed(1)}`),
+    ...[...fcClean].reverse().map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.conservative_usd).toFixed(1)}`),
+  ].join(" ");
+
+  const crossPointX =
+    etaDays !== null && etaDays > 0 && etaDays <= maxDayOffset ? sxFc(etaDays) : null;
+
+  const fmtAxisUsd = (val: number) => {
+    if (Math.abs(val) >= 100_000) {
+      return `$${val.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+    }
+    return `$${val.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+  };
+
+  return (
+    <div>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="chart-svg"
+        role="img"
+        aria-label={t("Capital trajectory and forecast fan chart", "График кривой капитала и веера прогноза")}
+      >
+        {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
+          const y = pt + innerH * frac;
+          const v = maxVal - span * frac;
+          return (
+            <g key={idx}>
+              <line x1={pl} y1={y} x2={width - pr} y2={y} stroke="#1e293b" strokeWidth="1" />
+              <text x={pl - 6} y={y + 3} textAnchor="end" fill="#94a3b8" fontSize="10" fontFamily="monospace">
+                {fmtAxisUsd(v)}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Shaded scenario fan */}
+        <polygon points={conePolygon} fill="#38bdf8" fillOpacity="0.08" />
+
+        {/* Horizontal starting-capital breakeven baseline */}
+        <line
+          x1={pl}
+          y1={startY}
+          x2={width - pr}
+          y2={startY}
+          stroke="#94a3b8"
+          strokeWidth="1.2"
+          strokeDasharray="5 4"
+        />
+        <text x={pl + 6} y={Math.max(pt + 10, startY - 5)} fill="#cbd5e1" fontSize="10" fontFamily="monospace">
+          {t("Start", "Старт")} {fmtAxisUsd(startingCapitalUsd)}
+        </text>
+
+        {/* Vertical Today divider */}
+        <line x1={todayX} y1={pt} x2={todayX} y2={height - pb} stroke="#475569" strokeWidth="1.2" strokeDasharray="3 3" />
+        <text x={todayX} y={pt - 4} textAnchor="middle" fill="#e2e8f0" fontSize="10" fontFamily="monospace">
+          {t("Today", "Сегодня")}
+        </text>
+
+        {/* Realized equity curve */}
+        <polyline points={histPolyline} fill="none" stroke="#e2e8f0" strokeWidth="2.5" strokeLinecap="round" />
+
+        {/* 3 forward scenario rays */}
+        <polyline points={tgtPolyline} fill="none" stroke="#10b981" strokeWidth="2.1" strokeDasharray="6 4" />
+        <polyline points={curPolyline} fill="none" stroke="#38bdf8" strokeWidth="2.3" strokeDasharray="5 3" />
+        <polyline points={consPolyline} fill="none" stroke="#f59e0b" strokeWidth="1.8" strokeDasharray="3 4" />
+
+        {/* Today anchor dot */}
+        <circle cx={todayX} cy={sy(histClean[histClean.length - 1].equity_usd)} r="4" fill="#38bdf8" />
+
+        {/* Breakeven crossing callout dot when within forecast horizon */}
+        {crossPointX !== null && (
+          <g data-testid="payback-breakeven-marker">
+            <circle cx={crossPointX} cy={startY} r="5" fill="#10b981" stroke="#080c14" strokeWidth="1.5" />
+            <text
+              x={Math.min(width - pr - 6, crossPointX + 8)}
+              y={Math.max(pt + 12, startY - 7)}
+              fill="#10b981"
+              fontSize="10"
+              fontFamily="monospace"
+            >
+              {t("Breakeven", "Выход в ноль")} ~{etaDays?.toFixed(1)}
+              {t("d", "д")}
+              {etaDateUtc ? ` (${etaDateUtc.slice(5)})` : ""}
+            </text>
+          </g>
+        )}
+
+        {/* X axis labels */}
+        <text x={pl} y={height - 8} fill="#94a3b8" fontSize="10" fontFamily="monospace">
+          {histClean[0].date}
+        </text>
+        <text x={todayX} y={height - 8} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="monospace">
+          {histClean[histClean.length - 1].date}
+        </text>
+        <text x={width - pr} y={height - 8} textAnchor="end" fill="#94a3b8" fontSize="10" fontFamily="monospace">
+          +{maxDayOffset}
+          {t("d", "д")} ({fcClean[fcClean.length - 1].date})
+        </text>
+      </svg>
+
+      <div className="filter-row" style={{ marginTop: 8, fontSize: 12 }}>
+        <span className="mono" style={{ color: "#e2e8f0" }}>
+          ━━ {t("Realized Fact", "Факт")}
+        </span>
+        <span className="mono" style={{ color: "#38bdf8" }}>
+          ╌╌ {t("Current Pace", "Текущий темп")}
+        </span>
+        <span className="mono" style={{ color: "#10b981" }}>
+          ╌╌ {t("Target Working Mode", "Рабочий режим")}
+        </span>
+        <span className="mono" style={{ color: "#f59e0b" }}>
+          ·· {t("Conservative (½ rates + rotation)", "Осторожный (½ ставок + ротация)")}
+        </span>
+      </div>
+    </div>
   );
 }

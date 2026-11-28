@@ -37,9 +37,11 @@ HL_TESTNET_TELEGRAM="${HL_TESTNET_TELEGRAM:-1}"
 CMD=(
   "${PYTHON_BIN}" "${ROOT_DIR}/scripts/analytics/run_hl_testnet_executor.py"
   --execute-testnet
-  --max-child-usd "${HL_TESTNET_MAX_CHILD_USD:-250}"
   --neutralize-net
 )
+if [[ -n "${HL_TESTNET_MAX_CHILD_USD:-}" ]]; then
+  CMD+=(--max-child-usd "${HL_TESTNET_MAX_CHILD_USD}")
+fi
 if [[ -n "${HL_TESTNET_MAX_CAPITAL_LOSS_PCT:-}" ]]; then
   CMD+=(--max-capital-loss-pct "${HL_TESTNET_MAX_CAPITAL_LOSS_PCT}")
 fi

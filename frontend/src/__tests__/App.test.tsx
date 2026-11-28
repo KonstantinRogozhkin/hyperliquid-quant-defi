@@ -2183,4 +2183,217 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(container.textContent).toContain("+0.16%");
     expect(container.textContent).toContain("+0.08%");
   });
+
+  it("renders Capital & Payback tab, Overview strip, 30D/90D fan, WLFI thin-book guards, and fresher tnRisk equity", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      mockFetch(
+        makeOverview({
+          attribution: {
+            observed_at_ms: 1795650000000,
+            equity_usd: 1018.45,
+            open_positions_count: 7,
+            total_fills: 41,
+            maker_volume_share_pct: 96.5,
+            real_alo_fill_rate_pct: 82.0,
+            effective_fee_bps: 1.5,
+            net_attributed_pnl_usd: -50.92,
+            vw_markout_bps: 2.1,
+            api_quota_health: "HEALTHY",
+            min_liq_distance_pct: 18.4,
+            total_volume_usd: 15240.0,
+            per_coin: [],
+          },
+          testnet_risk: {
+            observed_at_ms: 1795653600000,
+            equity_usd: 949.08,
+            oracle_adjusted_equity_usd: 949.08,
+            free_margin_usd: 820.0,
+            high_water_mark_usd: 1000.0,
+            drawdown_pct: 5.09,
+            open_positions: 2,
+            gross_notional_usd: 160.0,
+            gross_leverage: 0.17,
+            max_mark_oracle_dev_pct: 0.4,
+            orphan_positions: 0,
+            orphan_notional_usd: 0,
+          },
+          testnet_audit_recent: [
+            {
+              ts_ms: 1795651800000,
+              observed_at_utc: "2026-11-28T20:10:00Z",
+              status: "ok",
+              violations: [],
+              cancelled_count: 1,
+              placed_count: 2,
+              total_notional_usd: 120.0,
+              high_water_mark_usd: 1000.0,
+              blocked_isolated_coins: [],
+              thin_book_blocked_coins: ["WLFI"],
+            },
+          ],
+          payback: {
+            generated_at_utc: "2026-11-28 20:15 UTC",
+            primary_strategy_id: "autopilot",
+            strategies: [
+              {
+                strategy_id: "autopilot",
+                label_en: "Capital Autopilot ($250k)",
+                label_ru: "Автопилот капитала ($250k)",
+                category: "Multi-Strategy",
+                is_live: false,
+                starting_capital_usd: 250000,
+                current_equity_usd: 249934.37,
+                net_delta_usd: -65.63,
+                net_delta_pct: -0.026,
+                gap_to_start_usd: 65.63,
+                profit_above_start_usd: 0,
+                sunk_entry_fees_usd: 85.0,
+                est_exit_cost_usd: 12.0,
+                total_fee_budget_usd: 97.0,
+                breakeven_required_usd: 77.63,
+                earned_carry_usd: 54.0,
+                basis_mtm_usd: -34.63,
+                fees_recovered_pct: 55.7,
+                raw_fees_recovered_pct: 55.7,
+                gross_carry_per_day_usd: 21.9,
+                mgmt_fee_per_day_usd: 6.85,
+                net_carry_per_day_usd: 15.05,
+                net_carry_per_month_usd: 451.5,
+                current_net_apr_pct: 2.2,
+                target_working_apr_pct: 10.0,
+                conservative_apr_pct: 5.0,
+                open_positions_count: 1,
+                active_notional_usd: 40000,
+                reserve_notional_usd: 60000,
+                eta_breakeven_days: 5.2,
+                eta_breakeven_date_utc: "2026-12-03",
+                eta_target_mode_days: 1.1,
+                status_code: "recovering",
+                status_en: "~5.2d to breakeven (2026-12-03)",
+                status_ru: "~5.2 дн. до нуля (2026-12-03)",
+                history: [
+                  { date: "2026-11-27", equity_usd: 250000 },
+                  { date: "2026-11-28", equity_usd: 249934.37 },
+                ],
+                forecast_30d: [
+                  {
+                    day_offset: 0,
+                    date: "2026-11-28",
+                    current_pace_usd: 249934.37,
+                    target_mode_usd: 249934.37,
+                    conservative_usd: 249934.37,
+                  },
+                  {
+                    day_offset: 30,
+                    date: "2026-12-28",
+                    current_pace_usd: 250385.87,
+                    target_mode_usd: 251989.16,
+                    conservative_usd: 250130.0,
+                  },
+                ],
+                forecast_90d: [
+                  {
+                    day_offset: 0,
+                    date: "2026-11-28",
+                    current_pace_usd: 249934.37,
+                    target_mode_usd: 249934.37,
+                    conservative_usd: 249934.37,
+                  },
+                  {
+                    day_offset: 90,
+                    date: "2027-02-26",
+                    current_pace_usd: 251288.87,
+                    target_mode_usd: 256098.75,
+                    conservative_usd: 250520.0,
+                  },
+                ],
+              },
+            ],
+            open_positions: [
+              {
+                strategy_id: "spot_perp_paper",
+                strategy_label_en: "Spot + Perp + HLP",
+                strategy_label_ru: "Спот + Перп + HLP",
+                symbol: "PAXG",
+                direction: "Long PAXG/USDC / Short Perp",
+                notional_usd: 20000,
+                hours_held: 36.0,
+                entry_plus_exit_cost_usd: 28.0,
+                earned_carry_usd: 19.0,
+                basis_mtm_usd: 1.0,
+                net_pnl_usd: -8.0,
+                payback_pct: 67.9,
+                carry_per_day_usd: 6.0,
+                live_apr_pct: 10.95,
+                eta_breakeven_hours: 32.0,
+                status_code: "recovering",
+                status_en: "~32h left",
+                status_ru: "~32 ч до нуля",
+              },
+            ],
+            churn_detectors: [
+              {
+                strategy_id: "testnet_alo_live",
+                label_en: "Live Testnet ALO ($1k)",
+                label_ru: "Живой Testnet ALO ($1k)",
+                days_observed: 4.0,
+                daily_carry_usd: 0.31,
+                daily_fee_burn_usd: 0.6,
+                fee_to_carry_ratio: 1.94,
+                verdict: "thin_book_outlier",
+                note_en: "WLFI caused 70% of drawdown (-$35.49) on thin Testnet book.",
+                note_ru: "Монета WLFI дала 70% просадки (-$35.49) на пустом стакане Testnet.",
+                worst_coin: "WLFI",
+                worst_coin_pnl_usd: -35.49,
+                worst_coin_share_pct: 69.7,
+                best_coin: "INIT",
+                best_coin_pnl_usd: 15.21,
+                recovery_days_at_15pct_apr: 124,
+                thin_book_guards_active: true,
+                thin_book_guards: {
+                  max_entry_spread_bps: 45,
+                  min_entry_top5_depth_usd: 250,
+                  min_entry_depth_order_mult: 5,
+                  max_entry_oracle_dev_pct: 1.0,
+                  max_alt_coin_weight_pct: 8.0,
+                  max_exit_oracle_collar_pct: 3.0,
+                },
+                recent_blocked_coins: ["WLFI"],
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    render(<App />);
+    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+
+    // Fresher 15m tnRisk equity ($949.08) overrides older 4h attribution ($1,018.45) on Overview
+    expect(screen.getByText("$949.08")).toBeInTheDocument();
+
+    // Compact Payback strip renders on Overview and opens Capital & Payback tab on click
+    const strip = screen.getByTestId("overview-payback-strip");
+    expect(strip).toHaveTextContent("$249,934.37");
+    await user.click(within(strip).getByRole("button", { name: /Capital & Payback/i }));
+
+    const pbTab = await screen.findByTestId("capital-payback-tab");
+    expect(within(pbTab).getByTestId("payback-breakeven-marker")).toBeInTheDocument();
+    expect(pbTab).toHaveTextContent("PAXG");
+    expect(pbTab).toHaveTextContent("WLFI caused 70% of drawdown");
+
+    // Switch horizon 30D -> 90D and switch language EN -> RU
+    await user.click(within(pbTab).getByRole("button", { name: "90 Days" }));
+    expect(pbTab).toHaveTextContent("+90d projection");
+
+    await user.click(screen.getByRole("button", { name: "RU" }));
+    expect(screen.getByRole("tab", { name: "Окупаемость и капитал" })).toHaveAttribute("aria-selected", "true");
+    expect(pbTab).toHaveTextContent("Монета WLFI дала 70% просадки");
+
+    // Switch to Testnet & MM tab and verify thin_book_blocked_coins renders in audit table
+    await user.click(screen.getByRole("tab", { name: "Testnet и MM" }));
+    expect(await screen.findByText(/блок тонкого стакана: WLFI/)).toBeInTheDocument();
+  });
 });

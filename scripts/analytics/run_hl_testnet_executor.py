@@ -32,17 +32,41 @@ from hl_quant import paper_tracker as pt  # noqa: E402
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
+def _strip_dotenv_value(raw_val: str) -> str:
+    val = raw_val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
+        return val[1:-1]
+    for idx, ch in enumerate(val):
+        if ch == "#" and (idx == 0 or val[idx - 1].isspace()):
+            val = val[:idx].strip()
+            break
+    return val.strip('"').strip("'")
+
+
 def _load_dotenv(path: Path) -> None:
     if not path.is_file():
         return
-    for raw in path.read_text().splitlines():
+    for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
         k, v = line.split("=", 1)
         k = k.strip()
         if k and not os.environ.get(k):
-            os.environ[k] = v.strip().strip('"').strip("'")
+            os.environ[k] = _strip_dotenv_value(v)
+
+
+def _env_float(name: str, fallback: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return fallback
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) else fallback
+    except ValueError:
+        return fallback
 
 
 def _load_targets(state_json: Path | None, targets_str: str | None) -> dict[str, float]:
@@ -70,13 +94,37 @@ def main(
     targets: str | None = typer.Option(None, help="Optional override, e.g. BTC=0.10,ETH=-0.10"),
     execute_testnet: bool = typer.Option(False, help="Submit live orders to Hyperliquid TESTNET (requires env keys)"),
     simulated_equity_usd: float = typer.Option(10_000.0, help="Equity used in dry-run when no Testnet account is set"),
-    max_child_usd: float = typer.Option(1_000.0, help="Max USD per sliced ALO child order"),
+    max_child_usd: float | None = typer.Option(None, help="Max USD per sliced ALO child order (default: HL_TESTNET_MAX_CHILD_USD or 1000)"),
     allow_only_isolated: bool = typer.Option(False, help="Allow opening exchange onlyIsolated/strictIsolated coins"),
     default_isolated_leverage: int = typer.Option(2, help="Safe leverage cap for isolated-only coins when enabled"),
     default_cross_leverage: int = typer.Option(3, help="Default cross-margin leverage applied before new entries"),
-    max_capital_loss_pct: float = typer.Option(
-        10.0,
-        help="Flatten and stay halted once equity is this % below net deposited capital (never re-anchored; 0 disables)",
+    max_capital_loss_pct: float | None = typer.Option(
+        None,
+        help="Flatten and stay halted once equity is this % below net deposited capital (default: HL_TESTNET_MAX_CAPITAL_LOSS_PCT or 10.0; 0 disables)",
+    ),
+    max_entry_spread_bps: float | None = typer.Option(
+        None,
+        help="Max BBO spread (bps) allowed when opening new exposure (default: HL_TESTNET_MAX_ENTRY_SPREAD_BPS or 45.0; 0 disables)",
+    ),
+    min_entry_top5_depth_usd: float | None = typer.Option(
+        None,
+        help="Min top-5 L2 USD depth per side required for new entries (default: HL_TESTNET_MIN_TOP5_DEPTH_USD or 250.0)",
+    ),
+    min_entry_depth_order_mult: float = typer.Option(
+        5.0,
+        help="Require top-5 L2 depth per side >= N x planned entry order notional",
+    ),
+    max_entry_oracle_dev_pct: float | None = typer.Option(
+        None,
+        help="Max book-mid deviation (%) from oracle allowed for new entries (default: HL_TESTNET_MAX_ORACLE_DEV_PCT or 1.0)",
+    ),
+    max_alt_coin_weight: float | None = typer.Option(
+        None,
+        help="Max single-coin weight for non-major altcoins outside BTC/ETH/SOL/HYPE (default: HL_TESTNET_MAX_ALT_WEIGHT or 0.08)",
+    ),
+    max_exit_oracle_collar_pct: float | None = typer.Option(
+        None,
+        help="Passive ALO price collar (%) around oracle on reduce-only closes when margin is healthy (default: HL_TESTNET_MAX_EXIT_COLLAR_PCT or 3.0)",
     ),
     neutralize_net: bool = typer.Option(True, help="Re-center HL weights to dollar-neutral for single-venue Testnet"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -99,12 +147,50 @@ def main(
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     priv_key = os.getenv("HL_TESTNET_PRIVATE_KEY", "").strip()
 
+    eff_max_child_usd = max_child_usd if max_child_usd is not None else _env_float("HL_TESTNET_MAX_CHILD_USD", 1_000.0)
+    eff_cap_loss_pct = (
+        max_capital_loss_pct
+        if max_capital_loss_pct is not None
+        else _env_float("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", 10.0)
+    )
+    eff_spread_bps = (
+        max_entry_spread_bps
+        if max_entry_spread_bps is not None
+        else _env_float("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", 45.0)
+    )
+    eff_top5_depth_usd = (
+        min_entry_top5_depth_usd
+        if min_entry_top5_depth_usd is not None
+        else _env_float("HL_TESTNET_MIN_TOP5_DEPTH_USD", 250.0)
+    )
+    eff_oracle_dev_pct = (
+        max_entry_oracle_dev_pct
+        if max_entry_oracle_dev_pct is not None
+        else _env_float("HL_TESTNET_MAX_ORACLE_DEV_PCT", 1.0)
+    )
+    eff_alt_weight = (
+        max_alt_coin_weight
+        if max_alt_coin_weight is not None
+        else _env_float("HL_TESTNET_MAX_ALT_WEIGHT", 0.08)
+    )
+    eff_exit_collar_pct = (
+        max_exit_oracle_collar_pct
+        if max_exit_oracle_collar_pct is not None
+        else _env_float("HL_TESTNET_MAX_EXIT_COLLAR_PCT", 3.0)
+    )
+
     limits = ex.RiskLimits(
-        max_child_usd=max_child_usd,
+        max_child_usd=eff_max_child_usd,
         allow_only_isolated=allow_only_isolated,
         default_isolated_leverage=default_isolated_leverage,
         default_cross_leverage=default_cross_leverage,
-        max_capital_loss_pct=max_capital_loss_pct,
+        max_capital_loss_pct=eff_cap_loss_pct,
+        max_entry_spread_bps=eff_spread_bps,
+        min_entry_top5_depth_usd=eff_top5_depth_usd,
+        min_entry_depth_order_mult=min_entry_depth_order_mult,
+        max_entry_oracle_dev_pct=eff_oracle_dev_pct,
+        max_alt_coin_weight=eff_alt_weight,
+        max_exit_oracle_collar_pct=eff_exit_collar_pct,
     )
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)
@@ -137,7 +223,9 @@ def main(
         if foreign_coin_set:
             valid_targets = {c: w for c, w in valid_targets.items() if c not in foreign_coin_set}
         coins_to_quote = sorted(set(valid_targets.keys()) | set(account.positions_sz.keys()))
-        book_tops = ex.fetch_testnet_book_tops(client, coins_to_quote, open_orders=account.open_orders)
+        book_tops, book_depth_usd = ex.fetch_testnet_book_tops_and_depth(
+            client, coins_to_quote, open_orders=account.open_orders
+        )
         bbo = ex.two_sided_bbo(book_tops)
         try:
             # Oracle prices let the executor close positions whose Testnet book is one-sided/empty
@@ -160,17 +248,18 @@ def main(
         )
         base_max_gross = max(0.0, min(0.90, limits.max_gross_leverage) - mm_gross_w)
         # Neutralize/cap strategy intent across all valid coins first so orphan_target_weights is
-        # dollar-centered and respects single-coin caps instead of raw un-centered hl_weights.
+        # dollar-centered and respects single-coin & altcoin caps instead of raw un-centered hl_weights.
         if targets is None and neutralize_net:
             intended_targets = ex.neutralize_target_weights(
                 valid_targets,
                 max_gross=base_max_gross,
                 max_single_coin_weight=limits.max_single_coin_weight,
+                max_alt_coin_weight=limits.max_alt_coin_weight,
             )
         else:
             intended_targets = {
-                c: math.copysign(min(abs(w), limits.max_single_coin_weight), w)
-                if limits.max_single_coin_weight > 0
+                c: math.copysign(min(abs(w), limits.coin_weight_cap(c)), w)
+                if limits.coin_weight_cap(c) > 0
                 else w
                 for c, w in valid_targets.items()
             }
@@ -216,6 +305,7 @@ def main(
                     valid_targets,
                     max_gross=rem_gross,
                     max_single_coin_weight=limits.max_single_coin_weight,
+                    max_alt_coin_weight=limits.max_alt_coin_weight,
                     fixed_net_weight=orphan_net_w,
                 )
         funding_apr_by_coin = ex.fetch_testnet_funding_apr(client)
@@ -296,6 +386,7 @@ def main(
         orphan_target_weights=intended_targets,
         oracle_equity_usd=oracle_eq,
         capital_base_usd=capital_base,
+        book_depth_usd=book_depth_usd,
     )
     tg_resp = None
     if telegram:

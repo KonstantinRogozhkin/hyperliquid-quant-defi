@@ -28,6 +28,47 @@ from hl_quant import hl_testnet_executor as ex  # noqa: E402
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
+_KNOWN_SZ_DECIMALS: dict[str, int] = {
+    "BTC": 5,
+    "ETH": 4,
+    "SOL": 2,
+    "HYPE": 2,
+    "AVAX": 2,
+    "AAVE": 3,
+    "BNB": 3,
+    "TAO": 3,
+    "XMR": 3,
+    "PAXG": 3,
+    "LINK": 1,
+    "NEAR": 1,
+    "ATOM": 2,
+    "DOGE": 0,
+    "XRP": 0,
+    "WIF": 0,
+    "SUI": 1,
+    "ARB": 1,
+    "OP": 1,
+    "JUP": 0,
+    "TRUMP": 1,
+}
+
+
+def _infer_sz_decimals(coin: str, mid_px: float) -> int:
+    if coin in _KNOWN_SZ_DECIMALS:
+        return _KNOWN_SZ_DECIMALS[coin]
+    if coin.startswith("k"):
+        return 0
+    if mid_px >= 10_000:
+        return 5
+    if mid_px >= 500:
+        return 4
+    if mid_px >= 20:
+        return 2
+    if mid_px >= 1:
+        return 1
+    return 0
+
+
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
@@ -80,8 +121,11 @@ def main(
             dedup_col = "book_time_ms" if "book_time_ms" in l2_c.columns else "recv_ms"
             l2_c = l2_c.sort_values([dedup_col, "source"]).drop_duplicates(subset=[dedup_col], keep="last")
         tr_c = trades_all[trades_all["coin"] == coin].copy() if (not trades_all.empty and "coin" in trades_all.columns) else pd.DataFrame()
-        if not l2_c.empty and not tr_c.empty and "recv_ms" in l2_c.columns and "recv_ms" in tr_c.columns:
-            tr_c = tr_c[tr_c["recv_ms"] >= int(l2_c["recv_ms"].min())].copy()
+        if not l2_c.empty and not tr_c.empty:
+            if "book_time_ms" in l2_c.columns and "trade_time_ms" in tr_c.columns:
+                tr_c = tr_c[tr_c["trade_time_ms"] >= int(l2_c["book_time_ms"].min()) - 1_000].copy()
+            if "recv_ms" in l2_c.columns and "recv_ms" in tr_c.columns:
+                tr_c = tr_c[tr_c["recv_ms"] >= int(l2_c["recv_ms"].min())].copy()
         if l2_c.empty:
             continue
         cal = mm.calibrate_as_arrival_intensity(l2_c, tr_c, coin=coin, horizon_sec=horizon_sec, window_sec=window_sec)
@@ -92,7 +136,8 @@ def main(
             f"**{cal.kappa_per_bp:.3f}** | {cal.arrival_a_per_sec:.3f} | {cal.r2_fit:.2f} | {cal.implied_min_half_spread_bps:.2f} |"
         )
 
-        spec = ex.AssetSpec(coin=coin, sz_decimals=4 if coin == "ETH" else (5 if coin == "BTC" else 2), max_leverage=25)
+        med_mid = float((pd.to_numeric(l2_c["best_bid"], errors="coerce") + pd.to_numeric(l2_c["best_ask"], errors="coerce")).median() * 0.5)
+        spec = ex.AssetSpec(coin=coin, sz_decimals=_infer_sz_decimals(coin, med_mid), max_leverage=25)
         k_grid = tuple(sorted({round(cal.kappa_per_bp, 3), round(cal.kappa_per_bp * 0.5, 3), round(cal.kappa_per_bp * 1.5, 3), 0.35}))
         base_p = mm.ASParams(
             horizon_sec=horizon_sec,

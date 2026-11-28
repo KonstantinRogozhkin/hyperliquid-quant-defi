@@ -727,7 +727,7 @@ def compute_gross_deposited_capital_usd(
                 gross_in += amt
                 found = True
         elif dtype in {"internalTransfer", "subAccountTransfer", "spotTransfer", "send"}:
-            tok = str(delta.get("token") or "USDC").strip().upper()
+            tok = str(delta.get("token") or "USDC").split(":", 1)[0].strip().upper()
             if tok != "USDC":
                 continue
             amt = _first_pos_abs(delta.get("usdc"), delta.get("amount"))
@@ -785,7 +785,7 @@ def net_external_usdc_flow_usd(
                 net_flow += amt
                 found = True
         elif dtype in {"internalTransfer", "subAccountTransfer", "spotTransfer", "send"}:
-            tok = str(delta.get("token") or "USDC").strip().upper()
+            tok = str(delta.get("token") or "USDC").split(":", 1)[0].strip().upper()
             if tok != "USDC":
                 continue
             amt = _first_pos_abs(delta.get("usdc"), delta.get("amount"))
@@ -1012,9 +1012,11 @@ def compute_post_trade_attribution(
     audit_min_ts_ms: int | None = None
     if (len(fills) >= 1900 or snapshot.get("fills_complete") is False) and not snapshot.get("fills_complete"):
         fill_times = [
-            int(fl["time"])
+            int(_f(fl.get("time")))
             for fl in fills
-            if fl.get("time") is not None and not _is_spot_fill_coin(str(fl.get("coin") or "").strip())
+            if fl.get("time") is not None
+            and int(_f(fl.get("time"))) > 0
+            and not _is_spot_fill_coin(str(fl.get("coin") or "").strip())
         ]
         if fill_times:
             audit_min_ts_ms = min(fill_times)
@@ -1093,7 +1095,7 @@ def compute_post_trade_attribution(
                 iso_margin = _f(p.get("marginUsed"))
                 denom = iso_margin if iso_margin > 0.0 else (pos_usd / lev_val)
             else:
-                denom = total_eq if (is_unified and spot_usdc > 0) else perps_eq
+                denom = total_eq if (is_unified and (spot_usdc > 0 or non_usdc_spot_usd > 0)) else perps_eq
             if denom > 0.0:
                 pnl_ratio = (mark_px / entry_px) if szi > 0 else (entry_px / mark_px)
                 eff_lev = pos_usd / denom
