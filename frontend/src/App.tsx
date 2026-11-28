@@ -122,25 +122,62 @@ function normalizeSplitLabel(split: unknown): { label: string; isOos: boolean } 
   return { label: sp || "—", isOos: false };
 }
 
-function settlementEffectiveTStat(r: SettlementStat): number {
-  const clusterCount = num(r.clusters) ?? num(r.n_clusters);
-  if (clusterCount !== null && clusterCount < 2) return -Infinity;
-  const hasNetClustered = "net_t_stat_clustered" in r && r.net_t_stat_clustered !== undefined;
-  const hasGrossClustered = "t_stat_clustered" in r && r.t_stat_clustered !== undefined;
-  let clT: number;
-  if (hasNetClustered) {
-    clT = num(r.net_t_stat_clustered) ?? -Infinity;
-  } else if (hasGrossClustered) {
-    clT = num(r.t_stat_clustered) ?? -Infinity;
-  } else if ("net_t_stat" in r && r.net_t_stat !== undefined) {
-    return num(r.net_t_stat) ?? -Infinity;
-  } else {
-    return num(r.t_stat) ?? -Infinity;
+export function settlementDisplayTStat(r: SettlementStat): number | null {
+  const hasNetClust = "net_t_stat_clustered" in r && r.net_t_stat_clustered !== undefined;
+  if (hasNetClust) return num(r.net_t_stat_clustered);
+  const gross = num(r.mean_gross_bps);
+  const netMaker = num(r.net_maker_bps);
+  const hasGrossClust = "t_stat_clustered" in r && r.t_stat_clustered !== undefined;
+  if (hasGrossClust) {
+    const grossCl = num(r.t_stat_clustered);
+    if (grossCl !== null && gross !== null && netMaker !== null && Math.abs(gross) > 1e-9 && Math.abs(grossCl) > 1e-9) {
+      const seCl = Math.abs(gross / grossCl);
+      return seCl > 1e-12 ? netMaker / seCl : null;
+    }
+    return null;
   }
   if ("net_t_stat" in r && r.net_t_stat !== undefined) {
-    return Math.min(clT, num(r.net_t_stat) ?? -Infinity);
+    return num(r.net_t_stat);
   }
-  return clT;
+  const grossT = num(r.t_stat);
+  if (grossT !== null && gross !== null && netMaker !== null && Math.abs(gross) > 1e-9 && Math.abs(grossT) > 1e-9) {
+    const se = Math.abs(gross / grossT);
+    return se > 1e-12 ? netMaker / se : null;
+  }
+  return null;
+}
+
+export function settlementEffectiveTStat(r: SettlementStat): number {
+  const clusterCount = num(r.clusters) ?? num(r.n_clusters);
+  if (clusterCount !== null && clusterCount < 2) return -Infinity;
+  const gross = num(r.mean_gross_bps);
+  const netMaker = num(r.net_maker_bps);
+  const deriveUnclusteredNetT = (): number | null => {
+    if ("net_t_stat" in r && r.net_t_stat !== undefined) return num(r.net_t_stat);
+    const grossT = num(r.t_stat);
+    if (grossT !== null && gross !== null && netMaker !== null && Math.abs(gross) > 1e-9 && Math.abs(grossT) > 1e-9) {
+      const se = Math.abs(gross / grossT);
+      return se > 1e-12 ? netMaker / se : null;
+    }
+    return null;
+  };
+  const hasNetClustered = "net_t_stat_clustered" in r && r.net_t_stat_clustered !== undefined;
+  const hasGrossClustered = "t_stat_clustered" in r && r.t_stat_clustered !== undefined;
+  let clT: number | null = null;
+  if (hasNetClustered) {
+    clT = num(r.net_t_stat_clustered);
+  } else if (hasGrossClustered) {
+    const grossCl = num(r.t_stat_clustered);
+    if (grossCl !== null && gross !== null && netMaker !== null && Math.abs(gross) > 1e-9 && Math.abs(grossCl) > 1e-9) {
+      const seCl = Math.abs(gross / grossCl);
+      clT = seCl > 1e-12 ? netMaker / seCl : null;
+    }
+  } else {
+    return deriveUnclusteredNetT() ?? -Infinity;
+  }
+  const unclT = deriveUnclusteredNetT();
+  if (clT === null) return -Infinity;
+  return unclT !== null ? Math.min(clT, unclT) : clT;
 }
 
 function settlementExTop1Bps(r: SettlementStat): number | null {
@@ -186,6 +223,8 @@ function Desk() {
   const [settlementSplit, setSettlementSplit] = useState<string>("OOS");
   const reqSeqRef = useRef<number>(0);
   const abortRef = useRef<AbortController | null>(null);
+  const langRef = useRef(lang);
+  langRef.current = lang;
 
   const loadAll = useCallback(async () => {
     abortRef.current?.abort();
@@ -257,10 +296,9 @@ function Desk() {
     } catch (err) {
       if (timedOut && seq === reqSeqRef.current) {
         setError(
-          t(
-            `Request timed out after ${FETCH_TIMEOUT_MS / 1000} s`,
-            `Превышено время ожидания запроса (${FETCH_TIMEOUT_MS / 1000} с)`,
-          ),
+          langRef.current === "ru"
+            ? `Превышено время ожидания запроса (${FETCH_TIMEOUT_MS / 1000} с)`
+            : `Request timed out after ${FETCH_TIMEOUT_MS / 1000} s`,
         );
         return;
       }
@@ -348,14 +386,17 @@ function Desk() {
     const filtered = hasMinSample
       ? splitFiltered.filter((r) => (num(r.events) ?? 0) >= 10)
       : splitFiltered;
+    const anyHasFdrField = rows.some((r) => "fdr_pass" in r && r.fdr_pass !== undefined);
     const isVerified = (r: SettlementStat): boolean => {
       if ((num(r.net_maker_bps) ?? -Infinity) <= 0) return false;
-      if (r.fdr_pass === false) return false;
+      if (anyHasFdrField ? r.fdr_pass !== true : r.fdr_pass === false) return false;
       if (settlementEffectiveTStat(r) < 2.0) return false;
       const exTop1Bps = settlementExTop1Bps(r);
       if (exTop1Bps !== null && exTop1Bps <= 0) return false;
-      const devRow = devByKey.get(`${r.bucket}::${r.strategy}`);
-      if (devRow && (num(devRow.net_maker_bps) ?? -Infinity) <= 0) return false;
+      if (devByKey.size > 0) {
+        const devRow = devByKey.get(`${r.bucket}::${r.strategy}`);
+        if (!devRow || (num(devRow.net_maker_bps) ?? -Infinity) <= 0) return false;
+      }
       return true;
     };
     const verified = new Set<SettlementStat>();
@@ -529,7 +570,11 @@ function Desk() {
                   <div className="kpi-value">{fx(data?.latency_bench?.p50_us, 1, " µs")}</div>
                   <div className="kpi-sub">
                     {data?.latency_bench
-                      ? `p99 ${fx(data.latency_bench.p99_us, 1, " µs")} · ${Math.round(data.latency_bench.throughput_ticks_per_sec).toLocaleString()} tps`
+                      ? `p99 ${fx(data.latency_bench.p99_us, 1, " µs")} · ${
+                          num(data.latency_bench.throughput_ticks_per_sec) !== null
+                            ? `${Math.round(num(data.latency_bench.throughput_ticks_per_sec)!).toLocaleString()} tps`
+                            : "— tps"
+                        }`
                       : t("Benchmark not logged", "Бенчмарк не записан")}
                   </div>
                 </div>
@@ -610,17 +655,7 @@ function Desk() {
                           const rawNetCls = signCls(row.net_maker_bps);
                           const netMakerCls =
                             rawNetCls === "pos" && !verifiedSettlementSet.has(row) ? "" : rawNetCls;
-                          const hasNetClust =
-                            "net_t_stat_clustered" in row && row.net_t_stat_clustered !== undefined;
-                          const hasGrossClust =
-                            "t_stat_clustered" in row && row.t_stat_clustered !== undefined;
-                          const displayT = hasNetClust
-                            ? num(row.net_t_stat_clustered)
-                            : hasGrossClust
-                              ? num(row.t_stat_clustered)
-                              : ("net_t_stat" in row && row.net_t_stat !== undefined
-                                  ? num(row.net_t_stat)
-                                  : num(row.t_stat));
+                          const displayT = settlementDisplayTStat(row);
                           return (
                             <tr key={idx}>
                               <td>{row.strategy}</td>
@@ -1003,6 +1038,13 @@ function Desk() {
                             </td>
                           </tr>
                         ))}
+                        {(data?.boros?.markets ?? []).length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="muted">
+                              {t("No active Boros markets loaded yet.", "Активные рынки Boros пока не загружены.")}
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -1040,6 +1082,13 @@ function Desk() {
                             <td className="num">{fx(s.liq_buffer_pct, 0, "%")}</td>
                           </tr>
                         ))}
+                        {(data?.yield_stack?.strategies ?? []).length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="muted">
+                              {t("No Yield Stack strategies loaded yet.", "Стратегии Yield Stack пока не загружены.")}
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -1361,6 +1410,13 @@ function Desk() {
                             </td>
                           </tr>
                         ))}
+                        {(data?.hyperevm?.l1_read_oracles ?? []).length === 0 && (
+                          <tr>
+                            <td colSpan={4} className="muted">
+                              {t("No L1Read oracle snapshots loaded yet.", "Снимки оракулов L1Read пока не загружены.")}
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -1985,6 +2041,13 @@ function Desk() {
                           <td className="num">{fx(info.age_minutes, 1)}</td>
                         </tr>
                       ))}
+                      {Object.keys(data?.artifact_freshness ?? {}).length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="muted">
+                            {t("No artifact freshness metadata available yet.", "Метаданные свежести артефактов пока недоступны.")}
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>

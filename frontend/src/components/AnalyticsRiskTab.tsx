@@ -885,6 +885,13 @@ export function AnalyticsRiskTab({
                     </td>
                   </tr>
                 ))}
+                {(risk?.leverage_by_strategy ?? []).length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="muted">
+                      {t("No strategy risk rows persisted yet.", "Строки риска по стратегиям пока не сохранены.")}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

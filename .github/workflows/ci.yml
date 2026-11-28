@@ -10,6 +10,7 @@ on:
       - "config/**"
       - "frontend/**"
       - "docker/**"
+      - ".dockerignore"
       - "docker-compose.yml"
       - "docker-compose.dokploy.yml"
       - "docs/grafana/**"
@@ -60,13 +61,13 @@ jobs:
           fi
           echo "Changed files:"
           printf '%s\n' "$CHANGED"
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/grafana/|Makefile$|pyproject\.toml$|uv\.lock$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/grafana/|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
             echo "run_py=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_py=false" >> "$GITHUB_OUTPUT"
             echo "No Python/config changes: skipping Python setup and tests."
           fi
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$)'; then
             echo "run_docker=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_docker=false" >> "$GITHUB_OUTPUT"
@@ -132,7 +133,7 @@ jobs:
           else
             CHANGED="$(git diff --name-only HEAD^1 HEAD)"
           fi
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(frontend/|Makefile$|docker/frontend\.Dockerfile$|docker/nginx\.conf$|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(frontend/|Makefile$|\.dockerignore$|docker/frontend\.Dockerfile$|docker/nginx\.conf$|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
             echo "run_fe=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_fe=false" >> "$GITHUB_OUTPUT"

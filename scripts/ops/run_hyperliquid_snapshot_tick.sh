@@ -16,7 +16,7 @@ Environment:
   HL_SNAPSHOT_COINS       Comma-separated HL perp names
                           Default: BTC,ETH,SOL,HYPE,DOGE,XRP,SUI,ENA,WIF,kPEPE,AVAX,LINK,TAO
   HL_SNAPSHOT_TRADES      1 to also collect recent trades, 0 to skip (default: 0)
-  HL_SNAPSHOT_OUTPUT_ROOT Optional override for --output-root (default: $BACKTESTER_RAW_ROOT/hyperliquid)
+  HL_SNAPSHOT_OUTPUT_ROOT Optional override for --output-root (default: data/raw/hyperliquid)
   PYTHON_BIN              Optional python binary override
   BACKTESTER_LOG_DIR      Optional log directory override
 EOF

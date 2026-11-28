@@ -102,7 +102,7 @@ For production Dokploy setup with GHCR immutable `:sha-<commit>` images and post
 
 ## Automated Operations & Safety Guardrails
 
-All live execution code is hard-pinned to **`https://api.hyperliquid-testnet.xyz`** (zero Mainnet private keys or withdrawal permissions). Copy `.env.example` to `.env` for optional Testnet/Telegram keys.
+All automated worker and cron execution is hard-pinned to **`https://api.hyperliquid-testnet.xyz`** (zero Mainnet private keys or withdrawal permissions in scheduled automation; the standalone manual CLI tool `cross_usdc_micro_execution.py` requires an explicit one-time confirmation token and dry-runs by default). Copy `.env.example` to `.env` for optional Testnet/Telegram keys.
 
 | Cadence | Wrapper Script | Role |
 |---|---|---|

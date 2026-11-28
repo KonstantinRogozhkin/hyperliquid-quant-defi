@@ -87,10 +87,17 @@ def run_locked(lock_path: Path, cmd: list[str]) -> int:
             if hasattr(os, "killpg"):
                 try:
                     os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                except (ProcessLookupError, OSError):
                     pass
-                except OSError:
-                    pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    _signal_pgrp(proc, signal.SIGKILL)
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        pass
         if rc < 0:
             return 128 + abs(rc)
         if received_sig and rc == 0:

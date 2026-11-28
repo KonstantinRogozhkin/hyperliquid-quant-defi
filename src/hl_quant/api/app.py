@@ -14,6 +14,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any
@@ -54,6 +55,12 @@ ARTIFACT_FILES: dict[str, str] = {
 }
 
 
+_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+_HEX64_RE = re.compile(r"\b0x[0-9a-fA-F]{64}\b")
+_EVM_ADDR_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+_ADDRESS_KEYS = frozenset({"account_address", "user_address", "wallet_address"})
+
+
 def _mask_evm_address(addr: str) -> str:
     """Mask 42-character EVM hex addresses (``0x1234...abcd``) in public HTTP payloads."""
     s = addr.strip()
@@ -62,9 +69,15 @@ def _mask_evm_address(addr: str) -> str:
     return addr
 
 
-def sanitize_json(value: Any) -> Any:
-    """Recursively convert NaN/Inf, NaT, NumPy scalars, Timestamps, and Paths into strict JSON values."""
-    expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
+def _redact_error_text(text: str, *, expose_addr: bool) -> str:
+    s = _BOT_TOKEN_RE.sub("bot[REDACTED]", text)
+    s = _HEX64_RE.sub("0x[REDACTED_KEY]", s)
+    if not expose_addr:
+        s = _EVM_ADDR_RE.sub(lambda m: _mask_evm_address(m.group(0)), s)
+    return s
+
+
+def _sanitize_json_inner(value: Any, expose_addr: bool) -> Any:
     if value is None or value is pd.NaT or isinstance(value, (bool, str, int)):
         return None if value is pd.NaT else value
     if isinstance(value, float):
@@ -84,13 +97,15 @@ def sanitize_json(value: Any) -> Any:
         out: dict[str, Any] = {}
         for k, v in value.items():
             ks = str(k)
-            if ks == "account_address" and isinstance(v, str) and not expose_addr:
+            if ks in _ADDRESS_KEYS and isinstance(v, str) and not expose_addr:
                 out[ks] = _mask_evm_address(v)
+            elif ks == "last_error" and isinstance(v, str):
+                out[ks] = _redact_error_text(v, expose_addr=expose_addr)
             else:
-                out[ks] = sanitize_json(v)
+                out[ks] = _sanitize_json_inner(v, expose_addr)
         return out
     if isinstance(value, (list, tuple)):
-        return [sanitize_json(v) for v in value]
+        return [_sanitize_json_inner(v, expose_addr) for v in value]
     # Handle pandas/numpy scalars (np.float64, np.int64, np.bool_, pd.Timestamp, pd.NA)
     if hasattr(value, "isoformat") and callable(value.isoformat):
         try:
@@ -101,7 +116,7 @@ def sanitize_json(value: Any) -> Any:
             pass
     if hasattr(value, "item") and callable(value.item):
         try:
-            return sanitize_json(value.item())
+            return _sanitize_json_inner(value.item(), expose_addr)
         except Exception:
             pass
     try:
@@ -110,6 +125,12 @@ def sanitize_json(value: Any) -> Any:
     except Exception:
         pass
     return str(value)
+
+
+def sanitize_json(value: Any) -> Any:
+    """Recursively convert NaN/Inf, NaT, NumPy scalars, Timestamps, and Paths into strict JSON values."""
+    expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
+    return _sanitize_json_inner(value, expose_addr)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -133,6 +154,8 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_funding_settlement_study/meta.json",
     "hl_funding_settlement_study/last_attempt.json",
     "hl_funding_settlement_study_52d/stats.parquet",
+    "hl_funding_settlement_study_52d/meta.json",
+    "hl_funding_settlement_study_52d/last_attempt.json",
     "hl_spot_perp_arb/snapshot.json",
 )
 
@@ -149,6 +172,11 @@ def _read_parquet_tail(path: Path, limit: int = 100) -> list[dict[str, Any]]:
         return []
 
 
+def _safe_float(raw: Any, default: float = 0.0) -> float:
+    v = _opt_float(raw)
+    return v if v is not None else default
+
+
 def _read_metamodel_positions(data_root: Path) -> list[dict[str, Any]]:
     state = _read_json(data_root / "hl_metamodel" / "state.json")
     raw_pos = (state or {}).get("positions")
@@ -159,21 +187,22 @@ def _read_metamodel_positions(data_root: Path) -> list[dict[str, Any]]:
         if not isinstance(info, dict):
             continue
         raw_legs = info.get("cex_legs")
-        cex_legs = (
-            {str(k): float(v) for k, v in raw_legs.items() if v is not None}
-            if isinstance(raw_legs, dict)
-            else {}
-        )
+        cex_legs: dict[str, float] = {}
+        if isinstance(raw_legs, dict):
+            for k, v in raw_legs.items():
+                fv = _opt_float(v)
+                if fv is not None:
+                    cex_legs[str(k)] = fv
         rows.append(
             {
                 "coin": str(coin),
-                "hl_weight": float(info.get("hl_weight", 0.0) or 0.0),
-                "cex_weight": float(info.get("cex_weight", 0.0) or 0.0),
+                "hl_weight": _safe_float(info.get("hl_weight"), 0.0),
+                "cex_weight": _safe_float(info.get("cex_weight"), 0.0),
                 "cex_venue": str(info.get("cex_venue") or ""),
                 "cex_legs": cex_legs,
-                "last_hl_px": info.get("last_hl_px"),
-                "l2_spread_bps": info.get("l2_spread_bps"),
-                "cum_pnl_usd": float(info.get("cum_pnl_usd", 0.0) or 0.0),
+                "last_hl_px": _opt_float(info.get("last_hl_px")),
+                "l2_spread_bps": _opt_float(info.get("l2_spread_bps")),
+                "cum_pnl_usd": _safe_float(info.get("cum_pnl_usd"), 0.0),
             }
         )
     rows.sort(key=lambda r: (-abs(r["hl_weight"]), r["coin"]))
@@ -289,10 +318,13 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
 
 
 def _opt_float(raw: Any) -> float | None:
-    """Optional numeric audit field (absent on records written before it existed)."""
-    if raw is None:
+    """Optional numeric audit field (absent or non-numeric on malformed/legacy records)."""
+    if raw is None or isinstance(raw, bool):
         return None
-    x = float(raw)
+    try:
+        x = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
     return x if math.isfinite(x) else None
 
 
@@ -414,13 +446,20 @@ def create_app(
 
     def _build_overview_payload(*, sanitized: bool = False) -> dict[str, Any]:
         fp = _artifact_fingerprint(id(collect_dashboard_payload))
+        cached_raw: dict[str, Any] | None = None
         with cache_lock:
             if overview_cache["fp"] == fp and overview_cache["raw"] is not None:
-                if sanitized:
-                    if overview_cache["sanitized"] is None:
-                        overview_cache["sanitized"] = sanitize_json(overview_cache["raw"])
+                if not sanitized:
+                    return overview_cache["raw"]
+                if overview_cache["sanitized"] is not None:
                     return overview_cache["sanitized"]
-                return overview_cache["raw"]
+                cached_raw = overview_cache["raw"]
+        if cached_raw is not None:
+            clean_cached = sanitize_json(cached_raw)
+            with cache_lock:
+                if overview_cache["fp"] == fp:
+                    overview_cache["sanitized"] = clean_cached
+            return clean_cached
         built = _build_overview_uncached()
         clean = sanitize_json(built) if sanitized else None
         with cache_lock:
@@ -431,13 +470,20 @@ def create_app(
 
     def _build_analytics_cached(*, sanitized: bool = False) -> dict[str, Any]:
         fp = _artifact_fingerprint(id(build_desk_analytics_payload))
+        cached_raw: dict[str, Any] | None = None
         with cache_lock:
             if analytics_cache["fp"] == fp and analytics_cache["raw"] is not None:
-                if sanitized:
-                    if analytics_cache["sanitized"] is None:
-                        analytics_cache["sanitized"] = sanitize_json(analytics_cache["raw"])
+                if not sanitized:
+                    return analytics_cache["raw"]
+                if analytics_cache["sanitized"] is not None:
                     return analytics_cache["sanitized"]
-                return analytics_cache["raw"]
+                cached_raw = analytics_cache["raw"]
+        if cached_raw is not None:
+            clean_cached = sanitize_json(cached_raw)
+            with cache_lock:
+                if analytics_cache["fp"] == fp:
+                    analytics_cache["sanitized"] = clean_cached
+            return clean_cached
         built = build_desk_analytics_payload(resolved_data_root)
         clean = sanitize_json(built) if sanitized else None
         with cache_lock:
@@ -459,8 +505,13 @@ def create_app(
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
                 )
-        overview_payload = _build_overview_payload(sanitized=False)
         render_errors = 0
+        try:
+            overview_payload = _build_overview_payload(sanitized=False)
+        except Exception:
+            logger.exception("metrics: _build_overview_payload failed; emitting fallback empty overview")
+            overview_payload = {}
+            render_errors += 1
         # Analytics-derived gauges are best-effort: a failure there must not turn the whole scrape into a 500
         # (that would also fire HLWorkerDown via absent(hl_worker_up)).
         try:

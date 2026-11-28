@@ -20,6 +20,7 @@ import json
 import math
 from pathlib import Path
 import threading
+import time
 from typing import Any
 
 import numpy as np
@@ -216,6 +217,8 @@ def _window_return(
     span = max((end_dt - dates_dt[idx]).total_seconds() / 86_400.0, 0.0)
     if start_val <= 0:
         return None, span
+    if days_back is not None and span > float(days_back) + 7.0:
+        return None, span
     return (end_val / start_val - 1.0) * 100.0, span
 
 
@@ -254,6 +257,23 @@ def _consecutive_daily_log_returns(series: pd.Series) -> pd.Series:
     day_steps = pd.Series(idx_dt, index=clean.index).diff().dt.total_seconds() / 86_400.0
     valid = day_steps.between(0.95, 1.05)
     return lr[valid].dropna()
+
+
+def _consecutive_daily_simple_returns(series: pd.Series) -> pd.Series:
+    """Compute daily simple returns strictly across consecutive 1-calendar-day intervals."""
+    if series is None or series.empty:
+        return pd.Series(dtype=float)
+    clean = pd.to_numeric(series, errors="coerce")
+    clean = clean[clean > 0].dropna().sort_index()
+    if len(clean) < 2:
+        return pd.Series(dtype=float)
+    sr = clean.astype(float).pct_change()
+    idx_dt = pd.to_datetime(clean.index, utc=True, errors="coerce")
+    if idx_dt.isna().any():
+        return sr.dropna()
+    day_steps = pd.Series(idx_dt, index=clean.index).diff().dt.total_seconds() / 86_400.0
+    valid = day_steps.between(0.95, 1.05)
+    return sr[valid].dropna()
 
 
 def _compute_drawdown_stats(
@@ -343,6 +363,9 @@ def compute_series_performance(
     perf_fee_pct: float = 20.0,
     is_benchmark: bool = False,
     inception_share: float | None = None,
+    intraday_dates: list[str] | None = None,
+    intraday_gross_shares: list[float] | None = None,
+    intraday_net_shares: list[float] | None = None,
 ) -> dict[str, Any]:
     """Compute full Neutral-Trade-grade performance metrics for one strategy or benchmark.
 
@@ -399,8 +422,10 @@ def compute_series_performance(
         if unique_cal_days < 5 or len(series) < 5:
             return None, None
         # Always resample to real observed UTC calendar-day closes (never raw 4h intraday ticks or
-        # synthetic pre-inception days), slice the trailing 90d window, and drop non-consecutive gaps.
-        daily_ser = _daily_close_series(dates_dt, series).iloc[-91:]
+        # synthetic pre-inception days), slice the trailing 90d calendar window, and drop non-consecutive gaps.
+        full_daily = _daily_close_series(dates_dt, series)
+        cutoff_90d = (dates_dt[-1].astimezone(timezone.utc) - pd.Timedelta(days=90)).strftime("%Y-%m-%d")
+        daily_ser = full_daily[full_daily.index >= cutoff_90d]
         lr_ser = _consecutive_daily_log_returns(daily_ser)
         lr = lr_ser.to_numpy(dtype=float)
         if len(lr) < 2:
@@ -439,6 +464,25 @@ def compute_series_performance(
         dates_dt, net_s, inception_share=inception_share
     )
     elapsed_days = max((dates_dt[-1] - dates_dt[0]).total_seconds() / 86_400.0, 0.0) if dates_dt else 0.0
+    obs_count = len(dates)
+    if intraday_dates and intraday_gross_shares and len(intraday_dates) == len(intraday_gross_shares):
+        intra_dt: list[datetime] = []
+        for ds in intraday_dates:
+            try:
+                d_i = datetime.fromisoformat(ds.replace("Z", "+00:00"))
+                if d_i.tzinfo is None:
+                    d_i = d_i.replace(tzinfo=timezone.utc)
+                intra_dt.append(d_i)
+            except Exception:
+                intra_dt.append(datetime.now(tz=timezone.utc))
+        tick_dd_g, _, _ = _compute_drawdown_stats(intra_dt, intraday_gross_shares, inception_share=inception_share)
+        max_dd_g = max(max_dd_g, tick_dd_g)
+        if intraday_net_shares and len(intraday_net_shares) == len(intraday_dates):
+            tick_dd_n, _, _ = _compute_drawdown_stats(intra_dt, intraday_net_shares, inception_share=inception_share)
+            max_dd_n = max(max_dd_n, tick_dd_n)
+        obs_count = max(obs_count, len(intraday_dates))
+        if intra_dt:
+            elapsed_days = max(elapsed_days, (intra_dt[-1] - intra_dt[0]).total_seconds() / 86_400.0)
 
     return {
         "id": strategy_id,
@@ -450,7 +494,7 @@ def compute_series_performance(
         "share_price_gross": round(gross_shares[-1], 4) if gross_shares else None,
         "share_price_net": round(net_s[-1], 4) if net_s else None,
         "days_tracked": unique_cal_days,
-        "observations": len(dates),
+        "observations": obs_count,
         "elapsed_days": round(elapsed_days, 3),
         "apy_min_days": MIN_APY_DAYS,
         "gross_returns": gross_ret,
@@ -509,20 +553,26 @@ def compute_monthly_returns(
     else:
         year_start[first_year] = None
     year_last: dict[int, float] = {}
-    for _, rec in month_end.iterrows():
+    for row_idx, (_, rec) in enumerate(month_end.iterrows()):
         yr = int(rec["year"])
         mo = int(rec["month"])
         cur_val = float(rec["share"])
         if yr not in year_start:
             year_start[yr] = prev_val
+        if yr not in rows_by_year:
+            rows_by_year[yr] = {"year": yr, "months": {}, "ytd": None, "partial_first_month": None}
+        if row_idx == 0 and not has_anchor and first_dt.day > 1:
+            mo_cnt = int(((df["year"] == yr) & (df["month"] == mo)).sum())
+            if mo_cnt < 2:
+                prev_val = cur_val
+                year_last[yr] = cur_val
+                continue
         r_pct = _clean_zero(round((cur_val / prev_val - 1.0) * 100.0, 2)) if prev_val > 0 else 0.0
         prev_val = cur_val
         year_last[yr] = cur_val
-        if yr not in rows_by_year:
-            rows_by_year[yr] = {"year": yr, "months": {}, "ytd": None, "partial_first_month": None}
         rows_by_year[yr]["months"][str(mo)] = r_pct
 
-    if first_dt.day != 1 and first_dt.year in rows_by_year:
+    if first_dt.day != 1 and first_dt.year in rows_by_year and str(first_dt.month) in rows_by_year[first_dt.year]["months"]:
         rows_by_year[first_dt.year]["partial_first_month"] = str(first_dt.month)
 
     # YTD from unrounded year-start / year-end closes (compounding rounded months drifts by 0.01%).
@@ -588,12 +638,12 @@ def compute_ols_market_exposure(
     min_overlap: int = MIN_STAT_OVERLAP_DAYS,
     max_scatter: int = 120,
 ) -> dict[str, Any]:
-    """OLS regression of strategy daily log returns against a market benchmark factor."""
-    f_clean = _consecutive_daily_log_returns(factor_series)
+    """OLS regression of strategy daily simple returns against a market benchmark factor."""
+    f_clean = _consecutive_daily_simple_returns(factor_series)
     rows: list[dict[str, Any]] = []
 
     for sid, (sname, s_ser) in strategy_series.items():
-        s_ret = _consecutive_daily_log_returns(s_ser)
+        s_ret = _consecutive_daily_simple_returns(s_ser)
         aligned = pd.concat([f_clean.rename("x"), s_ret.rename("y")], axis=1).dropna()
         n = len(aligned)
         if n < min_overlap:
@@ -723,6 +773,10 @@ def _load_daily_share_series_from_ticks(
         return [], [], None, cur_eq
 
     work = df.copy()
+    if "nav_guard_triggered" in work.columns:
+        ng = work["nav_guard_triggered"].map(lambda v: bool(v) if pd.notna(v) else False)
+        if (~ng).any():
+            work = work[~ng]
     work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
     work["_eq"] = pd.to_numeric(work[eq_col], errors="coerce")
     work = work.dropna(subset=["_ts", "_eq"])
@@ -755,6 +809,52 @@ def _load_daily_share_series_from_ticks(
         if net_vals.notna().all() and (net_vals > 0).all():
             net_s = [round(float(x) / base_cap, 6) for x in net_vals.tolist()]
     return iso_ts, gross_s, net_s, float(work["_eq"].iloc[-1])
+
+
+def _load_intraday_share_series(
+    ticks_path: Path,
+    state_path: Path,
+    *,
+    ts_col_candidates: tuple[str, ...] = ("tick_ms", "tick_hour_ms", "ts_ms"),
+    eq_col: str = "equity_usd",
+    net_col: str | None = None,
+    mgmt_fee_pct: float = 1.0,
+    perf_fee_pct: float = 20.0,
+    parquet_cache: dict[Path, pd.DataFrame] | None = None,
+) -> tuple[list[str], list[float], list[float] | None]:
+    """Load full tick-level un-grouped share series for true intraday Max Drawdown & tick count."""
+    df = _read_parquet_cached(ticks_path, parquet_cache)
+    if df is None or df.empty or eq_col not in df.columns:
+        return [], [], None
+    ts_col = next((c for c in ts_col_candidates if c in df.columns), None)
+    if ts_col is None:
+        return [], [], None
+    st = _read_json(state_path) or {}
+    start_cap = _f(st.get("starting_capital_usd"), 0.0)
+    work = df.copy()
+    if "nav_guard_triggered" in work.columns:
+        ng = work["nav_guard_triggered"].map(lambda v: bool(v) if pd.notna(v) else False)
+        if (~ng).any():
+            work = work[~ng]
+    work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
+    work["_eq"] = pd.to_numeric(work[eq_col], errors="coerce")
+    work = work.dropna(subset=["_ts", "_eq"])
+    work = work[work["_eq"] > 0].sort_values("_ts")
+    if work.empty:
+        return [], [], None
+    base_cap = start_cap if start_cap > 0 else float(work["_eq"].iloc[0])
+    iso_ts = pd.to_datetime(work["_ts"], unit="ms", utc=True).dt.strftime("%Y-%m-%dT%H:%M:%SZ").tolist()
+    gross_s = [round(float(x) / base_cap, 6) for x in work["_eq"].tolist()]
+    net_s: list[float] | None = None
+    if net_col and net_col in work.columns:
+        net_vals = pd.to_numeric(work[net_col], errors="coerce")
+        if net_vals.notna().all() and (net_vals > 0).all():
+            net_s = [round(float(x) / base_cap, 6) for x in net_vals.tolist()]
+    if net_s is None:
+        net_s = simulate_net_series_from_inception(
+            iso_ts, gross_s, inception_share=1.0, mgmt_fee_annual_pct=mgmt_fee_pct, perf_fee_pct=perf_fee_pct
+        )
+    return iso_ts, gross_s, net_s
 
 
 def _live_cta_benchmark_price(ap_state: dict[str, Any] | None, sym: str) -> float:
@@ -1071,26 +1171,33 @@ def _leverage_history_stats(
     current_leverage: float,
     *,
     now_ms: int | None = None,
+    state_ts_ms: int = 0,
     window_days: float = 30.0,
     parquet_cache: dict[Path, pd.DataFrame] | None = None,
 ) -> tuple[float, float]:
     """``(avg, max)`` gross leverage over the trailing window from a tick ledger.
 
-    Uses ``gross_leverage`` when the ledger records it, ``gross_hl + gross_cex`` (metamodel), else
+    Uses ``gross_leverage`` when the ledger records it (backfilling pre-migration ``NaN`` rows from
+    ``gross_notional_usd / equity_usd``), ``gross_hl + gross_cex`` (metamodel), else
     ``gross_notional_usd / equity_usd``.
-    Falls back to the current leverage only when no history exists (never copies it silently
-    when history is available).
+    Falls back to the current leverage only when no history exists or ``state.json`` is newer than ``ticks.parquet``.
     """
     vals: list[float] = []
+    max_tick_ms = 0
     df = _read_parquet_cached(ticks_path, parquet_cache)
     if df is not None and not df.empty:
         ts_col = next((c for c in ("ts_ms", "tick_ms", "tick_hour_ms") if c in df.columns), None)
         ts = pd.to_numeric(df[ts_col], errors="coerce") if (ts_col is not None and not df.empty) else None
         if ts is not None and ts.notna().any():
-            ref_ms = int(now_ms) if now_ms is not None else int(ts.max())
+            max_tick_ms = int(ts.max())
+            ref_ms = int(now_ms) if now_ms is not None else max_tick_ms
             mask = ts >= ref_ms - int(window_days * 86_400_000)
             if "gross_leverage" in df.columns:
                 lev = pd.to_numeric(df.loc[mask, "gross_leverage"], errors="coerce")
+                if {"gross_notional_usd", "equity_usd"} <= set(df.columns) and lev.isna().any():
+                    ntl = pd.to_numeric(df.loc[mask, "gross_notional_usd"], errors="coerce")
+                    eq = pd.to_numeric(df.loc[mask, "equity_usd"], errors="coerce")
+                    lev = lev.fillna(ntl / eq.where(eq > 0))
             elif {"gross_hl", "gross_cex"} <= set(df.columns):  # metamodel paper_tracker ledger
                 lev = pd.to_numeric(df.loc[mask, "gross_hl"], errors="coerce") + pd.to_numeric(
                     df.loc[mask, "gross_cex"], errors="coerce"
@@ -1102,7 +1209,8 @@ def _leverage_history_stats(
             else:
                 lev = pd.Series(dtype=float)
             vals = [float(x) for x in lev.dropna().tolist() if math.isfinite(float(x))]
-    vals.append(float(current_leverage))
+    if not vals or (state_ts_ms > max_tick_ms > 0):
+        vals.append(float(current_leverage))
     return round(sum(vals) / len(vals), 3), round(max(vals), 3)
 
 
@@ -1147,6 +1255,7 @@ def _cross_dex_hl_sign(pos: dict[str, Any]) -> float:
 def build_consolidated_risk_exposure(
     data_root: Path,
     *,
+    now_ms: int | None = None,
     parquet_cache: dict[Path, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Build Neutral-style consolidated Live Risk & Exposure telemetry across all active desk engines."""
@@ -1155,6 +1264,15 @@ def build_consolidated_risk_exposure(
     cd = _read_json(data_root / "hl_cross_dex_paper" / "state.json")
     h3 = _read_json(data_root / "hl_hip3_paper" / "state.json")
     mm = _read_json(data_root / "hl_metamodel" / "state.json")
+    has_ap_alloc = bool(ap and ap.get("sleeve_allocations_usd"))
+
+    def _state_ts(s: dict[str, Any] | None) -> int:
+        if not isinstance(s, dict):
+            return 0
+        return int(_f(s.get("last_tick_ms") or s.get("last_hour_ms") or s.get("ts_ms")))
+
+    desk_state_ms = max((_state_ts(s) for s in (ap, sp, cd, h3, mm)), default=0)
+    eff_now_ms: int | None = now_ms if now_ms is not None else (desk_state_ms if desk_state_ms > 0 else int(time.time() * 1000))
 
     venue_usd: dict[str, float] = {}
     tier_usd: dict[str, float] = {}
@@ -1192,10 +1310,10 @@ def build_consolidated_risk_exposure(
                 "nav_guard_triggers": int(sp.get("nav_guard_triggers", 0) or 0),
             }
         )
-        for t, amt in (rt.get("asset_tier_breakdown_usd") or {}).items():
-            key = canonical_tier(str(t))
-            tier_usd[key] = round(tier_usd.get(key, 0.0) + _f(amt), 2)
-        if not ap:
+        if not has_ap_alloc:
+            for t, amt in (rt.get("asset_tier_breakdown_usd") or {}).items():
+                key = canonical_tier(str(t))
+                tier_usd[key] = round(tier_usd.get(key, 0.0) + _f(amt), 2)
             for v, amt in (rt.get("venue_breakdown_usd") or {}).items():
                 vkey = canonical_venue(str(v))
                 venue_usd[vkey] = round(venue_usd.get(vkey, 0.0) + _f(amt), 2)
@@ -1204,12 +1322,14 @@ def build_consolidated_risk_exposure(
         cd_nav_guards = int(cd.get("nav_guard_triggers", 0) or 0)
         total_nav_guard_triggers += cd_nav_guards
         cd_pos = cd.get("positions") or {}
-        cd_eq = max(_f(cd.get("equity_usd"), 100_000.0), 1.0)
+        cd_eq = max(_f(cd.get("equity_usd"), 50_000.0), 1.0)
         cd_gross = sum(_cross_dex_pair_gross(p) for p in cd_pos.values() if isinstance(p, dict))
         lev = round(cd_gross / cd_eq, 3)
         cd_avg, cd_max = _leverage_history_stats(
             data_root / "hl_cross_dex_paper" / "ticks.parquet",
             lev,
+            now_ms=eff_now_ms,
+            state_ts_ms=_state_ts(cd),
             parquet_cache=parquet_cache,
         )
         cd_net_usd = sum(
@@ -1232,7 +1352,7 @@ def build_consolidated_risk_exposure(
                 "nav_guard_triggers": cd_nav_guards,
             }
         )
-        if not ap:
+        if not has_ap_alloc:
             locked_cd = sum(
                 _f(p.get("margin_locked_usd"))
                 if p.get("margin_locked_usd") is not None
@@ -1260,6 +1380,8 @@ def build_consolidated_risk_exposure(
         h3_avg, h3_max = _leverage_history_stats(
             data_root / "hl_hip3_paper" / "ticks.parquet",
             lev,
+            now_ms=eff_now_ms,
+            state_ts_ms=_state_ts(h3),
             parquet_cache=parquet_cache,
         )
         h3_net_usd = sum(
@@ -1281,7 +1403,7 @@ def build_consolidated_risk_exposure(
             }
         )
         eq_deployed = min(h3_eq, max(0.0, sum(_f(p.get("margin_locked_usd")) for p in h3_pos.values() if isinstance(p, dict))))
-        if not ap:
+        if not has_ap_alloc:
             if eq_deployed > 0:
                 tier_usd["US Equities / HIP-3 Builders"] = round(tier_usd.get("US Equities / HIP-3 Builders", 0.0) + eq_deployed, 2)
                 venue_usd["HIP-3 Builders"] = round(venue_usd.get("HIP-3 Builders", 0.0) + eq_deployed, 2)
@@ -1300,6 +1422,8 @@ def build_consolidated_risk_exposure(
         mm_avg, mm_max = _leverage_history_stats(
             data_root / "hl_metamodel" / "ticks.parquet",
             mm_lev,
+            now_ms=eff_now_ms,
+            state_ts_ms=_state_ts(mm),
             parquet_cache=parquet_cache,
         )
         leverage_rows.append(
@@ -1313,7 +1437,7 @@ def build_consolidated_risk_exposure(
                 "nav_guard_triggers": mm_nav_guards,
             }
         )
-        if not ap:
+        if not has_ap_alloc:
             mm_deployed = mm_eq * min(1.0, max(0.0, mm_lev / 2.0))
             if mm_deployed > 0:
                 venue_usd["HL x CEX"] = round(venue_usd.get("HL x CEX", 0.0) + mm_deployed, 2)
@@ -1360,7 +1484,7 @@ def _with_inception_anchor(
     starts below 1.0 while ``max_dd_gross_pct`` is measured from 1.0. Uses the same 4h (intraday)
     or 1d (daily) pre-first-tick timestamp as :func:`simulate_net_series_from_inception`.
     """
-    if not dates or not gross or abs(float(gross[0]) - 1.0) < 1e-12:
+    if not dates or not gross or (abs(float(gross[0]) - 1.0) < 1e-12 and (not net or abs(float(net[0]) - 1.0) < 1e-12)):
         return dates, gross, net
     first = str(dates[0])
     anchor_date = _inception_anchor_date_str(first)
@@ -1437,6 +1561,14 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         )
         if not dates:
             continue
+        intra_dates, intra_g, intra_n = _load_intraday_share_series(
+            spec["ticks"],
+            spec["state"],
+            net_col=spec["net_col"],
+            mgmt_fee_pct=spec["mgmt"],
+            perf_fee_pct=spec["perf"],
+            parquet_cache=parquet_cache,
+        )
         # Loader divides by starting_capital_usd (or the first equity if absent) -> inception share 1.0
         if net_s is None:
             net_s = simulate_net_series_from_inception(
@@ -1454,6 +1586,9 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             perf_fee_pct=spec["perf"],
             is_benchmark=False,
             inception_share=1.0,
+            intraday_dates=intra_dates or None,
+            intraday_gross_shares=intra_g or None,
+            intraday_net_shares=intra_n,
         )
         leaderboard.append(row)
         curve_dates, curve_g, curve_n = _with_inception_anchor(dates, gross_s, net_s)

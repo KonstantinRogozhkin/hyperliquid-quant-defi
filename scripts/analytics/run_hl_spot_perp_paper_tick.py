@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -35,8 +36,13 @@ def main(
     with httpx.Client(timeout=25.0) as client:
         res = spa.run_spot_perp_paper_tick(client, state_dir=state_dir, cfg=cfg)
 
+    if res.get("status") == "duplicate_hour_skipped":
+        typer.echo("duplicate_hour_skipped", err=True)
+        return
+
     md = spa.format_spot_perp_paper_markdown(res)
-    tmp_md = state_dir / "report.tmp.md"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    tmp_md = state_dir / f".report.md.{os.getpid()}.tmp"
     tmp_md.write_text(md, encoding="utf-8")
     tmp_md.replace(state_dir / "report.md")
 

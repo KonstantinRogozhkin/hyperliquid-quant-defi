@@ -15,7 +15,12 @@ fi
 
 SCRIPT_PATH="${0:A}"
 ROOT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/../.." && pwd)"
-PYTHON_BIN="${PYTHON_BIN:-${ROOT_DIR}/.venv/bin/python}"
+DEFAULT_PYTHON_BIN="${ROOT_DIR}/.venv/bin/python"
+if [[ -x "${DEFAULT_PYTHON_BIN}" ]]; then
+  PYTHON_BIN="${PYTHON_BIN:-${DEFAULT_PYTHON_BIN}}"
+else
+  PYTHON_BIN="${PYTHON_BIN:-python3}"
+fi
 export PYTHONPATH="${ROOT_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"
 STATE_DIR="${HL_PAPER_STATE_DIR:-${ROOT_DIR}/data/paper/hl_metamodel}"
 ATTRIBUTION_JSON="${HL_ATTRIBUTION_JSON:-${ROOT_DIR}/data/paper/hl_testnet_attribution/attribution.json}"

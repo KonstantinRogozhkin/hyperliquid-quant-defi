@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 from pathlib import Path
 import sys
 
@@ -67,8 +68,13 @@ def main(
 
     reports = hm.analyze_recording(output_dir, order_usd=order_usd, timeout_sec=timeout_sec)
     md = _markdown_report(reports, order_usd=order_usd, timeout_sec=timeout_sec)
-    (output_dir / "report.md").write_text(md)
-    (output_dir / "summary.json").write_text(json.dumps([r.to_dict() for r in reports], indent=2))
+    output_dir.mkdir(parents=True, exist_ok=True)
+    tmp_md = output_dir / f".report.md.{os.getpid()}.tmp"
+    tmp_md.write_text(md, encoding="utf-8")
+    tmp_md.replace(output_dir / "report.md")
+    tmp_js = output_dir / f".summary.json.{os.getpid()}.tmp"
+    tmp_js.write_text(json.dumps([r.to_dict() for r in reports], indent=2), encoding="utf-8")
+    tmp_js.replace(output_dir / "summary.json")
     typer.echo(md)
 
 

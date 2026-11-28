@@ -17,6 +17,9 @@ services:
       HL_DATA_ROOT: /app/data/paper
       HL_BUILD_SHA: ${DEPLOY_SHA:-local}
       HL_CORS_ORIGINS: ${HL_CORS_ORIGINS:-}
+      HL_METRICS_BEARER_TOKEN: ${HL_METRICS_BEARER_TOKEN:-}
+      HL_EXPOSE_ACCOUNT_ADDRESS: ${HL_EXPOSE_ACCOUNT_ADDRESS:-}
+      HL_ENABLE_API_DOCS: ${HL_ENABLE_API_DOCS:-}
     volumes:
       - ./data:/app/data:ro
     ports:

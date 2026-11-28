@@ -44,6 +44,7 @@ DEFAULT_REQUIRED_JOBS = (
     "metamodel_paper",
     "cross_dex_paper",
     "frontier_persistence",
+    "hip3_paper",
     "onchain_events",
     "spot_perp_paper",
     "autopilot_allocator",
@@ -210,6 +211,17 @@ def verify_dokploy_stack(
                     f"Dokploy worker has {te_name} disabled ({te_job.get('status_reason')}) "
                     "while testnet execution is enabled"
                 )
+    ta_job = jobs_by_name.get("testnet_attribution")
+    if isinstance(ta_job, dict):
+        if str(ta_job.get("state") or "").lower() == "failed":
+            raise RuntimeError(
+                f"Dokploy worker job 'testnet_attribution' is in failed state (exit={ta_job.get('last_exit_code')})"
+            )
+        if (testnet_enabled or expect_testnet_worker) and ta_job.get("enabled") is not True:
+            raise RuntimeError(
+                f"Dokploy worker has testnet_attribution disabled ({ta_job.get('status_reason')}) "
+                "while testnet execution is enabled"
+            )
     if not testnet_enabled:
         warnings.append(
             "Dokploy worker has HL_ENABLE_TESTNET_EXECUTION=false (read-only). "
