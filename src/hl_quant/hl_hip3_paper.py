@@ -780,8 +780,6 @@ def run_hip3_paper_tick(
         state["ny_session"] = ny_session
         state["positions"] = positions
 
-        _write_json_atomic(state_path, state)
-
         tick_row = {
             "ts_ms": ts_ms,
             "ny_session": ny_session,
@@ -802,8 +800,10 @@ def run_hip3_paper_tick(
             "closed_count": sum(1 for t in trade_rows if t["action"] == "CLOSE"),
             "nav_guard_triggered": nav_guard_triggered,
         }
+        # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
         _append_parquet(state_dir / "ticks.parquet", [tick_row])
         _append_parquet(state_dir / "trades.parquet", trade_rows)
+        _write_json_atomic(state_path, state)
 
         return {
             "status": "ok",

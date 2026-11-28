@@ -1,7 +1,7 @@
 # Grafana, Prometheus & Critical Alerting Integration
 
 `hl-backend` exposes a zero-dependency Prometheus text exposition endpoint at:
-- Public (via Dokploy Nginx): `https://<your-domain>/api/v1/metrics`
+- Public (via Dokploy Nginx): `https://<your-domain>/api/v1/metrics` (and `/metrics`)
 - Internal Docker network: `http://backend:8000/metrics`
 
 ## 1. Prometheus / VictoriaMetrics Scrape Config
@@ -39,15 +39,15 @@ The v2 dashboard (`uid: hl-quant-defi-overview`, 8 rows) includes:
 7. **On-Chain Alpha (H2/H4/H5/H6) & Avellaneda-Stoikov MM** — whale liquidation walls, empirical $\kappa$ & $R^2$, `p50/p99` tick-to-quote latency.
 8. **16 UTC Worker Jobs Table & Artifact Freshness**.
 
-## 3. Critical & Warning Alert Rules (23 Rules — Exact Parity)
+## 3. Critical & Warning Alert Rules (24 Rules — Exact Parity)
 
-Two equivalent alert rule formats are provided (11 critical + 12 warning = 23 rules each):
+Two equivalent alert rule formats are provided (12 critical + 12 warning = 24 rules each):
 - **Prometheus native rules:** `docs/grafana/prometheus_alerts.yml` (include in `/etc/prometheus/alerts.yml` on `Prometheus 85`).
 - **Grafana Unified Alerting provisioning:** `docs/grafana/grafana_alert_rules.yml` (or configured directly in Grafana Alerting UI under folder **Hyperliquid Quant DeFi**).
 
-Critical alerts covered (11):
+Critical alerts covered (12):
 - `HLWorkerDown`, `HLWorkerJobFailed`
-- `HLTestnetKillSwitchTriggered`, `HLTestnetLiquidationRisk`, `HLTestnetADLRisk`, `HLTestnetDrawdownNearKillSwitch`
+- `HLTestnetKillSwitchTriggered`, `HLTestnetLiquidationRisk`, `HLTestnetADLRisk`, `HLTestnetDrawdownNearKillSwitch`, `HLTestnetCapitalFloorNear`
 - `HLBoundedNavGuardTriggered` (`hl_desk_nav_guard_active > 0`)
 - `HLHIP3OracleDivergenceCritical` (`> 30 bps`)
 - `HLSpotPerpDeltaOrMarginCritical` (`|Δ| > 2%` or perp liq distance `< 15%`)

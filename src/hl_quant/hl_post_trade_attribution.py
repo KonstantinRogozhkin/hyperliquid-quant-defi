@@ -88,6 +88,7 @@ class PostTradeAttribution:
     mixed_account_warning: str = ""
     withdrawable_usd: float = 0.0
     deposited_capital_usd: float = 0.0
+    net_external_flow_usd: float | None = None
     account_return_pct: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -625,12 +626,13 @@ def _evaluate_audit_alo_fill_rate(
         if rec.get("derisk_mode") == "orphan_unwind_only":
             continue
         orphan_coins = set((rec.get("orphan_positions") or {}).keys()) if isinstance(rec.get("orphan_positions"), dict) else set()
+        skipped_unquoted = {str(c) for c in (rec.get("skipped_unquoted_coins") or []) if c}
         for ord_rec in rec.get("orders") or []:
             if not isinstance(ord_rec, dict) or ord_rec.get("mode") == "dry_run":
                 continue
             ord_info = ord_rec.get("order") if isinstance(ord_rec.get("order"), dict) else {}
             ord_coin = str(ord_info.get("coin") or "")
-            if ord_coin and ord_coin in orphan_coins and bool(ord_info.get("reduce_only")):
+            if ord_coin and (ord_coin in orphan_coins or ord_coin in skipped_unquoted) and bool(ord_info.get("reduce_only")):
                 continue
             target_ntl = _f(ord_info.get("notional_usd"))
             is_alo = str(ord_info.get("tif") or "Alo").lower() == "alo"
@@ -691,6 +693,14 @@ def compute_net_deposited_capital_usd(
     return net_flow
 
 
+def _first_pos_abs(*values: object) -> float:
+    for v in values:
+        amt = abs(_f(v))
+        if amt > 0.0:
+            return amt
+    return 0.0
+
+
 def compute_gross_deposited_capital_usd(
     ledger_updates: list[dict[str, Any]] | None,
     account_address: str,
@@ -720,7 +730,7 @@ def compute_gross_deposited_capital_usd(
             tok = str(delta.get("token") or "USDC").strip().upper()
             if tok != "USDC":
                 continue
-            amt = abs(_f(delta.get("usdc"), _f(delta.get("amount"))))
+            amt = _first_pos_abs(delta.get("usdc"), delta.get("amount"))
             src = str(delta.get("user") or "").strip().lower()
             dst = str(delta.get("destination") or "").strip().lower()
             if amt > 0 and me and dst == me and src != me:
@@ -770,7 +780,7 @@ def net_external_usdc_flow_usd(
                 net_flow -= amt
                 found = True
         elif dtype in {"vaultWithdraw", "vaultDistribution"}:
-            amt = abs(_f(delta.get("netWithdrawnUsd"), _f(delta.get("usdc"))))
+            amt = _first_pos_abs(delta.get("netWithdrawnUsd"), delta.get("usdc"))
             if amt > 0:
                 net_flow += amt
                 found = True
@@ -778,7 +788,7 @@ def net_external_usdc_flow_usd(
             tok = str(delta.get("token") or "USDC").strip().upper()
             if tok != "USDC":
                 continue
-            amt = abs(_f(delta.get("usdc"), _f(delta.get("amount"))))
+            amt = _first_pos_abs(delta.get("usdc"), delta.get("amount"))
             fee = abs(_f(delta.get("fee")))
             src = str(delta.get("user") or "").strip().lower()
             dst = str(delta.get("destination") or "").strip().lower()
@@ -822,7 +832,11 @@ def load_paper_comparison(
     if base_cap > 0.0:
         testnet_start = base_cap
         attributed_ret_pct = (testnet_net_pnl_usd / testnet_start) * 100.0
-        eff_flow = float(net_flow_usd) if net_flow_usd is not None else float(deposited_capital_usd or base_cap)
+        eff_flow = (
+            float(net_flow_usd)
+            if net_flow_usd is not None
+            else (float(deposited_capital_usd) if deposited_capital_usd is not None else base_cap)
+        )
         testnet_ret_pct = ((testnet_equity_usd - eff_flow) / testnet_start) * 100.0
     else:
         implied_start = testnet_equity_usd - testnet_net_pnl_usd
@@ -1148,9 +1162,15 @@ def compute_post_trade_attribution(
         # approaching 0+ net_flow (e.g. withdrawing $999 of $1,000) transition smoothly to
         # house-money accounts without a +50,000% singularity at net_flow -> 0+.
         eff_dep_cap = base_dep_cap
-        eff_flow = float(net_flow) if net_flow is not None else float(dep_cap or base_dep_cap)
+        eff_flow = (
+            float(net_flow)
+            if net_flow is not None
+            else (float(dep_cap) if dep_cap is not None else base_dep_cap)
+        )
         acct_ret_pct = ((total_eq - eff_flow) / eff_dep_cap) * 100.0
+        persisted_net_flow: float | None = round(eff_flow, 4)
     else:
+        persisted_net_flow = round(float(net_flow), 4) if net_flow is not None else None
         implied_cap = total_eq - net_attr
         if implied_cap > 1.0:
             eff_dep_cap = implied_cap
@@ -1181,11 +1201,15 @@ def compute_post_trade_attribution(
     api_quota_health = "OK"
     audit_actions = count_audit_actions(audit_log_path, min_ts_ms=audit_min_ts_ms)
     audit_vol = sum(v for oid, v in fill_by_oid_vol.items() if oid in all_audit_oids)
+    audit_filled_oids_count = sum(1 for oid in all_audit_oids if oid in fill_by_oid_vol)
     if len(audit_oids) > 0 or audit_actions > 0:
         vol_weight = 0.1 if is_growth_mode else 1.0
         eff_vol = max(audit_vol * vol_weight, 1.0)
         api_reqs_per_usd = round(max(audit_actions, len(audit_oids)) / eff_vol, 4)
-        avg_order_usd = (tot_vol / max(perp_fills_count, 1)) if tot_vol > 0 else 100.0
+        if all_audit_oids and audit_vol > 0:
+            avg_order_usd = audit_vol / max(audit_filled_oids_count, 1)
+        else:
+            avg_order_usd = (tot_vol / max(perp_fills_count, 1)) if tot_vol > 0 else 100.0
         safe_fill_pct = min(100.0, (100.0 / max(avg_order_usd * vol_weight, 1.0)))
         low_fill_risk = (
             real_alo_fill_rate is not None
@@ -1282,6 +1306,7 @@ def compute_post_trade_attribution(
         mixed_account_warning=mixed_warning,
         withdrawable_usd=round(eff_withdrawable, 4),
         deposited_capital_usd=round(eff_dep_cap, 4),
+        net_external_flow_usd=persisted_net_flow,
         account_return_pct=round(acct_ret_pct, 4),
     )
 

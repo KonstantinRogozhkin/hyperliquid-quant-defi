@@ -423,8 +423,10 @@ def _fraction(numerator: Any, denominator: Any) -> float | None:
 
 def _liq_distance(liq: Any, mark: Any) -> float | None:
     liquidation, current = _float(liq), _float(mark)
-    if liquidation in (None, 0.0) or current in (None, 0.0):
+    if liquidation is None or liquidation <= 0.0:
         return None
+    if current is None or current <= 0.0:
+        return 0.0
     return abs(liquidation - current) / abs(current)
 
 
@@ -723,17 +725,45 @@ class HyperliquidClient:
         # so revoking the env flag mid-process stops further HL submissions.
         if not self.use_testnet:
             require_mainnet_execution_opt_in()
-        # A cloid is not supplied: it could be linked to an order identity and must never leave memory.
+        cloid_obj: Any = None
+        if client_id:
+            try:
+                from hyperliquid.utils.types import Cloid
+
+                cloid_obj = Cloid.from_str("0x" + sha256(str(client_id).encode("utf-8")).hexdigest()[:32])
+            except Exception:
+                cloid_obj = None
         self._exchange.expires_after = int((time.time() + 10.0) * 1000)
         try:
-            response = self._exchange.order(
-                asset,
-                is_buy,
-                float(quantity),
-                float(price),
-                {"limit": {"tif": "Ioc"}},
-                reduce_only=reduce_only,
-            )
+            if cloid_obj is not None:
+                try:
+                    response = self._exchange.order(
+                        asset,
+                        is_buy,
+                        float(quantity),
+                        float(price),
+                        {"limit": {"tif": "Ioc"}},
+                        reduce_only=reduce_only,
+                        cloid=cloid_obj,
+                    )
+                except TypeError:
+                    response = self._exchange.order(
+                        asset,
+                        is_buy,
+                        float(quantity),
+                        float(price),
+                        {"limit": {"tif": "Ioc"}},
+                        reduce_only=reduce_only,
+                    )
+            else:
+                response = self._exchange.order(
+                    asset,
+                    is_buy,
+                    float(quantity),
+                    float(price),
+                    {"limit": {"tif": "Ioc"}},
+                    reduce_only=reduce_only,
+                )
         finally:
             self._exchange.expires_after = None
         _validate_hyperliquid_ioc_response(response)
@@ -973,7 +1003,11 @@ def _hyperliquid_position_evidence(state: Mapping[str, Any], asset: str, *, mark
         return {"has_target_position": False, "initial_margin_fraction": None, "maintenance_margin_fraction": None, "margin_usage_fraction": None, "liquidation_distance_fraction": None}
     value = _float(row.get("positionValue"))
     margin = _float(row.get("marginUsed"))
-    liquidation = _liq_distance(row.get("liquidationPx"), mark_price)
+    szi_val = _float(row.get("szi"))
+    eff_mark = mark_price
+    if (_float(eff_mark) in (None, 0.0) or (_float(eff_mark) or 0.0) <= 0.0) and value not in (None, 0.0) and szi_val not in (None, 0.0):
+        eff_mark = abs(value / szi_val)
+    liquidation = _liq_distance(row.get("liquidationPx"), eff_mark)
     return {
         "has_target_position": True,
         "initial_margin_fraction": abs(margin / value) if margin is not None and value not in (None, 0.0) else None,
@@ -1059,6 +1093,22 @@ def _run_parallel(calls: Mapping[str, Callable[[], Any]]) -> tuple[dict[str, Any
         for future in as_completed(futures):
             results[futures[future]] = future.result()
     return results, int(time.time() * 1000) - started
+
+
+def _run_parallel_settled(calls: Mapping[str, Callable[[], Any]]) -> tuple[dict[str, Any], dict[str, Exception], int]:
+    """Run ``calls`` concurrently, retaining every succeeded leg's result even if a sibling raises."""
+    started = int(time.time() * 1000)
+    results: dict[str, Any] = {}
+    errors: dict[str, Exception] = {}
+    with ThreadPoolExecutor(max_workers=max(1, len(calls))) as executor:
+        futures = {executor.submit(call): name for name, call in calls.items()}
+        for future in as_completed(futures):
+            name = futures[future]
+            try:
+                results[name] = future.result()
+            except Exception as exc:
+                errors[name] = exc
+    return results, errors, int(time.time() * 1000) - started
 
 
 def _extract_venue_order_id(venue: str, order_resp: Any) -> str | None:
@@ -1681,6 +1731,7 @@ class MicroExecutionRunner:
         start_ms = int(time.time() * 1000)
         tag = f"micro-{self.contract.run_id[-10:]}-{asset.lower()}"
         known_open: dict[str, Decimal] = {"binance": Decimal("0")}
+        entry_completed = False
         exit_books: dict[str, Any] | None = None
 
         def _unwind_and_status(
@@ -1691,7 +1742,7 @@ class MicroExecutionRunner:
                 sig_params = self._safe_unwind.__code__.co_varnames
             except AttributeError:
                 sig_params = ()
-            if "pre_entry" in sig_params:
+            if "pre_entry" in sig_params and not entry_completed:
                 ok = self._safe_unwind(asset, filled=known_legs, pre_entry=pre_entry, books=unwind_books, client_tag=tag)
             else:
                 ok = self._safe_unwind(asset, filled=known_legs, books=unwind_books, client_tag=tag)
@@ -1701,10 +1752,16 @@ class MicroExecutionRunner:
             return ok, ("failed_safe_unwind" if ok else "failed_manual_intervention")
 
         try:
-            perp_orders, _ = _run_parallel({
+            perp_orders, perp_errors, _ = _run_parallel_settled({
                 "bybit": lambda: self.bybit.create_ioc(symbol=perp, side="Sell", quantity=y_qty, price=protected["bybit"], client_id=f"{tag}-yi", reduce_only=False),
                 "hyperliquid": lambda: self.hyperliquid.create_ioc(asset=asset, is_buy=False, quantity=h_qty, price=protected["hyperliquid"], client_id=f"{tag}-hi", reduce_only=False),
             })
+            if perp_errors:
+                if "bybit" in perp_orders:
+                    known_open["bybit"] = max(_bybit_ioc_filled_quantity(perp_orders["bybit"]), y_qty)
+                if "hyperliquid" in perp_orders:
+                    known_open["hyperliquid"] = max(_hyperliquid_ioc_filled_quantity(perp_orders["hyperliquid"]), h_qty)
+                raise next(iter(perp_errors.values()))
             entry_oids: dict[str, str | None] = {
                 "bybit": _extract_venue_order_id("bybit", perp_orders["bybit"]),
                 "hyperliquid": _extract_venue_order_id("hyperliquid", perp_orders["hyperliquid"]),
@@ -1797,6 +1854,7 @@ class MicroExecutionRunner:
             )
             binance_position_qty = max(Decimal("0"), b_filled - binance_base_fee)
             known_open = {"binance": binance_position_qty, "bybit": y_filled, "hyperliquid": h_filled}
+            entry_completed = True
             delta_denom = max(binance_position_qty, short_filled_qty)
             delta_mismatch = (
                 abs(binance_position_qty - short_filled_qty) / delta_denom
@@ -1821,7 +1879,7 @@ class MicroExecutionRunner:
             if binance_exit_qty < b_min or binance_exit_qty * binance_exit_bid < b_min_notional:
                 _, st_code = _unwind_and_status(known_open, exit_books)
                 return {"asset": asset, "status": st_code, "entry_span_ms": exit_start - start_ms, "delta_mismatch_fraction": float(delta_mismatch), "entry_snapshot": entry_snapshot, "safe_unwind_attempted": True}
-            exit_orders, _ = _run_parallel({
+            exit_orders, exit_errors, _ = _run_parallel_settled({
                 "binance": lambda: self.binance.create_ioc(symbol=symbol, side="SELL", quantity=binance_exit_qty, price=protected_limit(binance_exit_bid, side="sell", adverse_bps=self.contract.max_adverse_execution_bps, tick=b_tick), client_id=f"{tag}-bo"),
                 "bybit": lambda: self.bybit.create_ioc(symbol=perp, side="Buy", quantity=y_filled, price=protected_limit(_best_price(exit_books["bybit"], venue="bybit", side="buy"), side="buy", adverse_bps=self.contract.max_adverse_execution_bps, tick=y_tick), client_id=f"{tag}-yo", reduce_only=True),
                 "hyperliquid": lambda: self.hyperliquid.create_ioc(
@@ -1838,6 +1896,37 @@ class MicroExecutionRunner:
                     reduce_only=True,
                 ),
             })
+            if exit_errors:
+                succeeded_exit = tuple(v for v in ("binance", "bybit", "hyperliquid") if v in exit_orders)
+                partial_oids = {v: _extract_venue_order_id(v, exit_orders[v]) for v in succeeded_exit}
+                partial_fills = (
+                    self._wait_fills(
+                        asset,
+                        start_ms=exit_start,
+                        end_ms=int(time.time() * 1000),
+                        expected_venues=succeeded_exit,
+                        expected_quantities={"binance": binance_exit_qty, "bybit": y_filled, "hyperliquid": h_filled},
+                        sides={"binance": "sell", "bybit": "buy", "hyperliquid": "buy"},
+                        order_ids=partial_oids,
+                    )
+                    if succeeded_exit
+                    else {}
+                )
+                if "binance" in exit_orders:
+                    b_idx = _aggregate_fills(partial_fills.get("binance") or [], venue="binance", side="sell", symbol=symbol)[0]
+                    b_done = max(b_idx, _binance_ioc_filled_quantity(exit_orders["binance"]))
+                    if b_done <= 0 and not exit_orders["binance"]:
+                        b_done = binance_exit_qty
+                    known_open["binance"] = max(Decimal("0"), binance_position_qty - b_done)
+                if "bybit" in exit_orders:
+                    y_idx = _aggregate_fills(partial_fills.get("bybit") or [], venue="bybit", side="buy", symbol=perp)[0]
+                    y_done = max(y_idx, _bybit_ioc_filled_quantity(exit_orders["bybit"]))
+                    known_open["bybit"] = max(Decimal("0"), y_filled - y_done)
+                if "hyperliquid" in exit_orders:
+                    h_idx = _aggregate_fills(partial_fills.get("hyperliquid") or [], venue="hyperliquid", side="buy", symbol=asset)[0]
+                    h_done = max(h_idx, _hyperliquid_ioc_filled_quantity(exit_orders["hyperliquid"]))
+                    known_open["hyperliquid"] = max(Decimal("0"), h_filled - h_done)
+                raise next(iter(exit_errors.values()))
             exit_oids: dict[str, str | None] = {
                 "binance": _extract_venue_order_id("binance", exit_orders["binance"]),
                 "bybit": _extract_venue_order_id("bybit", exit_orders["bybit"]),
@@ -1902,7 +1991,12 @@ def sanitized_bundle(contract: MicroExecutionContract, *, preflight: Mapping[str
         "asset_cycles": rows,
         "acceptance": {
             "completed_btc_eth_cycles": len(completed) == len(contract.assets),
-            "all_entry_delta_within_0_1_percent": all((row.get("delta_mismatch_fraction") or 0.0) <= float(contract.max_delta_mismatch_fraction) for row in completed),
+            "all_entry_delta_within_0_1_percent": bool(completed)
+            and all(
+                row.get("delta_mismatch_fraction") is not None
+                and float(row["delta_mismatch_fraction"]) <= float(contract.max_delta_mismatch_fraction)
+                for row in completed
+            ),
             "production_gate_remains_closed": True,
             "forward_oos_required_days": 90,
             "intraday_paired_cycles_required": 100,

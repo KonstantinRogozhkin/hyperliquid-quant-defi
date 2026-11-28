@@ -301,7 +301,7 @@ def fetch_matched_spot_perp_markets(
         perps[coin] = {
             "coin": coin,
             "mark_px": mark,
-            "oracle_px": _f(ctx.get("oraclePx"), mark),
+            "oracle_px": _f(ctx.get("oraclePx")) if _f(ctx.get("oraclePx")) > 0 else mark,
             "funding_rate_h": _f(ctx.get("funding")),
             "day_vol_usd": _f(ctx.get("dayNtlVlm")),
             "oi_usd": _f(ctx.get("openInterest")) * mark,
@@ -332,7 +332,7 @@ def fetch_matched_spot_perp_markets(
         if quote != "USDC":
             continue
         spot_tok = str(t0.get("name") or "").strip()
-        spot_mid = _f(ctx.get("midPx"), _f(ctx.get("markPx")))
+        spot_mid = _f(ctx.get("midPx")) if _f(ctx.get("midPx")) > 0 else _f(ctx.get("markPx"))
         spot_vol = _f(ctx.get("dayNtlVlm"))
         if not spot_tok or spot_mid <= 0:
             continue
@@ -1284,7 +1284,7 @@ def run_spot_perp_paper_tick(
             }
         )
 
-        _write_json_atomic(state_path, state)
+        # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
         _append_parquet(
             ticks_path,
             [
@@ -1308,6 +1308,7 @@ def run_spot_perp_paper_tick(
             ],
         )
         _append_parquet(trades_path, trade_rows)
+        _write_json_atomic(state_path, state)
 
         return {
             "status": "ok",

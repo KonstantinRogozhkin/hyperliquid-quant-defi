@@ -426,13 +426,15 @@ def read_v3_pool_state(
     elif t0_addr == quote_addr.lower() and t1_addr == base_addr.lower():
         price = decode_v3_price_from_sqrt_x96(sqrt_x96, dec0=quote_dec, dec1=base_dec, invert=True)
         t0_is_base, dec0 = False, quote_dec
-    else:
+    elif t0_addr == base_addr.lower() or t1_addr == base_addr.lower():
         d0_hex = eth_call(client, t0_addr, SEL_DECIMALS, rpc_url=rpc_url)
         d1_hex = eth_call(client, t1_addr, SEL_DECIMALS, rpc_url=rpc_url)
         dec0 = int(d0_hex, 16) if d0_hex and d0_hex != "0x" else 18
         dec1 = int(d1_hex, 16) if d1_hex and d1_hex != "0x" else 18
         t0_is_base = t0_addr == base_addr.lower()
         price = decode_v3_price_from_sqrt_x96(sqrt_x96, dec0=dec0, dec1=dec1, invert=not t0_is_base)
+    else:
+        return None
 
     if price <= 0:
         return None
@@ -469,8 +471,8 @@ def fetch_hypercore_markets(client: httpx.Client, *, info_url: str = HYPERCORE_I
         if not coin:
             continue
         mark = _f(ctx.get("markPx"))
-        mid = _f(ctx.get("midPx"), mark)
-        oracle = _f(ctx.get("oraclePx"), mark)
+        mid = _f(ctx.get("midPx")) if _f(ctx.get("midPx")) > 0 else mark
+        oracle = _f(ctx.get("oraclePx")) if _f(ctx.get("oraclePx")) > 0 else mark
         oi = _f(ctx.get("openInterest")) * mark
         perps[coin] = {
             "coin": coin,
@@ -502,7 +504,7 @@ def fetch_hypercore_markets(client: httpx.Client, *, info_url: str = HYPERCORE_I
         if str(t1.get("name")) != "USDC":
             continue
         sym = str(t0.get("name") or "").strip()
-        mid = _f(ctx.get("midPx"), _f(ctx.get("markPx")))
+        mid = _f(ctx.get("midPx")) if _f(ctx.get("midPx")) > 0 else _f(ctx.get("markPx"))
         vol = _f(ctx.get("dayNtlVlm"))
         if sym and mid > 0 and (sym not in spots or vol > spots[sym]["day_vol_usd"]):
             spots[sym] = {"token": sym, "pair": str(u.get("name")), "mid_px": mid, "day_vol_usd": vol}

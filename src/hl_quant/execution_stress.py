@@ -211,7 +211,7 @@ def metamodel_stream(
     turnover = pd.Series(0.0, index=market.hours)
     delay_exposure = pd.Series(0.0, index=market.hours)
     ml_folds: list[tuple[int, int, int]] | None = None
-    ml_cache: dict[str, pd.DataFrame] = {}
+    ml_cache: dict[float, dict[str, pd.DataFrame]] = {}
     for name, weight in sleeve_weights.items():
         spec = registry[name]
         if spec.family == "funding_carry_arb":
@@ -236,8 +236,23 @@ def metamodel_stream(
             leg_exposure = pd.Series(0.0, index=market.hours)
         elif spec.family == "ml_walkforward_ranker":
             if ml_folds is None:
-                _, _, ml_folds = af.make_walk_forward_splits(len(market.hours))
-            w_ml = af.build_ml_walkforward_weights(market, spec.params, fold_boundaries=ml_folds, feature_cache=ml_cache)
+                n_h = len(market.hours)
+                try:
+                    _, _, ml_folds = af.make_walk_forward_splits(n_h)
+                except ValueError:
+                    n_d = max(10, n_h // 24)
+                    _, _, ml_folds = af.make_walk_forward_splits(
+                        n_h,
+                        train_days=max(3, n_d // 3),
+                        fold_days=max(1, n_d // 8),
+                        holdout_days=max(2, n_d // 4),
+                    )
+            min_v = float(spec.params.get("min_vol_usd", 2_000_000.0))
+            if min_v not in ml_cache:
+                ml_cache[min_v] = af.build_ml_feature_panel(market, min_vol_usd=min_v)
+            w_ml = af.build_ml_walkforward_weights(
+                market, spec.params, fold_boundaries=ml_folds, feature_cache=ml_cache[min_v]
+            )
             sim = af.simulate_hl_single_venue(market, w_ml, one_way_cost_bps=hl_cost_bps)
             capital_turn = sim["turnover"]
             leg_exposure = pd.Series(0.0, index=market.hours)

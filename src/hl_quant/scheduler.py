@@ -37,7 +37,7 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 
 
 _WORKER_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
-_WORKER_HEX64_RE = re.compile(r"\b0x[0-9a-fA-F]{64}\b")
+_WORKER_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _WORKER_EVM40_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
 
 
@@ -184,6 +184,9 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
             "--neutralize-net",
         ]
+        cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
+        if cap_loss:
+            cmd.extend(["--max-capital-loss-pct", cap_loss])
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -320,7 +323,7 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_testnet_risk_probe.py"),
             "--hwm-state",
@@ -330,6 +333,10 @@ def build_job_specs() -> list[JobSpec]:
             "--output-json",
             str(data_dir / "paper/hl_testnet_risk/latest.json"),
         ]
+        cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
+        if cap_loss:
+            cmd.extend(["--max-capital-loss-pct", cap_loss])
+        return cmd
 
     try:
         cal_sec = int(float(os.environ.get("HL_MM_CALIBRATION_SEC", "300").strip() or "300"))
@@ -862,7 +869,7 @@ class WorkerScheduler:
                 err_file.seek(0)
                 raw_err = err_file.read().decode("utf-8", errors="replace")
                 if raw_err:
-                    sys.stderr.write(raw_err)
+                    sys.stderr.write(_redact_worker_error(raw_err))
                     sys.stderr.flush()
                     if rc_final != 0:
                         lines = [ln.strip() for ln in raw_err.splitlines() if ln.strip()]
@@ -969,12 +976,16 @@ class WorkerScheduler:
                                     continue
                                 if ditem.get("state") == "running":
                                     d_start = _parse_status_utc(ditem.get("last_started_at_utc"))
-                                    if d_start is not None and 0.0 <= (now - d_start).total_seconds() <= 1800.0:
+                                    lock_file = self.paper_dir / "locks" / f"{jn}.lock"
+                                    ext_alive = (not lock_file.is_file()) or self._is_process_lock_held(jn)
+                                    if ext_alive and d_start is not None and 0.0 <= (now - d_start).total_seconds() <= 1800.0:
                                         ext_running_overrides[jn] = dict(ditem)
                                         prev_st = self._last_started_dt.get(jn)
                                         if prev_st is None or d_start > prev_st:
                                             self._last_started_dt[jn] = d_start
                                         continue
+                                    if not ext_alive and mem_entry.get("state") in ("idle", "running"):
+                                        mem_entry["state"] = "interrupted"
                                 disk_total = int(ditem.get("runs_ok", 0)) + int(ditem.get("runs_failed", 0))
                                 mem_total = int(mem_entry.get("runs_ok", 0)) + int(mem_entry.get("runs_failed", 0))
                                 if disk_total > mem_total:
@@ -1207,6 +1218,32 @@ class WorkerScheduler:
             self._release_process_lock(proc_lock_fd)
             lock.release()
 
+    def _is_process_lock_held(self, job_name: str) -> bool:
+        """Return True when another process currently holds ``locks/{job_name}.lock``."""
+        lock_path = self.paper_dir / "locks" / f"{job_name}.lock"
+        if not lock_path.is_file():
+            return False
+        try:
+            import fcntl
+
+            fd = os.open(lock_path, os.O_RDWR)
+        except (ImportError, OSError):
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return True
+        except OSError:
+            os.close(fd)
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+        return False
+
     def _acquire_process_lock(self, job_name: str) -> int | None:
         """Kernel ``flock`` per job shared by every process using this data dir.
 
@@ -1296,7 +1333,11 @@ class WorkerScheduler:
             )
             dispatched = self._dispatch_alert_html(rich)
         except Exception as exc:
-            print(f"[hl-worker] failed to send Telegram alert for {job.name}: {exc}", file=sys.stderr, flush=True)
+            print(
+                f"[hl-worker] failed to send Telegram alert for {job.name}: {_redact_worker_error(str(exc))}",
+                file=sys.stderr,
+                flush=True,
+            )
             return
         if not dispatched:
             return
@@ -1368,11 +1409,25 @@ class WorkerScheduler:
                     df_st = pd.read_parquet(sentinel)
                 except Exception:
                     df_st = None
-                if df_st is not None and (df_st.empty or "net_t_stat_clustered" not in df_st.columns):
+                if df_st is not None and (
+                    df_st.empty
+                    or "net_t_stat_clustered" not in df_st.columns
+                    or "fdr_pass" not in df_st.columns
+                ):
                     return True
             elif job_name == "testnet_attribution":
                 doc = json.loads(sentinel.read_text(encoding="utf-8"))
-                if not isinstance(doc, dict) or "observed_at_utc" not in doc:
+                if (
+                    not isinstance(doc, dict)
+                    or "observed_at_utc" not in doc
+                    or "net_external_flow_usd" not in doc
+                ):
+                    return True
+            elif job_name == "autopilot_allocator":
+                doc = json.loads(sentinel.read_text(encoding="utf-8"))
+                if not isinstance(doc, dict):
+                    return True
+                if not doc.get("perf_fee_migrated_v2") and float(doc.get("cum_perf_fee_usd") or 0.0) > 0.0:
                     return True
             elif job_name == "mm_calibration":
                 doc = json.loads(sentinel.read_text(encoding="utf-8"))
@@ -1413,12 +1468,29 @@ class WorkerScheduler:
         all_jobs = [*fast_jobs, *heavy_jobs]
         if not all_jobs:
             return
+        fast_names = {j.name for j in fast_jobs}
+        for job in fast_jobs:
+            self._mark_job_queued(job.name)
         names = ", ".join(j.name for j in all_jobs)
         print(f"[hl-worker] seeding missing/degraded read-only snapshots: {names}", flush=True)
-        for job in all_jobs:
+        for idx, job in enumerate(all_jobs):
             if self._stop_event.is_set():
+                for rem in all_jobs[idx:]:
+                    if rem.name in fast_names:
+                        self._unmark_job_queued(rem.name)
                 break
-            self.run_job(job)
+            try:
+                sentinel = self._bootstrap_sentinel_for(job.name)
+                still_needed = (
+                    sentinel is None
+                    or not sentinel.is_file()
+                    or self._bootstrap_needs_refresh(job.name, sentinel)
+                )
+                if still_needed:
+                    self.run_job(job)
+            finally:
+                if job.name in fast_names:
+                    self._unmark_job_queued(job.name)
 
     def collect_due_jobs(self, now_utc: datetime, *, max_catchup_minutes: int = 60) -> list[tuple[JobSpec, str]]:
         """Return all ``(job, slot_key)`` pairs due between the last check and ``now_utc`` inclusive."""

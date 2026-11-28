@@ -1817,7 +1817,12 @@ def execute_rebalance_cycle(
       the HWM drawdown gate, stays latched across HWM re-anchors until equity recovers above it.
     """
     cycle_mode = "dry_run" if isinstance(adapter, DryRunAdapter) else "testnet_live"
-    hwm = max(float(high_water_mark_usd or 0.0), 0.0) or account.equity_usd
+    eff_dd_eq = (
+        min(account.equity_usd, float(oracle_equity_usd))
+        if oracle_equity_usd is not None and math.isfinite(oracle_equity_usd)
+        else account.equity_usd
+    )
+    hwm = max(float(high_water_mark_usd or 0.0), 0.0) or max(eff_dd_eq, 0.0)
     foreign_oids = {int(o) for o in (foreign_order_oids or set())}
     foreign_order_coins = {
         str(o.get("coin") or "")
@@ -1848,11 +1853,6 @@ def execute_rebalance_cycle(
     # Persist the account view the kill-switch evaluated, so the audit trail (and /metrics) show
     # equity, drawdown and orphan exposure even on cycles where nothing trips.
     orphan_notional_usd = sum(abs(float(account.position_notional_usd.get(c, 0.0) or 0.0)) for c in orphan_positions)
-    eff_dd_eq = (
-        min(account.equity_usd, float(oracle_equity_usd))
-        if oracle_equity_usd is not None and math.isfinite(oracle_equity_usd)
-        else account.equity_usd
-    )
     account_fields: dict[str, Any] = {
         "equity_usd": round(account.equity_usd, 6),
         "free_margin_usd": round(account.free_margin_usd, 6),

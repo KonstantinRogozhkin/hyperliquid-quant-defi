@@ -56,9 +56,12 @@ ARTIFACT_FILES: dict[str, str] = {
 
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
-_HEX64_RE = re.compile(r"\b0x[0-9a-fA-F]{64}\b")
+_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _EVM_ADDR_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
 _ADDRESS_KEYS = frozenset({"account_address", "user_address", "wallet_address"})
+_ERROR_TEXT_KEYS = frozenset(
+    {"last_error", "error", "stderr", "traceback", "halt_reason", "reason", "warnings", "violations"}
+)
 
 
 def _mask_evm_address(addr: str) -> str:
@@ -78,8 +81,14 @@ def _redact_error_text(text: str, *, expose_addr: bool) -> str:
 
 
 def _sanitize_json_inner(value: Any, expose_addr: bool) -> Any:
-    if value is None or value is pd.NaT or isinstance(value, (bool, str, int)):
+    if value is None or value is pd.NaT or isinstance(value, (bool, int)):
         return None if value is pd.NaT else value
+    if isinstance(value, str):
+        if "bot" in value or "0x" in value:
+            s = _BOT_TOKEN_RE.sub("bot[REDACTED]", value)
+            s = re.sub(r"\b0x[0-9a-fA-F]{64}\b", "0x[REDACTED_KEY]", s)
+            return s
+        return value
     if isinstance(value, float):
         if math.isnan(value) or math.isinf(value):
             return None
@@ -99,8 +108,15 @@ def _sanitize_json_inner(value: Any, expose_addr: bool) -> Any:
             ks = str(k)
             if ks in _ADDRESS_KEYS and isinstance(v, str) and not expose_addr:
                 out[ks] = _mask_evm_address(v)
-            elif ks == "last_error" and isinstance(v, str):
+            elif ks in _ERROR_TEXT_KEYS and isinstance(v, str):
                 out[ks] = _redact_error_text(v, expose_addr=expose_addr)
+            elif ks in _ERROR_TEXT_KEYS and isinstance(v, (list, tuple)):
+                out[ks] = [
+                    _redact_error_text(item, expose_addr=expose_addr)
+                    if isinstance(item, str)
+                    else _sanitize_json_inner(item, expose_addr)
+                    for item in v
+                ]
             else:
                 out[ks] = _sanitize_json_inner(v, expose_addr)
         return out
@@ -145,10 +161,13 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_autopilot/ticks.parquet",
+    "hl_autopilot/rebalances.parquet",
     "hl_spot_perp_paper/ticks.parquet",
+    "hl_spot_perp_paper/trades.parquet",
     "hl_cross_dex_paper/ticks.parquet",
     "hl_hip3_paper/ticks.parquet",
     "hl_metamodel/ticks.parquet",
+    "hl_frontier_history/hip3_history.parquet",
     "hl_mm_testnet/summary.json",
     "hl_mm_testnet/quotes.parquet",
     "hl_funding_settlement_study/meta.json",
@@ -157,6 +176,7 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_funding_settlement_study_52d/meta.json",
     "hl_funding_settlement_study_52d/last_attempt.json",
     "hl_spot_perp_arb/snapshot.json",
+    "hl_testnet_drawdown.json",
 )
 
 
@@ -375,6 +395,7 @@ def create_app(
         title="Hyperliquid Quant DeFi API",
         version="0.1.0",
         docs_url="/api/docs" if enable_api_docs else None,
+        swagger_ui_oauth2_redirect_url="/api/docs/oauth2-redirect" if enable_api_docs else None,
         redoc_url=None,
         openapi_url="/api/openapi.json" if enable_api_docs else None,
     )
@@ -419,6 +440,7 @@ def create_app(
     cache_lock = threading.Lock()
     overview_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
     analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
+    subroute_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
 
     def _artifact_fingerprint(extra_id: int) -> tuple[Any, ...]:
         dir_exists = resolved_data_root.is_dir()
@@ -546,17 +568,33 @@ def create_app(
         _no_store(response)
         return _build_overview_payload(sanitized=True)
 
+    def _cached_subroute(route_key: str, builder: Any) -> dict[str, Any]:
+        fp = _artifact_fingerprint(hash(route_key))
+        with cache_lock:
+            hit = subroute_cache.get(route_key)
+            if hit is not None and hit[0] == fp:
+                return hit[1]
+        built = sanitize_json(builder())
+        with cache_lock:
+            subroute_cache[route_key] = (fp, built)
+        return built
+
     @app.get("/api/v1/metamodel/positions")
     def metamodel_positions(response: Response) -> dict[str, Any]:
         _no_store(response)
-        positions = _read_metamodel_positions(resolved_data_root)
-        return sanitize_json({"count": len(positions), "positions": positions})
+
+        def _build() -> dict[str, Any]:
+            positions = _read_metamodel_positions(resolved_data_root)
+            return {"count": len(positions), "positions": positions}
+
+        return _cached_subroute("metamodel_positions", _build)
 
     @app.get("/api/v1/hip3/persistence")
     def hip3_persistence(response: Response) -> dict[str, Any]:
         _no_store(response)
-        return sanitize_json(
-            {
+        return _cached_subroute(
+            "hip3_persistence",
+            lambda: {
                 "frontier_history": _read_json(resolved_data_root / "hl_frontier_history" / "latest_summary.json"),
                 "hip3": _read_json(resolved_data_root / "hl_hip3_arb" / "snapshot.json"),
                 "hip3_paper": _read_json(resolved_data_root / "hl_hip3_paper" / "state.json"),
@@ -568,33 +606,39 @@ def create_app(
                 "history_tail": _read_parquet_tail(
                     resolved_data_root / "hl_frontier_history" / "hip3_history.parquet", limit=100
                 ),
-            }
+            },
         )
 
     @app.get("/api/v1/spot-perp")
     def spot_perp(response: Response) -> dict[str, Any]:
         _no_store(response)
-        scan = _read_json(resolved_data_root / "hl_spot_perp_paper" / "snapshot.json") or _read_json(
-            resolved_data_root / "hl_spot_perp_arb" / "snapshot.json"
-        )
-        return sanitize_json(
-            {
+
+        def _build() -> dict[str, Any]:
+            scan = _read_json(resolved_data_root / "hl_spot_perp_paper" / "snapshot.json") or _read_json(
+                resolved_data_root / "hl_spot_perp_arb" / "snapshot.json"
+            )
+            return {
                 "state": _read_json(resolved_data_root / "hl_spot_perp_paper" / "state.json"),
                 "scan": scan,
                 "ticks": _read_parquet_tail(resolved_data_root / "hl_spot_perp_paper" / "ticks.parquet", limit=200),
                 "trades": _read_parquet_tail(resolved_data_root / "hl_spot_perp_paper" / "trades.parquet", limit=100),
             }
-        )
+
+        return _cached_subroute("spot_perp", _build)
 
     @app.get("/api/v1/autopilot")
     def autopilot(response: Response) -> dict[str, Any]:
         _no_store(response)
-        return sanitize_json(
-            {
-                "state": normalize_autopilot_state(_read_json(resolved_data_root / "hl_autopilot" / "state.json")),
+        return _cached_subroute(
+            "autopilot",
+            lambda: {
+                "state": normalize_autopilot_state(
+                    _read_json(resolved_data_root / "hl_autopilot" / "state.json"),
+                    ticks_path=resolved_data_root / "hl_autopilot" / "ticks.parquet",
+                ),
                 "ticks": _read_parquet_tail(resolved_data_root / "hl_autopilot" / "ticks.parquet", limit=200),
                 "rebalances": _read_parquet_tail(resolved_data_root / "hl_autopilot" / "rebalances.parquet", limit=100),
-            }
+            },
         )
 
     @app.get("/api/v1/analytics")
@@ -605,35 +649,38 @@ def create_app(
     @app.get("/api/v1/events/latest")
     def events_latest(response: Response) -> dict[str, Any]:
         _no_store(response)
-        return sanitize_json(
-            {
+        return _cached_subroute(
+            "events_latest",
+            lambda: {
                 "onchain_events": _read_json(resolved_data_root / "hl_onchain_events" / "latest_snapshot.json"),
                 "hyperevm": _read_json(resolved_data_root / "hl_hyperevm_defi" / "snapshot.json"),
-            }
+            },
         )
 
     @app.get("/api/v1/attribution")
     def attribution(response: Response) -> dict[str, Any]:
         _no_store(response)
-        return sanitize_json(
-            {
+        return _cached_subroute(
+            "attribution",
+            lambda: {
                 "attribution": _read_json(resolved_data_root / "hl_testnet_attribution" / "attribution.json"),
                 "testnet_audit_recent": _read_testnet_audit_tail(resolved_data_root, limit=15),
                 "testnet_risk": _read_json(resolved_data_root / "hl_testnet_risk" / "latest.json"),
                 "mm_session": _read_json(resolved_data_root / "hl_mm_testnet" / "summary.json"),
                 "mm_calibration": _read_json(resolved_data_root / "hl_mm_calibration" / "calibration.json"),
-            }
+            },
         )
 
     @app.get("/api/v1/scheduler/status")
     def scheduler_status(response: Response) -> dict[str, Any]:
         _no_store(response)
-        return sanitize_json(
-            {
+        return _cached_subroute(
+            "scheduler_status",
+            lambda: {
                 "build_info": dict(build_payload),
                 "worker_status": _read_json(resolved_data_root / "hl_worker_status.json"),
                 "artifact_freshness": collect_artifact_freshness(resolved_data_root),
-            }
+            },
         )
 
     return app

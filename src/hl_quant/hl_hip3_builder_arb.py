@@ -217,7 +217,7 @@ def fetch_hip3_builders_and_markets(
                     continue
                 base = full_sym.split(":", 1)[-1].upper()
                 mark = _f(x.get("markPx"))
-                ora = _f(x.get("oraclePx"), mark)
+                ora = _f(x.get("oraclePx")) if _f(x.get("oraclePx")) > 0 else mark
                 if mark <= 0:
                     continue
                 vol = _f(x.get("dayNtlVlm"))

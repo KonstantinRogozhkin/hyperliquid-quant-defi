@@ -292,8 +292,8 @@ def extract_h6_book_mark_oracle_dislocations(
     for coin, info in perps_raw.items():
         day_vol = _f(info.get("day_vol_usd"))
         mark_px = _f(info.get("mark_px"))
-        mid_px = _f(info.get("mid_px"), mark_px)
-        oracle_px = _f(info.get("oracle_px"), mark_px)
+        mid_px = _f(info.get("mid_px")) if _f(info.get("mid_px")) > 0 else mark_px
+        oracle_px = _f(info.get("oracle_px")) if _f(info.get("oracle_px")) > 0 else mark_px
         fund_h = _f(info.get("funding_hourly"))
         fund_apr = fund_h * 24.0 * 365.0 * 100.0
         if day_vol < cfg.h6_min_vol_usd or mark_px <= 0 or oracle_px <= 0 or mid_px <= 0:

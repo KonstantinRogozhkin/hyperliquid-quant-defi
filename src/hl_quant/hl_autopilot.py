@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 import html
 import json
 import math
+import os
 from pathlib import Path
 import time
 from typing import Any
@@ -742,6 +743,106 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
     }
 
 
+def _heal_legacy_single_period_perf_fee(
+    state: dict[str, Any],
+    *,
+    ticks_path: Path,
+    state_path: Path,
+    cfg: AutopilotConfig,
+) -> None:
+    """One-time self-heal for persistent ``hl-data`` ledgers that accrued pre-PR37 intra-tick perf fees.
+
+    If Autopilot uses quarterly/monthly crystallization, has not yet run this migration, and zero
+    period boundaries have ever been crossed (all recorded ticks lie in one period, e.g. ``2026-Q4``,
+    or no ticks exist yet while ``gross_share_price < 1.0`` and ``hwm_net_share_price <= 1.005``),
+    any persisted ``cum_perf_fee_usd > 0`` / ratcheted ``hwm_net_share_price > 1.0`` came from legacy
+    per-tick crystallization and is refunded into ``pre_perf_net_equity_usd`` / ``net_equity_usd``.
+    """
+    if state.get("perf_fee_migrated_v2"):
+        return
+    cryst_mode = str(cfg.perf_fee_crystallization or state.get("perf_fee_crystallization") or "quarter").lower()
+    if cryst_mode not in ("quarter", "month"):
+        state["perf_fee_migrated_v2"] = True
+        return
+    legacy_fee = max(0.0, _f(state.get("cum_perf_fee_usd")))
+    cur_hwm = _f(state.get("hwm_net_share_price"), 1.0)
+    if legacy_fee <= 0.0 and cur_hwm <= 1.0:
+        state["perf_fee_migrated_v2"] = True
+        return
+
+    distinct_periods: set[str] = set()
+    last_ms = int(state.get("last_tick_ms", 0) or 0)
+    if last_ms > 0:
+        distinct_periods.add(_fee_period_key(last_ms, cryst_mode))
+    ticks_df: pd.DataFrame | None = None
+    if ticks_path.is_file():
+        try:
+            ticks_df = pd.read_parquet(ticks_path)
+            ts_col = next((c for c in ("tick_ms", "ts_ms") if c in ticks_df.columns), None)
+            if ts_col is not None:
+                for raw_t in pd.to_numeric(ticks_df[ts_col], errors="coerce").dropna().tolist():
+                    if int(raw_t) > 0:
+                        distinct_periods.add(_fee_period_key(int(raw_t), cryst_mode))
+        except Exception:
+            ticks_df = None
+
+    single_period_verified = (ticks_df is not None and len(distinct_periods) <= 1) or (
+        ticks_df is None
+        and len(distinct_periods) <= 1
+        and _f(state.get("gross_share_price"), 1.0) < 1.0
+        and cur_hwm <= 1.005
+    )
+    if not single_period_verified:
+        state["perf_fee_migrated_v2"] = True
+        return
+
+    start_cap_m = max(1.0, _f(state.get("starting_capital_usd"), cfg.starting_capital_usd))
+    cur_accrued = max(0.0, _f(state.get("accrued_perf_fee_usd")))
+    cur_net = _f(state.get("net_equity_usd"), start_cap_m)
+    raw_pre_perf = _f(state.get("pre_perf_net_equity_usd"), cur_net + cur_accrued)
+    healed_pre_perf = round(raw_pre_perf + legacy_fee, 4)
+    healed_accrued = (
+        round(max(0.0, (healed_pre_perf / start_cap_m - 1.0) * start_cap_m * (cfg.perf_fee_pct / 100.0)), 4)
+        if cfg.perf_fee_pct > 0
+        else 0.0
+    )
+    healed_net = round(healed_pre_perf - healed_accrued, 2)
+    healed_net_share = round(healed_net / start_cap_m, 6)
+    state.update(
+        {
+            "cum_perf_fee_usd": 0.0,
+            "hwm_net_share_price": 1.0,
+            "pre_perf_net_equity_usd": healed_pre_perf,
+            "accrued_perf_fee_usd": healed_accrued,
+            "net_equity_usd": healed_net,
+            "net_share_price": healed_net_share,
+            "net_return_pct": round((healed_net_share - 1.0) * 100.0, 4),
+            "perf_fee_migrated_v2": True,
+        }
+    )
+    if ticks_df is not None and not ticks_df.empty and legacy_fee > 0.0 and "net_equity_usd" in ticks_df.columns:
+        try:
+            fixed_df = ticks_df.copy()
+            if "perf_fee_usd" in fixed_df.columns:
+                cum_deducted = pd.to_numeric(fixed_df["perf_fee_usd"], errors="coerce").fillna(0.0).clip(lower=0.0).cumsum()
+                fixed_df["perf_fee_usd"] = 0.0
+            else:
+                cum_deducted = pd.Series(legacy_fee, index=fixed_df.index, dtype=float)
+            healed_col = (pd.to_numeric(fixed_df["net_equity_usd"], errors="coerce") + cum_deducted).round(2)
+            fixed_df["net_equity_usd"] = healed_col
+            if "net_share_price" in fixed_df.columns:
+                fixed_df["net_share_price"] = (healed_col / start_cap_m).round(6)
+            if "net_return_pct" in fixed_df.columns:
+                fixed_df["net_return_pct"] = ((healed_col / start_cap_m - 1.0) * 100.0).round(4)
+            tmp_tp = ticks_path.with_name(f".{ticks_path.name}.{os.getpid()}.{time.time_ns()}.tmp.parquet")
+            fixed_df.to_parquet(tmp_tp, index=False)
+            tmp_tp.replace(ticks_path)
+        except Exception:
+            pass
+    if state_path.is_file():
+        _write_json_atomic(state_path, state)
+
+
 def run_autopilot_tick(
     client: httpx.Client | None = None,
     *,
@@ -762,6 +863,7 @@ def run_autopilot_tick(
     rebal_path = out_dir / "rebalances.parquet"
 
     state = _load_or_init_autopilot_state(state_path, cfg)
+    _heal_legacy_single_period_perf_fee(state, ticks_path=ticks_path, state_path=state_path, cfg=cfg)
     last_ms = int(state.get("last_tick_ms", 0) or 0)
     last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
     if last_ms > 0 and cfg.min_tick_spacing_min > 0 and 0 <= ts_ms - last_ms < cfg.min_tick_spacing_min * 60_000:
@@ -1120,6 +1222,7 @@ def run_autopilot_tick(
             hwm_share = max(hwm_share, round(pre_perf_net / start_cap, 6))
         accrued_perf_fee_usd = 0.0
     else:
+        cryst_clamped_by_loss = False
         if prev_period != period_key and prev_accrued > 0 and start_cap > 0:
             # Cap crystallized prior-period fee by post-boundary-move HWM excess so a boundary loss
             # never locks in a phantom performance fee, while new-period gains accrue in the new period.
@@ -1134,17 +1237,27 @@ def run_autopilot_tick(
                 0.0,
                 round((post_move_net / start_cap - hwm_share) * start_cap * (cfg.perf_fee_pct / 100.0), 4),
             )
-            perf_fee_usd = min(round(prev_accrued, 4), max_cryst)
+            accrued_r = round(prev_accrued, 4)
+            perf_fee_usd = min(accrued_r, max_cryst)
             if perf_fee_usd > 0:
-                prev_pre_perf = prev_pre_perf - perf_fee_usd
-                hwm_share = max(hwm_share, round(prev_pre_perf / start_cap, 6))
-        pre_fee = prev_pre_perf * (1.0 + tick_gross_ret)
-        mgmt_fee_usd = (
-            round(pre_fee * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
-            if mgmt_hours > 0
-            else 0.0
-        )
-        pre_perf_net = max(pre_fee - mgmt_fee_usd, 1.0)
+                if max_cryst < accrued_r:
+                    # Boundary tick eroded part of prior-period gain: deduct capped fee from post-move net
+                    # and ratchet HWM strictly to the post-loss net share (never the pre-loss peak!).
+                    cryst_clamped_by_loss = True
+                    mgmt_fee_usd = est_mgmt
+                    pre_perf_net = max(post_move_net - perf_fee_usd, 1.0)
+                    hwm_share = max(hwm_share, round(pre_perf_net / start_cap, 6))
+                else:
+                    prev_pre_perf = prev_pre_perf - perf_fee_usd
+                    hwm_share = max(hwm_share, round(prev_pre_perf / start_cap, 6))
+        if not cryst_clamped_by_loss:
+            pre_fee = prev_pre_perf * (1.0 + tick_gross_ret)
+            mgmt_fee_usd = (
+                round(pre_fee * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
+                if mgmt_hours > 0
+                else 0.0
+            )
+            pre_perf_net = max(pre_fee - mgmt_fee_usd, 1.0)
         accrued_perf_fee_usd = 0.0
         if cfg.perf_fee_pct > 0 and start_cap > 0:
             cand_share = pre_perf_net / start_cap

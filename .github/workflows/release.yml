@@ -96,6 +96,7 @@ jobs:
         working-directory: frontend
         run: |
           npm ci --no-audit --no-fund
+          npm run typecheck
           npm test
 
   build-and-push:

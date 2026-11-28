@@ -248,8 +248,11 @@ function Desk() {
             if (!res.ok) {
               return { payload: null, error: `Backend /api/v1/analytics returned HTTP ${res.status}` };
             }
-            const parsed = (await res.json()) as AnalyticsPayload;
-            return { payload: parsed, error: null };
+            const parsed = await res.json();
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              return { payload: null, error: "Backend /api/v1/analytics returned invalid JSON object" };
+            }
+            return { payload: parsed as AnalyticsPayload, error: null };
           })
           .catch((anErr: unknown) => {
             if (signal.aborted || (anErr instanceof DOMException && anErr.name === "AbortError")) {
@@ -265,7 +268,11 @@ function Desk() {
       if (!ovRes.ok) {
         throw new Error(`Backend /api/v1/overview returned HTTP ${ovRes.status}`);
       }
-      const ovJson = (await ovRes.json()) as OverviewPayload;
+      const rawOv = await ovRes.json();
+      if (!rawOv || typeof rawOv !== "object" || Array.isArray(rawOv)) {
+        throw new Error("Backend /api/v1/overview returned invalid JSON object");
+      }
+      const ovJson = rawOv as OverviewPayload;
       const feJson = feRes && feRes.ok ? ((await feRes.json().catch(() => null)) as BuildInfo | null) : null;
 
       if (timedOut) throw new Error("timeout");
@@ -1293,8 +1300,8 @@ function Desk() {
                 <div className="card">
                   <KpiLabel k="kpiEvmChain" />
                   <div className="kpi-value">
-                    {data?.hyperevm?.chain?.block_number
-                      ? `#${Number(data.hyperevm.chain.block_number).toLocaleString()}`
+                    {num(data?.hyperevm?.chain?.block_number) !== null
+                      ? `#${(num(data?.hyperevm?.chain?.block_number) as number).toLocaleString()}`
                       : "—"}
                   </div>
                   <div className="kpi-sub">
@@ -1670,17 +1677,25 @@ function Desk() {
                   </div>
                   <div className="card">
                     <KpiLabel k="kpiTnOrphanRisk" />
-                    <div className={`kpi-value ${(tnRisk.unmanaged_orphan_positions ?? 0) > 0 ? "warn" : ""}`.trim()}>
-                      {fmtUsd(tnRisk.orphan_notional_usd)}
-                    </div>
-                    <div className="kpi-sub">
-                      {t("Orphan pos", "Сирот")}:{" "}
-                      {typeof tnRisk.orphan_positions === "number"
-                        ? tnRisk.orphan_positions
-                        : tnRisk.orphan_positions && typeof tnRisk.orphan_positions === "object"
-                          ? Object.keys(tnRisk.orphan_positions).length
-                          : 0}
-                    </div>
+                    {(() => {
+                      const orphanCount =
+                        typeof tnRisk.orphan_positions === "number"
+                          ? tnRisk.orphan_positions
+                          : tnRisk.orphan_positions && typeof tnRisk.orphan_positions === "object"
+                            ? Object.keys(tnRisk.orphan_positions).length
+                            : 0;
+                      const unmanagedCount = num(tnRisk.unmanaged_orphan_positions) ?? orphanCount;
+                      return (
+                        <>
+                          <div className={`kpi-value ${unmanagedCount > 0 ? "warn" : ""}`.trim()}>
+                            {fmtUsd(tnRisk.orphan_notional_usd)}
+                          </div>
+                          <div className="kpi-sub">
+                            {t("Orphan pos", "Сирот")}: {orphanCount}
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                   <div className="card">
                     <KpiLabel k="kpiTnMarkOracle" />
