@@ -348,6 +348,11 @@ def scan_hip3_cross_builder_arb(
         lb, la = _cached_book(opp.long_symbol)
         eb5, sl5, ok5 = cds.compute_executable_cross_dex_entry_bps(sb, sa, lb, la, short_hl=True, clip_usd=5_000.0)
         _, sl25, ok25 = cds.compute_executable_cross_dex_entry_bps(sb, sa, lb, la, short_hl=True, clip_usd=25_000.0)
+        if not ok5:
+            eb5 = None
+            sl5 = None
+        if not ok25:
+            sl25 = None
         be_h: float | None = None
         be_h_taker: float | None = None
         if ok5 and sl5 is not None and eb5 is not None:

@@ -244,8 +244,8 @@ def test_spot_perp_settled_funding_real_mmr_and_liquidation_nav(tmp_path: Path):
         )
         pos1 = r1["state"]["positions"]["BTC"]
         assert pos1["max_leverage"] == 40
-        # 40x max leverage -> MMR = 0.5 / 40 = 1.25% (not hardcoded 5.0%!)
-        expected_liq_dist = (pos1["perp_margin_usd"] / pos1["perp_notional_usd"] - 0.0125) * 100.0
+        # 40x max leverage -> MMR = 0.5 / 40 = 1.25% (exact short-perp distance divides by 1 + MMR)
+        expected_liq_dist = (pos1["perp_margin_usd"] / pos1["perp_notional_usd"] - 0.0125) / 1.0125 * 100.0
         assert pos1["perp_liq_distance_pct"] == pytest.approx(expected_liq_dist, abs=0.05)
         assert r1["state"]["liquidation_equity_usd"] < r1["state"]["equity_usd"]
 

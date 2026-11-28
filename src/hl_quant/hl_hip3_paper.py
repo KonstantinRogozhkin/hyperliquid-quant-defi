@@ -380,7 +380,9 @@ def run_hip3_paper_tick(
                 pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - float(pos.get("cum_cost_usd", 0.0)),
                 4,
             )
-            pos["payback_achieved"] = bool(pos["cum_funding_usd"] >= float(pos.get("entry_cost_usd", 0.0)))
+            pos["payback_achieved"] = bool(
+                (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= float(pos.get("entry_cost_usd", 0.0)) * 2.0
+            )
 
             tick_funding_usd += fund_pnl
             tick_basis_mtm_usd += basis_pnl
@@ -490,11 +492,25 @@ def run_hip3_paper_tick(
                     exit_fee_bps = float(pos.get("entry_fee_bps", 1.8))
                 exit_cost_bps = exit_fee_bps + l2_slip
                 exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
+                if exit_reason == "split_margin_leg_liquidation" and s_mkt and l_mkt and s_qty > 0 and l_qty > 0:
+                    # Isolated split-margin limited liability: a liquidated leg cannot lose more than its posted margin.
+                    lev_liq = max(float(pos.get("per_leg_leverage") or cfg.per_leg_leverage), 1.0)
+                    init_m_liq = notional / lev_liq
+                    ent_s = float(pos.get("entry_short_px") or s_mkt.mark_px)
+                    ent_l = float(pos.get("entry_long_px") or l_mkt.mark_px)
+                    s_upnl_liq = -s_qty * (s_mkt.mark_px - ent_s)
+                    l_upnl_liq = l_qty * (l_mkt.mark_px - ent_l)
+                    s_def = max(0.0, -(init_m_liq + float(pos.get("cum_short_funding_usd", 0.0)) + s_upnl_liq))
+                    l_def = max(0.0, -(init_m_liq + float(pos.get("cum_long_funding_usd", 0.0)) + l_upnl_liq))
+                    relief = s_def + l_def
+                    if relief > 0.0:
+                        tick_basis_mtm_usd += relief
+                        pos["cum_basis_mtm_usd"] = round(float(pos.get("cum_basis_mtm_usd", 0.0)) + relief, 4)
                 tick_costs_usd += exit_cost_usd
                 pos["cum_cost_usd"] = round(float(pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
                 final_net = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - pos["cum_cost_usd"], 4)
                 state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
-                if (pos["cum_funding_usd"] + max(0.0, pos["cum_basis_mtm_usd"])) >= pos["cum_cost_usd"]:
+                if (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= pos["cum_cost_usd"]:
                     state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
                 trade_rows.append(
                     {

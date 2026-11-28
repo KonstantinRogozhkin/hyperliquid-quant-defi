@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -29,7 +30,7 @@ app = typer.Typer(add_completion=False, help=__doc__)
 
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".tmp{path.suffix}")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     tmp.write_text(content, encoding="utf-8")
     tmp.replace(path)
 
@@ -75,7 +76,12 @@ def main(
     sweep_blocks: list[str] = []
     for coin in coin_list:
         l2_c = l2_all[l2_all["coin"] == coin].copy() if "coin" in l2_all.columns else l2_all.copy()
+        if "source" in l2_c.columns and (l2_c["source"] == "bbo").any() and (l2_c["source"] == "l2Book").any():
+            dedup_col = "book_time_ms" if "book_time_ms" in l2_c.columns else "recv_ms"
+            l2_c = l2_c.sort_values([dedup_col, "source"]).drop_duplicates(subset=[dedup_col], keep="last")
         tr_c = trades_all[trades_all["coin"] == coin].copy() if (not trades_all.empty and "coin" in trades_all.columns) else pd.DataFrame()
+        if not l2_c.empty and not tr_c.empty and "recv_ms" in l2_c.columns and "recv_ms" in tr_c.columns:
+            tr_c = tr_c[tr_c["recv_ms"] >= int(l2_c["recv_ms"].min())].copy()
         if l2_c.empty:
             continue
         cal = mm.calibrate_as_arrival_intensity(l2_c, tr_c, coin=coin, horizon_sec=horizon_sec, window_sec=window_sec)
@@ -99,7 +105,7 @@ def main(
         )
         sw = mm.sweep_as_parameters_on_l2(l2_c, spec, trades_df=tr_c, gammas=(0.01, 0.03, 0.08, 0.15), kappas=k_grid, base_params=base_p)
         capture_dir.mkdir(parents=True, exist_ok=True)
-        sw_tmp = capture_dir / f"sweep_{coin}.tmp.parquet"
+        sw_tmp = capture_dir / f".sweep_{coin}.tmp.{os.getpid()}.parquet"
         sw.to_parquet(sw_tmp, index=False)
         sw_tmp.replace(capture_dir / f"sweep_{coin}.parquet")
 

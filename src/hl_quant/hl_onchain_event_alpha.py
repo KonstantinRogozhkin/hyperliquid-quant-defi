@@ -538,6 +538,9 @@ def fetch_hlp_vault_telemetry(
                 states.append(cr.json())
         except Exception:
             continue
+    # Fail closed if any HLP child vault failed to respond: partial child books would fabricate multi-$M net skew!
+    if len(states) < len(addrs):
+        return [], tvl, cum_pnl
     return states, tvl, cum_pnl
 
 

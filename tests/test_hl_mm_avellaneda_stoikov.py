@@ -347,7 +347,8 @@ def test_hourly_funding_settlement_quote_skew_overlay():
     t_0200 = base_hour + 120 * 1000
     t_3000 = base_hour + 1800 * 1000
 
-    assert mm.compute_funding_settlement_overlay_bps(t_5930, -40.0) == pytest.approx(-2.5)
+    assert mm.compute_funding_settlement_overlay_bps(t_5930, -40.0) == pytest.approx(+2.5)
+    assert mm.compute_funding_settlement_overlay_bps(t_5930, +40.0) == pytest.approx(-2.5)
     assert mm.compute_funding_settlement_overlay_bps(t_0200, -40.0) == pytest.approx(-2.5)
     assert mm.compute_funding_settlement_overlay_bps(t_3000, -40.0) == pytest.approx(0.0)
     assert mm.compute_funding_settlement_overlay_bps(t_0200, -10.0) == pytest.approx(0.0)

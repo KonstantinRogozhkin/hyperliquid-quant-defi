@@ -283,10 +283,18 @@ def parse_bbo_snapshot(
 class EWMAVolatilityEstimator:
     """Online time-aware EWMA realized volatility estimator (returns horizon sigma in bps)."""
 
-    def __init__(self, *, horizon_sec: float = 60.0, half_life_sec: float = 30.0, default_sigma_bps: float = 10.0) -> None:
+    def __init__(
+        self,
+        *,
+        horizon_sec: float = 60.0,
+        half_life_sec: float = 30.0,
+        default_sigma_bps: float = 10.0,
+        min_sample_sec: float = 1.0,
+    ) -> None:
         self.horizon_sec = max(1.0, float(horizon_sec))
         self.half_life_sec = max(1.0, float(half_life_sec))
         self.default_sigma_bps = max(0.5, float(default_sigma_bps))
+        self.min_sample_sec = max(0.05, float(min_sample_sec))
         self._last_ms: int | None = None
         self._last_mid: float | None = None
         # Initialize per-second variance from default horizon sigma
@@ -301,9 +309,9 @@ class EWMAVolatilityEstimator:
             return self.sigma_tau_bps
         if self._last_ms is not None and self._last_mid is not None and self._last_mid > 0:
             dt_sec = (t_cur - self._last_ms) / 1000.0
-            if mid_px == self._last_mid and dt_sec < 1.0:
-                # High-frequency depth/size ticks with unchanged mid must not decay variance
-                # or chop the elapsed time before the next true mid-price change.
+            if dt_sec < self.min_sample_sec:
+                # Bucket sub-second bbo ticks to >= min_sample_sec (matching 1s calibration sampling)
+                # so 50-200ms bid-ask bounce does not inflate realized variance 3-4x.
                 return self.sigma_tau_bps
             ret_bps = math.log(mid_px / self._last_mid) * 1e4
             # Winsorize extreme single-tick outliers at 200 bps / sqrt(s)
@@ -339,6 +347,11 @@ class LeadLagEstimator:
         if math.isfinite(cex_mid) and cex_mid > 0:
             self._cex_mid = float(cex_mid)
             self._cex_ms = int(ts_ms)
+
+    def clear_cex(self) -> None:
+        """Invalidate cached CEX mid immediately on WebSocket disconnect so reconnects never hallucinate shocks."""
+        self._cex_mid = 0.0
+        self._cex_ms = 0
 
     def impulse_bps(self, ts_ms: int, hl_mid: float) -> float:
         """Return instantaneous CEX-minus-HL move (bps) net of slow EWMA cross-venue basis."""
@@ -448,11 +461,17 @@ def compute_funding_settlement_overlay_bps(
     if skew_bps <= 0 or not math.isfinite(funding_apr_pct):
         return 0.0
     sec_in_hour = (int(ts_ms) // 1000) % 3600
-    in_window = (sec_in_hour >= 3540) or (sec_in_hour < 300)  # :59:00 .. :04:59 UTC
-    if not in_window:
+    thr = abs(apr_threshold)
+    sk = abs(skew_bps)
+    if sec_in_hour >= 3540:  # :59:00 .. :59:59 UTC (pre-settlement: collect funding, avoid paying it!)
+        if funding_apr_pct <= -thr:
+            return +sk  # shorts pay longs at :00 -> tilt fair price UP to discourage new shorts & favor long fills
+        if funding_apr_pct >= thr:
+            return -sk  # longs pay shorts at :00 -> tilt fair price DOWN to discourage new longs & favor short fills
         return 0.0
-    if funding_apr_pct <= -abs(apr_threshold) or funding_apr_pct >= abs(apr_threshold):
-        return -abs(skew_bps)
+    if sec_in_hour < 300:  # :00:00 .. :04:59 UTC (post-settlement harvester unwind drop)
+        if funding_apr_pct <= -thr or funding_apr_pct >= thr:
+            return -sk
     return 0.0
 
 
@@ -756,8 +775,8 @@ def compute_as_quotes(
 
     bid_px: float | None = round_hl_price(raw_bid, spec.sz_decimals, side="buy")
     ask_px: float | None = round_hl_price(raw_ask, spec.sz_decimals, side="sell")
-    # Guarantee strict post-only non-crossing (bid < best_ask, ask > best_bid, bid < ask) even on 0-tick locked books
-    if bid_px >= ask_px or (params.clamp_to_bbo and (bid_px >= book.best_ask or ask_px <= book.best_bid)):
+    # Guarantee strict post-only non-crossing (bid < best_ask, ask > best_bid, bid < ask) even when clamp_to_bbo=False
+    if bid_px >= ask_px or bid_px >= book.best_ask or ask_px <= book.best_bid:
         if book.best_bid < book.best_ask:
             bid_px = min(bid_px, round_hl_price(book.best_bid, spec.sz_decimals, side="buy"))
             ask_px = max(ask_px, round_hl_price(book.best_ask, spec.sz_decimals, side="sell"))
@@ -987,7 +1006,23 @@ def simulate_avellaneda_stoikov_on_l2(
     """Replay Avellaneda–Stoikov MM over an L2 book DataFrame (touch + optional trade-through fills)."""
     if l2_df.empty:
         raise ValueError("l2_df is empty")
-    ts_col = "recv_ms" if "recv_ms" in l2_df.columns else "book_time_ms"
+    has_exch_clock = (
+        "book_time_ms" in l2_df.columns
+        and bool((pd.to_numeric(l2_df["book_time_ms"], errors="coerce") > 0).all())
+        and (trades_df is None or trades_df.empty or "trade_time_ms" in trades_df.columns)
+    )
+    if has_exch_clock and (trades_df is not None and not trades_df.empty and "recv_ms" not in trades_df.columns):
+        ts_col = "book_time_ms"
+        tr_col_name = "trade_time_ms"
+    elif "recv_ms" in l2_df.columns and (trades_df is None or trades_df.empty or "recv_ms" in trades_df.columns):
+        ts_col = "recv_ms"
+        tr_col_name = "recv_ms"
+    elif has_exch_clock:
+        ts_col = "book_time_ms"
+        tr_col_name = "trade_time_ms"
+    else:
+        ts_col = "recv_ms" if "recv_ms" in l2_df.columns else "book_time_ms"
+        tr_col_name = "trade_time_ms" if (trades_df is not None and "trade_time_ms" in trades_df.columns) else "recv_ms"
     df = l2_df.sort_values(ts_col).reset_index(drop=True)
     vol_est = EWMAVolatilityEstimator(
         horizon_sec=params.horizon_sec,
@@ -1008,7 +1043,7 @@ def simulate_avellaneda_stoikov_on_l2(
 
     trades_by_idx: dict[int, list[tuple[str, float, float]]] = {}
     if trades_df is not None and not trades_df.empty:
-        t_ts = trades_df["trade_time_ms" if "trade_time_ms" in trades_df.columns else "recv_ms"].to_numpy(dtype=np.int64)
+        t_ts = trades_df[tr_col_name].to_numpy(dtype=np.int64)
         l2_ts = df[ts_col].to_numpy(dtype=np.int64)
         bins = np.searchsorted(l2_ts, t_ts, side="left")
         for b_idx, row in zip(bins, trades_df.itertuples(index=False), strict=False):
@@ -1017,6 +1052,7 @@ def simulate_avellaneda_stoikov_on_l2(
 
     half_spreads: list[float] = []
     sigmas: list[float] = []
+    peak_net_pnl = 0.0
     last_mid = float(df["mid_px"].iloc[0]) if "mid_px" in df.columns else 0.5 * (float(df["best_bid"].iloc[0]) + float(df["best_ask"].iloc[0]))
 
     for idx, row in enumerate(df.itertuples(index=False)):
@@ -1050,16 +1086,17 @@ def simulate_avellaneda_stoikov_on_l2(
                 fills.append({"ts_ms": ts_ms, "side": "sell", "px": a_px, "sz": a_sz, "notional_usd": a_px * a_sz})
                 resting_ask = None
 
-        # 2. Check session drawdown kill-switch
+        # 2. Check session HWM drawdown kill-switch
         cur_net = ledger.net_pnl_usd(mid)
-        if cur_net <= -abs(params.max_session_drawdown_usd):
+        peak_net_pnl = max(peak_net_pnl, cur_net)
+        if (peak_net_pnl - cur_net) >= abs(params.max_session_drawdown_usd):
             if resting_bid is not None:
                 quotes_cancelled += 1
                 resting_bid = None
             if resting_ask is not None:
                 quotes_cancelled += 1
                 resting_ask = None
-            halt_events.append(f"drawdown_stop:{cur_net:.2f}$")
+            halt_events.append(f"drawdown_stop:{cur_net - peak_net_pnl:.2f}$")
             break
 
         # 3. Update EWMA vol & toxicity multiplier
@@ -1426,6 +1463,7 @@ def run_live_mm_session(
         dms_refresh_sec = max(3.0, (dead_man_timeout_ms / 1000.0) * 0.4)
         last_dms_mono = time.monotonic()
         last_book_ok_mono = time.monotonic()
+        rest_peak_pnl = 0.0
 
         deadline = time.monotonic() + max(1.0, duration_sec)
         while live_init_ok:
@@ -1521,10 +1559,11 @@ def run_live_mm_session(
                         )
                         active_orders.pop(side_k, None)
 
-            # 2. Check drawdown circuit breaker
+            # 2. Check session HWM drawdown circuit breaker
             cur_net = ledger.net_pnl_usd(book.mid_px)
-            if cur_net <= -abs(params.max_session_drawdown_usd):
-                halt_events.append(f"drawdown_stop:{cur_net:.2f}$")
+            rest_peak_pnl = max(rest_peak_pnl, cur_net)
+            if (rest_peak_pnl - cur_net) >= abs(params.max_session_drawdown_usd):
+                halt_events.append(f"drawdown_stop:{cur_net - rest_peak_pnl:.2f}$")
                 break
 
             # 3. Compute Avellaneda–Stoikov quotes (with adverse-markout widen & halt circuit breaker)
@@ -1701,8 +1740,9 @@ def run_live_mm_session(
             cancel_list = [{"coin": coin, "oid": o.get("oid")} for o in active_orders.values()]
         if cancel_list:
             try:
-                adapter.cancel_all_open_orders(cancel_list)
-                cleanup_cancelled = len(cancel_list)
+                c_resps_fin = adapter.cancel_all_open_orders(cancel_list)
+                if (not execute_live) or _cancel_response_ok(c_resps_fin):
+                    cleanup_cancelled = len(cancel_list)
             except Exception:
                 pass
 
@@ -1780,6 +1820,9 @@ def run_live_mm_session(
                 )
                 try:
                     flat_resp = adapter.place_ioc_order(flat_ord)
+                    flat_oid = _extract_order_oid(flat_resp)[0]
+                    if flat_oid is not None:
+                        all_mm_oids.add(flat_oid)
                     filled_sz, filled_px = _extract_ioc_fill(
                         flat_resp, fallback_sz=unwind_sz, fallback_px=last_mid, execute_live=execute_live
                     )
@@ -1789,7 +1832,7 @@ def run_live_mm_session(
                         fills.append(
                             {
                                 "ts_ms": int(time.time() * 1000),
-                                "oid": None,
+                                "oid": flat_oid,
                                 "side": unwind_side,
                                 "px": filled_px,
                                 "sz": filled_sz,
@@ -1896,13 +1939,30 @@ def calibrate_as_arrival_intensity(
     """
     if l2_df.empty:
         raise ValueError("l2_df is empty")
-    ts_col = "recv_ms" if "recv_ms" in l2_df.columns else "book_time_ms"
+    has_exch_clock = (
+        "book_time_ms" in l2_df.columns
+        and bool((pd.to_numeric(l2_df["book_time_ms"], errors="coerce") > 0).all())
+        and (trades_df is None or trades_df.empty or "trade_time_ms" in trades_df.columns)
+    )
+    if has_exch_clock and (trades_df is not None and not trades_df.empty and "recv_ms" not in trades_df.columns):
+        ts_col = "book_time_ms"
+        t_col_sel = "trade_time_ms"
+    elif "recv_ms" in l2_df.columns and (trades_df is None or trades_df.empty or "recv_ms" in trades_df.columns):
+        ts_col = "recv_ms"
+        t_col_sel = "recv_ms"
+    elif has_exch_clock:
+        ts_col = "book_time_ms"
+        t_col_sel = "trade_time_ms"
+    else:
+        ts_col = "recv_ms" if "recv_ms" in l2_df.columns else "book_time_ms"
+        t_col_sel = "trade_time_ms" if (trades_df is not None and "trade_time_ms" in trades_df.columns) else "recv_ms"
     df = l2_df.sort_values(ts_col).reset_index(drop=True)
     ts = df[ts_col].to_numpy(dtype=np.int64)
     bids = df["best_bid"].to_numpy(dtype=np.float64)
     asks = df["best_ask"].to_numpy(dtype=np.float64)
     mids = 0.5 * (bids + asks)
     spreads_bps = (asks - bids) / np.maximum(mids, 1e-12) * 1e4
+    med_book_spread_bps = float(np.median(spreads_bps))
     duration_sec = max(1.0, (int(ts[-1]) - int(ts[0])) / 1000.0)
 
     # 1. Resampled 1-second mid-price realized volatility (avoids tick bid-ask bounce bias)
@@ -1918,14 +1978,14 @@ def calibrate_as_arrival_intensity(
     sigma_1s = max(0.1, sigma_1s)
     sigma_tau = sigma_1s * math.sqrt(max(1.0, horizon_sec))
 
-    # 2. Prepare trades arrays if available
+    # 2. Prepare trades arrays if available (aligned to same clock domain & filtered >= ts[0])
     tr_ts = np.array([], dtype=np.int64)
     tr_px = np.array([], dtype=np.float64)
     tr_is_buy = np.array([], dtype=bool)
     if trades_df is not None and not trades_df.empty:
-        t_col = "trade_time_ms" if "trade_time_ms" in trades_df.columns else "recv_ms"
-        tdf = trades_df.sort_values(t_col)
-        tr_ts = tdf[t_col].to_numpy(dtype=np.int64)
+        tdf = trades_df.sort_values(t_col_sel)
+        tdf = tdf[tdf[t_col_sel] >= int(ts[0])]
+        tr_ts = tdf[t_col_sel].to_numpy(dtype=np.int64)
         tr_px = tdf["px"].to_numpy(dtype=np.float64)
         tr_is_buy = tdf["side"].astype(str).isin({"buy", "B"}).to_numpy()
 
@@ -1940,19 +2000,22 @@ def calibrate_as_arrival_intensity(
     if not epochs:
         epochs = [t_start]
 
-    # Precompute window extrema per epoch for fast O(N log N) sweep over all deltas
+    # Precompute window extrema per epoch using strictly causal m0 prevailing AT t0
     bid_excursions_bps: list[float] = []
     ask_excursions_bps: list[float] = []
     for t0 in epochs:
-        i0 = int(np.searchsorted(ts, t0, side="left"))
+        i0 = max(0, int(np.searchsorted(ts, t0, side="right")) - 1)
+        i_lo = int(np.searchsorted(ts, t0, side="left"))
         i1 = int(np.searchsorted(ts, t0 + win_ms, side="right"))
         if i0 >= len(ts):
             continue
         m0 = float(mids[i0])
         if m0 <= 0:
             continue
-        lo_px = float(np.min(asks[i0:max(i0 + 1, i1)]))
-        hi_px = float(np.max(bids[i0:max(i0 + 1, i1)]))
+        sl_start = i_lo if i1 > i_lo else i0
+        sl_end = max(sl_start + 1, i1)
+        lo_px = float(np.min(asks[sl_start:sl_end]))
+        hi_px = float(np.max(bids[sl_start:sl_end]))
         if len(tr_ts) > 0:
             j0 = int(np.searchsorted(tr_ts, t0, side="left"))
             j1 = int(np.searchsorted(tr_ts, t0 + win_ms, side="right"))
@@ -1988,10 +2051,14 @@ def calibrate_as_arrival_intensity(
         raw_curve.append({"delta_bps": float(d), "hits": float(hits), "fill_prob": round(p_hit, 4), "lambda_per_sec": round(lam, 6)})
 
     # 4. Weighted log-linear regression: ln(lambda) = ln(A) - kappa * delta
-    if len(fit_x) >= 2:
-        x = np.array(fit_x, dtype=np.float64)
-        y = np.array(fit_y, dtype=np.float64)
-        w = np.array(fit_w, dtype=np.float64)
+    # Exclude in-spread plateau points (delta <= 0.5 * median_book_spread_bps) when >= 2 points exist above half-spread.
+    half_sp_floor = 0.5 * med_book_spread_bps
+    above_idxs = [idx_f for idx_f, dx in enumerate(fit_x) if dx > half_sp_floor]
+    use_idxs = above_idxs if len(above_idxs) >= 2 else list(range(len(fit_x)))
+    if len(use_idxs) >= 2:
+        x = np.array([fit_x[k] for k in use_idxs], dtype=np.float64)
+        y = np.array([fit_y[k] for k in use_idxs], dtype=np.float64)
+        w = np.array([fit_w[k] for k in use_idxs], dtype=np.float64)
         w_sum = float(np.sum(w))
         x_bar = float(np.sum(w * x) / w_sum)
         y_bar = float(np.sum(w * y) / w_sum)
@@ -2098,6 +2165,7 @@ async def _binance_lead_reader(
     coins: list[str],
     estimators: dict[str, LeadLagEstimator],
     stop_event: asyncio.Event,
+    wakeup_event: asyncio.Event | None = None,
 ) -> None:
     """Background Binance Futures ``bookTicker`` WS reader with auto-reconnect and ``k*`` mapping."""
     import websockets
@@ -2128,9 +2196,13 @@ async def _binance_lead_reader(
                     ask = float(data.get("a", 0.0) or 0.0)
                     if bid > 0 and ask >= bid:
                         estimators[coin].update_cex(int(time.time() * 1000), 0.5 * (bid + ask))
+                        if wakeup_event is not None:
+                            wakeup_event.set()
         except asyncio.CancelledError:
             raise
         except Exception:
+            for est in estimators.values():
+                est.clear_cex()
             if stop_event.is_set():
                 return
             failures += 1
@@ -2221,6 +2293,7 @@ async def _sync_coin_quotes_atomic(
     prefer_explicit_cancel: bool = False,
     execute_live: bool = False,
     ambiguous_out: list[dict[str, Any]] | None = None,
+    attempts_out: list[int] | None = None,
 ) -> tuple[int, int, int, int]:
     """Synchronize bid/ask for one coin using HyperCore priority-aware cancel/modify/place.
 
@@ -2296,7 +2369,9 @@ async def _sync_coin_quotes_atomic(
                 to_place.append((side_k, order))
 
     cancelled = 0
+    api_attempts = 0
     if to_cancel:
+        api_attempts += len(to_cancel)
         try:
             if prefer_explicit_cancel:
                 try:
@@ -2318,6 +2393,7 @@ async def _sync_coin_quotes_atomic(
 
     modified = 0
     if to_modify:
+        api_attempts += len(to_modify)
         try:
             mod_resps = await asyncio.to_thread(adapter.modify_bulk_alo_orders, [(oid, o) for _, oid, o in to_modify])
             if not isinstance(mod_resps, list):
@@ -2350,6 +2426,7 @@ async def _sync_coin_quotes_atomic(
                 if new_oid is not None:
                     all_mm_oids.add(new_oid)
                 cancel_req = [{"coin": coin, "oid": prev_oid}]
+                api_attempts += 1
                 try:
                     cancel_resps = await asyncio.to_thread(adapter.cancel_all_open_orders, cancel_req, fast=True)
                 except TypeError:
@@ -2401,6 +2478,7 @@ async def _sync_coin_quotes_atomic(
 
     placed = 0
     if to_place:
+        api_attempts += len(to_place)
         if hasattr(adapter, "place_bulk_alo_orders"):
             try:
                 pl_resps = await asyncio.to_thread(adapter.place_bulk_alo_orders, [o for _, o in to_place])
@@ -2470,6 +2548,8 @@ async def _sync_coin_quotes_atomic(
                         + "\n"
                     )
 
+    if attempts_out is not None:
+        attempts_out.append(api_attempts)
     return placed, modified, cancelled, skipped
 
 
@@ -2579,6 +2659,7 @@ async def run_multi_coin_mm_ws_session(
             "placed": 0,
             "modified": 0,
             "cancelled": 0,
+            "api_attempts": 0,
             "skipped": 0,
             "lead_pulls": 0,
             "urgent_cancels": 0,
@@ -2598,7 +2679,9 @@ async def run_multi_coin_mm_ws_session(
     quote_rows: list[dict[str, Any]] = []
     dead_man_refreshes = 0
     dead_man_armed = False
+    peak_port_net_pnl = 0.0
     lead_stop = asyncio.Event()
+    lead_wakeup = asyncio.Event()
     lead_task: asyncio.Task[None] | None = None
 
     try:
@@ -2676,10 +2759,11 @@ async def run_multi_coin_mm_ws_session(
             await _refresh_dead_man(int(time.time() * 1000))
 
         if ws_live_init_ok and enable_lead_lag and ws_messages is None:
-            lead_task = asyncio.create_task(_binance_lead_reader(coin_list, lead_ests, lead_stop))
+            lead_task = asyncio.create_task(_binance_lead_reader(coin_list, lead_ests, lead_stop, lead_wakeup))
 
         init_mono = time.monotonic()
         last_valid_book_mono: dict[str, float] = {c: init_mono for c in coin_list}
+        latest_books: dict[str, L2BookSnapshot] = {}
 
         def _ingest_live_fill(fl: dict[str, Any], *, default_ts_ms: int, check_session_window: bool = False) -> None:
             c_name = str(fl.get("coin") or "")
@@ -2731,7 +2815,7 @@ async def run_multi_coin_mm_ws_session(
                 for fl in data.get("fills") or []:
                     if isinstance(fl, dict):
                         _ingest_live_fill(fl, default_ts_ms=recv_ms, check_session_window=False)
-                if data.get("isSnapshot") is True:
+                if data.get("fills") or data.get("isSnapshot") is True:
                     ws_fills_unsynced = False
                 return True
 
@@ -2744,8 +2828,9 @@ async def run_multi_coin_mm_ws_session(
                     c_name = str(ord_obj.get("coin") or "")
                     oid = ord_obj.get("oid")
                     if c_name in active_orders and oid is not None:
+                        oid_int = int(oid)
                         for side_k in list(active_orders[c_name].keys()):
-                            if active_orders[c_name][side_k].get("oid") == int(oid):
+                            if active_orders[c_name][side_k].get("oid") == oid_int:
                                 if status_str == "open":
                                     rem_sz = ord_obj.get("sz")
                                     if rem_sz is not None:
@@ -2754,8 +2839,14 @@ async def run_multi_coin_mm_ws_session(
                                             active_orders[c_name][side_k]["sz"] = rem_val
                                         else:
                                             active_orders[c_name].pop(side_k, None)
+                                            ws_fills_unsynced = True
                                 else:
                                     active_orders[c_name].pop(side_k, None)
+                                    # Hold new quotes until matching userFills updates inventory!
+                                    if "fill" in status_str.lower() and not any(
+                                        f.get("oid") == oid_int for f in stats[c_name]["fills"]
+                                    ):
+                                        ws_fills_unsynced = True
                 return True
 
             if channel == "trades" and isinstance(data, list):
@@ -2800,6 +2891,7 @@ async def run_multi_coin_mm_ws_session(
                 latest_imb5[c_name] = book.imbalance5
 
             last_valid_book_mono[c_name] = time.monotonic()
+            latest_books[c_name] = book
             st = stats[c_name]
             st["ticks"] += 1
             last_mids[c_name] = book.mid_px
@@ -2815,10 +2907,12 @@ async def run_multi_coin_mm_ws_session(
                         st["fills"].append({"coin": c_name, "ts_ms": recv_ms, "oid": o.get("oid"), "side": side_k, "px": o["px"], "sz": o["sz"], "notional_usd": o["px"] * o["sz"], "crossed": False})
                         ao.pop(side_k, None)
 
-            # Portfolio-level drawdown circuit breaker
-            port_net_pnl = sum(ledgers[k].net_pnl_usd(last_mids[k]) for k in coin_list if last_mids[k] > 0)
-            if port_net_pnl <= -abs(params.max_session_drawdown_usd):
-                st["halt_events"].append(f"portfolio_drawdown_stop:{port_net_pnl:.2f}$")
+            # Portfolio-level HWM drawdown circuit breaker (includes realized PnL even before all coins tick)
+            nonlocal peak_port_net_pnl
+            port_net_pnl = sum(ledgers[k].net_pnl_usd(last_mids[k]) for k in coin_list)
+            peak_port_net_pnl = max(peak_port_net_pnl, port_net_pnl)
+            if (peak_port_net_pnl - port_net_pnl) >= abs(params.max_session_drawdown_usd):
+                st["halt_events"].append(f"portfolio_drawdown_stop:{port_net_pnl - peak_port_net_pnl:.2f}$")
                 return False
 
             sigma_tau = vol_ests[c_name].update(book.observed_ms, book.mid_px)
@@ -2861,13 +2955,18 @@ async def run_multi_coin_mm_ws_session(
                 st["lead_pulls"] += 1
 
             now_mono = time.monotonic()
-            # Adaptive API rate-limit governor slows calm requotes before hitting 1 req / 1 USDC
-            api_reqs_live = st["placed"] + st["modified"] + st["cancelled"]
+            # Address-wide adaptive API rate-limit governor (counts all L1 attempts + DMS across all coins)
+            api_reqs_live = (
+                sum(max(stats[k]["api_attempts"], stats[k]["placed"] + stats[k]["modified"] + stats[k]["cancelled"]) for k in coin_list)
+                + dead_man_refreshes
+            )
+            tot_vol_live = sum(ledgers[k].volume_usd for k in coin_list)
             eff_interval_ms = compute_adaptive_action_interval_ms(
                 min_action_interval_ms,
                 api_reqs_live,
-                ledgers[c_name].volume_usd,
+                tot_vol_live,
                 free_buffer_reqs=params.api_budget_free_buffer_reqs,
+                is_growth_mode=bool(getattr(specs[c_name], "growth_mode", False)),
             )
             elapsed_ms = (now_mono - last_action_mono[c_name]) * 1000.0
             # Bypass rate-limit when lead-lag demands an urgent adverse-side pull
@@ -2926,6 +3025,7 @@ async def run_multi_coin_mm_ws_session(
                 # cancel (not modify). Force explicit cancel on Binance lead-lag shocks or toxic flow.
                 use_explicit_cancel = bool(urgent_pull or tox_mult > 1.0)
                 prev_ambig_len = len(ambiguous_by_coin[c_name])
+                att_box: list[int] = []
                 pl, md, cn, sk = await _sync_coin_quotes_atomic(
                     c_name,
                     dec,
@@ -2939,12 +3039,14 @@ async def run_multi_coin_mm_ws_session(
                     prefer_explicit_cancel=use_explicit_cancel,
                     execute_live=execute_live,
                     ambiguous_out=ambiguous_by_coin[c_name],
+                    attempts_out=att_box,
                 )
                 for sub_new in ambiguous_by_coin[c_name][prev_ambig_len:]:
                     st["halt_events"].append(f"ambiguous_placement:{sub_new['side']}")
                 st["placed"] += pl
                 st["modified"] += md
                 st["cancelled"] += cn
+                st["api_attempts"] += att_box[0] if att_box else (pl + md + cn)
                 if use_explicit_cancel and cn > 0:
                     st["urgent_cancels"] += cn
                 st["skipped"] += sk
@@ -3027,10 +3129,44 @@ async def run_multi_coin_mm_ws_session(
                                 # Extend the DMS only while every active coin has fresh valid two-sided books.
                                 await _refresh_dead_man(int(time.time() * 1000))
                                 last_dms = now_mono
-                            try:
-                                raw = await asyncio.wait_for(ws.recv(), timeout=min(1.5, remaining))
-                            except asyncio.TimeoutError:
+                            recv_task = asyncio.create_task(ws.recv())
+                            wake_task = asyncio.create_task(lead_wakeup.wait())
+                            done_tasks, pending_tasks = await asyncio.wait(
+                                {recv_task, wake_task},
+                                timeout=min(1.5, remaining),
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            for pt_task in pending_tasks:
+                                pt_task.cancel()
+                                try:
+                                    await pt_task
+                                except (asyncio.CancelledError, Exception):
+                                    pass
+                            if not done_tasks:
                                 continue
+                            if wake_task in done_tasks and recv_task not in done_tasks:
+                                lead_wakeup.clear()
+                                wake_ms = int(time.time() * 1000)
+                                for c_wake, bk_prev in list(latest_books.items()):
+                                    if active_orders.get(c_wake):
+                                        re_msg = {
+                                            "channel": "bbo",
+                                            "data": {
+                                                "coin": c_wake,
+                                                "time": bk_prev.observed_ms,
+                                                "bbo": [
+                                                    {"px": str(bk_prev.best_bid), "sz": str(bk_prev.bid_sz1)},
+                                                    {"px": str(bk_prev.best_ask), "sz": str(bk_prev.ask_sz1)},
+                                                ],
+                                            },
+                                        }
+                                        keep_w = await _handle_message(re_msg, wake_ms)
+                                        if not keep_w:
+                                            stop_session = True
+                                            break
+                                continue
+                            lead_wakeup.clear()
+                            raw = recv_task.result()
                             recv_ms = int(time.time() * 1000)
                             try:
                                 msg = json.loads(raw)
@@ -3121,6 +3257,7 @@ async def run_multi_coin_mm_ws_session(
 
         # 1. Cancel all resting MM orders across all coins atomically
         cancel_all: list[dict[str, Any]] = []
+        cancel_counts_by_coin: dict[str, int] = {c: 0 for c in coin_list}
         if execute_live and account_address:
             oo_final = fetch_open_orders_checked(http, account_address)
             if oo_final is not None:
@@ -3132,21 +3269,24 @@ async def run_multi_coin_mm_ws_session(
                     c_name = str(o.get("coin") or "")
                     if c_name in all_mm_oids and o.get("oid") is not None and int(o["oid"]) in all_mm_oids[c_name]:
                         cancel_all.append({"coin": c_name, "oid": int(o["oid"])})
-                        stats[c_name]["cleanup_cancelled"] += 1
+                        cancel_counts_by_coin[c_name] += 1
             else:
                 for c_name in coin_list:
                     for o in active_orders[c_name].values():
                         if o.get("oid") is not None:
                             cancel_all.append({"coin": c_name, "oid": int(o["oid"])})
-                            stats[c_name]["cleanup_cancelled"] += 1
+                            cancel_counts_by_coin[c_name] += 1
         else:
             for c_name in coin_list:
                 for o in active_orders[c_name].values():
                     cancel_all.append({"coin": c_name, "oid": o.get("oid")})
-                    stats[c_name]["cleanup_cancelled"] += 1
+                    cancel_counts_by_coin[c_name] += 1
         if cancel_all:
             try:
-                await asyncio.to_thread(adapter.cancel_all_open_orders, cancel_all)
+                c_resps_all = await asyncio.to_thread(adapter.cancel_all_open_orders, cancel_all)
+                if (not execute_live) or _cancel_response_ok(c_resps_all):
+                    for c_name, c_cnt in cancel_counts_by_coin.items():
+                        stats[c_name]["cleanup_cancelled"] += c_cnt
             except Exception:
                 pass
 
@@ -3212,6 +3352,9 @@ async def run_multi_coin_mm_ws_session(
                     )
                     try:
                         flat_resp = await asyncio.to_thread(adapter.place_ioc_order, flat_ord)
+                        flat_oid = _extract_order_oid(flat_resp)[0]
+                        if flat_oid is not None:
+                            all_mm_oids[c_name].add(flat_oid)
                         filled_sz, filled_px = _extract_ioc_fill(
                             flat_resp, fallback_sz=unwind_sz, fallback_px=mid, execute_live=execute_live
                         )
@@ -3224,7 +3367,7 @@ async def run_multi_coin_mm_ws_session(
                                 {
                                     "coin": c_name,
                                     "ts_ms": int(time.time() * 1000),
-                                    "oid": None,
+                                    "oid": flat_oid,
                                     "side": unwind_side,
                                     "px": filled_px,
                                     "sz": filled_sz,
@@ -3287,7 +3430,7 @@ async def run_multi_coin_mm_ws_session(
         all_fills.extend(c_fills)
         maker_vol = sum(f["notional_usd"] for f in c_fills if not f.get("crossed", False))
         tot_vol = sum(f["notional_usd"] for f in c_fills)
-        api_reqs = st["placed"] + st["modified"] + st["cancelled"] + st["cleanup_cancelled"]
+        api_reqs = max(st["api_attempts"], st["placed"] + st["modified"] + st["cancelled"]) + st["cleanup_cancelled"] + dead_man_refreshes
         summaries[c_name] = MMSessionSummary(
             mode="testnet_ws_live_mm" if execute_live else "testnet_ws_dry_run_mm",
             coin=c_name,

@@ -126,11 +126,17 @@ def fetch_boros_collateral_assets(
     (e.g. ``tokenId=1`` WBTC in BTC, ``tokenId=2`` WETH in ETH, ``tokenId=3`` USDT0 in USD,
     ``tokenId=5`` HYPE in HYPE), so USD thresholds require converting coin-margined markets.
     """
-    try:
-        resp = client.get(assets_url)
-        resp.raise_for_status()
-        body = resp.json()
-    except Exception:
+    body: Any = None
+    for attempt in range(2):
+        try:
+            resp = client.get(assets_url)
+            resp.raise_for_status()
+            body = resp.json()
+            break
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.2)
+    if body is None:
         return {}
     out: dict[int, tuple[str, float]] = {}
     for item in (body.get("results") if isinstance(body, dict) else None) or []:
@@ -157,13 +163,21 @@ def _resolve_collateral_usd(
     underlying: str,
     collateral_assets: dict[int, tuple[str, float]] | None,
 ) -> tuple[str, float]:
+    has_tid_key = "tokenId" in raw
     raw_tid = raw.get("tokenId")
     if raw_tid is None:
-        return "", 1.0
+        hint_sym = str(raw.get("collateralSymbol") or data.get("collateralSymbol") or "").strip().upper()
+        if hint_sym in {"USD", "USDC", "USDT", "USDT0"}:
+            return hint_sym, 1.0
+        # Synthetic USD-denominated dicts in offline callers omit tokenId and collateral_assets;
+        # live Boros payloads (collateral_assets provided or explicit tokenId=None) fail closed.
+        if not has_tid_key and collateral_assets is None:
+            return "", 1.0
+        return "", 0.0
     try:
         tid = int(raw_tid)
     except (TypeError, ValueError):
-        return "", 1.0
+        return "", 0.0
     if collateral_assets and tid in collateral_assets:
         sym, px = collateral_assets[tid]
         if px > 0 and math.isfinite(px):
