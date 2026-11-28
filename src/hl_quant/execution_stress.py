@@ -141,11 +141,20 @@ def margin_buffer_audit(
     hl_weights: pd.DataFrame,
     *,
     leverages: tuple[float, ...] = (1.0, 2.0, 3.0),
+    cross_venue_short_hl: bool = False,
+    hl_fund_next: pd.DataFrame | None = None,
 ) -> list[dict[str, float]]:
-    """Audit worst-case single-leg HL drawdown (for cross-exchange collateral transfer sizing)."""
-    # Single-leg HL mark-to-market return without the CEX hedge (worst case for margin on HL alone)
+    """Audit worst-case single-leg HL drawdown (for cross-exchange collateral transfer sizing).
+
+    Pass ``cross_venue_short_hl=True`` when ``hl_weights`` uses the cross-venue convention
+    ``w > 0`` = short HL / long CEX (whose HL leg return is ``-w * hl_ret_next``).
+    """
     w = hl_weights.reindex_like(hl_ret_next).fillna(0.0)
-    hl_only_ret = (w * hl_ret_next).sum(axis=1)
+    signed_hl_w = -w if cross_venue_short_hl else w
+    hl_only_ret = (signed_hl_w * hl_ret_next).sum(axis=1)
+    if hl_fund_next is not None:
+        f_df = hl_fund_next.reindex_like(hl_ret_next).fillna(0.0)
+        hl_only_ret = hl_only_ret + (-signed_hl_w * f_df).sum(axis=1)
     # 24h and 72h worst single-leg cumulative drop (before collateral can be rebalanced)
     if hl_only_ret.empty:
         w24 = w72 = max_single_leg_dd = 0.0
@@ -153,8 +162,8 @@ def margin_buffer_audit(
         w24 = float(hl_only_ret.rolling(24, min_periods=1).sum().min())
         w72 = float(hl_only_ret.rolling(72, min_periods=1).sum().min())
         eq = hl_only_ret.cumsum()
-        peak = np.maximum(0.0, eq.cummax())
-        max_single_leg_dd = float(min(0.0, (eq - peak).min()))
+        peak = np.maximum.accumulate(np.concatenate([[0.0], eq.to_numpy()]))[1:]
+        max_single_leg_dd = float(min(0.0, (eq.to_numpy() - peak).min()))
 
     rows = []
     for lev in leverages:
@@ -194,10 +203,15 @@ def metamodel_stream(
     * ``delay_exposure``: notional of one cross-venue leg traded (``cex_turnover / 2``, units of
       capital) that a delayed hedge leaves unhedged; zero for single-venue sleeves.
     """
-    registry = {s.name: s for s in af.default_hypothesis_registry()}
+    registry = {
+        s.name: s
+        for s in (*af.default_hypothesis_registry(), *af.slow_reversal_registry())
+    }
     ret = pd.Series(0.0, index=market.hours)
     turnover = pd.Series(0.0, index=market.hours)
     delay_exposure = pd.Series(0.0, index=market.hours)
+    ml_folds: list[tuple[int, int, int]] | None = None
+    ml_cache: dict[str, pd.DataFrame] = {}
     for name, weight in sleeve_weights.items():
         spec = registry[name]
         if spec.family == "funding_carry_arb":
@@ -205,12 +219,12 @@ def metamodel_stream(
             sim = af.simulate_cross_venue(market, w_df, venue_choice=venue_choice, one_way_cost_bps=cross_venue_cost_bps)
             cex_turn = sim.get("cex_turnover", sim["turnover"])
             capital_turn = 0.5 * (sim["turnover"] + cex_turn)
-            leg_exposure = 0.25 * cex_turn
+            leg_exposure = 0.50 * cex_turn
         elif spec.family == "basis_mean_reversion":
             sim = af.simulate_cross_venue(market, af.build_basis_mr_weights(market, spec.params), one_way_cost_bps=cross_venue_cost_bps)
             cex_turn = sim["cex_turnover"]
             capital_turn = 0.5 * (sim["turnover"] + cex_turn)
-            leg_exposure = 0.25 * cex_turn
+            leg_exposure = 0.50 * cex_turn
         elif spec.family in ("hl_xs_funding_contrarian", "hl_xs_price_reversal_mom", "hl_xs_velocity_div"):
             builder = {
                 "hl_xs_funding_contrarian": af.build_xs_funding_contrarian_weights,
@@ -218,6 +232,13 @@ def metamodel_stream(
                 "hl_xs_velocity_div": af.build_xs_velocity_divergence_weights,
             }[spec.family]
             sim = af.simulate_hl_single_venue(market, builder(market, spec.params), one_way_cost_bps=hl_cost_bps)
+            capital_turn = sim["turnover"]
+            leg_exposure = pd.Series(0.0, index=market.hours)
+        elif spec.family == "ml_walkforward_ranker":
+            if ml_folds is None:
+                _, _, ml_folds = af.make_walk_forward_splits(len(market.hours))
+            w_ml = af.build_ml_walkforward_weights(market, spec.params, fold_boundaries=ml_folds, feature_cache=ml_cache)
+            sim = af.simulate_hl_single_venue(market, w_ml, one_way_cost_bps=hl_cost_bps)
             capital_turn = sim["turnover"]
             leg_exposure = pd.Series(0.0, index=market.hours)
         else:

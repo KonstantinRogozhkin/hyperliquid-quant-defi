@@ -201,7 +201,10 @@ def metrics(sim: pd.DataFrame) -> dict[str, float]:
     peak = np.maximum.accumulate(np.concatenate([[1.0], wealth]))[1:]
     drawdown = wealth / peak - 1.0
     std = ret.std(ddof=1) if n > 1 else 0.0
-    changes = np.abs(np.diff(np.concatenate([[0.0], sim["position"].to_numpy()])))
+    if "turnover" in sim.columns:
+        pos_changes = float(sim["turnover"].sum())
+    else:
+        pos_changes = float(np.abs(np.diff(np.concatenate([[0.0], sim["position"].to_numpy()]))).sum())
     return {
         "hours": int(n),
         "total_return": float(equity[-1]),
@@ -210,7 +213,7 @@ def metrics(sim: pd.DataFrame) -> dict[str, float]:
         "sharpe": float(ret.mean() / std * math.sqrt(HOURS_PER_YEAR)) if std > 0 else 0.0,
         "max_drawdown": float(drawdown.min()),
         "time_in_market": float((sim["position"] != 0).mean()),
-        "position_changes": float(changes.sum()),
+        "position_changes": pos_changes,
         "funding_pnl": float(sim["funding_pnl"].sum()),
         "basis_pnl": float(sim["basis_pnl"].sum()),
         "cost_pnl": float(sim["cost_pnl"].sum()),
@@ -242,13 +245,29 @@ class Evaluation:
 
 
 def portfolio(sims: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Equal-weight average of per-coin hourly results on their common hours."""
+    """Equal-weight average of per-coin hourly results across tradable coins per hour."""
     common = None
     for sim in sims.values():
         common = sim.index if common is None else common.intersection(sim.index)
     frames = [sim.loc[common] for sim in sims.values()]
-    out = sum(f[["funding_pnl", "basis_pnl", "cost_pnl", "ret"]] for f in frames) / len(frames)
-    out["position"] = sum((f["position"] != 0).astype(float) for f in frames) / len(frames)
+    # Divide each hour by the count of coins actually listed/tradable at that hour when tracked,
+    # avoiding constant-N return dilution before listing or after delisting.
+    if frames and any("tradable" in f.columns for f in frames):
+        denom = sum(
+            (f["tradable"].astype(float) if "tradable" in f.columns else pd.Series(1.0, index=common))
+            for f in frames
+        ).clip(lower=1.0)
+    else:
+        denom = float(max(len(frames), 1))
+    out = sum(f[["funding_pnl", "basis_pnl", "cost_pnl", "ret"]].div(denom, axis=0) for f in frames)
+    out["position"] = sum((f["position"] != 0).astype(float).div(denom, axis=0) for f in frames)
+    out["turnover"] = sum(
+        pd.Series(
+            np.abs(np.diff(np.concatenate([[0.0], f["position"].to_numpy(dtype=float)]))),
+            index=common,
+        ).div(denom, axis=0)
+        for f in frames
+    )
     return out
 
 

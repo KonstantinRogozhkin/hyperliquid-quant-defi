@@ -89,6 +89,10 @@ def parse_bbo_message(data: dict[str, Any], recv_ms: int, depth: dict[str, Any] 
     mid = 0.5 * (best_bid + best_ask)
     tot1 = bid_sz1 + ask_sz1
     depth = depth or {}
+    bid_usd1 = best_bid * bid_sz1
+    ask_usd1 = best_ask * ask_sz1
+    raw_bid5 = float(depth.get("bid_usd5", float("nan")))
+    raw_ask5 = float(depth.get("ask_usd5", float("nan")))
     return {
         "recv_ms": int(recv_ms),
         "book_time_ms": int(data.get("time", recv_ms)),
@@ -99,10 +103,10 @@ def parse_bbo_message(data: dict[str, Any], recv_ms: int, depth: dict[str, Any] 
         "spread_bps": (best_ask - best_bid) / mid * 1e4,
         "bid_sz1": bid_sz1,
         "ask_sz1": ask_sz1,
-        "bid_usd1": best_bid * bid_sz1,
-        "ask_usd1": best_ask * ask_sz1,
-        "bid_usd5": float(depth.get("bid_usd5", float("nan"))),
-        "ask_usd5": float(depth.get("ask_usd5", float("nan"))),
+        "bid_usd1": bid_usd1,
+        "ask_usd1": ask_usd1,
+        "bid_usd5": max(bid_usd1, raw_bid5) if math.isfinite(raw_bid5) else float("nan"),
+        "ask_usd5": max(ask_usd1, raw_ask5) if math.isfinite(raw_ask5) else float("nan"),
         "imbalance1": (bid_sz1 - ask_sz1) / tot1 if tot1 > 0 else 0.0,
         "imbalance5": float(depth.get("imbalance5", 0.0)),
         "source": "bbo",
@@ -319,6 +323,7 @@ def simulate_passive_alo_coin(
     step_ms = int(sample_interval_sec * 1000)
 
     fill_times_sec: list[float] = []
+    fill_arrival_improvements: list[float] = []
     mk5, mk30, mk60 = [], [], []
     timeout_drifts: list[float] = []
     trials = 0
@@ -370,6 +375,8 @@ def simulate_passive_alo_coin(
             if fill_ms is not None:
                 fills += 1
                 fill_times_sec.append((fill_ms - t_cursor) / 1000.0)
+                if m_start > 0:
+                    fill_arrival_improvements.append(sgn * (m_start - limit_px) / m_start * 1e4)
                 for horizon_ms, bucket in ((5_000, mk5), (30_000, mk30), (max_markout_ms, mk60)):
                     if fill_ms + horizon_ms <= int(times[-1]):
                         m_after = _lookup_mid_at(times, mids, fill_ms + horizon_ms)
@@ -395,12 +402,14 @@ def simulate_passive_alo_coin(
     m30 = float(np.mean(mk30)) if mk30 else float("nan")
     m60 = float(np.mean(mk60)) if mk60 else float("nan")
 
-    # Effective execution PnL vs arrival mid (negative = cost):
-    # Filled ALO orders earn 30s markout minus maker fee; unfilled orders suffer timeout chase drift + cross spread as taker.
+    # Perold (1988) Implementation Shortfall vs single arrival mid m_start (negative = cost):
+    # Filled ALO orders capture half-spread (sgn * (m_start - limit_px) / m_start) minus maker fee,
+    # while unfilled orders suffer timeout chase drift vs m_start + cross spread as taker.
+    # (Adding post-fill markout mk30 AND unfilled timeout_drift would double-count adverse selection by 2x.)
     taker_cost = -0.5 * med_sp - hl_taker_fee_bps
-    mk_ref = m30 if math.isfinite(m30) else (m5 if math.isfinite(m5) else 0.0)
+    fill_capture_bps = float(np.mean(fill_arrival_improvements)) if fill_arrival_improvements else (0.5 * med_sp)
     timeout_drift_pnl = float(np.mean(timeout_drifts)) if timeout_drifts else 0.0
-    maker_eff = fill_rate * (mk_ref - hl_maker_fee_bps) + (1.0 - fill_rate) * (taker_cost + timeout_drift_pnl)
+    maker_eff = fill_rate * (fill_capture_bps - hl_maker_fee_bps) + (1.0 - fill_rate) * (taker_cost + timeout_drift_pnl)
     savings = maker_eff - taker_cost
 
     return CoinMicrostructureReport(

@@ -230,9 +230,6 @@ def main(
     # Cap HWM ratcheting at oracle-adjusted equity so thin-book mark spikes cannot inflate HWM,
     # and never mutate persisted HWM or production audit log during dry-run executions.
     oracle_eq = risk.oracle_adjusted_equity_usd(account, asset_ctxs) if asset_ctxs else account.equity_usd
-    stored_hwm = ex.load_high_water_mark(hwm_state) if account_addr else 0.0
-    # Net-of-flows HWM: shift the stored peak by external deposits/withdrawals since it was saved,
-    # so withdrawing capital is not read as a drawdown (and a deposit is not read as profit).
     cur_net_flow: float | None = None
     raw_prev_net_flow: float | None = None
     if account_addr:
@@ -244,34 +241,42 @@ def main(
                 cur_net_flow = 0.0  # ledger readable but no external flows yet
         except Exception:  # noqa: BLE001 - ledger outage: keep the stored HWM unchanged
             cur_net_flow = None
-        raw_prev_net_flow = ex.load_hwm_net_flow(hwm_state)
-        prev_last_eq = ex.load_hwm_last_equity(hwm_state)
-        prev_net_flow = raw_prev_net_flow
-        if prev_net_flow is None and cur_net_flow is not None and stored_hwm > 0:
-            prev_net_flow = cur_net_flow  # first run with flow tracking: baseline, no adjustment
-        stored_hwm = ex.flow_adjusted_high_water_mark(
-            stored_hwm,
-            prev_net_flow,
-            cur_net_flow,
-            current_equity_usd=oracle_eq,
-            pre_flow_equity_usd=prev_last_eq,
-        )
-        reanchor_audit_path = audit_log if audit_log is not None else (hwm_state.parent / "hl_testnet_audit.jsonl")
-        gross_ntl = ex.account_gross_notional_usd(account, reference_px=reference_px, bbo=bbo)
-        stored_hwm, _ = ex.reanchor_hwm_after_flatten(
-            hwm_state,
-            reanchor_audit_path,
-            stored_hwm=stored_hwm,
-            oracle_equity_usd=oracle_eq,
-            gross_notional_usd=gross_ntl,
-            now_ms=account.observed_at_ms,
-            net_external_flow_usd=cur_net_flow,
-            persist=bool(execute_testnet and ex.hwm_persist_allowed(cur_net_flow, raw_prev_net_flow)),
-        )
-    # Capital-floor base: net external capital; on a ledger outage fall back to the last stored baseline.
-    capital_base = cur_net_flow if cur_net_flow is not None else raw_prev_net_flow
-    ratchet_eq = oracle_eq if (math.isfinite(oracle_eq) and oracle_eq > 0.0) else 0.0
-    hwm = max(stored_hwm, ratchet_eq)
+    with ex.hwm_file_lock(hwm_state):
+        stored_hwm = ex.load_high_water_mark(hwm_state) if account_addr else 0.0
+        if account_addr:
+            raw_prev_net_flow = ex.load_hwm_net_flow(hwm_state)
+            prev_last_eq = ex.load_hwm_last_equity(hwm_state)
+            prev_net_flow = raw_prev_net_flow
+            if prev_net_flow is None and cur_net_flow is not None and stored_hwm > 0:
+                prev_net_flow = cur_net_flow  # first run with flow tracking: baseline, no adjustment
+            stored_hwm = ex.flow_adjusted_high_water_mark(
+                stored_hwm,
+                prev_net_flow,
+                cur_net_flow,
+                current_equity_usd=oracle_eq,
+                pre_flow_equity_usd=prev_last_eq,
+            )
+            reanchor_audit_path = audit_log if audit_log is not None else (hwm_state.parent / "hl_testnet_audit.jsonl")
+            gross_ntl = ex.account_gross_notional_usd(account, reference_px=reference_px, bbo=bbo)
+            stored_hwm, _ = ex.reanchor_hwm_after_flatten(
+                hwm_state,
+                reanchor_audit_path,
+                stored_hwm=stored_hwm,
+                oracle_equity_usd=oracle_eq,
+                gross_notional_usd=gross_ntl,
+                now_ms=account.observed_at_ms,
+                net_external_flow_usd=cur_net_flow,
+                persist=bool(execute_testnet and ex.hwm_persist_allowed(cur_net_flow, raw_prev_net_flow)),
+            )
+        # Capital-floor base: net external capital; on a ledger outage fall back to the last stored baseline.
+        capital_base = cur_net_flow if cur_net_flow is not None else raw_prev_net_flow
+        ratchet_eq = oracle_eq if (math.isfinite(oracle_eq) and oracle_eq > 0.0) else 0.0
+        hwm = max(stored_hwm, ratchet_eq)
+        if execute_testnet and account_addr and math.isfinite(account.equity_usd) and account.equity_usd > 0.0 and hwm > 0.0:
+            if ex.hwm_persist_allowed(cur_net_flow, ex.load_hwm_net_flow(hwm_state)):
+                ex.save_high_water_mark(
+                    hwm_state, hwm, net_external_flow_usd=cur_net_flow, last_equity_usd=oracle_eq
+                )
     eff_audit_log = audit_log if audit_log is not None else ((hwm_state.parent / "hl_testnet_audit.jsonl") if execute_testnet else None)
     result = ex.execute_rebalance_cycle(
         account,
@@ -292,11 +297,6 @@ def main(
         oracle_equity_usd=oracle_eq,
         capital_base_usd=capital_base,
     )
-    if execute_testnet and account_addr and math.isfinite(account.equity_usd) and account.equity_usd > 0.0 and hwm > 0.0:
-        if ex.hwm_persist_allowed(cur_net_flow, ex.load_hwm_net_flow(hwm_state)):
-            ex.save_high_water_mark(
-                hwm_state, hwm, net_external_flow_usd=cur_net_flow, last_equity_usd=oracle_eq
-            )
     tg_resp = None
     if telegram:
         token, chat_id, thread_id = pt.load_telegram_credentials(

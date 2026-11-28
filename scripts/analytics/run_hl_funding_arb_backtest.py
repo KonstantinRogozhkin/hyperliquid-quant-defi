@@ -116,12 +116,12 @@ def main(
     panels, statuses = {}, {}
     with hl.HyperliquidInfoClient() as hl_client, cex.default_client(venue) as cex_client:
         for coin in coin_list:
-            symbol = cex_symbol(coin)
+            symbol = cex.okx_symbol(coin) if venue == "okx" else cex_symbol(coin)
             runs = {
                 "hl_funding": hl.publish(hl.collect_funding(hl_client, coin, start_ms, end_ms, now_ms=now), raw / "hyperliquid", base_url=hl_client.base_url),
-                "hl_bars": hl.publish(hl.collect_candles(hl_client, coin, "1h", start_ms, end_ms, now_ms=now), raw / "hyperliquid", base_url=hl_client.base_url),
+                "hl_bars": hl.publish(hl.collect_candles(hl_client, coin, "1h", start_ms, end_ms - 1, now_ms=now), raw / "hyperliquid", base_url=hl_client.base_url),
                 "cex_funding": hl.publish(cex.collect_funding(cex_client, venue, symbol, start_ms, end_ms, now_ms=now), raw / venue, base_url=cex_client.base_url),
-                "cex_bars": hl.publish(cex.collect_klines_1h(cex_client, venue, symbol, start_ms, end_ms, now_ms=now), raw / venue, base_url=cex_client.base_url),
+                "cex_bars": hl.publish(cex.collect_klines_1h(cex_client, venue, symbol, start_ms, end_ms - 1, now_ms=now, hl_coin=coin), raw / venue, base_url=cex_client.base_url),
             }
             for name, result in runs.items():
                 statuses[f"{coin} {name}"] = f"{result.status}, {result.row_count} строк, run `{result.run_id}`"

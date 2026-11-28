@@ -59,18 +59,50 @@ def main(
     ),
     attribution_json: Path = typer.Option(
         ROOT / "data/paper/hl_testnet_attribution/attribution.json",
-        help="Optional live Testnet attribution JSON used for dynamic ALO fill-rate throttling",
+        help="Optional live Testnet attribution JSON used when --apply-testnet-alo-throttle is enabled",
+    ),
+    apply_testnet_alo_throttle: bool = typer.Option(
+        False,
+        help="Throttle Mainnet paper reversal sleeves using Testnet ALO fill rate (off by default to keep Mainnet benchmark independent of thin Testnet books)",
     ),
     telegram: bool = typer.Option(False, help="Send HTML summary to Telegram on new tick"),
 ) -> None:
     now = hl.current_time_ms()
     floor_hour_ms = now - now % fa.HOUR_MS
     end_ms = floor_hour_ms - 1
-    # Funding settlements occur ON the `:00:00.000` boundary (`floor_hour_ms`), whereas `end_ms` is
-    # `XX:59:59.999` for completed candle opens; pass `floor_hour_ms` to funding collectors so the
-    # just-settled `:00` rate is populated into `*_fund_next` of the latest completed hour bar.
+    # Funding settlements occur ON the `:00:00.xxx` boundary (`floor_hour_ms` + sub-second engine jitter),
+    # whereas `end_ms` is `XX:59:59.999` for completed candle opens; `collect_funding` includes `:00:00.xxx`
+    # jitter for canonical settlement hour `<= fund_end_ms`.
     fund_end_ms = floor_hour_ms
     start_ms = end_ms + 1 - lookback_days * 24 * fa.HOUR_MS
+
+    def _build_hl_only_panel(hl_funding: pd.DataFrame, hl_bars: pd.DataFrame) -> pd.DataFrame:
+        b_start = int(hl_bars["open_time_ms"].min())
+        b_end = int(hl_bars["open_time_ms"].max())
+        grid = np.arange(b_start, b_end + 1, fa.HOUR_MS, dtype="int64")
+        p = pd.DataFrame(index=pd.Index(grid, name="hour_ms"))
+        clean_close = hl_bars.set_index("open_time_ms")["close"].astype(float).replace(0.0, np.nan)
+        clean_close = clean_close[~clean_close.index.duplicated(keep="last")].reindex(grid)
+        ff_close = clean_close.ffill()
+        p["hl_close"] = clean_close
+        p["hl_ret"] = (ff_close / ff_close.shift(1) - 1.0).where(clean_close.notna(), 0.0).fillna(0.0)
+        vol = hl_bars.set_index("open_time_ms")["volume"].astype(float)
+        vol = vol[~vol.index.duplicated(keep="last")].reindex(grid)
+        p["hl_notional_usd"] = clean_close * vol
+        settle = (hl_funding["time_ms"].astype("int64") // fa.HOUR_MS) * fa.HOUR_MS
+        rates = pd.Series(hl_funding["funding_rate"].astype(float).to_numpy(), index=settle.to_numpy()).groupby(level=0).sum()
+        p["hl_fund_next"] = rates.reindex(grid + fa.HOUR_MS).fillna(0.0).to_numpy()
+        known = rates[rates.index <= grid[-1]]
+        diffs_h = np.diff(known.index.to_numpy()) / fa.HOUR_MS if len(known) >= 2 else np.array([], dtype=float)
+        pos_diffs = diffs_h[np.isfinite(diffs_h) & (diffs_h > 0)]
+        def_int = float(np.median(pos_diffs)) if len(pos_diffs) >= 1 else 1.0
+        int_h = pd.Series(np.diff(known.index.to_numpy(), prepend=np.nan) / fa.HOUR_MS, index=known.index).fillna(def_int).clip(lower=1.0)
+        p["hl_rate_h"] = (known / int_h).reindex(grid, method="ffill", limit=24).to_numpy()
+        p["hl_event_now"] = rates.reindex(grid).notna().to_numpy()
+        for col in ("bybit_close", "bybit_ret", "bybit_notional_usd", "bybit_fund_next", "bybit_rate_h", "bybit_spread_h"):
+            p[col] = np.nan
+        p["bybit_event_now"] = False
+        return p
 
     frames: list[pd.DataFrame] = []
     with (
@@ -100,21 +132,28 @@ def main(
             try:
                 hl_f = hl.collect_funding(hl_client, c, start_ms, fund_end_ms, now_ms=now).rows
                 hl_b = hl.collect_candles(hl_client, c, "1h", start_ms, end_ms, now_ms=now).rows
-                by_f = cex.collect_funding(by_client, "bybit", sym, start_ms, fund_end_ms, now_ms=now).rows
-                by_b = cex.collect_klines_1h(by_client, "bybit", sym, start_ms, end_ms, now_ms=now).rows
-                if any(df.empty for df in (hl_f, hl_b, by_f, by_b)):
+                if hl_f.empty or hl_b.empty:
                     continue
-                panel = fa.build_panel(hl_f, by_f, hl_b, by_b).rename(
-                    columns={
-                        "cex_close": "bybit_close",
-                        "cex_ret": "bybit_ret",
-                        "cex_notional_usd": "bybit_notional_usd",
-                        "cex_fund_next": "bybit_fund_next",
-                        "cex_rate_h": "bybit_rate_h",
-                        "cex_event_now": "bybit_event_now",
-                        "spread_h": "bybit_spread_h",
-                    }
-                )
+                try:
+                    by_f = cex.collect_funding(by_client, "bybit", sym, start_ms, fund_end_ms, now_ms=now).rows
+                    by_b = cex.collect_klines_1h(by_client, "bybit", sym, start_ms, end_ms, now_ms=now).rows
+                except Exception:  # noqa: BLE001
+                    by_f, by_b = pd.DataFrame(), pd.DataFrame()
+                if not by_f.empty and not by_b.empty:
+                    panel = fa.build_panel(hl_f, by_f, hl_b, by_b).rename(
+                        columns={
+                            "cex_close": "bybit_close",
+                            "cex_ret": "bybit_ret",
+                            "cex_notional_usd": "bybit_notional_usd",
+                            "cex_fund_next": "bybit_fund_next",
+                            "cex_rate_h": "bybit_rate_h",
+                            "cex_event_now": "bybit_event_now",
+                            "spread_h": "bybit_spread_h",
+                        }
+                    )
+                else:
+                    # Keep HL-only / Binance / OKX coins in WideMarket even when Bybit delists or lacks history.
+                    panel = _build_hl_only_panel(hl_f, hl_b)
                 if sym in bn_syms:
                     try:
                         bn_f = cex.collect_funding(bn_client, "binance", sym, start_ms, fund_end_ms, now_ms=now).rows
@@ -138,7 +177,7 @@ def main(
                 try:
                     okx_sym = cex.okx_symbol(c)
                     okx_f = cex.collect_funding(okx_client, "okx", okx_sym, start_ms, fund_end_ms, now_ms=now).rows
-                    okx_b = cex.collect_klines_1h(okx_client, "okx", okx_sym, start_ms, end_ms, now_ms=now).rows
+                    okx_b = cex.collect_klines_1h(okx_client, "okx", okx_sym, start_ms, end_ms, now_ms=now, hl_coin=c).rows
                     if not okx_f.empty and not okx_b.empty:
                         p_okx = fa.build_panel(hl_f, okx_f, hl_b, okx_b)[
                             ["cex_close", "cex_ret", "cex_notional_usd", "cex_fund_next", "cex_rate_h", "spread_h"]
@@ -183,13 +222,13 @@ def main(
             ("okx", okx_client, okx_sym_by_coin),
         ):
             try:
-                raw_mids = cex.fetch_live_mid_prices(v_client, venue_name, set(sym_map.values()))
+                raw_mids = cex.fetch_live_mid_prices(v_client, venue_name, sym_map)
                 cex_mid_prices[venue_name] = {c: raw_mids[s] for c, s in sym_map.items() if s in raw_mids}
             except Exception:  # noqa: BLE001
                 cex_mid_prices[venue_name] = {}
 
     sleeves = pt.default_frozen_metamodel()
-    if attribution_json.is_file():
+    if apply_testnet_alo_throttle and attribution_json.is_file():
         try:
             obs_fill = json.loads(attribution_json.read_text()).get("real_alo_fill_rate_pct")
             if obs_fill is not None:

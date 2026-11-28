@@ -402,17 +402,28 @@ def compute_hourly_settlement_microstructure(
             rate_t = hist.get(ts)
             if rate_t is not None and math.isfinite(rate_t):
                 with_history += 1
+            elif funding_history is not None:
+                # Never leak future now_ms live funding into historical settlements lacking fundingHistory.
+                continue
             else:
                 rate_t = funding_hourly
-            sgn_t = -1.0 if rate_t > 0 else 1.0
+            # Causal side decision at T-5m uses the most recent prior settled rate when present in history.
+            prev_rate = hist.get(ts - hour_ms)
+            decision_rate = prev_rate if (prev_rate is not None and math.isfinite(prev_rate) and abs(prev_rate) > 0) else rate_t
+            sgn_t = -1.0 if decision_rate > 0 else 1.0
+            settled_fund_bps = (-sgn_t) * rate_t * 1e4
             pre = sgn_t * (p0_open - p_pre[0]) / p_pre[0] * 1e4
             p1 = sgn_t * (p_post1[1] - p0_open) / p0_open * 1e4
             p5 = sgn_t * (p_post5[1] - p0_open) / p0_open * 1e4
+            # Exact single-base price return from T-5m entry open (p_pre[0]) to T+1m/T+5m exit close
+            # avoids phantom arithmetic compounding gain when pre and post use different denominators.
+            hold_1m = sgn_t * (p_post1[1] - p_pre[0]) / p_pre[0] * 1e4
+            hold_5m = sgn_t * (p_post5[1] - p_pre[0]) / p_pre[0] * 1e4
             pre_5m.append(pre)
             post_1m.append(p1)
             post_5m.append(p5)
-            cap_1m.append(abs(rate_t) * 1e4 + pre + p1)
-            cap_5m.append(abs(rate_t) * 1e4 + pre + p5)
+            cap_1m.append(settled_fund_bps + hold_1m)
+            cap_5m.append(settled_fund_bps + hold_5m)
 
     if not post_1m:
         return None
@@ -584,8 +595,15 @@ async def run_liquidation_and_funding_alpha_scan(
                         json_body={"type": "fundingHistory", "coin": p["coin"], "startTime": start_ms, "endTime": now_ms},
                     )
                     history = parse_funding_history(fh.json() if fh is not None and fh.status_code == 200 else [])
+                    raw_candles = r.json() or []
+                    closed_candles = [
+                        c
+                        for c in raw_candles
+                        if isinstance(c, dict)
+                        and int(c.get("T") if c.get("T") is not None else (int(c.get("t", 0)) + 59_999)) < now_ms
+                    ]
                     return compute_hourly_settlement_microstructure(
-                        r.json() or [],
+                        closed_candles,
                         coin=p["coin"],
                         mark_px=p["mark_px"],
                         open_interest_usd=p["oi_usd"],

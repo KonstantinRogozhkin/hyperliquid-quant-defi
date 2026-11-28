@@ -67,12 +67,15 @@ def apply_alo_fill_rate_throttle(
     *,
     target_fill_pct: float = 85.0,
     halt_fill_pct: float = 70.0,
+    renormalize: bool = False,
 ) -> list[MetamodelSleeve]:
     """Scale down high-turnover ``hl_xs_price_reversal_mom`` sleeves when live ALO fill rate degrades.
 
     Operationalizes the Monte Carlo stress finding: ``xs_rev`` requires >=85% passive ALO fill rate
     to stay profitable Ex-INIT, and breaks below ~70%. Between ``target_fill_pct`` and ``halt_fill_pct``,
-    turnover-sensitive sleeves scale linearly toward zero and remaining weights re-normalize.
+    turnover-sensitive sleeves scale linearly toward zero. By default (``renormalize=False``), the
+    throttled weight stays in cash so low-turnover sleeves (``carry``) are never leveraged above their
+    risk cap; if all sleeves are throttled to zero, returns ``[]`` (flat).
     """
     if observed_alo_fill_rate_pct is None or not math.isfinite(observed_alo_fill_rate_pct):
         return sleeves
@@ -84,10 +87,12 @@ def apply_alo_fill_rate_throttle(
     for sl in sleeves:
         w = sl.weight * rev_scale if sl.spec.family == "hl_xs_price_reversal_mom" else sl.weight
         if w > 1e-6:
-            adjusted.append(MetamodelSleeve(spec=sl.spec, weight=w))
+            adjusted.append(MetamodelSleeve(spec=sl.spec, weight=round(w, 6)))
     tot = sum(s.weight for s in adjusted)
     if tot <= 1e-9:
-        return sleeves
+        return []
+    if not renormalize:
+        return adjusted
     return [MetamodelSleeve(spec=s.spec, weight=round(s.weight / tot, 6)) for s in adjusted]
 
 

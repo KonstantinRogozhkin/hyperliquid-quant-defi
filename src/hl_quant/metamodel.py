@@ -178,7 +178,7 @@ def build_metamodel(
     max_total: int = 8,
     target_vol_annual: float = 0.12,
     max_leverage: float = 3.0,
-    vol_target_cost_bps: float = 0.0,
+    vol_target_cost_bps: float = 2.0,
     vol_target_stressed_cost_bps: float = 5.0,
 ) -> MetamodelResult:
     """Select orthogonal alphas & fit weights strictly on Dev; audit once on untouched Holdout."""
