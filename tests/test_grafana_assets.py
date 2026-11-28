@@ -55,6 +55,11 @@ def _sample_full_metrics_names() -> set[str]:
             "free_margin_usd": 847.0,
             "drawdown_pct": 1.4,
             "drawdown_headroom_pct": 3.6,
+            "peak_equity_usd": 1006.0,
+            "drawdown_from_peak_pct": 1.4,
+            "max_drawdown_pct": 5.8,
+            "capital_loss_pct": 0.8,
+            "capital_floor_headroom_pct": 9.2,
             "gross_leverage": 0.37,
             "open_positions": 1,
             "unrealized_pnl_mark_usd": -13.0,
@@ -199,7 +204,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     assert len(groups) == 2
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
-    assert len(crit_rules) == 11
+    assert len(crit_rules) == 12
     assert len(warn_rules) == 12
     for grp in groups:
         for rule in grp["rules"]:
@@ -208,7 +213,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
                 assert m in emitted, f"Prometheus alert '{rule['alert']}' references unknown metric '{m}'"
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
-    assert len(graf["groups"][0]["rules"]) == 11
+    assert len(graf["groups"][0]["rules"]) == 12
     assert len(graf["groups"][1]["rules"]) == 12
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]

@@ -52,6 +52,13 @@ def main(
     output_json: Path = typer.Option(ROOT / "data/paper/hl_testnet_risk/latest.json", help="Atomic risk snapshot output"),
     audit_log: Path | None = typer.Option(None, help="Optional executor audit log (defaults to hwm_state.parent / hl_testnet_audit.jsonl)"),
     mm_audit_log: Path | None = typer.Option(None, help="Optional MM audit log (defaults to hwm_state.parent / hl_mm_testnet/mm_audit.jsonl)"),
+    drawdown_state: Path | None = typer.Option(
+        None,
+        help="Probe-owned all-time peak/max-drawdown tracker (defaults to hwm_state.parent / hl_testnet_drawdown.json)",
+    ),
+    max_capital_loss_pct: float = typer.Option(
+        ex.RiskLimits().max_capital_loss_pct, help="Executor capital-floor limit, for headroom reporting only"
+    ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
@@ -188,13 +195,36 @@ def main(
         target_weights=target_weights,
         foreign_coins=mm_coin_set,
     )
+    pre_reanchor_hwm = 0.0
     if hwm_state.is_file():
         try:
             hwm_raw = json.loads(hwm_state.read_text(encoding="utf-8"))
             if isinstance(hwm_raw, dict) and hwm_raw.get("reanchored_at_ms") is not None:
                 snapshot["hwm_reanchored_at_ms"] = int(hwm_raw["reanchored_at_ms"])
+            if isinstance(hwm_raw, dict):
+                pre_reanchor_hwm = float(hwm_raw.get("pre_reanchor_hwm_usd") or 0.0)
         except Exception:
             pass
+    # All-time peak / true max drawdown: the executor HWM is re-anchored after a flatten cooldown,
+    # so it cannot serve as a historical maximum.
+    eff_audit = audit_log if audit_log is not None else (hwm_state.parent / "hl_testnet_audit.jsonl")
+    dd_state = drawdown_state if drawdown_state is not None else (hwm_state.parent / "hl_testnet_drawdown.json")
+    tracker_eq = oracle_eq if (math.isfinite(oracle_eq) and oracle_eq > 0.0) else account.equity_usd
+    pre_reanchor_hwm = pre_reanchor_hwm if math.isfinite(pre_reanchor_hwm) else 0.0
+    snapshot.update(
+        risk.update_drawdown_tracker(
+            dd_state,
+            equity_usd=tracker_eq,
+            cur_net_flow_usd=cur_net_flow,
+            seed_peak_usd=max(stored_hwm, pre_reanchor_hwm),
+            seed_max_drawdown_pct=risk.max_audit_drawdown_pct(eff_audit),
+            now_ms=account.observed_at_ms,
+        )
+    )
+    capital_base = cur_net_flow if cur_net_flow is not None else raw_prev_net_flow
+    snapshot.update(
+        risk.capital_floor_fields(tracker_eq, capital_base, max_capital_loss_pct=max_capital_loss_pct)
+    )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     tmp = output_json.with_name(f".{output_json.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:

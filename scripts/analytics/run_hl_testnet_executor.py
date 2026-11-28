@@ -74,6 +74,10 @@ def main(
     allow_only_isolated: bool = typer.Option(False, help="Allow opening exchange onlyIsolated/strictIsolated coins"),
     default_isolated_leverage: int = typer.Option(2, help="Safe leverage cap for isolated-only coins when enabled"),
     default_cross_leverage: int = typer.Option(3, help="Default cross-margin leverage applied before new entries"),
+    max_capital_loss_pct: float = typer.Option(
+        10.0,
+        help="Flatten and stay halted once equity is this % below net deposited capital (never re-anchored; 0 disables)",
+    ),
     neutralize_net: bool = typer.Option(True, help="Re-center HL weights to dollar-neutral for single-venue Testnet"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
     audit_log: Path | None = typer.Option(
@@ -100,6 +104,7 @@ def main(
         allow_only_isolated=allow_only_isolated,
         default_isolated_leverage=default_isolated_leverage,
         default_cross_leverage=default_cross_leverage,
+        max_capital_loss_pct=max_capital_loss_pct,
     )
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)
@@ -263,6 +268,8 @@ def main(
             net_external_flow_usd=cur_net_flow,
             persist=bool(execute_testnet and ex.hwm_persist_allowed(cur_net_flow, raw_prev_net_flow)),
         )
+    # Capital-floor base: net external capital; on a ledger outage fall back to the last stored baseline.
+    capital_base = cur_net_flow if cur_net_flow is not None else raw_prev_net_flow
     ratchet_eq = oracle_eq if (math.isfinite(oracle_eq) and oracle_eq > 0.0) else 0.0
     hwm = max(stored_hwm, ratchet_eq)
     eff_audit_log = audit_log if audit_log is not None else ((hwm_state.parent / "hl_testnet_audit.jsonl") if execute_testnet else None)
@@ -283,6 +290,7 @@ def main(
         foreign_coins=foreign_coin_set,
         orphan_target_weights=intended_targets,
         oracle_equity_usd=oracle_eq,
+        capital_base_usd=capital_base,
     )
     if execute_testnet and account_addr and math.isfinite(account.equity_usd) and account.equity_usd > 0.0 and hwm > 0.0:
         if ex.hwm_persist_allowed(cur_net_flow, ex.load_hwm_net_flow(hwm_state)):

@@ -14,7 +14,9 @@ and ``oracle`` (closer to the strategy's economic exposure).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import math
+from pathlib import Path
 import time
 from typing import Any
 
@@ -258,4 +260,140 @@ def build_risk_snapshot(
         "unknown_books": unknown_books,
         "open_orders": len(account.open_orders),
         "per_coin": per_coin,
+    }
+
+
+def capital_floor_fields(
+    equity_usd: float,
+    capital_base_usd: float | None,
+    *,
+    max_capital_loss_pct: float = ex.RiskLimits().max_capital_loss_pct,
+) -> dict[str, float]:
+    """Cumulative loss vs net external capital and headroom to the executor ``capital_floor`` gate.
+
+    Empty when the capital base is unknown (ledger unreadable and no stored baseline).
+    """
+    loss = ex.capital_loss_pct(equity_usd, capital_base_usd)
+    if loss is None:
+        return {}
+    out = {
+        "capital_base_usd": round(float(capital_base_usd or 0.0), 6),
+        "capital_loss_pct": round(loss, 4),
+        "capital_floor_loss_pct": float(max_capital_loss_pct),
+    }
+    if max_capital_loss_pct > 0:
+        out["capital_floor_headroom_pct"] = round(max(0.0, float(max_capital_loss_pct) - loss), 4)
+    return out
+
+
+def max_audit_drawdown_pct(audit_log_path: Path | None) -> float:
+    """Largest ``drawdown_pct`` the executor ever logged on a live (non dry-run) cycle (0.0 if none)."""
+    if audit_log_path is None or not audit_log_path.is_file():
+        return 0.0
+    best = 0.0
+    try:
+        lines = audit_log_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0.0
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+            if not isinstance(rec, dict) or rec.get("mode") == "dry_run":
+                continue
+            val = float(rec.get("drawdown_pct"))
+        except (ValueError, TypeError):
+            continue
+        if math.isfinite(val):
+            best = max(best, val)
+    return best
+
+
+def load_drawdown_tracker(path: Path) -> dict[str, Any] | None:
+    """Read the probe-owned all-time drawdown tracker (``None`` when absent or unreadable)."""
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        peak = float(raw.get("peak_equity_usd"))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(peak) and peak > 0):
+        return None
+    return raw
+
+
+def _opt_finite(raw: Any) -> float | None:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def update_drawdown_tracker(
+    path: Path,
+    *,
+    equity_usd: float,
+    cur_net_flow_usd: float | None,
+    seed_peak_usd: float = 0.0,
+    seed_max_drawdown_pct: float = 0.0,
+    now_ms: int | None = None,
+    persist: bool = True,
+) -> dict[str, float]:
+    """Track the all-time flow-adjusted peak equity and the true maximum drawdown.
+
+    The executor's HWM is re-anchored after a drawdown flatten + cooldown (so trading can resume),
+    which makes "drawdown below HWM" useless as a *historical* maximum. This tracker keeps its own
+    peak that is only shifted by external deposits/withdrawals (same rules as the HWM, with its own
+    flow baseline) and never re-anchored. ``seed_*`` initialise a missing tracker, e.g. from the
+    pre-re-anchor HWM and the largest drawdown in the executor audit log.
+
+    While flow tracking is active but the ledger is unreadable (``cur_net_flow_usd is None``), an
+    unseen withdrawal would read as a drawdown, so nothing is ratcheted or persisted that cycle.
+    """
+    prev = load_drawdown_tracker(path)
+    if prev is not None:
+        peak = float(prev["peak_equity_usd"])
+        max_dd = max(0.0, _opt_finite(prev.get("max_drawdown_pct")) or 0.0)
+        base_flow = _opt_finite(prev.get("net_external_flow_usd"))
+        peak = ex.flow_adjusted_high_water_mark(
+            peak,
+            base_flow if base_flow is not None else cur_net_flow_usd,
+            cur_net_flow_usd,
+            current_equity_usd=equity_usd,
+            pre_flow_equity_usd=_opt_finite(prev.get("last_equity_usd")),
+        )
+    else:
+        peak = max(0.0, _opt_finite(seed_peak_usd) or 0.0)
+        max_dd = max(0.0, _opt_finite(seed_max_drawdown_pct) or 0.0)
+        base_flow = None
+    flows_ok = ex.hwm_persist_allowed(cur_net_flow_usd, base_flow)
+    eq_ok = math.isfinite(equity_usd) and equity_usd > 0
+    if eq_ok and flows_ok:
+        peak = max(peak, float(equity_usd))
+    dd = ex.drawdown_pct(float(equity_usd), peak) if (eq_ok and peak > 0) else 0.0
+    if flows_ok:
+        max_dd = max(max_dd, dd)
+    if persist and eq_ok and flows_ok and peak > 0:
+        payload: dict[str, Any] = {
+            "peak_equity_usd": float(peak),
+            "max_drawdown_pct": float(max_dd),
+            "last_equity_usd": float(equity_usd),
+            "updated_at_ms": int(now_ms if now_ms is not None else time.time() * 1000),
+        }
+        if cur_net_flow_usd is not None and math.isfinite(cur_net_flow_usd):
+            payload["net_external_flow_usd"] = float(cur_net_flow_usd)
+        ex._atomic_write_json(path, payload)
+    return {
+        "peak_equity_usd": round(peak, 6),
+        "drawdown_from_peak_pct": round(dd, 4),
+        "max_drawdown_pct": round(max_dd, 4),
     }
