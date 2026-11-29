@@ -851,7 +851,7 @@ def _build_go_live_gate(
                 "Verified (trade-only)"
                 if any(
                     isinstance(r, dict) and r.get("mode") != "dry_run" and r.get("is_agent_wallet") is True
-                    for r in (ov.get("testnet_audit") or [])
+                    for r in (ov.get("testnet_audit_recent") or ov.get("testnet_audit") or [])
                 )
                 else "Not verified yet"
             ),
@@ -859,18 +859,18 @@ def _build_go_live_gate(
                 "Подтверждён (trade-only)"
                 if any(
                     isinstance(r, dict) and r.get("mode") != "dry_run" and r.get("is_agent_wallet") is True
-                    for r in (ov.get("testnet_audit") or [])
+                    for r in (ov.get("testnet_audit_recent") or ov.get("testnet_audit") or [])
                 )
                 else "Не подтверждён"
             ),
             "passed": any(
                 isinstance(r, dict) and r.get("mode") != "dry_run" and r.get("is_agent_wallet") is True
-                for r in (ov.get("testnet_audit") or [])
+                for r in (ov.get("testnet_audit_recent") or ov.get("testnet_audit") or [])
             ),
             "progress_pct": 100.0
             if any(
                 isinstance(r, dict) and r.get("mode") != "dry_run" and r.get("is_agent_wallet") is True
-                for r in (ov.get("testnet_audit") or [])
+                for r in (ov.get("testnet_audit_recent") or ov.get("testnet_audit") or [])
             )
             else 0.0,
         },
@@ -1459,7 +1459,17 @@ def build_payback_payload(
                 ap_rt_pb = (autopilot.get("risk_telemetry") or {}) if isinstance(autopilot, dict) else {}
                 eff_tier0_apr = max(0.0, _sf(ap_rt_pb.get("tier0_lending_apr_pct"), 5.0))
                 t0_dir_daily = alloc_usd * (eff_tier0_apr / 100.0) / 365.0
-                t0_dir_earned = t0_dir_daily * ap_days if (ap_ticks_df is not None and not ap_ticks_df.empty) else 0.0
+                if isinstance(autopilot, dict) and "cum_tier0_lending_yield_usd" in autopilot:
+                    t0_dir_earned = max(0.0, _sf(autopilot.get("cum_tier0_lending_yield_usd"), 0.0))
+                    t0_first_ms = int(_sf(autopilot.get("tier0_lending_first_ts_ms"), 0.0))
+                    t0_hours_held = (
+                        max(0.0, (now.timestamp() * 1000.0 - t0_first_ms) / 3_600_000.0)
+                        if t0_first_ms > 0
+                        else 0.0
+                    )
+                else:
+                    t0_dir_earned = 0.0
+                    t0_hours_held = 0.0
                 ap_gross_daily += t0_dir_daily
                 ap_earned_carry += t0_dir_earned
                 ap_reserve_ntl += alloc_usd
@@ -1472,7 +1482,7 @@ def build_payback_payload(
                         "symbol": f"Tier-0 Lending ({(alloc_usd / max(ap_eq, 1.0)) * 100.0:.1f}%)",
                         "direction": "HyperEVM Stable Lending Reserve",
                         "notional_usd": round(alloc_usd, 2),
-                        "hours_held": round(ap_days * 24.0, 1),
+                        "hours_held": round(t0_hours_held, 1),
                         "entry_plus_exit_cost_usd": 0.0,
                         "earned_carry_usd": round(t0_dir_earned, 2),
                         "basis_mtm_usd": 0.0,

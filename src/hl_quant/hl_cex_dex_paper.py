@@ -205,11 +205,16 @@ def run_cex_dex_paper_tick(
 
         if cex_quotes_by_venue is None:
             assert http_client is not None
+            held_okx_coins = [
+                c
+                for c, p in (state.get("positions") or {}).items()
+                if isinstance(p, dict) and str(p.get("cex_venue") or "") == "okx"
+            ]
             cex_maps: dict[str, dict[str, cds.DexMarketQuote]] = {}
             for v, fn in (
                 ("binance", cex.fetch_binance_live_quotes),
                 ("bybit", cex.fetch_bybit_live_quotes),
-                ("okx", lambda c: cex.fetch_okx_live_quotes(c, coins=hl_map.keys())),
+                ("okx", lambda c: cex.fetch_okx_live_quotes(c, coins=hl_map.keys(), held_coins=held_okx_coins)),
             ):
                 try:
                     cex_maps[v] = fn(http_client)
@@ -218,11 +223,19 @@ def run_cex_dex_paper_tick(
         else:
             cex_maps = {str(k).lower(): dict(v) for k, v in cex_quotes_by_venue.items()}
 
+        okx_ct_vals: dict[str, float] | None = None
+
         def _default_book(venue: str, coin_or_sym: str, coin: str = "") -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+            nonlocal okx_ct_vals
             assert http_client is not None
             if venue == "hyperliquid":
                 return cds.fetch_dex_l2_book(http_client, "hyperliquid", coin_or_sym)
-            return cex.fetch_cex_l2_book(http_client, venue, coin_or_sym, hl_coin=coin or None)
+            ct_val: float | None = None
+            if venue == "okx":
+                if okx_ct_vals is None:
+                    okx_ct_vals = cex.fetch_okx_swap_ct_vals(http_client)
+                ct_val = okx_ct_vals.get(coin_or_sym)
+            return cex.fetch_cex_l2_book(http_client, venue, coin_or_sym, hl_coin=coin or None, ct_val=ct_val)
 
         get_book = book_fetcher or _default_book
 
@@ -300,17 +313,17 @@ def run_cex_dex_paper_tick(
             basis_pnl = hl_pnl + cex_pnl
 
             live_dir_apr = hl_sign * (cq.funding_apr_pct - hl_q.funding_apr_pct)
-            # Note: hl_sign == -1 means short HL (earns +hl_apr, pays +cex_apr -> -1*(cex-hl) = hl-cex)
-            live_dir_rate_h = hl_sign * (cq.funding_rate_h - hl_q.funding_rate_h)
-            avg_ntl = 0.5 * (hl_ntl + cex_ntl)
-            fund_pnl = avg_ntl * live_dir_rate_h * pos_dt_h
+            # Note: hl_sign == -1 means short HL (earns +hl_rate) & long CEX (pays +cex_rate)
+            hl_fund_leg = (-hl_sign) * hl_ntl * hl_q.funding_rate_h * pos_dt_h
+            cex_fund_leg = hl_sign * cex_ntl * cq.funding_rate_h * pos_dt_h
+            fund_pnl = hl_fund_leg + cex_fund_leg
 
             pos["last_hl_px"] = hl_q.mark_px
             pos["last_cex_px"] = cq.mark_px
             pos["hl_notional_usd"] = round(max(1.0, hl_ntl * (hl_q.mark_px / p0_hl)) if p0_hl > 0 else hl_ntl, 4)
             pos["cex_notional_usd"] = round(max(1.0, cex_ntl * (cq.mark_px / p0_cex)) if p0_cex > 0 else cex_ntl, 4)
-            pos["hl_margin_usd"] = round(max(0.0, _f(pos.get("hl_margin_usd")) + hl_pnl + (hl_sign * hl_ntl * hl_q.funding_rate_h * pos_dt_h)), 4)
-            pos["cex_margin_usd"] = round(max(0.0, _f(pos.get("cex_margin_usd")) + cex_pnl + ((-hl_sign) * cex_ntl * cq.funding_rate_h * pos_dt_h)), 4)
+            pos["hl_margin_usd"] = round(max(0.0, _f(pos.get("hl_margin_usd")) + hl_pnl + hl_fund_leg), 4)
+            pos["cex_margin_usd"] = round(max(0.0, _f(pos.get("cex_margin_usd")) + cex_pnl + cex_fund_leg), 4)
             pos["margin_locked_usd"] = round(pos["hl_margin_usd"] + pos["cex_margin_usd"], 4)
             pos["hours_held"] = round(_f(pos.get("hours_held")) + pos_dt_h, 2)
             pos["live_spread_apr_pct"] = round(live_dir_apr, 2)
@@ -419,6 +432,61 @@ def run_cex_dex_paper_tick(
                     del positions[coin]
                     closed_this_tick.add(coin)
 
+            # 3b. Dynamic post-MTM <= max_single_cex_venue_share rebalance
+            while True:
+                cur_eq_cap = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+                cap_limit = cur_eq_cap * cfg.max_single_cex_venue_share
+                breached_venue = ""
+                for v_chk in CEX_VENUES:
+                    v_locked = sum(
+                        _f(p.get("cex_margin_usd"))
+                        for p in positions.values()
+                        if str(p.get("cex_venue") or "") == v_chk
+                    )
+                    if v_locked > cap_limit + 1e-6:
+                        breached_venue = v_chk
+                        break
+                if not breached_venue:
+                    break
+                v_cands = [
+                    (c_name, p_obj)
+                    for c_name, p_obj in positions.items()
+                    if str(p_obj.get("cex_venue") or "") == breached_venue
+                ]
+                if not v_cands:
+                    break
+                trim_coin, trim_pos = min(
+                    v_cands,
+                    key=lambda item: (_f(item[1].get("live_spread_apr_pct")), item[0]),
+                )
+                leg_ntl = 0.5 * (_f(trim_pos.get("hl_notional_usd")) + _f(trim_pos.get("cex_notional_usd")))
+                exit_cost = leg_ntl * (cfg.one_way_total_bps + 2.0) / 1e4
+                tick_costs_usd += exit_cost
+                released = _f(trim_pos.get("margin_locked_usd")) - exit_cost
+                free_cash = round(free_cash + released, 4)
+                tot_cost = _f(trim_pos.get("cum_cost_usd")) + exit_cost
+                gross_cb = _f(trim_pos.get("cum_funding_usd")) + _f(trim_pos.get("cum_basis_mtm_usd"))
+                paid_back = gross_cb >= tot_cost
+                state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
+                if paid_back:
+                    state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
+                trade_rows.append(
+                    {
+                        "tick_ms": ts_ms,
+                        "observed_at_utc": obs_utc,
+                        "action": "CLOSE",
+                        "coin": trim_coin,
+                        "cex_venue": breached_venue,
+                        "notional_usd": round(leg_ntl, 2),
+                        "cost_usd": round(exit_cost, 4),
+                        "final_net_pnl_usd": round(gross_cb - tot_cost, 4),
+                        "paid_back": paid_back,
+                        "reason": "cex_venue_cap_rebalance",
+                    }
+                )
+                del positions[trim_coin]
+                closed_this_tick.add(trim_coin)
+
         # 4. Update persistence streaks & open new entries respecting <=25% single CEX cap
         if not nav_guard_triggered:
             qual_keys: set[str] = set()
@@ -463,8 +531,11 @@ def run_cex_dex_paper_tick(
                 if per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_single_cex_venue_share * 0.995:
                     continue
 
-                hb, ha = get_book("hyperliquid", coin)
-                cb, ca = get_book(v, r["cex_raw_symbol"], coin)
+                try:
+                    hb, ha = get_book("hyperliquid", coin)
+                    cb, ca = get_book(v, r["cex_raw_symbol"], coin)
+                except Exception:
+                    continue
                 exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                     hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cfg.slot_notional_usd
                 )

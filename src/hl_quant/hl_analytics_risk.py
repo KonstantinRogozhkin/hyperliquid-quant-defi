@@ -1970,7 +1970,8 @@ def _estimate_strategy_capacity(
                 if slip10 > 5.0:
                     continue
                 pairs += 1
-                total += 50_000.0 if bool(r.get("depth_50k_ok")) else 15_000.0
+                slip50 = _f(r.get("l2_slip_50k_bps"), 99.0)
+                total += 50_000.0 if (bool(r.get("depth_50k_ok")) and slip50 <= 5.0) else 10_000.0
                 if pairs >= 10:
                     break
             if total > 0.0:
@@ -1981,7 +1982,7 @@ def _estimate_strategy_capacity(
             note = "Default Cross-DEX L2 cap"
     elif strategy_id == "hip3_paper":
         snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
-        opps = (snap or {}).get("opportunities") if isinstance(snap, dict) else None
+        opps = ((snap or {}).get("cross_builder_opps") or (snap or {}).get("opportunities")) if isinstance(snap, dict) else None
         if isinstance(opps, list) and opps:
             total = 0.0
             pairs = 0
@@ -2060,7 +2061,7 @@ def compute_strategy_readiness_and_capacity(
     exec_score = max(0.0, 100.0 - 20.0 * max(0, int(nav_guard_triggers)))
     if sid == "testnet_alo_live":
         attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
-        fill_rate = _f(attr.get("alo_fill_rate_pct"), -1.0)
+        fill_rate = _f(attr.get("real_alo_fill_rate_pct", attr.get("alo_fill_rate_pct")), -1.0)
         if fill_rate >= 0.0:
             exec_score = round(0.5 * exec_score + 0.5 * _clamp_0_100(fill_rate), 1)
     elif sid == "metamodel":
@@ -2077,12 +2078,27 @@ def compute_strategy_readiness_and_capacity(
     }
     st = _read_json(state_map[sid]) if sid in state_map else None
     if isinstance(st, dict):
-        carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_hlp_yield_usd"))
-        costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
-        if costs > 0.0:
-            payback_score = _linear_score(carry / costs, 0.25, 1.5)
-        elif _f(row.get("share_price_net"), 1.0) >= 1.0:
-            payback_score = 75.0
+        if sid == "autopilot":
+            reb_cost = abs(_f(st.get("cum_rebalance_cost_usd")))
+            costs = abs(reb_cost + _f(st.get("cum_mgmt_fee_usd")) + _f(st.get("cum_perf_fee_usd")))
+            gross_eq = _f(st.get("gross_equity_usd"), _f(st.get("equity_usd")))
+            start_cap = _f(st.get("starting_capital_usd"), 250_000.0)
+            realized_gross_gain = (
+                (gross_eq - start_cap) + reb_cost
+                if gross_eq > 0.0
+                else _f(st.get("cum_tier0_lending_yield_usd"))
+            )
+            if costs > 0.0:
+                payback_score = _linear_score(max(0.0, realized_gross_gain) / costs, 0.25, 1.5)
+            elif _f(row.get("share_price_net"), 1.0) >= 1.0:
+                payback_score = 75.0
+        else:
+            carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_hlp_yield_usd"))
+            costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
+            if costs > 0.0:
+                payback_score = _linear_score(carry / costs, 0.25, 1.5)
+            elif _f(row.get("share_price_net"), 1.0) >= 1.0:
+                payback_score = 75.0
 
     # 6. Track Record & Data Hygiene (10%)
     track_record_score = _clamp_0_100(days / 14.0 * 100.0)

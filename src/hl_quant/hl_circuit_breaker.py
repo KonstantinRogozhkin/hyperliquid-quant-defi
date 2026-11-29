@@ -90,16 +90,43 @@ def evaluate_global_circuit_breaker(
                 severity = "degraded"
             reasons.append({"source": "testnet_risk", "code": "mark_oracle_divergence", "detail": f"dev={dev_pct:.2f}%"})
 
-    # 2. On-Chain H6 Stress Regime
+    # 2. On-Chain H6 Stress Regime (real hl_onchain_event_alpha h6_events + legacy regime fallback)
     if cfg.halt_on_h6_critical:
         oc = _read_json(data_root / "hl_onchain_events" / "latest_snapshot.json")
         if isinstance(oc, dict):
-            h6 = oc.get("h6_regime") or oc.get("funding_regime") or {}
-            regime = str((h6.get("regime") if isinstance(h6, dict) else None) or oc.get("h6_stress_regime") or "").upper()
-            if regime in ("CRITICAL", "EXTREME_STRESS", "HALT"):
+            h6_events = oc.get("h6_events")
+            critical_ev = None
+            if isinstance(h6_events, list):
+                for ev in h6_events:
+                    if not isinstance(ev, dict):
+                        continue
+                    st_type = str(ev.get("stress_type") or "").upper()
+                    if bool(ev.get("alert")) and st_type in ("CRASH_BOOK_STRESS", "ORACLE_DECOUPLING"):
+                        critical_ev = st_type
+                        break
+            if critical_ev:
                 if severity == "ok":
                     severity = "degraded"
-                reasons.append({"source": "onchain_events", "code": "h6_critical_stress", "detail": f"regime={regime}"})
+                reasons.append(
+                    {
+                        "source": "onchain_events",
+                        "code": "h6_critical_stress",
+                        "detail": f"stress_type={critical_ev}",
+                    }
+                )
+            else:
+                h6 = oc.get("h6_regime") or oc.get("funding_regime") or {}
+                regime = str(
+                    (h6.get("regime") if isinstance(h6, dict) else None)
+                    or oc.get("h6_stress_regime")
+                    or ""
+                ).upper()
+                if regime in ("CRITICAL", "EXTREME_STRESS", "HALT"):
+                    if severity == "ok":
+                        severity = "degraded"
+                    reasons.append(
+                        {"source": "onchain_events", "code": "h6_critical_stress", "detail": f"regime={regime}"}
+                    )
 
     # 3. Autopilot NAV Guard
     if cfg.halt_on_autopilot_nav_guard:
@@ -150,19 +177,16 @@ def evaluate_global_circuit_breaker(
 
 
 def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None) -> tuple[bool, str]:
-    """Fast read-only check whether new risk-increasing entries are halted."""
+    """Fast read-only check whether new risk-increasing entries are halted.
+
+    Only ``evaluate_global_circuit_breaker`` (after observing clean underlying signals AND
+    ``ts_ms >= cooldown_until_ms``) or ``clear_circuit_breaker`` clears a tripped latch.
+    """
+    _ = now_ms  # kept for caller compatibility
     if data_root is None:
         return False, ""
     cb = _read_json(data_root / "circuit_breaker.json")
     if not isinstance(cb, dict) or not cb.get("tripped"):
-        return False, ""
-    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-    if (
-        not cb.get("manual_ack_required")
-        and cb.get("severity") == "degraded"
-        and int(_f(cb.get("cooldown_until_ms"))) > 0
-        and ts_ms > int(_f(cb.get("cooldown_until_ms")))
-    ):
         return False, ""
     reasons = cb.get("reasons") or []
     codes = ",".join(str(r.get("code") or "tripped") for r in reasons if isinstance(r, dict)) or str(cb.get("severity") or "halted")
