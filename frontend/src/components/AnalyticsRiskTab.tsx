@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
+import { StrategyDetailModal } from "./StrategyDetailModal";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { useLang } from "../i18n";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
@@ -80,6 +81,7 @@ export function AnalyticsRiskTab({
   const [rebaseWindow, setRebaseWindow] = useState<boolean>(true);
   const [hiddenSeries, setHiddenSeries] = useState<Record<string, boolean>>({});
   const [showMethodology, setShowMethodology] = useState<boolean>(false);
+  const [detailStrategyId, setDetailStrategyId] = useState<string | null>(null);
 
   const factors = useMemo(() => Object.keys(analytics?.market_exposure ?? {}), [analytics]);
   const [selectedFactor, setSelectedFactor] = useState<string>("BTC");
@@ -565,7 +567,18 @@ export function AnalyticsRiskTab({
                 return (
                   <tr key={r.id}>
                     <td>
-                      <strong>{r.name}</strong>
+                      {r.is_benchmark ? (
+                        <strong>{r.name}</strong>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "2px 8px", textAlign: "left" }}
+                          onClick={() => setDetailStrategyId(r.id)}
+                        >
+                          <strong>{r.name}</strong>
+                        </button>
+                      )}
                       <div className="section-sub">{feeLabel(r.fee_schedule)}</div>
                     </td>
                     <td>
@@ -1155,6 +1168,12 @@ export function AnalyticsRiskTab({
           )}
         </div>
       </section>
+      {detailStrategyId && (
+        <StrategyDetailModal
+          strategyId={detailStrategyId}
+          onClose={() => setDetailStrategyId(null)}
+        />
+      )}
     </div>
   );
 }

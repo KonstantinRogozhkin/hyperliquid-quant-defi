@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Any
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 import pandas as pd
@@ -708,6 +708,47 @@ def create_app(
                 "artifact_freshness": collect_artifact_freshness(resolved_data_root),
             },
         )
+
+    @app.get("/api/v1/strategies/{strategy_id}")
+    def strategy_detail(strategy_id: str, response: Response) -> dict[str, Any]:
+        from hl_quant.hl_strategy_updates import build_strategy_detail_payload
+
+        _no_store(response)
+        payload = _cached_subroute(
+            f"strategy_detail:{strategy_id}",
+            lambda: build_strategy_detail_payload(resolved_data_root, strategy_id),
+        )
+        if payload is None:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        return payload
+
+    @app.get("/api/v1/strategies/{strategy_id}/export.csv")
+    def strategy_export_csv(strategy_id: str) -> Response:
+        from hl_quant.hl_strategy_updates import render_strategy_csv
+
+        csv_body = render_strategy_csv(resolved_data_root, strategy_id)
+        if csv_body is None:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        return Response(
+            content=csv_body,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{strategy_id}.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/api/v1/updates")
+    def strategy_updates(
+        response: Response,
+        strategy_id: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        from hl_quant.hl_strategy_updates import build_strategy_updates_feed
+
+        _no_store(response)
+        items = build_strategy_updates_feed(resolved_data_root, strategy_id=strategy_id, limit=min(max(limit, 1), 200))
+        return {"updates": items}
 
     return app
 
