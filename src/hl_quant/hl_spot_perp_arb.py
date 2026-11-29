@@ -1117,15 +1117,16 @@ def run_spot_perp_paper_tick(
                 else:
                     col_apr = max(_f((ys_in or {}).get("morpho_feusd_apy_pct")), cfg.default_lst_collateral_apr_pct)
                 col_yield = spot_notional * (col_apr / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
-                pos["spot_value_usd"] = round(float(pos["spot_value_usd"]) + col_yield, 4)
+                free_cash = round(free_cash + col_yield, 4)
                 pos["cum_collateral_yield_usd"] = round(float(pos.get("cum_collateral_yield_usd", 0.0)) + col_yield, 4)
+                pos["net_pnl_usd"] = round(float(pos["net_pnl_usd"]) + col_yield, 4)
                 tick_collateral_yield_usd += col_yield
 
         # 2b. Bounded NAV Sanity Guard (Neutral Trade circuit breaker). A jump is clamped once; if
         # it persists on a tick >= NAV_GUARD_CONFIRM_MS later it is accepted as genuine. A clamped
         # tick keeps ``last_tick_ms`` so the confirming tick re-accrues funding/HLP/basis over the
         # whole interval (nothing is lost and the ledger cannot freeze forever).
-        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_hlp_usd
+        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_hlp_usd + tick_collateral_yield_usd
         raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
         pending_raw = state.get("nav_guard_pending_ms")
         nav_guard_pending: int | None = int(pending_raw) if pending_raw else None

@@ -49,6 +49,17 @@ def test_w2_pr4_reconciliation_drift_trips_cb_golive_and_metrics(tmp_path: Path)
     assert rep_ok["ok"] is True
     assert rep_ok["total_pos_drift_usd"] == 0.0
 
+    # Also test reading real hl_testnet_risk/latest.json with list per_coin schema
+    tr_dir = tmp_path / "hl_testnet_risk"
+    tr_dir.mkdir(parents=True, exist_ok=True)
+    (tr_dir / "latest.json").write_text(
+        json.dumps({"equity_usd": 10_000.0, "per_coin": [{"coin": "ETH", "notional_usd": 3000.0}]}),
+        encoding="utf-8",
+    )
+    rep_from_risk = rec.run_reconciliation_tick(data_root=tmp_path, now_ms=t0, clearinghouse_state=clean_ch)
+    assert rep_from_risk["ok"] is True
+    assert rep_from_risk["total_pos_drift_usd"] == 0.0
+
     # Now inject a $500 position drift -> breaches $25 threshold, trips CB & Go-Live Gate
     rep_bad = rec.run_reconciliation_tick(
         data_root=tmp_path,
@@ -100,7 +111,7 @@ def test_w2_pr4_spot_perp_yield_bearing_collateral(tmp_path: Path):
                         "qty": 500.0,
                         "last_spot_px": 20.0,
                         "last_perp_px": 20.0,
-                        "spot_value_usd": 10_000.0,
+                        "spot_notional_usd": 10_000.0,
                         "perp_margin_usd": 10_000.0,
                         "entry_cost_usd": 0.0,
                         "cum_cost_usd": 0.0,

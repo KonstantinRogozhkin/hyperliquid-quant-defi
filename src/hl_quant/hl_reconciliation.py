@@ -134,7 +134,11 @@ def run_reconciliation_tick(
         if local_positions is None:
             loc_p: dict[str, float] = {}
             per_coin = risk.get("per_coin")
-            if isinstance(per_coin, dict):
+            if isinstance(per_coin, list):
+                for row in per_coin:
+                    if isinstance(row, dict) and row.get("coin"):
+                        loc_p[str(row["coin"])] = _f(row.get("signed_notional_usd", row.get("notional_usd")))
+            elif isinstance(per_coin, dict):
                 for c, row in per_coin.items():
                     if isinstance(row, dict):
                         loc_p[str(c)] = _f(row.get("signed_notional_usd", row.get("notional_usd")))
@@ -143,19 +147,20 @@ def run_reconciliation_tick(
     if clearinghouse_state is None:
         if not account_address:
             raise ValueError("account_address is required when clearinghouse_state is not provided")
+        from hl_quant import hl_testnet_executor as ex
+
         own_client = client is None
         http_client = client or httpx.Client(timeout=20.0)
         try:
-            resp = http_client.post(info_url, json={"type": "clearinghouseState", "user": account_address})
-            resp.raise_for_status()
-            ch = resp.json() if isinstance(resp.json(), dict) else {}
+            acct = ex.fetch_testnet_account(http_client, account_address)
+            ex_pos = {str(k): float(v) for k, v in acct.position_notional_usd.items()}
+            ex_eq = float(acct.equity_usd)
         finally:
             if own_client:
                 http_client.close()
     else:
-        ch = clearinghouse_state
+        ex_pos, ex_eq = _extract_exchange_state(clearinghouse_state)
 
-    ex_pos, ex_eq = _extract_exchange_state(ch)
     report = reconcile_ledger_vs_exchange(
         local_positions,
         float(local_equity_usd),
