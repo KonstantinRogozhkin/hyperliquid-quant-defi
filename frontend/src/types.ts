@@ -4,6 +4,46 @@ export interface BuildInfo {
   built_at: string;
 }
 
+export interface StrategyUpdateItem {
+  ts_ms: number;
+  observed_at_utc: string;
+  strategy_id: string;
+  category: string;
+  title_en: string;
+  title_ru: string;
+}
+
+export interface StrategyDetailPayload {
+  id: string;
+  name: string;
+  summary: LeaderboardRow;
+  mandate: {
+    max_leverage?: string;
+    max_dd_pct?: string;
+    venue_caps?: string;
+    redemption_window_en?: string;
+    redemption_window_ru?: string;
+    fee_structure?: string;
+  };
+  series: Array<{
+    date: string;
+    gross_share_price: number | null;
+    net_share_price: number | null;
+    phase: string;
+  }>;
+  positions: Array<Record<string, unknown>>;
+  liquidity_ladder?: {
+    total_usd: number;
+    t0_instant_usd: number;
+    t0_instant_pct: number;
+    t1h_liquid_usd: number;
+    t1h_liquid_pct: number;
+    t4d_locked_usd: number;
+    t4d_locked_pct: number;
+  } | null;
+  updates: StrategyUpdateItem[];
+}
+
 export interface ArtifactFreshness {
   exists: boolean;
   path: string;

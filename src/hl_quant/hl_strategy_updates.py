@@ -1,0 +1,272 @@
+"""Strategy Detail Cards, Updates Feed, and RFC-4180 CSV Export (Neutral Trade style)."""
+
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timezone
+import io
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from hl_quant import hl_analytics_risk as ar
+
+STRATEGY_MANDATES: dict[str, dict[str, Any]] = {
+    "autopilot": {
+        "max_leverage": "1.5x (weighted)",
+        "max_dd_pct": "5.0% (global circuit breaker)",
+        "venue_caps": "Tier-0 Lending >=10% · HLP <=10% · Crisis CTA <=5% · Single Sleeve <=40%",
+        "redemption_window_en": "T+0 (Tier-0 + cash) / T+1h (perps) / T+4d (HLP + Boros)",
+        "redemption_window_ru": "T+0 (Tier-0 + кэш) / T+1ч (перпы) / T+4д (HLP + Boros)",
+        "fee_structure": "1% annual mgmt + 10% HWM perf fee (quarterly)",
+    },
+    "spot_perp": {
+        "max_leverage": "2.0x Large / 1.5x Mid / 1.25x Small",
+        "max_dd_pct": "5.0%",
+        "venue_caps": "HyperCore Spot + Perp + 10% HLP + Boros Fixed Lock",
+        "redemption_window_en": "T+1h (or T+4d if Boros fixed-rate locked)",
+        "redemption_window_ru": "T+1ч (или T+4д при активном локе Boros)",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
+    "cross_dex": {
+        "max_leverage": "2.0x per leg",
+        "max_dd_pct": "5.0%",
+        "venue_caps": "Hyperliquid x Lighter x Extended (L2 <=5 bps)",
+        "redemption_window_en": "T+1h liquid unwind",
+        "redemption_window_ru": "T+1ч ликвидное закрытие",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
+    "cex_dex_paper": {
+        "max_leverage": "3.0x per leg",
+        "max_dd_pct": "5.0%",
+        "venue_caps": "<=25% margin per single CEX (OKX / Bybit / Binance)",
+        "redemption_window_en": "T+1h multi-venue unwind",
+        "redemption_window_ru": "T+1ч мультибиржевое закрытие",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
+    "stat_arb_paper": {
+        "max_leverage": "2.0x per leg",
+        "max_dd_pct": "5.0%",
+        "venue_caps": "Zero-beta HyperCore pairs (<=4 concurrent pairs)",
+        "redemption_window_en": "T+1h pair unwind",
+        "redemption_window_ru": "T+1ч закрытие пар",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
+    "hip3_paper": {
+        "max_leverage": "2.0x split-margin",
+        "max_dd_pct": "5.0%",
+        "venue_caps": "Clean HIP-3 cross-builder pairs (<=35 bps oracle div exit)",
+        "redemption_window_en": "T+1h builder unwind",
+        "redemption_window_ru": "T+1ч закрытие HIP-3",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
+    "metamodel": {
+        "max_leverage": "2.0x",
+        "max_dd_pct": "5.0% (Observation-only unless Sharpe >= 0.50)",
+        "venue_caps": "Hyperliquid x CEX shadow ledger (5 bps BBO drag)",
+        "redemption_window_en": "T+1h (Observation)",
+        "redemption_window_ru": "T+1ч (Наблюдение)",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
+    "testnet_alo_live": {
+        "max_leverage": "1.5x",
+        "max_dd_pct": "5.0% kill-switch / 10.0% capital floor",
+        "venue_caps": "Hyperliquid Testnet ALO post-only (hard-pinned)",
+        "redemption_window_en": "T+1h Testnet flatten",
+        "redemption_window_ru": "T+1ч закрытие Testnet",
+        "fee_structure": "Live Testnet ALO (0% fees)",
+    },
+}
+
+
+def _f(v: object, default: float = 0.0) -> float:
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _fmt_utc(ts_ms: int) -> str:
+    if ts_ms <= 0:
+        return ""
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def build_strategy_updates_feed(
+    data_root: Path,
+    *,
+    strategy_id: str | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """Aggregate chronological bilingual updates from circuit breaker, rebalances, and trades."""
+    events: list[dict[str, Any]] = []
+
+    cb = _read_json(data_root / "circuit_breaker.json")
+    if isinstance(cb, dict) and cb.get("evaluated_at_ms"):
+        tripped = bool(cb.get("tripped"))
+        reasons = ", ".join(str(r.get("code") or "") for r in (cb.get("reasons") or []) if isinstance(r, dict))
+        events.append(
+            {
+                "ts_ms": int(_f(cb.get("evaluated_at_ms"))),
+                "observed_at_utc": str(cb.get("evaluated_at_utc") or _fmt_utc(int(_f(cb.get("evaluated_at_ms"))))),
+                "strategy_id": "autopilot",
+                "category": "risk",
+                "title_en": f"Circuit Breaker: {'TRIPPED (' + reasons + ')' if tripped else 'Clear'}",
+                "title_ru": f"Стоп-кран: {'СРАБОТАЛ (' + reasons + ')' if tripped else 'Чисто'}",
+            }
+        )
+
+    rebal_p = data_root / "hl_autopilot" / "rebalances.parquet"
+    if rebal_p.is_file():
+        try:
+            df = pd.read_parquet(rebal_p).tail(30)
+            for _, r in df.iterrows():
+                ts_ms = int(_f(r.get("tick_ms")))
+                reason = str(r.get("reason") or "rebalance")
+                turn = _f(r.get("turnover_pct"))
+                events.append(
+                    {
+                        "ts_ms": ts_ms,
+                        "observed_at_utc": str(r.get("observed_at_utc") or _fmt_utc(ts_ms)),
+                        "strategy_id": "autopilot",
+                        "category": "rebalance",
+                        "title_en": f"Autopilot Rebalance ({reason}, turnover {turn:.1f}%)",
+                        "title_ru": f"Ребаланс Автопилота ({reason}, оборот {turn:.1f}%)",
+                    }
+                )
+        except Exception:
+            pass
+
+    trade_sources = [
+        ("spot_perp", data_root / "hl_spot_perp_paper" / "trades.parquet"),
+        ("cex_dex_paper", data_root / "hl_cex_dex_paper" / "trades.parquet"),
+        ("stat_arb_paper", data_root / "hl_stat_arb_paper" / "trades.parquet"),
+    ]
+    for sid, tpath in trade_sources:
+        if not tpath.is_file():
+            continue
+        try:
+            df = pd.read_parquet(tpath).tail(25)
+            for _, r in df.iterrows():
+                ts_ms = int(_f(r.get("tick_ms")))
+                act = str(r.get("action") or "TRADE")
+                sym = str(r.get("pair") or r.get("coin") or r.get("symbol") or "")
+                rsn = str(r.get("reason") or "")
+                events.append(
+                    {
+                        "ts_ms": ts_ms,
+                        "observed_at_utc": str(r.get("observed_at_utc") or _fmt_utc(ts_ms)),
+                        "strategy_id": sid,
+                        "category": "trade",
+                        "title_en": f"{act} {sym} ({rsn})".strip(),
+                        "title_ru": f"{act} {sym} ({rsn})".strip(),
+                    }
+                )
+        except Exception:
+            continue
+
+    risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
+    if isinstance(risk, dict) and risk.get("observed_at_ms"):
+        ts_ms = int(_f(risk.get("observed_at_ms")))
+        dd = _f(risk.get("drawdown_pct"))
+        events.append(
+            {
+                "ts_ms": ts_ms,
+                "observed_at_utc": str(risk.get("observed_at_utc") or _fmt_utc(ts_ms)),
+                "strategy_id": "testnet_alo_live",
+                "category": "regime",
+                "title_en": f"Testnet Risk Probe (DD {dd:.2f}%)",
+                "title_ru": f"Риск-проба Testnet (DD {dd:.2f}%)",
+            }
+        )
+
+    if strategy_id:
+        events = [e for e in events if e["strategy_id"] == strategy_id]
+    events.sort(key=lambda e: -int(e.get("ts_ms") or 0))
+    return events[: max(1, int(limit))]
+
+
+def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str, Any] | None:
+    """Assemble Neutral-Trade-style detail payload for one strategy, or ``None`` if unknown."""
+    if strategy_id not in ar.STRATEGY_NAMES:
+        return None
+    analytics = ar.build_desk_analytics_payload(data_root)
+    summary = next((r for r in (analytics.get("leaderboard") or []) if r.get("id") == strategy_id), None)
+    if summary is None:
+        summary = {"id": strategy_id, "name": ar.STRATEGY_NAMES[strategy_id], "category": "Strategy"}
+
+    curve = (analytics.get("curves") or {}).get(strategy_id) or {}
+    dates = list(curve.get("dates") or [])
+    gross_sp = list(curve.get("gross_share_price") or [])
+    net_sp = list(curve.get("net_share_price") or [])
+    phase = "live" if strategy_id == "testnet_alo_live" else "paper"
+    series = [
+        {
+            "date": d,
+            "gross_share_price": gross_sp[i] if i < len(gross_sp) else None,
+            "net_share_price": net_sp[i] if i < len(net_sp) else None,
+            "phase": phase,
+        }
+        for i, d in enumerate(dates)
+    ]
+
+    state_paths = {
+        "autopilot": data_root / "hl_autopilot" / "state.json",
+        "spot_perp": data_root / "hl_spot_perp_paper" / "state.json",
+        "cross_dex": data_root / "hl_cross_dex_paper" / "state.json",
+        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "state.json",
+        "stat_arb_paper": data_root / "hl_stat_arb_paper" / "state.json",
+        "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
+        "metamodel": data_root / "hl_metamodel" / "state.json",
+    }
+    st = _read_json(state_paths[strategy_id]) if strategy_id in state_paths else None
+    positions: list[dict[str, Any]] = []
+    liquidity_ladder: dict[str, Any] | None = None
+    if isinstance(st, dict):
+        if strategy_id == "autopilot":
+            positions = list(st.get("sleeves") or [])
+            liquidity_ladder = (st.get("risk_telemetry") or {}).get("liquidity_ladder")
+        elif isinstance(st.get("positions"), dict):
+            positions = [dict(v, key=k) for k, v in st["positions"].items() if isinstance(v, dict)]
+
+    return {
+        "id": strategy_id,
+        "name": ar.STRATEGY_NAMES[strategy_id],
+        "summary": summary,
+        "mandate": STRATEGY_MANDATES.get(strategy_id, {}),
+        "series": series,
+        "positions": positions,
+        "liquidity_ladder": liquidity_ladder,
+        "updates": build_strategy_updates_feed(data_root, strategy_id=strategy_id, limit=25),
+    }
+
+
+def render_strategy_csv(data_root: Path, strategy_id: str) -> str | None:
+    """Render RFC-4180 CSV of daily share prices and returns for a strategy."""
+    detail = build_strategy_detail_payload(data_root, strategy_id)
+    if detail is None:
+        return None
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(["date", "gross_share_price", "net_share_price", "gross_return_pct", "net_return_pct", "phase"])
+    for row in detail["series"]:
+        g_sp = row.get("gross_share_price")
+        n_sp = row.get("net_share_price")
+        g_ret = round((float(g_sp) - 1.0) * 100.0, 4) if isinstance(g_sp, (int, float)) else ""
+        n_ret = round((float(n_sp) - 1.0) * 100.0, 4) if isinstance(n_sp, (int, float)) else ""
+        writer.writerow([row.get("date", ""), g_sp if g_sp is not None else "", n_sp if n_sp is not None else "", g_ret, n_ret, row.get("phase", "paper")])
+    return buf.getvalue()

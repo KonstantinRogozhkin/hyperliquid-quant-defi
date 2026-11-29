@@ -556,7 +556,10 @@ function Desk() {
             )}
           </strong>{" "}
           {t("New risk-increasing entries are halted.", "Новые рисковые входы остановлены.")}{" "}
-          {(data.circuit_breaker.reasons ?? []).map((r) => r.code || r.detail).filter(Boolean).join(", ")}
+          {(data.circuit_breaker.reasons ?? [])
+            .map((r) => (r.code && r.detail ? `${r.code} (${r.detail})` : r.code || r.detail))
+            .filter(Boolean)
+            .join(", ")}
         </div>
       )}
 
