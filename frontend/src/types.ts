@@ -510,6 +510,7 @@ export interface PaybackOpenPositionRow {
   basis_mtm_usd: number;
   net_pnl_usd: number;
   payback_pct: number;
+  carry_payback_pct?: number;
   carry_per_day_usd: number;
   live_apr_pct: number;
   eta_breakeven_hours: number | null;

@@ -463,6 +463,10 @@ export function CapitalPaybackTab({
             <tbody>
               {openDeals.map((d, idx) => {
                 const dealPb = safeNum(d.payback_pct);
+                const carryPb =
+                  typeof d.carry_payback_pct === "number" && Number.isFinite(d.carry_payback_pct)
+                    ? d.carry_payback_pct
+                    : null;
                 return (
                   <tr key={`${d.strategy_id}-${d.symbol}-${idx}`}>
                     <td>
@@ -491,6 +495,11 @@ export function CapitalPaybackTab({
                           style={{ width: `${Math.min(100, Math.max(0, dealPb))}%` }}
                         />
                       </div>
+                      {carryPb !== null && carryPb > dealPb + 1.0 && (
+                        <div className="section-sub">
+                          {t("Funding only", "Фандингом")}: {carryPb.toFixed(0)}%
+                        </div>
+                      )}
                     </td>
                     <td className={`num ${signCls(d.carry_per_day_usd)}`}>
                       {fmtSignedUsd(d.carry_per_day_usd)}/{t("d", "д")} · {fmtPct(d.live_apr_pct, 1)}

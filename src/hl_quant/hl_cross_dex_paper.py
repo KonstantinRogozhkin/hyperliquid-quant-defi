@@ -67,6 +67,8 @@ class CrossDexPaperConfig:
     # the ledger marks on mark_px, so a book-only edge (stale/async snapshot) never realizes.
     max_book_mark_divergence_bps: float = 6.0
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
+    require_7d_hl_funding_stability: bool = False  # Reject 1-day HL altcoin spikes like XMR
+    min_7d_hl_same_sign_share_pct: float = 55.0
 
     def other_fee_bps(self, dex: str) -> float:
         return self.lighter_fee_bps if dex == "lighter" else self.extended_fee_bps
@@ -559,7 +561,9 @@ def run_cross_dex_paper_tick(
         "skipped_basis": 0,
         "skipped_breakeven": 0,
         "skipped_basis_source": 0,
+        "skipped_7d_stability": 0,
     }
+    stability_cache: dict[str, tuple[float, float] | None] = {}
     if not nav_guard_triggered and not all_opps.empty and len(positions) < cfg.max_slots:
         # Check top 30 candidates by spread UNIONED with any H1-combo candidates with strong favorable basis
         min_scan_apr = min(cfg.entry_apr_pct, cfg.combo_min_apr_pct) if cfg.enable_basis_carry_combo else cfg.entry_apr_pct
@@ -655,6 +659,19 @@ def run_cross_dex_paper_tick(
             if be_hours > cfg.max_breakeven_hours:
                 gated_stats["skipped_breakeven"] += 1
                 continue
+
+            if cfg.require_7d_hl_funding_stability and client is not None:
+                from .hl_spot_perp_arb import fetch_7d_funding_stability
+
+                if coin not in stability_cache:
+                    stability_cache[coin] = fetch_7d_funding_stability(client, coin, ts_ms)
+                stab = stability_cache[coin]
+                if stab is not None:
+                    med_7d, pos_7d = stab
+                    same_sign_pct = pos_7d if short_hl else (100.0 - pos_7d)
+                    if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or (not short_hl and med_7d > 5.0):
+                        gated_stats["skipped_7d_stability"] += 1
+                        continue
 
             entry_type = "basis_carry_combo" if is_h1_combo else "carry_persistent"
             entry_cost_usd = cfg.slot_notional_usd * entry_cost_bps * 1e-4
