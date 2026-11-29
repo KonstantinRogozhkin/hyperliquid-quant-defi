@@ -1136,6 +1136,7 @@ _SLEEVE_TIER_LABEL = {
     "crisis_cta": "Crypto - Directional CTA",
     "cross_dex_paper": "Crypto - Cross-DEX Neutral",
     "cex_dex_paper": "Crypto - CEXxDEX Neutral",
+    "stat_arb_paper": "Crypto - Stat-Arb Neutral",
     "metamodel_paper": "Crypto - Multi-Factor Neutral",
     "mm_as_sleeve": "Crypto - Market Making (AS)",
     "hip3_paper": "US Equities / HIP-3 Builders",
@@ -1164,6 +1165,7 @@ _SLEEVE_VENUE_LABEL = {
     "crisis_cta": "HyperCore Perp (CTA)",
     "cross_dex_paper": "HL x Lighter/Extended",
     "cex_dex_paper": "HL x OKX/Bybit/Binance",
+    "stat_arb_paper": "HyperCore Perp (Stat-Arb)",
     "metamodel_paper": "HL x CEX",
     "mm_as_sleeve": "HyperCore MM (Avellaneda-Stoikov)",
     "hip3_paper": "HIP-3 Builders",
@@ -1182,6 +1184,7 @@ def _autopilot_look_through_venues(
     cd: dict[str, Any] | None = None,
     mm: dict[str, Any] | None = None,
     cxd: dict[str, Any] | None = None,
+    sa: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Venue USD breakdown of the Autopilot NAV with deployed-vs-idle sleeve look-through."""
     out: dict[str, float] = {}
@@ -1241,6 +1244,18 @@ def _autopilot_look_through_venues(
                     _add(str(v), part)
                 _add(TIER_CASH, alloc - used)
                 continue
+        if sleeve == "stat_arb_paper" and sa:
+            sa_eq = _f(sa.get("equity_usd"))
+            locked_sa = sum(
+                _f(p.get("margin_locked_usd"))
+                for p in (sa.get("positions") or {}).values()
+                if isinstance(p, dict)
+            )
+            if sa_eq > 0:
+                frac = min(1.0, max(0.0, locked_sa / sa_eq))
+                _add(_SLEEVE_VENUE_LABEL["stat_arb_paper"], alloc * frac)
+                _add(TIER_CASH, alloc * (1.0 - frac))
+                continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
                 metamodel_position_gross(p)
@@ -1268,6 +1283,7 @@ def _autopilot_look_through_tiers(
     h3: dict[str, Any] | None,
     cd: dict[str, Any] | None = None,
     mm: dict[str, Any] | None = None,
+    sa: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Asset-tier USD breakdown of the Autopilot NAV (sums to its sleeve allocations)."""
     out: dict[str, float] = {}
@@ -1314,6 +1330,18 @@ def _autopilot_look_through_tiers(
                 frac = min(1.0, max(0.0, locked_cd / cd_eq))
                 _add(_SLEEVE_TIER_LABEL["cross_dex_paper"], alloc * frac)
                 _add("Cash (Cross-DEX sleeve)", alloc * (1.0 - frac))
+                continue
+        if sleeve == "stat_arb_paper" and sa:
+            sa_eq = _f(sa.get("equity_usd"))
+            locked_sa = sum(
+                _f(p.get("margin_locked_usd"))
+                for p in (sa.get("positions") or {}).values()
+                if isinstance(p, dict)
+            )
+            if sa_eq > 0:
+                frac = min(1.0, max(0.0, locked_sa / sa_eq))
+                _add(_SLEEVE_TIER_LABEL["stat_arb_paper"], alloc * frac)
+                _add(TIER_CASH, alloc * (1.0 - frac))
                 continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
@@ -1733,13 +1761,89 @@ def build_consolidated_risk_exposure(
             }
         )
 
+    cxd = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
+    if cxd:
+        cxd_nav_guards = int(cxd.get("nav_guard_triggers", 0) or 0)
+        total_nav_guard_triggers += cxd_nav_guards
+        cxd_pos = cxd.get("positions") or {}
+        cxd_eq = max(_f(cxd.get("equity_usd"), 100_000.0), 1.0)
+        cxd_gross = sum(
+            _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))
+            + _f(p.get("cex_notional_usd"), _f(p.get("leg_notional_usd")))
+            for p in cxd_pos.values()
+            if isinstance(p, dict)
+        )
+        cxd_lev = round(cxd_gross / cxd_eq, 3)
+        cxd_avg, cxd_max = _leverage_history_stats(
+            data_root / "hl_cex_dex_paper" / "ticks.parquet",
+            cxd_lev,
+            now_ms=eff_now_ms,
+            state_ts_ms=_state_ts(cxd),
+            parquet_cache=parquet_cache,
+        )
+        cxd_net_usd = sum(
+            _f(p.get("hl_sign"), -1.0)
+            * (
+                _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))
+                - _f(p.get("cex_notional_usd"), _f(p.get("leg_notional_usd")))
+            )
+            for p in cxd_pos.values()
+            if isinstance(p, dict)
+        )
+        leverage_rows.append(
+            {
+                "id": "cex_dex_paper",
+                "strategy": STRATEGY_NAMES["cex_dex_paper"],
+                "current_leverage": cxd_lev,
+                "leverage_30d_avg": cxd_avg,
+                "leverage_30d_max": cxd_max,
+                "net_exposure_pct": _clean_zero(round(cxd_net_usd / cxd_eq * 100.0, 3)),
+                "nav_guard_triggers": cxd_nav_guards,
+            }
+        )
+
+    sa = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    if sa:
+        sa_nav_guards = int(sa.get("nav_guard_triggers", 0) or 0)
+        total_nav_guard_triggers += sa_nav_guards
+        sa_pos = sa.get("positions") or {}
+        sa_eq = max(_f(sa.get("equity_usd"), 100_000.0), 1.0)
+        sa_gross = sum(
+            abs(_f(p.get("notional_a_usd"))) + abs(_f(p.get("notional_b_usd")))
+            for p in sa_pos.values()
+            if isinstance(p, dict)
+        )
+        sa_lev = round(sa_gross / sa_eq, 3)
+        sa_avg, sa_max = _leverage_history_stats(
+            data_root / "hl_stat_arb_paper" / "ticks.parquet",
+            sa_lev,
+            now_ms=eff_now_ms,
+            state_ts_ms=_state_ts(sa),
+            parquet_cache=parquet_cache,
+        )
+        sa_net_usd = sum(
+            _f(p.get("sign_a"), 1.0) * (abs(_f(p.get("notional_a_usd"))) - abs(_f(p.get("notional_b_usd"))))
+            for p in sa_pos.values()
+            if isinstance(p, dict)
+        )
+        leverage_rows.append(
+            {
+                "id": "stat_arb_paper",
+                "strategy": STRATEGY_NAMES["stat_arb_paper"],
+                "current_leverage": sa_lev,
+                "leverage_30d_avg": sa_avg,
+                "leverage_30d_max": sa_max,
+                "net_exposure_pct": _clean_zero(round(sa_net_usd / sa_eq * 100.0, 3)),
+                "nav_guard_triggers": sa_nav_guards,
+            }
+        )
+
     # Asset-tier concentration must describe the SAME portfolio as venue concentration. When the
     # Autopilot master vault exists, both are derived from its sleeve allocations (look-through into
     # each sleeve's own deployed vs idle cash mix, scaled to the USD the Autopilot allocates to it).
     if ap and ap.get("sleeve_allocations_usd"):
-        cxd = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
-        tier_usd = _autopilot_look_through_tiers(ap, sp, h3, cd, mm)
-        venue_usd = _autopilot_look_through_venues(ap, sp, h3, cd, mm, cxd=cxd)
+        tier_usd = _autopilot_look_through_tiers(ap, sp, h3, cd, mm, sa=sa)
+        venue_usd = _autopilot_look_through_venues(ap, sp, h3, cd, mm, cxd=cxd, sa=sa)
 
     def _to_pct_rows(raw_map: dict[str, float]) -> list[dict[str, Any]]:
         tot = sum(v for v in raw_map.values() if v > 0)

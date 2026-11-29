@@ -58,7 +58,7 @@ class CrossDexPaperConfig:
     combo_min_exec_basis_bps: float = 8.0
     combo_min_apr_pct: float = 12.0  # avoid low-carry majors that churn fees if structural basis never converges
     combo_max_hold_hours: float = 48.0  # time-stop if basis never converges once carry decays below exit_apr_pct
-    min_hold_hours_before_soft_exit: float = 8.0  # avoid closing positive-carry slots on a single 1h print < exit_apr_pct
+    min_hold_hours_before_soft_exit: float = 12.0  # avoid closing positive-carry slots prematurely before fee payback
     # Spaced ticks (>= combo_min_apr_pct) required before an H1 combo entry. The combo must not
     # bypass persistence: a one-tick basis/funding spike is exactly what the gate exists to filter.
     combo_min_persistence_ticks: int = 2

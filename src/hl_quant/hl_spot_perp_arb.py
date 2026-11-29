@@ -191,7 +191,7 @@ class SpotPerpPaperConfig:
     # Wall-clock spacing between streak increments: manual re-runs / worker restarts inside the
     # 4h cron window must not advance entry or exit gates (prevents minute-scale fee churn).
     min_streak_spacing_hours: float = 3.5
-    min_hold_hours_before_soft_exit: float = 8.0  # soft funding-decay exits wait >= 8h after entry
+    min_hold_hours_before_soft_exit: float = 16.0  # soft funding-decay exits wait >= 16h after entry
     # Opportunity-cost hurdle: a slot must out-earn parking the same capital in HLP
     # (net_deposit_apr >= hlp_apr * hurdle_mult); otherwise skip the entry and its fees.
     require_hlp_hurdle: bool = True

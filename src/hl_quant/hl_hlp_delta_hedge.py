@@ -50,6 +50,7 @@ def analyze_hlp_vault_delta(
     *,
     autopilot_hlp_alloc_usd: float = 0.0,
     top_n: int = 10,
+    min_hedge_notional_usd: float = 10.0,
 ) -> dict[str, Any]:
     """Compute HLP vault net directional exposure and scaled hedge notionals."""
     margin_sum = clearinghouse_state.get("marginSummary") or clearinghouse_state.get("crossMarginSummary") or {}
@@ -81,6 +82,7 @@ def analyze_hlp_vault_delta(
         hlp_ntl = r["signed_notional_usd"]
         delta_pct = (hlp_ntl / hlp_equity * 100.0) if hlp_equity > 0.0 else 0.0
         hedge_usd = -hlp_ntl * scale
+        is_exec = abs(hedge_usd) >= max(0.0, float(min_hedge_notional_usd))
         recommended_hedges.append(
             {
                 "coin": r["coin"],
@@ -88,12 +90,14 @@ def analyze_hlp_vault_delta(
                 "hlp_delta_pct": round(delta_pct, 3),
                 "recommended_hedge_usd": round(hedge_usd, 2),
                 "hedge_side": "SHORT" if hedge_usd < 0 else "LONG",
+                "executable": is_exec,
             }
         )
 
     net_dir_pct = (net_delta_usd / hlp_equity * 100.0) if hlp_equity > 0.0 else 0.0
-    # Conservative annualized funding drag estimate (~10% APR on gross hedge notional / alloc)
-    total_hedge_gross = sum(abs(h["recommended_hedge_usd"]) for h in recommended_hedges)
+    # Conservative annualized funding drag estimate (~10% APR on executable gross hedge notional / alloc)
+    exec_hedges = [h for h in recommended_hedges if h["executable"]]
+    total_hedge_gross = sum(abs(h["recommended_hedge_usd"]) for h in exec_hedges)
     est_hedge_drag_apr_pct = (
         round((total_hedge_gross / max(autopilot_hlp_alloc_usd, 1.0)) * 10.0, 2)
         if autopilot_hlp_alloc_usd > 0.0
@@ -106,6 +110,8 @@ def analyze_hlp_vault_delta(
         "hlp_net_delta_usd": round(net_delta_usd, 2),
         "hlp_net_directional_pct": round(net_dir_pct, 3),
         "autopilot_hlp_alloc_usd": round(max(0.0, autopilot_hlp_alloc_usd), 2),
+        "min_hedge_notional_usd": round(max(0.0, float(min_hedge_notional_usd)), 2),
+        "executable_hedges_count": len(exec_hedges),
         "est_hedge_funding_drag_apr_pct": est_hedge_drag_apr_pct,
         "recommended_hedges": recommended_hedges,
     }

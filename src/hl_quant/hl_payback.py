@@ -1503,7 +1503,15 @@ def build_payback_payload(
                     "status_ru": "Окупилась" if rem_usd <= 0.001 else "В возврате к среднему",
                 }
             )
-        sa_daily = (sa_pair_pnl / max(sa_days, 1.0)) if sa_pair_pnl > 0 else 0.0
+        # Dampen short-window (<7d) unrealized MTM so a few hours of pair noise cannot
+        # extrapolate into 36%+ APR or dominate Autopilot's carry forecast.
+        if sa_pair_pnl > 0:
+            sa_horizon_days = max(sa_days, 7.0)
+            sa_daily = sa_pair_pnl / sa_horizon_days
+            if sa_days < 7.0:
+                sa_daily = min(sa_daily, sa_start * (25.0 / 100.0) / 365.0)
+        else:
+            sa_daily = 0.0
         sa_row = _finalize_strategy_row(
             strategy_id="stat_arb_paper",
             label_en=f"Stat-Arb Pairs ({sa_tag})",
