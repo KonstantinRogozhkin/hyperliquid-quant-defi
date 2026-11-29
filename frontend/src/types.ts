@@ -430,6 +430,7 @@ export interface OverviewPayload {
     funding_micro: Array<Record<string, unknown>>;
   } | null;
   hyperevm?: {
+    observed_at_utc?: string;
     chain?: Record<string, unknown>;
     l1_read_oracles?: Array<Record<string, unknown>>;
     evm_arb?: Array<Record<string, unknown>>;
@@ -546,12 +547,52 @@ export interface PaybackChurnRow {
   recent_blocked_coins: string[];
 }
 
+export interface PaybackClosedSummaryRow {
+  strategy_id: string;
+  label_en: string;
+  label_ru: string;
+  closed_count: number;
+  paid_back_count: number;
+  payback_hit_rate_pct: number | null;
+  avg_hold_hours: number | null;
+  realized_net_pnl_usd: number | null;
+}
+
+export interface PaybackClosedDealRow {
+  strategy_id: string;
+  strategy_label_en: string;
+  strategy_label_ru: string;
+  symbol: string;
+  closed_at_utc: string;
+  hours_held: number | null;
+  round_trip_cost_usd: number;
+  net_pnl_usd: number | null;
+  paid_back: boolean;
+  reason: string;
+}
+
+export interface PaybackBorosLockRow {
+  market_id: number;
+  underlying: string;
+  symbol: string;
+  days_to_maturity: number;
+  fixed_bid_apr_pct: number;
+  floating_apr_pct: number;
+  lock_edge_pct: number;
+  held_in_spot_perp: boolean;
+  note_en: string;
+  note_ru: string;
+}
+
 export interface PaybackPayload {
   generated_at_utc: string;
   primary_strategy_id: string;
   strategies: PaybackStrategyRow[];
   open_positions: PaybackOpenPositionRow[];
   churn_detectors: PaybackChurnRow[];
+  closed_summary?: PaybackClosedSummaryRow[];
+  recent_closed_deals?: PaybackClosedDealRow[];
+  boros_locks?: PaybackBorosLockRow[];
 }
 
 export interface SpotPerpOpportunity {

@@ -2396,4 +2396,158 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     await user.click(screen.getByRole("tab", { name: "Testnet и MM" }));
     expect(await screen.findByText(/блок тонкого стакана: WLFI/)).toBeInTheDocument();
   });
+
+  it("renders closed-deals payback hit-rate, Pendle Boros fixed locks, and localized RU on-chain alert banner", async () => {
+    const user = userEvent.setup();
+    const base = makeOverview();
+    mockFetch(
+      makeOverview({
+        hyperevm: {
+          chain: {
+            block_number: 52516174,
+            usdt0_peg_discount_bps: 7.53,
+          },
+          l1_read_oracles: [
+            { coin: "BTC", l1read_mark_px: 59138.0, rest_mark_px: 59137.4, drift_bps: 0.1 },
+          ],
+        },
+        onchain_events: {
+          observed_at_utc: "2026-11-29 02:00 UTC",
+          hlp_tvl_usd: 152_160_000,
+          any_alert: true,
+          active_alert_keys: ["H2:BTC"],
+          h2_events: [
+            {
+              coin: "BTC",
+              mark_px: 59227.2,
+              total_0_5_usd: 89_900_000,
+              total_0_10_usd: 149_330_000,
+              nearest_wall_pct: 1.2,
+              cascade_bias: "upside_squeeze",
+              alert: true,
+            },
+          ],
+        },
+        payback: {
+          generated_at_utc: "2026-11-29 02:15 UTC",
+          primary_strategy_id: "autopilot",
+          strategies: [
+            {
+              strategy_id: "autopilot",
+              label_en: "Capital Autopilot ($250k)",
+              label_ru: "Автопилот капитала ($250k)",
+              category: "Master Portfolio",
+              is_live: false,
+              starting_capital_usd: 250000,
+              current_equity_usd: 249950,
+              net_delta_usd: -50,
+              net_delta_pct: -0.02,
+              gap_to_start_usd: 50,
+              sunk_entry_fees_usd: 0,
+              est_exit_cost_usd: 15,
+              total_fee_budget_usd: 65,
+              earned_carry_usd: 42,
+              basis_mtm_usd: 0,
+              breakeven_required_usd: 65,
+              profit_above_start_usd: 0,
+              fees_recovered_pct: 64.6,
+              raw_fees_recovered_pct: 64.6,
+              gross_carry_per_day_usd: 36.8,
+              mgmt_fee_per_day_usd: 6.85,
+              net_carry_per_day_usd: 29.95,
+              net_carry_per_month_usd: 898.5,
+              current_net_apr_pct: 4.37,
+              target_working_apr_pct: 9.5,
+              conservative_apr_pct: 5.0,
+              eta_breakeven_days: 2.2,
+              eta_breakeven_date_utc: "2026-12-01",
+              eta_target_mode_days: 1.0,
+              open_positions_count: 1,
+              active_notional_usd: 20000,
+              reserve_notional_usd: 62500,
+              status_code: "recovering",
+              status_en: "Recovering (~2.2d left)",
+              status_ru: "Окупается (~2.2 дн.)",
+              history: [
+                { date: "2026-11-26", equity_usd: 250000 },
+                { date: "2026-11-29", equity_usd: 249950 },
+              ],
+              forecast_30d: [
+                { day_offset: 0, date: "2026-11-29", current_pace_usd: 249950, target_mode_usd: 249950, conservative_usd: 249950 },
+                { day_offset: 30, date: "2026-12-29", current_pace_usd: 250848, target_mode_usd: 251902, conservative_usd: 250977 },
+              ],
+              forecast_90d: [
+                { day_offset: 0, date: "2026-11-29", current_pace_usd: 249950, target_mode_usd: 249950, conservative_usd: 249950 },
+                { day_offset: 90, date: "2027-02-27", current_pace_usd: 252645, target_mode_usd: 255806, conservative_usd: 253032 },
+              ],
+            },
+          ],
+          open_positions: [],
+          churn_detectors: [],
+          closed_summary: [
+            {
+              strategy_id: "spot_perp_paper",
+              label_en: "Spot + Perp + HLP ($100k)",
+              label_ru: "Спот + Перп + HLP ($100k)",
+              closed_count: 2,
+              paid_back_count: 1,
+              payback_hit_rate_pct: 50.0,
+              avg_hold_hours: 18.5,
+              realized_net_pnl_usd: 6.4,
+            },
+          ],
+          recent_closed_deals: [
+            {
+              strategy_id: "spot_perp_paper",
+              strategy_label_en: "Spot + Perp + HLP",
+              strategy_label_ru: "Спот + Перп + HLP",
+              symbol: "PAXG",
+              closed_at_utc: "2026-11-28 20:00 UTC",
+              hours_held: 28.0,
+              round_trip_cost_usd: 14.2,
+              net_pnl_usd: 9.8,
+              paid_back: true,
+              reason: "hlp_opportunity_cost",
+            },
+          ],
+          boros_locks: [
+            {
+              market_id: 41,
+              underlying: "HYPE",
+              symbol: "HYPEUSD-HL-261225",
+              days_to_maturity: 26.0,
+              fixed_bid_apr_pct: 12.4,
+              floating_apr_pct: 10.95,
+              lock_edge_pct: 1.45,
+              held_in_spot_perp: true,
+              note_en: "Locks +12.40% fixed APR for 26d (+1.45% vs floating).",
+              note_ru: "Фиксирует +12.40% годовых на 26 дн. (+1.45% к плавающей).",
+            },
+          ],
+        },
+        worker_status: base.worker_status,
+      }),
+    );
+
+    render(<App />);
+    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await user.click(screen.getByRole("button", { name: "RU" }));
+
+    // Open Capital & Payback tab and check closed-deals hit-rate + Boros fixed-rate locks
+    await user.click(screen.getByRole("tab", { name: "Окупаемость и капитал" }));
+    const closedSec = await screen.findByTestId("closed-payback-section");
+    expect(closedSec).toHaveTextContent("1/2 (50%)");
+    expect(closedSec).toHaveTextContent("PAXG");
+    expect(closedSec).toHaveTextContent("Окупилась");
+
+    const borosSec = screen.getByTestId("boros-locks-section");
+    expect(borosSec).toHaveTextContent("HYPEUSD-HL-261225");
+    expect(borosSec).toHaveTextContent("+12.40%");
+
+    // Open On-chain Alpha tab and check localized H2 alert banner, non-clipped squeeze badge & en-US block commas
+    await user.click(screen.getByRole("tab", { name: "On-chain альфа" }));
+    expect(screen.getByText(/H2 \(стенка ликвидаций\): BTC/)).toBeInTheDocument();
+    expect(screen.getByText("#52,516,174")).toBeInTheDocument();
+    expect(screen.getByText("Сквиз вверх (шорты)")).toBeInTheDocument();
+  });
 });

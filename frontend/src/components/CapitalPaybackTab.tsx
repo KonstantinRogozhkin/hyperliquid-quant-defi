@@ -90,6 +90,9 @@ export function CapitalPaybackTab({
 
   const allOpenDeals = payback?.open_positions ?? [];
   const allChurnRows = payback?.churn_detectors ?? [];
+  const allClosedSummaries = payback?.closed_summary ?? [];
+  const allClosedDeals = payback?.recent_closed_deals ?? [];
+  const borosLocks = payback?.boros_locks ?? [];
 
   if (!payback || strategies.length === 0 || !selectedStrategy) {
     return (
@@ -108,6 +111,11 @@ export function CapitalPaybackTab({
   const isMasterView = scopeAll || s.strategy_id === "autopilot";
   const openDeals = isMasterView ? allOpenDeals : allOpenDeals.filter((d) => d.strategy_id === s.strategy_id);
   const churnRows = isMasterView ? allChurnRows : allChurnRows.filter((c) => c.strategy_id === s.strategy_id);
+  const closedSummaries = isMasterView
+    ? allClosedSummaries
+    : allClosedSummaries.filter((c) => c.strategy_id === s.strategy_id);
+  const closedDeals = isMasterView ? allClosedDeals : allClosedDeals.filter((d) => d.strategy_id === s.strategy_id);
+  const showBorosLocks = borosLocks.length > 0 && (isMasterView || s.strategy_id === "spot_perp_paper");
 
   const atParIdle =
     s.status_code === "in_cash_waiting" && safeNum(s.breakeven_required_usd) <= 0.01 && safeNum(s.profit_above_start_usd) <= 0.01;
@@ -508,6 +516,179 @@ export function CapitalPaybackTab({
           </table>
         </div>
       </section>
+
+      {/* 3C. Closed Deals & Payback Hit-Rate */}
+      {closedSummaries.length > 0 && (
+        <section className="card" data-testid="closed-payback-section">
+          <div className="section-header">
+            <div>
+              <strong>
+                {t("Closed Deals & Payback Hit-Rate", "Закрытые сделки и процент окупаемости")}
+              </strong>
+              <div className="section-sub">
+                {t(
+                  "Share of completed round-trips where earned funding & basis covered entry + exit fees.",
+                  "Доля завершённых сделок, в которых накопленный фандинг и базис полностью отбили комиссии входа и выхода.",
+                )}
+              </div>
+            </div>
+            <span className="badge badge-cyan">
+              {closedDeals.length} {t("recent round-trips", "последних закрытий")}
+            </span>
+          </div>
+
+          <div className="grid-2" style={{ marginBottom: closedDeals.length > 0 ? 14 : 0 }}>
+            {closedSummaries.map((cs) => {
+              const hitPct = cs.payback_hit_rate_pct;
+              const hasClosed = cs.closed_count > 0;
+              return (
+                <div key={cs.strategy_id} className="card" style={{ background: "var(--panel-alt)" }}>
+                  <div className="section-header" style={{ marginBottom: 6 }}>
+                    <strong>{isRu ? cs.label_ru : cs.label_en}</strong>
+                    <span
+                      className={`badge ${
+                        !hasClosed
+                          ? "badge-warn"
+                          : safeNum(hitPct) >= 60
+                            ? "badge-ok"
+                            : safeNum(hitPct) >= 35
+                              ? "badge-cyan"
+                              : "badge-warn"
+                      }`}
+                    >
+                      {hasClosed && typeof hitPct === "number"
+                        ? `${cs.paid_back_count}/${cs.closed_count} (${hitPct.toFixed(0)}%)`
+                        : t("0 closed yet", "Пока без закрытий")}
+                    </span>
+                  </div>
+                  <div className="kpi-sub">
+                    {t("Avg hold", "Средн. удержание")}:{" "}
+                    <strong>
+                      {typeof cs.avg_hold_hours === "number"
+                        ? `${cs.avg_hold_hours.toFixed(1)} ${t("h", "ч")}`
+                        : "—"}
+                    </strong>
+                    {" · "}
+                    {t("Realized net PnL", "Зафиксированный итог")}:{" "}
+                    <strong className={signCls(cs.realized_net_pnl_usd)}>
+                      {cs.realized_net_pnl_usd !== null ? fmtSignedUsd(cs.realized_net_pnl_usd) : "—"}
+                    </strong>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {closedDeals.length > 0 && (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>{t("Coin", "Монета")}</th>
+                    <th>{t("Portfolio", "Портфель")}</th>
+                    <th>{t("Closed UTC", "Закрыта (UTC)")}</th>
+                    <th className="num">{t("Hold", "Удержание")}</th>
+                    <th className="num">{t("Round-Trip Fees", "Комиссии круга")}</th>
+                    <th className="num">{t("Realized Net PnL", "Чистый итог")}</th>
+                    <th>{t("Payback", "Окупаемость")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {closedDeals.map((cd, idx) => (
+                    <tr key={`${cd.strategy_id}-${cd.symbol}-${cd.closed_at_utc}-${idx}`}>
+                      <td>
+                        <strong>{cd.symbol}</strong>
+                      </td>
+                      <td>{isRu ? cd.strategy_label_ru : cd.strategy_label_en}</td>
+                      <td className="mono muted">
+                        {cd.closed_at_utc === "Closed" ? t("Closed", "Закрыта") : cd.closed_at_utc}
+                      </td>
+                      <td className="num mono">
+                        {typeof cd.hours_held === "number" ? `${cd.hours_held.toFixed(1)} ${t("h", "ч")}` : "—"}
+                      </td>
+                      <td className="num warn">{fmtCostUsd(cd.round_trip_cost_usd)}</td>
+                      <td className={`num ${signCls(cd.net_pnl_usd)}`}>
+                        {cd.net_pnl_usd !== null ? fmtSignedUsd(cd.net_pnl_usd) : "—"}
+                      </td>
+                      <td>
+                        <span className={`badge ${cd.paid_back ? "badge-ok" : "badge-warn"}`}>
+                          {cd.paid_back
+                            ? t("Paid back", "Окупилась")
+                            : t("Exited early", "Выход до нуля")}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 3D. Pendle Boros Fixed-Rate Funding Locks */}
+      {showBorosLocks && (
+        <section className="card" data-testid="boros-locks-section">
+          <div className="section-header">
+            <div>
+              <strong>
+                {t(
+                  "Pendle Boros Fixed-Rate Funding Locks",
+                  "Фиксация положительного фандинга через Pendle Boros",
+                )}
+              </strong>
+              <div className="section-sub">
+                {t(
+                  "Actionable fixed-bid yield markets on Hyperliquid underlyings to lock positive carry until maturity.",
+                  "Рынки фиксированной доходности по базовым монетам Hyperliquid для защиты кэри от смены знака фандинга.",
+                )}
+              </div>
+            </div>
+            <span className="badge badge-ok">
+              {borosLocks.length} {t("fixed-rate markets", "рынков фикс. ставки")}
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t("Underlying", "Актив")}</th>
+                  <th>{t("Boros Market", "Рынок Boros")}</th>
+                  <th className="num">{t("Maturity", "До экспирации")}</th>
+                  <th className="num">{t("Fixed Bid APR", "Фикс. Bid APR")}</th>
+                  <th className="num">{t("Floating APR", "Плавающий APR")}</th>
+                  <th className="num">{t("Lock Edge", "Премия фиксации")}</th>
+                  <th>{t("Hedge Note", "Комментарий")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {borosLocks.map((bl) => (
+                  <tr key={bl.market_id}>
+                    <td>
+                      <strong>{bl.underlying}</strong>{" "}
+                      {bl.held_in_spot_perp && (
+                        <span className="badge badge-ok" style={{ marginLeft: 4 }}>
+                          {t("Held in Spot+Perp", "В портфеле Spot+Perp")}
+                        </span>
+                      )}
+                    </td>
+                    <td className="mono">{bl.symbol}</td>
+                    <td className="num mono">
+                      {bl.days_to_maturity.toFixed(1)} {t("d", "дн.")}
+                    </td>
+                    <td className="num pos">
+                      <strong>{fmtPct(bl.fixed_bid_apr_pct, 2)}</strong>
+                    </td>
+                    <td className={`num ${signCls(bl.floating_apr_pct)}`}>{fmtPct(bl.floating_apr_pct, 2)}</td>
+                    <td className={`num ${signCls(bl.lock_edge_pct)}`}>{fmtPct(bl.lock_edge_pct, 2)}</td>
+                    <td className="muted">{isRu ? bl.note_ru : bl.note_en}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* 4. Churn vs Carry & Thin-Book Guard Detector */}
       <section className="card">

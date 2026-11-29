@@ -103,8 +103,8 @@ function shortSha(sha?: string | null): string {
 }
 
 const CASCADE_BIAS_LABELS: Record<string, Record<Lang, string>> = {
-  downside_cascade: { en: "Downside Cascade (long liquidations)", ru: "Каскад вниз (ликвидации лонгов)" },
-  upside_squeeze: { en: "Upside Squeeze (short liquidations)", ru: "Сквиз вверх (ликвидации шортов)" },
+  downside_cascade: { en: "Downside Cascade (longs)", ru: "Каскад вниз (лонги)" },
+  upside_squeeze: { en: "Upside Squeeze (shorts)", ru: "Сквиз вверх (шорты)" },
   balanced: { en: "Balanced", ru: "Сбалансировано" },
   LONG_SQUEEZE: { en: "LONG_SQUEEZE", ru: "Лонг-сквиз" },
   SHORT_SQUEEZE: { en: "SHORT_SQUEEZE", ru: "Шорт-сквиз" },
@@ -1395,7 +1395,14 @@ function Desk() {
                     {t("Active On-Chain Alerts", "Активные on-chain алерты")} ({data?.onchain_events?.observed_at_utc}):
                   </strong>{" "}
                   <span className="mono">
-                    {(data?.onchain_events?.active_alert_keys ?? []).join(" · ") ||
+                    {((data?.onchain_events?.active_alert_keys ?? []).map((k) => {
+                      if (lang !== "ru") return k;
+                      return String(k)
+                        .replace(/^H2:\s*/, "H2 (стенка ликвидаций): ")
+                        .replace(/^H4:\s*/, "H4 (арбитраж HyperEVM): ")
+                        .replace(/^H5:\s*/, "H5 (перекос HLP): ")
+                        .replace(/^H6:\s*/, "H6 (стресс стакана): ");
+                    })).join(" · ") ||
                       t("Threshold active", "Порог превышен")}
                   </span>
                 </div>
@@ -1439,7 +1446,7 @@ function Desk() {
                   <KpiLabel k="kpiEvmChain" />
                   <div className="kpi-value">
                     {num(data?.hyperevm?.chain?.block_number) !== null
-                      ? `#${(num(data?.hyperevm?.chain?.block_number) as number).toLocaleString()}`
+                      ? `#${(num(data?.hyperevm?.chain?.block_number) as number).toLocaleString("en-US")}`
                       : "—"}
                   </div>
                   <div className="kpi-sub">
@@ -1505,7 +1512,7 @@ function Desk() {
                               </>
                             )}
                             <td>
-                              <span className="badge">{cascadeBiasLabel(c.cascade_bias, lang)}</span>
+                              <span className="badge badge-wrap">{cascadeBiasLabel(c.cascade_bias, lang)}</span>
                             </td>
                           </tr>
                         ))}
@@ -1527,6 +1534,11 @@ function Desk() {
                 <section className="card">
                   <div className="section-header">
                     <SectionTitle k="secL1Read" />
+                    {data?.hyperevm?.observed_at_utc && (
+                      <span className="section-sub">
+                        {t("4h EVM scan", "4ч EVM скан")} ({data.hyperevm.observed_at_utc})
+                      </span>
+                    )}
                   </div>
                   <div className="table-wrap">
                     <table>
@@ -1574,6 +1586,9 @@ function Desk() {
                     <section className="card">
                       <div className="section-header">
                         <SectionTitle k="secH5Skew" />
+                        {data?.onchain_events?.observed_at_utc && (
+                          <span className="section-sub">{data.onchain_events.observed_at_utc}</span>
+                        )}
                       </div>
                       <div className="table-wrap">
                         <table>
@@ -1628,6 +1643,9 @@ function Desk() {
                     <section className="card">
                       <div className="section-header">
                         <SectionTitle k="secH6Stress" />
+                        {data?.onchain_events?.observed_at_utc && (
+                          <span className="section-sub">{data.onchain_events.observed_at_utc}</span>
+                        )}
                       </div>
                       <div className="table-wrap">
                         <table>
@@ -1692,6 +1710,11 @@ function Desk() {
                 <section className="card">
                   <div className="section-header">
                     <SectionTitle k="secH4Disloc" />
+                    {(data?.onchain_events?.observed_at_utc || data?.hyperevm?.observed_at_utc) && (
+                      <span className="section-sub">
+                        {data?.onchain_events?.observed_at_utc ?? data?.hyperevm?.observed_at_utc}
+                      </span>
+                    )}
                   </div>
                   <div className="table-wrap">
                     <table>

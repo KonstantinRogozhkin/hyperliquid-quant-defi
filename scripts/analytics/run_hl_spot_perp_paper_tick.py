@@ -26,12 +26,18 @@ app = typer.Typer(add_completion=False, help=__doc__)
 def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_spot_perp_paper", help="Spot+Perp paper ledger directory"),
     min_clean_streak: int = typer.Option(2, help="Consecutive eligible ticks required to open a slot"),
-    hlp_reserve_share: float = typer.Option(0.10, help="Target USDC equity share in HLP reserve (0.0-0.15)"),
+    hlp_reserve_share: float = typer.Option(0.10, help="Base USDC equity share in HLP reserve (0.0-0.15)"),
+    enable_idle_hlp_sweep: bool = typer.Option(True, help="Sweep idle USDC above 25% hot buffer into HLP up to 45% cap"),
+    require_7d_funding_stability: bool = typer.Option(True, help="Require trailing 7d positive funding persistence before entry"),
+    slow_payback_slot_scale: float = typer.Option(0.60, help="Slot scale when payback > 36h (1.0 = unscaled)"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = spa.SpotPerpPaperConfig(
         min_clean_streak=min_clean_streak,
         hlp_reserve_share=hlp_reserve_share,
+        enable_idle_hlp_sweep=enable_idle_hlp_sweep,
+        require_7d_funding_stability=require_7d_funding_stability,
+        slow_payback_slot_scale=slow_payback_slot_scale,
     )
     with httpx.Client(timeout=25.0) as client:
         res = spa.run_spot_perp_paper_tick(client, state_dir=state_dir, cfg=cfg)
