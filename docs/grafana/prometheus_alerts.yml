@@ -294,3 +294,13 @@ groups:
         annotations:
           summary: "Autopilot T+0 instant liquidity buffer dropped below 10%"
           description: "hl_autopilot_liquidity_t0_pct is below 10%; verify Tier-0 lending reserve and undeployed cash buffers."
+
+      - alert: HLReconciliationDrift
+        expr: hl_reconciliation_ok == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Live exchange reconciliation detected position or equity drift"
+          description: "hl_reconciliation_ok == 0 (drift USD={{ $value }}); inspect hl_reconciliation/latest.json."

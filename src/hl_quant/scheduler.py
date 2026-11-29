@@ -348,6 +348,14 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper"),
         ]
 
+    def _reconciliation_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_reconciliation_tick.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd = [
             py,
@@ -621,6 +629,19 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_hlp_delta_hedge_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="testnet_reconciliation",
+            description="Read-only Testnet ledger-vs-exchange reconciliation monitor (15m :09)",
+            cron_expr="9-59/15 * * * *",
+            minutes=(9, 24, 39, 54),
+            hours=None,
+            timeout_s=60,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_reconciliation_cmd,
+            is_enabled=_testnet_attr_enabled,
+            has_required_credentials=_testnet_attr_enabled,
         ),
     ]
 

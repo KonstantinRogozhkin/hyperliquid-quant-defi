@@ -43,6 +43,40 @@ LIQUID_MAJOR_COINS = frozenset({"BTC", "ETH", "SOL", "HYPE"})
 
 
 @dataclass(frozen=True, slots=True)
+class SubAccountRegistry:
+    """Maps strategy sleeves to isolated Hyperliquid Testnet sub-account/agent addresses."""
+
+    sleeve_addresses: dict[str, str]
+    api_url: str = TESTNET_API_URL
+
+    def __post_init__(self) -> None:
+        if self.api_url != TESTNET_API_URL:
+            raise ValueError(f"SubAccountRegistry is hard-pinned to {TESTNET_API_URL}")
+        seen: dict[str, str] = {}
+        for sleeve_id, raw_addr in self.sleeve_addresses.items():
+            addr = str(raw_addr or "").strip()
+            if not (addr.startswith("0x") and len(addr) == 42 and all(ch in "0123456789abcdefABCDEF" for ch in addr[2:])):
+                raise ValueError(f"Invalid EVM address for sleeve {sleeve_id!r}: {raw_addr!r}")
+            low = addr.lower()
+            if low in seen and seen[low] != sleeve_id:
+                raise ValueError(f"Duplicate sub-account address {addr} shared between {seen[low]} and {sleeve_id}")
+            seen[low] = sleeve_id
+
+    @classmethod
+    def from_env(cls, env_var: str = "HL_TESTNET_SUBACCOUNTS_JSON") -> "SubAccountRegistry":
+        raw = os.environ.get(env_var, "").strip()
+        if not raw:
+            return cls(sleeve_addresses={})
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{env_var} must be a JSON object mapping sleeve_id -> 0x address")
+        return cls(sleeve_addresses={str(k): str(v) for k, v in parsed.items()})
+
+    def address_for(self, sleeve_id: str) -> str | None:
+        return self.sleeve_addresses.get(sleeve_id)
+
+
+@dataclass(frozen=True, slots=True)
 class RiskLimits:
     max_gross_leverage: float = 1.5
     max_single_coin_weight: float = 0.25
@@ -2005,6 +2039,8 @@ def execute_rebalance_cycle(
     oracle_equity_usd: float | None = None,
     capital_base_usd: float | None = None,
     book_depth_usd: dict[str, BookDepthUSD] | None = None,
+    sleeve_id: str | None = None,
+    subaccount_address: str | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -2538,6 +2574,8 @@ def execute_rebalance_cycle(
             "status": cycle_status,
             "violations": cb_violations,
             "is_agent_wallet": getattr(adapter, "is_agent_wallet", None),
+            "sleeve_id": sleeve_id,
+            "subaccount_address": subaccount_address,
             "risk_config_sha256": compute_risk_config_hash(limits),
             "cancelled_count": cancelled_orders_count(cancelled),
             "placed_count": ok_count,

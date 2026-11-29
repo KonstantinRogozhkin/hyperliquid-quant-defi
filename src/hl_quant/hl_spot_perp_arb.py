@@ -233,6 +233,9 @@ class SpotPerpPaperConfig:
     boros_lock_min_edge_apr_pct: float = 2.0
     boros_margin_share: float = 0.10
     boros_fee_drag_bps: float = 10.0
+    # Opt-in yield-bearing spot collateral (kHYPE/stHYPE/FEUSD)
+    enable_yield_bearing_collateral: bool = False
+    default_lst_collateral_apr_pct: float = 2.5
 
     @property
     def one_way_fee_bps(self) -> float:
@@ -929,6 +932,7 @@ def run_spot_perp_paper_tick(
 
         tick_funding_usd = 0.0
         tick_basis_mtm_usd = 0.0
+        tick_collateral_yield_usd = 0.0
         tick_costs_usd = 0.0
         nav_guard_triggered = False
         nav_guard_reason = ""
@@ -1095,12 +1099,34 @@ def run_spot_perp_paper_tick(
 
             tick_funding_usd += fund_pnl
             tick_basis_mtm_usd += basis_pnl
+            if cfg.enable_yield_bearing_collateral and base in ("HYPE", "FEUSD") and pos_dt_hours > 0.0:
+                ys_doc = None
+                ys_path = (data_root or state_dir.parent) / "hl_hyperevm_yield_stack" / "snapshot.json"
+                if ys_path.is_file():
+                    try:
+                        ys_doc = json.loads(ys_path.read_text(encoding="utf-8"))
+                    except Exception:
+                        ys_doc = None
+                ys_in = (ys_doc or {}).get("inputs") if isinstance(ys_doc, dict) else {}
+                if base == "HYPE":
+                    col_apr = max(
+                        _f((ys_in or {}).get("khype_apy_pct")),
+                        _f((ys_in or {}).get("sthype_apy_pct")),
+                        cfg.default_lst_collateral_apr_pct,
+                    )
+                else:
+                    col_apr = max(_f((ys_in or {}).get("morpho_feusd_apy_pct")), cfg.default_lst_collateral_apr_pct)
+                col_yield = spot_notional * (col_apr / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
+                free_cash = round(free_cash + col_yield, 4)
+                pos["cum_collateral_yield_usd"] = round(float(pos.get("cum_collateral_yield_usd", 0.0)) + col_yield, 4)
+                pos["net_pnl_usd"] = round(float(pos["net_pnl_usd"]) + col_yield, 4)
+                tick_collateral_yield_usd += col_yield
 
         # 2b. Bounded NAV Sanity Guard (Neutral Trade circuit breaker). A jump is clamped once; if
         # it persists on a tick >= NAV_GUARD_CONFIRM_MS later it is accepted as genuine. A clamped
         # tick keeps ``last_tick_ms`` so the confirming tick re-accrues funding/HLP/basis over the
         # whole interval (nothing is lost and the ledger cannot freeze forever).
-        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_hlp_usd
+        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_hlp_usd + tick_collateral_yield_usd
         raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
         pending_raw = state.get("nav_guard_pending_ms")
         nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
@@ -1607,6 +1633,7 @@ def run_spot_perp_paper_tick(
                 "blended_portfolio_apr_pct": blended_portfolio_apr_pct,
                 "cum_funding_usd": round(float(state.get("cum_funding_usd", 0.0)) + tick_funding_usd, 4),
                 "cum_hlp_yield_usd": round(float(state.get("cum_hlp_yield_usd", 0.0)) + tick_hlp_usd, 4),
+                "cum_collateral_yield_usd": round(float(state.get("cum_collateral_yield_usd", 0.0)) + tick_collateral_yield_usd, 4),
                 "cum_basis_mtm_usd": round(float(state.get("cum_basis_mtm_usd", 0.0)) + tick_basis_mtm_usd, 4),
                 "cum_costs_usd": round(float(state.get("cum_costs_usd", 0.0)) + tick_costs_usd, 4),
                 "last_tick_ms": prev_ms if nav_guard_triggered else ts_ms,

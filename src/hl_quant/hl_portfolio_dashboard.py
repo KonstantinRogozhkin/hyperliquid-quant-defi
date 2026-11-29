@@ -231,6 +231,7 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
     yield_snap = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     frontier_hist = _read_json(data_root / "hl_frontier_history" / "latest_summary.json")
     circuit_breaker = _read_json(data_root / "circuit_breaker.json")
+    reconciliation = _read_json(data_root / "hl_reconciliation" / "latest.json")
     portfolio_netting = _read_json(data_root / "hl_autopilot" / "netting_snapshot.json")
 
     return {
@@ -241,6 +242,7 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
         "stat_arb_paper": stat_arb_paper_state,
         "hlp_hedge": hlp_hedge_snap,
         "circuit_breaker": circuit_breaker,
+        "reconciliation": reconciliation,
         "portfolio_netting": portfolio_netting,
         "paper_ticks": paper_ticks,
         "mm_quotes": mm_quotes,

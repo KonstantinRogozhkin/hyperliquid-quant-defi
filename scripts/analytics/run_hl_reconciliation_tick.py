@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Run one read-only Hyperliquid Testnet ledger-vs-exchange reconciliation check."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+
+import httpx
+import typer
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from hl_quant import hl_reconciliation as rec  # noqa: E402
+
+app = typer.Typer(add_completion=False, help=__doc__)
+
+
+@app.command()
+def main(
+    data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
+    account_address: str = typer.Option("", help="Hyperliquid Testnet address (defaults to HL_TESTNET_ACCOUNT_ADDRESS)"),
+) -> None:
+    addr = account_address.strip() or os.environ.get("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
+    if not addr:
+        typer.echo(json.dumps({"status": "skipped", "reason": "missing HL_TESTNET_ACCOUNT_ADDRESS"}))
+        return
+    with httpx.Client(timeout=20.0) as client:
+        rep = rec.run_reconciliation_tick(client, data_root=data_root, account_address=addr)
+    typer.echo(
+        json.dumps(
+            {
+                "ok": rep.get("ok"),
+                "total_pos_drift_usd": rep.get("total_pos_drift_usd"),
+                "equity_drift_pct": rep.get("equity_drift_pct"),
+                "breaches": rep.get("breaches"),
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    app()

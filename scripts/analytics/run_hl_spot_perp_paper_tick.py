@@ -31,6 +31,7 @@ def main(
     require_7d_funding_stability: bool = typer.Option(True, help="Require trailing 7d positive funding persistence before entry"),
     slow_payback_slot_scale: float = typer.Option(0.60, help="Slot scale when payback > 36h (1.0 = unscaled)"),
     use_tier_based_leverage: bool = typer.Option(True, help="Use conservative tier-based perp leverage (Large 2x, Mid 1.5x, Small 1.25x)"),
+    enable_yield_bearing_collateral: bool = typer.Option(False, help="Accrue LST/stable collateral yield on HYPE/FEUSD spot legs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = spa.SpotPerpPaperConfig(
@@ -40,6 +41,7 @@ def main(
         require_7d_funding_stability=require_7d_funding_stability,
         slow_payback_slot_scale=slow_payback_slot_scale,
         use_tier_based_leverage=use_tier_based_leverage,
+        enable_yield_bearing_collateral=enable_yield_bearing_collateral,
     )
     with httpx.Client(timeout=25.0) as client:
         res = spa.run_spot_perp_paper_tick(client, state_dir=state_dir, cfg=cfg)

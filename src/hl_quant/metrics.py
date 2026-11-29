@@ -639,6 +639,12 @@ def render_prometheus_metrics(
     if isinstance(hh, dict):
         b.emit("hl_hlp_net_directional_pct", hh.get("hlp_net_directional_pct"), help_text="HLP vault net directional exposure %")
 
+    rec = overview.get("reconciliation")
+    rec_ok = 1.0 if (not isinstance(rec, dict) or rec.get("ok") is not False) else 0.0
+    rec_drift = _num(rec.get("total_pos_drift_usd")) if isinstance(rec, dict) else 0.0
+    b.emit("hl_reconciliation_ok", rec_ok, help_text="1 if local ledger matches exchange clearinghouse within tolerance else 0")
+    b.emit("hl_reconciliation_drift_usd", rec_drift if rec_drift is not None else 0.0, help_text="Total absolute position drift USD vs exchange")
+
     cd_all = overview.get("cross_dex_all")
     if isinstance(cd_all, list) and cd_all:
         aprs = [_num(r.get("spread_apr_pct")) for r in cd_all if isinstance(r, dict)]
