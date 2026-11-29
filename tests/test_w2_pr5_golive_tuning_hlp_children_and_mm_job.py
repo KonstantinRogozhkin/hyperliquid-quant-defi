@@ -86,6 +86,20 @@ def test_hlp_delta_hedge_rejects_partial_child_failure(tmp_path: Path):
     assert json.loads(snap_path.read_text(encoding="utf-8")) == {"preserved": True}
 
 
+def test_hlp_delta_hedge_rejects_vault_details_failure(tmp_path: Path):
+    snap_path = tmp_path / "hl_hlp_hedge" / "snapshot.json"
+    snap_path.parent.mkdir(parents=True, exist_ok=True)
+    snap_path.write_text('{"preserved": true}', encoding="utf-8")
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            hdh.run_hlp_delta_hedge_tick(client, data_root=tmp_path, now_ms=1_795_900_000_000)
+    assert json.loads(snap_path.read_text(encoding="utf-8")) == {"preserved": True}
+
+
 def test_mm_paper_queue_scheduled_in_21_jobs(tmp_path: Path):
     jobs = {j.name: j for j in sched.build_job_specs()}
     assert len(jobs) == 21

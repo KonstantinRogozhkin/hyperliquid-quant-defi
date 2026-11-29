@@ -23,9 +23,10 @@ app = typer.Typer(add_completion=False, help=__doc__)
 @app.command()
 def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
+    out_subdir: str = typer.Option("hl_mm_paper_queue", help="Output subdirectory under data_root"),
 ) -> None:
     with httpx.Client(timeout=15.0) as client:
-        res = mm.run_mm_paper_queue_tick(data_root, client=client)
+        res = mm.run_mm_paper_queue_tick(data_root, client=client, out_subdir=out_subdir)
     typer.echo(json.dumps({"equity_usd": res.get("equity_usd"), "coins": len(res.get("summaries") or {})}))
 
 

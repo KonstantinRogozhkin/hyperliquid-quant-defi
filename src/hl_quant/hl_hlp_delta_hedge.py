@@ -112,17 +112,16 @@ def analyze_hlp_vault_delta(
 
 
 def fetch_hlp_child_addresses(client: httpx.Client, *, info_url: str = HL_INFO_URL) -> list[str]:
-    """Fetch HLP child strategy vault addresses via ``vaultDetails``."""
-    try:
-        resp = client.post(info_url, json={"type": "vaultDetails", "vaultAddress": HLP_VAULT_ADDRESS})
-        if resp.status_code != 200 or not isinstance(resp.json(), dict):
-            return []
-        rel = resp.json().get("relationship") or {}
-        data = rel.get("data") if isinstance(rel, dict) else {}
-        children = data.get("childAddresses") if isinstance(data, dict) else []
-        return [str(a).strip() for a in (children or []) if str(a).strip()]
-    except Exception:
-        return []
+    """Fetch HLP child strategy vault addresses via ``vaultDetails`` (raises on transport/HTTP error)."""
+    resp = client.post(info_url, json={"type": "vaultDetails", "vaultAddress": HLP_VAULT_ADDRESS})
+    resp.raise_for_status()
+    payload = resp.json()
+    if not isinstance(payload, dict):
+        raise RuntimeError("Unexpected vaultDetails payload for HLP vault")
+    rel = payload.get("relationship") or {}
+    data = rel.get("data") if isinstance(rel, dict) else {}
+    children = data.get("childAddresses") if isinstance(data, dict) else []
+    return [str(a).strip() for a in (children or []) if str(a).strip()]
 
 
 def merge_clearinghouse_states(states: list[dict[str, Any]]) -> dict[str, Any]:

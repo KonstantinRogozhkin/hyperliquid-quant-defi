@@ -3658,12 +3658,13 @@ def run_mm_paper_queue_tick(
     params: ASParams = ASParams(),
     starting_capital_usd: float = 10_000.0,
     now_ms: int | None = None,
+    out_subdir: str = "hl_mm_testnet",
     info_url: str = "https://api.hyperliquid.xyz/info",
 ) -> dict[str, Any]:
-    """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``hl_mm_testnet/summary.json``."""
+    """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    out_dir = data_root / "hl_mm_testnet"
+    out_dir = data_root / out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.json"
     ticks_path = out_dir / "ticks.parquet"
