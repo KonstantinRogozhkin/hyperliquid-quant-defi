@@ -77,11 +77,13 @@ def test_tier_based_perp_leverage_in_scan_and_open(tmp_path: Path):
 
 def test_boros_fixed_rate_lock_activates_and_protects_against_funding_flip(tmp_path: Path):
     data_root = tmp_path
+    t0 = 1_795_700_000_000
     boros_dir = data_root / "hl_boros"
     boros_dir.mkdir(parents=True, exist_ok=True)
     (boros_dir / "snapshot.json").write_text(
         json.dumps(
             {
+                "observed_at_ms": t0,
                 "markets": [
                     {
                         "underlying": "HYPE",
@@ -89,10 +91,11 @@ def test_boros_fixed_rate_lock_activates_and_protects_against_funding_flip(tmp_p
                         "is_hyperliquid": True,
                         "is_spread_market": False,
                         "is_actionable": True,
+                        "maturity_ts": (t0 // 1000) + 28 * 86_400,
                         "days_to_maturity": 28.0,
                         "best_bid_apr_pct": 25.0,
                     }
-                ]
+                ],
             }
         ),
         encoding="utf-8",
@@ -119,7 +122,6 @@ def test_boros_fixed_rate_lock_activates_and_protects_against_funding_flip(tmp_p
             "max_leverage": 10,
         }
     ]
-    t0 = 1_795_700_000_000
     r1 = spa.run_spot_perp_paper_tick(
         state_dir=data_root / "hl_spot_perp_paper",
         cfg=cfg,
@@ -131,7 +133,9 @@ def test_boros_fixed_rate_lock_activates_and_protects_against_funding_flip(tmp_p
     hype_pos = r1["state"]["positions"]["HYPE"]
     assert hype_pos["rate_mode"] == "boros_fixed"
     assert hype_pos["boros_locked_apr_pct"] > 18.0
-    assert "Pendle Boros Margin" in r1["state"]["risk_telemetry"]["venue_breakdown_usd"]
+    vb = r1["state"]["risk_telemetry"]["venue_breakdown_usd"]
+    assert "Pendle Boros Margin" in vb
+    assert sum(vb.values()) == pytest.approx(r1["state"]["equity_usd"], abs=1.0)
 
     # Next tick: floating funding flips deeply negative (-30%), but Boros-locked position stays open & earns fixed rate
     mkt_flip = [{**mkt_open[0], "funding_rate_h": -30.0 / 100.0 / 8760.0}]
@@ -165,8 +169,8 @@ def test_mm_as_sleeve_and_hip3_equity_cta_look_through(tmp_path: Path):
                 "starting_capital_usd": 10_000.0,
                 "equity_usd": 10_250.0,
                 "summaries": {
-                    "ETH": {"fills_count": 15, "avg_markout_5s_bps": 3.5, "net_pnl_usd": 150.0},
-                    "BTC": {"fills_count": 12, "avg_markout_5s_bps": 2.2, "net_pnl_usd": 100.0},
+                    "ETH": {"fills_count": 15, "vw_markout_5s_bps": 3.5, "net_pnl_usd": 150.0},
+                    "BTC": {"fills_count": 12, "vw_markout_5s_bps": 2.2, "net_pnl_usd": 100.0},
                 },
             }
         ),

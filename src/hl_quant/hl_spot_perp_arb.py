@@ -266,8 +266,13 @@ def resolve_tier_perp_leverage(
     return min(cap, max(1.0, float(raw)))
 
 
-def load_local_boros_fixed_rates(data_root: Path | None) -> dict[str, dict[str, Any]]:
-    """Load actionable Hyperliquid fixed-rate bids from local ``hl_boros/snapshot.json``."""
+def load_local_boros_fixed_rates(
+    data_root: Path | None,
+    *,
+    now_ms: int | None = None,
+    max_snapshot_age_ms: int = 24 * 3_600_000,
+) -> dict[str, dict[str, Any]]:
+    """Load actionable, non-stale Hyperliquid fixed-rate bids from local ``hl_boros/snapshot.json``."""
     if data_root is None:
         return {}
     snap_path = data_root / "hl_boros" / "snapshot.json"
@@ -277,7 +282,13 @@ def load_local_boros_fixed_rates(data_root: Path | None) -> dict[str, dict[str, 
         doc = json.loads(snap_path.read_text(encoding="utf-8"))
     except Exception:
         return {}
-    markets = doc.get("markets") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict):
+        return {}
+    ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    obs_ms = int(_f(doc.get("observed_at_ms"), 0.0))
+    if obs_ms > 0 and max_snapshot_age_ms > 0 and (ref_ms - obs_ms) > max_snapshot_age_ms:
+        return {}
+    markets = doc.get("markets")
     if not isinstance(markets, list):
         return {}
     out: dict[str, dict[str, Any]] = {}
@@ -286,7 +297,14 @@ def load_local_boros_fixed_rates(data_root: Path | None) -> dict[str, dict[str, 
             continue
         if not m.get("is_hyperliquid") or m.get("is_spread_market") or not m.get("is_actionable", True):
             continue
-        days = _f(m.get("days_to_maturity"), 0.0)
+        raw_mat = _f(m.get("maturity_ts", m.get("maturity_ms")), 0.0)
+        if raw_mat > 0.0:
+            mat_ms = int(raw_mat * 1000.0) if raw_mat < 1e12 else int(raw_mat)
+            days = (mat_ms - ref_ms) / 86_400_000.0
+        else:
+            days = _f(m.get("days_to_maturity"), 0.0)
+            mat_ms = (obs_ms if obs_ms > 0 else ref_ms) + int(days * 86_400_000.0)
+            days = (mat_ms - ref_ms) / 86_400_000.0
         bid = m.get("best_bid_apr_pct")
         if days < 7.0 or bid is None:
             continue
@@ -298,6 +316,7 @@ def load_local_boros_fixed_rates(data_root: Path | None) -> dict[str, dict[str, 
             out[u] = {
                 "fixed_bid_apr_pct": round(bid_f, 2),
                 "days_to_maturity": round(days, 2),
+                "maturity_ms": mat_ms,
                 "market_name": str(m.get("name") or u),
             }
     return out
@@ -917,6 +936,8 @@ def run_spot_perp_paper_tick(
         # 1. Accrue HLP 10% reserve yield
         hlp_apr = scan.hlp_apr_pct if scan.hlp_apr_pct != 0.0 else float(state.get("hlp_apr_pct", cfg.default_hlp_apr_pct))
         hlp_usd_prev = float(state.get("hlp_reserve_usd", 0.0))
+        free_cash_prev = float(state.get("free_cash_usd", 0.0))
+        free_cash = free_cash_prev
         positions_backup = {k: dict(v) for k, v in positions.items()}
         hlp_usd = hlp_usd_prev
         tick_hlp_usd = hlp_usd * (hlp_apr / 100.0 / HOURS_PER_YEAR) * dt_hours if dt_hours > 0 else 0.0
@@ -974,7 +995,11 @@ def run_spot_perp_paper_tick(
             eff_boros = (
                 boros_rates
                 if boros_rates is not None
-                else (load_local_boros_fixed_rates(data_root or state_dir.parent) if cfg.enable_boros_fixed_lock else {})
+                else (
+                    load_local_boros_fixed_rates(data_root or state_dir.parent, now_ms=ts_ms)
+                    if cfg.enable_boros_fixed_lock
+                    else {}
+                )
             )
             pos_is_boros = (
                 cfg.enable_boros_fixed_lock
@@ -993,7 +1018,7 @@ def run_spot_perp_paper_tick(
             else:
                 fund_pnl = perp_notional * opp.funding_rate_h * pos_dt_hours
 
-            # Evaluate switching floating position to Boros fixed-rate lock if edge >= boros_lock_min_edge_apr_pct
+            # Evaluate switching floating position to Boros fixed-rate lock (funding collateral from free_cash)
             if (
                 cfg.enable_boros_fixed_lock
                 and not pos_is_boros
@@ -1001,17 +1026,34 @@ def run_spot_perp_paper_tick(
             ):
                 b_info = eff_boros[base.upper()]
                 b_bid = _f(b_info.get("fixed_bid_apr_pct"))
-                b_days = max(7.0, _f(b_info.get("days_to_maturity"), 28.0))
-                eff_fixed = b_bid * (1.0 - cfg.boros_margin_share) - (cfg.boros_fee_drag_bps / 100.0) * (365.0 / b_days)
-                if eff_fixed - opp.funding_apr_pct >= cfg.boros_lock_min_edge_apr_pct:
+                b_mat_ms = int(b_info.get("maturity_ms") or 0)
+                b_days = (
+                    (b_mat_ms - ts_ms) / 86_400_000.0
+                    if b_mat_ms > ts_ms
+                    else max(7.0, _f(b_info.get("days_to_maturity"), 28.0))
+                )
+                eff_fixed = b_bid * (1.0 - cfg.boros_margin_share) - (cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
+                req_boros_margin = round(perp_notional * cfg.boros_margin_share, 2)
+                if (
+                    b_days >= 7.0
+                    and eff_fixed - opp.funding_apr_pct >= cfg.boros_lock_min_edge_apr_pct
+                    and free_cash - req_boros_margin >= prev_equity * cfg.min_cash_buffer_share
+                ):
+                    free_cash = round(free_cash - req_boros_margin, 4)
                     pos["rate_mode"] = "boros_fixed"
                     pos["boros_locked_apr_pct"] = round(eff_fixed, 2)
-                    pos["boros_maturity_ms"] = ts_ms + int(b_days * 86_400_000)
-                    pos["boros_margin_usd"] = round(perp_notional * cfg.boros_margin_share, 2)
+                    pos["boros_maturity_ms"] = b_mat_ms if b_mat_ms > ts_ms else ts_ms + int(b_days * 86_400_000)
+                    pos["boros_margin_usd"] = req_boros_margin
                 elif pos.get("rate_mode") == "boros_fixed":
+                    released_bm = float(pos.get("boros_margin_usd") or 0.0)
+                    if released_bm > 0:
+                        free_cash = round(free_cash + released_bm, 4)
                     pos["rate_mode"] = "floating"
                     pos["boros_margin_usd"] = 0.0
             elif not pos_is_boros and pos.get("rate_mode") == "boros_fixed":
+                released_bm = float(pos.get("boros_margin_usd") or 0.0)
+                if released_bm > 0:
+                    free_cash = round(free_cash + released_bm, 4)
                 pos["rate_mode"] = "floating"
                 pos["boros_margin_usd"] = 0.0
 
@@ -1103,6 +1145,7 @@ def run_spot_perp_paper_tick(
             # Revert anomalous tick MTM to protect equity ledger integrity
             positions = positions_backup
             hlp_usd = hlp_usd_prev
+            free_cash = free_cash_prev
             tick_funding_usd = 0.0
             tick_basis_mtm_usd = 0.0
             tick_hlp_usd = 0.0
@@ -1111,7 +1154,6 @@ def run_spot_perp_paper_tick(
 
         # 3. Auto-rebalance perp margin if a sharp rally erodes short-perp margin beyond max_perp_leverage,
         # but NEVER resurrect an already-liquidated position (check maintenance margin BEFORE MARGIN_TOPUP).
-        free_cash = float(state.get("free_cash_usd", 0.0))
         if not nav_guard_triggered:
             for base, pos in list(positions.items()):
                 mmr_pre = _PerpMMR(pos.get("max_leverage", 10))
@@ -1245,7 +1287,12 @@ def run_spot_perp_paper_tick(
                         if bool(pos.get("only_isolated", False))
                         else float(pos["perp_margin_usd"])
                     )
-                    released_usd = float(pos["spot_notional_usd"]) + perp_rem - exit_cost
+                    released_usd = (
+                        float(pos["spot_notional_usd"])
+                        + perp_rem
+                        + float(pos.get("boros_margin_usd") or 0.0)
+                        - exit_cost
+                    )
                     free_cash = round(free_cash + released_usd, 4)
                     tot_rt_cost = float(pos.get("cum_cost_usd", 0.0)) + exit_cost
                     gross_cb = float(pos.get("cum_funding_usd", 0.0)) + float(pos.get("cum_basis_mtm_usd", 0.0))
@@ -1290,7 +1337,10 @@ def run_spot_perp_paper_tick(
         hurdle_apr = hlp_apr * cfg.hlp_hurdle_mult if cfg.require_hlp_hurdle else float("-inf")
 
         # Recompute total equity before sizing new entries
-        deployed_eq = sum(float(p["spot_notional_usd"]) + float(p["perp_margin_usd"]) for p in positions.values())
+        deployed_eq = sum(
+            float(p["spot_notional_usd"]) + float(p["perp_margin_usd"]) + float(p.get("boros_margin_usd") or 0.0)
+            for p in positions.values()
+        )
         cur_equity = round(deployed_eq + hlp_usd + free_cash, 2)
         min_free_cash = cur_equity * cfg.min_cash_buffer_share
 
@@ -1329,7 +1379,11 @@ def run_spot_perp_paper_tick(
             eff_boros_open = (
                 boros_rates
                 if boros_rates is not None
-                else (load_local_boros_fixed_rates(data_root or state_dir.parent) if cfg.enable_boros_fixed_lock else {})
+                else (
+                    load_local_boros_fixed_rates(data_root or state_dir.parent, now_ms=ts_ms)
+                    if cfg.enable_boros_fixed_lock
+                    else {}
+                )
             )
 
             for opp in scan.opportunities:
@@ -1390,13 +1444,24 @@ def run_spot_perp_paper_tick(
                 if cfg.enable_boros_fixed_lock and opp.base_symbol.upper() in eff_boros_open:
                     b_info = eff_boros_open[opp.base_symbol.upper()]
                     b_bid = _f(b_info.get("fixed_bid_apr_pct"))
-                    b_days = max(7.0, _f(b_info.get("days_to_maturity"), 28.0))
-                    eff_fixed = b_bid * (1.0 - cfg.boros_margin_share) - (cfg.boros_fee_drag_bps / 100.0) * (365.0 / b_days)
-                    if eff_fixed - opp.funding_apr_pct >= cfg.boros_lock_min_edge_apr_pct:
+                    b_mat_ms = int(b_info.get("maturity_ms") or 0)
+                    b_days = (
+                        (b_mat_ms - ts_ms) / 86_400_000.0
+                        if b_mat_ms > ts_ms
+                        else max(7.0, _f(b_info.get("days_to_maturity"), 28.0))
+                    )
+                    eff_fixed = b_bid * (1.0 - cfg.boros_margin_share) - (cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
+                    req_bm = round((qty * opp.perp_mark_px) * cfg.boros_margin_share, 2)
+                    if (
+                        b_days >= 7.0
+                        and eff_fixed - opp.funding_apr_pct >= cfg.boros_lock_min_edge_apr_pct
+                        and (available_to_deploy - alloc_eq) >= req_bm
+                    ):
                         open_rate_mode = "boros_fixed"
                         open_boros_apr = round(eff_fixed, 2)
-                        open_boros_mat_ms = ts_ms + int(b_days * 86_400_000)
-                        open_boros_margin = round((qty * opp.perp_mark_px) * cfg.boros_margin_share, 2)
+                        open_boros_mat_ms = b_mat_ms if b_mat_ms > ts_ms else ts_ms + int(b_days * 86_400_000)
+                        open_boros_margin = req_bm
+                        free_cash = round(free_cash - open_boros_margin, 4)
                 positions[opp.base_symbol] = {
                     "base_symbol": opp.base_symbol,
                     "spot_pair": opp.spot_pair,
@@ -1479,7 +1544,12 @@ def run_spot_perp_paper_tick(
         spot_total_usd = sum(float(p["spot_notional_usd"]) for p in positions.values())
         perp_total_usd = sum(float(p["perp_notional_usd"]) for p in positions.values())
         perp_margin_total_usd = sum(float(p["perp_margin_usd"]) for p in positions.values())
-        final_equity = round(spot_total_usd + perp_margin_total_usd + hlp_usd + free_cash, 2)
+        boros_margin_total = sum(
+            float(p.get("boros_margin_usd") or 0.0)
+            for p in positions.values()
+            if p.get("rate_mode") == "boros_fixed"
+        )
+        final_equity = round(spot_total_usd + perp_margin_total_usd + boros_margin_total + hlp_usd + free_cash, 2)
         est_exit_costs_usd = round(sum(float(p.get("est_exit_cost_usd", 0.0)) for p in positions.values()), 2)
         liquidation_equity_usd = round(final_equity - est_exit_costs_usd, 2)
         start_cap = float(state.get("starting_capital_usd", cfg.starting_capital_usd))
@@ -1513,11 +1583,6 @@ def run_spot_perp_paper_tick(
         if free_cash > 0:
             tier_breakdown["Free USDC Buffer"] = round(free_cash, 2)
 
-        boros_margin_total = sum(
-            float(p.get("boros_margin_usd") or 0.0)
-            for p in positions.values()
-            if p.get("rate_mode") == "boros_fixed"
-        )
         venue_breakdown = {
             "HyperCore Spot": round(spot_total_usd, 2),
             "HyperCore Perp Margin": round(perp_margin_total_usd, 2),

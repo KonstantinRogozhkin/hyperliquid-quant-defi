@@ -580,7 +580,10 @@ def collect_desk_sleeve_metrics(
                 continue
             f_cnt = int(_f(s_val.get("fills_count")))
             tot_fills += f_cnt
-            w_markout += f_cnt * _f(s_val.get("avg_markout_5s_bps", s_val.get("avg_markout_bps")))
+            markout_val = _f(
+                s_val.get("vw_markout_5s_bps", s_val.get("avg_markout_5s_bps", s_val.get("avg_markout_bps")))
+            )
+            w_markout += f_cnt * markout_val
             tot_pnl += _f(s_val.get("net_pnl_usd"))
         avg_markout = (w_markout / tot_fills) if tot_fills > 0 else 0.0
         mm_base_cap = max(_f(mm_as_doc.get("starting_capital_usd"), 10_000.0), 1.0)
@@ -732,6 +735,7 @@ def compute_autopilot_target_weights(
             "spot_perp_paper": 0.0,
             "cross_dex_paper": 0.0,
             "hip3_paper": 0.0,
+            "mm_as_sleeve": 0.0,
             "metamodel_paper": 0.0,
             "tier0_lending_reserve": round(tier0_w, 4),
             "hlp_savings_reserve": round(hlp_w, 4),
@@ -798,13 +802,12 @@ def compute_autopilot_target_weights(
         "spot_perp_paper": 0.0,
         "cross_dex_paper": 0.0,
         "hip3_paper": 0.0,
+        "mm_as_sleeve": 0.0,
         "metamodel_paper": 0.0,
         "tier0_lending_reserve": tier0_w,
         "hlp_savings_reserve": hlp_w,
         "crisis_cta": cta_w,
     }
-    if "mm_as_sleeve" in eligible_mn:
-        final["mm_as_sleeve"] = 0.0
     for n, w in mn_weights.items():
         final[n] = w
 
@@ -1092,6 +1095,14 @@ def run_autopilot_tick(
                         px = _f(v)
                         if px > 0:
                             live_marks[str(k)] = px
+                builder_dexes = sorted({c.split(":", 1)[0] for c in cta_coins if ":" in c})
+                for bdex in builder_dexes:
+                    b_resp = _post_info_with_retry(http_client, info_url, {"type": "allMids", "dex": bdex})
+                    if b_resp is not None and b_resp.status_code == 200 and isinstance(b_resp.json(), dict):
+                        for k, v in b_resp.json().items():
+                            px = _f(v)
+                            if px > 0:
+                                live_marks[str(k)] = px
             except Exception:
                 pass
         else:
@@ -1216,9 +1227,9 @@ def run_autopilot_tick(
         if cta_entry_cost > 0:
             alloc_usd["crisis_cta"] = round(alloc_usd["crisis_cta"] - cta_entry_cost, 4)
             cta_state["cum_cost_usd"] = round(float(cta_state.get("cum_cost_usd", 0.0)) + cta_entry_cost, 4)
-        for name in ("spot_perp_paper", "cross_dex_paper", "hip3_paper", "metamodel_paper"):
-            if name in sleeves:
-                last_eq_map[name] = float(sleeves[name]["equity_usd"])
+        for name, info_s in sleeves.items():
+            if name not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta") and "equity_usd" in info_s:
+                last_eq_map[name] = float(info_s["equity_usd"])
     else:
         # Accrue sleeve-level returns onto existing allocations
         raw_pnl_total = 0.0
@@ -1252,9 +1263,13 @@ def run_autopilot_tick(
 
         # Keep equity baselines fresh for zero-allocated sleeves too, so a later allocation
         # into them does not credit Autopilot with returns earned before it held the sleeve.
-        for name in ("spot_perp_paper", "cross_dex_paper", "hip3_paper", "metamodel_paper"):
-            if name in sleeves and _f(alloc_usd.get(name)) <= 0:
-                provisional_last_eq_map[name] = float(sleeves[name]["equity_usd"])
+        for name, info_s in sleeves.items():
+            if (
+                name not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
+                and "equity_usd" in info_s
+                and _f(alloc_usd.get(name)) <= 0
+            ):
+                provisional_last_eq_map[name] = float(info_s["equity_usd"])
         # Bounded NAV Sanity Guard: clamp a jump once; if it persists on a tick >= 1h later, accept it.
         # Baselines (sleeve equities, CTA closes) are not advanced on a clamp, so the accepting tick
         # credits the full move; without confirmation a genuine jump froze NAV and rebalancing forever.
