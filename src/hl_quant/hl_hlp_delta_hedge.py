@@ -184,13 +184,13 @@ def run_hlp_delta_hedge_tick(
             child_addrs = fetch_hlp_child_addresses(http_client, info_url=info_url)
             states: list[dict[str, Any]] = []
             for addr in [HLP_VAULT_ADDRESS, *child_addrs]:
-                try:
-                    resp = http_client.post(info_url, json={"type": "clearinghouseState", "user": addr})
-                    if resp.status_code == 200 and isinstance(resp.json(), dict):
-                        states.append(resp.json())
-                except Exception:
-                    continue
-            ch = merge_clearinghouse_states(states) if states else {}
+                resp = http_client.post(info_url, json={"type": "clearinghouseState", "user": addr})
+                resp.raise_for_status()
+                body = resp.json()
+                if not isinstance(body, dict):
+                    raise RuntimeError(f"Unexpected clearinghouseState payload for HLP vault {addr}")
+                states.append(body)
+            ch = merge_clearinghouse_states(states)
         finally:
             if own_client:
                 http_client.close()

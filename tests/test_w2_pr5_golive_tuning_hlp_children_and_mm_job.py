@@ -65,6 +65,27 @@ def test_hlp_delta_hedge_aggregates_parent_and_child_vaults(tmp_path: Path):
     assert btc["recommended_hedge_usd"] == pytest.approx(-900.0)
 
 
+def test_hlp_delta_hedge_rejects_partial_child_failure(tmp_path: Path):
+    child_a = "0x" + "a" * 40
+    snap_path = tmp_path / "hl_hlp_hedge" / "snapshot.json"
+    snap_path.parent.mkdir(parents=True, exist_ok=True)
+    snap_path.write_text('{"preserved": true}', encoding="utf-8")
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        if body.get("type") == "vaultDetails":
+            return httpx.Response(200, json={"relationship": {"data": {"childAddresses": [child_a]}}})
+        if body.get("user") == hdh.HLP_VAULT_ADDRESS:
+            return httpx.Response(200, json={"marginSummary": {"accountValue": "10000000"}, "assetPositions": []})
+        return httpx.Response(502)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            hdh.run_hlp_delta_hedge_tick(client, data_root=tmp_path, now_ms=1_795_900_000_000)
+
+    assert json.loads(snap_path.read_text(encoding="utf-8")) == {"preserved": True}
+
+
 def test_mm_paper_queue_scheduled_in_21_jobs(tmp_path: Path):
     jobs = {j.name: j for j in sched.build_job_specs()}
     assert len(jobs) == 21
