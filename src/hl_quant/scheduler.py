@@ -356,6 +356,14 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper"),
         ]
 
+    def _mm_paper_queue_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_mm_paper_tick.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd = [
             py,
@@ -642,6 +650,19 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_reconciliation_cmd,
             is_enabled=_testnet_attr_enabled,
             has_required_credentials=_testnet_attr_enabled,
+        ),
+        JobSpec(
+            name="mm_paper_queue",
+            description="Passive Avellaneda-Stoikov MM L2 Paper Queue Tick (15m :11)",
+            cron_expr="11-59/15 * * * *",
+            minutes=(11, 26, 41, 56),
+            hours=None,
+            timeout_s=60,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_mm_paper_queue_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
         ),
     ]
 

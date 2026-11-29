@@ -13,7 +13,7 @@ from hl_quant.scheduler import WorkerScheduler, app, build_job_specs
 
 def test_job_schedule_matching(tmp_path: Path):
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 20
+    assert len(jobs) == 21
 
     probe = jobs["testnet_risk_probe"]
     assert probe.readonly is True
