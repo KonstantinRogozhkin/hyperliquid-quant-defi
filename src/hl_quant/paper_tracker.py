@@ -989,7 +989,18 @@ def run_paper_tick(
         "nav_guard_pending_ret_pct": nav_guard_pending_ret,
         "last_forced_stale_exits": forced_stale_exits,
         "stale_excluded_coins": sorted(stale_excluded),
-        "sleeve_hl_weights": prev_sleeve_hl if nav_guard_triggered else new_sleeve_hl,
+        "sleeve_hl_weights": (
+            prev_sleeve_hl
+            if nav_guard_triggered
+            else {
+                sl_name: {
+                    c: w
+                    for c, w in sl_map.items()
+                    if c not in stale_excluded and (c in new_positions or _live_feed_ok(c))
+                }
+                for sl_name, sl_map in new_sleeve_hl.items()
+            }
+        ),
         "positions": new_positions,
         "sleeves": [{"name": s.spec.name, "weight": s.weight} for s in active_sleeves],
     }

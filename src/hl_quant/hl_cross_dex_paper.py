@@ -58,6 +58,7 @@ class CrossDexPaperConfig:
     combo_min_exec_basis_bps: float = 8.0
     combo_min_apr_pct: float = 12.0  # avoid low-carry majors that churn fees if structural basis never converges
     combo_max_hold_hours: float = 48.0  # time-stop if basis never converges once carry decays below exit_apr_pct
+    min_hold_hours_before_soft_exit: float = 8.0  # avoid closing positive-carry slots on a single 1h print < exit_apr_pct
     # Spaced ticks (>= combo_min_apr_pct) required before an H1 combo entry. The combo must not
     # bypass persistence: a one-tick basis/funding spike is exactly what the gate exists to filter.
     combo_min_persistence_ticks: int = 2
@@ -292,6 +293,12 @@ def run_cross_dex_paper_tick(
         h = hl_q.get(coin)
         oth = (venue_quotes.get(other_dex) or {}).get(coin)
         if not (h and oth):
+            if prev_ms > 0:
+                opened_ms_raw = int(pos.get("opened_ms") or 0)
+                if opened_ms_raw > 0:
+                    pos["hours_held"] = round(max(float(pos.get("hours_held", 0.0)), max(0.0, (ts_ms - opened_ms_raw) / 3_600_000.0)), 2)
+                else:
+                    pos["hours_held"] = round(float(pos.get("hours_held", 0.0)) + dt_hours, 2)
             continue
         hl_sgn = float(pos["hl_sign"])  # -1.0 = Short HL / Long Other; +1.0 = Long HL / Short Other
         oth_sgn = -hl_sgn
@@ -444,7 +451,9 @@ def run_cross_dex_paper_tick(
                     and (live_basis <= 1.0 or hours_held >= cfg.combo_max_hold_hours)
                 )
             else:
-                should_exit = live_dir_apr < cfg.exit_apr_pct
+                should_exit = (live_dir_apr <= 0.0) or (
+                    live_dir_apr < cfg.exit_apr_pct and hours_held >= cfg.min_hold_hours_before_soft_exit
+                )
         live_dir_apr = float(pos.get("live_spread_apr_pct", 0.0))
         if should_exit:
             notional = float(pos["leg_notional_usd"])

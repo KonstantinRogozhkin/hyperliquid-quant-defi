@@ -425,8 +425,14 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
         {mm_single["coin"]: mm_single} if isinstance(mm_single, dict) and "coin" in mm_single else {}
     )
 
-    # Top KPI computations
-    tn_eq = float(attr.get("equity_usd") or 0.0)
+    # Top KPI computations — prefer fresher 15m testnet_risk equity over 4h attribution snapshot
+    tn_risk_doc = d.get("testnet_risk") if isinstance(d.get("testnet_risk"), dict) else {}
+    tn_risk_ms = _ni(tn_risk_doc.get("observed_at_ms"), 0)
+    tn_attr_ms = _ni(attr.get("observed_at_ms"), 0)
+    if tn_risk_doc and tn_risk_ms >= tn_attr_ms and _nf(tn_risk_doc.get("equity_usd"), 0.0) > 0:
+        tn_eq = _nf(tn_risk_doc.get("oracle_adjusted_equity_usd"), _nf(tn_risk_doc.get("equity_usd"), 0.0))
+    else:
+        tn_eq = float(attr.get("equity_usd") or 0.0)
     tn_fill = attr.get("real_alo_fill_rate_pct")
     tn_fill_txt = f"{tn_fill:.1f}%" if tn_fill is not None else "—"
     tn_liq_warns = len(attr.get("liq_warnings") or [])
@@ -485,7 +491,9 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
     # Tab 2: MM v2 summaries + calibration SVGs
     mm_rows = ""
     for c_name, s in mm_sums.items():
-        mk5 = f"{float(s['vw_markout_5s_bps']):+.2f} б.п." if s.get("vw_markout_5s_bps") is not None else "—"
+        mk5_val = s.get("vw_markout_5s_bps")
+        mk5 = f"{float(mk5_val):+.2f} б.п." if mk5_val is not None else "—"
+        mk5_cls = ("pos" if float(mk5_val) >= 0 else "neg") if mk5_val is not None else ""
         pnl_v = _nf(s.get("net_pnl_usd"), 0.0)
         mm_rows += (
             "<tr>"
@@ -496,7 +504,7 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
             f"<td class='num'>{_ni(s.get('fills_count'), 0)} ({_ni(s.get('buy_fills'), 0)}B/{_ni(s.get('sell_fills'), 0)}S)</td>"
             f"<td class='num'>${_nf(s.get('volume_usd'), 0):,.2f} · {_nf(s.get('maker_share_pct'), 0):.0f}%</td>"
             f"<td class='num {'pos' if pnl_v >= 0 else 'neg'}'>{pnl_v:+.4f}$</td>"
-            f"<td class='num pos'>{_e(mk5)}</td>"
+            f"<td class='num {mk5_cls}'>{_e(mk5)}</td>"
             "</tr>"
         )
     if not mm_rows:
@@ -579,6 +587,8 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
     evm_rows = ""
     for a in evm.get("evm_arb") or []:
         badge = '<span class="pill green">ARB</span>' if a.get("executable") else '<span class="pill gray">No-Arb</span>'
+        sl25 = _nf(a.get("slippage_25k_bps"), 0.0)
+        sl25_txt = "&gt;9999 (тонкий)" if sl25 >= 9999.0 else f"{sl25:.1f} б.п."
         evm_rows += (
             "<tr>"
             f"<td>{_e(a.get('dex'))}</td>"
@@ -587,7 +597,7 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
             f"<td class='num'>{_nf(a.get('peg_adjusted_spread_bps'), 0):+.1f} б.п.</td>"
             f"<td class='num'>{badge} {_nf(a.get('net_arb_bps'), 0):+.1f} б.п.</td>"
             f"<td class='num'>${_nf(a.get('virtual_depth_usd'), 0)/1e6:,.2f}M</td>"
-            f"<td class='num'>{_nf(a.get('slippage_25k_bps'), 0):.1f} б.п.</td>"
+            f"<td class='num'>{sl25_txt}</td>"
             "</tr>"
         )
     vault_rows = ""
@@ -774,12 +784,17 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
     boros_rows = ""
     for m in (boros.get("markets") or [])[:10]:
         spr = ' <span class="pill amber">SPREAD</span>' if m.get("is_spread_market") else ""
+        bid_apr_raw = m.get("best_bid_apr_pct")
+        ask_apr_raw = m.get("best_ask_apr_pct")
+        bid_txt = f"{float(bid_apr_raw):+.2f}%" if bid_apr_raw is not None else "—"
+        ask_txt = f"{float(ask_apr_raw):+.2f}%" if ask_apr_raw is not None else "—"
+        bid_cls = ("pos" if float(bid_apr_raw) >= 0 else "neg") if bid_apr_raw is not None else ""
         boros_rows += (
             "<tr>"
             f"<td><code>{_e(m.get('market_id'))}</code></td>"
             f"<td><b>{_e(m.get('name'))}</b>{spr}</td>"
             f"<td class='num'>{float(m.get('days_to_maturity') or 0):.1f}д</td>"
-            f"<td class='num pos'><b>{float(m.get('best_bid_apr_pct') or 0):+.2f}%</b> / {float(m.get('best_ask_apr_pct') or 0):+.2f}%</td>"
+            f"<td class='num {bid_cls}'><b>{bid_txt}</b> / {ask_txt}</td>"
             f"<td class='num'>{float(m.get('floating_apr_pct') or 0):+.2f}%</td>"
             f"<td class='num'>{float(m.get('fixed_minus_float_bid_pct') or 0):+.2f}%</td>"
             f"<td>{_e(m.get('recommended_action'))}</td>"

@@ -59,6 +59,7 @@ class Hip3PaperConfig:
     allow_only_isolated: bool = True  # track both Cross and half-sized Isolated pairs in paper
     max_missing_ticks: int = 3  # tolerate transient missing market before force-closing
     min_streak_spacing_hours: float = 3.5  # local clean streak advances at most once per 4h window
+    min_hold_hours_before_soft_exit: float = 8.0  # avoid closing positive-carry slots on a single 1h print < exit_apr_pct
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
 
     def to_dict(self) -> dict[str, Any]:
@@ -308,6 +309,12 @@ def run_hip3_paper_tick(
             s_mkt = by_symbol.get(str(pos["short_symbol"]))
             l_mkt = by_symbol.get(str(pos["long_symbol"]))
             if not (s_mkt and l_mkt):
+                if prev_ms > 0:
+                    opened_ms_raw = int(pos.get("opened_ms") or 0)
+                    if opened_ms_raw > 0:
+                        pos["hours_held"] = round(max(float(pos.get("hours_held", 0.0)), max(0.0, (ts_ms - opened_ms_raw) / 3_600_000.0)), 2)
+                    else:
+                        pos["hours_held"] = round(float(pos.get("hours_held", 0.0)) + dt_hours, 2)
                 continue
             notional = float(pos["leg_notional_usd"])
             prev_s = float(pos["last_short_px"])
@@ -464,7 +471,10 @@ def run_hip3_paper_tick(
                 live_ora = float(pos.get("live_oracle_div_bps", 0.0))
                 if live_ora > cfg.exit_oracle_div_bps:
                     exit_reason = "oracle_divergence"
-                elif live_apr < cfg.exit_apr_pct:
+                elif live_apr <= 0.0 or (
+                    live_apr < cfg.exit_apr_pct
+                    and float(pos.get("hours_held", 0.0)) >= cfg.min_hold_hours_before_soft_exit
+                ):
                     exit_reason = "apr_decay"
 
             if exit_reason:
@@ -665,6 +675,7 @@ def run_hip3_paper_tick(
                 "base_symbol": opp.base_symbol,
                 "short_symbol": opp.short_symbol,
                 "long_symbol": opp.long_symbol,
+                "direction": f"Short {opp.short_symbol} / Long {opp.long_symbol}",
                 "short_dex": opp.short_dex,
                 "long_dex": opp.long_dex,
                 "both_growth_mode": bool(opp.both_growth_mode),

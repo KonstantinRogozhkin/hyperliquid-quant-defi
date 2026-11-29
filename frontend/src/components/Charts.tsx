@@ -393,12 +393,16 @@ export function PaybackFanChart({
   startingCapitalUsd,
   etaDays,
   etaDateUtc,
+  estExitCostUsd = 0,
+  etaTargetDays = null,
 }: {
   history: PaybackHistoryPoint[];
   forecast: PaybackForecastPoint[];
   startingCapitalUsd: number;
   etaDays: number | null;
   etaDateUtc: string | null;
+  estExitCostUsd?: number;
+  etaTargetDays?: number | null;
 }) {
   const { t } = useLang();
   const histClean = history.filter((p) => Number.isFinite(p.equity_usd) && p.equity_usd > 0);
@@ -460,6 +464,16 @@ export function PaybackFanChart({
 
   const crossPointX =
     etaDays !== null && etaDays > 0 && etaDays <= maxDayOffset ? sxFc(etaDays) : null;
+  const crossPointY = Math.min(
+    height - pb - 4,
+    Math.max(pt + 4, sy(startingCapitalUsd + (Number.isFinite(estExitCostUsd) ? Math.max(0, estExitCostUsd) : 0))),
+  );
+  const crossFlipLeft = crossPointX !== null && crossPointX > width - pr - 175;
+  const targetCrossX =
+    crossPointX === null && etaTargetDays !== null && etaTargetDays > 0 && etaTargetDays <= maxDayOffset
+      ? sxFc(etaTargetDays)
+      : null;
+  const targetFlipLeft = targetCrossX !== null && targetCrossX > width - pr - 185;
 
   const fmtAxisUsd = (val: number) => {
     if (Math.abs(val) >= 100_000) {
@@ -526,10 +540,11 @@ export function PaybackFanChart({
         {/* Breakeven crossing callout dot when within forecast horizon */}
         {crossPointX !== null && (
           <g data-testid="payback-breakeven-marker">
-            <circle cx={crossPointX} cy={startY} r="5" fill="#10b981" stroke="#080c14" strokeWidth="1.5" />
+            <circle cx={crossPointX} cy={crossPointY} r="5" fill="#10b981" stroke="#080c14" strokeWidth="1.5" />
             <text
-              x={Math.min(width - pr - 6, crossPointX + 8)}
-              y={Math.max(pt + 12, startY - 7)}
+              x={crossFlipLeft ? crossPointX - 8 : crossPointX + 8}
+              y={Math.max(pt + 12, crossPointY - 7)}
+              textAnchor={crossFlipLeft ? "end" : "start"}
               fill="#10b981"
               fontSize="10"
               fontFamily="monospace"
@@ -541,10 +556,44 @@ export function PaybackFanChart({
           </g>
         )}
 
+        {/* Beyond-horizon ETA note or target-mode crossing callout */}
+        {crossPointX === null && etaDays !== null && etaDays > maxDayOffset && (
+          <text
+            x={width - pr - 6}
+            y={Math.max(pt + 12, startY - 6)}
+            textAnchor="end"
+            fill="#f59e0b"
+            fontSize="10"
+            fontFamily="monospace"
+          >
+            {t("Breakeven", "Выход в ноль")} ~{etaDays.toFixed(1)}
+            {t("d", "д")} (&gt;{maxDayOffset}
+            {t("d", "д")})
+          </text>
+        )}
+        {crossPointX === null && etaDays === null && targetCrossX !== null && (
+          <g>
+            <circle cx={targetCrossX} cy={crossPointY} r="4.2" fill="#10b981" fillOpacity="0.85" stroke="#080c14" strokeWidth="1.2" />
+            <text
+              x={targetFlipLeft ? targetCrossX - 8 : targetCrossX + 8}
+              y={Math.max(pt + 12, crossPointY - 7)}
+              textAnchor={targetFlipLeft ? "end" : "start"}
+              fill="#10b981"
+              fontSize="10"
+              fontFamily="monospace"
+            >
+              {t("Target mode", "В рабочем режиме")} ~{etaTargetDays?.toFixed(1)}
+              {t("d", "д")}
+            </text>
+          </g>
+        )}
+
         {/* X axis labels */}
-        <text x={pl} y={height - 8} fill="#94a3b8" fontSize="10" fontFamily="monospace">
-          {histClean[0].date}
-        </text>
+        {histClean.length > 1 && (
+          <text x={pl} y={height - 8} fill="#94a3b8" fontSize="10" fontFamily="monospace">
+            {histClean[0].date}
+          </text>
+        )}
         <text x={todayX} y={height - 8} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="monospace">
           {histClean[histClean.length - 1].date}
         </text>

@@ -366,13 +366,24 @@ function Desk() {
 
   const perCoinAttribution = useMemo(() => {
     const raw = data?.attribution?.per_coin;
-    return Array.isArray(raw) ? (raw as CoinAttributionRow[]) : [];
+    if (!Array.isArray(raw)) return [];
+    return [...(raw as CoinAttributionRow[])].sort((a, b) => {
+      const aOpen = Math.abs(num(a.position_usd) ?? 0) > 0.01 ? 1 : 0;
+      const bOpen = Math.abs(num(b.position_usd) ?? 0) > 0.01 ? 1 : 0;
+      if (bOpen !== aOpen) return bOpen - aOpen;
+      return Math.abs(num(b.position_usd) ?? 0) - Math.abs(num(a.position_usd) ?? 0);
+    });
   }, [data]);
 
   const crossDexFiltered = useMemo(() => {
     const rows = data?.cross_dex_all ?? [];
-    if (crossDexMinApr <= 0) return rows;
-    return rows.filter((r) => (num(r.spread_apr_pct) ?? -Infinity) >= crossDexMinApr);
+    const filtered =
+      crossDexMinApr <= 0 ? rows : rows.filter((r) => (num(r.spread_apr_pct) ?? -Infinity) >= crossDexMinApr);
+    return [...filtered].sort(
+      (a, b) =>
+        Number(Boolean(b.depth_50k_ok)) - Number(Boolean(a.depth_50k_ok)) ||
+        (num(b.spread_apr_pct) ?? -Infinity) - (num(a.spread_apr_pct) ?? -Infinity),
+    );
   }, [data, crossDexMinApr]);
 
   const { settlementFiltered, verifiedSettlementSet } = useMemo(() => {
@@ -435,9 +446,12 @@ function Desk() {
   const feSha = feBuild?.sha ?? "dev";
   const shaAligned = (feSha === "dev" && beSha === "dev") || (feSha !== "dev" && beSha === feSha);
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
-  const topHip3 = (data?.frontier_history?.hip3_persistence ?? []).find(
-    (r) => r.active_in_latest_tick !== false && r.clean_streak >= 1,
-  );
+  const topHip3 = useMemo(() => {
+    const list = (data?.frontier_history?.hip3_persistence ?? []).filter(
+      (r) => r.active_in_latest_tick !== false && r.clean_streak >= 1,
+    );
+    return [...list].sort((a, b) => (num(b.latest_apr_pct) ?? -Infinity) - (num(a.latest_apr_pct) ?? -Infinity))[0];
+  }, [data]);
   const paperValues = (data?.paper_ticks ?? []).map((tk) => tk.equity_usd).filter((n) => Number.isFinite(n));
   const hip3OpenPairs = Object.keys(data?.hip3_paper?.positions ?? {}).length;
   const crossDexOpenPairs = Object.keys(data?.cross_dex_paper?.positions ?? {}).length;
@@ -446,7 +460,24 @@ function Desk() {
   const liveH2Events = data?.onchain_events?.h2_events ?? [];
   const useLiveH2 = liveH2Events.length > 0;
   const h2Rows = useLiveH2 ? liveH2Events : (data?.liq_funding?.clusters ?? []);
-  const h4Events = data?.onchain_events?.h4_events ?? [];
+  const h4Events = useMemo(() => {
+    const rawH4 = data?.onchain_events?.h4_events ?? [];
+    const fallbackArb = (data?.hyperevm?.evm_arb ?? []).map((a) => ({
+      dex: a.dex,
+      pool: a.label,
+      peg_adjusted_spread_bps: a.peg_adjusted_spread_bps,
+      net_arb_bps: a.net_arb_bps,
+      slippage_25k_bps: a.slippage_25k_bps,
+      virtual_depth_usd: a.virtual_depth_usd,
+      alert: a.executable,
+    }));
+    const src = rawH4.length > 0 ? rawH4 : fallbackArb;
+    return [...src].sort(
+      (a, b) =>
+        Number(Boolean(b.alert)) - Number(Boolean(a.alert)) ||
+        (num(b.net_arb_bps) ?? -Infinity) - (num(a.net_arb_bps) ?? -Infinity),
+    );
+  }, [data]);
   const h5Events = data?.onchain_events?.h5_events ?? [];
   const h6Events = data?.onchain_events?.h6_events ?? [];
 
@@ -566,6 +597,9 @@ function Desk() {
                         <span className="pos">
                           {t("Surplus", "Сверх старта")} +{fmtUsd(primaryPayback.profit_above_start_usd)}
                         </span>
+                      ) : primaryPayback.status_code === "in_cash_waiting" &&
+                        (num(primaryPayback.breakeven_required_usd) ?? 0) <= 0.01 ? (
+                        <span className="muted">{t("At Par ($0.00)", "Без просадки ($0.00)")}</span>
                       ) : (
                         <span className="warn">
                           {t("To breakeven", "До нуля")} +{fmtUsd(primaryPayback.breakeven_required_usd)}
@@ -574,13 +608,13 @@ function Desk() {
                     </span>
                     <span className={`mono ${signCls(primaryPayback.net_carry_per_day_usd)}`}>
                       {t("Pace", "Скорость")}:{" "}
-                      {primaryPayback.net_carry_per_day_usd >= 0 ? "+" : ""}
+                      {(num(primaryPayback.net_carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
                       {fmtUsd(primaryPayback.net_carry_per_day_usd)}/{t("d", "д")} (
                       {fmtPct(primaryPayback.current_net_apr_pct, 1)} APR)
                     </span>
                     <span className="mono">
                       {lang === "ru" ? primaryPayback.status_ru : primaryPayback.status_en} ·{" "}
-                      {t("Fees recovered", "Отбито комиссий")} {primaryPayback.fees_recovered_pct.toFixed(0)}%
+                      {t("Fees recovered", "Отбито комиссий")} {fx(primaryPayback.fees_recovered_pct, 0, "%")}
                     </span>
                   </div>
                   <button type="button" className="btn btn-sm" onClick={() => setTab("payback")}>
@@ -1085,6 +1119,9 @@ function Desk() {
                             <td>
                               <div>
                                 <strong>{m.name || m.symbol}</strong>{" "}
+                                {m.market_id != null && (
+                                  <span className="muted mono">#{m.market_id}</span>
+                                )}{" "}
                                 {m.collateral_symbol && (
                                   <span className="badge mono">{m.collateral_symbol}</span>
                                 )}{" "}
@@ -1100,7 +1137,15 @@ function Desk() {
                             <td className="num">{fmtPct(m.best_bid_apr_pct, 1)}</td>
                             <td className="num">{fmtPct(m.floating_apr_pct, 1)}</td>
                             <td>
-                              <span className="badge">{m.recommended_action}</span>
+                              <span className="badge">
+                                {lang === "ru" && m.recommended_action
+                                  ? m.recommended_action
+                                      .replace("Hold Floating", "Держать плавающую")
+                                      .replace("Short Perp + Short Boros", "Шорт перп + шорт Boros")
+                                      .replace("Long Boros", "Лонг Boros")
+                                      .replace("Monitor", "Наблюдение")
+                                  : m.recommended_action}
+                              </span>
                             </td>
                           </tr>
                         ))}
@@ -1137,7 +1182,14 @@ function Desk() {
                           <tr key={idx}>
                             <td>{s.name}</td>
                             <td>
-                              <span className="badge">{s.rate_type}</span>
+                              <span className="badge">
+                                {lang === "ru" && s.rate_type
+                                  ? s.rate_type
+                                      .replace("Fixed (Boros)", "Фикс. (Boros)")
+                                      .replace("Floating", "Плавающая")
+                                      .replace("Benchmark", "Бенчмарк")
+                                  : s.rate_type}
+                              </span>
                             </td>
                             <td className={`num ${signCls(s.net_deposit_apr_pct)}`}>
                               {fmtPct(s.net_deposit_apr_pct, 2)}
@@ -1220,8 +1272,8 @@ function Desk() {
                     <tbody>
                       {Object.values(data?.cross_dex_paper?.positions ?? {}).map((pos) => {
                         const venueLabel =
-                          pos.other_dex ??
-                          (pos.direction.toLowerCase().includes("extended") ? "extended" : "lighter");
+                          pos.other_dex ||
+                          (String(pos.direction ?? "").toLowerCase().includes("extended") ? "extended" : "lighter");
                         return (
                           <tr key={pos.coin}>
                             <td>
@@ -1354,7 +1406,13 @@ function Desk() {
                   <KpiLabel k="kpiHlpTvl" />
                   <div className="kpi-value">{fmtUsd(data?.onchain_events?.hlp_tvl_usd)}</div>
                   <div className="kpi-sub">
-                    {t("Source", "Источник")}: {String(data?.onchain_events?.hlp_mm_pnl?.pnl_source ?? "—")}
+                    {t("Source", "Источник")}:{" "}
+                    {(() => {
+                      const src = String(data?.onchain_events?.hlp_mm_pnl?.pnl_source ?? "—");
+                      if (lang !== "ru") return src;
+                      if (src === "vault_pnlHistory_deposit_clean") return "чистый PnL хранилища (без потоков)";
+                      return src.replace(/_/g, " ");
+                    })()}
                   </div>
                 </div>
                 <div className="card">
@@ -1363,7 +1421,18 @@ function Desk() {
                     {fmtUsd(data?.onchain_events?.hlp_mm_pnl?.hlp_pnl_delta_usd)}
                   </div>
                   <div className="kpi-sub">
-                    {t("Regime", "Режим")}: {String(data?.onchain_events?.hlp_mm_pnl?.mm_pnl_regime ?? "—")}
+                    {t("Regime", "Режим")}:{" "}
+                    {(() => {
+                      const reg = String(data?.onchain_events?.hlp_mm_pnl?.mm_pnl_regime ?? "—");
+                      if (lang !== "ru") return reg;
+                      const rMap: Record<string, string> = {
+                        CALM: "Спокойный",
+                        TOXIC_FLOW: "Токсичный поток",
+                        MM_GAIN: "Прибыль MM",
+                        INVERSION_ALERT: "Инверсия PnL",
+                      };
+                      return rMap[reg] ?? reg;
+                    })()}
                   </div>
                 </div>
                 <div className="card">
@@ -1528,7 +1597,13 @@ function Desk() {
                                   <span
                                     className={`badge ${String(ev.hlp_side) === "HLP_LONG" ? "badge-ok" : "badge-warn"}`}
                                   >
-                                    {String(ev.hlp_side ?? "—")}
+                                    {lang === "ru"
+                                      ? String(ev.hlp_side) === "HLP_LONG"
+                                        ? "HLP ЛОНГ"
+                                        : String(ev.hlp_side) === "HLP_SHORT"
+                                          ? "HLP ШОРТ"
+                                          : String(ev.hlp_side ?? "—")
+                                      : String(ev.hlp_side ?? "—")}
                                   </span>
                                 </td>
                                 <td className={`num ${signCls(ev.hlp_net_usd, 0)}`}>{fmtUsd(ev.hlp_net_usd, 0)}</td>
@@ -1592,7 +1667,15 @@ function Desk() {
                                     {fmtPct(ev.funding_apr_pct, 1)}
                                   </td>
                                   <td>
-                                    <span className={`badge ${badgeCls}`}>{st}</span>
+                                    <span className={`badge ${badgeCls}`}>
+                                      {lang === "ru"
+                                        ? ({
+                                            CRASH_BOOK_STRESS: "Стресс стакана",
+                                            ORACLE_DECOUPLING: "Отрыв от оракула",
+                                            CROWDED_FUNDING_BASIS: "Перекос фандинга/базиса",
+                                          }[st] ?? st)
+                                        : st}
+                                    </span>
                                   </td>
                                 </tr>
                               );
@@ -1638,7 +1721,11 @@ function Desk() {
                             <td className={`num ${signCls(ev.net_arb_bps)}`}>
                               {fmtBps(ev.net_arb_bps, 2, true)}
                             </td>
-                            <td className="num">{fmtBps(ev.slippage_25k_bps, 1)}</td>
+                            <td className={`num ${(num(ev.slippage_25k_bps) ?? 0) >= 9999 ? "warn" : ""}`}>
+                              {(num(ev.slippage_25k_bps) ?? 0) >= 9999
+                                ? t(">9999 bps (thin)", ">9999 б.п. (тонкий)")
+                                : fmtBps(ev.slippage_25k_bps, 1)}
+                            </td>
                             <td className="num">{fmtUsd(ev.virtual_depth_usd, 0)}</td>
                             <td>
                               {Boolean(ev.alert) ? (
@@ -1888,8 +1975,8 @@ function Desk() {
                                 rec.status === "ok"
                                   ? "badge-ok"
                                   : rec.derisk_mode === "orphan_unwind_only" &&
-                                      rec.violations.length > 0 &&
-                                      rec.violations.every((v) => v.startsWith("missing_quote:"))
+                                      (rec.violations ?? []).length > 0 &&
+                                      (rec.violations ?? []).every((v) => v.startsWith("missing_quote:"))
                                     ? "badge-warn"
                                     : "badge-danger"
                               }`}
@@ -1909,7 +1996,7 @@ function Desk() {
                           <td className="num">{fmtUsd(rec.high_water_mark_usd)}</td>
                           <td className="mono">
                             {[
-                              rec.violations.length ? rec.violations.join(", ") : "",
+                              (rec.violations ?? []).length ? (rec.violations ?? []).join(", ") : "",
                               rec.blocked_isolated_coins?.length
                                 ? `${t("isolated blocked", "блок isolated")}: ${rec.blocked_isolated_coins.join(", ")}`
                                 : "",
@@ -1952,29 +2039,38 @@ function Desk() {
                 </div>
               </section>
 
-              <div className="grid-2">
-                {Object.values(data?.mm_calibration ?? {}).map((cal) => (
-                  <section className="card" key={cal.coin}>
-                    <div className="section-header">
-                      <SectionTitle k="secKappa" suffix={` (${cal.coin})`} />
-                      <div className="filter-row">
-                        {cal.calibration_ok === false && (
-                          <span className="badge badge-warn">
-                            {t("Low sample / fallback", "Малая выборка")}
-                          </span>
-                        )}
-                        <span className="badge badge-cyan">R² = {fx(cal.r2_fit, 3)}</span>
+              {Object.keys(data?.mm_calibration ?? {}).length === 0 ? (
+                <section className="card muted">
+                  {t(
+                    "Avellaneda–Stoikov κ calibration curves will appear after the daily calibration job runs.",
+                    "Кривые калибровки κ Avellaneda–Stoikov появятся после выполнения суточной задачи калибровки.",
+                  )}
+                </section>
+              ) : (
+                <div className="grid-2">
+                  {Object.values(data?.mm_calibration ?? {}).map((cal) => (
+                    <section className="card" key={cal.coin}>
+                      <div className="section-header">
+                        <SectionTitle k="secKappa" suffix={` (${cal.coin})`} />
+                        <div className="filter-row">
+                          {cal.calibration_ok === false && (
+                            <span className="badge badge-warn">
+                              {t("Low sample / fallback", "Малая выборка")}
+                            </span>
+                          )}
+                          <span className="badge badge-cyan">R² = {fx(cal.r2_fit, 3)}</span>
+                        </div>
                       </div>
-                    </div>
-                    <KappaCalibrationChart cal={cal} />
-                    <div className="kpi-sub" style={{ marginTop: 8 }}>
-                      κ = {fx(cal.kappa_per_bp, 3, "/bp")} · σ_τ = {fmtBps(cal.empirical_sigma_tau_bps, 2)} ·{" "}
-                      {t("Min half-spread", "Мин. полуспред")} = {fmtBps(cal.implied_min_half_spread_bps, 2)} ·{" "}
-                      {cal.trades_count} {p(cal.trades_count, "trade", "trades", "сделка", "сделки", "сделок")}
-                    </div>
-                  </section>
-                ))}
-              </div>
+                      <KappaCalibrationChart cal={cal} />
+                      <div className="kpi-sub" style={{ marginTop: 8 }}>
+                        κ = {fx(cal.kappa_per_bp, 3, "/bp")} · σ_τ = {fmtBps(cal.empirical_sigma_tau_bps, 2)} ·{" "}
+                        {t("Min half-spread", "Мин. полуспред")} = {fmtBps(cal.implied_min_half_spread_bps, 2)} ·{" "}
+                        {cal.trades_count} {p(cal.trades_count, "trade", "trades", "сделка", "сделки", "сделок")}
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -2062,7 +2158,16 @@ function Desk() {
                                       : "badge-warn"
                               }`}
                             >
-                              {j.state}
+                              {lang === "ru"
+                                ? ({
+                                    ok: "ок",
+                                    failed: "сбой",
+                                    running: "выполняется",
+                                    interrupted: "прервана",
+                                    disabled: "выкл.",
+                                    idle: "ожидание",
+                                  }[j.state] ?? j.state)
+                                : j.state}
                             </span>
                             {!j.enabled && <div className="section-sub">{j.status_reason}</div>}
                             {j.last_error && (
@@ -2113,21 +2218,30 @@ function Desk() {
                       </tr>
                     </thead>
                     <tbody>
-                      {Object.entries(data?.artifact_freshness ?? {}).map(([key, info]) => (
-                        <tr key={key}>
-                          <td>
-                            <strong>{key}</strong>
-                          </td>
-                          <td className="mono">{info.path}</td>
-                          <td>
-                            <span className={`badge ${info.exists ? "badge-ok" : "badge-warn"}`}>
-                              {info.exists ? t("present", "есть") : t("pending", "ожидание")}
-                            </span>
-                          </td>
-                          <td className="mono">{info.updated_at_utc ?? "—"}</td>
-                          <td className="num">{fx(info.age_minutes, 1)}</td>
-                        </tr>
-                      ))}
+                      {Object.entries(data?.artifact_freshness ?? {}).map(([key, info]) => {
+                        const ageM = num(info.age_minutes);
+                        const isFast = key === "onchain_events" || key === "testnet_risk" || key === "worker_status";
+                        const isDaily = key === "mm_calibration" || key === "settlement_study" || key === "benchmarks";
+                        const warnMin = isFast ? 45 : isDaily ? 1620 : 300;
+                        const critMin = isFast ? 180 : isDaily ? 3240 : 720;
+                        const ageCls =
+                          ageM === null ? "" : ageM > critMin ? "neg" : ageM > warnMin ? "warn" : "";
+                        return (
+                          <tr key={key}>
+                            <td>
+                              <strong>{key}</strong>
+                            </td>
+                            <td className="mono">{info.path}</td>
+                            <td>
+                              <span className={`badge ${info.exists ? "badge-ok" : "badge-warn"}`}>
+                                {info.exists ? t("present", "есть") : t("pending", "ожидание")}
+                              </span>
+                            </td>
+                            <td className="mono">{info.updated_at_utc ?? "—"}</td>
+                            <td className={`num ${ageCls}`}>{fx(info.age_minutes, 1)}</td>
+                          </tr>
+                        );
+                      })}
                       {Object.keys(data?.artifact_freshness ?? {}).length === 0 && (
                         <tr>
                           <td colSpan={5} className="muted">

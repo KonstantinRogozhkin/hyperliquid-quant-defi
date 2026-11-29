@@ -1061,10 +1061,10 @@ class WorkerScheduler:
                 return True
             return str((self._state.get(dep_name) or {}).get("state") or "") == "running"
 
-    def _wait_for_dependency(self, job_name: str) -> None:
+    def _wait_for_dependency(self, job_name: str) -> bool:
         dep = self._job_dependencies.get(job_name)
         if dep is None:
-            return
+            return False
         if (
             isinstance(dep, tuple)
             and len(dep) == 2
@@ -1077,12 +1077,12 @@ class WorkerScheduler:
             dep_names = tuple(str(x) for x in dep)
             max_wait_s = 750.0
         else:
-            return
+            return False
         if max_wait_s <= 0 or not dep_names:
-            return
+            return False
         running = [d for d in dep_names if self._is_job_running(d)]
         if not running:
-            return
+            return False
         print(
             f"[hl-worker] {job_name} waiting up to {max_wait_s:.0f}s for upstream {', '.join(running)} to finish...",
             flush=True,
@@ -1090,8 +1090,9 @@ class WorkerScheduler:
         deadline = time.monotonic() + float(max_wait_s)
         while time.monotonic() < deadline and not self._stop_event.is_set():
             if not any(self._is_job_running(d) for d in dep_names):
-                break
+                return False
             self._stop_event.wait(timeout=min(self._dependency_poll_s, max(0.01, deadline - time.monotonic())))
+        return bool(self._stop_event.is_set() and any(self._is_job_running(d) for d in dep_names))
 
     def run_job(self, job: JobSpec, *, force: bool = False) -> int:
         enabled, reason = job.is_enabled()
@@ -1119,7 +1120,8 @@ class WorkerScheduler:
             print(f"[hl-worker] skipping {job.name}: another process holds its run lock", flush=True)
             return 0
         try:
-            self._wait_for_dependency(job.name)
+            if self._wait_for_dependency(job.name):
+                return 0
             start_dt = datetime.now(tz=timezone.utc)
             t0 = time.monotonic()
             with self._status_lock:
@@ -1143,6 +1145,8 @@ class WorkerScheduler:
             attempts_used = 0
             last_err: str | None = None
             for attempt in range(1, max_attempts + 1):
+                if attempt > 1 and self._stop_event.is_set():
+                    break
                 attempts_used = attempt
                 self._thread_local.last_stderr = None
                 exit_code = self._runner(cmd, env, job.timeout_s)
@@ -1527,7 +1531,7 @@ class WorkerScheduler:
                 self._last_slot_run[job.name] = slot_key
                 seen_jobs_this_poll.add(job.name)
                 due.append((slot_dt, job, slot_key))
-        due.sort(key=lambda item: item[0])
+        due.sort(key=lambda item: (item[0], 1 if item[1].name in self._job_dependencies else 0))
         return [(job, slot_key) for _, job, slot_key in due]
 
     def tick_minute(self, now_utc: datetime) -> list[str]:

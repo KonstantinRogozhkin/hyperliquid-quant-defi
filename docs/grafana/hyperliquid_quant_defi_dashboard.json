@@ -1854,8 +1854,12 @@
             },
             "properties": [
               {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
                 "id": "decimals",
-                "value": 3
+                "value": 1
               }
             ]
           },
@@ -3985,6 +3989,7 @@
               "Time": true
             },
             "renameByName": {
+              "market_id": "ID",
               "symbol": "Boros Market",
               "underlying": "Asset",
               "Value #A": "Fixed Bid APR %",
@@ -4670,7 +4675,7 @@
     {
       "id": 66,
       "type": "bargauge",
-      "title": "Artifact Freshness Age (min)",
+      "title": "Artifact Freshness Age (min · Intraday)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -4684,7 +4689,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_artifact_age_minutes",
+          "expr": "hl_artifact_age_minutes{artifact!~\"mm_calibration|settlement_study|benchmarks\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4718,11 +4723,11 @@
               },
               {
                 "color": "yellow",
-                "value": 300
+                "value": 270
               },
               {
                 "color": "red",
-                "value": 1500
+                "value": 720
               }
             ]
           }

@@ -811,6 +811,12 @@ def run_spot_perp_paper_tick(
         for base, pos in list(positions.items()):
             opp = by_base.get(base)
             if opp is None:
+                if prev_ms > 0:
+                    opened_ms_raw = int(pos.get("opened_ms") or 0)
+                    if opened_ms_raw > 0:
+                        pos["hours_held"] = round(max(float(pos.get("hours_held", 0.0)), max(0.0, (ts_ms - opened_ms_raw) / 3_600_000.0)), 2)
+                    else:
+                        pos["hours_held"] = round(float(pos.get("hours_held", 0.0)) + dt_hours, 2)
                 continue
             qty = float(pos["qty"])
             prev_spot = float(pos["last_spot_px"])
@@ -1177,6 +1183,7 @@ def run_spot_perp_paper_tick(
                     "cum_basis_mtm_usd": 0.0,
                     "net_pnl_usd": round(-entry_cost, 4),
                     "hours_held": 0.0,
+                    "opened_ms": ts_ms,
                     "last_accrual_ms": ts_ms,
                     "payback_achieved": False,
                     "opened_at_utc": obs_utc,

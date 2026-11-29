@@ -2601,17 +2601,20 @@ def neutralize_target_weights(
         if gross_now > max_gross + 1e-9 and gross_now > 1e-9:
             s_g = max_gross / gross_now
             centered = {c: w * s_g for c, w in centered.items()}
-        if abs(eff_fixed) <= 1e-6:
-            pos_sum = sum(w for w in centered.values() if w > 0)
-            neg_sum = -sum(w for w in centered.values() if w < 0)
-            if abs(pos_sum - neg_sum) > 1e-5 and pos_sum > 1e-9 and neg_sum > 1e-9:
-                tgt_side = min(pos_sum, neg_sum)
-                centered = {
-                    c: (w * (tgt_side / pos_sum) if w > 0 else w * (tgt_side / neg_sum))
-                    for c, w in centered.items()
-                }
-            elif (pos_sum == 0 or neg_sum == 0) and abs(pos_sum - neg_sum) > 1e-5:
-                return {}
+        target_sum = -eff_fixed
+        pos_sum = sum(w for w in centered.values() if w > 0)
+        neg_sum = -sum(w for w in centered.values() if w < 0)
+        net_now = pos_sum - neg_sum
+        if abs(eff_fixed) <= 1e-6 and (pos_sum <= 1e-9 or neg_sum <= 1e-9) and abs(net_now) > 1e-5:
+            return {}
+        if net_now > target_sum + 1e-5 and pos_sum > 1e-9:
+            want_pos = max(0.0, neg_sum + target_sum)
+            s_pos = want_pos / pos_sum
+            centered = {c: (w * s_pos if w > 0 else w) for c, w in centered.items()}
+        elif net_now < target_sum - 1e-5 and neg_sum > 1e-9:
+            want_neg = max(0.0, pos_sum - target_sum)
+            s_neg = want_neg / neg_sum
+            centered = {c: (w * s_neg if w < 0 else w) for c, w in centered.items()}
     else:
         gross = sum(abs(w) for w in centered.values())
         max_abs = max((abs(w) for w in centered.values()), default=0.0)
