@@ -116,6 +116,7 @@ export function CapitalPaybackTab({
     : allClosedSummaries.filter((c) => c.strategy_id === s.strategy_id);
   const closedDeals = isMasterView ? allClosedDeals : allClosedDeals.filter((d) => d.strategy_id === s.strategy_id);
   const showBorosLocks = borosLocks.length > 0 && (isMasterView || s.strategy_id === "spot_perp_paper");
+  const goLiveGate = payback.go_live_gate;
 
   const atParIdle =
     s.status_code === "in_cash_waiting" && safeNum(s.breakeven_required_usd) <= 0.01 && safeNum(s.profit_above_start_usd) <= 0.01;
@@ -752,6 +753,54 @@ export function CapitalPaybackTab({
           })}
         </div>
       </section>
+
+      {/* 5. Mainnet Go-Live Gate Checklist */}
+      {goLiveGate && (
+        <section className="card" data-testid="go-live-gate-section">
+          <div className="section-header">
+            <div>
+              <strong>
+                {t("Mainnet Go-Live Gate", "Готовность к Mainnet (Go-Live Gate)")}
+              </strong>
+              <div className="section-sub">{isRu ? goLiveGate.summary_ru : goLiveGate.summary_en}</div>
+            </div>
+            <span className={`badge ${goLiveGate.ready_for_mainnet ? "badge-ok" : "badge-cyan"}`}>
+              {goLiveGate.passed_count}/{goLiveGate.total_count} ({goLiveGate.readiness_pct.toFixed(0)}%) ·{" "}
+              {goLiveGate.ready_for_mainnet
+                ? t("Ready for Mainnet", "Готово к Mainnet")
+                : t("Accumulating Stats", "Сбор статистики")}
+            </span>
+          </div>
+          <div className="bar-track" style={{ marginBottom: 14 }}>
+            <div
+              className={`bar-fill ${goLiveGate.ready_for_mainnet ? "bar-fill-green" : ""}`}
+              style={{ width: `${Math.min(100, Math.max(0, goLiveGate.readiness_pct))}%` }}
+            />
+          </div>
+          <div className="grid-2" style={{ marginBottom: 0 }}>
+            {goLiveGate.criteria.map((cr) => (
+              <div key={cr.id} className="card" style={{ background: "var(--panel-alt)" }}>
+                <div className="section-header" style={{ marginBottom: 6 }}>
+                  <strong>{isRu ? cr.label_ru : cr.label_en}</strong>
+                  <span className={`badge ${cr.passed ? "badge-ok" : "badge-warn"}`}>
+                    {cr.passed ? t("PASS", "ВЫПОЛНЕНО") : t("PENDING", "В ПРОЦЕССЕ")}
+                  </span>
+                </div>
+                <div className="kpi-sub" style={{ marginBottom: 6 }}>
+                  {t("Target", "Цель")}: <strong>{isRu ? cr.target_ru : cr.target_en}</strong> ·{" "}
+                  {t("Actual", "Факт")}: <strong className={cr.passed ? "pos" : ""}>{isRu ? cr.actual_ru : cr.actual_en}</strong>
+                </div>
+                <div className="bar-track">
+                  <div
+                    className={`bar-fill ${cr.passed ? "bar-fill-green" : cr.progress_pct >= 50 ? "" : "bar-fill-amber"}`}
+                    style={{ width: `${Math.min(100, Math.max(0, cr.progress_pct))}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

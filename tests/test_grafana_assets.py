@@ -158,6 +158,21 @@ def _sample_full_metrics_names() -> set[str]:
             "cta_state": {"assets": {"BTC": {"tsmom_signal": -0.7, "weight": -0.1, "ann_vol_pct": 45.0}}},
             "risk_telemetry": {"gross_leverage": 1.2, "leverage_30d_max": 1.3, "max_weight_drift_pct": 0.2, "net_directional_exposure_pct": -1.0, "directional_sleeve_pct": 5.0, "reserve_sleeve_pct": 15.0, "nav_guard_triggered": False},
         },
+        "payback": {
+            "strategies": [
+                {
+                    "strategy_id": "autopilot",
+                    "breakeven_required_usd": 40.0,
+                    "net_carry_per_day_usd": 25.0,
+                    "fees_recovered_pct": 60.0,
+                    "reserve_notional_usd": 45000.0,
+                    "eta_breakeven_days": 1.6,
+                }
+            ],
+            "churn_detectors": [{"strategy_id": "autopilot", "fee_to_carry_ratio": 0.35}],
+            "closed_summary": [{"strategy_id": "spot_perp_paper", "payback_hit_rate_pct": 75.0}],
+            "go_live_gate": {"readiness_pct": 50.0},
+        },
     }
     analytics = {
         "leaderboard": [
@@ -205,7 +220,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
     assert len(crit_rules) == 12
-    assert len(warn_rules) == 12
+    assert len(warn_rules) == 14
     for grp in groups:
         for rule in grp["rules"]:
             assert rule.get("alert") and rule.get("expr")
@@ -214,7 +229,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
     assert len(graf["groups"][0]["rules"]) == 12
-    assert len(graf["groups"][1]["rules"]) == 12
+    assert len(graf["groups"][1]["rules"]) == 14
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]
     assert len(uids) == len(set(uids)), "Grafana alert rule uids must be unique"

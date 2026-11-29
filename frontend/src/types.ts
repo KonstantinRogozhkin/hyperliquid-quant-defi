@@ -584,6 +584,28 @@ export interface PaybackBorosLockRow {
   note_ru: string;
 }
 
+export interface PaybackGoLiveCriterion {
+  id: string;
+  label_en: string;
+  label_ru: string;
+  target_en: string;
+  target_ru: string;
+  actual_en: string;
+  actual_ru: string;
+  passed: boolean;
+  progress_pct: number;
+}
+
+export interface PaybackGoLiveGate {
+  ready_for_mainnet: boolean;
+  passed_count: number;
+  total_count: number;
+  readiness_pct: number;
+  summary_en: string;
+  summary_ru: string;
+  criteria: PaybackGoLiveCriterion[];
+}
+
 export interface PaybackPayload {
   generated_at_utc: string;
   primary_strategy_id: string;
@@ -593,6 +615,7 @@ export interface PaybackPayload {
   closed_summary?: PaybackClosedSummaryRow[];
   recent_closed_deals?: PaybackClosedDealRow[];
   boros_locks?: PaybackBorosLockRow[];
+  go_live_gate?: PaybackGoLiveGate;
 }
 
 export interface SpotPerpOpportunity {

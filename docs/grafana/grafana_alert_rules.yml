@@ -492,3 +492,43 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-warn-payback-fee-churn
+        title: "WARNING: Payback Fee Churn > 1.2x Carry (24h)"
+        condition: C
+        for: 24h
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Strategy fee churn ratio exceeded 1.2x live carry for 24h; review rotation frequency and min-hold guards"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "max(hl_payback_fee_to_carry_ratio)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [1.2] } }], refId: C }
+
+      - uid: hl-warn-payback-neg-carry
+        title: "WARNING: Autopilot Net Carry Velocity Negative (12h)"
+        condition: C
+        for: 12h
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Autopilot net daily carry velocity has been below $0/day for 12h"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "hl_payback_net_carry_per_day_usd{strategy=\"autopilot\"}", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [0] } }], refId: C }

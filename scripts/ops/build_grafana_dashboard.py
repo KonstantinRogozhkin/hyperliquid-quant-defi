@@ -1166,6 +1166,88 @@ def build_dashboard() -> dict[str, Any]:
         )
     )
 
+    # =========================================================================
+    # ROW 9: Capital Payback, HLP Auto-Sweep & Mainnet Go-Live Gate (y=102..114)
+    # =========================================================================
+    panels.append(_row(next_id(), "9. Capital Payback, HLP Auto-Sweep & Mainnet Go-Live Gate", 102))
+    panels.append(
+        _stat(
+            next_id(),
+            "Autopilot Breakeven Gap",
+            'hl_payback_breakeven_required_usd{strategy="autopilot"}',
+            0,
+            103,
+            6,
+            unit="currencyUSD",
+            decimals=2,
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Autopilot Net Carry ($/day)",
+            'hl_payback_net_carry_per_day_usd{strategy="autopilot"}',
+            6,
+            103,
+            6,
+            unit="currencyUSD",
+            decimals=2,
+            thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 0.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Autopilot HLP Reserve",
+            'hl_payback_reserve_notional_usd{strategy="autopilot"}',
+            12,
+            103,
+            6,
+            unit="currencyUSD",
+            decimals=0,
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Mainnet Go-Live Readiness",
+            "hl_payback_golive_readiness_pct",
+            18,
+            103,
+            6,
+            unit="percent",
+            decimals=0,
+            thresholds=[{"color": "yellow", "value": None}, {"color": "blue", "value": 50}, {"color": "green", "value": 100}],
+        )
+    )
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Net Carry Velocity by Strategy ($/day)",
+            [_target("A", "hl_payback_net_carry_per_day_usd", legend="{{strategy}}")],
+            0,
+            107,
+            12,
+            h=7,
+            unit="currencyUSD",
+            decimals=2,
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Entry + Exit Fee Budget Recovered (%)",
+            [_target("A", "hl_payback_fees_recovered_pct", legend="{{strategy}}", instant=True)],
+            12,
+            107,
+            12,
+            h=7,
+            unit="percent",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 40}, {"color": "green", "value": 100}],
+        )
+    )
+
     return {
         "uid": "hl-quant-defi-overview",
         "title": "Hyperliquid Quant DeFi — Live Telemetry",

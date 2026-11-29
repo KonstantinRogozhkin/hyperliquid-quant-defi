@@ -2524,6 +2524,38 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
               note_ru: "Фиксирует +12.40% годовых на 26 дн. (+1.45% к плавающей).",
             },
           ],
+          go_live_gate: {
+            ready_for_mainnet: false,
+            passed_count: 2,
+            total_count: 6,
+            readiness_pct: 33.3,
+            summary_en: "2/6 gates passed — keep accumulating paper & Testnet evidence before Mainnet.",
+            summary_ru: "Пройдено 2 из 6 критериев — продолжаем набор статистики на Paper и Testnet.",
+            criteria: [
+              {
+                id: "observation_days",
+                label_en: "Continuous Observation Window",
+                label_ru: "Непрерывное наблюдение",
+                target_en: ">= 14 days",
+                target_ru: ">= 14 дней",
+                actual_en: "3.0 days",
+                actual_ru: "3.0 дн.",
+                passed: false,
+                progress_pct: 21.4,
+              },
+              {
+                id: "worker_reliability",
+                label_en: "Worker & Pipeline Reliability",
+                label_ru: "Стабильность воркера",
+                target_en: "0 failed jobs",
+                target_ru: "0 упавших задач",
+                actual_en: "0/16 failed",
+                actual_ru: "0/16 ошибок",
+                passed: true,
+                progress_pct: 100.0,
+              },
+            ],
+          },
         },
         worker_status: base.worker_status,
       }),
@@ -2533,7 +2565,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
     await user.click(screen.getByRole("button", { name: "RU" }));
 
-    // Open Capital & Payback tab and check closed-deals hit-rate + Boros fixed-rate locks
+    // Open Capital & Payback tab and check closed-deals hit-rate + Boros fixed-rate locks + Go-Live Gate
     await user.click(screen.getByRole("tab", { name: "Окупаемость и капитал" }));
     const closedSec = await screen.findByTestId("closed-payback-section");
     expect(closedSec).toHaveTextContent("1/2 (50%)");
@@ -2543,6 +2575,11 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     const borosSec = screen.getByTestId("boros-locks-section");
     expect(borosSec).toHaveTextContent("HYPEUSD-HL-261225");
     expect(borosSec).toHaveTextContent("+12.40%");
+
+    const gateSec = screen.getByTestId("go-live-gate-section");
+    expect(gateSec).toHaveTextContent("2/6 (33%)");
+    expect(gateSec).toHaveTextContent("Непрерывное наблюдение");
+    expect(gateSec).toHaveTextContent("Стабильность воркера");
 
     // Open On-chain Alpha tab and check localized H2 alert banner, non-clipped squeeze badge & en-US block commas
     await user.click(screen.getByRole("tab", { name: "On-chain альфа" }));
