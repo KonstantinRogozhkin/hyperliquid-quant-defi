@@ -164,7 +164,14 @@ def build_strategy_updates_feed(
             for _, r in df.iterrows():
                 ts_ms = int(_f(r.get("tick_ms")))
                 act = str(r.get("action") or "TRADE")
-                sym = str(r.get("pair") or r.get("coin") or r.get("symbol") or "")
+                sym = str(
+                    r.get("pair")
+                    or r.get("coin")
+                    or r.get("base_symbol")
+                    or r.get("spot_pair")
+                    or r.get("symbol")
+                    or ""
+                )
                 rsn = str(r.get("reason") or "")
                 events.append(
                     {
@@ -211,8 +218,8 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
 
     curve = (analytics.get("curves") or {}).get(strategy_id) or {}
     dates = list(curve.get("dates") or [])
-    gross_sp = list(curve.get("gross_share_price") or [])
-    net_sp = list(curve.get("net_share_price") or [])
+    gross_sp = list(curve.get("gross_shares") or curve.get("gross_share_price") or [])
+    net_sp = list(curve.get("net_shares") or curve.get("net_share_price") or [])
     phase = "live" if strategy_id == "testnet_alo_live" else "paper"
     series = [
         {
@@ -236,7 +243,14 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
     st = _read_json(state_paths[strategy_id]) if strategy_id in state_paths else None
     positions: list[dict[str, Any]] = []
     liquidity_ladder: dict[str, Any] | None = None
-    if isinstance(st, dict):
+    if strategy_id == "testnet_alo_live":
+        risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
+        per_coin = risk.get("per_coin")
+        if isinstance(per_coin, dict):
+            positions = [dict(v, key=k) for k, v in per_coin.items() if isinstance(v, dict)]
+        elif isinstance(per_coin, list):
+            positions = [dict(v) for v in per_coin if isinstance(v, dict)]
+    elif isinstance(st, dict):
         if strategy_id == "autopilot":
             positions = list(st.get("sleeves") or [])
             liquidity_ladder = (st.get("risk_telemetry") or {}).get("liquidity_ladder")

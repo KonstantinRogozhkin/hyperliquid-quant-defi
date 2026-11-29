@@ -66,11 +66,32 @@ def test_w2_pr3_strategy_detail_updates_and_csv_endpoints(tmp_path: Path):
     assert body["mandate"]["fee_structure"]
     assert body["liquidity_ladder"]["t0_instant_pct"] == 30.0
     assert len(body["series"]) >= 2
+    assert body["series"][-1]["gross_share_price"] is not None
+    assert body["series"][-1]["net_share_price"] is not None
 
     r_csv = client.get("/api/v1/strategies/autopilot/export.csv")
     assert r_csv.status_code == 200
     assert "text/csv" in r_csv.headers["content-type"]
     assert "date,gross_share_price,net_share_price" in r_csv.text
+    assert ",1.0," in r_csv.text
+
+    # Spot-perp trade base_symbol/spot_pair & testnet_alo_live per_coin positions
+    sp_dir = tmp_path / "hl_spot_perp_paper"
+    sp_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([{"tick_ms": t0, "observed_at_utc": "2026-11-29 12:00 UTC", "action": "OPEN", "base_symbol": "HYPE", "reason": "streak=2"}]).to_parquet(
+        sp_dir / "trades.parquet", index=False
+    )
+    sp_feed = su.build_strategy_updates_feed(tmp_path, strategy_id="spot_perp")
+    assert sp_feed and "HYPE" in sp_feed[0]["title_en"]
+
+    tr_dir = tmp_path / "hl_testnet_risk"
+    tr_dir.mkdir(parents=True, exist_ok=True)
+    (tr_dir / "latest.json").write_text(
+        json.dumps({"observed_at_ms": t0, "drawdown_pct": 0.4, "per_coin": {"ETH": {"notional_usd": 1200.0}}}),
+        encoding="utf-8",
+    )
+    live_detail = client.get("/api/v1/strategies/testnet_alo_live").json()
+    assert len(live_detail["positions"]) == 1
 
     r_upd = client.get("/api/v1/updates?strategy_id=autopilot&limit=10")
     assert r_upd.status_code == 200
