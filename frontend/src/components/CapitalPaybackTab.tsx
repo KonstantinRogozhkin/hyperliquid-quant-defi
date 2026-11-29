@@ -214,8 +214,9 @@ export function CapitalPaybackTab({
             />
           </div>
           <div className="kpi-sub">
-            {t("Earned", "Отбито")} {fmtUsd(s.earned_carry_usd)} {t("of", "из")}{" "}
-            {fmtUsd(s.total_fee_budget_usd)} {t("fees", "комиссий")}
+            {s.earned_carry_usd >= 0
+              ? `${t("Earned", "Отбито")} ${fmtUsd(s.earned_carry_usd)} ${t("of", "из")} ${fmtUsd(s.total_fee_budget_usd)} ${t("fees", "комиссий")}`
+              : `${t("Net funding", "Фандинг")} ${fmtSignedUsd(s.earned_carry_usd)} · ${t("fees", "комиссий")} ${fmtUsd(s.total_fee_budget_usd)}`}
           </div>
         </div>
       </section>

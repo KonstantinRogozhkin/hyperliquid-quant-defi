@@ -16,6 +16,7 @@ from hl_quant import funding_arb as fa
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_payback as pb
 from hl_quant import hl_testnet_executor as ex
+from hl_quant import paper_tracker as pt
 from hl_quant.api.app import create_app, sanitize_json
 from hl_quant.scheduler import WorkerScheduler
 
@@ -354,3 +355,95 @@ def test_third_pass_fixes_funding_arb_bybit_leverage_mm_inv_clamp_and_scheduler_
     rc_box[0] = 0
     assert sched.run_job(job) == 0
     assert sent_alerts == []  # no phantom recovery alert!
+
+
+def test_metamodel_tick_hour_ms_cold_start_damping_and_inter_boundary_xs_freeze(tmp_path: Path) -> None:
+    # 1. Payback respects `tick_hour_ms` (48h = 2.0d, NOT 13/24=0.54d), excludes tick-0 bootstrap cost,
+    #    and damps short-sample negative fan projection instead of crashing linearly to $80k.
+    mm_dir = tmp_path / "hl_metamodel"
+    mm_dir.mkdir(parents=True)
+    t0 = 1_795_680_000_000
+    tick_rows = [
+        {
+            "tick_hour_ms": t0 + i * 4 * 3_600_000,
+            "equity_usd": 100_000.0 - 40.0 - i * 15.0,
+            "net_pnl_usd": -40.0 if i == 0 else -15.0,
+            "price_pnl_usd": 0.0,
+            "fund_pnl_usd": 0.0 if i == 0 else -3.0,
+            "cost_pnl_usd": -40.0 if i == 0 else -12.0,
+            "turnover": 0.80 if i == 0 else 0.24,
+        }
+        for i in range(13)  # 12 intervals * 4h = 48h = exactly 2.0 days
+    ]
+    pd.DataFrame(tick_rows).to_parquet(mm_dir / "ticks.parquet", index=False)
+    (mm_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": tick_rows[-1]["equity_usd"],
+                "cum_funding_usd": -36.0,
+                "cum_costs_usd": 184.0,  # $40 cold-start + 12 * $12 ongoing ($144 over 2.0d = $72/d)
+                "positions": {"BTC": {"hl_weight": -0.04, "cex_weight": 0.04, "cex_legs": {"bybit": 0.04}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = pb.build_payback_payload(tmp_path, now_utc=datetime(2026, 11, 29, 0, 0, tzinfo=timezone.utc))
+    mm_ch = next(c for c in out["churn_detectors"] if c["strategy_id"] == "metamodel_paper")
+    mm_st = next(s for s in out["strategies"] if s["strategy_id"] == "metamodel_paper")
+    assert mm_ch["days_observed"] == pytest.approx(2.0)
+    assert mm_ch["daily_fee_burn_usd"] == pytest.approx(72.0)  # excludes $40 tick-0 cold-start fee!
+    # Damped 30d fan stays above $99,000 instead of linearly crashing to < $96,000
+    assert mm_st["forecast_30d"][-1]["current_pace_usd"] > 99_200.0
+
+    # 2. scale_high_turnover_sleeves keeps carry_best_cex at 0.40 and scales xs sleeves to 35%
+    scaled = {s.spec.name: s.weight for s in pt.scale_high_turnover_sleeves(pt.default_frozen_metamodel(), xs_scale=0.35)}
+    assert scaled["carry_best_cex_L168_in5"] == pytest.approx(0.400)
+    assert scaled["xs_rev_L24_r12"] == pytest.approx(0.379 * 0.35, abs=1e-5)
+    assert scaled["xs_mom_L72_r24"] == pytest.approx(0.221 * 0.35, abs=1e-5)
+
+    # 3. Cross-sectional sleeve weights stay frozen at non-canonical 4h ticks even if rolling coin set shifts
+    xs_only = [s for s in pt.default_frozen_metamodel() if s.spec.name == "xs_rev_L24_r12"]
+    # Canonical 12:00 UTC eval_h means market.hours[-1] == 11:00 UTC (epoch hour % 12 == 11 -> eval_h % 12 == 0).
+    # Note: causal_liquid_mask uses min_periods=360h, so provide 400 hours of history!
+    base_h = (1_795_680_000_000 // (24 * 3_600_000)) * (24 * 3_600_000)
+    hours_11 = [base_h + 11 * 3_600_000 - (399 - i) * 3_600_000 for i in range(400)]
+    assert ((hours_11[-1] + 3_600_000) // 3_600_000) % 12 == 0
+
+    def _mk_xs_market(hrs: list[int], coins: list[str]) -> pt.af.WideMarket:
+        import math as _m
+
+        rows = []
+        for idx_c, c in enumerate(coins):
+            for k_h, h_ms in enumerate(hrs):
+                px = 100.0 * (1.0 + 0.002 * (idx_c + 1) * (k_h / len(hrs)) + 0.005 * _m.sin(k_h * 0.7 + idx_c))
+                rows.append(
+                    {
+                        "hour_ms": h_ms,
+                        "coin": c,
+                        "hl_close": px,
+                        "hl_fund_next": 0.0,
+                        "hl_rate_h": 0.0,
+                        "hl_notional_usd": 10_000_000.0,
+                        "bybit_close": px,
+                        "bybit_fund_next": 0.0,
+                        "bybit_rate_h": 0.0,
+                        "bybit_notional_usd": 10_000_000.0,
+                    }
+                )
+        return pt.af.build_wide_market(pd.DataFrame(rows))
+
+    coins_t1 = ["BTC", "ETH", "SOL", "DOGE", "AVAX", "LINK"]
+    mkt_11 = _mk_xs_market(hours_11, coins_t1)
+    cached_out: dict[str, dict[str, float]] = {}
+    t_12 = pt.compute_latest_target_positions(mkt_11, xs_only, out_sleeve_hl_weights=cached_out)
+    assert "xs_rev_L24_r12" in cached_out and len(t_12) >= 2
+
+    # 4 hours later: last hour = 15:00 -> eval_h = 16:00 (NOT a 12h boundary!), and coin #7 "SUI" enters universe!
+    hours_15 = hours_11 + [hours_11[-1] + k * 3_600_000 for k in (1, 2, 3, 4)]
+    mkt_15 = _mk_xs_market(hours_15, coins_t1 + ["SUI"])
+    t_16_frozen = pt.compute_latest_target_positions(
+        mkt_15, xs_only, prev_sleeve_hl_weights=cached_out
+    )
+    assert t_16_frozen == t_12  # zero spurious mid-period turnover!
+

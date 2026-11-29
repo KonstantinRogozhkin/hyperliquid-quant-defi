@@ -46,10 +46,16 @@ def main(
     cex_fee_bps: float = typer.Option(2.0, help="CEX maker fee (bps); CEX execution was not measured"),
     cex_spread_fraction: float = typer.Option(0.5, help="Share of the live HL spread charged on the CEX leg"),
     rebalance_deadband: float = typer.Option(
-        0.015,
+        0.025,
         min=0.0,
         max=0.10,
         help="Minimum single-leg weight change required to rebalance an existing same-direction position (suppresses micro-turnover fee bleed)",
+    ),
+    xs_turnover_scale: float = typer.Option(
+        0.35,
+        min=0.0,
+        max=1.0,
+        help="Scale factor for high-turnover hl_xs_price_reversal_mom sleeves at 5.0 bps HL execution cost (1.0 = unthrottled)",
     ),
     max_tick_nav_jump_pct: float = typer.Option(
         8.0,
@@ -115,7 +121,15 @@ def main(
         # Coins already held must always be refreshed, even after they drop out of the
         # current top-N by volume; otherwise the tracker cannot mark them to market.
         state_path = state_dir / "state.json"
-        held = sorted(json.loads(state_path.read_text()).get("positions", {})) if state_path.exists() else []
+        if state_path.exists():
+            _st_raw = json.loads(state_path.read_text())
+            _held_set = set(_st_raw.get("positions", {}))
+            for _sw_map in (_st_raw.get("sleeve_hl_weights") or {}).values():
+                if isinstance(_sw_map, dict):
+                    _held_set.update(_sw_map.keys())
+            held = sorted(_held_set)
+        else:
+            held = []
         known = {c.coin for c in cands}
         cands = cands + [
             us.CoinCandidate(coin=c, cex_symbol=us.cex_symbol(c), hl_day_notional_usd=0.0, hl_oi_usd=0.0)
@@ -227,7 +241,7 @@ def main(
             except Exception:  # noqa: BLE001
                 cex_mid_prices[venue_name] = {}
 
-    sleeves = pt.default_frozen_metamodel()
+    sleeves = pt.scale_high_turnover_sleeves(pt.default_frozen_metamodel(), xs_scale=xs_turnover_scale)
     if apply_testnet_alo_throttle and attribution_json.is_file():
         try:
             obs_fill = json.loads(attribution_json.read_text()).get("real_alo_fill_rate_pct")
