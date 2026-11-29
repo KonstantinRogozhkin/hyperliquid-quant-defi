@@ -1,0 +1,195 @@
+"""Global Emergency Circuit Breaker (``circuit_breaker.json``) across all desk workers.
+
+Modeled on Neutral Trade's Vault Protections: evaluates risk-probe drawdown/oracle-dev,
+H6 on-chain stress, and Autopilot NAV Guard anomalies into a single atomic state file
+checked before opening new positions in both Autopilot and Testnet ALO Executor.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+import time
+from typing import Any
+
+
+def _f(v: object, default: float = 0.0) -> float:
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+@dataclass(frozen=True, slots=True)
+class CircuitBreakerConfig:
+    max_mark_oracle_dev_pct: float = 5.0
+    degraded_cooldown_minutes: int = 60
+    halt_on_h6_critical: bool = True
+    halt_on_autopilot_nav_guard: bool = True
+
+    def config_hash(self) -> str:
+        raw = json.dumps(asdict(self), sort_keys=True).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def evaluate_global_circuit_breaker(
+    data_root: Path,
+    *,
+    cfg: CircuitBreakerConfig = CircuitBreakerConfig(),
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate desk-wide risk signals and persist atomic ``data_root / circuit_breaker.json``."""
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    cb_path = data_root / "circuit_breaker.json"
+    prev = _read_json(cb_path) or {}
+
+    reasons: list[dict[str, str]] = []
+    severity = "ok"
+    manual_ack_required = False
+
+    # 1. Testnet Risk Probe
+    risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
+    if isinstance(risk, dict):
+        dd_pct = _f(risk.get("drawdown_pct"))
+        ks_pct = _f(risk.get("kill_switch_drawdown_pct"), 10.0)
+        if ks_pct > 0.0 and dd_pct >= ks_pct:
+            severity = "halted"
+            manual_ack_required = True
+            reasons.append({"source": "testnet_risk", "code": "drawdown_kill_switch", "detail": f"dd={dd_pct:.2f}% >= {ks_pct:.2f}%"})
+        cap_headroom = risk.get("capital_floor_headroom_pct")
+        if cap_headroom is not None and _f(cap_headroom) <= 0.0:
+            severity = "halted"
+            manual_ack_required = True
+            reasons.append({"source": "testnet_risk", "code": "capital_floor_breach", "detail": f"headroom={_f(cap_headroom):.2f}%"})
+        dev_pct = _f(risk.get("max_mark_oracle_dev_pct"))
+        if dev_pct >= cfg.max_mark_oracle_dev_pct:
+            if severity == "ok":
+                severity = "degraded"
+            reasons.append({"source": "testnet_risk", "code": "mark_oracle_divergence", "detail": f"dev={dev_pct:.2f}%"})
+
+    # 2. On-Chain H6 Stress Regime
+    if cfg.halt_on_h6_critical:
+        oc = _read_json(data_root / "hl_onchain_events" / "latest_snapshot.json")
+        if isinstance(oc, dict):
+            h6 = oc.get("h6_regime") or oc.get("funding_regime") or {}
+            regime = str((h6.get("regime") if isinstance(h6, dict) else None) or oc.get("h6_stress_regime") or "").upper()
+            if regime in ("CRITICAL", "EXTREME_STRESS", "HALT"):
+                if severity == "ok":
+                    severity = "degraded"
+                reasons.append({"source": "onchain_events", "code": "h6_critical_stress", "detail": f"regime={regime}"})
+
+    # 3. Autopilot NAV Guard
+    if cfg.halt_on_autopilot_nav_guard:
+        ap_st = _read_json(data_root / "hl_autopilot" / "state.json")
+        if isinstance(ap_st, dict) and isinstance(ap_st.get("risk_telemetry"), dict):
+            if bool(ap_st["risk_telemetry"].get("nav_guard_triggered")):
+                if severity == "ok":
+                    severity = "degraded"
+                reasons.append({"source": "autopilot", "code": "nav_guard_triggered", "detail": str(ap_st["risk_telemetry"].get("nav_guard_reason") or "NAV guard")})
+
+    # Latch manual-ack halts until explicitly cleared; honor degraded cooldown
+    if prev.get("manual_ack_required") and prev.get("tripped") and severity != "halted":
+        severity = "halted"
+        manual_ack_required = True
+        if not reasons and isinstance(prev.get("reasons"), list):
+            reasons = list(prev["reasons"])
+
+    tripped = severity in ("degraded", "halted")
+    cooldown_ms = int(cfg.degraded_cooldown_minutes * 60_000)
+    if tripped:
+        tripped_at = int(prev.get("tripped_at_ms") or ts_ms) if prev.get("tripped") else ts_ms
+        cooldown_until = ts_ms + cooldown_ms if severity == "degraded" else 0
+    else:
+        prev_cooldown = int(prev.get("cooldown_until_ms") or 0)
+        if prev.get("tripped") and prev.get("severity") == "degraded" and prev_cooldown > ts_ms:
+            tripped = True
+            severity = "degraded"
+            tripped_at = int(prev.get("tripped_at_ms") or ts_ms)
+            cooldown_until = prev_cooldown
+            reasons = list(prev.get("reasons") or [{"source": "circuit_breaker", "code": "cooldown_active", "detail": "awaiting cooldown"}])
+        else:
+            tripped_at = 0
+            cooldown_until = 0
+
+    payload = {
+        "tripped": tripped,
+        "severity": severity,
+        "manual_ack_required": manual_ack_required,
+        "reasons": reasons,
+        "tripped_at_ms": tripped_at,
+        "cooldown_until_ms": cooldown_until,
+        "evaluated_at_ms": ts_ms,
+        "evaluated_at_utc": obs_utc,
+        "config_hash": cfg.config_hash(),
+    }
+    _write_json_atomic(cb_path, payload)
+    return payload
+
+
+def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None) -> tuple[bool, str]:
+    """Fast read-only check whether new risk-increasing entries are halted."""
+    if data_root is None:
+        return False, ""
+    cb = _read_json(data_root / "circuit_breaker.json")
+    if not isinstance(cb, dict) or not cb.get("tripped"):
+        return False, ""
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    if (
+        not cb.get("manual_ack_required")
+        and cb.get("severity") == "degraded"
+        and int(_f(cb.get("cooldown_until_ms"))) > 0
+        and ts_ms > int(_f(cb.get("cooldown_until_ms")))
+    ):
+        return False, ""
+    reasons = cb.get("reasons") or []
+    codes = ",".join(str(r.get("code") or "tripped") for r in reasons if isinstance(r, dict)) or str(cb.get("severity") or "halted")
+    return True, codes
+
+
+def clear_circuit_breaker(
+    data_root: Path,
+    *,
+    reason: str = "manual_ack",
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Explicitly acknowledge and clear a latched circuit breaker."""
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    cb_path = data_root / "circuit_breaker.json"
+    payload = {
+        "tripped": False,
+        "severity": "ok",
+        "manual_ack_required": False,
+        "reasons": [],
+        "cleared_reason": reason,
+        "tripped_at_ms": 0,
+        "cooldown_until_ms": 0,
+        "evaluated_at_ms": ts_ms,
+        "evaluated_at_utc": obs_utc,
+        "config_hash": CircuitBreakerConfig().config_hash(),
+    }
+    _write_json_atomic(cb_path, payload)
+    return payload

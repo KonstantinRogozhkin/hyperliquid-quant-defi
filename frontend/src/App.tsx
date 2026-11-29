@@ -547,6 +547,18 @@ function Desk() {
           </button>
         </div>
       </header>
+      {data?.circuit_breaker?.tripped && (
+        <div className="error-box" role="alert">
+          <strong>
+            {t(
+              `Global Circuit Breaker (${data.circuit_breaker.severity.toUpperCase()}):`,
+              `Глобальный стоп-кран (${data.circuit_breaker.severity.toUpperCase()}):`,
+            )}
+          </strong>{" "}
+          {t("New risk-increasing entries are halted.", "Новые рисковые входы остановлены.")}{" "}
+          {(data.circuit_breaker.reasons ?? []).map((r) => r.code || r.detail).filter(Boolean).join(", ")}
+        </div>
+      )}
 
       {error && (
         <div className="error-box" role="alert">

@@ -264,6 +264,9 @@ def main(
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
+    from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
+
+    evaluate_global_circuit_breaker(output_json.parent.parent, now_ms=account.observed_at_ms)
     typer.echo(json.dumps({k: v for k, v in snapshot.items() if k != "per_coin"}, indent=2, default=str))
 
 

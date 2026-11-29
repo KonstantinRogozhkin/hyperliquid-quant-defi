@@ -841,6 +841,50 @@ def _build_go_live_gate(
             "passed": c6_pass,
             "progress_pct": 100.0 if c6_pass else 0.0,
         },
+        {
+            "id": "agent_wallet_verified",
+            "label_en": "Trade-Only Agent Wallet",
+            "label_ru": "Торговый Agent-кошелёк",
+            "target_en": "is_agent_wallet == true",
+            "target_ru": "is_agent_wallet == true",
+            "actual_en": (
+                "Verified (trade-only)"
+                if any(
+                    isinstance(r, dict) and r.get("mode") != "dry_run" and r.get("is_agent_wallet") is True
+                    for r in (ov.get("testnet_audit") or [])
+                )
+                else "Not verified yet"
+            ),
+            "actual_ru": (
+                "Подтверждён (trade-only)"
+                if any(
+                    isinstance(r, dict) and r.get("mode") != "dry_run" and r.get("is_agent_wallet") is True
+                    for r in (ov.get("testnet_audit") or [])
+                )
+                else "Не подтверждён"
+            ),
+            "passed": any(
+                isinstance(r, dict) and r.get("mode") != "dry_run" and r.get("is_agent_wallet") is True
+                for r in (ov.get("testnet_audit") or [])
+            ),
+            "progress_pct": 100.0
+            if any(
+                isinstance(r, dict) and r.get("mode") != "dry_run" and r.get("is_agent_wallet") is True
+                for r in (ov.get("testnet_audit") or [])
+            )
+            else 0.0,
+        },
+        {
+            "id": "global_circuit_breaker_clear",
+            "label_en": "Global Circuit Breaker Clear",
+            "label_ru": "Глобальный стоп-кран снят",
+            "target_en": "tripped == false",
+            "target_ru": "tripped == false",
+            "actual_en": "Tripped" if bool((ov.get("circuit_breaker") or {}).get("tripped")) else "Clear",
+            "actual_ru": "Сработал" if bool((ov.get("circuit_breaker") or {}).get("tripped")) else "Чисто",
+            "passed": not bool((ov.get("circuit_breaker") or {}).get("tripped")),
+            "progress_pct": 0.0 if bool((ov.get("circuit_breaker") or {}).get("tripped")) else 100.0,
+        },
     ]
 
     passed_count = sum(1 for c in criteria if c["passed"])
@@ -853,12 +897,12 @@ def _build_go_live_gate(
         "total_count": total_count,
         "readiness_pct": readiness_pct,
         "summary_en": (
-            "All 6 Mainnet Go-Live gates passed — ready for supervised Mainnet review."
+            f"All {total_count} Mainnet Go-Live gates passed — ready for supervised Mainnet review."
             if ready
             else f"{passed_count}/{total_count} gates passed — keep accumulating paper & Testnet evidence before Mainnet."
         ),
         "summary_ru": (
-            "Все 6 критериев допуска пройдены — система готова к проверке перед запуском на Mainnet."
+            f"Все {total_count} критериев допуска пройдены — система готова к проверке перед запуском на Mainnet."
             if ready
             else f"Пройдено {passed_count} из {total_count} критериев — продолжаем набор статистики на Paper и Testnet."
         ),
