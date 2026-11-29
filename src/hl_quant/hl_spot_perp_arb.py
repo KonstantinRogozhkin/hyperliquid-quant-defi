@@ -211,6 +211,17 @@ class SpotPerpPaperConfig:
     max_missing_ticks: int = 3
     max_tick_nav_jump_pct: float = 5.0  # Bounded NAV sanity guard (Neutral Trade circuit breaker)
     default_hlp_apr_pct: float = 12.0  # Fallback only if HLP API is momentarily unreachable
+    # 7-day trailing funding persistence gate (blocks 1-day alt spikes like ZEC from trapping fees)
+    require_7d_funding_stability: bool = False
+    min_7d_median_apr_pct: float = 3.0
+    min_7d_positive_share_pct: float = 60.0
+    # Payback-tiered slot sizing: full slot when payback <= fast_payback_hours, scaled otherwise
+    fast_payback_hours: float = 36.0
+    slow_payback_slot_scale: float = 1.0
+    # Smart idle-cash HLP auto-sweep with instant hot margin buffer & 4-day lockup cap
+    enable_idle_hlp_sweep: bool = False
+    idle_sweep_hot_cash_share: float = 0.25
+    idle_sweep_max_hlp_share: float = 0.45
 
     @property
     def one_way_fee_bps(self) -> float:
@@ -676,6 +687,53 @@ def fetch_settled_funding_sum(
     return out
 
 
+def fetch_7d_funding_stability(
+    client: httpx.Client,
+    coin: str,
+    end_ms: int,
+    *,
+    info_url: str = HL_INFO_URL,
+    lookback_hours: int = 168,
+) -> tuple[float, float] | None:
+    """Return ``(median_apr_pct, positive_share_pct)`` over trailing ``lookback_hours`` settlements."""
+    start_ms = int(end_ms) - int(lookback_hours * 3_600_000)
+    rates: list[float] = []
+    cursor = max(0, start_ms)
+    try:
+        for _ in range(4):
+            resp = client.post(
+                info_url,
+                json={"type": "fundingHistory", "coin": str(coin), "startTime": cursor, "endTime": int(end_ms)},
+            )
+            if resp.status_code != 200:
+                return None
+            rows = resp.json()
+            if not isinstance(rows, list) or not rows:
+                break
+            max_t = cursor
+            for item in rows:
+                if not isinstance(item, dict) or "fundingRate" not in item:
+                    continue
+                t = int(_f(item.get("time"), -1))
+                if start_ms <= t <= end_ms:
+                    rates.append(_f(item.get("fundingRate"), 0.0))
+                if t > max_t:
+                    max_t = t
+            if len(rows) < 500 or max_t <= cursor or max_t >= end_ms:
+                break
+            cursor = max_t + 1
+    except Exception:
+        return None
+    if len(rates) < 24:
+        return None
+    arr = sorted(rates)
+    mid = len(arr) // 2
+    med_h = arr[mid] if len(arr) % 2 == 1 else 0.5 * (arr[mid - 1] + arr[mid])
+    med_apr = round(med_h * HOURS_PER_YEAR * 100.0, 2)
+    pos_pct = round(sum(1 for r in arr if r > 0.0) / len(arr) * 100.0, 1)
+    return med_apr, pos_pct
+
+
 def _compute_30d_leverage_stats(ticks_path: Path, current_leverage: float, now_ms: int) -> tuple[float, float]:
     """Compute Neutral-style ``(leverage_30d_avg, leverage_30d_max)`` from persisted tick history."""
     vals = [current_leverage]
@@ -1066,7 +1124,13 @@ def run_spot_perp_paper_tick(
                     )
                     released_usd = float(pos["spot_notional_usd"]) + perp_rem - exit_cost
                     free_cash = round(free_cash + released_usd, 4)
+                    tot_rt_cost = float(pos.get("cum_cost_usd", 0.0)) + exit_cost
+                    gross_cb = float(pos.get("cum_funding_usd", 0.0)) + float(pos.get("cum_basis_mtm_usd", 0.0))
+                    final_net_pnl = round(gross_cb - tot_rt_cost, 4)
+                    paid_back_ok = gross_cb >= tot_rt_cost
                     state["closed_positions_count"] = int(state.get("closed_positions_count", 0)) + 1
+                    if paid_back_ok:
+                        state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
                     trade_rows.append(
                         {
                             "tick_ms": ts_ms,
@@ -1077,6 +1141,10 @@ def run_spot_perp_paper_tick(
                             "notional_usd": round(notional, 2),
                             "funding_apr_pct": opp.funding_apr_pct if opp else 0.0,
                             "cost_usd": round(exit_cost, 4),
+                            "round_trip_cost_usd": round(tot_rt_cost, 4),
+                            "hours_held": round(float(pos.get("hours_held", 0.0)), 2),
+                            "final_net_pnl_usd": final_net_pnl,
+                            "paid_back": paid_back_ok,
                             "reason": exit_reason,
                         }
                     )
@@ -1104,19 +1172,39 @@ def run_spot_perp_paper_tick(
         min_free_cash = cur_equity * cfg.min_cash_buffer_share
 
         if not nav_guard_triggered:
-            # Top up / rebalance HLP reserve toward 10% target if drifted by > 2% (deadband)
-            target_hlp = cur_equity * min(cfg.hlp_reserve_share, cfg.max_hlp_reserve_share)
-            if abs(hlp_usd - target_hlp) / max(cur_equity, 1.0) > 0.02:
-                delta_hlp = target_hlp - hlp_usd
-                if delta_hlp > 0 and free_cash - delta_hlp >= min_free_cash:
-                    hlp_usd = round(hlp_usd + delta_hlp, 4)
-                    free_cash = round(free_cash - delta_hlp, 4)
-                elif delta_hlp < 0:
-                    hlp_usd = round(hlp_usd + delta_hlp, 4)
-                    free_cash = round(free_cash - delta_hlp, 4)
+            base_target_hlp = cur_equity * min(cfg.hlp_reserve_share, cfg.max_hlp_reserve_share)
+            if not cfg.enable_idle_hlp_sweep:
+                # Standard fixed-share HLP reserve (10% target with 2% deadband)
+                if abs(hlp_usd - base_target_hlp) / max(cur_equity, 1.0) > 0.02:
+                    delta_hlp = base_target_hlp - hlp_usd
+                    if delta_hlp > 0 and free_cash - delta_hlp >= min_free_cash:
+                        hlp_usd = round(hlp_usd + delta_hlp, 4)
+                        free_cash = round(free_cash - delta_hlp, 4)
+                    elif delta_hlp < 0:
+                        hlp_usd = round(hlp_usd + delta_hlp, 4)
+                        free_cash = round(free_cash - delta_hlp, 4)
+            else:
+                # Release swept HLP cash down toward base_target_hlp if new qualifying entries or hot buffer need USDC
+                qual_cnt = sum(
+                    1
+                    for o in scan.opportunities
+                    if o.eligible
+                    and o.base_symbol not in positions
+                    and o.base_symbol not in closed_this_tick
+                    and streak_count(clean_streaks.get(o.base_symbol)) >= cfg.min_clean_streak
+                    and o.net_deposit_apr_pct >= hurdle_apr
+                )
+                hot_buf_pre = cur_equity * max(cfg.min_cash_buffer_share, cfg.idle_sweep_hot_cash_share)
+                needed_cash = hot_buf_pre + min(max(0, cfg.max_slots - len(positions)), qual_cnt) * cfg.slot_equity_usd
+                if free_cash < needed_cash and hlp_usd > base_target_hlp:
+                    release = min(hlp_usd - base_target_hlp, needed_cash - free_cash)
+                    if release > 0:
+                        hlp_usd = round(hlp_usd - release, 4)
+                        free_cash = round(free_cash + release, 4)
 
             lev = max(1.0, float(cfg.target_perp_leverage))
             cap_eff = lev / (lev + 1.0)
+            stability_cache: dict[str, tuple[float, float] | None] = {}
 
             for opp in scan.opportunities:
                 if len(positions) >= cfg.max_slots:
@@ -1127,12 +1215,28 @@ def run_spot_perp_paper_tick(
                     continue
                 if opp.net_deposit_apr_pct < hurdle_apr:
                     continue
+                if cfg.require_7d_funding_stability and http_client is not None:
+                    if opp.base_symbol not in stability_cache:
+                        stability_cache[opp.base_symbol] = fetch_7d_funding_stability(
+                            http_client, opp.base_symbol, ts_ms, info_url=info_url
+                        )
+                    stab = stability_cache[opp.base_symbol]
+                    if stab is not None:
+                        med_7d, pos_7d = stab
+                        if med_7d < cfg.min_7d_median_apr_pct or pos_7d < cfg.min_7d_positive_share_pct:
+                            continue
 
                 slot_eq = cfg.slot_equity_usd
                 if opp.is_proxy_hedge:
                     slot_eq *= cfg.proxy_slot_scale
                 if opp.only_isolated:
                     slot_eq *= cfg.isolated_slot_scale
+                if (
+                    cfg.slow_payback_slot_scale < 1.0
+                    and opp.payback_hours is not None
+                    and opp.payback_hours > cfg.fast_payback_hours
+                ):
+                    slot_eq *= max(0.25, cfg.slow_payback_slot_scale)
 
                 available_to_deploy = max(0.0, free_cash - min_free_cash)
                 if available_to_deploy < slot_eq * 0.5:
@@ -1201,6 +1305,23 @@ def run_spot_perp_paper_tick(
                         "reason": f"streak={streak_count(clean_streaks[opp.base_symbol])},basis={opp.exec_basis_bps}bps",
                     }
                 )
+
+        # 5b. Smart Idle-Cash HLP Auto-Sweep (zero entry fee; respects hot margin buffer & 4-day lockup cap)
+        if cfg.enable_idle_hlp_sweep and not nav_guard_triggered:
+            post_deployed_eq = sum(float(p["spot_notional_usd"]) + float(p["perp_margin_usd"]) for p in positions.values())
+            post_eq = round(post_deployed_eq + hlp_usd + free_cash, 2)
+            hot_buf = post_eq * max(cfg.min_cash_buffer_share, cfg.idle_sweep_hot_cash_share)
+            min_hlp = post_eq * min(cfg.hlp_reserve_share, cfg.idle_sweep_max_hlp_share)
+            max_hlp = post_eq * max(cfg.hlp_reserve_share, cfg.idle_sweep_max_hlp_share)
+            desired_hlp = min(max_hlp, max(min_hlp, post_eq - post_deployed_eq - hot_buf))
+            if abs(desired_hlp - hlp_usd) / max(post_eq, 1.0) > 0.02:
+                delta_sweep = desired_hlp - hlp_usd
+                if delta_sweep > 0 and free_cash - delta_sweep >= post_eq * cfg.min_cash_buffer_share:
+                    hlp_usd = round(hlp_usd + delta_sweep, 4)
+                    free_cash = round(free_cash - delta_sweep, 4)
+                elif delta_sweep < 0:
+                    hlp_usd = round(hlp_usd + delta_sweep, 4)
+                    free_cash = round(free_cash - delta_sweep, 4)
 
         # 6. Compute final equity, exit-cost liquidation NAV & Neutral-style Live Risk & Exposure telemetry
         for p in positions.values():

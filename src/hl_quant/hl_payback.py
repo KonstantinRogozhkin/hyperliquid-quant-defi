@@ -479,6 +479,310 @@ def _deal_payback_pct(tot_c: float, rem_usd: float) -> float:
     return min(99.9, max(0.0, ((tot_c - rem_usd) / tot_c) * 100.0))
 
 
+def _build_closed_deals_analytics(
+    data_root: Path,
+    *,
+    sp_state: dict[str, Any] | None,
+    cd_state: dict[str, Any] | None,
+    h3_state: dict[str, Any] | None,
+    tn_per_coin: list[Any],
+    sp_tag: str,
+    cd_tag: str,
+    h3_tag: str,
+    tn_tag: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Summarize closed-deal payback hit-rates and recent round-trips across ledgers."""
+    summaries: list[dict[str, Any]] = []
+    recent: list[dict[str, Any]] = []
+
+    def _fmt_ts(ms: int) -> str:
+        if ms <= 0:
+            return "—"
+        return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    # 1. Spot + Perp closed deals
+    sp_trades = _read_parquet_cached(data_root / "hl_spot_perp_paper" / "trades.parquet")
+    sp_closed_rows: list[dict[str, Any]] = []
+    if sp_trades is not None and not sp_trades.empty and "action" in sp_trades.columns:
+        open_ts_by_sym: dict[str, int] = {}
+        open_cost_by_sym: dict[str, float] = {}
+        for row in sp_trades.to_dict("records"):
+            act = str(row.get("action") or "").upper()
+            sym = str(row.get("base_symbol") or row.get("coin") or "UNKNOWN")
+            t_ms = int(_sf(row.get("tick_ms"), _sf(row.get("ts_ms"), 0.0)))
+            if act == "OPEN":
+                open_ts_by_sym[sym] = t_ms
+                open_cost_by_sym[sym] = abs(_sf(row.get("cost_usd"), 0.0))
+            elif act == "CLOSE":
+                o_ts = open_ts_by_sym.get(sym, 0)
+                hrs_raw = row.get("hours_held")
+                hrs = _sf(hrs_raw, (t_ms - o_ts) / 3_600_000.0 if (o_ts > 0 and t_ms > o_ts) else 0.0)
+                exit_c = abs(_sf(row.get("cost_usd"), 0.0))
+                rt_c = _sf(row.get("round_trip_cost_usd"), open_cost_by_sym.get(sym, exit_c) + exit_c)
+                has_net = row.get("final_net_pnl_usd") is not None and not pd.isna(row.get("final_net_pnl_usd"))
+                net_v = _sf(row.get("final_net_pnl_usd"), 0.0) if has_net else None
+                paid_ok = bool(row.get("paid_back")) if row.get("paid_back") is not None and not pd.isna(row.get("paid_back")) else (bool(net_v is not None and net_v >= 0.0))
+                sp_closed_rows.append(
+                    {
+                        "_ts_ms": t_ms,
+                        "strategy_id": "spot_perp_paper",
+                        "strategy_label_en": "Spot + Perp + HLP",
+                        "strategy_label_ru": "Спот + Перп + HLP",
+                        "symbol": sym,
+                        "closed_at_utc": str(row.get("observed_at_utc") or _fmt_ts(t_ms)),
+                        "hours_held": round(max(0.0, hrs), 1),
+                        "round_trip_cost_usd": round(rt_c, 2),
+                        "net_pnl_usd": round(net_v, 2) if net_v is not None else None,
+                        "paid_back": paid_ok,
+                        "reason": str(row.get("reason") or "exit"),
+                    }
+                )
+    sp_closed_cnt = max(len(sp_closed_rows), int(_sf((sp_state or {}).get("closed_positions_count"), 0.0)))
+    sp_paid_cnt = max(
+        sum(1 for r in sp_closed_rows if r["paid_back"]),
+        int(_sf((sp_state or {}).get("payback_achieved_count"), 0.0)),
+    )
+    sp_real_pnl = sum(r["net_pnl_usd"] for r in sp_closed_rows if r["net_pnl_usd"] is not None)
+    summaries.append(
+        {
+            "strategy_id": "spot_perp_paper",
+            "label_en": f"Spot + Perp + HLP ({sp_tag})",
+            "label_ru": f"Спот + Перп + HLP ({sp_tag})",
+            "closed_count": sp_closed_cnt,
+            "paid_back_count": sp_paid_cnt,
+            "payback_hit_rate_pct": round((sp_paid_cnt / sp_closed_cnt) * 100.0, 1) if sp_closed_cnt > 0 else None,
+            "avg_hold_hours": round(sum(r["hours_held"] for r in sp_closed_rows) / len(sp_closed_rows), 1)
+            if sp_closed_rows
+            else None,
+            "realized_net_pnl_usd": round(sp_real_pnl, 2) if any(r["net_pnl_usd"] is not None for r in sp_closed_rows) else None,
+        }
+    )
+    recent.extend(sp_closed_rows)
+
+    # 2. Cross-DEX & 3. HIP-3 closed deals
+    for st_id, folder, st_doc, lbl_en, lbl_ru, short_en, short_ru in (
+        (
+            "cross_dex_paper",
+            "hl_cross_dex_paper",
+            cd_state,
+            f"Cross-DEX HL×Lighter×Ext ({cd_tag})",
+            f"Кросс-DEX HL×Lighter×Ext ({cd_tag})",
+            "Cross-DEX HL×Lighter×Ext",
+            "Кросс-DEX HL×Lighter×Ext",
+        ),
+        (
+            "hip3_paper",
+            "hl_hip3_paper",
+            h3_state,
+            f"HIP-3 Cross-Builder ({h3_tag})",
+            f"HIP-3 Меж-площадочный ({h3_tag})",
+            "HIP-3 Cross-Builder",
+            "HIP-3 Меж-площадочный",
+        ),
+    ):
+        tr_df = _read_parquet_cached(data_root / folder / "trades.parquet")
+        c_rows: list[dict[str, Any]] = []
+        if tr_df is not None and not tr_df.empty and "action" in tr_df.columns:
+            open_cost_map: dict[str, float] = {}
+            for row in tr_df.to_dict("records"):
+                act = str(row.get("action") or "").upper()
+                sym = str(row.get("base_symbol") or row.get("coin") or "UNKNOWN")
+                t_ms = int(_sf(row.get("ts_ms"), _sf(row.get("tick_ms"), 0.0)))
+                if act == "OPEN":
+                    open_cost_map[sym] = abs(_sf(row.get("cost_usd"), 0.0))
+                elif act == "CLOSE":
+                    hrs = max(0.0, _sf(row.get("hours_held"), 0.0))
+                    exit_c = abs(_sf(row.get("cost_usd"), 0.0))
+                    rt_c = open_cost_map.get(sym, exit_c) + exit_c
+                    net_v = _sf(row.get("final_net_pnl_usd"), 0.0)
+                    paid_ok = net_v >= -1e-6
+                    c_rows.append(
+                        {
+                            "_ts_ms": t_ms,
+                            "strategy_id": st_id,
+                            "strategy_label_en": short_en,
+                            "strategy_label_ru": short_ru,
+                            "symbol": sym,
+                            "closed_at_utc": _fmt_ts(t_ms),
+                            "hours_held": round(hrs, 1),
+                            "round_trip_cost_usd": round(rt_c, 2),
+                            "net_pnl_usd": round(net_v, 2),
+                            "paid_back": paid_ok,
+                            "reason": str(row.get("exit_reason") or row.get("entry_type") or "apr_decay"),
+                        }
+                    )
+        closed_cnt = max(len(c_rows), int(_sf((st_doc or {}).get("closed_pairs_count"), 0.0)))
+        paid_cnt = max(sum(1 for r in c_rows if r["paid_back"]), int(_sf((st_doc or {}).get("payback_achieved_count"), 0.0)))
+        summaries.append(
+            {
+                "strategy_id": st_id,
+                "label_en": lbl_en,
+                "label_ru": lbl_ru,
+                "closed_count": closed_cnt,
+                "paid_back_count": paid_cnt,
+                "payback_hit_rate_pct": round((paid_cnt / closed_cnt) * 100.0, 1) if closed_cnt > 0 else None,
+                "avg_hold_hours": round(sum(r["hours_held"] for r in c_rows) / len(c_rows), 1) if c_rows else None,
+                "realized_net_pnl_usd": round(sum(r["net_pnl_usd"] for r in c_rows if r["net_pnl_usd"] is not None), 2)
+                if c_rows
+                else None,
+            }
+        )
+        recent.extend(c_rows)
+
+    # 4. Closed coins on Live Testnet ALO
+    tn_closed: list[dict[str, Any]] = []
+    for pc in tn_per_coin:
+        if not isinstance(pc, dict):
+            continue
+        pos_sz = _sf(pc.get("position_sz"), 0.0)
+        fills_cnt = int(_sf(pc.get("fills_count"), 0.0))
+        c_net = _sf(pc.get("net_pnl_usd"), 0.0)
+        c_fees = abs(_sf(pc.get("fees_usd"), 0.0))
+        if abs(pos_sz) <= 1e-12 and (fills_cnt > 0 or abs(c_net) > 0.005 or c_fees > 0.005):
+            c_sym = str(pc.get("coin") or "UNKNOWN")
+            tn_closed.append(
+                {
+                    "_ts_ms": 0,
+                    "strategy_id": "testnet_alo_live",
+                    "strategy_label_en": "Live Testnet ALO",
+                    "strategy_label_ru": "Живой Testnet ALO",
+                    "symbol": c_sym,
+                    "closed_at_utc": "Closed",
+                    "hours_held": None,
+                    "round_trip_cost_usd": round(c_fees, 2),
+                    "net_pnl_usd": round(c_net, 2),
+                    "paid_back": c_net >= 0.0,
+                    "reason": "rebalance_close",
+                }
+            )
+    tn_paid = sum(1 for r in tn_closed if r["paid_back"])
+    summaries.append(
+        {
+            "strategy_id": "testnet_alo_live",
+            "label_en": f"Live Testnet ALO ({tn_tag})",
+            "label_ru": f"Живой Testnet ALO ({tn_tag})",
+            "closed_count": len(tn_closed),
+            "paid_back_count": tn_paid,
+            "payback_hit_rate_pct": round((tn_paid / len(tn_closed)) * 100.0, 1) if tn_closed else None,
+            "avg_hold_hours": None,
+            "realized_net_pnl_usd": round(sum(r["net_pnl_usd"] for r in tn_closed if r["net_pnl_usd"] is not None), 2)
+            if tn_closed
+            else None,
+        }
+    )
+    recent.extend(tn_closed)
+
+    recent.sort(key=lambda r: (int(r.get("_ts_ms") or 0), abs(_sf(r.get("net_pnl_usd"), 0.0))), reverse=True)
+    clean_recent = [{k: v for k, v in r.items() if k != "_ts_ms"} for r in recent[:12]]
+    return summaries, clean_recent
+
+
+def _build_boros_locks(ov: dict[str, Any], sp_pos_list: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Extract actionable Pendle Boros fixed-rate funding lock markets for HL carry underlyings."""
+    boros_doc = ov.get("boros") if isinstance(ov.get("boros"), dict) else {}
+    markets = boros_doc.get("markets") if isinstance(boros_doc.get("markets"), list) else []
+    held_syms = {sym.upper() for sym, _ in sp_pos_list}
+    locks: list[dict[str, Any]] = []
+    for m in markets:
+        if not isinstance(m, dict):
+            continue
+        if m.get("is_spread_market") or not m.get("is_hyperliquid", True):
+            continue
+        bid_apr = m.get("best_bid_apr_pct")
+        if bid_apr is None or _sf(bid_apr, 0.0) <= 1.0:
+            continue
+        und = str(m.get("underlying") or "").upper()
+        fl_apr = _sf(m.get("floating_apr_pct"), 0.0)
+        fx_apr = _sf(bid_apr, 0.0)
+        days_m = _sf(m.get("days_to_maturity"), 0.0)
+        if days_m < 2.0:
+            continue
+        edge = fx_apr - fl_apr
+        is_held = und in held_syms
+        locks.append(
+            {
+                "market_id": int(_sf(m.get("market_id"), 0.0)),
+                "underlying": und,
+                "symbol": str(m.get("name") or m.get("symbol") or und),
+                "days_to_maturity": round(days_m, 1),
+                "fixed_bid_apr_pct": round(fx_apr, 2),
+                "floating_apr_pct": round(fl_apr, 2),
+                "lock_edge_pct": round(edge, 2),
+                "held_in_spot_perp": is_held,
+                "note_en": (
+                    f"Locks +{fx_apr:.2f}% fixed APR for {days_m:.0f}d ({edge:+.2f}% vs floating) — eliminates funding-flip risk."
+                ),
+                "note_ru": (
+                    f"Фиксирует +{fx_apr:.2f}% годовых на {days_m:.0f} дн. ({edge:+.2f}% к плавающей) — убирает риск смены знака фандинга."
+                ),
+            }
+        )
+    locks.sort(key=lambda r: (1 if r["held_in_spot_perp"] else 0, r["fixed_bid_apr_pct"]), reverse=True)
+    return locks[:6]
+
+
+def format_payback_telegram_digest(
+    payback_payload: dict[str, Any],
+    overview: dict[str, Any] | None = None,
+) -> str:
+    """Format concise daily HTML Telegram digest summarizing capital trajectory & payback speed."""
+    import html as _html
+
+    gen = str(payback_payload.get("generated_at_utc") or "")
+    strategies = payback_payload.get("strategies") or []
+    ap = next((s for s in strategies if s.get("strategy_id") == "autopilot"), strategies[0] if strategies else {})
+    closed_sum = payback_payload.get("closed_summary") or []
+    churn_list = payback_payload.get("churn_detectors") or []
+    tn_ch = next((c for c in churn_list if c.get("strategy_id") == "testnet_alo_live"), None)
+
+    ap_eq = _sf(ap.get("current_equity_usd"), 0.0)
+    ap_start = _sf(ap.get("starting_capital_usd"), 250_000.0)
+    ap_gap = _sf(ap.get("breakeven_required_usd"), 0.0)
+    ap_pace = _sf(ap.get("net_carry_per_day_usd"), 0.0)
+    ap_res = _sf(ap.get("reserve_notional_usd"), 0.0)
+    ap_status = str(ap.get("status_ru") or "—")
+
+    tot_closed = sum(int(_sf(c.get("closed_count"), 0.0)) for c in closed_sum if c.get("strategy_id") != "testnet_alo_live")
+    tot_paid = sum(int(_sf(c.get("paid_back_count"), 0.0)) for c in closed_sum if c.get("strategy_id") != "testnet_alo_live")
+    hit_str = f"{tot_paid}/{tot_closed} ({tot_paid / tot_closed * 100.0:.0f}%)" if tot_closed > 0 else "0/0"
+
+    parts = [
+        f"<h1>💰 Окупаемость и капитал · {_html.escape(gen)}</h1>",
+        (
+            f"<p><b>Автопилот (${ap_start:,.0f}):</b> <b>${ap_eq:,.2f}</b> · "
+            + (f"до нуля <b>+${ap_gap:,.2f}</b>" if ap_gap > 0.01 else f"плюс <b>+${_sf(ap.get('profit_above_start_usd'), 0.0):,.2f}</b>")
+            + f"<br><b>Чистая скорость:</b> <b>{_fmt_signed_usd(ap_pace)}/день</b> · {_html.escape(ap_status)}"
+            + f"<br><b>Резерв HLP:</b> ${ap_res:,.0f} · <b>Окупаемость закрытых пар:</b> {hit_str}</p>"
+        ),
+    ]
+    rows = [
+        "<tr><th align='left'>Портфель</th><th align='right'>Баланс</th><th align='right'>Ход $/дн</th><th align='left'>Статус</th></tr>"
+    ]
+    for st in strategies:
+        lbl = _html.escape(str(st.get("label_ru") or st.get("strategy_id") or ""))
+        eq_v = _sf(st.get("current_equity_usd"), 0.0)
+        pace_v = _sf(st.get("net_carry_per_day_usd"), 0.0)
+        st_txt = _html.escape(str(st.get("status_ru") or "—"))
+        rows.append(
+            f"<tr><td align='left'><b>{lbl}</b></td>"
+            f"<td align='right'>${eq_v:,.2f}</td>"
+            f"<td align='right'>{_fmt_signed_usd(pace_v)}</td>"
+            f"<td align='left'>{st_txt}</td></tr>"
+        )
+    parts.append("<table bordered striped>" + "".join(rows) + "</table>")
+
+    blocked = (tn_ch or {}).get("recent_blocked_coins") or []
+    alerts = ((overview or {}).get("onchain_events") or {}).get("active_alert_keys") or []
+    footer_bits: list[str] = []
+    if blocked:
+        footer_bits.append(f"🛡 Testnet отсек тонкий стакан: <code>{_html.escape(', '.join(str(x) for x in blocked))}</code>")
+    if alerts:
+        footer_bits.append(f"⚡ On-chain алерты: <code>{_html.escape(', '.join(str(x) for x in alerts))}</code>")
+    if footer_bits:
+        parts.append("<p>" + " · ".join(footer_bits) + "</p>")
+    return "\n".join(parts)
+
+
 def build_payback_payload(
     data_root: Path,
     *,
@@ -1518,10 +1822,26 @@ def build_payback_payload(
         },
     ]
 
+    closed_summary, recent_closed_deals = _build_closed_deals_analytics(
+        data_root,
+        sp_state=sp_state,
+        cd_state=cd_state,
+        h3_state=h3_state,
+        tn_per_coin=tn_per_coin,
+        sp_tag=sp_tag,
+        cd_tag=cd_tag,
+        h3_tag=h3_tag,
+        tn_tag=tn_tag,
+    )
+    boros_locks = _build_boros_locks(ov, sp_pos_list)
+
     return {
         "generated_at_utc": now.strftime("%Y-%m-%d %H:%M UTC"),
         "primary_strategy_id": "autopilot",
         "strategies": strategies,
         "open_positions": open_positions_rows,
         "churn_detectors": churn_detectors,
+        "closed_summary": closed_summary,
+        "recent_closed_deals": recent_closed_deals,
+        "boros_locks": boros_locks,
     }

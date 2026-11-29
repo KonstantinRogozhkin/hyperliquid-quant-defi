@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -16,6 +17,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from hl_quant import hl_autopilot as ap  # noqa: E402
+from hl_quant import hl_payback as pb  # noqa: E402
+from hl_quant import hl_portfolio_dashboard as dash  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -26,9 +29,13 @@ def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
     state_dir: Path | None = typer.Option(None, help="Override autopilot output directory (defaults to <data_root>/hl_autopilot)"),
     rebalance_deadband_pct: float = typer.Option(3.0, help="Weight drift deadband (%) required before rebalancing"),
+    enable_idle_sleeve_hlp_sweep: bool = typer.Option(True, help="Sweep half of undeployed flat-sleeve cash into HLP up to 35% cap"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
-    cfg = ap.AutopilotConfig(rebalance_deadband_pct=rebalance_deadband_pct)
+    cfg = ap.AutopilotConfig(
+        rebalance_deadband_pct=rebalance_deadband_pct,
+        enable_idle_sleeve_hlp_sweep=enable_idle_sleeve_hlp_sweep,
+    )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:
         res = ap.run_autopilot_tick(client, data_root=data_root, state_dir=out_dir, cfg=cfg)
@@ -51,6 +58,22 @@ def main(
                 rich = ap.format_autopilot_telegram_rich_html(res)
                 tg = pt.send_telegram_rich_message(rich, bot_token=token, chat_id=chat_id, thread_id=thread_id)
                 typer.echo(f"telegram={json.dumps(tg)}", err=True)
+                # Send once-per-UTC-day morning Capital & Payback digest (>= 08:00 UTC)
+                now_utc = datetime.now(tz=timezone.utc)
+                today_key = now_utc.strftime("%Y-%m-%d")
+                digest_marker = out_dir / "last_payback_digest.json"
+                last_sent = ""
+                if digest_marker.is_file():
+                    try:
+                        last_sent = str((json.loads(digest_marker.read_text(encoding="utf-8")) or {}).get("date") or "")
+                    except Exception:
+                        last_sent = ""
+                if now_utc.hour >= 8 and last_sent != today_key:
+                    ov = dash.collect_dashboard_payload(data_root)
+                    pb_payload = pb.build_payback_payload(data_root, overview=ov, now_utc=now_utc)
+                    digest_html = pb.format_payback_telegram_digest(pb_payload, overview=ov)
+                    pt.send_telegram_rich_message(digest_html, bot_token=token, chat_id=chat_id, thread_id=thread_id)
+                    digest_marker.write_text(json.dumps({"date": today_key}), encoding="utf-8")
             except Exception as exc:
                 typer.echo(f"telegram_warn={exc}", err=True)
 

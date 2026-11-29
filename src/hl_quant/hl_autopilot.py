@@ -133,6 +133,10 @@ class AutopilotConfig:
     # Longest interval time-based accruals (mgmt fee, HLP yield, CTA carry) cover after an outage.
     max_accrual_hours: float = 168.0
     default_hlp_apr_pct: float = 12.0
+    # Optional idle-sleeve HLP sweep (parks part of undeployed flat-sleeve cash in HLP up to 35% cap)
+    enable_idle_sleeve_hlp_sweep: bool = False
+    idle_sleeve_sweep_fraction: float = 0.50
+    max_idle_reserve_weight: float = 0.35
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -688,6 +692,19 @@ def compute_autopilot_target_weights(
     }
     for n, w in mn_weights.items():
         final[n] = w
+
+    if cfg.enable_idle_sleeve_hlp_sweep and final["hlp_savings_reserve"] < cfg.max_idle_reserve_weight:
+        room = max(0.0, cfg.max_idle_reserve_weight - final["hlp_savings_reserve"])
+        for n in list(mn_weights.keys()):
+            if room <= 1e-6:
+                break
+            dep_f = max(0.0, min(1.0, _f(sleeves.get(n, {}).get("deployed_frac"), 1.0)))
+            if dep_f < 0.15 and final[n] > 0.05:
+                sweep_w = min(room, final[n] * (1.0 - dep_f) * cfg.idle_sleeve_sweep_fraction, final[n] - 0.05)
+                if sweep_w > 0.005:
+                    final[n] -= sweep_w
+                    final["hlp_savings_reserve"] += sweep_w
+                    room -= sweep_w
 
     # Clean final sum == 1.0
     s_tot = sum(final.values()) or 1.0
