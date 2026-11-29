@@ -869,6 +869,19 @@ def render_prometheus_metrics(
                 b.emit("hl_autopilot_cta_weight", ainfo.get("weight"), help_text="Crisis-CTA asset weight inside CTA sleeve", labels=clbl)
                 b.emit("hl_autopilot_cta_ann_vol_pct", ainfo.get("ann_vol_pct"), help_text="Crisis-CTA 20d realized annualized volatility %", labels=clbl)
 
+    ap_rt_global = (ap_st.get("risk_telemetry") or {}) if isinstance(ap_st, dict) else {}
+    ap_ll_global = (ap_rt_global.get("liquidity_ladder") or {}) if isinstance(ap_rt_global, dict) else {}
+    b.emit(
+        "hl_autopilot_liquidity_t0_pct",
+        ap_ll_global.get("t0_instant_pct") if ap_ll_global.get("t0_instant_pct") is not None else 0.0,
+        help_text="Autopilot T+0 instant liquidity share (% of gross equity)",
+    )
+    b.emit(
+        "hl_autopilot_liquidity_t4d_pct",
+        ap_ll_global.get("t4d_locked_pct") if ap_ll_global.get("t4d_locked_pct") is not None else 0.0,
+        help_text="Autopilot T+4d locked liquidity share (% of gross equity)",
+    )
+
     # 10. Unified Strategy Leaderboard Table Metrics (hl_strategy_* + Benchmarks + Desk Totals)
     lb_by_id: dict[str, dict[str, Any]] = {}
     btc_beta_by_id: dict[str, float] = {}

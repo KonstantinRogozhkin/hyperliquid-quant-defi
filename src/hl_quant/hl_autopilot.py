@@ -152,6 +152,9 @@ class AutopilotConfig:
     min_mm_fills_for_alloc: int = 10
     enable_cta_hip3_equities: bool = True
     cta_hip3_equity_symbols: tuple[str, ...] = ("NVDA", "MU")
+    enable_sleeve_dd_brake: bool = True
+    sleeve_dd_warn_pct: float = 2.0
+    sleeve_dd_stop_pct: float = 4.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -441,6 +444,76 @@ def _read_sleeve_tick_returns_with_dt(ticks_path: Path, eq_col: str = "equity_us
         return [], []
 
 
+def _read_sleeve_trailing_dd_pct(ticks_path: Path) -> float:
+    """Compute trailing drawdown (%) from peak equity in a sleeve's ``ticks.parquet``."""
+    if not ticks_path.is_file():
+        return 0.0
+    try:
+        df = pd.read_parquet(ticks_path)
+        if df.empty:
+            return 0.0
+        eq_col = next((c for c in ("net_equity_usd", "equity_usd", "gross_equity_usd") if c in df.columns), None)
+        if eq_col is None:
+            return 0.0
+        work = df.copy()
+        if "nav_guard_triggered" in work.columns:
+            work = work[~work["nav_guard_triggered"].fillna(False).astype(bool)]
+        eq = pd.to_numeric(work[eq_col], errors="coerce").dropna()
+        eq = eq[eq > 0]
+        if len(eq) < 2:
+            return 0.0
+        peak = float(eq.max())
+        cur = float(eq.iloc[-1])
+        return round(max(0.0, (peak - cur) / peak * 100.0), 3) if peak > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def compute_liquidity_ladder(
+    alloc_usd: dict[str, float],
+    sleeves: dict[str, dict[str, Any]],
+    *,
+    boros_locked_usd: float = 0.0,
+    cta_gross_leverage: float = 1.0,
+) -> dict[str, Any]:
+    """Classify Autopilot NAV into T+0 instant, T+1h liquid, and T+4d locked liquidity buckets."""
+    total_usd = sum(max(0.0, _f(v)) for v in alloc_usd.values())
+    if total_usd <= 0.0:
+        return {
+            "t0_instant_usd": 0.0,
+            "t0_instant_pct": 0.0,
+            "t1h_liquid_usd": 0.0,
+            "t1h_liquid_pct": 0.0,
+            "t4d_locked_usd": 0.0,
+            "t4d_locked_pct": 0.0,
+            "total_usd": 0.0,
+        }
+    t0_usd = max(0.0, _f(alloc_usd.get("tier0_lending_reserve")))
+    for k, amt in alloc_usd.items():
+        val = max(0.0, _f(amt))
+        if val <= 0.0 or k in ("tier0_lending_reserve", "hlp_savings_reserve"):
+            continue
+        if k == "crisis_cta":
+            dep = min(1.0, max(0.0, float(cta_gross_leverage)))
+        else:
+            dep = min(1.0, max(0.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+        t0_usd += val * (1.0 - dep)
+    hlp_usd = max(0.0, _f(alloc_usd.get("hlp_savings_reserve")))
+    sp_usd = max(0.0, _f(alloc_usd.get("spot_perp_paper")))
+    t4d_usd = hlp_usd + min(max(0.0, float(boros_locked_usd)), sp_usd)
+    t4d_usd = min(t4d_usd, max(0.0, total_usd - t0_usd))
+    t1h_usd = max(0.0, total_usd - t0_usd - t4d_usd)
+    return {
+        "t0_instant_usd": round(t0_usd, 2),
+        "t0_instant_pct": round(t0_usd / total_usd * 100.0, 2),
+        "t1h_liquid_usd": round(t1h_usd, 2),
+        "t1h_liquid_pct": round(t1h_usd / total_usd * 100.0, 2),
+        "t4d_locked_usd": round(t4d_usd, 2),
+        "t4d_locked_pct": round(t4d_usd / total_usd * 100.0, 2),
+        "total_usd": round(total_usd, 2),
+    }
+
+
 def collect_desk_sleeve_metrics(
     data_root: Path,
     *,
@@ -675,6 +748,17 @@ def collect_desk_sleeve_metrics(
         "returns": [],
         "venue": "HyperCore HLP Vault",
     }
+    _ticks_by_sleeve = {
+        "spot_perp_paper": data_root / "hl_spot_perp_paper" / "ticks.parquet",
+        "cross_dex_paper": data_root / "hl_cross_dex_paper" / "ticks.parquet",
+        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "ticks.parquet",
+        "hip3_paper": data_root / "hl_hip3_paper" / "ticks.parquet",
+        "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
+        "mm_as_sleeve": data_root / "hl_mm_testnet" / "ticks.parquet",
+    }
+    for s_name, t_path in _ticks_by_sleeve.items():
+        if s_name in out and "trailing_dd_pct" not in out[s_name]:
+            out[s_name]["trailing_dd_pct"] = _read_sleeve_trailing_dd_pct(t_path)
     return out
 
 
@@ -800,6 +884,12 @@ def compute_autopilot_target_weights(
             rc = sleeves.get(name, {}).get("readiness_cap_weight")
             if rc is not None:
                 base_cap = min(base_cap, max(0.0, float(rc)))
+        if cfg.enable_sleeve_dd_brake:
+            dd = _f(sleeves.get(name, {}).get("trailing_dd_pct"))
+            if dd >= cfg.sleeve_dd_stop_pct:
+                base_cap = 0.0
+            elif dd >= cfg.sleeve_dd_warn_pct:
+                base_cap = base_cap * 0.5
         return base_cap
 
     tot = sum(raw.values()) or 1.0
@@ -989,6 +1079,7 @@ def _heal_legacy_single_period_perf_fee(
     )
     healed_net = round(healed_pre_perf - healed_accrued, 2)
     healed_net_share = round(healed_net / start_cap_m, 6)
+
     state.update(
         {
             "cum_perf_fee_usd": 0.0,
@@ -1744,6 +1835,34 @@ def run_autopilot_tick(
     if tier0_first_ms <= 0 and _f(alloc_usd.get("tier0_lending_reserve")) > 0.0:
         tier0_first_ms = ts_ms
 
+    sp_state_for_ll = _read_json(data_root / "hl_spot_perp_paper" / "state.json") or {}
+    sp_eq_for_ll = max(_f(sp_state_for_ll.get("equity_usd"), 100_000.0), 1.0)
+    sp_alloc_scale = max(0.0, _f(alloc_usd.get("spot_perp_paper"))) / sp_eq_for_ll
+    boros_locked_usd = (
+        sum(
+            max(0.0, _f(p.get("boros_margin_usd")))
+            for p in (sp_state_for_ll.get("positions") or {}).values()
+            if isinstance(p, dict) and p.get("boros_locked")
+        )
+        * sp_alloc_scale
+    )
+    liquidity_ladder = compute_liquidity_ladder(
+        alloc_usd,
+        sleeves,
+        boros_locked_usd=boros_locked_usd,
+        cta_gross_leverage=float(cta_state.get("gross_leverage", live_cta_gross_lev)),
+    )
+    dd_brake_actions: dict[str, str] = {}
+    if cfg.enable_sleeve_dd_brake:
+        for s_name, s_info in sleeves.items():
+            if s_name in ("tier0_lending_reserve", "hlp_savings_reserve"):
+                continue
+            dd_val = _f(s_info.get("trailing_dd_pct"))
+            if dd_val >= cfg.sleeve_dd_stop_pct:
+                dd_brake_actions[s_name] = f"stop({dd_val:.2f}%>={cfg.sleeve_dd_stop_pct:.1f}%)"
+            elif dd_val >= cfg.sleeve_dd_warn_pct:
+                dd_brake_actions[s_name] = f"halve({dd_val:.2f}%>={cfg.sleeve_dd_warn_pct:.1f}%)"
+
     state.update(
         {
             "gross_equity_usd": gross_equity,
@@ -1803,6 +1922,8 @@ def run_autopilot_tick(
                 "nav_guard_reason": nav_guard_reason,
                 "circuit_breaker_halted": cb_halted,
                 "circuit_breaker_reason": cb_halt_reason,
+                "liquidity_ladder": liquidity_ladder,
+                "dd_brake_actions": dd_brake_actions,
             },
         }
     )

@@ -249,6 +249,8 @@ def build_job_specs() -> list[JobSpec]:
             "--data-root",
             str(data_dir / "paper"),
         ]
+        if _env_flag("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", False):
+            cmd.append("--enforce-readiness-caps")
         if tg:
             cmd.append("--telegram")
         return cmd
