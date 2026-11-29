@@ -1534,9 +1534,10 @@ function Desk() {
                 <section className="card">
                   <div className="section-header">
                     <SectionTitle k="secL1Read" />
-                    {data?.hyperevm?.observed_at_utc && (
+                    {(data?.hyperevm?.observed_at_utc ?? data?.artifact_freshness?.hyperevm_defi?.updated_at_utc) && (
                       <span className="section-sub">
-                        {t("4h EVM scan", "4ч EVM скан")} ({data.hyperevm.observed_at_utc})
+                        {t("4h EVM scan", "4ч EVM скан")} (
+                        {data?.hyperevm?.observed_at_utc ?? data?.artifact_freshness?.hyperevm_defi?.updated_at_utc})
                       </span>
                     )}
                   </div>
@@ -1710,9 +1711,13 @@ function Desk() {
                 <section className="card">
                   <div className="section-header">
                     <SectionTitle k="secH4Disloc" />
-                    {(data?.onchain_events?.observed_at_utc || data?.hyperevm?.observed_at_utc) && (
+                    {(data?.onchain_events?.observed_at_utc ||
+                      data?.hyperevm?.observed_at_utc ||
+                      data?.artifact_freshness?.hyperevm_defi?.updated_at_utc) && (
                       <span className="section-sub">
-                        {data?.onchain_events?.observed_at_utc ?? data?.hyperevm?.observed_at_utc}
+                        {data?.onchain_events?.observed_at_utc ??
+                          data?.hyperevm?.observed_at_utc ??
+                          data?.artifact_freshness?.hyperevm_defi?.updated_at_utc}
                       </span>
                     )}
                   </div>

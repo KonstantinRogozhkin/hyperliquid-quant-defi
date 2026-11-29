@@ -2404,6 +2404,15 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     const base = makeOverview();
     mockFetch(
       makeOverview({
+        artifact_freshness: {
+          ...base.artifact_freshness,
+          hyperevm_defi: {
+            exists: true,
+            path: "hl_hyperevm_defi/snapshot.json",
+            updated_at_utc: "2026-11-29 12:32 UTC",
+            age_minutes: 30,
+          },
+        },
         hyperevm: {
           chain: {
             block_number: 52516174,
@@ -2583,10 +2592,11 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(gateSec).toHaveTextContent("Непрерывное наблюдение");
     expect(gateSec).toHaveTextContent("Стабильность воркера");
 
-    // Open On-chain Alpha tab and check localized H2 alert banner, non-clipped squeeze badge & en-US block commas
+    // Open On-chain Alpha tab and check localized H2 alert banner, non-clipped squeeze badge, en-US block commas & 4h EVM scan time
     await user.click(screen.getByRole("tab", { name: "On-chain альфа" }));
     expect(screen.getByText(/H2 \(стенка ликвидаций\): BTC/)).toBeInTheDocument();
     expect(screen.getByText("#52,516,174")).toBeInTheDocument();
     expect(screen.getByText("Сквиз вверх (шорты)")).toBeInTheDocument();
+    expect(screen.getByText(/4ч EVM скан \(2026-11-29 12:32 UTC\)/)).toBeInTheDocument();
   });
 });

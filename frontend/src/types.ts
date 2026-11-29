@@ -486,6 +486,7 @@ export interface PaybackStrategyRow {
   open_positions_count: number;
   active_notional_usd: number;
   reserve_notional_usd: number;
+  days_observed?: number;
   eta_breakeven_days: number | null;
   eta_breakeven_date_utc: string | null;
   eta_target_mode_days: number | null;
