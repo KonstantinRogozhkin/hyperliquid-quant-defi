@@ -5,12 +5,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import httpx
 
-from hl_quant.hl_spot_perp_arb import fetch_hlp_vault_summary
-from hl_quant.hl_spot_perp_backtest import compare_baseline_vs_wave7, fetch_historical_funding_series
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from hl_quant.hl_spot_perp_arb import fetch_hlp_vault_summary  # noqa: E402
+from hl_quant.hl_spot_perp_backtest import compare_baseline_vs_wave7, fetch_historical_funding_series  # noqa: E402
 
 
 def main() -> int:
