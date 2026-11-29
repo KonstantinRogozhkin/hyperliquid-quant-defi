@@ -340,6 +340,31 @@ def test_p2_7_p2_8_p2_10_p2_11_autopilot_fixes(tmp_path: Path):
     assert st2["cum_tier0_lending_yield_usd"] > 0.0
     assert st2["tier0_lending_first_ts_ms"] == t0
 
+    # P2 #11: enforce_readiness_caps=True reads leaderboard/strategy_readiness from build_desk_analytics_payload
+    sp_dir = tmp_path / "hl_spot_perp_paper"
+    sp_dir.mkdir(parents=True, exist_ok=True)
+    (sp_dir / "state.json").write_text(
+        json.dumps({"equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "positions": {"ETH": {"notional_usd": 10_000.0}}}),
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        [
+            {"tick_ms": t0 - 2 * 3_600_000, "equity_usd": 100_000.0},
+            {"tick_ms": t0 - 3_600_000, "equity_usd": 100_100.0},
+            {"tick_ms": t0, "equity_usd": 100_200.0},
+        ]
+    ).to_parquet(sp_dir / "ticks.parquet", index=False)
+    for p in ap_dir.glob("*"):
+        p.unlink()
+    res_rc = ap.run_autopilot_tick(
+        data_root=tmp_path,
+        now_ms=t0,
+        daily_closes=closes,
+        cfg=ap.AutopilotConfig(enforce_readiness_caps=True),
+    )
+    # spot_perp with <14 days tracked gets Sandbox (10%) or Observation (0%) cap, strictly below default 25%
+    assert res_rc["state"]["target_weights"]["spot_perp_paper"] <= 0.10 + 1e-4
+
 
 def test_p2_9_hyperevm_yield_stack_populates_hyperlend_and_felix_usdc():
     def handler(req: httpx.Request) -> httpx.Response:

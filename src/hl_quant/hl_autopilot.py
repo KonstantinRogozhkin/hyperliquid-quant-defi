@@ -1092,11 +1092,16 @@ def run_autopilot_tick(
                 "hip3_paper": "hip3_paper",
                 "metamodel": "metamodel_paper",
             }
-            for s_row in analytics_payload.get("strategies") or []:
+            for s_row in (
+                analytics_payload.get("leaderboard")
+                or analytics_payload.get("strategy_readiness")
+                or analytics_payload.get("strategies")
+                or []
+            ):
                 if not isinstance(s_row, dict):
                     continue
                 sl_name = _id_to_sleeve.get(str(s_row.get("id") or ""))
-                rd = s_row.get("readiness")
+                rd = s_row.get("readiness") if isinstance(s_row.get("readiness"), dict) else s_row
                 if sl_name and sl_name in sleeves and isinstance(rd, dict) and rd.get("recommended_cap_weight_pct") is not None:
                     sleeves[sl_name]["readiness_cap_weight"] = max(
                         0.0, float(rd["recommended_cap_weight_pct"]) / 100.0
