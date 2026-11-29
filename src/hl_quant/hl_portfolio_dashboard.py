@@ -228,12 +228,16 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
     boros_snap = _read_json(data_root / "hl_boros" / "snapshot.json")
     yield_snap = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     frontier_hist = _read_json(data_root / "hl_frontier_history" / "latest_summary.json")
+    circuit_breaker = _read_json(data_root / "circuit_breaker.json")
+    portfolio_netting = _read_json(data_root / "hl_autopilot" / "netting_snapshot.json")
 
     return {
         **base,
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "cross_dex_paper": cross_paper_state,
         "cex_dex_paper": cex_dex_paper_state,
+        "circuit_breaker": circuit_breaker,
+        "portfolio_netting": portfolio_netting,
         "paper_ticks": paper_ticks,
         "mm_quotes": mm_quotes,
         "settlement_stats": settlement_stats,

@@ -1404,13 +1404,26 @@ def extract_hl_order_statuses(resp: Any) -> tuple[list[Any], str | None]:
 class HyperliquidTestnetSDKAdapter:
     """Live Hyperliquid Testnet adapter via ``hyperliquid-python-sdk`` (hard-pinned to Testnet)."""
 
-    def __init__(self, private_key: str, account_address: str) -> None:
+    def __init__(
+        self,
+        private_key: str,
+        account_address: str,
+        *,
+        require_agent_wallet: bool = False,
+    ) -> None:
         try:
             from eth_account import Account
             from hyperliquid.exchange import Exchange
         except ImportError as exc:
             raise RuntimeError("Install hyperliquid-python-sdk to submit live Testnet orders") from exc
         wallet = Account.from_key(private_key)
+        self.signer_address = str(wallet.address).lower()
+        self.account_address = str(account_address).lower()
+        self.is_agent_wallet = self.signer_address != self.account_address
+        if require_agent_wallet and not self.is_agent_wallet:
+            raise ValueError(
+                "Refusing live execution with master wallet key; configure a trade-only Hyperliquid API/Agent Wallet"
+            )
         self._exchange = Exchange(wallet, base_url=TESTNET_API_URL, account_address=account_address, timeout=10.0)
 
     def place_alo_order(self, order: PlannedOrder) -> dict[str, Any]:
@@ -1961,6 +1974,14 @@ def _submit_alo_orders(adapter: Any, orders: list[PlannedOrder]) -> list[dict[st
     return out
 
 
+def compute_risk_config_hash(limits: RiskLimits, *, require_agent_wallet: bool = False) -> str:
+    """Canonical SHA-256 prefix of risk limits for audit-trail timelock/tamper visibility."""
+    import hashlib as _hashlib
+
+    payload = {**asdict(limits), "require_agent_wallet": bool(require_agent_wallet)}
+    return _hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
 def execute_rebalance_cycle(
     account: AccountSnapshot,
     target_weights: dict[str, float],
@@ -1971,6 +1992,7 @@ def execute_rebalance_cycle(
     limits: RiskLimits = RiskLimits(),
     high_water_mark_usd: float | None = None,
     audit_log_path: Path | None = None,
+    data_root: Path | None = None,
     now_ms: int | None = None,
     funding_apr_by_coin: dict[str, float] | None = None,
     cancel_unmanaged_orders: bool = False,
@@ -2497,6 +2519,16 @@ def execute_rebalance_cycle(
                             surviving = trimmed_surviving
 
         executable = surviving + orphan_unwinds
+        cb_violations: list[str] = []
+        eff_data_root = data_root or (audit_log_path.parent if audit_log_path is not None else None)
+        if eff_data_root is not None:
+            from hl_quant.hl_circuit_breaker import is_entries_halted
+
+            cb_halted, cb_reason = is_entries_halted(eff_data_root, now_ms=now_ms)
+            if cb_halted:
+                executable = [o for o in executable if o.reduce_only]
+                cb_violations.append(f"global_circuit_breaker:{cb_reason}")
+
         placed = _submit_alo_orders(adapter, executable)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count
@@ -2504,7 +2536,9 @@ def execute_rebalance_cycle(
         summary = {
             "mode": cycle_mode,
             "status": cycle_status,
-            "violations": [],
+            "violations": cb_violations,
+            "is_agent_wallet": getattr(adapter, "is_agent_wallet", None),
+            "risk_config_sha256": compute_risk_config_hash(limits),
             "cancelled_count": cancelled_orders_count(cancelled),
             "placed_count": ok_count,
             "rejected_count": rejected_count,

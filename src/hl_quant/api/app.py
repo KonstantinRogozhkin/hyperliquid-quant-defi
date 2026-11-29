@@ -53,6 +53,8 @@ ARTIFACT_FILES: dict[str, str] = {
     "testnet_attribution": "hl_testnet_attribution/attribution.json",
     "testnet_audit": "hl_testnet_audit.jsonl",
     "testnet_risk": "hl_testnet_risk/latest.json",
+    "circuit_breaker": "circuit_breaker.json",
+    "portfolio_netting": "hl_autopilot/netting_snapshot.json",
     "worker_status": "hl_worker_status.json",
 }
 
@@ -320,6 +322,8 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         "violations": list(rec.get("violations") or []),
         "cancelled_count": int(rec.get("cancelled_count", 0) or 0),
         "placed_count": int(rec.get("placed_count", 0) or 0),
+        "is_agent_wallet": rec.get("is_agent_wallet"),
+        "risk_config_sha256": rec.get("risk_config_sha256"),
         "rejected_count": int(rec.get("rejected_count", 0) or 0),
         "orphan_unwind_count": int(rec.get("orphan_unwind_count", 0) or 0),
         "total_notional_usd": float(rec.get("total_notional_usd", 0.0) or 0.0),

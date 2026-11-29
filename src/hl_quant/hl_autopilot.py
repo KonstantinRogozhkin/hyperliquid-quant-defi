@@ -1360,6 +1360,10 @@ def run_autopilot_tick(
         max((abs(actual_weights.get(k, 0.0) - target_weights[k]) * 100.0 for k in target_weights), default=0.0), 3
     )
 
+    from hl_quant.hl_circuit_breaker import is_entries_halted
+    from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
+
+    cb_halted, cb_halt_reason = is_entries_halted(data_root, now_ms=ts_ms)
     total_res_w = actual_weights.get("tier0_lending_reserve", 0.0) + actual_weights.get("hlp_savings_reserve", 0.0)
     hard_breach = (
         actual_weights.get("crisis_cta", 0.0) > cfg.max_directional_weight + 0.005
@@ -1368,7 +1372,7 @@ def run_autopilot_tick(
         or actual_weights.get("hlp_savings_reserve", 0.0) > cfg.max_hlp_reserve_weight + 0.005
     )
     should_rebalance = (not nav_guard_triggered) and (
-        is_initial or max_drift_pct >= cfg.rebalance_deadband_pct or hard_breach
+        is_initial or ((not cb_halted) and max_drift_pct >= cfg.rebalance_deadband_pct) or hard_breach
     )
 
     rebal_cost_usd = 0.0
@@ -1693,9 +1697,20 @@ def run_autopilot_tick(
                 "venue_breakdown_usd": venue_breakdown,
                 "nav_guard_triggered": nav_guard_triggered,
                 "nav_guard_reason": nav_guard_reason,
+                "circuit_breaker_halted": cb_halted,
+                "circuit_breaker_reason": cb_halt_reason,
             },
         }
     )
+
+    netting_report = build_autopilot_netting_snapshot(
+        data_root,
+        state,
+        now_ms=ts_ms,
+        est_fee_bps=cfg.rebalance_cost_bps,
+    )
+    state["risk_telemetry"]["netting_efficiency_pct"] = netting_report.get("netting_efficiency_pct", 0.0)
+    state["risk_telemetry"]["netting_fee_savings_usd"] = netting_report.get("estimated_fee_savings_usd", 0.0)
 
     # Append the tick row BEFORE persisting state: if anything fails in between, the retry re-runs
     # the same interval from the old state instead of leaving state ahead of ticks.parquet.

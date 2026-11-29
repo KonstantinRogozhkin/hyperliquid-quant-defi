@@ -418,6 +418,20 @@ export interface OverviewPayload {
     positions?: Record<string, unknown>;
     risk_telemetry?: Record<string, unknown>;
   } | null;
+  circuit_breaker?: {
+    tripped: boolean;
+    severity: "ok" | "degraded" | "halted" | string;
+    manual_ack_required?: boolean;
+    reasons?: Array<{ source?: string; code?: string; detail?: string }>;
+    evaluated_at_utc?: string;
+  } | null;
+  portfolio_netting?: {
+    gross_order_notional_usd: number;
+    net_order_notional_usd: number;
+    netted_offset_usd: number;
+    netting_efficiency_pct: number;
+    estimated_fee_savings_usd: number;
+  } | null;
   cross_dex_all?: CrossDexOpp[];
   onchain_events?: {
     observed_at_utc: string;

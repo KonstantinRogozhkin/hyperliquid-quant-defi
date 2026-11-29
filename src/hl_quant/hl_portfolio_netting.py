@@ -1,0 +1,168 @@
+"""Cross-Sleeve Portfolio Netting (internal delta offsetting across Autopilot sleeves).
+
+Inspired by Neutral Trade's daily batching & netting architecture: when e.g. ``spot_perp_paper``
+holds a short ETH perp leg (-$10k) and ``crisis_cta`` opens a long ETH perp leg (+$4k),
+internal netting sends only the net -$6k delta to the exchange instead of paying double spread
+and taker/maker fees on offsetting legs.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+
+def _f(v: object, default: float = 0.0) -> float:
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+def compute_netted_portfolio_targets(
+    sleeve_targets_usd: dict[str, dict[str, float]],
+    *,
+    est_fee_bps: float = 5.0,
+) -> dict[str, Any]:
+    """Aggregate signed per-coin USD targets across sleeves and compute internal netting savings."""
+    all_coins: set[str] = set()
+    for cmap in sleeve_targets_usd.values():
+        if isinstance(cmap, dict):
+            all_coins.update(str(c) for c in cmap.keys() if c)
+
+    per_coin: list[dict[str, Any]] = []
+    gross_tot = 0.0
+    net_tot = 0.0
+
+    for coin in sorted(all_coins):
+        by_sleeve: dict[str, float] = {}
+        gross_c = 0.0
+        net_c = 0.0
+        for sname, cmap in sleeve_targets_usd.items():
+            val = _f((cmap or {}).get(coin))
+            if abs(val) <= 1e-6:
+                continue
+            by_sleeve[sname] = round(val, 2)
+            gross_c += abs(val)
+            net_c += val
+        offset_c = max(0.0, gross_c - abs(net_c))
+        gross_tot += gross_c
+        net_tot += abs(net_c)
+        if gross_c > 0.0:
+            per_coin.append(
+                {
+                    "coin": coin,
+                    "gross_notional_usd": round(gross_c, 2),
+                    "net_notional_usd": round(net_c, 2),
+                    "netted_offset_usd": round(offset_c, 2),
+                    "sleeves": by_sleeve,
+                }
+            )
+
+    per_coin.sort(key=lambda r: (-r["netted_offset_usd"], -r["gross_notional_usd"]))
+    offset_tot = max(0.0, gross_tot - net_tot)
+    eff_pct = round((offset_tot / gross_tot * 100.0), 2) if gross_tot > 0.0 else 0.0
+    fee_savings = round(offset_tot * (max(0.0, est_fee_bps) / 1e4), 4)
+    return {
+        "gross_order_notional_usd": round(gross_tot, 2),
+        "net_order_notional_usd": round(net_tot, 2),
+        "netted_offset_usd": round(offset_tot, 2),
+        "netting_efficiency_pct": eff_pct,
+        "estimated_fee_savings_usd": fee_savings,
+        "per_coin": per_coin,
+    }
+
+
+def build_autopilot_netting_snapshot(
+    data_root: Path,
+    autopilot_state: dict[str, Any],
+    *,
+    now_ms: int | None = None,
+    est_fee_bps: float = 5.0,
+) -> dict[str, Any]:
+    """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
+    alloc = autopilot_state.get("sleeve_allocations_usd") or {}
+    sleeve_targets: dict[str, dict[str, float]] = {}
+
+    # 1. Crisis-CTA signed weights
+    cta_alloc = _f(alloc.get("crisis_cta"))
+    cta_w = ((autopilot_state.get("cta_state") or {}).get("weights") or {}) if isinstance(autopilot_state.get("cta_state"), dict) else {}
+    if cta_alloc > 0.0 and isinstance(cta_w, dict):
+        sleeve_targets["crisis_cta"] = {
+            str(c).upper(): round(cta_alloc * _f(w), 2)
+            for c, w in cta_w.items()
+            if abs(_f(w)) > 1e-6
+        }
+
+    # 2. Spot+Perp short perp legs (scaled to Autopilot allocation)
+    sp_alloc = _f(alloc.get("spot_perp_paper"))
+    sp_st = _read_json(data_root / "hl_spot_perp_paper" / "state.json")
+    if sp_alloc > 0.0 and isinstance(sp_st, dict) and _f(sp_st.get("equity_usd")) > 0.0:
+        scale = sp_alloc / _f(sp_st.get("equity_usd"))
+        sp_map: dict[str, float] = {}
+        for base, p in (sp_st.get("positions") or {}).items():
+            if isinstance(p, dict):
+                # Short perp leg on HL
+                ntl = _f(p.get("perp_notional_usd")) * scale
+                if ntl > 0.0:
+                    sp_map[str(base).upper()] = round(-ntl, 2)
+        if sp_map:
+            sleeve_targets["spot_perp_paper"] = sp_map
+
+    # 3. Cross-DEX HL legs
+    cd_alloc = _f(alloc.get("cross_dex_paper"))
+    cd_st = _read_json(data_root / "hl_cross_dex_paper" / "state.json")
+    if cd_alloc > 0.0 and isinstance(cd_st, dict) and _f(cd_st.get("equity_usd")) > 0.0:
+        scale = cd_alloc / _f(cd_st.get("equity_usd"))
+        cd_map: dict[str, float] = {}
+        for coin, p in (cd_st.get("positions") or {}).items():
+            if isinstance(p, dict):
+                hl_sign = _f(p.get("hl_sign"), -1.0 if "short hl" in str(p.get("direction") or "").lower() else 1.0)
+                ntl = _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd"))) * scale
+                if ntl > 0.0:
+                    cd_map[str(coin).upper()] = round(hl_sign * ntl, 2)
+        if cd_map:
+            sleeve_targets["cross_dex_paper"] = cd_map
+
+    # 4. CEX x DEX HL legs
+    cxd_alloc = _f(alloc.get("cex_dex_paper"))
+    cxd_st = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
+    if cxd_alloc > 0.0 and isinstance(cxd_st, dict) and _f(cxd_st.get("equity_usd")) > 0.0:
+        scale = cxd_alloc / _f(cxd_st.get("equity_usd"))
+        cxd_map: dict[str, float] = {}
+        for coin, p in (cxd_st.get("positions") or {}).items():
+            if isinstance(p, dict):
+                hl_sign = _f(p.get("hl_sign"), -1.0)
+                ntl = _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd"))) * scale
+                if ntl > 0.0:
+                    cxd_map[str(coin).upper()] = round(hl_sign * ntl, 2)
+        if cxd_map:
+            sleeve_targets["cex_dex_paper"] = cxd_map
+
+    report = compute_netted_portfolio_targets(sleeve_targets, est_fee_bps=est_fee_bps)
+    if now_ms is not None:
+        report["observed_at_ms"] = int(now_ms)
+        report["observed_at_utc"] = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    _write_json_atomic(data_root / "hl_autopilot" / "netting_snapshot.json", report)
+    return report

@@ -796,6 +796,9 @@ def render_prometheus_metrics(
             b.emit("hl_spot_perp_scan_top_apr_pct", top_apr, help_text="Top L2-eligible HyperCore Spot+Perp funding APR %")
 
     raw_ap_st = overview.get("autopilot")
+    cb = overview.get("circuit_breaker")
+    cb_tripped = 1.0 if (isinstance(cb, dict) and bool(cb.get("tripped"))) else 0.0
+    b.emit("hl_global_circuit_breaker_tripped", cb_tripped, help_text="1 if Global Emergency Circuit Breaker is tripped, 0 otherwise")
     ap_st = normalize_autopilot_state(raw_ap_st) if isinstance(raw_ap_st, dict) else raw_ap_st
     ap_nav_guards = 0
     if isinstance(ap_st, dict):
@@ -844,6 +847,10 @@ def render_prometheus_metrics(
             b.emit("hl_autopilot_hlp_reserve_pct", ap_rt.get("hlp_reserve_pct"), help_text="Neutral Autopilot HLP reserve weight % (capped <= 10%)")
             if ap_rt.get("tier0_lending_apr_pct") is not None:
                 b.emit("hl_autopilot_tier0_lending_apr_pct", ap_rt.get("tier0_lending_apr_pct"), help_text="Live Tier-0 stable lending reserve APR %")
+            if ap_rt.get("netting_fee_savings_usd") is not None:
+                b.emit("hl_portfolio_netting_savings_usd", ap_rt.get("netting_fee_savings_usd"), help_text="Estimated cross-sleeve portfolio netting fee savings USD")
+            if ap_rt.get("netting_efficiency_pct") is not None:
+                b.emit("hl_portfolio_netting_efficiency_pct", ap_rt.get("netting_efficiency_pct"), help_text="Cross-sleeve portfolio netting efficiency %")
         for sl in ap_st.get("sleeves") or []:
             if not isinstance(sl, dict) or not sl.get("name"):
                 continue
