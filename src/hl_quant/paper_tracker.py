@@ -1149,13 +1149,41 @@ def send_telegram_rich_message(
     chat_id: str,
     thread_id: str | None = None,
     transport: httpx.BaseTransport | None = None,
+    humanize: bool | None = None,
+    ai_transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
-    """Send a native Telegram Rich Message (Bot API 10.1+ ``sendRichMessage``)."""
+    """Send a native Telegram Rich Message (Bot API 10.1+ ``sendRichMessage``).
+
+    In production (``transport is None`` or ``humanize=True`` / ``HL_TELEGRAM_HUMANIZE=true``),
+    analyzes the outgoing report via ``telegram_ai_explainer.humanize_telegram_rich_html`` so
+    users receive a plain-Russian explanation and see tables only when genuinely needed.
+    """
     if not bot_token or not chat_id:
         raise ValueError("bot_token and chat_id are required")
+
+    if humanize is None:
+        raw_flag = os.environ.get("HL_TELEGRAM_HUMANIZE", "").strip().lower()
+        if raw_flag in {"1", "true", "yes", "on"}:
+            should_humanize = True
+        elif raw_flag in {"0", "false", "no", "off"}:
+            should_humanize = False
+        else:
+            should_humanize = transport is None
+    else:
+        should_humanize = bool(humanize)
+
+    outgoing_html = rich_html
+    if should_humanize:
+        try:
+            from hl_quant import telegram_ai_explainer as tae
+
+            outgoing_html = tae.humanize_telegram_rich_html(rich_html, ai_transport=ai_transport)
+        except Exception:
+            outgoing_html = rich_html
+
     payload: dict[str, Any] = {
         "chat_id": chat_id,
-        "rich_message": {"html": rich_html},
+        "rich_message": {"html": outgoing_html},
     }
     if thread_id:
         payload["message_thread_id"] = int(thread_id)
