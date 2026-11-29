@@ -89,7 +89,7 @@ groups:
           description: "Spot+Perp net delta exceeded +-2.0% or short-perp liquidation buffer dropped below 15%."
 
       - alert: HLAutopilotRiskLimitBreach
-        expr: hl_autopilot_directional_sleeve_pct > 6.0 or hl_autopilot_max_drift_pct > 6.0
+        expr: hl_autopilot_directional_sleeve_pct > 6.0 or hl_autopilot_max_drift_pct > 6.0 or hl_autopilot_hlp_reserve_pct > 11.0
         for: 5m
         labels:
           severity: critical

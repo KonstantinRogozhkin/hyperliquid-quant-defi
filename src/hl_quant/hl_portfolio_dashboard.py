@@ -89,21 +89,36 @@ def normalize_autopilot_state(
     out = dict(autopilot)
     ap_rt = out.get("risk_telemetry")
     ap_sleeves = out.get("sleeves")
-    if (
-        isinstance(ap_rt, dict)
-        and "pre_rebalance_max_drift_pct" not in ap_rt
-        and isinstance(ap_sleeves, list)
-        and ap_sleeves
-    ):
-        post_drift = round(
-            max((abs(_nf(s.get("drift_pct"))) for s in ap_sleeves if isinstance(s, dict)), default=0.0),
-            3,
-        )
-        out["risk_telemetry"] = {
-            **ap_rt,
-            "pre_rebalance_max_drift_pct": _nf(ap_rt.get("max_weight_drift_pct")),
-            "max_weight_drift_pct": post_drift,
-        }
+    if isinstance(ap_rt, dict):
+        rt_updates: dict[str, Any] = {}
+        if "pre_rebalance_max_drift_pct" not in ap_rt and isinstance(ap_sleeves, list) and ap_sleeves:
+            post_drift = round(
+                max((abs(_nf(s.get("drift_pct"))) for s in ap_sleeves if isinstance(s, dict)), default=0.0),
+                3,
+            )
+            rt_updates["pre_rebalance_max_drift_pct"] = _nf(ap_rt.get("max_weight_drift_pct"))
+            rt_updates["max_weight_drift_pct"] = post_drift
+        if "tier0_reserve_pct" not in ap_rt or "hlp_reserve_pct" not in ap_rt:
+            tier0_w = 0.0
+            hlp_w = 0.0
+            if isinstance(ap_sleeves, list) and ap_sleeves:
+                for s in ap_sleeves:
+                    if not isinstance(s, dict):
+                        continue
+                    sname = str(s.get("name") or "")
+                    if sname == "tier0_lending_reserve":
+                        tier0_w = _nf(s.get("actual_weight_pct"))
+                    elif sname == "hlp_savings_reserve":
+                        hlp_w = _nf(s.get("actual_weight_pct"))
+            if "tier0_reserve_pct" not in ap_rt:
+                rt_updates["tier0_reserve_pct"] = round(tier0_w, 2)
+            if "hlp_reserve_pct" not in ap_rt:
+                rt_updates["hlp_reserve_pct"] = round(
+                    hlp_w if hlp_w > 0.0 or tier0_w > 0.0 else _nf(ap_rt.get("reserve_sleeve_pct")),
+                    2,
+                )
+        if rt_updates:
+            out["risk_telemetry"] = {**ap_rt, **rt_updates}
     cryst_mode = str(out.get("perf_fee_crystallization") or "quarter").lower()
     legacy_fee = _nf(out.get("cum_perf_fee_usd"))
     cur_hwm = _nf(out.get("hwm_net_share_price"), 1.0)

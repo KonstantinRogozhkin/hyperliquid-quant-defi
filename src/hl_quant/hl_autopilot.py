@@ -46,7 +46,8 @@ DEFAULT_BASE_WEIGHTS: dict[str, float] = {
     "spot_perp_paper": 0.35,
     "cross_dex_paper": 0.25,
     "hip3_paper": 0.20,
-    "hlp_savings_reserve": 0.15,
+    "tier0_lending_reserve": 0.10,
+    "hlp_savings_reserve": 0.05,
     "crisis_cta": 0.05,
     "metamodel_paper": 0.00,
 }
@@ -56,7 +57,8 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "cross_dex_paper": "Market Neutral",
     "hip3_paper": "Market Neutral",
     "metamodel_paper": "Market Neutral (Obs)",
-    "hlp_savings_reserve": "Savings / Reserve",
+    "tier0_lending_reserve": "Savings / Tier-0 Lending",
+    "hlp_savings_reserve": "HLP Reserve (<=10%)",
     "crisis_cta": "Directional CTA",
 }
 
@@ -106,6 +108,9 @@ class AutopilotConfig:
     max_single_sleeve_weight: float = 0.40
     min_reserve_weight: float = 0.10
     target_reserve_weight: float = 0.15
+    min_tier0_reserve_weight: float = 0.10
+    max_hlp_reserve_weight: float = 0.10
+    target_hlp_reserve_weight: float = 0.05
     max_directional_weight: float = 0.05  # Neutral Autopilot hard cap: <= 5% Directional CTA
     rebalance_deadband_pct: float = 3.0  # Rebalance only if max sleeve drift >= 3.0%
     rebalance_cost_bps: float = 5.0  # Realistic HL reallocation cost
@@ -133,8 +138,11 @@ class AutopilotConfig:
     # Longest interval time-based accruals (mgmt fee, HLP yield, CTA carry) cover after an outage.
     max_accrual_hours: float = 168.0
     default_hlp_apr_pct: float = 12.0
-    # Optional idle-sleeve HLP sweep (parks part of undeployed flat-sleeve cash in HLP up to 35% cap)
+    default_tier0_lending_apr_pct: float = 5.0
+    tier0_lending_min_tvl_usd: float = 1_000_000.0
+    # Optional idle-sleeve sweep (parks part of undeployed flat-sleeve cash in Tier-0 Lending up to 35% total reserve)
     enable_idle_sleeve_hlp_sweep: bool = False
+    enable_idle_sleeve_lending_sweep: bool = False
     idle_sleeve_sweep_fraction: float = 0.50
     max_idle_reserve_weight: float = 0.35
 
@@ -426,7 +434,13 @@ def _read_sleeve_tick_returns_with_dt(ticks_path: Path, eq_col: str = "equity_us
         return [], []
 
 
-def collect_desk_sleeve_metrics(data_root: Path, *, default_hlp_apr_pct: float = 12.0) -> dict[str, dict[str, Any]]:
+def collect_desk_sleeve_metrics(
+    data_root: Path,
+    *,
+    default_hlp_apr_pct: float = 12.0,
+    default_tier0_lending_apr_pct: float = 5.0,
+    tier0_lending_min_tvl_usd: float = 1_000_000.0,
+) -> dict[str, dict[str, Any]]:
     """Read live state, equity, leverage, and return history for every desk sleeve under ``data_root``."""
     out: dict[str, dict[str, Any]] = {}
 
@@ -547,14 +561,47 @@ def collect_desk_sleeve_metrics(data_root: Path, *, default_hlp_apr_pct: float =
             "venue": "HL x CEX",
         }
 
-    # 5. Live HLP / Savings Reserve benchmark APR
+    # 5. Live HLP & Tier-0 Stable Lending Reserve benchmark APRs
+    ys = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
+    ys_inputs = (ys.get("inputs") or {}) if isinstance(ys, dict) else {}
+
     hlp_apr = default_hlp_apr_pct
     if sp_st and _f(sp_st.get("hlp_apr_pct")) != 0.0:
         hlp_apr = _f(sp_st.get("hlp_apr_pct"))
+    elif _f(ys_inputs.get("hlp_apr_pct")) != 0.0:
+        hlp_apr = _f(ys_inputs.get("hlp_apr_pct"))
     else:
         fh = _read_json(data_root / "hl_frontier_history" / "latest_summary.json")
         if fh and _f(fh.get("hlp_apr_pct")) != 0.0:
             hlp_apr = _f(fh.get("hlp_apr_pct"))
+        else:
+            oc = _read_json(data_root / "hl_onchain_events" / "latest_snapshot.json")
+            if oc and _f(oc.get("hlp_apr_pct")) != 0.0:
+                hlp_apr = _f(oc.get("hlp_apr_pct"))
+
+    tier0_candidates: list[float] = []
+    morpho_apy = _f(ys_inputs.get("morpho_feusd_apy_pct"))
+    morpho_tvl = ys_inputs.get("morpho_feusd_tvl_usd")
+    if morpho_apy > 0.0 and (morpho_tvl is None or _f(morpho_tvl) >= tier0_lending_min_tvl_usd):
+        tier0_candidates.append(min(25.0, morpho_apy))
+    for apy_key, tvl_key in (
+        ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
+        ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
+    ):
+        cand_apy = _f(ys_inputs.get(apy_key))
+        cand_tvl = ys_inputs.get(tvl_key)
+        if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
+            tier0_candidates.append(min(25.0, cand_apy))
+    tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
+
+    out["tier0_lending_reserve"] = {
+        "active": True,
+        "apr_pct": round(tier0_apr, 2),
+        "leverage": 1.0,
+        "deployed_frac": 1.0,
+        "returns": [],
+        "venue": "HyperEVM Lending (Morpho/Felix)",
+    }
     out["hlp_savings_reserve"] = {
         "active": True,
         "apr_pct": round(hlp_apr, 2),
@@ -627,13 +674,22 @@ def compute_autopilot_target_weights(
                 continue
         eligible_mn.append(name)
 
+    def _split_reserve(total_res_w: float) -> tuple[float, float]:
+        res = max(0.0, total_res_w)
+        hlp_cap = min(cfg.max_hlp_reserve_weight, cfg.target_hlp_reserve_weight)
+        hlp_w = min(hlp_cap, max(0.0, res - cfg.min_tier0_reserve_weight))
+        tier0_w = max(0.0, res - hlp_w)
+        return tier0_w, hlp_w
+
     if not eligible_mn:
+        tier0_w, hlp_w = _split_reserve(1.0 - cta_w)
         return {
             "spot_perp_paper": 0.0,
             "cross_dex_paper": 0.0,
             "hip3_paper": 0.0,
             "metamodel_paper": 0.0,
-            "hlp_savings_reserve": round(1.0 - cta_w, 4),
+            "tier0_lending_reserve": round(tier0_w, 4),
+            "hlp_savings_reserve": round(hlp_w, 4),
             "crisis_cta": round(cta_w, 4),
         }
 
@@ -682,19 +738,23 @@ def compute_autopilot_target_weights(
             share = (mn_weights[n] / u_sum) if u_sum > 0 else (1.0 / len(under))
             mn_weights[n] += excess * share
 
+    tier0_w, hlp_w = _split_reserve(reserve_w)
     final = {
         "spot_perp_paper": 0.0,
         "cross_dex_paper": 0.0,
         "hip3_paper": 0.0,
         "metamodel_paper": 0.0,
-        "hlp_savings_reserve": reserve_w,
+        "tier0_lending_reserve": tier0_w,
+        "hlp_savings_reserve": hlp_w,
         "crisis_cta": cta_w,
     }
     for n, w in mn_weights.items():
         final[n] = w
 
-    if cfg.enable_idle_sleeve_hlp_sweep and final["hlp_savings_reserve"] < cfg.max_idle_reserve_weight:
-        room = max(0.0, cfg.max_idle_reserve_weight - final["hlp_savings_reserve"])
+    idle_sweep_on = cfg.enable_idle_sleeve_hlp_sweep or cfg.enable_idle_sleeve_lending_sweep
+    total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"]
+    if idle_sweep_on and total_res_now < cfg.max_idle_reserve_weight:
+        room = max(0.0, cfg.max_idle_reserve_weight - total_res_now)
         for n in list(mn_weights.keys()):
             if room <= 1e-6:
                 break
@@ -703,15 +763,14 @@ def compute_autopilot_target_weights(
                 sweep_w = min(room, final[n] * (1.0 - dep_f) * cfg.idle_sleeve_sweep_fraction, final[n] - 0.05)
                 if sweep_w > 0.005:
                     final[n] -= sweep_w
-                    final["hlp_savings_reserve"] += sweep_w
+                    final["tier0_lending_reserve"] += sweep_w
                     room -= sweep_w
 
-    # Clean final sum == 1.0
+    # Clean final sum == 1.0 (absorb rounding residual in tier0_lending_reserve so HLP stays <= cap)
     s_tot = sum(final.values()) or 1.0
     final = {k: round(v / s_tot, 4) for k, v in final.items()}
-    # Fix tiny rounding residual on reserve
     diff = round(1.0 - sum(final.values()), 4)
-    final["hlp_savings_reserve"] = round(final["hlp_savings_reserve"] + diff, 4)
+    final["tier0_lending_reserve"] = round(final["tier0_lending_reserve"] + diff, 4)
     return final
 
 
@@ -733,6 +792,21 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
         st.setdefault("cta_state", {"weights": {}, "last_closes": {}, "cum_pnl_usd": 0.0, "cum_cost_usd": 0.0})
         st.setdefault("rebalances_count", 0)
         st.setdefault("nav_guard_triggers", 0)
+        alloc = st.get("sleeve_allocations_usd")
+        if (
+            isinstance(alloc, dict)
+            and "hlp_savings_reserve" in alloc
+            and "tier0_lending_reserve" not in alloc
+        ):
+            old_hlp = max(0.0, _f(alloc.get("hlp_savings_reserve")))
+            tot = sum(max(0.0, _f(v)) for v in alloc.values())
+            if tot <= 0.0:
+                tot = max(1.0, _f(st.get("gross_equity_usd"), cfg.starting_capital_usd))
+            hlp_cap_usd = round(tot * cfg.max_hlp_reserve_weight, 2)
+            new_hlp = round(min(old_hlp, hlp_cap_usd), 2)
+            new_tier0 = round(max(0.0, old_hlp - new_hlp), 2)
+            alloc["hlp_savings_reserve"] = new_hlp
+            alloc["tier0_lending_reserve"] = new_tier0
         return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -903,7 +977,18 @@ def run_autopilot_tick(
         and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000)
     ):
         return {"state": state, "status": "duplicate_tick_skipped"}
-    sleeves = collect_desk_sleeve_metrics(data_root, default_hlp_apr_pct=cfg.default_hlp_apr_pct)
+    if cfg.default_tier0_lending_apr_pct == 5.0 and cfg.tier0_lending_min_tvl_usd == 1_000_000.0:
+        sleeves = collect_desk_sleeve_metrics(data_root, default_hlp_apr_pct=cfg.default_hlp_apr_pct)
+        if cfg.default_hlp_apr_pct == 0.0 and not (data_root / "hl_hyperevm_yield_stack" / "snapshot.json").is_file():
+            if "tier0_lending_reserve" in sleeves:
+                sleeves["tier0_lending_reserve"]["apr_pct"] = 0.0
+    else:
+        sleeves = collect_desk_sleeve_metrics(
+            data_root,
+            default_hlp_apr_pct=cfg.default_hlp_apr_pct,
+            default_tier0_lending_apr_pct=cfg.default_tier0_lending_apr_pct,
+            tier0_lending_min_tvl_usd=cfg.tier0_lending_min_tvl_usd,
+        )
 
     own_client = client is None and daily_closes is None
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
@@ -1074,7 +1159,13 @@ def run_autopilot_tick(
                 sleeve_tick_pnl[name] = 0.0
                 continue
             r = 0.0
-            if name == "hlp_savings_reserve":
+            if name == "tier0_lending_reserve":
+                tier0_apr = _f(
+                    (sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"),
+                    cfg.default_tier0_lending_apr_pct,
+                )
+                r = (tier0_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
+            elif name == "hlp_savings_reserve":
                 hlp_apr = _f(sleeves["hlp_savings_reserve"].get("apr_pct"), cfg.default_hlp_apr_pct)
                 r = (hlp_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "crisis_cta":
@@ -1159,9 +1250,12 @@ def run_autopilot_tick(
         max((abs(actual_weights.get(k, 0.0) - target_weights[k]) * 100.0 for k in target_weights), default=0.0), 3
     )
 
+    total_res_w = actual_weights.get("tier0_lending_reserve", 0.0) + actual_weights.get("hlp_savings_reserve", 0.0)
     hard_breach = (
         actual_weights.get("crisis_cta", 0.0) > cfg.max_directional_weight + 0.005
-        or actual_weights.get("hlp_savings_reserve", 0.0) < cfg.min_reserve_weight - 0.02
+        or total_res_w < cfg.min_reserve_weight - 0.02
+        or actual_weights.get("tier0_lending_reserve", 0.0) < cfg.min_tier0_reserve_weight - 0.02
+        or actual_weights.get("hlp_savings_reserve", 0.0) > cfg.max_hlp_reserve_weight + 0.005
     )
     should_rebalance = (not nav_guard_triggered) and (
         is_initial or max_drift_pct >= cfg.rebalance_deadband_pct or hard_breach
@@ -1174,21 +1268,21 @@ def run_autopilot_tick(
         rebal_turnover = 0.5 * sum(abs(target_weights[k] - actual_weights.get(k, 0.0)) for k in target_weights)
         if is_initial:
             # Bootstrap = 100% turnover into the trading sleeves (sized off full initial gross capital).
-            # HLP is a vault deposit; the CTA entry cost was already charged above.
+            # HLP & Tier-0 lending are vault/lending deposits; the CTA entry cost was already charged above.
             fundable = sum(
                 prev_gross * w
                 for k, w in target_weights.items()
-                if k not in ("hlp_savings_reserve", "crisis_cta")
+                if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
             )
             rebal_cost_usd = round(fundable * (cfg.rebalance_cost_bps / 1e4), 4)
         else:
-            # HLP vault transfers and undeployed flat-sleeve cash carry 0 bps trading fee;
+            # HLP/lending transfers and undeployed flat-sleeve cash carry 0 bps trading fee;
             # CTA turnover is already charged separately via cta_cost_ret.
             traded_turnover = 0.5 * sum(
                 abs(target_weights[k] - actual_weights.get(k, 0.0))
                 * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
                 for k in target_weights
-                if k not in ("hlp_savings_reserve", "crisis_cta")
+                if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
             )
             rebal_cost_usd = round(gross_before_rebal * traded_turnover * (cfg.rebalance_cost_bps / 1e4), 4)
         post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
@@ -1416,7 +1510,7 @@ def run_autopilot_tick(
         sleeve_dir_pct = sum(
             actual_weights.get(k, 0.0) * _f(sleeves[k].get("net_exposure_frac"))
             for k in sleeves
-            if k not in ("crisis_cta", "hlp_savings_reserve")
+            if k not in ("crisis_cta", "tier0_lending_reserve", "hlp_savings_reserve")
         ) * 100.0
         net_dir_pct = round(cta_dir_pct + sleeve_dir_pct, 3)
 
@@ -1467,7 +1561,21 @@ def run_autopilot_tick(
                 "net_directional_exposure_pct": net_dir_pct,
                 "cta_directional_exposure_pct": cta_dir_pct,
                 "directional_sleeve_pct": round(actual_weights.get("crisis_cta", 0.0) * 100.0, 2),
-                "reserve_sleeve_pct": round(actual_weights.get("hlp_savings_reserve", 0.0) * 100.0, 2),
+                "tier0_reserve_pct": round(actual_weights.get("tier0_lending_reserve", 0.0) * 100.0, 2),
+                "hlp_reserve_pct": round(actual_weights.get("hlp_savings_reserve", 0.0) * 100.0, 2),
+                "reserve_sleeve_pct": round(
+                    (actual_weights.get("tier0_lending_reserve", 0.0) + actual_weights.get("hlp_savings_reserve", 0.0))
+                    * 100.0,
+                    2,
+                ),
+                "tier0_lending_apr_pct": round(
+                    _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct),
+                    2,
+                ),
+                "hlp_reserve_apr_pct": round(
+                    _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct),
+                    2,
+                ),
                 "max_weight_drift_pct": post_drift_pct,
                 "pre_rebalance_max_drift_pct": pre_rebalance_drift_pct,
                 "rebalanced_this_tick": bool(should_rebalance and not is_initial),

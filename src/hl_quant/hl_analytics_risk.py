@@ -1106,6 +1106,7 @@ def _load_benchmarks(
 
 
 TIER_HLP = "HLP Vault"
+TIER_LENDING = "Stablecoin Lending (Tier-0)"
 TIER_CASH = "Cash / USDC"
 TIER_GOLD = "Gold RWA"
 TIER_CTA_CRYPTO = "Crypto - Directional CTA"
@@ -1128,6 +1129,7 @@ def canonical_tier(label: str) -> str:
 
 
 _SLEEVE_TIER_LABEL = {
+    "tier0_lending_reserve": TIER_LENDING,
     "hlp_savings_reserve": TIER_HLP,
     "crisis_cta": "Crypto - Directional CTA",
     "cross_dex_paper": "Crypto - Cross-DEX Neutral",
@@ -1136,10 +1138,12 @@ _SLEEVE_TIER_LABEL = {
 }
 
 VENUE_HLP = "HyperCore HLP Vault"
+VENUE_LENDING = "HyperEVM Lending (Morpho/Felix)"
 _CANONICAL_VENUE = {
     "HyperCore HLP / USDC": VENUE_HLP,
     "HyperCore HLP Vault": VENUE_HLP,
     "HLP Vault Reserve": VENUE_HLP,
+    "HyperEVM Lending (Morpho/Felix)": VENUE_LENDING,
     "Free USDC Reserve": TIER_CASH,
     "Free USDC Buffer": TIER_CASH,
     "Idle USDC Buffer": TIER_CASH,
@@ -1150,6 +1154,7 @@ _CANONICAL_VENUE = {
     "Cash (Metamodel sleeve)": TIER_CASH,
 }
 _SLEEVE_VENUE_LABEL = {
+    "tier0_lending_reserve": VENUE_LENDING,
     "hlp_savings_reserve": VENUE_HLP,
     "crisis_cta": "HyperCore Perp (CTA)",
     "cross_dex_paper": "HL x Lighter/Extended",

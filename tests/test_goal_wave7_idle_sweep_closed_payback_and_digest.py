@@ -228,8 +228,12 @@ def test_autopilot_idle_sleeve_hlp_sweep_boosts_reserve_up_to_cap():
     )
     assert sum(w_base.values()) == pytest.approx(1.0, abs=1e-4)
     assert sum(w_sweep.values()) == pytest.approx(1.0, abs=1e-4)
-    assert w_sweep["hlp_savings_reserve"] > w_base["hlp_savings_reserve"]
-    assert w_sweep["hlp_savings_reserve"] <= 0.35 + 1e-4
+    res_base = w_base["tier0_lending_reserve"] + w_base["hlp_savings_reserve"]
+    res_sweep = w_sweep["tier0_lending_reserve"] + w_sweep["hlp_savings_reserve"]
+    assert res_sweep > res_base
+    assert res_sweep <= 0.35 + 1e-4
+    assert w_sweep["tier0_lending_reserve"] > w_base["tier0_lending_reserve"]
+    assert w_sweep["hlp_savings_reserve"] <= 0.10 + 1e-6
     assert w_sweep["hip3_paper"] < w_base["hip3_paper"]
     assert w_sweep["cross_dex_paper"] < w_base["cross_dex_paper"]
 

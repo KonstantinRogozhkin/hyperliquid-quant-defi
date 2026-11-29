@@ -56,7 +56,9 @@ def test_autopilot_target_weights_respect_directional_cap_reserve_floor_and_obs_
 
     assert sum(w.values()) == pytest.approx(1.0, abs=1e-3)
     assert w["crisis_cta"] <= cfg.max_directional_weight + 1e-6
-    assert w["hlp_savings_reserve"] >= cfg.min_reserve_weight - 1e-6
+    assert (w["tier0_lending_reserve"] + w["hlp_savings_reserve"]) >= cfg.min_reserve_weight - 1e-6
+    assert w["tier0_lending_reserve"] >= cfg.min_tier0_reserve_weight - 1e-6
+    assert w["hlp_savings_reserve"] <= cfg.max_hlp_reserve_weight + 1e-6
     assert w["metamodel_paper"] == 0.0  # observation-only negative Sharpe excluded
     for mn in ("spot_perp_paper", "cross_dex_paper", "hip3_paper"):
         assert 0.0 < w[mn] <= cfg.max_single_sleeve_weight + 1e-6
