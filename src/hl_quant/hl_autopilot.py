@@ -1334,8 +1334,21 @@ def run_autopilot_tick(
                 / final_cta_usd,
                 4,
             )
+        prev_leg_opened = cta_state.get("leg_opened_ms") if isinstance(cta_state.get("leg_opened_ms"), dict) else {}
+        new_leg_opened: dict[str, int] = {}
+        for coin, new_w in new_cta_weights.items():
+            if abs(new_w) < 1e-4:
+                continue
+            old_w = _f(prev_cta_w.get(coin), 0.0)
+            if abs(old_w) < 1e-4 or (old_w * new_w < 0):
+                new_leg_opened[coin] = ts_ms
+            elif coin in prev_leg_opened and int(prev_leg_opened[coin]) > 0:
+                new_leg_opened[coin] = int(prev_leg_opened[coin])
+            else:
+                new_leg_opened[coin] = ts_ms
         cta_state["positions_qty"] = {c: round(q, 10) for c, q in new_cta_qty.items()}
         cta_state["weights"] = new_cta_weights
+        cta_state["leg_opened_ms"] = new_leg_opened
         cta_state["last_closes"] = new_last_closes
         cta_state["gross_leverage"] = live_cta_gross_lev
         cta_state["net_exposure"] = live_cta_net_exp

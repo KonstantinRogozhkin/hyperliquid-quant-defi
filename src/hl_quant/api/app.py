@@ -662,13 +662,20 @@ def create_app(
     @app.get("/api/v1/events/latest")
     def events_latest(response: Response) -> dict[str, Any]:
         _no_store(response)
-        return _cached_subroute(
-            "events_latest",
-            lambda: {
+        def _load_events() -> dict[str, Any]:
+            evm = _read_json(resolved_data_root / "hl_hyperevm_defi" / "snapshot.json")
+            if isinstance(evm, dict) and not evm.get("observed_at_utc") and evm.get("observed_at_ms"):
+                evm = {
+                    **evm,
+                    "observed_at_utc": datetime.fromtimestamp(
+                        int(evm["observed_at_ms"]) / 1000.0, tz=timezone.utc
+                    ).strftime("%Y-%m-%d %H:%M UTC"),
+                }
+            return {
                 "onchain_events": _read_json(resolved_data_root / "hl_onchain_events" / "latest_snapshot.json"),
-                "hyperevm": _read_json(resolved_data_root / "hl_hyperevm_defi" / "snapshot.json"),
-            },
-        )
+                "hyperevm": evm,
+            }
+        return _cached_subroute("events_latest", _load_events)
 
     @app.get("/api/v1/attribution")
     def attribution(response: Response) -> dict[str, Any]:

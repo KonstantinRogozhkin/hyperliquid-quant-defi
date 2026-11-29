@@ -439,6 +439,7 @@ def _finalize_strategy_row(
         "open_positions_count": int(open_positions_count),
         "active_notional_usd": round(active_notional_usd, 2),
         "reserve_notional_usd": round(reserve_notional_usd, 2),
+        "days_observed": round(float(days_observed), 1),
         "eta_breakeven_days": eta_days,
         "eta_breakeven_date_utc": eta_date_utc,
         "eta_target_mode_days": eta_target_mode_days,
@@ -1038,6 +1039,7 @@ def build_payback_payload(
                 "basis_mtm_usd": 0.0,
                 "net_pnl_usd": round(sp_hlp_yield, 2),
                 "payback_pct": 100.0,
+                "carry_payback_pct": 100.0,
                 "carry_per_day_usd": round(sp_hlp_daily, 2),
                 "live_apr_pct": round(sp_hlp_apr, 2),
                 "eta_breakeven_hours": 0.0,
@@ -1430,6 +1432,7 @@ def build_payback_payload(
                         "basis_mtm_usd": 0.0,
                         "net_pnl_usd": round(hlp_dir_earned, 2),
                         "payback_pct": 100.0,
+                        "carry_payback_pct": 100.0,
                         "carry_per_day_usd": round(hlp_dir_daily, 2),
                         "live_apr_pct": round(eff_hlp_apr, 2),
                         "eta_breakeven_hours": 0.0,
@@ -1444,6 +1447,7 @@ def build_payback_payload(
                 cta_exit = cta_ntl * 0.00045
                 cta_drag = -cta_ntl * 0.02 / 365.0
                 cta_weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+                cta_opened_map = cta_st.get("leg_opened_ms") if isinstance(cta_st.get("leg_opened_ms"), dict) else {}
                 cta_active = [(str(k), _sf(w, 0.0)) for k, w in cta_weights.items() if abs(_sf(w, 0.0)) >= 1e-4]
                 ap_gross_daily += cta_drag
                 ap_exit_cost += cta_exit
@@ -1451,6 +1455,12 @@ def build_payback_payload(
                 ap_open_cnt += len(cta_active)
                 for k_sym, w_val in cta_active:
                     leg_u = abs(w_val) * alloc_usd
+                    opened_ms_raw = cta_opened_map.get(k_sym)
+                    cta_held_h = (
+                        round(max(0.0, (now_ms - int(opened_ms_raw)) / 3_600_000.0), 1)
+                        if isinstance(opened_ms_raw, (int, float)) and int(opened_ms_raw) > 0
+                        else None
+                    )
                     open_positions_rows.append(
                         {
                             "strategy_id": "autopilot",
@@ -1459,7 +1469,7 @@ def build_payback_payload(
                             "symbol": f"{k_sym} (CTA)",
                             "direction": f"{'Long' if w_val > 0 else 'Short'} Perp TSMOM",
                             "notional_usd": round(leg_u, 2),
-                            "hours_held": None,
+                            "hours_held": cta_held_h,
                             "entry_plus_exit_cost_usd": round(leg_u * 0.0009, 2),
                             "earned_carry_usd": 0.0,
                             "basis_mtm_usd": 0.0,

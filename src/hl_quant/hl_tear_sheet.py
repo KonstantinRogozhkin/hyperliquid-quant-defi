@@ -60,6 +60,13 @@ def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
     mm_sum = _read_json(data_root / "hl_mm_testnet" / "summary.json")
     mm_cal = _read_json(data_root / "hl_mm_calibration" / "calibration.json")
     evm = _read_json(data_root / "hl_hyperevm_defi" / "snapshot.json")
+    if isinstance(evm, dict) and not evm.get("observed_at_utc") and evm.get("observed_at_ms"):
+        evm = {
+            **evm,
+            "observed_at_utc": datetime.fromtimestamp(
+                int(evm["observed_at_ms"]) / 1000.0, tz=timezone.utc
+            ).strftime("%Y-%m-%d %H:%M UTC"),
+        }
     liq = _read_json(data_root / "hl_liq_funding_alpha" / "snapshot.json")
 
     paper_info: dict[str, Any] | None = None
