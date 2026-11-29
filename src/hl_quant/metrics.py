@@ -830,7 +830,11 @@ def render_prometheus_metrics(
             b.emit("hl_autopilot_max_drift_pct", eff_drift, help_text="Neutral Autopilot max sleeve drift vs target %")
             b.emit("hl_autopilot_directional_exposure_pct", ap_rt.get("net_directional_exposure_pct"), help_text="Neutral Autopilot net directional exposure %")
             b.emit("hl_autopilot_directional_sleeve_pct", ap_rt.get("directional_sleeve_pct"), help_text="Neutral Autopilot Crisis-CTA sleeve weight %")
-            b.emit("hl_autopilot_reserve_sleeve_pct", ap_rt.get("reserve_sleeve_pct"), help_text="Neutral Autopilot HLP/USDC reserve weight %")
+            b.emit("hl_autopilot_reserve_sleeve_pct", ap_rt.get("reserve_sleeve_pct"), help_text="Neutral Autopilot total reserve (Tier-0 + HLP) weight %")
+            b.emit("hl_autopilot_tier0_reserve_pct", ap_rt.get("tier0_reserve_pct"), help_text="Neutral Autopilot Tier-0 HyperEVM stable lending reserve weight %")
+            b.emit("hl_autopilot_hlp_reserve_pct", ap_rt.get("hlp_reserve_pct"), help_text="Neutral Autopilot HLP reserve weight % (capped <= 10%)")
+            if ap_rt.get("tier0_lending_apr_pct") is not None:
+                b.emit("hl_autopilot_tier0_lending_apr_pct", ap_rt.get("tier0_lending_apr_pct"), help_text="Live Tier-0 stable lending reserve APR %")
         for sl in ap_st.get("sleeves") or []:
             if not isinstance(sl, dict) or not sl.get("name"):
                 continue
@@ -965,10 +969,16 @@ def render_prometheus_metrics(
         if hlp_apr_val is not None
         else ((_num(sp.get("hlp_apr_pct")) or 0.0) if isinstance(sp, dict) else 0.0)
     )
+    tier0_live_apr = 5.0
+    if isinstance(ap_st, dict) and isinstance(ap_st.get("risk_telemetry"), dict):
+        t0_val = _num(ap_st["risk_telemetry"].get("tier0_lending_apr_pct"))
+        if t0_val is not None and t0_val > 0.0:
+            tier0_live_apr = t0_val
     sleeve_apr_map = {
         "spot_perp_paper": sp_live_apr,
         "cross_dex_paper": cd_live_apr,
         "hip3_paper": hp_live_apr,
+        "tier0_lending_reserve": tier0_live_apr,
         "hlp_savings_reserve": hlp_live_apr,
         "metamodel_paper": 0.0,
         "crisis_cta": 0.0,

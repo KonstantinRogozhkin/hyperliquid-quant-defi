@@ -1411,6 +1411,38 @@ def build_payback_payload(
                 ap_active_ntl += b_act * live_ratio
                 ap_reserve_ntl += b_res * live_ratio
                 ap_open_cnt += b_cnt
+            elif s_name == "tier0_lending_reserve":
+                ap_rt_pb = (autopilot.get("risk_telemetry") or {}) if isinstance(autopilot, dict) else {}
+                eff_tier0_apr = max(0.0, _sf(ap_rt_pb.get("tier0_lending_apr_pct"), 5.0))
+                t0_dir_daily = alloc_usd * (eff_tier0_apr / 100.0) / 365.0
+                t0_dir_earned = t0_dir_daily * ap_days if (ap_ticks_df is not None and not ap_ticks_df.empty) else 0.0
+                ap_gross_daily += t0_dir_daily
+                ap_earned_carry += t0_dir_earned
+                ap_reserve_ntl += alloc_usd
+                open_positions_rows.insert(
+                    0,
+                    {
+                        "strategy_id": "autopilot",
+                        "strategy_label_en": "Capital Autopilot",
+                        "strategy_label_ru": "Автопилот капитала",
+                        "symbol": f"Tier-0 Lending ({(alloc_usd / max(ap_eq, 1.0)) * 100.0:.1f}%)",
+                        "direction": "HyperEVM Stable Lending Reserve",
+                        "notional_usd": round(alloc_usd, 2),
+                        "hours_held": round(ap_days * 24.0, 1),
+                        "entry_plus_exit_cost_usd": 0.0,
+                        "earned_carry_usd": round(t0_dir_earned, 2),
+                        "basis_mtm_usd": 0.0,
+                        "net_pnl_usd": round(t0_dir_earned, 2),
+                        "payback_pct": 100.0,
+                        "carry_payback_pct": 100.0,
+                        "carry_per_day_usd": round(t0_dir_daily, 2),
+                        "live_apr_pct": round(eff_tier0_apr, 2),
+                        "eta_breakeven_hours": 0.0,
+                        "status_code": "in_profit",
+                        "status_en": "Zero-fee lending reserve",
+                        "status_ru": "Резерв лендинга (0% комиссий)",
+                    },
+                )
             elif s_name == "hlp_savings_reserve":
                 hlp_dir_daily = alloc_usd * (eff_hlp_apr / 100.0) / 365.0
                 hlp_dir_earned = hlp_dir_daily * ap_days if (ap_ticks_df is not None and not ap_ticks_df.empty) else 0.0
