@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 import pandas as pd
 
-from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload
+from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload, is_dry_run_audit_rec
 from hl_quant.hl_payback import build_payback_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.metrics import PROMETHEUS_CONTENT_TYPE, render_prometheus_metrics
@@ -312,7 +312,7 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
     return {
         "ts_ms": ts_ms,
         "observed_at_utc": obs,
-        "mode": str(rec.get("mode") or "testnet_live"),
+        "mode": "dry_run" if is_dry_run_audit_rec(rec) else str(rec.get("mode") or "testnet_live"),
         "status": str(rec.get("status") or "unknown"),
         "derisk_mode": rec.get("derisk_mode"),
         "violations": list(rec.get("violations") or []),

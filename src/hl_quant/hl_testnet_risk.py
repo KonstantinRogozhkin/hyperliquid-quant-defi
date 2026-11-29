@@ -240,6 +240,7 @@ def build_risk_snapshot(
                 "mark_oracle_dev_pct": round(dev_pct, 4),
                 "unrealized_pnl_mark_usd": round(u_mark, 4),
                 "unrealized_pnl_oracle_usd": round(u_oracle, 4),
+                "funding_apr_pct": round(ctx.funding_apr_pct, 4) if ctx else None,
                 "book": book,
                 "orphan": is_orphan,
             }

@@ -1453,6 +1453,8 @@ def build_consolidated_risk_exposure(
     leverage_rows: list[dict[str, Any]] = []
     total_nav_guard_triggers = 0
 
+    ap_has_venues = False
+    ap_has_tiers = False
     if ap:
         rt = ap.get("risk_telemetry") or {}
         total_nav_guard_triggers += int(ap.get("nav_guard_triggers", 0) or 0)
@@ -1467,8 +1469,20 @@ def build_consolidated_risk_exposure(
                 "nav_guard_triggers": int(ap.get("nav_guard_triggers", 0) or 0),
             }
         )
-        for v, amt in (rt.get("venue_breakdown_usd") or {}).items():
-            venue_usd[str(v)] = round(venue_usd.get(str(v), 0.0) + _f(amt), 2)
+        if not has_ap_alloc:
+            for v, amt in (rt.get("venue_breakdown_usd") or {}).items():
+                vkey = canonical_venue(str(v))
+                venue_usd[vkey] = round(venue_usd.get(vkey, 0.0) + _f(amt), 2)
+                if _f(amt) > 0:
+                    ap_has_venues = True
+            for t, amt in (rt.get("asset_tier_breakdown_usd") or {}).items():
+                tkey = canonical_tier(str(t))
+                tier_usd[tkey] = round(tier_usd.get(tkey, 0.0) + _f(amt), 2)
+                if _f(amt) > 0:
+                    ap_has_tiers = True
+
+    include_sleeve_venues = (not has_ap_alloc) and (not ap_has_venues)
+    include_sleeve_tiers = (not has_ap_alloc) and (not ap_has_tiers)
 
     if sp:
         rt = sp.get("risk_telemetry") or {}
@@ -1484,10 +1498,11 @@ def build_consolidated_risk_exposure(
                 "nav_guard_triggers": int(sp.get("nav_guard_triggers", 0) or 0),
             }
         )
-        if not has_ap_alloc:
+        if include_sleeve_tiers:
             for t, amt in (rt.get("asset_tier_breakdown_usd") or {}).items():
                 key = canonical_tier(str(t))
                 tier_usd[key] = round(tier_usd.get(key, 0.0) + _f(amt), 2)
+        if include_sleeve_venues:
             for v, amt in (rt.get("venue_breakdown_usd") or {}).items():
                 vkey = canonical_venue(str(v))
                 venue_usd[vkey] = round(venue_usd.get(vkey, 0.0) + _f(amt), 2)
@@ -1526,7 +1541,7 @@ def build_consolidated_risk_exposure(
                 "nav_guard_triggers": cd_nav_guards,
             }
         )
-        if not has_ap_alloc:
+        if include_sleeve_venues or include_sleeve_tiers:
             locked_cd = sum(
                 _f(p.get("margin_locked_usd"))
                 if p.get("margin_locked_usd") is not None
@@ -1536,13 +1551,17 @@ def build_consolidated_risk_exposure(
             )
             cd_deployed = min(cd_eq, max(0.0, locked_cd))
             if cd_deployed > 0:
-                venue_usd["HL x Lighter/Extended"] = round(venue_usd.get("HL x Lighter/Extended", 0.0) + cd_deployed, 2)
-                lbl = _SLEEVE_TIER_LABEL["cross_dex_paper"]
-                tier_usd[lbl] = round(tier_usd.get(lbl, 0.0) + cd_deployed, 2)
+                if include_sleeve_venues:
+                    venue_usd["HL x Lighter/Extended"] = round(venue_usd.get("HL x Lighter/Extended", 0.0) + cd_deployed, 2)
+                if include_sleeve_tiers:
+                    lbl = _SLEEVE_TIER_LABEL["cross_dex_paper"]
+                    tier_usd[lbl] = round(tier_usd.get(lbl, 0.0) + cd_deployed, 2)
             cd_cash = max(0.0, cd_eq - cd_deployed)
             if cd_cash > 0:
-                venue_usd[TIER_CASH] = round(venue_usd.get(TIER_CASH, 0.0) + cd_cash, 2)
-                tier_usd[TIER_CASH] = round(tier_usd.get(TIER_CASH, 0.0) + cd_cash, 2)
+                if include_sleeve_venues:
+                    venue_usd[TIER_CASH] = round(venue_usd.get(TIER_CASH, 0.0) + cd_cash, 2)
+                if include_sleeve_tiers:
+                    tier_usd[TIER_CASH] = round(tier_usd.get(TIER_CASH, 0.0) + cd_cash, 2)
 
     if h3:
         h3_nav_guards = int(h3.get("nav_guard_triggers", 0) or 0)
@@ -1577,14 +1596,18 @@ def build_consolidated_risk_exposure(
             }
         )
         eq_deployed = min(h3_eq, max(0.0, sum(_f(p.get("margin_locked_usd")) for p in h3_pos.values() if isinstance(p, dict))))
-        if not has_ap_alloc:
+        if include_sleeve_venues or include_sleeve_tiers:
             if eq_deployed > 0:
-                tier_usd["US Equities / HIP-3 Builders"] = round(tier_usd.get("US Equities / HIP-3 Builders", 0.0) + eq_deployed, 2)
-                venue_usd["HIP-3 Builders"] = round(venue_usd.get("HIP-3 Builders", 0.0) + eq_deployed, 2)
+                if include_sleeve_tiers:
+                    tier_usd["US Equities / HIP-3 Builders"] = round(tier_usd.get("US Equities / HIP-3 Builders", 0.0) + eq_deployed, 2)
+                if include_sleeve_venues:
+                    venue_usd["HIP-3 Builders"] = round(venue_usd.get("HIP-3 Builders", 0.0) + eq_deployed, 2)
             h3_cash = max(0.0, h3_eq - eq_deployed)
             if h3_cash > 0:
-                tier_usd[TIER_CASH] = round(tier_usd.get(TIER_CASH, 0.0) + h3_cash, 2)
-                venue_usd[TIER_CASH] = round(venue_usd.get(TIER_CASH, 0.0) + h3_cash, 2)
+                if include_sleeve_tiers:
+                    tier_usd[TIER_CASH] = round(tier_usd.get(TIER_CASH, 0.0) + h3_cash, 2)
+                if include_sleeve_venues:
+                    venue_usd[TIER_CASH] = round(venue_usd.get(TIER_CASH, 0.0) + h3_cash, 2)
 
     if mm:
         mm_nav_guards = int(mm.get("nav_guard_triggers", 0) or 0)
@@ -1611,16 +1634,20 @@ def build_consolidated_risk_exposure(
                 "nav_guard_triggers": mm_nav_guards,
             }
         )
-        if not has_ap_alloc:
+        if include_sleeve_venues or include_sleeve_tiers:
             mm_deployed = mm_eq * min(1.0, max(0.0, mm_lev / 2.0))
             if mm_deployed > 0:
-                venue_usd["HL x CEX"] = round(venue_usd.get("HL x CEX", 0.0) + mm_deployed, 2)
-                lbl = _SLEEVE_TIER_LABEL["metamodel_paper"]
-                tier_usd[lbl] = round(tier_usd.get(lbl, 0.0) + mm_deployed, 2)
+                if include_sleeve_venues:
+                    venue_usd["HL x CEX"] = round(venue_usd.get("HL x CEX", 0.0) + mm_deployed, 2)
+                if include_sleeve_tiers:
+                    lbl = _SLEEVE_TIER_LABEL["metamodel_paper"]
+                    tier_usd[lbl] = round(tier_usd.get(lbl, 0.0) + mm_deployed, 2)
             mm_cash = max(0.0, mm_eq - mm_deployed)
             if mm_cash > 0:
-                venue_usd[TIER_CASH] = round(venue_usd.get(TIER_CASH, 0.0) + mm_cash, 2)
-                tier_usd[TIER_CASH] = round(tier_usd.get(TIER_CASH, 0.0) + mm_cash, 2)
+                if include_sleeve_venues:
+                    venue_usd[TIER_CASH] = round(venue_usd.get(TIER_CASH, 0.0) + mm_cash, 2)
+                if include_sleeve_tiers:
+                    tier_usd[TIER_CASH] = round(tier_usd.get(TIER_CASH, 0.0) + mm_cash, 2)
 
     tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
     tn_attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
@@ -1645,7 +1672,7 @@ def build_consolidated_risk_exposure(
                         rec = json.loads(s_ln)
                     except ValueError:
                         continue
-                    if not isinstance(rec, dict) or str(rec.get("mode") or "") == "dry_run":
+                    if not isinstance(rec, dict) or is_dry_run_audit_rec(rec):
                         continue
                     ts_r = int(_f(rec.get("ts_ms")))
                     eq_r = _f(rec.get("equity_usd"))
@@ -1721,6 +1748,21 @@ def _with_inception_anchor(
     return [anchor_date, *dates], [1.0, *gross], net_out
 
 
+def is_dry_run_audit_rec(rec: dict[str, Any]) -> bool:
+    """Detect both modern ``mode == 'dry_run'`` and legacy top-level-modeless dry-run audit records."""
+    mode = str(rec.get("mode") or "").strip()
+    if mode == "dry_run":
+        return True
+    if not mode:
+        orders = rec.get("orders")
+        if isinstance(orders, list) and orders and all(isinstance(o, dict) and o.get("mode") == "dry_run" for o in orders):
+            return True
+        levs = rec.get("leverage_updates")
+        if isinstance(levs, list) and levs and all(isinstance(o, dict) and o.get("mode") == "dry_run" for o in levs):
+            return True
+    return False
+
+
 def _load_testnet_live_series(
     data_root: Path,
 ) -> tuple[list[str], list[float], list[str], list[float], float | None, float, float]:
@@ -1728,6 +1770,7 @@ def _load_testnet_live_series(
     audit_path = data_root / "hl_testnet_audit.jsonl"
     risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
     attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
+    hwm_doc = _read_json(data_root / "hl_testnet_hwm.json")
     dd_doc = _read_json(data_root / "hl_testnet_drawdown.json")
     if not audit_path.is_file() and risk is None and attr is None:
         return [], [], [], [], None, 0.0, 0.0
@@ -1737,6 +1780,13 @@ def _load_testnet_live_series(
         dep_cap = max(dep_cap, _f(attr.get("deposited_capital_usd")))
     if risk is not None:
         dep_cap = max(dep_cap, _f(risk.get("capital_base_usd")))
+    if hwm_doc is not None:
+        dep_cap = max(
+            dep_cap,
+            _f(hwm_doc.get("capital_base_usd")),
+            _f(hwm_doc.get("initial_capital_usd")),
+            _f(hwm_doc.get("net_external_flow_usd")),
+        )
 
     pts: list[tuple[int, float, float | None]] = []
     if audit_path.is_file():
@@ -1749,7 +1799,7 @@ def _load_testnet_live_series(
                     rec = json.loads(s)
                 except ValueError:
                     continue
-                if not isinstance(rec, dict) or str(rec.get("mode") or "") == "dry_run":
+                if not isinstance(rec, dict) or is_dry_run_audit_rec(rec):
                     continue
                 t_ms = int(_f(rec.get("ts_ms")))
                 eq = _f(rec.get("equity_usd"))
@@ -1761,6 +1811,10 @@ def _load_testnet_live_series(
         except OSError:
             pass
 
+    if dep_cap <= 0.0 and isinstance(attr, dict) and _f(attr.get("equity_usd")) > 0.0 and attr.get("net_attributed_pnl_usd") is not None:
+        dep_cap = max(1.0, _f(attr.get("equity_usd")) - _f(attr.get("net_attributed_pnl_usd")))
+
+    attr_obs_ms = int(_f((attr or {}).get("observed_at_ms"))) if isinstance(attr, dict) else 0
     for snap, is_attr in ((attr, True), (risk, False)):
         if not isinstance(snap, dict):
             continue
@@ -1776,10 +1830,12 @@ def _load_testnet_live_series(
             elif _f(snap.get("deposited_capital_usd")) > 0.0:
                 flow_opt = _f(snap.get("deposited_capital_usd"))
         else:
-            if _f(snap.get("capital_base_usd")) > 0.0:
-                flow_opt = _f(snap.get("capital_base_usd"))
-            elif isinstance(attr, dict) and attr.get("net_external_flow_usd") is not None:
+            if isinstance(attr, dict) and attr.get("net_external_flow_usd") is not None and (attr_obs_ms <= 0 or t_ms >= attr_obs_ms):
                 flow_opt = _f(attr.get("net_external_flow_usd"))
+            elif _f(snap.get("capital_base_usd")) > 0.0:
+                flow_opt = _f(snap.get("capital_base_usd"))
+            elif isinstance(hwm_doc, dict) and hwm_doc.get("net_external_flow_usd") is not None:
+                flow_opt = _f(hwm_doc.get("net_external_flow_usd"))
         if t_ms > 0 and eq > 0.0:
             pts.append((t_ms, eq, flow_opt))
 

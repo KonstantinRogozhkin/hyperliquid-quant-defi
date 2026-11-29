@@ -4,6 +4,10 @@ import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { useLang } from "../i18n";
 import type { OverviewPayload, PaybackChurnRow, PaybackPayload, PaybackStrategyRow } from "../types";
 
+function safeNum(v: unknown, fallback = 0): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
 function fmtUsd(v: unknown, digits = 2): string {
   if (typeof v !== "number" || !Number.isFinite(v)) return "—";
   const abs = Math.abs(v);
@@ -12,6 +16,13 @@ function fmtUsd(v: unknown, digits = 2): string {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   })}`;
+}
+
+function fmtCostUsd(v: unknown, digits = 2): string {
+  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
+  const abs = Math.abs(v);
+  if (abs < 0.5 * Math.pow(10, -digits)) return `$0.${"0".repeat(digits)}`;
+  return fmtUsd(-abs, digits);
 }
 
 function fmtSignedUsd(v: unknown, digits = 2): string {
@@ -70,14 +81,15 @@ export function CapitalPaybackTab({
   const defaultId = payback?.primary_strategy_id ?? strategies[0]?.strategy_id ?? "autopilot";
   const [selectedId, setSelectedId] = useState<string>(defaultId);
   const [horizon, setHorizon] = useState<30 | 90>(30);
+  const [scopeAll, setScopeAll] = useState<boolean>(false);
 
   const selectedStrategy: PaybackStrategyRow | null = useMemo(() => {
     if (strategies.length === 0) return null;
     return strategies.find((s) => s.strategy_id === selectedId) ?? strategies[0];
   }, [strategies, selectedId]);
 
-  const openDeals = payback?.open_positions ?? [];
-  const churnRows = payback?.churn_detectors ?? [];
+  const allOpenDeals = payback?.open_positions ?? [];
+  const allChurnRows = payback?.churn_detectors ?? [];
 
   if (!payback || strategies.length === 0 || !selectedStrategy) {
     return (
@@ -93,8 +105,17 @@ export function CapitalPaybackTab({
   }
 
   const s = selectedStrategy;
-  const inSurplus = s.current_equity_usd >= s.starting_capital_usd + s.est_exit_cost_usd - 0.01;
-  const forecastSeries = horizon === 90 ? s.forecast_90d : s.forecast_30d;
+  const isMasterView = scopeAll || s.strategy_id === "autopilot";
+  const openDeals = isMasterView ? allOpenDeals : allOpenDeals.filter((d) => d.strategy_id === s.strategy_id);
+  const churnRows = isMasterView ? allChurnRows : allChurnRows.filter((c) => c.strategy_id === s.strategy_id);
+
+  const atParIdle =
+    s.status_code === "in_cash_waiting" && safeNum(s.breakeven_required_usd) <= 0.01 && safeNum(s.profit_above_start_usd) <= 0.01;
+  const inSurplus =
+    !atParIdle && safeNum(s.current_equity_usd) >= safeNum(s.starting_capital_usd) + safeNum(s.est_exit_cost_usd) - 0.01;
+  const forecastSeries = horizon === 90 ? (s.forecast_90d ?? []) : (s.forecast_30d ?? []);
+  const feePct = safeNum(s.fees_recovered_pct);
+  const rawFeePct = safeNum(s.raw_fees_recovered_pct);
 
   return (
     <div className="stack" data-testid="capital-payback-tab">
@@ -136,14 +157,16 @@ export function CapitalPaybackTab({
         {/* Card 1: Distance to Breakeven or Net Surplus */}
         <div className="card">
           <KpiLabel k="kpiPaybackGap" />
-          <div className={`kpi-value ${inSurplus ? "pos" : "warn"}`}>
+          <div className={`kpi-value ${inSurplus ? "pos" : atParIdle ? "" : "warn"}`}>
             {inSurplus
               ? `+${fmtUsd(s.profit_above_start_usd)}`
-              : `${t("Need", "До нуля")} +${fmtUsd(s.breakeven_required_usd)}`}
+              : atParIdle
+                ? t("At Par ($0.00)", "Без просадки ($0.00)")
+                : `${t("Need", "До нуля")} +${fmtUsd(s.breakeven_required_usd)}`}
           </div>
           <div className="kpi-sub">
             {fmtUsd(s.current_equity_usd)} / {fmtUsd(s.starting_capital_usd)} ({fmtPct(s.net_delta_pct, 2)})
-            {s.est_exit_cost_usd > 0.01
+            {safeNum(s.est_exit_cost_usd) > 0.01
               ? ` · ${t("incl. exit", "с выходом")} ${fmtUsd(s.est_exit_cost_usd)}`
               : ""}
           </div>
@@ -158,7 +181,7 @@ export function CapitalPaybackTab({
           <div className="kpi-sub">
             ~{fmtSignedUsd(s.net_carry_per_month_usd, 0)}/{t("mo", "мес")} ·{" "}
             {fmtPct(s.current_net_apr_pct, 2)} {t("net APR", "чистых годовых")}
-            {s.mgmt_fee_per_day_usd > 0.01
+            {safeNum(s.mgmt_fee_per_day_usd) > 0.01
               ? ` (${t("mgmt", "упр.")} -${fmtUsd(s.mgmt_fee_per_day_usd)}/${t("d", "д")})`
               : ""}
           </div>
@@ -171,18 +194,20 @@ export function CapitalPaybackTab({
             className={`kpi-value ${
               s.status_code === "in_profit"
                 ? "pos"
-                : s.status_code === "recovering"
+                : s.status_code === "recovering" || atParIdle
                   ? ""
                   : "warn"
             }`}
           >
             {s.status_code === "in_profit"
               ? t("0 d · In Profit", "0 дн. · В плюсе")
-              : s.eta_breakeven_days !== null
-                ? `~${s.eta_breakeven_days.toFixed(1)} ${t("days", "дн.")}`
-                : s.eta_target_mode_days !== null
-                  ? `~${s.eta_target_mode_days.toFixed(1)} ${t("d (target)", "дн. (цель)")}`
-                  : "—"}
+              : atParIdle
+                ? t("In Cash", "В кэше")
+                : typeof s.eta_breakeven_days === "number" && Number.isFinite(s.eta_breakeven_days) && s.eta_breakeven_days > 0
+                  ? `~${s.eta_breakeven_days.toFixed(1)} ${t("days", "дн.")}`
+                  : typeof s.eta_target_mode_days === "number" && Number.isFinite(s.eta_target_mode_days) && s.eta_target_mode_days > 0
+                    ? `~${s.eta_target_mode_days.toFixed(1)} ${t("d (target)", "дн. (цель)")}`
+                    : "—"}
           </div>
           <div className="kpi-sub">
             {s.status_code === "recovering" && s.eta_breakeven_date_utc
@@ -197,24 +222,18 @@ export function CapitalPaybackTab({
         <div className="card">
           <KpiLabel k="kpiFeeRecovery" />
           <div className="kpi-value">
-            {s.raw_fees_recovered_pct > 100
-              ? `${s.raw_fees_recovered_pct.toFixed(0)}%`
-              : `${s.fees_recovered_pct.toFixed(1)}%`}
+            {rawFeePct > 100 ? `${rawFeePct.toFixed(0)}%` : `${feePct.toFixed(1)}%`}
           </div>
           <div className="bar-track" style={{ marginTop: 8, marginBottom: 6 }}>
             <div
               className={`bar-fill ${
-                s.fees_recovered_pct >= 100
-                  ? "bar-fill-green"
-                  : s.fees_recovered_pct >= 40
-                    ? ""
-                    : "bar-fill-amber"
+                feePct >= 100 ? "bar-fill-green" : feePct >= 40 ? "" : "bar-fill-amber"
               }`}
-              style={{ width: `${Math.min(100, Math.max(0, s.fees_recovered_pct))}%` }}
+              style={{ width: `${Math.min(100, Math.max(0, feePct))}%` }}
             />
           </div>
           <div className="kpi-sub">
-            {s.earned_carry_usd >= 0
+            {safeNum(s.earned_carry_usd) >= 0
               ? `${t("Earned", "Отбито")} ${fmtUsd(s.earned_carry_usd)} ${t("of", "из")} ${fmtUsd(s.total_fee_budget_usd)} ${t("fees", "комиссий")}`
               : `${t("Net funding", "Фандинг")} ${fmtSignedUsd(s.earned_carry_usd)} · ${t("fees", "комиссий")} ${fmtUsd(s.total_fee_budget_usd)}`}
           </div>
@@ -228,8 +247,8 @@ export function CapitalPaybackTab({
             <SectionTitle k="secPaybackFan" suffix={` · ${isRu ? s.label_ru : s.label_en}`} />
             <div className="section-sub">
               {t(
-                `Formula: Breakeven Days = (Gap + Est. Exit Fee) / Net Daily Carry · Working target ${s.target_working_apr_pct.toFixed(1)}% APR`,
-                `Формула: Дней до нуля = (Отставание от старта + Комиссия выхода) / Чистая скорость $/день · Целевой режим ${s.target_working_apr_pct.toFixed(1)}% годовых`,
+                `Formula: Breakeven Days = (Gap + Est. Exit Fee) / Net Daily Carry · Working target ${safeNum(s.target_working_apr_pct).toFixed(1)}% APR`,
+                `Формула: Дней до нуля = (Отставание от старта + Комиссия выхода) / Чистая скорость $/день · Целевой режим ${safeNum(s.target_working_apr_pct).toFixed(1)}% годовых`,
               )}
             </div>
           </div>
@@ -254,11 +273,13 @@ export function CapitalPaybackTab({
         </div>
 
         <PaybackFanChart
-          history={s.history}
+          history={s.history ?? []}
           forecast={forecastSeries}
-          startingCapitalUsd={s.starting_capital_usd}
+          startingCapitalUsd={safeNum(s.starting_capital_usd, 100000)}
           etaDays={s.eta_breakeven_days}
           etaDateUtc={s.eta_breakeven_date_utc}
+          estExitCostUsd={safeNum(s.est_exit_cost_usd)}
+          etaTargetDays={s.eta_target_mode_days}
         />
 
         {forecastSeries.length >= 2 && (
@@ -299,18 +320,28 @@ export function CapitalPaybackTab({
             <tbody>
               {strategies.map((row) => {
                 const isSel = row.strategy_id === s.strategy_id;
+                const rowFeePct = safeNum(row.fees_recovered_pct);
+                const rowRawPct = safeNum(row.raw_fees_recovered_pct);
                 return (
                   <tr
                     key={row.strategy_id}
                     className="row-interactive"
+                    tabIndex={0}
+                    aria-selected={isSel}
                     style={isSel ? { background: "rgba(56, 189, 248, 0.09)" } : undefined}
                     onClick={() => setSelectedId(row.strategy_id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedId(row.strategy_id);
+                      }
+                    }}
                   >
                     <td>
                       <strong>{isRu ? row.label_ru : row.label_en}</strong>
                       <div className="section-sub">
                         {row.open_positions_count} {t("open pos", "откр. поз.")}
-                        {row.reserve_notional_usd > 0
+                        {safeNum(row.reserve_notional_usd) > 0
                           ? ` · HLP ${fmtUsd(row.reserve_notional_usd, 0)}`
                           : ""}
                       </div>
@@ -324,26 +355,24 @@ export function CapitalPaybackTab({
                         {fmtSignedUsd(row.net_delta_usd)} ({fmtPct(row.net_delta_pct, 2)})
                       </div>
                     </td>
-                    <td className="num warn">-{fmtUsd(row.total_fee_budget_usd)}</td>
+                    <td className={`num ${safeNum(row.total_fee_budget_usd) >= 0.005 ? "warn" : "muted"}`}>
+                      {fmtCostUsd(row.total_fee_budget_usd)}
+                    </td>
                     <td className={`num ${signCls(row.earned_carry_usd)}`}>{fmtSignedUsd(row.earned_carry_usd)}</td>
                     <td className={`num ${signCls(row.basis_mtm_usd)}`}>{fmtSignedUsd(row.basis_mtm_usd)}</td>
                     <td style={{ minWidth: 145 }}>
                       <div className="bar-meta mono">
-                        <span>{row.fees_recovered_pct.toFixed(0)}%</span>
+                        <span>{rowFeePct.toFixed(0)}%</span>
                         <span className="muted">
-                          {row.raw_fees_recovered_pct > 100 ? `(${row.raw_fees_recovered_pct.toFixed(0)}%)` : ""}
+                          {rowRawPct > 100 ? `(${rowRawPct.toFixed(0)}%)` : ""}
                         </span>
                       </div>
                       <div className="bar-track">
                         <div
                           className={`bar-fill ${
-                            row.fees_recovered_pct >= 100
-                              ? "bar-fill-green"
-                              : row.fees_recovered_pct >= 40
-                                ? ""
-                                : "bar-fill-amber"
+                            rowFeePct >= 100 ? "bar-fill-green" : rowFeePct >= 40 ? "" : "bar-fill-amber"
                           }`}
-                          style={{ width: `${Math.min(100, Math.max(0, row.fees_recovered_pct))}%` }}
+                          style={{ width: `${Math.min(100, Math.max(0, rowFeePct))}%` }}
                         />
                       </div>
                     </td>
@@ -359,7 +388,9 @@ export function CapitalPaybackTab({
                       </span>
                       {row.status_code !== "in_profit" &&
                         row.eta_breakeven_days === null &&
-                        row.eta_target_mode_days !== null && (
+                        typeof row.eta_target_mode_days === "number" &&
+                        Number.isFinite(row.eta_target_mode_days) &&
+                        row.eta_target_mode_days > 0 && (
                           <div className="section-sub mono">
                             {t("At target APR", "В рабочем режиме")}: ~{row.eta_target_mode_days.toFixed(1)}
                             {t("d", "д")}
@@ -377,10 +408,32 @@ export function CapitalPaybackTab({
       {/* 3B. Open Deals & Reserve Payback Anatomy */}
       <section className="card">
         <div className="section-header">
-          <SectionTitle k="secPaybackDeals" />
-          <span className="section-sub">
-            {openDeals.length} {t("active legs / reserves", "активных позиций и резервов")}
-          </span>
+          <div>
+            <SectionTitle k="secPaybackDeals" />
+            <div className="section-sub">
+              {openDeals.length} {t("active legs / reserves", "активных позиций и резервов")}
+            </div>
+          </div>
+          {s.strategy_id !== "autopilot" && (
+            <div className="segmented" role="group" aria-label={t("Deals scope", "Охват сделок")}>
+              <button
+                type="button"
+                className={`btn btn-sm ${!scopeAll ? "tab-active" : ""}`}
+                aria-pressed={!scopeAll}
+                onClick={() => setScopeAll(false)}
+              >
+                {isRu ? s.label_ru : s.label_en}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${scopeAll ? "tab-active" : ""}`}
+                aria-pressed={scopeAll}
+                onClick={() => setScopeAll(true)}
+              >
+                {t(`All Desk (${allOpenDeals.length})`, `Весь деск (${allOpenDeals.length})`)}
+              </button>
+            </div>
+          )}
         </div>
         <div className="table-wrap">
           <table>
@@ -399,49 +452,54 @@ export function CapitalPaybackTab({
               </tr>
             </thead>
             <tbody>
-              {openDeals.map((d, idx) => (
-                <tr key={`${d.strategy_id}-${d.symbol}-${idx}`}>
-                  <td>
-                    <strong>{d.symbol}</strong>
-                    {d.hours_held !== null && (
-                      <div className="section-sub">
-                        {d.hours_held.toFixed(1)} {t("h held", "ч в сделке")}
+              {openDeals.map((d, idx) => {
+                const dealPb = safeNum(d.payback_pct);
+                return (
+                  <tr key={`${d.strategy_id}-${d.symbol}-${idx}`}>
+                    <td>
+                      <strong>{d.symbol}</strong>
+                      {typeof d.hours_held === "number" && Number.isFinite(d.hours_held) && (
+                        <div className="section-sub">
+                          {d.hours_held.toFixed(1)} {t("h held", "ч в сделке")}
+                        </div>
+                      )}
+                    </td>
+                    <td>{isRu ? d.strategy_label_ru : d.strategy_label_en}</td>
+                    <td className="mono">{d.direction}</td>
+                    <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
+                    <td className={`num ${safeNum(d.entry_plus_exit_cost_usd) >= 0.005 ? "warn" : "muted"}`}>
+                      {fmtCostUsd(d.entry_plus_exit_cost_usd)}
+                    </td>
+                    <td className={`num ${signCls(d.earned_carry_usd)}`}>{fmtSignedUsd(d.earned_carry_usd)}</td>
+                    <td className={`num ${signCls(d.basis_mtm_usd)}`}>{fmtSignedUsd(d.basis_mtm_usd)}</td>
+                    <td style={{ minWidth: 120 }}>
+                      <div className="bar-meta mono">
+                        <span>{dealPb.toFixed(0)}%</span>
                       </div>
-                    )}
-                  </td>
-                  <td>{isRu ? d.strategy_label_ru : d.strategy_label_en}</td>
-                  <td className="mono">{d.direction}</td>
-                  <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
-                  <td className="num warn">-{fmtUsd(d.entry_plus_exit_cost_usd)}</td>
-                  <td className={`num ${signCls(d.earned_carry_usd)}`}>{fmtSignedUsd(d.earned_carry_usd)}</td>
-                  <td className={`num ${signCls(d.basis_mtm_usd)}`}>{fmtSignedUsd(d.basis_mtm_usd)}</td>
-                  <td style={{ minWidth: 120 }}>
-                    <div className="bar-meta mono">
-                      <span>{d.payback_pct.toFixed(0)}%</span>
-                    </div>
-                    <div className="bar-track">
-                      <div
-                        className={`bar-fill ${d.payback_pct >= 100 ? "bar-fill-green" : ""}`}
-                        style={{ width: `${Math.min(100, Math.max(0, d.payback_pct))}%` }}
-                      />
-                    </div>
-                  </td>
-                  <td className={`num ${signCls(d.carry_per_day_usd)}`}>
-                    {fmtSignedUsd(d.carry_per_day_usd)}/{t("d", "д")} · {fmtPct(d.live_apr_pct, 1)}
-                  </td>
-                  <td>
-                    <span className={`badge ${statusBadgeCls(d.status_code)}`}>
-                      {isRu ? d.status_ru : d.status_en}
-                    </span>
-                  </td>
-                </tr>
-              ))}
+                      <div className="bar-track">
+                        <div
+                          className={`bar-fill ${dealPb >= 100 ? "bar-fill-green" : ""}`}
+                          style={{ width: `${Math.min(100, Math.max(0, dealPb))}%` }}
+                        />
+                      </div>
+                    </td>
+                    <td className={`num ${signCls(d.carry_per_day_usd)}`}>
+                      {fmtSignedUsd(d.carry_per_day_usd)}/{t("d", "д")} · {fmtPct(d.live_apr_pct, 1)}
+                    </td>
+                    <td>
+                      <span className={`badge ${statusBadgeCls(d.status_code)}`}>
+                        {isRu ? d.status_ru : d.status_en}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
               {openDeals.length === 0 && (
                 <tr>
                   <td colSpan={10} className="muted">
                     {t(
-                      "All sleeves are currently waiting in cash for clean entry spreads.",
-                      "Все рукава сейчас в кэше в ожидании устойчивого спреда для входа.",
+                      "No open positions in the selected portfolio — waiting in cash for clean entry spreads.",
+                      "В выбранном портфеле сейчас нет открытых позиций — ожидание устойчивого спреда в кэше.",
                     )}
                   </td>
                 </tr>
@@ -462,6 +520,7 @@ export function CapitalPaybackTab({
         <div className="grid-2" style={{ marginBottom: 0 }}>
           {churnRows.map((row) => {
             const vb = verdictBadge(row, isRu);
+            const blockedList = row.recent_blocked_coins ?? [];
             return (
               <div key={row.strategy_id} className="card" style={{ background: "var(--panel-alt)" }}>
                 <div className="section-header" style={{ marginBottom: 8 }}>
@@ -474,10 +533,10 @@ export function CapitalPaybackTab({
                     {fmtSignedUsd(row.daily_carry_usd)}/{t("d", "д")}
                   </strong>{" "}
                   · {t("Fee burn", "Комиссии")}:{" "}
-                  <strong className="warn">
-                    -{fmtUsd(row.daily_fee_burn_usd)}/{t("d", "д")}
+                  <strong className={safeNum(row.daily_fee_burn_usd) >= 0.005 ? "warn" : ""}>
+                    {fmtCostUsd(row.daily_fee_burn_usd)}/{t("d", "д")}
                   </strong>
-                  {row.recovery_days_at_15pct_apr !== null && row.recovery_days_at_15pct_apr > 0
+                  {typeof row.recovery_days_at_15pct_apr === "number" && row.recovery_days_at_15pct_apr > 0
                     ? ` · ${t("15% APR recovery", "возврат при 15% APR")}: ~${row.recovery_days_at_15pct_apr.toFixed(0)}${t("d", "д")}`
                     : ""}
                 </div>
@@ -500,9 +559,9 @@ export function CapitalPaybackTab({
                     <span className="badge badge-cyan">
                       {t("Exit collar", "Коридор выхода")} ±{row.thin_book_guards.max_exit_oracle_collar_pct}%
                     </span>
-                    {row.recent_blocked_coins.length > 0 && (
+                    {blockedList.length > 0 && (
                       <span className="badge badge-warn">
-                        {t("Blocked", "Отсечены")}: {row.recent_blocked_coins.join(", ")}
+                        {t("Blocked", "Отсечены")}: {blockedList.join(", ")}
                       </span>
                     )}
                   </div>

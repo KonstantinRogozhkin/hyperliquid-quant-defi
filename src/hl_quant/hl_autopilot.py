@@ -452,7 +452,7 @@ def collect_desk_sleeve_metrics(data_root: Path, *, default_hlp_apr_pct: float =
     cd_rets, cd_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_cross_dex_paper" / "ticks.parquet")
     if cd_st:
         cd_pos = cd_st.get("positions") or {}
-        cd_eq = max(_f(cd_st.get("equity_usd"), 100_000.0), 1.0)
+        cd_eq = max(_f(cd_st.get("equity_usd"), 50_000.0), 1.0)
         cd_gross = sum(
             (
                 max(0.0, _f(p.get("hl_notional_usd"))) + max(0.0, _f(p.get("other_notional_usd")))
@@ -478,7 +478,7 @@ def collect_desk_sleeve_metrics(data_root: Path, *, default_hlp_apr_pct: float =
         out["cross_dex_paper"] = {
             "active": True,
             "equity_usd": cd_eq,
-            "starting_capital_usd": _f(cd_st.get("starting_capital_usd"), 100_000.0),
+            "starting_capital_usd": _f(cd_st.get("starting_capital_usd"), 50_000.0),
             "leverage": round(cd_gross / cd_eq, 3),
             "net_exposure_frac": round(cd_net_usd / cd_eq, 6),
             "positions_count": len(cd_pos),

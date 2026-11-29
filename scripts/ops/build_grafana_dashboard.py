@@ -599,7 +599,7 @@ def build_dashboard() -> dict[str, Any]:
                             {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 0}]}},
                         ],
                     ),
-                    _override("CTA Weight", [{"id": "decimals", "value": 3}]),
+                    _override("CTA Weight", [{"id": "unit", "value": "percentunit"}, {"id": "decimals", "value": 1}]),
                     _override("20D Ann Vol %", [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 1}]),
                 ],
             },
@@ -1009,6 +1009,7 @@ def build_dashboard() -> dict[str, Any]:
                     "options": {
                         "excludeByName": {"Time": True},
                         "renameByName": {
+                            "market_id": "ID",
                             "symbol": "Boros Market",
                             "underlying": "Asset",
                             "Value #A": "Fixed Bid APR %",
@@ -1154,14 +1155,14 @@ def build_dashboard() -> dict[str, Any]:
     panels.append(
         _bargauge(
             next_id(),
-            "Artifact Freshness Age (min)",
-            [_target("A", "hl_artifact_age_minutes", legend="{{artifact}}", instant=True)],
+            "Artifact Freshness Age (min · Intraday)",
+            [_target("A", 'hl_artifact_age_minutes{artifact!~"mm_calibration|settlement_study|benchmarks"}', legend="{{artifact}}", instant=True)],
             12,
             94,
             12,
             h=8,
             unit="m",
-            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 300}, {"color": "red", "value": 1500}],
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 270}, {"color": "red", "value": 720}],
         )
     )
 

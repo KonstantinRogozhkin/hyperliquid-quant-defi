@@ -215,6 +215,8 @@ def render_prometheus_metrics(
             hb_age = max(0.0, (now - hb_dt).total_seconds())
             b.emit("hl_worker_heartbeat_age_seconds", hb_age, help_text="Seconds since last hl-worker heartbeat")
             b.emit("hl_worker_up", 1.0 if hb_age <= 300.0 else 0.0, help_text="1 if hl-worker heartbeat <= 300s")
+        else:
+            b.emit("hl_worker_up", 0.0, help_text="1 if hl-worker heartbeat <= 300s")
         b.emit("hl_worker_telegram_enabled", bool(ws.get("telegram_enabled")), help_text="1 if worker Telegram alerts enabled")
         testnet_exec_enabled = bool(ws.get("testnet_execution_enabled"))
         b.emit(
@@ -756,9 +758,12 @@ def render_prometheus_metrics(
             for sym, pos in sp_pos.items():
                 if not isinstance(pos, dict):
                     continue
+                raw_sp_pair = str(pos.get("spot_pair") or "").strip()
+                sp_tok = str(pos.get("spot_token") or "").strip()
+                sp_pair_lbl = f"{sp_tok or sym}/USDC ({raw_sp_pair})" if raw_sp_pair.startswith("@") else (raw_sp_pair or f"{sp_tok or sym}/USDC")
                 slbl = {
                     "symbol": sym,
-                    "spot_pair": str(pos.get("spot_pair") or ""),
+                    "spot_pair": sp_pair_lbl,
                     "tier": str(pos.get("asset_tier") or ""),
                 }
                 b.emit("hl_spot_perp_position_notional_usd", pos.get("perp_notional_usd"), help_text="Open Spot+Perp hedged notional USD", labels=slbl)
@@ -1005,7 +1010,10 @@ def render_prometheus_metrics(
             ),
             funding_pnl_usd=0.0,
             costs_usd=round(
-                (_num(ap_st.get("cum_rebalance_cost_usd")) or 0.0)
+                (_num(ap_st.get("cum_mgmt_fee_usd")) or 0.0)
+                + (_num(ap_st.get("cum_perf_fee_usd")) or 0.0)
+                + (_num(ap_st.get("accrued_perf_fee_usd")) or 0.0)
+                + (_num(ap_st.get("cum_rebalance_cost_usd")) or 0.0)
                 + (_num((ap_st.get("cta_state") or {}).get("cum_cost_usd")) or 0.0),
                 4,
             ),
@@ -1239,6 +1247,18 @@ def render_prometheus_metrics(
             if (net_flow_attr is not None and dep_sc is not None and dep_sc > 0.0 and abs(net_flow_attr - dep_sc) > 1e-6)
             else (round(eq / sc, 6) if sc > 0 else 1.0)
         )
+        tn_live_apr = 0.0
+        if isinstance(risk, dict) and eq > 0:
+            tn_carry_sum = 0.0
+            for rc_item in risk.get("per_coin") or []:
+                if not isinstance(rc_item, dict) or rc_item.get("funding_apr_pct") is None:
+                    continue
+                rc_szi = _num(rc_item.get("szi")) or 0.0
+                rc_ntl = abs(_num(rc_item.get("notional_usd")) or 0.0)
+                if abs(rc_szi) > 1e-12 and rc_ntl > 0:
+                    dir_f = (-1.0 if rc_szi > 0 else 1.0) * (_num(rc_item.get("funding_apr_pct")) or 0.0)
+                    tn_carry_sum += rc_ntl * dir_f
+            tn_live_apr = round(tn_carry_sum / max(eq, 1.0), 2)
         total_open_pos += pos_cnt
         _emit_strategy_row(
             b,
@@ -1253,7 +1273,7 @@ def render_prometheus_metrics(
             net_pnl_usd=net_pnl,
             funding_pnl_usd=_num(attr_d.get("funding_pnl_usd")) or 0.0,
             costs_usd=abs(_num(attr_d.get("fees_usd")) or 0.0),
-            live_apr_pct=0.0,
+            live_apr_pct=tn_live_apr,
             open_positions=pos_cnt,
             leverage=lev_val,
             max_dd_pct=testnet_max_dd,
@@ -1304,6 +1324,38 @@ def render_prometheus_metrics(
         )
         for ledger in (sp, ap_st, cdp, hp, paper)
     )
+
+    pb_doc = overview.get("payback")
+    if isinstance(pb_doc, dict):
+        for pb_st in pb_doc.get("strategies") or []:
+            if not isinstance(pb_st, dict) or not pb_st.get("strategy_id"):
+                continue
+            pb_lbl = {"strategy": str(pb_st["strategy_id"])}
+            b.emit(
+                "hl_payback_breakeven_required_usd",
+                pb_st.get("breakeven_required_usd"),
+                help_text="USD required to reach breakeven including estimated exit fees",
+                labels=pb_lbl,
+            )
+            b.emit(
+                "hl_payback_net_carry_per_day_usd",
+                pb_st.get("net_carry_per_day_usd"),
+                help_text="Net daily carry velocity USD/day after fees",
+                labels=pb_lbl,
+            )
+            b.emit(
+                "hl_payback_fees_recovered_pct",
+                pb_st.get("fees_recovered_pct"),
+                help_text="Percentage of total fee budget recovered by earned carry (0-100)",
+                labels=pb_lbl,
+            )
+            if pb_st.get("eta_breakeven_days") is not None:
+                b.emit(
+                    "hl_payback_eta_days",
+                    pb_st.get("eta_breakeven_days"),
+                    help_text="Estimated days to breakeven at current net carry pace",
+                    labels=pb_lbl,
+                )
 
     b.emit("hl_desk_total_paper_equity_usd", round(total_paper_eq, 2), help_text="Sum of standalone paper sleeve equities USD (excludes Master Vault wrapper)")
     b.emit("hl_desk_total_open_positions", total_open_pos, help_text="Total open positions across all active strategies")

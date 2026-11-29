@@ -297,13 +297,18 @@ export function AnalyticsRiskTab({
   const catLabel = (cat: string): string => {
     if (lang !== "ru") return cat;
     const map: Record<string, string> = {
+      "Master Vault": "Мастер-хранилище",
       "Multi-Strategy": "Мульти-стратегия",
       "Market Neutral": "Рыночно-нейтральная",
+      "Market Neutral (Obs)": "Рыночно-нейтральная (набл.)",
+      "Savings / Reserve": "Резерв / Сбережения",
+      "Directional CTA": "Направленный CTA",
       "Multi-Factor": "Мульти-факторная",
       "Execution Validation": "Проверка исполнения",
       "Live Testnet": "Живой Testnet",
       "Vault Benchmark": "Бенчмарк хранилища",
       Benchmark: "Бенчмарк",
+      Other: "Прочее",
     };
     return map[cat] ?? cat;
   };
@@ -314,7 +319,49 @@ export function AnalyticsRiskTab({
       .replace("perf (HWM)", "за результат (HWM)")
       .replace("perf", "за результат")
       .replace("Zero fees", "Без комиссий")
+      .replace("No fees", "Без комиссий")
+      .replace("Live Testnet (Maker ALO)", "Живой Testnet (мейкер ALO)")
       .replace("Execution fees only", "Только биржевые комиссии");
+  };
+  const venueTierLabel = (lbl: string): string => {
+    if (lang !== "ru" || !lbl) return lbl;
+    const map: Record<string, string> = {
+      "Cash / USDC": "Кэш / USDC",
+      "Free USDC Reserve": "Свободный резерв USDC",
+      "Free USDC Buffer": "Свободный буфер USDC",
+      "HyperCore HLP Vault": "Хранилище HLP (HyperCore)",
+      "HLP Vault": "Хранилище HLP",
+      "HLP Vault Reserve": "Резерв хранилища HLP",
+      "HyperCore Spot": "Спот HyperCore",
+      "HyperCore Perp Margin": "Маржа перпов HyperCore",
+      "HyperCore Perp (CTA)": "Перпы HyperCore (CTA)",
+      "HL x Lighter/Extended": "HL × Lighter / Extended",
+      "HIP-3 Builders": "Билдеры HIP-3",
+      "HL x CEX": "HL × CEX",
+      "Crypto - Large Cap": "Крипто — крупная кап.",
+      "Crypto - Mid Cap": "Крипто — средняя кап.",
+      "Crypto - Small/Meme": "Крипто — малая кап. / мемы",
+      "Crypto - Cross-DEX Neutral": "Крипто — кросс-DEX нейтрал",
+      "Crypto - Directional CTA": "Крипто — направленный CTA",
+      "Crypto - Multi-Factor": "Крипто — мульти-фактор",
+      "US Equities / HIP-3 Builders": "Акции США / билдеры HIP-3",
+      "Gold RWA": "Золото RWA",
+    };
+    return map[lbl] ?? lbl;
+  };
+  const rejectReasonLabel = (raw: string | undefined): string => {
+    if (!raw) return t("SKIP", "ПРОПУСК");
+    if (lang !== "ru") return raw;
+    if (raw.startsWith("negative_funding_")) {
+      return `отриц. фандинг (${raw.replace("negative_funding_", "").replace("pct", "%")})`;
+    }
+    if (raw.startsWith("low_apr_")) {
+      return `низкий APR (${raw.replace("low_apr_", "").replace("pct", "%")})`;
+    }
+    if (raw.startsWith("high_slip_")) {
+      return `высок. проск. (${raw.replace("high_slip_", "")})`;
+    }
+    return raw.replace(/_/g, " ");
   };
 
   return (
@@ -940,7 +987,7 @@ export function AnalyticsRiskTab({
               {(risk?.venue_concentration ?? []).map((v) => (
                 <div key={v.label} className="bar-row">
                   <div className="bar-meta">
-                    <span>{v.label}</span>
+                    <span>{venueTierLabel(v.label)}</span>
                     <span className="mono">
                       {fmtUsd(v.usd, 0)} ({fmtNum(v.share_pct, 1, "%")})
                     </span>
@@ -956,7 +1003,7 @@ export function AnalyticsRiskTab({
               {(risk?.asset_tier_concentration ?? []).map((tr) => (
                 <div key={tr.label} className="bar-row">
                   <div className="bar-meta">
-                    <span>{tr.label}</span>
+                    <span>{venueTierLabel(tr.label)}</span>
                     <span className="mono">
                       {fmtUsd(tr.usd, 0)} ({fmtNum(tr.share_pct, 1, "%")})
                     </span>
@@ -1000,7 +1047,7 @@ export function AnalyticsRiskTab({
                     <td>
                       <strong>{s.name}</strong>
                     </td>
-                    <td>{s.category}</td>
+                    <td>{catLabel(s.category)}</td>
                     <td className="num">{fmtNum(s.target_weight_pct, 1, "%")}</td>
                     <td className="num">{fmtNum(s.actual_weight_pct, 1, "%")}</td>
                     <td className={`num ${Math.abs(s.drift_pct) >= 3 ? "warn" : ""}`}>
@@ -1049,14 +1096,14 @@ export function AnalyticsRiskTab({
                           </strong>{" "}
                           <span className="muted mono">{o.spot_pair}</span>
                         </td>
-                        <td>{o.asset_tier}</td>
+                        <td>{venueTierLabel(o.asset_tier)}</td>
                         <td className={`num ${signCls(o.funding_apr_pct)}`}>{fmtNum(o.funding_apr_pct, 2, "%", true)}</td>
                         <td className={`num ${signCls(o.net_deposit_apr_pct)}`}>{fmtNum(o.net_deposit_apr_pct, 2, "%", true)}</td>
                         <td className="num">{fmtNum(o.exec_basis_bps, 1, " bps", true)}</td>
                         <td className="num">{fmtNum(o.entry_l2_slip_bps, 1, " bps")}</td>
                         <td>
                           <span className={`badge ${o.eligible ? "badge-ok" : "badge-warn"}`}>
-                            {o.eligible ? t("ELIGIBLE", "ДОПУЩЕН") : o.reject_reason || t("SKIP", "ПРОПУСК")}
+                            {o.eligible ? t("ELIGIBLE", "ДОПУЩЕН") : rejectReasonLabel(o.reject_reason)}
                           </span>
                         </td>
                       </tr>
