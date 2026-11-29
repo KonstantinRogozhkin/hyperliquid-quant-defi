@@ -56,6 +56,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "spot_perp_paper": "Market Neutral",
     "cross_dex_paper": "Market Neutral",
     "hip3_paper": "Market Neutral",
+    "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
     "hlp_savings_reserve": "HLP Reserve (<=10%)",
@@ -146,6 +147,10 @@ class AutopilotConfig:
     idle_sleeve_sweep_fraction: float = 0.50
     max_idle_reserve_weight: float = 0.35
     enforce_readiness_caps: bool = False
+    max_mm_sleeve_weight: float = 0.15
+    min_mm_fills_for_alloc: int = 10
+    enable_cta_hip3_equities: bool = True
+    cta_hip3_equity_symbols: tuple[str, ...] = ("NVDA", "MU")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -562,6 +567,39 @@ def collect_desk_sleeve_metrics(
             "venue": "HL x CEX",
         }
 
+    # 4b. Orthogonal Avellaneda-Stoikov Market Making sleeve (optional, gated by fills & positive markout)
+    mm_as_doc = _read_json(data_root / "hl_mm_testnet" / "summary.json")
+    mm_as_rets, mm_as_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_mm_testnet" / "ticks.parquet")
+    if isinstance(mm_as_doc, dict) and isinstance(mm_as_doc.get("summaries"), dict):
+        summaries = mm_as_doc["summaries"]
+        tot_fills = 0
+        w_markout = 0.0
+        tot_pnl = 0.0
+        for s_val in summaries.values():
+            if not isinstance(s_val, dict):
+                continue
+            f_cnt = int(_f(s_val.get("fills_count")))
+            tot_fills += f_cnt
+            w_markout += f_cnt * _f(s_val.get("avg_markout_5s_bps", s_val.get("avg_markout_bps")))
+            tot_pnl += _f(s_val.get("net_pnl_usd"))
+        avg_markout = (w_markout / tot_fills) if tot_fills > 0 else 0.0
+        mm_base_cap = max(_f(mm_as_doc.get("starting_capital_usd"), 10_000.0), 1.0)
+        mm_eq = _f(mm_as_doc.get("equity_usd"), mm_base_cap + tot_pnl)
+        out["mm_as_sleeve"] = {
+            "active": True,
+            "equity_usd": max(mm_eq, 1.0),
+            "starting_capital_usd": mm_base_cap,
+            "leverage": 1.0,
+            "net_exposure_frac": 0.0,
+            "positions_count": len(summaries),
+            "fills_count": tot_fills,
+            "avg_markout_bps": round(avg_markout, 3),
+            "deployed_frac": 1.0,
+            "returns": mm_as_rets,
+            "returns_dt_hours": mm_as_rets_dt,
+            "venue": "HyperCore MM (Avellaneda-Stoikov)",
+        }
+
     # 5. Live HLP & Tier-0 Stable Lending Reserve benchmark APRs
     ys = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     ys_inputs = (ys.get("inputs") or {}) if isinstance(ys, dict) else {}
@@ -654,7 +692,7 @@ def compute_autopilot_target_weights(
 ) -> dict[str, float]:
     """Compute Neutral-Autopilot-style target weights honoring hard risk & diversification bounds."""
     cta_w = cfg.max_directional_weight if cta_active else 0.0
-    mn_candidates = ["spot_perp_paper", "cross_dex_paper", "hip3_paper", "metamodel_paper"]
+    mn_candidates = ["spot_perp_paper", "cross_dex_paper", "hip3_paper", "mm_as_sleeve", "metamodel_paper"]
 
     eligible_mn: list[str] = []
     sharpe_map: dict[str, float] = {}
@@ -672,6 +710,12 @@ def compute_autopilot_target_weights(
         if name == "metamodel_paper":
             # Observation-only safeguard: allocate only if proven live positive Sharpe over >= 2x opt window
             if len(rets) < max(12, cfg.min_history_ticks_for_opt) or sh < cfg.min_metamodel_sharpe:
+                continue
+        if name == "mm_as_sleeve":
+            if (
+                int(_f(info.get("fills_count"))) < cfg.min_mm_fills_for_alloc
+                or _f(info.get("avg_markout_bps")) <= 0.0
+            ):
                 continue
         eligible_mn.append(name)
 
@@ -721,6 +765,8 @@ def compute_autopilot_target_weights(
     # Normalize & iteratively water-fill clip to per-sleeve cap (preserving already-capped sleeves)
     def _sleeve_cap(name: str) -> float:
         base_cap = cfg.max_single_sleeve_weight
+        if name == "mm_as_sleeve":
+            base_cap = min(base_cap, cfg.max_mm_sleeve_weight)
         if cfg.enforce_readiness_caps:
             rc = sleeves.get(name, {}).get("readiness_cap_weight")
             if rc is not None:
@@ -757,6 +803,8 @@ def compute_autopilot_target_weights(
         "hlp_savings_reserve": hlp_w,
         "crisis_cta": cta_w,
     }
+    if "mm_as_sleeve" in eligible_mn:
+        final["mm_as_sleeve"] = 0.0
     for n, w in mn_weights.items():
         final[n] = w
 
@@ -1007,8 +1055,21 @@ def run_autopilot_tick(
             assert http_client is not None
             # Fetch >=370 completed UTC days so `hl_benchmarks/daily_closes.json` covers full YTD & 1Y,
             # while CTA TSMOM slices the trailing 60 completed daily closes below.
+            cta_coins: list[str] = list(CTA_UNIVERSE)
+            if cfg.enable_cta_hip3_equities and cfg.cta_hip3_equity_symbols:
+                h3_snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json") or {}
+                h3_opps = h3_snap.get("opportunities") if isinstance(h3_snap, dict) else None
+                want_eq = {s.upper() for s in cfg.cta_hip3_equity_symbols}
+                if isinstance(h3_opps, list):
+                    for o in h3_opps:
+                        if not isinstance(o, dict):
+                            continue
+                        bs = str(o.get("base_symbol") or "").upper()
+                        ss = str(o.get("short_symbol") or "")
+                        if bs in want_eq and ss and ss not in cta_coins:
+                            cta_coins.append(ss)
             dated_bars = fetch_hypercore_daily_closes_with_dates(
-                http_client, CTA_UNIVERSE, lookback_days=370, now_ms=ts_ms, info_url=info_url
+                http_client, tuple(cta_coins), lookback_days=370, now_ms=ts_ms, info_url=info_url
             )
             if dated_bars:
                 bench_path = data_root / "hl_benchmarks" / "daily_closes.json"

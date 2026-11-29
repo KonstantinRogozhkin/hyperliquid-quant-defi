@@ -1134,6 +1134,7 @@ _SLEEVE_TIER_LABEL = {
     "crisis_cta": "Crypto - Directional CTA",
     "cross_dex_paper": "Crypto - Cross-DEX Neutral",
     "metamodel_paper": "Crypto - Multi-Factor Neutral",
+    "mm_as_sleeve": "Crypto - Market Making (AS)",
     "hip3_paper": "US Equities / HIP-3 Builders",
 }
 
@@ -1144,6 +1145,7 @@ _CANONICAL_VENUE = {
     "HyperCore HLP Vault": VENUE_HLP,
     "HLP Vault Reserve": VENUE_HLP,
     "HyperEVM Lending (Morpho/Felix)": VENUE_LENDING,
+    "Pendle Boros Margin": "Pendle Boros",
     "Free USDC Reserve": TIER_CASH,
     "Free USDC Buffer": TIER_CASH,
     "Idle USDC Buffer": TIER_CASH,
@@ -1159,6 +1161,7 @@ _SLEEVE_VENUE_LABEL = {
     "crisis_cta": "HyperCore Perp (CTA)",
     "cross_dex_paper": "HL x Lighter/Extended",
     "metamodel_paper": "HL x CEX",
+    "mm_as_sleeve": "HyperCore MM (Avellaneda-Stoikov)",
     "hip3_paper": "HIP-3 Builders",
     "spot_perp_paper": "HyperCore",
 }
@@ -1319,7 +1322,13 @@ def _autopilot_look_through_tiers(
             for coin, w in abs_w.items():
                 exp = w * scale
                 used += exp
-                _add(TIER_GOLD if coin in _GOLD_COINS else TIER_CTA_CRYPTO, exp)
+                if coin in _GOLD_COINS:
+                    cta_tier = TIER_GOLD
+                elif ":" in coin or coin in {"NVDA", "MU", "TSLA", "AAPL", "COIN", "MSTR"}:
+                    cta_tier = "Equities RWA (HIP-3 CTA)"
+                else:
+                    cta_tier = TIER_CTA_CRYPTO
+                _add(cta_tier, exp)
             _add("Cash (CTA sleeve)", alloc - used)
             continue
         _add(_SLEEVE_TIER_LABEL.get(str(sleeve), str(sleeve)), alloc)
