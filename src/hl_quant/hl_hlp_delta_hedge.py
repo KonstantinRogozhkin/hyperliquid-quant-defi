@@ -111,6 +111,56 @@ def analyze_hlp_vault_delta(
     }
 
 
+def fetch_hlp_child_addresses(client: httpx.Client, *, info_url: str = HL_INFO_URL) -> list[str]:
+    """Fetch HLP child strategy vault addresses via ``vaultDetails`` (raises on transport/HTTP error)."""
+    resp = client.post(info_url, json={"type": "vaultDetails", "vaultAddress": HLP_VAULT_ADDRESS})
+    resp.raise_for_status()
+    payload = resp.json()
+    if not isinstance(payload, dict):
+        raise RuntimeError("Unexpected vaultDetails payload for HLP vault")
+    rel = payload.get("relationship") or {}
+    data = rel.get("data") if isinstance(rel, dict) else {}
+    children = data.get("childAddresses") if isinstance(data, dict) else []
+    return [str(a).strip() for a in (children or []) if str(a).strip()]
+
+
+def merge_clearinghouse_states(states: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sum account equity and net signed position notionals across parent + child HLP vaults."""
+    total_eq = 0.0
+    net_by_coin: dict[str, float] = {}
+    for st in states:
+        if not isinstance(st, dict):
+            continue
+        ms = st.get("marginSummary") or st.get("crossMarginSummary") or {}
+        total_eq += max(_f(ms.get("accountValue")), 0.0)
+        for ap in st.get("assetPositions") or []:
+            pos = (ap.get("position") if isinstance(ap, dict) else None) or {}
+            coin = str(pos.get("coin") or "").strip()
+            if not coin:
+                continue
+            szi = _f(pos.get("szi"))
+            pos_val = _f(pos.get("positionValue"))
+            entry_px = _f(pos.get("entryPx"))
+            signed_ntl = (
+                math.copysign(abs(pos_val) if pos_val != 0.0 else abs(szi * entry_px), szi) if szi != 0.0 else 0.0
+            )
+            if abs(signed_ntl) >= 1.0:
+                net_by_coin[coin] = net_by_coin.get(coin, 0.0) + signed_ntl
+    merged_positions = [
+        {
+            "position": {
+                "coin": coin,
+                "szi": "1" if ntl > 0 else "-1",
+                "positionValue": str(round(abs(ntl), 4)),
+                "entryPx": str(round(abs(ntl), 4)),
+            }
+        }
+        for coin, ntl in net_by_coin.items()
+        if abs(ntl) >= 1.0
+    ]
+    return {"marginSummary": {"accountValue": str(round(total_eq, 2))}, "assetPositions": merged_positions}
+
+
 def run_hlp_delta_hedge_tick(
     client: httpx.Client | None = None,
     *,
@@ -119,19 +169,27 @@ def run_hlp_delta_hedge_tick(
     clearinghouse_state: dict[str, Any] | None = None,
     info_url: str = HL_INFO_URL,
 ) -> dict[str, Any]:
-    """Fetch public HLP vault state and persist ``data_root / hl_hlp_hedge / snapshot.json``."""
+    """Fetch public HLP vault + child strategy vaults and persist ``data_root / hl_hlp_hedge / snapshot.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
     hlp_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve"))
 
+    child_addrs: list[str] = []
     if clearinghouse_state is None:
         own_client = client is None
         http_client = client or httpx.Client(timeout=20.0)
         try:
-            resp = http_client.post(info_url, json={"type": "clearinghouseState", "user": HLP_VAULT_ADDRESS})
-            resp.raise_for_status()
-            ch = resp.json() if isinstance(resp.json(), dict) else {}
+            child_addrs = fetch_hlp_child_addresses(http_client, info_url=info_url)
+            states: list[dict[str, Any]] = []
+            for addr in [HLP_VAULT_ADDRESS, *child_addrs]:
+                resp = http_client.post(info_url, json={"type": "clearinghouseState", "user": addr})
+                resp.raise_for_status()
+                body = resp.json()
+                if not isinstance(body, dict):
+                    raise RuntimeError(f"Unexpected clearinghouseState payload for HLP vault {addr}")
+                states.append(body)
+            ch = merge_clearinghouse_states(states)
         finally:
             if own_client:
                 http_client.close()
@@ -139,6 +197,7 @@ def run_hlp_delta_hedge_tick(
         ch = clearinghouse_state
 
     report = analyze_hlp_vault_delta(ch, autopilot_hlp_alloc_usd=hlp_alloc)
+    report["child_vaults_count"] = len(child_addrs)
     report["observed_at_ms"] = ts_ms
     report["observed_at_utc"] = obs_utc
     _write_json_atomic(data_root / "hl_hlp_hedge" / "snapshot.json", report)
