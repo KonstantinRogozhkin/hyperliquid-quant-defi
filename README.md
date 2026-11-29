@@ -13,7 +13,7 @@
 
 ## Verified Live Results
 
-Standalone full-stack quant suite: Python package **`hl_quant`** (`src/hl_quant/`, zero external monorepo dependencies, **470+ passing unit tests**, zero warnings), **FastAPI read-only desk API** (with `/metrics` OpenMetrics exposition & `/api/v1/analytics`), **7-tab React + Vite + TypeScript Live Desk SPA** (45+ Vitest checks, EN/RU i18n), **16-job Docker `worker` scheduler** (with cooldown-gated Telegram failure/recovery alerts), and automated **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks). Every number below comes from live Hyperliquid Mainnet feeds, Hyperliquid Testnet executions, HyperEVM Chain 999 RPC (`eth_call`), Pendle Boros Open API, and reproducible OOS studies.
+Standalone full-stack quant suite: Python package **`hl_quant`** (`src/hl_quant/`, zero external monorepo dependencies, **540+ passing unit tests**, zero warnings), **FastAPI read-only desk API** (with `/metrics` OpenMetrics exposition, `/api/v1/analytics`, and `/api/v1/payback`), **8-tab React + Vite + TypeScript Live Desk SPA** (52+ Vitest checks, EN/RU i18n, including **Capital & Payback** + **Mainnet Go-Live Gate** + **Pendle Boros Fixed Locks**), **16-job Docker `worker` scheduler** (with cooldown-gated Telegram failure/recovery alerts + daily payback digest, `Idle HLP Auto-Sweep`, `7d Funding Stability Filter`, and `Testnet Thin-Book Guards`), and automated **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks). Every number below comes from live Hyperliquid Mainnet feeds, Hyperliquid Testnet executions, HyperEVM Chain 999 RPC (`eth_call`), Pendle Boros Open API, and reproducible OOS studies.
 
 | Module | Scope | Verified Result | Report / Proof |
 |---|---|---|---|
@@ -59,7 +59,7 @@ flowchart LR
     subgraph Web["Dokploy Stack (GHCR Immutable SHA)"]
         VOL[("Shared Volume<br/>/app/data (Atomic Parquet/JSON)")]
         API["FastAPI Backend (:8000)<br/>Read-Only /api/v1/* · /metrics · /healthz"]
-        SPA["Nginx + React/Vite/TS SPA (:80)<br/>7-Tab Live Desk · /api/ Proxy"]
+        SPA["Nginx + React/Vite/TS SPA (:80)<br/>8-Tab Live Desk · Payback & Go-Live · /api/ Proxy"]
     end
 
     HL --> MM --> VOL

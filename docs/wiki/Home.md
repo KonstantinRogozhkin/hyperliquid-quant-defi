@@ -1,6 +1,6 @@
 # `hyperliquid-quant-defi` (`hl_quant`) — Техническая Wiki
 
-Добро пожаловать в полную инженерную документацию автономного full-stack стека **`hyperliquid-quant-defi`** (`src/hl_quant/` 37 модулей + **FastAPI API** + **7-вкладочное React/Vite/TS SPA** + **16-job Docker worker** + **GHCR & Dokploy CI/CD**, **470+ unit-тестов pytest** в **50+ тестовых модулях** и **45+ Vitest** за PR-only Ruleset `tests` + `frontend`, нулевые внешние зависимости от монорепозиториев).
+Добро пожаловать в полную инженерную документацию автономного full-stack стека **`hyperliquid-quant-defi`** (`src/hl_quant/` 40+ модулей + **FastAPI API** с `/api/v1/analytics` и `/api/v1/payback` + **8-вкладочное React/Vite/TS SPA** со вкладкой **«Окупаемость и капитал» / Mainnet Go-Live Gate** + **16-job Docker worker** + **GHCR & Dokploy CI/CD**, **540+ unit-тестов pytest** и **52+ Vitest** за PR-only Ruleset `tests` + `frontend`, нулевые внешние зависимости от монорепозиториев).
 
 ---
 

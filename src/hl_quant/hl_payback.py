@@ -721,6 +721,150 @@ def _build_boros_locks(ov: dict[str, Any], sp_pos_list: list[tuple[str, dict[str
     return locks[:6]
 
 
+def _build_go_live_gate(
+    strategies: list[dict[str, Any]],
+    closed_summary: list[dict[str, Any]],
+    churn_detectors: list[dict[str, Any]],
+    ov: dict[str, Any],
+) -> dict[str, Any]:
+    """Evaluate 6 objective readiness gates before enabling Mainnet real-capital execution."""
+    ap_churn = next((c for c in churn_detectors if c.get("strategy_id") == "autopilot"), None) or {}
+    ap = next((s for s in strategies if s.get("strategy_id") == "autopilot"), strategies[0] if strategies else {})
+    ap_days = _sf(ap_churn.get("days_observed"), _sf(ap.get("days_observed"), 0.0))
+    ap_start = _sf(ap.get("starting_capital_usd"), 250_000.0)
+    ap_eq = _sf(ap.get("current_equity_usd"), ap_start)
+    ap_net_pct = _sf(ap.get("net_delta_pct"), 0.0)
+    ap_dd_pct = abs(min(0.0, ap_net_pct))
+    ap_pace = _sf(ap.get("net_carry_per_day_usd"), 0.0)
+
+    paper_closed = [c for c in closed_summary if c.get("strategy_id") != "testnet_alo_live"]
+    tot_closed = sum(int(_sf(c.get("closed_count"), 0.0)) for c in paper_closed)
+    tot_paid = sum(int(_sf(c.get("paid_back_count"), 0.0)) for c in paper_closed)
+    hit_rate_pct = (tot_paid / tot_closed * 100.0) if tot_closed > 0 else 0.0
+
+    f2c = ap_churn.get("fee_to_carry_ratio")
+    f2c_val = _sf(f2c, 9.99) if f2c is not None else None
+
+    attr = ov.get("attribution") if isinstance(ov.get("attribution"), dict) else {}
+    alo_fill = _sf(attr.get("real_alo_fill_rate_pct"), 0.0)
+    total_fills = int(_sf(attr.get("total_fills"), 0.0))
+
+    ws = ov.get("worker_status") if isinstance(ov.get("worker_status"), dict) else {}
+    jobs = [j for j in (ws.get("jobs") or []) if isinstance(j, dict)]
+    failed_jobs = sum(1 for j in jobs if str(j.get("state") or "").lower() in ("failed", "error"))
+
+    c1_pass = ap_days >= 14.0
+    c2_pass = tot_closed >= 5 and hit_rate_pct >= 60.0
+    c3_pass = ap_eq >= ap_start and ap_dd_pct < 3.0
+    c4_pass = f2c_val is not None and f2c_val <= 0.50 and ap_pace > 0.0
+    c5_pass = alo_fill >= 85.0 and total_fills >= 20
+    c6_pass = len(jobs) >= 1 and failed_jobs == 0
+
+    criteria = [
+        {
+            "id": "observation_days",
+            "label_en": "Continuous Observation Window",
+            "label_ru": "Непрерывное наблюдение",
+            "target_en": ">= 14 days",
+            "target_ru": ">= 14 дней",
+            "actual_en": f"{ap_days:.1f} days",
+            "actual_ru": f"{ap_days:.1f} дн.",
+            "passed": c1_pass,
+            "progress_pct": round(min(100.0, max(0.0, ap_days / 14.0 * 100.0)), 1),
+        },
+        {
+            "id": "closed_hit_rate",
+            "label_en": "Closed-Deal Payback Hit-Rate",
+            "label_ru": "Окупаемость закрытых сделок",
+            "target_en": ">= 60% (>= 5 deals)",
+            "target_ru": ">= 60% (>= 5 сделок)",
+            "actual_en": f"{tot_paid}/{tot_closed} ({hit_rate_pct:.0f}%)" if tot_closed > 0 else "0/0 deals",
+            "actual_ru": f"{tot_paid}/{tot_closed} ({hit_rate_pct:.0f}%)" if tot_closed > 0 else "0/0 сделок",
+            "passed": c2_pass,
+            "progress_pct": round(
+                min(100.0, max(0.0, (min(tot_closed, 5) / 5.0 * 40.0) + (min(hit_rate_pct, 60.0) / 60.0 * 60.0)))
+                if tot_closed > 0
+                else 0.0,
+                1,
+            ),
+        },
+        {
+            "id": "autopilot_surplus_dd",
+            "label_en": "Autopilot Net Surplus & MaxDD",
+            "label_ru": "Плюс Автопилота и просадка",
+            "target_en": f">= ${ap_start:,.0f} & DD < 3%",
+            "target_ru": f">= ${ap_start:,.0f} и DD < 3%",
+            "actual_en": f"${ap_eq:,.2f} ({ap_net_pct:+.2f}%)",
+            "actual_ru": f"${ap_eq:,.2f} ({ap_net_pct:+.2f}%)",
+            "passed": c3_pass,
+            "progress_pct": 100.0 if c3_pass else round(max(0.0, min(95.0, (ap_eq / max(ap_start, 1.0)) * 95.0)), 1),
+        },
+        {
+            "id": "fee_to_carry",
+            "label_en": "Fee Churn vs Carry Ratio",
+            "label_ru": "Комиссии к доходу кэри",
+            "target_en": "<= 0.50x & +carry",
+            "target_ru": "<= 0.50x и +кэри",
+            "actual_en": (
+                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/d)" if f2c_val is not None else f"No carry ({_fmt_signed_usd(ap_pace)}/d)"
+            ),
+            "actual_ru": (
+                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/дн)" if f2c_val is not None else f"Нет кэри ({_fmt_signed_usd(ap_pace)}/дн)"
+            ),
+            "passed": c4_pass,
+            "progress_pct": (
+                100.0
+                if c4_pass
+                else (round(min(90.0, max(10.0, 0.50 / max(f2c_val, 0.50) * 100.0)), 1) if (f2c_val is not None and ap_pace > 0) else 0.0)
+            ),
+        },
+        {
+            "id": "testnet_alo_quality",
+            "label_en": "Testnet ALO Fill Quality",
+            "label_ru": "Качество ALO на Testnet",
+            "target_en": ">= 85% (>= 20 fills)",
+            "target_ru": ">= 85% (>= 20 сделок)",
+            "actual_en": f"{alo_fill:.1f}% ({total_fills} fills)",
+            "actual_ru": f"{alo_fill:.1f}% ({total_fills} филл.)",
+            "passed": c5_pass,
+            "progress_pct": round(min(100.0, max(0.0, alo_fill / 85.0 * 100.0)) if total_fills > 0 else 0.0, 1),
+        },
+        {
+            "id": "worker_reliability",
+            "label_en": "Worker & Pipeline Reliability",
+            "label_ru": "Стабильность воркера",
+            "target_en": "0 failed jobs",
+            "target_ru": "0 упавших задач",
+            "actual_en": f"{failed_jobs}/{len(jobs)} failed" if jobs else "No worker telemetry",
+            "actual_ru": f"{failed_jobs}/{len(jobs)} ошибок" if jobs else "Нет телеметрии воркера",
+            "passed": c6_pass,
+            "progress_pct": 100.0 if c6_pass else 0.0,
+        },
+    ]
+
+    passed_count = sum(1 for c in criteria if c["passed"])
+    total_count = len(criteria)
+    ready = passed_count == total_count
+    readiness_pct = round((passed_count / max(total_count, 1)) * 100.0, 1)
+    return {
+        "ready_for_mainnet": ready,
+        "passed_count": passed_count,
+        "total_count": total_count,
+        "readiness_pct": readiness_pct,
+        "summary_en": (
+            "All 6 Mainnet Go-Live gates passed — ready for supervised Mainnet review."
+            if ready
+            else f"{passed_count}/{total_count} gates passed — keep accumulating paper & Testnet evidence before Mainnet."
+        ),
+        "summary_ru": (
+            "Все 6 критериев допуска пройдены — система готова к проверке перед запуском на Mainnet."
+            if ready
+            else f"Пройдено {passed_count} из {total_count} критериев — продолжаем набор статистики на Paper и Testnet."
+        ),
+        "criteria": criteria,
+    }
+
+
 def format_payback_telegram_digest(
     payback_payload: dict[str, Any],
     overview: dict[str, Any] | None = None,
@@ -1834,6 +1978,7 @@ def build_payback_payload(
         tn_tag=tn_tag,
     )
     boros_locks = _build_boros_locks(ov, sp_pos_list)
+    go_live_gate = _build_go_live_gate(strategies, closed_summary, churn_detectors, ov)
 
     return {
         "generated_at_utc": now.strftime("%Y-%m-%d %H:%M UTC"),
@@ -1844,4 +1989,5 @@ def build_payback_payload(
         "closed_summary": closed_summary,
         "recent_closed_deals": recent_closed_deals,
         "boros_locks": boros_locks,
+        "go_live_gate": go_live_gate,
     }

@@ -1349,6 +1349,12 @@ def render_prometheus_metrics(
                 help_text="Percentage of total fee budget recovered by earned carry (0-100)",
                 labels=pb_lbl,
             )
+            b.emit(
+                "hl_payback_reserve_notional_usd",
+                pb_st.get("reserve_notional_usd"),
+                help_text="Idle capital swept into HLP reserve USD for strategy",
+                labels=pb_lbl,
+            )
             if pb_st.get("eta_breakeven_days") is not None:
                 b.emit(
                     "hl_payback_eta_days",
@@ -1356,6 +1362,29 @@ def render_prometheus_metrics(
                     help_text="Estimated days to breakeven at current net carry pace",
                     labels=pb_lbl,
                 )
+        for ch_row in pb_doc.get("churn_detectors") or []:
+            if isinstance(ch_row, dict) and ch_row.get("strategy_id") and ch_row.get("fee_to_carry_ratio") is not None:
+                b.emit(
+                    "hl_payback_fee_to_carry_ratio",
+                    ch_row.get("fee_to_carry_ratio"),
+                    help_text="Fee burn to gross carry ratio for strategy",
+                    labels={"strategy": str(ch_row["strategy_id"])},
+                )
+        for cs_row in pb_doc.get("closed_summary") or []:
+            if isinstance(cs_row, dict) and cs_row.get("strategy_id") and cs_row.get("payback_hit_rate_pct") is not None:
+                b.emit(
+                    "hl_payback_closed_hit_rate_pct",
+                    cs_row.get("payback_hit_rate_pct"),
+                    help_text="Share of closed round-trips that covered entry + exit fees (%)",
+                    labels={"strategy": str(cs_row["strategy_id"])},
+                )
+        gl_gate = pb_doc.get("go_live_gate")
+        if isinstance(gl_gate, dict) and gl_gate.get("readiness_pct") is not None:
+            b.emit(
+                "hl_payback_golive_readiness_pct",
+                gl_gate.get("readiness_pct"),
+                help_text="Mainnet Go-Live Gate readiness percentage across objective criteria (0-100)",
+            )
 
     b.emit("hl_desk_total_paper_equity_usd", round(total_paper_eq, 2), help_text="Sum of standalone paper sleeve equities USD (excludes Master Vault wrapper)")
     b.emit("hl_desk_total_open_positions", total_open_pos, help_text="Total open positions across all active strategies")

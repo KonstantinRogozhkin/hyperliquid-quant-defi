@@ -66,6 +66,15 @@ python3 scripts/ops/cutover_local_crons_to_dokploy.py --public-url https://hl-qu
 # Пересборка автономного 6-вкладочного HTML-дашборда
 make dashboard
 
+# Исторический A/B бэктест Spot+Perp (Baseline vs 7d-фильтр + HLP Auto-Sweep) за 60 дней
+.venv/bin/python scripts/analytics/run_hl_spot_perp_backtest.py --coins BTC,ETH,SOL,HYPE,PAXG,ZEC --days 60
+
+# Ручная отправка утреннего Telegram-дайджеста окупаемости (в проде уходит автоматически >= 08:00 UTC)
+.venv/bin/python scripts/analytics/run_hl_payback_digest.py
+
+# Ротируемый .tar.gz бэкап накопленных леджеров data/ (хранит последние 14 архивов)
+.venv/bin/python scripts/ops/backup_hl_data.py --keep 14
+
 # Синхронизация docs/wiki/*.md -> GitHub Wiki
 zsh scripts/ops/publish_wiki.sh
 ```

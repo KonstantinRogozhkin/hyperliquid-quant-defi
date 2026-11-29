@@ -264,3 +264,23 @@ groups:
         annotations:
           summary: "On-chain event watcher stale (> 45 min, cadence 15m) or snapshot missing"
           description: "hl_onchain_events/latest_snapshot.json has not refreshed for > 45 minutes; H2/H5/H6 on-chain alerts are blind. Check the onchain_events job."
+
+      - alert: HLPaybackFeeChurnHigh
+        expr: hl_payback_fee_to_carry_ratio > 1.2
+        for: 24h
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Strategy fee churn exceeds live carry (>1.2x) for 24h on {{ $labels.strategy }}"
+          description: "hl_payback_fee_to_carry_ratio for {{ $labels.strategy }} has stayed above 1.2x for 24h; inspect rotation frequency and min-hold filters."
+
+      - alert: HLPaybackNegativeCarryVelocity
+        expr: hl_payback_net_carry_per_day_usd{strategy="autopilot"} < 0
+        for: 12h
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Autopilot net carry velocity is negative (< $0/day) for 12h"
+          description: "Autopilot daily carry minus management fee has been negative for >12h; verify HLP reserve sweep and active market-neutral sleeves."
