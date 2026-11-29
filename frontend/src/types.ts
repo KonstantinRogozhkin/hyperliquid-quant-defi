@@ -408,6 +408,16 @@ export interface OverviewPayload {
     closed_pairs_count: number;
     payback_achieved_count: number;
   } | null;
+  cex_dex_paper?: {
+    starting_capital_usd: number;
+    equity_usd: number;
+    return_pct: number;
+    cum_funding_usd: number;
+    cum_basis_mtm_usd: number;
+    cum_costs_usd: number;
+    positions?: Record<string, unknown>;
+    risk_telemetry?: Record<string, unknown>;
+  } | null;
   cross_dex_all?: CrossDexOpp[];
   onchain_events?: {
     observed_at_utc: string;

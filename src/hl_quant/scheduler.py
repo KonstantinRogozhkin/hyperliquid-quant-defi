@@ -202,6 +202,14 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--telegram")
         return cmd
 
+    def _cex_dex_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_cex_dex_paper"),
+        ]
+
     def _frontier_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
             py,
@@ -397,6 +405,19 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_testnet_exec_cmd,
             is_enabled=_testnet_exec_enabled,
             has_required_credentials=_testnet_exec_creds,
+        ),
+        JobSpec(
+            name="cex_dex_paper",
+            description="HL x OKX/Bybit/Binance Multi-Venue Paper Tick (4h :14)",
+            cron_expr="14 */4 * * *",
+            minutes=(14,),
+            hours=four_hour,
+            timeout_s=240,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_cex_dex_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
         ),
         JobSpec(
             name="cross_dex_paper",

@@ -14,10 +14,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import httpx
 import pandas as pd
+
+from hl_quant import cross_dex_scanner as cds
 
 from hl_quant.hyperliquid import (
     RETRYABLE_STATUS,
@@ -564,3 +566,240 @@ def _check_window(start_ms: int, end_ms: int, observed_ms: int) -> None:
         raise CexDataError(f"invalid window {start_ms}..{end_ms}")
     if end_ms > observed_ms:
         raise CexDataError("window end is in the future; history must end at or before now")
+
+
+def _parse_book_levels(
+    raw_levels: Any,
+    *,
+    px_scale: float = 1.0,
+) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    if not isinstance(raw_levels, list):
+        return out
+    for lvl in raw_levels:
+        if not isinstance(lvl, (list, tuple)) or len(lvl) < 2:
+            continue
+        px = _pos_float(lvl[0]) * px_scale
+        sz = _pos_float(lvl[1]) / px_scale if px_scale > 0 else 0.0
+        if px > 0.0 and sz > 0.0:
+            out.append((px, sz))
+    return out
+
+
+def fetch_binance_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live USD-M perpetual quotes & 1h-normalized funding from Binance Futures."""
+    prem_r = client.get(f"{BINANCE_FAPI}/fapi/v1/premiumIndex")
+    prem_r.raise_for_status()
+    prem_rows = prem_r.json() if isinstance(prem_r.json(), list) else []
+    vol_map: dict[str, float] = {}
+    try:
+        t24_r = client.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr")
+        if t24_r.status_code == 200 and isinstance(t24_r.json(), list):
+            for row in t24_r.json():
+                if isinstance(row, dict) and row.get("symbol"):
+                    vol_map[str(row["symbol"])] = _pos_float(row.get("quoteVolume"))
+    except Exception:
+        pass
+    out: dict[str, cds.DexMarketQuote] = {}
+    for item in prem_rows:
+        if not isinstance(item, dict):
+            continue
+        raw_sym = str(item.get("symbol") or "").strip()
+        if not raw_sym.endswith("USDT"):
+            continue
+        base_raw = raw_sym[:-4]
+        coin = cds._normalize_coin(base_raw)
+        if not coin:
+            continue
+        mark = _pos_float(item.get("markPrice"))
+        if mark <= 0.0:
+            continue
+        interval_h = max(1.0, _pos_float(item.get("fundingIntervalHours")) or 8.0)
+        try:
+            rate_raw = float(item.get("lastFundingRate") or 0.0)
+        except (TypeError, ValueError):
+            rate_raw = 0.0
+        rate_h = rate_raw / interval_h
+        out[coin] = cds.DexMarketQuote(
+            dex="binance",
+            coin=coin,
+            raw_symbol=raw_sym,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+            day_vol_usd=vol_map.get(raw_sym, 0.0),
+            oi_usd=0.0,
+            spread_bps=None,
+        )
+    return out
+
+
+def fetch_binance_l2_book(
+    client: httpx.Client,
+    raw_symbol: str,
+    *,
+    limit: int = 20,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    resp = client.get(f"{BINANCE_FAPI}/fapi/v1/depth", params={"symbol": raw_symbol, "limit": int(limit)})
+    resp.raise_for_status()
+    data = resp.json() or {}
+    return _parse_book_levels(data.get("bids")), _parse_book_levels(data.get("asks"))
+
+
+def fetch_bybit_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live linear perpetual quotes & 1h-normalized funding from Bybit v5."""
+    resp = client.get(f"{BYBIT_API}/v5/market/tickers", params={"category": "linear"})
+    resp.raise_for_status()
+    rows = _bybit_list(resp.json(), "tickers")
+    out: dict[str, cds.DexMarketQuote] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        raw_sym = str(item.get("symbol") or "").strip()
+        if not raw_sym.endswith("USDT"):
+            continue
+        coin = cds._normalize_coin(raw_sym[:-4])
+        if not coin:
+            continue
+        mark = _pos_float(item.get("markPrice")) or _pos_float(item.get("lastPrice"))
+        if mark <= 0.0:
+            continue
+        interval_h = max(1.0, _pos_float(item.get("fundingIntervalHour")) or 8.0)
+        try:
+            rate_raw = float(item.get("fundingRate") or 0.0)
+        except (TypeError, ValueError):
+            rate_raw = 0.0
+        rate_h = rate_raw / interval_h
+        bid = _pos_float(item.get("bid1Price"))
+        ask = _pos_float(item.get("ask1Price"))
+        sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+        out[coin] = cds.DexMarketQuote(
+            dex="bybit",
+            coin=coin,
+            raw_symbol=raw_sym,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+            day_vol_usd=_pos_float(item.get("turnover24h")),
+            oi_usd=_pos_float(item.get("openInterestValue")),
+            spread_bps=sp_bps,
+        )
+    return out
+
+
+def fetch_bybit_l2_book(
+    client: httpx.Client,
+    raw_symbol: str,
+    *,
+    limit: int = 25,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    resp = client.get(
+        f"{BYBIT_API}/v5/market/orderbook",
+        params={"category": "linear", "symbol": raw_symbol, "limit": int(limit)},
+    )
+    resp.raise_for_status()
+    res = (resp.json() or {}).get("result") or {}
+    return _parse_book_levels(res.get("b")), _parse_book_levels(res.get("a"))
+
+
+def fetch_okx_live_quotes(
+    client: httpx.Client,
+    *,
+    coins: Iterable[str] | None = None,
+    max_funding_requests: int = 25,
+) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live SWAP quotes & 1h-normalized funding from OKX."""
+    resp = client.get(f"{OKX_API}/api/v5/market/tickers", params={"instType": "SWAP"})
+    resp.raise_for_status()
+    rows = _okx_data(resp.json(), "tickers")
+    want = {str(c) for c in coins} if coins is not None else None
+    candidates: list[tuple[str, str, dict[str, Any], float]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        inst_id = str(item.get("instId") or "").strip()
+        if not inst_id.endswith("-USDT-SWAP"):
+            continue
+        base_raw = inst_id.split("-", 1)[0]
+        coin = cds._normalize_coin(base_raw)
+        if not coin or (want is not None and coin not in want):
+            continue
+        scale = okx_price_scale(inst_id, hl_coin=coin)
+        last_px = _pos_float(item.get("last")) * scale
+        if last_px <= 0.0:
+            continue
+        vol_usd = _pos_float(item.get("volCcy24h")) * last_px / scale if scale > 0 else 0.0
+        candidates.append((coin, inst_id, item, vol_usd))
+
+    candidates.sort(key=lambda x: -x[3])
+    out: dict[str, cds.DexMarketQuote] = {}
+    for coin, inst_id, item, vol_usd in candidates[: max(1, int(max_funding_requests))]:
+        try:
+            fr_r = client.get(f"{OKX_API}/api/v5/public/funding-rate", params={"instId": inst_id})
+            fr_rows = _okx_data(fr_r.json(), "funding-rate") if fr_r.status_code == 200 else []
+        except Exception:
+            fr_rows = []
+        if not fr_rows or not isinstance(fr_rows[0], dict):
+            continue
+        f_row = fr_rows[0]
+        try:
+            rate_raw = float(f_row.get("fundingRate") or 0.0)
+        except (TypeError, ValueError):
+            rate_raw = 0.0
+        f_ts = _pos_float(f_row.get("fundingTime"))
+        n_ts = _pos_float(f_row.get("nextFundingTime"))
+        interval_h = max(1.0, (n_ts - f_ts) / 3_600_000.0) if (n_ts > f_ts > 0.0) else 8.0
+        rate_h = rate_raw / interval_h
+        scale = okx_price_scale(inst_id, hl_coin=coin)
+        bid = _pos_float(item.get("bidPx")) * scale
+        ask = _pos_float(item.get("askPx")) * scale
+        mark = 0.5 * (bid + ask) if (bid > 0.0 and ask >= bid) else _pos_float(item.get("last")) * scale
+        sp_bps = ((ask - bid) / mark * 1e4) if (bid > 0.0 and ask >= bid and mark > 0.0) else None
+        out[coin] = cds.DexMarketQuote(
+            dex="okx",
+            coin=coin,
+            raw_symbol=inst_id,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+            day_vol_usd=vol_usd,
+            oi_usd=0.0,
+            spread_bps=sp_bps,
+        )
+    return out
+
+
+def fetch_okx_l2_book(
+    client: httpx.Client,
+    inst_id: str,
+    *,
+    hl_coin: str | None = None,
+    sz: int = 20,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    resp = client.get(f"{OKX_API}/api/v5/market/books", params={"instId": inst_id, "sz": int(sz)})
+    resp.raise_for_status()
+    rows = _okx_data(resp.json(), "books")
+    if not rows or not isinstance(rows[0], dict):
+        return [], []
+    scale = okx_price_scale(inst_id, hl_coin=hl_coin)
+    return (
+        _parse_book_levels(rows[0].get("bids"), px_scale=scale),
+        _parse_book_levels(rows[0].get("asks"), px_scale=scale),
+    )
+
+
+def fetch_cex_l2_book(
+    client: httpx.Client,
+    venue: str,
+    raw_symbol: str,
+    *,
+    hl_coin: str | None = None,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    v = str(venue or "").strip().lower()
+    if v == "binance":
+        return fetch_binance_l2_book(client, raw_symbol)
+    if v == "bybit":
+        return fetch_bybit_l2_book(client, raw_symbol)
+    if v == "okx":
+        return fetch_okx_l2_book(client, raw_symbol, hl_coin=hl_coin)
+    raise ValueError(f"unsupported CEX venue: {venue}")

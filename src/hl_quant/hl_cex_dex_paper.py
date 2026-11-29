@@ -1,0 +1,604 @@
+"""Read-only Multi-Venue CEX x DEX Paper Tracker: Hyperliquid x {OKX, Bybit, Binance}.
+
+Zero API keys, zero live orders. Modeled on Neutral Trade's Velox *Delta Neutral Arbitrage*
+book: low-leverage dual-leg funding & basis arbitrage across Hyperliquid and major CEX linear
+perps with a strict <= 25% single-CEX-venue concentration cap, L2 depth VWAP entry checks,
+persistence gating, and Bounded NAV Sanity Guard.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import time
+from typing import Any
+
+import httpx
+import pandas as pd
+
+from hl_quant import cex_perp_public as cex
+from hl_quant import cross_dex_scanner as cds
+from hl_quant.persistence_clock import advance_streak, streak_count, update_streak_map
+
+NAV_GUARD_CONFIRM_MS = 3_600_000
+CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance")
+VENUE_DISPLAY: dict[str, str] = {
+    "hyperliquid": "Hyperliquid",
+    "okx": "OKX",
+    "bybit": "Bybit",
+    "binance": "Binance",
+}
+
+
+def _f(v: object, default: float = 0.0) -> float:
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    new_df = pd.DataFrame(rows)
+    if path.is_file():
+        old = pd.read_parquet(path)
+        combined = pd.concat([old, new_df], ignore_index=True)
+    else:
+        combined = new_df
+    tmp = path.with_suffix(".tmp.parquet")
+    combined.to_parquet(tmp, index=False)
+    tmp.replace(path)
+
+
+@dataclass(frozen=True, slots=True)
+class CexDexPaperConfig:
+    starting_capital_usd: float = 100_000.0
+    max_slots: int = 8
+    slot_notional_usd: float = 8_000.0  # per leg -> $16k gross per pair
+    per_leg_leverage: float = 2.0  # $4k/leg = $8k margin locked per $8k/leg pair
+    max_single_cex_venue_share: float = 0.25  # Velox-style <= 25% equity on any single CEX
+    min_cash_buffer_share: float = 0.10
+    min_day_vol_usd: float = 2_000_000.0
+    entry_apr_pct: float = 12.0
+    exit_apr_pct: float = 3.5
+    hard_flip_apr_pct: float = -10.0
+    min_persistence_ticks: int = 2
+    min_streak_spacing_hours: float = 3.5
+    min_hold_hours_before_soft_exit: float = 8.0
+    max_l2_slip_bps: float = 4.0
+    min_exec_basis_bps: float = -3.0
+    max_book_mark_divergence_bps: float = 6.0
+    max_tick_nav_jump_pct: float = 6.0
+    max_missing_ticks: int = 3
+    use_maker_fees: bool = False
+    hl_taker_fee_bps: float = 4.5
+    cex_taker_fee_bps: float = 5.0
+    hl_maker_fee_bps: float = 1.5
+    cex_maker_fee_bps: float = 2.0
+    rebalance_drag_bps: float = 1.0
+
+    @property
+    def one_way_hl_bps(self) -> float:
+        return self.hl_maker_fee_bps if self.use_maker_fees else self.hl_taker_fee_bps
+
+    @property
+    def one_way_cex_bps(self) -> float:
+        return self.cex_maker_fee_bps if self.use_maker_fees else self.cex_taker_fee_bps
+
+    @property
+    def one_way_total_bps(self) -> float:
+        return self.one_way_hl_bps + self.one_way_cex_bps + self.rebalance_drag_bps
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, Any]:
+    if state_path.is_file():
+        st = json.loads(state_path.read_text(encoding="utf-8"))
+        st.setdefault("positions", {})
+        st.setdefault("spread_streaks", {})
+        st.setdefault("nav_guard_triggers", 0)
+        st.setdefault("nav_guard_triggered", False)
+        st.setdefault("nav_guard_reason", "")
+        st.setdefault("nav_guard_pending_ms", None)
+        st.setdefault("nav_guard_pending_ret_pct", None)
+        st.setdefault("last_clamped_ms", 0)
+        st.setdefault("free_cash_usd", float(st.get("equity_usd", cfg.starting_capital_usd)))
+        return st
+    return {
+        "starting_capital_usd": cfg.starting_capital_usd,
+        "equity_usd": cfg.starting_capital_usd,
+        "share_price": 1.0,
+        "return_pct": 0.0,
+        "free_cash_usd": cfg.starting_capital_usd,
+        "cum_funding_usd": 0.0,
+        "cum_basis_mtm_usd": 0.0,
+        "cum_costs_usd": 0.0,
+        "last_tick_ms": 0,
+        "last_clamped_ms": 0,
+        "positions": {},
+        "spread_streaks": {},
+        "closed_pairs_count": 0,
+        "payback_achieved_count": 0,
+        "nav_guard_triggers": 0,
+        "nav_guard_triggered": False,
+        "nav_guard_reason": "",
+        "nav_guard_pending_ms": None,
+        "nav_guard_pending_ret_pct": None,
+    }
+
+
+def _compute_30d_leverage_stats(ticks_path: Path, cur_lev: float, now_ms: int) -> tuple[float, float]:
+    vals = [cur_lev]
+    if ticks_path.is_file():
+        try:
+            df = pd.read_parquet(ticks_path)
+            if not df.empty and "gross_leverage" in df.columns and "tick_ms" in df.columns:
+                cutoff = now_ms - 30 * 24 * 3_600_000
+                recent = df[df["tick_ms"] >= cutoff]["gross_leverage"].dropna().astype(float).tolist()
+                vals = recent + [cur_lev]
+        except Exception:
+            pass
+    return round(sum(vals) / len(vals), 3), round(max(vals), 3)
+
+
+def run_cex_dex_paper_tick(
+    client: httpx.Client | None = None,
+    *,
+    state_dir: Path,
+    cfg: CexDexPaperConfig = CexDexPaperConfig(),
+    now_ms: int | None = None,
+    hl_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    cex_quotes_by_venue: dict[str, dict[str, cds.DexMarketQuote]] | None = None,
+    book_fetcher: Any = None,
+) -> dict[str, Any]:
+    """Run one idempotent CEX x DEX paper tick across Hyperliquid x {OKX, Bybit, Binance}."""
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state_path = state_dir / "state.json"
+    ticks_path = state_dir / "ticks.parquet"
+    trades_path = state_dir / "trades.parquet"
+    snap_path = state_dir / "snapshot.json"
+    state = _load_or_init_state(state_path, cfg)
+
+    prev_ms = int(state.get("last_tick_ms", 0) or 0)
+    last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
+    same_prev_hour = prev_ms > 0 and (
+        ts_ms <= prev_ms
+        or (ts_ms // 3_600_000) == (prev_ms // 3_600_000)
+        or (ts_ms - prev_ms) < 60_000
+    )
+    same_clamped_hour = (
+        bool(state.get("nav_guard_pending_ms"))
+        and last_clamped_ms > 0
+        and (
+            ts_ms <= last_clamped_ms
+            or (ts_ms // 3_600_000) == (last_clamped_ms // 3_600_000)
+            or (ts_ms - last_clamped_ms) < 60_000
+        )
+    )
+    if same_prev_hour or same_clamped_hour:
+        return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
+
+    own_client = client is None and (hl_quotes is None or cex_quotes_by_venue is None or book_fetcher is None)
+    http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
+    try:
+        if hl_quotes is None:
+            assert http_client is not None
+            hl_map = cds.fetch_hyperliquid_quotes(http_client)
+        else:
+            hl_map = dict(hl_quotes)
+
+        if cex_quotes_by_venue is None:
+            assert http_client is not None
+            cex_maps: dict[str, dict[str, cds.DexMarketQuote]] = {}
+            for v, fn in (
+                ("binance", cex.fetch_binance_live_quotes),
+                ("bybit", cex.fetch_bybit_live_quotes),
+                ("okx", lambda c: cex.fetch_okx_live_quotes(c, coins=hl_map.keys())),
+            ):
+                try:
+                    cex_maps[v] = fn(http_client)
+                except Exception:
+                    cex_maps[v] = {}
+        else:
+            cex_maps = {str(k).lower(): dict(v) for k, v in cex_quotes_by_venue.items()}
+
+        def _default_book(venue: str, coin_or_sym: str, coin: str = "") -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+            assert http_client is not None
+            if venue == "hyperliquid":
+                return cds.fetch_dex_l2_book(http_client, "hyperliquid", coin_or_sym)
+            return cex.fetch_cex_l2_book(http_client, venue, coin_or_sym, hl_coin=coin or None)
+
+        get_book = book_fetcher or _default_book
+
+        # Build candidate pairs per coin across all CEX venues
+        candidates: list[dict[str, Any]] = []
+        pair_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        for coin, hl_q in hl_map.items():
+            if hl_q.day_vol_usd < cfg.min_day_vol_usd:
+                continue
+            for v in CEX_VENUES:
+                cq = (cex_maps.get(v) or {}).get(coin)
+                if cq is None or cq.day_vol_usd < cfg.min_day_vol_usd:
+                    continue
+                # Long CEX, Short HL when HL funding > CEX funding; else Short CEX, Long HL
+                diff_apr = hl_q.funding_apr_pct - cq.funding_apr_pct
+                short_hl = diff_apr >= 0.0
+                hl_sign = -1.0 if short_hl else 1.0
+                spread_apr = abs(diff_apr)
+                row = {
+                    "coin": coin,
+                    "cex_venue": v,
+                    "cex_raw_symbol": cq.raw_symbol,
+                    "hl_sign": hl_sign,
+                    "short_hl": short_hl,
+                    "direction": f"Long {v.upper()} / Short HL" if short_hl else f"Short {v.upper()} / Long HL",
+                    "hl_apr_pct": round(hl_q.funding_apr_pct, 2),
+                    "cex_apr_pct": round(cq.funding_apr_pct, 2),
+                    "spread_apr_pct": round(spread_apr, 2),
+                    "hl_mark_px": hl_q.mark_px,
+                    "cex_mark_px": cq.mark_px,
+                    "hl_vol_usd": hl_q.day_vol_usd,
+                    "cex_vol_usd": cq.day_vol_usd,
+                }
+                candidates.append(row)
+                pair_by_key[(coin, v)] = row
+
+        candidates.sort(key=lambda r: -r["spread_apr_pct"])
+
+        dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
+        dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
+        prev_equity = float(state.get("equity_usd", cfg.starting_capital_usd))
+        free_cash_prev = float(state.get("free_cash_usd", prev_equity))
+        free_cash = free_cash_prev
+        positions: dict[str, dict[str, Any]] = state.get("positions") or {}
+        positions_backup = {k: dict(v) for k, v in positions.items()}
+        spread_streaks: dict[str, Any] = state.get("spread_streaks") or {}
+        trade_rows: list[dict[str, Any]] = []
+
+        tick_funding_usd = 0.0
+        tick_basis_mtm_usd = 0.0
+        tick_costs_usd = 0.0
+        nav_guard_triggered = False
+        nav_guard_reason = ""
+
+        # 1. Mark-to-market open positions & accrue directional funding
+        for coin, pos in positions.items():
+            v = str(pos.get("cex_venue") or "")
+            hl_q = hl_map.get(coin)
+            cq = (cex_maps.get(v) or {}).get(coin)
+            if hl_q is None or cq is None:
+                continue
+            pos["missing_quote_ticks"] = 0
+            pos.pop("missing_streak", None)
+            p_start = int(pos.get("last_accrual_ms") or prev_ms)
+            pos_dt_h = max(0.0, min(dt_cap_h, (ts_ms - p_start) / 3_600_000.0)) if p_start > 0 else dt_hours
+            pos["last_accrual_ms"] = ts_ms
+
+            hl_sign = _f(pos.get("hl_sign"), -1.0)
+            p0_hl = _f(pos.get("last_hl_px"), hl_q.mark_px)
+            p0_cex = _f(pos.get("last_cex_px"), cq.mark_px)
+            hl_ntl = _f(pos.get("hl_notional_usd"), _f(pos.get("leg_notional_usd")))
+            cex_ntl = _f(pos.get("cex_notional_usd"), _f(pos.get("leg_notional_usd")))
+            hl_pnl = hl_sign * hl_ntl * ((hl_q.mark_px - p0_hl) / p0_hl) if p0_hl > 0 else 0.0
+            cex_pnl = (-hl_sign) * cex_ntl * ((cq.mark_px - p0_cex) / p0_cex) if p0_cex > 0 else 0.0
+            basis_pnl = hl_pnl + cex_pnl
+
+            live_dir_apr = hl_sign * (cq.funding_apr_pct - hl_q.funding_apr_pct)
+            # Note: hl_sign == -1 means short HL (earns +hl_apr, pays +cex_apr -> -1*(cex-hl) = hl-cex)
+            live_dir_rate_h = hl_sign * (cq.funding_rate_h - hl_q.funding_rate_h)
+            avg_ntl = 0.5 * (hl_ntl + cex_ntl)
+            fund_pnl = avg_ntl * live_dir_rate_h * pos_dt_h
+
+            pos["last_hl_px"] = hl_q.mark_px
+            pos["last_cex_px"] = cq.mark_px
+            pos["hl_notional_usd"] = round(max(1.0, hl_ntl * (hl_q.mark_px / p0_hl)) if p0_hl > 0 else hl_ntl, 4)
+            pos["cex_notional_usd"] = round(max(1.0, cex_ntl * (cq.mark_px / p0_cex)) if p0_cex > 0 else cex_ntl, 4)
+            pos["hl_margin_usd"] = round(max(0.0, _f(pos.get("hl_margin_usd")) + hl_pnl + (hl_sign * hl_ntl * hl_q.funding_rate_h * pos_dt_h)), 4)
+            pos["cex_margin_usd"] = round(max(0.0, _f(pos.get("cex_margin_usd")) + cex_pnl + ((-hl_sign) * cex_ntl * cq.funding_rate_h * pos_dt_h)), 4)
+            pos["margin_locked_usd"] = round(pos["hl_margin_usd"] + pos["cex_margin_usd"], 4)
+            pos["hours_held"] = round(_f(pos.get("hours_held")) + pos_dt_h, 2)
+            pos["live_spread_apr_pct"] = round(live_dir_apr, 2)
+            pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
+            pos["cum_basis_mtm_usd"] = round(_f(pos.get("cum_basis_mtm_usd")) + basis_pnl, 4)
+            pos["net_pnl_usd"] = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - _f(pos.get("cum_cost_usd")), 4)
+            tick_funding_usd += fund_pnl
+            tick_basis_mtm_usd += basis_pnl
+
+        # 2. Bounded NAV Sanity Guard
+        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd
+        raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
+        pending_raw = state.get("nav_guard_pending_ms")
+        nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
+        pending_ret_raw = state.get("nav_guard_pending_ret_pct")
+        nav_guard_pending_ret: float | None = float(pending_ret_raw) if pending_ret_raw is not None else None
+        jump_exceeded = (
+            prev_equity > 0
+            and cfg.max_tick_nav_jump_pct > 0.0
+            and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct
+        )
+        if jump_exceeded and nav_guard_pending is not None and ts_ms - nav_guard_pending >= NAV_GUARD_CONFIRM_MS:
+            confirmed = nav_guard_pending_ret is None or (
+                (raw_ret_pct * nav_guard_pending_ret) > 0.0
+                and abs(raw_ret_pct - nav_guard_pending_ret)
+                <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+            )
+            if confirmed:
+                nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% persisted; accepted"
+                jump_exceeded = False
+                nav_guard_pending = None
+                nav_guard_pending_ret = None
+            else:
+                nav_guard_pending = ts_ms
+                nav_guard_pending_ret = round(raw_ret_pct, 6)
+        elif not jump_exceeded:
+            nav_guard_pending = None
+            nav_guard_pending_ret = None
+        if jump_exceeded:
+            if nav_guard_pending is None:
+                nav_guard_pending = ts_ms
+            if nav_guard_pending_ret is None:
+                nav_guard_pending_ret = round(raw_ret_pct, 6)
+            nav_guard_triggered = True
+            nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% exceeded +/-{cfg.max_tick_nav_jump_pct:.1f}% guard"
+            state["nav_guard_triggers"] = int(state.get("nav_guard_triggers", 0)) + 1
+            positions = positions_backup
+            free_cash = free_cash_prev
+            tick_funding_usd = 0.0
+            tick_basis_mtm_usd = 0.0
+
+        # 3. Evaluate exits
+        closed_this_tick: set[str] = set()
+        if not nav_guard_triggered:
+            for coin in list(positions.keys()):
+                pos = positions[coin]
+                v = str(pos.get("cex_venue") or "")
+                hl_q = hl_map.get(coin)
+                cq = (cex_maps.get(v) or {}).get(coin)
+                exit_reason = ""
+                if hl_q is None or cq is None:
+                    if hl_map and (cex_maps.get(v) or {}):
+                        pos["missing_streak"] = advance_streak(
+                            pos.get("missing_streak", pos.get("missing_quote_ticks", 0)),
+                            qualifies=True,
+                            now_ms=ts_ms,
+                            min_spacing_hours=cfg.min_streak_spacing_hours,
+                        )
+                        miss = streak_count(pos["missing_streak"])
+                        pos["missing_quote_ticks"] = miss
+                        if miss >= cfg.max_missing_ticks:
+                            exit_reason = "missing_market"
+                else:
+                    live_apr = _f(pos.get("live_spread_apr_pct"))
+                    if live_apr <= cfg.hard_flip_apr_pct:
+                        exit_reason = f"hard_flip({live_apr:+.1f}%)"
+                    elif live_apr < cfg.exit_apr_pct and _f(pos.get("hours_held")) >= cfg.min_hold_hours_before_soft_exit:
+                        exit_reason = f"carry_decay({live_apr:+.1f}%)"
+
+                if exit_reason:
+                    leg_ntl = 0.5 * (_f(pos.get("hl_notional_usd")) + _f(pos.get("cex_notional_usd")))
+                    exit_cost = leg_ntl * (cfg.one_way_total_bps + 2.0) / 1e4
+                    tick_costs_usd += exit_cost
+                    released = _f(pos.get("margin_locked_usd")) - exit_cost
+                    free_cash = round(free_cash + released, 4)
+                    tot_cost = _f(pos.get("cum_cost_usd")) + exit_cost
+                    gross_cb = _f(pos.get("cum_funding_usd")) + _f(pos.get("cum_basis_mtm_usd"))
+                    paid_back = gross_cb >= tot_cost
+                    state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
+                    if paid_back:
+                        state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
+                    trade_rows.append(
+                        {
+                            "tick_ms": ts_ms,
+                            "observed_at_utc": obs_utc,
+                            "action": "CLOSE",
+                            "coin": coin,
+                            "cex_venue": v,
+                            "notional_usd": round(leg_ntl, 2),
+                            "cost_usd": round(exit_cost, 4),
+                            "final_net_pnl_usd": round(gross_cb - tot_cost, 4),
+                            "paid_back": paid_back,
+                            "reason": exit_reason,
+                        }
+                    )
+                    del positions[coin]
+                    closed_this_tick.add(coin)
+
+        # 4. Update persistence streaks & open new entries respecting <=25% single CEX cap
+        if not nav_guard_triggered:
+            qual_keys: set[str] = set()
+            for r in candidates:
+                if r["spread_apr_pct"] >= cfg.entry_apr_pct:
+                    s_key = f"{r['coin']}@{r['cex_venue']}:{'short_hl' if r['short_hl'] else 'long_hl'}"
+                    qual_keys.add(s_key)
+            spread_streaks = update_streak_map(
+                spread_streaks,
+                qual_keys,
+                now_ms=ts_ms,
+                min_spacing_hours=cfg.min_streak_spacing_hours,
+            )
+
+            cur_eq_pre = round(
+                free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values()),
+                2,
+            )
+            min_free_cash = cur_eq_pre * cfg.min_cash_buffer_share
+            per_cex_locked: dict[str, float] = {v: 0.0 for v in CEX_VENUES}
+            for p in positions.values():
+                pv = str(p.get("cex_venue") or "")
+                if pv in per_cex_locked:
+                    per_cex_locked[pv] += _f(p.get("cex_margin_usd"))
+
+            for r in candidates:
+                if len(positions) >= cfg.max_slots:
+                    break
+                coin = r["coin"]
+                v = r["cex_venue"]
+                if coin in positions or coin in closed_this_tick:
+                    continue
+                s_key = f"{coin}@{v}:{'short_hl' if r['short_hl'] else 'long_hl'}"
+                if streak_count(spread_streaks.get(s_key)) < cfg.min_persistence_ticks:
+                    continue
+
+                leg_margin = cfg.slot_notional_usd / max(cfg.per_leg_leverage, 1.0)
+                pair_margin = 2.0 * leg_margin
+                if free_cash - pair_margin < min_free_cash:
+                    continue
+                cur_eq_live = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+                if per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_single_cex_venue_share * 0.995:
+                    continue
+
+                hb, ha = get_book("hyperliquid", coin)
+                cb, ca = get_book(v, r["cex_raw_symbol"], coin)
+                exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
+                    hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cfg.slot_notional_usd
+                )
+                book_mid_basis = cds.compute_book_mid_basis_bps(hb, ha, cb, ca, short_hl=bool(r["short_hl"]))
+                mark_basis = (
+                    (r["hl_mark_px"] - r["cex_mark_px"]) / r["cex_mark_px"] * 1e4
+                    if r["short_hl"]
+                    else (r["cex_mark_px"] - r["hl_mark_px"]) / r["hl_mark_px"] * 1e4
+                )
+                if l2_slip is None or not full_ok or l2_slip > cfg.max_l2_slip_bps:
+                    continue
+                if exec_basis is not None and exec_basis < cfg.min_exec_basis_bps:
+                    continue
+                if book_mid_basis is not None and abs(book_mid_basis - mark_basis) > cfg.max_book_mark_divergence_bps:
+                    continue
+
+                entry_cost = cfg.slot_notional_usd * (cfg.one_way_total_bps + l2_slip) / 1e4
+                tick_costs_usd += entry_cost
+                free_cash = round(free_cash - pair_margin - entry_cost, 4)
+                per_cex_locked[v] = per_cex_locked.get(v, 0.0) + leg_margin
+                positions[coin] = {
+                    "coin": coin,
+                    "cex_venue": v,
+                    "cex_raw_symbol": r["cex_raw_symbol"],
+                    "direction": r["direction"],
+                    "hl_sign": r["hl_sign"],
+                    "leg_notional_usd": cfg.slot_notional_usd,
+                    "hl_notional_usd": cfg.slot_notional_usd,
+                    "cex_notional_usd": cfg.slot_notional_usd,
+                    "hl_margin_usd": round(leg_margin, 4),
+                    "cex_margin_usd": round(leg_margin, 4),
+                    "margin_locked_usd": round(pair_margin, 4),
+                    "per_leg_leverage": cfg.per_leg_leverage,
+                    "last_hl_px": r["hl_mark_px"],
+                    "last_cex_px": r["cex_mark_px"],
+                    "entry_spread_apr_pct": r["spread_apr_pct"],
+                    "live_spread_apr_pct": r["spread_apr_pct"],
+                    "entry_l2_slip_bps": round(l2_slip, 2),
+                    "entry_exec_basis_bps": round(exec_basis or 0.0, 2),
+                    "cum_cost_usd": round(entry_cost, 4),
+                    "cum_funding_usd": 0.0,
+                    "cum_basis_mtm_usd": 0.0,
+                    "net_pnl_usd": round(-entry_cost, 4),
+                    "hours_held": 0.0,
+                    "opened_ms": ts_ms,
+                    "last_accrual_ms": ts_ms,
+                    "opened_at_utc": obs_utc,
+                }
+                trade_rows.append(
+                    {
+                        "tick_ms": ts_ms,
+                        "observed_at_utc": obs_utc,
+                        "action": "OPEN",
+                        "coin": coin,
+                        "cex_venue": v,
+                        "notional_usd": cfg.slot_notional_usd,
+                        "cost_usd": round(entry_cost, 4),
+                        "final_net_pnl_usd": round(-entry_cost, 4),
+                        "paid_back": False,
+                        "reason": f"streak={streak_count(spread_streaks[s_key])}",
+                    }
+                )
+
+        # 5. Final equity & venue breakdown
+        locked_total = sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+        final_equity = round(free_cash + locked_total, 2)
+        gross_ntl = sum(_f(p.get("hl_notional_usd")) + _f(p.get("cex_notional_usd")) for p in positions.values())
+        gross_lev = round(gross_ntl / max(final_equity, 1.0), 3)
+        lev_30d_avg, lev_30d_max = _compute_30d_leverage_stats(ticks_path, gross_lev, ts_ms)
+        start_cap = float(state.get("starting_capital_usd", cfg.starting_capital_usd))
+        ret_pct = round((final_equity / start_cap - 1.0) * 100.0, 4) if start_cap > 0 else 0.0
+
+        venue_breakdown: dict[str, float] = {}
+        hl_margin_sum = sum(_f(p.get("hl_margin_usd")) for p in positions.values())
+        if hl_margin_sum > 0:
+            venue_breakdown["Hyperliquid"] = round(hl_margin_sum, 2)
+        for v in CEX_VENUES:
+            vm = sum(_f(p.get("cex_margin_usd")) for p in positions.values() if p.get("cex_venue") == v)
+            if vm > 0:
+                venue_breakdown[VENUE_DISPLAY[v]] = round(vm, 2)
+        if free_cash > 0:
+            venue_breakdown["Cash / USDC"] = round(free_cash, 2)
+
+        state.update(
+            {
+                "equity_usd": final_equity,
+                "share_price": round(final_equity / start_cap, 6) if start_cap > 0 else 1.0,
+                "return_pct": ret_pct,
+                "free_cash_usd": round(free_cash, 4),
+                "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
+                "cum_basis_mtm_usd": round(_f(state.get("cum_basis_mtm_usd")) + tick_basis_mtm_usd, 4),
+                "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
+                "last_tick_ms": ts_ms if not nav_guard_triggered else prev_ms,
+                "last_clamped_ms": ts_ms if nav_guard_triggered else 0,
+                "observed_at_utc": obs_utc,
+                "positions": positions,
+                "spread_streaks": spread_streaks,
+                "nav_guard_triggered": nav_guard_triggered,
+                "nav_guard_reason": nav_guard_reason,
+                "nav_guard_pending_ms": nav_guard_pending if nav_guard_triggered else None,
+                "nav_guard_pending_ret_pct": nav_guard_pending_ret if nav_guard_triggered else None,
+                "risk_telemetry": {
+                    "gross_leverage": gross_lev,
+                    "leverage_30d_avg": lev_30d_avg,
+                    "leverage_30d_max": lev_30d_max,
+                    "active_pairs": len(positions),
+                    "venue_breakdown_usd": venue_breakdown,
+                    "nav_guard_triggered": nav_guard_triggered,
+                },
+            }
+        )
+
+        _append_parquet(
+            ticks_path,
+            [
+                {
+                    "tick_ms": ts_ms,
+                    "observed_at_utc": obs_utc,
+                    "equity_usd": final_equity,
+                    "return_pct": ret_pct,
+                    "gross_leverage": gross_lev,
+                    "gross_notional_usd": round(gross_ntl, 2),
+                    "active_pairs": len(positions),
+                    "tick_funding_usd": round(tick_funding_usd, 4),
+                    "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
+                    "tick_costs_usd": round(tick_costs_usd, 4),
+                    "nav_guard_triggered": nav_guard_triggered,
+                }
+            ],
+        )
+        _append_parquet(trades_path, trade_rows)
+        _write_json_atomic(snap_path, {"observed_at_utc": obs_utc, "candidates": candidates[:40]})
+        _write_json_atomic(state_path, state)
+        return {"status": "ok", "state": state, "trades_this_tick": trade_rows}
+    finally:
+        if own_client and http_client is not None:
+            http_client.close()
