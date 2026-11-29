@@ -68,6 +68,7 @@ def main(
         min_persistence_ticks=min_persistence_ticks,
         enable_extended=enable_extended,
         enable_basis_carry_combo=enable_basis_carry_combo,
+        require_7d_hl_funding_stability=True,
     )
     with httpx.Client(timeout=20.0) as client:
         res = cdp.run_cross_dex_paper_tick(client, state_dir=state_dir, cfg=cfg)

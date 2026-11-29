@@ -2324,7 +2324,8 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
                 earned_carry_usd: 19.0,
                 basis_mtm_usd: 1.0,
                 net_pnl_usd: -8.0,
-                payback_pct: 67.9,
+                payback_pct: 0.0,
+                carry_payback_pct: 25.0,
                 carry_per_day_usd: 6.0,
                 live_apr_pct: 10.95,
                 eta_breakeven_hours: 32.0,
@@ -2382,6 +2383,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     const pbTab = await screen.findByTestId("capital-payback-tab");
     expect(within(pbTab).getByTestId("payback-breakeven-marker")).toBeInTheDocument();
     expect(pbTab).toHaveTextContent("PAXG");
+    expect(pbTab).toHaveTextContent("Funding only: 25%");
     expect(pbTab).toHaveTextContent("WLFI caused 70% of drawdown");
 
     // Switch horizon 30D -> 90D and switch language EN -> RU

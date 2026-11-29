@@ -1182,7 +1182,15 @@ def run_autopilot_tick(
             )
             rebal_cost_usd = round(fundable * (cfg.rebalance_cost_bps / 1e4), 4)
         else:
-            rebal_cost_usd = round(gross_before_rebal * rebal_turnover * (cfg.rebalance_cost_bps / 1e4), 4)
+            # HLP vault transfers and undeployed flat-sleeve cash carry 0 bps trading fee;
+            # CTA turnover is already charged separately via cta_cost_ret.
+            traded_turnover = 0.5 * sum(
+                abs(target_weights[k] - actual_weights.get(k, 0.0))
+                * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+                for k in target_weights
+                if k not in ("hlp_savings_reserve", "crisis_cta")
+            )
+            rebal_cost_usd = round(gross_before_rebal * traded_turnover * (cfg.rebalance_cost_bps / 1e4), 4)
         post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
         alloc_usd = {k: round(post_eq * w, 2) for k, w in target_weights.items()}
         actual_weights = dict(target_weights)

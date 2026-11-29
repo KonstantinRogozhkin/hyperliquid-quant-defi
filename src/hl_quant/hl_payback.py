@@ -998,6 +998,7 @@ def build_payback_payload(
         rem_usd = max(0.0, tot_c - (earned_c + b_mtm))
         eta_h = round((rem_usd / d_carry) * 24.0, 1) if rem_usd > 0.001 and d_carry > 0.001 else (0.0 if rem_usd <= 0.001 else None)
         pb_pct = _deal_payback_pct(tot_c, rem_usd)
+        carry_pb = round(min(100.0, max(0.0, (earned_c / tot_c) * 100.0)), 1) if tot_c > 0.001 else 100.0
         open_positions_rows.append(
             {
                 "strategy_id": "spot_perp_paper",
@@ -1012,6 +1013,7 @@ def build_payback_payload(
                 "basis_mtm_usd": round(b_mtm, 2),
                 "net_pnl_usd": round(net_p, 2),
                 "payback_pct": round(pb_pct, 1),
+                "carry_payback_pct": carry_pb,
                 "carry_per_day_usd": round(d_carry, 2),
                 "live_apr_pct": round(live_apr, 2),
                 "eta_breakeven_hours": eta_h,
@@ -1110,6 +1112,7 @@ def build_payback_payload(
         rem_usd = max(0.0, tot_c - (earned_c + b_mtm))
         eta_h = round((rem_usd / d_carry) * 24.0, 1) if rem_usd > 0.001 and d_carry > 0.001 else (0.0 if rem_usd <= 0.001 else None)
         pb_pct = _deal_payback_pct(tot_c, rem_usd)
+        carry_pb = round(min(100.0, max(0.0, (earned_c / tot_c) * 100.0)), 1) if tot_c > 0.001 else 100.0
         open_positions_rows.append(
             {
                 "strategy_id": "cross_dex_paper",
@@ -1124,6 +1127,7 @@ def build_payback_payload(
                 "basis_mtm_usd": round(b_mtm, 2),
                 "net_pnl_usd": round(net_p, 2),
                 "payback_pct": round(pb_pct, 1),
+                "carry_payback_pct": carry_pb,
                 "carry_per_day_usd": round(d_carry, 2),
                 "live_apr_pct": round(live_apr, 2),
                 "eta_breakeven_hours": eta_h,
@@ -1197,6 +1201,7 @@ def build_payback_payload(
         rem_usd = max(0.0, tot_c - (earned_c + b_mtm))
         eta_h = round((rem_usd / d_carry) * 24.0, 1) if rem_usd > 0.001 and d_carry > 0.001 else (0.0 if rem_usd <= 0.001 else None)
         pb_pct = _deal_payback_pct(tot_c, rem_usd)
+        carry_pb = round(min(100.0, max(0.0, (earned_c / tot_c) * 100.0)), 1) if tot_c > 0.001 else 100.0
         dir_str = str(
             p.get("direction")
             or (
@@ -1219,6 +1224,7 @@ def build_payback_payload(
                 "basis_mtm_usd": round(b_mtm, 2),
                 "net_pnl_usd": round(net_p, 2),
                 "payback_pct": round(pb_pct, 1),
+                "carry_payback_pct": carry_pb,
                 "carry_per_day_usd": round(d_carry, 2),
                 "live_apr_pct": round(live_apr, 2),
                 "eta_breakeven_hours": eta_h,
@@ -1415,7 +1421,7 @@ def build_payback_payload(
                         "strategy_id": "autopilot",
                         "strategy_label_en": "Capital Autopilot",
                         "strategy_label_ru": "Автопилот капитала",
-                        "symbol": "HLP Savings (15%)",
+                        "symbol": f"HLP Savings ({(alloc_usd / max(ap_eq, 1.0)) * 100.0:.1f}%)",
                         "direction": "Direct HLP Vault Reserve",
                         "notional_usd": round(alloc_usd, 2),
                         "hours_held": round(ap_days * 24.0, 1),
