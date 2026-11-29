@@ -174,3 +174,45 @@ def test_hip3_growth_mode_fee_schedule_and_oracle_divergence_guard():
     now_ms = int(datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
     assert hip3.compute_growth_mode_lock_days_left("2026-11-16T12:00:00.123456789", now_ms=now_ms) == pytest.approx(20.0, abs=0.1)
     assert hip3.compute_growth_mode_lock_days_left("2025-11-23T17:37:10.033211662", now_ms=now_ms) == pytest.approx(0.0)
+
+
+def test_ny_tradfi_session_23x5_transition_and_maintenance_window():
+    def _et_ms(year: int, month: int, day: int, hour: int, minute: int) -> int:
+        return int(datetime(year, month, day, hour, minute, tzinfo=hip3.NY_TZ).timestamp() * 1000)
+
+    # Pre-23x5 legacy boundaries
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 4, 20, 30)) == "US_OVERNIGHT"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 6, 20, 59)) == "US_WEEKEND"
+
+    # 23x5 launch: Sunday Dec 6, 2026 at 21:00 ET
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 6, 21, 0)) == "US_OVERNIGHT"
+
+    # Monday full-day session cycle including 20:00-21:00 ET maintenance pause
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 7, 3, 59)) == "US_OVERNIGHT"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 7, 4, 0)) == "US_PREMARKET"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 7, 9, 30)) == "NY_REGULAR"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 7, 16, 0)) == "US_AFTERHOURS"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 7, 20, 0)) == "US_MAINTENANCE"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 7, 20, 59)) == "US_MAINTENANCE"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 7, 21, 0)) == "US_OVERNIGHT"
+
+    # Friday close into weekend & Sunday 21:00 ET reopen
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 11, 19, 59)) == "US_AFTERHOURS"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 11, 20, 0)) == "US_WEEKEND"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 12, 12, 0)) == "US_WEEKEND"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 13, 20, 59)) == "US_WEEKEND"
+    assert hip3.classify_ny_tradfi_session(_et_ms(2026, 12, 13, 21, 0)) == "US_OVERNIGHT"
+
+    # Post-launch markdown report reflects 23x5 schedule and US_MAINTENANCE
+    snap = hip3.Hip3ScannerSnapshot(
+        observed_at_ms=_et_ms(2026, 12, 7, 20, 30),
+        ny_session="US_MAINTENANCE",
+        builders_discovered=3,
+        active_markets_count=4,
+        total_hip3_day_vol_usd=100_000_000.0,
+        cross_builder_opps=[],
+        top_tradfi_markets=[],
+    )
+    md = hip3.format_hip3_arb_markdown(snap)
+    assert "23x5" in md
+    assert "US_MAINTENANCE" in md

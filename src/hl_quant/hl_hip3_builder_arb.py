@@ -12,8 +12,9 @@
 2. **24/7 TradFi Equities & Commodities Basis / Funding Monitor (`xyz:*`)**:
    - Tracks mark-vs-oracle basis (bps), hourly funding APR, open interest, and 24h volume on
      liquid Trade.xyz markets (`xyz:NVDA`, `xyz:SP500`, `xyz:XYZ100`, `xyz:GOLD`, `xyz:SOXL`).
-   - Classifies the live New York TradFi session (`NY_REGULAR`, `US_OVERNIGHT`, `US_WEEKEND`)
-     to highlight weekend/after-hours oracle-freeze funding & basis dislocations.
+   - Classifies the live New York TradFi session (`NY_REGULAR`, `US_PREMARKET`, `US_AFTERHOURS`,
+     `US_MAINTENANCE`, `US_OVERNIGHT`, `US_WEEKEND`) to highlight weekend/maintenance/overnight
+     oracle-freeze funding & basis dislocations (including the US 23x5 schedule from 2026-12-06 21:00 ET).
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from hl_quant import cross_dex_scanner as cds
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 HOURS_PER_YEAR = 8760.0
 NY_TZ = ZoneInfo("America/New_York")
+US_23X5_START_ET = datetime(2026, 12, 6, 21, 0, tzinfo=NY_TZ)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +102,7 @@ class Hip3CrossBuilderOpp:
 @dataclass(frozen=True, slots=True)
 class Hip3ScannerSnapshot:
     observed_at_ms: int
-    ny_session: str  # NY_REGULAR, US_PREMARKET, US_AFTERHOURS, US_OVERNIGHT, US_WEEKEND
+    ny_session: str  # NY_REGULAR, US_PREMARKET, US_AFTERHOURS, US_MAINTENANCE, US_OVERNIGHT, US_WEEKEND
     builders_discovered: int
     active_markets_count: int
     total_hip3_day_vol_usd: float
@@ -161,17 +163,38 @@ def compute_growth_mode_lock_days_left(
 
 
 def classify_ny_tradfi_session(ts_ms: int) -> str:
-    """Classify timestamp into US equity market session (America/New_York)."""
+    """Classify timestamp into US equity market session (America/New_York).
+
+    Supports both the legacy pre-Dec 6, 2026 schedule and the US 23x5 schedule
+    starting 2026-12-06 21:00 ET (Sun 21:00 ET – Fri 20:00 ET, with a daily
+    Mon–Thu 20:00–21:00 ET ``US_MAINTENANCE`` pause).
+    """
     dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=NY_TZ)
-    if dt.weekday() >= 5:
-        return "US_WEEKEND"
     hm = dt.hour * 60 + dt.minute
+    if dt < US_23X5_START_ET:
+        if dt.weekday() >= 5:
+            return "US_WEEKEND"
+        if 9 * 60 + 30 <= hm < 16 * 60:
+            return "NY_REGULAR"
+        if 4 * 60 <= hm < 9 * 60 + 30:
+            return "US_PREMARKET"
+        if 16 * 60 <= hm < 20 * 60:
+            return "US_AFTERHOURS"
+        return "US_OVERNIGHT"
+
+    wd = dt.weekday()
+    if (wd == 4 and hm >= 20 * 60) or wd == 5 or (wd == 6 and hm < 21 * 60):
+        return "US_WEEKEND"
+    if wd == 6:
+        return "US_OVERNIGHT"
     if 9 * 60 + 30 <= hm < 16 * 60:
         return "NY_REGULAR"
     if 4 * 60 <= hm < 9 * 60 + 30:
         return "US_PREMARKET"
     if 16 * 60 <= hm < 20 * 60:
         return "US_AFTERHOURS"
+    if 20 * 60 <= hm < 21 * 60:
+        return "US_MAINTENANCE"
     return "US_OVERNIGHT"
 
 
@@ -474,11 +497,22 @@ def run_hip3_builder_scan(
 
 def format_hip3_arb_markdown(snap: Hip3ScannerSnapshot) -> str:
     ts = datetime.fromtimestamp(snap.observed_at_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    obs_ny = datetime.fromtimestamp(snap.observed_at_ms / 1000, tz=NY_TZ)
+    if obs_ny >= US_23X5_START_ET:
+        ny_session_line = (
+            f"- **Сессия Wall Street (NY, 23x5):** `{snap.ny_session}` "
+            "(главная зона паузы оракула — `US_WEEKEND` Пт 20:00–Вс 21:00 ET и `US_MAINTENANCE` 20:00–21:00 ET Пн–Чт)."
+        )
+    else:
+        ny_session_line = (
+            f"- **Сессия Wall Street (NY):** `{snap.ny_session}` "
+            "(вне `NY_REGULAR` оракул акций стоит/замедляется; с 6 дек 2026 21:00 ET переход на 23x5 с паузой `US_MAINTENANCE` 20:00–21:00 ET)."
+        )
     lines = [
         f"# Hyperliquid HIP-3 Builder-Perps & Кросс-билдер Арбитраж ({ts})",
         "",
         f"- **Охват HIP-3:** `{snap.builders_discovered}` билдер-DEX (`xyz`, `io`, `para`, `mkts` и др.), `{snap.active_markets_count}` активных рынков, суммарный оборот **${snap.total_hip3_day_vol_usd/1e9:,.2f}B / 24ч**.",
-        f"- **Сессия Wall Street (NY):** `{snap.ny_session}` (вне `NY_REGULAR` оракул акций стоит/замедляется — главная зона weekend/overnight перекосов).",
+        ny_session_line,
         "- **Преимущество и риски кросс-билдер арба:** обе ноги на HyperCore L1 (**нулевой риск моста**); в **`Growth Mode`** базовый тейкер падает до `0.45–0.90 б.п.` (мейкер `0.15–0.30 б.п.`, но вклад объёма в L1 API-квоту снижен на `-90%` -> `1 req / 10 USDC`), а **`Oracle Div`** защищает от сбоя оракула деплоера (кейс SK Hynix `28 Jul 2026`). **Важно:** каждый HIP-3 DEX (`xyz` / `io`) имеет независимое маржирование (без кросс-неттинга) и право деплоера на `haltTrading` — держите раздельный буфер маржи на обеих площадках.",
         "",
         "## 1. Внутрибиржевой кросс-билдер арбитраж HIP-3 (L2 VWAP `$5k / $25k` · Growth Mode & Oracle Guard)",
