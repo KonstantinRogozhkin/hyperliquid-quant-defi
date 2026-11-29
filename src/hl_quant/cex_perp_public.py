@@ -572,6 +572,7 @@ def _parse_book_levels(
     raw_levels: Any,
     *,
     px_scale: float = 1.0,
+    sz_scale: float = 1.0,
 ) -> list[tuple[float, float]]:
     out: list[tuple[float, float]] = []
     if not isinstance(raw_levels, list):
@@ -580,7 +581,7 @@ def _parse_book_levels(
         if not isinstance(lvl, (list, tuple)) or len(lvl) < 2:
             continue
         px = _pos_float(lvl[0]) * px_scale
-        sz = _pos_float(lvl[1]) / px_scale if px_scale > 0 else 0.0
+        sz = _pos_float(lvl[1]) * sz_scale / px_scale if px_scale > 0 else 0.0
         if px > 0.0 and sz > 0.0:
             out.append((px, sz))
     return out
@@ -591,6 +592,17 @@ def fetch_binance_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQu
     prem_r = client.get(f"{BINANCE_FAPI}/fapi/v1/premiumIndex")
     prem_r.raise_for_status()
     prem_rows = prem_r.json() if isinstance(prem_r.json(), list) else []
+    interval_map: dict[str, float] = {}
+    try:
+        fi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/fundingInfo")
+        if fi_r.status_code == 200 and isinstance(fi_r.json(), list):
+            for row in fi_r.json():
+                if isinstance(row, dict) and row.get("symbol"):
+                    iv = _pos_float(row.get("fundingIntervalHours"))
+                    if iv > 0.0:
+                        interval_map[str(row["symbol"])] = iv
+    except Exception:
+        pass
     vol_map: dict[str, float] = {}
     try:
         t24_r = client.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr")
@@ -614,7 +626,10 @@ def fetch_binance_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQu
         mark = _pos_float(item.get("markPrice"))
         if mark <= 0.0:
             continue
-        interval_h = max(1.0, _pos_float(item.get("fundingIntervalHours")) or 8.0)
+        interval_h = max(
+            1.0,
+            interval_map.get(raw_sym) or _pos_float(item.get("fundingIntervalHours")) or 8.0,
+        )
         try:
             rate_raw = float(item.get("lastFundingRate") or 0.0)
         except (TypeError, ValueError):
@@ -702,10 +717,30 @@ def fetch_bybit_l2_book(
     return _parse_book_levels(res.get("b")), _parse_book_levels(res.get("a"))
 
 
+def fetch_okx_swap_ct_vals(client: httpx.Client) -> dict[str, float]:
+    """Fetch OKX SWAP contract values (base units per contract, ``ctVal``) keyed by ``instId``."""
+    out: dict[str, float] = {}
+    try:
+        resp = client.get(f"{OKX_API}/api/v5/public/instruments", params={"instType": "SWAP"})
+        if resp.status_code != 200:
+            return out
+        for row in _okx_data(resp.json(), "instruments"):
+            if not isinstance(row, dict):
+                continue
+            inst_id = str(row.get("instId") or "").strip()
+            ct_val = _pos_float(row.get("ctVal"))
+            if inst_id and ct_val > 0.0:
+                out[inst_id] = ct_val
+    except Exception:
+        return {}
+    return out
+
+
 def fetch_okx_live_quotes(
     client: httpx.Client,
     *,
     coins: Iterable[str] | None = None,
+    held_coins: Iterable[str] | None = None,
     max_funding_requests: int = 25,
 ) -> dict[str, cds.DexMarketQuote]:
     """Fetch zero-key live SWAP quotes & 1h-normalized funding from OKX."""
@@ -713,7 +748,9 @@ def fetch_okx_live_quotes(
     resp.raise_for_status()
     rows = _okx_data(resp.json(), "tickers")
     want = {str(c) for c in coins} if coins is not None else None
-    candidates: list[tuple[str, str, dict[str, Any], float]] = []
+    held = {str(c) for c in (held_coins or ())}
+    held_candidates: list[tuple[str, str, dict[str, Any], float]] = []
+    other_candidates: list[tuple[str, str, dict[str, Any], float]] = []
     for item in rows:
         if not isinstance(item, dict):
             continue
@@ -721,19 +758,36 @@ def fetch_okx_live_quotes(
         if not inst_id.endswith("-USDT-SWAP"):
             continue
         base_raw = inst_id.split("-", 1)[0]
-        coin = cds._normalize_coin(base_raw)
-        if not coin or (want is not None and coin not in want):
+        norm = cds._normalize_coin(base_raw)
+        if not norm:
+            continue
+        k_coin = f"k{norm}"
+        if (
+            (want is not None and k_coin in want and norm not in want)
+            or (k_coin in held and norm not in held)
+            or (want is None and norm in cds.K_PREFIX_BASES and norm not in held)
+        ):
+            coin = k_coin
+        else:
+            coin = norm
+        if want is not None and coin not in want and coin not in held:
             continue
         scale = okx_price_scale(inst_id, hl_coin=coin)
         last_px = _pos_float(item.get("last")) * scale
         if last_px <= 0.0:
             continue
         vol_usd = _pos_float(item.get("volCcy24h")) * last_px / scale if scale > 0 else 0.0
-        candidates.append((coin, inst_id, item, vol_usd))
+        entry = (coin, inst_id, item, vol_usd)
+        if coin in held:
+            held_candidates.append(entry)
+        else:
+            other_candidates.append(entry)
 
-    candidates.sort(key=lambda x: -x[3])
+    held_candidates.sort(key=lambda x: -x[3])
+    other_candidates.sort(key=lambda x: -x[3])
+    selected = held_candidates + other_candidates[: max(1, int(max_funding_requests))]
     out: dict[str, cds.DexMarketQuote] = {}
-    for coin, inst_id, item, vol_usd in candidates[: max(1, int(max_funding_requests))]:
+    for coin, inst_id, item, vol_usd in selected:
         try:
             fr_r = client.get(f"{OKX_API}/api/v5/public/funding-rate", params={"instId": inst_id})
             fr_rows = _okx_data(fr_r.json(), "funding-rate") if fr_r.status_code == 200 else []
@@ -775,16 +829,32 @@ def fetch_okx_l2_book(
     *,
     hl_coin: str | None = None,
     sz: int = 20,
+    ct_val: float | None = None,
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
     resp = client.get(f"{OKX_API}/api/v5/market/books", params={"instId": inst_id, "sz": int(sz)})
     resp.raise_for_status()
     rows = _okx_data(resp.json(), "books")
     if not rows or not isinstance(rows[0], dict):
         return [], []
+    eff_ct_val = _pos_float(ct_val) if ct_val is not None else 0.0
+    if eff_ct_val <= 0.0:
+        try:
+            inst_r = client.get(
+                f"{OKX_API}/api/v5/public/instruments",
+                params={"instType": "SWAP", "instId": inst_id},
+            )
+            if inst_r.status_code == 200:
+                inst_rows = _okx_data(inst_r.json(), "instruments")
+                if inst_rows and isinstance(inst_rows[0], dict):
+                    eff_ct_val = _pos_float(inst_rows[0].get("ctVal"))
+        except Exception:
+            eff_ct_val = 0.0
+    if eff_ct_val <= 0.0:
+        eff_ct_val = 1.0
     scale = okx_price_scale(inst_id, hl_coin=hl_coin)
     return (
-        _parse_book_levels(rows[0].get("bids"), px_scale=scale),
-        _parse_book_levels(rows[0].get("asks"), px_scale=scale),
+        _parse_book_levels(rows[0].get("bids"), px_scale=scale, sz_scale=eff_ct_val),
+        _parse_book_levels(rows[0].get("asks"), px_scale=scale, sz_scale=eff_ct_val),
     )
 
 
@@ -794,6 +864,7 @@ def fetch_cex_l2_book(
     raw_symbol: str,
     *,
     hl_coin: str | None = None,
+    ct_val: float | None = None,
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
     v = str(venue or "").strip().lower()
     if v == "binance":
@@ -801,5 +872,5 @@ def fetch_cex_l2_book(
     if v == "bybit":
         return fetch_bybit_l2_book(client, raw_symbol)
     if v == "okx":
-        return fetch_okx_l2_book(client, raw_symbol, hl_coin=hl_coin)
+        return fetch_okx_l2_book(client, raw_symbol, hl_coin=hl_coin, ct_val=ct_val)
     raise ValueError(f"unsupported CEX venue: {venue}")

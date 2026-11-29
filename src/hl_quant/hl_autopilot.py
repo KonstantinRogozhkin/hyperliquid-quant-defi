@@ -766,11 +766,12 @@ def compute_autopilot_target_weights(
             "crisis_cta": round(cta_w, 4),
         }
 
-    # Reserve share: at least target_reserve_weight (and never below min_reserve_weight),
+    # Reserve share: at least target_reserve_weight (and never below min_reserve_weight or min_tier0_reserve_weight),
     # growing automatically if few market-neutral sleeves are active so single-sleeve cap holds.
-    max_mn_total = min(1.0 - cta_w - cfg.target_reserve_weight, len(eligible_mn) * cfg.max_single_sleeve_weight)
+    eff_reserve_floor = max(cfg.target_reserve_weight, cfg.min_reserve_weight, cfg.min_tier0_reserve_weight)
+    max_mn_total = min(1.0 - cta_w - eff_reserve_floor, len(eligible_mn) * cfg.max_single_sleeve_weight)
     mn_budget = max(0.0, max_mn_total)
-    reserve_w = max(cfg.min_reserve_weight, 1.0 - cta_w - mn_budget)
+    reserve_w = max(cfg.min_reserve_weight, cfg.min_tier0_reserve_weight, 1.0 - cta_w - mn_budget)
 
     # Check if >= 2 sleeves have enough live tick history for shrinkage risk-parity optimization
     with_hist = [n for n in eligible_mn if len(sleeves[n].get("returns") or []) >= cfg.min_history_ticks_for_opt]
@@ -877,6 +878,8 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
         st.setdefault("cta_state", {"weights": {}, "last_closes": {}, "cum_pnl_usd": 0.0, "cum_cost_usd": 0.0})
         st.setdefault("rebalances_count", 0)
         st.setdefault("nav_guard_triggers", 0)
+        st.setdefault("cum_tier0_lending_yield_usd", 0.0)
+        st.setdefault("tier0_lending_first_ts_ms", 0)
         alloc = st.get("sleeve_allocations_usd")
         if (
             isinstance(alloc, dict)
@@ -905,6 +908,8 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
         "cum_mgmt_fee_usd": 0.0,
         "cum_perf_fee_usd": 0.0,
         "cum_rebalance_cost_usd": 0.0,
+        "cum_tier0_lending_yield_usd": 0.0,
+        "tier0_lending_first_ts_ms": 0,
         "last_tick_ms": 0,
         "sleeve_allocations_usd": {},
         "last_sleeve_equities": {},
@@ -1075,6 +1080,35 @@ def run_autopilot_tick(
             tier0_lending_min_tvl_usd=cfg.tier0_lending_min_tvl_usd,
         )
 
+    if cfg.enforce_readiness_caps:
+        try:
+            from hl_quant import hl_analytics_risk as _ar
+
+            analytics_payload = _ar.build_desk_analytics_payload(data_root)
+            _id_to_sleeve = {
+                "spot_perp": "spot_perp_paper",
+                "cross_dex": "cross_dex_paper",
+                "cex_dex_paper": "cex_dex_paper",
+                "hip3_paper": "hip3_paper",
+                "metamodel": "metamodel_paper",
+            }
+            for s_row in (
+                analytics_payload.get("leaderboard")
+                or analytics_payload.get("strategy_readiness")
+                or analytics_payload.get("strategies")
+                or []
+            ):
+                if not isinstance(s_row, dict):
+                    continue
+                sl_name = _id_to_sleeve.get(str(s_row.get("id") or ""))
+                rd = s_row.get("readiness") if isinstance(s_row.get("readiness"), dict) else s_row
+                if sl_name and sl_name in sleeves and isinstance(rd, dict) and rd.get("recommended_cap_weight_pct") is not None:
+                    sleeves[sl_name]["readiness_cap_weight"] = max(
+                        0.0, float(rd["recommended_cap_weight_pct"]) / 100.0
+                    )
+        except Exception:
+            pass
+
     own_client = client is None and daily_closes is None
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     live_marks: dict[str, float] = {}
@@ -1086,7 +1120,11 @@ def run_autopilot_tick(
             cta_coins: list[str] = list(CTA_UNIVERSE)
             if cfg.enable_cta_hip3_equities and cfg.cta_hip3_equity_symbols:
                 h3_snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json") or {}
-                h3_opps = h3_snap.get("opportunities") if isinstance(h3_snap, dict) else None
+                h3_opps = (
+                    (h3_snap.get("cross_builder_opps") or h3_snap.get("opportunities"))
+                    if isinstance(h3_snap, dict)
+                    else None
+                )
                 want_eq = {s.upper() for s in cfg.cta_hip3_equity_symbols}
                 if isinstance(h3_opps, list):
                     for o in h3_opps:
@@ -1145,6 +1183,11 @@ def run_autopilot_tick(
     prev_gross = float(state.get("gross_equity_usd", cfg.starting_capital_usd))
     prev_net = float(state.get("net_equity_usd", cfg.starting_capital_usd))
     start_cap = float(state.get("starting_capital_usd", cfg.starting_capital_usd))
+
+    from hl_quant.hl_circuit_breaker import is_entries_halted
+    from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
+
+    cb_halted, cb_halt_reason = is_entries_halted(data_root, now_ms=ts_ms)
 
     # 1. Update Crisis-Alpha CTA sleeve MTM & target weights
     cta_state = dict(state.get("cta_state") or {})
@@ -1208,6 +1251,31 @@ def run_autopilot_tick(
 
     cta_prev_ref = drifted_cta_w if (prev_ms > 0 and drifted_cta_w) else prev_cta_w
     cta_snap = compute_crisis_cta_weights(closes_map, prev_weights=cta_prev_ref, cfg=cfg)
+    if cb_halted:
+        clamped_w: dict[str, float] = {}
+        unchanged_cb = set(cta_snap.get("unchanged_coins") or [])
+        for coin in sorted(set(cta_snap["weights"]) | set(cta_prev_ref)):
+            pw = float(cta_prev_ref.get(coin, 0.0))
+            tw = float(cta_snap["weights"].get(coin, 0.0))
+            if abs(pw) <= 1e-12:
+                nw = 0.0
+            elif pw * tw < 0.0:
+                nw = 0.0
+            elif abs(tw) > abs(pw):
+                nw = pw
+                unchanged_cb.add(coin)
+            else:
+                nw = tw
+            if abs(nw) > 1e-12:
+                clamped_w[coin] = round(nw, 6)
+        cta_snap["weights"] = clamped_w
+        cta_snap["turnover"] = round(
+            sum(abs(clamped_w.get(c, 0.0) - float(cta_prev_ref.get(c, 0.0))) for c in set(clamped_w) | set(cta_prev_ref)),
+            6,
+        )
+        cta_snap["gross_leverage"] = round(sum(abs(v) for v in clamped_w.values()), 6)
+        cta_snap["net_exposure"] = round(sum(clamped_w.values()), 6)
+        cta_snap["unchanged_coins"] = sorted(unchanged_cb)
     cta_turnover_cost_ret = cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
     # Perp carry on the exposure held over the elapsed interval
     if eff_prev_cta_qty and cta_alloc_prev > 0:
@@ -1246,12 +1314,18 @@ def run_autopilot_tick(
     nav_guard_reason = ""
 
     if is_initial:
-        alloc_usd = {k: round(prev_gross * w, 2) for k, w in target_weights.items()}
-        # Opening the CTA book is not free: charge its entry turnover cost on the bootstrap tick.
-        cta_entry_cost = round(alloc_usd.get("crisis_cta", 0.0) * cta_turnover_cost_ret, 4)
-        if cta_entry_cost > 0:
-            alloc_usd["crisis_cta"] = round(alloc_usd["crisis_cta"] - cta_entry_cost, 4)
-            cta_state["cum_cost_usd"] = round(float(cta_state.get("cum_cost_usd", 0.0)) + cta_entry_cost, 4)
+        if cb_halted:
+            alloc_usd = {
+                k: (round(prev_gross, 2) if k == "tier0_lending_reserve" else 0.0)
+                for k in target_weights
+            }
+        else:
+            alloc_usd = {k: round(prev_gross * w, 2) for k, w in target_weights.items()}
+            # Opening the CTA book is not free: charge its entry turnover cost on the bootstrap tick.
+            cta_entry_cost = round(alloc_usd.get("crisis_cta", 0.0) * cta_turnover_cost_ret, 4)
+            if cta_entry_cost > 0:
+                alloc_usd["crisis_cta"] = round(alloc_usd["crisis_cta"] - cta_entry_cost, 4)
+                cta_state["cum_cost_usd"] = round(float(cta_state.get("cum_cost_usd", 0.0)) + cta_entry_cost, 4)
         for name, info_s in sleeves.items():
             if name not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta") and "equity_usd" in info_s:
                 last_eq_map[name] = float(info_s["equity_usd"])
@@ -1360,10 +1434,6 @@ def run_autopilot_tick(
         max((abs(actual_weights.get(k, 0.0) - target_weights[k]) * 100.0 for k in target_weights), default=0.0), 3
     )
 
-    from hl_quant.hl_circuit_breaker import is_entries_halted
-    from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
-
-    cb_halted, cb_halt_reason = is_entries_halted(data_root, now_ms=ts_ms)
     total_res_w = actual_weights.get("tier0_lending_reserve", 0.0) + actual_weights.get("hlp_savings_reserve", 0.0)
     hard_breach = (
         actual_weights.get("crisis_cta", 0.0) > cfg.max_directional_weight + 0.005
@@ -1372,20 +1442,45 @@ def run_autopilot_tick(
         or actual_weights.get("hlp_savings_reserve", 0.0) > cfg.max_hlp_reserve_weight + 0.005
     )
     should_rebalance = (not nav_guard_triggered) and (
-        is_initial or ((not cb_halted) and max_drift_pct >= cfg.rebalance_deadband_pct) or hard_breach
+        (is_initial and not cb_halted)
+        or ((not cb_halted) and max_drift_pct >= cfg.rebalance_deadband_pct)
+        or hard_breach
     )
 
     rebal_cost_usd = 0.0
     rebal_turnover = 0.0
     rebal_reason = ""
     if should_rebalance:
-        rebal_turnover = 0.5 * sum(abs(target_weights[k] - actual_weights.get(k, 0.0)) for k in target_weights)
+        eff_target_weights = dict(target_weights)
+        if cb_halted and hard_breach and not is_initial:
+            # Never increase trading-sleeve allocations while circuit breaker is halted
+            trading_keys = (
+                "spot_perp_paper",
+                "cross_dex_paper",
+                "cex_dex_paper",
+                "hip3_paper",
+                "mm_as_sleeve",
+                "metamodel_paper",
+                "crisis_cta",
+            )
+            freed_w = 0.0
+            for tk in trading_keys:
+                capped_tk = min(eff_target_weights.get(tk, 0.0), actual_weights.get(tk, 0.0))
+                freed_w += max(0.0, eff_target_weights.get(tk, 0.0) - capped_tk)
+                eff_target_weights[tk] = capped_tk
+            eff_target_weights["hlp_savings_reserve"] = min(
+                eff_target_weights.get("hlp_savings_reserve", 0.0),
+                cfg.max_hlp_reserve_weight,
+            )
+            other_sum = sum(v for k, v in eff_target_weights.items() if k != "tier0_lending_reserve")
+            eff_target_weights["tier0_lending_reserve"] = round(max(0.0, 1.0 - other_sum), 4)
+        rebal_turnover = 0.5 * sum(abs(eff_target_weights[k] - actual_weights.get(k, 0.0)) for k in eff_target_weights)
         if is_initial:
             # Bootstrap = 100% turnover into the trading sleeves (sized off full initial gross capital).
             # HLP & Tier-0 lending are vault/lending deposits; the CTA entry cost was already charged above.
             fundable = sum(
                 prev_gross * w
-                for k, w in target_weights.items()
+                for k, w in eff_target_weights.items()
                 if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
             )
             rebal_cost_usd = round(fundable * (cfg.rebalance_cost_bps / 1e4), 4)
@@ -1393,15 +1488,15 @@ def run_autopilot_tick(
             # HLP/lending transfers and undeployed flat-sleeve cash carry 0 bps trading fee;
             # CTA turnover is already charged separately via cta_cost_ret.
             traded_turnover = 0.5 * sum(
-                abs(target_weights[k] - actual_weights.get(k, 0.0))
+                abs(eff_target_weights[k] - actual_weights.get(k, 0.0))
                 * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
-                for k in target_weights
+                for k in eff_target_weights
                 if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
             )
             rebal_cost_usd = round(gross_before_rebal * traded_turnover * (cfg.rebalance_cost_bps / 1e4), 4)
         post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
-        alloc_usd = {k: round(post_eq * w, 2) for k, w in target_weights.items()}
-        actual_weights = dict(target_weights)
+        alloc_usd = {k: round(post_eq * w, 2) for k, w in eff_target_weights.items()}
+        actual_weights = dict(eff_target_weights)
         if not is_initial:
             state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
             rebal_reason = "hard_limit_breach" if hard_breach else f"deadband_drift({max_drift_pct:.2f}%)"
@@ -1642,6 +1737,13 @@ def run_autopilot_tick(
             }
         )
 
+    cum_tier0_yield = _f(state.get("cum_tier0_lending_yield_usd"))
+    if (not is_initial) and (not nav_guard_triggered):
+        cum_tier0_yield = round(cum_tier0_yield + max(0.0, _f(sleeve_tick_pnl.get("tier0_lending_reserve"))), 4)
+    tier0_first_ms = int(state.get("tier0_lending_first_ts_ms") or 0)
+    if tier0_first_ms <= 0 and _f(alloc_usd.get("tier0_lending_reserve")) > 0.0:
+        tier0_first_ms = ts_ms
+
     state.update(
         {
             "gross_equity_usd": gross_equity,
@@ -1659,6 +1761,8 @@ def run_autopilot_tick(
             "cum_mgmt_fee_usd": round(float(state.get("cum_mgmt_fee_usd", 0.0)) + mgmt_fee_usd, 4),
             "cum_perf_fee_usd": round(float(state.get("cum_perf_fee_usd", 0.0)) + perf_fee_usd, 4),
             "cum_rebalance_cost_usd": round(float(state.get("cum_rebalance_cost_usd", 0.0)) + rebal_cost_usd, 4),
+            "cum_tier0_lending_yield_usd": cum_tier0_yield,
+            "tier0_lending_first_ts_ms": tier0_first_ms,
             "last_tick_ms": ts_ms,
             "cta_marks_ts_ms": int(state.get("cta_marks_ts_ms") or prev_ms) if nav_guard_triggered else ts_ms,
             "observed_at_utc": obs_utc,

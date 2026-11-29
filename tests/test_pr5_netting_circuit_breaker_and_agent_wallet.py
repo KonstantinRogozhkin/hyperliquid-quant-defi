@@ -48,11 +48,14 @@ def test_global_circuit_breaker_trip_cooldown_clear_and_executor_block(tmp_path:
     assert halted is True
     assert "mark_oracle_divergence" in reason
 
-    # After cooldown expires with clean signal, degraded auto-clears
+    # Wall-clock cooldown alone never auto-releases is_entries_halted until re-evaluated on clean signals
     (tmp_path / "hl_testnet_risk" / "latest.json").write_text(
         json.dumps({"drawdown_pct": 1.0, "kill_switch_drawdown_pct": 10.0, "max_mark_oracle_dev_pct": 0.5}),
         encoding="utf-8",
     )
+    still_halted, _ = cb.is_entries_halted(tmp_path, now_ms=t0 + 120 * 60_000)
+    assert still_halted is True
+    cb.evaluate_global_circuit_breaker(tmp_path, now_ms=t0 + 120 * 60_000)
     halted_after, _ = cb.is_entries_halted(tmp_path, now_ms=t0 + 120 * 60_000)
     assert halted_after is False
 

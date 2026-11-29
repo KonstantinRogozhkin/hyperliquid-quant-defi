@@ -47,6 +47,10 @@ class HyperEvmYieldInputs:
     liminal_xhype_apy_pct: float
     hlp_apr_pct: float
     hlp_tvl_usd: float
+    hyperlend_usdc_apy_pct: float = 0.0
+    hyperlend_usdc_tvl_usd: float = 0.0
+    felix_usdc_apy_pct: float = 0.0
+    felix_usdc_tvl_usd: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -303,6 +307,7 @@ def fetch_hyperevm_yield_inputs(
     # Live DeFiLlama Hyperliquid L1 / HyperEVM pools
     khype_apy = khype_tvl = sthype_apy = sthype_tvl = 0.0
     morpho_feusd_apy = morpho_feusd_tvl = hyperlend_khype_tvl = felix_whype_tvl = 0.0
+    hyperlend_usdc_apy = hyperlend_usdc_tvl = felix_usdc_apy = felix_usdc_tvl = 0.0
     liminal_apy = hlp_apr = hlp_tvl = 0.0
     rl = client.get(defillama_url, timeout=25.0)
     if rl.status_code != 200:
@@ -327,8 +332,12 @@ def fetch_hyperevm_yield_inputs(
             morpho_feusd_apy, morpho_feusd_tvl = apy, tvl
         elif proj == "hyperlend-pooled" and sym == "KHYPE":
             hyperlend_khype_tvl = max(hyperlend_khype_tvl, tvl)
+        elif proj == "hyperlend-pooled" and any(s in sym for s in ("USDC", "USDT", "USDXL", "FEUSD")) and tvl > hyperlend_usdc_tvl:
+            hyperlend_usdc_apy, hyperlend_usdc_tvl = apy, tvl
         elif proj == "felix-cdp" and sym == "WHYPE":
             felix_whype_tvl = max(felix_whype_tvl, tvl)
+        elif proj in ("felix-cdp", "felix") and any(s in sym for s in ("USDC", "FEUSD", "USDXL", "USDT")) and tvl > felix_usdc_tvl:
+            felix_usdc_apy, felix_usdc_tvl = apy, tvl
         elif proj == "liminal-basis" and "HYPE" in sym:
             liminal_apy = max(liminal_apy, apy)
         elif proj == "hyperliquid-hlp" and tvl >= hlp_tvl:
@@ -352,6 +361,10 @@ def fetch_hyperevm_yield_inputs(
         liminal_xhype_apy_pct=round(liminal_apy, 2),
         hlp_apr_pct=round(hlp_apr, 2),
         hlp_tvl_usd=round(hlp_tvl, 2),
+        hyperlend_usdc_apy_pct=round(hyperlend_usdc_apy, 2),
+        hyperlend_usdc_tvl_usd=round(hyperlend_usdc_tvl, 2),
+        felix_usdc_apy_pct=round(felix_usdc_apy, 2),
+        felix_usdc_tvl_usd=round(felix_usdc_tvl, 2),
     )
 
 
