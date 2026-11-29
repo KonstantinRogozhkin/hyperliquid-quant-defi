@@ -284,3 +284,13 @@ groups:
         annotations:
           summary: "Autopilot net carry velocity is negative (< $0/day) for 12h"
           description: "Autopilot daily carry minus management fee has been negative for >12h; verify HLP reserve sweep and active market-neutral sleeves."
+
+      - alert: HLAutopilotLowT0Liquidity
+        expr: hl_autopilot_liquidity_t0_pct > 0 and hl_autopilot_liquidity_t0_pct < 10
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Autopilot T+0 instant liquidity buffer dropped below 10%"
+          description: "hl_autopilot_liquidity_t0_pct is below 10%; verify Tier-0 lending reserve and undeployed cash buffers."

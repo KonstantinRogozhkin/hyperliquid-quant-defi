@@ -1980,6 +1980,39 @@ def _estimate_strategy_capacity(
         if cap_usd is None:
             cap_usd = 150_000.0
             note = "Default Cross-DEX L2 cap"
+    elif strategy_id == "cex_dex_paper":
+        snap = _read_json(data_root / "hl_cex_dex_paper" / "snapshot.json")
+        cands = (snap or {}).get("candidates") if isinstance(snap, dict) else None
+        if isinstance(cands, list) and cands:
+            by_venue: dict[str, float] = {}
+            seen_coins: set[str] = set()
+            pairs = 0
+            for c in cands:
+                if not isinstance(c, dict) or _f(c.get("spread_apr_pct")) <= 0.0:
+                    continue
+                coin = str(c.get("coin") or "")
+                venue = str(c.get("cex_venue") or "").lower()
+                if not coin or not venue or coin in seen_coins:
+                    continue
+                min_vol = min(_f(c.get("hl_vol_usd")), _f(c.get("cex_vol_usd")))
+                if min_vol <= 0.0:
+                    continue
+                pair_cap = min(250_000.0, max(25_000.0, 0.015 * min_vol))
+                by_venue[venue] = by_venue.get(venue, 0.0) + pair_cap
+                seen_coins.add(coin)
+                pairs += 1
+                if pairs >= 8:
+                    break
+            if by_venue:
+                raw_sum = sum(by_venue.values())
+                # Enforce <=25% single-CEX concentration across the sleeve's capacity
+                max_venue = max(by_venue.values())
+                eff_total = min(raw_sum, 4.0 * min(v for v in by_venue.values()) if len(by_venue) >= 2 else max_venue)
+                cap_usd = round(max(25_000.0, eff_total), 2)
+                note = "HL x OKX/Bybit/Binance L2 (<=25%/CEX)"
+        if cap_usd is None:
+            cap_usd = 250_000.0
+            note = "Default CEX x DEX multi-venue cap"
     elif strategy_id == "hip3_paper":
         snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
         opps = ((snap or {}).get("cross_builder_opps") or (snap or {}).get("opportunities")) if isinstance(snap, dict) else None

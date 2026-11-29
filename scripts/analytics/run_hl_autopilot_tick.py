@@ -30,11 +30,13 @@ def main(
     state_dir: Path | None = typer.Option(None, help="Override autopilot output directory (defaults to <data_root>/hl_autopilot)"),
     rebalance_deadband_pct: float = typer.Option(3.0, help="Weight drift deadband (%) required before rebalancing"),
     enable_idle_sleeve_hlp_sweep: bool = typer.Option(True, help="Sweep half of undeployed flat-sleeve cash into HLP up to 35% cap"),
+    enforce_readiness_caps: bool = typer.Option(False, help="Enforce 6-axis Readiness Score tier caps (Observation 0%, Sandbox 10%, Curated Core 35%)"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = ap.AutopilotConfig(
         rebalance_deadband_pct=rebalance_deadband_pct,
         enable_idle_sleeve_hlp_sweep=enable_idle_sleeve_hlp_sweep,
+        enforce_readiness_caps=enforce_readiness_caps,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:
