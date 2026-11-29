@@ -223,7 +223,7 @@ class SpotPerpPaperConfig:
     idle_sweep_hot_cash_share: float = 0.25
     idle_sweep_max_hlp_share: float = 0.45
     # Tier-based perp leverage (Neutral hlfundingarb style: conservative leverage on small/meme)
-    use_tier_based_leverage: bool = True
+    use_tier_based_leverage: bool = False
     large_cap_perp_leverage: float = 2.0
     gold_rwa_perp_leverage: float = 2.0
     mid_cap_perp_leverage: float = 1.5
