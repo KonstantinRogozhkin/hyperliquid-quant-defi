@@ -46,6 +46,7 @@ STRATEGY_NAMES: dict[str, str] = {
     "autopilot": "Neutral Autopilot",
     "spot_perp": "HyperCore Spot+Perp (+10% HLP)",
     "cross_dex": "Cross-DEX (HL×Lighter×Ext)",
+    "cex_dex_paper": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
     "hip3_paper": "HIP-3 Growth Split-Margin",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
@@ -1133,6 +1134,7 @@ _SLEEVE_TIER_LABEL = {
     "hlp_savings_reserve": TIER_HLP,
     "crisis_cta": "Crypto - Directional CTA",
     "cross_dex_paper": "Crypto - Cross-DEX Neutral",
+    "cex_dex_paper": "Crypto - CEXxDEX Neutral",
     "metamodel_paper": "Crypto - Multi-Factor Neutral",
     "mm_as_sleeve": "Crypto - Market Making (AS)",
     "hip3_paper": "US Equities / HIP-3 Builders",
@@ -1160,6 +1162,7 @@ _SLEEVE_VENUE_LABEL = {
     "hlp_savings_reserve": VENUE_HLP,
     "crisis_cta": "HyperCore Perp (CTA)",
     "cross_dex_paper": "HL x Lighter/Extended",
+    "cex_dex_paper": "HL x OKX/Bybit/Binance",
     "metamodel_paper": "HL x CEX",
     "mm_as_sleeve": "HyperCore MM (Avellaneda-Stoikov)",
     "hip3_paper": "HIP-3 Builders",
@@ -1177,6 +1180,7 @@ def _autopilot_look_through_venues(
     h3: dict[str, Any] | None,
     cd: dict[str, Any] | None = None,
     mm: dict[str, Any] | None = None,
+    cxd: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Venue USD breakdown of the Autopilot NAV with deployed-vs-idle sleeve look-through."""
     out: dict[str, float] = {}
@@ -1223,6 +1227,18 @@ def _autopilot_look_through_venues(
                 frac = min(1.0, max(0.0, locked_cd / cd_eq))
                 _add(_SLEEVE_VENUE_LABEL["cross_dex_paper"], alloc * frac)
                 _add(TIER_CASH, alloc * (1.0 - frac))
+                continue
+        if sleeve == "cex_dex_paper" and cxd:
+            cxd_eq = _f(cxd.get("equity_usd"))
+            cxd_venues = (cxd.get("risk_telemetry") or {}).get("venue_breakdown_usd") or {}
+            if cxd_eq > 0 and cxd_venues:
+                scale = alloc / cxd_eq
+                used = 0.0
+                for v, amt in cxd_venues.items():
+                    part = max(0.0, _f(amt)) * scale
+                    used += part
+                    _add(str(v), part)
+                _add(TIER_CASH, alloc - used)
                 continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
@@ -1720,8 +1736,9 @@ def build_consolidated_risk_exposure(
     # Autopilot master vault exists, both are derived from its sleeve allocations (look-through into
     # each sleeve's own deployed vs idle cash mix, scaled to the USD the Autopilot allocates to it).
     if ap and ap.get("sleeve_allocations_usd"):
+        cxd = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
         tier_usd = _autopilot_look_through_tiers(ap, sp, h3, cd, mm)
-        venue_usd = _autopilot_look_through_venues(ap, sp, h3, cd, mm)
+        venue_usd = _autopilot_look_through_venues(ap, sp, h3, cd, mm, cxd=cxd)
 
     def _to_pct_rows(raw_map: dict[str, float]) -> list[dict[str, Any]]:
         tot = sum(v for v in raw_map.values() if v > 0)
@@ -2143,6 +2160,16 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             "category": "Market Neutral",
             "ticks": data_root / "hl_cross_dex_paper" / "ticks.parquet",
             "state": data_root / "hl_cross_dex_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "cex_dex_paper",
+            "name": STRATEGY_NAMES["cex_dex_paper"],
+            "category": "Market Neutral",
+            "ticks": data_root / "hl_cex_dex_paper" / "ticks.parquet",
+            "state": data_root / "hl_cex_dex_paper" / "state.json",
             "net_col": None,
             "mgmt": 1.0,
             "perf": 20.0,

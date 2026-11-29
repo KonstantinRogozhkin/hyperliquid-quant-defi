@@ -618,6 +618,15 @@ def render_prometheus_metrics(
             help_text="Closed Cross-DEX paper pairs",
         )
 
+    cxdp = overview.get("cex_dex_paper")
+    if isinstance(cxdp, dict):
+        b.emit("hl_cex_dex_paper_equity_usd", cxdp.get("equity_usd"), help_text="CEXxDEX Multi-Venue Paper equity USD")
+        b.emit("hl_cex_dex_paper_funding_usd", cxdp.get("cum_funding_usd"), help_text="CEXxDEX cumulative funding PnL USD")
+        b.emit("hl_cex_dex_paper_costs_usd", cxdp.get("cum_costs_usd"), help_text="CEXxDEX cumulative fees & slippage USD")
+        cxpos = cxdp.get("positions") or {}
+        if isinstance(cxpos, dict):
+            b.emit("hl_cex_dex_paper_open_pairs", len(cxpos), help_text="Active CEXxDEX paper pairs")
+
     cd_all = overview.get("cross_dex_all")
     if isinstance(cd_all, list) and cd_all:
         aprs = [_num(r.get("spread_apr_pct")) for r in cd_all if isinstance(r, dict)]
@@ -994,6 +1003,7 @@ def render_prometheus_metrics(
     sleeve_apr_map = {
         "spot_perp_paper": sp_live_apr,
         "cross_dex_paper": cd_live_apr,
+        "cex_dex_paper": 0.0,
         "hip3_paper": hp_live_apr,
         "tier0_lending_reserve": tier0_live_apr,
         "hlp_savings_reserve": hlp_live_apr,

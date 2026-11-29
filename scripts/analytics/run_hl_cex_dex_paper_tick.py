@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Run one read-only CEX x DEX Multi-Venue Paper tick (Hyperliquid x OKX/Bybit/Binance)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+import httpx
+import typer
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from hl_quant import hl_cex_dex_paper as cdp  # noqa: E402
+
+app = typer.Typer(add_completion=False, help=__doc__)
+
+
+@app.command()
+def main(
+    state_dir: Path = typer.Option(ROOT / "data/paper/hl_cex_dex_paper", help="CEXxDEX paper ledger directory"),
+    max_slots: int = typer.Option(8, help="Max concurrent CEXxDEX pairs"),
+    slot_notional_usd: float = typer.Option(8_000.0, help="Notional per leg USD"),
+    max_single_cex_venue_share: float = typer.Option(0.25, help="Max equity share on a single CEX venue"),
+    dry_run: bool = typer.Option(False, help="Run against temp directory without modifying live ledger"),
+) -> None:
+    target_dir = state_dir
+    if dry_run:
+        target_dir = ROOT / "data/paper/.dry_run_cex_dex"
+    cfg = cdp.CexDexPaperConfig(
+        max_slots=max_slots,
+        slot_notional_usd=slot_notional_usd,
+        max_single_cex_venue_share=max_single_cex_venue_share,
+    )
+    with httpx.Client(timeout=20.0) as client:
+        res = cdp.run_cex_dex_paper_tick(client, state_dir=target_dir, cfg=cfg)
+    st = res.get("state") or {}
+    typer.echo(
+        f"status={res.get('status')} equity=${st.get('equity_usd', 0):,.2f} "
+        f"pairs={len(st.get('positions') or {})}"
+    )
+
+
+if __name__ == "__main__":
+    app()

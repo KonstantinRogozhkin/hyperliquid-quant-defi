@@ -55,6 +55,7 @@ DEFAULT_BASE_WEIGHTS: dict[str, float] = {
 SLEEVE_CATEGORY: dict[str, str] = {
     "spot_perp_paper": "Market Neutral",
     "cross_dex_paper": "Market Neutral",
+    "cex_dex_paper": "Market Neutral (CEXxDEX)",
     "hip3_paper": "Market Neutral",
     "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
@@ -512,6 +513,28 @@ def collect_desk_sleeve_metrics(
             "venue": "HL x Lighter/Extended",
         }
 
+    # 2b. CEX x DEX Multi-Venue Paper (HL x OKX/Bybit/Binance)
+    cxd_st = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
+    cxd_rets, cxd_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_cex_dex_paper" / "ticks.parquet")
+    if cxd_st:
+        cxd_rt = cxd_st.get("risk_telemetry") or {}
+        cxd_pos = cxd_st.get("positions") or {}
+        cxd_eq = max(_f(cxd_st.get("equity_usd"), 100_000.0), 1.0)
+        cxd_free = max(0.0, _f(cxd_st.get("free_cash_usd"), cxd_eq if not cxd_pos else 0.0))
+        out["cex_dex_paper"] = {
+            "active": True,
+            "equity_usd": cxd_eq,
+            "starting_capital_usd": _f(cxd_st.get("starting_capital_usd"), 100_000.0),
+            "leverage": _f(cxd_rt.get("gross_leverage"), 1.0),
+            "net_exposure_frac": 0.0,
+            "positions_count": len(cxd_pos),
+            "deployed_frac": round(min(1.0, max(0.0, 1.0 - cxd_free / cxd_eq)), 6),
+            "venue_breakdown_usd": dict(cxd_rt.get("venue_breakdown_usd") or {}),
+            "returns": cxd_rets,
+            "returns_dt_hours": cxd_rets_dt,
+            "venue": "HL x OKX/Bybit/Binance",
+        }
+
     # 3. HIP-3 Cross-Builder Split-Margin Paper
     h3_st = _read_json(data_root / "hl_hip3_paper" / "state.json")
     h3_rets, h3_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_hip3_paper" / "ticks.parquet")
@@ -695,7 +718,7 @@ def compute_autopilot_target_weights(
 ) -> dict[str, float]:
     """Compute Neutral-Autopilot-style target weights honoring hard risk & diversification bounds."""
     cta_w = cfg.max_directional_weight if cta_active else 0.0
-    mn_candidates = ["spot_perp_paper", "cross_dex_paper", "hip3_paper", "mm_as_sleeve", "metamodel_paper"]
+    mn_candidates = ["spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper", "mm_as_sleeve", "metamodel_paper"]
 
     eligible_mn: list[str] = []
     sharpe_map: dict[str, float] = {}
@@ -734,6 +757,7 @@ def compute_autopilot_target_weights(
         return {
             "spot_perp_paper": 0.0,
             "cross_dex_paper": 0.0,
+            "cex_dex_paper": 0.0,
             "hip3_paper": 0.0,
             "mm_as_sleeve": 0.0,
             "metamodel_paper": 0.0,
@@ -801,6 +825,7 @@ def compute_autopilot_target_weights(
     final = {
         "spot_perp_paper": 0.0,
         "cross_dex_paper": 0.0,
+        "cex_dex_paper": 0.0,
         "hip3_paper": 0.0,
         "mm_as_sleeve": 0.0,
         "metamodel_paper": 0.0,
@@ -1570,7 +1595,7 @@ def run_autopilot_tick(
                 venue_k = str(s_info.get("venue", "HyperCore"))
                 sub_venues = s_info.get("venue_breakdown_usd")
                 s_eq = _f(s_info.get("equity_usd"))
-                if k == "spot_perp_paper" and isinstance(sub_venues, dict) and sub_venues and s_eq > 0:
+                if k in ("spot_perp_paper", "cex_dex_paper") and isinstance(sub_venues, dict) and sub_venues and s_eq > 0:
                     scale = usd / s_eq
                     used = 0.0
                     for sv_lbl, sv_amt in sub_venues.items():
