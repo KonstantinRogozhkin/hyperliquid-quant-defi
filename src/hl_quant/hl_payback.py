@@ -491,6 +491,10 @@ def _build_closed_deals_analytics(
     cd_tag: str,
     h3_tag: str,
     tn_tag: str,
+    cx_state: dict[str, Any] | None = None,
+    sa_state: dict[str, Any] | None = None,
+    cx_tag: str = "$100k",
+    sa_tag: str = "$100k",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Summarize closed-deal payback hit-rates and recent round-trips across ledgers."""
     summaries: list[dict[str, Any]] = []
@@ -560,8 +564,8 @@ def _build_closed_deals_analytics(
     )
     recent.extend(sp_closed_rows)
 
-    # 2. Cross-DEX & 3. HIP-3 closed deals
-    for st_id, folder, st_doc, lbl_en, lbl_ru, short_en, short_ru in (
+    # 2. Cross-DEX, 3. HIP-3, and optional CEXxDEX / Stat-Arb closed deals
+    pair_specs: list[tuple[str, str, dict[str, Any] | None, str, str, str, str]] = [
         (
             "cross_dex_paper",
             "hl_cross_dex_paper",
@@ -580,14 +584,39 @@ def _build_closed_deals_analytics(
             "HIP-3 Cross-Builder",
             "HIP-3 Меж-площадочный",
         ),
-    ):
+    ]
+    if isinstance(cx_state, dict):
+        pair_specs.append(
+            (
+                "cex_dex_paper",
+                "hl_cex_dex_paper",
+                cx_state,
+                f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
+                f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
+                "CEX×DEX HL×OKX/Bybit/Bin",
+                "CEX×DEX HL×OKX/Bybit/Bin",
+            )
+        )
+    if isinstance(sa_state, dict):
+        pair_specs.append(
+            (
+                "stat_arb_paper",
+                "hl_stat_arb_paper",
+                sa_state,
+                f"Stat-Arb Pairs ({sa_tag})",
+                f"Стат-арбитраж пар ({sa_tag})",
+                "Stat-Arb Pairs",
+                "Стат-арбитраж пар",
+            )
+        )
+    for st_id, folder, st_doc, lbl_en, lbl_ru, short_en, short_ru in pair_specs:
         tr_df = _read_parquet_cached(data_root / folder / "trades.parquet")
         c_rows: list[dict[str, Any]] = []
         if tr_df is not None and not tr_df.empty and "action" in tr_df.columns:
             open_cost_map: dict[str, float] = {}
             for row in tr_df.to_dict("records"):
                 act = str(row.get("action") or "").upper()
-                sym = str(row.get("base_symbol") or row.get("coin") or "UNKNOWN")
+                sym = str(row.get("pair") or row.get("base_symbol") or row.get("coin") or "UNKNOWN")
                 t_ms = int(_sf(row.get("ts_ms"), _sf(row.get("tick_ms"), 0.0)))
                 if act == "OPEN":
                     open_cost_map[sym] = abs(_sf(row.get("cost_usd"), 0.0))
@@ -1003,6 +1032,8 @@ def build_payback_payload(
     sp_state = ov.get("spot_perp_paper") if isinstance(ov.get("spot_perp_paper"), dict) else _read_json(data_root / "hl_spot_perp_paper" / "state.json")
     cd_state = ov.get("cross_dex_paper") if isinstance(ov.get("cross_dex_paper"), dict) else _read_json(data_root / "hl_cross_dex_paper" / "state.json")
     h3_state = ov.get("hip3_paper") if isinstance(ov.get("hip3_paper"), dict) else _read_json(data_root / "hl_hip3_paper" / "state.json")
+    cx_state = ov.get("cex_dex_paper") if isinstance(ov.get("cex_dex_paper"), dict) else _read_json(data_root / "hl_cex_dex_paper" / "state.json")
+    sa_state = ov.get("stat_arb_paper") if isinstance(ov.get("stat_arb_paper"), dict) else _read_json(data_root / "hl_stat_arb_paper" / "state.json")
     mm_paper = ov.get("paper") if isinstance(ov.get("paper"), dict) else None
     mm_state = _read_json(data_root / "hl_metamodel" / "state.json") or {}
     tn_attr = ov.get("attribution") if isinstance(ov.get("attribution"), dict) else _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
@@ -1014,6 +1045,8 @@ def build_payback_payload(
     sp_ticks_df = _read_parquet_cached(data_root / "hl_spot_perp_paper" / "ticks.parquet")
     cd_ticks_df = _read_parquet_cached(data_root / "hl_cross_dex_paper" / "ticks.parquet")
     h3_ticks_df = _read_parquet_cached(data_root / "hl_hip3_paper" / "ticks.parquet")
+    cx_ticks_df = _read_parquet_cached(data_root / "hl_cex_dex_paper" / "ticks.parquet")
+    sa_ticks_df = _read_parquet_cached(data_root / "hl_stat_arb_paper" / "ticks.parquet")
     mm_ticks_df = _read_parquet_cached(data_root / "hl_metamodel" / "ticks.parquet")
     tn_fills_df = _read_parquet_cached(data_root / "hl_testnet_attribution" / "fills.parquet")
 
@@ -1323,6 +1356,186 @@ def build_payback_payload(
         idle_reason_ru="В кэше — ждёт открытие сессии TradFi / RWA",
     )
 
+    # 3b. CEX x DEX HL x OKX/Bybit/Binance ($100k default, optional until first tick)
+    cx_row: dict[str, Any] | None = None
+    cx_eq = _sf((cx_state or {}).get("equity_usd"), 100_000.0)
+    cx_days = max(1.0 / 24.0, _ticks_observed_days(cx_ticks_df))
+    cx_daily = 0.0
+    cx_fund = _sf((cx_state or {}).get("cum_funding_usd"), 0.0)
+    cx_costs = abs(_sf((cx_state or {}).get("cum_costs_usd"), 0.0))
+    cx_open_entry_costs = 0.0
+    cx_exit_cost = 0.0
+    cx_active_ntl = 0.0
+    cx_pos_list: list[tuple[str, dict[str, Any]]] = []
+    cx_tag = _fmt_cap_tag(_sf((cx_state or {}).get("starting_capital_usd"), 100_000.0))
+    if isinstance(cx_state, dict):
+        cx_start = _sf(cx_state.get("starting_capital_usd"), 100_000.0)
+        cx_basis = _sf(cx_state.get("cum_basis_mtm_usd"), 0.0)
+        cx_pos_list = _extract_positions_list(cx_state.get("positions"))
+        for sym, p in cx_pos_list:
+            hl_ntl = abs(_sf(p.get("hl_notional_usd"), 0.0))
+            cex_ntl = abs(_sf(p.get("cex_notional_usd"), _sf(p.get("other_notional_usd"), 0.0)))
+            leg_ntl = 0.5 * (hl_ntl + cex_ntl) if (hl_ntl > 0 and cex_ntl > 0) else abs(_sf(p.get("leg_notional_usd"), 0.0))
+            live_apr = _sf(p.get("live_spread_apr_pct"), _sf(p.get("entry_spread_apr_pct"), 0.0))
+            entry_c = abs(_sf(p.get("cum_cost_usd"), _sf(p.get("entry_cost_usd"), 0.0)))
+            cx_open_entry_costs += entry_c
+            stored_exit = _sf(p.get("est_exit_cost_usd"), 0.0)
+            est_exit_c = stored_exit if stored_exit > 0 else leg_ntl * 0.0007
+            tot_c = entry_c + est_exit_c
+            earned_c = _sf(p.get("cum_funding_usd"), 0.0)
+            b_mtm = _sf(p.get("cum_basis_mtm_usd"), 0.0)
+            net_p = _sf(p.get("net_pnl_usd"), earned_c + b_mtm - entry_c)
+            d_carry = leg_ntl * (live_apr / 100.0) / 365.0
+            cx_daily += d_carry
+            cx_exit_cost += est_exit_c
+            cx_active_ntl += 2.0 * leg_ntl
+            rem_usd = max(0.0, tot_c - (earned_c + b_mtm))
+            eta_h = round((rem_usd / d_carry) * 24.0, 1) if rem_usd > 0.001 and d_carry > 0.001 else (0.0 if rem_usd <= 0.001 else None)
+            pb_pct = _deal_payback_pct(tot_c, rem_usd)
+            carry_pb = round(min(100.0, max(0.0, (earned_c / tot_c) * 100.0)), 1) if tot_c > 0.001 else 100.0
+            open_positions_rows.append(
+                {
+                    "strategy_id": "cex_dex_paper",
+                    "strategy_label_en": "CEX×DEX HL×OKX/Bybit/Bin",
+                    "strategy_label_ru": "CEX×DEX HL×OKX/Bybit/Bin",
+                    "symbol": sym,
+                    "direction": str(p.get("direction") or "HL vs CEX"),
+                    "notional_usd": round(leg_ntl, 2),
+                    "hours_held": round(_live_hours_held(p, now_ms), 1),
+                    "entry_plus_exit_cost_usd": round(tot_c, 2),
+                    "earned_carry_usd": round(earned_c, 2),
+                    "basis_mtm_usd": round(b_mtm, 2),
+                    "net_pnl_usd": round(net_p, 2),
+                    "payback_pct": round(pb_pct, 1),
+                    "carry_payback_pct": carry_pb,
+                    "carry_per_day_usd": round(d_carry, 2),
+                    "live_apr_pct": round(live_apr, 2),
+                    "eta_breakeven_hours": eta_h,
+                    "status_code": "in_profit" if rem_usd <= 0.001 else ("recovering" if eta_h is not None else "churn_exceeds_carry"),
+                    "status_en": "Paid back" if rem_usd <= 0.001 else (f"~{eta_h:.0f}h left" if eta_h is not None else "Spread flipped"),
+                    "status_ru": "Окупилась" if rem_usd <= 0.001 else (f"~{eta_h:.0f} ч до нуля" if eta_h is not None else "Спред сжался"),
+                }
+            )
+        cx_row = _finalize_strategy_row(
+            strategy_id="cex_dex_paper",
+            label_en=f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
+            label_ru=f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
+            category="Market Neutral",
+            is_live=False,
+            starting_capital_usd=cx_start,
+            current_equity_usd=cx_eq,
+            sunk_entry_fees_usd=cx_costs,
+            est_exit_cost_usd=cx_exit_cost,
+            earned_carry_usd=cx_fund,
+            basis_mtm_usd=cx_basis,
+            gross_carry_per_day_usd=cx_daily,
+            mgmt_fee_per_day_usd=0.0,
+            open_positions_count=len(cx_pos_list),
+            active_notional_usd=cx_active_ntl,
+            reserve_notional_usd=0.0,
+            target_working_apr_pct=10.0,
+            conservative_apr_pct=5.0,
+            history=_build_usd_history_from_ticks(
+                cx_ticks_df,
+                starting_capital_usd=cx_start,
+                current_equity_usd=cx_eq,
+                eq_col_candidates=("equity_usd",),
+                now_utc=now,
+            ),
+            now_utc=now,
+            days_observed=cx_days,
+            idle_reason_en="In cash — awaiting persistent CEX×DEX spread",
+            idle_reason_ru="В кэше — ждёт устойчивый спред CEX×DEX",
+        )
+
+    # 3c. Stat-Arb Pairs ($100k default, optional until first tick)
+    sa_row: dict[str, Any] | None = None
+    sa_eq = _sf((sa_state or {}).get("equity_usd"), 100_000.0)
+    sa_days = max(1.0 / 24.0, _ticks_observed_days(sa_ticks_df))
+    sa_daily = 0.0
+    sa_pair_pnl = _sf((sa_state or {}).get("cum_pair_pnl_usd"), 0.0)
+    sa_costs = abs(_sf((sa_state or {}).get("cum_costs_usd"), 0.0))
+    sa_open_entry_costs = 0.0
+    sa_exit_cost = 0.0
+    sa_active_ntl = 0.0
+    sa_pos_list: list[tuple[str, dict[str, Any]]] = []
+    sa_tag = _fmt_cap_tag(_sf((sa_state or {}).get("starting_capital_usd"), 100_000.0))
+    if isinstance(sa_state, dict):
+        sa_start = _sf(sa_state.get("starting_capital_usd"), 100_000.0)
+        sa_pos_list = _extract_positions_list(sa_state.get("positions"))
+        for pair_sym, p in sa_pos_list:
+            ntl_a = abs(_sf(p.get("notional_a_usd"), 0.0))
+            ntl_b = abs(_sf(p.get("notional_b_usd"), 0.0))
+            pair_ntl = 0.5 * (ntl_a + ntl_b) if (ntl_a > 0 and ntl_b > 0) else abs(_sf(p.get("leg_notional_usd"), 0.0))
+            entry_c = abs(_sf(p.get("cum_cost_usd"), 0.0))
+            sa_open_entry_costs += entry_c
+            est_exit_c = entry_c if entry_c > 0 else pair_ntl * 0.0008
+            tot_c = entry_c + est_exit_c
+            p_pnl = _sf(p.get("cum_pair_pnl_usd"), 0.0)
+            net_p = _sf(p.get("net_pnl_usd"), p_pnl - entry_c)
+            sa_exit_cost += est_exit_c
+            sa_active_ntl += ntl_a + ntl_b
+            rem_usd = max(0.0, tot_c - p_pnl)
+            pb_pct = _deal_payback_pct(tot_c, rem_usd)
+            hrs_p = _live_hours_held(p, now_ms)
+            d_pace = (p_pnl / max(hrs_p / 24.0, 1.0 / 24.0)) if (p_pnl > 0 and hrs_p > 0) else 0.0
+            pair_apr = (d_pace * 365.0 / max(pair_ntl, 1.0) * 100.0) if pair_ntl > 0 else 0.0
+            open_positions_rows.append(
+                {
+                    "strategy_id": "stat_arb_paper",
+                    "strategy_label_en": "Stat-Arb Pairs",
+                    "strategy_label_ru": "Стат-арбитраж пар",
+                    "symbol": pair_sym,
+                    "direction": str(p.get("direction") or pair_sym),
+                    "notional_usd": round(pair_ntl, 2),
+                    "hours_held": round(hrs_p, 1),
+                    "entry_plus_exit_cost_usd": round(tot_c, 2),
+                    "earned_carry_usd": 0.0,
+                    "basis_mtm_usd": round(p_pnl, 2),
+                    "net_pnl_usd": round(net_p, 2),
+                    "payback_pct": round(pb_pct, 1),
+                    "carry_payback_pct": round(pb_pct, 1),
+                    "carry_per_day_usd": round(d_pace, 2),
+                    "live_apr_pct": round(min(250.0, pair_apr), 1),
+                    "eta_breakeven_hours": 0.0 if rem_usd <= 0.001 else None,
+                    "status_code": "in_profit" if rem_usd <= 0.001 else "recovering",
+                    "status_en": "Paid back" if rem_usd <= 0.001 else "Mean-reverting pair",
+                    "status_ru": "Окупилась" if rem_usd <= 0.001 else "В возврате к среднему",
+                }
+            )
+        sa_daily = (sa_pair_pnl / max(sa_days, 1.0)) if sa_pair_pnl > 0 else 0.0
+        sa_row = _finalize_strategy_row(
+            strategy_id="stat_arb_paper",
+            label_en=f"Stat-Arb Pairs ({sa_tag})",
+            label_ru=f"Стат-арбитраж пар ({sa_tag})",
+            category="Market Neutral",
+            is_live=False,
+            starting_capital_usd=sa_start,
+            current_equity_usd=sa_eq,
+            sunk_entry_fees_usd=sa_costs,
+            est_exit_cost_usd=sa_exit_cost,
+            earned_carry_usd=max(0.0, sa_pair_pnl),
+            basis_mtm_usd=min(0.0, sa_pair_pnl),
+            gross_carry_per_day_usd=sa_daily,
+            mgmt_fee_per_day_usd=0.0,
+            open_positions_count=len(sa_pos_list),
+            active_notional_usd=sa_active_ntl,
+            reserve_notional_usd=0.0,
+            target_working_apr_pct=12.0,
+            conservative_apr_pct=6.0,
+            history=_build_usd_history_from_ticks(
+                sa_ticks_df,
+                starting_capital_usd=sa_start,
+                current_equity_usd=sa_eq,
+                eq_col_candidates=("equity_usd",),
+                now_utc=now,
+            ),
+            now_utc=now,
+            days_observed=sa_days,
+            idle_reason_en="In cash — awaiting cointegrated z-score entry",
+            idle_reason_ru="В кэше — ждёт сигнал коинтеграции",
+        )
+
     # 4. Paper Metamodel HL+CEX ($100k)
     mm_start = _sf((mm_paper or {}).get("starting_capital_usd"), _sf(mm_state.get("starting_capital_usd"), 100_000.0))
     mm_eq = _sf((mm_paper or {}).get("equity_usd"), _sf(mm_state.get("equity_usd"), mm_start))
@@ -1438,6 +1651,10 @@ def build_payback_payload(
         "hip3_paper": (h3_eq, h3_days, h3_daily, h3_fund, h3_costs, h3_open_entry_costs, h3_exit_cost, h3_active_ntl, 0.0, len(h3_pos_list)),
         "metamodel_paper": (mm_eq, mm_days, mm_daily_carry - mm_daily_fee_burn, mm_fund, mm_costs, 0.0, mm_exit_cost, mm_active_ntl, 0.0, mm_open_cnt),
     }
+    if cx_row is not None:
+        sleeve_by_name["cex_dex_paper"] = (cx_eq, cx_days, cx_daily, cx_fund, cx_costs, cx_open_entry_costs, cx_exit_cost, cx_active_ntl, 0.0, len(cx_pos_list))
+    if sa_row is not None:
+        sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily, max(0.0, sa_pair_pnl), sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, 0.0, len(sa_pos_list))
     ap_gross_daily = 0.0
     ap_earned_carry = 0.0
     ap_exit_cost = 0.0
@@ -1800,7 +2017,12 @@ def build_payback_payload(
         days_observed=tn_days,
     )
 
-    strategies = [ap_row, sp_row, cd_row, h3_row, mm_row, tn_row]
+    strategies = [ap_row, sp_row, cd_row, h3_row]
+    if cx_row is not None:
+        strategies.append(cx_row)
+    if sa_row is not None:
+        strategies.append(sa_row)
+    strategies.extend([mm_row, tn_row])
 
     # Section 4: Churn vs Carry & Thin-Book Outlier Detector (all 6 desk portfolios)
     worst_coin: str | None = None
@@ -2079,6 +2301,77 @@ def build_payback_payload(
         },
     ]
 
+    if cx_row is not None:
+        cx_post_costs = _post_bootstrap_cost_usd(cx_ticks_df, "tick_costs_usd", max(0.0, cx_costs - cx_open_entry_costs))
+        cx_churn_costs = max(0.0, cx_post_costs - cx_open_entry_costs) if (cx_ticks_df is not None and len(cx_ticks_df) >= 2) else max(0.0, cx_costs - cx_open_entry_costs)
+        cx_daily_fees = cx_churn_costs / max(cx_days, 1.0)
+        cx_verdict = (
+            "idle_cash"
+            if (cx_daily <= 0.01 and cx_daily_fees <= 0.01)
+            else ("healthy_carry" if cx_daily >= cx_daily_fees else "fee_churn_warning")
+        )
+        churn_detectors.append(
+            {
+                "strategy_id": "cex_dex_paper",
+                "label_en": f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
+                "label_ru": f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
+                "days_observed": round(cx_days, 1),
+                "daily_carry_usd": round(cx_daily, 2),
+                "daily_fee_burn_usd": round(cx_daily_fees, 2),
+                "fee_to_carry_ratio": round(cx_daily_fees / max(cx_daily, 0.01), 2) if cx_daily > 0.01 else None,
+                "verdict": cx_verdict,
+                "note_en": (
+                    f"Active CEX×DEX spread carry (+${cx_daily:.2f}/d) vs rotation fees (-${cx_daily_fees:.2f}/d)."
+                    if cx_verdict != "idle_cash"
+                    else "In cash — awaiting persistent CEX×DEX spread >=15% APR."
+                ),
+                "note_ru": (
+                    f"Кэри CEX×DEX (+${cx_daily:.2f}/дн) против комиссий (-${cx_daily_fees:.2f}/дн)."
+                    if cx_verdict != "idle_cash"
+                    else "В кэше — ждёт устойчивый спред CEX×DEX >=15% годовых."
+                ),
+                "worst_coin": None,
+                "worst_coin_pnl_usd": None,
+                "worst_coin_share_pct": None,
+                "best_coin": None,
+                "best_coin_pnl_usd": None,
+                "recovery_days_at_15pct_apr": None,
+                "thin_book_guards_active": False,
+                "recent_blocked_coins": [],
+            }
+        )
+
+    if sa_row is not None:
+        sa_churn_costs = max(0.0, sa_costs - sa_open_entry_costs)
+        sa_daily_fees = sa_churn_costs / max(sa_days, 1.0)
+        sa_verdict = (
+            "idle_cash"
+            if (sa_daily <= 0.01 and sa_daily_fees <= 0.01)
+            else ("healthy_carry" if sa_daily >= sa_daily_fees else "fee_churn_warning")
+        )
+        churn_detectors.append(
+            {
+                "strategy_id": "stat_arb_paper",
+                "label_en": f"Stat-Arb Pairs ({sa_tag})",
+                "label_ru": f"Стат-арбитраж пар ({sa_tag})",
+                "days_observed": round(sa_days, 1),
+                "daily_carry_usd": round(sa_daily, 2),
+                "daily_fee_burn_usd": round(sa_daily_fees, 2),
+                "fee_to_carry_ratio": round(sa_daily_fees / max(sa_daily, 0.01), 2) if sa_daily > 0.01 else None,
+                "verdict": sa_verdict,
+                "note_en": f"Cointegrated mean-reversion pairs pace (+${sa_daily:.2f}/d) vs closed-pair fees (-${sa_daily_fees:.2f}/d).",
+                "note_ru": f"Темп стат-арбитражных пар (+${sa_daily:.2f}/дн) против комиссий закрытых кругов (-${sa_daily_fees:.2f}/дн).",
+                "worst_coin": None,
+                "worst_coin_pnl_usd": None,
+                "worst_coin_share_pct": None,
+                "best_coin": None,
+                "best_coin_pnl_usd": None,
+                "recovery_days_at_15pct_apr": None,
+                "thin_book_guards_active": False,
+                "recent_blocked_coins": [],
+            }
+        )
+
     closed_summary, recent_closed_deals = _build_closed_deals_analytics(
         data_root,
         sp_state=sp_state,
@@ -2089,6 +2382,10 @@ def build_payback_payload(
         cd_tag=cd_tag,
         h3_tag=h3_tag,
         tn_tag=tn_tag,
+        cx_state=cx_state,
+        sa_state=sa_state,
+        cx_tag=cx_tag,
+        sa_tag=sa_tag,
     )
     boros_locks = _build_boros_locks(ov, sp_pos_list)
     go_live_gate = _build_go_live_gate(strategies, closed_summary, churn_detectors, ov)
