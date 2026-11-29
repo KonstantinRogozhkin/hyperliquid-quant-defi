@@ -1213,6 +1213,101 @@ def render_prometheus_metrics(
             beta_btc=beta,
         )
 
+    cxd = overview.get("cex_dex_paper")
+    if isinstance(cxd, dict):
+        eq = _num(cxd.get("equity_usd")) or 0.0
+        sc = _num(cxd.get("starting_capital_usd")) or 100_000.0
+        ret = round((eq - sc) / sc * 100.0, 4) if sc > 0 else 0.0
+        net_r, max_dd, sh90, beta = _lb_fields("cex_dex_paper", ret)
+        cxd_pos = cxd.get("positions") or {}
+        pos_cnt = len(cxd_pos) if isinstance(cxd_pos, dict) else 0
+        gross_ntl = (
+            sum(
+                (_num(p.get("hl_notional_usd")) or _num(p.get("leg_notional_usd")) or 0.0)
+                + (_num(p.get("cex_notional_usd")) or _num(p.get("leg_notional_usd")) or 0.0)
+                for p in cxd_pos.values()
+                if isinstance(p, dict)
+            )
+            if isinstance(cxd_pos, dict)
+            else 0.0
+        )
+        weighted_apr = (
+            sum(
+                (_num(p.get("leg_notional_usd")) or 0.0) * (_num(p.get("live_spread_apr_pct")) or 0.0)
+                for p in cxd_pos.values()
+                if isinstance(p, dict)
+            )
+            / max(eq, 1.0)
+            if isinstance(cxd_pos, dict)
+            else 0.0
+        )
+        total_paper_eq += eq
+        total_open_pos += pos_cnt
+        _emit_strategy_row(
+            b,
+            strategy="cex_dex_paper",
+            category="Market Neutral",
+            mode="paper",
+            status_ok=not bool(cxd.get("nav_guard_triggered")),
+            equity_usd=eq,
+            starting_capital_usd=sc,
+            return_pct=ret,
+            net_return_pct=net_r,
+            net_pnl_usd=_lb_net_pnl_usd("cex_dex_paper", sc, eq),
+            funding_pnl_usd=_num(cxd.get("cum_funding_usd")) or 0.0,
+            costs_usd=abs(_num(cxd.get("cum_costs_usd")) or 0.0),
+            live_apr_pct=round(weighted_apr, 2),
+            open_positions=pos_cnt,
+            leverage=round(gross_ntl / max(eq, 1.0), 3),
+            max_dd_pct=max_dd,
+            current_dd_pct=_lb_current_dd("cex_dex_paper"),
+            share_price=round(eq / sc, 6) if sc > 0 else 1.0,
+            sharpe_90d=sh90,
+            beta_btc=beta,
+        )
+
+    sa = overview.get("stat_arb_paper")
+    if isinstance(sa, dict):
+        eq = _num(sa.get("equity_usd")) or 0.0
+        sc = _num(sa.get("starting_capital_usd")) or 100_000.0
+        ret = round((eq - sc) / sc * 100.0, 4) if sc > 0 else 0.0
+        net_r, max_dd, sh90, beta = _lb_fields("stat_arb_paper", ret)
+        sa_pos = sa.get("positions") or {}
+        pos_cnt = len(sa_pos) if isinstance(sa_pos, dict) else 0
+        gross_ntl = (
+            sum(
+                abs(_num(p.get("notional_a_usd")) or 0.0) + abs(_num(p.get("notional_b_usd")) or 0.0)
+                for p in sa_pos.values()
+                if isinstance(p, dict)
+            )
+            if isinstance(sa_pos, dict)
+            else 0.0
+        )
+        total_paper_eq += eq
+        total_open_pos += pos_cnt
+        _emit_strategy_row(
+            b,
+            strategy="stat_arb_paper",
+            category="Market Neutral",
+            mode="paper",
+            status_ok=not bool(sa.get("nav_guard_triggered")),
+            equity_usd=eq,
+            starting_capital_usd=sc,
+            return_pct=ret,
+            net_return_pct=net_r,
+            net_pnl_usd=_lb_net_pnl_usd("stat_arb_paper", sc, eq),
+            funding_pnl_usd=_num(sa.get("cum_pair_pnl_usd")) or 0.0,
+            costs_usd=abs(_num(sa.get("cum_costs_usd")) or 0.0),
+            live_apr_pct=0.0,
+            open_positions=pos_cnt,
+            leverage=round(gross_ntl / max(eq, 1.0), 3),
+            max_dd_pct=max_dd,
+            current_dd_pct=_lb_current_dd("stat_arb_paper"),
+            share_price=round(eq / sc, 6) if sc > 0 else 1.0,
+            sharpe_90d=sh90,
+            beta_btc=beta,
+        )
+
     if isinstance(paper, dict):
         eq = _num(paper.get("equity_usd")) or 0.0
         sc = _num(paper.get("starting_capital_usd")) or 100_000.0

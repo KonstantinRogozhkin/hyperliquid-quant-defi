@@ -195,7 +195,9 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
                     4,
                 )
         base = {**base, "paper": paper_info}
-    mm_quotes = _read_parquet_records(data_root / "hl_mm_testnet" / "quotes.parquet", limit=200)
+    mm_quotes = _read_parquet_records(data_root / "hl_mm_testnet" / "quotes.parquet", limit=200) or _read_parquet_records(
+        data_root / "hl_mm_paper_queue" / "quotes.parquet", limit=200
+    )
     # Prefer the live daily hl_funding_settlement_study when present (or pick newer mtime if both exist)
     live_study_dir = data_root / "hl_funding_settlement_study"
     legacy_52d_dir = data_root / "hl_funding_settlement_study_52d"

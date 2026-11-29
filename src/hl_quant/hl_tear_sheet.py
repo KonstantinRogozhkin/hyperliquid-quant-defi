@@ -57,7 +57,9 @@ def _read_parquet_cached(path: Path) -> pd.DataFrame:
 def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
     """Load all available live JSON/Parquet outputs under ``data_root`` (e.g. ``data/paper``)."""
     attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
-    mm_sum = _read_json(data_root / "hl_mm_testnet" / "summary.json")
+    mm_sum = _read_json(data_root / "hl_mm_testnet" / "summary.json") or _read_json(
+        data_root / "hl_mm_paper_queue" / "summary.json"
+    )
     mm_cal = _read_json(data_root / "hl_mm_calibration" / "calibration.json")
     evm = _read_json(data_root / "hl_hyperevm_defi" / "snapshot.json")
     if isinstance(evm, dict) and not evm.get("observed_at_utc") and evm.get("observed_at_ms"):

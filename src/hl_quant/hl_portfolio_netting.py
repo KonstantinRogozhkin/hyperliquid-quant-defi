@@ -160,6 +160,28 @@ def build_autopilot_netting_snapshot(
         if cxd_map:
             sleeve_targets["cex_dex_paper"] = cxd_map
 
+    # 5. Stat-Arb Pairs (both legs on HyperCore; accumulate across pairs sharing a coin)
+    sa_alloc = _f(alloc.get("stat_arb_paper"))
+    sa_st = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    if sa_alloc > 0.0 and isinstance(sa_st, dict) and _f(sa_st.get("equity_usd")) > 0.0:
+        scale = sa_alloc / _f(sa_st.get("equity_usd"))
+        sa_raw: dict[str, float] = {}
+        for p in (sa_st.get("positions") or {}).values():
+            if not isinstance(p, dict):
+                continue
+            coin_a = str(p.get("coin_a") or "").strip().upper()
+            coin_b = str(p.get("coin_b") or "").strip().upper()
+            sign_a = _f(p.get("sign_a"), 1.0)
+            ntl_a = abs(_f(p.get("notional_a_usd"))) * scale
+            ntl_b = abs(_f(p.get("notional_b_usd"))) * scale
+            if coin_a and ntl_a > 0.0:
+                sa_raw[coin_a] = sa_raw.get(coin_a, 0.0) + sign_a * ntl_a
+            if coin_b and ntl_b > 0.0:
+                sa_raw[coin_b] = sa_raw.get(coin_b, 0.0) - sign_a * ntl_b
+        sa_map = {c: round(v, 2) for c, v in sa_raw.items() if abs(v) > 1e-2}
+        if sa_map:
+            sleeve_targets["stat_arb_paper"] = sa_map
+
     report = compute_netted_portfolio_targets(sleeve_targets, est_fee_bps=est_fee_bps)
     if now_ms is not None:
         report["observed_at_ms"] = int(now_ms)
