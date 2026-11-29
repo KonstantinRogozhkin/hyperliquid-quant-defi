@@ -757,6 +757,27 @@ export interface MonthlyReturnRow {
   partial_first_month?: string | null;
 }
 
+export interface StrategyReadinessSummary {
+  score_pct: number;
+  tier: "Curated Core" | "Sandbox" | "Observation" | string;
+  recommended_cap_weight_pct: number;
+  axes: {
+    sharpe: number;
+    drawdown: number;
+    neutrality: number;
+    execution: number;
+    payback: number;
+    track_record: number;
+  };
+}
+
+export interface StrategyCapacitySummary {
+  capacity_cap_usd: number;
+  allocated_usd: number;
+  utilization_pct: number;
+  bottleneck_note: string;
+}
+
 export interface LeaderboardRow {
   id: string;
   name: string;
@@ -797,6 +818,8 @@ export interface LeaderboardRow {
   longest_loss_streak_net?: number;
   monthly_gross: MonthlyReturnRow[];
   monthly_net: MonthlyReturnRow[];
+  readiness?: StrategyReadinessSummary;
+  capacity?: StrategyCapacitySummary;
 }
 
 export type AnalyticsLeaderboardRow = LeaderboardRow;

@@ -1889,6 +1889,222 @@ def _load_testnet_live_series(
     )
 
 
+def _clamp_0_100(val: float) -> float:
+    return round(max(0.0, min(100.0, val)), 1)
+
+
+def _linear_score(val: float, low: float, high: float, *, invert: bool = False) -> float:
+    if high == low:
+        return 50.0
+    frac = (val - low) / (high - low)
+    frac = max(0.0, min(1.0, frac))
+    if invert:
+        frac = 1.0 - frac
+    return round(frac * 100.0, 1)
+
+
+def _estimate_strategy_capacity(
+    data_root: Path,
+    strategy_id: str,
+    allocated_usd: float,
+    *,
+    parquet_cache: dict[Path, pd.DataFrame] | None = None,
+    child_caps: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Estimate realistic L2-executable capacity ($) without exceeding <=5-6 bps slippage."""
+    cap_usd: float | None = None
+    note = ""
+    if strategy_id == "spot_perp":
+        snap = _read_json(data_root / "hl_spot_perp_paper" / "snapshot.json") or _read_json(
+            data_root / "hl_spot_perp_arb" / "snapshot.json"
+        )
+        opps = (snap or {}).get("opportunities") if isinstance(snap, dict) else None
+        if isinstance(opps, list) and opps:
+            total = 0.0
+            for o in opps:
+                if not isinstance(o, dict) or not o.get("eligible"):
+                    continue
+                min_vol = min(_f(o.get("spot_day_vol_usd")), _f(o.get("perp_day_vol_usd")))
+                slip = _f(o.get("entry_l2_slip_bps"), 5.0)
+                slip_scale = 1.0 if slip <= 5.0 else max(0.25, 5.0 / max(slip, 1.0))
+                total += min(250_000.0, max(10_000.0, 0.02 * min_vol * slip_scale))
+            if total > 0.0:
+                cap_usd = round(total, 2)
+                note = "2% min(spot,perp) vol & <=5 bps L2 slip"
+        if cap_usd is None:
+            cap_usd = 250_000.0
+            note = "Default HyperCore Spot+Perp cap"
+    elif strategy_id == "cross_dex":
+        df = _read_parquet_cached(data_root / "hl_cross_dex_v2" / "opportunities.parquet", parquet_cache)
+        if df is not None and not df.empty:
+            total = 0.0
+            pairs = 0
+            for _, r in df.iterrows():
+                slip10 = _f(r.get("l2_slip_10k_bps"), 99.0)
+                if slip10 > 5.0:
+                    continue
+                pairs += 1
+                total += 50_000.0 if bool(r.get("depth_50k_ok")) else 15_000.0
+                if pairs >= 10:
+                    break
+            if total > 0.0:
+                cap_usd = round(total, 2)
+                note = "HL x Lighter/Extended L2 <=5 bps"
+        if cap_usd is None:
+            cap_usd = 150_000.0
+            note = "Default Cross-DEX L2 cap"
+    elif strategy_id == "hip3_paper":
+        snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
+        opps = (snap or {}).get("opportunities") if isinstance(snap, dict) else None
+        if isinstance(opps, list) and opps:
+            total = 0.0
+            pairs = 0
+            for o in opps:
+                if not isinstance(o, dict) or o.get("oracle_risk_warning"):
+                    continue
+                slip5 = _f(o.get("l2_slip_5k_bps"), 99.0)
+                if slip5 <= 6.0:
+                    pairs += 1
+                    total += 25_000.0
+                if pairs >= 8:
+                    break
+            if total > 0.0:
+                cap_usd = round(total, 2)
+                note = "Clean HIP-3 pairs (<=6 bps L2 slip)"
+        if cap_usd is None:
+            cap_usd = 100_000.0
+            note = "Default HIP-3 split-margin cap"
+    elif strategy_id == "metamodel":
+        cap_usd = 100_000.0
+        note = "Observation-only shadow cap"
+    elif strategy_id == "testnet_alo_live":
+        cap_usd = 50_000.0
+        note = "Testnet ALO thin-book cap"
+    elif strategy_id == "autopilot":
+        # Sum of child sleeve capacities + $2M reserve capacity (morpho/HLP)
+        child_sum = sum(v for v in (child_caps or {}).values() if v > 0.0)
+        cap_usd = round(child_sum + 2_000_000.0, 2) if child_sum > 0.0 else 1_000_000.0
+        note = "Child sleeves L2 + Tier-0/HLP reserve"
+    else:
+        cap_usd = 100_000.0
+        note = "Standard sleeve cap"
+
+    util_pct = round(min(999.9, max(0.0, allocated_usd / cap_usd * 100.0)), 1) if cap_usd > 0 else 0.0
+    return {
+        "capacity_cap_usd": cap_usd,
+        "allocated_usd": round(max(0.0, allocated_usd), 2),
+        "utilization_pct": util_pct,
+        "bottleneck_note": note,
+    }
+
+
+def compute_strategy_readiness_and_capacity(
+    data_root: Path,
+    row: dict[str, Any],
+    *,
+    btc_exposure: dict[str, Any] | None = None,
+    nav_guard_triggers: int = 0,
+    parquet_cache: dict[Path, pd.DataFrame] | None = None,
+    child_caps: dict[str, float] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Compute Neutral-style 6-axis Readiness Score (0-100%) and L2 Capacity Cap ($)."""
+    sid = str(row.get("id") or "")
+    days = int(_f(row.get("days_tracked")))
+    sh = row.get("sharpe_net") if row.get("sharpe_net") is not None else row.get("sharpe_gross")
+    dd = row.get("max_dd_net_pct") if row.get("max_dd_net_pct") is not None else row.get("max_dd_gross_pct")
+
+    # 1. Risk-Adjusted Return (25%)
+    sharpe_score = _linear_score(float(sh), 0.0, 2.0) if sh is not None else 25.0
+
+    # 2. Drawdown Discipline (20%)
+    dd_val = float(dd) if dd is not None else 0.0
+    drawdown_score = _linear_score(dd_val, 2.0, 15.0, invert=True)
+
+    # 3. Market Neutrality (15%)
+    neutrality_score = 50.0
+    if isinstance(btc_exposure, dict) and btc_exposure.get("beta") is not None:
+        abs_beta = abs(_f(btc_exposure.get("beta")))
+        r2_pct = _f(btc_exposure.get("r2_pct"))
+        beta_limit = 0.25 if sid == "autopilot" else 0.10
+        beta_pts = _linear_score(abs_beta, beta_limit, beta_limit * 4.0, invert=True)
+        r2_pts = _linear_score(r2_pct, 10.0, 50.0, invert=True)
+        neutrality_score = round(0.6 * beta_pts + 0.4 * r2_pts, 1)
+
+    # 4. Execution & Slippage Hygiene (15%)
+    exec_score = max(0.0, 100.0 - 20.0 * max(0, int(nav_guard_triggers)))
+    if sid == "testnet_alo_live":
+        attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
+        fill_rate = _f(attr.get("alo_fill_rate_pct"), -1.0)
+        if fill_rate >= 0.0:
+            exec_score = round(0.5 * exec_score + 0.5 * _clamp_0_100(fill_rate), 1)
+    elif sid == "metamodel":
+        exec_score = min(exec_score, 40.0)  # 5.0 bps BBO audit drag keeps metamodel capped
+
+    # 5. Payback & Cost Efficiency (15%)
+    payback_score = 50.0
+    state_map = {
+        "autopilot": data_root / "hl_autopilot" / "state.json",
+        "spot_perp": data_root / "hl_spot_perp_paper" / "state.json",
+        "cross_dex": data_root / "hl_cross_dex_paper" / "state.json",
+        "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
+        "metamodel": data_root / "hl_metamodel" / "state.json",
+    }
+    st = _read_json(state_map[sid]) if sid in state_map else None
+    if isinstance(st, dict):
+        carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_hlp_yield_usd"))
+        costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
+        if costs > 0.0:
+            payback_score = _linear_score(carry / costs, 0.25, 1.5)
+        elif _f(row.get("share_price_net"), 1.0) >= 1.0:
+            payback_score = 75.0
+
+    # 6. Track Record & Data Hygiene (10%)
+    track_record_score = _clamp_0_100(days / 14.0 * 100.0)
+
+    axes = {
+        "sharpe": sharpe_score,
+        "drawdown": drawdown_score,
+        "neutrality": neutrality_score,
+        "execution": round(exec_score, 1),
+        "payback": payback_score,
+        "track_record": track_record_score,
+    }
+    score_pct = round(
+        0.25 * sharpe_score
+        + 0.20 * drawdown_score
+        + 0.15 * neutrality_score
+        + 0.15 * exec_score
+        + 0.15 * payback_score
+        + 0.10 * track_record_score,
+        1,
+    )
+    if sid == "metamodel":
+        # Observation-only until live positive OOS Sharpe >= 0.50 is proven
+        tier = "Observation" if (sh is None or float(sh) < 0.50 or score_pct < 45.0) else "Sandbox"
+    elif score_pct >= 70.0 and days >= 14:
+        tier = "Curated Core"
+    elif score_pct >= 45.0:
+        tier = "Sandbox"
+    else:
+        tier = "Observation"
+
+    cap_w = 35.0 if tier == "Curated Core" else 10.0 if tier == "Sandbox" else 0.0
+    readiness = {
+        "score_pct": score_pct,
+        "tier": tier,
+        "recommended_cap_weight_pct": cap_w,
+        "axes": axes,
+    }
+    capacity = _estimate_strategy_capacity(
+        data_root,
+        sid,
+        _f(row.get("equity_usd")),
+        parquet_cache=parquet_cache,
+        child_caps=child_caps,
+    )
+    return readiness, capacity
+
+
 def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
     """Assemble the complete Neutral-Trade-style ``/api/v1/analytics`` JSON payload."""
     strategy_specs = [
@@ -2112,6 +2328,53 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
 
     correlation = compute_correlation_matrix(corr_inputs)
     correlation["labels"] = {row["id"]: row["name"] for row in leaderboard if row["id"] in corr_inputs}
+    risk_exposure = build_consolidated_risk_exposure(data_root, parquet_cache=parquet_cache)
+
+    btc_exp_by_id = {
+        str(erow["id"]): erow
+        for erow in ((market_exposure.get("BTC") or {}).get("rows") or [])
+        if isinstance(erow, dict) and erow.get("id")
+    }
+    nav_guards_by_id = {
+        str(lrow["id"]): int(_f(lrow.get("nav_guard_triggers")))
+        for lrow in (risk_exposure.get("leverage_by_strategy") or [])
+        if isinstance(lrow, dict) and lrow.get("id")
+    }
+
+    child_caps: dict[str, float] = {}
+    strategy_readiness: list[dict[str, Any]] = []
+    # Pass 1: non-autopilot strategies so autopilot can sum child capacities
+    for row in leaderboard:
+        if row.get("is_benchmark") or row.get("id") == "autopilot":
+            continue
+        rid = str(row["id"])
+        rd, cap = compute_strategy_readiness_and_capacity(
+            data_root,
+            row,
+            btc_exposure=btc_exp_by_id.get(rid),
+            nav_guard_triggers=nav_guards_by_id.get(rid, 0),
+            parquet_cache=parquet_cache,
+        )
+        row["readiness"] = rd
+        row["capacity"] = cap
+        if rid in ("spot_perp", "cross_dex", "hip3_paper"):
+            child_caps[rid] = _f(cap.get("capacity_cap_usd"))
+        strategy_readiness.append({"id": rid, "name": row["name"], **rd, **cap})
+
+    # Pass 2: autopilot master vault
+    for row in leaderboard:
+        if row.get("id") == "autopilot":
+            rd, cap = compute_strategy_readiness_and_capacity(
+                data_root,
+                row,
+                btc_exposure=btc_exp_by_id.get("autopilot"),
+                nav_guard_triggers=nav_guards_by_id.get("autopilot", 0),
+                parquet_cache=parquet_cache,
+                child_caps=child_caps,
+            )
+            row["readiness"] = rd
+            row["capacity"] = cap
+            strategy_readiness.insert(0, {"id": "autopilot", "name": row["name"], **rd, **cap})
 
     return {
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
@@ -2132,5 +2395,6 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         "curves": curves,
         "correlation": correlation,
         "market_exposure": market_exposure,
-        "risk_exposure": build_consolidated_risk_exposure(data_root, parquet_cache=parquet_cache),
+        "risk_exposure": risk_exposure,
+        "strategy_readiness": strategy_readiness,
     }

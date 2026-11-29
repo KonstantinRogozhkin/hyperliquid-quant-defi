@@ -868,6 +868,23 @@ def render_prometheus_metrics(
                 b.emit("hl_benchmark_price_usd", row.get("spot_price_usd"), help_text="Live benchmark spot price USD", labels=blbl)
                 b.emit("hl_benchmark_return_pct", (row.get("gross_returns") or {}).get("all_time"), help_text="Benchmark trailing 1Y (370D) cumulative return %", labels=blbl)
                 b.emit("hl_benchmark_max_dd_pct", row.get("max_dd_gross_pct"), help_text="Benchmark trailing 1Y (370D) max drawdown %", labels=blbl)
+            else:
+                rd = row.get("readiness")
+                if isinstance(rd, dict) and rd.get("score_pct") is not None:
+                    b.emit(
+                        "hl_strategy_readiness_score_pct",
+                        rd.get("score_pct"),
+                        help_text="6-axis Strategy Readiness Score (0-100%)",
+                        labels={"strategy": rid, "tier": str(rd.get("tier") or "Observation")},
+                    )
+                cap = row.get("capacity")
+                if isinstance(cap, dict) and cap.get("utilization_pct") is not None:
+                    b.emit(
+                        "hl_strategy_capacity_utilization_pct",
+                        cap.get("utilization_pct"),
+                        help_text="Strategy L2 Capacity Utilization %",
+                        labels={"strategy": rid},
+                    )
         btc_exp = (analytics.get("market_exposure") or {}).get("BTC") or {}
         for erow in btc_exp.get("rows") or []:
             if isinstance(erow, dict) and erow.get("id") and _num(erow.get("beta")) is not None:

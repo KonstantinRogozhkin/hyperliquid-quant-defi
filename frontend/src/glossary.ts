@@ -1139,6 +1139,18 @@ export const GLOSSARY = {
     "Value of one share of the strategy (started at $1). For benchmarks — the asset's spot price.",
     "Стоимость одной доли стратегии (стартовала с $1). Для бенчмарков — спотовая цена актива.",
   ),
+  colReadiness: e(
+    "Tier / Score",
+    "Тир / Балл",
+    "6-axis Strategy Readiness Score (0-100%): Sharpe (25%), Max DD (20%), BTC Neutrality (15%), Execution Hygiene (15%), Payback (15%), Track Record (10%). Curated Core requires >=70% and >=14 days.",
+    "6-факторный индекс готовности (0-100%): Шарп (25%), Max DD (20%), нейтральность к BTC (15%), чистота исполнения (15%), окупаемость (15%), история (10%). Curated Core требует >=70% и >=14 дней.",
+  ),
+  colCapacity: e(
+    "L2 Capacity",
+    "Ёмкость L2",
+    "Estimated maximum capital ($) the strategy can deploy on live order books within <=5-6 bps slippage, alongside current allocation utilization.",
+    "Оценка максимального капитала ($), который стратегия может разместить в живых стаканах с проскальзыванием <=5-6 bps, и текущая загрузка ёмкости.",
+  ),
   colCorrStrategy: e(
     "Strategy",
     "Стратегия",

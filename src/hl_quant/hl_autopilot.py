@@ -145,6 +145,7 @@ class AutopilotConfig:
     enable_idle_sleeve_lending_sweep: bool = False
     idle_sleeve_sweep_fraction: float = 0.50
     max_idle_reserve_weight: float = 0.35
+    enforce_readiness_caps: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -717,17 +718,25 @@ def compute_autopilot_target_weights(
         for n in eligible_mn:
             raw[n] = max(DEFAULT_BASE_WEIGHTS.get(n, 0.15), 0.05)
 
-    # Normalize & iteratively water-fill clip to max_single_sleeve_weight (preserving already-capped sleeves)
+    # Normalize & iteratively water-fill clip to per-sleeve cap (preserving already-capped sleeves)
+    def _sleeve_cap(name: str) -> float:
+        base_cap = cfg.max_single_sleeve_weight
+        if cfg.enforce_readiness_caps:
+            rc = sleeves.get(name, {}).get("readiness_cap_weight")
+            if rc is not None:
+                base_cap = min(base_cap, max(0.0, float(rc)))
+        return base_cap
+
     tot = sum(raw.values()) or 1.0
     mn_weights = {n: raw[n] / tot * mn_budget for n in eligible_mn}
     capped: set[str] = set()
     for _ in range(10):
-        over = [n for n, w in mn_weights.items() if n not in capped and w > cfg.max_single_sleeve_weight + 1e-9]
+        over = [n for n, w in mn_weights.items() if n not in capped and w > _sleeve_cap(n) + 1e-9]
         if not over:
             break
-        excess = sum(mn_weights[n] - cfg.max_single_sleeve_weight for n in over)
+        excess = sum(mn_weights[n] - _sleeve_cap(n) for n in over)
         for n in over:
-            mn_weights[n] = cfg.max_single_sleeve_weight
+            mn_weights[n] = _sleeve_cap(n)
             capped.add(n)
         under = [n for n in mn_weights if n not in capped]
         if not under:
