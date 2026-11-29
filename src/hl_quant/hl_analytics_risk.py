@@ -47,6 +47,7 @@ STRATEGY_NAMES: dict[str, str] = {
     "spot_perp": "HyperCore Spot+Perp (+10% HLP)",
     "cross_dex": "Cross-DEX (HL×Lighter×Ext)",
     "cex_dex_paper": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "stat_arb_paper": "Stat-Arb Pairs (Zero-Beta)",
     "hip3_paper": "HIP-3 Growth Split-Margin",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
@@ -2013,6 +2014,9 @@ def _estimate_strategy_capacity(
         if cap_usd is None:
             cap_usd = 250_000.0
             note = "Default CEX x DEX multi-venue cap"
+    elif strategy_id == "stat_arb_paper":
+        cap_usd = 150_000.0
+        note = "HyperCore Pairs Stat-Arb L2 cap"
     elif strategy_id == "hip3_paper":
         snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
         opps = ((snap or {}).get("cross_builder_opps") or (snap or {}).get("opportunities")) if isinstance(snap, dict) else None
@@ -2106,6 +2110,8 @@ def compute_strategy_readiness_and_capacity(
         "autopilot": data_root / "hl_autopilot" / "state.json",
         "spot_perp": data_root / "hl_spot_perp_paper" / "state.json",
         "cross_dex": data_root / "hl_cross_dex_paper" / "state.json",
+        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "state.json",
+        "stat_arb_paper": data_root / "hl_stat_arb_paper" / "state.json",
         "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
         "metamodel": data_root / "hl_metamodel" / "state.json",
     }
@@ -2219,6 +2225,16 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             "category": "Market Neutral",
             "ticks": data_root / "hl_cex_dex_paper" / "ticks.parquet",
             "state": data_root / "hl_cex_dex_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "stat_arb_paper",
+            "name": STRATEGY_NAMES["stat_arb_paper"],
+            "category": "Stat-Arb",
+            "ticks": data_root / "hl_stat_arb_paper" / "ticks.parquet",
+            "state": data_root / "hl_stat_arb_paper" / "state.json",
             "net_col": None,
             "mgmt": 1.0,
             "perf": 20.0,

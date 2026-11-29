@@ -627,6 +627,18 @@ def render_prometheus_metrics(
         if isinstance(cxpos, dict):
             b.emit("hl_cex_dex_paper_open_pairs", len(cxpos), help_text="Active CEXxDEX paper pairs")
 
+    sap = overview.get("stat_arb_paper")
+    if isinstance(sap, dict):
+        b.emit("hl_stat_arb_paper_equity_usd", sap.get("equity_usd"), help_text="Zero-Beta Stat-Arb Paper equity USD")
+        b.emit("hl_stat_arb_paper_pnl_usd", sap.get("cum_pair_pnl_usd"), help_text="Stat-Arb cumulative pair PnL USD")
+        sapos = sap.get("positions") or {}
+        if isinstance(sapos, dict):
+            b.emit("hl_stat_arb_paper_open_pairs", len(sapos), help_text="Active Stat-Arb paper pairs")
+
+    hh = overview.get("hlp_hedge")
+    if isinstance(hh, dict):
+        b.emit("hl_hlp_net_directional_pct", hh.get("hlp_net_directional_pct"), help_text="HLP vault net directional exposure %")
+
     cd_all = overview.get("cross_dex_all")
     if isinstance(cd_all, list) and cd_all:
         aprs = [_num(r.get("spread_apr_pct")) for r in cd_all if isinstance(r, dict)]

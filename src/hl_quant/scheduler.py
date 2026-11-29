@@ -332,6 +332,22 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--telegram")
         return cmd
 
+    def _stat_arb_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_stat_arb_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_stat_arb_paper"),
+        ]
+
+    def _hlp_delta_hedge_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_hlp_delta_hedge_tick.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd = [
             py,
@@ -579,6 +595,32 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_risk_probe_cmd,
             is_enabled=_testnet_attr_enabled,
             has_required_credentials=_testnet_attr_enabled,
+        ),
+        JobSpec(
+            name="stat_arb_paper",
+            description="Zero-Beta HyperCore Pairs Mean-Reversion Stat-Arb Paper Tick (hourly :29)",
+            cron_expr="29 * * * *",
+            minutes=(29,),
+            hours=None,
+            timeout_s=120,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_stat_arb_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="hlp_delta_hedge",
+            description="HLP Vault Live Net Directional Delta-Hedge Analyzer (4h :31)",
+            cron_expr="31 */4 * * *",
+            minutes=(31,),
+            hours=four_hour,
+            timeout_s=90,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_hlp_delta_hedge_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
         ),
     ]
 
