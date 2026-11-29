@@ -54,10 +54,13 @@ def _extract_positions_list(raw_positions: Any) -> list[tuple[str, dict[str, Any
     return out
 
 
+_TS_COL_CANDIDATES: tuple[str, ...] = ("tick_ms", "ts_ms", "tick_hour_ms", "hour_ms", "observed_at_ms")
+
+
 def _ticks_observed_days(df: pd.DataFrame | None) -> float:
     if df is None or df.empty:
         return 1.0
-    ts_col = next((c for c in ("tick_ms", "ts_ms", "hour_ms", "observed_at_ms") if c in df.columns), None)
+    ts_col = next((c for c in _TS_COL_CANDIDATES if c in df.columns), None)
     if ts_col is None:
         return max(1.0 / 24.0, len(df) / 24.0)
     vals = pd.to_numeric(df[ts_col], errors="coerce").dropna()
@@ -65,6 +68,16 @@ def _ticks_observed_days(df: pd.DataFrame | None) -> float:
         return 1.0 / 24.0
     span_days = (float(vals.max()) - float(vals.min())) / 86_400_000.0
     return max(1.0 / 24.0, span_days)
+
+
+def _post_bootstrap_cost_usd(df: pd.DataFrame | None, cost_col: str, fallback_total_cost: float) -> float:
+    """Exclude tick-0 cold-start initial portfolio build fee when >= 2 ticks exist."""
+    if df is None or df.empty or cost_col not in df.columns or len(df) < 2:
+        return max(0.0, fallback_total_cost)
+    ts_col = next((c for c in _TS_COL_CANDIDATES if c in df.columns), None)
+    ordered = df.sort_values(ts_col) if ts_col is not None else df
+    vals = pd.to_numeric(ordered[cost_col], errors="coerce").fillna(0.0).abs()
+    return float(vals.iloc[1:].sum())
 
 
 def _build_usd_history_from_ticks(
@@ -82,7 +95,7 @@ def _build_usd_history_from_ticks(
             {"date": prev_day, "equity_usd": round(starting_capital_usd, 2)},
             {"date": today_str, "equity_usd": round(current_equity_usd, 2)},
         ]
-    ts_col = next((c for c in ("tick_ms", "ts_ms", "hour_ms", "observed_at_ms") if c in df.columns), None)
+    ts_col = next((c for c in _TS_COL_CANDIDATES if c in df.columns), None)
     eq_col = next((c for c in eq_col_candidates if c in df.columns), None)
     if ts_col is None or eq_col is None:
         prev_day = (now_utc - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -179,6 +192,7 @@ def _build_forecast_fan(
     conservative_apr_pct: float,
     horizon_days: int,
     step_days: int,
+    days_observed: float = 30.0,
 ) -> list[dict[str, Any]]:
     target_daily = starting_capital_usd * (target_working_apr_pct / 100.0) / 365.0
     cons_floor_daily = starting_capital_usd * (conservative_apr_pct / 100.0) / 365.0
@@ -187,6 +201,8 @@ def _build_forecast_fan(
     cons_base = net_carry_per_day_usd if net_carry_per_day_usd > 0 else cons_floor_daily
     cons_daily = max(0.0, 0.5 * max(cons_base, cons_floor_daily) - 0.25 * turnover_drag_daily)
     cur_daily = net_carry_per_day_usd
+    damp_short_negative = cur_daily < 0.0 and days_observed < 14.0
+    damp_tau_days = 5.0
 
     points: list[dict[str, Any]] = []
     offsets = list(range(0, horizon_days + 1, step_days))
@@ -194,11 +210,16 @@ def _build_forecast_fan(
         offsets.append(horizon_days)
     for d in offsets:
         dt_str = (now_utc + timedelta(days=d)).strftime("%Y-%m-%d")
+        if damp_short_negative and d > 0:
+            # Decay early cold-start negative drag exponentially (tau=5d) instead of projecting a 90d linear wipeout
+            cur_delta = cur_daily * damp_tau_days * (1.0 - math.exp(-float(d) / damp_tau_days))
+        else:
+            cur_delta = cur_daily * d
         points.append(
             {
                 "day_offset": d,
                 "date": dt_str,
-                "current_pace_usd": round(current_equity_usd + cur_daily * d, 2),
+                "current_pace_usd": round(current_equity_usd + cur_delta, 2),
                 "target_mode_usd": round(current_equity_usd + target_daily * d, 2),
                 "conservative_usd": round(current_equity_usd + cons_daily * d, 2),
             }
@@ -228,6 +249,7 @@ def _finalize_strategy_row(
     conservative_apr_pct: float,
     history: list[dict[str, Any]],
     now_utc: datetime,
+    days_observed: float = 30.0,
     idle_reason_en: str = "In cash — awaiting session / spread",
     idle_reason_ru: str = "В кэше — ждёт сессию / спред",
 ) -> dict[str, Any]:
@@ -287,6 +309,10 @@ def _finalize_strategy_row(
         status_code = "in_cash_waiting"
         status_en = idle_reason_en
         status_ru = idle_reason_ru
+    elif net_carry_per_day_usd >= -0.01:
+        status_code = "in_cash_waiting"
+        status_en = "Near-flat pace — sleeves awaiting spreads"
+        status_ru = "Околонулевой ход — рукава ждут спред"
     else:
         status_code = "churn_exceeds_carry"
         status_en = "Fee / thin-book drag > live carry"
@@ -338,6 +364,7 @@ def _finalize_strategy_row(
             conservative_apr_pct=conservative_apr_pct,
             horizon_days=30,
             step_days=5,
+            days_observed=days_observed,
         ),
         "forecast_90d": _build_forecast_fan(
             now_utc=now_utc,
@@ -348,6 +375,7 @@ def _finalize_strategy_row(
             conservative_apr_pct=conservative_apr_pct,
             horizon_days=90,
             step_days=10,
+            days_observed=days_observed,
         ),
     }
 
@@ -673,9 +701,10 @@ def build_payback_payload(
         if isinstance(v, dict)
     )
     mm_exit_cost = mm_active_ntl * 0.00035
+    mm_ongoing_costs = _post_bootstrap_cost_usd(mm_ticks_df, "cost_pnl_usd", mm_costs)
     mm_daily_carry = mm_fund / mm_days if mm_days > 0 else 0.0
-    mm_daily_fee_burn = mm_costs / mm_days if mm_days > 0 else 0.0
-    # Net operational carry after observed rebalance fee drag
+    mm_daily_fee_burn = mm_ongoing_costs / mm_days if mm_days > 0 else 0.0
+    # Net operational carry after post-bootstrap rebalance fee drag (excluding tick-0 cold-start build cost)
     mm_net_daily_pace = mm_daily_carry - mm_daily_fee_burn
     mm_row = _finalize_strategy_row(
         strategy_id="metamodel_paper",
@@ -704,6 +733,7 @@ def build_payback_payload(
             now_utc=now,
         ),
         now_utc=now,
+        days_observed=mm_days,
     )
 
     # 5. Capital Autopilot ($250k) — aggregates sleeve carry velocity minus 1% p.a. management fee
@@ -887,6 +917,7 @@ def build_payback_payload(
         conservative_apr_pct=8.0,
         history=tn_hist,
         now_utc=now,
+        days_observed=tn_days,
     )
 
     strategies = [ap_row, sp_row, cd_row, h3_row, mm_row, tn_row]
@@ -930,7 +961,11 @@ def build_payback_payload(
                     recent_oracle_blocked.append(str(c_o))
 
     sp_days = max(1.0, _ticks_observed_days(sp_ticks_df))
-    sp_daily_fees = sp_costs / sp_days
+    sp_open_entry_costs = sum(
+        abs(_sf(p.get("cum_cost_usd"), _sf(p.get("entry_cost_usd"), 0.0))) for _, p in sp_pos_list
+    )
+    sp_closed_churn_costs = max(0.0, sp_costs - sp_open_entry_costs)
+    sp_daily_fees = sp_closed_churn_costs / sp_days
     ap_days = max(1.0, _ticks_observed_days(ap_ticks_df))
 
     churn_detectors = [

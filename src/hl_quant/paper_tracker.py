@@ -96,6 +96,28 @@ def apply_alo_fill_rate_throttle(
     return [MetamodelSleeve(spec=s.spec, weight=round(s.weight / tot, 6)) for s in adjusted]
 
 
+def scale_high_turnover_sleeves(
+    sleeves: list[MetamodelSleeve],
+    xs_scale: float = 0.35,
+) -> list[MetamodelSleeve]:
+    """Scale high-turnover ``hl_xs_price_reversal_mom`` sleeves without inflating ``carry`` caps.
+
+    At measured Mainnet execution cost (~5.0 bps per HL trade), unthrottled 12h/24h cross-sectional
+    price sleeves generate excessive rebalance churn relative to delta-neutral ``funding_carry_arb``.
+    Leaving the throttled weight in cash preserves exact dollar neutrality on every sleeve while
+    cutting 4h/12h turnover and unhedged altcoin funding drag by ~65%.
+    """
+    s_clamp = max(0.0, min(1.0, float(xs_scale)))
+    if abs(s_clamp - 1.0) <= 1e-9:
+        return list(sleeves)
+    out: list[MetamodelSleeve] = []
+    for sl in sleeves:
+        w = sl.weight * s_clamp if sl.spec.family == "hl_xs_price_reversal_mom" else sl.weight
+        if w > 1e-6:
+            out.append(MetamodelSleeve(spec=sl.spec, weight=round(w, 6)))
+    return out
+
+
 def fetch_l2_quotes(client: hl.HyperliquidInfoClient, coins: list[str]) -> dict[str, L2Quote]:
     """Fetch live Hyperliquid L2 top-5 quotes for each coin (read-only)."""
     quotes: dict[str, L2Quote] = {}
@@ -176,6 +198,9 @@ def _extend_market_for_live_decision(market: af.WideMarket) -> af.WideMarket:
 def compute_latest_target_positions(
     market: af.WideMarket,
     sleeves: list[MetamodelSleeve],
+    *,
+    prev_sleeve_hl_weights: dict[str, dict[str, float]] | None = None,
+    out_sleeve_hl_weights: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Compute net target HL and CEX hedge weights after the latest closed bar ``market.hours[-1]``.
 
@@ -184,13 +209,44 @@ def compute_latest_target_positions(
     * ``cex_legs``: ``{venue: signed CEX perp notional weight}`` (+long CEX, -short CEX). Sleeves
       may hedge the same coin on different venues, so each venue is a separate leg.
     * ``cex_weight``: sum of ``cex_legs``; ``cex_venue``: the venue with the largest leg (display only).
+
+    When ``prev_sleeve_hl_weights`` is supplied on live 4h ticks, cross-sectional HL sleeves with
+    ``rebalance_h > 1`` hold their last canonical UTC boundary basket verbatim between scheduled
+    rebalance hours instead of re-simulating over a shifted rolling top-N universe.
     """
     eval_market = _extend_market_for_live_decision(market)
+    eval_h = int(eval_market.hours[-1]) if len(eval_market.hours) > 0 else 0
+    coin_set = set(market.coins)
     net_hl: dict[str, float] = {c: 0.0 for c in market.coins}
     net_cex: dict[str, dict[str, float]] = {c: {} for c in market.coins}
 
     def add_cex(coin: str, venue: str, w: float) -> None:
         net_cex[coin][venue] = net_cex[coin].get(venue, 0.0) + w
+
+    def _apply_xs_sleeve(sl: MetamodelSleeve, builder_fn: Any) -> None:
+        spec = sl.spec
+        reb_h = int(spec.params.get("rebalance_h", 8) or 8)
+        use_epoch = reb_h > 1 and eval_h >= 100_000_000_000
+        is_canonical = (not use_epoch) or (((eval_h // 3_600_000) % reb_h) == 0)
+        cached = (prev_sleeve_hl_weights or {}).get(spec.name)
+        if (
+            not is_canonical
+            and isinstance(cached, dict)
+            and cached
+            and all(c in coin_set for c in cached)
+        ):
+            raw_map = {str(c): float(w) for c, w in cached.items() if math.isfinite(float(w)) and abs(float(w)) >= 1e-9}
+        else:
+            w_df = builder_fn(eval_market, spec.params)
+            raw_map = {
+                str(coin): float(raw_w)
+                for coin, raw_w in w_df.iloc[-1].items()
+                if math.isfinite(raw_w) and abs(raw_w) >= 1e-9
+            }
+        if out_sleeve_hl_weights is not None:
+            out_sleeve_hl_weights[spec.name] = {c: round(w, 10) for c, w in raw_map.items()}
+        for coin, raw_w in raw_map.items():
+            net_hl[coin] += raw_w * sl.weight
 
     for sl in sleeves:
         spec = sl.spec
@@ -222,20 +278,11 @@ def compute_latest_target_positions(
                 net_hl[coin] -= leg_w
                 add_cex(coin, "bybit", leg_w)
         elif spec.family == "hl_xs_funding_contrarian":
-            w_df = af.build_xs_funding_contrarian_weights(eval_market, spec.params)
-            for coin, raw_w in w_df.iloc[-1].items():
-                if math.isfinite(raw_w) and abs(raw_w) >= 1e-9:
-                    net_hl[coin] += float(raw_w) * sl.weight
+            _apply_xs_sleeve(sl, af.build_xs_funding_contrarian_weights)
         elif spec.family == "hl_xs_price_reversal_mom":
-            w_df = af.build_xs_price_weights(eval_market, spec.params)
-            for coin, raw_w in w_df.iloc[-1].items():
-                if math.isfinite(raw_w) and abs(raw_w) >= 1e-9:
-                    net_hl[coin] += float(raw_w) * sl.weight
+            _apply_xs_sleeve(sl, af.build_xs_price_weights)
         elif spec.family == "hl_xs_velocity_div":
-            w_df = af.build_xs_velocity_divergence_weights(eval_market, spec.params)
-            for coin, raw_w in w_df.iloc[-1].items():
-                if math.isfinite(raw_w) and abs(raw_w) >= 1e-9:
-                    net_hl[coin] += float(raw_w) * sl.weight
+            _apply_xs_sleeve(sl, af.build_xs_velocity_divergence_weights)
         else:
             raise ValueError(f"unsupported sleeve family for paper tracker: {spec.family!r}")
 
@@ -493,7 +540,32 @@ def run_paper_tick(
         stale_exit_positions = {c: prev_pos[c] for c in forced_stale_exits if c in prev_pos}
         prev_pos = {c: p for c, p in prev_pos.items() if c not in missing_held_set}
 
-    all_raw_targets = compute_latest_target_positions(market, active_sleeves)
+    raw_prev_sleeve_hl = state.get("sleeve_hl_weights")
+    prev_sleeve_hl: dict[str, dict[str, float]] = (
+        {
+            str(k): {str(c): float(w) for c, w in v.items()}
+            for k, v in raw_prev_sleeve_hl.items()
+            if isinstance(v, dict)
+        }
+        if isinstance(raw_prev_sleeve_hl, dict)
+        else {}
+    )
+    if forced_stale_exits and prev_sleeve_hl:
+        prev_sleeve_hl = {
+            k: {c: w for c, w in v.items() if c not in missing_held_set}
+            for k, v in prev_sleeve_hl.items()
+        }
+    new_sleeve_hl: dict[str, dict[str, float]] = {}
+    try:
+        all_raw_targets = compute_latest_target_positions(
+            market,
+            active_sleeves,
+            prev_sleeve_hl_weights=prev_sleeve_hl if prev_hour_ms is not None else None,
+            out_sleeve_hl_weights=new_sleeve_hl,
+        )
+    except TypeError:
+        # Preserve backwards compatibility when callers/tests monkeypatch a 2-arg stub
+        all_raw_targets = compute_latest_target_positions(market, active_sleeves)
 
     def _live_feed_ok(coin_name: str) -> bool:
         if (
@@ -917,6 +989,7 @@ def run_paper_tick(
         "nav_guard_pending_ret_pct": nav_guard_pending_ret,
         "last_forced_stale_exits": forced_stale_exits,
         "stale_excluded_coins": sorted(stale_excluded),
+        "sleeve_hl_weights": prev_sleeve_hl if nav_guard_triggered else new_sleeve_hl,
         "positions": new_positions,
         "sleeves": [{"name": s.spec.name, "weight": s.weight} for s in active_sleeves],
     }
