@@ -153,6 +153,8 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
     base = ts.collect_tear_sheet_data(data_root)
     cross_paper_state = _read_json(data_root / "hl_cross_dex_paper" / "state.json")
     cex_dex_paper_state = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
+    stat_arb_paper_state = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    hlp_hedge_snap = _read_json(data_root / "hl_hlp_hedge" / "snapshot.json")
     paper_ticks_path = data_root / "hl_metamodel" / "ticks.parquet"
     paper_ticks_df = _read_parquet_cached(paper_ticks_path)
     paper_ticks = _read_parquet_records(paper_ticks_path, limit=720)
@@ -236,6 +238,8 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "cross_dex_paper": cross_paper_state,
         "cex_dex_paper": cex_dex_paper_state,
+        "stat_arb_paper": stat_arb_paper_state,
+        "hlp_hedge": hlp_hedge_snap,
         "circuit_breaker": circuit_breaker,
         "portfolio_netting": portfolio_netting,
         "paper_ticks": paper_ticks,

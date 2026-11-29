@@ -1,0 +1,145 @@
+"""Read-only HLP Vault Delta-Hedge Analyzer (Modeled on Neutral Trade's JLP Delta-Neutral Vault).
+
+Inspects the public Hyperliquid HLP vault's live ``clearinghouseState`` to compute net
+directional delta per coin and outputs recommended perp hedge notionals for Autopilot's
+``hlp_savings_reserve`` allocation.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import time
+from typing import Any
+
+import httpx
+
+HL_INFO_URL = "https://api.hyperliquid.xyz/info"
+HLP_VAULT_ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
+
+
+def _f(v: object, default: float = 0.0) -> float:
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+def analyze_hlp_vault_delta(
+    clearinghouse_state: dict[str, Any],
+    *,
+    autopilot_hlp_alloc_usd: float = 0.0,
+    top_n: int = 10,
+) -> dict[str, Any]:
+    """Compute HLP vault net directional exposure and scaled hedge notionals."""
+    margin_sum = clearinghouse_state.get("marginSummary") or clearinghouse_state.get("crossMarginSummary") or {}
+    hlp_equity = max(_f(margin_sum.get("accountValue")), 0.0)
+    asset_positions = clearinghouse_state.get("assetPositions") or []
+
+    rows: list[dict[str, Any]] = []
+    net_delta_usd = 0.0
+    gross_ntl_usd = 0.0
+    for ap in asset_positions:
+        pos = (ap.get("position") if isinstance(ap, dict) else None) or {}
+        coin = str(pos.get("coin") or "").strip()
+        if not coin:
+            continue
+        szi = _f(pos.get("szi"))
+        pos_val = _f(pos.get("positionValue"))
+        entry_px = _f(pos.get("entryPx"))
+        signed_ntl = math.copysign(abs(pos_val) if pos_val != 0.0 else abs(szi * entry_px), szi) if szi != 0.0 else 0.0
+        if abs(signed_ntl) < 1.0:
+            continue
+        net_delta_usd += signed_ntl
+        gross_ntl_usd += abs(signed_ntl)
+        rows.append({"coin": coin, "signed_notional_usd": signed_ntl})
+
+    rows.sort(key=lambda r: -abs(r["signed_notional_usd"]))
+    scale = (autopilot_hlp_alloc_usd / hlp_equity) if (hlp_equity > 0.0 and autopilot_hlp_alloc_usd > 0.0) else 0.0
+    recommended_hedges: list[dict[str, Any]] = []
+    for r in rows[: max(1, int(top_n))]:
+        hlp_ntl = r["signed_notional_usd"]
+        delta_pct = (hlp_ntl / hlp_equity * 100.0) if hlp_equity > 0.0 else 0.0
+        hedge_usd = -hlp_ntl * scale
+        recommended_hedges.append(
+            {
+                "coin": r["coin"],
+                "hlp_signed_notional_usd": round(hlp_ntl, 2),
+                "hlp_delta_pct": round(delta_pct, 3),
+                "recommended_hedge_usd": round(hedge_usd, 2),
+                "hedge_side": "SHORT" if hedge_usd < 0 else "LONG",
+            }
+        )
+
+    net_dir_pct = (net_delta_usd / hlp_equity * 100.0) if hlp_equity > 0.0 else 0.0
+    # Conservative annualized funding drag estimate (~10% APR on gross hedge notional / alloc)
+    total_hedge_gross = sum(abs(h["recommended_hedge_usd"]) for h in recommended_hedges)
+    est_hedge_drag_apr_pct = (
+        round((total_hedge_gross / max(autopilot_hlp_alloc_usd, 1.0)) * 10.0, 2)
+        if autopilot_hlp_alloc_usd > 0.0
+        else 0.0
+    )
+    return {
+        "hlp_vault_address": HLP_VAULT_ADDRESS,
+        "hlp_equity_usd": round(hlp_equity, 2),
+        "hlp_gross_notional_usd": round(gross_ntl_usd, 2),
+        "hlp_net_delta_usd": round(net_delta_usd, 2),
+        "hlp_net_directional_pct": round(net_dir_pct, 3),
+        "autopilot_hlp_alloc_usd": round(max(0.0, autopilot_hlp_alloc_usd), 2),
+        "est_hedge_funding_drag_apr_pct": est_hedge_drag_apr_pct,
+        "recommended_hedges": recommended_hedges,
+    }
+
+
+def run_hlp_delta_hedge_tick(
+    client: httpx.Client | None = None,
+    *,
+    data_root: Path,
+    now_ms: int | None = None,
+    clearinghouse_state: dict[str, Any] | None = None,
+    info_url: str = HL_INFO_URL,
+) -> dict[str, Any]:
+    """Fetch public HLP vault state and persist ``data_root / hl_hlp_hedge / snapshot.json``."""
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+    hlp_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve"))
+
+    if clearinghouse_state is None:
+        own_client = client is None
+        http_client = client or httpx.Client(timeout=20.0)
+        try:
+            resp = http_client.post(info_url, json={"type": "clearinghouseState", "user": HLP_VAULT_ADDRESS})
+            resp.raise_for_status()
+            ch = resp.json() if isinstance(resp.json(), dict) else {}
+        finally:
+            if own_client:
+                http_client.close()
+    else:
+        ch = clearinghouse_state
+
+    report = analyze_hlp_vault_delta(ch, autopilot_hlp_alloc_usd=hlp_alloc)
+    report["observed_at_ms"] = ts_ms
+    report["observed_at_utc"] = obs_utc
+    _write_json_atomic(data_root / "hl_hlp_hedge" / "snapshot.json", report)
+    return report

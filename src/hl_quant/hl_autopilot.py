@@ -43,8 +43,9 @@ HOURS_PER_YEAR = 8760.0
 CTA_UNIVERSE: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE", "PAXG")
 
 DEFAULT_BASE_WEIGHTS: dict[str, float] = {
-    "spot_perp_paper": 0.35,
-    "cross_dex_paper": 0.25,
+    "spot_perp_paper": 0.30,
+    "cross_dex_paper": 0.20,
+    "stat_arb_paper": 0.15,
     "hip3_paper": 0.20,
     "tier0_lending_reserve": 0.10,
     "hlp_savings_reserve": 0.05,
@@ -56,6 +57,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "spot_perp_paper": "Market Neutral",
     "cross_dex_paper": "Market Neutral",
     "cex_dex_paper": "Market Neutral (CEXxDEX)",
+    "stat_arb_paper": "Market Neutral (Stat-Arb)",
     "hip3_paper": "Market Neutral",
     "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
@@ -608,6 +610,28 @@ def collect_desk_sleeve_metrics(
             "venue": "HL x OKX/Bybit/Binance",
         }
 
+    # 2c. Zero-Beta Stat-Arb Pairs Paper (HyperCore mean-reversion)
+    sa_st = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    sa_rets, sa_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_stat_arb_paper" / "ticks.parquet")
+    if sa_st:
+        sa_rt = sa_st.get("risk_telemetry") or {}
+        sa_pos = sa_st.get("positions") or {}
+        sa_eq = max(_f(sa_st.get("equity_usd"), 100_000.0), 1.0)
+        sa_free = max(0.0, _f(sa_st.get("free_cash_usd"), sa_eq if not sa_pos else 0.0))
+        out["stat_arb_paper"] = {
+            "active": True,
+            "equity_usd": sa_eq,
+            "starting_capital_usd": _f(sa_st.get("starting_capital_usd"), 100_000.0),
+            "leverage": _f(sa_rt.get("gross_leverage"), 1.0),
+            "net_exposure_frac": 0.0,
+            "positions_count": len(sa_pos),
+            "deployed_frac": round(min(1.0, max(0.0, 1.0 - sa_free / sa_eq)), 6),
+            "returns": sa_rets,
+            "returns_dt_hours": sa_rets_dt,
+            "trailing_dd_pct": _read_sleeve_trailing_dd_pct(data_root / "hl_stat_arb_paper" / "ticks.parquet"),
+            "venue": "HyperCore Stat-Arb",
+        }
+
     # 3. HIP-3 Cross-Builder Split-Margin Paper
     h3_st = _read_json(data_root / "hl_hip3_paper" / "state.json")
     h3_rets, h3_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_hip3_paper" / "ticks.parquet")
@@ -802,7 +826,15 @@ def compute_autopilot_target_weights(
 ) -> dict[str, float]:
     """Compute Neutral-Autopilot-style target weights honoring hard risk & diversification bounds."""
     cta_w = cfg.max_directional_weight if cta_active else 0.0
-    mn_candidates = ["spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper", "mm_as_sleeve", "metamodel_paper"]
+    mn_candidates = [
+        "spot_perp_paper",
+        "cross_dex_paper",
+        "cex_dex_paper",
+        "stat_arb_paper",
+        "hip3_paper",
+        "mm_as_sleeve",
+        "metamodel_paper",
+    ]
 
     eligible_mn: list[str] = []
     sharpe_map: dict[str, float] = {}
@@ -842,6 +874,7 @@ def compute_autopilot_target_weights(
             "spot_perp_paper": 0.0,
             "cross_dex_paper": 0.0,
             "cex_dex_paper": 0.0,
+            "stat_arb_paper": 0.0,
             "hip3_paper": 0.0,
             "mm_as_sleeve": 0.0,
             "metamodel_paper": 0.0,
@@ -917,6 +950,7 @@ def compute_autopilot_target_weights(
         "spot_perp_paper": 0.0,
         "cross_dex_paper": 0.0,
         "cex_dex_paper": 0.0,
+        "stat_arb_paper": 0.0,
         "hip3_paper": 0.0,
         "mm_as_sleeve": 0.0,
         "metamodel_paper": 0.0,
@@ -942,11 +976,17 @@ def compute_autopilot_target_weights(
                     final["tier0_lending_reserve"] += sweep_w
                     room -= sweep_w
 
-    # Clean final sum == 1.0 (absorb rounding residual in tier0_lending_reserve so HLP stays <= cap)
+    # Clean final sum == 1.0 (absorb rounding residual in tier0_lending_reserve unless that breaches min_tier0_reserve_weight)
     s_tot = sum(final.values()) or 1.0
     final = {k: round(v / s_tot, 4) for k, v in final.items()}
     diff = round(1.0 - sum(final.values()), 4)
-    final["tier0_lending_reserve"] = round(final["tier0_lending_reserve"] + diff, 4)
+    if diff != 0.0:
+        cand_tier0 = round(final["tier0_lending_reserve"] + diff, 4)
+        if cand_tier0 >= cfg.min_tier0_reserve_weight - 1e-9 or not eligible_mn:
+            final["tier0_lending_reserve"] = cand_tier0
+        else:
+            largest_mn = max(eligible_mn, key=lambda n: final.get(n, 0.0))
+            final[largest_mn] = round(max(0.0, final[largest_mn] + diff), 4)
     return final
 
 
@@ -1180,6 +1220,7 @@ def run_autopilot_tick(
                 "spot_perp": "spot_perp_paper",
                 "cross_dex": "cross_dex_paper",
                 "cex_dex_paper": "cex_dex_paper",
+                "stat_arb_paper": "stat_arb_paper",
                 "hip3_paper": "hip3_paper",
                 "metamodel": "metamodel_paper",
             }
@@ -1549,6 +1590,7 @@ def run_autopilot_tick(
                 "spot_perp_paper",
                 "cross_dex_paper",
                 "cex_dex_paper",
+                "stat_arb_paper",
                 "hip3_paper",
                 "mm_as_sleeve",
                 "metamodel_paper",

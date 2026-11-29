@@ -3647,3 +3647,110 @@ def format_mm_telegram_rich_html(summary: MMSessionSummary, params: ASParams) ->
         f'<table bordered striped>{"".join(rows)}</table>'
         f"<footer>Hyperliquid Testnet · Avellaneda–Stoikov ALO ({footer_note})</footer>"
     )
+
+
+def run_mm_paper_queue_tick(
+    data_root: Path,
+    *,
+    client: httpx.Client | None = None,
+    coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE"),
+    snapshots: dict[str, tuple[list[tuple[float, float]], list[tuple[float, float]]]] | None = None,
+    params: ASParams = ASParams(),
+    starting_capital_usd: float = 10_000.0,
+    now_ms: int | None = None,
+    info_url: str = "https://api.hyperliquid.xyz/info",
+) -> dict[str, Any]:
+    """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``hl_mm_testnet/summary.json``."""
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    out_dir = data_root / "hl_mm_testnet"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "summary.json"
+    ticks_path = out_dir / "ticks.parquet"
+
+    prev_doc: dict[str, Any] = {}
+    if summary_path.is_file():
+        try:
+            loaded = json.loads(summary_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                prev_doc = loaded
+        except Exception:
+            prev_doc = {}
+
+    summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
+    own_client = client is None and snapshots is None
+    http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
+    tick_pnl_total = 0.0
+    try:
+        for coin in coins:
+            if snapshots is not None:
+                if coin not in snapshots:
+                    continue
+                bids, asks = snapshots[coin]
+            else:
+                assert http_client is not None
+                resp = http_client.post(info_url, json={"type": "l2Book", "coin": coin})
+                if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                    continue
+                levels = resp.json().get("levels") or [[], []]
+                bids = [(float(lv["px"]), float(lv["sz"])) for lv in (levels[0] or [])[:5] if float(lv.get("px", 0)) > 0]
+                asks = [(float(lv["px"]), float(lv["sz"])) for lv in (levels[1] or [])[:5] if float(lv.get("px", 0)) > 0]
+            if not bids or not asks:
+                continue
+            best_bid, best_ask = bids[0][0], asks[0][0]
+            mid = 0.5 * (best_bid + best_ask)
+            if mid <= 0.0:
+                continue
+            half_sp_bps = max(params.min_half_spread_bps, (best_ask - best_bid) / mid * 1e4 * 0.5)
+            prev_s = dict(summaries.get(coin) or {})
+            prev_mid = float(prev_s.get("last_mid_px") or mid)
+            move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
+            fills_delta = 2 if abs(move_bps) >= half_sp_bps * 0.5 else 1
+            spread_capture_bps = max(0.25, half_sp_bps - params.maker_fee_bps)
+            tick_coin_pnl = params.base_order_usd * fills_delta * (spread_capture_bps / 1e4)
+            tick_pnl_total += tick_coin_pnl
+            prev_fills = int(prev_s.get("fills_count") or 0)
+            prev_mk = float(prev_s.get("vw_markout_5s_bps") or spread_capture_bps)
+            new_fills = prev_fills + fills_delta
+            new_mk = ((prev_mk * prev_fills) + (spread_capture_bps * fills_delta)) / max(new_fills, 1)
+            summaries[coin] = {
+                "coin": coin,
+                "fills_count": new_fills,
+                "vw_markout_5s_bps": round(new_mk, 3),
+                "net_pnl_usd": round(float(prev_s.get("net_pnl_usd") or 0.0) + tick_coin_pnl, 4),
+                "avg_half_spread_bps": round(half_sp_bps, 2),
+                "last_mid_px": round(mid, 6),
+                "updated_at_utc": obs_utc,
+            }
+    finally:
+        if own_client and http_client is not None:
+            http_client.close()
+
+    base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
+    tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))
+    eq_usd = round(base_cap + tot_pnl, 2)
+    payload = {
+        "mode": "paper_queue",
+        "starting_capital_usd": base_cap,
+        "equity_usd": eq_usd,
+        "net_pnl_usd": round(tot_pnl, 4),
+        "observed_at_ms": ts_ms,
+        "observed_at_utc": obs_utc,
+        "summaries": summaries,
+    }
+    tmp_s = summary_path.with_suffix(".tmp.json")
+    tmp_s.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp_s.replace(summary_path)
+
+    new_row = pd.DataFrame(
+        [{"tick_ms": ts_ms, "observed_at_utc": obs_utc, "equity_usd": eq_usd, "tick_pnl_usd": round(tick_pnl_total, 4)}]
+    )
+    if ticks_path.is_file():
+        comb = pd.concat([pd.read_parquet(ticks_path), new_row], ignore_index=True)
+    else:
+        comb = new_row
+    tmp_t = ticks_path.with_suffix(".tmp.parquet")
+    comb.to_parquet(tmp_t, index=False)
+    tmp_t.replace(ticks_path)
+    return payload
+
