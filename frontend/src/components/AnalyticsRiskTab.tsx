@@ -527,6 +527,8 @@ export function AnalyticsRiskTab({
               <tr>
                 <Th k="colStratBench" />
                 <Th k="colCategory" />
+                <Th k="colReadiness" />
+                <Th k="colCapacity" />
                 <Th k="col7d" num />
                 <Th k="col30d" num />
                 <Th k="colYtd" num />
@@ -569,6 +571,44 @@ export function AnalyticsRiskTab({
                     <td>
                       <span className={`badge ${r.is_benchmark ? "badge-warn" : "badge-cyan"}`}>{catLabel(r.category)}</span>
                     </td>
+                    <td>
+                      {r.is_benchmark || !r.readiness ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        <div
+                          title={`Sharpe ${r.readiness.axes.sharpe} · DD ${r.readiness.axes.drawdown} · Neutral ${r.readiness.axes.neutrality} · Exec ${r.readiness.axes.execution} · Payback ${r.readiness.axes.payback} · Track ${r.readiness.axes.track_record}`}
+                        >
+                          <span
+                            className={`badge ${
+                              r.readiness.tier === "Curated Core"
+                                ? "badge-ok"
+                                : r.readiness.tier === "Sandbox"
+                                  ? "badge-warn"
+                                  : ""
+                            }`}
+                          >
+                            {r.readiness.tier === "Curated Core"
+                              ? t("Curated Core", "Ядро (Curated)")
+                              : r.readiness.tier === "Sandbox"
+                                ? t("Sandbox", "Песочница")
+                                : t("Observation", "Наблюдение")}
+                          </span>{" "}
+                          <span className="section-sub">{r.readiness.score_pct.toFixed(0)}/100</span>
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {r.is_benchmark || !r.capacity ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        <div title={r.capacity.bottleneck_note}>
+                          <div className={r.capacity.utilization_pct >= 80 ? "neg" : ""}>
+                            {fmtUsd(r.capacity.allocated_usd, 0)} / {fmtUsd(r.capacity.capacity_cap_usd, 0)}
+                          </div>
+                          <div className="section-sub">{r.capacity.utilization_pct.toFixed(0)}%</div>
+                        </div>
+                      )}
+                    </td>
                     {(["7d", "30d", "ytd", "all_time"] as const).map((k) => {
                       const val = h[k];
                       const cls = val === null || val === undefined ? "muted" : signCls(val, 2);
@@ -601,7 +641,7 @@ export function AnalyticsRiskTab({
               })}
               {filteredLeaderboard.length === 0 && (
                 <tr>
-                  <td colSpan={13} className="muted">
+                  <td colSpan={15} className="muted">
                     {analyticsError && !analytics
                       ? t(
                           "Analytics endpoint unavailable — check the error banner above.",
