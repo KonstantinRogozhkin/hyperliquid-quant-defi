@@ -48,6 +48,7 @@ class CircuitBreakerConfig:
     degraded_cooldown_minutes: int = 60
     halt_on_h6_critical: bool = True
     halt_on_autopilot_nav_guard: bool = True
+    halt_on_reconciliation_drift: bool = True
     h6_systemic_coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")
     h6_min_alt_alerts_for_contagion: int = 3
     h6_systemic_min_day_vol_usd: float = 100_000_000.0
@@ -151,6 +152,15 @@ def evaluate_global_circuit_breaker(
                 if severity == "ok":
                     severity = "degraded"
                 reasons.append({"source": "autopilot", "code": "nav_guard_triggered", "detail": str(ap_st["risk_telemetry"].get("nav_guard_reason") or "NAV guard")})
+
+    # 4. Exchange Reconciliation Drift
+    if cfg.halt_on_reconciliation_drift:
+        rec = _read_json(data_root / "hl_reconciliation" / "latest.json")
+        if isinstance(rec, dict) and rec.get("ok") is False:
+            if severity == "ok":
+                severity = "degraded"
+            breaches = ", ".join(str(b) for b in (rec.get("breaches") or [])[:3])
+            reasons.append({"source": "reconciliation", "code": "reconciliation_drift", "detail": breaches or "ledger drift"})
 
     # Latch manual-ack halts until explicitly cleared; honor degraded cooldown
     if prev.get("manual_ack_required") and prev.get("tripped") and severity != "halted":

@@ -885,6 +885,17 @@ def _build_go_live_gate(
             "passed": not bool((ov.get("circuit_breaker") or {}).get("tripped")),
             "progress_pct": 0.0 if bool((ov.get("circuit_breaker") or {}).get("tripped")) else 100.0,
         },
+        {
+            "id": "reconciliation_clean",
+            "label_en": "Exchange Reconciliation Clean",
+            "label_ru": "Сверка с биржей без расхождений",
+            "target_en": "drift == 0",
+            "target_ru": "drift == 0",
+            "actual_en": "Drift Detected" if (isinstance(ov.get("reconciliation"), dict) and ov["reconciliation"].get("ok") is False) else "Clean",
+            "actual_ru": "Расхождение" if (isinstance(ov.get("reconciliation"), dict) and ov["reconciliation"].get("ok") is False) else "Чисто",
+            "passed": not (isinstance(ov.get("reconciliation"), dict) and ov["reconciliation"].get("ok") is False),
+            "progress_pct": 0.0 if (isinstance(ov.get("reconciliation"), dict) and ov["reconciliation"].get("ok") is False) else 100.0,
+        },
     ]
 
     passed_count = sum(1 for c in criteria if c["passed"])

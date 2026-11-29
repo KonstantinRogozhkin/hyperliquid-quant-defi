@@ -39,12 +39,13 @@ def test_go_live_gate_incomplete_and_ready_states(tmp_path: Path):
         "attribution": {"equity_usd": 950.0, "real_alo_fill_rate_pct": 78.0, "total_fills": 12, "per_coin": []},
         "worker_status": {"jobs": [{"name": "spot_perp_paper", "state": "failed"}]},
         "circuit_breaker": {"tripped": True, "severity": "degraded"},
+        "reconciliation": {"ok": False},
     }
     p_early = pb.build_payback_payload(tmp_path, overview=ov_early, now_utc=datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc))
     g1 = p_early["go_live_gate"]
     assert g1["ready_for_mainnet"] is False
     assert g1["passed_count"] == 0
-    assert g1["total_count"] == 8
+    assert g1["total_count"] == 9
     assert g1["readiness_pct"] == 0.0
 
     # Case 2: All 6 gates satisfied (>=14d ticks, >=60% closed hit rate, surplus, low fee_to_carry, >=85% ALO, 0 failed jobs)
@@ -119,7 +120,7 @@ def test_go_live_gate_incomplete_and_ready_states(tmp_path: Path):
     p_ready = pb.build_payback_payload(tmp_path, overview=ov_ready, now_utc=datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc))
     g2 = p_ready["go_live_gate"]
     assert g2["ready_for_mainnet"] is True
-    assert g2["passed_count"] == 8
+    assert g2["passed_count"] == 9
     assert g2["readiness_pct"] == 100.0
 
 
