@@ -754,6 +754,7 @@ def compute_as_quotes(
     account_position_sz: float | None = None,
     signed_vpin: float = 0.0,
     rolling_markout_5s_bps: float | None = None,
+    tkan_tilt_bps: float = 0.0,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -769,7 +770,10 @@ def compute_as_quotes(
     eff_inv_usd = inv_usd + params.portfolio_beta_coupling * portfolio_other_inv_usd
     q_norm = eff_inv_usd / max(params.max_inventory_usd, 1.0)
     lead_shift = max(-params.max_lead_shift_bps, min(params.max_lead_shift_bps, params.lead_beta * lead_impulse_bps))
-    fair_px = book.microprice * (1.0 + (params.obi_tilt_bps * book.imbalance5 + lead_shift + funding_overlay_bps) * 1e-4)
+    tkan_shift = max(-params.max_lead_shift_bps, min(params.max_lead_shift_bps, float(tkan_tilt_bps))) if math.isfinite(tkan_tilt_bps) else 0.0
+    fair_px = book.microprice * (
+        1.0 + (params.obi_tilt_bps * book.imbalance5 + lead_shift + tkan_shift + funding_overlay_bps) * 1e-4
+    )
 
     # Pre-quote circuit breakers
     if book.book_spread_bps > params.max_book_spread_bps:
@@ -937,6 +941,91 @@ def compute_as_quotes(
         bid_half_spread_bps=bid_half_spread_bps,
         ask_half_spread_bps=ask_half_spread_bps,
         alpha_tox=alpha_tox,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class OutcomeQuoteDecision:
+    """Bounded ``[0, 1]`` prediction / outcome market quotes in logit coordinates (arXiv:2607.17991)."""
+
+    prob_mid: float
+    prob_reservation: float
+    logit_mid: float
+    logit_skew: float
+    logit_half_spread: float
+    prob_bid: float
+    prob_ask: float
+    prob_spread: float
+    jump_risk_variance_add: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def compute_logit_outcome_quotes(
+    prob_bid: float,
+    prob_ask: float,
+    *,
+    inventory_contracts: float,
+    max_inventory_contracts: float = 100.0,
+    sigma_logit_tau: float = 0.08,
+    time_to_expiry_sec: float = 3_600.0,
+    ref_horizon_sec: float = 3_600.0,
+    gamma: float = 0.25,
+    kappa_logit: float = 5.0,
+    expiry_jump_hazard: float = 0.04,
+    min_prob: float = 0.001,
+    max_prob: float = 0.999,
+) -> OutcomeQuoteDecision:
+    """Compute optimal MM quotes on bounded ``[0, 1]`` binary/outcome contracts (arXiv:2607.17991, 2604.10005).
+
+    Transforms probability ``p`` to logit ``x = ln(p / (1 - p))``, incorporates terminal binary
+    jump-to-``{0, 1}`` risk as ``time_to_expiry_sec -> 0``, and maps back via sigmoid so probability
+    spreads compress smoothly by the Jacobian ``p * (1 - p)`` near ``{0, 1}`` without breaching bounds.
+    """
+    lo = max(1e-5, min(0.49, float(min_prob)))
+    hi = min(1.0 - 1e-5, max(0.51, float(max_prob)))
+    b_clamped = max(lo, min(hi, float(prob_bid)))
+    a_clamped = max(b_clamped, min(hi, float(prob_ask)))
+    p_mid = max(lo, min(hi, 0.5 * (b_clamped + a_clamped)))
+    x_mid = math.log(p_mid / (1.0 - p_mid))
+
+    q_norm = max(-1.5, min(1.5, float(inventory_contracts) / max(1.0, float(max_inventory_contracts))))
+    tte = max(30.0, float(time_to_expiry_sec))
+    ref_h = max(60.0, float(ref_horizon_sec))
+    # Near resolution, binary payoff jump hazard dominates diffusive logit variance
+    jump_var_add = max(0.0, float(expiry_jump_hazard)) * min(10.0, math.sqrt(ref_h / tte))
+    eff_var = (max(0.005, float(sigma_logit_tau)) ** 2) + jump_var_add
+
+    eff_gamma = max(0.0, float(gamma))
+    eff_kappa = max(0.1, float(kappa_logit))
+    logit_skew = -q_norm * eff_gamma * eff_var
+    x_res = x_mid + logit_skew
+
+    if eff_gamma < 1e-9:
+        logit_total_spread = 2.0 / eff_kappa
+    else:
+        logit_total_spread = eff_gamma * eff_var + (2.0 / eff_gamma) * math.log(1.0 + eff_gamma / eff_kappa)
+    logit_half = max(0.01, min(3.0, 0.5 * logit_total_spread))
+
+    def _sigmoid(x: float) -> float:
+        xc = max(-12.0, min(12.0, x))
+        return 1.0 / (1.0 + math.exp(-xc))
+
+    p_res = max(lo, min(hi, _sigmoid(x_res)))
+    p_bid_out = max(lo, min(hi - 1e-4, _sigmoid(x_res - logit_half)))
+    p_ask_out = max(p_bid_out + 1e-4, min(hi, _sigmoid(x_res + logit_half)))
+
+    return OutcomeQuoteDecision(
+        prob_mid=round(p_mid, 6),
+        prob_reservation=round(p_res, 6),
+        logit_mid=round(x_mid, 6),
+        logit_skew=round(logit_skew, 6),
+        logit_half_spread=round(logit_half, 6),
+        prob_bid=round(p_bid_out, 6),
+        prob_ask=round(p_ask_out, 6),
+        prob_spread=round(p_ask_out - p_bid_out, 6),
+        jump_risk_variance_add=round(jump_var_add, 6),
     )
 
 

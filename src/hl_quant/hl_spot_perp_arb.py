@@ -236,6 +236,7 @@ class SpotPerpPaperConfig:
     boros_lock_min_edge_apr_pct: float = 2.0
     boros_margin_share: float = 0.10
     boros_fee_drag_bps: float = 10.0
+    use_dynamic_boros_ttm_hurdle: bool = False
     # Opt-in yield-bearing spot collateral (kHYPE/stHYPE/FEUSD)
     enable_yield_bearing_collateral: bool = False
     default_lst_collateral_apr_pct: float = 2.5
@@ -1041,9 +1042,18 @@ def run_spot_perp_paper_tick(
                 )
                 eff_fixed = b_bid * (1.0 - cfg.boros_margin_share) - (cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
                 req_boros_margin = round(perp_notional * cfg.boros_margin_share, 2)
+                eff_boros_hurdle_hold = (
+                    boros.compute_boros_ttm_lock_hurdle_apr(
+                        b_days,
+                        base_edge_apr_pct=cfg.boros_lock_min_edge_apr_pct,
+                        boros_fee_bps=cfg.boros_fee_drag_bps,
+                    )
+                    if cfg.use_dynamic_boros_ttm_hurdle
+                    else cfg.boros_lock_min_edge_apr_pct
+                )
                 if (
                     b_days >= 7.0
-                    and eff_fixed - opp.funding_apr_pct >= cfg.boros_lock_min_edge_apr_pct
+                    and eff_fixed - opp.funding_apr_pct >= eff_boros_hurdle_hold
                     and free_cash - req_boros_margin >= prev_equity * cfg.min_cash_buffer_share
                 ):
                     free_cash = round(free_cash - req_boros_margin, 4)
@@ -1505,9 +1515,18 @@ def run_spot_perp_paper_tick(
                     )
                     eff_fixed = b_bid * (1.0 - cfg.boros_margin_share) - (cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
                     req_bm = round((qty * opp.perp_mark_px) * cfg.boros_margin_share, 2)
+                    eff_boros_hurdle = (
+                        boros.compute_boros_ttm_lock_hurdle_apr(
+                            b_days,
+                            base_edge_apr_pct=cfg.boros_lock_min_edge_apr_pct,
+                            boros_fee_bps=cfg.boros_fee_drag_bps,
+                        )
+                        if cfg.use_dynamic_boros_ttm_hurdle
+                        else cfg.boros_lock_min_edge_apr_pct
+                    )
                     if (
                         b_days >= 7.0
-                        and eff_fixed - opp.funding_apr_pct >= cfg.boros_lock_min_edge_apr_pct
+                        and eff_fixed - opp.funding_apr_pct >= eff_boros_hurdle
                         and (available_to_deploy - alloc_eq) >= req_bm
                     ):
                         open_rate_mode = "boros_fixed"

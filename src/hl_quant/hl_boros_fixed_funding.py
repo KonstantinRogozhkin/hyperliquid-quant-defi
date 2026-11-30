@@ -68,6 +68,7 @@ class BorosActiveMarket:
     locked_hl_minus_lt_apr_pct: float | None = None
     is_actionable: bool = True
     collateral_symbol: str = ""
+    dynamic_lock_hurdle_apr_pct: float = 2.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -103,6 +104,31 @@ MIN_ACTIONABLE_VOLUME_24H_USD = 10_000.0  # < $10k traded in 24h -> quotes are i
 MIN_ACTIONABLE_OI_USD = 100_000.0  # < $100k open interest -> too thin to hedge a real position
 # Perp hedge round trip (HL taker ~4.5 bps in + out) amortized over the Boros term when judging a fixed lock.
 DEFAULT_PERP_ROUND_TRIP_COST_BPS = 9.0
+
+
+def compute_boros_ttm_lock_hurdle_apr(
+    days_to_maturity: float,
+    *,
+    base_edge_apr_pct: float = 2.0,
+    perp_rt_cost_bps: float = DEFAULT_PERP_ROUND_TRIP_COST_BPS,
+    boros_fee_bps: float = 10.0,
+    jump_buffer_apr_pct: float = 0.75,
+) -> float:
+    """Compute time-to-maturity-aware fixed-funding lock hurdle APR (%) for Pendle Boros.
+
+    Models bounded-payoff near-expiry dynamics (arXiv:2607.17991, arXiv:2604.10005):
+    as ``days_to_maturity`` shrinks, remaining floating settlement variance compresses as
+    ``sqrt(days / 28)``, while amortized entry/exit fee drag ``((perp_rt + boros_fee) * 365 / days)``
+    and discrete hourly settlement jump risk ``jump_buffer * sqrt(7 / days)`` rise sharply.
+    """
+    days = _f(days_to_maturity, 0.0)
+    if days <= 0.0:
+        return 999.0
+    eff_days = max(0.5, days)
+    amortized_cost_apr = ((max(0.0, perp_rt_cost_bps) + max(0.0, boros_fee_bps)) / 100.0) * (365.0 / eff_days)
+    var_scaled_base = max(0.0, base_edge_apr_pct) * math.sqrt(min(eff_days, 28.0) / 28.0)
+    jump_term = max(0.0, jump_buffer_apr_pct) * min(3.0, math.sqrt(7.0 / max(eff_days, 1.0)))
+    return round(max(var_scaled_base, amortized_cost_apr) + jump_term, 3)
 
 
 def _opt_pct(v: object) -> float | None:
@@ -303,6 +329,9 @@ def parse_boros_market(
         locked_hl_minus_lt_apr_pct=locked_vs_lt,
         is_actionable=is_actionable,
         collateral_symbol=collateral_sym,
+        dynamic_lock_hurdle_apr_pct=compute_boros_ttm_lock_hurdle_apr(
+            days, perp_rt_cost_bps=perp_round_trip_cost_bps
+        ),
     )
 
 
