@@ -96,10 +96,13 @@ class CexDexPaperConfig:
     hl_maker_fee_bps: float = 1.5
     cex_maker_fee_bps: float = 2.0
     rebalance_drag_bps: float = 1.0
+    maker_subslot_lvr_bps: float = 0.0  # Sub-second adverse selection / LVR drag on passive HL maker leg
 
     @property
     def one_way_hl_bps(self) -> float:
-        return self.hl_maker_fee_bps if (self.use_maker_fees or self.use_hl_maker_fee) else self.hl_taker_fee_bps
+        if self.use_maker_fees or self.use_hl_maker_fee:
+            return self.hl_maker_fee_bps + max(0.0, float(self.maker_subslot_lvr_bps))
+        return self.hl_taker_fee_bps
 
     @property
     def one_way_cex_bps(self) -> float:

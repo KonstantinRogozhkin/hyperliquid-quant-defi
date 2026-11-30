@@ -48,6 +48,7 @@ class LiquidityStats:
     min_venue_median_daily_vol_usd: float
     eligible: bool
     reject_reason: str
+    hl_vol_retention_ratio: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +250,35 @@ def _median_daily_notional(train: pd.DataFrame, col: str, *, min_hours_per_day: 
     return float(valid_days.median()) if not valid_days.empty else 0.0
 
 
+def compute_volume_decay_ratio(
+    train: pd.DataFrame,
+    col: str = "hl_notional_usd",
+    *,
+    recent_days: int = 7,
+    prior_days: int = 21,
+) -> float:
+    """Compute recent-vs-prior daily median volume retention strictly inside ``train`` (zero look-ahead).
+
+    Filters out dying post-TGE token listings (DWF Labs 2026 structural shift) whose Hyperliquid
+    turnover collapses over the training window.
+    """
+    if col not in train.columns or train.empty:
+        return 1.0
+    series = train[col].dropna()
+    if series.empty:
+        return 1.0
+    days = series.index.to_numpy(dtype="int64") // DAY_MS
+    daily = series.groupby(days).sum().sort_index()
+    if len(daily) < recent_days + 3:
+        return 1.0
+    rec_med = float(daily.iloc[-recent_days:].median())
+    pri_slice = daily.iloc[-min(len(daily), recent_days + prior_days) : -recent_days]
+    pri_med = float(pri_slice.median()) if not pri_slice.empty else 0.0
+    if pri_med <= 0.0 or not math.isfinite(pri_med):
+        return 1.0
+    return round(max(0.0, rec_med / pri_med), 4)
+
+
 def train_liquidity_stats(
     coin: str,
     panel: pd.DataFrame,
@@ -258,6 +288,8 @@ def train_liquidity_stats(
     min_train_daily_vol_usd: float = 5_000_000.0,
     min_train_coverage: float = 0.80,
     max_price_log_diff: float = 0.15,
+    reject_dying_alt_tail: bool = False,
+    min_vol_retention_ratio: float = 0.35,
 ) -> LiquidityStats:
     """Compute train-only coverage, price parity, and median daily notional volume (zero test leakage)."""
     train = panel[panel.index < split_hour_ms]
@@ -267,6 +299,7 @@ def train_liquidity_stats(
     hl_med = _median_daily_notional(train, "hl_notional_usd")
     cex_med = _median_daily_notional(train, "cex_notional_usd")
     min_med = min(hl_med, cex_med)
+    vol_ret = compute_volume_decay_ratio(train, "hl_notional_usd")
 
     reasons: list[str] = []
     if coverage < min_train_coverage:
@@ -278,6 +311,8 @@ def train_liquidity_stats(
         med_diff = float(log_ratio.median())
         if not math.isfinite(med_diff) or med_diff > max_price_log_diff:
             reasons.append(f"price_parity_mismatch:{med_diff:.3f}>{max_price_log_diff:.2f}")
+    if reject_dying_alt_tail and vol_ret < min_vol_retention_ratio:
+        reasons.append(f"dying_alt_vol_decay:{vol_ret:.2f}<{min_vol_retention_ratio:.2f}")
     return LiquidityStats(
         coin=coin,
         train_hours=train_hours,
@@ -287,6 +322,7 @@ def train_liquidity_stats(
         min_venue_median_daily_vol_usd=min_med,
         eligible=not reasons,
         reject_reason=";".join(reasons),
+        hl_vol_retention_ratio=vol_ret,
     )
 
 

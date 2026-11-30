@@ -158,6 +158,11 @@ class AutopilotConfig:
     enable_cta_hip3_equities: bool = True
     cta_hip3_equity_symbols: tuple[str, ...] = ("NVDA", "MU")
     enable_sleeve_dd_brake: bool = True
+    # Citadel-style crowded-short squeeze guard (haircuts short CTA leg when z <= -3.0 and funding <= -25% APR)
+    enable_cta_squeeze_guard: bool = True
+    cta_squeeze_z_threshold: float = -3.0
+    cta_squeeze_funding_apr_threshold: float = -25.0
+    cta_squeeze_short_haircut: float = 0.50
     sleeve_dd_warn_pct: float = 2.0
     sleeve_dd_stop_pct: float = 4.0
 
@@ -264,11 +269,11 @@ def fetch_hypercore_daily_closes(
     return {c: [float(p["close"]) for p in pts] for c, pts in dated.items() if pts}
 
 
-def compute_tsmom_signal(closes: list[float]) -> tuple[float, float]:
-    """Return ``(signal_in_minus1_plus1, ann_realized_vol)`` from causal 10d/20d/40d TSMOM."""
+def compute_tsmom_signal_with_zscore(closes: list[float]) -> tuple[float, float, float]:
+    """Return ``(signal_in_minus1_plus1, ann_realized_vol, mean_zscore)`` from causal 10d/20d/40d TSMOM."""
     arr = np.asarray([c for c in closes if math.isfinite(c) and c > 0], dtype=float)
     if len(arr) < 12:
-        return 0.0, 0.50
+        return 0.0, 0.50, 0.0
     rets = np.diff(np.log(arr))
     vol_win = min(20, len(rets))
     daily_vol = float(np.std(rets[-vol_win:], ddof=1)) if vol_win >= 2 else 0.03
@@ -277,13 +282,44 @@ def compute_tsmom_signal(closes: list[float]) -> tuple[float, float]:
 
     horizons = [h for h in (10, 20, 40) if len(arr) > h]
     scores: list[float] = []
+    z_vals: list[float] = []
     for h in horizons:
         log_r = math.log(arr[-1] / arr[-1 - h])
         # Risk-adjusted momentum z-score mapped smoothly via tanh to [-1, +1]
         z = log_r / (daily_vol * math.sqrt(float(h)))
+        z_vals.append(z)
         scores.append(math.tanh(0.8 * z))
     sig = float(np.mean(scores)) if scores else 0.0
-    return round(sig, 4), round(ann_vol, 4)
+    mean_z = float(np.mean(z_vals)) if z_vals else 0.0
+    return round(sig, 4), round(ann_vol, 4), round(mean_z, 4)
+
+
+def compute_tsmom_signal(closes: list[float]) -> tuple[float, float]:
+    """Return ``(signal_in_minus1_plus1, ann_realized_vol)`` from causal 10d/20d/40d TSMOM."""
+    sig, ann_vol, _ = compute_tsmom_signal_with_zscore(closes)
+    return sig, ann_vol
+
+
+def _load_local_funding_apr_map(data_root: Path | None) -> dict[str, float]:
+    """Load latest per-coin funding APR (%) from local desk snapshots without network calls."""
+    if data_root is None:
+        return {}
+    out: dict[str, float] = {}
+    sp_snap = _read_json(data_root / "hl_spot_perp_paper" / "snapshot.json") or {}
+    for row in (sp_snap.get("opportunities") or []):
+        if isinstance(row, dict) and row.get("base_symbol") and "funding_apr_pct" in row:
+            out[str(row["base_symbol"]).upper()] = _f(row.get("funding_apr_pct"))
+    hip3_snap = _read_json(data_root / "hl_hip3" / "snapshot.json") or {}
+    for m in (hip3_snap.get("top_tradfi_markets") or []):
+        if isinstance(m, dict):
+            fs = str(m.get("full_symbol") or "")
+            bs = str(m.get("base_symbol") or "").upper()
+            f_apr = _f(m.get("funding_apr_pct"))
+            if fs:
+                out[fs] = f_apr
+            if bs and bs not in out:
+                out[bs] = f_apr
+    return out
 
 
 def compute_crisis_cta_weights(
@@ -291,25 +327,41 @@ def compute_crisis_cta_weights(
     *,
     prev_weights: dict[str, float] | None = None,
     cfg: AutopilotConfig = AutopilotConfig(),
+    funding_apr_by_coin: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Compute volatility-targeted low-turnover TSMOM CTA weights with signal deadband."""
+    """Compute volatility-targeted low-turnover TSMOM CTA weights with signal deadband & squeeze guard."""
     prev = dict(prev_weights or {})
+    fund_map = dict(funding_apr_by_coin or {})
     raw_weights: dict[str, float] = {}
     asset_details: dict[str, dict[str, Any]] = {}
     n_valid = 0
 
+    squeeze_coins: set[str] = set()
     for coin, closes in sorted(daily_closes.items()):
         if not closes:
             continue
-        sig, ann_vol = compute_tsmom_signal(closes)
+        sig, ann_vol, mean_z = compute_tsmom_signal_with_zscore(closes)
         # Per-asset risk-parity contribution scaled toward cta_target_ann_vol
         raw_w = sig * (cfg.cta_target_ann_vol / max(ann_vol, 0.08))
+        base_coin = coin.split(":", 1)[-1].upper()
+        f_apr = fund_map.get(coin, fund_map.get(base_coin))
+        squeeze_active = bool(
+            cfg.enable_cta_squeeze_guard
+            and raw_w < 0.0
+            and mean_z <= cfg.cta_squeeze_z_threshold
+            and f_apr is not None
+            and float(f_apr) <= cfg.cta_squeeze_funding_apr_threshold
+        )
+        if squeeze_active:
+            squeeze_coins.add(coin)
         raw_weights[coin] = raw_w
         asset_details[coin] = {
             "coin": coin,
             "last_close": round(float(closes[-1]), 6),
             "tsmom_signal": sig,
+            "tsmom_zscore": mean_z,
             "ann_vol_pct": round(ann_vol * 100.0, 2),
+            "squeeze_guard_active": squeeze_active,
         }
         n_valid += 1
 
@@ -326,11 +378,15 @@ def compute_crisis_cta_weights(
             "assets": {},
         }
 
-    # Normalize across universe so equal-risk sum targets cta_target_ann_vol, capped cleanly
+    # Normalize across universe so equal-risk sum targets cta_target_ann_vol, capped cleanly;
+    # apply crowded-short squeeze haircut AFTER per-asset cap so capped shorts actually de-risk.
     scale = 1.0 / math.sqrt(float(n_valid_eff))
+    haircut = min(1.0, max(0.0, float(cfg.cta_squeeze_short_haircut)))
     target_w: dict[str, float] = {}
     for coin, rw in raw_weights.items():
         w = max(-cfg.cta_max_asset_weight, min(cfg.cta_max_asset_weight, rw * scale))
+        if coin in squeeze_coins and w < 0.0:
+            w *= 1.0 - haircut
         target_w[coin] = w
 
     gross = sum(abs(w) for w in target_w.values()) + sum(abs(float(prev[c])) for c in held_missing)
@@ -1394,7 +1450,10 @@ def run_autopilot_tick(
                     cta_tick_ret += float(w) * ((p1 - p0) / p0)
 
     cta_prev_ref = drifted_cta_w if (prev_ms > 0 and drifted_cta_w) else prev_cta_w
-    cta_snap = compute_crisis_cta_weights(closes_map, prev_weights=cta_prev_ref, cfg=cfg)
+    cta_funding_map = _load_local_funding_apr_map(data_root)
+    cta_snap = compute_crisis_cta_weights(
+        closes_map, prev_weights=cta_prev_ref, cfg=cfg, funding_apr_by_coin=cta_funding_map
+    )
     if cb_halted:
         clamped_w: dict[str, float] = {}
         unchanged_cb = set(cta_snap.get("unchanged_coins") or [])

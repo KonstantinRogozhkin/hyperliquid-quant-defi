@@ -70,6 +70,8 @@ class Hip3PaperConfig:
     exit_confirm_ticks: int = 1  # consecutive low/mildly-negative APR ticks before soft exit
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
     block_off_hours_entries: bool = True  # block new TradFi entries during underlying off-hours (KRX closed / US overnight / weekend)
+    crowded_short_convexity_bonus_apr_pct: float = 3.0  # tie-break bonus when long equity leg earns <= -25% crowded short funding
+    crowded_short_funding_apr_threshold: float = -25.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -616,6 +618,23 @@ def run_hip3_paper_tick(
             min_spread_apr_pct=cfg.entry_apr_pct,
             book_fetcher=None,  # L2 books fetched below only for streak-qualified candidates
         )
+        if cfg.crowded_short_convexity_bonus_apr_pct > 0.0 and opps:
+            # Prioritize liquid HIP-3 equities/indices where the long leg collects deeply negative
+            # crowded-short funding (positive carry + short-squeeze convexity).
+            opps = sorted(
+                opps,
+                key=lambda o: -(
+                    o.spread_apr_pct
+                    + (
+                        cfg.crowded_short_convexity_bonus_apr_pct
+                        if (
+                            o.base_symbol.upper() not in hip3.CRYPTO_24X7_BASES
+                            and o.long_apr_pct <= cfg.crowded_short_funding_apr_threshold
+                        )
+                        else 0.0
+                    )
+                ),
+            )
         clean_keys = [
             f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
             for opp in opps

@@ -26,6 +26,24 @@ class StressScenario:
     taker_extra_bps: float  # extra fee + adverse selection when a limit order misses
     random_slip_max_bps: float  # uniform [0, max] extra bps on every trade
     unhedged_leg_delay_prob: float  # probability a cross-venue entry suffers 1h unhedged leg risk
+    subsecond_adverse_prob: float = 0.0  # probability passive ALO leg suffers subslot LVR pick-off before CEX hedge
+    subsecond_lvr_bps: float = 0.0  # sub-second adverse selection drag (bps) on picked-off passive fills
+
+
+def estimate_subslot_maker_lvr_bps(
+    sigma_1s_bps: float,
+    *,
+    slot_sec: float = 0.20,
+    hedge_rtt_sec: float = 0.08,
+) -> float:
+    """Analytical sub-second CEX-DEX adverse-selection / LVR drag (arXiv:2601.00738).
+
+    Scales expected half-normal adverse drift ``sqrt(2/pi) * sigma_1s * sqrt(slot_sec + hedge_rtt_sec)``
+    experienced by a passive limit order when faster CEX moves pick off stale quotes across subslots.
+    """
+    sig = max(0.0, float(sigma_1s_bps)) if math.isfinite(sigma_1s_bps) else 0.0
+    dt = max(0.0, float(slot_sec)) + max(0.0, float(hedge_rtt_sec))
+    return round(math.sqrt(2.0 / math.pi) * sig * math.sqrt(dt), 4)
 
 
 DEFAULT_SCENARIOS: tuple[StressScenario, ...] = (
@@ -33,6 +51,16 @@ DEFAULT_SCENARIOS: tuple[StressScenario, ...] = (
     StressScenario("mild_l2_friction", miss_prob=0.15, taker_extra_bps=4.0, random_slip_max_bps=2.0, unhedged_leg_delay_prob=0.05),
     StressScenario("harsh_limit_misses", miss_prob=0.30, taker_extra_bps=7.0, random_slip_max_bps=4.0, unhedged_leg_delay_prob=0.15),
     StressScenario("extreme_stress", miss_prob=0.50, taker_extra_bps=12.0, random_slip_max_bps=6.0, unhedged_leg_delay_prob=0.25),
+)
+
+SUBSLOT_LVR_SCENARIO = StressScenario(
+    "subsecond_lvr_arb",
+    miss_prob=0.20,
+    taker_extra_bps=4.5,
+    random_slip_max_bps=1.5,
+    unhedged_leg_delay_prob=0.0,
+    subsecond_adverse_prob=0.35,
+    subsecond_lvr_bps=2.5,
 )
 
 
@@ -80,7 +108,12 @@ def run_execution_monte_carlo(
     results: list[StressSummary] = []
 
     for sc in scenarios:
-        if sc.miss_prob == 0.0 and sc.random_slip_max_bps == 0.0 and sc.unhedged_leg_delay_prob == 0.0:
+        if (
+            sc.miss_prob == 0.0
+            and sc.random_slip_max_bps == 0.0
+            and sc.unhedged_leg_delay_prob == 0.0
+            and sc.subsecond_adverse_prob == 0.0
+        ):
             m = af.series_metrics(base_returns)
             results.append(
                 StressSummary(
@@ -102,7 +135,14 @@ def run_execution_monte_carlo(
         trade_mask = dw > 1e-8
         missed = (rng.random((n_paths, n)) < sc.miss_prob) & trade_mask
         rand_slip = rng.uniform(0.0, sc.random_slip_max_bps, size=(n_paths, n)) * trade_mask
-        extra_cost = -(dw[None, :] * ((missed * sc.taker_extra_bps + rand_slip) / 1e4))
+        subslot_hit = (
+            ((rng.random((n_paths, n)) < sc.subsecond_adverse_prob) & (~missed) & (dx > 1e-8))
+            if sc.subsecond_adverse_prob > 0.0 and sc.subsecond_lvr_bps > 0.0
+            else 0.0
+        )
+        extra_cost = -(dw[None, :] * ((missed * sc.taker_extra_bps + rand_slip) / 1e4)) - (
+            dx[None, :] * (subslot_hit * sc.subsecond_lvr_bps / 1e4)
+        )
 
         # Unhedged 1h leg delay shock: adverse move proportional to realized 1h leg volatility
         delayed = (rng.random((n_paths, n)) < sc.unhedged_leg_delay_prob) & (dx > 1e-8)
