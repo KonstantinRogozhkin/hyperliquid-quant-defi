@@ -2,14 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnalyticsRiskTab } from "./components/AnalyticsRiskTab";
 import { CapitalPaybackTab } from "./components/CapitalPaybackTab";
 import { EquityCurveChart, KappaCalibrationChart } from "./components/Charts";
+import { LiveAccountTab } from "./components/LiveAccountTab";
 import { KpiLabel, SectionTitle, Th, Tip } from "./components/Tooltip";
 import { LangProvider, LangToggle, useLang, type Lang } from "./i18n";
 import type { AnalyticsPayload, BuildInfo, CoinAttributionRow, OverviewPayload, SettlementStat } from "./types";
 
-type TabId = "overview" | "analytics" | "payback" | "frontier" | "crossdex" | "onchain" | "execution" | "ops";
+type TabId =
+  | "overview"
+  | "live"
+  | "analytics"
+  | "payback"
+  | "frontier"
+  | "crossdex"
+  | "onchain"
+  | "execution"
+  | "ops";
 
 const TABS: Array<{ id: TabId; en: string; ru: string }> = [
   { id: "overview", en: "Overview & Metamodel", ru: "Обзор и метамодель" },
+  { id: "live", en: "Live Account & Spreads", ru: "Живой счёт и спреды" },
   { id: "analytics", en: "Analytics & Risk", ru: "Аналитика и риски" },
   { id: "payback", en: "Capital & Payback", ru: "Окупаемость и капитал" },
   { id: "frontier", en: "HIP-3 · Boros · Yield", ru: "HIP-3 · Boros · Доходность" },
@@ -584,7 +595,9 @@ function Desk() {
         ))}
       </div>
 
-      {loading && !data ? (
+      {tab === "live" ? (
+        <LiveAccountTab />
+      ) : loading && !data ? (
         <div className="card muted">
           {t("Loading Hyperliquid live desk telemetry...", "Загрузка телеметрии Hyperliquid live desk...")}
         </div>
