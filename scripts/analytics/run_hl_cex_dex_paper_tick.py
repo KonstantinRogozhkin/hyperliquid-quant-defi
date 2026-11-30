@@ -25,6 +25,8 @@ def main(
     max_slots: int = typer.Option(8, help="Max concurrent CEXxDEX pairs"),
     slot_notional_usd: float = typer.Option(8_000.0, help="Notional per leg USD"),
     max_single_cex_venue_share: float = typer.Option(0.25, help="Max equity share on a single CEX venue"),
+    exit_confirm_ticks: int = typer.Option(2, help="Consecutive low-APR ticks required before soft exit"),
+    min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft carry-decay exit"),
     dry_run: bool = typer.Option(False, help="Run against temp directory without modifying live ledger"),
 ) -> None:
     target_dir = state_dir
@@ -34,6 +36,8 @@ def main(
         max_slots=max_slots,
         slot_notional_usd=slot_notional_usd,
         max_single_cex_venue_share=max_single_cex_venue_share,
+        exit_confirm_ticks=exit_confirm_ticks,
+        min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
     )
     with httpx.Client(timeout=20.0) as client:
         res = cdp.run_cex_dex_paper_tick(client, state_dir=target_dir, cfg=cfg)

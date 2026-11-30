@@ -621,16 +621,27 @@ def _build_closed_deals_analytics(
         c_rows: list[dict[str, Any]] = []
         if tr_df is not None and not tr_df.empty and "action" in tr_df.columns:
             open_cost_map: dict[str, float] = {}
+            open_ts_map: dict[str, int] = {}
             for row in tr_df.to_dict("records"):
                 act = str(row.get("action") or "").upper()
                 sym = str(row.get("pair") or row.get("base_symbol") or row.get("coin") or "UNKNOWN")
                 t_ms = int(_sf(row.get("ts_ms"), _sf(row.get("tick_ms"), 0.0)))
                 if act == "OPEN":
                     open_cost_map[sym] = abs(_sf(row.get("cost_usd"), 0.0))
+                    if t_ms > 0:
+                        open_ts_map[sym] = t_ms
                 elif act == "CLOSE":
-                    hrs = max(0.0, _sf(row.get("hours_held"), 0.0))
+                    o_ts = open_ts_map.get(sym, 0)
+                    raw_hrs = row.get("hours_held")
+                    hrs_fallback = (t_ms - o_ts) / 3_600_000.0 if (o_ts > 0 and t_ms > o_ts) else 0.0
+                    hrs = max(0.0, _sf(raw_hrs, hrs_fallback) if (raw_hrs is not None and not pd.isna(raw_hrs)) else hrs_fallback)
                     exit_c = abs(_sf(row.get("cost_usd"), 0.0))
-                    rt_c = open_cost_map.get(sym, exit_c) + exit_c
+                    raw_rt = row.get("round_trip_cost_usd")
+                    rt_c = (
+                        abs(_sf(raw_rt, 0.0))
+                        if (raw_rt is not None and not pd.isna(raw_rt))
+                        else (open_cost_map.get(sym, exit_c) + exit_c)
+                    )
                     net_v = _sf(row.get("final_net_pnl_usd"), 0.0)
                     paid_ok = net_v >= -1e-6
                     c_rows.append(
@@ -645,7 +656,7 @@ def _build_closed_deals_analytics(
                             "round_trip_cost_usd": round(rt_c, 2),
                             "net_pnl_usd": round(net_v, 2),
                             "paid_back": paid_ok,
-                            "reason": str(row.get("exit_reason") or row.get("entry_type") or "apr_decay"),
+                            "reason": str(row.get("reason") or row.get("exit_reason") or row.get("entry_type") or "apr_decay"),
                         }
                     )
         closed_cnt = max(len(c_rows), int(_sf((st_doc or {}).get("closed_pairs_count"), 0.0)))

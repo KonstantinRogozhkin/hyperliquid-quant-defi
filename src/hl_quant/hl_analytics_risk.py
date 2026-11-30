@@ -2294,6 +2294,25 @@ def compute_strategy_readiness_and_capacity(
             deployed_ntl = eq_s * lev_s
         elif _f(st.get("gross_notional_usd")) > 0.0:
             deployed_ntl = _f(st.get("gross_notional_usd"))
+        elif sid == "metamodel" and eq_s > 0.0:
+            mm_lev = 0.0
+            mm_ticks = _read_parquet_cached(data_root / "hl_metamodel" / "ticks.parquet", parquet_cache)
+            if mm_ticks is not None and not mm_ticks.empty:
+                last_mm = mm_ticks.iloc[-1]
+                mm_lev = _f(last_mm.get("gross_hl")) + _f(last_mm.get("gross_cex"))
+            if mm_lev <= 0.0 and isinstance(st.get("positions"), dict):
+                mm_lev = sum(
+                    abs(_f(p.get("hl_weight"))) + abs(_f(p.get("cex_weight")))
+                    for p in st["positions"].values()
+                    if isinstance(p, dict)
+                )
+            if mm_lev <= 0.0:
+                mm_lev = _f(st.get("gross_hl")) + _f(st.get("gross_cex"))
+            if mm_lev > 0.0:
+                deployed_ntl = eq_s * mm_lev
+    elif sid == "testnet_alo_live":
+        tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
+        deployed_ntl = max(0.0, _f(tn_risk.get("gross_notional_usd")))
     capacity = _estimate_strategy_capacity(
         data_root,
         sid,
