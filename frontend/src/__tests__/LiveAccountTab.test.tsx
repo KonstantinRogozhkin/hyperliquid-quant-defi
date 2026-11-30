@@ -11,8 +11,8 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-describe("LiveAccountTab & MetaMask SIWE", () => {
-  it("makes zero live-account or live-spreads API calls until the Live tab is opened, then connects via EIP-1193 personal_sign", async () => {
+describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
+  it("opens on Demo Portfolio with zero live API calls, scans live spreads in Market Radar, and connects MetaMask in Real Wallet mode", async () => {
     window.localStorage.setItem("hl_desk_lang", "en");
 
     let isSignedIn = false;
@@ -179,6 +179,7 @@ describe("LiveAccountTab & MetaMask SIWE", () => {
             account_address: TEST_WALLET,
             account_mode: "unifiedAccount",
             is_unified_account: true,
+            degraded_sections: [],
             cache_hit: false,
             cache_age_s: 0,
             cache_ttl_s: 4,
@@ -253,36 +254,47 @@ describe("LiveAccountTab & MetaMask SIWE", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // Wait for Overview tab to render
-    await screen.findByText(/API snapshot:/i);
+    await screen.findByText(/Updated:/i);
 
-    // 1. Verify zero /api/v1/live/* or /api/v1/auth/* calls while on Overview
+    // Exactly 4 top-level human workspaces instead of 9 technical tabs
+    expect(screen.getAllByRole("tab")).toHaveLength(4);
+
+    // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Demo Portfolio
     const liveCallsBefore = fetchSpy.mock.calls.filter(([u]) => {
       const s = String(u);
       return s.includes("/api/v1/live/") || s.includes("/api/v1/auth/");
     });
     expect(liveCallsBefore).toHaveLength(0);
 
-    // 2. Open Live Account & Spreads tab -> spreads load immediately
-    await user.click(screen.getByRole("tab", { name: "Live Account & Spreads" }));
+    // Open Market Radar -> Live Cross-Exchange Spreads load immediately; Simple mode hides PRO columns
+    await user.click(screen.getByRole("tab", { name: /Market Radar/i }));
     const spreadsSection = await screen.findByTestId("live-arb-spreads-section");
     expect(await within(spreadsSection).findByText("TRUMP")).toBeInTheDocument();
-    expect(within(spreadsSection).getByText("Short HL / Long Lighter")).toBeInTheDocument();
+    expect(within(spreadsSection).queryByText("Entry Basis")).not.toBeInTheDocument();
+
+    // Switching to PRO mode reveals Entry Basis column
+    await user.click(screen.getByRole("button", { name: "PRO" }));
+    expect(within(spreadsSection).getByText("Entry Basis")).toBeInTheDocument();
 
     // Filter to CEX only -> TRUMP (DEX) disappears, ETH (Binance CEX) remains
     await user.click(within(spreadsSection).getByRole("button", { name: "CEX" }));
     expect(within(spreadsSection).queryByText("TRUMP")).not.toBeInTheDocument();
     expect(within(spreadsSection).getByText("ETH")).toBeInTheDocument();
 
-    // 3. Connect MetaMask & Sign SIWE -> live Hyperliquid account renders
+    // Jump to Real Wallet via header 🦊 Wallet button -> Connect MetaMask & Sign SIWE
+    await user.click(screen.getByRole("button", { name: /Wallet/i }));
     const connectBtn = await screen.findByTestId("connect-wallet-btn");
     await user.click(connectBtn);
 
     expect(personalSignCalls).toHaveLength(1);
     expect(await screen.findByText("$15,250.00")).toBeInTheDocument();
     expect(screen.getByText("Admin Access")).toBeInTheDocument();
-    expect(screen.getByText("HLP Vault")).toBeInTheDocument();
+
+    // Switch sub-tabs inside clean wallet card (Active Orders & Spot & HLP)
+    await user.click(screen.getByRole("button", { name: /Active Orders/i }));
     expect(screen.getByText("Reduce-Only")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Spot & HLP/i }));
+    expect(screen.getByText("HLP Vault")).toBeInTheDocument();
   });
 
   it("discards superseded slow Mainnet response after switching to Testnet", async () => {
@@ -319,26 +331,6 @@ describe("LiveAccountTab & MetaMask SIWE", () => {
               available_accounts: [
                 { address: TEST_WALLET, label: "Connected Wallet", default_network: "mainnet", source: "connected_wallet" },
               ],
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          ),
-        );
-      }
-      if (url.includes("/api/v1/live/arb-spreads")) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              observed_at_utc: "2026-11-30 17:30:05 UTC",
-              observed_at_ms: 1795887005000,
-              cache_hit: false,
-              cache_age_s: 0,
-              cache_ttl_s: 4,
-              hl_markets_count: 10,
-              venues_ok: ["hyperliquid"],
-              venues_failed: {},
-              total_candidates: 0,
-              count: 0,
-              rows: [],
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           ),
@@ -397,16 +389,14 @@ describe("LiveAccountTab & MetaMask SIWE", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByRole("tab", { name: "Live Account & Spreads" }));
+    await user.click(await screen.findByTestId("scope-real-btn"));
 
-    // Pause polling and switch to Testnet while Mainnet request is still in flight
     const pollSelect = await screen.findByLabelText("Live poll interval");
     await user.selectOptions(pollSelect, "0");
     await user.click(await screen.findByRole("button", { name: "Testnet" }));
 
     expect((await screen.findAllByText("$943.12")).length).toBeGreaterThan(0);
 
-    // Now resolve the stale Mainnet request ($99,999.00) — must be ignored!
     deferred.resolve?.(
       new Response(
         JSON.stringify({
@@ -452,5 +442,100 @@ describe("LiveAccountTab & MetaMask SIWE", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText("$99,999.00")).not.toBeInTheDocument();
     expect(screen.getAllByText("$943.12").length).toBeGreaterThan(0);
+  });
+
+  it("normalizes payback strategy IDs (spot_perp_paper -> spot_perp) when opening StrategyDetailModal", async () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+    const requestedStrategyUrls: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/overview")) {
+        return new Response(
+          JSON.stringify({
+            generated_at_utc: "2026-11-30 17:30 UTC",
+            build_info: { service: "hl-backend", sha: "cd925848", built_at: "2026-11-30T17:00:00Z" },
+            payback: {
+              generated_at_utc: "2026-11-30 17:30 UTC",
+              primary_strategy_id: "spot_perp_paper",
+              strategies: [
+                {
+                  strategy_id: "spot_perp_paper",
+                  label_en: "Spot + Perp + HLP ($100k)",
+                  label_ru: "Спот + Перп + HLP ($100k)",
+                  category: "Market Neutral",
+                  is_live: false,
+                  starting_capital_usd: 100000,
+                  current_equity_usd: 100450,
+                  net_delta_usd: 450,
+                  net_delta_pct: 0.45,
+                  gap_to_start_usd: 0,
+                  profit_above_start_usd: 450,
+                  sunk_entry_fees_usd: 40,
+                  est_exit_cost_usd: 10,
+                  total_fee_budget_usd: 50,
+                  breakeven_required_usd: 0,
+                  earned_carry_usd: 500,
+                  basis_mtm_usd: 0,
+                  fees_recovered_pct: 100,
+                  raw_fees_recovered_pct: 100,
+                  gross_carry_per_day_usd: 30,
+                  mgmt_fee_per_day_usd: 2.74,
+                  net_carry_per_day_usd: 27.26,
+                  net_carry_per_month_usd: 817.8,
+                  current_net_apr_pct: 9.95,
+                  target_working_apr_pct: 11.0,
+                  conservative_apr_pct: 6.0,
+                  open_positions_count: 2,
+                  active_notional_usd: 50000,
+                  reserve_notional_usd: 10000,
+                  eta_breakeven_days: 0,
+                  eta_breakeven_date_utc: null,
+                  eta_target_mode_days: 0,
+                  status_code: "in_profit",
+                  status_en: "In profit (+$450)",
+                  status_ru: "В плюсе (+$450)",
+                  history: [],
+                  forecast_30d: [],
+                  forecast_90d: [],
+                },
+              ],
+              open_positions: [],
+              churn_detectors: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/build-info.json") || url.includes("/api/v1/analytics")) {
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      if (url.includes("/api/v1/strategies/")) {
+        requestedStrategyUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            id: "spot_perp",
+            name: "HyperCore Spot+Perp (+10% HLP)",
+            summary: { id: "spot_perp", name: "HyperCore Spot+Perp (+10% HLP)", category: "Market Neutral" },
+            mandate: { fee_structure: "1% mgmt + 20% perf" },
+            series: [],
+            positions: [],
+            updates: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/Updated:/i);
+
+    await user.click(screen.getByRole("tab", { name: /Strategies/i }));
+    await user.click(screen.getByRole("button", { name: /Details →/i }));
+
+    expect(requestedStrategyUrls).toContain("/api/v1/strategies/spot_perp");
+    expect(await screen.findByText("HyperCore Spot+Perp (+10% HLP)")).toBeInTheDocument();
   });
 });
