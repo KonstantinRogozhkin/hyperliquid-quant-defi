@@ -2100,6 +2100,7 @@ def execute_rebalance_cycle(
     sleeve_id: str | None = None,
     subaccount_address: str | None = None,
     blocked_entry_coins: set[str] | None = None,
+    sibling_open_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -2628,6 +2629,16 @@ def execute_rebalance_cycle(
                 executable = [o for o in executable if o.reduce_only]
                 cb_violations.append(f"global_circuit_breaker:{cb_reason}")
 
+        stp_conflicts: list[dict[str, Any]] = []
+        if sibling_open_orders_by_subaccount and executable:
+            from hl_quant.hl_portfolio_netting import check_subaccount_stp_conflicts
+
+            executable, stp_conflicts = check_subaccount_stp_conflicts(
+                executable,
+                sibling_open_orders_by_subaccount,
+                own_subaccount=subaccount_address or sleeve_id,
+            )
+
         placed = _submit_alo_orders(adapter, executable)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count
@@ -2655,9 +2666,47 @@ def execute_rebalance_cycle(
             "skipped_unquoted_coins": skipped_unquoted,
             "orphan_positions": orphan_positions,
             "foreign_coins": sorted(foreign),
+            "stp_conflicts": stp_conflicts,
             **account_fields,
             "orders": placed,
         }
+
+    # Regulatory & real-time surveillance pre-trade context (47+ jurisdictions algo order audit standard)
+    import hashlib as _hashlib
+
+    scoped_bbo_coins = sorted((set(target_weights.keys()) | set(account.positions_sz.keys())) & set(bbo.keys()))[:25]
+    pre_trade_bbo_meta = {
+        c: {
+            "bid": round(float(bbo[c][0]), 8),
+            "ask": round(float(bbo[c][1]), 8),
+            "spread_bps": round(
+                (float(bbo[c][1]) - float(bbo[c][0])) / max(0.5 * (float(bbo[c][0]) + float(bbo[c][1])), 1e-12) * 1e4,
+                2,
+            ),
+        }
+        for c in scoped_bbo_coins
+    }
+    risk_snap_hash = _hashlib.sha256(
+        json.dumps(
+            {
+                "risk_config_sha256": summary.get("risk_config_sha256"),
+                "equity_usd": account_fields.get("equity_usd"),
+                "free_margin_usd": account_fields.get("free_margin_usd"),
+                "drawdown_pct": account_fields.get("drawdown_pct"),
+            },
+            sort_keys=True,
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+    stp_list = summary.get("stp_conflicts") if isinstance(summary.get("stp_conflicts"), list) else []
+    summary["surveillance_meta"] = {
+        "algo_id": sleeve_id or "hl_testnet_alo_executor",
+        "code_version": os.environ.get("APP_GIT_SHA", "local"),
+        "decision_reason": str(summary.get("derisk_mode") or summary.get("status") or "rebalance"),
+        "risk_snapshot_sha256": risk_snap_hash,
+        "pre_trade_bbo": pre_trade_bbo_meta,
+        "stp_prevented_coins": sorted({str(x.get("coin")) for x in stp_list if isinstance(x, dict) and x.get("coin")}),
+    }
 
     if audit_log_path is not None:
         audit_log_path.parent.mkdir(parents=True, exist_ok=True)

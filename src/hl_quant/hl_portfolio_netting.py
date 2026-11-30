@@ -205,3 +205,84 @@ def build_autopilot_netting_snapshot(
         report["observed_at_utc"] = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     _write_json_atomic(data_root / "hl_autopilot" / "netting_snapshot.json", report)
     return report
+
+
+def check_subaccount_stp_conflicts(
+    candidate_orders: list[Any],
+    resting_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None,
+    *,
+    own_subaccount: str | None = None,
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Filter candidate orders that would self-trade or cross opposite-side orders on sibling sub-accounts.
+
+    Accepts ``PlannedOrder`` instances (attributes ``coin``, ``side``, ``limit_px``, ``reduce_only``)
+    or plain dicts. Returns ``(allowed_orders, stp_conflicts)``. Reduce-only emergency unwinds are
+    only blocked if their limit price directly crosses or equals a sibling sub-account's resting order;
+    new entry orders are blocked whenever a sibling sub-account rests an opposite-side quote that could
+    cross or match at ``limit_px``.
+    """
+    if not candidate_orders or not resting_orders_by_subaccount:
+        return list(candidate_orders), []
+
+    own_norm = str(own_subaccount or "").strip().lower()
+    # Map coin -> (min_foreign_ask, max_foreign_bid, subaccounts)
+    foreign_asks: dict[str, tuple[float, str]] = {}
+    foreign_bids: dict[str, tuple[float, str]] = {}
+
+    for sub_id, orders in resting_orders_by_subaccount.items():
+        sub_norm = str(sub_id or "").strip().lower()
+        if own_norm and sub_norm == own_norm:
+            continue
+        for od in (orders or []):
+            if not isinstance(od, dict):
+                continue
+            coin = str(od.get("coin") or "").strip()
+            px = _f(od.get("limitPx", od.get("limit_px", od.get("px"))))
+            if not coin or px <= 0.0:
+                continue
+            s_raw = str(od.get("side") or "").strip().upper()
+            if s_raw in {"B", "BUY"}:
+                prev = foreign_bids.get(coin)
+                if prev is None or px > prev[0]:
+                    foreign_bids[coin] = (px, str(sub_id))
+            elif s_raw in {"A", "S", "SELL"}:
+                prev = foreign_asks.get(coin)
+                if prev is None or px < prev[0]:
+                    foreign_asks[coin] = (px, str(sub_id))
+
+    allowed: list[Any] = []
+    conflicts: list[dict[str, Any]] = []
+    for cand in candidate_orders:
+        is_dict = isinstance(cand, dict)
+        coin = str((cand.get("coin") if is_dict else getattr(cand, "coin", "")) or "").strip()
+        side_raw = str((cand.get("side") if is_dict else getattr(cand, "side", "")) or "").strip().lower()
+        lpx = _f(cand.get("limit_px", cand.get("limitPx")) if is_dict else getattr(cand, "limit_px", 0.0))
+        tol = max(1e-12, 1e-9 * abs(lpx))
+        if side_raw in {"buy", "b"} and coin in foreign_asks:
+            ask_px, owner = foreign_asks[coin]
+            if lpx >= ask_px - tol:
+                conflicts.append(
+                    {
+                        "coin": coin,
+                        "side": "buy",
+                        "candidate_px": lpx,
+                        "conflicting_px": ask_px,
+                        "conflicting_subaccount": owner,
+                    }
+                )
+                continue
+        elif side_raw in {"sell", "a", "s"} and coin in foreign_bids:
+            bid_px, owner = foreign_bids[coin]
+            if lpx <= bid_px + tol:
+                conflicts.append(
+                    {
+                        "coin": coin,
+                        "side": "sell",
+                        "candidate_px": lpx,
+                        "conflicting_px": bid_px,
+                        "conflicting_subaccount": owner,
+                    }
+                )
+                continue
+        allowed.append(cand)
+    return allowed, conflicts
