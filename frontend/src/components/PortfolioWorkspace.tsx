@@ -1,12 +1,18 @@
 import { useMemo, useState } from "react";
 import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { AuthSessionPayload, OverviewPayload } from "../types";
+import type { AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
 import { CapitalPaybackTab } from "./CapitalPaybackTab";
 import { LiveAccountTab } from "./LiveAccountTab";
 
 export type AccountScope = "real" | "demo";
 type DemoSubTab = "summary" | "payback";
+
+const EXPERIMENTAL_DEAL_STRATEGIES = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
+
+function isExpDeal(d: PaybackOpenPositionRow): boolean {
+  return Boolean(d.is_experimental) || EXPERIMENTAL_DEAL_STRATEGIES.has(d.strategy_id);
+}
 
 export function PortfolioWorkspace({
   data,
@@ -27,6 +33,7 @@ export function PortfolioWorkspace({
 }) {
   const { lang, t } = useLang();
   const [demoSubTab, setDemoSubTab] = useState<DemoSubTab>("summary");
+  const [showExpSummaryDeals, setShowExpSummaryDeals] = useState<boolean>(false);
 
   const primaryPayback = useMemo(() => {
     const pb = data?.payback;
@@ -44,7 +51,9 @@ export function PortfolioWorkspace({
     ? (num(tnRisk.oracle_adjusted_equity_usd) ?? num(tnRisk.equity_usd) ?? data?.attribution?.equity_usd)
     : data?.attribution?.equity_usd;
 
-  const openDeals = data?.payback?.open_positions ?? [];
+  const allOpenDeals = data?.payback?.open_positions ?? [];
+  const openDeals = allOpenDeals.filter((d) => !isExpDeal(d));
+  const expOpenDeals = allOpenDeals.filter((d) => isExpDeal(d));
   const demoEquity = primaryPayback?.current_equity_usd ?? data?.autopilot?.net_equity_usd ?? 250_000;
   const demoStart = primaryPayback?.starting_capital_usd ?? data?.autopilot?.starting_capital_usd ?? 250_000;
   const demoDelta = demoEquity - demoStart;
@@ -319,6 +328,68 @@ export function PortfolioWorkspace({
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {expOpenDeals.length > 0 && (
+                <div
+                  data-testid="portfolio-experiments-card"
+                  style={{
+                    marginTop: 14,
+                    paddingTop: 12,
+                    borderTop: "1px dashed var(--border)",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span className="section-sub">
+                      🧪{" "}
+                      {t(
+                        `Experiments & R&D Sandbox: ${expOpenDeals.length} isolated legs (0% Autopilot weight)`,
+                        `Эксперименты и Песочница: ${expOpenDeals.length} изолированных позиций (0% вес в Автопилоте)`,
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-expanded={showExpSummaryDeals}
+                      onClick={() => setShowExpSummaryDeals((v) => !v)}
+                    >
+                      {showExpSummaryDeals
+                        ? t("Hide experimental positions", "Скрыть экспериментальные позиции")
+                        : t(
+                            `Show experimental positions (${expOpenDeals.length})`,
+                            `Показать экспериментальные позиции (${expOpenDeals.length})`,
+                          )}
+                    </button>
+                  </div>
+                  {showExpSummaryDeals && (
+                    <div className="table-wrap" style={{ marginTop: 10 }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>{t("Asset", "Актив")}</th>
+                            <th>{t("Sandbox Sleeve", "Рукав песочницы")}</th>
+                            <th>{t("Position Structure", "Структура сделки")}</th>
+                            <th className="num">{t("Notional", "Объём")}</th>
+                            <th className="num">{t("Net PnL", "Чистый PnL")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {expOpenDeals.slice(0, 20).map((d, idx) => (
+                            <tr key={`exp-${d.strategy_id}-${d.symbol}-${idx}`}>
+                              <td className="mono">
+                                <strong>{d.symbol}</strong>
+                              </td>
+                              <td>🧪 {lang === "ru" ? d.strategy_label_ru : d.strategy_label_en}</td>
+                              <td className="mono muted">{d.direction}</td>
+                              <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
+                              <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
             </section>

@@ -456,7 +456,7 @@
     {
       "id": 8,
       "type": "stat",
-      "title": "Open Positions (All)",
+      "title": "Open Positions (Core)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -550,7 +550,7 @@
     {
       "id": 10,
       "type": "row",
-      "title": "2. All Strategies — Live Leaderboard & Performance Tracking",
+      "title": "2. Core Portfolio — Live Leaderboard & Performance Tracking",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -562,8 +562,8 @@
     {
       "id": 11,
       "type": "table",
-      "title": "All Strategies — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
-      "description": "Unified live ledger across Neutral Autopilot, HyperCore Spot+Perp (+10% HLP), Cross-DEX v2, HIP-3 Split-Margin, Metamodel (Obs), Live Testnet ALO, and HLP Benchmark. Capital-Weighted Live Carry APR % scales active pair spread APR by deployed leg notional / strategy equity (see hl_hip3_paper_avg_pair_apr_pct & hl_cross_dex_paper_avg_pair_apr_pct for unweighted open-pair averages).",
+      "title": "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
+      "description": "Core capital-allocated sleeves across Neutral Autopilot, HyperCore Spot+Perp (+10% HLP), Stat-Arb, CEX-DEX, Cross-DEX v2, HIP-3 Split-Margin, and HLP Benchmark. Zero-weight experimental sleeves (Metamodel, Live Testnet ALO, MM Queue) are isolated in Row 10 below.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -577,7 +577,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (strategy, category, mode) (hl_strategy_status_ok)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_status_ok{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -588,7 +588,7 @@
         },
         {
           "refId": "B",
-          "expr": "max by (strategy, category, mode) (hl_strategy_equity_usd)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_equity_usd{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -599,7 +599,7 @@
         },
         {
           "refId": "C",
-          "expr": "max by (strategy, category, mode) (hl_strategy_return_pct)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_return_pct{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -610,7 +610,7 @@
         },
         {
           "refId": "D",
-          "expr": "max by (strategy, category, mode) (hl_strategy_net_return_pct)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_net_return_pct{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -621,7 +621,7 @@
         },
         {
           "refId": "E",
-          "expr": "max by (strategy, category, mode) (hl_strategy_net_pnl_usd)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_net_pnl_usd{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -632,7 +632,7 @@
         },
         {
           "refId": "F",
-          "expr": "max by (strategy, category, mode) (hl_strategy_funding_pnl_usd)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_funding_pnl_usd{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -643,7 +643,7 @@
         },
         {
           "refId": "G",
-          "expr": "max by (strategy, category, mode) (hl_strategy_costs_usd)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_costs_usd{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -654,7 +654,7 @@
         },
         {
           "refId": "H",
-          "expr": "max by (strategy, category, mode) (hl_strategy_live_apr_pct)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_live_apr_pct{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -665,7 +665,7 @@
         },
         {
           "refId": "I",
-          "expr": "max by (strategy, category, mode) (hl_strategy_open_positions)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_open_positions{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -676,7 +676,7 @@
         },
         {
           "refId": "J",
-          "expr": "max by (strategy, category, mode) (hl_strategy_leverage)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_leverage{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -687,7 +687,7 @@
         },
         {
           "refId": "K",
-          "expr": "max by (strategy, category, mode) (hl_strategy_max_dd_pct)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_max_dd_pct{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -698,7 +698,7 @@
         },
         {
           "refId": "L",
-          "expr": "max by (strategy, category, mode) (hl_strategy_share_price)",
+          "expr": "max by (strategy, category, mode) (hl_strategy_share_price{category=~\"Master Vault|Market Neutral|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1124,7 +1124,7 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "All Strategies — Normalized NAV Share Price ($1.00 = Inception)",
+      "title": "Core Portfolio — Normalized NAV Share Price ($1.00 = Inception)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1138,7 +1138,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_strategy_share_price{category!=\"Benchmark\"}",
+          "expr": "hl_strategy_share_price{category=~\"Master Vault|Market Neutral\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1180,7 +1180,7 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Cumulative Return % — Our Strategies vs Crypto & Gold Benchmarks (1Y)",
+      "title": "Cumulative Return % — Core Strategies vs Crypto & Gold Benchmarks (1Y)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1194,7 +1194,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_strategy_return_pct{category!=\"Benchmark\"}",
+          "expr": "hl_strategy_return_pct{category=~\"Master Vault|Market Neutral\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4985,7 +4985,7 @@
     {
       "id": 72,
       "type": "timeseries",
-      "title": "Net Carry Velocity by Strategy ($/day)",
+      "title": "Net Carry Velocity by Core Strategy ($/day)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -4999,7 +4999,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_payback_net_carry_per_day_usd",
+          "expr": "hl_payback_net_carry_per_day_usd{strategy!~\"metamodel_paper|testnet_alo_live|mm_paper_queue\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -5041,7 +5041,7 @@
     {
       "id": 73,
       "type": "bargauge",
-      "title": "Entry + Exit Fee Budget Recovered (%)",
+      "title": "Entry + Exit Fee Budget Recovered (% · Core)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -5055,7 +5055,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_payback_fees_recovered_pct",
+          "expr": "hl_payback_fees_recovered_pct{strategy!~\"metamodel_paper|testnet_alo_live|mm_paper_queue\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -5097,6 +5097,739 @@
               }
             ]
           }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 74,
+      "type": "row",
+      "title": "10. Experiments & R&D Sandbox (0% Autopilot Weight — Metamodel, Testnet ALO & MM Queue)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 114
+      }
+    },
+    {
+      "id": 75,
+      "type": "table",
+      "title": "Experiments & R&D Sandbox — Isolated Leaderboard (0% Weight in Capital Autopilot)",
+      "description": "Experimental and execution-validation sleeves (Metamodel 5bps Observation, Live Testnet ALO, Avellaneda-Stoikov MM Queue Simulator). Zero weight in Capital Autopilot and excluded from Core NAV scaling.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 20,
+        "x": 0,
+        "y": 115
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (strategy, category, mode) (hl_strategy_status_ok{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (strategy, category, mode) (hl_strategy_equity_usd{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "expr": "max by (strategy, category, mode) (hl_strategy_return_pct{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "D",
+          "expr": "max by (strategy, category, mode) (hl_strategy_net_return_pct{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "E",
+          "expr": "max by (strategy, category, mode) (hl_strategy_net_pnl_usd{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "F",
+          "expr": "max by (strategy, category, mode) (hl_strategy_funding_pnl_usd{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "G",
+          "expr": "max by (strategy, category, mode) (hl_strategy_costs_usd{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "H",
+          "expr": "max by (strategy, category, mode) (hl_strategy_live_apr_pct{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "I",
+          "expr": "max by (strategy, category, mode) (hl_strategy_open_positions{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "J",
+          "expr": "max by (strategy, category, mode) (hl_strategy_leverage{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "K",
+          "expr": "max by (strategy, category, mode) (hl_strategy_max_dd_pct{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "L",
+          "expr": "max by (strategy, category, mode) (hl_strategy_share_price{category=~\"Observation|Live Testnet|Experiments\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "strategy": "Strategy",
+              "category": "Category",
+              "mode": "Mode",
+              "Value #A": "Status",
+              "Value #B": "Equity ($)",
+              "Value #C": "Gross Ret %",
+              "Value #D": "Net HWM %",
+              "Value #E": "Net PnL ($)",
+              "Value #F": "Funding/Yield ($)",
+              "Value #G": "Costs ($)",
+              "Value #H": "Capital-Weighted Live Carry APR %",
+              "Value #I": "Positions",
+              "Value #J": "Leverage",
+              "Value #K": "Max DD %",
+              "Value #L": "Share Px"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Capital-Weighted Live Carry APR %",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "OK",
+                        "color": "green"
+                      },
+                      "0": {
+                        "text": "ALERT",
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Equity ($)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gross Ret %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Net HWM %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Net PnL ($)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Funding/Yield ($)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Costs ($)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Capital-Weighted Live Carry APR %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "text",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 5
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Positions"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Leverage"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "suffix:x"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 2.0
+                    },
+                    {
+                      "color": "red",
+                      "value": 3.0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Max DD %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 2.0
+                    },
+                    {
+                      "color": "red",
+                      "value": 5.0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Share Px"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 76,
+      "type": "stat",
+      "title": "Experimental Open Positions",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 4,
+        "x": 20,
+        "y": 115
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_desk_experimental_open_positions",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 77,
+      "type": "timeseries",
+      "title": "Experiments & Sandbox — Normalized NAV Share Price ($1.00 = Inception)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 122
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_strategy_share_price{category=~\"Observation|Live Testnet|Experiments\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{strategy}} ({{category}})"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "currencyUSD",
+          "decimals": 4
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 78,
+      "type": "timeseries",
+      "title": "Experiments & Sandbox — Cumulative Return %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 122
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_strategy_return_pct{category=~\"Observation|Live Testnet|Experiments\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{strategy}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "percent",
+          "decimals": 2
         },
         "overrides": []
       }

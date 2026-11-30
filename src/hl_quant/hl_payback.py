@@ -18,6 +18,10 @@ import pandas as pd
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 
+EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
+    {"metamodel_paper", "testnet_alo_live", "mm_paper_queue"}
+)
+
 
 def _sf(raw: Any, default: float = 0.0) -> float:
     if raw is None or isinstance(raw, bool):
@@ -419,6 +423,7 @@ def _finalize_strategy_row(
         "label_ru": label_ru,
         "category": category,
         "is_live": is_live,
+        "is_experimental": bool(strategy_id in EXPERIMENTAL_STRATEGY_IDS),
         "starting_capital_usd": round(start_cap, 2),
         "current_equity_usd": round(current_equity_usd, 2),
         "net_delta_usd": round(net_delta_usd, 2),
@@ -2124,6 +2129,93 @@ def build_payback_payload(
         strategies.append(sa_row)
     strategies.extend([mm_row, tn_row])
 
+    mm_sess = ov.get("mm_session") if isinstance(ov.get("mm_session"), dict) else _read_json(data_root / "hl_mm_testnet" / "summary.json")
+    mm_q_row: dict[str, Any] | None = None
+    if isinstance(mm_sess, dict) and isinstance(mm_sess.get("summaries"), dict) and mm_sess["summaries"]:
+        mm_q_start = _sf(mm_sess.get("starting_capital_usd"), 10_000.0)
+        mm_q_eq = _sf(mm_sess.get("equity_usd"), mm_q_start)
+        mm_q_sums = mm_sess["summaries"]
+        mm_q_ntl = 0.0
+        mm_q_pos_cnt = 0
+        mm_q_fills = 0
+        mm_q_w_mk = 0.0
+        for c_sym, s_obj in mm_q_sums.items():
+            if not isinstance(s_obj, dict):
+                continue
+            inv_u = abs(_sf(s_obj.get("inventory_usd"), 0.0))
+            f_cnt = int(_sf(s_obj.get("fills_count"), 0.0))
+            mk_bps = _sf(s_obj.get("vw_markout_5s_bps"), 0.0)
+            c_pnl = _sf(s_obj.get("net_pnl_usd"), 0.0)
+            mm_q_fills += f_cnt
+            mm_q_w_mk += f_cnt * mk_bps
+            if inv_u > 0.01 or f_cnt > 0:
+                mm_q_pos_cnt += 1
+                mm_q_ntl += inv_u
+                open_positions_rows.append(
+                    {
+                        "strategy_id": "mm_paper_queue",
+                        "strategy_label_en": "Paper MM Queue (AS)",
+                        "strategy_label_ru": "Paper MM (AS стакан)",
+                        "symbol": str(c_sym),
+                        "direction": f"AS Queue ({f_cnt} fills · {mk_bps:+.1f} bps 5s)",
+                        "notional_usd": round(inv_u, 2),
+                        "hours_held": None,
+                        "entry_plus_exit_cost_usd": 0.0,
+                        "earned_carry_usd": 0.0,
+                        "basis_mtm_usd": round(c_pnl, 2),
+                        "net_pnl_usd": round(c_pnl, 2),
+                        "payback_pct": 100.0 if c_pnl >= 0 else 0.0,
+                        "carry_per_day_usd": 0.0,
+                        "live_apr_pct": 0.0,
+                        "eta_breakeven_hours": 0.0 if c_pnl >= 0 else None,
+                        "status_code": "in_profit" if c_pnl >= 0 else "churn_exceeds_carry",
+                        "status_en": "Positive markout" if c_pnl >= 0 else "Adverse markout",
+                        "status_ru": "Плюсовой маркаут" if c_pnl >= 0 else "Отриц. маркаут",
+                    }
+                )
+        mm_q_ticks_df = _read_parquet_cached(data_root / "hl_mm_testnet" / "ticks.parquet")
+        mm_q_days = max(1.0 / 24.0, _ticks_observed_days(mm_q_ticks_df))
+        mm_q_net_pnl = mm_q_eq - mm_q_start
+        mm_q_daily = mm_q_net_pnl / max(mm_q_days, 1.0)
+        mm_q_tag = _fmt_cap_tag(mm_q_start)
+        mm_q_row = _finalize_strategy_row(
+            strategy_id="mm_paper_queue",
+            label_en=f"Paper MM Queue ({mm_q_tag})",
+            label_ru=f"Paper MM стакан ({mm_q_tag})",
+            category="Experiments (0% Weight)",
+            is_live=False,
+            starting_capital_usd=mm_q_start,
+            current_equity_usd=mm_q_eq,
+            sunk_entry_fees_usd=0.0,
+            est_exit_cost_usd=0.0,
+            earned_carry_usd=max(0.0, mm_q_net_pnl),
+            basis_mtm_usd=min(0.0, mm_q_net_pnl),
+            gross_carry_per_day_usd=max(0.0, mm_q_daily),
+            mgmt_fee_per_day_usd=0.0,
+            ongoing_fee_burn_per_day_usd=abs(min(0.0, mm_q_daily)),
+            open_positions_count=mm_q_pos_cnt,
+            active_notional_usd=mm_q_ntl,
+            reserve_notional_usd=0.0,
+            target_working_apr_pct=12.0,
+            conservative_apr_pct=5.0,
+            history=_build_usd_history_from_ticks(
+                mm_q_ticks_df,
+                starting_capital_usd=mm_q_start,
+                current_equity_usd=mm_q_eq,
+                eq_col_candidates=("equity_usd",),
+                now_utc=now,
+            ),
+            now_utc=now,
+            days_observed=mm_q_days,
+        )
+        strategies.append(mm_q_row)
+    else:
+        mm_q_fills = 0
+        mm_q_w_mk = 0.0
+        mm_q_days = 1.0
+        mm_q_daily = 0.0
+        mm_q_tag = "$10k"
+
     # Section 4: Churn vs Carry & Thin-Book Outlier Detector (all 6 desk portfolios)
     worst_coin: str | None = None
     worst_coin_pnl: float = 0.0
@@ -2487,6 +2579,31 @@ def build_payback_payload(
             }
         )
 
+    if mm_q_row is not None:
+        avg_mk_bps = (mm_q_w_mk / mm_q_fills) if mm_q_fills > 0 else 0.0
+        churn_detectors.append(
+            {
+                "strategy_id": "mm_paper_queue",
+                "label_en": f"Paper MM Queue ({mm_q_tag})",
+                "label_ru": f"Paper MM стакан ({mm_q_tag})",
+                "days_observed": round(mm_q_days, 1),
+                "daily_carry_usd": round(max(0.0, mm_q_daily), 2),
+                "daily_fee_burn_usd": round(abs(min(0.0, mm_q_daily)), 2),
+                "fee_to_carry_ratio": None,
+                "verdict": "healthy_carry" if avg_mk_bps >= 0.0 else "fee_churn_warning",
+                "note_en": f"Avellaneda-Stoikov queue simulator ({mm_q_fills} fills, 5s markout {avg_mk_bps:+.2f} bps) · 0% Autopilot weight.",
+                "note_ru": f"Симулятор очереди Avellaneda-Stoikov ({mm_q_fills} сделок, 5с маркаут {avg_mk_bps:+.2f} б.п.) · 0% вес в Автопилоте.",
+                "worst_coin": None,
+                "worst_coin_pnl_usd": None,
+                "worst_coin_share_pct": None,
+                "best_coin": None,
+                "best_coin_pnl_usd": None,
+                "recovery_days_at_15pct_apr": None,
+                "thin_book_guards_active": False,
+                "recent_blocked_coins": [],
+            }
+        )
+
     paper_closed_rows: list[dict[str, Any]] = []
     closed_summary, recent_closed_deals = _build_closed_deals_analytics(
         data_root,
@@ -2512,6 +2629,11 @@ def build_payback_payload(
         ov,
         rolling_paper_deals=paper_closed_rows,
     )
+
+    for item_list in (open_positions_rows, churn_detectors, closed_summary, recent_closed_deals):
+        for item in item_list:
+            if isinstance(item, dict):
+                item["is_experimental"] = bool(item.get("strategy_id") in EXPERIMENTAL_STRATEGY_IDS)
 
     return {
         "generated_at_utc": now.strftime("%Y-%m-%d %H:%M UTC"),

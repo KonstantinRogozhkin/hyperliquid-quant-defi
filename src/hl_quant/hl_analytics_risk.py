@@ -51,7 +51,12 @@ STRATEGY_NAMES: dict[str, str] = {
     "hip3_paper": "HIP-3 Growth Split-Margin",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
+    "mm_paper_queue": "Paper MM Queue (AS)",
 }
+
+EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = frozenset(
+    {"metamodel", "testnet_alo_live", "mm_paper_queue"}
+)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -2278,9 +2283,9 @@ def compute_strategy_readiness_and_capacity(
         + 0.10 * track_record_score,
         1,
     )
-    if sid == "metamodel":
-        # Observation-only until live positive OOS Sharpe >= 0.50 is proven
-        tier = "Observation" if (sh is None or float(sh) < 0.50 or score_pct < 45.0) else "Sandbox"
+    if sid in ("metamodel", "mm_paper_queue"):
+        # Observation/Experiments-only until live positive OOS Sharpe >= 0.50 is proven
+        tier = "Observation" if (sh is None or float(sh) < 0.50 or score_pct < 45.0 or sid == "mm_paper_queue") else "Sandbox"
     elif score_pct >= 70.0 and days >= 14:
         tier = "Curated Core"
     elif score_pct >= 45.0:
@@ -2411,6 +2416,16 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             "mgmt": 1.0,
             "perf": 20.0,
         },
+        {
+            "id": "mm_paper_queue",
+            "name": STRATEGY_NAMES["mm_paper_queue"],
+            "category": "Experiments",
+            "ticks": data_root / "hl_mm_testnet" / "ticks.parquet",
+            "state": data_root / "hl_mm_testnet" / "summary.json",
+            "net_col": None,
+            "mgmt": 0.0,
+            "perf": 0.0,
+        },
     ]
 
     leaderboard: list[dict[str, Any]] = []
@@ -2476,6 +2491,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             intraday_gross_shares=intra_g or None,
             intraday_net_shares=intra_n,
         )
+        row["is_experimental"] = bool(spec["id"] in EXPERIMENTAL_ANALYTICS_IDS)
         leaderboard.append(row)
         curve_dates, curve_g, curve_n = _with_inception_anchor(dates, gross_s, net_s)
         curves[spec["id"]] = {
@@ -2483,6 +2499,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             "name": spec["name"],
             "category": spec["category"],
             "is_benchmark": False,
+            "is_experimental": bool(spec["id"] in EXPERIMENTAL_ANALYTICS_IDS),
             "dates": curve_dates,
             "gross_shares": curve_g,
             "net_shares": curve_n,
@@ -2522,6 +2539,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         if eff_tn_max_dd > _f(tn_row.get("max_dd_gross_pct")):
             tn_row["max_dd_gross_pct"] = eff_tn_max_dd
             tn_row["max_dd_net_pct"] = eff_tn_max_dd
+        tn_row["is_experimental"] = True
         leaderboard.append(tn_row)
         tn_c_dates, tn_c_g, tn_c_n = _with_inception_anchor(tn_dates, tn_gross, tn_gross)
         curves["testnet_alo_live"] = {
@@ -2529,6 +2547,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             "name": STRATEGY_NAMES["testnet_alo_live"],
             "category": "Live Testnet",
             "is_benchmark": False,
+            "is_experimental": True,
             "dates": tn_c_dates,
             "gross_shares": tn_c_g,
             "net_shares": tn_c_n,
@@ -2612,7 +2631,9 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         row["capacity"] = cap
         if rid in ("spot_perp", "cross_dex", "hip3_paper"):
             child_caps[rid] = _f(cap.get("capacity_cap_usd"))
-        strategy_readiness.append({"id": rid, "name": row["name"], **rd, **cap})
+        strategy_readiness.append(
+            {"id": rid, "name": row["name"], "is_experimental": bool(rid in EXPERIMENTAL_ANALYTICS_IDS), **rd, **cap}
+        )
 
     # Pass 2: autopilot master vault
     for row in leaderboard:
@@ -2627,7 +2648,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             )
             row["readiness"] = rd
             row["capacity"] = cap
-            strategy_readiness.insert(0, {"id": "autopilot", "name": row["name"], **rd, **cap})
+            strategy_readiness.insert(0, {"id": "autopilot", "name": row["name"], "is_experimental": False, **rd, **cap})
 
     return {
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),

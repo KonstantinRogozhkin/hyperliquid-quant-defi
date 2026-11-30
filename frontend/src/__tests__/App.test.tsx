@@ -2682,4 +2682,296 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(screen.getByText("Сквиз вверх (шорты)")).toBeInTheDocument();
     expect(screen.getByText(/4ч EVM скан \(2026-11-29 12:32 UTC\)/)).toBeInTheDocument();
   });
+
+  it("isolates experimental sleeves into Sandbox sections on Payback and Analytics and hides experimental NAV curves by default", async () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+    const user = userEvent.setup();
+    const overview = makeOverview({
+      payback: {
+        generated_at_utc: "2026-11-30 15:00 UTC",
+        primary_strategy_id: "autopilot",
+        strategies: [
+          {
+            strategy_id: "autopilot",
+            label_en: "Capital Autopilot ($250k)",
+            label_ru: "Автопилот капитала ($250k)",
+            category: "Master Portfolio",
+            is_live: false,
+            is_experimental: false,
+            starting_capital_usd: 250000,
+            current_equity_usd: 250120,
+            net_delta_usd: 120,
+            net_delta_pct: 0.05,
+            gap_to_start_usd: 0,
+            profit_above_start_usd: 100,
+            sunk_entry_fees_usd: 40,
+            est_exit_cost_usd: 20,
+            total_fee_budget_usd: 60,
+            breakeven_required_usd: 0,
+            earned_carry_usd: 160,
+            basis_mtm_usd: 0,
+            fees_recovered_pct: 100,
+            raw_fees_recovered_pct: 266,
+            gross_carry_per_day_usd: 45,
+            mgmt_fee_per_day_usd: 6.85,
+            net_carry_per_day_usd: 38.15,
+            net_carry_per_month_usd: 1144.5,
+            current_net_apr_pct: 5.5,
+            target_working_apr_pct: 9.5,
+            conservative_apr_pct: 5.0,
+            open_positions_count: 1,
+            active_notional_usd: 20000,
+            reserve_notional_usd: 62500,
+            eta_breakeven_days: 0,
+            eta_breakeven_date_utc: null,
+            eta_target_mode_days: 0,
+            status_code: "in_profit",
+            status_en: "In Profit (+$100)",
+            status_ru: "В плюсе (+$100)",
+            history: [
+              { date: "2026-11-28", equity_usd: 250000 },
+              { date: "2026-11-30", equity_usd: 250120 },
+            ],
+            forecast_30d: [
+              { day_offset: 0, date: "2026-11-30", current_pace_usd: 250120, target_mode_usd: 250120, conservative_usd: 250120 },
+              { day_offset: 30, date: "2026-12-30", current_pace_usd: 251264, target_mode_usd: 252072, conservative_usd: 251147 },
+            ],
+            forecast_90d: [],
+          },
+          {
+            strategy_id: "metamodel_paper",
+            label_en: "Metamodel 5bps ($100k)",
+            label_ru: "Метамодель 5bps ($100k)",
+            category: "Multi-Factor",
+            is_live: false,
+            is_experimental: true,
+            starting_capital_usd: 100000,
+            current_equity_usd: 99600,
+            net_delta_usd: -400,
+            net_delta_pct: -0.4,
+            gap_to_start_usd: 400,
+            profit_above_start_usd: 0,
+            sunk_entry_fees_usd: 420,
+            est_exit_cost_usd: 30,
+            total_fee_budget_usd: 450,
+            breakeven_required_usd: 430,
+            earned_carry_usd: 20,
+            basis_mtm_usd: 0,
+            fees_recovered_pct: 4.4,
+            raw_fees_recovered_pct: 4.4,
+            gross_carry_per_day_usd: 2,
+            mgmt_fee_per_day_usd: 0,
+            net_carry_per_day_usd: 2,
+            net_carry_per_month_usd: 60,
+            current_net_apr_pct: 0.73,
+            target_working_apr_pct: 8.0,
+            conservative_apr_pct: 4.0,
+            open_positions_count: 1,
+            active_notional_usd: 4000,
+            reserve_notional_usd: 0,
+            eta_breakeven_days: 215,
+            eta_breakeven_date_utc: "2027-07-03",
+            eta_target_mode_days: 20,
+            status_code: "churn_exceeds_carry",
+            status_en: "Fee churn > carry",
+            status_ru: "Комиссии > кэри",
+            history: [],
+            forecast_30d: [],
+            forecast_90d: [],
+          },
+        ],
+        open_positions: [
+          {
+            strategy_id: "spot_perp_paper",
+            strategy_label_en: "Spot + Perp + HLP",
+            strategy_label_ru: "Спот + Перп + HLP",
+            is_experimental: false,
+            symbol: "PAXG",
+            direction: "Long Spot / Short Perp",
+            notional_usd: 20000,
+            hours_held: 48,
+            entry_plus_exit_cost_usd: 20,
+            earned_carry_usd: 28,
+            basis_mtm_usd: 0,
+            net_pnl_usd: 8,
+            payback_pct: 100,
+            carry_per_day_usd: 14,
+            live_apr_pct: 25.5,
+            eta_breakeven_hours: 0,
+            status_code: "in_profit",
+            status_en: "Paid back",
+            status_ru: "Окупилась",
+          },
+          {
+            strategy_id: "metamodel_paper",
+            strategy_label_en: "Metamodel 5bps",
+            strategy_label_ru: "Метамодель 5bps",
+            is_experimental: true,
+            symbol: "CASHCAT",
+            direction: "Long HL",
+            notional_usd: 250,
+            hours_held: 72,
+            entry_plus_exit_cost_usd: 4,
+            earned_carry_usd: -1,
+            basis_mtm_usd: -15,
+            net_pnl_usd: -20,
+            payback_pct: 0,
+            carry_per_day_usd: -0.3,
+            live_apr_pct: -12,
+            eta_breakeven_hours: null,
+            status_code: "churn_exceeds_carry",
+            status_en: "Sandbox",
+            status_ru: "Песочница",
+          },
+        ],
+        churn_detectors: [],
+      },
+    });
+
+    const analyticsPayload = {
+      generated_at_utc: "2026-11-30 15:00 UTC",
+      leaderboard: [
+        {
+          id: "spot_perp",
+          name: "HyperCore Spot+Perp (+10% HLP)",
+          category: "Market Neutral",
+          is_benchmark: false,
+          is_experimental: false,
+          fee_schedule: "1% mgmt / 20% HWM",
+          equity_usd: 100120,
+          share_price_gross: 1.0012,
+          share_price_net: 1.001,
+          days_tracked: 5,
+          gross_returns: { "7d": 0.12, "30d": 0.12, ytd: 0.12, all_time: 0.12 },
+          gross_apy: { "7d": null, "30d": null, ytd: null, all_time: null },
+          net_returns: { "7d": 0.1, "30d": 0.1, ytd: 0.1, all_time: 0.1 },
+          net_apy: { "7d": null, "30d": null, ytd: null, all_time: null },
+          sharpe_gross: 4.1,
+          sortino_gross: 5.2,
+          sharpe_net: 3.8,
+          sortino_net: 4.9,
+          max_dd_gross_pct: 0.05,
+          max_dd_net_pct: 0.06,
+          dd_recovery_days: 1,
+          positive_days_pct: 80,
+          longest_win_streak: 4,
+          longest_loss_streak: 1,
+          monthly_gross: [],
+          monthly_net: [],
+        },
+        {
+          id: "testnet_alo_live",
+          name: "Live Testnet (Maker ALO)",
+          category: "Live Testnet",
+          is_benchmark: false,
+          is_experimental: true,
+          fee_schedule: "Zero fees",
+          equity_usd: 943.12,
+          share_price_gross: 0.9431,
+          share_price_net: 0.9431,
+          days_tracked: 5,
+          gross_returns: { "7d": -5.69, "30d": -5.69, ytd: -5.69, all_time: -5.69 },
+          gross_apy: { "7d": null, "30d": null, ytd: null, all_time: null },
+          net_returns: { "7d": -5.69, "30d": -5.69, ytd: -5.69, all_time: -5.69 },
+          net_apy: { "7d": null, "30d": null, ytd: null, all_time: null },
+          sharpe_gross: -2.1,
+          sortino_gross: -2.5,
+          sharpe_net: -2.1,
+          sortino_net: -2.5,
+          max_dd_gross_pct: 5.69,
+          max_dd_net_pct: 5.69,
+          dd_recovery_days: null,
+          positive_days_pct: 20,
+          longest_win_streak: 1,
+          longest_loss_streak: 4,
+          monthly_gross: [],
+          monthly_net: [],
+        },
+      ],
+      curves: {
+        spot_perp: {
+          id: "spot_perp",
+          name: "HyperCore Spot+Perp (+10% HLP)",
+          category: "Market Neutral",
+          is_benchmark: false,
+          is_experimental: false,
+          dates: ["2026-11-28", "2026-11-30"],
+          gross_shares: [1.0, 1.0012],
+          net_shares: [1.0, 1.001],
+        },
+        testnet_alo_live: {
+          id: "testnet_alo_live",
+          name: "Live Testnet (Maker ALO)",
+          category: "Live Testnet",
+          is_benchmark: false,
+          is_experimental: true,
+          dates: ["2026-11-28", "2026-11-30"],
+          gross_shares: [1.0, 0.9431],
+          net_shares: [1.0, 0.9431],
+        },
+      },
+      correlation: { ids: [], matrix: [], overlap_days: 0 },
+      market_exposure: {},
+      risk_exposure: {
+        leverage_by_strategy: [],
+        venue_concentration: [],
+        asset_tier_concentration: [],
+        total_nav_guard_triggers: 0,
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/analytics")) {
+        return new Response(JSON.stringify(analyticsPayload), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/v1/overview")) {
+        return new Response(JSON.stringify(overview), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ service: "hl-frontend", sha: BASE_SHA, built_at: "" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    render(<App />);
+    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+
+    // 0. Default Portfolio landing page hides experimental CASHCAT leg from Active Delta-Neutral Deals
+    const portWs = screen.getByTestId("portfolio-workspace");
+    expect(within(portWs).getByText("PAXG")).toBeInTheDocument();
+    expect(within(portWs).queryByText("CASHCAT")).not.toBeInTheDocument();
+
+    // 1. Capital & Payback sub-tab isolates Metamodel in Sandbox and hides CASHCAT until expanded
+    await user.click(screen.getByRole("button", { name: /30D \/ 90D Payback & Forecast/i }));
+    const pbTab = await screen.findByTestId("capital-payback-tab");
+    const expSec = within(pbTab).getByTestId("experiments-sandbox-section");
+    expect(expSec).toHaveTextContent("Metamodel 5bps ($100k)");
+    expect(pbTab).toHaveTextContent("PAXG");
+    expect(within(pbTab).queryByText("CASHCAT")).not.toBeInTheDocument();
+
+    await user.click(within(expSec).getByRole("button", { name: /Show experimental open positions/i }));
+    expect(within(expSec).getByText("CASHCAT")).toBeInTheDocument();
+
+    // 2. Strategies Showcase & Comparison/Risk isolate experimental sleeves and hide -5.69% curve on chart by default
+    await user.click(screen.getByRole("tab", { name: /Strategies/i }));
+    const showcaseExp = await screen.findByTestId("showcase-experiments-section");
+    expect(showcaseExp).toHaveTextContent("Metamodel 5bps ($100k)");
+
+    await openAnalytics(user);
+    const anExpSec = await screen.findByTestId("analytics-experiments-section");
+    expect(anExpSec).toHaveTextContent("Live Testnet (Maker ALO)");
+
+    const chartSvg = screen.getByRole("img", { name: /Multi-strategy cumulative performance chart/i });
+    expect(chartSvg.querySelectorAll("polyline")).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: /Show experiments/i }));
+    expect(chartSvg.querySelectorAll("polyline")).toHaveLength(2);
+  });
 });

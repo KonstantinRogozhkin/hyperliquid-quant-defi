@@ -180,6 +180,151 @@ def _override(field_name: str, props: list[dict[str, Any]]) -> dict[str, Any]:
     return {"matcher": {"id": "byName", "options": field_name}, "properties": props}
 
 
+def _strategy_leaderboard_table(
+    pid: int,
+    title: str,
+    description: str,
+    category_regex: str,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+) -> dict[str, Any]:
+    sel = f'{{category=~"{category_regex}"}}'
+    return {
+        "id": pid,
+        "type": "table",
+        "title": title,
+        "description": description,
+        "datasource": DS,
+        "gridPos": {"h": h, "w": w, "x": x, "y": y},
+        "targets": [
+            _target("A", f"max by (strategy, category, mode) (hl_strategy_status_ok{sel})", instant=True, table=True),
+            _target("B", f"max by (strategy, category, mode) (hl_strategy_equity_usd{sel})", instant=True, table=True),
+            _target("C", f"max by (strategy, category, mode) (hl_strategy_return_pct{sel})", instant=True, table=True),
+            _target("D", f"max by (strategy, category, mode) (hl_strategy_net_return_pct{sel})", instant=True, table=True),
+            _target("E", f"max by (strategy, category, mode) (hl_strategy_net_pnl_usd{sel})", instant=True, table=True),
+            _target("F", f"max by (strategy, category, mode) (hl_strategy_funding_pnl_usd{sel})", instant=True, table=True),
+            _target("G", f"max by (strategy, category, mode) (hl_strategy_costs_usd{sel})", instant=True, table=True),
+            _target("H", f"max by (strategy, category, mode) (hl_strategy_live_apr_pct{sel})", instant=True, table=True),
+            _target("I", f"max by (strategy, category, mode) (hl_strategy_open_positions{sel})", instant=True, table=True),
+            _target("J", f"max by (strategy, category, mode) (hl_strategy_leverage{sel})", instant=True, table=True),
+            _target("K", f"max by (strategy, category, mode) (hl_strategy_max_dd_pct{sel})", instant=True, table=True),
+            _target("L", f"max by (strategy, category, mode) (hl_strategy_share_price{sel})", instant=True, table=True),
+        ],
+        "transformations": [
+            {"id": "merge", "options": {}},
+            {
+                "id": "organize",
+                "options": {
+                    "excludeByName": {"Time": True},
+                    "renameByName": {
+                        "strategy": "Strategy",
+                        "category": "Category",
+                        "mode": "Mode",
+                        "Value #A": "Status",
+                        "Value #B": "Equity ($)",
+                        "Value #C": "Gross Ret %",
+                        "Value #D": "Net HWM %",
+                        "Value #E": "Net PnL ($)",
+                        "Value #F": "Funding/Yield ($)",
+                        "Value #G": "Costs ($)",
+                        "Value #H": "Capital-Weighted Live Carry APR %",
+                        "Value #I": "Positions",
+                        "Value #J": "Leverage",
+                        "Value #K": "Max DD %",
+                        "Value #L": "Share Px",
+                    },
+                },
+            },
+        ],
+        "options": {"showHeader": True, "sortBy": [{"displayName": "Capital-Weighted Live Carry APR %", "desc": True}]},
+        "fieldConfig": {
+            "defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}},
+            "overrides": [
+                _override(
+                    "Status",
+                    [
+                        {
+                            "id": "mappings",
+                            "value": [
+                                {
+                                    "type": "value",
+                                    "options": {
+                                        "1": {"text": "OK", "color": "green"},
+                                        "0": {"text": "ALERT", "color": "red"},
+                                    },
+                                }
+                            ],
+                        },
+                        {"id": "custom.cellOptions", "value": {"type": "color-background"}},
+                        {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 1}]}},
+                    ],
+                ),
+                _override("Equity ($)", [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 2}]),
+                _override(
+                    "Gross Ret %",
+                    [
+                        {"id": "unit", "value": "percent"},
+                        {"id": "decimals", "value": 3},
+                        {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                        {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 0}]}},
+                    ],
+                ),
+                _override(
+                    "Net HWM %",
+                    [
+                        {"id": "unit", "value": "percent"},
+                        {"id": "decimals", "value": 3},
+                        {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                        {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 0}]}},
+                    ],
+                ),
+                _override(
+                    "Net PnL ($)",
+                    [
+                        {"id": "unit", "value": "currencyUSD"},
+                        {"id": "decimals", "value": 2},
+                        {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                        {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 0}]}},
+                    ],
+                ),
+                _override("Funding/Yield ($)", [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 2}]),
+                _override("Costs ($)", [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 2}]),
+                _override(
+                    "Capital-Weighted Live Carry APR %",
+                    [
+                        {"id": "unit", "value": "percent"},
+                        {"id": "decimals", "value": 2},
+                        {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                        {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": None}, {"color": "green", "value": 5}]}},
+                    ],
+                ),
+                _override("Positions", [{"id": "decimals", "value": 0}]),
+                _override(
+                    "Leverage",
+                    [
+                        {"id": "decimals", "value": 2},
+                        {"id": "unit", "value": "suffix:x"},
+                        {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                        {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": None}, {"color": "yellow", "value": 2.0}, {"color": "red", "value": 3.0}]}},
+                    ],
+                ),
+                _override(
+                    "Max DD %",
+                    [
+                        {"id": "unit", "value": "percent"},
+                        {"id": "decimals", "value": 2},
+                        {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                        {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": None}, {"color": "yellow", "value": 2.0}, {"color": "red", "value": 5.0}]}},
+                    ],
+                ),
+                _override("Share Px", [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 4}]),
+            ],
+        },
+    }
+
+
 def build_dashboard() -> dict[str, Any]:
     panels: list[dict[str, Any]] = []
     pid = 0
@@ -274,7 +419,7 @@ def build_dashboard() -> dict[str, Any]:
     panels.append(
         _stat(
             next_id(),
-            "Open Positions (All)",
+            "Open Positions (Core)",
             "hl_desk_total_open_positions",
             18,
             1,
@@ -295,150 +440,28 @@ def build_dashboard() -> dict[str, Any]:
     )
 
     # =========================================================================
-    # ROW 2: ALL STRATEGIES LEADERBOARD & LIVE PERFORMANCE TRACKING (y=5..22)
+    # ROW 2: CORE PORTFOLIO LEADERBOARD & LIVE PERFORMANCE TRACKING (y=5..22)
     # =========================================================================
-    panels.append(_row(next_id(), "2. All Strategies — Live Leaderboard & Performance Tracking", 5))
+    panels.append(_row(next_id(), "2. Core Portfolio — Live Leaderboard & Performance Tracking", 5))
     panels.append(
-        {
-            "id": next_id(),
-            "type": "table",
-            "title": "All Strategies — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
-            "description": "Unified live ledger across Neutral Autopilot, HyperCore Spot+Perp (+10% HLP), Cross-DEX v2, HIP-3 Split-Margin, Metamodel (Obs), Live Testnet ALO, and HLP Benchmark. Capital-Weighted Live Carry APR % scales active pair spread APR by deployed leg notional / strategy equity (see hl_hip3_paper_avg_pair_apr_pct & hl_cross_dex_paper_avg_pair_apr_pct for unweighted open-pair averages).",
-            "datasource": DS,
-            "gridPos": {"h": 9, "w": 24, "x": 0, "y": 6},
-            "targets": [
-                _target("A", "max by (strategy, category, mode) (hl_strategy_status_ok)", instant=True, table=True),
-                _target("B", "max by (strategy, category, mode) (hl_strategy_equity_usd)", instant=True, table=True),
-                _target("C", "max by (strategy, category, mode) (hl_strategy_return_pct)", instant=True, table=True),
-                _target("D", "max by (strategy, category, mode) (hl_strategy_net_return_pct)", instant=True, table=True),
-                _target("E", "max by (strategy, category, mode) (hl_strategy_net_pnl_usd)", instant=True, table=True),
-                _target("F", "max by (strategy, category, mode) (hl_strategy_funding_pnl_usd)", instant=True, table=True),
-                _target("G", "max by (strategy, category, mode) (hl_strategy_costs_usd)", instant=True, table=True),
-                _target("H", "max by (strategy, category, mode) (hl_strategy_live_apr_pct)", instant=True, table=True),
-                _target("I", "max by (strategy, category, mode) (hl_strategy_open_positions)", instant=True, table=True),
-                _target("J", "max by (strategy, category, mode) (hl_strategy_leverage)", instant=True, table=True),
-                _target("K", "max by (strategy, category, mode) (hl_strategy_max_dd_pct)", instant=True, table=True),
-                _target("L", "max by (strategy, category, mode) (hl_strategy_share_price)", instant=True, table=True),
-            ],
-            "transformations": [
-                {"id": "merge", "options": {}},
-                {
-                    "id": "organize",
-                    "options": {
-                        "excludeByName": {"Time": True},
-                        "renameByName": {
-                            "strategy": "Strategy",
-                            "category": "Category",
-                            "mode": "Mode",
-                            "Value #A": "Status",
-                            "Value #B": "Equity ($)",
-                            "Value #C": "Gross Ret %",
-                            "Value #D": "Net HWM %",
-                            "Value #E": "Net PnL ($)",
-                            "Value #F": "Funding/Yield ($)",
-                            "Value #G": "Costs ($)",
-                            "Value #H": "Capital-Weighted Live Carry APR %",
-                            "Value #I": "Positions",
-                            "Value #J": "Leverage",
-                            "Value #K": "Max DD %",
-                            "Value #L": "Share Px",
-                        },
-                    },
-                },
-            ],
-            "options": {"showHeader": True, "sortBy": [{"displayName": "Capital-Weighted Live Carry APR %", "desc": True}]},
-            "fieldConfig": {
-                "defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}},
-                "overrides": [
-                    _override(
-                        "Status",
-                        [
-                            {
-                                "id": "mappings",
-                                "value": [
-                                    {
-                                        "type": "value",
-                                        "options": {
-                                            "1": {"text": "OK", "color": "green"},
-                                            "0": {"text": "ALERT", "color": "red"},
-                                        },
-                                    }
-                                ],
-                            },
-                            {"id": "custom.cellOptions", "value": {"type": "color-background"}},
-                            {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 1}]}},
-                        ],
-                    ),
-                    _override("Equity ($)", [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 2}]),
-                    _override(
-                        "Gross Ret %",
-                        [
-                            {"id": "unit", "value": "percent"},
-                            {"id": "decimals", "value": 3},
-                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
-                            {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 0}]}},
-                        ],
-                    ),
-                    _override(
-                        "Net HWM %",
-                        [
-                            {"id": "unit", "value": "percent"},
-                            {"id": "decimals", "value": 3},
-                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
-                            {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 0}]}},
-                        ],
-                    ),
-                    _override(
-                        "Net PnL ($)",
-                        [
-                            {"id": "unit", "value": "currencyUSD"},
-                            {"id": "decimals", "value": 2},
-                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
-                            {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 0}]}},
-                        ],
-                    ),
-                    _override("Funding/Yield ($)", [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 2}]),
-                    _override("Costs ($)", [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 2}]),
-                    _override(
-                        "Capital-Weighted Live Carry APR %",
-                        [
-                            {"id": "unit", "value": "percent"},
-                            {"id": "decimals", "value": 2},
-                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
-                            {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": None}, {"color": "green", "value": 5}]}},
-                        ],
-                    ),
-                    _override("Positions", [{"id": "decimals", "value": 0}]),
-                    _override(
-                        "Leverage",
-                        [
-                            {"id": "decimals", "value": 2},
-                            {"id": "unit", "value": "suffix:x"},
-                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
-                            {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": None}, {"color": "yellow", "value": 2.0}, {"color": "red", "value": 3.0}]}},
-                        ],
-                    ),
-                    _override(
-                        "Max DD %",
-                        [
-                            {"id": "unit", "value": "percent"},
-                            {"id": "decimals", "value": 2},
-                            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
-                            {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": None}, {"color": "yellow", "value": 2.0}, {"color": "red", "value": 5.0}]}},
-                        ],
-                    ),
-                    _override("Share Px", [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 4}]),
-                ],
-            },
-        }
+        _strategy_leaderboard_table(
+            next_id(),
+            "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
+            "Core capital-allocated sleeves across Neutral Autopilot, HyperCore Spot+Perp (+10% HLP), Stat-Arb, CEX-DEX, Cross-DEX v2, HIP-3 Split-Margin, and HLP Benchmark. Zero-weight experimental sleeves (Metamodel, Live Testnet ALO, MM Queue) are isolated in Row 10 below.",
+            "Master Vault|Market Neutral|Benchmark",
+            0,
+            6,
+            24,
+            9,
+        )
     )
 
     panels.append(
         _timeseries(
             next_id(),
-            "All Strategies — Normalized NAV Share Price ($1.00 = Inception)",
+            "Core Portfolio — Normalized NAV Share Price ($1.00 = Inception)",
             [
-                _target("A", 'hl_strategy_share_price{category!="Benchmark"}', legend="{{strategy}} ({{category}})"),
+                _target("A", 'hl_strategy_share_price{category=~"Master Vault|Market Neutral"}', legend="{{strategy}} ({{category}})"),
             ],
             0,
             15,
@@ -451,9 +474,9 @@ def build_dashboard() -> dict[str, Any]:
     panels.append(
         _timeseries(
             next_id(),
-            "Cumulative Return % — Our Strategies vs Crypto & Gold Benchmarks (1Y)",
+            "Cumulative Return % — Core Strategies vs Crypto & Gold Benchmarks (1Y)",
             [
-                _target("A", 'hl_strategy_return_pct{category!="Benchmark"}', legend="{{strategy}}"),
+                _target("A", 'hl_strategy_return_pct{category=~"Master Vault|Market Neutral"}', legend="{{strategy}}"),
                 _target("B", "hl_benchmark_return_pct", legend="Benchmark {{asset}} (1Y)"),
             ],
             12,
@@ -1224,8 +1247,14 @@ def build_dashboard() -> dict[str, Any]:
     panels.append(
         _timeseries(
             next_id(),
-            "Net Carry Velocity by Strategy ($/day)",
-            [_target("A", "hl_payback_net_carry_per_day_usd", legend="{{strategy}}")],
+            "Net Carry Velocity by Core Strategy ($/day)",
+            [
+                _target(
+                    "A",
+                    'hl_payback_net_carry_per_day_usd{strategy!~"metamodel_paper|testnet_alo_live|mm_paper_queue"}',
+                    legend="{{strategy}}",
+                )
+            ],
             0,
             107,
             12,
@@ -1237,14 +1266,94 @@ def build_dashboard() -> dict[str, Any]:
     panels.append(
         _bargauge(
             next_id(),
-            "Entry + Exit Fee Budget Recovered (%)",
-            [_target("A", "hl_payback_fees_recovered_pct", legend="{{strategy}}", instant=True)],
+            "Entry + Exit Fee Budget Recovered (% · Core)",
+            [
+                _target(
+                    "A",
+                    'hl_payback_fees_recovered_pct{strategy!~"metamodel_paper|testnet_alo_live|mm_paper_queue"}',
+                    legend="{{strategy}}",
+                    instant=True,
+                )
+            ],
             12,
             107,
             12,
             h=7,
             unit="percent",
             thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 40}, {"color": "green", "value": 100}],
+        )
+    )
+
+    # =========================================================================
+    # ROW 10: Experiments & R&D Sandbox (0% Autopilot Weight) (y=114..129)
+    # =========================================================================
+    panels.append(
+        _row(
+            next_id(),
+            "10. Experiments & R&D Sandbox (0% Autopilot Weight — Metamodel, Testnet ALO & MM Queue)",
+            114,
+        )
+    )
+    panels.append(
+        _strategy_leaderboard_table(
+            next_id(),
+            "Experiments & R&D Sandbox — Isolated Leaderboard (0% Weight in Capital Autopilot)",
+            "Experimental and execution-validation sleeves (Metamodel 5bps Observation, Live Testnet ALO, Avellaneda-Stoikov MM Queue Simulator). Zero weight in Capital Autopilot and excluded from Core NAV scaling.",
+            "Observation|Live Testnet|Experiments",
+            0,
+            115,
+            20,
+            7,
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Experimental Open Positions",
+            "hl_desk_experimental_open_positions",
+            20,
+            115,
+            4,
+            h=7,
+            decimals=0,
+        )
+    )
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Experiments & Sandbox — Normalized NAV Share Price ($1.00 = Inception)",
+            [
+                _target(
+                    "A",
+                    'hl_strategy_share_price{category=~"Observation|Live Testnet|Experiments"}',
+                    legend="{{strategy}} ({{category}})",
+                )
+            ],
+            0,
+            122,
+            12,
+            h=7,
+            unit="currencyUSD",
+            decimals=4,
+        )
+    )
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Experiments & Sandbox — Cumulative Return %",
+            [
+                _target(
+                    "A",
+                    'hl_strategy_return_pct{category=~"Observation|Live Testnet|Experiments"}',
+                    legend="{{strategy}}",
+                )
+            ],
+            12,
+            122,
+            12,
+            h=7,
+            unit="percent",
+            decimals=2,
         )
     )
 

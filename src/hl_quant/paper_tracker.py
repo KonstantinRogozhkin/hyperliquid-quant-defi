@@ -374,6 +374,7 @@ def run_paper_tick(
     min_position_weight: float = 0.0,
     max_entry_l2_spread_bps: float = 0.0,
     max_adverse_xs_funding_apr_pct: float = 0.0,
+    prune_legacy_positions: bool = False,
     max_tick_nav_jump_pct: float = 8.0,
     max_held_missing_ticks: int = 3,
 ) -> dict[str, Any]:
@@ -772,12 +773,18 @@ def run_paper_tick(
                 continue
             cand_hw_pre = float(t.get("hl_weight", 0.0))
             cand_legs_pre = dict(t.get("cex_legs", {}))
-            if coin not in prev_pos:
+            if coin not in prev_pos or prune_legacy_positions:
                 gross_cand_w = abs(cand_hw_pre) + sum(abs(v) for v in cand_legs_pre.values())
                 if min_position_weight > 0.0 and gross_cand_w < min_position_weight:
                     continue
-                if max_entry_l2_spread_bps > 0.0 and coin in quotes and quotes[coin].spread_bps > max_entry_l2_spread_bps:
-                    continue
+                if max_entry_l2_spread_bps > 0.0 and coin in quotes:
+                    sp_lim = (
+                        max_entry_l2_spread_bps
+                        if (coin not in prev_pos or not cand_legs_pre)
+                        else (2.0 * max_entry_l2_spread_bps)
+                    )
+                    if quotes[coin].spread_bps > sp_lim:
+                        continue
                 if (
                     max_adverse_xs_funding_apr_pct > 0.0
                     and not cand_legs_pre
