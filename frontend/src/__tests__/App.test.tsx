@@ -466,8 +466,64 @@ function mockFetch(overview: OverviewPayload, feBuild?: BuildInfo) {
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
+    if (url.includes("/api/v1/live/arb-spreads")) {
+      return new Response(
+        JSON.stringify({
+          observed_at_utc: "2026-11-26 22:00:00 UTC",
+          observed_at_ms: 1795651200000,
+          cache_hit: false,
+          cache_age_s: 0,
+          cache_ttl_s: 4,
+          hl_markets_count: 10,
+          venues_ok: ["hyperliquid"],
+          venues_failed: {},
+          total_candidates: 0,
+          count: 0,
+          rows: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
     return new Response("Not found", { status: 404 });
   });
+}
+
+function enableProMode() {
+  window.localStorage.setItem("hl_desk_ui_mode", "pro");
+}
+
+async function openLab(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
+  await user.click(screen.getByRole("button", { name: /R&D Lab|Лаборатория R&D/i }));
+}
+
+async function openAnalytics(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
+  await user.click(screen.getByRole("button", { name: /Comparison & Risk|Сравнение и риски/i }));
+}
+
+async function openExecution(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
+  await user.click(screen.getByRole("button", { name: /Testnet & Market Making|Боевой тест/i }));
+}
+
+async function openRadarSpreads(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
+  await user.click(screen.getByRole("button", { name: /Cross-Exchange Spreads|Межбиржевые спреды/i }));
+}
+
+async function openRadarYield(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
+  await user.click(screen.getByRole("button", { name: /Equities & Fixed Yield|Акции и фикс/i }));
+}
+
+async function openRadarSignals(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
+  await user.click(screen.getByRole("button", { name: /Market Signals & Whales|Сигналы рынка/i }));
+}
+
+async function openSystem(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: /System|Система/i }));
 }
 
 describe("Formatting helpers", () => {
@@ -493,8 +549,14 @@ describe("App", () => {
 
     expect(await screen.findByText("Hyperliquid Quant DeFi · Live Desk")).toBeInTheDocument();
     expect(screen.getByText("⚡ On-Chain Alerts Active")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Simple" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("FE 3b4d8f21 · BE 3b4d8f21")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "PRO" }));
     const shaPill = screen.getByText("FE 3b4d8f21 · BE 3b4d8f21");
     expect(shaPill).toHaveClass("pill-info");
+
+    await openLab(user);
 
     // Metamodel positions table shows both BTC and SOL (with -$5.40, never $-5.40)
     const posSection = screen.getByText("Metamodel Open Positions (Live Paper Ledger)").closest("section")!;
@@ -577,12 +639,13 @@ describe("App", () => {
         },
       }),
     );
+    enableProMode();
     const user = userEvent.setup();
 
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    await user.click(screen.getByRole("tab", { name: "HIP-3 · Boros · Yield" }));
+    await openRadarYield(user);
 
     const hip3PaperSection = screen.getByText("HIP-3 Split-Margin Paper Ledger").closest("section")!;
     expect(within(hip3PaperSection).getByText("$50,042.50")).toBeInTheDocument();
@@ -666,12 +729,13 @@ describe("App", () => {
         },
       }),
     );
+    enableProMode();
     const user = userEvent.setup();
 
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    await user.click(screen.getByRole("tab", { name: "Testnet & MM" }));
+    await openExecution(user);
 
     expect(screen.getByText(/22% fill volume is from non-audited MM orders/)).toBeInTheDocument();
     expect(screen.getByText("$742.10")).toBeInTheDocument();
@@ -788,27 +852,28 @@ describe("App", () => {
         },
       }),
     );
+    enableProMode();
     const user = userEvent.setup();
 
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    // 5-DEX tab: shows depth_be_10k_h=11.6h, l2_slip_10k_bps=88.0 bps, and clean "—" (never "—h") for null breakeven
-    await user.click(screen.getByRole("tab", { name: "5-DEX & Paper" }));
+    // 5-DEX sub-view: shows depth_be_10k_h=11.6h, l2_slip_10k_bps=88.0 bps, and clean "—" (never "—h") for null breakeven
+    await openRadarSpreads(user);
     const dexSection = screen.getByText("5-DEX Live Funding & Basis Opportunities").closest("section")!;
     expect(within(dexSection).getByText("11.6h")).toBeInTheDocument();
     expect(within(dexSection).getByText("88.0 bps")).toBeInTheDocument();
     expect(dexSection.textContent).not.toContain("—h");
 
-    // On-Chain Alpha tab: prefers 15m h2_events (ETH $52.00M) over stale 4h clusters, and renders H5 + H6 tables
-    await user.click(screen.getByRole("tab", { name: "On-Chain Alpha" }));
+    // Market Signals sub-view: prefers 15m h2_events (ETH $52.00M) over stale 4h clusters, and renders H5 + H6 tables
+    await openRadarSignals(user);
     expect(screen.getByText("$52.00M")).toBeInTheDocument();
     expect(screen.getByText("HLP_SHORT")).toBeInTheDocument();
     expect(screen.getByText("-$420,000")).toBeInTheDocument();
     expect(screen.getByText("CROWDED_FUNDING_BASIS")).toBeInTheDocument();
 
-    // Scheduler & Ops tab: surfaces last_error on failed job
-    await user.click(screen.getByRole("tab", { name: "Scheduler & Ops" }));
+    // System workspace: surfaces last_error on failed job
+    await openSystem(user);
     expect(screen.getByText(/Paradex orderbook timeout/)).toBeInTheDocument();
   });
 
@@ -837,8 +902,10 @@ describe("App", () => {
     };
 
     mockFetch(makeOverview({ settlement_stats: [...lowRows, starRow] }));
+    const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await openLab(user);
 
     const settleSection = screen.getByText(":00 Funding Settlement OOS Study").closest("section")!;
     const bodyRows = within(settleSection).getAllByRole("row").slice(1);
@@ -900,7 +967,7 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    await user.click(screen.getByRole("tab", { name: "Analytics & Risk" }));
+    await openAnalytics(user);
     expect(screen.getByText(/Backend \/api\/v1\/analytics returned HTTP 500/i)).toBeInTheDocument();
     expect(screen.queryByText(/No strategy ticks persisted yet/i)).not.toBeInTheDocument();
   });
@@ -1092,7 +1159,7 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    await user.click(screen.getByRole("tab", { name: "Analytics & Risk" }));
+    await openAnalytics(user);
     expect(screen.getByText("Performance vs Buy & Hold Leaderboard")).toBeInTheDocument();
     // Default Net mode uses net positive days (76.5%) and net streaks (11d / 3d)
     expect(screen.getByText("76.5%")).toBeInTheDocument();
@@ -1166,6 +1233,7 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await openLab(user);
 
     expect(screen.getByText("post_unwind_fade_15m")).toBeInTheDocument();
     expect(screen.queryByText("pre_crowding_15m")).not.toBeInTheDocument();
@@ -1175,7 +1243,7 @@ describe("App", () => {
     expect(screen.getByText("pre_crowding_15m")).toBeInTheDocument();
     expect(screen.queryByText("post_unwind_fade_15m")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: "Testnet & MM" }));
+    await openExecution(user);
     expect(screen.getByText(/orphans: SKY, VVV/)).toBeInTheDocument();
   });
 
@@ -1329,21 +1397,21 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    // Overview: HIP-3 Clean Leader skips STALE_TOP and picks active NVDA
-    expect(screen.getByText("NVDA +41.3%")).toBeInTheDocument();
-    // Overview: net-zero multi-venue hedge shows +0.00% (never "—") and singular "1 active HL × CEX position"
+    // R&D Lab: net-zero multi-venue hedge shows +0.00% (never "—") and singular "1 active HL × CEX position"
+    await openLab(user);
     const posSection = screen.getByText("Metamodel Open Positions (Live Paper Ledger)").closest("section")!;
     expect(within(posSection).getByText(/1 active HL × CEX position sorted/i)).toBeInTheDocument();
     expect(within(posSection).getByText("+0.00%")).toBeInTheDocument();
 
-    // Frontier tab: Boros shows market name + SPREAD badge
-    await user.click(screen.getByRole("tab", { name: "HIP-3 · Boros · Yield" }));
+    // Market Radar -> Equities & Fixed Yield: HIP-3 Clean Leader skips STALE_TOP and picks active NVDA + Boros SPREAD badge
+    await openRadarYield(user);
+    expect(screen.getByText("NVDA +41.3%")).toBeInTheDocument();
     const borosSection = screen.getByText("Pendle Boros Fixed vs Floating Markets").closest("section")!;
     expect(within(borosSection).getByText("Hyperliquid ETH - Gate ETHUSDT")).toBeInTheDocument();
     expect(within(borosSection).getByText("SPREAD")).toHaveClass("badge-cyan");
 
-    // Analytics tab: 7D window omits stale_strat (2 polylines, not 3) and rebases BTC even if Rebase checkbox is unchecked
-    await user.click(screen.getByRole("tab", { name: "Analytics & Risk" }));
+    // Analytics sub-view: 7D window omits stale_strat (2 polylines, not 3) and rebases BTC even if Rebase checkbox is unchecked
+    await openAnalytics(user);
     await user.click(screen.getByRole("button", { name: "7D" }));
     await user.click(screen.getByLabelText("Rebase to window"));
     const chartSvg = screen.getByRole("img", { name: /Multi-strategy cumulative performance chart/i });
@@ -1365,18 +1433,21 @@ describe("i18n & tooltips", () => {
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
     expect(screen.getByRole("button", { name: "EN" })).toHaveAttribute("aria-pressed", "true");
+    await openLab(user);
     expect(screen.getByText("Metamodel Open Positions (Live Paper Ledger)")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "RU" }));
     expect(screen.getByRole("button", { name: "RU" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Открытые позиции метамодели (paper-журнал)")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Обновить" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Аналитика и риски" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Стратегии/ })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe("ru");
     expect(window.localStorage.getItem("hl_desk_lang")).toBe("ru");
 
     unmount();
     render(<App />);
+    expect(await screen.findByRole("tab", { name: /Портфель/ })).toBeInTheDocument();
+    await openLab(user);
     expect(await screen.findByText("Открытые позиции метамодели (paper-журнал)")).toBeInTheDocument();
   });
 
@@ -1385,6 +1456,7 @@ describe("i18n & tooltips", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await openLab(user);
 
     const posSection = screen.getByText("Metamodel Open Positions (Live Paper Ledger)").closest("section")!;
     const hlWeightHeader = within(posSection).getByText("HL Weight");
@@ -1432,12 +1504,13 @@ describe("i18n & tooltips", () => {
         },
       },
     });
+    enableProMode();
     mockFetch(overview);
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    await user.click(screen.getByRole("tab", { name: "5-DEX & Paper" }));
+    await openRadarSpreads(user);
     const dualSec = screen.getByText("Open Dual-Leg Paper Positions").closest("section")!;
     expect(within(dualSec).getByText("extended")).toBeInTheDocument();
     expect(within(dualSec).getByText("$19.80")).toBeInTheDocument();
@@ -1486,7 +1559,7 @@ describe("Audit 2026-11-28 regressions", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
-    await user.click(screen.getByRole("tab", { name: "Scheduler & Ops" }));
+    await openSystem(user);
     expect(screen.getByText("STALE")).toBeInTheDocument();
     expect(screen.queryByText("ONLINE")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "RU" }));
@@ -1498,7 +1571,7 @@ describe("Audit 2026-11-28 regressions", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
-    await user.click(screen.getByRole("tab", { name: "Scheduler & Ops" }));
+    await openSystem(user);
     expect(screen.getByText("ONLINE")).toBeInTheDocument();
   });
 
@@ -1621,14 +1694,14 @@ describe("Audit 2026-11-28 regressions", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    await user.click(screen.getByRole("tab", { name: /HIP-3/i }));
+    await openRadarYield(user);
     expect(screen.getByText("WBTC")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: /Testnet/i }));
+    await openExecution(user);
     expect(screen.getByText(/cancel failed: SOL/)).toBeInTheDocument();
     expect(screen.getByText(/oracle band blocked: INIT/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: "Scheduler & Ops" }));
+    await openSystem(user);
     const errEl = screen.getByText("interrupted_by_worker_shutdown");
     expect(errEl).toHaveClass("warn");
     expect(errEl).not.toHaveClass("neg");
@@ -1754,6 +1827,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     const user = userEvent.setup();
     const { unmount } = render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await openLab(user);
 
     const settleSection = screen.getByText(":00 Funding Settlement OOS Study").closest("section")!;
     // Degraded badge in EN
@@ -1801,6 +1875,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     );
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await openLab(user);
     expect(screen.getByText("synthetic_small_only")).toBeInTheDocument();
   });
 
@@ -1865,7 +1940,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    await user.click(screen.getByRole("tab", { name: "Analytics & Risk" }));
+    await openAnalytics(user);
     // Period defaults to "All" (periodDays === 0); uncheck "Rebase to window"
     await user.click(screen.getByLabelText("Rebase to window"));
 
@@ -1916,17 +1991,18 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
       }),
     );
 
+    enableProMode();
     const user = userEvent.setup();
     const { unmount } = render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
     // 1. Cross-DEX cum_costs_usd renders as -$73.96
-    await user.click(screen.getByRole("tab", { name: "5-DEX & Paper" }));
+    await openRadarSpreads(user);
     expect(screen.getByText("-$73.96")).toBeInTheDocument();
     expect(screen.queryByText("$73.96")).not.toBeInTheDocument();
 
     // 2. Null drift_bps is neutral (never .pos), valid small drift stays .pos
-    await user.click(screen.getByRole("tab", { name: "On-Chain Alpha" }));
+    await openRadarSignals(user);
     const nullRow = screen.getByText("NULL_DRIFT").closest("tr")!;
     const nullDriftCell = within(nullRow).getAllByRole("cell")[3];
     expect(nullDriftCell).toHaveTextContent("—");
@@ -1936,7 +2012,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(within(okRow).getByText("3.78 bps").closest("td")).toHaveClass("pos");
 
     // 3. Maker share 0.0% (<50%) gets .warn (never .pos); managed orphan ($48.50, unmanaged=0) has no .warn
-    await user.click(screen.getByRole("tab", { name: "Testnet & MM" }));
+    await openExecution(user);
     const makerKpi = screen.getByText("0.0%");
     expect(makerKpi).toHaveClass("warn");
     expect(makerKpi).not.toHaveClass("pos");
@@ -1968,7 +2044,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     );
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
-    await user.click(screen.getByRole("tab", { name: "Testnet & MM" }));
+    await openExecution(user);
     const makerCard = screen.getByText("Maker Share & ALO Fill").closest(".card")!;
     const nullMakerVal = makerCard.querySelector(".kpi-value")!;
     expect(nullMakerVal).toHaveTextContent("—");
@@ -2008,8 +2084,10 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
       }),
     );
 
+    const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await openLab(user);
     // Trailing window return is (11220 - 11000) / 11000 = +2.000% over 2 / 1200 ticks (not +12.200% from 10000)
     expect(screen.getByText("+2.000% (2 / 1200 ticks)")).toBeInTheDocument();
   });
@@ -2108,8 +2186,10 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
       }),
     );
 
+    const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await openLab(user);
 
     const settleSection = screen.getByText(":00 Funding Settlement OOS Study").closest("section")!;
     const bodyRows = within(settleSection).getAllByRole("row").slice(1);
@@ -2152,6 +2232,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
         }),
       ),
     );
+    enableProMode();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
     expect(screen.queryByText(/NaN tps/)).toBeNull();
@@ -2391,11 +2472,12 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(pbTab).toHaveTextContent("+90d projection");
 
     await user.click(screen.getByRole("button", { name: "RU" }));
-    expect(screen.getByRole("tab", { name: "Окупаемость и капитал" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /Портфель/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: /Окупаемость и прогноз 30\/90д/ })).toHaveClass("subtab-active");
     expect(pbTab).toHaveTextContent("Монета WLFI дала 70% просадки");
 
-    // Switch to Testnet & MM tab and verify thin_book_blocked_coins renders in audit table
-    await user.click(screen.getByRole("tab", { name: "Testnet и MM" }));
+    // Switch to Testnet & MM sub-view and verify thin_book_blocked_coins renders in audit table
+    await openExecution(user);
     expect(await screen.findByText(/блок тонкого стакана: WLFI/)).toBeInTheDocument();
   });
 
@@ -2572,12 +2654,13 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
       }),
     );
 
+    enableProMode();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
     await user.click(screen.getByRole("button", { name: "RU" }));
 
-    // Open Capital & Payback tab and check closed-deals hit-rate + Boros fixed-rate locks + Go-Live Gate
-    await user.click(screen.getByRole("tab", { name: "Окупаемость и капитал" }));
+    // Open 30D/90D Payback sub-tab on Portfolio and check closed-deals hit-rate + Boros fixed-rate locks + Go-Live Gate
+    await user.click(screen.getByRole("button", { name: /Окупаемость и прогноз 30\/90д/ }));
     const closedSec = await screen.findByTestId("closed-payback-section");
     expect(closedSec).toHaveTextContent("1/2 (50%)");
     expect(closedSec).toHaveTextContent("PAXG");
@@ -2592,8 +2675,8 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(gateSec).toHaveTextContent("Непрерывное наблюдение");
     expect(gateSec).toHaveTextContent("Стабильность воркера");
 
-    // Open On-chain Alpha tab and check localized H2 alert banner, non-clipped squeeze badge, en-US block commas & 4h EVM scan time
-    await user.click(screen.getByRole("tab", { name: "On-chain альфа" }));
+    // Open Market Radar -> Signals and check localized H2 alert banner, non-clipped squeeze badge, en-US block commas & 4h EVM scan time
+    await openRadarSignals(user);
     expect(screen.getByText(/H2 \(стенка ликвидаций\): BTC/)).toBeInTheDocument();
     expect(screen.getByText("#52,516,174")).toBeInTheDocument();
     expect(screen.getByText("Сквиз вверх (шорты)")).toBeInTheDocument();

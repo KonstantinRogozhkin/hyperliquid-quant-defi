@@ -1,0 +1,330 @@
+import { useMemo, useState } from "react";
+import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { useLang } from "../i18n";
+import type { AuthSessionPayload, OverviewPayload } from "../types";
+import { CapitalPaybackTab } from "./CapitalPaybackTab";
+import { LiveAccountTab } from "./LiveAccountTab";
+
+export type AccountScope = "real" | "demo";
+type DemoSubTab = "summary" | "payback";
+
+export function PortfolioWorkspace({
+  data,
+  proMode,
+  accountScope,
+  onAccountScopeChange,
+  onSessionChange,
+  onNavigateRadar,
+  onNavigateStrategies,
+}: {
+  data: OverviewPayload | null;
+  proMode: boolean;
+  accountScope: AccountScope;
+  onAccountScopeChange: (scope: AccountScope) => void;
+  onSessionChange?: (session: AuthSessionPayload | null) => void;
+  onNavigateRadar: () => void;
+  onNavigateStrategies: () => void;
+}) {
+  const { lang, t } = useLang();
+  const [demoSubTab, setDemoSubTab] = useState<DemoSubTab>("summary");
+
+  const primaryPayback = useMemo(() => {
+    const pb = data?.payback;
+    if (!pb?.strategies?.length) return null;
+    return pb.strategies.find((s) => s.strategy_id === pb.primary_strategy_id) ?? pb.strategies[0];
+  }, [data]);
+
+  const tnRisk = data?.testnet_risk ?? null;
+  const tnRiskNewer =
+    tnRisk !== null &&
+    (!data?.attribution ||
+      ((num(tnRisk.observed_at_ms) ?? 0) > 0 &&
+        (num(tnRisk.observed_at_ms) ?? 0) > (num(data?.attribution?.observed_at_ms) ?? 0)));
+  const liveTnEquityUsd = tnRiskNewer
+    ? (num(tnRisk.oracle_adjusted_equity_usd) ?? num(tnRisk.equity_usd) ?? data?.attribution?.equity_usd)
+    : data?.attribution?.equity_usd;
+
+  const openDeals = data?.payback?.open_positions ?? [];
+  const demoEquity = primaryPayback?.current_equity_usd ?? data?.autopilot?.net_equity_usd ?? 250_000;
+  const demoStart = primaryPayback?.starting_capital_usd ?? data?.autopilot?.starting_capital_usd ?? 250_000;
+  const demoDelta = demoEquity - demoStart;
+  const feesRecoveredPct = Math.min(100, Math.max(0, num(primaryPayback?.fees_recovered_pct) ?? 0));
+
+  return (
+    <div className="stack" data-testid="portfolio-workspace">
+      {/* Top Account Scope Switcher: Real Wallet vs Demo $250k */}
+      <section className="card" style={{ padding: "12px 16px" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div className="controls">
+            <div className="segmented" role="group" aria-label={t("Portfolio scope", "Режим портфеля")}>
+              <button
+                type="button"
+                className={`btn btn-sm ${accountScope === "real" ? "tab-active" : ""}`}
+                onClick={() => onAccountScopeChange("real")}
+                data-testid="scope-real-btn"
+              >
+                {t("🟢 Real Wallet (MetaMask)", "🟢 Реальный кошелёк (MetaMask)")}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${accountScope === "demo" ? "tab-active" : ""}`}
+                onClick={() => onAccountScopeChange("demo")}
+                data-testid="scope-demo-btn"
+              >
+                {t("🧪 Demo Portfolio ($250k)", "🧪 Демо-портфель ($250k)")}
+              </button>
+            </div>
+            <span className="section-sub">
+              {accountScope === "real"
+                ? t(
+                    "Your personal Hyperliquid Mainnet / Testnet wallet via read-only SIWE",
+                    "Ваш личный счёт на Hyperliquid Mainnet / Testnet (только чтение)",
+                  )
+                : t(
+                    "Live-market $250k multi-strategy simulation (real quotes & fees, virtual capital)",
+                    "Живая симуляция мульти-стратегического фонда $250k на реальных котировках и комиссиях",
+                  )}
+            </span>
+          </div>
+
+          {accountScope === "demo" && (
+            <button
+              type="button"
+              className="btn btn-sm tab-active"
+              onClick={() => onAccountScopeChange("real")}
+            >
+              {t("🦊 Connect My Wallet →", "🦊 Подключить свой кошелёк →")}
+            </button>
+          )}
+        </div>
+      </section>
+
+      {accountScope === "real" ? (
+        <LiveAccountTab viewMode="wallet" proMode={proMode} onSessionChange={onSessionChange} />
+      ) : (
+        <div className="stack">
+          {primaryPayback && (
+            <section className="payback-strip" data-testid="overview-payback-strip">
+              <div className="payback-strip-metrics">
+                <span>
+                  <strong>{lang === "ru" ? primaryPayback.label_ru : primaryPayback.label_en}:</strong>{" "}
+                  <span className="mono">
+                    {fmtUsd(primaryPayback.current_equity_usd)} / {fmtUsd(primaryPayback.starting_capital_usd, 0)}
+                  </span>
+                </span>
+                <span className="mono">
+                  {primaryPayback.status_code === "in_profit" ? (
+                    <span className="pos">
+                      {t("Surplus", "Сверх старта")} +{fmtUsd(primaryPayback.profit_above_start_usd)}
+                    </span>
+                  ) : primaryPayback.status_code === "in_cash_waiting" &&
+                    (num(primaryPayback.breakeven_required_usd) ?? 0) <= 0.01 ? (
+                    <span className="muted">{t("At Par ($0.00)", "Без просадки ($0.00)")}</span>
+                  ) : (
+                    <span className="warn">
+                      {t("To breakeven", "До нуля")} +{fmtUsd(primaryPayback.breakeven_required_usd)}
+                    </span>
+                  )}
+                </span>
+                <span className={`mono ${signCls(primaryPayback.net_carry_per_day_usd)}`}>
+                  {t("Pace", "Скорость")}:{" "}
+                  {(num(primaryPayback.net_carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
+                  {fmtUsd(primaryPayback.net_carry_per_day_usd)}/{t("d", "д")} (
+                  {fmtPct(primaryPayback.current_net_apr_pct, 1)} APR)
+                </span>
+                <span className="mono">
+                  {lang === "ru" ? primaryPayback.status_ru : primaryPayback.status_en} ·{" "}
+                  {t("Fees recovered", "Отбито комиссий")} {fx(primaryPayback.fees_recovered_pct, 0, "%")}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setDemoSubTab(demoSubTab === "payback" ? "summary" : "payback")}
+              >
+                {demoSubTab === "payback"
+                  ? t("← Back to Summary", "← Назад к сводке")
+                  : t("Capital & Payback →", "Окупаемость и прогноз →")}
+              </button>
+            </section>
+          )}
+
+          {/* 4 Human-Centric Hero KPI Cards */}
+          <section className="kpi-grid">
+            <div className="card">
+              <div className="kpi-label">{t("Portfolio Value (Demo)", "Капитал демо-портфеля")}</div>
+              <div className="kpi-value">{fmtUsd(demoEquity)}</div>
+              <div className={`kpi-sub ${signCls(demoDelta)}`}>
+                {t("Start", "Старт")} {fmtUsd(demoStart, 0)} ({demoDelta >= 0 ? "+" : ""}
+                {fmtUsd(demoDelta)})
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="kpi-label">{t("Current Yield Pace", "Текущий доход и темп")}</div>
+              <div className={`kpi-value ${signCls(primaryPayback?.net_carry_per_day_usd)}`}>
+                {primaryPayback
+                  ? `${(num(primaryPayback.net_carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}${fmtUsd(primaryPayback.net_carry_per_day_usd)}/${t("d", "д")}`
+                  : fmtPct(data?.spot_perp_paper?.blended_portfolio_apr_pct ?? data?.frontier_history?.hlp_apr_pct)}
+              </div>
+              <div className="kpi-sub">
+                {primaryPayback
+                  ? `${fmtPct(primaryPayback.current_net_apr_pct, 1)} APR · HLP ${fmtPct(data?.frontier_history?.hlp_apr_pct, 1)}`
+                  : `HLP Vault: ${fmtPct(data?.frontier_history?.hlp_apr_pct, 2)}`}
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="kpi-label">{t("Testnet Live Account", "Боевой тест на Testnet")}</div>
+              <div className="kpi-value">{fmtUsd(liveTnEquityUsd)}</div>
+              <div className="kpi-sub">
+                {t("Maker", "Мейкер")} {fmtPct(data?.attribution?.maker_volume_share_pct, 1, false)} ·{" "}
+                {t("ALO Fill", "Исп. ALO")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)}
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="kpi-label">{t("Entry Fee Payback", "Окупаемость комиссий входа")}</div>
+              <div className="kpi-value">
+                {primaryPayback?.status_code === "in_profit"
+                  ? t("Recovered ✓", "Окупился ✓")
+                  : primaryPayback?.eta_breakeven_days != null
+                    ? `~${fx(primaryPayback.eta_breakeven_days, 1, t("d", "д"))}`
+                    : fx(primaryPayback?.fees_recovered_pct, 0, "%")}
+              </div>
+              <div className="progress-track" aria-hidden="true">
+                <div className="progress-fill" style={{ width: `${feesRecoveredPct}%` }} />
+              </div>
+            </div>
+
+            {proMode && (
+              <>
+                <div className="card">
+                  <div className="kpi-label">{t("HLP Vault Benchmark", "Бенчмарк HLP Vault")}</div>
+                  <div className="kpi-value">{fmtPct(data?.frontier_history?.hlp_apr_pct)}</div>
+                  <div className="kpi-sub">TVL {fmtUsd(data?.onchain_events?.hlp_tvl_usd)}</div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">{t("AS-MM Engine Latency", "Латентность движка MM")}</div>
+                  <div className="kpi-value">{fx(data?.latency_bench?.p50_us, 1, " µs")}</div>
+                  <div className="kpi-sub">
+                    {data?.latency_bench
+                      ? `p99 ${fx(data.latency_bench.p99_us, 1, " µs")} · ${
+                          num(data.latency_bench.throughput_ticks_per_sec) !== null
+                            ? `${Math.round(num(data.latency_bench.throughput_ticks_per_sec)!).toLocaleString()} tps`
+                            : "— tps"
+                        }`
+                      : t("Benchmark not logged", "Бенчмарк не записан")}
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Clean Sub-Tabs inside Demo Portfolio */}
+          <div className="subtabs" role="group" aria-label={t("Demo portfolio sections", "Разделы демо-портфеля")}>
+            <button
+              type="button"
+              className={`subtab ${demoSubTab === "summary" ? "subtab-active" : ""}`}
+              onClick={() => setDemoSubTab("summary")}
+            >
+              {t("Active Deals & Allocation", "Открытые сделки и структура")} ({openDeals.length})
+            </button>
+            <button
+              type="button"
+              className={`subtab ${demoSubTab === "payback" ? "subtab-active" : ""}`}
+              onClick={() => setDemoSubTab("payback")}
+            >
+              {t("30D / 90D Payback & Forecast", "Окупаемость и прогноз 30/90д")}
+            </button>
+          </div>
+
+          {demoSubTab === "payback" ? (
+            <CapitalPaybackTab payback={data?.payback} overview={data} />
+          ) : (
+            <section className="card">
+              <div className="section-header">
+                <div>
+                  <h2 className="section-title">
+                    {t("Active Delta-Neutral Deals", "Активные рыночно-нейтральные сделки")} ({openDeals.length})
+                  </h2>
+                  <div className="section-sub">
+                    {t(
+                      "Positions currently earning funding or spread across sandbox strategies",
+                      "Позиции, которые прямо сейчас зарабатывают фандинг или межбиржевой спред",
+                    )}
+                  </div>
+                </div>
+                <div className="controls">
+                  <button type="button" className="btn btn-sm" onClick={onNavigateRadar}>
+                    {t("⚡ Market Radar →", "⚡ Сканер рынка →")}
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={onNavigateStrategies}>
+                    {t("🤖 All Strategies →", "🤖 Все стратегии →")}
+                  </button>
+                </div>
+              </div>
+
+              {openDeals.length === 0 ? (
+                <div className="muted">
+                  {t(
+                    "Strategies are currently parked in safe yield reserves waiting for high-conviction spreads.",
+                    "Капитал сейчас размещён в защитном резерве (HLP / лендинг) в ожидании устойчивых спредов.",
+                  )}
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>{t("Asset", "Актив")}</th>
+                        <th>{t("Strategy", "Стратегия")}</th>
+                        <th>{t("Position Structure", "Структура сделки")}</th>
+                        <th className="num">{t("Notional", "Объём")}</th>
+                        <th className="num">{t("Daily Carry", "Доход / день")}</th>
+                        <th className="num">{t("Live APR", "Текущий APR")}</th>
+                        <th className="num">{t("Net PnL", "Чистый PnL")}</th>
+                        <th>{t("Payback Status", "Статус окупаемости")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {openDeals.slice(0, 20).map((d, idx) => (
+                        <tr key={`${d.strategy_id}-${d.symbol}-${idx}`}>
+                          <td className="mono">
+                            <strong>{d.symbol}</strong>
+                          </td>
+                          <td>{lang === "ru" ? d.strategy_label_ru : d.strategy_label_en}</td>
+                          <td className="mono muted">{d.direction}</td>
+                          <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
+                          <td className={`num ${signCls(d.carry_per_day_usd)}`}>
+                            {(num(d.carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
+                            {fmtUsd(d.carry_per_day_usd)}
+                          </td>
+                          <td className={`num ${signCls(d.live_apr_pct, 1)}`}>{fmtPct(d.live_apr_pct, 1)}</td>
+                          <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                d.payback_pct >= 100
+                                  ? "badge-ok"
+                                  : d.payback_pct >= 40
+                                    ? "badge-cyan"
+                                    : "badge-warn"
+                              }`}
+                            >
+                              {lang === "ru" ? d.status_ru : d.status_en} ({fx(d.payback_pct, 0, "%")})
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
