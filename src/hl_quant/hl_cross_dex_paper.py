@@ -41,6 +41,7 @@ class CrossDexPaperConfig:
     starting_capital_usd: float = 50_000.0
     max_slots: int = 5
     slot_notional_usd: float = 5_000.0  # per leg -> 2 legs = $10k gross per pair (<= 1.0x total)
+    venue_margin_share: float = 0.50  # 50% of sleeve equity posted on HL cross-margin, 50% on counterparty DEX
     min_day_vol_usd: float = 500_000.0
     entry_apr_pct: float = 15.0  # open persistent carry pair when spread APR >= 15%
     exit_apr_pct: float = 5.0  # hysteresis exit when directional APR decays below 5%
@@ -338,8 +339,22 @@ def run_cross_dex_paper_tick(
         )
         oth_fund_pnl = oth_notional * (-oth_sgn) * oth.funding_rate_h * pos_settled_hours
         fund_pnl = hl_fund_pnl + oth_fund_pnl
+        cum_hl_fund = float(pos.get("cum_hl_funding_usd", 0.0) or 0.0) + hl_fund_pnl
+        cum_oth_fund = float(pos.get("cum_other_funding_usd", 0.0) or 0.0) + oth_fund_pnl
+        # Cross-margin venue pool check (50% sleeve capital on HL, 50% on counterparty DEX, 2.5% MMR)
+        venue_init_m = max(notional, float(state.get("starting_capital_usd", cfg.starting_capital_usd)) * cfg.venue_margin_share)
+        hl_upnl = hl_sgn * hl_qty * (h.mark_px - entry_hl)
+        oth_upnl = oth_sgn * oth_qty * (oth.mark_px - entry_oth)
+        leg_mmr = 0.025
+        leg_liquidated = (
+            (venue_init_m + hl_upnl + cum_hl_fund) <= hl_notional * leg_mmr
+            or (venue_init_m + oth_upnl + cum_oth_fund) <= oth_notional * leg_mmr
+        )
 
         pos["other_dex"] = other_dex
+        pos["split_margin_leg_liquidated"] = bool(leg_liquidated)
+        pos["cum_hl_funding_usd"] = round(cum_hl_fund, 4)
+        pos["cum_other_funding_usd"] = round(cum_oth_fund, 4)
         pos["hl_qty"] = round(hl_qty, 8)
         pos["other_qty"] = round(oth_qty, 8)
         pos["hl_notional_usd"] = round(hl_notional, 2)
@@ -432,7 +447,10 @@ def run_cross_dex_paper_tick(
         h = hl_q.get(coin)
         oth = (venue_quotes.get(other_dex) or {}).get(coin)
         exit_reason = ""
-        if not h or not oth:
+        if bool(pos.get("split_margin_leg_liquidated")):
+            should_exit = True
+            exit_reason = "split_margin_leg_liquidation"
+        elif not h or not oth:
             if not venue_online:
                 # Venue feed outage: hold position untouched rather than force-closing on synthetic slippage.
                 continue
@@ -526,6 +544,19 @@ def run_cross_dex_paper_tick(
                 l2_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 2.0)
             exit_cost_bps = cfg.hl_fee_bps + cfg.other_fee_bps(other_dex) + l2_slip
             exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
+            if exit_reason == "split_margin_leg_liquidation" and h and oth and hl_qty > 0 and oth_qty > 0:
+                init_m_liq = max(notional, float(state.get("starting_capital_usd", cfg.starting_capital_usd)) * cfg.venue_margin_share)
+                ent_hl = float(pos.get("entry_hl_px") or h.mark_px)
+                ent_oth = float(pos.get("entry_other_px") or pos.get("entry_lt_px") or oth.mark_px)
+                hl_sgn_l = float(pos["hl_sign"])
+                hl_upnl_l = hl_sgn_l * hl_qty * (h.mark_px - ent_hl)
+                oth_upnl_l = (-hl_sgn_l) * oth_qty * (oth.mark_px - ent_oth)
+                hl_def = max(0.0, -(init_m_liq + float(pos.get("cum_hl_funding_usd", 0.0)) + hl_upnl_l))
+                oth_def = max(0.0, -(init_m_liq + float(pos.get("cum_other_funding_usd", 0.0)) + oth_upnl_l))
+                relief = hl_def + oth_def
+                if relief > 0.0:
+                    tick_basis_mtm_usd += relief
+                    pos["cum_basis_mtm_usd"] = round(float(pos.get("cum_basis_mtm_usd", 0.0)) + relief, 4)
             tick_costs_usd += exit_cost_usd
             pos["cum_cost_usd"] = round(float(pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
             final_net = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - pos["cum_cost_usd"], 4)

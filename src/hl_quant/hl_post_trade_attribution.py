@@ -566,6 +566,40 @@ def fetch_post_trade_snapshot(
     except Exception:
         mark_prices = {}
 
+    spot_prices: dict[str, float] = {}
+    has_non_usdc_spot = any(
+        isinstance(b, dict)
+        and str(b.get("coin") or "").strip() not in {"", "USDC"}
+        and _f(b.get("total")) > 1e-12
+        for b in ((spot.get("balances") if isinstance(spot, dict) else None) or [])
+    )
+    if has_non_usdc_spot:
+        try:
+            sm_raw = _post_info_with_retry(client, info_url, {"type": "spotMetaAndAssetCtxs"}).json()
+            if isinstance(sm_raw, list) and len(sm_raw) == 2 and isinstance(sm_raw[0], dict) and isinstance(sm_raw[1], list):
+                tok_idx = {
+                    int(t["index"]): str(t.get("name") or "").strip()
+                    for t in (sm_raw[0].get("tokens") or [])
+                    if isinstance(t, dict) and t.get("index") is not None
+                }
+                ctx_by_coin = {
+                    str(c.get("coin") or "").strip(): c
+                    for c in sm_raw[1]
+                    if isinstance(c, dict) and str(c.get("coin") or "").strip()
+                }
+                for pu in sm_raw[0].get("universe") or []:
+                    if not isinstance(pu, dict):
+                        continue
+                    s_ctx = ctx_by_coin.get(str(pu.get("name") or "").strip())
+                    ptoks = pu.get("tokens") or []
+                    if isinstance(s_ctx, dict) and len(ptoks) == 2 and int(ptoks[1]) == 0:
+                        bname = tok_idx.get(int(ptoks[0]), "")
+                        s_px = _f(s_ctx.get("midPx")) or _f(s_ctx.get("markPx"))
+                        if bname and s_px > 0:
+                            spot_prices[bname] = s_px
+        except Exception:
+            spot_prices = {}
+
     user_abstraction = ""
     try:
         ua_r = _post_info_with_retry(client, info_url, {"type": "userAbstraction", "user": account_address})
@@ -601,6 +635,7 @@ def fetch_post_trade_snapshot(
         "open_orders": open_orders if isinstance(open_orders, list) else [],
         "all_mids": mids,
         "mark_prices": mark_prices,
+        "spot_prices": spot_prices,
     }
 
 
@@ -949,6 +984,9 @@ def compute_post_trade_attribution(
     spot: dict[str, Any] = snapshot.get("spot") or {}
     open_orders: list[dict[str, Any]] = snapshot.get("open_orders") or []
     mids: dict[str, float] = snapshot.get("all_mids") or {}
+    spot_prices: dict[str, float] = {
+        str(k): _f(v) for k, v in (snapshot.get("spot_prices") or {}).items() if _f(v) > 0
+    }
     mark_prices: dict[str, float] = {
         str(k): _f(v) for k, v in (snapshot.get("mark_prices") or {}).items() if _f(v) > 0
     }
@@ -969,7 +1007,7 @@ def compute_post_trade_attribution(
             spot_hold = _f(bal.get("hold"))
         elif c_b:
             tot_b = _f(bal.get("total"))
-            px_b = mids.get(c_b, 1.0 if c_b.upper() in usd_spot_stables else 0.0)
+            px_b = spot_prices.get(c_b, mids.get(c_b, 1.0 if c_b.upper() in usd_spot_stables else 0.0))
             if tot_b > 0 and px_b > 0:
                 non_usdc_spot_usd += tot_b * px_b
 

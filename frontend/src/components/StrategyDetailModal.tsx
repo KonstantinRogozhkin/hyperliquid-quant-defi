@@ -37,7 +37,32 @@ export function StrategyDetailModal({
     };
   }, [strategyId]);
 
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   const phase = data?.series?.[0]?.phase ?? (strategyId === "testnet_alo_live" ? "live" : "paper");
+  const validSeries = (data?.series ?? []).filter(
+    (s) => s.net_share_price !== null || s.gross_share_price !== null,
+  );
+  const netPctValues: number[] = [];
+  const grossPctValues: number[] = [];
+  let lastNet = 0;
+  let lastGross = 0;
+  for (const pt of validSeries) {
+    if (pt.net_share_price !== null && Number.isFinite(pt.net_share_price)) {
+      lastNet = (pt.net_share_price - 1) * 100;
+    }
+    if (pt.gross_share_price !== null && Number.isFinite(pt.gross_share_price)) {
+      lastGross = (pt.gross_share_price - 1) * 100;
+    }
+    netPctValues.push(lastNet);
+    grossPctValues.push(lastGross);
+  }
 
   return (
     <div
@@ -55,6 +80,9 @@ export function StrategyDetailModal({
     >
       <div
         className="card"
+        role="dialog"
+        aria-modal="true"
+        aria-label={data?.name ?? strategyId}
         style={{ maxWidth: "880px", width: "100%", maxHeight: "88vh", overflowY: "auto", padding: "20px" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -98,7 +126,7 @@ export function StrategyDetailModal({
             <button
               key={id}
               type="button"
-              className={`btn ${tab === id ? "active" : ""}`}
+              className={`btn ${tab === id ? "tab-active" : ""}`}
               onClick={() => setTab(id)}
             >
               {label}
@@ -106,30 +134,26 @@ export function StrategyDetailModal({
           ))}
         </div>
 
-        {err && <div className="error-banner" style={{ marginTop: "12px" }}>{err}</div>}
+        {err && <div className="error-box" style={{ marginTop: "12px" }}>{err}</div>}
         {!data && !err && <div className="section-sub" style={{ marginTop: "14px" }}>{t("Loading...", "Загрузка...")}</div>}
 
         {data && tab === "performance" && (
           <div style={{ marginTop: "14px" }}>
-            {data.series.length > 0 ? (
+            {validSeries.length > 0 ? (
               <MultiSeriesChart
-                dates={data.series.map((s) => s.date)}
+                dates={validSeries.map((s) => s.date)}
                 series={[
                   {
                     id: "net",
                     name: t("Net Share Price", "Чистая цена пая"),
                     color: "#10b981",
-                    values: data.series.map((s) =>
-                      s.net_share_price !== null ? (s.net_share_price - 1) * 100 : 0,
-                    ),
+                    values: netPctValues,
                   },
                   {
                     id: "gross",
                     name: t("Gross Share Price", "Валовая цена пая"),
                     color: "#38bdf8",
-                    values: data.series.map((s) =>
-                      s.gross_share_price !== null ? (s.gross_share_price - 1) * 100 : 0,
-                    ),
+                    values: grossPctValues,
                   },
                 ]}
               />
@@ -145,7 +169,7 @@ export function StrategyDetailModal({
             <div><strong>{t("Venue Caps", "Лимиты площадок")}:</strong> {data.mandate.venue_caps ?? "—"}</div>
             <div>
               <strong>{t("Redemption Window", "Окно вывода")}:</strong>{" "}
-              {lang === "ru" ? data.mandate.redemption_window_ru : data.mandate.redemption_window_en}
+              {(lang === "ru" ? data.mandate.redemption_window_ru : data.mandate.redemption_window_en) ?? "—"}
             </div>
             <div><strong>{t("Active Positions / Sleeves", "Активные позиции / рукава")}:</strong> {data.positions.length}</div>
           </div>

@@ -465,6 +465,7 @@ def compute_series_performance(
                 inception_share=inception_share,
                 mgmt_fee_annual_pct=mgmt_fee_pct,
                 perf_fee_pct=perf_fee_pct,
+                crystallization="quarter",
             )
     else:
         net_s = list(net_shares)

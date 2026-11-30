@@ -400,10 +400,15 @@ export function LiveAccountTab({
         expiration_time: string;
       };
 
+      const isLocalDev =
+        window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+      const safeDomain = isLocalDev ? nonceData.domain || window.location.host : window.location.host;
+      const safeUri = isLocalDev ? nonceData.uri || window.location.origin : window.location.origin;
+
       const message = buildSiweMessage({
-        domain: nonceData.domain || window.location.host,
+        domain: safeDomain,
         address: addr,
-        uri: nonceData.uri || window.location.origin,
+        uri: safeUri,
         chainId: nonceData.chain_id || chainId,
         nonce: nonceData.nonce,
         issuedAt: nonceData.issued_at,
@@ -420,6 +425,9 @@ export function LiveAccountTab({
         const code = (signErr as { code?: number })?.code;
         if (code === 4001) {
           throw new Error(t("Signature request rejected in wallet", "Подпись отклонена в кошельке"));
+        }
+        if (code !== -32602 && code !== -32603) {
+          throw signErr;
         }
         signature = (await eth.request({
           method: "personal_sign",
@@ -1226,7 +1234,7 @@ export function LiveAccountTab({
                     {proMode && <th className="num">{t("Entry Basis", "Базис входа")}</th>}
                     {proMode && <th className="num">{t("HL APR", "HL APR")}</th>}
                     {proMode && <th className="num">{t("Venue APR", "APR биржи")}</th>}
-                    <th className="num">{t("Net Spread APR", "Чистый спред APR")}</th>
+                    <th className="num">{t("Gross Spread APR", "Валовый спред APR")}</th>
                     <th className="num">{t("Fee Payback", "Окупаемость")}</th>
                     <th className="num">{t("24h Liquidity", "Объём 24ч")}</th>
                   </tr>

@@ -1040,7 +1040,11 @@ def run_spot_perp_paper_tick(
                     if b_mat_ms > ts_ms
                     else max(7.0, _f(b_info.get("days_to_maturity"), 28.0))
                 )
-                eff_fixed = b_bid * (1.0 - cfg.boros_margin_share) - (cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
+                fee_drag_apr = (cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
+                net_coupon_apr = b_bid - fee_drag_apr
+                # Capital-efficiency hurdle penalizes extra Boros collateral for comparison only;
+                # locked coupon itself is NOT hair-cut twice since req_boros_margin is deducted from free_cash.
+                eff_fixed = net_coupon_apr / (1.0 + max(0.0, cfg.boros_margin_share))
                 req_boros_margin = round(perp_notional * cfg.boros_margin_share, 2)
                 eff_boros_hurdle_hold = (
                     boros.compute_boros_ttm_lock_hurdle_apr(
@@ -1058,7 +1062,7 @@ def run_spot_perp_paper_tick(
                 ):
                     free_cash = round(free_cash - req_boros_margin, 4)
                     pos["rate_mode"] = "boros_fixed"
-                    pos["boros_locked_apr_pct"] = round(eff_fixed, 2)
+                    pos["boros_locked_apr_pct"] = round(net_coupon_apr, 2)
                     pos["boros_maturity_ms"] = b_mat_ms if b_mat_ms > ts_ms else ts_ms + int(b_days * 86_400_000)
                     pos["boros_margin_usd"] = req_boros_margin
                 elif pos.get("rate_mode") == "boros_fixed":
@@ -1101,17 +1105,6 @@ def run_spot_perp_paper_tick(
             pos["live_mark_basis_bps"] = opp.mark_basis_bps
             pos["cum_funding_usd"] = round(float(pos.get("cum_funding_usd", 0.0)) + fund_pnl, 4)
             pos["cum_basis_mtm_usd"] = round(float(pos.get("cum_basis_mtm_usd", 0.0)) + basis_pnl, 4)
-            pos["net_pnl_usd"] = round(
-                pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - float(pos.get("cum_cost_usd", 0.0)),
-                4,
-            )
-            est_rt_cost = float(pos.get("entry_cost_usd", 0.0)) + perp_notional * (
-                cfg.one_way_fee_bps + float(pos.get("entry_l2_slip_bps", 3.0))
-            ) / 1e4
-            pos["payback_achieved"] = bool(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] >= est_rt_cost)
-
-            tick_funding_usd += fund_pnl
-            tick_basis_mtm_usd += basis_pnl
             if cfg.enable_yield_bearing_collateral and base in ("HYPE", "FEUSD") and pos_dt_hours > 0.0:
                 ys_doc = None
                 ys_path = (data_root or state_dir.parent) / "hl_hyperevm_yield_stack" / "snapshot.json"
@@ -1132,8 +1125,21 @@ def run_spot_perp_paper_tick(
                 col_yield = spot_notional * (col_apr / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
                 free_cash = round(free_cash + col_yield, 4)
                 pos["cum_collateral_yield_usd"] = round(float(pos.get("cum_collateral_yield_usd", 0.0)) + col_yield, 4)
-                pos["net_pnl_usd"] = round(float(pos["net_pnl_usd"]) + col_yield, 4)
                 tick_collateral_yield_usd += col_yield
+
+            cum_col_usd = float(pos.get("cum_collateral_yield_usd", 0.0))
+            gross_pos_carry = pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] + cum_col_usd
+            pos["net_pnl_usd"] = round(
+                gross_pos_carry - float(pos.get("cum_cost_usd", 0.0)),
+                4,
+            )
+            est_rt_cost = float(pos.get("entry_cost_usd", 0.0)) + perp_notional * (
+                cfg.one_way_fee_bps + float(pos.get("entry_l2_slip_bps", 3.0))
+            ) / 1e4
+            pos["payback_achieved"] = bool(gross_pos_carry >= est_rt_cost)
+
+            tick_funding_usd += fund_pnl
+            tick_basis_mtm_usd += basis_pnl
 
         # 2b. Bounded NAV Sanity Guard (Neutral Trade circuit breaker). A jump is clamped once; if
         # it persists on a tick >= NAV_GUARD_CONFIRM_MS later it is accepted as genuine. A clamped
@@ -1188,6 +1194,7 @@ def run_spot_perp_paper_tick(
             tick_funding_usd = 0.0
             tick_basis_mtm_usd = 0.0
             tick_hlp_usd = 0.0
+            tick_collateral_yield_usd = 0.0
 
         _write_json_atomic(state_dir / "snapshot.json", scan.to_dict())
 
@@ -1358,7 +1365,11 @@ def run_spot_perp_paper_tick(
                     )
                     free_cash = round(free_cash + released_usd, 4)
                     tot_rt_cost = float(pos.get("cum_cost_usd", 0.0)) + exit_cost
-                    gross_cb = float(pos.get("cum_funding_usd", 0.0)) + float(pos.get("cum_basis_mtm_usd", 0.0))
+                    gross_cb = (
+                        float(pos.get("cum_funding_usd", 0.0))
+                        + float(pos.get("cum_basis_mtm_usd", 0.0))
+                        + float(pos.get("cum_collateral_yield_usd", 0.0))
+                    )
                     final_net_pnl = round(gross_cb - tot_rt_cost, 4)
                     paid_back_ok = gross_cb >= tot_rt_cost
                     state["closed_positions_count"] = int(state.get("closed_positions_count", 0)) + 1
@@ -1513,7 +1524,9 @@ def run_spot_perp_paper_tick(
                         if b_mat_ms > ts_ms
                         else max(7.0, _f(b_info.get("days_to_maturity"), 28.0))
                     )
-                    eff_fixed = b_bid * (1.0 - cfg.boros_margin_share) - (cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
+                    fee_drag_open = (cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
+                    net_coupon_open = b_bid - fee_drag_open
+                    eff_fixed = net_coupon_open / (1.0 + max(0.0, cfg.boros_margin_share))
                     req_bm = round((qty * opp.perp_mark_px) * cfg.boros_margin_share, 2)
                     eff_boros_hurdle = (
                         boros.compute_boros_ttm_lock_hurdle_apr(
@@ -1530,7 +1543,7 @@ def run_spot_perp_paper_tick(
                         and (available_to_deploy - alloc_eq) >= req_bm
                     ):
                         open_rate_mode = "boros_fixed"
-                        open_boros_apr = round(eff_fixed, 2)
+                        open_boros_apr = round(net_coupon_open, 2)
                         open_boros_mat_ms = b_mat_ms if b_mat_ms > ts_ms else ts_ms + int(b_days * 86_400_000)
                         open_boros_margin = req_bm
                         free_cash = round(free_cash - open_boros_margin, 4)
@@ -1591,7 +1604,12 @@ def run_spot_perp_paper_tick(
 
         # 5b. Smart Idle-Cash HLP Auto-Sweep (zero entry fee; respects hot margin buffer & 4-day lockup cap)
         if cfg.enable_idle_hlp_sweep and not nav_guard_triggered:
-            post_deployed_eq = sum(float(p["spot_notional_usd"]) + float(p["perp_margin_usd"]) for p in positions.values())
+            post_deployed_eq = sum(
+                float(p["spot_notional_usd"])
+                + float(p["perp_margin_usd"])
+                + (float(p.get("boros_margin_usd") or 0.0) if p.get("rate_mode") == "boros_fixed" else 0.0)
+                for p in positions.values()
+            )
             post_eq = round(post_deployed_eq + hlp_usd + free_cash, 2)
             hot_buf = post_eq * max(cfg.min_cash_buffer_share, cfg.idle_sweep_hot_cash_share)
             min_hlp = post_eq * min(cfg.hlp_reserve_share, cfg.idle_sweep_max_hlp_share)
@@ -1637,9 +1655,18 @@ def run_spot_perp_paper_tick(
             min(float(p.get("perp_liq_distance_pct", 100.0)) for p in positions.values()) if positions else 100.0
         )
 
-        # Weighted live expected APR across deployed portfolio (spot+perp funding + HLP reserve)
+        # Weighted live expected APR across deployed portfolio (spot+perp funding/Boros lock + HLP reserve)
+        def _pos_expected_apr(p_row: dict[str, Any]) -> float:
+            if (
+                p_row.get("rate_mode") == "boros_fixed"
+                and ts_ms < int(p_row.get("boros_maturity_ms") or 0)
+                and _f(p_row.get("boros_locked_apr_pct")) > 0.0
+            ):
+                return _f(p_row.get("boros_locked_apr_pct"))
+            return float(p_row.get("live_funding_apr_pct", 0.0))
+
         blended_apr_num = (
-            sum(float(p["perp_notional_usd"]) * float(p.get("live_funding_apr_pct", 0.0)) for p in positions.values())
+            sum(float(p["perp_notional_usd"]) * _pos_expected_apr(p) for p in positions.values())
             + hlp_usd * hlp_apr
         )
         blended_portfolio_apr_pct = round(blended_apr_num / max(final_equity, 1.0), 2)

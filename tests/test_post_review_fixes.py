@@ -261,7 +261,10 @@ def test_parquet_caches_do_not_thrash_and_preserve_state_cum_funding(tmp_path: P
 
 def test_scheduler_wait_budgets_mm_cli_guards_and_unmanaged_orphans(tmp_path: Path):
     # 1. Scheduler dependency wait budgets cover full upstream timeout + retry
-    assert WorkerScheduler.DEFAULT_JOB_DEPENDENCIES["testnet_executor"] == ("metamodel_paper", 750.0)
+    assert WorkerScheduler.DEFAULT_JOB_DEPENDENCIES["testnet_executor"] == (
+        ("stat_arb_paper", "metamodel_paper"),
+        750.0,
+    )
     assert WorkerScheduler.DEFAULT_JOB_DEPENDENCIES["hip3_paper"] == ("frontier_persistence", 510.0)
 
     # 2. MM CLI multi-coin replay-l2 & --rest multi-coin guard

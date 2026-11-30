@@ -85,8 +85,8 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
         return new Response(
           JSON.stringify({
             nonce: "0123456789abcdef0123456789abcdef",
-            domain: "hl-quant.95-217-163-111.sslip.io",
-            uri: "https://hl-quant.95-217-163-111.sslip.io",
+            domain: "hl.example.com",
+            uri: "https://hl.example.com",
             chain_id: 1,
             version: "1",
             issued_at: "2026-11-30T17:30:00Z",
@@ -270,6 +270,8 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     await user.click(screen.getByRole("tab", { name: /Market Radar/i }));
     const spreadsSection = await screen.findByTestId("live-arb-spreads-section");
     expect(await within(spreadsSection).findByText("TRUMP")).toBeInTheDocument();
+    expect(within(spreadsSection).getByText("Gross Spread APR")).toBeInTheDocument();
+    expect(within(spreadsSection).queryByText("Net Spread APR")).not.toBeInTheDocument();
     expect(within(spreadsSection).queryByText("Entry Basis")).not.toBeInTheDocument();
 
     // Switching to PRO mode reveals Entry Basis column
@@ -536,6 +538,10 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     await user.click(screen.getByRole("button", { name: /Details →/i }));
 
     expect(requestedStrategyUrls).toContain("/api/v1/strategies/spot_perp");
-    expect(await screen.findByText("HyperCore Spot+Perp (+10% HLP)")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("HyperCore Spot+Perp (+10% HLP)")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Performance" })).toHaveClass("tab-active");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

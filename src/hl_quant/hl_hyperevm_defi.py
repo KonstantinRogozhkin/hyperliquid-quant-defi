@@ -641,16 +641,17 @@ def scan_hyperevm_vs_hypercore_arb(
             extra_stable_fee = 0.0
 
         token0_usd = base_usd if st["t0_is_base"] else quote_usd
-        # EVM leg sells the base when EVM is rich (peg_adj_bps > 0), buys it otherwise; token0 flows into the
-        # pool (sell) when it is the base being sold or the quote being paid, out of it (buy) otherwise.
+        # Constant-product execution price impact on a USD clip C against virtual reserve V_virt is
+        # C / (V_virt + C) when selling exact base into the pool (peg_adj_bps > 0) and C / (V_virt - C)
+        # when buying exact base out of the pool (peg_adj_bps <= 0), invariant to token0/token1 sort order.
         sell_base_on_evm = peg_adj_bps > 0
-        token0_side = "sell" if sell_base_on_evm == bool(st["t0_is_base"]) else "buy"
+        evm_base_side = "sell" if sell_base_on_evm else "buy"
         v_depth_usd, slips = compute_v3_virtual_depth_and_slippage(
             liq,
             int(st["sqrt_x96"]),
             dec0=int(st["dec0"]),
             token0_usd=token0_usd,
-            side=token0_side,
+            side=evm_base_side,
             tick_spacing_bps=max(1.0, float(pool.fee_bps) * 2.0),
         )
         core_legs = 2.0 if pool.core_quote_perp is not None else 1.0

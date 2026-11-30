@@ -212,7 +212,12 @@ def build_risk_snapshot(
             orphan_notional += abs(notional)
             orphan_upnl += u_mark
             tgt_w = float((target_weights or {}).get(coin, 0.0) or 0.0)
-            retained_target = target_weights is not None and (tgt_w * szi > 0.0)
+            max_retained_ntl = max(float(min_orphan_alert_usd), 2.5 * abs(tgt_w) * max(equity, 1.0))
+            retained_target = (
+                target_weights is not None
+                and (tgt_w * szi > 0.0)
+                and abs(notional) <= max_retained_ntl
+            )
             has_unwind_order = coin in resting_unwind_coins
             is_unmanaged = (
                 abs(notional) >= float(min_orphan_alert_usd)

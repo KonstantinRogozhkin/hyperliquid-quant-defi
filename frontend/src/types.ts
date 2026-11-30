@@ -49,6 +49,8 @@ export interface ArtifactFreshness {
   path: string;
   updated_at_utc: string | null;
   age_minutes: number | null;
+  expected_sla_minutes?: number;
+  is_stale?: boolean;
 }
 
 export interface WorkerJobStatus {

@@ -309,7 +309,11 @@ def _load_local_funding_apr_map(data_root: Path | None) -> dict[str, float]:
     for row in (sp_snap.get("opportunities") or []):
         if isinstance(row, dict) and row.get("base_symbol") and "funding_apr_pct" in row:
             out[str(row["base_symbol"]).upper()] = _f(row.get("funding_apr_pct"))
-    hip3_snap = _read_json(data_root / "hl_hip3" / "snapshot.json") or {}
+    hip3_snap = (
+        _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
+        or _read_json(data_root / "hl_hip3" / "snapshot.json")
+        or {}
+    )
     for m in (hip3_snap.get("top_tradfi_markets") or []):
         if isinstance(m, dict):
             fs = str(m.get("full_symbol") or "")
@@ -319,6 +323,12 @@ def _load_local_funding_apr_map(data_root: Path | None) -> dict[str, float]:
                 out[fs] = f_apr
             if bs and bs not in out:
                 out[bs] = f_apr
+    oc_snap = _read_json(data_root / "hl_onchain_events" / "latest_snapshot.json") or {}
+    if isinstance(oc_snap.get("funding_rates_apr_pct"), dict):
+        for c_k, v_apr in oc_snap["funding_rates_apr_pct"].items():
+            ck_str = str(c_k)
+            if ck_str and ck_str not in out:
+                out[ck_str] = _f(v_apr)
     return out
 
 
@@ -1480,12 +1490,25 @@ def run_autopilot_tick(
         cta_snap["net_exposure"] = round(sum(clamped_w.values()), 6)
         cta_snap["unchanged_coins"] = sorted(unchanged_cb)
     cta_turnover_cost_ret = cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
-    # Perp carry on the exposure held over the elapsed interval
+    # Signed perp carry on the exposure held over the elapsed interval:
+    # on Hyperliquid, a long (w > 0) pays positive funding (+w * apr), while a short (w < 0) receives
+    # positive funding (+w * apr < 0 cost = positive carry). Fall back to conservative gross cost only
+    # when live funding is unavailable for that coin.
+    signed_prev_w: dict[str, float] = {}
     if eff_prev_cta_qty and cta_alloc_prev > 0:
-        prev_cta_gross = sum(abs(q * _f(prev_cta_px.get(c))) for c, q in eff_prev_cta_qty.items()) / cta_alloc_prev
+        for c, q in eff_prev_cta_qty.items():
+            signed_prev_w[c] = (q * _f(prev_cta_px.get(c))) / cta_alloc_prev
     else:
-        prev_cta_gross = sum(abs(float(w)) for w in prev_cta_w.values())
-    cta_funding_ret = prev_cta_gross * (cfg.cta_funding_cost_apr_pct / 100.0 / HOURS_PER_YEAR) * accrual_hours
+        for c, w in prev_cta_w.items():
+            signed_prev_w[c] = float(w)
+    cta_funding_ret = 0.0
+    for c, sw in signed_prev_w.items():
+        if abs(sw) <= 1e-12:
+            continue
+        if c in cta_funding_map:
+            cta_funding_ret += sw * (float(cta_funding_map[c]) / 100.0 / HOURS_PER_YEAR) * accrual_hours
+        else:
+            cta_funding_ret += abs(sw) * (cfg.cta_funding_cost_apr_pct / 100.0 / HOURS_PER_YEAR) * accrual_hours
     cta_cost_ret = cta_turnover_cost_ret + cta_funding_ret
     cta_net_ret = cta_tick_ret - cta_cost_ret
     new_last_closes = dict(cta_mark_map)
@@ -1516,6 +1539,7 @@ def run_autopilot_tick(
     nav_guard_triggered = False
     nav_guard_reason = ""
 
+    cta_entry_cost = 0.0
     if is_initial:
         if cb_halted:
             alloc_usd = {
@@ -1741,8 +1765,15 @@ def run_autopilot_tick(
                 if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
             )
             rebal_cost_usd = round(gross_before_rebal * traded_turnover * (cfg.rebalance_cost_bps / 1e4), 4)
-        post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
-        alloc_usd = {k: round(post_eq * w, 2) for k, w in eff_target_weights.items()}
+        if is_initial:
+            base_eq = max(prev_gross - rebal_cost_usd, 1.0)
+            alloc_usd = {k: round(base_eq * w, 2) for k, w in eff_target_weights.items()}
+            if cta_entry_cost > 0 and "crisis_cta" in alloc_usd:
+                alloc_usd["crisis_cta"] = round(max(0.0, alloc_usd["crisis_cta"] - cta_entry_cost), 4)
+            post_eq = sum(alloc_usd.values())
+        else:
+            post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
+            alloc_usd = {k: round(post_eq * w, 2) for k, w in eff_target_weights.items()}
         actual_weights = dict(eff_target_weights)
         if not is_initial:
             state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
@@ -1999,7 +2030,7 @@ def run_autopilot_tick(
         sum(
             max(0.0, _f(p.get("boros_margin_usd")))
             for p in (sp_state_for_ll.get("positions") or {}).values()
-            if isinstance(p, dict) and p.get("boros_locked")
+            if isinstance(p, dict) and (p.get("rate_mode") == "boros_fixed" or p.get("boros_locked"))
         )
         * sp_alloc_scale
     )

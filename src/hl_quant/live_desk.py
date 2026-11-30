@@ -229,7 +229,7 @@ def parse_siwe_message(message: str) -> dict[str, str]:
         k, _, v = ln.partition(":")
         key = k.strip().lower()
         val = v.strip()
-        if key in {"uri", "version", "chain id", "nonce", "issued at", "expiration time"} and key not in fields:
+        if key in {"uri", "version", "chain id", "nonce", "issued at", "expiration time", "not before"} and key not in fields:
             fields[key] = val
 
     if fields.get("version") != "1":
@@ -242,7 +242,7 @@ def parse_siwe_message(message: str) -> dict[str, str]:
 
 
 class SiweAuthManager:
-    """Stateless HMAC session signer + bounded single-use SIWE nonce store."""
+    """Stateless HMAC session & nonce signer + bounded single-use replay guard."""
 
     def __init__(self, *, secret: str | None = None, session_ttl_s: int = DEFAULT_SESSION_TTL_S) -> None:
         self._explicit_secret = secret
@@ -250,6 +250,7 @@ class SiweAuthManager:
         self._session_ttl_s = max(60, int(session_ttl_s))
         self._lock = threading.Lock()
         self._nonces: dict[str, NonceRecord] = {}
+        self._used_nonces: dict[str, float] = {}
 
     def _signing_key(self) -> bytes:
         if self._explicit_secret:
@@ -258,6 +259,10 @@ class SiweAuthManager:
         if env_sec:
             return env_sec.encode("utf-8")
         return self._ephemeral_secret
+
+    def _sign_stateless_nonce(self, rand_hex: str, exp_hex: str, clean_domain: str) -> str:
+        msg = f"siwe-nonce:v1:{rand_hex}:{exp_hex}:{clean_domain}".encode("utf-8")
+        return hmac.new(self._signing_key(), msg, hashlib.sha256).hexdigest()[:24]
 
     def issue_nonce(
         self,
@@ -269,18 +274,12 @@ class SiweAuthManager:
     ) -> dict[str, Any]:
         now = float(now_s if now_s is not None else time.time())
         clean_domain = (domain or "localhost").strip().lower()
-        nonce = secrets.token_hex(16)
-        exp = now + NONCE_TTL_S
-        rec = NonceRecord(nonce=nonce, domain=clean_domain, issued_at_s=now, expires_at_s=exp)
-
-        with self._lock:
-            expired_keys = [k for k, v in self._nonces.items() if v.expires_at_s <= now]
-            for k in expired_keys:
-                self._nonces.pop(k, None)
-            while len(self._nonces) >= MAX_ACTIVE_NONCES:
-                oldest_key = next(iter(self._nonces))
-                self._nonces.pop(oldest_key, None)
-            self._nonces[nonce] = rec
+        exp = int(now + NONCE_TTL_S)
+        rand_hex = secrets.token_hex(8)  # 16 hex chars
+        exp_hex = f"{exp:010x}"  # 10 hex chars
+        mac_hex = self._sign_stateless_nonce(rand_hex, exp_hex, clean_domain)  # 24 hex chars
+        # Pure alphanumeric 50-char hex nonce: stateless so unauthenticated GET floods never evict pending logins!
+        nonce = f"{rand_hex}{exp_hex}{mac_hex}"
 
         return {
             "nonce": nonce,
@@ -289,7 +288,7 @@ class SiweAuthManager:
             "chain_id": int(chain_id),
             "version": "1",
             "issued_at": _fmt_iso_z(now),
-            "expiration_time": _fmt_iso_z(exp),
+            "expiration_time": _fmt_iso_z(float(exp)),
         }
 
     def verify_siwe_and_mint_session(
@@ -313,12 +312,25 @@ class SiweAuthManager:
             raise AuthError(400, "SIWE address mismatch")
 
         clean_expected = (expected_domain or "").strip().lower()
-        if clean_expected and parsed["domain"].lower() != clean_expected:
+        msg_domain = parsed["domain"].lower()
+        if clean_expected and msg_domain != clean_expected:
             raise AuthError(401, "SIWE domain mismatch")
 
+        uri_raw = parsed.get("uri", "").strip()
+        if uri_raw and clean_expected:
+            uri_host = uri_raw.split("://", 1)[-1].split("/", 1)[0].strip().lower()
+            if uri_host and uri_host != clean_expected:
+                raise AuthError(401, "SIWE URI host mismatch")
+
         issued_ts = _parse_iso_ts(parsed["issued at"])
-        if issued_ts is None or issued_ts > now + 300:
+        if issued_ts is None or issued_ts > now + 300 or issued_ts < now - NONCE_TTL_S - 300:
             raise AuthError(401, "Invalid SIWE Issued At timestamp")
+
+        nbf_raw = parsed.get("not before")
+        if nbf_raw:
+            nbf_ts = _parse_iso_ts(nbf_raw)
+            if nbf_ts is None or nbf_ts > now + 5:
+                raise AuthError(401, "SIWE message is not yet valid")
 
         exp_raw = parsed.get("expiration time")
         if exp_raw:
@@ -327,12 +339,24 @@ class SiweAuthManager:
                 raise AuthError(401, "SIWE message has expired")
 
         nonce = parsed["nonce"]
-        with self._lock:
-            nonce_rec = self._nonces.pop(nonce, None)
-        if nonce_rec is None or nonce_rec.expires_at_s <= now:
-            raise AuthError(401, "Invalid or expired SIWE nonce")
-        if clean_expected and nonce_rec.domain != clean_expected:
-            raise AuthError(401, "Nonce domain mismatch")
+        nonce_exp_s = 0.0
+        nonce_domain_for_check = clean_expected or msg_domain
+        if len(nonce) == 50 and all(c in "0123456789abcdef" for c in nonce):
+            rand_h, exp_h, mac_h = nonce[:16], nonce[16:26], nonce[26:50]
+            expected_mac = self._sign_stateless_nonce(rand_h, exp_h, nonce_domain_for_check)
+            if not hmac.compare_digest(mac_h.encode("ascii"), expected_mac.encode("ascii")):
+                raise AuthError(401, "Invalid or forged SIWE nonce")
+            nonce_exp_s = float(int(exp_h, 16))
+            if nonce_exp_s <= now:
+                raise AuthError(401, "Invalid or expired SIWE nonce")
+        else:
+            with self._lock:
+                nonce_rec = self._nonces.pop(nonce, None)
+            if nonce_rec is None or nonce_rec.expires_at_s <= now:
+                raise AuthError(401, "Invalid or expired SIWE nonce")
+            if clean_expected and nonce_rec.domain != clean_expected:
+                raise AuthError(401, "Nonce domain mismatch")
+            nonce_exp_s = nonce_rec.expires_at_s
 
         try:
             recovered_raw = Account.recover_message(encode_defunct(text=message), signature=signature.strip())
@@ -342,6 +366,17 @@ class SiweAuthManager:
         recovered = normalize_evm_address(recovered_raw)
         if not recovered or recovered.lower() != claimed.lower():
             raise AuthError(401, "Signature does not match claimed wallet address")
+
+        with self._lock:
+            expired_used = [k for k, exp_v in self._used_nonces.items() if exp_v <= now]
+            for k in expired_used:
+                self._used_nonces.pop(k, None)
+            if nonce in self._used_nonces:
+                raise AuthError(401, "SIWE nonce has already been used")
+            while len(self._used_nonces) >= max(MAX_ACTIVE_NONCES, 4096):
+                oldest_u = next(iter(self._used_nonces))
+                self._used_nonces.pop(oldest_u, None)
+            self._used_nonces[nonce] = nonce_exp_s
 
         admin_wallets = get_admin_wallets()
         admin_set = {w.lower() for w in admin_wallets}
@@ -376,12 +411,17 @@ class SiweAuthManager:
         b64, _, supplied_sig = token.partition(".")
         if not b64 or not supplied_sig:
             return None
-        expected_sig = hmac.new(self._signing_key(), b64.encode("ascii"), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(supplied_sig, expected_sig):
+        try:
+            b64_bytes = b64.encode("ascii")
+            supplied_sig_bytes = supplied_sig.encode("ascii")
+        except UnicodeEncodeError:
+            return None
+        expected_sig_bytes = hmac.new(self._signing_key(), b64_bytes, hashlib.sha256).hexdigest().encode("ascii")
+        if not hmac.compare_digest(supplied_sig_bytes, expected_sig_bytes):
             return None
         pad = "=" * (-len(b64) % 4)
         try:
-            payload = json.loads(base64.urlsafe_b64decode((b64 + pad).encode("ascii")).decode("utf-8"))
+            payload = json.loads(base64.urlsafe_b64decode(b64_bytes + pad.encode("ascii")).decode("utf-8"))
         except Exception:
             return None
         if not isinstance(payload, dict) or payload.get("v") != 1:
@@ -1014,21 +1054,38 @@ class LiveDeskService:
         force: bool = False,
         now_s: float | None = None,
     ) -> dict[str, Any]:
-        """Fetch live Hyperliquid vs CEX + 5-DEX funding & basis spreads (cached 4–5s)."""
+        """Fetch live Hyperliquid vs CEX + 5-DEX funding & basis spreads (cached 4–5s under single universe key)."""
         ttl_s = max(4.0, live_cache_ttl_s())
         eff_ttl = min(2.0, ttl_s) if force else ttl_s
         now_mono = time.monotonic()
-        cache_key = f"arb_spreads:{int(min_day_vol_usd)}"
+        vol_floor = max(0.0, float(min_day_vol_usd))
+        lim_n = max(1, int(limit))
+        cache_key = "arb_spreads:all"
+
+        def _filter_and_slice(all_rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+            filtered = [
+                {k: v for k, v in r.items() if not k.startswith("_")}
+                for r in all_rows
+                if float(r.get("_hl_vol_usd", 0.0)) >= vol_floor
+                and (float(r.get("_venue_vol_usd", 0.0)) <= 0.0 or float(r.get("_venue_vol_usd", 0.0)) >= vol_floor * 0.4)
+            ]
+            return filtered[:lim_n], len(filtered)
+
         ok, cached, age_s = self._cache_get(cache_key, eff_ttl, now_mono)
         if ok and isinstance(cached, dict):
-            rows_cached = list(cached.get("rows") or [])[: max(1, int(limit))]
+            rows_sliced, tot_cands = _filter_and_slice(list(cached.get("_all_rows") or []))
             return {
-                **cached,
-                "rows": rows_cached,
-                "count": len(rows_cached),
+                "observed_at_utc": cached["observed_at_utc"],
+                "observed_at_ms": cached["observed_at_ms"],
                 "cache_hit": True,
                 "cache_age_s": round(age_s, 2),
                 "cache_ttl_s": ttl_s,
+                "hl_markets_count": cached["hl_markets_count"],
+                "venues_ok": cached["venues_ok"],
+                "venues_failed": cached["venues_failed"],
+                "total_candidates": tot_cands,
+                "rows": rows_sliced,
+                "count": len(rows_sliced),
             }
 
         wall_now = float(now_s if now_s is not None else time.time())
@@ -1088,8 +1145,7 @@ class LiveDeskService:
             venues_failed[v_name] = "TimeoutError"
 
         hl_quotes = quotes_by_venue.get("hyperliquid") or {}
-        rows: list[dict[str, Any]] = []
-        vol_floor = max(0.0, float(min_day_vol_usd))
+        all_rows: list[dict[str, Any]] = []
 
         for venue in ("binance", "bybit", "okx", "lighter", "extended", "dydx", "paradex"):
             other_quotes = quotes_by_venue.get(venue) or {}
@@ -1103,10 +1159,6 @@ class LiveDeskService:
                 h = hl_quotes[coin]
                 o = other_quotes[coin]
                 if h.mark_px <= 0 or o.mark_px <= 0:
-                    continue
-                if h.day_vol_usd < vol_floor:
-                    continue
-                if o.day_vol_usd > 0 and o.day_vol_usd < vol_floor * 0.4:
                     continue
                 # Guard against symbol collisions (e.g. different tokens sharing a ticker)
                 if abs(math.log(h.mark_px / o.mark_px)) > 0.05:
@@ -1125,7 +1177,7 @@ class LiveDeskService:
                 hourly_spread_bps = abs(h.funding_rate_h - o.funding_rate_h) * 1e4
                 be_h = (rt_cost_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else None
 
-                rows.append(
+                all_rows.append(
                     {
                         "coin": coin,
                         "venue": venue,
@@ -1145,23 +1197,33 @@ class LiveDeskService:
                         "venue_vol_m": round(o.day_vol_usd / 1e6, 2),
                         "hl_oi_m": round(h.oi_usd / 1e6, 2),
                         "venue_oi_m": round(o.oi_usd / 1e6, 2),
+                        "_hl_vol_usd": float(h.day_vol_usd),
+                        "_venue_vol_usd": float(o.day_vol_usd),
                     }
                 )
 
-        rows.sort(key=lambda r: (-float(r["spread_apr_pct"]), -float(r["favorable_basis_bps"])))
-        base_payload: dict[str, Any] = {
+        all_rows.sort(key=lambda r: (-float(r["spread_apr_pct"]), -float(r["favorable_basis_bps"])))
+        cache_payload: dict[str, Any] = {
             "observed_at_utc": _fmt_utc_sec(wall_now),
             "observed_at_ms": int(wall_now * 1000),
-            "cache_hit": False,
-            "cache_age_s": 0.0,
-            "cache_ttl_s": ttl_s,
             "hl_markets_count": len(hl_quotes),
             "venues_ok": sorted(venues_ok),
             "venues_failed": venues_failed,
-            "total_candidates": len(rows),
-            "rows": rows[:200],
+            "_all_rows": all_rows,
         }
         if hl_quotes:
-            self._cache_put(cache_key, base_payload, now_mono)
-        sliced = rows[: max(1, int(limit))]
-        return {**base_payload, "rows": sliced, "count": len(sliced)}
+            self._cache_put(cache_key, cache_payload, now_mono)
+        sliced, tot_cands = _filter_and_slice(all_rows)
+        return {
+            "observed_at_utc": cache_payload["observed_at_utc"],
+            "observed_at_ms": cache_payload["observed_at_ms"],
+            "cache_hit": False,
+            "cache_age_s": 0.0,
+            "cache_ttl_s": ttl_s,
+            "hl_markets_count": cache_payload["hl_markets_count"],
+            "venues_ok": cache_payload["venues_ok"],
+            "venues_failed": cache_payload["venues_failed"],
+            "total_candidates": tot_cands,
+            "rows": sliced,
+            "count": len(sliced),
+        }

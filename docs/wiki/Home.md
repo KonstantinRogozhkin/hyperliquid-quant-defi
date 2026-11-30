@@ -5,7 +5,7 @@
 - **FastAPI Backend (`25` маршрутов)** — read-only телеметрия, OpenMetrics `/metrics`, `/api/v1/payback`, MetaMask **SIWE** и живые 8-площадочные спреды (`/api/v1/live/arb-spreads`);
 - **4-пространственное React + Vite + TypeScript SPA** — режимы `Simple / PRO` и `Real / Demo`, рабочие зоны `Portfolio`, `Strategies`, `Live Account` (`SIWE`), `Analytics & Risk` и изолированный **Sandbox** для исследовательских контуров;
 - **Docker `worker` (`21` UTC-задача)** — атомарные Parquet/JSON леджеры, Telegram-алерты с cooldown, `Idle HLP Auto-Sweep` и утренний дайджест окупаемости;
-- **CI/CD & Agent Skills** — **`647` unit-тестов `pytest`** (`95` файлов) + **`55` проверок `Vitest`**, неизменяемые образы `:sha-<commit>` в GHCR / Dokploy и **4 специализированных скилла для ИИ-агентов** в `.agents/skills/`.
+- **CI/CD & Agent Skills** — **`658` unit-тестов `pytest`** (`97` файлов) + **`55` проверок `Vitest`**, неизменяемые образы `:sha-<commit>` в GHCR / Dokploy и **4 специализированных скилла для ИИ-агентов** в `.agents/skills/`.
 
 ---
 
@@ -65,7 +65,7 @@ flowchart LR
 ```bash
 uv sync --all-extras
 make lint           # ruff check src scripts tests (0 warnings)
-make test           # 647 pytest unit tests across 95 modules
+make test           # 658 pytest unit tests across 97 modules
 make frontend-test  # 55 Vitest checks (React 4-Workspace SPA)
 make docker-up      # local Nginx + React SPA + FastAPI on http://localhost:8080
 ```

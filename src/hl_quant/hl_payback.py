@@ -1185,7 +1185,14 @@ def build_payback_payload(
     for sym, p in sp_pos_list:
         perp_ntl = abs(_sf(p.get("perp_notional_usd"), _sf(p.get("spot_notional_usd"), 0.0)))
         spot_ntl = abs(_sf(p.get("spot_notional_usd"), perp_ntl))
-        live_apr = _sf(p.get("live_funding_apr_pct"), _sf(p.get("entry_funding_apr_pct"), 0.0))
+        if (
+            p.get("rate_mode") == "boros_fixed"
+            and now_ms < int(_sf(p.get("boros_maturity_ms"), 0.0))
+            and _sf(p.get("boros_locked_apr_pct"), 0.0) > 0.0
+        ):
+            live_apr = _sf(p.get("boros_locked_apr_pct"), 0.0)
+        else:
+            live_apr = _sf(p.get("live_funding_apr_pct"), _sf(p.get("entry_funding_apr_pct"), 0.0))
         entry_c = abs(_sf(p.get("cum_cost_usd"), _sf(p.get("entry_cost_usd"), 0.0)))
         sp_open_entry_costs += entry_c
         stored_exit = _sf(p.get("est_exit_cost_usd"), 0.0)

@@ -1,7 +1,7 @@
 """Container-native UTC job scheduler replacing local macOS crons for Docker / Dokploy.
 
-Runs the 10 core Hyperliquid research/paper/testnet jobs plus 6 read-only dashboard/analytics
-scanners (16 UTC jobs total) in isolated subprocesses with:
+Runs the Hyperliquid research/paper/testnet jobs and read-only dashboard/analytics
+scanners (21 UTC jobs total) in isolated subprocesses with:
 - Catch-up slot evaluation + per-job non-overlapping worker threads (so a slow job at :05 never
   skips another job scheduled at :10)
 - Atomic ``hl_worker_status.json`` telemetry
@@ -739,9 +739,12 @@ class WorkerScheduler:
     """UTC scheduler executing isolated subprocess ticks with non-overlapping per-job concurrency."""
 
     DEFAULT_JOB_DEPENDENCIES: dict[str, tuple[str | tuple[str, ...], float]] = {
-        "testnet_executor": ("metamodel_paper", 750.0),
+        "testnet_executor": (("stat_arb_paper", "metamodel_paper"), 750.0),
         "hip3_paper": ("frontier_persistence", 510.0),
-        "autopilot_allocator": (("spot_perp_paper", "cross_dex_paper", "hip3_paper", "metamodel_paper"), 750.0),
+        "autopilot_allocator": (
+            ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "stat_arb_paper", "hip3_paper", "metamodel_paper"),
+            750.0,
+        ),
     }
 
     def __init__(
@@ -1480,17 +1483,22 @@ class WorkerScheduler:
             "onchain_events": self.paper_dir / "hl_onchain_events" / "latest_snapshot.json",
             "metamodel_paper": self.paper_dir / "hl_metamodel" / "state.json",
             "cross_dex_paper": self.paper_dir / "hl_cross_dex_paper" / "state.json",
+            "cex_dex_paper": self.paper_dir / "hl_cex_dex_paper" / "state.json",
+            "stat_arb_paper": self.paper_dir / "hl_stat_arb_paper" / "state.json",
             "frontier_persistence": self.paper_dir / "hl_frontier_history" / "latest_summary.json",
             "hip3_paper": self.paper_dir / "hl_hip3_paper" / "state.json",
             "spot_perp_paper": self.paper_dir / "hl_spot_perp_paper" / "state.json",
             "autopilot_allocator": self.paper_dir / "hl_autopilot" / "state.json",
+            "hlp_delta_hedge": self.paper_dir / "hl_hlp_hedge" / "snapshot.json",
             "cross_dex_scan": self.paper_dir / "hl_cross_dex_v2" / "opportunities.parquet",
             "hyperevm_defi_scan": self.paper_dir / "hl_hyperevm_defi" / "snapshot.json",
             "liq_funding_alpha": self.paper_dir / "hl_liq_funding_alpha" / "snapshot.json",
             "mm_calibration": self.paper_dir / "hl_mm_calibration" / "calibration.json",
+            "mm_paper_queue": self.paper_dir / "hl_mm_paper_queue" / "summary.json",
             "settlement_study": self.paper_dir / "hl_funding_settlement_study" / "stats.parquet",
             "testnet_attribution": self.paper_dir / "hl_testnet_attribution" / "attribution.json",
             "testnet_risk_probe": self.paper_dir / "hl_testnet_risk" / "latest.json",
+            "testnet_reconciliation": self.paper_dir / "hl_reconciliation" / "latest.json",
         }
         return sentinels.get(job_name)
 

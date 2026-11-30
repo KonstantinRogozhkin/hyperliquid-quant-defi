@@ -117,16 +117,17 @@ def main(
     eff_metamodel_state = (
         metamodel_state if metamodel_state.is_file() else (hwm_state.parent / "hl_metamodel" / "state.json")
     )
+    eff_stat_arb_state = hwm_state.parent / "hl_stat_arb_paper" / "state.json"
     target_weights: dict[str, float] | None = None
-    if eff_metamodel_state.is_file():
+    if eff_metamodel_state.is_file() or eff_stat_arb_state.is_file():
         try:
-            mm_obj = json.loads(eff_metamodel_state.read_text(encoding="utf-8"))
-            if isinstance(mm_obj, dict) and isinstance(mm_obj.get("positions"), dict):
-                raw_targets = {
-                    str(c): float(p.get("hl_weight", 0.0) or 0.0)
-                    for c, p in mm_obj["positions"].items()
-                    if isinstance(p, dict) and abs(float(p.get("hl_weight", 0.0) or 0.0)) >= 1e-4
-                }
+            raw_targets = ex.resolve_executor_target_weights(
+                eff_metamodel_state,
+                None,
+                stat_arb_state_json=eff_stat_arb_state,
+            )
+            if raw_targets is not None:
+                raw_targets = {str(c): float(w) for c, w in raw_targets.items() if abs(float(w or 0.0)) >= 1e-4}
                 if meta:
                     raw_targets = {c: w for c, w in raw_targets.items() if c in meta and not meta[c].only_isolated}
                 if mm_coin_set:
