@@ -45,6 +45,8 @@ class CoinAttribution:
     adl_rank_score: float | None = None
     vw_mark_drift_bps: float | None = None  # fill px vs CURRENT mid (directional drift, not execution quality)
     markout_fills_used: int = 0
+    vw_deconfounded_markout_bps: float | None = None
+    vw_market_confounding_bps: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -90,6 +92,8 @@ class PostTradeAttribution:
     deposited_capital_usd: float = 0.0
     net_external_flow_usd: float | None = None
     account_return_pct: float = 0.0
+    vw_deconfounded_markout_bps: float | None = None
+    vw_market_confounding_bps: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         obs_utc = (
@@ -120,6 +124,7 @@ def fetch_markout_series(
     info_url: str = TESTNET_INFO_URL,
     now_ms: int | None = None,
     lookback_ms: int = MARKOUT_LOOKBACK_MS,
+    include_btc_benchmark: bool = False,
 ) -> dict[str, list[tuple[int, float]]]:
     """Fetch 1m candle closes ``[(close_time_ms, close)]`` per coin covering recent fills."""
     end_ms = int(now_ms if now_ms is not None else datetime.now(tz=timezone.utc).timestamp() * 1000)
@@ -130,6 +135,9 @@ def fetch_markout_series(
         t = int(_f(fl.get("time")))
         if coin and not _is_spot_fill_coin(coin) and t >= start_floor:
             first_by_coin[coin] = min(first_by_coin.get(coin, t), t)
+    if include_btc_benchmark and first_by_coin and "BTC" not in first_by_coin:
+        if any(c.upper() != "BTC" for c in first_by_coin):
+            first_by_coin["BTC"] = min(first_by_coin.values())
     out: dict[str, list[tuple[int, float]]] = {}
     for coin, t0 in first_by_coin.items():
         try:
@@ -174,6 +182,76 @@ def _markout_at_horizon_bps(
         return None
     sgn = 1.0 if side == "B" else -1.0
     return sgn * (fut - px) / px * 1e4
+
+
+def _lookup_benchmark_return_bps(
+    series: list[tuple[int, float]] | None,
+    fill_ms: int,
+    horizon_ms: int,
+) -> float | None:
+    """Unsigned benchmark return (bps) over ``[fill_ms, fill_ms + horizon_ms]`` from 1m closes."""
+    if not series or fill_ms <= 0:
+        return None
+    # Anchor p0 to the latest completed close at/before fill_ms (or first close within 60s after fill_ms)
+    lo0, hi0 = 0, len(series)
+    while lo0 < hi0:
+        mid = (lo0 + hi0) // 2
+        if series[mid][0] <= fill_ms:
+            lo0 = mid + 1
+        else:
+            hi0 = mid
+    idx0 = lo0 - 1
+    if idx0 >= 0 and fill_ms - series[idx0][0] <= 120_000:
+        p0 = series[idx0][1]
+    elif lo0 < len(series) and series[lo0][0] - fill_ms <= 60_000:
+        p0 = series[lo0][1]
+    else:
+        return None
+
+    target = fill_ms + horizon_ms
+    lo1, hi1 = 0, len(series)
+    while lo1 < hi1:
+        mid = (lo1 + hi1) // 2
+        if series[mid][0] < target:
+            lo1 = mid + 1
+        else:
+            hi1 = mid
+    if lo1 >= len(series):
+        return None
+    t1, p1 = series[lo1]
+    if p0 <= 0 or p1 <= 0 or t1 - target > 120_000:
+        return None
+    return (p1 - p0) / p0 * 1e4
+
+
+def _estimate_coin_btc_beta(
+    coin_series: list[tuple[int, float]] | None,
+    btc_series: list[tuple[int, float]] | None,
+) -> float:
+    """Estimate rolling 1m return beta of ``coin`` onto ``BTC`` (clamped to ``[0.0, 2.5]``)."""
+    if not coin_series or not btc_series or len(coin_series) < 6 or len(btc_series) < 6:
+        return 1.0
+    btc_map = {t: px for t, px in btc_series if px > 0}
+    c_rets: list[float] = []
+    b_rets: list[float] = []
+    for k in range(1, len(coin_series)):
+        t_prev, c0 = coin_series[k - 1]
+        t_cur, c1 = coin_series[k]
+        b0 = btc_map.get(t_prev)
+        b1 = btc_map.get(t_cur)
+        if b0 and b1 and c0 > 0 and c1 > 0 and 0 < (t_cur - t_prev) <= 120_000:
+            c_rets.append((c1 - c0) / c0)
+            b_rets.append((b1 - b0) / b0)
+    if len(b_rets) < 5:
+        return 1.0
+    b_mean = sum(b_rets) / len(b_rets)
+    c_mean = sum(c_rets) / len(c_rets)
+    var_b = sum((x - b_mean) ** 2 for x in b_rets)
+    if var_b <= 1e-14:
+        return 1.0
+    cov_cb = sum((c - c_mean) * (b - b_mean) for c, b in zip(c_rets, b_rets, strict=False))
+    beta = cov_cb / var_b
+    return max(0.0, min(2.5, beta)) if math.isfinite(beta) else 1.0
 
 
 def count_audit_actions(audit_log_path: Path | None, *, min_ts_ms: int | None = None) -> int:
@@ -497,7 +575,7 @@ def fetch_post_trade_snapshot(
         user_abstraction = ""
 
     try:
-        markout_series = fetch_markout_series(client, fills_list, info_url=info_url)
+        markout_series = fetch_markout_series(client, fills_list, info_url=info_url, include_btc_benchmark=True)
     except Exception:
         markout_series = {}
 
@@ -933,11 +1011,16 @@ def compute_post_trade_attribution(
     tot_realized = 0.0
     tot_mk_num = 0.0
     tot_mk_den = 0.0
+    tot_dmk_num = 0.0
+    tot_dmk_den = 0.0
+    tot_conf_num = 0.0
     tot_dr_num = 0.0
     tot_dr_den = 0.0
     mk_fills_used = 0
     perp_fills_count = 0
     fill_by_oid_vol: dict[int, float] = {}
+    btc_bench_series = markout_series.get("BTC")
+    beta_cache: dict[str, float] = {}
     usd_fee_tokens = {"", "USDC", "USD", "USDT", "USDT0", "USDH", "USDE"}
 
     for fl in fills:
@@ -969,6 +1052,7 @@ def compute_post_trade_attribution(
             {
                 "count": 0.0, "vol": 0.0, "maker_vol": 0.0, "fees": 0.0, "realized": 0.0,
                 "mk_num": 0.0, "mk_den": 0.0, "dr_num": 0.0, "dr_den": 0.0, "mk_n": 0.0,
+                "dmk_num": 0.0, "dmk_den": 0.0, "conf_num": 0.0,
             },
         )
         if "oid" in fl and fl["oid"] is not None:
@@ -997,8 +1081,9 @@ def compute_post_trade_attribution(
             tot_dr_den += notional
         # (b) True adverse-selection markout at a fixed horizon after the fill timestamp.
         if notional > 0:
+            f_ms = int(_f(fl.get("time")))
             mk_bps = _markout_at_horizon_bps(
-                markout_series.get(coin), int(_f(fl.get("time"))), px, side, MARKOUT_HORIZON_MS
+                markout_series.get(coin), f_ms, px, side, MARKOUT_HORIZON_MS
             )
             if mk_bps is not None:
                 st["mk_num"] += mk_bps * notional
@@ -1007,6 +1092,23 @@ def compute_post_trade_attribution(
                 tot_mk_num += mk_bps * notional
                 tot_mk_den += notional
                 mk_fills_used += 1
+                # (c) Causal market-deconfounded markout subtracting synchronous beta * BTC return
+                if btc_bench_series:
+                    if coin.upper() == "BTC":
+                        conf_bps: float | None = 0.0
+                    else:
+                        if coin not in beta_cache:
+                            beta_cache[coin] = _estimate_coin_btc_beta(markout_series.get(coin), btc_bench_series)
+                        btc_ret = _lookup_benchmark_return_bps(btc_bench_series, f_ms, MARKOUT_HORIZON_MS)
+                        conf_bps = (sgn * beta_cache[coin] * btc_ret) if btc_ret is not None else None
+                    if conf_bps is not None:
+                        dmk_bps = mk_bps - conf_bps
+                        st["dmk_num"] += dmk_bps * notional
+                        st["dmk_den"] += notional
+                        st["conf_num"] += conf_bps * notional
+                        tot_dmk_num += dmk_bps * notional
+                        tot_dmk_den += notional
+                        tot_conf_num += conf_bps * notional
 
     # Audit ALO order fill rate against local executor audit trail (window-aligned when userFills is truncated)
     audit_min_ts_ms: int | None = None
@@ -1124,6 +1226,8 @@ def compute_post_trade_attribution(
         c_fund = float(fund_by_coin.get(coin, 0.0))
         c_net = c_real + unreal + c_fund + c_fees
         c_mk = (float(fs["mk_num"]) / float(fs["mk_den"])) if fs.get("mk_den", 0.0) > 0 else None
+        c_dmk = (float(fs["dmk_num"]) / float(fs["dmk_den"])) if fs.get("dmk_den", 0.0) > 0 else None
+        c_conf = (float(fs["conf_num"]) / float(fs["dmk_den"])) if fs.get("dmk_den", 0.0) > 0 else None
         c_dr = (float(fs["dr_num"]) / float(fs["dr_den"])) if fs.get("dr_den", 0.0) > 0 else None
 
         per_coin.append(
@@ -1148,6 +1252,8 @@ def compute_post_trade_attribution(
                 adl_rank_score=adl_rank,
                 vw_mark_drift_bps=round(c_dr, 2) if c_dr is not None else None,
                 markout_fills_used=int(fs.get("mk_n", 0)),
+                vw_deconfounded_markout_bps=round(c_dmk, 2) if c_dmk is not None else None,
+                vw_market_confounding_bps=round(c_conf, 2) if c_conf is not None else None,
             )
         )
 
@@ -1310,6 +1416,8 @@ def compute_post_trade_attribution(
         deposited_capital_usd=round(eff_dep_cap, 4),
         net_external_flow_usd=persisted_net_flow,
         account_return_pct=round(acct_ret_pct, 4),
+        vw_deconfounded_markout_bps=round(tot_dmk_num / tot_dmk_den, 2) if tot_dmk_den > 0 else None,
+        vw_market_confounding_bps=round(tot_conf_num / tot_dmk_den, 2) if tot_dmk_den > 0 else None,
     )
 
 
@@ -1317,6 +1425,8 @@ def format_attribution_markdown(attr: PostTradeAttribution) -> str:
     ts = datetime.fromtimestamp(attr.observed_at_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     fill_rate_txt = f"{attr.real_alo_fill_rate_pct:.1f}% ({attr.audit_orders_filled}/{attr.audit_orders_placed})" if attr.real_alo_fill_rate_pct is not None else "—"
     mk_txt = f"{attr.vw_markout_bps:+.2f} б.п." if attr.vw_markout_bps is not None else "—"
+    if attr.vw_deconfounded_markout_bps is not None:
+        mk_txt = f"{mk_txt} (очищ. от BTC: {attr.vw_deconfounded_markout_bps:+.2f} б.п.)"
     min_liq_txt = f"{attr.min_liq_distance_pct:.1f}%" if attr.min_liq_distance_pct is not None else "нет (cross/flat)"
 
     lines = [
@@ -1366,6 +1476,8 @@ def format_attribution_telegram_rich_html(attr: PostTradeAttribution, *, max_row
     pnl_dot = "🟢" if attr.net_attributed_pnl_usd >= 0 else "🔴"
     fill_txt = f"{attr.real_alo_fill_rate_pct:.0f}% ({attr.audit_orders_filled}/{attr.audit_orders_placed})" if attr.real_alo_fill_rate_pct is not None else "—"
     mk_txt = f"{attr.vw_markout_bps:+.1f} б.п." if attr.vw_markout_bps is not None else "—"
+    if attr.vw_deconfounded_markout_bps is not None:
+        mk_txt = f"{mk_txt} (ex-BTC {attr.vw_deconfounded_markout_bps:+.1f} б.п.)"
 
     parts = [
         f"<h1>🧾 Атрибуция сделок Testnet · {html.escape(date_str)}</h1>",
