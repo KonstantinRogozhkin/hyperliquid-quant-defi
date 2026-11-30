@@ -2799,3 +2799,67 @@ def format_testnet_telegram_rich_html(
 
     parts.append("<footer>Hyperliquid Testnet (mock USDC) · post-only ALO · реальные деньги не используются</footer>")
     return "".join(parts)
+
+
+def stat_arb_state_to_target_weights(stat_arb_state_json: Path) -> dict[str, float]:
+    """Build zero-beta per-coin target weights from open Stat-Arb paper pairs (netting shared legs)."""
+    if not stat_arb_state_json.is_file():
+        return {}
+    st = json.loads(stat_arb_state_json.read_text(encoding="utf-8"))
+    equity = float(st.get("equity_usd") or 0.0)
+    if equity <= 0.0 or not math.isfinite(equity):
+        return {}
+    net_usd: dict[str, float] = {}
+    for pos in (st.get("positions") or {}).values():
+        if not isinstance(pos, dict):
+            continue
+        coin_a = str(pos.get("coin_a") or "").strip()
+        coin_b = str(pos.get("coin_b") or "").strip()
+        sign_a = float(pos.get("sign_a") or 1.0)
+        ntl_a = abs(float(pos.get("notional_a_usd") or 0.0))
+        ntl_b = abs(float(pos.get("notional_b_usd") or 0.0))
+        if coin_a and ntl_a > 0.0:
+            net_usd[coin_a] = net_usd.get(coin_a, 0.0) + sign_a * ntl_a
+        if coin_b and ntl_b > 0.0:
+            net_usd[coin_b] = net_usd.get(coin_b, 0.0) - sign_a * ntl_b
+    return {c: round(v / equity, 6) for c, v in net_usd.items() if abs(v / equity) >= 1e-4}
+
+
+def resolve_executor_target_weights(
+    state_json: Path | None,
+    targets_str: str | None,
+    *,
+    signal_source: str | None = None,
+    stat_arb_state_json: Path | None = None,
+) -> dict[str, float]:
+    """Resolve per-coin executor target weights from explicit CLI override, Stat-Arb pairs, or Metamodel state."""
+    if targets_str:
+        out: dict[str, float] = {}
+        for part in targets_str.split(","):
+            if "=" not in part:
+                continue
+            coin, w = part.split("=", 1)
+            out[coin.strip()] = float(w.strip())
+        return out
+
+    eff_src = (
+        signal_source.strip().lower()
+        if signal_source and signal_source.strip()
+        else os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "").strip().lower()
+    )
+    if not eff_src:
+        eff_src = "stat_arb" if (stat_arb_state_json is not None and stat_arb_state_json.is_file()) else "metamodel"
+
+    if eff_src == "stat_arb":
+        if stat_arb_state_json is None:
+            raise ValueError("stat_arb_state_json is required when signal_source='stat_arb'")
+        return stat_arb_state_to_target_weights(stat_arb_state_json)
+
+    if state_json is not None and state_json.is_file():
+        st = json.loads(state_json.read_text(encoding="utf-8"))
+        return {
+            coin: float(p.get("hl_weight", 0.0))
+            for coin, p in (st.get("positions") or {}).items()
+            if isinstance(p, dict) and abs(float(p.get("hl_weight", 0.0))) >= 1e-4
+        }
+    raise ValueError(f"no target weights: {state_json} not found and --targets not given")

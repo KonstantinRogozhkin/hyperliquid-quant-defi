@@ -35,7 +35,7 @@ def main(
     enable_idle_sleeve_lending_sweep: bool = typer.Option(True, help="Sweep undeployed flat-sleeve cash into Tier-0 Lending (Morpho/Felix)"),
     idle_sleeve_sweep_fraction: float = typer.Option(0.75, help="Fraction of undeployed sleeve cash swept into reserves"),
     idle_sleeve_max_deployed_frac: float = typer.Option(0.50, help="Sweep undeployed cash from sleeves with deployed_frac < threshold"),
-    max_idle_reserve_weight: float = typer.Option(0.55, help="Max total reserve weight when sweeping idle sleeve cash"),
+    max_idle_reserve_weight: float = typer.Option(0.65, help="Max total reserve weight when sweeping idle sleeve cash"),
     enforce_readiness_caps: bool = typer.Option(False, help="Enforce 6-axis Readiness Score tier caps (Observation 0%, Sandbox 10%, Curated Core 35%)"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:

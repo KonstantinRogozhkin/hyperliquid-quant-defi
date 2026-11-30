@@ -150,8 +150,8 @@ class AutopilotConfig:
     enable_idle_sleeve_hlp_sweep: bool = False
     enable_idle_sleeve_lending_sweep: bool = False
     idle_sleeve_sweep_fraction: float = 0.50
-    idle_sleeve_max_deployed_frac: float = 0.15  # Sweep undeployed cash from sleeves with deployed_frac < threshold
-    max_idle_reserve_weight: float = 0.35
+    idle_sleeve_max_deployed_frac: float = 0.50  # Sweep undeployed cash from sleeves with deployed_frac < threshold
+    max_idle_reserve_weight: float = 0.65
     enforce_readiness_caps: bool = False
     max_mm_sleeve_weight: float = 0.15
     min_mm_fills_for_alloc: int = 10
@@ -969,7 +969,10 @@ def compute_autopilot_target_weights(
     total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"]
     if idle_sweep_on and total_res_now < cfg.max_idle_reserve_weight:
         room = max(0.0, cfg.max_idle_reserve_weight - total_res_now)
-        for n in list(mn_weights.keys()):
+        for n in sorted(
+            mn_weights.keys(),
+            key=lambda k: max(0.0, min(1.0, _f(sleeves.get(k, {}).get("deployed_frac"), 1.0))),
+        ):
             if room <= 1e-6:
                 break
             dep_f = max(0.0, min(1.0, _f(sleeves.get(n, {}).get("deployed_frac"), 1.0)))
