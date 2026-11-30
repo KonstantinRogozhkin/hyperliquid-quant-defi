@@ -33,6 +33,23 @@ def _sf(raw: Any, default: float = 0.0) -> float:
     return val if math.isfinite(val) else default
 
 
+def estimate_concave_impact_bps(
+    order_usd: float,
+    top5_depth_usd: float,
+    *,
+    sigma_bps: float = 15.0,
+    eta: float = 0.5,
+) -> float:
+    """Estimate nonlinear concave exit/entry price impact ``sigma_bps * (Q / depth5) ** eta`` (bps)."""
+    q = max(0.0, _sf(order_usd, 0.0))
+    d = max(0.0, _sf(top5_depth_usd, 0.0))
+    if q <= 0.0 or d <= 0.0:
+        return 0.0
+    eff_eta = min(0.85, max(0.35, _sf(eta, 0.5)))
+    sig = max(0.0, _sf(sigma_bps, 15.0))
+    return round(min(500.0, sig * ((q / d) ** eff_eta)), 3)
+
+
 def _read_json(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -2515,6 +2532,8 @@ def build_payback_payload(
                 "max_entry_oracle_dev_pct": 1.0,
                 "max_alt_coin_weight_pct": 8.0,
                 "max_exit_oracle_collar_pct": 3.0,
+                "concave_impact_eta": 0.5,
+                "concave_impact_at_min_depth_bps": estimate_concave_impact_bps(50.0, 250.0),
             },
             "recent_blocked_coins": sorted(set(recent_thin_blocked + recent_oracle_blocked)),
         },
