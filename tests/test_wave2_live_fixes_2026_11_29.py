@@ -144,10 +144,23 @@ def test_payback_pair_hours_fallback_and_true_reason_plus_deployed_notional(tmp_
     assert deal["hours_held"] == pytest.approx(5.0)
     assert deal["reason"] == "stop_z(3.6)"
 
-    # 2. Deployed notional for metamodel and testnet_alo_live
+    # 2. Deployed notional for metamodel (ticks.parquet & positions weights) and testnet_alo_live
     mm_dir = tmp_path / "hl_metamodel"
     mm_dir.mkdir(parents=True)
-    (mm_dir / "state.json").write_text(json.dumps({"equity_usd": 100_000.0, "gross_hl": 0.45, "gross_cex": 0.22}))
+    (mm_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 100_000.0,
+                "positions": {
+                    "BTC": {"hl_weight": 0.25, "cex_weight": -0.12},
+                    "ETH": {"hl_weight": -0.20, "cex_weight": 0.10},
+                },
+            }
+        )
+    )
+    pd.DataFrame([{"ts_ms": t0, "gross_hl": 0.45, "gross_cex": 0.22}]).to_parquet(
+        mm_dir / "ticks.parquet", index=False
+    )
     _, mm_cap = ar.compute_strategy_readiness_and_capacity(tmp_path, {"id": "metamodel", "equity_usd": 100_000.0, "days_tracked": 3})
     assert mm_cap["deployed_notional_usd"] == pytest.approx(67_000.0)
     assert mm_cap["deployed_utilization_pct"] == pytest.approx(67.0)
