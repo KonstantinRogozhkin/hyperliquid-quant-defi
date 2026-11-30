@@ -3,10 +3,11 @@
 Полноценный прототип пассивного двустороннего маркет-мейкера на **Hyperliquid Testnet** с масштабно-инвариантной формулировкой Avellaneda–Stoikov (2008) / GLFT, эмпирической калибровкой интенсивности прихода ордеров $\kappa$ на реальных тиках и субсекундным WebSocket-потоком.
 
 **Файлы:**
-- Движок, калибровка и WS-цикл: `src/hl_quant/hl_mm_avellaneda_stoikov.py`
-- CLI живой сессии / реплея: `scripts/analytics/run_hl_mm_testnet.py`
-- CLI калибровки $(\gamma, \kappa)$: `scripts/analytics/run_hl_mm_calibration.py`
-- Тесты: `tests/test_hl_mm_avellaneda_stoikov.py`
+- Движок, калибровка, логит-котирование исходов и WS-цикл: `src/hl_quant/hl_mm_avellaneda_stoikov.py`
+- Pure-NumPy `T-KAN` сплайновый прогнозатор `+5s` LOB и монитор `alpha decay`: `src/hl_quant/hl_lob_tkan.py`
+- CLI живой сессии / реплея / paper-очереди: `scripts/analytics/run_hl_mm_testnet.py`, `scripts/analytics/run_hl_mm_paper_tick.py`
+- CLI калибровки $(\gamma, \kappa, \kappa_{\text{non-adv}})$: `scripts/analytics/run_hl_mm_calibration.py`
+- Тесты: `tests/test_hl_mm_avellaneda_stoikov.py`, `tests/test_q4_2026_w1_mm_impact.py`, `tests/test_q4_2026_w3_boros_tkan_attr.py`
 - Отчёт калибровки и сравнения прогонов: `docs/reports/2026-11-26/hl_mm_ws_calibration.md`
 
 ---
@@ -88,3 +89,18 @@ flowchart LR
 - **Бенчмарк горячего пути:** `p50 = 5.62 мкс`, `p95 = 5.83 мкс`, `p99 = 6.67 мкс` (`175 088` тиков/сек).
 
 - **`:00` Hourly Funding-Unwind Overlay (`compute_funding_settlement_overlay_bps`):** на основе 17-дневного OOS-исследования (17 874 расчёта) в окне `:59→:05` UTC на монетах с `|APR| >= 25%` котировки MM автоматически смещаются на `−2.5 б.п.` без дополнительных комиссий.
+
+---
+
+## Обновления v3 (осень 2026 · `q-fin.TR`)
+
+1. **Разделение `adverse` и `non-adverse` исполнений (*Lalor & Swishchuk*, `arXiv:2409.12721v2`):**
+   - `calibrate_as_arrival_intensity` разделяет пробои стакана на направленные сносы (`adverse_drift >= 1.5 б.п.`) и нетоксичные касания очереди, возвращая `kappa_non_adverse_per_bp`, `arrival_a_non_adverse_per_sec` и `adverse_fill_share`.
+   - `run_mm_paper_queue_tick` (`strict_adverse_fills=True`) исключает ложный сбор двойного спреда (`fills_delta = 2`) на трендовых движениях `scaled_move_bps >= half_sp_bps`, начисляя строго одно токсичное исполнение со знаком против импульса.
+   - `simulate_avellaneda_stoikov_on_l2(..., queue_aware_adverse_fills=True)` отслеживает объём перед нашей заявкой (`queue_ahead_sz`) на уровне BBO.
+2. **Непрерывная асимметрия информированного потока (*Broker-Trader Game*, окт. 2026):**
+   - `OrderFlowToxicityEstimator.signed_vpin` + `compute_informed_flow_surcharge` вычисляют долю токсичного потока $\alpha_{\text{tox}} \in [0, 0.80]$ и премию $\frac{\alpha_{\text{tox}}}{1 - \alpha_{\text{tox}}}\mathbb{E}[\Delta S_{\text{adv}}]$, расширяя уязвимую котировку сильнее и оставляя сторону разгрузки инвентаря ближе к BBO.
+3. **Pure-NumPy `T-KAN` (`hl_lob_tkan.py`, *Makinde*, `arXiv:2601.02310`):**
+   - Кусочно-линейный сплайновый слой Колмогорова–Арнольда `TemporalKANSplineForecaster` над каузальными лагами стакана (`p50 = 7.46 мкс` на CPU, нулевые внешние ML-зависимости) подаёт нелинейный наклон `tkan_tilt_bps` в `compute_as_quotes` под защитой онлайн-гейта `RollingAlphaDecayMonitor` (автозатухание веса при деградации `+5s` IC).
+4. **Котирование ограниченных исходов `[0, 1]` (`compute_logit_outcome_quotes`, `arXiv:2607.17991`):**
+   - Переводит вероятности $p \in (0.001, 0.999)$ в логит $x = \ln\frac{p}{1-p}$, учитывая якобиан сжатия спреда $p(1-p)$ у границ и скачкообразный риск экспирации $\lambda_{\text{jump}} \sqrt{T_{\text{ref}} / (T - t)}$.

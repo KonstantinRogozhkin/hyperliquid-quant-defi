@@ -1,0 +1,42 @@
+---
+name: hl-live-desk-and-observability
+description: >-
+  Guides changes to the FastAPI read-only & SIWE backend, 4-workspace React/Vite/TypeScript
+  Live Desk SPA (Simple/PRO, Real/Demo, Live Account, Sandbox), OpenMetrics telemetry, and
+  Grafana/Prometheus assets. Use when editing src/hl_quant/api/app.py, src/hl_quant/live_desk.py,
+  src/hl_quant/metrics.py, frontend/, or docs/grafana/.
+---
+
+# Live Desk SPA, FastAPI Backend & Observability
+
+## Architecture & Security Boundaries
+
+1. **Zero Secrets in `backend` and `frontend`:**
+   - `backend` (`src/hl_quant/api/app.py`) mounts `/app/data:ro` read-only and never receives wallet private keys or Telegram tokens.
+   - MetaMask **SIWE** (`src/hl_quant/live_desk.py`, `/api/v1/auth/*`, `/api/v1/live/account`) verifies EIP-191 wallet signatures solely to read public Hyperliquid clearinghouse/fill state for the signed-in user's address — never request signing of Hyperliquid L1 trading actions or private keys.
+2. **Artifact Freshness SLAs (`ARTIFACT_SLA_MINUTES`):**
+   - Every scheduled job's output artifact has an explicit staleness SLA in `src/hl_quant/api/app.py` (4h jobs require `>= 300` min SLA to absorb jitter/retries without false stale alarms). Whenever adding a new job in `src/hl_quant/scheduler.py`, register its artifact SLA in `app.py` and gauge in `src/hl_quant/metrics.py`.
+3. **4-Workspace React/TS SPA (`frontend/`):**
+   - Preserve the 4 human-centric workspaces (`Portfolio`, `Strategies`, `Live Account`, `Analytics & Risk`) plus dual view toggles: **`Simple / PRO`** progressive complexity and **`Real / Demo`** data source clarity.
+   - Keep observation-only / negative-expectancy research sleeves (such as the `5.0 bps` 6-family metamodel) isolated inside the **Sandbox** section (`tests/test_experiments_separation.py`) so headline portfolio KPIs only aggregate capital-eligible sleeves.
+   - Maintain complete **EN + RU** localization parity in `frontend/src/i18n.ts` (`src/__tests__/i18n.test.ts` enforces matching keys).
+4. **Prometheus & Grafana Sync (`docs/grafana/`):**
+   - Never hand-edit `docs/grafana/hyperliquid_quant_defi_dashboard.json` without updating its generator `scripts/ops/build_grafana_dashboard.py`.
+   - Every PromQL metric referenced in `hyperliquid_quant_defi_dashboard.json`, `prometheus_alerts.yml`, or `grafana_alert_rules.yml` must be emitted by `src/hl_quant/metrics.py` (`tests/test_grafana_assets.py` enforces 100% parity).
+
+## Standard Update Procedure
+
+1. Update backend payload / metrics in `src/hl_quant/api/app.py` and `src/hl_quant/metrics.py` (keeping new JSON fields backward-compatible with defaults).
+2. If Grafana panels or alerts change, edit `scripts/ops/build_grafana_dashboard.py` and run:
+   ```bash
+   .venv/bin/python scripts/ops/build_grafana_dashboard.py
+   ```
+3. Update TypeScript interfaces in `frontend/src/types.ts`, EN/RU strings in `frontend/src/i18n.ts`, and workspace components in `frontend/src/components/`.
+4. Verify all backend, Grafana, and frontend checks before opening a PR:
+   ```bash
+   make lint
+   .venv/bin/pytest -q tests/test_api_app.py tests/test_metrics.py tests/test_grafana_assets.py \
+     tests/test_live_desk_siwe.py tests/test_experiments_separation.py
+   make frontend-test
+   make frontend-build
+   ```
