@@ -53,6 +53,7 @@ def test_testnet_executor_loads_stat_arb_targets_from_reusable_module_and_data_d
                 "positions": {
                     "HYPE/SOL": {"coin_a": "HYPE", "coin_b": "SOL", "sign_a": -1.0, "notional_a_usd": 10_000.0, "notional_b_usd": 10_000.0},
                     "SOL/SUI": {"coin_a": "SOL", "coin_b": "SUI", "sign_a": -1.0, "notional_a_usd": 10_000.0, "notional_b_usd": 10_000.0},
+                    "kPEPE/DOGE": {"coin_a": "kPEPE", "coin_b": "DOGE", "sign_a": 1.0, "notional_a_usd": 5_000.0, "notional_b_usd": 5_000.0},
                 },
             }
         ),
@@ -63,7 +64,7 @@ def test_testnet_executor_loads_stat_arb_targets_from_reusable_module_and_data_d
     mm_path.write_text(json.dumps({"positions": {"SKY": {"hl_weight": 0.15}}}), encoding="utf-8")
 
     targets = ex.resolve_executor_target_weights(mm_path, None, stat_arb_state_json=sa_path)
-    assert targets == {"HYPE": -0.1, "SUI": 0.1}
+    assert targets == {"HYPE": -0.1, "SUI": 0.1, "kPEPE": 0.05, "DOGE": -0.05}
 
     mm_targets = ex.resolve_executor_target_weights(
         mm_path, None, signal_source="metamodel", stat_arb_state_json=sa_path

@@ -2813,8 +2813,8 @@ def stat_arb_state_to_target_weights(stat_arb_state_json: Path) -> dict[str, flo
     for pos in (st.get("positions") or {}).values():
         if not isinstance(pos, dict):
             continue
-        coin_a = str(pos.get("coin_a") or "").strip().upper()
-        coin_b = str(pos.get("coin_b") or "").strip().upper()
+        coin_a = str(pos.get("coin_a") or "").strip()
+        coin_b = str(pos.get("coin_b") or "").strip()
         sign_a = float(pos.get("sign_a") or 1.0)
         ntl_a = abs(float(pos.get("notional_a_usd") or 0.0))
         ntl_b = abs(float(pos.get("notional_b_usd") or 0.0))
