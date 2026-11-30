@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import time
 from typing import Any
 
 from eth_account import Account
@@ -495,7 +496,24 @@ def test_api_non_ascii_headers_stateless_siwe_flood_arb_cache_and_sentinels(
     assert len(det["positions"]) == 1 and det["positions"][0]["coin"] == "ETH"
 
     # 5. Every bootstrap-eligible read-only job in WorkerScheduler has a bootstrap sentinel
-    ws = sched.WorkerScheduler(data_dir=tmp_path, telegram_enabled=False)
+    #    and bootstrap executes upstream dependencies before downstream dependents without self-deadlock!
+    ran_scripts: list[str] = []
+    ws = sched.WorkerScheduler(
+        data_dir=tmp_path / "boot_ws",
+        telegram_enabled=False,
+        runner=lambda cmd, _env, _to: (ran_scripts.append(Path(cmd[1]).name) or 0),
+    )
     for j in ws.jobs:
         if j.bootstrap_eligible and j.readonly:
             assert ws._bootstrap_sentinel_for(j.name) is not None, f"Missing sentinel for {j.name}"
+    t_boot0 = time.monotonic()
+    ws.run_bootstrap_readonly()
+    assert (time.monotonic() - t_boot0) < 2.0
+    idx_auto = ran_scripts.index("run_hl_autopilot_tick.py")
+    for upstream_script in (
+        "run_hl_stat_arb_paper_tick.py",
+        "run_hl_cex_dex_paper_tick.py",
+        "run_hl_frontier_persistence_tick.py",
+        "run_hl_hip3_paper_tick.py",
+    ):
+        assert ran_scripts.index(upstream_script) < idx_auto

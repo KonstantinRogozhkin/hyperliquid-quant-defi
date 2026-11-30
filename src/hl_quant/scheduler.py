@@ -528,6 +528,45 @@ def build_job_specs() -> list[JobSpec]:
             has_required_credentials=_default_enabled,
         ),
         JobSpec(
+            name="stat_arb_paper",
+            description="Zero-Beta HyperCore Pairs Mean-Reversion Stat-Arb Paper Tick (hourly :29)",
+            cron_expr="29 * * * *",
+            minutes=(29,),
+            hours=None,
+            timeout_s=120,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_stat_arb_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="hlp_delta_hedge",
+            description="HLP Vault Live Net Directional Delta-Hedge Analyzer (4h :31)",
+            cron_expr="31 */4 * * *",
+            minutes=(31,),
+            hours=four_hour,
+            timeout_s=90,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_hlp_delta_hedge_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="mm_paper_queue",
+            description="Passive Avellaneda-Stoikov MM L2 Paper Queue Tick (15m :11)",
+            cron_expr="11-59/15 * * * *",
+            minutes=(11, 26, 41, 56),
+            hours=None,
+            timeout_s=60,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_mm_paper_queue_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
             name="hyperevm_defi_scan",
             description="HyperEVM Chain 999 L1Read + V3 Depth + HLP Scan (4h :32)",
             cron_expr="32 */4 * * *",
@@ -622,32 +661,6 @@ def build_job_specs() -> list[JobSpec]:
             has_required_credentials=_testnet_attr_enabled,
         ),
         JobSpec(
-            name="stat_arb_paper",
-            description="Zero-Beta HyperCore Pairs Mean-Reversion Stat-Arb Paper Tick (hourly :29)",
-            cron_expr="29 * * * *",
-            minutes=(29,),
-            hours=None,
-            timeout_s=120,
-            readonly=True,
-            bootstrap_eligible=True,
-            build_command=_stat_arb_paper_cmd,
-            is_enabled=_default_enabled,
-            has_required_credentials=_default_enabled,
-        ),
-        JobSpec(
-            name="hlp_delta_hedge",
-            description="HLP Vault Live Net Directional Delta-Hedge Analyzer (4h :31)",
-            cron_expr="31 */4 * * *",
-            minutes=(31,),
-            hours=four_hour,
-            timeout_s=90,
-            readonly=True,
-            bootstrap_eligible=True,
-            build_command=_hlp_delta_hedge_cmd,
-            is_enabled=_default_enabled,
-            has_required_credentials=_default_enabled,
-        ),
-        JobSpec(
             name="testnet_reconciliation",
             description="Read-only Testnet ledger-vs-exchange reconciliation monitor (15m :09)",
             cron_expr="9-59/15 * * * *",
@@ -659,19 +672,6 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_reconciliation_cmd,
             is_enabled=_testnet_attr_enabled,
             has_required_credentials=_testnet_attr_enabled,
-        ),
-        JobSpec(
-            name="mm_paper_queue",
-            description="Passive Avellaneda-Stoikov MM L2 Paper Queue Tick (15m :11)",
-            cron_expr="11-59/15 * * * *",
-            minutes=(11, 26, 41, 56),
-            hours=None,
-            timeout_s=60,
-            readonly=True,
-            bootstrap_eligible=True,
-            build_command=_mm_paper_queue_cmd,
-            is_enabled=_default_enabled,
-            has_required_credentials=_default_enabled,
         ),
     ]
 
@@ -1180,6 +1180,31 @@ class WorkerScheduler:
                 return True
             return str((self._state.get(dep_name) or {}).get("state") or "") == "running"
 
+    def _dependency_names_for(self, job_name: str) -> tuple[str, ...]:
+        dep = self._job_dependencies.get(job_name)
+        if dep is None:
+            return ()
+        if (
+            isinstance(dep, tuple)
+            and len(dep) == 2
+            and isinstance(dep[1], (int, float))
+            and not isinstance(dep[1], bool)
+        ):
+            raw_names = dep[0]
+            return (raw_names,) if isinstance(raw_names, str) else tuple(str(x) for x in raw_names)
+        if isinstance(dep, (tuple, list)):
+            return tuple(str(x) for x in dep)
+        return ()
+
+    def _dependency_depth(self, job_name: str, _visiting: frozenset[str] = frozenset()) -> int:
+        if job_name in _visiting:
+            return 0
+        deps = self._dependency_names_for(job_name)
+        if not deps:
+            return 0
+        nxt = _visiting | {job_name}
+        return 1 + max(self._dependency_depth(d, nxt) for d in deps)
+
     def _wait_for_dependency(self, job_name: str) -> bool:
         dep = self._job_dependencies.get(job_name)
         if dep is None:
@@ -1589,6 +1614,7 @@ class WorkerScheduler:
                 heavy_jobs.append(job)
             else:
                 fast_jobs.append(job)
+        fast_jobs.sort(key=lambda j: self._dependency_depth(j.name))
         all_jobs = [*fast_jobs, *heavy_jobs]
         if not all_jobs:
             return
@@ -1655,7 +1681,7 @@ class WorkerScheduler:
                 self._last_slot_run[job.name] = slot_key
                 seen_jobs_this_poll.add(job.name)
                 due.append((slot_dt, job, slot_key))
-        due.sort(key=lambda item: (item[0], 1 if item[1].name in self._job_dependencies else 0))
+        due.sort(key=lambda item: (item[0], self._dependency_depth(item[1].name)))
         return [(job, slot_key) for _, job, slot_key in due]
 
     def tick_minute(self, now_utc: datetime) -> list[str]:
