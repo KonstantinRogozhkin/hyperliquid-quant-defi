@@ -554,7 +554,7 @@ export interface PaybackStrategyRow {
   eta_breakeven_days: number | null;
   eta_breakeven_date_utc: string | null;
   eta_target_mode_days: number | null;
-  status_code: "in_profit" | "recovering" | "in_cash_waiting" | "churn_exceeds_carry" | string;
+  status_code: "in_profit" | "recovering" | "active_positions" | "in_cash_waiting" | "churn_exceeds_carry" | string;
   status_en: string;
   status_ru: string;
   history: PaybackHistoryPoint[];

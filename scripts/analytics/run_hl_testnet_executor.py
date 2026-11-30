@@ -212,7 +212,7 @@ def main(
         None, help="Comma-separated coins owned by the MM on this address (default: env HL_MM_COINS)"
     ),
     onchain_events_json: Path = typer.Option(
-        ROOT / "data/paper/hl_onchain_events/latest.json",
+        ROOT / "data/paper/hl_onchain_events/latest_snapshot.json",
         help="Onchain events snapshot JSON; H6-stressed coins are blocked from new entries",
     ),
 ) -> None:

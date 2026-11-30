@@ -10,6 +10,7 @@ from hl_quant import hl_analytics_risk as ar
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_payback as pb
 from hl_quant import hl_testnet_executor as ex
+from hl_quant import scheduler as sched
 from scripts.analytics import run_hl_testnet_executor as rte
 
 
@@ -143,3 +144,10 @@ def test_payback_stat_arb_active_positions_not_marked_in_cash_waiting(tmp_path: 
     )
     by_id = {s["strategy_id"]: s for s in payload["strategies"]}
     assert by_id["stat_arb_paper"]["status_code"] == "active_positions"
+
+
+def test_scheduler_testnet_executor_uses_latest_snapshot_json(tmp_path: Path) -> None:
+    jobs = {j.name: j for j in sched.build_job_specs()}
+    cmd = jobs["testnet_executor"].build_command(tmp_path, tmp_path / "data", False)
+    idx = cmd.index("--onchain-events-json")
+    assert cmd[idx + 1].endswith("paper/hl_onchain_events/latest_snapshot.json")

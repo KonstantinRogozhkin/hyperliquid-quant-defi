@@ -185,7 +185,7 @@ def build_job_specs() -> list[JobSpec]:
             "--mm-audit-log",
             str(data_dir / "paper/hl_mm_testnet/mm_audit.jsonl"),
             "--onchain-events-json",
-            str(data_dir / "paper/hl_onchain_events/latest.json"),
+            str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
             "--execute-testnet",
             "--max-child-usd",
             os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
