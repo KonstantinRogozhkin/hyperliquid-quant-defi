@@ -93,6 +93,29 @@ def _load_stat_arb_targets(stat_arb_state_json: Path) -> dict[str, float]:
     return {c: round(v / equity, 6) for c, v in net_usd.items() if abs(v / equity) >= 1e-4}
 
 
+def _load_h6_stressed_coins(onchain_events_json: Path | None) -> set[str]:
+    """Return coins flagged with H6 mark/oracle or crowded-funding stress (block new entries)."""
+    if onchain_events_json is None or not onchain_events_json.is_file():
+        return set()
+    try:
+        doc = json.loads(onchain_events_json.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    if not isinstance(doc, dict):
+        return set()
+    out: set[str] = set()
+    for ev in doc.get("h6_events") or []:
+        if not isinstance(ev, dict):
+            continue
+        coin = str(ev.get("coin") or "").strip()
+        if not coin:
+            continue
+        stress_type = str(ev.get("stress_type") or "").strip().upper()
+        if bool(ev.get("alert")) or stress_type in ("CROWDED_FUNDING_BASIS", "ORACLE_DECOUPLING"):
+            out.add(coin)
+    return out
+
+
 def _load_targets(
     state_json: Path | None,
     targets_str: str | None,
@@ -151,11 +174,11 @@ def main(
     ),
     max_entry_spread_bps: float | None = typer.Option(
         None,
-        help="Max BBO spread (bps) allowed when opening new exposure (default: HL_TESTNET_MAX_ENTRY_SPREAD_BPS or 45.0; 0 disables)",
+        help="Max BBO spread (bps) allowed when opening new exposure (default: HL_TESTNET_MAX_ENTRY_SPREAD_BPS or 35.0; 0 disables)",
     ),
     min_entry_top5_depth_usd: float | None = typer.Option(
         None,
-        help="Min top-5 L2 USD depth per side required for new entries (default: HL_TESTNET_MIN_TOP5_DEPTH_USD or 250.0)",
+        help="Min top-5 L2 USD depth per side required for new entries (default: HL_TESTNET_MIN_TOP5_DEPTH_USD or 1000.0)",
     ),
     min_entry_depth_order_mult: float = typer.Option(
         5.0,
@@ -163,11 +186,11 @@ def main(
     ),
     max_entry_oracle_dev_pct: float | None = typer.Option(
         None,
-        help="Max book-mid deviation (%) from oracle allowed for new entries (default: HL_TESTNET_MAX_ORACLE_DEV_PCT or 1.0)",
+        help="Max book-mid deviation (%) from oracle allowed for new entries (default: HL_TESTNET_MAX_ORACLE_DEV_PCT or 0.5)",
     ),
     max_alt_coin_weight: float | None = typer.Option(
         None,
-        help="Max single-coin weight for non-major altcoins outside BTC/ETH/SOL/HYPE (default: HL_TESTNET_MAX_ALT_WEIGHT or 0.08)",
+        help="Max single-coin weight for non-major altcoins outside BTC/ETH/SOL/HYPE (default: HL_TESTNET_MAX_ALT_WEIGHT or 0.05)",
     ),
     max_exit_oracle_collar_pct: float | None = typer.Option(
         None,
@@ -187,6 +210,10 @@ def main(
     ),
     mm_coins: str | None = typer.Option(
         None, help="Comma-separated coins owned by the MM on this address (default: env HL_MM_COINS)"
+    ),
+    onchain_events_json: Path = typer.Option(
+        ROOT / "data/paper/hl_onchain_events/latest.json",
+        help="Onchain events snapshot JSON; H6-stressed coins are blocked from new entries",
     ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
@@ -217,22 +244,22 @@ def main(
     eff_spread_bps = (
         max_entry_spread_bps
         if max_entry_spread_bps is not None
-        else _env_float("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", 45.0)
+        else _env_float("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", 35.0)
     )
     eff_top5_depth_usd = (
         min_entry_top5_depth_usd
         if min_entry_top5_depth_usd is not None
-        else _env_float("HL_TESTNET_MIN_TOP5_DEPTH_USD", 250.0)
+        else _env_float("HL_TESTNET_MIN_TOP5_DEPTH_USD", 1_000.0)
     )
     eff_oracle_dev_pct = (
         max_entry_oracle_dev_pct
         if max_entry_oracle_dev_pct is not None
-        else _env_float("HL_TESTNET_MAX_ORACLE_DEV_PCT", 1.0)
+        else _env_float("HL_TESTNET_MAX_ORACLE_DEV_PCT", 0.5)
     )
     eff_alt_weight = (
         max_alt_coin_weight
         if max_alt_coin_weight is not None
-        else _env_float("HL_TESTNET_MAX_ALT_WEIGHT", 0.08)
+        else _env_float("HL_TESTNET_MAX_ALT_WEIGHT", 0.05)
     )
     eff_exit_collar_pct = (
         max_exit_oracle_collar_pct
@@ -429,6 +456,7 @@ def main(
                     hwm_state, hwm, net_external_flow_usd=cur_net_flow, last_equity_usd=oracle_eq
                 )
     eff_audit_log = audit_log if audit_log is not None else ((hwm_state.parent / "hl_testnet_audit.jsonl") if execute_testnet else None)
+    h6_blocked = _load_h6_stressed_coins(onchain_events_json)
     result = ex.execute_rebalance_cycle(
         account,
         valid_targets,
@@ -448,6 +476,7 @@ def main(
         oracle_equity_usd=oracle_eq,
         capital_base_usd=capital_base,
         book_depth_usd=book_depth_usd,
+        blocked_entry_coins=h6_blocked,
     )
     tg_resp = None
     if telegram:
