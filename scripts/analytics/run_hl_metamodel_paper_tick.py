@@ -69,11 +69,15 @@ def main(
         max=200.0,
         help="Block unhedged HL-only XS entries paying worse than -N% trailing 24h funding APR",
     ),
+    prune_legacy_positions: bool = typer.Option(
+        True,
+        help="Close already-held dust (<1.5%) or wide-spread (>8bps) unhedged legacy legs",
+    ),
     xs_turnover_scale: float = typer.Option(
-        0.35,
+        0.0,
         min=0.0,
         max=1.0,
-        help="Scale factor for high-turnover hl_xs_price_reversal_mom sleeves at 5.0 bps HL execution cost (1.0 = unthrottled)",
+        help="Scale factor for high-turnover hl_xs_price_reversal_mom sleeves at 5.0 bps HL execution cost (0.0 = pure carry only)",
     ),
     max_tick_nav_jump_pct: float = typer.Option(
         8.0,
@@ -283,6 +287,7 @@ def main(
         min_position_weight=min_position_weight,
         max_entry_l2_spread_bps=max_entry_l2_spread_bps,
         max_adverse_xs_funding_apr_pct=max_adverse_xs_funding_apr_pct,
+        prune_legacy_positions=prune_legacy_positions,
         max_tick_nav_jump_pct=max_tick_nav_jump_pct,
     )
     if telegram and result.get("status") == "ok":

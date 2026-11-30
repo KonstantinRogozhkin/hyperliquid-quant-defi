@@ -65,7 +65,35 @@ const STRATEGY_DESCRIPTIONS: Record<string, { en: string; ru: string }> = {
     en: "Live order execution testbed on Hyperliquid Testnet verifying pure post-only ALO maker fills.",
     ru: "Боевой полигон исполнения лимитных мейкер-заявок (ALO) и риск-лимитов на Hyperliquid Testnet.",
   },
+  mm_paper_queue: {
+    en: "Avellaneda–Stoikov limit-order queue simulator measuring 5s adverse selection and fill probability.",
+    ru: "Симулятор очереди лимитных заявок Avellaneda–Stoikov (оценка 5с маркаута и вероятности исполнения).",
+  },
 };
+
+const EXPERIMENTAL_SHOWCASE_IDS = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
+
+function isExpShowcase(id?: string, flag?: boolean, data?: OverviewPayload | null): boolean {
+  if (id && data?.autopilot?.sleeves) {
+    const aliases =
+      id === "metamodel_paper"
+        ? ["metamodel_paper", "metamodel"]
+        : id === "mm_paper_queue"
+          ? ["mm_paper_queue", "mm_as_sleeve"]
+          : [id];
+    if (
+      data.autopilot.sleeves.some(
+        (sl) =>
+          aliases.includes(sl.name) &&
+          ((sl.allocation_usd ?? 0) > 1 || (sl.actual_weight_pct ?? 0) > 0.01 || (sl.target_weight_pct ?? 0) > 0.01),
+      )
+    ) {
+      return false;
+    }
+  }
+  if (typeof flag === "boolean") return flag;
+  return typeof id === "string" && EXPERIMENTAL_SHOWCASE_IDS.has(id);
+}
 
 function toDetailStrategyId(rawId: string): string {
   if (rawId === "spot_perp_paper") return "spot_perp";
@@ -260,109 +288,141 @@ export function StrategiesWorkspace({
       </div>
 
       {/* 1. Strategy Vault Showcase */}
-      {subView === "showcase" && (
-        <div className="stack">
-          <div className="strategy-grid">
-            {paybackRows.map((row) => {
-              const desc = STRATEGY_DESCRIPTIONS[row.strategy_id];
-              const badgeCls =
-                row.status_code === "in_profit"
-                  ? "badge-ok"
-                  : row.is_live
-                    ? "badge-warn"
-                    : row.status_code === "in_cash_waiting"
-                      ? "badge-cyan"
-                      : "badge-cyan";
-              return (
-                <article key={row.strategy_id} className="strategy-card">
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                      <strong style={{ fontSize: 15 }}>{lang === "ru" ? row.label_ru : row.label_en}</strong>
-                      <span className={`badge ${badgeCls}`}>
-                        {row.is_live ? "⚡ Testnet Live" : lang === "ru" ? row.status_ru : row.status_en}
-                      </span>
-                    </div>
-                    <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>
-                      {desc ? (lang === "ru" ? desc.ru : desc.en) : lang === "ru" ? row.status_ru : row.status_en}
-                    </p>
-                  </div>
-
-                  <div className="grid-2" style={{ gap: 8, marginBottom: 0, gridTemplateColumns: "1fr 1fr" }}>
-                    <div>
-                      <div className="kpi-label">{t("Current / Target APR", "Текущий / Цел. APR")}</div>
-                      <div className={`mono ${signCls(row.current_net_apr_pct)}`} style={{ fontWeight: 700 }}>
-                        {fmtPct(row.current_net_apr_pct, 1)}{" "}
-                        <span className="muted" style={{ fontWeight: 400 }}>
-                          / {fmtPct(row.target_working_apr_pct, 0)}
-                        </span>
-                      </div>
-                    </div>
-                    <div>
-                      <div className="kpi-label">{t("Capital", "Капитал")}</div>
-                      <div className="mono" style={{ fontWeight: 700 }}>
-                        {fmtUsd(row.current_equity_usd, 0)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <span className="muted mono" style={{ fontSize: 12 }}>
-                      {t("Positions", "Позиций")}: {row.open_positions_count} ·{" "}
-                      {t("Payback", "Окупаемость")}: {fx(row.fees_recovered_pct, 0, "%")}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setModalStrategyId(toDetailStrategyId(row.strategy_id))}
-                    >
-                      {t("Details →", "Подробнее →")}
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-
-            {/* Always include a dedicated card for Testnet ALO & MM */}
-            {!paybackRows.some((r) => r.is_live) && (
-              <article className="strategy-card">
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                    <strong style={{ fontSize: 15 }}>Testnet ALO & Market Making</strong>
-                    <span className="badge badge-warn">⚡ Testnet Live</span>
-                  </div>
-                  <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>
-                    {lang === "ru"
-                      ? STRATEGY_DESCRIPTIONS.testnet_alo_live.ru
-                      : STRATEGY_DESCRIPTIONS.testnet_alo_live.en}
-                  </p>
-                </div>
-                <div className="grid-2" style={{ gap: 8, marginBottom: 0, gridTemplateColumns: "1fr 1fr" }}>
-                  <div>
-                    <div className="kpi-label">{t("Maker Share", "Доля мейкера")}</div>
-                    <div className="mono pos" style={{ fontWeight: 700 }}>
-                      {fmtPct(data?.attribution?.maker_volume_share_pct, 1, false)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="kpi-label">{t("Account Equity", "Баланс Testnet")}</div>
-                    <div className="mono" style={{ fontWeight: 700 }}>
-                      {fmtUsd(liveTnEquityUsd)}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <span className="muted mono" style={{ fontSize: 12 }}>
-                    {t("Fills", "Сделок")}: {String(data?.attribution?.total_fills ?? 0)}
+      {subView === "showcase" && (() => {
+        const coreRowsRaw = paybackRows.filter((r) => !isExpShowcase(r.strategy_id, r.is_experimental, data));
+        const expRows = paybackRows.filter((r) => isExpShowcase(r.strategy_id, r.is_experimental, data));
+        const coreRows = coreRowsRaw.length > 0 ? coreRowsRaw : paybackRows;
+        const renderShowcaseCard = (row: (typeof paybackRows)[number], isExp = false) => {
+          const desc = STRATEGY_DESCRIPTIONS[row.strategy_id];
+          const badgeCls =
+            row.status_code === "in_profit"
+              ? "badge-ok"
+              : row.is_live || isExp
+                ? "badge-warn"
+                : "badge-cyan";
+          return (
+            <article key={row.strategy_id} className="strategy-card">
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                  <strong style={{ fontSize: 15 }}>
+                    {isExp ? "🧪 " : ""}
+                    {lang === "ru" ? row.label_ru : row.label_en}
+                  </strong>
+                  <span className={`badge ${badgeCls}`}>
+                    {row.is_live ? "⚡ Testnet Live" : lang === "ru" ? row.status_ru : row.status_en}
                   </span>
-                  <button type="button" className="btn btn-sm" onClick={() => setSubView("execution")}>
-                    {t("Execution Log →", "Журнал ордеров →")}
-                  </button>
                 </div>
-              </article>
+                <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>
+                  {desc ? (lang === "ru" ? desc.ru : desc.en) : lang === "ru" ? row.status_ru : row.status_en}
+                </p>
+              </div>
+
+              <div className="grid-2" style={{ gap: 8, marginBottom: 0, gridTemplateColumns: "1fr 1fr" }}>
+                <div>
+                  <div className="kpi-label">{t("Current / Target APR", "Текущий / Цел. APR")}</div>
+                  <div className={`mono ${signCls(row.current_net_apr_pct)}`} style={{ fontWeight: 700 }}>
+                    {fmtPct(row.current_net_apr_pct, 1)}{" "}
+                    <span className="muted" style={{ fontWeight: 400 }}>
+                      / {fmtPct(row.target_working_apr_pct, 0)}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="kpi-label">{t("Capital", "Капитал")}</div>
+                  <div className="mono" style={{ fontWeight: 700 }}>
+                    {fmtUsd(row.current_equity_usd, 0)}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <span className="muted mono" style={{ fontSize: 12 }}>
+                  {t("Positions", "Позиций")}: {row.open_positions_count} ·{" "}
+                  {t("Payback", "Окупаемость")}: {fx(row.fees_recovered_pct, 0, "%")}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setModalStrategyId(toDetailStrategyId(row.strategy_id))}
+                >
+                  {t("Details →", "Подробнее →")}
+                </button>
+              </div>
+            </article>
+          );
+        };
+
+        return (
+          <div className="stack">
+            <div className="strategy-grid">{coreRows.map((row) => renderShowcaseCard(row, false))}</div>
+
+            {(expRows.length > 0 || !paybackRows.some((r) => r.is_live)) && (
+              <section
+                className="card"
+                data-testid="showcase-experiments-section"
+                style={{ borderLeft: "3px solid rgba(245, 158, 11, 0.65)" }}
+              >
+                <div className="section-header">
+                  <div>
+                    <strong>
+                      🧪 {t("Experiments & R&D Sandbox", "Эксперименты и Песочница")}
+                    </strong>
+                    <div className="section-sub">
+                      {t(
+                        "Observation, Testnet execution & MM queue sleeves · 0% weight in Capital Autopilot",
+                        "Наблюдательные рукава, боевой полигон Testnet и симуляция очереди MM · 0% вес в Автопилоте капитала",
+                      )}
+                    </div>
+                  </div>
+                  <span className="badge badge-warn">
+                    {t("0% Autopilot Weight · Sandbox", "0% в Автопилоте · Песочница")}
+                  </span>
+                </div>
+                <div className="strategy-grid">
+                  {expRows.map((row) => renderShowcaseCard(row, true))}
+                  {!paybackRows.some((r) => r.is_live) && (
+                    <article className="strategy-card">
+                      <div>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                          <strong style={{ fontSize: 15 }}>🧪 Testnet ALO & Market Making</strong>
+                          <span className="badge badge-warn">⚡ Testnet Live</span>
+                        </div>
+                        <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>
+                          {lang === "ru"
+                            ? STRATEGY_DESCRIPTIONS.testnet_alo_live.ru
+                            : STRATEGY_DESCRIPTIONS.testnet_alo_live.en}
+                        </p>
+                      </div>
+                      <div className="grid-2" style={{ gap: 8, marginBottom: 0, gridTemplateColumns: "1fr 1fr" }}>
+                        <div>
+                          <div className="kpi-label">{t("Maker Share", "Доля мейкера")}</div>
+                          <div className="mono pos" style={{ fontWeight: 700 }}>
+                            {fmtPct(data?.attribution?.maker_volume_share_pct, 1, false)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="kpi-label">{t("Account Equity", "Баланс Testnet")}</div>
+                          <div className="mono" style={{ fontWeight: 700 }}>
+                            {fmtUsd(liveTnEquityUsd)}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <span className="muted mono" style={{ fontSize: 12 }}>
+                          {t("Fills", "Сделок")}: {String(data?.attribution?.total_fills ?? 0)}
+                        </span>
+                        <button type="button" className="btn btn-sm" onClick={() => setSubView("execution")}>
+                          {t("Execution Log →", "Журнал ордеров →")}
+                        </button>
+                      </div>
+                    </article>
+                  )}
+                </div>
+              </section>
             )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 2. Analytics & Risk */}
       {subView === "analytics" && (

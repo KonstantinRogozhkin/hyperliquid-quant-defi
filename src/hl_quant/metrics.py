@@ -939,6 +939,7 @@ def render_prometheus_metrics(
 
     total_paper_eq = 0.0
     total_open_pos = 0
+    exp_open_pos = 0
 
     def _lb_fields(lb_id: str, fallback_ret: float) -> tuple[float, float, float | None, float | None]:
         row = lb_by_id.get(lb_id) or {}
@@ -1325,7 +1326,22 @@ def render_prometheus_metrics(
         else:
             mm_lev = 1.0 if pos_cnt > 0 else 0.0
         total_paper_eq += eq
-        total_open_pos += pos_cnt
+        mm_allocated = False
+        if isinstance(ap_st, dict):
+            ap_alloc_map = ap_st.get("sleeve_allocations_usd")
+            if isinstance(ap_alloc_map, dict) and (_num(ap_alloc_map.get("metamodel_paper")) or 0.0) > 1.0:
+                mm_allocated = True
+            for sl_r in ap_st.get("sleeves") or []:
+                if isinstance(sl_r, dict) and sl_r.get("name") == "metamodel_paper" and (
+                    (_num(sl_r.get("allocation_usd")) or 0.0) > 1.0
+                    or (_num(sl_r.get("actual_weight_pct")) or 0.0) > 0.01
+                    or (_num(sl_r.get("target_weight_pct")) or 0.0) > 0.01
+                ):
+                    mm_allocated = True
+        if mm_allocated:
+            total_open_pos += pos_cnt
+        else:
+            exp_open_pos += pos_cnt
         _emit_strategy_row(
             b,
             strategy="metamodel_5bps",
@@ -1429,7 +1445,7 @@ def render_prometheus_metrics(
                     dir_f = (-1.0 if rc_szi > 0 else 1.0) * (_num(rc_item.get("funding_apr_pct")) or 0.0)
                     tn_carry_sum += rc_ntl * dir_f
             tn_live_apr = round(tn_carry_sum / max(eq, 1.0), 2)
-        total_open_pos += pos_cnt
+        exp_open_pos += pos_cnt
         _emit_strategy_row(
             b,
             strategy="testnet_alo_live",
@@ -1451,6 +1467,57 @@ def render_prometheus_metrics(
             current_dd_pct=0.0 if testnet_frozen_disabled else testnet_cur_dd,
             sharpe_90d=tn_sh90,
             beta_btc=tn_beta,
+        )
+
+    mm_sess_doc = overview.get("mm_paper_queue") if isinstance(overview.get("mm_paper_queue"), dict) else overview.get("mm_session")
+    if isinstance(mm_sess_doc, dict) and _num(mm_sess_doc.get("equity_usd")) is not None:
+        mm_q_eq = _num(mm_sess_doc.get("equity_usd")) or 0.0
+        mm_q_sc = _num(mm_sess_doc.get("starting_capital_usd")) or 10_000.0
+        mm_q_ret = round((mm_q_eq - mm_q_sc) / mm_q_sc * 100.0, 4) if mm_q_sc > 0 else 0.0
+        mm_q_net_r, mm_q_dd, mm_q_sh, mm_q_beta = _lb_fields("mm_paper_queue", mm_q_ret)
+        mm_q_sums = mm_sess_doc.get("summaries") if isinstance(mm_sess_doc.get("summaries"), dict) else {}
+        mm_q_pos = sum(1 for v in mm_q_sums.values() if isinstance(v, dict) and abs(_num(v.get("inventory_usd")) or 0.0) > 0.01)
+        mm_q_inv = sum(abs(_num(v.get("inventory_usd")) or 0.0) for v in mm_q_sums.values() if isinstance(v, dict))
+        mm_q_allocated = False
+        if isinstance(ap_st, dict):
+            ap_alloc_map = ap_st.get("sleeve_allocations_usd")
+            if isinstance(ap_alloc_map, dict) and (
+                (_num(ap_alloc_map.get("mm_as_sleeve")) or 0.0) > 1.0
+                or (_num(ap_alloc_map.get("mm_paper_queue")) or 0.0) > 1.0
+            ):
+                mm_q_allocated = True
+            for sl_r in ap_st.get("sleeves") or []:
+                if isinstance(sl_r, dict) and sl_r.get("name") in ("mm_as_sleeve", "mm_paper_queue") and (
+                    (_num(sl_r.get("allocation_usd")) or 0.0) > 1.0
+                    or (_num(sl_r.get("actual_weight_pct")) or 0.0) > 0.01
+                    or (_num(sl_r.get("target_weight_pct")) or 0.0) > 0.01
+                ):
+                    mm_q_allocated = True
+        if mm_q_allocated:
+            total_open_pos += mm_q_pos
+        else:
+            exp_open_pos += mm_q_pos
+        _emit_strategy_row(
+            b,
+            strategy="mm_paper_queue",
+            category="Experiments",
+            mode="paper",
+            status_ok=True,
+            equity_usd=mm_q_eq,
+            starting_capital_usd=mm_q_sc,
+            return_pct=mm_q_ret,
+            net_return_pct=mm_q_net_r,
+            net_pnl_usd=round(mm_q_eq - mm_q_sc, 2),
+            funding_pnl_usd=0.0,
+            costs_usd=0.0,
+            live_apr_pct=0.0,
+            open_positions=mm_q_pos,
+            leverage=round(mm_q_inv / max(mm_q_eq, 1.0), 3),
+            max_dd_pct=mm_q_dd,
+            current_dd_pct=_lb_current_dd("mm_paper_queue"),
+            share_price=round(mm_q_eq / mm_q_sc, 6) if mm_q_sc > 0 else 1.0,
+            sharpe_90d=mm_q_sh,
+            beta_btc=mm_q_beta,
         )
 
     if hlp_apr_val is not None or hlp_tvl_val is not None:
@@ -1557,7 +1624,8 @@ def render_prometheus_metrics(
             )
 
     b.emit("hl_desk_total_paper_equity_usd", round(total_paper_eq, 2), help_text="Sum of standalone paper sleeve equities USD (excludes Master Vault wrapper)")
-    b.emit("hl_desk_total_open_positions", total_open_pos, help_text="Total open positions across all active strategies")
+    b.emit("hl_desk_total_open_positions", total_open_pos, help_text="Total open positions across core portfolio strategies (excludes 0%-weight experiments)")
+    b.emit("hl_desk_experimental_open_positions", exp_open_pos, help_text="Total open positions across experimental / sandbox strategies (metamodel, testnet, mm_paper_queue)")
     b.emit(
         "hl_desk_nav_guard_active",
         nav_guard_active,

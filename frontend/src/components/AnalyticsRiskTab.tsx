@@ -27,6 +27,28 @@ const MONTH_NAMES_RU = ["январь", "февраль", "март", "апре�
 const MAX_STEP_BACK_MS = 2 * 86_400_000;
 /** Mirrors backend MIN_STAT_OVERLAP_DAYS: rho/beta are only reported with >= 10 overlapping daily returns. */
 const MIN_CORR_OVERLAP_DAYS = 10;
+const EXPERIMENTAL_ANALYTICS_IDS = new Set(["metamodel", "testnet_alo_live", "mm_paper_queue"]);
+
+function isAutopilotAllocatedAnalytics(overview: OverviewPayload | null | undefined, id?: string): boolean {
+  if (!id || !overview?.autopilot?.sleeves) return false;
+  const aliases =
+    id === "metamodel" || id === "metamodel_paper"
+      ? ["metamodel_paper", "metamodel"]
+      : id === "mm_paper_queue"
+        ? ["mm_paper_queue", "mm_as_sleeve"]
+        : [id];
+  return overview.autopilot.sleeves.some(
+    (sl) =>
+      aliases.includes(sl.name) &&
+      ((sl.allocation_usd ?? 0) > 1 || (sl.actual_weight_pct ?? 0) > 0.01 || (sl.target_weight_pct ?? 0) > 0.01),
+  );
+}
+
+function isExpAnalytics(id?: string, flag?: boolean, overview?: OverviewPayload | null): boolean {
+  if (isAutopilotAllocatedAnalytics(overview, id)) return false;
+  if (typeof flag === "boolean") return flag;
+  return typeof id === "string" && EXPERIMENTAL_ANALYTICS_IDS.has(id);
+}
 
 function fmtNum(v: number | null | undefined, digits = 2, suffix = "", signed = false): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
@@ -80,6 +102,7 @@ export function AnalyticsRiskTab({
   const [periodDays, setPeriodDays] = useState<number>(0); // 0 = All
   const [rebaseWindow, setRebaseWindow] = useState<boolean>(true);
   const [hiddenSeries, setHiddenSeries] = useState<Record<string, boolean>>({});
+  const [showExperimentsOnChart, setShowExperimentsOnChart] = useState<boolean>(false);
   const [showMethodology, setShowMethodology] = useState<boolean>(false);
   const [detailStrategyId, setDetailStrategyId] = useState<string | null>(null);
 
@@ -95,10 +118,12 @@ export function AnalyticsRiskTab({
     return rows.find((r) => r.id === selectedOlsStrat) ?? rows[0];
   }, [factorBlock, selectedOlsStrat]);
 
-  const strategyRows = useMemo(
-    () => (analytics?.leaderboard ?? []).filter((r) => !r.is_benchmark),
-    [analytics],
-  );
+  const strategyRows = useMemo(() => {
+    const nonBench = (analytics?.leaderboard ?? []).filter((r) => !r.is_benchmark);
+    const core = nonBench.filter((r) => !isExpAnalytics(r.id, r.is_experimental, overview));
+    const exp = nonBench.filter((r) => isExpAnalytics(r.id, r.is_experimental, overview));
+    return [...core, ...exp];
+  }, [analytics, overview]);
   const [monthlyStratId, setMonthlyStratId] = useState<string>("");
   const activeMonthlyRow = useMemo(
     () => strategyRows.find((r) => r.id === monthlyStratId) ?? strategyRows[0] ?? null,
@@ -111,10 +136,34 @@ export function AnalyticsRiskTab({
     return rows.filter((r) => r.category === categoryFilter);
   }, [analytics, categoryFilter]);
 
+  const coreLeaderboard = useMemo(
+    () => filteredLeaderboard.filter((r) => !isExpAnalytics(r.id, r.is_experimental, overview)),
+    [filteredLeaderboard, overview],
+  );
+  const expLeaderboard = useMemo(
+    () => filteredLeaderboard.filter((r) => isExpAnalytics(r.id, r.is_experimental, overview)),
+    [filteredLeaderboard, overview],
+  );
+
   const categories = useMemo(() => {
     const set = new Set((analytics?.leaderboard ?? []).map((r) => r.category));
     return ["ALL", ...Array.from(set)];
   }, [analytics]);
+
+  const hasCoreOrBenchCurve = useMemo(
+    () => Object.values(analytics?.curves ?? {}).some((c) => !isExpAnalytics(c.id, c.is_experimental, overview)),
+    [analytics, overview],
+  );
+  const hasExpCurves = useMemo(
+    () => Object.values(analytics?.curves ?? {}).some((c) => isExpAnalytics(c.id, c.is_experimental, overview)),
+    [analytics, overview],
+  );
+
+  const isCurveHidden = (id: string, expFlag?: boolean): boolean => {
+    if (id in hiddenSeries) return Boolean(hiddenSeries[id]);
+    if (isExpAnalytics(id, expFlag, overview) && hasCoreOrBenchCurve && !showExperimentsOnChart) return true;
+    return false;
+  };
 
   const { chartLines, chartDates } = useMemo(() => {
     const curvesMap = analytics?.curves ?? {};
@@ -133,8 +182,8 @@ export function AnalyticsRiskTab({
     let globalMaxMs: number | null = null;
     let earliestStrategyMs: number | null = null;
     for (const id of keys) {
-      if (hiddenSeries[id]) continue;
       const c = curvesMap[id];
+      if (isCurveHidden(id, c?.is_experimental)) continue;
       const ds = c?.dates ?? [];
       if (ds.length > 0) {
         const lastMs = parseMs(ds[ds.length - 1]);
@@ -153,8 +202,8 @@ export function AnalyticsRiskTab({
     const cutoffMs = periodDays > 0 && globalMaxMs !== null ? globalMaxMs - periodDays * 86_400_000 : null;
 
     keys.forEach((id, idx) => {
-      if (hiddenSeries[id]) return;
       const c = curvesMap[id];
+      if (isCurveHidden(id, c?.is_experimental)) return;
       const rawShares = feeMode === "gross" ? c.gross_shares : c.net_shares;
       let startIdx = 0;
 
@@ -220,7 +269,8 @@ export function AnalyticsRiskTab({
     });
 
     return { chartLines: lines, chartDates: longestDates };
-  }, [analytics, feeMode, periodDays, rebaseWindow, hiddenSeries]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analytics, feeMode, periodDays, rebaseWindow, hiddenSeries, showExperimentsOnChart, hasCoreOrBenchCurve]);
 
   const getHorizons = (r: LeaderboardRow): HorizonMetrics => {
     if (feeMode === "gross") {
@@ -308,6 +358,8 @@ export function AnalyticsRiskTab({
       "Multi-Factor": "Мульти-факторная",
       "Execution Validation": "Проверка исполнения",
       "Live Testnet": "Живой Testnet",
+      Experiments: "Эксперименты",
+      "Experiments / Sandbox": "Эксперименты / Песочница",
       "Vault Benchmark": "Бенчмарк хранилища",
       Benchmark: "Бенчмарк",
       Other: "Прочее",
@@ -365,6 +417,148 @@ export function AnalyticsRiskTab({
     }
     return raw.replace(/_/g, " ");
   };
+
+  const renderLeaderboardTable = (rows: LeaderboardRow[], emptyText?: string) => (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <Th k="colStratBench" />
+            <Th k="colCategory" />
+            <Th k="colReadiness" />
+            <Th k="colCapacity" />
+            <Th k="col7d" num />
+            <Th k="col30d" num />
+            <Th k="colYtd" num />
+            <Th k="colAllTime" num />
+            <Th k="colSharpe" num />
+            <Th k="colSortino" num />
+            <Th k="colMaxDd" num />
+            <Th k="colDdRecov" num />
+            <Th k="colPosDays" num />
+            <Th k="colWinLoss" num />
+            <Th k="colSharePx" num />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const h = getHorizons(r);
+            const sh = feeMode === "gross" ? r.sharpe_gross : r.sharpe_net;
+            const so = feeMode === "gross" ? r.sortino_gross : r.sortino_net;
+            const dd = feeMode === "gross" ? r.max_dd_gross_pct : r.max_dd_net_pct;
+            const ddRec =
+              feeMode === "gross"
+                ? r.dd_recovery_days
+                : (r.dd_recovery_net_days !== undefined ? r.dd_recovery_net_days : r.dd_recovery_days);
+            const ddUnder =
+              feeMode === "gross"
+                ? (r.current_underwater_days ?? 0)
+                : (r.current_underwater_net_days ?? r.current_underwater_days ?? 0);
+            const posDays = feeMode === "net" ? (r.positive_days_net_pct ?? r.positive_days_pct) : r.positive_days_pct;
+            const winStreak =
+              feeMode === "net" ? (r.longest_win_streak_net ?? r.longest_win_streak) : r.longest_win_streak;
+            const lossStreak =
+              feeMode === "net" ? (r.longest_loss_streak_net ?? r.longest_loss_streak) : r.longest_loss_streak;
+            const sp = r.is_benchmark ? r.spot_price_usd : feeMode === "gross" ? r.share_price_gross : r.share_price_net;
+            return (
+              <tr key={r.id}>
+                <td>
+                  {r.is_benchmark ? (
+                    <strong>{r.name}</strong>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: "2px 8px", textAlign: "left" }}
+                      onClick={() => setDetailStrategyId(r.id)}
+                    >
+                      <strong>{r.name}</strong>
+                    </button>
+                  )}
+                  <div className="section-sub">{feeLabel(r.fee_schedule)}</div>
+                </td>
+                <td>
+                  <span className={`badge ${r.is_benchmark ? "badge-warn" : "badge-cyan"}`}>{catLabel(r.category)}</span>
+                </td>
+                <td>
+                  {r.is_benchmark || !r.readiness ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <div
+                      title={`Sharpe ${r.readiness.axes.sharpe} · DD ${r.readiness.axes.drawdown} · Neutral ${r.readiness.axes.neutrality} · Exec ${r.readiness.axes.execution} · Payback ${r.readiness.axes.payback} · Track ${r.readiness.axes.track_record}`}
+                    >
+                      <span
+                        className={`badge ${
+                          r.readiness.tier === "Curated Core"
+                            ? "badge-ok"
+                            : r.readiness.tier === "Sandbox"
+                              ? "badge-warn"
+                              : ""
+                        }`}
+                      >
+                        {r.readiness.tier === "Curated Core"
+                          ? t("Curated Core", "Ядро (Curated)")
+                          : r.readiness.tier === "Sandbox"
+                            ? t("Sandbox", "Песочница")
+                            : t("Observation", "Наблюдение")}
+                      </span>{" "}
+                      <span className="section-sub">{r.readiness.score_pct.toFixed(0)}/100</span>
+                    </div>
+                  )}
+                </td>
+                <td>
+                  {r.is_benchmark || !r.capacity ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <div title={r.capacity.bottleneck_note}>
+                      <div className={r.capacity.utilization_pct >= 80 ? "neg" : ""}>
+                        {fmtUsd(r.capacity.allocated_usd, 0)} / {fmtUsd(r.capacity.capacity_cap_usd, 0)}
+                      </div>
+                      <div className="section-sub">{r.capacity.utilization_pct.toFixed(0)}%</div>
+                    </div>
+                  )}
+                </td>
+                {(["7d", "30d", "ytd", "all_time"] as const).map((k) => {
+                  const val = h[k];
+                  const cls = val === null || val === undefined ? "muted" : signCls(val, 2);
+                  return (
+                    <td key={k} className={`num ${cls}`}>
+                      {fmtNum(val, 2, "%", true)}
+                    </td>
+                  );
+                })}
+                <td className="num">{fmtNum(sh, 2)}</td>
+                <td className="num">{fmtNum(so, 2)}</td>
+                <td className={`num ${dd > 5 ? "neg" : ""}`}>{fmtNum(dd, 2, "%")}</td>
+                <td className="num">
+                  {fmtNum(ddRec, 1, dayUnit)}
+                  {ddUnder > 0 ? (
+                    <div className="section-sub neg">
+                      {t("underwater", "под водой")} {fmtNum(ddUnder, 1, dayUnit)}
+                    </div>
+                  ) : null}
+                </td>
+                <td className="num">{fmtNum(posDays, 1, "%")}</td>
+                <td className="num">
+                  {winStreak !== undefined && lossStreak !== undefined && Number.isFinite(winStreak) && Number.isFinite(lossStreak)
+                    ? `${fmtNum(winStreak, 0, dayUnit)} / ${fmtNum(lossStreak, 0, dayUnit)}`
+                    : "—"}
+                </td>
+                <td className="num">{fmtUsd(sp, r.is_benchmark ? 2 : 4)}</td>
+              </tr>
+            );
+          })}
+          {rows.length === 0 && emptyText && (
+            <tr>
+              <td colSpan={15} className="muted">
+                {emptyText}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
 
   return (
     <div className="stack">
@@ -523,154 +717,51 @@ export function AnalyticsRiskTab({
           </div>
         )}
 
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <Th k="colStratBench" />
-                <Th k="colCategory" />
-                <Th k="colReadiness" />
-                <Th k="colCapacity" />
-                <Th k="col7d" num />
-                <Th k="col30d" num />
-                <Th k="colYtd" num />
-                <Th k="colAllTime" num />
-                <Th k="colSharpe" num />
-                <Th k="colSortino" num />
-                <Th k="colMaxDd" num />
-                <Th k="colDdRecov" num />
-                <Th k="colPosDays" num />
-                <Th k="colWinLoss" num />
-                <Th k="colSharePx" num />
-              </tr>
-            </thead>
-            <tbody>
-              {filteredLeaderboard.map((r) => {
-                const h = getHorizons(r);
-                const sh = feeMode === "gross" ? r.sharpe_gross : r.sharpe_net;
-                const so = feeMode === "gross" ? r.sortino_gross : r.sortino_net;
-                const dd = feeMode === "gross" ? r.max_dd_gross_pct : r.max_dd_net_pct;
-                const ddRec =
-                  feeMode === "gross"
-                    ? r.dd_recovery_days
-                    : (r.dd_recovery_net_days !== undefined ? r.dd_recovery_net_days : r.dd_recovery_days);
-                const ddUnder =
-                  feeMode === "gross"
-                    ? (r.current_underwater_days ?? 0)
-                    : (r.current_underwater_net_days ?? r.current_underwater_days ?? 0);
-                const posDays = feeMode === "net" ? (r.positive_days_net_pct ?? r.positive_days_pct) : r.positive_days_pct;
-                const winStreak =
-                  feeMode === "net" ? (r.longest_win_streak_net ?? r.longest_win_streak) : r.longest_win_streak;
-                const lossStreak =
-                  feeMode === "net" ? (r.longest_loss_streak_net ?? r.longest_loss_streak) : r.longest_loss_streak;
-                const sp = r.is_benchmark ? r.spot_price_usd : feeMode === "gross" ? r.share_price_gross : r.share_price_net;
-                return (
-                  <tr key={r.id}>
-                    <td>
-                      {r.is_benchmark ? (
-                        <strong>{r.name}</strong>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: "2px 8px", textAlign: "left" }}
-                          onClick={() => setDetailStrategyId(r.id)}
-                        >
-                          <strong>{r.name}</strong>
-                        </button>
-                      )}
-                      <div className="section-sub">{feeLabel(r.fee_schedule)}</div>
-                    </td>
-                    <td>
-                      <span className={`badge ${r.is_benchmark ? "badge-warn" : "badge-cyan"}`}>{catLabel(r.category)}</span>
-                    </td>
-                    <td>
-                      {r.is_benchmark || !r.readiness ? (
-                        <span className="muted">—</span>
-                      ) : (
-                        <div
-                          title={`Sharpe ${r.readiness.axes.sharpe} · DD ${r.readiness.axes.drawdown} · Neutral ${r.readiness.axes.neutrality} · Exec ${r.readiness.axes.execution} · Payback ${r.readiness.axes.payback} · Track ${r.readiness.axes.track_record}`}
-                        >
-                          <span
-                            className={`badge ${
-                              r.readiness.tier === "Curated Core"
-                                ? "badge-ok"
-                                : r.readiness.tier === "Sandbox"
-                                  ? "badge-warn"
-                                  : ""
-                            }`}
-                          >
-                            {r.readiness.tier === "Curated Core"
-                              ? t("Curated Core", "Ядро (Curated)")
-                              : r.readiness.tier === "Sandbox"
-                                ? t("Sandbox", "Песочница")
-                                : t("Observation", "Наблюдение")}
-                          </span>{" "}
-                          <span className="section-sub">{r.readiness.score_pct.toFixed(0)}/100</span>
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      {r.is_benchmark || !r.capacity ? (
-                        <span className="muted">—</span>
-                      ) : (
-                        <div title={r.capacity.bottleneck_note}>
-                          <div className={r.capacity.utilization_pct >= 80 ? "neg" : ""}>
-                            {fmtUsd(r.capacity.allocated_usd, 0)} / {fmtUsd(r.capacity.capacity_cap_usd, 0)}
-                          </div>
-                          <div className="section-sub">{r.capacity.utilization_pct.toFixed(0)}%</div>
-                        </div>
-                      )}
-                    </td>
-                    {(["7d", "30d", "ytd", "all_time"] as const).map((k) => {
-                      const val = h[k];
-                      const cls = val === null || val === undefined ? "muted" : signCls(val, 2);
-                      return (
-                        <td key={k} className={`num ${cls}`}>
-                          {fmtNum(val, 2, "%", true)}
-                        </td>
-                      );
-                    })}
-                    <td className="num">{fmtNum(sh, 2)}</td>
-                    <td className="num">{fmtNum(so, 2)}</td>
-                    <td className={`num ${dd > 5 ? "neg" : ""}`}>{fmtNum(dd, 2, "%")}</td>
-                    <td className="num">
-                      {fmtNum(ddRec, 1, dayUnit)}
-                      {ddUnder > 0 ? (
-                        <div className="section-sub neg">
-                          {t("underwater", "под водой")} {fmtNum(ddUnder, 1, dayUnit)}
-                        </div>
-                      ) : null}
-                    </td>
-                    <td className="num">{fmtNum(posDays, 1, "%")}</td>
-                    <td className="num">
-                      {winStreak !== undefined && lossStreak !== undefined && Number.isFinite(winStreak) && Number.isFinite(lossStreak)
-                        ? `${fmtNum(winStreak, 0, dayUnit)} / ${fmtNum(lossStreak, 0, dayUnit)}`
-                        : "—"}
-                    </td>
-                    <td className="num">{fmtUsd(sp, r.is_benchmark ? 2 : 4)}</td>
-                  </tr>
-                );
-              })}
-              {filteredLeaderboard.length === 0 && (
-                <tr>
-                  <td colSpan={15} className="muted">
-                    {analyticsError && !analytics
-                      ? t(
-                          "Analytics endpoint unavailable — check the error banner above.",
-                          "Эндпоинт аналитики недоступен — проверьте сообщение об ошибке выше.",
-                        )
-                      : t(
-                          "No strategy ticks persisted yet. Run Spot+Perp or Autopilot ticks to populate analytics.",
-                          "Тиков стратегий пока нет. Запустите тики Spot+Perp или Autopilot, чтобы заполнить аналитику.",
-                        )}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        {renderLeaderboardTable(
+          coreLeaderboard,
+          expLeaderboard.length > 0
+            ? t(
+                "Only experimental sleeves match the selected category — see Experiments & R&D Sandbox below.",
+                "По выбранной категории есть только экспериментальные рукава — см. блок «Эксперименты и Песочница» ниже.",
+              )
+            : analyticsError && !analytics
+              ? t(
+                  "Analytics endpoint unavailable — check the error banner above.",
+                  "Эндпоинт аналитики недоступен — проверьте сообщение об ошибке выше.",
+                )
+              : t(
+                  "No strategy ticks persisted yet. Run Spot+Perp or Autopilot ticks to populate analytics.",
+                  "Тиков стратегий пока нет. Запустите тики Spot+Perp или Autopilot, чтобы заполнить аналитику.",
+                ),
+        )}
       </section>
+
+      {/* 2B. Experiments & R&D Sandbox Leaderboard */}
+      {expLeaderboard.length > 0 && (
+        <section
+          className="card"
+          data-testid="analytics-experiments-section"
+          style={{ borderLeft: "3px solid rgba(245, 158, 11, 0.65)" }}
+        >
+          <div className="section-header">
+            <div>
+              <strong>
+                🧪 {t("Experiments & R&D Sandbox", "Эксперименты и Песочница")}
+              </strong>
+              <div className="section-sub">
+                {t(
+                  "Observation / Testnet / Queue simulators · 0% weight in Capital Autopilot · Hidden on main NAV chart by default",
+                  "Рукава наблюдения, Testnet и симуляции очереди · 0% вес в Автопилоте капитала · По умолчанию скрыты на основном графике NAV",
+                )}
+              </div>
+            </div>
+            <span className="badge badge-warn">
+              {t("0% Autopilot Weight · Sandbox", "0% в Автопилоте · Песочница")}
+            </span>
+          </div>
+          {renderLeaderboardTable(expLeaderboard)}
+        </section>
+      )}
 
       {/* 3. Multi-Strategy Rebased Equity Comparison Chart */}
       <section className="card">
@@ -709,6 +800,31 @@ export function AnalyticsRiskTab({
               />
               {t("Rebase to window", "Отсчёт от начала окна")}
             </label>
+            {hasExpCurves && (
+              <button
+                type="button"
+                className={`btn btn-sm ${showExperimentsOnChart ? "tab-active" : ""}`}
+                aria-pressed={showExperimentsOnChart}
+                onClick={() => {
+                  const next = !showExperimentsOnChart;
+                  setShowExperimentsOnChart(next);
+                  setHiddenSeries((prev) => {
+                    const copy = { ...prev };
+                    for (const c of Object.values(analytics?.curves ?? {})) {
+                      if (isExpAnalytics(c.id, c.is_experimental, overview)) {
+                        delete copy[c.id];
+                      }
+                    }
+                    return copy;
+                  });
+                }}
+              >
+                🧪{" "}
+                {showExperimentsOnChart
+                  ? t("Hide experiments", "Скрыть эксперименты")
+                  : t("Show experiments", "Показать эксперименты")}
+              </button>
+            )}
           </div>
         </div>
 
@@ -716,7 +832,8 @@ export function AnalyticsRiskTab({
 
         <div className="filter-row" style={{ marginTop: 10 }}>
           {Object.values(analytics?.curves ?? {}).map((c, idx) => {
-            const off = Boolean(hiddenSeries[c.id]);
+            const off = isCurveHidden(c.id, c.is_experimental);
+            const isExp = isExpAnalytics(c.id, c.is_experimental, overview);
             const color = SERIES_COLORS[idx % SERIES_COLORS.length];
             return (
               <button
@@ -729,10 +846,15 @@ export function AnalyticsRiskTab({
                   borderColor: off ? "var(--border)" : color,
                   cursor: "pointer",
                 }}
-                onClick={() => setHiddenSeries((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
+                onClick={() =>
+                  setHiddenSeries((prev) => ({
+                    ...prev,
+                    [c.id]: !isCurveHidden(c.id, c.is_experimental),
+                  }))
+                }
               >
                 <span style={{ width: 8, height: 8, borderRadius: "50%", background: color, display: "inline-block" }} />
-                {c.name}
+                {isExp ? `🧪 ${c.name}` : c.name}
               </button>
             );
           })}
@@ -913,7 +1035,7 @@ export function AnalyticsRiskTab({
           >
             {strategyRows.map((r) => (
               <option key={r.id} value={r.id}>
-                {r.name}
+                {isExpAnalytics(r.id, r.is_experimental, overview) ? `🧪 ${r.name}` : r.name}
               </option>
             ))}
           </select>
@@ -1010,7 +1132,7 @@ export function AnalyticsRiskTab({
                 {(risk?.leverage_by_strategy ?? []).map((row) => (
                   <tr key={row.id ?? row.strategy}>
                     <td>
-                      <strong>{row.strategy}</strong>
+                      <strong>{isExpAnalytics(row.id, undefined, overview) ? `🧪 ${row.strategy}` : row.strategy}</strong>
                     </td>
                     <td className="num">{fmtNum(row.current_leverage, 2, "x")}</td>
                     <td className="num">{fmtNum(row.leverage_30d_avg, 2, "x")}</td>

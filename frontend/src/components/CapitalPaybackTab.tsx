@@ -2,7 +2,36 @@ import { useMemo, useState } from "react";
 import { PaybackFanChart } from "./Charts";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { useLang } from "../i18n";
-import type { OverviewPayload, PaybackChurnRow, PaybackPayload, PaybackStrategyRow } from "../types";
+import type {
+  OverviewPayload,
+  PaybackChurnRow,
+  PaybackOpenPositionRow,
+  PaybackPayload,
+  PaybackStrategyRow,
+} from "../types";
+
+const EXPERIMENTAL_PAYBACK_IDS = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
+
+function isAutopilotAllocated(overview: OverviewPayload | null | undefined, id?: string): boolean {
+  if (!id || !overview?.autopilot?.sleeves) return false;
+  const aliases =
+    id === "metamodel_paper" || id === "metamodel"
+      ? ["metamodel_paper", "metamodel"]
+      : id === "mm_paper_queue"
+        ? ["mm_paper_queue", "mm_as_sleeve"]
+        : [id];
+  return overview.autopilot.sleeves.some(
+    (sl) =>
+      aliases.includes(sl.name) &&
+      (safeNum(sl.allocation_usd) > 1 || safeNum(sl.actual_weight_pct) > 0.01 || safeNum(sl.target_weight_pct) > 0.01),
+  );
+}
+
+function isExpPayback(id?: string, flag?: boolean, overview?: OverviewPayload | null): boolean {
+  if (isAutopilotAllocated(overview, id)) return false;
+  if (typeof flag === "boolean") return flag;
+  return typeof id === "string" && EXPERIMENTAL_PAYBACK_IDS.has(id);
+}
 
 function safeNum(v: unknown, fallback = 0): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
@@ -82,6 +111,7 @@ export function CapitalPaybackTab({
   const [selectedId, setSelectedId] = useState<string>(defaultId);
   const [horizon, setHorizon] = useState<30 | 90>(30);
   const [scopeAll, setScopeAll] = useState<boolean>(false);
+  const [showExpPositions, setShowExpPositions] = useState<boolean>(false);
 
   const selectedStrategy: PaybackStrategyRow | null = useMemo(() => {
     if (strategies.length === 0) return null;
@@ -108,15 +138,223 @@ export function CapitalPaybackTab({
   }
 
   const s = selectedStrategy;
+  const selectedIsExp = isExpPayback(s.strategy_id, s.is_experimental, overview);
+  const coreStrategiesRaw = strategies.filter((st) => !isExpPayback(st.strategy_id, st.is_experimental, overview));
+  const expStrategies = strategies.filter((st) => isExpPayback(st.strategy_id, st.is_experimental, overview));
+  const coreStrategies = coreStrategiesRaw.length > 0 ? coreStrategiesRaw : strategies;
+
+  const coreOpenDeals = allOpenDeals.filter((d) => !isExpPayback(d.strategy_id, d.is_experimental, overview));
+  const expOpenDeals = allOpenDeals.filter((d) => isExpPayback(d.strategy_id, d.is_experimental, overview));
+  const coreChurnRows = allChurnRows.filter((c) => !isExpPayback(c.strategy_id, c.is_experimental, overview));
+  const expChurnRows = allChurnRows.filter((c) => isExpPayback(c.strategy_id, c.is_experimental, overview));
+  const coreClosedSummaries = allClosedSummaries.filter((c) => !isExpPayback(c.strategy_id, c.is_experimental, overview));
+  const coreClosedDeals = allClosedDeals.filter((d) => !isExpPayback(d.strategy_id, d.is_experimental, overview));
+
   const isMasterView = scopeAll || s.strategy_id === "autopilot";
-  const openDeals = isMasterView ? allOpenDeals : allOpenDeals.filter((d) => d.strategy_id === s.strategy_id);
-  const churnRows = isMasterView ? allChurnRows : allChurnRows.filter((c) => c.strategy_id === s.strategy_id);
-  const closedSummaries = isMasterView
-    ? allClosedSummaries
-    : allClosedSummaries.filter((c) => c.strategy_id === s.strategy_id);
-  const closedDeals = isMasterView ? allClosedDeals : allClosedDeals.filter((d) => d.strategy_id === s.strategy_id);
+  const openDeals =
+    selectedIsExp && !scopeAll
+      ? allOpenDeals.filter((d) => d.strategy_id === s.strategy_id)
+      : isMasterView
+        ? coreOpenDeals
+        : coreOpenDeals.filter((d) => d.strategy_id === s.strategy_id);
+  const churnRows =
+    selectedIsExp && !scopeAll
+      ? allChurnRows.filter((c) => c.strategy_id === s.strategy_id)
+      : isMasterView
+        ? coreChurnRows
+        : coreChurnRows.filter((c) => c.strategy_id === s.strategy_id);
+  const closedSummaries =
+    selectedIsExp && !scopeAll
+      ? allClosedSummaries.filter((c) => c.strategy_id === s.strategy_id)
+      : isMasterView
+        ? coreClosedSummaries
+        : coreClosedSummaries.filter((c) => c.strategy_id === s.strategy_id);
+  const closedDeals =
+    selectedIsExp && !scopeAll
+      ? allClosedDeals.filter((d) => d.strategy_id === s.strategy_id)
+      : isMasterView
+        ? coreClosedDeals
+        : coreClosedDeals.filter((d) => d.strategy_id === s.strategy_id);
   const showBorosLocks = borosLocks.length > 0 && (isMasterView || s.strategy_id === "spot_perp_paper");
   const goLiveGate = payback.go_live_gate;
+  const hasExperimentsSection = expStrategies.length > 0 || expChurnRows.length > 0 || expOpenDeals.length > 0;
+
+  const renderStrategyRow = (row: PaybackStrategyRow) => {
+    const isSel = row.strategy_id === s.strategy_id;
+    const rowFeePct = safeNum(row.fees_recovered_pct);
+    const rowRawPct = safeNum(row.raw_fees_recovered_pct);
+    return (
+      <tr
+        key={row.strategy_id}
+        className="row-interactive"
+        tabIndex={0}
+        aria-selected={isSel}
+        style={isSel ? { background: "rgba(56, 189, 248, 0.09)" } : undefined}
+        onClick={() => setSelectedId(row.strategy_id)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setSelectedId(row.strategy_id);
+          }
+        }}
+      >
+        <td>
+          <strong>{isRu ? row.label_ru : row.label_en}</strong>
+          <div className="section-sub">
+            {row.open_positions_count} {t("open pos", "откр. поз.")}
+            {safeNum(row.reserve_notional_usd) > 0 ? ` · HLP ${fmtUsd(row.reserve_notional_usd, 0)}` : ""}
+          </div>
+        </td>
+        <td className="num">
+          <div>
+            {fmtUsd(row.starting_capital_usd, 0)} →{" "}
+            <strong className={signCls(row.net_delta_usd)}>{fmtUsd(row.current_equity_usd)}</strong>
+          </div>
+          <div className={`section-sub ${signCls(row.net_delta_usd)}`}>
+            {fmtSignedUsd(row.net_delta_usd)} ({fmtPct(row.net_delta_pct, 2)})
+          </div>
+        </td>
+        <td className={`num ${safeNum(row.total_fee_budget_usd) >= 0.005 ? "warn" : "muted"}`}>
+          {fmtCostUsd(row.total_fee_budget_usd)}
+        </td>
+        <td className={`num ${signCls(row.earned_carry_usd)}`}>{fmtSignedUsd(row.earned_carry_usd)}</td>
+        <td className={`num ${signCls(row.basis_mtm_usd)}`}>{fmtSignedUsd(row.basis_mtm_usd)}</td>
+        <td style={{ minWidth: 145 }}>
+          <div className="bar-meta mono">
+            <span>{rowFeePct.toFixed(0)}%</span>
+            <span className="muted">{rowRawPct > 100 ? `(${rowRawPct.toFixed(0)}%)` : ""}</span>
+          </div>
+          <div className="bar-track">
+            <div
+              className={`bar-fill ${
+                rowFeePct >= 100 ? "bar-fill-green" : rowFeePct >= 40 ? "" : "bar-fill-amber"
+              }`}
+              style={{ width: `${Math.min(100, Math.max(0, rowFeePct))}%` }}
+            />
+          </div>
+        </td>
+        <td className={`num ${signCls(row.net_carry_per_day_usd)}`}>
+          <div>
+            {fmtSignedUsd(row.net_carry_per_day_usd)}/{t("d", "д")}
+          </div>
+          <div className="section-sub">{fmtPct(row.current_net_apr_pct, 2)} APR</div>
+        </td>
+        <td>
+          <span className={`badge ${statusBadgeCls(row.status_code)}`}>{isRu ? row.status_ru : row.status_en}</span>
+          {row.status_code !== "in_profit" &&
+            row.eta_breakeven_days === null &&
+            typeof row.eta_target_mode_days === "number" &&
+            Number.isFinite(row.eta_target_mode_days) &&
+            row.eta_target_mode_days > 0 && (
+              <div className="section-sub mono">
+                {t("At target APR", "В рабочем режиме")}: ~{row.eta_target_mode_days.toFixed(1)}
+                {t("d", "д")}
+              </div>
+            )}
+        </td>
+      </tr>
+    );
+  };
+
+  const renderOpenDealRow = (d: PaybackOpenPositionRow, idx: number) => {
+    const dealPb = safeNum(d.payback_pct);
+    const carryPb =
+      typeof d.carry_payback_pct === "number" && Number.isFinite(d.carry_payback_pct) ? d.carry_payback_pct : null;
+    return (
+      <tr key={`${d.strategy_id}-${d.symbol}-${idx}`}>
+        <td>
+          <strong>{d.symbol}</strong>
+          {typeof d.hours_held === "number" && Number.isFinite(d.hours_held) && (
+            <div className="section-sub">
+              {d.hours_held.toFixed(1)} {t("h held", "ч в сделке")}
+            </div>
+          )}
+        </td>
+        <td>{isRu ? d.strategy_label_ru : d.strategy_label_en}</td>
+        <td className="mono">{d.direction}</td>
+        <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
+        <td className={`num ${safeNum(d.entry_plus_exit_cost_usd) >= 0.005 ? "warn" : "muted"}`}>
+          {fmtCostUsd(d.entry_plus_exit_cost_usd)}
+        </td>
+        <td className={`num ${signCls(d.earned_carry_usd)}`}>{fmtSignedUsd(d.earned_carry_usd)}</td>
+        <td className={`num ${signCls(d.basis_mtm_usd)}`}>{fmtSignedUsd(d.basis_mtm_usd)}</td>
+        <td style={{ minWidth: 120 }}>
+          <div className="bar-meta mono">
+            <span>{dealPb.toFixed(0)}%</span>
+          </div>
+          <div className="bar-track">
+            <div
+              className={`bar-fill ${dealPb >= 100 ? "bar-fill-green" : ""}`}
+              style={{ width: `${Math.min(100, Math.max(0, dealPb))}%` }}
+            />
+          </div>
+          {carryPb !== null && carryPb > dealPb + 1.0 && (
+            <div className="section-sub">
+              {t("Funding only", "Фандингом")}: {carryPb.toFixed(0)}%
+            </div>
+          )}
+        </td>
+        <td className={`num ${signCls(d.carry_per_day_usd)}`}>
+          {fmtSignedUsd(d.carry_per_day_usd)}/{t("d", "д")} · {fmtPct(d.live_apr_pct, 1)}
+        </td>
+        <td>
+          <span className={`badge ${statusBadgeCls(d.status_code)}`}>{isRu ? d.status_ru : d.status_en}</span>
+        </td>
+      </tr>
+    );
+  };
+
+  const renderChurnCard = (row: PaybackChurnRow) => {
+    const vb = verdictBadge(row, isRu);
+    const blockedList = row.recent_blocked_coins ?? [];
+    return (
+      <div key={row.strategy_id} className="card" style={{ background: "var(--panel-alt)" }}>
+        <div className="section-header" style={{ marginBottom: 8 }}>
+          <strong>{isRu ? row.label_ru : row.label_en}</strong>
+          <span className={`badge ${vb.cls}`}>{vb.text}</span>
+        </div>
+        <div className="kpi-sub" style={{ marginBottom: 8 }}>
+          {t("Daily carry", "Доход кэри")}:{" "}
+          <strong className={signCls(row.daily_carry_usd)}>
+            {fmtSignedUsd(row.daily_carry_usd)}/{t("d", "д")}
+          </strong>{" "}
+          · {t("Fee burn", "Комиссии")}:{" "}
+          <strong className={safeNum(row.daily_fee_burn_usd) >= 0.005 ? "warn" : ""}>
+            {fmtCostUsd(row.daily_fee_burn_usd)}/{t("d", "д")}
+          </strong>
+          {typeof row.recovery_days_at_15pct_apr === "number" && row.recovery_days_at_15pct_apr > 0
+            ? ` · ${t("15% APR recovery", "возврат при 15% APR")}: ~${row.recovery_days_at_15pct_apr.toFixed(0)}${t("d", "д")}`
+            : ""}
+        </div>
+        <div style={{ fontSize: 13 }}>{isRu ? row.note_ru : row.note_en}</div>
+        {row.thin_book_guards_active && row.thin_book_guards && (
+          <div className="filter-row" style={{ marginTop: 10 }}>
+            <span className="badge badge-cyan">
+              {t("Spread", "Спред")} ≤ {row.thin_book_guards.max_entry_spread_bps} bps
+            </span>
+            <span className="badge badge-cyan">
+              {t("L2 Top-5", "Глубина L2")} ≥ ${row.thin_book_guards.min_entry_top5_depth_usd} /{" "}
+              {row.thin_book_guards.min_entry_depth_order_mult}x
+            </span>
+            <span className="badge badge-cyan">
+              {t("Oracle band", "Коридор оракула")} ≤ {row.thin_book_guards.max_entry_oracle_dev_pct}%
+            </span>
+            <span className="badge badge-cyan">
+              {t("Alt cap", "Вес альта")} ≤ {row.thin_book_guards.max_alt_coin_weight_pct}%
+            </span>
+            <span className="badge badge-cyan">
+              {t("Exit collar", "Коридор выхода")} ±{row.thin_book_guards.max_exit_oracle_collar_pct}%
+            </span>
+            {blockedList.length > 0 && (
+              <span className="badge badge-warn">
+                {t("Blocked", "Отсечены")}: {blockedList.join(", ")}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const atParIdle =
     s.status_code === "in_cash_waiting" && safeNum(s.breakeven_required_usd) <= 0.01 && safeNum(s.profit_above_start_usd) <= 0.01;
@@ -143,7 +381,7 @@ export function CapitalPaybackTab({
             </span>
           </div>
           <div className="segmented" role="group" aria-label={t("Select strategy for payback view", "Выбор стратегии")}>
-            {strategies.map((st) => {
+            {coreStrategies.map((st) => {
               const active = st.strategy_id === s.strategy_id;
               return (
                 <button
@@ -154,6 +392,21 @@ export function CapitalPaybackTab({
                   onClick={() => setSelectedId(st.strategy_id)}
                 >
                   {isRu ? st.label_ru : st.label_en}
+                </button>
+              );
+            })}
+            {expStrategies.map((st) => {
+              const active = st.strategy_id === s.strategy_id;
+              return (
+                <button
+                  key={st.strategy_id}
+                  type="button"
+                  className={`btn btn-sm ${active ? "tab-active" : ""}`}
+                  aria-pressed={active}
+                  title={t("Experimental / Sandbox sleeve (0% Autopilot weight)", "Экспериментальный рукав / песочница (0% вес в Автопилоте)")}
+                  onClick={() => setSelectedId(st.strategy_id)}
+                >
+                  🧪 {isRu ? st.label_ru : st.label_en}
                 </button>
               );
             })}
@@ -304,10 +557,18 @@ export function CapitalPaybackTab({
         )}
       </section>
 
-      {/* 3A. Payback Anatomy by Strategy */}
+      {/* 3A. Payback Anatomy by Strategy (Core Portfolio) */}
       <section className="card">
         <div className="section-header">
-          <SectionTitle k="secPaybackStrategies" />
+          <div>
+            <SectionTitle k="secPaybackStrategies" />
+            <div className="section-sub">
+              {t(
+                "Core capital sleeves · Zero-weight experimental sleeves are isolated in Sandbox below",
+                "Основные портфели капитала · Экспериментальные рукава с 0% весом вынесены в «Песочницу» ниже",
+              )}
+            </div>
+          </div>
           <span className="section-sub">
             {t("Click a row to plot its forecast fan above", "Нажмите на строку, чтобы построить её прогноз выше")}
           </span>
@@ -326,95 +587,12 @@ export function CapitalPaybackTab({
                 <Th k="colPbEtaStatus" />
               </tr>
             </thead>
-            <tbody>
-              {strategies.map((row) => {
-                const isSel = row.strategy_id === s.strategy_id;
-                const rowFeePct = safeNum(row.fees_recovered_pct);
-                const rowRawPct = safeNum(row.raw_fees_recovered_pct);
-                return (
-                  <tr
-                    key={row.strategy_id}
-                    className="row-interactive"
-                    tabIndex={0}
-                    aria-selected={isSel}
-                    style={isSel ? { background: "rgba(56, 189, 248, 0.09)" } : undefined}
-                    onClick={() => setSelectedId(row.strategy_id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setSelectedId(row.strategy_id);
-                      }
-                    }}
-                  >
-                    <td>
-                      <strong>{isRu ? row.label_ru : row.label_en}</strong>
-                      <div className="section-sub">
-                        {row.open_positions_count} {t("open pos", "откр. поз.")}
-                        {safeNum(row.reserve_notional_usd) > 0
-                          ? ` · HLP ${fmtUsd(row.reserve_notional_usd, 0)}`
-                          : ""}
-                      </div>
-                    </td>
-                    <td className="num">
-                      <div>
-                        {fmtUsd(row.starting_capital_usd, 0)} →{" "}
-                        <strong className={signCls(row.net_delta_usd)}>{fmtUsd(row.current_equity_usd)}</strong>
-                      </div>
-                      <div className={`section-sub ${signCls(row.net_delta_usd)}`}>
-                        {fmtSignedUsd(row.net_delta_usd)} ({fmtPct(row.net_delta_pct, 2)})
-                      </div>
-                    </td>
-                    <td className={`num ${safeNum(row.total_fee_budget_usd) >= 0.005 ? "warn" : "muted"}`}>
-                      {fmtCostUsd(row.total_fee_budget_usd)}
-                    </td>
-                    <td className={`num ${signCls(row.earned_carry_usd)}`}>{fmtSignedUsd(row.earned_carry_usd)}</td>
-                    <td className={`num ${signCls(row.basis_mtm_usd)}`}>{fmtSignedUsd(row.basis_mtm_usd)}</td>
-                    <td style={{ minWidth: 145 }}>
-                      <div className="bar-meta mono">
-                        <span>{rowFeePct.toFixed(0)}%</span>
-                        <span className="muted">
-                          {rowRawPct > 100 ? `(${rowRawPct.toFixed(0)}%)` : ""}
-                        </span>
-                      </div>
-                      <div className="bar-track">
-                        <div
-                          className={`bar-fill ${
-                            rowFeePct >= 100 ? "bar-fill-green" : rowFeePct >= 40 ? "" : "bar-fill-amber"
-                          }`}
-                          style={{ width: `${Math.min(100, Math.max(0, rowFeePct))}%` }}
-                        />
-                      </div>
-                    </td>
-                    <td className={`num ${signCls(row.net_carry_per_day_usd)}`}>
-                      <div>
-                        {fmtSignedUsd(row.net_carry_per_day_usd)}/{t("d", "д")}
-                      </div>
-                      <div className="section-sub">{fmtPct(row.current_net_apr_pct, 2)} APR</div>
-                    </td>
-                    <td>
-                      <span className={`badge ${statusBadgeCls(row.status_code)}`}>
-                        {isRu ? row.status_ru : row.status_en}
-                      </span>
-                      {row.status_code !== "in_profit" &&
-                        row.eta_breakeven_days === null &&
-                        typeof row.eta_target_mode_days === "number" &&
-                        Number.isFinite(row.eta_target_mode_days) &&
-                        row.eta_target_mode_days > 0 && (
-                          <div className="section-sub mono">
-                            {t("At target APR", "В рабочем режиме")}: ~{row.eta_target_mode_days.toFixed(1)}
-                            {t("d", "д")}
-                          </div>
-                        )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
+            <tbody>{coreStrategies.map((row) => renderStrategyRow(row))}</tbody>
           </table>
         </div>
       </section>
 
-      {/* 3B. Open Deals & Reserve Payback Anatomy */}
+      {/* 3B. Open Deals & Reserve Payback Anatomy (Core Portfolio) */}
       <section className="card">
         <div className="section-header">
           <div>
@@ -439,7 +617,7 @@ export function CapitalPaybackTab({
                 aria-pressed={scopeAll}
                 onClick={() => setScopeAll(true)}
               >
-                {t(`All Desk (${allOpenDeals.length})`, `Весь деск (${allOpenDeals.length})`)}
+                {t(`Core Desk (${coreOpenDeals.length})`, `Ядро деска (${coreOpenDeals.length})`)}
               </button>
             </div>
           )}
@@ -461,57 +639,7 @@ export function CapitalPaybackTab({
               </tr>
             </thead>
             <tbody>
-              {openDeals.map((d, idx) => {
-                const dealPb = safeNum(d.payback_pct);
-                const carryPb =
-                  typeof d.carry_payback_pct === "number" && Number.isFinite(d.carry_payback_pct)
-                    ? d.carry_payback_pct
-                    : null;
-                return (
-                  <tr key={`${d.strategy_id}-${d.symbol}-${idx}`}>
-                    <td>
-                      <strong>{d.symbol}</strong>
-                      {typeof d.hours_held === "number" && Number.isFinite(d.hours_held) && (
-                        <div className="section-sub">
-                          {d.hours_held.toFixed(1)} {t("h held", "ч в сделке")}
-                        </div>
-                      )}
-                    </td>
-                    <td>{isRu ? d.strategy_label_ru : d.strategy_label_en}</td>
-                    <td className="mono">{d.direction}</td>
-                    <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
-                    <td className={`num ${safeNum(d.entry_plus_exit_cost_usd) >= 0.005 ? "warn" : "muted"}`}>
-                      {fmtCostUsd(d.entry_plus_exit_cost_usd)}
-                    </td>
-                    <td className={`num ${signCls(d.earned_carry_usd)}`}>{fmtSignedUsd(d.earned_carry_usd)}</td>
-                    <td className={`num ${signCls(d.basis_mtm_usd)}`}>{fmtSignedUsd(d.basis_mtm_usd)}</td>
-                    <td style={{ minWidth: 120 }}>
-                      <div className="bar-meta mono">
-                        <span>{dealPb.toFixed(0)}%</span>
-                      </div>
-                      <div className="bar-track">
-                        <div
-                          className={`bar-fill ${dealPb >= 100 ? "bar-fill-green" : ""}`}
-                          style={{ width: `${Math.min(100, Math.max(0, dealPb))}%` }}
-                        />
-                      </div>
-                      {carryPb !== null && carryPb > dealPb + 1.0 && (
-                        <div className="section-sub">
-                          {t("Funding only", "Фандингом")}: {carryPb.toFixed(0)}%
-                        </div>
-                      )}
-                    </td>
-                    <td className={`num ${signCls(d.carry_per_day_usd)}`}>
-                      {fmtSignedUsd(d.carry_per_day_usd)}/{t("d", "д")} · {fmtPct(d.live_apr_pct, 1)}
-                    </td>
-                    <td>
-                      <span className={`badge ${statusBadgeCls(d.status_code)}`}>
-                        {isRu ? d.status_ru : d.status_en}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
+              {openDeals.map((d, idx) => renderOpenDealRow(d, idx))}
               {openDeals.length === 0 && (
                 <tr>
                   <td colSpan={10} className="muted">
@@ -700,68 +828,114 @@ export function CapitalPaybackTab({
         </section>
       )}
 
-      {/* 4. Churn vs Carry & Thin-Book Guard Detector */}
-      <section className="card">
-        <div className="section-header">
-          <SectionTitle k="secChurnDetector" />
-          <span className="badge badge-ok">
-            {t("🛡 Testnet Thin-Book Guards Enabled", "🛡 Защита от пустого стакана активна")}
-          </span>
-        </div>
-        <div className="grid-2" style={{ marginBottom: 0 }}>
-          {churnRows.map((row) => {
-            const vb = verdictBadge(row, isRu);
-            const blockedList = row.recent_blocked_coins ?? [];
-            return (
-              <div key={row.strategy_id} className="card" style={{ background: "var(--panel-alt)" }}>
-                <div className="section-header" style={{ marginBottom: 8 }}>
-                  <strong>{isRu ? row.label_ru : row.label_en}</strong>
-                  <span className={`badge ${vb.cls}`}>{vb.text}</span>
-                </div>
-                <div className="kpi-sub" style={{ marginBottom: 8 }}>
-                  {t("Daily carry", "Доход кэри")}:{" "}
-                  <strong className={signCls(row.daily_carry_usd)}>
-                    {fmtSignedUsd(row.daily_carry_usd)}/{t("d", "д")}
-                  </strong>{" "}
-                  · {t("Fee burn", "Комиссии")}:{" "}
-                  <strong className={safeNum(row.daily_fee_burn_usd) >= 0.005 ? "warn" : ""}>
-                    {fmtCostUsd(row.daily_fee_burn_usd)}/{t("d", "д")}
-                  </strong>
-                  {typeof row.recovery_days_at_15pct_apr === "number" && row.recovery_days_at_15pct_apr > 0
-                    ? ` · ${t("15% APR recovery", "возврат при 15% APR")}: ~${row.recovery_days_at_15pct_apr.toFixed(0)}${t("d", "д")}`
-                    : ""}
-                </div>
-                <div style={{ fontSize: 13 }}>{isRu ? row.note_ru : row.note_en}</div>
-                {row.thin_book_guards_active && row.thin_book_guards && (
-                  <div className="filter-row" style={{ marginTop: 10 }}>
-                    <span className="badge badge-cyan">
-                      {t("Spread", "Спред")} ≤ {row.thin_book_guards.max_entry_spread_bps} bps
-                    </span>
-                    <span className="badge badge-cyan">
-                      {t("L2 Top-5", "Глубина L2")} ≥ ${row.thin_book_guards.min_entry_top5_depth_usd} /{" "}
-                      {row.thin_book_guards.min_entry_depth_order_mult}x
-                    </span>
-                    <span className="badge badge-cyan">
-                      {t("Oracle band", "Коридор оракула")} ≤ {row.thin_book_guards.max_entry_oracle_dev_pct}%
-                    </span>
-                    <span className="badge badge-cyan">
-                      {t("Alt cap", "Вес альта")} ≤ {row.thin_book_guards.max_alt_coin_weight_pct}%
-                    </span>
-                    <span className="badge badge-cyan">
-                      {t("Exit collar", "Коридор выхода")} ±{row.thin_book_guards.max_exit_oracle_collar_pct}%
-                    </span>
-                    {blockedList.length > 0 && (
-                      <span className="badge badge-warn">
-                        {t("Blocked", "Отсечены")}: {blockedList.join(", ")}
-                      </span>
-                    )}
-                  </div>
+      {/* 4. Churn vs Carry & Thin-Book Guard Detector (Core Portfolio) */}
+      {churnRows.length > 0 && (
+        <section className="card">
+          <div className="section-header">
+            <SectionTitle k="secChurnDetector" />
+            <span className="badge badge-ok">
+              {t("🛡 Pre-Payback Guards Enabled", "🛡 Защита до окупаемости активна")}
+            </span>
+          </div>
+          <div className="grid-2" style={{ marginBottom: 0 }}>
+            {churnRows.map((row) => renderChurnCard(row))}
+          </div>
+        </section>
+      )}
+
+      {/* 4B. Experiments & R&D Sandbox (0% Autopilot Weight) */}
+      {hasExperimentsSection && (
+        <section
+          className="card"
+          data-testid="experiments-sandbox-section"
+          style={{ borderLeft: "3px solid rgba(245, 158, 11, 0.65)" }}
+        >
+          <div className="section-header">
+            <div>
+              <strong>
+                🧪 {t("Experiments & R&D Sandbox", "Эксперименты и Песочница")}
+              </strong>
+              <div className="section-sub">
+                {t(
+                  "0% weight in Capital Autopilot · Isolated from Core KPIs, NAV charts & desk open-position counters",
+                  "0% вес в Автопилоте капитала · Изолировано от KPI основного портфеля, графиков NAV и счётчика позиций",
                 )}
               </div>
-            );
-          })}
-        </div>
-      </section>
+            </div>
+            <span className="badge badge-warn">
+              {t("0% Autopilot Weight · Sandbox", "0% в Автопилоте · Песочница")}
+            </span>
+          </div>
+
+          {expStrategies.length > 0 && (
+            <div className="table-wrap" style={{ marginBottom: expChurnRows.length > 0 || expOpenDeals.length > 0 ? 14 : 0 }}>
+              <table>
+                <thead>
+                  <tr>
+                    <Th k="colStratBench" />
+                    <Th k="colPbCapital" num />
+                    <Th k="colPbFeeBudget" num />
+                    <Th k="colPbEarnedCarry" num />
+                    <Th k="colBasisMtm" num />
+                    <Th k="colPbProgress" />
+                    <Th k="colPbVelocity" num />
+                    <Th k="colPbEtaStatus" />
+                  </tr>
+                </thead>
+                <tbody>{expStrategies.map((row) => renderStrategyRow(row))}</tbody>
+              </table>
+            </div>
+          )}
+
+          {expChurnRows.length > 0 && (
+            <div className="grid-2" style={{ marginBottom: expOpenDeals.length > 0 ? 12 : 0 }}>
+              {expChurnRows.map((row) => renderChurnCard(row))}
+            </div>
+          )}
+
+          {expOpenDeals.length > 0 && (
+            <div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-expanded={showExpPositions}
+                onClick={() => setShowExpPositions((v) => !v)}
+              >
+                {showExpPositions
+                  ? t(
+                      `Hide experimental open positions (${expOpenDeals.length})`,
+                      `Скрыть экспериментальные позиции (${expOpenDeals.length})`,
+                    )
+                  : t(
+                      `Show experimental open positions (${expOpenDeals.length})`,
+                      `Показать экспериментальные позиции (${expOpenDeals.length})`,
+                    )}
+              </button>
+              {showExpPositions && (
+                <div className="table-wrap" style={{ marginTop: 10 }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <Th k="colCoin" />
+                        <Th k="colStratBench" />
+                        <Th k="colDirection" />
+                        <Th k="colNotional" num />
+                        <Th k="colPbFeeBudget" num />
+                        <Th k="colPbEarnedCarry" num />
+                        <Th k="colBasisMtm" num />
+                        <Th k="colPbProgress" />
+                        <Th k="colPbVelocity" num />
+                        <Th k="colPbEtaStatus" />
+                      </tr>
+                    </thead>
+                    <tbody>{expOpenDeals.map((d, idx) => renderOpenDealRow(d, idx))}</tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 5. Mainnet Go-Live Gate Checklist */}
       {goLiveGate && (

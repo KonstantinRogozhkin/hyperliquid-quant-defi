@@ -526,6 +526,7 @@ export interface PaybackStrategyRow {
   label_ru: string;
   category: string;
   is_live: boolean;
+  is_experimental?: boolean;
   starting_capital_usd: number;
   current_equity_usd: number;
   net_delta_usd: number;
@@ -566,6 +567,7 @@ export interface PaybackOpenPositionRow {
   strategy_id: string;
   strategy_label_en: string;
   strategy_label_ru: string;
+  is_experimental?: boolean;
   symbol: string;
   direction: string;
   notional_usd: number;
@@ -588,6 +590,7 @@ export interface PaybackChurnRow {
   strategy_id: string;
   label_en: string;
   label_ru: string;
+  is_experimental?: boolean;
   days_observed: number;
   daily_carry_usd: number;
   daily_fee_burn_usd: number;
@@ -617,6 +620,7 @@ export interface PaybackClosedSummaryRow {
   strategy_id: string;
   label_en: string;
   label_ru: string;
+  is_experimental?: boolean;
   closed_count: number;
   paid_back_count: number;
   payback_hit_rate_pct: number | null;
@@ -628,6 +632,7 @@ export interface PaybackClosedDealRow {
   strategy_id: string;
   strategy_label_en: string;
   strategy_label_ru: string;
+  is_experimental?: boolean;
   symbol: string;
   closed_at_utc: string;
   hours_held: number | null;
@@ -847,6 +852,7 @@ export interface LeaderboardRow {
   name: string;
   category: string;
   is_benchmark: boolean;
+  is_experimental?: boolean;
   fee_schedule: string;
   equity_usd: number | null;
   share_price_gross: number | null;
@@ -893,6 +899,7 @@ export interface AnalyticsCurve {
   name: string;
   category: string;
   is_benchmark: boolean;
+  is_experimental?: boolean;
   dates: string[];
   gross_shares: number[];
   net_shares: number[];
