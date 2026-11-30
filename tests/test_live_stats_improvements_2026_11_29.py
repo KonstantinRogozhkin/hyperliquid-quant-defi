@@ -92,6 +92,27 @@ def test_h6_stressed_coins_block_new_entries_but_allow_reduce_only(tmp_path: Pat
     assert "TRUMP" in coins_placed and coins_placed["TRUMP"]["reduce_only"] is True  # reduce-only exit allowed
     assert "BTC" in coins_placed and coins_placed["BTC"]["reduce_only"] is False
 
+    # Asymmetry guard: if H6 blocks the long leg of a balanced pair, the opposing short leg is suppressed
+    flat_acct = ex.AccountSnapshot(
+        equity_usd=1_000.0,
+        free_margin_usd=1_000.0,
+        positions_sz={},
+        position_notional_usd={},
+        open_orders=[],
+        observed_at_ms=1_795_900_000_000,
+    )
+    res_asym = ex.execute_rebalance_cycle(
+        flat_acct,
+        {"WLFI": 0.25, "BTC": -0.25},
+        meta,
+        bbo,
+        ex.DryRunAdapter(),
+        limits=ex.RiskLimits(max_child_usd=300.0),
+        now_ms=1_795_900_000_000,
+        blocked_entry_coins={"WLFI"},
+    )
+    assert res_asym["orders"] == []
+
 
 def test_testnet_readiness_payback_zero_on_loss_and_deployed_fallback(tmp_path: Path) -> None:
     attr_dir = tmp_path / "hl_testnet_attribution"

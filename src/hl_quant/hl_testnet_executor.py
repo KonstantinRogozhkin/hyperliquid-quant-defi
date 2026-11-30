@@ -2406,6 +2406,7 @@ def execute_rebalance_cycle(
             | cancel_failed
             | oracle_blocked
             | thin_blocked
+            | extra_entry_blocked
             | ({o.coin for o in unblocked_baseline if not o.reduce_only} - {o.coin for o in planned if not o.reduce_only})
         )
         if asymmetry_dropped_coins:
