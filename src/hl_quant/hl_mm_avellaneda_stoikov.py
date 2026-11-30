@@ -117,6 +117,9 @@ class MMQuoteDecision:
     bid_reduce_only: bool = False
     ask_reduce_only: bool = False
     halt_reason: str | None = None
+    bid_half_spread_bps: float = 0.0
+    ask_half_spread_bps: float = 0.0
+    alpha_tox: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -193,6 +196,9 @@ class ArrivalCalibrationResult:
     observed_at_ms: int = 0
     # False when the sample is too short / too thin for the kappa fit to be trusted.
     calibration_ok: bool = False
+    kappa_non_adverse_per_bp: float = 0.0
+    arrival_a_non_adverse_per_sec: float = 0.0
+    adverse_fill_share: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -409,6 +415,57 @@ class OrderFlowToxicityEstimator:
         if tot < self.min_volume_usd:
             return 0.0
         return abs(buy_v - sell_v) / tot
+
+    def signed_vpin(self, now_ms: int) -> float:
+        """Signed trade-flow imbalance ``(V_buy - V_sell) / (V_buy + V_sell)`` in ``[-1, 1]``."""
+        self._prune(int(now_ms))
+        buy_v = sum(e[1] for e in self._events)
+        sell_v = sum(e[2] for e in self._events)
+        tot = buy_v + sell_v
+        if tot < self.min_volume_usd:
+            return 0.0
+        return (buy_v - sell_v) / tot
+
+
+def compute_informed_flow_surcharge(
+    *,
+    signed_vpin: float = 0.0,
+    rolling_markout_5s_bps: float | None = None,
+    lead_impulse_bps: float = 0.0,
+    expected_adverse_move_bps: float = 4.0,
+    max_alpha_tox: float = 0.80,
+) -> tuple[float, float, float]:
+    """Compute continuous Broker-Trader informed-flow share and asymmetric half-spread surcharges.
+
+    Derives an informed-flow probability ``alpha_tox in [0, max_alpha_tox]`` from signed VPIN,
+    rolling post-fill markout, and CEX lead-lag impulse, then maps the analytical adverse-selection
+    term ``(alpha_tox / (1 - alpha_tox)) * E[Delta S_adv]`` asymmetrically onto the vulnerable side
+    while keeping the passive inventory-unloading side closer to BBO.
+    """
+    sv = max(-1.0, min(1.0, float(signed_vpin))) if math.isfinite(signed_vpin) else 0.0
+    li = float(lead_impulse_bps) if math.isfinite(lead_impulse_bps) else 0.0
+    mk_neg = (
+        max(0.0, -float(rolling_markout_5s_bps))
+        if (rolling_markout_5s_bps is not None and math.isfinite(rolling_markout_5s_bps))
+        else 0.0
+    )
+    cap_alpha = min(0.95, max(0.05, float(max_alpha_tox)))
+    raw_alpha = 0.55 * abs(sv) + 0.35 * min(1.0, mk_neg / 12.0) + 0.25 * min(1.0, abs(li) / 6.0)
+    alpha_tox = min(cap_alpha, max(0.0, raw_alpha))
+    if alpha_tox <= 1e-9:
+        return 0.0, 0.0, 0.0
+
+    base_surcharge = (alpha_tox / max(1.0 - alpha_tox, 0.05)) * max(0.0, float(expected_adverse_move_bps))
+    # Signed directional pressure in [-1, +1]: > 0 means toxic buy flow (ask vulnerable), < 0 sell flow (bid vulnerable)
+    dir_raw = 0.65 * sv + 0.35 * max(-1.0, min(1.0, li / 4.0))
+    d_flow = max(-1.0, min(1.0, dir_raw))
+    if d_flow >= 0.0:
+        ask_add = base_surcharge * (1.0 + d_flow)
+        bid_add = base_surcharge * max(0.0, 1.0 - d_flow) * 0.35
+    else:
+        bid_add = base_surcharge * (1.0 + abs(d_flow))
+        ask_add = base_surcharge * max(0.0, 1.0 - abs(d_flow)) * 0.35
+    return round(alpha_tox, 4), round(bid_add, 4), round(ask_add, 4)
 
 
 def compute_adaptive_action_interval_ms(
@@ -695,6 +752,8 @@ def compute_as_quotes(
     portfolio_other_inv_usd: float = 0.0,
     funding_overlay_bps: float = 0.0,
     account_position_sz: float | None = None,
+    signed_vpin: float = 0.0,
+    rolling_markout_5s_bps: float | None = None,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -765,10 +824,25 @@ def compute_as_quotes(
     total_spread_bps = (gamma * (eff_sigma**2) + adverse_term) * max(1.0, toxicity_mult)
 
     fee_floor = max(params.min_half_spread_bps, params.maker_fee_bps + params.min_edge_bps)
-    half_spread_bps = min(max(0.5 * total_spread_bps, fee_floor), params.max_half_spread_bps)
+    base_half_spread_bps = min(max(0.5 * total_spread_bps, fee_floor), params.max_half_spread_bps)
 
-    raw_bid = reservation_px * (1.0 - half_spread_bps * 1e-4)
-    raw_ask = reservation_px * (1.0 + half_spread_bps * 1e-4)
+    use_asym_tox = abs(signed_vpin) > 1e-9 or rolling_markout_5s_bps is not None
+    if use_asym_tox:
+        alpha_tox, bid_add_bps, ask_add_bps = compute_informed_flow_surcharge(
+            signed_vpin=signed_vpin,
+            rolling_markout_5s_bps=rolling_markout_5s_bps,
+            lead_impulse_bps=lead_impulse_bps,
+            expected_adverse_move_bps=max(2.0, 0.5 * adverse_term),
+        )
+    else:
+        alpha_tox, bid_add_bps, ask_add_bps = 0.0, 0.0, 0.0
+
+    bid_half_spread_bps = min(max(base_half_spread_bps + bid_add_bps, fee_floor), params.max_half_spread_bps)
+    ask_half_spread_bps = min(max(base_half_spread_bps + ask_add_bps, fee_floor), params.max_half_spread_bps)
+    half_spread_bps = 0.5 * (bid_half_spread_bps + ask_half_spread_bps)
+
+    raw_bid = reservation_px * (1.0 - bid_half_spread_bps * 1e-4)
+    raw_ask = reservation_px * (1.0 + ask_half_spread_bps * 1e-4)
     if params.clamp_to_bbo:
         raw_bid = min(raw_bid, book.best_bid)
         raw_ask = max(raw_ask, book.best_ask)
@@ -860,6 +934,9 @@ def compute_as_quotes(
         ask_sz=ask_sz,
         bid_reduce_only=bid_reduce_only,
         ask_reduce_only=ask_reduce_only,
+        bid_half_spread_bps=bid_half_spread_bps,
+        ask_half_spread_bps=ask_half_spread_bps,
+        alpha_tox=alpha_tox,
     )
 
 
@@ -1005,8 +1082,9 @@ def simulate_avellaneda_stoikov_on_l2(
     *,
     trades_df: pd.DataFrame | None = None,
     params: ASParams = ASParams(),
+    queue_aware_adverse_fills: bool = False,
 ) -> tuple[MMSessionSummary, pd.DataFrame, pd.DataFrame]:
-    """Replay Avellaneda–Stoikov MM over an L2 book DataFrame (touch + optional trade-through fills)."""
+    """Replay Avellaneda–Stoikov MM over an L2 book DataFrame (touch + optional queue-aware adverse/non-adverse fills)."""
     if l2_df.empty:
         raise ValueError("l2_df is empty")
     has_exch_clock = (
@@ -1036,6 +1114,8 @@ def simulate_avellaneda_stoikov_on_l2(
 
     resting_bid: tuple[float, float, bool] | None = None
     resting_ask: tuple[float, float, bool] | None = None
+    bid_queue_ahead_sz = 0.0
+    ask_queue_ahead_sz = 0.0
     quotes_placed = 0
     quotes_cancelled = 0
     requotes_skipped = 0
@@ -1083,19 +1163,61 @@ def simulate_avellaneda_stoikov_on_l2(
         tick_trades = trades_by_idx.get(idx, [])
         if resting_bid is not None:
             b_px, b_sz, _ = resting_bid
-            trade_hit = any(side == "sell" and t_px <= b_px for side, t_px, _ in tick_trades)
-            if ba <= b_px or trade_hit:
-                ledger.on_fill("buy", b_px, b_sz)
-                fills.append({"ts_ms": ts_ms, "side": "buy", "px": b_px, "sz": b_sz, "notional_usd": b_px * b_sz})
-                resting_bid = None
+            tol = max(1e-12, 1e-9 * abs(b_px))
+            if queue_aware_adverse_fills:
+                adverse_cross = (ba < b_px - tol) or any(side == "sell" and t_px < b_px - tol for side, t_px, _ in tick_trades)
+                touch_vol = sum(t_sz for side, t_px, t_sz in tick_trades if side == "sell" and abs(t_px - b_px) <= tol)
+                if adverse_cross:
+                    ledger.on_fill("buy", b_px, b_sz)
+                    fills.append(
+                        {"ts_ms": ts_ms, "side": "buy", "px": b_px, "sz": b_sz, "notional_usd": b_px * b_sz, "fill_regime": "adverse"}
+                    )
+                    resting_bid = None
+                    bid_queue_ahead_sz = 0.0
+                elif touch_vol >= bid_queue_ahead_sz + b_sz:
+                    ledger.on_fill("buy", b_px, b_sz)
+                    fills.append(
+                        {"ts_ms": ts_ms, "side": "buy", "px": b_px, "sz": b_sz, "notional_usd": b_px * b_sz, "fill_regime": "non_adverse"}
+                    )
+                    resting_bid = None
+                    bid_queue_ahead_sz = 0.0
+                else:
+                    bid_queue_ahead_sz = max(0.0, bid_queue_ahead_sz - touch_vol)
+            else:
+                trade_hit = any(side == "sell" and t_px <= b_px for side, t_px, _ in tick_trades)
+                if ba <= b_px or trade_hit:
+                    ledger.on_fill("buy", b_px, b_sz)
+                    fills.append({"ts_ms": ts_ms, "side": "buy", "px": b_px, "sz": b_sz, "notional_usd": b_px * b_sz})
+                    resting_bid = None
 
         if resting_ask is not None:
             a_px, a_sz, _ = resting_ask
-            trade_hit = any(side == "buy" and t_px >= a_px for side, t_px, _ in tick_trades)
-            if bb >= a_px or trade_hit:
-                ledger.on_fill("sell", a_px, a_sz)
-                fills.append({"ts_ms": ts_ms, "side": "sell", "px": a_px, "sz": a_sz, "notional_usd": a_px * a_sz})
-                resting_ask = None
+            tol = max(1e-12, 1e-9 * abs(a_px))
+            if queue_aware_adverse_fills:
+                adverse_cross = (bb > a_px + tol) or any(side == "buy" and t_px > a_px + tol for side, t_px, _ in tick_trades)
+                touch_vol = sum(t_sz for side, t_px, t_sz in tick_trades if side == "buy" and abs(t_px - a_px) <= tol)
+                if adverse_cross:
+                    ledger.on_fill("sell", a_px, a_sz)
+                    fills.append(
+                        {"ts_ms": ts_ms, "side": "sell", "px": a_px, "sz": a_sz, "notional_usd": a_px * a_sz, "fill_regime": "adverse"}
+                    )
+                    resting_ask = None
+                    ask_queue_ahead_sz = 0.0
+                elif touch_vol >= ask_queue_ahead_sz + a_sz:
+                    ledger.on_fill("sell", a_px, a_sz)
+                    fills.append(
+                        {"ts_ms": ts_ms, "side": "sell", "px": a_px, "sz": a_sz, "notional_usd": a_px * a_sz, "fill_regime": "non_adverse"}
+                    )
+                    resting_ask = None
+                    ask_queue_ahead_sz = 0.0
+                else:
+                    ask_queue_ahead_sz = max(0.0, ask_queue_ahead_sz - touch_vol)
+            else:
+                trade_hit = any(side == "buy" and t_px >= a_px for side, t_px, _ in tick_trades)
+                if bb >= a_px or trade_hit:
+                    ledger.on_fill("sell", a_px, a_sz)
+                    fills.append({"ts_ms": ts_ms, "side": "sell", "px": a_px, "sz": a_sz, "notional_usd": a_px * a_sz})
+                    resting_ask = None
 
         # 2. Check session HWM drawdown kill-switch
         cur_net = ledger.net_pnl_usd(mid)
@@ -1174,9 +1296,11 @@ def simulate_avellaneda_stoikov_on_l2(
                 quotes_cancelled += 1
             if dec.bid_px is not None and dec.bid_sz > 0:
                 resting_bid = (dec.bid_px, dec.bid_sz, dec.bid_reduce_only)
+                bid_queue_ahead_sz = bsz1 if abs(dec.bid_px - bb) <= max(1e-12, 1e-9 * abs(bb)) else 0.0
                 quotes_placed += 1
             else:
                 resting_bid = None
+                bid_queue_ahead_sz = 0.0
         else:
             requotes_skipped += 1
 
@@ -1192,9 +1316,11 @@ def simulate_avellaneda_stoikov_on_l2(
                 quotes_cancelled += 1
             if dec.ask_px is not None and dec.ask_sz > 0:
                 resting_ask = (dec.ask_px, dec.ask_sz, dec.ask_reduce_only)
+                ask_queue_ahead_sz = asz1 if abs(dec.ask_px - ba) <= max(1e-12, 1e-9 * abs(ba)) else 0.0
                 quotes_placed += 1
             else:
                 resting_ask = None
+                ask_queue_ahead_sz = 0.0
         else:
             requotes_skipped += 1
 
@@ -1943,6 +2069,8 @@ def calibrate_as_arrival_intensity(
     maker_fee_bps: float = 1.5,
     min_windows_ok: int = 50,
     min_r2_ok: float = 0.5,
+    separate_adverse_fills: bool = True,
+    adverse_drift_threshold_bps: float = 1.5,
 ) -> ArrivalCalibrationResult:
     """Calibrate Avellaneda–Stoikov ``(kappa, A)`` and 1s volatility from recorded L2 + trades.
 
@@ -2019,9 +2147,11 @@ def calibrate_as_arrival_intensity(
     if not epochs:
         epochs = [t_start]
 
-    # Precompute window extrema per epoch using strictly causal m0 prevailing AT t0
+    # Precompute window extrema AND end-of-window adverse drift per epoch using strictly causal m0 prevailing AT t0
     bid_excursions_bps: list[float] = []
     ask_excursions_bps: list[float] = []
+    bid_adverse_drift_bps: list[float] = []
+    ask_adverse_drift_bps: list[float] = []
     for t0 in epochs:
         i0 = max(0, int(np.searchsorted(ts, t0, side="right")) - 1)
         i_lo = int(np.searchsorted(ts, t0, side="left"))
@@ -2033,6 +2163,8 @@ def calibrate_as_arrival_intensity(
             continue
         sl_start = i_lo if i1 > i_lo else i0
         sl_end = max(sl_start + 1, i1)
+        i_end = min(len(mids) - 1, max(i0, sl_end - 1))
+        m_end = float(mids[i_end])
         lo_px = float(np.min(asks[sl_start:sl_end]))
         hi_px = float(np.max(bids[sl_start:sl_end]))
         if len(tr_ts) > 0:
@@ -2047,27 +2179,57 @@ def calibrate_as_arrival_intensity(
                     hi_px = max(hi_px, float(np.max(buys)))
         bid_excursions_bps.append((m0 - lo_px) / m0 * 1e4)
         ask_excursions_bps.append((hi_px - m0) / m0 * 1e4)
+        # Positive value = window mid drifted AGAINST the resting side by t0 + win_ms
+        bid_adverse_drift_bps.append((m0 - m_end) / m0 * 1e4)
+        ask_adverse_drift_bps.append((m_end - m0) / m0 * 1e4)
 
     exc = np.array(bid_excursions_bps + ask_excursions_bps, dtype=np.float64)
+    adv_drift = np.array(bid_adverse_drift_bps + ask_adverse_drift_bps, dtype=np.float64)
+    adv_mask = adv_drift >= max(0.0, float(adverse_drift_threshold_bps))
     n_trials = max(1, len(exc))
     raw_curve: list[dict[str, float]] = []
     fit_x: list[float] = []
     fit_y: list[float] = []
     fit_w: list[float] = []
+    fit_y_non_adv: list[float] = []
+    fit_w_non_adv: list[float] = []
+    non_adv_hit_counts: list[int] = []
+    adv_hit_counts: list[int] = []
 
     for d in deltas_bps:
-        hits = int(np.sum(exc >= d))
+        hit_mask = exc >= d
+        hits = int(np.sum(hit_mask))
+        adv_hits = int(np.sum(hit_mask & adv_mask))
+        non_adv_hits = max(0, hits - adv_hits)
         p_hit = hits / n_trials
         # Haldane-Anscombe (+0.5) keeps zero-hit deltas in the fit instead of dropping them,
         # which biased kappa low (only the near-touch, high-hit deltas survived).
         p_eff = min((hits + 0.5) / (n_trials + 1.0), 1.0 - 0.5 / n_trials)
         lam = -math.log(max(1.0 - p_eff, 1e-9)) / max(1.0, window_sec)
+        p_eff_na = min((non_adv_hits + 0.5) / (n_trials + 1.0), 1.0 - 0.5 / n_trials)
+        lam_na = -math.log(max(1.0 - p_eff_na, 1e-9)) / max(1.0, window_sec)
         fit_x.append(float(d))
         fit_y.append(math.log(max(lam, 1e-9)))
         fit_w.append(float(hits) + 0.5)
+        fit_y_non_adv.append(math.log(max(lam_na, 1e-9)))
+        fit_w_non_adv.append(float(non_adv_hits) + 0.5)
+        non_adv_hit_counts.append(non_adv_hits)
+        adv_hit_counts.append(adv_hits)
         if hits == 0:
             lam = 0.0
-        raw_curve.append({"delta_bps": float(d), "hits": float(hits), "fill_prob": round(p_hit, 4), "lambda_per_sec": round(lam, 6)})
+        if non_adv_hits == 0:
+            lam_na = 0.0
+        raw_curve.append(
+            {
+                "delta_bps": float(d),
+                "hits": float(hits),
+                "adverse_hits": float(adv_hits),
+                "non_adverse_hits": float(non_adv_hits),
+                "fill_prob": round(p_hit, 4),
+                "lambda_per_sec": round(lam, 6),
+                "lambda_non_adverse_per_sec": round(lam_na, 6),
+            }
+        )
 
     # 4. Weighted log-linear regression: ln(lambda) = ln(A) - kappa * delta
     # Exclude in-spread plateau points (delta <= 0.5 * median_book_spread_bps) when >= 2 points exist above half-spread.
@@ -2095,6 +2257,34 @@ def calibrate_as_arrival_intensity(
         a_rate = 0.25
         r2 = 0.0
 
+    # 5. Lalor-Swishchuk (2026) non-adverse arrival hazard fit (excluding directional sweeps)
+    if len(use_idxs) >= 2 and sum(1 for k in use_idxs if non_adv_hit_counts[k] > 0) >= 2:
+        x_na = np.array([fit_x[k] for k in use_idxs], dtype=np.float64)
+        y_na = np.array([fit_y_non_adv[k] for k in use_idxs], dtype=np.float64)
+        w_na = np.array([fit_w_non_adv[k] for k in use_idxs], dtype=np.float64)
+        w_na_sum = float(np.sum(w_na))
+        x_na_bar = float(np.sum(w_na * x_na) / w_na_sum)
+        y_na_bar = float(np.sum(w_na * y_na) / w_na_sum)
+        denom_na = float(np.sum(w_na * (x_na - x_na_bar) ** 2))
+        slope_na = float(np.sum(w_na * (x_na - x_na_bar) * (y_na - y_na_bar)) / denom_na) if denom_na > 1e-12 else -kappa
+        intercept_na = y_na_bar - slope_na * x_na_bar
+        kappa_non_adv = min(max(-slope_na, 0.05), 2.5)
+        a_non_adv = math.exp(min(max(intercept_na, -10.0), 5.0))
+    else:
+        kappa_non_adv = kappa
+        a_non_adv = a_rate
+
+    tot_hits_sum = sum(int(r["hits"]) for r in raw_curve)
+    adv_hits_sum = sum(adv_hit_counts)
+    adv_share = (adv_hits_sum / tot_hits_sum) if tot_hits_sum > 0 else 0.0
+
+    if separate_adverse_fills and adv_share > 0.0:
+        # Non-adverse fills earn 1/kappa_non_adv while toxic sweeps impose an adverse-share surcharge
+        base_adv_term = max(1.0 / kappa, 1.0 / kappa_non_adv)
+        eff_adv_term = round(min(40.0, base_adv_term * (1.0 + 0.5 * adv_share)), 2)
+    else:
+        eff_adv_term = round(1.0 / kappa, 2)
+
     depth_curve = [
         {**row, "fitted_lambda": round(a_rate * math.exp(-kappa * row["delta_bps"]), 6)}
         for row in raw_curve
@@ -2112,11 +2302,11 @@ def calibrate_as_arrival_intensity(
         kappa_per_bp=round(kappa, 4),
         arrival_a_per_sec=round(a_rate, 4),
         r2_fit=round(r2, 4),
-        # Minimum profitable half-spread: adverse-selection term 1/kappa plus the maker fee paid
+        # Minimum profitable half-spread: adverse-selection term plus the maker fee paid
         # on each fill (the inventory term 0.5*gamma*sigma^2*tau is added by the quoting engine).
-        implied_min_half_spread_bps=round(1.0 / kappa + max(0.0, maker_fee_bps), 2),
+        implied_min_half_spread_bps=round(eff_adv_term + max(0.0, maker_fee_bps), 2),
         depth_curve=depth_curve,
-        adverse_term_bps=round(1.0 / kappa, 2),
+        adverse_term_bps=eff_adv_term,
         maker_fee_bps=float(maker_fee_bps),
         n_windows=len(bid_excursions_bps),
         fit_points=int(sum(1 for row in raw_curve if row["hits"] > 0)),
@@ -2126,6 +2316,9 @@ def calibrate_as_arrival_intensity(
             and r2 >= min_r2_ok
             and sum(1 for row in raw_curve if row["hits"] > 0) >= 4
         ),
+        kappa_non_adverse_per_bp=round(kappa_non_adv, 4),
+        arrival_a_non_adverse_per_sec=round(a_non_adv, 4),
+        adverse_fill_share=round(adv_share, 4),
     )
 
 
@@ -2987,14 +3180,16 @@ async def run_multi_coin_mm_ws_session(
 
             adverse_halt: str | None = None
             tox_mult = 1.0
+            mk5_live: float | None = None
             if len(st["fills"]) >= 3:
-                mk5 = _compute_vw_markout(st["fills"][-10:], st["mids_series"], 5_000)
-                if mk5 is not None:
-                    if mk5 <= params.adverse_markout_halt_bps:
-                        adverse_halt = f"adverse_markout_halt:{mk5:.1f}bps"
-                    elif mk5 <= params.adverse_markout_widen_bps:
+                mk5_live = _compute_vw_markout(st["fills"][-10:], st["mids_series"], 5_000)
+                if mk5_live is not None:
+                    if mk5_live <= params.adverse_markout_halt_bps:
+                        adverse_halt = f"adverse_markout_halt:{mk5_live:.1f}bps"
+                    elif mk5_live <= params.adverse_markout_widen_bps:
                         tox_mult = 1.5
             cur_vpin = flow_ests[c_name].vpin(recv_ms)
+            cur_signed_vpin = flow_ests[c_name].signed_vpin(recv_ms)
             if cur_vpin >= params.vpin_widen_threshold:
                 tox_mult = max(tox_mult, 1.35)
                 st["vpin_widen_events"] += 1
@@ -3016,6 +3211,8 @@ async def run_multi_coin_mm_ws_session(
                 portfolio_other_inv_usd=other_inv_usd,
                 funding_overlay_bps=fund_ov_bps,
                 account_position_sz=ledgers[c_name].start_sz + ledgers[c_name].net_sz,
+                signed_vpin=cur_signed_vpin,
+                rolling_markout_5s_bps=mk5_live,
             )
             if abs(lead_imp) >= params.lead_pull_bps and params.lead_pull_bps > 0:
                 st["lead_pulls"] += 1
@@ -3660,6 +3857,7 @@ def run_mm_paper_queue_tick(
     now_ms: int | None = None,
     out_subdir: str = "hl_mm_testnet",
     info_url: str = "https://api.hyperliquid.xyz/info",
+    strict_adverse_fills: bool = True,
 ) -> dict[str, Any]:
     """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -3730,12 +3928,39 @@ def run_mm_paper_queue_tick(
             )
             move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
             scaled_move_bps = abs(move_bps) * math.sqrt(horizon_s / max(coin_dt_s, horizon_s))
-            fills_delta = 2 if scaled_move_bps >= half_sp_bps * 0.5 else 1
-            adverse_cost_bps = (
-                min(50.0, max(min(scaled_move_bps, cal_adverse_cap), scaled_move_bps * 0.5))
-                if abs(move_bps) > 0.0
-                else 0.0
-            )
+            if strict_adverse_fills:
+                # Lalor & Swishchuk (2026): directional sweeps (>= half_sp_bps) hit ONLY the exposed
+                # quote with p=1.0 (never a fake two-sided spread round-trip), while bounded intra-spread
+                # oscillations earn non-adverse arrival fills governed by (A_non_adv, kappa_non_adv).
+                if scaled_move_bps >= half_sp_bps:
+                    fills_delta = 1
+                    adverse_fills_delta = 1
+                    non_adverse_fills_delta = 0
+                    adverse_cost_bps = min(50.0, max(scaled_move_bps, min(abs(move_bps), cal_adverse_cap)))
+                else:
+                    adverse_fills_delta = 0
+                    a_na = float((cal_coin or {}).get("arrival_a_non_adverse_per_sec") or 0.0) if cal_ok else 0.0
+                    k_na = float((cal_coin or {}).get("kappa_non_adverse_per_bp") or 0.0) if cal_ok else 0.0
+                    if a_na > 0.0 and k_na > 0.0:
+                        exp_arrivals = 2.0 * a_na * math.exp(-k_na * half_sp_bps) * horizon_s
+                        fills_delta = 2 if (exp_arrivals >= 1.5 and scaled_move_bps <= 0.25 * half_sp_bps) else 1
+                    else:
+                        fills_delta = 1
+                    non_adverse_fills_delta = fills_delta
+                    adverse_cost_bps = (
+                        min(50.0, min(scaled_move_bps, cal_adverse_cap) * (scaled_move_bps / max(half_sp_bps, 1e-6)))
+                        if abs(move_bps) > 0.0
+                        else 0.0
+                    )
+            else:
+                fills_delta = 2 if scaled_move_bps >= half_sp_bps * 0.5 else 1
+                adverse_fills_delta = 1 if scaled_move_bps >= half_sp_bps else 0
+                non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
+                adverse_cost_bps = (
+                    min(50.0, max(min(scaled_move_bps, cal_adverse_cap), scaled_move_bps * 0.5))
+                    if abs(move_bps) > 0.0
+                    else 0.0
+                )
             realized_markout_bps = half_sp_bps - params.maker_fee_bps - adverse_cost_bps
             prev_inv_usd = float(prev_s.get("inventory_usd") or 0.0)
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
@@ -3744,12 +3969,16 @@ def run_mm_paper_queue_tick(
             tick_coin_pnl = params.base_order_usd * fills_delta * (realized_markout_bps / 1e4) + inv_mtm_pnl
             tick_pnl_total += tick_coin_pnl
             prev_fills = int(prev_s.get("fills_count") or 0)
+            prev_adv_fills = int(prev_s.get("adverse_fills_count") or 0)
+            prev_non_adv_fills = int(prev_s.get("non_adverse_fills_count") or 0)
             prev_mk = float(prev_s.get("vw_markout_5s_bps") or realized_markout_bps)
             new_fills = prev_fills + fills_delta
             new_mk = ((prev_mk * prev_fills) + (realized_markout_bps * fills_delta)) / max(new_fills, 1)
             summaries[coin] = {
                 "coin": coin,
                 "fills_count": new_fills,
+                "adverse_fills_count": prev_adv_fills + adverse_fills_delta,
+                "non_adverse_fills_count": prev_non_adv_fills + non_adverse_fills_delta,
                 "vw_markout_5s_bps": round(new_mk, 3),
                 "net_pnl_usd": round(float(prev_s.get("net_pnl_usd") or 0.0) + tick_coin_pnl, 4),
                 "avg_half_spread_bps": round(half_sp_bps, 2),

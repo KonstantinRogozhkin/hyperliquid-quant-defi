@@ -209,9 +209,47 @@ class PlannedOrder:
     tif: str = "Alo"  # Post-only Add-Liquidity-Only
     reduce_only: bool = False
     child_index: int = 0
+    recommended_pause_sec: float = 0.0
+    est_concave_impact_bps: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def compute_resilience_child_slice_plan(
+    delta_usd: float,
+    top5_depth_usd: float,
+    *,
+    replenishment_half_life_sec: float = 2.0,
+    base_max_child_usd: float = 1_000.0,
+    min_order_usd: float = 15.0,
+    sigma_bps: float = 15.0,
+    eta: float = 0.5,
+) -> tuple[float, float, float]:
+    """Compute depth-adaptive child slice cap, inter-slice replenishment pause, and concave impact (bps).
+
+    Follows De Carvalho et al. (2026) trading under market resistance and concave impact:
+    limits each child slice to at most 20% of visible top-5 L2 depth (floored at ``min_order_usd``)
+    and paces multi-slice sequences by ``0.75 * replenishment_half_life_sec`` so book liquidity
+    recovers between slices.
+    """
+    d_usd = max(0.0, float(delta_usd)) if math.isfinite(delta_usd) else 0.0
+    depth = max(0.0, float(top5_depth_usd)) if math.isfinite(top5_depth_usd) else 0.0
+    floor_usd = max(1.0, float(min_order_usd))
+    cap_usd = max(floor_usd, float(base_max_child_usd))
+    if depth > 0.0:
+        adaptive_cap = max(floor_usd, min(cap_usd, 0.20 * depth))
+    else:
+        adaptive_cap = cap_usd
+    n_est = max(1, int(math.ceil(d_usd / max(adaptive_cap, 1.0)))) if d_usd > 0.0 else 1
+    slice_usd = d_usd / n_est if d_usd > 0.0 else 0.0
+    pause_sec = round(0.75 * max(0.0, float(replenishment_half_life_sec)), 3) if n_est > 1 else 0.0
+    eff_eta = min(0.85, max(0.35, float(eta)))
+    if slice_usd > 0.0 and depth > 0.0:
+        impact_bps = round(max(0.0, float(sigma_bps)) * ((slice_usd / depth) ** eff_eta), 3)
+    else:
+        impact_bps = 0.0
+    return round(adaptive_cap, 2), pause_sec, impact_bps
 
 
 class ExchangeAdapter(Protocol):
@@ -849,6 +887,8 @@ def _emit_sliced_alo_leg(
     min_order_usd: float,
     ref_px: float | None = None,
     start_child_index: int = 0,
+    top5_depth_usd: float | None = None,
+    replenishment_half_life_sec: float = 2.0,
 ) -> list[PlannedOrder]:
     """Slice one pure-ALO leg into child orders, assigning exact remainder on full-close final slice."""
     if not (math.isfinite(abs_delta_sz) and abs_delta_sz > 0 and math.isfinite(limit_px) and limit_px > 0):
@@ -862,7 +902,19 @@ def _emit_sliced_alo_leg(
     if delta_usd < eff_min_usd:
         return []
 
-    n_slices = max(1, int(math.ceil(delta_usd / max(float(max_child_usd), 1.0))))
+    eff_max_child_usd = float(max_child_usd)
+    rec_pause_sec = 0.0
+    est_impact_bps = 0.0
+    if top5_depth_usd is not None and math.isfinite(top5_depth_usd) and top5_depth_usd > 0.0:
+        eff_max_child_usd, rec_pause_sec, est_impact_bps = compute_resilience_child_slice_plan(
+            delta_usd,
+            float(top5_depth_usd),
+            replenishment_half_life_sec=replenishment_half_life_sec,
+            base_max_child_usd=float(max_child_usd),
+            min_order_usd=max(1.0, float(min_order_usd)),
+        )
+
+    n_slices = max(1, int(math.ceil(delta_usd / max(eff_max_child_usd, 1.0))))
     if is_full_close and n_slices > 1 and float(min_order_usd) > 0:
         # Hyperliquid only exempts reduceOnly < $10 when a SINGLE order closes 100% of the position;
         # cap slice count so every child slice meets min_order_usd (collapsing to 1 slice if < 2 * min_order_usd).
@@ -874,6 +926,8 @@ def _emit_sliced_alo_leg(
         n_slices = 1
     if base_slice_sz <= 0 or (not is_full_close and base_slice_sz * limit_px < eff_min_usd):
         return []
+    if n_slices <= 1:
+        rec_pause_sec = 0.0
 
     out: list[PlannedOrder] = []
     if is_full_close and n_slices > 1:
@@ -900,6 +954,8 @@ def _emit_sliced_alo_leg(
                     tif="Alo",
                     reduce_only=True,
                     child_index=start_child_index + len(out),
+                    recommended_pause_sec=rec_pause_sec if len(out) > 0 else 0.0,
+                    est_concave_impact_bps=est_impact_bps,
                 )
             )
         return out
@@ -915,6 +971,8 @@ def _emit_sliced_alo_leg(
                 tif="Alo",
                 reduce_only=reduce_only,
                 child_index=start_child_index + idx,
+                recommended_pause_sec=rec_pause_sec if idx > 0 else 0.0,
+                est_concave_impact_bps=est_impact_bps,
             )
         )
     return out

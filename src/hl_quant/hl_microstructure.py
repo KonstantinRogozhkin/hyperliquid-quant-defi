@@ -250,9 +250,121 @@ class CoinMicrostructureReport:
     maker_eff_cost_bps: float  # effective cost (negative = cost, positive = edge) including maker fee & timeout fallback
     taker_eff_cost_bps: float  # pure taker cost (-0.5*spread - taker_fee)
     alo_savings_bps: float
+    replenishment_half_life_sec: float = 0.0
+    concave_impact_eta: float = 0.5
+    concave_impact_coeff_bps: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def estimate_book_replenishment_and_concave_impact(
+    l2_coin: pd.DataFrame,
+    trades_coin: pd.DataFrame,
+    *,
+    impact_horizon_ms: int = 5_000,
+    max_recovery_ms: int = 15_000,
+) -> dict[str, float]:
+    """Estimate order-book replenishment half-life and concave price-impact exponent (De Carvalho et al., 2026).
+
+    Fits:
+    1. ``replenishment_half_life_sec``: median time for top-5 L2 liquidity to recover 50% of its drop
+       following large aggressive trade impulses (``>= p90`` trade notional).
+    2. ``|Delta mid_{5s}| (bps) = coeff * (Q_usd / top5_usd) ** eta`` via log-log OLS with ``eta``
+       clamped to ``[0.35, 0.85]`` (classic square-root concave impact ``eta = 0.5`` fallback).
+    """
+    if l2_coin.empty or trades_coin.empty or len(l2_coin) < 5 or len(trades_coin) < 5:
+        return {"replenishment_half_life_sec": 2.0, "concave_impact_eta": 0.5, "concave_impact_coeff_bps": 0.0}
+
+    l2 = l2_coin.sort_values("recv_ms").reset_index(drop=True)
+    tr = trades_coin.sort_values("recv_ms").reset_index(drop=True)
+    times = l2["recv_ms"].to_numpy(dtype="int64")
+    mids = l2["mid_px"].to_numpy(dtype=float)
+    b1 = l2["bid_usd1"].to_numpy(dtype=float)
+    a1 = l2["ask_usd1"].to_numpy(dtype=float)
+    raw_b5 = l2["bid_usd5"].to_numpy(dtype=float) if "bid_usd5" in l2.columns else b1
+    raw_a5 = l2["ask_usd5"].to_numpy(dtype=float) if "ask_usd5" in l2.columns else a1
+    b5 = np.where(np.isfinite(raw_b5) & (raw_b5 > 0), raw_b5, b1)
+    a5 = np.where(np.isfinite(raw_a5) & (raw_a5 > 0), raw_a5, a1)
+    depth5 = np.minimum(b5, a5)
+
+    tr_times = tr["recv_ms"].to_numpy(dtype="int64")
+    tr_usd = tr["notional_usd"].to_numpy(dtype=float)
+    valid_tr = tr_usd[np.isfinite(tr_usd) & (tr_usd > 0)]
+    if len(valid_tr) < 5:
+        return {"replenishment_half_life_sec": 2.0, "concave_impact_eta": 0.5, "concave_impact_coeff_bps": 0.0}
+
+    # 1. Replenishment half-life after >= p90 trade impulses
+    p90_usd = float(np.percentile(valid_tr, 90))
+    half_lives: list[float] = []
+    for t_ms, q_usd in zip(tr_times, tr_usd, strict=False):
+        if not math.isfinite(q_usd) or q_usd < p90_usd:
+            continue
+        i0 = int(np.searchsorted(times, int(t_ms), side="right")) - 1
+        if i0 < 0 or i0 >= len(times) - 2:
+            continue
+        d0 = float(depth5[i0])
+        if d0 <= 0:
+            continue
+        i_drop_end = int(np.searchsorted(times, int(t_ms) + 1_500, side="right"))
+        sl_drop = depth5[i0 : max(i0 + 2, i_drop_end)]
+        min_rel = int(np.argmin(sl_drop))
+        d_min = float(sl_drop[min_rel])
+        drop_amt = d0 - d_min
+        if drop_amt <= 0.05 * d0:
+            continue
+        i_min = i0 + min_rel
+        t_min = int(times[i_min])
+        target_rec = d_min + 0.5 * drop_amt
+        i_rec_end = int(np.searchsorted(times, t_min + max_recovery_ms, side="right"))
+        for k in range(i_min + 1, min(len(times), i_rec_end)):
+            if float(depth5[k]) >= target_rec:
+                hl_s = max(0.05, (int(times[k]) - t_min) / 1000.0)
+                half_lives.append(hl_s)
+                break
+
+    rep_hl_sec = float(np.median(half_lives)) if half_lives else 2.0
+
+    # 2. Concave price-impact fit |r_5s| ~ coeff * (Q / depth5) ** eta
+    log_x: list[float] = []
+    log_y: list[float] = []
+    for t_ms, q_usd in zip(tr_times, tr_usd, strict=False):
+        if not math.isfinite(q_usd) or q_usd <= 0:
+            continue
+        i0 = int(np.searchsorted(times, int(t_ms), side="right")) - 1
+        if i0 < 0 or int(t_ms) + impact_horizon_ms > int(times[-1]):
+            continue
+        m0 = float(mids[i0])
+        d0 = float(depth5[i0])
+        m_fwd = _lookup_mid_at(times, mids, int(t_ms) + impact_horizon_ms)
+        if m0 <= 0 or d0 <= 0 or not math.isfinite(m_fwd):
+            continue
+        abs_ret_bps = abs(m_fwd - m0) / m0 * 1e4
+        ratio = q_usd / d0
+        if abs_ret_bps >= 0.05 and ratio > 1e-6:
+            log_x.append(math.log(ratio))
+            log_y.append(math.log(abs_ret_bps))
+
+    if len(log_x) >= 8 and float(np.std(log_x)) > 1e-6:
+        lx = np.asarray(log_x, dtype=float)
+        ly = np.asarray(log_y, dtype=float)
+        xm = float(np.mean(lx))
+        ym = float(np.mean(ly))
+        denom = float(np.sum((lx - xm) ** 2))
+        raw_eta = float(np.sum((lx - xm) * (ly - ym)) / denom) if denom > 1e-12 else 0.5
+        eta = min(0.85, max(0.35, raw_eta))
+        intercept = ym - eta * xm
+        coeff_bps = min(250.0, max(0.1, math.exp(min(6.0, max(-4.0, intercept)))))
+    else:
+        eta = 0.5
+        coeff_bps = float(np.median([ math.exp(y - 0.5 * x) for x, y in zip(log_x, log_y, strict=False) ])) if log_x else 0.0
+        coeff_bps = min(250.0, max(0.0, coeff_bps))
+
+    return {
+        "replenishment_half_life_sec": round(rep_hl_sec, 3),
+        "concave_impact_eta": round(eta, 4),
+        "concave_impact_coeff_bps": round(coeff_bps, 3),
+    }
 
 
 def _lookup_mid_at(times: np.ndarray, mids: np.ndarray, target_ms: int) -> float:
@@ -411,6 +523,7 @@ def simulate_passive_alo_coin(
     timeout_drift_pnl = float(np.mean(timeout_drifts)) if timeout_drifts else 0.0
     maker_eff = fill_rate * (fill_capture_bps - hl_maker_fee_bps) + (1.0 - fill_rate) * (taker_cost + timeout_drift_pnl)
     savings = maker_eff - taker_cost
+    resilience = estimate_book_replenishment_and_concave_impact(l2, tr)
 
     return CoinMicrostructureReport(
         coin=coin,
@@ -431,6 +544,9 @@ def simulate_passive_alo_coin(
         maker_eff_cost_bps=maker_eff,
         taker_eff_cost_bps=taker_cost,
         alo_savings_bps=savings,
+        replenishment_half_life_sec=resilience["replenishment_half_life_sec"],
+        concave_impact_eta=resilience["concave_impact_eta"],
+        concave_impact_coeff_bps=resilience["concave_impact_coeff_bps"],
     )
 
 
