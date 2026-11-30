@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
 from eth_account import Account
@@ -382,3 +384,167 @@ def test_live_arb_spreads_ranking_collision_guard_and_cache(tmp_path: Path, monk
     assert r2.status_code == 200
     assert r2.json()["cache_hit"] is True
     assert fetch_calls["n"] == 1
+
+
+def test_review_fixes_port_origin_degraded_feeds_token_fees_and_stalled_venue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("HL_ADMIN_WALLETS", raising=False)
+    monkeypatch.delenv("HL_TESTNET_ACCOUNT_ADDRESS", raising=False)
+    monkeypatch.setenv("HL_AUTH_SECRET", "review-regression-secret-123456")
+
+    wallet = Account.create()
+    spot_should_fail = {"fail": True}
+    vaults_should_fail = {"fail": True}
+
+    def custom_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        req_type = body.get("type")
+        if req_type == "clearinghouseState":
+            return httpx.Response(
+                200,
+                json={
+                    "marginSummary": {"accountValue": "5000.0", "totalMarginUsed": "0.0", "totalNtlPos": "0.0"},
+                    "withdrawable": "5000.0",
+                    "assetPositions": [],
+                },
+            )
+        if req_type == "spotClearinghouseState":
+            if spot_should_fail["fail"]:
+                return httpx.Response(503, text="upstream unavailable")
+            return httpx.Response(200, json={"balances": [{"coin": "USDC", "total": "200.0", "hold": "0.0"}]})
+        if req_type == "userVaultEquities":
+            if vaults_should_fail["fail"]:
+                return httpx.Response(502, text="bad gateway")
+            return httpx.Response(200, json=[])
+        if req_type == "spotMetaAndAssetCtxs":
+            return httpx.Response(
+                200,
+                json=[
+                    {"tokens": [{"index": 0, "name": "USDC"}, {"index": 1, "name": "HYPE"}], "universe": [{"tokens": [1, 0]}]},
+                    [{"midPx": "25.0"}],
+                ],
+            )
+        if req_type == "userFills":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "tid": 1,
+                        "oid": 10,
+                        "coin": "@1",
+                        "dir": "Buy",
+                        "side": "B",
+                        "px": "25.0",
+                        "sz": "10.0",
+                        "fee": "0.5",
+                        "feeToken": "HYPE",
+                        "closedPnl": "0.0",
+                        "crossed": True,
+                        "time": 1_795_800_000_000,
+                    },
+                    {
+                        "tid": 2,
+                        "oid": 11,
+                        "coin": "@99",
+                        "dir": "Buy",
+                        "side": "B",
+                        "px": "1.2",
+                        "sz": "5.0",
+                        "fee": "0.25",
+                        "feeToken": "UNPRICED",
+                        "closedPnl": "0.0",
+                        "crossed": True,
+                        "time": 1_795_799_000_000,
+                    },
+                ],
+            )
+        return httpx.Response(200, json=[])
+
+    svc = LiveDeskService(http_client=httpx.Client(transport=httpx.MockTransport(custom_handler)), arb_deadline_s=0.2)
+    app = create_app(
+        data_root=tmp_path,
+        auth_manager=SiweAuthManager(secret="review-regression-secret-123456"),
+        live_service=svc,
+    )
+    client = TestClient(app, base_url="http://localhost:8080")
+
+    # 1. Local Docker Nginx forwards Host: localhost + X-Forwarded-Host: localhost:8080 + Origin: http://localhost:8080
+    proxy_headers = {
+        "Host": "localhost",
+        "X-Forwarded-Host": "localhost:8080",
+        "Origin": "http://localhost:8080",
+    }
+    n_res = client.get("/api/v1/auth/nonce", headers=proxy_headers)
+    assert n_res.status_code == 200
+    n_body = n_res.json()
+    assert n_body["domain"] == "localhost:8080"
+    msg = _build_siwe_msg(n_body, wallet.address)
+    v_res = client.post(
+        "/api/v1/auth/verify",
+        headers=proxy_headers,
+        json={"address": wallet.address, "message": msg, "signature": _sign_siwe(wallet, msg)},
+    )
+    assert v_res.status_code == 200
+
+    # 2. Failed equity-critical spotClearinghouseState returns 502 instead of fabricating empty spot balance
+    r_spot_err = client.get("/api/v1/live/account", headers=proxy_headers)
+    assert r_spot_err.status_code == 502
+
+    # 3. Failed vaults marks degraded_sections=["vaults"], sets vaults/total_net_worth_usd to None, and skips cache
+    spot_should_fail["fail"] = False
+    r_deg = client.get("/api/v1/live/account", headers=proxy_headers)
+    assert r_deg.status_code == 200
+    deg_body = r_deg.json()
+    assert "vaults" in deg_body["degraded_sections"]
+    assert deg_body["summary"]["vaults_equity_usd"] is None
+    assert deg_body["summary"]["total_net_worth_usd"] is None
+
+    # 4. Token-denominated fill fees convert HYPE -> USD ($12.50) and keep unpriced tokens as fee_usd=None + fee_raw
+    fills_by_tid = {f["tid"]: f for f in deg_body["recent_fills"]}
+    assert fills_by_tid[1]["fee_usd"] == pytest.approx(12.5)
+    assert fills_by_tid[2]["fee_usd"] is None
+    assert fills_by_tid[2]["fee_raw"] == pytest.approx(0.25)
+
+    # Next call immediately recovers once vaults succeed (proving degraded snapshot was not cached)
+    vaults_should_fail["fail"] = False
+    r_recovered = client.get("/api/v1/live/account", headers=proxy_headers)
+    assert r_recovered.status_code == 200
+    assert r_recovered.json()["degraded_sections"] == []
+    assert r_recovered.json()["summary"]["total_net_worth_usd"] == pytest.approx(5200.0)
+
+    # 5. Stalled OKX venue is bounded by arb_deadline_s and deduplicated across polls
+    release_stall = threading.Event()
+    okx_starts = {"count": 0}
+
+    def stalled_okx(_c: Any, **_kw: Any) -> dict[str, cds.DexMarketQuote]:
+        okx_starts["count"] += 1
+        release_stall.wait(timeout=2.0)
+        return {}
+
+    hl_fast = {"BTC": cds.DexMarketQuote("hyperliquid", "BTC", "BTC", 95000.0, 0.0001, 87.6, 50_000_000.0, 80_000_000.0, 0.5)}
+    bin_fast = {"BTC": cds.DexMarketQuote("binance", "BTC", "BTCUSDT", 94990.0, 0.00001, 8.76, 100_000_000.0, 200_000_000.0, 0.3)}
+    monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda _c: hl_fast)
+    monkeypatch.setattr("hl_quant.cex_perp_public.fetch_binance_live_quotes", lambda _c: bin_fast)
+    monkeypatch.setattr("hl_quant.cex_perp_public.fetch_bybit_live_quotes", lambda _c: {})
+    monkeypatch.setattr("hl_quant.cex_perp_public.fetch_okx_live_quotes", stalled_okx)
+    monkeypatch.setattr(cds, "fetch_lighter_quotes", lambda _c: {})
+    monkeypatch.setattr(cds, "fetch_extended_quotes", lambda _c: {})
+    monkeypatch.setattr(cds, "fetch_dydx_quotes", lambda _c: {})
+    monkeypatch.setattr(cds, "fetch_paradex_quotes", lambda _c: {})
+
+    try:
+        t0 = time.monotonic()
+        sp1 = client.get("/api/v1/live/arb-spreads?force=true").json()
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0
+        assert sp1["venues_failed"].get("okx") == "TimeoutError"
+        assert sp1["rows"][0]["coin"] == "BTC"
+
+        # Force-bypassing cache while OKX is still stalled reuses the existing in-flight task (no pile-up)
+        svc._cache.clear()
+        sp2 = client.get("/api/v1/live/arb-spreads?force=true").json()
+        assert sp2["venues_failed"].get("okx") == "TimeoutError"
+        assert okx_starts["count"] == 1
+    finally:
+        release_stall.set()

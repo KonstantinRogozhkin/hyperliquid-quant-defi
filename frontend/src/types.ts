@@ -1045,7 +1045,8 @@ export interface LiveFillEntry {
   px: number;
   sz: number;
   notional_usd: number;
-  fee_usd: number;
+  fee_raw?: number;
+  fee_usd: number | null;
   fee_token: string;
   closed_pnl_usd: number;
   is_maker: boolean;
@@ -1060,12 +1061,13 @@ export interface LiveAccountPayload {
   account_address: string;
   account_mode: string;
   is_unified_account: boolean;
+  degraded_sections?: string[];
   cache_hit: boolean;
   cache_age_s: number;
   cache_ttl_s: number;
   summary: {
-    total_net_worth_usd: number;
-    perp_equity_usd: number;
+    total_net_worth_usd: number | null;
+    perp_equity_usd: number | null;
     raw_perp_account_value_usd: number;
     free_margin_usd: number;
     withdrawable_usd: number;
@@ -1075,11 +1077,11 @@ export interface LiveAccountPayload {
     net_delta_usd: number;
     gross_leverage: number;
     unrealized_pnl_usd: number;
-    spot_total_usd: number;
-    spot_non_usdc_usd: number;
-    vaults_equity_usd: number;
+    spot_total_usd: number | null;
+    spot_non_usdc_usd: number | null;
+    vaults_equity_usd: number | null;
     open_positions_count: number;
-    open_orders_count: number;
+    open_orders_count: number | null;
   };
   positions: LivePerpPosition[];
   open_orders: LiveOpenOrder[];

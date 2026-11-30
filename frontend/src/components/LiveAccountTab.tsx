@@ -134,10 +134,17 @@ export function LiveAccountTab() {
   const [minSpreadApr, setMinSpreadApr] = useState<number>(10);
 
   const mountedRef = useRef<boolean>(true);
+  const accountReqSeqRef = useRef<number>(0);
+  const accountAbortRef = useRef<AbortController | null>(null);
+  const spreadsReqSeqRef = useRef<number>(0);
+  const spreadsAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      accountAbortRef.current?.abort();
+      spreadsAbortRef.current?.abort();
     };
   }, []);
 
@@ -164,7 +171,13 @@ export function LiveAccountTab() {
       const addr = (opts?.addrOverride ?? selectedAddress) || session.address || "";
       const net = opts?.netOverride ?? network;
       if (!addr) return;
+
+      accountAbortRef.current?.abort();
+      const controller = new AbortController();
+      accountAbortRef.current = controller;
+      const seq = ++accountReqSeqRef.current;
       setAccountLoading(true);
+
       try {
         const qs = new URLSearchParams({
           network: net,
@@ -174,12 +187,14 @@ export function LiveAccountTab() {
         const res = await fetch(`/api/v1/live/account?${qs.toString()}`, {
           cache: "no-store",
           credentials: "same-origin",
+          signal: controller.signal,
         });
+        if (!mountedRef.current || controller.signal.aborted || seq !== accountReqSeqRef.current) {
+          return;
+        }
         if (res.status === 401) {
-          if (mountedRef.current) {
-            setSession((prev) => (prev ? { ...prev, authenticated: false, address: null } : null));
-            setAccount(null);
-          }
+          setSession((prev) => (prev ? { ...prev, authenticated: false, address: null } : null));
+          setAccount(null);
           return;
         }
         if (!res.ok) {
@@ -187,37 +202,69 @@ export function LiveAccountTab() {
           throw new Error(errJson?.detail || `HTTP ${res.status}`);
         }
         const body = (await res.json()) as LiveAccountPayload;
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || controller.signal.aborted || seq !== accountReqSeqRef.current) {
+          return;
+        }
         setAccount(body);
         setAccountError(null);
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError") ||
+          seq !== accountReqSeqRef.current
+        ) {
+          return;
+        }
         setAccountError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (mountedRef.current) setAccountLoading(false);
+        if (mountedRef.current && !controller.signal.aborted && seq === accountReqSeqRef.current) {
+          setAccountLoading(false);
+        }
       }
     },
     [session?.authenticated, session?.address, selectedAddress, network],
   );
 
   const loadSpreads = useCallback(async (force = false) => {
+    spreadsAbortRef.current?.abort();
+    const controller = new AbortController();
+    spreadsAbortRef.current = controller;
+    const seq = ++spreadsReqSeqRef.current;
     setSpreadsLoading(true);
     try {
       const qs = force ? "?limit=100&force=true" : "?limit=100";
-      const res = await fetch(`/api/v1/live/arb-spreads${qs}`, { cache: "no-store" });
+      const res = await fetch(`/api/v1/live/arb-spreads${qs}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!mountedRef.current || controller.signal.aborted || seq !== spreadsReqSeqRef.current) {
+        return;
+      }
       if (!res.ok) {
         const errJson = (await res.json().catch(() => null)) as { detail?: string } | null;
         throw new Error(errJson?.detail || `HTTP ${res.status}`);
       }
       const body = (await res.json()) as LiveArbSpreadsPayload;
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || controller.signal.aborted || seq !== spreadsReqSeqRef.current) {
+        return;
+      }
       setSpreads(body);
       setSpreadsError(null);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        seq !== spreadsReqSeqRef.current
+      ) {
+        return;
+      }
       setSpreadsError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (mountedRef.current) setSpreadsLoading(false);
+      if (mountedRef.current && !controller.signal.aborted && seq === spreadsReqSeqRef.current) {
+        setSpreadsLoading(false);
+      }
     }
   }, []);
 
@@ -532,7 +579,13 @@ export function LiveAccountTab() {
                     key={net}
                     type="button"
                     className={`btn btn-sm ${network === net ? "tab-active" : ""}`}
-                    onClick={() => setNetwork(net)}
+                    onClick={() => {
+                      if (net !== network) {
+                        setAccount(null);
+                        setAccountError(null);
+                        setNetwork(net);
+                      }
+                    }}
                   >
                     {net === "mainnet" ? "Mainnet" : "Testnet"}
                   </button>
@@ -546,6 +599,8 @@ export function LiveAccountTab() {
                   value={selectedAddress}
                   onChange={(e) => {
                     const nextAddr = e.target.value;
+                    setAccount(null);
+                    setAccountError(null);
                     setSelectedAddress(nextAddr);
                     const meta = availableAccounts.find((a) => a.address.toLowerCase() === nextAddr.toLowerCase());
                     if (meta?.default_network === "testnet" || meta?.default_network === "mainnet") {
@@ -594,6 +649,16 @@ export function LiveAccountTab() {
 
           {account && summary && (
             <>
+              {account.degraded_sections && account.degraded_sections.length > 0 && (
+                <div className="alert-banner" role="status" style={{ padding: "10px 14px" }}>
+                  <strong>{t("Partial Hyperliquid feed:", "Частичный ответ Hyperliquid:")}</strong>{" "}
+                  {t(
+                    `Temporarily unavailable sections (${account.degraded_sections.join(", ")}); affected totals are shown as —.`,
+                    `Временно недоступны секции (${account.degraded_sections.join(", ")}); зависимые суммы показаны как —.`,
+                  )}
+                </div>
+              )}
+
               <div className="kpi-grid">
                 <div className="card">
                   <div className="kpi-label">{t("Total Net Worth", "Чистая стоимость (Net Worth)")}</div>
@@ -633,10 +698,12 @@ export function LiveAccountTab() {
                 <div className="card">
                   <div className="kpi-label">{t("Spot & Vaults (HLP)", "Spot и хранилища (HLP)")}</div>
                   <div className="kpi-value">
-                    {fmtUsd(
-                      (account.is_unified_account ? summary.spot_non_usdc_usd : summary.spot_total_usd) +
-                        summary.vaults_equity_usd,
-                    )}
+                    {(() => {
+                      const spotPart = account.is_unified_account ? summary.spot_non_usdc_usd : summary.spot_total_usd;
+                      return spotPart !== null && summary.vaults_equity_usd !== null
+                        ? fmtUsd(spotPart + summary.vaults_equity_usd)
+                        : "—";
+                    })()}
                   </div>
                   <div className="kpi-sub">
                     Spot:{" "}
@@ -648,7 +715,7 @@ export function LiveAccountTab() {
                 <div className="card">
                   <div className="kpi-label">{t("Active Exposure", "Позиции и ордера")}</div>
                   <div className="kpi-value">
-                    {summary.open_positions_count} / {summary.open_orders_count}
+                    {summary.open_positions_count} / {summary.open_orders_count ?? "—"}
                   </div>
                   <div className="kpi-sub">
                     {t("Gross Notional", "Номинал поз.")}: {fmtUsd(summary.gross_notional_usd)}
@@ -905,7 +972,11 @@ export function LiveAccountTab() {
                               </td>
                               <td className="num">{fmtPx(fl.px)}</td>
                               <td className="num">{fmtUsd(fl.notional_usd)}</td>
-                              <td className="num muted">{fmtUsd(fl.fee_usd, 3)}</td>
+                              <td className="num muted">
+                                {fl.fee_usd !== null
+                                  ? fmtUsd(fl.fee_usd, 3)
+                                  : `${(fl.fee_raw ?? 0).toFixed(4)} ${fl.fee_token}`}
+                              </td>
                               <td className={`num ${signCls(fl.closed_pnl_usd, 3)}`}>
                                 {fmtSignedUsd(fl.closed_pnl_usd, 3)}
                               </td>

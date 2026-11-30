@@ -18,7 +18,7 @@ Implements the zero-idle-load ("Golden Middle") live desk backend:
 from __future__ import annotations
 
 import base64
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -531,14 +531,18 @@ class LiveDeskService:
         self,
         *,
         http_client: httpx.Client | None = None,
-        pool_workers: int = 8,
+        pool_workers: int = 10,
+        arb_deadline_s: float = 4.5,
     ) -> None:
         self._injected_client = http_client
         self._shared_client: httpx.Client | None = None
         self._client_lock = threading.Lock()
         self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[float, Any]] = {}
-        self._pool = ThreadPoolExecutor(max_workers=max(2, pool_workers), thread_name_prefix="hl-live-desk")
+        self._arb_deadline_s = max(0.2, float(arb_deadline_s))
+        self._inflight_lock = threading.RLock()
+        self._inflight_venues: dict[str, Future[dict[str, cds.DexMarketQuote]]] = {}
+        self._pool = ThreadPoolExecutor(max_workers=max(4, pool_workers), thread_name_prefix="hl-live-desk")
 
     def _client(self) -> httpx.Client:
         if self._injected_client is not None:
@@ -619,29 +623,46 @@ class LiveDeskService:
 
         info_url = HL_MAINNET_INFO_URL if net == "mainnet" else HL_TESTNET_INFO_URL
         wall_now = float(now_s if now_s is not None else time.time())
+        degraded_lock = threading.Lock()
+        degraded_sections: list[str] = []
 
-        def _safe_info(payload: dict[str, Any], default: Any) -> Any:
+        def _mark_degraded(section: str) -> None:
+            with degraded_lock:
+                if section not in degraded_sections:
+                    degraded_sections.append(section)
+
+        def _tracked_info(section: str, payload: dict[str, Any], default: Any) -> Any:
             try:
                 return self._post_hl_info(info_url, payload)
             except Exception as exc:
-                logger.debug("live_desk optional info %s failed: %s", payload.get("type"), exc)
+                logger.warning("live_desk section %s failed: %s", section, type(exc).__name__)
+                _mark_degraded(section)
                 return default
 
+        def _best_effort_info(payload: dict[str, Any], default: Any) -> Any:
+            try:
+                return self._post_hl_info(info_url, payload)
+            except Exception:
+                return default
+
+        # clearinghouseState and spotClearinghouseState are both equity-critical (especially on Unified Accounts).
         fut_ch = self._pool.submit(self._post_hl_info, info_url, {"type": "clearinghouseState", "user": norm_addr})
         fut_spot = self._pool.submit(
-            _safe_info, {"type": "spotClearinghouseState", "user": norm_addr}, {"balances": []}
+            self._post_hl_info, info_url, {"type": "spotClearinghouseState", "user": norm_addr}
         )
-        fut_oo = self._pool.submit(_safe_info, {"type": "frontendOpenOrders", "user": norm_addr}, [])
-        fut_fills = self._pool.submit(_safe_info, {"type": "userFills", "user": norm_addr}, [])
-        fut_vaults = self._pool.submit(_safe_info, {"type": "userVaultEquities", "user": norm_addr}, [])
-        fut_subs = self._pool.submit(_safe_info, {"type": "subAccounts", "user": norm_addr}, [])
-        fut_abs = self._pool.submit(_safe_info, {"type": "userAbstraction", "user": norm_addr}, "")
+        fut_oo = self._pool.submit(_tracked_info, "open_orders", {"type": "frontendOpenOrders", "user": norm_addr}, None)
+        fut_fills = self._pool.submit(_tracked_info, "recent_fills", {"type": "userFills", "user": norm_addr}, None)
+        fut_vaults = self._pool.submit(_tracked_info, "vaults", {"type": "userVaultEquities", "user": norm_addr}, None)
+        fut_subs = self._pool.submit(_tracked_info, "subaccounts", {"type": "subAccounts", "user": norm_addr}, None)
+        fut_abs = self._pool.submit(_best_effort_info, {"type": "userAbstraction", "user": norm_addr}, "")
         fut_meta = self._pool.submit(self._get_perp_meta, net, info_url, ttl_s, now_mono)
 
         ch = fut_ch.result()
         if not isinstance(ch, dict):
-            ch = {}
+            raise RuntimeError("Invalid clearinghouseState response")
         spot_raw = fut_spot.result()
+        if not isinstance(spot_raw, dict):
+            raise RuntimeError("Invalid spotClearinghouseState response")
         oo_raw = fut_oo.result()
         fills_raw = fut_fills.result()
         vaults_raw = fut_vaults.result()
@@ -651,6 +672,7 @@ class LiveDeskService:
         try:
             perp_meta = fut_meta.result() or {}
         except Exception:
+            _mark_degraded("perp_meta")
             perp_meta = {}
 
         margin = ch.get("marginSummary") or ch.get("crossMarginSummary") or {}
@@ -720,24 +742,34 @@ class LiveDeskService:
         effective_gross_ntl = max(total_ntl_pos, gross_ntl_calc)
 
         # Parse Spot balances + Unified Account deduplication
-        raw_balances = (spot_raw.get("balances") or []) if isinstance(spot_raw, dict) else []
-        need_spot_px = any(
+        raw_balances = spot_raw.get("balances") or []
+        has_non_usd_balance = any(
             isinstance(b, dict)
             and str(b.get("coin") or "").strip() not in ("", *_USD_STABLES)
             and _f(b.get("total")) > 1e-12
             for b in raw_balances
         )
+        has_non_usd_fill_fee = isinstance(fills_raw, list) and any(
+            isinstance(fl, dict)
+            and str(fl.get("feeToken") or "USDC").strip().upper() not in ("", *_USD_STABLES)
+            and abs(_f(fl.get("fee"))) > 1e-12
+            for fl in fills_raw[:25]
+        )
         spot_px_map: dict[str, float] = {s: 1.0 for s in _USD_STABLES}
-        if need_spot_px:
+        spot_px_failed = False
+        if has_non_usd_balance or has_non_usd_fill_fee:
             try:
                 spot_px_map = self._get_spot_px_map(net, info_url, ttl_s, now_mono)
             except Exception:
-                pass
+                _mark_degraded("spot_prices")
+                if has_non_usd_balance:
+                    spot_px_failed = True
 
         spot_balances: list[dict[str, Any]] = []
         spot_usdc_total = 0.0
         spot_usdc_hold = 0.0
         non_usdc_spot_usd = 0.0
+        unpriced_spot_token = False
         for bal in raw_balances:
             if not isinstance(bal, dict):
                 continue
@@ -747,12 +779,16 @@ class LiveDeskService:
             if not c_name or tot <= 1e-12:
                 continue
             px = 1.0 if c_name.upper() in _USD_STABLES else _f(spot_px_map.get(c_name))
+            if px <= 0 and c_name in perp_meta:
+                px = _f(perp_meta[c_name].get("mark_px"))
             val_usd = tot * px if px > 0 else None
             if c_name == "USDC":
                 spot_usdc_total = tot
                 spot_usdc_hold = hold
             elif val_usd is not None:
                 non_usdc_spot_usd += val_usd
+            else:
+                unpriced_spot_token = True
             spot_balances.append(
                 {
                     "coin": c_name,
@@ -776,6 +812,7 @@ class LiveDeskService:
             )
 
         # Parse Vaults (incl. HLP)
+        vaults_failed = vaults_raw is None
         vaults: list[dict[str, Any]] = []
         vaults_total_usd = 0.0
         if isinstance(vaults_raw, list):
@@ -817,20 +854,36 @@ class LiveDeskService:
                         }
                     )
 
+        spot_incomplete = spot_px_failed or unpriced_spot_token
         if is_unified:
-            effective_perp_eq = max(perps_eq, spot_usdc_total) + non_usdc_spot_usd
+            effective_perp_eq: float | None = (
+                None if spot_incomplete else max(perps_eq, spot_usdc_total) + non_usdc_spot_usd
+            )
             free_margin_usd = max(0.0, spot_usdc_total - spot_usdc_hold)
-            spot_total_usd = spot_usdc_total + non_usdc_spot_usd
-            total_net_worth_usd = effective_perp_eq + vaults_total_usd
+            spot_total_usd: float | None = None if spot_incomplete else spot_usdc_total + non_usdc_spot_usd
+            total_net_worth_usd: float | None = (
+                None
+                if (effective_perp_eq is None or vaults_failed)
+                else effective_perp_eq + vaults_total_usd
+            )
         else:
             effective_perp_eq = perps_eq
             free_margin_usd = withdrawable if withdrawable > 0 else max(0.0, perps_eq - used_margin)
-            spot_total_usd = spot_usdc_total + non_usdc_spot_usd
-            total_net_worth_usd = perps_eq + spot_total_usd + vaults_total_usd
+            spot_total_usd = None if spot_incomplete else spot_usdc_total + non_usdc_spot_usd
+            total_net_worth_usd = (
+                None
+                if (spot_total_usd is None or vaults_failed)
+                else perps_eq + spot_total_usd + vaults_total_usd
+            )
 
-        gross_leverage = (effective_gross_ntl / effective_perp_eq) if effective_perp_eq > 0.01 else 0.0
+        gross_leverage = (
+            (effective_gross_ntl / effective_perp_eq)
+            if (effective_perp_eq is not None and effective_perp_eq > 0.01)
+            else 0.0
+        )
 
         # Parse Resting Open Orders
+        oo_failed = oo_raw is None
         open_orders: list[dict[str, Any]] = []
         if isinstance(oo_raw, list):
             for oo in oo_raw:
@@ -865,7 +918,7 @@ class LiveDeskService:
                 )
         open_orders.sort(key=lambda r: -int(r["timestamp_ms"] or 0))
 
-        # Parse Latest Fills (top 25 newest)
+        # Parse Latest Fills (top 25 newest), converting non-USD feeToken quantities to USD when priced
         recent_fills: list[dict[str, Any]] = []
         if isinstance(fills_raw, list):
             sorted_fills = sorted(
@@ -879,18 +932,33 @@ class LiveDeskService:
                 t_ms = int(fl.get("time") or 0)
                 side_raw = str(fl.get("side") or "").upper()
                 crossed = bool(fl.get("crossed"))
+                coin_str = str(fl.get("coin") or "").strip()
+                fee_raw = _f(fl.get("fee"))
+                fee_token = str(fl.get("feeToken") or "USDC").strip() or "USDC"
+                if fee_token.upper() in _USD_STABLES:
+                    fee_px: float | None = 1.0
+                elif fee_token in spot_px_map and spot_px_map[fee_token] > 0:
+                    fee_px = spot_px_map[fee_token]
+                elif fee_token in perp_meta and _f(perp_meta[fee_token].get("mark_px")) > 0:
+                    fee_px = _f(perp_meta[fee_token].get("mark_px"))
+                elif fee_token == coin_str and px > 0:
+                    fee_px = px
+                else:
+                    fee_px = None
+                fee_usd = round(fee_raw * fee_px, 4) if fee_px is not None else None
                 recent_fills.append(
                     {
                         "tid": fl.get("tid"),
                         "oid": fl.get("oid"),
-                        "coin": str(fl.get("coin") or ""),
+                        "coin": coin_str,
                         "dir": str(fl.get("dir") or ""),
                         "side": "BUY" if side_raw == "B" else "SELL" if side_raw == "A" else side_raw,
                         "px": px,
                         "sz": sz,
                         "notional_usd": round(px * sz, 2),
-                        "fee_usd": round(_f(fl.get("fee")), 4),
-                        "fee_token": str(fl.get("feeToken") or "USDC"),
+                        "fee_raw": round(fee_raw, 6),
+                        "fee_usd": fee_usd,
+                        "fee_token": fee_token,
                         "closed_pnl_usd": round(_f(fl.get("closedPnl")), 4),
                         "is_maker": not crossed,
                         "time_ms": t_ms,
@@ -905,12 +973,13 @@ class LiveDeskService:
             "account_address": norm_addr,
             "account_mode": abstraction or ("unifiedAccount" if is_unified else "standard"),
             "is_unified_account": is_unified,
+            "degraded_sections": list(degraded_sections),
             "cache_hit": False,
             "cache_age_s": 0.0,
             "cache_ttl_s": ttl_s,
             "summary": {
-                "total_net_worth_usd": round(total_net_worth_usd, 2),
-                "perp_equity_usd": round(effective_perp_eq, 2),
+                "total_net_worth_usd": round(total_net_worth_usd, 2) if total_net_worth_usd is not None else None,
+                "perp_equity_usd": round(effective_perp_eq, 2) if effective_perp_eq is not None else None,
                 "raw_perp_account_value_usd": round(perps_eq, 2),
                 "free_margin_usd": round(free_margin_usd, 2),
                 "withdrawable_usd": round(withdrawable, 2),
@@ -920,11 +989,11 @@ class LiveDeskService:
                 "net_delta_usd": round(net_delta_usd, 2),
                 "gross_leverage": round(gross_leverage, 3),
                 "unrealized_pnl_usd": round(total_upnl, 2),
-                "spot_total_usd": round(spot_total_usd, 2),
-                "spot_non_usdc_usd": round(non_usdc_spot_usd, 2),
-                "vaults_equity_usd": round(vaults_total_usd, 2),
+                "spot_total_usd": round(spot_total_usd, 2) if spot_total_usd is not None else None,
+                "spot_non_usdc_usd": None if spot_incomplete else round(non_usdc_spot_usd, 2),
+                "vaults_equity_usd": None if vaults_failed else round(vaults_total_usd, 2),
                 "open_positions_count": len(positions),
-                "open_orders_count": len(open_orders),
+                "open_orders_count": None if oo_failed else len(open_orders),
             },
             "positions": positions,
             "open_orders": open_orders,
@@ -933,7 +1002,8 @@ class LiveDeskService:
             "subaccounts": subaccounts,
             "recent_fills": recent_fills,
         }
-        self._cache_put(cache_key, result, now_mono)
+        if not degraded_sections:
+            self._cache_put(cache_key, result, now_mono)
         return result
 
     def get_live_arb_spreads(
@@ -968,7 +1038,7 @@ class LiveDeskService:
             "hyperliquid": cds.fetch_hyperliquid_quotes,
             "binance": cex.fetch_binance_live_quotes,
             "bybit": cex.fetch_bybit_live_quotes,
-            "okx": lambda c: cex.fetch_okx_live_quotes(c, max_funding_requests=10),
+            "okx": lambda c: cex.fetch_okx_live_quotes(c, max_funding_requests=6),
             "lighter": cds.fetch_lighter_quotes,
             "extended": cds.fetch_extended_quotes,
             "dydx": cds.fetch_dydx_quotes,
@@ -979,8 +1049,27 @@ class LiveDeskService:
         venues_ok: list[str] = []
         venues_failed: dict[str, str] = {}
 
-        future_map = {self._pool.submit(fn, client): v_name for v_name, fn in venue_fetchers.items()}
-        for fut in as_completed(future_map):
+        # Deduplicate per-venue in-flight futures so stalled upstream venues cannot pile up across polls.
+        future_map: dict[Future[dict[str, cds.DexMarketQuote]], str] = {}
+        with self._inflight_lock:
+            for v_name, fn in venue_fetchers.items():
+                existing = self._inflight_venues.get(v_name)
+                if existing is not None and not existing.done():
+                    future_map[existing] = v_name
+                    continue
+                fut = self._pool.submit(fn, client)
+                self._inflight_venues[v_name] = fut
+
+                def _cleanup_done(done_fut: Future[dict[str, cds.DexMarketQuote]], name: str = v_name) -> None:
+                    with self._inflight_lock:
+                        if self._inflight_venues.get(name) is done_fut:
+                            self._inflight_venues.pop(name, None)
+
+                fut.add_done_callback(_cleanup_done)
+                future_map[fut] = v_name
+
+        done_futs, not_done_futs = wait(future_map.keys(), timeout=self._arb_deadline_s)
+        for fut in done_futs:
             v_name = future_map[fut]
             try:
                 q_map = fut.result()
@@ -992,6 +1081,11 @@ class LiveDeskService:
             except Exception as exc:
                 quotes_by_venue[v_name] = {}
                 venues_failed[v_name] = type(exc).__name__
+
+        for fut in not_done_futs:
+            v_name = future_map[fut]
+            quotes_by_venue[v_name] = {}
+            venues_failed[v_name] = "TimeoutError"
 
         hl_quotes = quotes_by_venue.get("hyperliquid") or {}
         rows: list[dict[str, Any]] = []
@@ -1067,6 +1161,7 @@ class LiveDeskService:
             "total_candidates": len(rows),
             "rows": rows[:200],
         }
-        self._cache_put(cache_key, base_payload, now_mono)
+        if hl_quotes:
+            self._cache_put(cache_key, base_payload, now_mono)
         sliced = rows[: max(1, int(limit))]
         return {**base_payload, "rows": sliced, "count": len(sliced)}

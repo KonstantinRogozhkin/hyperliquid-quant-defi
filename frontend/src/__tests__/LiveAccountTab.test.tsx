@@ -284,4 +284,173 @@ describe("LiveAccountTab & MetaMask SIWE", () => {
     expect(screen.getByText("HLP Vault")).toBeInTheDocument();
     expect(screen.getByText("Reduce-Only")).toBeInTheDocument();
   });
+
+  it("discards superseded slow Mainnet response after switching to Testnet", async () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+
+    const deferred: { resolve: ((res: Response) => void) | null } = { resolve: null };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes("/api/v1/overview")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              generated_at_utc: "2026-11-30 17:30 UTC",
+              build_info: { service: "hl-backend", sha: "cd925848", built_at: "2026-11-30T17:00:00Z" },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      if (url.includes("/build-info.json") || url.includes("/api/v1/analytics")) {
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      }
+      if (url.includes("/api/v1/auth/session")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              address: TEST_WALLET,
+              is_admin: true,
+              admin_lock_enabled: true,
+              expires_at_utc: "2026-12-14 17:30 UTC",
+              available_accounts: [
+                { address: TEST_WALLET, label: "Connected Wallet", default_network: "mainnet", source: "connected_wallet" },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      if (url.includes("/api/v1/live/arb-spreads")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              observed_at_utc: "2026-11-30 17:30:05 UTC",
+              observed_at_ms: 1795887005000,
+              cache_hit: false,
+              cache_age_s: 0,
+              cache_ttl_s: 4,
+              hl_markets_count: 10,
+              venues_ok: ["hyperliquid"],
+              venues_failed: {},
+              total_candidates: 0,
+              count: 0,
+              rows: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      if (url.includes("/api/v1/live/account") && url.includes("network=mainnet")) {
+        return new Promise<Response>((resolve) => {
+          deferred.resolve = resolve;
+        });
+      }
+      if (url.includes("/api/v1/live/account") && url.includes("network=testnet")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              observed_at_utc: "2026-11-30 17:30:08 UTC",
+              observed_at_ms: 1795887008000,
+              network: "testnet",
+              account_address: TEST_WALLET,
+              account_mode: "standard",
+              is_unified_account: false,
+              degraded_sections: [],
+              cache_hit: false,
+              cache_age_s: 0,
+              cache_ttl_s: 4,
+              summary: {
+                total_net_worth_usd: 943.12,
+                perp_equity_usd: 943.12,
+                raw_perp_account_value_usd: 943.12,
+                free_margin_usd: 943.12,
+                withdrawable_usd: 943.12,
+                margin_used_usd: 0,
+                maintenance_margin_usd: 0,
+                gross_notional_usd: 0,
+                net_delta_usd: 0,
+                gross_leverage: 0,
+                unrealized_pnl_usd: 0,
+                spot_total_usd: 0,
+                spot_non_usdc_usd: 0,
+                vaults_equity_usd: 0,
+                open_positions_count: 0,
+                open_orders_count: 0,
+              },
+              positions: [],
+              open_orders: [],
+              spot_balances: [],
+              vaults: [],
+              subaccounts: [],
+              recent_fills: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("Not found", { status: 404 }));
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("tab", { name: "Live Account & Spreads" }));
+
+    // Pause polling and switch to Testnet while Mainnet request is still in flight
+    const pollSelect = await screen.findByLabelText("Live poll interval");
+    await user.selectOptions(pollSelect, "0");
+    await user.click(await screen.findByRole("button", { name: "Testnet" }));
+
+    expect((await screen.findAllByText("$943.12")).length).toBeGreaterThan(0);
+
+    // Now resolve the stale Mainnet request ($99,999.00) — must be ignored!
+    deferred.resolve?.(
+      new Response(
+        JSON.stringify({
+          observed_at_utc: "2026-11-30 17:30:01 UTC",
+          observed_at_ms: 1795887001000,
+          network: "mainnet",
+          account_address: TEST_WALLET,
+          account_mode: "standard",
+          is_unified_account: false,
+          degraded_sections: [],
+          cache_hit: false,
+          cache_age_s: 0,
+          cache_ttl_s: 4,
+          summary: {
+            total_net_worth_usd: 99999.0,
+            perp_equity_usd: 99999.0,
+            raw_perp_account_value_usd: 99999.0,
+            free_margin_usd: 99999.0,
+            withdrawable_usd: 99999.0,
+            margin_used_usd: 0,
+            maintenance_margin_usd: 0,
+            gross_notional_usd: 0,
+            net_delta_usd: 0,
+            gross_leverage: 0,
+            unrealized_pnl_usd: 0,
+            spot_total_usd: 0,
+            spot_non_usdc_usd: 0,
+            vaults_equity_usd: 0,
+            open_positions_count: 0,
+            open_orders_count: 0,
+          },
+          positions: [],
+          open_orders: [],
+          spot_balances: [],
+          vaults: [],
+          subaccounts: [],
+          recent_fills: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("$99,999.00")).not.toBeInTheDocument();
+    expect(screen.getAllByText("$943.12").length).toBeGreaterThan(0);
+  });
 });
