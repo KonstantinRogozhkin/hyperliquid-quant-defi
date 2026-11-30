@@ -400,6 +400,10 @@ def _finalize_strategy_row(
         status_code = "in_cash_waiting"
         status_en = idle_reason_en
         status_ru = idle_reason_ru
+    elif open_positions_count > 0 and net_carry_per_day_usd >= -0.01:
+        status_code = "active_positions"
+        status_en = f"Active ({open_positions_count} open) — awaiting convergence / carry"
+        status_ru = f"В позиции ({open_positions_count} откр.) — ожидание схождения / кэри"
     elif net_carry_per_day_usd >= -0.01:
         status_code = "in_cash_waiting"
         status_en = "Near-flat pace — sleeves awaiting spreads"

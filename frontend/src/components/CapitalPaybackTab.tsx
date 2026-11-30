@@ -50,7 +50,7 @@ function signCls(v: unknown, digits = 2): string {
 
 function statusBadgeCls(code: string): string {
   if (code === "in_profit") return "badge-ok";
-  if (code === "recovering") return "badge-cyan";
+  if (code === "recovering" || code === "active_positions") return "badge-cyan";
   if (code === "in_cash_waiting") return "badge-warn";
   return "badge-danger";
 }

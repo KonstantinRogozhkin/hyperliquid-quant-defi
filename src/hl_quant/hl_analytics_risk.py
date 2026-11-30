@@ -2247,6 +2247,16 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = _linear_score(carry / costs, 0.25, 1.5)
             elif _f(row.get("share_price_net"), 1.0) >= 1.0:
                 payback_score = 75.0
+    elif sid == "testnet_alo_live":
+        attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
+        if attr:
+            net_pnl = _f(attr.get("net_attributed_pnl_usd"))
+            fees = abs(_f(attr.get("fees_usd")))
+            total_vol = _f(attr.get("total_volume_usd"))
+            if net_pnl <= 0.0 and (fees > 0.0 or total_vol > 0.0):
+                payback_score = 0.0
+            elif fees > 0.0 and net_pnl > 0.0:
+                payback_score = _linear_score(net_pnl / fees, 0.25, 1.5)
 
     # 6. Track Record & Data Hygiene (10%)
     track_record_score = _clamp_0_100(days / 14.0 * 100.0)
@@ -2313,6 +2323,10 @@ def compute_strategy_readiness_and_capacity(
     elif sid == "testnet_alo_live":
         tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
         deployed_ntl = max(0.0, _f(tn_risk.get("gross_notional_usd")))
+        if deployed_ntl <= 0.0:
+            attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
+            per_coin = attr.get("per_coin") if isinstance(attr.get("per_coin"), list) else []
+            deployed_ntl = sum(abs(_f(c.get("position_usd"))) for c in per_coin if isinstance(c, dict))
     capacity = _estimate_strategy_capacity(
         data_root,
         sid,

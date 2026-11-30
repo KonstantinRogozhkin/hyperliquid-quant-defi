@@ -3722,7 +3722,11 @@ def run_mm_paper_queue_tick(
             prev_mid = float(prev_s.get("last_mid_px") or mid)
             move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
             fills_delta = 2 if abs(move_bps) >= half_sp_bps * 0.5 else 1
-            adverse_cost_bps = min(abs(move_bps), cal_adverse_cap) if abs(move_bps) > 0.0 else 0.0
+            adverse_cost_bps = (
+                min(50.0, max(min(abs(move_bps), cal_adverse_cap), abs(move_bps) * 0.5))
+                if abs(move_bps) > 0.0
+                else 0.0
+            )
             realized_markout_bps = half_sp_bps - params.maker_fee_bps - adverse_cost_bps
             prev_inv_usd = float(prev_s.get("inventory_usd") or 0.0)
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)

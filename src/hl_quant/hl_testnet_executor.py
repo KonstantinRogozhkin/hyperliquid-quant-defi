@@ -2041,6 +2041,7 @@ def execute_rebalance_cycle(
     book_depth_usd: dict[str, BookDepthUSD] | None = None,
     sleeve_id: str | None = None,
     subaccount_address: str | None = None,
+    blocked_entry_coins: set[str] | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -2161,7 +2162,10 @@ def execute_rebalance_cycle(
         book_depth_usd=book_depth_usd,
         order_notional_by_coin=est_entry_notional_by_coin,
     )
-    entry_blocked = cancel_failed | oracle_blocked | thin_blocked
+    extra_entry_blocked = {str(c) for c in (blocked_entry_coins or set()) if c}
+    extra_upper = {c.upper() for c in extra_entry_blocked}
+    extra_entry_blocked |= {c for c in target_weights if c.upper() in extra_upper}
+    entry_blocked = cancel_failed | oracle_blocked | thin_blocked | extra_entry_blocked
 
     # Track uncancelled open orders by (coin, side) so cancel failures never stack duplicate reduce-only closes.
     uncancelled_by_coin_side: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -2402,6 +2406,7 @@ def execute_rebalance_cycle(
             | cancel_failed
             | oracle_blocked
             | thin_blocked
+            | extra_entry_blocked
             | ({o.coin for o in unblocked_baseline if not o.reduce_only} - {o.coin for o in planned if not o.reduce_only})
         )
         if asymmetry_dropped_coins:
