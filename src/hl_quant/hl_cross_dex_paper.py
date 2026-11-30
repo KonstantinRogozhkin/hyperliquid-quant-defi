@@ -59,7 +59,10 @@ class CrossDexPaperConfig:
     combo_min_apr_pct: float = 12.0  # avoid low-carry majors that churn fees if structural basis never converges
     combo_max_hold_hours: float = 48.0  # time-stop if basis never converges once carry decays below exit_apr_pct
     min_hold_hours_before_soft_exit: float = 12.0  # avoid closing positive-carry slots prematurely before fee payback
-    hard_flip_apr_pct: float = 0.0  # immediate exit on deep negative funding flip; mild flips wait for confirmation
+    hard_flip_apr_pct: float = 0.0  # immediate/confirmed exit on negative funding flip; mild flips wait for confirmation
+    emergency_flip_apr_pct: float = -25.0  # 1-tick immediate exit on deep negative funding flip
+    hard_flip_confirm_ticks: int = 1  # consecutive negative-flip ticks when > emergency_flip_apr_pct
+    payback_bleed_exit_cost_ratio: float = 0.0  # > 0 suppresses pre-payback negative-APR exit if 8h bleed < ratio * exit_cost
     exit_confirm_ticks: int = 1  # consecutive low/mildly-negative APR ticks before soft exit
     # Spaced ticks (>= combo_min_apr_pct) required before an H1 combo entry. The combo must not
     # bypass persistence: a one-tick basis/funding spike is exactly what the gate exists to filter.
@@ -428,6 +431,7 @@ def run_cross_dex_paper_tick(
         venue_online = bool(hl_q) and bool(venue_quotes.get(other_dex))
         h = hl_q.get(coin)
         oth = (venue_quotes.get(other_dex) or {}).get(coin)
+        exit_reason = ""
         if not h or not oth:
             if not venue_online:
                 # Venue feed outage: hold position untouched rather than force-closing on synthetic slippage.
@@ -440,6 +444,7 @@ def run_cross_dex_paper_tick(
             if missing_n < cfg.max_missing_ticks:
                 continue
             should_exit = True
+            exit_reason = "missing_market"
         else:
             pos["missing_quote_ticks"] = 0
             pos.pop("missing_streak", None)
@@ -447,9 +452,32 @@ def run_cross_dex_paper_tick(
             live_basis = float(pos.get("live_mark_basis_bps", 0.0))
             hours_held = float(pos.get("hours_held", 0.0))
             is_combo = pos.get("entry_type") == "basis_carry_combo"
-            if live_dir_apr <= cfg.hard_flip_apr_pct:
+            leg_ntl_chk = float(pos.get("leg_notional_usd", cfg.slot_notional_usd))
+            est_exit_chk = float(pos.get("est_exit_cost_usd") or (leg_ntl_chk * 0.00065))
+            paid_back_now = bool(pos.get("payback_achieved", False))
+            bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_dir_apr)) / 100.0) * (8.0 / cds.HOURS_PER_YEAR)
+            bleed_allows_pre_payback_exit = (
+                cfg.payback_bleed_exit_cost_ratio <= 0.0
+                or paid_back_now
+                or hours_held >= cfg.min_hold_hours_before_soft_exit
+                or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * est_exit_chk
+            )
+            if live_dir_apr <= cfg.emergency_flip_apr_pct:
                 should_exit = True
+                exit_reason = f"hard_flip({live_dir_apr:+.1f}%)"
+            elif live_dir_apr <= cfg.hard_flip_apr_pct:
+                pos["hard_flip_streak"] = pc.advance_streak(
+                    pos.get("hard_flip_streak"),
+                    qualifies=True,
+                    now_ms=ts_ms,
+                    min_spacing_hours=cfg.min_streak_spacing_hours,
+                )
+                hf_ok = streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
+                should_exit = hf_ok and bleed_allows_pre_payback_exit
+                if should_exit:
+                    exit_reason = f"hard_flip({live_dir_apr:+.1f}%)"
             elif live_dir_apr < cfg.exit_apr_pct:
+                pos.pop("hard_flip_streak", None)
                 pos["low_apr_streak"] = pc.advance_streak(
                     pos.get("low_apr_streak"),
                     qualifies=True,
@@ -459,12 +487,21 @@ def run_cross_dex_paper_tick(
                 confirm_ok = streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
                 if is_combo:
                     should_exit = confirm_ok and (live_basis <= 1.0 or hours_held >= cfg.combo_max_hold_hours)
+                    if should_exit:
+                        exit_reason = (
+                            f"combo_converged({live_basis:+.1f}bps)"
+                            if live_basis <= 1.0
+                            else f"combo_max_hold({hours_held:.1f}h)"
+                        )
                 else:
-                    should_exit = (
-                        (live_dir_apr <= 0.0 and confirm_ok)
-                        or (confirm_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
+                    should_exit = confirm_ok and (
+                        hours_held >= cfg.min_hold_hours_before_soft_exit
+                        or (live_dir_apr <= 0.0 and bleed_allows_pre_payback_exit)
                     )
+                    if should_exit:
+                        exit_reason = f"apr_decay({live_dir_apr:+.1f}%)"
             else:
+                pos.pop("hard_flip_streak", None)
                 pos.pop("low_apr_streak", None)
                 should_exit = False
         live_dir_apr = float(pos.get("live_spread_apr_pct", 0.0))
@@ -493,7 +530,8 @@ def run_cross_dex_paper_tick(
             pos["cum_cost_usd"] = round(float(pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
             final_net = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - pos["cum_cost_usd"], 4)
             state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
-            if (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= pos["cum_cost_usd"]:
+            paid_back_ok = (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= pos["cum_cost_usd"]
+            if paid_back_ok:
                 state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
             trade_rows.append(
                 {
@@ -502,13 +540,17 @@ def run_cross_dex_paper_tick(
                     "coin": coin,
                     "other_dex": other_dex,
                     "entry_type": str(pos.get("entry_type", "carry_persistent")),
+                    "exit_reason": exit_reason or "apr_decay",
+                    "reason": exit_reason or "apr_decay",
                     "direction": pos["direction"],
                     "leg_notional_usd": notional,
                     "spread_apr_pct": live_dir_apr,
                     "l2_slip_bps": round(l2_slip, 2),
                     "cost_usd": round(exit_cost_usd, 4),
+                    "round_trip_cost_usd": round(pos["cum_cost_usd"], 4),
                     "hours_held": pos["hours_held"],
                     "final_net_pnl_usd": final_net,
+                    "paid_back": paid_back_ok,
                 }
             )
             positions.pop(coin, None)

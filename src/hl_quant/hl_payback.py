@@ -499,10 +499,22 @@ def _build_closed_deals_analytics(
     sa_state: dict[str, Any] | None = None,
     cx_tag: str = "$100k",
     sa_tag: str = "$100k",
+    paper_closed_rows_out: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Summarize closed-deal payback hit-rates and recent round-trips across ledgers."""
     summaries: list[dict[str, Any]] = []
     recent: list[dict[str, Any]] = []
+
+    def _clean_opt_str(val: Any) -> str:
+        if val is None:
+            return ""
+        try:
+            if pd.isna(val):
+                return ""
+        except Exception:
+            pass
+        s = str(val).strip()
+        return "" if s.lower() == "nan" else s
 
     def _fmt_ts(ms: int) -> str:
         if ms <= 0:
@@ -550,7 +562,7 @@ def _build_closed_deals_analytics(
                         "round_trip_cost_usd": round(rt_c, 2),
                         "net_pnl_usd": round(net_v, 2) if net_v is not None else None,
                         "paid_back": paid_ok,
-                        "reason": str(row.get("reason") or "exit"),
+                        "reason": _clean_opt_str(row.get("reason")) or _clean_opt_str(row.get("exit_reason")) or "exit",
                     }
                 )
     sp_closed_cnt = max(len(sp_closed_rows), int(_sf((sp_state or {}).get("closed_positions_count"), 0.0)))
@@ -558,7 +570,22 @@ def _build_closed_deals_analytics(
         sum(1 for r in sp_closed_rows if r["paid_back"]),
         int(_sf((sp_state or {}).get("payback_achieved_count"), 0.0)),
     )
-    sp_real_pnl = sum(r["net_pnl_usd"] for r in sp_closed_rows if r["net_pnl_usd"] is not None)
+    sp_has_row_net = any(r["net_pnl_usd"] is not None for r in sp_closed_rows)
+    if sp_has_row_net:
+        sp_real_pnl: float | None = round(sum(r["net_pnl_usd"] for r in sp_closed_rows if r["net_pnl_usd"] is not None), 2)
+    elif sp_closed_cnt > 0 and isinstance(sp_state, dict) and (
+        sp_state.get("cum_costs_usd") is not None or sp_state.get("cum_funding_usd") is not None
+    ):
+        sp_open_pos = _extract_positions_list(sp_state.get("positions"))
+        open_f = sum(_sf(p.get("cum_funding_usd"), 0.0) for _, p in sp_open_pos)
+        open_b = sum(_sf(p.get("cum_basis_mtm_usd"), 0.0) for _, p in sp_open_pos)
+        open_c = sum(abs(_sf(p.get("cum_cost_usd"), _sf(p.get("entry_cost_usd"), 0.0))) for _, p in sp_open_pos)
+        closed_f = _sf(sp_state.get("cum_funding_usd"), 0.0) - open_f
+        closed_b = _sf(sp_state.get("cum_basis_mtm_usd"), 0.0) - open_b
+        closed_c = max(0.0, abs(_sf(sp_state.get("cum_costs_usd"), 0.0)) - open_c)
+        sp_real_pnl = round(closed_f + closed_b - closed_c, 2)
+    else:
+        sp_real_pnl = None
     summaries.append(
         {
             "strategy_id": "spot_perp_paper",
@@ -570,10 +597,12 @@ def _build_closed_deals_analytics(
             "avg_hold_hours": round(sum(r["hours_held"] for r in sp_closed_rows) / len(sp_closed_rows), 1)
             if sp_closed_rows
             else None,
-            "realized_net_pnl_usd": round(sp_real_pnl, 2) if any(r["net_pnl_usd"] is not None for r in sp_closed_rows) else None,
+            "realized_net_pnl_usd": sp_real_pnl,
         }
     )
     recent.extend(sp_closed_rows)
+    if paper_closed_rows_out is not None:
+        paper_closed_rows_out.extend(sp_closed_rows)
 
     # 2. Cross-DEX, 3. HIP-3, and optional CEXxDEX / Stat-Arb closed deals
     pair_specs: list[tuple[str, str, dict[str, Any] | None, str, str, str, str]] = [
@@ -660,7 +689,7 @@ def _build_closed_deals_analytics(
                             "round_trip_cost_usd": round(rt_c, 2),
                             "net_pnl_usd": round(net_v, 2),
                             "paid_back": paid_ok,
-                            "reason": str(row.get("reason") or row.get("exit_reason") or row.get("entry_type") or "apr_decay"),
+                            "reason": _clean_opt_str(row.get("exit_reason")) or _clean_opt_str(row.get("reason")) or "apr_decay",
                         }
                     )
         closed_cnt = max(len(c_rows), int(_sf((st_doc or {}).get("closed_pairs_count"), 0.0)))
@@ -680,6 +709,8 @@ def _build_closed_deals_analytics(
             }
         )
         recent.extend(c_rows)
+        if paper_closed_rows_out is not None:
+            paper_closed_rows_out.extend(c_rows)
 
     # 4. Closed coins on Live Testnet ALO
     tn_closed: list[dict[str, Any]] = []
@@ -778,8 +809,12 @@ def _build_go_live_gate(
     closed_summary: list[dict[str, Any]],
     churn_detectors: list[dict[str, Any]],
     ov: dict[str, Any],
+    *,
+    rolling_paper_deals: list[dict[str, Any]] | None = None,
+    rolling_window_days: float = 14.0,
+    rolling_max_deals: int = 20,
 ) -> dict[str, Any]:
-    """Evaluate 6 objective readiness gates before enabling Mainnet real-capital execution."""
+    """Evaluate objective readiness gates before enabling Mainnet real-capital execution."""
     ap_churn = next((c for c in churn_detectors if c.get("strategy_id") == "autopilot"), None) or {}
     ap = next((s for s in strategies if s.get("strategy_id") == "autopilot"), strategies[0] if strategies else {})
     ap_days = _sf(ap_churn.get("days_observed"), _sf(ap.get("days_observed"), 0.0))
@@ -790,8 +825,29 @@ def _build_go_live_gate(
     ap_pace = _sf(ap.get("net_carry_per_day_usd"), 0.0)
 
     paper_closed = [c for c in closed_summary if c.get("strategy_id") != "testnet_alo_live"]
-    tot_closed = sum(int(_sf(c.get("closed_count"), 0.0)) for c in paper_closed)
-    tot_paid = sum(int(_sf(c.get("paid_back_count"), 0.0)) for c in paper_closed)
+    all_closed = sum(int(_sf(c.get("closed_count"), 0.0)) for c in paper_closed)
+    all_paid = sum(int(_sf(c.get("paid_back_count"), 0.0)) for c in paper_closed)
+
+    if rolling_paper_deals:
+        ordered_deals = sorted(
+            rolling_paper_deals,
+            key=lambda r: (int(r.get("_ts_ms") or 0), 1 if r.get("paid_back") else 0),
+            reverse=True,
+        )
+        max_deal_ts = max((int(r.get("_ts_ms") or 0) for r in ordered_deals), default=0)
+        if max_deal_ts > 0 and rolling_window_days > 0.0:
+            cutoff_ms = max_deal_ts - int(rolling_window_days * 86_400_000)
+            window_deals = [r for r in ordered_deals if int(r.get("_ts_ms") or 0) >= cutoff_ms][: max(1, rolling_max_deals)]
+        else:
+            window_deals = ordered_deals[: max(1, rolling_max_deals)]
+        tot_closed = len(window_deals)
+        tot_paid = sum(1 for r in window_deals if bool(r.get("paid_back")))
+        if all_closed > len(rolling_paper_deals) and tot_closed == 0:
+            tot_closed, tot_paid = all_closed, all_paid
+    else:
+        tot_closed = all_closed
+        tot_paid = all_paid
+
     hit_rate_pct = (tot_paid / tot_closed * 100.0) if tot_closed > 0 else 0.0
 
     f2c = ap_churn.get("fee_to_carry_ratio")
@@ -826,12 +882,26 @@ def _build_go_live_gate(
         },
         {
             "id": "closed_hit_rate",
-            "label_en": "Closed-Deal Payback Hit-Rate",
-            "label_ru": "Окупаемость закрытых сделок",
+            "label_en": "Closed-Deal Payback Hit-Rate (14d / last 20)",
+            "label_ru": "Окупаемость закрытых сделок (14 дн. / посл. 20)",
             "target_en": ">= 60% (>= 5 deals)",
             "target_ru": ">= 60% (>= 5 сделок)",
-            "actual_en": f"{tot_paid}/{tot_closed} ({hit_rate_pct:.0f}%)" if tot_closed > 0 else "0/0 deals",
-            "actual_ru": f"{tot_paid}/{tot_closed} ({hit_rate_pct:.0f}%)" if tot_closed > 0 else "0/0 сделок",
+            "actual_en": (
+                f"{tot_paid}/{tot_closed} ({hit_rate_pct:.0f}%)"
+                + (f" [all: {all_paid}/{all_closed}]" if all_closed > tot_closed else "")
+                if tot_closed > 0
+                else "0/0 deals"
+            ),
+            "actual_ru": (
+                f"{tot_paid}/{tot_closed} ({hit_rate_pct:.0f}%)"
+                + (f" [всего: {all_paid}/{all_closed}]" if all_closed > tot_closed else "")
+                if tot_closed > 0
+                else "0/0 сделок"
+            ),
+            "all_time_closed": all_closed,
+            "all_time_paid": all_paid,
+            "window_closed": tot_closed,
+            "window_paid": tot_paid,
             "passed": c2_pass,
             "progress_pct": round(
                 min(100.0, max(0.0, (min(tot_closed, 5) / 5.0 * 40.0) + (min(hit_rate_pct, 60.0) / 60.0 * 60.0)))
@@ -2093,7 +2163,22 @@ def build_payback_payload(
                     recent_oracle_blocked.append(str(c_o))
 
     ap_post_reb = _post_bootstrap_cost_usd(ap_ticks_df, "rebalance_cost_usd", 0.0)
-    ap_daily_fee_burn = ap_mgmt_daily + (ap_post_reb / max(ap_days, 1.0))
+    ap_reb_window_days = max(ap_days, 7.0)
+    if (
+        ap_ticks_df is not None
+        and len(ap_ticks_df) > 2
+        and "rebalance_cost_usd" in ap_ticks_df.columns
+        and "tick_ms" in ap_ticks_df.columns
+    ):
+        post_df = ap_ticks_df.iloc[1:]
+        max_t_ms = int(_sf(post_df["tick_ms"].max(), 0.0))
+        if max_t_ms > 0:
+            win_df = post_df[post_df["tick_ms"] >= max_t_ms - 14 * 86_400_000]
+            if not win_df.empty:
+                ap_post_reb = float(win_df["rebalance_cost_usd"].fillna(0.0).abs().sum())
+                span_d = (max_t_ms - int(_sf(win_df["tick_ms"].min(), max_t_ms))) / 86_400_000.0
+                ap_reb_window_days = max(span_d, 7.0)
+    ap_daily_fee_burn = ap_mgmt_daily + (ap_post_reb / ap_reb_window_days)
 
     sp_post_costs = _post_bootstrap_cost_usd(sp_ticks_df, "tick_costs_usd", max(0.0, sp_costs - sp_open_entry_costs))
     sp_churn_costs = max(0.0, sp_post_costs - sp_open_entry_costs) if (sp_ticks_df is not None and len(sp_ticks_df) >= 2) else max(0.0, sp_costs - sp_open_entry_costs)
@@ -2402,6 +2487,7 @@ def build_payback_payload(
             }
         )
 
+    paper_closed_rows: list[dict[str, Any]] = []
     closed_summary, recent_closed_deals = _build_closed_deals_analytics(
         data_root,
         sp_state=sp_state,
@@ -2416,9 +2502,16 @@ def build_payback_payload(
         sa_state=sa_state,
         cx_tag=cx_tag,
         sa_tag=sa_tag,
+        paper_closed_rows_out=paper_closed_rows,
     )
     boros_locks = _build_boros_locks(ov, sp_pos_list)
-    go_live_gate = _build_go_live_gate(strategies, closed_summary, churn_detectors, ov)
+    go_live_gate = _build_go_live_gate(
+        strategies,
+        closed_summary,
+        churn_detectors,
+        ov,
+        rolling_paper_deals=paper_closed_rows,
+    )
 
     return {
         "generated_at_utc": now.strftime("%Y-%m-%d %H:%M UTC"),

@@ -46,10 +46,28 @@ def main(
     cex_fee_bps: float = typer.Option(2.0, help="CEX maker fee (bps); CEX execution was not measured"),
     cex_spread_fraction: float = typer.Option(0.5, help="Share of the live HL spread charged on the CEX leg"),
     rebalance_deadband: float = typer.Option(
-        0.025,
+        0.04,
+        min=0.0,
+        max=0.15,
+        help="Minimum single-leg weight change required to rebalance an existing same-direction position (suppresses micro-turnover fee bleed)",
+    ),
+    min_position_weight: float = typer.Option(
+        0.015,
         min=0.0,
         max=0.10,
-        help="Minimum single-leg weight change required to rebalance an existing same-direction position (suppresses micro-turnover fee bleed)",
+        help="Minimum gross weight required to open a new coin leg (blocks sub-$1.5k micro-dust positions)",
+    ),
+    max_entry_l2_spread_bps: float = typer.Option(
+        8.0,
+        min=0.0,
+        max=100.0,
+        help="Maximum live HL L2 spread (bps) allowed when opening a new coin leg (blocks thin meme books)",
+    ),
+    max_adverse_xs_funding_apr_pct: float = typer.Option(
+        25.0,
+        min=0.0,
+        max=200.0,
+        help="Block unhedged HL-only XS entries paying worse than -N% trailing 24h funding APR",
     ),
     xs_turnover_scale: float = typer.Option(
         0.35,
@@ -262,6 +280,9 @@ def main(
         hl_spread_fraction=hl_spread_fraction,
         cex_mid_prices=cex_mid_prices,
         rebalance_deadband_weight=rebalance_deadband,
+        min_position_weight=min_position_weight,
+        max_entry_l2_spread_bps=max_entry_l2_spread_bps,
+        max_adverse_xs_funding_apr_pct=max_adverse_xs_funding_apr_pct,
         max_tick_nav_jump_pct=max_tick_nav_jump_pct,
     )
     if telegram and result.get("status") == "ok":

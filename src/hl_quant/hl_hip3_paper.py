@@ -60,10 +60,16 @@ class Hip3PaperConfig:
     max_missing_ticks: int = 3  # tolerate transient missing market before force-closing
     min_streak_spacing_hours: float = 3.5  # local clean streak advances at most once per 4h window
     min_hold_hours_before_soft_exit: float = 8.0  # avoid closing positive-carry slots on a single 1h print < exit_apr_pct
-    hard_flip_apr_pct: float = 0.0  # immediate exit on deep negative funding flip; mild flips wait for confirmation
+    hard_flip_apr_pct: float = 0.0  # immediate/confirmed exit on negative funding flip; mild flips wait for confirmation
+    emergency_flip_apr_pct: float = -25.0  # 1-tick immediate exit on deep negative funding flip
+    hard_flip_confirm_ticks: int = 1  # consecutive negative-flip ticks when > emergency_flip_apr_pct
+    payback_bleed_exit_cost_ratio: float = 0.0  # > 0 suppresses pre-payback negative-APR exit if 8h bleed < ratio * exit_cost
+    oracle_div_confirm_ticks: int = 1  # consecutive oracle-divergence ticks required unless > extreme_oracle_div_mult
+    extreme_oracle_div_mult: float = 2.5  # immediate 1-tick exit when live_ora > exit_oracle_div_bps * mult
+    defer_off_hours_soft_exits: bool = False  # avoid panic-closing into closed underlying cash sessions (KRX / US overnight)
     exit_confirm_ticks: int = 1  # consecutive low/mildly-negative APR ticks before soft exit
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
-    block_off_hours_entries: bool = True  # block new TradFi entries during US_OVERNIGHT / US_WEEKEND
+    block_off_hours_entries: bool = True  # block new TradFi entries during underlying off-hours (KRX closed / US overnight / weekend)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -472,23 +478,67 @@ def run_hip3_paper_tick(
                 pos.pop("missing_streak", None)
                 live_apr = float(pos.get("live_spread_apr_pct", 0.0))
                 live_ora = float(pos.get("live_oracle_div_bps", 0.0))
-                if live_ora > cfg.exit_oracle_div_bps:
+                hours_held = float(pos.get("hours_held", 0.0))
+                leg_ntl_chk = float(pos.get("leg_notional_usd", cfg.slot_notional_usd))
+                est_exit_chk = max(float(pos.get("entry_cost_usd", 0.0)), leg_ntl_chk * 0.0004)
+                paid_back_now = bool(pos.get("payback_achieved", False))
+                bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_apr)) / 100.0) * (8.0 / hip3.HOURS_PER_YEAR)
+                bleed_allows_pre_payback_exit = (
+                    cfg.payback_bleed_exit_cost_ratio <= 0.0
+                    or paid_back_now
+                    or hours_held >= cfg.min_hold_hours_before_soft_exit
+                    or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * est_exit_chk
+                )
+                sym_off_hours = hip3.is_hip3_underlying_off_hours(base, ts_ms, ny_session=ny_session)
+                extreme_ora_cap = cfg.exit_oracle_div_bps * max(1.0, cfg.extreme_oracle_div_mult)
+                if live_ora > extreme_ora_cap:
                     exit_reason = "oracle_divergence"
-                elif live_apr <= cfg.hard_flip_apr_pct:
+                elif live_ora > cfg.exit_oracle_div_bps:
+                    if not (cfg.defer_off_hours_soft_exits and sym_off_hours):
+                        pos["oracle_div_streak"] = pc.advance_streak(
+                            pos.get("oracle_div_streak"),
+                            qualifies=True,
+                            now_ms=ts_ms,
+                            min_spacing_hours=cfg.min_streak_spacing_hours,
+                        )
+                        if streak_count(pos["oracle_div_streak"]) >= max(1, cfg.oracle_div_confirm_ticks):
+                            exit_reason = "oracle_divergence"
+                elif live_apr <= cfg.emergency_flip_apr_pct:
+                    pos.pop("oracle_div_streak", None)
                     exit_reason = "apr_decay"
+                elif live_apr <= cfg.hard_flip_apr_pct:
+                    pos.pop("oracle_div_streak", None)
+                    if not (cfg.defer_off_hours_soft_exits and sym_off_hours):
+                        pos["hard_flip_streak"] = pc.advance_streak(
+                            pos.get("hard_flip_streak"),
+                            qualifies=True,
+                            now_ms=ts_ms,
+                            min_spacing_hours=cfg.min_streak_spacing_hours,
+                        )
+                        if (
+                            streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
+                            and bleed_allows_pre_payback_exit
+                        ):
+                            exit_reason = "apr_decay"
                 elif live_apr < cfg.exit_apr_pct:
-                    pos["low_apr_streak"] = pc.advance_streak(
-                        pos.get("low_apr_streak"),
-                        qualifies=True,
-                        now_ms=ts_ms,
-                        min_spacing_hours=cfg.min_streak_spacing_hours,
-                    )
-                    confirm_ok = streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
-                    if confirm_ok and (
-                        live_apr <= 0.0 or float(pos.get("hours_held", 0.0)) >= cfg.min_hold_hours_before_soft_exit
-                    ):
-                        exit_reason = "apr_decay"
+                    pos.pop("oracle_div_streak", None)
+                    pos.pop("hard_flip_streak", None)
+                    if not (cfg.defer_off_hours_soft_exits and sym_off_hours):
+                        pos["low_apr_streak"] = pc.advance_streak(
+                            pos.get("low_apr_streak"),
+                            qualifies=True,
+                            now_ms=ts_ms,
+                            min_spacing_hours=cfg.min_streak_spacing_hours,
+                        )
+                        confirm_ok = streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
+                        if confirm_ok and (
+                            hours_held >= cfg.min_hold_hours_before_soft_exit
+                            or (live_apr <= 0.0 and bleed_allows_pre_payback_exit)
+                        ):
+                            exit_reason = "apr_decay"
                 else:
+                    pos.pop("oracle_div_streak", None)
+                    pos.pop("hard_flip_streak", None)
                     pos.pop("low_apr_streak", None)
 
             if exit_reason:
@@ -603,12 +653,14 @@ def run_hip3_paper_tick(
         used_margin = sum(float(p.get("margin_locked_usd", 0.0)) for p in positions.values())
         max_margin_usd = max(0.0, est_equity * cfg.max_margin_utilization)
 
-        off_hours_blocked = bool(cfg.block_off_hours_entries and ny_session in ("US_OVERNIGHT", "US_WEEKEND"))
-
-        for opp in (opps if not (nav_guard_triggered or off_hours_blocked) else []):
+        for opp in (opps if not nav_guard_triggered else []):
             if len(positions) >= cfg.max_slots:
                 break
             if opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
+                continue
+            if cfg.block_off_hours_entries and hip3.is_hip3_underlying_off_hours(
+                opp.base_symbol, ts_ms, ny_session=ny_session
+            ):
                 continue
             if opp.oracle_risk_warning or opp.oracle_divergence_bps > cfg.max_oracle_div_bps:
                 gated_stats["skipped_oracle"] += 1
