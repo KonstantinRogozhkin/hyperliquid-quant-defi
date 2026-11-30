@@ -1326,7 +1326,22 @@ def render_prometheus_metrics(
         else:
             mm_lev = 1.0 if pos_cnt > 0 else 0.0
         total_paper_eq += eq
-        exp_open_pos += pos_cnt
+        mm_allocated = False
+        if isinstance(ap_st, dict):
+            ap_alloc_map = ap_st.get("sleeve_allocations_usd")
+            if isinstance(ap_alloc_map, dict) and (_num(ap_alloc_map.get("metamodel_paper")) or 0.0) > 1.0:
+                mm_allocated = True
+            for sl_r in ap_st.get("sleeves") or []:
+                if isinstance(sl_r, dict) and sl_r.get("name") == "metamodel_paper" and (
+                    (_num(sl_r.get("allocation_usd")) or 0.0) > 1.0
+                    or (_num(sl_r.get("actual_weight_pct")) or 0.0) > 0.01
+                    or (_num(sl_r.get("target_weight_pct")) or 0.0) > 0.01
+                ):
+                    mm_allocated = True
+        if mm_allocated:
+            total_open_pos += pos_cnt
+        else:
+            exp_open_pos += pos_cnt
         _emit_strategy_row(
             b,
             strategy="metamodel_5bps",
@@ -1454,7 +1469,7 @@ def render_prometheus_metrics(
             beta_btc=tn_beta,
         )
 
-    mm_sess_doc = overview.get("mm_session")
+    mm_sess_doc = overview.get("mm_paper_queue") if isinstance(overview.get("mm_paper_queue"), dict) else overview.get("mm_session")
     if isinstance(mm_sess_doc, dict) and _num(mm_sess_doc.get("equity_usd")) is not None:
         mm_q_eq = _num(mm_sess_doc.get("equity_usd")) or 0.0
         mm_q_sc = _num(mm_sess_doc.get("starting_capital_usd")) or 10_000.0
@@ -1463,7 +1478,25 @@ def render_prometheus_metrics(
         mm_q_sums = mm_sess_doc.get("summaries") if isinstance(mm_sess_doc.get("summaries"), dict) else {}
         mm_q_pos = sum(1 for v in mm_q_sums.values() if isinstance(v, dict) and abs(_num(v.get("inventory_usd")) or 0.0) > 0.01)
         mm_q_inv = sum(abs(_num(v.get("inventory_usd")) or 0.0) for v in mm_q_sums.values() if isinstance(v, dict))
-        exp_open_pos += mm_q_pos
+        mm_q_allocated = False
+        if isinstance(ap_st, dict):
+            ap_alloc_map = ap_st.get("sleeve_allocations_usd")
+            if isinstance(ap_alloc_map, dict) and (
+                (_num(ap_alloc_map.get("mm_as_sleeve")) or 0.0) > 1.0
+                or (_num(ap_alloc_map.get("mm_paper_queue")) or 0.0) > 1.0
+            ):
+                mm_q_allocated = True
+            for sl_r in ap_st.get("sleeves") or []:
+                if isinstance(sl_r, dict) and sl_r.get("name") in ("mm_as_sleeve", "mm_paper_queue") and (
+                    (_num(sl_r.get("allocation_usd")) or 0.0) > 1.0
+                    or (_num(sl_r.get("actual_weight_pct")) or 0.0) > 0.01
+                    or (_num(sl_r.get("target_weight_pct")) or 0.0) > 0.01
+                ):
+                    mm_q_allocated = True
+        if mm_q_allocated:
+            total_open_pos += mm_q_pos
+        else:
+            exp_open_pos += mm_q_pos
         _emit_strategy_row(
             b,
             strategy="mm_paper_queue",

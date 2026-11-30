@@ -12,8 +12,25 @@ import type {
 
 const EXPERIMENTAL_PAYBACK_IDS = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
 
-function isExpPayback(id?: string, flag?: boolean): boolean {
-  return Boolean(flag) || (typeof id === "string" && EXPERIMENTAL_PAYBACK_IDS.has(id));
+function isAutopilotAllocated(overview: OverviewPayload | null | undefined, id?: string): boolean {
+  if (!id || !overview?.autopilot?.sleeves) return false;
+  const aliases =
+    id === "metamodel_paper" || id === "metamodel"
+      ? ["metamodel_paper", "metamodel"]
+      : id === "mm_paper_queue"
+        ? ["mm_paper_queue", "mm_as_sleeve"]
+        : [id];
+  return overview.autopilot.sleeves.some(
+    (sl) =>
+      aliases.includes(sl.name) &&
+      (safeNum(sl.allocation_usd) > 1 || safeNum(sl.actual_weight_pct) > 0.01 || safeNum(sl.target_weight_pct) > 0.01),
+  );
+}
+
+function isExpPayback(id?: string, flag?: boolean, overview?: OverviewPayload | null): boolean {
+  if (isAutopilotAllocated(overview, id)) return false;
+  if (typeof flag === "boolean") return flag;
+  return typeof id === "string" && EXPERIMENTAL_PAYBACK_IDS.has(id);
 }
 
 function safeNum(v: unknown, fallback = 0): number {
@@ -121,17 +138,17 @@ export function CapitalPaybackTab({
   }
 
   const s = selectedStrategy;
-  const selectedIsExp = isExpPayback(s.strategy_id, s.is_experimental);
-  const coreStrategiesRaw = strategies.filter((st) => !isExpPayback(st.strategy_id, st.is_experimental));
-  const expStrategies = strategies.filter((st) => isExpPayback(st.strategy_id, st.is_experimental));
+  const selectedIsExp = isExpPayback(s.strategy_id, s.is_experimental, overview);
+  const coreStrategiesRaw = strategies.filter((st) => !isExpPayback(st.strategy_id, st.is_experimental, overview));
+  const expStrategies = strategies.filter((st) => isExpPayback(st.strategy_id, st.is_experimental, overview));
   const coreStrategies = coreStrategiesRaw.length > 0 ? coreStrategiesRaw : strategies;
 
-  const coreOpenDeals = allOpenDeals.filter((d) => !isExpPayback(d.strategy_id, d.is_experimental));
-  const expOpenDeals = allOpenDeals.filter((d) => isExpPayback(d.strategy_id, d.is_experimental));
-  const coreChurnRows = allChurnRows.filter((c) => !isExpPayback(c.strategy_id, c.is_experimental));
-  const expChurnRows = allChurnRows.filter((c) => isExpPayback(c.strategy_id, c.is_experimental));
-  const coreClosedSummaries = allClosedSummaries.filter((c) => !isExpPayback(c.strategy_id, c.is_experimental));
-  const coreClosedDeals = allClosedDeals.filter((d) => !isExpPayback(d.strategy_id, d.is_experimental));
+  const coreOpenDeals = allOpenDeals.filter((d) => !isExpPayback(d.strategy_id, d.is_experimental, overview));
+  const expOpenDeals = allOpenDeals.filter((d) => isExpPayback(d.strategy_id, d.is_experimental, overview));
+  const coreChurnRows = allChurnRows.filter((c) => !isExpPayback(c.strategy_id, c.is_experimental, overview));
+  const expChurnRows = allChurnRows.filter((c) => isExpPayback(c.strategy_id, c.is_experimental, overview));
+  const coreClosedSummaries = allClosedSummaries.filter((c) => !isExpPayback(c.strategy_id, c.is_experimental, overview));
+  const coreClosedDeals = allClosedDeals.filter((d) => !isExpPayback(d.strategy_id, d.is_experimental, overview));
 
   const isMasterView = scopeAll || s.strategy_id === "autopilot";
   const openDeals =

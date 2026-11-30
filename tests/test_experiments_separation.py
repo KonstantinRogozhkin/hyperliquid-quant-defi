@@ -109,8 +109,15 @@ def test_payback_analytics_and_metrics_separate_experiments_and_core_open_positi
     now_utc = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
     now_ms = int(now_utc.timestamp() * 1000)
 
-    # Seed MM queue session summary + ticks so mm_paper_queue appears in Payback, Analytics, and Prometheus metrics
-    mm_dir = tmp_path / "hl_mm_testnet"
+    # Seed BOTH hl_mm_testnet (old live session) AND hl_mm_paper_queue (runner default dir) to verify hl_mm_paper_queue wins!
+    tn_mm_dir = tmp_path / "hl_mm_testnet"
+    tn_mm_dir.mkdir(parents=True)
+    (tn_mm_dir / "summary.json").write_text(
+        json.dumps({"starting_capital_usd": 10_000.0, "equity_usd": 9_900.0, "summaries": {"SOL": {"inventory_usd": 100.0}}}),
+        encoding="utf-8",
+    )
+
+    mm_dir = tmp_path / "hl_mm_paper_queue"
     mm_dir.mkdir(parents=True)
     mm_summary = {
         "observed_at_ms": now_ms - 60_000,
@@ -119,6 +126,7 @@ def test_payback_analytics_and_metrics_separate_experiments_and_core_open_positi
         "equity_usd": 10_012.5,
         "summaries": {
             "BTC": {"inventory_usd": 450.0, "fills_count": 10, "vw_markout_5s_bps": 1.8, "net_pnl_usd": 8.0},
+            # ETH has historical fills (8) but zero current inventory -> must NOT count as an open position!
             "ETH": {"inventory_usd": 0.0, "fills_count": 8, "vw_markout_5s_bps": 1.1, "net_pnl_usd": 4.5},
         },
     }
@@ -212,30 +220,34 @@ def test_payback_analytics_and_metrics_separate_experiments_and_core_open_positi
             "orphan_positions": {},
             "orphan_notional_usd": 0.0,
         },
-        "mm_session": mm_summary,
+        "mm_paper_queue": mm_summary,
     }
 
     pb_payload = pb.build_payback_payload(tmp_path, overview=overview, now_utc=now_utc)
     by_id = {s["strategy_id"]: s for s in pb_payload["strategies"]}
     assert "mm_paper_queue" in by_id
+    assert by_id["mm_paper_queue"]["current_equity_usd"] == 10_012.5
+    assert by_id["mm_paper_queue"]["open_positions_count"] == 1  # Only BTC (inventory_usd=450), NOT flat ETH!
     assert by_id["mm_paper_queue"]["is_experimental"] is True
     assert by_id["metamodel_paper"]["is_experimental"] is True
     assert by_id["testnet_alo_live"]["is_experimental"] is True
     assert by_id["autopilot"]["is_experimental"] is False
     assert by_id["spot_perp_paper"]["is_experimental"] is False
 
-    # Open positions carry explicit is_experimental flags
+    # Open positions carry explicit is_experimental flags, and flat ETH is absent
     exp_pos = [p for p in pb_payload["open_positions"] if p["is_experimental"]]
     core_pos = [p for p in pb_payload["open_positions"] if not p["is_experimental"]]
     assert {p["strategy_id"] for p in exp_pos} >= {"metamodel_paper", "mm_paper_queue"}
+    assert [p["symbol"] for p in exp_pos if p["strategy_id"] == "mm_paper_queue"] == ["BTC"]
     assert all(p["strategy_id"] not in pb.EXPERIMENTAL_STRATEGY_IDS for p in core_pos)
 
-    # Analytics payload stamps is_experimental on leaderboard and curves
+    # Analytics payload stamps is_experimental on leaderboard and curves from hl_mm_paper_queue
     an_payload = ar.build_desk_analytics_payload(tmp_path)
     lb_by_id = {r["id"]: r for r in an_payload["leaderboard"]}
     assert lb_by_id["spot_perp"]["is_experimental"] is False
     assert lb_by_id["metamodel"]["is_experimental"] is True
     assert lb_by_id["mm_paper_queue"]["is_experimental"] is True
+    assert lb_by_id["mm_paper_queue"]["equity_usd"] == 10_012.5
     assert an_payload["curves"]["spot_perp"]["is_experimental"] is False
     assert an_payload["curves"]["metamodel"]["is_experimental"] is True
     assert an_payload["curves"]["mm_paper_queue"]["is_experimental"] is True
@@ -245,6 +257,28 @@ def test_payback_analytics_and_metrics_separate_experiments_and_core_open_positi
     assert "hl_desk_total_open_positions 2" in prom_txt
     assert "hl_desk_experimental_open_positions 15" in prom_txt
     assert 'hl_strategy_equity_usd{strategy="mm_paper_queue",category="Experiments",mode="paper"} 10012.5' in prom_txt
+
+    # Dynamic graduation check: if Autopilot allocates >$1 to metamodel_paper, it is NO LONGER marked experimental!
+    ap_dir = tmp_path / "hl_autopilot"
+    ap_dir.mkdir(parents=True)
+    ap_alloc_state = {
+        "starting_capital_usd": 250_000.0,
+        "gross_equity_usd": 250_100.0,
+        "net_equity_usd": 250_080.0,
+        "sleeve_allocations_usd": {"metamodel_paper": 25_000.0, "spot_perp_paper": 87_500.0},
+        "sleeves": [{"name": "metamodel_paper", "allocation_usd": 25_000.0, "actual_weight_pct": 10.0, "target_weight_pct": 10.0}],
+    }
+    (ap_dir / "state.json").write_text(json.dumps(ap_alloc_state), encoding="utf-8")
+    ov_grad = {**overview, "autopilot": ap_alloc_state}
+    pb_grad = pb.build_payback_payload(tmp_path, overview=ov_grad, now_utc=now_utc)
+    by_id_grad = {s["strategy_id"]: s for s in pb_grad["strategies"]}
+    assert by_id_grad["metamodel_paper"]["is_experimental"] is False
+    an_grad = ar.build_desk_analytics_payload(tmp_path)
+    lb_grad = {r["id"]: r for r in an_grad["leaderboard"]}
+    assert lb_grad["metamodel"]["is_experimental"] is False
+    prom_grad = render_prometheus_metrics(ov_grad, analytics=an_grad, now_utc=now_utc)
+    assert "hl_desk_total_open_positions 14" in prom_grad  # 2 Core + 12 graduated metamodel!
+    assert "hl_desk_experimental_open_positions 3" in prom_grad  # 2 Testnet + 1 MM queue!
 
     # Verify Grafana Row 2 filters out Observation / Live Testnet / Experiments and Row 10 isolates them
     spec = importlib.util.spec_from_file_location(

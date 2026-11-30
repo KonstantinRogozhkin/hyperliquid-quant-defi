@@ -29,8 +29,25 @@ const MAX_STEP_BACK_MS = 2 * 86_400_000;
 const MIN_CORR_OVERLAP_DAYS = 10;
 const EXPERIMENTAL_ANALYTICS_IDS = new Set(["metamodel", "testnet_alo_live", "mm_paper_queue"]);
 
-function isExpAnalytics(id?: string, flag?: boolean): boolean {
-  return Boolean(flag) || (typeof id === "string" && EXPERIMENTAL_ANALYTICS_IDS.has(id));
+function isAutopilotAllocatedAnalytics(overview: OverviewPayload | null | undefined, id?: string): boolean {
+  if (!id || !overview?.autopilot?.sleeves) return false;
+  const aliases =
+    id === "metamodel" || id === "metamodel_paper"
+      ? ["metamodel_paper", "metamodel"]
+      : id === "mm_paper_queue"
+        ? ["mm_paper_queue", "mm_as_sleeve"]
+        : [id];
+  return overview.autopilot.sleeves.some(
+    (sl) =>
+      aliases.includes(sl.name) &&
+      ((sl.allocation_usd ?? 0) > 1 || (sl.actual_weight_pct ?? 0) > 0.01 || (sl.target_weight_pct ?? 0) > 0.01),
+  );
+}
+
+function isExpAnalytics(id?: string, flag?: boolean, overview?: OverviewPayload | null): boolean {
+  if (isAutopilotAllocatedAnalytics(overview, id)) return false;
+  if (typeof flag === "boolean") return flag;
+  return typeof id === "string" && EXPERIMENTAL_ANALYTICS_IDS.has(id);
 }
 
 function fmtNum(v: number | null | undefined, digits = 2, suffix = "", signed = false): string {
@@ -103,10 +120,10 @@ export function AnalyticsRiskTab({
 
   const strategyRows = useMemo(() => {
     const nonBench = (analytics?.leaderboard ?? []).filter((r) => !r.is_benchmark);
-    const core = nonBench.filter((r) => !isExpAnalytics(r.id, r.is_experimental));
-    const exp = nonBench.filter((r) => isExpAnalytics(r.id, r.is_experimental));
+    const core = nonBench.filter((r) => !isExpAnalytics(r.id, r.is_experimental, overview));
+    const exp = nonBench.filter((r) => isExpAnalytics(r.id, r.is_experimental, overview));
     return [...core, ...exp];
-  }, [analytics]);
+  }, [analytics, overview]);
   const [monthlyStratId, setMonthlyStratId] = useState<string>("");
   const activeMonthlyRow = useMemo(
     () => strategyRows.find((r) => r.id === monthlyStratId) ?? strategyRows[0] ?? null,
@@ -120,12 +137,12 @@ export function AnalyticsRiskTab({
   }, [analytics, categoryFilter]);
 
   const coreLeaderboard = useMemo(
-    () => filteredLeaderboard.filter((r) => !isExpAnalytics(r.id, r.is_experimental)),
-    [filteredLeaderboard],
+    () => filteredLeaderboard.filter((r) => !isExpAnalytics(r.id, r.is_experimental, overview)),
+    [filteredLeaderboard, overview],
   );
   const expLeaderboard = useMemo(
-    () => filteredLeaderboard.filter((r) => isExpAnalytics(r.id, r.is_experimental)),
-    [filteredLeaderboard],
+    () => filteredLeaderboard.filter((r) => isExpAnalytics(r.id, r.is_experimental, overview)),
+    [filteredLeaderboard, overview],
   );
 
   const categories = useMemo(() => {
@@ -134,17 +151,17 @@ export function AnalyticsRiskTab({
   }, [analytics]);
 
   const hasCoreOrBenchCurve = useMemo(
-    () => Object.values(analytics?.curves ?? {}).some((c) => !isExpAnalytics(c.id, c.is_experimental)),
-    [analytics],
+    () => Object.values(analytics?.curves ?? {}).some((c) => !isExpAnalytics(c.id, c.is_experimental, overview)),
+    [analytics, overview],
   );
   const hasExpCurves = useMemo(
-    () => Object.values(analytics?.curves ?? {}).some((c) => isExpAnalytics(c.id, c.is_experimental)),
-    [analytics],
+    () => Object.values(analytics?.curves ?? {}).some((c) => isExpAnalytics(c.id, c.is_experimental, overview)),
+    [analytics, overview],
   );
 
   const isCurveHidden = (id: string, expFlag?: boolean): boolean => {
     if (id in hiddenSeries) return Boolean(hiddenSeries[id]);
-    if (isExpAnalytics(id, expFlag) && hasCoreOrBenchCurve && !showExperimentsOnChart) return true;
+    if (isExpAnalytics(id, expFlag, overview) && hasCoreOrBenchCurve && !showExperimentsOnChart) return true;
     return false;
   };
 
@@ -794,7 +811,7 @@ export function AnalyticsRiskTab({
                   setHiddenSeries((prev) => {
                     const copy = { ...prev };
                     for (const c of Object.values(analytics?.curves ?? {})) {
-                      if (isExpAnalytics(c.id, c.is_experimental)) {
+                      if (isExpAnalytics(c.id, c.is_experimental, overview)) {
                         delete copy[c.id];
                       }
                     }
@@ -816,7 +833,7 @@ export function AnalyticsRiskTab({
         <div className="filter-row" style={{ marginTop: 10 }}>
           {Object.values(analytics?.curves ?? {}).map((c, idx) => {
             const off = isCurveHidden(c.id, c.is_experimental);
-            const isExp = isExpAnalytics(c.id, c.is_experimental);
+            const isExp = isExpAnalytics(c.id, c.is_experimental, overview);
             const color = SERIES_COLORS[idx % SERIES_COLORS.length];
             return (
               <button
@@ -1018,7 +1035,7 @@ export function AnalyticsRiskTab({
           >
             {strategyRows.map((r) => (
               <option key={r.id} value={r.id}>
-                {isExpAnalytics(r.id, r.is_experimental) ? `🧪 ${r.name}` : r.name}
+                {isExpAnalytics(r.id, r.is_experimental, overview) ? `🧪 ${r.name}` : r.name}
               </option>
             ))}
           </select>
@@ -1115,7 +1132,7 @@ export function AnalyticsRiskTab({
                 {(risk?.leverage_by_strategy ?? []).map((row) => (
                   <tr key={row.id ?? row.strategy}>
                     <td>
-                      <strong>{isExpAnalytics(row.id) ? `🧪 ${row.strategy}` : row.strategy}</strong>
+                      <strong>{isExpAnalytics(row.id, undefined, overview) ? `🧪 ${row.strategy}` : row.strategy}</strong>
                     </td>
                     <td className="num">{fmtNum(row.current_leverage, 2, "x")}</td>
                     <td className="num">{fmtNum(row.leverage_30d_avg, 2, "x")}</td>

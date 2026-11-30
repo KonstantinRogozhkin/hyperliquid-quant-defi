@@ -194,6 +194,7 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_mm_testnet/summary.json",
     "hl_mm_testnet/quotes.parquet",
     "hl_mm_paper_queue/summary.json",
+    "hl_mm_paper_queue/ticks.parquet",
     "hl_funding_settlement_study/meta.json",
     "hl_funding_settlement_study/last_attempt.json",
     "hl_funding_settlement_study_52d/stats.parquet",
@@ -564,6 +565,7 @@ def create_app(
         payload["paper_positions"] = _read_metamodel_positions(resolved_data_root)
         payload["testnet_audit_recent"] = _read_testnet_audit_tail(resolved_data_root, limit=15)
         payload["testnet_risk"] = _read_json(resolved_data_root / "hl_testnet_risk" / "latest.json")
+        payload["mm_paper_queue"] = _read_json(resolved_data_root / "hl_mm_paper_queue" / "summary.json")
         payload["payback"] = build_payback_payload(resolved_data_root, overview=payload)
         return payload
 

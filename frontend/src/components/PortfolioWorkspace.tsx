@@ -10,8 +10,26 @@ type DemoSubTab = "summary" | "payback";
 
 const EXPERIMENTAL_DEAL_STRATEGIES = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
 
-function isExpDeal(d: PaybackOpenPositionRow): boolean {
-  return Boolean(d.is_experimental) || EXPERIMENTAL_DEAL_STRATEGIES.has(d.strategy_id);
+function isExpDeal(d: PaybackOpenPositionRow, data?: OverviewPayload | null): boolean {
+  if (data?.autopilot?.sleeves) {
+    const aliases =
+      d.strategy_id === "metamodel_paper"
+        ? ["metamodel_paper", "metamodel"]
+        : d.strategy_id === "mm_paper_queue"
+          ? ["mm_paper_queue", "mm_as_sleeve"]
+          : [d.strategy_id];
+    if (
+      data.autopilot.sleeves.some(
+        (sl) =>
+          aliases.includes(sl.name) &&
+          ((sl.allocation_usd ?? 0) > 1 || (sl.actual_weight_pct ?? 0) > 0.01 || (sl.target_weight_pct ?? 0) > 0.01),
+      )
+    ) {
+      return false;
+    }
+  }
+  if (typeof d.is_experimental === "boolean") return d.is_experimental;
+  return EXPERIMENTAL_DEAL_STRATEGIES.has(d.strategy_id);
 }
 
 export function PortfolioWorkspace({
@@ -52,8 +70,8 @@ export function PortfolioWorkspace({
     : data?.attribution?.equity_usd;
 
   const allOpenDeals = data?.payback?.open_positions ?? [];
-  const openDeals = allOpenDeals.filter((d) => !isExpDeal(d));
-  const expOpenDeals = allOpenDeals.filter((d) => isExpDeal(d));
+  const openDeals = allOpenDeals.filter((d) => !isExpDeal(d, data));
+  const expOpenDeals = allOpenDeals.filter((d) => isExpDeal(d, data));
   const demoEquity = primaryPayback?.current_equity_usd ?? data?.autopilot?.net_equity_usd ?? 250_000;
   const demoStart = primaryPayback?.starting_capital_usd ?? data?.autopilot?.starting_capital_usd ?? 250_000;
   const demoDelta = demoEquity - demoStart;

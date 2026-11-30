@@ -2129,7 +2129,16 @@ def build_payback_payload(
         strategies.append(sa_row)
     strategies.extend([mm_row, tn_row])
 
-    mm_sess = ov.get("mm_session") if isinstance(ov.get("mm_session"), dict) else _read_json(data_root / "hl_mm_testnet" / "summary.json")
+    mm_sess: dict[str, Any] | None = None
+    for cand in (
+        ov.get("mm_paper_queue"),
+        _read_json(data_root / "hl_mm_paper_queue" / "summary.json"),
+        ov.get("mm_session"),
+        _read_json(data_root / "hl_mm_testnet" / "summary.json"),
+    ):
+        if isinstance(cand, dict) and isinstance(cand.get("summaries"), dict) and cand["summaries"]:
+            mm_sess = cand
+            break
     mm_q_row: dict[str, Any] | None = None
     if isinstance(mm_sess, dict) and isinstance(mm_sess.get("summaries"), dict) and mm_sess["summaries"]:
         mm_q_start = _sf(mm_sess.get("starting_capital_usd"), 10_000.0)
@@ -2148,7 +2157,7 @@ def build_payback_payload(
             c_pnl = _sf(s_obj.get("net_pnl_usd"), 0.0)
             mm_q_fills += f_cnt
             mm_q_w_mk += f_cnt * mk_bps
-            if inv_u > 0.01 or f_cnt > 0:
+            if inv_u > 0.01:
                 mm_q_pos_cnt += 1
                 mm_q_ntl += inv_u
                 open_positions_rows.append(
@@ -2173,7 +2182,10 @@ def build_payback_payload(
                         "status_ru": "Плюсовой маркаут" if c_pnl >= 0 else "Отриц. маркаут",
                     }
                 )
-        mm_q_ticks_df = _read_parquet_cached(data_root / "hl_mm_testnet" / "ticks.parquet")
+        pq_ticks_path = data_root / "hl_mm_paper_queue" / "ticks.parquet"
+        mm_q_ticks_df = _read_parquet_cached(
+            pq_ticks_path if pq_ticks_path.is_file() else (data_root / "hl_mm_testnet" / "ticks.parquet")
+        )
         mm_q_days = max(1.0 / 24.0, _ticks_observed_days(mm_q_ticks_df))
         mm_q_net_pnl = mm_q_eq - mm_q_start
         mm_q_daily = mm_q_net_pnl / max(mm_q_days, 1.0)
@@ -2630,10 +2642,40 @@ def build_payback_payload(
         rolling_paper_deals=paper_closed_rows,
     )
 
+    # Dynamically graduate any experimental sleeve into Core if Autopilot actually allocates >$1 (>0.01%) to it
+    allocated_sleeves: set[str] = set()
+    raw_ap_state = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+    for alloc_map in (
+        (autopilot.get("sleeve_allocations_usd") if isinstance(autopilot, dict) else None),
+        raw_ap_state.get("sleeve_allocations_usd"),
+    ):
+        if isinstance(alloc_map, dict):
+            for k_sl, v_usd in alloc_map.items():
+                if _sf(v_usd, 0.0) > 1.0:
+                    allocated_sleeves.add(str(k_sl))
+    if isinstance(autopilot, dict) and isinstance(autopilot.get("sleeves"), list):
+        for sl_row in autopilot["sleeves"]:
+            if isinstance(sl_row, dict) and (
+                _sf(sl_row.get("allocation_usd"), 0.0) > 1.0
+                or _sf(sl_row.get("actual_weight_pct"), 0.0) > 0.01
+                or _sf(sl_row.get("target_weight_pct"), 0.0) > 0.01
+            ):
+                allocated_sleeves.add(str(sl_row.get("name") or ""))
+
+    effective_exp_ids = set(EXPERIMENTAL_STRATEGY_IDS)
+    if "metamodel_paper" in allocated_sleeves:
+        effective_exp_ids.discard("metamodel_paper")
+    if "mm_paper_queue" in allocated_sleeves or "mm_as_sleeve" in allocated_sleeves:
+        effective_exp_ids.discard("mm_paper_queue")
+
+    for st_row in strategies:
+        if isinstance(st_row, dict):
+            st_row["is_experimental"] = bool(st_row.get("strategy_id") in effective_exp_ids)
+
     for item_list in (open_positions_rows, churn_detectors, closed_summary, recent_closed_deals):
         for item in item_list:
             if isinstance(item, dict):
-                item["is_experimental"] = bool(item.get("strategy_id") in EXPERIMENTAL_STRATEGY_IDS)
+                item["is_experimental"] = bool(item.get("strategy_id") in effective_exp_ids)
 
     return {
         "generated_at_utc": now.strftime("%Y-%m-%d %H:%M UTC"),

@@ -73,8 +73,26 @@ const STRATEGY_DESCRIPTIONS: Record<string, { en: string; ru: string }> = {
 
 const EXPERIMENTAL_SHOWCASE_IDS = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
 
-function isExpShowcase(id?: string, flag?: boolean): boolean {
-  return Boolean(flag) || (typeof id === "string" && EXPERIMENTAL_SHOWCASE_IDS.has(id));
+function isExpShowcase(id?: string, flag?: boolean, data?: OverviewPayload | null): boolean {
+  if (id && data?.autopilot?.sleeves) {
+    const aliases =
+      id === "metamodel_paper"
+        ? ["metamodel_paper", "metamodel"]
+        : id === "mm_paper_queue"
+          ? ["mm_paper_queue", "mm_as_sleeve"]
+          : [id];
+    if (
+      data.autopilot.sleeves.some(
+        (sl) =>
+          aliases.includes(sl.name) &&
+          ((sl.allocation_usd ?? 0) > 1 || (sl.actual_weight_pct ?? 0) > 0.01 || (sl.target_weight_pct ?? 0) > 0.01),
+      )
+    ) {
+      return false;
+    }
+  }
+  if (typeof flag === "boolean") return flag;
+  return typeof id === "string" && EXPERIMENTAL_SHOWCASE_IDS.has(id);
 }
 
 function toDetailStrategyId(rawId: string): string {
@@ -271,8 +289,8 @@ export function StrategiesWorkspace({
 
       {/* 1. Strategy Vault Showcase */}
       {subView === "showcase" && (() => {
-        const coreRowsRaw = paybackRows.filter((r) => !isExpShowcase(r.strategy_id, r.is_experimental));
-        const expRows = paybackRows.filter((r) => isExpShowcase(r.strategy_id, r.is_experimental));
+        const coreRowsRaw = paybackRows.filter((r) => !isExpShowcase(r.strategy_id, r.is_experimental, data));
+        const expRows = paybackRows.filter((r) => isExpShowcase(r.strategy_id, r.is_experimental, data));
         const coreRows = coreRowsRaw.length > 0 ? coreRowsRaw : paybackRows;
         const renderShowcaseCard = (row: (typeof paybackRows)[number], isExp = false) => {
           const desc = STRATEGY_DESCRIPTIONS[row.strategy_id];

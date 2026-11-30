@@ -2343,8 +2343,43 @@ def compute_strategy_readiness_and_capacity(
     return readiness, capacity
 
 
+def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:
+    """Return experimental analytics IDs that currently have zero live Autopilot capital allocation."""
+    eff = set(EXPERIMENTAL_ANALYTICS_IDS)
+    ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+    allocated: set[str] = set()
+    alloc_map = ap_st.get("sleeve_allocations_usd")
+    if isinstance(alloc_map, dict):
+        for k_sl, v_usd in alloc_map.items():
+            if _f(v_usd) > 1.0:
+                allocated.add(str(k_sl))
+    sleeves_list = ap_st.get("sleeves")
+    if isinstance(sleeves_list, list):
+        for sl_row in sleeves_list:
+            if isinstance(sl_row, dict) and (
+                _f(sl_row.get("allocation_usd")) > 1.0
+                or _f(sl_row.get("actual_weight_pct")) > 0.01
+                or _f(sl_row.get("target_weight_pct")) > 0.01
+            ):
+                allocated.add(str(sl_row.get("name") or ""))
+    if "metamodel_paper" in allocated or "metamodel" in allocated:
+        eff.discard("metamodel")
+    if "mm_as_sleeve" in allocated or "mm_paper_queue" in allocated:
+        eff.discard("mm_paper_queue")
+    return eff
+
+
 def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
     """Assemble the complete Neutral-Trade-style ``/api/v1/analytics`` JSON payload."""
+    eff_exp_ids = _effective_experimental_analytics_ids(data_root)
+    mm_pq_dir = (
+        data_root / "hl_mm_paper_queue"
+        if (
+            (data_root / "hl_mm_paper_queue" / "ticks.parquet").is_file()
+            or (data_root / "hl_mm_paper_queue" / "summary.json").is_file()
+        )
+        else data_root / "hl_mm_testnet"
+    )
     strategy_specs = [
         {
             "id": "autopilot",
@@ -2420,8 +2455,8 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             "id": "mm_paper_queue",
             "name": STRATEGY_NAMES["mm_paper_queue"],
             "category": "Experiments",
-            "ticks": data_root / "hl_mm_testnet" / "ticks.parquet",
-            "state": data_root / "hl_mm_testnet" / "summary.json",
+            "ticks": mm_pq_dir / "ticks.parquet",
+            "state": mm_pq_dir / "summary.json",
             "net_col": None,
             "mgmt": 0.0,
             "perf": 0.0,
@@ -2491,7 +2526,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             intraday_gross_shares=intra_g or None,
             intraday_net_shares=intra_n,
         )
-        row["is_experimental"] = bool(spec["id"] in EXPERIMENTAL_ANALYTICS_IDS)
+        row["is_experimental"] = bool(spec["id"] in eff_exp_ids)
         leaderboard.append(row)
         curve_dates, curve_g, curve_n = _with_inception_anchor(dates, gross_s, net_s)
         curves[spec["id"]] = {
@@ -2499,7 +2534,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             "name": spec["name"],
             "category": spec["category"],
             "is_benchmark": False,
-            "is_experimental": bool(spec["id"] in EXPERIMENTAL_ANALYTICS_IDS),
+            "is_experimental": bool(spec["id"] in eff_exp_ids),
             "dates": curve_dates,
             "gross_shares": curve_g,
             "net_shares": curve_n,
@@ -2632,7 +2667,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         if rid in ("spot_perp", "cross_dex", "hip3_paper"):
             child_caps[rid] = _f(cap.get("capacity_cap_usd"))
         strategy_readiness.append(
-            {"id": rid, "name": row["name"], "is_experimental": bool(rid in EXPERIMENTAL_ANALYTICS_IDS), **rd, **cap}
+            {"id": rid, "name": row["name"], "is_experimental": bool(rid in eff_exp_ids), **rd, **cap}
         )
 
     # Pass 2: autopilot master vault
