@@ -34,7 +34,12 @@ from hl_quant import cross_dex_scanner as cds
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 HOURS_PER_YEAR = 8760.0
 NY_TZ = ZoneInfo("America/New_York")
+SEOUL_TZ = ZoneInfo("Asia/Seoul")
 US_23X5_START_ET = datetime(2026, 12, 6, 21, 0, tzinfo=NY_TZ)
+KRX_EQUITY_BASES: frozenset[str] = frozenset({"SKHX", "SMSN", "HYNIX", "SAMSUNG", "000660", "005930"})
+CRYPTO_24X7_BASES: frozenset[str] = frozenset(
+    {"BTC", "ETH", "SOL", "HYPE", "XRP", "DOGE", "SUI", "ARB", "OP", "AVAX", "LINK", "PAXG"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +201,21 @@ def classify_ny_tradfi_session(ts_ms: int) -> str:
     if 20 * 60 <= hm < 21 * 60:
         return "US_MAINTENANCE"
     return "US_OVERNIGHT"
+
+
+def is_hip3_underlying_off_hours(base_symbol: str, ts_ms: int, ny_session: str | None = None) -> bool:
+    """Return True when the underlying primary exchange for ``base_symbol`` is closed/off-hours."""
+    sym = str(base_symbol or "").strip().upper()
+    if sym in CRYPTO_24X7_BASES:
+        return False
+    if sym in KRX_EQUITY_BASES:
+        dt_kr = datetime.fromtimestamp(ts_ms / 1000.0, tz=SEOUL_TZ)
+        if dt_kr.weekday() >= 5:
+            return True
+        hm_kr = dt_kr.hour * 60 + dt_kr.minute
+        return not (9 * 60 <= hm_kr < 15 * 60 + 30)
+    sess = ny_session or classify_ny_tradfi_session(ts_ms)
+    return sess in ("US_OVERNIGHT", "US_WEEKEND", "US_MAINTENANCE")
 
 
 def compute_hip3_builder_fees_bps(*, is_growth: bool, fee_scale: float) -> tuple[float, float]:

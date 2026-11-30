@@ -74,16 +74,23 @@ class CexDexPaperConfig:
     entry_apr_pct: float = 12.0
     exit_apr_pct: float = 3.5
     hard_flip_apr_pct: float = -10.0
+    emergency_flip_apr_pct: float = -35.0
+    hard_flip_confirm_ticks: int = 1
     exit_confirm_ticks: int = 1
     min_persistence_ticks: int = 2
     min_streak_spacing_hours: float = 3.5
     min_hold_hours_before_soft_exit: float = 8.0
+    max_payback_hours: float = 0.0  # > 0 rejects entries whose round-trip fee payback exceeds N hours
+    payback_bleed_exit_cost_ratio: float = 0.0  # > 0 suppresses pre-payback negative-APR exits if 8h bleed < ratio * exit_cost
+    require_7d_hl_funding_stability: bool = False
+    min_7d_hl_same_sign_share_pct: float = 60.0
     max_l2_slip_bps: float = 4.0
     min_exec_basis_bps: float = -3.0
     max_book_mark_divergence_bps: float = 6.0
     max_tick_nav_jump_pct: float = 6.0
     max_missing_ticks: int = 3
     use_maker_fees: bool = False
+    use_hl_maker_fee: bool = False  # Passive ALO maker leg on HL + immediate CEX taker hedge
     hl_taker_fee_bps: float = 4.5
     cex_taker_fee_bps: float = 5.0
     hl_maker_fee_bps: float = 1.5
@@ -92,7 +99,7 @@ class CexDexPaperConfig:
 
     @property
     def one_way_hl_bps(self) -> float:
-        return self.hl_maker_fee_bps if self.use_maker_fees else self.hl_taker_fee_bps
+        return self.hl_maker_fee_bps if (self.use_maker_fees or self.use_hl_maker_fee) else self.hl_taker_fee_bps
 
     @property
     def one_way_cex_bps(self) -> float:
@@ -331,6 +338,12 @@ def run_cex_dex_paper_tick(
             pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
             pos["cum_basis_mtm_usd"] = round(_f(pos.get("cum_basis_mtm_usd")) + basis_pnl, 4)
             pos["net_pnl_usd"] = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - _f(pos.get("cum_cost_usd")), 4)
+            leg_ntl_cur = 0.5 * (pos["hl_notional_usd"] + pos["cex_notional_usd"])
+            est_exit_c = leg_ntl_cur * (cfg.one_way_total_bps + 2.0) / 1e4
+            pos["est_exit_cost_usd"] = round(est_exit_c, 4)
+            pos["payback_achieved"] = bool(
+                (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= (_f(pos.get("cum_cost_usd")) + est_exit_c)
+            )
             tick_funding_usd += fund_pnl
             tick_basis_mtm_usd += basis_pnl
 
@@ -399,9 +412,33 @@ def run_cex_dex_paper_tick(
                             exit_reason = "missing_market"
                 else:
                     live_apr = _f(pos.get("live_spread_apr_pct"))
-                    if live_apr <= cfg.hard_flip_apr_pct:
+                    hours_held = _f(pos.get("hours_held"))
+                    leg_ntl_chk = 0.5 * (_f(pos.get("hl_notional_usd")) + _f(pos.get("cex_notional_usd")))
+                    est_exit_chk = _f(pos.get("est_exit_cost_usd")) or (leg_ntl_chk * (cfg.one_way_total_bps + 2.0) / 1e4)
+                    paid_back_now = bool(pos.get("payback_achieved"))
+                    bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_apr)) / 100.0) * (8.0 / cds.HOURS_PER_YEAR)
+                    bleed_allows_pre_payback_exit = (
+                        cfg.payback_bleed_exit_cost_ratio <= 0.0
+                        or paid_back_now
+                        or hours_held >= cfg.min_hold_hours_before_soft_exit
+                        or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * est_exit_chk
+                    )
+                    if live_apr <= cfg.emergency_flip_apr_pct:
                         exit_reason = f"hard_flip({live_apr:+.1f}%)"
+                    elif live_apr <= cfg.hard_flip_apr_pct:
+                        pos["hard_flip_streak"] = advance_streak(
+                            pos.get("hard_flip_streak"),
+                            qualifies=True,
+                            now_ms=ts_ms,
+                            min_spacing_hours=cfg.min_streak_spacing_hours,
+                        )
+                        if (
+                            streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
+                            and bleed_allows_pre_payback_exit
+                        ):
+                            exit_reason = f"hard_flip({live_apr:+.1f}%)"
                     elif live_apr < cfg.exit_apr_pct:
+                        pos.pop("hard_flip_streak", None)
                         pos["low_apr_streak"] = advance_streak(
                             pos.get("low_apr_streak"),
                             qualifies=True,
@@ -410,10 +447,11 @@ def run_cex_dex_paper_tick(
                         )
                         if (
                             streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
-                            and _f(pos.get("hours_held")) >= cfg.min_hold_hours_before_soft_exit
+                            and hours_held >= cfg.min_hold_hours_before_soft_exit
                         ):
                             exit_reason = f"carry_decay({live_apr:+.1f}%)"
                     else:
+                        pos.pop("hard_flip_streak", None)
                         pos.pop("low_apr_streak", None)
 
                 if exit_reason:
@@ -568,6 +606,25 @@ def run_cex_dex_paper_tick(
                     continue
                 if book_mid_basis is not None and abs(book_mid_basis - mark_basis) > cfg.max_book_mark_divergence_bps:
                     continue
+
+                if cfg.max_payback_hours > 0.0:
+                    rt_cost_bps = 2.0 * cfg.one_way_total_bps + l2_slip + 2.0
+                    eff_basis_credit = min(max(0.5 * float(exec_basis or 0.0) if (exec_basis or 0.0) > 0 else float(exec_basis or 0.0), -50.0), cfg.one_way_total_bps)
+                    net_rt_bps = max(1.0, rt_cost_bps - eff_basis_credit)
+                    hourly_spread_bps = float(r["spread_apr_pct"]) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
+                    est_payback_h = (net_rt_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else float("inf")
+                    if est_payback_h > cfg.max_payback_hours:
+                        continue
+
+                if cfg.require_7d_hl_funding_stability and hl_quotes is None and http_client is not None:
+                    from .hl_spot_perp_arb import fetch_7d_funding_stability
+
+                    stab = fetch_7d_funding_stability(http_client, coin, ts_ms)
+                    if stab is not None:
+                        med_7d, pos_7d = stab
+                        same_sign_pct = pos_7d if bool(r["short_hl"]) else (100.0 - pos_7d)
+                        if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or (not bool(r["short_hl"]) and med_7d > 5.0):
+                            continue
 
                 entry_cost = cfg.slot_notional_usd * (cfg.one_way_total_bps + l2_slip) / 1e4
                 tick_costs_usd += entry_cost

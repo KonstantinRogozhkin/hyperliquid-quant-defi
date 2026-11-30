@@ -371,6 +371,9 @@ def run_paper_tick(
     hl_spread_fraction: float | None = None,
     cex_mid_prices: dict[str, dict[str, float]] | None = None,
     rebalance_deadband_weight: float = 0.0,
+    min_position_weight: float = 0.0,
+    max_entry_l2_spread_bps: float = 0.0,
+    max_adverse_xs_funding_apr_pct: float = 0.0,
     max_tick_nav_jump_pct: float = 8.0,
     max_held_missing_ticks: int = 3,
 ) -> dict[str, Any]:
@@ -767,6 +770,32 @@ def run_paper_tick(
             if coin in live_frozen_coins:
                 targets[coin] = t
                 continue
+            cand_hw_pre = float(t.get("hl_weight", 0.0))
+            cand_legs_pre = dict(t.get("cex_legs", {}))
+            if coin not in prev_pos:
+                gross_cand_w = abs(cand_hw_pre) + sum(abs(v) for v in cand_legs_pre.values())
+                if min_position_weight > 0.0 and gross_cand_w < min_position_weight:
+                    continue
+                if max_entry_l2_spread_bps > 0.0 and coin in quotes and quotes[coin].spread_bps > max_entry_l2_spread_bps:
+                    continue
+                if (
+                    max_adverse_xs_funding_apr_pct > 0.0
+                    and not cand_legs_pre
+                    and abs(cand_hw_pre) > 1e-9
+                ):
+                    f_src = (
+                        market.hl_rate_h[coin]
+                        if (hasattr(market, "hl_rate_h") and coin in market.hl_rate_h.columns and not market.hl_rate_h[coin].dropna().empty)
+                        else (market.hl_fund_next[coin] if coin in market.hl_fund_next.columns else None)
+                    )
+                    if f_src is not None:
+                        recent_f = f_src.loc[:tick_hour_ms].dropna().tail(24)
+                        if not recent_f.empty:
+                            ann_f_pct = float(recent_f.mean()) * 8760.0 * 100.0
+                            # Short HL (cand_hw_pre < 0) earns +ann_f_pct; Long HL (cand_hw_pre > 0) pays +ann_f_pct
+                            dir_carry_apr = (-1.0 if cand_hw_pre > 0.0 else 1.0) * ann_f_pct
+                            if dir_carry_apr < -max_adverse_xs_funding_apr_pct:
+                                continue
             if rebalance_deadband_weight > 0.0 and coin in prev_pos:
                 old_p = prev_pos[coin]
                 old_hw = pre_trade_hw[coin]

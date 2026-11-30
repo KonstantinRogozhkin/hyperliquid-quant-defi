@@ -33,7 +33,10 @@ def main(
     use_tier_based_leverage: bool = typer.Option(True, help="Use conservative tier-based perp leverage (Large 2x, Mid 1.5x, Small 1.25x)"),
     enable_yield_bearing_collateral: bool = typer.Option(False, help="Accrue LST/stable collateral yield on HYPE/FEUSD spot legs"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),
-    hard_flip_apr_pct: float = typer.Option(-25.0, help="Immediate exit threshold on deep negative funding flip (%)"),
+    hard_flip_apr_pct: float = typer.Option(-15.0, help="Moderate negative funding flip threshold (%)"),
+    emergency_flip_apr_pct: float = typer.Option(-40.0, help="Immediate 1-tick deep negative funding flip (%)"),
+    hard_flip_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate negative funding exit"),
+    payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
     exit_confirm_ticks: int = typer.Option(3, help="Consecutive low-APR ticks before soft exit"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
@@ -47,6 +50,9 @@ def main(
         enable_yield_bearing_collateral=enable_yield_bearing_collateral,
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
         hard_flip_apr_pct=hard_flip_apr_pct,
+        emergency_flip_apr_pct=emergency_flip_apr_pct,
+        hard_flip_confirm_ticks=hard_flip_confirm_ticks,
+        payback_bleed_exit_cost_ratio=payback_bleed_exit_cost_ratio,
         exit_confirm_ticks=exit_confirm_ticks,
     )
     with httpx.Client(timeout=25.0) as client:

@@ -185,7 +185,10 @@ class SpotPerpPaperConfig:
     min_perp_vol_usd: float = 1_000_000.0
     entry_apr_pct: float = 8.0  # Enter when positive funding >= 8% APR
     exit_apr_pct: float = 2.0  # Hysteresis exit if funding stays below 2% APR
-    hard_flip_apr_pct: float = -15.0  # Immediate exit only on deep negative funding flip (mild <-5% uses streak confirm)
+    hard_flip_apr_pct: float = -15.0  # Moderate/deep negative funding flip threshold
+    emergency_flip_apr_pct: float = -40.0  # Immediate 1-tick exit on extreme negative funding flip
+    hard_flip_confirm_ticks: int = 1  # Spaced ticks required when emergency_flip_apr_pct < apr <= hard_flip_apr_pct
+    payback_bleed_exit_cost_ratio: float = 0.0  # > 0 suppresses pre-payback negative-APR exit if 8h bleed < ratio * exit_cost
     exit_confirm_ticks: int = 2  # Consecutive low-APR ticks before soft exit
     min_clean_streak: int = 2  # Consecutive eligible ticks before entry
     # Wall-clock spacing between streak increments: manual re-runs / worker restarts inside the
@@ -1259,18 +1262,40 @@ def run_spot_perp_paper_tick(
                         and pos.get("rate_mode") == "boros_fixed"
                         and ts_ms < int(pos.get("boros_maturity_ms") or 0)
                     )
-                    if not pos_boros_locked and opp.funding_apr_pct <= cfg.hard_flip_apr_pct:
+                    held_h = float(pos.get("hours_held", 0.0))
+                    ntl_chk = float(pos.get("perp_notional_usd", 0.0))
+                    est_exit_chk = ntl_chk * (cfg.one_way_fee_bps + float(pos.get("entry_l2_slip_bps", 3.0))) / 1e4
+                    bleed_8h_usd = ntl_chk * (abs(min(0.0, opp.funding_apr_pct)) / 100.0) * (8.0 / HOURS_PER_YEAR)
+                    bleed_allows_pre_payback_exit = (
+                        cfg.payback_bleed_exit_cost_ratio <= 0.0
+                        or bool(pos.get("payback_achieved"))
+                        or held_h >= cfg.min_hold_hours_before_soft_exit
+                        or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
+                    )
+                    if not pos_boros_locked and opp.funding_apr_pct <= cfg.emergency_flip_apr_pct:
                         exit_reason = f"hard_funding_flip({opp.funding_apr_pct:+.1f}%)"
+                    elif not pos_boros_locked and opp.funding_apr_pct <= cfg.hard_flip_apr_pct:
+                        pos["hard_flip_streak"] = advance_streak(
+                            pos.get("hard_flip_streak"),
+                            qualifies=True,
+                            now_ms=ts_ms,
+                            min_spacing_hours=cfg.min_streak_spacing_hours,
+                        )
+                        if (
+                            streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
+                            and bleed_allows_pre_payback_exit
+                        ):
+                            exit_reason = f"hard_funding_flip({opp.funding_apr_pct:+.1f}%)"
                     elif opp.is_proxy_hedge and abs(opp.mark_basis_bps) > cfg.max_proxy_basis_bps * 1.5:
                         exit_reason = f"proxy_basis_break({opp.mark_basis_bps:+.1f}bps)"
                     elif not pos_boros_locked and opp.funding_apr_pct < cfg.exit_apr_pct:
+                        pos.pop("hard_flip_streak", None)
                         low_apr_streaks[base] = advance_streak(
                             low_apr_streaks.get(base),
                             qualifies=True,
                             now_ms=ts_ms,
                             min_spacing_hours=cfg.min_streak_spacing_hours,
                         )
-                        held_h = float(pos.get("hours_held", 0.0))
                         if (
                             streak_count(low_apr_streaks[base]) >= cfg.exit_confirm_ticks
                             and held_h >= cfg.min_hold_hours_before_soft_exit
@@ -1280,9 +1305,10 @@ def run_spot_perp_paper_tick(
                         not pos_boros_locked
                         and cfg.require_hlp_hurdle
                         and bool(pos.get("payback_achieved"))
-                        and float(pos.get("hours_held", 0.0)) >= max(24.0, cfg.min_hold_hours_before_soft_exit)
+                        and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
                         and opp.net_deposit_apr_pct < hlp_apr * 0.65
                     ):
+                        pos.pop("hard_flip_streak", None)
                         low_apr_streaks[base] = advance_streak(
                             low_apr_streaks.get(base),
                             qualifies=True,
@@ -1292,6 +1318,7 @@ def run_spot_perp_paper_tick(
                         if streak_count(low_apr_streaks[base]) >= cfg.exit_confirm_ticks:
                             exit_reason = f"hlp_opportunity_cost({opp.net_deposit_apr_pct:+.1f}%<HLP {hlp_apr:+.1f}%)"
                     else:
+                        pos.pop("hard_flip_streak", None)
                         low_apr_streaks[base] = advance_streak(None, qualifies=False, now_ms=ts_ms)
 
                 if exit_reason:

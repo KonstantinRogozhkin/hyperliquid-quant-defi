@@ -44,6 +44,11 @@ class StatArbPaperConfig:
     max_entry_z: float = 0.0  # Optional upper z-score cap (0 disables) to skip runaway trends near stop_z
     exit_z: float = 0.5
     stop_z: float = 3.5
+    stop_cooldown_hours: float = 0.0  # > 0 blocks re-entering a pair for N hours after a stop_z exit
+    min_half_life_hours: float = 0.0  # > 0 requires OU AR(1) half-life >= min hours
+    max_half_life_hours: float = 0.0  # > 0 requires mean-reverting slope (beta < 0) and half-life <= max hours
+    accrue_funding: bool = True  # Accrue hourly HL perp funding on both pair legs when quotes are available
+    max_funding_drag_share: float = 0.0  # > 0 skips entries if negative net funding over half-life eats > share of expected edge
     max_hold_hours: float = 168.0
     one_way_cost_bps: float = 4.0
     min_cash_buffer_share: float = 0.20
@@ -89,7 +94,9 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
         st.setdefault("equity_usd", cfg.starting_capital_usd)
         st.setdefault("free_cash_usd", cfg.starting_capital_usd)
         st.setdefault("positions", {})
+        st.setdefault("pair_cooldowns_ms", {})
         st.setdefault("cum_pair_pnl_usd", 0.0)
+        st.setdefault("cum_funding_usd", 0.0)
         st.setdefault("cum_costs_usd", 0.0)
         st.setdefault("closed_pairs_count", 0)
         st.setdefault("payback_achieved_count", 0)
@@ -101,7 +108,9 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
         "equity_usd": cfg.starting_capital_usd,
         "free_cash_usd": cfg.starting_capital_usd,
         "positions": {},
+        "pair_cooldowns_ms": {},
         "cum_pair_pnl_usd": 0.0,
+        "cum_funding_usd": 0.0,
         "cum_costs_usd": 0.0,
         "closed_pairs_count": 0,
         "payback_achieved_count": 0,
@@ -154,6 +163,32 @@ def compute_pair_zscore(series_a: list[float], series_b: list[float], *, lookbac
     return (z if math.isfinite(z) else None), mu, sd
 
 
+def compute_pair_half_life_hours(series_a: list[float], series_b: list[float], *, lookback: int = 60) -> float | None:
+    """Estimate discrete OU AR(1) mean-reversion half-life in hours; returns None if trending (beta >= 0)."""
+    n = min(len(series_a), len(series_b), lookback)
+    if n < 20:
+        return None
+    a = np.asarray(series_a[-n:], dtype=float)
+    b = np.asarray(series_b[-n:], dtype=float)
+    if np.any(a <= 0.0) or np.any(b <= 0.0):
+        return None
+    ratio = np.log(a / b)
+    hist = ratio[:-1] if len(ratio) > 20 else ratio
+    y_lag = hist[:-1] - float(np.mean(hist[:-1]))
+    dy = np.diff(hist)
+    denom = float(np.dot(y_lag, y_lag))
+    if denom <= 1e-12:
+        return None
+    beta = float(np.dot(y_lag, dy) / denom)
+    if not math.isfinite(beta) or beta >= -1e-6:
+        return None
+    phi = 1.0 + beta
+    if phi <= 1e-6:
+        return 1.0
+    hl_h = -math.log(2.0) / math.log(phi)
+    return hl_h if (math.isfinite(hl_h) and hl_h > 0.0) else None
+
+
 def run_stat_arb_paper_tick(
     client: httpx.Client | None = None,
     *,
@@ -163,6 +198,7 @@ def run_stat_arb_paper_tick(
     pairs: tuple[tuple[str, str], ...] = DEFAULT_PAIRS,
     candle_closes: dict[str, list[float]] | None = None,
     live_marks: dict[str, float] | None = None,
+    funding_rates_h: dict[str, float] | None = None,
     info_url: str = HL_INFO_URL,
 ) -> dict[str, Any]:
     """Run one idempotent hourly tick of the HyperCore Stat-Arb Pairs Paper sleeve."""
@@ -192,10 +228,13 @@ def run_stat_arb_paper_tick(
         else:
             closes_map = {str(k): list(v) for k, v in candle_closes.items()}
 
+        rates_h: dict[str, float] = {str(k): float(v) for k, v in (funding_rates_h or {}).items()}
         if live_marks is None:
             assert http_client is not None
             hl_q = cds.fetch_hyperliquid_quotes(http_client, info_url=info_url)
             marks = {c: q.mark_px for c, q in hl_q.items() if q.mark_px > 0.0}
+            if funding_rates_h is None:
+                rates_h = {c: float(q.funding_rate_h) for c, q in hl_q.items()}
         else:
             marks = {str(k): float(v) for k, v in live_marks.items() if float(v) > 0.0}
     finally:
@@ -206,7 +245,7 @@ def run_stat_arb_paper_tick(
         if c not in marks and vals:
             marks[c] = float(vals[-1])
 
-    # Build z-score signals for all pairs
+    # Build z-score & OU half-life signals for all pairs
     signals: list[dict[str, Any]] = []
     sig_by_pair: dict[str, dict[str, Any]] = {}
     for a, b in pairs:
@@ -217,6 +256,7 @@ def run_stat_arb_paper_tick(
         if b in marks and sb:
             sb = sb[:-1] + [marks[b]]
         z, mu, sd = compute_pair_zscore(sa, sb, lookback=cfg.lookback_bars)
+        hl_h = compute_pair_half_life_hours(sa, sb, lookback=cfg.lookback_bars)
         pair_id = f"{a}/{b}"
         row = {
             "pair": pair_id,
@@ -225,6 +265,7 @@ def run_stat_arb_paper_tick(
             "px_a": marks.get(a, 0.0),
             "px_b": marks.get(b, 0.0),
             "zscore": round(z, 3) if z is not None else None,
+            "half_life_hours": round(hl_h, 2) if hl_h is not None else None,
             "mean_log_ratio": round(mu, 6),
             "std_log_ratio": round(sd, 6),
         }
@@ -234,12 +275,16 @@ def run_stat_arb_paper_tick(
     prev_equity = float(state.get("equity_usd", cfg.starting_capital_usd))
     free_cash = float(state.get("free_cash_usd", prev_equity))
     positions: dict[str, dict[str, Any]] = state.get("positions") or {}
+    pair_cooldowns_ms: dict[str, int] = {
+        str(k): int(v) for k, v in (state.get("pair_cooldowns_ms") or {}).items() if v
+    }
     positions_backup = {k: dict(v) for k, v in positions.items()}
     dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
     dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
 
-    # 1. MTM open positions
+    # 1. MTM open positions & accrue directional funding
     tick_mtm_usd = 0.0
+    tick_funding_usd = 0.0
     tick_costs_usd = 0.0
     trade_rows: list[dict[str, Any]] = []
     for pair_id, pos in positions.items():
@@ -256,9 +301,14 @@ def run_stat_arb_paper_tick(
         ntl_b = _f(pos.get("notional_b_usd"), cfg.slot_notional_usd)
         pnl_a = sign_a * ntl_a * ((px_a - p0_a) / p0_a) if p0_a > 0 else 0.0
         pnl_b = (-sign_a) * ntl_b * ((px_b - p0_b) / p0_b) if p0_b > 0 else 0.0
-        pair_pnl = pnl_a + pnl_b
         p_start = int(pos.get("last_accrual_ms") or prev_ms)
         pos_dt_h = max(0.0, min(dt_cap_h, (ts_ms - p_start) / 3_600_000.0)) if p_start > 0 else dt_hours
+        fund_pnl = 0.0
+        if cfg.accrue_funding and rates_h and pos_dt_h > 0.0:
+            fund_a = (-sign_a) * ntl_a * float(rates_h.get(ca, 0.0)) * pos_dt_h
+            fund_b = sign_a * ntl_b * float(rates_h.get(cb_coin, 0.0)) * pos_dt_h
+            fund_pnl = fund_a + fund_b
+        pair_pnl = pnl_a + pnl_b + fund_pnl
         pos["last_accrual_ms"] = ts_ms
         pos["last_px_a"] = px_a
         pos["last_px_b"] = px_b
@@ -266,9 +316,11 @@ def run_stat_arb_paper_tick(
         pos["notional_b_usd"] = round(max(1.0, ntl_b * (px_b / p0_b)) if p0_b > 0 else ntl_b, 4)
         pos["margin_locked_usd"] = round(max(0.0, _f(pos.get("margin_locked_usd")) + pair_pnl), 4)
         pos["hours_held"] = round(_f(pos.get("hours_held")) + pos_dt_h, 2)
+        pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
         pos["cum_pair_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) + pair_pnl, 4)
         pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - _f(pos.get("cum_cost_usd")), 4)
         tick_mtm_usd += pair_pnl
+        tick_funding_usd += fund_pnl
 
     # 2. NAV Sanity Guard
     raw_ret_pct = (tick_mtm_usd / prev_equity * 100.0) if prev_equity > 0 else 0.0
@@ -287,6 +339,7 @@ def run_stat_arb_paper_tick(
         state["nav_guard_triggers"] = int(state.get("nav_guard_triggers", 0)) + 1
         positions = positions_backup
         tick_mtm_usd = 0.0
+        tick_funding_usd = 0.0
     else:
         nav_guard_pending = None
 
@@ -335,6 +388,11 @@ def run_stat_arb_paper_tick(
                 )
                 del positions[pair_id]
                 closed_this_tick.add(pair_id)
+                if exit_reason.startswith("stop_z") and cfg.stop_cooldown_hours > 0.0:
+                    pair_cooldowns_ms[pair_id] = ts_ms + int(cfg.stop_cooldown_hours * 3_600_000)
+
+        # Prune expired cooldowns
+        pair_cooldowns_ms = {k: v for k, v in pair_cooldowns_ms.items() if v > ts_ms}
 
         # 4. New Entries on |z| >= entry_z
         cur_eq = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
@@ -347,8 +405,14 @@ def run_stat_arb_paper_tick(
             z = float(s["zscore"])
             if pair_id in positions or pair_id in closed_this_tick or abs(z) < cfg.entry_z:
                 continue
+            if ts_ms < int(pair_cooldowns_ms.get(pair_id, 0) or 0):
+                continue
             if cfg.max_entry_z > 0.0 and abs(z) >= cfg.max_entry_z:
                 continue
+            hl_val = s.get("half_life_hours")
+            if cfg.max_half_life_hours > 0.0:
+                if hl_val is None or float(hl_val) > cfg.max_half_life_hours or float(hl_val) < cfg.min_half_life_hours:
+                    continue
             if s["px_a"] <= 0.0 or s["px_b"] <= 0.0:
                 continue
             pair_margin = 2.0 * (cfg.slot_notional_usd / max(cfg.per_leg_leverage, 1.0))
@@ -356,6 +420,13 @@ def run_stat_arb_paper_tick(
                 continue
             # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
             sign_a = 1.0 if z < 0.0 else -1.0
+            if cfg.max_funding_drag_share > 0.0 and rates_h:
+                net_rate_h = (-sign_a) * float(rates_h.get(s["coin_a"], 0.0)) + sign_a * float(rates_h.get(s["coin_b"], 0.0))
+                if net_rate_h < 0.0:
+                    est_conv_bps = max(20.0, (abs(z) - cfg.exit_z) * float(s.get("std_log_ratio") or 0.0) * 1e4)
+                    horizon_h = min(cfg.max_hold_hours, float(hl_val or 24.0))
+                    if abs(net_rate_h) * horizon_h * 1e4 > cfg.max_funding_drag_share * est_conv_bps:
+                        continue
             net_by_coin: dict[str, float] = {}
             for op in positions.values():
                 oa = str(op.get("coin_a") or "")
@@ -417,7 +488,9 @@ def run_stat_arb_paper_tick(
             "equity_usd": equity_usd,
             "free_cash_usd": round(free_cash, 2),
             "positions": positions,
+            "pair_cooldowns_ms": pair_cooldowns_ms,
             "cum_pair_pnl_usd": round(_f(state.get("cum_pair_pnl_usd")) + tick_mtm_usd, 4),
+            "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
             "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
             "last_tick_ms": ts_ms,
             "observed_at_utc": obs_utc,

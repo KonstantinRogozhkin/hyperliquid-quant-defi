@@ -118,6 +118,7 @@ class AutopilotConfig:
     max_directional_weight: float = 0.05  # Neutral Autopilot hard cap: <= 5% Directional CTA
     rebalance_deadband_pct: float = 3.0  # Rebalance only if max sleeve drift >= 3.0%
     min_rebalance_interval_hours: float = 0.0  # Optional cooldown between non-breach deadband rebalances
+    max_rebalance_payback_days: float = 0.0  # > 0 skips fee-charging non-breach rebalances if carry uplift payback > N days
     rebalance_cost_bps: float = 5.0  # Realistic HL reallocation cost
     min_metamodel_sharpe: float = 0.50  # Keep observation-only metamodel at 0% unless live Sharpe >= 0.50
     min_history_ticks_for_opt: int = 6
@@ -145,10 +146,11 @@ class AutopilotConfig:
     default_hlp_apr_pct: float = 12.0
     default_tier0_lending_apr_pct: float = 5.0
     tier0_lending_min_tvl_usd: float = 1_000_000.0
-    # Optional idle-sleeve sweep (parks part of undeployed flat-sleeve cash in Tier-0 Lending up to 35% total reserve)
+    # Optional idle-sleeve sweep (parks part of undeployed flat-sleeve cash in HLP <=10% + Tier-0 Lending)
     enable_idle_sleeve_hlp_sweep: bool = False
     enable_idle_sleeve_lending_sweep: bool = False
     idle_sleeve_sweep_fraction: float = 0.50
+    idle_sleeve_max_deployed_frac: float = 0.15  # Sweep undeployed cash from sleeves with deployed_frac < threshold
     max_idle_reserve_weight: float = 0.35
     enforce_readiness_caps: bool = False
     max_mm_sleeve_weight: float = 0.15
@@ -538,6 +540,7 @@ def collect_desk_sleeve_metrics(
             "active": True,
             "equity_usd": sp_eq,
             "starting_capital_usd": _f(sp_st.get("starting_capital_usd"), 100_000.0),
+            "apr_pct": _f(sp_st.get("blended_portfolio_apr_pct"), 0.0),
             "leverage": _f(rt.get("gross_leverage"), 1.25),
             "net_exposure_frac": _f(rt.get("net_delta_pct")) / 100.0,
             "positions_count": len(sp_st.get("positions") or {}),
@@ -970,11 +973,16 @@ def compute_autopilot_target_weights(
             if room <= 1e-6:
                 break
             dep_f = max(0.0, min(1.0, _f(sleeves.get(n, {}).get("deployed_frac"), 1.0)))
-            if dep_f < 0.15 and final[n] > 0.05:
+            if dep_f < cfg.idle_sleeve_max_deployed_frac and final[n] > 0.05:
                 sweep_w = min(room, final[n] * (1.0 - dep_f) * cfg.idle_sleeve_sweep_fraction, final[n] - 0.05)
                 if sweep_w > 0.005:
                     final[n] -= sweep_w
-                    final["tier0_lending_reserve"] += sweep_w
+                    if cfg.enable_idle_sleeve_hlp_sweep and final["hlp_savings_reserve"] < cfg.max_hlp_reserve_weight:
+                        hlp_add = min(sweep_w, max(0.0, cfg.max_hlp_reserve_weight - final["hlp_savings_reserve"]))
+                        final["hlp_savings_reserve"] += hlp_add
+                        final["tier0_lending_reserve"] += max(0.0, sweep_w - hlp_add)
+                    else:
+                        final["tier0_lending_reserve"] += sweep_w
                     room -= sweep_w
 
     # Clean final sum == 1.0 (absorb rounding residual in tier0_lending_reserve unless that breaches min_tier0_reserve_weight)
@@ -1580,9 +1588,46 @@ def run_autopilot_tick(
         or last_rebal_ms <= 0
         or ((ts_ms - last_rebal_ms) / 3_600_000.0) >= cfg.min_rebalance_interval_hours
     )
+
+    def _est_sleeve_apr_pct(k_name: str) -> float:
+        if k_name == "crisis_cta":
+            return -2.0
+        s_info = sleeves.get(k_name) or {}
+        if s_info.get("apr_pct") is not None and _f(s_info.get("apr_pct")) > 0.0:
+            return _f(s_info.get("apr_pct"))
+        dep = max(0.0, min(1.0, _f(s_info.get("deployed_frac"), 0.0)))
+        pos_c = int(_f(s_info.get("positions_count"), 0.0))
+        return dep * 12.0 if pos_c > 0 else 0.0
+
+    rebal_payback_ok = True
+    if (
+        not is_initial
+        and not hard_breach
+        and cfg.max_rebalance_payback_days > 0.0
+        and max_drift_pct >= cfg.rebalance_deadband_pct
+    ):
+        est_traded_turn = 0.5 * sum(
+            abs(target_weights[k] - actual_weights.get(k, 0.0))
+            * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+            for k in target_weights
+            if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
+        )
+        est_cost = gross_before_rebal * est_traded_turn * (cfg.rebalance_cost_bps / 1e4)
+        if est_cost > 0.01:
+            cur_daily_c = sum(
+                gross_before_rebal * actual_weights.get(k, 0.0) * (_est_sleeve_apr_pct(k) / 100.0) / 365.0
+                for k in target_weights
+            )
+            new_daily_c = sum(
+                gross_before_rebal * target_weights[k] * (_est_sleeve_apr_pct(k) / 100.0) / 365.0
+                for k in target_weights
+            )
+            uplift_d = new_daily_c - cur_daily_c
+            rebal_payback_ok = uplift_d > 0.0 and (est_cost / uplift_d) <= cfg.max_rebalance_payback_days
+
     should_rebalance = (not nav_guard_triggered) and (
         (is_initial and not cb_halted)
-        or ((not cb_halted) and rebal_cooldown_ok and max_drift_pct >= cfg.rebalance_deadband_pct)
+        or ((not cb_halted) and rebal_cooldown_ok and rebal_payback_ok and max_drift_pct >= cfg.rebalance_deadband_pct)
         or hard_breach
     )
 
