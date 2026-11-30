@@ -3689,6 +3689,9 @@ def run_mm_paper_queue_tick(
             cal_map = {}
 
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
+    prev_obs_ms = int(prev_doc.get("observed_at_ms") or 0)
+    horizon_s = max(5.0, float(params.horizon_sec))
+    dt_s = max(5.0, (ts_ms - prev_obs_ms) / 1000.0) if (prev_obs_ms > 0 and ts_ms > prev_obs_ms) else horizon_s
     own_client = client is None and snapshots is None
     http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
     tick_pnl_total = 0.0
@@ -3721,9 +3724,10 @@ def run_mm_paper_queue_tick(
             prev_s = dict(summaries.get(coin) or {})
             prev_mid = float(prev_s.get("last_mid_px") or mid)
             move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
-            fills_delta = 2 if abs(move_bps) >= half_sp_bps * 0.5 else 1
+            scaled_move_bps = abs(move_bps) * math.sqrt(horizon_s / max(dt_s, horizon_s))
+            fills_delta = 2 if scaled_move_bps >= half_sp_bps * 0.5 else 1
             adverse_cost_bps = (
-                min(50.0, max(min(abs(move_bps), cal_adverse_cap), abs(move_bps) * 0.5))
+                min(50.0, max(min(scaled_move_bps, cal_adverse_cap), scaled_move_bps * 0.5))
                 if abs(move_bps) > 0.0
                 else 0.0
             )

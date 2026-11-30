@@ -63,6 +63,7 @@ class Hip3PaperConfig:
     hard_flip_apr_pct: float = 0.0  # immediate exit on deep negative funding flip; mild flips wait for confirmation
     exit_confirm_ticks: int = 1  # consecutive low/mildly-negative APR ticks before soft exit
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
+    block_off_hours_entries: bool = True  # block new TradFi entries during US_OVERNIGHT / US_WEEKEND
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -602,7 +603,9 @@ def run_hip3_paper_tick(
         used_margin = sum(float(p.get("margin_locked_usd", 0.0)) for p in positions.values())
         max_margin_usd = max(0.0, est_equity * cfg.max_margin_utilization)
 
-        for opp in (opps if not nav_guard_triggered else []):
+        off_hours_blocked = bool(cfg.block_off_hours_entries and ny_session in ("US_OVERNIGHT", "US_WEEKEND"))
+
+        for opp in (opps if not (nav_guard_triggered or off_hours_blocked) else []):
             if len(positions) >= cfg.max_slots:
                 break
             if opp.base_symbol in positions or opp.base_symbol in closed_this_tick:

@@ -304,7 +304,7 @@ def test_hip3_paper_tracks_exit_cost_and_liquidation_equity(tmp_path: Path):
         ),
     ]
     book = lambda sym: ([(140.0, 1000.0)], [(140.01, 1000.0)]) if sym.startswith("xyz:") else ([(139.89, 1000.0)], [(139.90, 1000.0)])
-    cfg = hp.Hip3PaperConfig(min_clean_streak=1)
+    cfg = hp.Hip3PaperConfig(min_clean_streak=1, block_off_hours_entries=False)
     res = hp.run_hip3_paper_tick(state_dir=tmp_path, cfg=cfg, now_ms=t0, markets=mkts, book_fetcher=book)
     st = res["state"]
     pos = st["positions"]["NVDA"]
