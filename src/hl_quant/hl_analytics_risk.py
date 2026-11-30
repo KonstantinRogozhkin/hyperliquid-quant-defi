@@ -2294,6 +2294,13 @@ def compute_strategy_readiness_and_capacity(
             deployed_ntl = eq_s * lev_s
         elif _f(st.get("gross_notional_usd")) > 0.0:
             deployed_ntl = _f(st.get("gross_notional_usd"))
+        elif sid == "metamodel" and eq_s > 0.0:
+            mm_lev = _f(st.get("gross_hl")) + _f(st.get("gross_cex"))
+            if mm_lev > 0.0:
+                deployed_ntl = eq_s * mm_lev
+    elif sid == "testnet_alo_live":
+        tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
+        deployed_ntl = max(0.0, _f(tn_risk.get("gross_notional_usd")))
     capacity = _estimate_strategy_capacity(
         data_root,
         sid,

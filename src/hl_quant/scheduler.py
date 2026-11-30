@@ -295,7 +295,7 @@ def build_job_specs() -> list[JobSpec]:
             py,
             str(root / "scripts/analytics/run_hl_mm_calibration.py"),
             "--coins",
-            os.environ.get("HL_MM_CALIBRATION_COINS", "BTC,ETH"),
+            os.environ.get("HL_MM_CALIBRATION_COINS", "BTC,ETH,SOL,HYPE"),
             "--duration-sec",
             # >= 300s: 45s gave ~9 independent 5s windows per side, too few for a stable kappa fit.
             os.environ.get("HL_MM_CALIBRATION_SEC", "300"),

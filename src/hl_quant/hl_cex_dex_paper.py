@@ -74,6 +74,7 @@ class CexDexPaperConfig:
     entry_apr_pct: float = 12.0
     exit_apr_pct: float = 3.5
     hard_flip_apr_pct: float = -10.0
+    exit_confirm_ticks: int = 1
     min_persistence_ticks: int = 2
     min_streak_spacing_hours: float = 3.5
     min_hold_hours_before_soft_exit: float = 8.0
@@ -400,8 +401,20 @@ def run_cex_dex_paper_tick(
                     live_apr = _f(pos.get("live_spread_apr_pct"))
                     if live_apr <= cfg.hard_flip_apr_pct:
                         exit_reason = f"hard_flip({live_apr:+.1f}%)"
-                    elif live_apr < cfg.exit_apr_pct and _f(pos.get("hours_held")) >= cfg.min_hold_hours_before_soft_exit:
-                        exit_reason = f"carry_decay({live_apr:+.1f}%)"
+                    elif live_apr < cfg.exit_apr_pct:
+                        pos["low_apr_streak"] = advance_streak(
+                            pos.get("low_apr_streak"),
+                            qualifies=True,
+                            now_ms=ts_ms,
+                            min_spacing_hours=cfg.min_streak_spacing_hours,
+                        )
+                        if (
+                            streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
+                            and _f(pos.get("hours_held")) >= cfg.min_hold_hours_before_soft_exit
+                        ):
+                            exit_reason = f"carry_decay({live_apr:+.1f}%)"
+                    else:
+                        pos.pop("low_apr_streak", None)
 
                 if exit_reason:
                     leg_ntl = 0.5 * (_f(pos.get("hl_notional_usd")) + _f(pos.get("cex_notional_usd")))
@@ -424,6 +437,8 @@ def run_cex_dex_paper_tick(
                             "cex_venue": v,
                             "notional_usd": round(leg_ntl, 2),
                             "cost_usd": round(exit_cost, 4),
+                            "round_trip_cost_usd": round(tot_cost, 4),
+                            "hours_held": round(_f(pos.get("hours_held")), 2),
                             "final_net_pnl_usd": round(gross_cb - tot_cost, 4),
                             "paid_back": paid_back,
                             "reason": exit_reason,
@@ -479,6 +494,8 @@ def run_cex_dex_paper_tick(
                         "cex_venue": breached_venue,
                         "notional_usd": round(leg_ntl, 2),
                         "cost_usd": round(exit_cost, 4),
+                        "round_trip_cost_usd": round(tot_cost, 4),
+                        "hours_held": round(_f(trim_pos.get("hours_held")), 2),
                         "final_net_pnl_usd": round(gross_cb - tot_cost, 4),
                         "paid_back": paid_back,
                         "reason": "cex_venue_cap_rebalance",

@@ -41,6 +41,7 @@ class StatArbPaperConfig:
     max_slots: int = 4
     lookback_bars: int = 60
     entry_z: float = 2.0
+    max_entry_z: float = 0.0  # Optional upper z-score cap (0 disables) to skip runaway trends near stop_z
     exit_z: float = 0.5
     stop_z: float = 3.5
     max_hold_hours: float = 168.0
@@ -325,6 +326,8 @@ def run_stat_arb_paper_tick(
                         "pair": pair_id,
                         "notional_usd": round(leg_ntl, 2),
                         "cost_usd": round(exit_cost, 4),
+                        "round_trip_cost_usd": round(tot_cost, 4),
+                        "hours_held": round(_f(pos.get("hours_held")), 2),
                         "final_net_pnl_usd": round(gross_pnl - tot_cost, 4),
                         "paid_back": paid_back,
                         "reason": exit_reason,
@@ -343,6 +346,8 @@ def run_stat_arb_paper_tick(
             pair_id = s["pair"]
             z = float(s["zscore"])
             if pair_id in positions or pair_id in closed_this_tick or abs(z) < cfg.entry_z:
+                continue
+            if cfg.max_entry_z > 0.0 and abs(z) >= cfg.max_entry_z:
                 continue
             if s["px_a"] <= 0.0 or s["px_b"] <= 0.0:
                 continue
