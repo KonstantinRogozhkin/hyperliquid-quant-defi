@@ -39,6 +39,7 @@
 1. В `run_hl_metamodel_paper_tick.py` заложена честная цена **`5.0 б.п.`** (PR #19), а сама метамодель переведена в observation-only.
 2. Потоковая торговля (`MM v2`) обязана брать верх стакана из **`bbo`** и защищаться от adverse selection через **Binance Lead-Lag pull**.
 3. Полные отчёты: `docs/reports/2026-11-26/hl_alo_fill_portfolio_coins.md` (60м ночь `03–04 UTC`) и `docs/reports/2026-11-26/hl_alo_fill_daytime_utc_check.md` (дневной пик US/EU `18:20 UTC`, `$5k` vs `$2k`: `ETH −1.78 б.п. / 89.6% fill`, но хвост альтов по-прежнему `−3.9…−6.5 б.п.`).
+4. **Восстановление глубины и вогнутый импакт (`estimate_book_replenishment_and_concave_impact`, `arXiv:2601.03215`):** анализатор микроструктуры дополнительно считает время восстановления 50% выбитой глубины `top5_usd` после крупных сделок (`replenishment_half_life_sec`) и показатель степени вогнутого импакта $\eta \in [0.35, 0.85]$ (`concave_impact_eta`), используемые при нарезке дочерних ордеров и расчёте окупаемости.
 
 ---
 
