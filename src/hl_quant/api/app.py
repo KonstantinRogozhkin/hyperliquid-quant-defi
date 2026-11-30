@@ -18,15 +18,27 @@ import re
 import threading
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 import pandas as pd
+from pydantic import BaseModel
 
 from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload, is_dry_run_audit_rec
 from hl_quant.hl_payback import build_payback_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
+from hl_quant.live_desk import (
+    SESSION_COOKIE_NAME,
+    AuthError,
+    LiveDeskService,
+    SiweAuthManager,
+    can_access_address,
+     get_admin_wallets,
+    list_authorized_accounts,
+    normalize_evm_address,
+)
 from hl_quant.metrics import PROMETHEUS_CONTENT_TYPE, render_prometheus_metrics
 
 logger = logging.getLogger(__name__)
@@ -429,11 +441,43 @@ def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
+class SiweVerifyBody(BaseModel):
+    address: str
+    message: str
+    signature: str
+
+
+def _request_origin_context(request: Request) -> tuple[str, str, bool]:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip().lower()
+    is_https = proto == "https"
+    scheme = "https" if is_https else "http"
+    host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.netloc
+        or "localhost"
+    ).split(",")[0].strip()
+    return host, f"{scheme}://{host}", is_https
+
+
+def _enforce_same_origin(request: Request, expected_host: str, allowed_cors_origins: set[str]) -> None:
+    origin = request.headers.get("origin", "").strip()
+    if not origin:
+        return
+    if origin in allowed_cors_origins:
+        return
+    parsed = urlparse(origin)
+    if (parsed.netloc or "").lower() != expected_host.lower():
+        raise HTTPException(status_code=403, detail="Cross-origin auth request rejected")
+
+
 def create_app(
     *,
     data_root: Path | None = None,
     build_sha: str | None = None,
     built_at: str | None = None,
+    auth_manager: SiweAuthManager | None = None,
+    live_service: LiveDeskService | None = None,
 ) -> FastAPI:
     """Create the configured read-only FastAPI application."""
     resolved_data_root = Path(
@@ -441,6 +485,8 @@ def create_app(
     )
     resolved_sha = (build_sha if build_sha is not None else os.environ.get("HL_BUILD_SHA", "dev")).strip() or "dev"
     resolved_built_at = (built_at if built_at is not None else os.environ.get("HL_BUILT_AT", "")).strip()
+    siwe_auth = auth_manager if auth_manager is not None else SiweAuthManager()
+    live_desk = live_service if live_service is not None else LiveDeskService()
 
     enable_api_docs = os.environ.get("HL_ENABLE_API_DOCS", "").strip().lower() in {"1", "true", "yes", "on"}
     app = FastAPI(
@@ -453,9 +499,11 @@ def create_app(
     )
 
     cors_raw = os.environ.get("HL_CORS_ORIGINS", "").strip()
+    allowed_cors_set: set[str] = set()
     if cors_raw:
         origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
         if origins:
+            allowed_cors_set = set(origins)
             app.add_middleware(
                 CORSMiddleware,
                 allow_origins=origins,
@@ -793,6 +841,139 @@ def create_app(
         _no_store(response)
         items = build_strategy_updates_feed(resolved_data_root, strategy_id=strategy_id, limit=min(max(limit, 1), 200))
         return {"updates": items}
+
+    @app.get("/api/v1/auth/nonce")
+    def auth_nonce(request: Request, response: Response, chain_id: int = 1) -> dict[str, Any]:
+        _no_store(response)
+        host, origin_uri, _ = _request_origin_context(request)
+        return siwe_auth.issue_nonce(domain=host, uri=origin_uri, chain_id=chain_id)
+
+    @app.post("/api/v1/auth/verify")
+    def auth_verify(body: SiweVerifyBody, request: Request, response: Response) -> dict[str, Any]:
+        _no_store(response)
+        host, _, is_https = _request_origin_context(request)
+        _enforce_same_origin(request, host, allowed_cors_set)
+        try:
+            claims, token, max_age_s = siwe_auth.verify_siwe_and_mint_session(
+                address=body.address,
+                message=body.message,
+                signature=body.signature,
+                expected_domain=host,
+            )
+        except AuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            max_age=max_age_s,
+            path="/api/v1",
+            secure=is_https,
+            httponly=True,
+            samesite="strict",
+        )
+        return {
+            "authenticated": True,
+            "address": claims.address,
+            "is_admin": claims.is_admin,
+            "admin_lock_enabled": claims.admin_lock_enabled,
+            "expires_at_utc": datetime.fromtimestamp(claims.expires_at_s, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M UTC"
+            ),
+            "available_accounts": list_authorized_accounts(claims, resolved_data_root),
+        }
+
+    @app.get("/api/v1/auth/session")
+    def auth_session(request: Request, response: Response) -> dict[str, Any]:
+        _no_store(response)
+        token = request.cookies.get(SESSION_COOKIE_NAME)
+        claims = siwe_auth.verify_session_token(token)
+        admin_lock = bool(get_admin_wallets())
+        if claims is None:
+            return {
+                "authenticated": False,
+                "address": None,
+                "is_admin": False,
+                "admin_lock_enabled": admin_lock,
+                "expires_at_utc": None,
+                "available_accounts": [],
+            }
+        return {
+            "authenticated": True,
+            "address": claims.address,
+            "is_admin": claims.is_admin,
+            "admin_lock_enabled": claims.admin_lock_enabled,
+            "expires_at_utc": datetime.fromtimestamp(claims.expires_at_s, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M UTC"
+            ),
+            "available_accounts": list_authorized_accounts(claims, resolved_data_root),
+        }
+
+    @app.post("/api/v1/auth/logout")
+    def auth_logout(request: Request, response: Response) -> dict[str, Any]:
+        _no_store(response)
+        host, _, is_https = _request_origin_context(request)
+        _enforce_same_origin(request, host, allowed_cors_set)
+        response.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path="/api/v1",
+            secure=is_https,
+            httponly=True,
+            samesite="strict",
+        )
+        return {"ok": True}
+
+    @app.get("/api/v1/live/account")
+    def live_account(
+        request: Request,
+        response: Response,
+        network: str = "mainnet",
+        address: str | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        token = request.cookies.get(SESSION_COOKIE_NAME)
+        claims = siwe_auth.verify_session_token(token)
+        if claims is None:
+            raise HTTPException(status_code=401, detail="Wallet SIWE authentication required")
+
+        target_addr = normalize_evm_address(address) if address else claims.address
+        if not target_addr:
+            raise HTTPException(status_code=400, detail="Invalid Ethereum wallet address")
+        if not can_access_address(claims, target_addr):
+            raise HTTPException(status_code=403, detail="Wallet session is not authorized for this address")
+
+        net = (network or "mainnet").strip().lower()
+        if net not in {"mainnet", "testnet"}:
+            raise HTTPException(status_code=400, detail="network must be 'mainnet' or 'testnet'")
+
+        try:
+            payload = live_desk.get_live_account(target_addr, network=net, force=bool(force))
+        except Exception as exc:
+            logger.warning("live_account fetch failed (%s, %s): %s", net, target_addr, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Upstream Hyperliquid API temporarily unavailable") from exc
+        return _sanitize_json_inner(payload, expose_addr=True)
+
+    @app.get("/api/v1/live/arb-spreads")
+    def live_arb_spreads(
+        response: Response,
+        min_day_vol_usd: float = 250_000.0,
+        limit: int = 80,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        clamped_limit = min(max(int(limit), 1), 200)
+        clamped_vol = min(max(float(min_day_vol_usd), 0.0), 100_000_000.0)
+        try:
+            payload = live_desk.get_live_arb_spreads(
+                min_day_vol_usd=clamped_vol,
+                limit=clamped_limit,
+                force=bool(force),
+            )
+        except Exception as exc:
+            logger.warning("live_arb_spreads fetch failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Upstream market feeds temporarily unavailable") from exc
+        return _sanitize_json_inner(payload, expose_addr=False)
 
     return app
 
