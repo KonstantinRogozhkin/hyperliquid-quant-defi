@@ -55,6 +55,17 @@ def test_mm_paper_queue_scales_adverse_selection_by_dt(tmp_path: Path) -> None:
     assert res_slow["summaries"]["BTC"]["vw_markout_5s_bps"] > res_fast["summaries"]["BTC"]["vw_markout_5s_bps"]
     assert res_fast["summaries"]["BTC"]["vw_markout_5s_bps"] < 0.0
 
+    # Run C: skipped coin tick at t0+870s (while ETH updates doc observed_at_ms), then BTC recovers at t0+900s
+    dir_skip = tmp_path / "skip"
+    (dir_skip / "hl_mm_calibration").mkdir(parents=True)
+    (dir_skip / "hl_mm_calibration" / "calibration.json").write_text(
+        (cal_dir / "calibration.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    mm.run_mm_paper_queue_tick(dir_skip, coins=("BTC", "ETH"), snapshots={"BTC": snap1["BTC"], "ETH": snap1["BTC"]}, now_ms=t0)
+    mm.run_mm_paper_queue_tick(dir_skip, coins=("BTC", "ETH"), snapshots={"ETH": snap1["BTC"]}, now_ms=t0 + 870_000)
+    res_skip = mm.run_mm_paper_queue_tick(dir_skip, coins=("BTC", "ETH"), snapshots={"BTC": snap2["BTC"], "ETH": snap1["BTC"]}, now_ms=t0 + 900_000)
+    assert res_skip["summaries"]["BTC"]["vw_markout_5s_bps"] == res_slow["summaries"]["BTC"]["vw_markout_5s_bps"]
+
 
 def test_hip3_paper_blocks_new_entries_during_us_overnight(tmp_path: Path) -> None:
     t_overnight = 1_796_000_000_000  # 2026-11-30 00:53 UTC -> US_OVERNIGHT
