@@ -117,6 +117,7 @@ class AutopilotConfig:
     target_hlp_reserve_weight: float = 0.05
     max_directional_weight: float = 0.05  # Neutral Autopilot hard cap: <= 5% Directional CTA
     rebalance_deadband_pct: float = 3.0  # Rebalance only if max sleeve drift >= 3.0%
+    min_rebalance_interval_hours: float = 0.0  # Optional cooldown between non-breach deadband rebalances
     rebalance_cost_bps: float = 5.0  # Realistic HL reallocation cost
     min_metamodel_sharpe: float = 0.50  # Keep observation-only metamodel at 0% unless live Sharpe >= 0.50
     min_history_ticks_for_opt: int = 6
@@ -1573,9 +1574,15 @@ def run_autopilot_tick(
         or actual_weights.get("tier0_lending_reserve", 0.0) < cfg.min_tier0_reserve_weight - 0.02
         or actual_weights.get("hlp_savings_reserve", 0.0) > cfg.max_hlp_reserve_weight + 0.005
     )
+    last_rebal_ms = int(state.get("last_rebalance_ms", 0) or 0)
+    rebal_cooldown_ok = (
+        cfg.min_rebalance_interval_hours <= 0.0
+        or last_rebal_ms <= 0
+        or ((ts_ms - last_rebal_ms) / 3_600_000.0) >= cfg.min_rebalance_interval_hours
+    )
     should_rebalance = (not nav_guard_triggered) and (
         (is_initial and not cb_halted)
-        or ((not cb_halted) and max_drift_pct >= cfg.rebalance_deadband_pct)
+        or ((not cb_halted) and rebal_cooldown_ok and max_drift_pct >= cfg.rebalance_deadband_pct)
         or hard_breach
     )
 
@@ -1632,6 +1639,7 @@ def run_autopilot_tick(
         actual_weights = dict(eff_target_weights)
         if not is_initial:
             state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
+            state["last_rebalance_ms"] = ts_ms
             rebal_reason = "hard_limit_breach" if hard_breach else f"deadband_drift({max_drift_pct:.2f}%)"
             _append_parquet(
                 rebal_path,

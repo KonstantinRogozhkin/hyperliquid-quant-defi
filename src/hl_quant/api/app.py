@@ -363,12 +363,45 @@ def _opt_float(raw: Any) -> float | None:
     return x if math.isfinite(x) else None
 
 
+ARTIFACT_SLA_MINUTES: dict[str, int] = {
+    "worker_status": 10,
+    "testnet_risk": 30,
+    "circuit_breaker": 30,
+    "onchain_events": 30,
+    "mm_paper_queue": 30,
+    "hlp_hedge": 60,
+    "reconciliation": 60,
+    "cex_dex_paper": 90,
+    "stat_arb_paper": 90,
+    "frontier_history": 300,
+    "hip3": 300,
+    "hip3_paper": 300,
+    "spot_perp_paper": 300,
+    "spot_perp_scan": 300,
+    "autopilot": 300,
+    "benchmarks": 300,
+    "boros": 300,
+    "yield_stack": 300,
+    "liq_funding_alpha": 300,
+    "metamodel_paper": 300,
+    "cross_dex_paper": 300,
+    "cross_dex_scan": 300,
+    "hyperevm_defi": 300,
+    "testnet_attribution": 300,
+    "testnet_audit": 300,
+    "portfolio_netting": 300,
+    "mm_calibration": 1500,
+    "settlement_study": 1500,
+}
+
+
 def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None) -> dict[str, dict[str, Any]]:
-    """Return existence, UTC mtime, and age in minutes for each expected artifact."""
+    """Return existence, UTC mtime, age in minutes, and SLA staleness for each expected artifact."""
     now = now_utc or datetime.now(tz=timezone.utc)
     out: dict[str, dict[str, Any]] = {}
     for key, rel in ARTIFACT_FILES.items():
         target = data_root / rel
+        sla_min = ARTIFACT_SLA_MINUTES.get(key, 300)
         if target.is_file():
             mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
             age_min = round(max((now - mtime).total_seconds() / 60.0, 0.0), 1)
@@ -377,6 +410,8 @@ def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None)
                 "path": rel,
                 "updated_at_utc": mtime.strftime("%Y-%m-%d %H:%M UTC"),
                 "age_minutes": age_min,
+                "expected_sla_minutes": sla_min,
+                "is_stale": age_min > float(sla_min),
             }
         else:
             out[key] = {
@@ -384,6 +419,8 @@ def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None)
                 "path": rel,
                 "updated_at_utc": None,
                 "age_minutes": None,
+                "expected_sla_minutes": sla_min,
+                "is_stale": True,
             }
     return out
 

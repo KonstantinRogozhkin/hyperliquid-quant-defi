@@ -351,7 +351,22 @@ def run_stat_arb_paper_tick(
                 continue
             # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
             sign_a = 1.0 if z < 0.0 else -1.0
-            entry_cost = 2.0 * cfg.slot_notional_usd * (cfg.one_way_cost_bps / 1e4)
+            net_by_coin: dict[str, float] = {}
+            for op in positions.values():
+                oa = str(op.get("coin_a") or "")
+                ob = str(op.get("coin_b") or "")
+                osign = _f(op.get("sign_a"), 1.0)
+                if oa:
+                    net_by_coin[oa] = net_by_coin.get(oa, 0.0) + osign * abs(_f(op.get("notional_a_usd")))
+                if ob:
+                    net_by_coin[ob] = net_by_coin.get(ob, 0.0) - osign * abs(_f(op.get("notional_b_usd")))
+            offset_a = min(cfg.slot_notional_usd, max(0.0, -sign_a * net_by_coin.get(s["coin_a"], 0.0)))
+            offset_b = min(cfg.slot_notional_usd, max(0.0, sign_a * net_by_coin.get(s["coin_b"], 0.0)))
+            netted_offset = offset_a + offset_b
+            fee_savings = round(netted_offset * (cfg.one_way_cost_bps / 1e4), 4)
+            entry_cost = max(0.0, 2.0 * cfg.slot_notional_usd - netted_offset) * (cfg.one_way_cost_bps / 1e4)
+            if fee_savings > 0.0:
+                state["cum_netted_fee_savings_usd"] = round(_f(state.get("cum_netted_fee_savings_usd")) + fee_savings, 4)
             tick_costs_usd += entry_cost
             free_cash = round(free_cash - pair_margin - entry_cost, 4)
             positions[pair_id] = {
@@ -382,6 +397,7 @@ def run_stat_arb_paper_tick(
                     "pair": pair_id,
                     "notional_usd": cfg.slot_notional_usd,
                     "cost_usd": round(entry_cost, 4),
+                    "netted_fee_savings_usd": fee_savings,
                     "final_net_pnl_usd": round(-entry_cost, 4),
                     "paid_back": False,
                     "reason": f"z={z:+.2f}",

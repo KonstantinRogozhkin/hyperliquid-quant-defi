@@ -168,11 +168,16 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _testnet_exec_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+        signal_source = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "stat_arb").strip().lower() or "stat_arb"
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_testnet_executor.py"),
             "--state-json",
             str(data_dir / "paper/hl_metamodel/state.json"),
+            "--signal-source",
+            signal_source,
+            "--stat-arb-state-json",
+            str(data_dir / "paper/hl_stat_arb_paper/state.json"),
             "--audit-log",
             str(data_dir / "paper/hl_testnet_audit.jsonl"),
             "--hwm-state",

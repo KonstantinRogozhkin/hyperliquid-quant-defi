@@ -59,6 +59,8 @@ class CrossDexPaperConfig:
     combo_min_apr_pct: float = 12.0  # avoid low-carry majors that churn fees if structural basis never converges
     combo_max_hold_hours: float = 48.0  # time-stop if basis never converges once carry decays below exit_apr_pct
     min_hold_hours_before_soft_exit: float = 12.0  # avoid closing positive-carry slots prematurely before fee payback
+    hard_flip_apr_pct: float = 0.0  # immediate exit on deep negative funding flip; mild flips wait for confirmation
+    exit_confirm_ticks: int = 1  # consecutive low/mildly-negative APR ticks before soft exit
     # Spaced ticks (>= combo_min_apr_pct) required before an H1 combo entry. The combo must not
     # bypass persistence: a one-tick basis/funding spike is exactly what the gate exists to filter.
     combo_min_persistence_ticks: int = 2
@@ -445,17 +447,26 @@ def run_cross_dex_paper_tick(
             live_basis = float(pos.get("live_mark_basis_bps", 0.0))
             hours_held = float(pos.get("hours_held", 0.0))
             is_combo = pos.get("entry_type") == "basis_carry_combo"
-            if is_combo:
-                # Never hold a combo position bleeding negative funding, and cap waiting for
-                # persistent cross-DEX mark-basis convergence once carry decays below exit_apr_pct.
-                should_exit = (live_dir_apr < 0.0) or (
-                    live_dir_apr < cfg.exit_apr_pct
-                    and (live_basis <= 1.0 or hours_held >= cfg.combo_max_hold_hours)
+            if live_dir_apr <= cfg.hard_flip_apr_pct:
+                should_exit = True
+            elif live_dir_apr < cfg.exit_apr_pct:
+                pos["low_apr_streak"] = pc.advance_streak(
+                    pos.get("low_apr_streak"),
+                    qualifies=True,
+                    now_ms=ts_ms,
+                    min_spacing_hours=cfg.min_streak_spacing_hours,
                 )
+                confirm_ok = streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
+                if is_combo:
+                    should_exit = confirm_ok and (live_basis <= 1.0 or hours_held >= cfg.combo_max_hold_hours)
+                else:
+                    should_exit = (
+                        (live_dir_apr <= 0.0 and confirm_ok)
+                        or (confirm_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
+                    )
             else:
-                should_exit = (live_dir_apr <= 0.0) or (
-                    live_dir_apr < cfg.exit_apr_pct and hours_held >= cfg.min_hold_hours_before_soft_exit
-                )
+                pos.pop("low_apr_streak", None)
+                should_exit = False
         live_dir_apr = float(pos.get("live_spread_apr_pct", 0.0))
         if should_exit:
             notional = float(pos["leg_notional_usd"])

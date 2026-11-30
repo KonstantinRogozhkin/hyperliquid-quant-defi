@@ -60,6 +60,8 @@ class Hip3PaperConfig:
     max_missing_ticks: int = 3  # tolerate transient missing market before force-closing
     min_streak_spacing_hours: float = 3.5  # local clean streak advances at most once per 4h window
     min_hold_hours_before_soft_exit: float = 8.0  # avoid closing positive-carry slots on a single 1h print < exit_apr_pct
+    hard_flip_apr_pct: float = 0.0  # immediate exit on deep negative funding flip; mild flips wait for confirmation
+    exit_confirm_ticks: int = 1  # consecutive low/mildly-negative APR ticks before soft exit
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
 
     def to_dict(self) -> dict[str, Any]:
@@ -471,11 +473,22 @@ def run_hip3_paper_tick(
                 live_ora = float(pos.get("live_oracle_div_bps", 0.0))
                 if live_ora > cfg.exit_oracle_div_bps:
                     exit_reason = "oracle_divergence"
-                elif live_apr <= 0.0 or (
-                    live_apr < cfg.exit_apr_pct
-                    and float(pos.get("hours_held", 0.0)) >= cfg.min_hold_hours_before_soft_exit
-                ):
+                elif live_apr <= cfg.hard_flip_apr_pct:
                     exit_reason = "apr_decay"
+                elif live_apr < cfg.exit_apr_pct:
+                    pos["low_apr_streak"] = pc.advance_streak(
+                        pos.get("low_apr_streak"),
+                        qualifies=True,
+                        now_ms=ts_ms,
+                        min_spacing_hours=cfg.min_streak_spacing_hours,
+                    )
+                    confirm_ok = streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
+                    if confirm_ok and (
+                        live_apr <= 0.0 or float(pos.get("hours_held", 0.0)) >= cfg.min_hold_hours_before_soft_exit
+                    ):
+                        exit_reason = "apr_decay"
+                else:
+                    pos.pop("low_apr_streak", None)
 
             if exit_reason:
                 notional = float(pos["leg_notional_usd"])

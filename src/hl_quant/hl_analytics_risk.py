@@ -44,7 +44,7 @@ def _f(v: object, default: float = 0.0) -> float:
 # Single source of truth for strategy display names (leaderboard rows and risk-exposure leverage rows).
 STRATEGY_NAMES: dict[str, str] = {
     "autopilot": "Neutral Autopilot",
-    "spot_perp": "HyperCore Spot+Perp (+10% HLP)",
+    "spot_perp": "HyperCore Spot+Perp (+HLP Sweep)",
     "cross_dex": "Cross-DEX (HL×Lighter×Ext)",
     "cex_dex_paper": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
     "stat_arb_paper": "Stat-Arb Pairs (Zero-Beta)",
@@ -2039,6 +2039,7 @@ def _estimate_strategy_capacity(
     strategy_id: str,
     allocated_usd: float,
     *,
+    deployed_notional_usd: float | None = None,
     parquet_cache: dict[Path, pd.DataFrame] | None = None,
     child_caps: dict[str, float] | None = None,
 ) -> dict[str, Any]:
@@ -2158,10 +2159,14 @@ def _estimate_strategy_capacity(
         note = "Standard sleeve cap"
 
     util_pct = round(min(999.9, max(0.0, allocated_usd / cap_usd * 100.0)), 1) if cap_usd > 0 else 0.0
+    dep_usd = round(max(0.0, float(deployed_notional_usd or 0.0)), 2)
+    dep_util_pct = round(min(999.9, max(0.0, dep_usd / cap_usd * 100.0)), 1) if cap_usd > 0 else 0.0
     return {
         "capacity_cap_usd": cap_usd,
         "allocated_usd": round(max(0.0, allocated_usd), 2),
         "utilization_pct": util_pct,
+        "deployed_notional_usd": dep_usd,
+        "deployed_utilization_pct": dep_util_pct,
         "bottleneck_note": note,
     }
 
@@ -2280,10 +2285,20 @@ def compute_strategy_readiness_and_capacity(
         "recommended_cap_weight_pct": cap_w,
         "axes": axes,
     }
+    deployed_ntl = 0.0
+    if isinstance(st, dict):
+        rt_s = st.get("risk_telemetry") if isinstance(st.get("risk_telemetry"), dict) else {}
+        eq_s = _f(st.get("equity_usd"), _f(st.get("gross_equity_usd"), _f(row.get("equity_usd"))))
+        lev_s = _f(st.get("gross_leverage"), _f(rt_s.get("gross_leverage")))
+        if lev_s > 0.0 and eq_s > 0.0:
+            deployed_ntl = eq_s * lev_s
+        elif _f(st.get("gross_notional_usd")) > 0.0:
+            deployed_ntl = _f(st.get("gross_notional_usd"))
     capacity = _estimate_strategy_capacity(
         data_root,
         sid,
         _f(row.get("equity_usd")),
+        deployed_notional_usd=deployed_ntl,
         parquet_cache=parquet_cache,
         child_caps=child_caps,
     )
