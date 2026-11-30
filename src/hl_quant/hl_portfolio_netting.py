@@ -160,12 +160,14 @@ def build_autopilot_netting_snapshot(
         if cxd_map:
             sleeve_targets["cex_dex_paper"] = cxd_map
 
-    # 5. Stat-Arb Pairs (both legs on HyperCore; accumulate across pairs sharing a coin)
+    # 5. Stat-Arb Pairs (both legs on HyperCore; keep "stat_arb_paper" key and track intra-sleeve offsets)
     sa_alloc = _f(alloc.get("stat_arb_paper"))
     sa_st = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    intra_offset_by_coin: dict[str, float] = {}
     if sa_alloc > 0.0 and isinstance(sa_st, dict) and _f(sa_st.get("equity_usd")) > 0.0:
         scale = sa_alloc / _f(sa_st.get("equity_usd"))
         sa_raw: dict[str, float] = {}
+        sa_gross_by_coin: dict[str, float] = {}
         for p in (sa_st.get("positions") or {}).values():
             if not isinstance(p, dict):
                 continue
@@ -176,13 +178,28 @@ def build_autopilot_netting_snapshot(
             ntl_b = abs(_f(p.get("notional_b_usd"))) * scale
             if coin_a and ntl_a > 0.0:
                 sa_raw[coin_a] = sa_raw.get(coin_a, 0.0) + sign_a * ntl_a
+                sa_gross_by_coin[coin_a] = sa_gross_by_coin.get(coin_a, 0.0) + ntl_a
             if coin_b and ntl_b > 0.0:
                 sa_raw[coin_b] = sa_raw.get(coin_b, 0.0) - sign_a * ntl_b
+                sa_gross_by_coin[coin_b] = sa_gross_by_coin.get(coin_b, 0.0) + ntl_b
+        for c, g_val in sa_gross_by_coin.items():
+            off = max(0.0, g_val - abs(sa_raw.get(c, 0.0)))
+            if off > 1e-2:
+                intra_offset_by_coin[c] = round(off, 2)
         sa_map = {c: round(v, 2) for c, v in sa_raw.items() if abs(v) > 1e-2}
         if sa_map:
             sleeve_targets["stat_arb_paper"] = sa_map
 
     report = compute_netted_portfolio_targets(sleeve_targets, est_fee_bps=est_fee_bps)
+    if intra_offset_by_coin:
+        extra_off = sum(intra_offset_by_coin.values())
+        gross_tot = round(report["gross_order_notional_usd"] + extra_off, 2)
+        offset_tot = round(report["netted_offset_usd"] + extra_off, 2)
+        report["gross_order_notional_usd"] = gross_tot
+        report["netted_offset_usd"] = offset_tot
+        report["netting_efficiency_pct"] = round((offset_tot / gross_tot * 100.0), 2) if gross_tot > 0.0 else 0.0
+        report["estimated_fee_savings_usd"] = round(offset_tot * (max(0.0, est_fee_bps) / 1e4), 4)
+        report["intra_sleeve_offset_usd"] = round(extra_off, 2)
     if now_ms is not None:
         report["observed_at_ms"] = int(now_ms)
         report["observed_at_utc"] = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

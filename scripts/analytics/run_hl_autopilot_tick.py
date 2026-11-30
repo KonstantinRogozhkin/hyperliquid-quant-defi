@@ -28,14 +28,22 @@ app = typer.Typer(add_completion=False, help=__doc__)
 def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
     state_dir: Path | None = typer.Option(None, help="Override autopilot output directory (defaults to <data_root>/hl_autopilot)"),
-    rebalance_deadband_pct: float = typer.Option(3.0, help="Weight drift deadband (%) required before rebalancing"),
+    rebalance_deadband_pct: float = typer.Option(5.0, help="Weight drift deadband (%) required before rebalancing"),
+    min_rebalance_interval_hours: float = typer.Option(12.0, help="Minimum hours between non-breach deadband rebalances"),
     enable_idle_sleeve_hlp_sweep: bool = typer.Option(True, help="Sweep half of undeployed flat-sleeve cash into HLP up to 35% cap"),
+    enable_idle_sleeve_lending_sweep: bool = typer.Option(True, help="Sweep undeployed flat-sleeve cash into Tier-0 Lending (Morpho/Felix)"),
+    idle_sleeve_sweep_fraction: float = typer.Option(0.75, help="Fraction of flat-sleeve cash swept into reserves"),
+    max_idle_reserve_weight: float = typer.Option(0.50, help="Max total reserve weight when sweeping idle sleeve cash"),
     enforce_readiness_caps: bool = typer.Option(False, help="Enforce 6-axis Readiness Score tier caps (Observation 0%, Sandbox 10%, Curated Core 35%)"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = ap.AutopilotConfig(
         rebalance_deadband_pct=rebalance_deadband_pct,
+        min_rebalance_interval_hours=min_rebalance_interval_hours,
         enable_idle_sleeve_hlp_sweep=enable_idle_sleeve_hlp_sweep,
+        enable_idle_sleeve_lending_sweep=enable_idle_sleeve_lending_sweep,
+        idle_sleeve_sweep_fraction=idle_sleeve_sweep_fraction,
+        max_idle_reserve_weight=max_idle_reserve_weight,
         enforce_readiness_caps=enforce_readiness_caps,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")

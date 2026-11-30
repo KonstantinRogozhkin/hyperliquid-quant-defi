@@ -30,12 +30,18 @@ def main(
     ),
     allow_only_isolated: bool = typer.Option(True, help="Allow half-sized entries on onlyIsolated builder legs"),
     exit_apr_pct: float = typer.Option(2.0, help="Exit pair when directional carry decays below this APR (%)"),
+    hard_flip_apr_pct: float = typer.Option(-5.0, help="Immediate exit threshold for deep negative funding flip (%)"),
+    exit_confirm_ticks: int = typer.Option(2, help="Consecutive low-APR ticks required before soft exit"),
+    max_payback_hours: float = typer.Option(18.0, help="Reject slow-payback pairs (> N hours)"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = hp.Hip3PaperConfig(
         allow_only_isolated=allow_only_isolated,
         exit_apr_pct=exit_apr_pct,
+        hard_flip_apr_pct=hard_flip_apr_pct,
+        exit_confirm_ticks=exit_confirm_ticks,
+        max_payback_hours=max_payback_hours,
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
     )
     with httpx.Client(timeout=25.0) as client:

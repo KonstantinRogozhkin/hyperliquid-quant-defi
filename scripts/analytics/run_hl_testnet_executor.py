@@ -69,7 +69,37 @@ def _env_float(name: str, fallback: float) -> float:
         return fallback
 
 
-def _load_targets(state_json: Path | None, targets_str: str | None) -> dict[str, float]:
+def _load_stat_arb_targets(stat_arb_state_json: Path) -> dict[str, float]:
+    """Build zero-beta per-coin target weights from open Stat-Arb paper pairs (netting overlapping coins)."""
+    if not stat_arb_state_json.is_file():
+        return {}
+    st = json.loads(stat_arb_state_json.read_text(encoding="utf-8"))
+    equity = float(st.get("equity_usd") or 0.0)
+    if equity <= 0.0 or not math.isfinite(equity):
+        return {}
+    net_usd: dict[str, float] = {}
+    for pos in (st.get("positions") or {}).values():
+        if not isinstance(pos, dict):
+            continue
+        coin_a = str(pos.get("coin_a") or "").strip()
+        coin_b = str(pos.get("coin_b") or "").strip()
+        sign_a = float(pos.get("sign_a") or 1.0)
+        ntl_a = abs(float(pos.get("notional_a_usd") or 0.0))
+        ntl_b = abs(float(pos.get("notional_b_usd") or 0.0))
+        if coin_a and ntl_a > 0.0:
+            net_usd[coin_a] = net_usd.get(coin_a, 0.0) + sign_a * ntl_a
+        if coin_b and ntl_b > 0.0:
+            net_usd[coin_b] = net_usd.get(coin_b, 0.0) - sign_a * ntl_b
+    return {c: round(v / equity, 6) for c, v in net_usd.items() if abs(v / equity) >= 1e-4}
+
+
+def _load_targets(
+    state_json: Path | None,
+    targets_str: str | None,
+    *,
+    signal_source: str = "metamodel",
+    stat_arb_state_json: Path | None = None,
+) -> dict[str, float]:
     if targets_str:
         out: dict[str, float] = {}
         for part in targets_str.split(","):
@@ -78,6 +108,11 @@ def _load_targets(state_json: Path | None, targets_str: str | None) -> dict[str,
             coin, w = part.split("=", 1)
             out[coin.strip()] = float(w.strip())
         return out
+    src = str(signal_source or "metamodel").strip().lower()
+    if src == "stat_arb":
+        if stat_arb_state_json is None:
+            raise typer.BadParameter("--stat-arb-state-json is required when --signal-source=stat_arb")
+        return _load_stat_arb_targets(stat_arb_state_json)
     if state_json is not None and state_json.is_file():
         st = json.loads(state_json.read_text())
         return {
@@ -91,6 +126,18 @@ def _load_targets(state_json: Path | None, targets_str: str | None) -> dict[str,
 @app.command()
 def main(
     state_json: Path = typer.Option(ROOT / "data/paper/hl_metamodel/state.json", help="Metamodel paper state.json"),
+    signal_source: str = typer.Option(
+        "metamodel",
+        help="Target signal source: 'metamodel' (default) or 'stat_arb' (zero-beta single-venue pairs)",
+    ),
+    stat_arb_state_json: Path = typer.Option(
+        ROOT / "data/paper/hl_stat_arb_paper/state.json",
+        help="Stat-Arb paper state.json used when --signal-source=stat_arb",
+    ),
+    allow_coins: str | None = typer.Option(
+        None,
+        help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS)",
+    ),
     targets: str | None = typer.Option(None, help="Optional override, e.g. BTC=0.10,ETH=-0.10"),
     execute_testnet: bool = typer.Option(False, help="Submit live orders to Hyperliquid TESTNET (requires env keys)"),
     simulated_equity_usd: float = typer.Option(10_000.0, help="Equity used in dry-run when no Testnet account is set"),
@@ -143,7 +190,21 @@ def main(
     ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
-    target_weights = _load_targets(state_json, targets)
+    eff_signal_source = (
+        signal_source
+        if signal_source != "metamodel"
+        else os.getenv("HL_TESTNET_SIGNAL_SOURCE", "metamodel").strip() or "metamodel"
+    )
+    target_weights = _load_targets(
+        state_json,
+        targets,
+        signal_source=eff_signal_source,
+        stat_arb_state_json=stat_arb_state_json,
+    )
+    raw_allow = allow_coins if allow_coins is not None else os.getenv("HL_TESTNET_ALLOW_COINS", "")
+    allow_set = {c.strip().upper() for c in raw_allow.split(",") if c.strip()}
+    if allow_set:
+        target_weights = {c: w for c, w in target_weights.items() if c.upper() in allow_set}
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     priv_key = os.getenv("HL_TESTNET_PRIVATE_KEY", "").strip()
 

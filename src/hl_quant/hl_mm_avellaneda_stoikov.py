@@ -3678,6 +3678,16 @@ def run_mm_paper_queue_tick(
         except Exception:
             prev_doc = {}
 
+    cal_map: dict[str, dict[str, Any]] = {}
+    cal_path = data_root / "hl_mm_calibration" / "calibration.json"
+    if cal_path.is_file():
+        try:
+            cal_loaded = json.loads(cal_path.read_text(encoding="utf-8"))
+            if isinstance(cal_loaded, dict):
+                cal_map = cal_loaded
+        except Exception:
+            cal_map = {}
+
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
     own_client = client is None and snapshots is None
     http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
@@ -3702,24 +3712,36 @@ def run_mm_paper_queue_tick(
             mid = 0.5 * (best_bid + best_ask)
             if mid <= 0.0:
                 continue
-            half_sp_bps = max(params.min_half_spread_bps, (best_ask - best_bid) / mid * 1e4 * 0.5)
+            book_half_sp_bps = (best_ask - best_bid) / mid * 1e4 * 0.5
+            cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
+            cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
+            cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
+            cal_adverse_cap = float(cal_coin.get("adverse_term_bps") or 0.0) if cal_ok else 1.0
+            half_sp_bps = max(params.min_half_spread_bps, cal_min_half, book_half_sp_bps)
             prev_s = dict(summaries.get(coin) or {})
             prev_mid = float(prev_s.get("last_mid_px") or mid)
             move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
             fills_delta = 2 if abs(move_bps) >= half_sp_bps * 0.5 else 1
-            spread_capture_bps = max(0.25, half_sp_bps - params.maker_fee_bps)
-            tick_coin_pnl = params.base_order_usd * fills_delta * (spread_capture_bps / 1e4)
+            adverse_cost_bps = min(abs(move_bps), cal_adverse_cap) if abs(move_bps) > 0.0 else 0.0
+            realized_markout_bps = half_sp_bps - params.maker_fee_bps - adverse_cost_bps
+            prev_inv_usd = float(prev_s.get("inventory_usd") or 0.0)
+            inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
+            inv_delta = -params.base_order_usd if move_bps > 0.0 else (params.base_order_usd if move_bps < 0.0 else -0.25 * prev_inv_usd)
+            new_inv_usd = max(-params.max_inventory_usd, min(params.max_inventory_usd, prev_inv_usd + inv_delta))
+            tick_coin_pnl = params.base_order_usd * fills_delta * (realized_markout_bps / 1e4) + inv_mtm_pnl
             tick_pnl_total += tick_coin_pnl
             prev_fills = int(prev_s.get("fills_count") or 0)
-            prev_mk = float(prev_s.get("vw_markout_5s_bps") or spread_capture_bps)
+            prev_mk = float(prev_s.get("vw_markout_5s_bps") or realized_markout_bps)
             new_fills = prev_fills + fills_delta
-            new_mk = ((prev_mk * prev_fills) + (spread_capture_bps * fills_delta)) / max(new_fills, 1)
+            new_mk = ((prev_mk * prev_fills) + (realized_markout_bps * fills_delta)) / max(new_fills, 1)
             summaries[coin] = {
                 "coin": coin,
                 "fills_count": new_fills,
                 "vw_markout_5s_bps": round(new_mk, 3),
                 "net_pnl_usd": round(float(prev_s.get("net_pnl_usd") or 0.0) + tick_coin_pnl, 4),
                 "avg_half_spread_bps": round(half_sp_bps, 2),
+                "inventory_usd": round(new_inv_usd, 2),
+                "calibrated_adverse_bps": round(cal_adverse_cap, 3),
                 "last_mid_px": round(mid, 6),
                 "updated_at_utc": obs_utc,
             }

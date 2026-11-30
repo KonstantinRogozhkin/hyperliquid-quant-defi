@@ -525,7 +525,14 @@ def _build_closed_deals_analytics(
                 exit_c = abs(_sf(row.get("cost_usd"), 0.0))
                 rt_c = _sf(row.get("round_trip_cost_usd"), open_cost_by_sym.get(sym, exit_c) + exit_c)
                 has_net = row.get("final_net_pnl_usd") is not None and not pd.isna(row.get("final_net_pnl_usd"))
-                net_v = _sf(row.get("final_net_pnl_usd"), 0.0) if has_net else None
+                if has_net:
+                    net_v = _sf(row.get("final_net_pnl_usd"), 0.0)
+                elif row.get("net_pnl_usd") is not None and not pd.isna(row.get("net_pnl_usd")):
+                    net_v = _sf(row.get("net_pnl_usd"), 0.0)
+                elif row.get("cum_funding_usd") is not None and not pd.isna(row.get("cum_funding_usd")):
+                    net_v = _sf(row.get("cum_funding_usd"), 0.0) + _sf(row.get("cum_basis_mtm_usd"), 0.0) - rt_c
+                else:
+                    net_v = None
                 paid_ok = bool(row.get("paid_back")) if row.get("paid_back") is not None and not pd.isna(row.get("paid_back")) else (bool(net_v is not None and net_v >= 0.0))
                 sp_closed_rows.append(
                     {
