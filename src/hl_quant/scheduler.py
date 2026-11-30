@@ -323,6 +323,8 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _attribution_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+        signal_source = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "stat_arb").strip().lower() or "stat_arb"
+        paper_subdir = "paper/hl_stat_arb_paper" if signal_source == "stat_arb" else "paper/hl_metamodel"
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_testnet_attribution.py"),
@@ -331,7 +333,7 @@ def build_job_specs() -> list[JobSpec]:
             "--mm-audit-log",
             str(data_dir / "paper/hl_mm_testnet/mm_audit.jsonl"),
             "--paper-dir",
-            str(data_dir / "paper/hl_metamodel"),
+            str(data_dir / paper_subdir),
             "--output-dir",
             str(data_dir / "paper/hl_testnet_attribution"),
         ]

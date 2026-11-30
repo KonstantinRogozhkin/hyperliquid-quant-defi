@@ -164,7 +164,7 @@ def test_hip3_paper_oracle_guard_isolated_half_sizing_and_external_streak(tmp_pa
     # 1. With allow_only_isolated=True, MU opens immediately on tick 1 via external streak at HALF notional ($2,500)
     r1 = hp.run_hip3_paper_tick(
         state_dir=tmp_path / "run_iso",
-        cfg=hp.Hip3PaperConfig(allow_only_isolated=True, slot_notional_usd=5_000.0, isolated_slot_scale=0.5),
+        cfg=hp.Hip3PaperConfig(allow_only_isolated=True, slot_notional_usd=5_000.0, isolated_slot_scale=0.5, block_off_hours_entries=False),
         now_ms=t0,
         markets=mkts,
         book_fetcher=fake_book,
@@ -195,7 +195,7 @@ def test_hip3_paper_oracle_guard_isolated_half_sizing_and_external_streak(tmp_pa
     # 3. With allow_only_isolated=False, MU is skipped cleanly
     r_no_iso = hp.run_hip3_paper_tick(
         state_dir=tmp_path / "run_cross_only",
-        cfg=hp.Hip3PaperConfig(allow_only_isolated=False),
+        cfg=hp.Hip3PaperConfig(allow_only_isolated=False, block_off_hours_entries=False),
         now_ms=t0,
         markets=mkts,
         book_fetcher=fake_book,
