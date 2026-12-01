@@ -315,8 +315,9 @@ def build_autopilot_netting_snapshot(
     opp_sign_coins: list[str] = []
     for r in report.get("per_coin") or []:
         sl_map = r.get("sleeves") or {}
-        if len(sl_map) >= 2:
-            if float(r.get("netted_offset_usd") or 0.0) > 1e-2:
+        vals = [float(v) for v in sl_map.values() if abs(float(v)) > 1e-6]
+        if len(vals) >= 2:
+            if any(v > 0.0 for v in vals) and any(v < 0.0 for v in vals):
                 opp_sign_coins.append(str(r["coin"]))
             else:
                 same_sign_coins.append(str(r["coin"]))

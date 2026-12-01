@@ -818,7 +818,10 @@ def _reconstruct_historical_sleeve_pnl(
         start_ms = int(_f(ap.get("started_at_ms")))
 
     start_cap = _f(ap.get("starting_capital_usd"), 250_000.0)
-    intervals: list[tuple[int, int, float, dict[str, float]]] = []
+    # Each interval is (t_a, t_b, eq_ref, w_map, is_closing_weights).
+    # `before_weights_json` and current `actual_weight_pct` snapshot closing weights (after interval return),
+    # so opening allocation is recovered via alloc_end / (1 + r) -> pnl = alloc_end * (r / (1 + r)).
+    intervals: list[tuple[int, int, float, dict[str, float], bool]] = []
 
     rebal_recs: list[tuple[int, dict[str, Any]]] = []
     if rebal_df is not None and not rebal_df.empty:
@@ -848,20 +851,22 @@ def _reconstruct_historical_sleeve_pnl(
             end_ms = rebal_recs[-1][0]
         bw0 = _parse_w(first_rec.get("before_weights_json"))
         if bw0 and first_ts > start_ms:
-            intervals.append((start_ms, first_ts, start_cap, bw0))
+            eq_first_rebal = _f(first_rec.get("gross_equity_usd"), start_cap)
+            intervals.append((start_ms, first_ts, eq_first_rebal, bw0, True))
         for idx, (rts, rec) in enumerate(rebal_recs):
             nxt_ts = rebal_recs[idx + 1][0] if idx + 1 < len(rebal_recs) else end_ms
             aw = _parse_w(rec.get("after_weights_json"))
             eq_a = _f(rec.get("gross_equity_usd"), start_cap)
             if aw and nxt_ts > rts:
-                intervals.append((rts, nxt_ts, eq_a, aw))
+                intervals.append((rts, nxt_ts, eq_a, aw, False))
     elif start_ms > 0 and end_ms > start_ms:
         cur_w = {
             str(s["name"]): _f(s.get("actual_weight_pct")) / 100.0
             for s in (ap.get("sleeves") or [])
             if isinstance(s, dict) and s.get("name")
         }
-        intervals.append((start_ms, end_ms, start_cap, cur_w))
+        eq_end = _f(ap.get("gross_equity_usd"), start_cap)
+        intervals.append((start_ms, end_ms, eq_end, cur_w, True))
 
     if not intervals:
         return {}
@@ -881,16 +886,21 @@ def _reconstruct_historical_sleeve_pnl(
         ts_vals = [int(v) for v in work[ts_col].tolist()]
         eq_vals = [float(v) for v in work[eq_col].tolist()]
         pnl_sum = 0.0
-        for t_a, t_b, eq_a, w_map in intervals:
+        for t_a, t_b, eq_ref, w_map, is_closing in intervals:
             w = _f(w_map.get(sname))
-            if w <= 0.0 or t_b <= t_a or eq_a <= 0.0:
+            if w <= 0.0 or t_b <= t_a or eq_ref <= 0.0:
                 continue
             idx_a = max(0, min(len(ts_vals) - 1, bisect_right(ts_vals, t_a) - 1))
             idx_b = max(0, min(len(ts_vals) - 1, bisect_right(ts_vals, t_b) - 1))
             eq_s_a = eq_vals[idx_a]
             eq_s_b = eq_vals[idx_b]
             if eq_s_a > 0.0 and eq_s_b > 0.0:
-                pnl_sum += (eq_a * w) * ((eq_s_b / eq_s_a) - 1.0)
+                r_int = (eq_s_b / eq_s_a) - 1.0
+                if is_closing:
+                    if 1.0 + r_int > 1e-6:
+                        pnl_sum += (eq_ref * w) * (r_int / (1.0 + r_int))
+                else:
+                    pnl_sum += (eq_ref * w) * r_int
         reconstructed[sname] = round(pnl_sum, 2)
 
     ys_apr = _f((ap.get("risk_telemetry") or {}).get("yield_stack_apr_pct"))
@@ -898,15 +908,23 @@ def _reconstruct_historical_sleeve_pnl(
         ys_snap = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if isinstance(ys_snap, dict):
             ys_apr = max(
-                (_f(r.get("net_apr_pct")) for r in (ys_snap.get("strategies") or []) if isinstance(r, dict) and r.get("rate_type") != "Benchmark"),
+                (
+                    _f(r.get("net_deposit_apr_pct"), _f(r.get("net_apr_pct")))
+                    for r in (ys_snap.get("strategies") or [])
+                    if isinstance(r, dict) and r.get("rate_type") != "Benchmark"
+                ),
                 default=0.0,
             )
     if ys_apr > 0.0:
         ys_pnl = 0.0
-        for t_a, t_b, eq_a, w_map in intervals:
+        for t_a, t_b, eq_ref, w_map, is_closing in intervals:
             w = _f(w_map.get("hyperevm_yield_stack"))
-            if w > 0.0 and t_b > t_a and eq_a > 0.0:
-                ys_pnl += (eq_a * w) * (ys_apr / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
+            if w > 0.0 and t_b > t_a and eq_ref > 0.0:
+                r_int = (ys_apr / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
+                if is_closing:
+                    ys_pnl += (eq_ref * w) * (r_int / (1.0 + r_int))
+                else:
+                    ys_pnl += (eq_ref * w) * r_int
         reconstructed["hyperevm_yield_stack"] = round(ys_pnl, 2)
 
     return reconstructed
@@ -940,7 +958,7 @@ def build_autopilot_attribution_payload(
             sleeve_pnl_itd["hlp_savings_reserve"] = round(hlp_yield, 2)
 
     rebal_df = _read_parquet_cached(data_root / "hl_autopilot" / "rebalances.parquet")
-    if isinstance(ap, dict):
+    if isinstance(ap, dict) and not ap.get("sleeve_pnl_backfill_v1"):
         reconstructed_pnl = _reconstruct_historical_sleeve_pnl(data_root, ap, rebal_df)
         for sname, rval in reconstructed_pnl.items():
             if abs(_f(sleeve_pnl_itd.get(sname))) < 1e-6 and abs(rval) >= 1e-6:

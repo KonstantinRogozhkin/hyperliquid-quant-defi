@@ -837,3 +837,103 @@ def test_quick_win_5_portfolio_netting_micro_alpha_and_overlap_diag(tmp_path: Pa
     assert snap["netted_offset_usd"] == pytest.approx(6_000.0)
     assert snap["multi_sleeve_coins_count"] == 2
 
+
+def test_codex_review_closing_weights_net_deposit_apr_backfill_and_overlap(tmp_path: Path) -> None:
+    from hl_quant.hl_autopilot import AutopilotConfig, run_autopilot_tick
+    from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
+
+    ts0 = 1_796_000_000_000
+    ts1 = ts0 + 10 * 24 * 3_600_000
+    ts2 = ts1 + 3_600_000
+
+    # 1. Closing-weight exactness: $100 portfolio ($50 cash + $50 sleeve doubling -> $150, closing weight = 2/3 -> PnL == $50.00)
+    # 2. HyperEVM yield snapshot uses net_deposit_apr_pct (no risk_telemetry.yield_stack_apr_pct override)
+    d1 = tmp_path / "case1"
+    _write_json(
+        d1 / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 100.0,
+            "gross_equity_usd": 150.0,
+            "net_equity_usd": 150.0,
+            "last_tick_ms": ts1,
+            "sleeve_cum_pnl_usd": {},
+            "sleeves": [
+                {"name": "stat_arb_paper", "label": "Stat-Arb", "target_weight_pct": 50.0, "actual_weight_pct": 66.6667, "allocation_usd": 100.0},
+                {"name": "hyperevm_yield_stack", "label": "HyperEVM Yield", "target_weight_pct": 10.0, "actual_weight_pct": 10.0, "allocation_usd": 15.0},
+            ],
+        },
+    )
+    _write_parquet(d1 / "hl_autopilot" / "ticks.parquet", [{"tick_ms": ts0, "equity_usd": 100.0}, {"tick_ms": ts1, "equity_usd": 150.0}])
+    _write_parquet(
+        d1 / "hl_autopilot" / "rebalances.parquet",
+        [
+            {
+                "tick_ms": ts1,
+                "reason": "weight_drift",
+                "gross_equity_usd": 150.0,
+                "turnover_usd": 50.0,
+                "cost_usd": 0.0,
+                "before_weights_json": json.dumps({"stat_arb_paper": 2.0 / 3.0, "hyperevm_yield_stack": 0.10}),
+                "after_weights_json": json.dumps({"stat_arb_paper": 0.50, "hyperevm_yield_stack": 0.10}),
+            }
+        ],
+    )
+    _write_parquet(
+        d1 / "hl_stat_arb_paper" / "ticks.parquet",
+        [{"tick_ms": ts0, "equity_usd": 100.0}, {"tick_ms": ts1, "equity_usd": 200.0}],
+    )
+    _write_json(
+        d1 / "hl_hyperevm_yield_stack" / "snapshot.json",
+        {"strategies": [{"name": "Felix USDC", "rate_type": "Supply", "net_deposit_apr_pct": 12.0}]},
+    )
+    attr1 = build_autopilot_attribution_payload(d1)
+    by_sl1 = {r["sleeve"]: r["pnl_itd_usd"] for r in attr1["sleeves"]}
+    assert by_sl1["stat_arb_paper"] == pytest.approx(50.0, abs=0.01)
+    assert by_sl1["hyperevm_yield_stack"] > 0.0
+
+    # 3. Migration flag sleeve_pnl_backfill_v1 preserves historical backfill across subsequent ticks
+    _write_json(d1 / "hl_stat_arb_paper" / "state.json", {"equity_usd": 202.0, "last_tick_ms": ts2})
+    _write_parquet(
+        d1 / "hl_stat_arb_paper" / "ticks.parquet",
+        [{"tick_ms": ts0, "equity_usd": 100.0}, {"tick_ms": ts1, "equity_usd": 200.0}, {"tick_ms": ts2, "equity_usd": 202.0}],
+    )
+    res_tick = run_autopilot_tick(
+        data_root=d1,
+        cfg=AutopilotConfig(
+            starting_capital_usd=100.0,
+            min_tick_spacing_min=1,
+            enforce_readiness_caps=False,
+            default_hlp_apr_pct=0.0,
+            default_tier0_lending_apr_pct=0.0,
+        ),
+        now_ms=ts2,
+    )
+    assert res_tick["state"]["sleeve_pnl_backfill_v1"] is True
+    assert res_tick["state"]["sleeve_cum_pnl_usd"]["stat_arb_paper"] >= 50.0
+    attr2 = build_autopilot_attribution_payload(d1)
+    by_sl2 = {r["sleeve"]: r["pnl_itd_usd"] for r in attr2["sleeves"]}
+    assert by_sl2["stat_arb_paper"] >= 50.0
+
+    # 4. Stat-Arb intra-sleeve offset (+5000/-3000 -> net +2000) + CTA (+1000) => same_sign_overlap_coins
+    d2 = tmp_path / "case2"
+    _write_json(
+        d2 / "hl_stat_arb_paper" / "state.json",
+        {
+            "equity_usd": 10_000.0,
+            "positions": {
+                "ETH_BTC": {"coin_a": "ETH", "coin_b": "BTC", "sign_a": 1.0, "notional_a_usd": 5_000.0, "notional_b_usd": 5_000.0},
+                "SOL_ETH": {"coin_a": "SOL", "coin_b": "ETH", "sign_a": 1.0, "notional_a_usd": 3_000.0, "notional_b_usd": 3_000.0},
+            },
+        },
+    )
+    snap2 = build_autopilot_netting_snapshot(
+        d2,
+        {
+            "sleeve_allocations_usd": {"stat_arb_paper": 10_000.0, "crisis_cta": 5_000.0},
+            "cta_state": {"weights": {"ETH": 0.2}},
+        },
+    )
+    assert "ETH" in snap2["same_sign_overlap_coins"]
+    assert "ETH" not in snap2["opposite_sign_overlap_coins"]
+
+
