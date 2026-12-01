@@ -23,3 +23,11 @@
 ## Safety & Security
 - Never commit `.env`, API secrets, private keys, or internal `.neira/` notes.
 - Automated order execution stays hard-pinned to `https://api.hyperliquid-testnet.xyz` (`HL_ENABLE_TESTNET_EXECUTION=false` by default) unless explicitly redesigned and approved.
+- Security policy, review invariants, severity rubric, and accepted-risk boundaries live in `SECURITY.md` and `docs/threat-model.md`.
+
+## Code & Security Review Guidelines
+- Enforce all security invariants and false-positive boundaries in `SECURITY.md` and `docs/threat-model.md` on every PR.
+- Flag any weakening of execution hard-pinning (`TESTNET_API_URL`, `require_mainnet_execution_opt_in`), risk/kill-switch or `circuit_breaker.json` latching, SIWE verification/replay/CSRF/IDOR checks (`live_desk.py`, `api/app.py`), output redaction (`sanitize_json`, `_redact_*`), container `:ro`/secret isolation (`docker-compose.dokploy.yml`), or Nginx CSP/proxy headers (`docker/nginx.conf`).
+- Preserve existing `/api/v1/*` JSON contracts and `frontend/src/types.ts` compatibility; avoid breaking field renames or silent schema drift.
+- Require focused regression tests for changes to authentication, execution, risk/circuit-breaker, scheduler/locking, deployment, or proxy configuration.
+- Treat edits to `AGENTS.md`, `SECURITY.md`, `docs/threat-model.md`, `.agents/skills/**`, and `.github/workflows/**` as security-sensitive to prevent instruction poisoning or CI bypass.
