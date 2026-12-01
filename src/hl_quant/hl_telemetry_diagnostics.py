@@ -424,13 +424,19 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
             )
 
     open_rows: list[dict[str, Any]] = []
-    raw_positions = st.get("positions")
-    if isinstance(raw_positions, dict):
+    pos_books: list[tuple[dict[str, Any] | None, str | None]] = [(st.get("positions"), None)]
+    if strategy == "micro_alpha_paper":
+        pos_books.append((st.get("settlement_positions"), "settlement_00"))
+    for raw_positions, book_sleeve in pos_books:
+        if not isinstance(raw_positions, dict):
+            continue
         for key, pos in raw_positions.items():
             if not isinstance(pos, dict):
                 continue
             pair = str(pos.get("pair") or pos.get("symbol") or pos.get("coin") or key)
-            open_ms = int(_f(pos.get("opened_ms")))
+            sleeve_tag = str(pos.get("sleeve") or book_sleeve or ("h2_bounce" if strategy == "micro_alpha_paper" else ""))
+            legs = [f"{pair}:{sleeve_tag}"] if sleeve_tag else [pair]
+            open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms")))
             notional = abs(
                 _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("hl_notional_usd"))
             )
@@ -439,7 +445,7 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
                     "strategy": strategy,
                     "status": "open",
                     "pair": pair,
-                    "legs": [pair],
+                    "legs": legs,
                     "opened_at": str(pos.get("opened_at_utc") or _fmt_utc(open_ms) or ""),
                     "opened_at_ms": open_ms if open_ms > 0 else None,
                     "closed_at": None,
@@ -703,6 +709,8 @@ def _compute_lookthrough_metrics(
             cta_w = ((ap.get("cta_state") or {}).get("weights") or {}) if isinstance(ap.get("cta_state"), dict) else {}
             btc_w = _f(cta_w.get("BTC"))
             net_beta_sum += wt * btc_w
+            cta_gross = min(1.0, sum(abs(_f(w)) for w in cta_w.values()))
+            idle_cash_usd += alloc * max(0.0, 1.0 - cta_gross)
             continue
 
         s_doc = sleeve_docs.get(sname)
@@ -1122,10 +1130,16 @@ def build_metrics_diagnostics_bundle(
                 "deployed_notional_usd": round(locked, 2),
                 "idle_cash_usd": round(free_cash, 2),
             }
-            if funding > 0.0:
-                strategy_ratios.setdefault(strat, {})["cost_to_alpha_ratio"] = round(costs / funding, 4)
-            elif costs > 0.0:
-                strategy_ratios.setdefault(strat, {})["cost_to_alpha_ratio"] = round(costs, 4)
+            gross_alpha = (
+                funding
+                + _f(st.get("cum_pair_pnl_usd"))
+                + _f(st.get("cum_hlp_yield_usd"))
+                + _f(st.get("cum_collateral_yield_usd"))
+                + _f(st.get("cum_bounce_pnl_usd"))
+                + _f(st.get("cum_mtm_usd"))
+            )
+            if gross_alpha > 0.0:
+                strategy_ratios.setdefault(strat, {})["cost_to_alpha_ratio"] = round(costs / gross_alpha, 4)
 
         closed_rows, _ = _extract_strategy_trades(data_root, strat)
         if closed_rows:

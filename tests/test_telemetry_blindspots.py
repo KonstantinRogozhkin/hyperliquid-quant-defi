@@ -541,8 +541,8 @@ def test_review_regression_fixes(tmp_path: Path) -> None:
         }
     }
     attr = build_autopilot_attribution_payload(tmp_path, analytics=analytics_mock)
-    # 89% * 10% = 8.9% look-through idle cash (not ~71%)
-    assert attr["lookthrough"]["lookthrough_idle_cash_pct"] == 8.9
+    # 89% * 10% (spot_perp) + 11% * 100% (flat CTA) = 19.9% look-through idle cash
+    assert attr["lookthrough"]["lookthrough_idle_cash_pct"] == 19.9
     # 89% * 0.25 = 0.2225 net BTC beta from market_exposure["BTC"]["rows"]
     assert attr["lookthrough"]["net_btc_beta"] == 0.2225
 
@@ -571,7 +571,24 @@ def test_review_regression_fixes(tmp_path: Path) -> None:
     assert tr_bo["count"] == 1
     assert tr_bo["trades"][0]["entry_spread_apr"] == 12.0
 
+    _write_json(
+        tmp_path / "hl_micro_alpha_paper" / "state.json",
+        {
+            "equity_usd": 25_000.0,
+            "positions": {},
+            "settlement_positions": {"ETH": {"coin": "ETH", "notional_usd": 4_000.0, "settle_hour_ms": ts0}},
+        },
+    )
+    tr_ma_open = build_trades_payload(tmp_path, strategy="micro_alpha_paper", status="open")
+    assert tr_ma_open["count"] == 1
+    assert tr_ma_open["trades"][0]["legs"] == ["ETH:settlement_00"]
+
+    _write_json(
+        tmp_path / "hl_stat_arb_paper" / "state.json",
+        {"equity_usd": 50_975.0, "cum_pair_pnl_usd": 1_000.0, "cum_funding_usd": 0.0, "cum_costs_usd": 25.0},
+    )
     bundle = build_metrics_diagnostics_bundle(tmp_path, analytics=analytics_mock)
+    assert bundle["strategy_ratios"]["stat_arb_paper"]["cost_to_alpha_ratio"] == 0.025
     assert bundle["sleeve_stats"]["crisis_cta"]["equity_usd"] == 11_000.0
     assert bundle["hlp_hedge_metrics"]["hedge_ratio_pct"] == 80.0
     assert bundle["hlp_hedge_metrics"]["residual_delta_usd"] == -200.0
