@@ -144,6 +144,10 @@ def main(
         None,
         help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS or 'BTC,ETH,SOL,HYPE'; '*'/'ALL' disables)",
     ),
+    blocked_coins: str | None = typer.Option(
+        None,
+        help="Comma-separated coins blocked from new entries (default: HL_TESTNET_BLOCKED_COINS or 'WLFI'; 'NONE'/'-' disables)",
+    ),
     targets: str | None = typer.Option(None, help="Optional override, e.g. BTC=0.10,ETH=-0.10"),
     execute_testnet: bool = typer.Option(False, help="Submit live orders to Hyperliquid TESTNET (requires env keys)"),
     simulated_equity_usd: float = typer.Option(10_000.0, help="Equity used in dry-run when no Testnet account is set"),
@@ -189,7 +193,7 @@ def main(
     ),
     min_entry_day_vol_usd: float | None = typer.Option(
         None,
-        help="Min 24h notional volume (USD) required for new entries (default: HL_TESTNET_MIN_ENTRY_DAY_VOL_USD or 15000000.0; 0 disables)",
+        help="Min 24h notional volume (USD) required for new entries (default: HL_TESTNET_MIN_ENTRY_DAY_VOL_USD or 50000000.0; 0 disables)",
     ),
     min_entry_oi_usd: float | None = typer.Option(
         None,
@@ -300,7 +304,7 @@ def main(
     eff_min_day_vol = (
         min_entry_day_vol_usd
         if min_entry_day_vol_usd is not None
-        else _env_float("HL_TESTNET_MIN_ENTRY_DAY_VOL_USD", 15_000_000.0)
+        else _env_float("HL_TESTNET_MIN_ENTRY_DAY_VOL_USD", 50_000_000.0)
     )
     eff_min_oi = (
         min_entry_oi_usd
@@ -316,6 +320,15 @@ def main(
         max_post_trade_net_delta_pct
         if max_post_trade_net_delta_pct is not None
         else _env_float("HL_TESTNET_MAX_POST_TRADE_NET_DELTA_PCT", 3.0)
+    )
+
+    raw_blocked = blocked_coins if blocked_coins is not None else os.getenv("HL_TESTNET_BLOCKED_COINS", "")
+    if not raw_blocked.strip():
+        raw_blocked = "WLFI"
+    eff_blocked_coins = tuple(
+        c.strip().upper()
+        for c in raw_blocked.split(",")
+        if c.strip() and c.strip().upper() not in {"NONE", "-", "OFF"}
     )
 
     limits = ex.RiskLimits(
@@ -336,6 +349,7 @@ def main(
         min_entry_oi_usd=eff_min_oi,
         max_coin_unrealized_loss_pct_equity=eff_coin_sl_pct,
         max_post_trade_net_delta_pct=eff_net_delta_pct,
+        blocked_coins=eff_blocked_coins,
     )
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)

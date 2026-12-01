@@ -45,6 +45,7 @@ def main(
     require_growth_mode: bool = typer.Option(True, help="Only enter pairs where both legs are in Growth Mode"),
     use_taker_fees: bool = typer.Option(False, help="Use taker fees instead of 0.30 bps Growth Mode maker fees"),
     basis_mean_reversion_weight: float = typer.Option(0.25, help="Weight on favorable mark-capped basis in ranking"),
+    idle_cash_lending_apr_pct: float = typer.Option(5.5, help="Tier-0 USDC lending sweep APR (%) on idle free cash"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
@@ -68,6 +69,7 @@ def main(
         require_growth_mode=require_growth_mode,
         use_taker_fees=use_taker_fees,
         basis_mean_reversion_weight=basis_mean_reversion_weight,
+        idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
         min_streak_spacing_hours=0.40,
         min_tick_interval_ms=1_200_000,
     )

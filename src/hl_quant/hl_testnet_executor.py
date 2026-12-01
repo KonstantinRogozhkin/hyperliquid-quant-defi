@@ -2059,8 +2059,13 @@ def toxic_asset_blocked_coins(
     *,
     funding_apr_by_coin: dict[str, float] | None = None,
 ) -> set[str]:
-    """Coins whose funding, premium, 24h volume, or OI breach toxic-asset entry thresholds."""
+    """Coins in ``limits.blocked_coins`` or breaching toxic-asset entry thresholds."""
     out: set[str] = set()
+    coin_list = list(coins)
+    blocked_upper = {str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()}
+    for coin in coin_list:
+        if str(coin).strip().upper() in blocked_upper:
+            out.add(coin)
     max_fund = float(limits.max_abs_funding_apr_pct or 0.0)
     max_prem = float(limits.max_abs_premium_bps or 0.0)
     min_vol = float(limits.min_entry_day_vol_usd or 0.0)
@@ -2069,7 +2074,9 @@ def toxic_asset_blocked_coins(
         return out
     ctxs = asset_ctxs or {}
     f_map = funding_apr_by_coin or {}
-    for coin in coins:
+    for coin in coin_list:
+        if coin in out:
+            continue
         ctx = ctxs.get(coin)
         if max_fund > 0.0:
             raw_f = f_map.get(coin)

@@ -47,6 +47,8 @@ class MicroAlphaPaperConfig:
     bounce_slot_notional_usd: float = 3_500.0
     settlement_min_oi_usd: float = 10_000_000.0
     settlement_min_capture_5m_bps: float = 5.0
+    settlement_liquid_1m_coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "kPEPE", "HYPE")
+    settlement_entry_lead_sec: int = 45
     maker_fee_bps: float = 1.5
     h2_min_wall_usd: float = 25_000_000.0
     h2_max_wall_dist_pct: float = 3.0
@@ -470,15 +472,22 @@ def run_micro_alpha_paper_tick(
 
     if not exit_only and fresh_snapshot:
         settle_hour_ms = (ts_ms // 3_600_000) * 3_600_000
-        qual_micro = [
-            r
-            for r in funding_micro
-            if _f(r.get("open_interest_usd")) >= cfg.settlement_min_oi_usd
-            and _f(r.get("net_capture_5m_bps")) >= cfg.settlement_min_capture_5m_bps
-            and _f(r.get("mark_px")) > 0.0
-        ]
-        qual_micro.sort(key=lambda r: -_f(r.get("net_capture_5m_bps")))
-        for r in qual_micro[: cfg.max_slots]:
+        liquid_1m_coins = {str(c).strip().upper() for c in cfg.settlement_liquid_1m_coins}
+        qual_micro: list[tuple[float, int, dict[str, Any]]] = []
+        for r in funding_micro:
+            if _f(r.get("open_interest_usd")) < cfg.settlement_min_oi_usd or _f(r.get("mark_px")) <= 0.0:
+                continue
+            coin = str(r.get("coin") or "").strip().upper()
+            cap_1m = _f(r.get("net_capture_1m_bps"))
+            cap_5m = _f(r.get("net_capture_5m_bps"))
+            if coin in liquid_1m_coins and cap_1m >= cfg.settlement_min_capture_5m_bps:
+                selected_cap, exit_horizon_min = cap_1m, 1
+            else:
+                selected_cap, exit_horizon_min = cap_5m, 5
+            if selected_cap >= cfg.settlement_min_capture_5m_bps:
+                qual_micro.append((selected_cap, exit_horizon_min, r))
+        qual_micro.sort(key=lambda item: -item[0])
+        for selected_cap, exit_horizon_min, r in qual_micro[: cfg.max_slots]:
             coin = str(r.get("coin") or "").strip().upper()
             if not coin or coin in settlement_positions:
                 continue
@@ -499,6 +508,8 @@ def run_micro_alpha_paper_tick(
                 "opened_ms": ts_ms,
                 "opened_snap_ms": snap_obs_ms,
                 "settlement_hour_ms": settle_hour_ms,
+                "exit_horizon_min": exit_horizon_min,
+                "entry_lead_sec": cfg.settlement_entry_lead_sec,
             }
             seen_settlements.append(dedup_key)
             seen_settlement_set.add(dedup_key)
@@ -513,7 +524,9 @@ def run_micro_alpha_paper_tick(
                     "price": entry_px,
                     "cost_usd": round(entry_fee, 4),
                     "net_pnl_usd": round(-entry_fee, 4),
-                    "reason": f"signal_oi>=$10M_hist5m({ _f(r.get('net_capture_5m_bps')):.2f}bps)",
+                    "exit_horizon_min": exit_horizon_min,
+                    "entry_lead_sec": cfg.settlement_entry_lead_sec,
+                    "reason": f"signal_oi>=$10M_hist{exit_horizon_min}m({selected_cap:.2f}bps)",
                 }
             )
 

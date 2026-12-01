@@ -64,6 +64,7 @@ def main(
     enable_basis_carry_combo: bool = typer.Option(True, help="Enable H1 Basis+Carry immediate entry mode"),
     min_other_oi_usd: float = typer.Option(2_000_000.0, help="Minimum OI floor on other DEX leg (USD)"),
     use_hl_maker_fee: bool = typer.Option(True, help="Price HL leg at passive ALO 1.5 bps maker fee"),
+    idle_cash_lending_apr_pct: float = typer.Option(5.5, help="Tier-0 USDC lending sweep APR (%) on idle free cash"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -92,6 +93,7 @@ def main(
         funding_mean_reversion_discount=0.35,
         min_other_oi_usd=min_other_oi_usd,
         use_hl_maker_fee=use_hl_maker_fee,
+        idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
         min_streak_spacing_hours=0.40,
         min_tick_interval_ms=1_200_000,
     )
