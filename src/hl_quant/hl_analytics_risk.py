@@ -2269,7 +2269,11 @@ def compute_strategy_readiness_and_capacity(
             elif _f(row.get("share_price_net"), 1.0) >= 1.0:
                 payback_score = 75.0
         else:
-            carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_hlp_yield_usd"))
+            carry = (
+                _f(st.get("cum_funding_usd"))
+                + _f(st.get("cum_hlp_yield_usd"))
+                + _f(st.get("cum_collateral_yield_usd"))
+            )
             costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
             if costs > 0.0:
                 payback_score = _linear_score(carry / costs, 0.25, 1.5)

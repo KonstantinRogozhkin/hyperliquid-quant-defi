@@ -1123,7 +1123,12 @@ def render_prometheus_metrics(
             return_pct=ret,
             net_return_pct=net_r,
             net_pnl_usd=_lb_net_pnl_usd("spot_perp", sc, eq),
-            funding_pnl_usd=round((_num(sp.get("cum_funding_usd")) or 0.0) + (_num(sp.get("cum_hlp_yield_usd")) or 0.0), 4),
+            funding_pnl_usd=round(
+                (_num(sp.get("cum_funding_usd")) or 0.0)
+                + (_num(sp.get("cum_hlp_yield_usd")) or 0.0)
+                + (_num(sp.get("cum_collateral_yield_usd")) or 0.0),
+                4,
+            ),
             costs_usd=_num(sp.get("cum_costs_usd")) or 0.0,
             live_apr_pct=_num(sp.get("blended_portfolio_apr_pct")) or 0.0,
             open_positions=pos_cnt,

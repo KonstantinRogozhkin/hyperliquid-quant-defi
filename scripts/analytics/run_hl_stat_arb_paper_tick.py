@@ -29,6 +29,7 @@ def main(
     min_half_life_hours: float = typer.Option(2.0, help="Minimum OU AR(1) mean-reversion half-life (hours)"),
     max_half_life_hours: float = typer.Option(48.0, help="Maximum OU AR(1) mean-reversion half-life (hours)"),
     max_funding_drag_share: float = typer.Option(0.30, help="Max fraction of expected convergence PnL eaten by negative funding"),
+    one_way_cost_bps: float = typer.Option(2.0, help="One-way execution cost bps (passive HyperCore ALO 1.5 bps + slip)"),
 ) -> None:
     cfg = sa.StatArbPaperConfig(
         max_entry_z=max_entry_z,
@@ -37,6 +38,7 @@ def main(
         min_half_life_hours=min_half_life_hours,
         max_half_life_hours=max_half_life_hours,
         max_funding_drag_share=max_funding_drag_share,
+        one_way_cost_bps=one_way_cost_bps,
     )
     with httpx.Client(timeout=20.0) as client:
         res = sa.run_stat_arb_paper_tick(client, state_dir=state_dir, cfg=cfg)
