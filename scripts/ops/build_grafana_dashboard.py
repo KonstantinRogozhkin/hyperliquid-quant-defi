@@ -50,6 +50,7 @@ def _stat(
     w: int,
     h: int = 4,
     *,
+    description: str | None = None,
     unit: str | None = None,
     decimals: int | None = None,
     mappings: list[dict[str, Any]] | None = None,
@@ -65,7 +66,7 @@ def _stat(
         defaults["mappings"] = mappings
     if thresholds:
         defaults["thresholds"] = {"mode": "absolute", "steps": thresholds}
-    return {
+    panel: dict[str, Any] = {
         "id": pid,
         "type": "stat",
         "title": title,
@@ -82,6 +83,9 @@ def _stat(
         },
         "fieldConfig": {"defaults": defaults, "overrides": []},
     }
+    if description:
+        panel["description"] = description
+    return panel
 
 
 def _row(pid: int, title: str, y: int) -> dict[str, Any]:
@@ -151,6 +155,7 @@ def _bargauge(
     w: int,
     h: int = 7,
     *,
+    description: str | None = None,
     unit: str | None = None,
     thresholds: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -159,7 +164,7 @@ def _bargauge(
         defaults["unit"] = unit
     if thresholds:
         defaults["thresholds"] = {"mode": "absolute", "steps": thresholds}
-    return {
+    panel: dict[str, Any] = {
         "id": pid,
         "type": "bargauge",
         "title": title,
@@ -174,6 +179,9 @@ def _bargauge(
         },
         "fieldConfig": {"defaults": defaults, "overrides": []},
     }
+    if description:
+        panel["description"] = description
+    return panel
 
 
 def _override(field_name: str, props: list[dict[str, Any]]) -> dict[str, Any]:
@@ -325,6 +333,99 @@ def _strategy_leaderboard_table(
     }
 
 
+PANEL_RU_DESCRIPTIONS: dict[str, str] = {
+    "Worker Status": "Показывает, жив ли фоновый воркер планировщика: UP — пульс свежий (<=5 мин), DOWN — воркер остановлен или завис.",
+    "Heartbeat Age": "Сколько секунд прошло с последнего сигнала жизни воркера. Норма — до 60 сек; выше 300 сек срабатывает алерт.",
+    "Healthy Jobs": "Доля активных фоновых задач, которые завершились без ошибок и не зависли.",
+    "Failed Jobs": "Количество задач планировщика, завершившихся с ошибкой на последнем запуске. В идеале — 0.",
+    "Testnet Last Cycle": "Статус последнего цикла исполнения ордеров на Testnet (OK или ERROR/остановлен).",
+    "NAV Guard Active": "Сработал ли защитный ограничитель скачков капитала (NAV Sanity Guard), который блокирует аномальные переоценки и новые входы.",
+    "Open Positions (Core)": "Общее число открытых позиций/пар по основным капитальным стратегиям портфеля (без учёта песочницы).",
+    "HLP Vault TVL": "Текущий объём средств (TVL) в основном пуле ликвидности Hyperliquid HLP.",
+    "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard": "Сводная таблица всех основных стратегий: капитал, доходность, чистый PnL, текущая годовая ставка (Live APR), число позиций, плечо и просадка.",
+    "Core Portfolio — Normalized NAV Share Price ($1.00 = Inception)": "Динамика цены пая каждой основной стратегии от старта $1.00. Позволяет напрямую сравнивать доходность стратегий с разным капиталом.",
+    "Cumulative Return % — Core Strategies vs Crypto & Gold Benchmarks (1Y)": "Накопленная доходность основных стратегий в процентах в сравнении с простым удержанием BTC, ETH, HYPE и золота (PAXG).",
+    "Autopilot Gross Equity": "Полный капитал мастер-портфеля Neutral Autopilot до вычета комиссий за управление и успех.",
+    "Autopilot Net (HWM)": "Чистый капитал мастер-портфеля после вычета комиссий (с учётом High-Water Mark — комиссия за успех берётся только выше исторического пика).",
+    "Autopilot Leverage": "Суммарное валовое плечо мастер-портфеля с учётом всех вложенных стратегий.",
+    "Max Drift (Deadband 3%)": "Максимальное отклонение фактического веса стратегии от целевого. Ребаланс запускается, когда отклонение превышает порог 3%.",
+    "CTA Sleeve % (Cap <=5%)": "Фактическая доля направленного трендового слива Crisis-Alpha CTA в мастер-портфеле (жёсткий лимит — не выше 5%).",
+    "Net Directional Exposure": "Чистая направленная позиция портфеля (лонг минус шорт) в % от капитала. Для рыночно-нейтрального портфеля должна быть близка к 0%.",
+    "Autopilot Sleeve Allocations — Target vs Actual vs Deadband Drift": "Сравнение целевых и фактических весов каждого слива в Autopilot, их отклонений (Drift %) и суммы в долларах.",
+    "Crisis-Alpha CTA Sleeve — Multi-Horizon TSMOM Signals & Weights": "Текущие трендовые сигналы (TSMOM) и веса в долларах/процентах по активам внутри защитного слива Crisis-Alpha CTA.",
+    "Spot+Perp Equity": "Текущий капитал бумажного портфеля Spot+Perp (+резерв HLP).",
+    "Spot+Perp Blended APR": "Текущая взвешенная годовая доходность Spot+Perp с учётом заработка от фандинга и резерва в HLP.",
+    "10% HLP Reserve": "Сумма резервных средств внутри Spot+Perp, размещённая в HLP под базовую доходность.",
+    "Spot+Perp Net Delta %": "Остаточный перекос между спотом и перпом в стратегии Spot+Perp. В норме около 0% (полный хедж).",
+    "Spot+Perp Min Liq Dist": "Запас хода цены до ближайшей ликвидации короткой перп-ноги в процентах. Чем больше — тем безопаснее.",
+    "HIP-3 Margin Utilization": "Какая доля капитала стратегии HIP-3 сейчас заблокирована в марже открытых позиций.",
+    "Capital-Weighted Live Carry APR % vs Open-Pair Spread APR — Spot+Perp, HIP-3 & Cross-DEX": "Сравнение реальной годовой доходности на весь капитал с доходностью только по открытым парам.",
+    "Carry PnL Attribution — Cumulative Funding vs Basis MTM vs Costs (USD)": "Из чего сложился результат carry-стратегий: накопленный фандинг, переоценка базиса и уплаченные комиссии.",
+    "Open HyperCore Spot+Perp Carry Positions": "Список открытых пар Spot+Perp с размером позиции, текущей ставкой APR, плечом и нереализованным PnL.",
+    "HIP-3 Oracle Divergence (bps) — Active & Watchlist Pairs (Guard: 15 / 35 bps)": "Расхождение цен оракулов между билдерами HIP-3 в базисных пунктах. Защита блокирует вход >15 bps и закрывает >35 bps.",
+    "Testnet Equity & High-Water Mark (USD)": "Динамика баланса живого аккаунта Testnet и его исторического максимума (HWM).",
+    "Live Drawdown vs HWM": "Текущая просадка Testnet от исторического пика капитала в процентах.",
+    "Orphan Notional (no 2-sided book)": "Объём зависших («сиротских») позиций на Testnet без парного хеджа, требующих принудительного закрытия.",
+    "Testnet Net PnL": "Чистая прибыль/убыток тестового исполнителя за всё время после комиссий.",
+    "ALO Fill Rate": "Доля лимитных ALO-ордеров (Post-Only), которые успешно исполнились без отклонения за пересечение стакана.",
+    "Maker Share": "Доля сделок на Testnet, исполненных как мейкер (с минимальной или отрицательной комиссией).",
+    "VW Markout (bps)": "Средневзвешенный маркаут после сделки в базисных пунктах: плюс означает, что цена пошла в нашу пользу; минус — токсичный поток.",
+    "Min Liq Distance": "Минимальное расстояние до ликвидации среди всех открытых позиций на Testnet.",
+    "API Reqs / $ Vol": "Количество API-запросов на каждый доллар проторгованного объёма. Помогает контролировать лимиты биржи.",
+    "Skipped Unquoted": "Сколько монет было пропущено при котировании из-за отсутствия ликвидности или сработавших фильтров.",
+    "Testnet Per-Coin Positions, Net PnL, Maker %, Liq Distance & ADL Rank": "Детальная таблица по каждой монете на Testnet: размер позиции, PnL, доля мейкера, дистанция до ликвидации и риск автоделевериджинга (ADL).",
+    "HLP Benchmark APR": "Текущая годовая доходность пассивного вложения в пул HLP на Hyperliquid (базовый ориентир для всех стратегий).",
+    "Best Composable Loop": "Лучшая чистая доходность (APR) среди дельта-нейтральных цепочек на HyperEVM (LST + лендинг + шорт перп / Boros).",
+    "HLP All-Time MM PnL": "Совокупный исторический результат маркет-мейкинга пула HLP на Hyperliquid.",
+    "Boros Active HL Markets": "Число активных рынков фиксированной ставки фандинга Hyperliquid на протоколе Pendle Boros.",
+    "USDT0 Peg Discount (bps)": "Отклонение курса USDT0 от $1 на HyperEVM в базисных пунктах. Помогает ловить дисконт при входе и выходе.",
+    "L1Read Max Drift (bps)": "Максимальная задержка/рассинхронизация цен между HyperCore (L1) и HyperEVM (L1Read precompile) в bps.",
+    "HLP APR vs Best HyperEVM Composable Yield Stack (%)": "Сравнение доходности пассивного HLP и лучшей стратегии HyperEVM Yield Stack во времени.",
+    "Pendle Boros — Live Fixed-Funding Bid APR vs Floating Spread": "Таблица рынков Pendle Boros: фиксированная ставка покупателя (Bid APR), текущий плавающий фандинг и разница (спред).",
+    "H2 Whale Liquidation Walls (0–5% from Mark, USD)": "Объём крупных кластеров ликвидаций (стен) в пределах 0–5% от текущей цены, от которых работает стратегия отскока H2.",
+    "Avellaneda-Stoikov Empirical Kappa (/bp) & R²": "Откалиброванная плотность потока заявок (kappa) и качество подгонки модели (R²) по монетам для маркет-мейкера.",
+    "AS-MM Latency p50": "Медианная задержка расчёта котировок маркет-мейкера в микросекундах.",
+    "AS-MM Latency p99": "99-й перцентиль задержки расчёта котировок маркет-мейкера в микросекундах (хвостовые тормоза).",
+    "AS-MM Throughput": "Пропускная способность движка маркет-мейкера (тиков в секунду).",
+    "HIP-3 24h Builder Vol": "Суточный объём торгов на рынках билдеров HIP-3 в долларах.",
+    "5-DEX Top Spread APR": "Максимальный годовой спред фандинга, найденный сканером между Hyperliquid и 4 другими DEX/CEX.",
+    "Spot+Perp L2 Eligible": "Сколько пар Spot+Perp прямо сейчас проходят все фильтры ликвидности и проскальзывания стакана (L2).",
+    "All 16 UTC Worker Jobs — Live Status, Runs & Duration": "Таблица всех фоновых задач воркера: расписание, статус последнего прогона, число успехов/ошибок и длительность.",
+    "Artifact Freshness Age (min · Intraday)": "Возраст выходных файлов (артефактов) в минутах. Красный цвет — данные устарели дольше допустимого SLA.",
+    "Autopilot Breakeven Gap": "Сколько долларов ещё нужно заработать портфелю, чтобы полностью окупить все затраты на вход и выход (Payback).",
+    "Autopilot Net Carry ($/day)": "Текущая скорость чистого ежедневного заработка портфеля ($/день) после комиссий.",
+    "Autopilot HLP Reserve": "Суммарный капитал в резерве HLP по данным модуля Payback.",
+    "Mainnet Go-Live Readiness": "Интегральная оценка готовности к переходу на реальный Mainnet (0–100%) по объективным критериям стабильности и окупаемости.",
+    "Net Carry Velocity by Core Strategy ($/day)": "Дневная скорость чистого заработка в долларах по каждой основной стратегии.",
+    "Entry + Exit Fee Budget Recovered (% · Core)": "Какой процент комиссий за вход и выход уже окупился заработанным фандингом/доходностью (100% = полная окупаемость).",
+    "Experiments & R&D Sandbox — Isolated Leaderboard (0% Weight in Capital Autopilot)": "Таблица экспериментальных стратегий с 0% весом в Autopilot (Metamodel, Live Testnet ALO, Paper MM Queue).",
+    "Experimental Open Positions": "Количество открытых позиций в экспериментальных/тестовых стратегиях.",
+    "Experiments & Sandbox — Normalized NAV Share Price ($1.00 = Inception)": "Цена пая экспериментальных стратегий (от $1.00) для оценки R&D без влияния на основной капитал.",
+    "Experiments & Sandbox — Cumulative Return %": "Накопленная доходность экспериментальных стратегий в процентах.",
+    # New Row 11 & 12 widgets
+    "Look-Through Idle Cash (0%)": "Реальная доля денег по всему портфелю (включая кэш внутри стратегий), которая прямо сейчас лежит мёртвым грузом под 0%.",
+    "Look-Through HLP Share": "Сквозная доля капитала в HLP по всему портфелю: мастер-резерв Autopilot плюс внутренний HLP внутри Spot+Perp.",
+    "Expected Blended Net APR": "Расчётная взвешенная чистая годовая доходность всего портфеля прямо сейчас с учётом фактической загрузки денег.",
+    "Portfolio Net BTC Beta": "Сквозная чувствительность всего портфеля к движению цены BTC. Для нейтрального портфеля должна быть близка к 0.",
+    "Autopilot Cum. Turnover ($)": "Накопленный оборот ребалансировок мастер-портфеля в долларах (показывает, сколько капитала перекладывалось).",
+    "HLP Delta-Hedge Ratio": "Какой процент направленной дельты пула HLP фактически перекрыт перп-хеджем (100% = полный хедж).",
+    "Воронка отказов по гейтам (Gate Rejections)": "Сколько перспективных сигналов было отсеяно фильтрами и по какой причине (проскальзывание, база, стабильность, лимит маржи).",
+    "Причины закрытия сделок (Trade Exits)": "Статистика причин закрытия позиций (переворот спреда, падение APR ниже порога, стоп-лосс, таймаут). Помогает выявить преждевременные выходы.",
+    "P&L Bridge по сливам Autopilot ($)": "Вклад каждой отдельной стратегии в итоговый долларовый результат мастер-портфеля Autopilot (кто заработал, а кто проел прибыль).",
+    "Медианное время удержания сделок (p50, часы)": "Медианная длительность удержания закрытых сделок в часах. Слишком короткое время (<6ч) говорит о лишнем дёргании (whipsaw) и сливе на комиссиях.",
+    "A-S MM v3 — Разложение PnL ($)": "Разбивка результата маркет-мейкера на 5 частей: заработок на спреде, потери на токсичном потоке, переоценка инвентаря, комиссии мейкера и фандинг.",
+    "A-S MM v3 — Кривая маркаута (1s–60s, bps)": "Поведение цены после исполнения котировок на горизонтах от 1 до 60 секунд. Отличает быстрый шум стакана от реального токсичного потока.",
+    "MM Calibration Non-Zero Max Depth (bps)": "Максимальная глубина стакана (bps), где калибровка нашла реальные сделки. Значение 0 означает сбой калибровки (как на HYPE).",
+    "HyperEVM Yield Stack — Net APR по пулам (%)": "Чистая доходность по каждому конкретному пулу и протоколу HyperEVM (с учётом типа ставки — фиксированная Boros или плавающая).",
+    "Воронка исполнения ордеров (Execution Funnel)": "Путь каждого ордера на бирже: отправлено, отклонено ALO (пересечение), отменено по таймауту, исполнено полностью.",
+    "Запас маржи по биржам (%)": "Сколько свободного запаса маржи (%) осталось на каждой подключённой бирже (HL, Binance, Bybit, OKX, Lighter, Extended).",
+    "Micro-Alpha Net Capture 5m (bps)": "Средний чистый захват движения через 5 минут после часового расчёта (:00 settlement) в базисных пунктах.",
+    "HLP Residual Delta ($)": "Неперекрытый остаток направленного риска HLP в долларах после учёта дельта-хеджа.",
+    "HyperEVM RPC Latency p95 (ms)": "95-й перцентиль времени отклика RPC-узла HyperEVM в миллисекундах. Выше 150 мс — риск проскальзывания и устаревания данных.",
+    "Tracking Error — Missed Fills (bps)": "Потери живого исполнения на Testnet относительно бумажной модели из-за пропущенных заливок (missed fills) в bps.",
+}
+
+
 def build_dashboard() -> dict[str, Any]:
     panels: list[dict[str, Any]] = []
     pid = 0
@@ -447,8 +548,8 @@ def build_dashboard() -> dict[str, Any]:
         _strategy_leaderboard_table(
             next_id(),
             "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
-            "Core capital-allocated sleeves across Neutral Autopilot, HyperCore Spot+Perp (+10% HLP), Stat-Arb, CEX-DEX, Cross-DEX v2, HIP-3 Split-Margin, and HLP Benchmark. Zero-weight experimental sleeves (Metamodel, Live Testnet ALO, MM Queue) are isolated in Row 10 below.",
-            "Master Vault|Market Neutral|Benchmark",
+            "Core capital-allocated sleeves across Neutral Autopilot, HyperCore Spot+Perp (+10% HLP), Stat-Arb, CEX-DEX, Cross-DEX v2, HIP-3 Split-Margin, Boros, Micro-Alpha, Crisis-CTA, and HLP Benchmark.",
+            "Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark",
             0,
             6,
             24,
@@ -461,7 +562,7 @@ def build_dashboard() -> dict[str, Any]:
             next_id(),
             "Core Portfolio — Normalized NAV Share Price ($1.00 = Inception)",
             [
-                _target("A", 'hl_strategy_share_price{category=~"Master Vault|Market Neutral"}', legend="{{strategy}} ({{category}})"),
+                _target("A", 'hl_strategy_share_price{category=~"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA"}', legend="{{strategy}} ({{category}})"),
             ],
             0,
             15,
@@ -476,7 +577,7 @@ def build_dashboard() -> dict[str, Any]:
             next_id(),
             "Cumulative Return % — Core Strategies vs Crypto & Gold Benchmarks (1Y)",
             [
-                _target("A", 'hl_strategy_return_pct{category=~"Master Vault|Market Neutral"}', legend="{{strategy}}"),
+                _target("A", 'hl_strategy_return_pct{category=~"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA"}', legend="{{strategy}}"),
                 _target("B", "hl_benchmark_return_pct", legend="Benchmark {{asset}} (1Y)"),
             ],
             12,
@@ -487,6 +588,7 @@ def build_dashboard() -> dict[str, Any]:
             decimals=2,
         )
     )
+
 
     # =========================================================================
     # ROW 3: Neutral Autopilot Master Vault & Crisis-Alpha CTA (y=23..35)
@@ -543,6 +645,7 @@ def build_dashboard() -> dict[str, Any]:
             decimals=2,
         )
     )
+
     panels.append(
         {
             "id": next_id(),
@@ -1356,6 +1459,273 @@ def build_dashboard() -> dict[str, Any]:
             decimals=2,
         )
     )
+
+    # =========================================================================
+    # ROW 11: Signal Funnel, Trade Exits & Look-Through Allocation (y=129..147)
+    # =========================================================================
+    panels.append(
+        _row(
+            next_id(),
+            "11. Воронка сигналов, причины выходов и сквозная аллокация (Look-Through)",
+            129,
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Look-Through Idle Cash (0%)",
+            "hl_portfolio_lookthrough_idle_cash_pct",
+            0,
+            130,
+            4,
+            unit="percent",
+            decimals=2,
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 15.0}, {"color": "red", "value": 30.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Look-Through HLP Share",
+            "hl_portfolio_lookthrough_hlp_pct",
+            4,
+            130,
+            4,
+            unit="percent",
+            decimals=2,
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Expected Blended Net APR",
+            "hl_portfolio_expected_blended_net_apr_pct",
+            8,
+            130,
+            4,
+            unit="percent",
+            decimals=2,
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 5.0}, {"color": "green", "value": 10.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Portfolio Net BTC Beta",
+            "hl_portfolio_net_btc_beta",
+            12,
+            130,
+            4,
+            decimals=3,
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Autopilot Cum. Turnover ($)",
+            "hl_autopilot_cum_turnover_usd",
+            16,
+            130,
+            4,
+            unit="currencyUSD",
+            decimals=0,
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "HLP Delta-Hedge Ratio",
+            "hl_hlp_hedge_ratio_pct",
+            20,
+            130,
+            4,
+            unit="percent",
+            decimals=1,
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Воронка отказов по гейтам (Gate Rejections)",
+            [_target("A", "hl_strategy_gate_rejections_total", legend="{{strategy}} · {{reason}}", instant=True)],
+            0,
+            134,
+            12,
+            h=7,
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Причины закрытия сделок (Trade Exits)",
+            [_target("A", "hl_strategy_trade_exits_total", legend="{{strategy}} · {{reason}}", instant=True)],
+            12,
+            134,
+            12,
+            h=7,
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "P&L Bridge по сливам Autopilot ($)",
+            [_target("A", "hl_autopilot_sleeve_pnl_usd", legend="{{sleeve}}", instant=True)],
+            0,
+            141,
+            12,
+            h=7,
+            unit="currencyUSD",
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Медианное время удержания сделок (p50, часы)",
+            [_target("A", "histogram_quantile(0.5, sum by (strategy, le) (hl_strategy_hold_hours_bucket))", legend="{{strategy}}", instant=True)],
+            12,
+            141,
+            12,
+            h=7,
+            unit="h",
+        )
+    )
+
+    # =========================================================================
+    # ROW 12: A-S MM v3 Decomposition, Sleeves & Execution Funnel (y=148..174)
+    # =========================================================================
+    panels.append(
+        _row(
+            next_id(),
+            "12. Декомпозиция A-S MM v3, Сливы (Boros / Micro-Alpha / HyperEVM) и Исполнение",
+            148,
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "A-S MM v3 — Разложение PnL ($)",
+            [_target("A", "hl_mm_pnl_component_usd", legend="{{coin}} · {{component}}", instant=True)],
+            0,
+            149,
+            12,
+            h=7,
+            unit="currencyUSD",
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "A-S MM v3 — Кривая маркаута (1s–60s, bps)",
+            [_target("A", "hl_mm_markout_bps", legend="{{coin}} · {{horizon}}", instant=True)],
+            12,
+            149,
+            12,
+            h=7,
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "MM Calibration Non-Zero Max Depth (bps)",
+            [_target("A", "hl_mm_calibration_nonzero_max_depth_bps", legend="{{coin}}", instant=True)],
+            0,
+            156,
+            12,
+            h=7,
+            thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 0.5}],
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "HyperEVM Yield Stack — Net APR по пулам (%)",
+            [_target("A", "hl_hyperevm_yield_stack_net_apr_pct", legend="{{strategy}} ({{rate_type}})", instant=True)],
+            12,
+            156,
+            12,
+            h=7,
+            unit="percent",
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Воронка исполнения ордеров (Execution Funnel)",
+            [_target("A", "hl_exec_orders_total", legend="{{venue}} · {{status}}", instant=True)],
+            0,
+            163,
+            12,
+            h=7,
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Запас маржи по биржам (%)",
+            [_target("A", "hl_venue_margin_headroom_pct", legend="{{venue}}", instant=True)],
+            12,
+            163,
+            12,
+            h=7,
+            unit="percent",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 30.0}, {"color": "green", "value": 60.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Micro-Alpha Net Capture 5m (bps)",
+            'hl_micro_alpha_avg_net_capture_bps{horizon="5m"}',
+            0,
+            170,
+            6,
+            decimals=2,
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "HLP Residual Delta ($)",
+            "hl_hlp_residual_delta_usd",
+            6,
+            170,
+            6,
+            unit="currencyUSD",
+            decimals=0,
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "HyperEVM RPC Latency p95 (ms)",
+            "hl_hyperevm_rpc_latency_p95_ms",
+            12,
+            170,
+            6,
+            unit="ms",
+            decimals=1,
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 100.0}, {"color": "red", "value": 150.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Tracking Error — Missed Fills (bps)",
+            'hl_exec_tracking_error_component_bps{component="missed_fills"}',
+            18,
+            170,
+            6,
+            decimals=1,
+        )
+    )
+
+    for _p in panels:
+        if _p.get("type") != "row":
+            _ru = PANEL_RU_DESCRIPTIONS.get(str(_p.get("title") or ""))
+            if _ru:
+                _p["description"] = _ru
+            elif not _p.get("description"):
+                _p["description"] = f"Метрика панели «{_p.get('title')}» в реальном времени."
 
     return {
         "uid": "hl-quant-defi-overview",

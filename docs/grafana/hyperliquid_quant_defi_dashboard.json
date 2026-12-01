@@ -117,7 +117,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Показывает, жив ли фоновый воркер планировщика: UP — пульс свежий (<=5 мин), DOWN — воркер остановлен или завис."
     },
     {
       "id": 3,
@@ -181,7 +182,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Сколько секунд прошло с последнего сигнала жизни воркера. Норма — до 60 сек; выше 300 сек срабатывает алерт."
     },
     {
       "id": 4,
@@ -242,7 +244,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Доля активных фоновых задач, которые завершились без ошибок и не зависли."
     },
     {
       "id": 5,
@@ -302,7 +305,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Количество задач планировщика, завершившихся с ошибкой на последнем запуске. В идеале — 0."
     },
     {
       "id": 6,
@@ -376,7 +380,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Статус последнего цикла исполнения ордеров на Testnet (OK или ERROR/остановлен)."
     },
     {
       "id": 7,
@@ -451,7 +456,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Сработал ли защитный ограничитель скачков капитала (NAV Sanity Guard), который блокирует аномальные переоценки и новые входы."
     },
     {
       "id": 8,
@@ -498,7 +504,8 @@
           "decimals": 0
         },
         "overrides": []
-      }
+      },
+      "description": "Общее число открытых позиций/пар по основным капитальным стратегиям портфеля (без учёта песочницы)."
     },
     {
       "id": 9,
@@ -545,7 +552,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Текущий объём средств (TVL) в основном пуле ликвидности Hyperliquid HLP."
     },
     {
       "id": 10,
@@ -563,7 +571,7 @@
       "id": 11,
       "type": "table",
       "title": "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
-      "description": "Core capital-allocated sleeves across Neutral Autopilot, HyperCore Spot+Perp (+10% HLP), Stat-Arb, CEX-DEX, Cross-DEX v2, HIP-3 Split-Margin, and HLP Benchmark. Zero-weight experimental sleeves (Metamodel, Live Testnet ALO, MM Queue) are isolated in Row 10 below.",
+      "description": "Сводная таблица всех основных стратегий: капитал, доходность, чистый PnL, текущая годовая ставка (Live APR), число позиций, плечо и просадка.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -577,7 +585,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (strategy, category, mode) (hl_strategy_status_ok{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_status_ok{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -588,7 +596,7 @@
         },
         {
           "refId": "B",
-          "expr": "max by (strategy, category, mode) (hl_strategy_equity_usd{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_equity_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -599,7 +607,7 @@
         },
         {
           "refId": "C",
-          "expr": "max by (strategy, category, mode) (hl_strategy_return_pct{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -610,7 +618,7 @@
         },
         {
           "refId": "D",
-          "expr": "max by (strategy, category, mode) (hl_strategy_net_return_pct{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_net_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -621,7 +629,7 @@
         },
         {
           "refId": "E",
-          "expr": "max by (strategy, category, mode) (hl_strategy_net_pnl_usd{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_net_pnl_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -632,7 +640,7 @@
         },
         {
           "refId": "F",
-          "expr": "max by (strategy, category, mode) (hl_strategy_funding_pnl_usd{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_funding_pnl_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -643,7 +651,7 @@
         },
         {
           "refId": "G",
-          "expr": "max by (strategy, category, mode) (hl_strategy_costs_usd{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_costs_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -654,7 +662,7 @@
         },
         {
           "refId": "H",
-          "expr": "max by (strategy, category, mode) (hl_strategy_live_apr_pct{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_live_apr_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -665,7 +673,7 @@
         },
         {
           "refId": "I",
-          "expr": "max by (strategy, category, mode) (hl_strategy_open_positions{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_open_positions{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -676,7 +684,7 @@
         },
         {
           "refId": "J",
-          "expr": "max by (strategy, category, mode) (hl_strategy_leverage{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_leverage{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -687,7 +695,7 @@
         },
         {
           "refId": "K",
-          "expr": "max by (strategy, category, mode) (hl_strategy_max_dd_pct{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_max_dd_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -698,7 +706,7 @@
         },
         {
           "refId": "L",
-          "expr": "max by (strategy, category, mode) (hl_strategy_share_price{category=~\"Master Vault|Market Neutral|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_share_price{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1138,7 +1146,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_strategy_share_price{category=~\"Master Vault|Market Neutral\"}",
+          "expr": "hl_strategy_share_price{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1175,7 +1183,8 @@
           "decimals": 4
         },
         "overrides": []
-      }
+      },
+      "description": "Динамика цены пая каждой основной стратегии от старта $1.00. Позволяет напрямую сравнивать доходность стратегий с разным капиталом."
     },
     {
       "id": 13,
@@ -1194,7 +1203,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_strategy_return_pct{category=~\"Master Vault|Market Neutral\"}",
+          "expr": "hl_strategy_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1240,7 +1249,8 @@
           "decimals": 2
         },
         "overrides": []
-      }
+      },
+      "description": "Накопленная доходность основных стратегий в процентах в сравнении с простым удержанием BTC, ETH, HYPE и золота (PAXG)."
     },
     {
       "id": 14,
@@ -1299,7 +1309,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Полный капитал мастер-портфеля Neutral Autopilot до вычета комиссий за управление и успех."
     },
     {
       "id": 16,
@@ -1346,7 +1357,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Чистый капитал мастер-портфеля после вычета комиссий (с учётом High-Water Mark — комиссия за успех берётся только выше исторического пика)."
     },
     {
       "id": 17,
@@ -1411,7 +1423,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Суммарное валовое плечо мастер-портфеля с учётом всех вложенных стратегий."
     },
     {
       "id": 18,
@@ -1475,7 +1488,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Максимальное отклонение фактического веса стратегии от целевого. Ребаланс запускается, когда отклонение превышает порог 3%."
     },
     {
       "id": 19,
@@ -1539,7 +1553,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Фактическая доля направленного трендового слива Crisis-Alpha CTA в мастер-портфеле (жёсткий лимит — не выше 5%)."
     },
     {
       "id": 20,
@@ -1587,7 +1602,8 @@
           "decimals": 2
         },
         "overrides": []
-      }
+      },
+      "description": "Чистая направленная позиция портфеля (лонг минус шорт) в % от капитала. Для рыночно-нейтрального портфеля должна быть близка к 0%."
     },
     {
       "id": 21,
@@ -1739,7 +1755,8 @@
             ]
           }
         ]
-      }
+      },
+      "description": "Сравнение целевых и фактических весов каждого слива в Autopilot, их отклонений (Drift %) и суммы в долларах."
     },
     {
       "id": 22,
@@ -1880,7 +1897,8 @@
             ]
           }
         ]
-      }
+      },
+      "description": "Текущие трендовые сигналы (TSMOM) и веса в долларах/процентах по активам внутри защитного слива Crisis-Alpha CTA."
     },
     {
       "id": 23,
@@ -1939,7 +1957,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Текущий капитал бумажного портфеля Spot+Perp (+резерв HLP)."
     },
     {
       "id": 25,
@@ -1986,7 +2005,8 @@
           "unit": "percent"
         },
         "overrides": []
-      }
+      },
+      "description": "Текущая взвешенная годовая доходность Spot+Perp с учётом заработка от фандинга и резерва в HLP."
     },
     {
       "id": 26,
@@ -2033,7 +2053,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Сумма резервных средств внутри Spot+Perp, размещённая в HLP под базовую доходность."
     },
     {
       "id": 27,
@@ -2098,7 +2119,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Остаточный перекос между спотом и перпом в стратегии Spot+Perp. В норме около 0% (полный хедж)."
     },
     {
       "id": 28,
@@ -2162,7 +2184,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Запас хода цены до ближайшей ликвидации короткой перп-ноги в процентах. Чем больше — тем безопаснее."
     },
     {
       "id": 29,
@@ -2226,7 +2249,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Какая доля капитала стратегии HIP-3 сейчас заблокирована в марже открытых позиций."
     },
     {
       "id": 30,
@@ -2327,7 +2351,7 @@
         },
         "overrides": []
       },
-      "description": "Compares Capital-Weighted Live Carry APR % (deployed leg notional * spread APR / strategy equity, accounting for idle cash buffers) against unweighted open-pair average APR (hl_hip3_paper_avg_pair_apr_pct, hl_cross_dex_paper_avg_pair_apr_pct) and per-pair spread APRs."
+      "description": "Сравнение реальной годовой доходности на весь капитал с доходностью только по открытым парам."
     },
     {
       "id": 31,
@@ -2418,7 +2442,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Из чего сложился результат carry-стратегий: накопленный фандинг, переоценка базиса и уплаченные комиссии."
     },
     {
       "id": 32,
@@ -2571,7 +2596,8 @@
             ]
           }
         ]
-      }
+      },
+      "description": "Список открытых пар Spot+Perp с размером позиции, текущей ставкой APR, плечом и нереализованным PnL."
     },
     {
       "id": 33,
@@ -2651,7 +2677,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Расхождение цен оракулов между билдерами HIP-3 в базисных пунктах. Защита блокирует вход >15 bps и закрывает >35 bps."
     },
     {
       "id": 34,
@@ -2736,7 +2763,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Динамика баланса живого аккаунта Testnet и его исторического максимума (HWM)."
     },
     {
       "id": 36,
@@ -2801,7 +2829,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Текущая просадка Testnet от исторического пика капитала в процентах."
     },
     {
       "id": 37,
@@ -2865,7 +2894,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Объём зависших («сиротских») позиций на Testnet без парного хеджа, требующих принудительного закрытия."
     },
     {
       "id": 38,
@@ -2925,7 +2955,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Чистая прибыль/убыток тестового исполнителя за всё время после комиссий."
     },
     {
       "id": 39,
@@ -2989,7 +3020,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Доля лимитных ALO-ордеров (Post-Only), которые успешно исполнились без отклонения за пересечение стакана."
     },
     {
       "id": 40,
@@ -3053,7 +3085,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Доля сделок на Testnet, исполненных как мейкер (с минимальной или отрицательной комиссией)."
     },
     {
       "id": 41,
@@ -3113,7 +3146,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Средневзвешенный маркаут после сделки в базисных пунктах: плюс означает, что цена пошла в нашу пользу; минус — токсичный поток."
     },
     {
       "id": 42,
@@ -3177,7 +3211,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Минимальное расстояние до ликвидации среди всех открытых позиций на Testnet."
     },
     {
       "id": 43,
@@ -3241,7 +3276,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Количество API-запросов на каждый доллар проторгованного объёма. Помогает контролировать лимиты биржи."
     },
     {
       "id": 44,
@@ -3305,7 +3341,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Сколько монет было пропущено при котировании из-за отсутствия ликвидности или сработавших фильтров."
     },
     {
       "id": 45,
@@ -3542,7 +3579,8 @@
             ]
           }
         ]
-      }
+      },
+      "description": "Детальная таблица по каждой монете на Testnet: размер позиции, PnL, доля мейкера, дистанция до ликвидации и риск автоделевериджинга (ADL)."
     },
     {
       "id": 46,
@@ -3601,7 +3639,8 @@
           "unit": "percent"
         },
         "overrides": []
-      }
+      },
+      "description": "Текущая годовая доходность пассивного вложения в пул HLP на Hyperliquid (базовый ориентир для всех стратегий)."
     },
     {
       "id": 48,
@@ -3648,7 +3687,8 @@
           "unit": "percent"
         },
         "overrides": []
-      }
+      },
+      "description": "Лучшая чистая доходность (APR) среди дельта-нейтральных цепочек на HyperEVM (LST + лендинг + шорт перп / Boros)."
     },
     {
       "id": 49,
@@ -3695,7 +3735,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Совокупный исторический результат маркет-мейкинга пула HLP на Hyperliquid."
     },
     {
       "id": 50,
@@ -3742,7 +3783,8 @@
           "decimals": 0
         },
         "overrides": []
-      }
+      },
+      "description": "Число активных рынков фиксированной ставки фандинга Hyperliquid на протоколе Pendle Boros."
     },
     {
       "id": 51,
@@ -3789,7 +3831,8 @@
           "decimals": 2
         },
         "overrides": []
-      }
+      },
+      "description": "Отклонение курса USDT0 от $1 на HyperEVM в базисных пунктах. Помогает ловить дисконт при входе и выходе."
     },
     {
       "id": 52,
@@ -3853,7 +3896,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Максимальная задержка/рассинхронизация цен между HyperCore (L1) и HyperEVM (L1Read precompile) в bps."
     },
     {
       "id": 53,
@@ -3926,7 +3970,8 @@
           "unit": "percent"
         },
         "overrides": []
-      }
+      },
+      "description": "Сравнение доходности пассивного HLP и лучшей стратегии HyperEVM Yield Stack во времени."
     },
     {
       "id": 54,
@@ -4056,7 +4101,8 @@
             ]
           }
         ]
-      }
+      },
+      "description": "Таблица рынков Pendle Boros: фиксированная ставка покупателя (Bid APR), текущий плавающий фандинг и разница (спред)."
     },
     {
       "id": 55,
@@ -4123,7 +4169,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Объём крупных кластеров ликвидаций (стен) в пределах 0–5% от текущей цены, от которых работает стратегия отскока H2."
     },
     {
       "id": 57,
@@ -4186,7 +4233,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Откалиброванная плотность потока заявок (kappa) и качество подгонки модели (R²) по монетам для маркет-мейкера."
     },
     {
       "id": 58,
@@ -4234,7 +4282,8 @@
           "decimals": 2
         },
         "overrides": []
-      }
+      },
+      "description": "Медианная задержка расчёта котировок маркет-мейкера в микросекундах."
     },
     {
       "id": 59,
@@ -4282,7 +4331,8 @@
           "decimals": 2
         },
         "overrides": []
-      }
+      },
+      "description": "99-й перцентиль задержки расчёта котировок маркет-мейкера в микросекундах (хвостовые тормоза)."
     },
     {
       "id": 60,
@@ -4330,7 +4380,8 @@
           "decimals": 0
         },
         "overrides": []
-      }
+      },
+      "description": "Пропускная способность движка маркет-мейкера (тиков в секунду)."
     },
     {
       "id": 61,
@@ -4377,7 +4428,8 @@
           "unit": "currencyUSD"
         },
         "overrides": []
-      }
+      },
+      "description": "Суточный объём торгов на рынках билдеров HIP-3 в долларах."
     },
     {
       "id": 62,
@@ -4424,7 +4476,8 @@
           "unit": "percent"
         },
         "overrides": []
-      }
+      },
+      "description": "Максимальный годовой спред фандинга, найденный сканером между Hyperliquid и 4 другими DEX/CEX."
     },
     {
       "id": 63,
@@ -4471,7 +4524,8 @@
           "decimals": 0
         },
         "overrides": []
-      }
+      },
+      "description": "Сколько пар Spot+Perp прямо сейчас проходят все фильтры ликвидности и проскальзывания стакана (L2)."
     },
     {
       "id": 64,
@@ -4670,7 +4724,8 @@
             ]
           }
         ]
-      }
+      },
+      "description": "Таблица всех фоновых задач воркера: расписание, статус последнего прогона, число успехов/ошибок и длительность."
     },
     {
       "id": 66,
@@ -4733,7 +4788,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Возраст выходных файлов (артефактов) в минутах. Красный цвет — данные устарели дольше допустимого SLA."
     },
     {
       "id": 67,
@@ -4806,7 +4862,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Сколько долларов ещё нужно заработать портфелю, чтобы полностью окупить все затраты на вход и выход (Payback)."
     },
     {
       "id": 69,
@@ -4867,7 +4924,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Текущая скорость чистого ежедневного заработка портфеля ($/день) после комиссий."
     },
     {
       "id": 70,
@@ -4915,7 +4973,8 @@
           "decimals": 0
         },
         "overrides": []
-      }
+      },
+      "description": "Суммарный капитал в резерве HLP по данным модуля Payback."
     },
     {
       "id": 71,
@@ -4980,7 +5039,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Интегральная оценка готовности к переходу на реальный Mainnet (0–100%) по объективным критериям стабильности и окупаемости."
     },
     {
       "id": 72,
@@ -5036,7 +5096,8 @@
           "decimals": 2
         },
         "overrides": []
-      }
+      },
+      "description": "Дневная скорость чистого заработка в долларах по каждой основной стратегии."
     },
     {
       "id": 73,
@@ -5099,7 +5160,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "description": "Какой процент комиссий за вход и выход уже окупился заработанным фандингом/доходностью (100% = полная окупаемость)."
     },
     {
       "id": 74,
@@ -5117,7 +5179,7 @@
       "id": 75,
       "type": "table",
       "title": "Experiments & R&D Sandbox — Isolated Leaderboard (0% Weight in Capital Autopilot)",
-      "description": "Experimental and execution-validation sleeves (Metamodel 5bps Observation, Live Testnet ALO, Avellaneda-Stoikov MM Queue Simulator). Zero weight in Capital Autopilot and excluded from Core NAV scaling.",
+      "description": "Таблица экспериментальных стратегий с 0% весом в Autopilot (Metamodel, Live Testnet ALO, Paper MM Queue).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -5720,7 +5782,8 @@
           "decimals": 0
         },
         "overrides": []
-      }
+      },
+      "description": "Количество открытых позиций в экспериментальных/тестовых стратегиях."
     },
     {
       "id": 77,
@@ -5776,7 +5839,8 @@
           "decimals": 4
         },
         "overrides": []
-      }
+      },
+      "description": "Цена пая экспериментальных стратегий (от $1.00) для оценки R&D без влияния на основной капитал."
     },
     {
       "id": 78,
@@ -5832,7 +5896,1061 @@
           "decimals": 2
         },
         "overrides": []
+      },
+      "description": "Накопленная доходность экспериментальных стратегий в процентах."
+    },
+    {
+      "id": 79,
+      "type": "row",
+      "title": "11. Воронка сигналов, причины выходов и сквозная аллокация (Look-Through)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 129
       }
+    },
+    {
+      "id": 80,
+      "type": "stat",
+      "title": "Look-Through Idle Cash (0%)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 130
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_portfolio_lookthrough_idle_cash_pct",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 15.0
+              },
+              {
+                "color": "red",
+                "value": 30.0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Реальная доля денег по всему портфелю (включая кэш внутри стратегий), которая прямо сейчас лежит мёртвым грузом под 0%."
+    },
+    {
+      "id": 81,
+      "type": "stat",
+      "title": "Look-Through HLP Share",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 130
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_portfolio_lookthrough_hlp_pct",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "description": "Сквозная доля капитала в HLP по всему портфелю: мастер-резерв Autopilot плюс внутренний HLP внутри Spot+Perp."
+    },
+    {
+      "id": 82,
+      "type": "stat",
+      "title": "Expected Blended Net APR",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 130
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_portfolio_expected_blended_net_apr_pct",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 5.0
+              },
+              {
+                "color": "green",
+                "value": 10.0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Расчётная взвешенная чистая годовая доходность всего портфеля прямо сейчас с учётом фактической загрузки денег."
+    },
+    {
+      "id": 83,
+      "type": "stat",
+      "title": "Portfolio Net BTC Beta",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 130
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_portfolio_net_btc_beta",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 3
+        },
+        "overrides": []
+      },
+      "description": "Сквозная чувствительность всего портфеля к движению цены BTC. Для нейтрального портфеля должна быть близка к 0."
+    },
+    {
+      "id": 84,
+      "type": "stat",
+      "title": "Autopilot Cum. Turnover ($)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 130
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_autopilot_cum_turnover_usd",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "description": "Накопленный оборот ребалансировок мастер-портфеля в долларах (показывает, сколько капитала перекладывалось)."
+    },
+    {
+      "id": 85,
+      "type": "stat",
+      "title": "HLP Delta-Hedge Ratio",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 130
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_hlp_hedge_ratio_pct",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "description": "Какой процент направленной дельты пула HLP фактически перекрыт перп-хеджем (100% = полный хедж)."
+    },
+    {
+      "id": 86,
+      "type": "bargauge",
+      "title": "Воронка отказов по гейтам (Gate Rejections)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 134
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_strategy_gate_rejections_total",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{strategy}} · {{reason}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "Сколько перспективных сигналов было отсеяно фильтрами и по какой причине (проскальзывание, база, стабильность, лимит маржи)."
+    },
+    {
+      "id": 87,
+      "type": "bargauge",
+      "title": "Причины закрытия сделок (Trade Exits)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 134
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_strategy_trade_exits_total",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{strategy}} · {{reason}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "Статистика причин закрытия позиций (переворот спреда, падение APR ниже порога, стоп-лосс, таймаут). Помогает выявить преждевременные выходы."
+    },
+    {
+      "id": 88,
+      "type": "bargauge",
+      "title": "P&L Bridge по сливам Autopilot ($)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 141
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_autopilot_sleeve_pnl_usd",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{sleeve}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "description": "Вклад каждой отдельной стратегии в итоговый долларовый результат мастер-портфеля Autopilot (кто заработал, а кто проел прибыль)."
+    },
+    {
+      "id": 89,
+      "type": "bargauge",
+      "title": "Медианное время удержания сделок (p50, часы)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 141
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (strategy, le) (hl_strategy_hold_hours_bucket))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{strategy}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h"
+        },
+        "overrides": []
+      },
+      "description": "Медианная длительность удержания закрытых сделок в часах. Слишком короткое время (<6ч) говорит о лишнем дёргании (whipsaw) и сливе на комиссиях."
+    },
+    {
+      "id": 90,
+      "type": "row",
+      "title": "12. Декомпозиция A-S MM v3, Сливы (Boros / Micro-Alpha / HyperEVM) и Исполнение",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 148
+      }
+    },
+    {
+      "id": 91,
+      "type": "bargauge",
+      "title": "A-S MM v3 — Разложение PnL ($)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 149
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_mm_pnl_component_usd",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{coin}} · {{component}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "description": "Разбивка результата маркет-мейкера на 5 частей: заработок на спреде, потери на токсичном потоке, переоценка инвентаря, комиссии мейкера и фандинг."
+    },
+    {
+      "id": 92,
+      "type": "bargauge",
+      "title": "A-S MM v3 — Кривая маркаута (1s–60s, bps)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 149
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_mm_markout_bps",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{coin}} · {{horizon}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "Поведение цены после исполнения котировок на горизонтах от 1 до 60 секунд. Отличает быстрый шум стакана от реального токсичного потока."
+    },
+    {
+      "id": 93,
+      "type": "bargauge",
+      "title": "MM Calibration Non-Zero Max Depth (bps)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 156
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_mm_calibration_nonzero_max_depth_bps",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{coin}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0.5
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Максимальная глубина стакана (bps), где калибровка нашла реальные сделки. Значение 0 означает сбой калибровки (как на HYPE)."
+    },
+    {
+      "id": 94,
+      "type": "bargauge",
+      "title": "HyperEVM Yield Stack — Net APR по пулам (%)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 156
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_hyperevm_yield_stack_net_apr_pct",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{strategy}} ({{rate_type}})",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "description": "Чистая доходность по каждому конкретному пулу и протоколу HyperEVM (с учётом типа ставки — фиксированная Boros или плавающая)."
+    },
+    {
+      "id": 95,
+      "type": "bargauge",
+      "title": "Воронка исполнения ордеров (Execution Funnel)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 163
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_exec_orders_total",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{venue}} · {{status}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "Путь каждого ордера на бирже: отправлено, отклонено ALO (пересечение), отменено по таймауту, исполнено полностью."
+    },
+    {
+      "id": 96,
+      "type": "bargauge",
+      "title": "Запас маржи по биржам (%)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 163
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_venue_margin_headroom_pct",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{venue}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 30.0
+              },
+              {
+                "color": "green",
+                "value": 60.0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Сколько свободного запаса маржи (%) осталось на каждой подключённой бирже (HL, Binance, Bybit, OKX, Lighter, Extended)."
+    },
+    {
+      "id": 97,
+      "type": "stat",
+      "title": "Micro-Alpha Net Capture 5m (bps)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 170
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_micro_alpha_avg_net_capture_bps{horizon=\"5m\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "description": "Средний чистый захват движения через 5 минут после часового расчёта (:00 settlement) в базисных пунктах."
+    },
+    {
+      "id": 98,
+      "type": "stat",
+      "title": "HLP Residual Delta ($)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 170
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_hlp_residual_delta_usd",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "description": "Неперекрытый остаток направленного риска HLP в долларах после учёта дельта-хеджа."
+    },
+    {
+      "id": 99,
+      "type": "stat",
+      "title": "HyperEVM RPC Latency p95 (ms)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 170
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_hyperevm_rpc_latency_p95_ms",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 100.0
+              },
+              {
+                "color": "red",
+                "value": 150.0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "95-й перцентиль времени отклика RPC-узла HyperEVM в миллисекундах. Выше 150 мс — риск проскальзывания и устаревания данных."
+    },
+    {
+      "id": 100,
+      "type": "stat",
+      "title": "Tracking Error — Missed Fills (bps)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 170
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_exec_tracking_error_component_bps{component=\"missed_fills\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "description": "Потери живого исполнения на Testnet относительно бумажной модели из-за пропущенных заливок (missed fills) в bps."
     }
   ]
 }

@@ -120,7 +120,42 @@ def _sample_full_metrics_names() -> set[str]:
             "l1_read_oracles": [{"drift_bps": 0.0}],
             "evm_arb": [{"executable": False}],
         },
-        "mm_calibration": {"BTC": {"kappa_per_bp": 0.5, "r2_fit": 0.9, "implied_min_half_spread_bps": 1.8, "empirical_sigma_1s_bps": 1.0}},
+        "mm_calibration": {
+            "BTC": {
+                "kappa_per_bp": 0.5,
+                "r2_fit": 0.9,
+                "implied_min_half_spread_bps": 1.8,
+                "empirical_sigma_1s_bps": 1.0,
+                "depth_curve": [{"delta_bps": 1.0, "hits": 5, "fill_prob": 0.2}],
+            }
+        },
+        "mm_paper_queue": {
+            "equity_usd": 10010.0,
+            "starting_capital_usd": 10000.0,
+            "summaries": {
+                "BTC": {
+                    "coin": "BTC",
+                    "inventory_usd": 100.0,
+                    "cum_spread_capture_usd": 12.0,
+                    "cum_adverse_selection_usd": -2.0,
+                    "cum_inventory_mtm_usd": 1.0,
+                    "cum_maker_fees_usd": -1.0,
+                    "cum_funding_usd": 0.0,
+                    "vw_markout_1s_bps": 1.2,
+                    "vw_markout_5s_bps": 0.8,
+                    "vw_markout_15s_bps": 0.5,
+                    "vw_markout_30s_bps": 0.2,
+                    "vw_markout_60s_bps": 0.1,
+                    "quote_lifetime_p50_ms": 5000.0,
+                    "fill_ratio_bid_pct": 12.0,
+                    "fill_ratio_ask_pct": 11.0,
+                    "lead_pull_saved_bps": 2.0,
+                }
+            },
+        },
+        "yield_stack": {"strategies": [{"name": "Boros Fixed HYPE", "rate_type": "Fixed (Boros)", "net_deposit_apr_pct": 11.2}]},
+        "boros_paper": {"equity_usd": 25100.0, "starting_capital_usd": 25000.0, "positions": {}},
+        "micro_alpha_paper": {"equity_usd": 25050.0, "starting_capital_usd": 25000.0, "positions": {}},
         "latency_bench": {"p50_us": 5.5, "p99_us": 12.0, "throughput_ticks_per_sec": 170000.0},
         "spot_perp_paper": {
             "starting_capital_usd": 100000.0,
@@ -181,7 +216,38 @@ def _sample_full_metrics_names() -> set[str]:
         ],
         "market_exposure": {"BTC": {"rows": [{"id": "spot_perp", "beta": 0.002}]}},
     }
-    text = render_prometheus_metrics(overview, analytics=analytics, now_utc=datetime(2026, 11, 27, 14, 0, 30, tzinfo=timezone.utc))
+    diagnostics = {
+        "gate_rejections": {"cex_dex_paper": {"l2_slippage": 3}},
+        "trade_exits": {"cross_dex_paper": {"below_exit_threshold": 2}},
+        "hold_hours_by_strategy": {"cross_dex_paper": [4.0, 12.0]},
+        "strategy_ratios": {"cross_dex_paper": {"cost_to_alpha_ratio": 0.5, "realized_payback_rate_pct": 50.0}},
+        "sleeve_stats": {"boros_paper": {"equity_usd": 25100.0, "cum_costs_usd": 5.0, "deployed_notional_usd": 5000.0, "idle_cash_usd": 20100.0}},
+        "autopilot_attribution": {
+            "sleeves": [{"sleeve": "spot_perp_paper", "actual_weight_pct": 35.0, "pnl_itd_usd": 100.0}],
+            "rebalance_reasons": {"weight_drift": 1},
+            "cum_turnover_usd": 12500.0,
+            "lookthrough": {
+                "lookthrough_idle_cash_pct": 10.0,
+                "lookthrough_hlp_pct": 25.0,
+                "expected_blended_net_apr_pct": 11.5,
+                "net_btc_beta": 0.01,
+            },
+        },
+        "micro_alpha_metrics": {"avg_pre_slip_bps": -1.0, "avg_net_capture_1m_bps": 3.0, "avg_net_capture_5m_bps": 5.5},
+        "hlp_hedge_metrics": {"hedge_ratio_pct": 80.0, "cum_cost_usd": 10.0, "residual_delta_usd": -500.0},
+        "exec_orders_total": {"hl_testnet": {"submitted": 10, "filled_full": 8}},
+        "fill_latencies_ms": {"hl_testnet": [120.0]},
+        "ack_latency_p95_ms": {"hl_testnet": 45.0},
+        "tracking_error_components_bps": {"missed_fills": -10.0},
+        "venue_margin_headroom_pct": {"hyperliquid": 80.0},
+        "hyperevm_rpc_latency_p95_ms": 65.0,
+    }
+    text = render_prometheus_metrics(
+        overview,
+        analytics=analytics,
+        diagnostics=diagnostics,
+        now_utc=datetime(2026, 11, 27, 14, 0, 30, tzinfo=timezone.utc),
+    )
     names = set()
     for ln in text.splitlines():
         if ln and not ln.startswith("#"):
@@ -202,12 +268,25 @@ def test_grafana_dashboard_json_valid_and_all_metrics_exist():
     metric_re = re.compile(r"\b(hl_[a-z0-9_]+)\b")
 
     for p in panels:
+        if p.get("type") != "row":
+            desc = str(p.get("description") or "").strip()
+            assert desc, f"Panel '{p['title']}' must have a non-empty Russian tooltip description"
+            assert re.search(r"[а-яА-ЯёЁ]", desc), f"Panel '{p['title']}' description must be in Russian: {desc!r}"
         for t in p.get("targets") or []:
             expr = str(t.get("expr") or "")
             for m in metric_re.findall(expr):
                 assert m in emitted, f"Panel '{p['title']}' references unknown metric '{m}'"
             if p["type"] in ("stat", "table", "bargauge"):
                 assert t.get("instant") is True, f"Panel '{p['title']}' ({p['type']}) must set instant=true"
+
+    # Zero overlapping gridPos rectangles
+    for i, a in enumerate(panels):
+        ga = a["gridPos"]
+        for b in panels[i + 1 :]:
+            gb = b["gridPos"]
+            overlap_x = ga["x"] < gb["x"] + gb["w"] and gb["x"] < ga["x"] + ga["w"]
+            overlap_y = ga["y"] < gb["y"] + gb["h"] and gb["y"] < ga["y"] + ga["h"]
+            assert not (overlap_x and overlap_y), f"Overlapping gridPos between '{a['title']}' and '{b['title']}'"
 
 
 def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics():
