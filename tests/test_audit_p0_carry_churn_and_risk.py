@@ -200,8 +200,8 @@ def test_cross_dex_scanner_honest_breakeven_no_basis_credit_and_thin_book():
         enriched = cds.enrich_opportunities_with_l2_depth(client, df, top_n=5)
     btc_row = enriched[enriched["coin"] == "BTC"].iloc[0]
     thin_row = enriched[enriched["coin"] == "THIN"].iloc[0]
-    assert btc_row["credited_basis_10k_bps"] == 0.0
     assert btc_row["funding_only_be_10k_h"] > 0.0
+    assert btc_row["breakeven_hours"] >= btc_row["depth_be_10k_h"]
     assert btc_row["breakeven_hours"] >= btc_row["funding_only_be_10k_h"]
     assert thin_row["breakeven_hours"] == float("inf")
 

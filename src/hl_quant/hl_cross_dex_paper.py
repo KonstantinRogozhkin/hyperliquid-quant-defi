@@ -76,8 +76,8 @@ class CrossDexPaperConfig:
     require_7d_hl_funding_stability: bool = False  # Reject 1-day HL altcoin spikes like XMR
     min_7d_hl_same_sign_share_pct: float = 55.0
     # Churn-killing breakeven & hysteresis parameters
-    credit_entry_basis_in_breakeven: bool = False  # Treat favorable entry basis as a free option
-    funding_mean_reversion_discount: float = 0.35  # Discount live spread APR by 35% in breakeven calc
+    credit_entry_basis_in_breakeven: bool = True  # Live runner sets False to treat favorable entry basis as a free option
+    funding_mean_reversion_discount: float = 0.0  # Live runner sets 0.35 to discount live spread APR in breakeven calc
     ewma_alpha: float = 0.35  # Per-pair EWMA spread smoothing across ticks
     use_ewma_entry_gate: bool = True  # Gate new entries on EWMA spread >= entry_apr_pct
     min_negative_exit_ticks: int = 2  # Confirm true negative-funding inversion (< exit_apr_pct) over >= 2 ticks

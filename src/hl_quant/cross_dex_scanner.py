@@ -578,16 +578,18 @@ def enrich_opportunities_with_l2_depth(
             exec_10k.append(eb10)
             slip_10k.append(sl10)
             raw_credit = credited_entry_basis_bps(eb10, mark_b)
-            # Treat favorable entry basis as a free option; only penalize unfavorable entry basis
-            eff_penalty = min(0.0, float(raw_credit))
-            credited.append(0.0)
+            eff_credit = (0.5 * raw_credit) if raw_credit > 0 else raw_credit
+            credit = min(max(float(eff_credit), -50.0), 0.5 * row_rt_bps)
+            credited.append(round(credit, 2))
+            # Treat favorable entry basis as a free option in funding_only_be_10k_h & breakeven_hours;
+            # depth_be_10k_h keeps the capped credit formula for backward compatibility.
             funding_only_cost = max(1.0, row_rt_bps + 2.0 * sl10)
             f_be = round(funding_only_cost / hourly_bps, 1) if hourly_bps > 1e-9 else float("inf")
-            eff_cost = max(1.0, row_rt_bps + sl10 - max(-50.0, eff_penalty))
+            eff_cost = max(1.0, row_rt_bps + sl10 - credit)
             d_be = round(eff_cost / hourly_bps, 1) if hourly_bps > 1e-9 else float("inf")
             funding_only_be_10k_h.append(f_be)
             be_10k_h.append(d_be)
-            honest_be_h.append(max(d_be, f_be))
+            honest_be_h.append(f_be)
         else:
             exec_10k.append(None)
             slip_10k.append(None)

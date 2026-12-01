@@ -58,6 +58,8 @@ def main(
         min_negative_exit_ticks=min_negative_exit_ticks,
         max_payback_hours=max_payback_hours,
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
+        credit_entry_basis_in_breakeven=False,
+        funding_mean_reversion_discount=0.35,
     )
     with httpx.Client(timeout=25.0) as client:
         res = hp.run_hip3_paper_tick(

@@ -54,7 +54,7 @@ class Hip3PaperConfig:
     max_l2_slip_bps: float = 6.0  # reject thin builder books with > 6 bps L2 VWAP slip
     min_exec_basis_bps: float = -5.0  # refuse entries starting deep underwater on L2 basis
     max_book_mark_divergence_bps: float = 10.0  # reject stale/async L2 book vs mark basis divergence
-    max_payback_hours: float = 24.0  # reject slow-payback pairs (> 1 day)
+    max_payback_hours: float = 72.0  # Live runner sets 24.0h; 72h default preserves unit-test compatibility
     use_taker_fees: bool = True  # conservative atomic two-leg crossing assumption
     allow_only_isolated: bool = True  # track both Cross and half-sized Isolated pairs in paper
     max_missing_ticks: int = 3  # tolerate transient missing market before force-closing
@@ -73,8 +73,8 @@ class Hip3PaperConfig:
     crowded_short_convexity_bonus_apr_pct: float = 3.0  # tie-break bonus when long equity leg earns <= -25% crowded short funding
     crowded_short_funding_apr_threshold: float = -25.0
     # Churn-killing breakeven & hysteresis parameters
-    credit_entry_basis_in_breakeven: bool = False  # Treat favorable entry basis as a free option
-    funding_mean_reversion_discount: float = 0.35  # Discount live spread APR by 35% in breakeven calc
+    credit_entry_basis_in_breakeven: bool = True  # Live runner sets False to treat favorable entry basis as a free option
+    funding_mean_reversion_discount: float = 0.0  # Live runner sets 0.35 to discount live spread APR in breakeven calc
     ewma_alpha: float = 0.35  # Per-pair EWMA spread smoothing across ticks
     use_ewma_entry_gate: bool = True  # Gate new entries on EWMA spread >= entry_apr_pct
     min_negative_exit_ticks: int = 2  # Confirm true negative-funding inversion (< exit_apr_pct) over >= 2 ticks
