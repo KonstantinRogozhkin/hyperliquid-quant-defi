@@ -1128,6 +1128,8 @@ def run_spot_perp_paper_tick(
                 pos["collateral_apr_pct"] = round(col_apr, 2)
                 pos["cum_collateral_yield_usd"] = round(float(pos.get("cum_collateral_yield_usd", 0.0)) + col_yield, 4)
                 tick_collateral_yield_usd += col_yield
+            elif not cfg.enable_yield_bearing_collateral and "collateral_apr_pct" in pos:
+                pos["collateral_apr_pct"] = 0.0
 
             cum_col_usd = float(pos.get("cum_collateral_yield_usd", 0.0))
             gross_pos_carry = pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] + cum_col_usd
@@ -1501,6 +1503,9 @@ def run_spot_perp_paper_tick(
                     slot_eq *= cfg.proxy_slot_scale
                 if opp.only_isolated:
                     slot_eq *= cfg.isolated_slot_scale
+                eff_lev_open = resolve_tier_perp_leverage(opp.asset_tier, cfg, max_leverage=opp.max_leverage)
+                cap_eff = eff_lev_open / (eff_lev_open + 1.0)
+                boosted_entry_slip: float | None = None
                 if (
                     cfg.high_conviction_slot_scale > 1.0
                     and not opp.is_proxy_hedge
@@ -1509,16 +1514,31 @@ def run_spot_perp_paper_tick(
                     and opp.entry_l2_slip_bps is not None
                     and opp.entry_l2_slip_bps <= 2.0
                 ):
-                    slot_eq = min(cur_equity * 0.22, slot_eq * cfg.high_conviction_slot_scale)
+                    candidate_slot_eq = min(cur_equity * 0.22, slot_eq * cfg.high_conviction_slot_scale)
+                    boosted_clip_usd = candidate_slot_eq * cap_eff
+                    if book_fetcher is not None or http_client is not None:
+                        try:
+                            if book_fetcher is not None:
+                                pb, pa = book_fetcher(opp.perp_coin)
+                                sb, sa = book_fetcher(opp.spot_coin)
+                            else:
+                                assert http_client is not None
+                                pb, pa = cds.fetch_hl_l2_book(http_client, opp.perp_coin, info_url=info_url)
+                                sb, sa = cds.fetch_hl_l2_book(http_client, opp.spot_coin, info_url=info_url)
+                            _b_exec, b_entry, b_full_ok = cds.compute_executable_cross_dex_entry_bps(
+                                pb, pa, sb, sa, short_hl=True, clip_usd=boosted_clip_usd
+                            )
+                            if b_full_ok and b_entry is not None and b_entry <= cfg.max_l2_slip_bps:
+                                slot_eq = candidate_slot_eq
+                                boosted_entry_slip = b_entry
+                        except Exception:
+                            pass
                 if (
                     cfg.slow_payback_slot_scale < 1.0
                     and opp.payback_hours is not None
                     and opp.payback_hours > cfg.fast_payback_hours
                 ):
                     slot_eq *= max(0.25, cfg.slow_payback_slot_scale)
-
-                eff_lev_open = resolve_tier_perp_leverage(opp.asset_tier, cfg, max_leverage=opp.max_leverage)
-                cap_eff = eff_lev_open / (eff_lev_open + 1.0)
                 col_bonus_apr = (
                     cfg.default_lst_collateral_apr_pct * cap_eff
                     if (cfg.enable_yield_bearing_collateral and opp.base_symbol in ("HYPE", "FEUSD"))
@@ -1562,7 +1582,11 @@ def run_spot_perp_paper_tick(
                 alloc_eq = min(slot_eq, available_to_deploy)
                 notional = alloc_eq * cap_eff
                 perp_margin = alloc_eq - notional
-                entry_slip = float(opp.entry_l2_slip_bps) if opp.entry_l2_slip_bps is not None else 3.0
+                entry_slip = (
+                    float(boosted_entry_slip)
+                    if boosted_entry_slip is not None
+                    else (float(opp.entry_l2_slip_bps) if opp.entry_l2_slip_bps is not None else 3.0)
+                )
                 entry_cost = notional * (cfg.one_way_fee_bps + entry_slip) / 1e4
                 if perp_margin <= entry_cost:
                     continue
