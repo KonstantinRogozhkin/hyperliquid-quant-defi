@@ -125,7 +125,7 @@ class AutopilotConfig:
     cta_target_ann_vol: float = 0.15
     cta_max_leverage: float = 1.5
     cta_max_asset_weight: float = 0.45
-    cta_weight_deadband: float = 0.10
+    cta_weight_deadband: float = 0.04
     # A flat asset opens once its vol-scaled target reaches this size even if it is inside the
     # deadband (otherwise targets of 4-8% never trade from 0 and 3/5 assets stay dead forever);
     # a sign flip always trades.

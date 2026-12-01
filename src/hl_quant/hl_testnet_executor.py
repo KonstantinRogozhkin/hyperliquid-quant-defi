@@ -2685,6 +2685,67 @@ def execute_rebalance_cycle(
                                     trimmed_surviving.extend(resliced_grp.get(gk, []))
                             surviving = trimmed_surviving
 
+                    # Stranded held-leg delta unwind: when entry-blocking a hedge leg (e.g. BTC thin/oracle-blocked)
+                    # leaves an ALREADY-held opposing leg (e.g. Short ETH) naked beyond net_tol with no surviving
+                    # orders left to trim, emit passive reduce-only ALO unwind slices on the stranded held leg(s).
+                    post_net_after_trim = cur_net_usd + sum(_signed_order_ntl(o) for o in surviving)
+                    rem_excess_net = post_net_after_trim - intended_net_usd
+                    if abs(post_net_after_trim) > net_tol and (post_net_after_trim * rem_excess_net > 0):
+                        unwind_side = "sell" if rem_excess_net > 0 else "buy"
+                        surv_coins = {o.coin for o in surviving}
+                        elig_held: list[tuple[str, float, float]] = []
+                        for c_h in sorted(managed_scope):
+                            if c_h in foreign or c_h in surv_coins or c_h not in bbo or c_h not in meta:
+                                continue
+                            cur_sz_h = float(account.positions_sz.get(c_h, 0.0) or 0.0)
+                            if (rem_excess_net > 0 and cur_sz_h <= 1e-12) or (rem_excess_net < 0 and cur_sz_h >= -1e-12):
+                                continue
+                            mid_h = 0.5 * (bbo[c_h][0] + bbo[c_h][1])
+                            if mid_h > 0:
+                                elig_held.append((c_h, abs(cur_sz_h), abs(cur_sz_h) * mid_h))
+                        tot_elig_ntl = sum(ntl_h for _, _, ntl_h in elig_held)
+                        if tot_elig_ntl > 0.0:
+                            unwind_frac = min(1.0, abs(rem_excess_net) / tot_elig_ntl)
+                            stranded_unwinds: list[PlannedOrder] = []
+                            for c_h, abs_sz_h, _ in elig_held:
+                                bid_h, ask_h, _ = bbo[c_h]
+                                mid_h = 0.5 * (bid_h + ask_h)
+                                spec_h = meta[c_h]
+                                close_sz_h = abs_sz_h * unwind_frac
+                                is_full_h = unwind_frac >= 0.999
+                                lim_px_h = _collared_reduce_only_px(
+                                    unwind_side,
+                                    bid_h,
+                                    ask_h,
+                                    spec_h.sz_decimals,
+                                    ref_px=(reference_px or {}).get(c_h),
+                                    max_collar_pct=limits.max_exit_oracle_collar_pct,
+                                    apply_collar=healthy_margin_for_collar,
+                                )
+                                for u_ord in _emit_sliced_alo_leg(
+                                    c_h,
+                                    unwind_side,
+                                    close_sz_h,
+                                    lim_px_h,
+                                    spec_h.sz_decimals,
+                                    reduce_only=True,
+                                    is_full_close=is_full_h,
+                                    max_child_usd=limits.max_child_usd,
+                                    min_order_usd=limits.min_order_usd,
+                                    start_child_index=0,
+                                    ref_px=mid_h,
+                                ):
+                                    if _allow_order_with_cancel_failed(u_ord):
+                                        stranded_unwinds.append(u_ord)
+                            if stranded_unwinds and sibling_open_orders_by_subaccount:
+                                stranded_unwinds, stp_c_str = check_subaccount_stp_conflicts(
+                                    stranded_unwinds,
+                                    sibling_open_orders_by_subaccount,
+                                    own_subaccount=subaccount_address or sleeve_id,
+                                )
+                                stp_conflicts.extend(stp_c_str)
+                            surviving.extend(stranded_unwinds)
+
         executable = surviving + orphan_unwinds
         placed = _submit_alo_orders(adapter, executable)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))

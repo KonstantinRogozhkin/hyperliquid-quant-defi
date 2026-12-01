@@ -68,14 +68,16 @@ def main(
     if not addr:
         raise typer.BadParameter("account_address or HL_TESTNET_ACCOUNT_ADDRESS is required")
 
+    mk_cache_path = (output_dir / "markout_cache.json") if output_dir is not None else None
     with httpx.Client(timeout=15.0) as client:
-        snap = pta.fetch_post_trade_snapshot(client, addr)
+        snap = pta.fetch_post_trade_snapshot(client, addr, markout_cache_path=mk_cache_path)
 
     attr = pta.compute_post_trade_attribution(
         snap,
         audit_log_path=audit_log,
         mm_audit_log_path=mm_audit_log,
         paper_dir=paper_dir,
+        markout_cache_path=mk_cache_path,
     )
     md = pta.format_attribution_markdown(attr)
 

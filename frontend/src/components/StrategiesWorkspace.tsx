@@ -508,6 +508,10 @@ export function StrategiesWorkspace({
                   {num(tnRisk.kill_switch_drawdown_pct) !== null
                     ? ` · ${t("Limit", "Лимит")} ${fmtPct(tnRisk.kill_switch_drawdown_pct, 1, false)}`
                     : ""}
+                  {num(tnRisk.drawdown_from_peak_pct) !== null &&
+                  (num(tnRisk.drawdown_from_peak_pct) ?? 0) > (num(tnRisk.drawdown_pct) ?? 0) + 0.05
+                    ? ` · ${t("Peak DD", "От пика")} ${fmtPct(tnRisk.drawdown_from_peak_pct, 2, false)}`
+                    : ""}
                 </div>
               </div>
               <div className="card">
