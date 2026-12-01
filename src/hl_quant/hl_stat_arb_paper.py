@@ -47,8 +47,14 @@ class StatArbPaperConfig:
     stop_cooldown_hours: float = 0.0  # > 0 blocks re-entering a pair for N hours after a stop_z exit
     min_half_life_hours: float = 0.0  # > 0 requires OU AR(1) half-life >= min hours
     max_half_life_hours: float = 0.0  # > 0 requires mean-reverting slope (beta < 0) and half-life <= max hours
+    use_beta_neutral_sizing: bool = False  # Kalman hedge ratio beta in [0.5, 2.0] for spread & leg sizing
+    enable_stationarity_filter: bool = False  # Require (adf_tstat <= max_adf_tstat or hurst <= max_hurst)
+    max_adf_tstat: float = -2.86
+    max_hurst: float = 0.45
     accrue_funding: bool = True  # Accrue hourly HL perp funding on both pair legs when quotes are available
     max_funding_drag_share: float = 0.0  # > 0 skips entries if negative net funding over half-life eats > share of expected edge
+    max_adverse_funding_apr_pct: float = 0.0  # > 0 skips entries if annualized net funding drag > N% APR
+    time_stop_half_life_mult: float = 0.0  # > 0 exits when hours_held > mult * entry_half_life_hours
     max_hold_hours: float = 168.0
     one_way_cost_bps: float = 4.0
     min_cash_buffer_share: float = 0.20
@@ -169,8 +175,127 @@ def _fetch_hourly_closes(
     return {coin: [ts_map[t] for t in sorted(ts_map.keys())] for coin, ts_map in by_ts.items()}
 
 
-def compute_pair_zscore(series_a: list[float], series_b: list[float], *, lookback: int = 60) -> tuple[float | None, float, float]:
-    """Compute rolling log-ratio z-score ``(log(A/B) - mean) / std`` across aligned trailing bars."""
+def compute_kalman_hedge_ratio(
+    series_a: list[float] | np.ndarray,
+    series_b: list[float] | np.ndarray,
+    *,
+    lookback: int = 60,
+    process_noise: float = 1e-4,
+    obs_noise: float = 1e-3,
+    min_beta: float = 0.5,
+    max_beta: float = 2.0,
+) -> float:
+    """Estimate rolling OLS + 2D Kalman filter hedge ratio ``beta`` in ``log(A) ~ alpha + beta * log(B)``."""
+    n = min(len(series_a), len(series_b), lookback)
+    if n < 20:
+        return 1.0
+    a = np.asarray(series_a[-n:], dtype=float)
+    b = np.asarray(series_b[-n:], dtype=float)
+    if np.any(~np.isfinite(a)) or np.any(~np.isfinite(b)) or np.any(a <= 0.0) or np.any(b <= 0.0):
+        return 1.0
+    la = np.log(a)
+    lb = np.log(b)
+
+    w0 = min(20, max(10, n // 2))
+    lb0 = lb[:w0]
+    la0 = la[:w0]
+    lb_dev = lb0 - float(np.mean(lb0))
+    denom = float(np.dot(lb_dev, lb_dev))
+    beta0 = float(np.dot(lb_dev, la0 - float(np.mean(la0))) / denom) if denom > 1e-12 else 1.0
+    if not math.isfinite(beta0):
+        beta0 = 1.0
+    beta0 = max(min_beta, min(max_beta, beta0))
+    alpha0 = float(np.mean(la0)) - beta0 * float(np.mean(lb0))
+
+    theta = np.array([alpha0, beta0], dtype=float)
+    cov_p = np.eye(2, dtype=float) * 1e-2
+    q_mat = np.diag([process_noise, process_noise])
+    eye2 = np.eye(2, dtype=float)
+
+    for t in range(w0, n):
+        h_vec = np.array([1.0, lb[t]], dtype=float)
+        p_pred = cov_p + q_mat
+        err = float(la[t] - (theta[0] + theta[1] * lb[t]))
+        s_val = float(h_vec @ p_pred @ h_vec) + obs_noise
+        if s_val <= 1e-15 or not math.isfinite(s_val):
+            continue
+        kalman_g = (p_pred @ h_vec) / s_val
+        theta = theta + kalman_g * err
+        cov_p = (eye2 - np.outer(kalman_g, h_vec)) @ p_pred
+
+    beta = float(theta[1])
+    if not math.isfinite(beta):
+        return 1.0
+    return round(max(min_beta, min(max_beta, beta)), 6)
+
+
+def compute_adf_tstat(spread: list[float] | np.ndarray) -> float | None:
+    """Compute pure-NumPy Augmented Dickey-Fuller t-statistic (with intercept, 1 lag) on ``spread``."""
+    arr = np.asarray(spread, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    if len(arr) < 15:
+        return None
+    dy = np.diff(arr)
+    y_lag = arr[:-1]
+    if len(arr) >= 20:
+        dep = dy[1:]
+        x_mat = np.column_stack([np.ones(len(dep)), y_lag[1:], dy[:-1]])
+    else:
+        dep = dy
+        x_mat = np.column_stack([np.ones(len(dep)), y_lag])
+    if len(dep) <= x_mat.shape[1] + 1:
+        return None
+    try:
+        coeff, _, _, _ = np.linalg.lstsq(x_mat, dep, rcond=None)
+        resid = dep - x_mat @ coeff
+        dof = max(len(dep) - x_mat.shape[1], 1)
+        s2 = float(np.dot(resid, resid)) / float(dof)
+        xtx_inv = np.linalg.pinv(x_mat.T @ x_mat)
+        se_gamma = math.sqrt(max(s2 * float(xtx_inv[1, 1]), 1e-18))
+        t_stat = float(coeff[1]) / se_gamma
+        return t_stat if math.isfinite(t_stat) else None
+    except Exception:
+        return None
+
+
+def compute_hurst_exponent(spread: list[float] | np.ndarray, *, max_lag: int = 16) -> float | None:
+    """Compute pure-NumPy lagged-volatility Hurst exponent ``H`` on ``spread`` (< 0.5 implies mean reversion)."""
+    arr = np.asarray(spread, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    n = len(arr)
+    if n < 20:
+        return None
+    hi = min(max_lag, n // 2)
+    if hi < 4:
+        return None
+    lags = list(range(2, hi + 1))
+    taus: list[float] = []
+    valid_lags: list[int] = []
+    for lag in lags:
+        diffs = arr[lag:] - arr[:-lag]
+        sd = float(np.std(diffs, ddof=1)) if len(diffs) >= 2 else 0.0
+        if sd > 1e-12 and math.isfinite(sd):
+            taus.append(sd)
+            valid_lags.append(lag)
+    if len(valid_lags) < 3:
+        return 0.0
+    try:
+        slope = float(np.polyfit(np.log(valid_lags), np.log(taus), 1)[0])
+        if not math.isfinite(slope):
+            return None
+        return max(0.0, min(1.0, slope))
+    except Exception:
+        return None
+
+
+def compute_pair_zscore(
+    series_a: list[float],
+    series_b: list[float],
+    *,
+    lookback: int = 60,
+    hedge_beta: float = 1.0,
+) -> tuple[float | None, float, float]:
+    """Compute rolling spread z-score ``(log(A) - beta * log(B) - mean) / std`` across aligned trailing bars."""
     n = min(len(series_a), len(series_b), lookback)
     if n < 20:
         return None, 0.0, 0.0
@@ -178,7 +303,7 @@ def compute_pair_zscore(series_a: list[float], series_b: list[float], *, lookbac
     b = np.asarray(series_b[-n:], dtype=float)
     if np.any(a <= 0.0) or np.any(b <= 0.0):
         return None, 0.0, 0.0
-    ratio = np.log(a / b)
+    ratio = np.log(a) - float(hedge_beta) * np.log(b)
     mu = float(np.mean(ratio[:-1]))
     sd = float(np.std(ratio[:-1], ddof=1))
     if sd <= 1e-8 or not math.isfinite(sd):
@@ -187,7 +312,13 @@ def compute_pair_zscore(series_a: list[float], series_b: list[float], *, lookbac
     return (z if math.isfinite(z) else None), mu, sd
 
 
-def compute_pair_half_life_hours(series_a: list[float], series_b: list[float], *, lookback: int = 60) -> float | None:
+def compute_pair_half_life_hours(
+    series_a: list[float],
+    series_b: list[float],
+    *,
+    lookback: int = 60,
+    hedge_beta: float = 1.0,
+) -> float | None:
     """Estimate discrete OU AR(1) mean-reversion half-life in hours; returns None if trending (beta >= 0)."""
     n = min(len(series_a), len(series_b), lookback)
     if n < 20:
@@ -196,7 +327,7 @@ def compute_pair_half_life_hours(series_a: list[float], series_b: list[float], *
     b = np.asarray(series_b[-n:], dtype=float)
     if np.any(a <= 0.0) or np.any(b <= 0.0):
         return None
-    ratio = np.log(a / b)
+    ratio = np.log(a) - float(hedge_beta) * np.log(b)
     hist = ratio[:-1] if len(ratio) > 20 else ratio
     y_lag = hist[:-1] - float(np.mean(hist[:-1]))
     dy = np.diff(hist)
@@ -298,8 +429,23 @@ def run_stat_arb_paper_tick(
                 sa = sa[:-1] + [marks[a]]
             if b in marks and sb:
                 sb = sb[:-1] + [marks[b]]
-        z, mu, sd = compute_pair_zscore(sa, sb, lookback=cfg.lookback_bars)
-        hl_h = compute_pair_half_life_hours(sa, sb, lookback=cfg.lookback_bars)
+        hedge_beta = (
+            compute_kalman_hedge_ratio(sa, sb, lookback=cfg.lookback_bars)
+            if cfg.use_beta_neutral_sizing
+            else 1.0
+        )
+        z, mu, sd = compute_pair_zscore(sa, sb, lookback=cfg.lookback_bars, hedge_beta=hedge_beta)
+        hl_h = compute_pair_half_life_hours(sa, sb, lookback=cfg.lookback_bars, hedge_beta=hedge_beta)
+        n_sp = min(len(sa), len(sb), cfg.lookback_bars)
+        adf_tstat: float | None = None
+        hurst_val: float | None = None
+        if n_sp >= 20:
+            arr_a = np.asarray(sa[-n_sp:], dtype=float)
+            arr_b = np.asarray(sb[-n_sp:], dtype=float)
+            if np.all(arr_a > 0.0) and np.all(arr_b > 0.0):
+                spread_arr = np.log(arr_a) - hedge_beta * np.log(arr_b)
+                adf_tstat = compute_adf_tstat(spread_arr)
+                hurst_val = compute_hurst_exponent(spread_arr)
         pair_id = f"{a}/{b}"
         row = {
             "pair": pair_id,
@@ -309,6 +455,9 @@ def run_stat_arb_paper_tick(
             "px_b": marks.get(b, 0.0),
             "zscore": round(z, 3) if z is not None else None,
             "half_life_hours": round(hl_h, 2) if hl_h is not None else None,
+            "hedge_beta": round(hedge_beta, 4),
+            "adf_tstat": round(adf_tstat, 3) if adf_tstat is not None else None,
+            "hurst": round(hurst_val, 3) if hurst_val is not None else None,
             "mean_log_ratio": round(mu, 6),
             "std_log_ratio": round(sd, 6),
         }
@@ -425,10 +574,14 @@ def run_stat_arb_paper_tick(
             z = sig.get("zscore")
             sign_a = _f(pos.get("sign_a"), 1.0)
             exit_reason = ""
+            entry_hl = _f(pos.get("entry_half_life_hours"))
+            hours_held = _f(pos.get("hours_held"))
             if acct_liquidated:
                 exit_reason = "cross_margin_liquidation"
-            elif _f(pos.get("hours_held")) >= cfg.max_hold_hours:
+            elif hours_held >= cfg.max_hold_hours:
                 exit_reason = "max_hold"
+            elif cfg.time_stop_half_life_mult > 0.0 and entry_hl > 0.0 and hours_held > cfg.time_stop_half_life_mult * entry_hl:
+                exit_reason = f"time_stop({hours_held:.1f}h>{cfg.time_stop_half_life_mult:.1f}x{entry_hl:.1f}h)"
             elif z is not None:
                 if abs(float(z)) >= cfg.stop_z:
                     exit_reason = f"stop_z({z:+.2f})"
@@ -488,16 +641,33 @@ def run_stat_arb_paper_tick(
             if cfg.max_half_life_hours > 0.0:
                 if hl_val is None or float(hl_val) > cfg.max_half_life_hours or float(hl_val) < cfg.min_half_life_hours:
                     continue
+            adf_val = s.get("adf_tstat")
+            hurst_v = s.get("hurst")
+            if cfg.enable_stationarity_filter:
+                adf_ok = adf_val is not None and float(adf_val) <= cfg.max_adf_tstat
+                hurst_ok = hurst_v is not None and float(hurst_v) <= cfg.max_hurst
+                if not (adf_ok or hurst_ok):
+                    continue
             if s["px_a"] <= 0.0 or s["px_b"] <= 0.0:
                 continue
-            pair_margin = 2.0 * (cfg.slot_notional_usd / max(cfg.per_leg_leverage, 1.0))
+            hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
+            notional_a = round((2.0 * cfg.slot_notional_usd) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else cfg.slot_notional_usd
+            notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else cfg.slot_notional_usd
+            pair_margin = (notional_a + notional_b) / max(cfg.per_leg_leverage, 1.0)
             if free_cash - pair_margin < min_free:
                 continue
             # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
             sign_a = 1.0 if z < 0.0 else -1.0
-            if cfg.max_funding_drag_share > 0.0 and rates_h:
-                net_rate_h = (-sign_a) * float(rates_h.get(s["coin_a"], 0.0)) + sign_a * float(rates_h.get(s["coin_b"], 0.0))
-                if net_rate_h < 0.0:
+            if rates_h and (cfg.max_funding_drag_share > 0.0 or cfg.max_adverse_funding_apr_pct > 0.0):
+                rate_a = float(rates_h.get(s["coin_a"], 0.0))
+                rate_b = float(rates_h.get(s["coin_b"], 0.0))
+                net_fund_usd_h = (-sign_a) * notional_a * rate_a + sign_a * notional_b * rate_b
+                avg_leg_ntl = max(0.5 * (notional_a + notional_b), 1.0)
+                net_rate_h = net_fund_usd_h / avg_leg_ntl
+                net_fund_apr_pct = net_rate_h * 8760.0 * 100.0
+                if cfg.max_adverse_funding_apr_pct > 0.0 and net_fund_apr_pct < -cfg.max_adverse_funding_apr_pct:
+                    continue
+                if cfg.max_funding_drag_share > 0.0 and net_rate_h < 0.0:
                     est_conv_bps = max(20.0, (abs(z) - cfg.exit_z) * float(s.get("std_log_ratio") or 0.0) * 1e4)
                     horizon_h = min(cfg.max_hold_hours, float(hl_val or 24.0))
                     if abs(net_rate_h) * horizon_h * 1e4 > cfg.max_funding_drag_share * est_conv_bps:
@@ -511,11 +681,11 @@ def run_stat_arb_paper_tick(
                     net_by_coin[oa] = net_by_coin.get(oa, 0.0) + osign * abs(_f(op.get("notional_a_usd")))
                 if ob:
                     net_by_coin[ob] = net_by_coin.get(ob, 0.0) - osign * abs(_f(op.get("notional_b_usd")))
-            offset_a = min(cfg.slot_notional_usd, max(0.0, -sign_a * net_by_coin.get(s["coin_a"], 0.0)))
-            offset_b = min(cfg.slot_notional_usd, max(0.0, sign_a * net_by_coin.get(s["coin_b"], 0.0)))
+            offset_a = min(notional_a, max(0.0, -sign_a * net_by_coin.get(s["coin_a"], 0.0)))
+            offset_b = min(notional_b, max(0.0, sign_a * net_by_coin.get(s["coin_b"], 0.0)))
             netted_offset = offset_a + offset_b
             fee_savings = round(netted_offset * (cfg.one_way_cost_bps / 1e4), 4)
-            entry_cost = max(0.0, 2.0 * cfg.slot_notional_usd - netted_offset) * (cfg.one_way_cost_bps / 1e4)
+            entry_cost = max(0.0, (notional_a + notional_b) - netted_offset) * (cfg.one_way_cost_bps / 1e4)
             if fee_savings > 0.0:
                 state["cum_netted_fee_savings_usd"] = round(_f(state.get("cum_netted_fee_savings_usd")) + fee_savings, 4)
             tick_costs_usd += entry_cost
@@ -526,8 +696,12 @@ def run_stat_arb_paper_tick(
                 "coin_b": s["coin_b"],
                 "sign_a": sign_a,
                 "direction": f"Long {s['coin_a']} / Short {s['coin_b']}" if sign_a > 0 else f"Short {s['coin_a']} / Long {s['coin_b']}",
-                "notional_a_usd": cfg.slot_notional_usd,
-                "notional_b_usd": cfg.slot_notional_usd,
+                "notional_a_usd": notional_a,
+                "notional_b_usd": notional_b,
+                "entry_hedge_beta": round(hedge_beta, 4),
+                "entry_hurst": round(float(hurst_v), 4) if hurst_v is not None else None,
+                "entry_adf_tstat": round(float(adf_val), 4) if adf_val is not None else None,
+                "entry_half_life_hours": round(float(hl_val), 2) if hl_val is not None else None,
                 "margin_locked_usd": round(pair_margin, 4),
                 "last_px_a": s["px_a"],
                 "last_px_b": s["px_b"],
