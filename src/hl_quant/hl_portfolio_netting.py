@@ -213,7 +213,8 @@ def build_autopilot_netting_snapshot(
         cd_map: dict[str, float] = {}
         for coin, p in (cd_st.get("positions") or {}).items():
             if isinstance(p, dict):
-                hl_sign = _f(p.get("hl_sign"), -1.0 if "short hl" in str(p.get("direction") or "").lower() else 1.0)
+                dir_low = str(p.get("direction") or "").lower().replace("_", " ")
+                hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
                 ntl = _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd"))) * scale
                 cn = _canon_hl_coin(coin)
                 if ntl > 0.0 and cn:
@@ -229,7 +230,8 @@ def build_autopilot_netting_snapshot(
         cxd_map: dict[str, float] = {}
         for coin, p in (cxd_st.get("positions") or {}).items():
             if isinstance(p, dict):
-                hl_sign = _f(p.get("hl_sign"), -1.0)
+                dir_low = str(p.get("direction") or "").lower().replace("_", " ")
+                hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
                 ntl = _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd"))) * scale
                 cn = _canon_hl_coin(coin)
                 if ntl > 0.0 and cn:
@@ -267,6 +269,38 @@ def build_autopilot_netting_snapshot(
         if sa_map:
             sleeve_targets["stat_arb_paper"] = sa_map
 
+    # 6. Micro-Alpha Paper (filled active positions + settlement positions; skip resting unfilled ALO limits)
+    ma_alloc = _f(alloc.get("micro_alpha_paper"))
+    ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+    if ma_alloc > 0.0 and isinstance(ma_st, dict) and _f(ma_st.get("equity_usd")) > 0.0:
+        scale = ma_alloc / _f(ma_st.get("equity_usd"))
+        ma_raw: dict[str, float] = {}
+        ma_gross_by_coin: dict[str, float] = {}
+        for book_key in ("positions", "settlement_positions"):
+            book = ma_st.get(book_key)
+            if not isinstance(book, dict):
+                continue
+            for key, p in book.items():
+                if not isinstance(p, dict):
+                    continue
+                if str(p.get("status") or "").strip().lower() == "resting_alo":
+                    continue
+                cn = _canon_hl_coin(p.get("coin") or p.get("symbol") or key)
+                ntl = abs(_f(p.get("notional_usd"))) * scale
+                if not cn or ntl <= 0.0:
+                    continue
+                side = str(p.get("side") or "").strip().lower()
+                sgn = -1.0 if side in {"short", "sell", "s"} else 1.0
+                ma_raw[cn] = ma_raw.get(cn, 0.0) + sgn * ntl
+                ma_gross_by_coin[cn] = ma_gross_by_coin.get(cn, 0.0) + ntl
+        for c, g_val in ma_gross_by_coin.items():
+            off = max(0.0, g_val - abs(ma_raw.get(c, 0.0)))
+            if off > 1e-2:
+                intra_offset_by_coin[c] = round(intra_offset_by_coin.get(c, 0.0) + off, 2)
+        ma_map = {c: round(v, 2) for c, v in ma_raw.items() if abs(v) > 1e-2}
+        if ma_map:
+            sleeve_targets["micro_alpha_paper"] = ma_map
+
     report = compute_netted_portfolio_targets(sleeve_targets, est_fee_bps=est_fee_bps)
     if intra_offset_by_coin:
         extra_off = sum(intra_offset_by_coin.values())
@@ -283,6 +317,19 @@ def build_autopilot_netting_snapshot(
         report["netting_efficiency_pct"] = round((offset_tot / gross_tot * 100.0), 2) if gross_tot > 0.0 else 0.0
         report["estimated_fee_savings_usd"] = round(offset_tot * (max(0.0, est_fee_bps) / 1e4), 4)
         report["intra_sleeve_offset_usd"] = round(extra_off, 2)
+    same_sign_coins: list[str] = []
+    opp_sign_coins: list[str] = []
+    for r in report.get("per_coin") or []:
+        sl_map = r.get("sleeves") or {}
+        vals = [float(v) for v in sl_map.values() if abs(float(v)) > 1e-6]
+        if len(vals) >= 2:
+            if any(v > 0.0 for v in vals) and any(v < 0.0 for v in vals):
+                opp_sign_coins.append(str(r["coin"]))
+            else:
+                same_sign_coins.append(str(r["coin"]))
+    report["multi_sleeve_coins_count"] = len(same_sign_coins) + len(opp_sign_coins)
+    report["same_sign_overlap_coins"] = same_sign_coins
+    report["opposite_sign_overlap_coins"] = opp_sign_coins
     if now_ms is not None:
         report["observed_at_ms"] = int(now_ms)
         report["observed_at_utc"] = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

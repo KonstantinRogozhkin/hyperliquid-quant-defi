@@ -1510,7 +1510,38 @@ def run_autopilot_tick(
 
     state = _load_or_init_autopilot_state(state_path, cfg)
     _heal_legacy_single_period_perf_fee(state, ticks_path=ticks_path, state_path=state_path, cfg=cfg)
+    if _f(state.get("cum_turnover_usd")) <= 0.0 and rebal_path.is_file():
+        try:
+            _rdf = pd.read_parquet(rebal_path)
+            if not _rdf.empty:
+                _t_sum = 0.0
+                for _rec in _rdf.to_dict(orient="records"):
+                    _tu = _rec.get("turnover_usd")
+                    if _tu is not None and math.isfinite(_f(_tu, float("nan"))):
+                        _t_sum += max(0.0, _f(_tu))
+                    else:
+                        _t_sum += max(0.0, (_f(_rec.get("turnover_pct")) / 100.0) * _f(_rec.get("gross_equity_usd")))
+                if _t_sum > 0.0:
+                    state["cum_turnover_usd"] = round(_t_sum, 2)
+        except Exception:
+            pass
     last_ms = int(state.get("last_tick_ms", 0) or 0)
+    if last_ms <= 0:
+        state["sleeve_pnl_backfill_v1"] = True
+    elif not state.get("sleeve_pnl_backfill_v1"):
+        try:
+            from hl_quant.hl_telemetry_diagnostics import _reconstruct_historical_sleeve_pnl
+
+            _reb_df = pd.read_parquet(rebal_path) if rebal_path.is_file() else None
+            _hist_pnl = _reconstruct_historical_sleeve_pnl(data_root, state, _reb_df)
+            _cur_spnl = dict(state.get("sleeve_cum_pnl_usd") or {})
+            for _sk, _sv in _hist_pnl.items():
+                if abs(_f(_cur_spnl.get(_sk))) < 1e-6 and abs(_sv) >= 1e-6:
+                    _cur_spnl[_sk] = round(_sv, 4)
+            state["sleeve_cum_pnl_usd"] = _cur_spnl
+            state["sleeve_pnl_backfill_v1"] = True
+        except Exception:
+            pass
     last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
     if last_ms > 0 and cfg.min_tick_spacing_min > 0 and 0 <= ts_ms - last_ms < cfg.min_tick_spacing_min * 60_000:
         return {"state": state, "status": "duplicate_tick_skipped"}
@@ -2437,6 +2468,7 @@ def run_autopilot_tick(
                 k: round(_f((state.get("sleeve_cum_pnl_usd") or {}).get(k)) + _f(sleeve_tick_pnl.get(k)), 4)
                 for k in (set(state.get("sleeve_cum_pnl_usd") or {}) | set(sleeve_tick_pnl) | set(alloc_usd))
             },
+            "sleeve_pnl_backfill_v1": True,
             "rebalance_reasons": dict(state.get("rebalance_reasons") or {}),
             "cum_turnover_usd": round(_f(state.get("cum_turnover_usd")), 2),
             "sleeves": sleeve_summary,
