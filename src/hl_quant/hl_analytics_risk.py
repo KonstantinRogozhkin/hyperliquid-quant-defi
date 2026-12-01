@@ -53,6 +53,7 @@ STRATEGY_NAMES: dict[str, str] = {
     "hip3_paper": "HIP-3 Growth Split-Margin",
     "boros_paper": "Pendle Boros YU Paper",
     "micro_alpha_paper": "Micro-Alpha (:00 + H2)",
+    "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
     "mm_paper_queue": "Paper MM Queue (AS)",
@@ -2657,6 +2658,41 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         ser = pd.Series(gross_s, index=day_keys).groupby(level=0).last()
         corr_inputs[spec["id"]] = ser
         ols_strat_inputs[spec["id"]] = (spec["name"], ser)
+
+    ap_doc_cta = _read_json(data_root / "hl_autopilot" / "state.json")
+    if isinstance(ap_doc_cta, dict):
+        cta_st = ap_doc_cta.get("cta_state") if isinstance(ap_doc_cta.get("cta_state"), dict) else {}
+        cta_alloc = _f((ap_doc_cta.get("sleeve_allocations_usd") or {}).get("crisis_cta"))
+        cta_pnl = _f(cta_st.get("cum_pnl_usd"))
+        cta_weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+        if cta_alloc > 0.0 or cta_pnl != 0.0 or cta_weights:
+            cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
+            cta_base = max(cta_alloc - cta_pnl, 1.0) if cta_alloc > 0.0 else 1.0
+            cta_ret = round((cta_pnl / cta_base) * 100.0, 2) if cta_alloc > 0.0 else 0.0
+            cta_share = round(1.0 + (cta_ret / 100.0), 6)
+            cta_ts = int(_f(ap_doc_cta.get("last_tick_ms")))
+            cta_day = (
+                datetime.fromtimestamp(cta_ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                if cta_ts > 0
+                else datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+            )
+            cta_row = compute_series_performance(
+                strategy_id="crisis_cta",
+                name=STRATEGY_NAMES["crisis_cta"],
+                category="Directional CTA",
+                dates=[cta_day],
+                gross_shares=[cta_share],
+                net_shares=[cta_share],
+                equity_usd=cta_eq,
+                mgmt_fee_pct=0.0,
+                perf_fee_pct=0.0,
+                is_benchmark=False,
+                inception_share=1.0,
+            )
+            cta_row["fee_schedule"] = "Internal Autopilot Sleeve"
+            cta_row["gross_returns"]["all_time"] = cta_ret
+            cta_row["net_returns"]["all_time"] = cta_ret
+            leaderboard.append(cta_row)
 
     tn_dates, tn_gross, tn_intra_d, tn_intra_g, tn_eq, tn_persisted_dd, tn_persisted_cur_dd = _load_testnet_live_series(
         data_root

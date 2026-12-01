@@ -21,6 +21,7 @@ import pandas as pd
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import advance_streak, streak_count, update_streak_map
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
@@ -147,6 +148,8 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         st.setdefault("last_idle_accrual_ms", int(st.get("last_tick_ms") or 0))
         st.setdefault("cum_idle_yield_usd", 0.0)
         st.setdefault("free_cash_usd", float(st.get("equity_usd", cfg.starting_capital_usd)))
+        st.setdefault("gate_rejections", {})
+        st.setdefault("recent_gate_rejections", [])
         return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -172,6 +175,8 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         "nav_guard_reason": "",
         "nav_guard_pending_ms": None,
         "nav_guard_pending_ret_pct": None,
+        "gate_rejections": {},
+        "recent_gate_rejections": [],
     }
 
 
@@ -429,6 +434,7 @@ def run_cex_dex_paper_tick(
             pos["cum_basis_mtm_usd"] = round(_f(pos.get("cum_basis_mtm_usd")) + basis_pnl, 4)
             pos["net_pnl_usd"] = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - _f(pos.get("cum_cost_usd")), 4)
             leg_ntl_cur = 0.5 * (pos["hl_notional_usd"] + pos["cex_notional_usd"])
+            update_position_excursion(pos, notional_usd=leg_ntl_cur, pnl_usd=pos["net_pnl_usd"])
             est_exit_c = leg_ntl_cur * (cfg.one_way_total_bps + 2.0) / 1e4
             pos["est_exit_cost_usd"] = round(est_exit_c, 4)
             pos["payback_achieved"] = bool(
@@ -522,6 +528,12 @@ def run_cex_dex_paper_tick(
                     "round_trip_cost_usd": round(tot_cost, 4),
                     "hours_held": round(_f(c_pos.get("hours_held")), 2),
                     "final_net_pnl_usd": round(gross_cb - tot_cost, 4),
+                    "funding_pnl_usd": round(_f(c_pos.get("cum_funding_usd")), 4),
+                    "basis_pnl_usd": round(_f(c_pos.get("cum_basis_mtm_usd")), 4),
+                    "entry_spread_apr_pct": _f(c_pos.get("entry_spread_apr_pct")),
+                    "spread_apr_pct": _f(c_pos.get("live_spread_apr_pct")),
+                    "mae_bps": c_pos.get("mae_bps"),
+                    "mfe_bps": c_pos.get("mfe_bps"),
                     "paid_back": paid_back,
                     "reason": reason,
                 }
@@ -707,10 +719,13 @@ def run_cex_dex_paper_tick(
                     if oth_oi > 0.0 and oth_oi < cfg.min_other_oi_usd:
                         continue
                 s_key = f"{coin}@{v}:{'short_hl' if r['short_hl'] else 'long_hl'}"
-                ewma_apr = float(ewma_apr_by_key.get(s_key, float(r["spread_apr_pct"])))
+                apr_cand = float(r["spread_apr_pct"])
+                ewma_apr = float(ewma_apr_by_key.get(s_key, apr_cand))
                 if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{cfg.entry_apr_pct:.1f}%")
                     continue
                 if streak_count(spread_streaks.get(s_key)) < cfg.min_persistence_ticks:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail=f"streak={streak_count(spread_streaks.get(s_key))}<{cfg.min_persistence_ticks}")
                     continue
                 hl_cand_q = hl_map.get(coin)
                 if hl_cand_q is not None and hl_cand_q.oracle_px is not None and hl_cand_q.oracle_px > 0:
@@ -718,6 +733,7 @@ def run_cex_dex_paper_tick(
                     if (bool(r["short_hl"]) and hl_prem_bps < -cfg.premium_contradiction_bps) or (
                         (not bool(r["short_hl"])) and hl_prem_bps > cfg.premium_contradiction_bps
                     ):
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"prem={hl_prem_bps:.1f}bps")
                         continue
 
                 need_switch = len(positions) >= cfg.max_slots
@@ -749,19 +765,24 @@ def run_cex_dex_paper_tick(
                     else (r["cex_mark_px"] - r["hl_mark_px"]) / r["hl_mark_px"] * 1e4
                 )
                 if l2_slip is None or not full_ok or l2_slip > cfg.max_l2_slip_bps:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="l2_slippage", detail=f"l2_slip={l2_slip}")
                     continue
                 if exec_basis is not None and exec_basis < cfg.min_exec_basis_bps:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"exec_basis={exec_basis:.2f}bps")
                     continue
                 if book_mid_basis is not None and abs(book_mid_basis - mark_basis) > cfg.max_book_mark_divergence_bps:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="book_mark_div", detail=f"div={abs(book_mid_basis - mark_basis):.1f}bps")
                     continue
 
                 leg_margin = eff_clip_usd / max(cfg.per_leg_leverage, 1.0)
                 pair_margin = 2.0 * leg_margin
                 if not need_switch:
                     if free_cash - pair_margin < min_free_cash:
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail="free_cash_low")
                         continue
                     cur_eq_live = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
                     if per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_single_cex_venue_share * 0.995:
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail=f"venue_cap:{v}")
                         continue
 
                 disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
@@ -780,12 +801,14 @@ def run_cex_dex_paper_tick(
                     hourly_spread_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
                     est_payback_h = (net_rt_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else float("inf")
                     if est_payback_h > cfg.max_payback_hours:
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="payback_gate", detail=f"payback={est_payback_h:.1f}h>{cfg.max_payback_hours:.1f}h")
                         continue
 
                 if cfg.require_7d_hl_funding_stability:
                     short_hl_flag = bool(r["short_hl"])
                     hl_apr_cur = float(r.get("hl_apr_pct", 0.0))
                     if (short_hl_flag and hl_apr_cur < -5.0) or ((not short_hl_flag) and hl_apr_cur > 5.0):
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_cur")
                         continue
                     can_query_hist = http_client is not None and (
                         hl_quotes is None
@@ -803,6 +826,7 @@ def run_cex_dex_paper_tick(
                             same_sign_pct = pos_7d if short_hl_flag else (100.0 - pos_7d)
                             adverse_med_7d = (short_hl_flag and med_7d < -5.0) or ((not short_hl_flag) and med_7d > 5.0)
                             if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
+                                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_hist")
                                 continue
 
                 if need_switch:

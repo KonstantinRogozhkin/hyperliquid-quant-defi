@@ -123,6 +123,39 @@ class _PromBuilder:
         fam["seen"].add(label_str)
         fam["samples"].append(f"{name}{label_str} {_fmt_value(num)}")
 
+    def emit_histogram(
+        self,
+        name: str,
+        values: list[float],
+        buckets: tuple[float, ...],
+        *,
+        help_text: str = "",
+        labels: dict[str, object] | None = None,
+    ) -> None:
+        clean_vals = [float(v) for v in values if _num(v) is not None]
+        if not clean_vals:
+            return
+        fam = self._families.get(name)
+        if fam is None:
+            fam = {"help": help_text, "type": "histogram", "samples": [], "seen": set()}
+            self._families[name] = fam
+        elif help_text and not fam["help"]:
+            fam["help"] = help_text
+        base_labels = dict(labels or {})
+        base_key = _fmt_labels(base_labels)
+        if base_key in fam["seen"]:
+            self.duplicates_dropped += 1
+            return
+        fam["seen"].add(base_key)
+        for le in buckets:
+            cnt = sum(1 for v in clean_vals if v <= le)
+            b_lbl = {**base_labels, "le": _fmt_value(le)}
+            fam["samples"].append(f"{name}_bucket{_fmt_labels(b_lbl)} {cnt}")
+        inf_lbl = {**base_labels, "le": "+Inf"}
+        fam["samples"].append(f"{name}_bucket{_fmt_labels(inf_lbl)} {len(clean_vals)}")
+        fam["samples"].append(f"{name}_sum{base_key} {_fmt_value(sum(clean_vals))}")
+        fam["samples"].append(f"{name}_count{base_key} {len(clean_vals)}")
+
     def render(self) -> str:
         lines: list[str] = []
         for name, fam in self._families.items():
@@ -188,9 +221,10 @@ def render_prometheus_metrics(
     overview: dict[str, Any],
     *,
     analytics: dict[str, Any] | None = None,
+    diagnostics: dict[str, Any] | None = None,
     now_utc: datetime | None = None,
 ) -> str:
-    """Render full ``/api/v1/overview`` (+ optional ``/api/v1/analytics``) as Prometheus exposition text."""
+    """Render full ``/api/v1/overview`` (+ optional ``/api/v1/analytics`` & diagnostics) as Prometheus exposition text."""
     now = now_utc or datetime.now(tz=timezone.utc)
     b = _PromBuilder()
 
@@ -754,6 +788,19 @@ def render_prometheus_metrics(
                 labels=mlbl,
             )
             b.emit("hl_mm_calibration_sigma_1s_bps", cal.get("empirical_sigma_1s_bps"), help_text="Empirical 1s volatility bps", labels=mlbl)
+            d_curve = cal.get("depth_curve")
+            if isinstance(d_curve, list) and d_curve:
+                nz_depths = [
+                    _num(pt.get("delta_bps")) or 0.0
+                    for pt in d_curve
+                    if isinstance(pt, dict) and ((_num(pt.get("hits")) or 0.0) > 0.0 or (_num(pt.get("fill_prob")) or 0.0) > 0.0)
+                ]
+                b.emit(
+                    "hl_mm_calibration_nonzero_max_depth_bps",
+                    max(nz_depths) if nz_depths else 0.0,
+                    help_text="Maximum depth_curve delta_bps with non-zero empirical fills (0 catches calibration failure)",
+                    labels=mlbl,
+                )
 
     lat = overview.get("latency_bench")
     if isinstance(lat, dict):
@@ -1686,5 +1733,249 @@ def render_prometheus_metrics(
         metric_type="counter",
         help_text="Total Bounded NAV Sanity Guard triggers across desk ledgers",
     )
+
+    # 13. Extended Observability: Signal Funnel, P&L Bridges, Look-Through, MM Decomposition & Execution Funnel
+    diag = diagnostics if isinstance(diagnostics, dict) else {}
+
+    # 13a. Strategy gate rejections, trade exits, hold_hours histogram, and payback/cost ratios
+    for strat, reasons_map in (diag.get("gate_rejections") or {}).items():
+        if not isinstance(reasons_map, dict):
+            continue
+        for reason, cnt in reasons_map.items():
+            b.emit(
+                "hl_strategy_gate_rejections_total",
+                cnt,
+                metric_type="counter",
+                help_text="Total entry candidates rejected by strategy gate",
+                labels={"strategy": strat, "reason": reason},
+            )
+    for strat, exits_map in (diag.get("trade_exits") or {}).items():
+        if not isinstance(exits_map, dict):
+            continue
+        for reason, cnt in exits_map.items():
+            b.emit(
+                "hl_strategy_trade_exits_total",
+                cnt,
+                metric_type="counter",
+                help_text="Total closed trades by exit reason",
+                labels={"strategy": strat, "reason": reason},
+            )
+    for strat, hold_vals in (diag.get("hold_hours_by_strategy") or {}).items():
+        if isinstance(hold_vals, list) and hold_vals:
+            b.emit_histogram(
+                "hl_strategy_hold_hours",
+                hold_vals,
+                (1.0, 3.0, 6.0, 12.0, 24.0, 72.0, 168.0),
+                help_text="Closed trade holding duration distribution in hours",
+                labels={"strategy": strat},
+            )
+    for strat, ratios in (diag.get("strategy_ratios") or {}).items():
+        if not isinstance(ratios, dict):
+            continue
+        slbl = {"strategy": strat}
+        if ratios.get("cost_to_alpha_ratio") is not None:
+            b.emit("hl_strategy_cost_to_alpha_ratio", ratios["cost_to_alpha_ratio"], help_text="Cumulative costs to gross alpha ratio", labels=slbl)
+        if ratios.get("realized_payback_rate_pct") is not None:
+            b.emit("hl_strategy_realized_payback_rate_pct", ratios["realized_payback_rate_pct"], help_text="Share of closed trades that achieved fee payback %", labels=slbl)
+    if isinstance(pb_doc, dict):
+        for pb_st in pb_doc.get("strategies") or []:
+            if isinstance(pb_st, dict) and pb_st.get("strategy_id") and pb_st.get("eta_breakeven_days") is not None:
+                b.emit(
+                    "hl_strategy_expected_payback_hours",
+                    round((_num(pb_st.get("eta_breakeven_days")) or 0.0) * 24.0, 2),
+                    help_text="Expected hours to fee payback at current carry velocity",
+                    labels={"strategy": str(pb_st["strategy_id"])},
+                )
+
+    # 13b. Autopilot P&L Bridge, Rebalance Reasons, Turnover & Look-Through Allocation
+    ap_attr = diag.get("autopilot_attribution") if isinstance(diag.get("autopilot_attribution"), dict) else {}
+    for s_row in ap_attr.get("sleeves") or []:
+        if not isinstance(s_row, dict) or not s_row.get("sleeve"):
+            continue
+        slbl = {"sleeve": str(s_row["sleeve"])}
+        b.emit("hl_autopilot_sleeve_pnl_usd", s_row.get("pnl_itd_usd"), help_text="Autopilot sleeve ITD PnL contribution USD", labels=slbl)
+        b.emit("hl_autopilot_actual_weight_pct", s_row.get("actual_weight_pct"), help_text="Autopilot actual sleeve weight %", labels=slbl)
+    if isinstance(ap_st, dict) and not ap_attr.get("sleeves"):
+        for s_row in ap_st.get("sleeves") or []:
+            if isinstance(s_row, dict) and s_row.get("name"):
+                b.emit(
+                    "hl_autopilot_actual_weight_pct",
+                    s_row.get("actual_weight_pct"),
+                    help_text="Autopilot actual sleeve weight %",
+                    labels={"sleeve": str(s_row["name"])},
+                )
+    for r_reason, r_cnt in (ap_attr.get("rebalance_reasons") or {}).items():
+        b.emit(
+            "hl_autopilot_rebalance_reason_total",
+            r_cnt,
+            metric_type="counter",
+            help_text="Autopilot rebalance count by reason",
+            labels={"reason": r_reason},
+        )
+    if ap_attr.get("cum_turnover_usd") is not None:
+        b.emit("hl_autopilot_cum_turnover_usd", ap_attr.get("cum_turnover_usd"), help_text="Autopilot cumulative rebalance turnover USD")
+    lt = ap_attr.get("lookthrough") if isinstance(ap_attr.get("lookthrough"), dict) else {}
+    if lt.get("lookthrough_idle_cash_pct") is not None:
+        b.emit("hl_portfolio_lookthrough_idle_cash_pct", lt.get("lookthrough_idle_cash_pct"), help_text="Look-through portfolio idle cash at 0% yield (%)")
+    if lt.get("lookthrough_hlp_pct") is not None:
+        b.emit("hl_portfolio_lookthrough_hlp_pct", lt.get("lookthrough_hlp_pct"), help_text="Look-through total HLP allocation across master and child sleeves (%)")
+    if lt.get("expected_blended_net_apr_pct") is not None:
+        b.emit("hl_portfolio_expected_blended_net_apr_pct", lt.get("expected_blended_net_apr_pct"), help_text="Look-through weighted expected net APR %")
+    if lt.get("net_btc_beta") is not None:
+        b.emit("hl_portfolio_net_btc_beta", lt.get("net_btc_beta"), help_text="Portfolio look-through net BTC beta")
+
+    # 13c. A-S MM v3 Decomposition & Multi-Horizon Markout
+    if isinstance(mm_sess_doc, dict) and isinstance(mm_sess_doc.get("summaries"), dict):
+        for coin_k, csum in mm_sess_doc["summaries"].items():
+            if not isinstance(csum, dict):
+                continue
+            c_name = str(csum.get("coin") or coin_k)
+            for comp_name, field_name in (
+                ("spread_capture", "cum_spread_capture_usd"),
+                ("adverse_selection", "cum_adverse_selection_usd"),
+                ("inventory_mtm", "cum_inventory_mtm_usd"),
+                ("maker_fees", "cum_maker_fees_usd"),
+                ("funding", "cum_funding_usd"),
+            ):
+                if csum.get(field_name) is not None:
+                    b.emit(
+                        "hl_mm_pnl_component_usd",
+                        csum.get(field_name),
+                        help_text="Market-maker cumulative PnL decomposition USD",
+                        labels={"coin": c_name, "component": comp_name},
+                    )
+            for hz, mk_field in (
+                ("1s", "vw_markout_1s_bps"),
+                ("5s", "vw_markout_5s_bps"),
+                ("15s", "vw_markout_15s_bps"),
+                ("30s", "vw_markout_30s_bps"),
+                ("60s", "vw_markout_60s_bps"),
+            ):
+                if csum.get(mk_field) is not None:
+                    b.emit(
+                        "hl_mm_markout_bps",
+                        csum.get(mk_field),
+                        help_text="Volume-weighted MM post-fill markout bps by horizon",
+                        labels={"coin": c_name, "horizon": hz},
+                    )
+            if csum.get("quote_lifetime_p50_ms") is not None:
+                b.emit("hl_mm_quote_lifetime_p50_ms", csum.get("quote_lifetime_p50_ms"), help_text="MM median quote lifetime ms", labels={"coin": c_name})
+            if csum.get("fill_ratio_bid_pct") is not None:
+                b.emit("hl_mm_fill_ratio_pct", csum.get("fill_ratio_bid_pct"), help_text="MM quote fill ratio % by side", labels={"coin": c_name, "side": "bid"})
+            if csum.get("fill_ratio_ask_pct") is not None:
+                b.emit("hl_mm_fill_ratio_pct", csum.get("fill_ratio_ask_pct"), help_text="MM quote fill ratio % by side", labels={"coin": c_name, "side": "ask"})
+            if csum.get("lead_pull_saved_bps") is not None:
+                b.emit("hl_mm_lead_pull_saved_bps", csum.get("lead_pull_saved_bps"), help_text="Estimated markout saved on lead-lag quote pulls bps", labels={"coin": c_name})
+
+    # 13d. Unified Sleeve Metrics (boros, micro_alpha, crisis_cta, hlp_delta_hedge, hyperevm_yield_stack)
+    for sl_name, st_vals in (diag.get("sleeve_stats") or {}).items():
+        if not isinstance(st_vals, dict):
+            continue
+        slbl = {"sleeve": sl_name}
+        b.emit("hl_sleeve_equity_usd", st_vals.get("equity_usd"), help_text="Sleeve current equity USD", labels=slbl)
+        b.emit("hl_sleeve_cum_costs_usd", st_vals.get("cum_costs_usd"), help_text="Sleeve cumulative costs USD", labels=slbl)
+        b.emit("hl_sleeve_deployed_notional_usd", st_vals.get("deployed_notional_usd"), help_text="Sleeve deployed notional/margin USD", labels=slbl)
+        b.emit("hl_sleeve_idle_cash_usd", st_vals.get("idle_cash_usd"), help_text="Sleeve undeployed idle cash USD", labels=slbl)
+        if st_vals.get("win_rate_pct") is not None:
+            b.emit("hl_sleeve_win_rate_pct", st_vals.get("win_rate_pct"), help_text="Sleeve closed-trade win rate %", labels=slbl)
+        if st_vals.get("profit_factor") is not None:
+            b.emit("hl_sleeve_profit_factor", st_vals.get("profit_factor"), help_text="Sleeve closed-trade profit factor", labels=slbl)
+
+    if isinstance(ap_st, dict):
+        cta_st = ap_st.get("cta_state") if isinstance(ap_st.get("cta_state"), dict) else {}
+        cta_alloc = _num((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta")) or 0.0
+        cta_pnl = _num(cta_st.get("cum_pnl_usd")) or 0.0
+        if cta_alloc > 0.0 or cta_pnl != 0.0:
+            cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
+            cta_base = max(cta_alloc - cta_pnl, 1.0) if cta_alloc > 0.0 else max(cta_eq, 1.0)
+            cta_ret = round((cta_pnl / cta_base) * 100.0, 4) if cta_alloc > 0.0 else 0.0
+            cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+            _emit_strategy_row(
+                b,
+                strategy="crisis_cta",
+                category="Directional CTA",
+                mode="paper",
+                status_ok=True,
+                equity_usd=cta_eq,
+                starting_capital_usd=round(cta_base, 2),
+                return_pct=cta_ret,
+                net_return_pct=cta_ret,
+                net_pnl_usd=round(cta_pnl, 2),
+                funding_pnl_usd=0.0,
+                costs_usd=_num(cta_st.get("cum_cost_usd")) or 0.0,
+                live_apr_pct=0.0,
+                open_positions=sum(1 for v in cta_w.values() if abs(_num(v) or 0.0) > 1e-6),
+                leverage=round(sum(abs(_num(v) or 0.0) for v in cta_w.values()), 3),
+                max_dd_pct=0.0,
+                share_price=round(1.0 + cta_ret / 100.0, 6),
+            )
+
+    ma_m = diag.get("micro_alpha_metrics") if isinstance(diag.get("micro_alpha_metrics"), dict) else {}
+    if ma_m.get("avg_pre_slip_bps") is not None:
+        b.emit("hl_micro_alpha_avg_pre_slip_bps", ma_m.get("avg_pre_slip_bps"), help_text="Micro-alpha :00 settlement average pre-settlement slippage bps")
+    if ma_m.get("avg_net_capture_1m_bps") is not None:
+        b.emit("hl_micro_alpha_avg_net_capture_bps", ma_m.get("avg_net_capture_1m_bps"), help_text="Micro-alpha :00 settlement net capture bps", labels={"horizon": "1m"})
+    if ma_m.get("avg_net_capture_5m_bps") is not None:
+        b.emit("hl_micro_alpha_avg_net_capture_bps", ma_m.get("avg_net_capture_5m_bps"), help_text="Micro-alpha :00 settlement net capture bps", labels={"horizon": "5m"})
+
+    hh_m = diag.get("hlp_hedge_metrics") if isinstance(diag.get("hlp_hedge_metrics"), dict) else {}
+    if hh_m.get("hedge_ratio_pct") is not None:
+        b.emit("hl_hlp_hedge_ratio_pct", hh_m.get("hedge_ratio_pct"), help_text="HLP delta-hedge effective coverage ratio %")
+    if hh_m.get("cum_cost_usd") is not None:
+        b.emit("hl_hlp_hedge_cum_cost_usd", hh_m.get("cum_cost_usd"), help_text="HLP delta-hedge cumulative/estimated daily cost USD")
+    if hh_m.get("residual_delta_usd") is not None:
+        b.emit("hl_hlp_residual_delta_usd", hh_m.get("residual_delta_usd"), help_text="HLP delta-hedge residual directional delta USD")
+
+    ys_doc = overview.get("yield_stack")
+    if isinstance(ys_doc, dict):
+        for ys_row in ys_doc.get("strategies") or []:
+            if isinstance(ys_row, dict) and ys_row.get("name"):
+                b.emit(
+                    "hl_hyperevm_yield_stack_net_apr_pct",
+                    ys_row.get("net_deposit_apr_pct"),
+                    help_text="HyperEVM yield stack net deposit APR % by protocol/pool",
+                    labels={"strategy": str(ys_row["name"]), "rate_type": str(ys_row.get("rate_type") or "Floating")},
+                )
+
+    # 13e. Execution Funnel, Tracking Error Decomposition & Cross-Venue Margin Risk
+    for venue_k, st_map in (diag.get("exec_orders_total") or {}).items():
+        if not isinstance(st_map, dict):
+            continue
+        for st_name, cnt in st_map.items():
+            b.emit(
+                "hl_exec_orders_total",
+                cnt,
+                metric_type="counter",
+                help_text="Execution order funnel counts by venue and status",
+                labels={"venue": venue_k, "status": st_name},
+            )
+    for venue_k, f_lats in (diag.get("fill_latencies_ms") or {}).items():
+        if isinstance(f_lats, list) and f_lats:
+            b.emit_histogram(
+                "hl_exec_time_to_fill_ms",
+                f_lats,
+                (50.0, 200.0, 1000.0, 5000.0, 30000.0),
+                help_text="Order time-to-fill latency distribution ms",
+                labels={"venue": venue_k},
+            )
+    for venue_k, ack_p95 in (diag.get("ack_latency_p95_ms") or {}).items():
+        b.emit("hl_exec_order_ack_latency_p95_ms", ack_p95, help_text="Order acknowledgement p95 latency ms", labels={"venue": venue_k})
+    for te_comp, te_bps in (diag.get("tracking_error_components_bps") or {}).items():
+        b.emit(
+            "hl_exec_tracking_error_component_bps",
+            te_bps,
+            help_text="Paper-vs-Live tracking error decomposition bps",
+            labels={"component": te_comp},
+        )
+    for venue_k, hr_pct in (diag.get("venue_margin_headroom_pct") or {}).items():
+        b.emit("hl_venue_margin_headroom_pct", hr_pct, help_text="Available margin headroom % per venue", labels={"venue": venue_k})
+    for venue_k, disc_cnt in (diag.get("venue_ws_disconnects_total") or {}).items():
+        b.emit("hl_venue_ws_disconnects_total", disc_cnt, metric_type="counter", help_text="WebSocket disconnect count by venue", labels={"venue": venue_k})
+    evm_doc = overview.get("hyperevm_defi")
+    rpc_p95 = diag.get("hyperevm_rpc_latency_p95_ms")
+    if rpc_p95 is None and isinstance(evm_doc, dict):
+        rpc_p95 = evm_doc.get("rpc_latency_p95_ms")
+    if rpc_p95 is not None:
+        b.emit("hl_hyperevm_rpc_latency_p95_ms", rpc_p95, help_text="HyperEVM RPC p95 latency ms")
 
     return b.render()

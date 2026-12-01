@@ -30,6 +30,7 @@ import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
+from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import streak_count, update_streak_map
 
 
@@ -114,6 +115,8 @@ def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str,
         st.setdefault("nav_guard_pending_ret_pct", None)
         st.setdefault("last_risk_check_ms", 0)
         st.setdefault("last_clamped_ms", 0)
+        st.setdefault("gate_rejections", {})
+        st.setdefault("recent_gate_rejections", [])
         st.setdefault("last_idle_accrual_ms", int(st.get("last_tick_ms") or 0))
         st.setdefault("cum_idle_yield_usd", 0.0)
         return st
@@ -139,6 +142,8 @@ def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str,
         "nav_guard_reason": "",
         "nav_guard_pending_ms": None,
         "nav_guard_pending_ret_pct": None,
+        "gate_rejections": {},
+        "recent_gate_rejections": [],
     }
 
 
@@ -419,6 +424,7 @@ def run_cross_dex_paper_tick(
             pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - float(pos.get("cum_cost_usd", 0.0)),
             4,
         )
+        update_position_excursion(pos, notional_usd=0.5 * (hl_notional + oth_notional), pnl_usd=pos["net_pnl_usd"])
         # Liquidation view: net PnL if both legs were closed now (fees + entry-observed L2 slip).
         est_exit_cost = _estimate_exit_cost_usd(cfg, other_dex, hl_notional, oth_notional, pos)
         pos["est_exit_cost_usd"] = round(est_exit_cost, 4)
@@ -632,6 +638,11 @@ def run_cross_dex_paper_tick(
                 "round_trip_cost_usd": round(c_pos["cum_cost_usd"], 4),
                 "hours_held": c_pos["hours_held"],
                 "final_net_pnl_usd": final_net,
+                "funding_pnl_usd": round(float(c_pos.get("cum_funding_usd", 0.0)), 4),
+                "basis_pnl_usd": round(float(c_pos.get("cum_basis_mtm_usd", 0.0)), 4),
+                "entry_spread_apr_pct": float(c_pos.get("entry_spread_apr_pct", 0.0)),
+                "mae_bps": c_pos.get("mae_bps"),
+                "mfe_bps": c_pos.get("mfe_bps"),
                 "paid_back": paid_back_ok,
             }
         )
@@ -857,6 +868,7 @@ def run_cross_dex_paper_tick(
                     (not short_hl) and hl_prem_bps > cfg.premium_contradiction_bps
                 ):
                     gated_stats["skipped_premium_contradiction"] += 1
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="basis_gate", detail=f"prem={hl_prem_bps:.1f}bps")
                     continue
 
             # Quick mark-basis pre-filter before hitting L2 endpoints if persistence not yet met
@@ -876,6 +888,7 @@ def run_cross_dex_paper_tick(
                     cfg.enable_basis_carry_combo and spread_apr >= cfg.combo_min_apr_pct and not combo_persist_ok
                 ):
                     gated_stats["skipped_persistence"] += 1
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail=f"streak={streak}")
                 continue
 
             hb, ha = get_book("hyperliquid", h.raw_symbol)
@@ -885,11 +898,13 @@ def run_cross_dex_paper_tick(
             )
             if not full_ok or l2_slip is None or exec_basis is None or l2_slip > cfg.max_l2_slip_bps:
                 gated_stats["skipped_l2_slip"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="l2_slippage", detail=f"l2_slip={l2_slip}")
                 continue
 
             book_mid_basis = cds.compute_book_mid_basis_bps(hb, ha, ob, oa, short_hl=short_hl)
             if book_mid_basis is None or abs(book_mid_basis - mark_basis_dir) > cfg.max_book_mark_divergence_bps:
                 gated_stats["skipped_basis_source"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="book_mark_div", detail="book_mark_div")
                 continue
             credited_basis = cds.credited_entry_basis_bps(exec_basis, mark_basis_dir)
 
@@ -905,15 +920,18 @@ def run_cross_dex_paper_tick(
             if not is_h1_combo:
                 if not passes_persist:
                     gated_stats["skipped_persistence"] += 1
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail=f"streak={streak}")
                     continue
                 if credited_basis < cfg.min_exec_basis_bps:
                     gated_stats["skipped_basis"] += 1
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="basis_gate", detail=f"basis={credited_basis:.2f}bps")
                     continue
 
             one_way_fee = cfg.eff_hl_fee_bps + oth_fee
             entry_cost_bps = one_way_fee + cfg.bridge_drag_bps + l2_slip
             if cfg.use_ewma_entry_gate and not is_h1_combo and ewma_apr < cfg.entry_apr_pct:
                 gated_stats["skipped_ewma"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%")
                 continue
             if cfg.credit_entry_basis_in_breakeven:
                 eff_exec_basis = (0.5 * credited_basis) if credited_basis > 0 else credited_basis
@@ -928,6 +946,7 @@ def run_cross_dex_paper_tick(
             be_hours = (est_rt_cost_bps / hourly_bps) if hourly_bps > 1e-9 else float("inf")
             if be_hours > cfg.max_breakeven_hours:
                 gated_stats["skipped_breakeven"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="payback_gate", detail=f"be={be_hours:.1f}h")
                 continue
 
             if cfg.require_7d_hl_funding_stability:
@@ -936,6 +955,7 @@ def run_cross_dex_paper_tick(
                 )
                 if adverse_hl_leg:
                     gated_stats["skipped_7d_stability"] += 1
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail="7d_stability_cur")
                     continue
                 if client is not None:
                     from .hl_spot_perp_arb import fetch_7d_funding_stability
@@ -949,6 +969,7 @@ def run_cross_dex_paper_tick(
                         adverse_med_7d = (short_hl and med_7d < -5.0) or ((not short_hl) and med_7d > 5.0)
                         if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
                             gated_stats["skipped_7d_stability"] += 1
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail="7d_stability_hist")
                             continue
 
             if len(positions) >= cfg.max_slots:

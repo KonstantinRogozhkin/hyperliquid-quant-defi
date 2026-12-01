@@ -1326,6 +1326,9 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
         st.setdefault("nav_guard_triggers", 0)
         st.setdefault("cum_tier0_lending_yield_usd", 0.0)
         st.setdefault("tier0_lending_first_ts_ms", 0)
+        st.setdefault("sleeve_cum_pnl_usd", {})
+        st.setdefault("rebalance_reasons", {})
+        st.setdefault("cum_turnover_usd", 0.0)
         alloc = st.get("sleeve_allocations_usd")
         if (
             isinstance(alloc, dict)
@@ -1367,6 +1370,9 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
         },
         "rebalances_count": 0,
         "nav_guard_triggers": 0,
+        "sleeve_cum_pnl_usd": {},
+        "rebalance_reasons": {},
+        "cum_turnover_usd": 0.0,
     }
 
 
@@ -2099,11 +2105,18 @@ def run_autopilot_tick(
         else:
             post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
             alloc_usd = {k: round(post_eq * w, 2) for k, w in eff_target_weights.items()}
+        before_weights_snap = dict(actual_weights)
         actual_weights = dict(eff_target_weights)
         if not is_initial:
             state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
             state["last_rebalance_ms"] = ts_ms
             rebal_reason = "hard_limit_breach" if hard_breach else f"deadband_drift({max_drift_pct:.2f}%)"
+            canon_rebal_reason = "cap_breach" if hard_breach else "weight_drift"
+            rebal_reasons_map = dict(state.get("rebalance_reasons") or {})
+            rebal_reasons_map[canon_rebal_reason] = int(rebal_reasons_map.get(canon_rebal_reason, 0) or 0) + 1
+            state["rebalance_reasons"] = rebal_reasons_map
+            turnover_usd = round(gross_before_rebal * rebal_turnover, 2)
+            state["cum_turnover_usd"] = round(_f(state.get("cum_turnover_usd")) + turnover_usd, 2)
             _append_parquet(
                 rebal_path,
                 [
@@ -2113,8 +2126,11 @@ def run_autopilot_tick(
                         "reason": rebal_reason,
                         "max_drift_pct": max_drift_pct,
                         "turnover_pct": round(rebal_turnover * 100.0, 2),
+                        "turnover_usd": turnover_usd,
                         "cost_usd": rebal_cost_usd,
                         "gross_equity_usd": round(post_eq, 2),
+                        "before_weights_json": json.dumps(before_weights_snap, sort_keys=True),
+                        "after_weights_json": json.dumps(actual_weights, sort_keys=True),
                     }
                 ],
             )
@@ -2417,6 +2433,12 @@ def run_autopilot_tick(
             "yield_stack_apr_pct": yield_stack_apr_pct,
             "sleeve_allocations_usd": alloc_usd,
             "last_sleeve_equities": last_eq_map,
+            "sleeve_cum_pnl_usd": {
+                k: round(_f((state.get("sleeve_cum_pnl_usd") or {}).get(k)) + _f(sleeve_tick_pnl.get(k)), 4)
+                for k in (set(state.get("sleeve_cum_pnl_usd") or {}) | set(sleeve_tick_pnl) | set(alloc_usd))
+            },
+            "rebalance_reasons": dict(state.get("rebalance_reasons") or {}),
+            "cum_turnover_usd": round(_f(state.get("cum_turnover_usd")), 2),
             "sleeves": sleeve_summary,
             "cta_state": cta_state,
             "risk_telemetry": {
