@@ -141,6 +141,7 @@ def test_micro_alpha_settlement_deployed_frac_and_ewma_eligibility(tmp_path: Pat
     )
     sleeves = ap.collect_desk_sleeve_metrics(tmp_path)
     assert sleeves["micro_alpha_paper"]["deployed_frac"] == pytest.approx(0.20)
+    assert sleeves["micro_alpha_paper"]["net_exposure_frac"] == pytest.approx(-0.20)
 
     # EWMA must NOT resurrect a sleeve excluded by raw target_weights (e.g. hip3_paper -> 0.0)
     state_dir = tmp_path / "hl_autopilot"

@@ -921,12 +921,21 @@ def collect_desk_sleeve_metrics(
                 if isinstance(p, dict)
             )
         ma_dep = round(min(1.0, max(0.0, ma_ntl / ma_eq)), 6) if (ma_ntl > 0.0 or "gross_notional_usd" in ma_st) else (1.0 if (ma_pos or ma_spos) else 0.0)
+        ma_signed_ntl = sum(
+            (1.0 if str(p.get("side") or "long").lower() == "long" else -1.0) * max(0.0, _f(p.get("notional_usd")))
+            for p in ma_pos.values()
+            if isinstance(p, dict) and p.get("status") == "open"
+        ) + sum(
+            (1.0 if str(p.get("side") or "short").lower() == "long" else -1.0) * max(0.0, _f(p.get("notional_usd")))
+            for p in ma_spos.values()
+            if isinstance(p, dict)
+        )
         out["micro_alpha_paper"] = {
             "active": True,
             "equity_usd": ma_eq,
             "starting_capital_usd": _f(ma_st.get("starting_capital_usd"), 100_000.0),
             "leverage": _f(ma_st.get("gross_leverage"), 1.0),
-            "net_exposure_frac": 0.0,
+            "net_exposure_frac": round(ma_signed_ntl / ma_eq, 6),
             "positions_count": len(ma_pos) + len(ma_spos),
             "ticks": int(_f(ma_st.get("ticks_count", ma_st.get("ticks")), len(ma_rets))),
             "deployed_frac": ma_dep,

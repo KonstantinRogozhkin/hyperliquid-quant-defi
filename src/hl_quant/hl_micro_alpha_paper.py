@@ -460,8 +460,9 @@ def run_micro_alpha_paper_tick(
         price_pnl = side_sign * qty * (exit_px - entry_px)
         m_row = micro_by_coin.get(coin) or {}
         fund_bps = _f(m_row.get("funding_hourly_bps"), _f(spos.get("funding_hourly_bps")))
-        # Short receives positive funding; long receives negative funding
-        funding_usd = (-side_sign) * notional * (fund_bps * 1e-4)
+        crossed_settlement = (ts_ms // 3_600_000) > (opened_ms // 3_600_000) if opened_ms > 0 else True
+        # Short receives positive funding; long receives negative funding, only when spanning :00 settlement boundary
+        funding_usd = ((-side_sign) * notional * (fund_bps * 1e-4)) if crossed_settlement else 0.0
         exit_fee = notional * cfg.maker_fee_bps * 1e-4
         tick_funding_usd += funding_usd + price_pnl
         tick_costs_usd += exit_fee
