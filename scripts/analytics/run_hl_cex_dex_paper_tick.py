@@ -39,6 +39,8 @@ def main(
     use_hl_maker_fee: bool = typer.Option(True, help="Price HL leg at passive ALO 1.5 bps + CEX taker hedge"),
     enforce_cex_settlement_clock: bool = typer.Option(True, help="Prefer opens <= 4.0h before 8h CEX settlement and defer soft exits <= 1.5h before"),
     min_other_oi_usd: float = typer.Option(2_000_000.0, help="Minimum OI floor on CEX leg (USD)"),
+    enable_adaptive_clip_sizing: bool = typer.Option(True, help="Step down L2 clip size (0.75/0.50/0.25x) when full slot exceeds slippage cap"),
+    idle_cash_lending_apr_pct: float = typer.Option(5.5, help="Tier-0 USDC lending sweep APR (%) on idle free cash"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     dry_run: bool = typer.Option(False, help="Run against temp directory without modifying live ledger"),
 ) -> None:
@@ -63,6 +65,8 @@ def main(
         use_hl_maker_fee=use_hl_maker_fee,
         enforce_cex_settlement_clock=enforce_cex_settlement_clock,
         min_other_oi_usd=min_other_oi_usd,
+        enable_adaptive_clip_sizing=enable_adaptive_clip_sizing,
+        idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
         min_streak_spacing_hours=0.40,
         min_tick_interval_ms=1_200_000,
     )

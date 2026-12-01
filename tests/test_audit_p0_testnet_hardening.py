@@ -158,6 +158,8 @@ def test_cli_defaults_strict_allowlist_and_tight_gates(monkeypatch: pytest.Monke
             "metamodel",
             "--allow-coins",
             "*",
+            "--blocked-coins",
+            "NONE",
             "--hwm-state",
             str(tmp_path / "hwm.json"),
             "--mm-audit-log",

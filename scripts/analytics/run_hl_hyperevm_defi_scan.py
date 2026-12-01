@@ -50,16 +50,23 @@ def _write_text_atomic(path: Path, text: str) -> None:
 def main(
     output_dir: Path = typer.Option(ROOT / "data/paper/hl_hyperevm_defi", help="Directory for JSON & markdown artifacts"),
     report_path: Path | None = typer.Option(None, help="Optional dated report path under docs/reports/"),
-    max_spot_arb_rpc_latency_ms: float = typer.Option(
-        300.0,
+    max_spot_arb_rpc_latency_ms: float | None = typer.Option(
+        None,
         min=10.0,
         max=10_000.0,
-        help="Skip V3 spot-arb quoter loops when RPC latency exceeds this threshold (ms)",
+        help="Skip V3 spot-arb quoter loops when RPC latency exceeds this threshold (ms; default: HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS or 300.0)",
+    ),
+    rpc_urls: str | None = typer.Option(
+        None,
+        help="Comma-separated HyperEVM RPC URLs to race by eth_blockNumber latency (default: HL_HYPEREVM_RPC_URLS or primary public RPC)",
     ),
     telegram: bool = typer.Option(False, help="Send Rich HTML DeFi scan summary to Telegram"),
 ) -> None:
     _load_dotenv(ROOT / ".env")
-    snap = defi.run_hyperevm_defi_scan(max_spot_arb_rpc_latency_ms=max_spot_arb_rpc_latency_ms)
+    snap = defi.run_hyperevm_defi_scan(
+        max_spot_arb_rpc_latency_ms=max_spot_arb_rpc_latency_ms,
+        candidate_urls=rpc_urls,
+    )
     md = defi.format_hyperevm_defi_markdown(snap)
 
     output_dir.mkdir(parents=True, exist_ok=True)

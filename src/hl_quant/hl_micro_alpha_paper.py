@@ -47,6 +47,9 @@ class MicroAlphaPaperConfig:
     bounce_slot_notional_usd: float = 3_500.0
     settlement_min_oi_usd: float = 10_000_000.0
     settlement_min_capture_5m_bps: float = 5.0
+    settlement_liquid_1m_coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "kPEPE", "HYPE")
+    settlement_entry_lead_sec: int = 45
+    min_tick_interval_ms: int = 0
     maker_fee_bps: float = 1.5
     h2_min_wall_usd: float = 25_000_000.0
     h2_max_wall_dist_pct: float = 3.0
@@ -198,8 +201,11 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     net_pnl = equity - start_cap
     ret_pct = (net_pnl / start_cap) * 100.0
     positions = state.get("positions") or {}
+    settlement_positions = state.get("settlement_positions") or {}
     open_filled = [p for p in positions.values() if p.get("status") == "open"]
-    gross_notional = sum(max(0.0, _f(p.get("notional_usd"))) for p in open_filled)
+    gross_notional = sum(max(0.0, _f(p.get("notional_usd"))) for p in open_filled) + sum(
+        max(0.0, _f(p.get("notional_usd"))) for p in settlement_positions.values()
+    )
     leverage = gross_notional / max(equity, 1.0)
     return {
         "equity_usd": round(equity, 4),
@@ -208,7 +214,7 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
         "net_pnl_usd": round(net_pnl, 4),
         "funding_pnl_usd": round(_f(state.get("cum_funding_usd")), 4),
         "costs_usd": round(_f(state.get("cum_costs_usd")), 4),
-        "open_positions": len(positions),
+        "open_positions": len(positions) + len(settlement_positions),
         "leverage": round(leverage, 4),
         "max_dd_pct": round(_f(state.get("max_dd_pct")), 4),
         "current_dd_pct": round(_f(state.get("current_dd_pct")), 4),
@@ -276,10 +282,11 @@ def detect_h2_bounce_setup(
 
 def _update_dd_and_leverage(state: dict[str, Any]) -> None:
     positions = state.get("positions") or {}
+    settlement_positions = state.get("settlement_positions") or {}
     equity = _f(state.get("equity_usd"), 0.0)
     gross_notional = sum(
         max(0.0, _f(p.get("notional_usd"))) for p in positions.values() if p.get("status") == "open"
-    )
+    ) + sum(max(0.0, _f(p.get("notional_usd"))) for p in settlement_positions.values())
     state["gross_notional_usd"] = round(gross_notional, 2)
     state["gross_leverage"] = round(gross_notional / max(equity, 1.0), 4)
 
@@ -307,7 +314,10 @@ def run_micro_alpha_paper_tick(
 
     prev_ms = int(state.get("last_tick_ms", 0) or 0)
     last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
-    same_prev_hour = prev_ms > 0 and (ts_ms // 3_600_000) <= (prev_ms // 3_600_000)
+    if cfg.min_tick_interval_ms > 0:
+        same_prev_hour = prev_ms > 0 and (ts_ms - prev_ms) < cfg.min_tick_interval_ms
+    else:
+        same_prev_hour = prev_ms > 0 and (ts_ms // 3_600_000) <= (prev_ms // 3_600_000)
     same_clamped_hour = (
         bool(state.get("nav_guard_pending_ms"))
         and last_clamped_ms > 0
@@ -435,7 +445,11 @@ def run_micro_alpha_paper_tick(
             continue
         opened_snap = int(spos.get("opened_snap_ms") or 0)
         opened_ms = int(spos.get("opened_ms") or 0)
-        # Only settle against a newer observation (never on the same unchanged snapshot)
+        exit_horizon_min = max(1, int(_f(spos.get("exit_horizon_min"), 5)))
+        elapsed_min = ((ts_ms - opened_ms) / 60_000.0) if opened_ms > 0 else float(exit_horizon_min)
+        # Only settle against a newer observation after the selected exit horizon has elapsed
+        if elapsed_min < float(exit_horizon_min):
+            continue
         if not ((snap_obs_ms > opened_snap and opened_snap > 0) or (fresh_snapshot and ts_ms > opened_ms)):
             continue
         entry_px = _f(spos.get("entry_mark_px"))
@@ -446,8 +460,9 @@ def run_micro_alpha_paper_tick(
         price_pnl = side_sign * qty * (exit_px - entry_px)
         m_row = micro_by_coin.get(coin) or {}
         fund_bps = _f(m_row.get("funding_hourly_bps"), _f(spos.get("funding_hourly_bps")))
-        # Short receives positive funding; long receives negative funding
-        funding_usd = (-side_sign) * notional * (fund_bps * 1e-4)
+        crossed_settlement = (ts_ms // 3_600_000) > (opened_ms // 3_600_000) if opened_ms > 0 else True
+        # Short receives positive funding; long receives negative funding, only when spanning :00 settlement boundary
+        funding_usd = ((-side_sign) * notional * (fund_bps * 1e-4)) if crossed_settlement else 0.0
         exit_fee = notional * cfg.maker_fee_bps * 1e-4
         tick_funding_usd += funding_usd + price_pnl
         tick_costs_usd += exit_fee
@@ -470,15 +485,23 @@ def run_micro_alpha_paper_tick(
 
     if not exit_only and fresh_snapshot:
         settle_hour_ms = (ts_ms // 3_600_000) * 3_600_000
-        qual_micro = [
-            r
-            for r in funding_micro
-            if _f(r.get("open_interest_usd")) >= cfg.settlement_min_oi_usd
-            and _f(r.get("net_capture_5m_bps")) >= cfg.settlement_min_capture_5m_bps
-            and _f(r.get("mark_px")) > 0.0
-        ]
-        qual_micro.sort(key=lambda r: -_f(r.get("net_capture_5m_bps")))
-        for r in qual_micro[: cfg.max_slots]:
+        liquid_1m_coins = {str(c).strip().upper() for c in cfg.settlement_liquid_1m_coins}
+        qual_micro: list[tuple[float, int, dict[str, Any]]] = []
+        for r in funding_micro:
+            if _f(r.get("open_interest_usd")) < cfg.settlement_min_oi_usd or _f(r.get("mark_px")) <= 0.0:
+                continue
+            coin = str(r.get("coin") or "").strip().upper()
+            cap_1m = _f(r.get("net_capture_1m_bps"))
+            cap_5m = _f(r.get("net_capture_5m_bps"))
+            can_enforce_1m = 0 < cfg.min_tick_interval_ms <= 60_000
+            if can_enforce_1m and coin in liquid_1m_coins and cap_1m >= cfg.settlement_min_capture_5m_bps:
+                selected_cap, exit_horizon_min = cap_1m, 1
+            else:
+                selected_cap, exit_horizon_min = cap_5m, 5
+            if selected_cap >= cfg.settlement_min_capture_5m_bps:
+                qual_micro.append((selected_cap, exit_horizon_min, r))
+        qual_micro.sort(key=lambda item: -item[0])
+        for selected_cap, exit_horizon_min, r in qual_micro[: cfg.max_slots]:
             coin = str(r.get("coin") or "").strip().upper()
             if not coin or coin in settlement_positions:
                 continue
@@ -499,6 +522,8 @@ def run_micro_alpha_paper_tick(
                 "opened_ms": ts_ms,
                 "opened_snap_ms": snap_obs_ms,
                 "settlement_hour_ms": settle_hour_ms,
+                "exit_horizon_min": exit_horizon_min,
+                "entry_lead_sec": cfg.settlement_entry_lead_sec,
             }
             seen_settlements.append(dedup_key)
             seen_settlement_set.add(dedup_key)
@@ -513,7 +538,9 @@ def run_micro_alpha_paper_tick(
                     "price": entry_px,
                     "cost_usd": round(entry_fee, 4),
                     "net_pnl_usd": round(-entry_fee, 4),
-                    "reason": f"signal_oi>=$10M_hist5m({ _f(r.get('net_capture_5m_bps')):.2f}bps)",
+                    "exit_horizon_min": exit_horizon_min,
+                    "entry_lead_sec": cfg.settlement_entry_lead_sec,
+                    "reason": f"signal_oi>=$10M_hist{exit_horizon_min}m({selected_cap:.2f}bps)",
                 }
             )
 

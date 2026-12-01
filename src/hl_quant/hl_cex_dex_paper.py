@@ -108,6 +108,9 @@ class CexDexPaperConfig:
     premium_contradiction_bps: float = 25.0
     enforce_cex_settlement_clock: bool = False
     min_other_oi_usd: float = 0.0  # Optional OI floor on CEX leg (CLI sets 2_000_000.0)
+    enable_adaptive_clip_sizing: bool = False  # Step down L2 clip (0.75/0.50/0.25x) if full slot exceeds slip cap
+    min_adaptive_clip_usd: float = 2_000.0
+    idle_cash_lending_apr_pct: float = 0.0  # Tier-0 USDC lending sweep APR on idle free_cash
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
 
     @property
@@ -141,6 +144,8 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         st.setdefault("nav_guard_pending_ret_pct", None)
         st.setdefault("last_clamped_ms", 0)
         st.setdefault("last_risk_check_ms", 0)
+        st.setdefault("last_idle_accrual_ms", int(st.get("last_tick_ms") or 0))
+        st.setdefault("cum_idle_yield_usd", 0.0)
         st.setdefault("free_cash_usd", float(st.get("equity_usd", cfg.starting_capital_usd)))
         return st
     return {
@@ -152,8 +157,10 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         "cum_funding_usd": 0.0,
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
+        "cum_idle_yield_usd": 0.0,
         "last_tick_ms": 0,
         "last_risk_check_ms": 0,
+        "last_idle_accrual_ms": 0,
         "last_clamped_ms": 0,
         "positions": {},
         "spread_streaks": {},
@@ -344,6 +351,12 @@ def run_cex_dex_paper_tick(
         prev_equity = float(state.get("equity_usd", cfg.starting_capital_usd))
         free_cash_prev = float(state.get("free_cash_usd", prev_equity))
         free_cash = free_cash_prev
+        last_idle_ms = int(state.get("last_idle_accrual_ms") or prev_ms)
+        idle_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - last_idle_ms) / 3_600_000.0)) if last_idle_ms > 0 else 0.0
+        tick_idle_yield_usd = 0.0
+        if idle_dt_hours > 0.0 and cfg.idle_cash_lending_apr_pct > 0.0 and free_cash > 0.0:
+            tick_idle_yield_usd = free_cash * (cfg.idle_cash_lending_apr_pct / 100.0 / cds.HOURS_PER_YEAR) * idle_dt_hours
+            free_cash = round(free_cash + tick_idle_yield_usd, 4)
         positions: dict[str, dict[str, Any]] = state.get("positions") or {}
         positions_backup = {k: dict(v) for k, v in positions.items()}
         spread_streaks: dict[str, Any] = state.get("spread_streaks") or {}
@@ -425,7 +438,7 @@ def run_cex_dex_paper_tick(
             tick_basis_mtm_usd += basis_pnl
 
         # 2. Bounded NAV Sanity Guard
-        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd
+        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd
         raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
         pending_raw = state.get("nav_guard_pending_ms")
         nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
@@ -465,6 +478,7 @@ def run_cex_dex_paper_tick(
             free_cash = free_cash_prev
             tick_funding_usd = 0.0
             tick_basis_mtm_usd = 0.0
+            tick_idle_yield_usd = 0.0
 
         # 3. Evaluate exits
         closed_this_tick: set[str] = set()
@@ -706,24 +720,28 @@ def run_cex_dex_paper_tick(
                     ):
                         continue
 
-                leg_margin = cfg.slot_notional_usd / max(cfg.per_leg_leverage, 1.0)
-                pair_margin = 2.0 * leg_margin
                 need_switch = len(positions) >= cfg.max_slots
-                if not need_switch:
-                    if free_cash - pair_margin < min_free_cash:
-                        continue
-                    cur_eq_live = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
-                    if per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_single_cex_venue_share * 0.995:
-                        continue
-
                 try:
                     hb, ha = get_book("hyperliquid", coin)
                     cb, ca = get_book(v, r["cex_raw_symbol"], coin)
                 except Exception:
                     continue
+                eff_clip_usd = cfg.slot_notional_usd
                 exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
-                    hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cfg.slot_notional_usd
+                    hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=eff_clip_usd
                 )
+                if (l2_slip is None or not full_ok or l2_slip > cfg.max_l2_slip_bps) and cfg.enable_adaptive_clip_sizing:
+                    for scale in (0.75, 0.50, 0.25):
+                        cand_clip = round(cfg.slot_notional_usd * scale, 2)
+                        if cand_clip < cfg.min_adaptive_clip_usd:
+                            continue
+                        cand_exec, cand_slip, cand_ok = cds.compute_executable_cross_dex_entry_bps(
+                            hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_clip
+                        )
+                        if cand_ok and cand_slip is not None and cand_slip <= cfg.max_l2_slip_bps:
+                            eff_clip_usd = cand_clip
+                            exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok
+                            break
                 book_mid_basis = cds.compute_book_mid_basis_bps(hb, ha, cb, ca, short_hl=bool(r["short_hl"]))
                 mark_basis = (
                     (r["hl_mark_px"] - r["cex_mark_px"]) / r["cex_mark_px"] * 1e4
@@ -736,6 +754,15 @@ def run_cex_dex_paper_tick(
                     continue
                 if book_mid_basis is not None and abs(book_mid_basis - mark_basis) > cfg.max_book_mark_divergence_bps:
                     continue
+
+                leg_margin = eff_clip_usd / max(cfg.per_leg_leverage, 1.0)
+                pair_margin = 2.0 * leg_margin
+                if not need_switch:
+                    if free_cash - pair_margin < min_free_cash:
+                        continue
+                    cur_eq_live = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+                    if per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_single_cex_venue_share * 0.995:
+                        continue
 
                 disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
                 if cfg.max_payback_hours > 0.0:
@@ -789,11 +816,29 @@ def run_cex_dex_paper_tick(
                     worst_coin, worst_pos = min(
                         paid_back_cands, key=lambda kv: _f(kv[1].get("live_spread_apr_pct"))
                     )
-                    uplift_apr = float(r["spread_apr_pct"]) - _f(worst_pos.get("live_spread_apr_pct"))
-                    switch_cost_bps = 2.0 * cfg.one_way_total_bps + l2_slip + 2.0
-                    switch_hourly_bps = max(0.0, uplift_apr * (1.0 - disc)) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
-                    switch_be_h = (switch_cost_bps / switch_hourly_bps) if switch_hourly_bps > 1e-9 else float("inf")
-                    if uplift_apr < cfg.switch_uplift_apr_pct or switch_be_h > cfg.switch_max_payback_hours:
+                    old_leg_ntl = max(1.0, _f(worst_pos.get("leg_notional_usd"), cfg.slot_notional_usd))
+                    old_apr = _f(worst_pos.get("live_spread_apr_pct"))
+                    new_apr = float(r["spread_apr_pct"])
+                    uplift_apr = new_apr - old_apr
+                    old_annual_carry_usd = old_leg_ntl * (old_apr * (1.0 - disc) / 100.0)
+                    released_margin = max(0.0, _f(worst_pos.get("margin_locked_usd")) - pair_margin)
+                    new_annual_carry_usd = eff_clip_usd * (new_apr * (1.0 - disc) / 100.0) + released_margin * (
+                        max(0.0, cfg.idle_cash_lending_apr_pct) / 100.0
+                    )
+                    net_annual_uplift_usd = new_annual_carry_usd - old_annual_carry_usd
+                    switch_cost_usd = old_leg_ntl * (cfg.one_way_total_bps / 1e4) + eff_clip_usd * (
+                        (cfg.one_way_total_bps + l2_slip + 2.0) / 1e4
+                    )
+                    switch_be_h = (
+                        (switch_cost_usd / (net_annual_uplift_usd / cds.HOURS_PER_YEAR))
+                        if net_annual_uplift_usd > 1e-9
+                        else float("inf")
+                    )
+                    if (
+                        uplift_apr < cfg.switch_uplift_apr_pct
+                        or net_annual_uplift_usd <= 0.0
+                        or switch_be_h > cfg.switch_max_payback_hours
+                    ):
                         continue
                     worst_v = str(worst_pos.get("cex_venue") or "")
                     worst_cex_m = _f(worst_pos.get("cex_margin_usd"))
@@ -811,7 +856,7 @@ def run_cex_dex_paper_tick(
                         for p in positions.values()
                     )
 
-                entry_cost = cfg.slot_notional_usd * (cfg.one_way_total_bps + l2_slip) / 1e4
+                entry_cost = eff_clip_usd * (cfg.one_way_total_bps + l2_slip) / 1e4
                 tick_costs_usd += entry_cost
                 free_cash = round(free_cash - pair_margin - entry_cost, 4)
                 per_cex_locked[v] = per_cex_locked.get(v, 0.0) + leg_margin
@@ -821,9 +866,9 @@ def run_cex_dex_paper_tick(
                     "cex_raw_symbol": r["cex_raw_symbol"],
                     "direction": r["direction"],
                     "hl_sign": r["hl_sign"],
-                    "leg_notional_usd": cfg.slot_notional_usd,
-                    "hl_notional_usd": cfg.slot_notional_usd,
-                    "cex_notional_usd": cfg.slot_notional_usd,
+                    "leg_notional_usd": eff_clip_usd,
+                    "hl_notional_usd": eff_clip_usd,
+                    "cex_notional_usd": eff_clip_usd,
                     "hl_margin_usd": round(leg_margin, 4),
                     "cex_margin_usd": round(leg_margin, 4),
                     "margin_locked_usd": round(pair_margin, 4),
@@ -850,7 +895,7 @@ def run_cex_dex_paper_tick(
                         "action": "OPEN",
                         "coin": coin,
                         "cex_venue": v,
-                        "notional_usd": cfg.slot_notional_usd,
+                        "notional_usd": eff_clip_usd,
                         "cost_usd": round(entry_cost, 4),
                         "final_net_pnl_usd": round(-entry_cost, 4),
                         "paid_back": False,
@@ -887,8 +932,10 @@ def run_cex_dex_paper_tick(
                 "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
                 "cum_basis_mtm_usd": round(_f(state.get("cum_basis_mtm_usd")) + tick_basis_mtm_usd, 4),
                 "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
+                "cum_idle_yield_usd": round(_f(state.get("cum_idle_yield_usd")) + tick_idle_yield_usd, 4),
                 "last_tick_ms": prev_ms if (nav_guard_triggered or exit_only) else ts_ms,
                 "last_risk_check_ms": (prev_risk_ms if nav_guard_triggered else ts_ms) if exit_only else prev_risk_ms,
+                "last_idle_accrual_ms": last_idle_ms if nav_guard_triggered else ts_ms,
                 "last_clamped_ms": ts_ms if nav_guard_triggered else 0,
                 "observed_at_utc": obs_utc,
                 "positions": positions,
@@ -923,6 +970,7 @@ def run_cex_dex_paper_tick(
                     "tick_funding_usd": round(tick_funding_usd, 4),
                     "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
                     "tick_costs_usd": round(tick_costs_usd, 4),
+                    "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
                     "nav_guard_triggered": nav_guard_triggered,
                 }
             ],

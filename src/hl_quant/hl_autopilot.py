@@ -21,7 +21,7 @@ Inspired by Neutral Trade's *Neutral Autopilot* master vault:
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import html
 import json
@@ -47,6 +47,8 @@ DEFAULT_BASE_WEIGHTS: dict[str, float] = {
     "cross_dex_paper": 0.20,
     "stat_arb_paper": 0.22,
     "hip3_paper": 0.20,
+    "boros_paper": 0.08,
+    "micro_alpha_paper": 0.04,
     "tier0_lending_reserve": 0.10,
     "hlp_savings_reserve": 0.05,
     "crisis_cta": 0.05,
@@ -59,6 +61,8 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "cex_dex_paper": "Market Neutral (CEXxDEX)",
     "stat_arb_paper": "Market Neutral (Stat-Arb)",
     "hip3_paper": "Market Neutral",
+    "boros_paper": "MN",
+    "micro_alpha_paper": "MN",
     "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
@@ -120,6 +124,8 @@ class AutopilotConfig:
     rebalance_deadband_pct: float = 3.0  # Rebalance only if max sleeve drift >= 3.0%
     min_rebalance_interval_hours: float = 0.0  # Optional cooldown between non-breach deadband rebalances
     max_rebalance_payback_days: float = 0.0  # > 0 skips fee-charging non-breach rebalances if carry uplift payback > N days
+    min_rebalance_gain_to_cost_ratio: float = 0.0  # > 0 requires 30d expected carry gain > N * rebalance cost
+    target_weight_ewma_alpha: float = 1.0  # < 1.0 applies EWMA smoothing to non-initial, non-breach target weights
     rebalance_cost_bps: float = 5.0  # Realistic HL reallocation cost
     min_metamodel_sharpe: float = 0.50  # Keep observation-only metamodel at 0% unless live Sharpe >= 0.50
     min_history_ticks_for_opt: int = 6
@@ -874,6 +880,70 @@ def collect_desk_sleeve_metrics(
             "venue": "HyperCore MM (Avellaneda-Stoikov)",
         }
 
+    # 4c. Pendle Boros YU Paper
+    boros_st = _read_json(data_root / "hl_boros_paper" / "state.json")
+    boros_rets, boros_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_boros_paper" / "ticks.parquet")
+    if boros_st:
+        b_pos = boros_st.get("positions") or {}
+        b_eq = max(_f(boros_st.get("equity_usd"), 100_000.0), 1.0)
+        b_collat = _f(boros_st.get("collateral_used_usd"), 0.0)
+        b_dep = round(min(1.0, max(0.0, b_collat / b_eq)), 6) if "collateral_used_usd" in boros_st else (1.0 if b_pos else 0.0)
+        out["boros_paper"] = {
+            "active": True,
+            "equity_usd": b_eq,
+            "starting_capital_usd": _f(boros_st.get("starting_capital_usd"), 100_000.0),
+            "leverage": _f(boros_st.get("gross_leverage"), 1.0),
+            "net_exposure_frac": 0.0,
+            "positions_count": len(b_pos),
+            "ticks": int(_f(boros_st.get("ticks_count", boros_st.get("ticks")), len(boros_rets))),
+            "deployed_frac": b_dep,
+            "returns": boros_rets,
+            "returns_dt_hours": boros_rets_dt,
+            "venue": "Pendle Boros",
+        }
+
+    # 4d. Micro-Alpha (:00 + H2) Paper
+    ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+    ma_rets, ma_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_micro_alpha_paper" / "ticks.parquet")
+    if ma_st:
+        ma_pos = ma_st.get("positions") or {}
+        ma_spos = ma_st.get("settlement_positions") or {}
+        ma_eq = max(_f(ma_st.get("equity_usd"), 100_000.0), 1.0)
+        ma_ntl = _f(ma_st.get("gross_notional_usd"), 0.0)
+        if ma_ntl <= 0.0 and (ma_pos or ma_spos):
+            ma_ntl = sum(
+                max(0.0, _f(p.get("notional_usd")))
+                for p in ma_pos.values()
+                if isinstance(p, dict) and p.get("status") == "open"
+            ) + sum(
+                max(0.0, _f(p.get("notional_usd")))
+                for p in ma_spos.values()
+                if isinstance(p, dict)
+            )
+        ma_dep = round(min(1.0, max(0.0, ma_ntl / ma_eq)), 6) if (ma_ntl > 0.0 or "gross_notional_usd" in ma_st) else (1.0 if (ma_pos or ma_spos) else 0.0)
+        ma_signed_ntl = sum(
+            (1.0 if str(p.get("side") or "long").lower() == "long" else -1.0) * max(0.0, _f(p.get("notional_usd")))
+            for p in ma_pos.values()
+            if isinstance(p, dict) and p.get("status") == "open"
+        ) + sum(
+            (1.0 if str(p.get("side") or "short").lower() == "long" else -1.0) * max(0.0, _f(p.get("notional_usd")))
+            for p in ma_spos.values()
+            if isinstance(p, dict)
+        )
+        out["micro_alpha_paper"] = {
+            "active": True,
+            "equity_usd": ma_eq,
+            "starting_capital_usd": _f(ma_st.get("starting_capital_usd"), 100_000.0),
+            "leverage": _f(ma_st.get("gross_leverage"), 1.0),
+            "net_exposure_frac": round(ma_signed_ntl / ma_eq, 6),
+            "positions_count": len(ma_pos) + len(ma_spos),
+            "ticks": int(_f(ma_st.get("ticks_count", ma_st.get("ticks")), len(ma_rets))),
+            "deployed_frac": ma_dep,
+            "returns": ma_rets,
+            "returns_dt_hours": ma_rets_dt,
+            "venue": "HyperCore Micro-Alpha",
+        }
+
     # 5. Live HLP & Tier-0 Stable Lending Reserve benchmark APRs
     ys = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     ys_inputs = (ys.get("inputs") or {}) if isinstance(ys, dict) else {}
@@ -948,6 +1018,8 @@ def collect_desk_sleeve_metrics(
         "cross_dex_paper": data_root / "hl_cross_dex_paper" / "ticks.parquet",
         "cex_dex_paper": data_root / "hl_cex_dex_paper" / "ticks.parquet",
         "hip3_paper": data_root / "hl_hip3_paper" / "ticks.parquet",
+        "boros_paper": data_root / "hl_boros_paper" / "ticks.parquet",
+        "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
         "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
         "mm_as_sleeve": data_root / "hl_mm_testnet" / "ticks.parquet",
     }
@@ -1003,6 +1075,8 @@ def compute_autopilot_target_weights(
         "cex_dex_paper",
         "stat_arb_paper",
         "hip3_paper",
+        "boros_paper",
+        "micro_alpha_paper",
         "mm_as_sleeve",
         "metamodel_paper",
     ]
@@ -1032,6 +1106,10 @@ def compute_autopilot_target_weights(
                 continue
         if cfg.enforce_readiness_caps:
             pos_cnt = int(_f(info.get("positions_count"), 0.0))
+            if name in ("boros_paper", "micro_alpha_paper"):
+                ticks_cnt = int(_f(info.get("ticks"), len(rets)))
+                if pos_cnt == 0 and ticks_cnt == 0:
+                    continue
             tier = str(info.get("readiness_tier") or "").strip().lower()
             rc_val = info.get("readiness_cap_weight")
             is_obs = (
@@ -1058,6 +1136,8 @@ def compute_autopilot_target_weights(
             "cex_dex_paper": 0.0,
             "stat_arb_paper": 0.0,
             "hip3_paper": 0.0,
+            "boros_paper": 0.0,
+            "micro_alpha_paper": 0.0,
             "mm_as_sleeve": 0.0,
             "metamodel_paper": 0.0,
             "tier0_lending_reserve": round(tier0_w, 4),
@@ -1103,6 +1183,10 @@ def compute_autopilot_target_weights(
         base_cap = cfg.max_single_sleeve_weight
         if name == "mm_as_sleeve":
             base_cap = min(base_cap, cfg.max_mm_sleeve_weight)
+        elif name == "boros_paper":
+            base_cap = min(base_cap, 0.10)
+        elif name == "micro_alpha_paper":
+            base_cap = min(base_cap, 0.05)
         if name == "spot_perp_paper" and internal_hlp_share > 1e-6:
             base_cap = min(base_cap, cfg.max_hlp_reserve_weight / max(internal_hlp_share, 1e-6))
         if cfg.enforce_readiness_caps:
@@ -1144,6 +1228,8 @@ def compute_autopilot_target_weights(
         "cex_dex_paper": 0.0,
         "stat_arb_paper": 0.0,
         "hip3_paper": 0.0,
+        "boros_paper": 0.0,
+        "micro_alpha_paper": 0.0,
         "mm_as_sleeve": 0.0,
         "metamodel_paper": 0.0,
         "tier0_lending_reserve": tier0_w,
@@ -1452,6 +1538,8 @@ def run_autopilot_tick(
                 "cex_dex_paper": "cex_dex_paper",
                 "stat_arb_paper": "stat_arb_paper",
                 "hip3_paper": "hip3_paper",
+                "boros_paper": "boros_paper",
+                "micro_alpha_paper": "micro_alpha_paper",
                 "metamodel": "metamodel_paper",
             }
             for s_row in (
@@ -1685,11 +1773,26 @@ def run_autopilot_tick(
         mark_val = _f(cta_mark_map.get(coin)) or _f(new_last_closes.get(coin)) or sig_close
         a_det["mark_px"] = round(mark_val, 6)
 
-    # 2. Compute target master weights
+    # 2. Compute target master weights (hedge-gate HLP cap > 0.10 via hl_hlp_hedge/snapshot.json)
+    eff_max_hlp_weight = cfg.max_hlp_reserve_weight
+    if eff_max_hlp_weight > 0.10:
+        hlp_hedge_snap = _read_json(data_root / "hl_hlp_hedge" / "snapshot.json")
+        nd_raw = (
+            hlp_hedge_snap.get("hlp_net_directional_pct", hlp_hedge_snap.get("net_delta_pct"))
+            if isinstance(hlp_hedge_snap, dict)
+            else None
+        )
+        if nd_raw is None or abs(_f(nd_raw, 999.0)) > 5.0:
+            eff_max_hlp_weight = 0.10
+    eff_cfg = (
+        cfg
+        if eff_max_hlp_weight == cfg.max_hlp_reserve_weight
+        else replace(cfg, max_hlp_reserve_weight=eff_max_hlp_weight)
+    )
     target_weights = compute_autopilot_target_weights(
         sleeves,
         cta_active=any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values()),
-        cfg=cfg,
+        cfg=eff_cfg,
     )
 
     alloc_usd: dict[str, float] = dict(state.get("sleeve_allocations_usd") or {})
@@ -1821,9 +1924,6 @@ def run_autopilot_tick(
     actual_weights = {
         k: round(alloc_usd.get(k, 0.0) / max(gross_before_rebal, 1.0), 4) for k in target_weights
     }
-    max_drift_pct = round(
-        max((abs(actual_weights.get(k, 0.0) - target_weights[k]) * 100.0 for k in target_weights), default=0.0), 3
-    )
 
     internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
     total_res_w = (
@@ -1836,10 +1936,43 @@ def run_autopilot_tick(
         + actual_weights.get("spot_perp_paper", 0.0) * internal_hlp_share
     )
     hard_breach = (
-        actual_weights.get("crisis_cta", 0.0) > cfg.max_directional_weight + 0.005
-        or total_res_w < cfg.min_reserve_weight - 0.02
-        or actual_weights.get("tier0_lending_reserve", 0.0) < cfg.min_tier0_reserve_weight - 0.02
-        or actual_look_through_hlp > cfg.max_hlp_reserve_weight + 0.005
+        actual_weights.get("crisis_cta", 0.0) > eff_cfg.max_directional_weight + 0.005
+        or total_res_w < eff_cfg.min_reserve_weight - 0.02
+        or actual_weights.get("tier0_lending_reserve", 0.0) < eff_cfg.min_tier0_reserve_weight - 0.02
+        or actual_look_through_hlp > eff_cfg.max_hlp_reserve_weight + 0.005
+    )
+
+    prev_targets = state.get("target_weights")
+    if (
+        isinstance(prev_targets, dict)
+        and prev_targets
+        and 0.0 < cfg.target_weight_ewma_alpha < 1.0
+        and not is_initial
+        and not hard_breach
+    ):
+        alpha = cfg.target_weight_ewma_alpha
+        all_keys = list(dict.fromkeys([*target_weights.keys(), *prev_targets.keys()]))
+        blended = {
+            k: (
+                0.0
+                if _f(target_weights.get(k), 0.0) <= 0.0
+                else alpha * _f(target_weights.get(k), 0.0) + (1.0 - alpha) * _f(prev_targets.get(k), 0.0)
+            )
+            for k in all_keys
+        }
+        b_tot = sum(blended.values())
+        if b_tot > 0.0:
+            target_weights = {k: round(v / b_tot, 4) for k, v in blended.items()}
+            b_diff = round(1.0 - sum(target_weights.values()), 4)
+            if b_diff != 0.0:
+                fix_k = "tier0_lending_reserve" if "tier0_lending_reserve" in target_weights else max(target_weights, key=lambda x: target_weights[x])
+                target_weights[fix_k] = round(max(0.0, target_weights[fix_k] + b_diff), 4)
+            actual_weights = {
+                k: round(alloc_usd.get(k, 0.0) / max(gross_before_rebal, 1.0), 4) for k in target_weights
+            }
+
+    max_drift_pct = round(
+        max((abs(actual_weights.get(k, 0.0) - target_weights[k]) * 100.0 for k in target_weights), default=0.0), 3
     )
     last_rebal_ms = int(state.get("last_rebalance_ms", 0) or 0)
     rebal_cooldown_ok = (
@@ -1867,7 +2000,7 @@ def run_autopilot_tick(
     if (
         not is_initial
         and not hard_breach
-        and cfg.max_rebalance_payback_days > 0.0
+        and (cfg.max_rebalance_payback_days > 0.0 or cfg.min_rebalance_gain_to_cost_ratio > 0.0)
         and max_drift_pct >= cfg.rebalance_deadband_pct
     ):
         est_traded_turn = 0.5 * sum(
@@ -1887,7 +2020,17 @@ def run_autopilot_tick(
                 for k in target_weights
             )
             uplift_d = new_daily_c - cur_daily_c
-            rebal_payback_ok = uplift_d > 0.0 and (est_cost / uplift_d) <= cfg.max_rebalance_payback_days
+            payback_ok = (
+                (uplift_d > 0.0 and (est_cost / uplift_d) <= cfg.max_rebalance_payback_days)
+                if cfg.max_rebalance_payback_days > 0.0
+                else True
+            )
+            gain_ratio_ok = (
+                (30.0 * uplift_d > cfg.min_rebalance_gain_to_cost_ratio * est_cost)
+                if cfg.min_rebalance_gain_to_cost_ratio > 0.0
+                else True
+            )
+            rebal_payback_ok = payback_ok and gain_ratio_ok
 
     should_rebalance = (not nav_guard_triggered) and (
         (is_initial and not cb_halted)
@@ -1908,6 +2051,8 @@ def run_autopilot_tick(
                 "cex_dex_paper",
                 "stat_arb_paper",
                 "hip3_paper",
+                "boros_paper",
+                "micro_alpha_paper",
                 "mm_as_sleeve",
                 "metamodel_paper",
                 "crisis_cta",
@@ -1919,7 +2064,7 @@ def run_autopilot_tick(
                 eff_target_weights[tk] = capped_tk
             eff_target_weights["hlp_savings_reserve"] = min(
                 eff_target_weights.get("hlp_savings_reserve", 0.0),
-                max(0.0, cfg.max_hlp_reserve_weight - eff_target_weights.get("spot_perp_paper", 0.0) * internal_hlp_share),
+                max(0.0, eff_cfg.max_hlp_reserve_weight - eff_target_weights.get("spot_perp_paper", 0.0) * internal_hlp_share),
             )
             other_sum = sum(v for k, v in eff_target_weights.items() if k != "tier0_lending_reserve")
             eff_target_weights["tier0_lending_reserve"] = round(max(0.0, 1.0 - other_sum), 4)
