@@ -148,7 +148,7 @@ def main(
         hip3_growth_mode=hip3_growth_mode,
         max_quoting_half_spread_bps=8.0,
         paper_adverse_pause_bps=-5.0,
-        lead_pull_bps=1.5,
+        lead_pull_bps=1.0,
     )
     liq_biases = load_liq_cascade_biases(data_root)
     with httpx.Client(timeout=15.0) as client:

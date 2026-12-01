@@ -85,6 +85,7 @@ class Hip3PaperConfig:
     min_leg_oi_usd: float = 0.0  # Optional OI floor per leg (CLI sets 2_000_000.0)
     require_growth_mode: bool = False  # Live CLI sets True to only enter both_growth_mode == True pairs
     basis_mean_reversion_weight: float = 0.0  # Live CLI sets 0.25 to reward positive mark-capped basis in ranking
+    idle_cash_lending_apr_pct: float = 0.0  # Tier-0 USDC lending sweep APR on idle free cash
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
 
     def to_dict(self) -> dict[str, Any]:
@@ -108,6 +109,8 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         st.setdefault("last_risk_check_ms", 0)
         st.setdefault("gate_rejections", {})
         st.setdefault("recent_gate_rejections", [])
+        st.setdefault("last_idle_accrual_ms", int(st.get("last_tick_ms") or 0))
+        st.setdefault("cum_idle_yield_usd", 0.0)
         return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -119,9 +122,11 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         "cum_funding_usd": 0.0,
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
+        "cum_idle_yield_usd": 0.0,
         "last_tick_ms": 0,
         "last_risk_check_ms": 0,
         "last_clamped_ms": 0,
+        "last_idle_accrual_ms": 0,
         "ny_session": "",
         "positions": {},  # base_symbol -> position dict
         "clean_streaks": {},  # "BASE:short_sym->long_sym" -> consecutive clean ticks
@@ -336,6 +341,16 @@ def run_hip3_paper_tick(
 
         positions: dict[str, dict[str, Any]] = state.get("positions") or {}
         positions_backup = {k: dict(v) for k, v in positions.items()}
+        prev_equity_start = float(state.get("equity_usd", cfg.starting_capital_usd))
+        locked_margin_start = sum(float(p.get("margin_locked_usd", 0.0)) for p in positions.values())
+        free_cash = max(0.0, prev_equity_start - locked_margin_start)
+        last_idle_ms = int(state.get("last_idle_accrual_ms") or prev_ms)
+        idle_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - last_idle_ms) / 3_600_000.0)) if last_idle_ms > 0 else 0.0
+        tick_idle_yield_usd = 0.0
+        if idle_dt_hours > 0.0 and cfg.idle_cash_lending_apr_pct > 0.0 and free_cash > 0.0:
+            tick_idle_yield_usd = (
+                free_cash * (cfg.idle_cash_lending_apr_pct / 100.0 / hip3.HOURS_PER_YEAR) * idle_dt_hours
+            )
         tick_funding_usd = 0.0
         tick_basis_mtm_usd = 0.0
         tick_costs_usd = 0.0
@@ -448,7 +463,7 @@ def run_hip3_paper_tick(
 
         # 1b. Bounded NAV Sanity Guard (clamp anomalous single-tick MTM jump until >= 1h confirmation)
         prev_equity = float(state.get("equity_usd", cfg.starting_capital_usd))
-        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd
+        raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd
         raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
         pending_raw = state.get("nav_guard_pending_ms")
         nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
@@ -496,6 +511,7 @@ def run_hip3_paper_tick(
             positions = positions_backup
             tick_funding_usd = 0.0
             tick_basis_mtm_usd = 0.0
+            tick_idle_yield_usd = 0.0
 
         # 2. Evaluate exits: split-margin leg liquidation, carry decay, oracle divergence spike, or delisted/missing legs
         hip3_online = bool(by_symbol)
@@ -988,7 +1004,7 @@ def run_hip3_paper_tick(
             p["est_exit_cost_usd"] = est_exit_usd
             p["liquidation_net_pnl_usd"] = round(float(p.get("net_pnl_usd", 0.0)) - est_exit_usd, 4)
 
-        tick_net_pnl = tick_funding_usd + tick_basis_mtm_usd - tick_costs_usd
+        tick_net_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd - tick_costs_usd
         new_equity = round(float(state["equity_usd"]) + tick_net_pnl, 4)
         est_exit_costs_usd = round(sum(float(p.get("est_exit_cost_usd", 0.0)) for p in positions.values()), 4)
         liquidation_equity_usd = round(new_equity - est_exit_costs_usd, 4)
@@ -1012,10 +1028,12 @@ def run_hip3_paper_tick(
         state["cum_funding_usd"] = round(float(state["cum_funding_usd"]) + tick_funding_usd, 4)
         state["cum_basis_mtm_usd"] = round(float(state["cum_basis_mtm_usd"]) + tick_basis_mtm_usd, 4)
         state["cum_costs_usd"] = round(float(state["cum_costs_usd"]) + tick_costs_usd, 4)
+        state["cum_idle_yield_usd"] = round(float(state.get("cum_idle_yield_usd", 0.0)) + tick_idle_yield_usd, 4)
         if exit_only:
             state["last_risk_check_ms"] = prev_risk_ms if nav_guard_triggered else ts_ms
         else:
             state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
+        state["last_idle_accrual_ms"] = last_idle_ms if nav_guard_triggered else ts_ms
         state["last_clamped_ms"] = ts_ms if nav_guard_triggered else 0
         state["nav_guard_triggered"] = nav_guard_triggered
         state["nav_guard_reason"] = nav_guard_reason
@@ -1040,6 +1058,7 @@ def run_hip3_paper_tick(
             "tick_funding_usd": round(tick_funding_usd, 4),
             "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
             "tick_costs_usd": round(tick_costs_usd, 4),
+            "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
             "tick_net_pnl_usd": round(tick_net_pnl, 4),
             "opened_count": len(opened_symbols),
             "closed_count": sum(1 for t in trade_rows if t["action"] == "CLOSE"),

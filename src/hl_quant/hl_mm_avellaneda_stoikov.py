@@ -890,6 +890,13 @@ def compute_as_quotes(
         bid_add_bps += (-liq_bias) * 4.0
     elif liq_bias > 0.0:
         ask_add_bps += liq_bias * 4.0
+    if not params.hip3_growth_mode and params.lead_pull_bps > 0.0:
+        abs_lead = abs(lead_impulse_bps)
+        if abs_lead >= 0.5 * params.lead_pull_bps:
+            if lead_impulse_bps > 0.0:
+                ask_add_bps += abs_lead
+            elif lead_impulse_bps < 0.0:
+                bid_add_bps += abs_lead
 
     bid_half_spread_bps = min(max(base_half_spread_bps + bid_add_bps, fee_floor), params.max_half_spread_bps)
     ask_half_spread_bps = min(max(base_half_spread_bps + ask_add_bps, fee_floor), params.max_half_spread_bps)
@@ -973,11 +980,11 @@ def compute_as_quotes(
             bid_px = None
             bid_sz = 0.0
 
-    # 5. Liquidation cascade one-sided inventory cap
-    if liq_bias <= -0.5 and inv_usd >= 0.0:
+    # 5. Liquidation cascade one-sided block (never buy into downside cascade or sell into upside squeeze)
+    if liq_bias <= -0.5:
         bid_px = None
         bid_sz = 0.0
-    elif liq_bias >= 0.5 and inv_usd <= 0.0:
+    elif liq_bias >= 0.5:
         ask_px = None
         ask_sz = 0.0
 
@@ -2522,6 +2529,15 @@ def interpolate_depth_toxicity_bps(
     if not pts:
         return 0.0
     pts.sort(key=lambda item: item[0])
+    carried: list[tuple[float, float]] = []
+    last_pos = 0.0
+    for kd, kv in pts:
+        if kv <= 0.0 and last_pos > 0.0:
+            kv = last_pos
+        elif kv > 0.0:
+            last_pos = max(last_pos, kv)
+        carried.append((kd, kv))
+    pts = carried
     if depth_bps <= pts[0][0]:
         return pts[0][1]
     if depth_bps >= pts[-1][0]:

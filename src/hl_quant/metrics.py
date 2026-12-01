@@ -280,7 +280,10 @@ def render_prometheus_metrics(
             # `job` is the Prometheus target label (renamed to `exported_job` on scrape); use `worker_job` only.
             lbl = {"worker_job": jname}
             b.emit("hl_worker_job_enabled", bool(job.get("enabled")), help_text="1 if job is enabled", labels=lbl)
-            b.emit("hl_worker_job_ok", state == "ok", help_text="1 if job last state is ok", labels=lbl)
+            job_ok = state == "ok" or (
+                state == "running" and int(job.get("runs_ok") or 0) > 0 and not job.get("last_error")
+            )
+            b.emit("hl_worker_job_ok", job_ok, help_text="1 if job last state is ok", labels=lbl)
             b.emit("hl_worker_job_failed", state == "failed", help_text="1 if job last state is failed", labels=lbl)
             b.emit("hl_worker_job_interrupted", state == "interrupted", help_text="1 if job last state is interrupted", labels=lbl)
             b.emit(

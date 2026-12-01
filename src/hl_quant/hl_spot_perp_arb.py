@@ -250,6 +250,8 @@ class SpotPerpPaperConfig:
     # Opt-in Reverse Carry (short spot borrow + long perp when funding <= -entry_apr_pct)
     enable_reverse_carry: bool = False
     default_spot_borrow_apr_pct: float = 5.0
+    min_roe_excess_over_reserve_apr_pct: float = 0.0
+    tier0_lending_apr_pct: float = 5.79
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
 
     @property
@@ -1654,6 +1656,11 @@ def run_spot_perp_paper_tick(
                         free_cash = round(free_cash - delta_hlp, 4)
             else:
                 # Release swept HLP cash down toward base_target_hlp if new qualifying entries or hot buffer need USDC
+                std_roe_floor = (
+                    max(hlp_apr, cfg.tier0_lending_apr_pct) + cfg.min_roe_excess_over_reserve_apr_pct
+                    if cfg.min_roe_excess_over_reserve_apr_pct > 0.0
+                    else float("-inf")
+                )
                 qual_cnt = sum(
                     1
                     for o in scan.opportunities
@@ -1662,6 +1669,18 @@ def run_spot_perp_paper_tick(
                     and o.base_symbol not in closed_this_tick
                     and streak_count(clean_streaks.get(o.base_symbol)) >= cfg.min_clean_streak
                     and o.net_deposit_apr_pct >= hurdle_apr
+                    and (
+                        cfg.min_roe_excess_over_reserve_apr_pct <= 0.0
+                        or (
+                            o.net_deposit_apr_pct
+                            + (
+                                cfg.default_lst_collateral_apr_pct * (o.capital_efficiency_pct / 100.0)
+                                if (cfg.enable_yield_bearing_collateral and o.base_symbol in ("HYPE", "FEUSD"))
+                                else 0.0
+                            )
+                        )
+                        > std_roe_floor
+                    )
                 )
                 hot_buf_pre = cur_equity * max(cfg.min_cash_buffer_share, cfg.idle_sweep_hot_cash_share)
                 needed_cash = hot_buf_pre + min(max(0, cfg.max_slots - len(positions)), qual_cnt) * cfg.slot_equity_usd
@@ -1736,9 +1755,23 @@ def run_spot_perp_paper_tick(
                     else 0.0
                 )
                 opp_total_net_apr = opp.net_deposit_apr_pct + col_bonus_apr
+                opp_cap_eff = (opp.capital_efficiency_pct / 100.0) if opp.capital_efficiency_pct > 0 else cap_eff
+                eff_opp_apr = (opp.net_deposit_apr_pct / opp_cap_eff) if opp_cap_eff > 0 else 0.0
+                expected_roe = eff_opp_apr * cap_eff + col_bonus_apr
+                needs_overflow_bypass = opp_total_net_apr < hurdle_apr
+                if (
+                    not needs_overflow_bypass
+                    and cfg.min_roe_excess_over_reserve_apr_pct > 0.0
+                    and expected_roe
+                    <= max(hlp_apr, cfg.tier0_lending_apr_pct) + cfg.min_roe_excess_over_reserve_apr_pct
+                ):
+                    needs_overflow_bypass = True
+
                 overflow_only_cap: float | None = None
                 is_core_pair = opp.base_symbol.upper() in {"BTC", "ETH"} or opp.spot_token.upper() in {"UBTC", "UETH"}
-                if opp_total_net_apr < hurdle_apr:
+                if needs_overflow_bypass:
+                    if cfg.min_roe_excess_over_reserve_apr_pct > 0.0 and expected_roe <= cfg.tier0_lending_apr_pct + 1.0:
+                        continue
                     # When idle HLP sweep is enabled and HLP reserve capacity is already saturated,
                     # excess cash above (hot_buffer + remaining_hlp_room) earns 0.0% — deploy that
                     # overflow into eligible positive-carry slots without pulling capital out of HLP.

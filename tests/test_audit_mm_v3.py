@@ -289,7 +289,7 @@ def test_hip3_binance_symbol_none_and_cli_params(tmp_path: Path) -> None:
     assert captured["coins"] == ("xyz:TSLA", "BTC")
     params = captured["params"]
     assert isinstance(params, mm.ASParams)
-    assert params.lead_pull_bps == 1.5
+    assert params.lead_pull_bps == 1.0
     assert params.max_quoting_half_spread_bps == 8.0
     assert params.hip3_growth_mode is True
     assert captured["max_calibration_age_hours"] == 3.0

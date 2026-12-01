@@ -39,6 +39,7 @@ def _make_micro_row(
     *,
     oi_usd: float,
     net_capture_5m_bps: float,
+    net_capture_1m_bps: float = 3.0,
     mark_px: float = 100.0,
     receiver_side: str = "short",
 ) -> HourlyFundingMicroRow:
@@ -52,7 +53,7 @@ def _make_micro_row(
         avg_pre_5m_bps=-1.0,
         avg_post_1m_bps=3.0,
         avg_post_5m_bps=5.0,
-        net_capture_1m_bps=3.0,
+        net_capture_1m_bps=net_capture_1m_bps,
         net_capture_5m_bps=net_capture_5m_bps,
         receiver_side=receiver_side,
     )
@@ -241,3 +242,96 @@ def test_bounded_nav_sanity_guard(tmp_path: Path) -> None:
     assert res1["tick"]["nav_guard_triggered"] is True
     assert res1["summary"]["nav_guard_active"] is True
     assert res1["summary"]["equity_usd"] == pytest.approx(9_998.5)
+
+
+def test_settlement_00_adaptive_1m_5m_horizon_and_lead_sec(tmp_path: Path) -> None:
+    t0 = 1_700_000_000_000
+    snap = LiquidationAndFundingAlphaSnapshot(
+        observed_at_ms=t0,
+        whales_scanned=10,
+        whales_with_positions=5,
+        liq_positions_count=5,
+        clusters=[],
+        funding_micro=[
+            # Liquid 1m coin qualifying on 1m even though 5m is below threshold
+            _make_micro_row("BTC", oi_usd=500_000_000.0, net_capture_1m_bps=6.5, net_capture_5m_bps=2.0, mark_px=90_000.0),
+            # Liquid 1m coin (case-insensitive kPEPE) falling back to 5m when 1m < 5.0
+            _make_micro_row("kPEPE", oi_usd=50_000_000.0, net_capture_1m_bps=3.0, net_capture_5m_bps=7.5, mark_px=0.02),
+            # Non-liquid coin must use 5m even if 1m is higher
+            _make_micro_row("SKY", oi_usd=20_000_000.0, net_capture_1m_bps=9.0, net_capture_5m_bps=6.0, mark_px=0.08),
+            # Non-liquid coin with 1m >= 5.0 but 5m < 5.0 must be rejected
+            _make_micro_row("XMR", oi_usd=20_000_000.0, net_capture_1m_bps=9.0, net_capture_5m_bps=4.0, mark_px=200.0),
+        ],
+    )
+    state_dir = tmp_path / "hl_micro_alpha_paper"
+    # Hourly mode (min_tick_interval_ms=0) must NOT admit 1m-only BTC signal
+    res_hourly = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=t0, snapshot=snap)
+    assert res_hourly["status"] == "ok"
+    assert set(res_hourly["state"]["settlement_positions"].keys()) == {"KPEPE", "SKY"}
+    assert res_hourly["state"]["gross_notional_usd"] == pytest.approx(8_000.0)
+    assert res_hourly["summary"]["leverage"] > 0.0
+
+    # Intrahour 1m mode (min_tick_interval_ms=60_000) admits BTC on 1m and enforces 1m exit horizon
+    ih_dir = tmp_path / "hl_micro_alpha_1m"
+    cfg_1m = MicroAlphaPaperConfig(min_tick_interval_ms=60_000)
+    res = run_micro_alpha_paper_tick(state_dir=ih_dir, cfg=cfg_1m, now_ms=t0, snapshot=snap)
+    assert res["status"] == "ok"
+
+    spos = res["state"]["settlement_positions"]
+    assert set(spos.keys()) == {"BTC", "KPEPE", "SKY"}
+    assert spos["BTC"]["exit_horizon_min"] == 1
+    assert spos["BTC"]["entry_lead_sec"] == 45
+    assert spos["KPEPE"]["exit_horizon_min"] == 5
+    assert spos["SKY"]["exit_horizon_min"] == 5
+
+    trades = pd.read_parquet(ih_dir / "trades.parquet")
+    opens = trades[trades["action"] == "SETTLEMENT_OPEN"].set_index("coin")
+    assert int(opens.loc["BTC", "exit_horizon_min"]) == 1
+    assert int(opens.loc["BTC", "entry_lead_sec"]) == 45
+
+    # After 65s (>= 1m, < 5m): BTC (1m) settles, while KPEPE/SKY (5m) remain open!
+    t1 = t0 + 65_000
+    snap_t1 = LiquidationAndFundingAlphaSnapshot(
+        observed_at_ms=t1,
+        whales_scanned=10,
+        whales_with_positions=5,
+        liq_positions_count=5,
+        clusters=[],
+        funding_micro=[
+            _make_micro_row("BTC", oi_usd=500_000_000.0, net_capture_1m_bps=6.5, net_capture_5m_bps=2.0, mark_px=89_900.0),
+            _make_micro_row("kPEPE", oi_usd=50_000_000.0, net_capture_1m_bps=3.0, net_capture_5m_bps=7.5, mark_px=0.02),
+            _make_micro_row("SKY", oi_usd=20_000_000.0, net_capture_1m_bps=9.0, net_capture_5m_bps=6.0, mark_px=0.08),
+        ],
+    )
+    res_t1 = run_micro_alpha_paper_tick(state_dir=ih_dir, cfg=cfg_1m, now_ms=t1, snapshot=snap_t1)
+    assert res_t1["tick"]["settlement_trades"] == 1
+    assert "BTC" not in res_t1["state"]["settlement_positions"]
+    assert set(res_t1["state"]["settlement_positions"].keys()) == {"KPEPE", "SKY"}
+    # t0 -> t0+65s does NOT cross :00 hourly boundary, so tick_funding_usd only reflects price move (no hourly funding)
+    # BTC short $4k moved 90,000 -> 89,900 (+1/900 = +$4.4444 price PnL, 0.0 funding)
+    assert res_t1["tick"]["tick_funding_usd"] == pytest.approx(4_000.0 * (100.0 / 90_000.0), abs=1e-2)
+
+
+def test_worker_job_ok_for_running_state() -> None:
+    from hl_quant.metrics import render_prometheus_metrics
+
+    payload = {
+        "worker_status": {
+            "jobs": [
+                {"name": "cross_dex_paper", "enabled": True, "state": "running", "runs_ok": 3, "runs_failed": 0},
+                {"name": "first_run", "enabled": True, "state": "running", "runs_ok": 0, "runs_failed": 0},
+                {
+                    "name": "errored_run",
+                    "enabled": True,
+                    "state": "running",
+                    "runs_ok": 3,
+                    "runs_failed": 1,
+                    "last_error": "boom",
+                },
+            ]
+        }
+    }
+    text = render_prometheus_metrics(payload)
+    assert 'hl_worker_job_ok{worker_job="cross_dex_paper"} 1' in text
+    assert 'hl_worker_job_ok{worker_job="first_run"} 0' in text
+    assert 'hl_worker_job_ok{worker_job="errored_run"} 0' in text

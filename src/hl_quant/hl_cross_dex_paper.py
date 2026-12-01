@@ -89,6 +89,7 @@ class CrossDexPaperConfig:
     switch_uplift_apr_pct: float = 25.0  # Post-payback opportunity switching minimum APR uplift
     switch_max_payback_hours: float = 24.0  # Post-payback opportunity switching max payback hours
     premium_contradiction_bps: float = 25.0  # Block entry if HL mark-oracle premium contradicts funding direction
+    idle_cash_lending_apr_pct: float = 0.0  # Tier-0 USDC lending sweep APR on idle free cash
 
     @property
     def eff_hl_fee_bps(self) -> float:
@@ -116,6 +117,8 @@ def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str,
         st.setdefault("last_clamped_ms", 0)
         st.setdefault("gate_rejections", {})
         st.setdefault("recent_gate_rejections", [])
+        st.setdefault("last_idle_accrual_ms", int(st.get("last_tick_ms") or 0))
+        st.setdefault("cum_idle_yield_usd", 0.0)
         return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -123,9 +126,11 @@ def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str,
         "cum_funding_usd": 0.0,
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
+        "cum_idle_yield_usd": 0.0,
         "last_tick_ms": 0,
         "last_risk_check_ms": 0,
         "last_clamped_ms": 0,
+        "last_idle_accrual_ms": 0,
         "positions": {},  # coin -> position dict
         "spread_streaks": {},  # "COIN@dex:dir" -> consecutive qualifying ticks
         "combo_streaks": {},  # same keys, threshold combo_min_apr_pct (H1 combo persistence)
@@ -318,6 +323,14 @@ def run_cross_dex_paper_tick(
 
     positions: dict[str, dict[str, Any]] = state.get("positions") or {}
     positions_backup = {k: dict(v) for k, v in positions.items()}
+    prev_equity_start = float(state.get("equity_usd", cfg.starting_capital_usd))
+    locked_notional_start = sum(_pair_gross_notional_usd(p) for p in positions.values())
+    free_cash = max(0.0, prev_equity_start - locked_notional_start)
+    last_idle_ms = int(state.get("last_idle_accrual_ms") or prev_ms)
+    idle_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - last_idle_ms) / 3_600_000.0)) if last_idle_ms > 0 else 0.0
+    tick_idle_yield_usd = 0.0
+    if idle_dt_hours > 0.0 and cfg.idle_cash_lending_apr_pct > 0.0 and free_cash > 0.0:
+        tick_idle_yield_usd = free_cash * (cfg.idle_cash_lending_apr_pct / 100.0 / cds.HOURS_PER_YEAR) * idle_dt_hours
     tick_funding_usd = 0.0
     tick_basis_mtm_usd = 0.0
     tick_costs_usd = 0.0
@@ -516,7 +529,7 @@ def run_cross_dex_paper_tick(
 
     # 1b. Bounded NAV Sanity Guard (clamp anomalous single-tick MTM jump until >= 1h confirmation)
     prev_equity = float(state.get("equity_usd", cfg.starting_capital_usd))
-    raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd
+    raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_raw = state.get("nav_guard_pending_ms")
     nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
@@ -564,6 +577,7 @@ def run_cross_dex_paper_tick(
         positions = positions_backup
         tick_funding_usd = 0.0
         tick_basis_mtm_usd = 0.0
+        tick_idle_yield_usd = 0.0
 
     # 2. Exit pairs whose spread decayed below exit_apr_pct (or H1 combo once basis converged & carry low)
     closed_this_tick: set[str] = set()
@@ -1044,15 +1058,17 @@ def run_cross_dex_paper_tick(
             )
 
     # 5. Update portfolio equity & persist atomically
-    tick_net_pnl = tick_funding_usd + tick_basis_mtm_usd - tick_costs_usd
+    tick_net_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd - tick_costs_usd
     state["equity_usd"] = round(float(state["equity_usd"]) + tick_net_pnl, 4)
     state["cum_funding_usd"] = round(float(state["cum_funding_usd"]) + tick_funding_usd, 4)
     state["cum_basis_mtm_usd"] = round(float(state["cum_basis_mtm_usd"]) + tick_basis_mtm_usd, 4)
     state["cum_costs_usd"] = round(float(state["cum_costs_usd"]) + tick_costs_usd, 4)
+    state["cum_idle_yield_usd"] = round(float(state.get("cum_idle_yield_usd", 0.0)) + tick_idle_yield_usd, 4)
     if exit_only:
         state["last_risk_check_ms"] = prev_risk_ms if nav_guard_triggered else ts_ms
     else:
         state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
+    state["last_idle_accrual_ms"] = last_idle_ms if nav_guard_triggered else ts_ms
     state["last_clamped_ms"] = ts_ms if nav_guard_triggered else 0
     state["nav_guard_triggered"] = nav_guard_triggered
     state["nav_guard_reason"] = nav_guard_reason
@@ -1079,6 +1095,7 @@ def run_cross_dex_paper_tick(
         "tick_funding_usd": round(tick_funding_usd, 4),
         "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
         "tick_costs_usd": round(tick_costs_usd, 4),
+        "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
         "tick_net_pnl_usd": round(tick_net_pnl, 4),
         "opened_count": len(opened_coins),
         "closed_count": sum(1 for t in trade_rows if t["action"] == "CLOSE"),

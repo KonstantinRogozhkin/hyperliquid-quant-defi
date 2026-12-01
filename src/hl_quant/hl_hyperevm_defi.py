@@ -19,10 +19,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import html
 import math
+import os
+import time
 from typing import Any
 
 import httpx
@@ -295,6 +298,60 @@ def rpc_call(client: httpx.Client, method: str, params: list[Any], *, rpc_url: s
     if "error" in payload and payload["error"]:
         raise RuntimeError(f"HyperEVM RPC error ({method}): {payload['error']}")
     return payload.get("result")
+
+
+def _parse_rpc_urls(raw: Iterable[str] | str | None, primary_url: str) -> list[str]:
+    """Build deduplicated list of non-empty RPC URLs, always including ``primary_url``."""
+    items = raw.split(",") if isinstance(raw, str) else list(raw or ())
+    urls: list[str] = []
+    seen: set[str] = set()
+    for candidate in [*items, primary_url]:
+        url = str(candidate).strip()
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        return default
+    return val if math.isfinite(val) and val > 0.0 else default
+
+
+def resolve_hyperevm_rpc_url(
+    client: httpx.Client,
+    primary_url: str = HYPEREVM_RPC_URL,
+    candidate_urls: Iterable[str] | str | None = None,
+) -> tuple[str, float]:
+    """Probe ``eth_blockNumber`` across unique RPC URLs and return ``(best_url, best_latency_ms)``.
+
+    When ``candidate_urls`` is ``None``, reads comma-separated ``HL_HYPEREVM_RPC_URLS`` from the
+    environment and races them alongside ``primary_url``.
+    """
+    raw_candidates = os.getenv("HL_HYPEREVM_RPC_URLS", "") if candidate_urls is None else candidate_urls
+    urls = _parse_rpc_urls(raw_candidates, primary_url)
+    best_url = primary_url
+    best_latency_ms = float("inf")
+    for url in urls:
+        t0 = time.perf_counter()
+        try:
+            block_hex = rpc_call(client, "eth_blockNumber", [], rpc_url=url)
+            if not block_hex:
+                continue
+            int(str(block_hex), 16)
+        except Exception:  # noqa: BLE001
+            continue
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if latency_ms < best_latency_ms:
+            best_latency_ms = latency_ms
+            best_url = url
+    return best_url, best_latency_ms
 
 
 def eth_call(client: httpx.Client, to: str, data: str, *, rpc_url: str = HYPEREVM_RPC_URL) -> str:
@@ -801,15 +858,25 @@ def run_hyperevm_defi_scan(
     *,
     rpc_url: str = HYPEREVM_RPC_URL,
     info_url: str = HYPERCORE_INFO_URL,
-    max_spot_arb_rpc_latency_ms: float = 300.0,
+    max_spot_arb_rpc_latency_ms: float | None = None,
+    candidate_urls: Iterable[str] | str | None = None,
 ) -> HyperEVMDefiSnapshot:
     owns = client is None
     http = client or httpx.Client(timeout=20.0)
+    eff_max_latency_ms = (
+        float(max_spot_arb_rpc_latency_ms)
+        if max_spot_arb_rpc_latency_ms is not None
+        else _env_float("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", 300.0)
+    )
     try:
-        chain = fetch_hyperevm_chain_health(http, rpc_url=rpc_url)
+        if candidate_urls is not None or os.getenv("HL_HYPEREVM_RPC_URLS", "").strip():
+            selected_rpc_url, _ = resolve_hyperevm_rpc_url(http, primary_url=rpc_url, candidate_urls=candidate_urls)
+        else:
+            selected_rpc_url = rpc_url
+        chain = fetch_hyperevm_chain_health(http, rpc_url=selected_rpc_url)
         perps, spots = fetch_hypercore_markets(http, info_url=info_url)
-        l1_oracles = fetch_hyperevm_l1_read_precompiles(http, perps, rpc_url=rpc_url)
-        if chain.rpc_latency_ms > max_spot_arb_rpc_latency_ms:
+        l1_oracles = fetch_hyperevm_l1_read_precompiles(http, perps, rpc_url=selected_rpc_url)
+        if chain.rpc_latency_ms > eff_max_latency_ms:
             arb: list[EvmPoolArbOpportunity] = []
             spot_arb_skipped_reason: str | None = "high_rpc_latency"
         else:
@@ -818,7 +885,7 @@ def run_hyperevm_defi_scan(
                 perps,
                 spots,
                 usdt0_per_usdc=chain.usdt0_per_usdc,
-                rpc_url=rpc_url,
+                rpc_url=selected_rpc_url,
             )
             spot_arb_skipped_reason = None
         basis = compute_spot_perp_basis(perps, spots)

@@ -51,7 +51,7 @@ STRATEGY_NAMES: dict[str, str] = {
     "cex_dex_paper": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
     "stat_arb_paper": "Stat-Arb Pairs (Zero-Beta)",
     "hip3_paper": "HIP-3 Growth Split-Margin",
-    "boros_paper": "Pendle Boros Fixed-Rate",
+    "boros_paper": "Pendle Boros YU Paper",
     "micro_alpha_paper": "Micro-Alpha (:00 + H2)",
     "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
     "metamodel": "6-Family Metamodel (Obs)",
@@ -2537,7 +2537,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         {
             "id": "boros_paper",
             "name": STRATEGY_NAMES["boros_paper"],
-            "category": "Rates",
+            "category": "Market Neutral",
             "ticks": data_root / "hl_boros_paper" / "ticks.parquet",
             "state": data_root / "hl_boros_paper" / "state.json",
             "net_col": None,
@@ -2547,7 +2547,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         {
             "id": "micro_alpha_paper",
             "name": STRATEGY_NAMES["micro_alpha_paper"],
-            "category": "MicroAlpha",
+            "category": "Market Neutral",
             "ticks": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
             "state": data_root / "hl_micro_alpha_paper" / "state.json",
             "net_col": None,

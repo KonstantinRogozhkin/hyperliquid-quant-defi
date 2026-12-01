@@ -89,6 +89,10 @@ def main(
     hard_flip_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate negative funding exit"),
     payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
     exit_confirm_ticks: int = typer.Option(3, help="Consecutive low-APR ticks before soft exit"),
+    min_roe_excess_over_reserve_apr_pct: float = typer.Option(
+        2.0, help="Required expected ROE excess (%) over max(HLP, Tier-0 lending) for standard entries"
+    ),
+    tier0_lending_apr_pct: float = typer.Option(5.79, help="Hyperliquid Tier-0 USDC lending benchmark APR (%)"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, liq protection, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
@@ -119,6 +123,8 @@ def main(
         hard_flip_confirm_ticks=hard_flip_confirm_ticks,
         payback_bleed_exit_cost_ratio=payback_bleed_exit_cost_ratio,
         exit_confirm_ticks=exit_confirm_ticks,
+        min_roe_excess_over_reserve_apr_pct=min_roe_excess_over_reserve_apr_pct,
+        tier0_lending_apr_pct=tier0_lending_apr_pct,
     )
     liq_signals = _load_json_safe(ROOT / "data/paper/hl_liq_funding/latest.json")
     boros_rates = _load_boros_rates(ROOT)
