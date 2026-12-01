@@ -910,7 +910,17 @@ def collect_desk_sleeve_metrics(
         ma_spos = ma_st.get("settlement_positions") or {}
         ma_eq = max(_f(ma_st.get("equity_usd"), 100_000.0), 1.0)
         ma_ntl = _f(ma_st.get("gross_notional_usd"), 0.0)
-        ma_dep = round(min(1.0, max(0.0, ma_ntl / ma_eq)), 6) if "gross_notional_usd" in ma_st else (1.0 if (ma_pos or ma_spos) else 0.0)
+        if ma_ntl <= 0.0 and (ma_pos or ma_spos):
+            ma_ntl = sum(
+                max(0.0, _f(p.get("notional_usd")))
+                for p in ma_pos.values()
+                if isinstance(p, dict) and p.get("status") == "open"
+            ) + sum(
+                max(0.0, _f(p.get("notional_usd")))
+                for p in ma_spos.values()
+                if isinstance(p, dict)
+            )
+        ma_dep = round(min(1.0, max(0.0, ma_ntl / ma_eq)), 6) if (ma_ntl > 0.0 or "gross_notional_usd" in ma_st) else (1.0 if (ma_pos or ma_spos) else 0.0)
         out["micro_alpha_paper"] = {
             "active": True,
             "equity_usd": ma_eq,
@@ -1934,7 +1944,11 @@ def run_autopilot_tick(
         alpha = cfg.target_weight_ewma_alpha
         all_keys = list(dict.fromkeys([*target_weights.keys(), *prev_targets.keys()]))
         blended = {
-            k: alpha * _f(target_weights.get(k), 0.0) + (1.0 - alpha) * _f(prev_targets.get(k), 0.0)
+            k: (
+                0.0
+                if _f(target_weights.get(k), 0.0) <= 0.0
+                else alpha * _f(target_weights.get(k), 0.0) + (1.0 - alpha) * _f(prev_targets.get(k), 0.0)
+            )
             for k in all_keys
         }
         b_tot = sum(blended.values())

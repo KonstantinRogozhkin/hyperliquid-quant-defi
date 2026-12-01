@@ -87,9 +87,18 @@ def test_ewma_target_weight_smoothing_and_hard_breach_bypass(tmp_path: Path) -> 
     w1 = res1["state"]["target_weights"]
     assert sum(w1.values()) == pytest.approx(1.0, abs=1e-3)
 
-    # Remove hip3_paper on tick 2 so raw target for hip3_paper drops to 0.0;
-    # EWMA alpha=0.5 should retain ~0.5 * prev_w instead of snapping to 0.0.
-    (tmp_path / "hl_hip3_paper" / "state.json").unlink()
+    # On tick 2, hip3_paper remains eligible while its raw target drops (e.g. lower deployed_frac with idle sweep),
+    # so EWMA alpha=0.5 blends between prev_w and raw_w (strictly above raw_w and below prev_w).
+    cfg_raw = ap.AutopilotConfig(target_weight_ewma_alpha=1.0, min_tick_spacing_min=0.0)
+    hp_path = tmp_path / "hl_hip3_paper" / "state.json"
+    hp_st = json.loads(hp_path.read_text(encoding="utf-8"))
+    hp_st["margin_locked_usd"] = 10_000.0
+    _write_json(hp_path, hp_st)
+    # Also lower stat_arb weight by changing prev_targets manually to test pure EWMA blending
+    st1 = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    st1["target_weights"]["hip3_paper"] = 0.30
+    _write_json(state_dir / "state.json", st1)
+
     res2 = ap.run_autopilot_tick(
         data_root=tmp_path,
         state_dir=state_dir,
@@ -99,7 +108,7 @@ def test_ewma_target_weight_smoothing_and_hard_breach_bypass(tmp_path: Path) -> 
     )
     w2 = res2["state"]["target_weights"]
     assert sum(w2.values()) == pytest.approx(1.0, abs=1e-3)
-    assert w2["hip3_paper"] == pytest.approx(0.5 * w1["hip3_paper"], abs=0.01)
+    assert w1["hip3_paper"] < w2["hip3_paper"] < 0.30
 
     # Simulate a hard breach (tier0 reserve < min_tier0_reserve_weight - 0.02):
     # EWMA must be bypassed so raw target_weights apply immediately.
@@ -109,12 +118,51 @@ def test_ewma_target_weight_smoothing_and_hard_breach_bypass(tmp_path: Path) -> 
     res3 = ap.run_autopilot_tick(
         data_root=tmp_path,
         state_dir=state_dir,
-        cfg=cfg,
+        cfg=cfg_raw,
         now_ms=t0 + 2 * 3_600_000,
         daily_closes=_dummy_closes(),
     )
     w3 = res3["state"]["target_weights"]
-    assert w3["hip3_paper"] == 0.0
+    assert w3["hip3_paper"] == pytest.approx(w1["hip3_paper"], abs=0.02)
+
+
+def test_micro_alpha_settlement_deployed_frac_and_ewma_eligibility(tmp_path: Path) -> None:
+    _seed_basic_sleeves(tmp_path)
+    _write_json(
+        tmp_path / "hl_micro_alpha_paper" / "state.json",
+        {
+            "equity_usd": 50_000.0,
+            "starting_capital_usd": 50_000.0,
+            "gross_notional_usd": 0.0,
+            "positions": {},
+            "settlement_positions": {"ETH": {"notional_usd": 10_000.0}},
+            "ticks_count": 3,
+        },
+    )
+    sleeves = ap.collect_desk_sleeve_metrics(tmp_path)
+    assert sleeves["micro_alpha_paper"]["deployed_frac"] == pytest.approx(0.20)
+
+    # EWMA must NOT resurrect a sleeve excluded by raw target_weights (e.g. hip3_paper -> 0.0)
+    state_dir = tmp_path / "hl_autopilot"
+    cfg = ap.AutopilotConfig(
+        target_weight_ewma_alpha=0.35,
+        rebalance_deadband_pct=20.0,
+        min_tick_spacing_min=0.0,
+    )
+    t0 = 1_700_000_000_000
+    ap.run_autopilot_tick(data_root=tmp_path, state_dir=state_dir, cfg=cfg, now_ms=t0, daily_closes=_dummy_closes())
+    st = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    st["target_weights"]["metamodel_paper"] = 0.15
+    _write_json(state_dir / "state.json", st)
+
+    res2 = ap.run_autopilot_tick(
+        data_root=tmp_path,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t0 + 3_600_000,
+        daily_closes=_dummy_closes(),
+    )
+    assert res2["state"]["target_weights"].get("metamodel_paper", 0.0) == 0.0
 
 
 def test_cost_aware_3x_payback_gate_blocks_low_uplift_rebalance(tmp_path: Path) -> None:

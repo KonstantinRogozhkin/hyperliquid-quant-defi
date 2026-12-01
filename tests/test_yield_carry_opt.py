@@ -139,6 +139,98 @@ def test_cex_dex_adaptive_clip_sizing_steps_down_and_scales_margin(tmp_path: Pat
     assert pos["margin_locked_usd"] == pytest.approx(4_000.0)
 
 
+def test_cex_dex_adaptive_switch_compares_dollar_carry_not_apr_alone(tmp_path: Path):
+    import json
+    def _q(dex: str, coin: str, raw: str, apr: float) -> cds.DexMarketQuote:
+        return cds.DexMarketQuote(
+            dex=dex,
+            coin=coin,
+            raw_symbol=raw,
+            mark_px=100.0,
+            funding_rate_h=apr / 100.0 / cds.HOURS_PER_YEAR,
+            funding_apr_pct=apr,
+            day_vol_usd=20_000_000.0,
+            oi_usd=50_000_000.0,
+            spread_bps=1.0,
+        )
+
+    # BTC book supports full $8k; SOL book only supports $2k (0.25x)
+    def _books(dex: str, sym: str, coin: str | None = None):
+        if "SOL" in sym or coin == "SOL":
+            return ([(99.99, 20.0), (99.50, 200.0)], [(100.01, 20.0), (100.50, 200.0)])
+        return ([(99.99, 500.0)], [(100.01, 500.0)])
+
+    t0 = 1_760_000_000_000
+    state_dir = tmp_path / "cex"
+    state_dir.mkdir()
+    (state_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 100_000.0,
+                "free_cash_usd": 92_000.0,
+                "last_tick_ms": t0,
+                "positions": {
+                    "BTC": {
+                        "coin": "BTC",
+                        "cex_venue": "okx",
+                        "cex_raw_symbol": "BTC-USDT-SWAP",
+                        "direction": "Short HL / Long okx",
+                        "hl_sign": -1.0,
+                        "leg_notional_usd": 8_000.0,
+                        "hl_notional_usd": 8_000.0,
+                        "cex_notional_usd": 8_000.0,
+                        "hl_margin_usd": 4_000.0,
+                        "cex_margin_usd": 4_000.0,
+                        "margin_locked_usd": 8_000.0,
+                        "last_hl_px": 100.0,
+                        "last_cex_px": 100.0,
+                        "live_spread_apr_pct": 80.0,
+                        "payback_achieved": True,
+                        "hours_held": 30.0,
+                    }
+                },
+                "spread_streaks": {},
+                "ewma_apr_by_key": {},
+                "closed_pairs_count": 0,
+                "payback_achieved_count": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = cxdp.CexDexPaperConfig(
+        starting_capital_usd=100_000.0,
+        max_slots=1,
+        slot_notional_usd=8_000.0,
+        per_leg_leverage=2.0,
+        min_persistence_ticks=1,
+        max_l2_slip_bps=4.0,
+        enable_adaptive_clip_sizing=True,
+        min_adaptive_clip_usd=2_000.0,
+        idle_cash_lending_apr_pct=5.5,
+        switch_uplift_apr_pct=15.0,
+        switch_max_payback_hours=24.0,
+    )
+    hl_q = {"BTC": _q("hyperliquid", "BTC", "BTC", 80.0), "SOL": _q("hyperliquid", "SOL", "SOL", 240.0)}
+    cex_q = {
+        "okx": {"BTC": _q("okx", "BTC", "BTC-USDT-SWAP", 0.0), "SOL": _q("okx", "SOL", "SOL-USDT-SWAP", 0.0)},
+        "bybit": {},
+        "binance": {},
+    }
+    res = cxdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t0 + 3_600_000,
+        hl_quotes=hl_q,
+        cex_quotes_by_venue=cex_q,
+        book_fetcher=_books,
+    )
+    # $2k * 240% + $6k * 5.5% = $5,130 < $8k * 80% = $6,400 -> BTC must NOT be displaced!
+    assert "BTC" in res["state"]["positions"]
+    assert "SOL" not in res["state"]["positions"]
+
+
 @pytest.mark.parametrize("sleeve", ["cex_dex", "cross_dex", "hip3"])
 def test_idle_cash_lending_sweep_no_double_accrual_and_nav_guard_rollback(tmp_path: Path, sleeve: str):
     t0 = 1_760_000_000_000

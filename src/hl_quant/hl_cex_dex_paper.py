@@ -816,11 +816,29 @@ def run_cex_dex_paper_tick(
                     worst_coin, worst_pos = min(
                         paid_back_cands, key=lambda kv: _f(kv[1].get("live_spread_apr_pct"))
                     )
-                    uplift_apr = float(r["spread_apr_pct"]) - _f(worst_pos.get("live_spread_apr_pct"))
-                    switch_cost_bps = 2.0 * cfg.one_way_total_bps + l2_slip + 2.0
-                    switch_hourly_bps = max(0.0, uplift_apr * (1.0 - disc)) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
-                    switch_be_h = (switch_cost_bps / switch_hourly_bps) if switch_hourly_bps > 1e-9 else float("inf")
-                    if uplift_apr < cfg.switch_uplift_apr_pct or switch_be_h > cfg.switch_max_payback_hours:
+                    old_leg_ntl = max(1.0, _f(worst_pos.get("leg_notional_usd"), cfg.slot_notional_usd))
+                    old_apr = _f(worst_pos.get("live_spread_apr_pct"))
+                    new_apr = float(r["spread_apr_pct"])
+                    uplift_apr = new_apr - old_apr
+                    old_annual_carry_usd = old_leg_ntl * (old_apr * (1.0 - disc) / 100.0)
+                    released_margin = max(0.0, _f(worst_pos.get("margin_locked_usd")) - pair_margin)
+                    new_annual_carry_usd = eff_clip_usd * (new_apr * (1.0 - disc) / 100.0) + released_margin * (
+                        max(0.0, cfg.idle_cash_lending_apr_pct) / 100.0
+                    )
+                    net_annual_uplift_usd = new_annual_carry_usd - old_annual_carry_usd
+                    switch_cost_usd = old_leg_ntl * (cfg.one_way_total_bps / 1e4) + eff_clip_usd * (
+                        (cfg.one_way_total_bps + l2_slip + 2.0) / 1e4
+                    )
+                    switch_be_h = (
+                        (switch_cost_usd / (net_annual_uplift_usd / cds.HOURS_PER_YEAR))
+                        if net_annual_uplift_usd > 1e-9
+                        else float("inf")
+                    )
+                    if (
+                        uplift_apr < cfg.switch_uplift_apr_pct
+                        or net_annual_uplift_usd <= 0.0
+                        or switch_be_h > cfg.switch_max_payback_hours
+                    ):
                         continue
                     worst_v = str(worst_pos.get("cex_venue") or "")
                     worst_cex_m = _f(worst_pos.get("cex_margin_usd"))

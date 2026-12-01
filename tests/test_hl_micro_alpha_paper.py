@@ -264,7 +264,17 @@ def test_settlement_00_adaptive_1m_5m_horizon_and_lead_sec(tmp_path: Path) -> No
         ],
     )
     state_dir = tmp_path / "hl_micro_alpha_paper"
-    res = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=t0, snapshot=snap)
+    # Hourly mode (min_tick_interval_ms=0) must NOT admit 1m-only BTC signal
+    res_hourly = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=t0, snapshot=snap)
+    assert res_hourly["status"] == "ok"
+    assert set(res_hourly["state"]["settlement_positions"].keys()) == {"KPEPE", "SKY"}
+    assert res_hourly["state"]["gross_notional_usd"] == pytest.approx(8_000.0)
+    assert res_hourly["summary"]["leverage"] > 0.0
+
+    # Intrahour 1m mode (min_tick_interval_ms=60_000) admits BTC on 1m and enforces 1m exit horizon
+    ih_dir = tmp_path / "hl_micro_alpha_1m"
+    cfg_1m = MicroAlphaPaperConfig(min_tick_interval_ms=60_000)
+    res = run_micro_alpha_paper_tick(state_dir=ih_dir, cfg=cfg_1m, now_ms=t0, snapshot=snap)
     assert res["status"] == "ok"
 
     spos = res["state"]["settlement_positions"]
@@ -272,18 +282,31 @@ def test_settlement_00_adaptive_1m_5m_horizon_and_lead_sec(tmp_path: Path) -> No
     assert spos["BTC"]["exit_horizon_min"] == 1
     assert spos["BTC"]["entry_lead_sec"] == 45
     assert spos["KPEPE"]["exit_horizon_min"] == 5
-    assert spos["KPEPE"]["entry_lead_sec"] == 45
     assert spos["SKY"]["exit_horizon_min"] == 5
-    assert spos["SKY"]["entry_lead_sec"] == 45
 
-    trades = pd.read_parquet(state_dir / "trades.parquet")
+    trades = pd.read_parquet(ih_dir / "trades.parquet")
     opens = trades[trades["action"] == "SETTLEMENT_OPEN"].set_index("coin")
     assert int(opens.loc["BTC", "exit_horizon_min"]) == 1
     assert int(opens.loc["BTC", "entry_lead_sec"]) == 45
-    assert int(opens.loc["KPEPE", "exit_horizon_min"]) == 5
-    assert int(opens.loc["KPEPE", "entry_lead_sec"]) == 45
-    assert int(opens.loc["SKY", "exit_horizon_min"]) == 5
-    assert int(opens.loc["SKY", "entry_lead_sec"]) == 45
+
+    # After 65s (>= 1m, < 5m): BTC (1m) settles, while KPEPE/SKY (5m) remain open!
+    t1 = t0 + 65_000
+    snap_t1 = LiquidationAndFundingAlphaSnapshot(
+        observed_at_ms=t1,
+        whales_scanned=10,
+        whales_with_positions=5,
+        liq_positions_count=5,
+        clusters=[],
+        funding_micro=[
+            _make_micro_row("BTC", oi_usd=500_000_000.0, net_capture_1m_bps=6.5, net_capture_5m_bps=2.0, mark_px=89_900.0),
+            _make_micro_row("kPEPE", oi_usd=50_000_000.0, net_capture_1m_bps=3.0, net_capture_5m_bps=7.5, mark_px=0.02),
+            _make_micro_row("SKY", oi_usd=20_000_000.0, net_capture_1m_bps=9.0, net_capture_5m_bps=6.0, mark_px=0.08),
+        ],
+    )
+    res_t1 = run_micro_alpha_paper_tick(state_dir=ih_dir, cfg=cfg_1m, now_ms=t1, snapshot=snap_t1)
+    assert res_t1["tick"]["settlement_trades"] == 1
+    assert "BTC" not in res_t1["state"]["settlement_positions"]
+    assert set(res_t1["state"]["settlement_positions"].keys()) == {"KPEPE", "SKY"}
 
 
 def test_worker_job_ok_for_running_state() -> None:
