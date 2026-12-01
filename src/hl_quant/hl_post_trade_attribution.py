@@ -175,29 +175,49 @@ def fetch_markout_series(
         t = int(_f(fl.get("time")))
         if coin and not _is_spot_fill_coin(coin) and t >= start_floor:
             first_by_coin[coin] = min(first_by_coin.get(coin, t), t)
-    if include_btc_benchmark and first_by_coin and "BTC" not in first_by_coin:
+    if include_btc_benchmark and first_by_coin:
         if any(c.upper() != "BTC" for c in first_by_coin):
-            first_by_coin["BTC"] = min(first_by_coin.values())
+            min_t0 = min(first_by_coin.values())
+            first_by_coin["BTC"] = min(first_by_coin.get("BTC", min_t0), min_t0)
+    chunk_ms = 4_000 * 60_000  # stay safely under HL candleSnapshot's 5,000-bar cap per request
     out: dict[str, list[tuple[int, float]]] = {}
     for coin, t0 in first_by_coin.items():
-        try:
-            r = client.post(
-                info_url,
-                json={"type": "candleSnapshot", "req": {"coin": coin, "interval": "1m", "startTime": t0 - 60_000, "endTime": end_ms}},
-            )
-            if r.status_code != 200 or not isinstance(r.json(), list):
-                continue
-            # Drop the still-forming candle (scheduled close T in the future): its price is not a
-            # completed post-horizon close and would change on the next run.
-            pts = sorted(
-                (int(_f(b.get("T"))), _f(b.get("c")))
-                for b in r.json()
-                if isinstance(b, dict) and _f(b.get("c")) > 0 and 0 < int(_f(b.get("T"))) < end_ms
-            )
-            if pts:
-                out[coin] = pts
-        except Exception:
-            continue
+        pts_by_t: dict[int, float] = {}
+        cur_start = max(0, t0 - 60_000)
+        for _ in range(20):
+            if cur_start >= end_ms:
+                break
+            cur_end = min(end_ms, cur_start + chunk_ms)
+            try:
+                r = _post_info_with_retry(
+                    client,
+                    info_url,
+                    {
+                        "type": "candleSnapshot",
+                        "req": {"coin": coin, "interval": "1m", "startTime": cur_start, "endTime": cur_end},
+                    },
+                    max_attempts=4,
+                    retry_delay_s=0.35,
+                )
+                rows = r.json()
+                if not isinstance(rows, list):
+                    break
+                # Drop the still-forming candle (scheduled close T in the future): its price is not a
+                # completed post-horizon close and would change on the next run.
+                for b in rows:
+                    if not isinstance(b, dict):
+                        continue
+                    t_close = int(_f(b.get("T")))
+                    close_px = _f(b.get("c"))
+                    if close_px > 0 and 0 < t_close < end_ms:
+                        pts_by_t[t_close] = close_px
+            except Exception:
+                break
+            if cur_end >= end_ms:
+                break
+            cur_start = cur_end
+        if pts_by_t:
+            out[coin] = sorted(pts_by_t.items())
     return out
 
 
@@ -1315,7 +1335,7 @@ def compute_post_trade_attribution(
         # Strictly profitable positions (unreal > 0) can be auto-deleveraged.
         # Denominator scope: isolated positions use their isolated `marginUsed` (not whole account!);
         # cross positions use Perps collateral (`total_eq` on Unified Account, `perps_eq` on Standard Account).
-        adl_rank: float | None = None
+        adl_rank: float | None = 0.0 if abs(szi) > 1e-12 else None
         if abs(szi) > 1e-12 and unreal > 0.0 and entry_px > 0.0 and mark_px > 0.0:
             lev_type = str(lev_info.get("type") or "cross").lower()
             lev_val = max(1.0, _f(lev_info.get("value"), 1.0))
