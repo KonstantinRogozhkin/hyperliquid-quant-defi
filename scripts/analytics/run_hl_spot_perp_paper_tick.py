@@ -22,6 +22,46 @@ from hl_quant import paper_tracker as pt  # noqa: E402
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
+def _load_json_safe(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _load_boros_rates(root: Path) -> dict[str, dict] | None:
+    merged: dict[str, dict] = {}
+    local = spa.load_local_boros_fixed_rates(root / "data")
+    if isinstance(local, dict):
+        merged.update(local)
+    fp = _load_json_safe(root / "data/paper/hl_frontier_persistence/latest.json")
+    if fp:
+        bm = fp.get("boros_markets")
+        if isinstance(bm, dict):
+            for k, v in bm.items():
+                if isinstance(v, dict):
+                    merged.setdefault(str(k).upper(), v)
+        elif isinstance(bm, list):
+            for row in bm:
+                if not isinstance(row, dict):
+                    continue
+                base = str(row.get("underlying") or row.get("base_symbol") or row.get("coin") or "").upper()
+                bid = row.get("fixed_bid_apr_pct") or row.get("fixed_apr_pct") or row.get("best_bid_apr_pct")
+                if base and bid is not None:
+                    merged.setdefault(
+                        base,
+                        {
+                            "fixed_bid_apr_pct": float(bid),
+                            "maturity_ms": int(row.get("maturity_ms") or 0),
+                            "days_to_maturity": float(row.get("days_to_maturity") or 28.0),
+                        },
+                    )
+    return merged or None
+
+
 @app.command()
 def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_spot_perp_paper", help="Spot+Perp paper ledger directory"),
@@ -35,12 +75,16 @@ def main(
     use_tier_based_leverage: bool = typer.Option(True, help="Use conservative tier-based perp leverage (Large 2x, Mid 1.5x, Small 1.25x)"),
     enable_yield_bearing_collateral: bool = typer.Option(True, help="Accrue LST/stable collateral yield on HYPE/FEUSD spot legs"),
     use_dynamic_boros_ttm_hurdle: bool = typer.Option(True, help="Use TTM-aware dynamic hurdle for Pendle Boros fixed locks"),
+    allow_proxy_hedges: bool = typer.Option(False, help="Allow cross-issuer gold proxy hedges (XAUT0/PAXG)"),
+    min_liq_distance_pct: float = typer.Option(40.0, help="Dynamic short-perp liquidation-distance floor (%)"),
+    enforce_settlement_window: bool = typer.Option(True, help="Defer new receiver opens during :00..:10 post-settlement"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),
     hard_flip_apr_pct: float = typer.Option(-15.0, help="Moderate negative funding flip threshold (%)"),
     emergency_flip_apr_pct: float = typer.Option(-40.0, help="Immediate 1-tick deep negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate negative funding exit"),
     payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
     exit_confirm_ticks: int = typer.Option(3, help="Consecutive low-APR ticks before soft exit"),
+    exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, liq protection, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = spa.SpotPerpPaperConfig(
@@ -54,6 +98,9 @@ def main(
         use_tier_based_leverage=use_tier_based_leverage,
         enable_yield_bearing_collateral=enable_yield_bearing_collateral,
         use_dynamic_boros_ttm_hurdle=use_dynamic_boros_ttm_hurdle,
+        allow_proxy_hedges=allow_proxy_hedges,
+        min_liq_distance_pct=min_liq_distance_pct,
+        enforce_settlement_window=enforce_settlement_window,
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
         hard_flip_apr_pct=hard_flip_apr_pct,
         emergency_flip_apr_pct=emergency_flip_apr_pct,
@@ -61,8 +108,18 @@ def main(
         payback_bleed_exit_cost_ratio=payback_bleed_exit_cost_ratio,
         exit_confirm_ticks=exit_confirm_ticks,
     )
+    liq_signals = _load_json_safe(ROOT / "data/paper/hl_liq_funding/latest.json")
+    boros_rates = _load_boros_rates(ROOT)
     with httpx.Client(timeout=25.0) as client:
-        res = spa.run_spot_perp_paper_tick(client, state_dir=state_dir, cfg=cfg)
+        res = spa.run_spot_perp_paper_tick(
+            client,
+            state_dir=state_dir,
+            cfg=cfg,
+            boros_rates=boros_rates,
+            liq_signals=liq_signals,
+            exit_only=exit_only,
+            data_root=ROOT / "data",
+        )
 
     if res.get("status") == "duplicate_hour_skipped":
         typer.echo("duplicate_hour_skipped", err=True)

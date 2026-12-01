@@ -75,6 +75,15 @@ class CrossDexPaperConfig:
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
     require_7d_hl_funding_stability: bool = False  # Reject 1-day HL altcoin spikes like XMR
     min_7d_hl_same_sign_share_pct: float = 55.0
+    # Churn-killing breakeven & hysteresis parameters
+    credit_entry_basis_in_breakeven: bool = False  # Treat favorable entry basis as a free option
+    funding_mean_reversion_discount: float = 0.35  # Discount live spread APR by 35% in breakeven calc
+    ewma_alpha: float = 0.35  # Per-pair EWMA spread smoothing across ticks
+    use_ewma_entry_gate: bool = True  # Gate new entries on EWMA spread >= entry_apr_pct
+    min_negative_exit_ticks: int = 2  # Confirm true negative-funding inversion (< exit_apr_pct) over >= 2 ticks
+    switch_uplift_apr_pct: float = 25.0  # Post-payback opportunity switching minimum APR uplift
+    switch_max_payback_hours: float = 24.0  # Post-payback opportunity switching max payback hours
+    premium_contradiction_bps: float = 25.0  # Block entry if HL mark-oracle premium contradicts funding direction
 
     def other_fee_bps(self, dex: str) -> float:
         return self.lighter_fee_bps if dex == "lighter" else self.extended_fee_bps
@@ -88,6 +97,7 @@ def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str,
         st = json.loads(state_path.read_text(encoding="utf-8"))
         st.setdefault("spread_streaks", {})
         st.setdefault("combo_streaks", {})
+        st.setdefault("ewma_apr_by_key", {})
         st.setdefault("nav_guard_triggers", 0)
         st.setdefault("nav_guard_triggered", False)
         st.setdefault("nav_guard_reason", "")
@@ -106,6 +116,7 @@ def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str,
         "positions": {},  # coin -> position dict
         "spread_streaks": {},  # "COIN@dex:dir" -> consecutive qualifying ticks
         "combo_streaks": {},  # same keys, threshold combo_min_apr_pct (H1 combo persistence)
+        "ewma_apr_by_key": {},  # "COIN@dex:dir" -> smoothed EWMA spread APR (%)
         "closed_pairs_count": 0,
         "payback_achieved_count": 0,
         "nav_guard_triggers": 0,
@@ -207,6 +218,7 @@ def run_cross_dex_paper_tick(
     lighter_quotes: dict[str, cds.DexMarketQuote] | None = None,
     extended_quotes: dict[str, cds.DexMarketQuote] | None = None,
     book_fetcher: Any = None,
+    exit_only: bool = False,
     info_url: str = cds.HL_INFO_URL,
 ) -> dict[str, Any]:
     """Run one idempotent Hyperliquid × Lighter × Extended L2 paper tick and update the ledger."""
@@ -522,6 +534,69 @@ def run_cross_dex_paper_tick(
 
     # 2. Exit pairs whose spread decayed below exit_apr_pct (or H1 combo once basis converged & carry low)
     closed_this_tick: set[str] = set()
+
+    def _close_position(close_coin: str, reason: str) -> None:
+        nonlocal tick_costs_usd, tick_basis_mtm_usd
+        c_pos = positions[close_coin]
+        c_dex = str(c_pos.get("other_dex") or "lighter")
+        ch = hl_q.get(close_coin)
+        c_oth = (venue_quotes.get(c_dex) or {}).get(close_coin)
+        c_live_dir_apr = float(c_pos.get("live_spread_apr_pct", 0.0))
+        notional = float(c_pos["leg_notional_usd"])
+        hl_qty = float(c_pos.get("hl_qty") or 0.0)
+        oth_qty = float(c_pos.get("other_qty") or 0.0)
+        exit_notional = (
+            0.5 * (hl_qty * ch.mark_px + oth_qty * c_oth.mark_px)
+            if (ch and c_oth and hl_qty > 0 and oth_qty > 0)
+            else notional
+        )
+        short_hl_exit = float(c_pos["hl_sign"]) > 0
+        l2_slip = 2.0
+        if ch and c_oth:
+            hl_book_sym = str(c_pos.get("raw_hl_symbol") or ch.raw_symbol)
+            hb, ha = get_book("hyperliquid", hl_book_sym)
+            ob, oa = get_book(c_dex, c_oth.raw_symbol)
+            _, sl, full_ok = cds.compute_executable_cross_dex_entry_bps(
+                hb, ha, ob, oa, short_hl=short_hl_exit, clip_usd=exit_notional
+            )
+            l2_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 2.0)
+        exit_cost_bps = cfg.hl_fee_bps + cfg.other_fee_bps(c_dex) + l2_slip
+        exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
+        if reason == "split_margin_leg_liquidation":
+            relief = float(venue_relief_by_coin.get(close_coin, 0.0) or 0.0)
+            if relief > 0.0:
+                tick_basis_mtm_usd += relief
+                c_pos["cum_basis_mtm_usd"] = round(float(c_pos.get("cum_basis_mtm_usd", 0.0)) + relief, 4)
+        tick_costs_usd += exit_cost_usd
+        c_pos["cum_cost_usd"] = round(float(c_pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
+        final_net = round(c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"] - c_pos["cum_cost_usd"], 4)
+        state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
+        paid_back_ok = (c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"]) >= c_pos["cum_cost_usd"]
+        if paid_back_ok:
+            state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
+        trade_rows.append(
+            {
+                "ts_ms": ts_ms,
+                "action": "CLOSE",
+                "coin": close_coin,
+                "other_dex": c_dex,
+                "entry_type": str(c_pos.get("entry_type", "carry_persistent")),
+                "exit_reason": reason or "apr_decay",
+                "reason": reason or "apr_decay",
+                "direction": c_pos["direction"],
+                "leg_notional_usd": notional,
+                "spread_apr_pct": c_live_dir_apr,
+                "l2_slip_bps": round(l2_slip, 2),
+                "cost_usd": round(exit_cost_usd, 4),
+                "round_trip_cost_usd": round(c_pos["cum_cost_usd"], 4),
+                "hours_held": c_pos["hours_held"],
+                "final_net_pnl_usd": final_net,
+                "paid_back": paid_back_ok,
+            }
+        )
+        positions.pop(close_coin, None)
+        closed_this_tick.add(close_coin)
+
     for coin in (list(positions.keys()) if not nav_guard_triggered else []):
         pos = positions[coin]
         other_dex = str(pos.get("other_dex") or "lighter")
@@ -584,7 +659,12 @@ def run_cross_dex_paper_tick(
                     now_ms=ts_ms,
                     min_spacing_hours=cfg.min_streak_spacing_hours,
                 )
-                confirm_ok = streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
+                req_low_ticks = (
+                    max(1, cfg.exit_confirm_ticks, cfg.min_negative_exit_ticks)
+                    if cfg.exit_apr_pct <= 0.0
+                    else max(1, cfg.exit_confirm_ticks)
+                )
+                confirm_ok = streak_count(pos["low_apr_streak"]) >= req_low_ticks
                 if is_combo:
                     should_exit = confirm_ok and (live_basis <= 1.0 or hours_held >= cfg.combo_max_hold_hours)
                     if should_exit:
@@ -604,62 +684,8 @@ def run_cross_dex_paper_tick(
                 pos.pop("hard_flip_streak", None)
                 pos.pop("low_apr_streak", None)
                 should_exit = False
-        live_dir_apr = float(pos.get("live_spread_apr_pct", 0.0))
         if should_exit:
-            notional = float(pos["leg_notional_usd"])
-            hl_qty = float(pos.get("hl_qty") or 0.0)
-            oth_qty = float(pos.get("other_qty") or 0.0)
-            exit_notional = (
-                0.5 * (hl_qty * h.mark_px + oth_qty * oth.mark_px)
-                if (h and oth and hl_qty > 0 and oth_qty > 0)
-                else notional
-            )
-            short_hl_exit = float(pos["hl_sign"]) > 0
-            l2_slip = 2.0
-            if h and oth:
-                hl_book_sym = str(pos.get("raw_hl_symbol") or h.raw_symbol)
-                hb, ha = get_book("hyperliquid", hl_book_sym)
-                ob, oa = get_book(other_dex, oth.raw_symbol)
-                _, sl, full_ok = cds.compute_executable_cross_dex_entry_bps(
-                    hb, ha, ob, oa, short_hl=short_hl_exit, clip_usd=exit_notional
-                )
-                l2_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 2.0)
-            exit_cost_bps = cfg.hl_fee_bps + cfg.other_fee_bps(other_dex) + l2_slip
-            exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
-            if exit_reason == "split_margin_leg_liquidation":
-                relief = float(venue_relief_by_coin.get(coin, 0.0) or 0.0)
-                if relief > 0.0:
-                    tick_basis_mtm_usd += relief
-                    pos["cum_basis_mtm_usd"] = round(float(pos.get("cum_basis_mtm_usd", 0.0)) + relief, 4)
-            tick_costs_usd += exit_cost_usd
-            pos["cum_cost_usd"] = round(float(pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
-            final_net = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - pos["cum_cost_usd"], 4)
-            state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
-            paid_back_ok = (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= pos["cum_cost_usd"]
-            if paid_back_ok:
-                state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
-            trade_rows.append(
-                {
-                    "ts_ms": ts_ms,
-                    "action": "CLOSE",
-                    "coin": coin,
-                    "other_dex": other_dex,
-                    "entry_type": str(pos.get("entry_type", "carry_persistent")),
-                    "exit_reason": exit_reason or "apr_decay",
-                    "reason": exit_reason or "apr_decay",
-                    "direction": pos["direction"],
-                    "leg_notional_usd": notional,
-                    "spread_apr_pct": live_dir_apr,
-                    "l2_slip_bps": round(l2_slip, 2),
-                    "cost_usd": round(exit_cost_usd, 4),
-                    "round_trip_cost_usd": round(pos["cum_cost_usd"], 4),
-                    "hours_held": pos["hours_held"],
-                    "final_net_pnl_usd": final_net,
-                    "paid_back": paid_back_ok,
-                }
-            )
-            positions.pop(coin, None)
-            closed_this_tick.add(coin)
+            _close_position(coin, exit_reason or "apr_decay")
 
     # 3. Scan multi-venue opportunities (Lighter + Extended) and update persistence streaks
     cand_frames: list[pd.DataFrame] = []
@@ -682,11 +708,23 @@ def run_cross_dex_paper_tick(
         else pd.DataFrame()
     )
 
+    ewma_apr_by_key: dict[str, float] = dict(state.get("ewma_apr_by_key") or {})
     qualifying_keys: list[str] = []
     if not all_opps.empty:
+        alpha = max(0.05, min(1.0, float(cfg.ewma_alpha)))
         for r in all_opps.itertuples(index=False):
-            if float(r.spread_apr_pct) >= cfg.entry_apr_pct:
-                qualifying_keys.append(f"{r.coin}@{r.other_dex}:{r.direction}")
+            key = f"{r.coin}@{r.other_dex}:{r.direction}"
+            live_r_apr = float(r.spread_apr_pct)
+            if not nav_guard_triggered:
+                prev_ewma = ewma_apr_by_key.get(key)
+                ewma_val = live_r_apr if prev_ewma is None else (alpha * live_r_apr + (1.0 - alpha) * float(prev_ewma))
+                ewma_apr_by_key[key] = round(ewma_val, 4)
+            else:
+                ewma_val = float(ewma_apr_by_key.get(key, live_r_apr))
+            eff_gate_apr = ewma_val if cfg.use_ewma_entry_gate else live_r_apr
+            if live_r_apr >= cfg.entry_apr_pct and eff_gate_apr >= cfg.entry_apr_pct:
+                qualifying_keys.append(key)
+    state["ewma_apr_by_key"] = ewma_apr_by_key
     if nav_guard_triggered:
         new_streaks = dict(state.get("spread_streaks") or {})
         combo_streaks = dict(state.get("combo_streaks") or {})
@@ -720,9 +758,17 @@ def run_cross_dex_paper_tick(
         "skipped_breakeven": 0,
         "skipped_basis_source": 0,
         "skipped_7d_stability": 0,
+        "skipped_ewma": 0,
+        "skipped_premium_contradiction": 0,
     }
     stability_cache: dict[str, tuple[float, float] | None] = {}
-    if not nav_guard_triggered and not all_opps.empty and len(positions) < cfg.max_slots:
+    has_paid_back_slot = any(bool(p.get("payback_achieved")) for p in positions.values())
+    if (
+        not exit_only
+        and not nav_guard_triggered
+        and not all_opps.empty
+        and (len(positions) < cfg.max_slots or has_paid_back_slot)
+    ):
         # Check top 30 candidates by spread UNIONED with any H1-combo candidates with strong favorable basis
         min_scan_apr = min(cfg.entry_apr_pct, cfg.combo_min_apr_pct) if cfg.enable_basis_carry_combo else cfg.entry_apr_pct
         elig_opps = all_opps[all_opps["spread_apr_pct"] >= min_scan_apr]
@@ -737,7 +783,10 @@ def run_cross_dex_paper_tick(
         else:
             pool = top30
         for r in pool.itertuples(index=False):
-            if len(positions) >= cfg.max_slots:
+            if len(positions) >= cfg.max_slots and not any(
+                bool(p.get("payback_achieved")) and not p.get("split_margin_leg_liquidated")
+                for p in positions.values()
+            ):
                 break
             coin = str(r.coin)
             other_dex = str(r.other_dex)
@@ -750,8 +799,18 @@ def run_cross_dex_paper_tick(
             oth = venue_quotes[other_dex][coin]
             short_hl = direction.startswith("Short HL")
             streak_key = f"{coin}@{other_dex}:{direction}"
+            ewma_apr = float(ewma_apr_by_key.get(streak_key, spread_apr))
             streak = streak_count(new_streaks.get(streak_key))
             combo_streak = streak_count(combo_streaks.get(streak_key))
+
+            # Predicted funding / mark-oracle premium contradiction guard
+            if h.oracle_px is not None and h.oracle_px > 0:
+                hl_prem_bps = (h.mark_px - h.oracle_px) / h.oracle_px * 1e4
+                if (short_hl and hl_prem_bps < -cfg.premium_contradiction_bps) or (
+                    (not short_hl) and hl_prem_bps > cfg.premium_contradiction_bps
+                ):
+                    gated_stats["skipped_premium_contradiction"] += 1
+                    continue
 
             # Quick mark-basis pre-filter before hitting L2 endpoints if persistence not yet met
             # Same directional denominator as cds.favorable_basis_bps / compute_book_mid_basis_bps
@@ -806,13 +865,19 @@ def run_cross_dex_paper_tick(
 
             one_way_fee = cfg.hl_fee_bps + oth_fee
             entry_cost_bps = one_way_fee + cfg.bridge_drag_bps + l2_slip
-            # Credit only conservative 50% convergence for positive cross-DEX basis (persistent
-            # venue oracle/mark offsets do not guarantee 100% reversion at exit); charge full adverse basis.
-            eff_exec_basis = (0.5 * credited_basis) if credited_basis > 0 else credited_basis
-            basis_credit_bps = min(max(float(eff_exec_basis), -50.0), one_way_fee)
-            # exec_basis ALREADY subtracts 1x entry L2 slip from mid basis; add 1x l2_slip for the exit leg.
-            est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 1.0 * l2_slip - basis_credit_bps)
-            hourly_bps = spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
+            if cfg.use_ewma_entry_gate and not is_h1_combo and ewma_apr < cfg.entry_apr_pct:
+                gated_stats["skipped_ewma"] += 1
+                continue
+            if cfg.credit_entry_basis_in_breakeven:
+                eff_exec_basis = (0.5 * credited_basis) if credited_basis > 0 else credited_basis
+                basis_credit_bps = min(max(float(eff_exec_basis), -50.0), one_way_fee)
+                est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 1.0 * l2_slip - basis_credit_bps)
+            else:
+                adverse_basis_bps = min(0.0, float(credited_basis))
+                est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 2.0 * l2_slip - max(-50.0, adverse_basis_bps))
+            disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
+            eff_spread_apr = max(0.0, spread_apr * (1.0 - disc))
+            hourly_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
             be_hours = (est_rt_cost_bps / hourly_bps) if hourly_bps > 1e-9 else float("inf")
             if be_hours > cfg.max_breakeven_hours:
                 gated_stats["skipped_breakeven"] += 1
@@ -838,6 +903,26 @@ def run_cross_dex_paper_tick(
                         if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
                             gated_stats["skipped_7d_stability"] += 1
                             continue
+
+            if len(positions) >= cfg.max_slots:
+                paid_back_cands = [
+                    (c_k, c_p)
+                    for c_k, c_p in positions.items()
+                    if bool(c_p.get("payback_achieved")) and not c_p.get("split_margin_leg_liquidated")
+                ]
+                if not paid_back_cands:
+                    break
+                worst_coin, worst_pos = min(
+                    paid_back_cands, key=lambda kv: float(kv[1].get("live_spread_apr_pct", 0.0))
+                )
+                uplift_apr = spread_apr - float(worst_pos.get("live_spread_apr_pct", 0.0))
+                worst_dex = str(worst_pos.get("other_dex") or "lighter")
+                switch_cost_bps = entry_cost_bps + cfg.hl_fee_bps + cfg.other_fee_bps(worst_dex) + 2.0
+                switch_hourly_bps = max(0.0, uplift_apr * (1.0 - disc)) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
+                switch_be_h = (switch_cost_bps / switch_hourly_bps) if switch_hourly_bps > 1e-9 else float("inf")
+                if uplift_apr < cfg.switch_uplift_apr_pct or switch_be_h > cfg.switch_max_payback_hours:
+                    continue
+                _close_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})")
 
             entry_type = "basis_carry_combo" if is_h1_combo else "carry_persistent"
             entry_cost_usd = cfg.slot_notional_usd * entry_cost_bps * 1e-4
