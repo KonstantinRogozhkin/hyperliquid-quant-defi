@@ -984,6 +984,25 @@ export interface AuthSessionPayload {
   available_accounts: AuthorizedWalletEntry[];
 }
 
+export interface ApiTokenIssueResponse {
+  token: string;
+  token_preview: string;
+  scope: string;
+  address: string;
+  is_admin: boolean;
+  ttl_days: number;
+  issued_at_utc: string;
+  expires_at_utc: string;
+}
+
+export interface ApiTokenVerifyResponse {
+  valid: boolean;
+  scope: string;
+  address: string;
+  is_admin: boolean;
+  expires_at_utc: string;
+}
+
 export interface LivePerpPosition {
   coin: string;
   side: "LONG" | "SHORT" | string;

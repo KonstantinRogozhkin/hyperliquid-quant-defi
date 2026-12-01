@@ -51,6 +51,10 @@ HLP_VAULT_ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
 
 SESSION_COOKIE_NAME = "hl_desk_session"
 DEFAULT_SESSION_TTL_S = 14 * 86_400  # 14 days
+API_TOKEN_PREFIX = "hlro_"
+DEFAULT_API_TOKEN_TTL_DAYS = 30
+MAX_API_TOKEN_TTL_DAYS = 90
+API_TOKEN_SCOPE = "stats:read"
 NONCE_TTL_S = 300.0  # 5 minutes
 MAX_ACTIVE_NONCES = 512
 
@@ -113,6 +117,28 @@ class SessionClaims:
     expires_at_s: int
     is_admin: bool
     admin_lock_enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ApiTokenClaims:
+    address: str  # EIP-55 checksum address
+    scope: str
+    issued_at_s: int
+    expires_at_s: int
+    jti: str
+    is_admin: bool
+    admin_lock_enabled: bool
+
+
+def extract_bearer_token(auth_header: str | None) -> str | None:
+    """Extract bearer token from an HTTP ``Authorization`` header."""
+    if not auth_header or not isinstance(auth_header, str):
+        return None
+    scheme, _, token = auth_header.strip().partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    cleaned = token.strip()
+    return cleaned or None
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -442,6 +468,106 @@ class SiweAuthManager:
             address=addr,
             issued_at_s=iat,
             expires_at_s=exp,
+            is_admin=bool(admin_set and addr.lower() in admin_set),
+            admin_lock_enabled=bool(admin_set),
+        )
+
+    def mint_api_token(
+        self,
+        claims: SessionClaims,
+        *,
+        ttl_days: int = DEFAULT_API_TOKEN_TTL_DAYS,
+        now_s: float | None = None,
+    ) -> tuple[ApiTokenClaims, str]:
+        """Mint a domain-separated, stateless read-only API bearer token for an authenticated SIWE session."""
+        now = float(now_s if now_s is not None else time.time())
+        clamped_days = max(1, min(int(ttl_days), MAX_API_TOKEN_TTL_DAYS))
+        iat = int(now)
+        exp = iat + clamped_days * 86_400
+        jti = secrets.token_hex(8)
+        raw_json = json.dumps(
+            {
+                "v": 1,
+                "typ": "ro_api",
+                "scope": API_TOKEN_SCOPE,
+                "addr": claims.address,
+                "iat": iat,
+                "exp": exp,
+                "jti": jti,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        b64 = base64.urlsafe_b64encode(raw_json).decode("ascii").rstrip("=")
+        sig = hmac.new(self._signing_key(), b"ro-api-v1:" + b64.encode("ascii"), hashlib.sha256).hexdigest()
+        api_claims = ApiTokenClaims(
+            address=claims.address,
+            scope=API_TOKEN_SCOPE,
+            issued_at_s=iat,
+            expires_at_s=exp,
+            jti=jti,
+            is_admin=claims.is_admin,
+            admin_lock_enabled=claims.admin_lock_enabled,
+        )
+        return api_claims, f"{API_TOKEN_PREFIX}{b64}.{sig}"
+
+    def verify_api_token(self, token: str | None, *, now_s: float | None = None) -> ApiTokenClaims | None:
+        """Verify a read-only ``hlro_`` API bearer token and enforce ``HL_ADMIN_WALLETS``."""
+        if (
+            not token
+            or not isinstance(token, str)
+            or not token.startswith(API_TOKEN_PREFIX)
+            or len(token) > 1024
+        ):
+            return None
+        body = token[len(API_TOKEN_PREFIX) :]
+        if "." not in body:
+            return None
+        b64, _, supplied_sig = body.partition(".")
+        if not b64 or not supplied_sig:
+            return None
+        try:
+            b64_bytes = b64.encode("ascii")
+            supplied_sig_bytes = supplied_sig.encode("ascii")
+        except UnicodeEncodeError:
+            return None
+        expected_sig_bytes = (
+            hmac.new(self._signing_key(), b"ro-api-v1:" + b64_bytes, hashlib.sha256)
+            .hexdigest()
+            .encode("ascii")
+        )
+        if not hmac.compare_digest(supplied_sig_bytes, expected_sig_bytes):
+            return None
+        pad = "=" * (-len(b64) % 4)
+        try:
+            payload = json.loads(base64.urlsafe_b64decode(b64_bytes + pad.encode("ascii")).decode("utf-8"))
+        except Exception:
+            return None
+        if (
+            not isinstance(payload, dict)
+            or payload.get("v") != 1
+            or payload.get("typ") != "ro_api"
+            or payload.get("scope") != API_TOKEN_SCOPE
+        ):
+            return None
+        addr = normalize_evm_address(payload.get("addr"))
+        exp = int(payload.get("exp") or 0)
+        iat = int(payload.get("iat") or 0)
+        jti = str(payload.get("jti") or "")
+        now = float(now_s if now_s is not None else time.time())
+        if not addr or not jti or exp <= now:
+            return None
+
+        admin_wallets = get_admin_wallets()
+        admin_set = {w.lower() for w in admin_wallets}
+        if admin_set and addr.lower() not in admin_set:
+            return None
+
+        return ApiTokenClaims(
+            address=addr,
+            scope=API_TOKEN_SCOPE,
+            issued_at_s=iat,
+            expires_at_s=exp,
+            jti=jti,
             is_admin=bool(admin_set and addr.lower() in admin_set),
             admin_lock_enabled=bool(admin_set),
         )

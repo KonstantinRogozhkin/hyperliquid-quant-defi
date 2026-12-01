@@ -1,0 +1,136 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiWorkspace } from "../components/ApiWorkspace";
+import { LangProvider } from "../i18n";
+
+describe("ApiWorkspace", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("authenticates via MetaMask SIWE, mints & verifies a read-only token in memory only, and copies MD docs", async () => {
+    const addr = "0x1111111111111111111111111111111111111111";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const ethRequest = vi.fn(async ({ method }: { method: string }) => {
+      if (method === "eth_requestAccounts") return [addr];
+      if (method === "eth_chainId") return "0x1";
+      if (method === "personal_sign") return "0xdeadbeef";
+      return null;
+    });
+    Object.defineProperty(window, "ethereum", {
+      configurable: true,
+      value: { request: ethRequest },
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/auth/session")) {
+        return new Response(
+          JSON.stringify({
+            authenticated: false,
+            address: null,
+            is_admin: false,
+            admin_lock_enabled: false,
+            expires_at_utc: null,
+            available_accounts: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/auth/nonce")) {
+        return new Response(
+          JSON.stringify({
+            nonce: "a".repeat(50),
+            domain: "localhost",
+            uri: "http://localhost",
+            chain_id: 1,
+            issued_at: "2026-12-01T15:00:00Z",
+            expiration_time: "2026-12-01T15:05:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/auth/verify")) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            address: addr,
+            is_admin: false,
+            admin_lock_enabled: false,
+            expires_at_utc: "2026-12-15 15:00 UTC",
+            available_accounts: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/auth/api-token/verify")) {
+        return new Response(
+          JSON.stringify({
+            valid: true,
+            scope: "stats:read",
+            address: addr,
+            is_admin: false,
+            expires_at_utc: "2026-12-31 15:00 UTC",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/auth/api-token")) {
+        return new Response(
+          JSON.stringify({
+            token: "hlro_testpayload.testsig",
+            token_preview: "hlro_testpay...estsig",
+            scope: "stats:read",
+            address: addr,
+            is_admin: false,
+            ttl_days: 30,
+            issued_at_utc: "2026-12-01 15:00 UTC",
+            expires_at_utc: "2026-12-31 15:00 UTC",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LangProvider>
+        <ApiWorkspace walletSession={null} />
+      </LangProvider>,
+    );
+
+    const signBtn = await screen.findByRole("button", { name: /Sign In with MetaMask/i });
+    fireEvent.click(signBtn);
+
+    const genBtn = await screen.findByRole("button", { name: /Generate Read-Only Token/i });
+    fireEvent.click(genBtn);
+
+    const tokEl = await screen.findByTestId("api-token-value");
+    expect(tokEl.textContent).toBe("hlro_testpayload.testsig");
+
+    // Token must never be persisted to localStorage or sessionStorage
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+
+    // Verify token button
+    fireEvent.click(screen.getByRole("button", { name: /^Verify$/i }));
+    await screen.findByText(/Token valid/i);
+
+    // Copy Markdown docs button
+    fireEvent.click(screen.getByRole("button", { name: /Copy Docs \(\.md\)/i }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const copiedMd = String(writeText.mock.calls.at(-1)?.[0] ?? "");
+    expect(copiedMd).toContain("hlro_testpayload.testsig");
+    expect(copiedMd).toContain("/api/v1/live/account");
+    expect(copiedMd).toContain("/api/v1/trades");
+    expect(copiedMd).toContain("/api/v1/diagnostics/gates");
+  });
+});

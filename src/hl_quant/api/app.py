@@ -37,12 +37,16 @@ from hl_quant.hl_telemetry_diagnostics import (
     build_trades_payload,
 )
 from hl_quant.live_desk import (
+    DEFAULT_API_TOKEN_TTL_DAYS,
+    MAX_API_TOKEN_TTL_DAYS,
     SESSION_COOKIE_NAME,
     AuthError,
     LiveDeskService,
+    SessionClaims,
     SiweAuthManager,
     can_access_address,
-     get_admin_wallets,
+    extract_bearer_token,
+    get_admin_wallets,
     list_authorized_accounts,
     normalize_evm_address,
 )
@@ -467,6 +471,10 @@ class SiweVerifyBody(BaseModel):
     address: str
     message: str
     signature: str
+
+
+class ApiTokenCreateBody(BaseModel):
+    ttl_days: int = DEFAULT_API_TOKEN_TTL_DAYS
 
 
 def _request_origin_context(request: Request) -> tuple[str, str, bool]:
@@ -1041,6 +1049,71 @@ def create_app(
             "available_accounts": list_authorized_accounts(claims, resolved_data_root),
         }
 
+    def _resolve_read_auth_claims(request: Request) -> SessionClaims | None:
+        cookie_tok = request.cookies.get(SESSION_COOKIE_NAME)
+        claims = siwe_auth.verify_session_token(cookie_tok)
+        if claims is not None:
+            return claims
+        bearer_tok = extract_bearer_token(request.headers.get("authorization"))
+        api_claims = siwe_auth.verify_api_token(bearer_tok)
+        if api_claims is None:
+            return None
+        return SessionClaims(
+            address=api_claims.address,
+            issued_at_s=api_claims.issued_at_s,
+            expires_at_s=api_claims.expires_at_s,
+            is_admin=api_claims.is_admin,
+            admin_lock_enabled=api_claims.admin_lock_enabled,
+        )
+
+    @app.post("/api/v1/auth/api-token")
+    def auth_mint_api_token(
+        request: Request,
+        response: Response,
+        body: ApiTokenCreateBody | None = None,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        host, _, _ = _request_origin_context(request)
+        _enforce_same_origin(request, host, allowed_cors_set)
+        cookie_tok = request.cookies.get(SESSION_COOKIE_NAME)
+        claims = siwe_auth.verify_session_token(cookie_tok)
+        if claims is None:
+            raise HTTPException(status_code=401, detail="Wallet SIWE authentication required")
+        req_days = body.ttl_days if body is not None else DEFAULT_API_TOKEN_TTL_DAYS
+        clamped_days = max(1, min(int(req_days), MAX_API_TOKEN_TTL_DAYS))
+        api_claims, raw_token = siwe_auth.mint_api_token(claims, ttl_days=clamped_days)
+        return {
+            "token": raw_token,
+            "token_preview": f"{raw_token[:12]}...{raw_token[-6:]}",
+            "scope": api_claims.scope,
+            "address": api_claims.address,
+            "is_admin": api_claims.is_admin,
+            "ttl_days": clamped_days,
+            "issued_at_utc": datetime.fromtimestamp(api_claims.issued_at_s, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M UTC"
+            ),
+            "expires_at_utc": datetime.fromtimestamp(api_claims.expires_at_s, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M UTC"
+            ),
+        }
+
+    @app.get("/api/v1/auth/api-token/verify")
+    def auth_verify_api_token(request: Request, response: Response) -> dict[str, Any]:
+        _no_store(response)
+        bearer_tok = extract_bearer_token(request.headers.get("authorization"))
+        api_claims = siwe_auth.verify_api_token(bearer_tok)
+        if api_claims is None:
+            raise HTTPException(status_code=401, detail="Invalid or expired read-only API token")
+        return {
+            "valid": True,
+            "scope": api_claims.scope,
+            "address": api_claims.address,
+            "is_admin": api_claims.is_admin,
+            "expires_at_utc": datetime.fromtimestamp(api_claims.expires_at_s, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M UTC"
+            ),
+        }
+
     @app.post("/api/v1/auth/logout")
     def auth_logout(request: Request, response: Response) -> dict[str, Any]:
         _no_store(response)
@@ -1064,8 +1137,7 @@ def create_app(
         force: bool = False,
     ) -> dict[str, Any]:
         _no_store(response)
-        token = request.cookies.get(SESSION_COOKIE_NAME)
-        claims = siwe_auth.verify_session_token(token)
+        claims = _resolve_read_auth_claims(request)
         if claims is None:
             raise HTTPException(status_code=401, detail="Wallet SIWE authentication required")
 
