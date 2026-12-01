@@ -237,3 +237,136 @@ def test_bounded_nav_sanity_guard_blocks_corrupt_basis_spike(tmp_path: Path):
     )
     assert r_bad["state"]["risk_telemetry"]["nav_guard_triggered"] is True
     assert r_bad["state"]["nav_guard_triggers"] == 1
+
+
+def test_persistence_clock_subhourly_gap_and_risk_monitor_non_starvation(tmp_path: Path):
+    from hl_quant import persistence_clock as pc
+
+    t0 = 1_795_700_000_000
+    s1 = pc.advance_streak(None, qualifies=True, now_ms=t0, min_spacing_hours=0.40)
+    assert s1["n"] == 1
+    s2 = pc.advance_streak(s1, qualifies=True, now_ms=t0 + 1_800_000, min_spacing_hours=0.40)
+    assert s2["n"] == 2
+    # Gap > 2.0h resets sub-hourly streak back to 1
+    s3 = pc.advance_streak(s2, qualifies=True, now_ms=t0 + 1_800_000 + int(2.2 * 3_600_000), min_spacing_hours=0.40)
+    assert s3["n"] == 1
+    # Standard 3.5h spacing keeps max_gap >= 8.5h (4h gap does NOT reset)
+    h1 = pc.advance_streak(None, qualifies=True, now_ms=t0, min_spacing_hours=3.5)
+    h2 = pc.advance_streak(h1, qualifies=True, now_ms=t0 + 4 * 3_600_000, min_spacing_hours=3.5)
+    assert h2["n"] == 2
+
+    cfg = spa.SpotPerpPaperConfig(
+        min_clean_streak=2,
+        min_streak_spacing_hours=0.40,
+        min_tick_interval_ms=1_200_000,
+        require_hlp_hurdle=False,
+        slot_equity_usd=20_000.0,
+    )
+    mkts = [
+        {
+            "base_symbol": "BTC", "spot_pair": "@142", "spot_token": "UBTC", "quote_token": "USDC",
+            "is_proxy_hedge": False, "spot_mid_px": 60_000.0, "spot_day_vol_usd": 25_000_000.0,
+            "perp_mark_px": 60_020.0, "perp_oracle_px": 60_000.0,
+            "funding_rate_h": 20.0 / 100.0 / spa.HOURS_PER_YEAR,
+            "perp_day_vol_usd": 2_000_000_000.0, "perp_oi_usd": 500_000_000.0,
+            "only_isolated": False, "max_leverage": 40,
+        }
+    ]
+    r1 = spa.run_spot_perp_paper_tick(
+        state_dir=tmp_path, cfg=cfg, now_ms=t0, markets=mkts,
+        book_fetcher=lambda _k: _flat_book(60_000.0, 1.0), hlp_summary=(12.0, 150e6),
+    )
+    assert r1["state"]["last_tick_ms"] == t0
+    r_risk = spa.run_spot_perp_paper_tick(
+        state_dir=tmp_path, cfg=cfg, now_ms=t0 + 900_000, markets=mkts,
+        book_fetcher=lambda _k: _flat_book(60_000.0, 1.0), hlp_summary=(12.0, 150e6), exit_only=True,
+    )
+    assert r_risk["state"]["last_tick_ms"] == t0
+    assert r_risk["state"]["last_risk_check_ms"] == t0 + 900_000
+
+    r2 = spa.run_spot_perp_paper_tick(
+        state_dir=tmp_path, cfg=cfg, now_ms=t0 + 1_800_000, markets=mkts,
+        book_fetcher=lambda _k: _flat_book(60_000.0, 1.0), hlp_summary=(12.0, 150e6),
+    )
+    assert "BTC" in r2["state"]["positions"]
+
+
+def test_spot_perp_high_conviction_core_overflow_and_reverse_carry(tmp_path: Path):
+    t0 = 1_795_700_000_000
+    # 1. Core pair below HLP hurdle deploys overflow_cash + high_conviction_slot_scale works without error
+    cfg_core = spa.SpotPerpPaperConfig(
+        starting_capital_usd=100_000.0,
+        slot_equity_usd=15_000.0,
+        min_clean_streak=1,
+        require_hlp_hurdle=True,
+        enable_idle_hlp_sweep=True,
+        idle_sweep_max_hlp_share=0.15,
+        idle_sweep_hot_cash_share=0.12,
+        min_cash_buffer_share=0.05,
+        high_conviction_slot_scale=1.35,
+    )
+    mkts_core = [
+        {
+            "base_symbol": "BTC", "spot_pair": "@142", "spot_token": "UBTC", "quote_token": "USDC",
+            "is_proxy_hedge": False, "spot_mid_px": 60_000.0, "spot_day_vol_usd": 25_000_000.0,
+            "perp_mark_px": 60_020.0, "perp_oracle_px": 60_000.0,
+            "funding_rate_h": 10.0 / 100.0 / spa.HOURS_PER_YEAR,  # net ~6.67% < HLP 12%
+            "perp_day_vol_usd": 2_000_000_000.0, "perp_oi_usd": 500_000_000.0,
+            "only_isolated": False, "max_leverage": 40,
+        },
+        {
+            "base_symbol": "SOL", "spot_pair": "@143", "spot_token": "USOL", "quote_token": "USDC",
+            "is_proxy_hedge": False, "spot_mid_px": 150.0, "spot_day_vol_usd": 25_000_000.0,
+            "perp_mark_px": 150.05, "perp_oracle_px": 150.0,
+            "funding_rate_h": 25.0 / 100.0 / spa.HOURS_PER_YEAR,  # >20% APR, high conviction
+            "perp_day_vol_usd": 2_000_000_000.0, "perp_oi_usd": 500_000_000.0,
+            "only_isolated": False, "max_leverage": 20,
+        },
+    ]
+    def _book_fn(k: str):
+        return _flat_book(150.0, 1.0) if k in ("SOL", "@143") else _flat_book(60_000.0, 1.0)
+
+    r_core = spa.run_spot_perp_paper_tick(
+        state_dir=tmp_path / "core", cfg=cfg_core, now_ms=t0, markets=mkts_core,
+        book_fetcher=_book_fn, hlp_summary=(12.0, 150e6),
+    )
+    assert "BTC" in r_core["state"]["positions"]
+    assert "SOL" in r_core["state"]["positions"]
+    # SOL boosted by 1.35x -> spot_notional + perp_margin > 15,000
+    sol_pos = r_core["state"]["positions"]["SOL"]
+    assert sol_pos["spot_notional_usd"] + sol_pos["perp_margin_usd"] > 18_000.0
+
+    # 2. Reverse carry: funding = -25% APR, borrow = 5% APR -> net 20% APR >= 8% entry
+    cfg_rev = spa.SpotPerpPaperConfig(
+        min_clean_streak=1,
+        require_hlp_hurdle=False,
+        enable_reverse_carry=True,
+        default_spot_borrow_apr_pct=5.0,
+        slot_equity_usd=30_000.0,
+    )
+    mkts_rev = [
+        {
+            "base_symbol": "ETH", "spot_pair": "@151", "spot_token": "UETH", "quote_token": "USDC",
+            "is_proxy_hedge": False, "spot_mid_px": 3_000.0, "spot_day_vol_usd": 25_000_000.0,
+            "perp_mark_px": 2_998.0, "perp_oracle_px": 3_000.0,
+            "funding_rate_h": -25.0 / 100.0 / spa.HOURS_PER_YEAR,
+            "perp_day_vol_usd": 2_000_000_000.0, "perp_oi_usd": 500_000_000.0,
+            "only_isolated": False, "max_leverage": 25,
+        }
+    ]
+    r_rev1 = spa.run_spot_perp_paper_tick(
+        state_dir=tmp_path / "rev", cfg=cfg_rev, now_ms=t0, markets=mkts_rev,
+        book_fetcher=lambda _k: _flat_book(3_000.0, 1.0), hlp_summary=(12.0, 150e6),
+    )
+    assert r_rev1["state"]["positions"]["ETH"]["direction"] == "reverse"
+
+    # +4h: price rallies +5% (delta-neutral MTM ~0) and negative funding accrues positive funding PnL + borrow fee
+    mkts_rev2 = [dict(mkts_rev[0], spot_mid_px=3_150.0, perp_mark_px=3_147.9, perp_oracle_px=3_150.0)]
+    r_rev2 = spa.run_spot_perp_paper_tick(
+        state_dir=tmp_path / "rev", cfg=cfg_rev, now_ms=t0 + 4 * 3_600_000, markets=mkts_rev2,
+        book_fetcher=lambda _k: _flat_book(3_150.0, 1.0), hlp_summary=(12.0, 150e6),
+    )
+    eth_pos = r_rev2["state"]["positions"]["ETH"]
+    assert eth_pos["cum_funding_usd"] > 0.0
+    assert eth_pos["cum_borrow_usd"] > 0.0
+    assert abs(eth_pos["cum_basis_mtm_usd"]) < 5.0

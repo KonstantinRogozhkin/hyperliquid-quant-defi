@@ -30,6 +30,9 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
     ("HYPE", "SOL"),
     ("DOGE", "WIF"),
     ("ARB", "OP"),
+    ("AAVE", "UNI"),
+    ("TAO", "RENDER"),
+    ("SUI", "SEI"),
 )
 
 
@@ -37,6 +40,7 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
 class StatArbPaperConfig:
     starting_capital_usd: float = 100_000.0
     slot_notional_usd: float = 10_000.0
+    slot_equity_frac: float = 0.0  # > 0 sizes each leg notional as cur_eq * slot_equity_frac
     per_leg_leverage: float = 2.0
     max_slots: int = 4
     lookback_bars: int = 60
@@ -650,9 +654,14 @@ def run_stat_arb_paper_tick(
                     continue
             if s["px_a"] <= 0.0 or s["px_b"] <= 0.0:
                 continue
+            base_slot_ntl = (
+                round(cur_eq * cfg.slot_equity_frac, 4)
+                if cfg.slot_equity_frac > 0.0
+                else cfg.slot_notional_usd
+            )
             hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
-            notional_a = round((2.0 * cfg.slot_notional_usd) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else cfg.slot_notional_usd
-            notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else cfg.slot_notional_usd
+            notional_a = round((2.0 * base_slot_ntl) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else base_slot_ntl
+            notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else base_slot_ntl
             pair_margin = (notional_a + notional_b) / max(cfg.per_leg_leverage, 1.0)
             if free_cash - pair_margin < min_free:
                 continue

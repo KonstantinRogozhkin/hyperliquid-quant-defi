@@ -98,6 +98,12 @@ def _default_enabled() -> tuple[bool, str]:
     return True, "active"
 
 
+def _metamodel_enabled() -> tuple[bool, str]:
+    if not _env_flag("HL_ENABLE_METAMODEL_PAPER", False):
+        return False, "disabled (sandbox 0%; set HL_ENABLE_METAMODEL_PAPER=true to enable)"
+    return True, "active"
+
+
 def _testnet_exec_creds() -> tuple[bool, str]:
     if not os.environ.get("HL_TESTNET_PRIVATE_KEY", "").strip():
         return False, "disabled (missing HL_TESTNET_PRIVATE_KEY)"
@@ -178,6 +184,8 @@ def build_job_specs() -> list[JobSpec]:
             signal_source,
             "--stat-arb-state-json",
             str(data_dir / "paper/hl_stat_arb_paper/state.json"),
+            "--spot-perp-state-json",
+            str(data_dir / "paper/hl_spot_perp_paper/state.json"),
             "--audit-log",
             str(data_dir / "paper/hl_testnet_audit.jsonl"),
             "--hwm-state",
@@ -374,9 +382,31 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _mm_paper_queue_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_mm_paper_tick.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+        mm_coins = os.environ.get("HL_MM_COINS", "").strip()
+        if mm_coins:
+            cmd.extend(["--coins", mm_coins])
+        if _env_flag("HL_MM_HIP3_GROWTH_MODE", False):
+            cmd.append("--hip3-growth-mode")
+        return cmd
+
+    def _boros_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_boros_paper_tick.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
+    def _micro_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_micro_alpha_paper_tick.py"),
             "--data-root",
             str(data_dir / "paper"),
         ]
@@ -404,6 +434,7 @@ def build_job_specs() -> list[JobSpec]:
     mm_cal_timeout_s = max(480, cal_sec + 180)
 
     four_hour = (0, 4, 8, 12, 16, 20)
+    two_hour = (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22)
     return [
         JobSpec(
             name="onchain_events",
@@ -433,15 +464,15 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="metamodel_paper",
-            description="HL x Bybit Metamodel L2 Paper Tick (4h :05)",
+            description="HL x Bybit Metamodel L2 Paper Tick (4h :05, opt-in via HL_ENABLE_METAMODEL_PAPER)",
             cron_expr="5 */4 * * *",
             minutes=(5,),
             hours=four_hour,
             timeout_s=360,
             readonly=True,
-            bootstrap_eligible=True,
+            bootstrap_eligible=False,
             build_command=_metamodel_cmd,
-            is_enabled=_default_enabled,
+            is_enabled=_metamodel_enabled,
             has_required_credentials=_default_enabled,
         ),
         JobSpec(
@@ -459,10 +490,10 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="cex_dex_paper",
-            description="HL x OKX/Bybit/Binance Multi-Venue Paper Tick (4h :14)",
-            cron_expr="14 */4 * * *",
-            minutes=(14,),
-            hours=four_hour,
+            description="HL x OKX/Bybit/Binance Multi-Venue Paper Tick (30m :19,:49)",
+            cron_expr="19,49 * * * *",
+            minutes=(19, 49),
+            hours=None,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -472,10 +503,10 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="cross_dex_paper",
-            description="HL x Lighter/Extended Dual-Leg Paper Tick (4h :17)",
-            cron_expr="17 */4 * * *",
-            minutes=(17,),
-            hours=four_hour,
+            description="HL x Lighter/Extended Dual-Leg Paper Tick (30m :22,:52)",
+            cron_expr="22,52 * * * *",
+            minutes=(22, 52),
+            hours=None,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -485,10 +516,10 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="frontier_persistence",
-            description="HIP-3 + Pendle Boros + HyperEVM Yield Stack Persistence (4h :20)",
-            cron_expr="20 */4 * * *",
-            minutes=(20,),
-            hours=four_hour,
+            description="HIP-3 + Pendle Boros + HyperEVM Yield Stack Persistence (30m :20,:50)",
+            cron_expr="20,50 * * * *",
+            minutes=(20, 50),
+            hours=None,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -498,10 +529,10 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="hip3_paper",
-            description="HIP-3 Cross-Builder Split-Margin L2 Paper Tracker (4h :22)",
-            cron_expr="22 */4 * * *",
-            minutes=(22,),
-            hours=four_hour,
+            description="HIP-3 Cross-Builder Split-Margin L2 Paper Tracker (30m :24,:54)",
+            cron_expr="24,54 * * * *",
+            minutes=(24, 54),
+            hours=None,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -511,10 +542,10 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="cross_dex_scan",
-            description="5-DEX Funding & L2 Depth Opportunity Scan (4h :25)",
-            cron_expr="25 */4 * * *",
-            minutes=(25,),
-            hours=four_hour,
+            description="5-DEX Funding & L2 Depth Opportunity Scan (30m :25,:55)",
+            cron_expr="25,55 * * * *",
+            minutes=(25, 55),
+            hours=None,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -524,10 +555,10 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="spot_perp_paper",
-            description="HyperCore Native Spot+Perp Funding Arb + 10% HLP Paper Tick (4h :27)",
-            cron_expr="27 */4 * * *",
-            minutes=(27,),
-            hours=four_hour,
+            description="HyperCore Native Spot+Perp Funding Arb + 15% HLP Paper Tick (30m :27,:57)",
+            cron_expr="27,57 * * * *",
+            minutes=(27, 57),
+            hours=None,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -628,14 +659,40 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="mm_calibration",
-            description="Avellaneda-Stoikov Empirical Kappa WS Calibration (4h :18)",
-            cron_expr="18 */4 * * *",
+            description="Avellaneda-Stoikov Empirical Kappa WS Calibration (2h :18)",
+            cron_expr="18 */2 * * *",
             minutes=(18,),
-            hours=four_hour,
+            hours=two_hour,
             timeout_s=mm_cal_timeout_s,
             readonly=True,
             bootstrap_eligible=True,
             build_command=_mm_calibration_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="boros_paper",
+            description="Pendle Boros Long/Short YU Fixed-vs-Floating Paper Sleeve (hourly :23)",
+            cron_expr="23 * * * *",
+            minutes=(23,),
+            hours=None,
+            timeout_s=120,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_boros_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="micro_alpha_paper",
+            description=":00 Settlement & H2 Liquidation-Wall Bounce Micro-Alpha Sleeve (hourly :03)",
+            cron_expr="3 * * * *",
+            minutes=(3,),
+            hours=None,
+            timeout_s=120,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_micro_alpha_paper_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
         ),
@@ -1318,7 +1375,7 @@ class WorkerScheduler:
                 last_err = getattr(self._thread_local, "last_stderr", None)
                 if exit_code == 0 or attempt >= max_attempts or self._stop_event.is_set():
                     break
-                if job.name == "settlement_study" and exit_code == 2:
+                if job.name in ("settlement_study", "metamodel_paper") and exit_code == 2:
                     break
                 print(
                     f"[hl-worker] readonly job {job.name} failed (rc={exit_code}); "
@@ -1545,6 +1602,8 @@ class WorkerScheduler:
             "testnet_attribution": self.paper_dir / "hl_testnet_attribution" / "attribution.json",
             "testnet_risk_probe": self.paper_dir / "hl_testnet_risk" / "latest.json",
             "testnet_reconciliation": self.paper_dir / "hl_reconciliation" / "latest.json",
+            "boros_paper": self.paper_dir / "hl_boros_paper" / "state.json",
+            "micro_alpha_paper": self.paper_dir / "hl_micro_alpha_paper" / "state.json",
         }
         return sentinels.get(job_name)
 

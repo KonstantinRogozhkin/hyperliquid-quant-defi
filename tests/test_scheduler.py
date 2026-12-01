@@ -13,7 +13,7 @@ from hl_quant.scheduler import WorkerScheduler, app, build_job_specs
 
 def test_job_schedule_matching(tmp_path: Path):
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 22
+    assert len(jobs) == 24
 
     probe = jobs["testnet_risk_probe"]
     assert probe.readonly is True
@@ -31,13 +31,16 @@ def test_job_schedule_matching(tmp_path: Path):
     assert not jobs["market_snapshot"].should_run_at(datetime(2026, 11, 26, 7, 51, tzinfo=timezone.utc))
 
     assert jobs["frontier_persistence"].should_run_at(datetime(2026, 11, 26, 8, 20, tzinfo=timezone.utc))
-    assert not jobs["frontier_persistence"].should_run_at(datetime(2026, 11, 26, 9, 20, tzinfo=timezone.utc))
+    assert jobs["frontier_persistence"].should_run_at(datetime(2026, 11, 26, 9, 50, tzinfo=timezone.utc))
+    assert not jobs["frontier_persistence"].should_run_at(datetime(2026, 11, 26, 9, 21, tzinfo=timezone.utc))
 
-    assert jobs["hip3_paper"].should_run_at(datetime(2026, 11, 26, 8, 22, tzinfo=timezone.utc))
+    assert jobs["hip3_paper"].should_run_at(datetime(2026, 11, 26, 8, 24, tzinfo=timezone.utc))
+    assert jobs["hip3_paper"].should_run_at(datetime(2026, 11, 26, 9, 54, tzinfo=timezone.utc))
     assert not jobs["hip3_paper"].should_run_at(datetime(2026, 11, 26, 9, 22, tzinfo=timezone.utc))
 
     assert jobs["spot_perp_paper"].should_run_at(datetime(2026, 11, 26, 8, 27, tzinfo=timezone.utc))
-    assert not jobs["spot_perp_paper"].should_run_at(datetime(2026, 11, 26, 9, 27, tzinfo=timezone.utc))
+    assert jobs["spot_perp_paper"].should_run_at(datetime(2026, 11, 26, 9, 57, tzinfo=timezone.utc))
+    assert not jobs["spot_perp_paper"].should_run_at(datetime(2026, 11, 26, 9, 28, tzinfo=timezone.utc))
 
     assert jobs["autopilot_allocator"].should_run_at(datetime(2026, 11, 26, 8, 40, tzinfo=timezone.utc))
     assert not jobs["autopilot_allocator"].should_run_at(datetime(2026, 11, 26, 9, 40, tzinfo=timezone.utc))
@@ -142,6 +145,7 @@ def test_testnet_exec_requires_both_key_and_address_and_anchors_paths(tmp_path: 
 
 def test_scheduler_catches_up_missed_slots_without_dropping_jobs(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("HL_ENABLE_TESTNET_EXECUTION", raising=False)
+    monkeypatch.setenv("HL_ENABLE_METAMODEL_PAPER", "true")
     ran: list[str] = []
 
     def fake_runner(cmd: list[str], _env: dict[str, str], _timeout: int) -> int:
@@ -151,8 +155,8 @@ def test_scheduler_catches_up_missed_slots_without_dropping_jobs(tmp_path: Path,
     sched = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False, runner=fake_runner)
     # Initial check at 08:04 (nothing due)
     assert sched.tick_minute(datetime(2026, 11, 26, 8, 4, tzinfo=timezone.utc)) == []
-    # Next poll arrives late at 08:18 (simulating a long job): must catch 08:05, 08:10, 08:15, 08:17!
-    caught = sched.tick_minute(datetime(2026, 11, 26, 8, 18, tzinfo=timezone.utc))
+    # Next poll arrives late at 08:23 (simulating a long job): must catch 08:05, 08:15, 08:19, 08:22!
+    caught = sched.tick_minute(datetime(2026, 11, 26, 8, 23, tzinfo=timezone.utc))
     assert "metamodel_paper" in caught
     assert "cross_dex_paper" in caught
     assert "onchain_events" in caught
@@ -243,7 +247,9 @@ def test_bootstrap_seeds_only_missing_readonly_artifacts(tmp_path: Path, monkeyp
     sched.run_bootstrap_readonly()
     assert "run_hl_frontier_persistence_tick.py" not in executed
     assert "run_hl_hip3_paper_tick.py" in executed
-    assert "run_hl_metamodel_paper_tick.py" in executed
+    assert "run_hl_boros_paper_tick.py" in executed
+    assert "run_hl_micro_alpha_paper_tick.py" in executed
+    assert "run_hl_metamodel_paper_tick.py" not in executed  # disabled by default in Sandbox 0%
     assert "run_hl_liquidation_and_funding_alpha.py" in executed
     assert "run_hl_mm_calibration.py" in executed
     assert "run_hl_funding_settlement_study.py" in executed
@@ -287,6 +293,7 @@ def test_readonly_job_retries_once_while_testnet_executor_never_retries(tmp_path
 def test_worker_preserves_last_known_job_state_across_restarts(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("HL_ENABLE_TESTNET_EXECUTION", raising=False)
     monkeypatch.delenv("HL_TESTNET_ACCOUNT_ADDRESS", raising=False)
+    monkeypatch.delenv("HL_ENABLE_METAMODEL_PAPER", raising=False)
     status_path = tmp_path / "paper" / "hl_worker_status.json"
     status_path.parent.mkdir(parents=True, exist_ok=True)
     status_path.write_text(
@@ -296,7 +303,7 @@ def test_worker_preserves_last_known_job_state_across_restarts(tmp_path: Path, m
                 "jobs": [
                     {"name": "market_snapshot", "state": "ok", "last_exit_code": 0, "runs_ok": 12, "runs_failed": 0},
                     {"name": "onchain_events", "state": "failed", "last_exit_code": 1, "runs_ok": 5, "runs_failed": 1, "last_error": "boom"},
-                    {"name": "metamodel_paper", "state": "running", "last_exit_code": 0, "runs_ok": 3, "runs_failed": 0},
+                    {"name": "cross_dex_paper", "state": "running", "last_exit_code": 0, "runs_ok": 3, "runs_failed": 0},
                 ],
             }
         ),
@@ -307,8 +314,8 @@ def test_worker_preserves_last_known_job_state_across_restarts(tmp_path: Path, m
     by_name = {j["name"]: j for j in published["jobs"]}
     assert by_name["market_snapshot"]["state"] == "ok"
     assert by_name["onchain_events"]["state"] == "failed"
-    assert by_name["metamodel_paper"]["state"] == "interrupted"
-    assert by_name["cross_dex_paper"]["state"] == "idle"
+    assert by_name["cross_dex_paper"]["state"] == "interrupted"
+    assert by_name["metamodel_paper"]["state"] == "disabled"
     assert by_name["testnet_executor"]["state"] == "disabled"
 
 

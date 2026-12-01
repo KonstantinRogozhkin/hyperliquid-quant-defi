@@ -140,6 +140,8 @@ class SpotPerpOpportunity:
     payback_hours: float | None
     eligible: bool
     reject_reason: str
+    direction: str = "forward"  # "forward" (long spot + short perp) or "reverse" (short spot borrow + long perp)
+    borrow_apr_pct: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -244,6 +246,10 @@ class SpotPerpPaperConfig:
     # Opt-in yield-bearing spot collateral (kHYPE/stHYPE/FEUSD)
     enable_yield_bearing_collateral: bool = False
     default_lst_collateral_apr_pct: float = 2.5
+    # Opt-in Reverse Carry (short spot borrow + long perp when funding <= -entry_apr_pct)
+    enable_reverse_carry: bool = False
+    default_spot_borrow_apr_pct: float = 5.0
+    min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
 
     @property
     def one_way_fee_bps(self) -> float:
@@ -561,6 +567,10 @@ def scan_spot_perp_opportunities(
             mark_basis_bps = round((perp_mark - spot_mid) / spot_mid * 1e4, 2) if spot_mid > 0 else 0.0
             fund_h = float(m["funding_rate_h"])
             fund_apr = round(fund_h * HOURS_PER_YEAR * 100.0, 2)
+            is_reverse = bool(cfg.enable_reverse_carry and fund_apr <= -cfg.entry_apr_pct)
+            direction = "reverse" if is_reverse else "forward"
+            borrow_apr = float(cfg.default_spot_borrow_apr_pct) if is_reverse else 0.0
+            dir_fund_apr = (-fund_apr - borrow_apr) if is_reverse else fund_apr
             spot_vol = float(m["spot_day_vol_usd"])
             perp_vol = float(m["perp_day_vol_usd"])
             perp_oi = float(m.get("perp_oi_usd", 0.0))
@@ -572,16 +582,19 @@ def scan_spot_perp_opportunities(
             if fetch_l2 and (base in held_bases or spot_vol >= min(50_000.0, cfg.min_spot_vol_usd)):
                 sb, sa = get_book(spot_pair)
                 pb, pa = get_book(base)
-                # Enter Cash-and-Carry: short perp (hit perp bids) + buy spot (lift spot asks) -> short_hl=True
+                # Forward: short perp + buy spot -> short_hl=True. Reverse: long perp + sell spot -> short_hl=False.
                 exec_basis, entry_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
-                    pb, pa, sb, sa, short_hl=True, clip_usd=target_clip
+                    pb, pa, sb, sa, short_hl=(not is_reverse), clip_usd=target_clip
                 )
-                book_mid_basis = cds.compute_book_mid_basis_bps(pb, pa, sb, sa, short_hl=True)
+                book_mid_basis = cds.compute_book_mid_basis_bps(pb, pa, sb, sa, short_hl=(not is_reverse))
 
             # Effective round-trip hurdle (bps):
             # When exec_basis is observed, it ALREADY subtracts 1x entry_slip from mid basis, so add 1x eff_slip
             # for the exit leg and cap basis_credit at one_way_fee (<= 0 for proxy hedges).
-            eff_exec_basis = cds.credited_entry_basis_bps(exec_basis, mark_basis_bps) if exec_basis is not None else None
+            dir_mark_basis_bps = -mark_basis_bps if is_reverse else mark_basis_bps
+            eff_exec_basis = (
+                cds.credited_entry_basis_bps(exec_basis, dir_mark_basis_bps) if exec_basis is not None else None
+            )
             eff_slip = float(entry_slip) if entry_slip is not None else 4.0
             if exec_basis is not None and eff_exec_basis is not None:
                 basis_credit = min(max(float(eff_exec_basis), -50.0), one_way_fee)
@@ -592,7 +605,7 @@ def scan_spot_perp_opportunities(
                 net_hurdle_bps = max(rt_fee_bps + 1.0 * eff_slip - basis_credit, 1.0)
             else:
                 net_hurdle_bps = max(rt_fee_bps + 2.0 * eff_slip, 1.0)
-            hourly_bps = fund_h * 1e4
+            hourly_bps = (dir_fund_apr / 100.0 / HOURS_PER_YEAR) * 1e4
             payback_h = round(net_hurdle_bps / hourly_bps, 1) if hourly_bps > 1e-6 else None
 
             reasons: list[str] = []
@@ -606,7 +619,7 @@ def scan_spot_perp_opportunities(
                 reasons.append("proxy_disabled")
             if is_proxy and abs(mark_basis_bps) > cfg.max_proxy_basis_bps:
                 reasons.append(f"proxy_basis>{cfg.max_proxy_basis_bps:.0f}bps")
-            if fund_apr < cfg.entry_apr_pct:
+            if dir_fund_apr < cfg.entry_apr_pct:
                 reasons.append(f"apr<{cfg.entry_apr_pct:.1f}%")
             if fetch_l2:
                 if entry_slip is None or not full_ok:
@@ -617,7 +630,7 @@ def scan_spot_perp_opportunities(
                     reasons.append(f"neg_basis<{cfg.min_exec_basis_bps:.0f}bps")
                 if (
                     book_mid_basis is not None
-                    and abs(book_mid_basis - mark_basis_bps) > cfg.max_book_mark_divergence_bps
+                    and abs(book_mid_basis - dir_mark_basis_bps) > cfg.max_book_mark_divergence_bps
                 ):
                     reasons.append(f"book_mark_div>{cfg.max_book_mark_divergence_bps:.0f}bps")
             if payback_h is None or payback_h > cfg.max_payback_hours:
@@ -627,7 +640,7 @@ def scan_spot_perp_opportunities(
             max_lev_mkt = int(m.get("max_leverage", 10))
             eff_lev_opp = resolve_tier_perp_leverage(asset_tier, cfg, max_leverage=max_lev_mkt)
             opp_cap_eff = eff_lev_opp / (eff_lev_opp + 1.0)
-            eff_fund_apr = fund_apr - (cfg.proxy_apr_discount_pct if is_proxy else 0.0)
+            eff_fund_apr = dir_fund_apr - (cfg.proxy_apr_discount_pct if is_proxy else 0.0)
             net_dep_apr = round(max(0.0, eff_fund_apr) * opp_cap_eff, 2)
             opps.append(
                 SpotPerpOpportunity(
@@ -658,6 +671,8 @@ def scan_spot_perp_opportunities(
                     payback_hours=payback_h,
                     eligible=(len(reasons) == 0),
                     reject_reason=", ".join(reasons),
+                    direction=direction,
+                    borrow_apr_pct=borrow_apr,
                 )
             )
 
@@ -697,6 +712,7 @@ def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str,
         st.setdefault("closed_positions_count", 0)
         st.setdefault("rebalances_count", 0)
         st.setdefault("nav_guard_triggers", 0)
+        st.setdefault("last_risk_check_ms", 0)
         return st
     hlp_init = round(cfg.starting_capital_usd * min(cfg.hlp_reserve_share, cfg.max_hlp_reserve_share), 2)
     return {
@@ -712,6 +728,7 @@ def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str,
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
         "last_tick_ms": 0,
+        "last_risk_check_ms": 0,
         "positions": {},
         "clean_streaks": {},
         "low_apr_streaks": {},
@@ -946,21 +963,38 @@ def run_spot_perp_paper_tick(
     state = _load_or_init_state(state_path, cfg)
 
     prev_ms = int(state.get("last_tick_ms", 0) or 0)
+    prev_risk_ms = int(state.get("last_risk_check_ms", 0) or 0)
     last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
-    same_prev_hour = prev_ms > 0 and (
-        ts_ms <= prev_ms
-        or (ts_ms // 3_600_000) == (prev_ms // 3_600_000)
-        or (ts_ms - prev_ms) < 60_000
-    )
-    same_clamped_hour = (
-        bool(state.get("nav_guard_pending_ms"))
-        and last_clamped_ms > 0
-        and (
-            ts_ms <= last_clamped_ms
-            or (ts_ms // 3_600_000) == (last_clamped_ms // 3_600_000)
-            or (ts_ms - last_clamped_ms) < 60_000
+    if exit_only:
+        same_prev_hour = prev_risk_ms > 0 and (ts_ms <= prev_risk_ms or (ts_ms - prev_risk_ms) < 600_000)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < 600_000)
         )
-    )
+    elif int(cfg.min_tick_interval_ms) > 0:
+        min_iv = int(cfg.min_tick_interval_ms)
+        same_prev_hour = prev_ms > 0 and (ts_ms <= prev_ms or (ts_ms - prev_ms) < min_iv)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < min_iv)
+        )
+    else:
+        same_prev_hour = prev_ms > 0 and (
+            ts_ms <= prev_ms
+            or (ts_ms // 3_600_000) == (prev_ms // 3_600_000)
+            or (ts_ms - prev_ms) < 60_000
+        )
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (
+                ts_ms <= last_clamped_ms
+                or (ts_ms // 3_600_000) == (last_clamped_ms // 3_600_000)
+                or (ts_ms - last_clamped_ms) < 60_000
+            )
+        )
     if same_prev_hour or same_clamped_hour:
         return {
             "status": "duplicate_hour_skipped",
@@ -1055,9 +1089,15 @@ def run_spot_perp_paper_tick(
             cur_spot = opp.spot_mid_px
             cur_perp = opp.perp_mark_px
 
-            # Spot leg is long (+qty); Perp leg is short (-qty)
-            spot_pnl = qty * (cur_spot - prev_spot)
-            perp_pnl = qty * (prev_perp - cur_perp)
+            is_rev = pos.get("direction") == "reverse"
+            if is_rev:
+                # Reverse carry: short spot borrow (-qty); long perp (+qty)
+                spot_pnl = qty * (prev_spot - cur_spot)
+                perp_pnl = qty * (cur_perp - prev_perp)
+            else:
+                # Forward carry: spot leg is long (+qty); perp leg is short (-qty)
+                spot_pnl = qty * (cur_spot - prev_spot)
+                perp_pnl = qty * (prev_perp - cur_perp)
             basis_pnl = spot_pnl + perp_pnl
             perp_notional = qty * cur_perp
             spot_notional = qty * cur_spot
@@ -1083,6 +1123,7 @@ def run_spot_perp_paper_tick(
                 and ts_ms < int(pos.get("boros_maturity_ms") or 0)
                 and _f(pos.get("boros_locked_apr_pct")) > 0.0
             )
+            fund_sign = -1.0 if is_rev else 1.0
             if pos_is_boros:
                 locked_rate_h = _f(pos.get("boros_locked_apr_pct")) / 100.0 / HOURS_PER_YEAR
                 fund_pnl = perp_notional * locked_rate_h * pos_dt_hours
@@ -1090,13 +1131,23 @@ def run_spot_perp_paper_tick(
                 # Sub-hour re-run with zero `:00` settlements crossed accrues zero settled funding.
                 fund_pnl = 0.0
             elif settled_r is not None:
-                fund_pnl = perp_notional * float(settled_r)
+                fund_pnl = fund_sign * perp_notional * float(settled_r)
             else:
-                fund_pnl = perp_notional * opp.funding_rate_h * pos_dt_hours
+                fund_pnl = fund_sign * perp_notional * opp.funding_rate_h * pos_dt_hours
+
+            borrow_fee_usd = 0.0
+            if is_rev and pos_dt_hours > 0.0:
+                b_apr = float(pos.get("borrow_apr_pct", cfg.default_spot_borrow_apr_pct))
+                borrow_fee_usd = spot_notional * (b_apr / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
+                free_cash = round(free_cash - borrow_fee_usd, 4)
+                pos["cum_borrow_usd"] = round(float(pos.get("cum_borrow_usd", 0.0)) + borrow_fee_usd, 4)
+                pos["cum_cost_usd"] = round(float(pos.get("cum_cost_usd", 0.0)) + borrow_fee_usd, 4)
+                tick_costs_usd += borrow_fee_usd
 
             # Evaluate switching floating position to Boros fixed-rate lock (funding collateral from free_cash)
             if (
                 cfg.enable_boros_fixed_lock
+                and not is_rev
                 and not pos_is_boros
                 and base.upper() in eff_boros
             ):
@@ -1207,7 +1258,9 @@ def run_spot_perp_paper_tick(
             est_rt_cost = float(pos.get("entry_cost_usd", 0.0)) + perp_notional * (
                 cfg.one_way_fee_bps + float(pos.get("entry_l2_slip_bps", 3.0))
             ) / 1e4
-            pos["payback_achieved"] = bool(gross_pos_carry >= est_rt_cost)
+            pos["payback_achieved"] = bool(
+                (gross_pos_carry - float(pos.get("cum_borrow_usd", 0.0))) >= est_rt_cost
+            )
 
             tick_funding_usd += fund_pnl
             tick_basis_mtm_usd += basis_pnl
@@ -1420,18 +1473,24 @@ def run_spot_perp_paper_tick(
                         and ts_ms < int(pos.get("boros_maturity_ms") or 0)
                     )
                     held_h = float(pos.get("hours_held", 0.0))
+                    is_rev_exit = pos.get("direction") == "reverse"
+                    live_dir_apr = (
+                        -opp.funding_apr_pct - float(pos.get("borrow_apr_pct", cfg.default_spot_borrow_apr_pct))
+                        if is_rev_exit
+                        else opp.funding_apr_pct
+                    )
                     ntl_chk = float(pos.get("perp_notional_usd", 0.0))
                     est_exit_chk = ntl_chk * (cfg.one_way_fee_bps + float(pos.get("entry_l2_slip_bps", 3.0))) / 1e4
-                    bleed_8h_usd = ntl_chk * (abs(min(0.0, opp.funding_apr_pct)) / 100.0) * (8.0 / HOURS_PER_YEAR)
+                    bleed_8h_usd = ntl_chk * (abs(min(0.0, live_dir_apr)) / 100.0) * (8.0 / HOURS_PER_YEAR)
                     bleed_allows_pre_payback_exit = (
                         cfg.payback_bleed_exit_cost_ratio <= 0.0
                         or bool(pos.get("payback_achieved"))
                         or held_h >= cfg.min_hold_hours_before_soft_exit
                         or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
                     )
-                    if not pos_boros_locked and opp.funding_apr_pct <= cfg.emergency_flip_apr_pct:
-                        exit_reason = f"hard_funding_flip({opp.funding_apr_pct:+.1f}%)"
-                    elif not pos_boros_locked and opp.funding_apr_pct <= cfg.hard_flip_apr_pct:
+                    if not pos_boros_locked and live_dir_apr <= cfg.emergency_flip_apr_pct:
+                        exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
+                    elif not pos_boros_locked and live_dir_apr <= cfg.hard_flip_apr_pct:
                         pos["hard_flip_streak"] = advance_streak(
                             pos.get("hard_flip_streak"),
                             qualifies=True,
@@ -1442,10 +1501,10 @@ def run_spot_perp_paper_tick(
                             streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
                             and bleed_allows_pre_payback_exit
                         ):
-                            exit_reason = f"hard_funding_flip({opp.funding_apr_pct:+.1f}%)"
+                            exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
                     elif opp.is_proxy_hedge and abs(opp.mark_basis_bps) > cfg.max_proxy_basis_bps * 1.5:
                         exit_reason = f"proxy_basis_break({opp.mark_basis_bps:+.1f}bps)"
-                    elif not pos_boros_locked and opp.funding_apr_pct < cfg.exit_apr_pct:
+                    elif not pos_boros_locked and live_dir_apr < cfg.exit_apr_pct:
                         pos.pop("hard_flip_streak", None)
                         low_apr_streaks[base] = advance_streak(
                             low_apr_streaks.get(base),
@@ -1457,7 +1516,7 @@ def run_spot_perp_paper_tick(
                             streak_count(low_apr_streaks[base]) >= cfg.exit_confirm_ticks
                             and held_h >= cfg.min_hold_hours_before_soft_exit
                         ):
-                            exit_reason = f"funding_decay({opp.funding_apr_pct:+.1f}%)"
+                            exit_reason = f"funding_decay({live_dir_apr:+.1f}%)"
                     elif (
                         not pos_boros_locked
                         and cfg.require_hlp_hurdle
@@ -1494,9 +1553,9 @@ def run_spot_perp_paper_tick(
                     if opp is not None:
                         sb, sa = get_book(opp.spot_pair)
                         pb, pa = get_book(base)
-                        # Closing: buy back perp (ask) + sell spot (bid) -> short_hl=False
+                        # Closing forward: buy back perp + sell spot (short_hl=False); reverse: sell perp + buy spot (short_hl=True)
                         _, sl, full_ok = cds.compute_executable_cross_dex_entry_bps(
-                            pb, pa, sb, sa, short_hl=False, clip_usd=notional
+                            pb, pa, sb, sa, short_hl=(pos.get("direction") == "reverse"), clip_usd=notional
                         )
                         exit_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 3.0)
                     exit_cost = notional * (cfg.one_way_fee_bps + exit_slip) / 1e4
@@ -1641,15 +1700,10 @@ def run_spot_perp_paper_tick(
                     boosted_clip_usd = candidate_slot_eq * cap_eff
                     if book_fetcher is not None or http_client is not None:
                         try:
-                            if book_fetcher is not None:
-                                pb, pa = book_fetcher(opp.perp_coin)
-                                sb, sa = book_fetcher(opp.spot_coin)
-                            else:
-                                assert http_client is not None
-                                pb, pa = cds.fetch_hl_l2_book(http_client, opp.perp_coin, info_url=info_url)
-                                sb, sa = cds.fetch_hl_l2_book(http_client, opp.spot_coin, info_url=info_url)
+                            pb, pa = get_book(opp.base_symbol)
+                            sb, sa = get_book(opp.spot_pair)
                             _b_exec, b_entry, b_full_ok = cds.compute_executable_cross_dex_entry_bps(
-                                pb, pa, sb, sa, short_hl=True, clip_usd=boosted_clip_usd
+                                pb, pa, sb, sa, short_hl=(opp.direction != "reverse"), clip_usd=boosted_clip_usd
                             )
                             if b_full_ok and b_entry is not None and b_entry <= cfg.max_l2_slip_bps:
                                 slot_eq = candidate_slot_eq
@@ -1669,15 +1723,27 @@ def run_spot_perp_paper_tick(
                 )
                 opp_total_net_apr = opp.net_deposit_apr_pct + col_bonus_apr
                 overflow_only_cap: float | None = None
+                is_core_pair = opp.base_symbol.upper() in {"BTC", "ETH"} or opp.spot_token.upper() in {"UBTC", "UETH"}
                 if opp_total_net_apr < hurdle_apr:
                     # When idle HLP sweep is enabled and HLP reserve capacity is already saturated,
                     # excess cash above (hot_buffer + remaining_hlp_room) earns 0.0% — deploy that
                     # overflow into eligible positive-carry slots without pulling capital out of HLP.
+                    # Core pairs (BTC, ETH, UBTC/BTC, UETH/ETH) may deploy excess free_cash above min_cash_buffer_share.
                     if cfg.enable_idle_hlp_sweep and cfg.require_hlp_hurdle:
-                        hot_buf_cur = cur_equity * max(cfg.min_cash_buffer_share, cfg.idle_sweep_hot_cash_share)
+                        buf_share = (
+                            cfg.min_cash_buffer_share
+                            if is_core_pair
+                            else max(cfg.min_cash_buffer_share, cfg.idle_sweep_hot_cash_share)
+                        )
+                        hot_buf_cur = cur_equity * buf_share
                         max_hlp_cur = cur_equity * max(cfg.hlp_reserve_share, cfg.idle_sweep_max_hlp_share)
                         rem_hlp_room = max(0.0, max_hlp_cur - hlp_usd)
                         overflow_cash = max(0.0, (free_cash - hot_buf_cur) - rem_hlp_room)
+                        if overflow_cash < slot_eq * 0.5:
+                            continue
+                        overflow_only_cap = overflow_cash
+                    elif is_core_pair and cfg.require_hlp_hurdle:
+                        overflow_cash = max(0.0, free_cash - min_free_cash)
                         if overflow_cash < slot_eq * 0.5:
                             continue
                         overflow_only_cap = overflow_cash
@@ -1692,7 +1758,10 @@ def run_spot_perp_paper_tick(
                     stab = stability_cache[opp.base_symbol]
                     if stab is not None:
                         med_7d, pos_7d = stab
-                        if med_7d < cfg.min_7d_median_apr_pct or pos_7d < cfg.min_7d_positive_share_pct:
+                        if opp.direction == "reverse":
+                            if (-med_7d) < cfg.min_7d_median_apr_pct or (100.0 - pos_7d) < cfg.min_7d_positive_share_pct:
+                                continue
+                        elif med_7d < cfg.min_7d_median_apr_pct or pos_7d < cfg.min_7d_positive_share_pct:
                             continue
 
                 available_to_deploy = max(0.0, free_cash - min_free_cash)
@@ -1800,6 +1869,9 @@ def run_spot_perp_paper_tick(
                     "opened_ms": ts_ms,
                     "last_accrual_ms": ts_ms,
                     "payback_achieved": False,
+                    "direction": opp.direction,
+                    "borrow_apr_pct": opp.borrow_apr_pct,
+                    "cum_borrow_usd": 0.0,
                     "opened_at_utc": obs_utc,
                 }
                 trade_rows.append(
@@ -1923,7 +1995,8 @@ def run_spot_perp_paper_tick(
                 "cum_collateral_yield_usd": round(float(state.get("cum_collateral_yield_usd", 0.0)) + tick_collateral_yield_usd, 4),
                 "cum_basis_mtm_usd": round(float(state.get("cum_basis_mtm_usd", 0.0)) + tick_basis_mtm_usd, 4),
                 "cum_costs_usd": round(float(state.get("cum_costs_usd", 0.0)) + tick_costs_usd, 4),
-                "last_tick_ms": prev_ms if nav_guard_triggered else ts_ms,
+                "last_tick_ms": prev_ms if (nav_guard_triggered or exit_only) else ts_ms,
+                "last_risk_check_ms": (prev_risk_ms if nav_guard_triggered else ts_ms) if exit_only else prev_risk_ms,
                 "last_clamped_ms": ts_ms if nav_guard_triggered else 0,
                 "nav_guard_pending_ms": nav_guard_pending,
                 "nav_guard_pending_ret_pct": nav_guard_pending_ret,

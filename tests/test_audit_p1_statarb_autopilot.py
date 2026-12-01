@@ -304,6 +304,6 @@ def test_live_runner_defaults_wired() -> None:
 
     ap_sig = inspect.signature(ap_cli.main)
     assert ap_sig.parameters["rebalance_deadband_pct"].default.default == 6.5
-    assert ap_sig.parameters["min_rebalance_interval_hours"].default.default == 96.0
+    assert ap_sig.parameters["min_rebalance_interval_hours"].default.default == 72.0
     assert ap_sig.parameters["min_risk_parity_days"].default.default == 30.0
     assert ap_sig.parameters["max_yield_stack_weight"].default.default == 0.12

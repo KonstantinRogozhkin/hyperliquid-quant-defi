@@ -50,9 +50,13 @@ class CrossDexPaperConfig:
     min_persistence_ticks: int = 2  # consecutive ticks >= entry_apr_pct required for pure carry
     max_breakeven_hours: float = 96.0  # reject pairs taking > 4 days to recover entry cost
     hl_fee_bps: float = 4.5  # HL Tier-0 taker fee (cross-DEX L2 entries cross the book)
+    hl_maker_fee_bps: float = 1.5  # HL passive ALO maker fee
+    use_hl_maker_fee: bool = False  # Live CLI sets True for passive HL ALO maker leg
     lighter_fee_bps: float = 0.0  # Lighter standard 0% fee
     extended_fee_bps: float = 2.0  # Extended conservative maker/taker fee
     bridge_drag_bps: float = 1.5  # amortized cross-DEX margin rebalance cost per entry
+    min_other_oi_usd: float = 0.0  # Optional OI floor on other DEX leg (CLI sets 2_000_000.0)
+    min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
     max_missing_ticks: int = 3  # tolerate transient missing quotes before assuming delisting
     enable_extended: bool = True  # scan Extended alongside Lighter
     enable_basis_carry_combo: bool = True  # H1: immediate entry on favorable basis + positive carry
@@ -85,6 +89,10 @@ class CrossDexPaperConfig:
     switch_max_payback_hours: float = 24.0  # Post-payback opportunity switching max payback hours
     premium_contradiction_bps: float = 25.0  # Block entry if HL mark-oracle premium contradicts funding direction
 
+    @property
+    def eff_hl_fee_bps(self) -> float:
+        return self.hl_maker_fee_bps if self.use_hl_maker_fee else self.hl_fee_bps
+
     def other_fee_bps(self, dex: str) -> float:
         return self.lighter_fee_bps if dex == "lighter" else self.extended_fee_bps
 
@@ -103,6 +111,7 @@ def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str,
         st.setdefault("nav_guard_reason", "")
         st.setdefault("nav_guard_pending_ms", None)
         st.setdefault("nav_guard_pending_ret_pct", None)
+        st.setdefault("last_risk_check_ms", 0)
         st.setdefault("last_clamped_ms", 0)
         return st
     return {
@@ -112,6 +121,7 @@ def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str,
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
         "last_tick_ms": 0,
+        "last_risk_check_ms": 0,
         "last_clamped_ms": 0,
         "positions": {},  # coin -> position dict
         "spread_streaks": {},  # "COIN@dex:dir" -> consecutive qualifying ticks
@@ -155,7 +165,7 @@ def _estimate_exit_cost_usd(
     """
     slip_bps = float(pos.get("entry_l2_slip_bps", 0.0) or 0.0)
     exit_notional = 0.5 * (max(0.0, hl_notional_usd) + max(0.0, other_notional_usd))
-    return exit_notional * (cfg.hl_fee_bps + cfg.other_fee_bps(other_dex) + slip_bps) * 1e-4
+    return exit_notional * (cfg.eff_hl_fee_bps + cfg.other_fee_bps(other_dex) + slip_bps) * 1e-4
 
 
 def _pair_gross_notional_usd(pos: dict[str, Any]) -> float:
@@ -228,13 +238,30 @@ def run_cross_dex_paper_tick(
     state = _load_or_init_state(state_path, cfg)
 
     prev_ms = int(state.get("last_tick_ms", 0))
+    prev_risk_ms = int(state.get("last_risk_check_ms", 0) or 0)
     last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
-    same_prev_hour = prev_ms > 0 and (ts_ms // 3_600_000) <= (prev_ms // 3_600_000)
-    same_clamped_hour = (
-        bool(state.get("nav_guard_pending_ms"))
-        and last_clamped_ms > 0
-        and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000)
-    )
+    if exit_only:
+        same_prev_hour = prev_risk_ms > 0 and (ts_ms <= prev_risk_ms or (ts_ms - prev_risk_ms) < 600_000)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < 600_000)
+        )
+    elif int(cfg.min_tick_interval_ms) > 0:
+        min_iv = int(cfg.min_tick_interval_ms)
+        same_prev_hour = prev_ms > 0 and (ts_ms <= prev_ms or (ts_ms - prev_ms) < min_iv)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < min_iv)
+        )
+    else:
+        same_prev_hour = prev_ms > 0 and (ts_ms // 3_600_000) <= (prev_ms // 3_600_000)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000)
+        )
     if same_prev_hour or same_clamped_hour:
         pos_snap = state.get("positions") or {}
         gross_snap = round(sum(_pair_gross_notional_usd(p) for p in pos_snap.values()), 2)
@@ -560,7 +587,7 @@ def run_cross_dex_paper_tick(
                 hb, ha, ob, oa, short_hl=short_hl_exit, clip_usd=exit_notional
             )
             l2_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 2.0)
-        exit_cost_bps = cfg.hl_fee_bps + cfg.other_fee_bps(c_dex) + l2_slip
+        exit_cost_bps = cfg.eff_hl_fee_bps + cfg.other_fee_bps(c_dex) + l2_slip
         exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
         if reason == "split_margin_leg_liquidation":
             relief = float(venue_relief_by_coin.get(close_coin, 0.0) or 0.0)
@@ -631,11 +658,11 @@ def run_cross_dex_paper_tick(
             est_exit_chk = float(pos.get("est_exit_cost_usd") or (leg_ntl_chk * 0.00065))
             paid_back_now = bool(pos.get("payback_achieved", False))
             bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_dir_apr)) / 100.0) * (8.0 / cds.HOURS_PER_YEAR)
-            bleed_allows_pre_payback_exit = (
-                cfg.payback_bleed_exit_cost_ratio <= 0.0
-                or paid_back_now
-                or hours_held >= cfg.min_hold_hours_before_soft_exit
-                or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * est_exit_chk
+            payback_lock_ok = paid_back_now or cfg.payback_bleed_exit_cost_ratio <= 0.0
+            bleed_override = (
+                cfg.payback_bleed_exit_cost_ratio > 0.0
+                and live_dir_apr < 0.0
+                and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
             )
             if live_dir_apr <= cfg.emergency_flip_apr_pct:
                 should_exit = True
@@ -647,8 +674,7 @@ def run_cross_dex_paper_tick(
                     now_ms=ts_ms,
                     min_spacing_hours=cfg.min_streak_spacing_hours,
                 )
-                hf_ok = streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
-                should_exit = hf_ok and bleed_allows_pre_payback_exit
+                should_exit = streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
                 if should_exit:
                     exit_reason = f"hard_flip({live_dir_apr:+.1f}%)"
             elif live_dir_apr < cfg.exit_apr_pct:
@@ -674,9 +700,10 @@ def run_cross_dex_paper_tick(
                             else f"combo_max_hold({hours_held:.1f}h)"
                         )
                 else:
+                    neg_unblocked = live_dir_apr < 0.0 and cfg.payback_bleed_exit_cost_ratio <= 0.0
                     should_exit = confirm_ok and (
-                        hours_held >= cfg.min_hold_hours_before_soft_exit
-                        or (live_dir_apr <= 0.0 and bleed_allows_pre_payback_exit)
+                        (payback_lock_ok and (hours_held >= cfg.min_hold_hours_before_soft_exit or neg_unblocked))
+                        or bleed_override
                     )
                     if should_exit:
                         exit_reason = f"apr_decay({live_dir_apr:+.1f}%)"
@@ -696,7 +723,7 @@ def run_cross_dex_paper_tick(
             hl_q,
             v_q,
             min_day_vol_usd=cfg.min_day_vol_usd,
-            round_trip_fee_bps=2.0 * (cfg.hl_fee_bps + cfg.other_fee_bps(dex_name)),
+            round_trip_fee_bps=2.0 * (cfg.eff_hl_fee_bps + cfg.other_fee_bps(dex_name)),
             bridge_rebalance_drag_bps=cfg.bridge_drag_bps,
         )
         if not df_v.empty:
@@ -760,6 +787,7 @@ def run_cross_dex_paper_tick(
         "skipped_7d_stability": 0,
         "skipped_ewma": 0,
         "skipped_premium_contradiction": 0,
+        "skipped_oi": 0,
     }
     stability_cache: dict[str, tuple[float, float] | None] = {}
     has_paid_back_slot = any(bool(p.get("payback_achieved")) for p in positions.values())
@@ -797,6 +825,11 @@ def run_cross_dex_paper_tick(
 
             h = hl_q[coin]
             oth = venue_quotes[other_dex][coin]
+            if cfg.min_other_oi_usd > 0.0:
+                oth_oi = float(getattr(oth, "oi_usd", 0.0) or 0.0)
+                if oth_oi > 0.0 and oth_oi < cfg.min_other_oi_usd:
+                    gated_stats["skipped_oi"] += 1
+                    continue
             short_hl = direction.startswith("Short HL")
             streak_key = f"{coin}@{other_dex}:{direction}"
             ewma_apr = float(ewma_apr_by_key.get(streak_key, spread_apr))
@@ -847,7 +880,7 @@ def run_cross_dex_paper_tick(
             credited_basis = cds.credited_entry_basis_bps(exec_basis, mark_basis_dir)
 
             oth_fee = cfg.other_fee_bps(other_dex)
-            venue_rt_fee_bps = 2.0 * (cfg.hl_fee_bps + oth_fee) + cfg.bridge_drag_bps
+            venue_rt_fee_bps = 2.0 * (cfg.eff_hl_fee_bps + oth_fee) + cfg.bridge_drag_bps
             combo_basis_floor = max(cfg.combo_min_exec_basis_bps, venue_rt_fee_bps)
             is_h1_combo = (
                 cfg.enable_basis_carry_combo
@@ -863,7 +896,7 @@ def run_cross_dex_paper_tick(
                     gated_stats["skipped_basis"] += 1
                     continue
 
-            one_way_fee = cfg.hl_fee_bps + oth_fee
+            one_way_fee = cfg.eff_hl_fee_bps + oth_fee
             entry_cost_bps = one_way_fee + cfg.bridge_drag_bps + l2_slip
             if cfg.use_ewma_entry_gate and not is_h1_combo and ewma_apr < cfg.entry_apr_pct:
                 gated_stats["skipped_ewma"] += 1
@@ -917,7 +950,7 @@ def run_cross_dex_paper_tick(
                 )
                 uplift_apr = spread_apr - float(worst_pos.get("live_spread_apr_pct", 0.0))
                 worst_dex = str(worst_pos.get("other_dex") or "lighter")
-                switch_cost_bps = entry_cost_bps + cfg.hl_fee_bps + cfg.other_fee_bps(worst_dex) + 2.0
+                switch_cost_bps = entry_cost_bps + cfg.eff_hl_fee_bps + cfg.other_fee_bps(worst_dex) + 2.0
                 switch_hourly_bps = max(0.0, uplift_apr * (1.0 - disc)) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
                 switch_be_h = (switch_cost_bps / switch_hourly_bps) if switch_hourly_bps > 1e-9 else float("inf")
                 if uplift_apr < cfg.switch_uplift_apr_pct or switch_be_h > cfg.switch_max_payback_hours:
@@ -995,7 +1028,10 @@ def run_cross_dex_paper_tick(
     state["cum_funding_usd"] = round(float(state["cum_funding_usd"]) + tick_funding_usd, 4)
     state["cum_basis_mtm_usd"] = round(float(state["cum_basis_mtm_usd"]) + tick_basis_mtm_usd, 4)
     state["cum_costs_usd"] = round(float(state["cum_costs_usd"]) + tick_costs_usd, 4)
-    state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
+    if exit_only:
+        state["last_risk_check_ms"] = prev_risk_ms if nav_guard_triggered else ts_ms
+    else:
+        state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
     state["last_clamped_ms"] = ts_ms if nav_guard_triggered else 0
     state["nav_guard_triggered"] = nav_guard_triggered
     state["nav_guard_reason"] = nav_guard_reason

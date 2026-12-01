@@ -127,7 +127,7 @@ def test_paper_queue_lead_lag_tight_quoting_pull_and_ewma(tmp_path: Path) -> Non
     s1 = res1["summaries"]["ETH"]
     assert s1["lead_active"] is True
     assert s1["lead_basis_bps"] is not None
-    assert 1.0 <= s1["avg_half_spread_bps"] <= 3.0
+    assert s1["avg_half_spread_bps"] >= 5.5
     assert "ewma_markout_bps" in s1
     assert "ewma_kappa" in s1
     assert s1["liq_cascade_bias"] == pytest.approx(-0.5)

@@ -1525,6 +1525,37 @@ def render_prometheus_metrics(
             beta_btc=mm_q_beta,
         )
 
+    for extra_key, extra_cat in (
+        ("boros_paper", "Rates"),
+        ("micro_alpha_paper", "MicroAlpha"),
+    ):
+        extra_st = overview.get(extra_key)
+        if isinstance(extra_st, dict) and isinstance(extra_st.get("summary"), dict):
+            es = extra_st["summary"]
+            es_eq = _num(es.get("equity_usd")) or 0.0
+            es_sc = _num(es.get("starting_capital_usd")) or 50_000.0
+            es_ret = _num(es.get("return_pct")) or 0.0
+            _emit_strategy_row(
+                b,
+                strategy=extra_key,
+                category=extra_cat,
+                mode="paper",
+                status_ok=True,
+                equity_usd=es_eq,
+                starting_capital_usd=es_sc,
+                return_pct=es_ret,
+                net_return_pct=es_ret,
+                net_pnl_usd=_num(es.get("net_pnl_usd")) or round(es_eq - es_sc, 2),
+                funding_pnl_usd=_num(es.get("funding_pnl_usd")) or 0.0,
+                costs_usd=_num(es.get("costs_usd")) or 0.0,
+                live_apr_pct=0.0,
+                open_positions=int(es.get("open_positions") or 0),
+                leverage=_num(es.get("leverage")) or 0.0,
+                max_dd_pct=_num(es.get("max_dd_pct")) or 0.0,
+                current_dd_pct=_num(es.get("current_dd_pct")),
+                share_price=_num(es.get("share_price")) or 1.0,
+            )
+
     if hlp_apr_val is not None or hlp_tvl_val is not None:
         _emit_strategy_row(
             b,

@@ -118,13 +118,15 @@ def main(
         metamodel_state if metamodel_state.is_file() else (hwm_state.parent / "hl_metamodel" / "state.json")
     )
     eff_stat_arb_state = hwm_state.parent / "hl_stat_arb_paper" / "state.json"
+    eff_spot_perp_state = hwm_state.parent / "hl_spot_perp_arb" / "state.json"
     target_weights: dict[str, float] | None = None
-    if eff_metamodel_state.is_file() or eff_stat_arb_state.is_file():
+    if eff_metamodel_state.is_file() or eff_stat_arb_state.is_file() or eff_spot_perp_state.is_file():
         try:
             raw_targets = ex.resolve_executor_target_weights(
                 eff_metamodel_state,
                 None,
                 stat_arb_state_json=eff_stat_arb_state,
+                spot_perp_state_json=eff_spot_perp_state,
             )
             if raw_targets is not None:
                 raw_targets = {str(c): float(w) for c, w in raw_targets.items() if abs(float(w or 0.0)) >= 1e-4}

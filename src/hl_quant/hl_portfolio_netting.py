@@ -94,6 +94,70 @@ def compute_netted_portfolio_targets(
     }
 
 
+def compute_pretrade_net_deltas(
+    sleeve_targets_by_coin: dict[str, dict[str, float]],
+    current_positions_by_coin: dict[str, float] | None = None,
+    *,
+    est_fee_bps: float = 5.0,
+) -> dict[str, Any]:
+    """Aggregate signed per-coin sleeve targets before execution and return netted order deltas + bps savings."""
+    cur_map = {str(k): _f(v) for k, v in (current_positions_by_coin or {}).items() if k}
+    all_coins: set[str] = set(cur_map.keys())
+    for cmap in sleeve_targets_by_coin.values():
+        if isinstance(cmap, dict):
+            all_coins.update(str(c) for c in cmap.keys() if c)
+
+    netted_orders: list[dict[str, Any]] = []
+    net_targets_by_coin: dict[str, float] = {}
+    gross_target_tot = 0.0
+    net_target_tot = 0.0
+    total_net_order_usd = 0.0
+
+    for coin in sorted(all_coins):
+        gross_c = 0.0
+        net_c = 0.0
+        for cmap in sleeve_targets_by_coin.values():
+            val = _f((cmap or {}).get(coin))
+            if abs(val) <= 1e-6:
+                continue
+            gross_c += abs(val)
+            net_c += val
+        cur_c = cur_map.get(coin, 0.0)
+        delta_c = net_c - cur_c
+        gross_target_tot += gross_c
+        net_target_tot += abs(net_c)
+        if abs(net_c) > 1e-6:
+            net_targets_by_coin[coin] = round(net_c, 2)
+        if abs(delta_c) > 1e-6:
+            total_net_order_usd += abs(delta_c)
+            netted_orders.append(
+                {
+                    "coin": coin,
+                    "side": "BUY" if delta_c > 0.0 else "SELL",
+                    "delta_usd": round(delta_c, 2),
+                    "abs_delta_usd": round(abs(delta_c), 2),
+                    "target_net_usd": round(net_c, 2),
+                    "current_usd": round(cur_c, 2),
+                }
+            )
+
+    offset_tot = max(0.0, gross_target_tot - net_target_tot)
+    eff_pct = round((offset_tot / gross_target_tot * 100.0), 2) if gross_target_tot > 0.0 else 0.0
+    savings_bps = round((max(0.0, est_fee_bps) * (offset_tot / gross_target_tot)), 4) if gross_target_tot > 0.0 else 0.0
+    fee_savings_usd = round(offset_tot * (max(0.0, est_fee_bps) / 1e4), 4)
+    return {
+        "netted_orders": netted_orders,
+        "net_targets_by_coin": net_targets_by_coin,
+        "gross_target_notional_usd": round(gross_target_tot, 2),
+        "net_target_notional_usd": round(net_target_tot, 2),
+        "netted_offset_usd": round(offset_tot, 2),
+        "total_net_order_usd": round(total_net_order_usd, 2),
+        "netting_efficiency_pct": eff_pct,
+        "netting_cost_savings_bps": savings_bps,
+        "estimated_fee_savings_usd": fee_savings_usd,
+    }
+
+
 def _canon_hl_coin(raw: object) -> str:
     """Normalize HyperCore ticker while preserving case-sensitive kilo prefixes (``kPEPE``, ``kBONK``, ...)."""
     s = str(raw or "").strip()

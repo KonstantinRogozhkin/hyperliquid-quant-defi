@@ -72,6 +72,8 @@ ARTIFACT_FILES: dict[str, str] = {
     "circuit_breaker": "circuit_breaker.json",
     "portfolio_netting": "hl_autopilot/netting_snapshot.json",
     "worker_status": "hl_worker_status.json",
+    "boros_paper": "hl_boros_paper/state.json",
+    "micro_alpha_paper": "hl_micro_alpha_paper/state.json",
 }
 
 
@@ -204,6 +206,10 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_funding_settlement_study_52d/last_attempt.json",
     "hl_spot_perp_arb/snapshot.json",
     "hl_testnet_drawdown.json",
+    "hl_boros_paper/ticks.parquet",
+    "hl_boros_paper/trades.parquet",
+    "hl_micro_alpha_paper/ticks.parquet",
+    "hl_micro_alpha_paper/trades.parquet",
 )
 
 
@@ -407,6 +413,8 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "portfolio_netting": 300,
     "mm_calibration": 1500,
     "settlement_study": 1500,
+    "boros_paper": 120,
+    "micro_alpha_paper": 120,
 }
 
 
@@ -568,6 +576,8 @@ def create_app(
         payload["testnet_audit_recent"] = _read_testnet_audit_tail(resolved_data_root, limit=15)
         payload["testnet_risk"] = _read_json(resolved_data_root / "hl_testnet_risk" / "latest.json")
         payload["mm_paper_queue"] = _read_json(resolved_data_root / "hl_mm_paper_queue" / "summary.json")
+        payload["boros_paper"] = _read_json(resolved_data_root / "hl_boros_paper" / "state.json")
+        payload["micro_alpha_paper"] = _read_json(resolved_data_root / "hl_micro_alpha_paper" / "state.json")
         payload["payback"] = build_payback_payload(resolved_data_root, overview=payload)
         return payload
 
