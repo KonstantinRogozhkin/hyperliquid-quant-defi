@@ -132,5 +132,11 @@ describe("ApiWorkspace", () => {
     expect(copiedMd).toContain("/api/v1/live/account");
     expect(copiedMd).toContain("/api/v1/trades");
     expect(copiedMd).toContain("/api/v1/diagnostics/gates");
+
+    // Hiding the token also masks it in the Markdown preview
+    fireEvent.click(screen.getByRole("button", { name: /^Hide$/i }));
+    const previewEl = screen.getByTestId("api-docs-markdown-preview");
+    expect(previewEl.textContent).not.toContain("hlro_testpayload.testsig");
+    expect(previewEl.textContent).toContain("hlro_testpay...estsig");
   });
 });

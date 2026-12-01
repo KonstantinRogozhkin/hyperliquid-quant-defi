@@ -334,6 +334,16 @@ export function ApiWorkspace({
     [originUrl, lang, issuedToken?.token],
   );
 
+  const previewMarkdown = useMemo(
+    () =>
+      buildApiDocsMarkdown(
+        originUrl,
+        lang,
+        issuedToken ? (showToken ? issuedToken.token : issuedToken.token_preview) : null,
+      ),
+    [originUrl, lang, issuedToken, showToken],
+  );
+
   const handleSignIn = useCallback(async () => {
     const provider = getEthereumProvider();
     if (!provider) {
@@ -725,7 +735,7 @@ export function ApiWorkspace({
               whiteSpace: "pre-wrap",
             }}
           >
-            {docsMarkdown}
+            {previewMarkdown}
           </pre>
         </div>
       </section>
