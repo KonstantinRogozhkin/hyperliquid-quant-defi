@@ -25,7 +25,7 @@ def main(
     max_slots: int = typer.Option(8, help="Max concurrent CEXxDEX pairs"),
     slot_notional_usd: float = typer.Option(8_000.0, help="Notional per leg USD"),
     max_single_cex_venue_share: float = typer.Option(0.25, help="Max equity share on a single CEX venue"),
-    entry_apr_pct: float = typer.Option(15.0, help="Minimum persistent CEXxDEX spread APR (%)"),
+    entry_apr_pct: float = typer.Option(10.5, help="Minimum persistent CEXxDEX spread APR (%)"),
     hard_flip_apr_pct: float = typer.Option(-10.0, help="Moderate negative funding flip threshold (%)"),
     emergency_flip_apr_pct: float = typer.Option(-35.0, help="Immediate 1-tick emergency negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate negative funding exit"),

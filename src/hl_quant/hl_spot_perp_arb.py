@@ -221,6 +221,7 @@ class SpotPerpPaperConfig:
     # Payback-tiered slot sizing: full slot when payback <= fast_payback_hours, scaled otherwise
     fast_payback_hours: float = 36.0
     slow_payback_slot_scale: float = 1.0
+    high_conviction_slot_scale: float = 1.0  # > 1.0 boosts liquid non-proxy slots with >=20% APR & <=2 bps slip
     # Smart idle-cash HLP auto-sweep with instant hot margin buffer & 4-day lockup cap
     enable_idle_hlp_sweep: bool = False
     idle_sweep_hot_cash_share: float = 0.25
@@ -1124,8 +1125,11 @@ def run_spot_perp_paper_tick(
                     col_apr = max(_f((ys_in or {}).get("morpho_feusd_apy_pct")), cfg.default_lst_collateral_apr_pct)
                 col_yield = spot_notional * (col_apr / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
                 free_cash = round(free_cash + col_yield, 4)
+                pos["collateral_apr_pct"] = round(col_apr, 2)
                 pos["cum_collateral_yield_usd"] = round(float(pos.get("cum_collateral_yield_usd", 0.0)) + col_yield, 4)
                 tick_collateral_yield_usd += col_yield
+            elif not cfg.enable_yield_bearing_collateral and "collateral_apr_pct" in pos:
+                pos["collateral_apr_pct"] = 0.0
 
             cum_col_usd = float(pos.get("cum_collateral_yield_usd", 0.0))
             gross_pos_carry = pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] + cum_col_usd
@@ -1248,6 +1252,22 @@ def run_spot_perp_paper_tick(
         closed_this_tick: set[str] = set()
         if not nav_guard_triggered:
             market_online = bool(by_base)
+            eff_max_hlp_share_exit = (
+                max(cfg.hlp_reserve_share, cfg.idle_sweep_max_hlp_share)
+                if cfg.enable_idle_hlp_sweep
+                else cfg.max_hlp_reserve_share
+            )
+            cur_eq_exit = (
+                sum(
+                    float(p["spot_notional_usd"])
+                    + float(p["perp_margin_usd"])
+                    + float(p.get("boros_margin_usd") or 0.0)
+                    for p in positions.values()
+                )
+                + hlp_usd
+                + free_cash
+            )
+            hlp_room_exit = max(0.0, cur_eq_exit * eff_max_hlp_share_exit - hlp_usd)
             for base in list(positions.keys()):
                 pos = positions[base]
                 opp = by_base.get(base)
@@ -1323,7 +1343,17 @@ def run_spot_perp_paper_tick(
                         and cfg.require_hlp_hurdle
                         and bool(pos.get("payback_achieved"))
                         and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
-                        and opp.net_deposit_apr_pct < hlp_apr * 0.65
+                        and hlp_room_exit >= float(pos.get("spot_notional_usd", 0.0)) * 0.5
+                        and (
+                            opp.net_deposit_apr_pct
+                            + (
+                                float(pos.get("collateral_apr_pct") or cfg.default_lst_collateral_apr_pct)
+                                * (float(pos.get("spot_notional_usd", 0.0)) / max(float(pos.get("spot_notional_usd", 0.0)) + float(pos.get("perp_margin_usd", 0.0)), 1.0))
+                                if (cfg.enable_yield_bearing_collateral and base in ("HYPE", "FEUSD"))
+                                else 0.0
+                            )
+                        )
+                        < hlp_apr * 0.65
                     ):
                         pos.pop("hard_flip_streak", None)
                         low_apr_streaks[base] = advance_streak(
@@ -1467,8 +1497,70 @@ def run_spot_perp_paper_tick(
                     continue
                 if streak_count(clean_streaks.get(opp.base_symbol)) < cfg.min_clean_streak:
                     continue
-                if opp.net_deposit_apr_pct < hurdle_apr:
-                    continue
+
+                slot_eq = cfg.slot_equity_usd
+                if opp.is_proxy_hedge:
+                    slot_eq *= cfg.proxy_slot_scale
+                if opp.only_isolated:
+                    slot_eq *= cfg.isolated_slot_scale
+                eff_lev_open = resolve_tier_perp_leverage(opp.asset_tier, cfg, max_leverage=opp.max_leverage)
+                cap_eff = eff_lev_open / (eff_lev_open + 1.0)
+                boosted_entry_slip: float | None = None
+                if (
+                    cfg.high_conviction_slot_scale > 1.0
+                    and not opp.is_proxy_hedge
+                    and not opp.only_isolated
+                    and opp.funding_apr_pct >= 20.0
+                    and opp.entry_l2_slip_bps is not None
+                    and opp.entry_l2_slip_bps <= 2.0
+                ):
+                    candidate_slot_eq = min(cur_equity * 0.22, slot_eq * cfg.high_conviction_slot_scale)
+                    boosted_clip_usd = candidate_slot_eq * cap_eff
+                    if book_fetcher is not None or http_client is not None:
+                        try:
+                            if book_fetcher is not None:
+                                pb, pa = book_fetcher(opp.perp_coin)
+                                sb, sa = book_fetcher(opp.spot_coin)
+                            else:
+                                assert http_client is not None
+                                pb, pa = cds.fetch_hl_l2_book(http_client, opp.perp_coin, info_url=info_url)
+                                sb, sa = cds.fetch_hl_l2_book(http_client, opp.spot_coin, info_url=info_url)
+                            _b_exec, b_entry, b_full_ok = cds.compute_executable_cross_dex_entry_bps(
+                                pb, pa, sb, sa, short_hl=True, clip_usd=boosted_clip_usd
+                            )
+                            if b_full_ok and b_entry is not None and b_entry <= cfg.max_l2_slip_bps:
+                                slot_eq = candidate_slot_eq
+                                boosted_entry_slip = b_entry
+                        except Exception:
+                            pass
+                if (
+                    cfg.slow_payback_slot_scale < 1.0
+                    and opp.payback_hours is not None
+                    and opp.payback_hours > cfg.fast_payback_hours
+                ):
+                    slot_eq *= max(0.25, cfg.slow_payback_slot_scale)
+                col_bonus_apr = (
+                    cfg.default_lst_collateral_apr_pct * cap_eff
+                    if (cfg.enable_yield_bearing_collateral and opp.base_symbol in ("HYPE", "FEUSD"))
+                    else 0.0
+                )
+                opp_total_net_apr = opp.net_deposit_apr_pct + col_bonus_apr
+                overflow_only_cap: float | None = None
+                if opp_total_net_apr < hurdle_apr:
+                    # When idle HLP sweep is enabled and HLP reserve capacity is already saturated,
+                    # excess cash above (hot_buffer + remaining_hlp_room) earns 0.0% — deploy that
+                    # overflow into eligible positive-carry slots without pulling capital out of HLP.
+                    if cfg.enable_idle_hlp_sweep and cfg.require_hlp_hurdle:
+                        hot_buf_cur = cur_equity * max(cfg.min_cash_buffer_share, cfg.idle_sweep_hot_cash_share)
+                        max_hlp_cur = cur_equity * max(cfg.hlp_reserve_share, cfg.idle_sweep_max_hlp_share)
+                        rem_hlp_room = max(0.0, max_hlp_cur - hlp_usd)
+                        overflow_cash = max(0.0, (free_cash - hot_buf_cur) - rem_hlp_room)
+                        if overflow_cash < slot_eq * 0.5:
+                            continue
+                        overflow_only_cap = overflow_cash
+                    else:
+                        continue
+
                 if cfg.require_7d_funding_stability and http_client is not None:
                     if opp.base_symbol not in stability_cache:
                         stability_cache[opp.base_symbol] = fetch_7d_funding_stability(
@@ -1480,28 +1572,21 @@ def run_spot_perp_paper_tick(
                         if med_7d < cfg.min_7d_median_apr_pct or pos_7d < cfg.min_7d_positive_share_pct:
                             continue
 
-                slot_eq = cfg.slot_equity_usd
-                if opp.is_proxy_hedge:
-                    slot_eq *= cfg.proxy_slot_scale
-                if opp.only_isolated:
-                    slot_eq *= cfg.isolated_slot_scale
-                if (
-                    cfg.slow_payback_slot_scale < 1.0
-                    and opp.payback_hours is not None
-                    and opp.payback_hours > cfg.fast_payback_hours
-                ):
-                    slot_eq *= max(0.25, cfg.slow_payback_slot_scale)
-
                 available_to_deploy = max(0.0, free_cash - min_free_cash)
+                if overflow_only_cap is not None:
+                    available_to_deploy = min(available_to_deploy, overflow_only_cap)
                 if available_to_deploy < slot_eq * 0.5:
+                    if overflow_only_cap is not None:
+                        continue
                     break
                 alloc_eq = min(slot_eq, available_to_deploy)
-
-                eff_lev_open = resolve_tier_perp_leverage(opp.asset_tier, cfg, max_leverage=opp.max_leverage)
-                cap_eff = eff_lev_open / (eff_lev_open + 1.0)
                 notional = alloc_eq * cap_eff
                 perp_margin = alloc_eq - notional
-                entry_slip = float(opp.entry_l2_slip_bps) if opp.entry_l2_slip_bps is not None else 3.0
+                entry_slip = (
+                    float(boosted_entry_slip)
+                    if boosted_entry_slip is not None
+                    else (float(opp.entry_l2_slip_bps) if opp.entry_l2_slip_bps is not None else 3.0)
+                )
                 entry_cost = notional * (cfg.one_way_fee_bps + entry_slip) / 1e4
                 if perp_margin <= entry_cost:
                     continue
@@ -1581,6 +1666,12 @@ def run_spot_perp_paper_tick(
                     "cum_cost_usd": round(entry_cost, 4),
                     "cum_funding_usd": 0.0,
                     "cum_basis_mtm_usd": 0.0,
+                    "cum_collateral_yield_usd": 0.0,
+                    "collateral_apr_pct": (
+                        round(cfg.default_lst_collateral_apr_pct, 2)
+                        if (cfg.enable_yield_bearing_collateral and opp.base_symbol in ("HYPE", "FEUSD"))
+                        else 0.0
+                    ),
                     "net_pnl_usd": round(-entry_cost, 4),
                     "hours_held": 0.0,
                     "opened_ms": ts_ms,

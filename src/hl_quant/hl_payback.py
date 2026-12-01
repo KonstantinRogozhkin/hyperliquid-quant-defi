@@ -1174,6 +1174,7 @@ def build_payback_payload(
     sp_hlp_apr = _sf((sp_state or {}).get("hlp_apr_pct"), 0.0)
     sp_fund = _sf((sp_state or {}).get("cum_funding_usd"), 0.0)
     sp_hlp_yield = _sf((sp_state or {}).get("cum_hlp_yield_usd"), 0.0)
+    sp_col_yield = _sf((sp_state or {}).get("cum_collateral_yield_usd"), 0.0)
     sp_basis = _sf((sp_state or {}).get("cum_basis_mtm_usd"), 0.0)
     sp_costs = abs(_sf((sp_state or {}).get("cum_costs_usd"), 0.0))
     sp_pos_list = _extract_positions_list((sp_state or {}).get("positions"))
@@ -1198,10 +1199,12 @@ def build_payback_payload(
         stored_exit = _sf(p.get("est_exit_cost_usd"), 0.0)
         est_exit_c = stored_exit if stored_exit > 0 else (perp_ntl + spot_ntl) * 0.00045
         tot_c = entry_c + est_exit_c
-        earned_c = _sf(p.get("cum_funding_usd"), 0.0)
+        col_apr_p = _sf(p.get("collateral_apr_pct"), 0.0)
+        earned_c = _sf(p.get("cum_funding_usd"), 0.0) + _sf(p.get("cum_collateral_yield_usd"), 0.0)
         b_mtm = _sf(p.get("cum_basis_mtm_usd"), 0.0)
         net_p = _sf(p.get("net_pnl_usd"), earned_c + b_mtm - entry_c)
-        d_carry = perp_ntl * (live_apr / 100.0) / 365.0
+        d_carry = (perp_ntl * (live_apr / 100.0) + spot_ntl * (col_apr_p / 100.0)) / 365.0
+        eff_live_apr = live_apr + (col_apr_p * (spot_ntl / perp_ntl) if perp_ntl > 0 else col_apr_p)
         sp_pair_daily += d_carry
         sp_exit_cost += est_exit_c
         sp_active_ntl += perp_ntl + spot_ntl
@@ -1225,7 +1228,7 @@ def build_payback_payload(
                 "payback_pct": round(pb_pct, 1),
                 "carry_payback_pct": carry_pb,
                 "carry_per_day_usd": round(d_carry, 2),
-                "live_apr_pct": round(live_apr, 2),
+                "live_apr_pct": round(eff_live_apr, 2),
                 "eta_breakeven_hours": eta_h,
                 "status_code": "in_profit" if rem_usd <= 0.001 else ("recovering" if eta_h is not None else "churn_exceeds_carry"),
                 "status_en": "Paid back" if rem_usd <= 0.001 else (f"~{eta_h:.0f}h left" if eta_h is not None else "Negative funding"),
@@ -1269,7 +1272,7 @@ def build_payback_payload(
         current_equity_usd=sp_eq,
         sunk_entry_fees_usd=sp_costs,
         est_exit_cost_usd=sp_exit_cost,
-        earned_carry_usd=sp_fund + sp_hlp_yield,
+        earned_carry_usd=sp_fund + sp_hlp_yield + sp_col_yield,
         basis_mtm_usd=sp_basis,
         gross_carry_per_day_usd=sp_gross_daily,
         mgmt_fee_per_day_usd=0.0,

@@ -1042,8 +1042,9 @@ def compute_autopilot_target_weights(
             if room <= 1e-6:
                 break
             dep_f = max(0.0, min(1.0, _f(sleeves.get(n, {}).get("deployed_frac"), 1.0)))
-            if dep_f < cfg.idle_sleeve_max_deployed_frac and final[n] > 0.05:
-                sweep_w = min(room, final[n] * (1.0 - dep_f) * cfg.idle_sleeve_sweep_fraction, final[n] - 0.05)
+            min_retained = max(0.01, final[n] * dep_f)
+            if dep_f < cfg.idle_sleeve_max_deployed_frac and final[n] > min_retained:
+                sweep_w = min(room, final[n] * (1.0 - dep_f) * cfg.idle_sleeve_sweep_fraction, final[n] - min_retained)
                 if sweep_w > 0.005:
                     final[n] -= sweep_w
                     if cfg.enable_idle_sleeve_hlp_sweep and final["hlp_savings_reserve"] < cfg.max_hlp_reserve_weight:

@@ -179,7 +179,9 @@ def run_hlp_delta_hedge_tick(
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
-    hlp_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve"))
+    direct_hlp_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve"))
+    consolidated_hlp_alloc = _f(((ap_st.get("risk_telemetry") or {}).get("venue_breakdown_usd") or {}).get("HyperCore HLP Vault"))
+    hlp_alloc = max(direct_hlp_alloc, consolidated_hlp_alloc)
 
     child_addrs: list[str] = []
     if clearinghouse_state is None:

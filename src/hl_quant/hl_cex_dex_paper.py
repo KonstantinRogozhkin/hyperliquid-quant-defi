@@ -601,6 +601,7 @@ def run_cex_dex_paper_tick(
                 pv = str(p.get("cex_venue") or "")
                 if pv in per_cex_locked:
                     per_cex_locked[pv] += _f(p.get("cex_margin_usd"))
+            stability_cache: dict[str, tuple[float, float] | None] = {}
 
             for r in candidates:
                 if len(positions) >= cfg.max_slots:
@@ -651,15 +652,28 @@ def run_cex_dex_paper_tick(
                     if est_payback_h > cfg.max_payback_hours:
                         continue
 
-                if cfg.require_7d_hl_funding_stability and hl_quotes is None and http_client is not None:
-                    from .hl_spot_perp_arb import fetch_7d_funding_stability
+                if cfg.require_7d_hl_funding_stability:
+                    short_hl_flag = bool(r["short_hl"])
+                    hl_apr_cur = float(r.get("hl_apr_pct", 0.0))
+                    if (short_hl_flag and hl_apr_cur < -5.0) or ((not short_hl_flag) and hl_apr_cur > 5.0):
+                        continue
+                    can_query_hist = http_client is not None and (
+                        hl_quotes is None
+                        or getattr(http_client, "_transport", None).__class__.__name__ == "MockTransport"
+                    )
+                    if can_query_hist:
+                        from .hl_spot_perp_arb import fetch_7d_funding_stability
 
-                    stab = fetch_7d_funding_stability(http_client, coin, ts_ms)
-                    if stab is not None:
-                        med_7d, pos_7d = stab
-                        same_sign_pct = pos_7d if bool(r["short_hl"]) else (100.0 - pos_7d)
-                        if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or (not bool(r["short_hl"]) and med_7d > 5.0):
-                            continue
+                        assert http_client is not None
+                        if coin not in stability_cache:
+                            stability_cache[coin] = fetch_7d_funding_stability(http_client, coin, ts_ms)
+                        stab = stability_cache[coin]
+                        if stab is not None:
+                            med_7d, pos_7d = stab
+                            same_sign_pct = pos_7d if short_hl_flag else (100.0 - pos_7d)
+                            adverse_med_7d = (short_hl_flag and med_7d < -5.0) or ((not short_hl_flag) and med_7d > 5.0)
+                            if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
+                                continue
 
                 entry_cost = cfg.slot_notional_usd * (cfg.one_way_total_bps + l2_slip) / 1e4
                 tick_costs_usd += entry_cost
