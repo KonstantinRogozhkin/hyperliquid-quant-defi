@@ -63,7 +63,12 @@ def advance_streak(
     if not qualifies:
         return {"n": 0, "first_ms": 0, "last_inc_ms": 0}
     spacing_ms = int(max(0.0, min_spacing_hours) * MS_PER_HOUR)
-    gap_h = max_gap_hours if max_gap_hours is not None else max(MIN_GAP_HOURS, GAP_SPACING_MULTIPLE * min_spacing_hours)
+    if max_gap_hours is not None:
+        gap_h = max_gap_hours
+    elif min_spacing_hours < 1.0:
+        gap_h = max(2.0, GAP_SPACING_MULTIPLE * min_spacing_hours)
+    else:
+        gap_h = max(MIN_GAP_HOURS, GAP_SPACING_MULTIPLE * min_spacing_hours)
     gap_ms = int(max(0.0, gap_h) * MS_PER_HOUR)
     if cur["n"] <= 0 or (cur["last_inc_ms"] > 0 and gap_ms > 0 and now_ms - cur["last_inc_ms"] > gap_ms):
         return {"n": 1, "first_ms": now_ms, "last_inc_ms": now_ms}

@@ -193,8 +193,8 @@ def test_mm_paper_queue_online_adverse_feedback_widens_toxic_coin_spread(tmp_pat
     t0 = 1_796_100_000_000
     px = 70.0
     for i in range(10):
-        # Repeated +15 bps adverse sweeps every 30s -> triggers adverse fills and negative realized markout
-        px *= 1.0015 if i > 0 else 1.0
+        # Alternating +15 / -15 bps adverse sweeps every 30s -> triggers adverse fills without hitting 1-sided inventory cap
+        px *= 1.0015 if (i > 0 and i % 2 == 1) else (1.0 / 1.0015 if i > 0 else 1.0)
         snap = {"HYPE": ([(px * 0.9999, 50.0)], [(px * 1.0001, 50.0)])}
         res = mm.run_mm_paper_queue_tick(tmp_path, coins=("HYPE",), snapshots=snap, now_ms=t0 + i * 30_000)
 

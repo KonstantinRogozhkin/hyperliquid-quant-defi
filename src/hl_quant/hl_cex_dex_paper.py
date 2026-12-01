@@ -107,6 +107,8 @@ class CexDexPaperConfig:
     switch_max_payback_hours: float = 24.0
     premium_contradiction_bps: float = 25.0
     enforce_cex_settlement_clock: bool = False
+    min_other_oi_usd: float = 0.0  # Optional OI floor on CEX leg (CLI sets 2_000_000.0)
+    min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
 
     @property
     def one_way_hl_bps(self) -> float:
@@ -138,6 +140,7 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         st.setdefault("nav_guard_pending_ms", None)
         st.setdefault("nav_guard_pending_ret_pct", None)
         st.setdefault("last_clamped_ms", 0)
+        st.setdefault("last_risk_check_ms", 0)
         st.setdefault("free_cash_usd", float(st.get("equity_usd", cfg.starting_capital_usd)))
         return st
     return {
@@ -150,6 +153,7 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
         "last_tick_ms": 0,
+        "last_risk_check_ms": 0,
         "last_clamped_ms": 0,
         "positions": {},
         "spread_streaks": {},
@@ -219,21 +223,38 @@ def run_cex_dex_paper_tick(
     state = _load_or_init_state(state_path, cfg)
 
     prev_ms = int(state.get("last_tick_ms", 0) or 0)
+    prev_risk_ms = int(state.get("last_risk_check_ms", 0) or 0)
     last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
-    same_prev_hour = prev_ms > 0 and (
-        ts_ms <= prev_ms
-        or (ts_ms // 3_600_000) == (prev_ms // 3_600_000)
-        or (ts_ms - prev_ms) < 60_000
-    )
-    same_clamped_hour = (
-        bool(state.get("nav_guard_pending_ms"))
-        and last_clamped_ms > 0
-        and (
-            ts_ms <= last_clamped_ms
-            or (ts_ms // 3_600_000) == (last_clamped_ms // 3_600_000)
-            or (ts_ms - last_clamped_ms) < 60_000
+    if exit_only:
+        same_prev_hour = prev_risk_ms > 0 and (ts_ms <= prev_risk_ms or (ts_ms - prev_risk_ms) < 600_000)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < 600_000)
         )
-    )
+    elif int(cfg.min_tick_interval_ms) > 0:
+        min_iv = int(cfg.min_tick_interval_ms)
+        same_prev_hour = prev_ms > 0 and (ts_ms <= prev_ms or (ts_ms - prev_ms) < min_iv)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < min_iv)
+        )
+    else:
+        same_prev_hour = prev_ms > 0 and (
+            ts_ms <= prev_ms
+            or (ts_ms // 3_600_000) == (prev_ms // 3_600_000)
+            or (ts_ms - prev_ms) < 60_000
+        )
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (
+                ts_ms <= last_clamped_ms
+                or (ts_ms // 3_600_000) == (last_clamped_ms // 3_600_000)
+                or (ts_ms - last_clamped_ms) < 60_000
+            )
+        )
     if same_prev_hour or same_clamped_hour:
         return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
 
@@ -311,6 +332,7 @@ def run_cex_dex_paper_tick(
                     "cex_mark_px": cq.mark_px,
                     "hl_vol_usd": hl_q.day_vol_usd,
                     "cex_vol_usd": cq.day_vol_usd,
+                    "other_oi_usd": float(getattr(cq, "oi_usd", 0.0) or 0.0),
                 }
                 candidates.append(row)
                 pair_by_key[(coin, v)] = row
@@ -521,11 +543,11 @@ def run_cex_dex_paper_tick(
                     est_exit_chk = _f(pos.get("est_exit_cost_usd")) or (leg_ntl_chk * (cfg.one_way_total_bps + 2.0) / 1e4)
                     paid_back_now = bool(pos.get("payback_achieved"))
                     bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_apr)) / 100.0) * (8.0 / cds.HOURS_PER_YEAR)
-                    bleed_allows_pre_payback_exit = (
-                        cfg.payback_bleed_exit_cost_ratio <= 0.0
-                        or paid_back_now
-                        or hours_held >= cfg.min_hold_hours_before_soft_exit
-                        or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * est_exit_chk
+                    payback_lock_ok = paid_back_now or cfg.payback_bleed_exit_cost_ratio <= 0.0
+                    bleed_override = (
+                        cfg.payback_bleed_exit_cost_ratio > 0.0
+                        and live_apr < 0.0
+                        and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
                     )
                     if live_apr <= cfg.emergency_flip_apr_pct:
                         exit_reason = f"hard_flip({live_apr:+.1f}%)"
@@ -536,10 +558,7 @@ def run_cex_dex_paper_tick(
                             now_ms=ts_ms,
                             min_spacing_hours=cfg.min_streak_spacing_hours,
                         )
-                        if (
-                            streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
-                            and bleed_allows_pre_payback_exit
-                        ):
+                        if streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks):
                             exit_reason = f"hard_flip({live_apr:+.1f}%)"
                     elif live_apr < cfg.exit_apr_pct:
                         pos.pop("hard_flip_streak", None)
@@ -555,9 +574,9 @@ def run_cex_dex_paper_tick(
                                 if cfg.exit_apr_pct <= 0.0
                                 else max(1, cfg.exit_confirm_ticks)
                             )
-                            if (
-                                streak_count(pos["low_apr_streak"]) >= req_low_ticks
-                                and hours_held >= cfg.min_hold_hours_before_soft_exit
+                            if streak_count(pos["low_apr_streak"]) >= req_low_ticks and (
+                                (payback_lock_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
+                                or bleed_override
                             ):
                                 exit_reason = f"carry_decay({live_apr:+.1f}%)"
                     else:
@@ -656,7 +675,7 @@ def run_cex_dex_paper_tick(
                 if pv in per_cex_locked:
                     per_cex_locked[pv] += _f(p.get("cex_margin_usd"))
             stability_cache: dict[str, tuple[float, float] | None] = {}
-            cex_open_window_ok = (not cfg.enforce_cex_settlement_clock) or (hrs_to_cex_settle <= 3.5)
+            cex_open_window_ok = (not cfg.enforce_cex_settlement_clock) or (hrs_to_cex_settle <= 3.75)
             has_paid_back_slot = (not defer_soft_cex_exit) and any(
                 bool(p.get("payback_achieved")) and not p.get("split_margin_leg_liquidated")
                 for p in positions.values()
@@ -669,6 +688,10 @@ def run_cex_dex_paper_tick(
                 v = r["cex_venue"]
                 if coin in positions or coin in closed_this_tick:
                     continue
+                if cfg.min_other_oi_usd > 0.0:
+                    oth_oi = _f(r.get("other_oi_usd"))
+                    if oth_oi > 0.0 and oth_oi < cfg.min_other_oi_usd:
+                        continue
                 s_key = f"{coin}@{v}:{'short_hl' if r['short_hl'] else 'long_hl'}"
                 ewma_apr = float(ewma_apr_by_key.get(s_key, float(r["spread_apr_pct"])))
                 if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
@@ -864,7 +887,8 @@ def run_cex_dex_paper_tick(
                 "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
                 "cum_basis_mtm_usd": round(_f(state.get("cum_basis_mtm_usd")) + tick_basis_mtm_usd, 4),
                 "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
-                "last_tick_ms": ts_ms if not nav_guard_triggered else prev_ms,
+                "last_tick_ms": prev_ms if (nav_guard_triggered or exit_only) else ts_ms,
+                "last_risk_check_ms": (prev_risk_ms if nav_guard_triggered else ts_ms) if exit_only else prev_risk_ms,
                 "last_clamped_ms": ts_ms if nav_guard_triggered else 0,
                 "observed_at_utc": obs_utc,
                 "positions": positions,

@@ -41,6 +41,10 @@ def main(
     min_negative_exit_ticks: int = typer.Option(2, help="Consecutive negative-APR ticks required before exit"),
     max_payback_hours: float = typer.Option(24.0, help="Reject slow-payback pairs (> N hours)"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),
+    min_leg_oi_usd: float = typer.Option(2_000_000.0, help="Minimum OI floor per builder leg (USD)"),
+    require_growth_mode: bool = typer.Option(True, help="Only enter pairs where both legs are in Growth Mode"),
+    use_taker_fees: bool = typer.Option(False, help="Use taker fees instead of 0.30 bps Growth Mode maker fees"),
+    basis_mean_reversion_weight: float = typer.Option(0.25, help="Weight on favorable mark-capped basis in ranking"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
@@ -60,6 +64,12 @@ def main(
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
         credit_entry_basis_in_breakeven=False,
         funding_mean_reversion_discount=0.35,
+        min_leg_oi_usd=min_leg_oi_usd,
+        require_growth_mode=require_growth_mode,
+        use_taker_fees=use_taker_fees,
+        basis_mean_reversion_weight=basis_mean_reversion_weight,
+        min_streak_spacing_hours=0.40,
+        min_tick_interval_ms=1_200_000,
     )
     with httpx.Client(timeout=25.0) as client:
         res = hp.run_hip3_paper_tick(

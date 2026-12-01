@@ -37,7 +37,8 @@ def main(
     payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
     require_7d_hl_funding_stability: bool = typer.Option(True, help="Require trailing 7d same-sign HL funding stability"),
     use_hl_maker_fee: bool = typer.Option(True, help="Price HL leg at passive ALO 1.5 bps + CEX taker hedge"),
-    enforce_cex_settlement_clock: bool = typer.Option(True, help="Prefer opens <= 3.5h before 8h CEX settlement and defer soft exits <= 1.5h before"),
+    enforce_cex_settlement_clock: bool = typer.Option(True, help="Prefer opens <= 4.0h before 8h CEX settlement and defer soft exits <= 1.5h before"),
+    min_other_oi_usd: float = typer.Option(2_000_000.0, help="Minimum OI floor on CEX leg (USD)"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     dry_run: bool = typer.Option(False, help="Run against temp directory without modifying live ledger"),
 ) -> None:
@@ -61,6 +62,9 @@ def main(
         require_7d_hl_funding_stability=require_7d_hl_funding_stability,
         use_hl_maker_fee=use_hl_maker_fee,
         enforce_cex_settlement_clock=enforce_cex_settlement_clock,
+        min_other_oi_usd=min_other_oi_usd,
+        min_streak_spacing_hours=0.40,
+        min_tick_interval_ms=1_200_000,
     )
     with httpx.Client(timeout=20.0) as client:
         res = cdp.run_cex_dex_paper_tick(client, state_dir=target_dir, cfg=cfg, exit_only=exit_only)

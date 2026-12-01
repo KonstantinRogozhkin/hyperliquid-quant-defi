@@ -62,6 +62,8 @@ def main(
     min_persistence_ticks: int = typer.Option(2, help="Consecutive ticks >= entry_apr_pct before opening pure carry"),
     enable_extended: bool = typer.Option(True, help="Include Extended perp DEX alongside Lighter"),
     enable_basis_carry_combo: bool = typer.Option(True, help="Enable H1 Basis+Carry immediate entry mode"),
+    min_other_oi_usd: float = typer.Option(2_000_000.0, help="Minimum OI floor on other DEX leg (USD)"),
+    use_hl_maker_fee: bool = typer.Option(True, help="Price HL leg at passive ALO 1.5 bps maker fee"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -88,6 +90,10 @@ def main(
         require_7d_hl_funding_stability=True,
         credit_entry_basis_in_breakeven=False,
         funding_mean_reversion_discount=0.35,
+        min_other_oi_usd=min_other_oi_usd,
+        use_hl_maker_fee=use_hl_maker_fee,
+        min_streak_spacing_hours=0.40,
+        min_tick_interval_ms=1_200_000,
     )
     with httpx.Client(timeout=20.0) as client:
         res = cdp.run_cross_dex_paper_tick(client, state_dir=state_dir, cfg=cfg, exit_only=exit_only)

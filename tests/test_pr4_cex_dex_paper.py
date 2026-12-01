@@ -135,3 +135,67 @@ def test_cex_dex_paper_enforces_25pct_venue_cap_and_cash_conservation(tmp_path: 
     jobs = {j.name: j for j in sched.build_job_specs()}
     assert "cex_dex_paper" in jobs
     assert jobs["cex_dex_paper"].readonly is True
+
+
+def test_cex_dex_risk_monitor_oi_floor_settlement_4h_and_pre_payback_lock(tmp_path: Path):
+    from dataclasses import replace
+    from datetime import datetime, timezone
+
+    # 20:15 UTC -> 3.75h to 00:00 UTC (<= 4.0h window)
+    t_open = int(datetime(2026, 11, 24, 20, 15, tzinfo=timezone.utc).timestamp() * 1000)
+
+    hl_q = {
+        "BTC": _q("hyperliquid", "BTC", "BTC", 100.0, 28.0),
+        "LOWOI": _q("hyperliquid", "LOWOI", "LOWOI", 100.0, 40.0),
+    }
+    cex_q = {
+        "okx": {
+            "BTC": replace(_q("okx", "BTC", "BTC-USDT-SWAP", 100.0, 2.0), oi_usd=10_000_000.0),
+            "LOWOI": replace(_q("okx", "LOWOI", "LOWOI-USDT-SWAP", 100.0, 2.0), oi_usd=500_000.0),
+        },
+        "bybit": {},
+        "binance": {},
+    }
+    cfg = cxdp.CexDexPaperConfig(
+        min_persistence_ticks=2,
+        min_streak_spacing_hours=0.40,
+        min_tick_interval_ms=1_200_000,
+        min_other_oi_usd=2_000_000.0,
+        enforce_cex_settlement_clock=True,
+        payback_bleed_exit_cost_ratio=0.35,
+        min_hold_hours_before_soft_exit=4.0,
+        exit_apr_pct=5.0,
+        hard_flip_apr_pct=-10.0,
+        exit_confirm_ticks=1,
+        min_negative_exit_ticks=1,
+    )
+    d = tmp_path / "cex_dex"
+    r1 = cxdp.run_cex_dex_paper_tick(
+        state_dir=d, cfg=cfg, now_ms=t_open, hl_quotes=hl_q, cex_quotes_by_venue=cex_q,
+        book_fetcher=lambda v, s, c="": _book(100.0),
+    )
+    assert r1["state"]["last_tick_ms"] == t_open
+
+    # exit_only at +15m does not starve full tick at +30m
+    r_risk = cxdp.run_cex_dex_paper_tick(
+        state_dir=d, cfg=cfg, now_ms=t_open + 900_000, hl_quotes=hl_q, cex_quotes_by_venue=cex_q,
+        book_fetcher=lambda v, s, c="": _book(100.0), exit_only=True,
+    )
+    assert r_risk["state"]["last_tick_ms"] == t_open
+    assert r_risk["state"]["last_risk_check_ms"] == t_open + 900_000
+
+    # Full tick at +30m (20:45 UTC, hrs_to_cex_settle=3.25 <= 4.0) opens BTC and rejects LOWOI
+    r2 = cxdp.run_cex_dex_paper_tick(
+        state_dir=d, cfg=cfg, now_ms=t_open + 1_800_000, hl_quotes=hl_q, cex_quotes_by_venue=cex_q,
+        book_fetcher=lambda v, s, c="": _book(100.0),
+    )
+    assert "BTC" in r2["state"]["positions"]
+    assert "LOWOI" not in r2["state"]["positions"]
+
+    # At +5h (> 4h min_hold), soft decay (1% < 5%) must NOT close pre-payback
+    hl_decay = {"BTC": _q("hyperliquid", "BTC", "BTC", 100.0, 3.0)}
+    r3 = cxdp.run_cex_dex_paper_tick(
+        state_dir=d, cfg=cfg, now_ms=t_open + 5 * 3_600_000, hl_quotes=hl_decay, cex_quotes_by_venue=cex_q,
+        book_fetcher=lambda v, s, c="": _book(100.0),
+    )
+    assert "BTC" in r3["state"]["positions"]

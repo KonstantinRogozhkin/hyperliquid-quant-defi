@@ -250,3 +250,98 @@ def test_cross_dex_h1_combo_enforces_venue_fee_floor_and_exits_on_negative_fundi
         )
         assert r_stop["state"]["positions"] == {}
         assert r_stop["trades"][0]["action"] == "CLOSE"
+
+
+def test_cross_dex_risk_monitor_does_not_starve_full_tick_and_subhourly_spacing(tmp_path: Path):
+    def fake_book(dex: str, sym: str):
+        return ([(2.9997, 10_000.0)], [(3.0003, 10_000.0)])
+
+    t0 = 1_795_700_000_000
+    cfg = cdp.CrossDexPaperConfig(
+        min_persistence_ticks=2,
+        min_streak_spacing_hours=0.40,
+        min_tick_interval_ms=1_200_000,
+        enable_basis_carry_combo=False,
+        max_breakeven_hours=240.0,
+    )
+    hl_q = {"NEAR": _q("hyperliquid", "NEAR", 3.0000, 45.0)}
+    ext_q = {"NEAR": _q("extended", "NEAR", 3.0000, 0.0)}
+
+    with httpx.Client() as client:
+        r1 = cdp.run_cross_dex_paper_tick(
+            client, state_dir=tmp_path, cfg=cfg, now_ms=t0,
+            hl_quotes=hl_q, lighter_quotes={}, extended_quotes=ext_q, book_fetcher=fake_book,
+        )
+        assert r1["state"]["last_tick_ms"] == t0
+        assert r1["state"]["positions"] == {}
+
+        # Risk monitor (exit_only=True) at +15m must NOT overwrite last_tick_ms
+        r_risk = cdp.run_cross_dex_paper_tick(
+            client, state_dir=tmp_path, cfg=cfg, now_ms=t0 + 900_000,
+            hl_quotes=hl_q, lighter_quotes={}, extended_quotes=ext_q, book_fetcher=fake_book, exit_only=True,
+        )
+        assert r_risk["status"] == "ok"
+        assert r_risk["state"]["last_tick_ms"] == t0
+        assert r_risk["state"]["last_risk_check_ms"] == t0 + 900_000
+
+        # Duplicate exit_only within 10m is skipped
+        r_risk_dup = cdp.run_cross_dex_paper_tick(
+            client, state_dir=tmp_path, cfg=cfg, now_ms=t0 + 1_200_000,
+            hl_quotes=hl_q, lighter_quotes={}, extended_quotes=ext_q, book_fetcher=fake_book, exit_only=True,
+        )
+        assert r_risk_dup["status"] == "duplicate_hour_skipped"
+
+        # Full tick at +30m (>= 20m after t0 and >= 0.40h spacing) is NOT starved and opens NEAR
+        r2 = cdp.run_cross_dex_paper_tick(
+            client, state_dir=tmp_path, cfg=cfg, now_ms=t0 + 1_800_000,
+            hl_quotes=hl_q, lighter_quotes={}, extended_quotes=ext_q, book_fetcher=fake_book,
+        )
+        assert r2["status"] == "ok"
+        assert "NEAR" in r2["state"]["positions"]
+
+
+def test_cross_dex_oi_floor_hl_maker_and_pre_payback_soft_exit_lock(tmp_path: Path):
+    from dataclasses import replace
+
+    def fake_book(dex: str, sym: str):
+        return ([(2.9997, 10_000.0)], [(3.0003, 10_000.0)])
+
+    t0 = 1_795_700_000_000
+    base_ext = _q("extended", "NEAR", 3.0000, 0.0)
+    low_oi_ext = {"NEAR": replace(base_ext, oi_usd=500_000.0)}
+    high_oi_ext = {"NEAR": replace(base_ext, oi_usd=5_000_000.0)}
+    hl_q = {"NEAR": _q("hyperliquid", "NEAR", 3.0000, 45.0)}
+
+    cfg = cdp.CrossDexPaperConfig(
+        min_persistence_ticks=1,
+        min_other_oi_usd=2_000_000.0,
+        use_hl_maker_fee=True,
+        payback_bleed_exit_cost_ratio=0.35,
+        min_hold_hours_before_soft_exit=4.0,
+        exit_apr_pct=5.0,
+        hard_flip_apr_pct=-8.0,
+        max_breakeven_hours=240.0,
+    )
+    with httpx.Client() as client:
+        r_low = cdp.run_cross_dex_paper_tick(
+            client, state_dir=tmp_path / "low_oi", cfg=cfg, now_ms=t0,
+            hl_quotes=hl_q, lighter_quotes={}, extended_quotes=low_oi_ext, book_fetcher=fake_book,
+        )
+        assert r_low["state"]["positions"] == {}
+        assert r_low["gated_stats"]["skipped_oi"] >= 1
+
+        # High OI opens with HL maker fee (1.5 bps + extended 2.0 + bridge 1.5 = 5.0 bps < taker 8.0 bps)
+        r_open = cdp.run_cross_dex_paper_tick(
+            client, state_dir=tmp_path / "lock", cfg=cfg, now_ms=t0,
+            hl_quotes=hl_q, lighter_quotes={}, extended_quotes=high_oi_ext, book_fetcher=fake_book,
+        )
+        assert "NEAR" in r_open["state"]["positions"]
+        assert r_open["state"]["positions"]["NEAR"]["payback_achieved"] is False
+
+        # At +5h (> min_hold_hours_before_soft_exit=4h), positive low APR (1% < 5%) must NOT soft-exit pre-payback
+        r_hold = cdp.run_cross_dex_paper_tick(
+            client, state_dir=tmp_path / "lock", cfg=cfg, now_ms=t0 + 5 * 3_600_000,
+            hl_quotes={"NEAR": _q("hyperliquid", "NEAR", 3.0000, 1.0)},
+            lighter_quotes={}, extended_quotes=high_oi_ext, book_fetcher=fake_book,
+        )
+        assert "NEAR" in r_hold["state"]["positions"]

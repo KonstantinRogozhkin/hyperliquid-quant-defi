@@ -111,6 +111,7 @@ def _load_targets(
     *,
     signal_source: str | None = None,
     stat_arb_state_json: Path | None = None,
+    spot_perp_state_json: Path | None = None,
 ) -> dict[str, float]:
     try:
         return ex.resolve_executor_target_weights(
@@ -118,6 +119,7 @@ def _load_targets(
             targets_str,
             signal_source=signal_source,
             stat_arb_state_json=stat_arb_state_json,
+            spot_perp_state_json=spot_perp_state_json,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -128,11 +130,15 @@ def main(
     state_json: Path | None = typer.Option(None, help="Metamodel paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)"),
     signal_source: str | None = typer.Option(
         None,
-        help="Target signal source: 'stat_arb' (default when state exists) or 'metamodel' (or HL_TESTNET_SIGNAL_SOURCE)",
+        help="Target signal source: 'stat_arb', 'spot_perp', 'spot_perp+stat_arb', or 'metamodel' (or HL_TESTNET_SIGNAL_SOURCE)",
     ),
     stat_arb_state_json: Path | None = typer.Option(
         None,
         help="Stat-Arb paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)",
+    ),
+    spot_perp_state_json: Path | None = typer.Option(
+        None,
+        help="Spot-Perp paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)",
     ),
     allow_coins: str | None = typer.Option(
         None,
@@ -173,6 +179,30 @@ def main(
         None,
         help="Passive ALO price collar (%) around oracle on reduce-only closes when margin is healthy (default: HL_TESTNET_MAX_EXIT_COLLAR_PCT or 3.0)",
     ),
+    max_abs_funding_apr_pct: float | None = typer.Option(
+        None,
+        help="Max |funding APR %| allowed for new entries (default: HL_TESTNET_MAX_ABS_FUNDING_APR_PCT or 150.0; 0 disables)",
+    ),
+    max_abs_premium_bps: float | None = typer.Option(
+        None,
+        help="Max |mark-oracle premium bps| allowed for new entries (default: HL_TESTNET_MAX_ABS_PREMIUM_BPS or 25.0; 0 disables)",
+    ),
+    min_entry_day_vol_usd: float | None = typer.Option(
+        None,
+        help="Min 24h notional volume (USD) required for new entries (default: HL_TESTNET_MIN_ENTRY_DAY_VOL_USD or 15000000.0; 0 disables)",
+    ),
+    min_entry_oi_usd: float | None = typer.Option(
+        None,
+        help="Min open interest (USD) required for new entries (default: HL_TESTNET_MIN_ENTRY_OI_USD or 15000000.0; 0 disables)",
+    ),
+    max_coin_unrealized_loss_pct_equity: float | None = typer.Option(
+        None,
+        help="Per-coin unrealized loss stop-loss (% of equity; default: HL_TESTNET_MAX_COIN_UNREALIZED_LOSS_PCT_EQUITY or 1.0; 0 disables)",
+    ),
+    max_post_trade_net_delta_pct: float | None = typer.Option(
+        None,
+        help="Max post-trade net delta (% of perp equity) in EXEC-10 gate (default: HL_TESTNET_MAX_POST_TRADE_NET_DELTA_PCT or 3.0)",
+    ),
     neutralize_net: bool = typer.Option(True, help="Re-center HL weights to dollar-neutral for single-venue Testnet"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
     audit_log: Path | None = typer.Option(
@@ -207,11 +237,15 @@ def main(
     eff_stat_arb_json = (
         stat_arb_state_json if stat_arb_state_json is not None else (paper_root / "hl_stat_arb_paper/state.json")
     )
+    eff_spot_perp_json = (
+        spot_perp_state_json if spot_perp_state_json is not None else (paper_root / "hl_spot_perp_arb/state.json")
+    )
     target_weights = _load_targets(
         eff_state_json,
         targets,
         signal_source=signal_source,
         stat_arb_state_json=eff_stat_arb_json,
+        spot_perp_state_json=eff_spot_perp_json,
     )
     raw_allow = allow_coins if allow_coins is not None else os.getenv("HL_TESTNET_ALLOW_COINS", "")
     if not raw_allow.strip():
@@ -253,6 +287,36 @@ def main(
         if max_exit_oracle_collar_pct is not None
         else _env_float("HL_TESTNET_MAX_EXIT_COLLAR_PCT", 3.0)
     )
+    eff_max_fund_apr = (
+        max_abs_funding_apr_pct
+        if max_abs_funding_apr_pct is not None
+        else _env_float("HL_TESTNET_MAX_ABS_FUNDING_APR_PCT", 150.0)
+    )
+    eff_max_prem_bps = (
+        max_abs_premium_bps
+        if max_abs_premium_bps is not None
+        else _env_float("HL_TESTNET_MAX_ABS_PREMIUM_BPS", 25.0)
+    )
+    eff_min_day_vol = (
+        min_entry_day_vol_usd
+        if min_entry_day_vol_usd is not None
+        else _env_float("HL_TESTNET_MIN_ENTRY_DAY_VOL_USD", 15_000_000.0)
+    )
+    eff_min_oi = (
+        min_entry_oi_usd
+        if min_entry_oi_usd is not None
+        else _env_float("HL_TESTNET_MIN_ENTRY_OI_USD", 15_000_000.0)
+    )
+    eff_coin_sl_pct = (
+        max_coin_unrealized_loss_pct_equity
+        if max_coin_unrealized_loss_pct_equity is not None
+        else _env_float("HL_TESTNET_MAX_COIN_UNREALIZED_LOSS_PCT_EQUITY", 1.0)
+    )
+    eff_net_delta_pct = (
+        max_post_trade_net_delta_pct
+        if max_post_trade_net_delta_pct is not None
+        else _env_float("HL_TESTNET_MAX_POST_TRADE_NET_DELTA_PCT", 3.0)
+    )
 
     limits = ex.RiskLimits(
         max_child_usd=eff_max_child_usd,
@@ -266,6 +330,12 @@ def main(
         max_entry_oracle_dev_pct=eff_oracle_dev_pct,
         max_alt_coin_weight=eff_alt_weight,
         max_exit_oracle_collar_pct=eff_exit_collar_pct,
+        max_abs_funding_apr_pct=eff_max_fund_apr,
+        max_abs_premium_bps=eff_max_prem_bps,
+        min_entry_day_vol_usd=eff_min_day_vol,
+        min_entry_oi_usd=eff_min_oi,
+        max_coin_unrealized_loss_pct_equity=eff_coin_sl_pct,
+        max_post_trade_net_delta_pct=eff_net_delta_pct,
     )
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)
@@ -465,6 +535,7 @@ def main(
         capital_base_usd=capital_base,
         book_depth_usd=book_depth_usd,
         blocked_entry_coins=h6_blocked,
+        asset_ctxs=asset_ctxs,
     )
     leg_reconciliation: dict[str, object] | None = None
     has_paired_targets = any(w > 1e-9 for w in valid_targets.values()) and any(

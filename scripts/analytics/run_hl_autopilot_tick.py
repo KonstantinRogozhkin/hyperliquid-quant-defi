@@ -29,16 +29,20 @@ def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
     state_dir: Path | None = typer.Option(None, help="Override autopilot output directory (defaults to <data_root>/hl_autopilot)"),
     rebalance_deadband_pct: float = typer.Option(6.5, help="Weight drift deadband (%) required before rebalancing"),
-    min_rebalance_interval_hours: float = typer.Option(96.0, help="Minimum hours between non-breach deadband rebalances"),
+    min_rebalance_interval_hours: float = typer.Option(72.0, help="Minimum hours between non-breach deadband rebalances"),
     max_rebalance_payback_days: float = typer.Option(7.0, help="Max days for expected carry uplift to recover fee-charging rebalance cost"),
     min_risk_parity_days: float = typer.Option(30.0, help="Minimum calendar days of sleeve history before switching from prior to risk-parity"),
     max_yield_stack_weight: float = typer.Option(0.12, help="Max controlled HyperEVM Yield Stack weight from idle treasury cash"),
     enable_idle_sleeve_hlp_sweep: bool = typer.Option(True, help="Sweep undeployed sleeve cash into HLP (up to 10% cap) + Tier-0 Lending"),
     enable_idle_sleeve_lending_sweep: bool = typer.Option(True, help="Sweep undeployed flat-sleeve cash into Tier-0 Lending (Morpho/Felix)"),
     idle_sleeve_sweep_fraction: float = typer.Option(0.90, help="Fraction of undeployed sleeve cash swept into reserves"),
-    idle_sleeve_max_deployed_frac: float = typer.Option(0.50, help="Sweep undeployed cash from sleeves with deployed_frac < threshold"),
+    idle_sleeve_max_deployed_frac: float = typer.Option(1.0, help="Sweep undeployed cash from sleeves with deployed_frac < threshold"),
+    sweep_all_idle_cash: bool = typer.Option(True, help="Sweep all undeployed (1 - deployed_frac) child-sleeve cash into instant reserves"),
     max_idle_reserve_weight: float = typer.Option(0.80, help="Max total reserve weight when sweeping idle sleeve cash"),
-    enforce_readiness_caps: bool = typer.Option(False, help="Enforce 6-axis Readiness Score tier caps (Observation 0%, Sandbox 10%, Curated Core 35%)"),
+    enforce_readiness_caps: bool = typer.Option(True, help="Enforce 6-axis Readiness Score tier caps (Observation 0%, Sandbox 10%, Curated Core 35%)"),
+    cta_short_min_ann_vol: float = typer.Option(0.35, help="Minimum annualized vol required to confirm Crisis-CTA short entries"),
+    cta_short_confirm_z: float = typer.Option(-0.5, help="Max TSMOM z-score required to confirm Crisis-CTA short entries"),
+    cta_short_trailing_stop_pct: float = typer.Option(4.0, help="Per-leg trailing stop (%) from trough to exit Crisis-CTA shorts"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = ap.AutopilotConfig(
@@ -51,8 +55,12 @@ def main(
         enable_idle_sleeve_lending_sweep=enable_idle_sleeve_lending_sweep,
         idle_sleeve_sweep_fraction=idle_sleeve_sweep_fraction,
         idle_sleeve_max_deployed_frac=idle_sleeve_max_deployed_frac,
+        sweep_all_idle_cash=sweep_all_idle_cash,
         max_idle_reserve_weight=max_idle_reserve_weight,
         enforce_readiness_caps=enforce_readiness_caps,
+        cta_short_min_ann_vol=cta_short_min_ann_vol,
+        cta_short_confirm_z=cta_short_confirm_z,
+        cta_short_trailing_stop_pct=cta_short_trailing_stop_pct,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:

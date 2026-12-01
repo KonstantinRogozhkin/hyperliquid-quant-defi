@@ -30,6 +30,9 @@ class AssetCtx:
     mark_px: float
     oracle_px: float
     funding_apr_pct: float
+    premium_bps: float = 0.0
+    day_ntl_vlm_usd: float = 0.0
+    open_interest_usd: float = 0.0
 
 
 def _pos_float(raw: Any) -> float | None:
@@ -38,6 +41,14 @@ def _pos_float(raw: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) and x > 0 else None
+
+
+def _finite_float(raw: Any, default: float = 0.0) -> float:
+    try:
+        x = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
 
 
 def parse_asset_ctxs(payload: Any) -> dict[str, AssetCtx]:
@@ -54,14 +65,17 @@ def parse_asset_ctxs(payload: Any) -> dict[str, AssetCtx]:
         oracle = _pos_float(ctx.get("oraclePx"))
         if not coin or mark is None or oracle is None:
             continue
-        try:
-            funding = float(ctx.get("funding", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            funding = 0.0
+        funding = _finite_float(ctx.get("funding"), 0.0)
+        premium = _finite_float(ctx.get("premium"), 0.0)
+        day_ntl_vlm = max(0.0, _finite_float(ctx.get("dayNtlVlm"), 0.0))
+        open_interest = max(0.0, _finite_float(ctx.get("openInterest"), 0.0))
         out[coin] = AssetCtx(
             mark_px=mark,
             oracle_px=oracle,
-            funding_apr_pct=funding * 24.0 * 365.0 * 100.0 if math.isfinite(funding) else 0.0,
+            funding_apr_pct=funding * 24.0 * 365.0 * 100.0,
+            premium_bps=premium * 1e4,
+            day_ntl_vlm_usd=day_ntl_vlm,
+            open_interest_usd=open_interest * mark,
         )
     return out
 

@@ -26,27 +26,30 @@ OKX_SWAP_TICKERS_URL = "https://www.okx.com/api/v5/market/tickers?instType=SWAP"
 
 def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")) -> dict[str, float]:
     """Fetch live Binance Futures (or OKX Swap fallback) BBO mids in a single fast REST call."""
-    sym_to_coin = {mm.binance_futures_symbol(c): c for c in coins}
-    try:
-        resp = client.get(BINANCE_BOOK_TICKER_URL, timeout=4.0)
-        if resp.status_code == 200 and isinstance(resp.json(), list):
-            out: dict[str, float] = {}
-            for row in resp.json():
-                if not isinstance(row, dict):
-                    continue
-                coin = sym_to_coin.get(str(row.get("symbol") or ""))
-                if not coin:
-                    continue
-                bid = float(row.get("bidPrice") or 0.0)
-                ask = float(row.get("askPrice") or 0.0)
-                if bid > 0.0 and ask > 0.0 and math.isfinite(bid) and math.isfinite(ask):
-                    out[coin] = 0.5 * (bid + ask)
-            if out:
-                return out
-    except Exception:
-        pass
+    sym_to_coin = {sym: c for c in coins if (sym := mm.binance_futures_symbol(c)) is not None}
+    if sym_to_coin:
+        try:
+            resp = client.get(BINANCE_BOOK_TICKER_URL, timeout=4.0)
+            if resp.status_code == 200 and isinstance(resp.json(), list):
+                out: dict[str, float] = {}
+                for row in resp.json():
+                    if not isinstance(row, dict):
+                        continue
+                    coin = sym_to_coin.get(str(row.get("symbol") or ""))
+                    if not coin:
+                        continue
+                    bid = float(row.get("bidPrice") or 0.0)
+                    ask = float(row.get("askPrice") or 0.0)
+                    if bid > 0.0 and ask > 0.0 and math.isfinite(bid) and math.isfinite(ask):
+                        out[coin] = 0.5 * (bid + ask)
+                if out:
+                    return out
+        except Exception:
+            pass
 
-    okx_to_coin = {f"{c.upper()}-USDT-SWAP": c for c in coins}
+    okx_to_coin = {f"{c.upper()}-USDT-SWAP": c for c in coins if ":" not in c}
+    if not okx_to_coin:
+        return {}
     try:
         resp = client.get(OKX_SWAP_TICKERS_URL, timeout=4.0)
         if resp.status_code == 200 and isinstance(resp.json(), dict):
@@ -119,24 +122,46 @@ def load_liq_cascade_biases(data_root: Path) -> dict[str, float]:
 def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
     out_subdir: str = typer.Option("hl_mm_paper_queue", help="Output subdirectory under data_root"),
+    coins: str = typer.Option(
+        "BTC,ETH,SOL,HYPE",
+        "--coins",
+        envvar="HL_MM_COINS",
+        help="Comma-separated Hyperliquid coins (supports HIP-3 dex:SYMBOL tickers)",
+    ),
     hip3_growth_mode: bool = typer.Option(
         False,
         "--hip3-growth-mode/--no-hip3-growth-mode",
         envvar="HL_MM_HIP3_GROWTH_MODE",
         help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier",
     ),
+    max_calibration_age_hours: float = typer.Option(
+        3.0,
+        "--max-calibration-age-hours",
+        envvar="HL_MM_MAX_CALIBRATION_AGE_HOURS",
+        help="Maximum calibration.json age in hours before marking calibration_stale",
+    ),
 ) -> None:
-    params = mm.ASParams(hip3_growth_mode=hip3_growth_mode)
+    coin_tuple = tuple(c.strip() for c in coins.split(",") if c.strip())
+    if not coin_tuple:
+        raise typer.BadParameter("coins must be non-empty")
+    params = mm.ASParams(
+        hip3_growth_mode=hip3_growth_mode,
+        max_quoting_half_spread_bps=8.0,
+        paper_adverse_pause_bps=-5.0,
+        lead_pull_bps=1.5,
+    )
     liq_biases = load_liq_cascade_biases(data_root)
     with httpx.Client(timeout=15.0) as client:
-        cex_mids = fetch_cex_bbo_mids(client)
+        cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
         res = mm.run_mm_paper_queue_tick(
             data_root,
             client=client,
+            coins=coin_tuple,
             out_subdir=out_subdir,
             params=params,
             cex_mids=cex_mids or None,
             liq_cascade_biases=liq_biases or None,
+            max_calibration_age_hours=max_calibration_age_hours,
         )
     typer.echo(json.dumps({"equity_usd": res.get("equity_usd"), "coins": len(res.get("summaries") or {})}))
 

@@ -204,3 +204,66 @@ def test_hip3_paper_oracle_guard_isolated_half_sizing_and_external_streak(tmp_pa
     assert r_no_iso["state"]["positions"] == {}
     assert r_no_iso["gated_stats"]["skipped_isolated"] == 1
     assert r_no_iso["gated_stats"]["skipped_oracle"] == 1
+
+
+def test_hip3_growth_mode_oi_floor_basis_ranking_and_pre_payback_lock(tmp_path: Path):
+    from dataclasses import replace
+
+    def fake_book(sym: str):
+        if sym == "io:BASIS":
+            return ([(100.19, 200.0)], [(100.21, 200.0)])
+        return ([(99.98, 200.0)], [(100.02, 200.0)])
+
+    t0 = 1_795_700_000_000
+    mkts = [
+        # STD: not growth mode -> skipped when require_growth_mode=True
+        _mkt("io", "STD", 100.0, 90.0, growth_mode=False),
+        _mkt("xyz", "STD", 100.0, 10.0, growth_mode=True),
+        # LOWOI: growth mode but oi_usd=500k < 2M -> skipped when min_leg_oi_usd=2M
+        replace(_mkt("io", "LOWOI", 100.0, 90.0, growth_mode=True), oi_usd=500_000.0),
+        _mkt("xyz", "LOWOI", 100.0, 10.0, growth_mode=True),
+        # FLAT: 40% spread, 0 bps basis
+        _mkt("io", "FLAT", 100.0, 50.0, growth_mode=True),
+        _mkt("xyz", "FLAT", 100.0, 10.0, growth_mode=True),
+        # BASIS: 38% spread, +20 bps favorable mark basis -> 38 + 0.25*20 = 43 > 40 -> wins max_slots=1!
+        _mkt("io", "BASIS", 100.20, 48.0, oracle=100.0, growth_mode=True),
+        _mkt("xyz", "BASIS", 100.00, 10.0, oracle=100.0, growth_mode=True),
+    ]
+    cfg = hp.Hip3PaperConfig(
+        max_slots=1,
+        min_clean_streak=2,
+        min_streak_spacing_hours=0.40,
+        min_tick_interval_ms=1_200_000,
+        require_growth_mode=True,
+        min_leg_oi_usd=2_000_000.0,
+        basis_mean_reversion_weight=0.25,
+        use_taker_fees=False,
+        block_off_hours_entries=False,
+        payback_bleed_exit_cost_ratio=0.35,
+        min_hold_hours_before_soft_exit=4.0,
+        exit_apr_pct=5.0,
+        hard_flip_apr_pct=-8.0,
+        exit_confirm_ticks=1,
+        min_negative_exit_ticks=1,
+    )
+    d = tmp_path / "hip3"
+    r1 = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t0, markets=mkts, book_fetcher=fake_book)
+    assert r1["gated_stats"]["skipped_growth_mode"] == 1
+    assert r1["gated_stats"]["skipped_oi"] == 1
+
+    # exit_only at +15m does not starve full tick at +30m
+    r_risk = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t0 + 900_000, markets=mkts, book_fetcher=fake_book, exit_only=True)
+    assert r_risk["state"]["last_tick_ms"] == t0
+    assert r_risk["state"]["last_risk_check_ms"] == t0 + 900_000
+
+    r2 = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t0 + 1_800_000, markets=mkts, book_fetcher=fake_book)
+    assert list(r2["state"]["positions"].keys()) == ["BASIS"]
+    assert r2["state"]["positions"]["BASIS"]["payback_achieved"] is False
+
+    # Soft decay at +5h (> 4h min_hold) is blocked while not payback_achieved
+    mkts_decay = [
+        _mkt("io", "BASIS", 100.20, 12.0, oracle=100.0, growth_mode=True),
+        _mkt("xyz", "BASIS", 100.00, 10.0, oracle=100.0, growth_mode=True),
+    ]
+    r3 = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t0 + 5 * 3_600_000, markets=mkts_decay, book_fetcher=fake_book)
+    assert "BASIS" in r3["state"]["positions"]

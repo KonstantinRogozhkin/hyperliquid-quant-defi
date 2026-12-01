@@ -110,6 +110,7 @@ class HyperEVMChainHealth:
     usdt0_per_usdc: float = 1.0
     usdt0_peg_discount_bps: float = 0.0
     stable_peg_source: str = ""
+    usdt0_discount_actionable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +158,7 @@ class SpotPerpBasisRow:
     spot_day_vol_usd: float
     perp_oi_usd: float
     strategy_hint: str
+    est_reverse_carry_net_apr_pct: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,7 +343,7 @@ def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM
         l1_block = 0
 
     usdt0_per_usdc, _, peg_src = fetch_stable_peg_usdt0_per_usdc(client, rpc_url=rpc_url)
-    peg_disc_bps = (usdt0_per_usdc - 1.0) * 1e4
+    peg_disc_bps = round((usdt0_per_usdc - 1.0) * 1e4, 2)
 
     return HyperEVMChainHealth(
         chain_id=int(str(chain_hex), 16),
@@ -350,8 +352,9 @@ def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM
         rpc_latency_ms=round(dt_ms, 1),
         l1_block_number=l1_block,
         usdt0_per_usdc=round(usdt0_per_usdc, 6),
-        usdt0_peg_discount_bps=round(peg_disc_bps, 2),
+        usdt0_peg_discount_bps=peg_disc_bps,
         stable_peg_source=peg_src,
+        usdt0_discount_actionable=bool(peg_disc_bps >= 5.0),
     )
 
 
@@ -533,6 +536,7 @@ def compute_spot_perp_basis(
     spots: dict[str, dict[str, Any]],
     *,
     min_spot_day_vol_usd: float = MIN_BASIS_SPOT_DAY_VOL_USD,
+    default_borrow_apr_pct: float = 5.0,
 ) -> list[SpotPerpBasisRow]:
     """Match HyperCore spot markets to their perpetuals and rank Cash-and-Carry opportunities."""
     out: list[SpotPerpBasisRow] = []
@@ -559,6 +563,7 @@ def compute_spot_perp_basis(
             hint = HINT_REVERSE_CARRY
         else:
             hint = HINT_NEUTRAL
+        est_rev_net = round(-fund_apr - default_borrow_apr_pct, 2) if hint == HINT_REVERSE_CARRY else None
         out.append(
             SpotPerpBasisRow(
                 spot_token=sp_sym,
@@ -571,6 +576,7 @@ def compute_spot_perp_basis(
                 spot_day_vol_usd=round(float(sp["day_vol_usd"]), 2),
                 perp_oi_usd=round(float(p["oi_usd"]), 2),
                 strategy_hint=hint,
+                est_reverse_carry_net_apr_pct=est_rev_net,
             )
         )
     out.sort(key=lambda r: (-r.spot_day_vol_usd, -abs(r.funding_apr_pct)))

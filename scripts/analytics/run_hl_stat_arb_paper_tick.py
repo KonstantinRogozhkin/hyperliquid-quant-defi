@@ -36,6 +36,8 @@ def main(
     max_adverse_funding_apr_pct: float = typer.Option(10.0, help="Max annualized net adverse funding drag (% APR)"),
     time_stop_half_life_mult: float = typer.Option(2.5, help="Exit if hours_held > mult * entry_half_life_hours"),
     one_way_cost_bps: float = typer.Option(2.0, help="One-way execution cost bps (passive HyperCore ALO 1.5 bps + slip)"),
+    max_slots: int = typer.Option(6, help="Maximum concurrent Stat-Arb pair slots"),
+    slot_equity_frac: float = typer.Option(0.12, help="Per-slot equity fraction (> 0 overrides fixed slot_notional_usd)"),
 ) -> None:
     cfg = sa.StatArbPaperConfig(
         max_entry_z=max_entry_z,
@@ -51,6 +53,8 @@ def main(
         max_adverse_funding_apr_pct=max_adverse_funding_apr_pct,
         time_stop_half_life_mult=time_stop_half_life_mult,
         one_way_cost_bps=one_way_cost_bps,
+        max_slots=max_slots,
+        slot_equity_frac=slot_equity_frac,
     )
     with httpx.Client(timeout=20.0) as client:
         res = sa.run_stat_arb_paper_tick(client, state_dir=state_dir, cfg=cfg)

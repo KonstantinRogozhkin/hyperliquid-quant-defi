@@ -37,6 +37,7 @@ class AssetSpec:
     max_leverage: int
     only_isolated: bool = False
     margin_mode: str = "normal"
+    growth_mode: bool = False
 
 
 LIQUID_MAJOR_COINS = frozenset({"BTC", "ETH", "SOL", "HYPE"})
@@ -117,6 +118,15 @@ class RiskLimits:
     max_exit_oracle_collar_pct: float = 3.0
     # Denylisted coins that must never be opened (reduce-only unwinds of existing positions remain allowed).
     blocked_coins: tuple[str, ...] = ()
+    # Toxic-asset pre-trade entry filters (0 disables each individual filter).
+    max_abs_funding_apr_pct: float = 0.0
+    max_abs_premium_bps: float = 0.0
+    min_entry_day_vol_usd: float = 0.0
+    min_entry_oi_usd: float = 0.0
+    # Per-coin unrealized loss stop-loss as % of account equity (0 disables).
+    max_coin_unrealized_loss_pct_equity: float = 0.0
+    # Pre-trade neutrality gate (EXEC-10): max post-trade net delta as % of perp equity.
+    max_post_trade_net_delta_pct: float = 10.0
 
     def coin_weight_cap(self, coin: str) -> float:
         base_cap = float(self.max_single_coin_weight)
@@ -342,12 +352,15 @@ def fetch_testnet_meta(client: httpx.Client) -> dict[str, AssetSpec]:
         if name:
             margin_mode = str(item.get("marginMode") or ("onlyIsolated" if item.get("onlyIsolated") else "normal"))
             only_isolated = bool(item.get("onlyIsolated", False) or margin_mode in {"strictIsolated", "noCross", "onlyIsolated"})
+            raw_gm = item.get("growthMode")
+            growth_mode = raw_gm is True or str(raw_gm or "").strip().lower() in {"enabled", "true", "1"}
             out[name] = AssetSpec(
                 coin=name,
                 sz_decimals=int(item.get("szDecimals", 2)),
                 max_leverage=int(item.get("maxLeverage", 10)),
                 only_isolated=only_isolated,
                 margin_mode=margin_mode,
+                growth_mode=growth_mode,
             )
     return out
 
@@ -2039,6 +2052,49 @@ def thin_book_blocked_coins(
     return out
 
 
+def toxic_asset_blocked_coins(
+    coins: Iterable[str],
+    asset_ctxs: dict[str, Any] | None,
+    limits: RiskLimits,
+    *,
+    funding_apr_by_coin: dict[str, float] | None = None,
+) -> set[str]:
+    """Coins whose funding, premium, 24h volume, or OI breach toxic-asset entry thresholds."""
+    out: set[str] = set()
+    max_fund = float(limits.max_abs_funding_apr_pct or 0.0)
+    max_prem = float(limits.max_abs_premium_bps or 0.0)
+    min_vol = float(limits.min_entry_day_vol_usd or 0.0)
+    min_oi = float(limits.min_entry_oi_usd or 0.0)
+    if max_fund <= 0.0 and max_prem <= 0.0 and min_vol <= 0.0 and min_oi <= 0.0:
+        return out
+    ctxs = asset_ctxs or {}
+    f_map = funding_apr_by_coin or {}
+    for coin in coins:
+        ctx = ctxs.get(coin)
+        if max_fund > 0.0:
+            raw_f = f_map.get(coin)
+            if raw_f is None and ctx is not None:
+                raw_f = ctx.get("funding_apr_pct") if isinstance(ctx, dict) else getattr(ctx, "funding_apr_pct", None)
+            if raw_f is not None and math.isfinite(float(raw_f)) and abs(float(raw_f)) > max_fund:
+                out.add(coin)
+                continue
+        if ctx is None:
+            continue
+        prem = ctx.get("premium_bps") if isinstance(ctx, dict) else getattr(ctx, "premium_bps", None)
+        if max_prem > 0.0 and prem is not None and math.isfinite(float(prem)) and abs(float(prem)) > max_prem:
+            out.add(coin)
+            continue
+        vol = ctx.get("day_ntl_vlm_usd") if isinstance(ctx, dict) else getattr(ctx, "day_ntl_vlm_usd", None)
+        if min_vol > 0.0 and vol is not None and math.isfinite(float(vol)) and float(vol) < min_vol:
+            out.add(coin)
+            continue
+        oi = ctx.get("open_interest_usd") if isinstance(ctx, dict) else getattr(ctx, "open_interest_usd", None)
+        if min_oi > 0.0 and oi is not None and math.isfinite(float(oi)) and float(oi) < min_oi:
+            out.add(coin)
+            continue
+    return out
+
+
 def _accepted_notional_usd(orders: list[PlannedOrder], records: list[dict[str, Any]]) -> float:
     return round(sum(o.notional_usd for o, r in zip(orders, records, strict=False) if _order_record_succeeded(r)), 2)
 
@@ -2122,6 +2178,7 @@ def execute_rebalance_cycle(
     subaccount_address: str | None = None,
     blocked_entry_coins: set[str] | None = None,
     sibling_open_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None = None,
+    asset_ctxs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -2157,6 +2214,18 @@ def execute_rebalance_cycle(
         if o.get("oid") is not None and safe_int(o.get("oid")) in foreign_oids
     }
     foreign = {c for c in (set(foreign_coins or ()) | foreign_order_coins) if c}
+    coin_stop_loss_triggered: list[str] = []
+    eff_target_weights = dict(target_weights)
+    if limits.max_coin_unrealized_loss_pct_equity > 0.0 and float(account.equity_usd) > 0.0:
+        loss_limit_usd = (float(limits.max_coin_unrealized_loss_pct_equity) / 100.0) * float(account.equity_usd)
+        for c_pos, szi_pos in account.positions_sz.items():
+            if abs(float(szi_pos or 0.0)) <= 1e-12 or c_pos in foreign:
+                continue
+            upnl = float(account.position_unrealized_pnl_usd.get(c_pos, 0.0) or 0.0)
+            if upnl < -loss_limit_usd:
+                coin_stop_loss_triggered.append(c_pos)
+                eff_target_weights[c_pos] = 0.0
+    coin_stop_loss_triggered.sort()
     skipped_unquoted = sorted(set(skipped_unquoted_coins or []))
     # Open positions on coins we cannot quote (whether dropped from targets or already target=0)
     # are unmanaged: neither rebalanced nor closable by the ALO planner. Surface all of them.
@@ -2168,7 +2237,7 @@ def execute_rebalance_cycle(
     }
     violations = check_kill_switch(
         account,
-        target_weights,
+        eff_target_weights,
         bbo,
         limits,
         high_water_mark_usd=hwm,
@@ -2192,7 +2261,7 @@ def execute_rebalance_cycle(
         },
         "target_weights": {
             str(c): round(float(w), 6)
-            for c, w in sorted(target_weights.items())
+            for c, w in sorted(eff_target_weights.items())
             if abs(float(w or 0.0)) > 1e-9
         },
     }
@@ -2215,7 +2284,7 @@ def execute_rebalance_cycle(
     if (violations and account_risk) or cancel_unmanaged_orders:
         orders_to_cancel = list(account.open_orders)
     else:
-        managed_coins = (set(target_weights.keys()) | set(account.positions_sz.keys()) | set(skipped_unquoted)) - foreign
+        managed_coins = (set(eff_target_weights.keys()) | set(account.positions_sz.keys()) | set(skipped_unquoted)) - foreign
         orders_to_cancel = [
             o
             for o in account.open_orders
@@ -2236,7 +2305,7 @@ def execute_rebalance_cycle(
     healthy_margin_for_collar = free_pct_for_collar >= limits.min_free_margin_pct
     est_entry_notional_by_coin: dict[str, float] = {}
     if perp_eq_for_collar > 0:
-        for c_t, w_t in target_weights.items():
+        for c_t, w_t in eff_target_weights.items():
             if c_t not in bbo:
                 continue
             mid_t = 0.5 * (bbo[c_t][0] + bbo[c_t][1])
@@ -2252,13 +2321,19 @@ def execute_rebalance_cycle(
         book_depth_usd=book_depth_usd,
         order_notional_by_coin=est_entry_notional_by_coin,
     )
+    toxic_blocked = toxic_asset_blocked_coins(
+        set(eff_target_weights) | set(bbo),
+        asset_ctxs,
+        limits,
+        funding_apr_by_coin=funding_apr_by_coin,
+    )
     extra_entry_blocked = {str(c) for c in (blocked_entry_coins or set()) if c}
     extra_upper = {c.upper() for c in extra_entry_blocked} | {
         str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()
     }
-    extra_entry_blocked |= {c for c in target_weights if c.upper() in extra_upper}
+    extra_entry_blocked |= {c for c in eff_target_weights if c.upper() in extra_upper}
     extra_entry_blocked |= {c for c in account.positions_sz if c.upper() in extra_upper}
-    entry_blocked = cancel_failed | oracle_blocked | thin_blocked | extra_entry_blocked
+    entry_blocked = cancel_failed | oracle_blocked | thin_blocked | toxic_blocked | extra_entry_blocked
 
     # Track uncancelled open orders by (coin, side) so cancel failures never stack duplicate reduce-only closes.
     uncancelled_by_coin_side: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -2306,7 +2381,7 @@ def execute_rebalance_cycle(
             limits=limits,
             exclude_coins=set() if flatten else foreign,
             # Keep strategy-intended holdings on unquoted coins, except when flattening everything.
-            target_weights={} if flatten else (orphan_target_weights if orphan_target_weights is not None else target_weights),
+            target_weights={} if flatten else (orphan_target_weights if orphan_target_weights is not None else eff_target_weights),
         )
 
     if violations:
@@ -2322,12 +2397,12 @@ def execute_rebalance_cycle(
         if derisk_allowed and account_risk:
             derisk_mode = "flatten" if flatten else "reduce_only"
             if flatten:
-                plan_targets = {c: 0.0 for c in target_weights}
+                plan_targets = {c: 0.0 for c in eff_target_weights}
             else:
                 # 1) Clamp sign reversals to 0 so the closing leg executes without opening the new side.
                 plan_targets = {
                     c: (0.0 if float(account.positions_sz.get(c, 0.0) or 0.0) * float(w) < 0 else float(w))
-                    for c, w in target_weights.items()
+                    for c, w in eff_target_weights.items()
                 }
                 # 2) Enforce single-coin / altcoin cap so a coin_cap violation trims down to coin_weight_cap.
                 plan_targets = {
@@ -2409,6 +2484,8 @@ def execute_rebalance_cycle(
             "cancel_failed_coins": sorted(cancel_failed),
             "oracle_band_blocked_coins": sorted(oracle_blocked),
             "thin_book_blocked_coins": sorted(thin_blocked),
+            "toxic_asset_blocked_coins": sorted(toxic_blocked),
+            "coin_stop_loss_triggered": coin_stop_loss_triggered,
             "high_water_mark_usd": hwm,
             "skipped_unquoted_coins": skipped_unquoted,
             "orphan_positions": orphan_positions,
@@ -2419,7 +2496,7 @@ def execute_rebalance_cycle(
     else:
         planned = plan_rebalance_orders(
             account,
-            target_weights,
+            eff_target_weights,
             meta,
             bbo,
             limits,
@@ -2530,7 +2607,7 @@ def execute_rebalance_cycle(
         # proportionally so we never open large unhedged directional beta.
         unblocked_baseline = plan_rebalance_orders(
             account,
-            target_weights,
+            eff_target_weights,
             meta,
             bbo,
             limits,
@@ -2546,6 +2623,7 @@ def execute_rebalance_cycle(
             | cancel_failed
             | oracle_blocked
             | thin_blocked
+            | toxic_blocked
             | extra_entry_blocked
             | cb_dropped_coins
             | stp_dropped_coins
@@ -2578,7 +2656,10 @@ def execute_rebalance_cycle(
 
             intended_net_usd = cur_net_usd + sum(_signed_order_ntl(o) for o in unblocked_baseline)
             raw_post_net_usd = cur_net_usd + sum(_signed_order_ntl(o) for o in surviving)
-            net_tol = max(abs(intended_net_usd) + float(limits.min_order_usd), 0.10 * perp_eq_cycle)
+            net_tol = max(
+                abs(intended_net_usd) + float(limits.min_order_usd),
+                (max(0.0, float(limits.max_post_trade_net_delta_pct)) / 100.0) * perp_eq_cycle,
+            )
 
             intended_buy_ntl = sum(_order_mid_ntl(o) for o in unblocked_baseline if not o.reduce_only and o.side == "buy")
             intended_sell_ntl = sum(_order_mid_ntl(o) for o in unblocked_baseline if not o.reduce_only and o.side == "sell")
@@ -2783,6 +2864,8 @@ def execute_rebalance_cycle(
             "cancel_failed_coins": sorted(cancel_failed),
             "oracle_band_blocked_coins": sorted(oracle_blocked),
             "thin_book_blocked_coins": sorted(thin_blocked),
+            "toxic_asset_blocked_coins": sorted(toxic_blocked),
+            "coin_stop_loss_triggered": coin_stop_loss_triggered,
             "high_water_mark_usd": hwm,
             "leverage_updates": leverage_updates,
             "blocked_isolated_coins": sorted(blocked_isolated_coins),
@@ -2798,7 +2881,7 @@ def execute_rebalance_cycle(
     # Regulatory & real-time surveillance pre-trade context (47+ jurisdictions algo order audit standard)
     import hashlib as _hashlib
 
-    scoped_bbo_coins = sorted((set(target_weights.keys()) | set(account.positions_sz.keys())) & set(bbo.keys()))[:25]
+    scoped_bbo_coins = sorted((set(eff_target_weights.keys()) | set(account.positions_sz.keys())) & set(bbo.keys()))[:25]
     pre_trade_bbo_meta = {
         c: {
             "bid": round(float(bbo[c][0]), 8),
@@ -3056,14 +3139,35 @@ def stat_arb_state_to_target_weights(stat_arb_state_json: Path) -> dict[str, flo
     return {c: round(v / equity, 6) for c, v in net_usd.items() if abs(v / equity) >= 1e-4}
 
 
+def spot_perp_state_to_target_weights(spot_perp_state_json: Path) -> dict[str, float]:
+    """Build per-coin perp target weights from open Spot-Perp paper carry positions."""
+    if not spot_perp_state_json.is_file():
+        return {}
+    st = json.loads(spot_perp_state_json.read_text(encoding="utf-8"))
+    equity = float(st.get("equity_usd") or 0.0)
+    if equity <= 0.0 or not math.isfinite(equity):
+        return {}
+    net_usd: dict[str, float] = {}
+    for key, pos in (st.get("positions") or {}).items():
+        if not isinstance(pos, dict):
+            continue
+        coin = str(pos.get("base_symbol") or key or "").strip()
+        perp_ntl = abs(float(pos.get("perp_notional_usd") or 0.0))
+        if coin and perp_ntl > 0.0:
+            sign = 1.0 if str(pos.get("direction") or "forward").strip().lower() == "reverse" else -1.0
+            net_usd[coin] = net_usd.get(coin, 0.0) + sign * perp_ntl
+    return {c: round(v / equity, 6) for c, v in net_usd.items() if abs(v / equity) >= 1e-4}
+
+
 def resolve_executor_target_weights(
     state_json: Path | None,
     targets_str: str | None,
     *,
     signal_source: str | None = None,
     stat_arb_state_json: Path | None = None,
+    spot_perp_state_json: Path | None = None,
 ) -> dict[str, float]:
-    """Resolve per-coin executor target weights from explicit CLI override, Stat-Arb pairs, or Metamodel state."""
+    """Resolve per-coin executor target weights from explicit CLI override, Spot-Perp/Stat-Arb, or Metamodel state."""
     if targets_str:
         out: dict[str, float] = {}
         for part in targets_str.split(","):
@@ -3085,6 +3189,23 @@ def resolve_executor_target_weights(
         if stat_arb_state_json is None:
             raise ValueError("stat_arb_state_json is required when signal_source='stat_arb'")
         return stat_arb_state_to_target_weights(stat_arb_state_json)
+
+    if eff_src == "spot_perp":
+        if spot_perp_state_json is None:
+            raise ValueError("spot_perp_state_json is required when signal_source='spot_perp'")
+        return spot_perp_state_to_target_weights(spot_perp_state_json)
+
+    if eff_src in {"spot_perp+stat_arb", "stat_arb+spot_perp"}:
+        if spot_perp_state_json is None and stat_arb_state_json is None:
+            raise ValueError("spot_perp_state_json or stat_arb_state_json is required for composite signal_source")
+        combined: dict[str, float] = {}
+        if spot_perp_state_json is not None:
+            for c, w in spot_perp_state_to_target_weights(spot_perp_state_json).items():
+                combined[c] = combined.get(c, 0.0) + w
+        if stat_arb_state_json is not None:
+            for c, w in stat_arb_state_to_target_weights(stat_arb_state_json).items():
+                combined[c] = combined.get(c, 0.0) + w
+        return {c: round(w, 6) for c, w in combined.items() if abs(w) >= 1e-4}
 
     if state_json is not None and state_json.is_file():
         st = json.loads(state_json.read_text(encoding="utf-8"))
@@ -3171,6 +3292,7 @@ def reconcile_unhedged_leg_imbalance(
     ]
     if managed_open:
         adapter.cancel_all_open_orders(managed_open, fast=True)
+        acct = fetch_account_fn()
 
     bbo_snap = fetch_bbo_fn(managed_coins)
     ref_px = fetch_reference_px_fn() if fetch_reference_px_fn is not None else {}

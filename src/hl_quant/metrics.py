@@ -1525,6 +1525,47 @@ def render_prometheus_metrics(
             beta_btc=mm_q_beta,
         )
 
+    for extra_key, extra_cat in (
+        ("boros_paper", "Rates"),
+        ("micro_alpha_paper", "MicroAlpha"),
+    ):
+        extra_st = overview.get(extra_key)
+        if isinstance(extra_st, dict):
+            es = extra_st.get("summary") if isinstance(extra_st.get("summary"), dict) else extra_st
+            es_eq = _num(es.get("equity_usd"))
+            if es_eq is None:
+                continue
+            es_sc = _num(es.get("starting_capital_usd")) or 50_000.0
+            es_ret = _num(es.get("return_pct"))
+            if es_ret is None:
+                es_ret = round((es_eq - es_sc) / es_sc * 100.0, 4) if es_sc > 0 else 0.0
+            es_pos = es.get("open_positions")
+            if es_pos is None:
+                es_pos = len(extra_st.get("positions") or {})
+            es_lev = _num(es.get("leverage"))
+            if es_lev is None:
+                es_lev = _num(extra_st.get("gross_leverage")) or 0.0
+            _emit_strategy_row(
+                b,
+                strategy=extra_key,
+                category=extra_cat,
+                mode="paper",
+                status_ok=True,
+                equity_usd=es_eq,
+                starting_capital_usd=es_sc,
+                return_pct=es_ret,
+                net_return_pct=es_ret,
+                net_pnl_usd=_num(es.get("net_pnl_usd")) if _num(es.get("net_pnl_usd")) is not None else round(es_eq - es_sc, 2),
+                funding_pnl_usd=_num(es.get("funding_pnl_usd")) if _num(es.get("funding_pnl_usd")) is not None else (_num(extra_st.get("cum_funding_usd")) or 0.0),
+                costs_usd=_num(es.get("costs_usd")) if _num(es.get("costs_usd")) is not None else (_num(extra_st.get("cum_costs_usd")) or 0.0),
+                live_apr_pct=0.0,
+                open_positions=int(es_pos),
+                leverage=es_lev,
+                max_dd_pct=_num(es.get("max_dd_pct")) or 0.0,
+                current_dd_pct=_num(es.get("current_dd_pct")),
+                share_price=_num(es.get("share_price")) or (round(es_eq / es_sc, 6) if es_sc > 0 else 1.0),
+            )
+
     if hlp_apr_val is not None or hlp_tvl_val is not None:
         _emit_strategy_row(
             b,

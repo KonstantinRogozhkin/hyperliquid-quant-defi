@@ -85,6 +85,8 @@ class ASParams:
     vpin_widen_threshold: float = 0.75  # |V_buy - V_sell| / (V_buy + V_sell) trigger for 1.35x toxic spread + explicit cancel
     api_budget_free_buffer_reqs: int = 40  # Initial free requests before adaptive rate-limit throttle engages
     hip3_growth_mode: bool = False  # HIP-3 Growth Mode (-90% fee/volume tier: 0.30 bps maker fee)
+    max_quoting_half_spread_bps: float = 0.0  # Pause quoting if required half-spread exceeds this (0 = disabled)
+    paper_adverse_pause_bps: float = 0.0  # Pause paper quoting if rolling markout <= this after >= 6 fills (CLI sets -5.0)
 
     def effective_maker_fee_bps(self) -> float:
         """Return active maker fee in bps (0.30 bps on HIP-3 Growth Mode, else ``maker_fee_bps``)."""
@@ -767,6 +769,7 @@ def compute_as_quotes(
     rolling_markout_5s_bps: float | None = None,
     tkan_tilt_bps: float = 0.0,
     liq_cascade_bias: float = 0.0,
+    depth_toxicity_bps: float = 0.0,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -853,7 +856,25 @@ def compute_as_quotes(
     eff_maker_fee = params.effective_maker_fee_bps()
     eff_fee_floor = eff_maker_fee + params.min_edge_bps
     fee_floor = eff_fee_floor if (params.hip3_growth_mode and eff_fee_floor <= params.min_half_spread_bps) else max(params.min_half_spread_bps, eff_fee_floor)
+    if depth_toxicity_bps > 0.0 and math.isfinite(depth_toxicity_bps):
+        fee_floor = max(fee_floor, eff_maker_fee + depth_toxicity_bps)
     base_half_spread_bps = min(max(0.5 * total_spread_bps, fee_floor), params.max_half_spread_bps)
+    if params.max_quoting_half_spread_bps > 0.0 and base_half_spread_bps > params.max_quoting_half_spread_bps:
+        return MMQuoteDecision(
+            coin=book.coin,
+            mid_px=book.mid_px,
+            fair_px=fair_px,
+            reservation_px=reservation_px,
+            sigma_tau_bps=sigma_tau_bps,
+            q_norm=q_norm,
+            skew_bps=skew_bps,
+            half_spread_bps=base_half_spread_bps,
+            bid_px=None,
+            bid_sz=0.0,
+            ask_px=None,
+            ask_sz=0.0,
+            halt_reason="wide_spread_adverse_pause",
+        )
 
     use_asym_tox = abs(signed_vpin) > 1e-9 or rolling_markout_5s_bps is not None
     if use_asym_tox:
@@ -951,6 +972,14 @@ def compute_as_quotes(
         elif lead_impulse_bps <= -params.lead_pull_bps and not bid_reduce_only:
             bid_px = None
             bid_sz = 0.0
+
+    # 5. Liquidation cascade one-sided inventory cap
+    if liq_bias <= -0.5 and inv_usd >= 0.0:
+        bid_px = None
+        bid_sz = 0.0
+    elif liq_bias >= 0.5 and inv_usd <= 0.0:
+        ask_px = None
+        ask_sz = 0.0
 
     return MMQuoteDecision(
         coin=book.coin,
@@ -2317,14 +2346,24 @@ def calibrate_as_arrival_intensity(
     non_adv_hit_counts: list[int] = []
     adv_hit_counts: list[int] = []
     toxicity_by_depth_bps: dict[str, float] = {}
+    last_nonzero_tox_bps: float = 0.0
+    zero_hit_tox_keys: list[str] = []
 
     for d in deltas_bps:
         hit_mask = exc >= d
         hits = int(np.sum(hit_mask))
         adv_hits = int(np.sum(hit_mask & adv_mask))
         non_adv_hits = max(0, hits - adv_hits)
-        depth_tox_bps = float(np.mean(np.maximum(0.0, adv_drift[hit_mask]))) if hits > 0 else 0.0
-        toxicity_by_depth_bps[f"{float(d):g}"] = round(depth_tox_bps, 4)
+        key_d = f"{float(d):g}"
+        if hits > 0:
+            depth_tox_bps = float(np.mean(np.maximum(0.0, adv_drift[hit_mask])))
+            if depth_tox_bps > 0.0:
+                last_nonzero_tox_bps = depth_tox_bps
+        else:
+            depth_tox_bps = last_nonzero_tox_bps
+            if last_nonzero_tox_bps <= 0.0:
+                zero_hit_tox_keys.append(key_d)
+        toxicity_by_depth_bps[key_d] = round(depth_tox_bps, 4)
         p_hit = hits / n_trials
         # Haldane-Anscombe (+0.5) keeps zero-hit deltas in the fit instead of dropping them,
         # which biased kappa low (only the near-touch, high-hit deltas survived).
@@ -2419,6 +2458,9 @@ def calibrate_as_arrival_intensity(
         eff_adv_term = round(min(40.0, base_adv_term * (1.0 + 0.5 * adv_share)), 2)
     else:
         eff_adv_term = round(1.0 / kappa, 2)
+
+    for zk in zero_hit_tox_keys:
+        toxicity_by_depth_bps[zk] = round(eff_adv_term, 4)
 
     depth_curve = [
         {**row, "fitted_lambda": round(a_rate * math.exp(-kappa * row["delta_bps"]), 6)}
@@ -2537,8 +2579,10 @@ def sweep_as_parameters_on_l2(
 BINANCE_FUTURES_STREAM_URL = "wss://fstream.binance.com/stream"
 
 
-def binance_futures_symbol(coin: str) -> str:
-    """Map Hyperliquid perp symbol to Binance USD-M Futures symbol (e.g. ``kPEPE`` -> ``1000PEPEUSDT``)."""
+def binance_futures_symbol(coin: str) -> str | None:
+    """Map Hyperliquid perp symbol to Binance USD-M Futures symbol (e.g. ``kPEPE`` -> ``1000PEPEUSDT``), or ``None`` for HIP-3 ``dex:SYMBOL`` tickers."""
+    if ":" in coin:
+        return None
     if len(coin) > 1 and coin.startswith("k") and coin[1].isupper():
         return f"1000{coin[1:].upper()}USDT"
     return f"{coin.upper()}USDT"
@@ -2553,7 +2597,7 @@ async def _binance_lead_reader(
     """Background Binance Futures ``bookTicker`` WS reader with auto-reconnect and ``k*`` mapping."""
     import websockets
 
-    sym_to_coin = {binance_futures_symbol(c): c for c in coins if c}
+    sym_to_coin = {sym: c for c in coins if c and (sym := binance_futures_symbol(c)) is not None}
     if not sym_to_coin:
         return
     streams = "/".join(f"{sym.lower()}@bookTicker" for sym in sym_to_coin)
@@ -4038,6 +4082,7 @@ def run_mm_paper_queue_tick(
     strict_adverse_fills: bool = True,
     cex_mids: dict[str, float] | None = None,
     liq_cascade_biases: dict[str, float] | None = None,
+    max_calibration_age_hours: float = 6.0,
 ) -> dict[str, Any]:
     """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -4104,6 +4149,13 @@ def run_mm_paper_queue_tick(
             cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
             cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
             cal_adverse_cap = float(cal_coin.get("adverse_term_bps") or 0.0) if cal_ok else 1.0
+            cal_obs_ms = int((cal_coin or {}).get("observed_at_ms") or 0)
+            if cal_coin is not None and cal_obs_ms > 0 and ts_ms >= cal_obs_ms:
+                cal_age_min: float | None = round((ts_ms - cal_obs_ms) / 60_000.0, 2)
+                cal_stale = bool(cal_age_min > max_calibration_age_hours * 60.0)
+            else:
+                cal_age_min = None
+                cal_stale = bool(cal_coin is not None)
             prev_s = dict(summaries.get(coin) or {})
 
             # 1. CEX Lead-Lag estimator (persisted rolling basis across 15m ticks)
@@ -4131,28 +4183,11 @@ def run_mm_paper_queue_tick(
                 if (prev_fills_for_widen >= 6 and prev_mk_for_widen < 0.0)
                 else 0.0
             )
-            if lead_active:
-                lead_floor = max(1.0, eff_maker_fee + 0.5 * params.min_edge_bps)
-                depth_rows = (cal_coin or {}).get("depth_curve") or []
-                tight_non_adv = [
-                    float(r["delta_bps"])
-                    for r in depth_rows
-                    if isinstance(r, dict)
-                    and 1.0 <= float(r.get("delta_bps") or 0.0) <= 3.0
-                    and float(r.get("non_adverse_hits") or 0.0) > 0.0
-                ]
-                if tight_non_adv:
-                    eff_cal_min = max(lead_floor, min(3.0, min(tight_non_adv)))
-                elif cal_ok and float((cal_coin or {}).get("kappa_non_adverse_per_bp") or 0.0) > 0.0:
-                    eff_cal_min = max(lead_floor, min(3.0, cal_min_half * 0.6))
-                else:
-                    eff_cal_min = lead_floor
-                half_sp_bps = max(lead_floor, eff_cal_min, book_half_sp_bps) + online_adverse_widen_bps
-            else:
-                eff_cal_min = max(0.0, cal_min_half - max(0.0, params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
-                half_sp_bps = max(base_min_half, eff_cal_min, book_half_sp_bps) + online_adverse_widen_bps
-
-            depth_tox_bps = interpolate_depth_toxicity_bps(half_sp_bps, (cal_coin or {}).get("toxicity_by_depth_bps"))
+            eff_cal_min = max(0.0, cal_min_half - max(0.0, params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
+            min_required_half = max(base_min_half, eff_cal_min + params.min_edge_bps) if cal_ok else base_min_half
+            depth_tox_bps = interpolate_depth_toxicity_bps(min_required_half, (cal_coin or {}).get("toxicity_by_depth_bps"))
+            tox_floor_bps = (eff_maker_fee + depth_tox_bps) if depth_tox_bps > 0.0 else 0.0
+            half_sp_bps = max(min_required_half, book_half_sp_bps, tox_floor_bps) + online_adverse_widen_bps
             coin_liq_bias = float((liq_cascade_biases or {}).get(coin) or 0.0)
             bid_sz1 = float(bids[0][1])
             ask_sz1 = float(asks[0][1])
@@ -4174,7 +4209,7 @@ def run_mm_paper_queue_tick(
                 book_spread_bps=book_half_sp_bps * 2.0,
             )
             prev_inv_usd = float(prev_s.get("inventory_usd") or 0.0)
-            _ = compute_as_quotes(
+            dec = compute_as_quotes(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25),
                 inventory_sz=prev_inv_usd / mid,
@@ -4183,7 +4218,20 @@ def run_mm_paper_queue_tick(
                 lead_impulse_bps=lead_impulse_bps,
                 rolling_markout_5s_bps=prev_s.get("ewma_markout_bps"),
                 liq_cascade_bias=coin_liq_bias,
+                depth_toxicity_bps=depth_tox_bps,
             )
+
+            pause_reason: str | None = None
+            if dec.halt_reason:
+                pause_reason = dec.halt_reason
+            elif params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > params.max_quoting_half_spread_bps:
+                pause_reason = "wide_spread_adverse_pause"
+            elif (
+                params.paper_adverse_pause_bps < 0.0
+                and prev_fills_for_widen >= 6
+                and prev_mk_for_widen <= params.paper_adverse_pause_bps
+            ):
+                pause_reason = f"adverse_markout_pause:{prev_mk_for_widen:.2f}bps<={params.paper_adverse_pause_bps:.2f}bps"
 
             prev_mid = float(prev_s.get("last_mid_px") or mid)
             coin_prev_obs_ms = int(prev_s.get("observed_at_ms") or prev_obs_ms)
@@ -4197,7 +4245,12 @@ def run_mm_paper_queue_tick(
             prev_progress = float(prev_s.get("arrival_progress") or 0.0)
             new_progress = prev_progress
             lead_pulls_delta = 1 if lead_pulled else 0
-            if strict_adverse_fills:
+            if pause_reason is not None:
+                fills_delta = 0
+                adverse_fills_delta = 0
+                non_adverse_fills_delta = 0
+                adverse_cost_bps = 0.0
+            elif strict_adverse_fills:
                 # Lalor & Swishchuk (2026): directional sweeps (>= half_sp_bps) hit ONLY the exposed
                 # quote with p=1.0 (never a fake two-sided spread round-trip), while bounded intra-spread
                 # oscillations earn non-adverse Poisson arrival fills governed by (A_non_adv, kappa_non_adv)
@@ -4243,6 +4296,14 @@ def run_mm_paper_queue_tick(
                     if abs(move_bps) > 0.0
                     else 0.0
                 )
+            if (move_bps < 0.0 and dec.bid_px is None) or (move_bps > 0.0 and dec.ask_px is None):
+                fills_delta = 0
+                adverse_fills_delta = 0
+                non_adverse_fills_delta = 0
+                adverse_cost_bps = 0.0
+            elif (dec.bid_px is None or dec.ask_px is None) and fills_delta > 1:
+                fills_delta = 1
+                non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
             realized_markout_bps = half_sp_bps - eff_maker_fee - adverse_cost_bps
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
             if fills_delta == 0 or (fills_delta == 2 and adverse_fills_delta == 0):
@@ -4304,6 +4365,10 @@ def run_mm_paper_queue_tick(
                 "liq_cascade_bias": round(coin_liq_bias, 4),
                 "maker_fee_bps": round(eff_maker_fee, 4),
                 "hip3_growth_mode": bool(params.hip3_growth_mode),
+                "paused": bool(pause_reason is not None),
+                "halt_reason": pause_reason,
+                "calibration_age_min": cal_age_min,
+                "calibration_stale": cal_stale,
                 "last_mid_px": round(mid, 6),
                 "observed_at_ms": ts_ms,
                 "updated_at_utc": obs_utc,

@@ -45,7 +45,7 @@ CTA_UNIVERSE: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE", "PAXG")
 DEFAULT_BASE_WEIGHTS: dict[str, float] = {
     "spot_perp_paper": 0.30,
     "cross_dex_paper": 0.20,
-    "stat_arb_paper": 0.15,
+    "stat_arb_paper": 0.22,
     "hip3_paper": 0.20,
     "tier0_lending_reserve": 0.10,
     "hlp_savings_reserve": 0.05,
@@ -152,6 +152,7 @@ class AutopilotConfig:
     enable_idle_sleeve_lending_sweep: bool = False
     idle_sleeve_sweep_fraction: float = 0.50
     idle_sleeve_max_deployed_frac: float = 0.50  # Sweep undeployed cash from sleeves with deployed_frac < threshold
+    sweep_all_idle_cash: bool = False  # When True, sweeps all (1 - deployed_frac) child-sleeve idle cash
     max_idle_reserve_weight: float = 0.65
     enforce_readiness_caps: bool = False
     max_mm_sleeve_weight: float = 0.15
@@ -167,6 +168,9 @@ class AutopilotConfig:
     cta_oversold_30d_ret_threshold: float = -0.20
     cta_oversold_short_scale: float = 0.50
     cta_rebound_vol_mult: float = 1.5
+    cta_short_min_ann_vol: float = 0.0  # > 0 requires ann_vol >= threshold to open/hold CTA shorts
+    cta_short_confirm_z: float = 0.0  # < 0 requires tsmom_zscore <= threshold to open/hold CTA shorts
+    cta_short_trailing_stop_pct: float = 0.0  # > 0 exits CTA shorts if price rebounds >= N% from trough
     min_risk_parity_days: float = 0.0  # > 0 requires >= N calendar days of tick history before risk-parity
     max_yield_stack_weight: float = 0.0  # > 0 sweeps idle treasury cash into healthy HyperEVM Yield Stack
     yield_stack_min_apr_pct: float = 5.8
@@ -347,27 +351,44 @@ def compute_crisis_cta_weights(
     prev_weights: dict[str, float] | None = None,
     cfg: AutopilotConfig = AutopilotConfig(),
     funding_apr_by_coin: dict[str, float] | None = None,
+    live_marks: dict[str, float] | None = None,
+    short_troughs: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Compute volatility-targeted low-turnover TSMOM CTA weights with signal deadband & squeeze guard."""
     prev = dict(prev_weights or {})
     fund_map = dict(funding_apr_by_coin or {})
+    marks_map = dict(live_marks or {})
+    troughs_in = dict(short_troughs or {})
     raw_weights: dict[str, float] = {}
     asset_details: dict[str, dict[str, Any]] = {}
+    cur_px_map: dict[str, float] = {}
     n_valid = 0
 
     squeeze_coins: set[str] = set()
     oversold_coins: set[str] = set()
     rebound_coins: set[str] = set()
+    trailing_stop_coins: set[str] = set()
     for coin, closes in sorted(daily_closes.items()):
         if not closes:
             continue
         arr = np.asarray([c for c in closes if math.isfinite(c) and c > 0], dtype=float)
         sig, ann_vol, mean_z = compute_tsmom_signal_with_zscore(closes)
         daily_vol = max(ann_vol / math.sqrt(365.0), 0.005)
+        live_px = _f(marks_map.get(coin))
+        cur_px = live_px if live_px > 0.0 else float(arr[-1])
+        cur_px_map[coin] = cur_px
         ret_30d = ((float(arr[-1]) / float(arr[-31])) - 1.0) if len(arr) > 30 else 0.0
-        ret_3d = math.log(float(arr[-1]) / float(arr[-4])) if len(arr) > 3 else 0.0
+        ret_3d = math.log(cur_px / float(arr[-4])) if len(arr) > 3 else 0.0
         # Per-asset risk-parity contribution scaled toward cta_target_ann_vol
         raw_w = sig * (cfg.cta_target_ann_vol / max(ann_vol, 0.08))
+        short_unconfirmed = False
+        if raw_w < 0.0:
+            if cfg.cta_short_min_ann_vol > 0.0 and ann_vol < cfg.cta_short_min_ann_vol:
+                short_unconfirmed = True
+            if cfg.cta_short_confirm_z != 0.0 and mean_z > cfg.cta_short_confirm_z:
+                short_unconfirmed = True
+            if short_unconfirmed:
+                raw_w = 0.0
         base_coin = coin.split(":", 1)[-1].upper()
         f_apr = fund_map.get(coin, fund_map.get(base_coin))
         squeeze_active = bool(
@@ -383,12 +404,23 @@ def compute_crisis_cta_weights(
             and len(arr) > 3
             and ret_3d > cfg.cta_rebound_vol_mult * daily_vol * math.sqrt(3.0)
         )
+        prev_w_c = float(prev.get(coin, 0.0))
+        prev_trough = _f(troughs_in.get(coin))
+        trough_px = min(prev_trough, cur_px) if prev_trough > 0.0 else cur_px
+        trailing_stop_active = bool(
+            prev_w_c < -1e-9
+            and cfg.cta_short_trailing_stop_pct > 0.0
+            and trough_px > 0.0
+            and ((cur_px / trough_px) - 1.0) * 100.0 >= cfg.cta_short_trailing_stop_pct
+        )
         if squeeze_active:
             squeeze_coins.add(coin)
         if oversold_active:
             oversold_coins.add(coin)
         if rebound_active:
             rebound_coins.add(coin)
+        if trailing_stop_active:
+            trailing_stop_coins.add(coin)
         raw_weights[coin] = raw_w
         asset_details[coin] = {
             "coin": coin,
@@ -396,9 +428,11 @@ def compute_crisis_cta_weights(
             "tsmom_signal": sig,
             "tsmom_zscore": mean_z,
             "ann_vol_pct": round(ann_vol * 100.0, 2),
+            "short_unconfirmed": short_unconfirmed,
             "squeeze_guard_active": squeeze_active,
             "oversold_guard_active": oversold_active,
             "rebound_guard_active": rebound_active,
+            "trailing_stop_guard_active": trailing_stop_active,
         }
         n_valid += 1
 
@@ -428,6 +462,8 @@ def compute_crisis_cta_weights(
         if coin in oversold_coins and w < 0.0:
             w *= oversold_scale
         if coin in rebound_coins and w < 0.0:
+            w = 0.0
+        if coin in trailing_stop_coins and w < 0.0:
             w = 0.0
         target_w[coin] = w
 
@@ -488,11 +524,21 @@ def compute_crisis_cta_weights(
         for pw in [float(prev.get(c, 0.0))]
         if abs(pw if c in unchanged_coins else fw) > 1e-9
     }
+    updated_troughs: dict[str, float] = {}
+    for c, w_out in out_weights.items():
+        if w_out < -1e-9:
+            c_px = cur_px_map.get(c) or _f(marks_map.get(c))
+            prev_t = _f(troughs_in.get(c))
+            if c_px > 0.0:
+                updated_troughs[c] = round(min(prev_t, c_px) if prev_t > 0.0 else c_px, 6)
+            elif prev_t > 0.0:
+                updated_troughs[c] = prev_t
     gross_final = round(sum(abs(w) for w in out_weights.values()), 4)
     net_final = round(sum(out_weights.values()), 4)
     return {
         "weights": {c: round(w, 6) if c in unchanged_coins else w for c, w in out_weights.items()},
         "unchanged_coins": sorted(unchanged_coins),
+        "short_troughs": updated_troughs,
         "gross_leverage": gross_final,
         "net_exposure": net_final,
         "turnover": round(turnover, 4),
@@ -603,7 +649,8 @@ def compute_liquidity_ladder(
         t0_usd += val * (1.0 - dep)
     hlp_usd = max(0.0, _f(alloc_usd.get("hlp_savings_reserve")))
     sp_usd = max(0.0, _f(alloc_usd.get("spot_perp_paper")))
-    t4d_usd = hlp_usd + min(max(0.0, float(boros_locked_usd)), sp_usd)
+    sp_internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
+    t4d_usd = hlp_usd + sp_usd * sp_internal_hlp_share + min(max(0.0, float(boros_locked_usd)), sp_usd * (1.0 - sp_internal_hlp_share))
     t4d_usd = min(t4d_usd, max(0.0, total_usd - t0_usd))
     t1h_usd = max(0.0, total_usd - t0_usd - t4d_usd)
     return {
@@ -983,6 +1030,17 @@ def compute_autopilot_target_weights(
                 or _f(info.get("avg_markout_bps")) <= 0.0
             ):
                 continue
+        if cfg.enforce_readiness_caps:
+            pos_cnt = int(_f(info.get("positions_count"), 0.0))
+            tier = str(info.get("readiness_tier") or "").strip().lower()
+            rc_val = info.get("readiness_cap_weight")
+            is_obs = (
+                tier == "observation"
+                or (rc_val is not None and float(rc_val) <= 0.0)
+                or "obs" in SLEEVE_CATEGORY.get(name, "").lower()
+            )
+            if is_obs and pos_cnt == 0:
+                continue
         eligible_mn.append(name)
 
     def _split_reserve(total_res_w: float) -> tuple[float, float]:
@@ -1038,11 +1096,15 @@ def compute_autopilot_target_weights(
         for n in eligible_mn:
             raw[n] = max(DEFAULT_BASE_WEIGHTS.get(n, 0.15), 0.05)
 
+    internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
+
     # Normalize & iteratively water-fill clip to per-sleeve cap (preserving already-capped sleeves)
     def _sleeve_cap(name: str) -> float:
         base_cap = cfg.max_single_sleeve_weight
         if name == "mm_as_sleeve":
             base_cap = min(base_cap, cfg.max_mm_sleeve_weight)
+        if name == "spot_perp_paper" and internal_hlp_share > 1e-6:
+            base_cap = min(base_cap, cfg.max_hlp_reserve_weight / max(internal_hlp_share, 1e-6))
         if cfg.enforce_readiness_caps:
             rc = sleeves.get(name, {}).get("readiness_cap_weight")
             if rc is not None:
@@ -1091,8 +1153,6 @@ def compute_autopilot_target_weights(
     for n, w in mn_weights.items():
         final[n] = w
 
-    internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
-
     idle_sweep_on = cfg.enable_idle_sleeve_hlp_sweep or cfg.enable_idle_sleeve_lending_sweep
     total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"]
     if idle_sweep_on and total_res_now < cfg.max_idle_reserve_weight:
@@ -1105,8 +1165,9 @@ def compute_autopilot_target_weights(
                 break
             dep_f = max(0.0, min(1.0, _f(sleeves.get(n, {}).get("deployed_frac"), 1.0)))
             min_retained = max(0.01, final[n] * dep_f)
-            if dep_f < cfg.idle_sleeve_max_deployed_frac and final[n] > min_retained:
-                sweep_w = min(room, final[n] * (1.0 - dep_f) * cfg.idle_sleeve_sweep_fraction, final[n] - min_retained)
+            if (cfg.sweep_all_idle_cash or dep_f < cfg.idle_sleeve_max_deployed_frac) and final[n] > min_retained:
+                sweep_frac = 1.0 if cfg.sweep_all_idle_cash else cfg.idle_sleeve_sweep_fraction
+                sweep_w = min(room, final[n] * (1.0 - dep_f) * sweep_frac, final[n] - min_retained)
                 if sweep_w > 0.005:
                     final[n] -= sweep_w
                     sp_after = final["spot_perp_paper"]
@@ -1119,7 +1180,13 @@ def compute_autopilot_target_weights(
                         final["tier0_lending_reserve"] += sweep_w
                     room -= sweep_w
 
-    # Look-through HLP cap: direct HLP + spot_perp_w * internal_hlp_share <= max_hlp_reserve_weight (10%)
+    # Look-through HLP cap: cap spot_perp_paper if w_sp * internal_hlp_share > max_hlp_reserve_weight,
+    # then cap direct HLP so direct HLP + spot_perp_w * internal_hlp_share <= max_hlp_reserve_weight.
+    if internal_hlp_share > 1e-6 and final["spot_perp_paper"] * internal_hlp_share > cfg.max_hlp_reserve_weight:
+        sp_cap = cfg.max_hlp_reserve_weight / max(internal_hlp_share, 1e-6)
+        excess_sp = final["spot_perp_paper"] - sp_cap
+        final["spot_perp_paper"] = sp_cap
+        final["tier0_lending_reserve"] += excess_sp
     direct_hlp_cap = max(0.0, cfg.max_hlp_reserve_weight - final["spot_perp_paper"] * internal_hlp_share)
     if final["hlp_savings_reserve"] > direct_hlp_cap:
         excess_hlp = final["hlp_savings_reserve"] - direct_hlp_cap
@@ -1397,10 +1464,13 @@ def run_autopilot_tick(
                     continue
                 sl_name = _id_to_sleeve.get(str(s_row.get("id") or ""))
                 rd = s_row.get("readiness") if isinstance(s_row.get("readiness"), dict) else s_row
-                if sl_name and sl_name in sleeves and isinstance(rd, dict) and rd.get("recommended_cap_weight_pct") is not None:
-                    sleeves[sl_name]["readiness_cap_weight"] = max(
-                        0.0, float(rd["recommended_cap_weight_pct"]) / 100.0
-                    )
+                if sl_name and sl_name in sleeves and isinstance(rd, dict):
+                    if rd.get("recommended_cap_weight_pct") is not None:
+                        sleeves[sl_name]["readiness_cap_weight"] = max(
+                            0.0, float(rd["recommended_cap_weight_pct"]) / 100.0
+                        )
+                    if rd.get("tier") is not None:
+                        sleeves[sl_name]["readiness_tier"] = str(rd["tier"])
         except Exception:
             pass
 
@@ -1546,8 +1616,14 @@ def run_autopilot_tick(
 
     cta_prev_ref = drifted_cta_w if (prev_ms > 0 and drifted_cta_w) else prev_cta_w
     cta_funding_map = _load_local_funding_apr_map(data_root)
+    prev_short_troughs = cta_state.get("short_troughs") if isinstance(cta_state.get("short_troughs"), dict) else {}
     cta_snap = compute_crisis_cta_weights(
-        closes_map, prev_weights=cta_prev_ref, cfg=cfg, funding_apr_by_coin=cta_funding_map
+        closes_map,
+        prev_weights=cta_prev_ref,
+        cfg=cfg,
+        funding_apr_by_coin=cta_funding_map,
+        live_marks=live_marks,
+        short_troughs=prev_short_troughs,
     )
     if cb_halted:
         clamped_w: dict[str, float] = {}
@@ -1784,6 +1860,9 @@ def run_autopilot_tick(
         pos_c = int(_f(s_info.get("positions_count"), 0.0))
         return dep * 12.0 if pos_c > 0 else 0.0
 
+    # Do not discount rebalance costs using prior-holdings overlap; only current signed order deltas determine real netting savings.
+    netting_cost_mult = 1.0
+
     rebal_payback_ok = True
     if (
         not is_initial
@@ -1797,7 +1876,7 @@ def run_autopilot_tick(
             for k in target_weights
             if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
         )
-        est_cost = gross_before_rebal * est_traded_turn * (cfg.rebalance_cost_bps / 1e4)
+        est_cost = gross_before_rebal * est_traded_turn * (cfg.rebalance_cost_bps / 1e4) * netting_cost_mult
         if est_cost > 0.01:
             cur_daily_c = sum(
                 gross_before_rebal * actual_weights.get(k, 0.0) * (_est_sleeve_apr_pct(k) / 100.0) / 365.0
@@ -1863,7 +1942,9 @@ def run_autopilot_tick(
                 for k in eff_target_weights
                 if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
             )
-            rebal_cost_usd = round(gross_before_rebal * traded_turnover * (cfg.rebalance_cost_bps / 1e4), 4)
+            rebal_cost_usd = round(
+                gross_before_rebal * traded_turnover * (cfg.rebalance_cost_bps / 1e4) * netting_cost_mult, 4
+            )
         if is_initial:
             base_eq = max(prev_gross - rebal_cost_usd, 1.0)
             alloc_usd = {k: round(base_eq * w, 2) for k, w in eff_target_weights.items()}
@@ -2033,6 +2114,7 @@ def run_autopilot_tick(
         cta_state["last_closes"] = new_last_closes
         cta_state["gross_leverage"] = live_cta_gross_lev
         cta_state["net_exposure"] = live_cta_net_exp
+        cta_state["short_troughs"] = cta_snap.get("short_troughs") or {}
         cta_state["assets"] = cta_snap["assets"]
 
     # 5. Consolidated Risk Telemetry (weighted leverage, 30D avg/max, look-through venue breakdown)

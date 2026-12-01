@@ -81,6 +81,10 @@ class Hip3PaperConfig:
     switch_uplift_apr_pct: float = 25.0  # Post-payback opportunity switching minimum APR uplift
     switch_max_payback_hours: float = 24.0  # Post-payback opportunity switching max payback hours
     premium_contradiction_bps: float = 25.0  # Block entry if short-leg mark-oracle premium contradicts funding direction
+    min_leg_oi_usd: float = 0.0  # Optional OI floor per leg (CLI sets 2_000_000.0)
+    require_growth_mode: bool = False  # Live CLI sets True to only enter both_growth_mode == True pairs
+    basis_mean_reversion_weight: float = 0.0  # Live CLI sets 0.25 to reward positive mark-capped basis in ranking
+    min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -100,6 +104,7 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         st.setdefault("nav_guard_pending_ms", None)
         st.setdefault("nav_guard_pending_ret_pct", None)
         st.setdefault("last_clamped_ms", 0)
+        st.setdefault("last_risk_check_ms", 0)
         return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -112,6 +117,7 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
         "last_tick_ms": 0,
+        "last_risk_check_ms": 0,
         "last_clamped_ms": 0,
         "ny_session": "",
         "positions": {},  # base_symbol -> position dict
@@ -247,13 +253,30 @@ def run_hip3_paper_tick(
     state = _load_or_init_state(state_path, cfg)
 
     prev_ms = int(state.get("last_tick_ms", 0))
+    prev_risk_ms = int(state.get("last_risk_check_ms", 0) or 0)
     last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
-    same_prev_hour = prev_ms > 0 and (ts_ms // 3_600_000) <= (prev_ms // 3_600_000)
-    same_clamped_hour = (
-        bool(state.get("nav_guard_pending_ms"))
-        and last_clamped_ms > 0
-        and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000)
-    )
+    if exit_only:
+        same_prev_hour = prev_risk_ms > 0 and (ts_ms <= prev_risk_ms or (ts_ms - prev_risk_ms) < 600_000)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < 600_000)
+        )
+    elif int(cfg.min_tick_interval_ms) > 0:
+        min_iv = int(cfg.min_tick_interval_ms)
+        same_prev_hour = prev_ms > 0 and (ts_ms <= prev_ms or (ts_ms - prev_ms) < min_iv)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < min_iv)
+        )
+    else:
+        same_prev_hour = prev_ms > 0 and (ts_ms // 3_600_000) <= (prev_ms // 3_600_000)
+        same_clamped_hour = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000)
+        )
     if same_prev_hour or same_clamped_hour:
         pos_snap = state.get("positions") or {}
         gross_snap = round(sum(_pair_gross_notional_usd(p) for p in pos_snap.values()), 2)
@@ -568,11 +591,11 @@ def run_hip3_paper_tick(
                 est_exit_chk = max(float(pos.get("entry_cost_usd", 0.0)), leg_ntl_chk * 0.0004)
                 paid_back_now = bool(pos.get("payback_achieved", False))
                 bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_apr)) / 100.0) * (8.0 / hip3.HOURS_PER_YEAR)
-                bleed_allows_pre_payback_exit = (
-                    cfg.payback_bleed_exit_cost_ratio <= 0.0
-                    or paid_back_now
-                    or hours_held >= cfg.min_hold_hours_before_soft_exit
-                    or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * est_exit_chk
+                payback_lock_ok = paid_back_now or cfg.payback_bleed_exit_cost_ratio <= 0.0
+                bleed_override = (
+                    cfg.payback_bleed_exit_cost_ratio > 0.0
+                    and live_apr < 0.0
+                    and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
                 )
                 sym_off_hours = hip3.is_hip3_underlying_off_hours(base, ts_ms, ny_session=ny_session)
                 extreme_ora_cap = cfg.exit_oracle_div_bps * max(1.0, cfg.extreme_oracle_div_mult)
@@ -600,10 +623,7 @@ def run_hip3_paper_tick(
                             now_ms=ts_ms,
                             min_spacing_hours=cfg.min_streak_spacing_hours,
                         )
-                        if (
-                            streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
-                            and bleed_allows_pre_payback_exit
-                        ):
+                        if streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks):
                             exit_reason = "apr_decay"
                 elif live_apr < cfg.exit_apr_pct:
                     pos.pop("oracle_div_streak", None)
@@ -621,9 +641,10 @@ def run_hip3_paper_tick(
                             else max(1, cfg.exit_confirm_ticks)
                         )
                         confirm_ok = streak_count(pos["low_apr_streak"]) >= req_low_ticks
+                        neg_unblocked = live_apr < 0.0 and cfg.payback_bleed_exit_cost_ratio <= 0.0
                         if confirm_ok and (
-                            hours_held >= cfg.min_hold_hours_before_soft_exit
-                            or (live_apr <= 0.0 and bleed_allows_pre_payback_exit)
+                            (payback_lock_ok and (hours_held >= cfg.min_hold_hours_before_soft_exit or neg_unblocked))
+                            or bleed_override
                         ):
                             exit_reason = "apr_decay"
                 else:
@@ -703,6 +724,8 @@ def run_hip3_paper_tick(
             "skipped_margin": 0,
             "skipped_ewma": 0,
             "skipped_premium_contradiction": 0,
+            "skipped_growth_mode": 0,
+            "skipped_oi": 0,
         }
         est_equity = float(state["equity_usd"]) + tick_funding_usd + tick_basis_mtm_usd - tick_costs_usd
         used_margin = sum(float(p.get("margin_locked_usd", 0.0)) for p in positions.values())
@@ -712,11 +735,31 @@ def run_hip3_paper_tick(
             for p in positions.values()
         )
 
-        for opp in (opps if (not exit_only and not nav_guard_triggered) else []):
+        ranked_opps = opps
+        if cfg.basis_mean_reversion_weight > 0.0 and opps:
+            w_bmr = float(cfg.basis_mean_reversion_weight)
+            ranked_opps = sorted(
+                opps,
+                key=lambda o: -(
+                    float(o.spread_apr_pct)
+                    + w_bmr * min(50.0, max(0.0, float(o.mark_basis_bps) - abs(float(o.oracle_divergence_bps))))
+                ),
+            )
+
+        for opp in (ranked_opps if (not exit_only and not nav_guard_triggered) else []):
             if len(positions) >= cfg.max_slots and not has_paid_back_slot:
                 break
             if opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
                 continue
+            if cfg.require_growth_mode and not opp.both_growth_mode:
+                gated_stats["skipped_growth_mode"] += 1
+                continue
+            if cfg.min_leg_oi_usd > 0.0:
+                s_oi = float(getattr(opp, "short_oi_usd", 0.0) or 0.0)
+                l_oi = float(getattr(opp, "long_oi_usd", 0.0) or 0.0)
+                if (s_oi > 0.0 and s_oi < cfg.min_leg_oi_usd) or (l_oi > 0.0 and l_oi < cfg.min_leg_oi_usd):
+                    gated_stats["skipped_oi"] += 1
+                    continue
             if cfg.block_off_hours_entries and hip3.is_hip3_underlying_off_hours(
                 opp.base_symbol, ts_ms, ny_session=ny_session
             ):
@@ -952,7 +995,10 @@ def run_hip3_paper_tick(
         state["cum_funding_usd"] = round(float(state["cum_funding_usd"]) + tick_funding_usd, 4)
         state["cum_basis_mtm_usd"] = round(float(state["cum_basis_mtm_usd"]) + tick_basis_mtm_usd, 4)
         state["cum_costs_usd"] = round(float(state["cum_costs_usd"]) + tick_costs_usd, 4)
-        state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
+        if exit_only:
+            state["last_risk_check_ms"] = prev_risk_ms if nav_guard_triggered else ts_ms
+        else:
+            state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
         state["last_clamped_ms"] = ts_ms if nav_guard_triggered else 0
         state["nav_guard_triggered"] = nav_guard_triggered
         state["nav_guard_reason"] = nav_guard_reason
