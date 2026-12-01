@@ -155,7 +155,7 @@ def test_adl_rank_warning_on_profitable_leveraged_short_and_api_quota_health(tmp
     sol = next(c for c in attr.per_coin if c.coin == "SOL")
     eth = next(c for c in attr.per_coin if c.coin == "ETH")
     assert sol.adl_rank_score is not None and sol.adl_rank_score >= 3.0
-    assert eth.adl_rank_score is None
+    assert eth.adl_rank_score == 0.0
     assert len(attr.adl_warnings) == 1 and "SOL SHORT" in attr.adl_warnings[0]
     assert "THROTTLE_RISK" in attr.api_quota_health
     md = pta.format_attribution_markdown(attr)
