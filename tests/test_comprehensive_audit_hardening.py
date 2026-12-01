@@ -642,6 +642,66 @@ def test_codex_pr81_review_regressions(tmp_path: Path, monkeypatch: pytest.Monke
     )
     assert set(res_cd["state"]["positions"].keys()) == {"BTC", "ETH"}
 
+    # 2b. Unquoted ETH leg (with +$10k recorded HL gain at last_hl_px=15,000) still offsets BTC's -$10k HL loss!
+    res_cd_missing = cdp.run_cross_dex_paper_tick(
+        None,
+        state_dir=cd_dir,
+        cfg=cd_cfg,
+        now_ms=1_796_000_000_000 + 7_200_000,
+        hl_quotes={"BTC": hl_m["BTC"]},
+        lighter_quotes={"BTC": lt_m["BTC"]},
+        book_fetcher=lambda _v, _s: ([(14_999.0, 100.0)], [(15_001.0, 100.0)]),
+    )
+    assert set(res_cd_missing["state"]["positions"].keys()) == {"BTC", "ETH"}
+
+    # 2c. Realized losses shrink venue pool: $20k start -> $10k remaining equity ($5k HL pool) -> -$6k HL loss liquidates!
+    cd_shrunk = tmp_path / "cd_shrunk"
+    cd_shrunk.mkdir(parents=True)
+    (cd_shrunk / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 20_000.0,
+                "equity_usd": 10_000.0,
+                "cum_funding_usd": 0.0,
+                "cum_basis_mtm_usd": -10_000.0,
+                "cum_costs_usd": 0.0,
+                "last_tick_ms": 1_796_000_000_000,
+                "positions": {
+                    "BTC": {
+                        "coin": "BTC",
+                        "raw_hl_symbol": "BTC",
+                        "other_dex": "lighter",
+                        "direction": "Short HL / Long Lighter",
+                        "hl_sign": -1.0,
+                        "leg_notional_usd": 5_000.0,
+                        "hl_qty": 1.0,
+                        "other_qty": 1.0,
+                        "entry_hl_px": 5_000.0,
+                        "entry_other_px": 5_000.0,
+                        "last_hl_px": 5_000.0,
+                        "last_other_px": 5_000.0,
+                        "last_accrual_ms": 1_796_000_000_000,
+                        "hours_held": 4.0,
+                        "cum_cost_usd": 0.0,
+                        "cum_funding_usd": 0.0,
+                        "cum_basis_mtm_usd": 0.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_shrunk = cdp.run_cross_dex_paper_tick(
+        None,
+        state_dir=cd_shrunk,
+        cfg=cd_cfg,
+        now_ms=1_796_000_000_000 + 3_600_000,
+        hl_quotes={"BTC": cds.DexMarketQuote("hyperliquid", "BTC", "BTC", 11_000.0, 0.0003, 262.8, 50e6, 80e6, 0.5)},
+        lighter_quotes={"BTC": cds.DexMarketQuote("lighter", "BTC", "BTC", 11_000.0, 0.0, 0.0, 50e6, 80e6, 0.5)},
+        book_fetcher=lambda _v, _s: ([(10_999.0, 100.0)], [(11_001.0, 100.0)]),
+    )
+    assert "BTC" not in res_shrunk["state"]["positions"]
+
     # 3. SIWE replay cache rejects unauthorized wallets before recording nonce and fails closed at capacity
     w_admin = Account.create()
     w_other = Account.create()
