@@ -565,6 +565,54 @@ def test_codex_pr81_review_regressions(tmp_path: Path, monkeypatch: pytest.Monke
     rep_held = rec.run_reconciliation_tick(data_root=rec_root, now_ms=1_796_000_060_000, clearinghouse_state=ch_eth)
     assert rep_held["ok"] is True and rep_held["breaches"] == []
 
+    # 1b. Unquoted orphan recorded as {coin: sz} dict in execute_rebalance_cycle is STILL flagged as untracked!
+    acct_orph = ex.AccountSnapshot(
+        equity_usd=10_000.0,
+        free_margin_usd=8_000.0,
+        positions_sz={"ETH": 1.0, "SHIB": 500.0},
+        position_notional_usd={"ETH": 2_000.0, "SHIB": 500.0},
+        open_orders=[],
+        observed_at_ms=1_796_000_120_000,
+    )
+    orph_summary = ex.execute_rebalance_cycle(
+        acct_orph,
+        {"ETH": 0.20},
+        meta_eth,
+        bbo_eth,
+        ex.DryRunAdapter(),
+        limits=ex.RiskLimits(unwind_unquoted_orphans=False),
+        audit_log_path=rec_root / "hl_testnet_audit.jsonl",
+        now_ms=1_796_000_120_000,
+    )
+    assert orph_summary["orphan_positions"] == {"SHIB": 500.0}
+    lines_aud = (rec_root / "hl_testnet_audit.jsonl").read_text(encoding="utf-8").splitlines()
+    last_aud = json.loads(lines_aud[-1])
+    last_aud["mode"] = "testnet_live"
+    lines_aud[-1] = json.dumps(last_aud)
+    (rec_root / "hl_testnet_audit.jsonl").write_text("\n".join(lines_aud) + "\n", encoding="utf-8")
+    (rec_root / "hl_testnet_risk" / "latest.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 10_000.0,
+                "per_coin": [
+                    {"coin": "ETH", "szi": 1.0, "mark_px": 2000.0, "notional_usd": 2000.0},
+                    {"coin": "SHIB", "szi": 500.0, "mark_px": 1.0, "notional_usd": 500.0},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ch_orph = {
+        "marginSummary": {"accountValue": "10000"},
+        "assetPositions": [
+            {"position": {"coin": "ETH", "szi": "1.0", "positionValue": "2000", "entryPx": "2000"}},
+            {"position": {"coin": "SHIB", "szi": "500.0", "positionValue": "500", "entryPx": "1.0"}},
+        ],
+    }
+    rep_orph = rec.run_reconciliation_tick(data_root=rec_root, now_ms=1_796_000_180_000, clearinghouse_state=ch_orph)
+    assert rep_orph["ok"] is False
+    assert any("untracked_exchange_position:SHIB" in b for b in rep_orph["breaches"])
+
     # 2. Cross-DEX aggregate venue pool: offsetting pairs on HL stay solvent without false liquidation/relief
     cd_dir = tmp_path / "cd_pool"
     cd_dir.mkdir(parents=True)

@@ -155,15 +155,23 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
         for c, w in (rec.get("target_weights") or {}).items():
             if abs(_f(w)) > 1e-9:
                 known.add(str(c))
-    # 2. Held inventory persisted by execute_rebalance_cycle (excluding flagged unquoted orphans).
-    latest_orphans = {
-        str(op.get("coin"))
-        for op in (latest_live.get("orphan_positions") or [])
-        if isinstance(op, dict) and op.get("coin")
-    }
+    # 2. Held inventory persisted by execute_rebalance_cycle (excluding flagged unquoted orphans,
+    #    where orphan_positions is persisted as a {coin: sz} dict or list).
+    raw_orph = latest_live.get("orphan_positions")
+    latest_orphans: set[str] = set()
+    if isinstance(raw_orph, dict):
+        latest_orphans = {str(k) for k, v in raw_orph.items() if k and abs(_f(v)) > 1e-12}
+    elif isinstance(raw_orph, list):
+        for op in raw_orph:
+            if isinstance(op, dict) and op.get("coin"):
+                latest_orphans.add(str(op["coin"]))
+            elif isinstance(op, str) and op:
+                latest_orphans.add(op)
+    has_targets_field = "target_weights" in latest_live
     for c, sz in (latest_live.get("positions_sz") or {}).items():
-        if abs(_f(sz)) > 1e-12 and str(c) not in latest_orphans:
-            known.add(str(c))
+        c_str = str(c)
+        if abs(_f(sz)) > 1e-12 and c_str not in latest_orphans and not has_targets_field:
+            known.add(c_str)
     for c in latest_live.get("foreign_coins") or []:
         if c:
             known.add(str(c))
