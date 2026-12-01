@@ -156,12 +156,12 @@ def simulate_spot_perp_funding_replay(
             total_hlp_yield += hlp_y
 
             for coin, pos in positions.items():
+                pos["hours_held"] += dt_h
                 rate_h = rate_maps.get(coin, {}).get(ts)
                 if rate_h is None:
-                    rate_h = hist_rates[coin][-1] if hist_rates[coin] else 0.0
+                    continue
                 f_usd = pos["notional"] * rate_h
                 pos["cum_funding"] += f_usd
-                pos["hours_held"] += dt_h
                 free_cash += f_usd
                 total_funding += f_usd
 

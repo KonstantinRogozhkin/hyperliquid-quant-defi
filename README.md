@@ -14,7 +14,7 @@
 
 ## What It Is & Verified Live Results
 
-Standalone full-stack Hyperliquid quantitative DeFi research, market-making, execution, and live desk suite: Python package **`hl_quant`** (`src/hl_quant/`, **49 reusable modules**, zero external monorepo or DuckDB dependencies, **647 passing `pytest` unit tests** across 95 test modules), **25-route FastAPI backend** (read-only desk telemetry, `/metrics` OpenMetrics, `/api/v1/payback`, MetaMask **SIWE** live account inspect & **8-venue Arb Spreads**), **4-Workspace React + Vite + TypeScript Live Desk SPA** (**55 Vitest checks**, EN/RU i18n, `Simple / PRO` & `Real / Demo` modes, **Mainnet Go-Live Gate**, and **Sandbox** isolation for observation-only research), **21-job Docker `worker` scheduler** (with cooldown-gated Telegram alerts, daily payback digest, `Idle HLP Auto-Sweep`, and `Testnet Thin-Book Guards`), and immutable `:sha-<commit>` **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks).
+Standalone full-stack Hyperliquid quantitative DeFi research, market-making, execution, and live desk suite: Python package **`hl_quant`** (`src/hl_quant/`, **49 reusable modules**, zero external monorepo or DuckDB dependencies, **659 passing `pytest` unit tests** across 97 test modules), **25-route FastAPI backend** (read-only desk telemetry, `/metrics` OpenMetrics, `/api/v1/payback`, MetaMask **SIWE** live account inspect & **8-venue Arb Spreads**), **4-Workspace React + Vite + TypeScript Live Desk SPA** (**55 Vitest checks**, EN/RU i18n, `Simple / PRO` & `Real / Demo` modes, **Mainnet Go-Live Gate**, and **Sandbox** isolation for observation-only research), **21-job Docker `worker` scheduler** (with cooldown-gated Telegram alerts, daily payback digest, `Idle HLP Auto-Sweep`, and `Testnet Thin-Book Guards`), and immutable `:sha-<commit>` **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks).
 
 | Module | Scope | Verified Result | Report / Proof |
 |---|---|---|---|
@@ -82,7 +82,7 @@ Requires **Python >= 3.11.5** (and **Node >= 22** or **Docker** for the live web
 # 1. Install Python environment, dev tools & optional Testnet SDK
 uv sync --all-extras
 
-# 2. Run linter, 647 Python unit tests, and 55 Frontend Vitest checks
+# 2. Run linter, 659 Python unit tests, and 55 Frontend Vitest checks
 make lint
 make test
 make frontend-test
@@ -123,5 +123,5 @@ Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discov
 - `.agents/skills/` & `AGENTS.md` — workspace agent rules and 4 progressive-disclosure domain runbooks.
 - `docker/`, `docs/grafana/` & `docker-compose*.yml` — multi-stage `backend`/`worker`/`frontend` containers, Prometheus alert rules, and generated 30-panel Grafana dashboard.
 - `scripts/analytics/` & `scripts/ops/` — thin CLI entrypoints, lock-aware cron wrappers, Grafana builder, data backup rotation, Wiki publisher, and Dokploy SHA deployer.
-- `tests/` — **95 test modules (`647` unit tests)**, enforced alongside `frontend` on GitHub Actions.
+- `tests/` — **97 test modules (`659` unit tests)**, enforced alongside `frontend` on GitHub Actions.
 - `docs/` — Dokploy runbook (`DEPLOYMENT_DOKPLOY.md`), **11-page Wiki mirror** (`docs/wiki/`), and reproducible dated research reports (`docs/reports/`).

@@ -119,16 +119,18 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
     }
 
 
-def _fetch_hourly_closes(
+def _fetch_hourly_closes_by_ts(
     client: httpx.Client,
     coins: set[str],
     *,
     lookback_bars: int,
     now_ms: int,
     info_url: str = HL_INFO_URL,
-) -> dict[str, list[float]]:
-    start_ms = now_ms - (lookback_bars + 6) * 3_600_000
-    out: dict[str, list[float]] = {}
+) -> dict[str, dict[int, float]]:
+    """Fetch closed hourly bars keyed by open timestamp ``t`` (excluding the incomplete current hour)."""
+    current_hour_ms = (now_ms // 3_600_000) * 3_600_000
+    start_ms = current_hour_ms - (lookback_bars + 8) * 3_600_000
+    out: dict[str, dict[int, float]] = {}
     for coin in sorted(coins):
         try:
             resp = client.post(
@@ -137,12 +139,34 @@ def _fetch_hourly_closes(
             )
             if resp.status_code != 200 or not isinstance(resp.json(), list):
                 continue
-            closes = [_f(b.get("c")) for b in resp.json() if isinstance(b, dict) and _f(b.get("c")) > 0.0]
-            if closes:
-                out[coin] = closes[-lookback_bars:]
+            by_ts: dict[int, float] = {}
+            for b in resp.json():
+                if not isinstance(b, dict):
+                    continue
+                t_val = int(_f(b.get("t"), -1.0))
+                c_val = _f(b.get("c"))
+                if 0 <= t_val < current_hour_ms and c_val > 0.0:
+                    by_ts[t_val] = c_val
+            if by_ts:
+                sorted_ts = sorted(by_ts.keys())[-lookback_bars:]
+                out[coin] = {t: by_ts[t] for t in sorted_ts}
         except Exception:
             continue
     return out
+
+
+def _fetch_hourly_closes(
+    client: httpx.Client,
+    coins: set[str],
+    *,
+    lookback_bars: int,
+    now_ms: int,
+    info_url: str = HL_INFO_URL,
+) -> dict[str, list[float]]:
+    by_ts = _fetch_hourly_closes_by_ts(
+        client, coins, lookback_bars=lookback_bars, now_ms=now_ms, info_url=info_url
+    )
+    return {coin: [ts_map[t] for t in sorted(ts_map.keys())] for coin, ts_map in by_ts.items()}
 
 
 def compute_pair_zscore(series_a: list[float], series_b: list[float], *, lookback: int = 60) -> tuple[float | None, float, float]:
@@ -221,10 +245,16 @@ def run_stat_arb_paper_tick(
     need_coins = {c for a, b in pairs for c in (a, b)}
     own_client = client is None and (candle_closes is None or live_marks is None)
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
+    closes_by_ts: dict[str, dict[int, float]] | None = None
     try:
         if candle_closes is None:
             assert http_client is not None
-            closes_map = _fetch_hourly_closes(http_client, need_coins, lookback_bars=cfg.lookback_bars, now_ms=ts_ms, info_url=info_url)
+            closes_by_ts = _fetch_hourly_closes_by_ts(
+                http_client, need_coins, lookback_bars=cfg.lookback_bars, now_ms=ts_ms, info_url=info_url
+            )
+            closes_map = {
+                coin: [ts_map[t] for t in sorted(ts_map.keys())] for coin, ts_map in closes_by_ts.items()
+            }
         else:
             closes_map = {str(k): list(v) for k, v in candle_closes.items()}
 
@@ -249,12 +279,25 @@ def run_stat_arb_paper_tick(
     signals: list[dict[str, Any]] = []
     sig_by_pair: dict[str, dict[str, Any]] = {}
     for a, b in pairs:
-        sa = list(closes_map.get(a) or [])
-        sb = list(closes_map.get(b) or [])
-        if a in marks and sa:
-            sa = sa[:-1] + [marks[a]]
-        if b in marks and sb:
-            sb = sb[:-1] + [marks[b]]
+        if closes_by_ts is not None:
+            ts_a = closes_by_ts.get(a) or {}
+            ts_b = closes_by_ts.get(b) or {}
+            common_ts = sorted(ts_a.keys() & ts_b.keys())
+            if a in marks and b in marks and marks[a] > 0.0 and marks[b] > 0.0:
+                hist_ts = common_ts[-(max(1, cfg.lookback_bars - 1)):]
+                sa = [ts_a[t] for t in hist_ts] + [marks[a]]
+                sb = [ts_b[t] for t in hist_ts] + [marks[b]]
+            else:
+                hist_ts = common_ts[-cfg.lookback_bars:]
+                sa = [ts_a[t] for t in hist_ts]
+                sb = [ts_b[t] for t in hist_ts]
+        else:
+            sa = list(closes_map.get(a) or [])
+            sb = list(closes_map.get(b) or [])
+            if a in marks and sa:
+                sa = sa[:-1] + [marks[a]]
+            if b in marks and sb:
+                sb = sb[:-1] + [marks[b]]
         z, mu, sd = compute_pair_zscore(sa, sb, lookback=cfg.lookback_bars)
         hl_h = compute_pair_half_life_hours(sa, sb, lookback=cfg.lookback_bars)
         pair_id = f"{a}/{b}"
@@ -314,7 +357,8 @@ def run_stat_arb_paper_tick(
         pos["last_px_b"] = px_b
         pos["notional_a_usd"] = round(max(1.0, ntl_a * (px_a / p0_a)) if p0_a > 0 else ntl_a, 4)
         pos["notional_b_usd"] = round(max(1.0, ntl_b * (px_b / p0_b)) if p0_b > 0 else ntl_b, 4)
-        pos["margin_locked_usd"] = round(max(0.0, _f(pos.get("margin_locked_usd")) + pair_pnl), 4)
+        # Preserve signed cross-margin equity contribution so negative pair MTM is never floored to 0.
+        pos["margin_locked_usd"] = round(_f(pos.get("margin_locked_usd")) + pair_pnl, 4)
         pos["hours_held"] = round(_f(pos.get("hours_held")) + pos_dt_h, 2)
         pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
         pos["cum_pair_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) + pair_pnl, 4)
@@ -326,33 +370,64 @@ def run_stat_arb_paper_tick(
     raw_ret_pct = (tick_mtm_usd / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_raw = state.get("nav_guard_pending_ms")
     nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
+    pending_ret_raw = state.get("nav_guard_pending_ret_pct")
+    nav_guard_pending_ret: float | None = float(pending_ret_raw) if pending_ret_raw is not None else None
     nav_guard_triggered = False
     nav_guard_reason = ""
     jump_exceeded = prev_equity > 0 and cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct
     if jump_exceeded and nav_guard_pending is not None and ts_ms - nav_guard_pending >= NAV_GUARD_CONFIRM_MS:
-        jump_exceeded = False
+        confirmed = nav_guard_pending_ret is None or (
+            (raw_ret_pct * nav_guard_pending_ret) > 0.0
+            and abs(raw_ret_pct - nav_guard_pending_ret)
+            <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+        )
+        if confirmed:
+            nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% persisted; accepted"
+            jump_exceeded = False
+            nav_guard_pending = None
+            nav_guard_pending_ret = None
+        else:
+            nav_guard_pending = ts_ms
+            nav_guard_pending_ret = round(raw_ret_pct, 6)
+    elif not jump_exceeded:
         nav_guard_pending = None
-    elif jump_exceeded:
-        nav_guard_pending = nav_guard_pending or ts_ms
+        nav_guard_pending_ret = None
+    if jump_exceeded:
+        if nav_guard_pending is None:
+            nav_guard_pending = ts_ms
+        if nav_guard_pending_ret is None:
+            nav_guard_pending_ret = round(raw_ret_pct, 6)
         nav_guard_triggered = True
         nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% exceeded +/-{cfg.max_tick_nav_jump_pct:.1f}% guard"
         state["nav_guard_triggers"] = int(state.get("nav_guard_triggers", 0)) + 1
         positions = positions_backup
         tick_mtm_usd = 0.0
         tick_funding_usd = 0.0
-    else:
-        nav_guard_pending = None
 
-    # 3. Exits (mean reversion, stop-z, max hold)
+    # 3. Exits (cross-margin liquidation, mean reversion, stop-z, max hold)
     closed_this_tick: set[str] = set()
     if not nav_guard_triggered:
+        post_mtm_eq = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+        net_coin_notional: dict[str, float] = {}
+        for p in positions.values():
+            ca_n = str(p.get("coin_a") or "").strip()
+            cb_n = str(p.get("coin_b") or "").strip()
+            sgn_a = 1.0 if _f(p.get("sign_a"), 1.0) >= 0.0 else -1.0
+            if ca_n:
+                net_coin_notional[ca_n] = net_coin_notional.get(ca_n, 0.0) + sgn_a * _f(p.get("notional_a_usd"))
+            if cb_n:
+                net_coin_notional[cb_n] = net_coin_notional.get(cb_n, 0.0) - sgn_a * _f(p.get("notional_b_usd"))
+        post_mtm_net_gross = sum(abs(v) for v in net_coin_notional.values())
+        acct_liquidated = bool(positions) and post_mtm_net_gross > 0.0 and post_mtm_eq <= 0.025 * post_mtm_net_gross
         for pair_id in list(positions.keys()):
             pos = positions[pair_id]
             sig = sig_by_pair.get(pair_id) or {}
             z = sig.get("zscore")
             sign_a = _f(pos.get("sign_a"), 1.0)
             exit_reason = ""
-            if _f(pos.get("hours_held")) >= cfg.max_hold_hours:
+            if acct_liquidated:
+                exit_reason = "cross_margin_liquidation"
+            elif _f(pos.get("hours_held")) >= cfg.max_hold_hours:
                 exit_reason = "max_hold"
             elif z is not None:
                 if abs(float(z)) >= cfg.stop_z:
@@ -492,9 +567,10 @@ def run_stat_arb_paper_tick(
             "cum_pair_pnl_usd": round(_f(state.get("cum_pair_pnl_usd")) + tick_mtm_usd, 4),
             "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
             "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
-            "last_tick_ms": ts_ms,
+            "last_tick_ms": prev_ms if nav_guard_triggered else ts_ms,
             "observed_at_utc": obs_utc,
             "nav_guard_pending_ms": nav_guard_pending if nav_guard_triggered else None,
+            "nav_guard_pending_ret_pct": nav_guard_pending_ret if nav_guard_triggered else None,
             "last_clamped_ms": ts_ms if nav_guard_triggered else 0,
             "risk_telemetry": {
                 "gross_leverage": round(gross_ntl / max(equity_usd, 1.0), 3),

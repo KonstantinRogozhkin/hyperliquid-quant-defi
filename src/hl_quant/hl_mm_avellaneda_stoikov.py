@@ -812,10 +812,16 @@ def compute_as_quotes(
     eff_sigma = min(max(sigma_tau_bps, params.min_sigma_bps), params.max_sigma_bps)
     gamma = max(params.gamma, 0.0)
     kappa = max(params.kappa, 1e-4)
-    q_clamped = max(-1.5, min(1.5, q_norm))
+    # Avellaneda-Stoikov HJB dimensional consistency: reservation skew uses inventory in order-lot
+    # units q_lots = eff_inv_usd / base_order_usd with the same gamma as total_spread_bps, so holding
+    # >= 1 lot tightens the inventory-unloading quote on volatility spikes regardless of max_inventory_usd.
+    order_unit_usd = max(params.base_order_usd, 1.0)
+    q_lots = eff_inv_usd / order_unit_usd
+    max_lots_cap = max(1.5, 1.5 * max(params.max_inventory_usd, order_unit_usd) / order_unit_usd)
+    q_lots_clamped = max(-max_lots_cap, min(max_lots_cap, q_lots))
 
-    # 1. Reservation price offset (bps): delta_r = -q * gamma * sigma^2
-    skew_bps = -q_clamped * gamma * (eff_sigma**2)
+    # 1. Reservation price offset (bps): delta_r = -q_lots * gamma * sigma^2
+    skew_bps = -q_lots_clamped * gamma * (eff_sigma**2)
     # Cap skew so quotes never collapse past sanity bounds
     skew_bps = max(-params.max_half_spread_bps, min(params.max_half_spread_bps, skew_bps))
     reservation_px = fair_px * (1.0 + skew_bps * 1e-4)
@@ -2199,8 +2205,11 @@ def calibrate_as_arrival_intensity(
     sec_df = pd.DataFrame({"sec": ts // 1000, "mid": mids}).groupby("sec", as_index=True)["mid"].last()
     if len(sec_df) >= 3:
         full_idx = np.arange(int(sec_df.index[0]), int(sec_df.index[-1]) + 1)
-        sec_aligned = sec_df.reindex(full_idx).ffill(limit=5).dropna()
-        rets_bps = np.diff(np.log(sec_aligned.to_numpy(dtype=np.float64))) * 1e4
+        sec_aligned = sec_df.reindex(full_idx).ffill(limit=5).to_numpy(dtype=np.float64)
+        # Difference BEFORE dropping NaNs so feed outages > 5s are never stitched into fake 1s returns
+        with np.errstate(divide="ignore", invalid="ignore"):
+            raw_rets = np.diff(np.log(sec_aligned))
+        rets_bps = raw_rets[np.isfinite(raw_rets)] * 1e4
         rets_bps = np.clip(rets_bps, -100.0, 100.0)
         sigma_1s = float(np.std(rets_bps, ddof=1)) if len(rets_bps) >= 2 else 1.5
     else:
@@ -2321,10 +2330,21 @@ def calibrate_as_arrival_intensity(
         )
 
     # 4. Weighted log-linear regression: ln(lambda) = ln(A) - kappa * delta
-    # Exclude in-spread plateau points (delta <= 0.5 * median_book_spread_bps) when >= 2 points exist above half-spread.
+    # Exclude in-spread plateau points (delta <= 0.5 * median_book_spread_bps) when >= 2 points exist above half-spread,
+    # and cap zero-hit tail bins at the FIRST zero-hit depth so repeated trailing zeros do not flatten kappa.
     half_sp_floor = 0.5 * med_book_spread_bps
     above_idxs = [idx_f for idx_f, dx in enumerate(fit_x) if dx > half_sp_floor]
-    use_idxs = above_idxs if len(above_idxs) >= 2 else list(range(len(fit_x)))
+    cand_idxs = above_idxs if len(above_idxs) >= 2 else list(range(len(fit_x)))
+    trimmed_idxs: list[int] = []
+    seen_zero_hit = False
+    for idx_f in cand_idxs:
+        is_zero = raw_curve[idx_f]["hits"] <= 0.0
+        if is_zero:
+            if seen_zero_hit:
+                continue
+            seen_zero_hit = True
+        trimmed_idxs.append(idx_f)
+    use_idxs = trimmed_idxs if len(trimmed_idxs) >= 2 else cand_idxs
     if len(use_idxs) >= 2:
         x = np.array([fit_x[k] for k in use_idxs], dtype=np.float64)
         y = np.array([fit_y[k] for k in use_idxs], dtype=np.float64)
@@ -3124,8 +3144,15 @@ async def run_multi_coin_mm_ws_session(
                     if isinstance(fl, dict):
                         _ingest_live_fill(fl, default_ts_ms=recv_ms, check_session_window=False)
                 if data.get("isSnapshot") is True:
-                    unsynced_fill_oids.clear()
-                    ws_fills_unsynced = False
+                    snap_oids = {
+                        int(fl["oid"])
+                        for fl in (data.get("fills") or [])
+                        if isinstance(fl, dict) and fl.get("oid") is not None
+                    }
+                    for k_oid in list(unsynced_fill_oids.keys()):
+                        if k_oid in snap_oids or (recv_ms - unsynced_fill_oids[k_oid]) >= 15_000:
+                            unsynced_fill_oids.pop(k_oid, None)
+                    ws_fills_unsynced = bool(unsynced_fill_oids)
                 elif data.get("fills"):
                     ws_fills_unsynced = bool(unsynced_fill_oids)
                 return True
@@ -4017,10 +4044,13 @@ def run_mm_paper_queue_tick(
             )
             move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
             scaled_move_bps = abs(move_bps) * math.sqrt(horizon_s / max(coin_dt_s, horizon_s))
+            prev_progress = float(prev_s.get("arrival_progress") or 0.0)
+            new_progress = prev_progress
             if strict_adverse_fills:
                 # Lalor & Swishchuk (2026): directional sweeps (>= half_sp_bps) hit ONLY the exposed
                 # quote with p=1.0 (never a fake two-sided spread round-trip), while bounded intra-spread
-                # oscillations earn non-adverse arrival fills governed by (A_non_adv, kappa_non_adv).
+                # oscillations earn non-adverse Poisson arrival fills governed by (A_non_adv, kappa_non_adv)
+                # without any artificial >= 1 fill floor when arrival intensity is low.
                 if scaled_move_bps >= half_sp_bps:
                     fills_delta = 1
                     adverse_fills_delta = 1
@@ -4030,11 +4060,13 @@ def run_mm_paper_queue_tick(
                     adverse_fills_delta = 0
                     a_na = float((cal_coin or {}).get("arrival_a_non_adverse_per_sec") or 0.0) if cal_ok else 0.0
                     k_na = float((cal_coin or {}).get("kappa_non_adverse_per_bp") or 0.0) if cal_ok else 0.0
-                    if a_na > 0.0 and k_na > 0.0:
-                        exp_arrivals = 2.0 * a_na * math.exp(-k_na * half_sp_bps) * horizon_s
-                        fills_delta = 2 if (exp_arrivals >= 1.5 and scaled_move_bps <= 0.25 * half_sp_bps) else 1
-                    else:
-                        fills_delta = 1
+                    eff_a = a_na if (a_na > 0.0 and k_na > 0.0) else 0.08
+                    eff_k = k_na if (a_na > 0.0 and k_na > 0.0) else max(params.kappa, 0.05)
+                    exp_arrivals = 2.0 * eff_a * math.exp(-eff_k * half_sp_bps) * horizon_s
+                    tot_prog = prev_progress + exp_arrivals
+                    max_tick_fills = 2 if (tot_prog >= 1.5 and scaled_move_bps <= 0.25 * half_sp_bps) else 1
+                    fills_delta = min(max_tick_fills, int(math.floor(tot_prog)))
+                    new_progress = max(0.0, min(1.0, tot_prog - fills_delta))
                     non_adverse_fills_delta = fills_delta
                     adverse_cost_bps = (
                         min(50.0, min(scaled_move_bps, cal_adverse_cap) * (scaled_move_bps / max(half_sp_bps, 1e-6)))
@@ -4053,16 +4085,27 @@ def run_mm_paper_queue_tick(
             realized_markout_bps = half_sp_bps - params.maker_fee_bps - adverse_cost_bps
             prev_inv_usd = float(prev_s.get("inventory_usd") or 0.0)
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
-            inv_delta = -params.base_order_usd if move_bps > 0.0 else (params.base_order_usd if move_bps < 0.0 else -0.25 * prev_inv_usd)
+            if fills_delta == 0 or (fills_delta == 2 and adverse_fills_delta == 0):
+                inv_delta = 0.0
+            elif move_bps > 0.0:
+                inv_delta = -params.base_order_usd
+            elif move_bps < 0.0:
+                inv_delta = params.base_order_usd
+            else:
+                inv_delta = -0.25 * prev_inv_usd
             new_inv_usd = max(-params.max_inventory_usd, min(params.max_inventory_usd, prev_inv_usd + inv_delta))
             tick_coin_pnl = params.base_order_usd * fills_delta * (realized_markout_bps / 1e4) + inv_mtm_pnl
             tick_pnl_total += tick_coin_pnl
             prev_fills = int(prev_s.get("fills_count") or 0)
             prev_adv_fills = int(prev_s.get("adverse_fills_count") or 0)
             prev_non_adv_fills = int(prev_s.get("non_adverse_fills_count") or 0)
-            prev_mk = float(prev_s.get("vw_markout_5s_bps") or realized_markout_bps)
+            prev_mk = float(prev_s.get("vw_markout_5s_bps") or 0.0)
             new_fills = prev_fills + fills_delta
-            new_mk = ((prev_mk * prev_fills) + (realized_markout_bps * fills_delta)) / max(new_fills, 1)
+            new_mk = (
+                ((prev_mk * prev_fills) + (realized_markout_bps * fills_delta)) / new_fills
+                if (fills_delta > 0 and new_fills > 0)
+                else prev_mk
+            )
             summaries[coin] = {
                 "coin": coin,
                 "fills_count": new_fills,
@@ -4072,6 +4115,7 @@ def run_mm_paper_queue_tick(
                 "net_pnl_usd": round(float(prev_s.get("net_pnl_usd") or 0.0) + tick_coin_pnl, 4),
                 "avg_half_spread_bps": round(half_sp_bps, 2),
                 "inventory_usd": round(new_inv_usd, 2),
+                "arrival_progress": round(new_progress, 4),
                 "calibrated_adverse_bps": round(cal_adverse_cap, 3),
                 "last_mid_px": round(mid, 6),
                 "observed_at_ms": ts_ms,

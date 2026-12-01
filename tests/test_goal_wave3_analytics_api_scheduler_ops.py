@@ -77,16 +77,16 @@ def test_h04_m02_m07_api_redaction_nan_resilience_and_metrics_net_pnl_parity(
     # 1. H-04: sanitize_json masks wallet addresses & redacts tokens/keys/addresses in last_error
     cleaned = sanitize_json(
         {
-            "account_address": "0x6b9C2Ee61bEaCF9Ca805A7b5620F21C241573afD",
+            "account_address": "0x2222222222222222222222222222222222222222",
             "user_address": "0x1111111111111111111111111111111111111111",
-            "last_error": "HTTPError https://api.telegram.org/bot123456:ABCDEF_secret_token_1234567890/send addr=0x6b9C2Ee61bEaCF9Ca805A7b5620F21C241573afD key=0x"
+            "last_error": "HTTPError https://api.telegram.org/bot123456:ABCDEF_secret_token_1234567890/send addr=0x2222222222222222222222222222222222222222 key=0x"
             + "a" * 64,
         }
     )
-    assert cleaned["account_address"] == "0x6b9C...3afD"
+    assert cleaned["account_address"] == "0x2222...2222"
     assert cleaned["user_address"] == "0x1111...1111"
     assert "ABCDEF_secret_token" not in cleaned["last_error"]
-    assert "0x6b9C2Ee61bEaCF9Ca805A7b5620F21C241573afD" not in cleaned["last_error"]
+    assert "0x2222222222222222222222222222222222222222" not in cleaned["last_error"]
     assert "a" * 32 not in cleaned["last_error"]
 
     # 2. M-02: Prometheus hl_strategy_net_pnl_usd matches net_return_pct sign/value & _fmt_value(-1e-9) == "0"

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import time
 from typing import Any
@@ -37,7 +38,7 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
     tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     tmp.replace(path)
 
@@ -89,10 +90,10 @@ def evaluate_global_circuit_breaker(
             manual_ack_required = True
             reasons.append({"source": "testnet_risk", "code": "capital_floor_breach", "detail": f"headroom={_f(cap_headroom):.2f}%"})
         dev_pct = _f(risk.get("max_mark_oracle_dev_pct"))
-        if dev_pct >= cfg.max_mark_oracle_dev_pct:
+        if abs(dev_pct) >= cfg.max_mark_oracle_dev_pct:
             if severity == "ok":
                 severity = "degraded"
-            reasons.append({"source": "testnet_risk", "code": "mark_oracle_divergence", "detail": f"dev={dev_pct:.2f}%"})
+            reasons.append({"source": "testnet_risk", "code": "mark_oracle_divergence", "detail": f"dev={dev_pct:+.2f}%"})
 
     # 2. On-Chain H6 Stress Regime (systemic majors/high-vol or >=3 simultaneous alt alerts)
     if cfg.halt_on_h6_critical:
@@ -211,8 +212,14 @@ def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None) -> t
     _ = now_ms  # kept for caller compatibility
     if data_root is None:
         return False, ""
-    cb = _read_json(data_root / "circuit_breaker.json")
-    if not isinstance(cb, dict) or not cb.get("tripped"):
+    cb_path = data_root / "circuit_breaker.json"
+    if not cb_path.is_file():
+        return False, ""
+    cb = _read_json(cb_path)
+    if cb is None:
+        # Fail-closed when circuit_breaker.json exists on disk but is corrupt/unreadable.
+        return True, "corrupt_circuit_breaker_state"
+    if not cb.get("tripped"):
         return False, ""
     reasons = cb.get("reasons") or []
     codes = ",".join(str(r.get("code") or "tripped") for r in reasons if isinstance(r, dict)) or str(cb.get("severity") or "halted")

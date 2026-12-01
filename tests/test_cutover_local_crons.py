@@ -17,20 +17,20 @@ _SPEC.loader.exec_module(cutover)
 
 
 SAMPLE_CRONTAB = """\
-*/30 * * * * /Users/konstantin/Projects/API-TESTER/scripts/cron_monitor.sh
+*/30 * * * * /Users/alice/Projects/API-TESTER/scripts/cron_monitor.sh
 # telegram-mcp paid_members daily sync
-0 12 * * * /Users/konstantin/Projects/tg-mcp/telegram-mcp/scripts/ops/sync_paid_members.sh
+0 12 * * * /Users/alice/Projects/tg-mcp/telegram-mcp/scripts/ops/sync_paid_members.sh
 # BEGIN hyperliquid-quant-defi snapshot schedule
-50 * * * * zsh /Users/konstantin/AllProjects/Spy2Money/hyperliquid-quant-defi/scripts/ops/run_hyperliquid_snapshot_tick.sh
+50 * * * * zsh /opt/hl-quant/hyperliquid-quant-defi/scripts/ops/run_hyperliquid_snapshot_tick.sh
 # END hyperliquid-quant-defi snapshot schedule
 # BEGIN hyperliquid-quant-defi metamodel paper schedule
-5 */4 * * * zsh /Users/konstantin/AllProjects/Spy2Money/hyperliquid-quant-defi/scripts/ops/run_hl_metamodel_paper_tick.sh
+5 */4 * * * zsh /opt/hl-quant/hyperliquid-quant-defi/scripts/ops/run_hl_metamodel_paper_tick.sh
 # END hyperliquid-quant-defi metamodel paper schedule
 # BEGIN hyperliquid-quant-defi testnet executor schedule
-10 */4 * * * zsh /Users/konstantin/AllProjects/Spy2Money/hyperliquid-quant-defi/scripts/ops/run_hl_testnet_executor_tick.sh
+10 */4 * * * zsh /opt/hl-quant/hyperliquid-quant-defi/scripts/ops/run_hl_testnet_executor_tick.sh
 # END hyperliquid-quant-defi testnet executor schedule
 # BEGIN hyperliquid-quant-defi onchain event alpha schedule
-*/15 * * * * zsh /Users/konstantin/AllProjects/Spy2Money/hyperliquid-quant-defi/scripts/ops/run_hl_onchain_event_tick.sh
+*/15 * * * * zsh /opt/hl-quant/hyperliquid-quant-defi/scripts/ops/run_hl_onchain_event_tick.sh
 # END hyperliquid-quant-defi onchain event alpha schedule
 """
 
@@ -147,8 +147,8 @@ def test_transform_crontab_comment_mode_is_idempotent_and_preserves_unrelated_jo
     assert plan.changed_count == 4
     assert plan.preserved_testnet_local is False
     # Unrelated crons untouched
-    assert "*/30 * * * * /Users/konstantin/Projects/API-TESTER/scripts/cron_monitor.sh" in plan.updated_text
-    assert "0 12 * * * /Users/konstantin/Projects/tg-mcp/telegram-mcp/scripts/ops/sync_paid_members.sh" in plan.updated_text
+    assert "*/30 * * * * /Users/alice/Projects/API-TESTER/scripts/cron_monitor.sh" in plan.updated_text
+    assert "0 12 * * * /Users/alice/Projects/tg-mcp/telegram-mcp/scripts/ops/sync_paid_members.sh" in plan.updated_text
     # All HL lines commented
     assert "# Disabled 2026-11-26 (cutover to Dokploy worker): 50 * * * *" in plan.updated_text
     assert "# Disabled 2026-11-26 (cutover to Dokploy worker): 10 */4 * * *" in plan.updated_text

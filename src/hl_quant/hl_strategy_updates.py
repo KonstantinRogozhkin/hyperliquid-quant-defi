@@ -79,6 +79,21 @@ STRATEGY_MANDATES: dict[str, dict[str, Any]] = {
         "redemption_window_ru": "T+1ч закрытие Testnet",
         "fee_structure": "Live Testnet ALO (0% fees)",
     },
+    "mm_paper_queue": {
+        "max_leverage": "1.0x ($100 max inventory / coin)",
+        "max_dd_pct": "5.0% (high-volatility & wide-spread circuit breakers)",
+        "venue_caps": "HyperCore L2 ALO Queue (BTC · ETH · SOL · HYPE, non-adverse κ)",
+        "redemption_window_en": "T+15m passive queue flatten",
+        "redemption_window_ru": "T+15м закрытие котировок MM",
+        "fee_structure": "Paper MM Queue (1.5 bps maker fee + calibrated adverse selection)",
+    },
+}
+
+STRATEGY_ID_ALIASES: dict[str, str] = {
+    "spot_perp_paper": "spot_perp",
+    "cross_dex_paper": "cross_dex",
+    "metamodel_paper": "metamodel",
+    "mm_as_sleeve": "mm_paper_queue",
 }
 
 
@@ -153,8 +168,10 @@ def build_strategy_updates_feed(
 
     trade_sources = [
         ("spot_perp", data_root / "hl_spot_perp_paper" / "trades.parquet"),
+        ("cross_dex", data_root / "hl_cross_dex_paper" / "trades.parquet"),
         ("cex_dex_paper", data_root / "hl_cex_dex_paper" / "trades.parquet"),
         ("stat_arb_paper", data_root / "hl_stat_arb_paper" / "trades.parquet"),
+        ("hip3_paper", data_root / "hl_hip3_paper" / "trades.parquet"),
     ]
     for sid, tpath in trade_sources:
         if not tpath.is_file():
@@ -162,7 +179,7 @@ def build_strategy_updates_feed(
         try:
             df = pd.read_parquet(tpath).tail(25)
             for _, r in df.iterrows():
-                ts_ms = int(_f(r.get("tick_ms")))
+                ts_ms = int(_f(r.get("tick_ms")) or _f(r.get("ts_ms")))
                 act = str(r.get("action") or "TRADE")
                 sym = str(
                     r.get("pair")
@@ -172,19 +189,41 @@ def build_strategy_updates_feed(
                     or r.get("symbol")
                     or ""
                 )
-                rsn = str(r.get("reason") or "")
+                rsn = str(r.get("reason") or r.get("exit_reason") or "")
                 events.append(
                     {
                         "ts_ms": ts_ms,
                         "observed_at_utc": str(r.get("observed_at_utc") or _fmt_utc(ts_ms)),
                         "strategy_id": sid,
                         "category": "trade",
-                        "title_en": f"{act} {sym} ({rsn})".strip(),
-                        "title_ru": f"{act} {sym} ({rsn})".strip(),
+                        "title_en": f"{act} {sym} ({rsn})".strip() if rsn else f"{act} {sym}".strip(),
+                        "title_ru": f"{act} {sym} ({rsn})".strip() if rsn else f"{act} {sym}".strip(),
                     }
                 )
         except Exception:
             continue
+
+    mm_pq = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(
+        data_root / "hl_mm_testnet" / "summary.json"
+    )
+    if isinstance(mm_pq, dict) and mm_pq.get("observed_at_ms"):
+        mm_ts = int(_f(mm_pq.get("observed_at_ms")))
+        mm_eq = _f(mm_pq.get("equity_usd"), 10_000.0)
+        mm_fills = sum(
+            int(_f(v.get("fills_count")))
+            for v in (mm_pq.get("summaries") or {}).values()
+            if isinstance(v, dict)
+        )
+        events.append(
+            {
+                "ts_ms": mm_ts,
+                "observed_at_utc": str(mm_pq.get("observed_at_utc") or _fmt_utc(mm_ts)),
+                "strategy_id": "mm_paper_queue",
+                "category": "mm",
+                "title_en": f"Paper MM Queue Tick (${mm_eq:,.2f} NAV, {mm_fills} total fills)",
+                "title_ru": f"Тик Paper MM Queue (${mm_eq:,.2f} NAV, {mm_fills} сделок)",
+            }
+        )
 
     risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
     if isinstance(risk, dict) and risk.get("observed_at_ms"):
@@ -202,13 +241,15 @@ def build_strategy_updates_feed(
         )
 
     if strategy_id:
-        events = [e for e in events if e["strategy_id"] == strategy_id]
+        canon_filter = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
+        events = [e for e in events if e["strategy_id"] == canon_filter]
     events.sort(key=lambda e: -int(e.get("ts_ms") or 0))
     return events[: max(1, int(limit))]
 
 
 def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str, Any] | None:
     """Assemble Neutral-Trade-style detail payload for one strategy, or ``None`` if unknown."""
+    strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
     if strategy_id not in ar.STRATEGY_NAMES:
         return None
     analytics = ar.build_desk_analytics_payload(data_root)
@@ -250,6 +291,12 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
             positions = [dict(v, key=k) for k, v in per_coin.items() if isinstance(v, dict)]
         elif isinstance(per_coin, list):
             positions = [dict(v) for v in per_coin if isinstance(v, dict)]
+    elif strategy_id == "mm_paper_queue":
+        mm_st = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(
+            data_root / "hl_mm_testnet" / "summary.json"
+        )
+        if isinstance(mm_st, dict) and isinstance(mm_st.get("summaries"), dict):
+            positions = [dict(v, key=k) for k, v in mm_st["summaries"].items() if isinstance(v, dict)]
     elif isinstance(st, dict):
         if strategy_id == "autopilot":
             positions = list(st.get("sleeves") or [])

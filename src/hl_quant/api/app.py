@@ -78,7 +78,9 @@ ARTIFACT_FILES: dict[str, str] = {
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
 _HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _EVM_ADDR_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
-_ADDRESS_KEYS = frozenset({"account_address", "user_address", "wallet_address"})
+_ADDRESS_KEYS = frozenset(
+    {"account_address", "user_address", "wallet_address", "subaccount_address", "conflicting_subaccount"}
+)
 _ERROR_TEXT_KEYS = frozenset(
     {"last_error", "error", "stderr", "traceback", "halt_reason", "reason", "warnings", "violations"}
 )
@@ -621,18 +623,28 @@ def create_app(
     @app.get("/api/v1/metrics")
     def prometheus_metrics(request: Request) -> PlainTextResponse:
         expected_token = os.environ.get("HL_METRICS_BEARER_TOKEN", "").strip()
+        require_auth = os.environ.get("HL_REQUIRE_METRICS_AUTH", "").strip().lower() in {"1", "true", "yes"}
         if expected_token:
             auth_raw = request.headers.get("authorization", "").strip()
             scheme, _, supplied = auth_raw.partition(" ")
-            if scheme.lower() != "bearer" or not hmac.compare_digest(supplied.strip(), expected_token):
+            supplied_b = supplied.strip().encode("utf-8", errors="surrogateescape")
+            expected_b = expected_token.encode("utf-8", errors="surrogateescape")
+            if scheme.lower() != "bearer" or not hmac.compare_digest(supplied_b, expected_b):
                 return PlainTextResponse(
                     content="Unauthorized\n",
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
                 )
+        elif require_auth:
+            return PlainTextResponse(
+                content="Metrics authentication not configured\n",
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        sanitize_metrics_inputs = not bool(expected_token)
         render_errors = 0
         try:
-            overview_payload = _build_overview_payload(sanitized=False)
+            overview_payload = _build_overview_payload(sanitized=sanitize_metrics_inputs)
         except Exception:
             logger.exception("metrics: _build_overview_payload failed; emitting fallback empty overview")
             overview_payload = {}
@@ -640,7 +652,7 @@ def create_app(
         # Analytics-derived gauges are best-effort: a failure there must not turn the whole scrape into a 500
         # (that would also fire HLWorkerDown via absent(hl_worker_up)).
         try:
-            analytics_payload: dict[str, Any] | None = _build_analytics_cached(sanitized=False)
+            analytics_payload: dict[str, Any] | None = _build_analytics_cached(sanitized=sanitize_metrics_inputs)
         except Exception:
             logger.exception("metrics: build_desk_analytics_payload failed; emitting overview-only metrics")
             analytics_payload = None
@@ -671,14 +683,19 @@ def create_app(
         _no_store(response)
         return _build_overview_payload(sanitized=True)
 
-    def _cached_subroute(route_key: str, builder: Any) -> dict[str, Any]:
+    def _cached_subroute(route_key: str, builder: Any) -> Any:
         fp = _artifact_fingerprint(hash(route_key))
         with cache_lock:
             hit = subroute_cache.get(route_key)
             if hit is not None and hit[0] == fp:
                 return hit[1]
-        built = sanitize_json(builder())
+        raw_built = builder()
+        if raw_built is None:
+            return None
+        built = sanitize_json(raw_built)
         with cache_lock:
+            if len(subroute_cache) >= 128:
+                subroute_cache.clear()
             subroute_cache[route_key] = (fp, built)
         return built
 
@@ -805,9 +822,11 @@ def create_app(
 
     @app.get("/api/v1/strategies/{strategy_id}")
     def strategy_detail(strategy_id: str, response: Response) -> dict[str, Any]:
-        from hl_quant.hl_strategy_updates import build_strategy_detail_payload
+        from hl_quant.hl_strategy_updates import STRATEGY_MANDATES, build_strategy_detail_payload
 
         _no_store(response)
+        if strategy_id not in STRATEGY_MANDATES and len(strategy_id) > 64:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
         payload = _cached_subroute(
             f"strategy_detail:{strategy_id}",
             lambda: build_strategy_detail_payload(resolved_data_root, strategy_id),
@@ -820,14 +839,20 @@ def create_app(
     def strategy_export_csv(strategy_id: str) -> Response:
         from hl_quant.hl_strategy_updates import render_strategy_csv
 
-        csv_body = render_strategy_csv(resolved_data_root, strategy_id)
-        if csv_body is None:
+        if len(strategy_id) > 64:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        csv_res = _cached_subroute(
+            f"strategy_csv:{strategy_id}",
+            lambda: render_strategy_csv(resolved_data_root, strategy_id),
+        )
+        if csv_res is None:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        safe_fname = re.sub(r"[^A-Za-z0-9_.-]", "_", strategy_id)
         return Response(
-            content=csv_body,
+            content=str(csv_res),
             media_type="text/csv; charset=utf-8",
             headers={
-                "Content-Disposition": f'attachment; filename="{strategy_id}.csv"',
+                "Content-Disposition": f'attachment; filename="{safe_fname}.csv"',
                 "Cache-Control": "no-store",
             },
         )
@@ -841,8 +866,12 @@ def create_app(
         from hl_quant.hl_strategy_updates import build_strategy_updates_feed
 
         _no_store(response)
-        items = build_strategy_updates_feed(resolved_data_root, strategy_id=strategy_id, limit=min(max(limit, 1), 200))
-        return {"updates": items}
+        eff_lim = min(max(limit, 1), 200)
+        eff_sid = (strategy_id or "").strip()[:64] or None
+        return _cached_subroute(
+            f"updates:{eff_sid or 'all'}:{eff_lim}",
+            lambda: {"updates": build_strategy_updates_feed(resolved_data_root, strategy_id=eff_sid, limit=eff_lim)},
+        )
 
     @app.get("/api/v1/auth/nonce")
     def auth_nonce(request: Request, response: Response, chain_id: int = 1) -> dict[str, Any]:

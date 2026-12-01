@@ -72,9 +72,9 @@ export function PortfolioWorkspace({
   const allOpenDeals = data?.payback?.open_positions ?? [];
   const openDeals = allOpenDeals.filter((d) => !isExpDeal(d, data));
   const expOpenDeals = allOpenDeals.filter((d) => isExpDeal(d, data));
-  const demoEquity = primaryPayback?.current_equity_usd ?? data?.autopilot?.net_equity_usd ?? 250_000;
-  const demoStart = primaryPayback?.starting_capital_usd ?? data?.autopilot?.starting_capital_usd ?? 250_000;
-  const demoDelta = demoEquity - demoStart;
+  const demoEquity = data ? (primaryPayback?.current_equity_usd ?? data.autopilot?.net_equity_usd ?? 250_000) : null;
+  const demoStart = data ? (primaryPayback?.starting_capital_usd ?? data.autopilot?.starting_capital_usd ?? 250_000) : null;
+  const demoDelta = demoEquity !== null && demoStart !== null ? demoEquity - demoStart : null;
   const feesRecoveredPct = Math.min(100, Math.max(0, num(primaryPayback?.fees_recovered_pct) ?? 0));
 
   return (
@@ -182,8 +182,9 @@ export function PortfolioWorkspace({
               <div className="kpi-label">{t("Portfolio Value (Demo)", "Капитал демо-портфеля")}</div>
               <div className="kpi-value">{fmtUsd(demoEquity)}</div>
               <div className={`kpi-sub ${signCls(demoDelta)}`}>
-                {t("Start", "Старт")} {fmtUsd(demoStart, 0)} ({demoDelta >= 0 ? "+" : ""}
-                {fmtUsd(demoDelta)})
+                {demoStart !== null && demoDelta !== null
+                  ? `${t("Start", "Старт")} ${fmtUsd(demoStart, 0)} (${demoDelta >= 0 ? "+" : ""}${fmtUsd(demoDelta)})`
+                  : t("Awaiting live snapshot", "Ожидание данных сервера")}
               </div>
             </div>
 
@@ -294,10 +295,15 @@ export function PortfolioWorkspace({
 
               {openDeals.length === 0 ? (
                 <div className="muted">
-                  {t(
-                    "Strategies are currently parked in safe yield reserves waiting for high-conviction spreads.",
-                    "Капитал сейчас размещён в защитном резерве (HLP / лендинг) в ожидании устойчивых спредов.",
-                  )}
+                  {data === null
+                    ? t(
+                        "Telemetry currently unavailable — awaiting response from /api/v1/overview.",
+                        "Телеметрия временно недоступна — ожидание ответа /api/v1/overview.",
+                      )
+                    : t(
+                        "Strategies are currently parked in safe yield reserves waiting for high-conviction spreads.",
+                        "Капитал сейчас размещён в защитном резерве (HLP / лендинг) в ожидании устойчивых спредов.",
+                      )}
                 </div>
               ) : (
                 <div className="table-wrap">

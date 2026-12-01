@@ -205,11 +205,19 @@ export function SystemWorkspace({
             <tbody>
               {Object.entries(data?.artifact_freshness ?? {}).map(([key, info]) => {
                 const ageM = num(info.age_minutes);
+                const slaM = num(info.expected_sla_minutes);
                 const isFast = key === "onchain_events" || key === "testnet_risk" || key === "worker_status";
                 const isDaily = key === "mm_calibration" || key === "settlement_study" || key === "benchmarks";
-                const warnMin = isFast ? 45 : isDaily ? 1620 : 300;
-                const critMin = isFast ? 180 : isDaily ? 3240 : 720;
-                const ageCls = ageM === null ? "" : ageM > critMin ? "neg" : ageM > warnMin ? "warn" : "";
+                const warnMin = slaM !== null && slaM > 0 ? slaM : isFast ? 45 : isDaily ? 1620 : 300;
+                const critMin = warnMin * 2.5;
+                const ageCls =
+                  ageM === null
+                    ? ""
+                    : ageM > critMin
+                      ? "neg"
+                      : info.is_stale || ageM > warnMin
+                        ? "warn"
+                        : "";
                 return (
                   <tr key={key}>
                     <td>

@@ -599,8 +599,16 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
                     for t in tokens
                     if isinstance(t, dict) and t.get("index") is not None
                 }
-                for pair_u, s_ctx in zip(u_pairs, s_ctxs, strict=False):
-                    if not (isinstance(pair_u, dict) and isinstance(s_ctx, dict)):
+                s_ctx_by_coin = {
+                    str(c.get("coin") or "").strip(): c
+                    for c in s_ctxs
+                    if isinstance(c, dict) and str(c.get("coin") or "").strip()
+                }
+                for pair_u in u_pairs:
+                    if not isinstance(pair_u, dict):
+                        continue
+                    s_ctx = s_ctx_by_coin.get(str(pair_u.get("name") or "").strip())
+                    if not isinstance(s_ctx, dict):
                         continue
                     p_toks = pair_u.get("tokens") or []
                     if len(p_toks) == 2 and int(p_toks[1]) == 0:  # quoted in USDC (token 0)
@@ -2164,6 +2172,16 @@ def execute_rebalance_cycle(
         "free_margin_usd": round(account.free_margin_usd, 6),
         "drawdown_pct": round(drawdown_pct(eff_dd_eq, hwm), 4),
         "orphan_notional_usd": round(orphan_notional_usd, 4),
+        "positions_sz": {
+            str(c): round(float(sz), 8)
+            for c, sz in sorted(account.positions_sz.items())
+            if abs(float(sz or 0.0)) > 1e-12
+        },
+        "target_weights": {
+            str(c): round(float(w), 6)
+            for c, w in sorted(target_weights.items())
+            if abs(float(w or 0.0)) > 1e-9
+        },
     }
     cap_loss = capital_loss_pct(eff_dd_eq, capital_base_usd)
     if cap_loss is not None:
@@ -2349,6 +2367,15 @@ def execute_rebalance_cycle(
             for o in derisk_orders
             if (o.reduce_only or o.coin not in entry_blocked) and _allow_order_with_cancel_failed(o)
         ]
+        derisk_stp_conflicts: list[dict[str, Any]] = []
+        if sibling_open_orders_by_subaccount and derisk_orders:
+            from hl_quant.hl_portfolio_netting import check_subaccount_stp_conflicts
+
+            derisk_orders, derisk_stp_conflicts = check_subaccount_stp_conflicts(
+                derisk_orders,
+                sibling_open_orders_by_subaccount,
+                own_subaccount=subaccount_address or sleeve_id,
+            )
         placed = _submit_alo_orders(adapter, derisk_orders)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count
@@ -2357,6 +2384,7 @@ def execute_rebalance_cycle(
             "status": "kill_switch_triggered",
             "violations": violations,
             "derisk_mode": derisk_mode,
+            "stp_conflicts": derisk_stp_conflicts,
             "cancelled_count": cancelled_orders_count(cancelled),
             "placed_count": ok_count,
             "rejected_count": rejected_count,
@@ -2444,8 +2472,45 @@ def execute_rebalance_cycle(
             o for o in planned if (o.reduce_only or o.coin not in blocked) and _allow_order_with_cancel_failed(o)
         ]
 
-        # EXEC-10: When oracle_blocked / thin_blocked / leverage / funding-trap drops non-reduce-only entry orders
-        # on one side of a two-sided rebalance, scale down opposing non-reduce-only entry legs
+        # Apply Global Circuit Breaker and Sub-Account STP gates BEFORE the portfolio-rotation delta
+        # guard so stripping a replacement entry leg cannot let its paired reduce_only rotation leg
+        # strand an existing hedge naked (while standalone net-exposure-reducing unwinds still pass!).
+        cb_violations: list[str] = []
+        cb_dropped_coins: set[str] = set()
+        eff_data_root = data_root or (audit_log_path.parent if audit_log_path is not None else None)
+        if eff_data_root is not None:
+            from hl_quant.hl_circuit_breaker import is_entries_halted
+
+            cb_halted, cb_reason = is_entries_halted(eff_data_root, now_ms=now_ms)
+            if cb_halted:
+                cb_dropped_coins = {o.coin for o in surviving if not o.reduce_only}
+                surviving = [o for o in surviving if o.reduce_only]
+                cb_violations.append(f"global_circuit_breaker:{cb_reason}")
+
+        stp_conflicts: list[dict[str, Any]] = []
+        stp_dropped_coins: set[str] = set()
+        if sibling_open_orders_by_subaccount and (surviving or orphan_unwinds):
+            from hl_quant.hl_portfolio_netting import check_subaccount_stp_conflicts
+
+            if surviving:
+                pre_stp_coins = {o.coin for o in surviving if not o.reduce_only}
+                surviving, stp_c_main = check_subaccount_stp_conflicts(
+                    surviving,
+                    sibling_open_orders_by_subaccount,
+                    own_subaccount=subaccount_address or sleeve_id,
+                )
+                stp_conflicts.extend(stp_c_main)
+                stp_dropped_coins = pre_stp_coins - {o.coin for o in surviving if not o.reduce_only}
+            if orphan_unwinds:
+                orphan_unwinds, stp_c_orph = check_subaccount_stp_conflicts(
+                    orphan_unwinds,
+                    sibling_open_orders_by_subaccount,
+                    own_subaccount=subaccount_address or sleeve_id,
+                )
+                stp_conflicts.extend(stp_c_orph)
+
+        # EXEC-10: When oracle_blocked / thin_blocked / leverage / funding-trap / CB / STP drops non-reduce-only
+        # entry orders on one side of a two-sided rebalance, scale down opposing non-reduce-only entry legs
         # proportionally so we never open large unhedged directional beta.
         unblocked_baseline = plan_rebalance_orders(
             account,
@@ -2466,6 +2531,8 @@ def execute_rebalance_cycle(
             | oracle_blocked
             | thin_blocked
             | extra_entry_blocked
+            | cb_dropped_coins
+            | stp_dropped_coins
             | ({o.coin for o in unblocked_baseline if not o.reduce_only} - {o.coin for o in planned if not o.reduce_only})
         )
         if asymmetry_dropped_coins:
@@ -2619,26 +2686,6 @@ def execute_rebalance_cycle(
                             surviving = trimmed_surviving
 
         executable = surviving + orphan_unwinds
-        cb_violations: list[str] = []
-        eff_data_root = data_root or (audit_log_path.parent if audit_log_path is not None else None)
-        if eff_data_root is not None:
-            from hl_quant.hl_circuit_breaker import is_entries_halted
-
-            cb_halted, cb_reason = is_entries_halted(eff_data_root, now_ms=now_ms)
-            if cb_halted:
-                executable = [o for o in executable if o.reduce_only]
-                cb_violations.append(f"global_circuit_breaker:{cb_reason}")
-
-        stp_conflicts: list[dict[str, Any]] = []
-        if sibling_open_orders_by_subaccount and executable:
-            from hl_quant.hl_portfolio_netting import check_subaccount_stp_conflicts
-
-            executable, stp_conflicts = check_subaccount_stp_conflicts(
-                executable,
-                sibling_open_orders_by_subaccount,
-                own_subaccount=subaccount_address or sleeve_id,
-            )
-
         placed = _submit_alo_orders(adapter, executable)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count

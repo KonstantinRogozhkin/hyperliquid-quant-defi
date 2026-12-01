@@ -331,11 +331,31 @@ def run_cex_dex_paper_tick(
 
             pos["last_hl_px"] = hl_q.mark_px
             pos["last_cex_px"] = cq.mark_px
-            pos["hl_notional_usd"] = round(max(1.0, hl_ntl * (hl_q.mark_px / p0_hl)) if p0_hl > 0 else hl_ntl, 4)
-            pos["cex_notional_usd"] = round(max(1.0, cex_ntl * (cq.mark_px / p0_cex)) if p0_cex > 0 else cex_ntl, 4)
-            pos["hl_margin_usd"] = round(max(0.0, _f(pos.get("hl_margin_usd")) + hl_pnl + hl_fund_leg), 4)
-            pos["cex_margin_usd"] = round(max(0.0, _f(pos.get("cex_margin_usd")) + cex_pnl + cex_fund_leg), 4)
-            pos["margin_locked_usd"] = round(pos["hl_margin_usd"] + pos["cex_margin_usd"], 4)
+            new_hl_ntl = round(max(1.0, hl_ntl * (hl_q.mark_px / p0_hl)) if p0_hl > 0 else hl_ntl, 4)
+            new_cex_ntl = round(max(1.0, cex_ntl * (cq.mark_px / p0_cex)) if p0_cex > 0 else cex_ntl, 4)
+            fallback_pair_m = _f(
+                pos.get("margin_locked_usd"),
+                2.0 * (_f(pos.get("leg_notional_usd"), cfg.slot_notional_usd) / max(cfg.per_leg_leverage, 1.0)),
+            )
+            prev_cex_m = _f(pos.get("cex_margin_usd")) if "cex_margin_usd" in pos else 0.5 * fallback_pair_m
+            prev_hl_m = (
+                _f(pos.get("hl_margin_usd"))
+                if "hl_margin_usd" in pos
+                else (fallback_pair_m - prev_cex_m)
+            )
+            raw_hl_m = prev_hl_m + hl_pnl + hl_fund_leg
+            raw_cex_m = prev_cex_m + cex_pnl + cex_fund_leg
+            leg_mmr = 0.025
+            pos["split_margin_leg_liquidated"] = bool(
+                raw_hl_m <= new_hl_ntl * leg_mmr or raw_cex_m <= new_cex_ntl * leg_mmr
+            )
+            pos["hl_notional_usd"] = new_hl_ntl
+            pos["cex_notional_usd"] = new_cex_ntl
+            # Preserve exact variation margin on active legs so floor clamping never fabricates equity;
+            # isolated limited-liability relief is applied only upon split_margin_leg_liquidation exit.
+            pos["hl_margin_usd"] = round(raw_hl_m, 4)
+            pos["cex_margin_usd"] = round(raw_cex_m, 4)
+            pos["margin_locked_usd"] = round(raw_hl_m + raw_cex_m, 4)
             pos["hours_held"] = round(_f(pos.get("hours_held")) + pos_dt_h, 2)
             pos["live_spread_apr_pct"] = round(live_dir_apr, 2)
             pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
@@ -401,7 +421,9 @@ def run_cex_dex_paper_tick(
                 hl_q = hl_map.get(coin)
                 cq = (cex_maps.get(v) or {}).get(coin)
                 exit_reason = ""
-                if hl_q is None or cq is None:
+                if bool(pos.get("split_margin_leg_liquidated")):
+                    exit_reason = "split_margin_leg_liquidation"
+                elif hl_q is None or cq is None:
                     if hl_map and (cex_maps.get(v) or {}):
                         pos["missing_streak"] = advance_streak(
                             pos.get("missing_streak", pos.get("missing_quote_ticks", 0)),
@@ -460,6 +482,16 @@ def run_cex_dex_paper_tick(
                 if exit_reason:
                     leg_ntl = 0.5 * (_f(pos.get("hl_notional_usd")) + _f(pos.get("cex_notional_usd")))
                     exit_cost = leg_ntl * (cfg.one_way_total_bps + 2.0) / 1e4
+                    if exit_reason == "split_margin_leg_liquidation":
+                        hl_def = max(0.0, -_f(pos.get("hl_margin_usd")))
+                        cex_def = max(0.0, -_f(pos.get("cex_margin_usd")))
+                        relief = hl_def + cex_def
+                        if relief > 0.0:
+                            tick_basis_mtm_usd += relief
+                            pos["cum_basis_mtm_usd"] = round(_f(pos.get("cum_basis_mtm_usd")) + relief, 4)
+                            pos["hl_margin_usd"] = round(max(0.0, _f(pos.get("hl_margin_usd"))), 4)
+                            pos["cex_margin_usd"] = round(max(0.0, _f(pos.get("cex_margin_usd"))), 4)
+                            pos["margin_locked_usd"] = round(pos["hl_margin_usd"] + pos["cex_margin_usd"], 4)
                     tick_costs_usd += exit_cost
                     released = _f(pos.get("margin_locked_usd")) - exit_cost
                     free_cash = round(free_cash + released, 4)

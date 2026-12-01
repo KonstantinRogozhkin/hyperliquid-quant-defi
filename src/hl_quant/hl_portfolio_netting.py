@@ -94,6 +94,16 @@ def compute_netted_portfolio_targets(
     }
 
 
+def _canon_hl_coin(raw: object) -> str:
+    """Normalize HyperCore ticker while preserving case-sensitive kilo prefixes (``kPEPE``, ``kBONK``, ...)."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if len(s) >= 2 and s[0] == "k" and s[1:].isupper():
+        return s
+    return s.upper()
+
+
 def build_autopilot_netting_snapshot(
     data_root: Path,
     autopilot_state: dict[str, Any],
@@ -110,9 +120,9 @@ def build_autopilot_netting_snapshot(
     cta_w = ((autopilot_state.get("cta_state") or {}).get("weights") or {}) if isinstance(autopilot_state.get("cta_state"), dict) else {}
     if cta_alloc > 0.0 and isinstance(cta_w, dict):
         sleeve_targets["crisis_cta"] = {
-            str(c).upper(): round(cta_alloc * _f(w), 2)
+            _canon_hl_coin(c): round(cta_alloc * _f(w), 2)
             for c, w in cta_w.items()
-            if abs(_f(w)) > 1e-6
+            if abs(_f(w)) > 1e-6 and _canon_hl_coin(c)
         }
 
     # 2. Spot+Perp short perp legs (scaled to Autopilot allocation)
@@ -125,8 +135,9 @@ def build_autopilot_netting_snapshot(
             if isinstance(p, dict):
                 # Short perp leg on HL
                 ntl = _f(p.get("perp_notional_usd")) * scale
-                if ntl > 0.0:
-                    sp_map[str(base).upper()] = round(-ntl, 2)
+                cn = _canon_hl_coin(base)
+                if ntl > 0.0 and cn:
+                    sp_map[cn] = round(-ntl, 2)
         if sp_map:
             sleeve_targets["spot_perp_paper"] = sp_map
 
@@ -140,8 +151,9 @@ def build_autopilot_netting_snapshot(
             if isinstance(p, dict):
                 hl_sign = _f(p.get("hl_sign"), -1.0 if "short hl" in str(p.get("direction") or "").lower() else 1.0)
                 ntl = _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd"))) * scale
-                if ntl > 0.0:
-                    cd_map[str(coin).upper()] = round(hl_sign * ntl, 2)
+                cn = _canon_hl_coin(coin)
+                if ntl > 0.0 and cn:
+                    cd_map[cn] = round(hl_sign * ntl, 2)
         if cd_map:
             sleeve_targets["cross_dex_paper"] = cd_map
 
@@ -155,8 +167,9 @@ def build_autopilot_netting_snapshot(
             if isinstance(p, dict):
                 hl_sign = _f(p.get("hl_sign"), -1.0)
                 ntl = _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd"))) * scale
-                if ntl > 0.0:
-                    cxd_map[str(coin).upper()] = round(hl_sign * ntl, 2)
+                cn = _canon_hl_coin(coin)
+                if ntl > 0.0 and cn:
+                    cxd_map[cn] = round(hl_sign * ntl, 2)
         if cxd_map:
             sleeve_targets["cex_dex_paper"] = cxd_map
 
@@ -171,8 +184,8 @@ def build_autopilot_netting_snapshot(
         for p in (sa_st.get("positions") or {}).values():
             if not isinstance(p, dict):
                 continue
-            coin_a = str(p.get("coin_a") or "").strip().upper()
-            coin_b = str(p.get("coin_b") or "").strip().upper()
+            coin_a = _canon_hl_coin(p.get("coin_a"))
+            coin_b = _canon_hl_coin(p.get("coin_b"))
             sign_a = _f(p.get("sign_a"), 1.0)
             ntl_a = abs(_f(p.get("notional_a_usd"))) * scale
             ntl_b = abs(_f(p.get("notional_b_usd"))) * scale
@@ -193,6 +206,12 @@ def build_autopilot_netting_snapshot(
     report = compute_netted_portfolio_targets(sleeve_targets, est_fee_bps=est_fee_bps)
     if intra_offset_by_coin:
         extra_off = sum(intra_offset_by_coin.values())
+        by_c_row = {str(r["coin"]): r for r in report["per_coin"]}
+        for c, off_v in intra_offset_by_coin.items():
+            if c in by_c_row:
+                by_c_row[c]["gross_notional_usd"] = round(float(by_c_row[c]["gross_notional_usd"]) + off_v, 2)
+                by_c_row[c]["netted_offset_usd"] = round(float(by_c_row[c]["netted_offset_usd"]) + off_v, 2)
+        report["per_coin"].sort(key=lambda r: (-r["netted_offset_usd"], -r["gross_notional_usd"]))
         gross_tot = round(report["gross_order_notional_usd"] + extra_off, 2)
         offset_tot = round(report["netted_offset_usd"] + extra_off, 2)
         report["gross_order_notional_usd"] = gross_tot

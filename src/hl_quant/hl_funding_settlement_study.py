@@ -347,15 +347,21 @@ SETTLEMENT_FDR_Q = 0.10
 
 
 def _clustered_t_stat(sub: pd.DataFrame, strat: str, *, cost_bps: float = 0.0) -> tuple[float, int]:
-    """t-stat of ``mean - cost_bps`` using one observation per settlement timestamp (cross-sectional mean)."""
+    """Cluster-robust t-stat of pooled ``mean - cost_bps`` clustered by settlement timestamp ``t0_ms``."""
     if "t0_ms" not in sub.columns or sub.empty:
         return 0.0, 0
-    g = sub.groupby("t0_ms")[strat].mean().to_numpy(dtype=np.float64)
-    n = len(g)
-    if n < 2:
-        return 0.0, n
-    sd = float(np.std(g, ddof=1))
-    return ((float(np.mean(g) - cost_bps) / (sd / math.sqrt(n))) if sd > 1e-9 else 0.0), n
+    valid = sub[["t0_ms", strat]].dropna()
+    if valid.empty:
+        return 0.0, 0
+    n_obs = len(valid)
+    pooled_mean = float(valid[strat].mean())
+    resid_sums = valid.assign(_r=valid[strat].astype(np.float64) - pooled_mean).groupby("t0_ms")["_r"].sum().to_numpy(dtype=np.float64)
+    g_clusters = len(resid_sums)
+    if g_clusters < 2 or n_obs < 2:
+        return 0.0, g_clusters
+    var_mean = (g_clusters / (g_clusters - 1.0)) * float(np.sum(resid_sums * resid_sums)) / float(n_obs * n_obs)
+    se_mean = math.sqrt(max(0.0, var_mean))
+    return ((float(pooled_mean - cost_bps) / se_mean) if se_mean > 1e-9 else 0.0), g_clusters
 
 
 MIN_COLLECTION_RATIO = 0.8

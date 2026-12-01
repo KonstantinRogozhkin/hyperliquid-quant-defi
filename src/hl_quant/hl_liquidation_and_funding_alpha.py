@@ -354,6 +354,7 @@ def compute_hourly_settlement_microstructure(
     funding_hourly: float,
     round_trip_maker_bps: float = 3.0,
     funding_history: dict[int, float] | None = None,
+    require_prior_hour: bool = False,
 ) -> HourlyFundingMicroRow | None:
     """Measure T-5m -> T0 drift and T0 -> T+1m / T+5m snapback around hourly ``:00`` funding settlements.
 
@@ -388,6 +389,7 @@ def compute_hourly_settlement_microstructure(
     cap_5m: list[float] = []
     with_history = 0
     hist = funding_history or {}
+    min_hist_ts = min(hist.keys()) if hist else None
 
     hour_ms = 3_600_000
     min_ms = 60_000
@@ -407,11 +409,20 @@ def compute_hourly_settlement_microstructure(
                 continue
             else:
                 rate_t = funding_hourly
-            # Causal side decision at T-5m uses the prior settled rate f(T0 - 1h) when present in history
-            # (run_liquidation_and_funding_alpha_scan fetches startTime = start_ms - 1h so T0 - 1h is present).
+            # Causal side decision at T-5m uses the prior settled rate f(T0 - 1h). Never peek at
+            # unsettled rate_t when prev_rate is 0.0 (use deterministic >= 0 -> short tie-breaker).
             prev_rate = hist.get(ts - hour_ms)
-            decision_rate = prev_rate if (prev_rate is not None and math.isfinite(prev_rate) and abs(prev_rate) > 0) else rate_t
-            sgn_t = -1.0 if decision_rate > 0 else 1.0
+            if prev_rate is not None:
+                if not math.isfinite(prev_rate):
+                    continue
+                decision_rate = prev_rate
+            elif funding_history is None:
+                decision_rate = funding_hourly
+            elif require_prior_hour or (min_hist_ts is not None and ts > min_hist_ts):
+                continue
+            else:
+                decision_rate = rate_t
+            sgn_t = -1.0 if decision_rate >= 0.0 else 1.0
             settled_fund_bps = (-sgn_t) * rate_t * 1e4
             pre = sgn_t * (p0_open - p_pre[0]) / p_pre[0] * 1e4
             p1 = sgn_t * (p_post1[1] - p0_open) / p0_open * 1e4
@@ -615,6 +626,7 @@ async def run_liquidation_and_funding_alpha_scan(
                         open_interest_usd=p["oi_usd"],
                         funding_hourly=p["funding"],
                         funding_history=history,
+                        require_prior_hour=True,
                     )
                 except Exception:
                     return None
