@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 3_600_000
@@ -112,6 +113,8 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
         st.setdefault("payback_achieved_count", 0)
         st.setdefault("nav_guard_triggers", 0)
         st.setdefault("last_tick_ms", 0)
+        st.setdefault("gate_rejections", {})
+        st.setdefault("recent_gate_rejections", [])
         return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -126,6 +129,8 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
         "payback_achieved_count": 0,
         "nav_guard_triggers": 0,
         "last_tick_ms": 0,
+        "gate_rejections": {},
+        "recent_gate_rejections": [],
     }
 
 
@@ -516,6 +521,7 @@ def run_stat_arb_paper_tick(
         pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
         pos["cum_pair_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) + pair_pnl, 4)
         pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - _f(pos.get("cum_cost_usd")), 4)
+        update_position_excursion(pos, notional_usd=0.5 * (pos["notional_a_usd"] + pos["notional_b_usd"]), pnl_usd=pos["net_pnl_usd"])
         tick_mtm_usd += pair_pnl
         tick_funding_usd += fund_pnl
 
@@ -614,6 +620,9 @@ def run_stat_arb_paper_tick(
                         "round_trip_cost_usd": round(tot_cost, 4),
                         "hours_held": round(_f(pos.get("hours_held")), 2),
                         "final_net_pnl_usd": round(gross_pnl - tot_cost, 4),
+                        "funding_pnl_usd": round(_f(pos.get("cum_funding_usd")), 4),
+                        "mae_bps": pos.get("mae_bps"),
+                        "mfe_bps": pos.get("mfe_bps"),
                         "paid_back": paid_back,
                         "reason": exit_reason,
                     }
@@ -638,12 +647,15 @@ def run_stat_arb_paper_tick(
             if pair_id in positions or pair_id in closed_this_tick or abs(z) < cfg.entry_z:
                 continue
             if ts_ms < int(pair_cooldowns_ms.get(pair_id, 0) or 0):
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="cooldown", detail=f"z={z:+.2f}")
                 continue
             if cfg.max_entry_z > 0.0 and abs(z) >= cfg.max_entry_z:
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="spread_gate", detail=f"max_z={z:+.2f}")
                 continue
             hl_val = s.get("half_life_hours")
             if cfg.max_half_life_hours > 0.0:
                 if hl_val is None or float(hl_val) > cfg.max_half_life_hours or float(hl_val) < cfg.min_half_life_hours:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="persistence", detail=f"hl={hl_val}")
                     continue
             adf_val = s.get("adf_tstat")
             hurst_v = s.get("hurst")
@@ -651,6 +663,7 @@ def run_stat_arb_paper_tick(
                 adf_ok = adf_val is not None and float(adf_val) <= cfg.max_adf_tstat
                 hurst_ok = hurst_v is not None and float(hurst_v) <= cfg.max_hurst
                 if not (adf_ok or hurst_ok):
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="persistence", detail="stationarity_fail")
                     continue
             if s["px_a"] <= 0.0 or s["px_b"] <= 0.0:
                 continue
@@ -664,6 +677,7 @@ def run_stat_arb_paper_tick(
             notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else base_slot_ntl
             pair_margin = (notional_a + notional_b) / max(cfg.per_leg_leverage, 1.0)
             if free_cash - pair_margin < min_free:
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="margin_cap", detail="free_cash_low")
                 continue
             # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
             sign_a = 1.0 if z < 0.0 else -1.0
@@ -675,11 +689,13 @@ def run_stat_arb_paper_tick(
                 net_rate_h = net_fund_usd_h / avg_leg_ntl
                 net_fund_apr_pct = net_rate_h * 8760.0 * 100.0
                 if cfg.max_adverse_funding_apr_pct > 0.0 and net_fund_apr_pct < -cfg.max_adverse_funding_apr_pct:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=net_fund_apr_pct, reason="roe_hurdle", detail=f"fund_apr={net_fund_apr_pct:.1f}%")
                     continue
                 if cfg.max_funding_drag_share > 0.0 and net_rate_h < 0.0:
                     est_conv_bps = max(20.0, (abs(z) - cfg.exit_z) * float(s.get("std_log_ratio") or 0.0) * 1e4)
                     horizon_h = min(cfg.max_hold_hours, float(hl_val or 24.0))
                     if abs(net_rate_h) * horizon_h * 1e4 > cfg.max_funding_drag_share * est_conv_bps:
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=net_fund_apr_pct, reason="roe_hurdle", detail="funding_drag_share")
                         continue
             net_by_coin: dict[str, float] = {}
             for op in positions.values():

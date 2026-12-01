@@ -51,6 +51,9 @@ STRATEGY_NAMES: dict[str, str] = {
     "cex_dex_paper": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
     "stat_arb_paper": "Stat-Arb Pairs (Zero-Beta)",
     "hip3_paper": "HIP-3 Growth Split-Margin",
+    "boros_paper": "Pendle Boros Fixed-Rate",
+    "micro_alpha_paper": "Micro-Alpha (:00 + H2)",
+    "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
     "mm_paper_queue": "Paper MM Queue (AS)",
@@ -2532,6 +2535,26 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             "perf": 20.0,
         },
         {
+            "id": "boros_paper",
+            "name": STRATEGY_NAMES["boros_paper"],
+            "category": "Rates",
+            "ticks": data_root / "hl_boros_paper" / "ticks.parquet",
+            "state": data_root / "hl_boros_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "micro_alpha_paper",
+            "name": STRATEGY_NAMES["micro_alpha_paper"],
+            "category": "MicroAlpha",
+            "ticks": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
+            "state": data_root / "hl_micro_alpha_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
             "id": "metamodel",
             "name": STRATEGY_NAMES["metamodel"],
             "category": "Market Neutral (Obs)",
@@ -2635,6 +2658,44 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         ser = pd.Series(gross_s, index=day_keys).groupby(level=0).last()
         corr_inputs[spec["id"]] = ser
         ols_strat_inputs[spec["id"]] = (spec["name"], ser)
+
+    ap_doc_cta = _read_json(data_root / "hl_autopilot" / "state.json")
+    if isinstance(ap_doc_cta, dict):
+        cta_st = ap_doc_cta.get("cta_state") if isinstance(ap_doc_cta.get("cta_state"), dict) else {}
+        cta_alloc = _f((ap_doc_cta.get("sleeve_allocations_usd") or {}).get("crisis_cta"))
+        cta_pnl = _f(cta_st.get("cum_pnl_usd"))
+        cta_weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+        if cta_alloc > 0.0 or cta_pnl != 0.0 or cta_weights:
+            cta_eq = round(cta_alloc + cta_pnl, 2)
+            cta_ret = round((cta_pnl / cta_alloc) * 100.0, 2) if cta_alloc > 0.0 else 0.0
+            cta_share = round(1.0 + (cta_ret / 100.0), 6)
+            cta_ts = int(_f(ap_doc_cta.get("last_tick_ms")))
+            cta_day = (
+                datetime.fromtimestamp(cta_ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                if cta_ts > 0
+                else datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+            )
+            leaderboard.append(
+                {
+                    "id": "crisis_cta",
+                    "name": STRATEGY_NAMES["crisis_cta"],
+                    "category": "Directional CTA",
+                    "is_benchmark": False,
+                    "is_experimental": False,
+                    "equity_usd": cta_eq,
+                    "share_price_gross": cta_share,
+                    "share_price_net": cta_share,
+                    "gross_returns": {"all_time": cta_ret},
+                    "net_returns": {"all_time": cta_ret},
+                    "max_dd_gross_pct": 0.0,
+                    "max_dd_net_pct": 0.0,
+                    "current_dd_gross_pct": 0.0,
+                    "current_dd_net_pct": 0.0,
+                    "fee_schedule": "Internal Autopilot Sleeve",
+                    "last_date": cta_day,
+                    "days": 1,
+                }
+            )
 
     tn_dates, tn_gross, tn_intra_d, tn_intra_g, tn_eq, tn_persisted_dd, tn_persisted_cur_dd = _load_testnet_live_series(
         data_root

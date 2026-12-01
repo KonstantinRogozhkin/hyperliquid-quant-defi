@@ -28,6 +28,7 @@ from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import persistence_clock as pc
+from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import advance_streak, streak_count, update_streak_map
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -713,6 +714,8 @@ def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str,
         st.setdefault("rebalances_count", 0)
         st.setdefault("nav_guard_triggers", 0)
         st.setdefault("last_risk_check_ms", 0)
+        st.setdefault("gate_rejections", {})
+        st.setdefault("recent_gate_rejections", [])
         return st
     hlp_init = round(cfg.starting_capital_usd * min(cfg.hlp_reserve_share, cfg.max_hlp_reserve_share), 2)
     return {
@@ -735,6 +738,8 @@ def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str,
         "closed_positions_count": 0,
         "rebalances_count": 0,
         "nav_guard_triggers": 0,
+        "gate_rejections": {},
+        "recent_gate_rejections": [],
     }
 
 
@@ -1257,6 +1262,7 @@ def run_spot_perp_paper_tick(
                 gross_pos_carry - float(pos.get("cum_cost_usd", 0.0)),
                 4,
             )
+            update_position_excursion(pos, notional_usd=perp_notional, pnl_usd=pos["net_pnl_usd"])
             est_rt_cost = float(pos.get("entry_cost_usd", 0.0)) + perp_notional * (
                 cfg.one_way_fee_bps + float(pos.get("entry_l2_slip_bps", 3.0))
             ) / 1e4
@@ -1599,6 +1605,11 @@ def run_spot_perp_paper_tick(
                             "round_trip_cost_usd": round(tot_rt_cost, 4),
                             "hours_held": round(float(pos.get("hours_held", 0.0)), 2),
                             "final_net_pnl_usd": final_net_pnl,
+                            "funding_pnl_usd": round(float(pos.get("cum_funding_usd", 0.0)), 4),
+                            "basis_pnl_usd": round(float(pos.get("cum_basis_mtm_usd", 0.0)), 4),
+                            "entry_spread_apr_pct": float(pos.get("entry_funding_apr_pct", 0.0)),
+                            "mae_bps": pos.get("mae_bps"),
+                            "mfe_bps": pos.get("mfe_bps"),
                             "paid_back": paid_back_ok,
                             "reason": exit_reason,
                         }
@@ -1678,6 +1689,7 @@ def run_spot_perp_paper_tick(
                 if not opp.eligible or opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
                     continue
                 if streak_count(clean_streaks.get(opp.base_symbol)) < cfg.min_clean_streak:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="persistence", detail=f"streak={streak_count(clean_streaks.get(opp.base_symbol))}")
                     continue
 
                 slot_eq = cfg.slot_equity_usd
@@ -1750,6 +1762,7 @@ def run_spot_perp_paper_tick(
                             continue
                         overflow_only_cap = overflow_cash
                     else:
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="roe_hurdle", detail=f"net={opp_total_net_apr:.1f}%<hurdle={hurdle_apr:.1f}%")
                         continue
 
                 if cfg.require_7d_funding_stability and http_client is not None:
@@ -1762,8 +1775,10 @@ def run_spot_perp_paper_tick(
                         med_7d, pos_7d = stab
                         if opp.direction == "reverse":
                             if (-med_7d) < cfg.min_7d_median_apr_pct or (100.0 - pos_7d) < cfg.min_7d_positive_share_pct:
+                                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability_rev")
                                 continue
                         elif med_7d < cfg.min_7d_median_apr_pct or pos_7d < cfg.min_7d_positive_share_pct:
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability")
                             continue
 
                 available_to_deploy = max(0.0, free_cash - min_free_cash)

@@ -31,6 +31,7 @@ import pandas as pd
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import persistence_clock as pc
+from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import streak_count, update_streak_map
 
 
@@ -105,6 +106,8 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         st.setdefault("nav_guard_pending_ret_pct", None)
         st.setdefault("last_clamped_ms", 0)
         st.setdefault("last_risk_check_ms", 0)
+        st.setdefault("gate_rejections", {})
+        st.setdefault("recent_gate_rejections", [])
         return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -130,6 +133,8 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         "nav_guard_reason": "",
         "nav_guard_pending_ms": None,
         "nav_guard_pending_ret_pct": None,
+        "gate_rejections": {},
+        "recent_gate_rejections": [],
     }
 
 
@@ -433,6 +438,7 @@ def run_hip3_paper_tick(
                 pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - float(pos.get("cum_cost_usd", 0.0)),
                 4,
             )
+            update_position_excursion(pos, notional_usd=0.5 * (s_notional + l_notional), pnl_usd=pos["net_pnl_usd"])
             pos["payback_achieved"] = bool(
                 (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= float(pos.get("entry_cost_usd", 0.0)) * 2.0
             )
@@ -558,8 +564,14 @@ def run_hip3_paper_tick(
                     "oracle_div_bps": float(c_pos.get("live_oracle_div_bps", 0.0)),
                     "l2_slip_bps": round(l2_slip, 2),
                     "cost_usd": round(exit_cost_usd, 4),
+                    "round_trip_cost_usd": round(float(c_pos.get("cum_cost_usd", 0.0)), 4),
                     "hours_held": float(c_pos.get("hours_held", 0.0)),
                     "final_net_pnl_usd": final_net,
+                    "funding_pnl_usd": round(float(c_pos.get("cum_funding_usd", 0.0)), 4),
+                    "basis_pnl_usd": round(float(c_pos.get("cum_basis_mtm_usd", 0.0)), 4),
+                    "entry_spread_apr_pct": float(c_pos.get("entry_spread_apr_pct", 0.0)),
+                    "mae_bps": c_pos.get("mae_bps"),
+                    "mfe_bps": c_pos.get("mfe_bps"),
                 }
             )
             positions.pop(close_base, None)
@@ -807,6 +819,7 @@ def run_hip3_paper_tick(
                 s_prem_bps = (s_mkt.mark_px - s_mkt.oracle_px) / s_mkt.oracle_px * 1e4
                 if s_prem_bps < -cfg.premium_contradiction_bps:
                     gated_stats["skipped_premium_contradiction"] += 1
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="basis_gate", detail=f"prem={s_prem_bps:.1f}bps")
                     continue
 
             sb, sa = get_book(opp.short_symbol)
@@ -816,10 +829,12 @@ def run_hip3_paper_tick(
             )
             if not full_ok or l2_slip is None or exec_basis is None or l2_slip > cfg.max_l2_slip_bps:
                 gated_stats["skipped_l2_slip"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="l2_slippage", detail=f"l2_slip={l2_slip}")
                 continue
             book_mid_basis = cds.compute_book_mid_basis_bps(sb, sa, lb, la, short_hl=True)
             if book_mid_basis is None or abs(book_mid_basis - opp.mark_basis_bps) > cfg.max_book_mark_divergence_bps:
                 gated_stats["skipped_basis_source"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="book_mark_div", detail="book_mark_div")
                 continue
             # Positions are marked on mark_px: an L2 basis better than the mark basis never realizes,
             # and the part of the mark basis explained by builder oracle divergence is structural
@@ -827,6 +842,7 @@ def run_hip3_paper_tick(
             mark_credit = cds.credited_entry_basis_bps(exec_basis, opp.mark_basis_bps)
             if mark_credit < cfg.min_exec_basis_bps:
                 gated_stats["skipped_basis"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="basis_gate", detail=f"basis={mark_credit:.2f}bps")
                 continue
             credited_basis = (
                 max(0.0, mark_credit - abs(float(opp.oracle_divergence_bps))) if mark_credit > 0 else mark_credit
@@ -849,6 +865,7 @@ def run_hip3_paper_tick(
             be_hours = (est_rt_cost_bps / hourly_bps) if hourly_bps > 1e-9 else float("inf")
             if be_hours > cfg.max_payback_hours:
                 gated_stats["skipped_payback"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="payback_gate", detail=f"be={be_hours:.1f}h")
                 continue
 
             if need_switch:

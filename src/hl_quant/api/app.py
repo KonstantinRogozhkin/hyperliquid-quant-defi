@@ -29,6 +29,13 @@ from pydantic import BaseModel
 from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload, is_dry_run_audit_rec
 from hl_quant.hl_payback import build_payback_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
+from hl_quant.hl_telemetry_diagnostics import (
+    build_autopilot_attribution_payload,
+    build_gates_diagnostics_payload,
+    build_metrics_diagnostics_bundle,
+    build_risk_stress_payload,
+    build_trades_payload,
+)
 from hl_quant.live_desk import (
     SESSION_COOKIE_NAME,
     AuthError,
@@ -190,9 +197,13 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_spot_perp_paper/ticks.parquet",
     "hl_spot_perp_paper/trades.parquet",
     "hl_cross_dex_paper/ticks.parquet",
+    "hl_cross_dex_paper/trades.parquet",
     "hl_cex_dex_paper/ticks.parquet",
+    "hl_cex_dex_paper/trades.parquet",
     "hl_stat_arb_paper/ticks.parquet",
+    "hl_stat_arb_paper/trades.parquet",
     "hl_hip3_paper/ticks.parquet",
+    "hl_hip3_paper/trades.parquet",
     "hl_metamodel/ticks.parquet",
     "hl_frontier_history/hip3_history.parquet",
     "hl_mm_testnet/summary.json",
@@ -578,6 +589,10 @@ def create_app(
         payload["mm_paper_queue"] = _read_json(resolved_data_root / "hl_mm_paper_queue" / "summary.json")
         payload["boros_paper"] = _read_json(resolved_data_root / "hl_boros_paper" / "state.json")
         payload["micro_alpha_paper"] = _read_json(resolved_data_root / "hl_micro_alpha_paper" / "state.json")
+        if payload.get("yield_stack") is None:
+            payload["yield_stack"] = _read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
+        if payload.get("hlp_hedge") is None:
+            payload["hlp_hedge"] = _read_json(resolved_data_root / "hl_hlp_hedge" / "snapshot.json")
         payload["payback"] = build_payback_payload(resolved_data_root, overview=payload)
         return payload
 
@@ -668,13 +683,27 @@ def create_app(
             analytics_payload = None
             render_errors += 1
         try:
-            body = render_prometheus_metrics(overview_payload, analytics=analytics_payload)
+            diagnostics_bundle: dict[str, Any] | None = build_metrics_diagnostics_bundle(
+                resolved_data_root,
+                overview=overview_payload,
+                analytics=analytics_payload,
+            )
         except Exception:
-            if analytics_payload is None:
+            logger.exception("metrics: build_metrics_diagnostics_bundle failed; omitting extended diagnostics")
+            diagnostics_bundle = None
+            render_errors += 1
+        try:
+            body = render_prometheus_metrics(
+                overview_payload,
+                analytics=analytics_payload,
+                diagnostics=diagnostics_bundle,
+            )
+        except Exception:
+            if analytics_payload is None and diagnostics_bundle is None:
                 raise
             logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
             render_errors += 1
-            body = render_prometheus_metrics(overview_payload, analytics=None)
+            body = render_prometheus_metrics(overview_payload, analytics=None, diagnostics=None)
         if body and not body.endswith("\n"):
             body += "\n"
         body += (
@@ -829,6 +858,67 @@ def create_app(
                 "artifact_freshness": collect_artifact_freshness(resolved_data_root),
             },
         )
+
+    @app.get("/api/v1/trades")
+    def trades_journal(
+        response: Response,
+        strategy: str | None = None,
+        status: str = "closed",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        key = f"trades:{strategy or 'all'}:{status}:{limit}"
+        return _cached_subroute(
+            key,
+            lambda: build_trades_payload(
+                resolved_data_root,
+                strategy=strategy,
+                status=status,
+                limit=limit,
+            ),
+        )
+
+    @app.get("/api/v1/diagnostics/gates")
+    def diagnostics_gates(
+        response: Response,
+        window: str = "24h",
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        key = f"gates:{window}:{limit}"
+        return _cached_subroute(
+            key,
+            lambda: build_gates_diagnostics_payload(
+                resolved_data_root,
+                window=window,
+                limit=limit,
+            ),
+        )
+
+    @app.get("/api/v1/autopilot/attribution")
+    def autopilot_attribution(response: Response) -> dict[str, Any]:
+        _no_store(response)
+
+        def _build() -> dict[str, Any]:
+            ov = _build_overview_payload(sanitized=True)
+            an = _build_analytics_cached(sanitized=True)
+            return build_autopilot_attribution_payload(
+                resolved_data_root,
+                overview=ov,
+                analytics=an,
+            )
+
+        return _cached_subroute("autopilot_attribution", _build)
+
+    @app.get("/api/v1/risk/stress")
+    def risk_stress(response: Response) -> dict[str, Any]:
+        _no_store(response)
+
+        def _build() -> dict[str, Any]:
+            ov = _build_overview_payload(sanitized=True)
+            return build_risk_stress_payload(resolved_data_root, overview=ov)
+
+        return _cached_subroute("risk_stress", _build)
 
     @app.get("/api/v1/strategies/{strategy_id}")
     def strategy_detail(strategy_id: str, response: Response) -> dict[str, Any]:
