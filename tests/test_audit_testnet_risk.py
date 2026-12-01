@@ -310,6 +310,28 @@ def test_spot_perp_and_composite_signal_source(tmp_path: Path) -> None:
         "SOL": pytest.approx(-0.05),
     }
 
+    # Reverse carry position has a long perp leg (+perp_notional / equity)
+    rev_path = tmp_path / "spot_perp_rev.json"
+    rev_path.write_text(
+        json.dumps(
+            {
+                "equity_usd": 10_000.0,
+                "positions": {
+                    "ETH": {"base_symbol": "ETH", "direction": "reverse", "perp_notional_usd": 3_000.0},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    w_rev = ex.resolve_executor_target_weights(
+        None,
+        None,
+        signal_source="spot_perp+stat_arb",
+        stat_arb_state_json=sa_path,
+        spot_perp_state_json=rev_path,
+    )
+    assert w_rev == {"BTC": pytest.approx(0.20), "ETH": pytest.approx(0.10)}
+
 
 def test_hyperevm_usdt0_actionable_and_reverse_carry_net_apr(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(evm, "rpc_call", lambda client, method, params, rpc_url="": "0x3e7" if method == "eth_chainId" else "0x10")

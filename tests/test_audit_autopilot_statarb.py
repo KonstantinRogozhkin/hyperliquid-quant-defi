@@ -210,7 +210,8 @@ def test_pretrade_net_deltas_and_autopilot_cost_discount(tmp_path: Path, monkeyp
     cost_0 = _run_once(0.0, "ap0")
     cost_50 = _run_once(50.0, "ap50")
     assert cost_0 > 0.0
-    assert cost_50 == pytest.approx(cost_0 * 0.5, rel=0.05)
+    # Prior-holdings netting_efficiency_pct must NOT discount unrelated rebalance turnover
+    assert cost_50 == pytest.approx(cost_0, rel=1e-6)
 
 
 def test_stat_arb_expanded_pairs_and_equity_proportional_sizing(tmp_path: Path) -> None:

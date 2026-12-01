@@ -1030,6 +1030,8 @@ def run_spot_perp_paper_tick(
         prev_ms = int(state.get("last_tick_ms", 0))
         dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
         dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
+        prev_hlp_ms = int(state.get("last_hlp_accrual_ms", 0) or prev_ms)
+        hlp_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_hlp_ms) / 3_600_000.0)) if prev_hlp_ms > 0 else 0.0
         prev_equity = float(state.get("equity_usd", cfg.starting_capital_usd))
 
         positions: dict[str, dict[str, Any]] = state.get("positions") or {}
@@ -1050,7 +1052,7 @@ def run_spot_perp_paper_tick(
         free_cash = free_cash_prev
         positions_backup = {k: dict(v) for k, v in positions.items()}
         hlp_usd = hlp_usd_prev
-        tick_hlp_usd = hlp_usd * (hlp_apr / 100.0 / HOURS_PER_YEAR) * dt_hours if dt_hours > 0 else 0.0
+        tick_hlp_usd = hlp_usd * (hlp_apr / 100.0 / HOURS_PER_YEAR) * hlp_dt_hours if hlp_dt_hours > 0 else 0.0
         hlp_usd = round(hlp_usd + tick_hlp_usd, 4)
 
         # 2. Mark-to-market open positions (delta-neutral spot + short perp) & accrue settled hourly funding
@@ -1997,6 +1999,7 @@ def run_spot_perp_paper_tick(
                 "cum_costs_usd": round(float(state.get("cum_costs_usd", 0.0)) + tick_costs_usd, 4),
                 "last_tick_ms": prev_ms if (nav_guard_triggered or exit_only) else ts_ms,
                 "last_risk_check_ms": (prev_risk_ms if nav_guard_triggered else ts_ms) if exit_only else prev_risk_ms,
+                "last_hlp_accrual_ms": prev_hlp_ms if nav_guard_triggered else ts_ms,
                 "last_clamped_ms": ts_ms if nav_guard_triggered else 0,
                 "nav_guard_pending_ms": nav_guard_pending,
                 "nav_guard_pending_ret_pct": nav_guard_pending_ret,

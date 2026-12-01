@@ -357,6 +357,12 @@ def run_micro_alpha_paper_tick(
 
     positions: dict[str, dict[str, Any]] = state.get("positions") or {}
     positions_backup = {k: dict(v) for k, v in positions.items()}
+    settlement_positions: dict[str, dict[str, Any]] = dict(state.get("settlement_positions") or {})
+    settlement_backup = {k: dict(v) for k, v in settlement_positions.items()}
+    seen_settlements: list[str] = list(state.get("seen_settlement_keys") or [])
+    seen_settlement_set: set[str] = set(seen_settlements)
+    prev_snap_obs_ms = int(state.get("snapshot_observed_at_ms") or 0)
+    fresh_snapshot = snap_obs_ms > prev_snap_obs_ms or prev_snap_obs_ms == 0
     tick_funding_usd = 0.0
     tick_bounce_pnl_usd = 0.0
     tick_costs_usd = 0.0
@@ -365,6 +371,12 @@ def run_micro_alpha_paper_tick(
     bounce_opened = 0
     bounce_closed = 0
     closed_this_tick: set[str] = set()
+
+    micro_by_coin: dict[str, dict[str, Any]] = {
+        str(r.get("coin") or "").strip().upper(): r
+        for r in funding_micro
+        if str(r.get("coin") or "").strip()
+    }
 
     # 1. Process existing H2 bounce orders / positions (fill resting ALO, MTM open, TP/SL/time-stop)
     for coin, pos in list(positions.items()):
@@ -416,40 +428,92 @@ def run_micro_alpha_paper_tick(
             pos["cum_pnl_usd"] = round(_f(pos.get("cum_pnl_usd")) + mtm_delta, 4)
             pos["net_pnl_usd"] = round(_f(pos.get("cum_pnl_usd")) - _f(pos.get("cum_cost_usd")), 4)
 
-    # 2. :00 Settlement sleeve — strict OI >= $10M & net_capture_5m_bps >= 5.0 bps
-    if not exit_only:
-        maker_rt_bps = 2.0 * cfg.maker_fee_bps
+    # 2. :00 Settlement sleeve — signal selection from historical study, realized PnL from subsequent mark + funding
+    for coin, spos in list(settlement_positions.items()):
+        exit_px = mark_by_coin.get(coin)
+        if exit_px is None or exit_px <= 0.0:
+            continue
+        opened_snap = int(spos.get("opened_snap_ms") or 0)
+        opened_ms = int(spos.get("opened_ms") or 0)
+        # Only settle against a newer observation (never on the same unchanged snapshot)
+        if not ((snap_obs_ms > opened_snap and opened_snap > 0) or (fresh_snapshot and ts_ms > opened_ms)):
+            continue
+        entry_px = _f(spos.get("entry_mark_px"))
+        notional = _f(spos.get("notional_usd"), cfg.settlement_slot_notional_usd)
+        side = str(spos.get("side") or "short")
+        side_sign = -1.0 if side == "short" else 1.0
+        qty = (notional / entry_px) if entry_px > 0.0 else 0.0
+        price_pnl = side_sign * qty * (exit_px - entry_px)
+        m_row = micro_by_coin.get(coin) or {}
+        fund_bps = _f(m_row.get("funding_hourly_bps"), _f(spos.get("funding_hourly_bps")))
+        # Short receives positive funding; long receives negative funding
+        funding_usd = (-side_sign) * notional * (fund_bps * 1e-4)
+        exit_fee = notional * cfg.maker_fee_bps * 1e-4
+        tick_funding_usd += funding_usd + price_pnl
+        tick_costs_usd += exit_fee
+        settlement_trades += 1
+        settlement_positions.pop(coin, None)
+        trade_rows.append(
+            {
+                "ts_ms": ts_ms,
+                "sleeve": "settlement_00",
+                "action": "SETTLEMENT_CLOSE",
+                "coin": coin,
+                "side": side,
+                "notional_usd": notional,
+                "price": exit_px,
+                "cost_usd": round(exit_fee, 4),
+                "net_pnl_usd": round(funding_usd + price_pnl - exit_fee, 4),
+                "reason": "realized_settlement_exit",
+            }
+        )
+
+    if not exit_only and fresh_snapshot:
+        settle_hour_ms = (ts_ms // 3_600_000) * 3_600_000
         qual_micro = [
             r
             for r in funding_micro
             if _f(r.get("open_interest_usd")) >= cfg.settlement_min_oi_usd
             and _f(r.get("net_capture_5m_bps")) >= cfg.settlement_min_capture_5m_bps
+            and _f(r.get("mark_px")) > 0.0
         ]
         qual_micro.sort(key=lambda r: -_f(r.get("net_capture_5m_bps")))
         for r in qual_micro[: cfg.max_slots]:
             coin = str(r.get("coin") or "").strip().upper()
-            if not coin:
+            if not coin or coin in settlement_positions:
                 continue
-            net_bps = _f(r.get("net_capture_5m_bps"))
-            gross_bps = net_bps + maker_rt_bps
+            dedup_key = f"{coin}:{settle_hour_ms}"
+            if dedup_key in seen_settlement_set:
+                continue
+            entry_px = _f(r.get("mark_px"))
             notional = cfg.settlement_slot_notional_usd
-            gross_usd = notional * gross_bps * 1e-4
-            fee_usd = notional * maker_rt_bps * 1e-4
-            tick_funding_usd += gross_usd
-            tick_costs_usd += fee_usd
-            settlement_trades += 1
+            entry_fee = notional * cfg.maker_fee_bps * 1e-4
+            side = str(r.get("receiver_side") or "short")
+            tick_costs_usd += entry_fee
+            settlement_positions[coin] = {
+                "coin": coin,
+                "side": side,
+                "notional_usd": notional,
+                "entry_mark_px": entry_px,
+                "funding_hourly_bps": _f(r.get("funding_hourly_bps")),
+                "opened_ms": ts_ms,
+                "opened_snap_ms": snap_obs_ms,
+                "settlement_hour_ms": settle_hour_ms,
+            }
+            seen_settlements.append(dedup_key)
+            seen_settlement_set.add(dedup_key)
             trade_rows.append(
                 {
                     "ts_ms": ts_ms,
                     "sleeve": "settlement_00",
-                    "action": "SETTLEMENT_ROUND_TRIP",
+                    "action": "SETTLEMENT_OPEN",
                     "coin": coin,
-                    "side": str(r.get("receiver_side") or "short"),
+                    "side": side,
                     "notional_usd": notional,
-                    "price": _f(r.get("mark_px")),
-                    "cost_usd": round(fee_usd, 4),
-                    "net_pnl_usd": round(gross_usd - fee_usd, 4),
-                    "reason": f"oi>=$10M_cap({net_bps:.2f}bps)",
+                    "price": entry_px,
+                    "cost_usd": round(entry_fee, 4),
+                    "net_pnl_usd": round(-entry_fee, 4),
+                    "reason": f"signal_oi>=$10M_hist5m({ _f(r.get('net_capture_5m_bps')):.2f}bps)",
                 }
             )
 
@@ -496,6 +560,7 @@ def run_micro_alpha_paper_tick(
 
     if nav_guard_triggered:
         positions = positions_backup
+        settlement_positions = settlement_backup
         tick_funding_usd = 0.0
         tick_bounce_pnl_usd = 0.0
         tick_costs_usd = 0.0
@@ -621,9 +686,12 @@ def run_micro_alpha_paper_tick(
     state["nav_guard_pending_ms"] = nav_guard_pending
     state["nav_guard_pending_ret_pct"] = nav_guard_pending_ret
     state["positions"] = positions
+    state["settlement_positions"] = settlement_positions
+    state["seen_settlement_keys"] = seen_settlements[-500:]
     state["snapshot_observed_at_ms"] = snap_obs_ms
     _update_dd_and_leverage(state)
     summary = build_summary(state)
+    state["summary"] = summary
 
     tick_row = {
         "ts_ms": ts_ms,

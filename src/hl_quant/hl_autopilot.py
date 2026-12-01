@@ -1860,8 +1860,8 @@ def run_autopilot_tick(
         pos_c = int(_f(s_info.get("positions_count"), 0.0))
         return dep * 12.0 if pos_c > 0 else 0.0
 
-    netting_eff_pct = max(0.0, min(100.0, _f((state.get("risk_telemetry") or {}).get("netting_efficiency_pct"), 0.0)))
-    netting_cost_mult = (1.0 - netting_eff_pct / 100.0) if netting_eff_pct > 0.0 else 1.0
+    # Do not discount rebalance costs using prior-holdings overlap; only current signed order deltas determine real netting savings.
+    netting_cost_mult = 1.0
 
     rebal_payback_ok = True
     if (

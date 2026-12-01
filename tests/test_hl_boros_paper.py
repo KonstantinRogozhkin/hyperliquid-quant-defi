@@ -185,3 +185,36 @@ def test_bounded_nav_sanity_guard(tmp_path: Path) -> None:
     assert res2["tick"]["nav_guard_triggered"] is False
     assert res2["summary"]["nav_guard_active"] is False
     assert res2["tick"]["tick_mtm_usd"] > 0.0
+
+
+def test_metrics_emits_boros_and_micro_alpha_from_persisted_state() -> None:
+    from hl_quant.metrics import render_prometheus_metrics
+
+    overview = {
+        "boros_paper": {
+            "equity_usd": 50_125.0,
+            "starting_capital_usd": 50_000.0,
+            "cum_funding_usd": 150.0,
+            "cum_costs_usd": 25.0,
+            "positions": {"1": {"notional_usd": 5_000.0}},
+            "gross_leverage": 0.1,
+        },
+        "micro_alpha_paper": {
+            "summary": {
+                "equity_usd": 50_050.0,
+                "starting_capital_usd": 50_000.0,
+                "return_pct": 0.1,
+                "net_pnl_usd": 50.0,
+                "funding_pnl_usd": 60.0,
+                "costs_usd": 10.0,
+                "open_positions": 1,
+                "leverage": 0.08,
+                "max_dd_pct": 0.02,
+                "current_dd_pct": 0.0,
+                "share_price": 1.001,
+            }
+        },
+    }
+    txt = render_prometheus_metrics(overview)
+    assert 'hl_strategy_equity_usd{strategy="boros_paper",category="Rates",mode="paper"} 50125' in txt
+    assert 'hl_strategy_equity_usd{strategy="micro_alpha_paper",category="MicroAlpha",mode="paper"} 50050' in txt

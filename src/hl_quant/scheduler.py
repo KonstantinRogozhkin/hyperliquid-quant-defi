@@ -399,16 +399,20 @@ def build_job_specs() -> list[JobSpec]:
         return [
             py,
             str(root / "scripts/analytics/run_hl_boros_paper_tick.py"),
-            "--data-root",
-            str(data_dir / "paper"),
+            "--state-dir",
+            str(data_dir / "paper/hl_boros_paper"),
+            "--snapshot-path",
+            str(data_dir / "paper/hl_boros/snapshot.json"),
         ]
 
     def _micro_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
             py,
             str(root / "scripts/analytics/run_hl_micro_alpha_paper_tick.py"),
-            "--data-root",
-            str(data_dir / "paper"),
+            "--state-dir",
+            str(data_dir / "paper/hl_micro_alpha_paper"),
+            "--snapshot-path",
+            str(data_dir / "paper/hl_liq_funding_alpha/snapshot.json"),
         ]
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

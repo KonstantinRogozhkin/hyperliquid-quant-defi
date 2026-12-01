@@ -556,6 +556,7 @@ def run_boros_paper_tick(
     state["snapshot_observed_at_ms"] = snap_obs_ms
     _update_collateral_and_dd(state)
     summary = build_summary(state)
+    state["summary"] = summary
 
     tick_row = {
         "ts_ms": ts_ms,

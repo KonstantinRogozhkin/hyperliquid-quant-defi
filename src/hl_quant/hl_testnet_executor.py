@@ -3154,7 +3154,8 @@ def spot_perp_state_to_target_weights(spot_perp_state_json: Path) -> dict[str, f
         coin = str(pos.get("base_symbol") or key or "").strip()
         perp_ntl = abs(float(pos.get("perp_notional_usd") or 0.0))
         if coin and perp_ntl > 0.0:
-            net_usd[coin] = net_usd.get(coin, 0.0) - perp_ntl
+            sign = 1.0 if str(pos.get("direction") or "forward").strip().lower() == "reverse" else -1.0
+            net_usd[coin] = net_usd.get(coin, 0.0) + sign * perp_ntl
     return {c: round(v / equity, 6) for c, v in net_usd.items() if abs(v / equity) >= 1e-4}
 
 

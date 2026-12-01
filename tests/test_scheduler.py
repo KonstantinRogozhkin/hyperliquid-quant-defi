@@ -69,6 +69,14 @@ def test_job_schedule_matching(tmp_path: Path):
     assert "--report-path" in settle_cmd
     assert str(tmp_path / "paper/hl_funding_settlement_study/report.md") in settle_cmd
 
+    boros_cmd = jobs["boros_paper"].build_command(Path("/app"), tmp_path, False)
+    assert "--state-dir" in boros_cmd
+    assert "--data-root" not in boros_cmd
+
+    micro_cmd = jobs["micro_alpha_paper"].build_command(Path("/app"), tmp_path, False)
+    assert "--state-dir" in micro_cmd
+    assert "--data-root" not in micro_cmd
+
 
 def test_testnet_execution_disabled_by_default(monkeypatch):
     monkeypatch.delenv("HL_ENABLE_TESTNET_EXECUTION", raising=False)

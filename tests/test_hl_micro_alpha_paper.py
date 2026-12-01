@@ -88,9 +88,10 @@ def _make_cluster(
     )
 
 
-def test_settlement_00_filters_oi_and_capture_with_maker_fees(tmp_path: Path) -> None:
-    snap = LiquidationAndFundingAlphaSnapshot(
-        observed_at_ms=1_700_000_000_000,
+def test_settlement_00_filters_oi_and_capture_with_realized_pnl_and_dedup(tmp_path: Path) -> None:
+    t0 = 1_700_000_000_000
+    snap0 = LiquidationAndFundingAlphaSnapshot(
+        observed_at_ms=t0,
         whales_scanned=10,
         whales_with_positions=5,
         liq_positions_count=5,
@@ -105,14 +106,42 @@ def test_settlement_00_filters_oi_and_capture_with_maker_fees(tmp_path: Path) ->
         ],
     )
     state_dir = tmp_path / "hl_micro_alpha_paper"
-    res = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=1_700_000_000_000, snapshot=snap)
+    res0 = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=t0, snapshot=snap0)
 
-    assert res["status"] == "ok"
-    assert SUMMARY_KEYS.issubset(res["summary"].keys())
-    assert res["tick"]["settlement_trades"] == 1
-    # Notional $4,000 * 8.0 bps net = +$3.20 net; maker RT cost = 3.0 bps = $1.20
-    assert res["summary"]["costs_usd"] == pytest.approx(1.20)
-    assert res["summary"]["net_pnl_usd"] == pytest.approx(3.20)
+    assert res0["status"] == "ok"
+    assert SUMMARY_KEYS.issubset(res0["summary"].keys())
+    # Opens 1 settlement position (does NOT immediately credit historical net_capture_5m_bps)
+    assert "ETH" in res0["state"]["settlement_positions"]
+    assert "TINY" not in res0["state"]["settlement_positions"]
+    assert "BTC" not in res0["state"]["settlement_positions"]
+    assert res0["tick"]["settlement_trades"] == 0
+    # Entry maker fee = $4,000 * 1.5 bps = $0.60
+    assert res0["summary"]["costs_usd"] == pytest.approx(0.60)
+    assert res0["summary"]["net_pnl_usd"] == pytest.approx(-0.60)
+    assert "summary" in json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+
+    # Reusing the exact same unchanged snapshot on the next hour must NOT manufacture PnL or re-open
+    t1 = t0 + 3_600_000
+    res1 = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=t1, snapshot=snap0)
+    assert res1["tick"]["settlement_trades"] == 0
+    assert res1["summary"]["net_pnl_usd"] == pytest.approx(-0.60)
+
+    # Fresh snapshot on tick 2 with mark moving 3000 -> 2997 (+10 bps favorable for short) + 4 bps funding
+    t2 = t1 + 3_600_000
+    snap2 = LiquidationAndFundingAlphaSnapshot(
+        observed_at_ms=t2,
+        whales_scanned=10,
+        whales_with_positions=5,
+        liq_positions_count=5,
+        clusters=[],
+        funding_micro=[
+            _make_micro_row("ETH", oi_usd=50_000_000.0, net_capture_5m_bps=8.0, mark_px=2_997.0),
+        ],
+    )
+    res2 = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=t2, snapshot=snap2)
+    assert res2["tick"]["settlement_trades"] == 1
+    # Realized: price_pnl (+$4.00) + funding (+$1.60) - entry_fee ($0.60) - exit_fee ($0.60) - reopen_fee ($0.60) = +$3.80
+    assert res2["summary"]["net_pnl_usd"] == pytest.approx(3.80)
     assert (state_dir / "state.json").is_file()
     assert (state_dir / "ticks.parquet").is_file()
     assert (state_dir / "trades.parquet").is_file()
@@ -183,7 +212,7 @@ def test_idempotent_clock_and_disk_snapshot_loading(tmp_path: Path) -> None:
     state_dir = tmp_path / "hl_micro_alpha_paper"
     res0 = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=t0)
     assert res0["status"] == "ok"
-    assert res0["tick"]["settlement_trades"] == 1
+    assert "ETH" in res0["state"]["settlement_positions"]
 
     res_dup = run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=t0 + 120_000)
     assert res_dup["status"] == "duplicate_hour_skipped"
@@ -194,16 +223,21 @@ def test_bounded_nav_sanity_guard(tmp_path: Path) -> None:
     state_dir = tmp_path / "hl_micro_alpha_paper"
     cfg = MicroAlphaPaperConfig(starting_capital_usd=10_000.0, settlement_slot_notional_usd=10_000.0, max_tick_nav_jump_pct=5.0)
     t0 = 1_700_000_000_000
-    run_micro_alpha_paper_tick(state_dir=state_dir, cfg=cfg, now_ms=t0, snapshot={"observed_at_ms": t0, "clusters": [], "funding_micro": []})
+    snap0 = {
+        "observed_at_ms": t0,
+        "clusters": [],
+        "funding_micro": [asdict(_make_micro_row("ETH", oi_usd=50_000_000.0, net_capture_5m_bps=8.0, mark_px=100.0))],
+    }
+    run_micro_alpha_paper_tick(state_dir=state_dir, cfg=cfg, now_ms=t0, snapshot=snap0)
 
-    # Anomalous +1,000 bps settlement capture -> +10% NAV jump -> clamped on first tick
+    # Anomalous -20% mark spike on short settlement position -> +20% NAV jump -> clamped on first tick
     t1 = t0 + 3_600_000
     snap1 = {
         "observed_at_ms": t1,
         "clusters": [],
-        "funding_micro": [asdict(_make_micro_row("ETH", oi_usd=50_000_000.0, net_capture_5m_bps=1_000.0))],
+        "funding_micro": [asdict(_make_micro_row("ETH", oi_usd=50_000_000.0, net_capture_5m_bps=8.0, mark_px=80.0))],
     }
     res1 = run_micro_alpha_paper_tick(state_dir=state_dir, cfg=cfg, now_ms=t1, snapshot=snap1)
     assert res1["tick"]["nav_guard_triggered"] is True
     assert res1["summary"]["nav_guard_active"] is True
-    assert res1["summary"]["equity_usd"] == pytest.approx(10_000.0)
+    assert res1["summary"]["equity_usd"] == pytest.approx(9_998.5)

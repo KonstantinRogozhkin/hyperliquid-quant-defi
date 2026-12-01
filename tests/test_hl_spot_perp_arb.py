@@ -370,3 +370,49 @@ def test_spot_perp_high_conviction_core_overflow_and_reverse_carry(tmp_path: Pat
     assert eth_pos["cum_funding_usd"] > 0.0
     assert eth_pos["cum_borrow_usd"] > 0.0
     assert abs(eth_pos["cum_basis_mtm_usd"]) < 5.0
+
+
+def test_hlp_accrual_clock_independent_of_exit_only_ticks(tmp_path: Path) -> None:
+    from hl_quant import hl_spot_perp_arb as sp
+
+    state_dir = tmp_path / "sp_hlp"
+    state_dir.mkdir(parents=True)
+    t0 = 1_700_000_000_000 + 27 * 60_000
+    t_risk = t0 + 13 * 60_000  # +13 min (:40)
+    t_next = t0 + 30 * 60_000  # +30 min (:57)
+    cfg = sp.SpotPerpPaperConfig(starting_capital_usd=100_000.0, enable_idle_hlp_sweep=True)
+    res0 = sp.run_spot_perp_paper_tick(
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t0,
+        markets=[],
+        book_fetcher=lambda _s: ([], []),
+        hlp_summary=(12.0, 100_000_000.0),
+    )
+    hlp0 = float(res0["state"]["hlp_reserve_usd"])
+    assert hlp0 > 0.0
+
+    # Risk check (:40) with exit_only=True accrues 13m and advances last_hlp_accrual_ms
+    res_r = sp.run_spot_perp_paper_tick(
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_risk,
+        markets=[],
+        book_fetcher=lambda _s: ([], []),
+        hlp_summary=(12.0, 100_000_000.0),
+        exit_only=True,
+    )
+    assert res_r["state"]["last_tick_ms"] == t0
+    assert res_r["state"]["last_hlp_accrual_ms"] == t_risk
+
+    # Full tick (:57) accrues only the remaining 17m (total 30m, never 13m + 30m)
+    res_n = sp.run_spot_perp_paper_tick(
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_next,
+        markets=[],
+        book_fetcher=lambda _s: ([], []),
+        hlp_summary=(12.0, 100_000_000.0),
+    )
+    expected_30m = hlp0 * (0.12 / sp.HOURS_PER_YEAR) * 0.5
+    assert res_n["state"]["cum_hlp_yield_usd"] == pytest.approx(expected_30m, rel=1e-3)
