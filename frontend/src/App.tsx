@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiWorkspace } from "./components/ApiWorkspace";
 import { MarketRadarWorkspace } from "./components/MarketRadarWorkspace";
 import { PortfolioWorkspace, type AccountScope } from "./components/PortfolioWorkspace";
 import { StrategiesWorkspace } from "./components/StrategiesWorkspace";
@@ -22,7 +23,7 @@ export {
   workerLiveness,
 } from "./helpers";
 
-export type WorkspaceId = "portfolio" | "radar" | "strategies" | "system";
+export type WorkspaceId = "portfolio" | "radar" | "strategies" | "api" | "system";
 export type UiMode = "simple" | "pro";
 
 const UI_MODE_STORAGE_KEY = "hl_desk_ui_mode";
@@ -31,6 +32,7 @@ const WORKSPACES: Array<{ id: WorkspaceId; en: string; ru: string }> = [
   { id: "portfolio", en: "💼 Portfolio", ru: "💼 Портфель" },
   { id: "radar", en: "⚡ Market Radar", ru: "⚡ Сканер рынка" },
   { id: "strategies", en: "🤖 Strategies", ru: "🤖 Стратегии" },
+  { id: "api", en: "🔌 API", ru: "🔌 API" },
   { id: "system", en: "⚙️ System", ru: "⚙️ Система" },
 ];
 
@@ -332,7 +334,7 @@ function Desk() {
         ))}
       </div>
 
-      {loading && !data && !(workspace === "portfolio" && accountScope === "real") && workspace !== "radar" ? (
+      {loading && !data && !(workspace === "portfolio" && accountScope === "real") && workspace !== "radar" && workspace !== "api" ? (
         <div className="card muted">
           {t("Loading Hyperliquid live desk telemetry...", "Загрузка телеметрии Hyperliquid live desk...")}
         </div>
@@ -359,6 +361,10 @@ function Desk() {
               analyticsError={analyticsError}
               proMode={proMode}
             />
+          )}
+
+          {workspace === "api" && (
+            <ApiWorkspace walletSession={walletSession} onSessionChange={setWalletSession} />
           )}
 
           {workspace === "system" && (

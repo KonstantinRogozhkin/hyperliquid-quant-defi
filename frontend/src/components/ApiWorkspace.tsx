@@ -1,0 +1,744 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLang, type Lang } from "../i18n";
+import type { ApiTokenIssueResponse, ApiTokenVerifyResponse, AuthSessionPayload } from "../types";
+
+interface Eip1193Provider {
+  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+}
+
+interface EndpointDoc {
+  method: "GET" | "POST";
+  path: string;
+  auth: "public" | "bearer_or_siwe" | "siwe_cookie" | "bearer";
+  summaryEn: string;
+  summaryRu: string;
+  params?: string;
+}
+
+const API_ENDPOINTS: EndpointDoc[] = [
+  {
+    method: "GET",
+    path: "/api/v1/auth/api-token/verify",
+    auth: "bearer",
+    summaryEn: "Verify your read-only API token, scope (stats:read), wallet address, and expiration.",
+    summaryRu: "Проверить валидность read-only токена, scope (stats:read), адрес кошелька и срок действия.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/live/account",
+    auth: "bearer_or_siwe",
+    params: "network=mainnet|testnet, address=0x..., force=false",
+    summaryEn: "Live Hyperliquid clearinghouse, spot balances, open orders, fills, and vault equities for your authorized wallet.",
+    summaryRu: "Живые позиции, спот-балансы, открытые ордера, сделки и хранилища Hyperliquid для вашего авторизованного кошелька.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/overview",
+    auth: "public",
+    summaryEn: "Full live desk snapshot: paper sleeves, Autopilot state, worker status, artifact freshness, and payback.",
+    summaryRu: "Полный снимок деска: бумажные сливы, состояние Autopilot, статус воркера, свежесть артефактов и payback.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/analytics",
+    auth: "public",
+    summaryEn: "Unified leaderboard (Gross/Net APY, Sharpe, Max DD), daily NAV curves, correlation matrix, and BTC/ETH/HYPE/PAXG betas.",
+    summaryRu: "Единый лидерборд (Gross/Net APY, Sharpe, Max DD), дневные кривые NAV, матрица корреляций и беты к BTC/ETH/HYPE/PAXG.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/payback",
+    auth: "public",
+    summaryEn: "Fee recovery progress, daily net carry velocity, churn detectors, and Mainnet Go-Live Gate readiness.",
+    summaryRu: "Прогресс окупаемости комиссий, дневная скорость чистого carry, детектор churn и готовность к Mainnet Go-Live.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/trades",
+    auth: "public",
+    params: "strategy=spot_perp_paper|cross_dex_paper|cex_dex_paper|hip3_paper|stat_arb_paper|boros_paper|micro_alpha_paper, status=closed|open|all, limit=100",
+    summaryEn: "Normalized trade journal with entry/exit APR, fees, hold_hours, MAE/MFE bps, payback flag, and exit_reason.",
+    summaryRu: "Нормализованный журнал сделок: APR входа/выхода, комиссии, время удержания, MAE/MFE, окупаемость и причина закрытия.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/diagnostics/gates",
+    auth: "public",
+    params: "window=24h, limit=10",
+    summaryEn: "Opportunity-cost report: gate rejection counts and top rejected high-APR signals with exact filter reasons.",
+    summaryRu: "Отчёт по упущенным возможностям: счётчики отказов по фильтрам и топ отклонённых высокодоходных сигналов.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/autopilot/attribution",
+    auth: "public",
+    summaryEn: "Autopilot P&L bridge by sleeve, rebalance log with turnover/costs, look-through idle cash & HLP, and correlation matrix.",
+    summaryRu: "Разбор P&L Autopilot по сливам, лог ребалансов, сквозная (look-through) аллокация кэша/HLP и корреляции.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/risk/stress",
+    auth: "public",
+    summaryEn: "Per-venue margin headroom % and 6 deterministic stress scenarios (BTC +/-20%, Alts -35%, Funding inversion, HLP lockup, USDT0 depeg).",
+    summaryRu: "Запас маржи по биржам (%) и 6 стресс-сценариев (BTC +/-20%, альты -35%, инверсия фандинга, лок HLP, депег USDT0).",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/live/arb-spreads",
+    auth: "public",
+    params: "min_day_vol_usd=250000, min_oi_usd=0, limit=80, include_cross_venue=false",
+    summaryEn: "Live cross-exchange funding arbitrage spreads across Hyperliquid, Binance, Bybit, OKX, Lighter, Extended, dYdX v4, and Paradex.",
+    summaryRu: "Живые кросс-биржевые спреды фандинга между Hyperliquid, Binance, Bybit, OKX, Lighter, Extended, dYdX v4 и Paradex.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/live/arb-depth",
+    auth: "public",
+    params: "coin=BTC, venue=bybit, clip_usd=10000",
+    summaryEn: "Executable L2 order-book depth, VWAP slippage, and executable entry basis for a coin/venue pair.",
+    summaryRu: "Исполнимая глубина стакана L2, VWAP-проскальзывание и реальный базис входа для выбранной монеты и биржи.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/metrics",
+    auth: "public",
+    summaryEn: "Prometheus / OpenMetrics text exposition for Grafana dashboards and Alertmanager rules.",
+    summaryRu: "Экспорт метрик в формате Prometheus / OpenMetrics для Grafana и алертов.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/scheduler/status",
+    auth: "public",
+    summaryEn: "Background worker heartbeat, build SHA, and per-job SLA freshness status.",
+    summaryRu: "Пульс фонового воркера, build SHA и статус свежести всех фоновых задач.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/healthz",
+    auth: "public",
+    summaryEn: "Lightweight liveness probe returning service health and build SHA.",
+    summaryRu: "Лёгкий health-check эндпоинт со статусом сервиса и SHA сборки.",
+  },
+];
+
+function getEthereumProvider(): Eip1193Provider | null {
+  if (typeof window === "undefined") return null;
+  const eth = (window as unknown as { ethereum?: Eip1193Provider }).ethereum;
+  return eth && typeof eth.request === "function" ? eth : null;
+}
+
+function buildSiweMessage(params: {
+  domain: string;
+  address: string;
+  uri: string;
+  chainId: number;
+  nonce: string;
+  issuedAt: string;
+  expirationTime: string;
+}): string {
+  return [
+    `${params.domain} wants you to sign in with your Ethereum account:`,
+    params.address,
+    "",
+    "Sign in to Hyperliquid Quant DeFi Live Desk (read-only API token & portfolio stats, zero gas).",
+    "",
+    `URI: ${params.uri}`,
+    "Version: 1",
+    `Chain ID: ${params.chainId}`,
+    `Nonce: ${params.nonce}`,
+    `Issued At: ${params.issuedAt}`,
+    `Expiration Time: ${params.expirationTime}`,
+  ].join("\n");
+}
+
+function parseChainId(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  if (typeof raw === "string") {
+    const s = raw.trim();
+    const parsed = s.startsWith("0x") ? Number.parseInt(s, 16) : Number.parseInt(s, 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 1;
+}
+
+async function copyText(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "true");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string | null): string {
+  const cleanBase = baseUrl.replace(/\/+$/, "");
+  const tok = token?.trim() || "<YOUR_READ_ONLY_TOKEN>";
+  const isRu = lang === "ru";
+
+  const lines: string[] = [
+    isRu ? "# Hyperliquid Quant DeFi — Read-Only API Документация" : "# Hyperliquid Quant DeFi — Read-Only API Reference",
+    "",
+    isRu
+      ? `Базовый URL: \`${cleanBase}\``
+      : `Base URL: \`${cleanBase}\``,
+    "",
+    isRu ? "## 1. Авторизация (Read-Only Bearer Token)" : "## 1. Authentication (Read-Only Bearer Token)",
+    "",
+    isRu
+      ? "Токен выдаётся после входа через MetaMask (SIWE, `personal_sign`, без газа) и имеет права **только на чтение статистики (`scope: stats:read`)** — никаких торговых операций или доступа к приватным ключам."
+      : "Tokens are minted after MetaMask SIWE authentication (`personal_sign`, zero gas) and carry **read-only statistics permissions (`scope: stats:read`)** — zero trading actions or private key access.",
+    "",
+    "```bash",
+    `export HL_API_TOKEN="${tok}"`,
+    "",
+    isRu ? "# Проверка токена" : "# Verify token",
+    `curl -fsS -H "Authorization: Bearer $HL_API_TOKEN" "${cleanBase}/api/v1/auth/api-token/verify"`,
+    "",
+    isRu ? "# Чтение живого аккаунта Hyperliquid (Mainnet)" : "# Read live Hyperliquid account (Mainnet)",
+    `curl -fsS -H "Authorization: Bearer $HL_API_TOKEN" "${cleanBase}/api/v1/live/account?network=mainnet"`,
+    "```",
+    "",
+    isRu ? "## 2. Быстрый старт на Python (`httpx`)" : "## 2. Python Quick-Start (`httpx`)",
+    "",
+    "```python",
+    "import httpx",
+    "",
+    `BASE_URL = "${cleanBase}"`,
+    `TOKEN = "${tok}"`,
+    'headers = {"Authorization": f"Bearer {TOKEN}"}',
+    "",
+    "with httpx.Client(base_url=BASE_URL, headers=headers, timeout=15.0) as client:",
+    '    verify = client.get("/api/v1/auth/api-token/verify").json()',
+    '    account = client.get("/api/v1/live/account", params={"network": "mainnet"}).json()',
+    '    analytics = client.get("/api/v1/analytics").json()',
+    '    trades = client.get("/api/v1/trades", params={"status": "closed", "limit": 50}).json()',
+    '    gates = client.get("/api/v1/diagnostics/gates", params={"window": "24h"}).json()',
+    '    attribution = client.get("/api/v1/autopilot/attribution").json()',
+    '    stress = client.get("/api/v1/risk/stress").json()',
+    "```",
+    "",
+    isRu ? "## 3. Эндпоинты (Read-Only)" : "## 3. Read-Only Endpoints",
+    "",
+    isRu
+      ? "| Метод | Путь | Авторизация | Параметры | Описание |"
+      : "| Method | Path | Auth | Query Params | Description |",
+    "| --- | --- | --- | --- | --- |",
+  ];
+
+  for (const ep of API_ENDPOINTS) {
+    const authLabel =
+      ep.auth === "bearer"
+        ? "Bearer `hlro_...`"
+        : ep.auth === "bearer_or_siwe"
+          ? "Bearer `hlro_...` / SIWE"
+          : ep.auth === "siwe_cookie"
+            ? "SIWE Cookie"
+            : isRu
+              ? "Публичный (Read-Only)"
+              : "Public (Read-Only)";
+    const desc = isRu ? ep.summaryRu : ep.summaryEn;
+    const params = ep.params ? `\`${ep.params}\`` : "—";
+    lines.push(`| \`${ep.method}\` | \`${ep.path}\` | ${authLabel} | ${params} | ${desc} |`);
+  }
+
+  lines.push(
+    "",
+    isRu ? "## 4. Примеры запросов (`curl`)" : "## 4. Example Requests (`curl`)",
+    "",
+    "```bash",
+    isRu ? "# Сводка и аналитика портфеля" : "# Portfolio overview & analytics leaderboard",
+    `curl -fsS "${cleanBase}/api/v1/overview"`,
+    `curl -fsS "${cleanBase}/api/v1/analytics"`,
+    "",
+    isRu ? "# Журнал сделок и воронка отказов" : "# Trade journal & gate opportunity-cost diagnostics",
+    `curl -fsS "${cleanBase}/api/v1/trades?status=closed&limit=100"`,
+    `curl -fsS "${cleanBase}/api/v1/diagnostics/gates?window=24h"`,
+    "",
+    isRu ? "# Разбор P&L Autopilot и стресс-тесты" : "# Autopilot attribution & stress-test matrix",
+    `curl -fsS "${cleanBase}/api/v1/autopilot/attribution"`,
+    `curl -fsS "${cleanBase}/api/v1/risk/stress"`,
+    "",
+    isRu ? "# Prometheus-метрики" : "# Prometheus metrics",
+    `curl -fsS "${cleanBase}/api/v1/metrics"`,
+    "```",
+    "",
+  );
+  return lines.join("\n");
+}
+
+export function ApiWorkspace({
+  walletSession,
+  onSessionChange,
+}: {
+  walletSession: AuthSessionPayload | null;
+  onSessionChange?: (session: AuthSessionPayload | null) => void;
+}) {
+  const { lang, t } = useLang();
+  const [session, setSession] = useState<AuthSessionPayload | null>(walletSession);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [ttlDays, setTtlDays] = useState<number>(30);
+  const [issuedToken, setIssuedToken] = useState<ApiTokenIssueResponse | null>(null);
+  const [showToken, setShowToken] = useState<boolean>(false);
+  const [verifyResult, setVerifyResult] = useState<ApiTokenVerifyResponse | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = useState<boolean>(false);
+  const [copiedDocs, setCopiedDocs] = useState<boolean>(false);
+
+  const hasEthereum = getEthereumProvider() !== null;
+  const originUrl = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://hl.rogozhkin.com";
+
+  useEffect(() => {
+    if (walletSession !== null) {
+      setSession(walletSession);
+    }
+  }, [walletSession]);
+
+  useEffect(() => {
+    if (walletSession !== null) return;
+    let active = true;
+    void fetch("/api/v1/auth/session", { cache: "no-store" })
+      .then((res) => (res.ok ? (res.json() as Promise<AuthSessionPayload>) : null))
+      .then((doc) => {
+        if (!active || !doc) return;
+        setSession(doc);
+        onSessionChange?.(doc);
+      })
+      .catch(() => {
+        // Keep unauthenticated default
+      });
+    return () => {
+      active = false;
+    };
+  }, [walletSession, onSessionChange]);
+
+  const docsMarkdown = useMemo(
+    () => buildApiDocsMarkdown(originUrl, lang, issuedToken?.token ?? null),
+    [originUrl, lang, issuedToken?.token],
+  );
+
+  const previewMarkdown = useMemo(
+    () =>
+      buildApiDocsMarkdown(
+        originUrl,
+        lang,
+        issuedToken ? (showToken ? issuedToken.token : issuedToken.token_preview) : null,
+      ),
+    [originUrl, lang, issuedToken, showToken],
+  );
+
+  const handleSignIn = useCallback(async () => {
+    const provider = getEthereumProvider();
+    if (!provider) {
+      setErrorMsg(
+        t(
+          "MetaMask / EIP-1193 wallet extension not detected in this browser.",
+          "Расширение MetaMask / EIP-1193 не найдено в этом браузере.",
+        ),
+      );
+      return;
+    }
+    setAuthBusy(true);
+    setErrorMsg(null);
+    try {
+      const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
+      const selected = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : "";
+      if (!selected) {
+        throw new Error(t("No wallet account returned by MetaMask.", "MetaMask не вернул адрес кошелька."));
+      }
+      const chainRaw = await provider.request({ method: "eth_chainId" });
+      const chainId = parseChainId(chainRaw);
+
+      const nonceRes = await fetch(`/api/v1/auth/nonce?chain_id=${chainId}`, { cache: "no-store" });
+      if (!nonceRes.ok) {
+        throw new Error(t(`Failed to obtain SIWE nonce (HTTP ${nonceRes.status})`, `Не удалось получить SIWE nonce (HTTP ${nonceRes.status})`));
+      }
+      const nonceDoc = (await nonceRes.json()) as {
+        nonce: string;
+        domain: string;
+        uri: string;
+        chain_id: number;
+        issued_at: string;
+        expiration_time: string;
+      };
+      const message = buildSiweMessage({
+        domain: nonceDoc.domain,
+        address: selected,
+        uri: nonceDoc.uri,
+        chainId: nonceDoc.chain_id || chainId,
+        nonce: nonceDoc.nonce,
+        issuedAt: nonceDoc.issued_at,
+        expirationTime: nonceDoc.expiration_time,
+      });
+      const signature = (await provider.request({
+        method: "personal_sign",
+        params: [message, selected],
+      })) as string;
+
+      const verifyRes = await fetch("/api/v1/auth/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address: selected, message, signature }),
+      });
+      if (!verifyRes.ok) {
+        const errBody = (await verifyRes.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(errBody?.detail || t(`SIWE verification failed (HTTP ${verifyRes.status})`, `Ошибка проверки SIWE (HTTP ${verifyRes.status})`));
+      }
+      const sess = (await verifyRes.json()) as AuthSessionPayload;
+      setSession(sess);
+      onSessionChange?.(sess);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [onSessionChange, t]);
+
+  const handleGenerateToken = useCallback(async () => {
+    setTokenBusy(true);
+    setErrorMsg(null);
+    setVerifyResult(null);
+    setCopiedToken(false);
+    try {
+      const res = await fetch("/api/v1/auth/api-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ttl_days: ttlDays }),
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(errBody?.detail || t(`Token generation failed (HTTP ${res.status})`, `Ошибка генерации токена (HTTP ${res.status})`));
+      }
+      const doc = (await res.json()) as ApiTokenIssueResponse;
+      setIssuedToken(doc);
+      setShowToken(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTokenBusy(false);
+    }
+  }, [ttlDays, t]);
+
+  const handleVerifyToken = useCallback(async () => {
+    if (!issuedToken?.token) return;
+    setVerifyBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/v1/auth/api-token/verify", {
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${issuedToken.token}` },
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(errBody?.detail || t(`Token verification failed (HTTP ${res.status})`, `Ошибка проверки токена (HTTP ${res.status})`));
+      }
+      const doc = (await res.json()) as ApiTokenVerifyResponse;
+      setVerifyResult(doc);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVerifyBusy(false);
+    }
+  }, [issuedToken, t]);
+
+  const handleLogout = useCallback(async () => {
+    setErrorMsg(null);
+    try {
+      await fetch("/api/v1/auth/logout", { method: "POST" });
+    } catch {
+      // ignore
+    }
+    const emptySess: AuthSessionPayload = {
+      authenticated: false,
+      address: null,
+      is_admin: false,
+      admin_lock_enabled: Boolean(session?.admin_lock_enabled),
+      expires_at_utc: null,
+      available_accounts: [],
+    };
+    setSession(emptySess);
+    setIssuedToken(null);
+    setVerifyResult(null);
+    setShowToken(false);
+    onSessionChange?.(emptySess);
+  }, [onSessionChange, session?.admin_lock_enabled]);
+
+  const handleCopyToken = useCallback(async () => {
+    if (!issuedToken?.token) return;
+    const ok = await copyText(issuedToken.token);
+    if (ok) {
+      setCopiedToken(true);
+      window.setTimeout(() => setCopiedToken(false), 2500);
+    }
+  }, [issuedToken]);
+
+  const handleCopyDocs = useCallback(async () => {
+    const ok = await copyText(docsMarkdown);
+    if (ok) {
+      setCopiedDocs(true);
+      window.setTimeout(() => setCopiedDocs(false), 2500);
+    }
+  }, [docsMarkdown]);
+
+  const handleDownloadDocs = useCallback(() => {
+    const blob = new Blob([docsMarkdown], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "hyperliquid-quant-defi-api.md";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, [docsMarkdown]);
+
+  return (
+    <div className="stack" data-testid="api-workspace">
+      <section className="card" style={{ padding: "16px" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div>
+            <h2 className="section-title">
+              {t("Read-Only API Access & Token", "Read-Only доступ к API и токен")}
+            </h2>
+            <div className="section-sub">
+              {t(
+                "Sign in with MetaMask (SIWE, zero gas) to mint a read-only bearer token (scope: stats:read) for reading your portfolio & telemetry.",
+                "Авторизуйтесь через MetaMask (SIWE, без газа), чтобы сгенерировать read-only токен (scope: stats:read) для чтения статистики.",
+              )}
+            </div>
+          </div>
+          <span className="pill pill-info">{t("Scope: stats:read (Read-Only)", "Права: stats:read (только чтение)")}</span>
+        </div>
+
+        {errorMsg && (
+          <div className="error-box" role="alert" style={{ marginTop: 12 }}>
+            {errorMsg}
+          </div>
+        )}
+
+        {!session?.authenticated ? (
+          <div style={{ marginTop: 14, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={authBusy}
+              onClick={() => void handleSignIn()}
+            >
+              {authBusy
+                ? t("Signing in with MetaMask...", "Подпись в MetaMask...")
+                : t("🦊 Sign In with MetaMask (Read-Only)", "🦊 Войти через MetaMask (Read-Only)")}
+            </button>
+            {!hasEthereum && (
+              <span className="muted" style={{ fontSize: "0.85rem" }}>
+                {t(
+                  "Install MetaMask or an EIP-1193 wallet to sign in.",
+                  "Установите MetaMask или другой EIP-1193 кошелёк для входа.",
+                )}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+              <span className="pill pill-ok">
+                {t("Connected:", "Подключён:")} {session.address}
+              </span>
+              {session.expires_at_utc && (
+                <span className="muted" style={{ fontSize: "0.85rem" }}>
+                  {t("Session expires:", "Сессия до:")} {session.expires_at_utc}
+                </span>
+              )}
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.85rem" }}>
+                <span className="muted">{t("Token TTL:", "Срок токена:")}</span>
+                <select
+                  className="select"
+                  aria-label={t("Token TTL", "Срок токена")}
+                  value={ttlDays}
+                  onChange={(e) => setTtlDays(Number(e.target.value))}
+                >
+                  <option value={7}>{t("7 days", "7 дней")}</option>
+                  <option value={30}>{t("30 days", "30 дней")}</option>
+                  <option value={90}>{t("90 days", "90 дней")}</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                className="btn"
+                disabled={tokenBusy}
+                onClick={() => void handleGenerateToken()}
+              >
+                {tokenBusy
+                  ? t("Generating...", "Генерация...")
+                  : issuedToken
+                    ? t("🔄 Regenerate Read-Only Token", "🔄 Перегенерировать токен")
+                    : t("🔑 Generate Read-Only Token", "🔑 Сгенерировать Read-Only токен")}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void handleLogout()}>
+                {t("Sign Out", "Выйти")}
+              </button>
+            </div>
+
+            {issuedToken && (
+              <div
+                className="card"
+                data-testid="issued-token-box"
+                style={{ padding: "12px 14px", background: "rgba(15, 23, 42, 0.55)" }}
+              >
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <strong style={{ fontSize: "0.9rem" }}>
+                    {t("Your Read-Only API Token", "Ваш Read-Only API токен")} ({issuedToken.scope})
+                  </strong>
+                  <span className="muted" style={{ fontSize: "0.8rem" }}>
+                    {t("Expires:", "Истекает:")} {issuedToken.expires_at_utc}
+                  </span>
+                </div>
+                <div style={{ marginTop: 8, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                  <code
+                    data-testid="api-token-value"
+                    style={{
+                      padding: "6px 10px",
+                      borderRadius: 6,
+                      background: "rgba(0,0,0,0.35)",
+                      fontFamily: "var(--mono, monospace)",
+                      fontSize: "0.85rem",
+                      wordBreak: "break-all",
+                      flex: "1 1 320px",
+                    }}
+                  >
+                    {showToken ? issuedToken.token : issuedToken.token_preview}
+                  </code>
+                  <button type="button" className="btn btn-sm" onClick={() => setShowToken((v) => !v)}>
+                    {showToken ? t("Hide", "Скрыть") : t("Show", "Показать")}
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => void handleCopyToken()}>
+                    {copiedToken ? t("✓ Copied", "✓ Скопировано") : t("📋 Copy Token", "📋 Копировать токен")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={verifyBusy}
+                    onClick={() => void handleVerifyToken()}
+                  >
+                    {verifyBusy ? t("Checking...", "Проверка...") : t("Verify", "Проверить")}
+                  </button>
+                </div>
+                <div className="muted" style={{ marginTop: 6, fontSize: "0.8rem" }}>
+                  {t(
+                    "Stored in memory only (never saved to localStorage). Copy it now — refreshing the page clears it.",
+                    "Хранится только в оперативной памяти (не сохраняется в localStorage). Скопируйте сейчас — при обновлении страницы он исчезнет.",
+                  )}
+                </div>
+                {verifyResult && (
+                  <div className="pill pill-ok" style={{ marginTop: 8, display: "inline-block" }}>
+                    {t("Token valid", "Токен валиден")} · {verifyResult.scope} · {verifyResult.address}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="card" style={{ padding: "16px" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div>
+            <h2 className="section-title">
+              {t("API Documentation & Markdown Reference", "Документация API и экспорт в Markdown")}
+            </h2>
+            <div className="section-sub">
+              {t(
+                "Copy all read-only API instructions, endpoint contracts, curl & Python snippets as Markdown with one click.",
+                "Скопируйте все инструкции по API, список эндпоинтов, примеры curl и Python в формате Markdown одной кнопкой.",
+              )}
+            </div>
+          </div>
+          <div className="controls">
+            <button type="button" className="btn" onClick={() => void handleCopyDocs()}>
+              {copiedDocs ? t("✓ Docs Copied (.md)", "✓ Доки скопированы (.md)") : t("📋 Copy Docs (.md)", "📋 Скопировать доки (.md)")}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={handleDownloadDocs}>
+              {t("⬇ Download .md", "⬇ Скачать .md")}
+            </button>
+          </div>
+        </div>
+
+        <div className="table-wrap" style={{ marginTop: 14 }}>
+          <table>
+            <thead>
+              <tr>
+                <th>{t("Method", "Метод")}</th>
+                <th>{t("Endpoint", "Эндпоинт")}</th>
+                <th>{t("Auth", "Доступ")}</th>
+                <th>{t("Query Params", "Параметры")}</th>
+                <th>{t("Description", "Описание")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {API_ENDPOINTS.map((ep) => (
+                <tr key={ep.path}>
+                  <td>
+                    <code>{ep.method}</code>
+                  </td>
+                  <td>
+                    <code>{ep.path}</code>
+                  </td>
+                  <td>
+                    {ep.auth === "bearer"
+                      ? "Bearer"
+                      : ep.auth === "bearer_or_siwe"
+                        ? "Bearer / SIWE"
+                        : ep.auth === "siwe_cookie"
+                          ? "SIWE"
+                          : t("Public", "Публичный")}
+                  </td>
+                  <td className="muted" style={{ fontSize: "0.82rem" }}>
+                    {ep.params ?? "—"}
+                  </td>
+                  <td>{lang === "ru" ? ep.summaryRu : ep.summaryEn}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div style={{ marginTop: 14 }}>
+          <div style={{ fontSize: "0.85rem", fontWeight: 600, marginBottom: 6 }}>
+            {t("Quick-Start Markdown Preview", "Предпросмотр Markdown-инструкции")}
+          </div>
+          <pre
+            data-testid="api-docs-markdown-preview"
+            style={{
+              margin: 0,
+              padding: "12px",
+              borderRadius: 8,
+              background: "rgba(0,0,0,0.35)",
+              fontSize: "0.8rem",
+              maxHeight: 280,
+              overflow: "auto",
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {previewMarkdown}
+          </pre>
+        </div>
+      </section>
+    </div>
+  );
+}
