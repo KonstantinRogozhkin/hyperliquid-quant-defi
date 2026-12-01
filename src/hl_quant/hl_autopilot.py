@@ -63,6 +63,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "metamodel_paper": "Market Neutral (Obs)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
     "hlp_savings_reserve": "HLP Reserve (<=10%)",
+    "hyperevm_yield_stack": "HyperEVM Yield Stack (<=12%)",
     "crisis_cta": "Directional CTA",
 }
 
@@ -163,6 +164,14 @@ class AutopilotConfig:
     cta_squeeze_z_threshold: float = -3.0
     cta_squeeze_funding_apr_threshold: float = -25.0
     cta_squeeze_short_haircut: float = 0.50
+    cta_oversold_30d_ret_threshold: float = -0.20
+    cta_oversold_short_scale: float = 0.50
+    cta_rebound_vol_mult: float = 1.5
+    min_risk_parity_days: float = 0.0  # > 0 requires >= N calendar days of tick history before risk-parity
+    max_yield_stack_weight: float = 0.0  # > 0 sweeps idle treasury cash into healthy HyperEVM Yield Stack
+    yield_stack_min_apr_pct: float = 5.8
+    yield_stack_max_peg_discount_bps: float = 50.0
+    yield_stack_min_liq_buffer_pct: float = 20.0
     sleeve_dd_warn_pct: float = 2.0
     sleeve_dd_stop_pct: float = 4.0
 
@@ -347,10 +356,16 @@ def compute_crisis_cta_weights(
     n_valid = 0
 
     squeeze_coins: set[str] = set()
+    oversold_coins: set[str] = set()
+    rebound_coins: set[str] = set()
     for coin, closes in sorted(daily_closes.items()):
         if not closes:
             continue
+        arr = np.asarray([c for c in closes if math.isfinite(c) and c > 0], dtype=float)
         sig, ann_vol, mean_z = compute_tsmom_signal_with_zscore(closes)
+        daily_vol = max(ann_vol / math.sqrt(365.0), 0.005)
+        ret_30d = ((float(arr[-1]) / float(arr[-31])) - 1.0) if len(arr) > 30 else 0.0
+        ret_3d = math.log(float(arr[-1]) / float(arr[-4])) if len(arr) > 3 else 0.0
         # Per-asset risk-parity contribution scaled toward cta_target_ann_vol
         raw_w = sig * (cfg.cta_target_ann_vol / max(ann_vol, 0.08))
         base_coin = coin.split(":", 1)[-1].upper()
@@ -362,8 +377,18 @@ def compute_crisis_cta_weights(
             and f_apr is not None
             and float(f_apr) <= cfg.cta_squeeze_funding_apr_threshold
         )
+        oversold_active = bool(raw_w < 0.0 and len(arr) > 30 and ret_30d < cfg.cta_oversold_30d_ret_threshold)
+        rebound_active = bool(
+            raw_w < 0.0
+            and len(arr) > 3
+            and ret_3d > cfg.cta_rebound_vol_mult * daily_vol * math.sqrt(3.0)
+        )
         if squeeze_active:
             squeeze_coins.add(coin)
+        if oversold_active:
+            oversold_coins.add(coin)
+        if rebound_active:
+            rebound_coins.add(coin)
         raw_weights[coin] = raw_w
         asset_details[coin] = {
             "coin": coin,
@@ -372,6 +397,8 @@ def compute_crisis_cta_weights(
             "tsmom_zscore": mean_z,
             "ann_vol_pct": round(ann_vol * 100.0, 2),
             "squeeze_guard_active": squeeze_active,
+            "oversold_guard_active": oversold_active,
+            "rebound_guard_active": rebound_active,
         }
         n_valid += 1
 
@@ -392,11 +419,16 @@ def compute_crisis_cta_weights(
     # apply crowded-short squeeze haircut AFTER per-asset cap so capped shorts actually de-risk.
     scale = 1.0 / math.sqrt(float(n_valid_eff))
     haircut = min(1.0, max(0.0, float(cfg.cta_squeeze_short_haircut)))
+    oversold_scale = min(1.0, max(0.0, float(cfg.cta_oversold_short_scale)))
     target_w: dict[str, float] = {}
     for coin, rw in raw_weights.items():
         w = max(-cfg.cta_max_asset_weight, min(cfg.cta_max_asset_weight, rw * scale))
         if coin in squeeze_coins and w < 0.0:
             w *= 1.0 - haircut
+        if coin in oversold_coins and w < 0.0:
+            w *= oversold_scale
+        if coin in rebound_coins and w < 0.0:
+            w = 0.0
         target_w[coin] = w
 
     gross = sum(abs(w) for w in target_w.values()) + sum(abs(float(prev[c])) for c in held_missing)
@@ -602,6 +634,7 @@ def collect_desk_sleeve_metrics(
         rt = sp_st.get("risk_telemetry") or {}
         sp_eq = max(_f(sp_st.get("equity_usd"), 100_000.0), 1.0)
         sp_free = max(0.0, _f(sp_st.get("free_cash_usd"), sp_eq if not (sp_st.get("positions") or {}) else 0.0))
+        sp_hlp_usd = max(0.0, _f(sp_st.get("hlp_reserve_usd"), 0.0))
         out["spot_perp_paper"] = {
             "active": True,
             "equity_usd": sp_eq,
@@ -611,6 +644,7 @@ def collect_desk_sleeve_metrics(
             "net_exposure_frac": _f(rt.get("net_delta_pct")) / 100.0,
             "positions_count": len(sp_st.get("positions") or {}),
             "deployed_frac": round(min(1.0, max(0.0, 1.0 - sp_free / sp_eq)), 6),
+            "internal_hlp_share": round(min(1.0, max(0.0, sp_hlp_usd / sp_eq)), 6),
             "venue_breakdown_usd": dict(rt.get("venue_breakdown_usd") or {}),
             "returns": sp_rets,
             "returns_dt_hours": sp_rets_dt,
@@ -826,9 +860,29 @@ def collect_desk_sleeve_metrics(
             tier0_candidates.append(min(25.0, cand_apy))
     tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
 
+    # HyperEVM Yield Stack health & net APR (gated by hl_hyperevm_defi peg & frontier_persistence LTV/health)
+    evm_snap = _read_json(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
+    fh_snap = _read_json(data_root / "hl_frontier_history" / "latest_summary.json") or {}
+    evm_chain = (evm_snap.get("chain") or {}) if isinstance(evm_snap.get("chain"), dict) else evm_snap
+    peg_disc_bps = abs(_f(evm_chain.get("usdt0_peg_discount_bps"), 0.0))
+    peg_healthy = peg_disc_bps <= 50.0
+    if evm_snap.get("peg_healthy") is False or fh_snap.get("peg_healthy") is False or fh_snap.get("evm_healthy") is False or fh_snap.get("ltv_breach") is True:
+        peg_healthy = False
+    ys_strategies = [
+        s for s in ((ys.get("strategies") or []) if isinstance(ys, dict) else [])
+        if isinstance(s, dict)
+        and str(s.get("rate_type") or "").lower() != "benchmark"
+        and _f(s.get("net_deposit_apr_pct"), 0.0) > 0.0
+        and (s.get("liq_buffer_pct") is None or _f(s.get("liq_buffer_pct"), 0.0) >= 20.0)
+    ]
+    ys_apr = max((_f(s.get("net_deposit_apr_pct")) for s in ys_strategies), default=0.0)
+    ys_healthy = bool(peg_healthy and ys_strategies and ys_apr > 0.0)
+
     out["tier0_lending_reserve"] = {
         "active": True,
         "apr_pct": round(tier0_apr, 2),
+        "yield_stack_apr_pct": round(ys_apr, 2),
+        "yield_stack_healthy": ys_healthy,
         "leverage": 1.0,
         "deployed_frac": 1.0,
         "returns": [],
@@ -960,8 +1014,14 @@ def compute_autopilot_target_weights(
     mn_budget = max(0.0, max_mn_total)
     reserve_w = max(cfg.min_reserve_weight, cfg.min_tier0_reserve_weight, 1.0 - cta_w - mn_budget)
 
-    # Check if >= 2 sleeves have enough live tick history for shrinkage risk-parity optimization
-    with_hist = [n for n in eligible_mn if len(sleeves[n].get("returns") or []) >= cfg.min_history_ticks_for_opt]
+    # Check if >= 2 sleeves have enough live tick history (and calendar days) for shrinkage risk-parity optimization
+    with_hist: list[str] = []
+    for n in eligible_mn:
+        rets_n = sleeves[n].get("returns") or []
+        dts_n = sleeves[n].get("returns_dt_hours") or []
+        hist_days = (sum(float(d) for d in dts_n) / 24.0) if dts_n else (len(rets_n) / 6.0)
+        if len(rets_n) >= cfg.min_history_ticks_for_opt and (cfg.min_risk_parity_days <= 0.0 or hist_days >= cfg.min_risk_parity_days):
+            with_hist.append(n)
     raw: dict[str, float] = {}
     if len(with_hist) >= 2:
         for n in eligible_mn:
@@ -1031,6 +1091,8 @@ def compute_autopilot_target_weights(
     for n, w in mn_weights.items():
         final[n] = w
 
+    internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
+
     idle_sweep_on = cfg.enable_idle_sleeve_hlp_sweep or cfg.enable_idle_sleeve_lending_sweep
     total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"]
     if idle_sweep_on and total_res_now < cfg.max_idle_reserve_weight:
@@ -1047,13 +1109,35 @@ def compute_autopilot_target_weights(
                 sweep_w = min(room, final[n] * (1.0 - dep_f) * cfg.idle_sleeve_sweep_fraction, final[n] - min_retained)
                 if sweep_w > 0.005:
                     final[n] -= sweep_w
-                    if cfg.enable_idle_sleeve_hlp_sweep and final["hlp_savings_reserve"] < cfg.max_hlp_reserve_weight:
-                        hlp_add = min(sweep_w, max(0.0, cfg.max_hlp_reserve_weight - final["hlp_savings_reserve"]))
+                    sp_after = final["spot_perp_paper"]
+                    direct_hlp_cap_now = max(0.0, cfg.max_hlp_reserve_weight - sp_after * internal_hlp_share)
+                    if cfg.enable_idle_sleeve_hlp_sweep and final["hlp_savings_reserve"] < direct_hlp_cap_now:
+                        hlp_add = min(sweep_w, max(0.0, direct_hlp_cap_now - final["hlp_savings_reserve"]))
                         final["hlp_savings_reserve"] += hlp_add
                         final["tier0_lending_reserve"] += max(0.0, sweep_w - hlp_add)
                     else:
                         final["tier0_lending_reserve"] += sweep_w
                     room -= sweep_w
+
+    # Look-through HLP cap: direct HLP + spot_perp_w * internal_hlp_share <= max_hlp_reserve_weight (10%)
+    direct_hlp_cap = max(0.0, cfg.max_hlp_reserve_weight - final["spot_perp_paper"] * internal_hlp_share)
+    if final["hlp_savings_reserve"] > direct_hlp_cap:
+        excess_hlp = final["hlp_savings_reserve"] - direct_hlp_cap
+        final["hlp_savings_reserve"] = direct_hlp_cap
+        final["tier0_lending_reserve"] += excess_hlp
+
+    # Controlled HyperEVM Yield Stack (<= max_yield_stack_weight) from idle treasury cash above min_tier0_reserve_weight
+    if cfg.max_yield_stack_weight > 0.0:
+        t0_info = sleeves.get("tier0_lending_reserve") or {}
+        ys_healthy = bool(t0_info.get("yield_stack_healthy", False))
+        ys_apr = _f(t0_info.get("yield_stack_apr_pct"), 0.0)
+        t0_apr = _f(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        if ys_healthy and ys_apr > max(cfg.yield_stack_min_apr_pct, t0_apr):
+            idle_treasury = max(0.0, final["tier0_lending_reserve"] - cfg.min_tier0_reserve_weight)
+            ys_w = min(cfg.max_yield_stack_weight, idle_treasury)
+            if ys_w > 0.005:
+                final["tier0_lending_reserve"] -= ys_w
+                final["hyperevm_yield_stack"] = ys_w
 
     # Clean final sum == 1.0 (absorb rounding residual in tier0_lending_reserve unless that breaches min_tier0_reserve_weight)
     s_tot = sum(final.values()) or 1.0
@@ -1555,7 +1639,7 @@ def run_autopilot_tick(
                 alloc_usd["crisis_cta"] = round(alloc_usd["crisis_cta"] - cta_entry_cost, 4)
                 cta_state["cum_cost_usd"] = round(float(cta_state.get("cum_cost_usd", 0.0)) + cta_entry_cost, 4)
         for name, info_s in sleeves.items():
-            if name not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta") and "equity_usd" in info_s:
+            if name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta") and "equity_usd" in info_s:
                 last_eq_map[name] = float(info_s["equity_usd"])
     else:
         # Accrue sleeve-level returns onto existing allocations
@@ -1576,6 +1660,9 @@ def run_autopilot_tick(
             elif name == "hlp_savings_reserve":
                 hlp_apr = _f(sleeves["hlp_savings_reserve"].get("apr_pct"), cfg.default_hlp_apr_pct)
                 r = (hlp_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
+            elif name == "hyperevm_yield_stack":
+                ys_apr = _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0)
+                r = (ys_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "crisis_cta":
                 r = cta_net_ret
             elif name in sleeves:
@@ -1592,7 +1679,7 @@ def run_autopilot_tick(
         # into them does not credit Autopilot with returns earned before it held the sleeve.
         for name, info_s in sleeves.items():
             if (
-                name not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
+                name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
                 and "equity_usd" in info_s
                 and _f(alloc_usd.get(name)) <= 0
             ):
@@ -1662,12 +1749,21 @@ def run_autopilot_tick(
         max((abs(actual_weights.get(k, 0.0) - target_weights[k]) * 100.0 for k in target_weights), default=0.0), 3
     )
 
-    total_res_w = actual_weights.get("tier0_lending_reserve", 0.0) + actual_weights.get("hlp_savings_reserve", 0.0)
+    internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
+    total_res_w = (
+        actual_weights.get("tier0_lending_reserve", 0.0)
+        + actual_weights.get("hlp_savings_reserve", 0.0)
+        + actual_weights.get("hyperevm_yield_stack", 0.0)
+    )
+    actual_look_through_hlp = (
+        actual_weights.get("hlp_savings_reserve", 0.0)
+        + actual_weights.get("spot_perp_paper", 0.0) * internal_hlp_share
+    )
     hard_breach = (
         actual_weights.get("crisis_cta", 0.0) > cfg.max_directional_weight + 0.005
         or total_res_w < cfg.min_reserve_weight - 0.02
         or actual_weights.get("tier0_lending_reserve", 0.0) < cfg.min_tier0_reserve_weight - 0.02
-        or actual_weights.get("hlp_savings_reserve", 0.0) > cfg.max_hlp_reserve_weight + 0.005
+        or actual_look_through_hlp > cfg.max_hlp_reserve_weight + 0.005
     )
     last_rebal_ms = int(state.get("last_rebalance_ms", 0) or 0)
     rebal_cooldown_ok = (
@@ -1679,6 +1775,8 @@ def run_autopilot_tick(
     def _est_sleeve_apr_pct(k_name: str) -> float:
         if k_name == "crisis_cta":
             return -2.0
+        if k_name == "hyperevm_yield_stack":
+            return _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0)
         s_info = sleeves.get(k_name) or {}
         if s_info.get("apr_pct") is not None and _f(s_info.get("apr_pct")) > 0.0:
             return _f(s_info.get("apr_pct"))
@@ -1697,7 +1795,7 @@ def run_autopilot_tick(
             abs(target_weights[k] - actual_weights.get(k, 0.0))
             * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
             for k in target_weights
-            if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
+            if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
         )
         est_cost = gross_before_rebal * est_traded_turn * (cfg.rebalance_cost_bps / 1e4)
         if est_cost > 0.01:
@@ -1742,7 +1840,7 @@ def run_autopilot_tick(
                 eff_target_weights[tk] = capped_tk
             eff_target_weights["hlp_savings_reserve"] = min(
                 eff_target_weights.get("hlp_savings_reserve", 0.0),
-                cfg.max_hlp_reserve_weight,
+                max(0.0, cfg.max_hlp_reserve_weight - eff_target_weights.get("spot_perp_paper", 0.0) * internal_hlp_share),
             )
             other_sum = sum(v for k, v in eff_target_weights.items() if k != "tier0_lending_reserve")
             eff_target_weights["tier0_lending_reserve"] = round(max(0.0, 1.0 - other_sum), 4)
@@ -1753,7 +1851,7 @@ def run_autopilot_tick(
             fundable = sum(
                 prev_gross * w
                 for k, w in eff_target_weights.items()
-                if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
+                if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
             )
             rebal_cost_usd = round(fundable * (cfg.rebalance_cost_bps / 1e4), 4)
         else:
@@ -1763,7 +1861,7 @@ def run_autopilot_tick(
                 abs(eff_target_weights[k] - actual_weights.get(k, 0.0))
                 * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
                 for k in eff_target_weights
-                if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "crisis_cta")
+                if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
             )
             rebal_cost_usd = round(gross_before_rebal * traded_turnover * (cfg.rebalance_cost_bps / 1e4), 4)
         if is_initial:
@@ -1968,6 +2066,9 @@ def run_autopilot_tick(
                 dep_frac = min(1.0, max(0.0, lev_k))
                 _add_venue("HyperCore Perp (CTA)", usd * dep_frac)
                 _add_venue("Cash / USDC", usd * (1.0 - dep_frac))
+            elif k == "hyperevm_yield_stack":
+                lev_k = 1.0
+                _add_venue("HyperEVM Yield Stack", usd)
             elif k in sleeves:
                 s_info = sleeves[k]
                 lev_k = float(s_info.get("leverage", 1.0))
@@ -1999,7 +2100,7 @@ def run_autopilot_tick(
         sleeve_dir_pct = sum(
             actual_weights.get(k, 0.0) * _f(sleeves[k].get("net_exposure_frac"))
             for k in sleeves
-            if k not in ("crisis_cta", "tier0_lending_reserve", "hlp_savings_reserve")
+            if k not in ("crisis_cta", "tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
         ) * 100.0
         net_dir_pct = round(cta_dir_pct + sleeve_dir_pct, 3)
 
@@ -2052,6 +2153,14 @@ def run_autopilot_tick(
             elif dd_val >= cfg.sleeve_dd_warn_pct:
                 dd_brake_actions[s_name] = f"halve({dd_val:.2f}%>={cfg.sleeve_dd_warn_pct:.1f}%)"
 
+    look_through_hlp_weight_pct = round(
+        (actual_weights.get("hlp_savings_reserve", 0.0) + actual_weights.get("spot_perp_paper", 0.0) * internal_hlp_share)
+        * 100.0,
+        2,
+    )
+    yield_stack_weight = round(actual_weights.get("hyperevm_yield_stack", 0.0), 4)
+    yield_stack_apr_pct = round(_f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0), 2)
+
     state.update(
         {
             "gross_equity_usd": gross_equity,
@@ -2076,6 +2185,9 @@ def run_autopilot_tick(
             "observed_at_utc": obs_utc,
             "target_weights": target_weights,
             "actual_weights": actual_weights,
+            "look_through_hlp_weight_pct": look_through_hlp_weight_pct,
+            "yield_stack_weight": yield_stack_weight,
+            "yield_stack_apr_pct": yield_stack_apr_pct,
             "sleeve_allocations_usd": alloc_usd,
             "last_sleeve_equities": last_eq_map,
             "sleeves": sleeve_summary,
@@ -2089,8 +2201,15 @@ def run_autopilot_tick(
                 "directional_sleeve_pct": round(actual_weights.get("crisis_cta", 0.0) * 100.0, 2),
                 "tier0_reserve_pct": round(actual_weights.get("tier0_lending_reserve", 0.0) * 100.0, 2),
                 "hlp_reserve_pct": round(actual_weights.get("hlp_savings_reserve", 0.0) * 100.0, 2),
+                "look_through_hlp_weight_pct": look_through_hlp_weight_pct,
+                "yield_stack_weight": yield_stack_weight,
+                "yield_stack_apr_pct": yield_stack_apr_pct,
                 "reserve_sleeve_pct": round(
-                    (actual_weights.get("tier0_lending_reserve", 0.0) + actual_weights.get("hlp_savings_reserve", 0.0))
+                    (
+                        actual_weights.get("tier0_lending_reserve", 0.0)
+                        + actual_weights.get("hlp_savings_reserve", 0.0)
+                        + actual_weights.get("hyperevm_yield_stack", 0.0)
+                    )
                     * 100.0,
                     2,
                 ),

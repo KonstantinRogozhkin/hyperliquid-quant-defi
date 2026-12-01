@@ -136,7 +136,7 @@ def main(
     ),
     allow_coins: str | None = typer.Option(
         None,
-        help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS)",
+        help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS or 'BTC,ETH,SOL,HYPE'; '*'/'ALL' disables)",
     ),
     targets: str | None = typer.Option(None, help="Optional override, e.g. BTC=0.10,ETH=-0.10"),
     execute_testnet: bool = typer.Option(False, help="Submit live orders to Hyperliquid TESTNET (requires env keys)"),
@@ -151,7 +151,7 @@ def main(
     ),
     max_entry_spread_bps: float | None = typer.Option(
         None,
-        help="Max BBO spread (bps) allowed when opening new exposure (default: HL_TESTNET_MAX_ENTRY_SPREAD_BPS or 35.0; 0 disables)",
+        help="Max BBO spread (bps) allowed when opening new exposure (default: HL_TESTNET_MAX_ENTRY_SPREAD_BPS or 10.0; 0 disables)",
     ),
     min_entry_top5_depth_usd: float | None = typer.Option(
         None,
@@ -163,7 +163,7 @@ def main(
     ),
     max_entry_oracle_dev_pct: float | None = typer.Option(
         None,
-        help="Max book-mid deviation (%) from oracle allowed for new entries (default: HL_TESTNET_MAX_ORACLE_DEV_PCT or 0.5)",
+        help="Max book-mid deviation (%) from oracle allowed for new entries (default: HL_TESTNET_MAX_ORACLE_DEV_PCT or 0.15)",
     ),
     max_alt_coin_weight: float | None = typer.Option(
         None,
@@ -192,6 +192,14 @@ def main(
         ROOT / "data/paper/hl_onchain_events/latest_snapshot.json",
         help="Onchain events snapshot JSON; H6-stressed coins are blocked from new entries",
     ),
+    leg_chase_timeout_s: float = typer.Option(
+        30.0,
+        help="Seconds to wait for opposing ALO leg in paired trades before IOC chase or reduce-only unwind",
+    ),
+    max_unhedged_leg_usd: float = typer.Option(
+        25.0,
+        help="Max unhedged paired leg imbalance (USD) before leg-risk guard triggers",
+    ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
     paper_root = _default_paper_root()
@@ -206,8 +214,10 @@ def main(
         stat_arb_state_json=eff_stat_arb_json,
     )
     raw_allow = allow_coins if allow_coins is not None else os.getenv("HL_TESTNET_ALLOW_COINS", "")
+    if not raw_allow.strip():
+        raw_allow = "BTC,ETH,SOL,HYPE"
     allow_set = {c.strip().upper() for c in raw_allow.split(",") if c.strip()}
-    if allow_set:
+    if allow_set and "*" not in allow_set and "ALL" not in allow_set:
         target_weights = {c: w for c, w in target_weights.items() if c.upper() in allow_set}
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     priv_key = os.getenv("HL_TESTNET_PRIVATE_KEY", "").strip()
@@ -221,7 +231,7 @@ def main(
     eff_spread_bps = (
         max_entry_spread_bps
         if max_entry_spread_bps is not None
-        else _env_float("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", 35.0)
+        else _env_float("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", 10.0)
     )
     eff_top5_depth_usd = (
         min_entry_top5_depth_usd
@@ -231,7 +241,7 @@ def main(
     eff_oracle_dev_pct = (
         max_entry_oracle_dev_pct
         if max_entry_oracle_dev_pct is not None
-        else _env_float("HL_TESTNET_MAX_ORACLE_DEV_PCT", 0.5)
+        else _env_float("HL_TESTNET_MAX_ORACLE_DEV_PCT", 0.15)
     )
     eff_alt_weight = (
         max_alt_coin_weight
@@ -334,6 +344,7 @@ def main(
                 bbo,
                 max_missing_fraction=limits.max_unquoted_coin_fraction,
                 book_tops=book_tops,
+                blocked_coins=limits.blocked_coins,
             )
             if neutralize_net:
                 orphan_net_w = 0.0
@@ -455,6 +466,26 @@ def main(
         book_depth_usd=book_depth_usd,
         blocked_entry_coins=h6_blocked,
     )
+    leg_reconciliation: dict[str, object] | None = None
+    has_paired_targets = any(w > 1e-9 for w in valid_targets.values()) and any(
+        w < -1e-9 for w in valid_targets.values()
+    )
+    if execute_testnet and account_addr and result.get("placed_count", 0) > 0 and has_paired_targets:
+        with httpx.Client(timeout=15.0) as leg_client:
+            leg_reconciliation = ex.reconcile_unhedged_leg_imbalance(
+                adapter,
+                meta,
+                valid_targets,
+                fetch_account_fn=lambda: ex.fetch_testnet_account(leg_client, account_addr),
+                fetch_bbo_fn=lambda cs: ex.two_sided_bbo(ex.fetch_testnet_book_tops(leg_client, cs)),
+                fetch_reference_px_fn=lambda: {
+                    c: ctx.oracle_px for c, ctx in risk.fetch_testnet_asset_ctxs(leg_client).items()
+                },
+                limits=limits,
+                leg_chase_timeout_s=leg_chase_timeout_s,
+                max_unhedged_leg_usd=max_unhedged_leg_usd,
+                foreign_coins=foreign_coin_set,
+            )
     tg_resp = None
     if telegram:
         token, chat_id, thread_id = pt.load_telegram_credentials(
@@ -476,6 +507,7 @@ def main(
                 "filtered_isolated_coins": filtered_isolated,
                 "quoted_coins": len(bbo),
                 **{k: v for k, v in result.items() if k not in {"orders", "mode"}},
+                "leg_reconciliation": leg_reconciliation,
                 "telegram": tg_resp,
                 "sample_orders": result["orders"][:5],
             },

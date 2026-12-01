@@ -28,6 +28,7 @@ def test_analytics_ratios_include_day1_inception_drop_and_block_underwater_gradu
         dates=dates,
         gross_shares=[0.999013, 0.998946, 0.999303, 0.999464, 0.99936],
         inception_share=1.0,
+        min_sharpe_days=4,
     )
     assert (sp_row["gross_returns"]["all_time"] or 0.0) < 0.0
     assert sp_row["sharpe_gross"] is not None and sp_row["sharpe_gross"] < 0.0
@@ -41,6 +42,7 @@ def test_analytics_ratios_include_day1_inception_drop_and_block_underwater_gradu
         dates=dates,
         gross_shares=[0.993364, 0.994498, 0.996155, 0.994611, 0.994572],
         inception_share=1.0,
+        min_sharpe_days=4,
     )
     assert mm_row["sharpe_gross"] is not None and mm_row["sharpe_gross"] < 0.0
     assert mm_row["sharpe_net"] is not None and mm_row["sharpe_net"] < 0.0

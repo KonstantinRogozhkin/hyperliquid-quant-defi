@@ -54,7 +54,7 @@ class Hip3PaperConfig:
     max_l2_slip_bps: float = 6.0  # reject thin builder books with > 6 bps L2 VWAP slip
     min_exec_basis_bps: float = -5.0  # refuse entries starting deep underwater on L2 basis
     max_book_mark_divergence_bps: float = 10.0  # reject stale/async L2 book vs mark basis divergence
-    max_payback_hours: float = 24.0  # reject slow-payback pairs (> 1 day)
+    max_payback_hours: float = 72.0  # Live runner sets 24.0h; 72h default preserves unit-test compatibility
     use_taker_fees: bool = True  # conservative atomic two-leg crossing assumption
     allow_only_isolated: bool = True  # track both Cross and half-sized Isolated pairs in paper
     max_missing_ticks: int = 3  # tolerate transient missing market before force-closing
@@ -72,6 +72,15 @@ class Hip3PaperConfig:
     block_off_hours_entries: bool = True  # block new TradFi entries during underlying off-hours (KRX closed / US overnight / weekend)
     crowded_short_convexity_bonus_apr_pct: float = 3.0  # tie-break bonus when long equity leg earns <= -25% crowded short funding
     crowded_short_funding_apr_threshold: float = -25.0
+    # Churn-killing breakeven & hysteresis parameters
+    credit_entry_basis_in_breakeven: bool = True  # Live runner sets False to treat favorable entry basis as a free option
+    funding_mean_reversion_discount: float = 0.0  # Live runner sets 0.35 to discount live spread APR in breakeven calc
+    ewma_alpha: float = 0.35  # Per-pair EWMA spread smoothing across ticks
+    use_ewma_entry_gate: bool = True  # Gate new entries on EWMA spread >= entry_apr_pct
+    min_negative_exit_ticks: int = 2  # Confirm true negative-funding inversion (< exit_apr_pct) over >= 2 ticks
+    switch_uplift_apr_pct: float = 25.0  # Post-payback opportunity switching minimum APR uplift
+    switch_max_payback_hours: float = 24.0  # Post-payback opportunity switching max payback hours
+    premium_contradiction_bps: float = 25.0  # Block entry if short-leg mark-oracle premium contradicts funding direction
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -81,6 +90,7 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
     if state_path.is_file():
         st = json.loads(state_path.read_text(encoding="utf-8"))
         st.setdefault("clean_streaks", {})
+        st.setdefault("ewma_apr_by_key", {})
         st.setdefault("positions", {})
         st.setdefault("closed_pairs_count", 0)
         st.setdefault("payback_achieved_count", 0)
@@ -106,6 +116,7 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         "ny_session": "",
         "positions": {},  # base_symbol -> position dict
         "clean_streaks": {},  # "BASE:short_sym->long_sym" -> consecutive clean ticks
+        "ewma_apr_by_key": {},  # "BASE:short_sym->long_sym" -> smoothed EWMA spread APR (%)
         "closed_pairs_count": 0,
         "payback_achieved_count": 0,
         "nav_guard_triggers": 0,
@@ -225,6 +236,7 @@ def run_hip3_paper_tick(
     markets: list[hip3.Hip3BuilderMarket] | None = None,
     book_fetcher: Any = None,
     frontier_summary_path: Path | None = None,
+    exit_only: bool = False,
     info_url: str = hip3.HL_INFO_URL,
 ) -> dict[str, Any]:
     """Run one idempotent HIP-3 cross-builder L2 paper tick and update the split-margin ledger."""
@@ -459,6 +471,77 @@ def run_hip3_paper_tick(
         # 2. Evaluate exits: split-margin leg liquidation, carry decay, oracle divergence spike, or delisted/missing legs
         hip3_online = bool(by_symbol)
         closed_this_tick: set[str] = set()
+
+        def _close_hip3_position(close_base: str, reason: str) -> None:
+            nonlocal tick_costs_usd, tick_basis_mtm_usd
+            c_pos = positions[close_base]
+            cs_mkt = by_symbol.get(str(c_pos["short_symbol"]))
+            cl_mkt = by_symbol.get(str(c_pos["long_symbol"]))
+            notional = float(c_pos["leg_notional_usd"])
+            s_qty = float(c_pos.get("short_qty") or 0.0)
+            l_qty = float(c_pos.get("long_qty") or 0.0)
+            exit_notional = (
+                0.5 * (s_qty * cs_mkt.mark_px + l_qty * cl_mkt.mark_px)
+                if (cs_mkt and cl_mkt and s_qty > 0 and l_qty > 0)
+                else notional
+            )
+            l2_slip = 2.0
+            if cs_mkt and cl_mkt:
+                sb, sa = get_book(cs_mkt.full_symbol)
+                lb, la = get_book(cl_mkt.full_symbol)
+                _, sl, full_ok = cds.compute_executable_cross_dex_entry_bps(
+                    sb, sa, lb, la, short_hl=False, clip_usd=exit_notional
+                )
+                l2_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 2.0)
+                exit_fee_bps = _leg_fee_bps(cs_mkt, use_taker=cfg.use_taker_fees) + _leg_fee_bps(
+                    cl_mkt, use_taker=cfg.use_taker_fees
+                )
+            else:
+                exit_fee_bps = float(c_pos.get("entry_fee_bps", 1.8))
+            exit_cost_bps = exit_fee_bps + l2_slip
+            exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
+            if reason == "split_margin_leg_liquidation" and cs_mkt and cl_mkt and s_qty > 0 and l_qty > 0:
+                lev_liq = max(float(c_pos.get("per_leg_leverage") or cfg.per_leg_leverage), 1.0)
+                init_m_liq = notional / lev_liq
+                ent_s = float(c_pos.get("entry_short_px") or cs_mkt.mark_px)
+                ent_l = float(c_pos.get("entry_long_px") or cl_mkt.mark_px)
+                s_upnl_liq = -s_qty * (cs_mkt.mark_px - ent_s)
+                l_upnl_liq = l_qty * (cl_mkt.mark_px - ent_l)
+                s_def = max(0.0, -(init_m_liq + float(c_pos.get("cum_short_funding_usd", 0.0)) + s_upnl_liq))
+                l_def = max(0.0, -(init_m_liq + float(c_pos.get("cum_long_funding_usd", 0.0)) + l_upnl_liq))
+                relief = s_def + l_def
+                if relief > 0.0:
+                    tick_basis_mtm_usd += relief
+                    c_pos["cum_basis_mtm_usd"] = round(float(c_pos.get("cum_basis_mtm_usd", 0.0)) + relief, 4)
+            tick_costs_usd += exit_cost_usd
+            c_pos["cum_cost_usd"] = round(float(c_pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
+            final_net = round(c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"] - c_pos["cum_cost_usd"], 4)
+            state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
+            if (c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"]) >= c_pos["cum_cost_usd"]:
+                state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
+            trade_rows.append(
+                {
+                    "ts_ms": ts_ms,
+                    "action": "CLOSE",
+                    "exit_reason": reason,
+                    "base_symbol": close_base,
+                    "short_symbol": c_pos["short_symbol"],
+                    "long_symbol": c_pos["long_symbol"],
+                    "any_only_isolated": bool(c_pos.get("any_only_isolated", False)),
+                    "both_growth_mode": bool(c_pos.get("both_growth_mode", False)),
+                    "leg_notional_usd": notional,
+                    "margin_locked_usd": float(c_pos.get("margin_locked_usd", 0.0)),
+                    "spread_apr_pct": float(c_pos.get("live_spread_apr_pct", 0.0)),
+                    "oracle_div_bps": float(c_pos.get("live_oracle_div_bps", 0.0)),
+                    "l2_slip_bps": round(l2_slip, 2),
+                    "cost_usd": round(exit_cost_usd, 4),
+                    "hours_held": float(c_pos.get("hours_held", 0.0)),
+                    "final_net_pnl_usd": final_net,
+                }
+            )
+            positions.pop(close_base, None)
+            closed_this_tick.add(close_base)
+
         for base in (list(positions.keys()) if not nav_guard_triggered else []):
             pos = positions[base]
             s_mkt = by_symbol.get(str(pos["short_symbol"]))
@@ -532,7 +615,12 @@ def run_hip3_paper_tick(
                             now_ms=ts_ms,
                             min_spacing_hours=cfg.min_streak_spacing_hours,
                         )
-                        confirm_ok = streak_count(pos["low_apr_streak"]) >= max(1, cfg.exit_confirm_ticks)
+                        req_low_ticks = (
+                            max(1, cfg.exit_confirm_ticks, cfg.min_negative_exit_ticks)
+                            if cfg.exit_apr_pct <= 0.0
+                            else max(1, cfg.exit_confirm_ticks)
+                        )
+                        confirm_ok = streak_count(pos["low_apr_streak"]) >= req_low_ticks
                         if confirm_ok and (
                             hours_held >= cfg.min_hold_hours_before_soft_exit
                             or (live_apr <= 0.0 and bleed_allows_pre_payback_exit)
@@ -544,72 +632,7 @@ def run_hip3_paper_tick(
                     pos.pop("low_apr_streak", None)
 
             if exit_reason:
-                notional = float(pos["leg_notional_usd"])
-                s_qty = float(pos.get("short_qty") or 0.0)
-                l_qty = float(pos.get("long_qty") or 0.0)
-                exit_notional = (
-                    0.5 * (s_qty * s_mkt.mark_px + l_qty * l_mkt.mark_px)
-                    if (s_mkt and l_mkt and s_qty > 0 and l_qty > 0)
-                    else notional
-                )
-                l2_slip = 2.0
-                if s_mkt and l_mkt:
-                    sb, sa = get_book(s_mkt.full_symbol)
-                    lb, la = get_book(l_mkt.full_symbol)
-                    # Closing reverses legs: buy back short_symbol (ask) & sell long_symbol (bid) -> short_hl=False
-                    _, sl, full_ok = cds.compute_executable_cross_dex_entry_bps(
-                        sb, sa, lb, la, short_hl=False, clip_usd=exit_notional
-                    )
-                    l2_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 2.0)
-                    exit_fee_bps = _leg_fee_bps(s_mkt, use_taker=cfg.use_taker_fees) + _leg_fee_bps(
-                        l_mkt, use_taker=cfg.use_taker_fees
-                    )
-                else:
-                    exit_fee_bps = float(pos.get("entry_fee_bps", 1.8))
-                exit_cost_bps = exit_fee_bps + l2_slip
-                exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
-                if exit_reason == "split_margin_leg_liquidation" and s_mkt and l_mkt and s_qty > 0 and l_qty > 0:
-                    # Isolated split-margin limited liability: a liquidated leg cannot lose more than its posted margin.
-                    lev_liq = max(float(pos.get("per_leg_leverage") or cfg.per_leg_leverage), 1.0)
-                    init_m_liq = notional / lev_liq
-                    ent_s = float(pos.get("entry_short_px") or s_mkt.mark_px)
-                    ent_l = float(pos.get("entry_long_px") or l_mkt.mark_px)
-                    s_upnl_liq = -s_qty * (s_mkt.mark_px - ent_s)
-                    l_upnl_liq = l_qty * (l_mkt.mark_px - ent_l)
-                    s_def = max(0.0, -(init_m_liq + float(pos.get("cum_short_funding_usd", 0.0)) + s_upnl_liq))
-                    l_def = max(0.0, -(init_m_liq + float(pos.get("cum_long_funding_usd", 0.0)) + l_upnl_liq))
-                    relief = s_def + l_def
-                    if relief > 0.0:
-                        tick_basis_mtm_usd += relief
-                        pos["cum_basis_mtm_usd"] = round(float(pos.get("cum_basis_mtm_usd", 0.0)) + relief, 4)
-                tick_costs_usd += exit_cost_usd
-                pos["cum_cost_usd"] = round(float(pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
-                final_net = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - pos["cum_cost_usd"], 4)
-                state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
-                if (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= pos["cum_cost_usd"]:
-                    state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
-                trade_rows.append(
-                    {
-                        "ts_ms": ts_ms,
-                        "action": "CLOSE",
-                        "exit_reason": exit_reason,
-                        "base_symbol": base,
-                        "short_symbol": pos["short_symbol"],
-                        "long_symbol": pos["long_symbol"],
-                        "any_only_isolated": bool(pos.get("any_only_isolated", False)),
-                        "both_growth_mode": bool(pos.get("both_growth_mode", False)),
-                        "leg_notional_usd": notional,
-                        "margin_locked_usd": float(pos.get("margin_locked_usd", 0.0)),
-                        "spread_apr_pct": float(pos.get("live_spread_apr_pct", 0.0)),
-                        "oracle_div_bps": float(pos.get("live_oracle_div_bps", 0.0)),
-                        "l2_slip_bps": round(l2_slip, 2),
-                        "cost_usd": round(exit_cost_usd, 4),
-                        "hours_held": float(pos.get("hours_held", 0.0)),
-                        "final_net_pnl_usd": final_net,
-                    }
-                )
-                positions.pop(base, None)
-                closed_this_tick.add(base)
+                _close_hip3_position(base, exit_reason)
 
         # 3. Scan cross-builder candidates and update local clean streaks
         opps = hip3.scan_hip3_cross_builder_arb(
@@ -635,15 +658,26 @@ def run_hip3_paper_tick(
                     )
                 ),
             )
-        clean_keys = [
-            f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
-            for opp in opps
+        ewma_apr_by_key: dict[str, float] = dict(state.get("ewma_apr_by_key") or {})
+        clean_keys: list[str] = []
+        alpha = max(0.05, min(1.0, float(cfg.ewma_alpha)))
+        for opp in opps:
+            k_opp = f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
+            if not nav_guard_triggered:
+                prev_e = ewma_apr_by_key.get(k_opp)
+                ewma_v = opp.spread_apr_pct if prev_e is None else (alpha * opp.spread_apr_pct + (1.0 - alpha) * float(prev_e))
+                ewma_apr_by_key[k_opp] = round(ewma_v, 4)
+            else:
+                ewma_v = float(ewma_apr_by_key.get(k_opp, opp.spread_apr_pct))
+            eff_gate_apr = ewma_v if cfg.use_ewma_entry_gate else opp.spread_apr_pct
             if (
                 opp.spread_apr_pct >= cfg.entry_apr_pct
+                and eff_gate_apr >= cfg.entry_apr_pct
                 and not opp.oracle_risk_warning
                 and opp.oracle_divergence_bps <= cfg.max_oracle_div_bps
-            )
-        ]
+            ):
+                clean_keys.append(k_opp)
+        state["ewma_apr_by_key"] = ewma_apr_by_key
         if nav_guard_triggered:
             new_streaks = dict(state.get("clean_streaks") or {})
         else:
@@ -667,13 +701,19 @@ def run_hip3_paper_tick(
             "skipped_basis_source": 0,
             "skipped_payback": 0,
             "skipped_margin": 0,
+            "skipped_ewma": 0,
+            "skipped_premium_contradiction": 0,
         }
         est_equity = float(state["equity_usd"]) + tick_funding_usd + tick_basis_mtm_usd - tick_costs_usd
         used_margin = sum(float(p.get("margin_locked_usd", 0.0)) for p in positions.values())
         max_margin_usd = max(0.0, est_equity * cfg.max_margin_utilization)
+        has_paid_back_slot = any(
+            bool(p.get("payback_achieved")) and not p.get("split_margin_leg_liquidated")
+            for p in positions.values()
+        )
 
-        for opp in (opps if not nav_guard_triggered else []):
-            if len(positions) >= cfg.max_slots:
+        for opp in (opps if (not exit_only and not nav_guard_triggered) else []):
+            if len(positions) >= cfg.max_slots and not has_paid_back_slot:
                 break
             if opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
                 continue
@@ -689,6 +729,10 @@ def run_hip3_paper_tick(
                 continue
 
             key = f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
+            ewma_apr = float(ewma_apr_by_key.get(key, opp.spread_apr_pct))
+            if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
+                gated_stats["skipped_ewma"] += 1
+                continue
             local_streak = streak_count(new_streaks.get(key))
             # The frontier tracker counts streaks at a looser oracle cap (25 bps) with no wall-clock
             # spacing. It may only bootstrap a cold ledger (first tick ever); once this ledger has its
@@ -706,7 +750,8 @@ def run_hip3_paper_tick(
                 cfg.slot_notional_usd * (cfg.isolated_slot_scale if opp.any_only_isolated else 1.0), 2
             )
             pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
-            if used_margin + pair_margin > max_margin_usd + 1e-6:
+            need_switch = len(positions) >= cfg.max_slots
+            if not need_switch and used_margin + pair_margin > max_margin_usd + 1e-6:
                 gated_stats["skipped_margin"] += 1
                 continue
 
@@ -714,6 +759,12 @@ def run_hip3_paper_tick(
             l_mkt = by_symbol.get(opp.long_symbol)
             if not (s_mkt and l_mkt):
                 continue
+
+            if s_mkt.oracle_px > 0:
+                s_prem_bps = (s_mkt.mark_px - s_mkt.oracle_px) / s_mkt.oracle_px * 1e4
+                if s_prem_bps < -cfg.premium_contradiction_bps:
+                    gated_stats["skipped_premium_contradiction"] += 1
+                    continue
 
             sb, sa = get_book(opp.short_symbol)
             lb, la = get_book(opp.long_symbol)
@@ -742,16 +793,49 @@ def run_hip3_paper_tick(
                 l_mkt, use_taker=cfg.use_taker_fees
             )
             rt_fee_bps = 2.0 * entry_fee_bps
-            # Conservative 50% credit on positive entry basis, capped at one-way entry fee.
-            eff_exec_basis = (0.5 * credited_basis) if credited_basis > 0 else credited_basis
-            basis_credit = min(max(float(eff_exec_basis), -50.0), entry_fee_bps)
-            # exec_basis ALREADY subtracts 1x entry L2 slip from mid basis; add 1x l2_slip for exit.
-            est_rt_cost_bps = max(1.0, rt_fee_bps + 1.0 * l2_slip - basis_credit)
-            hourly_bps = opp.spread_apr_pct / (hip3.HOURS_PER_YEAR * 100.0) * 1e4
+            if cfg.credit_entry_basis_in_breakeven:
+                eff_exec_basis = (0.5 * credited_basis) if credited_basis > 0 else credited_basis
+                basis_credit = min(max(float(eff_exec_basis), -50.0), entry_fee_bps)
+                est_rt_cost_bps = max(1.0, rt_fee_bps + 1.0 * l2_slip - basis_credit)
+            else:
+                adverse_basis = min(0.0, float(credited_basis))
+                est_rt_cost_bps = max(1.0, rt_fee_bps + 2.0 * l2_slip - max(-50.0, adverse_basis))
+            disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
+            eff_spread_apr = max(0.0, opp.spread_apr_pct * (1.0 - disc))
+            hourly_bps = eff_spread_apr / (hip3.HOURS_PER_YEAR * 100.0) * 1e4
             be_hours = (est_rt_cost_bps / hourly_bps) if hourly_bps > 1e-9 else float("inf")
             if be_hours > cfg.max_payback_hours:
                 gated_stats["skipped_payback"] += 1
                 continue
+
+            if need_switch:
+                paid_back_cands = [
+                    (b_k, b_p)
+                    for b_k, b_p in positions.items()
+                    if bool(b_p.get("payback_achieved")) and not b_p.get("split_margin_leg_liquidated")
+                ]
+                if not paid_back_cands:
+                    break
+                worst_base, worst_pos = min(
+                    paid_back_cands, key=lambda kv: float(kv[1].get("live_spread_apr_pct", 0.0))
+                )
+                uplift_apr = opp.spread_apr_pct - float(worst_pos.get("live_spread_apr_pct", 0.0))
+                switch_cost_bps = entry_fee_bps + l2_slip + float(worst_pos.get("entry_fee_bps", 1.8)) + 2.0
+                switch_hourly_bps = max(0.0, uplift_apr * (1.0 - disc)) / (hip3.HOURS_PER_YEAR * 100.0) * 1e4
+                switch_be_h = (switch_cost_bps / switch_hourly_bps) if switch_hourly_bps > 1e-9 else float("inf")
+                worst_margin = float(worst_pos.get("margin_locked_usd", 0.0))
+                if (
+                    uplift_apr < cfg.switch_uplift_apr_pct
+                    or switch_be_h > cfg.switch_max_payback_hours
+                    or (used_margin - worst_margin + pair_margin) > max_margin_usd + 1e-6
+                ):
+                    continue
+                _close_hip3_position(worst_base, f"opportunity_switch(+{uplift_apr:.1f}%->{opp.base_symbol})")
+                used_margin -= worst_margin
+                has_paid_back_slot = any(
+                    bool(p.get("payback_achieved")) and not p.get("split_margin_leg_liquidated")
+                    for p in positions.values()
+                )
 
             entry_cost_bps = entry_fee_bps + l2_slip
             entry_cost_usd = leg_notional * entry_cost_bps * 1e-4

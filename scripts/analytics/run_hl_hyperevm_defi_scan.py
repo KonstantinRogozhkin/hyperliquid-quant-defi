@@ -50,10 +50,16 @@ def _write_text_atomic(path: Path, text: str) -> None:
 def main(
     output_dir: Path = typer.Option(ROOT / "data/paper/hl_hyperevm_defi", help="Directory for JSON & markdown artifacts"),
     report_path: Path | None = typer.Option(None, help="Optional dated report path under docs/reports/"),
+    max_spot_arb_rpc_latency_ms: float = typer.Option(
+        300.0,
+        min=10.0,
+        max=10_000.0,
+        help="Skip V3 spot-arb quoter loops when RPC latency exceeds this threshold (ms)",
+    ),
     telegram: bool = typer.Option(False, help="Send Rich HTML DeFi scan summary to Telegram"),
 ) -> None:
     _load_dotenv(ROOT / ".env")
-    snap = defi.run_hyperevm_defi_scan()
+    snap = defi.run_hyperevm_defi_scan(max_spot_arb_rpc_latency_ms=max_spot_arb_rpc_latency_ms)
     md = defi.format_hyperevm_defi_markdown(snap)
 
     output_dir.mkdir(parents=True, exist_ok=True)

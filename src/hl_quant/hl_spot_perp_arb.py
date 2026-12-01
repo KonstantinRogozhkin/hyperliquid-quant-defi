@@ -210,6 +210,9 @@ class SpotPerpPaperConfig:
     spot_taker_fee_bps: float = 7.0
     perp_taker_fee_bps: float = 4.5
     allow_proxy_hedges: bool = True
+    proxy_apr_discount_pct: float = 5.0  # Structural cross-issuer basis risk discount when proxy hedges enabled
+    min_liq_distance_pct: float = 40.0  # Dynamic short-perp liquidation-distance floor (%)
+    enforce_settlement_window: bool = False  # Defer new opens during :00..:10 post-settlement (True in live runner)
     allow_only_isolated: bool = False
     max_missing_ticks: int = 3
     max_tick_nav_jump_pct: float = 5.0  # Bounded NAV sanity guard (Neutral Trade circuit breaker)
@@ -624,7 +627,8 @@ def scan_spot_perp_opportunities(
             max_lev_mkt = int(m.get("max_leverage", 10))
             eff_lev_opp = resolve_tier_perp_leverage(asset_tier, cfg, max_leverage=max_lev_mkt)
             opp_cap_eff = eff_lev_opp / (eff_lev_opp + 1.0)
-            net_dep_apr = round(fund_apr * opp_cap_eff, 2)
+            eff_fund_apr = fund_apr - (cfg.proxy_apr_discount_pct if is_proxy else 0.0)
+            net_dep_apr = round(max(0.0, eff_fund_apr) * opp_cap_eff, 2)
             opps.append(
                 SpotPerpOpportunity(
                     base_symbol=base,
@@ -856,6 +860,66 @@ def _compute_30d_leverage_stats(ticks_path: Path, current_leverage: float, now_m
     return round(avg_lev, 3), round(max_lev, 3)
 
 
+def is_good_settlement_entry_window(now_utc: datetime | int | float | None = None) -> bool:
+    """Return False during :00..:10 post-settlement whipsaw window; prefer :45..:59."""
+    if now_utc is None:
+        dt = datetime.now(tz=timezone.utc)
+    elif isinstance(now_utc, (int, float)):
+        val = float(now_utc)
+        if val > 1e12:
+            val /= 1000.0
+        dt = datetime.fromtimestamp(val, tz=timezone.utc)
+    else:
+        dt = now_utc.astimezone(timezone.utc) if now_utc.tzinfo else now_utc.replace(tzinfo=timezone.utc)
+    return dt.minute > 10
+
+
+def _extract_upside_squeeze_coins(liq_signals: dict[str, Any] | None) -> set[str]:
+    """Extract coins with active ``upside_squeeze`` or short-liq cluster within 15% upside."""
+    out: set[str] = set()
+    if not isinstance(liq_signals, dict):
+        return out
+
+    def _check_entry(coin: str, item: Any) -> None:
+        c = str(coin or "").upper()
+        if not c:
+            return
+        if isinstance(item, str):
+            if item == "upside_squeeze":
+                out.add(c)
+            return
+        if not isinstance(item, dict):
+            return
+        if str(item.get("regime") or "").lower() == "upside_squeeze":
+            out.add(c)
+            return
+        mark_px = _f(item.get("mark_px") or item.get("mark_price"))
+        liq_px = _f(item.get("nearest_short_liq_px"))
+        if mark_px > 0 and liq_px > mark_px and ((liq_px - mark_px) / mark_px) <= 0.15:
+            out.add(c)
+            return
+        dist_pct = item.get("short_liq_dist_pct")
+        if dist_pct is not None and 0.0 < _f(dist_pct) <= 15.0:
+            out.add(c)
+
+    clusters = liq_signals.get("clusters")
+    if isinstance(clusters, list):
+        for cl in clusters:
+            if isinstance(cl, dict):
+                _check_entry(str(cl.get("coin") or cl.get("base_symbol") or ""), cl)
+
+    signals = liq_signals.get("signals")
+    if isinstance(signals, dict):
+        for k, v in signals.items():
+            _check_entry(k, v)
+
+    for k, v in liq_signals.items():
+        if k in ("clusters", "signals", "ts_ms", "observed_at_utc", "summary", "meta"):
+            continue
+        _check_entry(k, v)
+    return out
+
+
 def run_spot_perp_paper_tick(
     client: httpx.Client | None = None,
     *,
@@ -866,10 +930,13 @@ def run_spot_perp_paper_tick(
     book_fetcher: Any = None,
     hlp_summary: tuple[float, float] | None = None,
     boros_rates: dict[str, dict[str, Any]] | None = None,
+    liq_signals: dict[str, Any] | None = None,
+    exit_only: bool = False,
     data_root: Path | None = None,
     info_url: str = HL_INFO_URL,
 ) -> dict[str, Any]:
     """Run one idempotent single-venue HyperCore Spot+Perp + 10% HLP paper tick."""
+    squeeze_coins = _extract_upside_squeeze_coins(liq_signals)
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -1214,23 +1281,38 @@ def run_spot_perp_paper_tick(
                     # Already breached maintenance margin -> let Step 4 liquidate rather than rescuing post-hoc.
                     continue
                 eff_lev = float(pos.get("effective_perp_leverage", 0.0))
-                if eff_lev > cfg.max_perp_leverage:
+                liq_dist = float(pos.get("perp_liq_distance_pct", 100.0))
+                is_squeeze = base.upper() in squeeze_coins
+                req_min_liq_dist = 50.0 if is_squeeze else float(cfg.min_liq_distance_pct)
+                eff_max_lev = min(cfg.max_perp_leverage, 1.25) if is_squeeze else cfg.max_perp_leverage
+                if eff_lev > eff_max_lev or liq_dist < req_min_liq_dist:
                     perp_ntl = float(pos["perp_notional_usd"])
                     target_lev = resolve_tier_perp_leverage(
                         str(pos.get("asset_tier") or "Crypto - Small/Meme"),
                         cfg,
                         max_leverage=int(pos.get("max_leverage") or 10),
                     )
-                    target_margin = perp_ntl / max(target_lev, 1.0)
+                    if is_squeeze:
+                        target_lev = min(target_lev, 1.25)
+                    min_margin_for_liq = perp_ntl * (mmr_pre + (req_min_liq_dist / 100.0) * (1.0 + mmr_pre))
+                    target_margin = max(perp_ntl / max(target_lev, 1.0), min_margin_for_liq)
                     shortfall = max(0.0, target_margin - float(pos["perp_margin_usd"]))
                     topup = min(shortfall, max(0.0, free_cash))
+                    reason_tag = (
+                        "upside_squeeze_50pct_floor"
+                        if is_squeeze
+                        else (
+                            f"liq_dist<{req_min_liq_dist:.0f}%"
+                            if liq_dist < req_min_liq_dist
+                            else f"perp_lev>{eff_max_lev:.1f}x"
+                        )
+                    )
                     if topup > 1.0:
                         pos["perp_margin_usd"] = round(float(pos["perp_margin_usd"]) + topup, 4)
                         free_cash = round(free_cash - topup, 4)
                         pos["effective_perp_leverage"] = round(perp_ntl / max(pos["perp_margin_usd"], 1.0), 3)
-                        mmr_top = _PerpMMR(pos.get("max_leverage", 10))
                         pos["perp_liq_distance_pct"] = round(
-                            max(0.0, (pos["perp_margin_usd"] / max(perp_ntl, 1.0) - mmr_top) / (1.0 + mmr_top) * 100.0),
+                            max(0.0, (pos["perp_margin_usd"] / max(perp_ntl, 1.0) - mmr_pre) / (1.0 + mmr_pre) * 100.0),
                             2,
                         )
                         state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
@@ -1244,9 +1326,47 @@ def run_spot_perp_paper_tick(
                                 "notional_usd": round(topup, 2),
                                 "funding_apr_pct": pos.get("live_funding_apr_pct", 0.0),
                                 "cost_usd": 0.0,
-                                "reason": f"perp_lev>{cfg.max_perp_leverage:.1f}x",
+                                "reason": reason_tag,
                             }
                         )
+                    # If free cash was insufficient to restore the liquidation-distance floor, deleverage proportionally
+                    if float(pos.get("perp_liq_distance_pct", 100.0)) + 1e-6 < req_min_liq_dist and min_margin_for_liq > 0:
+                        cur_margin = float(pos["perp_margin_usd"])
+                        req_ratio = mmr_pre + (req_min_liq_dist / 100.0) * (1.0 + mmr_pre)
+                        new_perp_ntl = cur_margin / max(req_ratio, 1e-6)
+                        scale = new_perp_ntl / max(perp_ntl, 1.0)
+                        if 0.0 < scale < 0.999:
+                            spot_ntl_old = float(pos["spot_notional_usd"])
+                            new_spot_ntl = round(spot_ntl_old * scale, 4)
+                            new_perp_ntl_r = round(new_perp_ntl, 4)
+                            reduce_ntl = perp_ntl - new_perp_ntl_r
+                            exit_cost = reduce_ntl * (cfg.one_way_fee_bps + 3.0) / 1e4
+                            freed_spot = max(0.0, spot_ntl_old - new_spot_ntl - exit_cost)
+                            pos["qty"] = float(pos["qty"]) * scale
+                            pos["spot_notional_usd"] = new_spot_ntl
+                            pos["perp_notional_usd"] = new_perp_ntl_r
+                            pos["cum_cost_usd"] = round(float(pos.get("cum_cost_usd", 0.0)) + exit_cost, 4)
+                            pos["effective_perp_leverage"] = round(new_perp_ntl_r / max(cur_margin, 1.0), 3)
+                            pos["perp_liq_distance_pct"] = round(
+                                max(0.0, (cur_margin / max(new_perp_ntl_r, 1.0) - mmr_pre) / (1.0 + mmr_pre) * 100.0),
+                                2,
+                            )
+                            tick_costs_usd += exit_cost
+                            free_cash = round(free_cash + freed_spot, 4)
+                            state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
+                            trade_rows.append(
+                                {
+                                    "tick_ms": ts_ms,
+                                    "observed_at_utc": obs_utc,
+                                    "action": "DELEVERAGE",
+                                    "base_symbol": base,
+                                    "spot_pair": pos["spot_pair"],
+                                    "notional_usd": round(reduce_ntl, 2),
+                                    "funding_apr_pct": pos.get("live_funding_apr_pct", 0.0),
+                                    "cost_usd": round(exit_cost, 2),
+                                    "reason": f"deleverage_{reason_tag}",
+                                }
+                            )
 
         # 4. Evaluate exits: short-perp liquidation, funding flip/decay, proxy basis dislocation, or missing market
         closed_this_tick: set[str] = set()
@@ -1490,7 +1610,8 @@ def run_spot_perp_paper_tick(
                 )
             )
 
-            for opp in scan.opportunities:
+            settlement_window_ok = (not cfg.enforce_settlement_window) or is_good_settlement_entry_window(ts_ms)
+            for opp in ([] if (exit_only or not settlement_window_ok) else scan.opportunities):
                 if len(positions) >= cfg.max_slots:
                     break
                 if not opp.eligible or opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
@@ -1504,6 +1625,8 @@ def run_spot_perp_paper_tick(
                 if opp.only_isolated:
                     slot_eq *= cfg.isolated_slot_scale
                 eff_lev_open = resolve_tier_perp_leverage(opp.asset_tier, cfg, max_leverage=opp.max_leverage)
+                if opp.base_symbol.upper() in squeeze_coins:
+                    eff_lev_open = min(eff_lev_open, 1.25)
                 cap_eff = eff_lev_open / (eff_lev_open + 1.0)
                 boosted_entry_slip: float | None = None
                 if (

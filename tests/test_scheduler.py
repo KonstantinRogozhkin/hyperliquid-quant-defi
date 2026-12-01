@@ -13,7 +13,7 @@ from hl_quant.scheduler import WorkerScheduler, app, build_job_specs
 
 def test_job_schedule_matching(tmp_path: Path):
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 21
+    assert len(jobs) == 22
 
     probe = jobs["testnet_risk_probe"]
     assert probe.readonly is True
@@ -39,14 +39,21 @@ def test_job_schedule_matching(tmp_path: Path):
     assert jobs["spot_perp_paper"].should_run_at(datetime(2026, 11, 26, 8, 27, tzinfo=timezone.utc))
     assert not jobs["spot_perp_paper"].should_run_at(datetime(2026, 11, 26, 9, 27, tzinfo=timezone.utc))
 
-    assert jobs["autopilot_allocator"].should_run_at(datetime(2026, 11, 26, 8, 37, tzinfo=timezone.utc))
-    assert not jobs["autopilot_allocator"].should_run_at(datetime(2026, 11, 26, 9, 37, tzinfo=timezone.utc))
+    assert jobs["autopilot_allocator"].should_run_at(datetime(2026, 11, 26, 8, 40, tzinfo=timezone.utc))
+    assert not jobs["autopilot_allocator"].should_run_at(datetime(2026, 11, 26, 9, 40, tzinfo=timezone.utc))
+
+    assert jobs["carry_risk_monitor"].readonly is True
+    assert jobs["carry_risk_monitor"].bootstrap_eligible is False
+    assert jobs["carry_risk_monitor"].should_run_at(datetime(2026, 11, 26, 8, 12, tzinfo=timezone.utc))
+    assert jobs["carry_risk_monitor"].should_run_at(datetime(2026, 11, 26, 8, 42, tzinfo=timezone.utc))
+    assert not jobs["carry_risk_monitor"].should_run_at(datetime(2026, 11, 26, 8, 15, tzinfo=timezone.utc))
 
     assert jobs["liq_funding_alpha"].should_run_at(datetime(2026, 11, 26, 8, 35, tzinfo=timezone.utc))
     assert not jobs["liq_funding_alpha"].should_run_at(datetime(2026, 11, 26, 9, 35, tzinfo=timezone.utc))
 
-    assert jobs["mm_calibration"].should_run_at(datetime(2026, 11, 26, 5, 18, tzinfo=timezone.utc))
-    assert not jobs["mm_calibration"].should_run_at(datetime(2026, 11, 26, 17, 18, tzinfo=timezone.utc))
+    assert jobs["mm_calibration"].should_run_at(datetime(2026, 11, 26, 4, 18, tzinfo=timezone.utc))
+    assert jobs["mm_calibration"].should_run_at(datetime(2026, 11, 26, 16, 18, tzinfo=timezone.utc))
+    assert not jobs["mm_calibration"].should_run_at(datetime(2026, 11, 26, 5, 18, tzinfo=timezone.utc))
 
     assert jobs["settlement_study"].should_run_at(datetime(2026, 11, 26, 5, 34, tzinfo=timezone.utc))
     assert not jobs["settlement_study"].should_run_at(datetime(2026, 11, 26, 17, 34, tzinfo=timezone.utc))

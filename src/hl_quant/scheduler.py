@@ -249,6 +249,14 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--telegram")
         return cmd
 
+    def _carry_risk_monitor_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_carry_risk_monitor.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
     def _autopilot_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
         cmd = [
             py,
@@ -593,10 +601,23 @@ def build_job_specs() -> list[JobSpec]:
             has_required_credentials=_default_enabled,
         ),
         JobSpec(
+            name="carry_risk_monitor",
+            description="Fast 30m Carry Sleeves --exit-only Risk Monitor (:12, :42)",
+            cron_expr="12,42 * * * *",
+            minutes=(12, 42),
+            hours=None,
+            timeout_s=300,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=_carry_risk_monitor_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
             name="autopilot_allocator",
-            description="Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :37)",
-            cron_expr="37 */4 * * *",
-            minutes=(37,),
+            description="Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+            cron_expr="40 */4 * * *",
+            minutes=(40,),
             hours=four_hour,
             timeout_s=180,
             readonly=True,
@@ -607,10 +628,10 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="mm_calibration",
-            description="Avellaneda-Stoikov Empirical Kappa WS Calibration (daily 05:18 UTC)",
-            cron_expr="18 5 * * *",
+            description="Avellaneda-Stoikov Empirical Kappa WS Calibration (4h :18)",
+            cron_expr="18 */4 * * *",
             minutes=(18,),
-            hours=(5,),
+            hours=four_hour,
             timeout_s=mm_cal_timeout_s,
             readonly=True,
             bootstrap_eligible=True,

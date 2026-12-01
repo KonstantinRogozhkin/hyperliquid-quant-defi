@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Iterator, Protocol
+from typing import Any, Callable, Iterable, Iterator, Protocol
 
 import httpx
 
@@ -115,6 +115,8 @@ class RiskLimits:
     max_alt_coin_weight: float = 0.0
     # Passive ALO price collar around oracle on reduce-only closes when free margin is healthy.
     max_exit_oracle_collar_pct: float = 3.0
+    # Denylisted coins that must never be opened (reduce-only unwinds of existing positions remain allowed).
+    blocked_coins: tuple[str, ...] = ()
 
     def coin_weight_cap(self, coin: str) -> float:
         base_cap = float(self.max_single_coin_weight)
@@ -707,6 +709,7 @@ def filter_unquoted_targets(
     *,
     max_missing_fraction: float = 0.35,
     book_tops: dict[str, BookTop] | None = None,
+    blocked_coins: Iterable[str] | None = None,
 ) -> tuple[dict[str, float], list[str]]:
     """Drop thinly-quoted Testnet coins lacking a two-sided BBO unless missing share exceeds safety threshold.
 
@@ -718,29 +721,38 @@ def filter_unquoted_targets(
     When ``book_tops`` is given, a coin whose ``l2Book`` was read successfully but is empty or
     one-sided (``observed_ms > 0``) is an illiquid market, not a feed outage: it is always skipped
     and does not count toward the outage fraction.
+
+    Coins in ``blocked_coins`` are excluded from ``target_weights`` up front without counting
+    toward missing-quote outage fractions.
     """
-    nonzero = {c: float(w) for c, w in target_weights.items() if abs(float(w)) > 1e-9}
+    blocked_set = {str(c).strip().upper() for c in (blocked_coins or ()) if str(c).strip()}
+    base_targets = (
+        {c: w for c, w in target_weights.items() if str(c).strip().upper() not in blocked_set}
+        if blocked_set
+        else dict(target_weights)
+    )
+    nonzero = {c: float(w) for c, w in base_targets.items() if abs(float(w)) > 1e-9}
     if not nonzero:
-        return dict(target_weights), []
+        return dict(base_targets), []
     missing = sorted(c for c in nonzero if c not in bbo)
     if not missing:
-        return dict(target_weights), []
+        return dict(base_targets), []
     quoted_count = len(nonzero) - len(missing)
     if book_tops is None:
         missing_frac = len(missing) / len(nonzero)
         if quoted_count <= 0 or (len(nonzero) >= 2 and quoted_count < 2) or missing_frac > max_missing_fraction + 1e-9:
-            return dict(target_weights), []
+            return dict(base_targets), []
     else:
         outage = [c for c in missing if c not in book_tops or int(book_tops[c][2] or 0) <= 0]
         missing_frac = len(outage) / len(nonzero)
         if missing_frac > max_missing_fraction + 1e-9 or (quoted_count <= 0 and len(outage) > 0):
-            return dict(target_weights), []
+            return dict(base_targets), []
         if quoted_count <= 0 or (len(nonzero) >= 2 and quoted_count < 2):
             # Books were read cleanly (`observed_ms > 0`) yet <2 coins have two-sided Testnet BBO:
             # skip opening a 1-legged directional book without tripping a feed-outage kill-switch.
             return {}, sorted(nonzero.keys())
     missing_set = set(missing)
-    filtered = {c: float(w) for c, w in target_weights.items() if c not in missing_set}
+    filtered = {c: float(w) for c, w in base_targets.items() if c not in missing_set}
     return filtered, missing
 
 
@@ -1039,6 +1051,7 @@ def plan_rebalance_orders(
     gates never strand an existing opposite-sign position.
     """
     excluded = set(exclude_coins or ())
+    blocked_upper = {str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()}
     all_coins = sorted((set(account.positions_sz.keys()) | set(target_weights.keys())) - excluded)
     planned: list[PlannedOrder] = []
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -1059,8 +1072,8 @@ def plan_rebalance_orders(
 
         cur_sz = float(account.positions_sz.get(coin, 0.0))
         target_w = float(target_weights.get(coin, 0.0))
-        if spec.only_isolated and not limits.allow_only_isolated:
-            # Skip opening isolated-only markets by default; cleanly unwind if already held.
+        if (spec.only_isolated and not limits.allow_only_isolated) or coin.strip().upper() in blocked_upper:
+            # Skip opening isolated-only or denylisted markets; cleanly unwind if already held.
             target_w = 0.0
         target_sz = (perp_eq * target_w) / mid
 
@@ -2240,8 +2253,11 @@ def execute_rebalance_cycle(
         order_notional_by_coin=est_entry_notional_by_coin,
     )
     extra_entry_blocked = {str(c) for c in (blocked_entry_coins or set()) if c}
-    extra_upper = {c.upper() for c in extra_entry_blocked}
+    extra_upper = {c.upper() for c in extra_entry_blocked} | {
+        str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()
+    }
     extra_entry_blocked |= {c for c in target_weights if c.upper() in extra_upper}
+    extra_entry_blocked |= {c for c in account.positions_sz if c.upper() in extra_upper}
     entry_blocked = cancel_failed | oracle_blocked | thin_blocked | extra_entry_blocked
 
     # Track uncancelled open orders by (coin, side) so cancel failures never stack duplicate reduce-only closes.
@@ -3078,3 +3094,210 @@ def resolve_executor_target_weights(
             if isinstance(p, dict) and abs(float(p.get("hl_weight", 0.0))) >= 1e-4
         }
     raise ValueError(f"no target weights: {state_json} not found and --targets not given")
+
+
+def reconcile_unhedged_leg_imbalance(
+    adapter: ExchangeAdapter,
+    meta: dict[str, AssetSpec],
+    target_weights: dict[str, float],
+    *,
+    fetch_account_fn: Callable[[], AccountSnapshot],
+    fetch_bbo_fn: Callable[[list[str]], dict[str, tuple[float, float, int]]],
+    fetch_reference_px_fn: Callable[[], dict[str, float]] | None = None,
+    limits: RiskLimits | None = None,
+    leg_chase_timeout_s: float = 30.0,
+    max_unhedged_leg_usd: float = 25.0,
+    poll_interval_s: float = 2.0,
+    foreign_coins: set[str] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Wait up to ``leg_chase_timeout_s`` for paired ALO legs to balance; chase or unwind if unhedged.
+
+    Never mixes IOC orders into ``place_bulk_alo_orders``: any leg-chase or tight-spread
+    reduce-only unwind uses a separate ``adapter.place_ioc_order(...)`` call, while wide-spread
+    unwinds fall back to passive oracle-collared ``adapter.place_alo_order(...)``.
+    """
+    eff_limits = limits or RiskLimits()
+    foreign = set(foreign_coins or ())
+    has_long = any(float(w) > 1e-9 for c, w in target_weights.items() if c not in foreign)
+    has_short = any(float(w) < -1e-9 for c, w in target_weights.items() if c not in foreign)
+    if not (has_long and has_short):
+        return {"status": "not_paired", "imbalance_usd": 0.0, "actions": []}
+
+    def _compute_imbalance(acct: AccountSnapshot, bbo_snap: dict[str, tuple[float, float, int]]) -> tuple[float, float]:
+        perp_eq = max(0.0, effective_perp_equity_usd(acct))
+        managed = (set(target_weights.keys()) | set(acct.positions_sz.keys())) - foreign
+        net_usd = 0.0
+        for c in managed:
+            sz = float(acct.positions_sz.get(c, 0.0) or 0.0)
+            if abs(sz) <= 1e-12:
+                continue
+            if c in acct.position_notional_usd and abs(float(acct.position_notional_usd[c])) > 0.0:
+                net_usd += float(acct.position_notional_usd[c])
+            elif c in bbo_snap:
+                mid_p = 0.5 * (bbo_snap[c][0] + bbo_snap[c][1])
+                net_usd += sz * mid_p
+        expected_net = perp_eq * sum(float(w) for c, w in target_weights.items() if c not in foreign)
+        return net_usd - expected_net, perp_eq
+
+    start_t = monotonic_fn()
+    acct = fetch_account_fn()
+    managed_coins = sorted((set(target_weights.keys()) | set(acct.positions_sz.keys())) - foreign)
+    bbo_snap: dict[str, tuple[float, float, int]] = {}
+    imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
+
+    while abs(imbalance_usd) > max_unhedged_leg_usd:
+        managed_open = [
+            o
+            for o in acct.open_orders
+            if str(o.get("coin") or "") not in foreign and str(o.get("coin") or "") in target_weights
+        ]
+        elapsed = monotonic_fn() - start_t
+        if elapsed >= leg_chase_timeout_s or not managed_open:
+            break
+        sleep_fn(min(max(0.05, poll_interval_s), max(0.0, leg_chase_timeout_s - elapsed)))
+        acct = fetch_account_fn()
+        imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
+
+    if abs(imbalance_usd) <= max_unhedged_leg_usd:
+        return {"status": "hedged", "imbalance_usd": round(imbalance_usd, 2), "actions": []}
+
+    # Cancel remaining unfilled ALO orders on managed target coins before chasing or unwinding.
+    managed_open = [
+        o
+        for o in acct.open_orders
+        if str(o.get("coin") or "") not in foreign and str(o.get("coin") or "") in target_weights
+    ]
+    if managed_open:
+        adapter.cancel_all_open_orders(managed_open, fast=True)
+
+    bbo_snap = fetch_bbo_fn(managed_coins)
+    ref_px = fetch_reference_px_fn() if fetch_reference_px_fn is not None else {}
+    imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
+    if abs(imbalance_usd) <= max_unhedged_leg_usd:
+        return {"status": "hedged", "imbalance_usd": round(imbalance_usd, 2), "actions": []}
+
+    actions: list[dict[str, Any]] = []
+    # 1) Try chasing the missing opposing leg with a separate IOC order if spread & oracle dev pass gates.
+    for c, w in sorted(target_weights.items()):
+        if abs(imbalance_usd) <= max_unhedged_leg_usd:
+            break
+        if c in foreign or c not in meta or c not in bbo_snap:
+            continue
+        bid, ask, _ = bbo_snap[c]
+        mid = 0.5 * (bid + ask)
+        if mid <= 0.0:
+            continue
+        cur_sz = float(acct.positions_sz.get(c, 0.0) or 0.0)
+        target_sz = (perp_eq * float(w)) / mid
+        delta_sz = target_sz - cur_sz
+        delta_usd = delta_sz * mid
+        if delta_usd * imbalance_usd >= 0.0:
+            continue
+        chase_usd = min(abs(delta_usd), abs(imbalance_usd))
+        if chase_usd < eff_limits.min_order_usd:
+            continue
+        spread_bps = (ask - bid) / mid * 10_000.0
+        if eff_limits.max_entry_spread_bps > 0.0 and spread_bps > eff_limits.max_entry_spread_bps:
+            continue
+        r_px = float(ref_px.get(c, 0.0) or 0.0)
+        if eff_limits.max_entry_oracle_dev_pct > 0.0 and r_px > 0.0:
+            if abs(mid - r_px) / r_px * 100.0 > eff_limits.max_entry_oracle_dev_pct:
+                continue
+        side = "buy" if delta_sz > 0 else "sell"
+        spec = meta[c]
+        cross_px = round_hl_price(ask if side == "buy" else bid, spec.sz_decimals, side=side)
+        sz_rounded = round_hl_size(chase_usd / mid, spec.sz_decimals)
+        if sz_rounded <= 0.0 or sz_rounded * cross_px < eff_limits.min_order_usd:
+            continue
+        ord_ioc = PlannedOrder(
+            coin=c,
+            side=side,
+            limit_px=cross_px,
+            sz=sz_rounded,
+            notional_usd=round(sz_rounded * cross_px, 2),
+            tif="Ioc",
+            reduce_only=False,
+        )
+        resp = adapter.place_ioc_order(ord_ioc)
+        actions.append({"action": "chase_ioc", "order": ord_ioc.to_dict(), "response": resp})
+        if _order_record_succeeded(resp):
+            imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
+
+    if abs(imbalance_usd) <= max_unhedged_leg_usd:
+        return {"status": "chased_ioc", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
+
+    # 2) Unwind the filled/excess leg with reduce_only=True (IOC if spread tight, else oracle-collared ALO).
+    unwind_statuses: list[str] = []
+    for c in managed_coins:
+        if abs(imbalance_usd) <= max_unhedged_leg_usd:
+            break
+        if c not in meta or c not in bbo_snap:
+            continue
+        cur_sz = float(acct.positions_sz.get(c, 0.0) or 0.0)
+        if abs(cur_sz) <= 1e-12:
+            continue
+        if (imbalance_usd > 0.0 and cur_sz <= 0.0) or (imbalance_usd < 0.0 and cur_sz >= 0.0):
+            continue
+        bid, ask, _ = bbo_snap[c]
+        mid = 0.5 * (bid + ask)
+        if mid <= 0.0:
+            continue
+        spec = meta[c]
+        unwind_usd = min(abs(cur_sz) * mid, abs(imbalance_usd))
+        sz_rounded = min(abs(cur_sz), round_hl_size(unwind_usd / mid, spec.sz_decimals))
+        if sz_rounded <= 0.0 or sz_rounded * mid < eff_limits.min_order_usd:
+            if abs(cur_sz) * mid >= eff_limits.min_order_usd:
+                sz_rounded = round_hl_size(abs(cur_sz), spec.sz_decimals)
+            else:
+                continue
+        side = "sell" if cur_sz > 0 else "buy"
+        spread_bps = (ask - bid) / mid * 10_000.0
+        tight_spread_bps = eff_limits.max_entry_spread_bps if eff_limits.max_entry_spread_bps > 0.0 else 10.0
+        if spread_bps <= tight_spread_bps:
+            cross_px = round_hl_price(bid if side == "sell" else ask, spec.sz_decimals, side=side)
+            ord_ro = PlannedOrder(
+                coin=c,
+                side=side,
+                limit_px=cross_px,
+                sz=sz_rounded,
+                notional_usd=round(sz_rounded * cross_px, 2),
+                tif="Ioc",
+                reduce_only=True,
+            )
+            resp = adapter.place_ioc_order(ord_ro)
+            kind = "unwind_ioc"
+        else:
+            r_px = float(ref_px.get(c, 0.0) or 0.0)
+            alo_px = _collared_reduce_only_px(
+                side,
+                bid,
+                ask,
+                spec.sz_decimals,
+                ref_px=r_px if r_px > 0.0 else None,
+                max_collar_pct=eff_limits.max_exit_oracle_collar_pct,
+                apply_collar=True,
+            )
+            ord_ro = PlannedOrder(
+                coin=c,
+                side=side,
+                limit_px=alo_px,
+                sz=sz_rounded,
+                notional_usd=round(sz_rounded * alo_px, 2),
+                tif="Alo",
+                reduce_only=True,
+            )
+            resp = adapter.place_alo_order(ord_ro)
+            kind = "unwind_alo"
+        actions.append({"action": kind, "order": ord_ro.to_dict(), "response": resp})
+        unwind_statuses.append(kind)
+        if _order_record_succeeded(resp):
+            imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
+
+    final_status = (
+        "unwound_ioc"
+        if "unwind_ioc" in unwind_statuses
+        else ("unwound_alo" if "unwind_alo" in unwind_statuses else "no_action")
+    )
+    return {"status": final_status, "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
