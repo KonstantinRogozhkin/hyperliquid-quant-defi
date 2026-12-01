@@ -8,9 +8,12 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pandas as pd
+import pytest
 
 from hl_quant.api.app import create_app
 from hl_quant.hl_telemetry_diagnostics import (
+    build_autopilot_attribution_payload,
+    build_trades_payload,
     normalize_exit_reason,
     normalize_gate_reason,
     normalize_rebalance_reason,
@@ -600,3 +603,237 @@ def test_review_regression_fixes(tmp_path: Path) -> None:
     assert lb["crisis_cta"]["gross_returns"]["all_time"] == 10.0
     for req_key in ("gross_apy", "net_apy", "monthly_gross", "monthly_net"):
         assert req_key in lb["crisis_cta"]
+
+
+def test_quick_wins_1_and_3_autopilot_backfill_and_nan_exit_reason(tmp_path: Path) -> None:
+    ts0 = 1_796_000_000_000
+    ts1 = ts0 + 24 * 3_600_000
+
+    # Bug 1: legacy autopilot state with cum_turnover_usd=0.0 and empty sleeve_cum_pnl_usd
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 250_000.0,
+            "gross_equity_usd": 250_500.0,
+            "net_equity_usd": 250_400.0,
+            "cum_rebalance_cost_usd": 25.0,
+            "cum_mgmt_fee_usd": 50.0,
+            "cum_perf_fee_usd": 25.0,
+            "cum_turnover_usd": 0.0,
+            "last_tick_ms": ts1,
+            "sleeve_cum_pnl_usd": {},
+            "sleeves": [
+                {"name": "stat_arb_paper", "label": "Stat-Arb", "target_weight_pct": 20.0, "actual_weight_pct": 20.0, "allocation_usd": 50_000.0},
+                {"name": "hyperevm_yield_stack", "label": "HyperEVM Yield", "target_weight_pct": 12.0, "actual_weight_pct": 12.0, "allocation_usd": 30_000.0},
+            ],
+            "risk_telemetry": {"yield_stack_apr_pct": 10.0},
+        },
+    )
+    _write_parquet(
+        tmp_path / "hl_autopilot" / "ticks.parquet",
+        [
+            {"tick_ms": ts0, "equity_usd": 250_000.0},
+            {"tick_ms": ts1, "equity_usd": 250_500.0},
+        ],
+    )
+    _write_parquet(
+        tmp_path / "hl_autopilot" / "rebalances.parquet",
+        [
+            {
+                "tick_ms": ts0 + 12 * 3_600_000,
+                "reason": "weight_drift",
+                "gross_equity_usd": 250_000.0,
+                "turnover_usd": 125_000.0,
+                "cost_usd": 12.5,
+                "before_weights_json": json.dumps({"stat_arb_paper": 0.20, "hyperevm_yield_stack": 0.12}),
+                "after_weights_json": json.dumps({"stat_arb_paper": 0.20, "hyperevm_yield_stack": 0.12}),
+            },
+            {
+                "tick_ms": ts1 - 3_600_000,
+                "reason": "weight_drift",
+                "gross_equity_usd": 250_200.0,
+                "turnover_usd": 139_414.58,
+                "cost_usd": 12.5,
+                "before_weights_json": json.dumps({"stat_arb_paper": 0.20, "hyperevm_yield_stack": 0.12}),
+                "after_weights_json": json.dumps({"stat_arb_paper": 0.20, "hyperevm_yield_stack": 0.12}),
+            },
+        ],
+    )
+    _write_parquet(
+        tmp_path / "hl_stat_arb_paper" / "ticks.parquet",
+        [
+            {"tick_ms": ts0, "equity_usd": 100_000.0},
+            {"tick_ms": ts1, "equity_usd": 101_000.0},
+        ],
+    )
+    attr = build_autopilot_attribution_payload(tmp_path)
+    assert attr["cum_turnover_usd"] == pytest.approx(264_414.58)
+    assert attr["cum_fees_usd"] == pytest.approx(50.0)
+    by_sleeve = {r["sleeve"]: r["pnl_itd_usd"] for r in attr["sleeves"]}
+    assert by_sleeve["stat_arb_paper"] > 0.0
+    assert by_sleeve["hyperevm_yield_stack"] > 0.0
+    assert "unattributed_pnl_usd" in attr
+
+    # Bug 3: float("nan") in exit_reason must fall back to reason
+    _write_parquet(
+        tmp_path / "hl_cross_dex_paper" / "trades.parquet",
+        [
+            {
+                "ts_ms": ts0,
+                "action": "OPEN",
+                "coin": "ETH",
+                "other_dex": "lighter",
+                "direction": "Short HL / Long Lighter",
+                "notional_usd": 5_000.0,
+                "cost_usd": 2.5,
+            },
+            {
+                "ts_ms": ts1,
+                "action": "CLOSE",
+                "coin": "ETH",
+                "other_dex": "lighter",
+                "direction": "Short HL / Long Lighter",
+                "notional_usd": 5_000.0,
+                "cost_usd": 2.5,
+                "final_net_pnl_usd": -1.2,
+                "exit_reason": float("nan"),
+                "reason": "spread_below_exit_threshold",
+            },
+        ],
+    )
+    tr = build_trades_payload(tmp_path, strategy="cross_dex_paper", status="closed")
+    assert tr["count"] == 1
+    assert tr["trades"][0]["exit_reason"] == "below_exit_threshold"
+    assert tr["trades"][0]["exit_reason_raw"] == "spread_below_exit_threshold"
+
+
+def test_quick_win_2_mm_legacy_markout_and_pnl_bridge_heal(tmp_path: Path) -> None:
+    import httpx
+    from hl_quant.hl_mm_avellaneda_stoikov import ASParams, run_mm_paper_queue_tick
+
+    mm_dir = tmp_path / "hl_mm_paper_queue"
+    mm_dir.mkdir(parents=True, exist_ok=True)
+    ts0 = 1_796_153_166_428
+    _write_json(
+        mm_dir / "summary.json",
+        {
+            "mode": "paper_queue",
+            "starting_capital_usd": 10_000.0,
+            "equity_usd": 9_997.93,
+            "net_pnl_usd": -2.0679,
+            "observed_at_ms": ts0,
+            "summaries": {
+                "BTC": {
+                    "coin": "BTC",
+                    "fills_count": 243,
+                    "adverse_fills_count": 22,
+                    "non_adverse_fills_count": 36,
+                    "vw_markout_1s_bps": -2.743,
+                    "vw_markout_5s_bps": -2.743,
+                    "vw_markout_15s_bps": -2.743,
+                    "vw_markout_30s_bps": -2.743,
+                    "vw_markout_60s_bps": -2.743,
+                    "net_pnl_usd": -2.0679,
+                    "cum_spread_capture_usd": 0.0,
+                    "cum_adverse_selection_usd": 0.0,
+                    "cum_inventory_mtm_usd": -0.0097,
+                    "cum_maker_fees_usd": 0.0,
+                    "cum_funding_usd": 0.0,
+                    "avg_half_spread_bps": 6.37,
+                    "maker_fee_bps": 1.5,
+                    "inventory_usd": -10.0,
+                    "last_mid_px": 90_000.0,
+                }
+            },
+        },
+    )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/info":
+            body = json.loads(request.content.decode("utf-8"))
+            if body.get("type") == "allMids":
+                return httpx.Response(200, json={"BTC": "90000.0"})
+            if body.get("type") == "l2Book":
+                return httpx.Response(
+                    200,
+                    json={
+                        "levels": [
+                            [{"px": "89995.0", "sz": "2.0"}],
+                            [{"px": "90005.0", "sz": "2.0"}],
+                        ]
+                    },
+                )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as client:
+        res = run_mm_paper_queue_tick(
+            tmp_path,
+            coins=("BTC",),
+            params=ASParams(base_order_usd=100.0, maker_fee_bps=1.5),
+            client=client,
+            now_ms=ts0 + 60_000,
+            out_subdir="hl_mm_paper_queue",
+        )
+    btc = res["summaries"]["BTC"]
+    assert btc["vw_markout_1s_bps"] > btc["vw_markout_5s_bps"] > btc["vw_markout_15s_bps"] > btc["vw_markout_30s_bps"] > btc["vw_markout_60s_bps"]
+    assert btc["cum_spread_capture_usd"] > 0.0
+    assert btc["cum_maker_fees_usd"] < 0.0
+    bridge_sum = (
+        btc["cum_spread_capture_usd"]
+        + btc["cum_adverse_selection_usd"]
+        + btc["cum_inventory_mtm_usd"]
+        + btc["cum_maker_fees_usd"]
+        + btc["cum_funding_usd"]
+    )
+    assert bridge_sum == pytest.approx(btc["net_pnl_usd"], abs=0.01)
+
+
+def test_quick_win_4_hip3_capacity_uses_autopilot_allocation(tmp_path: Path) -> None:
+    from hl_quant import hl_analytics_risk as ar
+
+    h3_arb = tmp_path / "hl_hip3_arb"
+    h3_arb.mkdir(parents=True, exist_ok=True)
+    _write_json(h3_arb / "snapshot.json", {"cross_builder_opps": [{"l2_slip_5k_bps": 2.0, "oracle_risk_warning": False}]})
+
+    row = {"id": "hip3_paper", "equity_usd": 49_973.0, "days_tracked": 5, "sharpe_net": 1.2, "max_dd_net_pct": 0.5}
+    _, cap_standalone = ar.compute_strategy_readiness_and_capacity(tmp_path, row)
+    assert cap_standalone["capacity_cap_usd"] == pytest.approx(25_000.0)
+    assert cap_standalone["allocated_usd"] == pytest.approx(49_973.0)
+
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {"sleeve_allocations_usd": {"hip3_paper": 7_800.0}},
+    )
+    _, cap_ap = ar.compute_strategy_readiness_and_capacity(tmp_path, row)
+    assert cap_ap["allocated_usd"] == pytest.approx(7_800.0)
+    assert cap_ap["utilization_pct"] == pytest.approx(31.2)
+
+
+def test_quick_win_5_portfolio_netting_micro_alpha_and_overlap_diag(tmp_path: Path) -> None:
+    from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
+
+    _write_json(
+        tmp_path / "hl_spot_perp_paper" / "state.json",
+        {"equity_usd": 10_000.0, "positions": {"HYPE": {"perp_notional_usd": 5_000.0}, "BTC": {"perp_notional_usd": 4_000.0}}},
+    )
+    _write_json(
+        tmp_path / "hl_micro_alpha_paper" / "state.json",
+        {
+            "equity_usd": 10_000.0,
+            "positions": {
+                "BTC": {"coin": "BTC", "status": "filled", "side": "long", "notional_usd": 3_000.0},
+                "ETH": {"coin": "ETH", "status": "resting_alo", "side": "long", "notional_usd": 5_000.0},
+            },
+        },
+    )
+    ap_state = {
+        "sleeve_allocations_usd": {"spot_perp_paper": 10_000.0, "micro_alpha_paper": 10_000.0, "crisis_cta": 5_000.0},
+        "cta_state": {"weights": {"HYPE": -0.5}},
+    }
+    snap = build_autopilot_netting_snapshot(tmp_path, ap_state)
+    assert "ETH" not in {r["coin"] for r in snap["per_coin"]}
+    assert "BTC" in snap["opposite_sign_overlap_coins"]
+    assert "HYPE" in snap["same_sign_overlap_coins"]
+    assert snap["netted_offset_usd"] == pytest.approx(6_000.0)
+    assert snap["multi_sleeve_coins_count"] == 2
+

@@ -7,6 +7,7 @@ aggregates to ``hl_quant.metrics.render_prometheus_metrics``.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from datetime import datetime, timezone
 import json
 import math
@@ -114,6 +115,19 @@ def _opt_f(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+def _clean_str(*vals: Any, default: str = "") -> str:
+    for v in vals:
+        if v is None:
+            continue
+        if isinstance(v, float) and not math.isfinite(v):
+            continue
+        s = str(v).strip()
+        if s.lower() in {"", "nan", "none", "null", "nat"}:
+            continue
+        return s
+    return default
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -381,7 +395,7 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
             if funding_pnl is None and basis_pnl is None and net_pnl is not None:
                 funding_pnl = round(net_pnl + rt_cost_usd, 4)
 
-            raw_reason = str(rec.get("exit_reason") or rec.get("reason") or "exit")
+            raw_reason = _clean_str(rec.get("exit_reason"), rec.get("reason"), default="exit")
             paid_back_raw = rec.get("paid_back")
             if paid_back_raw is None or (isinstance(paid_back_raw, float) and math.isnan(paid_back_raw)):
                 paid_back = bool(net_pnl is not None and net_pnl > 0.0)
@@ -402,7 +416,7 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
                     "legs": legs,
                     "opened_at": _fmt_utc(open_ms) if open_ms > 0 else None,
                     "opened_at_ms": open_ms if open_ms > 0 else None,
-                    "closed_at": str(rec.get("observed_at_utc") or _fmt_utc(ts_ms) or ""),
+                    "closed_at": _clean_str(rec.get("observed_at_utc"), _fmt_utc(ts_ms), default=""),
                     "closed_at_ms": ts_ms,
                     "hold_hours": round(hold_hours, 2),
                     "notional_usd": round(notional, 2),
@@ -573,16 +587,16 @@ def build_gates_diagnostics_payload(
         ev_ts = int(_f(ev.get("ts_ms")))
         if cutoff_ms > 0 and ev_ts > 0 and ev_ts < cutoff_ms:
             continue
-        raw_reason = str(ev.get("reason") or "other")
+        raw_reason = _clean_str(ev.get("reason"), default="other")
         window_events.append(
             {
                 "strategy": ev.get("strategy"),
-                "symbol": str(ev.get("symbol") or ev.get("coin") or ev.get("pair") or ""),
-                "venue": str(ev.get("venue") or ""),
+                "symbol": _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair"), default=""),
+                "venue": _clean_str(ev.get("venue"), default=""),
                 "apr_pct": round(_f(ev.get("apr_pct")), 2),
                 "reason": normalize_gate_reason(raw_reason),
                 "reason_raw": raw_reason,
-                "detail": str(ev.get("detail") or ""),
+                "detail": _clean_str(ev.get("detail"), default=""),
                 "ts_ms": ev_ts,
                 "observed_at_utc": _fmt_utc(ev_ts),
             }
@@ -783,6 +797,121 @@ def _sleeve_daily_returns(path: Path) -> pd.Series | None:
     return rets if len(rets) >= 2 else None
 
 
+def _reconstruct_historical_sleeve_pnl(
+    data_root: Path,
+    ap: dict[str, Any],
+    rebal_df: pd.DataFrame | None,
+) -> dict[str, float]:
+    """Reconstruct ITD per-sleeve USD PnL from rebalance weight intervals and sleeve tick curves."""
+    ap_ticks = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet")
+    start_ms = 0
+    end_ms = int(_f(ap.get("last_tick_ms") or ap.get("observed_at_ms")))
+    if ap_ticks is not None and not ap_ticks.empty:
+        ts_col = next((c for c in ("tick_ms", "ts_ms") if c in ap_ticks.columns), None)
+        if ts_col:
+            valid_ts = ap_ticks[ts_col].dropna().astype("int64")
+            if not valid_ts.empty:
+                start_ms = int(valid_ts.iloc[0])
+                if end_ms <= 0:
+                    end_ms = int(valid_ts.iloc[-1])
+    if start_ms <= 0:
+        start_ms = int(_f(ap.get("started_at_ms")))
+
+    start_cap = _f(ap.get("starting_capital_usd"), 250_000.0)
+    intervals: list[tuple[int, int, float, dict[str, float]]] = []
+
+    rebal_recs: list[tuple[int, dict[str, Any]]] = []
+    if rebal_df is not None and not rebal_df.empty:
+        for rec in rebal_df.to_dict(orient="records"):
+            rts = _row_ts_ms(rec)
+            if rts > 0:
+                rebal_recs.append((rts, rec))
+        rebal_recs.sort(key=lambda x: x[0])
+
+    def _parse_w(raw_json: Any) -> dict[str, float]:
+        if isinstance(raw_json, dict):
+            return {str(k): _f(v) for k, v in raw_json.items()}
+        if isinstance(raw_json, str) and raw_json.strip().startswith("{"):
+            try:
+                obj = json.loads(raw_json)
+                if isinstance(obj, dict):
+                    return {str(k): _f(v) for k, v in obj.items()}
+            except Exception:
+                return {}
+        return {}
+
+    if rebal_recs:
+        first_ts, first_rec = rebal_recs[0]
+        if start_ms <= 0 or first_ts < start_ms:
+            start_ms = first_ts
+        if end_ms < rebal_recs[-1][0]:
+            end_ms = rebal_recs[-1][0]
+        bw0 = _parse_w(first_rec.get("before_weights_json"))
+        if bw0 and first_ts > start_ms:
+            intervals.append((start_ms, first_ts, start_cap, bw0))
+        for idx, (rts, rec) in enumerate(rebal_recs):
+            nxt_ts = rebal_recs[idx + 1][0] if idx + 1 < len(rebal_recs) else end_ms
+            aw = _parse_w(rec.get("after_weights_json"))
+            eq_a = _f(rec.get("gross_equity_usd"), start_cap)
+            if aw and nxt_ts > rts:
+                intervals.append((rts, nxt_ts, eq_a, aw))
+    elif start_ms > 0 and end_ms > start_ms:
+        cur_w = {
+            str(s["name"]): _f(s.get("actual_weight_pct")) / 100.0
+            for s in (ap.get("sleeves") or [])
+            if isinstance(s, dict) and s.get("name")
+        }
+        intervals.append((start_ms, end_ms, start_cap, cur_w))
+
+    if not intervals:
+        return {}
+
+    reconstructed: dict[str, float] = {}
+    for sname, folder in _STRATEGY_FOLDERS.items():
+        sdf = _read_parquet_cached(data_root / folder / "ticks.parquet")
+        if sdf is None or sdf.empty:
+            continue
+        ts_col = next((c for c in ("tick_ms", "ts_ms") if c in sdf.columns), None)
+        eq_col = next((c for c in ("equity_usd", "gross_equity_usd", "share_price") if c in sdf.columns), None)
+        if not ts_col or not eq_col:
+            continue
+        work = sdf[[ts_col, eq_col]].dropna().sort_values(ts_col)
+        if len(work) < 2:
+            continue
+        ts_vals = [int(v) for v in work[ts_col].tolist()]
+        eq_vals = [float(v) for v in work[eq_col].tolist()]
+        pnl_sum = 0.0
+        for t_a, t_b, eq_a, w_map in intervals:
+            w = _f(w_map.get(sname))
+            if w <= 0.0 or t_b <= t_a or eq_a <= 0.0:
+                continue
+            idx_a = max(0, min(len(ts_vals) - 1, bisect_right(ts_vals, t_a) - 1))
+            idx_b = max(0, min(len(ts_vals) - 1, bisect_right(ts_vals, t_b) - 1))
+            eq_s_a = eq_vals[idx_a]
+            eq_s_b = eq_vals[idx_b]
+            if eq_s_a > 0.0 and eq_s_b > 0.0:
+                pnl_sum += (eq_a * w) * ((eq_s_b / eq_s_a) - 1.0)
+        reconstructed[sname] = round(pnl_sum, 2)
+
+    ys_apr = _f((ap.get("risk_telemetry") or {}).get("yield_stack_apr_pct"))
+    if ys_apr <= 0.0:
+        ys_snap = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
+        if isinstance(ys_snap, dict):
+            ys_apr = max(
+                (_f(r.get("net_apr_pct")) for r in (ys_snap.get("strategies") or []) if isinstance(r, dict) and r.get("rate_type") != "Benchmark"),
+                default=0.0,
+            )
+    if ys_apr > 0.0:
+        ys_pnl = 0.0
+        for t_a, t_b, eq_a, w_map in intervals:
+            w = _f(w_map.get("hyperevm_yield_stack"))
+            if w > 0.0 and t_b > t_a and eq_a > 0.0:
+                ys_pnl += (eq_a * w) * (ys_apr / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
+        reconstructed["hyperevm_yield_stack"] = round(ys_pnl, 2)
+
+    return reconstructed
+
+
 def build_autopilot_attribution_payload(
     data_root: Path,
     *,
@@ -810,6 +939,13 @@ def build_autopilot_attribution_payload(
         if "hlp_savings_reserve" not in sleeve_pnl_itd and hlp_yield != 0.0:
             sleeve_pnl_itd["hlp_savings_reserve"] = round(hlp_yield, 2)
 
+    rebal_df = _read_parquet_cached(data_root / "hl_autopilot" / "rebalances.parquet")
+    if isinstance(ap, dict):
+        reconstructed_pnl = _reconstruct_historical_sleeve_pnl(data_root, ap, rebal_df)
+        for sname, rval in reconstructed_pnl.items():
+            if abs(_f(sleeve_pnl_itd.get(sname))) < 1e-6 and abs(rval) >= 1e-6:
+                sleeve_pnl_itd[sname] = round(rval, 2)
+
     sleeve_rows: list[dict[str, Any]] = []
     if isinstance(ap, dict):
         for s in ap.get("sleeves") or []:
@@ -827,14 +963,14 @@ def build_autopilot_attribution_payload(
                 }
             )
 
-    rebal_df = _read_parquet_cached(data_root / "hl_autopilot" / "rebalances.parquet")
     rebalance_log: list[dict[str, Any]] = []
     rebalance_reasons: dict[str, int] = {}
     cum_rebal_cost = 0.0
+    rebal_turnover_sum = 0.0
     cum_turnover_usd = _f((ap or {}).get("cum_turnover_usd"))
     if rebal_df is not None and not rebal_df.empty:
         for rec in rebal_df.to_dict(orient="records"):
-            raw_r = str(rec.get("reason") or "weight_drift")
+            raw_r = _clean_str(rec.get("reason"), default="weight_drift")
             norm_r = normalize_rebalance_reason(raw_r)
             rebalance_reasons[norm_r] = rebalance_reasons.get(norm_r, 0) + 1
             cost_u = _f(rec.get("cost_usd"))
@@ -842,12 +978,13 @@ def build_autopilot_attribution_payload(
             turn_u = _opt_f(rec.get("turnover_usd"))
             if turn_u is None:
                 turn_u = round((_f(rec.get("turnover_pct")) / 100.0) * _f(rec.get("gross_equity_usd")), 2)
+            rebal_turnover_sum += max(0.0, turn_u)
             bw = rec.get("before_weights_json")
             aw = rec.get("after_weights_json")
             rebalance_log.append(
                 {
                     "ts_ms": _row_ts_ms(rec),
-                    "date": str(rec.get("observed_at_utc") or _fmt_utc(_row_ts_ms(rec)) or ""),
+                    "date": _clean_str(rec.get("observed_at_utc"), _fmt_utc(_row_ts_ms(rec)), default=""),
                     "reason": norm_r,
                     "reason_raw": raw_r,
                     "before_weights": json.loads(bw) if isinstance(bw, str) and bw.startswith("{") else None,
@@ -857,6 +994,7 @@ def build_autopilot_attribution_payload(
                     "counterfactual_no_rebal_delta_usd": round(cost_u, 4),
                 }
             )
+    cum_turnover_usd = max(cum_turnover_usd, rebal_turnover_sum)
 
     if isinstance(ap, dict) and isinstance(ap.get("rebalance_reasons"), dict):
         for rk, rv in ap["rebalance_reasons"].items():
@@ -881,14 +1019,22 @@ def build_autopilot_attribution_payload(
                     corr_matrix[str(c1)][str(c2)] = round(val, 4)
 
     master_net_pnl = 0.0
+    cum_fees_usd = 0.0
     if isinstance(ap, dict):
         sc = _f(ap.get("starting_capital_usd"), 250_000.0)
         eq = _f(ap.get("net_equity_usd"), _f(ap.get("gross_equity_usd"), sc))
         master_net_pnl = round(eq - sc, 2)
+        cum_fees_usd = round(_f(ap.get("cum_mgmt_fee_usd")) + _f(ap.get("cum_perf_fee_usd")), 2)
+
+    eff_rebal_cost = round(_f((ap or {}).get("cum_rebalance_cost_usd"), cum_rebal_cost), 2)
+    attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
+    unattributed_pnl = round(master_net_pnl - (attributed_sleeve_sum - eff_rebal_cost - cum_fees_usd), 2)
 
     return {
         "master_net_pnl_itd_usd": master_net_pnl,
-        "cum_rebalance_cost_usd": round(_f((ap or {}).get("cum_rebalance_cost_usd"), cum_rebal_cost), 2),
+        "cum_rebalance_cost_usd": eff_rebal_cost,
+        "cum_fees_usd": cum_fees_usd,
+        "unattributed_pnl_usd": unattributed_pnl,
         "cum_turnover_usd": round(cum_turnover_usd, 2),
         "rebalance_reasons": rebalance_reasons,
         "sleeves": sleeve_rows,

@@ -1510,6 +1510,21 @@ def run_autopilot_tick(
 
     state = _load_or_init_autopilot_state(state_path, cfg)
     _heal_legacy_single_period_perf_fee(state, ticks_path=ticks_path, state_path=state_path, cfg=cfg)
+    if _f(state.get("cum_turnover_usd")) <= 0.0 and rebal_path.is_file():
+        try:
+            _rdf = pd.read_parquet(rebal_path)
+            if not _rdf.empty:
+                _t_sum = 0.0
+                for _rec in _rdf.to_dict(orient="records"):
+                    _tu = _rec.get("turnover_usd")
+                    if _tu is not None and math.isfinite(_f(_tu, float("nan"))):
+                        _t_sum += max(0.0, _f(_tu))
+                    else:
+                        _t_sum += max(0.0, (_f(_rec.get("turnover_pct")) / 100.0) * _f(_rec.get("gross_equity_usd")))
+                if _t_sum > 0.0:
+                    state["cum_turnover_usd"] = round(_t_sum, 2)
+        except Exception:
+            pass
     last_ms = int(state.get("last_tick_ms", 0) or 0)
     last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
     if last_ms > 0 and cfg.min_tick_spacing_min > 0 and 0 <= ts_ms - last_ms < cfg.min_tick_spacing_min * 60_000:
