@@ -22,6 +22,7 @@ export function MarketRadarWorkspace({
   const [steadyOnly, setSteadyOnly] = useState<boolean>(false);
   const [activeOnly, setActiveOnly] = useState<boolean>(true);
   const [hip3Query, setHip3Query] = useState<string>("");
+  const [hip3Tab, setHip3Tab] = useState<"persistence" | "live">("persistence");
 
   const crossDexFiltered = useMemo(() => {
     const rows = data?.cross_dex_all ?? [];
@@ -45,6 +46,12 @@ export function MarketRadarWorkspace({
     });
   }, [data, activeOnly, steadyOnly, hip3Query]);
 
+  const hip3LiveOppsFiltered = useMemo(() => {
+    const rows = data?.hip3?.cross_builder_opps ?? [];
+    const q = hip3Query.trim().toUpperCase();
+    return q ? rows.filter((r) => r.base_symbol.toUpperCase().includes(q)) : rows;
+  }, [data, hip3Query]);
+
   const topHip3 = useMemo(() => {
     const list = (data?.frontier_history?.hip3_persistence ?? []).filter(
       (r) => r.active_in_latest_tick !== false && r.clean_streak >= 1,
@@ -54,7 +61,9 @@ export function MarketRadarWorkspace({
 
   const topBoros = useMemo(() => {
     const list = data?.boros?.markets ?? [];
-    return [...list].sort((a, b) => (num(b.best_bid_apr_pct) ?? -Infinity) - (num(a.best_bid_apr_pct) ?? -Infinity))[0];
+    const actionable = list.filter((m) => m.is_actionable !== false);
+    const pool = actionable.length > 0 ? actionable : list;
+    return [...pool].sort((a, b) => (num(b.best_bid_apr_pct) ?? -Infinity) - (num(a.best_bid_apr_pct) ?? -Infinity))[0];
   }, [data]);
 
   const hip3OpenPairs = Object.keys(data?.hip3_paper?.positions ?? {}).length;
@@ -103,6 +112,41 @@ export function MarketRadarWorkspace({
         tag: c.alert ? t("High Attention", "Внимание") : t("Monitoring", "Наблюдение"),
       });
     }
+    for (const ev of h5Events.filter((e) => Boolean(e.alert)).slice(0, 3)) {
+      const coin = String(ev.coin ?? "");
+      const netUsd = fmtUsd(ev.hlp_net_usd, 0);
+      const share = fmtPct(ev.hlp_tvl_share_pct, 2, false);
+      const side = String(ev.hlp_side ?? "");
+      cards.push({
+        key: `h5-${coin}`,
+        severity: "warn",
+        title: t(`HLP Inventory Skew: ${coin} (${netUsd})`, `Перекос инвентаря HLP: ${coin} (${netUsd})`),
+        body: t(
+          `HLP child vaults hold ${share} of TVL in ${side}, absorbing heavy directional flow.`,
+          `Дочерние волты HLP держат ${share} от TVL в позиции ${side}, принимая на себя сильный односторонний поток.`,
+        ),
+        tag: t("HLP Skew", "Перекос HLP"),
+      });
+    }
+    for (const ev of h4Events.filter((e) => Boolean(e.alert)).slice(0, 3)) {
+      const pool = String(ev.pool ?? "");
+      const dex = String(ev.dex ?? "");
+      const netArb = fmtBps(ev.net_arb_bps, 1, true);
+      const slip = fmtBps(ev.slippage_25k_bps, 1);
+      cards.push({
+        key: `h4-${dex}-${pool}`,
+        severity: "warn",
+        title: t(
+          `HyperEVM Arbitrage Dislocation: ${pool} (${netArb})`,
+          `Арбитражная дислокация HyperEVM: ${pool} (${netArb})`,
+        ),
+        body: t(
+          `Pool on ${dex} diverges from HyperCore after fees ($25k slip: ${slip}).`,
+          `Пул на ${dex} отклонился от HyperCore после комиссий (слип $25k: ${slip}).`,
+        ),
+        tag: t("EVM Arb", "Арб. EVM"),
+      });
+    }
     for (const ev of h6Events.slice(0, 3)) {
       const coin = String(ev.coin ?? "");
       const apr = fmtPct(ev.funding_apr_pct, 1);
@@ -118,7 +162,22 @@ export function MarketRadarWorkspace({
       });
     }
     return cards;
-  }, [h2Rows, h6Events, lang, t]);
+  }, [h2Rows, h4Events, h5Events, h6Events, lang, t]);
+
+  const renderFreshnessPill = (key: string, label: string) => {
+    const info = data?.artifact_freshness?.[key];
+    if (!info || !info.exists) return null;
+    const ageText = info.age_minutes != null ? `${Math.round(info.age_minutes)}${t("m", "м")}` : "ok";
+    return (
+      <span
+        key={key}
+        className={`pill ${info.is_stale ? "pill-warn" : "pill-ok"}`}
+        title={info.updated_at_utc ?? undefined}
+      >
+        {label}: {ageText}
+      </span>
+    );
+  };
 
   const deepDexBlock = (
     <div className="stack" style={{ marginTop: proMode ? 0 : 12 }}>
@@ -364,7 +423,12 @@ export function MarketRadarWorkspace({
                 <tr>
                   <Th k="colCoin" />
                   <Th k="colMark" num />
-                  {useLiveH2 ? <Th k="colTotal05" num /> : null}
+                  {useLiveH2 ? (
+                    <>
+                      <Th k="colTotal05" num />
+                      <Th k="colLongShort05" num />
+                    </>
+                  ) : null}
                   <Th k="colTotal010" num />
                   {useLiveH2 ? (
                     <Th k="colNearestWall" num />
@@ -385,7 +449,16 @@ export function MarketRadarWorkspace({
                       {Boolean(c.alert) && <span className="badge badge-danger">{t("ALERT", "АЛЕРТ")}</span>}
                     </td>
                     <td className="num">{fmtUsd(c.mark_px)}</td>
-                    {useLiveH2 ? <td className="num">{fmtUsd(c.total_0_5_usd, 0)}</td> : null}
+                    {useLiveH2 ? (
+                      <>
+                        <td className="num">{fmtUsd(c.total_0_5_usd, 0)}</td>
+                        <td className="num">
+                          <span className="pos">{fmtUsd(c.long_0_5_usd, 0)}</span>
+                          {" / "}
+                          <span className="neg">{fmtUsd(c.short_0_5_usd, 0)}</span>
+                        </td>
+                      </>
+                    ) : null}
                     <td className="num warn">{fmtUsd(c.total_0_10_usd, 0)}</td>
                     {useLiveH2 ? (
                       <td className="num">{fmtPct(c.nearest_wall_pct, 1, false)}</td>
@@ -402,7 +475,7 @@ export function MarketRadarWorkspace({
                 ))}
                 {h2Rows.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="muted">
+                    <td colSpan={useLiveH2 ? 7 : 6} className="muted">
                       {t(
                         "No dense liquidation walls detected in current scan.",
                         "В текущем скане плотных стен ликвидаций не найдено.",
@@ -696,6 +769,16 @@ export function MarketRadarWorkspace({
 
       {radarView === "yield" && (
         <div className="stack">
+          {(data?.artifact_freshness?.hip3?.exists ||
+            data?.artifact_freshness?.boros?.exists ||
+            data?.artifact_freshness?.cross_dex_scan?.exists) && (
+            <div className="filter-row" data-testid="yield-freshness-pills">
+              {renderFreshnessPill("hip3", "HIP-3")}
+              {renderFreshnessPill("boros", "Boros")}
+              {renderFreshnessPill("cross_dex_scan", "5-DEX")}
+            </div>
+          )}
+
           <section className="kpi-grid">
             <div className="card">
               <KpiLabel k="kpiHip3Leader" />
@@ -731,7 +814,10 @@ export function MarketRadarWorkspace({
           <section className="card">
             <div className="section-header">
               <div>
-                <SectionTitle k="secHip3Persist" />
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <SectionTitle k="secHip3Persist" />
+                  {data?.hip3?.ny_session && <span className="badge badge-cyan">{data.hip3.ny_session}</span>}
+                </div>
                 <div className="section-sub">
                   {t(
                     "Same-chain equity & commodity funding spreads across Hyperliquid builders (zero bridge risk)",
@@ -740,88 +826,159 @@ export function MarketRadarWorkspace({
                 </div>
               </div>
               <div className="filter-row">
+                <div className="subtabs" role="group" aria-label={t("HIP-3 view mode", "Режим HIP-3")}>
+                  <button
+                    type="button"
+                    className={`subtab ${hip3Tab === "persistence" ? "subtab-active" : ""}`}
+                    onClick={() => setHip3Tab("persistence")}
+                  >
+                    {t("Persistence", "Устойчивость")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`subtab ${hip3Tab === "live" ? "subtab-active" : ""}`}
+                    onClick={() => setHip3Tab("live")}
+                  >
+                    {t("Live L2 Opps", "Живой L2-скан")}
+                  </button>
+                </div>
                 <input
                   className="input"
                   placeholder={t("Filter ticker (e.g. AAPL, NVDA)", "Фильтр по тикеру (напр. AAPL, NVDA)")}
                   value={hip3Query}
                   onChange={(e) => setHip3Query(e.target.value)}
                 />
-                <label className="checkbox-label">
-                  <input type="checkbox" checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)} />
-                  {t("Active only", "Только активные")}
-                </label>
-                <label className="checkbox-label">
-                  <input type="checkbox" checked={steadyOnly} onChange={(e) => setSteadyOnly(e.target.checked)} />
-                  {t("Only steady (0 flips)", "Только стабильные (0 разворотов)")}
-                </label>
+                {hip3Tab === "persistence" && (
+                  <>
+                    <label className="checkbox-label">
+                      <input type="checkbox" checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)} />
+                      {t("Active only", "Только активные")}
+                    </label>
+                    <label className="checkbox-label">
+                      <input type="checkbox" checked={steadyOnly} onChange={(e) => setSteadyOnly(e.target.checked)} />
+                      {t("Only steady (0 flips)", "Только стабильные (0 разворотов)")}
+                    </label>
+                  </>
+                )}
               </div>
             </div>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <Th k="colTicker" />
-                    <Th k="colStatus" />
-                    <Th k="colLegs" />
-                    {proMode && <Th k="colTicks" num />}
-                    {proMode && <Th k="colRawStreak" num />}
-                    <Th k="colCleanStreak" num />
-                    <Th k="colFlips" num />
-                    <Th k="colLatestApr" num />
-                    <Th k="colMedianApr" num />
-                    <Th k="colMedianOracleDiv" num />
-                    <Th k="colMode" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {hip3PersistenceFiltered.map((r) => (
-                    <tr key={r.base_symbol}>
-                      <td>
-                        <strong>{r.base_symbol}</strong>
-                      </td>
-                      <td>
-                        <span className={`badge ${r.active_in_latest_tick === false ? "badge-warn" : "badge-ok"}`}>
-                          {r.active_in_latest_tick === false
-                            ? t(
-                                `Stale (-${r.ticks_since_last_seen ?? 1}t)`,
-                                `Устар. (-${r.ticks_since_last_seen ?? 1}т)`,
-                              )
-                            : t("Active", "Активна")}
-                        </span>
-                      </td>
-                      <td className="mono">{`S ${r.short_symbol} / L ${r.long_symbol}`}</td>
-                      {proMode && <td className="num">{r.ticks_seen}</td>}
-                      {proMode && <td className="num">{r.raw_apr_streak}</td>}
-                      <td className="num">
-                        <span className={`badge ${r.clean_streak >= 2 ? "badge-ok" : ""}`}>{r.clean_streak}</span>
-                      </td>
-                      <td className="num">
-                        <span className={`badge ${(r.direction_flips ?? 0) > 0 ? "badge-warn" : "badge-ok"}`}>
-                          {r.direction_flips ?? 0}
-                        </span>
-                      </td>
-                      <td className={`num ${signCls(r.latest_apr_pct, 1)}`}>{fmtPct(r.latest_apr_pct, 1)}</td>
-                      <td className="num">{fmtPct(r.median_apr_pct, 1)}</td>
-                      <td className={`num ${r.median_oracle_div_bps > 15 ? "warn" : ""}`}>
-                        {fmtBps(r.median_oracle_div_bps)}
-                      </td>
-                      <td>
-                        <span className={`badge ${r.both_growth_mode ? "badge-cyan" : ""}`}>
-                          {r.both_growth_mode ? "⚡ GM" : t("Std", "Станд.")}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                  {hip3PersistenceFiltered.length === 0 && (
+            {hip3Tab === "persistence" ? (
+              <div className="table-wrap">
+                <table>
+                  <thead>
                     <tr>
-                      <td colSpan={proMode ? 11 : 9} className="muted">
-                        {t("No HIP-3 persistence rows matching filters.", "Нет строк HIP-3 под эти фильтры.")}
-                      </td>
+                      <Th k="colTicker" />
+                      <Th k="colStatus" />
+                      <Th k="colLegs" />
+                      {proMode && <Th k="colTicks" num />}
+                      {proMode && <Th k="colRawStreak" num />}
+                      <Th k="colCleanStreak" num />
+                      <Th k="colFlips" num />
+                      <Th k="colLatestApr" num />
+                      <Th k="colMedianApr" num />
+                      <Th k="colMedianOracleDiv" num />
+                      <Th k="colMode" />
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {hip3PersistenceFiltered.map((r) => (
+                      <tr key={r.base_symbol}>
+                        <td>
+                          <strong>{r.base_symbol}</strong>
+                        </td>
+                        <td>
+                          <span className={`badge ${r.active_in_latest_tick === false ? "badge-warn" : "badge-ok"}`}>
+                            {r.active_in_latest_tick === false
+                              ? t(
+                                  `Stale (-${r.ticks_since_last_seen ?? 1}t)`,
+                                  `Устар. (-${r.ticks_since_last_seen ?? 1}т)`,
+                                )
+                              : t("Active", "Активна")}
+                          </span>
+                        </td>
+                        <td className="mono">{`S ${r.short_symbol} / L ${r.long_symbol}`}</td>
+                        {proMode && <td className="num">{r.ticks_seen}</td>}
+                        {proMode && <td className="num">{r.raw_apr_streak}</td>}
+                        <td className="num">
+                          <span className={`badge ${r.clean_streak >= 2 ? "badge-ok" : ""}`}>{r.clean_streak}</span>
+                        </td>
+                        <td className="num">
+                          <span className={`badge ${(r.direction_flips ?? 0) > 0 ? "badge-warn" : "badge-ok"}`}>
+                            {r.direction_flips ?? 0}
+                          </span>
+                        </td>
+                        <td className={`num ${signCls(r.latest_apr_pct, 1)}`}>{fmtPct(r.latest_apr_pct, 1)}</td>
+                        <td className="num">{fmtPct(r.median_apr_pct, 1)}</td>
+                        <td className={`num ${r.median_oracle_div_bps > 15 ? "warn" : ""}`}>
+                          {fmtBps(r.median_oracle_div_bps)}
+                        </td>
+                        <td>
+                          <span className={`badge ${r.both_growth_mode ? "badge-cyan" : ""}`}>
+                            {r.both_growth_mode ? "⚡ GM" : t("Std", "Станд.")}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                    {hip3PersistenceFiltered.length === 0 && (
+                      <tr>
+                        <td colSpan={proMode ? 11 : 9} className="muted">
+                          {t("No HIP-3 persistence rows matching filters.", "Нет строк HIP-3 под эти фильтры.")}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <Th k="colTicker" />
+                      <Th k="colLegs" />
+                      <Th k="colSpreadApr" num />
+                      <Th k="colNetSplitApr" num />
+                      <Th k="colOracleDiv" num />
+                      <Th k="colL2Slip5k" num />
+                      <Th k="colPayback5k" num />
+                      <Th k="colGmLockDays" num />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hip3LiveOppsFiltered.map((o) => (
+                      <tr key={`${o.base_symbol}-${o.short_symbol}-${o.long_symbol}`}>
+                        <td>
+                          <strong>{o.base_symbol}</strong>
+                        </td>
+                        <td className="mono">{`${o.short_symbol} / ${o.long_symbol}`}</td>
+                        <td className={`num ${signCls(o.spread_apr_pct, 1)}`}>{fmtPct(o.spread_apr_pct, 1)}</td>
+                        <td className={`num ${signCls(o.net_apr_split_margin_pct, 1)}`}>
+                          {fmtPct(o.net_apr_split_margin_pct, 1)}
+                        </td>
+                        <td className={`num ${o.oracle_divergence_bps > 15 ? "warn" : ""}`}>
+                          {fmtBps(o.oracle_divergence_bps)}{" "}
+                          {o.oracle_risk_warning && (
+                            <span className="badge badge-warn">{t("Oracle Risk", "Риск оракула")}</span>
+                          )}
+                        </td>
+                        <td className={`num ${(num(o.l2_slip_5k_bps) ?? 0) > 10 ? "warn" : ""}`}>
+                          {fmtBps(o.l2_slip_5k_bps, 1)}
+                        </td>
+                        <td className="num">{fx(o.payback_hours_5k, 1, t("h", "ч"))}</td>
+                        <td className="num">{fx(o.min_growth_lock_days_left, 0, t("d", "д"))}</td>
+                      </tr>
+                    ))}
+                    {hip3LiveOppsFiltered.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="muted">
+                          {t("No live HIP-3 L2 opportunities matching filter.", "Нет живых возможностей HIP-3 L2.")}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
 
           <div className="grid-2">
@@ -848,42 +1005,64 @@ export function MarketRadarWorkspace({
                       <Th k="colDtm" num />
                       <Th k="colFixedBid" num />
                       <Th k="colFloat" num />
+                      <Th k="colLockEdge" num />
+                      {proMode && <Th k="colLockHurdle" num />}
+                      <Th k="colVolOi" num />
                       <Th k="colAction" />
                     </tr>
                   </thead>
                   <tbody>
-                    {(data?.boros?.markets ?? []).slice(0, 10).map((m) => (
-                      <tr key={m.market_id}>
-                        <td>
-                          <div>
-                            <strong>{m.name || m.symbol}</strong>{" "}
-                            {m.market_id != null && <span className="muted mono">#{m.market_id}</span>}{" "}
-                            {m.collateral_symbol && <span className="badge mono">{m.collateral_symbol}</span>}{" "}
-                            {m.is_spread_market && <span className="badge badge-cyan">{t("SPREAD", "СПРЕД")}</span>}
-                          </div>
-                          {m.name && m.symbol && m.name !== m.symbol && (
-                            <div className="section-sub mono">{m.symbol}</div>
-                          )}
-                        </td>
-                        <td className="num">{fx(m.days_to_maturity, 0, t("d", "д"))}</td>
-                        <td className="num">{fmtPct(m.best_bid_apr_pct, 1)}</td>
-                        <td className="num">{fmtPct(m.floating_apr_pct, 1)}</td>
-                        <td>
-                          <span className="badge">
-                            {lang === "ru" && m.recommended_action
-                              ? m.recommended_action
-                                  .replace("Hold Floating", "Держать плавающую")
-                                  .replace("Short Perp + Short Boros", "Шорт перп + шорт Boros")
-                                  .replace("Long Boros", "Лонг Boros")
-                                  .replace("Monitor", "Наблюдение")
-                              : m.recommended_action}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {(data?.boros?.markets ?? []).slice(0, 10).map((m) => {
+                      const extra = m as unknown as Record<string, unknown>;
+                      const vol24h = num(extra.volume_24h);
+                      const notionalOi = num(extra.notional_oi);
+                      const hurdleApr = num(extra.dynamic_lock_hurdle_apr_pct);
+                      const actionable = m.is_actionable !== false;
+                      return (
+                        <tr key={m.market_id}>
+                          <td>
+                            <div>
+                              <strong>{m.name || m.symbol}</strong>{" "}
+                              {m.market_id != null && <span className="muted mono">#{m.market_id}</span>}{" "}
+                              {m.collateral_symbol && <span className="badge mono">{m.collateral_symbol}</span>}{" "}
+                              {m.is_spread_market && <span className="badge badge-cyan">{t("SPREAD", "СПРЕД")}</span>}{" "}
+                              <span className={`badge ${actionable ? "badge-ok" : "badge-warn"}`}>
+                                {actionable ? t("Actionable", "Ликвидный") : t("Thin", "Тонкий")}
+                              </span>
+                            </div>
+                            {m.name && m.symbol && m.name !== m.symbol && (
+                              <div className="section-sub mono">{m.symbol}</div>
+                            )}
+                          </td>
+                          <td className="num">{fx(m.days_to_maturity, 0, t("d", "д"))}</td>
+                          <td className="num">{fmtPct(m.best_bid_apr_pct, 1)}</td>
+                          <td className="num">{fmtPct(m.floating_apr_pct, 1)}</td>
+                          <td className={`num ${signCls(m.fixed_minus_float_bid_pct, 1)}`}>
+                            {fmtPct(m.fixed_minus_float_bid_pct, 1)}
+                          </td>
+                          {proMode && <td className="num">{fmtPct(hurdleApr, 1)}</td>}
+                          <td className="num">
+                            {vol24h !== null || notionalOi !== null
+                              ? `${fmtUsd(vol24h, 0)} / ${fmtUsd(notionalOi, 0)}`
+                              : "—"}
+                          </td>
+                          <td>
+                            <span className="badge">
+                              {lang === "ru" && m.recommended_action
+                                ? m.recommended_action
+                                    .replace("Hold Floating", "Держать плавающую")
+                                    .replace("Short Perp + Short Boros", "Шорт перп + шорт Boros")
+                                    .replace("Long Boros", "Лонг Boros")
+                                    .replace("Monitor", "Наблюдение")
+                                : m.recommended_action}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {(data?.boros?.markets ?? []).length === 0 && (
                       <tr>
-                        <td colSpan={5} className="muted">
+                        <td colSpan={proMode ? 8 : 7} className="muted">
                           {t("No active Boros markets loaded yet.", "Активные рынки Boros пока не загружены.")}
                         </td>
                       </tr>
@@ -940,6 +1119,57 @@ export function MarketRadarWorkspace({
               </div>
             </section>
           </div>
+
+          <section className="card" data-testid="spot-perp-scanner-card">
+            <div className="section-header">
+              <SectionTitle k="blkSpotPerpScanner" />
+              {data?.spot_perp_scan?.observed_at_utc && (
+                <span className="section-sub">{data.spot_perp_scan.observed_at_utc}</span>
+              )}
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <Th k="colCoin" />
+                    <Th k="colPair" />
+                    <Th k="colFundingApr" num />
+                    <Th k="colNetDepApr" num />
+                    <Th k="colMarkBasis" num />
+                    <Th k="colBreakeven" num />
+                    <Th k="colScanStatus" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data?.spot_perp_scan?.opportunities ?? []).slice(0, 10).map((o) => (
+                    <tr key={`${o.base_symbol}-${o.spot_pair}`}>
+                      <td>
+                        <strong>{o.base_symbol}</strong>
+                      </td>
+                      <td className="mono">{o.spot_pair}</td>
+                      <td className={`num ${signCls(o.funding_apr_pct, 1)}`}>{fmtPct(o.funding_apr_pct, 1)}</td>
+                      <td className={`num ${signCls(o.net_deposit_apr_pct, 1)}`}>{fmtPct(o.net_deposit_apr_pct, 1)}</td>
+                      <td className={`num ${signCls(o.mark_basis_bps, 1)}`}>{fmtBps(o.mark_basis_bps, 1, true)}</td>
+                      <td className="num">{fx(o.payback_hours, 1, t("h", "ч"))}</td>
+                      <td>
+                        <span className={`badge ${o.eligible ? "badge-ok" : "badge-warn"}`}>
+                          {o.eligible ? t("ELIGIBLE", "ПОДХОДИТ") : t("SKIP", "ПРОПУСК")}
+                        </span>{" "}
+                        {!o.eligible && o.reject_reason && <span className="muted mono">{o.reject_reason}</span>}
+                      </td>
+                    </tr>
+                  ))}
+                  {(data?.spot_perp_scan?.opportunities ?? []).length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="muted">
+                        {t("No Spot+Perp opportunities loaded yet.", "Возможности Spot+Perp пока не загружены.")}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
 
           {proMode && (
             <section className="card">
@@ -1039,6 +1269,14 @@ export function MarketRadarWorkspace({
 
       {radarView === "signals" && (
         <div className="stack">
+          {(data?.artifact_freshness?.onchain_events?.exists ||
+            data?.artifact_freshness?.cross_dex_scan?.exists) && (
+            <div className="filter-row" data-testid="signals-freshness-pills">
+              {renderFreshnessPill("onchain_events", t("On-chain", "Ончейн"))}
+              {renderFreshnessPill("cross_dex_scan", "5-DEX")}
+            </div>
+          )}
+
           {anyAlert && (
             <div className="alert-banner">
               <strong>

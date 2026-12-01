@@ -1119,6 +1119,19 @@ export interface LiveArbSpreadRow {
   venue_vol_m: number;
   hl_oi_m: number;
   venue_oi_m: number;
+  effective_breakeven_hours?: number | null;
+  est_bbo_slip_bps?: number | null;
+  hl_oracle_dev_bps?: number | null;
+  hl_funding_interval_h?: number | null;
+  venue_funding_interval_h?: number | null;
+  next_venue_funding_ms?: number | null;
+  quality_grade?: string;
+  quality_score?: number;
+  risk_flags?: string[];
+  streak_ticks?: number;
+  avg_spread_apr_pct?: number;
+  leg_a_venue?: string;
+  leg_b_venue?: string;
 }
 
 export interface LiveArbSpreadsPayload {
@@ -1130,7 +1143,33 @@ export interface LiveArbSpreadsPayload {
   hl_markets_count: number;
   venues_ok: string[];
   venues_failed: Record<string, string>;
+  venues_stale?: Record<string, number>;
   total_candidates: number;
   count: number;
   rows: LiveArbSpreadRow[];
+}
+
+export interface LiveArbDepthClip {
+  clip_usd: number;
+  exec_basis_bps: number | null;
+  l2_slip_bps: number | null;
+  full_fill_ok: boolean;
+  credited_basis_bps: number | null;
+  net_payback_maker_h: number | null;
+  net_payback_taker_h: number | null;
+}
+
+export interface LiveArbDepthPayload {
+  coin: string;
+  venue: string;
+  venue_label: string;
+  short_hl: boolean;
+  clip_usd: number;
+  observed_at_utc: string;
+  book_mid_basis_bps: number | null;
+  mark_basis_bps: number | null;
+  spread_apr_pct: number | null;
+  maker_rt_bps: number;
+  taker_rt_bps: number;
+  clips: LiveArbDepthClip[];
 }

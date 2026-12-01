@@ -90,3 +90,101 @@ def test_cex_run_publishes_with_its_provider(tmp_path):
     result = hl.publish(got, tmp_path, base_url=cex.BINANCE_FAPI)
     assert hl.verify_run(result.run_dir)["provider"] == "binance"
     assert result.run_dir.parent.name == "binance_funding"
+
+
+def test_binance_live_quotes_cache_bbo_vol_missing_and_intervals():
+    with cex._BINANCE_FUNDING_INFO_LOCK:
+        cex._BINANCE_FUNDING_INFO_CACHE.clear()
+
+    calls = {"fundingInfo": 0, "t24_fail": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if p == "/fapi/v1/premiumIndex":
+            return httpx.Response(200, json=[{"symbol": "BTCUSDT", "markPrice": "60000", "lastFundingRate": "0.0004", "nextFundingTime": 1795003200000}])
+        if p == "/fapi/v1/fundingInfo":
+            calls["fundingInfo"] += 1
+            return httpx.Response(200, json=[{"symbol": "BTCUSDT", "fundingIntervalHours": 4}])
+        if p == "/fapi/v1/ticker/bookTicker":
+            return httpx.Response(200, json=[{"symbol": "BTCUSDT", "bidPrice": "59997", "askPrice": "60003"}])
+        if p == "/fapi/v1/ticker/24hr":
+            if calls["t24_fail"]:
+                return httpx.Response(503, text="unavailable")
+            return httpx.Response(200, json=[{"symbol": "BTCUSDT", "quoteVolume": "123456789"}])
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        q1 = cex.fetch_binance_live_quotes(client)
+        assert q1["BTC"].vol_missing is True
+        assert q1["BTC"].funding_interval_h == 4.0
+        assert q1["BTC"].funding_rate_h == pytest.approx(0.0001)
+        assert q1["BTC"].next_funding_ms == 1795003200000
+        assert q1["BTC"].spread_bps == pytest.approx(1.0, abs=0.05)
+
+        calls["t24_fail"] = False
+        q2 = cex.fetch_binance_live_quotes(client)
+        assert q2["BTC"].vol_missing is False
+        assert q2["BTC"].day_vol_usd == pytest.approx(123456789.0)
+        assert calls["fundingInfo"] == 1  # cached for 1800s
+
+
+def test_bybit_and_okx_live_quotes_bulk_and_fallback():
+    def bybit_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "retCode": 0,
+                "result": {
+                    "list": [
+                        {
+                            "symbol": "ETHUSDT",
+                            "markPrice": "3000",
+                            "fundingRate": "0.0002",
+                            "fundingIntervalHour": "4",
+                            "nextFundingTime": "1795003200000",
+                            "bid1Price": "2999.5",
+                            "ask1Price": "3000.5",
+                            "turnover24h": "50000000",
+                            "openInterestValue": "20000000",
+                        }
+                    ]
+                },
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(bybit_handler)) as client:
+        bq = cex.fetch_bybit_live_quotes(client)
+    assert bq["ETH"].funding_interval_h == 4.0
+    assert bq["ETH"].next_funding_ms == 1795003200000
+
+    # OKX bulk instId=ANY + open-interest
+    def okx_bulk_handler(req: httpx.Request) -> httpx.Response:
+        p = req.url.path
+        if p == "/api/v5/market/tickers":
+            return httpx.Response(200, json={"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "last": "60000", "bidPx": "59995", "askPx": "60005", "volCcy24h": "1000"}]})
+        if p == "/api/v5/public/funding-rate" and req.url.params.get("instId") == "ANY":
+            return httpx.Response(200, json={"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "fundingRate": "0.0008", "fundingTime": "1795000000000", "nextFundingTime": "1795028800000"}]})
+        if p == "/api/v5/public/open-interest":
+            return httpx.Response(200, json={"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "oiCcy": "500"}]})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(okx_bulk_handler)) as client:
+        oq = cex.fetch_okx_live_quotes(client)
+    assert oq["BTC"].funding_interval_h == 8.0
+    assert oq["BTC"].next_funding_ms == 1795028800000
+    assert oq["BTC"].oi_usd == pytest.approx(500.0 * 60000.0)
+
+    # OKX fallback to per-symbol when instId=ANY returns empty
+    def okx_fallback_handler(req: httpx.Request) -> httpx.Response:
+        p = req.url.path
+        if p == "/api/v5/market/tickers":
+            return httpx.Response(200, json={"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "last": "60000", "bidPx": "59995", "askPx": "60005", "volCcy24h": "1000"}]})
+        if p == "/api/v5/public/funding-rate":
+            if req.url.params.get("instId") == "ANY":
+                return httpx.Response(200, json={"code": "0", "data": []})
+            return httpx.Response(200, json={"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "fundingRate": "0.0004", "fundingTime": "1795000000000", "nextFundingTime": "1795014400000"}]})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(okx_fallback_handler)) as client:
+        oq_fb = cex.fetch_okx_live_quotes(client)
+    assert oq_fb["BTC"].funding_interval_h == 4.0

@@ -989,21 +989,59 @@ def create_app(
     def live_arb_spreads(
         response: Response,
         min_day_vol_usd: float = 250_000.0,
+        min_oi_usd: float = 0.0,
         limit: int = 80,
+        include_cross_venue: bool = False,
         force: bool = False,
     ) -> dict[str, Any]:
         _no_store(response)
-        clamped_limit = min(max(int(limit), 1), 200)
+        clamped_limit = min(max(int(limit), 1), 500)
         clamped_vol = min(max(float(min_day_vol_usd), 0.0), 100_000_000.0)
+        clamped_oi = min(max(float(min_oi_usd), 0.0), 1_000_000_000.0)
         try:
             payload = live_desk.get_live_arb_spreads(
                 min_day_vol_usd=clamped_vol,
+                min_oi_usd=clamped_oi,
                 limit=clamped_limit,
+                include_cross_venue=bool(include_cross_venue),
                 force=bool(force),
             )
         except Exception as exc:
             logger.warning("live_arb_spreads fetch failed: %s", type(exc).__name__)
             raise HTTPException(status_code=502, detail="Upstream market feeds temporarily unavailable") from exc
+        return _sanitize_json_inner(payload, expose_addr=False)
+
+    _ARB_DEPTH_COIN_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+    _ARB_DEPTH_VENUES = frozenset({"binance", "bybit", "okx", "lighter", "extended", "dydx", "paradex"})
+
+    @app.get("/api/v1/live/arb-depth")
+    def live_arb_depth(
+        response: Response,
+        coin: str,
+        venue: str,
+        clip_usd: float = 10_000.0,
+        short_hl: bool = True,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        clean_coin = str(coin or "").strip()
+        if not _ARB_DEPTH_COIN_RE.match(clean_coin):
+            raise HTTPException(status_code=422, detail="Invalid coin parameter")
+        clean_venue = str(venue or "").strip().lower()
+        if clean_venue not in _ARB_DEPTH_VENUES:
+            raise HTTPException(status_code=422, detail="Unsupported venue parameter")
+        clamped_clip = min(max(float(clip_usd), 100.0), 500_000.0)
+        try:
+            payload = live_desk.get_live_arb_depth(
+                clean_coin,
+                clean_venue,
+                clip_usd=clamped_clip,
+                short_hl=bool(short_hl),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("live_arb_depth fetch failed (%s/%s): %s", clean_coin, clean_venue, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Upstream orderbook feed temporarily unavailable") from exc
         return _sanitize_json_inner(payload, expose_addr=False)
 
     return app
