@@ -892,3 +892,30 @@ def test_codex_pr81_review_regressions(tmp_path: Path, monkeypatch: pytest.Monke
     # Re-evaluating CB 1 minute later clears reconciliation-only degraded latch immediately (no 60m wait)!
     cb_healed = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_060_000)
     assert cb_healed["tripped"] is False and cb_healed["severity"] == "ok" and cb_healed["reasons"] == []
+
+    # Market-stress cooldown MUST survive an intervening reconciliation-only tick!
+    (live_sdk_root / "hl_testnet_risk" / "latest.json").write_text(
+        json.dumps({"equity_usd": 940.61, "drawdown_pct": 0.5, "kill_switch_drawdown_pct": 10.0, "max_mark_oracle_dev_pct": 6.0}),
+        encoding="utf-8",
+    )
+    (live_sdk_root / "hl_reconciliation" / "latest.json").write_text(
+        json.dumps({"ok": False, "breaches": ["pos_drift:ETH=$50.00>$25.00"]}),
+        encoding="utf-8",
+    )
+    cb_s1 = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_120_000)
+    assert cb_s1["tripped"] is True
+    # 1m later: oracle normalizes (0.2%), recon still failing -> market_cooldown_until_ms preserved
+    (live_sdk_root / "hl_testnet_risk" / "latest.json").write_text(
+        json.dumps({"equity_usd": 940.61, "drawdown_pct": 0.5, "kill_switch_drawdown_pct": 10.0, "max_mark_oracle_dev_pct": 0.2}),
+        encoding="utf-8",
+    )
+    cb_s2 = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_180_000)
+    assert cb_s2["tripped"] is True
+    # 2m later: recon also recovers -> market-stress 60m cooldown remains active!
+    (live_sdk_root / "hl_reconciliation" / "latest.json").write_text(
+        json.dumps({"ok": True, "breaches": []}),
+        encoding="utf-8",
+    )
+    cb_s3 = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_240_000)
+    assert cb_s3["tripped"] is True and cb_s3["severity"] == "degraded"
+    assert all(r["code"] != "reconciliation_drift" for r in cb_s3["reasons"])
