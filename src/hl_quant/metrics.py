@@ -1883,8 +1883,9 @@ def render_prometheus_metrics(
         cta_alloc = _num((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta")) or 0.0
         cta_pnl = _num(cta_st.get("cum_pnl_usd")) or 0.0
         if cta_alloc > 0.0 or cta_pnl != 0.0:
-            cta_eq = round(cta_alloc + cta_pnl, 2)
-            cta_ret = round((cta_pnl / cta_alloc) * 100.0, 4) if cta_alloc > 0.0 else 0.0
+            cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
+            cta_base = max(cta_alloc - cta_pnl, 1.0) if cta_alloc > 0.0 else max(cta_eq, 1.0)
+            cta_ret = round((cta_pnl / cta_base) * 100.0, 4) if cta_alloc > 0.0 else 0.0
             cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
             _emit_strategy_row(
                 b,
@@ -1893,7 +1894,7 @@ def render_prometheus_metrics(
                 mode="paper",
                 status_ok=True,
                 equity_usd=cta_eq,
-                starting_capital_usd=cta_alloc if cta_alloc > 0.0 else cta_eq,
+                starting_capital_usd=round(cta_base, 2),
                 return_pct=cta_ret,
                 net_return_pct=cta_ret,
                 net_pnl_usd=round(cta_pnl, 2),

@@ -453,3 +453,117 @@ def test_empty_data_root_diagnostics_and_metrics_safe(tmp_path: Path) -> None:
         assert res.status_code == 200
     assert client.get("/api/v1/metrics").status_code == 200
     assert render_prometheus_metrics({}) != ""
+
+
+def test_review_regression_fixes(tmp_path: Path) -> None:
+    from hl_quant.hl_telemetry_diagnostics import (
+        build_autopilot_attribution_payload,
+        build_metrics_diagnostics_bundle,
+        build_risk_stress_payload,
+        build_trades_payload,
+    )
+
+    ts0 = 1_796_000_000_000
+    # 1. CTA equity is already marked in sleeve_allocations_usd ($11k = $10k + $1k PnL -> not $12k)
+    # 2. Autopilot equity below $250k ($100k) is preserved in stress test
+    # 3. Spot-perp with $80k deployed + $10k HLP + $10k free_cash -> 10% idle cash (not 90%)
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "last_tick_ms": ts0,
+            "sleeve_allocations_usd": {
+                "spot_perp_paper": 89_000.0,
+                "crisis_cta": 11_000.0,
+            },
+            "cta_state": {"weights": {"BTC": 0.0}, "cum_pnl_usd": 1_000.0, "cum_cost_usd": 10.0},
+            "sleeves": [
+                {"name": "spot_perp_paper", "actual_weight_pct": 89.0, "allocation_usd": 89_000.0},
+                {"name": "crisis_cta", "actual_weight_pct": 11.0, "allocation_usd": 11_000.0},
+            ],
+        },
+    )
+    _write_json(
+        tmp_path / "hl_spot_perp_paper" / "state.json",
+        {
+            "equity_usd": 100_000.0,
+            "hlp_reserve_usd": 10_000.0,
+            "free_cash_usd": 10_000.0,
+            "positions": {"BTC": {"spot_notional_usd": 60_000.0, "perp_margin_usd": 20_000.0}},
+        },
+    )
+    # 4. Multiple Bybit positions in cex_dex_paper credit Bybit equity once (same headroom as HL)
+    _write_json(
+        tmp_path / "hl_cex_dex_paper" / "state.json",
+        {
+            "equity_usd": 100_000.0,
+            "positions": {
+                "BTC": {"cex_venue": "bybit", "margin_locked_usd": 20_000.0},
+                "ETH": {"cex_venue": "bybit", "margin_locked_usd": 20_000.0},
+            },
+        },
+    )
+    # 5. Micro-alpha overlapping H2 + settlement on BTC
+    _write_parquet(
+        tmp_path / "hl_micro_alpha_paper" / "trades.parquet",
+        [
+            {"ts_ms": ts0, "sleeve": "h2_bounce", "action": "FILL", "coin": "BTC", "notional_usd": 3_500.0, "cost_usd": 0.5},
+            {"ts_ms": ts0 + 600_000, "sleeve": "settlement_00", "action": "SETTLEMENT_OPEN", "coin": "BTC", "notional_usd": 4_000.0, "cost_usd": 0.6},
+            {"ts_ms": ts0 + 3_600_000, "sleeve": "settlement_00", "action": "SETTLEMENT_CLOSE", "coin": "BTC", "notional_usd": 4_000.0, "cost_usd": 0.6, "net_pnl_usd": 3.0},
+            {"ts_ms": ts0 + 7_200_000, "sleeve": "h2_bounce", "action": "CLOSE", "coin": "BTC", "notional_usd": 3_500.0, "cost_usd": 0.5, "net_pnl_usd": 12.0},
+        ],
+    )
+    # 6. Producer analyze_hlp_vault_delta() schema
+    _write_json(
+        tmp_path / "hl_hlp_hedge" / "snapshot.json",
+        {
+            "hlp_equity_usd": 100_000_000.0,
+            "hlp_net_delta_usd": -2_000_000.0,
+            "autopilot_hlp_alloc_usd": 50_000.0,
+            "est_hedge_funding_drag_apr_pct": 10.0,
+            "recommended_hedges": [
+                {"coin": "BTC", "recommended_hedge_usd": 800.0, "executable": True},
+                {"coin": "ETH", "recommended_hedge_usd": 100.0, "executable": False},
+            ],
+        },
+    )
+    # 7. Real testnet audit without filled_count must NOT emit filled_full=0
+    (tmp_path / "hl_testnet_audit.jsonl").write_text(
+        json.dumps({"ts_ms": ts0, "status": "ok", "placed_count": 5, "rejected_count": 1, "cancelled_count": 2}) + "\n",
+        encoding="utf-8",
+    )
+
+    analytics_mock = {
+        "market_exposure": {
+            "BTC": {"rows": [{"id": "spot_perp", "beta": 0.25}]},
+        }
+    }
+    attr = build_autopilot_attribution_payload(tmp_path, analytics=analytics_mock)
+    # 89% * 10% = 8.9% look-through idle cash (not ~71%)
+    assert attr["lookthrough"]["lookthrough_idle_cash_pct"] == 8.9
+    # 89% * 0.25 = 0.2225 net BTC beta from market_exposure["BTC"]["rows"]
+    assert attr["lookthrough"]["net_btc_beta"] == 0.2225
+
+    stress = build_risk_stress_payload(tmp_path)
+    assert stress["master_equity_usd"] == 100_000.0
+    assert stress["venue_margin_headroom_pct"]["bybit"] == 60.0
+    assert stress["venue_margin_headroom_pct"]["hyperliquid"] == 73.33
+
+    tr_ma = build_trades_payload(tmp_path, strategy="micro_alpha_paper", status="closed")
+    assert tr_ma["count"] == 2
+    by_legs = {tuple(t["legs"]): t for t in tr_ma["trades"]}
+    assert by_legs[("BTC:h2_bounce",)]["hold_hours"] == 2.0
+    assert by_legs[("BTC:settlement_00",)]["hold_hours"] == 0.83
+
+    bundle = build_metrics_diagnostics_bundle(tmp_path, analytics=analytics_mock)
+    assert bundle["sleeve_stats"]["crisis_cta"]["equity_usd"] == 11_000.0
+    assert bundle["hlp_hedge_metrics"]["hedge_ratio_pct"] == 80.0
+    assert bundle["hlp_hedge_metrics"]["residual_delta_usd"] == -200.0
+    assert "filled_full" not in bundle["exec_orders_total"]["hl_testnet"]
+
+    app = create_app(data_root=tmp_path)
+    lb = {r["id"]: r for r in TestClient(app).get("/api/v1/analytics").json()["leaderboard"]}
+    assert lb["crisis_cta"]["equity_usd"] == 11_000.0
+    assert lb["crisis_cta"]["gross_returns"]["all_time"] == 10.0

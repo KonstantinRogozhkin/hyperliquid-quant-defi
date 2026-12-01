@@ -335,9 +335,14 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
         for rec in df.to_dict(orient="records"):
             act = str(rec.get("action") or "").upper()
             pair, legs = _trade_pair_and_legs(strategy, rec)
+            match_key = (
+                f"{pair}:{rec.get('sleeve')}"
+                if (strategy == "micro_alpha_paper" and rec.get("sleeve"))
+                else pair
+            )
             ts_ms = _row_ts_ms(rec)
             if act in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
-                open_by_key[pair] = {
+                open_by_key[match_key] = {
                     "ts_ms": ts_ms,
                     "entry_spread_apr": _opt_f(rec.get("spread_apr_pct") or rec.get("entry_fixed_apr_pct")),
                     "entry_cost_usd": abs(_f(rec.get("cost_usd"))),
@@ -346,7 +351,7 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
                 continue
             if act not in {"CLOSE", "SETTLEMENT_CLOSE"}:
                 continue
-            prev_open = open_by_key.get(pair) or {}
+            prev_open = open_by_key.get(match_key) or {}
             open_ms = int(prev_open.get("ts_ms") or 0)
             hrs_raw = _opt_f(rec.get("hours_held"))
             if hrs_raw is not None:
@@ -645,9 +650,13 @@ def _compute_lookthrough_metrics(
 
     lb_beta: dict[str, float] = {}
     if isinstance(analytics, dict):
+        btc_rows = ((analytics.get("market_exposure") or {}).get("BTC") or {}).get("rows") or []
+        for row in btc_rows:
+            if isinstance(row, dict) and row.get("id") and _opt_f(row.get("beta")) is not None:
+                lb_beta[str(row["id"])] = _f(row["beta"])
         for row in analytics.get("leaderboard") or []:
             if isinstance(row, dict) and row.get("id") and row.get("beta_btc") is not None:
-                lb_beta[str(row["id"])] = _f(row["beta_btc"])
+                lb_beta.setdefault(str(row["id"]), _f(row["beta_btc"]))
     lb_beta_aliases = {
         "spot_perp_paper": lb_beta.get("spot_perp", 0.0),
         "cross_dex_paper": lb_beta.get("cross_dex", 0.0),
@@ -697,13 +706,24 @@ def _compute_lookthrough_metrics(
         if isinstance(s_doc, dict):
             s_eq = max(_f(s_doc.get("equity_usd")), 1.0)
             s_hlp = max(0.0, _f(s_doc.get("hlp_reserve_usd")))
-            s_free = max(0.0, _f(s_doc.get("free_cash_usd")))
-            # For sleeves with explicit hlp_reserve_usd, idle cash is free_cash_usd minus swept hlp_reserve_usd
-            # unless free_cash_usd already excludes hlp_reserve_usd.
+            s_free_opt = _opt_f(s_doc.get("free_cash_usd"))
             s_locked = max(0.0, _f(s_doc.get("margin_locked_usd")))
             if s_locked <= 0.0 and isinstance(s_doc.get("positions"), dict):
-                s_locked = sum(max(0.0, _f(p.get("margin_locked_usd"))) for p in s_doc["positions"].values() if isinstance(p, dict))
-            unallocated_in_sleeve = max(0.0, s_eq - s_locked - s_hlp) if s_hlp > 0 else s_free
+                for p in s_doc["positions"].values():
+                    if not isinstance(p, dict):
+                        continue
+                    pm = max(0.0, _f(p.get("margin_locked_usd")))
+                    if pm <= 0.0:
+                        pm = (
+                            max(0.0, _f(p.get("spot_notional_usd")))
+                            + max(0.0, _f(p.get("perp_margin_usd")))
+                            + max(0.0, _f(p.get("boros_margin_usd")))
+                        )
+                    s_locked += pm
+            if s_free_opt is not None:
+                unallocated_in_sleeve = max(0.0, s_free_opt)
+            else:
+                unallocated_in_sleeve = max(0.0, s_eq - s_locked - s_hlp)
             hlp_usd += alloc * min(1.0, s_hlp / s_eq)
             idle_cash_usd += alloc * min(1.0, unallocated_in_sleeve / s_eq)
 
@@ -882,11 +902,16 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
             continue
         positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
         if strat in {"spot_perp_paper", "hip3_paper", "stat_arb_paper", "boros_paper", "micro_alpha_paper"}:
-            locked = sum(max(0.0, _f(p.get("margin_locked_usd"))) for p in positions.values() if isinstance(p, dict))
+            locked = sum(
+                max(0.0, _f(p.get("margin_locked_usd"), _f(p.get("perp_margin_usd"))))
+                for p in positions.values()
+                if isinstance(p, dict)
+            )
             venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + locked
             venue_equity["hyperliquid"] = venue_equity.get("hyperliquid", 0.0) + eq
         elif strat in {"cross_dex_paper", "cex_dex_paper"}:
             hl_l = 0.0
+            seen_ext_venues: set[str] = set()
             for p in positions.values():
                 if not isinstance(p, dict):
                     continue
@@ -895,7 +920,9 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
                 hl_l += leg_m
                 if v:
                     venue_locked[v] = venue_locked.get(v, 0.0) + leg_m
-                    venue_equity[v] = venue_equity.get(v, 0.0) + (eq * 0.5)
+                    if v not in seen_ext_venues:
+                        seen_ext_venues.add(v)
+                        venue_equity[v] = venue_equity.get(v, 0.0) + (eq * 0.5)
             venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + hl_l
             venue_equity["hyperliquid"] = venue_equity.get("hyperliquid", 0.0) + (eq * 0.5)
 
@@ -915,7 +942,8 @@ def build_risk_stress_payload(
     ov = overview or {}
     ap = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
     ap_norm = normalize_autopilot_state(ap, ticks_path=data_root / "hl_autopilot" / "ticks.parquet") if isinstance(ap, dict) else {}
-    master_eq = max(_f((ap_norm or {}).get("gross_equity_usd")), 250_000.0)
+    raw_eq = _opt_f((ap_norm or {}).get("gross_equity_usd"))
+    master_eq = raw_eq if (raw_eq is not None and raw_eq > 0.0) else 250_000.0
 
     headroom = _compute_venue_margin_headroom(data_root, ov)
     lookthrough = _compute_lookthrough_metrics(data_root, ap_st=ap_norm, overview=ov, analytics=None)
@@ -988,6 +1016,7 @@ def _compute_execution_funnel_and_te(data_root: Path, overview: dict[str, Any] |
 
     # 1. Testnet executor audit JSONL
     audit_path = data_root / "hl_testnet_audit.jsonl"
+    saw_filled_count = False
     if audit_path.is_file():
         counts = exec_orders.setdefault("hl_testnet", {})
         try:
@@ -1000,11 +1029,12 @@ def _compute_execution_funnel_and_te(data_root: Path, overview: dict[str, Any] |
                 placed = int(_f(rec.get("placed_count")))
                 rejected = int(_f(rec.get("rejected_count")))
                 cancelled = int(_f(rec.get("cancelled_count")))
-                filled = int(_f(rec.get("filled_count")))
                 counts["submitted"] = counts.get("submitted", 0) + placed
                 counts["alo_rejected_cross"] = counts.get("alo_rejected_cross", 0) + rejected
                 counts["canceled_stale"] = counts.get("canceled_stale", 0) + cancelled
-                counts["filled_full"] = counts.get("filled_full", 0) + filled
+                if rec.get("filled_count") is not None:
+                    saw_filled_count = True
+                    counts["filled_full"] = counts.get("filled_full", 0) + max(0, int(_f(rec.get("filled_count"))))
                 if str(rec.get("status") or "") == "error":
                     counts["error"] = counts.get("error", 0) + 1
                 lat = _opt_f(rec.get("ack_latency_ms"))
@@ -1020,6 +1050,12 @@ def _compute_execution_funnel_and_te(data_root: Path, overview: dict[str, Any] |
     te_components: dict[str, float] = {}
     attr = ov.get("testnet_attribution") if isinstance(ov.get("testnet_attribution"), dict) else _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
     if isinstance(attr, dict):
+        if not saw_filled_count:
+            attr_fills = _opt_f(attr.get("fills_count") or attr.get("total_fills"))
+            if attr_fills is None and (_opt_f(attr.get("maker_fills")) is not None or _opt_f(attr.get("taker_fills")) is not None):
+                attr_fills = _f(attr.get("maker_fills")) + _f(attr.get("taker_fills"))
+            if attr_fills is not None:
+                exec_orders.setdefault("hl_testnet", {})["filled_full"] = max(0, int(attr_fills))
         te = attr.get("tracking_error_components_bps")
         if isinstance(te, dict):
             for k in ("missed_fills", "price_slippage", "fees", "funding", "post_tge_outliers"):
@@ -1120,15 +1156,16 @@ def build_metrics_diagnostics_bundle(
     if isinstance(ap_st, dict):
         cta_st = ap_st.get("cta_state") if isinstance(ap_st.get("cta_state"), dict) else {}
         cta_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta"))
-        cta_eq = round(cta_alloc + _f(cta_st.get("cum_pnl_usd")), 2) if cta_alloc > 0 or cta_st else 0.0
+        cta_pnl = _f(cta_st.get("cum_pnl_usd"))
+        cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
         if cta_eq > 0 or cta_st:
             cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
-            cta_deployed = round(cta_alloc * sum(abs(_f(w)) for w in cta_w.values()), 2)
+            cta_deployed = round(cta_eq * sum(abs(_f(w)) for w in cta_w.values()), 2)
             sleeve_stats["crisis_cta"] = {
                 "equity_usd": cta_eq,
                 "cum_costs_usd": round(_f(cta_st.get("cum_cost_usd")), 4),
                 "deployed_notional_usd": cta_deployed,
-                "idle_cash_usd": round(max(0.0, cta_alloc - cta_deployed), 2),
+                "idle_cash_usd": round(max(0.0, cta_eq - cta_deployed), 2),
             }
 
     # micro_alpha_paper specific summary metrics
@@ -1151,25 +1188,50 @@ def build_metrics_diagnostics_bundle(
                 micro_alpha_metrics["avg_net_capture_1m_bps"] = round(sum(_f(r.get("net_capture_1m_bps")) for r in rows) / len(rows), 3)
                 micro_alpha_metrics["avg_net_capture_5m_bps"] = round(sum(_f(r.get("net_capture_5m_bps")) for r in rows) / len(rows), 3)
 
-    # hlp_delta_hedge metrics
+    # hlp_delta_hedge metrics (supports both analyze_hlp_vault_delta() schema & direct summary overrides)
     hlp_hedge_doc = ov.get("hlp_hedge") if isinstance(ov.get("hlp_hedge"), dict) else _read_json(data_root / "hl_hlp_hedge" / "snapshot.json")
     hlp_hedge_metrics: dict[str, float] = {}
     if isinstance(hlp_hedge_doc, dict):
+        hlp_net_d = _opt_f(hlp_hedge_doc.get("hlp_net_delta_usd"))
+        if hlp_net_d is None:
+            hlp_net_d = _opt_f(hlp_hedge_doc.get("net_delta_usd"))
+        alloc = max(_f(hlp_hedge_doc.get("autopilot_hlp_alloc_usd")), 0.0)
+        hlp_eq = max(_f(hlp_hedge_doc.get("hlp_equity_usd")), 0.0)
+        scaled_net_d = _opt_f(hlp_hedge_doc.get("scaled_net_delta_usd"))
+        if scaled_net_d is None and hlp_net_d is not None:
+            scaled_net_d = (hlp_net_d * (alloc / hlp_eq)) if (hlp_eq > 0.0 and alloc > 0.0) else hlp_net_d
+
+        rec_hedges = hlp_hedge_doc.get("recommended_hedges")
+        exec_hedge_signed = 0.0
+        if isinstance(rec_hedges, list):
+            for h in rec_hedges:
+                if isinstance(h, dict) and h.get("executable"):
+                    exec_hedge_signed += _f(h.get("recommended_hedge_usd"))
+
+        if _opt_f(hlp_hedge_doc.get("residual_delta_usd")) is not None:
+            residual_d = _f(hlp_hedge_doc.get("residual_delta_usd"))
+        elif scaled_net_d is not None:
+            residual_d = round(scaled_net_d + exec_hedge_signed, 2)
+        else:
+            residual_d = 0.0
+
         if _opt_f(hlp_hedge_doc.get("hedge_ratio_pct")) is not None:
             hlp_hedge_metrics["hedge_ratio_pct"] = _f(hlp_hedge_doc.get("hedge_ratio_pct"))
-        else:
-            net_d = abs(_f(hlp_hedge_doc.get("net_delta_usd")))
-            alloc = max(_f(hlp_hedge_doc.get("autopilot_hlp_alloc_usd")), 0.0)
-            hlp_eq = max(_f(hlp_hedge_doc.get("hlp_equity_usd")), 1.0)
-            exec_g = _f(hlp_hedge_doc.get("executable_hedge_gross_usd"))
-            target_d = net_d * (alloc / hlp_eq) if alloc > 0 else net_d
-            if target_d > 0:
-                hlp_hedge_metrics["hedge_ratio_pct"] = round(min(100.0, (exec_g / target_d) * 100.0), 2)
-        hlp_hedge_metrics["cum_cost_usd"] = _f(hlp_hedge_doc.get("cum_cost_usd"), _f(hlp_hedge_doc.get("est_annual_funding_drag_usd")) / 365.0)
-        hlp_hedge_metrics["residual_delta_usd"] = _f(
-            hlp_hedge_doc.get("residual_delta_usd"),
-            _f(hlp_hedge_doc.get("scaled_net_delta_usd"), _f(hlp_hedge_doc.get("net_delta_usd"))),
-        )
+        elif scaled_net_d is not None and abs(scaled_net_d) > 1e-6:
+            covered = max(0.0, abs(scaled_net_d) - abs(residual_d))
+            hlp_hedge_metrics["hedge_ratio_pct"] = round(min(100.0, (covered / abs(scaled_net_d)) * 100.0), 2)
+
+        if _opt_f(hlp_hedge_doc.get("cum_cost_usd")) is not None:
+            hlp_hedge_metrics["cum_cost_usd"] = _f(hlp_hedge_doc.get("cum_cost_usd"))
+        elif _opt_f(hlp_hedge_doc.get("est_hedge_funding_drag_apr_pct")) is not None and alloc > 0.0:
+            hlp_hedge_metrics["cum_cost_usd"] = round(
+                alloc * (_f(hlp_hedge_doc.get("est_hedge_funding_drag_apr_pct")) / 100.0) / 365.0, 4
+            )
+        elif _opt_f(hlp_hedge_doc.get("est_annual_funding_drag_usd")) is not None:
+            hlp_hedge_metrics["cum_cost_usd"] = round(_f(hlp_hedge_doc.get("est_annual_funding_drag_usd")) / 365.0, 4)
+
+        if scaled_net_d is not None or _opt_f(hlp_hedge_doc.get("residual_delta_usd")) is not None:
+            hlp_hedge_metrics["residual_delta_usd"] = residual_d
 
     exec_te = _compute_execution_funnel_and_te(data_root, ov)
     venue_headroom = _compute_venue_margin_headroom(data_root, ov)

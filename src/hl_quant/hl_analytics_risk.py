@@ -2666,8 +2666,9 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         cta_pnl = _f(cta_st.get("cum_pnl_usd"))
         cta_weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
         if cta_alloc > 0.0 or cta_pnl != 0.0 or cta_weights:
-            cta_eq = round(cta_alloc + cta_pnl, 2)
-            cta_ret = round((cta_pnl / cta_alloc) * 100.0, 2) if cta_alloc > 0.0 else 0.0
+            cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
+            cta_base = max(cta_alloc - cta_pnl, 1.0) if cta_alloc > 0.0 else 1.0
+            cta_ret = round((cta_pnl / cta_base) * 100.0, 2) if cta_alloc > 0.0 else 0.0
             cta_share = round(1.0 + (cta_ret / 100.0), 6)
             cta_ts = int(_f(ap_doc_cta.get("last_tick_ms")))
             cta_day = (
