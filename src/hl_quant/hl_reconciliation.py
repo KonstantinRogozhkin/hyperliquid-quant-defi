@@ -127,6 +127,57 @@ def _extract_exchange_state(ch: dict[str, Any]) -> tuple[dict[str, float], float
     return pos_map, eq
 
 
+def _extract_orphan_coins(rec: dict[str, Any]) -> set[str]:
+    raw_orph = rec.get("orphan_positions")
+    out: set[str] = set()
+    if isinstance(raw_orph, dict):
+        out = {str(k) for k, v in raw_orph.items() if k and abs(_f(v)) > 1e-12}
+    elif isinstance(raw_orph, list):
+        for op in raw_orph:
+            if isinstance(op, dict) and op.get("coin"):
+                out.add(str(op["coin"]))
+            elif isinstance(op, str) and op:
+                out.add(op)
+    return out
+
+
+def _extract_order_record_coins(od: Any) -> set[str]:
+    out: set[str] = set()
+    if not isinstance(od, dict):
+        return out
+    if od.get("coin"):
+        out.add(str(od["coin"]))
+    nested = od.get("order")
+    if isinstance(nested, dict) and nested.get("coin"):
+        out.add(str(nested["coin"]))
+    reqs = od.get("requests")
+    if isinstance(reqs, list):
+        for req in reqs:
+            if isinstance(req, dict):
+                if req.get("coin"):
+                    out.add(str(req["coin"]))
+                req_ord = req.get("order")
+                if isinstance(req_ord, dict) and req_ord.get("coin"):
+                    out.add(str(req_ord["coin"]))
+    return out
+
+
+def _is_live_audit_record(rec: dict[str, Any]) -> bool:
+    top_mode = str(rec.get("mode") or "").strip()
+    if top_mode == "testnet_live":
+        return True
+    if top_mode == "dry_run":
+        return False
+    # Legacy executor audit rows omitted top-level ``mode`` and tagged ``mode == 'testnet_live'`` per order/leverage item.
+    for od in rec.get("orders") or []:
+        if isinstance(od, dict) and str(od.get("mode") or "") == "testnet_live":
+            return True
+    for lu in rec.get("leverage_updates") or []:
+        if isinstance(lu, dict) and str(lu.get("mode") or "") == "testnet_live":
+            return True
+    return False
+
+
 def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
     """Return coins owned by live executor/MM audit ledgers, or None if no live audit exists."""
     audit_path = data_root / "hl_testnet_audit.jsonl"
@@ -139,7 +190,7 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
             if not line_s:
                 continue
             rec = json.loads(line_s)
-            if isinstance(rec, dict) and str(rec.get("mode") or "") == "testnet_live":
+            if isinstance(rec, dict) and _is_live_audit_record(rec):
                 live_records.append(rec)
     except Exception:
         return None
@@ -147,42 +198,62 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
         return None
     latest_live = live_records[-1]
     known: set[str] = set()
-    # 1. Any coin submitted by any historical live executor cycle remains executor-known until closed.
+    # 1. Any coin submitted or targeted by any historical live executor cycle remains executor-known.
+    #    Handles both DryRunAdapter (top-level ``coin``) and HyperliquidTestnetSDKAdapter (nested ``order.coin``),
+    #    legacy top_mode=None live rows, and ``surveillance_meta.pre_trade_bbo``.
     for rec in live_records:
         for od in rec.get("orders") or []:
-            if isinstance(od, dict) and od.get("coin"):
-                known.add(str(od["coin"]))
+            if isinstance(od, dict) and str(od.get("mode") or "") != "dry_run":
+                known.update(_extract_order_record_coins(od))
+        for lu in rec.get("leverage_updates") or []:
+            if isinstance(lu, dict) and str(lu.get("mode") or "") != "dry_run" and lu.get("coin"):
+                known.add(str(lu["coin"]))
         for c, w in (rec.get("target_weights") or {}).items():
             if abs(_f(w)) > 1e-9:
                 known.add(str(c))
-    # 2. Held inventory persisted by execute_rebalance_cycle (excluding flagged unquoted orphans,
-    #    where orphan_positions is persisted as a {coin: sz} dict or list).
-    raw_orph = latest_live.get("orphan_positions")
-    latest_orphans: set[str] = set()
-    if isinstance(raw_orph, dict):
-        latest_orphans = {str(k) for k, v in raw_orph.items() if k and abs(_f(v)) > 1e-12}
-    elif isinstance(raw_orph, list):
-        for op in raw_orph:
-            if isinstance(op, dict) and op.get("coin"):
-                latest_orphans.add(str(op["coin"]))
-            elif isinstance(op, str) and op:
-                latest_orphans.add(op)
+        for c in rec.get("foreign_coins") or []:
+            if c:
+                known.add(str(c))
+        if "target_weights" not in rec and "positions_sz" not in rec:
+            rec_orphs = _extract_orphan_coins(rec)
+            surv_meta = rec.get("surveillance_meta")
+            pre_bbo = surv_meta.get("pre_trade_bbo") if isinstance(surv_meta, dict) else None
+            if isinstance(pre_bbo, dict):
+                for c_bbo in pre_bbo:
+                    c_str = str(c_bbo)
+                    if c_str and c_str not in rec_orphs:
+                        known.add(c_str)
+    # 2. Held inventory persisted by execute_rebalance_cycle when target_weights is omitted.
+    latest_orphans = _extract_orphan_coins(latest_live)
     has_targets_field = "target_weights" in latest_live
     for c, sz in (latest_live.get("positions_sz") or {}).items():
         c_str = str(c)
         if abs(_f(sz)) > 1e-12 and c_str not in latest_orphans and not has_targets_field:
             known.add(c_str)
-    for c in latest_live.get("foreign_coins") or []:
-        if c:
-            known.add(str(c))
+    # 3. Active signal-source targets (stat_arb / metamodel) and MM coins.
+    try:
+        from hl_quant import hl_testnet_executor as ex
+
+        mm_state = data_root / "hl_metamodel" / "state.json"
+        sa_state = data_root / "hl_stat_arb_paper" / "state.json"
+        if mm_state.is_file() or sa_state.is_file():
+            active_targets = ex.resolve_executor_target_weights(mm_state, None, stat_arb_state_json=sa_state)
+            for c_t, w_t in (active_targets or {}).items():
+                if abs(_f(w_t)) > 1e-9 and str(c_t) not in latest_orphans:
+                    known.add(str(c_t))
+    except Exception:
+        pass
+    for raw_mm_c in os.environ.get("HL_MM_COINS", "").split(","):
+        if raw_mm_c.strip():
+            known.add(raw_mm_c.strip())
     mm_audit = data_root / "hl_mm_testnet" / "mm_audit.jsonl"
     if mm_audit.is_file():
         try:
-            for line in mm_audit.read_text(encoding="utf-8").splitlines()[-200:]:
+            for line in mm_audit.read_text(encoding="utf-8").splitlines():
                 if line.strip():
                     mrec = json.loads(line)
-                    if isinstance(mrec, dict) and mrec.get("coin"):
-                        known.add(str(mrec["coin"]))
+                    if isinstance(mrec, dict) and str(mrec.get("mode") or "") != "dry_run":
+                        known.update(_extract_order_record_coins(mrec))
         except Exception:
             pass
     return known

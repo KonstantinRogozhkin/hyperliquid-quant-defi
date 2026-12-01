@@ -178,7 +178,17 @@ def evaluate_global_circuit_breaker(
     else:
         prev_cooldown = int(prev.get("cooldown_until_ms") or 0)
         same_cfg = prev.get("config_hash") == cfg.config_hash()
-        if prev.get("tripped") and prev.get("severity") == "degraded" and same_cfg and prev_cooldown > ts_ms:
+        prev_reasons = prev.get("reasons") if isinstance(prev.get("reasons"), list) else []
+        only_recon_prev = bool(prev_reasons) and all(
+            isinstance(r, dict) and r.get("code") == "reconciliation_drift" for r in prev_reasons
+        )
+        if (
+            prev.get("tripped")
+            and prev.get("severity") == "degraded"
+            and not only_recon_prev
+            and same_cfg
+            and prev_cooldown > ts_ms
+        ):
             tripped = True
             severity = "degraded"
             tripped_at = int(prev.get("tripped_at_ms") or ts_ms)
