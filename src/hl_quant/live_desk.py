@@ -367,21 +367,20 @@ class SiweAuthManager:
         if not recovered or recovered.lower() != claimed.lower():
             raise AuthError(401, "Signature does not match claimed wallet address")
 
+        admin_wallets = get_admin_wallets()
+        admin_set = {w.lower() for w in admin_wallets}
+        if admin_set and recovered.lower() not in admin_set:
+            raise AuthError(403, "Wallet is not authorized in HL_ADMIN_WALLETS")
+
         with self._lock:
             expired_used = [k for k, exp_v in self._used_nonces.items() if exp_v <= now]
             for k in expired_used:
                 self._used_nonces.pop(k, None)
             if nonce in self._used_nonces:
                 raise AuthError(401, "SIWE nonce has already been used")
-            while len(self._used_nonces) >= max(MAX_ACTIVE_NONCES, 4096):
-                oldest_u = next(iter(self._used_nonces))
-                self._used_nonces.pop(oldest_u, None)
+            if len(self._used_nonces) >= max(MAX_ACTIVE_NONCES, 4096):
+                raise AuthError(429, "SIWE verification replay cache saturated; retry after nonce expiry")
             self._used_nonces[nonce] = nonce_exp_s
-
-        admin_wallets = get_admin_wallets()
-        admin_set = {w.lower() for w in admin_wallets}
-        if admin_set and recovered.lower() not in admin_set:
-            raise AuthError(403, "Wallet is not authorized in HL_ADMIN_WALLETS")
 
         is_admin = bool(admin_set and recovered.lower() in admin_set)
         iat = int(now)

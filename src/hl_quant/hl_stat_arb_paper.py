@@ -408,8 +408,17 @@ def run_stat_arb_paper_tick(
     closed_this_tick: set[str] = set()
     if not nav_guard_triggered:
         post_mtm_eq = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
-        post_mtm_gross = sum(_f(p.get("notional_a_usd")) + _f(p.get("notional_b_usd")) for p in positions.values())
-        acct_liquidated = bool(positions) and post_mtm_eq <= 0.025 * post_mtm_gross
+        net_coin_notional: dict[str, float] = {}
+        for p in positions.values():
+            ca_n = str(p.get("coin_a") or "").strip()
+            cb_n = str(p.get("coin_b") or "").strip()
+            sgn_a = 1.0 if _f(p.get("sign_a"), 1.0) >= 0.0 else -1.0
+            if ca_n:
+                net_coin_notional[ca_n] = net_coin_notional.get(ca_n, 0.0) + sgn_a * _f(p.get("notional_a_usd"))
+            if cb_n:
+                net_coin_notional[cb_n] = net_coin_notional.get(cb_n, 0.0) - sgn_a * _f(p.get("notional_b_usd"))
+        post_mtm_net_gross = sum(abs(v) for v in net_coin_notional.values())
+        acct_liquidated = bool(positions) and post_mtm_net_gross > 0.0 and post_mtm_eq <= 0.025 * post_mtm_net_gross
         for pair_id in list(positions.keys()):
             pos = positions[pair_id]
             sig = sig_by_pair.get(pair_id) or {}

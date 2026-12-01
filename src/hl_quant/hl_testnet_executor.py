@@ -2172,6 +2172,16 @@ def execute_rebalance_cycle(
         "free_margin_usd": round(account.free_margin_usd, 6),
         "drawdown_pct": round(drawdown_pct(eff_dd_eq, hwm), 4),
         "orphan_notional_usd": round(orphan_notional_usd, 4),
+        "positions_sz": {
+            str(c): round(float(sz), 8)
+            for c, sz in sorted(account.positions_sz.items())
+            if abs(float(sz or 0.0)) > 1e-12
+        },
+        "target_weights": {
+            str(c): round(float(w), 6)
+            for c, w in sorted(target_weights.items())
+            if abs(float(w or 0.0)) > 1e-9
+        },
     }
     cap_loss = capital_loss_pct(eff_dd_eq, capital_base_usd)
     if cap_loss is not None:

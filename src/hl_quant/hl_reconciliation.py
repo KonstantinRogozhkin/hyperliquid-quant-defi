@@ -128,34 +128,45 @@ def _extract_exchange_state(ch: dict[str, Any]) -> tuple[dict[str, float], float
 
 
 def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
-    """Return coins tracked by the latest live executor audit entry (+ MM audit), or None if no live audit."""
+    """Return coins owned by live executor/MM audit ledgers, or None if no live audit exists."""
     audit_path = data_root / "hl_testnet_audit.jsonl"
     if not audit_path.is_file():
         return None
-    latest_live: dict[str, Any] | None = None
+    live_records: list[dict[str, Any]] = []
     try:
-        for line in reversed(audit_path.read_text(encoding="utf-8").splitlines()):
+        for line in audit_path.read_text(encoding="utf-8").splitlines():
             line_s = line.strip()
             if not line_s:
                 continue
             rec = json.loads(line_s)
             if isinstance(rec, dict) and str(rec.get("mode") or "") == "testnet_live":
-                latest_live = rec
-                break
+                live_records.append(rec)
     except Exception:
         return None
-    if latest_live is None:
+    if not live_records:
         return None
+    latest_live = live_records[-1]
     known: set[str] = set()
+    # 1. Any coin submitted by any historical live executor cycle remains executor-known until closed.
+    for rec in live_records:
+        for od in rec.get("orders") or []:
+            if isinstance(od, dict) and od.get("coin"):
+                known.add(str(od["coin"]))
+        for c, w in (rec.get("target_weights") or {}).items():
+            if abs(_f(w)) > 1e-9:
+                known.add(str(c))
+    # 2. Held inventory persisted by execute_rebalance_cycle (excluding flagged unquoted orphans).
+    latest_orphans = {
+        str(op.get("coin"))
+        for op in (latest_live.get("orphan_positions") or [])
+        if isinstance(op, dict) and op.get("coin")
+    }
     for c, sz in (latest_live.get("positions_sz") or {}).items():
-        if abs(_f(sz)) > 1e-12:
+        if abs(_f(sz)) > 1e-12 and str(c) not in latest_orphans:
             known.add(str(c))
     for c in latest_live.get("foreign_coins") or []:
         if c:
             known.add(str(c))
-    for od in latest_live.get("orders") or []:
-        if isinstance(od, dict) and od.get("coin"):
-            known.add(str(od["coin"]))
     mm_audit = data_root / "hl_mm_testnet" / "mm_audit.jsonl"
     if mm_audit.is_file():
         try:

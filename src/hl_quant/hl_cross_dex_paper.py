@@ -341,18 +341,13 @@ def run_cross_dex_paper_tick(
         fund_pnl = hl_fund_pnl + oth_fund_pnl
         cum_hl_fund = float(pos.get("cum_hl_funding_usd", 0.0) or 0.0) + hl_fund_pnl
         cum_oth_fund = float(pos.get("cum_other_funding_usd", 0.0) or 0.0) + oth_fund_pnl
-        # Cross-margin venue pool check (50% sleeve capital on HL, 50% on counterparty DEX, 2.5% MMR)
-        venue_init_m = max(notional, float(state.get("starting_capital_usd", cfg.starting_capital_usd)) * cfg.venue_margin_share)
         hl_upnl = hl_sgn * hl_qty * (h.mark_px - entry_hl)
         oth_upnl = oth_sgn * oth_qty * (oth.mark_px - entry_oth)
-        leg_mmr = 0.025
-        leg_liquidated = (
-            (venue_init_m + hl_upnl + cum_hl_fund) <= hl_notional * leg_mmr
-            or (venue_init_m + oth_upnl + cum_oth_fund) <= oth_notional * leg_mmr
-        )
 
         pos["other_dex"] = other_dex
-        pos["split_margin_leg_liquidated"] = bool(leg_liquidated)
+        pos["split_margin_leg_liquidated"] = False
+        pos["_tick_hl_upnl"] = hl_upnl
+        pos["_tick_oth_upnl"] = oth_upnl
         pos["cum_hl_funding_usd"] = round(cum_hl_fund, 4)
         pos["cum_other_funding_usd"] = round(cum_oth_fund, 4)
         pos["hl_qty"] = round(hl_qty, 8)
@@ -386,6 +381,81 @@ def run_cross_dex_paper_tick(
 
         tick_funding_usd += fund_pnl
         tick_basis_mtm_usd += basis_pnl
+
+    # Aggregate cross-margin pool solvency across ALL open pairs per venue (HL vs each counterparty DEX)
+    venue_relief_by_coin: dict[str, float] = {}
+    if positions:
+        leg_mmr = 0.025
+        post_mtm_eq_all = float(state.get("equity_usd", cfg.starting_capital_usd)) + tick_funding_usd + tick_basis_mtm_usd
+        open_net_pnl_sum = sum(float(p.get("net_pnl_usd", 0.0) or 0.0) for p in positions.values())
+        realized_sleeve_eq = max(
+            float(state.get("starting_capital_usd", cfg.starting_capital_usd)),
+            post_mtm_eq_all - open_net_pnl_sum,
+        )
+        hl_entry_sum = sum(float(p.get("leg_notional_usd", 0.0) or 0.0) for p in positions.values())
+        hl_pool_base = max(hl_entry_sum, realized_sleeve_eq * cfg.venue_margin_share)
+        hl_pnl_sum = 0.0
+        hl_maint_sum = 0.0
+        hl_losses: dict[str, float] = {}
+        oth_by_venue: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        for c_k, p_v in positions.items():
+            if "_tick_hl_upnl" not in p_v:
+                continue
+            hl_leg_pnl = float(p_v.pop("_tick_hl_upnl", 0.0)) + float(p_v.get("cum_hl_funding_usd", 0.0) or 0.0)
+            oth_leg_pnl = float(p_v.pop("_tick_oth_upnl", 0.0)) + float(p_v.get("cum_other_funding_usd", 0.0) or 0.0)
+            p_v["_hl_leg_pnl"] = hl_leg_pnl
+            p_v["_oth_leg_pnl"] = oth_leg_pnl
+            hl_pnl_sum += hl_leg_pnl
+            hl_maint_sum += float(p_v.get("hl_notional_usd", 0.0) or 0.0) * leg_mmr
+            if hl_leg_pnl < 0.0:
+                hl_losses[c_k] = -hl_leg_pnl
+            v_name = str(p_v.get("other_dex") or "lighter")
+            oth_by_venue.setdefault(v_name, []).append((c_k, p_v))
+
+        hl_pool_eq = hl_pool_base + hl_pnl_sum
+        if hl_maint_sum > 0.0 and hl_pool_eq <= hl_maint_sum:
+            for c_k, p_v in positions.items():
+                if "_hl_leg_pnl" in p_v:
+                    p_v["split_margin_leg_liquidated"] = True
+            hl_deficit = max(0.0, -hl_pool_eq)
+            if hl_deficit > 0.0:
+                loss_tot = sum(hl_losses.values())
+                for c_k, l_v in hl_losses.items():
+                    venue_relief_by_coin[c_k] = venue_relief_by_coin.get(c_k, 0.0) + (
+                        hl_deficit * (l_v / loss_tot) if loss_tot > 0 else 0.0
+                    )
+
+        oth_total_entry = sum(
+            float(p_v.get("leg_notional_usd", 0.0) or 0.0)
+            for pairs_v in oth_by_venue.values()
+            for _, p_v in pairs_v
+        )
+        oth_capital_budget = realized_sleeve_eq * max(0.0, 1.0 - cfg.venue_margin_share)
+        for v_name, pairs_v in oth_by_venue.items():
+            v_entry_sum = sum(float(p_v.get("leg_notional_usd", 0.0) or 0.0) for _, p_v in pairs_v)
+            v_share = (v_entry_sum / oth_total_entry) if oth_total_entry > 0.0 else 0.0
+            v_pool_base = max(v_entry_sum, oth_capital_budget * v_share)
+            v_pnl_sum = sum(float(p_v.get("_oth_leg_pnl", 0.0) or 0.0) for _, p_v in pairs_v)
+            v_maint_sum = sum(float(p_v.get("other_notional_usd", 0.0) or 0.0) * leg_mmr for _, p_v in pairs_v)
+            v_pool_eq = v_pool_base + v_pnl_sum
+            if v_maint_sum > 0.0 and v_pool_eq <= v_maint_sum:
+                v_losses = {
+                    c_k: -float(p_v.get("_oth_leg_pnl", 0.0) or 0.0)
+                    for c_k, p_v in pairs_v
+                    if float(p_v.get("_oth_leg_pnl", 0.0) or 0.0) < 0.0
+                }
+                for c_k, _ in pairs_v:
+                    positions[c_k]["split_margin_leg_liquidated"] = True
+                v_deficit = max(0.0, -v_pool_eq)
+                if v_deficit > 0.0 and v_losses:
+                    v_loss_tot = sum(v_losses.values())
+                    for c_k, l_v in v_losses.items():
+                        venue_relief_by_coin[c_k] = venue_relief_by_coin.get(c_k, 0.0) + (
+                            v_deficit * (l_v / v_loss_tot) if v_loss_tot > 0 else 0.0
+                        )
+        for p_v in positions.values():
+            p_v.pop("_hl_leg_pnl", None)
+            p_v.pop("_oth_leg_pnl", None)
 
     # 1b. Bounded NAV Sanity Guard (clamp anomalous single-tick MTM jump until >= 1h confirmation)
     prev_equity = float(state.get("equity_usd", cfg.starting_capital_usd))
@@ -544,16 +614,8 @@ def run_cross_dex_paper_tick(
                 l2_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 2.0)
             exit_cost_bps = cfg.hl_fee_bps + cfg.other_fee_bps(other_dex) + l2_slip
             exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
-            if exit_reason == "split_margin_leg_liquidation" and h and oth and hl_qty > 0 and oth_qty > 0:
-                init_m_liq = max(notional, float(state.get("starting_capital_usd", cfg.starting_capital_usd)) * cfg.venue_margin_share)
-                ent_hl = float(pos.get("entry_hl_px") or h.mark_px)
-                ent_oth = float(pos.get("entry_other_px") or pos.get("entry_lt_px") or oth.mark_px)
-                hl_sgn_l = float(pos["hl_sign"])
-                hl_upnl_l = hl_sgn_l * hl_qty * (h.mark_px - ent_hl)
-                oth_upnl_l = (-hl_sgn_l) * oth_qty * (oth.mark_px - ent_oth)
-                hl_def = max(0.0, -(init_m_liq + float(pos.get("cum_hl_funding_usd", 0.0)) + hl_upnl_l))
-                oth_def = max(0.0, -(init_m_liq + float(pos.get("cum_other_funding_usd", 0.0)) + oth_upnl_l))
-                relief = hl_def + oth_def
+            if exit_reason == "split_margin_leg_liquidation":
+                relief = float(venue_relief_by_coin.get(coin, 0.0) or 0.0)
                 if relief > 0.0:
                     tick_basis_mtm_usd += relief
                     pos["cum_basis_mtm_usd"] = round(float(pos.get("cum_basis_mtm_usd", 0.0)) + relief, 4)

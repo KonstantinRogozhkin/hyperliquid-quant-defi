@@ -517,3 +517,230 @@ def test_api_non_ascii_headers_stateless_siwe_flood_arb_cache_and_sentinels(
         "run_hl_hip3_paper_tick.py",
     ):
         assert ran_scripts.index(upstream_script) < idx_auto
+
+
+def test_codex_pr81_review_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant import hl_cross_dex_paper as cdp
+    from hl_quant import hl_stat_arb_paper as sap
+    from hl_quant.live_desk import AuthError, MAX_ACTIVE_NONCES
+
+    # 1. Held ETH position with 0 orders placed in execute_rebalance_cycle stays tracked in reconciliation!
+    rec_root = tmp_path / "rec_held"
+    rec_root.mkdir(parents=True)
+    acct_held = ex.AccountSnapshot(
+        equity_usd=10_000.0,
+        free_margin_usd=8_000.0,
+        positions_sz={"ETH": 1.0},
+        position_notional_usd={"ETH": 2_000.0},
+        open_orders=[],
+        observed_at_ms=1_796_000_000_000,
+    )
+    meta_eth = {"ETH": ex.AssetSpec("ETH", sz_decimals=4, max_leverage=25)}
+    bbo_eth = {"ETH": (1999.5, 2000.5, 1_796_000_000_000)}
+    live_summary = ex.execute_rebalance_cycle(
+        acct_held,
+        {"ETH": 0.20},
+        meta_eth,
+        bbo_eth,
+        ex.DryRunAdapter(),
+        limits=ex.RiskLimits(),
+        audit_log_path=rec_root / "hl_testnet_audit.jsonl",
+        now_ms=1_796_000_000_000,
+    )
+    assert live_summary["placed_count"] == 0
+    assert live_summary["positions_sz"] == {"ETH": 1.0}
+    # Simulate live mode tag in audit log with 0 orders
+    audit_obj = json.loads((rec_root / "hl_testnet_audit.jsonl").read_text(encoding="utf-8").strip())
+    audit_obj["mode"] = "testnet_live"
+    (rec_root / "hl_testnet_audit.jsonl").write_text(json.dumps(audit_obj) + "\n", encoding="utf-8")
+    (rec_root / "hl_testnet_risk").mkdir(parents=True)
+    (rec_root / "hl_testnet_risk" / "latest.json").write_text(
+        json.dumps({"equity_usd": 10_000.0, "per_coin": [{"coin": "ETH", "szi": 1.0, "mark_px": 2000.0, "notional_usd": 2000.0}]}),
+        encoding="utf-8",
+    )
+    ch_eth = {
+        "marginSummary": {"accountValue": "10000"},
+        "assetPositions": [{"position": {"coin": "ETH", "szi": "1.0", "positionValue": "2000", "entryPx": "2000"}}],
+    }
+    rep_held = rec.run_reconciliation_tick(data_root=rec_root, now_ms=1_796_000_060_000, clearinghouse_state=ch_eth)
+    assert rep_held["ok"] is True and rep_held["breaches"] == []
+
+    # 2. Cross-DEX aggregate venue pool: offsetting pairs on HL stay solvent without false liquidation/relief
+    cd_dir = tmp_path / "cd_pool"
+    cd_dir.mkdir(parents=True)
+    cd_cfg = cdp.CrossDexPaperConfig(starting_capital_usd=20_000.0, slot_notional_usd=5_000.0, max_tick_nav_jump_pct=0.0)
+    (cd_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 20_000.0,
+                "equity_usd": 20_000.0,
+                "cum_funding_usd": 0.0,
+                "cum_basis_mtm_usd": 0.0,
+                "cum_costs_usd": 0.0,
+                "last_tick_ms": 1_796_000_000_000,
+                "positions": {
+                    "BTC": {
+                        "coin": "BTC",
+                        "raw_hl_symbol": "BTC",
+                        "other_dex": "lighter",
+                        "direction": "Short HL / Long Lighter",
+                        "hl_sign": -1.0,
+                        "leg_notional_usd": 5_000.0,
+                        "hl_qty": 1.0,
+                        "other_qty": 1.0,
+                        "entry_hl_px": 5_000.0,
+                        "entry_other_px": 5_000.0,
+                        "last_hl_px": 5_000.0,
+                        "last_other_px": 5_000.0,
+                        "last_accrual_ms": 1_796_000_000_000,
+                        "hours_held": 4.0,
+                        "cum_cost_usd": 0.0,
+                        "cum_funding_usd": 0.0,
+                        "cum_basis_mtm_usd": 0.0,
+                    },
+                    "ETH": {
+                        "coin": "ETH",
+                        "raw_hl_symbol": "ETH",
+                        "other_dex": "lighter",
+                        "direction": "Long HL / Short Lighter",
+                        "hl_sign": 1.0,
+                        "leg_notional_usd": 5_000.0,
+                        "hl_qty": 1.0,
+                        "other_qty": 1.0,
+                        "entry_hl_px": 5_000.0,
+                        "entry_other_px": 5_000.0,
+                        "last_hl_px": 5_000.0,
+                        "last_other_px": 5_000.0,
+                        "last_accrual_ms": 1_796_000_000_000,
+                        "hours_held": 4.0,
+                        "cum_cost_usd": 0.0,
+                        "cum_funding_usd": 0.0,
+                        "cum_basis_mtm_usd": 0.0,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Both BTC & ETH triple to 15,000: BTC loses -$10k on HL (+10k on Lighter), ETH gains +$10k on HL (-$10k on Lighter) -> both pools stay at $10k!
+    hl_m = {
+        "BTC": cds.DexMarketQuote("hyperliquid", "BTC", "BTC", 15_000.0, 0.0003, 262.8, 50e6, 80e6, 0.5),
+        "ETH": cds.DexMarketQuote("hyperliquid", "ETH", "ETH", 15_000.0, -0.0003, -262.8, 50e6, 80e6, 0.5),
+    }
+    lt_m = {
+        "BTC": cds.DexMarketQuote("lighter", "BTC", "BTC", 15_000.0, 0.0, 0.0, 50e6, 80e6, 0.5),
+        "ETH": cds.DexMarketQuote("lighter", "ETH", "ETH", 15_000.0, 0.0, 0.0, 50e6, 80e6, 0.5),
+    }
+    res_cd = cdp.run_cross_dex_paper_tick(
+        None,
+        state_dir=cd_dir,
+        cfg=cd_cfg,
+        now_ms=1_796_000_000_000 + 3_600_000,
+        hl_quotes=hl_m,
+        lighter_quotes=lt_m,
+        book_fetcher=lambda _v, _s: ([(14_999.0, 100.0)], [(15_001.0, 100.0)]),
+    )
+    assert set(res_cd["state"]["positions"].keys()) == {"BTC", "ETH"}
+
+    # 3. SIWE replay cache rejects unauthorized wallets before recording nonce and fails closed at capacity
+    w_admin = Account.create()
+    w_other = Account.create()
+    monkeypatch.setenv("HL_ADMIN_WALLETS", w_admin.address)
+    mgr = SiweAuthManager(secret="codex-pr81-replay-test-secret-32b!")
+    ch_other = mgr.issue_nonce(domain="hl.example.com", uri="https://hl.example.com", now_s=1_700_000_000.0)
+    msg_other = "\n".join(
+        [
+            "hl.example.com wants you to sign in with your Ethereum account:",
+            w_other.address,
+            "",
+            "Sign in.",
+            "",
+            f"URI: {ch_other['uri']}",
+            "Version: 1",
+            "Chain ID: 1",
+            f"Nonce: {ch_other['nonce']}",
+            f"Issued At: {ch_other['issued_at']}",
+            f"Expiration Time: {ch_other['expiration_time']}",
+        ]
+    )
+    sig_other = Account.sign_message(encode_defunct(text=msg_other), private_key=w_other.key).signature.hex()
+    with pytest.raises(AuthError) as exc_403:
+        mgr.verify_siwe_and_mint_session(
+            address=w_other.address,
+            message=msg_other,
+            signature=f"0x{sig_other}" if not sig_other.startswith("0x") else sig_other,
+            expected_domain="hl.example.com",
+            now_s=1_700_000_010.0,
+        )
+    assert exc_403.value.status_code == 403
+    assert len(mgr._used_nonces) == 0  # Non-admin wallet did NOT pollute _used_nonces!
+
+    for idx in range(max(MAX_ACTIVE_NONCES, 4096)):
+        mgr._used_nonces[f"u{idx}"] = 1_700_000_250.0
+    ch_adm = mgr.issue_nonce(domain="hl.example.com", uri="https://hl.example.com", now_s=1_700_000_000.0)
+    msg_adm = msg_other.replace(w_other.address, w_admin.address).replace(ch_other["nonce"], ch_adm["nonce"])
+    sig_adm = Account.sign_message(encode_defunct(text=msg_adm), private_key=w_admin.key).signature.hex()
+    with pytest.raises(AuthError) as exc_429:
+        mgr.verify_siwe_and_mint_session(
+            address=w_admin.address,
+            message=msg_adm,
+            signature=f"0x{sig_adm}" if not sig_adm.startswith("0x") else sig_adm,
+            expected_domain="hl.example.com",
+            now_s=1_700_000_010.0,
+        )
+    assert exc_429.value.status_code == 429
+    assert "u0" in mgr._used_nonces  # Oldest unexpired consumed nonce was NEVER evicted!
+
+    # 4. Stat-Arb maintenance margin nets shared coin exposures across pairs (Long SOL in P1 + Short SOL in P2 -> 0 SOL MMR)
+    sa_dir = tmp_path / "sa_net_mmr"
+    sa_dir.mkdir(parents=True)
+    # Equity = $700: un-netted 4 legs ($40,000 * 2.5% = $1,000) would falsely liquidate; netted 2 legs ($20,000 * 2.5% = $500) stays solvent!
+    (sa_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 700.0,
+                "free_cash_usd": 300.0,
+                "last_tick_ms": 1_796_000_000_000,
+                "positions": {
+                    "SOL/SUI": {
+                        "pair": "SOL/SUI",
+                        "coin_a": "SOL",
+                        "coin_b": "SUI",
+                        "sign_a": 1.0,
+                        "notional_a_usd": 10_000.0,
+                        "notional_b_usd": 10_000.0,
+                        "margin_locked_usd": 200.0,
+                        "last_px_a": 150.0,
+                        "last_px_b": 2.0,
+                        "last_accrual_ms": 1_796_000_000_000,
+                        "hours_held": 1.0,
+                    },
+                    "HYPE/SOL": {
+                        "pair": "HYPE/SOL",
+                        "coin_a": "HYPE",
+                        "coin_b": "SOL",
+                        "sign_a": 1.0,
+                        "notional_a_usd": 10_000.0,
+                        "notional_b_usd": 10_000.0,
+                        "margin_locked_usd": 200.0,
+                        "last_px_a": 50.0,
+                        "last_px_b": 150.0,
+                        "last_accrual_ms": 1_796_000_000_000,
+                        "hours_held": 1.0,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    sa_res = sap.run_stat_arb_paper_tick(
+        None,
+        state_dir=sa_dir,
+        cfg=sap.StatArbPaperConfig(max_tick_nav_jump_pct=0.0),
+        now_ms=1_796_000_000_000 + 3_600_000,
+        pairs=(),
+        live_marks={"SOL": 150.0, "SUI": 2.0, "HYPE": 50.0},
+        funding_rates_h={},
+    )
+    assert set(sa_res["state"]["positions"].keys()) == {"SOL/SUI", "HYPE/SOL"}
