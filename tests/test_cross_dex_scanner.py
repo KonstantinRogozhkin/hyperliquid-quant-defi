@@ -94,3 +94,41 @@ def test_cross_dex_v2_l2_depth_vwap_and_lighter_extended_parsing():
     assert lq["BTC"].funding_rate_h == pytest.approx(0.0001)  # 0.0008 / 8h
     assert eq["BTC"].funding_rate_h == pytest.approx(0.00002)
     assert eq["BTC"].spread_bps == pytest.approx(5.0 / 60007.5 * 1e4, abs=0.05)
+
+
+def test_normalize_coin_and_new_quote_fields():
+    assert cds._normalize_coin("1000PEPE") == "kPEPE"
+    assert cds._normalize_coin("1000000MOG") == "1000000MOG"
+    assert cds._normalize_coin("10000SATS") == "10000SATS"
+    assert cds._normalize_coin("SHIB1000") == "kSHIB"
+    assert cds._normalize_coin("KPEPE") == "kPEPE"
+
+    hl_payload = [
+        {"universe": [{"name": "BTC", "isDelisted": False}]},
+        [{"markPx": "60000", "oraclePx": "59950", "funding": "0.0001", "openInterest": "1000", "dayNtlVlm": "50000000"}],
+    ]
+    ext_payload = {
+        "data": [
+            {"name": "BTC-USD", "type": "PERPETUAL", "status": "ACTIVE", "active": True, "marketStats": {"markPrice": "60000", "fundingRate": "0.00002", "dailyVolume": "1000000", "openInterest": "500000"}},
+            {"name": "DEAD-USD", "type": "PERPETUAL", "status": "DELISTED", "active": True, "marketStats": {"markPrice": "10", "fundingRate": "0.001", "dailyVolume": "1000000", "openInterest": "500000"}},
+            {"name": "INACT-USD", "type": "PERPETUAL", "status": "ACTIVE", "active": False, "marketStats": {"markPrice": "10", "fundingRate": "0.001", "dailyVolume": "1000000", "openInterest": "500000"}},
+        ]
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        u = str(req.url)
+        if "hyperliquid" in u:
+            return httpx.Response(200, json=hl_payload)
+        if "extended" in u:
+            return httpx.Response(200, json=ext_payload)
+        return httpx.Response(200, json={})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        hl_q = cds.fetch_hyperliquid_quotes(client)
+        ext_q = cds.fetch_extended_quotes(client)
+
+    assert hl_q["BTC"].oracle_px == pytest.approx(59950.0)
+    assert hl_q["BTC"].funding_interval_h == 1.0
+    assert isinstance(hl_q["BTC"].next_funding_ms, int) and hl_q["BTC"].next_funding_ms > 0
+    assert list(ext_q.keys()) == ["BTC"]
+    assert ext_q["BTC"].funding_interval_h == 1.0

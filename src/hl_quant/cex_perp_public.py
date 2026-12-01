@@ -13,6 +13,7 @@ panel can join them:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import threading
 import time
 from typing import Any, Callable, Iterable
 
@@ -587,31 +588,68 @@ def _parse_book_levels(
     return out
 
 
+_BINANCE_FUNDING_INFO_LOCK = threading.Lock()
+_BINANCE_FUNDING_INFO_CACHE: dict[Any, tuple[float, dict[str, float]]] = {}
+_BINANCE_FUNDING_INFO_TTL_S = 1800.0
+
+
 def fetch_binance_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQuote]:
     """Fetch zero-key live USD-M perpetual quotes & 1h-normalized funding from Binance Futures."""
     prem_r = client.get(f"{BINANCE_FAPI}/fapi/v1/premiumIndex")
     prem_r.raise_for_status()
     prem_rows = prem_r.json() if isinstance(prem_r.json(), list) else []
-    interval_map: dict[str, float] = {}
-    try:
-        fi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/fundingInfo")
-        if fi_r.status_code == 200 and isinstance(fi_r.json(), list):
-            for row in fi_r.json():
-                if isinstance(row, dict) and row.get("symbol"):
-                    iv = _pos_float(row.get("fundingIntervalHours"))
-                    if iv > 0.0:
-                        interval_map[str(row["symbol"])] = iv
-    except Exception:
-        pass
+
+    transport = getattr(client, "_transport", None)
+    cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+    now_mono = time.monotonic()
+    with _BINANCE_FUNDING_INFO_LOCK:
+        cached_ts, cached_map = _BINANCE_FUNDING_INFO_CACHE.get(cache_key, (0.0, {}))
+        cache_fresh = bool(cached_map) and (now_mono - cached_ts) < _BINANCE_FUNDING_INFO_TTL_S
+        interval_map: dict[str, float] = dict(cached_map)
+    if not cache_fresh:
+        try:
+            fi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/fundingInfo")
+            if fi_r.status_code == 200 and isinstance(fi_r.json(), list):
+                fresh_map: dict[str, float] = {}
+                for row in fi_r.json():
+                    if isinstance(row, dict) and row.get("symbol"):
+                        iv = _pos_float(row.get("fundingIntervalHours"))
+                        if iv > 0.0:
+                            fresh_map[str(row["symbol"])] = iv
+                if fresh_map:
+                    interval_map = fresh_map
+                    with _BINANCE_FUNDING_INFO_LOCK:
+                        if len(_BINANCE_FUNDING_INFO_CACHE) > 64 and cache_key not in _BINANCE_FUNDING_INFO_CACHE:
+                            _BINANCE_FUNDING_INFO_CACHE.clear()
+                        _BINANCE_FUNDING_INFO_CACHE[cache_key] = (now_mono, dict(fresh_map))
+        except Exception:
+            pass
+
     vol_map: dict[str, float] = {}
+    vol_ok = False
     try:
         t24_r = client.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr")
         if t24_r.status_code == 200 and isinstance(t24_r.json(), list):
+            vol_ok = True
             for row in t24_r.json():
                 if isinstance(row, dict) and row.get("symbol"):
                     vol_map[str(row["symbol"])] = _pos_float(row.get("quoteVolume"))
     except Exception:
         pass
+
+    bbo_map: dict[str, float] = {}
+    try:
+        bt_r = client.get(f"{BINANCE_FAPI}/fapi/v1/ticker/bookTicker")
+        if bt_r.status_code == 200 and isinstance(bt_r.json(), list):
+            for row in bt_r.json():
+                if isinstance(row, dict) and row.get("symbol"):
+                    bid = _pos_float(row.get("bidPrice"))
+                    ask = _pos_float(row.get("askPrice"))
+                    if bid > 0.0 and ask >= bid:
+                        bbo_map[str(row["symbol"])] = (ask - bid) / (0.5 * (ask + bid)) * 1e4
+    except Exception:
+        pass
+
     out: dict[str, cds.DexMarketQuote] = {}
     for item in prem_rows:
         if not isinstance(item, dict):
@@ -635,6 +673,7 @@ def fetch_binance_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQu
         except (TypeError, ValueError):
             rate_raw = 0.0
         rate_h = rate_raw / interval_h
+        next_ms = int(_pos_float(item.get("nextFundingTime"))) or None
         out[coin] = cds.DexMarketQuote(
             dex="binance",
             coin=coin,
@@ -644,7 +683,10 @@ def fetch_binance_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQu
             funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
             day_vol_usd=vol_map.get(raw_sym, 0.0),
             oi_usd=0.0,
-            spread_bps=None,
+            spread_bps=bbo_map.get(raw_sym),
+            funding_interval_h=interval_h,
+            next_funding_ms=next_ms,
+            vol_missing=not vol_ok,
         )
     return out
 
@@ -688,6 +730,7 @@ def fetch_bybit_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQuot
         bid = _pos_float(item.get("bid1Price"))
         ask = _pos_float(item.get("ask1Price"))
         sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+        next_ms = int(_pos_float(item.get("nextFundingTime"))) or None
         out[coin] = cds.DexMarketQuote(
             dex="bybit",
             coin=coin,
@@ -698,6 +741,8 @@ def fetch_bybit_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQuot
             day_vol_usd=_pos_float(item.get("turnover24h")),
             oi_usd=_pos_float(item.get("openInterestValue")),
             spread_bps=sp_bps,
+            funding_interval_h=interval_h,
+            next_funding_ms=next_ms,
         )
     return out
 
@@ -785,17 +830,48 @@ def fetch_okx_live_quotes(
 
     held_candidates.sort(key=lambda x: -x[3])
     other_candidates.sort(key=lambda x: -x[3])
-    selected = held_candidates + other_candidates[: max(1, int(max_funding_requests))]
+
+    funding_by_inst: dict[str, dict[str, Any]] = {}
+    try:
+        bulk_r = client.get(f"{OKX_API}/api/v5/public/funding-rate", params={"instId": "ANY"})
+        if bulk_r.status_code == 200:
+            for row in _okx_data(bulk_r.json(), "funding-rate"):
+                if isinstance(row, dict) and row.get("instId"):
+                    funding_by_inst[str(row["instId"])] = row
+    except Exception:
+        funding_by_inst = {}
+
+    oi_ccy_by_inst: dict[str, float] = {}
+    try:
+        oi_r = client.get(f"{OKX_API}/api/v5/public/open-interest", params={"instType": "SWAP"})
+        if oi_r.status_code == 200:
+            for row in _okx_data(oi_r.json(), "open-interest"):
+                if isinstance(row, dict) and row.get("instId"):
+                    oi_ccy = _pos_float(row.get("oiCcy"))
+                    if oi_ccy > 0.0:
+                        oi_ccy_by_inst[str(row["instId"])] = oi_ccy
+    except Exception:
+        oi_ccy_by_inst = {}
+
+    if funding_by_inst:
+        selected = held_candidates + other_candidates
+    else:
+        selected = held_candidates + other_candidates[: max(1, int(max_funding_requests))]
+
     out: dict[str, cds.DexMarketQuote] = {}
     for coin, inst_id, item, vol_usd in selected:
-        try:
-            fr_r = client.get(f"{OKX_API}/api/v5/public/funding-rate", params={"instId": inst_id})
-            fr_rows = _okx_data(fr_r.json(), "funding-rate") if fr_r.status_code == 200 else []
-        except Exception:
-            fr_rows = []
-        if not fr_rows or not isinstance(fr_rows[0], dict):
-            continue
-        f_row = fr_rows[0]
+        f_row = funding_by_inst.get(inst_id)
+        if f_row is None:
+            if funding_by_inst:
+                continue
+            try:
+                fr_r = client.get(f"{OKX_API}/api/v5/public/funding-rate", params={"instId": inst_id})
+                fr_rows = _okx_data(fr_r.json(), "funding-rate") if fr_r.status_code == 200 else []
+            except Exception:
+                fr_rows = []
+            if not fr_rows or not isinstance(fr_rows[0], dict):
+                continue
+            f_row = fr_rows[0]
         try:
             rate_raw = float(f_row.get("fundingRate") or 0.0)
         except (TypeError, ValueError):
@@ -809,6 +885,9 @@ def fetch_okx_live_quotes(
         ask = _pos_float(item.get("askPx")) * scale
         mark = 0.5 * (bid + ask) if (bid > 0.0 and ask >= bid) else _pos_float(item.get("last")) * scale
         sp_bps = ((ask - bid) / mark * 1e4) if (bid > 0.0 and ask >= bid and mark > 0.0) else None
+        oi_ccy = oi_ccy_by_inst.get(inst_id, 0.0)
+        oi_usd = (oi_ccy * mark / scale) if (oi_ccy > 0.0 and scale > 0.0) else 0.0
+        next_ms = int(n_ts) if n_ts > 0.0 else (int(f_ts) if f_ts > 0.0 else None)
         out[coin] = cds.DexMarketQuote(
             dex="okx",
             coin=coin,
@@ -817,8 +896,10 @@ def fetch_okx_live_quotes(
             funding_rate_h=rate_h,
             funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
             day_vol_usd=vol_usd,
-            oi_usd=0.0,
+            oi_usd=oi_usd,
             spread_bps=sp_bps,
+            funding_interval_h=interval_h,
+            next_funding_ms=next_ms,
         )
     return out
 

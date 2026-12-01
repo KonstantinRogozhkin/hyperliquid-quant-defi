@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import math
+import time
 from typing import Any
 
 import httpx
@@ -41,6 +42,10 @@ class DexMarketQuote:
     day_vol_usd: float
     oi_usd: float
     spread_bps: float | None
+    oracle_px: float | None = None
+    funding_interval_h: float | None = None
+    next_funding_ms: int | None = None
+    vol_missing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -77,8 +82,10 @@ def _normalize_coin(raw_base: str) -> str:
     if len(raw) > 1 and raw[0] == "k" and raw[1:] == raw[1:].upper() and any(ch.isalpha() for ch in raw[1:]):
         return "k" + raw[1:].upper()
     s = raw.upper()
-    if s.startswith("1000") and len(s) > 4:
+    if s.startswith("1000") and len(s) > 4 and not s[4].isdigit():
         return "k" + s[4:]
+    if s.endswith("1000") and len(s) > 4 and s[:-4] in K_PREFIX_BASES:
+        return "k" + s[:-4]
     if s.startswith("K") and s[1:] in K_PREFIX_BASES:
         return "k" + s[1:]
     return s
@@ -126,6 +133,9 @@ def fetch_hyperliquid_quotes(
             day_vol_usd=vol_usd,
             oi_usd=oi_usd,
             spread_bps=sp_bps,
+            oracle_px=_f(ctx.get("oraclePx")) or None,
+            funding_interval_h=1.0,
+            next_funding_ms=((int(time.time()) // 3600) + 1) * 3_600_000,
         )
     return out
 
@@ -157,6 +167,7 @@ def fetch_dydx_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
             day_vol_usd=vol_usd,
             oi_usd=oi_usd,
             spread_bps=None,
+            funding_interval_h=1.0,
         )
     return out
 
@@ -194,6 +205,7 @@ def fetch_paradex_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
             day_vol_usd=vol_usd,
             oi_usd=oi_usd,
             spread_bps=sp_bps,
+            funding_interval_h=interval_h,
         )
     return out
 
@@ -255,6 +267,7 @@ def fetch_lighter_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
             day_vol_usd=vol_usd,
             oi_usd=oi_usd,
             spread_bps=sp_bps,
+            funding_interval_h=1.0,
         )
     return out
 
@@ -267,6 +280,8 @@ def fetch_extended_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
     out: dict[str, DexMarketQuote] = {}
     for item in rows:
         if not isinstance(item, dict) or item.get("type") != "PERPETUAL":
+            continue
+        if item.get("status") not in (None, "ACTIVE") or item.get("active") is False:
             continue
         name = str(item.get("name") or "")
         if not name.endswith("-USD"):
@@ -291,6 +306,7 @@ def fetch_extended_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
             day_vol_usd=vol_usd,
             oi_usd=oi_usd,
             spread_bps=sp_bps,
+            funding_interval_h=1.0,
         )
     return out
 

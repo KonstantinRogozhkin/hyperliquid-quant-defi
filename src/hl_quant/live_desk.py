@@ -18,6 +18,7 @@ Implements the zero-idle-load ("Golden Middle") live desk backend:
 from __future__ import annotations
 
 import base64
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -78,13 +79,13 @@ VENUE_TYPES: dict[str, str] = {
 
 # Round-trip two-leg cost assumption (bps): HL passive ALO (1.5 bps) + counter-venue taker + rebalance drag
 LIVE_ARB_RT_COST_BPS: dict[str, float] = {
-    "binance": 14.0,
-    "bybit": 14.0,
-    "okx": 14.0,
-    "lighter": 9.0,
-    "extended": 13.0,
-    "paradex": 15.0,
-    "dydx": 15.0,
+    "binance": 15.0,
+    "bybit": 15.0,
+    "okx": 15.0,
+    "lighter": 11.0,
+    "extended": 15.0,
+    "paradex": 17.0,
+    "dydx": 17.0,
 }
 
 
@@ -578,6 +579,9 @@ class LiveDeskService:
         self._client_lock = threading.Lock()
         self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[float, Any]] = {}
+        self._venue_cache: dict[str, tuple[float, dict[str, cds.DexMarketQuote]]] = {}
+        self._spread_history: dict[tuple[str, str], deque[tuple[bool, float]]] = {}
+        self._history_lock = threading.Lock()
         self._arb_deadline_s = max(0.2, float(arb_deadline_s))
         self._inflight_lock = threading.RLock()
         self._inflight_venues: dict[str, Future[dict[str, cds.DexMarketQuote]]] = {}
@@ -1045,11 +1049,161 @@ class LiveDeskService:
             self._cache_put(cache_key, result, now_mono)
         return result
 
+    def _record_spread_tick(self, coin: str, venue_key: str, short_hl: bool, abs_apr: float) -> tuple[int, float]:
+        key = (coin, venue_key)
+        with self._history_lock:
+            dq = self._spread_history.get(key)
+            if dq is None:
+                if len(self._spread_history) >= 2000:
+                    oldest_key = next(iter(self._spread_history))
+                    self._spread_history.pop(oldest_key, None)
+                dq = deque(maxlen=30)
+                self._spread_history[key] = dq
+            dq.append((short_hl, abs_apr))
+            streak = 0
+            for prev_short, prev_apr in reversed(dq):
+                if prev_short == short_hl and prev_apr >= 10.0:
+                    streak += 1
+                else:
+                    break
+            avg_apr = round(sum(item[1] for item in dq) / len(dq), 2)
+        return streak, avg_apr
+
+    def _build_arb_row(
+        self,
+        *,
+        coin: str,
+        q_a: cds.DexMarketQuote,
+        q_b: cds.DexMarketQuote,
+        leg_a_venue: str,
+        leg_a_label: str,
+        leg_a_type: str,
+        leg_b_venue: str,
+        leg_b_label: str,
+        leg_b_type: str,
+        venue_key: str,
+        venue_label: str,
+        venue_type: str,
+        rt_cost_bps: float,
+    ) -> dict[str, Any]:
+        diff_apr = q_a.funding_apr_pct - q_b.funding_apr_pct
+        abs_apr = abs(diff_apr)
+        short_a = diff_apr >= 0.0
+        if short_a:
+            direction = f"Short {leg_a_label} / Long {leg_b_label}"
+            favorable_basis_bps = (q_a.mark_px - q_b.mark_px) / q_b.mark_px * 1e4
+        else:
+            direction = f"Long {leg_a_label} / Short {leg_b_label}"
+            favorable_basis_bps = (q_b.mark_px - q_a.mark_px) / q_a.mark_px * 1e4
+
+        hourly_spread_bps = abs(q_a.funding_rate_h - q_b.funding_rate_h) * 1e4
+        be_h = (rt_cost_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else None
+
+        hl_oracle_dev_bps = (
+            round((q_a.mark_px - q_a.oracle_px) / q_a.oracle_px * 1e4, 2)
+            if (q_a.oracle_px is not None and q_a.oracle_px > 0.0)
+            else None
+        )
+        est_bbo_slip_bps = (
+            round(0.5 * (q_a.spread_bps or 0.0) + 0.5 * (q_b.spread_bps or 0.0), 2)
+            if (q_a.spread_bps is not None or q_b.spread_bps is not None)
+            else None
+        )
+        eff_be_raw = (
+            (rt_cost_bps + (est_bbo_slip_bps or 0.0) + max(0.0, -favorable_basis_bps)) / hourly_spread_bps
+            if hourly_spread_bps > 1e-9
+            else None
+        )
+        effective_breakeven_hours = round(eff_be_raw, 1) if (eff_be_raw is not None and eff_be_raw < 9999.0) else None
+
+        risk_flags: list[str] = []
+        if favorable_basis_bps < -25.0:
+            risk_flags.append("ADVERSE_BASIS")
+        if hl_oracle_dev_bps is not None and abs(hl_oracle_dev_bps) > 50.0:
+            risk_flags.append("ORACLE_DECOUPLING")
+        if (q_a.oi_usd > 0.0 and q_a.oi_usd < 500_000.0) or (q_b.oi_usd > 0.0 and q_b.oi_usd < 500_000.0):
+            risk_flags.append("LOW_OI")
+        if (q_b.funding_interval_h or 1.0) >= 4.0 and abs_apr >= 100.0:
+            risk_flags.append("INTERVAL_MISMATCH")
+        if (est_bbo_slip_bps or 0.0) > 15.0:
+            risk_flags.append("WIDE_BBO")
+
+        score = 100
+        if "ADVERSE_BASIS" in risk_flags:
+            score -= 35
+        if "ORACLE_DECOUPLING" in risk_flags:
+            score -= 30
+        if "LOW_OI" in risk_flags:
+            score -= 20
+        if "INTERVAL_MISMATCH" in risk_flags:
+            score -= 10
+        if "WIDE_BBO" in risk_flags:
+            score -= 15
+        if effective_breakeven_hours is None or effective_breakeven_hours > 24.0:
+            score -= 10
+        quality_score = max(0, min(100, score))
+        if quality_score >= 80:
+            quality_grade = "A"
+        elif quality_score >= 60:
+            quality_grade = "B"
+        elif quality_score >= 40:
+            quality_grade = "C"
+        else:
+            quality_grade = "D"
+
+        streak_ticks, avg_spread_apr_pct = self._record_spread_tick(coin, venue_key, short_a, abs_apr)
+
+        return {
+            "coin": coin,
+            "venue": venue_key,
+            "venue_label": venue_label,
+            "venue_type": venue_type,
+            "leg_a_venue": leg_a_venue,
+            "leg_a_label": leg_a_label,
+            "leg_a_type": leg_a_type,
+            "leg_b_venue": leg_b_venue,
+            "leg_b_label": leg_b_label,
+            "leg_b_type": leg_b_type,
+            "direction": direction,
+            "short_hl": short_a,
+            "hl_mark_px": q_a.mark_px,
+            "venue_mark_px": q_b.mark_px,
+            "favorable_basis_bps": round(favorable_basis_bps, 2),
+            "hl_apr_pct": round(q_a.funding_apr_pct, 2),
+            "venue_apr_pct": round(q_b.funding_apr_pct, 2),
+            "spread_apr_pct": round(abs_apr, 2),
+            "rt_cost_bps": rt_cost_bps,
+            "breakeven_hours": round(be_h, 1) if (be_h is not None and be_h < 9999.0) else None,
+            "effective_breakeven_hours": effective_breakeven_hours,
+            "hl_oracle_dev_bps": hl_oracle_dev_bps,
+            "est_bbo_slip_bps": est_bbo_slip_bps,
+            "hl_funding_interval_h": q_a.funding_interval_h,
+            "venue_funding_interval_h": q_b.funding_interval_h,
+            "next_venue_funding_ms": q_b.next_funding_ms,
+            "risk_flags": risk_flags,
+            "quality_score": quality_score,
+            "quality_grade": quality_grade,
+            "streak_ticks": streak_ticks,
+            "avg_spread_apr_pct": avg_spread_apr_pct,
+            "hl_vol_m": round(q_a.day_vol_usd / 1e6, 2),
+            "venue_vol_m": round(q_b.day_vol_usd / 1e6, 2),
+            "hl_oi_m": round(q_a.oi_usd / 1e6, 2),
+            "venue_oi_m": round(q_b.oi_usd / 1e6, 2),
+            "_hl_vol_usd": float(q_a.day_vol_usd),
+            "_venue_vol_usd": float(q_b.day_vol_usd),
+            "_leg_a_vol_missing": bool(q_a.vol_missing),
+            "_venue_vol_missing": bool(q_b.vol_missing),
+            "_hl_oi_usd": float(q_a.oi_usd),
+            "_venue_oi_usd": float(q_b.oi_usd),
+        }
+
     def get_live_arb_spreads(
         self,
         *,
         min_day_vol_usd: float = 250_000.0,
+        min_oi_usd: float = 0.0,
         limit: int = 80,
+        include_cross_venue: bool = False,
         force: bool = False,
         now_s: float | None = None,
     ) -> dict[str, Any]:
@@ -1058,16 +1212,25 @@ class LiveDeskService:
         eff_ttl = min(2.0, ttl_s) if force else ttl_s
         now_mono = time.monotonic()
         vol_floor = max(0.0, float(min_day_vol_usd))
+        oi_floor = max(0.0, float(min_oi_usd))
         lim_n = max(1, int(limit))
-        cache_key = "arb_spreads:all"
+        cache_key = f"arb_spreads:{'cross' if include_cross_venue else 'hl'}"
 
         def _filter_and_slice(all_rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-            filtered = [
-                {k: v for k, v in r.items() if not k.startswith("_")}
-                for r in all_rows
-                if float(r.get("_hl_vol_usd", 0.0)) >= vol_floor
-                and (float(r.get("_venue_vol_usd", 0.0)) <= 0.0 or float(r.get("_venue_vol_usd", 0.0)) >= vol_floor * 0.4)
-            ]
+            filtered: list[dict[str, Any]] = []
+            for r in all_rows:
+                if not bool(r.get("_leg_a_vol_missing", False)) and float(r.get("_hl_vol_usd", 0.0)) < vol_floor:
+                    continue
+                if not bool(r.get("_venue_vol_missing", False)) and float(r.get("_venue_vol_usd", 0.0)) < vol_floor * 0.4:
+                    continue
+                if oi_floor > 0.0:
+                    hl_oi = float(r.get("_hl_oi_usd", 0.0))
+                    ven_oi = float(r.get("_venue_oi_usd", 0.0))
+                    if hl_oi > 0.0 and hl_oi < oi_floor:
+                        continue
+                    if ven_oi > 0.0 and ven_oi < oi_floor * 0.4:
+                        continue
+                filtered.append({k: v for k, v in r.items() if not k.startswith("_")})
             return filtered[:lim_n], len(filtered)
 
         ok, cached, age_s = self._cache_get(cache_key, eff_ttl, now_mono)
@@ -1082,6 +1245,7 @@ class LiveDeskService:
                 "hl_markets_count": cached["hl_markets_count"],
                 "venues_ok": cached["venues_ok"],
                 "venues_failed": cached["venues_failed"],
+                "venues_stale": cached.get("venues_stale", {}),
                 "total_candidates": tot_cands,
                 "rows": rows_sliced,
                 "count": len(rows_sliced),
@@ -1094,7 +1258,7 @@ class LiveDeskService:
             "hyperliquid": cds.fetch_hyperliquid_quotes,
             "binance": cex.fetch_binance_live_quotes,
             "bybit": cex.fetch_bybit_live_quotes,
-            "okx": lambda c: cex.fetch_okx_live_quotes(c, max_funding_requests=6),
+            "okx": cex.fetch_okx_live_quotes,
             "lighter": cds.fetch_lighter_quotes,
             "extended": cds.fetch_extended_quotes,
             "dydx": cds.fetch_dydx_quotes,
@@ -1104,6 +1268,7 @@ class LiveDeskService:
         quotes_by_venue: dict[str, dict[str, cds.DexMarketQuote]] = {}
         venues_ok: list[str] = []
         venues_failed: dict[str, str] = {}
+        venues_stale: dict[str, float] = {}
 
         # Deduplicate per-venue in-flight futures so stalled upstream venues cannot pile up across polls.
         future_map: dict[Future[dict[str, cds.DexMarketQuote]], str] = {}
@@ -1125,32 +1290,47 @@ class LiveDeskService:
                 future_map[fut] = v_name
 
         done_futs, not_done_futs = wait(future_map.keys(), timeout=self._arb_deadline_s)
+        failed_reasons: dict[str, str] = {}
         for fut in done_futs:
             v_name = future_map[fut]
             try:
                 q_map = fut.result()
-                quotes_by_venue[v_name] = q_map or {}
                 if q_map:
+                    quotes_by_venue[v_name] = q_map
                     venues_ok.append(v_name)
+                    with self._cache_lock:
+                        self._venue_cache[v_name] = (now_mono, q_map)
                 else:
-                    venues_failed[v_name] = "empty_response"
+                    failed_reasons[v_name] = "empty_response"
             except Exception as exc:
-                quotes_by_venue[v_name] = {}
-                venues_failed[v_name] = type(exc).__name__
+                failed_reasons[v_name] = type(exc).__name__
 
         for fut in not_done_futs:
             v_name = future_map[fut]
+            failed_reasons[v_name] = "TimeoutError"
+
+        for v_name, err_name in failed_reasons.items():
+            with self._cache_lock:
+                stale_hit = self._venue_cache.get(v_name)
+            if stale_hit is not None:
+                stale_ts, stale_quotes = stale_hit
+                stale_age = max(0.0, now_mono - stale_ts)
+                if stale_age <= 30.0 and stale_quotes:
+                    quotes_by_venue[v_name] = stale_quotes
+                    venues_stale[v_name] = round(stale_age, 1)
+                    continue
             quotes_by_venue[v_name] = {}
-            venues_failed[v_name] = "TimeoutError"
+            venues_failed[v_name] = err_name
 
         hl_quotes = quotes_by_venue.get("hyperliquid") or {}
         all_rows: list[dict[str, Any]] = []
+        venue_order = ("binance", "bybit", "okx", "lighter", "extended", "dydx", "paradex")
 
-        for venue in ("binance", "bybit", "okx", "lighter", "extended", "dydx", "paradex"):
+        for venue in venue_order:
             other_quotes = quotes_by_venue.get(venue) or {}
             if not other_quotes or not hl_quotes:
                 continue
-            rt_cost_bps = LIVE_ARB_RT_COST_BPS.get(venue, 14.0)
+            rt_cost_bps = LIVE_ARB_RT_COST_BPS.get(venue, 15.0)
             v_label = VENUE_LABELS.get(venue, venue)
             v_type = VENUE_TYPES.get(venue, "DEX")
 
@@ -1162,44 +1342,64 @@ class LiveDeskService:
                 # Guard against symbol collisions (e.g. different tokens sharing a ticker)
                 if abs(math.log(h.mark_px / o.mark_px)) > 0.05:
                     continue
-
-                diff_apr = h.funding_apr_pct - o.funding_apr_pct
-                abs_apr = abs(diff_apr)
-                short_hl = diff_apr >= 0.0
-                if short_hl:
-                    direction = f"Short HL / Long {v_label}"
-                    favorable_basis_bps = (h.mark_px - o.mark_px) / o.mark_px * 1e4
-                else:
-                    direction = f"Long HL / Short {v_label}"
-                    favorable_basis_bps = (o.mark_px - h.mark_px) / h.mark_px * 1e4
-
-                hourly_spread_bps = abs(h.funding_rate_h - o.funding_rate_h) * 1e4
-                be_h = (rt_cost_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else None
-
                 all_rows.append(
-                    {
-                        "coin": coin,
-                        "venue": venue,
-                        "venue_label": v_label,
-                        "venue_type": v_type,
-                        "direction": direction,
-                        "short_hl": short_hl,
-                        "hl_mark_px": h.mark_px,
-                        "venue_mark_px": o.mark_px,
-                        "favorable_basis_bps": round(favorable_basis_bps, 2),
-                        "hl_apr_pct": round(h.funding_apr_pct, 2),
-                        "venue_apr_pct": round(o.funding_apr_pct, 2),
-                        "spread_apr_pct": round(abs_apr, 2),
-                        "rt_cost_bps": rt_cost_bps,
-                        "breakeven_hours": round(be_h, 1) if (be_h is not None and be_h < 9999.0) else None,
-                        "hl_vol_m": round(h.day_vol_usd / 1e6, 2),
-                        "venue_vol_m": round(o.day_vol_usd / 1e6, 2),
-                        "hl_oi_m": round(h.oi_usd / 1e6, 2),
-                        "venue_oi_m": round(o.oi_usd / 1e6, 2),
-                        "_hl_vol_usd": float(h.day_vol_usd),
-                        "_venue_vol_usd": float(o.day_vol_usd),
-                    }
+                    self._build_arb_row(
+                        coin=coin,
+                        q_a=h,
+                        q_b=o,
+                        leg_a_venue="hyperliquid",
+                        leg_a_label="HL",
+                        leg_a_type="DEX",
+                        leg_b_venue=venue,
+                        leg_b_label=v_label,
+                        leg_b_type=v_type,
+                        venue_key=venue,
+                        venue_label=v_label,
+                        venue_type=v_type,
+                        rt_cost_bps=rt_cost_bps,
+                    )
                 )
+
+        if include_cross_venue:
+            for idx, v1 in enumerate(venue_order):
+                q1_map = quotes_by_venue.get(v1) or {}
+                if not q1_map:
+                    continue
+                l1 = VENUE_LABELS.get(v1, v1)
+                t1 = VENUE_TYPES.get(v1, "DEX")
+                for v2 in venue_order[idx + 1 :]:
+                    q2_map = quotes_by_venue.get(v2) or {}
+                    if not q2_map:
+                        continue
+                    l2 = VENUE_LABELS.get(v2, v2)
+                    t2 = VENUE_TYPES.get(v2, "DEX")
+                    rt_cost = max(LIVE_ARB_RT_COST_BPS.get(v1, 15.0), LIVE_ARB_RT_COST_BPS.get(v2, 15.0))
+                    for coin in set(q1_map.keys()) & set(q2_map.keys()):
+                        q1 = q1_map[coin]
+                        q2 = q2_map[coin]
+                        if q1.mark_px <= 0 or q2.mark_px <= 0:
+                            continue
+                        if abs(math.log(q1.mark_px / q2.mark_px)) > 0.05:
+                            continue
+                        if abs(q1.funding_apr_pct - q2.funding_apr_pct) < 15.0:
+                            continue
+                        all_rows.append(
+                            self._build_arb_row(
+                                coin=coin,
+                                q_a=q1,
+                                q_b=q2,
+                                leg_a_venue=v1,
+                                leg_a_label=l1,
+                                leg_a_type=t1,
+                                leg_b_venue=v2,
+                                leg_b_label=l2,
+                                leg_b_type=t2,
+                                venue_key=f"{v1}:{v2}",
+                                venue_label=f"{l1} ↔ {l2}",
+                                venue_type=f"{t1}×{t2}",
+                                rt_cost_bps=rt_cost,
+                            )
+                        )
 
         all_rows.sort(key=lambda r: (-float(r["spread_apr_pct"]), -float(r["favorable_basis_bps"])))
         cache_payload: dict[str, Any] = {
@@ -1208,6 +1408,7 @@ class LiveDeskService:
             "hl_markets_count": len(hl_quotes),
             "venues_ok": sorted(venues_ok),
             "venues_failed": venues_failed,
+            "venues_stale": venues_stale,
             "_all_rows": all_rows,
         }
         if hl_quotes:
@@ -1222,7 +1423,136 @@ class LiveDeskService:
             "hl_markets_count": cache_payload["hl_markets_count"],
             "venues_ok": cache_payload["venues_ok"],
             "venues_failed": cache_payload["venues_failed"],
+            "venues_stale": cache_payload["venues_stale"],
             "total_candidates": tot_cands,
             "rows": sliced,
             "count": len(sliced),
         }
+
+    def get_live_arb_depth(
+        self,
+        coin: str,
+        venue: str,
+        *,
+        clip_usd: float = 10_000.0,
+        short_hl: bool = True,
+        now_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Fetch L2 orderbooks for HL and target venue and evaluate multi-clip executable basis (2s TTL)."""
+        now_mono = time.monotonic()
+        clean_coin = str(coin).strip()
+        clean_venue = str(venue).strip().lower()
+        eff_clip = round(float(clip_usd), 2)
+        cache_key = f"arb_depth:{clean_coin}:{clean_venue}:{eff_clip}:{int(bool(short_hl))}"
+        ok, cached, _ = self._cache_get(cache_key, 2.0, now_mono)
+        if ok and isinstance(cached, dict):
+            return cached
+
+        client = self._client()
+        venue_fetchers: dict[str, Callable[[httpx.Client], dict[str, cds.DexMarketQuote]]] = {
+            "hyperliquid": cds.fetch_hyperliquid_quotes,
+            "binance": cex.fetch_binance_live_quotes,
+            "bybit": cex.fetch_bybit_live_quotes,
+            "okx": cex.fetch_okx_live_quotes,
+            "lighter": cds.fetch_lighter_quotes,
+            "extended": cds.fetch_extended_quotes,
+            "dydx": cds.fetch_dydx_quotes,
+            "paradex": cds.fetch_paradex_quotes,
+        }
+        if clean_venue not in venue_fetchers or clean_venue == "hyperliquid":
+            raise ValueError(f"Unsupported venue for depth check: {clean_venue}")
+
+        def _get_venue_quotes(v_name: str) -> dict[str, cds.DexMarketQuote]:
+            with self._cache_lock:
+                hit = self._venue_cache.get(v_name)
+            if hit is not None and (now_mono - hit[0]) <= 30.0 and hit[1]:
+                return hit[1]
+            q_map = venue_fetchers[v_name](client) or {}
+            if q_map:
+                with self._cache_lock:
+                    self._venue_cache[v_name] = (now_mono, q_map)
+            return q_map
+
+        hl_quotes = _get_venue_quotes("hyperliquid")
+        oth_quotes = _get_venue_quotes(clean_venue)
+        hl_q = hl_quotes.get(clean_coin)
+        oth_q = oth_quotes.get(clean_coin)
+        if hl_q is None or oth_q is None:
+            raise ValueError(f"Market {clean_coin} not found on hyperliquid and {clean_venue}")
+
+        def _fetch_oth_book() -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+            if clean_venue in ("binance", "bybit", "okx"):
+                return cex.fetch_cex_l2_book(client, clean_venue, oth_q.raw_symbol, hl_coin=clean_coin)
+            return cds.fetch_dex_l2_book(client, clean_venue, oth_q.raw_symbol)
+
+        fut_hl = self._pool.submit(cds.fetch_dex_l2_book, client, "hyperliquid", hl_q.raw_symbol)
+        fut_oth = self._pool.submit(_fetch_oth_book)
+        hl_bids, hl_asks = fut_hl.result(timeout=self._arb_deadline_s)
+        oth_bids, oth_asks = fut_oth.result(timeout=self._arb_deadline_s)
+
+        book_mid_basis_bps = cds.compute_book_mid_basis_bps(
+            hl_bids, hl_asks, oth_bids, oth_asks, short_hl=bool(short_hl)
+        )
+        if short_hl:
+            mark_basis_bps = round((hl_q.mark_px - oth_q.mark_px) / oth_q.mark_px * 1e4, 2)
+        else:
+            mark_basis_bps = round((oth_q.mark_px - hl_q.mark_px) / hl_q.mark_px * 1e4, 2)
+
+        hl_spread_apr = round(hl_q.funding_apr_pct, 2)
+        ven_spread_apr = round(oth_q.funding_apr_pct, 2)
+        spread_apr = round(abs(hl_q.funding_apr_pct - oth_q.funding_apr_pct), 2)
+        hourly_spread_bps = abs(hl_q.funding_rate_h - oth_q.funding_rate_h) * 1e4
+        taker_rt_bps = LIVE_ARB_RT_COST_BPS.get(clean_venue, 15.0)
+        maker_rt_bps = round(max(0.0, taker_rt_bps - 4.0), 2)
+
+        clip_sizes = sorted({5_000.0, eff_clip, 25_000.0, 50_000.0})
+        clips: list[dict[str, Any]] = []
+        for c_usd in clip_sizes:
+            exec_bps, l2_slip_bps, full_fill_ok = cds.compute_executable_cross_dex_entry_bps(
+                hl_bids,
+                hl_asks,
+                oth_bids,
+                oth_asks,
+                short_hl=bool(short_hl),
+                clip_usd=c_usd,
+            )
+            credited_bps = round(cds.credited_entry_basis_bps(exec_bps, mark_basis_bps), 2)
+            if hourly_spread_bps > 1e-9:
+                mk_h = max(0.0, maker_rt_bps - credited_bps) / hourly_spread_bps
+                tk_h = max(0.0, taker_rt_bps - credited_bps) / hourly_spread_bps
+                net_payback_maker_h = round(mk_h, 1) if mk_h < 9999.0 else None
+                net_payback_taker_h = round(tk_h, 1) if tk_h < 9999.0 else None
+            else:
+                net_payback_maker_h = None
+                net_payback_taker_h = None
+            clips.append(
+                {
+                    "clip_usd": c_usd,
+                    "exec_basis_bps": exec_bps,
+                    "l2_slip_bps": l2_slip_bps,
+                    "full_fill_ok": full_fill_ok,
+                    "credited_basis_bps": credited_bps,
+                    "net_payback_maker_h": net_payback_maker_h,
+                    "net_payback_taker_h": net_payback_taker_h,
+                }
+            )
+
+        wall_now = float(now_s if now_s is not None else time.time())
+        result = {
+            "coin": clean_coin,
+            "venue": clean_venue,
+            "venue_label": VENUE_LABELS.get(clean_venue, clean_venue),
+            "short_hl": bool(short_hl),
+            "clip_usd": eff_clip,
+            "observed_at_utc": _fmt_utc_sec(wall_now),
+            "book_mid_basis_bps": book_mid_basis_bps,
+            "mark_basis_bps": mark_basis_bps,
+            "hl_spread_apr_pct": hl_spread_apr,
+            "venue_spread_apr_pct": ven_spread_apr,
+            "spread_apr_pct": spread_apr,
+            "maker_rt_bps": maker_rt_bps,
+            "taker_rt_bps": taker_rt_bps,
+            "clips": clips,
+        }
+        self._cache_put(cache_key, result, now_mono)
+        return result

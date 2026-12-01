@@ -2,6 +2,9 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { MarketRadarWorkspace } from "../components/MarketRadarWorkspace";
+import { LangProvider } from "../i18n";
+import type { OverviewPayload } from "../types";
 
 const TEST_WALLET = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
 
@@ -543,5 +546,428 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     expect(within(dialog).getByRole("button", { name: "Performance" })).toHaveClass("tab-active");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("Upgraded Market Scanner & MarketRadarWorkspace", () => {
+  it("requests limit=500, renders risk trap & venue status badges, filters traps/best-per-coin, and opens L2 Depth Simulator", async () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+
+      if (url.includes("/api/v1/overview")) {
+        return new Response(
+          JSON.stringify({
+            generated_at_utc: "2026-11-30 17:30 UTC",
+            build_info: { service: "hl-backend", sha: "cd925848", built_at: "2026-11-30T17:00:00Z" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/build-info.json") || url.includes("/api/v1/analytics")) {
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      if (url.includes("/api/v1/live/arb-spreads")) {
+        return new Response(
+          JSON.stringify({
+            observed_at_utc: "2026-11-30 17:30:05 UTC",
+            observed_at_ms: 1795887005000,
+            cache_hit: false,
+            cache_age_s: 0,
+            cache_ttl_s: 4,
+            hl_markets_count: 150,
+            venues_ok: ["hyperliquid", "binance", "bybit", "lighter"],
+            venues_failed: { okx: "timeout" },
+            venues_stale: { bitget: 45 },
+            total_candidates: 3,
+            count: 3,
+            rows: [
+              {
+                coin: "SOL",
+                venue: "bybit",
+                venue_label: "Bybit",
+                venue_type: "CEX",
+                direction: "Short HL / Long Bybit",
+                short_hl: true,
+                hl_mark_px: 200.0,
+                venue_mark_px: 199.5,
+                favorable_basis_bps: 25.0,
+                hl_apr_pct: 65.0,
+                venue_apr_pct: 10.0,
+                spread_apr_pct: 55.0,
+                rt_cost_bps: 14.0,
+                breakeven_hours: 2.2,
+                hl_vol_m: 120.0,
+                venue_vol_m: 400.0,
+                hl_oi_m: 80.0,
+                venue_oi_m: 200.0,
+                risk_flags: [],
+              },
+              {
+                coin: "SOL",
+                venue: "lighter",
+                venue_label: "Lighter",
+                venue_type: "DEX",
+                direction: "Short HL / Long Lighter",
+                short_hl: true,
+                hl_mark_px: 200.0,
+                venue_mark_px: 199.8,
+                favorable_basis_bps: 10.0,
+                hl_apr_pct: 40.0,
+                venue_apr_pct: 10.0,
+                spread_apr_pct: 30.0,
+                rt_cost_bps: 9.0,
+                breakeven_hours: 2.6,
+                hl_vol_m: 120.0,
+                venue_vol_m: 15.0,
+                hl_oi_m: 80.0,
+                venue_oi_m: 10.0,
+                risk_flags: ["ADVERSE_BASIS"],
+              },
+              {
+                coin: "DOGE",
+                venue: "binance",
+                venue_label: "Binance",
+                venue_type: "CEX",
+                direction: "Long HL / Short Binance",
+                short_hl: false,
+                hl_mark_px: 0.4,
+                venue_mark_px: 0.41,
+                favorable_basis_bps: -35.0,
+                hl_apr_pct: 5.0,
+                venue_apr_pct: 50.0,
+                spread_apr_pct: 45.0,
+                rt_cost_bps: 14.0,
+                breakeven_hours: 2.7,
+                hl_vol_m: 90.0,
+                venue_vol_m: 500.0,
+                hl_oi_m: 60.0,
+                venue_oi_m: 300.0,
+                risk_flags: ["ORACLE_DECOUPLING"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/live/arb-depth")) {
+        return new Response(
+          JSON.stringify({
+            observed_at_utc: "2026-11-30 17:30:06 UTC",
+            coin: "SOL",
+            venue: "bybit",
+            direction: "Short HL / Long Bybit",
+            short_hl: true,
+            clip_usd: 10000,
+            book_mid_basis_bps: 22.5,
+            maker_rt_bps: 3.5,
+            taker_rt_bps: 14.0,
+            clips: [
+              {
+                clip_usd: 10000,
+                exec_basis_bps: 17.0,
+                l2_slip_bps: 4.0,
+                full_fill_ok: true,
+                net_payback_maker_h: 1.5,
+                net_payback_taker_h: 3.1,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/Updated:/i);
+
+    await user.click(screen.getByRole("tab", { name: /Market Radar/i }));
+    const spreadsSection = await screen.findByTestId("live-arb-spreads-section");
+    expect(await within(spreadsSection).findByText("DOGE")).toBeInTheDocument();
+
+    // Verify limit=500 was requested
+    expect(requestedUrls.some((u) => u.includes("/api/v1/live/arb-spreads") && u.includes("limit=500"))).toBe(true);
+
+    // Venue failed & stale badges
+    expect(within(spreadsSection).getByText("Failed: okx")).toBeInTheDocument();
+    expect(within(spreadsSection).getByText(/Stale: bitget/i)).toBeInTheDocument();
+
+    // Risk trap badges
+    expect(within(spreadsSection).getByText("⚠️ Basis")).toBeInTheDocument();
+    expect(within(spreadsSection).getByText("⚠️ Oracle")).toBeInTheDocument();
+
+    // Hide traps filter hides ADVERSE_BASIS (Lighter SOL) and ORACLE_DECOUPLING (DOGE)
+    await user.click(within(spreadsSection).getByLabelText("Hide traps"));
+    expect(within(spreadsSection).queryByText("DOGE")).not.toBeInTheDocument();
+    expect(within(spreadsSection).queryByText("⚠️ Basis")).not.toBeInTheDocument();
+    expect(within(spreadsSection).getByText("SOL")).toBeInTheDocument();
+
+    // Uncheck Hide traps -> DOGE returns, then toggle Best per coin -> deduplicates SOL
+    await user.click(within(spreadsSection).getByLabelText("Hide traps"));
+    expect(within(spreadsSection).getByText("DOGE")).toBeInTheDocument();
+    await user.click(within(spreadsSection).getByLabelText("Best per coin"));
+    expect(within(spreadsSection).getAllByText("SOL")).toHaveLength(1);
+
+    // Click SOL row -> opens L2 Depth Simulator
+    await user.click(within(spreadsSection).getByText("SOL"));
+    const drawer = await screen.findByTestId("arb-depth-drawer");
+    expect(within(drawer).getByText(/L2 Orderbook Depth Simulator: SOL/i)).toBeInTheDocument();
+    expect(requestedUrls.some((u) => u.includes("/api/v1/live/arb-depth"))).toBe(true);
+  });
+
+  it("renders RU payback unit (ч) in Market Scanner", async () => {
+    window.localStorage.setItem("hl_desk_lang", "ru");
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/overview")) {
+        return new Response(
+          JSON.stringify({
+            generated_at_utc: "2026-11-30 17:30 UTC",
+            build_info: { service: "hl-backend", sha: "cd925848", built_at: "2026-11-30T17:00:00Z" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/build-info.json") || url.includes("/api/v1/analytics")) {
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      if (url.includes("/api/v1/live/arb-spreads")) {
+        return new Response(
+          JSON.stringify({
+            observed_at_utc: "2026-11-30 17:30:05 UTC",
+            observed_at_ms: 1795887005000,
+            cache_hit: false,
+            cache_age_s: 0,
+            cache_ttl_s: 4,
+            hl_markets_count: 150,
+            venues_ok: ["hyperliquid", "binance"],
+            venues_failed: {},
+            total_candidates: 1,
+            count: 1,
+            rows: [
+              {
+                coin: "ETH",
+                venue: "binance",
+                venue_label: "Binance",
+                venue_type: "CEX",
+                direction: "Long HL / Short Binance",
+                short_hl: false,
+                hl_mark_px: 3000.0,
+                venue_mark_px: 3002.0,
+                favorable_basis_bps: 6.6,
+                hl_apr_pct: 5.0,
+                venue_apr_pct: 30.0,
+                spread_apr_pct: 25.0,
+                rt_cost_bps: 14.0,
+                breakeven_hours: 4.9,
+                hl_vol_m: 310.0,
+                venue_vol_m: 980.0,
+                hl_oi_m: 410.0,
+                venue_oi_m: 1200.0,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("tab", { name: /Сканер рынка/i }));
+    const spreadsSection = await screen.findByTestId("live-arb-spreads-section");
+    expect(await within(spreadsSection).findByText("ETH")).toBeInTheDocument();
+    expect(within(spreadsSection).getByText("~4.9ч")).toBeInTheDocument();
+  });
+
+  it("upgrades MarketRadarWorkspace: actionable topBoros, HIP-3 Live L2 Opps, Spot+Perp card, freshness pills, and H4/H5 humanSignals", async () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+
+    const overview: OverviewPayload = {
+      generated_at_utc: "2026-11-30 17:30 UTC",
+      artifact_freshness: {
+        hip3: { exists: true, path: "hip3.json", updated_at_utc: "2026-11-30 17:20 UTC", age_minutes: 10, is_stale: false },
+        boros: { exists: true, path: "boros.json", updated_at_utc: "2026-11-30 16:00 UTC", age_minutes: 90, is_stale: true },
+        cross_dex_scan: { exists: true, path: "dex.json", updated_at_utc: "2026-11-30 17:25 UTC", age_minutes: 5, is_stale: false },
+        onchain_events: { exists: true, path: "onchain.json", updated_at_utc: "2026-11-30 17:28 UTC", age_minutes: 2, is_stale: false },
+      },
+      hip3: {
+        observed_at_ms: 1795887000000,
+        ny_session: "NY_OPEN",
+        builders_discovered: 3,
+        active_markets_count: 12,
+        total_hip3_day_vol_usd: 5000000,
+        cross_builder_opps: [
+          {
+            base_symbol: "NVDA",
+            short_symbol: "xyz:NVDA",
+            long_symbol: "flx:NVDA",
+            spread_apr_pct: 42.5,
+            net_apr_split_margin_pct: 21.2,
+            oracle_divergence_bps: 18.0,
+            oracle_risk_warning: true,
+            both_growth_mode: true,
+            l2_slip_5k_bps: 3.2,
+            payback_hours_5k: 4.5,
+            min_growth_lock_days_left: 14,
+          },
+        ],
+      },
+      boros: {
+        active_markets_count: 2,
+        hl_and_spread_count: 2,
+        markets: [
+          {
+            market_id: 101,
+            name: "THIN-NO-LIQ",
+            symbol: "THIN-HL",
+            underlying: "ETH",
+            is_spread_market: false,
+            days_to_maturity: 30,
+            best_bid_apr_pct: 99.0,
+            best_ask_apr_pct: 101.0,
+            floating_apr_pct: 12.0,
+            fixed_minus_float_bid_pct: 87.0,
+            recommended_action: "Monitor",
+            is_actionable: false,
+          },
+          {
+            market_id: 102,
+            name: "BTC-HL-DEC",
+            symbol: "BTC-HL",
+            underlying: "BTC",
+            is_spread_market: false,
+            days_to_maturity: 45,
+            best_bid_apr_pct: 18.5,
+            best_ask_apr_pct: 19.0,
+            floating_apr_pct: 11.0,
+            fixed_minus_float_bid_pct: 7.5,
+            recommended_action: "Short Perp + Short Boros",
+            is_actionable: true,
+          },
+        ],
+      },
+      spot_perp_scan: {
+        observed_at_utc: "2026-11-30 17:25 UTC",
+        hlp_apr_pct: 8.5,
+        hlp_tvl_usd: 300000000,
+        clip_usd: 10000,
+        opportunities: [
+          {
+            base_symbol: "HYPE",
+            spot_pair: "HYPE/USDC",
+            spot_token: "HYPE",
+            asset_tier: "large",
+            is_proxy_hedge: false,
+            spot_day_vol_usd: 15000000,
+            funding_apr_pct: 28.4,
+            net_deposit_apr_pct: 14.2,
+            exec_basis_bps: 4.5,
+            mark_basis_bps: 6.0,
+            entry_l2_slip_bps: 2.0,
+            payback_hours: 3.5,
+            boros_fixed_apr_pct: null,
+            eligible: true,
+            reject_reason: "",
+          },
+        ],
+      },
+      onchain_events: {
+        observed_at_utc: "2026-11-30 17:28 UTC",
+        hlp_tvl_usd: 300000000,
+        any_alert: true,
+        active_alert_keys: ["H5: SOL", "H4: PRJX"],
+        h2_events: [
+          {
+            coin: "BTC",
+            mark_px: 95000,
+            total_0_5_usd: 12000000,
+            long_0_5_usd: 8000000,
+            short_0_5_usd: 4000000,
+            total_0_10_usd: 25000000,
+            nearest_wall_pct: 2.4,
+            cascade_bias: "downside_cascade",
+            alert: false,
+          },
+        ],
+        h5_events: [
+          {
+            coin: "SOL",
+            hlp_side: "HLP_LONG",
+            hlp_net_usd: 4500000,
+            hlp_tvl_share_pct: 1.5,
+            vaults_holding: 2,
+            alert: true,
+          },
+        ],
+        h4_events: [
+          {
+            dex: "PRJX",
+            pool: "WHYPE/USDT0",
+            peg_adjusted_spread_bps: 28.0,
+            net_arb_bps: 18.5,
+            slippage_25k_bps: 4.0,
+            virtual_depth_usd: 500000,
+            alert: true,
+          },
+        ],
+        h6_events: [],
+      },
+    };
+
+    const user = userEvent.setup();
+    render(
+      <LangProvider>
+        <MarketRadarWorkspace data={overview} proMode />
+      </LangProvider>,
+    );
+
+    // Switch to Subtab 2: Equities & Fixed Yield
+    await user.click(screen.getByRole("button", { name: /Equities & Fixed Yield/i }));
+
+    // Freshness pills on Subtab 2
+    const yieldPills = screen.getByTestId("yield-freshness-pills");
+    expect(within(yieldPills).getByText("HIP-3: 10m")).toBeInTheDocument();
+    expect(within(yieldPills).getByText("Boros: 90m")).toHaveClass("pill-warn");
+
+    // topBoros KPI skips THIN-NO-LIQ (is_actionable: false) and shows BTC-HL-DEC
+    expect(screen.getByText("BTC-HL-DEC +18.5%")).toBeInTheDocument();
+    expect(screen.queryByText("THIN-NO-LIQ +99.0%")).not.toBeInTheDocument();
+
+    // Boros table badges: Actionable & Thin
+    expect(screen.getByText("Actionable")).toBeInTheDocument();
+    expect(screen.getByText("Thin")).toBeInTheDocument();
+
+    // HIP-3 Live L2 Opps toggle & NY_OPEN badge
+    expect(screen.getByText("NY_OPEN")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Live L2 Opps" }));
+    expect(screen.getByText("NVDA")).toBeInTheDocument();
+    expect(screen.getByText("xyz:NVDA / flx:NVDA")).toBeInTheDocument();
+    expect(screen.getByText("Oracle Risk")).toBeInTheDocument();
+
+    // Spot + Perp Carry Scanner card
+    const spCard = screen.getByTestId("spot-perp-scanner-card");
+    expect(within(spCard).getByText("HYPE/USDC")).toBeInTheDocument();
+    expect(within(spCard).getByText("ELIGIBLE")).toBeInTheDocument();
+
+    // Switch to Subtab 3: Market Signals & Whales
+    await user.click(screen.getByRole("button", { name: /Market Signals & Whales/i }));
+    const signalsPills = screen.getByTestId("signals-freshness-pills");
+    expect(within(signalsPills).getByText("On-chain: 2m")).toBeInTheDocument();
+
+    // humanSignals surfaces H5 and H4 alerts
+    expect(screen.getByText(/HLP Inventory Skew: SOL/i)).toBeInTheDocument();
+    expect(screen.getByText(/HyperEVM Arbitrage Dislocation: WHYPE\/USDT0/i)).toBeInTheDocument();
+
+    // H2 live table shows Long / Short (0-5%) breakdown
+    expect(screen.getByText("$8.00M")).toBeInTheDocument();
+    expect(screen.getByText("$4.00M")).toBeInTheDocument();
   });
 });

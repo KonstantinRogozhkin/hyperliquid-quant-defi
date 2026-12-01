@@ -548,3 +548,108 @@ def test_review_fixes_port_origin_degraded_feeds_token_fees_and_stalled_venue(
         assert okx_starts["count"] == 1
     finally:
         release_stall.set()
+
+
+def test_live_arb_upgrades_risk_flags_stale_cache_cross_venue_and_depth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    hl_map = {
+        "RISKY": cds.DexMarketQuote(
+            "hyperliquid",
+            "RISKY",
+            "RISKY",
+            100.0,
+            0.0002,
+            175.2,
+            10_000_000.0,
+            200_000.0,
+            20.0,
+            oracle_px=99.0,  # +101 bps oracle decoupling
+            funding_interval_h=1.0,
+        ),
+        "ZERO": cds.DexMarketQuote("hyperliquid", "ZERO", "ZERO", 10.0, 0.0001, 87.6, 5_000_000.0, 2_000_000.0, 1.0),
+        "NOMISS": cds.DexMarketQuote("hyperliquid", "NOMISS", "NOMISS", 50.0, 0.0001, 87.6, 5_000_000.0, 2_000_000.0, 1.0),
+    }
+    binance_map = {
+        "RISKY": cds.DexMarketQuote(
+            "binance",
+            "RISKY",
+            "RISKYUSDT",
+            100.4,  # -39.84 bps adverse basis when short HL
+            0.00001,
+            8.76,
+            20_000_000.0,
+            300_000.0,
+            16.0,
+            funding_interval_h=8.0,
+        ),
+        # day_vol_usd == 0.0 with vol_missing=False must be filtered out when min_day_vol_usd > 0
+        "ZERO": cds.DexMarketQuote("binance", "ZERO", "ZEROUSDT", 10.0, 0.0, 0.0, 0.0, 1_000_000.0, 1.0, vol_missing=False),
+        # day_vol_usd == 0.0 with vol_missing=True must pass volume filter
+        "NOMISS": cds.DexMarketQuote("binance", "NOMISS", "NOMISSUSDT", 50.0, 0.0, 0.0, 0.0, 1_000_000.0, 1.0, vol_missing=True),
+    }
+    bybit_map = {
+        "NOMISS": cds.DexMarketQuote("bybit", "NOMISS", "NOMISSUSDT", 50.0, -0.0001, -87.6, 8_000_000.0, 4_000_000.0, 1.0, funding_interval_h=8.0),
+    }
+
+    bin_fail = {"fail": False}
+
+    def fetch_bin(_c: Any) -> dict[str, cds.DexMarketQuote]:
+        if bin_fail["fail"]:
+            raise RuntimeError("boom")
+        return binance_map
+
+    monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda _c: hl_map)
+    monkeypatch.setattr("hl_quant.cex_perp_public.fetch_binance_live_quotes", fetch_bin)
+    monkeypatch.setattr("hl_quant.cex_perp_public.fetch_bybit_live_quotes", lambda _c: bybit_map)
+    monkeypatch.setattr("hl_quant.cex_perp_public.fetch_okx_live_quotes", lambda _c, **_kw: {})
+    monkeypatch.setattr(cds, "fetch_lighter_quotes", lambda _c: {})
+    monkeypatch.setattr(cds, "fetch_extended_quotes", lambda _c: {})
+    monkeypatch.setattr(cds, "fetch_dydx_quotes", lambda _c: {})
+    monkeypatch.setattr(cds, "fetch_paradex_quotes", lambda _c: {})
+
+    svc = LiveDeskService(http_client=httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={}))))
+    app = create_app(data_root=tmp_path, live_service=svc)
+    client = TestClient(app)
+
+    r1 = client.get("/api/v1/live/arb-spreads?min_day_vol_usd=250000&limit=500")
+    assert r1.status_code == 200
+    b1 = r1.json()
+    coins = [row["coin"] for row in b1["rows"]]
+    assert "ZERO" not in coins
+    assert "NOMISS" in coins
+    risky = next(row for row in b1["rows"] if row["coin"] == "RISKY")
+    assert set(risky["risk_flags"]) == {"ADVERSE_BASIS", "ORACLE_DECOUPLING", "LOW_OI", "INTERVAL_MISMATCH", "WIDE_BBO"}
+    assert risky["quality_score"] == 0
+    assert risky["quality_grade"] == "D"
+    assert risky["streak_ticks"] == 1
+    assert risky["leg_a_venue"] == "hyperliquid"
+    assert risky["leg_b_venue"] == "binance"
+
+    # Second fresh tick increments streak_ticks, and stale-while-revalidate reuses binance
+    bin_fail["fail"] = True
+    svc._cache.clear()
+    r2 = client.get("/api/v1/live/arb-spreads?min_day_vol_usd=250000&force=true")
+    assert r2.status_code == 200
+    b2 = r2.json()
+    assert "binance" in b2["venues_stale"]
+    assert "binance" not in b2["venues_failed"]
+    risky2 = next(row for row in b2["rows"] if row["coin"] == "RISKY")
+    assert risky2["streak_ticks"] == 2
+
+    # include_cross_venue=true returns binance:bybit pair
+    r_cross = client.get("/api/v1/live/arb-spreads?min_day_vol_usd=250000&include_cross_venue=true")
+    assert r_cross.status_code == 200
+    assert any(row["venue"] == "binance:bybit" for row in r_cross.json()["rows"])
+
+    # Depth endpoint validation & clip evaluation
+    assert client.get("/api/v1/live/arb-depth?coin=BAD!COIN&venue=binance").status_code == 422
+    assert client.get("/api/v1/live/arb-depth?coin=RISKY&venue=unknown").status_code == 422
+
+    monkeypatch.setattr(cds, "fetch_dex_l2_book", lambda _c, _d, _s: ([(100.0, 1000.0)], [(100.02, 1000.0)]))
+    monkeypatch.setattr("hl_quant.cex_perp_public.fetch_cex_l2_book", lambda _c, _v, _s, **_kw: ([(100.38, 1000.0)], [(100.40, 1000.0)]))
+
+    r_depth = client.get("/api/v1/live/arb-depth?coin=RISKY&venue=binance&clip_usd=10000&short_hl=true")
+    assert r_depth.status_code == 200
+    bd = r_depth.json()
+    assert [c["clip_usd"] for c in bd["clips"]] == [5000.0, 10000.0, 25000.0, 50000.0]
+    assert all(c["full_fill_ok"] is True for c in bd["clips"])
+    assert bd["taker_rt_bps"] == 15.0

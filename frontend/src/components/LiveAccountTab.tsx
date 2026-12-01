@@ -3,6 +3,7 @@ import { useLang } from "../i18n";
 import type {
   AuthSessionPayload,
   LiveAccountPayload,
+  LiveArbDepthPayload,
   LiveArbSpreadRow,
   LiveArbSpreadsPayload,
 } from "../types";
@@ -90,6 +91,64 @@ function liqBufferPct(markPx: number | null, liqPx: number | null): number | nul
   return (Math.abs(markPx - liqPx) / markPx) * 100;
 }
 
+type ArbSortField =
+  | "default"
+  | "spread_apr_pct"
+  | "effective_breakeven_hours"
+  | "favorable_basis_bps"
+  | "hl_vol_m"
+  | "hl_oi_m"
+  | "quality_score";
+
+const DEPTH_CLIP_PRESETS = [5000, 10000, 25000, 50000] as const;
+
+function fmtCountdown(targetMs: number | null | undefined, t: (en: string, ru: string) => string): string {
+  if (typeof targetMs !== "number" || !Number.isFinite(targetMs) || targetMs <= 0) return "";
+  const diffMs = targetMs - Date.now();
+  if (diffMs <= 0) return t("<1m", "<1м");
+  const totalMin = Math.floor(diffMs / 60_000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h > 0) return `${h}${t("h", "ч")} ${m}${t("m", "м")}`;
+  return `${Math.max(1, m)}${t("m", "м")}`;
+}
+
+function gradeBadgeClass(grade: string | undefined): string {
+  switch (grade?.toUpperCase()) {
+    case "A":
+      return "badge-grade-a";
+    case "B":
+      return "badge-grade-b";
+    case "C":
+      return "badge-grade-c";
+    case "D":
+      return "badge-grade-d";
+    default:
+      return "";
+  }
+}
+
+function getSortValue(row: LiveArbSpreadRow, field: ArbSortField): number | null {
+  switch (field) {
+    case "spread_apr_pct":
+      return Number.isFinite(row.spread_apr_pct) ? row.spread_apr_pct : null;
+    case "effective_breakeven_hours": {
+      const val = row.effective_breakeven_hours ?? row.breakeven_hours;
+      return typeof val === "number" && Number.isFinite(val) ? val : null;
+    }
+    case "favorable_basis_bps":
+      return Number.isFinite(row.favorable_basis_bps) ? row.favorable_basis_bps : null;
+    case "hl_vol_m":
+      return Number.isFinite(row.hl_vol_m) ? row.hl_vol_m : null;
+    case "hl_oi_m":
+      return Number.isFinite(row.hl_oi_m) ? row.hl_oi_m : null;
+    case "quality_score":
+      return typeof row.quality_score === "number" && Number.isFinite(row.quality_score) ? row.quality_score : null;
+    default:
+      return null;
+  }
+}
+
 function buildSiweMessage(params: {
   domain: string;
   address: string;
@@ -150,12 +209,26 @@ export function LiveAccountTab({
   const [venueFilter, setVenueFilter] = useState<string>("ALL");
   const [coinFilter, setCoinFilter] = useState<string>("");
   const [minSpreadApr, setMinSpreadApr] = useState<number>(10);
+  const [minVolUsd, setMinVolUsd] = useState<number>(0);
+  const [hideTraps, setHideTraps] = useState<boolean>(false);
+  const [bestPerCoin, setBestPerCoin] = useState<boolean>(false);
+  const [pairScope, setPairScope] = useState<"hl" | "all">("hl");
+  const [sortField, setSortField] = useState<ArbSortField>("default");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+
+  const [selectedRow, setSelectedRow] = useState<LiveArbSpreadRow | null>(null);
+  const [depthClipUsd, setDepthClipUsd] = useState<number>(10000);
+  const [depthData, setDepthData] = useState<LiveArbDepthPayload | null>(null);
+  const [depthLoading, setDepthLoading] = useState<boolean>(false);
+  const [depthError, setDepthError] = useState<string | null>(null);
 
   const mountedRef = useRef<boolean>(true);
   const accountReqSeqRef = useRef<number>(0);
   const accountAbortRef = useRef<AbortController | null>(null);
   const spreadsReqSeqRef = useRef<number>(0);
   const spreadsAbortRef = useRef<AbortController | null>(null);
+  const depthReqSeqRef = useRef<number>(0);
+  const depthAbortRef = useRef<AbortController | null>(null);
   const onSessionChangeRef = useRef(onSessionChange);
   onSessionChangeRef.current = onSessionChange;
 
@@ -165,6 +238,7 @@ export function LiveAccountTab({
       mountedRef.current = false;
       accountAbortRef.current?.abort();
       spreadsAbortRef.current?.abort();
+      depthAbortRef.current?.abort();
     };
   }, []);
 
@@ -261,8 +335,10 @@ export function LiveAccountTab({
       const seq = ++spreadsReqSeqRef.current;
       setSpreadsLoading(true);
       try {
-        const qs = force ? "?limit=100&force=true" : "?limit=100";
-        const res = await fetch(`/api/v1/live/arb-spreads${qs}`, {
+        const params = new URLSearchParams({ limit: "500" });
+        if (proMode && pairScope === "all") params.set("include_cross_venue", "true");
+        if (force) params.set("force", "true");
+        const res = await fetch(`/api/v1/live/arb-spreads?${params.toString()}`, {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -295,7 +371,78 @@ export function LiveAccountTab({
         }
       }
     },
-    [showSpreads],
+    [showSpreads, proMode, pairScope],
+  );
+
+  const loadDepth = useCallback(async (row: LiveArbSpreadRow, clipUsd: number) => {
+    if (row.venue.includes(":")) return;
+    depthAbortRef.current?.abort();
+    const controller = new AbortController();
+    depthAbortRef.current = controller;
+    const seq = ++depthReqSeqRef.current;
+    setDepthLoading(true);
+    setDepthError(null);
+    try {
+      const params = new URLSearchParams({
+        coin: row.coin,
+        venue: row.venue,
+        clip_usd: String(clipUsd),
+        short_hl: String(row.short_hl),
+      });
+      const res = await fetch(`/api/v1/live/arb-depth?${params.toString()}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!mountedRef.current || controller.signal.aborted || seq !== depthReqSeqRef.current) {
+        return;
+      }
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(errJson?.detail || `HTTP ${res.status}`);
+      }
+      const body = (await res.json()) as LiveArbDepthPayload;
+      if (!mountedRef.current || controller.signal.aborted || seq !== depthReqSeqRef.current) {
+        return;
+      }
+      setDepthData(body);
+      setDepthError(null);
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        seq !== depthReqSeqRef.current
+      ) {
+        return;
+      }
+      setDepthError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current && !controller.signal.aborted && seq === depthReqSeqRef.current) {
+        setDepthLoading(false);
+      }
+    }
+  }, []);
+
+  const handleRowSelect = useCallback(
+    (row: LiveArbSpreadRow) => {
+      if (row.venue.includes(":")) return;
+      setSelectedRow(row);
+      setDepthData(null);
+      void loadDepth(row, depthClipUsd);
+    },
+    [depthClipUsd, loadDepth],
+  );
+
+  const handleSort = useCallback(
+    (field: Exclude<ArbSortField, "default">) => {
+      if (sortField === field) {
+        setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
+      } else {
+        setSortField(field);
+        setSortDir(field === "effective_breakeven_hours" ? "asc" : "desc");
+      }
+    },
+    [sortField],
   );
 
   useEffect(() => {
@@ -483,14 +630,59 @@ export function LiveAccountTab({
   const filteredSpreads = useMemo((): LiveArbSpreadRow[] => {
     const rows = Array.isArray(spreads?.rows) ? spreads.rows : [];
     const q = coinFilter.trim().toUpperCase();
-    return rows.filter((r) => {
+    const filtered = rows.filter((r) => {
       if (venueTypeFilter !== "ALL" && r.venue_type !== venueTypeFilter) return false;
-      if (venueFilter !== "ALL" && r.venue !== venueFilter) return false;
+      if (
+        venueFilter !== "ALL" &&
+        r.venue !== venueFilter &&
+        r.leg_a_venue !== venueFilter &&
+        r.leg_b_venue !== venueFilter
+      ) {
+        return false;
+      }
       if (r.spread_apr_pct < minSpreadApr) return false;
       if (q && !r.coin.toUpperCase().includes(q)) return false;
+      if (minVolUsd > 0) {
+        const effVolUsd = Math.min(r.hl_vol_m, r.venue_vol_m > 0 ? r.venue_vol_m : r.hl_vol_m) * 1e6;
+        if (effVolUsd < minVolUsd) return false;
+      }
+      if (hideTraps && r.risk_flags?.some((f) => f === "ADVERSE_BASIS" || f === "ORACLE_DECOUPLING")) {
+        return false;
+      }
       return true;
     });
-  }, [spreads, venueTypeFilter, venueFilter, coinFilter, minSpreadApr]);
+
+    const sorted =
+      sortField === "default"
+        ? filtered
+        : [...filtered].sort((a, b) => {
+            const va = getSortValue(a, sortField);
+            const vb = getSortValue(b, sortField);
+            if (va === null && vb === null) return 0;
+            if (va === null) return 1;
+            if (vb === null) return -1;
+            return sortDir === "asc" ? va - vb : vb - va;
+          });
+
+    if (!bestPerCoin) return sorted;
+    const seen = new Set<string>();
+    return sorted.filter((r) => {
+      if (seen.has(r.coin)) return false;
+      seen.add(r.coin);
+      return true;
+    });
+  }, [
+    spreads,
+    venueTypeFilter,
+    venueFilter,
+    coinFilter,
+    minSpreadApr,
+    minVolUsd,
+    hideTraps,
+    bestPerCoin,
+    sortField,
+    sortDir,
+  ]);
 
   const availableAccounts = session?.available_accounts ?? [];
   const summary = account?.summary;
@@ -1137,9 +1329,28 @@ export function LiveAccountTab({
                 {spreads
                   ? (() => {
                       const venuesOk = Array.isArray(spreads.venues_ok) ? spreads.venues_ok : [];
-                      return t(
-                        `Updated ${spreads.observed_at_utc ?? "—"} · ${venuesOk.length} live feeds (${venuesOk.join(", ")})`,
-                        `Обновлено ${spreads.observed_at_utc ?? "—"} · активных бирж: ${venuesOk.length} (${venuesOk.join(", ")})`,
+                      const failedEntries = Object.entries(spreads.venues_failed ?? {});
+                      const staleEntries = Object.entries(spreads.venues_stale ?? {});
+                      return (
+                        <div className="controls" style={{ gap: 6, marginTop: 2 }}>
+                          <span>
+                            {t(
+                              `Updated ${spreads.observed_at_utc ?? "—"} · ${venuesOk.length} live feeds (${venuesOk.join(", ")})`,
+                              `Обновлено ${spreads.observed_at_utc ?? "—"} · активных бирж: ${venuesOk.length} (${venuesOk.join(", ")})`,
+                            )}
+                          </span>
+                          {failedEntries.map(([v, err]) => (
+                            <span key={`fail-${v}`} className="badge badge-danger" title={err}>
+                              {t("Failed", "Ошибка")}: {v}
+                            </span>
+                          ))}
+                          {staleEntries.map(([v, ageS]) => (
+                            <span key={`stale-${v}`} className="badge badge-warn">
+                              {t("Stale", "Устарел")}: {v} ({Math.round(ageS)}
+                              {t("s", "с")})
+                            </span>
+                          ))}
+                        </div>
                       );
                     })()
                   : t(
@@ -1165,6 +1376,26 @@ export function LiveAccountTab({
                 </button>
               ))}
             </div>
+
+            {proMode && (
+              <div className="segmented" role="group" aria-label={t("Pair scope", "Охват пар")}>
+                {(
+                  [
+                    ["hl", t("HL pairs", "Только HL")],
+                    ["all", t("All 8×8", "Все 8×8")],
+                  ] as const
+                ).map(([scope, label]) => (
+                  <button
+                    key={scope}
+                    type="button"
+                    className={`btn btn-sm ${pairScope === scope ? "tab-active" : ""}`}
+                    onClick={() => setPairScope(scope)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <select
               className="select"
@@ -1194,6 +1425,19 @@ export function LiveAccountTab({
               <option value={50}>{t("Min 50% APR", "От 50% APR")}</option>
             </select>
 
+            <select
+              className="select"
+              aria-label={t("Minimum 24h liquidity", "Мин. объём 24ч")}
+              value={minVolUsd}
+              onChange={(e) => setMinVolUsd(Number(e.target.value))}
+            >
+              <option value={0}>{t("Liq: All", "Объём: Все")}</option>
+              <option value={250000}>{t("Liq ≥ $250k", "Объём ≥ $250k")}</option>
+              <option value={1000000}>{t("Liq ≥ $1M", "Объём ≥ $1M")}</option>
+              <option value={5000000}>{t("Liq ≥ $5M", "Объём ≥ $5M")}</option>
+              <option value={10000000}>{t("Liq ≥ $10M", "Объём ≥ $10M")}</option>
+            </select>
+
             <input
               type="search"
               className="input"
@@ -1202,6 +1446,16 @@ export function LiveAccountTab({
               value={coinFilter}
               onChange={(e) => setCoinFilter(e.target.value)}
             />
+
+            <label className="checkbox-label">
+              <input type="checkbox" checked={hideTraps} onChange={(e) => setHideTraps(e.target.checked)} />
+              <span>{t("Hide traps", "Скрыть ловушки")}</span>
+            </label>
+
+            <label className="checkbox-label">
+              <input type="checkbox" checked={bestPerCoin} onChange={(e) => setBestPerCoin(e.target.checked)} />
+              <span>{t("Best per coin", "Лучшая на монету")}</span>
+            </label>
           </div>
 
           {spreadsError && (
@@ -1227,57 +1481,339 @@ export function LiveAccountTab({
                 <thead>
                   <tr>
                     <th>{t("Coin", "Монета")}</th>
+                    <th
+                      className="sortable-th"
+                      onClick={() => handleSort("quality_score")}
+                      title={t("Sort by quality score", "Сортировать по качеству")}
+                    >
+                      <span>{t("Grade", "Оценка")}</span>
+                      {sortField === "quality_score" && (
+                        <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
+                      )}
+                    </th>
                     <th>{t("Venue", "Площадка")}</th>
                     <th>{t("Strategy Action", "Что делать")}</th>
                     {proMode && <th className="num">{t("HL Mark", "HL Mark")}</th>}
                     {proMode && <th className="num">{t("Venue Mark", "Mark биржи")}</th>}
-                    {proMode && <th className="num">{t("Entry Basis", "Базис входа")}</th>}
+                    {proMode && (
+                      <th
+                        className="num sortable-th"
+                        onClick={() => handleSort("favorable_basis_bps")}
+                      >
+                        <span>{t("Entry Basis", "Базис входа")}</span>
+                        {sortField === "favorable_basis_bps" && (
+                          <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
+                        )}
+                      </th>
+                    )}
                     {proMode && <th className="num">{t("HL APR", "HL APR")}</th>}
                     {proMode && <th className="num">{t("Venue APR", "APR биржи")}</th>}
-                    <th className="num">{t("Gross Spread APR", "Валовый спред APR")}</th>
-                    <th className="num">{t("Fee Payback", "Окупаемость")}</th>
-                    <th className="num">{t("24h Liquidity", "Объём 24ч")}</th>
+                    <th className="num sortable-th" onClick={() => handleSort("spread_apr_pct")}>
+                      <span>{t("Gross Spread APR", "Валовый спред APR")}</span>
+                      {sortField === "spread_apr_pct" && (
+                        <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
+                      )}
+                    </th>
+                    <th className="num sortable-th" onClick={() => handleSort("effective_breakeven_hours")}>
+                      <span>{t("Fee Payback", "Окупаемость")}</span>
+                      {sortField === "effective_breakeven_hours" && (
+                        <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
+                      )}
+                    </th>
+                    <th className="num sortable-th" onClick={() => handleSort("hl_vol_m")}>
+                      <span>{t("24h Liquidity", "Объём 24ч")}</span>
+                      {sortField === "hl_vol_m" && (
+                        <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
+                      )}
+                    </th>
+                    {proMode && (
+                      <th className="num sortable-th" onClick={() => handleSort("hl_oi_m")}>
+                        <span>{t("Open Interest", "Открытый интерес")}</span>
+                        {sortField === "hl_oi_m" && (
+                          <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
+                        )}
+                      </th>
+                    )}
+                    {proMode && <th className="num">{t("Funding Cadence", "Фандинг")}</th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredSpreads.slice(0, 60).map((row) => (
-                    <tr key={`${row.coin}-${row.venue}`}>
-                      <td className="mono">
-                        <strong>{row.coin}</strong>
-                      </td>
-                      <td>
-                        <span className={`badge ${row.venue_type === "CEX" ? "badge-warn" : "badge-cyan"}`}>
-                          {row.venue_type}
-                        </span>{" "}
-                        {row.venue_label}
-                      </td>
-                      <td className="mono">{row.direction}</td>
-                      {proMode && <td className="num">{fmtPx(row.hl_mark_px)}</td>}
-                      {proMode && <td className="num">{fmtPx(row.venue_mark_px)}</td>}
-                      {proMode && (
-                        <td className={`num ${signCls(row.favorable_basis_bps, 1)}`}>
-                          {fmtBps(row.favorable_basis_bps)}
+                  {filteredSpreads.slice(0, 60).map((row) => {
+                    const isHlAnchored = !row.venue.includes(":");
+                    const isSelected =
+                      selectedRow?.coin === row.coin &&
+                      selectedRow?.venue === row.venue &&
+                      selectedRow?.short_hl === row.short_hl;
+                    const effPayback = row.effective_breakeven_hours ?? row.breakeven_hours;
+                    const paybackTitle =
+                      row.effective_breakeven_hours !== undefined &&
+                      row.effective_breakeven_hours !== null &&
+                      row.breakeven_hours !== null &&
+                      Math.abs(row.effective_breakeven_hours - row.breakeven_hours) >= 0.05
+                        ? t(
+                            `Fee-only: ~${row.breakeven_hours.toFixed(1)}h · Effective (with basis): ~${row.effective_breakeven_hours.toFixed(1)}h`,
+                            `Только комиссии: ~${row.breakeven_hours.toFixed(1)}ч · С учётом базиса: ~${row.effective_breakeven_hours.toFixed(1)}ч`,
+                          )
+                        : undefined;
+                    const countdown = fmtCountdown(row.next_venue_funding_ms, t);
+                    const legs = row.direction.split(" / ");
+
+                    return (
+                      <tr
+                        key={`${row.coin}-${row.venue}-${row.short_hl ? "s" : "l"}`}
+                        className={`${isHlAnchored ? "tr-clickable" : ""} ${isSelected ? "tr-selected" : ""}`.trim()}
+                        tabIndex={isHlAnchored ? 0 : undefined}
+                        onClick={isHlAnchored ? () => handleRowSelect(row) : undefined}
+                        onKeyDown={
+                          isHlAnchored
+                            ? (e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  handleRowSelect(row);
+                                }
+                              }
+                            : undefined
+                        }
+                        title={
+                          isHlAnchored
+                            ? t("Click to inspect L2 orderbook depth & slippage", "Нажмите для симуляции L2 глубины и проскальзывания")
+                            : undefined
+                        }
+                      >
+                        <td className="mono">
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <strong>{row.coin}</strong>
+                            {proMode && typeof row.streak_ticks === "number" && row.streak_ticks >= 2 && (
+                              <span
+                                className="badge badge-cyan"
+                                title={t(`Stable for ${row.streak_ticks} scans`, `Стабилен ${row.streak_ticks} сканов подряд`)}
+                              >
+                                🔥 {row.streak_ticks}
+                              </span>
+                            )}
+                          </div>
+                          {Array.isArray(row.risk_flags) && row.risk_flags.length > 0 && (
+                            <div className="risk-badges">
+                              {row.risk_flags.map((flag) => {
+                                if (flag === "ADVERSE_BASIS") {
+                                  return (
+                                    <span key={flag} className="badge badge-danger">
+                                      {t("⚠️ Basis", "⚠️ Базис")}
+                                    </span>
+                                  );
+                                }
+                                if (flag === "ORACLE_DECOUPLING") {
+                                  return (
+                                    <span key={flag} className="badge badge-danger">
+                                      {t("⚠️ Oracle", "⚠️ Оракул")}
+                                    </span>
+                                  );
+                                }
+                                if (flag === "THIN_OI") {
+                                  return (
+                                    <span key={flag} className="badge badge-warn">
+                                      {t("⚠️ OI", "⚠️ OI")}
+                                    </span>
+                                  );
+                                }
+                                if (flag === "FUNDING_CADENCE_MISMATCH") {
+                                  return (
+                                    <span key={flag} className="badge badge-warn">
+                                      {`⏱ ${row.hl_funding_interval_h ?? 1}${t("h", "ч")}/${row.venue_funding_interval_h ?? 4}${t("h", "ч")}`}
+                                    </span>
+                                  );
+                                }
+                                if (flag === "WIDE_BBO") {
+                                  return (
+                                    <span key={flag} className="badge badge-warn">
+                                      {t("⚠️ BBO", "⚠️ BBO")}
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <span key={flag} className="badge">
+                                    {flag}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                         </td>
-                      )}
-                      {proMode && (
-                        <td className={`num ${signCls(row.hl_apr_pct, 1)}`}>{fmtPct(row.hl_apr_pct, 1)}</td>
-                      )}
-                      {proMode && (
-                        <td className={`num ${signCls(row.venue_apr_pct, 1)}`}>{fmtPct(row.venue_apr_pct, 1)}</td>
-                      )}
-                      <td className="num pos">
-                        <strong>{fmtPct(row.spread_apr_pct, 1)}</strong>
-                      </td>
-                      <td className="num">
-                        {row.breakeven_hours !== null ? `~${row.breakeven_hours.toFixed(1)}h` : "—"}
-                      </td>
-                      <td className="num muted">
-                        ${row.hl_vol_m.toFixed(1)}M / ${row.venue_vol_m.toFixed(1)}M
-                      </td>
-                    </tr>
-                  ))}
+                        <td>
+                          {row.quality_grade ? (
+                            <span
+                              className={`badge ${gradeBadgeClass(row.quality_grade)}`}
+                              title={
+                                typeof row.quality_score === "number"
+                                  ? `${t("Score", "Балл")}: ${row.quality_score.toFixed(0)}`
+                                  : undefined
+                              }
+                            >
+                              {row.quality_grade}
+                            </span>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                        <td>
+                          <span className={`badge ${row.venue_type === "CEX" ? "badge-warn" : "badge-cyan"}`}>
+                            {row.venue_type}
+                          </span>{" "}
+                          {row.venue_label}
+                        </td>
+                        <td className="mono">
+                          {legs.length === 2 ? (
+                            <>
+                              <span className={/^short/i.test(legs[0].trim()) ? "neg" : "pos"}>{legs[0]}</span>
+                              {" / "}
+                              <span className={/^short/i.test(legs[1].trim()) ? "neg" : "pos"}>{legs[1]}</span>
+                            </>
+                          ) : (
+                            row.direction
+                          )}
+                        </td>
+                        {proMode && <td className="num">{fmtPx(row.hl_mark_px)}</td>}
+                        {proMode && <td className="num">{fmtPx(row.venue_mark_px)}</td>}
+                        {proMode && (
+                          <td className={`num ${signCls(row.favorable_basis_bps, 1)}`}>
+                            {fmtBps(row.favorable_basis_bps)}
+                          </td>
+                        )}
+                        {proMode && (
+                          <td className={`num ${signCls(row.hl_apr_pct, 1)}`}>{fmtPct(row.hl_apr_pct, 1)}</td>
+                        )}
+                        {proMode && (
+                          <td className={`num ${signCls(row.venue_apr_pct, 1)}`}>{fmtPct(row.venue_apr_pct, 1)}</td>
+                        )}
+                        <td className="num pos">
+                          <strong>{fmtPct(row.spread_apr_pct, 1)}</strong>
+                        </td>
+                        <td className="num" title={paybackTitle}>
+                          {effPayback !== null ? `~${effPayback.toFixed(1)}${t("h", "ч")}` : "—"}
+                        </td>
+                        <td className="num muted">
+                          ${row.hl_vol_m.toFixed(1)}M / ${row.venue_vol_m.toFixed(1)}M
+                        </td>
+                        {proMode && (
+                          <td className="num muted">
+                            ${row.hl_oi_m.toFixed(1)}M / ${row.venue_oi_m.toFixed(1)}M
+                          </td>
+                        )}
+                        {proMode && (
+                          <td className="num muted">
+                            {row.hl_funding_interval_h || row.venue_funding_interval_h
+                              ? `${row.hl_funding_interval_h ?? 1}${t("h", "ч")}/${row.venue_funding_interval_h ?? 1}${t("h", "ч")}`
+                              : "—"}
+                            {countdown ? ` · ${countdown}` : ""}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {selectedRow && (
+            <div className="depth-drawer" data-testid="arb-depth-drawer">
+              <div className="section-header" style={{ marginBottom: 10 }}>
+                <div>
+                  <h3 className="section-title">
+                    {t(
+                      `L2 Orderbook Depth Simulator: ${selectedRow.coin} (${selectedRow.direction})`,
+                      `Симулятор глубины стакана L2: ${selectedRow.coin} (${selectedRow.direction})`,
+                    )}
+                  </h3>
+                  <div className="section-sub">
+                    {depthData
+                      ? t(
+                          `Observed ${depthData.observed_at_utc} · Book mid basis ${fmtBps(depthData.book_mid_basis_bps)} · Maker RT ${depthData.maker_rt_bps.toFixed(1)} bps / Taker RT ${depthData.taker_rt_bps.toFixed(1)} bps`,
+                          `Снимок ${depthData.observed_at_utc} · Базис по миду стакана ${fmtBps(depthData.book_mid_basis_bps)} · Комиссии RT Maker ${depthData.maker_rt_bps.toFixed(1)} bps / Taker ${depthData.taker_rt_bps.toFixed(1)} bps`,
+                        )
+                      : t("Simulating fill across HL & venue orderbooks...", "Симуляция исполнения по стаканам HL и площадки...")}
+                  </div>
+                </div>
+                <div className="controls">
+                  <div className="segmented" role="group" aria-label={t("Clip size USD", "Размер ордера USD")}>
+                    {DEPTH_CLIP_PRESETS.map((clip) => (
+                      <button
+                        key={clip}
+                        type="button"
+                        className={`btn btn-sm ${depthClipUsd === clip ? "tab-active" : ""}`}
+                        onClick={() => {
+                          setDepthClipUsd(clip);
+                          void loadDepth(selectedRow, clip);
+                        }}
+                      >
+                        ${clip / 1000}k
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    aria-label={t("Close depth simulator", "Закрыть симулятор стакана")}
+                    onClick={() => {
+                      depthAbortRef.current?.abort();
+                      setSelectedRow(null);
+                      setDepthData(null);
+                      setDepthError(null);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {depthError && (
+                <div className="error-box" role="alert" style={{ marginBottom: 10 }}>
+                  <strong>{t("Depth Simulator:", "Симулятор глубины:")}</strong> {depthError}
+                </div>
+              )}
+
+              {depthLoading && !depthData ? (
+                <div className="muted">
+                  {t("Fetching live L2 orderbooks...", "Загрузка живых стаканов L2...")}
+                </div>
+              ) : depthData ? (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th className="num">{t("Clip Size", "Размер")}</th>
+                        <th className="num">{t("Exec Basis", "Базис исп.")}</th>
+                        <th className="num">{t("L2 Slippage", "Проскальзывание L2")}</th>
+                        <th>{t("Fill Status", "Статус")}</th>
+                        <th className="num">{t("Maker Payback", "Окуп. Maker")}</th>
+                        <th className="num">{t("Taker Payback", "Окуп. Taker")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {depthData.clips.map((c) => (
+                        <tr key={c.clip_usd} className={c.clip_usd === depthClipUsd ? "tr-selected" : ""}>
+                          <td className="num mono">
+                            <strong>${(c.clip_usd / 1000).toFixed(0)}k</strong>
+                          </td>
+                          <td className={`num ${signCls(c.exec_basis_bps, 1)}`}>{fmtBps(c.exec_basis_bps)}</td>
+                          <td className="num muted">{fmtBps(c.l2_slip_bps)}</td>
+                          <td>
+                            <span className={`badge ${c.full_fill_ok ? "badge-ok" : "badge-danger"}`}>
+                              {c.full_fill_ok ? t("Full Fill", "Полный филл") : t("Thin Book", "Тонкий стакан")}
+                            </span>
+                          </td>
+                          <td className="num">
+                            {c.net_payback_maker_h !== null ? `~${c.net_payback_maker_h.toFixed(1)}${t("h", "ч")}` : "—"}
+                          </td>
+                          <td className="num">
+                            {c.net_payback_taker_h !== null ? `~${c.net_payback_taker_h.toFixed(1)}${t("h", "ч")}` : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
             </div>
           )}
         </section>
