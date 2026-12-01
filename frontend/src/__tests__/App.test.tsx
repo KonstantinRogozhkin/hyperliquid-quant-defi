@@ -700,6 +700,7 @@ describe("App", () => {
           free_margin_usd: 742.1,
           high_water_mark_usd: 1025.0,
           drawdown_pct: 0.64,
+          drawdown_from_peak_pct: 6.9,
           kill_switch_drawdown_pct: 5.0,
           open_positions: 2,
           gross_notional_usd: 755.0,
@@ -738,6 +739,7 @@ describe("App", () => {
     await openExecution(user);
 
     expect(screen.getByText(/22% fill volume is from non-audited MM orders/)).toBeInTheDocument();
+    expect(screen.getByText(/Peak DD 6\.90%/)).toBeInTheDocument();
     expect(screen.getByText("$742.10")).toBeInTheDocument();
     expect(screen.getByText("$48.50")).toBeInTheDocument();
     expect(screen.getByText("Orphan pos: 1")).toBeInTheDocument();

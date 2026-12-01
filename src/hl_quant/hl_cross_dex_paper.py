@@ -818,18 +818,26 @@ def run_cross_dex_paper_tick(
                 gated_stats["skipped_breakeven"] += 1
                 continue
 
-            if cfg.require_7d_hl_funding_stability and client is not None:
-                from .hl_spot_perp_arb import fetch_7d_funding_stability
+            if cfg.require_7d_hl_funding_stability:
+                adverse_hl_leg = (short_hl and h.funding_apr_pct < -5.0) or (
+                    (not short_hl) and h.funding_apr_pct > 5.0
+                )
+                if adverse_hl_leg:
+                    gated_stats["skipped_7d_stability"] += 1
+                    continue
+                if client is not None:
+                    from .hl_spot_perp_arb import fetch_7d_funding_stability
 
-                if coin not in stability_cache:
-                    stability_cache[coin] = fetch_7d_funding_stability(client, coin, ts_ms)
-                stab = stability_cache[coin]
-                if stab is not None:
-                    med_7d, pos_7d = stab
-                    same_sign_pct = pos_7d if short_hl else (100.0 - pos_7d)
-                    if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or (not short_hl and med_7d > 5.0):
-                        gated_stats["skipped_7d_stability"] += 1
-                        continue
+                    if coin not in stability_cache:
+                        stability_cache[coin] = fetch_7d_funding_stability(client, coin, ts_ms)
+                    stab = stability_cache[coin]
+                    if stab is not None:
+                        med_7d, pos_7d = stab
+                        same_sign_pct = pos_7d if short_hl else (100.0 - pos_7d)
+                        adverse_med_7d = (short_hl and med_7d < -5.0) or ((not short_hl) and med_7d > 5.0)
+                        if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
+                            gated_stats["skipped_7d_stability"] += 1
+                            continue
 
             entry_type = "basis_carry_combo" if is_h1_combo else "carry_persistent"
             entry_cost_usd = cfg.slot_notional_usd * entry_cost_bps * 1e-4

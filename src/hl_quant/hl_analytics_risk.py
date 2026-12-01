@@ -505,13 +505,26 @@ def compute_series_performance(
     def _ratios(series: list[float]) -> tuple[float | None, float | None]:
         if unique_cal_days < 5 or len(series) < 5:
             return None, None
-        # Always resample to real observed UTC calendar-day closes (never raw 4h intraday ticks or
-        # synthetic pre-inception days), slice the trailing 90d calendar window, and drop non-consecutive gaps.
+        # Always resample to real observed UTC calendar-day closes (never raw 4h intraday ticks),
+        # slice the trailing 90d calendar window, and drop non-consecutive gaps.
         full_daily = _daily_close_series(dates_dt, series)
         cutoff_90d = (dates_dt[-1].astimezone(timezone.utc) - pd.Timedelta(days=90)).strftime("%Y-%m-%d")
         daily_ser = full_daily[full_daily.index >= cutoff_90d]
         lr_ser = _consecutive_daily_log_returns(daily_ser)
         lr = lr_ser.to_numpy(dtype=float)
+        if (
+            inception_share is not None
+            and math.isfinite(inception_share)
+            and inception_share > 0.0
+            and not is_benchmark
+            and len(full_daily) > 0
+            and len(daily_ser) > 0
+            and daily_ser.index[0] == full_daily.index[0]
+            and float(daily_ser.iloc[0]) > 0.0
+            and abs(float(full_daily.iloc[0]) - float(inception_share)) > 1e-9
+        ):
+            day1_lr = math.log(float(daily_ser.iloc[0]) / float(inception_share))
+            lr = np.concatenate(([day1_lr], lr))
         if len(lr) < 2:
             return None, None
         mean_d = float(np.mean(lr))
@@ -2191,9 +2204,18 @@ def compute_strategy_readiness_and_capacity(
     days = int(_f(row.get("days_tracked")))
     sh = row.get("sharpe_net") if row.get("sharpe_net") is not None else row.get("sharpe_gross")
     dd = row.get("max_dd_net_pct") if row.get("max_dd_net_pct") is not None else row.get("max_dd_gross_pct")
+    net_share_raw = row.get("share_price_net")
+    net_share = float(net_share_raw) if (net_share_raw is not None and math.isfinite(_f(net_share_raw, float("nan")))) else None
+    net_ret_all = ((row.get("net_returns") or {}).get("all_time") if isinstance(row.get("net_returns"), dict) else None)
+    underwater_since_inception = (
+        (net_share is not None and net_share < 1.0 - 1e-6)
+        or (net_ret_all is not None and _f(net_ret_all) < -1e-6)
+    )
 
     # 1. Risk-Adjusted Return (25%)
     sharpe_score = _linear_score(float(sh), 0.0, 2.0) if sh is not None else 25.0
+    if underwater_since_inception and days < 90:
+        sharpe_score = min(sharpe_score, 25.0)
 
     # 2. Drawdown Discipline (20%)
     dd_val = float(dd) if dd is not None else 0.0
@@ -2285,8 +2307,18 @@ def compute_strategy_readiness_and_capacity(
         1,
     )
     if sid in ("metamodel", "mm_paper_queue"):
-        # Observation/Experiments-only until live positive OOS Sharpe >= 0.50 is proven
-        tier = "Observation" if (sh is None or float(sh) < 0.50 or score_pct < 45.0 or sid == "mm_paper_queue") else "Sandbox"
+        # Observation/Experiments-only until live positive OOS Sharpe >= 0.50 and positive cumulative net return are proven
+        tier = (
+            "Observation"
+            if (
+                sh is None
+                or float(sh) < 0.50
+                or score_pct < 45.0
+                or sid == "mm_paper_queue"
+                or underwater_since_inception
+            )
+            else "Sandbox"
+        )
     elif score_pct >= 70.0 and days >= 14:
         tier = "Curated Core"
     elif score_pct >= 45.0:

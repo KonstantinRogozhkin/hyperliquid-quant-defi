@@ -109,12 +109,49 @@ class PostTradeAttribution:
 
 
 MARKOUT_HORIZON_MS = 60_000
-MARKOUT_LOOKBACK_MS = 24 * 3_600_000
+MARKOUT_LOOKBACK_MS = 72 * 3_600_000  # 4,320 1m bars, safely inside HL candleSnapshot's 5,000-bar cap
+MARKOUT_CACHE_MAX_ENTRIES = 10_000
 
 
 def _is_spot_fill_coin(coin: str) -> bool:
     """True for Hyperliquid Spot fill symbols (e.g. ``@107`` or ``PURR/USDC``)."""
     return coin.startswith("@") or ("/" in coin)
+
+
+def _markout_cache_key(fl: dict[str, Any]) -> str:
+    """Stable per-fill cache key deduplicated by ``(coin, tid)`` when ``tid`` is present."""
+    coin = str(fl.get("coin") or "").strip()
+    tid = fl.get("tid")
+    if tid not in (None, ""):
+        return f"{coin}:tid:{tid}"
+    return (
+        f"{coin}:fill:{int(_f(fl.get('time')))}:{fl.get('oid') or ''}:"
+        f"{fl.get('side') or ''}:{fl.get('sz') or ''}:{fl.get('px') or ''}"
+    )
+
+
+def load_markout_cache(path: Path | None) -> dict[str, dict[str, Any]]:
+    """Load persisted per-fill 60s markout cache ``{cache_key: {mk_bps, dmk_bps, conf_bps, ts_ms}}``."""
+    if path is None or not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_markout_cache(path: Path, cache: dict[str, dict[str, Any]]) -> None:
+    """Atomically persist bounded per-fill 60s markout cache."""
+    if len(cache) > MARKOUT_CACHE_MAX_ENTRIES:
+        kept = sorted(cache.items(), key=lambda kv: int(_f(kv[1].get("ts_ms"))))[-MARKOUT_CACHE_MAX_ENTRIES:]
+        cache = dict(kept)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(cache, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
 
 
 def fetch_markout_series(
@@ -125,12 +162,15 @@ def fetch_markout_series(
     now_ms: int | None = None,
     lookback_ms: int = MARKOUT_LOOKBACK_MS,
     include_btc_benchmark: bool = False,
+    skip_fill_keys: set[str] | None = None,
 ) -> dict[str, list[tuple[int, float]]]:
-    """Fetch 1m candle closes ``[(close_time_ms, close)]`` per coin covering recent fills."""
+    """Fetch 1m candle closes ``[(close_time_ms, close)]`` per coin covering recent uncached fills."""
     end_ms = int(now_ms if now_ms is not None else datetime.now(tz=timezone.utc).timestamp() * 1000)
     start_floor = end_ms - lookback_ms
     first_by_coin: dict[str, int] = {}
     for fl in fills:
+        if skip_fill_keys and _markout_cache_key(fl) in skip_fill_keys:
+            continue
         coin = str(fl.get("coin") or "").strip()
         t = int(_f(fl.get("time")))
         if coin and not _is_spot_fill_coin(coin) and t >= start_floor:
@@ -541,6 +581,7 @@ def fetch_post_trade_snapshot(
     *,
     info_url: str = TESTNET_INFO_URL,
     start_time_ms: int = 0,
+    markout_cache_path: Path | None = None,
 ) -> dict[str, Any]:
     """Fetch all read-only post-trade endpoints from Hyperliquid for ``account_address``."""
     fills_list, fills_complete = fetch_all_user_fills(
@@ -609,7 +650,19 @@ def fetch_post_trade_snapshot(
         user_abstraction = ""
 
     try:
-        markout_series = fetch_markout_series(client, fills_list, info_url=info_url, include_btc_benchmark=True)
+        cached_mk = load_markout_cache(markout_cache_path)
+        complete_keys = {
+            k
+            for k, v in cached_mk.items()
+            if v.get("mk_bps") is not None and v.get("dmk_bps") is not None
+        }
+        markout_series = fetch_markout_series(
+            client,
+            fills_list,
+            info_url=info_url,
+            include_btc_benchmark=True,
+            skip_fill_keys=complete_keys or None,
+        )
     except Exception:
         markout_series = {}
 
@@ -976,6 +1029,7 @@ def compute_post_trade_attribution(
     liq_warn_threshold_pct: float = 15.0,
     adl_warn_threshold: float = 2.0,
     is_growth_mode: bool = False,
+    markout_cache_path: Path | None = None,
 ) -> PostTradeAttribution:
     """Compute complete post-trade attribution, real ALO fill rate, markout & liquidation audit."""
     fills: list[dict[str, Any]] = snapshot.get("fills") or []
@@ -1059,6 +1113,8 @@ def compute_post_trade_attribution(
     fill_by_oid_vol: dict[int, float] = {}
     btc_bench_series = markout_series.get("BTC")
     beta_cache: dict[str, float] = {}
+    mk_cache = load_markout_cache(markout_cache_path)
+    mk_cache_dirty = False
     usd_fee_tokens = {"", "USDC", "USD", "USDT", "USDT0", "USDH", "USDE"}
 
     for fl in fills:
@@ -1117,23 +1173,22 @@ def compute_post_trade_attribution(
             st["dr_den"] += notional
             tot_dr_num += dr_bps * notional
             tot_dr_den += notional
-        # (b) True adverse-selection markout at a fixed horizon after the fill timestamp.
+        # (b) True adverse-selection markout at a fixed horizon after the fill timestamp
+        # (with persistent per-fill cache fallback once fills age past the 1m candle retention window).
         if notional > 0:
             f_ms = int(_f(fl.get("time")))
+            c_key = _markout_cache_key(fl)
+            cached_entry = mk_cache.get(c_key) if mk_cache else None
             mk_bps = _markout_at_horizon_bps(
                 markout_series.get(coin), f_ms, px, side, MARKOUT_HORIZON_MS
             )
+            dmk_bps: float | None = None
+            conf_bps: float | None = None
             if mk_bps is not None:
-                st["mk_num"] += mk_bps * notional
-                st["mk_den"] += notional
-                st["mk_n"] += 1.0
-                tot_mk_num += mk_bps * notional
-                tot_mk_den += notional
-                mk_fills_used += 1
                 # (c) Causal market-deconfounded markout subtracting synchronous beta * BTC return
                 if btc_bench_series:
                     if coin.upper() == "BTC":
-                        conf_bps: float | None = 0.0
+                        conf_bps = 0.0
                     else:
                         if coin not in beta_cache:
                             beta_cache[coin] = _estimate_coin_btc_beta(markout_series.get(coin), btc_bench_series)
@@ -1141,12 +1196,45 @@ def compute_post_trade_attribution(
                         conf_bps = (sgn * beta_cache[coin] * btc_ret) if btc_ret is not None else None
                     if conf_bps is not None:
                         dmk_bps = mk_bps - conf_bps
-                        st["dmk_num"] += dmk_bps * notional
-                        st["dmk_den"] += notional
-                        st["conf_num"] += conf_bps * notional
-                        tot_dmk_num += dmk_bps * notional
-                        tot_dmk_den += notional
-                        tot_conf_num += conf_bps * notional
+                elif cached_entry and cached_entry.get("dmk_bps") is not None and cached_entry.get("conf_bps") is not None:
+                    dmk_bps = float(cached_entry["dmk_bps"])
+                    conf_bps = float(cached_entry["conf_bps"])
+                if markout_cache_path is not None:
+                    new_entry = {
+                        "mk_bps": round(mk_bps, 4),
+                        "dmk_bps": round(dmk_bps, 4) if dmk_bps is not None else None,
+                        "conf_bps": round(conf_bps, 4) if conf_bps is not None else None,
+                        "ts_ms": f_ms,
+                    }
+                    if cached_entry != new_entry:
+                        mk_cache[c_key] = new_entry
+                        mk_cache_dirty = True
+            elif cached_entry and cached_entry.get("mk_bps") is not None:
+                mk_bps = float(cached_entry["mk_bps"])
+                if cached_entry.get("dmk_bps") is not None and cached_entry.get("conf_bps") is not None:
+                    dmk_bps = float(cached_entry["dmk_bps"])
+                    conf_bps = float(cached_entry["conf_bps"])
+
+            if mk_bps is not None:
+                st["mk_num"] += mk_bps * notional
+                st["mk_den"] += notional
+                st["mk_n"] += 1.0
+                tot_mk_num += mk_bps * notional
+                tot_mk_den += notional
+                mk_fills_used += 1
+                if dmk_bps is not None and conf_bps is not None:
+                    st["dmk_num"] += dmk_bps * notional
+                    st["dmk_den"] += notional
+                    st["conf_num"] += conf_bps * notional
+                    tot_dmk_num += dmk_bps * notional
+                    tot_dmk_den += notional
+                    tot_conf_num += conf_bps * notional
+
+    if markout_cache_path is not None and mk_cache_dirty:
+        try:
+            _save_markout_cache(markout_cache_path, mk_cache)
+        except OSError:
+            pass
 
     # Audit ALO order fill rate against local executor audit trail (window-aligned when userFills is truncated)
     audit_min_ts_ms: int | None = None

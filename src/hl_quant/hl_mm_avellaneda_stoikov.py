@@ -4033,8 +4033,15 @@ def run_mm_paper_queue_tick(
             cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
             cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
             cal_adverse_cap = float(cal_coin.get("adverse_term_bps") or 0.0) if cal_ok else 1.0
-            half_sp_bps = max(params.min_half_spread_bps, cal_min_half, book_half_sp_bps)
             prev_s = dict(summaries.get(coin) or {})
+            prev_fills_for_widen = int(prev_s.get("fills_count") or 0)
+            prev_mk_for_widen = float(prev_s.get("vw_markout_5s_bps") or 0.0)
+            online_adverse_widen_bps = (
+                min(25.0, abs(prev_mk_for_widen) * min(1.0, (prev_fills_for_widen - 5) / 20.0))
+                if (prev_fills_for_widen >= 6 and prev_mk_for_widen < 0.0)
+                else 0.0
+            )
+            half_sp_bps = max(params.min_half_spread_bps, cal_min_half, book_half_sp_bps) + online_adverse_widen_bps
             prev_mid = float(prev_s.get("last_mid_px") or mid)
             coin_prev_obs_ms = int(prev_s.get("observed_at_ms") or prev_obs_ms)
             coin_dt_s = (
