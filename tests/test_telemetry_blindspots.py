@@ -546,16 +546,30 @@ def test_review_regression_fixes(tmp_path: Path) -> None:
     # 89% * 0.25 = 0.2225 net BTC beta from market_exposure["BTC"]["rows"]
     assert attr["lookthrough"]["net_btc_beta"] == 0.2225
 
-    stress = build_risk_stress_payload(tmp_path)
+    stress = build_risk_stress_payload(tmp_path, analytics=analytics_mock)
     assert stress["master_equity_usd"] == 100_000.0
     assert stress["venue_margin_headroom_pct"]["bybit"] == 60.0
     assert stress["venue_margin_headroom_pct"]["hyperliquid"] == 73.33
+    assert stress["lookthrough"]["net_btc_beta"] == 0.2225
 
     tr_ma = build_trades_payload(tmp_path, strategy="micro_alpha_paper", status="closed")
     assert tr_ma["count"] == 2
     by_legs = {tuple(t["legs"]): t for t in tr_ma["trades"]}
     assert by_legs[("BTC:h2_bounce",)]["hold_hours"] == 2.0
     assert by_legs[("BTC:settlement_00",)]["hold_hours"] == 0.83
+    assert by_legs[("BTC:settlement_00",)]["net_pnl_usd"] == 2.4
+
+    _write_parquet(
+        tmp_path / "hl_boros_paper" / "trades.parquet",
+        [
+            {"ts_ms": ts0, "action": "OPEN", "market_id": "mkt-1", "symbol": "HYPE", "side": "long", "notional_usd": 5_000.0, "entry_fixed_apr_pct": 12.0, "cost_usd": 5.0},
+            {"ts_ms": ts0 + 1_000, "action": "OPEN", "market_id": "mkt-2", "symbol": "HYPE", "side": "short", "notional_usd": 5_000.0, "entry_fixed_apr_pct": 18.0, "cost_usd": 5.0},
+            {"ts_ms": ts0 + 3_600_000, "action": "CLOSE", "market_id": "mkt-1", "symbol": "HYPE", "side": "long", "notional_usd": 5_000.0, "cost_usd": 5.0, "final_net_pnl_usd": 15.0, "hours_held": 1.0},
+        ],
+    )
+    tr_bo = build_trades_payload(tmp_path, strategy="boros_paper", status="closed")
+    assert tr_bo["count"] == 1
+    assert tr_bo["trades"][0]["entry_spread_apr"] == 12.0
 
     bundle = build_metrics_diagnostics_bundle(tmp_path, analytics=analytics_mock)
     assert bundle["sleeve_stats"]["crisis_cta"]["equity_usd"] == 11_000.0
@@ -567,3 +581,5 @@ def test_review_regression_fixes(tmp_path: Path) -> None:
     lb = {r["id"]: r for r in TestClient(app).get("/api/v1/analytics").json()["leaderboard"]}
     assert lb["crisis_cta"]["equity_usd"] == 11_000.0
     assert lb["crisis_cta"]["gross_returns"]["all_time"] == 10.0
+    for req_key in ("gross_apy", "net_apy", "monthly_gross", "monthly_net"):
+        assert req_key in lb["crisis_cta"]

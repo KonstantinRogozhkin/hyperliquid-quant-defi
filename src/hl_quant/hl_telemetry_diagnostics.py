@@ -335,11 +335,12 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
         for rec in df.to_dict(orient="records"):
             act = str(rec.get("action") or "").upper()
             pair, legs = _trade_pair_and_legs(strategy, rec)
-            match_key = (
-                f"{pair}:{rec.get('sleeve')}"
-                if (strategy == "micro_alpha_paper" and rec.get("sleeve"))
-                else pair
-            )
+            if strategy == "micro_alpha_paper" and rec.get("sleeve"):
+                match_key = f"{pair}:{rec.get('sleeve')}"
+            elif strategy == "boros_paper" and rec.get("market_id"):
+                match_key = str(rec.get("market_id"))
+            else:
+                match_key = pair
             ts_ms = _row_ts_ms(rec)
             if act in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
                 open_by_key[match_key] = {
@@ -373,6 +374,8 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
             net_pnl = _opt_f(rec.get("final_net_pnl_usd"))
             if net_pnl is None:
                 net_pnl = _opt_f(rec.get("net_pnl_usd"))
+                if net_pnl is not None and act == "SETTLEMENT_CLOSE":
+                    net_pnl = round(net_pnl - entry_cost_usd, 4)
             funding_pnl = _opt_f(rec.get("funding_pnl_usd"))
             basis_pnl = _opt_f(rec.get("basis_pnl_usd"))
             if funding_pnl is None and basis_pnl is None and net_pnl is not None:
@@ -937,6 +940,7 @@ def build_risk_stress_payload(
     data_root: Path,
     *,
     overview: dict[str, Any] | None = None,
+    analytics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/risk/stress`` scenario & margin headroom report."""
     ov = overview or {}
@@ -946,7 +950,7 @@ def build_risk_stress_payload(
     master_eq = raw_eq if (raw_eq is not None and raw_eq > 0.0) else 250_000.0
 
     headroom = _compute_venue_margin_headroom(data_root, ov)
-    lookthrough = _compute_lookthrough_metrics(data_root, ap_st=ap_norm, overview=ov, analytics=None)
+    lookthrough = _compute_lookthrough_metrics(data_root, ap_st=ap_norm, overview=ov, analytics=analytics)
     net_btc_beta = _f(lookthrough.get("net_btc_beta"))
     hlp_pct = _f(lookthrough.get("lookthrough_hlp_pct")) / 100.0
     tier0_pct = _f(lookthrough.get("lookthrough_tier0_pct")) / 100.0

@@ -916,7 +916,8 @@ def create_app(
 
         def _build() -> dict[str, Any]:
             ov = _build_overview_payload(sanitized=True)
-            return build_risk_stress_payload(resolved_data_root, overview=ov)
+            an = _build_analytics_cached(sanitized=True)
+            return build_risk_stress_payload(resolved_data_root, overview=ov, analytics=an)
 
         return _cached_subroute("risk_stress", _build)
 

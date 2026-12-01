@@ -2676,27 +2676,23 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
                 if cta_ts > 0
                 else datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
             )
-            leaderboard.append(
-                {
-                    "id": "crisis_cta",
-                    "name": STRATEGY_NAMES["crisis_cta"],
-                    "category": "Directional CTA",
-                    "is_benchmark": False,
-                    "is_experimental": False,
-                    "equity_usd": cta_eq,
-                    "share_price_gross": cta_share,
-                    "share_price_net": cta_share,
-                    "gross_returns": {"all_time": cta_ret},
-                    "net_returns": {"all_time": cta_ret},
-                    "max_dd_gross_pct": 0.0,
-                    "max_dd_net_pct": 0.0,
-                    "current_dd_gross_pct": 0.0,
-                    "current_dd_net_pct": 0.0,
-                    "fee_schedule": "Internal Autopilot Sleeve",
-                    "last_date": cta_day,
-                    "days": 1,
-                }
+            cta_row = compute_series_performance(
+                strategy_id="crisis_cta",
+                name=STRATEGY_NAMES["crisis_cta"],
+                category="Directional CTA",
+                dates=[cta_day],
+                gross_shares=[cta_share],
+                net_shares=[cta_share],
+                equity_usd=cta_eq,
+                mgmt_fee_pct=0.0,
+                perf_fee_pct=0.0,
+                is_benchmark=False,
+                inception_share=1.0,
             )
+            cta_row["fee_schedule"] = "Internal Autopilot Sleeve"
+            cta_row["gross_returns"]["all_time"] = cta_ret
+            cta_row["net_returns"]["all_time"] = cta_ret
+            leaderboard.append(cta_row)
 
     tn_dates, tn_gross, tn_intra_d, tn_intra_g, tn_eq, tn_persisted_dd, tn_persisted_cur_dd = _load_testnet_live_series(
         data_root
