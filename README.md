@@ -120,8 +120,8 @@ Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discov
 
 - `src/hl_quant/` — **49 reusable modules** (MM v3, pure-NumPy `hl_lob_tkan.py`, Testnet `ALO` executor + `STP` + `surveillance_meta`, BTC-deconfounded attribution, `Autopilot` + `Capital & Payback`, `Spot+Perp`, `5-DEX`, `CEX×DEX`, `Stat-Arb`, `HIP-3`, `Pendle Boros`, `HyperEVM` + `HLP` delta-hedge, OpenMetrics `metrics.py`, 25-route FastAPI `api/`, and 21-job `scheduler.py`).
 - `frontend/` — **4-Workspace React + Vite + TypeScript Live Desk SPA** (`Portfolio`, `Strategies`, `Live Account` SIWE + 8-Venue Spreads, `Analytics & Sandbox`, EN/RU i18n, **55 Vitest checks**).
-- `.agents/skills/` & `AGENTS.md` — workspace agent rules and 4 progressive-disclosure domain runbooks.
+- `.agents/skills/`, `AGENTS.md` & [`SECURITY.md`](SECURITY.md) — workspace agent rules, security review policy, and 4 progressive-disclosure domain runbooks.
 - `docker/`, `docs/grafana/` & `docker-compose*.yml` — multi-stage `backend`/`worker`/`frontend` containers, Prometheus alert rules, and generated 30-panel Grafana dashboard.
 - `scripts/analytics/` & `scripts/ops/` — thin CLI entrypoints, lock-aware cron wrappers, Grafana builder, data backup rotation, Wiki publisher, and Dokploy SHA deployer.
 - `tests/` — **97 test modules (`659` unit tests)**, enforced alongside `frontend` on GitHub Actions.
-- `docs/` — Dokploy runbook (`DEPLOYMENT_DOKPLOY.md`), **11-page Wiki mirror** (`docs/wiki/`), and reproducible dated research reports (`docs/reports/`).
+- `docs/` — Dokploy runbook (`DEPLOYMENT_DOKPLOY.md`), threat model ([`threat-model.md`](docs/threat-model.md)), **11-page Wiki mirror** (`docs/wiki/`), and reproducible dated research reports (`docs/reports/`).
