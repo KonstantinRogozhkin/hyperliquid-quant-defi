@@ -275,6 +275,7 @@ def build_autopilot_netting_snapshot(
     if ma_alloc > 0.0 and isinstance(ma_st, dict) and _f(ma_st.get("equity_usd")) > 0.0:
         scale = ma_alloc / _f(ma_st.get("equity_usd"))
         ma_raw: dict[str, float] = {}
+        ma_gross_by_coin: dict[str, float] = {}
         for book_key in ("positions", "settlement_positions"):
             book = ma_st.get(book_key)
             if not isinstance(book, dict):
@@ -291,6 +292,11 @@ def build_autopilot_netting_snapshot(
                 side = str(p.get("side") or "").strip().lower()
                 sgn = -1.0 if side in {"short", "sell", "s"} else 1.0
                 ma_raw[cn] = ma_raw.get(cn, 0.0) + sgn * ntl
+                ma_gross_by_coin[cn] = ma_gross_by_coin.get(cn, 0.0) + ntl
+        for c, g_val in ma_gross_by_coin.items():
+            off = max(0.0, g_val - abs(ma_raw.get(c, 0.0)))
+            if off > 1e-2:
+                intra_offset_by_coin[c] = round(intra_offset_by_coin.get(c, 0.0) + off, 2)
         ma_map = {c: round(v, 2) for c, v in ma_raw.items() if abs(v) > 1e-2}
         if ma_map:
             sleeve_targets["micro_alpha_paper"] = ma_map

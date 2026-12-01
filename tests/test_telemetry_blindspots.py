@@ -668,7 +668,7 @@ def test_quick_wins_1_and_3_autopilot_backfill_and_nan_exit_reason(tmp_path: Pat
     )
     attr = build_autopilot_attribution_payload(tmp_path)
     assert attr["cum_turnover_usd"] == pytest.approx(264_414.58)
-    assert attr["cum_fees_usd"] == pytest.approx(50.0)
+    assert attr["cum_fees_usd"] == pytest.approx(92.5)
     by_sleeve = {r["sleeve"]: r["pnl_itd_usd"] for r in attr["sleeves"]}
     assert by_sleeve["stat_arb_paper"] > 0.0
     assert by_sleeve["hyperevm_yield_stack"] > 0.0
@@ -935,5 +935,41 @@ def test_codex_review_closing_weights_net_deposit_apr_backfill_and_overlap(tmp_p
     )
     assert "ETH" in snap2["same_sign_overlap_coins"]
     assert "ETH" not in snap2["opposite_sign_overlap_coins"]
+
+    # 5. Accrued performance fee included in cum_fees_usd and unattributed_pnl_usd
+    d3 = tmp_path / "case3"
+    _write_json(
+        d3 / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 100.0,
+            "gross_equity_usd": 200.0,
+            "net_equity_usd": 190.0,
+            "cum_mgmt_fee_usd": 0.0,
+            "cum_perf_fee_usd": 0.0,
+            "accrued_perf_fee_usd": 10.0,
+            "sleeve_pnl_backfill_v1": True,
+            "sleeve_cum_pnl_usd": {"stat_arb_paper": 100.0},
+            "sleeves": [{"name": "stat_arb_paper", "label": "Stat-Arb", "target_weight_pct": 100.0, "actual_weight_pct": 100.0, "allocation_usd": 200.0}],
+        },
+    )
+    attr3 = build_autopilot_attribution_payload(d3)
+    assert attr3["cum_fees_usd"] == pytest.approx(10.0)
+    assert attr3["unattributed_pnl_usd"] == pytest.approx(0.0)
+
+    # 6. Micro-Alpha gross exposure & intra-sleeve offset preserved across bounce + settlement books
+    d4 = tmp_path / "case4"
+    _write_json(
+        d4 / "hl_micro_alpha_paper" / "state.json",
+        {
+            "equity_usd": 10_000.0,
+            "positions": {"ETH": {"coin": "ETH", "status": "filled", "side": "long", "notional_usd": 3_500.0}},
+            "settlement_positions": {"ETH": {"coin": "ETH", "status": "open", "side": "short", "notional_usd": 4_000.0}},
+        },
+    )
+    snap4 = build_autopilot_netting_snapshot(d4, {"sleeve_allocations_usd": {"micro_alpha_paper": 10_000.0}})
+    assert snap4["gross_order_notional_usd"] == pytest.approx(7_500.0)
+    assert snap4["netted_offset_usd"] == pytest.approx(7_000.0)
+    assert snap4["net_order_notional_usd"] == pytest.approx(500.0)
+
 
 

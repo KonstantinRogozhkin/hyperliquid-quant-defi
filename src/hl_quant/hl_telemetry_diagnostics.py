@@ -1042,7 +1042,10 @@ def build_autopilot_attribution_payload(
         sc = _f(ap.get("starting_capital_usd"), 250_000.0)
         eq = _f(ap.get("net_equity_usd"), _f(ap.get("gross_equity_usd"), sc))
         master_net_pnl = round(eq - sc, 2)
-        cum_fees_usd = round(_f(ap.get("cum_mgmt_fee_usd")) + _f(ap.get("cum_perf_fee_usd")), 2)
+        cum_fees_usd = round(
+            _f(ap.get("cum_mgmt_fee_usd")) + _f(ap.get("cum_perf_fee_usd")) + _f(ap.get("accrued_perf_fee_usd")),
+            2,
+        )
 
     eff_rebal_cost = round(_f((ap or {}).get("cum_rebalance_cost_usd"), cum_rebal_cost), 2)
     attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
