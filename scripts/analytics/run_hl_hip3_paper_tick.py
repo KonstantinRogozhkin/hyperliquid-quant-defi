@@ -29,7 +29,8 @@ def main(
         help="Optional frontier persistence summary for clean_streak continuity",
     ),
     allow_only_isolated: bool = typer.Option(True, help="Allow half-sized entries on onlyIsolated builder legs"),
-    exit_apr_pct: float = typer.Option(2.0, help="Exit pair when directional carry decays below this APR (%)"),
+    entry_apr_pct: float = typer.Option(35.0, help="Minimum persistent spread APR (%) on entry"),
+    exit_apr_pct: float = typer.Option(-5.0, help="Exit pair when directional carry decays below this APR (%)"),
     hard_flip_apr_pct: float = typer.Option(-8.0, help="Moderate negative funding flip threshold (%)"),
     emergency_flip_apr_pct: float = typer.Option(-25.0, help="Immediate 1-tick deep negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate negative funding exit"),
@@ -37,12 +38,15 @@ def main(
     oracle_div_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate oracle divergence exit"),
     defer_off_hours_soft_exits: bool = typer.Option(True, help="Defer non-emergency exits while underlying cash exchange is closed"),
     exit_confirm_ticks: int = typer.Option(2, help="Consecutive low-APR ticks required before soft exit"),
-    max_payback_hours: float = typer.Option(18.0, help="Reject slow-payback pairs (> N hours)"),
+    min_negative_exit_ticks: int = typer.Option(2, help="Consecutive negative-APR ticks required before exit"),
+    max_payback_hours: float = typer.Option(24.0, help="Reject slow-payback pairs (> N hours)"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),
+    exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = hp.Hip3PaperConfig(
         allow_only_isolated=allow_only_isolated,
+        entry_apr_pct=entry_apr_pct,
         exit_apr_pct=exit_apr_pct,
         hard_flip_apr_pct=hard_flip_apr_pct,
         emergency_flip_apr_pct=emergency_flip_apr_pct,
@@ -51,6 +55,7 @@ def main(
         oracle_div_confirm_ticks=oracle_div_confirm_ticks,
         defer_off_hours_soft_exits=defer_off_hours_soft_exits,
         exit_confirm_ticks=exit_confirm_ticks,
+        min_negative_exit_ticks=min_negative_exit_ticks,
         max_payback_hours=max_payback_hours,
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
     )
@@ -60,6 +65,7 @@ def main(
             state_dir=state_dir,
             cfg=cfg,
             frontier_summary_path=frontier_summary,
+            exit_only=exit_only,
         )
 
     if res.get("status") == "duplicate_hour_skipped":

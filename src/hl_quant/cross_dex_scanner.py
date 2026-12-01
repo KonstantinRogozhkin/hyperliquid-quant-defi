@@ -545,6 +545,8 @@ def enrich_opportunities_with_l2_depth(
     slip_50k: list[float | None] = []
     depth_ok_50k: list[bool] = []
     be_10k_h: list[float] = []
+    funding_only_be_10k_h: list[float] = []
+    honest_be_h: list[float] = []
     book_mid: list[float | None] = []
     credited: list[float] = []
     rt_cost_list: list[float] = []
@@ -576,18 +578,23 @@ def enrich_opportunities_with_l2_depth(
             exec_10k.append(eb10)
             slip_10k.append(sl10)
             raw_credit = credited_entry_basis_bps(eb10, mark_b)
-            eff_credit = (0.5 * raw_credit) if raw_credit > 0 else raw_credit
-            credit = min(max(float(eff_credit), -50.0), 0.5 * row_rt_bps)
-            credited.append(round(credit, 2))
-            # Entry slippage is already inside the VWAP exec basis; sl10 is charged once more as the
-            # symmetric exit-side slippage estimate.
-            eff_cost = max(1.0, row_rt_bps + sl10 - credit)
-            be_10k_h.append(round(eff_cost / hourly_bps, 1) if hourly_bps > 1e-9 else float("inf"))
+            # Treat favorable entry basis as a free option; only penalize unfavorable entry basis
+            eff_penalty = min(0.0, float(raw_credit))
+            credited.append(0.0)
+            funding_only_cost = max(1.0, row_rt_bps + 2.0 * sl10)
+            f_be = round(funding_only_cost / hourly_bps, 1) if hourly_bps > 1e-9 else float("inf")
+            eff_cost = max(1.0, row_rt_bps + sl10 - max(-50.0, eff_penalty))
+            d_be = round(eff_cost / hourly_bps, 1) if hourly_bps > 1e-9 else float("inf")
+            funding_only_be_10k_h.append(f_be)
+            be_10k_h.append(d_be)
+            honest_be_h.append(max(d_be, f_be))
         else:
             exec_10k.append(None)
             slip_10k.append(None)
             credited.append(0.0)
+            funding_only_be_10k_h.append(float("nan"))
             be_10k_h.append(float("nan"))
+            honest_be_h.append(float("inf"))
 
     sub["round_trip_fee_bps"] = rt_cost_list
     sub["exec_basis_10k_bps"] = exec_10k
@@ -596,5 +603,7 @@ def enrich_opportunities_with_l2_depth(
     sub["depth_50k_ok"] = depth_ok_50k
     sub["book_mid_basis_bps"] = book_mid
     sub["credited_basis_10k_bps"] = credited
+    sub["funding_only_be_10k_h"] = funding_only_be_10k_h
     sub["depth_be_10k_h"] = be_10k_h
+    sub["breakeven_hours"] = honest_be_h
     return sub

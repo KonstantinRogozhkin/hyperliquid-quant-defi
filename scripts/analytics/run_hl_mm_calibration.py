@@ -86,6 +86,12 @@ def main(
     capture_dir: Path = typer.Option(ROOT / "data/paper/hl_mm_calibration", help="Directory for raw ticks & calibration outputs"),
     reuse_existing: bool = typer.Option(False, help="Skip WS recording and calibrate from existing parquet files in capture_dir"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path (e.g. docs/reports/YYYY-MM-DD/...)"),
+    hip3_growth_mode: bool = typer.Option(
+        False,
+        "--hip3-growth-mode/--no-hip3-growth-mode",
+        envvar="HL_MM_HIP3_GROWTH_MODE",
+        help="Use HIP-3 Growth Mode 0.30 bps maker fee tier instead of Tier-0 1.5 bps",
+    ),
 ) -> None:
     coin_list = [c.strip() for c in coins.split(",") if c.strip()]
     if not coin_list:
@@ -101,6 +107,17 @@ def main(
 
     l2_all = pd.read_parquet(l2_path)
     trades_all = pd.read_parquet(trades_path) if trades_path.is_file() else pd.DataFrame()
+
+    maker_fee_bps = mm.HIP3_GROWTH_MAKER_FEE_BPS if hip3_growth_mode else 1.5
+    queue_summary_path = capture_dir.parent / "hl_mm_paper_queue" / "summary.json"
+    online_summaries: dict[str, dict] = {}
+    if queue_summary_path.is_file():
+        try:
+            loaded_qs = json.loads(queue_summary_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_qs, dict) and isinstance(loaded_qs.get("summaries"), dict):
+                online_summaries = loaded_qs["summaries"]
+        except Exception:
+            online_summaries = {}
 
     calibrations: dict[str, dict] = {}
     md_lines = [
@@ -128,8 +145,22 @@ def main(
                 tr_c = tr_c[tr_c["recv_ms"] >= int(l2_c["recv_ms"].min())].copy()
         if l2_c.empty:
             continue
-        cal = mm.calibrate_as_arrival_intensity(l2_c, tr_c, coin=coin, horizon_sec=horizon_sec, window_sec=window_sec)
-        calibrations[coin] = cal.to_dict()
+        cal = mm.calibrate_as_arrival_intensity(
+            l2_c,
+            tr_c,
+            coin=coin,
+            horizon_sec=horizon_sec,
+            window_sec=window_sec,
+            maker_fee_bps=maker_fee_bps,
+        )
+        cal_dict = cal.to_dict()
+        online_c = online_summaries.get(coin) if isinstance(online_summaries.get(coin), dict) else None
+        if online_c:
+            if online_c.get("ewma_kappa") is not None:
+                cal_dict["online_ewma_kappa"] = float(online_c["ewma_kappa"])
+            if online_c.get("ewma_markout_bps") is not None:
+                cal_dict["online_ewma_markout_bps"] = float(online_c["ewma_markout_bps"])
+        calibrations[coin] = cal_dict
         md_lines.append(
             f"| **{coin}** | {cal.l2_ticks} | {cal.trades_count} | {cal.median_book_spread_bps:.2f} б.п. | "
             f"{cal.empirical_sigma_1s_bps:.2f} б.п. | {cal.empirical_sigma_tau_bps:.1f} б.п. | "
@@ -144,7 +175,8 @@ def main(
             default_sigma_bps=max(4.0, cal.empirical_sigma_tau_bps),
             base_order_usd=40.0,
             max_inventory_usd=120.0,
-            maker_fee_bps=1.5,
+            maker_fee_bps=maker_fee_bps,
+            hip3_growth_mode=hip3_growth_mode,
             min_half_spread_bps=2.0,
             requote_threshold_bps=1.0,
         )

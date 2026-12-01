@@ -8,9 +8,12 @@ and prints a concise JSON status line. Zero orders placed.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 from pathlib import Path
 import sys
+import threading
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -162,17 +165,40 @@ def main(
             bn_syms = us._binance_perp_symbols(bn_client)
         except Exception:  # noqa: BLE001
             bn_syms = set()
-        tracked_coins: list[str] = []
-        for cand in cands:
+        cache_lock = threading.Lock()
+        tick_cache: dict[tuple[str, str], Any] = {}
+
+        def _cached(key: tuple[str, str], fn: Any) -> Any:
+            with cache_lock:
+                if key in tick_cache:
+                    return tick_cache[key]
+            val = fn()
+            with cache_lock:
+                tick_cache[key] = val
+            return val
+
+        def _fetch_coin_panel(cand: us.CoinCandidate) -> tuple[str, pd.DataFrame] | None:
             c, sym = cand.coin, cand.cex_symbol
             try:
-                hl_f = hl.collect_funding(hl_client, c, start_ms, fund_end_ms, now_ms=now).rows
-                hl_b = hl.collect_candles(hl_client, c, "1h", start_ms, end_ms, now_ms=now).rows
+                hl_f = _cached(
+                    ("hl_f", c),
+                    lambda: hl.collect_funding(hl_client, c, start_ms, fund_end_ms, now_ms=now).rows,
+                )
+                hl_b = _cached(
+                    ("hl_b", c),
+                    lambda: hl.collect_candles(hl_client, c, "1h", start_ms, end_ms, now_ms=now).rows,
+                )
                 if hl_f.empty or hl_b.empty:
-                    continue
+                    return None
                 try:
-                    by_f = cex.collect_funding(by_client, "bybit", sym, start_ms, fund_end_ms, now_ms=now).rows
-                    by_b = cex.collect_klines_1h(by_client, "bybit", sym, start_ms, end_ms, now_ms=now).rows
+                    by_f = _cached(
+                        ("bybit_f", sym),
+                        lambda: cex.collect_funding(by_client, "bybit", sym, start_ms, fund_end_ms, now_ms=now).rows,
+                    )
+                    by_b = _cached(
+                        ("bybit_b", sym),
+                        lambda: cex.collect_klines_1h(by_client, "bybit", sym, start_ms, end_ms, now_ms=now).rows,
+                    )
                 except Exception:  # noqa: BLE001
                     by_f, by_b = pd.DataFrame(), pd.DataFrame()
                 if not by_f.empty and not by_b.empty:
@@ -192,8 +218,14 @@ def main(
                     panel = _build_hl_only_panel(hl_f, hl_b)
                 if sym in bn_syms:
                     try:
-                        bn_f = cex.collect_funding(bn_client, "binance", sym, start_ms, fund_end_ms, now_ms=now).rows
-                        bn_b = cex.collect_klines_1h(bn_client, "binance", sym, start_ms, end_ms, now_ms=now).rows
+                        bn_f = _cached(
+                            ("binance_f", sym),
+                            lambda: cex.collect_funding(bn_client, "binance", sym, start_ms, fund_end_ms, now_ms=now).rows,
+                        )
+                        bn_b = _cached(
+                            ("binance_b", sym),
+                            lambda: cex.collect_klines_1h(bn_client, "binance", sym, start_ms, end_ms, now_ms=now).rows,
+                        )
                         if not bn_f.empty and not bn_b.empty:
                             p_bn = fa.build_panel(hl_f, bn_f, hl_b, bn_b)[
                                 ["cex_close", "cex_ret", "cex_notional_usd", "cex_fund_next", "cex_rate_h", "spread_h"]
@@ -212,8 +244,14 @@ def main(
                         pass
                 try:
                     okx_sym = cex.okx_symbol(c)
-                    okx_f = cex.collect_funding(okx_client, "okx", okx_sym, start_ms, fund_end_ms, now_ms=now).rows
-                    okx_b = cex.collect_klines_1h(okx_client, "okx", okx_sym, start_ms, end_ms, now_ms=now, hl_coin=c).rows
+                    okx_f = _cached(
+                        ("okx_f", okx_sym),
+                        lambda: cex.collect_funding(okx_client, "okx", okx_sym, start_ms, fund_end_ms, now_ms=now).rows,
+                    )
+                    okx_b = _cached(
+                        ("okx_b", okx_sym),
+                        lambda: cex.collect_klines_1h(okx_client, "okx", okx_sym, start_ms, end_ms, now_ms=now, hl_coin=c).rows,
+                    )
                     if not okx_f.empty and not okx_b.empty:
                         p_okx = fa.build_panel(hl_f, okx_f, hl_b, okx_b)[
                             ["cex_close", "cex_ret", "cex_notional_usd", "cex_fund_next", "cex_rate_h", "spread_h"]
@@ -236,32 +274,56 @@ def main(
                         if col not in panel.columns:
                             panel[col] = np.nan
                 panel["coin"] = c
-                frames.append(panel.reset_index())
-                tracked_coins.append(c)
+                return c, panel.reset_index()
             except Exception:  # noqa: BLE001
-                continue
+                return None
+
+        tracked_coins: list[str] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [pool.submit(_fetch_coin_panel, cand) for cand in cands]
+            for fut in futures:
+                res = fut.result()
+                if res is not None:
+                    coin_name, panel_df = res
+                    frames.append(panel_df)
+                    tracked_coins.append(coin_name)
 
         if not frames:
             raise typer.Exit(code=1)
         bundle = pd.concat(frames, ignore_index=True)
         market = af.build_wide_market(bundle)
-        quotes = pt.fetch_l2_quotes(hl_client, tracked_coins)
 
-        # Fetch synchronous live CEX BBO mid prices at the exact same wall-clock instant as HL L2 quotes
+        # Fetch synchronous live HL L2 quotes & CEX BBO mid prices concurrently using shared per-tick quote cache
         # so delta-neutral MTM does not mix `:07` HL prices with `:00` CEX candle closes.
         cex_sym_by_coin = {c: us.cex_symbol(c) for c in tracked_coins}
         okx_sym_by_coin = {c: cex.okx_symbol(c) for c in tracked_coins}
         cex_mid_prices: dict[str, dict[str, float]] = {"bybit": {}, "binance": {}, "okx": {}}
-        for venue_name, v_client, sym_map in (
-            ("bybit", by_client, cex_sym_by_coin),
-            ("binance", bn_client, cex_sym_by_coin),
-            ("okx", okx_client, okx_sym_by_coin),
-        ):
+
+        def _fetch_venue_mids(venue_name: str, v_client: Any, sym_map: dict[str, str]) -> dict[str, float]:
             try:
-                raw_mids = cex.fetch_live_mid_prices(v_client, venue_name, sym_map)
-                cex_mid_prices[venue_name] = {c: raw_mids[s] for c, s in sym_map.items() if s in raw_mids}
+                raw_mids = _cached(
+                    ("live_mids", venue_name),
+                    lambda: cex.fetch_live_mid_prices(v_client, venue_name, sym_map),
+                )
+                return {c: raw_mids[s] for c, s in sym_map.items() if s in raw_mids}
             except Exception:  # noqa: BLE001
-                cex_mid_prices[venue_name] = {}
+                return {}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as q_pool:
+            hl_q_fut = q_pool.submit(
+                lambda: _cached(("hl_quotes", ",".join(tracked_coins)), lambda: pt.fetch_l2_quotes(hl_client, tracked_coins))
+            )
+            venue_futs = {
+                v_name: q_pool.submit(_fetch_venue_mids, v_name, v_client, sym_map)
+                for v_name, v_client, sym_map in (
+                    ("bybit", by_client, cex_sym_by_coin),
+                    ("binance", bn_client, cex_sym_by_coin),
+                    ("okx", okx_client, okx_sym_by_coin),
+                )
+            }
+            quotes = hl_q_fut.result()
+            for v_name, v_fut in venue_futs.items():
+                cex_mid_prices[v_name] = v_fut.result()
 
     sleeves = pt.scale_high_turnover_sleeves(pt.default_frozen_metamodel(), xs_scale=xs_turnover_scale)
     if apply_testnet_alo_throttle and attribution_json.is_file():

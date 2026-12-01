@@ -462,11 +462,14 @@ def test_autopilot_drops_unclosed_intraday_daily_candle():
 
 
 def test_analytics_daily_resample_ratios_single_down_sortino_and_net_dd():
-    # 6 calendar days x 6 intraday 4h ticks = 36 points, with exactly 1 losing day
+    # 16 calendar days (>= 14d Sharpe/Sortino floor) x 6 intraday 4h ticks = 96 points, with 1 losing day
     base = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
     dates: list[str] = []
     shares: list[float] = []
-    day_closes = [1.002, 1.004, 1.003, 1.006, 1.009, 1.008]  # day 3 dips, day 6 slightly below day 5 peak
+    day_closes = [
+        1.002, 1.004, 1.003, 1.006, 1.009, 1.011, 1.013, 1.015,
+        1.017, 1.019, 1.021, 1.023, 1.025, 1.027, 1.029, 1.028,
+    ]  # day 3 dips, day 16 slightly below day 15 peak
     for d_idx, dc in enumerate(day_closes):
         for h in (0, 4, 8, 12, 16, 20):
             dates.append((base + timedelta(days=d_idx, hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ"))

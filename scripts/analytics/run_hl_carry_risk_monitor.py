@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Run fast 30-minute read-only carry risk monitor across paper carry sleeves.
+
+Invokes ``--exit-only`` sequentially on Spot+Perp, Cross-DEX, HIP-3, and CEXxDEX
+paper tick runners with per-subprocess timeout and isolated error capture so one
+failing or slow venue never blocks exit/risk checks on the remaining sleeves.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Any
+
+import typer
+
+ROOT = Path(__file__).resolve().parents[2]
+app = typer.Typer(add_completion=False, help=__doc__)
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = None) -> list[tuple[str, list[str]]]:
+    """Return ordered ``(sleeve_id, argv)`` pairs for ``--exit-only`` risk checks."""
+    py = python_exe or sys.executable
+    return [
+        (
+            "spot_perp_paper",
+            [
+                py,
+                str(root / "scripts/analytics/run_hl_spot_perp_paper_tick.py"),
+                "--state-dir",
+                str(data_root / "hl_spot_perp_paper"),
+                "--exit-only",
+            ],
+        ),
+        (
+            "cross_dex_paper",
+            [
+                py,
+                str(root / "scripts/analytics/run_hl_cross_dex_paper_tick.py"),
+                "--state-dir",
+                str(data_root / "hl_cross_dex_paper"),
+                "--exit-only",
+            ],
+        ),
+        (
+            "hip3_paper",
+            [
+                py,
+                str(root / "scripts/analytics/run_hl_hip3_paper_tick.py"),
+                "--state-dir",
+                str(data_root / "hl_hip3_paper"),
+                "--frontier-summary",
+                str(data_root / "hl_frontier_history/latest_summary.json"),
+                "--exit-only",
+            ],
+        ),
+        (
+            "cex_dex_paper",
+            [
+                py,
+                str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
+                "--state-dir",
+                str(data_root / "hl_cex_dex_paper"),
+                "--exit-only",
+            ],
+        ),
+    ]
+
+
+def run_carry_risk_monitor(
+    *,
+    root: Path = ROOT,
+    data_root: Path = ROOT / "data/paper",
+    timeout_s: float = 120.0,
+    output_json: Path | None = None,
+    runner: Any = None,
+) -> dict[str, Any]:
+    """Execute ``--exit-only`` sequentially across all 4 carry sleeves with isolated error capture."""
+    exec_fn = runner or subprocess.run
+    results: list[dict[str, Any]] = []
+    errors_count = 0
+
+    for sleeve_id, cmd in build_sleeve_commands(root, data_root):
+        t0 = time.monotonic()
+        entry: dict[str, Any] = {
+            "sleeve": sleeve_id,
+            "script": Path(cmd[1]).name,
+            "ok": False,
+            "returncode": None,
+            "error": None,
+            "duration_s": 0.0,
+        }
+        try:
+            proc = exec_fn(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            rc = int(getattr(proc, "returncode", 1))
+            entry["returncode"] = rc
+            entry["ok"] = rc == 0
+            stdout = (getattr(proc, "stdout", "") or "").strip()
+            stderr = (getattr(proc, "stderr", "") or "").strip()
+            if stdout:
+                entry["stdout_tail"] = stdout.splitlines()[-1][:400]
+            if rc != 0:
+                errors_count += 1
+                entry["error"] = (stderr.splitlines()[-1][:400] if stderr else f"exit_code_{rc}")
+        except subprocess.TimeoutExpired:
+            errors_count += 1
+            entry["error"] = f"timeout_after_{timeout_s:.0f}s"
+        except Exception as exc:  # noqa: BLE001
+            errors_count += 1
+            entry["error"] = str(exc)[:400]
+        entry["duration_s"] = round(time.monotonic() - t0, 3)
+        results.append(entry)
+
+    payload: dict[str, Any] = {
+        "observed_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "status": "ok" if errors_count == 0 else "partial_error",
+        "errors_count": errors_count,
+        "sleeves": results,
+    }
+    out_path = output_json or (data_root / "hl_carry_risk_monitor/latest.json")
+    _write_json_atomic(out_path, payload)
+    return payload
+
+
+@app.command()
+def main(
+    data_root: Path = typer.Option(ROOT / "data/paper", help="Paper data root directory"),
+    timeout_s: float = typer.Option(120.0, min=5.0, max=600.0, help="Per-sleeve subprocess timeout (seconds)"),
+    output_json: Path | None = typer.Option(None, help="Optional output summary JSON path"),
+) -> None:
+    payload = run_carry_risk_monitor(
+        root=ROOT,
+        data_root=data_root,
+        timeout_s=timeout_s,
+        output_json=output_json,
+    )
+    typer.echo(json.dumps(payload, default=str))
+    if payload["errors_count"] > 0:
+        raise typer.Exit(code=1)
+
+
+if __name__ == "__main__":
+    app()

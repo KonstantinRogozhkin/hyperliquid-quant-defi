@@ -26,15 +26,19 @@ def main(
     slot_notional_usd: float = typer.Option(8_000.0, help="Notional per leg USD"),
     max_single_cex_venue_share: float = typer.Option(0.25, help="Max equity share on a single CEX venue"),
     entry_apr_pct: float = typer.Option(10.5, help="Minimum persistent CEXxDEX spread APR (%)"),
+    exit_apr_pct: float = typer.Option(-5.0, help="Exit pair when live directional APR drops below this (%)"),
     hard_flip_apr_pct: float = typer.Option(-10.0, help="Moderate negative funding flip threshold (%)"),
     emergency_flip_apr_pct: float = typer.Option(-35.0, help="Immediate 1-tick emergency negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate negative funding exit"),
     exit_confirm_ticks: int = typer.Option(2, help="Consecutive low-APR ticks required before soft exit"),
+    min_negative_exit_ticks: int = typer.Option(2, help="Consecutive negative-APR ticks required before exit"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft carry-decay exit"),
-    max_payback_hours: float = typer.Option(72.0, help="Maximum round-trip fee payback horizon on entry (hours)"),
+    max_payback_hours: float = typer.Option(24.0, help="Maximum round-trip fee payback horizon on entry (hours)"),
     payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
     require_7d_hl_funding_stability: bool = typer.Option(True, help="Require trailing 7d same-sign HL funding stability"),
     use_hl_maker_fee: bool = typer.Option(True, help="Price HL leg at passive ALO 1.5 bps + CEX taker hedge"),
+    enforce_cex_settlement_clock: bool = typer.Option(True, help="Prefer opens <= 3.5h before 8h CEX settlement and defer soft exits <= 1.5h before"),
+    exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     dry_run: bool = typer.Option(False, help="Run against temp directory without modifying live ledger"),
 ) -> None:
     target_dir = state_dir
@@ -45,18 +49,21 @@ def main(
         slot_notional_usd=slot_notional_usd,
         max_single_cex_venue_share=max_single_cex_venue_share,
         entry_apr_pct=entry_apr_pct,
+        exit_apr_pct=exit_apr_pct,
         hard_flip_apr_pct=hard_flip_apr_pct,
         emergency_flip_apr_pct=emergency_flip_apr_pct,
         hard_flip_confirm_ticks=hard_flip_confirm_ticks,
         exit_confirm_ticks=exit_confirm_ticks,
+        min_negative_exit_ticks=min_negative_exit_ticks,
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
         max_payback_hours=max_payback_hours,
         payback_bleed_exit_cost_ratio=payback_bleed_exit_cost_ratio,
         require_7d_hl_funding_stability=require_7d_hl_funding_stability,
         use_hl_maker_fee=use_hl_maker_fee,
+        enforce_cex_settlement_clock=enforce_cex_settlement_clock,
     )
     with httpx.Client(timeout=20.0) as client:
-        res = cdp.run_cex_dex_paper_tick(client, state_dir=target_dir, cfg=cfg)
+        res = cdp.run_cex_dex_paper_tick(client, state_dir=target_dir, cfg=cfg, exit_only=exit_only)
     st = res.get("state") or {}
     typer.echo(
         f"status={res.get('status')} equity=${st.get('equity_usd', 0):,.2f} "

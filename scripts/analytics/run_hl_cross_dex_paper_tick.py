@@ -47,20 +47,22 @@ def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_cross_dex_paper", help="Append-only paper ledger directory"),
     max_slots: int = typer.Option(5, help="Max concurrent delta-neutral pairs"),
     slot_notional_usd: float = typer.Option(5_000.0, help="Notional per leg (2x = gross per pair)"),
-    entry_apr_pct: float = typer.Option(15.0, help="Minimum persistent funding spread APR (%)"),
-    exit_apr_pct: float = typer.Option(2.0, help="Exit pair when live directional APR drops below this"),
+    entry_apr_pct: float = typer.Option(35.0, help="Minimum persistent funding spread APR (%)"),
+    exit_apr_pct: float = typer.Option(-5.0, help="Exit pair when live directional APR drops below this"),
     hard_flip_apr_pct: float = typer.Option(-8.0, help="Moderate negative funding flip threshold (%)"),
     emergency_flip_apr_pct: float = typer.Option(-25.0, help="Immediate 1-tick deep negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate negative funding exit"),
     payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
     exit_confirm_ticks: int = typer.Option(2, help="Consecutive low-APR ticks required before soft exit"),
-    max_breakeven_hours: float = typer.Option(48.0, help="Max round-trip payback horizon (hours) on entry"),
+    min_negative_exit_ticks: int = typer.Option(2, help="Consecutive negative-APR ticks required before exit"),
+    max_breakeven_hours: float = typer.Option(24.0, help="Max round-trip payback horizon (hours) on entry"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),
     max_l2_slip_bps: float = typer.Option(5.0, help="Tight L2 combined entry slippage cap (bps)"),
     min_exec_basis_bps: float = typer.Option(-3.0, help="Minimum acceptable L2 execution basis on entry (bps)"),
     min_persistence_ticks: int = typer.Option(2, help="Consecutive ticks >= entry_apr_pct before opening pure carry"),
     enable_extended: bool = typer.Option(True, help="Include Extended perp DEX alongside Lighter"),
     enable_basis_carry_combo: bool = typer.Option(True, help="Enable H1 Basis+Carry immediate entry mode"),
+    exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
@@ -75,6 +77,7 @@ def main(
         hard_flip_confirm_ticks=hard_flip_confirm_ticks,
         payback_bleed_exit_cost_ratio=payback_bleed_exit_cost_ratio,
         exit_confirm_ticks=exit_confirm_ticks,
+        min_negative_exit_ticks=min_negative_exit_ticks,
         max_breakeven_hours=max_breakeven_hours,
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
         max_l2_slip_bps=max_l2_slip_bps,
@@ -85,7 +88,7 @@ def main(
         require_7d_hl_funding_stability=True,
     )
     with httpx.Client(timeout=20.0) as client:
-        res = cdp.run_cross_dex_paper_tick(client, state_dir=state_dir, cfg=cfg)
+        res = cdp.run_cross_dex_paper_tick(client, state_dir=state_dir, cfg=cfg, exit_only=exit_only)
 
     if res.get("status") == "duplicate_hour_skipped":
         typer.echo(json.dumps({"status": "duplicate_hour_skipped", "ts_ms": res["tick"]["ts_ms"]}))
