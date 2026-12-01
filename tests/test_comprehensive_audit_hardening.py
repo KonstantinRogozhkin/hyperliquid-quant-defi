@@ -852,3 +852,70 @@ def test_codex_pr81_review_regressions(tmp_path: Path, monkeypatch: pytest.Monke
         funding_rates_h={},
     )
     assert set(sa_res["state"]["positions"].keys()) == {"SOL/SUI", "HYPE/SOL"}
+
+    # 5. Live HyperliquidTestnetSDKAdapter nested {"order": {"coin": "ETH"}} schema + immediate CB recovery!
+    live_sdk_root = tmp_path / "live_sdk_recon"
+    (live_sdk_root / "hl_testnet_risk").mkdir(parents=True)
+    (live_sdk_root / "hl_testnet_risk" / "latest.json").write_text(
+        json.dumps({"equity_usd": 940.61, "per_coin": [{"coin": "ETH", "szi": 0.05, "mark_px": 2549.4, "notional_usd": 127.47}]}),
+        encoding="utf-8",
+    )
+    # First trip CB on reconciliation_drift (simulating pre-fix false alarm)
+    (live_sdk_root / "hl_reconciliation").mkdir(parents=True)
+    (live_sdk_root / "hl_reconciliation" / "latest.json").write_text(
+        json.dumps({"ok": False, "breaches": ["untracked_exchange_position:ETH=$127.47"]}),
+        encoding="utf-8",
+    )
+    cb_tripped = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_000_000)
+    assert cb_tripped["tripped"] is True and cb_tripped["severity"] == "degraded"
+    # Bootstrap refresh detects ok == False on testnet_reconciliation sentinel
+    ws_chk = sched.WorkerScheduler(data_dir=tmp_path, telegram_enabled=False)
+    assert ws_chk._bootstrap_needs_refresh("testnet_reconciliation", live_sdk_root / "hl_reconciliation" / "latest.json") is True
+    # Live SDK audit record nests coin inside order.coin (without top-level target_weights on legacy rows)
+    (live_sdk_root / "hl_testnet_audit.jsonl").write_text(
+        json.dumps(
+            {
+                "ts_ms": 1_795_999_000_000,
+                "mode": "testnet_live",
+                "orders": [{"mode": "testnet_live", "order": {"coin": "ETH", "side": "buy", "sz": 0.05}, "response": {"status": "ok"}}],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ch_live_eth = {
+        "marginSummary": {"accountValue": "940.61"},
+        "assetPositions": [{"position": {"coin": "ETH", "szi": "0.05", "positionValue": "127.47", "entryPx": "2549.4"}}],
+    }
+    rep_fixed = rec.run_reconciliation_tick(data_root=live_sdk_root, now_ms=1_796_000_060_000, clearinghouse_state=ch_live_eth)
+    assert rep_fixed["ok"] is True and rep_fixed["breaches"] == []
+    # Re-evaluating CB 1 minute later clears reconciliation-only degraded latch immediately (no 60m wait)!
+    cb_healed = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_060_000)
+    assert cb_healed["tripped"] is False and cb_healed["severity"] == "ok" and cb_healed["reasons"] == []
+
+    # Market-stress cooldown MUST survive an intervening reconciliation-only tick!
+    (live_sdk_root / "hl_testnet_risk" / "latest.json").write_text(
+        json.dumps({"equity_usd": 940.61, "drawdown_pct": 0.5, "kill_switch_drawdown_pct": 10.0, "max_mark_oracle_dev_pct": 6.0}),
+        encoding="utf-8",
+    )
+    (live_sdk_root / "hl_reconciliation" / "latest.json").write_text(
+        json.dumps({"ok": False, "breaches": ["pos_drift:ETH=$50.00>$25.00"]}),
+        encoding="utf-8",
+    )
+    cb_s1 = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_120_000)
+    assert cb_s1["tripped"] is True
+    # 1m later: oracle normalizes (0.2%), recon still failing -> market_cooldown_until_ms preserved
+    (live_sdk_root / "hl_testnet_risk" / "latest.json").write_text(
+        json.dumps({"equity_usd": 940.61, "drawdown_pct": 0.5, "kill_switch_drawdown_pct": 10.0, "max_mark_oracle_dev_pct": 0.2}),
+        encoding="utf-8",
+    )
+    cb_s2 = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_180_000)
+    assert cb_s2["tripped"] is True
+    # 2m later: recon also recovers -> market-stress 60m cooldown remains active!
+    (live_sdk_root / "hl_reconciliation" / "latest.json").write_text(
+        json.dumps({"ok": True, "breaches": []}),
+        encoding="utf-8",
+    )
+    cb_s3 = cb.evaluate_global_circuit_breaker(live_sdk_root, now_ms=1_796_000_240_000)
+    assert cb_s3["tripped"] is True and cb_s3["severity"] == "degraded"
+    assert all(r["code"] != "reconciliation_drift" for r in cb_s3["reasons"])

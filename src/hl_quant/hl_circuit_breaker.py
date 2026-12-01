@@ -172,18 +172,48 @@ def evaluate_global_circuit_breaker(
 
     tripped = severity in ("degraded", "halted")
     cooldown_ms = int(cfg.degraded_cooldown_minutes * 60_000)
+    same_cfg = prev.get("config_hash") == cfg.config_hash()
+    prev_reasons = prev.get("reasons") if isinstance(prev.get("reasons"), list) else []
+    only_recon_prev = bool(prev_reasons) and all(
+        isinstance(r, dict) and r.get("code") == "reconciliation_drift" for r in prev_reasons
+    )
+    if not same_cfg:
+        prev_mkt_cd = 0
+        prev_mkt_reasons: list[dict[str, str]] = []
+    elif "market_cooldown_until_ms" in prev:
+        prev_mkt_cd = int(prev.get("market_cooldown_until_ms") or 0)
+        raw_mr = prev.get("market_cooldown_reasons")
+        prev_mkt_reasons = list(raw_mr) if isinstance(raw_mr, list) else []
+    else:
+        prev_mkt_cd = 0 if only_recon_prev else int(prev.get("cooldown_until_ms") or 0)
+        prev_mkt_reasons = [
+            r for r in prev_reasons if isinstance(r, dict) and r.get("code") != "reconciliation_drift"
+        ]
+
+    mkt_stress_reasons = [r for r in reasons if r.get("code") != "reconciliation_drift"]
+    if severity == "degraded" and mkt_stress_reasons:
+        market_cooldown_until = max(prev_mkt_cd, ts_ms + cooldown_ms)
+        market_cooldown_reasons = mkt_stress_reasons
+    elif prev_mkt_cd > ts_ms:
+        market_cooldown_until = prev_mkt_cd
+        market_cooldown_reasons = prev_mkt_reasons
+    else:
+        market_cooldown_until = 0
+        market_cooldown_reasons = []
+
     if tripped:
         tripped_at = int(prev.get("tripped_at_ms") or ts_ms) if prev.get("tripped") else ts_ms
-        cooldown_until = ts_ms + cooldown_ms if severity == "degraded" else 0
+        cooldown_until = market_cooldown_until if severity == "degraded" else 0
     else:
-        prev_cooldown = int(prev.get("cooldown_until_ms") or 0)
-        same_cfg = prev.get("config_hash") == cfg.config_hash()
-        if prev.get("tripped") and prev.get("severity") == "degraded" and same_cfg and prev_cooldown > ts_ms:
+        if prev.get("tripped") and prev.get("severity") == "degraded" and market_cooldown_until > ts_ms:
             tripped = True
             severity = "degraded"
             tripped_at = int(prev.get("tripped_at_ms") or ts_ms)
-            cooldown_until = prev_cooldown
-            reasons = list(prev.get("reasons") or [{"source": "circuit_breaker", "code": "cooldown_active", "detail": "awaiting cooldown"}])
+            cooldown_until = market_cooldown_until
+            reasons = list(
+                market_cooldown_reasons
+                or [{"source": "circuit_breaker", "code": "cooldown_active", "detail": "awaiting cooldown"}]
+            )
         else:
             tripped_at = 0
             cooldown_until = 0
@@ -195,6 +225,8 @@ def evaluate_global_circuit_breaker(
         "reasons": reasons,
         "tripped_at_ms": tripped_at,
         "cooldown_until_ms": cooldown_until,
+        "market_cooldown_until_ms": market_cooldown_until,
+        "market_cooldown_reasons": market_cooldown_reasons,
         "evaluated_at_ms": ts_ms,
         "evaluated_at_utc": obs_utc,
         "config_hash": cfg.config_hash(),

@@ -1591,6 +1591,10 @@ class WorkerScheduler:
                     mkts = bdoc.get("markets") if isinstance(bdoc, dict) else None
                     if not isinstance(mkts, list) or (mkts and "collateral_symbol" not in mkts[0]):
                         return True
+            elif job_name == "testnet_reconciliation":
+                doc = json.loads(sentinel.read_text(encoding="utf-8"))
+                if not isinstance(doc, dict) or doc.get("ok") is False:
+                    return True
         except Exception:
             return True
         return False

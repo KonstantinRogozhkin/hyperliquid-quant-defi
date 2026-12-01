@@ -32,6 +32,9 @@ def main(
         return
     with httpx.Client(timeout=20.0) as client:
         rep = rec.run_reconciliation_tick(client, data_root=data_root, account_address=addr)
+    from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
+
+    evaluate_global_circuit_breaker(data_root)
     typer.echo(
         json.dumps(
             {
