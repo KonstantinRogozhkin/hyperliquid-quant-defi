@@ -31,6 +31,8 @@ MS_PER_DAY = 86_400_000
 # Never annualize a return measured over fewer than this many elapsed days: compounding a few hours
 # (or a 7-day bounce) to 365 days produces meaningless four-digit APYs.
 MIN_APY_DAYS = 14.0
+# Require at least 14 elapsed calendar days before publishing Sharpe/Sortino ratios.
+MIN_SHARPE_DAYS = 14
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -449,6 +451,7 @@ def compute_series_performance(
     intraday_dates: list[str] | None = None,
     intraday_gross_shares: list[float] | None = None,
     intraday_net_shares: list[float] | None = None,
+    min_sharpe_days: int = MIN_SHARPE_DAYS,
 ) -> dict[str, Any]:
     """Compute full Neutral-Trade-grade performance metrics for one strategy or benchmark.
 
@@ -495,16 +498,18 @@ def compute_series_performance(
     gross_ret, gross_apy = _pack_horizons(gross_shares)
     net_ret, net_apy = _pack_horizons(net_s)
 
-    # Trailing 90-day daily log returns for Sharpe & Sortino (require >= 5 distinct calendar days
-    # so intraday bootstrap ticks never produce inflated annualized ratios)
+    # Trailing 90-day daily log returns for Sharpe, Sortino & Probabilistic Sharpe Ratio (PSR).
+    # Require >= min_sharpe_days (default 14) elapsed calendar days so short tracks never emit inflated ratios.
     sharpe_g = sortino_g = sharpe_n = sortino_n = None
+    psr_g = psr_n = None
     pos_days_pct = pos_days_net_pct = None
     win_streak = loss_streak = win_streak_net = loss_streak_net = 0
     unique_cal_days = len({d.astimezone(timezone.utc).strftime("%Y-%m-%d") for d in dates_dt})
+    elapsed_days = max((dates_dt[-1] - dates_dt[0]).total_seconds() / 86_400.0, 0.0) if dates_dt else 0.0
 
-    def _ratios(series: list[float]) -> tuple[float | None, float | None]:
-        if unique_cal_days < 5 or len(series) < 5:
-            return None, None
+    def _ratios(series: list[float]) -> tuple[float | None, float | None, float | None]:
+        if unique_cal_days < min_sharpe_days or elapsed_days < float(min_sharpe_days) or len(series) < 5:
+            return None, None, None
         # Always resample to real observed UTC calendar-day closes (never raw 4h intraday ticks),
         # slice the trailing 90d calendar window, and drop non-consecutive gaps.
         full_daily = _daily_close_series(dates_dt, series)
@@ -526,10 +531,21 @@ def compute_series_performance(
             day1_lr = math.log(float(daily_ser.iloc[0]) / float(inception_share))
             lr = np.concatenate(([day1_lr], lr))
         if len(lr) < 2:
-            return None, None
+            return None, None, None
         mean_d = float(np.mean(lr))
         std_d = float(np.std(lr, ddof=1))
         sh = round((mean_d / std_d) * math.sqrt(TRADING_DAYS_PER_YEAR), 2) if std_d > 1e-10 else None
+        psr: float | None = None
+        if sh is not None and len(lr) >= 4:
+            sr_d = mean_d / std_d
+            centered = lr - mean_d
+            m2 = float(np.mean(centered * centered))
+            if m2 > 1e-20:
+                skew = float(np.mean(centered**3)) / (m2**1.5)
+                excess_kurt = float(np.mean(centered**4)) / (m2**2) - 3.0
+                denom_var = max(1e-12, 1.0 - skew * sr_d + ((excess_kurt + 2.0) / 4.0) * (sr_d**2))
+                z_psr = sr_d * math.sqrt(len(lr) - 1) / math.sqrt(denom_var)
+                psr = round(0.5 * (1.0 + math.erf(z_psr / math.sqrt(2.0))) * 100.0, 2)
         down = lr[lr < 0.0]
         if len(down) >= 1:
             # Target downside semi-deviation over ALL periods: sqrt((1/N) * sum(min(r_i, 0)^2)).
@@ -537,7 +553,7 @@ def compute_series_performance(
             so = round((mean_d / d_std) * math.sqrt(TRADING_DAYS_PER_YEAR), 2) if d_std > 1e-10 else None
         else:
             so = None
-        return sh, so
+        return sh, so, psr
 
     # Positive-days % and win/loss streaks are computed strictly on consecutive real observed UTC
     # calendar-day closes (never on synthetic pre-inception anchors, intraday ticks, or outage jumps).
@@ -551,8 +567,8 @@ def compute_series_performance(
         if len(lr_n) >= 1:
             pos_days_net_pct, win_streak_net, loss_streak_net = _compute_streaks(lr_n)
     if len(gross_shares) >= 2:
-        sharpe_g, sortino_g = _ratios(gross_shares)
-        sharpe_n, sortino_n = _ratios(net_s)
+        sharpe_g, sortino_g, psr_g = _ratios(gross_shares)
+        sharpe_n, sortino_n, psr_n = _ratios(net_s)
 
     max_dd_g, dd_rec_days, underwater_days = _compute_drawdown_stats(
         dates_dt, gross_shares, inception_share=inception_share
@@ -562,7 +578,6 @@ def compute_series_performance(
     )
     cur_dd_g = _current_drawdown_pct(gross_shares, inception_share=inception_share)
     cur_dd_n = _current_drawdown_pct(net_s, inception_share=inception_share)
-    elapsed_days = max((dates_dt[-1] - dates_dt[0]).total_seconds() / 86_400.0, 0.0) if dates_dt else 0.0
     obs_count = len(dates)
     if intraday_dates and intraday_gross_shares and len(intraday_dates) == len(intraday_gross_shares):
         intra_dt: list[datetime] = []
@@ -614,6 +629,8 @@ def compute_series_performance(
         "sortino_gross": sortino_g,
         "sharpe_net": sharpe_n,
         "sortino_net": sortino_n,
+        "psr_gross_pct": psr_g,
+        "psr_net_pct": psr_n,
         "max_dd_gross_pct": max_dd_g,
         "max_dd_net_pct": max_dd_n,
         "current_dd_gross_pct": cur_dd_g,
@@ -2212,37 +2229,6 @@ def compute_strategy_readiness_and_capacity(
         or (net_ret_all is not None and _f(net_ret_all) < -1e-6)
     )
 
-    # 1. Risk-Adjusted Return (25%)
-    sharpe_score = _linear_score(float(sh), 0.0, 2.0) if sh is not None else 25.0
-    if underwater_since_inception and days < 90:
-        sharpe_score = min(sharpe_score, 25.0)
-
-    # 2. Drawdown Discipline (20%)
-    dd_val = float(dd) if dd is not None else 0.0
-    drawdown_score = _linear_score(dd_val, 2.0, 15.0, invert=True)
-
-    # 3. Market Neutrality (15%)
-    neutrality_score = 50.0
-    if isinstance(btc_exposure, dict) and btc_exposure.get("beta") is not None:
-        abs_beta = abs(_f(btc_exposure.get("beta")))
-        r2_pct = _f(btc_exposure.get("r2_pct"))
-        beta_limit = 0.25 if sid == "autopilot" else 0.10
-        beta_pts = _linear_score(abs_beta, beta_limit, beta_limit * 4.0, invert=True)
-        r2_pts = _linear_score(r2_pct, 10.0, 50.0, invert=True)
-        neutrality_score = round(0.6 * beta_pts + 0.4 * r2_pts, 1)
-
-    # 4. Execution & Slippage Hygiene (15%)
-    exec_score = max(0.0, 100.0 - 20.0 * max(0, int(nav_guard_triggers)))
-    if sid == "testnet_alo_live":
-        attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
-        fill_rate = _f(attr.get("real_alo_fill_rate_pct", attr.get("alo_fill_rate_pct")), -1.0)
-        if fill_rate >= 0.0:
-            exec_score = round(0.5 * exec_score + 0.5 * _clamp_0_100(fill_rate), 1)
-    elif sid == "metamodel":
-        exec_score = min(exec_score, 40.0)  # 5.0 bps BBO audit drag keeps metamodel capped
-
-    # 5. Payback & Cost Efficiency (15%)
-    payback_score = 50.0
     state_map = {
         "autopilot": data_root / "hl_autopilot" / "state.json",
         "spot_perp": data_root / "hl_spot_perp_paper" / "state.json",
@@ -2253,6 +2239,66 @@ def compute_strategy_readiness_and_capacity(
         "metamodel": data_root / "hl_metamodel" / "state.json",
     }
     st = _read_json(state_map[sid]) if sid in state_map else None
+
+    # 1. Risk-Adjusted Return (25%) — never award free points when Sharpe is unavailable (<14d)
+    sharpe_score = _linear_score(float(sh), 0.0, 2.0) if sh is not None else 0.0
+    if underwater_since_inception and days < 90:
+        sharpe_score = min(sharpe_score, 25.0)
+
+    # 2. Drawdown Discipline (20%)
+    dd_val = float(dd) if dd is not None else 0.0
+    drawdown_score = _linear_score(dd_val, 2.0, 15.0, invert=True)
+
+    # 3. Market Neutrality (15%) — use OLS beta when >=14d available, else |net_delta_pct|, else 50.0
+    neutrality_score = 50.0
+    if isinstance(btc_exposure, dict) and btc_exposure.get("beta") is not None:
+        abs_beta = abs(_f(btc_exposure.get("beta")))
+        r2_pct = _f(btc_exposure.get("r2_pct"))
+        beta_limit = 0.25 if sid == "autopilot" else 0.10
+        beta_pts = _linear_score(abs_beta, beta_limit, beta_limit * 4.0, invert=True)
+        r2_pts = _linear_score(r2_pct, 10.0, 50.0, invert=True)
+        neutrality_score = round(0.6 * beta_pts + 0.4 * r2_pts, 1)
+    else:
+        raw_nd = row.get("net_delta_pct", row.get("net_exposure_pct"))
+        if raw_nd is None and isinstance(st, dict):
+            rt_nd = st.get("risk_telemetry") if isinstance(st.get("risk_telemetry"), dict) else {}
+            raw_nd = st.get("net_delta_pct", rt_nd.get("net_delta_pct", rt_nd.get("net_directional_exposure_pct")))
+        if raw_nd is not None and math.isfinite(_f(raw_nd, float("nan"))):
+            neutrality_score = round(max(0.0, min(100.0, 100.0 - abs(float(raw_nd)) * 2.0)), 1)
+
+    # 4. Execution & Slippage Hygiene (15%)
+    exec_score = max(0.0, 100.0 - 20.0 * max(0, int(nav_guard_triggers)))
+    attr_exec: dict[str, Any] = {}
+    if sid == "testnet_alo_live":
+        attr_exec = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
+        fill_rate = _f(attr_exec.get("real_alo_fill_rate_pct", attr_exec.get("alo_fill_rate_pct")), -1.0)
+        if fill_rate >= 0.0:
+            exec_score = round(0.5 * exec_score + 0.5 * _clamp_0_100(fill_rate), 1)
+    elif sid == "metamodel":
+        exec_score = min(exec_score, 40.0)  # 5.0 bps BBO audit drag keeps metamodel capped
+
+    raw_dmk = row.get("vw_deconfounded_markout_bps")
+    if raw_dmk is None and attr_exec:
+        raw_dmk = attr_exec.get("vw_deconfounded_markout_bps")
+    if raw_dmk is not None and math.isfinite(_f(raw_dmk, float("nan"))) and float(raw_dmk) < 0.0:
+        exec_score = max(0.0, exec_score - min(40.0, abs(float(raw_dmk)) * 5.0))
+
+    raw_td = row.get("tracking_diff_pct")
+    if raw_td is None and attr_exec:
+        pc_exec = attr_exec.get("paper_comparison") if isinstance(attr_exec.get("paper_comparison"), dict) else {}
+        raw_td = attr_exec.get("tracking_diff_pct", pc_exec.get("tracking_diff_pct"))
+    if raw_td is not None and math.isfinite(_f(raw_td, float("nan"))) and float(raw_td) < -0.5:
+        exec_score = max(0.0, exec_score - min(40.0, (abs(float(raw_td)) - 0.5) * 10.0))
+
+    # 5. Payback & Cost Efficiency (15%) — 0.0 when payback tracker is absent
+    payback_score = 0.0
+    cost_yield_ratio: float | None = None
+    raw_cyr = row.get("costs_to_gross_yield_ratio")
+    if raw_cyr is None and isinstance(st, dict):
+        raw_cyr = st.get("costs_to_gross_yield_ratio")
+    if raw_cyr is not None and math.isfinite(_f(raw_cyr, float("nan"))):
+        cost_yield_ratio = float(raw_cyr)
+
     if isinstance(st, dict):
         if sid == "autopilot":
             reb_cost = abs(_f(st.get("cum_rebalance_cost_usd")))
@@ -2264,6 +2310,8 @@ def compute_strategy_readiness_and_capacity(
                 if gross_eq > 0.0
                 else _f(st.get("cum_tier0_lending_yield_usd"))
             )
+            if cost_yield_ratio is None and costs > 0.0:
+                cost_yield_ratio = costs / realized_gross_gain if realized_gross_gain > 0.0 else 2.0
             if costs > 0.0:
                 payback_score = _linear_score(max(0.0, realized_gross_gain) / costs, 0.25, 1.5)
             elif _f(row.get("share_price_net"), 1.0) >= 1.0:
@@ -2275,12 +2323,14 @@ def compute_strategy_readiness_and_capacity(
                 + _f(st.get("cum_collateral_yield_usd"))
             )
             costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
+            if cost_yield_ratio is None and costs > 0.0:
+                cost_yield_ratio = costs / carry if carry > 0.0 else 2.0
             if costs > 0.0:
                 payback_score = _linear_score(carry / costs, 0.25, 1.5)
             elif _f(row.get("share_price_net"), 1.0) >= 1.0:
                 payback_score = 75.0
     elif sid == "testnet_alo_live":
-        attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
+        attr = attr_exec or _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
         if attr:
             net_pnl = _f(attr.get("net_attributed_pnl_usd"))
             fees = abs(_f(attr.get("fees_usd")))
@@ -2289,6 +2339,9 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = 0.0
             elif fees > 0.0 and net_pnl > 0.0:
                 payback_score = _linear_score(net_pnl / fees, 0.25, 1.5)
+
+    if cost_yield_ratio is not None and cost_yield_ratio > 0.5:
+        exec_score = max(0.0, exec_score - min(50.0, (cost_yield_ratio - 0.5) * 50.0))
 
     # 6. Track Record & Data Hygiene (10%)
     track_record_score = _clamp_0_100(days / 14.0 * 100.0)
@@ -2726,6 +2779,7 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "methodology": {
             "sharpe_sortino_window_days": 90,
+            "sharpe_min_elapsed_days": MIN_SHARPE_DAYS,
             "annualization_basis_days": 365,
             "negative_returns_annualized": False,
             "apy_min_elapsed_days": MIN_APY_DAYS,

@@ -190,6 +190,7 @@ class HyperEVMDefiSnapshot:
     spot_perp_basis: list[SpotPerpBasisRow]
     vaults: list[VaultIntelRow]
     extreme_funding: list[FundingExtremumRow]
+    spot_arb_skipped_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -200,6 +201,7 @@ class HyperEVMDefiSnapshot:
             "spot_perp_basis": [asdict(x) for x in self.spot_perp_basis],
             "vaults": [asdict(x) for x in self.vaults],
             "extreme_funding": [asdict(x) for x in self.extreme_funding],
+            "spot_arb_skipped_reason": self.spot_arb_skipped_reason,
         }
 
 
@@ -793,6 +795,7 @@ def run_hyperevm_defi_scan(
     *,
     rpc_url: str = HYPEREVM_RPC_URL,
     info_url: str = HYPERCORE_INFO_URL,
+    max_spot_arb_rpc_latency_ms: float = 300.0,
 ) -> HyperEVMDefiSnapshot:
     owns = client is None
     http = client or httpx.Client(timeout=20.0)
@@ -800,13 +803,18 @@ def run_hyperevm_defi_scan(
         chain = fetch_hyperevm_chain_health(http, rpc_url=rpc_url)
         perps, spots = fetch_hypercore_markets(http, info_url=info_url)
         l1_oracles = fetch_hyperevm_l1_read_precompiles(http, perps, rpc_url=rpc_url)
-        arb = scan_hyperevm_vs_hypercore_arb(
-            http,
-            perps,
-            spots,
-            usdt0_per_usdc=chain.usdt0_per_usdc,
-            rpc_url=rpc_url,
-        )
+        if chain.rpc_latency_ms > max_spot_arb_rpc_latency_ms:
+            arb: list[EvmPoolArbOpportunity] = []
+            spot_arb_skipped_reason: str | None = "high_rpc_latency"
+        else:
+            arb = scan_hyperevm_vs_hypercore_arb(
+                http,
+                perps,
+                spots,
+                usdt0_per_usdc=chain.usdt0_per_usdc,
+                rpc_url=rpc_url,
+            )
+            spot_arb_skipped_reason = None
         basis = compute_spot_perp_basis(perps, spots)
         vaults = fetch_hl_vault_intelligence(http, info_url=info_url)
         ext = extract_extreme_funding_markets(perps)
@@ -818,6 +826,7 @@ def run_hyperevm_defi_scan(
             spot_perp_basis=basis,
             vaults=vaults,
             extreme_funding=ext,
+            spot_arb_skipped_reason=spot_arb_skipped_reason,
         )
     finally:
         if owns:
