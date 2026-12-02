@@ -1927,6 +1927,17 @@ def compute_autopilot_target_weights(
     idle_sweep_on = cfg.enable_idle_sleeve_hlp_sweep or cfg.enable_idle_sleeve_lending_sweep
     total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"]
     if idle_sweep_on and total_res_now < cfg.max_idle_reserve_weight:
+        t0_apr_sweep = _f(
+            (sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"),
+            cfg.default_tier0_lending_apr_pct,
+        )
+        hlp_apr_sweep = _f(
+            (sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"),
+            cfg.default_hlp_apr_pct,
+        )
+        hlp_sweep_eligible = cfg.enable_idle_sleeve_hlp_sweep and not (
+            cfg.enable_dynamic_reserve_yield_floor and t0_apr_sweep > hlp_apr_sweep + 0.25
+        )
         room = max(0.0, cfg.max_idle_reserve_weight - total_res_now)
         for n in sorted(
             mn_weights.keys(),
@@ -1950,7 +1961,7 @@ def compute_autopilot_target_weights(
                     final[n] -= sweep_w
                     sp_after = final["spot_perp_paper"]
                     direct_hlp_cap_now = max(0.0, cfg.max_hlp_reserve_weight - sp_after * internal_hlp_share)
-                    if cfg.enable_idle_sleeve_hlp_sweep and final["hlp_savings_reserve"] < direct_hlp_cap_now:
+                    if hlp_sweep_eligible and final["hlp_savings_reserve"] < direct_hlp_cap_now:
                         hlp_add = min(sweep_w, max(0.0, direct_hlp_cap_now - final["hlp_savings_reserve"]))
                         final["hlp_savings_reserve"] += hlp_add
                         final["tier0_lending_reserve"] += max(0.0, sweep_w - hlp_add)

@@ -641,3 +641,58 @@ def test_pr97_followup_cex_dex_subhourly_hysteresis_sandbox_cap_and_settled_fund
     tr_c = [t for t in r_close["trades"] if t["action"] == "SETTLEMENT_CLOSE"][0]
     assert tr_c["net_pnl_usd"] == pytest.approx(1.20, abs=0.02)
 
+    # 4. Dynamic HLP yield floor also applies to idle-sleeve sweeps when Tier-0 (15%) > HLP (5%)!
+    w_sweep_floor = ap.compute_autopilot_target_weights(
+        {
+            "cross_dex_paper": {
+                "active": True,
+                "equity_usd": 100_000.0,
+                "starting_capital_usd": 100_000.0,
+                "positions_count": 1,
+                "deployed_frac": 0.10,
+                "returns": [0.0005] * 10,
+                "returns_dt_hours": [24.0] * 10,
+            },
+            "tier0_lending_reserve": {"active": True, "apr_pct": 15.0},
+            "hlp_savings_reserve": {"active": True, "apr_pct": 5.0},
+        },
+        cta_active=False,
+        cfg=ap.AutopilotConfig(
+            enable_idle_sleeve_hlp_sweep=True,
+            enable_idle_sleeve_lending_sweep=True,
+            enable_dynamic_reserve_yield_floor=True,
+        ),
+    )
+    assert w_sweep_floor["hlp_savings_reserve"] == pytest.approx(0.0, abs=1e-6)
+
+    # 5. Attribution reconciliation compares merged sleeve totals (retaining non-reconstructed crisis_cta PnL)!
+    import json
+
+    from hl_quant import hl_telemetry_diagnostics as td
+
+    ap_root = tmp_path / "ap_reconcile"
+    (ap_root / "hl_autopilot").mkdir(parents=True, exist_ok=True)
+    (ap_root / "hl_autopilot" / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 250_000.0,
+                "gross_equity_usd": 250_200.0,
+                "net_equity_usd": 250_200.0,
+                "cum_rebalance_cost_usd": 0.0,
+                "cum_mgmt_fee_usd": 0.0,
+                "cum_perf_fee_crystallized_usd": 0.0,
+                "accrued_perf_fee_usd": 0.0,
+                "sleeve_pnl_backfill_v1": True,
+                "target_weights": {"crisis_cta": 0.20, "spot_perp_paper": 0.30, "tier0_lending_reserve": 0.50},
+                "sleeve_allocations_usd": {"crisis_cta": 50_000.0, "spot_perp_paper": 75_000.0, "tier0_lending_reserve": 125_000.0},
+                "sleeve_cum_pnl_usd": {"crisis_cta": 100.0, "spot_perp_paper": 90.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(td, "_reconstruct_historical_sleeve_pnl", lambda *_a, **_kw: {"spot_perp_paper": 200.0})
+    attr_doc = td.build_autopilot_attribution_payload(ap_root)
+    # Retaining crisis_cta=$100 + reconstructed spot_perp=$200 would worsen residual from +$10 to -$100 -> rejected!
+    assert attr_doc["unattributed_pnl_usd"] == pytest.approx(10.0, abs=0.05)
+
+

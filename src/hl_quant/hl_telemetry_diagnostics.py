@@ -1128,8 +1128,14 @@ def build_autopilot_attribution_payload(
     if isinstance(ap, dict) and not ap.get("sleeve_pnl_backfill_v2") and abs(unattributed_pnl) > 0.50:
         reconstructed_v2 = _reconstruct_historical_sleeve_pnl(data_root, ap, rebal_df)
         if reconstructed_v2:
-            rec_sum = sum(reconstructed_v2.values())
-            rec_unattr = master_net_pnl - (rec_sum - eff_rebal_cost - cum_fees_usd)
+            merged_pnl_by_sleeve: dict[str, float] = {
+                str(r["sleeve"]): _f(r.get("pnl_itd_usd")) for r in sleeve_rows
+            }
+            for sname, rval in reconstructed_v2.items():
+                if sname in merged_pnl_by_sleeve or abs(rval) >= 0.01:
+                    merged_pnl_by_sleeve[sname] = round(rval, 2)
+            rec_sum = sum(merged_pnl_by_sleeve.values())
+            rec_unattr = round(master_net_pnl - (rec_sum - eff_rebal_cost - cum_fees_usd), 2)
             if abs(rec_unattr) < abs(unattributed_pnl):
                 row_by_name = {r["sleeve"]: r for r in sleeve_rows}
                 for sname, rval in reconstructed_v2.items():
