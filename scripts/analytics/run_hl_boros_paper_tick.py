@@ -53,6 +53,8 @@ def main(
     hold_to_maturity: bool = typer.Option(True, "--hold-to-maturity/--no-hold-to-maturity", help="Hold locked YU until maturity settlement"),
     exit_edge_apr_pct: float = typer.Option(-25.0, help="Wide hysteresis edge exit threshold (%) when not holding to maturity"),
     exit_confirm_ticks: int = typer.Option(3, help="Consecutive ticks below exit_edge_apr_pct when not holding to maturity"),
+    min_entry_edge_apr_pct: float = typer.Option(15.0, help="Minimum entry edge APR (%) for Boros YU lock"),
+    max_payback_ttm_share: float = typer.Option(0.30, help="Max fee payback horizon as fraction of days_to_maturity"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -67,6 +69,8 @@ def main(
         hold_to_maturity=hold_to_maturity,
         exit_edge_apr_pct=exit_edge_apr_pct,
         exit_confirm_ticks=exit_confirm_ticks,
+        min_entry_edge_apr_pct=min_entry_edge_apr_pct,
+        max_payback_ttm_share=max_payback_ttm_share,
     )
     res = bp.run_boros_paper_tick(
         state_dir=state_dir,

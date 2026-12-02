@@ -49,7 +49,11 @@ def main(
     treasury_margin_buffer_share: float = typer.Option(0.10, help="Max hot-cash margin buffer share retained when positions are open"),
     max_slots: int = typer.Option(6, help="Maximum concurrent Stat-Arb pair slots"),
     slot_equity_frac: float = typer.Option(0.12, help="Per-slot equity fraction (> 0 overrides fixed slot_notional_usd)"),
+    blacklisted_pairs: str = typer.Option("HYPE/SOL", help="Comma-separated blacklisted pairs"),
+    max_loss_bps: float = typer.Option(150.0, help="Hard MAE stop-loss on open pair (bps of avg leg notional)"),
+    min_take_profit_roe_bps: float = typer.Option(18.0, help="Minimum ROE hurdle (bps) before mean_reverted exit / entry"),
 ) -> None:
+    bl_tuple = tuple(p.strip().upper() for p in blacklisted_pairs.split(",") if p.strip())
     cfg = sa.StatArbPaperConfig(
         max_entry_z=max_entry_z,
         exit_z=exit_z,
@@ -77,6 +81,9 @@ def main(
         treasury_margin_buffer_share=treasury_margin_buffer_share,
         max_slots=max_slots,
         slot_equity_frac=slot_equity_frac,
+        blacklisted_pairs=bl_tuple,
+        max_loss_bps=max_loss_bps,
+        min_take_profit_roe_bps=min_take_profit_roe_bps,
     )
     with httpx.Client(timeout=20.0) as client:
         res = sa.run_stat_arb_paper_tick(client, state_dir=state_dir, cfg=cfg)

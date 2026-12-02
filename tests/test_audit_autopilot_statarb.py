@@ -108,8 +108,8 @@ def test_observation_idle_sleeve_zeroed_and_all_idle_cash_swept() -> None:
 def test_cli_runner_defaults_for_autopilot_and_statarb() -> None:
     ap_sig = inspect.signature(ap_cli.main)
     assert ap_sig.parameters["enforce_readiness_caps"].default.default is True
-    assert ap_sig.parameters["rebalance_deadband_pct"].default.default == 6.5
-    assert ap_sig.parameters["min_rebalance_interval_hours"].default.default == 72.0
+    assert ap_sig.parameters["rebalance_deadband_pct"].default.default == 10.0
+    assert ap_sig.parameters["min_rebalance_interval_hours"].default.default == 24.0
     assert ap_sig.parameters["idle_sleeve_max_deployed_frac"].default.default == 1.0
     assert ap_sig.parameters["cta_short_min_ann_vol"].default.default == 0.35
     assert ap_sig.parameters["cta_short_confirm_z"].default.default == -0.5

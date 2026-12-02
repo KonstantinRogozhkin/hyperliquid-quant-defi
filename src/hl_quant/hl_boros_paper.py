@@ -53,6 +53,8 @@ class BorosPaperConfig:
     hold_to_maturity: bool = True
     exit_edge_apr_pct: float = -25.0
     exit_confirm_ticks: int = 3
+    min_entry_edge_apr_pct: float = 0.0
+    max_payback_ttm_share: float = 0.0
     max_missing_ticks: int = 3
     max_tick_nav_jump_pct: float = 8.0
 
@@ -303,18 +305,26 @@ def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str,
     best_side: str | None = None
     best_edge = -math.inf
     entry_fixed_apr = 0.0
+    eff_hurdle = max(hurdle, cfg.min_entry_edge_apr_pct)
 
-    if long_edge is not None and long_edge >= hurdle and long_edge > best_edge:
+    if long_edge is not None and long_edge >= eff_hurdle and long_edge > best_edge:
         best_side = "long_yu"
         best_edge = long_edge
         entry_fixed_apr = ask_apr  # type: ignore[assignment]
-    if short_edge is not None and short_edge >= hurdle and short_edge > best_edge:
+    if short_edge is not None and short_edge >= eff_hurdle and short_edge > best_edge:
         best_side = "short_yu"
         best_edge = short_edge
         entry_fixed_apr = bid_apr  # type: ignore[assignment]
 
     if best_side is None:
         return None
+    if cfg.max_payback_ttm_share > 0.0:
+        rt_fee_bps = cfg.perp_round_trip_cost_bps + cfg.boros_fee_bps
+        if best_edge <= 0.0:
+            return None
+        payback_days = (rt_fee_bps / 100.0) / (best_edge / 365.0)
+        if payback_days > cfg.max_payback_ttm_share * days:
+            return None
 
     spread_abs = abs(float(entry_fixed_apr) - floating_apr)
     if cfg.min_spread_apr_pct > 0.0 and spread_abs < cfg.min_spread_apr_pct:
@@ -583,6 +593,7 @@ def run_boros_paper_tick(
         collateral_used = sum(max(0.0, _f(p.get("collateral_posted_usd"))) for p in positions.values())
         free_collateral = max(0.0, _f(state.get("equity_usd"), cfg.starting_capital_usd) - collateral_used)
         req_collateral = cfg.slot_notional_usd * cfg.collateral_margin_ratio
+        open_symbols = {str(p.get("symbol") or "").strip().upper() for p in positions.values() if p.get("symbol")}
 
         for cand in cands:
             if len(positions) >= cfg.max_slots:
@@ -590,6 +601,9 @@ def run_boros_paper_tick(
             if free_collateral < req_collateral:
                 break
             mid = cand["market_id"]
+            sym_u = str(cand.get("symbol") or "").strip().upper()
+            if mid in positions or mid in closed_this_tick or (sym_u and sym_u in open_symbols):
+                continue
             entry_cost = cfg.slot_notional_usd * half_rt_bps * 1e-4
             tick_costs_usd += entry_cost
             free_collateral -= req_collateral
@@ -628,6 +642,8 @@ def run_boros_paper_tick(
                 "missing_ticks": 0,
             }
             opened_count += 1
+            if sym_u:
+                open_symbols.add(sym_u)
             trade_rows.append(
                 {
                     "ts_ms": ts_ms,

@@ -154,6 +154,17 @@ class CexDexPaperConfig:
     min_adaptive_clip_usd: float = 2_000.0
     idle_cash_lending_apr_pct: float = 0.0  # Tier-0 USDC lending sweep APR on idle free_cash (CLI sets 5.5)
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
+    enable_two_tier_exit_hysteresis: bool = False
+    exit_ewma_apr_threshold: float = -5.0
+    exit_ewma_half_life_hours: float = 8.0
+    hysteresis_min_neg_hours: int = 3
+    hysteresis_bleed_exit_cost_ratio: float = 0.35
+    enable_positive_basis_fast_track: bool = False
+    fast_track_min_basis_bps: float = 8.0
+    fast_track_min_oi_usd: float = 5_000_000.0
+    fast_track_min_live_apr_pct: float = 25.0
+    require_funding_interval_match_on_squeeze: bool = True
+    squeeze_funding_apr_threshold: float = -200.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -1005,8 +1016,40 @@ def run_cex_dex_paper_tick(
                         and live_apr < 0.0
                         and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
                     )
+                    hyst_dt_h = (
+                        max(0.0, (ts_ms - int(pos["_last_hyst_ms"])) / 3_600_000.0)
+                        if pos.get("_last_hyst_ms")
+                        else 1.0
+                    )
+                    pos["_last_hyst_ms"] = ts_ms
+                    alpha_12 = 1.0 - math.exp(-max(hyst_dt_h, 1.0) / max(cfg.exit_ewma_half_life_hours, 1.0))
+                    prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_apr))
+                    ewma_12h = alpha_12 * live_apr + (1.0 - alpha_12) * prev_ewma_12
+                    pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
+                    if live_apr < 0.0:
+                        step_h = max(hyst_dt_h, 1.0)
+                        pos["neg_carry_streak_hours"] = float(pos.get("neg_carry_streak_hours", 0.0)) + step_h
+                        pos["neg_carry_cum_bleed_usd"] = (
+                            float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                            + leg_ntl_chk * (abs(live_apr) / 100.0) * (step_h / cds.HOURS_PER_YEAR)
+                        )
+                    else:
+                        pos["neg_carry_streak_hours"] = 0.0
+                        pos["neg_carry_cum_bleed_usd"] = 0.0
                     if live_apr <= cfg.emergency_flip_apr_pct:
                         exit_reason = f"hard_flip({live_apr:+.1f}%)"
+                    elif cfg.enable_two_tier_exit_hysteresis and live_apr <= 0.0:
+                        hyst_bleed_hit = (
+                            float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
+                            and float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                            >= cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
+                        )
+                        hyst_ewma_hit = (
+                            ewma_12h < cfg.exit_ewma_apr_threshold
+                            and hours_held >= float(cfg.hysteresis_min_neg_hours)
+                        )
+                        if hyst_bleed_hit or hyst_ewma_hit:
+                            exit_reason = f"hard_flip({live_apr:+.1f}%)"
                     else:
                         if live_apr <= cfg.hard_flip_apr_pct:
                             pos["hard_flip_streak"] = advance_streak(
@@ -1194,13 +1237,44 @@ def run_cex_dex_paper_tick(
                 if apr_cand < cfg.entry_apr_pct:
                     continue
                 ewma_apr = float(ewma_apr_by_key.get(s_key, apr_cand))
-                if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
+                hl_cand_q = hl_map.get(coin)
+                hl_oi_usd = float(getattr(hl_cand_q, "oi_usd", 0.0) or 0.0) if hl_cand_q is not None else _f(r.get("hl_oi_usd"))
+                oth_oi_usd = _f(r.get("other_oi_usd"))
+                pre_mark_basis = (
+                    (r["hl_mark_px"] - r["cex_mark_px"]) / r["cex_mark_px"] * 1e4
+                    if r["short_hl"]
+                    else (r["cex_mark_px"] - r["hl_mark_px"]) / r["hl_mark_px"] * 1e4
+                )
+                fast_track_ok = (
+                    cfg.enable_positive_basis_fast_track
+                    and apr_cand >= cfg.fast_track_min_live_apr_pct
+                    and pre_mark_basis >= cfg.fast_track_min_basis_bps
+                    and (hl_oi_usd <= 0.0 or hl_oi_usd >= cfg.fast_track_min_oi_usd)
+                    and (oth_oi_usd <= 0.0 or oth_oi_usd >= cfg.fast_track_min_oi_usd)
+                )
+                if cfg.require_funding_interval_match_on_squeeze:
+                    hl_apr_v = _f(r.get("hl_funding_apr_pct"))
+                    cex_apr_v = _f(r.get("cex_funding_apr_pct"))
+                    if min(hl_apr_v, cex_apr_v) <= cfg.squeeze_funding_apr_threshold:
+                        cex_interval_h = _f(r.get("cex_funding_interval_hours"), 8.0)
+                        if abs(cex_interval_h - 1.0) > 1e-3:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=coin,
+                                venue=v,
+                                apr_pct=apr_cand,
+                                reason="spread_gate",
+                                detail=f"funding_interval_mismatch_squeeze({cex_interval_h:.0f}h!=1h)",
+                            )
+                            continue
+                if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct and not fast_track_ok:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{cfg.entry_apr_pct:.1f}%")
                     continue
-                if streak_count(spread_streaks.get(s_key)) < cfg.min_persistence_ticks:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail=f"streak={streak_count(spread_streaks.get(s_key))}<{cfg.min_persistence_ticks}")
+                req_streak = 1 if fast_track_ok else cfg.min_persistence_ticks
+                if streak_count(spread_streaks.get(s_key)) < req_streak:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail=f"streak={streak_count(spread_streaks.get(s_key))}<{req_streak}")
                     continue
-                hl_cand_q = hl_map.get(coin)
                 if hl_cand_q is not None and hl_cand_q.oracle_px is not None and hl_cand_q.oracle_px > 0:
                     hl_prem_bps = (hl_cand_q.mark_px - hl_cand_q.oracle_px) / hl_cand_q.oracle_px * 1e4
                     if (bool(r["short_hl"]) and hl_prem_bps < -cfg.premium_contradiction_bps) or (
@@ -1310,6 +1384,11 @@ def run_cex_dex_paper_tick(
                 if exec_basis < cfg.min_exec_basis_bps:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"exec_basis={exec_basis:.2f}bps")
                     continue
+                if fast_track_ok:
+                    credited_ft = cds.credited_entry_basis_bps(exec_basis, mark_basis)
+                    if credited_ft is None or credited_ft < cfg.fast_track_min_basis_bps:
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"fast_track_credited_basis={credited_ft}<{cfg.fast_track_min_basis_bps}")
+                        continue
                 if (
                     book_mid_basis is None
                     or (not math.isfinite(book_mid_basis))
@@ -1410,7 +1489,7 @@ def run_cex_dex_paper_tick(
                     explicit_half_life_hours=r.get("expected_half_life_hours"),
                 )
                 hl_to_be_ratio = expected_hl_h / max(est_payback_h, 1e-6)
-                if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio:
+                if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio and not fast_track_ok:
                     record_gate_rejection(
                         state,
                         ts_ms=ts_ms,

@@ -132,6 +132,10 @@ class RiskLimits:
     coin_stop_loss_cooldown_hours: float = 24.0
     # Pre-trade neutrality gate (EXEC-10): max post-trade net delta as % of perp equity.
     max_post_trade_net_delta_pct: float = 10.0
+    # Hourly funding settlement ALO blackout (59:30-00:30 UTC) & empirical kappa ALO pricing.
+    block_settlement_alo_blackout: bool = False
+    settlement_blackout_sec: int = 30
+    use_kappa_alo_offset: bool = False
 
     def coin_weight_cap(self, coin: str) -> float:
         base_cap = float(self.max_single_coin_weight)
@@ -920,6 +924,80 @@ def is_pre_settlement_neg_funding_trap(ts_ms: int, funding_apr_pct: float, limit
     return sec_in_hour >= cutoff_sec and funding_apr_pct <= limits.neg_funding_apr_threshold
 
 
+def is_funding_settlement_blackout(ts_ms: int, limits: RiskLimits) -> bool:
+    """Return True during 59:30-00:30 UTC around hourly funding settlement for non-urgent ALO opens."""
+    if not limits.block_settlement_alo_blackout or ts_ms <= 0:
+        return False
+    blackout = max(0, int(limits.settlement_blackout_sec))
+    if blackout <= 0:
+        return False
+    sec_in_hour = (int(ts_ms) // 1000) % 3600
+    return sec_in_hour >= (3600 - blackout) or sec_in_hour < blackout
+
+
+def load_mm_calibration_kappa(data_root: Path | None) -> dict[str, dict[str, float]]:
+    """Load empirical ``kappa_per_bp`` and ``empirical_sigma_1s_bps`` from ``hl_mm_calibration/calibration.json``."""
+    if data_root is None:
+        return {}
+    cal_path = Path(data_root) / "hl_mm_calibration" / "calibration.json"
+    if not cal_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cal_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for coin, cal in raw.items():
+        if not isinstance(cal, dict):
+            continue
+        try:
+            kappa = float(cal.get("kappa_per_bp") or 0.0)
+        except (TypeError, ValueError):
+            kappa = 0.0
+        try:
+            sig = float(cal.get("empirical_sigma_1s_bps") or 0.0)
+        except (TypeError, ValueError):
+            sig = 0.0
+        if math.isfinite(kappa) and kappa > 0.0:
+            out[str(coin).strip().upper()] = {
+                "kappa_per_bp": kappa,
+                "empirical_sigma_1s_bps": sig if (math.isfinite(sig) and sig > 0.0) else 0.0,
+            }
+    return out
+
+
+def compute_kappa_alo_passive_px(
+    side: str,
+    bid: float,
+    ask: float,
+    sz_decimals: int,
+    *,
+    kappa_per_bp: float | None = None,
+    sigma_1s_bps: float | None = None,
+) -> float:
+    """Compute a post-only ALO price cushioned behind BBO using empirical ``kappa_per_bp``."""
+    anchor = bid if side == "buy" else ask
+    if kappa_per_bp is not None and math.isfinite(kappa_per_bp) and kappa_per_bp > 0.0:
+        base_bps = 1.0 / max(float(kappa_per_bp), 0.25)
+        vol_adj = 0.25 * float(sigma_1s_bps or 0.0) if (sigma_1s_bps is not None and math.isfinite(sigma_1s_bps)) else 0.0
+        offset_bps = min(2.5, max(0.5, base_bps + vol_adj))
+        if side == "buy":
+            raw_px = anchor * (1.0 - offset_bps * 1e-4)
+        else:
+            raw_px = anchor * (1.0 + offset_bps * 1e-4)
+    else:
+        raw_px = anchor
+    px = round_hl_price(raw_px, sz_decimals, side=side)
+    # Never cross opposite BBO (post-only ALO safety)
+    if side == "buy" and px >= ask:
+        px = round_hl_price(bid, sz_decimals, side="buy")
+    elif side == "sell" and px <= bid:
+        px = round_hl_price(ask, sz_decimals, side="sell")
+    return px
+
+
 def _emit_sliced_alo_leg(
     coin: str,
     side: str,
@@ -1152,6 +1230,7 @@ def plan_rebalance_orders(
     exclude_coins: set[str] | None = None,
     reference_px: dict[str, float] | None = None,
     apply_exit_collar: bool = True,
+    mm_calibration: dict[str, dict[str, float]] | None = None,
 ) -> list[PlannedOrder]:
     """Reconcile live Testnet positions vs target weights and emit sliced post-only ``ALO`` child orders.
 
@@ -1250,20 +1329,33 @@ def plan_rebalance_orders(
             open_side = "buy" if target_sz > 0 else "sell"
             if open_side == "buy" and is_pre_settlement_neg_funding_trap(ts_ms, fund_map.get(coin, 0.0), limits):
                 continue
-            open_px = _passive_alo_limit_px(
-                coin,
-                open_side,
-                bid,
-                ask,
-                spec,
-                notional_usd=abs(target_sz) * mid,
-                inventory_sz=0.0,
-                reduce_only=False,
-                ref_px=coin_ref,
-                now_ms=ts_ms,
-            )
-            if open_px is None:
+            if is_funding_settlement_blackout(ts_ms, limits):
                 continue
+            cal_c = (mm_calibration or {}).get(coin.strip().upper()) if limits.use_kappa_alo_offset else None
+            if cal_c is not None:
+                open_px = compute_kappa_alo_passive_px(
+                    open_side,
+                    bid,
+                    ask,
+                    spec.sz_decimals,
+                    kappa_per_bp=cal_c.get("kappa_per_bp"),
+                    sigma_1s_bps=cal_c.get("empirical_sigma_1s_bps"),
+                )
+            else:
+                open_px = _passive_alo_limit_px(
+                    coin,
+                    open_side,
+                    bid,
+                    ask,
+                    spec,
+                    notional_usd=abs(target_sz) * mid,
+                    inventory_sz=0.0,
+                    reduce_only=False,
+                    ref_px=coin_ref,
+                    now_ms=ts_ms,
+                )
+                if open_px is None:
+                    continue
             planned.extend(
                 _emit_sliced_alo_leg(
                     coin,
@@ -1292,22 +1384,36 @@ def plan_rebalance_orders(
         if side == "buy" and not reduce_only and is_pre_settlement_neg_funding_trap(ts_ms, fund_map.get(coin, 0.0), limits):
             # Defer naive pre-:00 long entry on extreme negative funding until after :00 unwind
             continue
-        limit_px = _passive_alo_limit_px(
-            coin,
-            side,
-            bid,
-            ask,
-            spec,
-            notional_usd=abs(delta_sz) * mid,
-            inventory_sz=cur_sz,
-            reduce_only=reduce_only,
-            ref_px=coin_ref,
-            max_collar_pct=limits.max_exit_oracle_collar_pct,
-            apply_collar=apply_exit_collar,
-            now_ms=ts_ms,
-        )
-        if limit_px is None:
+        if not reduce_only and is_funding_settlement_blackout(ts_ms, limits):
+            # Defer non-urgent ALO opens during 59:30-00:30 UTC settlement micro-volatility
             continue
+        cal_c = (mm_calibration or {}).get(coin.strip().upper()) if (not reduce_only and limits.use_kappa_alo_offset) else None
+        if cal_c is not None:
+            limit_px = compute_kappa_alo_passive_px(
+                side,
+                bid,
+                ask,
+                spec.sz_decimals,
+                kappa_per_bp=cal_c.get("kappa_per_bp"),
+                sigma_1s_bps=cal_c.get("empirical_sigma_1s_bps"),
+            )
+        else:
+            limit_px = _passive_alo_limit_px(
+                coin,
+                side,
+                bid,
+                ask,
+                spec,
+                notional_usd=abs(delta_sz) * mid,
+                inventory_sz=cur_sz,
+                reduce_only=reduce_only,
+                ref_px=coin_ref,
+                max_collar_pct=limits.max_exit_oracle_collar_pct,
+                apply_collar=apply_exit_collar,
+                now_ms=ts_ms,
+            )
+            if limit_px is None:
+                continue
         planned.extend(
             _emit_sliced_alo_leg(
                 coin,
@@ -2858,6 +2964,8 @@ def execute_rebalance_cycle(
             "orders": placed,
         }
     else:
+        eff_cal_root = data_root if data_root is not None else (audit_log_path.parent if audit_log_path is not None else None)
+        mm_cal_map = load_mm_calibration_kappa(eff_cal_root) if limits.use_kappa_alo_offset else None
         planned = plan_rebalance_orders(
             account,
             eff_target_weights,
@@ -2869,6 +2977,7 @@ def execute_rebalance_cycle(
             exclude_coins=foreign,
             reference_px=reference_px,
             apply_exit_collar=healthy_margin_for_collar,
+            mm_calibration=mm_cal_map,
         )
         leverage_updates: list[dict[str, Any]] = []
         blocked_isolated_coins: set[str] = set()

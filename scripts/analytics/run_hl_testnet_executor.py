@@ -415,6 +415,8 @@ def main(
         coin_stop_loss_cooldown_hours=eff_coin_sl_cooldown_h,
         max_post_trade_net_delta_pct=eff_net_delta_pct,
         blocked_coins=eff_blocked_coins,
+        block_settlement_alo_blackout=True,
+        use_kappa_alo_offset=True,
     )
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)
