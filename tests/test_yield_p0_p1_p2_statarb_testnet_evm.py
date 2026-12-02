@@ -3573,6 +3573,48 @@ def test_r2_stat_arb_state_drops_single_leg_and_same_coin_pairs(tmp_path: Path) 
     assert neutral == {"SOL": pytest.approx(0.1), "AVAX": pytest.approx(-0.1)}
 
 
+def test_pr93_review_stat_arb_treasury_yield_uses_opening_balance(tmp_path: Path) -> None:
+    """PR #93 review fix: Stat-Arb lending yield accrues on opening prev_swept, not post-trade closing sweep."""
+    t0 = 1_796_000_000_000
+    t1 = t0 + 24 * 3_600_000
+    cfg = sa.StatArbPaperConfig(
+        starting_capital_usd=50_000.0,
+        slot_notional_usd=10_000.0,
+        per_leg_leverage=2.0,
+        entry_z=1.5,
+        enable_treasury_auto_sweep=True,
+        idle_cash_lending_apr_pct=5.5,
+        use_alo_maker=False,
+    )
+    calm_a = [2500.0 + (2.0 if i % 2 == 0 else -2.0) for i in range(60)]
+    calm_b = [80_000.0 for _ in range(60)]
+    r0 = sa.run_stat_arb_paper_tick(
+        state_dir=tmp_path,
+        cfg=cfg,
+        now_ms=t0,
+        pairs=(("ETH", "BTC"),),
+        candle_closes={"ETH": calm_a, "BTC": calm_b},
+        live_marks={"ETH": calm_a[-1], "BTC": calm_b[-1]},
+    )
+    assert r0["state"]["swept_treasury_usd"] == pytest.approx(50_000.0)
+
+    # Next tick 24h later opens a position (locking $10,000 margin + buffer), but yield must accrue on $50,000 opening balance
+    open_a = list(calm_a)
+    open_a[-1] = 2580.0
+    r1 = sa.run_stat_arb_paper_tick(
+        state_dir=tmp_path,
+        cfg=cfg,
+        now_ms=t1,
+        pairs=(("ETH", "BTC"),),
+        candle_closes={"ETH": open_a, "BTC": calm_b},
+        live_marks={"ETH": 2580.0, "BTC": 80_000.0},
+    )
+    expected_24h = 50_000.0 * (0.055 / 365.0)
+    assert len(r1["state"]["positions"]) == 1
+    assert r1["state"]["cum_idle_yield_usd"] == pytest.approx(expected_24h, abs=0.05)
+
+
+
 
 
 

@@ -20,7 +20,11 @@ import numpy as np
 import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
-from hl_quant.hl_autopilot import apply_treasury_auto_sweep_to_state, compute_treasury_auto_sweep
+from hl_quant.hl_autopilot import (
+    accrue_treasury_yield,
+    apply_treasury_auto_sweep_to_state,
+    compute_treasury_auto_sweep,
+)
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -1010,6 +1014,14 @@ def run_stat_arb_paper_tick(
             tick_funding_usd = 0.0
 
         # 3. Exits (cross-margin liquidation, max hold, time-stop, stop-z, mean reversion, cointegration/vol-jump)
+        tick_idle_yield = 0.0
+        if not nav_guard_triggered and cfg.enable_treasury_auto_sweep:
+            tick_idle_yield = round(
+                accrue_treasury_yield(prev_swept, cfg.idle_cash_lending_apr_pct, dt_hours),
+                6,
+            )
+            if tick_idle_yield > 0.0:
+                free_cash = round(free_cash + tick_idle_yield, 6)
         closed_this_tick: set[str] = set()
         opened_this_tick: list[str] = []
         if not nav_guard_triggered:
@@ -1391,7 +1403,6 @@ def run_stat_arb_paper_tick(
             http_client.close()
 
     locked_total = sum(_f(p.get("margin_locked_usd")) for p in positions.values())
-    tick_idle_yield = 0.0
     if cfg.enable_treasury_auto_sweep:
         sig_triggered = bool(opened_this_tick and prev_swept > 0.0)
         if nav_guard_triggered:
@@ -1408,20 +1419,7 @@ def run_stat_arb_paper_tick(
                 signal_triggered=False,
             )
         else:
-            pre_yield_equity = free_cash + locked_total
-            sweep_est = compute_treasury_auto_sweep(
-                pre_yield_equity,
-                locked_total,
-                len(positions),
-                margin_buffer_share=cfg.treasury_margin_buffer_share,
-                prev_swept_treasury_usd=prev_swept,
-                lending_apr_pct=cfg.idle_cash_lending_apr_pct,
-                dt_hours=dt_hours,
-                accrue_yield=True,
-                signal_triggered=sig_triggered,
-            )
-            tick_idle_yield = sweep_est.tick_idle_yield_usd
-            equity_with_yield = pre_yield_equity + tick_idle_yield
+            equity_with_yield = free_cash + locked_total
             equity_usd = round(equity_with_yield, 2)
             sweep = compute_treasury_auto_sweep(
                 equity_with_yield,

@@ -132,7 +132,7 @@ def main(
         True,
         "--hip3-growth-mode/--no-hip3-growth-mode",
         envvar="HL_MM_HIP3_GROWTH_MODE",
-        help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier",
+        help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier for HIP-3 markets (native HyperCore perps use Tier-0 1.5 bps)",
     ),
     min_book_spread_bps: float = typer.Option(
         5.0,

@@ -1758,6 +1758,136 @@ def test_r3_2_boros_and_hip3_corrupt_inner_position_fields_nav_guard(tmp_path: P
     json.dumps(r_h["state"], allow_nan=False)
 
 
+def test_pr93_review_carry_exit_honors_failed_alo_safety(tmp_path: Path) -> None:
+    """PR #93 review fix: ordinary carry exits defer when ALO is unsafe; protective exits fall back to Ioc taker."""
+    t0 = 1_796_000_000_000
+    valid_eth = _book(2500.5)
+    valid_mu = _book(100.5)
+    crossed_eth = ([(2505.0, 100.0)], [(2500.0, 100.0)])
+    crossed_mu = ([(101.0, 10_000.0)], [(100.0, 10_000.0)])
+
+    # 1. CEX-DEX: ordinary ewma_exit defers on crossed book; hard_flip falls back to Ioc taker
+    cx_dir = tmp_path / "cx"
+    cfg_cx = cxdp.CexDexPaperConfig(min_persistence_ticks=1, ewma_exit_apr_pct=-18.0, hard_flip_apr_pct=-20.0, emergency_flip_apr_pct=-50.0)
+    cxdp.run_cex_dex_paper_tick(
+        state_dir=cx_dir,
+        cfg=cfg_cx,
+        now_ms=t0,
+        hl_quotes={"ETH": _dex_q("hyperliquid", "ETH", "ETH", 2500.5, 125.0)},
+        cex_quotes_by_venue={"okx": {"ETH": _dex_q("okx", "ETH", "ETH-USDT-SWAP", 2500.5, 0.0)}, "bybit": {}, "binance": {}},
+        book_fetcher=lambda _v, _s, _c="": valid_eth,
+    )
+    st_cx = json.loads((cx_dir / "state.json").read_text(encoding="utf-8"))
+    st_cx["positions"]["ETH"]["ewma_spread_apr_pct"] = -25.0
+    (cx_dir / "state.json").write_text(json.dumps(st_cx), encoding="utf-8")
+    r_cx_defer = cxdp.run_cex_dex_paper_tick(
+        state_dir=cx_dir,
+        cfg=cfg_cx,
+        now_ms=t0 + 16 * 3_600_000,
+        hl_quotes={"ETH": _dex_q("hyperliquid", "ETH", "ETH", 2500.5, -19.0)},
+        cex_quotes_by_venue={"okx": {"ETH": _dex_q("okx", "ETH", "ETH-USDT-SWAP", 2500.5, 0.0)}, "bybit": {}, "binance": {}},
+        book_fetcher=lambda _v, _s, _c="": crossed_eth,
+    )
+    assert "ETH" in r_cx_defer["state"]["positions"]
+    assert [t for t in r_cx_defer["trades_this_tick"] if t["action"] == "CLOSE"] == []
+
+    r_cx_prot = cxdp.run_cex_dex_paper_tick(
+        state_dir=cx_dir,
+        cfg=cfg_cx,
+        now_ms=t0 + 20 * 3_600_000,
+        hl_quotes={"ETH": _dex_q("hyperliquid", "ETH", "ETH", 2500.5, -125.0)},
+        cex_quotes_by_venue={"okx": {"ETH": _dex_q("okx", "ETH", "ETH-USDT-SWAP", 2500.5, 0.0)}, "bybit": {}, "binance": {}},
+        book_fetcher=lambda _v, _s, _c="": crossed_eth,
+    )
+    assert "ETH" not in r_cx_prot["state"]["positions"]
+    cx_close = [t for t in r_cx_prot["trades_this_tick"] if t["action"] == "CLOSE"][0]
+    assert cx_close["execution_tif"] == "Ioc"
+    assert cx_close["post_only_safe"] is False
+
+    # 2. Cross-DEX: ordinary ewma_exit defers on crossed book; hard_flip falls back to Ioc taker
+    xd_dir = tmp_path / "xd"
+    cfg_xd = crdp.CrossDexPaperConfig(min_persistence_ticks=1, ewma_exit_apr_pct=-18.0, hard_flip_apr_pct=-20.0, emergency_flip_apr_pct=-50.0)
+    crdp.run_cross_dex_paper_tick(
+        None,  # type: ignore[arg-type]
+        state_dir=xd_dir,
+        cfg=cfg_xd,
+        now_ms=t0,
+        hl_quotes={"ETH": _dex_q("hyperliquid", "ETH", "ETH", 2500.5, 125.0)},
+        lighter_quotes={"ETH": _dex_q("lighter", "ETH", "ETH", 2500.5, 0.0)},
+        extended_quotes={},
+        book_fetcher=lambda _d, _s: valid_eth,
+    )
+    st_xd = json.loads((xd_dir / "state.json").read_text(encoding="utf-8"))
+    st_xd["positions"]["ETH"]["ewma_spread_apr_pct"] = -25.0
+    (xd_dir / "state.json").write_text(json.dumps(st_xd), encoding="utf-8")
+    r_xd_defer = crdp.run_cross_dex_paper_tick(
+        None,  # type: ignore[arg-type]
+        state_dir=xd_dir,
+        cfg=cfg_xd,
+        now_ms=t0 + 16 * 3_600_000,
+        hl_quotes={"ETH": _dex_q("hyperliquid", "ETH", "ETH", 2500.5, -19.0)},
+        lighter_quotes={"ETH": _dex_q("lighter", "ETH", "ETH", 2500.5, 0.0)},
+        extended_quotes={},
+        book_fetcher=lambda _d, _s: crossed_eth,
+    )
+    assert "ETH" in r_xd_defer["state"]["positions"]
+    assert [t for t in r_xd_defer["trades"] if t["action"] == "CLOSE"] == []
+
+    r_xd_prot = crdp.run_cross_dex_paper_tick(
+        None,  # type: ignore[arg-type]
+        state_dir=xd_dir,
+        cfg=cfg_xd,
+        now_ms=t0 + 20 * 3_600_000,
+        hl_quotes={"ETH": _dex_q("hyperliquid", "ETH", "ETH", 2500.5, -125.0)},
+        lighter_quotes={"ETH": _dex_q("lighter", "ETH", "ETH", 2500.5, 0.0)},
+        extended_quotes={},
+        book_fetcher=lambda _d, _s: crossed_eth,
+    )
+    assert "ETH" not in r_xd_prot["state"]["positions"]
+    xd_close = [t for t in r_xd_prot["trades"] if t["action"] == "CLOSE"][0]
+    assert xd_close["execution_tif"] == "Ioc"
+    assert xd_close["post_only_safe"] is False
+
+    # 3. HIP-3: ordinary soft apr_decay defers on crossed book; emergency_flip falls back to Ioc taker
+    h3_dir = tmp_path / "h3"
+    cfg_h3 = hp.Hip3PaperConfig(min_clean_streak=1, block_off_hours_entries=False, exit_confirm_ticks=1)
+    hp.run_hip3_paper_tick(
+        None,
+        state_dir=h3_dir,
+        cfg=cfg_h3,
+        now_ms=t0,
+        markets=[_hip3_mkt("io", "MU", 100.5, 125.0), _hip3_mkt("xyz", "MU", 100.5, 0.0)],
+        book_fetcher=lambda _s: valid_mu,
+    )
+    st_h3 = json.loads((h3_dir / "state.json").read_text(encoding="utf-8"))
+    st_h3["positions"]["MU"]["ewma_spread_apr_pct"] = -25.0
+    (h3_dir / "state.json").write_text(json.dumps(st_h3), encoding="utf-8")
+    r_h3_defer = hp.run_hip3_paper_tick(
+        None,
+        state_dir=h3_dir,
+        cfg=cfg_h3,
+        now_ms=t0 + 16 * 3_600_000,
+        markets=[_hip3_mkt("io", "MU", 100.5, -19.0), _hip3_mkt("xyz", "MU", 100.5, 0.0)],
+        book_fetcher=lambda _s: crossed_mu,
+    )
+    assert "MU" in r_h3_defer["state"]["positions"]
+    assert [t for t in r_h3_defer["trades"] if t["action"] == "CLOSE"] == []
+
+    r_h3_prot = hp.run_hip3_paper_tick(
+        None,
+        state_dir=h3_dir,
+        cfg=cfg_h3,
+        now_ms=t0 + 20 * 3_600_000,
+        markets=[_hip3_mkt("io", "MU", 100.5, -125.0), _hip3_mkt("xyz", "MU", 100.5, 0.0)],
+        book_fetcher=lambda _s: crossed_mu,
+    )
+    assert "MU" not in r_h3_prot["state"]["positions"]
+    h3_close = [t for t in r_h3_prot["trades"] if t["action"] == "CLOSE"][0]
+    assert h3_close["execution_tif"] == "Ioc"
+    assert h3_close["post_only_safe"] is False
+
+
+
 
 
 

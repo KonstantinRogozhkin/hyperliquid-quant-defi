@@ -1145,6 +1145,96 @@ def test_compute_as_quotes_handles_non_finite_inputs_cleanly() -> None:
     json.dumps(q_sell.to_dict(), allow_nan=False)
 
 
+def test_pr93_review_per_market_growth_fee_dropped_unwind_and_sparse_tkan(tmp_path: Path) -> None:
+    """PR #93 review fixes: per-market Growth Mode fees, dropped AUTO inventory unwind, and sparse T-KAN guard."""
+    t0 = 1_796_000_000_000
+    snaps = {
+        "xyz:NVDA": ([(99.96, 100.0)], [(100.04, 100.0)]),
+        "PENDLE": ([(4.997, 200.0)], [(5.003, 200.0)]),
+    }
+    res1 = mm.run_mm_paper_queue_tick(
+        tmp_path,
+        coins=("xyz:NVDA", "PENDLE"),
+        snapshots=snaps,
+        params=mm.ASParams.retargeted_hip3_growth(),
+        now_ms=t0,
+    )
+    s_nvda = res1["summaries"]["xyz:NVDA"]
+    s_pendle = res1["summaries"]["PENDLE"]
+    assert s_nvda["hip3_growth_mode"] is True
+    assert s_nvda["maker_fee_bps"] == pytest.approx(0.30)
+    assert s_pendle["hip3_growth_mode"] is False
+    assert s_pendle["maker_fee_bps"] == pytest.approx(1.50)
+
+    # Seed nonzero inventory on DROPPED_ALT and drop it from the active universe on next tick
+    summary_path = tmp_path / "hl_mm_testnet" / "summary.json"
+    doc = json.loads(summary_path.read_text(encoding="utf-8"))
+    doc["summaries"]["DROPPED_ALT"] = {
+        "coin": "DROPPED_ALT",
+        "inventory_usd": 100.0,
+        "last_mid_px": 10.0,
+        "observed_at_ms": t0,
+        "net_pnl_usd": 0.0,
+        "fills_count": 2,
+        "vw_markout_5s_bps": 1.0,
+    }
+    summary_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    snaps2 = {
+        "xyz:NVDA": ([(99.96, 100.0)], [(100.04, 100.0)]),
+        "DROPPED_ALT": ([(10.995, 100.0)], [(11.005, 100.0)]),  # +10% move -> +$10 MTM before unwind fee
+    }
+    res2 = mm.run_mm_paper_queue_tick(
+        tmp_path,
+        coins=("xyz:NVDA",),
+        snapshots=snaps2,
+        params=mm.ASParams.retargeted_hip3_growth(),
+        now_ms=t0 + 60_000,
+    )
+    s_drop = res2["summaries"]["DROPPED_ALT"]
+    assert s_drop["inventory_usd"] == pytest.approx(0.0)
+    assert s_drop["paused"] is True
+    assert s_drop["halt_reason"] == "dropped_from_universe_unwind"
+    assert s_drop["cum_inventory_mtm_usd"] == pytest.approx(10.0, abs=0.05)
+    assert s_drop["net_pnl_usd"] < 10.0
+
+    # Sparse 15m (900_000 ms) gap must not score +5s T-KAN prediction against 15m return
+    rng = np.random.default_rng(7)
+    X_tr = rng.normal(size=(80, 12))
+    y_tr = 0.5 * X_tr[:, 0] - 0.3 * X_tr[:, 1]
+    fc = tkan.TemporalKANSplineForecaster(lags=(0, 1, 2), n_knots=4, ridge_alpha=0.1)
+    fc.fit(X_tr, y_tr)
+    mon = tkan.RollingAlphaDecayMonitor(window_size=20, min_samples=10)
+    eng = tkan.OnlineTKANEngine(fc, mon, horizon_ms=5_000)
+    bk1 = mm.L2BookSnapshot("xyz:NVDA", t0, 99.96, 100.04, 100.0, 100.0, 0.0, 100.0, 100.0, 8.0)
+    bk2 = mm.L2BookSnapshot("xyz:NVDA", t0 + 900_000, 105.0, 105.08, 100.0, 100.0, 0.0, 105.04, 105.04, 7.6)
+    eng.on_tick(bk1, ts_ms=t0, mid_px=100.0)
+    tilt2, snap2 = eng.on_tick(bk2, ts_ms=t0 + 900_000, mid_px=105.04)
+    assert snap2.samples == 0  # stale +5s prediction discarded, not scored against 15m return
+    assert len(eng._lag_buf) == 1  # stale lag buffer cleared on sparse gap
+
+    tkan_dir = tmp_path / "sparse_tkan"
+    mm.run_mm_paper_queue_tick(
+        tkan_dir,
+        coins=("xyz:NVDA",),
+        snapshots={"xyz:NVDA": snaps["xyz:NVDA"]},
+        params=mm.ASParams.retargeted_hip3_growth(),
+        now_ms=t0,
+        tkan_forecasters={"xyz:NVDA": fc},
+    )
+    r_sparse = mm.run_mm_paper_queue_tick(
+        tkan_dir,
+        coins=("xyz:NVDA",),
+        snapshots={"xyz:NVDA": ([(105.0, 100.0)], [(105.08, 100.0)])},
+        params=mm.ASParams.retargeted_hip3_growth(),
+        now_ms=t0 + 900_000,
+        tkan_forecasters={"xyz:NVDA": fc},
+    )
+    assert r_sparse["summaries"]["xyz:NVDA"]["tkan_tilt_bps"] == pytest.approx(0.0)
+    assert len(r_sparse["summaries"]["xyz:NVDA"]["tkan_state"]["monitor"]["pairs"]) == 0
+
+
+
 
 
 

@@ -908,7 +908,7 @@ def run_cross_dex_paper_tick(
     # 2. Exit pairs whose spread decayed below exit_apr_pct (or H1 combo once basis converged & carry low)
     closed_this_tick: set[str] = set()
 
-    def _close_position(close_coin: str, reason: str) -> None:
+    def _close_position(close_coin: str, reason: str) -> bool:
         nonlocal tick_costs_usd, tick_basis_mtm_usd
         c_pos = positions[close_coin]
         c_dex = str(c_pos.get("other_dex") or "lighter")
@@ -925,6 +925,18 @@ def run_cross_dex_paper_tick(
         )
         short_hl_exit = float(c_pos["hl_sign"]) > 0
         is_forced_liq = reason == "split_margin_leg_liquidation"
+        r_low = str(reason or "").lower()
+        is_protective_exit = (
+            is_forced_liq
+            or r_low.startswith("hard_")
+            or r_low.startswith("emergency_")
+            or "liq" in r_low
+            or "oracle_div" in r_low
+            or "missing" in r_low
+            or "basis" in r_low
+            or "margin" in r_low
+            or "stop" in r_low
+        )
         use_alo_exit = bool(cfg.use_alo_maker_active and not is_forced_liq)
         l2_slip = 2.0
         raw_hl_book: Any = None
@@ -983,7 +995,15 @@ def run_cross_dex_paper_tick(
                 exec_slip = 0.0
             else:
                 exec_slip = 0.5 * l2_slip
-            exit_cost_bps = cfg.eff_hl_fee_bps + cfg.other_fee_bps(c_dex) + exec_slip
+            if not exit_post_only_safe:
+                if not is_protective_exit:
+                    return False
+                exit_tif = "Ioc"
+                exit_hl_limit_px = None
+                exit_other_limit_px = None
+                exit_cost_bps = cfg.hl_fee_bps + cfg.other_fee_bps(c_dex) + l2_slip
+            else:
+                exit_cost_bps = cfg.eff_hl_fee_bps + cfg.other_fee_bps(c_dex) + exec_slip
         else:
             exit_hl_fee = cfg.hl_fee_bps if is_forced_liq else cfg.eff_hl_fee_bps
             exit_cost_bps = exit_hl_fee + cfg.other_fee_bps(c_dex) + l2_slip
@@ -1032,6 +1052,7 @@ def run_cross_dex_paper_tick(
         )
         positions.pop(close_coin, None)
         closed_this_tick.add(close_coin)
+        return True
 
     for coin in (list(positions.keys()) if not nav_guard_triggered else []):
         pos = positions[coin]
@@ -1571,7 +1592,8 @@ def run_cross_dex_paper_tick(
                 switch_be_h = (switch_cost_bps / switch_hourly_bps) if switch_hourly_bps > 1e-9 else float("inf")
                 if uplift_apr < cfg.switch_uplift_apr_pct or switch_be_h > cfg.switch_max_payback_hours:
                     continue
-                _close_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})")
+                if not _close_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})"):
+                    continue
 
             entry_type = "basis_carry_combo" if is_h1_combo else "carry_persistent"
             entry_cost_usd = cfg.slot_notional_usd * entry_cost_bps * 1e-4

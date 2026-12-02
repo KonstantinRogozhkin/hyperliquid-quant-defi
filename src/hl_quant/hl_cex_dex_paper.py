@@ -805,12 +805,24 @@ def run_cex_dex_paper_tick(
         hrs_to_cex_settle = hours_to_next_cex_settlement(ts_ms)
         defer_soft_cex_exit = cfg.enforce_cex_settlement_clock and hrs_to_cex_settle <= 1.5
 
-        def _close_cex_position(close_coin: str, reason: str) -> None:
+        def _close_cex_position(close_coin: str, reason: str) -> bool:
             nonlocal tick_costs_usd, tick_basis_mtm_usd, free_cash
             c_pos = positions[close_coin]
             cv = str(c_pos.get("cex_venue") or "")
             leg_ntl = 0.5 * (_f(c_pos.get("hl_notional_usd")) + _f(c_pos.get("cex_notional_usd")))
             is_forced_liq = reason == "split_margin_leg_liquidation"
+            r_low = str(reason or "").lower()
+            is_protective_exit = (
+                is_forced_liq
+                or r_low.startswith("hard_")
+                or r_low.startswith("emergency_")
+                or "liq" in r_low
+                or "oracle_div" in r_low
+                or "missing" in r_low
+                or "basis" in r_low
+                or "margin" in r_low
+                or "stop" in r_low
+            )
             use_alo_exit = bool(cfg.use_alo_maker_active and not is_forced_liq)
             exit_tif = "Alo" if use_alo_exit else "Ioc"
             exit_hl_limit_px: float | None = None
@@ -884,8 +896,17 @@ def run_cex_dex_paper_tick(
                         except ValueError:
                             safe_flags.append(False)
                 exit_post_only_safe = bool(safe_flags) and all(safe_flags)
-                exit_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else 1.0
-                exit_cost = leg_ntl * (cfg.one_way_total_bps + exit_slip_bps) / 1e4
+                if not exit_post_only_safe:
+                    if not is_protective_exit:
+                        return False
+                    exit_tif = "Ioc"
+                    exit_hl_limit_px = None
+                    exit_cex_limit_px = None
+                    exit_fee_bps = cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps + cfg.rebalance_drag_bps
+                    exit_cost = leg_ntl * (exit_fee_bps + 2.0) / 1e4
+                else:
+                    exit_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else 1.0
+                    exit_cost = leg_ntl * (cfg.one_way_total_bps + exit_slip_bps) / 1e4
             else:
                 exit_fee_bps = (
                     (cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps + cfg.rebalance_drag_bps)
@@ -941,6 +962,7 @@ def run_cex_dex_paper_tick(
             )
             del positions[close_coin]
             closed_this_tick.add(close_coin)
+            return True
 
         if not nav_guard_triggered:
             for coin in list(positions.keys()):
@@ -1462,7 +1484,8 @@ def run_cex_dex_paper_tick(
                         continue
                     worst_v = str(worst_pos.get("cex_venue") or "")
                     worst_cex_m = _f(worst_pos.get("cex_margin_usd"))
-                    _close_cex_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})")
+                    if not _close_cex_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})"):
+                        continue
                     if worst_v in per_cex_locked:
                         per_cex_locked[worst_v] = max(0.0, per_cex_locked[worst_v] - worst_cex_m)
                     cur_eq_live = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())

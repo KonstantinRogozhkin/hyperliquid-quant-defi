@@ -485,14 +485,21 @@ class OnlineTKANEngine:
         *,
         horizon_ms: int = 5_000,
         max_pending: int = 4_096,
+        max_horizon_ms: int | None = None,
     ) -> None:
         self.forecaster = forecaster or TemporalKANSplineForecaster()
         self.monitor = monitor or RollingAlphaDecayMonitor()
         self.horizon_ms = max(100, int(horizon_ms))
+        self.max_horizon_ms = (
+            max(self.horizon_ms, int(max_horizon_ms))
+            if max_horizon_ms is not None
+            else max(self.horizon_ms * 4, 20_000)
+        )
         self._max_lag = max(self.forecaster.lags) if self.forecaster.lags else 0
         self._max_lag_p1 = self._max_lag + 1
         self._lag_buf: deque[list[float]] = deque(maxlen=self._max_lag_p1)
         self._pending: deque[tuple[int, float, float]] = deque(maxlen=max(64, int(max_pending)))
+        self._last_tick_ms: int = 0
         self._last_decay_snap: AlphaDecaySnapshot = self.monitor.snapshot()
         self._last_raw_pred_bps: float = 0.0
         self._last_tilt_bps: float = 0.0
@@ -543,12 +550,15 @@ class OnlineTKANEngine:
 
         pending = self._pending
         horizon_ms = self.horizon_ms
+        max_horizon_ms = self.max_horizon_ms
         matured = False
         cur_mid_valid = (cur_mid - cur_mid == 0.0) and cur_mid > 0.0
         mon = self.monitor
         if cur_mid_valid and pending:
             while pending and (t_ms - pending[0][0]) >= horizon_ms:
-                _, p_mid, p_pred = pending.popleft()
+                p_ts, p_mid, p_pred = pending.popleft()
+                if (t_ms - p_ts) > max_horizon_ms:
+                    continue
                 if p_mid > 0.0 and (p_mid - p_mid == 0.0) and (p_pred - p_pred == 0.0):
                     realized_bps = (cur_mid - p_mid) / p_mid * 1e4
                     if realized_bps - realized_bps == 0.0:
@@ -556,6 +566,11 @@ class OnlineTKANEngine:
                         matured = True
         if not matured and mon._cached_snap is None:
             self._last_decay_snap = mon.snapshot()
+
+        if self._last_tick_ms > 0 and t_ms > self._last_tick_ms and (t_ms - self._last_tick_ms) > max_horizon_ms:
+            self._lag_buf.clear()
+        if t_ms > 0:
+            self._last_tick_ms = t_ms
 
         tot1 = bid_sz1 + ask_sz1
         imb1 = (bid_sz1 - ask_sz1) / tot1 if (tot1 > 0.0 and tot1 - tot1 == 0.0) else 0.0
@@ -623,12 +638,14 @@ class OnlineTKANEngine:
     def to_dict(self) -> dict[str, Any]:
         return {
             "horizon_ms": self.horizon_ms,
+            "last_tick_ms": self._last_tick_ms,
             "lag_buf": [list(row) for row in self._lag_buf],
             "pending": [[int(t), float(m), float(p)] for t, m, p in self._pending],
             "monitor": self.monitor.to_dict(),
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
+        self._last_tick_ms = int(state.get("last_tick_ms") or 0)
         self._lag_buf.clear()
         for row in state.get("lag_buf") or []:
             if isinstance(row, (list, tuple)) and len(row) == 4:

@@ -14,7 +14,7 @@ Implements a scale-invariant (bps-space) Avellaneda–Stoikov / GLFT quoting mod
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import html
 import json
@@ -60,6 +60,11 @@ DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
     "WIF",
 )
 _DEFAULT_COMPRESSED_MAJORS: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")
+
+
+def is_hip3_growth_market(coin: str) -> bool:
+    """Return True for builder-deployed HIP-3 markets (``<builder>:<base>``), False for native HyperCore perps."""
+    return ":" in str(coin or "").strip()
 
 
 def discover_mm_target_coins(
@@ -5305,13 +5310,6 @@ def run_mm_paper_queue_tick(
     own_client = client is None and snapshots is None
     http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
     tick_pnl_total = 0.0
-    eff_maker_fee = params.effective_maker_fee_bps()
-    eff_fee_floor = eff_maker_fee + params.min_edge_bps
-    base_min_half = (
-        eff_fee_floor
-        if (params.hip3_growth_mode and eff_fee_floor <= params.min_half_spread_bps)
-        else max(params.min_half_spread_bps, eff_fee_floor)
-    )
     try:
         if coins is not None:
             eff_coins = tuple(coins)
@@ -5319,7 +5317,30 @@ def run_mm_paper_queue_tick(
             eff_coins = tuple(snapshots.keys())
         else:
             eff_coins = discover_mm_target_coins(http_client)
-        for coin in eff_coins:
+        held_dropped = tuple(
+            c
+            for c, s in summaries.items()
+            if c not in eff_coins
+            and isinstance(s, dict)
+            and abs(float(s.get("inventory_usd") or 0.0)) > 1e-6
+        )
+        dropped_set = set(held_dropped)
+        eval_coins = eff_coins + held_dropped
+        for coin in eval_coins:
+            is_dropped = coin in dropped_set
+            coin_hip3_growth = bool(params.hip3_growth_mode and is_hip3_growth_market(coin))
+            coin_params = (
+                params
+                if coin_hip3_growth == params.hip3_growth_mode
+                else replace(params, hip3_growth_mode=coin_hip3_growth)
+            )
+            eff_maker_fee = coin_params.effective_maker_fee_bps()
+            eff_fee_floor = eff_maker_fee + coin_params.min_edge_bps
+            base_min_half = (
+                eff_fee_floor
+                if (coin_hip3_growth and eff_fee_floor <= coin_params.min_half_spread_bps)
+                else max(coin_params.min_half_spread_bps, eff_fee_floor)
+            )
             if snapshots is not None:
                 if coin not in snapshots:
                     continue
@@ -5377,8 +5398,8 @@ def run_mm_paper_queue_tick(
                 if (prev_fills_for_widen >= 6 and prev_mk_for_widen < 0.0)
                 else 0.0
             )
-            eff_cal_min = max(0.0, cal_min_half - max(0.0, params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
-            min_required_half = max(base_min_half, eff_cal_min + params.min_edge_bps) if cal_ok else base_min_half
+            eff_cal_min = max(0.0, cal_min_half - max(0.0, coin_params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
+            min_required_half = max(base_min_half, eff_cal_min + coin_params.min_edge_bps) if cal_ok else base_min_half
             depth_tox_bps = interpolate_depth_toxicity_bps(min_required_half, (cal_coin or {}).get("toxicity_by_depth_bps"))
             tox_floor_bps = (eff_maker_fee + depth_tox_bps) if depth_tox_bps > 0.0 else 0.0
             half_sp_bps = max(min_required_half, book_half_sp_bps, tox_floor_bps) + online_adverse_widen_bps
@@ -5403,6 +5424,8 @@ def run_mm_paper_queue_tick(
                 book_spread_bps=book_half_sp_bps * 2.0,
             )
             prev_inv_usd = float(prev_s.get("inventory_usd") or 0.0)
+            coin_prev_obs_ms = int(prev_s.get("observed_at_ms") or prev_obs_ms)
+            tkan_gap_ms = (ts_ms - coin_prev_obs_ms) if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms) else 0
             tkan_fc = tkan_map.get(coin)
             tkan_mon = alpha_decay_monitors.get(coin) if alpha_decay_monitors else None
             tkan_tilt_bps = 0.0
@@ -5410,7 +5433,7 @@ def run_mm_paper_queue_tick(
             tkan_confidence_scale = 1.0
             tkan_decayed = False
             tkan_state_out: dict[str, Any] | None = None
-            if tkan_fc is not None and tkan_fc.is_fitted:
+            if not is_dropped and tkan_fc is not None and tkan_fc.is_fitted:
                 eng = OnlineTKANEngine(tkan_fc, tkan_mon)
                 prev_tkan_state = prev_s.get("tkan_state")
                 if isinstance(prev_tkan_state, dict):
@@ -5418,11 +5441,23 @@ def run_mm_paper_queue_tick(
                         eng.load_state_dict({k: v for k, v in prev_tkan_state.items() if k != "monitor"})
                     else:
                         eng.load_state_dict(prev_tkan_state)
-                tkan_tilt_bps, d_snap = eng.on_tick(l2_snap, ts_ms=ts_ms, mid_px=mid)
-                tkan_alpha_ic = float(d_snap.rolling_ic)
-                tkan_confidence_scale = float(d_snap.confidence_scale)
-                tkan_decayed = bool(d_snap.decayed)
-                tkan_state_out = eng.to_dict()
+                if tkan_gap_ms > eng.max_horizon_ms:
+                    # Sparse snapshot (e.g. 15m paper tick): skip +5s inference/decay update to avoid horizon mismatch.
+                    eng._pending.clear()
+                    eng._lag_buf.clear()
+                    eng._last_tick_ms = ts_ms
+                    d_snap = eng.monitor.snapshot()
+                    tkan_tilt_bps = 0.0
+                    tkan_alpha_ic = float(d_snap.rolling_ic)
+                    tkan_confidence_scale = float(d_snap.confidence_scale)
+                    tkan_decayed = bool(d_snap.decayed)
+                    tkan_state_out = eng.to_dict()
+                else:
+                    tkan_tilt_bps, d_snap = eng.on_tick(l2_snap, ts_ms=ts_ms, mid_px=mid)
+                    tkan_alpha_ic = float(d_snap.rolling_ic)
+                    tkan_confidence_scale = float(d_snap.confidence_scale)
+                    tkan_decayed = bool(d_snap.decayed)
+                    tkan_state_out = eng.to_dict()
             elif tkan_mon is not None:
                 d_snap = tkan_mon.snapshot()
                 tkan_alpha_ic = float(d_snap.rolling_ic)
@@ -5433,8 +5468,8 @@ def run_mm_paper_queue_tick(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25),
                 inventory_sz=prev_inv_usd / mid,
-                sigma_tau_bps=float((cal_coin or {}).get("empirical_sigma_tau_bps") or params.default_sigma_bps),
-                params=params,
+                sigma_tau_bps=float((cal_coin or {}).get("empirical_sigma_tau_bps") or coin_params.default_sigma_bps),
+                params=coin_params,
                 lead_impulse_bps=lead_impulse_bps,
                 rolling_markout_5s_bps=prev_s.get("ewma_markout_bps"),
                 tkan_tilt_bps=tkan_tilt_bps,
@@ -5444,19 +5479,20 @@ def run_mm_paper_queue_tick(
             )
 
             pause_reason: str | None = None
-            if dec.halt_reason:
+            if is_dropped:
+                pause_reason = "dropped_from_universe_unwind"
+            elif dec.halt_reason:
                 pause_reason = dec.halt_reason
-            elif params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > params.max_quoting_half_spread_bps:
+            elif coin_params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > coin_params.max_quoting_half_spread_bps:
                 pause_reason = "wide_spread_adverse_pause"
             elif (
-                params.paper_adverse_pause_bps < 0.0
+                coin_params.paper_adverse_pause_bps < 0.0
                 and prev_fills_for_widen >= 6
-                and prev_mk_for_widen <= params.paper_adverse_pause_bps
+                and prev_mk_for_widen <= coin_params.paper_adverse_pause_bps
             ):
-                pause_reason = f"adverse_markout_pause:{prev_mk_for_widen:.2f}bps<={params.paper_adverse_pause_bps:.2f}bps"
+                pause_reason = f"adverse_markout_pause:{prev_mk_for_widen:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
 
             prev_mid = float(prev_s.get("last_mid_px") or mid)
-            coin_prev_obs_ms = int(prev_s.get("observed_at_ms") or prev_obs_ms)
             coin_dt_s = (
                 max(5.0, (ts_ms - coin_prev_obs_ms) / 1000.0)
                 if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms)
@@ -5528,19 +5564,31 @@ def run_mm_paper_queue_tick(
                 non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
             realized_markout_bps = half_sp_bps - eff_maker_fee - adverse_cost_bps
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
-            spread_cap_delta = params.base_order_usd * fills_delta * (half_sp_bps / 1e4)
-            adv_sel_delta = -params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
-            maker_fee_delta = -params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
-            if fills_delta == 0 or (fills_delta == 2 and adverse_fills_delta == 0):
-                inv_delta = 0.0
-            elif move_bps > 0.0:
-                inv_delta = -params.base_order_usd
-            elif move_bps < 0.0:
-                inv_delta = params.base_order_usd
+            if is_dropped:
+                unwind_notional = abs(prev_inv_usd)
+                unwind_fee_bps = 0.90 if coin_hip3_growth else 4.50
+                spread_cap_delta = -unwind_notional * (book_half_sp_bps / 1e4)
+                adv_sel_delta = 0.0
+                maker_fee_delta = -unwind_notional * (unwind_fee_bps / 1e4)
+                new_inv_usd = 0.0
+                tick_coin_pnl = inv_mtm_pnl + spread_cap_delta + maker_fee_delta
             else:
-                inv_delta = -0.25 * prev_inv_usd
-            new_inv_usd = max(-params.max_inventory_usd, min(params.max_inventory_usd, prev_inv_usd + inv_delta))
-            tick_coin_pnl = params.base_order_usd * fills_delta * (realized_markout_bps / 1e4) + inv_mtm_pnl
+                spread_cap_delta = coin_params.base_order_usd * fills_delta * (half_sp_bps / 1e4)
+                adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
+                maker_fee_delta = -coin_params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
+                if fills_delta == 0 or (fills_delta == 2 and adverse_fills_delta == 0):
+                    inv_delta = 0.0
+                elif move_bps > 0.0:
+                    inv_delta = -coin_params.base_order_usd
+                elif move_bps < 0.0:
+                    inv_delta = coin_params.base_order_usd
+                else:
+                    inv_delta = -0.25 * prev_inv_usd
+                new_inv_usd = max(
+                    -coin_params.max_inventory_usd,
+                    min(coin_params.max_inventory_usd, prev_inv_usd + inv_delta),
+                )
+                tick_coin_pnl = coin_params.base_order_usd * fills_delta * (realized_markout_bps / 1e4) + inv_mtm_pnl
             tick_pnl_total += tick_coin_pnl
             prev_fills = int(prev_s.get("fills_count") or 0)
             prev_adv_fills = int(prev_s.get("adverse_fills_count") or 0)
@@ -5667,7 +5715,7 @@ def run_mm_paper_queue_tick(
                 "lead_pulls_count": int(prev_s.get("lead_pulls_count") or 0) + lead_pulls_delta,
                 "liq_cascade_bias": round(coin_liq_bias, 4),
                 "maker_fee_bps": round(eff_maker_fee, 4),
-                "hip3_growth_mode": bool(params.hip3_growth_mode),
+                "hip3_growth_mode": coin_hip3_growth,
                 "paused": bool(pause_reason is not None),
                 "halt_reason": pause_reason,
                 "calibration_age_min": cal_age_min,

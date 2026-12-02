@@ -862,7 +862,7 @@ def run_hip3_paper_tick(
         hip3_online = bool(by_symbol)
         closed_this_tick: set[str] = set()
 
-        def _close_hip3_position(close_base: str, reason: str) -> None:
+        def _close_hip3_position(close_base: str, reason: str) -> bool:
             nonlocal tick_costs_usd, tick_basis_mtm_usd
             c_pos = positions[close_base]
             cs_mkt = by_symbol.get(str(c_pos["short_symbol"]))
@@ -876,6 +876,27 @@ def run_hip3_paper_tick(
                 else notional
             )
             is_forced_liq = reason == "split_margin_leg_liquidation"
+            r_low = str(reason or "").lower()
+            c_live_apr = float(c_pos.get("live_spread_apr_pct", 0.0))
+            is_hard_or_emerg_flip = (
+                c_live_apr <= cfg.emergency_flip_apr_pct
+                or (
+                    c_live_apr <= cfg.hard_flip_apr_pct
+                    and streak_count(c_pos.get("hard_flip_streak")) >= max(1, cfg.hard_flip_confirm_ticks)
+                )
+            )
+            is_protective_exit = (
+                is_forced_liq
+                or is_hard_or_emerg_flip
+                or r_low.startswith("hard_")
+                or r_low.startswith("emergency_")
+                or "liq" in r_low
+                or "oracle_div" in r_low
+                or "missing" in r_low
+                or "basis" in r_low
+                or "margin" in r_low
+                or "stop" in r_low
+            )
             use_alo_exit = bool(cfg.use_alo_maker_active and not is_forced_liq)
             l2_slip = 0.0 if use_alo_exit else 2.0
             exit_tif = "Alo" if use_alo_exit else "Ioc"
@@ -921,11 +942,29 @@ def run_hip3_paper_tick(
                         and cs_q.halt_reason is None
                         and cl_q.halt_reason is None
                     )
+                    if not exit_post_only_safe:
+                        if not is_protective_exit:
+                            return False
+                        exit_tif = "Ioc"
+                        exit_short_limit_px = None
+                        exit_long_limit_px = None
+                        sb, sa = _split_raw_l2_book(raw_s_book)
+                        lb, la = _split_raw_l2_book(raw_l_book)
+                        _, sl, full_ok = cds.compute_executable_cross_dex_entry_bps(
+                            sb, sa, lb, la, short_hl=False, clip_usd=exit_notional
+                        )
+                        l2_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 2.0)
+                        exec_slip = max(l2_slip, 2.0)
+                        exit_fee_bps = _leg_fee_bps(cs_mkt, use_taker=True) + _leg_fee_bps(
+                            cl_mkt, use_taker=True
+                        )
+                    else:
+                        exec_slip = 0.0
                 else:
                     exit_fee_bps = float(c_pos.get("entry_fee_bps", 0.6))
                     exit_short_limit_px = float(c_pos.get("last_short_px") or 0.0) or None
                     exit_long_limit_px = float(c_pos.get("last_long_px") or 0.0) or None
-                exec_slip = 0.0
+                    exec_slip = 0.0
             elif cs_mkt and cl_mkt:
                 sb, sa = _split_raw_l2_book(get_book(cs_mkt.full_symbol))
                 lb, la = _split_raw_l2_book(get_book(cl_mkt.full_symbol))
@@ -997,6 +1036,7 @@ def run_hip3_paper_tick(
             )
             positions.pop(close_base, None)
             closed_this_tick.add(close_base)
+            return True
 
         for base in (list(positions.keys()) if not nav_guard_triggered else []):
             pos = positions[base]
@@ -1552,7 +1592,8 @@ def run_hip3_paper_tick(
                     or (used_margin - worst_margin + pair_margin) > max_margin_usd + 1e-6
                 ):
                     continue
-                _close_hip3_position(worst_base, f"opportunity_switch(+{uplift_apr:.1f}%->{opp.base_symbol})")
+                if not _close_hip3_position(worst_base, f"opportunity_switch(+{uplift_apr:.1f}%->{opp.base_symbol})"):
+                    continue
                 used_margin -= worst_margin
                 has_paid_back_slot = any(
                     bool(p.get("payback_achieved")) and not p.get("split_margin_leg_liquidated")

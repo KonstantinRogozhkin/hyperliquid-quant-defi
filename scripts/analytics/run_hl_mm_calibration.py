@@ -156,7 +156,7 @@ def main(
         True,
         "--hip3-growth-mode/--no-hip3-growth-mode",
         envvar="HL_MM_HIP3_GROWTH_MODE",
-        help="Use HIP-3 Growth Mode 0.30 bps maker fee tier instead of Tier-0 1.5 bps",
+        help="Use HIP-3 Growth Mode 0.30 bps maker fee tier on HIP-3 markets instead of Tier-0 1.5 bps",
     ),
 ) -> None:
     raw_coins = coins.strip()
@@ -184,7 +184,6 @@ def main(
     l2_all = pd.read_parquet(l2_path)
     trades_all = pd.read_parquet(trades_path) if trades_path.is_file() else pd.DataFrame()
 
-    maker_fee_bps = mm.HIP3_GROWTH_MAKER_FEE_BPS if hip3_growth_mode else 1.5
     queue_summary_path = capture_dir.parent / "hl_mm_paper_queue" / "summary.json"
     online_summaries: dict[str, dict] = {}
     if queue_summary_path.is_file():
@@ -222,13 +221,15 @@ def main(
                 tr_c = tr_c[tr_c["recv_ms"] >= int(l2_c["recv_ms"].min())].copy()
         if l2_c.empty:
             continue
+        coin_hip3_growth = bool(hip3_growth_mode and mm.is_hip3_growth_market(coin))
+        coin_maker_fee_bps = mm.HIP3_GROWTH_MAKER_FEE_BPS if coin_hip3_growth else 1.5
         cal = mm.calibrate_as_arrival_intensity(
             l2_c,
             tr_c,
             coin=coin,
             horizon_sec=horizon_sec,
             window_sec=window_sec,
-            maker_fee_bps=maker_fee_bps,
+            maker_fee_bps=coin_maker_fee_bps,
         )
         cal_dict = cal.to_dict()
         online_c = online_summaries.get(coin) if isinstance(online_summaries.get(coin), dict) else None
@@ -258,8 +259,8 @@ def main(
             default_sigma_bps=max(4.0, cal.empirical_sigma_tau_bps),
             base_order_usd=40.0,
             max_inventory_usd=120.0,
-            maker_fee_bps=maker_fee_bps,
-            hip3_growth_mode=hip3_growth_mode,
+            maker_fee_bps=coin_maker_fee_bps,
+            hip3_growth_mode=coin_hip3_growth,
             min_half_spread_bps=2.0,
             requote_threshold_bps=1.0,
         )
