@@ -339,6 +339,10 @@ class SpotPerpPaperConfig:
     portfolio_margin_buffer_share: float = 0.10
     default_ueth_collateral_apr_pct: float = 3.0
     default_ubtc_collateral_apr_pct: float = 1.0
+    max_spot_leg_rt_slip_bps: float = 0.0
+    positive_basis_fast_track_cover_ratio: float = 0.0
+    hysteresis_min_cum_bleed_bps: float = 0.0
+    include_hlp_in_capital_hurdle: bool = False
 
     @property
     def one_way_fee_bps(self) -> float:
@@ -456,6 +460,23 @@ def _load_yield_benchmarks(
             ]
             if strat_cands:
                 ys_apr = max(ys_apr, max(strat_cands))
+    if tier0_apr == float(cfg.tier0_lending_apr_pct):
+        for fb_rel in (
+            ("hl_autopilot", "state.json"),
+            ("hl_frontier_history", "latest_summary.json"),
+        ):
+            fb_path = data_root / fb_rel[0] / fb_rel[1]
+            if fb_path.is_file():
+                try:
+                    fb_doc = json.loads(fb_path.read_text(encoding="utf-8"))
+                    if isinstance(fb_doc, dict):
+                        rt_doc = fb_doc.get("risk_telemetry") if isinstance(fb_doc.get("risk_telemetry"), dict) else fb_doc
+                        fb_t0 = _f(rt_doc.get("tier0_lending_apr_pct"), 0.0)
+                        if fb_t0 > 0.0:
+                            tier0_apr = min(25.0, fb_t0)
+                            break
+                except Exception:
+                    pass
     return tier0_apr, ys_apr, ys_inputs
 
 
@@ -495,6 +516,53 @@ def _resolve_spot_collateral_apr_pct(
             float(cfg.default_ubtc_collateral_apr_pct),
         )
     return 0.0
+
+
+def _compute_spot_leg_rt_slip_bps(
+    sb: list[tuple[float, float]],
+    sa: list[tuple[float, float]],
+    clip_usd: float,
+) -> float | None:
+    """Measure round-trip VWAP slippage (bps) on the spot L2 book alone for ``clip_usd``."""
+    if not isinstance(sb, (list, tuple)) or not isinstance(sa, (list, tuple)) or not sb or not sa or clip_usd <= 0.0:
+        return None
+    if not isinstance(sb[0], (list, tuple)) or len(sb[0]) < 2 or not isinstance(sa[0], (list, tuple)) or len(sa[0]) < 2:
+        return None
+    best_bid = _f(sb[0][0])
+    best_ask = _f(sa[0][0])
+    if best_bid <= 0.0 or best_ask <= 0.0 or best_ask < best_bid:
+        return None
+    mid = 0.5 * (best_bid + best_ask)
+
+    def _vwap(levels: list[tuple[float, float]]) -> float | None:
+        rem = clip_usd
+        qty_tot = 0.0
+        usd_tot = 0.0
+        for lvl in levels:
+            if not isinstance(lvl, (list, tuple)) or len(lvl) < 2:
+                continue
+            px = _f(lvl[0])
+            sz = _f(lvl[1])
+            if px <= 0.0 or sz <= 0.0:
+                continue
+            lvl_usd = px * sz
+            take_usd = min(rem, lvl_usd)
+            qty_tot += take_usd / px
+            usd_tot += take_usd
+            rem -= take_usd
+            if rem <= 1e-6:
+                break
+        if rem > 1e-2 or qty_tot <= 0.0:
+            return None
+        return usd_tot / qty_tot
+
+    buy_vwap = _vwap(sa)
+    sell_vwap = _vwap(sb)
+    if buy_vwap is None or sell_vwap is None:
+        return None
+    buy_slip = max(0.0, (buy_vwap - mid) / mid * 1e4)
+    sell_slip = max(0.0, (mid - sell_vwap) / mid * 1e4)
+    return round(buy_slip + sell_slip, 3)
 
 
 def _split_raw_l2_book(raw_book: Any) -> tuple[Any, Any]:
@@ -1085,6 +1153,20 @@ def scan_spot_perp_opportunities(
             )
 
             reasons: list[str] = []
+            est_rt_cost_scan_bps = (
+                2.0 * alo_cost_bps
+                if (cfg.use_alo_maker_execution and alo_cost_bps is not None)
+                else (rt_fee_bps + 2.0 * eff_slip)
+            )
+            basis_fast_track_ok = (
+                cfg.positive_basis_fast_track_cover_ratio > 0.0
+                and not is_proxy
+                and dir_fund_apr >= 0.0
+                and eff_exec_basis is not None
+                and math.isfinite(eff_exec_basis)
+                and eff_exec_basis >= cfg.positive_basis_fast_track_cover_ratio * max(est_rt_cost_scan_bps, 1.0)
+            )
+            spot_rt_slip_bps = _compute_spot_leg_rt_slip_bps(sb, sa, target_clip) if fetch_l2 else None
             if non_finite_mark:
                 reasons.append("non_finite_mark")
             if non_finite_funding:
@@ -1099,7 +1181,7 @@ def scan_spot_perp_opportunities(
                 reasons.append("proxy_disabled")
             if is_proxy and abs(mark_basis_bps) > cfg.max_proxy_basis_bps:
                 reasons.append(f"proxy_basis>{cfg.max_proxy_basis_bps:.0f}bps")
-            if dir_fund_apr < cfg.entry_apr_pct:
+            if dir_fund_apr < cfg.entry_apr_pct and not basis_fast_track_ok:
                 reasons.append(f"apr<{cfg.entry_apr_pct:.1f}%")
             if fetch_l2:
                 if cfg.use_alo_maker_execution and alo_halt_reason in {"invalid_book", "crossed_book"}:
@@ -1108,6 +1190,10 @@ def scan_spot_perp_opportunities(
                     reasons.append("thin_l2_book")
                 elif entry_slip > cfg.max_l2_slip_bps:
                     reasons.append(f"l2_slip>{cfg.max_l2_slip_bps:.1f}bps")
+                if cfg.max_spot_leg_rt_slip_bps > 0.0 and (
+                    spot_rt_slip_bps is None or spot_rt_slip_bps > cfg.max_spot_leg_rt_slip_bps
+                ):
+                    reasons.append(f"spot_l2_rt_slip>{cfg.max_spot_leg_rt_slip_bps:.1f}bps")
                 if eff_exec_basis is not None and (not math.isfinite(eff_exec_basis) or eff_exec_basis < cfg.min_exec_basis_bps):
                     reasons.append(f"neg_basis<{cfg.min_exec_basis_bps:.0f}bps")
                 if (
@@ -1116,9 +1202,9 @@ def scan_spot_perp_opportunities(
                     and abs(book_mid_basis - dir_mark_basis_bps) > cfg.max_book_mark_divergence_bps
                 ):
                     reasons.append(f"book_mark_div>{cfg.max_book_mark_divergence_bps:.0f}bps")
-            if raw_payback_h is None or raw_payback_h > cfg.max_payback_hours:
+            if not basis_fast_track_ok and (raw_payback_h is None or raw_payback_h > cfg.max_payback_hours):
                 reasons.append(f"payback>{cfg.max_payback_hours:.0f}h")
-            if cfg.enforce_half_life_gate:
+            if cfg.enforce_half_life_gate and not basis_fast_track_ok:
                 if raw_expected_hl is None:
                     if cfg.strict_half_life_history_required:
                         reasons.append("half_life_missing")
@@ -2501,14 +2587,19 @@ def run_spot_perp_paper_tick(
                     if not pos_boros_locked and live_dir_apr <= cfg.emergency_flip_apr_pct:
                         exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
                     elif not pos_boros_locked and cfg.enable_two_tier_exit_hysteresis and live_dir_apr <= 0.0:
+                        neg_streak_h = float(pos.get("neg_carry_streak_hours", 0.0))
+                        cum_bleed_usd = float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                        cum_bleed_bps = (cum_bleed_usd / max(ntl_chk, 1.0)) * 1e4
                         hyst_bleed_hit = (
-                            float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
-                            and float(pos.get("neg_carry_cum_bleed_usd", 0.0))
-                            >= cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
+                            neg_streak_h >= float(cfg.hysteresis_min_neg_hours)
+                            and cum_bleed_usd >= cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
+                        ) or (
+                            cfg.hysteresis_min_cum_bleed_bps > 0.0
+                            and cum_bleed_bps >= cfg.hysteresis_min_cum_bleed_bps
                         )
                         hyst_ewma_hit = (
                             ewma_12h < cfg.exit_ewma_apr_threshold
-                            and held_h >= float(cfg.hysteresis_min_neg_hours)
+                            and neg_streak_h >= float(cfg.hysteresis_min_neg_hours)
                         )
                         if hyst_bleed_hit or hyst_ewma_hit:
                             exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
@@ -2570,6 +2661,34 @@ def run_spot_perp_paper_tick(
                                 )
                                 if streak_count(low_apr_streaks[base]) >= cfg.exit_confirm_ticks:
                                     exit_reason = f"hlp_opportunity_cost({live_opp_net_apr:+.1f}%<HLP {hlp_apr:+.1f}%)"
+                            elif (
+                                not pos_boros_locked
+                                and cfg.require_capital_adjusted_hurdle
+                                and cfg.include_hlp_in_capital_hurdle
+                                and cfg.enable_treasury_auto_sweep
+                                and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
+                                and (live_opp_net_apr + col_roe_exit)
+                                < max(hlp_apr if cfg.require_hlp_hurdle else 0.0, float(tier0_apr_eff)) - 2.0
+                                and (
+                                    (
+                                        max(hlp_apr if cfg.require_hlp_hurdle else 0.0, float(tier0_apr_eff))
+                                        - (live_opp_net_apr + col_roe_exit)
+                                    )
+                                    / 100.0
+                                    * (14.0 / 365.0)
+                                    * (_pos_spot_equity(pos) + float(pos.get("perp_margin_usd", 0.0)))
+                                )
+                                > 2.0 * est_exit_chk
+                            ):
+                                low_apr_streaks[base] = advance_streak(
+                                    low_apr_streaks.get(base),
+                                    qualifies=True,
+                                    now_ms=ts_ms,
+                                    min_spacing_hours=cfg.min_streak_spacing_hours,
+                                )
+                                if streak_count(low_apr_streaks[base]) >= cfg.exit_confirm_ticks:
+                                    bench_ex = max(hlp_apr if cfg.require_hlp_hurdle else 0.0, float(tier0_apr_eff))
+                                    exit_reason = f"reserve_opportunity_cost({live_opp_net_apr + col_roe_exit:+.1f}%<Res {bench_ex:+.1f}%)"
                             else:
                                 low_apr_streaks[base] = advance_streak(None, qualifies=False, now_ms=ts_ms)
 
@@ -2784,15 +2903,38 @@ def run_spot_perp_paper_tick(
                                 + (float(o.entry_l2_slip_bps) if o.entry_l2_slip_bps is not None else 3.0)
                             )
                         )
+                        rt_bps_o = 2.0 * est_ow_bps_o
+                        dir_mark_o = -o.mark_basis_bps if o.direction == "reverse" else o.mark_basis_bps
+                        cred_basis_o = (
+                            cds.credited_entry_basis_bps(o.exec_basis_bps, dir_mark_o)
+                            if o.exec_basis_bps is not None
+                            else None
+                        )
+                        basis_ft_o = (
+                            cfg.positive_basis_fast_track_cover_ratio > 0.0
+                            and not o.is_proxy_hedge
+                            and eff_opp_apr >= 0.0
+                            and cred_basis_o is not None
+                            and cred_basis_o >= cfg.positive_basis_fast_track_cover_ratio * max(rt_bps_o, 1.0)
+                        )
                         amortized_rt_o = (
-                            (2.0 * est_ow_bps_o / 100.0)
+                            (rt_bps_o / 100.0)
                             * (365.0 / max(float(cfg.hurdle_amortization_days), 1.0))
                             * cap_eff_o
                         )
-                        cap_hurdle_o = max(float(tier0_apr_eff), float(yield_stack_apr_eff)) + amortized_rt_o
-                        if expected_roe_o <= cap_hurdle_o:
+                        bench_apr_o = max(
+                            float(tier0_apr_eff),
+                            float(yield_stack_apr_eff),
+                            float(hlp_apr) if (cfg.require_hlp_hurdle and cfg.include_hlp_in_capital_hurdle) else 0.0,
+                        )
+                        cap_hurdle_o = bench_apr_o + amortized_rt_o
+                        if not basis_ft_o and expected_roe_o <= cap_hurdle_o:
                             return False
-                    if expected_roe_o < hurdle_apr:
+                    if expected_roe_o < hurdle_apr and not (
+                        cfg.positive_basis_fast_track_cover_ratio > 0.0
+                        and o.exec_basis_bps is not None
+                        and o.exec_basis_bps >= cfg.positive_basis_fast_track_cover_ratio * 10.0
+                    ):
                         return False
                     if cfg.min_roe_excess_over_reserve_apr_pct > 0.0 and expected_roe_o <= std_roe_floor:
                         return False
@@ -2967,19 +3109,37 @@ def run_spot_perp_paper_tick(
                 eff_opp_apr = (opp.net_deposit_apr_pct / opp_cap_eff) if opp_cap_eff > 0 else 0.0
                 expected_roe = eff_opp_apr * cap_eff + col_bonus_apr
 
-                # F14: Capital-adjusted hurdle rate vs max(tier0_apr, yield_stack_apr) + amortized_rt_cost
-                if cfg.require_capital_adjusted_hurdle:
-                    rt_cost_bps_hurdle = (
-                        2.0 * float(opp.alo_effective_cost_bps)
-                        if (cfg.use_alo_maker_execution and opp.alo_effective_cost_bps is not None)
-                        else 2.0 * est_one_way_bps_open
-                    )
+                # F14: Capital-adjusted hurdle rate vs max(tier0_apr, hlp_apr, yield_stack_apr) + amortized_rt_cost
+                rt_cost_bps_hurdle = (
+                    2.0 * float(opp.alo_effective_cost_bps)
+                    if (cfg.use_alo_maker_execution and opp.alo_effective_cost_bps is not None)
+                    else 2.0 * est_one_way_bps_open
+                )
+                dir_mark_open = -opp.mark_basis_bps if opp.direction == "reverse" else opp.mark_basis_bps
+                cred_basis_open = (
+                    cds.credited_entry_basis_bps(opp.exec_basis_bps, dir_mark_open)
+                    if opp.exec_basis_bps is not None
+                    else None
+                )
+                basis_fast_track_open = (
+                    cfg.positive_basis_fast_track_cover_ratio > 0.0
+                    and not opp.is_proxy_hedge
+                    and eff_opp_apr >= 0.0
+                    and cred_basis_open is not None
+                    and cred_basis_open >= cfg.positive_basis_fast_track_cover_ratio * max(rt_cost_bps_hurdle, 1.0)
+                )
+                if cfg.require_capital_adjusted_hurdle and not basis_fast_track_open:
                     amortized_rt_cost = (
                         (rt_cost_bps_hurdle / 100.0)
                         * (365.0 / max(float(cfg.hurdle_amortization_days), 1.0))
                         * cap_eff
                     )
-                    cap_hurdle_floor = max(float(tier0_apr_eff), float(yield_stack_apr_eff)) + amortized_rt_cost
+                    reserve_bench_open = max(
+                        float(tier0_apr_eff),
+                        float(yield_stack_apr_eff),
+                        float(hlp_apr) if (cfg.require_hlp_hurdle and cfg.include_hlp_in_capital_hurdle) else 0.0,
+                    )
+                    cap_hurdle_floor = reserve_bench_open + amortized_rt_cost
                     if expected_roe <= cap_hurdle_floor:
                         record_gate_rejection(
                             state,
@@ -2992,9 +3152,10 @@ def run_spot_perp_paper_tick(
                         )
                         continue
 
-                needs_overflow_bypass = expected_roe < hurdle_apr
+                needs_overflow_bypass = (expected_roe < hurdle_apr) and not basis_fast_track_open
                 if (
                     not needs_overflow_bypass
+                    and not basis_fast_track_open
                     and cfg.min_roe_excess_over_reserve_apr_pct > 0.0
                     and expected_roe
                     <= max(hlp_apr, tier0_apr_eff) + cfg.min_roe_excess_over_reserve_apr_pct

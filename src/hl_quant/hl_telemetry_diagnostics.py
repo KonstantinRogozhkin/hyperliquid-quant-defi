@@ -744,6 +744,7 @@ def _compute_lookthrough_metrics(
         if isinstance(s_doc, dict):
             s_eq = max(_f(s_doc.get("equity_usd")), 1.0)
             s_hlp = max(0.0, _f(s_doc.get("hlp_reserve_usd")))
+            s_swept_t0 = max(0.0, _f(s_doc.get("swept_treasury_usd"), _f(s_doc.get("pooled_treasury_usd"))))
             s_free_opt = _opt_f(s_doc.get("free_cash_usd"))
             s_locked = max(0.0, _f(s_doc.get("margin_locked_usd")))
             if s_locked <= 0.0 and isinstance(s_doc.get("positions"), dict):
@@ -761,8 +762,9 @@ def _compute_lookthrough_metrics(
             if s_free_opt is not None:
                 unallocated_in_sleeve = max(0.0, s_free_opt)
             else:
-                unallocated_in_sleeve = max(0.0, s_eq - s_locked - s_hlp)
+                unallocated_in_sleeve = max(0.0, s_eq - s_locked - s_hlp - s_swept_t0)
             hlp_usd += alloc * min(1.0, s_hlp / s_eq)
+            tier0_usd += alloc * min(1.0, s_swept_t0 / s_eq)
             idle_cash_usd += alloc * min(1.0, unallocated_in_sleeve / s_eq)
 
             s_apr = _f(s_doc.get("blended_portfolio_apr_pct"), 0.0)
@@ -940,6 +942,26 @@ def _reconstruct_historical_sleeve_pnl(
                     ys_pnl += (eq_ref * w) * r_int
         reconstructed["hyperevm_yield_stack"] = round(ys_pnl, 2)
 
+    t0_apr_rec = _f((ap.get("risk_telemetry") or {}).get("tier0_lending_apr_pct"), 5.0)
+    if t0_apr_rec > 0.0:
+        t0_pnl_rec = 0.0
+        for t_a, t_b, eq_ref, w_map, is_closing in intervals:
+            w = _f(w_map.get("tier0_lending_reserve"))
+            if w > 0.0 and t_b > t_a and eq_ref > 0.0:
+                r_int = (t0_apr_rec / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
+                t0_pnl_rec += (eq_ref * w) * (r_int / (1.0 + r_int)) if is_closing else (eq_ref * w) * r_int
+        reconstructed["tier0_lending_reserve"] = round(t0_pnl_rec, 2)
+
+    hlp_apr_rec = _f((ap.get("risk_telemetry") or {}).get("hlp_reserve_apr_pct"), 10.0)
+    if hlp_apr_rec > 0.0:
+        hlp_pnl_rec = 0.0
+        for t_a, t_b, eq_ref, w_map, is_closing in intervals:
+            w = _f(w_map.get("hlp_savings_reserve"))
+            if w > 0.0 and t_b > t_a and eq_ref > 0.0:
+                r_int = (hlp_apr_rec / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
+                hlp_pnl_rec += (eq_ref * w) * (r_int / (1.0 + r_int)) if is_closing else (eq_ref * w) * r_int
+        reconstructed["hlp_savings_reserve"] = round(hlp_pnl_rec, 2)
+
     return reconstructed
 
 
@@ -970,6 +992,7 @@ def build_autopilot_attribution_payload(
         if "hlp_savings_reserve" not in sleeve_pnl_itd and hlp_yield != 0.0:
             sleeve_pnl_itd["hlp_savings_reserve"] = round(hlp_yield, 2)
 
+    ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet")
     rebal_df = _read_parquet_cached(data_root / "hl_autopilot" / "rebalances.parquet")
     if isinstance(ap, dict) and not ap.get("sleeve_pnl_backfill_v1"):
         reconstructed_pnl = _reconstruct_historical_sleeve_pnl(data_root, ap, rebal_df)
@@ -978,11 +1001,13 @@ def build_autopilot_attribution_payload(
                 sleeve_pnl_itd[sname] = round(rval, 2)
 
     sleeve_rows: list[dict[str, Any]] = []
+    seen_row_sleeves: set[str] = set()
     if isinstance(ap, dict):
         for s in ap.get("sleeves") or []:
             if not isinstance(s, dict) or not s.get("name"):
                 continue
             sname = str(s["name"])
+            seen_row_sleeves.add(sname)
             sleeve_rows.append(
                 {
                     "sleeve": sname,
@@ -991,6 +1016,19 @@ def build_autopilot_attribution_payload(
                     "actual_weight_pct": round(_f(s.get("actual_weight_pct")), 2),
                     "allocation_usd": round(_f(s.get("allocation_usd")), 2),
                     "pnl_itd_usd": sleeve_pnl_itd.get(sname, 0.0),
+                }
+            )
+    for hist_sname, hist_pnl in sorted(sleeve_pnl_itd.items()):
+        if hist_sname not in seen_row_sleeves and abs(hist_pnl) >= 0.01:
+            seen_row_sleeves.add(hist_sname)
+            sleeve_rows.append(
+                {
+                    "sleeve": hist_sname,
+                    "label": f"{hist_sname} (retired)",
+                    "target_weight_pct": 0.0,
+                    "actual_weight_pct": 0.0,
+                    "allocation_usd": 0.0,
+                    "pnl_itd_usd": round(hist_pnl, 2),
                 }
             )
 
@@ -1048,6 +1086,7 @@ def build_autopilot_attribution_payload(
 
     master_net_pnl = 0.0
     cum_fees_usd = 0.0
+    sc = 250_000.0
     if isinstance(ap, dict):
         sc = _f(ap.get("starting_capital_usd"), 250_000.0)
         eq = _f(ap.get("net_equity_usd"), _f(ap.get("gross_equity_usd"), sc))
@@ -1057,13 +1096,64 @@ def build_autopilot_attribution_payload(
             2,
         )
 
-    eff_rebal_cost = round(_f((ap or {}).get("cum_rebalance_cost_usd"), cum_rebal_cost), 2)
+    ticks_rebal_cost = 0.0
+    bootstrap_cost_usd = 0.0
+    if ap_ticks_df is not None and not ap_ticks_df.empty:
+        if "rebalance_cost_usd" in ap_ticks_df.columns:
+            ticks_rebal_cost = float(ap_ticks_df["rebalance_cost_usd"].fillna(0.0).abs().sum())
+        row0 = ap_ticks_df.iloc[0]
+        row0_reb = abs(_f(row0.get("rebalance_cost_usd"), 0.0)) if "rebalance_cost_usd" in ap_ticks_df.columns else 0.0
+        row0_eq_col = next((c for c in ("equity_usd", "gross_equity_usd") if c in ap_ticks_df.columns), None)
+        if row0_reb > 0.0:
+            bootstrap_cost_usd = round(row0_reb, 2)
+        elif row0_eq_col is not None and not bool(row0.get("rebalanced", False)):
+            row0_eq = _f(row0.get(row0_eq_col), sc)
+            gap0 = sc - row0_eq
+            # Day-0 bootstrap allocation fee (e.g. 5 bps on $140k fundable sleeves = $70.00)
+            if 0.0 < gap0 <= sc * 0.002:
+                bootstrap_cost_usd = round(gap0, 2)
+
+    eff_rebal_cost = round(
+        max(
+            _f((ap or {}).get("cum_rebalance_cost_usd")),
+            cum_rebal_cost + bootstrap_cost_usd,
+            ticks_rebal_cost,
+        ),
+        2,
+    )
     attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
     unattributed_pnl = round(master_net_pnl - (attributed_sleeve_sum - eff_rebal_cost - cum_fees_usd), 2)
+
+    # Reconcile pre-v2 states that stamped sleeve_pnl_backfill_v1=True without backfilling pre-upgrade sleeve PnL
+    if isinstance(ap, dict) and not ap.get("sleeve_pnl_backfill_v2") and abs(unattributed_pnl) > 0.50:
+        reconstructed_v2 = _reconstruct_historical_sleeve_pnl(data_root, ap, rebal_df)
+        if reconstructed_v2:
+            rec_sum = sum(reconstructed_v2.values())
+            rec_unattr = master_net_pnl - (rec_sum - eff_rebal_cost - cum_fees_usd)
+            if abs(rec_unattr) < abs(unattributed_pnl):
+                row_by_name = {r["sleeve"]: r for r in sleeve_rows}
+                for sname, rval in reconstructed_v2.items():
+                    if sname in row_by_name:
+                        row_by_name[sname]["pnl_itd_usd"] = round(rval, 2)
+                    elif abs(rval) >= 0.01:
+                        sleeve_rows.append(
+                            {
+                                "sleeve": sname,
+                                "label": f"{sname} (retired)",
+                                "target_weight_pct": 0.0,
+                                "actual_weight_pct": 0.0,
+                                "allocation_usd": 0.0,
+                                "pnl_itd_usd": round(rval, 2),
+                            }
+                        )
+                attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
+                unattributed_pnl = round(master_net_pnl - (attributed_sleeve_sum - eff_rebal_cost - cum_fees_usd), 2)
 
     return {
         "master_net_pnl_itd_usd": master_net_pnl,
         "cum_rebalance_cost_usd": eff_rebal_cost,
+        "bootstrap_cost_usd": bootstrap_cost_usd,
+        "ongoing_rebalance_cost_usd": round(max(0.0, eff_rebal_cost - bootstrap_cost_usd), 2),
         "cum_fees_usd": cum_fees_usd,
         "unattributed_pnl_usd": unattributed_pnl,
         "cum_turnover_usd": round(cum_turnover_usd, 2),
