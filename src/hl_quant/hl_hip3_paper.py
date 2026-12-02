@@ -1092,19 +1092,27 @@ def run_hip3_paper_tick(
                     and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
                 )
                 sym_off_hours = hip3.is_hip3_underlying_off_hours(base, ts_ms, ny_session=ny_session)
-                hyst_dt_h = (
-                    max(0.0, (ts_ms - int(pos["_last_hyst_ms"])) / 3_600_000.0)
-                    if pos.get("_last_hyst_ms")
-                    else 1.0
-                )
+                if pos.get("_last_hyst_ms"):
+                    hyst_dt_h = max(0.0, min(dt_cap_h, (ts_ms - int(pos["_last_hyst_ms"])) / 3_600_000.0))
+                else:
+                    opened_ms_h = _int_safe(pos.get("opened_ms"), 0)
+                    hyst_dt_h = (
+                        max(0.0, min(dt_cap_h, (ts_ms - opened_ms_h) / 3_600_000.0))
+                        if opened_ms_h > 0 and ts_ms > opened_ms_h
+                        else max(0.0, dt_hours)
+                    )
                 pos["_last_hyst_ms"] = ts_ms
-                alpha_12 = 1.0 - math.exp(-max(hyst_dt_h, 1.0) / max(cfg.exit_ewma_half_life_hours, 1.0))
+                alpha_12 = (
+                    1.0 - math.exp(-hyst_dt_h / max(cfg.exit_ewma_half_life_hours, 1.0))
+                    if hyst_dt_h > 0.0
+                    else 0.0
+                )
                 prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_apr))
                 ewma_12h = alpha_12 * live_apr + (1.0 - alpha_12) * prev_ewma_12
                 pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
                 if live_apr < 0.0:
-                    step_h = max(hyst_dt_h, 1.0)
-                    pos["neg_carry_streak_hours"] = round(float(pos.get("neg_carry_streak_hours", 0.0)) + step_h, 2)
+                    step_h = hyst_dt_h
+                    pos["neg_carry_streak_hours"] = round(float(pos.get("neg_carry_streak_hours", 0.0)) + step_h, 4)
                     pos["neg_carry_cum_bleed_usd"] = round(
                         float(pos.get("neg_carry_cum_bleed_usd", 0.0))
                         + leg_ntl_chk * (abs(live_apr) / 100.0) * (step_h / hip3.HOURS_PER_YEAR),

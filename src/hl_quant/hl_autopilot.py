@@ -204,7 +204,7 @@ class AutopilotConfig:
     enable_go_live_gate_scaling: bool = True
     go_live_gate_min_days: int = 14
     stat_arb_pre_gate_cap_weight: float = 0.08
-    stat_arb_post_gate_target_weight: float = 0.15
+    stat_arb_post_gate_target_weight: float = 0.16
     stat_arb_post_gate_cap_weight: float = 0.18
     micro_alpha_pre_gate_cap_weight: float = 0.02
     micro_alpha_post_gate_target_weight: float = 0.04
@@ -1404,11 +1404,27 @@ def _compute_sleeve_hard_cap(
         sp_hlp_budget = max(0.0, cfg.max_hlp_reserve_weight - reserved_direct_hlp)
         base_cap = min(base_cap, sp_hlp_budget / max(internal_hlp_share, 1e-6))
     if cfg.enforce_readiness_caps:
-        rc = (sleeves.get(name) or {}).get("readiness_cap_weight")
+        s_info = sleeves.get(name) or {}
+        rc = s_info.get("readiness_cap_weight")
         if rc is not None:
-            base_cap = min(base_cap, max(0.0, float(rc)))
+            eff_rc = max(0.0, float(rc))
+            if (
+                name == "stat_arb_paper"
+                and cfg.enable_go_live_gate_scaling
+                and eff_rc <= 0.0
+                and (int(_f(s_info.get("positions_count"))) > 0 or _f(s_info.get("equity_usd")) > _f(s_info.get("starting_capital_usd"), 1e18))
+            ):
+                # Do not zero out an active profitable Stat-Arb sleeve solely due to <7d age;
+                # cap it cleanly at stat_arb_pre_gate_cap_weight (8%) until the 14d Go-Live Gate confirms.
+                eff_rc = cfg.stat_arb_post_gate_cap_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight
+            base_cap = min(base_cap, eff_rc)
     if name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
-        base_cap = max(base_cap, cfg.min_stat_arb_weight)
+        eff_sa_floor = (
+            max(cfg.min_stat_arb_weight, cfg.stat_arb_post_gate_target_weight)
+            if sa_confirmed
+            else cfg.min_stat_arb_weight
+        )
+        base_cap = max(base_cap, min(eff_sa_floor, cfg.max_single_sleeve_weight))
     if cfg.enable_sleeve_dd_brake:
         dd = _f((sleeves.get(name) or {}).get("trailing_dd_pct"))
         if dd >= cfg.sleeve_dd_stop_pct:
@@ -1955,7 +1971,12 @@ def compute_autopilot_target_weights(
         sa_healthy = _f(sa_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
             _f(sa_info.get("equity_usd"), 1.0) >= _f(sa_info.get("starting_capital_usd"), 1.0) * 0.98
         )
-        sa_floor = min(cfg.min_stat_arb_weight, _sleeve_cap("stat_arb_paper"))
+        req_sa_floor = (
+            max(cfg.min_stat_arb_weight, cfg.stat_arb_post_gate_target_weight)
+            if sa_confirmed
+            else cfg.min_stat_arb_weight
+        )
+        sa_floor = min(req_sa_floor, _sleeve_cap("stat_arb_paper"))
         if sa_healthy and final["stat_arb_paper"] < sa_floor - 1e-6:
             need_sa = sa_floor - final["stat_arb_paper"]
             take_t0 = min(need_sa, max(0.0, final["tier0_lending_reserve"] - cfg.min_tier0_reserve_weight))

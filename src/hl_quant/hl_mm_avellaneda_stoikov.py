@@ -5506,7 +5506,14 @@ def run_mm_paper_queue_tick(
             )
             prev_inv_usd = float(prev_s.get("inventory_usd") or 0.0)
             coin_prev_obs_ms = int(prev_s.get("observed_at_ms") or prev_obs_ms)
-            tkan_gap_ms = (ts_ms - coin_prev_obs_ms) if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms) else 0
+            prev_tkan_state_raw = prev_s.get("tkan_state")
+            tkan_state_last_ms = (
+                int(prev_tkan_state_raw.get("last_tick_ms") or 0)
+                if isinstance(prev_tkan_state_raw, dict)
+                else 0
+            )
+            tkan_prev_obs_ms = int(prev_s.get("tkan_observed_at_ms") or tkan_state_last_ms or coin_prev_obs_ms)
+            tkan_gap_ms = (ts_ms - tkan_prev_obs_ms) if (tkan_prev_obs_ms > 0 and ts_ms > tkan_prev_obs_ms) else 0
             tkan_fc = tkan_map.get(coin)
             tkan_mon = alpha_decay_monitors.get(coin) if alpha_decay_monitors else None
             tkan_tilt_bps = 0.0
@@ -5803,6 +5810,7 @@ def run_mm_paper_queue_tick(
                 "calibration_stale": cal_stale,
                 "last_mid_px": round(mid, 6),
                 "observed_at_ms": ts_ms,
+                "tkan_observed_at_ms": ts_ms,
                 "updated_at_utc": obs_utc,
                 "tkan_tilt_bps": round(tkan_tilt_bps, 4),
                 "tkan_alpha_ic": round(tkan_alpha_ic, 4),

@@ -41,7 +41,7 @@ def main(
     max_hlp_reserve_weight: float = typer.Option(0.20, help="Max HLP reserve weight (auto-clamped to 0.10 if delta hedge snapshot missing or |net_delta_pct| > 5%)"),
     max_tier0_reserve_weight: float = typer.Option(0.60, help="Max Tier-0 lending reserve weight (allows holding Tier-0 when Yield Stack < Tier-0)"),
     max_yield_stack_weight: float = typer.Option(0.18, help="Max controlled HyperEVM Yield Stack weight from idle treasury cash"),
-    min_stat_arb_weight: float = typer.Option(0.10, help="Minimum allocation floor for healthy stat_arb_paper sleeve"),
+    min_stat_arb_weight: float = typer.Option(0.10, help="Minimum allocation floor for healthy stat_arb_paper sleeve (auto-scales to 16% post-14d gate)"),
     use_ledoit_wolf_shrinkage: bool = typer.Option(True, help="Apply Ledoit-Wolf shrinkage to short-sample sleeve covariance"),
     enable_idle_sleeve_hlp_sweep: bool = typer.Option(True, help="Sweep undeployed sleeve cash into HLP (up to 10% cap) + Tier-0 Lending"),
     enable_idle_sleeve_lending_sweep: bool = typer.Option(True, help="Sweep undeployed flat-sleeve cash into Tier-0 Lending (Morpho/Felix)"),

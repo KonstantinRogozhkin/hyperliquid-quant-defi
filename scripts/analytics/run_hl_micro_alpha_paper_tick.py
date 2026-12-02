@@ -42,25 +42,48 @@ def _write_text_atomic(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def _fetch_live_hl_marks() -> dict[str, float]:
+def _fetch_live_hl_marks_and_funding() -> tuple[dict[str, float], dict[str, float]]:
+    """Fetch live HyperCore markPx and hourly funding (bps) via metaAndAssetCtxs, with allMids mark-only fallback."""
+    marks: dict[str, float] = {}
+    funding_bps: dict[str, float] = {}
     try:
         with httpx.Client(timeout=8.0) as client:
-            resp = client.post("https://api.hyperliquid.xyz/info", json={"type": "allMids"})
-            if resp.status_code == 200:
-                body = resp.json()
-                if isinstance(body, dict):
-                    out: dict[str, float] = {}
-                    for k, v in body.items():
-                        try:
-                            fv = float(v)
-                            if fv > 0.0:
-                                out[str(k).strip().upper()] = fv
-                        except (TypeError, ValueError):
-                            continue
-                    return out
+            resp = client.post("https://api.hyperliquid.xyz/info", json={"type": "metaAndAssetCtxs"})
+            if resp.status_code == 200 and isinstance(resp.json(), list) and len(resp.json()) >= 2:
+                meta, ctxs = resp.json()[0], resp.json()[1]
+                for u, ctx in zip((meta or {}).get("universe") or [], ctxs or [], strict=False):
+                    if not isinstance(u, dict) or not isinstance(ctx, dict) or u.get("isDelisted"):
+                        continue
+                    coin = str(u.get("name") or "").strip().upper()
+                    if not coin:
+                        continue
+                    try:
+                        mk = float(ctx.get("markPx") or 0.0)
+                        if mk > 0.0:
+                            marks[coin] = mk
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        if ctx.get("funding") is not None:
+                            fh = float(ctx["funding"])
+                            funding_bps[coin] = fh * 1e4
+                    except (TypeError, ValueError):
+                        pass
+                if marks:
+                    return marks, funding_bps
+
+            resp_mids = client.post("https://api.hyperliquid.xyz/info", json={"type": "allMids"})
+            if resp_mids.status_code == 200 and isinstance(resp_mids.json(), dict):
+                for k, v in resp_mids.json().items():
+                    try:
+                        fv = float(v)
+                        if fv > 0.0:
+                            marks[str(k).strip().upper()] = fv
+                    except (TypeError, ValueError):
+                        continue
     except Exception:
         pass
-    return {}
+    return marks, funding_bps
 
 
 @app.command()
@@ -94,11 +117,13 @@ def main(
         settlement_beta_hedge=settlement_beta_hedge,
         h2_min_wall_usd=h2_min_wall_usd,
     )
+    live_marks, live_funding_bps = _fetch_live_hl_marks_and_funding()
     res = mapaper.run_micro_alpha_paper_tick(
         state_dir=state_dir,
         cfg=cfg,
         snapshot_path=snapshot_path,
-        live_marks=_fetch_live_hl_marks() or None,
+        live_marks=live_marks or None,
+        live_funding_hourly_bps=live_funding_bps or None,
         exit_only=exit_only,
     )
     if res.get("status") == "duplicate_hour_skipped":

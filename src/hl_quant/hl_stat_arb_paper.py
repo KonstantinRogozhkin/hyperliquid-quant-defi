@@ -39,6 +39,9 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
     ("AAVE", "UNI"),
     ("TAO", "RENDER"),
     ("SUI", "SEI"),
+    ("BTC", "SOL"),
+    ("PENDLE", "ENA"),
+    ("LINK", "UNI"),
 )
 
 
@@ -88,6 +91,11 @@ class StatArbPaperConfig:
     target_spread_vol: float = 0.015
     min_vol_scale: float = 0.35
     max_vol_scale: float = 1.0
+    enable_vol_parity_sizing: bool = False  # Normalize slot notional inversely to 14d realized spread vol across universe
+    vol_parity_lookback_bars: int = 336  # 14d hourly realized spread volatility window
+    enable_breakout_divergence_filter: bool = False  # Skip fading violent 1-leg momentum breakouts
+    breakout_window_bars: int = 6
+    max_leg_breakout_z: float = 3.2
     min_tp_cost_mult: float = 2.0
     blacklisted_pairs: tuple[str, ...] = ()
     max_loss_bps: float = 0.0
@@ -537,14 +545,62 @@ def compute_spread_vol_jump_ratio(
     return recent_vol, base_vol, (ratio if math.isfinite(ratio) else 1.0)
 
 
-def compute_vol_scaled_slot_scale(spread_vol: float, cfg: StatArbPaperConfig) -> float:
+def compute_vol_scaled_slot_scale(
+    spread_vol: float,
+    cfg: StatArbPaperConfig,
+    *,
+    median_universe_vol: float | None = None,
+) -> float:
     """Scale slot notional inversely to spread volatility, clamped to ``[min_vol_scale, max_vol_scale]``."""
-    if not cfg.enable_vol_scaled_sizing or cfg.target_spread_vol <= 0.0 or not math.isfinite(spread_vol) or spread_vol <= 1e-8:
+    if not cfg.enable_vol_scaled_sizing or not math.isfinite(spread_vol) or spread_vol <= 1e-8:
         return 1.0
-    raw = float(cfg.target_spread_vol) / float(spread_vol)
+    ref_vol = float(cfg.target_spread_vol)
+    if (
+        cfg.enable_vol_parity_sizing
+        and median_universe_vol is not None
+        and math.isfinite(median_universe_vol)
+        and median_universe_vol > 1e-8
+    ):
+        ref_vol = float(median_universe_vol)
+    if ref_vol <= 0.0:
+        return 1.0
+    raw = ref_vol / float(spread_vol)
     lo = max(0.05, float(cfg.min_vol_scale))
     hi = max(lo, float(cfg.max_vol_scale))
     return round(max(lo, min(hi, raw)), 4)
+
+
+def compute_single_leg_breakout_divergence(
+    series_a: list[float],
+    series_b: list[float],
+    *,
+    window_bars: int = 6,
+    lookback_bars: int = 60,
+) -> tuple[float, float]:
+    """Return ``(breakout_z_a, breakout_z_b)`` of recent ``window_bars`` log-returns vs rolling baseline vol."""
+    w = max(2, int(window_bars))
+    n = min(len(series_a), len(series_b), max(w * 4, int(lookback_bars)))
+    if n < w + 12:
+        return 0.0, 0.0
+    a = np.asarray(series_a[-n:], dtype=float)
+    b = np.asarray(series_b[-n:], dtype=float)
+    if np.any(a <= 0.0) or np.any(b <= 0.0):
+        return 0.0, 0.0
+
+    def _leg_z(arr: np.ndarray) -> float:
+        lr = np.diff(np.log(arr))
+        hist = lr[:-w]
+        if len(hist) < 8:
+            return 0.0
+        bar_sd = float(np.std(hist, ddof=1))
+        if not math.isfinite(bar_sd) or bar_sd <= 1e-8:
+            return 0.0
+        recent_ret = float(np.sum(lr[-w:]))
+        denom = bar_sd * math.sqrt(float(w))
+        val = recent_ret / denom
+        return val if math.isfinite(val) else 0.0
+
+    return _leg_z(a), _leg_z(b)
 
 
 def _blocked_passive_quote(
@@ -801,8 +857,12 @@ def run_stat_arb_paper_tick(
     try:
         if candle_closes is None:
             assert http_client is not None
+            eff_fetch_bars = max(
+                cfg.lookback_bars,
+                cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars,
+            )
             closes_by_ts = _fetch_hourly_closes_by_ts(
-                http_client, need_coins, lookback_bars=cfg.lookback_bars, now_ms=ts_ms, info_url=info_url
+                http_client, need_coins, lookback_bars=eff_fetch_bars, now_ms=ts_ms, info_url=info_url
             )
             closes_map = {
                 coin: [ts_map[t] for t in sorted(ts_map.keys())] for coin, ts_map in closes_by_ts.items()
@@ -831,6 +891,7 @@ def run_stat_arb_paper_tick(
         sig_by_pair: dict[str, dict[str, Any]] = {}
         vol_stats_by_pair: dict[str, dict[str, float]] = {}
         for a, b in pairs:
+            max_hist_bars = max(cfg.lookback_bars, cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars)
             if closes_by_ts is not None:
                 ts_a = closes_by_ts.get(a) or {}
                 ts_b = closes_by_ts.get(b) or {}
@@ -839,23 +900,53 @@ def run_stat_arb_paper_tick(
                     hist_ts = common_ts[-(max(1, cfg.lookback_bars - 1)):]
                     sa = [ts_a[t] for t in hist_ts] + [marks[a]]
                     sb = [ts_b[t] for t in hist_ts] + [marks[b]]
+                    hist_14d_ts = common_ts[-(max(1, max_hist_bars - 1)):]
+                    sa_14d = [ts_a[t] for t in hist_14d_ts] + [marks[a]]
+                    sb_14d = [ts_b[t] for t in hist_14d_ts] + [marks[b]]
                 else:
                     hist_ts = common_ts[-cfg.lookback_bars:]
                     sa = [ts_a[t] for t in hist_ts]
                     sb = [ts_b[t] for t in hist_ts]
+                    hist_14d_ts = common_ts[-max_hist_bars:]
+                    sa_14d = [ts_a[t] for t in hist_14d_ts]
+                    sb_14d = [ts_b[t] for t in hist_14d_ts]
             else:
-                sa = list(closes_map.get(a) or [])
-                sb = list(closes_map.get(b) or [])
-                if a in marks and sa:
-                    sa = sa[:-1] + [marks[a]]
-                if b in marks and sb:
-                    sb = sb[:-1] + [marks[b]]
+                raw_sa = list(closes_map.get(a) or [])
+                raw_sb = list(closes_map.get(b) or [])
+                if a in marks and raw_sa:
+                    raw_sa = raw_sa[:-1] + [marks[a]]
+                if b in marks and raw_sb:
+                    raw_sb = raw_sb[:-1] + [marks[b]]
+                sa = raw_sa[-cfg.lookback_bars:] if len(raw_sa) > cfg.lookback_bars else raw_sa
+                sb = raw_sb[-cfg.lookback_bars:] if len(raw_sb) > cfg.lookback_bars else raw_sb
+                sa_14d = raw_sa[-max_hist_bars:]
+                sb_14d = raw_sb[-max_hist_bars:]
             hedge_beta = (
                 compute_kalman_hedge_ratio(sa, sb, lookback=cfg.lookback_bars)
                 if cfg.use_beta_neutral_sizing
                 else 1.0
             )
             z, mu, sd = compute_pair_zscore(sa, sb, lookback=cfg.lookback_bars, hedge_beta=hedge_beta)
+            sd_14d = sd
+            n_14d = min(len(sa_14d), len(sb_14d), max_hist_bars)
+            if cfg.enable_vol_parity_sizing and n_14d >= 20:
+                arr_a14 = np.asarray(sa_14d[-n_14d:], dtype=float)
+                arr_b14 = np.asarray(sb_14d[-n_14d:], dtype=float)
+                if np.all(arr_a14 > 0.0) and np.all(arr_b14 > 0.0):
+                    sp_14 = np.log(arr_a14) - hedge_beta * np.log(arr_b14)
+                    cand_sd14 = float(np.std(np.diff(sp_14), ddof=1)) * math.sqrt(24.0) if len(sp_14) >= 24 else float(np.std(sp_14[:-1], ddof=1))
+                    if math.isfinite(cand_sd14) and cand_sd14 > 1e-8:
+                        sd_14d = cand_sd14
+            brk_za, brk_zb = (
+                compute_single_leg_breakout_divergence(
+                    sa,
+                    sb,
+                    window_bars=cfg.breakout_window_bars,
+                    lookback_bars=cfg.lookback_bars,
+                )
+                if cfg.enable_breakout_divergence_filter
+                else (0.0, 0.0)
+            )
             hl_h = compute_pair_half_life_hours(sa, sb, lookback=cfg.lookback_bars, hedge_beta=hedge_beta)
             n_sp = min(len(sa), len(sb), cfg.lookback_bars)
             adf_tstat: float | None = None
@@ -893,6 +984,9 @@ def run_stat_arb_paper_tick(
                 "mean_log_ratio": round(mu, 6),
                 "std_log_ratio": round(sd, 6),
                 "spread_vol": round(sd, 6),
+                "spread_vol_14d": round(sd_14d, 6),
+                "breakout_z_a": round(brk_za, 3),
+                "breakout_z_b": round(brk_zb, 3),
                 "vol_jump_ratio": round(vol_jump_ratio, 3),
             }
             signals.append(row)
@@ -1218,6 +1312,16 @@ def run_stat_arb_paper_tick(
             cur_eq = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
             min_free = cur_eq * cfg.min_cash_buffer_share
             blacklisted_set = {str(p).strip().upper() for p in cfg.blacklisted_pairs if str(p).strip()}
+            valid_14d_vols = sorted(
+                float(sig_row.get("spread_vol_14d") or sig_row.get("std_log_ratio") or 0.0)
+                for sig_row in signals
+                if float(sig_row.get("spread_vol_14d") or sig_row.get("std_log_ratio") or 0.0) > 1e-8
+            )
+            median_uni_vol = (
+                float(np.median(valid_14d_vols))
+                if valid_14d_vols
+                else float(cfg.target_spread_vol)
+            )
             ranked = sorted((s for s in signals if s["zscore"] is not None), key=lambda r: -abs(float(r["zscore"])))
             for s in ranked:
                 if len(positions) >= cfg.max_slots:
@@ -1248,6 +1352,25 @@ def run_stat_arb_paper_tick(
                 if cfg.max_entry_z > 0.0 and abs(z) >= cfg.max_entry_z:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="spread_gate", detail=f"max_z={z:+.2f}")
                     continue
+                if cfg.enable_breakout_divergence_filter and cfg.max_leg_breakout_z > 0.0:
+                    b_za = float(s.get("breakout_z_a") or 0.0)
+                    b_zb = float(s.get("breakout_z_b") or 0.0)
+                    # Block fading a violent single-leg directional breakout while the hedge leg is flat
+                    one_leg_spike = (
+                        (z > 0.0 and ((b_za >= cfg.max_leg_breakout_z and abs(b_zb) < 1.0) or (b_zb <= -cfg.max_leg_breakout_z and abs(b_za) < 1.0)))
+                        or (z < 0.0 and ((b_za <= -cfg.max_leg_breakout_z and abs(b_zb) < 1.0) or (b_zb >= cfg.max_leg_breakout_z and abs(b_za) < 1.0)))
+                    )
+                    if one_leg_spike:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=0.0,
+                            reason="momentum_breakout",
+                            detail=f"leg_z=({b_za:+.2f},{b_zb:+.2f})",
+                        )
+                        continue
                 hl_val = s.get("half_life_hours")
                 if cfg.max_half_life_hours > 0.0:
                     if hl_val is None or float(hl_val) > cfg.max_half_life_hours or float(hl_val) < cfg.min_half_life_hours:
@@ -1285,7 +1408,16 @@ def run_stat_arb_paper_tick(
                     if cfg.slot_equity_frac > 0.0
                     else cfg.slot_notional_usd
                 )
-                vol_scale = compute_vol_scaled_slot_scale(spread_vol, cfg)
+                vol_for_sizing = (
+                    _f(s.get("spread_vol_14d"), spread_vol)
+                    if cfg.enable_vol_parity_sizing
+                    else spread_vol
+                )
+                vol_scale = compute_vol_scaled_slot_scale(
+                    vol_for_sizing,
+                    cfg,
+                    median_universe_vol=median_uni_vol if cfg.enable_vol_parity_sizing else None,
+                )
                 eff_slot_ntl = round(base_slot_ntl * vol_scale, 4)
                 hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
                 notional_a = round((2.0 * eff_slot_ntl) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl

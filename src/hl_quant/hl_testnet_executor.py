@@ -2341,6 +2341,15 @@ def toxic_asset_blocked_coins(
             raw_f = f_map.get(coin)
             if raw_f is None and ctx is not None:
                 raw_f = ctx.get("funding_apr_pct") if isinstance(ctx, dict) else getattr(ctx, "funding_apr_pct", None)
+                if raw_f is None:
+                    raw_h = ctx.get("funding") if isinstance(ctx, dict) else getattr(ctx, "funding", None)
+                    if raw_h is not None:
+                        try:
+                            fh = float(raw_h)
+                            if math.isfinite(fh):
+                                raw_f = fh * 8760.0 * 100.0
+                        except (TypeError, ValueError):
+                            raw_f = None
             if raw_f is not None and math.isfinite(float(raw_f)) and abs(float(raw_f)) > max_fund:
                 out.add(coin)
                 continue

@@ -52,6 +52,8 @@ def main(
     blacklisted_pairs: str = typer.Option("HYPE/SOL", help="Comma-separated blacklisted pairs"),
     max_loss_bps: float = typer.Option(150.0, help="Hard MAE stop-loss on open pair (bps of avg leg notional)"),
     min_take_profit_roe_bps: float = typer.Option(18.0, help="Minimum ROE hurdle (bps) before mean_reverted exit / entry"),
+    enable_vol_parity_sizing: bool = typer.Option(True, help="Normalize pair slot notional inversely to 14d realized spread vol across universe"),
+    enable_breakout_divergence_filter: bool = typer.Option(True, help="Skip entries fading a violent single-leg directional breakout"),
 ) -> None:
     bl_tuple = tuple(p.strip().upper() for p in blacklisted_pairs.split(",") if p.strip())
     cfg = sa.StatArbPaperConfig(
@@ -76,9 +78,13 @@ def main(
         vol_jump_exit_mult=vol_jump_exit_mult,
         enable_vol_scaled_sizing=enable_vol_scaled_sizing,
         target_spread_vol=target_spread_vol,
+        max_vol_scale=1.35 if enable_vol_parity_sizing else 1.0,
+        enable_vol_parity_sizing=enable_vol_parity_sizing,
+        enable_breakout_divergence_filter=enable_breakout_divergence_filter,
         min_tp_cost_mult=min_tp_cost_mult,
         idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
         treasury_margin_buffer_share=treasury_margin_buffer_share,
+        min_cash_buffer_share=0.10,
         max_slots=max_slots,
         slot_equity_frac=slot_equity_frac,
         blacklisted_pairs=bl_tuple,
