@@ -2552,10 +2552,29 @@ def compute_strategy_readiness_and_capacity(
             attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
             per_coin = attr.get("per_coin") if isinstance(attr.get("per_coin"), list) else []
             deployed_ntl = sum(abs(_f(c.get("position_usd"))) for c in per_coin if isinstance(c, dict))
+    standalone_eq = _f(row.get("equity_usd"))
+    cap_alloc_usd = standalone_eq
+    _analytics_to_ap_sleeve = {
+        "spot_perp": "spot_perp_paper",
+        "cross_dex": "cross_dex_paper",
+        "cex_dex_paper": "cex_dex_paper",
+        "stat_arb_paper": "stat_arb_paper",
+        "hip3_paper": "hip3_paper",
+        "boros_paper": "boros_paper",
+        "micro_alpha_paper": "micro_alpha_paper",
+    }
+    ap_sleeve_key = _analytics_to_ap_sleeve.get(sid)
+    if ap_sleeve_key:
+        ap_st = _read_json(data_root / "hl_autopilot" / "state.json")
+        alloc_map = ap_st.get("sleeve_allocations_usd") if isinstance(ap_st, dict) else None
+        if isinstance(alloc_map, dict) and ap_sleeve_key in alloc_map and alloc_map[ap_sleeve_key] is not None:
+            cap_alloc_usd = max(0.0, _f(alloc_map.get(ap_sleeve_key)))
+            deployed_ntl = deployed_ntl * (cap_alloc_usd / standalone_eq) if standalone_eq > 0.0 else 0.0
+
     capacity = _estimate_strategy_capacity(
         data_root,
         sid,
-        _f(row.get("equity_usd")),
+        cap_alloc_usd,
         deployed_notional_usd=deployed_ntl,
         parquet_cache=parquet_cache,
         child_caps=child_caps,

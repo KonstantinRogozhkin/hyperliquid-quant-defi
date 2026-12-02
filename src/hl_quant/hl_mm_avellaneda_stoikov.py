@@ -5554,13 +5554,47 @@ def run_mm_paper_queue_tick(
             )
             # Multi-horizon markout curve (1s, 5s, 15s, 30s, 60s): 1s captures immediate spread,
             # longer horizons reflect sqrt(T/5s) toxicity decay unless non-adverse.
+            prev_half_sp = float(prev_s.get("avg_half_spread_bps") or half_sp_bps)
+            prev_fee = float(prev_s.get("maker_fee_bps") or eff_maker_fee)
+            hist_adv_bps = max(0.0, prev_half_sp - prev_fee - prev_mk)
+            markouts_collapsed = prev_fills > 0 and hist_adv_bps > 0.05 and (
+                prev_s.get("vw_markout_1s_bps") is None
+                or all(
+                    abs(float(prev_s.get(k) if prev_s.get(k) is not None else prev_mk) - prev_mk) < 1e-6
+                    for k in ("vw_markout_1s_bps", "vw_markout_15s_bps", "vw_markout_30s_bps", "vw_markout_60s_bps")
+                )
+            )
+            base_1s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(1.0 / 5.0))
+            base_15s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(15.0 / 5.0))
+            base_30s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(30.0 / 5.0))
+            base_60s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(60.0 / 5.0))
+
             mk_1s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
             mk_15s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
             mk_30s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(30.0 / 5.0))
             mk_60s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
-            def _upd_mk(key: str, cur_v: float) -> float:
-                pv = float(prev_s.get(key) if prev_s.get(key) is not None else prev_mk)
+
+            def _upd_mk(key: str, cur_v: float, fallback_base: float | None = None) -> float:
+                if markouts_collapsed and fallback_base is not None:
+                    pv = fallback_base
+                elif prev_s.get(key) is not None:
+                    pv = float(prev_s.get(key))
+                else:
+                    pv = fallback_base if fallback_base is not None else prev_mk
                 return round(((pv * prev_fills) + (cur_v * fills_delta)) / new_fills, 3) if (fills_delta > 0 and new_fills > 0) else round(pv, 3)
+
+            prev_sc = float(prev_s.get("cum_spread_capture_usd") or 0.0)
+            prev_mf = float(prev_s.get("cum_maker_fees_usd") or 0.0)
+            prev_as = float(prev_s.get("cum_adverse_selection_usd") or 0.0)
+            prev_im = float(prev_s.get("cum_inventory_mtm_usd") or 0.0)
+            prev_fn = float(prev_s.get("cum_funding_usd") or 0.0)
+            prev_net = float(prev_s.get("net_pnl_usd") or 0.0)
+            if prev_fills > 0 and abs(prev_sc) < 1e-9 and abs(prev_mf) < 1e-9 and abs(prev_net) > 1e-6:
+                hist_ntl = prev_fills * params.base_order_usd
+                prev_sc = hist_ntl * (prev_half_sp / 1e4)
+                prev_mf = -hist_ntl * (prev_fee / 1e4)
+                prev_as = -hist_ntl * (hist_adv_bps / 1e4)
+                prev_im = prev_net - (prev_sc + prev_mf + prev_as) - prev_fn
 
             prev_bid_q = int(prev_s.get("bid_quotes_count") or 0) + (1 if dec.bid_px is not None else 0)
             prev_ask_q = int(prev_s.get("ask_quotes_count") or 0) + (1 if dec.ask_px is not None else 0)
@@ -5600,19 +5634,19 @@ def run_mm_paper_queue_tick(
                 "fills_count": new_fills,
                 "adverse_fills_count": prev_adv_fills + adverse_fills_delta,
                 "non_adverse_fills_count": prev_non_adv_fills + non_adverse_fills_delta,
-                "vw_markout_1s_bps": _upd_mk("vw_markout_1s_bps", mk_1s),
+                "vw_markout_1s_bps": _upd_mk("vw_markout_1s_bps", mk_1s, base_1s),
                 "vw_markout_5s_bps": round(new_mk, 3),
-                "vw_markout_15s_bps": _upd_mk("vw_markout_15s_bps", mk_15s),
-                "vw_markout_30s_bps": _upd_mk("vw_markout_30s_bps", mk_30s),
-                "vw_markout_60s_bps": _upd_mk("vw_markout_60s_bps", mk_60s),
+                "vw_markout_15s_bps": _upd_mk("vw_markout_15s_bps", mk_15s, base_15s),
+                "vw_markout_30s_bps": _upd_mk("vw_markout_30s_bps", mk_30s, base_30s),
+                "vw_markout_60s_bps": _upd_mk("vw_markout_60s_bps", mk_60s, base_60s),
                 "ewma_markout_bps": round(new_ewma_mk, 4),
                 "ewma_kappa": round(new_ewma_k, 4),
-                "net_pnl_usd": round(float(prev_s.get("net_pnl_usd") or 0.0) + tick_coin_pnl, 4),
-                "cum_spread_capture_usd": round(float(prev_s.get("cum_spread_capture_usd") or 0.0) + spread_cap_delta, 4),
-                "cum_adverse_selection_usd": round(float(prev_s.get("cum_adverse_selection_usd") or 0.0) + adv_sel_delta, 4),
-                "cum_inventory_mtm_usd": round(float(prev_s.get("cum_inventory_mtm_usd") or 0.0) + inv_mtm_pnl, 4),
-                "cum_maker_fees_usd": round(float(prev_s.get("cum_maker_fees_usd") or 0.0) + maker_fee_delta, 4),
-                "cum_funding_usd": round(float(prev_s.get("cum_funding_usd") or 0.0), 4),
+                "net_pnl_usd": round(prev_net + tick_coin_pnl, 4),
+                "cum_spread_capture_usd": round(prev_sc + spread_cap_delta, 4),
+                "cum_adverse_selection_usd": round(prev_as + adv_sel_delta, 4),
+                "cum_inventory_mtm_usd": round(prev_im + inv_mtm_pnl, 4),
+                "cum_maker_fees_usd": round(prev_mf + maker_fee_delta, 4),
+                "cum_funding_usd": round(prev_fn, 4),
                 "bid_quotes_count": prev_bid_q,
                 "ask_quotes_count": prev_ask_q,
                 "bid_fills_count": new_bid_fills,
