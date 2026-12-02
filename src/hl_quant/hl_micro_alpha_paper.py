@@ -62,6 +62,12 @@ class MicroAlphaPaperConfig:
     h2_stop_loss_bps: float = 35.0
     h2_max_hold_hours: float = 12.0
     max_tick_nav_jump_pct: float = 8.0
+    settlement_min_capture_1m_bps: float = 0.0
+    settlement_post_hour_max_minutes: float = 0.0
+    enforce_settlement_entry_window: bool = False
+    settlement_beta_hedge: bool = False
+    settlement_hedge_coin: str = "BTC"
+    settlement_default_beta: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -167,6 +173,12 @@ def _sanitize_settlement_position(raw_pos: dict[str, Any], cfg: MicroAlphaPaperC
     pos["settlement_hour_ms"] = max(0, _int_safe(pos.get("settlement_hour_ms"), 0))
     pos["exit_horizon_min"] = max(1, _int_safe(pos.get("exit_horizon_min"), 5))
     pos["entry_lead_sec"] = max(0, _int_safe(pos.get("entry_lead_sec"), cfg.settlement_entry_lead_sec))
+    pos["beta_hedged"] = bool(pos.get("beta_hedged", False))
+    if "hedge_coin" in pos:
+        pos["hedge_coin"] = str(pos.get("hedge_coin") or cfg.settlement_hedge_coin).strip().upper()
+    for hk in ("hedge_entry_px", "hedge_notional_usd"):
+        if hk in pos:
+            pos[hk] = max(0.0, _f(pos.get(hk), 0.0))
     for k, v in list(pos.items()):
         if isinstance(v, float) and not math.isfinite(v):
             pos[k] = 0.0
@@ -421,6 +433,7 @@ def run_micro_alpha_paper_tick(
     now_ms: int | None = None,
     snapshot: LiquidationAndFundingAlphaSnapshot | dict[str, Any] | None = None,
     snapshot_path: Path | None = None,
+    live_marks: dict[str, float] | None = None,
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent :00 Settlement + H2 Liquidation-Wall Bounce paper tick."""
@@ -479,6 +492,14 @@ def run_micro_alpha_paper_tick(
         px = _f(f_row.get("mark_px"))
         if coin and px > 0.0 and coin not in mark_by_coin:
             mark_by_coin[coin] = px
+    has_live_marks = False
+    if isinstance(live_marks, dict):
+        for lm_coin, lm_px in live_marks.items():
+            c_u = str(lm_coin or "").strip().upper()
+            px_v = _f(lm_px)
+            if c_u and px_v > 0.0:
+                mark_by_coin[c_u] = px_v
+                has_live_marks = True
 
     dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
     dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
@@ -573,7 +594,21 @@ def run_micro_alpha_paper_tick(
         opened_ms = max(0, _int_safe(spos.get("opened_ms"), 0))
         exit_horizon_min = max(1, _int_safe(spos.get("exit_horizon_min"), 5))
         elapsed_min = ((ts_ms - opened_ms) / 60_000.0) if opened_ms > 0 else float(exit_horizon_min)
-        timed_out = cfg.settlement_max_hold_minutes > 0.0 and elapsed_min >= cfg.settlement_max_hold_minutes
+        crossed_settlement = (ts_ms // 3_600_000) > (opened_ms // 3_600_000) if opened_ms > 0 else True
+        min_after_hour = ((ts_ms - (ts_ms // 3_600_000) * 3_600_000) / 60_000.0) if crossed_settlement else 0.0
+        post_hour_expired = (
+            cfg.settlement_post_hour_max_minutes > 0.0
+            and crossed_settlement
+            and min_after_hour >= 1.0
+        )
+        timed_out = (
+            (cfg.settlement_max_hold_minutes > 0.0 and elapsed_min >= cfg.settlement_max_hold_minutes)
+            or (
+                cfg.settlement_post_hour_max_minutes > 0.0
+                and crossed_settlement
+                and min_after_hour >= cfg.settlement_post_hour_max_minutes
+            )
+        )
         exit_px = mark_by_coin.get(coin)
         if exit_px is None or exit_px <= 0.0:
             if not timed_out:
@@ -581,11 +616,15 @@ def run_micro_alpha_paper_tick(
             exit_px = _f(spos.get("entry_mark_px"))
             if exit_px <= 0.0:
                 continue
-        if not timed_out:
-            # Only settle against a newer observation after the selected exit horizon has elapsed
+        if not timed_out and not post_hour_expired:
+            # Only settle against a newer observation (or live mark) after the selected exit horizon has elapsed
             if elapsed_min < float(exit_horizon_min):
                 continue
-            if not ((snap_obs_ms > opened_snap and opened_snap > 0) or (fresh_snapshot and ts_ms > opened_ms)):
+            if not (
+                (snap_obs_ms > opened_snap and opened_snap > 0)
+                or (fresh_snapshot and ts_ms > opened_ms)
+                or (has_live_marks and ts_ms > opened_ms)
+            ):
                 continue
         entry_px = _f(spos.get("entry_mark_px"))
         notional = _f(spos.get("notional_usd"), cfg.settlement_slot_notional_usd)
@@ -593,13 +632,23 @@ def run_micro_alpha_paper_tick(
         side_sign = -1.0 if side == "short" else 1.0
         qty = (notional / entry_px) if entry_px > 0.0 else 0.0
         price_pnl = side_sign * qty * (exit_px - entry_px)
+        hedge_pnl = 0.0
+        hedge_exit_fee = 0.0
+        if bool(spos.get("beta_hedged", False)):
+            h_coin = str(spos.get("hedge_coin") or cfg.settlement_hedge_coin).strip().upper()
+            h_entry_px = _f(spos.get("hedge_entry_px"))
+            h_ntl = _f(spos.get("hedge_notional_usd"))
+            h_exit_px = _f(mark_by_coin.get(h_coin), h_entry_px)
+            if h_entry_px > 0.0 and h_exit_px > 0.0 and h_ntl > 0.0:
+                hedge_sign = -side_sign
+                hedge_pnl = hedge_sign * (h_ntl / h_entry_px) * (h_exit_px - h_entry_px)
+                hedge_exit_fee = h_ntl * cfg.maker_fee_bps * 1e-4
         m_row = micro_by_coin.get(coin) or {}
         fund_bps = _f(m_row.get("funding_hourly_bps"), _f(spos.get("funding_hourly_bps")))
-        crossed_settlement = (ts_ms // 3_600_000) > (opened_ms // 3_600_000) if opened_ms > 0 else True
         # Short receives positive funding; long receives negative funding, only when spanning :00 settlement boundary
         funding_usd = ((-side_sign) * notional * (fund_bps * 1e-4)) if crossed_settlement else 0.0
-        exit_fee = notional * cfg.maker_fee_bps * 1e-4
-        tick_funding_usd += funding_usd + price_pnl
+        exit_fee = notional * cfg.maker_fee_bps * 1e-4 + hedge_exit_fee
+        tick_funding_usd += funding_usd + price_pnl + hedge_pnl
         tick_costs_usd += exit_fee
         settlement_trades += 1
         settlement_positions.pop(coin, None)
@@ -613,21 +662,30 @@ def run_micro_alpha_paper_tick(
                 "notional_usd": notional,
                 "price": exit_px,
                 "cost_usd": round(exit_fee, 4),
-                "net_pnl_usd": round(funding_usd + price_pnl - exit_fee, 4),
+                "net_pnl_usd": round(funding_usd + price_pnl + hedge_pnl - exit_fee, 4),
                 "reason": "settlement_max_hold_timeout" if timed_out else "realized_settlement_exit",
             }
         )
 
-    if not exit_only and fresh_snapshot:
-        settle_hour_ms = (ts_ms // 3_600_000) * 3_600_000
+    utc_minute = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).minute
+    entry_window_ok = (not cfg.enforce_settlement_entry_window) or (55 <= utc_minute <= 59)
+    if not exit_only and entry_window_ok and (fresh_snapshot or (cfg.enforce_settlement_entry_window and has_live_marks)):
+        settle_hour_ms = (
+            ((ts_ms // 3_600_000) + 1) * 3_600_000
+            if (cfg.enforce_settlement_entry_window and utc_minute >= 55)
+            else (ts_ms // 3_600_000) * 3_600_000
+        )
         liquid_1m_coins = {str(c).strip().upper() for c in cfg.settlement_liquid_1m_coins}
         qual_micro: list[tuple[float, int, dict[str, Any]]] = []
         for r in funding_micro:
-            if _f(r.get("open_interest_usd")) < cfg.settlement_min_oi_usd or _f(r.get("mark_px")) <= 0.0:
-                continue
             coin = str(r.get("coin") or "").strip().upper()
+            eff_mark_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
+            if _f(r.get("open_interest_usd")) < cfg.settlement_min_oi_usd or eff_mark_px <= 0.0:
+                continue
             cap_1m = _f(r.get("net_capture_1m_bps"))
             cap_5m = _f(r.get("net_capture_5m_bps"))
+            if cap_1m < cfg.settlement_min_capture_1m_bps:
+                continue
             can_enforce_1m = 0 < cfg.min_tick_interval_ms <= 60_000
             if can_enforce_1m and coin in liquid_1m_coins and cap_1m >= cfg.settlement_min_capture_5m_bps:
                 selected_cap, exit_horizon_min = cap_1m, 1
@@ -643,10 +701,24 @@ def run_micro_alpha_paper_tick(
             dedup_key = f"{coin}:{settle_hour_ms}"
             if dedup_key in seen_settlement_set:
                 continue
-            entry_px = _f(r.get("mark_px"))
+            entry_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
             notional = cfg.settlement_slot_notional_usd
             entry_fee = notional * cfg.maker_fee_bps * 1e-4
             side = str(r.get("receiver_side") or "short")
+            beta_hedged = False
+            hedge_coin = ""
+            hedge_entry_px = 0.0
+            hedge_notional = 0.0
+            if cfg.settlement_beta_hedge:
+                cand_h = "ETH" if coin == "BTC" else cfg.settlement_hedge_coin.strip().upper()
+                h_px = _f(mark_by_coin.get(cand_h))
+                beta_val = max(0.0, min(2.5, _f(r.get("beta_btc"), cfg.settlement_default_beta)))
+                if h_px > 0.0 and beta_val > 0.0:
+                    beta_hedged = True
+                    hedge_coin = cand_h
+                    hedge_entry_px = h_px
+                    hedge_notional = round(notional * beta_val, 2)
+                    entry_fee += hedge_notional * cfg.maker_fee_bps * 1e-4
             tick_costs_usd += entry_fee
             settlement_positions[coin] = {
                 "coin": coin,
@@ -659,6 +731,10 @@ def run_micro_alpha_paper_tick(
                 "settlement_hour_ms": settle_hour_ms,
                 "exit_horizon_min": exit_horizon_min,
                 "entry_lead_sec": cfg.settlement_entry_lead_sec,
+                "beta_hedged": beta_hedged,
+                "hedge_coin": hedge_coin,
+                "hedge_entry_px": hedge_entry_px,
+                "hedge_notional_usd": hedge_notional,
             }
             seen_settlements.append(dedup_key)
             seen_settlement_set.add(dedup_key)

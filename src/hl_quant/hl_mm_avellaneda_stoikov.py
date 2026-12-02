@@ -248,6 +248,8 @@ class ASParams:
     paper_adverse_pause_bps: float = 0.0  # Pause paper quoting if rolling markout <= this after >= 6 fills (CLI sets -5.0)
     tkan_tilt_weight: float = 1.0  # Weight applied to T-KAN +5s microprice tilt (bps)
     tkan_halt_on_decay: bool = False  # Halt quoting when T-KAN rolling +5s IC monitor reports decay
+    fee_scale_min_book_spread: bool = True  # Scale min_book_spread_bps to max(0.8, 2*maker_fee+0.5) on HIP-3 Growth Mode
+    tighten_unloading_quote_on_inventory: bool = False  # Keep inventory-unloading quote tight near BBO (1-2 bps) instead of toxic widening
 
     @classmethod
     def retargeted_hip3_growth(cls, **overrides: Any) -> ASParams:
@@ -259,6 +261,8 @@ class ASParams:
             "max_quoting_half_spread_bps": 8.0,
             "paper_adverse_pause_bps": -5.0,
             "lead_pull_bps": 1.0,
+            "fee_scale_min_book_spread": True,
+            "tighten_unloading_quote_on_inventory": True,
         }
         defaults.update(overrides)
         return cls(**defaults)
@@ -1088,7 +1092,18 @@ def compute_as_quotes(
                 ask_sz=0.0,
                 halt_reason=f"compressed_major_excluded:{book_coin}:{book_spread_bps:.2f}bps",
             )
-    if min_bk_sp > 0.0 and book_spread_bps < min_bk_sp:
+    eff_min_bk_sp = min_bk_sp
+    if (
+        min_bk_sp > 0.0
+        and params.fee_scale_min_book_spread
+        and (spec.growth_mode or (params.hip3_growth_mode and ":" in book_coin))
+    ):
+        fee_min_sp = 2.0 * HIP3_GROWTH_MAKER_FEE_BPS + 0.5
+        if fee_min_sp < 0.8:
+            fee_min_sp = 0.8
+        if fee_min_sp < eff_min_bk_sp:
+            eff_min_bk_sp = fee_min_sp
+    if eff_min_bk_sp > 0.0 and book_spread_bps < eff_min_bk_sp:
         return MMQuoteDecision(
             coin=book_coin,
             mid_px=mid_px,
@@ -1102,7 +1117,7 @@ def compute_as_quotes(
             bid_sz=0.0,
             ask_px=None,
             ask_sz=0.0,
-            halt_reason=f"compressed_book_spread:{book_spread_bps:.2f}bps<{min_bk_sp:.2f}bps",
+            halt_reason=f"compressed_book_spread:{book_spread_bps:.2f}bps<{eff_min_bk_sp:.2f}bps",
         )
     if book_spread_bps > params.max_book_spread_bps:
         return MMQuoteDecision(
@@ -1258,6 +1273,39 @@ def compute_as_quotes(
         ask_half_spread_bps = fee_floor
     if ask_half_spread_bps > max_half_sp:
         ask_half_spread_bps = max_half_sp
+
+    # Never push the inventory-unloading quote out into the 10-15 bps toxic sweep zone:
+    # keep the unloading side tight near BBO (1.3-2.0 bps) while widening/pausing the accumulating side.
+    has_tox_widen = tox_mult > 1.001 or depth_toxicity_bps > 0.0 or bid_add_bps > 0.0 or ask_add_bps > 0.0
+    if params.tighten_unloading_quote_on_inventory or has_tox_widen:
+        unload_cap = eff_fee_floor if eff_fee_floor > 1.8 else 1.8
+        if q_lots >= 0.5 and liq_bias <= 0.0 and lead_imp <= (lead_pull_bps if lead_pull_bps > 0.0 else 2.0):
+            if ask_half_spread_bps > unload_cap:
+                ask_half_spread_bps = unload_cap
+        elif q_lots <= -0.5 and liq_bias >= 0.0 and lead_imp >= -(lead_pull_bps if lead_pull_bps > 0.0 else 2.0):
+            if bid_half_spread_bps > unload_cap:
+                bid_half_spread_bps = unload_cap
+
+    if (
+        params.max_quoting_half_spread_bps > 0.0
+        and bid_half_spread_bps > params.max_quoting_half_spread_bps
+        and ask_half_spread_bps > params.max_quoting_half_spread_bps
+    ):
+        return MMQuoteDecision(
+            coin=book_coin,
+            mid_px=mid_px,
+            fair_px=fair_px,
+            reservation_px=reservation_px,
+            sigma_tau_bps=sigma_tau_bps,
+            q_norm=q_norm,
+            skew_bps=skew_bps,
+            half_spread_bps=0.5 * (bid_half_spread_bps + ask_half_spread_bps),
+            bid_px=None,
+            bid_sz=0.0,
+            ask_px=None,
+            ask_sz=0.0,
+            halt_reason="wide_spread_adverse_pause",
+        )
     half_spread_bps = 0.5 * (bid_half_spread_bps + ask_half_spread_bps)
 
     raw_bid = reservation_px * (1.0 - bid_half_spread_bps * 1e-4)
@@ -5499,7 +5547,7 @@ def run_mm_paper_queue_tick(
 
             dec = compute_as_quotes(
                 l2_snap,
-                AssetSpec(coin=coin, sz_decimals=4, max_leverage=25),
+                AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
                 inventory_sz=prev_inv_usd / mid,
                 sigma_tau_bps=float((cal_coin or {}).get("empirical_sigma_tau_bps") or coin_params.default_sigma_bps),
                 params=coin_params,

@@ -57,6 +57,11 @@ class BorosPaperConfig:
     max_payback_ttm_share: float = 0.0
     max_missing_ticks: int = 3
     max_tick_nav_jump_pct: float = 8.0
+    use_term_ewma_exit_reference: bool = False
+    floating_ewma_tau_hours: float = 168.0
+    min_hold_hours_before_exit: float = 0.0
+    min_cum_neg_bleed_bps_for_exit: float = 0.0
+    min_abs_fixed_apr_pct: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -129,9 +134,10 @@ def _sanitize_boros_position(raw_pos: dict[str, Any], cfg: BorosPaperConfig) -> 
     pos["entry_fixed_apr_pct"] = entry_fixed
     last_float = _f(pos.get("last_floating_apr_pct"), entry_fixed)
     pos["last_floating_apr_pct"] = last_float
+    pos["ewma_floating_apr_pct"] = _f(pos.get("ewma_floating_apr_pct"), last_float)
     pos["last_mark_apr_pct"] = _f(pos.get("last_mark_apr_pct"), last_float)
     pos["days_to_maturity"] = max(0.0, _f(pos.get("days_to_maturity"), 0.0))
-    for opt_k in ("breakeven_days", "spread_abs_apr_pct", "hurdle_apr_pct", "entry_edge_apr_pct"):
+    for opt_k in ("breakeven_days", "spread_abs_apr_pct", "hurdle_apr_pct", "entry_edge_apr_pct", "cum_neg_bleed_bps"):
         if opt_k in pos:
             pos[opt_k] = _f(pos.get(opt_k), 0.0)
     pos["mtm_value_usd"] = _f(pos.get("mtm_value_usd"), 0.0)
@@ -185,6 +191,21 @@ def _load_or_init_state(state_path: Path, cfg: BorosPaperConfig) -> dict[str, An
             st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
             st["nav_guard_pending_ret_pct"] = _opt_f(st.get("nav_guard_pending_ret_pct"))
             st["free_collateral_usd"] = max(0.0, _f(st.get("free_collateral_usd"), st["equity_usd"]))
+            raw_ewma = st.get("floating_ewma_by_market")
+            if isinstance(raw_ewma, dict):
+                clean_ewma: dict[str, dict[str, Any]] = {}
+                for mk_id, rec in raw_ewma.items():
+                    if isinstance(rec, dict):
+                        v_opt = _opt_f(rec.get("val"))
+                        if v_opt is not None:
+                            clean_ewma[str(mk_id)] = {
+                                "val": round(v_opt, 4),
+                                "last_ms": max(0, _int_safe(rec.get("last_ms"), 0)),
+                                "samples": max(1, _int_safe(rec.get("samples"), 1)),
+                            }
+                st["floating_ewma_by_market"] = clean_ewma
+            else:
+                st["floating_ewma_by_market"] = {}
             return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -198,6 +219,7 @@ def _load_or_init_state(state_path: Path, cfg: BorosPaperConfig) -> dict[str, An
         "last_tick_ms": 0,
         "last_clamped_ms": 0,
         "positions": {},
+        "floating_ewma_by_market": {},
         "closed_trades_count": 0,
         "nav_guard_triggers": 0,
         "nav_guard_triggered": False,
@@ -279,7 +301,12 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str, Any] | None:
+def _evaluate_candidate(
+    mkt: dict[str, Any],
+    cfg: BorosPaperConfig,
+    *,
+    ewma_floating_apr_pct: float | None = None,
+) -> dict[str, Any] | None:
     if not bool(mkt.get("is_actionable", True)):
         return None
     days = _f(mkt.get("days_to_maturity"), 0.0)
@@ -296,11 +323,24 @@ def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str,
     floating_apr = _opt_f(mkt.get("floating_apr_pct"))
     if floating_apr is None:
         return None
+    ref_float = (
+        ewma_floating_apr_pct
+        if (cfg.use_term_ewma_exit_reference and ewma_floating_apr_pct is not None)
+        else floating_apr
+    )
     bid_apr = _opt_f(mkt.get("best_bid_apr_pct"))
     ask_apr = _opt_f(mkt.get("best_ask_apr_pct"))
 
-    long_edge = (floating_apr - ask_apr) if ask_apr is not None else None
-    short_edge = (bid_apr - floating_apr) if bid_apr is not None else None
+    long_edge = (
+        min(floating_apr - ask_apr, ref_float - ask_apr)
+        if (ask_apr is not None and cfg.use_term_ewma_exit_reference)
+        else ((floating_apr - ask_apr) if ask_apr is not None else None)
+    )
+    short_edge = (
+        min(bid_apr - floating_apr, bid_apr - ref_float)
+        if (bid_apr is not None and cfg.use_term_ewma_exit_reference)
+        else ((bid_apr - floating_apr) if bid_apr is not None else None)
+    )
 
     best_side: str | None = None
     best_edge = -math.inf
@@ -318,6 +358,8 @@ def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str,
 
     if best_side is None:
         return None
+    if cfg.min_abs_fixed_apr_pct > 0.0 and abs(float(entry_fixed_apr)) < cfg.min_abs_fixed_apr_pct:
+        return None
     if cfg.max_payback_ttm_share > 0.0:
         rt_fee_bps = cfg.perp_round_trip_cost_bps + cfg.boros_fee_bps
         if best_edge <= 0.0:
@@ -326,7 +368,7 @@ def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str,
         if payback_days > cfg.max_payback_ttm_share * days:
             return None
 
-    spread_abs = abs(float(entry_fixed_apr) - floating_apr)
+    spread_abs = min(abs(float(entry_fixed_apr) - floating_apr), abs(float(entry_fixed_apr) - ref_float))
     if cfg.min_spread_apr_pct > 0.0 and spread_abs < cfg.min_spread_apr_pct:
         return None
 
@@ -343,6 +385,7 @@ def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str,
         "side": best_side,
         "entry_fixed_apr_pct": float(entry_fixed_apr),
         "floating_apr_pct": floating_apr,
+        "ewma_floating_apr_pct": round(ref_float, 4),
         "mark_apr_pct": _f(mkt.get("mark_apr_pct"), floating_apr),
         "days_to_maturity": days,
         "edge_apr_pct": round(best_edge, 4),
@@ -424,6 +467,39 @@ def run_boros_paper_tick(
 
     positions: dict[str, dict[str, Any]] = state.get("positions") or {}
     positions_backup = {k: dict(v) for k, v in positions.items()}
+    ewma_map: dict[str, dict[str, Any]] = {
+        k: dict(v) for k, v in (state.get("floating_ewma_by_market") or {}).items() if isinstance(v, dict)
+    }
+    ewma_backup = {k: dict(v) for k, v in ewma_map.items()}
+    tau_ewma_h = max(1.0, float(cfg.floating_ewma_tau_hours))
+    for mk_id, mkt_row in mkt_by_id.items():
+        flt_opt = _opt_f(mkt_row.get("floating_apr_pct"))
+        if flt_opt is None:
+            continue
+        ext_ewma = _opt_f(mkt_row.get("ewma_7d_floating_apr_pct"))
+        if ext_ewma is None:
+            ext_ewma = _opt_f(mkt_row.get("ewma_14d_floating_apr_pct"))
+        prev_ew = ewma_map.get(mk_id)
+        if ext_ewma is not None:
+            ewma_map[mk_id] = {
+                "val": round(ext_ewma, 4),
+                "last_ms": ts_ms,
+                "samples": max(2, _int_safe((prev_ew or {}).get("samples"), 2)),
+            }
+        elif not isinstance(prev_ew, dict) or _opt_f(prev_ew.get("val")) is None:
+            ewma_map[mk_id] = {"val": round(flt_opt, 4), "last_ms": ts_ms, "samples": 1}
+        else:
+            last_ew_ms = _int_safe(prev_ew.get("last_ms"), 0)
+            dt_ew_h = max(0.0, (ts_ms - last_ew_ms) / 3_600_000.0) if last_ew_ms > 0 else dt_hours
+            if dt_ew_h > 0.0:
+                alpha_ew = 1.0 - math.exp(-dt_ew_h / tau_ewma_h)
+                new_ew = alpha_ew * flt_opt + (1.0 - alpha_ew) * _f(prev_ew.get("val"), flt_opt)
+                ewma_map[mk_id] = {
+                    "val": round(new_ew, 4),
+                    "last_ms": ts_ms,
+                    "samples": _int_safe(prev_ew.get("samples"), 1) + 1,
+                }
+
     tick_funding_usd = 0.0
     tick_mtm_usd = 0.0
     tick_costs_usd = 0.0
@@ -453,6 +529,14 @@ def run_boros_paper_tick(
 
         carry_apr = side_sign * (live_float - entry_fixed)
         fund_pnl = notional * (carry_apr / 100.0) * (accrual_hours / HOURS_PER_YEAR) if accrual_hours > 0 else 0.0
+        ew_rec = ewma_map.get(mid)
+        ewma_float = _f(ew_rec.get("val"), _f(pos.get("ewma_floating_apr_pct"), live_float)) if isinstance(ew_rec, dict) else _f(pos.get("ewma_floating_apr_pct"), live_float)
+        prev_bleed_bps = max(0.0, _f(pos.get("cum_neg_bleed_bps"), 0.0))
+        if accrual_hours > 0.0:
+            carry_step_bps = (carry_apr / 100.0) * (accrual_hours / HOURS_PER_YEAR) * 1e4
+            cur_bleed_bps = max(0.0, prev_bleed_bps - carry_step_bps)
+        else:
+            cur_bleed_bps = prev_bleed_bps
 
         prev_mtm = _f(pos.get("mtm_value_usd"), 0.0)
         new_mtm = compute_implied_apr_mtm_usd(side, entry_fixed, live_mark, rem_days, notional)
@@ -460,6 +544,8 @@ def run_boros_paper_tick(
 
         pos["days_to_maturity"] = round(rem_days, 3)
         pos["last_floating_apr_pct"] = round(live_float, 4)
+        pos["ewma_floating_apr_pct"] = round(ewma_float, 4)
+        pos["cum_neg_bleed_bps"] = round(cur_bleed_bps, 4)
         pos["last_mark_apr_pct"] = round(live_mark, 4)
         pos["mtm_value_usd"] = round(new_mtm, 4)
         pos["hours_held"] = round(_f(pos.get("hours_held")) + accrual_hours, 2)
@@ -524,6 +610,7 @@ def run_boros_paper_tick(
 
     if nav_guard_triggered:
         positions = positions_backup
+        ewma_map = ewma_backup
         tick_funding_usd = 0.0
         tick_mtm_usd = 0.0
         state["nav_guard_triggers"] = _int_safe(state.get("nav_guard_triggers"), 0) + 1
@@ -537,7 +624,17 @@ def run_boros_paper_tick(
             side_sign = 1.0 if side == "long_yu" else -1.0
             entry_fixed = _f(pos.get("entry_fixed_apr_pct"))
             live_float = _f(pos.get("last_floating_apr_pct"), entry_fixed)
-            live_edge = side_sign * (live_float - entry_fixed)
+            ref_float = (
+                _f(pos.get("ewma_floating_apr_pct"), live_float)
+                if cfg.use_term_ewma_exit_reference
+                else live_float
+            )
+            live_edge = side_sign * (ref_float - entry_fixed)
+            held_ok = _f(pos.get("hours_held")) >= cfg.min_hold_hours_before_exit
+            bleed_ok = (
+                cfg.min_cum_neg_bleed_bps_for_exit <= 0.0
+                or _f(pos.get("cum_neg_bleed_bps")) >= cfg.min_cum_neg_bleed_bps_for_exit
+            )
 
             reason: str | None = None
             if rem_days <= 0.0:
@@ -549,7 +646,7 @@ def run_boros_paper_tick(
                     reason = "near_maturity_exit"
                 elif live_edge < cfg.exit_edge_apr_pct:
                     pos["low_edge_streak"] = _int_safe(pos.get("low_edge_streak"), 0) + 1
-                    if pos["low_edge_streak"] >= max(1, int(cfg.exit_confirm_ticks)):
+                    if pos["low_edge_streak"] >= max(1, int(cfg.exit_confirm_ticks)) and held_ok and bleed_ok:
                         reason = f"edge_inverted({live_edge:+.2f}%)"
                 else:
                     pos["low_edge_streak"] = 0
@@ -587,7 +684,14 @@ def run_boros_paper_tick(
     if not exit_only and not nav_guard_triggered and len(positions) < cfg.max_slots:
         cands: list[dict[str, Any]] = []
         for mkt in markets:
-            cand = _evaluate_candidate(mkt, cfg)
+            mk_id = str(mkt.get("market_id") or mkt.get("symbol") or mkt.get("name"))
+            ew_rec_c = ewma_map.get(mk_id)
+            ew_val_c = (
+                _opt_f(ew_rec_c.get("val"))
+                if isinstance(ew_rec_c, dict) and _int_safe(ew_rec_c.get("samples"), 0) >= 2
+                else (_opt_f(mkt.get("ewma_7d_floating_apr_pct")) or _opt_f(mkt.get("ewma_14d_floating_apr_pct")))
+            )
+            cand = _evaluate_candidate(mkt, cfg, ewma_floating_apr_pct=ew_val_c)
             if cand is not None and cand["market_id"] not in positions and cand["market_id"] not in closed_this_tick:
                 cands.append(cand)
         cands.sort(key=lambda c: -c["edge_apr_pct"])
@@ -628,6 +732,8 @@ def run_boros_paper_tick(
                 "collateral_symbol": cand["collateral_symbol"],
                 "entry_fixed_apr_pct": round(cand["entry_fixed_apr_pct"], 4),
                 "last_floating_apr_pct": round(cand["floating_apr_pct"], 4),
+                "ewma_floating_apr_pct": round(cand.get("ewma_floating_apr_pct", cand["floating_apr_pct"]), 4),
+                "cum_neg_bleed_bps": 0.0,
                 "last_mark_apr_pct": round(cand["mark_apr_pct"], 4),
                 "days_to_maturity": round(cand["days_to_maturity"], 3),
                 "breakeven_days": cand["breakeven_days"],
@@ -677,6 +783,7 @@ def run_boros_paper_tick(
     state["nav_guard_pending_ms"] = nav_guard_pending
     state["nav_guard_pending_ret_pct"] = nav_guard_pending_ret
     state["positions"] = positions
+    state["floating_ewma_by_market"] = ewma_map
     state["snapshot_observed_at_ms"] = snap_obs_ms
     _update_collateral_and_dd(state)
     summary = build_summary(state)

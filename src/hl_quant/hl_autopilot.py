@@ -212,6 +212,8 @@ class AutopilotConfig:
     use_ledoit_wolf_shrinkage: bool = False
     min_stat_arb_weight: float = 0.0
     max_tier0_reserve_weight: float = 1.0
+    rebalance_gain_horizon_days: float = 14.0
+    enable_dynamic_reserve_yield_floor: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1469,7 +1471,16 @@ def _enforce_post_ewma_hard_caps(
     if "crisis_cta" in out:
         _clamp_key("crisis_cta", cfg.max_directional_weight)
     if "hyperevm_yield_stack" in out:
-        _clamp_key("hyperevm_yield_stack", cfg.max_yield_stack_weight)
+        t0_info_ew = sleeves.get("tier0_lending_reserve") or {}
+        ys_healthy_ew = bool(t0_info_ew.get("yield_stack_healthy", False))
+        ys_apr_ew = _f(t0_info_ew.get("yield_stack_apr_pct"), 0.0)
+        t0_apr_ew = _f(t0_info_ew.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        eff_ys_cap = (
+            cfg.max_yield_stack_weight
+            if (not cfg.enable_dynamic_reserve_yield_floor or (ys_healthy_ew and ys_apr_ew > max(cfg.yield_stack_min_apr_pct, t0_apr_ew)))
+            else 0.0
+        )
+        _clamp_key("hyperevm_yield_stack", eff_ys_cap)
 
     if internal_hlp_share > 1e-6 and "spot_perp_paper" in out:
         _clamp_key("spot_perp_paper", cfg.max_hlp_reserve_weight / max(internal_hlp_share, 1e-6))
@@ -1707,10 +1718,14 @@ def compute_autopilot_target_weights(
                     continue
         eligible_mn.append(name)
 
-    def _split_reserve(total_res_w: float) -> tuple[float, float]:
+    def _split_reserve(total_res_w: float, *, sp_w: float = 0.0, sp_hlp_share: float = 0.0) -> tuple[float, float]:
         res = max(0.0, total_res_w)
-        hlp_cap = min(cfg.max_hlp_reserve_weight, cfg.target_hlp_reserve_weight)
-        hlp_w = min(hlp_cap, max(0.0, res - cfg.min_tier0_reserve_weight))
+        t0_apr_s = _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        hlp_apr_s = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
+        if cfg.enable_dynamic_reserve_yield_floor and t0_apr_s > hlp_apr_s + 0.25:
+            return res, 0.0
+        direct_cap = min(cfg.target_hlp_reserve_weight, max(0.0, cfg.max_hlp_reserve_weight - sp_w * sp_hlp_share))
+        hlp_w = min(direct_cap, max(0.0, res - cfg.min_tier0_reserve_weight))
         tier0_w = max(0.0, res - hlp_w)
         return tier0_w, hlp_w
 
@@ -1856,7 +1871,7 @@ def compute_autopilot_target_weights(
             share = (mn_weights[n] / u_sum) if u_sum > 0 else (1.0 / len(under))
             mn_weights[n] += excess * share
 
-    tier0_w, hlp_w = _split_reserve(reserve_w)
+    tier0_w, hlp_w = _split_reserve(reserve_w, sp_w=mn_weights.get("spot_perp_paper", 0.0), sp_hlp_share=internal_hlp_share)
     final = {
         "spot_perp_paper": 0.0,
         "cross_dex_paper": 0.0,
@@ -1961,14 +1976,20 @@ def compute_autopilot_target_weights(
     if cfg.max_tier0_reserve_weight < 1.0 and final["tier0_lending_reserve"] > eff_tier0_cap + 1e-6:
         excess_t0 = final["tier0_lending_reserve"] - eff_tier0_cap
         final["tier0_lending_reserve"] = eff_tier0_cap
+        t0_info_cap = sleeves.get("tier0_lending_reserve") or {}
+        t0_apr_cap = _f(t0_info_cap.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        hlp_apr_cap = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
         hlp_room = max(0.0, direct_hlp_cap - final["hlp_savings_reserve"])
-        if hlp_room > 1e-6 and excess_t0 > 1e-6:
+        if (not cfg.enable_dynamic_reserve_yield_floor or hlp_apr_cap >= t0_apr_cap - 0.25) and hlp_room > 1e-6 and excess_t0 > 1e-6:
             add_hlp = min(excess_t0, hlp_room)
             final["hlp_savings_reserve"] += add_hlp
             excess_t0 -= add_hlp
         if cfg.max_yield_stack_weight > 0.0 and excess_t0 > 1e-6:
-            t0_info = sleeves.get("tier0_lending_reserve") or {}
-            if bool(t0_info.get("yield_stack_healthy", False)):
+            ys_apr_cap = _f(t0_info_cap.get("yield_stack_apr_pct"), 0.0)
+            ys_beats_t0 = (not cfg.enable_dynamic_reserve_yield_floor) or (
+                ys_apr_cap > max(cfg.yield_stack_min_apr_pct, t0_apr_cap)
+            )
+            if bool(t0_info_cap.get("yield_stack_healthy", False)) and ys_beats_t0:
                 cur_ys = final.get("hyperevm_yield_stack", 0.0)
                 ys_room = max(0.0, cfg.max_yield_stack_weight - cur_ys)
                 if ys_room > 1e-6:
@@ -2683,6 +2704,7 @@ def run_autopilot_tick(
             if cta_entry_cost > 0:
                 alloc_usd["crisis_cta"] = round(alloc_usd["crisis_cta"] - cta_entry_cost, 4)
                 cta_state["cum_cost_usd"] = round(_f(cta_state.get("cum_cost_usd"), 0.0) + cta_entry_cost, 4)
+                sleeve_tick_pnl["crisis_cta"] = round(-cta_entry_cost, 4)
         for name, info_s in sleeves.items():
             if name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta") and "equity_usd" in info_s:
                 last_eq_map[name] = _f(info_s.get("equity_usd"), 0.0)
@@ -2879,8 +2901,8 @@ def run_autopilot_tick(
         if k_name == "hyperevm_yield_stack":
             return _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0)
         s_info = sleeves.get(k_name) or {}
-        if s_info.get("apr_pct") is not None and _f(s_info.get("apr_pct")) > 0.0:
-            return _f(s_info.get("apr_pct"))
+        if s_info.get("apr_pct") is not None:
+            return max(-25.0, _f(s_info.get("apr_pct")))
         dep = max(0.0, min(1.0, _f(s_info.get("deployed_frac"), 0.0)))
         pos_c = int(_f(s_info.get("positions_count"), 0.0))
         return dep * 12.0 if pos_c > 0 else 0.0
@@ -2917,8 +2939,9 @@ def run_autopilot_tick(
                 if cfg.max_rebalance_payback_days > 0.0
                 else True
             )
+            gain_horizon_d = max(1.0, float(cfg.rebalance_gain_horizon_days))
             gain_ratio_ok = (
-                (30.0 * uplift_d > cfg.min_rebalance_gain_to_cost_ratio * est_cost)
+                (gain_horizon_d * uplift_d > cfg.min_rebalance_gain_to_cost_ratio * est_cost)
                 if cfg.min_rebalance_gain_to_cost_ratio > 0.0
                 else True
             )
@@ -3313,6 +3336,39 @@ def run_autopilot_tick(
         ),
     }
 
+    hist_rebal_sum = 0.0
+    if rebal_path.is_file():
+        try:
+            _rdf = pd.read_parquet(rebal_path)
+            if not _rdf.empty and "cost_usd" in _rdf.columns:
+                hist_rebal_sum = float(_rdf["cost_usd"].fillna(0.0).abs().sum())
+        except Exception:
+            hist_rebal_sum = 0.0
+    hist_bootstrap_cost = _f(state.get("bootstrap_cost_usd"), 0.0)
+    if is_initial:
+        hist_bootstrap_cost = round(rebal_cost_usd, 4)
+    elif hist_bootstrap_cost <= 0.0 and ticks_path.is_file():
+        try:
+            _tdf = pd.read_parquet(ticks_path)
+            if not _tdf.empty:
+                r0 = _tdf.iloc[0]
+                r0_reb = abs(_f(r0.get("rebalance_cost_usd"), 0.0)) if "rebalance_cost_usd" in _tdf.columns else 0.0
+                if r0_reb > 0.0:
+                    hist_bootstrap_cost = round(r0_reb, 4)
+                elif "equity_usd" in _tdf.columns and not bool(r0.get("rebalanced", False)):
+                    gap0 = start_cap - _f(r0.get("equity_usd"), start_cap)
+                    if 0.0 < gap0 <= start_cap * 0.002:
+                        hist_bootstrap_cost = round(gap0, 4)
+        except Exception:
+            pass
+    eff_cum_rebal_cost = round(
+        max(
+            _f(state.get("cum_rebalance_cost_usd"), 0.0) + rebal_cost_usd,
+            hist_bootstrap_cost + hist_rebal_sum,
+        ),
+        4,
+    )
+
     state.update(
         {
             "gross_equity_usd": gross_equity,
@@ -3329,7 +3385,8 @@ def run_autopilot_tick(
             "net_return_pct": net_ret_pct,
             "cum_mgmt_fee_usd": round(_f(state.get("cum_mgmt_fee_usd"), 0.0) + mgmt_fee_usd, 4),
             "cum_perf_fee_usd": round(_f(state.get("cum_perf_fee_usd"), 0.0) + perf_fee_usd, 4),
-            "cum_rebalance_cost_usd": round(_f(state.get("cum_rebalance_cost_usd"), 0.0) + rebal_cost_usd, 4),
+            "cum_rebalance_cost_usd": eff_cum_rebal_cost,
+            "bootstrap_cost_usd": round(hist_bootstrap_cost, 4),
             "cum_tier0_lending_yield_usd": cum_tier0_yield,
             "tier0_lending_first_ts_ms": tier0_first_ms,
             "last_tick_ms": ts_ms,

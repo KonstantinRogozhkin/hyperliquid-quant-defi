@@ -1140,7 +1140,14 @@ def run_cross_dex_paper_tick(
                 )
                 hyst_ewma_hit = (
                     ewma_12h < cfg.exit_ewma_apr_threshold
-                    and hours_held >= float(cfg.hysteresis_min_neg_hours)
+                    and float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
+                    and (
+                        not cfg.require_cost_or_ewma_for_soft_exit
+                        or ewma_12h <= cfg.ewma_exit_apr_pct
+                        or cost_justified
+                        or float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                        >= cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
+                    )
                 )
                 should_exit = bool(hyst_bleed_hit or hyst_ewma_hit)
                 if should_exit:

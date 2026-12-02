@@ -78,6 +78,10 @@ class Hip3PaperConfig:
     exit_cost_bleed_ratio: float = 1.0  # F7: close soft exit only if holding loss > ratio * exit_cost
     require_cost_or_ewma_for_soft_exit: bool = True  # F7: suppress zero/mild negative churn
     payback_bleed_exit_cost_ratio: float = 0.0  # > 0 suppresses pre-payback negative-APR exit if 8h bleed < ratio * exit_cost
+    enable_two_tier_exit_hysteresis: bool = False  # Suppress single-tick near-zero / mild negative funding exits
+    hysteresis_min_neg_hours: int = 5  # Consecutive negative-carry hours required before soft hysteresis exit
+    hysteresis_bleed_exit_cost_ratio: float = 1.0  # Cumulative negative bleed vs exit cost threshold
+    exit_ewma_apr_threshold: float = -10.0  # EWMA(12h) sustained negative carry threshold (%)
     oracle_div_confirm_ticks: int = 1  # consecutive oracle-divergence ticks required unless > extreme_oracle_div_mult
     extreme_oracle_div_mult: float = 2.5  # immediate 1-tick exit when live_ora > exit_oracle_div_bps * mult
     defer_off_hours_soft_exits: bool = False  # avoid panic-closing into closed underlying cash sessions (KRX / US overnight)
@@ -207,6 +211,9 @@ def _sanitize_hip3_position(raw_pos: dict[str, Any], cfg: Hip3PaperConfig) -> di
         "net_pnl_usd": 0.0,
         "est_exit_cost_usd": 0.0,
         "liquidation_net_pnl_usd": 0.0,
+        "neg_carry_streak_hours": 0.0,
+        "neg_carry_cum_bleed_usd": 0.0,
+        "ewma_12h_apr_pct": 0.0,
     }
     for fk, fdef in float_defaults.items():
         if fk in pos:
@@ -476,7 +483,13 @@ def _load_external_clean_streaks(frontier_summary_path: Path | None) -> dict[str
 
 
 def _leg_fee_bps(mkt: hip3.Hip3BuilderMarket, *, use_taker: bool) -> float:
-    return float(mkt.est_taker_fee_bps if use_taker else mkt.est_maker_fee_bps)
+    if use_taker:
+        if mkt.growth_mode and mkt.est_taker_fee_bps == 4.5 and mkt.deployer_fee_scale == 1.0:
+            return 0.90
+        return float(mkt.est_taker_fee_bps)
+    if mkt.growth_mode and mkt.est_maker_fee_bps == 1.5 and mkt.deployer_fee_scale == 1.0:
+        return 0.30
+    return float(mkt.est_maker_fee_bps)
 
 
 def _pair_gross_notional_usd(pos: dict[str, Any]) -> float:
@@ -914,7 +927,7 @@ def run_hip3_paper_tick(
                         mid_px=cs_mkt.mark_px,
                         notional_usd=exit_notional,
                         growth_mode=cs_mkt.growth_mode,
-                        maker_fee_bps=cs_mkt.est_maker_fee_bps,
+                        maker_fee_bps=_leg_fee_bps(cs_mkt, use_taker=False),
                         urgency=cfg.passive_urgency,
                         horizon_sec=cfg.passive_horizon_sec,
                         reduce_only=True,
@@ -927,7 +940,7 @@ def run_hip3_paper_tick(
                         mid_px=cl_mkt.mark_px,
                         notional_usd=exit_notional,
                         growth_mode=cl_mkt.growth_mode,
-                        maker_fee_bps=cl_mkt.est_maker_fee_bps,
+                        maker_fee_bps=_leg_fee_bps(cl_mkt, use_taker=False),
                         urgency=cfg.passive_urgency,
                         horizon_sec=cfg.passive_horizon_sec,
                         reduce_only=True,
@@ -1079,6 +1092,27 @@ def run_hip3_paper_tick(
                     and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
                 )
                 sym_off_hours = hip3.is_hip3_underlying_off_hours(base, ts_ms, ny_session=ny_session)
+                hyst_dt_h = (
+                    max(0.0, (ts_ms - int(pos["_last_hyst_ms"])) / 3_600_000.0)
+                    if pos.get("_last_hyst_ms")
+                    else 1.0
+                )
+                pos["_last_hyst_ms"] = ts_ms
+                alpha_12 = 1.0 - math.exp(-max(hyst_dt_h, 1.0) / max(cfg.exit_ewma_half_life_hours, 1.0))
+                prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_apr))
+                ewma_12h = alpha_12 * live_apr + (1.0 - alpha_12) * prev_ewma_12
+                pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
+                if live_apr < 0.0:
+                    step_h = max(hyst_dt_h, 1.0)
+                    pos["neg_carry_streak_hours"] = round(float(pos.get("neg_carry_streak_hours", 0.0)) + step_h, 2)
+                    pos["neg_carry_cum_bleed_usd"] = round(
+                        float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                        + leg_ntl_chk * (abs(live_apr) / 100.0) * (step_h / hip3.HOURS_PER_YEAR),
+                        6,
+                    )
+                else:
+                    pos["neg_carry_streak_hours"] = 0.0
+                    pos["neg_carry_cum_bleed_usd"] = 0.0
                 extreme_ora_cap = cfg.exit_oracle_div_bps * max(1.0, cfg.extreme_oracle_div_mult)
                 if live_ora > extreme_ora_cap:
                     exit_reason = "oracle_divergence"
@@ -1095,6 +1129,26 @@ def run_hip3_paper_tick(
                 elif live_apr <= cfg.emergency_flip_apr_pct:
                     pos.pop("oracle_div_streak", None)
                     exit_reason = "apr_decay"
+                elif cfg.enable_two_tier_exit_hysteresis and live_apr <= 0.0:
+                    pos.pop("oracle_div_streak", None)
+                    if not (cfg.defer_off_hours_soft_exits and sym_off_hours):
+                        if live_apr < cfg.exit_apr_pct or ewma_12h < cfg.exit_ewma_apr_threshold:
+                            pos["low_apr_streak"] = pc.advance_streak(
+                                pos.get("low_apr_streak"),
+                                qualifies=True,
+                                now_ms=ts_ms,
+                                min_spacing_hours=cfg.min_streak_spacing_hours,
+                            )
+                        else:
+                            pos.pop("low_apr_streak", None)
+                        req_neg_ticks = max(3, int(cfg.exit_confirm_ticks), int(cfg.min_negative_exit_ticks))
+                        neg_ticks_ok = streak_count(pos.get("low_apr_streak")) >= req_neg_ticks
+                        neg_hours_ok = float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
+                        cum_bleed_ok = float(pos.get("neg_carry_cum_bleed_usd", 0.0)) >= (
+                            cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
+                        )
+                        if (neg_ticks_ok or neg_hours_ok) and (cost_justified or cum_bleed_ok):
+                            exit_reason = "apr_decay"
                 else:
                     pos.pop("oracle_div_streak", None)
                     if live_apr <= cfg.hard_flip_apr_pct:
@@ -1405,7 +1459,7 @@ def run_hip3_paper_tick(
                     mid_px=s_mkt.mark_px,
                     notional_usd=leg_notional,
                     growth_mode=s_mkt.growth_mode,
-                    maker_fee_bps=s_mkt.est_maker_fee_bps,
+                    maker_fee_bps=_leg_fee_bps(s_mkt, use_taker=False),
                     urgency=cfg.passive_urgency,
                     horizon_sec=cfg.passive_horizon_sec,
                     reduce_only=False,
@@ -1418,7 +1472,7 @@ def run_hip3_paper_tick(
                     mid_px=l_mkt.mark_px,
                     notional_usd=leg_notional,
                     growth_mode=l_mkt.growth_mode,
-                    maker_fee_bps=l_mkt.est_maker_fee_bps,
+                    maker_fee_bps=_leg_fee_bps(l_mkt, use_taker=False),
                     urgency=cfg.passive_urgency,
                     horizon_sec=cfg.passive_horizon_sec,
                     reduce_only=False,
@@ -1485,20 +1539,20 @@ def run_hip3_paper_tick(
                     mid_px=s_mkt.mark_px,
                     notional_usd=leg_notional,
                     growth_mode=s_mkt.growth_mode,
-                    maker_fee_bps=s_mkt.est_maker_fee_bps,
+                    maker_fee_bps=_leg_fee_bps(s_mkt, use_taker=False),
                     urgency=cfg.passive_urgency,
                     horizon_sec=cfg.passive_horizon_sec,
                     reduce_only=False,
                     now_ms=ts_ms,
                 )
-                l_q = compute_passive_execution_quote(
+                l_q = l_q_pre or compute_passive_execution_quote(
                     opp.long_symbol,
                     "buy",
                     l2_book=raw_l_book,
                     mid_px=l_mkt.mark_px,
                     notional_usd=leg_notional,
                     growth_mode=l_mkt.growth_mode,
-                    maker_fee_bps=l_mkt.est_maker_fee_bps,
+                    maker_fee_bps=_leg_fee_bps(l_mkt, use_taker=False),
                     urgency=cfg.passive_urgency,
                     horizon_sec=cfg.passive_horizon_sec,
                     reduce_only=False,
