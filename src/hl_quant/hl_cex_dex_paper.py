@@ -141,6 +141,10 @@ class CexDexPaperConfig:
     funding_mean_reversion_discount: float = 0.35
     ewma_alpha: float = 0.35
     use_ewma_entry_gate: bool = True
+    ewma_entry_gate_ratio: float = 1.0  # Allow calibrated persistent EWMA >= ratio * entry_apr_pct (e.g. 0.85)
+    enable_dynamic_slip_payback_gate: bool = False  # Replace rigid static 4-5 bps L2 slip cap with <=24h dynamic payback gate
+    max_dynamic_l2_slip_bps: float = 16.0
+    max_dynamic_slip_payback_hours: float = 24.0
     min_half_life_to_breakeven_ratio: float = 2.5
     default_expected_half_life_hours: float = 72.0
     spread_history_window: int = 48
@@ -1046,7 +1050,7 @@ def run_cex_dex_paper_tick(
                         )
                         hyst_ewma_hit = (
                             ewma_12h < cfg.exit_ewma_apr_threshold
-                            and hours_held >= float(cfg.hysteresis_min_neg_hours)
+                            and float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
                         )
                         if hyst_bleed_hit or hyst_ewma_hit:
                             exit_reason = f"hard_flip({live_apr:+.1f}%)"
@@ -1194,8 +1198,9 @@ def run_cex_dex_paper_tick(
                     if len(s_hist) > hist_win:
                         del s_hist[:-hist_win]
 
-                eff_gate_apr = ewma_v if cfg.use_ewma_entry_gate else live_r_apr
-                if live_r_apr >= cfg.entry_apr_pct and eff_gate_apr >= cfg.entry_apr_pct:
+                # Advance persistence streaks on live spread >= entry_apr_pct so EWMA warm-up and persistence
+                # progress in parallel instead of double-locking each other on 20m/1h cadences.
+                if live_r_apr >= cfg.entry_apr_pct:
                     qual_keys.add(s_key)
             spread_streaks = update_streak_map(
                 spread_streaks,
@@ -1268,8 +1273,9 @@ def run_cex_dex_paper_tick(
                                 detail=f"funding_interval_mismatch_squeeze({cex_interval_h:.0f}h!=1h)",
                             )
                             continue
-                if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct and not fast_track_ok:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{cfg.entry_apr_pct:.1f}%")
+                eff_ewma_floor = cfg.entry_apr_pct * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
+                if cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{eff_ewma_floor:.1f}%")
                     continue
                 req_streak = 1 if fast_track_ok else cfg.min_persistence_ticks
                 if streak_count(spread_streaks.get(s_key)) < req_streak:
@@ -1303,9 +1309,9 @@ def run_cex_dex_paper_tick(
                     or (not math.isfinite(exec_basis))
                     or l2_slip > cfg.max_l2_slip_bps
                 ) and cfg.enable_adaptive_clip_sizing:
-                    for scale in (0.75, 0.50, 0.25):
-                        cand_clip = round(cfg.slot_notional_usd * scale, 2)
-                        if cand_clip < cfg.min_adaptive_clip_usd:
+                    for scale in (0.75, 0.50, 0.35, 0.25):
+                        cand_clip = max(cfg.min_adaptive_clip_usd, round(cfg.slot_notional_usd * scale, 2))
+                        if cand_clip > cfg.slot_notional_usd:
                             continue
                         cand_exec, cand_slip, cand_ok = cds.compute_executable_cross_dex_entry_bps(
                             hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_clip
@@ -1321,6 +1327,62 @@ def run_cex_dex_paper_tick(
                             eff_clip_usd = cand_clip
                             exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok
                             break
+
+                eff_l2_slip_cap = cfg.max_l2_slip_bps
+                if (
+                    cfg.enable_dynamic_slip_payback_gate
+                    and (
+                        l2_slip is None
+                        or exec_basis is None
+                        or (not full_ok)
+                        or (not math.isfinite(l2_slip))
+                        or (not math.isfinite(exec_basis))
+                        or l2_slip > cfg.max_l2_slip_bps
+                    )
+                ):
+                    disc_dyn = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
+                    ref_apr_dyn = min(apr_cand, ewma_apr) if cfg.use_ewma_entry_gate else apr_cand
+                    hourly_bps_dyn = max(0.0, ref_apr_dyn * (1.0 - disc_dyn)) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
+                    clip_scales = (1.0, 0.75, 0.50, 0.35, 0.25) if cfg.enable_adaptive_clip_sizing else (1.0,)
+                    if hourly_bps_dyn > 1e-9:
+                        for scale in clip_scales:
+                            cand_clip = (
+                                cfg.slot_notional_usd
+                                if scale >= 1.0
+                                else max(cfg.min_adaptive_clip_usd, round(cfg.slot_notional_usd * scale, 2))
+                            )
+                            if cand_clip > cfg.slot_notional_usd:
+                                continue
+                            cand_exec, cand_slip, cand_ok = cds.compute_executable_cross_dex_entry_bps(
+                                hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_clip
+                            )
+                            if (
+                                not cand_ok
+                                or cand_slip is None
+                                or cand_exec is None
+                                or not math.isfinite(cand_slip)
+                                or not math.isfinite(cand_exec)
+                                or cand_slip > cfg.max_dynamic_l2_slip_bps
+                            ):
+                                continue
+                            eff_slip_dyn = (
+                                0.0
+                                if (cfg.hl_alo_active and cfg.cex_alo_active)
+                                else (0.5 * float(cand_slip) if cfg.use_alo_maker_active else float(cand_slip))
+                            )
+                            # Note: cand_exec already subtracts entry cand_slip from book_mid_basis; use pre_mark_basis
+                            # here so entry L2 slippage is not double-counted in dynamic round-trip payback!
+                            adv_basis_dyn = min(0.0, float(pre_mark_basis))
+                            rt_bps_dyn = max(
+                                1.0,
+                                2.0 * cfg.one_way_total_bps + 2.0 * eff_slip_dyn - max(-50.0, adv_basis_dyn),
+                            )
+                            pb_h_dyn = rt_bps_dyn / hourly_bps_dyn
+                            if pb_h_dyn <= cfg.max_dynamic_slip_payback_hours:
+                                eff_clip_usd = cand_clip
+                                exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok
+                                eff_l2_slip_cap = max(cfg.max_l2_slip_bps, float(cand_slip))
+                                break
                 use_alo_entry = cfg.use_alo_maker_active
                 hl_q_alo_pre: Any = None
                 cex_q_alo_pre: Any = None
@@ -1377,7 +1439,7 @@ def run_cex_dex_paper_tick(
                     or (not full_ok)
                     or (not math.isfinite(l2_slip))
                     or (not math.isfinite(exec_basis))
-                    or l2_slip > cfg.max_l2_slip_bps
+                    or l2_slip > eff_l2_slip_cap
                 ):
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="l2_slippage", detail=f"l2_slip={l2_slip}")
                     continue
@@ -1471,7 +1533,8 @@ def run_cex_dex_paper_tick(
                     )
                     net_rt_bps = max(1.0, rt_cost_bps - eff_basis_credit)
                 else:
-                    adverse_basis = min(0.0, float(exec_basis or 0.0))
+                    basis_ref_for_be = mark_basis if cfg.enable_dynamic_slip_payback_gate else (exec_basis or 0.0)
+                    adverse_basis = min(0.0, float(basis_ref_for_be))
                     net_rt_bps = max(1.0, 2.0 * cfg.one_way_total_bps + 2.0 * exec_slip_bps - max(-50.0, adverse_basis))
                 eff_spread_apr = max(0.0, float(r["spread_apr_pct"]) * (1.0 - disc))
                 hourly_spread_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4

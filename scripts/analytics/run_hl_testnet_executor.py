@@ -185,7 +185,7 @@ def main(
     ),
     min_entry_top5_depth_usd: float | None = typer.Option(
         None,
-        help="Min top-5 L2 USD depth per side required for new entries (default: HL_TESTNET_MIN_TOP5_DEPTH_USD or 1000.0)",
+        help="Min top-5 L2 USD depth per side required for new entries (default: HL_TESTNET_MIN_TOP5_DEPTH_USD or 5000.0)",
     ),
     min_entry_depth_order_mult: float = typer.Option(
         5.0,
@@ -205,7 +205,7 @@ def main(
     ),
     max_abs_funding_apr_pct: float | None = typer.Option(
         None,
-        help="Max |funding APR %| allowed for new entries (default: HL_TESTNET_MAX_ABS_FUNDING_APR_PCT or 150.0; 0 disables)",
+        help="Max |funding APR %| allowed for new entries (default: HL_TESTNET_MAX_ABS_FUNDING_APR_PCT or 50.0; 0 disables)",
     ),
     max_abs_premium_bps: float | None = typer.Option(
         None,
@@ -333,7 +333,7 @@ def main(
     eff_top5_depth_usd = (
         min_entry_top5_depth_usd
         if min_entry_top5_depth_usd is not None
-        else _env_float("HL_TESTNET_MIN_TOP5_DEPTH_USD", 1_000.0)
+        else _env_float("HL_TESTNET_MIN_TOP5_DEPTH_USD", 5_000.0)
     )
     eff_oracle_dev_pct = (
         max_entry_oracle_dev_pct
@@ -353,7 +353,7 @@ def main(
     eff_max_fund_apr = (
         max_abs_funding_apr_pct
         if max_abs_funding_apr_pct is not None
-        else _env_float("HL_TESTNET_MAX_ABS_FUNDING_APR_PCT", 150.0)
+        else _env_float("HL_TESTNET_MAX_ABS_FUNDING_APR_PCT", 50.0)
     )
     eff_max_prem_bps = (
         max_abs_premium_bps
