@@ -52,6 +52,8 @@ class DexMarketQuote:
 
 
 def _f(val: object, default: float = 0.0) -> float:
+    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
+        return default
     try:
         x = float(val)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -314,26 +316,54 @@ def fetch_extended_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
 # --------------------------------------------------------------------------- L2 Depth VWAP Engine
 
 
+def _parse_cds_level(lvl: object) -> tuple[float, float] | None:
+    if not isinstance(lvl, (tuple, list)) or len(lvl) != 2:
+        return None
+    raw_px, raw_sz = lvl
+    if (
+        raw_px is None
+        or raw_sz is None
+        or isinstance(raw_px, bool)
+        or isinstance(raw_sz, bool)
+        or type(raw_px).__name__ in ("bool", "bool_")
+        or type(raw_sz).__name__ in ("bool", "bool_")
+    ):
+        return None
+    try:
+        px = float(raw_px)  # type: ignore[arg-type]
+        sz = float(raw_sz)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(px) and math.isfinite(sz)) or px <= 0.0 or sz <= 0.0:
+        return None
+    return px, sz
+
+
 def compute_book_vwap(levels: list[tuple[float, float]], clip_usd: float) -> tuple[float | None, float]:
     """Walk sorted ``(px, base_sz)`` levels and return ``(vwap_px, filled_usd)`` for ``clip_usd``."""
-    if not levels or clip_usd <= 0:
+    if not isinstance(levels, (list, tuple)) or not levels or clip_usd <= 0 or not math.isfinite(clip_usd):
         return None, 0.0
     rem = float(clip_usd)
     tot_usd = 0.0
     tot_base = 0.0
-    for px, sz in levels:
-        if px <= 0 or sz <= 0:
-            continue
+    for lvl in levels:
+        parsed = _parse_cds_level(lvl)
+        if parsed is None:
+            return None, 0.0
+        px, sz = parsed
         lvl_usd = px * sz
+        if not math.isfinite(lvl_usd) or lvl_usd <= 0.0:
+            return None, 0.0
         take_usd = min(rem, lvl_usd)
         tot_usd += take_usd
         tot_base += take_usd / px
         rem -= take_usd
         if rem <= 1e-6:
             break
-    if tot_base <= 0:
+    if tot_base <= 0 or not math.isfinite(tot_usd) or not math.isfinite(tot_base):
         return None, 0.0
-    return (tot_usd / tot_base), round(tot_usd, 2)
+    vwap = tot_usd / tot_base
+    return (vwap if math.isfinite(vwap) and vwap > 0.0 else None), (round(tot_usd, 2) if math.isfinite(vwap) else 0.0)
 
 
 def fetch_dex_l2_book(
@@ -395,11 +425,28 @@ def compute_executable_cross_dex_entry_bps(
     clip_usd: float,
 ) -> tuple[float | None, float | None, bool]:
     """Return ``(exec_basis_bps, total_l2_slip_bps, full_fill_ok)`` for entering ``clip_usd`` on both DEXs."""
-    if not (hl_bids and hl_asks and other_bids and other_asks):
+    if not (
+        isinstance(hl_bids, (list, tuple))
+        and isinstance(hl_asks, (list, tuple))
+        and isinstance(other_bids, (list, tuple))
+        and isinstance(other_asks, (list, tuple))
+        and hl_bids
+        and hl_asks
+        and other_bids
+        and other_asks
+    ):
         return None, None, False
-    hl_mid = 0.5 * (hl_bids[0][0] + hl_asks[0][0])
-    oth_mid = 0.5 * (other_bids[0][0] + other_asks[0][0])
-    if hl_mid <= 0 or oth_mid <= 0:
+    hb0 = _parse_cds_level(hl_bids[0])
+    ha0 = _parse_cds_level(hl_asks[0])
+    ob0 = _parse_cds_level(other_bids[0])
+    oa0 = _parse_cds_level(other_asks[0])
+    if hb0 is None or ha0 is None or ob0 is None or oa0 is None:
+        return None, None, False
+    if hb0[0] > ha0[0] or ob0[0] > oa0[0]:
+        return None, None, False
+    hl_mid = 0.5 * (hb0[0] + ha0[0])
+    oth_mid = 0.5 * (ob0[0] + oa0[0])
+    if not (math.isfinite(hl_mid) and math.isfinite(oth_mid)) or hl_mid <= 0.0 or oth_mid <= 0.0:
         return None, None, False
 
     if short_hl:
@@ -421,6 +468,8 @@ def compute_executable_cross_dex_entry_bps(
         slip_hl = (hl_exec - hl_mid) / hl_mid * 1e4
         slip_oth = (oth_mid - oth_exec) / oth_mid * 1e4
 
+    if not (math.isfinite(exec_basis) and math.isfinite(slip_hl) and math.isfinite(slip_oth)):
+        return None, None, False
     full_ok = hl_filled >= clip_usd * 0.98 and oth_filled >= clip_usd * 0.98
     return round(exec_basis, 2), round(max(0.0, slip_hl) + max(0.0, slip_oth), 2), full_ok
 
@@ -439,15 +488,31 @@ def compute_book_mid_basis_bps(
     wide margin the two price sources (mark/oracle vs. L2 book) disagree and the L2 edge is not
     something the mark-to-market ledger will ever realize.
     """
-    if not (hl_bids and hl_asks and other_bids and other_asks):
+    if not (
+        isinstance(hl_bids, (list, tuple))
+        and isinstance(hl_asks, (list, tuple))
+        and isinstance(other_bids, (list, tuple))
+        and isinstance(other_asks, (list, tuple))
+        and hl_bids
+        and hl_asks
+        and other_bids
+        and other_asks
+    ):
         return None
-    hl_mid = 0.5 * (hl_bids[0][0] + hl_asks[0][0])
-    oth_mid = 0.5 * (other_bids[0][0] + other_asks[0][0])
-    if hl_mid <= 0 or oth_mid <= 0:
+    hb0 = _parse_cds_level(hl_bids[0])
+    ha0 = _parse_cds_level(hl_asks[0])
+    ob0 = _parse_cds_level(other_bids[0])
+    oa0 = _parse_cds_level(other_asks[0])
+    if hb0 is None or ha0 is None or ob0 is None or oa0 is None:
         return None
-    if short_hl:
-        return round((hl_mid - oth_mid) / oth_mid * 1e4, 2)
-    return round((oth_mid - hl_mid) / hl_mid * 1e4, 2)
+    if hb0[0] > ha0[0] or ob0[0] > oa0[0]:
+        return None
+    hl_mid = 0.5 * (hb0[0] + ha0[0])
+    oth_mid = 0.5 * (ob0[0] + oa0[0])
+    if not (math.isfinite(hl_mid) and math.isfinite(oth_mid)) or hl_mid <= 0.0 or oth_mid <= 0.0:
+        return None
+    mid_basis = ((hl_mid - oth_mid) / oth_mid * 1e4) if short_hl else ((oth_mid - hl_mid) / hl_mid * 1e4)
+    return round(mid_basis, 2) if math.isfinite(mid_basis) else None
 
 
 def credited_entry_basis_bps(exec_basis_bps: float | None, mark_basis_bps: float | None) -> float:
@@ -483,6 +548,17 @@ def scan_cross_dex_opportunities(
         h = hl_quotes[coin]
         o = other_quotes[coin]
         if min(h.day_vol_usd, o.day_vol_usd) < min_day_vol_usd:
+            continue
+        if not (
+            math.isfinite(h.mark_px)
+            and h.mark_px > 0.0
+            and math.isfinite(o.mark_px)
+            and o.mark_px > 0.0
+            and math.isfinite(h.funding_apr_pct)
+            and math.isfinite(o.funding_apr_pct)
+            and math.isfinite(h.funding_rate_h)
+            and math.isfinite(o.funding_rate_h)
+        ):
             continue
         if abs(math.log(h.mark_px / o.mark_px)) > max_price_log_diff:
             continue

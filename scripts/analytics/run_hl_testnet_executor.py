@@ -105,6 +105,26 @@ def _load_h6_stressed_coins(onchain_events_json: Path | None) -> set[str]:
     return out
 
 
+def _apply_target_caps_and_gross(
+    weights: dict[str, float],
+    limits: ex.RiskLimits,
+    *,
+    max_gross: float,
+) -> dict[str, float]:
+    """Enforce per-coin caps and gross leverage limit without zero-centering hedge signs."""
+    capped: dict[str, float] = {}
+    for c, w in weights.items():
+        if not math.isfinite(w) or abs(w) < 1e-4:
+            continue
+        cap = limits.coin_weight_cap(c)
+        capped[c] = math.copysign(min(abs(w), cap), w) if cap > 0.0 else float(w)
+    gross = sum(abs(w) for w in capped.values())
+    if max_gross >= 0.0 and gross > max_gross + 1e-9 and gross > 1e-9:
+        scale = max_gross / gross
+        capped = {c: w * scale for c, w in capped.items()}
+    return {c: round(w, 6) for c, w in capped.items() if abs(w) >= 1e-4}
+
+
 def _load_targets(
     state_json: Path | None,
     targets_str: str | None,
@@ -142,7 +162,7 @@ def main(
     ),
     allow_coins: str | None = typer.Option(
         None,
-        help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS or 'BTC,ETH,SOL,HYPE'; '*'/'ALL' disables)",
+        help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS or '*'; '*'/'ALL' uses 24h-vol + L2-depth liquidity whitelist)",
     ),
     blocked_coins: str | None = typer.Option(
         None,
@@ -201,7 +221,11 @@ def main(
     ),
     max_coin_unrealized_loss_pct_equity: float | None = typer.Option(
         None,
-        help="Per-coin unrealized loss stop-loss (% of equity; default: HL_TESTNET_MAX_COIN_UNREALIZED_LOSS_PCT_EQUITY or 1.0; 0 disables)",
+        help="Per-coin unrealized loss stop-loss (% of equity; default: HL_TESTNET_MAX_COIN_UNREALIZED_LOSS_PCT_EQUITY or 1.5; 0 disables)",
+    ),
+    coin_stop_loss_cooldown_hours: float | None = typer.Option(
+        None,
+        help="Cooldown hours blocking re-entry after a per-coin stop-loss (default: HL_TESTNET_COIN_SL_COOLDOWN_HOURS or 24.0; 0 disables)",
     ),
     max_post_trade_net_delta_pct: float | None = typer.Option(
         None,
@@ -234,6 +258,10 @@ def main(
         25.0,
         help="Max unhedged paired leg imbalance (USD) before leg-risk guard triggers",
     ),
+    stop_loss_cooldowns_path: Path | None = typer.Option(
+        None,
+        help="Optional per-coin stop-loss cooldown JSON path (defaults under audit_log/hwm_state dir in live mode)",
+    ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
     paper_root = _default_paper_root()
@@ -242,7 +270,17 @@ def main(
         stat_arb_state_json if stat_arb_state_json is not None else (paper_root / "hl_stat_arb_paper/state.json")
     )
     eff_spot_perp_json = (
-        spot_perp_state_json if spot_perp_state_json is not None else (paper_root / "hl_spot_perp_arb/state.json")
+        spot_perp_state_json if spot_perp_state_json is not None else (paper_root / "hl_spot_perp_paper/state.json")
+    )
+    eff_src = (
+        "targets_override"
+        if targets is not None
+        else ex.resolve_effective_signal_source(
+            eff_state_json,
+            signal_source=signal_source,
+            stat_arb_state_json=eff_stat_arb_json,
+            spot_perp_state_json=eff_spot_perp_json,
+        )
     )
     target_weights = _load_targets(
         eff_state_json,
@@ -251,12 +289,33 @@ def main(
         stat_arb_state_json=eff_stat_arb_json,
         spot_perp_state_json=eff_spot_perp_json,
     )
+    is_composite_sp_sa = targets is None and eff_src in {"spot_perp+stat_arb", "stat_arb+spot_perp"}
+    uses_stat_arb = targets is None and eff_src in {"stat_arb", "spot_perp+stat_arb", "stat_arb+spot_perp"}
+    sp_component_weights: dict[str, float] = (
+        ex.spot_perp_state_to_target_weights(eff_spot_perp_json)
+        if is_composite_sp_sa and eff_spot_perp_json.is_file()
+        else {}
+    )
+    sa_pair_weights: list[dict[str, float]] = (
+        ex.stat_arb_state_to_pair_weights(eff_stat_arb_json)
+        if uses_stat_arb and eff_stat_arb_json.is_file()
+        else []
+    )
+    sa_component_weights: dict[str, float] = (
+        ex.stat_arb_state_to_target_weights(eff_stat_arb_json)
+        if is_composite_sp_sa and eff_stat_arb_json.is_file()
+        else {}
+    )
     raw_allow = allow_coins if allow_coins is not None else os.getenv("HL_TESTNET_ALLOW_COINS", "")
     if not raw_allow.strip():
-        raw_allow = "BTC,ETH,SOL,HYPE"
+        raw_allow = "*"
     allow_set = {c.strip().upper() for c in raw_allow.split(",") if c.strip()}
-    if allow_set and "*" not in allow_set and "ALL" not in allow_set:
+    use_liquidity_whitelist = not allow_set or "*" in allow_set or "ALL" in allow_set
+    if not use_liquidity_whitelist:
         target_weights = {c: w for c, w in target_weights.items() if c.upper() in allow_set}
+        if is_composite_sp_sa:
+            sp_component_weights = {c: w for c, w in sp_component_weights.items() if c.upper() in allow_set}
+            sa_component_weights = {c: w for c, w in sa_component_weights.items() if c.upper() in allow_set}
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     priv_key = os.getenv("HL_TESTNET_PRIVATE_KEY", "").strip()
 
@@ -314,7 +373,12 @@ def main(
     eff_coin_sl_pct = (
         max_coin_unrealized_loss_pct_equity
         if max_coin_unrealized_loss_pct_equity is not None
-        else _env_float("HL_TESTNET_MAX_COIN_UNREALIZED_LOSS_PCT_EQUITY", 1.0)
+        else _env_float("HL_TESTNET_MAX_COIN_UNREALIZED_LOSS_PCT_EQUITY", 1.5)
+    )
+    eff_coin_sl_cooldown_h = (
+        coin_stop_loss_cooldown_hours
+        if coin_stop_loss_cooldown_hours is not None
+        else _env_float("HL_TESTNET_COIN_SL_COOLDOWN_HOURS", 24.0)
     )
     eff_net_delta_pct = (
         max_post_trade_net_delta_pct
@@ -348,18 +412,35 @@ def main(
         min_entry_day_vol_usd=eff_min_day_vol,
         min_entry_oi_usd=eff_min_oi,
         max_coin_unrealized_loss_pct_equity=eff_coin_sl_pct,
+        coin_stop_loss_cooldown_hours=eff_coin_sl_cooldown_h,
         max_post_trade_net_delta_pct=eff_net_delta_pct,
         blocked_coins=eff_blocked_coins,
     )
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)
         # Keep only coins listed on Hyperliquid Testnet (and skip isolated-only coins unless opted in)
-        filtered_isolated = sorted(c for c in target_weights if c in meta and meta[c].only_isolated and not allow_only_isolated)
+        sa_pair_coins = {c for pw in sa_pair_weights for c in pw}
+        filtered_isolated = sorted(
+            c
+            for c in (set(target_weights) | sa_pair_coins)
+            if c in meta and meta[c].only_isolated and not allow_only_isolated
+        )
         valid_targets = {
             c: w
             for c, w in target_weights.items()
             if c in meta and (allow_only_isolated or not meta[c].only_isolated)
         }
+        if is_composite_sp_sa:
+            sp_component_weights = {
+                c: w
+                for c, w in sp_component_weights.items()
+                if c in meta and (allow_only_isolated or not meta[c].only_isolated)
+            }
+            sa_component_weights = {
+                c: w
+                for c, w in sa_component_weights.items()
+                if c in meta and (allow_only_isolated or not meta[c].only_isolated)
+            }
         if account_addr:
             account = ex.fetch_testnet_account(client, account_addr)
         else:
@@ -381,11 +462,29 @@ def main(
         foreign_coin_set.discard("")
         if foreign_coin_set:
             valid_targets = {c: w for c, w in valid_targets.items() if c not in foreign_coin_set}
-        coins_to_quote = sorted(set(valid_targets.keys()) | set(account.positions_sz.keys()))
+            if is_composite_sp_sa:
+                sp_component_weights = {c: w for c, w in sp_component_weights.items() if c not in foreign_coin_set}
+                sa_component_weights = {c: w for c, w in sa_component_weights.items() if c not in foreign_coin_set}
+        sa_eligible_coins = {
+            c
+            for c in sa_pair_coins
+            if c in meta
+            and (allow_only_isolated or not meta[c].only_isolated)
+            and c not in foreign_coin_set
+            and (use_liquidity_whitelist or c.upper() in allow_set)
+        }
+        coins_to_quote = sorted(
+            set(valid_targets.keys())
+            | set(sp_component_weights.keys())
+            | set(sa_component_weights.keys())
+            | sa_eligible_coins
+            | set(account.positions_sz.keys())
+        )
         book_tops, book_depth_usd = ex.fetch_testnet_book_tops_and_depth(
             client, coins_to_quote, open_orders=account.open_orders
         )
         bbo = ex.two_sided_bbo(book_tops)
+        asset_ctxs_fetch_failed = False
         try:
             # Oracle prices let the executor close positions whose Testnet book is one-sided/empty
             # and cap HWM ratcheting against thin-book mark spikes.
@@ -394,8 +493,168 @@ def main(
         except (httpx.HTTPError, ValueError):
             asset_ctxs = {}
             reference_px = {}
+            asset_ctxs_fetch_failed = True
+        funding_apr_by_coin = ex.fetch_testnet_funding_apr(client)
         skipped_unquoted: list[str] = []
+        liq_blocked: set[str] = set()
+        whitelist_coins = (
+            set(valid_targets.keys())
+            | set(sp_component_weights.keys())
+            | set(sa_component_weights.keys())
+            | sa_eligible_coins
+        )
+        if targets is None and use_liquidity_whitelist and whitelist_coins:
+            liq_blocked = ex.liquidity_whitelist_blocked_coins(
+                whitelist_coins,
+                bbo,
+                asset_ctxs,
+                limits,
+                book_depth_usd=book_depth_usd,
+                funding_apr_by_coin=funding_apr_by_coin,
+                reference_px=reference_px,
+            )
+            if asset_ctxs_fetch_failed and (limits.min_entry_day_vol_usd > 0.0 or limits.min_entry_oi_usd > 0.0):
+                liq_blocked |= whitelist_coins
+        h6_blocked = _load_h6_stressed_coins(onchain_events_json)
         perp_eq = ex.effective_perp_equity_usd(account)
+        eff_audit_log = (
+            audit_log
+            if audit_log is not None
+            else ((hwm_state.parent / "hl_testnet_audit.jsonl") if execute_testnet else None)
+        )
+        eff_data_root = eff_audit_log.parent if eff_audit_log is not None else None
+        eff_sl_cooldowns_path = (
+            stop_loss_cooldowns_path
+            if stop_loss_cooldowns_path is not None
+            else (
+                (eff_data_root / "hl_testnet_coin_sl_cooldowns.json")
+                if (execute_testnet and eff_data_root is not None)
+                else None
+            )
+        )
+        _, _, pre_sl_active_coins = ex.detect_coin_stop_loss_and_cooldowns(
+            account,
+            limits,
+            reference_px=reference_px,
+            bbo=bbo,
+            now_ms=int(time.time() * 1000),
+            stop_loss_cooldowns_path=eff_sl_cooldowns_path,
+            foreign_coins=foreign_coin_set,
+        )
+        sa_valid_pairs: list[dict[str, float]] = []
+        sa_final_pairs: list[dict[str, float]] = []
+        if uses_stat_arb:
+            # Drop SL/cooldown and broken stat_arb pairs at the pair level BEFORE neutralization and
+            # filter_unquoted_targets so a stopped or blocked/unquoted pair cannot distort healthy pairs,
+            # open an unhedged opposing leg, or trigger missing_quote blocks against SL unwinds.
+            active_sa_pairs = [
+                pw
+                for pw in sa_pair_weights
+                if not (pre_sl_active_coins and any(c in pre_sl_active_coins for c in pw))
+            ]
+            active_sa_coins = {
+                c
+                for pw in active_sa_pairs
+                for c in pw
+                if c in meta
+                and (allow_only_isolated or not meta[c].only_isolated)
+                and c not in foreign_coin_set
+                and (use_liquidity_whitelist or c.upper() in allow_set)
+            }
+            quote_scope_coins = active_sa_coins | set(sp_component_weights.keys())
+            outage_coins = {
+                c
+                for c in quote_scope_coins
+                if c not in bbo and (c not in book_tops or int(book_tops[c][2] or 0) <= 0)
+            }
+            total_quote_scope = len(quote_scope_coins)
+            quoted_scope_cnt = sum(1 for c in quote_scope_coins if c in bbo)
+            is_systemic_quote_outage = bool(
+                total_quote_scope > 0
+                and (
+                    (len(outage_coins) / total_quote_scope) > limits.max_unquoted_coin_fraction + 1e-9
+                    or (quoted_scope_cnt <= 0 and len(outage_coins) > 0)
+                )
+            )
+            blocked_upper_sa = {str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()}
+            entry_blocked_sa = liq_blocked | h6_blocked
+
+            def _scale_valid_sa_pair(pair_w: dict[str, float]) -> dict[str, float] | None:
+                blocked_legs: list[str] = []
+                for c, w in pair_w.items():
+                    if c not in meta or (meta[c].only_isolated and not allow_only_isolated):
+                        return None
+                    if c in foreign_coin_set:
+                        return None
+                    if not use_liquidity_whitelist and c.upper() not in allow_set:
+                        return None
+                    if c.upper() in blocked_upper_sa:
+                        return None
+                    is_entry_blocked = (
+                        c in entry_blocked_sa
+                        or (
+                            c not in bbo
+                            and (
+                                not is_systemic_quote_outage
+                                or (c in book_tops and int(book_tops[c][2] or 0) > 0)
+                            )
+                        )
+                    )
+                    if is_entry_blocked:
+                        blocked_legs.append(c)
+                if not blocked_legs:
+                    return dict(pair_w)
+                for c, w in pair_w.items():
+                    pos_sz = float(account.positions_sz.get(c, 0.0) or 0.0)
+                    if abs(pos_sz) <= 1e-12 or pos_sz * w <= 0.0:
+                        return None
+                if perp_eq <= 0.0:
+                    return None
+                scale = 1.0
+                for c in blocked_legs:
+                    w = float(pair_w[c])
+                    pos_sz = float(account.positions_sz.get(c, 0.0) or 0.0)
+                    if c in bbo:
+                        ref_px_c = 0.5 * (bbo[c][0] + bbo[c][1])
+                    else:
+                        ref_px_c = float(reference_px.get(c, 0.0) or 0.0)
+                        if ref_px_c <= 0.0:
+                            ref_px_c = float(account.position_entry_px.get(c, 0.0) or 0.0)
+                        if ref_px_c <= 0.0 and abs(pos_sz) > 1e-12:
+                            ntl_c = abs(float(account.position_notional_usd.get(c, 0.0) or 0.0))
+                            if ntl_c > 0.0:
+                                ref_px_c = ntl_c / abs(pos_sz)
+                    if not math.isfinite(ref_px_c) or ref_px_c <= 0.0 or abs(w) <= 1e-12:
+                        return None
+                    held_w_c = (abs(pos_sz) * ref_px_c) / perp_eq
+                    scale = min(scale, held_w_c / abs(w))
+                if not math.isfinite(scale) or scale <= 0.0:
+                    return None
+                scaled_pair = {c: round(w * scale, 6) for c, w in pair_w.items() if abs(w * scale) >= 1e-4}
+                if len(scaled_pair) < len(pair_w):
+                    return None
+                if limits.min_order_usd > 0.0 and any(
+                    abs(w) * perp_eq < limits.min_order_usd for w in scaled_pair.values()
+                ):
+                    return None
+                return scaled_pair
+
+            sa_net_w: dict[str, float] = {}
+            for pair_w in active_sa_pairs:
+                scaled_pw = _scale_valid_sa_pair(pair_w)
+                if not scaled_pw:
+                    continue
+                sa_valid_pairs.append(scaled_pw)
+                for c, w in scaled_pw.items():
+                    sa_net_w[c] = sa_net_w.get(c, 0.0) + w
+            sa_component_weights = {c: round(w, 6) for c, w in sa_net_w.items() if abs(w) >= 1e-4}
+            if is_composite_sp_sa:
+                comb_raw = dict(sp_component_weights)
+                for c, w in sa_component_weights.items():
+                    comb_raw[c] = comb_raw.get(c, 0.0) + w
+                valid_targets = {c: round(w, 6) for c, w in comb_raw.items() if abs(w) >= 1e-4}
+            else:
+                valid_targets = dict(sa_component_weights)
         mm_gross_w = (
             sum(
                 abs(float(account.position_notional_usd.get(c, 0.0) or 0.0)) / perp_eq
@@ -408,20 +667,30 @@ def main(
         base_max_gross = max(0.0, min(0.90, limits.max_gross_leverage) - mm_gross_w)
         # Neutralize/cap strategy intent across all valid coins first so orphan_target_weights is
         # dollar-centered and respects single-coin & altcoin caps instead of raw un-centered hl_weights.
-        if targets is None and neutralize_net:
-            intended_targets = ex.neutralize_target_weights(
-                valid_targets,
-                max_gross=base_max_gross,
-                max_single_coin_weight=limits.max_single_coin_weight,
-                max_alt_coin_weight=limits.max_alt_coin_weight,
-            )
+        # Note: spot_perp is a perp-only hedge against Mainnet/Paper spot (intentionally non-zero net),
+        # so never zero-center or alt-cap-waterfill spot_perp hedge signs via neutralize_target_weights.
+        if targets is None and neutralize_net and eff_src != "spot_perp":
+            if is_composite_sp_sa:
+                sa_base_gross = max(0.0, base_max_gross - sum(abs(w) for w in sp_component_weights.values()))
+                sa_intended = ex.neutralize_target_weights(
+                    sa_component_weights,
+                    max_gross=sa_base_gross,
+                    max_single_coin_weight=limits.max_single_coin_weight,
+                    max_alt_coin_weight=limits.max_alt_coin_weight,
+                )
+                comb_intended = dict(sp_component_weights)
+                for c, w in sa_intended.items():
+                    comb_intended[c] = comb_intended.get(c, 0.0) + w
+                intended_targets = _apply_target_caps_and_gross(comb_intended, limits, max_gross=base_max_gross)
+            else:
+                intended_targets = ex.neutralize_target_weights(
+                    valid_targets,
+                    max_gross=base_max_gross,
+                    max_single_coin_weight=limits.max_single_coin_weight,
+                    max_alt_coin_weight=limits.max_alt_coin_weight,
+                )
         else:
-            intended_targets = {
-                c: math.copysign(min(abs(w), limits.coin_weight_cap(c)), w)
-                if limits.coin_weight_cap(c) > 0
-                else w
-                for c, w in valid_targets.items()
-            }
+            intended_targets = _apply_target_caps_and_gross(valid_targets, limits, max_gross=base_max_gross)
         if targets is None:
             valid_targets, skipped_unquoted = ex.filter_unquoted_targets(
                 valid_targets,
@@ -430,6 +699,108 @@ def main(
                 book_tops=book_tops,
                 blocked_coins=limits.blocked_coins,
             )
+            sp_filtered: dict[str, float] = {}
+            sa_filtered: dict[str, float] = {}
+            if is_composite_sp_sa:
+                blocked_upper = {str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()}
+                sp_filtered = {
+                    c: w
+                    for c, w in sp_component_weights.items()
+                    if c.upper() not in blocked_upper and (c in bbo or not skipped_unquoted)
+                }
+                sa_filtered, sa_skipped = ex.filter_unquoted_targets(
+                    sa_component_weights,
+                    bbo,
+                    max_missing_fraction=limits.max_unquoted_coin_fraction,
+                    book_tops=book_tops,
+                    blocked_coins=limits.blocked_coins,
+                )
+                if sa_skipped:
+                    skipped_unquoted = sorted(set(skipped_unquoted) | set(sa_skipped))
+            def _scale_sa_pairs_to_final(
+                pairs: list[dict[str, float]],
+                sa_pre: dict[str, float],
+                sa_post: dict[str, float],
+                comb_pre: dict[str, float] | None = None,
+                comb_post: dict[str, float] | None = None,
+            ) -> list[dict[str, float]]:
+                leg_counts: dict[str, int] = {}
+                for pw in pairs:
+                    for c in pw:
+                        leg_counts[c] = leg_counts.get(c, 0) + 1
+
+                def _pair_ratio(
+                    pw: dict[str, float],
+                    pre_map: dict[str, float],
+                    post_map: dict[str, float],
+                    *,
+                    prefer_unique: bool,
+                ) -> float | None:
+                    unique_ratios: list[float] = []
+                    all_ratios: list[float] = []
+                    for c in pw:
+                        pre_v = pre_map.get(c)
+                        if pre_v is None or abs(pre_v) <= 1e-9:
+                            continue
+                        post_v = post_map.get(c, 0.0)
+                        ratio = 0.0 if abs(post_v) <= 1e-9 else max(0.0, post_v / pre_v)
+                        all_ratios.append(ratio)
+                        if leg_counts.get(c, 0) == 1:
+                            unique_ratios.append(ratio)
+                    chosen = unique_ratios if (prefer_unique and unique_ratios) else all_ratios
+                    return min(chosen) if chosen else None
+
+                comb_global_scale = 1.0
+                if comb_pre is not None and comb_post is not None:
+                    comb_gross_pre = sum(abs(v) for v in comb_pre.values())
+                    comb_gross_post = sum(abs(v) for v in comb_post.values())
+                    if comb_gross_pre > 1e-9 and comb_gross_post < comb_gross_pre:
+                        comb_global_scale = max(0.0, comb_gross_post / comb_gross_pre)
+
+                out_pairs: list[dict[str, float]] = []
+                for pw in pairs:
+                    sa_scale = _pair_ratio(pw, sa_pre, sa_post, prefer_unique=True)
+                    if sa_scale is None:
+                        sa_scale = 1.0
+                    comb_scale = 1.0
+                    if comb_pre is not None and comb_post is not None:
+                        c_ratio = _pair_ratio(pw, comb_pre, comb_post, prefer_unique=False)
+                        comb_scale = c_ratio if c_ratio is not None else comb_global_scale
+                    pair_scale = sa_scale * comb_scale
+                    if pair_scale <= 1e-9:
+                        continue
+                    scaled_p = {
+                        c: round(float(w) * pair_scale, 6)
+                        for c, w in pw.items()
+                        if abs(float(w) * pair_scale) >= 1e-4
+                    }
+                    if len(scaled_p) == len(pw):
+                        out_pairs.append(scaled_p)
+
+                if out_pairs:
+                    for c, target_w in sa_post.items():
+                        if leg_counts.get(c, 0) <= 1:
+                            continue
+                        pair_indices = [
+                            idx
+                            for idx, pw in enumerate(out_pairs)
+                            if c in pw and pw[c] * target_w > 0.0
+                        ]
+                        if not pair_indices:
+                            continue
+                        net_sum = sum(pw.get(c, 0.0) for pw in out_pairs)
+                        if net_sum * target_w > 0.0 and abs(net_sum) > abs(target_w) + 1e-4:
+                            cap_factor = abs(target_w) / abs(net_sum)
+                            if 0.0 <= cap_factor < 1.0 - 1e-6:
+                                for idx in pair_indices:
+                                    out_pairs[idx] = {
+                                        k: round(v * cap_factor, 6)
+                                        for k, v in out_pairs[idx].items()
+                                        if abs(v * cap_factor) >= 1e-4
+                                    }
+                    out_pairs = [pw for pw in out_pairs if len(pw) >= 2]
+                return out_pairs
+
             if neutralize_net:
                 orphan_net_w = 0.0
                 orphan_gross_w = 0.0
@@ -455,20 +826,52 @@ def main(
                         ntl = float(account.position_notional_usd.get(c, 0.0) or 0.0)
                         if c not in bbo:
                             kept = residual_ntl.get(c, ntl)
-                            orphan_net_w += kept / perp_eq
+                            if not (is_composite_sp_sa and c in sp_component_weights):
+                                orphan_net_w += kept / perp_eq
                             orphan_gross_w += abs(kept) / perp_eq
                         elif c in foreign_coin_set:
                             # MM inventory stays on the book: reserve its gross, leave its net to the MM.
                             orphan_gross_w += abs(ntl) / perp_eq
                 rem_gross = max(0.0, min(0.90, limits.max_gross_leverage) - orphan_gross_w)
-                valid_targets = ex.neutralize_target_weights(
-                    valid_targets,
-                    max_gross=rem_gross,
-                    max_single_coin_weight=limits.max_single_coin_weight,
-                    max_alt_coin_weight=limits.max_alt_coin_weight,
-                    fixed_net_weight=orphan_net_w,
+                if eff_src == "spot_perp":
+                    valid_targets = _apply_target_caps_and_gross(valid_targets, limits, max_gross=rem_gross)
+                elif is_composite_sp_sa:
+                    sa_rem_gross = max(0.0, rem_gross - sum(abs(w) for w in sp_filtered.values()))
+                    sa_neutral = ex.neutralize_target_weights(
+                        sa_filtered,
+                        max_gross=sa_rem_gross,
+                        max_single_coin_weight=limits.max_single_coin_weight,
+                        max_alt_coin_weight=limits.max_alt_coin_weight,
+                        fixed_net_weight=orphan_net_w,
+                    )
+                    comb_valid = dict(sp_filtered)
+                    for c, w in sa_neutral.items():
+                        comb_valid[c] = comb_valid.get(c, 0.0) + w
+                    valid_targets = _apply_target_caps_and_gross(comb_valid, limits, max_gross=rem_gross)
+                    sa_final_pairs = _scale_sa_pairs_to_final(
+                        sa_valid_pairs, sa_filtered, sa_neutral, comb_valid, valid_targets
+                    )
+                else:
+                    sa_pre_neutral = dict(valid_targets)
+                    valid_targets = ex.neutralize_target_weights(
+                        valid_targets,
+                        max_gross=rem_gross,
+                        max_single_coin_weight=limits.max_single_coin_weight,
+                        max_alt_coin_weight=limits.max_alt_coin_weight,
+                        fixed_net_weight=orphan_net_w,
+                    )
+                    if uses_stat_arb:
+                        sa_final_pairs = _scale_sa_pairs_to_final(sa_valid_pairs, sa_pre_neutral, valid_targets)
+            elif is_composite_sp_sa:
+                comb_valid = dict(sp_filtered)
+                for c, w in sa_filtered.items():
+                    comb_valid[c] = comb_valid.get(c, 0.0) + w
+                valid_targets = _apply_target_caps_and_gross(comb_valid, limits, max_gross=base_max_gross)
+                sa_final_pairs = _scale_sa_pairs_to_final(
+                    sa_valid_pairs, sa_filtered, sa_filtered, comb_valid, valid_targets
                 )
-        funding_apr_by_coin = ex.fetch_testnet_funding_apr(client)
+            elif uses_stat_arb:
+                sa_final_pairs = _scale_sa_pairs_to_final(sa_valid_pairs, sa_component_weights, valid_targets)
 
     adapter: ex.ExchangeAdapter
     if execute_testnet:
@@ -527,8 +930,9 @@ def main(
                 ex.save_high_water_mark(
                     hwm_state, hwm, net_external_flow_usd=cur_net_flow, last_equity_usd=oracle_eq
                 )
-    eff_audit_log = audit_log if audit_log is not None else ((hwm_state.parent / "hl_testnet_audit.jsonl") if execute_testnet else None)
-    h6_blocked = _load_h6_stressed_coins(onchain_events_json)
+    exec_kwargs: dict[str, object] = {}
+    if stop_loss_cooldowns_path is not None:
+        exec_kwargs["stop_loss_cooldowns_path"] = eff_sl_cooldowns_path
     result = ex.execute_rebalance_cycle(
         account,
         valid_targets,
@@ -548,19 +952,22 @@ def main(
         oracle_equity_usd=oracle_eq,
         capital_base_usd=capital_base,
         book_depth_usd=book_depth_usd,
-        blocked_entry_coins=h6_blocked,
+        blocked_entry_coins=h6_blocked | liq_blocked,
         asset_ctxs=asset_ctxs,
+        pair_groups=sa_final_pairs if uses_stat_arb else None,
+        **exec_kwargs,
     )
     leg_reconciliation: dict[str, object] | None = None
-    has_paired_targets = any(w > 1e-9 for w in valid_targets.values()) and any(
-        w < -1e-9 for w in valid_targets.values()
+    post_sl_targets = result.get("target_weights") if isinstance(result.get("target_weights"), dict) else valid_targets
+    has_paired_targets = any(w > 1e-9 for w in post_sl_targets.values()) and any(
+        w < -1e-9 for w in post_sl_targets.values()
     )
     if execute_testnet and account_addr and result.get("placed_count", 0) > 0 and has_paired_targets:
         with httpx.Client(timeout=15.0) as leg_client:
             leg_reconciliation = ex.reconcile_unhedged_leg_imbalance(
                 adapter,
                 meta,
-                valid_targets,
+                post_sl_targets,
                 fetch_account_fn=lambda: ex.fetch_testnet_account(leg_client, account_addr),
                 fetch_bbo_fn=lambda cs: ex.two_sided_bbo(ex.fetch_testnet_book_tops(leg_client, cs)),
                 fetch_reference_px_fn=lambda: {

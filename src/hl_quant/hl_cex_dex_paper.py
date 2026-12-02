@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
+import statistics
 import time
 from typing import Any
 
@@ -35,11 +36,38 @@ VENUE_DISPLAY: dict[str, str] = {
 
 
 def _f(v: object, default: float = 0.0) -> float:
+    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
     try:
         x = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
+
+
+def _opt_f(v: object) -> float | None:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return None
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _int_safe(v: object, default: int = 0) -> int:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(x):
+        return default
+    try:
+        return int(x)
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -72,16 +100,23 @@ class CexDexPaperConfig:
     max_single_cex_venue_share: float = 0.25  # Velox-style <= 25% equity on any single CEX
     min_cash_buffer_share: float = 0.10
     min_day_vol_usd: float = 2_000_000.0
-    entry_apr_pct: float = 12.0
-    exit_apr_pct: float = 3.5
-    hard_flip_apr_pct: float = -10.0
-    emergency_flip_apr_pct: float = -35.0
-    hard_flip_confirm_ticks: int = 1
+    entry_apr_pct: float = 22.0
+    exit_apr_pct: float = -5.0
+    hard_flip_apr_pct: float = -20.0
+    emergency_flip_apr_pct: float = -50.0
+    hard_flip_confirm_ticks: int = 2
+    ewma_exit_apr_pct: float = -18.0
+    exit_ewma_half_life_hours: float = 8.0
+    exit_review_window_hours: float = 12.0
+    exit_cost_bleed_ratio: float = 1.0
+    require_cost_or_ewma_for_soft_exit: bool = True
     exit_confirm_ticks: int = 1
     min_persistence_ticks: int = 2
     min_streak_spacing_hours: float = 3.5
     min_hold_hours_before_soft_exit: float = 8.0
-    max_payback_hours: float = 0.0  # > 0 rejects entries whose round-trip fee payback exceeds N hours
+    max_payback_hours: float | None = None  # None -> auto 24h (maker) / 36h (taker); <=0 disables
+    max_payback_hours_maker: float = 24.0
+    max_payback_hours_taker: float = 36.0
     payback_bleed_exit_cost_ratio: float = 0.0  # > 0 suppresses pre-payback negative-APR exits if 8h bleed < ratio * exit_cost
     require_7d_hl_funding_stability: bool = False
     min_7d_hl_same_sign_share_pct: float = 60.0
@@ -91,7 +126,10 @@ class CexDexPaperConfig:
     max_tick_nav_jump_pct: float = 6.0
     max_missing_ticks: int = 3
     use_maker_fees: bool = False
-    use_hl_maker_fee: bool = False  # Passive ALO maker leg on HL + immediate CEX taker hedge
+    use_hl_maker_fee: bool = True  # Passive ALO maker leg on HL + CEX hedge
+    use_passive_alo: bool = True  # F11: route entry & normal exit through Post-Only Maker (ALO)
+    passive_urgency: float = 0.6
+    passive_horizon_sec: float = 30.0
     hl_taker_fee_bps: float = 4.5
     cex_taker_fee_bps: float = 5.0
     hl_maker_fee_bps: float = 1.5
@@ -103,6 +141,9 @@ class CexDexPaperConfig:
     funding_mean_reversion_discount: float = 0.35
     ewma_alpha: float = 0.35
     use_ewma_entry_gate: bool = True
+    min_half_life_to_breakeven_ratio: float = 2.5
+    default_expected_half_life_hours: float = 72.0
+    spread_history_window: int = 48
     min_negative_exit_ticks: int = 2
     switch_uplift_apr_pct: float = 25.0
     switch_max_payback_hours: float = 24.0
@@ -111,18 +152,40 @@ class CexDexPaperConfig:
     min_other_oi_usd: float = 0.0  # Optional OI floor on CEX leg (CLI sets 2_000_000.0)
     enable_adaptive_clip_sizing: bool = False  # Step down L2 clip (0.75/0.50/0.25x) if full slot exceeds slip cap
     min_adaptive_clip_usd: float = 2_000.0
-    idle_cash_lending_apr_pct: float = 0.0  # Tier-0 USDC lending sweep APR on idle free_cash
+    idle_cash_lending_apr_pct: float = 0.0  # Tier-0 USDC lending sweep APR on idle free_cash (CLI sets 5.5)
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
 
     @property
+    def use_alo_maker_active(self) -> bool:
+        return bool(self.use_passive_alo and (self.use_hl_maker_fee or self.use_maker_fees))
+
+    @property
+    def hl_alo_active(self) -> bool:
+        return bool(self.use_passive_alo and self.use_hl_maker_fee)
+
+    @property
+    def cex_alo_active(self) -> bool:
+        return bool(self.use_passive_alo and self.use_maker_fees)
+
+    @property
+    def eff_max_payback_hours(self) -> float:
+        if self.max_payback_hours is not None:
+            return float(self.max_payback_hours)
+        return (
+            float(self.max_payback_hours_maker)
+            if self.use_alo_maker_active
+            else float(self.max_payback_hours_taker)
+        )
+
+    @property
     def one_way_hl_bps(self) -> float:
-        if self.use_maker_fees or self.use_hl_maker_fee:
+        if self.hl_alo_active:
             return self.hl_maker_fee_bps + max(0.0, float(self.maker_subslot_lvr_bps))
         return self.hl_taker_fee_bps
 
     @property
     def one_way_cex_bps(self) -> float:
-        return self.cex_maker_fee_bps if self.use_maker_fees else self.cex_taker_fee_bps
+        return self.cex_maker_fee_bps if self.cex_alo_active else self.cex_taker_fee_bps
 
     @property
     def one_way_total_bps(self) -> float:
@@ -132,35 +195,165 @@ class CexDexPaperConfig:
         return asdict(self)
 
 
+def _sanitize_streak_val(raw_s: object) -> Any:
+    if isinstance(raw_s, dict):
+        return {
+            "n": max(0, _int_safe(raw_s.get("n"), 0)),
+            "first_ms": max(0, _int_safe(raw_s.get("first_ms"), 0)),
+            "last_inc_ms": max(0, _int_safe(raw_s.get("last_inc_ms"), 0)),
+        }
+    return max(0, _int_safe(raw_s, 0))
+
+
+def _sanitize_cex_dex_position(raw_pos: dict[str, Any], cfg: CexDexPaperConfig) -> dict[str, Any]:
+    pos = dict(raw_pos)
+    pos["opened_ms"] = max(0, _int_safe(pos.get("opened_ms"), 0))
+    pos["last_accrual_ms"] = max(0, _int_safe(pos.get("last_accrual_ms"), 0))
+    pos["missing_quote_ticks"] = max(0, _int_safe(pos.get("missing_quote_ticks"), 0))
+    for streak_k in ("missing_streak", "hard_flip_streak", "ewma_exit_streak", "low_apr_streak"):
+        if streak_k in pos:
+            pos[streak_k] = _sanitize_streak_val(pos.get(streak_k))
+    for opt_k in ("limit_px", "entry_hl_limit_px", "entry_cex_limit_px", "entry_alo_fill_prob", "mae_bps", "mfe_bps"):
+        if opt_k in pos:
+            pos[opt_k] = _opt_f(pos.get(opt_k))
+    float_defaults: dict[str, float] = {
+        "hl_sign": -1.0,
+        "leg_notional_usd": cfg.slot_notional_usd,
+        "hl_notional_usd": cfg.slot_notional_usd,
+        "cex_notional_usd": cfg.slot_notional_usd,
+        "hl_margin_usd": 0.0,
+        "cex_margin_usd": 0.0,
+        "margin_locked_usd": 0.0,
+        "per_leg_leverage": cfg.per_leg_leverage,
+        "last_hl_px": 0.0,
+        "last_cex_px": 0.0,
+        "entry_spread_apr_pct": 0.0,
+        "live_spread_apr_pct": 0.0,
+        "ewma_spread_apr_pct": 0.0,
+        "entry_l2_slip_bps": 0.0,
+        "entry_exec_basis_bps": 0.0,
+        "entry_breakeven_hours": 0.0,
+        "entry_expected_half_life_hours": cfg.default_expected_half_life_hours,
+        "entry_hl_to_breakeven_ratio": 0.0,
+        "cum_cost_usd": 0.0,
+        "cum_funding_usd": 0.0,
+        "cum_basis_mtm_usd": 0.0,
+        "net_pnl_usd": 0.0,
+        "hours_held": 0.0,
+        "est_exit_cost_usd": 0.0,
+        "liquidation_net_pnl_usd": 0.0,
+    }
+    for fk, fdef in float_defaults.items():
+        if fk in pos:
+            pos[fk] = _f(pos.get(fk), fdef)
+    for k, v in list(pos.items()):
+        if isinstance(v, float) and not math.isfinite(v):
+            pos[k] = 0.0
+    return pos
+
+
 def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, Any]:
     if state_path.is_file():
-        st = json.loads(state_path.read_text(encoding="utf-8"))
-        st.setdefault("positions", {})
-        st.setdefault("spread_streaks", {})
-        st.setdefault("ewma_apr_by_key", {})
-        st.setdefault("nav_guard_triggers", 0)
-        st.setdefault("nav_guard_triggered", False)
-        st.setdefault("nav_guard_reason", "")
-        st.setdefault("nav_guard_pending_ms", None)
-        st.setdefault("nav_guard_pending_ret_pct", None)
-        st.setdefault("last_clamped_ms", 0)
-        st.setdefault("last_risk_check_ms", 0)
-        st.setdefault("last_idle_accrual_ms", int(st.get("last_tick_ms") or 0))
-        st.setdefault("cum_idle_yield_usd", 0.0)
-        st.setdefault("free_cash_usd", float(st.get("equity_usd", cfg.starting_capital_usd)))
-        st.setdefault("gate_rejections", {})
-        st.setdefault("recent_gate_rejections", [])
-        return st
+        try:
+            st = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            st = None
+        if isinstance(st, dict):
+            start_cap = _f(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+            if start_cap <= 0.0:
+                start_cap = cfg.starting_capital_usd
+            st["starting_capital_usd"] = start_cap
+            st["equity_usd"] = _f(st.get("equity_usd"), start_cap)
+            raw_positions = st.get("positions")
+            st["positions"] = (
+                {
+                    str(c): _sanitize_cex_dex_position(p_v, cfg)
+                    for c, p_v in raw_positions.items()
+                    if isinstance(p_v, dict)
+                }
+                if isinstance(raw_positions, dict)
+                else {}
+            )
+            if not isinstance(st.get("spread_streaks"), dict):
+                st["spread_streaks"] = {}
+            raw_ewma = st.get("ewma_apr_by_key")
+            st["ewma_apr_by_key"] = (
+                {
+                    str(k): _f(v, float("nan"))
+                    for k, v in raw_ewma.items()
+                    if math.isfinite(_f(v, float("nan")))
+                }
+                if isinstance(raw_ewma, dict)
+                else {}
+            )
+            raw_sh = st.get("spread_history_by_key")
+            st["spread_history_by_key"] = (
+                {
+                    str(k): [
+                        [float(t_f), float(a_f)]
+                        for row in v
+                        if isinstance(row, (list, tuple)) and len(row) >= 2
+                        for t_f, a_f in [(_f(row[0], float("nan")), _f(row[1], float("nan")))]
+                        if math.isfinite(t_f) and math.isfinite(a_f)
+                    ]
+                    for k, v in raw_sh.items()
+                    if isinstance(v, list)
+                }
+                if isinstance(raw_sh, dict)
+                else {}
+            )
+            st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
+            st["cum_basis_mtm_usd"] = _f(st.get("cum_basis_mtm_usd"), 0.0)
+            st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
+            st["closed_pairs_count"] = _int_safe(st.get("closed_pairs_count"), 0)
+            st["payback_achieved_count"] = _int_safe(st.get("payback_achieved_count"), 0)
+            st["nav_guard_triggers"] = _int_safe(st.get("nav_guard_triggers"), 0)
+            st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
+            st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
+            ng_pend = _int_safe(st.get("nav_guard_pending_ms"), 0)
+            st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
+            if st.get("nav_guard_pending_ret_pct") is not None:
+                ng_ret = _f(st.get("nav_guard_pending_ret_pct"), float("nan"))
+                st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
+            st["last_tick_ms"] = _int_safe(st.get("last_tick_ms"), 0)
+            st["last_clamped_ms"] = _int_safe(st.get("last_clamped_ms"), 0)
+            st["last_risk_check_ms"] = _int_safe(st.get("last_risk_check_ms"), 0)
+            st["last_idle_accrual_ms"] = _int_safe(st.get("last_idle_accrual_ms"), st["last_tick_ms"])
+            st["cum_idle_yield_usd"] = _f(st.get("cum_idle_yield_usd"), 0.0)
+            st["cum_tier0_lending_yield_usd"] = _f(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
+            st["free_cash_usd"] = _f(st.get("free_cash_usd"), st["equity_usd"])
+            st["margin_buffer_usd"] = _f(st.get("margin_buffer_usd"), 0.0)
+            st["swept_treasury_usd"] = _f(st.get("swept_treasury_usd"), 0.0)
+            st["swept_to_treasury_usd"] = _f(st.get("swept_to_treasury_usd"), 0.0)
+            st["pooled_treasury_usd"] = _f(st.get("pooled_treasury_usd"), 0.0)
+            st.setdefault("in_centralized_treasury", False)
+            st.setdefault("capital_pullback_on_signal", False)
+            st["capital_pulled_back_usd"] = _f(st.get("capital_pulled_back_usd"), 0.0)
+            st["treasury_lending_apr_pct"] = _f(st.get("treasury_lending_apr_pct"), cfg.idle_cash_lending_apr_pct)
+            if not isinstance(st.get("gate_rejections"), dict):
+                st["gate_rejections"] = {}
+            if not isinstance(st.get("recent_gate_rejections"), list):
+                st["recent_gate_rejections"] = []
+            return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
         "equity_usd": cfg.starting_capital_usd,
         "share_price": 1.0,
         "return_pct": 0.0,
-        "free_cash_usd": cfg.starting_capital_usd,
+        "free_cash_usd": 0.0,
+        "margin_buffer_usd": 0.0,
+        "swept_treasury_usd": cfg.starting_capital_usd,
+        "swept_to_treasury_usd": cfg.starting_capital_usd,
+        "pooled_treasury_usd": cfg.starting_capital_usd,
+        "in_centralized_treasury": True,
+        "capital_pullback_on_signal": False,
+        "capital_pulled_back_usd": 0.0,
+        "treasury_lending_apr_pct": cfg.idle_cash_lending_apr_pct,
         "cum_funding_usd": 0.0,
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
         "cum_idle_yield_usd": 0.0,
+        "cum_tier0_lending_yield_usd": 0.0,
         "last_tick_ms": 0,
         "last_risk_check_ms": 0,
         "last_idle_accrual_ms": 0,
@@ -168,6 +361,7 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         "positions": {},
         "spread_streaks": {},
         "ewma_apr_by_key": {},
+        "spread_history_by_key": {},
         "closed_pairs_count": 0,
         "payback_achieved_count": 0,
         "nav_guard_triggers": 0,
@@ -178,6 +372,62 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         "gate_rejections": {},
         "recent_gate_rejections": [],
     }
+
+
+def estimate_carry_half_life_hours(
+    samples: list[list[float]] | list[tuple[float, float]] | None,
+    *,
+    spread_apr: float,
+    ewma_apr: float | None = None,
+    default_half_life_hours: float = 72.0,
+    min_samples: int = 6,
+    explicit_half_life_hours: float | None = None,
+) -> float:
+    """Estimate expected carry spread half-life in hours via AR(1) or cold-start EWMA prior."""
+    if explicit_half_life_hours is not None and math.isfinite(float(explicit_half_life_hours)) and float(explicit_half_life_hours) > 0.0:
+        return float(explicit_half_life_hours)
+    prior = max(1.0, float(default_half_life_hours))
+    clean: list[tuple[float, float]] = []
+    for item in samples or ():
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            raw_ts, raw_apr = item[0], item[1]
+            if raw_ts is None or raw_apr is None or isinstance(raw_ts, bool) or isinstance(raw_apr, bool):
+                continue
+            try:
+                ts_v, apr_v = float(raw_ts), float(raw_apr)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(ts_v) and math.isfinite(apr_v):
+                clean.append((ts_v, apr_v))
+    if len(clean) < max(2, int(min_samples)):
+        if ewma_apr is not None and math.isfinite(float(ewma_apr)) and spread_apr > 1e-6:
+            if float(ewma_apr) < 0.75 * spread_apr:
+                ratio = max(0.15, min(1.0, max(0.0, float(ewma_apr)) / spread_apr))
+                return round(max(4.0, prior * ratio), 3)
+        return round(prior, 3)
+
+    clean.sort(key=lambda kv: kv[0])
+    dts = [(clean[i][0] - clean[i - 1][0]) / 3_600_000.0 for i in range(1, len(clean)) if clean[i][0] > clean[i - 1][0]]
+    dt_h = float(statistics.median(dts)) if dts else 4.0
+    dt_h = max(0.25, dt_h)
+    vals = [v for _, v in clean]
+    mu = sum(vals) / len(vals)
+    var = sum((v - mu) ** 2 for v in vals) / len(vals)
+    std = math.sqrt(max(0.0, var))
+    if var <= 1e-6 or (abs(mu) > 1e-6 and std <= 0.10 * abs(mu) and vals[-1] >= 0.85 * abs(mu)):
+        return round(prior, 3)
+
+    num = sum((vals[i - 1] - mu) * (vals[i] - mu) for i in range(1, len(vals)))
+    den = sum((vals[i - 1] - mu) ** 2 for i in range(1, len(vals)))
+    if den <= 1e-9:
+        return round(prior, 3)
+    phi = num / den
+    if phi >= 0.995:
+        return round(min(240.0, max(prior, dt_h * len(vals))), 3)
+    if phi <= 0.0:
+        return round(max(0.5, dt_h), 3)
+    hl_h = -dt_h * math.log(2.0) / math.log(phi)
+    return round(max(0.5, min(240.0, hl_h)), 3)
 
 
 def _compute_30d_leverage_stats(ticks_path: Path, cur_lev: float, now_ms: int) -> tuple[float, float]:
@@ -234,9 +484,9 @@ def run_cex_dex_paper_tick(
     snap_path = state_dir / "snapshot.json"
     state = _load_or_init_state(state_path, cfg)
 
-    prev_ms = int(state.get("last_tick_ms", 0) or 0)
-    prev_risk_ms = int(state.get("last_risk_check_ms", 0) or 0)
-    last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
+    prev_ms = _int_safe(state.get("last_tick_ms"), 0)
+    prev_risk_ms = _int_safe(state.get("last_risk_check_ms"), 0)
+    last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
     if exit_only:
         same_prev_hour = prev_risk_ms > 0 and (ts_ms <= prev_risk_ms or (ts_ms - prev_risk_ms) < 600_000)
         same_clamped_hour = (
@@ -273,6 +523,8 @@ def run_cex_dex_paper_tick(
     own_client = client is None and (hl_quotes is None or cex_quotes_by_venue is None or book_fetcher is None)
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     try:
+        from hl_quant.hl_autopilot import apply_treasury_auto_sweep_to_state, compute_treasury_auto_sweep
+        from hl_quant.hl_mm_avellaneda_stoikov import compute_passive_execution_quote
         if hl_quotes is None:
             assert http_client is not None
             hl_map = cds.fetch_hyperliquid_quotes(http_client)
@@ -315,6 +567,11 @@ def run_cex_dex_paper_tick(
 
         get_book = book_fetcher or _default_book
 
+        def _split_raw_l2_book(raw_book: Any) -> tuple[Any, Any]:
+            if isinstance(raw_book, (tuple, list)) and len(raw_book) == 2:
+                return raw_book[0], raw_book[1]
+            return [], []
+
         # Build candidate pairs per coin across all CEX venues
         candidates: list[dict[str, Any]] = []
         pair_by_key: dict[tuple[str, str], dict[str, Any]] = {}
@@ -324,6 +581,15 @@ def run_cex_dex_paper_tick(
             for v in CEX_VENUES:
                 cq = (cex_maps.get(v) or {}).get(coin)
                 if cq is None or cq.day_vol_usd < cfg.min_day_vol_usd:
+                    continue
+                if not (
+                    math.isfinite(hl_q.mark_px)
+                    and hl_q.mark_px > 0.0
+                    and math.isfinite(cq.mark_px)
+                    and cq.mark_px > 0.0
+                    and math.isfinite(hl_q.funding_apr_pct)
+                    and math.isfinite(cq.funding_apr_pct)
+                ):
                     continue
                 # Long CEX, Short HL when HL funding > CEX funding; else Short CEX, Long HL
                 diff_apr = hl_q.funding_apr_pct - cq.funding_apr_pct
@@ -353,17 +619,27 @@ def run_cex_dex_paper_tick(
 
         dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
         dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
-        prev_equity = float(state.get("equity_usd", cfg.starting_capital_usd))
-        free_cash_prev = float(state.get("free_cash_usd", prev_equity))
-        free_cash = free_cash_prev
-        last_idle_ms = int(state.get("last_idle_accrual_ms") or prev_ms)
-        idle_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - last_idle_ms) / 3_600_000.0)) if last_idle_ms > 0 else 0.0
-        tick_idle_yield_usd = 0.0
-        if idle_dt_hours > 0.0 and cfg.idle_cash_lending_apr_pct > 0.0 and free_cash > 0.0:
-            tick_idle_yield_usd = free_cash * (cfg.idle_cash_lending_apr_pct / 100.0 / cds.HOURS_PER_YEAR) * idle_dt_hours
-            free_cash = round(free_cash + tick_idle_yield_usd, 4)
+        prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
         positions: dict[str, dict[str, Any]] = state.get("positions") or {}
         positions_backup = {k: dict(v) for k, v in positions.items()}
+        prev_swept = _f(state.get("swept_treasury_usd"), _f(state.get("swept_to_treasury_usd"), 0.0))
+        locked_start = sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+        liquid_cash_prev = max(0.0, prev_equity - locked_start)
+        last_idle_ms = _int_safe(state.get("last_idle_accrual_ms"), prev_ms) or prev_ms
+        idle_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - last_idle_ms) / 3_600_000.0)) if last_idle_ms > 0 else 0.0
+        pre_sweep = compute_treasury_auto_sweep(
+            prev_equity,
+            locked_start,
+            len(positions),
+            margin_buffer_share=cfg.min_cash_buffer_share,
+            prev_swept_treasury_usd=prev_swept,
+            lending_apr_pct=cfg.idle_cash_lending_apr_pct,
+            dt_hours=idle_dt_hours,
+            accrue_yield=(idle_dt_hours > 0.0 and cfg.idle_cash_lending_apr_pct > 0.0),
+        )
+        tick_idle_yield_usd = pre_sweep.tick_idle_yield_usd
+        free_cash_prev = liquid_cash_prev
+        free_cash = round(liquid_cash_prev + tick_idle_yield_usd, 4)
         spread_streaks: dict[str, Any] = state.get("spread_streaks") or {}
         trade_rows: list[dict[str, Any]] = []
 
@@ -382,29 +658,44 @@ def run_cex_dex_paper_tick(
                 continue
             pos["missing_quote_ticks"] = 0
             pos.pop("missing_streak", None)
-            p_start = int(pos.get("last_accrual_ms") or prev_ms)
+            p_start = _int_safe(pos.get("last_accrual_ms"), prev_ms) or prev_ms
             pos_dt_h = max(0.0, min(dt_cap_h, (ts_ms - p_start) / 3_600_000.0)) if p_start > 0 else dt_hours
             pos["last_accrual_ms"] = ts_ms
 
             hl_sign = _f(pos.get("hl_sign"), -1.0)
-            p0_hl = _f(pos.get("last_hl_px"), hl_q.mark_px)
-            p0_cex = _f(pos.get("last_cex_px"), cq.mark_px)
+            p0_hl = _f(pos.get("last_hl_px"), 0.0)
+            p0_cex = _f(pos.get("last_cex_px"), 0.0)
+            cur_hl_px = hl_q.mark_px if (math.isfinite(hl_q.mark_px) and hl_q.mark_px > 0.0) else p0_hl
+            cur_cex_px = cq.mark_px if (math.isfinite(cq.mark_px) and cq.mark_px > 0.0) else p0_cex
+            if cur_hl_px <= 0.0 or cur_cex_px <= 0.0:
+                continue
+            if p0_hl <= 0.0:
+                p0_hl = cur_hl_px
+            if p0_cex <= 0.0:
+                p0_cex = cur_cex_px
             hl_ntl = _f(pos.get("hl_notional_usd"), _f(pos.get("leg_notional_usd")))
             cex_ntl = _f(pos.get("cex_notional_usd"), _f(pos.get("leg_notional_usd")))
-            hl_pnl = hl_sign * hl_ntl * ((hl_q.mark_px - p0_hl) / p0_hl) if p0_hl > 0 else 0.0
-            cex_pnl = (-hl_sign) * cex_ntl * ((cq.mark_px - p0_cex) / p0_cex) if p0_cex > 0 else 0.0
+            hl_pnl = hl_sign * hl_ntl * ((cur_hl_px - p0_hl) / p0_hl) if p0_hl > 0 else 0.0
+            cex_pnl = (-hl_sign) * cex_ntl * ((cur_cex_px - p0_cex) / p0_cex) if p0_cex > 0 else 0.0
             basis_pnl = hl_pnl + cex_pnl
 
-            live_dir_apr = hl_sign * (cq.funding_apr_pct - hl_q.funding_apr_pct)
+            prev_live_dir = _f(pos.get("live_spread_apr_pct"), 0.0)
+            live_dir_apr = (
+                hl_sign * (cq.funding_apr_pct - hl_q.funding_apr_pct)
+                if (math.isfinite(cq.funding_apr_pct) and math.isfinite(hl_q.funding_apr_pct))
+                else prev_live_dir
+            )
             # Note: hl_sign == -1 means short HL (earns +hl_rate) & long CEX (pays +cex_rate)
-            hl_fund_leg = (-hl_sign) * hl_ntl * hl_q.funding_rate_h * pos_dt_h
-            cex_fund_leg = hl_sign * cex_ntl * cq.funding_rate_h * pos_dt_h
+            hl_fund_leg = (-hl_sign) * hl_ntl * _f(hl_q.funding_rate_h, 0.0) * pos_dt_h
+            cex_fund_leg = hl_sign * cex_ntl * _f(cq.funding_rate_h, 0.0) * pos_dt_h
             fund_pnl = hl_fund_leg + cex_fund_leg
+            if not (math.isfinite(basis_pnl) and math.isfinite(fund_pnl)):
+                continue
 
-            pos["last_hl_px"] = hl_q.mark_px
-            pos["last_cex_px"] = cq.mark_px
-            new_hl_ntl = round(max(1.0, hl_ntl * (hl_q.mark_px / p0_hl)) if p0_hl > 0 else hl_ntl, 4)
-            new_cex_ntl = round(max(1.0, cex_ntl * (cq.mark_px / p0_cex)) if p0_cex > 0 else cex_ntl, 4)
+            pos["last_hl_px"] = cur_hl_px
+            pos["last_cex_px"] = cur_cex_px
+            new_hl_ntl = round(max(1.0, hl_ntl * (cur_hl_px / p0_hl)) if p0_hl > 0 else hl_ntl, 4)
+            new_cex_ntl = round(max(1.0, cex_ntl * (cur_cex_px / p0_cex)) if p0_cex > 0 else cex_ntl, 4)
             fallback_pair_m = _f(
                 pos.get("margin_locked_usd"),
                 2.0 * (_f(pos.get("leg_notional_usd"), cfg.slot_notional_usd) / max(cfg.per_leg_leverage, 1.0)),
@@ -417,6 +708,8 @@ def run_cex_dex_paper_tick(
             )
             raw_hl_m = prev_hl_m + hl_pnl + hl_fund_leg
             raw_cex_m = prev_cex_m + cex_pnl + cex_fund_leg
+            if not (math.isfinite(raw_hl_m) and math.isfinite(raw_cex_m)):
+                continue
             leg_mmr = 0.025
             pos["split_margin_leg_liquidated"] = bool(
                 raw_hl_m <= new_hl_ntl * leg_mmr or raw_cex_m <= new_cex_ntl * leg_mmr
@@ -429,13 +722,24 @@ def run_cex_dex_paper_tick(
             pos["cex_margin_usd"] = round(raw_cex_m, 4)
             pos["margin_locked_usd"] = round(raw_hl_m + raw_cex_m, 4)
             pos["hours_held"] = round(_f(pos.get("hours_held")) + pos_dt_h, 2)
-            pos["live_spread_apr_pct"] = round(live_dir_apr, 2)
+            live_dir_r = round(live_dir_apr, 2)
+            pos["live_spread_apr_pct"] = live_dir_r
+            prev_ewma_pos = _f(pos.get("ewma_spread_apr_pct"), _f(pos.get("entry_spread_apr_pct"), live_dir_r))
+            if pos_dt_h > 0.0 and cfg.exit_ewma_half_life_hours > 0.0:
+                w_alpha = 1.0 - math.exp(-math.log(2.0) * pos_dt_h / cfg.exit_ewma_half_life_hours)
+                w_alpha = max(0.05, min(0.95, w_alpha))
+                new_ewma_pos = w_alpha * live_dir_r + (1.0 - w_alpha) * prev_ewma_pos
+            else:
+                new_ewma_pos = prev_ewma_pos
+            pos["ewma_spread_apr_pct"] = round(new_ewma_pos, 4)
             pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
             pos["cum_basis_mtm_usd"] = round(_f(pos.get("cum_basis_mtm_usd")) + basis_pnl, 4)
             pos["net_pnl_usd"] = round(pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - _f(pos.get("cum_cost_usd")), 4)
             leg_ntl_cur = 0.5 * (pos["hl_notional_usd"] + pos["cex_notional_usd"])
             update_position_excursion(pos, notional_usd=leg_ntl_cur, pnl_usd=pos["net_pnl_usd"])
-            est_exit_c = leg_ntl_cur * (cfg.one_way_total_bps + 2.0) / 1e4
+            use_alo_now = cfg.use_alo_maker_active
+            est_exit_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else (1.0 if use_alo_now else 2.0)
+            est_exit_c = leg_ntl_cur * (cfg.one_way_total_bps + est_exit_slip_bps) / 1e4
             pos["est_exit_cost_usd"] = round(est_exit_c, 4)
             pos["payback_achieved"] = bool(
                 (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= (_f(pos.get("cum_cost_usd")) + est_exit_c)
@@ -446,20 +750,26 @@ def run_cex_dex_paper_tick(
         # 2. Bounded NAV Sanity Guard
         raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd
         raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
-        pending_raw = state.get("nav_guard_pending_ms")
-        nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
+        pending_raw = _int_safe(state.get("nav_guard_pending_ms"), 0)
+        nav_guard_pending: int | None = pending_raw if pending_raw > 0 else None
         pending_ret_raw = state.get("nav_guard_pending_ret_pct")
-        nav_guard_pending_ret: float | None = float(pending_ret_raw) if pending_ret_raw is not None else None
+        pending_ret_f = _f(pending_ret_raw, float("nan")) if pending_ret_raw is not None else float("nan")
+        nav_guard_pending_ret: float | None = pending_ret_f if math.isfinite(pending_ret_f) else None
         jump_exceeded = (
             prev_equity > 0
-            and cfg.max_tick_nav_jump_pct > 0.0
-            and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct
+            and (
+                (not math.isfinite(raw_ret_pct))
+                or (cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct)
+            )
         )
         if jump_exceeded and nav_guard_pending is not None and ts_ms - nav_guard_pending >= NAV_GUARD_CONFIRM_MS:
-            confirmed = nav_guard_pending_ret is None or (
-                (raw_ret_pct * nav_guard_pending_ret) > 0.0
-                and abs(raw_ret_pct - nav_guard_pending_ret)
-                <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+            confirmed = math.isfinite(raw_ret_pct) and (
+                nav_guard_pending_ret is None
+                or (
+                    (raw_ret_pct * nav_guard_pending_ret) > 0.0
+                    and abs(raw_ret_pct - nav_guard_pending_ret)
+                    <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+                )
             )
             if confirmed:
                 nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% persisted; accepted"
@@ -468,7 +778,7 @@ def run_cex_dex_paper_tick(
                 nav_guard_pending_ret = None
             else:
                 nav_guard_pending = ts_ms
-                nav_guard_pending_ret = round(raw_ret_pct, 6)
+                nav_guard_pending_ret = round(raw_ret_pct, 6) if math.isfinite(raw_ret_pct) else None
         elif not jump_exceeded:
             nav_guard_pending = None
             nav_guard_pending_ret = None
@@ -476,10 +786,14 @@ def run_cex_dex_paper_tick(
             if nav_guard_pending is None:
                 nav_guard_pending = ts_ms
             if nav_guard_pending_ret is None:
-                nav_guard_pending_ret = round(raw_ret_pct, 6)
+                nav_guard_pending_ret = round(raw_ret_pct, 6) if math.isfinite(raw_ret_pct) else None
             nav_guard_triggered = True
-            nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% exceeded +/-{cfg.max_tick_nav_jump_pct:.1f}% guard"
-            state["nav_guard_triggers"] = int(state.get("nav_guard_triggers", 0)) + 1
+            nav_guard_reason = (
+                "Tick NAV jump non-finite"
+                if not math.isfinite(raw_ret_pct)
+                else f"Tick NAV jump {raw_ret_pct:+.2f}% exceeded +/-{cfg.max_tick_nav_jump_pct:.1f}% guard"
+            )
+            state["nav_guard_triggers"] = _int_safe(state.get("nav_guard_triggers"), 0) + 1
             positions = positions_backup
             free_cash = free_cash_prev
             tick_funding_usd = 0.0
@@ -496,7 +810,89 @@ def run_cex_dex_paper_tick(
             c_pos = positions[close_coin]
             cv = str(c_pos.get("cex_venue") or "")
             leg_ntl = 0.5 * (_f(c_pos.get("hl_notional_usd")) + _f(c_pos.get("cex_notional_usd")))
-            exit_cost = leg_ntl * (cfg.one_way_total_bps + 2.0) / 1e4
+            is_forced_liq = reason == "split_margin_leg_liquidation"
+            use_alo_exit = bool(cfg.use_alo_maker_active and not is_forced_liq)
+            exit_tif = "Alo" if use_alo_exit else "Ioc"
+            exit_hl_limit_px: float | None = None
+            exit_cex_limit_px: float | None = None
+            exit_post_only_safe = False
+            if use_alo_exit:
+                safe_flags: list[bool] = []
+                if cfg.hl_alo_active:
+                    hl_q_exit_mkt = hl_map.get(close_coin)
+                    raw_hl_book_e: Any = None
+                    try:
+                        raw_hl_book_e = get_book("hyperliquid", close_coin)
+                    except Exception:
+                        raw_hl_book_e = None
+                    hl_mid_e = hl_q_exit_mkt.mark_px if hl_q_exit_mkt else _f(c_pos.get("last_hl_px"))
+                    has_nonempty_hl_book = (
+                        raw_hl_book_e is not None
+                        and raw_hl_book_e != ([], [])
+                        and raw_hl_book_e != (None, None)
+                    )
+                    if has_nonempty_hl_book or hl_mid_e > 0.0:
+                        try:
+                            hl_q_exit = compute_passive_execution_quote(
+                                close_coin,
+                                "buy" if _f(c_pos.get("hl_sign"), -1.0) < 0 else "sell",
+                                l2_book=raw_hl_book_e,
+                                mid_px=hl_mid_e if hl_mid_e > 0.0 else None,
+                                notional_usd=leg_ntl,
+                                max_inventory_usd=max(leg_ntl, 10_000.0),
+                                maker_fee_bps=cfg.hl_maker_fee_bps,
+                                urgency=cfg.passive_urgency,
+                                horizon_sec=cfg.passive_horizon_sec,
+                                reduce_only=True,
+                                now_ms=ts_ms,
+                            )
+                            exit_hl_limit_px = hl_q_exit.limit_px
+                            safe_flags.append(bool(hl_q_exit.post_only_safe and hl_q_exit.halt_reason is None))
+                        except ValueError:
+                            safe_flags.append(False)
+                if cfg.cex_alo_active:
+                    cex_q_exit_mkt = (cex_maps.get(cv) or {}).get(close_coin)
+                    raw_cex_book_e: Any = None
+                    cex_raw_sym = str(c_pos.get("cex_raw_symbol") or close_coin)
+                    try:
+                        raw_cex_book_e = get_book(cv, cex_raw_sym, close_coin)
+                    except Exception:
+                        raw_cex_book_e = None
+                    cex_mid_e = cex_q_exit_mkt.mark_px if cex_q_exit_mkt else _f(c_pos.get("last_cex_px"))
+                    has_nonempty_cex_book = (
+                        raw_cex_book_e is not None
+                        and raw_cex_book_e != ([], [])
+                        and raw_cex_book_e != (None, None)
+                    )
+                    if has_nonempty_cex_book or cex_mid_e > 0.0:
+                        try:
+                            cex_q_exit = compute_passive_execution_quote(
+                                close_coin,
+                                "sell" if _f(c_pos.get("hl_sign"), -1.0) < 0 else "buy",
+                                l2_book=raw_cex_book_e,
+                                mid_px=cex_mid_e if cex_mid_e > 0.0 else None,
+                                notional_usd=leg_ntl,
+                                max_inventory_usd=max(leg_ntl, 10_000.0),
+                                maker_fee_bps=cfg.cex_maker_fee_bps,
+                                urgency=cfg.passive_urgency,
+                                horizon_sec=cfg.passive_horizon_sec,
+                                reduce_only=True,
+                                now_ms=ts_ms,
+                            )
+                            exit_cex_limit_px = cex_q_exit.limit_px
+                            safe_flags.append(bool(cex_q_exit.post_only_safe and cex_q_exit.halt_reason is None))
+                        except ValueError:
+                            safe_flags.append(False)
+                exit_post_only_safe = bool(safe_flags) and all(safe_flags)
+                exit_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else 1.0
+                exit_cost = leg_ntl * (cfg.one_way_total_bps + exit_slip_bps) / 1e4
+            else:
+                exit_fee_bps = (
+                    (cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps + cfg.rebalance_drag_bps)
+                    if is_forced_liq
+                    else cfg.one_way_total_bps
+                )
+                exit_cost = leg_ntl * (exit_fee_bps + 2.0) / 1e4
             if reason == "split_margin_leg_liquidation":
                 hl_def = max(0.0, -_f(c_pos.get("hl_margin_usd")))
                 cex_def = max(0.0, -_f(c_pos.get("cex_margin_usd")))
@@ -523,6 +919,11 @@ def run_cex_dex_paper_tick(
                     "action": "CLOSE",
                     "coin": close_coin,
                     "cex_venue": cv,
+                    "execution_tif": exit_tif,
+                    "limit_px": exit_hl_limit_px if exit_hl_limit_px is not None else exit_cex_limit_px,
+                    "exit_hl_limit_px": exit_hl_limit_px,
+                    "exit_cex_limit_px": exit_cex_limit_px,
+                    "post_only_safe": exit_post_only_safe,
                     "notional_usd": round(leg_ntl, 2),
                     "cost_usd": round(exit_cost, 4),
                     "round_trip_cost_usd": round(tot_cost, 4),
@@ -564,11 +965,18 @@ def run_cex_dex_paper_tick(
                             exit_reason = "missing_market"
                 else:
                     live_apr = _f(pos.get("live_spread_apr_pct"))
+                    pos_ewma = _f(pos.get("ewma_spread_apr_pct"), live_apr)
                     hours_held = _f(pos.get("hours_held"))
                     leg_ntl_chk = 0.5 * (_f(pos.get("hl_notional_usd")) + _f(pos.get("cex_notional_usd")))
-                    est_exit_chk = _f(pos.get("est_exit_cost_usd")) or (leg_ntl_chk * (cfg.one_way_total_bps + 2.0) / 1e4)
+                    est_exit_chk = _f(pos.get("est_exit_cost_usd")) or (leg_ntl_chk * (cfg.one_way_total_bps + 1.0) / 1e4)
                     paid_back_now = bool(pos.get("payback_achieved"))
                     bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_apr)) / 100.0) * (8.0 / cds.HOURS_PER_YEAR)
+                    expected_holding_loss_usd = (
+                        leg_ntl_chk
+                        * (max(0.0, -live_apr) / 100.0)
+                        * (max(1.0, float(cfg.exit_review_window_hours)) / cds.HOURS_PER_YEAR)
+                    )
+                    cost_justified = expected_holding_loss_usd > max(0.0, float(cfg.exit_cost_bleed_ratio)) * est_exit_chk
                     payback_lock_ok = paid_back_now or cfg.payback_bleed_exit_cost_ratio <= 0.0
                     bleed_override = (
                         cfg.payback_bleed_exit_cost_ratio > 0.0
@@ -577,37 +985,62 @@ def run_cex_dex_paper_tick(
                     )
                     if live_apr <= cfg.emergency_flip_apr_pct:
                         exit_reason = f"hard_flip({live_apr:+.1f}%)"
-                    elif live_apr <= cfg.hard_flip_apr_pct:
-                        pos["hard_flip_streak"] = advance_streak(
-                            pos.get("hard_flip_streak"),
-                            qualifies=True,
-                            now_ms=ts_ms,
-                            min_spacing_hours=cfg.min_streak_spacing_hours,
-                        )
-                        if streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks):
-                            exit_reason = f"hard_flip({live_apr:+.1f}%)"
-                    elif live_apr < cfg.exit_apr_pct:
-                        pos.pop("hard_flip_streak", None)
-                        if not defer_soft_cex_exit:
-                            pos["low_apr_streak"] = advance_streak(
-                                pos.get("low_apr_streak"),
+                    else:
+                        if live_apr <= cfg.hard_flip_apr_pct:
+                            pos["hard_flip_streak"] = advance_streak(
+                                pos.get("hard_flip_streak"),
                                 qualifies=True,
                                 now_ms=ts_ms,
                                 min_spacing_hours=cfg.min_streak_spacing_hours,
                             )
-                            req_low_ticks = (
-                                max(1, cfg.exit_confirm_ticks, cfg.min_negative_exit_ticks)
-                                if cfg.exit_apr_pct <= 0.0
-                                else max(1, cfg.exit_confirm_ticks)
-                            )
-                            if streak_count(pos["low_apr_streak"]) >= req_low_ticks and (
-                                (payback_lock_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
-                                or bleed_override
-                            ):
-                                exit_reason = f"carry_decay({live_apr:+.1f}%)"
-                    else:
-                        pos.pop("hard_flip_streak", None)
-                        pos.pop("low_apr_streak", None)
+                            if streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks):
+                                exit_reason = f"hard_flip({live_apr:+.1f}%)"
+                        else:
+                            pos.pop("hard_flip_streak", None)
+
+                        if not exit_reason:
+                            if pos_ewma <= cfg.ewma_exit_apr_pct:
+                                if not defer_soft_cex_exit:
+                                    pos["ewma_exit_streak"] = advance_streak(
+                                        pos.get("ewma_exit_streak"),
+                                        qualifies=True,
+                                        now_ms=ts_ms,
+                                        min_spacing_hours=cfg.min_streak_spacing_hours,
+                                    )
+                                    if streak_count(pos["ewma_exit_streak"]) >= max(1, cfg.exit_confirm_ticks) and (
+                                        hours_held >= cfg.min_hold_hours_before_soft_exit or cost_justified or paid_back_now
+                                    ):
+                                        exit_reason = f"carry_decay({live_apr:+.1f}%)"
+                            elif live_apr < cfg.exit_apr_pct:
+                                pos.pop("ewma_exit_streak", None)
+                                if not defer_soft_cex_exit:
+                                    pos["low_apr_streak"] = advance_streak(
+                                        pos.get("low_apr_streak"),
+                                        qualifies=True,
+                                        now_ms=ts_ms,
+                                        min_spacing_hours=cfg.min_streak_spacing_hours,
+                                    )
+                                    req_low_ticks = (
+                                        max(1, cfg.exit_confirm_ticks, cfg.min_negative_exit_ticks)
+                                        if cfg.exit_apr_pct <= 0.0
+                                        else max(1, cfg.exit_confirm_ticks)
+                                    )
+                                    confirm_ok = streak_count(pos["low_apr_streak"]) >= req_low_ticks
+                                    if cfg.require_cost_or_ewma_for_soft_exit:
+                                        if confirm_ok and cost_justified and (
+                                            (payback_lock_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
+                                            or bleed_override
+                                        ):
+                                            exit_reason = f"carry_decay({live_apr:+.1f}%)"
+                                    else:
+                                        if confirm_ok and (
+                                            (payback_lock_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
+                                            or bleed_override
+                                        ):
+                                            exit_reason = f"carry_decay({live_apr:+.1f}%)"
+                            else:
+                                pos.pop("ewma_exit_streak", None)
+                                pos.pop("low_apr_streak", None)
 
                 if exit_reason:
                     _close_cex_position(coin, exit_reason)
@@ -671,15 +1104,31 @@ def run_cex_dex_paper_tick(
 
         # 4. Update persistence streaks & open new entries respecting <=25% single CEX cap
         ewma_apr_by_key: dict[str, float] = dict(state.get("ewma_apr_by_key") or {})
+        spread_hist_by_key: dict[str, list[list[float]]] = {
+            str(k): [[float(pt_row[0]), float(pt_row[1])] for pt_row in (v or []) if isinstance(pt_row, (list, tuple)) and len(pt_row) >= 2]
+            for k, v in (state.get("spread_history_by_key") or {}).items()
+        }
+        hist_win = max(6, int(cfg.spread_history_window))
+        min_hist_spacing_ms = int(max(0.0, float(cfg.min_streak_spacing_hours)) * 3_600_000)
+        opened_coins_this_tick: list[str] = []
         if not nav_guard_triggered:
             alpha = max(0.05, min(1.0, float(cfg.ewma_alpha)))
             qual_keys: set[str] = set()
             for r in candidates:
                 s_key = f"{r['coin']}@{r['cex_venue']}:{'short_hl' if r['short_hl'] else 'long_hl'}"
                 live_r_apr = float(r["spread_apr_pct"])
+                if not math.isfinite(live_r_apr):
+                    continue
                 prev_e = ewma_apr_by_key.get(s_key)
                 ewma_v = live_r_apr if prev_e is None else (alpha * live_r_apr + (1.0 - alpha) * float(prev_e))
                 ewma_apr_by_key[s_key] = round(ewma_v, 4)
+
+                s_hist = spread_hist_by_key.setdefault(s_key, [])
+                if not s_hist or (ts_ms - int(s_hist[-1][0])) >= max(1, min_hist_spacing_ms):
+                    s_hist.append([float(ts_ms), round(live_r_apr, 4)])
+                    if len(s_hist) > hist_win:
+                        del s_hist[:-hist_win]
+
                 eff_gate_apr = ewma_v if cfg.use_ewma_entry_gate else live_r_apr
                 if live_r_apr >= cfg.entry_apr_pct and eff_gate_apr >= cfg.entry_apr_pct:
                     qual_keys.add(s_key)
@@ -720,6 +1169,8 @@ def run_cex_dex_paper_tick(
                         continue
                 s_key = f"{coin}@{v}:{'short_hl' if r['short_hl'] else 'long_hl'}"
                 apr_cand = float(r["spread_apr_pct"])
+                if apr_cand < cfg.entry_apr_pct:
+                    continue
                 ewma_apr = float(ewma_apr_by_key.get(s_key, apr_cand))
                 if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{cfg.entry_apr_pct:.1f}%")
@@ -738,15 +1189,24 @@ def run_cex_dex_paper_tick(
 
                 need_switch = len(positions) >= cfg.max_slots
                 try:
-                    hb, ha = get_book("hyperliquid", coin)
-                    cb, ca = get_book(v, r["cex_raw_symbol"], coin)
+                    raw_hl_book = get_book("hyperliquid", coin)
+                    raw_cex_book = get_book(v, r["cex_raw_symbol"], coin)
                 except Exception:
                     continue
+                hb, ha = _split_raw_l2_book(raw_hl_book)
+                cb, ca = _split_raw_l2_book(raw_cex_book)
                 eff_clip_usd = cfg.slot_notional_usd
                 exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                     hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=eff_clip_usd
                 )
-                if (l2_slip is None or not full_ok or l2_slip > cfg.max_l2_slip_bps) and cfg.enable_adaptive_clip_sizing:
+                if (
+                    l2_slip is None
+                    or exec_basis is None
+                    or (not full_ok)
+                    or (not math.isfinite(l2_slip))
+                    or (not math.isfinite(exec_basis))
+                    or l2_slip > cfg.max_l2_slip_bps
+                ) and cfg.enable_adaptive_clip_sizing:
                     for scale in (0.75, 0.50, 0.25):
                         cand_clip = round(cfg.slot_notional_usd * scale, 2)
                         if cand_clip < cfg.min_adaptive_clip_usd:
@@ -754,24 +1214,86 @@ def run_cex_dex_paper_tick(
                         cand_exec, cand_slip, cand_ok = cds.compute_executable_cross_dex_entry_bps(
                             hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_clip
                         )
-                        if cand_ok and cand_slip is not None and cand_slip <= cfg.max_l2_slip_bps:
+                        if (
+                            cand_ok
+                            and cand_slip is not None
+                            and cand_exec is not None
+                            and math.isfinite(cand_slip)
+                            and math.isfinite(cand_exec)
+                            and cand_slip <= cfg.max_l2_slip_bps
+                        ):
                             eff_clip_usd = cand_clip
                             exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok
                             break
+                use_alo_entry = cfg.use_alo_maker_active
+                hl_q_alo_pre: Any = None
+                cex_q_alo_pre: Any = None
+                if use_alo_entry and (
+                    (not full_ok)
+                    or l2_slip is None
+                    or exec_basis is None
+                    or (not math.isfinite(l2_slip))
+                    or (not math.isfinite(exec_basis))
+                ):
+                    if cfg.hl_alo_active:
+                        hl_q_alo_pre = compute_passive_execution_quote(
+                            coin,
+                            "sell" if bool(r["short_hl"]) else "buy",
+                            l2_book=raw_hl_book,
+                            mid_px=r["hl_mark_px"],
+                            notional_usd=eff_clip_usd,
+                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
+                            maker_fee_bps=cfg.hl_maker_fee_bps,
+                            urgency=cfg.passive_urgency,
+                            horizon_sec=cfg.passive_horizon_sec,
+                            reduce_only=False,
+                            now_ms=ts_ms,
+                        )
+                        if (not hl_q_alo_pre.post_only_safe) or hl_q_alo_pre.halt_reason is not None:
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"hl={hl_q_alo_pre.post_only_safe}/{hl_q_alo_pre.halt_reason}")
+                            continue
+                    if cfg.cex_alo_active:
+                        cex_q_alo_pre = compute_passive_execution_quote(
+                            coin,
+                            "buy" if bool(r["short_hl"]) else "sell",
+                            l2_book=raw_cex_book,
+                            mid_px=r["cex_mark_px"],
+                            notional_usd=eff_clip_usd,
+                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
+                            maker_fee_bps=cfg.cex_maker_fee_bps,
+                            urgency=cfg.passive_urgency,
+                            horizon_sec=cfg.passive_horizon_sec,
+                            reduce_only=False,
+                            now_ms=ts_ms,
+                        )
+                        if (not cex_q_alo_pre.post_only_safe) or cex_q_alo_pre.halt_reason is not None:
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"cex={cex_q_alo_pre.post_only_safe}/{cex_q_alo_pre.halt_reason}")
+                            continue
                 book_mid_basis = cds.compute_book_mid_basis_bps(hb, ha, cb, ca, short_hl=bool(r["short_hl"]))
                 mark_basis = (
                     (r["hl_mark_px"] - r["cex_mark_px"]) / r["cex_mark_px"] * 1e4
                     if r["short_hl"]
                     else (r["cex_mark_px"] - r["hl_mark_px"]) / r["hl_mark_px"] * 1e4
                 )
-                if l2_slip is None or not full_ok or l2_slip > cfg.max_l2_slip_bps:
+                if (
+                    l2_slip is None
+                    or exec_basis is None
+                    or (not full_ok)
+                    or (not math.isfinite(l2_slip))
+                    or (not math.isfinite(exec_basis))
+                    or l2_slip > cfg.max_l2_slip_bps
+                ):
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="l2_slippage", detail=f"l2_slip={l2_slip}")
                     continue
-                if exec_basis is not None and exec_basis < cfg.min_exec_basis_bps:
+                if exec_basis < cfg.min_exec_basis_bps:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"exec_basis={exec_basis:.2f}bps")
                     continue
-                if book_mid_basis is not None and abs(book_mid_basis - mark_basis) > cfg.max_book_mark_divergence_bps:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="book_mark_div", detail=f"div={abs(book_mid_basis - mark_basis):.1f}bps")
+                if (
+                    book_mid_basis is None
+                    or (not math.isfinite(book_mid_basis))
+                    or abs(book_mid_basis - mark_basis) > cfg.max_book_mark_divergence_bps
+                ):
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="book_mark_div", detail=f"div={abs((book_mid_basis or 0.0) - mark_basis):.1f}bps")
                     continue
 
                 leg_margin = eff_clip_usd / max(cfg.per_leg_leverage, 1.0)
@@ -785,24 +1307,98 @@ def run_cex_dex_paper_tick(
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail=f"venue_cap:{v}")
                         continue
 
-                disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
-                if cfg.max_payback_hours > 0.0:
-                    if cfg.credit_entry_basis_in_breakeven:
-                        rt_cost_bps = 2.0 * cfg.one_way_total_bps + l2_slip + 2.0
-                        eff_basis_credit = min(
-                            max(0.5 * float(exec_basis or 0.0) if (exec_basis or 0.0) > 0 else float(exec_basis or 0.0), -50.0),
-                            cfg.one_way_total_bps,
+                entry_tif = "Alo" if use_alo_entry else "Ioc"
+                entry_hl_limit_px: float | None = None
+                entry_cex_limit_px: float | None = None
+                entry_alo_post_only_safe = False
+                entry_alo_fill_prob: float | None = None
+                if use_alo_entry:
+                    safe_entry_flags: list[bool] = []
+                    fill_probs: list[float] = []
+                    if cfg.hl_alo_active:
+                        hl_q_alo = hl_q_alo_pre or compute_passive_execution_quote(
+                            coin,
+                            "sell" if bool(r["short_hl"]) else "buy",
+                            l2_book=raw_hl_book,
+                            mid_px=r["hl_mark_px"],
+                            notional_usd=eff_clip_usd,
+                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
+                            maker_fee_bps=cfg.hl_maker_fee_bps,
+                            urgency=cfg.passive_urgency,
+                            horizon_sec=cfg.passive_horizon_sec,
+                            reduce_only=False,
+                            now_ms=ts_ms,
                         )
-                        net_rt_bps = max(1.0, rt_cost_bps - eff_basis_credit)
-                    else:
-                        adverse_basis = min(0.0, float(exec_basis or 0.0))
-                        net_rt_bps = max(1.0, 2.0 * cfg.one_way_total_bps + 2.0 * l2_slip - max(-50.0, adverse_basis))
-                    eff_spread_apr = max(0.0, float(r["spread_apr_pct"]) * (1.0 - disc))
-                    hourly_spread_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
-                    est_payback_h = (net_rt_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else float("inf")
-                    if est_payback_h > cfg.max_payback_hours:
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="payback_gate", detail=f"payback={est_payback_h:.1f}h>{cfg.max_payback_hours:.1f}h")
-                        continue
+                        if (not hl_q_alo.post_only_safe) or hl_q_alo.halt_reason is not None:
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"hl={hl_q_alo.post_only_safe}/{hl_q_alo.halt_reason}")
+                            continue
+                        entry_hl_limit_px = hl_q_alo.limit_px
+                        safe_entry_flags.append(bool(hl_q_alo.post_only_safe))
+                        fill_probs.append(float(hl_q_alo.fill_prob_est))
+                    if cfg.cex_alo_active:
+                        cex_q_alo = cex_q_alo_pre or compute_passive_execution_quote(
+                            coin,
+                            "buy" if bool(r["short_hl"]) else "sell",
+                            l2_book=raw_cex_book,
+                            mid_px=r["cex_mark_px"],
+                            notional_usd=eff_clip_usd,
+                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
+                            maker_fee_bps=cfg.cex_maker_fee_bps,
+                            urgency=cfg.passive_urgency,
+                            horizon_sec=cfg.passive_horizon_sec,
+                            reduce_only=False,
+                            now_ms=ts_ms,
+                        )
+                        if (not cex_q_alo.post_only_safe) or cex_q_alo.halt_reason is not None:
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"cex={cex_q_alo.post_only_safe}/{cex_q_alo.halt_reason}")
+                            continue
+                        entry_cex_limit_px = cex_q_alo.limit_px
+                        safe_entry_flags.append(bool(cex_q_alo.post_only_safe))
+                        fill_probs.append(float(cex_q_alo.fill_prob_est))
+                    entry_alo_post_only_safe = bool(safe_entry_flags) and all(safe_entry_flags)
+                    entry_alo_fill_prob = round(min(fill_probs), 4) if fill_probs else None
+                    exec_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else 0.5 * float(l2_slip)
+                else:
+                    exec_slip_bps = float(l2_slip)
+
+                disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
+                if cfg.credit_entry_basis_in_breakeven:
+                    rt_cost_bps = 2.0 * cfg.one_way_total_bps + exec_slip_bps + (0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else 2.0)
+                    eff_basis_credit = min(
+                        max(0.5 * float(exec_basis or 0.0) if (exec_basis or 0.0) > 0 else float(exec_basis or 0.0), -50.0),
+                        cfg.one_way_total_bps,
+                    )
+                    net_rt_bps = max(1.0, rt_cost_bps - eff_basis_credit)
+                else:
+                    adverse_basis = min(0.0, float(exec_basis or 0.0))
+                    net_rt_bps = max(1.0, 2.0 * cfg.one_way_total_bps + 2.0 * exec_slip_bps - max(-50.0, adverse_basis))
+                eff_spread_apr = max(0.0, float(r["spread_apr_pct"]) * (1.0 - disc))
+                hourly_spread_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
+                est_payback_h = (net_rt_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else float("inf")
+                eff_max_pb = cfg.eff_max_payback_hours
+                if eff_max_pb > 0.0 and est_payback_h > eff_max_pb:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="payback_gate", detail=f"payback={est_payback_h:.1f}h>{eff_max_pb:.1f}h")
+                    continue
+
+                expected_hl_h = estimate_carry_half_life_hours(
+                    spread_hist_by_key.get(s_key) or [],
+                    spread_apr=apr_cand,
+                    ewma_apr=ewma_apr,
+                    default_half_life_hours=cfg.default_expected_half_life_hours,
+                    explicit_half_life_hours=r.get("expected_half_life_hours"),
+                )
+                hl_to_be_ratio = expected_hl_h / max(est_payback_h, 1e-6)
+                if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="half_life_gate",
+                        detail=f"hl={expected_hl_h:.1f}h/be={est_payback_h:.1f}h={hl_to_be_ratio:.2f}<{cfg.min_half_life_to_breakeven_ratio:.2f}",
+                    )
+                    continue
 
                 if cfg.require_7d_hl_funding_stability:
                     short_hl_flag = bool(r["short_hl"])
@@ -880,7 +1476,7 @@ def run_cex_dex_paper_tick(
                         for p in positions.values()
                     )
 
-                entry_cost = eff_clip_usd * (cfg.one_way_total_bps + l2_slip) / 1e4
+                entry_cost = eff_clip_usd * (cfg.one_way_total_bps + exec_slip_bps) / 1e4
                 tick_costs_usd += entry_cost
                 free_cash = round(free_cash - pair_margin - entry_cost, 4)
                 per_cex_locked[v] = per_cex_locked.get(v, 0.0) + leg_margin
@@ -890,6 +1486,12 @@ def run_cex_dex_paper_tick(
                     "cex_raw_symbol": r["cex_raw_symbol"],
                     "direction": r["direction"],
                     "hl_sign": r["hl_sign"],
+                    "execution_tif": entry_tif,
+                    "limit_px": entry_hl_limit_px if entry_hl_limit_px is not None else entry_cex_limit_px,
+                    "entry_hl_limit_px": entry_hl_limit_px,
+                    "entry_cex_limit_px": entry_cex_limit_px,
+                    "post_only_safe": entry_alo_post_only_safe,
+                    "entry_alo_fill_prob": entry_alo_fill_prob,
                     "leg_notional_usd": eff_clip_usd,
                     "hl_notional_usd": eff_clip_usd,
                     "cex_notional_usd": eff_clip_usd,
@@ -901,8 +1503,12 @@ def run_cex_dex_paper_tick(
                     "last_cex_px": r["cex_mark_px"],
                     "entry_spread_apr_pct": r["spread_apr_pct"],
                     "live_spread_apr_pct": r["spread_apr_pct"],
+                    "ewma_spread_apr_pct": round(float(r["spread_apr_pct"]), 4),
                     "entry_l2_slip_bps": round(l2_slip, 2),
                     "entry_exec_basis_bps": round(exec_basis or 0.0, 2),
+                    "entry_breakeven_hours": round(est_payback_h, 1),
+                    "entry_expected_half_life_hours": round(expected_hl_h, 2),
+                    "entry_hl_to_breakeven_ratio": round(hl_to_be_ratio, 3),
                     "cum_cost_usd": round(entry_cost, 4),
                     "cum_funding_usd": 0.0,
                     "cum_basis_mtm_usd": 0.0,
@@ -912,6 +1518,7 @@ def run_cex_dex_paper_tick(
                     "last_accrual_ms": ts_ms,
                     "opened_at_utc": obs_utc,
                 }
+                opened_coins_this_tick.append(coin)
                 trade_rows.append(
                     {
                         "tick_ms": ts_ms,
@@ -919,6 +1526,11 @@ def run_cex_dex_paper_tick(
                         "action": "OPEN",
                         "coin": coin,
                         "cex_venue": v,
+                        "execution_tif": entry_tif,
+                        "limit_px": entry_hl_limit_px if entry_hl_limit_px is not None else entry_cex_limit_px,
+                        "entry_hl_limit_px": entry_hl_limit_px,
+                        "entry_cex_limit_px": entry_cex_limit_px,
+                        "post_only_safe": entry_alo_post_only_safe,
                         "notional_usd": eff_clip_usd,
                         "cost_usd": round(entry_cost, 4),
                         "final_net_pnl_usd": round(-entry_cost, 4),
@@ -929,12 +1541,25 @@ def run_cex_dex_paper_tick(
 
         # 5. Final equity & venue breakdown
         locked_total = sum(_f(p.get("margin_locked_usd")) for p in positions.values())
-        final_equity = round(free_cash + locked_total, 2)
+        raw_final_eq = free_cash + locked_total
+        final_equity = round(raw_final_eq, 4) if math.isfinite(raw_final_eq) else round(prev_equity, 4)
         gross_ntl = sum(_f(p.get("hl_notional_usd")) + _f(p.get("cex_notional_usd")) for p in positions.values())
         gross_lev = round(gross_ntl / max(final_equity, 1.0), 3)
         lev_30d_avg, lev_30d_max = _compute_30d_leverage_stats(ticks_path, gross_lev, ts_ms)
         start_cap = float(state.get("starting_capital_usd", cfg.starting_capital_usd))
         ret_pct = round((final_equity / start_cap - 1.0) * 100.0, 4) if start_cap > 0 else 0.0
+
+        post_sweep = compute_treasury_auto_sweep(
+            final_equity,
+            locked_total,
+            len(positions),
+            margin_buffer_share=cfg.min_cash_buffer_share,
+            prev_swept_treasury_usd=prev_swept,
+            lending_apr_pct=cfg.idle_cash_lending_apr_pct,
+            dt_hours=0.0,
+            accrue_yield=False,
+            signal_triggered=bool(opened_coins_this_tick),
+        )
 
         venue_breakdown: dict[str, float] = {}
         hl_margin_sum = sum(_f(p.get("hl_margin_usd")) for p in positions.values())
@@ -944,19 +1569,19 @@ def run_cex_dex_paper_tick(
             vm = sum(_f(p.get("cex_margin_usd")) for p in positions.values() if p.get("cex_venue") == v)
             if vm > 0:
                 venue_breakdown[VENUE_DISPLAY[v]] = round(vm, 2)
-        if free_cash > 0:
-            venue_breakdown["Cash / USDC"] = round(free_cash, 2)
+        if post_sweep.free_cash_usd > 0:
+            venue_breakdown["Cash / USDC"] = round(post_sweep.free_cash_usd, 2)
+        if post_sweep.swept_treasury_usd > 0:
+            venue_breakdown["HyperEVM Lending (Morpho/Felix)"] = round(post_sweep.swept_treasury_usd, 2)
 
         state.update(
             {
                 "equity_usd": final_equity,
                 "share_price": round(final_equity / start_cap, 6) if start_cap > 0 else 1.0,
                 "return_pct": ret_pct,
-                "free_cash_usd": round(free_cash, 4),
                 "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
                 "cum_basis_mtm_usd": round(_f(state.get("cum_basis_mtm_usd")) + tick_basis_mtm_usd, 4),
                 "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
-                "cum_idle_yield_usd": round(_f(state.get("cum_idle_yield_usd")) + tick_idle_yield_usd, 4),
                 "last_tick_ms": prev_ms if (nav_guard_triggered or exit_only) else ts_ms,
                 "last_risk_check_ms": (prev_risk_ms if nav_guard_triggered else ts_ms) if exit_only else prev_risk_ms,
                 "last_idle_accrual_ms": last_idle_ms if nav_guard_triggered else ts_ms,
@@ -965,6 +1590,7 @@ def run_cex_dex_paper_tick(
                 "positions": positions,
                 "spread_streaks": spread_streaks,
                 "ewma_apr_by_key": ewma_apr_by_key,
+                "spread_history_by_key": spread_hist_by_key,
                 "nav_guard_triggered": nav_guard_triggered,
                 "nav_guard_reason": nav_guard_reason,
                 "nav_guard_pending_ms": nav_guard_pending if nav_guard_triggered else None,
@@ -978,6 +1604,11 @@ def run_cex_dex_paper_tick(
                     "nav_guard_triggered": nav_guard_triggered,
                 },
             }
+        )
+        apply_treasury_auto_sweep_to_state(
+            state,
+            post_sweep,
+            tick_idle_yield_usd=(0.0 if nav_guard_triggered else tick_idle_yield_usd),
         )
 
         _append_parquet(

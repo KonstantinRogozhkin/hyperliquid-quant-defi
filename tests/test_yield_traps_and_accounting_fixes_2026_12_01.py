@@ -164,14 +164,14 @@ def test_cex_dex_7d_stability_runs_with_hl_quotes_and_blocks_adverse_hl_leg(tmp_
         return httpx.Response(200, json=[])
 
     hl_q = {
-        # Adverse HL leg: HL is -40% APR while OKX spiked to -65% APR -> Short HL would pay 40% APR!
-        "XMR": cds.DexMarketQuote("hyperliquid", "XMR", "XMR", 380.0, -40.0 / 100.0 / spa.HOURS_PER_YEAR, -40.0, 20e6, 10e6, 1.0),
-        # Healthy HL leg: HL is +18% APR while OKX is +4% APR -> Short HL receives +18% APR!
-        "ETH": cds.DexMarketQuote("hyperliquid", "ETH", "ETH", 1700.0, 18.0 / 100.0 / spa.HOURS_PER_YEAR, 18.0, 500e6, 200e6, 1.0),
+        # Adverse HL leg: HL is -95% APR while OKX spiked to -205% APR -> Short HL would pay 95% APR!
+        "XMR": cds.DexMarketQuote("hyperliquid", "XMR", "XMR", 380.0, -95.0 / 100.0 / spa.HOURS_PER_YEAR, -95.0, 20e6, 10e6, 1.0),
+        # Healthy HL leg: HL is +105% APR while OKX is +4% APR -> Short HL receives +105% APR!
+        "ETH": cds.DexMarketQuote("hyperliquid", "ETH", "ETH", 1700.0, 105.0 / 100.0 / spa.HOURS_PER_YEAR, 105.0, 500e6, 200e6, 1.0),
     }
     cex_q = {
         "okx": {
-            "XMR": cds.DexMarketQuote("okx", "XMR-USDT-SWAP", "XMR", 380.0, -65.0 / 100.0 / spa.HOURS_PER_YEAR, -65.0, 20e6, 10e6, 1.0),
+            "XMR": cds.DexMarketQuote("okx", "XMR-USDT-SWAP", "XMR", 380.0, -205.0 / 100.0 / spa.HOURS_PER_YEAR, -205.0, 20e6, 10e6, 1.0),
             "ETH": cds.DexMarketQuote("okx", "ETH-USDT-SWAP", "ETH", 1700.0, 4.0 / 100.0 / spa.HOURS_PER_YEAR, 4.0, 500e6, 200e6, 1.0),
         },
         "bybit": {},

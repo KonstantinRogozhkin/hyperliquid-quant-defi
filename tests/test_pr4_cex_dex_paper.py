@@ -81,7 +81,7 @@ def test_cex_live_quote_and_l2_parsers_normalize_8h_funding_and_okx_kilo():
 def test_cex_dex_paper_enforces_25pct_venue_cap_and_cash_conservation(tmp_path: Path):
     # 8 coins all best on OKX, but <= 25% cap ($25k margin on $100k equity, $5k CEX margin/slot -> max 5 slots on OKX)
     coins = ["BTC", "ETH", "SOL", "HYPE", "ARB", "OP", "SUI", "AVAX"]
-    hl_q = {c: _q("hyperliquid", c, c, 100.0, 28.0) for c in coins}
+    hl_q = {c: _q("hyperliquid", c, c, 100.0, 125.0) for c in coins}
     cex_q = {
         "okx": {c: _q("okx", c, f"{c}-USDT-SWAP", 100.0, 2.0) for c in coins},
         "bybit": {},
@@ -145,8 +145,8 @@ def test_cex_dex_risk_monitor_oi_floor_settlement_4h_and_pre_payback_lock(tmp_pa
     t_open = int(datetime(2026, 11, 24, 20, 15, tzinfo=timezone.utc).timestamp() * 1000)
 
     hl_q = {
-        "BTC": _q("hyperliquid", "BTC", "BTC", 100.0, 28.0),
-        "LOWOI": _q("hyperliquid", "LOWOI", "LOWOI", 100.0, 40.0),
+        "BTC": _q("hyperliquid", "BTC", "BTC", 100.0, 125.0),
+        "LOWOI": _q("hyperliquid", "LOWOI", "LOWOI", 100.0, 140.0),
     }
     cex_q = {
         "okx": {

@@ -113,7 +113,7 @@ def test_cex_dex_adaptive_clip_sizing_steps_down_and_scales_margin(tmp_path: Pat
         asks = [(100.01, 45.0), (100.50, 200.0)]
         return bids, asks
 
-    hl_q = {"SOL": _q("hyperliquid", "SOL", "SOL", 30.0)}
+    hl_q = {"SOL": _q("hyperliquid", "SOL", "SOL", 125.0)}
     cex_q = {"okx": {"SOL": _q("okx", "SOL", "SOL-USDT-SWAP", 2.0)}, "bybit": {}, "binance": {}}
     cfg = cxdp.CexDexPaperConfig(
         starting_capital_usd=100_000.0,

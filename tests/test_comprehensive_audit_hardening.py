@@ -56,7 +56,7 @@ def test_cex_dex_no_counterfeit_margin_ratchet_and_split_leg_liquidation(tmp_pat
         state_dir=d,
         cfg=cfg,
         now_ms=t0,
-        hl_quotes={"ETH": _q("hyperliquid", 100.0, 30.0)},
+        hl_quotes={"ETH": _q("hyperliquid", 100.0, 110.0)},
         cex_quotes_by_venue={"okx": {"ETH": _q("okx", 100.0, 2.0)}, "bybit": {}, "binance": {}},
         book_fetcher=lambda _v, _s, _c="": _bk(100.0),
     )

@@ -36,6 +36,8 @@ MIN_SHARPE_DAYS = 14
 
 
 def _f(v: object, default: float = 0.0) -> float:
+    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
     try:
         x = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -757,6 +759,131 @@ def compute_correlation_matrix(
         matrix.append(row)
 
     return {"ids": ids, "matrix": matrix, "overlap_days": max_overlap}
+
+
+def compute_shrunk_correlation_matrix(
+    daily_returns_map: dict[str, pd.Series | dict[str, float] | list[float] | tuple[float, ...] | np.ndarray],
+    *,
+    min_corr_days: int = 7,
+    full_sample_days: int = 21,
+    shrinkage_denom_days: float = 30.0,
+    min_shrinkage_lambda: float = 0.5,
+) -> dict[str, Any]:
+    """Compute regularized shrinkage correlation matrix ``Sigma_shrunk = lambda * I + (1 - lambda) * Sigma_sample``.
+
+    Regimes per pairwise overlapping days ``N``:
+    - ``N < min_corr_days`` (default ``7``): freeze off-diagonal correlations to ``0.0`` (``lambda = 1.0``).
+    - ``min_corr_days <= N < full_sample_days`` (default ``7 <= N < 21``):
+      ``lambda = max(min_shrinkage_lambda, 1.0 - N / shrinkage_denom_days)`` (``max(0.5, 1 - N / 30)``).
+    - ``N >= full_sample_days`` (default ``21``): full sample correlation (``lambda = 0.0``).
+
+    Includes a PSD eigenvalue-clipping safeguard if heterogeneous pairwise overlaps ever yield
+    a non-PSD matrix.
+    """
+    ids = list(daily_returns_map.keys())
+    if not ids:
+        return {
+            "ids": [],
+            "corr_matrix": [],
+            "overlap_matrix": [],
+            "lambda_matrix": [],
+            "global_overlap_days": 0,
+            "global_lambda": 1.0,
+            "min_pair_overlap_days": 0,
+            "max_pair_overlap_days": 0,
+        }
+
+    series_dict: dict[str, pd.Series] = {}
+    for sid in ids:
+        raw_val = daily_returns_map[sid]
+        if isinstance(raw_val, pd.Series):
+            ser = pd.to_numeric(raw_val, errors="coerce")
+        elif isinstance(raw_val, dict):
+            ser = pd.Series({k: _f(v, float("nan")) for k, v in raw_val.items()}, dtype=float)
+        else:
+            ser = pd.to_numeric(pd.Series(list(raw_val), dtype=float), errors="coerce")
+        ser = ser[~ser.index.duplicated(keep="last")]
+        ser = ser.replace([np.inf, -np.inf], np.nan).dropna()
+        series_dict[sid] = ser.astype(float)
+
+    k = len(ids)
+    r_shrunk = np.eye(k, dtype=float)
+    overlap_mat: list[list[int]] = [[0] * k for _ in range(k)]
+    lambda_mat: list[list[float]] = [[0.0] * k for _ in range(k)]
+    for i in range(k):
+        overlap_mat[i][i] = int(len(series_dict[ids[i]]))
+
+    pair_overlaps: list[int] = []
+    denom = max(float(shrinkage_denom_days), 1e-9)
+    for i in range(k):
+        for j in range(i):
+            pair = pd.concat([series_dict[ids[i]], series_dict[ids[j]]], axis=1, sort=False).dropna()
+            n = int(len(pair))
+            overlap_mat[i][j] = n
+            overlap_mat[j][i] = n
+            pair_overlaps.append(n)
+
+            if n < min_corr_days:
+                lam = 1.0
+                rho_shrunk = 0.0
+            else:
+                s1 = pair.iloc[:, 0].to_numpy(dtype=float)
+                s2 = pair.iloc[:, 1].to_numpy(dtype=float)
+                if np.std(s1) <= 1e-12 or np.std(s2) <= 1e-12:
+                    lam = 1.0
+                    rho_shrunk = 0.0
+                else:
+                    rho_sample = float(np.corrcoef(s1, s2)[0, 1])
+                    if not math.isfinite(rho_sample):
+                        lam = 1.0
+                        rho_shrunk = 0.0
+                    else:
+                        rho_sample = float(np.clip(rho_sample, -0.999, 0.999))
+                        if n < full_sample_days:
+                            lam = min(1.0, max(float(min_shrinkage_lambda), 1.0 - float(n) / denom))
+                            rho_shrunk = (1.0 - lam) * rho_sample
+                        else:
+                            lam = 0.0
+                            rho_shrunk = rho_sample
+
+            r_shrunk[i, j] = rho_shrunk
+            r_shrunk[j, i] = rho_shrunk
+            lambda_mat[i][j] = round(lam, 6)
+            lambda_mat[j][i] = round(lam, 6)
+
+    if k >= 2:
+        eigvals, eigvecs = np.linalg.eigh(r_shrunk)
+        if float(np.min(eigvals)) < 1e-8:
+            clipped = np.maximum(eigvals, 1e-6)
+            m_psd = (eigvecs * clipped) @ eigvecs.T
+            m_psd = 0.5 * (m_psd + m_psd.T)
+            d_inv_sqrt = 1.0 / np.sqrt(np.maximum(np.diag(m_psd), 1e-12))
+            r_shrunk = m_psd * np.outer(d_inv_sqrt, d_inv_sqrt)
+            np.fill_diagonal(r_shrunk, 1.0)
+
+    if k == 1:
+        global_overlap_days = int(len(series_dict[ids[0]]))
+    else:
+        joint_df = pd.concat([series_dict[sid] for sid in ids], axis=1).dropna()
+        global_overlap_days = int(len(joint_df))
+
+    if global_overlap_days < min_corr_days:
+        global_lambda = 1.0
+    elif global_overlap_days < full_sample_days:
+        global_lambda = min(1.0, max(float(min_shrinkage_lambda), 1.0 - float(global_overlap_days) / denom))
+    else:
+        global_lambda = 0.0
+
+    return {
+        "ids": ids,
+        "corr_matrix": [[round(float(x), 6) for x in row] for row in r_shrunk],
+        "overlap_matrix": overlap_mat,
+        "lambda_matrix": lambda_mat,
+        "global_overlap_days": global_overlap_days,
+        "global_lambda": round(float(global_lambda), 6),
+        "min_pair_overlap_days": min(pair_overlaps) if pair_overlaps else global_overlap_days,
+        "max_pair_overlap_days": max(pair_overlaps) if pair_overlaps else global_overlap_days,
+    }
 
 
 def compute_ols_market_exposure(

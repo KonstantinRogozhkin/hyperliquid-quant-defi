@@ -306,7 +306,13 @@ def test_h7_m8_autopilot_retries_benchmark_merge_cta_missing_coin_and_zero_pos_g
     sleeves = ap.collect_desk_sleeve_metrics(tmp_path)
     tw = ap.compute_autopilot_target_weights(sleeves, cta_active=True)
     # Active cross_dex sleeve with real positions & high Sharpe is not crushed by 0-position constant HLP sleeve
-    assert tw["cross_dex_paper"] >= tw["spot_perp_paper"]
+    assert tw["cross_dex_paper"] >= 0.35
+    tw_legacy_res = ap.compute_autopilot_target_weights(
+        sleeves,
+        cta_active=True,
+        cfg=ap.AutopilotConfig(target_reserve_weight=0.15, target_hlp_reserve_weight=0.05),
+    )
+    assert tw_legacy_res["cross_dex_paper"] >= tw_legacy_res["spot_perp_paper"]
 
 
 def test_h8_h14_settlement_study_keeps_genuine_squeezes_and_clears_last_attempt(tmp_path: Path, monkeypatch):

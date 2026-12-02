@@ -127,6 +127,8 @@ class Hip3ScannerSnapshot:
 
 
 def _f(v: object, default: float = 0.0) -> float:
+    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
     try:
         x = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -317,7 +319,14 @@ def scan_hip3_cross_builder_arb(
     """Identify same-chain HIP-3 cross-builder funding arbitrage pairs and verify L2 VWAP depth."""
     by_base: dict[str, list[Hip3BuilderMarket]] = {}
     for m in markets:
-        if m.day_vol_usd >= min_leg_vol_usd and m.mark_px > 0:
+        if (
+            m.day_vol_usd >= min_leg_vol_usd
+            and math.isfinite(m.mark_px)
+            and m.mark_px > 0.0
+            and math.isfinite(m.oracle_px)
+            and m.oracle_px > 0.0
+            and math.isfinite(m.funding_apr_pct)
+        ):
             by_base.setdefault(m.base_symbol, []).append(m)
 
     prelim: list[Hip3CrossBuilderOpp] = []
@@ -338,7 +347,13 @@ def scan_hip3_cross_builder_arb(
                 if spread < min_spread_apr_pct:
                     continue
                 mark_basis = (hi.mark_px - lo.mark_px) / lo.mark_px * 1e4
-                ora_div_bps = (abs(hi.oracle_px - lo.oracle_px) / lo.oracle_px * 1e4) if lo.oracle_px > 0 else 0.0
+                ora_valid = (
+                    math.isfinite(hi.oracle_px)
+                    and hi.oracle_px > 0.0
+                    and math.isfinite(lo.oracle_px)
+                    and lo.oracle_px > 0.0
+                )
+                ora_div_bps = (abs(hi.oracle_px - lo.oracle_px) / lo.oracle_px * 1e4) if ora_valid else 0.0
                 rt_maker = round(2.0 * (hi.est_maker_fee_bps + lo.est_maker_fee_bps), 2)
                 rt_taker = round(2.0 * (hi.est_taker_fee_bps + lo.est_taker_fee_bps), 2)
                 locks = [d for d in (hi.growth_mode_lock_days_left, lo.growth_mode_lock_days_left) if d is not None]

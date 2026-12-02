@@ -118,10 +118,15 @@ def main(
         metamodel_state if metamodel_state.is_file() else (hwm_state.parent / "hl_metamodel" / "state.json")
     )
     eff_stat_arb_state = hwm_state.parent / "hl_stat_arb_paper" / "state.json"
-    eff_spot_perp_state = hwm_state.parent / "hl_spot_perp_arb" / "state.json"
+    eff_spot_perp_state = hwm_state.parent / "hl_spot_perp_paper" / "state.json"
     target_weights: dict[str, float] | None = None
     if eff_metamodel_state.is_file() or eff_stat_arb_state.is_file() or eff_spot_perp_state.is_file():
         try:
+            eff_src = ex.resolve_effective_signal_source(
+                eff_metamodel_state,
+                stat_arb_state_json=eff_stat_arb_state,
+                spot_perp_state_json=eff_spot_perp_state,
+            )
             raw_targets = ex.resolve_executor_target_weights(
                 eff_metamodel_state,
                 None,
@@ -129,11 +134,15 @@ def main(
                 spot_perp_state_json=eff_spot_perp_state,
             )
             if raw_targets is not None:
-                raw_targets = {str(c): float(w) for c, w in raw_targets.items() if abs(float(w or 0.0)) >= 1e-4}
-                if meta:
-                    raw_targets = {c: w for c, w in raw_targets.items() if c in meta and not meta[c].only_isolated}
-                if mm_coin_set:
-                    raw_targets = {c: w for c, w in raw_targets.items() if c not in mm_coin_set}
+                def _filter_probe_weights(w_map: dict[str, float]) -> dict[str, float]:
+                    out_w = {str(c): float(w) for c, w in w_map.items() if abs(float(w or 0.0)) >= 1e-4}
+                    if meta:
+                        out_w = {c: w for c, w in out_w.items() if c in meta and not meta[c].only_isolated}
+                    if mm_coin_set:
+                        out_w = {c: w for c, w in out_w.items() if c not in mm_coin_set}
+                    return out_w
+
+                raw_targets = _filter_probe_weights(raw_targets)
                 limits = ex.RiskLimits()
                 perp_eq = ex.effective_perp_equity_usd(account)
                 mm_gross_w = (
@@ -151,12 +160,55 @@ def main(
                     alt_cap = float(raw_alt_env) if raw_alt_env else 0.08
                 except ValueError:
                     alt_cap = 0.08
-                target_weights = ex.neutralize_target_weights(
-                    raw_targets,
-                    max_gross=base_max_gross,
+                cap_limits = ex.RiskLimits(
                     max_single_coin_weight=limits.max_single_coin_weight,
                     max_alt_coin_weight=alt_cap,
                 )
+
+                def _cap_no_neutralize(w_map: dict[str, float], max_gross_val: float) -> dict[str, float]:
+                    capped: dict[str, float] = {}
+                    for c, w in w_map.items():
+                        if not math.isfinite(w) or abs(w) < 1e-4:
+                            continue
+                        cap = cap_limits.coin_weight_cap(c)
+                        capped[c] = math.copysign(min(abs(w), cap), w) if cap > 0.0 else float(w)
+                    gross_val = sum(abs(w) for w in capped.values())
+                    if max_gross_val >= 0.0 and gross_val > max_gross_val + 1e-9 and gross_val > 1e-9:
+                        scale = max_gross_val / gross_val
+                        capped = {c: w * scale for c, w in capped.items()}
+                    return {c: round(w, 6) for c, w in capped.items() if abs(w) >= 1e-4}
+
+                if eff_src == "spot_perp":
+                    target_weights = _cap_no_neutralize(raw_targets, base_max_gross)
+                elif eff_src in {"spot_perp+stat_arb", "stat_arb+spot_perp"}:
+                    sp_w = _filter_probe_weights(
+                        ex.spot_perp_state_to_target_weights(eff_spot_perp_state)
+                        if eff_spot_perp_state.is_file()
+                        else {}
+                    )
+                    sa_w = _filter_probe_weights(
+                        ex.stat_arb_state_to_target_weights(eff_stat_arb_state)
+                        if eff_stat_arb_state.is_file()
+                        else {}
+                    )
+                    sa_budget = max(0.0, base_max_gross - sum(abs(w) for w in sp_w.values()))
+                    sa_neut = ex.neutralize_target_weights(
+                        sa_w,
+                        max_gross=sa_budget,
+                        max_single_coin_weight=limits.max_single_coin_weight,
+                        max_alt_coin_weight=alt_cap,
+                    )
+                    comb = dict(sp_w)
+                    for c, w in sa_neut.items():
+                        comb[c] = comb.get(c, 0.0) + w
+                    target_weights = _cap_no_neutralize(comb, base_max_gross)
+                else:
+                    target_weights = ex.neutralize_target_weights(
+                        raw_targets,
+                        max_gross=base_max_gross,
+                        max_single_coin_weight=limits.max_single_coin_weight,
+                        max_alt_coin_weight=alt_cap,
+                    )
         except Exception:
             target_weights = None
 

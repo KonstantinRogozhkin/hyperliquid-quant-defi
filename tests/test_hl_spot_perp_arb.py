@@ -95,7 +95,9 @@ def test_spot_perp_paper_full_lifecycle_hlp_accrual_and_flip_exit(tmp_path: Path
         entry_apr_pct=8.0,
         exit_apr_pct=2.0,
         hard_flip_apr_pct=-5.0,
+        hard_flip_confirm_ticks=1,
         require_hlp_hurdle=False,  # lifecycle mechanics test; hurdle covered separately
+        require_capital_adjusted_hurdle=False,
     )
 
     def make_markets(btc_px: float, btc_apr: float, paxg_px: float = 3600.0) -> list[dict[str, Any]]:

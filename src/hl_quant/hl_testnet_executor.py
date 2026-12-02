@@ -17,14 +17,17 @@ from datetime import datetime, timezone
 import fcntl
 import html
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Iterable, Iterator, Protocol
+from typing import Any, Callable, Iterable, Iterator, Protocol, Sequence
 
 import httpx
+
+_logger = logging.getLogger(__name__)
 
 TESTNET_API_URL = "https://api.hyperliquid-testnet.xyz"
 TESTNET_INFO_URL = f"{TESTNET_API_URL}/info"
@@ -124,7 +127,9 @@ class RiskLimits:
     min_entry_day_vol_usd: float = 0.0
     min_entry_oi_usd: float = 0.0
     # Per-coin unrealized loss stop-loss as % of account equity (0 disables).
-    max_coin_unrealized_loss_pct_equity: float = 0.0
+    max_coin_unrealized_loss_pct_equity: float = 1.5
+    # Cooldown hours blocking re-entry on a coin after its per-coin stop-loss triggers (0 disables).
+    coin_stop_loss_cooldown_hours: float = 24.0
     # Pre-trade neutrality gate (EXEC-10): max post-trade net delta as % of perp equity.
     max_post_trade_net_delta_pct: float = 10.0
 
@@ -274,21 +279,28 @@ class ExchangeAdapter(Protocol):
 # --------------------------------------------------------------------------- Hyperliquid precision rules
 
 
+_POW10: tuple[float, ...] = (1.0, 10.0, 100.0, 1_000.0, 10_000.0, 100_000.0, 1_000_000.0)
+
+
 def round_hl_price(px: float, sz_decimals: int, *, side: str = "buy") -> float:
     """Round price to Hyperliquid perp precision: <=5 significant figures and <= 6 - szDecimals decimals.
 
     For post-only safety, buys round down (never cross ask) and sells round up (never cross bid).
     """
-    if not math.isfinite(px) or px <= 0:
+    if not math.isfinite(px) or px <= 0.0:
         raise ValueError(f"invalid price {px}")
-    max_dec = max(0, 6 - int(sz_decimals))
-    if px >= 100_000:
+    max_dec = 6 - int(sz_decimals)
+    if max_dec < 0:
+        max_dec = 0
+    if px >= 100_000.0:
         # Integer prices are always allowed regardless of sig figs
         return float(math.floor(px) if side == "buy" else math.ceil(px))
     magnitude = math.floor(math.log10(px))
-    sig_dec = max(0, 4 - magnitude)  # 5 significant digits total
-    decimals = min(max_dec, sig_dec)
-    factor = 10.0**decimals
+    sig_dec = 4 - magnitude  # 5 significant digits total
+    if sig_dec < 0:
+        sig_dec = 0
+    decimals = max_dec if max_dec < sig_dec else sig_dec
+    factor = _POW10[decimals] if decimals <= 6 else 10.0**decimals
     if side == "buy":
         rounded = math.floor(px * factor + 1e-12) / factor
         if rounded <= 0.0:
@@ -299,9 +311,10 @@ def round_hl_price(px: float, sz_decimals: int, *, side: str = "buy") -> float:
 
 def round_hl_size(sz: float, sz_decimals: int) -> float:
     """Round base-asset size down to ``sz_decimals`` decimal places."""
-    if not math.isfinite(sz) or sz <= 0:
+    if not math.isfinite(sz) or sz <= 0.0:
         return 0.0
-    factor = 10.0 ** int(sz_decimals)
+    sz_d = int(sz_decimals)
+    factor = _POW10[sz_d] if 0 <= sz_d <= 6 else 10.0**sz_d
     return math.floor(sz * factor + 1e-12) / factor
 
 
@@ -1042,6 +1055,91 @@ def _collared_reduce_only_px(
     return round_hl_price(raw_px, sz_decimals, side=side)
 
 
+def _passive_alo_limit_px(
+    coin: str,
+    side: str,
+    bid: float,
+    ask: float,
+    spec: AssetSpec,
+    *,
+    notional_usd: float = 0.0,
+    inventory_sz: float = 0.0,
+    reduce_only: bool = False,
+    ref_px: float | None = None,
+    max_collar_pct: float = 3.0,
+    apply_collar: bool = True,
+    l2_book: tuple[list[tuple[float, float]], list[tuple[float, float]]] | None = None,
+    now_ms: int | None = None,
+) -> float | None:
+    """Compute Post-Only ALO limit price via lazy A-S + T-KAN passive execution helper.
+
+    Lazily imports ``compute_passive_execution_quote`` inside the function to prevent a
+    top-level circular import with ``hl_mm_avellaneda_stoikov``.
+    """
+    from hl_quant.hl_mm_avellaneda_stoikov import compute_passive_execution_quote
+
+    if bid is None or ask is None or isinstance(bid, bool) or isinstance(ask, bool):
+        return None
+    try:
+        bid_f = float(bid)
+        ask_f = float(ask)
+    except (TypeError, ValueError):
+        return None
+    safe_ref_px: float | None = None
+    if ref_px is not None and not isinstance(ref_px, bool):
+        try:
+            ref_cand = float(ref_px)
+            if math.isfinite(ref_cand) and ref_cand > 0.0:
+                safe_ref_px = ref_cand
+        except (TypeError, ValueError):
+            safe_ref_px = None
+    mid = 0.5 * (bid_f + ask_f)
+    if (
+        not math.isfinite(bid_f)
+        or not math.isfinite(ask_f)
+        or not math.isfinite(mid)
+        or bid_f <= 0.0
+        or ask_f <= 0.0
+        or bid_f > ask_f
+        or mid <= 0.0
+    ):
+        return None
+    spread_bps = ((ask_f - bid_f) / mid) * 10_000.0
+    if not math.isfinite(spread_bps):
+        return None
+    eff_urgency = 1.0 if spread_bps <= 3.0 else 0.75
+    quote = compute_passive_execution_quote(
+        coin,
+        side,
+        l2_book=l2_book,
+        best_bid=bid_f,
+        best_ask=ask_f,
+        reference_px=safe_ref_px,
+        spec=spec,
+        notional_usd=max(0.0, float(notional_usd)),
+        inventory_sz=float(inventory_sz),
+        urgency=eff_urgency,
+        reduce_only=bool(reduce_only),
+        now_ms=now_ms,
+    )
+    if quote.halt_reason is not None or not quote.post_only_safe or not math.isfinite(quote.limit_px) or quote.limit_px <= 0.0:
+        return None
+    px = float(quote.limit_px)
+    if reduce_only and apply_collar and max_collar_pct > 0.0 and safe_ref_px is not None:
+        collar_frac = max(0.0, float(max_collar_pct) / 100.0)
+        if side == "sell":
+            collared = max(px, safe_ref_px * (1.0 - collar_frac))
+        else:
+            collared = min(px, safe_ref_px * (1.0 + collar_frac))
+        try:
+            px = round_hl_price(collared, spec.sz_decimals, side=side)
+        except ValueError:
+            return None
+        if (side == "buy" and px >= ask_f) or (side == "sell" and px <= bid_f):
+            return None
+    return px
+
+
 def plan_rebalance_orders(
     account: AccountSnapshot,
     target_weights: dict[str, float],
@@ -1076,12 +1174,37 @@ def plan_rebalance_orders(
         if coin not in meta or coin not in bbo:
             continue
         spec = meta[coin]
-        bid, ask, _ = bbo[coin]
+        bbo_entry = bbo[coin]
+        if not isinstance(bbo_entry, (tuple, list)) or len(bbo_entry) != 3:
+            continue
+        raw_bid, raw_ask, _ = bbo_entry
+        if raw_bid is None or raw_ask is None or isinstance(raw_bid, bool) or isinstance(raw_ask, bool):
+            continue
+        try:
+            bid = float(raw_bid)
+            ask = float(raw_ask)
+        except (TypeError, ValueError):
+            continue
         mid = 0.5 * (bid + ask)
-        if mid <= 0:
+        if (
+            not math.isfinite(bid)
+            or not math.isfinite(ask)
+            or not math.isfinite(mid)
+            or bid <= 0.0
+            or ask <= 0.0
+            or bid > ask
+            or mid <= 0.0
+        ):
             continue
         raw_ref = refs.get(coin)
-        coin_ref = float(raw_ref) if raw_ref is not None and math.isfinite(float(raw_ref)) and float(raw_ref) > 0 else None
+        coin_ref: float | None = None
+        if raw_ref is not None and not isinstance(raw_ref, bool):
+            try:
+                ref_f = float(raw_ref)
+                if math.isfinite(ref_f) and ref_f > 0.0:
+                    coin_ref = ref_f
+            except (TypeError, ValueError):
+                coin_ref = None
 
         cur_sz = float(account.positions_sz.get(coin, 0.0))
         target_w = float(target_weights.get(coin, 0.0))
@@ -1093,35 +1216,54 @@ def plan_rebalance_orders(
         # Split sign-flip rebalances into (1) full reduce-only close to 0 + (2) fresh entry from 0.
         if abs(cur_sz) > 1e-12 and abs(target_sz) > 1e-12 and (cur_sz > 0) != (target_sz > 0):
             close_side = "sell" if cur_sz > 0 else "buy"
-            close_px = _collared_reduce_only_px(
+            close_px = _passive_alo_limit_px(
+                coin,
                 close_side,
                 bid,
                 ask,
-                spec.sz_decimals,
+                spec,
+                notional_usd=abs(cur_sz) * mid,
+                inventory_sz=cur_sz,
+                reduce_only=True,
                 ref_px=coin_ref,
                 max_collar_pct=limits.max_exit_oracle_collar_pct,
                 apply_collar=apply_exit_collar,
+                now_ms=ts_ms,
             )
-            close_orders = _emit_sliced_alo_leg(
-                coin,
-                close_side,
-                abs(cur_sz),
-                close_px,
-                spec.sz_decimals,
-                reduce_only=True,
-                is_full_close=True,
-                max_child_usd=limits.max_child_usd,
-                min_order_usd=limits.min_order_usd,
-                ref_px=mid,
-                start_child_index=0,
-            )
-            planned.extend(close_orders)
+            close_orders: list[PlannedOrder] = []
+            if close_px is not None:
+                close_orders = _emit_sliced_alo_leg(
+                    coin,
+                    close_side,
+                    abs(cur_sz),
+                    close_px,
+                    spec.sz_decimals,
+                    reduce_only=True,
+                    is_full_close=True,
+                    max_child_usd=limits.max_child_usd,
+                    min_order_usd=limits.min_order_usd,
+                    ref_px=mid,
+                    start_child_index=0,
+                )
+                planned.extend(close_orders)
 
             open_side = "buy" if target_sz > 0 else "sell"
             if open_side == "buy" and is_pre_settlement_neg_funding_trap(ts_ms, fund_map.get(coin, 0.0), limits):
                 continue
-            open_raw_px = bid if open_side == "buy" else ask
-            open_px = round_hl_price(open_raw_px, spec.sz_decimals, side=open_side)
+            open_px = _passive_alo_limit_px(
+                coin,
+                open_side,
+                bid,
+                ask,
+                spec,
+                notional_usd=abs(target_sz) * mid,
+                inventory_sz=0.0,
+                reduce_only=False,
+                ref_px=coin_ref,
+                now_ms=ts_ms,
+            )
+            if open_px is None:
+                continue
             planned.extend(
                 _emit_sliced_alo_leg(
                     coin,
@@ -1150,19 +1292,22 @@ def plan_rebalance_orders(
         if side == "buy" and not reduce_only and is_pre_settlement_neg_funding_trap(ts_ms, fund_map.get(coin, 0.0), limits):
             # Defer naive pre-:00 long entry on extreme negative funding until after :00 unwind
             continue
-        if reduce_only:
-            limit_px = _collared_reduce_only_px(
-                side,
-                bid,
-                ask,
-                spec.sz_decimals,
-                ref_px=coin_ref,
-                max_collar_pct=limits.max_exit_oracle_collar_pct,
-                apply_collar=apply_exit_collar,
-            )
-        else:
-            raw_px = bid if side == "buy" else ask
-            limit_px = round_hl_price(raw_px, spec.sz_decimals, side=side)
+        limit_px = _passive_alo_limit_px(
+            coin,
+            side,
+            bid,
+            ask,
+            spec,
+            notional_usd=abs(delta_sz) * mid,
+            inventory_sz=cur_sz,
+            reduce_only=reduce_only,
+            ref_px=coin_ref,
+            max_collar_pct=limits.max_exit_oracle_collar_pct,
+            apply_collar=apply_exit_collar,
+            now_ms=ts_ms,
+        )
+        if limit_px is None:
+            continue
         planned.extend(
             _emit_sliced_alo_leg(
                 coin,
@@ -2038,16 +2183,24 @@ def thin_book_blocked_coins(
             if spread_bps > limits.max_entry_spread_bps + 1e-9:
                 out.add(coin)
                 continue
-        if book_depth_usd is not None and coin in book_depth_usd and (
+        if book_depth_usd is not None and (
             limits.min_entry_top5_depth_usd > 0 or limits.min_entry_depth_order_mult > 0
         ):
+            if coin not in book_depth_usd:
+                out.add(coin)
+                continue
             bid_d, ask_d = book_depth_usd[coin]
             ord_ntl = max(0.0, float(order_ntls.get(coin, 0.0) or 0.0))
             req_depth = max(
                 float(limits.min_entry_top5_depth_usd),
                 ord_ntl * max(0.0, float(limits.min_entry_depth_order_mult)),
             )
-            if req_depth > 0 and (bid_d + 1e-9 < req_depth or ask_d + 1e-9 < req_depth):
+            if req_depth > 0 and (
+                not math.isfinite(bid_d)
+                or not math.isfinite(ask_d)
+                or bid_d + 1e-9 < req_depth
+                or ask_d + 1e-9 < req_depth
+            ):
                 out.add(coin)
     return out
 
@@ -2059,7 +2212,7 @@ def toxic_asset_blocked_coins(
     *,
     funding_apr_by_coin: dict[str, float] | None = None,
 ) -> set[str]:
-    """Coins in ``limits.blocked_coins`` or breaching toxic-asset entry thresholds."""
+    """Coins in ``limits.blocked_coins`` or breaching toxic-asset / liquidity entry thresholds."""
     out: set[str] = set()
     coin_list = list(coins)
     blocked_upper = {str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()}
@@ -2086,20 +2239,81 @@ def toxic_asset_blocked_coins(
                 out.add(coin)
                 continue
         if ctx is None:
+            if asset_ctxs is not None and (min_vol > 0.0 or min_oi > 0.0):
+                # Fail-closed when market contexts are supplied (including empty {}) but coin lacks volume/OI telemetry
+                out.add(coin)
             continue
         prem = ctx.get("premium_bps") if isinstance(ctx, dict) else getattr(ctx, "premium_bps", None)
         if max_prem > 0.0 and prem is not None and math.isfinite(float(prem)) and abs(float(prem)) > max_prem:
             out.add(coin)
             continue
         vol = ctx.get("day_ntl_vlm_usd") if isinstance(ctx, dict) else getattr(ctx, "day_ntl_vlm_usd", None)
-        if min_vol > 0.0 and vol is not None and math.isfinite(float(vol)) and float(vol) < min_vol:
-            out.add(coin)
-            continue
+        if min_vol > 0.0:
+            if vol is None or not math.isfinite(float(vol)) or float(vol) < min_vol:
+                out.add(coin)
+                continue
         oi = ctx.get("open_interest_usd") if isinstance(ctx, dict) else getattr(ctx, "open_interest_usd", None)
-        if min_oi > 0.0 and oi is not None and math.isfinite(float(oi)) and float(oi) < min_oi:
-            out.add(coin)
-            continue
+        if min_oi > 0.0:
+            if oi is None or not math.isfinite(float(oi)) or float(oi) < min_oi:
+                out.add(coin)
+                continue
     return out
+
+
+def liquidity_whitelist_blocked_coins(
+    coins: Iterable[str],
+    bbo: dict[str, tuple[float, float, int]],
+    asset_ctxs: dict[str, Any] | None,
+    limits: RiskLimits,
+    *,
+    book_depth_usd: dict[str, BookDepthUSD] | None = None,
+    order_notional_by_coin: dict[str, float] | None = None,
+    funding_apr_by_coin: dict[str, float] | None = None,
+    reference_px: dict[str, float] | None = None,
+) -> set[str]:
+    """Fail-closed liquidity whitelist enforcing 24h volume/OI, top-5 L2 depth, spread, oracle band, and denylist."""
+    coin_set = {str(c) for c in coins if str(c)}
+    scoped_bbo = {c: bbo[c] for c in coin_set if c in bbo}
+    blocked = set(toxic_asset_blocked_coins(coin_set, asset_ctxs, limits, funding_apr_by_coin=funding_apr_by_coin))
+    blocked |= thin_book_blocked_coins(
+        scoped_bbo,
+        limits,
+        book_depth_usd=book_depth_usd,
+        order_notional_by_coin=order_notional_by_coin,
+    )
+    blocked |= oracle_band_blocked_coins(scoped_bbo, reference_px, limits)
+    if book_depth_usd is not None and (
+        limits.min_entry_top5_depth_usd > 0 or limits.min_entry_depth_order_mult > 0
+    ):
+        for c in coin_set:
+            if c not in book_depth_usd:
+                blocked.add(c)
+    return blocked
+
+
+def _load_coin_sl_cooldowns(path: Path | None, now_ms: int) -> dict[str, int]:
+    if path is None or not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in raw.items():
+        coin = str(k or "").strip()
+        try:
+            until_ms = int(v)
+        except (TypeError, ValueError):
+            continue
+        if coin and until_ms > now_ms:
+            out[coin] = until_ms
+    return out
+
+
+def _save_coin_sl_cooldowns(path: Path, cooldowns: dict[str, int]) -> None:
+    _atomic_write_json(path, {str(k): int(v) for k, v in sorted(cooldowns.items())})
 
 
 def _accepted_notional_usd(orders: list[PlannedOrder], records: list[dict[str, Any]]) -> float:
@@ -2158,6 +2372,76 @@ def compute_risk_config_hash(limits: RiskLimits, *, require_agent_wallet: bool =
     return _hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
 
 
+def detect_coin_stop_loss_and_cooldowns(
+    account: AccountSnapshot,
+    limits: RiskLimits,
+    reference_px: dict[str, float] | None = None,
+    bbo: dict[str, tuple[float, float, int]] | None = None,
+    now_ms: int | None = None,
+    stop_loss_cooldowns_path: Path | None = None,
+    *,
+    foreign_coins: set[str] | None = None,
+) -> tuple[list[str], dict[str, int], set[str]]:
+    """Read-only evaluation of per-coin unrealized-loss stop-losses and active cooldowns.
+
+    Returns ``(coin_stop_loss_triggered, active_sl_cooldowns, sl_active_coins)`` without
+    mutating ``stop_loss_cooldowns_path`` (persisting new triggers remains strictly inside
+    ``execute_rebalance_cycle``).
+    """
+    ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
+    foreign = {str(c) for c in (foreign_coins or ()) if c}
+    active_sl_cooldowns: dict[str, int] = {}
+    if (
+        stop_loss_cooldowns_path is not None
+        and limits.coin_stop_loss_cooldown_hours > 0.0
+        and stop_loss_cooldowns_path.is_file()
+    ):
+        with hwm_file_lock(stop_loss_cooldowns_path):
+            active_sl_cooldowns = _load_coin_sl_cooldowns(stop_loss_cooldowns_path, ts_now)
+
+    coin_stop_loss_triggered: list[str] = []
+    equity_f = float(account.equity_usd) if account.equity_usd is not None else 0.0
+    if not math.isfinite(equity_f):
+        _logger.warning("detect_coin_stop_loss_and_cooldowns: non-finite equity_usd=%r", account.equity_usd)
+    elif limits.max_coin_unrealized_loss_pct_equity > 0.0 and equity_f > 0.0:
+        loss_limit_usd = (float(limits.max_coin_unrealized_loss_pct_equity) / 100.0) * equity_f
+        bbo_map = bbo or {}
+        ref_map = reference_px or {}
+        for c_pos, szi_pos in account.positions_sz.items():
+            szi_f = float(szi_pos or 0.0)
+            if not math.isfinite(szi_f) or abs(szi_f) <= 1e-12 or c_pos in foreign:
+                continue
+            if c_pos in account.position_unrealized_pnl_usd:
+                raw_upnl = account.position_unrealized_pnl_usd.get(c_pos)
+                upnl = float(raw_upnl) if raw_upnl is not None else 0.0
+                if not math.isfinite(upnl):
+                    _logger.warning(
+                        "detect_coin_stop_loss_and_cooldowns: non-finite unrealizedPnl=%r for %s; falling back to mark/entry",
+                        raw_upnl,
+                        c_pos,
+                    )
+                    epx = float(account.position_entry_px.get(c_pos, 0.0) or 0.0)
+                    rpx = float(ref_map.get(c_pos, 0.0) or 0.0)
+                    if (not math.isfinite(rpx) or rpx <= 0.0) and c_pos in bbo_map:
+                        rpx = 0.5 * (bbo_map[c_pos][0] + bbo_map[c_pos][1])
+                    if math.isfinite(epx) and math.isfinite(rpx) and epx > 0.0 and rpx > 0.0:
+                        upnl = szi_f * (rpx - epx)
+                    else:
+                        coin_stop_loss_triggered.append(c_pos)
+                        continue
+            else:
+                epx = float(account.position_entry_px.get(c_pos, 0.0) or 0.0)
+                rpx = float(ref_map.get(c_pos, 0.0) or 0.0)
+                if (not math.isfinite(rpx) or rpx <= 0.0) and c_pos in bbo_map:
+                    rpx = 0.5 * (bbo_map[c_pos][0] + bbo_map[c_pos][1])
+                upnl = szi_f * (rpx - epx) if (math.isfinite(epx) and math.isfinite(rpx) and epx > 0.0 and rpx > 0.0) else 0.0
+            if not math.isfinite(upnl) or upnl <= -loss_limit_usd:
+                coin_stop_loss_triggered.append(c_pos)
+    coin_stop_loss_triggered.sort()
+    sl_active_coins = (set(coin_stop_loss_triggered) | set(active_sl_cooldowns.keys())) - foreign
+    return coin_stop_loss_triggered, active_sl_cooldowns, sl_active_coins
+
+
 def execute_rebalance_cycle(
     account: AccountSnapshot,
     target_weights: dict[str, float],
@@ -2186,6 +2470,8 @@ def execute_rebalance_cycle(
     blocked_entry_coins: set[str] | None = None,
     sibling_open_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None = None,
     asset_ctxs: dict[str, Any] | None = None,
+    stop_loss_cooldowns_path: Path | None = None,
+    pair_groups: Sequence[dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -2208,6 +2494,13 @@ def execute_rebalance_cycle(
       the HWM drawdown gate, stays latched across HWM re-anchors until equity recovers above it.
     """
     cycle_mode = "dry_run" if isinstance(adapter, DryRunAdapter) else "testnet_live"
+    ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
+    eff_data_root = data_root or (audit_log_path.parent if audit_log_path is not None else None)
+    eff_sl_cd_path = (
+        stop_loss_cooldowns_path
+        if stop_loss_cooldowns_path is not None
+        else ((eff_data_root / "hl_testnet_coin_sl_cooldowns.json") if (cycle_mode == "testnet_live" and eff_data_root is not None) else None)
+    )
     eff_dd_eq = (
         min(account.equity_usd, float(oracle_equity_usd))
         if oracle_equity_usd is not None and math.isfinite(oracle_equity_usd)
@@ -2221,18 +2514,54 @@ def execute_rebalance_cycle(
         if o.get("oid") is not None and safe_int(o.get("oid")) in foreign_oids
     }
     foreign = {c for c in (set(foreign_coins or ()) | foreign_order_coins) if c}
-    coin_stop_loss_triggered: list[str] = []
+
+    coin_stop_loss_triggered, active_sl_cooldowns, _ = detect_coin_stop_loss_and_cooldowns(
+        account,
+        limits,
+        reference_px=reference_px,
+        bbo=bbo,
+        now_ms=ts_now,
+        stop_loss_cooldowns_path=eff_sl_cd_path,
+        foreign_coins=foreign,
+    )
     eff_target_weights = dict(target_weights)
-    if limits.max_coin_unrealized_loss_pct_equity > 0.0 and float(account.equity_usd) > 0.0:
-        loss_limit_usd = (float(limits.max_coin_unrealized_loss_pct_equity) / 100.0) * float(account.equity_usd)
-        for c_pos, szi_pos in account.positions_sz.items():
-            if abs(float(szi_pos or 0.0)) <= 1e-12 or c_pos in foreign:
+    for c_sl in coin_stop_loss_triggered:
+        eff_target_weights[c_sl] = 0.0
+
+    if limits.coin_stop_loss_cooldown_hours > 0.0:
+        cd_until = ts_now + int(float(limits.coin_stop_loss_cooldown_hours) * 3_600_000)
+        for c_sl in coin_stop_loss_triggered:
+            active_sl_cooldowns[c_sl] = cd_until
+        if eff_sl_cd_path is not None and (coin_stop_loss_triggered or eff_sl_cd_path.is_file()):
+            with hwm_file_lock(eff_sl_cd_path):
+                _save_coin_sl_cooldowns(eff_sl_cd_path, active_sl_cooldowns)
+
+    for c_cd in active_sl_cooldowns:
+        if c_cd not in foreign and c_cd in eff_target_weights:
+            eff_target_weights[c_cd] = 0.0
+    sl_active_coins = (set(coin_stop_loss_triggered) | set(active_sl_cooldowns.keys())) - foreign
+    sl_pair_adjustments: dict[str, float] = {}
+    if pair_groups and sl_active_coins:
+        for pair_w in pair_groups:
+            if not isinstance(pair_w, dict) or not any(c in sl_active_coins for c in pair_w):
                 continue
-            upnl = float(account.position_unrealized_pnl_usd.get(c_pos, 0.0) or 0.0)
-            if upnl < -loss_limit_usd:
-                coin_stop_loss_triggered.append(c_pos)
-                eff_target_weights[c_pos] = 0.0
-    coin_stop_loss_triggered.sort()
+            if not any(abs(float(target_weights.get(c, 0.0) or 0.0)) > 1e-9 for c in pair_w):
+                continue
+            for c_p, w_p in pair_w.items():
+                if not isinstance(c_p, str) or c_p in foreign or c_p in sl_active_coins:
+                    continue
+                w_pf = float(w_p or 0.0)
+                if not math.isfinite(w_pf) or abs(w_pf) <= 1e-12:
+                    continue
+                sl_pair_adjustments[c_p] = sl_pair_adjustments.get(c_p, 0.0) + w_pf
+                if c_p not in eff_target_weights:
+                    continue
+                cur_w = float(eff_target_weights.get(c_p, 0.0) or 0.0)
+                new_w = cur_w - w_pf
+                if abs(new_w) <= 1e-6:
+                    new_w = 0.0
+                eff_target_weights[c_p] = new_w
+    coin_sl_cooldown_coins = sorted(active_sl_cooldowns.keys())
     skipped_unquoted = sorted(set(skipped_unquoted_coins or []))
     # Open positions on coins we cannot quote (whether dropped from targets or already target=0)
     # are unmanaged: neither rebalanced nor closable by the ALO planner. Surface all of them.
@@ -2334,7 +2663,7 @@ def execute_rebalance_cycle(
         limits,
         funding_apr_by_coin=funding_apr_by_coin,
     )
-    extra_entry_blocked = {str(c) for c in (blocked_entry_coins or set()) if c}
+    extra_entry_blocked = {str(c) for c in (blocked_entry_coins or set()) if c} | sl_active_coins
     extra_upper = {c.upper() for c in extra_entry_blocked} | {
         str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()
     }
@@ -2379,6 +2708,33 @@ def execute_rebalance_cycle(
 
     orphan_unwinds: list[PlannedOrder] = []
     if limits.unwind_unquoted_orphans and not hard_data:
+        if flatten:
+            eff_orphan_targets: dict[str, float] = {}
+        else:
+            raw_orphan_targets = (
+                orphan_target_weights if orphan_target_weights is not None else eff_target_weights
+            )
+            blocked_upper_orph = {str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()}
+            sl_upper_orph = {str(c).strip().upper() for c in sl_active_coins if str(c).strip()}
+            eff_orphan_targets = {
+                c: (
+                    0.0
+                    if (c in sl_active_coins or str(c).strip().upper() in (blocked_upper_orph | sl_upper_orph))
+                    else w
+                )
+                for c, w in raw_orphan_targets.items()
+            }
+            if orphan_target_weights is not None and sl_pair_adjustments:
+                for c_adj, w_adj in sl_pair_adjustments.items():
+                    if c_adj in foreign or c_adj in sl_active_coins or str(c_adj).strip().upper() in (blocked_upper_orph | sl_upper_orph):
+                        continue
+                    if c_adj not in eff_orphan_targets:
+                        continue
+                    cur_ow = float(eff_orphan_targets.get(c_adj, 0.0) or 0.0)
+                    new_ow = cur_ow - w_adj
+                    if abs(new_ow) <= 1e-6:
+                        new_ow = 0.0
+                    eff_orphan_targets[c_adj] = new_ow
         orphan_unwinds = plan_orphan_unwind_orders(
             account,
             meta,
@@ -2387,8 +2743,8 @@ def execute_rebalance_cycle(
             reference_px,
             limits=limits,
             exclude_coins=set() if flatten else foreign,
-            # Keep strategy-intended holdings on unquoted coins, except when flattening everything.
-            target_weights={} if flatten else (orphan_target_weights if orphan_target_weights is not None else eff_target_weights),
+            # Keep strategy-intended holdings on unquoted coins, except when flattening or stopped-out/blocked.
+            target_weights=eff_orphan_targets,
         )
 
     if violations:
@@ -2493,6 +2849,7 @@ def execute_rebalance_cycle(
             "thin_book_blocked_coins": sorted(thin_blocked),
             "toxic_asset_blocked_coins": sorted(toxic_blocked),
             "coin_stop_loss_triggered": coin_stop_loss_triggered,
+            "coin_stop_loss_cooldown_coins": coin_sl_cooldown_coins,
             "high_water_mark_usd": hwm,
             "skipped_unquoted_coins": skipped_unquoted,
             "orphan_positions": orphan_positions,
@@ -2577,7 +2934,6 @@ def execute_rebalance_cycle(
         # strand an existing hedge naked (while standalone net-exposure-reducing unwinds still pass!).
         cb_violations: list[str] = []
         cb_dropped_coins: set[str] = set()
-        eff_data_root = data_root or (audit_log_path.parent if audit_log_path is not None else None)
         if eff_data_root is not None:
             from hl_quant.hl_circuit_breaker import is_entries_halted
 
@@ -2738,6 +3094,8 @@ def execute_rebalance_cycle(
                     def _is_trimmable(order: PlannedOrder) -> bool:
                         if order.side != trim_side or order.coin not in meta:
                             return False
+                        if order.reduce_only and order.coin in sl_active_coins:
+                            return False
                         if meta[order.coin].only_isolated and not limits.allow_only_isolated:
                             return False
                         return True
@@ -2873,6 +3231,7 @@ def execute_rebalance_cycle(
             "thin_book_blocked_coins": sorted(thin_blocked),
             "toxic_asset_blocked_coins": sorted(toxic_blocked),
             "coin_stop_loss_triggered": coin_stop_loss_triggered,
+            "coin_stop_loss_cooldown_coins": coin_sl_cooldown_coins,
             "high_water_mark_usd": hwm,
             "leverage_updates": leverage_updates,
             "blocked_isolated_coins": sorted(blocked_isolated_coins),
@@ -3122,48 +3481,119 @@ def format_testnet_telegram_rich_html(
     return "".join(parts)
 
 
-def stat_arb_state_to_target_weights(stat_arb_state_json: Path) -> dict[str, float]:
-    """Build zero-beta per-coin target weights from open Stat-Arb paper pairs (netting shared legs)."""
+def _safe_finite_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
+        return default
+    try:
+        x = float(val)
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
+def stat_arb_state_to_pair_weights(stat_arb_state_json: Path) -> list[dict[str, float]]:
+    """Return per-pair signed target weight dicts from open Stat-Arb paper positions."""
     if not stat_arb_state_json.is_file():
-        return {}
-    st = json.loads(stat_arb_state_json.read_text(encoding="utf-8"))
-    equity = float(st.get("equity_usd") or 0.0)
-    if equity <= 0.0 or not math.isfinite(equity):
-        return {}
-    net_usd: dict[str, float] = {}
-    for pos in (st.get("positions") or {}).values():
+        return []
+    try:
+        st = json.loads(stat_arb_state_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    if not isinstance(st, dict):
+        return []
+    equity = _safe_finite_float(st.get("equity_usd"), 0.0)
+    if equity <= 0.0:
+        return []
+    positions = st.get("positions")
+    if not isinstance(positions, dict):
+        return []
+    pairs: list[dict[str, float]] = []
+    for pos in positions.values():
         if not isinstance(pos, dict):
             continue
         coin_a = str(pos.get("coin_a") or "").strip()
         coin_b = str(pos.get("coin_b") or "").strip()
-        sign_a = float(pos.get("sign_a") or 1.0)
-        ntl_a = abs(float(pos.get("notional_a_usd") or 0.0))
-        ntl_b = abs(float(pos.get("notional_b_usd") or 0.0))
-        if coin_a and ntl_a > 0.0:
-            net_usd[coin_a] = net_usd.get(coin_a, 0.0) + sign_a * ntl_a
-        if coin_b and ntl_b > 0.0:
-            net_usd[coin_b] = net_usd.get(coin_b, 0.0) - sign_a * ntl_b
-    return {c: round(v / equity, 6) for c, v in net_usd.items() if abs(v / equity) >= 1e-4}
+        raw_sign = pos.get("sign_a")
+        sign_a = 1.0 if raw_sign is None else _safe_finite_float(raw_sign, float("nan"))
+        if not math.isfinite(sign_a):
+            continue
+        if sign_a == 0.0:
+            sign_a = 1.0
+        ntl_a = abs(_safe_finite_float(pos.get("notional_a_usd"), 0.0))
+        ntl_b = abs(_safe_finite_float(pos.get("notional_b_usd"), 0.0))
+        if not (coin_a and coin_b and coin_a != coin_b and ntl_a > 0.0 and ntl_b > 0.0):
+            continue
+        w_a = (sign_a * ntl_a) / equity
+        w_b = -(sign_a * ntl_b) / equity
+        if not (math.isfinite(w_a) and math.isfinite(w_b)):
+            continue
+        pair_w: dict[str, float] = {coin_a: w_a, coin_b: w_b}
+        if len(pair_w) >= 2:
+            pairs.append(pair_w)
+    return pairs
+
+
+def stat_arb_state_to_target_weights(stat_arb_state_json: Path) -> dict[str, float]:
+    """Build zero-beta per-coin target weights from open Stat-Arb paper pairs (netting shared legs)."""
+    net_w: dict[str, float] = {}
+    for pair_w in stat_arb_state_to_pair_weights(stat_arb_state_json):
+        for coin, w in pair_w.items():
+            net_w[coin] = net_w.get(coin, 0.0) + w
+    return {c: round(v, 6) for c, v in net_w.items() if abs(v) >= 1e-4}
 
 
 def spot_perp_state_to_target_weights(spot_perp_state_json: Path) -> dict[str, float]:
     """Build per-coin perp target weights from open Spot-Perp paper carry positions."""
     if not spot_perp_state_json.is_file():
         return {}
-    st = json.loads(spot_perp_state_json.read_text(encoding="utf-8"))
-    equity = float(st.get("equity_usd") or 0.0)
-    if equity <= 0.0 or not math.isfinite(equity):
+    try:
+        st = json.loads(spot_perp_state_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(st, dict):
+        return {}
+    equity = _safe_finite_float(st.get("equity_usd"), 0.0)
+    if equity <= 0.0:
+        return {}
+    positions = st.get("positions")
+    if not isinstance(positions, dict):
         return {}
     net_usd: dict[str, float] = {}
-    for key, pos in (st.get("positions") or {}).items():
+    for key, pos in positions.items():
         if not isinstance(pos, dict):
             continue
         coin = str(pos.get("base_symbol") or key or "").strip()
-        perp_ntl = abs(float(pos.get("perp_notional_usd") or 0.0))
+        perp_ntl = abs(_safe_finite_float(pos.get("perp_notional_usd"), 0.0))
         if coin and perp_ntl > 0.0:
             sign = 1.0 if str(pos.get("direction") or "forward").strip().lower() == "reverse" else -1.0
             net_usd[coin] = net_usd.get(coin, 0.0) + sign * perp_ntl
-    return {c: round(v / equity, 6) for c, v in net_usd.items() if abs(v / equity) >= 1e-4}
+    return {c: round(v / equity, 6) for c, v in net_usd.items() if math.isfinite(v) and abs(v / equity) >= 1e-4}
+
+
+def resolve_effective_signal_source(
+    state_json: Path | None,
+    *,
+    signal_source: str | None = None,
+    stat_arb_state_json: Path | None = None,
+    spot_perp_state_json: Path | None = None,
+) -> str:
+    """Resolve effective target signal source ('stat_arb', 'spot_perp', 'spot_perp+stat_arb', or 'metamodel')."""
+    eff_src = (
+        signal_source.strip().lower()
+        if signal_source and signal_source.strip()
+        else os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "").strip().lower()
+    )
+    if eff_src:
+        return eff_src
+    if stat_arb_state_json is not None and stat_arb_state_json.is_file():
+        return "stat_arb"
+    if (
+        spot_perp_state_json is not None
+        and spot_perp_state_json.is_file()
+        and not (state_json is not None and state_json.is_file())
+    ):
+        return "spot_perp"
+    return "metamodel"
 
 
 def resolve_executor_target_weights(
@@ -3184,13 +3614,12 @@ def resolve_executor_target_weights(
             out[coin.strip()] = float(w.strip())
         return out
 
-    eff_src = (
-        signal_source.strip().lower()
-        if signal_source and signal_source.strip()
-        else os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "").strip().lower()
+    eff_src = resolve_effective_signal_source(
+        state_json,
+        signal_source=signal_source,
+        stat_arb_state_json=stat_arb_state_json,
+        spot_perp_state_json=spot_perp_state_json,
     )
-    if not eff_src:
-        eff_src = "stat_arb" if (stat_arb_state_json is not None and stat_arb_state_json.is_file()) else "metamodel"
 
     if eff_src == "stat_arb":
         if stat_arb_state_json is None:
@@ -3215,12 +3644,23 @@ def resolve_executor_target_weights(
         return {c: round(w, 6) for c, w in combined.items() if abs(w) >= 1e-4}
 
     if state_json is not None and state_json.is_file():
-        st = json.loads(state_json.read_text(encoding="utf-8"))
-        return {
-            coin: float(p.get("hl_weight", 0.0))
-            for coin, p in (st.get("positions") or {}).items()
-            if isinstance(p, dict) and abs(float(p.get("hl_weight", 0.0))) >= 1e-4
-        }
+        try:
+            st = json.loads(state_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return {}
+        if not isinstance(st, dict):
+            return {}
+        positions = st.get("positions")
+        if not isinstance(positions, dict):
+            return {}
+        out: dict[str, float] = {}
+        for coin, p in positions.items():
+            if not isinstance(p, dict):
+                continue
+            w = _safe_finite_float(p.get("hl_weight"), 0.0)
+            if abs(w) >= 1e-4:
+                out[coin] = w
+        return out
     raise ValueError(f"no target weights: {state_json} not found and --targets not given")
 
 

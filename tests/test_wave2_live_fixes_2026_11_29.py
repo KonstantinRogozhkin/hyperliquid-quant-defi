@@ -25,7 +25,14 @@ def test_stat_arb_max_entry_z_guard_and_close_metadata(tmp_path: Path) -> None:
         "SUI": [1.0 + (0.005 if i % 2 else -0.005) for i in range(29)] + [0.95],
     }
     marks = {"HYPE": 52.5, "SOL": 102.5, "SUI": 0.95}
-    cfg = sa.StatArbPaperConfig(entry_z=2.0, max_entry_z=2.75, stop_z=4.0, slot_notional_usd=10_000.0)
+    cfg = sa.StatArbPaperConfig(
+        entry_z=2.0,
+        max_entry_z=2.75,
+        stop_z=4.0,
+        slot_notional_usd=10_000.0,
+        use_alo_maker=False,
+        one_way_cost_bps=4.0,
+    )
     res1 = sa.run_stat_arb_paper_tick(
         None,
         state_dir=sa_dir,
@@ -106,7 +113,12 @@ def test_cex_dex_exit_confirmation_and_close_metadata(tmp_path: Path) -> None:
     hl_q = {"ETH": cds.DexMarketQuote("hyperliquid", "ETH", "ETH", 2_000.0, 0.01 / 8760.0, 1.0, 1e8, 1e8, 1.0)}
     by_q = {"ETH": cds.DexMarketQuote("bybit", "ETH", "ETHUSDT", 2_000.0, 0.0, 0.0, 1e8, 1e8, 1.0)}
     books = {("hyperliquid", "ETH"): ([(1999.5, 10.0)], [(2000.5, 10.0)]), ("bybit", "ETHUSDT"): ([(1999.5, 10.0)], [(2000.5, 10.0)])}
-    cfg = cxd.CexDexPaperConfig(exit_apr_pct=3.5, exit_confirm_ticks=2, min_hold_hours_before_soft_exit=24.0)
+    cfg = cxd.CexDexPaperConfig(
+        exit_apr_pct=3.5,
+        exit_confirm_ticks=2,
+        min_hold_hours_before_soft_exit=24.0,
+        require_cost_or_ewma_for_soft_exit=False,
+    )
 
     r1 = cxd.run_cex_dex_paper_tick(None, state_dir=cx_dir, cfg=cfg, now_ms=t4h, hl_quotes=hl_q, cex_quotes_by_venue={"bybit": by_q}, book_fetcher=lambda d, s: books[(d, s)])
     assert "ETH" in r1["state"]["positions"]  # held on 1st carry_decay print
@@ -121,10 +133,19 @@ def test_cex_dex_exit_confirmation_and_close_metadata(tmp_path: Path) -> None:
 
 def test_scheduler_mm_calibration_covers_all_4_coins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HL_MM_CALIBRATION_COINS", raising=False)
+    monkeypatch.delenv("HL_MM_HIP3_GROWTH_MODE", raising=False)
     jobs = {j.name: j for j in build_job_specs()}
     cmd = jobs["mm_calibration"].build_command(Path("/repo"), tmp_path, False)
     idx = cmd.index("--coins")
-    assert cmd[idx + 1] == "BTC,ETH,SOL,HYPE"
+    assert cmd[idx + 1] == "AUTO"
+    assert "--hip3-growth-mode" in cmd
+
+    monkeypatch.setenv("HL_MM_CALIBRATION_COINS", "xyz:NVDA,PENDLE")
+    monkeypatch.setenv("HL_MM_HIP3_GROWTH_MODE", "0")
+    cmd_override = jobs["mm_calibration"].build_command(Path("/repo"), tmp_path, False)
+    idx2 = cmd_override.index("--coins")
+    assert cmd_override[idx2 + 1] == "xyz:NVDA,PENDLE"
+    assert "--no-hip3-growth-mode" in cmd_override
 
 
 def test_payback_pair_hours_fallback_and_true_reason_plus_deployed_notional(tmp_path: Path) -> None:

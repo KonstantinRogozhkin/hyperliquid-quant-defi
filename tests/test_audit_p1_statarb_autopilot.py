@@ -203,7 +203,8 @@ def test_autopilot_min_risk_parity_days_and_lookthrough_hlp_cap() -> None:
     cfg_0d = ap.AutopilotConfig(min_risk_parity_days=0.0, enable_idle_sleeve_hlp_sweep=False)
     w_prior = ap.compute_autopilot_target_weights(sleeves, cta_active=False, cfg=ap.AutopilotConfig(min_risk_parity_days=30.0, enable_idle_sleeve_hlp_sweep=False))
     w_rp = ap.compute_autopilot_target_weights(sleeves, cta_active=False, cfg=cfg_0d)
-    assert w_prior["spot_perp_paper"] != w_rp["spot_perp_paper"]
+    assert w_prior != w_rp
+    assert w_prior["cross_dex_paper"] != w_rp["cross_dex_paper"]
 
 
 def test_autopilot_hyperevm_yield_stack_gated_and_bounded(tmp_path: Path) -> None:
@@ -300,7 +301,10 @@ def test_live_runner_defaults_wired() -> None:
     assert sa_sig.parameters["max_funding_drag_share"].default.default == 0.25
     assert sa_sig.parameters["max_adverse_funding_apr_pct"].default.default == 10.0
     assert sa_sig.parameters["time_stop_half_life_mult"].default.default == 2.5
-    assert sa_sig.parameters["stop_z"].default.default == 4.0
+    assert sa_sig.parameters["stop_z"].default.default == 3.1
+    assert sa_sig.parameters["exit_z"].default.default == 0.10
+    assert sa_sig.parameters["use_alo_maker"].default.default is True
+    assert sa_sig.parameters["idle_cash_lending_apr_pct"].default.default == 5.5
 
     ap_sig = inspect.signature(ap_cli.main)
     assert ap_sig.parameters["rebalance_deadband_pct"].default.default == 6.5

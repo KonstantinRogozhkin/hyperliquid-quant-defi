@@ -234,8 +234,8 @@ def test_p2_17_and_p2_18_book_isolation_and_dynamic_venue_cap(tmp_path: Path):
     hl_q = {
         "BTC": _quote("hyperliquid", "BTC", "BTC", 90_000.0, 50.0),
         "SOL": _quote("hyperliquid", "SOL", "SOL", 200.0, 35.0),
-        "DOGE": _quote("hyperliquid", "DOGE", "DOGE", 0.20, 60.0),
-        "ADA": _quote("hyperliquid", "ADA", "ADA", 0.50, 55.0),
+        "DOGE": _quote("hyperliquid", "DOGE", "DOGE", 0.20, 110.0),
+        "ADA": _quote("hyperliquid", "ADA", "ADA", 0.50, 100.0),
     }
     cex_q = {
         "binance": {
@@ -250,7 +250,7 @@ def test_p2_17_and_p2_18_book_isolation_and_dynamic_venue_cap(tmp_path: Path):
         if venue == "bybit" and "DOGE" in sym:
             raise RuntimeError("transient bybit 502")
         if coin == "ADA" or "ADA" in sym:
-            return ([(0.50, 500_000.0)], [(0.50, 500_000.0)])
+            return ([(0.49999, 500_000.0)], [(0.50001, 500_000.0)])
         return ([(100.0, 1_000.0)], [(100.0, 1_000.0)])
 
     cfg = cdx.CexDexPaperConfig(min_persistence_ticks=1, max_single_cex_venue_share=0.25)

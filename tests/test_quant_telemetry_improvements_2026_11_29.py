@@ -68,7 +68,13 @@ def test_cross_dex_and_hip3_exit_hysteresis(tmp_path: Path) -> None:
     hl_q = {"BTC": cds.DexMarketQuote("hyperliquid", "BTC", "BTC", 50_000.0, -0.01 / 8760.0, -1.0, 1e8, 1e8, 1.0)}
     lt_q = {"BTC": cds.DexMarketQuote("lighter", "BTC", "BTC", 50_000.0, 0.0, 0.0, 1e8, 1e8, 1.0)}
     books = {("hyperliquid", "BTC"): ([(49_995.0, 5.0)], [(50_005.0, 5.0)]), ("lighter", "BTC"): ([(49_995.0, 5.0)], [(50_005.0, 5.0)])}
-    cfg_cd = cdp.CrossDexPaperConfig(hard_flip_apr_pct=-5.0, exit_confirm_ticks=2, min_hold_hours_before_soft_exit=24.0)
+    cfg_cd = cdp.CrossDexPaperConfig(
+        exit_apr_pct=5.0,
+        hard_flip_apr_pct=-5.0,
+        exit_confirm_ticks=2,
+        min_hold_hours_before_soft_exit=24.0,
+        require_cost_or_ewma_for_soft_exit=False,
+    )
 
     res1 = cdp.run_cross_dex_paper_tick(None, state_dir=cd_dir, cfg=cfg_cd, now_ms=t4h, hl_quotes=hl_q, lighter_quotes=lt_q, extended_quotes={}, book_fetcher=lambda dex, sym: books[(dex, sym)])
     assert "BTC" in res1["state"]["positions"]  # held on 1st mild negative print
@@ -118,7 +124,13 @@ def test_cross_dex_and_hip3_exit_hysteresis(tmp_path: Path) -> None:
         hip3.Hip3BuilderMarket("io", "io", "io:DRAM", "DRAM", 50.0, 50.0, 0.0, 0.0, 0.0, 1e6, 1e6, False, 10),
     ]
     hp_books = {"xyz:DRAM": ([(49.99, 1000.0)], [(50.01, 1000.0)]), "io:DRAM": ([(49.99, 1000.0)], [(50.01, 1000.0)])}
-    cfg_hp = hp.Hip3PaperConfig(hard_flip_apr_pct=-5.0, exit_confirm_ticks=2, min_hold_hours_before_soft_exit=24.0)
+    cfg_hp = hp.Hip3PaperConfig(
+        exit_apr_pct=5.0,
+        hard_flip_apr_pct=-5.0,
+        exit_confirm_ticks=2,
+        min_hold_hours_before_soft_exit=24.0,
+        require_cost_or_ewma_for_soft_exit=False,
+    )
     res_h1 = hp.run_hip3_paper_tick(None, state_dir=hp_dir, cfg=cfg_hp, now_ms=t4h, markets=mkts, book_fetcher=lambda sym: hp_books[sym])
     assert "DRAM" in res_h1["state"]["positions"]
     res_h2 = hp.run_hip3_paper_tick(None, state_dir=hp_dir, cfg=cfg_hp, now_ms=t8h, markets=mkts, book_fetcher=lambda sym: hp_books[sym])
@@ -174,7 +186,7 @@ def test_autopilot_rebalance_cooldown(tmp_path: Path) -> None:
     # Minimal mock via run_autopilot_tick with monkeypatched or offline reserves is heavy;
     # test cooldown logic directly via state_dir persistence with synthetic state + prices=None?
     # Verify config field defaults and presence.
-    assert ap.AutopilotConfig().min_rebalance_interval_hours == 0.0
+    assert ap.AutopilotConfig().min_rebalance_interval_hours == 72.0
     assert cfg.min_rebalance_interval_hours == 12.0
     assert t0 > 0
 
@@ -244,7 +256,7 @@ def test_intra_sleeve_stat_arb_netting_and_fee_discount(tmp_path: Path) -> None:
     res_sa = sa.run_stat_arb_paper_tick(
         None,
         state_dir=sa_dir2,
-        cfg=sa.StatArbPaperConfig(slot_notional_usd=10_000.0, one_way_cost_bps=4.0),
+        cfg=sa.StatArbPaperConfig(slot_notional_usd=10_000.0, one_way_cost_bps=4.0, use_alo_maker=False),
         now_ms=t0 + 3_600_000,
         pairs=(("HYPE", "SOL"), ("SOL", "SUI")),
         candle_closes=closes,

@@ -67,6 +67,8 @@ class MicroAlphaPaperConfig:
 
 
 def _f(v: object, default: float = 0.0) -> float:
+    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
     try:
         x = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -75,13 +77,30 @@ def _f(v: object, default: float = 0.0) -> float:
 
 
 def _opt_f(v: object) -> float | None:
-    if v is None:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
         return None
     try:
         x = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+def _int_safe(v: object, default: int = 0) -> int:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
+    if isinstance(v, int):
+        return v
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(x):
+        return default
+    try:
+        return int(x)
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -105,28 +124,118 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def _sanitize_bounce_position(raw_pos: dict[str, Any], cfg: MicroAlphaPaperConfig) -> dict[str, Any]:
+    pos = dict(raw_pos)
+    pos["coin"] = str(pos.get("coin") or "").strip().upper()
+    pos["sleeve"] = str(pos.get("sleeve") or "h2_bounce")
+    pos["status"] = str(pos.get("status") or "resting_alo")
+    pos["side"] = str(pos.get("side") or "long")
+    pos["notional_usd"] = max(0.0, _f(pos.get("notional_usd"), cfg.bounce_slot_notional_usd))
+    pos["wall_usd"] = max(0.0, _f(pos.get("wall_usd"), 0.0))
+    pos["wall_dist_pct"] = max(0.0, _f(pos.get("wall_dist_pct"), 0.0))
+    pos["bounce_offset_pct"] = max(0.0, _f(pos.get("bounce_offset_pct"), 0.0))
+    pos["limit_px"] = max(0.0, _f(pos.get("limit_px"), 0.0))
+    pos["tp_px"] = max(0.0, _f(pos.get("tp_px"), 0.0))
+    pos["sl_px"] = max(0.0, _f(pos.get("sl_px"), 0.0))
+    pos["opened_ms"] = max(0, _int_safe(pos.get("opened_ms"), 0))
+    pos["hours_held"] = max(0.0, _f(pos.get("hours_held"), 0.0))
+    pos["cum_pnl_usd"] = _f(pos.get("cum_pnl_usd"), 0.0)
+    pos["cum_cost_usd"] = _f(pos.get("cum_cost_usd"), 0.0)
+    pos["net_pnl_usd"] = _f(pos.get("net_pnl_usd"), pos["cum_pnl_usd"] - pos["cum_cost_usd"])
+    if "entry_px" in pos:
+        pos["entry_px"] = max(0.0, _f(pos.get("entry_px"), pos["limit_px"]))
+    if "last_px" in pos:
+        pos["last_px"] = max(0.0, _f(pos.get("last_px"), pos.get("entry_px", pos["limit_px"])))
+    if "qty" in pos:
+        pos["qty"] = max(0.0, _f(pos.get("qty"), 0.0))
+    for k, v in list(pos.items()):
+        if isinstance(v, float) and not math.isfinite(v):
+            pos[k] = 0.0
+    return pos
+
+
+def _sanitize_settlement_position(raw_pos: dict[str, Any], cfg: MicroAlphaPaperConfig) -> dict[str, Any]:
+    pos = dict(raw_pos)
+    pos["coin"] = str(pos.get("coin") or "").strip().upper()
+    pos["side"] = str(pos.get("side") or "short")
+    pos["notional_usd"] = max(0.0, _f(pos.get("notional_usd"), cfg.settlement_slot_notional_usd))
+    pos["entry_mark_px"] = max(0.0, _f(pos.get("entry_mark_px"), 0.0))
+    pos["funding_hourly_bps"] = _f(pos.get("funding_hourly_bps"), 0.0)
+    pos["opened_ms"] = max(0, _int_safe(pos.get("opened_ms"), 0))
+    pos["opened_snap_ms"] = max(0, _int_safe(pos.get("opened_snap_ms"), 0))
+    pos["settlement_hour_ms"] = max(0, _int_safe(pos.get("settlement_hour_ms"), 0))
+    pos["exit_horizon_min"] = max(1, _int_safe(pos.get("exit_horizon_min"), 5))
+    pos["entry_lead_sec"] = max(0, _int_safe(pos.get("entry_lead_sec"), cfg.settlement_entry_lead_sec))
+    for k, v in list(pos.items()):
+        if isinstance(v, float) and not math.isfinite(v):
+            pos[k] = 0.0
+    return pos
+
+
 def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[str, Any]:
     if state_path.is_file():
-        st = json.loads(state_path.read_text(encoding="utf-8"))
-        st.setdefault("starting_capital_usd", cfg.starting_capital_usd)
-        st.setdefault("equity_usd", cfg.starting_capital_usd)
-        st.setdefault("hwm_equity_usd", max(cfg.starting_capital_usd, _f(st.get("equity_usd"), cfg.starting_capital_usd)))
-        st.setdefault("max_dd_pct", 0.0)
-        st.setdefault("current_dd_pct", 0.0)
-        st.setdefault("cum_funding_usd", 0.0)
-        st.setdefault("cum_bounce_pnl_usd", 0.0)
-        st.setdefault("cum_costs_usd", 0.0)
-        st.setdefault("last_tick_ms", 0)
-        st.setdefault("last_clamped_ms", 0)
-        st.setdefault("positions", {})
-        st.setdefault("settlement_trades_count", 0)
-        st.setdefault("bounce_trades_count", 0)
-        st.setdefault("nav_guard_triggers", 0)
-        st.setdefault("nav_guard_triggered", False)
-        st.setdefault("nav_guard_reason", "")
-        st.setdefault("nav_guard_pending_ms", None)
-        st.setdefault("nav_guard_pending_ret_pct", None)
-        return st
+        try:
+            st = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            st = None
+        if isinstance(st, dict):
+            start_cap = _f(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+            if start_cap <= 0.0:
+                start_cap = cfg.starting_capital_usd
+            st["starting_capital_usd"] = start_cap
+            st["equity_usd"] = _f(st.get("equity_usd"), start_cap)
+            st["hwm_equity_usd"] = max(start_cap, _f(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
+            st["max_dd_pct"] = max(0.0, _f(st.get("max_dd_pct"), 0.0))
+            st["current_dd_pct"] = max(0.0, _f(st.get("current_dd_pct"), 0.0))
+            st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
+            st["cum_bounce_pnl_usd"] = _f(st.get("cum_bounce_pnl_usd"), 0.0)
+            st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
+            st["last_tick_ms"] = max(0, _int_safe(st.get("last_tick_ms"), 0))
+            st["last_clamped_ms"] = max(0, _int_safe(st.get("last_clamped_ms"), 0))
+            st["snapshot_observed_at_ms"] = max(0, _int_safe(st.get("snapshot_observed_at_ms"), 0))
+            raw_positions = st.get("positions")
+            if isinstance(raw_positions, dict):
+                clean_positions: dict[str, dict[str, Any]] = {}
+                for k, v in raw_positions.items():
+                    if isinstance(v, dict):
+                        sp = _sanitize_bounce_position(v, cfg)
+                        if not sp["coin"]:
+                            sp["coin"] = str(k).strip().upper()
+                        clean_positions[str(k)] = sp
+                st["positions"] = clean_positions
+            else:
+                st["positions"] = {}
+            raw_settlement = st.get("settlement_positions")
+            if isinstance(raw_settlement, dict):
+                clean_settlement: dict[str, dict[str, Any]] = {}
+                for k, v in raw_settlement.items():
+                    if isinstance(v, dict):
+                        ssp = _sanitize_settlement_position(v, cfg)
+                        if not ssp["coin"]:
+                            ssp["coin"] = str(k).strip().upper()
+                        clean_settlement[str(k)] = ssp
+                st["settlement_positions"] = clean_settlement
+            else:
+                st["settlement_positions"] = {}
+            raw_seen = st.get("seen_settlement_keys")
+            st["seen_settlement_keys"] = [str(k) for k in raw_seen if isinstance(k, str)] if isinstance(raw_seen, list) else []
+            st["settlement_trades_count"] = max(0, _int_safe(st.get("settlement_trades_count"), 0))
+            st["bounce_trades_count"] = max(0, _int_safe(st.get("bounce_trades_count"), 0))
+            st["nav_guard_triggers"] = max(0, _int_safe(st.get("nav_guard_triggers"), 0))
+            st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
+            st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
+            ng_pend = _int_safe(st.get("nav_guard_pending_ms"), 0)
+            st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
+            st["nav_guard_pending_ret_pct"] = _opt_f(st.get("nav_guard_pending_ret_pct"))
+            for opt_num_k in ("gross_notional_usd", "gross_leverage"):
+                if opt_num_k in st:
+                    st[opt_num_k] = max(0.0, _f(st.get(opt_num_k), 0.0))
+            if isinstance(st.get("summary"), dict):
+                st["summary"] = build_summary(st)
+            for k, v in list(st.items()):
+                if isinstance(v, float) and not math.isfinite(v):
+                    st[k] = 0.0
+            return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
         "equity_usd": cfg.starting_capital_usd,
@@ -138,7 +247,10 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
         "cum_costs_usd": 0.0,
         "last_tick_ms": 0,
         "last_clamped_ms": 0,
+        "snapshot_observed_at_ms": 0,
         "positions": {},
+        "settlement_positions": {},
+        "seen_settlement_keys": [],
         "settlement_trades_count": 0,
         "bounce_trades_count": 0,
         "nav_guard_triggers": 0,
@@ -163,11 +275,11 @@ def _load_snapshot(
     if snapshot is not None:
         if isinstance(snapshot, LiquidationAndFundingAlphaSnapshot):
             return (
-                int(snapshot.observed_at_ms),
+                max(0, _int_safe(snapshot.observed_at_ms, 0)),
                 [_to_dict(c) for c in snapshot.clusters],
                 [_to_dict(f) for f in snapshot.funding_micro],
             )
-        obs = int(snapshot.get("observed_at_ms") or 0)
+        obs = max(0, _int_safe(snapshot.get("observed_at_ms"), 0))
         clusters = [_to_dict(c) for c in (snapshot.get("clusters") or []) if isinstance(c, (dict, CoinLiquidationCluster))]
         micro = [_to_dict(f) for f in (snapshot.get("funding_micro") or []) if isinstance(f, (dict, HourlyFundingMicroRow))]
         return obs, clusters, micro
@@ -185,7 +297,7 @@ def _load_snapshot(
             try:
                 doc = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(doc, dict):
-                    obs = int(doc.get("observed_at_ms") or 0)
+                    obs = max(0, _int_safe(doc.get("observed_at_ms"), 0))
                     clusters = [_to_dict(c) for c in (doc.get("clusters") or []) if isinstance(c, dict)]
                     micro = [_to_dict(f) for f in (doc.get("funding_micro") or []) if isinstance(f, dict)]
                     return obs, clusters, micro
@@ -200,11 +312,13 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     equity = _f(state.get("equity_usd"), start_cap)
     net_pnl = equity - start_cap
     ret_pct = (net_pnl / start_cap) * 100.0
-    positions = state.get("positions") or {}
-    settlement_positions = state.get("settlement_positions") or {}
-    open_filled = [p for p in positions.values() if p.get("status") == "open"]
+    raw_pos = state.get("positions")
+    positions = raw_pos if isinstance(raw_pos, dict) else {}
+    raw_spos = state.get("settlement_positions")
+    settlement_positions = raw_spos if isinstance(raw_spos, dict) else {}
+    open_filled = [p for p in positions.values() if isinstance(p, dict) and p.get("status") == "open"]
     gross_notional = sum(max(0.0, _f(p.get("notional_usd"))) for p in open_filled) + sum(
-        max(0.0, _f(p.get("notional_usd"))) for p in settlement_positions.values()
+        max(0.0, _f(p.get("notional_usd"))) for p in settlement_positions.values() if isinstance(p, dict)
     )
     leverage = gross_notional / max(equity, 1.0)
     return {
@@ -281,12 +395,14 @@ def detect_h2_bounce_setup(
 
 
 def _update_dd_and_leverage(state: dict[str, Any]) -> None:
-    positions = state.get("positions") or {}
-    settlement_positions = state.get("settlement_positions") or {}
+    raw_pos = state.get("positions")
+    positions = raw_pos if isinstance(raw_pos, dict) else {}
+    raw_spos = state.get("settlement_positions")
+    settlement_positions = raw_spos if isinstance(raw_spos, dict) else {}
     equity = _f(state.get("equity_usd"), 0.0)
     gross_notional = sum(
-        max(0.0, _f(p.get("notional_usd"))) for p in positions.values() if p.get("status") == "open"
-    ) + sum(max(0.0, _f(p.get("notional_usd"))) for p in settlement_positions.values())
+        max(0.0, _f(p.get("notional_usd"))) for p in positions.values() if isinstance(p, dict) and p.get("status") == "open"
+    ) + sum(max(0.0, _f(p.get("notional_usd"))) for p in settlement_positions.values() if isinstance(p, dict))
     state["gross_notional_usd"] = round(gross_notional, 2)
     state["gross_leverage"] = round(gross_notional / max(equity, 1.0), 4)
 
@@ -307,13 +423,14 @@ def run_micro_alpha_paper_tick(
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent :00 Settlement + H2 Liquidation-Wall Bounce paper tick."""
-    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    now_f = _opt_f(now_ms)
+    ts_ms = int(now_f if now_f is not None else time.time() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
     state = _load_or_init_state(state_path, cfg)
 
-    prev_ms = int(state.get("last_tick_ms", 0) or 0)
-    last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
+    prev_ms = max(0, _int_safe(state.get("last_tick_ms"), 0))
+    last_clamped_ms = max(0, _int_safe(state.get("last_clamped_ms"), 0))
     if cfg.min_tick_interval_ms > 0:
         same_prev_hour = prev_ms > 0 and (ts_ms - prev_ms) < cfg.min_tick_interval_ms
     else:
@@ -365,13 +482,24 @@ def run_micro_alpha_paper_tick(
     dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
     dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
 
-    positions: dict[str, dict[str, Any]] = state.get("positions") or {}
+    raw_positions = state.get("positions")
+    positions: dict[str, dict[str, Any]] = (
+        {str(k): _sanitize_bounce_position(v, cfg) for k, v in raw_positions.items() if isinstance(v, dict)}
+        if isinstance(raw_positions, dict)
+        else {}
+    )
     positions_backup = {k: dict(v) for k, v in positions.items()}
-    settlement_positions: dict[str, dict[str, Any]] = dict(state.get("settlement_positions") or {})
+    raw_settlement = state.get("settlement_positions")
+    settlement_positions: dict[str, dict[str, Any]] = (
+        {str(k): _sanitize_settlement_position(v, cfg) for k, v in raw_settlement.items() if isinstance(v, dict)}
+        if isinstance(raw_settlement, dict)
+        else {}
+    )
     settlement_backup = {k: dict(v) for k, v in settlement_positions.items()}
-    seen_settlements: list[str] = list(state.get("seen_settlement_keys") or [])
+    raw_seen = state.get("seen_settlement_keys")
+    seen_settlements: list[str] = [str(k) for k in raw_seen if isinstance(k, str)] if isinstance(raw_seen, list) else []
     seen_settlement_set: set[str] = set(seen_settlements)
-    prev_snap_obs_ms = int(state.get("snapshot_observed_at_ms") or 0)
+    prev_snap_obs_ms = max(0, _int_safe(state.get("snapshot_observed_at_ms"), 0))
     fresh_snapshot = snap_obs_ms > prev_snap_obs_ms or prev_snap_obs_ms == 0
     tick_funding_usd = 0.0
     tick_bounce_pnl_usd = 0.0
@@ -443,9 +571,9 @@ def run_micro_alpha_paper_tick(
         exit_px = mark_by_coin.get(coin)
         if exit_px is None or exit_px <= 0.0:
             continue
-        opened_snap = int(spos.get("opened_snap_ms") or 0)
-        opened_ms = int(spos.get("opened_ms") or 0)
-        exit_horizon_min = max(1, int(_f(spos.get("exit_horizon_min"), 5)))
+        opened_snap = max(0, _int_safe(spos.get("opened_snap_ms"), 0))
+        opened_ms = max(0, _int_safe(spos.get("opened_ms"), 0))
+        exit_horizon_min = max(1, _int_safe(spos.get("exit_horizon_min"), 5))
         elapsed_min = ((ts_ms - opened_ms) / 60_000.0) if opened_ms > 0 else float(exit_horizon_min)
         # Only settle against a newer observation after the selected exit horizon has elapsed
         if elapsed_min < float(exit_horizon_min):
@@ -548,23 +676,27 @@ def run_micro_alpha_paper_tick(
     prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
     raw_tick_pnl = tick_funding_usd + tick_bounce_pnl_usd
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
-    pending_raw = state.get("nav_guard_pending_ms")
-    nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
-    pending_ret_raw = state.get("nav_guard_pending_ret_pct")
-    nav_guard_pending_ret: float | None = float(pending_ret_raw) if pending_ret_raw is not None else None
+    pending_ms_f = _opt_f(state.get("nav_guard_pending_ms"))
+    nav_guard_pending: int | None = int(pending_ms_f) if (pending_ms_f is not None and pending_ms_f > 0.0) else None
+    nav_guard_pending_ret: float | None = _opt_f(state.get("nav_guard_pending_ret_pct"))
     jump_exceeded = (
         prev_ms > 0
         and prev_equity > 0
-        and cfg.max_tick_nav_jump_pct > 0.0
-        and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct
+        and (
+            (not math.isfinite(raw_ret_pct))
+            or (cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct)
+        )
     )
     nav_guard_triggered = False
     nav_guard_reason = ""
     if jump_exceeded and nav_guard_pending is not None and ts_ms - nav_guard_pending >= NAV_GUARD_CONFIRM_MS:
-        confirmed = nav_guard_pending_ret is None or (
-            (raw_ret_pct * nav_guard_pending_ret) > 0.0
-            and abs(raw_ret_pct - nav_guard_pending_ret)
-            <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+        confirmed = math.isfinite(raw_ret_pct) and (
+            nav_guard_pending_ret is None
+            or (
+                (raw_ret_pct * nav_guard_pending_ret) > 0.0
+                and abs(raw_ret_pct - nav_guard_pending_ret)
+                <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+            )
         )
         if confirmed:
             nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% persisted >=1h; accepted"
@@ -572,15 +704,23 @@ def run_micro_alpha_paper_tick(
             nav_guard_pending_ret = None
         else:
             nav_guard_triggered = True
-            nav_guard_reason = f"NAV jump {raw_ret_pct:+.2f}% reversed vs pending {nav_guard_pending_ret:+.2f}%; clamped"
+            nav_guard_reason = (
+                "Tick NAV jump non-finite; clamped"
+                if not math.isfinite(raw_ret_pct)
+                else f"NAV jump {raw_ret_pct:+.2f}% reversed vs pending {nav_guard_pending_ret:+.2f}%; clamped"
+            )
             nav_guard_pending = ts_ms
-            nav_guard_pending_ret = round(raw_ret_pct, 4)
+            nav_guard_pending_ret = round(raw_ret_pct, 4) if math.isfinite(raw_ret_pct) else None
     elif jump_exceeded:
         nav_guard_triggered = True
         if nav_guard_pending is None:
             nav_guard_pending = ts_ms
-            nav_guard_pending_ret = round(raw_ret_pct, 4)
-        nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% exceeds +/-{cfg.max_tick_nav_jump_pct:.1f}% guard; clamped"
+            nav_guard_pending_ret = round(raw_ret_pct, 4) if math.isfinite(raw_ret_pct) else None
+        nav_guard_reason = (
+            "Tick NAV jump non-finite; clamped"
+            if not math.isfinite(raw_ret_pct)
+            else f"Tick NAV jump {raw_ret_pct:+.2f}% exceeds +/-{cfg.max_tick_nav_jump_pct:.1f}% guard; clamped"
+        )
     else:
         nav_guard_pending = None
         nav_guard_pending_ret = None
@@ -593,7 +733,7 @@ def run_micro_alpha_paper_tick(
         tick_costs_usd = 0.0
         trade_rows = []
         settlement_trades = 0
-        state["nav_guard_triggers"] = int(state.get("nav_guard_triggers", 0)) + 1
+        state["nav_guard_triggers"] = max(0, _int_safe(state.get("nav_guard_triggers"), 0)) + 1
 
     # 4. Close H2 bounce positions hitting TP / SL / time-stop (or cancel stale resting ALO)
     if not nav_guard_triggered:
@@ -633,7 +773,7 @@ def run_micro_alpha_paper_tick(
                 tick_costs_usd += exit_fee
                 final_net = _f(pos.get("cum_pnl_usd")) - _f(pos.get("cum_cost_usd")) - exit_fee
                 bounce_closed += 1
-                state["bounce_trades_count"] = int(state.get("bounce_trades_count", 0)) + 1
+                state["bounce_trades_count"] = max(0, _int_safe(state.get("bounce_trades_count"), 0)) + 1
                 reason = "take_profit" if hit_tp else ("stop_loss" if hit_sl else "max_hold_exit")
                 trade_rows.append(
                     {
@@ -705,7 +845,7 @@ def run_micro_alpha_paper_tick(
     state["cum_funding_usd"] = round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4)
     state["cum_bounce_pnl_usd"] = round(_f(state.get("cum_bounce_pnl_usd")) + tick_bounce_pnl_usd, 4)
     state["cum_costs_usd"] = round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4)
-    state["settlement_trades_count"] = int(state.get("settlement_trades_count", 0)) + settlement_trades
+    state["settlement_trades_count"] = max(0, _int_safe(state.get("settlement_trades_count"), 0)) + settlement_trades
     state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
     state["last_clamped_ms"] = ts_ms if nav_guard_triggered else 0
     state["nav_guard_triggered"] = nav_guard_triggered
