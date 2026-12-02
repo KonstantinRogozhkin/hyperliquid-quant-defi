@@ -417,6 +417,48 @@ def test_reconcile_cancels_resting_alo_unwind_before_fallback_and_respects_allow
     assert len(restore_adp.alo_orders) == 2
     assert all(o.reduce_only for o in restore_adp.alo_orders)
 
+    # Case E (PR #101 df5c706 Codex finding): partial fallback IOC ($500 fill, then subsequent IOCs rejected)
+    # MUST restore a resized reduce-only ALO unwind for the remaining $1,500 imbalance.
+    class _PartialFillThenRejectAdapter(_BtcRejectEthFillAdapter):
+        def place_ioc_order(self, order: ex.PlannedOrder) -> dict:
+            self.ioc_orders.append(order)
+            if len(self.ioc_orders) == 1:
+                delta = order.sz if order.side == "buy" else -order.sz
+                self.pos_sz[order.coin] = self.pos_sz.get(order.coin, 0.0) + delta
+                mid = 0.5 * (bbo_fb[order.coin][0] + bbo_fb[order.coin][1])
+                self.pos_ntl[order.coin] = self.pos_sz[order.coin] * mid
+                return {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"totalSz": str(order.sz)}}]}}}
+            return {"status": "err", "response": "rejected"}
+
+    partial_adp = _PartialFillThenRejectAdapter()
+    limits_500 = ex.RiskLimits(max_entry_spread_bps=10.0, max_entry_oracle_dev_pct=0.5, max_child_usd=500.0)
+    res_part_restore = ex.reconcile_unhedged_leg_imbalance(
+        partial_adp,
+        meta_fb,
+        targets,
+        fetch_account_fn=lambda: ex.AccountSnapshot(
+            equity_usd=10_000.0,
+            free_margin_usd=8_000.0,
+            positions_sz=dict(partial_adp.pos_sz),
+            open_orders=list(partial_adp.open_orders),
+            observed_at_ms=1_700_000_000_000,
+            position_notional_usd=dict(partial_adp.pos_ntl),
+        ),
+        fetch_bbo_fn=lambda cs: {c: bbo_fb[c] for c in cs if c in bbo_fb},
+        fetch_reference_px_fn=lambda: ref_fb,
+        limits=limits_500,
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=0.0,
+        max_residual_delta_pct_nav=2.5,
+        enable_beta_hedge_fallback=True,
+        sleep_fn=lambda _: None,
+    )
+    assert res_part_restore["status"] == "partial_fallback_ioc"
+    assert len(partial_adp.alo_orders) == 2
+    assert partial_adp.alo_orders[-1].coin == "ALT"
+    assert partial_adp.alo_orders[-1].reduce_only is True
+    assert partial_adp.alo_orders[-1].notional_usd <= 1_550.0
+
 
 def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     cli = CliRunner()

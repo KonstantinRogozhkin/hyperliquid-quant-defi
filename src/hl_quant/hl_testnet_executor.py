@@ -4205,17 +4205,10 @@ def reconcile_unhedged_leg_imbalance(
             else:
                 failed_fb_coins.add(ord_fb.coin)
 
-        if fb_succeeded > 0:
-            fb_status = (
-                "hedged_fallback_ioc"
-                if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq)
-                else "partial_fallback_ioc"
-            )
-            return {"status": fb_status, "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
-
-        # Fallback IOCs failed after cancelling resting ALO unwinds -> restore reduce-only ALO unwinds.
-        if cancelled_alo_unwinds:
-            restored_alo = False
+        # If we cancelled resting ALO unwinds and residual imbalance still exceeds tolerance (either all
+        # fallback IOCs failed or only a partial fallback succeeded), restore a resized reduce-only ALO unwind.
+        restored_alo = False
+        if cancelled_alo_unwinds and abs(imbalance_usd) > _eff_max_imbalance(perp_eq):
             for c_restore in sorted(resting_alo_unwind_coins):
                 if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
                     break
@@ -4259,8 +4252,17 @@ def reconcile_unhedged_leg_imbalance(
                 actions.append({"action": "restore_unwind_alo", "order": ord_restore.to_dict(), "response": resp_restore})
                 if _order_record_succeeded(resp_restore):
                     restored_alo = True
-            if not restored_alo:
-                return {"status": "unwind_alo_restore_failed", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
+
+        if fb_succeeded > 0:
+            fb_status = (
+                "hedged_fallback_ioc"
+                if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq)
+                else "partial_fallback_ioc"
+            )
+            return {"status": fb_status, "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
+
+        if cancelled_alo_unwinds and not restored_alo:
+            return {"status": "unwind_alo_restore_failed", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
 
     final_status = (
         "unwound_ioc"
