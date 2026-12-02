@@ -327,6 +327,96 @@ def test_reconcile_cancels_resting_alo_unwind_before_fallback_and_respects_allow
     assert len(preserve_adp.alo_orders) == 1
     assert preserve_adp.alo_orders[0].reduce_only is True
 
+    # Case D: BTC IOC rejected -> falls through to ETH IOC; if both BTC & ETH IOC rejected after
+    # cancelling Step 2's ALO unwind, Step 3 restores the reduce-only ALO unwind.
+    meta_fb = {**meta, "ETH": _spec("ETH", 3)}
+    bbo_fb = {**bbo, "ETH": (3_000.0, 3_001.0, 1_000_000)}
+    ref_fb = {**ref_px, "ETH": 3_000.5}
+
+    class _BtcRejectEthFillAdapter(_RecordingAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.pos_sz = {"ALT": 200.0}
+            self.pos_ntl = {"ALT": 2_000.0}
+            self.open_orders: list[dict] = []
+
+        def place_alo_order(self, order: ex.PlannedOrder) -> dict:
+            rec = super().place_alo_order(order)
+            self.open_orders.append({"coin": order.coin, "oid": len(self.alo_orders)})
+            return rec
+
+        def cancel_all_open_orders(self, open_orders: list[dict], *, fast: bool = False) -> list[dict]:
+            self.cancelled.extend(open_orders)
+            c_coins = {o["coin"] for o in open_orders}
+            self.open_orders = [o for o in self.open_orders if o["coin"] not in c_coins]
+            return []
+
+        def place_ioc_order(self, order: ex.PlannedOrder) -> dict:
+            self.ioc_orders.append(order)
+            if order.coin == "BTC":
+                return {"status": "err", "response": "rejected"}
+            delta = order.sz if order.side == "buy" else -order.sz
+            self.pos_sz[order.coin] = self.pos_sz.get(order.coin, 0.0) + delta
+            mid = 0.5 * (bbo_fb[order.coin][0] + bbo_fb[order.coin][1])
+            self.pos_ntl[order.coin] = self.pos_sz[order.coin] * mid
+            return {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"totalSz": str(order.sz)}}]}}}
+
+    eth_fallthrough_adp = _BtcRejectEthFillAdapter()
+    res_eth_fall = ex.reconcile_unhedged_leg_imbalance(
+        eth_fallthrough_adp,
+        meta_fb,
+        targets,
+        fetch_account_fn=lambda: ex.AccountSnapshot(
+            equity_usd=10_000.0,
+            free_margin_usd=8_000.0,
+            positions_sz=dict(eth_fallthrough_adp.pos_sz),
+            open_orders=list(eth_fallthrough_adp.open_orders),
+            observed_at_ms=1_700_000_000_000,
+            position_notional_usd=dict(eth_fallthrough_adp.pos_ntl),
+        ),
+        fetch_bbo_fn=lambda cs: {c: bbo_fb[c] for c in cs if c in bbo_fb},
+        fetch_reference_px_fn=lambda: ref_fb,
+        limits=limits,
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=0.0,
+        max_residual_delta_pct_nav=2.5,
+        enable_beta_hedge_fallback=True,
+        sleep_fn=lambda _: None,
+    )
+    assert res_eth_fall["status"] == "hedged_fallback_ioc"
+    assert [o.coin for o in eth_fallthrough_adp.ioc_orders] == ["BTC", "ETH"]
+
+    class _AllIocRejectAdapter(_BtcRejectEthFillAdapter):
+        def place_ioc_order(self, order: ex.PlannedOrder) -> dict:
+            self.ioc_orders.append(order)
+            return {"status": "err", "response": "rejected"}
+
+    restore_adp = _AllIocRejectAdapter()
+    res_restore = ex.reconcile_unhedged_leg_imbalance(
+        restore_adp,
+        meta_fb,
+        targets,
+        fetch_account_fn=lambda: ex.AccountSnapshot(
+            equity_usd=10_000.0,
+            free_margin_usd=8_000.0,
+            positions_sz=dict(restore_adp.pos_sz),
+            open_orders=list(restore_adp.open_orders),
+            observed_at_ms=1_700_000_000_000,
+            position_notional_usd=dict(restore_adp.pos_ntl),
+        ),
+        fetch_bbo_fn=lambda cs: {c: bbo_fb[c] for c in cs if c in bbo_fb},
+        fetch_reference_px_fn=lambda: ref_fb,
+        limits=limits,
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=0.0,
+        max_residual_delta_pct_nav=2.5,
+        enable_beta_hedge_fallback=True,
+        sleep_fn=lambda _: None,
+    )
+    assert res_restore["status"] == "unwound_alo"
+    assert len(restore_adp.alo_orders) == 2
+    assert all(o.reduce_only for o in restore_adp.alo_orders)
+
 
 def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     cli = CliRunner()

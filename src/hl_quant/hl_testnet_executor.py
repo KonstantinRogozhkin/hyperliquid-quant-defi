@@ -4104,9 +4104,11 @@ def reconcile_unhedged_leg_imbalance(
         if kind == "unwind_ioc" and _order_record_succeeded(resp):
             imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
 
+    failed_fb_coins: set[str] = set()
+
     def _next_fallback_order(cur_imbalance: float) -> PlannedOrder | None:
         for fb_coin in residual_hedge_fallback_coins:
-            if fb_coin in foreign or fb_coin not in meta or fb_coin not in bbo_snap:
+            if fb_coin in foreign or fb_coin in failed_fb_coins or fb_coin not in meta or fb_coin not in bbo_snap:
                 continue
             bid, ask, _ = bbo_snap[fb_coin]
             mid = 0.5 * (bid + ask)
@@ -4198,10 +4200,10 @@ def reconcile_unhedged_leg_imbalance(
                     imbalance_usd = refreshed_imb
                     perp_eq = refreshed_eq
                 else:
-                    # Exchange snapshot showed zero fill progress on IOC; stop rather than spinning.
-                    break
+                    # Exchange snapshot showed zero fill progress on this coin; try next fallback coin.
+                    failed_fb_coins.add(ord_fb.coin)
             else:
-                break
+                failed_fb_coins.add(ord_fb.coin)
 
         if fb_succeeded > 0:
             fb_status = (
@@ -4213,6 +4215,7 @@ def reconcile_unhedged_leg_imbalance(
 
         # Fallback IOCs failed after cancelling resting ALO unwinds -> restore reduce-only ALO unwinds.
         if cancelled_alo_unwinds:
+            restored_alo = False
             for c_restore in sorted(resting_alo_unwind_coins):
                 if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
                     break
@@ -4220,6 +4223,8 @@ def reconcile_unhedged_leg_imbalance(
                     continue
                 cur_sz = float(acct.positions_sz.get(c_restore, 0.0) or 0.0)
                 if abs(cur_sz) <= 1e-12:
+                    continue
+                if (imbalance_usd > 0.0 and cur_sz <= 0.0) or (imbalance_usd < 0.0 and cur_sz >= 0.0):
                     continue
                 bid, ask, _ = bbo_snap[c_restore]
                 mid = 0.5 * (bid + ask)
@@ -4252,6 +4257,10 @@ def reconcile_unhedged_leg_imbalance(
                 )
                 resp_restore = adapter.place_alo_order(ord_restore)
                 actions.append({"action": "restore_unwind_alo", "order": ord_restore.to_dict(), "response": resp_restore})
+                if _order_record_succeeded(resp_restore):
+                    restored_alo = True
+            if not restored_alo:
+                return {"status": "unwind_alo_restore_failed", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
 
     final_status = (
         "unwound_ioc"
