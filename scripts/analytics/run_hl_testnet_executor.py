@@ -1000,9 +1000,21 @@ def main(
     has_paired_targets = any(w > 1e-9 for w in post_sl_targets.values()) and any(
         w < -1e-9 for w in post_sl_targets.values()
     )
+    cycle_status = str(result.get("status") or "")
+    derisk_mode = str(result.get("derisk_mode") or "")
+    cycle_violations = list(result.get("violations") or [])
+    entries_allowed = (
+        cycle_status not in ("kill_switch_triggered", "halted", "circuit_breaker_halted", "error")
+        and derisk_mode not in ("halt", "flatten", "reduce_only", "orphan_unwind_only")
+        and not cycle_violations
+    )
+    has_open_managed_pos = False
     residual_delta_pct_nav = 0.0
     if eff_max_residual_delta_pct_nav > 0.0 and perp_eq > 0.0:
         managed_res = (set(post_sl_targets.keys()) | set(account.positions_sz.keys())) - foreign_coin_set
+        has_open_managed_pos = any(
+            abs(float(account.positions_sz.get(c, 0.0) or 0.0)) > 1e-12 for c in managed_res
+        )
         net_res_usd = 0.0
         for c in managed_res:
             sz = float(account.positions_sz.get(c, 0.0) or 0.0)
@@ -1017,9 +1029,14 @@ def main(
     should_reconcile_legs = (
         execute_testnet
         and account_addr
+        and entries_allowed
         and (
             (result.get("placed_count", 0) > 0 and (has_paired_targets or eff_max_residual_delta_pct_nav > 0.0))
-            or (eff_max_residual_delta_pct_nav > 0.0 and residual_delta_pct_nav > eff_max_residual_delta_pct_nav)
+            or (
+                has_open_managed_pos
+                and eff_max_residual_delta_pct_nav > 0.0
+                and residual_delta_pct_nav > eff_max_residual_delta_pct_nav
+            )
         )
     )
     if should_reconcile_legs:

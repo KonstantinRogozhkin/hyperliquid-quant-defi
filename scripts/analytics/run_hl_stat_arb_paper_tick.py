@@ -15,35 +15,19 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant import hl_payback as pb  # noqa: E402
 from hl_quant import hl_stat_arb_paper as sa  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
 def _resolve_live_tier0_apr_pct(data_root: Path, fallback: float = 11.24) -> float:
-    """Resolve live Tier-0 lending APR (%) from hl_hyperevm_defi/snapshot.json, falling back to ``fallback``."""
-    snap_path = data_root / "hl_hyperevm_defi" / "snapshot.json"
-    if not snap_path.is_file():
-        return fallback
-    try:
-        doc = json.loads(snap_path.read_text(encoding="utf-8"))
-    except Exception:
-        return fallback
-    if not isinstance(doc, dict):
-        return fallback
-    cands: list[float] = []
-    for k in ("tier0_lending_apr_pct", "best_tier0_apr_pct", "lending_apr_pct"):
-        v = sa._f(doc.get(k), 0.0)
-        if 0.0 < v <= 25.0:
-            cands.append(v)
-    inputs = doc.get("inputs") if isinstance(doc.get("inputs"), dict) else {}
-    for apy_k in ("morpho_feusd_apy_pct", "hyperlend_usdc_apy_pct", "felix_usdc_apy_pct"):
-        v = sa._f(inputs.get(apy_k), 0.0)
-        if 0.0 < v <= 25.0:
-            cands.append(v)
-    if cands:
-        return round(max(cands), 4)
-    return fallback
+    """Resolve live Tier-0 lending APR (%) via ``hl_payback.resolve_live_reserve_benchmark_apr``."""
+    tier0_apr, _hlp_apr, _bench = pb.resolve_live_reserve_benchmark_apr(
+        data_root,
+        default_tier0_apr_pct=fallback,
+    )
+    return round(float(tier0_apr), 4)
 
 
 @app.command()

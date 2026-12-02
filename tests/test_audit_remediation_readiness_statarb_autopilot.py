@@ -60,6 +60,47 @@ def test_readiness_stat_arb_payback_and_neutrality_from_positions(tmp_path: Path
     assert rd["axes"]["execution"] == 100.0
     assert rd["axes"]["neutrality"] == 100.0
 
+    # Regression (PR #99 review Finding 4): cum_funding_usd is already inside cum_pair_pnl_usd
+    # and MUST NOT be counted a second time (100 / 100 = 1.0x -> payback 50.0, not 100.0).
+    (sa_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 100_000.0,
+                "cum_pair_pnl_usd": 100.0,
+                "cum_funding_usd": 200.0,
+                "cum_idle_yield_usd": 0.0,
+                "cum_costs_usd": 100.0,
+                "positions": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rd_no_double, _ = risk.compute_strategy_readiness_and_capacity(tmp_path, row)
+    assert rd_no_double["axes"]["payback"] == 50.0
+
+
+def test_stat_arb_runner_reads_lending_rate_from_yield_stack_snapshot(tmp_path: Path) -> None:
+    (tmp_path / "hl_hyperevm_defi").mkdir(parents=True)
+    (tmp_path / "hl_hyperevm_defi" / "snapshot.json").write_text(
+        json.dumps({"observed_at_ms": 1_700_000_000_000, "vaults": []}),
+        encoding="utf-8",
+    )
+    (tmp_path / "hl_hyperevm_yield_stack").mkdir(parents=True)
+    (tmp_path / "hl_hyperevm_yield_stack" / "snapshot.json").write_text(
+        json.dumps(
+            {
+                "inputs": {
+                    "morpho_feusd_apy_pct": 9.45,
+                    "morpho_feusd_tvl_usd": 2_500_000.0,
+                    "hyperlend_usdc_apy_pct": 8.10,
+                    "hyperlend_usdc_tvl_usd": 3_000_000.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert sa_cli._resolve_live_tier0_apr_pct(tmp_path) == pytest.approx(9.45)
+
 
 def test_readiness_stat_arb_blends_ex_ante_beta_btc(tmp_path: Path) -> None:
     sa_dir = tmp_path / "hl_stat_arb_paper"

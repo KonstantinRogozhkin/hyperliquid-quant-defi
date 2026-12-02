@@ -1449,6 +1449,8 @@ def run_hip3_paper_tick(
             leg_notional = round(
                 cfg.slot_notional_usd * (cfg.isolated_slot_scale if opp.any_only_isolated else 1.0), 2
             )
+            if cfg.child_clip_usd > 0.0:
+                leg_notional = round(min(leg_notional, cfg.child_clip_usd), 2)
             pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
             need_switch = len(positions) >= cfg.max_slots
             if not need_switch and used_margin + pair_margin > max_margin_usd + 1e-6:

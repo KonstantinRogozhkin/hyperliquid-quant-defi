@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from hl_quant import hl_testnet_executor as ex
@@ -142,35 +143,63 @@ def test_reconcile_residual_delta_fallback_ioc_btc_then_eth() -> None:
     }
     ref_px = {"ALT": 10.0, "ALT2": 10.0, "BTC": 50_005.0, "ETH": 3_000.5}
     limits = ex.RiskLimits(max_entry_spread_bps=10.0, max_entry_oracle_dev_pct=0.5, max_child_usd=1_000.0)
-    adapter = _RecordingAdapter()
 
-    res = ex.reconcile_unhedged_leg_imbalance(
-        adapter,
-        meta,
-        targets,
-        fetch_account_fn=lambda: acct,
-        fetch_bbo_fn=lambda cs: {c: bbo[c] for c in cs if c in bbo},
-        fetch_reference_px_fn=lambda: ref_px,
-        limits=limits,
-        leg_chase_timeout_s=90.0,
-        max_unhedged_leg_usd=0.0,
-        max_residual_delta_pct_nav=2.5,
-        enable_beta_hedge_fallback=True,
-        sleep_fn=lambda _: None,
-    )
+    def _run_stateful_fallback(*, foreign_coins: set[str] | None = None):
+        pos_sz = dict(acct.positions_sz)
+        pos_ntl = dict(acct.position_notional_usd)
+
+        class _StatefulAdapter(_RecordingAdapter):
+            def place_ioc_order(self, order: ex.PlannedOrder) -> dict:
+                rec = super().place_ioc_order(order)
+                delta_sz = order.sz if order.side == "buy" else -order.sz
+                pos_sz[order.coin] = pos_sz.get(order.coin, 0.0) + delta_sz
+                mid = 0.5 * (bbo[order.coin][0] + bbo[order.coin][1])
+                pos_ntl[order.coin] = pos_sz[order.coin] * mid
+                return rec
+
+        def _fetch_acct() -> ex.AccountSnapshot:
+            return ex.AccountSnapshot(
+                equity_usd=10_000.0,
+                free_margin_usd=8_000.0,
+                positions_sz=dict(pos_sz),
+                open_orders=[],
+                observed_at_ms=1_700_000_001_000,
+                position_notional_usd=dict(pos_ntl),
+            )
+
+        adp = _StatefulAdapter()
+        result = ex.reconcile_unhedged_leg_imbalance(
+            adp,
+            meta,
+            targets,
+            fetch_account_fn=_fetch_acct,
+            fetch_bbo_fn=lambda cs: {c: bbo[c] for c in cs if c in bbo},
+            fetch_reference_px_fn=lambda: ref_px,
+            limits=limits,
+            leg_chase_timeout_s=90.0,
+            max_unhedged_leg_usd=0.0,
+            max_residual_delta_pct_nav=2.5,
+            enable_beta_hedge_fallback=True,
+            foreign_coins=foreign_coins,
+            sleep_fn=lambda _: None,
+        )
+        return adp, result
+
+    adapter, res = _run_stateful_fallback()
     assert res["status"] == "hedged_fallback_ioc"
-    assert len(adapter.ioc_orders) == 1
-    fb_order = adapter.ioc_orders[0]
-    assert fb_order.coin == "BTC"
-    assert fb_order.side == "sell"
-    assert fb_order.tif == "Ioc"
-    assert fb_order.notional_usd <= 1_000.0
+    assert abs(res["imbalance_usd"]) <= 250.0
+    assert len(adapter.ioc_orders) == 2
+    for fb_order in adapter.ioc_orders:
+        assert fb_order.coin == "BTC"
+        assert fb_order.side == "sell"
+        assert fb_order.tif == "Ioc"
+        assert fb_order.notional_usd <= 1_000.0
     assert adapter.alo_batches == []
 
-    # If BTC is foreign (owned by MM), Step 3 falls back to ETH.
-    adapter_eth = _RecordingAdapter()
-    res_eth = ex.reconcile_unhedged_leg_imbalance(
-        adapter_eth,
+    # Stateless/unfilled IOC leaves residual > tolerance -> must return partial_fallback_ioc, never hedged_fallback_ioc.
+    adapter_partial = _RecordingAdapter()
+    res_partial = ex.reconcile_unhedged_leg_imbalance(
+        adapter_partial,
         meta,
         targets,
         fetch_account_fn=lambda: acct,
@@ -181,12 +210,156 @@ def test_reconcile_residual_delta_fallback_ioc_btc_then_eth() -> None:
         max_unhedged_leg_usd=0.0,
         max_residual_delta_pct_nav=2.5,
         enable_beta_hedge_fallback=True,
-        foreign_coins={"BTC"},
         sleep_fn=lambda _: None,
     )
+    assert res_partial["status"] == "partial_fallback_ioc"
+    assert abs(res_partial["imbalance_usd"]) > 250.0
+
+    # If BTC is foreign (owned by MM), Step 3 falls back to ETH.
+    adapter_eth, res_eth = _run_stateful_fallback(foreign_coins={"BTC"})
     assert res_eth["status"] == "hedged_fallback_ioc"
+    assert abs(res_eth["imbalance_usd"]) <= 250.0
     assert adapter_eth.ioc_orders[0].coin == "ETH"
     assert adapter_eth.ioc_orders[0].side == "sell"
+
+
+def test_reconcile_cancels_resting_alo_unwind_before_fallback_and_respects_allow_entry_orders() -> None:
+    meta = {"ALT": _spec("ALT", 2), "ALT2": _spec("ALT2", 2), "BTC": _spec("BTC", 4)}
+    targets = {"ALT": 0.2, "ALT2": -0.2}
+    # ALT has wide spread (50 bps > 10 bps) -> Step 2 places resting reduce-only ALO unwind.
+    bbo = {
+        "ALT": (9.975, 10.025, 1_000_000),
+        "ALT2": (9.975, 10.025, 1_000_000),
+        "BTC": (50_000.0, 50_005.0, 1_000_000),
+    }
+    ref_px = {"ALT": 10.0, "ALT2": 10.0, "BTC": 50_002.5}
+    limits = ex.RiskLimits(max_entry_spread_bps=10.0, max_entry_oracle_dev_pct=0.5, max_child_usd=2_500.0)
+
+    # Case A: Cancellation cannot be confirmed -> Step 3 MUST NOT place fallback IOC!
+    open_orders_sticky = [{"coin": "ALT", "oid": 9001}]
+
+    class _CancelStickyAdapter(_RecordingAdapter):
+        def cancel_all_open_orders(self, open_orders: list[dict], *, fast: bool = False) -> list[dict]:
+            self.cancelled.append(list(open_orders))
+            return []
+
+    sticky_adp = _CancelStickyAdapter()
+    acct_sticky = ex.AccountSnapshot(
+        equity_usd=10_000.0,
+        free_margin_usd=8_000.0,
+        positions_sz={"ALT": 200.0},
+        open_orders=open_orders_sticky,
+        observed_at_ms=1_700_000_000_000,
+        position_notional_usd={"ALT": 2_000.0},
+    )
+    res_sticky = ex.reconcile_unhedged_leg_imbalance(
+        sticky_adp,
+        meta,
+        targets,
+        fetch_account_fn=lambda: acct_sticky,
+        fetch_bbo_fn=lambda cs: {c: bbo[c] for c in cs if c in bbo},
+        fetch_reference_px_fn=lambda: ref_px,
+        limits=limits,
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=0.0,
+        max_residual_delta_pct_nav=2.5,
+        enable_beta_hedge_fallback=True,
+        sleep_fn=lambda _: None,
+    )
+    assert res_sticky["status"] == "unwound_alo_cancel_unconfirmed"
+    assert sticky_adp.ioc_orders == []
+
+    # Case B: allow_entry_orders=False skips Step 1 & Step 3 non-reduce-only orders.
+    ro_adp = _RecordingAdapter()
+    acct_ro = ex.AccountSnapshot(
+        equity_usd=10_000.0,
+        free_margin_usd=8_000.0,
+        positions_sz={"ALT": 200.0},
+        open_orders=[],
+        observed_at_ms=1_700_000_000_000,
+        position_notional_usd={"ALT": 2_000.0},
+    )
+    res_ro = ex.reconcile_unhedged_leg_imbalance(
+        ro_adp,
+        meta,
+        targets,
+        fetch_account_fn=lambda: acct_ro,
+        fetch_bbo_fn=lambda cs: {c: bbo[c] for c in cs if c in bbo},
+        fetch_reference_px_fn=lambda: ref_px,
+        limits=limits,
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=0.0,
+        max_residual_delta_pct_nav=2.5,
+        enable_beta_hedge_fallback=True,
+        allow_entry_orders=False,
+        sleep_fn=lambda _: None,
+    )
+    assert res_ro["status"] == "unwound_alo"
+    assert all(o.reduce_only for o in ro_adp.alo_batches)
+    assert ro_adp.ioc_orders == []
+
+
+def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cli = CliRunner()
+    meta = {"BTC": _spec("BTC", 4), "ETH": _spec("ETH", 3)}
+    now_ms = int(time.time() * 1000)
+    bbo = {"BTC": (50_000.0, 50_010.0, now_ms), "ETH": (3_000.0, 3_001.0, now_ms)}
+    book_tops = {"BTC": (50_000.0, 50_010.0, now_ms), "ETH": (3_000.0, 3_001.0, now_ms)}
+    depth = {"BTC": (100_000.0, 100_000.0), "ETH": (100_000.0, 100_000.0)}
+    flat_acct = ex.AccountSnapshot(
+        equity_usd=10_000.0,
+        free_margin_usd=10_000.0,
+        positions_sz={},
+        open_orders=[],
+        observed_at_ms=now_ms,
+    )
+    reconcile_calls: list[dict] = []
+
+    monkeypatch.setenv("HL_TESTNET_PRIVATE_KEY", "0x" + "1" * 64)
+    monkeypatch.setenv("HL_TESTNET_ACCOUNT_ADDRESS", "0x" + "2" * 40)
+    monkeypatch.setattr(runner, "_load_dotenv", lambda _p: None)
+    monkeypatch.setattr(ex, "fetch_testnet_meta", lambda _c: meta)
+    monkeypatch.setattr(ex, "fetch_testnet_account", lambda _c, _a: flat_acct)
+    monkeypatch.setattr(ex, "fetch_testnet_book_tops_and_depth", lambda _c, _cs, open_orders=None: (book_tops, depth))
+    monkeypatch.setattr(ex, "two_sided_bbo", lambda _bt: bbo)
+    monkeypatch.setattr(ex, "fetch_testnet_funding_apr", lambda _c: {"BTC": 5.0, "ETH": 5.0})
+    monkeypatch.setattr(runner.risk, "fetch_testnet_asset_ctxs", lambda _c: {})
+    monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_kw: _RecordingAdapter())
+    monkeypatch.setattr(
+        ex,
+        "execute_rebalance_cycle",
+        lambda *_a, **_kw: {
+            "status": "kill_switch_triggered",
+            "derisk_mode": "flatten",
+            "violations": ["drawdown_limit"],
+            "placed_count": 0,
+            "target_weights": {"BTC": 0.25},
+            "orders": [],
+            "results": [],
+        },
+    )
+    monkeypatch.setattr(
+        ex,
+        "reconcile_unhedged_leg_imbalance",
+        lambda *_a, **kw: reconcile_calls.append(kw) or {"status": "unexpected"},
+    )
+
+    res = cli.invoke(
+        runner.app,
+        [
+            "--targets",
+            "BTC=0.25",
+            "--execute-testnet",
+            "--hwm-state",
+            str(tmp_path / "hwm.json"),
+            "--onchain-events-json",
+            str(tmp_path / "missing_onchain.json"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert reconcile_calls == []
+    payload = json.loads(res.output)
+    assert payload["leg_reconciliation"] is None
 
 
 def test_runner_defaults_and_wiring(tmp_path: Path) -> None:

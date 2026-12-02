@@ -39,9 +39,12 @@ make frontend-test && make frontend-build
 git push -u origin feat/<slug>
 gh pr create --base main --head feat/<slug> --title "<type>(<scope>): <summary>" --body "..."
 
-# If inside a worktree, detach HEAD before --delete-branch so local branch deletion succeeds cleanly:
-git checkout --detach
+# Wait for BOTH CI checks AND reviewer / chatgpt-codex-connector review completion:
 gh pr checks <PR_NUMBER> --watch
+gh pr view <PR_NUMBER> --json reviews,comments
+gh api repos/:owner/:repo/pulls/<PR_NUMBER>/comments
+# Mandatory Code Review Gate: NEVER merge while Codex review (`codex-review-state:v1` `"status":"completed"` for HEAD SHA) is pending or has unresolved findings. Fix valid findings on the PR branch, push, re-verify CI + updated review, then detach HEAD (if in worktree) and squash-merge:
+git checkout --detach
 gh pr merge <PR_NUMBER> --squash --delete-branch
 ```
 

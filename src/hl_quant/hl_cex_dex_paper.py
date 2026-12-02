@@ -1322,12 +1322,14 @@ def run_cex_dex_paper_tick(
                     continue
                 hb, ha = _split_raw_l2_book(raw_hl_book)
                 cb, ca = _split_raw_l2_book(raw_cex_book)
-                eff_clip_usd = cfg.slot_notional_usd
-                l2_eval_clip_usd = (
-                    min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
+                max_entry_clip_usd = (
+                    min(cfg.slot_notional_usd, cfg.child_clip_usd)
+                    if cfg.child_clip_usd > 0.0
+                    else cfg.slot_notional_usd
                 )
+                eff_clip_usd = max_entry_clip_usd
                 exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
-                    hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=l2_eval_clip_usd
+                    hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=eff_clip_usd
                 )
                 if (
                     l2_slip is None
@@ -1338,14 +1340,11 @@ def run_cex_dex_paper_tick(
                     or l2_slip > cfg.max_l2_slip_bps
                 ) and cfg.enable_adaptive_clip_sizing:
                     for scale in (0.75, 0.50, 0.35, 0.25):
-                        cand_clip = max(cfg.min_adaptive_clip_usd, round(cfg.slot_notional_usd * scale, 2))
-                        if cand_clip > cfg.slot_notional_usd:
+                        cand_clip = max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * scale, 2))
+                        if cand_clip > max_entry_clip_usd:
                             continue
-                        cand_eval_clip = (
-                            min(cand_clip, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else cand_clip
-                        )
                         cand_exec, cand_slip, cand_ok = cds.compute_executable_cross_dex_entry_bps(
-                            hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_eval_clip
+                            hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_clip
                         )
                         if (
                             cand_ok
@@ -1378,17 +1377,14 @@ def run_cex_dex_paper_tick(
                     if hourly_bps_dyn > 1e-9:
                         for scale in clip_scales:
                             cand_clip = (
-                                cfg.slot_notional_usd
+                                max_entry_clip_usd
                                 if scale >= 1.0
-                                else max(cfg.min_adaptive_clip_usd, round(cfg.slot_notional_usd * scale, 2))
+                                else max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * scale, 2))
                             )
-                            if cand_clip > cfg.slot_notional_usd:
+                            if cand_clip > max_entry_clip_usd:
                                 continue
-                            cand_eval_clip = (
-                                min(cand_clip, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else cand_clip
-                            )
                             cand_exec, cand_slip, cand_ok = cds.compute_executable_cross_dex_entry_bps(
-                                hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_eval_clip
+                                hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_clip
                             )
                             if (
                                 not cand_ok
