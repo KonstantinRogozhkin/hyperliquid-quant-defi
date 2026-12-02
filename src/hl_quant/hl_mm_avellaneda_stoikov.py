@@ -60,6 +60,7 @@ DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
     "WIF",
 )
 _DEFAULT_COMPRESSED_MAJORS: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")
+_DEFAULT_COMPRESSED_HIP3_INDICES: tuple[str, ...] = ("SP500", "XYZ100", "USTECH", "US500")
 
 
 def is_hip3_growth_market(coin: str) -> bool:
@@ -101,6 +102,7 @@ def discover_mm_target_coins(
     include_hip3_growth: bool = True,
     include_mid_liq_alts: bool = True,
     min_book_spread_bps: float = 5.0,
+    hip3_min_book_spread_bps: float | None = None,
     min_day_vol_usd: float = 100_000.0,
     max_coins: int = 8,
     info_url: str = "https://api.hyperliquid.xyz/info",
@@ -111,6 +113,9 @@ def discover_mm_target_coins(
     if limit == 0:
         return ()
     excluded = {c.strip().upper() for c in excluded_coins if c.strip()}
+    hip3_excluded = excluded | (
+        set(_DEFAULT_COMPRESSED_HIP3_INDICES) if hip3_min_book_spread_bps is not None else set()
+    )
 
     def _fallback() -> tuple[str, ...]:
         fb: list[str] = []
@@ -118,6 +123,8 @@ def discover_mm_target_coins(
             is_hip3 = ":" in c
             base = c.split(":", 1)[-1].upper()
             if c.upper() in excluded or base in excluded:
+                continue
+            if is_hip3 and (c.upper() in hip3_excluded or base in hip3_excluded):
                 continue
             if is_hip3 and not include_hip3_growth:
                 continue
@@ -145,13 +152,21 @@ def discover_mm_target_coins(
                 m
                 for m in markets
                 if m.growth_mode
-                and m.full_symbol.upper() not in excluded
-                and m.base_symbol.upper() not in excluded
+                and m.full_symbol.upper() not in hip3_excluded
+                and m.base_symbol.upper() not in hip3_excluded
             ]
             gm_markets.sort(key=lambda m: (not m.only_isolated, m.day_vol_usd), reverse=True)
-            for m in gm_markets:
-                if m.full_symbol not in hip3_candidates:
-                    hip3_candidates.append(m.full_symbol)
+            if hip3_min_book_spread_bps is not None:
+                min_hip3_sp = float(hip3_min_book_spread_bps)
+                for m in gm_markets[: max(limit * 4, 24)]:
+                    bbo_sp = _fetch_l2_bbo_spread_bps(client, m.full_symbol, info_url=info_url)
+                    if bbo_sp is not None and bbo_sp > min_hip3_sp:
+                        if m.full_symbol not in hip3_candidates:
+                            hip3_candidates.append(m.full_symbol)
+            else:
+                for m in gm_markets:
+                    if m.full_symbol not in hip3_candidates:
+                        hip3_candidates.append(m.full_symbol)
         except Exception:
             pass
 
@@ -391,6 +406,7 @@ class ArrivalCalibrationResult:
     arrival_a_non_adverse_per_sec: float = 0.0
     adverse_fill_share: float = 0.0
     toxicity_by_depth_bps: dict[str, float] = field(default_factory=dict)
+    adverse_horizon_sec: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -2701,6 +2717,7 @@ def calibrate_as_arrival_intensity(
     coin: str = "ETH",
     horizon_sec: float = 30.0,
     window_sec: float = 5.0,
+    adverse_horizon_sec: float | None = None,
     deltas_bps: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 16.0),
     step_sec: float | None = None,
     maker_fee_bps: float = 1.5,
@@ -2780,6 +2797,14 @@ def calibrate_as_arrival_intensity(
     #    share fills, violate the independent-trial assumption of the hazard inversion and
     #    inflate the apparent sample size / R^2.
     win_ms = int(max(1.0, window_sec) * 1000)
+    adv_ms = int(
+        max(
+            1.0,
+            window_sec,
+            adverse_horizon_sec if adverse_horizon_sec is not None else window_sec,
+        )
+        * 1000
+    )
     step_ms = int(max(1.0, step_sec if step_sec is not None else window_sec) * 1000)
     t_start = int(ts[0])
     t_end = int(ts[-1]) - win_ms
@@ -2803,7 +2828,9 @@ def calibrate_as_arrival_intensity(
             continue
         sl_start = i_lo if i1 > i_lo else i0
         sl_end = max(sl_start + 1, i1)
-        i_end = min(len(mids) - 1, max(i0, sl_end - 1))
+        i_adv = i1 if adv_ms == win_ms else int(np.searchsorted(ts, t0 + adv_ms, side="right"))
+        adv_end = max(sl_start + 1, i_adv)
+        i_end = min(len(mids) - 1, max(i0, adv_end - 1))
         m_end = float(mids[i_end])
         lo_px = float(np.min(asks[sl_start:sl_end]))
         hi_px = float(np.max(bids[sl_start:sl_end]))
@@ -2987,6 +3014,7 @@ def calibrate_as_arrival_intensity(
         arrival_a_non_adverse_per_sec=round(a_non_adv, 4),
         adverse_fill_share=round(adv_share, 4),
         toxicity_by_depth_bps=toxicity_by_depth_bps,
+        adverse_horizon_sec=round(adv_ms / 1000.0, 2),
     )
 
 
@@ -5368,6 +5396,7 @@ def run_mm_paper_queue_tick(
             cal_map = {}
 
     tkan_map: dict[str, TemporalKANSplineForecaster] = {}
+    tkan_warmup_map: dict[str, list[tuple[float, float]]] = {}
     for tm_path in (data_root / "hl_mm_calibration" / "tkan_models.json", out_dir / "tkan_models.json"):
         if tm_path.is_file():
             try:
@@ -5378,6 +5407,16 @@ def run_mm_paper_queue_tick(
                             fc_obj = TemporalKANSplineForecaster.from_dict(tm_payload)
                             if fc_obj.is_fitted:
                                 tkan_map[str(tm_coin)] = fc_obj
+                                raw_wp = tm_payload.get("warmup_ic_pairs")
+                                if isinstance(raw_wp, list):
+                                    wp_list: list[tuple[float, float]] = []
+                                    for item in raw_wp:
+                                        if isinstance(item, (list, tuple)) and len(item) == 2:
+                                            p_f, r_f = float(item[0]), float(item[1])
+                                            if math.isfinite(p_f) and math.isfinite(r_f):
+                                                wp_list.append((p_f, r_f))
+                                    if wp_list:
+                                        tkan_warmup_map[str(tm_coin)] = wp_list
             except Exception:
                 pass
     if tkan_forecasters:
@@ -5529,6 +5568,11 @@ def run_mm_paper_queue_tick(
                         eng.load_state_dict({k: v for k, v in prev_tkan_state.items() if k != "monitor"})
                     else:
                         eng.load_state_dict(prev_tkan_state)
+                warmup_pairs = tkan_warmup_map.get(coin)
+                if warmup_pairs and len(eng.monitor._pairs) < eng.monitor.min_samples:
+                    for p_val, r_val in warmup_pairs:
+                        eng.monitor.update(p_val, r_val)
+                    eng._last_decay_snap = eng.monitor.snapshot()
                 if tkan_gap_ms > eng.max_horizon_ms:
                     # Sparse snapshot (e.g. 15m paper tick): skip +5s inference/decay update to avoid horizon mismatch.
                     eng._pending.clear()

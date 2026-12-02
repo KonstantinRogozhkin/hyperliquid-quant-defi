@@ -696,9 +696,9 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="micro_alpha_paper",
-            description=":00 Settlement (t-2m -> t+3m) & H2 Liquidation-Wall Bounce Micro-Alpha Sleeve (:58,:03)",
-            cron_expr="3,58 * * * *",
-            minutes=(3, 58),
+            description=":00 Settlement (t-5m -> t+10m, BTC/ETH beta-hedged) & H2 Liq-Wall Bounce (:55,:10)",
+            cron_expr="10,55 * * * *",
+            minutes=(10, 55),
             hours=None,
             timeout_s=120,
             readonly=True,

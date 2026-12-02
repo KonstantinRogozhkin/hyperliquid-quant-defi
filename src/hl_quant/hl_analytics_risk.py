@@ -2400,12 +2400,28 @@ def compute_strategy_readiness_and_capacity(
         neutrality_is_fallback = True
         neutrality_fallback_reason = f"daily_bars_count({days}) < min_required(14)"
         raw_nd = row.get("net_delta_pct", row.get("net_exposure_pct"))
+        rt_nd = (st.get("risk_telemetry") if isinstance(st, dict) and isinstance(st.get("risk_telemetry"), dict) else {})
         if raw_nd is None and isinstance(st, dict):
-            rt_nd = st.get("risk_telemetry") if isinstance(st.get("risk_telemetry"), dict) else {}
             raw_nd = st.get("net_delta_pct", rt_nd.get("net_delta_pct", rt_nd.get("net_directional_exposure_pct")))
+        if raw_nd is None and sid == "stat_arb_paper" and isinstance(st, dict):
+            sa_positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+            eq_usd = max(_f(st.get("equity_usd")), 1.0)
+            net_ntl = sum(
+                _f(p.get("sign_a"), 1.0) * (_f(p.get("notional_a_usd")) - _f(p.get("notional_b_usd")))
+                for p in sa_positions.values()
+                if isinstance(p, dict)
+            )
+            raw_nd = abs(net_ntl) / eq_usd * 100.0
         if raw_nd is not None and math.isfinite(_f(raw_nd, float("nan"))):
             live_net_delta_pct = round(float(raw_nd), 2)
-            neutrality_score = round(max(0.0, min(100.0, 100.0 - abs(float(raw_nd)) * 2.0)), 1)
+            delta_pts = max(0.0, min(100.0, 100.0 - abs(float(raw_nd)) * 2.0))
+            ex_ante_beta = st.get("ex_ante_beta_btc", rt_nd.get("ex_ante_beta_btc")) if isinstance(st, dict) else None
+            if ex_ante_beta is not None and math.isfinite(_f(ex_ante_beta, float("nan"))):
+                live_ex_ante_beta = round(float(ex_ante_beta), 4)
+                beta_pts = _linear_score(abs(float(ex_ante_beta)), 0.10, 0.40, invert=True)
+                neutrality_score = round(min(delta_pts, beta_pts), 1)
+            else:
+                neutrality_score = round(delta_pts, 1)
 
     # 4. Execution & Slippage Hygiene (15%)
     exec_score = max(0.0, 100.0 - 20.0 * max(0, int(nav_guard_triggers)))
@@ -2472,13 +2488,36 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = 75.0
                 payback_is_fallback = True
                 payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
+        elif sid == "stat_arb_paper":
+            payback_formula = "stat_arb_gross_gain_over_costs"
+            gross_gain = (
+                _f(st.get("cum_pair_pnl_usd"))
+                + _f(st.get("cum_funding_usd"))
+                + _f(st.get("cum_idle_yield_usd"), _f(st.get("cum_tier0_lending_yield_usd")))
+            )
+            costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
+            if cost_yield_ratio is None and costs > 0.0:
+                cost_yield_ratio = costs / gross_gain if gross_gain > 0.0 else 2.0
+            if costs > 0.0:
+                gross_over_cost_ratio = round(max(0.0, gross_gain) / costs, 2)
+                payback_raw_value = gross_over_cost_ratio
+                payback_score = _clamp_0_100((max(0.0, gross_gain) / max(1.0, costs)) * 50.0)
+            elif _f(row.get("share_price_net"), 1.0) >= 1.0:
+                payback_score = 75.0
+                payback_is_fallback = True
+                payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
         else:
             payback_formula = "cum_funding_over_costs"
-            carry = (
-                _f(st.get("cum_funding_usd"))
-                + _f(st.get("cum_hlp_yield_usd"))
-                + _f(st.get("cum_collateral_yield_usd"))
-            )
+            if sid == "boros_paper":
+                carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_mtm_usd"))
+            elif sid == "micro_alpha_paper":
+                carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_bounce_pnl_usd"))
+            else:
+                carry = (
+                    _f(st.get("cum_funding_usd"))
+                    + _f(st.get("cum_hlp_yield_usd"))
+                    + _f(st.get("cum_collateral_yield_usd"))
+                )
             total_gross = carry + _f(st.get("cum_pair_pnl_usd")) + _f(st.get("cum_bounce_pnl_usd")) + _f(st.get("cum_mtm_usd"))
             costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
             if cost_yield_ratio is None and costs > 0.0:
@@ -3160,6 +3199,11 @@ def build_desk_analytics_payload(
         for lrow in (risk_exposure.get("leverage_by_strategy") or [])
         if isinstance(lrow, dict) and lrow.get("id")
     }
+    net_exp_by_id = {
+        str(lrow["id"]): lrow.get("net_exposure_pct")
+        for lrow in (risk_exposure.get("leverage_by_strategy") or [])
+        if isinstance(lrow, dict) and lrow.get("id") and lrow.get("net_exposure_pct") is not None
+    }
 
     child_caps: dict[str, float] = {}
     strategy_readiness: list[dict[str, Any]] = []
@@ -3168,9 +3212,14 @@ def build_desk_analytics_payload(
         if row.get("is_benchmark") or row.get("id") == "autopilot":
             continue
         rid = str(row["id"])
+        row_for_rd = (
+            {**row, "net_exposure_pct": net_exp_by_id[rid]}
+            if rid in net_exp_by_id and row.get("net_delta_pct") is None and row.get("net_exposure_pct") is None
+            else row
+        )
         rd, cap = compute_strategy_readiness_and_capacity(
             data_root,
-            row,
+            row_for_rd,
             btc_exposure=btc_exp_by_id.get(rid),
             nav_guard_triggers=nav_guards_by_id.get(rid, 0),
             parquet_cache=parquet_cache,

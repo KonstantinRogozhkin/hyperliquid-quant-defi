@@ -37,6 +37,7 @@ from hl_quant.hl_mm_avellaneda_stoikov import (
     PassiveLegExecutionQuote,
     compute_passive_execution_quote,
 )
+from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import advance_streak, streak_count, update_streak_map
 
@@ -1787,6 +1788,13 @@ def run_spot_perp_paper_tick(
         fh_cache: dict[str, list[float]] = {}
         eff_data_root = data_root or state_dir.parent
         tier0_apr_eff, yield_stack_apr_eff, ys_inputs = _load_yield_benchmarks(eff_data_root, cfg)
+        live_t0_apr, live_hlp_apr, _ = resolve_live_reserve_benchmark_apr(
+            eff_data_root,
+            default_tier0_apr_pct=tier0_apr_eff,
+            default_hlp_apr_pct=cfg.default_hlp_apr_pct,
+        )
+        if live_t0_apr > 0.0 and tier0_apr_eff == float(cfg.tier0_lending_apr_pct):
+            tier0_apr_eff = live_t0_apr
         raw_m_hist_by_base: dict[str, list[float]] = {}
         if markets:
             for _m in markets:
@@ -1893,6 +1901,8 @@ def run_spot_perp_paper_tick(
 
         # 1. Accrue HLP reserve yield & pull swept Treasury cash + idle lending yield into working cash
         hlp_apr = scan.hlp_apr_pct if (math.isfinite(scan.hlp_apr_pct) and scan.hlp_apr_pct != 0.0) else _f(state.get("hlp_apr_pct"), cfg.default_hlp_apr_pct)
+        if hlp_summary is None and live_hlp_apr > 0.0 and hlp_apr == float(cfg.default_hlp_apr_pct):
+            hlp_apr = live_hlp_apr
         hlp_usd_prev = _f(state.get("hlp_reserve_usd"), 0.0)
         free_cash_prev = _f(state.get("free_cash_usd"), 0.0)
         swept_prev = max(0.0, _f(state.get("swept_treasury_usd"), _f(state.get("pooled_treasury_usd"), 0.0)))
@@ -2579,7 +2589,9 @@ def run_spot_perp_paper_tick(
                         if hyst_dt_h > 0.0
                         else 0.0
                     )
-                    prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_dir_apr))
+                    prev_ewma_12 = float(
+                        pos.get("ewma_12h_apr_pct", pos.get("ewma_apr_pct", pos.get("entry_apr_pct", live_dir_apr)))
+                    )
                     ewma_12h = alpha_12 * live_dir_apr + (1.0 - alpha_12) * prev_ewma_12
                     pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
                     if live_dir_apr < 0.0:
@@ -3175,6 +3187,15 @@ def run_spot_perp_paper_tick(
                 is_core_pair = opp.base_symbol.upper() in {"BTC", "ETH"} or opp.spot_token.upper() in {"UBTC", "UETH"}
                 if needs_overflow_bypass:
                     if cfg.min_roe_excess_over_reserve_apr_pct > 0.0 and expected_roe <= tier0_apr_eff + 1.0:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=opp.base_symbol,
+                            venue="hyperliquid",
+                            apr_pct=expected_roe,
+                            reason="roe_hurdle",
+                            detail=f"net={expected_roe:.1f}%<=floor={tier0_apr_eff + 1.0:.1f}%",
+                        )
                         continue
                     # When idle HLP sweep is enabled and HLP reserve capacity is already saturated,
                     # excess cash above (hot_buffer + remaining_hlp_room) earns 0.0% — deploy that

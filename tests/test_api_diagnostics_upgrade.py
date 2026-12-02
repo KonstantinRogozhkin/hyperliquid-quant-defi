@@ -361,7 +361,7 @@ def test_diagnostics_upgrade_end_to_end(tmp_path: Path) -> None:
     assert sp_row["capital_efficiency"]["excess_roe_vs_tier0_pct"] == -3.49
     assert sp_row["idle_cash_drag"]["uninvested_cash_usd"] == 10_000.0
     sa_row = lb["stat_arb_paper"]
-    assert "payback_formula_mismatch" in sa_row["readiness"]["binding_constraints"]
+    assert "neutrality_warmup_fallback" in sa_row["readiness"]["binding_constraints"]
     assert sa_row["readiness"]["axes_explain"]["neutrality"]["is_fallback"] is True
 
     # 4. Trades: exit_diagnostics, costs_breakdown_usd, event_timing, ?window=since_deploy

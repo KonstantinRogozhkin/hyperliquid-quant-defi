@@ -62,6 +62,8 @@ class BorosPaperConfig:
     min_hold_hours_before_exit: float = 0.0
     min_cum_neg_bleed_bps_for_exit: float = 0.0
     min_abs_fixed_apr_pct: float = 0.0
+    require_exit_beats_cost: bool = True
+    use_limit_exit_order: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -144,6 +146,8 @@ def _sanitize_boros_position(raw_pos: dict[str, Any], cfg: BorosPaperConfig) -> 
     pos["hours_held"] = max(0.0, _f(pos.get("hours_held"), 0.0))
     pos["cum_funding_usd"] = _f(pos.get("cum_funding_usd"), 0.0)
     pos["cum_cost_usd"] = _f(pos.get("cum_cost_usd"), 0.0)
+    pos["is_spread_market"] = bool(pos.get("is_spread_market", False))
+    pos["floating_reference_source"] = str(pos.get("floating_reference_source") or "boros_api")
     pos["net_pnl_usd"] = _f(
         pos.get("net_pnl_usd"),
         pos["cum_funding_usd"] + pos["mtm_value_usd"] - pos["cum_cost_usd"],
@@ -320,7 +324,16 @@ def _evaluate_candidate(
         boros_fee_bps=cfg.boros_fee_bps,
         jump_buffer_apr_pct=cfg.jump_buffer_apr_pct,
     )
+    is_spread_mkt = (
+        bool(mkt.get("is_spread_market", False))
+        or "GATE" in str(mkt.get("name") or "").upper()
+        or "GATE" in str(mkt.get("symbol") or "").upper()
+    )
+    ref_source = str(mkt.get("floating_reference_source") or "boros_api")
+    spread_flt = _opt_f(mkt.get("spread_floating_apr_pct"))
     floating_apr = _opt_f(mkt.get("floating_apr_pct"))
+    if is_spread_mkt and spread_flt is not None and (floating_apr is None or ref_source == "hl_minus_gate_live"):
+        floating_apr = spread_flt
     if floating_apr is None:
         return None
     ref_float = (
@@ -393,6 +406,8 @@ def _evaluate_candidate(
         "breakeven_days": round(breakeven_days, 3),
         "hurdle_apr_pct": hurdle,
         "collateral_symbol": str(mkt.get("collateral_symbol") or "USDT0"),
+        "is_spread_market": is_spread_mkt,
+        "floating_reference_source": ref_source,
     }
 
 
@@ -473,12 +488,29 @@ def run_boros_paper_tick(
     ewma_backup = {k: dict(v) for k, v in ewma_map.items()}
     tau_ewma_h = max(1.0, float(cfg.floating_ewma_tau_hours))
     for mk_id, mkt_row in mkt_by_id.items():
-        flt_opt = _opt_f(mkt_row.get("floating_apr_pct"))
+        is_spread_row = (
+            bool(mkt_row.get("is_spread_market", False))
+            or "GATE" in str(mkt_row.get("name") or "").upper()
+            or "GATE" in str(mkt_row.get("symbol") or "").upper()
+        )
+        if is_spread_row:
+            spread_flt = _opt_f(mkt_row.get("spread_floating_apr_pct"))
+            flt_opt = spread_flt if spread_flt is not None else _opt_f(mkt_row.get("floating_apr_pct"))
+            hl_ew7 = _opt_f(mkt_row.get("hl_ewma_7d_floating_apr_pct"))
+            gate_ew7 = _opt_f(mkt_row.get("gate_ewma_7d_floating_apr_pct"))
+            if hl_ew7 is not None and gate_ew7 is not None:
+                ext_ewma: float | None = hl_ew7 - gate_ew7
+            else:
+                ext_ewma = _opt_f(mkt_row.get("spread_ewma_7d_floating_apr_pct"))
+                if ext_ewma is None and str(mkt_row.get("floating_reference_source") or "") == "hl_minus_gate_live":
+                    ext_ewma = _opt_f(mkt_row.get("ewma_7d_floating_apr_pct"))
+        else:
+            flt_opt = _opt_f(mkt_row.get("floating_apr_pct"))
+            ext_ewma = _opt_f(mkt_row.get("ewma_7d_floating_apr_pct"))
+            if ext_ewma is None:
+                ext_ewma = _opt_f(mkt_row.get("ewma_14d_floating_apr_pct"))
         if flt_opt is None:
             continue
-        ext_ewma = _opt_f(mkt_row.get("ewma_7d_floating_apr_pct"))
-        if ext_ewma is None:
-            ext_ewma = _opt_f(mkt_row.get("ewma_14d_floating_apr_pct"))
         prev_ew = ewma_map.get(mk_id)
         if ext_ewma is not None:
             ewma_map[mk_id] = {
@@ -523,7 +555,18 @@ def run_boros_paper_tick(
             rem_days = max(0.0, prev_rem_days - (dt_hours / 24.0))
         else:
             pos["missing_ticks"] = 0
-            live_float = _f(mkt.get("floating_apr_pct"), entry_fixed)
+            is_spread_pos = (
+                bool(mkt.get("is_spread_market", pos.get("is_spread_market", False)))
+                or "GATE" in str(mkt.get("name") or pos.get("name") or "").upper()
+            )
+            spread_flt_pos = _opt_f(mkt.get("spread_floating_apr_pct"))
+            if is_spread_pos and spread_flt_pos is not None:
+                live_float = spread_flt_pos
+            else:
+                live_float = _f(mkt.get("floating_apr_pct"), entry_fixed)
+            pos["is_spread_market"] = is_spread_pos
+            if mkt.get("floating_reference_source"):
+                pos["floating_reference_source"] = str(mkt["floating_reference_source"])
             live_mark = _f(mkt.get("mark_apr_pct"), live_float)
             rem_days = max(0.0, _f(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
 
@@ -617,6 +660,8 @@ def run_boros_paper_tick(
 
     # 2. Exits (maturity settlement, missing quote expiry, or edge inversion)
     half_rt_bps = 0.5 * (cfg.perp_round_trip_cost_bps + cfg.boros_fee_bps)
+    exit_boros_fee_bps = (0.25 if cfg.use_limit_exit_order else 0.5) * cfg.boros_fee_bps
+    exit_cost_bps = 0.5 * cfg.perp_round_trip_cost_bps + exit_boros_fee_bps
     if not nav_guard_triggered:
         for mid, pos in list(positions.items()):
             rem_days = _f(pos.get("days_to_maturity"))
@@ -635,6 +680,8 @@ def run_boros_paper_tick(
                 cfg.min_cum_neg_bleed_bps_for_exit <= 0.0
                 or _f(pos.get("cum_neg_bleed_bps")) >= cfg.min_cum_neg_bleed_bps_for_exit
             )
+            expected_neg_carry_bps = (abs(live_edge) * (rem_days / 365.0) * 100.0) if live_edge < 0.0 else 0.0
+            exit_beats_cost_ok = (not cfg.require_exit_beats_cost) or (expected_neg_carry_bps > exit_cost_bps)
 
             reason: str | None = None
             if rem_days <= 0.0:
@@ -646,7 +693,12 @@ def run_boros_paper_tick(
                     reason = "near_maturity_exit"
                 elif live_edge < cfg.exit_edge_apr_pct:
                     pos["low_edge_streak"] = _int_safe(pos.get("low_edge_streak"), 0) + 1
-                    if pos["low_edge_streak"] >= max(1, int(cfg.exit_confirm_ticks)) and held_ok and bleed_ok:
+                    if (
+                        pos["low_edge_streak"] >= max(1, int(cfg.exit_confirm_ticks))
+                        and held_ok
+                        and bleed_ok
+                        and exit_beats_cost_ok
+                    ):
                         reason = f"edge_inverted({live_edge:+.2f}%)"
                 else:
                     pos["low_edge_streak"] = 0
@@ -655,7 +707,7 @@ def run_boros_paper_tick(
 
             if reason is not None:
                 notional = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
-                exit_cost = 0.0 if rem_days <= 0.0 else notional * half_rt_bps * 1e-4
+                exit_cost = 0.0 if rem_days <= 0.0 else notional * exit_cost_bps * 1e-4
                 tick_costs_usd += exit_cost
                 final_net = _f(pos.get("cum_funding_usd")) + _f(pos.get("mtm_value_usd")) - _f(pos.get("cum_cost_usd")) - exit_cost
                 state["closed_trades_count"] = _int_safe(state.get("closed_trades_count"), 0) + 1
@@ -748,6 +800,8 @@ def run_boros_paper_tick(
                 "cum_cost_usd": round(entry_cost, 4),
                 "net_pnl_usd": round(init_mtm - entry_cost, 4),
                 "missing_ticks": 0,
+                "is_spread_market": bool(cand.get("is_spread_market", False)),
+                "floating_reference_source": str(cand.get("floating_reference_source") or "boros_api"),
             }
             opened_count += 1
             if sym_u:

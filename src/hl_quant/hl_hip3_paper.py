@@ -33,6 +33,7 @@ import pandas as pd
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import persistence_clock as pc
+from hl_quant.hl_payback import compute_carry_net_roe_apr, resolve_live_reserve_benchmark_apr
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import streak_count, update_streak_map
 
@@ -108,6 +109,10 @@ class Hip3PaperConfig:
     idle_cash_lending_apr_pct: float = 5.5  # Tier-0 USDC lending sweep APR on idle free cash
     margin_buffer_share: float = 0.10  # F4: retain <= 10% free cash buffer when positions open
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
+    min_roe_excess_over_reserve_apr_pct: float = 0.0
+    reserve_benchmark_apr_pct: float = 0.0
+    roe_hurdle_amort_days: float = 14.0
+    child_clip_usd: float = 0.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -1107,7 +1112,9 @@ def run_hip3_paper_tick(
                     if hyst_dt_h > 0.0
                     else 0.0
                 )
-                prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_apr))
+                prev_ewma_12 = float(
+                    pos.get("ewma_12h_apr_pct", pos.get("ewma_spread_apr_pct", pos.get("entry_spread_apr_pct", live_apr)))
+                )
                 ewma_12h = alpha_12 * live_apr + (1.0 - alpha_12) * prev_ewma_12
                 pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
                 if live_apr < 0.0:
@@ -1140,6 +1147,15 @@ def run_hip3_paper_tick(
                 elif cfg.enable_two_tier_exit_hysteresis and live_apr <= 0.0:
                     pos.pop("oracle_div_streak", None)
                     if not (cfg.defer_off_hours_soft_exits and sym_off_hours):
+                        if live_apr <= cfg.hard_flip_apr_pct:
+                            pos["hard_flip_streak"] = pc.advance_streak(
+                                pos.get("hard_flip_streak"),
+                                qualifies=True,
+                                now_ms=ts_ms,
+                                min_spacing_hours=cfg.min_streak_spacing_hours,
+                            )
+                        else:
+                            pos.pop("hard_flip_streak", None)
                         if live_apr < cfg.exit_apr_pct or ewma_12h < cfg.exit_ewma_apr_threshold:
                             pos["low_apr_streak"] = pc.advance_streak(
                                 pos.get("low_apr_streak"),
@@ -1155,7 +1171,23 @@ def run_hip3_paper_tick(
                         cum_bleed_ok = float(pos.get("neg_carry_cum_bleed_usd", 0.0)) >= (
                             cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
                         )
-                        if (neg_ticks_ok or neg_hours_ok) and (cost_justified or cum_bleed_ok):
+                        hard_flip_ok = streak_count(pos.get("hard_flip_streak")) >= max(1, cfg.hard_flip_confirm_ticks)
+                        ewma_bleed_ok = (
+                            ewma_12h < cfg.exit_ewma_apr_threshold and cum_bleed_ok and cost_justified
+                        )
+                        sustained_neg_bleed_ok = (
+                            (neg_ticks_ok or neg_hours_ok)
+                            and cum_bleed_ok
+                            and cost_justified
+                            and live_apr < cfg.exit_apr_pct
+                        )
+                        post_hold_ok = (
+                            hours_held >= cfg.min_hold_hours_before_soft_exit
+                            and paid_back_now
+                            and (neg_ticks_ok or neg_hours_ok)
+                            and (ewma_12h < cfg.exit_ewma_apr_threshold or (cost_justified and cum_bleed_ok))
+                        )
+                        if hard_flip_ok or ewma_bleed_ok or sustained_neg_bleed_ok or post_hold_ok:
                             exit_reason = "apr_decay"
                 else:
                     pos.pop("oracle_div_streak", None)
@@ -1447,8 +1479,9 @@ def run_hip3_paper_tick(
             raw_l_book = get_book(opp.long_symbol)
             sb, sa = _split_raw_l2_book(raw_s_book)
             lb, la = _split_raw_l2_book(raw_l_book)
+            l2_eval_clip = min(leg_notional, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else leg_notional
             exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
-                sb, sa, lb, la, short_hl=True, clip_usd=leg_notional
+                sb, sa, lb, la, short_hl=True, clip_usd=l2_eval_clip
             )
             use_alo_entry = cfg.use_alo_maker_active
             s_q_pre: Any = None
@@ -1465,7 +1498,7 @@ def run_hip3_paper_tick(
                     "sell",
                     l2_book=raw_s_book,
                     mid_px=s_mkt.mark_px,
-                    notional_usd=leg_notional,
+                    notional_usd=l2_eval_clip,
                     growth_mode=s_mkt.growth_mode,
                     maker_fee_bps=_leg_fee_bps(s_mkt, use_taker=False),
                     urgency=cfg.passive_urgency,
@@ -1478,7 +1511,7 @@ def run_hip3_paper_tick(
                     "buy",
                     l2_book=raw_l_book,
                     mid_px=l_mkt.mark_px,
-                    notional_usd=leg_notional,
+                    notional_usd=l2_eval_clip,
                     growth_mode=l_mkt.growth_mode,
                     maker_fee_bps=_leg_fee_bps(l_mkt, use_taker=False),
                     urgency=cfg.passive_urgency,
@@ -1545,7 +1578,7 @@ def run_hip3_paper_tick(
                     "sell",
                     l2_book=raw_s_book,
                     mid_px=s_mkt.mark_px,
-                    notional_usd=leg_notional,
+                    notional_usd=l2_eval_clip,
                     growth_mode=s_mkt.growth_mode,
                     maker_fee_bps=_leg_fee_bps(s_mkt, use_taker=False),
                     urgency=cfg.passive_urgency,
@@ -1558,7 +1591,7 @@ def run_hip3_paper_tick(
                     "buy",
                     l2_book=raw_l_book,
                     mid_px=l_mkt.mark_px,
-                    notional_usd=leg_notional,
+                    notional_usd=l2_eval_clip,
                     growth_mode=l_mkt.growth_mode,
                     maker_fee_bps=_leg_fee_bps(l_mkt, use_taker=False),
                     urgency=cfg.passive_urgency,
@@ -1610,6 +1643,35 @@ def run_hip3_paper_tick(
                 gated_stats["skipped_payback"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="payback_gate", detail=f"be={be_hours:.1f}h")
                 continue
+            if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
+                total_locked_capital_usd = 2.0 * (leg_notional / max(cfg.per_leg_leverage, 1.0))
+                expected_net_roe_apr = compute_carry_net_roe_apr(
+                    spread_apr_pct=opp.spread_apr_pct,
+                    leg_notional_usd=leg_notional,
+                    total_locked_capital_usd=total_locked_capital_usd,
+                    rt_cost_bps=est_rt_cost_bps,
+                    amort_days=cfg.roe_hurdle_amort_days,
+                )
+                reserve_bench = (
+                    float(cfg.reserve_benchmark_apr_pct)
+                    if cfg.reserve_benchmark_apr_pct > 0.0
+                    else resolve_live_reserve_benchmark_apr(
+                        state_dir.parent,
+                        default_tier0_apr_pct=cfg.idle_cash_lending_apr_pct,
+                    )[2]
+                )
+                roe_hurdle_apr = reserve_bench + cfg.min_roe_excess_over_reserve_apr_pct
+                if expected_net_roe_apr < roe_hurdle_apr:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=opp.base_symbol,
+                        venue="hip3",
+                        apr_pct=expected_net_roe_apr,
+                        reason="roe_hurdle",
+                        detail=f"net_roe={expected_net_roe_apr:.2f}%<hurdle={roe_hurdle_apr:.2f}%",
+                    )
+                    continue
             expected_hl_h = estimate_carry_half_life_hours(
                 apr_hist_by_key.get(key) or [],
                 spread_apr=opp.spread_apr_pct,

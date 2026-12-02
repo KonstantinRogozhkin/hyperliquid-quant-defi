@@ -136,6 +136,8 @@ class RiskLimits:
     block_settlement_alo_blackout: bool = False
     settlement_blackout_sec: int = 30
     use_kappa_alo_offset: bool = False
+    # Max active non-zero target coins (0 = unlimited for legacy tests).
+    max_active_coins: int = 0
 
     def coin_weight_cap(self, coin: str) -> float:
         base_cap = float(self.max_single_coin_weight)
@@ -784,6 +786,104 @@ def filter_unquoted_targets(
     missing_set = set(missing)
     filtered = {c: float(w) for c, w in base_targets.items() if c not in missing_set}
     return filtered, missing
+
+
+def _coin_liquidity_rank(
+    coin: str,
+    asset_ctxs: dict[str, Any] | None,
+) -> tuple[float, float]:
+    """Return ``(day_vol_usd, oi_usd)`` for ``coin`` from ``asset_ctxs`` (0.0 fallback)."""
+    ctx = (asset_ctxs or {}).get(coin)
+    if ctx is None:
+        return 0.0, 0.0
+    raw_vol = ctx.get("day_ntl_vlm_usd") if isinstance(ctx, dict) else getattr(ctx, "day_ntl_vlm_usd", None)
+    raw_oi = ctx.get("open_interest_usd") if isinstance(ctx, dict) else getattr(ctx, "open_interest_usd", None)
+    try:
+        vol = float(raw_vol) if raw_vol is not None else 0.0
+    except (TypeError, ValueError):
+        vol = 0.0
+    try:
+        oi = float(raw_oi) if raw_oi is not None else 0.0
+    except (TypeError, ValueError):
+        oi = 0.0
+    return (vol if math.isfinite(vol) and vol > 0.0 else 0.0), (oi if math.isfinite(oi) and oi > 0.0 else 0.0)
+
+
+def cap_targets_to_top_liquid_coins(
+    target_weights: dict[str, float],
+    *,
+    max_active_coins: int,
+    asset_ctxs: dict[str, Any] | None = None,
+    pair_groups: Sequence[dict[str, float]] | None = None,
+    equity_usd: float | None = None,
+) -> tuple[dict[str, float], list[str]]:
+    """Cap non-zero target weights to at most ``max_active_coins`` most-liquid coins.
+
+    Ranks by ``(day_vol_usd, oi_usd, abs(weight))`` descending. When ``pair_groups``
+    are provided, complete pairs are ranked together by minimum leg liquidity so pair
+    neutrality is never broken by partial leg truncation.
+    """
+    _ = equity_usd  # reserved for caller context / future scaling hooks
+    nonzero = {c: float(w) for c, w in target_weights.items() if abs(float(w or 0.0)) > 1e-9}
+    if max_active_coins <= 0 or len(nonzero) <= max_active_coins:
+        return dict(target_weights), []
+
+    kept_coins: set[str] = set()
+    active_pairs: list[dict[str, float]] = []
+    dropped_pairs: list[dict[str, float]] = []
+
+    if pair_groups:
+        paired_coins: set[str] = set()
+        units: list[tuple[tuple[float, float, float], tuple[str, ...], dict[str, float] | None]] = []
+        for pw in pair_groups:
+            if not isinstance(pw, dict):
+                continue
+            legs = [c for c, w in pw.items() if abs(float(w or 0.0)) > 1e-9]
+            if not legs or not all(c in nonzero for c in legs):
+                continue
+            active_pairs.append(pw)
+            paired_coins.update(legs)
+            ranks = [_coin_liquidity_rank(c, asset_ctxs) for c in legs]
+            score = (
+                min(r[0] for r in ranks),
+                min(r[1] for r in ranks),
+                min(abs(float(pw[c])) for c in legs),
+            )
+            units.append((score, tuple(sorted(legs)), pw))
+        for c in sorted(nonzero):
+            if c not in paired_coins:
+                vol, oi = _coin_liquidity_rank(c, asset_ctxs)
+                units.append(((vol, oi, abs(nonzero[c])), (c,), None))
+        units.sort(key=lambda item: (-item[0][0], -item[0][1], -item[0][2], item[1]))
+        for _, unit_coins, pw in units:
+            new_coins = set(unit_coins) - kept_coins
+            if len(kept_coins) + len(new_coins) <= max_active_coins:
+                kept_coins.update(unit_coins)
+            elif pw is not None:
+                dropped_pairs.append(pw)
+    else:
+        ranked = sorted(
+            nonzero,
+            key=lambda c: (*(-v for v in _coin_liquidity_rank(c, asset_ctxs)), -abs(nonzero[c]), c),
+        )
+        kept_coins = set(ranked[:max_active_coins])
+
+    out: dict[str, float] = {
+        c: float(w) for c, w in target_weights.items() if abs(float(w or 0.0)) <= 1e-9
+    }
+    for c in sorted(kept_coins):
+        out[c] = nonzero[c]
+    for pw in dropped_pairs:
+        for c, w_p in pw.items():
+            if c in out:
+                adj = out[c] - float(w_p or 0.0)
+                if abs(adj) <= 1e-6:
+                    del out[c]
+                else:
+                    out[c] = adj
+
+    dropped = sorted(c for c in nonzero if c not in out or abs(out[c]) <= 1e-9)
+    return out, dropped
 
 
 def drawdown_pct(equity_usd: float, high_water_mark_usd: float) -> float:
@@ -3793,6 +3893,9 @@ def reconcile_unhedged_leg_imbalance(
     limits: RiskLimits | None = None,
     leg_chase_timeout_s: float = 30.0,
     max_unhedged_leg_usd: float = 25.0,
+    max_residual_delta_pct_nav: float = 0.0,
+    residual_hedge_fallback_coins: tuple[str, ...] = ("BTC", "ETH"),
+    enable_beta_hedge_fallback: bool = False,
     poll_interval_s: float = 2.0,
     foreign_coins: set[str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -3800,16 +3903,24 @@ def reconcile_unhedged_leg_imbalance(
 ) -> dict[str, Any]:
     """Wait up to ``leg_chase_timeout_s`` for paired ALO legs to balance; chase or unwind if unhedged.
 
-    Never mixes IOC orders into ``place_bulk_alo_orders``: any leg-chase or tight-spread
-    reduce-only unwind uses a separate ``adapter.place_ioc_order(...)`` call, while wide-spread
-    unwinds fall back to passive oracle-collared ``adapter.place_alo_order(...)``.
+    Never mixes IOC orders into ``place_bulk_alo_orders``: any leg-chase, tight-spread
+    reduce-only unwind, or residual beta fallback hedge uses a separate ``adapter.place_ioc_order(...)``
+    call, while wide-spread unwinds fall back to passive oracle-collared ``adapter.place_alo_order(...)``.
     """
     eff_limits = limits or RiskLimits()
     foreign = set(foreign_coins or ())
     has_long = any(float(w) > 1e-9 for c, w in target_weights.items() if c not in foreign)
     has_short = any(float(w) < -1e-9 for c, w in target_weights.items() if c not in foreign)
-    if not (has_long and has_short):
+    if not (has_long and has_short) and not (enable_beta_hedge_fallback and max_residual_delta_pct_nav > 0.0):
         return {"status": "not_paired", "imbalance_usd": 0.0, "actions": []}
+
+    def _eff_max_imbalance(eq: float) -> float:
+        if max_residual_delta_pct_nav > 0.0:
+            pct_usd = max(0.0, eq) * (float(max_residual_delta_pct_nav) / 100.0)
+            if max_unhedged_leg_usd > 0.0:
+                return max(eff_limits.min_order_usd, min(float(max_unhedged_leg_usd), pct_usd))
+            return max(eff_limits.min_order_usd, pct_usd)
+        return float(max_unhedged_leg_usd)
 
     def _compute_imbalance(acct: AccountSnapshot, bbo_snap: dict[str, tuple[float, float, int]]) -> tuple[float, float]:
         perp_eq = max(0.0, effective_perp_equity_usd(acct))
@@ -3833,7 +3944,7 @@ def reconcile_unhedged_leg_imbalance(
     bbo_snap: dict[str, tuple[float, float, int]] = {}
     imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
 
-    while abs(imbalance_usd) > max_unhedged_leg_usd:
+    while abs(imbalance_usd) > _eff_max_imbalance(perp_eq):
         managed_open = [
             o
             for o in acct.open_orders
@@ -3846,7 +3957,7 @@ def reconcile_unhedged_leg_imbalance(
         acct = fetch_account_fn()
         imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
 
-    if abs(imbalance_usd) <= max_unhedged_leg_usd:
+    if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
         return {"status": "hedged", "imbalance_usd": round(imbalance_usd, 2), "actions": []}
 
     # Cancel remaining unfilled ALO orders on managed target coins before chasing or unwinding.
@@ -3859,16 +3970,20 @@ def reconcile_unhedged_leg_imbalance(
         adapter.cancel_all_open_orders(managed_open, fast=True)
         acct = fetch_account_fn()
 
-    bbo_snap = fetch_bbo_fn(managed_coins)
+    bbo_coins = sorted(
+        set(managed_coins)
+        | ({c for c in residual_hedge_fallback_coins if c not in foreign} if enable_beta_hedge_fallback else set())
+    )
+    bbo_snap = fetch_bbo_fn(bbo_coins)
     ref_px = fetch_reference_px_fn() if fetch_reference_px_fn is not None else {}
     imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
-    if abs(imbalance_usd) <= max_unhedged_leg_usd:
+    if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
         return {"status": "hedged", "imbalance_usd": round(imbalance_usd, 2), "actions": []}
 
     actions: list[dict[str, Any]] = []
     # 1) Try chasing the missing opposing leg with a separate IOC order if spread & oracle dev pass gates.
     for c, w in sorted(target_weights.items()):
-        if abs(imbalance_usd) <= max_unhedged_leg_usd:
+        if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
             break
         if c in foreign or c not in meta or c not in bbo_snap:
             continue
@@ -3912,13 +4027,13 @@ def reconcile_unhedged_leg_imbalance(
         if _order_record_succeeded(resp):
             imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
 
-    if abs(imbalance_usd) <= max_unhedged_leg_usd:
+    if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
         return {"status": "chased_ioc", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
 
     # 2) Unwind the filled/excess leg with reduce_only=True (IOC if spread tight, else oracle-collared ALO).
     unwind_statuses: list[str] = []
     for c in managed_coins:
-        if abs(imbalance_usd) <= max_unhedged_leg_usd:
+        if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
             break
         if c not in meta or c not in bbo_snap:
             continue
@@ -3979,8 +4094,48 @@ def reconcile_unhedged_leg_imbalance(
             kind = "unwind_alo"
         actions.append({"action": kind, "order": ord_ro.to_dict(), "response": resp})
         unwind_statuses.append(kind)
-        if _order_record_succeeded(resp):
+        if kind == "unwind_ioc" and _order_record_succeeded(resp):
             imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
+
+    # 3) Residual Delta Catch-Up Hedge via liquid beta fallback (BTC / ETH) if imbalance still persists.
+    if enable_beta_hedge_fallback and abs(imbalance_usd) > _eff_max_imbalance(perp_eq):
+        for fb_coin in residual_hedge_fallback_coins:
+            if fb_coin in foreign or fb_coin not in meta or fb_coin not in bbo_snap:
+                continue
+            bid, ask, _ = bbo_snap[fb_coin]
+            mid = 0.5 * (bid + ask)
+            if mid <= 0.0:
+                continue
+            spread_bps = (ask - bid) / mid * 10_000.0
+            if eff_limits.max_entry_spread_bps > 0.0 and spread_bps > eff_limits.max_entry_spread_bps:
+                continue
+            r_px = float(ref_px.get(fb_coin, 0.0) or 0.0)
+            if eff_limits.max_entry_oracle_dev_pct > 0.0 and r_px > 0.0:
+                if abs(mid - r_px) / r_px * 100.0 > eff_limits.max_entry_oracle_dev_pct:
+                    continue
+            hedge_usd = min(abs(imbalance_usd), float(eff_limits.max_child_usd))
+            if hedge_usd < eff_limits.min_order_usd:
+                continue
+            side = "sell" if imbalance_usd > 0.0 else "buy"
+            spec = meta[fb_coin]
+            cross_px = round_hl_price(ask if side == "buy" else bid, spec.sz_decimals, side=side)
+            sz_rounded = round_hl_size(hedge_usd / mid, spec.sz_decimals)
+            if sz_rounded <= 0.0 or sz_rounded * cross_px < eff_limits.min_order_usd:
+                continue
+            ord_fb = PlannedOrder(
+                coin=fb_coin,
+                side=side,
+                limit_px=cross_px,
+                sz=sz_rounded,
+                notional_usd=round(sz_rounded * cross_px, 2),
+                tif="Ioc",
+                reduce_only=False,
+            )
+            resp = adapter.place_ioc_order(ord_fb)
+            actions.append({"action": "fallback_hedge_ioc", "order": ord_fb.to_dict(), "response": resp})
+            if _order_record_succeeded(resp):
+                imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
+                return {"status": "hedged_fallback_ioc", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
 
     final_status = (
         "unwound_ioc"

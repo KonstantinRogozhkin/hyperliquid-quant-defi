@@ -134,6 +134,97 @@ def _fetch_settled_funding_bps_for_open_positions(
     return settled_bps
 
 
+def _extract_snapshot_coins(state_dir: Path, snapshot_path: Path | None) -> list[str]:
+    candidates = (
+        [snapshot_path]
+        if snapshot_path is not None
+        else [state_dir.parent / "hl_liq_funding" / "latest.json", state_dir.parent / "hl_liq_funding" / "snapshot.json"]
+    )
+    for p in candidates:
+        if p is not None and p.is_file():
+            try:
+                doc = json.loads(p.read_text(encoding="utf-8"))
+                rows = (doc.get("funding_micro") or doc.get("funding_micro_alpha")) if isinstance(doc, dict) else None
+                if isinstance(rows, list):
+                    coins = [str(r.get("coin") or "").strip().upper() for r in rows if isinstance(r, dict)]
+                    return sorted({c for c in coins if c})
+            except Exception:
+                continue
+    return []
+
+
+def _fetch_candle_returns(client: httpx.Client, coin: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    resp = client.post(
+        "https://api.hyperliquid.xyz/info",
+        json={"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h", "startTime": start_ms, "endTime": end_ms}},
+    )
+    if resp.status_code != 200 or not isinstance(resp.json(), list):
+        return {}
+    closes: list[tuple[int, float]] = []
+    for bar in resp.json():
+        if not isinstance(bar, dict):
+            continue
+        try:
+            t_ms = int(bar.get("t") or 0)
+            c_px = float(bar.get("c") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if t_ms > 0 and c_px > 0.0:
+            closes.append((t_ms, c_px))
+    closes.sort(key=lambda x: x[0])
+    rets: dict[int, float] = {}
+    for i in range(1, len(closes)):
+        prev_c = closes[i - 1][1]
+        if prev_c > 0.0:
+            rets[closes[i][0]] = (closes[i][1] - prev_c) / prev_c
+    return rets
+
+
+def _fetch_live_betas(
+    coins: list[str],
+    *,
+    now_ms: int,
+    hedge_coin: str = "BTC",
+    lookback_hours: int = 168,
+) -> dict[str, float]:
+    """Compute empirical 24h/7d hourly return betas vs ``hedge_coin`` (ETH for BTC) from HL public candles."""
+    if not coins:
+        return {}
+    betas: dict[str, float] = {}
+    start_ms = now_ms - max(24, lookback_hours) * 3_600_000
+    h_u = hedge_coin.strip().upper() or "BTC"
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            hedge_rets_cache: dict[str, dict[int, float]] = {}
+            hedge_rets_cache[h_u] = _fetch_candle_returns(client, h_u, start_ms, now_ms)
+            if "BTC" in coins and "ETH" not in hedge_rets_cache:
+                hedge_rets_cache["ETH"] = _fetch_candle_returns(client, "ETH", start_ms, now_ms)
+
+            for coin in coins:
+                target_h = "ETH" if coin == "BTC" else h_u
+                h_rets = hedge_rets_cache.get(target_h) or {}
+                if len(h_rets) < 24:
+                    continue
+                c_rets = h_rets if coin == target_h else _fetch_candle_returns(client, coin, start_ms, now_ms)
+                common_ts = sorted(set(c_rets.keys()) & set(h_rets.keys()))
+                if len(common_ts) < 24:
+                    continue
+                xs = [h_rets[t] for t in common_ts]
+                ys = [c_rets[t] for t in common_ts]
+                mx = sum(xs) / len(xs)
+                my = sum(ys) / len(ys)
+                var_x = sum((x - mx) ** 2 for x in xs)
+                if var_x <= 1e-12:
+                    continue
+                cov_xy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
+                raw_beta = cov_xy / var_x
+                if raw_beta > 0.0:
+                    betas[coin] = round(max(0.5, min(2.5, raw_beta)), 4)
+    except Exception:
+        return {}
+    return betas
+
+
 @app.command()
 def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_micro_alpha_paper", help="Append-only paper ledger directory"),
@@ -143,9 +234,9 @@ def main(
     settlement_min_capture_1m_bps: float = typer.Option(5.0, help="Min 1m net capture (bps) for :00 settlement"),
     settlement_min_capture_5m_bps: float = typer.Option(5.0, help="Min 5m net capture (bps) for :00 settlement"),
     h2_min_wall_usd: float = typer.Option(25_000_000.0, help="Min liquidation wall ($) within 3% of mark"),
-    settlement_max_hold_minutes: float = typer.Option(8.0, help="Hard timeout (minutes) for :00 settlement directional holds (t-5m -> t+3m)"),
-    settlement_post_hour_max_minutes: float = typer.Option(5.0, help="Max post-:00 minutes allowed before mandatory settlement exit"),
-    min_tick_interval_ms: int = typer.Option(120_000, help="Minimum sub-hourly spacing (ms) between :58 entry and :03 exit ticks"),
+    settlement_max_hold_minutes: float = typer.Option(15.0, help="Hard timeout (minutes) for :00 settlement directional holds (t-5m -> t+10m)"),
+    settlement_post_hour_max_minutes: float = typer.Option(12.0, help="Max post-:00 minutes allowed before mandatory settlement exit"),
+    min_tick_interval_ms: int = typer.Option(120_000, help="Minimum sub-hourly spacing (ms) between :55 entry and :10 exit ticks"),
     enforce_settlement_entry_window: bool = typer.Option(True, "--enforce-entry-window/--no-enforce-entry-window", help="Restrict :00 settlement opens to UTC :55..:59"),
     settlement_beta_hedge: bool = typer.Option(True, "--beta-hedge/--no-beta-hedge", help="Hedge :00 settlement directional beta via BTC/ETH perp"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Manage open orders/positions without new entries"),
@@ -172,6 +263,8 @@ def main(
         now_ms=now_ms,
         default_hedge_coin=cfg.settlement_hedge_coin,
     )
+    cand_coins = _extract_snapshot_coins(state_dir, snapshot_path)
+    live_betas = _fetch_live_betas(cand_coins, now_ms=now_ms, hedge_coin=cfg.settlement_hedge_coin)
     res = mapaper.run_micro_alpha_paper_tick(
         state_dir=state_dir,
         cfg=cfg,
@@ -180,6 +273,7 @@ def main(
         live_marks=live_marks or None,
         live_funding_hourly_bps=live_funding_bps or None,
         settled_funding_hourly_bps=settled_funding_bps or None,
+        live_betas=live_betas or None,
         exit_only=exit_only,
     )
     if res.get("status") == "duplicate_hour_skipped":

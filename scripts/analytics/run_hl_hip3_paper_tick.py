@@ -16,6 +16,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from hl_quant import hl_hip3_paper as hp  # noqa: E402
+from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -32,14 +33,19 @@ def main(
     entry_apr_pct: float = typer.Option(20.0, help="Minimum persistent spread APR (%) on entry"),
     max_oracle_div_bps: float = typer.Option(5.0, help="Reject pairs with builder oracle divergence > N bps"),
     exit_apr_pct: float = typer.Option(-12.0, help="Exit pair when directional carry decays below this APR (%)"),
-    hard_flip_apr_pct: float = typer.Option(-20.0, help="Moderate negative funding flip threshold (%)"),
+    hard_flip_apr_pct: float = typer.Option(-25.0, help="Moderate negative funding flip threshold (%)"),
     emergency_flip_apr_pct: float = typer.Option(-50.0, help="Immediate 1-tick deep negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(3, help="Spaced ticks required for moderate negative funding exit"),
-    ewma_exit_apr_pct: float = typer.Option(-18.0, help="EWMA(8h) sustained inversion exit threshold (%)"),
+    ewma_exit_apr_pct: float = typer.Option(-3.0, help="EWMA(24h) sustained inversion exit threshold (%)"),
+    exit_ewma_half_life_hours: float = typer.Option(24.0, help="EWMA half-life (hours) for exit hysteresis"),
+    exit_review_window_hours: float = typer.Option(24.0, help="Forward holding-loss horizon (hours) vs exit cost"),
+    exit_cost_bleed_ratio: float = typer.Option(1.0, help="Minimum holding-loss / exit-cost ratio before soft/hysteresis exit"),
     max_median_oracle_div_bps: float = typer.Option(5.0, help="Reject pairs with rolling median oracle divergence above N bps"),
     oracle_div_allowlist: str = typer.Option("SKHX,AAOI,UNITREE,TTWO", help="Comma-separated base symbols exempt from median oracle divergence block"),
     min_half_life_to_breakeven_ratio: float = typer.Option(2.5, help="Minimum Expected_Half_Life / Breakeven_Hours ratio on entry"),
-    payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
+    payback_bleed_exit_cost_ratio: float = typer.Option(1.0, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
+    min_roe_excess_over_reserve_apr_pct: float = typer.Option(4.0, help="Required Net ROE excess (%) over max(Tier-0, HLP)"),
+    child_clip_usd: float = typer.Option(1_750.0, help="Child ALO slice size (USD) for L2 slippage evaluation"),
     oracle_div_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate oracle divergence exit"),
     defer_off_hours_soft_exits: bool = typer.Option(True, help="Defer non-emergency exits while underlying cash exchange is closed"),
     exit_confirm_ticks: int = typer.Option(3, help="Consecutive low-APR ticks required before soft exit"),
@@ -57,6 +63,10 @@ def main(
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     allowlist_tuple = tuple(s.strip().upper() for s in oracle_div_allowlist.split(",") if s.strip())
+    live_tier0_apr, _, live_reserve_bench = resolve_live_reserve_benchmark_apr(
+        state_dir.parent,
+        default_tier0_apr_pct=idle_cash_lending_apr_pct,
+    )
     cfg = hp.Hip3PaperConfig(
         allow_only_isolated=allow_only_isolated,
         entry_apr_pct=entry_apr_pct,
@@ -78,7 +88,11 @@ def main(
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
         enable_two_tier_exit_hysteresis=True,
         hysteresis_min_neg_hours=5,
-        exit_review_window_hours=24.0,
+        exit_ewma_apr_threshold=ewma_exit_apr_pct,
+        exit_ewma_half_life_hours=exit_ewma_half_life_hours,
+        exit_review_window_hours=exit_review_window_hours,
+        exit_cost_bleed_ratio=exit_cost_bleed_ratio,
+        hysteresis_bleed_exit_cost_ratio=exit_cost_bleed_ratio,
         credit_entry_basis_in_breakeven=False,
         funding_mean_reversion_discount=0.35,
         min_leg_oi_usd=min_leg_oi_usd,
@@ -86,7 +100,10 @@ def main(
         use_taker_fees=use_taker_fees,
         use_passive_alo=use_passive_alo,
         basis_mean_reversion_weight=basis_mean_reversion_weight,
-        idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
+        idle_cash_lending_apr_pct=live_tier0_apr,
+        min_roe_excess_over_reserve_apr_pct=min_roe_excess_over_reserve_apr_pct,
+        reserve_benchmark_apr_pct=live_reserve_bench,
+        child_clip_usd=child_clip_usd,
         margin_buffer_share=margin_buffer_share,
         min_streak_spacing_hours=0.40,
         min_tick_interval_ms=1_200_000,

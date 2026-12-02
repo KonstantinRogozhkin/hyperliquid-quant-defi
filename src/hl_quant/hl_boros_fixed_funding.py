@@ -26,6 +26,7 @@ from hl_quant import cross_dex_scanner as cds
 
 BOROS_MARKETS_URL = "https://api-boros.pendle.finance/apis/v1/markets"
 BOROS_ASSETS_URL = "https://api-boros.pendle.finance/apis/v1/assets"
+GATE_FUTURES_CONTRACTS_URL = "https://api.gateio.ws/api/v4/futures/usdt/contracts"
 
 _DEFAULT_COLLATERAL_SYMBOLS: dict[int, str] = {
     1: "WBTC",
@@ -69,6 +70,8 @@ class BorosActiveMarket:
     is_actionable: bool = True
     collateral_symbol: str = ""
     dynamic_lock_hurdle_apr_pct: float = 2.0
+    floating_reference_source: str = "boros_api"
+    spread_floating_apr_pct: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -183,6 +186,55 @@ def fetch_boros_collateral_assets(
     return out
 
 
+def fetch_gate_funding_apr_pct(
+    client: httpx.Client,
+    *,
+    url: str = GATE_FUTURES_CONTRACTS_URL,
+    timeout_s: float = 10.0,
+) -> dict[str, float]:
+    """Fetch live Gate.io USDT perpetual funding APR (%) keyed by normalized base coin.
+
+    Gate.io returns per-interval funding rates (default 8h = 3 periods/day), so
+    ``apr_pct = rate * (86400 / interval_s) * 365 * 100`` (``rate * 3 * 365 * 100`` for 8h).
+    Falls back gracefully to ``{}`` on any HTTP/parse failure.
+    """
+    try:
+        try:
+            resp = client.get(url, timeout=timeout_s)
+        except TypeError:
+            resp = client.get(url)
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return {}
+    if not isinstance(payload, list):
+        return {}
+
+    out: dict[str, float] = {}
+    for item in payload:
+        if not isinstance(item, dict) or item.get("in_delisting"):
+            continue
+        raw_name = str(item.get("name") or "").strip().upper()
+        if not raw_name or "_" not in raw_name:
+            continue
+        base, quote = raw_name.split("_", 1)
+        if quote != "USDT" or not base:
+            continue
+        rate_raw = item.get("funding_rate")
+        rate = _opt_pct(rate_raw)
+        if rate is None:
+            rate = _opt_pct(item.get("funding_rate_indicative"))
+        if rate is None:
+            continue
+        # _opt_pct multiplied by 100 already; multiply by periods_per_day * 365.
+        interval_s = _f(item.get("funding_interval"), 28_800.0)
+        periods_per_day = (86_400.0 / interval_s) if interval_s > 0.0 else 3.0
+        apr_pct = rate * periods_per_day * 365.0
+        if math.isfinite(apr_pct):
+            out[base] = round(apr_pct, 4)
+    return out
+
+
 def _resolve_collateral_usd(
     raw: dict[str, Any],
     data: dict[str, Any],
@@ -222,6 +274,8 @@ def parse_boros_market(
     raw: dict[str, Any],
     *,
     lighter_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    hl_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    gate_quotes: dict[str, float] | None = None,
     collateral_assets: dict[int, tuple[str, float]] | None = None,
     min_volume_24h_usd: float = MIN_ACTIONABLE_VOLUME_24H_USD,
     min_oi_usd: float = MIN_ACTIONABLE_OI_USD,
@@ -241,7 +295,10 @@ def parse_boros_market(
     name = str(im.get("name") or "")
     sym = str(im.get("symbol") or "")
     under = str(md.get("underlyingSymbol") or "").upper()
-    is_spread = bool(md.get("isSpreadMarket"))
+    name_u = name.upper()
+    sym_u = sym.upper()
+    is_gate_spread = "GATE" in name_u or "GATE" in sym_u
+    is_spread = bool(md.get("isSpreadMarket")) or is_gate_spread
     is_hl = "hyperliquid" in name.lower() or "hyperliquid" in str(md.get("fundingRateSymbol") or "").lower()
 
     days = ttm_sec / 86_400.0
@@ -253,6 +310,20 @@ def parse_boros_market(
     float_pct = float_opt if float_opt is not None else mid_pct
     bid_pct = _opt_pct(d.get("bestBid"))
     ask_pct = _opt_pct(d.get("bestAsk"))
+
+    floating_reference_source = "boros_api"
+    spread_floating_apr_pct: float | None = None
+    if is_gate_spread and (is_hl or "HL" in name_u or "HL" in sym_u) and hl_quotes and gate_quotes:
+        hl_q = hl_quotes.get(under)
+        gate_float = gate_quotes.get(under)
+        if hl_q is not None and gate_float is not None:
+            hl_float = _f(getattr(hl_q, "funding_apr_pct", hl_q))
+            spread_float = hl_float - _f(gate_float)
+            spread_floating_apr_pct = round(spread_float, 4)
+            contaminated_by_solo_hl = abs(float_pct - hl_float) < 0.75 and abs(_f(gate_float)) >= 1.0
+            if float_opt is None or contaminated_by_solo_hl:
+                float_pct = spread_float
+                floating_reference_source = "hl_minus_gate_live"
 
     ba_apr = max(0.0, ask_pct - bid_pct) if (bid_pct is not None and ask_pct is not None) else None
     mat_cost_bps = (ba_apr * (days / 365.0) * 100.0) if ba_apr is not None else None  # 1% APR over 1 year = 100 bps
@@ -332,6 +403,8 @@ def parse_boros_market(
         dynamic_lock_hurdle_apr_pct=compute_boros_ttm_lock_hurdle_apr(
             days, perp_rt_cost_bps=perp_round_trip_cost_bps
         ),
+        floating_reference_source=floating_reference_source,
+        spread_floating_apr_pct=spread_floating_apr_pct,
     )
 
 
@@ -341,6 +414,8 @@ def fetch_boros_active_markets(
     markets_url: str = BOROS_MARKETS_URL,
     assets_url: str = BOROS_ASSETS_URL,
     lighter_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    hl_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    gate_quotes: dict[str, float] | None = None,
     collateral_assets: dict[int, tuple[str, float]] | None = None,
     max_pages: int = 15,
     min_volume_24h_usd: float = MIN_ACTIONABLE_VOLUME_24H_USD,
@@ -369,6 +444,8 @@ def fetch_boros_active_markets(
             parsed = parse_boros_market(
                 item,
                 lighter_quotes=lighter_quotes,
+                hl_quotes=hl_quotes,
+                gate_quotes=gate_quotes,
                 collateral_assets=collaterals,
                 min_volume_24h_usd=min_volume_24h_usd,
                 min_oi_usd=min_oi_usd,
@@ -386,6 +463,7 @@ def run_boros_fixed_funding_scan(
     client: httpx.Client | None = None,
     *,
     include_lighter_comparison: bool = True,
+    include_gate_comparison: bool = True,
     markets_url: str = BOROS_MARKETS_URL,
     assets_url: str = BOROS_ASSETS_URL,
     min_volume_24h_usd: float = MIN_ACTIONABLE_VOLUME_24H_USD,
@@ -403,11 +481,24 @@ def run_boros_fixed_funding_scan(
                 lt_q = cds.fetch_lighter_quotes(c)
             except Exception:
                 lt_q = {}
+        hl_q: dict[str, cds.DexMarketQuote] = {}
+        gate_q: dict[str, float] = {}
+        if include_gate_comparison:
+            try:
+                hl_q = cds.fetch_hyperliquid_quotes(c)
+            except Exception:
+                hl_q = {}
+            try:
+                gate_q = fetch_gate_funding_apr_pct(c)
+            except Exception:
+                gate_q = {}
         total_seen, all_active = fetch_boros_active_markets(
             c,
             markets_url=markets_url,
             assets_url=assets_url,
             lighter_quotes=lt_q,
+            hl_quotes=hl_q,
+            gate_quotes=gate_q,
             min_volume_24h_usd=min_volume_24h_usd,
             min_oi_usd=min_oi_usd,
             perp_round_trip_cost_bps=perp_round_trip_cost_bps,

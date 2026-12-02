@@ -33,7 +33,6 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
     ("ETH", "BTC"),
     ("SOL", "SUI"),
     ("AVAX", "LINK"),
-    ("HYPE", "SOL"),
     ("DOGE", "WIF"),
     ("ARB", "OP"),
     ("AAVE", "UNI"),
@@ -100,6 +99,7 @@ class StatArbPaperConfig:
     blacklisted_pairs: tuple[str, ...] = ()
     max_loss_bps: float = 0.0
     min_take_profit_roe_bps: float = 0.0
+    max_drift_divergence_ann_pct: float = 0.0  # > 0 rejects pairs with |ann_drift_a - ann_drift_b| > threshold (%)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -849,7 +849,7 @@ def run_stat_arb_paper_tick(
     if bool(state.get("nav_guard_pending_ms")) and last_clamped_ms > 0 and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000):
         return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
 
-    need_coins = {c for a, b in pairs for c in (a, b)}
+    need_coins = {c for a, b in pairs for c in (a, b)} | {"BTC"}
     own_client = client is None and (candle_closes is None or live_marks is None)
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     closes_by_ts: dict[str, dict[int, float]] | None = None
@@ -860,6 +860,7 @@ def run_stat_arb_paper_tick(
             eff_fetch_bars = max(
                 cfg.lookback_bars,
                 cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars,
+                1440 if cfg.max_drift_divergence_ann_pct > 0.0 else cfg.lookback_bars,
             )
             closes_by_ts = _fetch_hourly_closes_by_ts(
                 http_client, need_coins, lookback_bars=eff_fetch_bars, now_ms=ts_ms, info_url=info_url
@@ -903,6 +904,9 @@ def run_stat_arb_paper_tick(
                     hist_14d_ts = common_ts[-(max(1, max_hist_bars - 1)):]
                     sa_14d = [ts_a[t] for t in hist_14d_ts] + [marks[a]]
                     sb_14d = [ts_b[t] for t in hist_14d_ts] + [marks[b]]
+                    drift_ts = common_ts[-1439:]
+                    sa_drift = [ts_a[t] for t in drift_ts] + [marks[a]]
+                    sb_drift = [ts_b[t] for t in drift_ts] + [marks[b]]
                 else:
                     hist_ts = common_ts[-cfg.lookback_bars:]
                     sa = [ts_a[t] for t in hist_ts]
@@ -910,6 +914,9 @@ def run_stat_arb_paper_tick(
                     hist_14d_ts = common_ts[-max_hist_bars:]
                     sa_14d = [ts_a[t] for t in hist_14d_ts]
                     sb_14d = [ts_b[t] for t in hist_14d_ts]
+                    drift_ts = common_ts[-1440:]
+                    sa_drift = [ts_a[t] for t in drift_ts]
+                    sb_drift = [ts_b[t] for t in drift_ts]
             else:
                 raw_sa = list(closes_map.get(a) or [])
                 raw_sb = list(closes_map.get(b) or [])
@@ -921,6 +928,8 @@ def run_stat_arb_paper_tick(
                 sb = raw_sb[-cfg.lookback_bars:] if len(raw_sb) > cfg.lookback_bars else raw_sb
                 sa_14d = raw_sa[-max_hist_bars:]
                 sb_14d = raw_sb[-max_hist_bars:]
+                sa_drift = raw_sa[-1440:]
+                sb_drift = raw_sb[-1440:]
             hedge_beta = (
                 compute_kalman_hedge_ratio(sa, sb, lookback=cfg.lookback_bars)
                 if cfg.use_beta_neutral_sizing
@@ -969,6 +978,16 @@ def run_stat_arb_paper_tick(
                     d_arr = np.diff(spread_arr)
                     if len(d_arr) >= 5:
                         entry_dv = float(np.std(d_arr[:-1], ddof=1))
+            drift_divergence_ann_pct: float | None = None
+            n_drift = min(len(sa_drift), len(sb_drift), 1440)
+            if n_drift >= 24:
+                a0, a1 = _f(sa_drift[-n_drift]), _f(sa_drift[-1])
+                b0, b1 = _f(sb_drift[-n_drift]), _f(sb_drift[-1])
+                if a0 > 0.0 and a1 > 0.0 and b0 > 0.0 and b1 > 0.0:
+                    bars_elapsed = max(1, n_drift - 1)
+                    drift_a_ann = (math.log(a1 / a0) / bars_elapsed) * 8760.0 * 100.0
+                    drift_b_ann = (math.log(b1 / b0) / bars_elapsed) * 8760.0 * 100.0
+                    drift_divergence_ann_pct = round(abs(drift_a_ann - drift_b_ann), 2)
             pair_id = f"{a}/{b}"
             row = {
                 "pair": pair_id,
@@ -988,6 +1007,7 @@ def run_stat_arb_paper_tick(
                 "breakout_z_a": round(brk_za, 3),
                 "breakout_z_b": round(brk_zb, 3),
                 "vol_jump_ratio": round(vol_jump_ratio, 3),
+                "drift_divergence_ann_pct": drift_divergence_ann_pct,
             }
             signals.append(row)
             sig_by_pair[pair_id] = row
@@ -1352,6 +1372,19 @@ def run_stat_arb_paper_tick(
                 if cfg.max_entry_z > 0.0 and abs(z) >= cfg.max_entry_z:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="spread_gate", detail=f"max_z={z:+.2f}")
                     continue
+                if cfg.max_drift_divergence_ann_pct > 0.0:
+                    dd_ann = s.get("drift_divergence_ann_pct")
+                    if dd_ann is not None and float(dd_ann) > cfg.max_drift_divergence_ann_pct:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=0.0,
+                            reason="drift_divergence",
+                            detail=f"drift_diff={float(dd_ann):.1f}%>{cfg.max_drift_divergence_ann_pct:.1f}%",
+                        )
+                        continue
                 if cfg.enable_breakout_divergence_filter and cfg.max_leg_breakout_z > 0.0:
                     b_za = float(s.get("breakout_z_a") or 0.0)
                     b_zb = float(s.get("breakout_z_b") or 0.0)
@@ -1607,6 +1640,52 @@ def run_stat_arb_paper_tick(
         state["capital_pulled_back_usd"] = 0.0
 
     gross_ntl = sum(_f(p.get("notional_a_usd")) + _f(p.get("notional_b_usd")) for p in positions.values())
+    net_ntl = sum(
+        _f(p.get("sign_a"), 1.0) * (_f(p.get("notional_a_usd")) - _f(p.get("notional_b_usd")))
+        for p in positions.values()
+        if isinstance(p, dict)
+    )
+    net_delta_pct = round(net_ntl / max(equity_usd, 1.0) * 100.0, 3)
+
+    ex_ante_beta_btc = 0.0
+    if positions and equity_usd > 0.0:
+        btc_series = [float(x) for x in (closes_map.get("BTC") or []) if _f(x) > 0.0]
+        if len(btc_series) >= 20:
+            coin_net_ntl: dict[str, float] = {}
+            for p in positions.values():
+                if not isinstance(p, dict):
+                    continue
+                ca = str(p.get("coin_a") or "")
+                cb = str(p.get("coin_b") or "")
+                sa_sgn = _f(p.get("sign_a"), 1.0)
+                if ca:
+                    coin_net_ntl[ca] = coin_net_ntl.get(ca, 0.0) + sa_sgn * _f(p.get("notional_a_usd"))
+                if cb:
+                    coin_net_ntl[cb] = coin_net_ntl.get(cb, 0.0) - sa_sgn * _f(p.get("notional_b_usd"))
+            for coin, c_ntl in coin_net_ntl.items():
+                if abs(c_ntl) <= 1e-6:
+                    continue
+                if coin == "BTC":
+                    beta_c = 1.0
+                else:
+                    c_series = [float(x) for x in (closes_map.get(coin) or []) if _f(x) > 0.0]
+                    n_c = min(len(c_series), len(btc_series), 168)
+                    if n_c >= 20:
+                        c_arr = np.asarray(c_series[-n_c:], dtype=float)
+                        b_sub = np.asarray(btc_series[-n_c:], dtype=float)
+                        c_rets = np.diff(np.log(c_arr))
+                        b_rets = np.diff(np.log(b_sub))
+                        var_b = float(np.var(b_rets, ddof=1)) if len(b_rets) >= 2 else 0.0
+                        if var_b > 1e-12:
+                            cov_cb = float(np.cov(c_rets, b_rets, ddof=1)[0, 1])
+                            beta_c = cov_cb / var_b if math.isfinite(cov_cb) else 1.0
+                        else:
+                            beta_c = 1.0
+                    else:
+                        beta_c = 1.0
+                ex_ante_beta_btc += (c_ntl / max(equity_usd, 1.0)) * beta_c
+            ex_ante_beta_btc = round(ex_ante_beta_btc, 4)
+
     state.update(
         {
             "positions": positions,
@@ -1614,6 +1693,8 @@ def run_stat_arb_paper_tick(
             "cum_pair_pnl_usd": round(_f(state.get("cum_pair_pnl_usd")) + tick_mtm_usd, 4),
             "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
             "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
+            "net_delta_pct": net_delta_pct,
+            "ex_ante_beta_btc": ex_ante_beta_btc,
             "last_tick_ms": prev_ms if nav_guard_triggered else ts_ms,
             "observed_at_utc": obs_utc,
             "nav_guard_pending_ms": nav_guard_pending if nav_guard_triggered else None,
@@ -1622,6 +1703,8 @@ def run_stat_arb_paper_tick(
             "risk_telemetry": {
                 "gross_leverage": round(gross_ntl / max(equity_usd, 1.0), 3),
                 "open_pairs": len(positions),
+                "net_delta_pct": net_delta_pct,
+                "ex_ante_beta_btc": ex_ante_beta_btc,
                 "nav_guard_triggered": nav_guard_triggered,
                 "nav_guard_reason": nav_guard_reason,
             },
