@@ -63,6 +63,108 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def resolve_live_reserve_benchmark_apr(
+    data_root: Path | None,
+    *,
+    default_tier0_apr_pct: float = 10.42,
+    default_hlp_apr_pct: float = 11.0,
+) -> tuple[float, float, float]:
+    """Resolve live Tier-0 stable lending APR, HLP APR, and ``max(tier0_apr, hlp_apr)``."""
+    tier0_apr = float(default_tier0_apr_pct)
+    hlp_apr = float(default_hlp_apr_pct)
+    if data_root is None:
+        return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
+
+    roots = [data_root]
+    paper_sub = data_root / "paper"
+    if paper_sub != data_root:
+        roots.append(paper_sub)
+
+    for root in roots:
+        evm_doc = _read_json(root / "hl_hyperevm_defi" / "snapshot.json")
+        if evm_doc:
+            t0_cands: list[float] = []
+            for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
+                val = _sf(evm_doc.get(key), 0.0)
+                if val > 0.0:
+                    t0_cands.append(min(25.0, val))
+            inputs_doc = evm_doc.get("inputs") if isinstance(evm_doc.get("inputs"), dict) else evm_doc
+            for apy_key, tvl_key in (
+                ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
+                ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
+                ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
+            ):
+                apy_v = _sf(inputs_doc.get(apy_key), 0.0)
+                tvl_v = inputs_doc.get(tvl_key)
+                if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= 1_000_000.0):
+                    t0_cands.append(min(25.0, apy_v))
+            if t0_cands:
+                tier0_apr = max(t0_cands)
+                break
+        ys_doc = _read_json(root / "hl_hyperevm_yield_stack" / "snapshot.json")
+        if ys_doc:
+            ys_in = ys_doc.get("inputs") if isinstance(ys_doc.get("inputs"), dict) else ys_doc
+            t0_cands = []
+            for apy_key, tvl_key in (
+                ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
+                ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
+                ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
+            ):
+                apy_v = _sf(ys_in.get(apy_key), 0.0)
+                tvl_v = ys_in.get(tvl_key)
+                if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= 1_000_000.0):
+                    t0_cands.append(min(25.0, apy_v))
+            if t0_cands:
+                tier0_apr = max(t0_cands)
+                break
+
+    for root in roots:
+        oc_doc = _read_json(root / "hl_onchain_events" / "latest_snapshot.json")
+        if oc_doc:
+            mm_pnl = oc_doc.get("hlp_mm_pnl") if isinstance(oc_doc.get("hlp_mm_pnl"), dict) else {}
+            for cand in (oc_doc.get("hlp_apr_pct"), oc_doc.get("hlp_apr"), mm_pnl.get("hlp_apr_pct")):
+                val = _sf(cand, 0.0)
+                if val > 0.0:
+                    hlp_apr = val
+                    return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
+        evm_doc = _read_json(root / "hl_hyperevm_defi" / "snapshot.json")
+        if evm_doc:
+            val = _sf(evm_doc.get("hlp_apr_pct"), 0.0)
+            if val > 0.0:
+                hlp_apr = val
+                return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
+            for vault in (evm_doc.get("vaults") or []):
+                if isinstance(vault, dict) and "hlp" in str(vault.get("name") or "").lower():
+                    v_apr = _sf(vault.get("apr_pct"), 0.0)
+                    if v_apr > 0.0:
+                        hlp_apr = v_apr
+                        return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
+        ys_doc = _read_json(root / "hl_hyperevm_yield_stack" / "snapshot.json")
+        if ys_doc:
+            ys_in = ys_doc.get("inputs") if isinstance(ys_doc.get("inputs"), dict) else ys_doc
+            val = _sf(ys_in.get("hlp_apr_pct"), 0.0)
+            if val > 0.0:
+                hlp_apr = val
+                return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
+
+    return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
+
+
+def compute_carry_net_roe_apr(
+    *,
+    spread_apr_pct: float,
+    leg_notional_usd: float,
+    total_locked_capital_usd: float,
+    rt_cost_bps: float,
+    amort_days: float = 14.0,
+    collateral_yield_apr_pct: float = 0.0,
+) -> float:
+    """Compute Net ROE (%) on full locked capital across BOTH legs after amortized RT cost."""
+    gross_annual = float(leg_notional_usd) * ((float(spread_apr_pct) + float(collateral_yield_apr_pct)) / 100.0)
+    amort_cost_annual = float(leg_notional_usd) * (float(rt_cost_bps) / 1e4) * (365.0 / max(1.0, float(amort_days)))
+    return ((gross_annual - amort_cost_annual) / max(float(total_locked_capital_usd), 1e-9)) * 100.0
+
+
 def _fmt_cap_tag(cap: float) -> str:
     c = max(0.0, float(cap))
     if c >= 1_000.0 and abs(c - round(c / 1_000.0) * 1_000.0) <= 25.0:

@@ -232,7 +232,7 @@ def test_cli_and_scheduler_retargeted_defaults(tmp_path: Path, monkeypatch: pyte
     p_auto = captured["params"]
     assert isinstance(p_auto, mm.ASParams)
     assert p_auto.hip3_growth_mode is True
-    assert p_auto.min_book_spread_bps == pytest.approx(5.0)
+    assert p_auto.min_book_spread_bps == pytest.approx(2.5)
     assert p_auto.exclude_compressed_majors is True
 
     # Opt-out via --no-hip3-growth-mode & explicit --coins

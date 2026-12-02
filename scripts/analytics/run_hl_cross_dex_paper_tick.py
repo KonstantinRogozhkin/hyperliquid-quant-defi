@@ -17,6 +17,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from hl_quant import hl_cross_dex_paper as cdp  # noqa: E402
+from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -49,12 +50,16 @@ def main(
     slot_notional_usd: float = typer.Option(5_000.0, help="Notional per leg (2x = gross per pair)"),
     entry_apr_pct: float = typer.Option(35.0, help="Minimum persistent funding spread APR (%)"),
     exit_apr_pct: float = typer.Option(-12.0, help="Exit pair when live directional APR drops below this"),
-    hard_flip_apr_pct: float = typer.Option(-15.0, help="Moderate negative funding flip threshold (%)"),
-    emergency_flip_apr_pct: float = typer.Option(-80.0, help="Immediate 1-tick deep negative funding flip (%)"),
+    hard_flip_apr_pct: float = typer.Option(-25.0, help="Moderate negative funding flip threshold (%)"),
+    emergency_flip_apr_pct: float = typer.Option(-50.0, help="Immediate 1-tick deep negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(3, help="Spaced ticks required for moderate negative funding exit"),
-    ewma_exit_apr_pct: float = typer.Option(-18.0, help="EWMA(8h) sustained inversion exit threshold (%)"),
+    ewma_exit_apr_pct: float = typer.Option(-3.0, help="EWMA(24h) sustained inversion exit threshold (%)"),
+    exit_ewma_half_life_hours: float = typer.Option(24.0, help="EWMA half-life (hours) for exit hysteresis"),
+    exit_review_window_hours: float = typer.Option(24.0, help="Forward holding-loss horizon (hours) vs exit cost"),
+    exit_cost_bleed_ratio: float = typer.Option(1.0, help="Minimum holding-loss / exit-cost ratio before soft/hysteresis exit"),
     min_half_life_to_breakeven_ratio: float = typer.Option(2.5, help="Minimum Expected_Half_Life / Breakeven_Hours ratio on entry"),
-    payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
+    payback_bleed_exit_cost_ratio: float = typer.Option(1.0, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
+    min_roe_excess_over_reserve_apr_pct: float = typer.Option(4.0, help="Required Net ROE excess (%) over max(Tier-0, HLP)"),
     enable_two_tier_exit_hysteresis: bool = typer.Option(True, help="Suppress single-tick near-zero/mild negative funding exits"),
     blacklisted_pairs: str = typer.Option("XMR@lighter", help="Comma-separated blacklisted pairs or coins"),
     enable_maker_first_legging: bool = typer.Option(True, help="Post passive maker first leg on Lighter/Extended when taker L2 slip exceeds cap"),
@@ -77,6 +82,10 @@ def main(
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     _load_dotenv(ROOT / ".env")
+    live_tier0_apr, _, live_reserve_bench = resolve_live_reserve_benchmark_apr(
+        state_dir.parent,
+        default_tier0_apr_pct=idle_cash_lending_apr_pct,
+    )
     cfg = cdp.CrossDexPaperConfig(
         max_slots=max_slots,
         slot_notional_usd=slot_notional_usd,
@@ -94,8 +103,13 @@ def main(
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
         enable_two_tier_exit_hysteresis=enable_two_tier_exit_hysteresis,
         hysteresis_min_neg_hours=5,
-        exit_ewma_apr_threshold=-10.0,
-        exit_review_window_hours=24.0,
+        exit_ewma_apr_threshold=ewma_exit_apr_pct,
+        exit_ewma_half_life_hours=exit_ewma_half_life_hours,
+        exit_review_window_hours=exit_review_window_hours,
+        exit_cost_bleed_ratio=exit_cost_bleed_ratio,
+        hysteresis_bleed_exit_cost_ratio=exit_cost_bleed_ratio,
+        min_roe_excess_over_reserve_apr_pct=min_roe_excess_over_reserve_apr_pct,
+        reserve_benchmark_apr_pct=live_reserve_bench,
         blacklisted_pairs=tuple(p.strip() for p in blacklisted_pairs.split(",") if p.strip()),
         enable_maker_first_legging=enable_maker_first_legging,
         max_l2_slip_bps=max_l2_slip_bps,
@@ -109,7 +123,7 @@ def main(
         min_other_oi_usd=min_other_oi_usd,
         use_hl_maker_fee=use_hl_maker_fee,
         use_passive_alo=use_passive_alo,
-        idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
+        idle_cash_lending_apr_pct=live_tier0_apr,
         margin_buffer_share=margin_buffer_share,
         min_streak_spacing_hours=0.40,
         min_tick_interval_ms=1_200_000,

@@ -304,10 +304,10 @@ def test_live_runner_defaults_wired() -> None:
     assert sa_sig.parameters["stop_z"].default.default == 3.1
     assert sa_sig.parameters["exit_z"].default.default == 0.10
     assert sa_sig.parameters["use_alo_maker"].default.default is True
-    assert sa_sig.parameters["idle_cash_lending_apr_pct"].default.default == 5.5
+    assert sa_sig.parameters["idle_cash_lending_apr_pct"].default.default is None
 
     ap_sig = inspect.signature(ap_cli.main)
     assert ap_sig.parameters["rebalance_deadband_pct"].default.default == 10.0
     assert ap_sig.parameters["min_rebalance_interval_hours"].default.default == 24.0
     assert ap_sig.parameters["min_risk_parity_days"].default.default == 30.0
-    assert ap_sig.parameters["max_yield_stack_weight"].default.default == 0.18
+    assert ap_sig.parameters["max_yield_stack_weight"].default.default == 0.0

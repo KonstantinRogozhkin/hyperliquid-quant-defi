@@ -9,6 +9,7 @@ sliced post-only ``ALO`` child orders.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import os
@@ -166,7 +167,11 @@ def main(
     ),
     blocked_coins: str | None = typer.Option(
         None,
-        help="Comma-separated coins blocked from new entries (default: HL_TESTNET_BLOCKED_COINS or 'WLFI'; 'NONE'/'-' disables)",
+        help="Comma-separated coins blocked from new entries (default: HL_TESTNET_BLOCKED_COINS or 'WLFI,SKY,PONS,VVV'; 'NONE'/'-' disables)",
+    ),
+    max_active_coins: int | None = typer.Option(
+        None,
+        help="Max active non-zero target coins (default: HL_TESTNET_MAX_ACTIVE_COINS, or 10 when equity <= $10,000, else 0=unlimited)",
     ),
     targets: str | None = typer.Option(None, help="Optional override, e.g. BTC=0.10,ETH=-0.10"),
     execute_testnet: bool = typer.Option(False, help="Submit live orders to Hyperliquid TESTNET (requires env keys)"),
@@ -251,12 +256,16 @@ def main(
         help="Onchain events snapshot JSON; H6-stressed coins are blocked from new entries",
     ),
     leg_chase_timeout_s: float = typer.Option(
-        30.0,
-        help="Seconds to wait for opposing ALO leg in paired trades before IOC chase or reduce-only unwind",
+        90.0,
+        help="Seconds to wait for opposing ALO leg in paired trades before IOC chase, unwind, or residual delta catch-up",
     ),
     max_unhedged_leg_usd: float = typer.Option(
         25.0,
         help="Max unhedged paired leg imbalance (USD) before leg-risk guard triggers",
+    ),
+    max_residual_delta_pct_nav: float | None = typer.Option(
+        None,
+        help="Max residual portfolio delta (% of NAV) before 90s leg/beta-hedge catch-up triggers (default: HL_TESTNET_MAX_RESIDUAL_DELTA_PCT_NAV or 2.5; 0 disables)",
     ),
     stop_loss_cooldowns_path: Path | None = typer.Option(
         None,
@@ -388,7 +397,7 @@ def main(
 
     raw_blocked = blocked_coins if blocked_coins is not None else os.getenv("HL_TESTNET_BLOCKED_COINS", "")
     if not raw_blocked.strip():
-        raw_blocked = "WLFI"
+        raw_blocked = "WLFI,SKY,PONS,VVV"
     eff_blocked_coins = tuple(
         c.strip().upper()
         for c in raw_blocked.split(",")
@@ -453,6 +462,20 @@ def main(
                 open_orders=[],
                 observed_at_ms=int(time.time() * 1000),
             )
+        if max_active_coins is not None:
+            eff_max_active_coins = max(0, int(max_active_coins))
+        else:
+            raw_max_active = os.getenv("HL_TESTNET_MAX_ACTIVE_COINS", "").strip()
+            if raw_max_active:
+                eff_max_active_coins = max(0, int(raw_max_active))
+            else:
+                eff_max_active_coins = 10 if float(account.equity_usd or 0.0) <= 10_000.0 else 0
+        limits = dataclasses.replace(limits, max_active_coins=eff_max_active_coins)
+        eff_max_residual_delta_pct_nav = (
+            max(0.0, float(max_residual_delta_pct_nav))
+            if max_residual_delta_pct_nav is not None
+            else max(0.0, _env_float("HL_TESTNET_MAX_RESIDUAL_DELTA_PCT_NAV", 2.5))
+        )
         mm_order_oids = ex.load_logged_order_oids(mm_audit_log)
         mm_recent_min_ts = int(account.observed_at_ms or time.time() * 1000) - 6 * 3_600_000
         raw_mm_coins = mm_coins if mm_coins is not None else os.getenv("HL_MM_COINS", "")
@@ -875,6 +898,19 @@ def main(
             elif uses_stat_arb:
                 sa_final_pairs = _scale_sa_pairs_to_final(sa_valid_pairs, sa_component_weights, valid_targets)
 
+    dropped_active_coins: list[str] = []
+    if limits.max_active_coins > 0:
+        valid_targets, dropped_active_coins = ex.cap_targets_to_top_liquid_coins(
+            valid_targets,
+            max_active_coins=limits.max_active_coins,
+            asset_ctxs=asset_ctxs,
+            pair_groups=sa_final_pairs if uses_stat_arb else None,
+            equity_usd=perp_eq,
+        )
+        if dropped_active_coins and uses_stat_arb and sa_final_pairs:
+            dropped_set = set(dropped_active_coins)
+            sa_final_pairs = [pw for pw in sa_final_pairs if not any(c in dropped_set for c in pw)]
+
     adapter: ex.ExchangeAdapter
     if execute_testnet:
         if not (priv_key and account_addr):
@@ -964,7 +1000,29 @@ def main(
     has_paired_targets = any(w > 1e-9 for w in post_sl_targets.values()) and any(
         w < -1e-9 for w in post_sl_targets.values()
     )
-    if execute_testnet and account_addr and result.get("placed_count", 0) > 0 and has_paired_targets:
+    residual_delta_pct_nav = 0.0
+    if eff_max_residual_delta_pct_nav > 0.0 and perp_eq > 0.0:
+        managed_res = (set(post_sl_targets.keys()) | set(account.positions_sz.keys())) - foreign_coin_set
+        net_res_usd = 0.0
+        for c in managed_res:
+            sz = float(account.positions_sz.get(c, 0.0) or 0.0)
+            if abs(sz) <= 1e-12:
+                continue
+            if c in account.position_notional_usd and abs(float(account.position_notional_usd[c])) > 0.0:
+                net_res_usd += float(account.position_notional_usd[c])
+            elif c in bbo:
+                net_res_usd += sz * 0.5 * (bbo[c][0] + bbo[c][1])
+        expected_res_net = perp_eq * sum(float(w) for c, w in post_sl_targets.items() if c not in foreign_coin_set)
+        residual_delta_pct_nav = abs(net_res_usd - expected_res_net) / perp_eq * 100.0
+    should_reconcile_legs = (
+        execute_testnet
+        and account_addr
+        and (
+            (result.get("placed_count", 0) > 0 and (has_paired_targets or eff_max_residual_delta_pct_nav > 0.0))
+            or (eff_max_residual_delta_pct_nav > 0.0 and residual_delta_pct_nav > eff_max_residual_delta_pct_nav)
+        )
+    )
+    if should_reconcile_legs:
         with httpx.Client(timeout=15.0) as leg_client:
             leg_reconciliation = ex.reconcile_unhedged_leg_imbalance(
                 adapter,
@@ -978,6 +1036,8 @@ def main(
                 limits=limits,
                 leg_chase_timeout_s=leg_chase_timeout_s,
                 max_unhedged_leg_usd=max_unhedged_leg_usd,
+                max_residual_delta_pct_nav=eff_max_residual_delta_pct_nav,
+                enable_beta_hedge_fallback=True,
                 foreign_coins=foreign_coin_set,
             )
     tg_resp = None
@@ -998,6 +1058,7 @@ def main(
                 "testnet_url": ex.TESTNET_API_URL,
                 "equity_usd": account.equity_usd,
                 "valid_target_coins": len(valid_targets),
+                "capped_active_coins_dropped": dropped_active_coins,
                 "filtered_isolated_coins": filtered_isolated,
                 "quoted_coins": len(bbo),
                 **{k: v for k, v in result.items() if k not in {"orders", "mode"}},

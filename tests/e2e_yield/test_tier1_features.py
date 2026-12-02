@@ -3503,7 +3503,7 @@ def test_f19_cli_run_hl_autopilot_tick_exposes_go_live_gate_flags() -> None:
     sig = inspect.signature(mod.main)
     assert _unwrap_default(sig.parameters["enable_go_live_gate_scaling"].default) is True
     assert _unwrap_default(sig.parameters["go_live_gate_min_days"].default) == 14
-    assert _unwrap_default(sig.parameters["stat_arb_post_gate_cap_weight"].default) == pytest.approx(0.18)
+    assert _unwrap_default(sig.parameters["stat_arb_post_gate_cap_weight"].default) == pytest.approx(0.25)
     assert _unwrap_default(sig.parameters["micro_alpha_post_gate_cap_weight"].default) == pytest.approx(0.05)
 
 
@@ -3644,7 +3644,7 @@ def test_f20_mm_scheduler_and_cli_defaults_retargeted() -> None:
     paper_sig = inspect.signature(paper_mod.main)
     assert _unwrap_default(paper_sig.parameters["coins"].default) == "AUTO"
     assert _unwrap_default(paper_sig.parameters["hip3_growth_mode"].default) is True
-    assert _unwrap_default(paper_sig.parameters["min_book_spread_bps"].default) == pytest.approx(5.0)
+    assert _unwrap_default(paper_sig.parameters["min_book_spread_bps"].default) == pytest.approx(2.5)
 
     r_tn_help = h.invoke_script_app("run_hl_mm_testnet", ["--help"])
     assert r_tn_help.exit_code == 0

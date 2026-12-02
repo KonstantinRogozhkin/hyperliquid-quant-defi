@@ -22,6 +22,7 @@ import pandas as pd
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.hl_payback import compute_carry_net_roe_apr, resolve_live_reserve_benchmark_apr
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import advance_streak, streak_count, update_streak_map
 
@@ -169,6 +170,10 @@ class CexDexPaperConfig:
     fast_track_min_live_apr_pct: float = 25.0
     require_funding_interval_match_on_squeeze: bool = True
     squeeze_funding_apr_threshold: float = -200.0
+    min_roe_excess_over_reserve_apr_pct: float = 0.0
+    reserve_benchmark_apr_pct: float = 0.0
+    roe_hurdle_amort_days: float = 14.0
+    child_clip_usd: float = 0.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -1063,6 +1068,17 @@ def run_cex_dex_paper_tick(
                         )
                         if hyst_bleed_hit or hyst_ewma_hit:
                             exit_reason = f"hard_flip({live_apr:+.1f}%)"
+                        elif live_apr <= cfg.hard_flip_apr_pct:
+                            pos["hard_flip_streak"] = advance_streak(
+                                pos.get("hard_flip_streak"),
+                                qualifies=True,
+                                now_ms=ts_ms,
+                                min_spacing_hours=cfg.min_streak_spacing_hours,
+                            )
+                            if streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks):
+                                exit_reason = f"hard_flip({live_apr:+.1f}%)"
+                        else:
+                            pos.pop("hard_flip_streak", None)
                     else:
                         if live_apr <= cfg.hard_flip_apr_pct:
                             pos["hard_flip_streak"] = advance_streak(
@@ -1307,8 +1323,11 @@ def run_cex_dex_paper_tick(
                 hb, ha = _split_raw_l2_book(raw_hl_book)
                 cb, ca = _split_raw_l2_book(raw_cex_book)
                 eff_clip_usd = cfg.slot_notional_usd
+                l2_eval_clip_usd = (
+                    min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
+                )
                 exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
-                    hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=eff_clip_usd
+                    hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=l2_eval_clip_usd
                 )
                 if (
                     l2_slip is None
@@ -1322,8 +1341,11 @@ def run_cex_dex_paper_tick(
                         cand_clip = max(cfg.min_adaptive_clip_usd, round(cfg.slot_notional_usd * scale, 2))
                         if cand_clip > cfg.slot_notional_usd:
                             continue
+                        cand_eval_clip = (
+                            min(cand_clip, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else cand_clip
+                        )
                         cand_exec, cand_slip, cand_ok = cds.compute_executable_cross_dex_entry_bps(
-                            hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_clip
+                            hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_eval_clip
                         )
                         if (
                             cand_ok
@@ -1362,8 +1384,11 @@ def run_cex_dex_paper_tick(
                             )
                             if cand_clip > cfg.slot_notional_usd:
                                 continue
+                            cand_eval_clip = (
+                                min(cand_clip, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else cand_clip
+                            )
                             cand_exec, cand_slip, cand_ok = cds.compute_executable_cross_dex_entry_bps(
-                                hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_clip
+                                hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=cand_eval_clip
                             )
                             if (
                                 not cand_ok
@@ -1403,13 +1428,14 @@ def run_cex_dex_paper_tick(
                     or (not math.isfinite(exec_basis))
                 ):
                     if cfg.hl_alo_active:
+                        alo_clip_usd = min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
                         hl_q_alo_pre = compute_passive_execution_quote(
                             coin,
                             "sell" if bool(r["short_hl"]) else "buy",
                             l2_book=raw_hl_book,
                             mid_px=r["hl_mark_px"],
-                            notional_usd=eff_clip_usd,
-                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
+                            notional_usd=alo_clip_usd,
+                            max_inventory_usd=max(alo_clip_usd, 10_000.0),
                             maker_fee_bps=cfg.hl_maker_fee_bps,
                             urgency=cfg.passive_urgency,
                             horizon_sec=cfg.passive_horizon_sec,
@@ -1420,13 +1446,14 @@ def run_cex_dex_paper_tick(
                             record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"hl={hl_q_alo_pre.post_only_safe}/{hl_q_alo_pre.halt_reason}")
                             continue
                     if cfg.cex_alo_active:
+                        alo_clip_usd = min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
                         cex_q_alo_pre = compute_passive_execution_quote(
                             coin,
                             "buy" if bool(r["short_hl"]) else "sell",
                             l2_book=raw_cex_book,
                             mid_px=r["cex_mark_px"],
-                            notional_usd=eff_clip_usd,
-                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
+                            notional_usd=alo_clip_usd,
+                            max_inventory_usd=max(alo_clip_usd, 10_000.0),
                             maker_fee_bps=cfg.cex_maker_fee_bps,
                             urgency=cfg.passive_urgency,
                             horizon_sec=cfg.passive_horizon_sec,
@@ -1488,13 +1515,14 @@ def run_cex_dex_paper_tick(
                     safe_entry_flags: list[bool] = []
                     fill_probs: list[float] = []
                     if cfg.hl_alo_active:
+                        alo_clip_usd = min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
                         hl_q_alo = hl_q_alo_pre or compute_passive_execution_quote(
                             coin,
                             "sell" if bool(r["short_hl"]) else "buy",
                             l2_book=raw_hl_book,
                             mid_px=r["hl_mark_px"],
-                            notional_usd=eff_clip_usd,
-                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
+                            notional_usd=alo_clip_usd,
+                            max_inventory_usd=max(alo_clip_usd, 10_000.0),
                             maker_fee_bps=cfg.hl_maker_fee_bps,
                             urgency=cfg.passive_urgency,
                             horizon_sec=cfg.passive_horizon_sec,
@@ -1508,13 +1536,14 @@ def run_cex_dex_paper_tick(
                         safe_entry_flags.append(bool(hl_q_alo.post_only_safe))
                         fill_probs.append(float(hl_q_alo.fill_prob_est))
                     if cfg.cex_alo_active:
+                        alo_clip_usd = min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
                         cex_q_alo = cex_q_alo_pre or compute_passive_execution_quote(
                             coin,
                             "buy" if bool(r["short_hl"]) else "sell",
                             l2_book=raw_cex_book,
                             mid_px=r["cex_mark_px"],
-                            notional_usd=eff_clip_usd,
-                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
+                            notional_usd=alo_clip_usd,
+                            max_inventory_usd=max(alo_clip_usd, 10_000.0),
                             maker_fee_bps=cfg.cex_maker_fee_bps,
                             urgency=cfg.passive_urgency,
                             horizon_sec=cfg.passive_horizon_sec,
@@ -1552,6 +1581,36 @@ def run_cex_dex_paper_tick(
                 if eff_max_pb > 0.0 and est_payback_h > eff_max_pb:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="payback_gate", detail=f"payback={est_payback_h:.1f}h>{eff_max_pb:.1f}h")
                     continue
+
+                if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
+                    total_locked_capital_usd = 2.0 * (eff_clip_usd / max(cfg.per_leg_leverage, 1.0))
+                    expected_net_roe_apr = compute_carry_net_roe_apr(
+                        spread_apr_pct=apr_cand,
+                        leg_notional_usd=eff_clip_usd,
+                        total_locked_capital_usd=total_locked_capital_usd,
+                        rt_cost_bps=net_rt_bps,
+                        amort_days=cfg.roe_hurdle_amort_days,
+                    )
+                    reserve_bench = (
+                        float(cfg.reserve_benchmark_apr_pct)
+                        if cfg.reserve_benchmark_apr_pct > 0.0
+                        else resolve_live_reserve_benchmark_apr(
+                            state_dir.parent,
+                            default_tier0_apr_pct=cfg.idle_cash_lending_apr_pct,
+                        )[2]
+                    )
+                    roe_hurdle_apr = reserve_bench + cfg.min_roe_excess_over_reserve_apr_pct
+                    if expected_net_roe_apr < roe_hurdle_apr:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue=v,
+                            apr_pct=expected_net_roe_apr,
+                            reason="roe_hurdle",
+                            detail=f"net_roe={expected_net_roe_apr:.2f}%<hurdle={roe_hurdle_apr:.2f}%",
+                        )
+                        continue
 
                 expected_hl_h = estimate_carry_half_life_hours(
                     spread_hist_by_key.get(s_key) or [],

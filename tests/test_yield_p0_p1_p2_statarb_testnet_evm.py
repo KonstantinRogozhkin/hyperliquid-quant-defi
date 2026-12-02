@@ -133,7 +133,7 @@ def test_stat_arb_cli_exposes_f4_and_f12_defaults() -> None:
     assert sig.parameters["enable_vol_jump_exit"].default.default is True
     assert sig.parameters["enable_vol_scaled_sizing"].default.default is True
     assert sig.parameters["min_tp_cost_mult"].default.default == 2.0
-    assert sig.parameters["idle_cash_lending_apr_pct"].default.default == 5.5
+    assert sig.parameters["idle_cash_lending_apr_pct"].default.default is None
     assert sig.parameters["treasury_margin_buffer_share"].default.default == 0.10
 
 
