@@ -1403,9 +1403,13 @@ def _compute_sleeve_hard_cap(
         reserved_direct_hlp = min(cfg.target_hlp_reserve_weight, 0.80 * cfg.max_hlp_reserve_weight)
         sp_hlp_budget = max(0.0, cfg.max_hlp_reserve_weight - reserved_direct_hlp)
         base_cap = min(base_cap, sp_hlp_budget / max(internal_hlp_share, 1e-6))
+    readiness_cap_applied: float | None = None
     if cfg.enforce_readiness_caps:
         s_info = sleeves.get(name) or {}
         rc = s_info.get("readiness_cap_weight")
+        tier_lc = str(s_info.get("readiness_tier") or "").strip().lower()
+        if rc is None and tier_lc == "sandbox":
+            rc = 0.10
         if rc is not None:
             eff_rc = max(0.0, float(rc))
             if (
@@ -1414,9 +1418,14 @@ def _compute_sleeve_hard_cap(
                 and eff_rc <= 0.0
                 and (int(_f(s_info.get("positions_count"))) > 0 or _f(s_info.get("equity_usd")) > _f(s_info.get("starting_capital_usd"), 1e18))
             ):
-                # Do not zero out an active profitable Stat-Arb sleeve solely due to <7d age;
-                # cap it cleanly at stat_arb_pre_gate_cap_weight (8%) until the 14d Go-Live Gate confirms.
-                eff_rc = cfg.stat_arb_post_gate_cap_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight
+                # Do not zero out an active profitable Stat-Arb sleeve solely due to <7d age ("observation");
+                # cap it cleanly at max(min_stat_arb_weight, stat_arb_pre_gate_cap_weight) until readiness promotes.
+                eff_rc = (
+                    max(cfg.min_stat_arb_weight, cfg.stat_arb_pre_gate_cap_weight)
+                    if cfg.min_stat_arb_weight > 0.0
+                    else (cfg.stat_arb_post_gate_cap_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight)
+                )
+            readiness_cap_applied = eff_rc
             base_cap = min(base_cap, eff_rc)
     if name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
         eff_sa_floor = (
@@ -1424,7 +1433,17 @@ def _compute_sleeve_hard_cap(
             if sa_confirmed
             else cfg.min_stat_arb_weight
         )
-        base_cap = max(base_cap, min(eff_sa_floor, cfg.max_single_sleeve_weight))
+        floor_ceiling = cfg.max_single_sleeve_weight
+        if cfg.enable_go_live_gate_scaling:
+            floor_ceiling = min(
+                floor_ceiling,
+                cfg.stat_arb_post_gate_cap_weight
+                if sa_confirmed
+                else max(cfg.min_stat_arb_weight, cfg.stat_arb_pre_gate_cap_weight),
+            )
+        if readiness_cap_applied is not None:
+            floor_ceiling = min(floor_ceiling, readiness_cap_applied)
+        base_cap = max(base_cap, min(eff_sa_floor, floor_ceiling))
     if cfg.enable_sleeve_dd_brake:
         dd = _f((sleeves.get(name) or {}).get("trailing_dd_pct"))
         if dd >= cfg.sleeve_dd_stop_pct:

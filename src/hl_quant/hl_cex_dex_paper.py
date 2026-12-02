@@ -1020,18 +1020,27 @@ def run_cex_dex_paper_tick(
                         and live_apr < 0.0
                         and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
                     )
-                    hyst_dt_h = (
-                        max(0.0, (ts_ms - int(pos["_last_hyst_ms"])) / 3_600_000.0)
-                        if pos.get("_last_hyst_ms")
-                        else 1.0
-                    )
+                    last_hyst_ms = int(pos.get("_last_hyst_ms") or 0)
+                    opened_hyst_ms = int(pos.get("opened_ms") or 0)
+                    if last_hyst_ms > 0:
+                        hyst_dt_h = max(0.0, min(dt_cap_h, (ts_ms - last_hyst_ms) / 3_600_000.0))
+                    elif opened_hyst_ms > 0 and ts_ms >= opened_hyst_ms:
+                        hyst_dt_h = max(0.0, min(dt_cap_h, (ts_ms - opened_hyst_ms) / 3_600_000.0))
+                    elif dt_hours > 0.0:
+                        hyst_dt_h = min(dt_cap_h, float(dt_hours))
+                    else:
+                        hyst_dt_h = 1.0
                     pos["_last_hyst_ms"] = ts_ms
-                    alpha_12 = 1.0 - math.exp(-max(hyst_dt_h, 1.0) / max(cfg.exit_ewma_half_life_hours, 1.0))
+                    alpha_12 = (
+                        1.0 - math.exp(-hyst_dt_h / max(cfg.exit_ewma_half_life_hours, 1.0))
+                        if hyst_dt_h > 0.0
+                        else 0.0
+                    )
                     prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_apr))
                     ewma_12h = alpha_12 * live_apr + (1.0 - alpha_12) * prev_ewma_12
                     pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
                     if live_apr < 0.0:
-                        step_h = max(hyst_dt_h, 1.0)
+                        step_h = hyst_dt_h
                         pos["neg_carry_streak_hours"] = float(pos.get("neg_carry_streak_hours", 0.0)) + step_h
                         pos["neg_carry_cum_bleed_usd"] = (
                             float(pos.get("neg_carry_cum_bleed_usd", 0.0))

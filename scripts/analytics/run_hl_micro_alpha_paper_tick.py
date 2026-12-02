@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 import httpx
 import typer
@@ -17,6 +18,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from hl_quant import hl_micro_alpha_paper as mapaper  # noqa: E402
+from hl_quant import hl_spot_perp_arb as sparb  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -86,6 +88,52 @@ def _fetch_live_hl_marks_and_funding() -> tuple[dict[str, float], dict[str, floa
     return marks, funding_bps
 
 
+def _fetch_settled_funding_bps_for_open_positions(
+    state_dir: Path,
+    now_ms: int,
+    default_hedge_coin: str = "BTC",
+) -> dict[str, float]:
+    """Fetch realized HyperCore ``fundingHistory`` rate sums (in bps) across crossed ``:00`` boundaries."""
+    state_path = state_dir / "state.json"
+    if not state_path.is_file():
+        return {}
+    try:
+        st = json.loads(state_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    raw_spos = st.get("settlement_positions") if isinstance(st, dict) else None
+    if not isinstance(raw_spos, dict) or not raw_spos:
+        return {}
+    coins_by_start_ms: dict[int, set[str]] = {}
+    now_hour = now_ms // 3_600_000
+    for coin_k, spos in raw_spos.items():
+        if not isinstance(spos, dict):
+            continue
+        opened_ms = int(spos.get("opened_ms") or 0)
+        if opened_ms <= 0 or now_hour <= (opened_ms // 3_600_000):
+            continue
+        start_bucket_ms = ((opened_ms // 3_600_000) * 3_600_000) + 1
+        c_u = str(spos.get("coin") or coin_k).strip().upper()
+        if c_u:
+            coins_by_start_ms.setdefault(start_bucket_ms, set()).add(c_u)
+        if bool(spos.get("beta_hedged", False)):
+            h_u = str(spos.get("hedge_coin") or default_hedge_coin).strip().upper()
+            if h_u:
+                coins_by_start_ms.setdefault(start_bucket_ms, set()).add(h_u)
+    if not coins_by_start_ms:
+        return {}
+    settled_bps: dict[str, float] = {}
+    try:
+        with httpx.Client(timeout=8.0) as client:
+            for start_ms, coins in coins_by_start_ms.items():
+                rates = sparb.fetch_settled_funding_sum(client, sorted(coins), start_ms, now_ms)
+                for c_sym, rate_dec in rates.items():
+                    settled_bps[str(c_sym).strip().upper()] = float(rate_dec) * 1e4
+    except Exception:
+        pass
+    return settled_bps
+
+
 @app.command()
 def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_micro_alpha_paper", help="Append-only paper ledger directory"),
@@ -117,13 +165,21 @@ def main(
         settlement_beta_hedge=settlement_beta_hedge,
         h2_min_wall_usd=h2_min_wall_usd,
     )
+    now_ms = int(time.time() * 1000)
     live_marks, live_funding_bps = _fetch_live_hl_marks_and_funding()
+    settled_funding_bps = _fetch_settled_funding_bps_for_open_positions(
+        state_dir,
+        now_ms=now_ms,
+        default_hedge_coin=cfg.settlement_hedge_coin,
+    )
     res = mapaper.run_micro_alpha_paper_tick(
         state_dir=state_dir,
         cfg=cfg,
+        now_ms=now_ms,
         snapshot_path=snapshot_path,
         live_marks=live_marks or None,
         live_funding_hourly_bps=live_funding_bps or None,
+        settled_funding_hourly_bps=settled_funding_bps or None,
         exit_only=exit_only,
     )
     if res.get("status") == "duplicate_hour_skipped":
