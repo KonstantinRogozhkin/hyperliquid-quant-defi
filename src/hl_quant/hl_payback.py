@@ -21,6 +21,9 @@ from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize
 EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
     {"metamodel_paper", "testnet_alo_live", "mm_paper_queue"}
 )
+SANDBOX_PAPER_STRATEGY_IDS: frozenset[str] = frozenset(
+    {"boros_paper", "micro_alpha_paper", "metamodel_paper"}
+)
 
 
 def _sf(raw: Any, default: float = 0.0) -> float:
@@ -835,6 +838,7 @@ def _build_go_live_gate(
     rolling_paper_deals: list[dict[str, Any]] | None = None,
     rolling_window_days: float = 14.0,
     rolling_max_deals: int = 20,
+    excluded_strategy_ids: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Evaluate objective readiness gates before enabling Mainnet real-capital execution."""
     ap_churn = next((c for c in churn_detectors if c.get("strategy_id") == "autopilot"), None) or {}
@@ -846,13 +850,16 @@ def _build_go_live_gate(
     ap_dd_pct = abs(min(0.0, ap_net_pct))
     ap_pace = _sf(ap.get("net_carry_per_day_usd"), 0.0)
 
-    paper_closed = [c for c in closed_summary if c.get("strategy_id") != "testnet_alo_live"]
+    excl = set(excluded_strategy_ids) if excluded_strategy_ids is not None else set(SANDBOX_PAPER_STRATEGY_IDS)
+    excl.add("testnet_alo_live")
+    paper_closed = [c for c in closed_summary if str(c.get("strategy_id") or "") not in excl]
     all_closed = sum(int(_sf(c.get("closed_count"), 0.0)) for c in paper_closed)
     all_paid = sum(int(_sf(c.get("paid_back_count"), 0.0)) for c in paper_closed)
 
     if rolling_paper_deals:
+        eligible_deals = [r for r in rolling_paper_deals if str(r.get("strategy_id") or "") not in excl]
         ordered_deals = sorted(
-            rolling_paper_deals,
+            eligible_deals,
             key=lambda r: (int(r.get("_ts_ms") or 0), 1 if r.get("paid_back") else 0),
             reverse=True,
         )
@@ -864,7 +871,7 @@ def _build_go_live_gate(
             window_deals = ordered_deals[: max(1, rolling_max_deals)]
         tot_closed = len(window_deals)
         tot_paid = sum(1 for r in window_deals if bool(r.get("paid_back")))
-        if all_closed > len(rolling_paper_deals) and tot_closed == 0:
+        if all_closed > len(eligible_deals) and tot_closed == 0:
             tot_closed, tot_paid = all_closed, all_paid
     else:
         tot_closed = all_closed
@@ -2663,16 +2670,10 @@ def build_payback_payload(
         paper_closed_rows_out=paper_closed_rows,
     )
     boros_locks = _build_boros_locks(ov, sp_pos_list)
-    go_live_gate = _build_go_live_gate(
-        strategies,
-        closed_summary,
-        churn_detectors,
-        ov,
-        rolling_paper_deals=paper_closed_rows,
-    )
 
     # Dynamically graduate any experimental sleeve into Core if Autopilot actually allocates >$1 (>0.01%) to it
     allocated_sleeves: set[str] = set()
+    zero_target_sleeves: set[str] = set()
     raw_ap_state = _read_json(data_root / "hl_autopilot" / "state.json") or {}
     for alloc_map in (
         (autopilot.get("sleeve_allocations_usd") if isinstance(autopilot, dict) else None),
@@ -2684,12 +2685,31 @@ def build_payback_payload(
                     allocated_sleeves.add(str(k_sl))
     if isinstance(autopilot, dict) and isinstance(autopilot.get("sleeves"), list):
         for sl_row in autopilot["sleeves"]:
-            if isinstance(sl_row, dict) and (
+            if not isinstance(sl_row, dict):
+                continue
+            sl_name = str(sl_row.get("name") or "")
+            if (
                 _sf(sl_row.get("allocation_usd"), 0.0) > 1.0
                 or _sf(sl_row.get("actual_weight_pct"), 0.0) > 0.01
                 or _sf(sl_row.get("target_weight_pct"), 0.0) > 0.01
             ):
-                allocated_sleeves.add(str(sl_row.get("name") or ""))
+                allocated_sleeves.add(sl_name)
+            elif (
+                sl_name
+                and _sf(sl_row.get("target_weight_pct"), 0.0) <= 0.0
+                and _sf(sl_row.get("actual_weight_pct"), 0.0) <= 0.0
+            ):
+                zero_target_sleeves.add(sl_name)
+
+    excluded_for_hit_rate = (SANDBOX_PAPER_STRATEGY_IDS - allocated_sleeves) | (zero_target_sleeves - allocated_sleeves)
+    go_live_gate = _build_go_live_gate(
+        strategies,
+        closed_summary,
+        churn_detectors,
+        ov,
+        rolling_paper_deals=paper_closed_rows,
+        excluded_strategy_ids=excluded_for_hit_rate,
+    )
 
     effective_exp_ids = set(EXPERIMENTAL_STRATEGY_IDS)
     if "metamodel_paper" in allocated_sleeves:

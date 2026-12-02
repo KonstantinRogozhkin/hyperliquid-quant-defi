@@ -49,6 +49,7 @@ class MicroAlphaPaperConfig:
     settlement_min_capture_5m_bps: float = 5.0
     settlement_liquid_1m_coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "kPEPE", "HYPE")
     settlement_entry_lead_sec: int = 45
+    settlement_max_hold_minutes: float = 0.0
     min_tick_interval_ms: int = 0
     maker_fee_bps: float = 1.5
     h2_min_wall_usd: float = 25_000_000.0
@@ -440,18 +441,24 @@ def run_micro_alpha_paper_tick(
 
     # 2. :00 Settlement sleeve — signal selection from historical study, realized PnL from subsequent mark + funding
     for coin, spos in list(settlement_positions.items()):
-        exit_px = mark_by_coin.get(coin)
-        if exit_px is None or exit_px <= 0.0:
-            continue
         opened_snap = int(spos.get("opened_snap_ms") or 0)
         opened_ms = int(spos.get("opened_ms") or 0)
         exit_horizon_min = max(1, int(_f(spos.get("exit_horizon_min"), 5)))
         elapsed_min = ((ts_ms - opened_ms) / 60_000.0) if opened_ms > 0 else float(exit_horizon_min)
-        # Only settle against a newer observation after the selected exit horizon has elapsed
-        if elapsed_min < float(exit_horizon_min):
-            continue
-        if not ((snap_obs_ms > opened_snap and opened_snap > 0) or (fresh_snapshot and ts_ms > opened_ms)):
-            continue
+        timed_out = cfg.settlement_max_hold_minutes > 0.0 and elapsed_min >= cfg.settlement_max_hold_minutes
+        exit_px = mark_by_coin.get(coin)
+        if exit_px is None or exit_px <= 0.0:
+            if not timed_out:
+                continue
+            exit_px = _f(spos.get("entry_mark_px"))
+            if exit_px <= 0.0:
+                continue
+        if not timed_out:
+            # Only settle against a newer observation after the selected exit horizon has elapsed
+            if elapsed_min < float(exit_horizon_min):
+                continue
+            if not ((snap_obs_ms > opened_snap and opened_snap > 0) or (fresh_snapshot and ts_ms > opened_ms)):
+                continue
         entry_px = _f(spos.get("entry_mark_px"))
         notional = _f(spos.get("notional_usd"), cfg.settlement_slot_notional_usd)
         side = str(spos.get("side") or "short")
@@ -479,7 +486,7 @@ def run_micro_alpha_paper_tick(
                 "price": exit_px,
                 "cost_usd": round(exit_fee, 4),
                 "net_pnl_usd": round(funding_usd + price_pnl - exit_fee, 4),
-                "reason": "realized_settlement_exit",
+                "reason": "settlement_max_hold_timeout" if timed_out else "realized_settlement_exit",
             }
         )
 

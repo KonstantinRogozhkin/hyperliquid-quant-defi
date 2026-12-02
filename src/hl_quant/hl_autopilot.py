@@ -184,6 +184,9 @@ class AutopilotConfig:
     yield_stack_min_liq_buffer_pct: float = 20.0
     sleeve_dd_warn_pct: float = 2.0
     sleeve_dd_stop_pct: float = 4.0
+    use_ledoit_wolf_shrinkage: bool = False
+    min_stat_arb_weight: float = 0.0
+    max_tier0_reserve_weight: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1029,6 +1032,69 @@ def collect_desk_sleeve_metrics(
     return out
 
 
+def ledoit_wolf_shrink_cov(returns_matrix: np.ndarray) -> tuple[np.ndarray, float]:
+    """Shrink sample covariance toward its diagonal target using Ledoit-Wolf (2004).
+
+    Applies a short-sample floor ``delta >= max(0.5, 1 - T / 14)`` when ``T < 14``
+    so 4-5 day windows cannot produce degenerate 0.999+ cross-sleeve collinearity.
+    """
+    x = np.asarray(returns_matrix, dtype=float)
+    if x.ndim != 2 or x.shape[1] == 0:
+        return np.zeros((0, 0), dtype=float), 1.0
+    t_obs, p_dim = x.shape
+    if t_obs < 2:
+        diag_var = np.ones(p_dim, dtype=float) * 1e-4
+        return np.diag(diag_var), 1.0
+
+    xc = x - np.mean(x, axis=0, keepdims=True)
+    sample_cov = (xc.T @ xc) / float(t_obs)
+    diag_target = np.diag(np.diag(sample_cov))
+
+    # Ledoit-Wolf optimal shrinkage toward diagonal target F = diag(S)
+    x2 = xc * xc
+    phi_mat = (x2.T @ x2) / float(t_obs) - sample_cov * sample_cov
+    # Exclude diagonal from pi_hat / gamma_hat since target matches diagonal
+    np.fill_diagonal(phi_mat, 0.0)
+    pi_hat = float(np.sum(phi_mat))
+    diff_mat = sample_cov - diag_target
+    gamma_hat = float(np.sum(diff_mat * diff_mat))
+    if gamma_hat <= 1e-18 or not math.isfinite(gamma_hat):
+        delta = 1.0
+    else:
+        kappa = pi_hat / gamma_hat
+        delta = max(0.0, min(1.0, kappa / float(t_obs)))
+    if t_obs < 14:
+        delta = max(delta, max(0.5, 1.0 - float(t_obs) / 14.0))
+    shrunk = (1.0 - delta) * sample_cov + delta * diag_target
+    return shrunk, round(delta, 4)
+
+
+def ledoit_wolf_shrink_corr(returns_df: pd.DataFrame) -> tuple[dict[str, dict[str, float]], float]:
+    """Compute a Ledoit-Wolf shrunk correlation matrix from a DataFrame of sleeve returns."""
+    if returns_df is None or returns_df.empty or returns_df.shape[1] < 2:
+        return {}, 1.0
+    clean = returns_df.dropna(how="any")
+    if len(clean) < 2:
+        clean = returns_df.fillna(0.0)
+    if len(clean) < 2:
+        return {}, 1.0
+    cols = [str(c) for c in clean.columns]
+    shrunk_cov, delta = ledoit_wolf_shrink_cov(clean.to_numpy(dtype=float))
+    stds = np.sqrt(np.maximum(np.diag(shrunk_cov), 1e-18))
+    denom = np.outer(stds, stds)
+    corr_mat = np.divide(shrunk_cov, denom, out=np.eye(len(cols)), where=denom > 1e-18)
+    np.fill_diagonal(corr_mat, 1.0)
+    corr_mat = np.clip(corr_mat, -1.0, 1.0)
+    out: dict[str, dict[str, float]] = {}
+    for i, c1 in enumerate(cols):
+        out[c1] = {}
+        for j, c2 in enumerate(cols):
+            val = float(corr_mat[i, j])
+            if math.isfinite(val):
+                out[c1][c2] = round(val, 4)
+    return out, delta
+
+
 def _sleeve_sharpe_and_vol(
     rets: list[float],
     *,
@@ -1118,7 +1184,8 @@ def compute_autopilot_target_weights(
                 or "obs" in SLEEVE_CATEGORY.get(name, "").lower()
             )
             if is_obs and pos_cnt == 0:
-                continue
+                if not (name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0):
+                    continue
         eligible_mn.append(name)
 
     def _split_reserve(total_res_w: float) -> tuple[float, float]:
@@ -1162,14 +1229,31 @@ def compute_autopilot_target_weights(
             with_hist.append(n)
     raw: dict[str, float] = {}
     if len(with_hist) >= 2:
+        shrunk_vol_map: dict[str, float] = {}
+        if cfg.use_ledoit_wolf_shrinkage:
+            min_len = min(len(sleeves[n].get("returns") or []) for n in with_hist)
+            if min_len >= 2:
+                mat = np.column_stack([np.asarray((sleeves[n].get("returns") or [])[-min_len:], dtype=float) for n in with_hist])
+                shrunk_cov, _ = ledoit_wolf_shrink_cov(mat)
+                inv_cov = np.linalg.pinv(shrunk_cov + np.eye(len(with_hist)) * 1e-8)
+                ones = np.ones(len(with_hist), dtype=float)
+                raw_mv = np.maximum(inv_cov @ ones, 0.0)
+                if float(np.sum(raw_mv)) > 1e-12:
+                    raw_mv = raw_mv / float(np.sum(raw_mv))
+                    for idx_w, n_w in enumerate(with_hist):
+                        shrunk_vol_map[n_w] = float(raw_mv[idx_w])
         for n in eligible_mn:
             prior = max(DEFAULT_BASE_WEIGHTS.get(n, 0.15), 0.05)
             pos_cnt = int(sleeves[n].get("positions_count", 0) or 0)
             if n in with_hist and pos_cnt > 0:
-                inv_vol = min(1.0 / max(vol_map[n], 0.02), 25.0)
-                # Positive Sharpe multiplier (0.25 floor if slightly negative so diversification survives noise)
-                tilt = max(0.25, min(2.5, 1.0 + 0.25 * sharpe_map[n]))
-                raw[n] = 0.5 * prior + 0.5 * (inv_vol * tilt / 20.0)
+                if n in shrunk_vol_map:
+                    tilt = max(0.25, min(2.5, 1.0 + 0.25 * sharpe_map[n]))
+                    raw[n] = 0.5 * prior + 0.5 * (shrunk_vol_map[n] * tilt)
+                else:
+                    inv_vol = min(1.0 / max(vol_map[n], 0.02), 25.0)
+                    # Positive Sharpe multiplier (0.25 floor if slightly negative so diversification survives noise)
+                    tilt = max(0.25, min(2.5, 1.0 + 0.25 * sharpe_map[n]))
+                    raw[n] = 0.5 * prior + 0.5 * (inv_vol * tilt / 20.0)
             else:
                 raw[n] = prior
     else:
@@ -1251,6 +1335,13 @@ def compute_autopilot_target_weights(
                 break
             dep_f = max(0.0, min(1.0, _f(sleeves.get(n, {}).get("deployed_frac"), 1.0)))
             min_retained = max(0.01, final[n] * dep_f)
+            if n == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
+                sa_info = sleeves.get("stat_arb_paper") or {}
+                sa_healthy = _f(sa_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+                    _f(sa_info.get("equity_usd"), 1.0) >= _f(sa_info.get("starting_capital_usd"), 1.0) * 0.98
+                )
+                if sa_healthy:
+                    min_retained = max(min_retained, min(cfg.min_stat_arb_weight, _sleeve_cap("stat_arb_paper")))
             if (cfg.sweep_all_idle_cash or dep_f < cfg.idle_sleeve_max_deployed_frac) and final[n] > min_retained:
                 sweep_frac = 1.0 if cfg.sweep_all_idle_cash else cfg.idle_sleeve_sweep_fraction
                 sweep_w = min(room, final[n] * (1.0 - dep_f) * sweep_frac, final[n] - min_retained)
@@ -1291,6 +1382,60 @@ def compute_autopilot_target_weights(
             if ys_w > 0.005:
                 final["tier0_lending_reserve"] -= ys_w
                 final["hyperevm_yield_stack"] = ys_w
+
+    # Enforce healthy stat_arb_paper minimum allocation floor when configured
+    if cfg.min_stat_arb_weight > 0.0 and "stat_arb_paper" in eligible_mn:
+        sa_info = sleeves.get("stat_arb_paper") or {}
+        sa_healthy = _f(sa_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+            _f(sa_info.get("equity_usd"), 1.0) >= _f(sa_info.get("starting_capital_usd"), 1.0) * 0.98
+        )
+        sa_floor = min(cfg.min_stat_arb_weight, _sleeve_cap("stat_arb_paper"))
+        if sa_healthy and final["stat_arb_paper"] < sa_floor - 1e-6:
+            need_sa = sa_floor - final["stat_arb_paper"]
+            take_t0 = min(need_sa, max(0.0, final["tier0_lending_reserve"] - cfg.min_tier0_reserve_weight))
+            final["tier0_lending_reserve"] -= take_t0
+            final["stat_arb_paper"] += take_t0
+            need_sa -= take_t0
+            if need_sa > 1e-6:
+                other_mn = [n for n in eligible_mn if n != "stat_arb_paper" and final.get(n, 0.0) > 0.01]
+                other_tot = sum(final[n] for n in other_mn)
+                if other_tot > 1e-6:
+                    for n in other_mn:
+                        cut = min(final[n] - 0.01, need_sa * (final[n] / other_tot))
+                        final[n] -= cut
+                        final["stat_arb_paper"] += cut
+
+    # Enforce Tier-0 reserve ceiling (JIT Margin Sweep) when max_tier0_reserve_weight < 1.0
+    eff_tier0_cap = max(cfg.min_tier0_reserve_weight, cfg.max_tier0_reserve_weight)
+    if cfg.max_tier0_reserve_weight < 1.0 and final["tier0_lending_reserve"] > eff_tier0_cap + 1e-6:
+        excess_t0 = final["tier0_lending_reserve"] - eff_tier0_cap
+        final["tier0_lending_reserve"] = eff_tier0_cap
+        hlp_room = max(0.0, direct_hlp_cap - final["hlp_savings_reserve"])
+        if hlp_room > 1e-6 and excess_t0 > 1e-6:
+            add_hlp = min(excess_t0, hlp_room)
+            final["hlp_savings_reserve"] += add_hlp
+            excess_t0 -= add_hlp
+        if cfg.max_yield_stack_weight > 0.0 and excess_t0 > 1e-6:
+            t0_info = sleeves.get("tier0_lending_reserve") or {}
+            if bool(t0_info.get("yield_stack_healthy", False)):
+                cur_ys = final.get("hyperevm_yield_stack", 0.0)
+                ys_room = max(0.0, cfg.max_yield_stack_weight - cur_ys)
+                if ys_room > 1e-6:
+                    add_ys = min(excess_t0, ys_room)
+                    final["hyperevm_yield_stack"] = cur_ys + add_ys
+                    excess_t0 -= add_ys
+        if excess_t0 > 1e-6 and eligible_mn:
+            for n in sorted(eligible_mn, key=lambda k: -final.get(k, 0.0)):
+                if excess_t0 <= 1e-6:
+                    break
+                cap_n = _sleeve_cap(n)
+                room_n = max(0.0, cap_n - final[n])
+                if room_n > 1e-6:
+                    add_n = min(excess_t0, room_n)
+                    final[n] += add_n
+                    excess_t0 -= add_n
+        if excess_t0 > 1e-6:
+            final["tier0_lending_reserve"] += excess_t0
 
     # Clean final sum == 1.0 (absorb rounding residual in tier0_lending_reserve unless that breaches min_tier0_reserve_weight)
     s_tot = sum(final.values()) or 1.0

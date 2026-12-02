@@ -49,6 +49,7 @@ def main(
     settlement_min_oi_usd: float = typer.Option(10_000_000.0, help="Min OI ($) for :00 settlement capture"),
     settlement_min_capture_5m_bps: float = typer.Option(5.0, help="Min 5m net capture (bps) for :00 settlement"),
     h2_min_wall_usd: float = typer.Option(25_000_000.0, help="Min liquidation wall ($) within 3% of mark"),
+    settlement_max_hold_minutes: float = typer.Option(20.0, help="Hard timeout (minutes) for :00 settlement directional holds"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Manage open orders/positions without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -58,6 +59,7 @@ def main(
         max_slots=max_slots,
         settlement_min_oi_usd=settlement_min_oi_usd,
         settlement_min_capture_5m_bps=settlement_min_capture_5m_bps,
+        settlement_max_hold_minutes=settlement_max_hold_minutes,
         h2_min_wall_usd=h2_min_wall_usd,
     )
     res = mapaper.run_micro_alpha_paper_tick(

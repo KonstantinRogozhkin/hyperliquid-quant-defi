@@ -228,6 +228,12 @@ class SpotPerpPaperConfig:
     fast_payback_hours: float = 36.0
     slow_payback_slot_scale: float = 1.0
     high_conviction_slot_scale: float = 1.0  # > 1.0 boosts liquid non-proxy slots with >=20% APR & <=2 bps slip
+    blacklisted_coins: tuple[str, ...] = ()
+    enable_two_tier_exit_hysteresis: bool = False
+    exit_ewma_apr_threshold: float = -5.0
+    exit_ewma_half_life_hours: float = 12.0
+    hysteresis_min_neg_hours: int = 3
+    hysteresis_bleed_exit_cost_ratio: float = 0.35
     # Smart idle-cash HLP auto-sweep with instant hot margin buffer & 4-day lockup cap
     enable_idle_hlp_sweep: bool = False
     idle_sweep_hot_cash_share: float = 0.25
@@ -1498,8 +1504,40 @@ def run_spot_perp_paper_tick(
                         or held_h >= cfg.min_hold_hours_before_soft_exit
                         or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
                     )
+                    hyst_dt_h = (
+                        max(0.0, (ts_ms - int(pos["_last_hyst_ms"])) / 3_600_000.0)
+                        if pos.get("_last_hyst_ms")
+                        else 1.0
+                    )
+                    pos["_last_hyst_ms"] = ts_ms
+                    alpha_12 = 1.0 - math.exp(-max(hyst_dt_h, 1.0) / max(cfg.exit_ewma_half_life_hours, 1.0))
+                    prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_dir_apr))
+                    ewma_12h = alpha_12 * live_dir_apr + (1.0 - alpha_12) * prev_ewma_12
+                    pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
+                    if live_dir_apr < 0.0:
+                        step_h = max(hyst_dt_h, 1.0)
+                        pos["neg_carry_streak_hours"] = float(pos.get("neg_carry_streak_hours", 0.0)) + step_h
+                        pos["neg_carry_cum_bleed_usd"] = (
+                            float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                            + ntl_chk * (abs(live_dir_apr) / 100.0) * (step_h / HOURS_PER_YEAR)
+                        )
+                    else:
+                        pos["neg_carry_streak_hours"] = 0.0
+                        pos["neg_carry_cum_bleed_usd"] = 0.0
                     if not pos_boros_locked and live_dir_apr <= cfg.emergency_flip_apr_pct:
                         exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
+                    elif not pos_boros_locked and cfg.enable_two_tier_exit_hysteresis and live_dir_apr <= 0.0:
+                        hyst_bleed_hit = (
+                            float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
+                            and float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                            >= cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
+                        )
+                        hyst_ewma_hit = (
+                            ewma_12h < cfg.exit_ewma_apr_threshold
+                            and held_h >= float(cfg.hysteresis_min_neg_hours)
+                        )
+                        if hyst_bleed_hit or hyst_ewma_hit:
+                            exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
                     elif not pos_boros_locked and live_dir_apr <= cfg.hard_flip_apr_pct:
                         pos["hard_flip_streak"] = advance_streak(
                             pos.get("hard_flip_streak"),
@@ -1702,10 +1740,14 @@ def run_spot_perp_paper_tick(
             )
 
             settlement_window_ok = (not cfg.enforce_settlement_window) or is_good_settlement_entry_window(ts_ms)
+            sp_blacklist = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
             for opp in ([] if (exit_only or not settlement_window_ok) else scan.opportunities):
                 if len(positions) >= cfg.max_slots:
                     break
                 if not opp.eligible or opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
+                    continue
+                if opp.base_symbol.strip().upper() in sp_blacklist:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="other", detail="blacklisted_coin")
                     continue
                 if streak_count(clean_streaks.get(opp.base_symbol)) < cfg.min_clean_streak:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="persistence", detail=f"streak={streak_count(clean_streaks.get(opp.base_symbol))}")

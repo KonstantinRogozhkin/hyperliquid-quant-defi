@@ -85,9 +85,11 @@ def main(
     enforce_settlement_window: bool = typer.Option(True, help="Defer new receiver opens during :00..:10 post-settlement"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),
     hard_flip_apr_pct: float = typer.Option(-15.0, help="Moderate negative funding flip threshold (%)"),
-    emergency_flip_apr_pct: float = typer.Option(-40.0, help="Immediate 1-tick deep negative funding flip (%)"),
+    emergency_flip_apr_pct: float = typer.Option(-80.0, help="Immediate 1-tick deep negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(2, help="Spaced ticks required for moderate negative funding exit"),
     payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
+    enable_two_tier_exit_hysteresis: bool = typer.Option(True, help="Suppress single-tick near-zero/mild negative funding exits"),
+    blacklisted_coins: str = typer.Option("PAXG", help="Comma-separated blacklisted spot+perp coins"),
     exit_confirm_ticks: int = typer.Option(3, help="Consecutive low-APR ticks before soft exit"),
     min_roe_excess_over_reserve_apr_pct: float = typer.Option(
         2.0, help="Required expected ROE excess (%) over max(HLP, Tier-0 lending) for standard entries"
@@ -118,6 +120,8 @@ def main(
         min_tick_interval_ms=1_200_000,
         enforce_settlement_window=enforce_settlement_window,
         min_hold_hours_before_soft_exit=min_hold_hours_before_soft_exit,
+        enable_two_tier_exit_hysteresis=enable_two_tier_exit_hysteresis,
+        blacklisted_coins=tuple(c.strip().upper() for c in blacklisted_coins.split(",") if c.strip()),
         hard_flip_apr_pct=hard_flip_apr_pct,
         emergency_flip_apr_pct=emergency_flip_apr_pct,
         hard_flip_confirm_ticks=hard_flip_confirm_ticks,
