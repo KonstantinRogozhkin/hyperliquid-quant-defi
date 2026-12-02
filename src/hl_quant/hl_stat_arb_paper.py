@@ -64,6 +64,9 @@ class StatArbPaperConfig:
     one_way_cost_bps: float = 4.0
     min_cash_buffer_share: float = 0.20
     max_tick_nav_jump_pct: float = 6.0
+    blacklisted_pairs: tuple[str, ...] = ()
+    max_loss_bps: float = 0.0
+    min_take_profit_roe_bps: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -586,17 +589,23 @@ def run_stat_arb_paper_tick(
             exit_reason = ""
             entry_hl = _f(pos.get("entry_half_life_hours"))
             hours_held = _f(pos.get("hours_held"))
+            avg_leg_ntl = max(0.5 * (_f(pos.get("notional_a_usd")) + _f(pos.get("notional_b_usd"))), 1.0)
+            net_pnl_bps = (_f(pos.get("net_pnl_usd")) / avg_leg_ntl) * 1e4
+            gross_pnl_bps = (_f(pos.get("cum_pair_pnl_usd")) / avg_leg_ntl) * 1e4
             if acct_liquidated:
                 exit_reason = "cross_margin_liquidation"
             elif hours_held >= cfg.max_hold_hours:
                 exit_reason = "max_hold"
+            elif cfg.max_loss_bps > 0.0 and net_pnl_bps <= -cfg.max_loss_bps:
+                exit_reason = f"stop_loss_bps({net_pnl_bps:+.1f}bps)"
             elif cfg.time_stop_half_life_mult > 0.0 and entry_hl > 0.0 and hours_held > cfg.time_stop_half_life_mult * entry_hl:
                 exit_reason = f"time_stop({hours_held:.1f}h>{cfg.time_stop_half_life_mult:.1f}x{entry_hl:.1f}h)"
             elif z is not None:
                 if abs(float(z)) >= cfg.stop_z:
                     exit_reason = f"stop_z({z:+.2f})"
                 elif (sign_a > 0 and float(z) >= -cfg.exit_z) or (sign_a < 0 and float(z) <= cfg.exit_z):
-                    exit_reason = f"mean_reverted({z:+.2f})"
+                    if cfg.min_take_profit_roe_bps <= 0.0 or gross_pnl_bps >= cfg.min_take_profit_roe_bps or abs(float(z)) <= 0.1:
+                        exit_reason = f"mean_reverted({z:+.2f})"
             if exit_reason:
                 leg_ntl = 0.5 * (_f(pos.get("notional_a_usd")) + _f(pos.get("notional_b_usd")))
                 exit_cost = 2.0 * leg_ntl * (cfg.one_way_cost_bps / 1e4)
@@ -629,7 +638,7 @@ def run_stat_arb_paper_tick(
                 )
                 del positions[pair_id]
                 closed_this_tick.add(pair_id)
-                if exit_reason.startswith("stop_z") and cfg.stop_cooldown_hours > 0.0:
+                if (exit_reason.startswith("stop_z") or exit_reason.startswith("stop_loss_bps")) and cfg.stop_cooldown_hours > 0.0:
                     pair_cooldowns_ms[pair_id] = ts_ms + int(cfg.stop_cooldown_hours * 3_600_000)
 
         # Prune expired cooldowns
@@ -638,6 +647,7 @@ def run_stat_arb_paper_tick(
         # 4. New Entries on |z| >= entry_z
         cur_eq = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
         min_free = cur_eq * cfg.min_cash_buffer_share
+        blacklisted_set = {str(p).strip().upper() for p in cfg.blacklisted_pairs if str(p).strip()}
         ranked = sorted((s for s in signals if s["zscore"] is not None), key=lambda r: -abs(float(r["zscore"])))
         for s in ranked:
             if len(positions) >= cfg.max_slots:
@@ -646,6 +656,22 @@ def run_stat_arb_paper_tick(
             z = float(s["zscore"])
             if pair_id in positions or pair_id in closed_this_tick or abs(z) < cfg.entry_z:
                 continue
+            if pair_id.strip().upper() in blacklisted_set:
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="other", detail="blacklisted_pair")
+                continue
+            if cfg.min_take_profit_roe_bps > 0.0:
+                est_conv_bps = max(0.0, (abs(z) - cfg.exit_z) * float(s.get("std_log_ratio") or 0.0) * 1e4)
+                if est_conv_bps < cfg.min_take_profit_roe_bps:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=pair_id,
+                        venue="hyperliquid",
+                        apr_pct=0.0,
+                        reason="roe_hurdle",
+                        detail=f"est_conv={est_conv_bps:.1f}bps<{cfg.min_take_profit_roe_bps:.1f}",
+                    )
+                    continue
             if ts_ms < int(pair_cooldowns_ms.get(pair_id, 0) or 0):
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="cooldown", detail=f"z={z:+.2f}")
                 continue

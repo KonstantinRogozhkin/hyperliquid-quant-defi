@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import html
 import json
+import math
 from pathlib import Path
 import time
 from typing import Any
@@ -90,6 +91,13 @@ class CrossDexPaperConfig:
     switch_max_payback_hours: float = 24.0  # Post-payback opportunity switching max payback hours
     premium_contradiction_bps: float = 25.0  # Block entry if HL mark-oracle premium contradicts funding direction
     idle_cash_lending_apr_pct: float = 0.0  # Tier-0 USDC lending sweep APR on idle free cash
+    blacklisted_pairs: tuple[str, ...] = ()
+    enable_two_tier_exit_hysteresis: bool = False
+    exit_ewma_apr_threshold: float = -5.0
+    exit_ewma_half_life_hours: float = 12.0
+    hysteresis_min_neg_hours: int = 3
+    hysteresis_bleed_exit_cost_ratio: float = 0.35
+    enable_maker_first_legging: bool = False
 
     @property
     def eff_hl_fee_bps(self) -> float:
@@ -689,9 +697,42 @@ def run_cross_dex_paper_tick(
                 and live_dir_apr < 0.0
                 and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
             )
+            hyst_dt_h = (
+                max(0.0, (ts_ms - int(pos["_last_hyst_ms"])) / 3_600_000.0)
+                if pos.get("_last_hyst_ms")
+                else 1.0
+            )
+            pos["_last_hyst_ms"] = ts_ms
+            alpha_12 = 1.0 - math.exp(-max(hyst_dt_h, 1.0) / max(cfg.exit_ewma_half_life_hours, 1.0))
+            prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_dir_apr))
+            ewma_12h = alpha_12 * live_dir_apr + (1.0 - alpha_12) * prev_ewma_12
+            pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
+            if live_dir_apr < 0.0:
+                step_h = max(hyst_dt_h, 1.0)
+                pos["neg_carry_streak_hours"] = float(pos.get("neg_carry_streak_hours", 0.0)) + step_h
+                pos["neg_carry_cum_bleed_usd"] = (
+                    float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                    + leg_ntl_chk * (abs(live_dir_apr) / 100.0) * (step_h / cds.HOURS_PER_YEAR)
+                )
+            else:
+                pos["neg_carry_streak_hours"] = 0.0
+                pos["neg_carry_cum_bleed_usd"] = 0.0
             if live_dir_apr <= cfg.emergency_flip_apr_pct:
                 should_exit = True
                 exit_reason = f"hard_flip({live_dir_apr:+.1f}%)"
+            elif cfg.enable_two_tier_exit_hysteresis and live_dir_apr <= 0.0:
+                hyst_bleed_hit = (
+                    float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
+                    and float(pos.get("neg_carry_cum_bleed_usd", 0.0))
+                    >= cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
+                )
+                hyst_ewma_hit = (
+                    ewma_12h < cfg.exit_ewma_apr_threshold
+                    and hours_held >= float(cfg.hysteresis_min_neg_hours)
+                )
+                should_exit = bool(hyst_bleed_hit or hyst_ewma_hit)
+                if should_exit:
+                    exit_reason = f"hard_flip({live_dir_apr:+.1f}%)"
             elif live_dir_apr <= cfg.hard_flip_apr_pct:
                 pos["hard_flip_streak"] = pc.advance_streak(
                     pos.get("hard_flip_streak"),
@@ -847,6 +888,10 @@ def run_cross_dex_paper_tick(
             spread_apr = float(r.spread_apr_pct)
             if coin in positions or coin in closed_this_tick:
                 continue
+            cd_blacklist = {str(p).strip().lower() for p in cfg.blacklisted_pairs if str(p).strip()}
+            if coin.lower() in cd_blacklist or f"{coin}@{other_dex}".lower() in cd_blacklist:
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="other", detail="blacklisted_pair")
+                continue
 
             h = hl_q[coin]
             oth = venue_quotes[other_dex][coin]
@@ -896,6 +941,28 @@ def run_cross_dex_paper_tick(
             exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                 hb, ha, ob, oa, short_hl=short_hl, clip_usd=cfg.slot_notional_usd
             )
+            if (not full_ok or l2_slip is None or exec_basis is None or l2_slip > cfg.max_l2_slip_bps) and cfg.enable_maker_first_legging:
+                if hb and ha and ob and oa:
+                    hl_mid = 0.5 * (hb[0][0] + ha[0][0])
+                    if hl_mid > 0.0:
+                        if short_hl:
+                            hl_exec, hl_filled = cds.compute_book_vwap(hb, cfg.slot_notional_usd)
+                            oth_passive = ob[0][0]
+                            if hl_exec is not None and hl_filled >= cfg.slot_notional_usd * 0.98 and oth_passive > 0.0:
+                                maker_slip = max(0.0, (hl_mid - hl_exec) / hl_mid * 1e4)
+                                if maker_slip <= cfg.max_l2_slip_bps:
+                                    exec_basis = round((hl_exec - oth_passive) / oth_passive * 1e4, 4)
+                                    l2_slip = round(maker_slip, 4)
+                                    full_ok = True
+                        else:
+                            hl_exec, hl_filled = cds.compute_book_vwap(ha, cfg.slot_notional_usd)
+                            oth_passive = oa[0][0]
+                            if hl_exec is not None and hl_filled >= cfg.slot_notional_usd * 0.98 and oth_passive > 0.0:
+                                maker_slip = max(0.0, (hl_exec - hl_mid) / hl_mid * 1e4)
+                                if maker_slip <= cfg.max_l2_slip_bps:
+                                    exec_basis = round((oth_passive - hl_exec) / hl_exec * 1e4, 4)
+                                    l2_slip = round(maker_slip, 4)
+                                    full_ok = True
             if not full_ok or l2_slip is None or exec_basis is None or l2_slip > cfg.max_l2_slip_bps:
                 gated_stats["skipped_l2_slip"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="l2_slippage", detail=f"l2_slip={l2_slip}")

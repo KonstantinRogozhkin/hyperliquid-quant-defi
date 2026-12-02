@@ -48,6 +48,8 @@ def main(
     max_slots: int = typer.Option(4, help="Max concurrent Boros YU positions"),
     slot_notional_usd: float = typer.Option(5_000.0, help="Notional YU face value per slot"),
     min_days_to_maturity: float = typer.Option(7.0, help="Minimum days to maturity for entry"),
+    min_entry_edge_apr_pct: float = typer.Option(15.0, help="Minimum entry edge APR (%) for Boros YU lock"),
+    max_payback_ttm_share: float = typer.Option(0.30, help="Max fee payback horizon as fraction of days_to_maturity"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -57,6 +59,8 @@ def main(
         max_slots=max_slots,
         slot_notional_usd=slot_notional_usd,
         min_days_to_maturity=min_days_to_maturity,
+        min_entry_edge_apr_pct=min_entry_edge_apr_pct,
+        max_payback_ttm_share=max_payback_ttm_share,
     )
     res = bp.run_boros_paper_tick(
         state_dir=state_dir,

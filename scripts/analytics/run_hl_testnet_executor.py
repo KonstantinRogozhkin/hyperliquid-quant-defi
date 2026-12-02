@@ -350,6 +350,8 @@ def main(
         max_coin_unrealized_loss_pct_equity=eff_coin_sl_pct,
         max_post_trade_net_delta_pct=eff_net_delta_pct,
         blocked_coins=eff_blocked_coins,
+        block_settlement_alo_blackout=True,
+        use_kappa_alo_offset=True,
     )
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)

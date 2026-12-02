@@ -451,9 +451,22 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
             sleeve_tag = str(pos.get("sleeve") or book_sleeve or ("h2_bounce" if strategy == "micro_alpha_paper" else ""))
             legs = [f"{pair}:{sleeve_tag}"] if sleeve_tag else [pair]
             open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms")))
-            notional = abs(
-                _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("hl_notional_usd"))
+            raw_ntl = pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("hl_notional_usd")
+            if not raw_ntl and strategy == "spot_perp_paper":
+                raw_ntl = pos.get("perp_notional_usd") or pos.get("spot_notional_usd")
+            elif not raw_ntl and strategy == "stat_arb_paper":
+                na = _f(pos.get("notional_a_usd"))
+                nb = _f(pos.get("notional_b_usd"))
+                if na > 0.0 or nb > 0.0:
+                    raw_ntl = 0.5 * (na + nb)
+            notional = abs(_f(raw_ntl))
+            entry_spr = _opt_f(
+                pos.get("entry_spread_apr_pct")
+                or pos.get("entry_funding_apr_pct")
+                or pos.get("entry_fixed_apr_pct")
+                or pos.get("entry_apr_pct")
             )
+            avg_spr = _opt_f(pos.get("live_spread_apr_pct") or pos.get("live_funding_apr_pct"))
             open_rows.append(
                 {
                     "strategy": strategy,
@@ -466,8 +479,8 @@ def _extract_strategy_trades(data_root: Path, strategy: str) -> tuple[list[dict[
                     "closed_at_ms": None,
                     "hold_hours": round(_f(pos.get("hours_held")), 2),
                     "notional_usd": round(notional, 2),
-                    "entry_spread_apr": _opt_f(pos.get("entry_spread_apr_pct") or pos.get("entry_fixed_apr_pct")),
-                    "avg_realized_spread_apr": _opt_f(pos.get("live_spread_apr_pct")),
+                    "entry_spread_apr": entry_spr,
+                    "avg_realized_spread_apr": avg_spr,
                     "exit_spread_apr": None,
                     "entry_cost_bps": None,
                     "exit_cost_bps": None,
@@ -1019,22 +1032,19 @@ def build_autopilot_attribution_payload(
             nr = normalize_rebalance_reason(str(rk))
             rebalance_reasons[nr] = max(rebalance_reasons.get(nr, 0), int(_f(rv)))
 
-    # Pairwise sleeve return correlation matrix
+    # Pairwise sleeve return correlation matrix (Ledoit-Wolf shrunk for short windows)
     series_map: dict[str, pd.Series] = {}
     for sname, folder in _STRATEGY_FOLDERS.items():
         ser = _sleeve_daily_returns(data_root / folder / "ticks.parquet")
         if ser is not None:
             series_map[sname] = ser
     corr_matrix: dict[str, dict[str, float]] = {}
+    corr_shrinkage_delta: float | None = None
     if len(series_map) >= 2:
+        from hl_quant.hl_autopilot import ledoit_wolf_shrink_corr
+
         aligned = pd.DataFrame(series_map).dropna(how="all")
-        corr_df = aligned.corr(min_periods=2)
-        for c1 in corr_df.columns:
-            corr_matrix[str(c1)] = {}
-            for c2 in corr_df.columns:
-                val = _opt_f(corr_df.loc[c1, c2])
-                if val is not None:
-                    corr_matrix[str(c1)][str(c2)] = round(val, 4)
+        corr_matrix, corr_shrinkage_delta = ledoit_wolf_shrink_corr(aligned)
 
     master_net_pnl = 0.0
     cum_fees_usd = 0.0
@@ -1062,6 +1072,7 @@ def build_autopilot_attribution_payload(
         "rebalances": rebalance_log[-100:],
         "lookthrough": lookthrough,
         "correlation_matrix": corr_matrix,
+        "correlation_shrinkage_delta": corr_shrinkage_delta,
     }
 
 
