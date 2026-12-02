@@ -2373,6 +2373,7 @@ def compute_strategy_readiness_and_capacity(
     st = _read_json(state_map[sid]) if sid in state_map else None
 
     # 1. Risk-Adjusted Return (25%) — never award free points when Sharpe is unavailable (<14d)
+    sharpe_is_fallback = sh is None
     sharpe_score = _linear_score(float(sh), 0.0, 2.0) if sh is not None else 0.0
     if underwater_since_inception and days < 90:
         sharpe_score = min(sharpe_score, 25.0)
@@ -2383,14 +2384,21 @@ def compute_strategy_readiness_and_capacity(
 
     # 3. Market Neutrality (15%) — use OLS beta when >=14d available, else |net_delta_pct|, else 50.0
     neutrality_score = 50.0
+    neutrality_is_fallback = False
+    neutrality_fallback_reason: str | None = None
+    live_ex_ante_beta: float | None = None
+    live_net_delta_pct: float | None = None
     if isinstance(btc_exposure, dict) and btc_exposure.get("beta") is not None:
-        abs_beta = abs(_f(btc_exposure.get("beta")))
+        live_ex_ante_beta = round(_f(btc_exposure.get("beta")), 4)
+        abs_beta = abs(live_ex_ante_beta)
         r2_pct = _f(btc_exposure.get("r2_pct"))
         beta_limit = 0.25 if sid == "autopilot" else 0.10
         beta_pts = _linear_score(abs_beta, beta_limit, beta_limit * 4.0, invert=True)
         r2_pts = _linear_score(r2_pct, 10.0, 50.0, invert=True)
         neutrality_score = round(0.6 * beta_pts + 0.4 * r2_pts, 1)
     else:
+        neutrality_is_fallback = True
+        neutrality_fallback_reason = f"daily_bars_count({days}) < min_required(14)"
         raw_nd = row.get("net_delta_pct", row.get("net_exposure_pct"))
         rt_nd = (st.get("risk_telemetry") if isinstance(st, dict) and isinstance(st.get("risk_telemetry"), dict) else {})
         if raw_nd is None and isinstance(st, dict):
@@ -2405,9 +2413,11 @@ def compute_strategy_readiness_and_capacity(
             )
             raw_nd = abs(net_ntl) / eq_usd * 100.0
         if raw_nd is not None and math.isfinite(_f(raw_nd, float("nan"))):
+            live_net_delta_pct = round(float(raw_nd), 2)
             delta_pts = max(0.0, min(100.0, 100.0 - abs(float(raw_nd)) * 2.0))
             ex_ante_beta = st.get("ex_ante_beta_btc", rt_nd.get("ex_ante_beta_btc")) if isinstance(st, dict) else None
             if ex_ante_beta is not None and math.isfinite(_f(ex_ante_beta, float("nan"))):
+                live_ex_ante_beta = round(float(ex_ante_beta), 4)
                 beta_pts = _linear_score(abs(float(ex_ante_beta)), 0.10, 0.40, invert=True)
                 neutrality_score = round(min(delta_pts, beta_pts), 1)
             else:
@@ -2439,6 +2449,12 @@ def compute_strategy_readiness_and_capacity(
 
     # 5. Payback & Cost Efficiency (15%) — 0.0 when payback tracker is absent
     payback_score = 0.0
+    payback_formula = "none"
+    payback_raw_value: float | None = None
+    payback_is_fallback = False
+    payback_fallback_reason: str | None = None
+    gross_over_cost_ratio: float | None = None
+    alt_trade_payback_pct: float | None = None
     cost_yield_ratio: float | None = None
     raw_cyr = row.get("costs_to_gross_yield_ratio")
     if raw_cyr is None and isinstance(st, dict):
@@ -2447,7 +2463,12 @@ def compute_strategy_readiness_and_capacity(
         cost_yield_ratio = float(raw_cyr)
 
     if isinstance(st, dict):
+        closed_cnt = _f(st.get("closed_pairs_count"), _f(st.get("closed_trades_count")))
+        paid_cnt = _f(st.get("payback_achieved_count"))
+        if closed_cnt > 0.0:
+            alt_trade_payback_pct = round((paid_cnt / closed_cnt) * 100.0, 1)
         if sid == "autopilot":
+            payback_formula = "autopilot_gain_over_costs"
             reb_cost = abs(_f(st.get("cum_rebalance_cost_usd")))
             costs = abs(reb_cost + _f(st.get("cum_mgmt_fee_usd")) + _f(st.get("cum_perf_fee_usd")))
             gross_eq = _f(st.get("gross_equity_usd"), _f(st.get("equity_usd")))
@@ -2460,10 +2481,15 @@ def compute_strategy_readiness_and_capacity(
             if cost_yield_ratio is None and costs > 0.0:
                 cost_yield_ratio = costs / realized_gross_gain if realized_gross_gain > 0.0 else 2.0
             if costs > 0.0:
+                gross_over_cost_ratio = round(max(0.0, realized_gross_gain) / costs, 2)
+                payback_raw_value = gross_over_cost_ratio
                 payback_score = _linear_score(max(0.0, realized_gross_gain) / costs, 0.25, 1.5)
             elif _f(row.get("share_price_net"), 1.0) >= 1.0:
                 payback_score = 75.0
+                payback_is_fallback = True
+                payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
         elif sid == "stat_arb_paper":
+            payback_formula = "stat_arb_gross_gain_over_costs"
             gross_gain = (
                 _f(st.get("cum_pair_pnl_usd"))
                 + _f(st.get("cum_funding_usd"))
@@ -2473,10 +2499,15 @@ def compute_strategy_readiness_and_capacity(
             if cost_yield_ratio is None and costs > 0.0:
                 cost_yield_ratio = costs / gross_gain if gross_gain > 0.0 else 2.0
             if costs > 0.0:
+                gross_over_cost_ratio = round(max(0.0, gross_gain) / costs, 2)
+                payback_raw_value = gross_over_cost_ratio
                 payback_score = _clamp_0_100((max(0.0, gross_gain) / max(1.0, costs)) * 50.0)
             elif _f(row.get("share_price_net"), 1.0) >= 1.0:
                 payback_score = 75.0
+                payback_is_fallback = True
+                payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
         else:
+            payback_formula = "cum_funding_over_costs"
             if sid == "boros_paper":
                 carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_mtm_usd"))
             elif sid == "micro_alpha_paper":
@@ -2487,14 +2518,20 @@ def compute_strategy_readiness_and_capacity(
                     + _f(st.get("cum_hlp_yield_usd"))
                     + _f(st.get("cum_collateral_yield_usd"))
                 )
+            total_gross = carry + _f(st.get("cum_pair_pnl_usd")) + _f(st.get("cum_bounce_pnl_usd")) + _f(st.get("cum_mtm_usd"))
             costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
             if cost_yield_ratio is None and costs > 0.0:
                 cost_yield_ratio = costs / carry if carry > 0.0 else 2.0
             if costs > 0.0:
+                payback_raw_value = round(carry / costs, 2)
+                gross_over_cost_ratio = round(max(0.0, total_gross) / costs, 2)
                 payback_score = _linear_score(carry / costs, 0.25, 1.5)
             elif _f(row.get("share_price_net"), 1.0) >= 1.0:
                 payback_score = 75.0
+                payback_is_fallback = True
+                payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
     elif sid == "testnet_alo_live":
+        payback_formula = "testnet_net_pnl_over_fees"
         attr = attr_exec or _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
         if attr:
             net_pnl = _f(attr.get("net_attributed_pnl_usd"))
@@ -2502,8 +2539,14 @@ def compute_strategy_readiness_and_capacity(
             total_vol = _f(attr.get("total_volume_usd"))
             if net_pnl <= 0.0 and (fees > 0.0 or total_vol > 0.0):
                 payback_score = 0.0
+                payback_raw_value = 0.0
             elif fees > 0.0 and net_pnl > 0.0:
+                gross_over_cost_ratio = round(net_pnl / fees, 2)
+                payback_raw_value = gross_over_cost_ratio
                 payback_score = _linear_score(net_pnl / fees, 0.25, 1.5)
+    else:
+        payback_is_fallback = True
+        payback_fallback_reason = "state_file_unavailable"
 
     if cost_yield_ratio is not None and cost_yield_ratio > 0.5:
         exec_score = max(0.0, exec_score - min(50.0, (cost_yield_ratio - 0.5) * 50.0))
@@ -2518,6 +2561,66 @@ def compute_strategy_readiness_and_capacity(
         "execution": round(exec_score, 1),
         "payback": payback_score,
         "track_record": track_record_score,
+    }
+    binding_constraints: list[str] = []
+    if sharpe_is_fallback:
+        binding_constraints.append("sharpe_warmup_lt_14d")
+    if neutrality_is_fallback:
+        binding_constraints.append("neutrality_warmup_fallback")
+    if payback_score == 0.0 and ((alt_trade_payback_pct or 0.0) > 0.0 or (gross_over_cost_ratio or 0.0) > 1.0):
+        binding_constraints.append("payback_formula_mismatch")
+    elif payback_score == 0.0:
+        binding_constraints.append("payback_zero")
+    if underwater_since_inception:
+        binding_constraints.append("underwater_since_inception")
+
+    axes_explain: dict[str, dict[str, Any]] = {
+        "sharpe": {
+            "score": round(sharpe_score, 1),
+            "raw_value": round(float(sh), 3) if sh is not None else None,
+            "formula": "linear_0_to_2",
+            "is_fallback": sharpe_is_fallback,
+            "fallback_reason": f"days_tracked({days}) < min_required(14)" if sharpe_is_fallback else None,
+        },
+        "drawdown": {
+            "score": round(drawdown_score, 1),
+            "raw_value": round(dd_val, 2),
+            "formula": "linear_inv_2_to_15",
+            "is_fallback": dd is None,
+            "fallback_reason": "no_drawdown_history" if dd is None else None,
+        },
+        "neutrality": {
+            "score": round(neutrality_score, 1),
+            "raw_value": live_ex_ante_beta if not neutrality_is_fallback else live_net_delta_pct,
+            "formula": "ols_beta_and_r2" if not neutrality_is_fallback else "net_delta_pct_fallback",
+            "live_net_delta_pct": live_net_delta_pct,
+            "live_ex_ante_btc_beta": live_ex_ante_beta,
+            "is_fallback": neutrality_is_fallback,
+            "fallback_reason": neutrality_fallback_reason,
+        },
+        "execution": {
+            "score": round(exec_score, 1),
+            "raw_value": int(nav_guard_triggers),
+            "formula": "nav_guards_and_cost_drag",
+            "is_fallback": False,
+            "fallback_reason": None,
+        },
+        "payback": {
+            "score": round(payback_score, 1),
+            "raw_value": payback_raw_value,
+            "formula": payback_formula,
+            "alt_trade_payback_pct": alt_trade_payback_pct,
+            "gross_over_cost_ratio": gross_over_cost_ratio,
+            "is_fallback": payback_is_fallback,
+            "fallback_reason": payback_fallback_reason,
+        },
+        "track_record": {
+            "score": round(track_record_score, 1),
+            "raw_value": days,
+            "formula": "days_over_14",
+            "is_fallback": False,
+            "fallback_reason": None,
+        },
     }
     score_pct = round(
         0.25 * sharpe_score
@@ -2553,7 +2656,9 @@ def compute_strategy_readiness_and_capacity(
         "score_pct": score_pct,
         "tier": tier,
         "recommended_cap_weight_pct": cap_w,
+        "binding_constraints": binding_constraints,
         "axes": axes,
+        "axes_explain": axes_explain,
     }
     deployed_ntl = 0.0
     if isinstance(st, dict):
@@ -2643,8 +2748,129 @@ def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:
     return eff
 
 
-def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
+def _compute_row_idle_cash_and_capital_eff(
+    data_root: Path,
+    rid: str,
+    tier0_apr: float,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    folder_map = {
+        "spot_perp": "hl_spot_perp_paper",
+        "cross_dex": "hl_cross_dex_paper",
+        "cex_dex_paper": "hl_cex_dex_paper",
+        "hip3_paper": "hl_hip3_paper",
+        "stat_arb_paper": "hl_stat_arb_paper",
+        "boros_paper": "hl_boros_paper",
+        "micro_alpha_paper": "hl_micro_alpha_paper",
+    }
+    folder = folder_map.get(rid)
+    if not folder:
+        return None, None
+    st = _read_json(data_root / folder / "state.json")
+    if not isinstance(st, dict):
+        return None, None
+
+    eq = max(0.0, _f(st.get("equity_usd")))
+    hlp_res = max(0.0, _f(st.get("hlp_reserve_usd")))
+    positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+    locked = max(0.0, _f(st.get("margin_locked_usd")))
+    spot_locked = 0.0
+    margin_locked = 0.0
+    tot_ntl = 0.0
+    weighted_apr = 0.0
+    for pos in positions.values():
+        if not isinstance(pos, dict):
+            continue
+        s_l = max(0.0, _f(pos.get("spot_notional_usd")))
+        m_l = max(0.0, _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd"))))
+        ntl = max(0.0, _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("perp_notional_usd") or s_l))
+        from hl_quant.hl_diagnostics_doctor import extract_position_nominal_apr
+
+        apr = extract_position_nominal_apr(pos)
+        spot_locked += s_l
+        margin_locked += m_l
+        tot_ntl += ntl
+        weighted_apr += ntl * apr
+
+    if locked <= 0.0:
+        locked = spot_locked + margin_locked if (spot_locked + margin_locked) > 0.0 else tot_ntl
+    raw_free = st.get("free_cash_usd")
+    free_opt = _f(raw_free, float("nan")) if raw_free is not None else float("nan")
+    uninvested = max(0.0, free_opt) if math.isfinite(free_opt) else max(0.0, eq - locked - hlp_res)
+    uninvested_pct = round((uninvested / eq) * 100.0, 2) if eq > 0.0 else 0.0
+    foregone_daily = round(uninvested * (tier0_apr / 100.0) / 365.0, 4)
+    idle_drag = {
+        "uninvested_cash_usd": round(uninvested, 2),
+        "uninvested_cash_pct": uninvested_pct,
+        "deployed_usd": round(locked, 2),
+        "hlp_or_tier0_swept_usd": round(hlp_res, 2),
+        "foregone_tier0_yield_usd_per_day": foregone_daily,
+    }
+
+    cap_eff: dict[str, Any] | None = None
+    if tot_ntl > 0.0:
+        from hl_quant.hl_diagnostics_doctor import compute_capital_efficiency
+
+        nom_apr = weighted_apr / tot_ntl
+        cap_eff = compute_capital_efficiency(
+            notional_usd=tot_ntl,
+            locked_spot_usd=spot_locked,
+            locked_margin_usd=margin_locked,
+            nominal_apr_pct=nom_apr,
+            benchmark_tier0_apr_pct=tier0_apr,
+        )
+    return idle_drag, cap_eff
+
+
+def _compute_metrics_by_window(
+    row: dict[str, Any],
+    curve: dict[str, Any] | None,
+    cutoff_ms: int,
+) -> dict[str, Any]:
+    net_rets = row.get("net_returns") if isinstance(row.get("net_returns"), dict) else {}
+    since_deploy_ret: float | None = net_rets.get("all_time")
+    if cutoff_ms > 0 and isinstance(curve, dict):
+        dates = curve.get("dates") or []
+        shares = curve.get("net_shares") or curve.get("gross_shares") or []
+        if dates and len(dates) == len(shares):
+            cutoff_day = datetime.fromtimestamp(cutoff_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+            sliced = [
+                float(sh)
+                for dt, sh in zip(dates, shares)
+                if str(dt)[:10] >= cutoff_day and sh is not None and math.isfinite(_f(sh, float("nan")))
+            ]
+            if len(sliced) >= 2 and sliced[0] > 0.0:
+                since_deploy_ret = round(((sliced[-1] / sliced[0]) - 1.0) * 100.0, 4)
+            elif len(sliced) == 1:
+                since_deploy_ret = 0.0
+    return {
+        "itd": {"return_pct": net_rets.get("all_time")},
+        "7d": {"return_pct": net_rets.get("7d")},
+        "24h": {"return_pct": net_rets.get("24h", net_rets.get("1d"))},
+        "since_deploy": {"return_pct": since_deploy_ret},
+    }
+
+
+def build_desk_analytics_payload(
+    data_root: Path,
+    *,
+    window: str = "itd",
+    build_sha: str | None = None,
+    built_at: str | None = None,
+    epoch_id: str | None = None,
+) -> dict[str, Any]:
     """Assemble the complete Neutral-Trade-style ``/api/v1/analytics`` JSON payload."""
+    from hl_quant.hl_diagnostics_doctor import (
+        canonical_strategy_id,
+        resolve_deploy_epoch,
+        resolve_tier0_benchmark_apr,
+        resolve_window_cutoff_ms,
+        strategy_mode,
+    )
+
+    deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
+    norm_window, _ = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
+    deploy_cutoff_ms = int(_f(deploy_epoch.get("cutoff_ms")))
+    tier0_apr = resolve_tier0_benchmark_apr(data_root)
     eff_exp_ids = _effective_experimental_analytics_ids(data_root)
     mm_pq_dir = (
         data_root / "hl_mm_paper_queue"
@@ -3003,10 +3229,26 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
         )
         row["readiness"] = rd
         row["capacity"] = cap
+        row["strategy_id"] = canonical_strategy_id(rid)
+        row["mode"] = strategy_mode(rid)
+        row["metrics_by_window"] = _compute_metrics_by_window(row, curves.get(rid), deploy_cutoff_ms)
+        idle_drag, cap_eff = _compute_row_idle_cash_and_capital_eff(data_root, rid, tier0_apr)
+        if idle_drag is not None:
+            row["idle_cash_drag"] = idle_drag
+        if cap_eff is not None:
+            row["capital_efficiency"] = cap_eff
         if rid in ("spot_perp", "cross_dex", "hip3_paper"):
             child_caps[rid] = _f(cap.get("capacity_cap_usd"))
         strategy_readiness.append(
-            {"id": rid, "name": row["name"], "is_experimental": bool(rid in eff_exp_ids), **rd, **cap}
+            {
+                "id": rid,
+                "strategy_id": canonical_strategy_id(rid),
+                "mode": strategy_mode(rid),
+                "name": row["name"],
+                "is_experimental": bool(rid in eff_exp_ids),
+                **rd,
+                **cap,
+            }
         )
 
     # Pass 2: autopilot master vault
@@ -3022,10 +3264,29 @@ def build_desk_analytics_payload(data_root: Path) -> dict[str, Any]:
             )
             row["readiness"] = rd
             row["capacity"] = cap
-            strategy_readiness.insert(0, {"id": "autopilot", "name": row["name"], "is_experimental": False, **rd, **cap})
+            row["strategy_id"] = "autopilot"
+            row["mode"] = "paper"
+            row["metrics_by_window"] = _compute_metrics_by_window(row, curves.get("autopilot"), deploy_cutoff_ms)
+            strategy_readiness.insert(
+                0,
+                {
+                    "id": "autopilot",
+                    "strategy_id": "autopilot",
+                    "mode": "paper",
+                    "name": row["name"],
+                    "is_experimental": False,
+                    **rd,
+                    **cap,
+                },
+            )
+        elif row.get("is_benchmark"):
+            row["strategy_id"] = str(row.get("id") or "")
+            row["mode"] = "benchmark"
 
     return {
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "window": norm_window,
+        "deploy_epoch": deploy_epoch,
         "methodology": {
             "sharpe_sortino_window_days": 90,
             "sharpe_min_elapsed_days": MIN_SHARPE_DAYS,
