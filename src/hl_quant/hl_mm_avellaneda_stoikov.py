@@ -67,6 +67,34 @@ def is_hip3_growth_market(coin: str) -> bool:
     return ":" in str(coin or "").strip()
 
 
+def _fetch_l2_bbo_spread_bps(client: Any, coin: str, *, info_url: str) -> float | None:
+    """Fetch top-of-book L2 BBO spread in bps (returns None if unavailable/malformed)."""
+    try:
+        resp = client.post(info_url, json={"type": "l2Book", "coin": coin})
+        if getattr(resp, "status_code", 0) != 200:
+            return None
+        doc = resp.json()
+    except Exception:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    levels = doc.get("levels")
+    if not isinstance(levels, list) or len(levels) < 2:
+        return None
+    bids, asks = levels[0], levels[1]
+    if not (isinstance(bids, list) and isinstance(asks, list) and bids and asks):
+        return None
+    try:
+        best_bid = float(bids[0]["px"] if isinstance(bids[0], dict) else bids[0][0])
+        best_ask = float(asks[0]["px"] if isinstance(asks[0], dict) else asks[0][0])
+    except (TypeError, ValueError, KeyError, IndexError):
+        return None
+    if not (math.isfinite(best_bid) and math.isfinite(best_ask) and best_bid > 0.0 and best_ask > best_bid):
+        return None
+    mid = 0.5 * (best_bid + best_ask)
+    return ((best_ask - best_bid) / mid) * 1e4
+
+
 def discover_mm_target_coins(
     client: httpx.Client | None = None,
     *,
@@ -132,19 +160,24 @@ def discover_mm_target_coins(
             from hl_quant.cross_dex_scanner import fetch_hyperliquid_quotes
 
             quotes = fetch_hyperliquid_quotes(client, info_url=info_url)
-            alt_quotes = [
+            pre_alts = [
                 q
                 for q in quotes.values()
                 if q.coin.upper() not in excluded
                 and q.raw_symbol.upper() not in excluded
                 and q.day_vol_usd >= max(0.0, float(min_day_vol_usd))
-                and q.spread_bps is not None
-                and q.spread_bps > float(min_book_spread_bps)
             ]
-            alt_quotes.sort(key=lambda q: (q.day_vol_usd, float(q.spread_bps or 0.0)), reverse=True)
-            for q in alt_quotes:
-                if q.raw_symbol not in alt_candidates:
-                    alt_candidates.append(q.raw_symbol)
+            pre_alts.sort(key=lambda q: q.day_vol_usd, reverse=True)
+            scored_alts: list[tuple[float, float, str]] = []
+            for q in pre_alts[: max(limit * 4, 24)]:
+                bbo_sp = _fetch_l2_bbo_spread_bps(client, q.raw_symbol, info_url=info_url)
+                eff_sp = bbo_sp if bbo_sp is not None else q.spread_bps
+                if eff_sp is not None and eff_sp > float(min_book_spread_bps):
+                    scored_alts.append((q.day_vol_usd, float(eff_sp), q.raw_symbol))
+            scored_alts.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for _, _, raw_sym in scored_alts:
+                if raw_sym not in alt_candidates:
+                    alt_candidates.append(raw_sym)
         except Exception:
             pass
 

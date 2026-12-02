@@ -438,19 +438,21 @@ def run_boros_paper_tick(
         entry_fixed = _f(pos.get("entry_fixed_apr_pct"))
         mkt = mkt_by_id.get(mid)
 
+        prev_rem_days = max(0.0, _f(pos.get("days_to_maturity")))
+        accrual_hours = min(dt_hours, prev_rem_days * 24.0) if dt_hours > 0.0 else 0.0
         if mkt is None:
             pos["missing_ticks"] = _int_safe(pos.get("missing_ticks"), 0) + 1
             live_float = _f(pos.get("last_floating_apr_pct"), entry_fixed)
             live_mark = _f(pos.get("last_mark_apr_pct"), entry_fixed)
-            rem_days = max(0.0, _f(pos.get("days_to_maturity")) - (dt_hours / 24.0))
+            rem_days = max(0.0, prev_rem_days - (dt_hours / 24.0))
         else:
             pos["missing_ticks"] = 0
             live_float = _f(mkt.get("floating_apr_pct"), entry_fixed)
             live_mark = _f(mkt.get("mark_apr_pct"), live_float)
-            rem_days = max(0.0, _f(mkt.get("days_to_maturity"), _f(pos.get("days_to_maturity")) - dt_hours / 24.0))
+            rem_days = max(0.0, _f(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
 
         carry_apr = side_sign * (live_float - entry_fixed)
-        fund_pnl = notional * (carry_apr / 100.0) * (dt_hours / HOURS_PER_YEAR) if dt_hours > 0 else 0.0
+        fund_pnl = notional * (carry_apr / 100.0) * (accrual_hours / HOURS_PER_YEAR) if accrual_hours > 0 else 0.0
 
         prev_mtm = _f(pos.get("mtm_value_usd"), 0.0)
         new_mtm = compute_implied_apr_mtm_usd(side, entry_fixed, live_mark, rem_days, notional)
@@ -460,7 +462,7 @@ def run_boros_paper_tick(
         pos["last_floating_apr_pct"] = round(live_float, 4)
         pos["last_mark_apr_pct"] = round(live_mark, 4)
         pos["mtm_value_usd"] = round(new_mtm, 4)
-        pos["hours_held"] = round(_f(pos.get("hours_held")) + dt_hours, 2)
+        pos["hours_held"] = round(_f(pos.get("hours_held")) + accrual_hours, 2)
         pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
         pos["net_pnl_usd"] = round(_f(pos.get("cum_funding_usd")) + new_mtm - _f(pos.get("cum_cost_usd")), 4)
 

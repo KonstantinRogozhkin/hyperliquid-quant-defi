@@ -1461,6 +1461,8 @@ def run_stat_arb_paper_tick(
             )
         state["equity_usd"] = equity_usd
         apply_treasury_auto_sweep_to_state(state, sweep, tick_idle_yield_usd=tick_idle_yield)
+        if not nav_guard_triggered and free_cash < 0.0:
+            state["free_cash_usd"] = round(free_cash, 2)
     else:
         equity_usd = round(free_cash + locked_total, 2)
         state["equity_usd"] = equity_usd

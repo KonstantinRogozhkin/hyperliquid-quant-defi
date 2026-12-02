@@ -197,6 +197,9 @@ def test_discover_mm_target_coins_live_and_fallback() -> None:
     }
     with httpx.Client() as client, patch("hl_quant.hl_hip3_builder_arb.fetch_hip3_builders_and_markets", return_value=(1, fake_markets)), patch(
         "hl_quant.cross_dex_scanner.fetch_hyperliquid_quotes", return_value=fake_quotes
+    ), patch(
+        "hl_quant.hl_mm_avellaneda_stoikov._fetch_l2_bbo_spread_bps",
+        side_effect=lambda _c, coin, **_kw: {"TIGHTALT": 3.0, "PENDLE": 7.5}.get(coin),
     ):
         found = mm.discover_mm_target_coins(client, min_book_spread_bps=5.0, max_coins=6)
     assert "xyz:NVDA" in found
