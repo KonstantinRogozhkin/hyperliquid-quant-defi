@@ -421,6 +421,7 @@ def test_cex_dex_and_hip3_sliced_maker_first_execution(tmp_path: Path) -> None:
         book_fetcher=_sliced_book,
     )
     assert "ARB" in r_cxd["state"]["positions"]
+    assert r_cxd["state"]["positions"]["ARB"]["leg_notional_usd"] == pytest.approx(1_750.0)
 
     # HIP-3 Growth Mode ALO with $5,000 slot and $1,750 child slice
     markets = [
@@ -450,6 +451,7 @@ def test_cex_dex_and_hip3_sliced_maker_first_execution(tmp_path: Path) -> None:
         book_fetcher=lambda _s: ([(99.99, 25.0), (99.40, 500.0)], [(100.01, 25.0), (100.60, 500.0)]),
     )
     assert "NVDA" in r_h3["state"]["positions"]
+    assert r_h3["state"]["positions"]["NVDA"]["leg_notional_usd"] == pytest.approx(1_750.0)
     assert r_h3["state"]["positions"]["NVDA"]["entry_fee_bps"] == pytest.approx(0.60)
 
 

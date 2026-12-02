@@ -3896,6 +3896,8 @@ def reconcile_unhedged_leg_imbalance(
     max_residual_delta_pct_nav: float = 0.0,
     residual_hedge_fallback_coins: tuple[str, ...] = ("BTC", "ETH"),
     enable_beta_hedge_fallback: bool = False,
+    allow_entry_orders: bool = True,
+    max_fallback_children: int = 10,
     poll_interval_s: float = 2.0,
     foreign_coins: set[str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -3983,6 +3985,8 @@ def reconcile_unhedged_leg_imbalance(
     actions: list[dict[str, Any]] = []
     # 1) Try chasing the missing opposing leg with a separate IOC order if spread & oracle dev pass gates.
     for c, w in sorted(target_weights.items()):
+        if not allow_entry_orders:
+            break
         if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
             break
         if c in foreign or c not in meta or c not in bbo_snap:
@@ -4032,6 +4036,7 @@ def reconcile_unhedged_leg_imbalance(
 
     # 2) Unwind the filled/excess leg with reduce_only=True (IOC if spread tight, else oracle-collared ALO).
     unwind_statuses: list[str] = []
+    resting_alo_unwind_coins: set[str] = set()
     for c in managed_coins:
         if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
             break
@@ -4094,13 +4099,28 @@ def reconcile_unhedged_leg_imbalance(
             kind = "unwind_alo"
         actions.append({"action": kind, "order": ord_ro.to_dict(), "response": resp})
         unwind_statuses.append(kind)
+        if kind == "unwind_alo" and _order_record_succeeded(resp):
+            resting_alo_unwind_coins.add(c)
         if kind == "unwind_ioc" and _order_record_succeeded(resp):
             imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
 
-    # 3) Residual Delta Catch-Up Hedge via liquid beta fallback (BTC / ETH) if imbalance still persists.
-    if enable_beta_hedge_fallback and abs(imbalance_usd) > _eff_max_imbalance(perp_eq):
+    def _extract_ioc_filled_sz(resp: object) -> float:
+        if not isinstance(resp, dict):
+            return 0.0
+        statuses = ((resp.get("response") or {}).get("data") or {}).get("statuses")
+        if not isinstance(statuses, list):
+            return 0.0
+        tot = 0.0
+        for st in statuses:
+            if isinstance(st, dict) and isinstance(st.get("filled"), dict):
+                tot += max(0.0, _safe_finite_float((st["filled"] or {}).get("totalSz"), 0.0))
+        return tot
+
+    failed_fb_coins: set[str] = set()
+
+    def _next_fallback_order(cur_imbalance: float) -> PlannedOrder | None:
         for fb_coin in residual_hedge_fallback_coins:
-            if fb_coin in foreign or fb_coin not in meta or fb_coin not in bbo_snap:
+            if fb_coin in foreign or fb_coin in failed_fb_coins or fb_coin not in meta or fb_coin not in bbo_snap:
                 continue
             bid, ask, _ = bbo_snap[fb_coin]
             mid = 0.5 * (bid + ask)
@@ -4113,16 +4133,16 @@ def reconcile_unhedged_leg_imbalance(
             if eff_limits.max_entry_oracle_dev_pct > 0.0 and r_px > 0.0:
                 if abs(mid - r_px) / r_px * 100.0 > eff_limits.max_entry_oracle_dev_pct:
                     continue
-            hedge_usd = min(abs(imbalance_usd), float(eff_limits.max_child_usd))
+            hedge_usd = min(abs(cur_imbalance), float(eff_limits.max_child_usd))
             if hedge_usd < eff_limits.min_order_usd:
                 continue
-            side = "sell" if imbalance_usd > 0.0 else "buy"
+            side = "sell" if cur_imbalance > 0.0 else "buy"
             spec = meta[fb_coin]
             cross_px = round_hl_price(ask if side == "buy" else bid, spec.sz_decimals, side=side)
             sz_rounded = round_hl_size(hedge_usd / mid, spec.sz_decimals)
             if sz_rounded <= 0.0 or sz_rounded * cross_px < eff_limits.min_order_usd:
                 continue
-            ord_fb = PlannedOrder(
+            return PlannedOrder(
                 coin=fb_coin,
                 side=side,
                 limit_px=cross_px,
@@ -4131,11 +4151,137 @@ def reconcile_unhedged_leg_imbalance(
                 tif="Ioc",
                 reduce_only=False,
             )
+        return None
+
+    # 3) Residual Delta Catch-Up Hedge via liquid beta fallback (BTC / ETH) if imbalance still persists.
+    if (
+        allow_entry_orders
+        and enable_beta_hedge_fallback
+        and abs(imbalance_usd) > _eff_max_imbalance(perp_eq)
+        and _next_fallback_order(imbalance_usd) is not None
+    ):
+        # Coordinate with any resting reduce-only ALO unwinds from Step 2 before opening a fallback hedge:
+        # cancel and confirm cancellation so both cannot neutralize the same exposure.
+        cancelled_alo_unwinds = False
+        if resting_alo_unwind_coins:
+            acct = fetch_account_fn()
+            open_unwinds = [
+                o
+                for o in acct.open_orders
+                if str(o.get("coin") or "") not in foreign
+                and str(o.get("coin") or "") in resting_alo_unwind_coins
+            ]
+            if open_unwinds:
+                adapter.cancel_all_open_orders(open_unwinds, fast=True)
+                cancelled_alo_unwinds = True
+                actions.append({"action": "cancel_unwind_alo", "count": len(open_unwinds)})
+                acct = fetch_account_fn()
+                still_resting = [
+                    o
+                    for o in acct.open_orders
+                    if str(o.get("coin") or "") not in foreign
+                    and str(o.get("coin") or "") in resting_alo_unwind_coins
+                ]
+                imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
+                if still_resting:
+                    return {
+                        "status": "unwound_alo_cancel_unconfirmed",
+                        "imbalance_usd": round(imbalance_usd, 2),
+                        "actions": actions,
+                    }
+            else:
+                imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
+            if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
+                return {"status": "hedged", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
+
+        fb_succeeded = 0
+        for _child_idx in range(max(1, int(max_fallback_children))):
+            if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
+                break
+            ord_fb = _next_fallback_order(imbalance_usd)
+            if ord_fb is None:
+                break
             resp = adapter.place_ioc_order(ord_fb)
             actions.append({"action": "fallback_hedge_ioc", "order": ord_fb.to_dict(), "response": resp})
             if _order_record_succeeded(resp):
-                imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
-                return {"status": "hedged_fallback_ioc", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
+                fb_succeeded += 1
+                acct_after = fetch_account_fn()
+                refreshed_imb, refreshed_eq = _compute_imbalance(acct_after, bbo_snap)
+                if abs(refreshed_imb - imbalance_usd) > 1e-6:
+                    acct = acct_after
+                    imbalance_usd = refreshed_imb
+                    perp_eq = refreshed_eq
+                else:
+                    confirmed_sz = _extract_ioc_filled_sz(resp)
+                    if confirmed_sz > 0.0:
+                        fb_bid, fb_ask, _ = bbo_snap[ord_fb.coin]
+                        fb_mid = 0.5 * (fb_bid + fb_ask)
+                        imbalance_usd += (confirmed_sz * fb_mid) if ord_fb.side == "buy" else -(confirmed_sz * fb_mid)
+                        # Snapshot has not caught up with confirmed fill yet -> stop instead of double-hedging.
+                        break
+                    # Exchange snapshot showed zero fill progress on this coin; try next fallback coin.
+                    failed_fb_coins.add(ord_fb.coin)
+            else:
+                failed_fb_coins.add(ord_fb.coin)
+
+        # If we cancelled resting ALO unwinds and residual imbalance still exceeds tolerance (either all
+        # fallback IOCs failed or only a partial fallback succeeded), restore a resized reduce-only ALO unwind.
+        restored_alo = False
+        if cancelled_alo_unwinds and abs(imbalance_usd) > _eff_max_imbalance(perp_eq):
+            for c_restore in sorted(resting_alo_unwind_coins):
+                if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
+                    break
+                if c_restore not in meta or c_restore not in bbo_snap:
+                    continue
+                cur_sz = float(acct.positions_sz.get(c_restore, 0.0) or 0.0)
+                if abs(cur_sz) <= 1e-12:
+                    continue
+                if (imbalance_usd > 0.0 and cur_sz <= 0.0) or (imbalance_usd < 0.0 and cur_sz >= 0.0):
+                    continue
+                bid, ask, _ = bbo_snap[c_restore]
+                mid = 0.5 * (bid + ask)
+                if mid <= 0.0:
+                    continue
+                spec = meta[c_restore]
+                unwind_usd = min(abs(cur_sz) * mid, abs(imbalance_usd))
+                sz_rounded = min(abs(cur_sz), round_hl_size(unwind_usd / mid, spec.sz_decimals))
+                if sz_rounded <= 0.0 or sz_rounded * mid < eff_limits.min_order_usd:
+                    continue
+                side = "sell" if cur_sz > 0 else "buy"
+                r_px = float(ref_px.get(c_restore, 0.0) or 0.0)
+                alo_px = _collared_reduce_only_px(
+                    side,
+                    bid,
+                    ask,
+                    spec.sz_decimals,
+                    ref_px=r_px if r_px > 0.0 else None,
+                    max_collar_pct=eff_limits.max_exit_oracle_collar_pct,
+                    apply_collar=True,
+                )
+                ord_restore = PlannedOrder(
+                    coin=c_restore,
+                    side=side,
+                    limit_px=alo_px,
+                    sz=sz_rounded,
+                    notional_usd=round(sz_rounded * alo_px, 2),
+                    tif="Alo",
+                    reduce_only=True,
+                )
+                resp_restore = adapter.place_alo_order(ord_restore)
+                actions.append({"action": "restore_unwind_alo", "order": ord_restore.to_dict(), "response": resp_restore})
+                if _order_record_succeeded(resp_restore):
+                    restored_alo = True
+
+        if fb_succeeded > 0:
+            fb_status = (
+                "hedged_fallback_ioc"
+                if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq)
+                else "partial_fallback_ioc"
+            )
+            return {"status": fb_status, "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
+
+        if cancelled_alo_unwinds and not restored_alo:
+            return {"status": "unwind_alo_restore_failed", "imbalance_usd": round(imbalance_usd, 2), "actions": actions}
 
     final_status = (
         "unwound_ioc"

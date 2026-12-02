@@ -2492,7 +2492,6 @@ def compute_strategy_readiness_and_capacity(
             payback_formula = "stat_arb_gross_gain_over_costs"
             gross_gain = (
                 _f(st.get("cum_pair_pnl_usd"))
-                + _f(st.get("cum_funding_usd"))
                 + _f(st.get("cum_idle_yield_usd"), _f(st.get("cum_tier0_lending_yield_usd")))
             )
             costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))

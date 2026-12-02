@@ -9,8 +9,8 @@
 - All changes must go through a feature/fix/docs branch and Pull Request into `main`:
   1. Branch from up-to-date `origin/main` (`feat/...`, `fix/...`, `chore/...`, `docs/...`). If the local checkout has uncommitted work, use an isolated `git worktree` inside `.neira/` with `uv sync --all-extras`.
   2. Run `make lint && make test` (and `make frontend-test && make frontend-build` when `frontend/` changes) locally before pushing.
-  3. Open a PR via `gh pr create` and wait for both required CI checks (`tests` and `frontend`) to pass.
-  4. Merge via squash (`gh pr merge --squash --delete-branch`); GitHub automatically deletes merged head branches.
+  3. Open a PR via `gh pr create` and wait for **both** required CI checks (`tests` and `frontend`) **and** reviewer / `chatgpt-codex-connector` code review completion before merging.
+  4. Always inspect all PR reviews, issue comments, and inline review comments (`gh pr view <PR> --json reviews,comments` and `gh api repos/:owner/:repo/pulls/<PR>/comments`) before `gh pr merge`. Never merge with unresolved findings — fix valid findings on the PR branch, push, wait for CI + updated review, and only then merge via squash (`gh pr merge --squash --delete-branch`). GitHub automatically deletes merged head branches.
 
 ## Layout & Workspace Skills
 - `src/hl_quant/`: 49 reusable strategy, microstructure (`hl_lob_tkan.py`), MM, scanner, payback, telemetry, FastAPI (`api/`), and 21-job `scheduler.py` modules.
