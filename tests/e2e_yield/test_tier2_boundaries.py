@@ -4345,8 +4345,9 @@ def test_f18_zero_secrets_in_hyperevm_outputs_and_cli_help(e2e_hyperevm_client) 
 
     r_help = h.invoke_script_app("run_hl_hyperevm_defi_scan", ["--help"])
     assert r_help.exit_code == 0
-    assert "--rpc-urls" in r_help.output
-    assert "HyperEVM JSON-RPC" in r_help.output
+    plain_help = h.strip_ansi(r_help.output)
+    assert "--rpc-urls" in plain_help
+    assert "HyperEVM JSON-RPC" in plain_help
 
 
 # === F19: 14-Day Go-Live Gate Scaling ===

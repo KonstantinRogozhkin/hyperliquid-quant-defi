@@ -41,6 +41,13 @@ REPO_WORKTREE_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_ANALYTICS_DIR = REPO_WORKTREE_ROOT / "scripts" / "analytics"
 HOURS_PER_YEAR = cds.HOURS_PER_YEAR
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape sequences emitted by Rich/Typer in CI terminals."""
+    return _ANSI_ESCAPE_RE.sub("", text)
+
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private_key_hex_0x", re.compile(r"\b0x[0-9a-fA-F]{64}\b")),
     ("telegram_bot_token", re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b")),
@@ -202,13 +209,14 @@ def invoke_script_app(
     if app is None:
         raise AttributeError(f"Script {script_stem} does not expose a Typer `app`")
     runner = CliRunner()
+    invoke_env = {"COLUMNS": "200", "NO_COLOR": "1"} if "--help" in args else None
     if root_dir is not None and hasattr(mod, "ROOT"):
         old_root = Path(mod.ROOT)
         new_root = Path(root_dir)
         restorations = _rebind_typer_root_defaults(app, old_root, new_root)
         mod.ROOT = new_root
         try:
-            return runner.invoke(app, list(args))
+            return runner.invoke(app, list(args), env=invoke_env)
         finally:
             mod.ROOT = old_root
             for target, kind, old_val in reversed(restorations):
@@ -216,7 +224,7 @@ def invoke_script_app(
                     target[kind[3:]] = old_val
                 else:
                     setattr(target, kind, old_val)
-    return runner.invoke(app, list(args))
+    return runner.invoke(app, list(args), env=invoke_env)
 
 
 # --------------------------------------------------------------------------- L2 Book & Market-Making Factories

@@ -6,6 +6,7 @@ from dataclasses import replace
 import importlib
 import json
 from pathlib import Path
+import re
 import sys
 from unittest.mock import patch
 
@@ -793,8 +794,9 @@ def test_m2_cli_runners_expose_expected_defaults() -> None:
     ):
         res = runner.invoke(_load_cli_app(mod_name), ["--help"], env={"COLUMNS": "200", "NO_COLOR": "1"})
         assert res.exit_code == 0, res.output
+        plain_output = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", res.output)
         for flag in expected_flags:
-            assert flag in res.output, f"{flag} missing in {mod_name} --help"
+            assert flag in plain_output, f"{flag} missing in {mod_name} --help"
 
     # Verify CEX-DEX CLI entry_apr_pct default = 22.0 and Cross-DEX CLI = 35.0
     cxd_src = (SCRIPTS_DIR / "run_hl_cex_dex_paper_tick.py").read_text(encoding="utf-8")

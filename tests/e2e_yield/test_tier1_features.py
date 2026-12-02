@@ -2471,7 +2471,7 @@ def test_f13_executor_routes_spot_perp_paper_default_path(
     assert "spot_perp_state_json" in ex_sig.parameters
     r_ex_help = h.invoke_script_app("run_hl_testnet_executor", ["--help"])
     assert r_ex_help.exit_code == 0
-    assert "--spot-perp-state-json" in r_ex_help.output
+    assert "--spot-perp-state-json" in h.strip_ansi(r_ex_help.output)
 
     rp_mod = h.load_script_module("run_hl_testnet_risk_probe")
     rp_sig = inspect.signature(rp_mod.main)
@@ -3319,8 +3319,9 @@ def test_f18_hyperevm_rpc_cli_flags_and_latency_guard(monkeypatch: pytest.Monkey
     monkeypatch.setenv("COLUMNS", "200")
     r_help = h.invoke_script_app("run_hl_hyperevm_defi_scan", ["--help"])
     assert r_help.exit_code == 0
-    assert "--rpc-urls" in r_help.output
-    assert "--max-spot-arb-rpc-latency-ms" in r_help.output
+    plain_help = h.strip_ansi(r_help.output)
+    assert "--rpc-urls" in plain_help
+    assert "--max-spot-arb-rpc-latency-ms" in plain_help
 
     with h.make_hyperevm_rpc_client(rpc_latencies_ms={"https://slow.local/evm": 80.0}) as client:
         snap = evm.run_hyperevm_defi_scan(
