@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import html
 import math
@@ -32,6 +32,12 @@ from urllib.parse import urlparse
 import httpx
 
 HYPEREVM_RPC_URL = "https://rpc.hyperliquid.xyz/evm"
+DEFAULT_HYPEREVM_RPC_CANDIDATES: tuple[str, ...] = (
+    "https://rpc.hyperliquid.xyz/evm",
+    "https://rpc.hyperlend.finance",
+    "https://hyperliquid.drpc.org",
+    "https://rpc.hypurrscan.io",
+)
 DEFAULT_MAX_SPOT_ARB_RPC_LATENCY_MS = 100.0
 DEFAULT_RPC_PROBE_TIMEOUT_S = 1.5
 DEFAULT_RPC_TIMEOUT_S = 5.0
@@ -191,6 +197,26 @@ class FundingExtremumRow:
 
 
 @dataclass(frozen=True, slots=True)
+class StablePegSweepOpportunity:
+    """Latency-insensitive stablecoin peg-sweep opportunity (e.g. ``USDC -> USDT0`` 1bp pools)."""
+
+    pool_label: str
+    pool_address: str
+    usdt0_per_usdc: float
+    peg_discount_bps: float
+    pool_fee_bps: float
+    net_peg_arb_bps: float
+    direction: str
+    active_liquidity_raw: int
+    virtual_depth_usd: float
+    slippage_5k_bps: float
+    slippage_25k_bps: float
+    slippage_100k_bps: float
+    net_peg_arb_25k_bps: float
+    executable: bool
+
+
+@dataclass(frozen=True, slots=True)
 class HyperEVMDefiSnapshot:
     observed_at_ms: int
     chain: HyperEVMChainHealth
@@ -200,6 +226,7 @@ class HyperEVMDefiSnapshot:
     vaults: list[VaultIntelRow]
     extreme_funding: list[FundingExtremumRow]
     spot_arb_skipped_reason: str | None = None
+    stable_peg_arb: list[StablePegSweepOpportunity] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -211,6 +238,7 @@ class HyperEVMDefiSnapshot:
             "vaults": [asdict(x) for x in self.vaults],
             "extreme_funding": [asdict(x) for x in self.extreme_funding],
             "spot_arb_skipped_reason": self.spot_arb_skipped_reason,
+            "stable_peg_arb": [asdict(x) for x in self.stable_peg_arb],
         }
 
 
@@ -894,6 +922,76 @@ def extract_extreme_funding_markets(perps: dict[str, dict[str, Any]], *, min_oi_
     return rows[:top_n]
 
 
+def scan_stable_peg_sweep_opportunities(
+    client: httpx.Client,
+    *,
+    rpc_url: str = HYPEREVM_RPC_URL,
+    min_net_edge_bps: float = 1.5,
+) -> list[StablePegSweepOpportunity]:
+    """Scan HyperEVM 1bp ``USDC/USDT0`` pools for latency-insensitive stablecoin peg-sweep edge.
+
+    Unlike volatile ``HyperCore <-> HyperEVM`` HFT spot arbitrage (which requires ``<= 100ms`` RPC
+    RTT), stablecoin peg dislocations (e.g. ``1 USDC = 1.001048 USDT0`` -> ``+10.48 bps``) persist
+    across minutes/hours and remain executable even when public JSON-RPC latency is ``120-450ms``.
+    """
+    usdc_addr = HYPEREVM_TOKENS["USDC"][0].lower()
+    out: list[StablePegSweepOpportunity] = []
+    for name, pool_addr, fee_bps in STABLE_PEG_POOLS:
+        try:
+            s0 = eth_call(client, pool_addr, SEL_SLOT0, rpc_url=rpc_url)
+            liq_h = eth_call(client, pool_addr, SEL_LIQUIDITY, rpc_url=rpc_url)
+            t0_h = eth_call(client, pool_addr, SEL_TOKEN0, rpc_url=rpc_url)
+            liq_raw = int(liq_h or "0x0", 16)
+            if not s0 or len(s0) < 66 or liq_raw <= 0:
+                continue
+            sq = int(s0[2:66], 16)
+            t0 = ("0x" + t0_h[-40:]).lower()
+            t0_is_usdc = t0 == usdc_addr
+            px = decode_v3_price_from_sqrt_x96(sq, dec0=6, dec1=6, invert=not t0_is_usdc)
+            if not (0.95 <= px <= 1.05):
+                continue
+            peg_disc_bps = round((px - 1.0) * 1e4, 2)
+            abs_disc = abs(peg_disc_bps)
+            net_0 = round(abs_disc - float(fee_bps), 2)
+            direction = "USDC -> USDT0" if peg_disc_bps >= 0.0 else "USDT0 -> USDC"
+            swap_side = ("sell" if t0_is_usdc else "buy") if peg_disc_bps >= 0.0 else ("buy" if t0_is_usdc else "sell")
+            v_depth_usd, impacts = compute_v3_virtual_depth_and_slippage(
+                liq_raw,
+                sq,
+                dec0=6,
+                token0_usd=1.0,
+                side=swap_side,
+                tick_spacing_bps=1.0,
+            )
+            slip_5k = float(impacts.get(5_000.0, 9999.0))
+            slip_25k = float(impacts.get(25_000.0, 9999.0))
+            slip_100k = float(impacts.get(100_000.0, 9999.0))
+            net_5k = round(net_0 - slip_5k, 2)
+            net_25k = round(net_0 - slip_25k, 2)
+            out.append(
+                StablePegSweepOpportunity(
+                    pool_label=name,
+                    pool_address=pool_addr,
+                    usdt0_per_usdc=round(px, 6),
+                    peg_discount_bps=peg_disc_bps,
+                    pool_fee_bps=round(float(fee_bps), 2),
+                    net_peg_arb_bps=net_0,
+                    direction=direction,
+                    active_liquidity_raw=liq_raw,
+                    virtual_depth_usd=v_depth_usd,
+                    slippage_5k_bps=slip_5k,
+                    slippage_25k_bps=slip_25k,
+                    slippage_100k_bps=slip_100k,
+                    net_peg_arb_25k_bps=net_25k,
+                    executable=bool(max(net_5k, net_25k) >= float(min_net_edge_bps)),
+                )
+            )
+        except Exception:
+            continue
+    out.sort(key=lambda r: -r.net_peg_arb_25k_bps)
+    return out
+
+
 def run_hyperevm_defi_scan(
     client: httpx.Client | None = None,
     *,
@@ -902,6 +1000,7 @@ def run_hyperevm_defi_scan(
     max_spot_arb_rpc_latency_ms: float | None = None,
     candidate_urls: Iterable[str] | str | None = None,
     probe_timeout_s: float | None = None,
+    use_default_rpc_pool: bool = False,
 ) -> HyperEVMDefiSnapshot:
     eff_primary = _validate_rpc_url((rpc_url or "").strip() or default_hyperevm_rpc_url())
     eff_probe_timeout = (
@@ -914,19 +1013,27 @@ def run_hyperevm_defi_scan(
         if max_spot_arb_rpc_latency_ms is not None
         else _env_float("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", DEFAULT_MAX_SPOT_ARB_RPC_LATENCY_MS)
     )
+    eff_candidates: Iterable[str] | str | None = candidate_urls
+    if eff_candidates is None and use_default_rpc_pool and not os.getenv("HL_HYPEREVM_RPC_URLS", "").strip():
+        eff_candidates = DEFAULT_HYPEREVM_RPC_CANDIDATES
     owns = client is None
     http = client or httpx.Client(timeout=DEFAULT_RPC_TIMEOUT_S)
     try:
-        if candidate_urls is not None or os.getenv("HL_HYPEREVM_RPC_URLS", "").strip():
+        if eff_candidates is not None or os.getenv("HL_HYPEREVM_RPC_URLS", "").strip():
             selected_rpc_url, _ = resolve_hyperevm_rpc_url(
                 http,
                 primary_url=eff_primary,
-                candidate_urls=candidate_urls,
+                candidate_urls=eff_candidates,
                 probe_timeout_s=eff_probe_timeout,
             )
         else:
             selected_rpc_url = eff_primary
         chain = fetch_hyperevm_chain_health(http, rpc_url=selected_rpc_url)
+        stable_peg_arb = (
+            scan_stable_peg_sweep_opportunities(http, rpc_url=selected_rpc_url)
+            if DEFAULT_HYPEREVM_POOLS
+            else []
+        )
         perps, spots = fetch_hypercore_markets(http, info_url=info_url)
         l1_oracles = fetch_hyperevm_l1_read_precompiles(http, perps, rpc_url=selected_rpc_url)
         if chain.rpc_latency_ms > eff_max_latency_ms:
@@ -953,6 +1060,7 @@ def run_hyperevm_defi_scan(
             vaults=vaults,
             extreme_funding=ext,
             spot_arb_skipped_reason=spot_arb_skipped_reason,
+            stable_peg_arb=stable_peg_arb,
         )
     finally:
         if owns:

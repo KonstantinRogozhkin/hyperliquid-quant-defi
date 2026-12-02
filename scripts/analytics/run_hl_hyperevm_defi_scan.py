@@ -67,11 +67,14 @@ def main(
     telegram: bool = typer.Option(False, help="Send Rich HTML DeFi scan summary to Telegram"),
 ) -> None:
     _load_dotenv(ROOT / ".env")
-    snap = defi.run_hyperevm_defi_scan(
-        rpc_url=rpc_url,
-        max_spot_arb_rpc_latency_ms=max_spot_arb_rpc_latency_ms,
-        candidate_urls=rpc_urls,
-    )
+    scan_kwargs: dict[str, object] = {
+        "rpc_url": rpc_url,
+        "max_spot_arb_rpc_latency_ms": max_spot_arb_rpc_latency_ms,
+        "candidate_urls": rpc_urls,
+    }
+    if rpc_url is None and rpc_urls is None and not os.getenv("HL_HYPEREVM_RPC_URL", "").strip():
+        scan_kwargs["use_default_rpc_pool"] = True
+    snap = defi.run_hyperevm_defi_scan(**scan_kwargs)  # type: ignore[arg-type]
     md = defi.format_hyperevm_defi_markdown(snap)
 
     output_dir.mkdir(parents=True, exist_ok=True)

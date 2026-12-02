@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import sys
+import time
 
 import httpx
 import typer
@@ -16,30 +17,62 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant import hl_lob_tkan as tkan  # noqa: E402
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
 BINANCE_BOOK_TICKER_URL = "https://fapi.binance.com/fapi/v1/ticker/bookTicker"
+BINANCE_VISION_BOOK_TICKER_URL = "https://data-api.binance.vision/api/v3/ticker/bookTicker"
+BYBIT_LINEAR_TICKERS_URL = "https://api.bybit.com/v5/market/tickers?category=linear"
 OKX_SWAP_TICKERS_URL = "https://www.okx.com/api/v5/market/tickers?instType=SWAP"
+HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 
 
 def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT_MM_RETARGET_COINS) -> dict[str, float]:
-    """Fetch live Binance Futures (or OKX Swap fallback) BBO mids in a single fast REST call."""
+    """Fetch live CEX BBO mids via Binance Futures -> Binance Vision CDN -> Bybit Linear -> OKX Swap fallback chain."""
     sym_to_coin = {sym: c for c in coins if (sym := mm.binance_futures_symbol(c)) is not None}
-    if sym_to_coin:
+    vision_to_coin = {f"{c.upper()}USDT": c for c in coins if ":" not in c}
+    for url, mapping in (
+        (BINANCE_BOOK_TICKER_URL, sym_to_coin),
+        (BINANCE_VISION_BOOK_TICKER_URL, {**vision_to_coin, **sym_to_coin}),
+    ):
+        if not mapping:
+            continue
         try:
-            resp = client.get(BINANCE_BOOK_TICKER_URL, timeout=4.0)
+            resp = client.get(url, timeout=4.0)
             if resp.status_code == 200 and isinstance(resp.json(), list):
                 out: dict[str, float] = {}
                 for row in resp.json():
                     if not isinstance(row, dict):
                         continue
-                    coin = sym_to_coin.get(str(row.get("symbol") or ""))
+                    coin = mapping.get(str(row.get("symbol") or ""))
                     if not coin:
                         continue
                     bid = float(row.get("bidPrice") or 0.0)
                     ask = float(row.get("askPrice") or 0.0)
+                    if bid > 0.0 and ask > 0.0 and math.isfinite(bid) and math.isfinite(ask):
+                        out[coin] = 0.5 * (bid + ask)
+                if out:
+                    return out
+        except Exception:
+            pass
+
+    bybit_to_coin = {**vision_to_coin, **sym_to_coin}
+    if bybit_to_coin:
+        try:
+            resp = client.get(BYBIT_LINEAR_TICKERS_URL, timeout=4.0)
+            if resp.status_code == 200 and isinstance(resp.json(), dict):
+                rows = (resp.json().get("result") or {}).get("list") or []
+                out = {}
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    coin = bybit_to_coin.get(str(row.get("symbol") or ""))
+                    if not coin:
+                        continue
+                    bid = float(row.get("bid1Price") or 0.0)
+                    ask = float(row.get("ask1Price") or 0.0)
                     if bid > 0.0 and ask > 0.0 and math.isfinite(bid) and math.isfinite(ask):
                         out[coin] = 0.5 * (bid + ask)
                 if out:
@@ -69,6 +102,159 @@ def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT
     except Exception:
         pass
     return {}
+
+
+def fetch_hip3_lead_reference_mids(
+    client: httpx.Client,
+    coins: tuple[str, ...],
+    *,
+    info_url: str = HL_INFO_URL,
+) -> dict[str, float]:
+    """Resolve cross-builder / oracle lead-lag reference mids for HIP-3 markets (``xyz:*``, ``km:*``)."""
+    hip3_coins = [c for c in coins if ":" in c]
+    if not hip3_coins:
+        return {}
+    try:
+        from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
+
+        _, markets = fetch_hip3_builders_and_markets(client, info_url=info_url, min_day_vol_usd=0.0)
+    except Exception:
+        return {}
+    by_full = {m.full_symbol: m for m in markets}
+    by_base: dict[str, list] = {}
+    for m in markets:
+        by_base.setdefault(m.base_symbol.upper(), []).append(m)
+    out: dict[str, float] = {}
+    for coin in hip3_coins:
+        mkt = by_full.get(coin)
+        base = coin.split(":", 1)[-1].upper()
+        siblings = [s for s in by_base.get(base, []) if s.full_symbol != coin and s.mark_px > 0 and math.isfinite(s.mark_px)]
+        if siblings:
+            siblings.sort(key=lambda s: s.day_vol_usd, reverse=True)
+            out[coin] = float(siblings[0].mark_px)
+        elif mkt is not None and mkt.oracle_px > 0 and math.isfinite(mkt.oracle_px):
+            out[coin] = float(mkt.oracle_px)
+    return out
+
+
+def warm_up_tkan_micro_burst(
+    data_root: Path,
+    client: httpx.Client,
+    *,
+    coins: tuple[str, ...],
+    out_subdir: str = "hl_mm_paper_queue",
+    steps: int = 6,
+    step_sleep_s: float = 1.0,
+    info_url: str = HL_INFO_URL,
+) -> int:
+    """Warm up ``OnlineTKANEngine`` lag buffer & ``+5s`` IC monitor via a short sub-second/1s L2 burst.
+
+    ``mm_paper_queue`` executes on a 15m scheduler cadence, whereas T-KAN predicts ``+5s`` microprice
+    returns over ``lags=(0, 1, 4)``. Without a local micro-burst, ``tkan_gap_ms = 900_000 > 20_000``
+    clears the lag buffer on every 15m tick. When fitted ``tkan_models.json`` exists on disk, sampling
+    6 consecutive 1s snapshots populates all lag slots and resolves at least one ``+5s`` IC pair right
+    before ``run_mm_paper_queue_tick`` evaluates live quotes.
+    """
+    out_dir = data_root / out_subdir
+    tkan_map: dict[str, tkan.TemporalKANSplineForecaster] = {}
+    for tm_path in (data_root / "hl_mm_calibration" / "tkan_models.json", out_dir / "tkan_models.json"):
+        if tm_path.is_file():
+            try:
+                loaded = json.loads(tm_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    for tm_coin, payload in loaded.items():
+                        if tm_coin in coins and tm_coin not in tkan_map and isinstance(payload, dict):
+                            fc = tkan.TemporalKANSplineForecaster.from_dict(payload)
+                            if fc.is_fitted:
+                                tkan_map[str(tm_coin)] = fc
+            except Exception:
+                continue
+    if not tkan_map or steps < 2:
+        return 0
+
+    summary_path = out_dir / "summary.json"
+    prev_doc: dict = {}
+    if summary_path.is_file():
+        try:
+            raw = json.loads(summary_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                prev_doc = raw
+        except Exception:
+            prev_doc = {}
+    summaries = dict(prev_doc.get("summaries") or {})
+    engines: dict[str, tkan.OnlineTKANEngine] = {}
+    for coin, fc in tkan_map.items():
+        eng = tkan.OnlineTKANEngine(fc)
+        prev_state = (summaries.get(coin) or {}).get("tkan_state")
+        if isinstance(prev_state, dict):
+            try:
+                eng.load_state_dict(prev_state)
+            except Exception:
+                pass
+        # Reset stale >20s gap cleanly before feeding the fresh 1s micro-burst
+        eng._pending.clear()
+        eng._lag_buf.clear()
+        engines[coin] = eng
+
+    updated = 0
+    # 5 rapid 250ms lag-priming samples + 1 post-5s sample resolves +5s IC in ~6s wall-clock
+    sim_offsets_ms = [i * 250 for i in range(max(1, steps - 1))] + [max(1, steps - 2) * 250 + 5_100]
+    base_ms = int(time.time() * 1000) - sim_offsets_ms[-1]
+    for step_idx in range(steps):
+        if step_idx > 0 and step_sleep_s > 0.0:
+            wait_s = (5.05 if step_idx == steps - 1 else min(0.25, step_sleep_s))
+            time.sleep(wait_s)
+        sample_ms = (
+            int(time.time() * 1000)
+            if step_sleep_s >= 0.9
+            else (base_ms + sim_offsets_ms[min(step_idx, len(sim_offsets_ms) - 1)])
+        )
+        for coin, eng in engines.items():
+            try:
+                resp = client.post(info_url, json={"type": "l2Book", "coin": coin}, timeout=3.0)
+                if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                    continue
+                snap = mm.parse_l2_snapshot(coin, resp.json(), now_ms=sample_ms)
+                if snap is None:
+                    continue
+                target_ms = max(sample_ms, snap.observed_ms)
+                if eng._last_tick_ms >= target_ms:
+                    target_ms = eng._last_tick_ms + (5_100 if step_idx == steps - 1 else 250)
+                if target_ms != snap.observed_ms:
+                    snap = mm.L2BookSnapshot(
+                        coin=snap.coin,
+                        observed_ms=target_ms,
+                        best_bid=snap.best_bid,
+                        best_ask=snap.best_ask,
+                        bid_sz1=snap.bid_sz1,
+                        ask_sz1=snap.ask_sz1,
+                        imbalance5=snap.imbalance5,
+                        mid_px=snap.mid_px,
+                        microprice=snap.microprice,
+                        book_spread_bps=snap.book_spread_bps,
+                    )
+                eng.on_tick(snap, ts_ms=snap.observed_ms, mid_px=snap.mid_px)
+                updated += 1
+            except Exception:
+                continue
+
+    if updated <= 0:
+        return 0
+    out_dir.mkdir(parents=True, exist_ok=True)
+    now_obs_ms = max(int(eng._last_tick_ms) for eng in engines.values() if eng._last_tick_ms > 0)
+    for coin, eng in engines.items():
+        if eng._last_tick_ms <= 0:
+            continue
+        c_sum = dict(summaries.get(coin) or {})
+        c_sum["observed_at_ms"] = int(eng._last_tick_ms)
+        c_sum["tkan_state"] = eng.to_dict()
+        summaries[coin] = c_sum
+    prev_doc["observed_at_ms"] = now_obs_ms
+    prev_doc["summaries"] = summaries
+    tmp_path = out_dir / "summary.json.tmp"
+    tmp_path.write_text(json.dumps(prev_doc, indent=2), encoding="utf-8")
+    tmp_path.replace(summary_path)
+    return updated
 
 
 def load_liq_cascade_biases(data_root: Path) -> dict[str, float]:
@@ -166,6 +352,8 @@ def main(
         max_quoting_half_spread_bps=8.0,
         paper_adverse_pause_bps=-5.0,
         lead_pull_bps=1.0,
+        fee_scale_min_book_spread=True,
+        tighten_unloading_quote_on_inventory=True,
     )
     liq_biases = load_liq_cascade_biases(data_root)
     with httpx.Client(timeout=15.0) as client:
@@ -176,13 +364,21 @@ def main(
         if not coin_tuple:
             raise typer.BadParameter("coins must be non-empty")
         cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
+        hip3_mids = fetch_hip3_lead_reference_mids(client, coins=coin_tuple)
+        merged_lead_mids = {**hip3_mids, **cex_mids}
+        warm_up_tkan_micro_burst(
+            data_root,
+            client,
+            coins=coin_tuple,
+            out_subdir=out_subdir,
+        )
         res = mm.run_mm_paper_queue_tick(
             data_root,
             client=client,
             coins=coin_tuple,
             out_subdir=out_subdir,
             params=params,
-            cex_mids=cex_mids or None,
+            cex_mids=merged_lead_mids or None,
             liq_cascade_biases=liq_biases or None,
             max_calibration_age_hours=max_calibration_age_hours,
         )
