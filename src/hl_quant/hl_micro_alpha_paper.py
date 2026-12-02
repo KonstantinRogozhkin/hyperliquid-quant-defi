@@ -439,6 +439,7 @@ def run_micro_alpha_paper_tick(
     snapshot_path: Path | None = None,
     live_marks: dict[str, float] | None = None,
     live_funding_hourly_bps: dict[str, float] | None = None,
+    settled_funding_hourly_bps: dict[str, float] | None = None,
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent :00 Settlement + H2 Liquidation-Wall Bounce paper tick."""
@@ -506,11 +507,11 @@ def run_micro_alpha_paper_tick(
                 mark_by_coin[c_u] = px_v
                 has_live_marks = True
 
-    funding_bps_by_coin: dict[str, float] = {}
+    snap_funding_bps_by_coin: dict[str, float] = {}
     for f_row in funding_micro:
         c_u = str(f_row.get("coin") or "").strip().upper()
         if c_u and f_row.get("funding_hourly_bps") is not None:
-            funding_bps_by_coin[c_u] = _f(f_row.get("funding_hourly_bps"))
+            snap_funding_bps_by_coin[c_u] = _f(f_row.get("funding_hourly_bps"))
     has_live_funding = False
     live_funding_map: dict[str, float] = {}
     if isinstance(live_funding_hourly_bps, dict):
@@ -519,8 +520,17 @@ def run_micro_alpha_paper_tick(
             f_val = _opt_f(lf_bps)
             if c_u and f_val is not None:
                 live_funding_map[c_u] = f_val
-                funding_bps_by_coin[c_u] = f_val
                 has_live_funding = True
+    # Entry funding map merges empirical snapshot with pre-:00 live metaAndAssetCtxs funding;
+    # post-:00 settlement exits NEVER use live_funding_map (which reflects the new hour's rate).
+    entry_funding_bps_by_coin: dict[str, float] = {**snap_funding_bps_by_coin, **live_funding_map}
+    settled_funding_map: dict[str, float] = {}
+    if isinstance(settled_funding_hourly_bps, dict):
+        for sf_coin, sf_bps in settled_funding_hourly_bps.items():
+            c_u = str(sf_coin or "").strip().upper()
+            sf_val = _opt_f(sf_bps)
+            if c_u and sf_val is not None:
+                settled_funding_map[c_u] = sf_val
 
     dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
     dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
@@ -666,17 +676,21 @@ def run_micro_alpha_paper_tick(
                 hedge_pnl = hedge_sign * (h_ntl / h_entry_px) * (h_exit_px - h_entry_px)
                 hedge_exit_fee = h_ntl * cfg.maker_fee_bps * 1e-4
                 if crossed_settlement:
-                    h_fund_bps = _f(
-                        funding_bps_by_coin.get(h_coin),
-                        _f(spos.get("hedge_funding_hourly_bps"), 0.0),
-                    )
+                    if h_coin in settled_funding_map:
+                        h_fund_bps = settled_funding_map[h_coin]
+                    elif spos.get("hedge_funding_hourly_bps") is not None:
+                        h_fund_bps = _f(spos.get("hedge_funding_hourly_bps"), 0.0)
+                    else:
+                        h_fund_bps = _f(snap_funding_bps_by_coin.get(h_coin), 0.0)
                     # Long hedge (+1) pays positive funding (-h_fund_bps); short hedge (-1) receives positive funding (+h_fund_bps)
                     hedge_funding_usd = (-hedge_sign) * h_ntl * (h_fund_bps * 1e-4)
         m_row = micro_by_coin.get(coin) or {}
-        fund_bps = _f(
-            funding_bps_by_coin.get(coin),
-            _f(m_row.get("funding_hourly_bps"), _f(spos.get("funding_hourly_bps"))),
-        )
+        if coin in settled_funding_map:
+            fund_bps = settled_funding_map[coin]
+        elif spos.get("funding_hourly_bps") is not None:
+            fund_bps = _f(spos.get("funding_hourly_bps"))
+        else:
+            fund_bps = _f(snap_funding_bps_by_coin.get(coin), _f(m_row.get("funding_hourly_bps")))
         # Short receives positive funding; long receives negative funding, only when spanning :00 settlement boundary
         primary_funding_usd = ((-side_sign) * notional * (fund_bps * 1e-4)) if crossed_settlement else 0.0
         funding_usd = primary_funding_usd + hedge_funding_usd
@@ -754,7 +768,7 @@ def run_micro_alpha_paper_tick(
             if cfg.settlement_beta_hedge:
                 cand_h_chk = "ETH" if coin == "BTC" else cfg.settlement_hedge_coin.strip().upper()
                 beta_chk = max(0.0, min(2.5, _f(r.get("beta_btc"), cfg.settlement_default_beta)))
-                h_fund_chk = _f(funding_bps_by_coin.get(cand_h_chk), 0.0)
+                h_fund_chk = _f(entry_funding_bps_by_coin.get(cand_h_chk), 0.0)
                 side_sgn_chk = -1.0 if eff_side == "short" else 1.0
                 hedge_sgn_chk = -side_sgn_chk
                 # Signed hedge funding contribution per 1x primary notional in bps
@@ -796,7 +810,7 @@ def run_micro_alpha_paper_tick(
                     hedge_coin = cand_h
                     hedge_entry_px = h_px
                     hedge_notional = round(notional * beta_val, 2)
-                    hedge_fund_bps_open = _f(funding_bps_by_coin.get(cand_h), 0.0)
+                    hedge_fund_bps_open = _f(entry_funding_bps_by_coin.get(cand_h), 0.0)
                     entry_fee += hedge_notional * cfg.maker_fee_bps * 1e-4
             tick_costs_usd += entry_fee
             settlement_positions[coin] = {
