@@ -2783,7 +2783,9 @@ def _compute_row_idle_cash_and_capital_eff(
         s_l = max(0.0, _f(pos.get("spot_notional_usd")))
         m_l = max(0.0, _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd"))))
         ntl = max(0.0, _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("perp_notional_usd") or s_l))
-        apr = _f(pos.get("live_spread_apr_pct"), _f(pos.get("entry_spread_apr_pct")))
+        from hl_quant.hl_diagnostics_doctor import extract_position_nominal_apr
+
+        apr = extract_position_nominal_apr(pos)
         spot_locked += s_l
         margin_locked += m_l
         tot_ntl += ntl
@@ -2866,7 +2868,8 @@ def build_desk_analytics_payload(
     )
 
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
-    norm_window, cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
+    norm_window, _ = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
+    deploy_cutoff_ms = int(_f(deploy_epoch.get("cutoff_ms")))
     tier0_apr = resolve_tier0_benchmark_apr(data_root)
     eff_exp_ids = _effective_experimental_analytics_ids(data_root)
     mm_pq_dir = (
@@ -3228,7 +3231,7 @@ def build_desk_analytics_payload(
         row["capacity"] = cap
         row["strategy_id"] = canonical_strategy_id(rid)
         row["mode"] = strategy_mode(rid)
-        row["metrics_by_window"] = _compute_metrics_by_window(row, curves.get(rid), cutoff_ms)
+        row["metrics_by_window"] = _compute_metrics_by_window(row, curves.get(rid), deploy_cutoff_ms)
         idle_drag, cap_eff = _compute_row_idle_cash_and_capital_eff(data_root, rid, tier0_apr)
         if idle_drag is not None:
             row["idle_cash_drag"] = idle_drag
@@ -3263,7 +3266,7 @@ def build_desk_analytics_payload(
             row["capacity"] = cap
             row["strategy_id"] = "autopilot"
             row["mode"] = "paper"
-            row["metrics_by_window"] = _compute_metrics_by_window(row, curves.get("autopilot"), cutoff_ms)
+            row["metrics_by_window"] = _compute_metrics_by_window(row, curves.get("autopilot"), deploy_cutoff_ms)
             strategy_readiness.insert(
                 0,
                 {

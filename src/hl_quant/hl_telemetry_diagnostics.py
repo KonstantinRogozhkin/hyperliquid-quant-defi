@@ -23,6 +23,8 @@ from hl_quant.hl_diagnostics_doctor import (
     build_mm_diagnostics_payload,
     canonical_strategy_id,
     compute_capital_efficiency,
+    extract_position_nominal_apr,
+    extract_testnet_net_delta_pct,
     resolve_deploy_epoch,
     resolve_tier0_benchmark_apr,
     resolve_window_cutoff_ms,
@@ -429,8 +431,12 @@ def _extract_strategy_trades(
             funding_pnl = _opt_f(rec.get("funding_pnl_usd"))
             basis_pnl = _opt_f(rec.get("basis_pnl_usd") or rec.get("pair_pnl_usd"))
             settlement_pnl = _opt_f(rec.get("settlement_capture_usd") or rec.get("bounce_pnl_usd"))
-            if funding_pnl is None and basis_pnl is None and settlement_pnl is None and net_pnl is not None:
-                funding_pnl = round(net_pnl + rt_cost_usd, 4)
+            if net_pnl is not None:
+                if funding_pnl is None and basis_pnl is None and settlement_pnl is None:
+                    funding_pnl = round(net_pnl + rt_cost_usd, 4)
+                elif basis_pnl is None and settlement_pnl is None and funding_pnl is not None:
+                    # Recover price/pair PnL for strategies (e.g. stat_arb_paper) that only emit final_net_pnl_usd + funding_pnl_usd
+                    basis_pnl = round((net_pnl + rt_cost_usd) - funding_pnl, 4)
 
             gross_alpha = round(
                 _f(funding_pnl) + _f(basis_pnl) + _f(settlement_pnl),
@@ -483,15 +489,17 @@ def _extract_strategy_trades(
                 if daily_bleed > 1e-6:
                     exit_cost_vs_bleed = round(exit_cost_usd / daily_bleed, 2)
 
-            # Event timing for :00 settlement / event-driven strategies
+            # Event timing for :00 settlement sleeve only
             target_ev = rec.get("target_event_ts") or prev_open.get("target_event_ts")
             opened_lag_sec = _opt_f(rec.get("opened_lag_sec") or prev_open.get("opened_lag_sec"))
-            if opened_lag_sec is None and open_ms > 0 and strategy == "micro_alpha_paper":
-                # Distance from nearest :00 hour boundary
-                hour_floor = (open_ms // 3_600_000) * 3_600_000
-                opened_lag_sec = round((open_ms - hour_floor) / 1000.0, 1)
+            is_settlement_trade = act == "SETTLEMENT_CLOSE" or str(rec.get("sleeve") or "").strip().lower().startswith("settlement")
+            if opened_lag_sec is None and open_ms > 0 and strategy == "micro_alpha_paper" and is_settlement_trade:
+                # Signed distance to nearest :00 hour boundary (e.g. 12:59:30 -> -30.0s, 13:03:00 -> +180.0s)
+                rem_ms = open_ms % 3_600_000
+                nearest_hour = open_ms - rem_ms if rem_ms <= 1_800_000 else open_ms + (3_600_000 - rem_ms)
+                opened_lag_sec = round((open_ms - nearest_hour) / 1000.0, 1)
                 if target_ev is None:
-                    target_ev = _fmt_utc(hour_floor)
+                    target_ev = _fmt_utc(nearest_hour)
 
             closed_rows.append(
                 {
@@ -1343,7 +1351,7 @@ def build_autopilot_attribution_payload(
     cum_turnover_usd = _f((ap or {}).get("cum_turnover_usd"))
     now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
     cutoff_24h_ms = now_ms - 86_400_000
-    target_jump_turn_24h_pct = 0.0
+    target_jump_turn_24h_pct: float | None = None
     if rebal_df is not None and not rebal_df.empty:
         for rec in rebal_df.to_dict(orient="records"):
             ts_ms = _row_ts_ms(rec)
@@ -1365,17 +1373,11 @@ def build_autopilot_attribution_payload(
             aw_obj = json.loads(aw) if isinstance(aw, str) and aw.startswith("{") else None
 
             market_nav_drift = _opt_f(rec.get("market_nav_drift_pct"))
-            opt_jump = _opt_f(rec.get("optimizer_target_jump_pct"))
-            if opt_jump is None and isinstance(bw_obj, dict) and isinstance(aw_obj, dict):
-                all_k = set(bw_obj.keys()) | set(aw_obj.keys())
-                l1_jump = 0.5 * sum(abs(_f(aw_obj.get(k)) - _f(bw_obj.get(k))) for k in all_k)
-                opt_jump = round(l1_jump * 100.0 if l1_jump <= 1.5 else l1_jump, 2)
             if market_nav_drift is None:
-                market_nav_drift = round(_f(rec.get("nav_drift_pct")), 2)
-            if opt_jump is None:
-                opt_jump = round(_f(rec.get("turnover_pct")), 2)
-            if ts_ms >= cutoff_24h_ms:
-                target_jump_turn_24h_pct += round((turn_u / gross_eq_r) * 100.0, 2)
+                market_nav_drift = _opt_f(rec.get("nav_drift_pct"))
+            opt_jump = _opt_f(rec.get("optimizer_target_jump_pct"))
+            if ts_ms >= cutoff_24h_ms and opt_jump is not None:
+                target_jump_turn_24h_pct = round((target_jump_turn_24h_pct or 0.0) + max(0.0, opt_jump), 2)
 
             exp_uplift_7d = _opt_f(rec.get("expected_7d_yield_uplift_usd"))
             payback_days = round((cost_u / exp_uplift_7d) * 7.0, 2) if (exp_uplift_7d is not None and exp_uplift_7d > 0.0) else None
@@ -1498,10 +1500,13 @@ def build_autopilot_attribution_payload(
                 attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
                 unattributed_pnl = round(master_net_pnl - (attributed_sleeve_sum - eff_rebal_cost - cum_fees_usd), 2)
 
-    # Decompose unattributed_pnl into timestamp sync skew, unallocated cash lag, and rounding
-    fee_rounding_usd = round(cum_fees_usd * 0.01 if abs(unattributed_pnl) > 0.0 else 0.0, 2)
-    cash_lag_usd = round(unattributed_pnl * 0.25, 2)
-    sync_skew_usd = round(unattributed_pnl - cash_lag_usd - fee_rounding_usd, 2)
+    # Preserve unknown reconciliation causes unless explicitly evidenced by autopilot state
+    ev_attr = (ap.get("unattributed_pnl_breakdown_usd") if isinstance(ap, dict) and isinstance(ap.get("unattributed_pnl_breakdown_usd"), dict) else {})
+    sync_skew_usd = _opt_f(ev_attr.get("timestamp_sync_skew_usd"))
+    cash_lag_usd = _opt_f(ev_attr.get("unallocated_cash_lag_usd"))
+    fee_rounding_usd = _opt_f(ev_attr.get("fee_accrual_rounding_usd"))
+    explained_sum = sum(v for v in (sync_skew_usd, cash_lag_usd, fee_rounding_usd) if v is not None)
+    unexplained_residual_usd = round(unattributed_pnl - explained_sum, 2)
 
     # Netting diagnostics from hl_autopilot/netting_snapshot.json
     net_snap = _read_json(data_root / "hl_autopilot" / "netting_snapshot.json") or {}
@@ -1517,18 +1522,25 @@ def build_autopilot_attribution_payload(
             else "no_overlapping_coin_exposures_across_sleeves"
         )
 
-    # Lookthrough idle cash breakdown by sleeve
+    # Lookthrough idle cash breakdown by sleeve (scaled to master's actual allocation)
     idle_by_sleeve: dict[str, float] = {}
-    for sname, folder in _STRATEGY_FOLDERS.items():
+    alloc_map = ap.get("sleeve_allocations_usd") if isinstance(ap, dict) and isinstance(ap.get("sleeve_allocations_usd"), dict) else {}
+    for s_row in sleeve_rows:
+        sname = str(s_row.get("sleeve") or "")
+        alloc_u = max(0.0, _f(s_row.get("allocation_usd"), _f(alloc_map.get(sname))))
+        if alloc_u <= 0.0 or sname not in _STRATEGY_FOLDERS:
+            continue
+        folder = _STRATEGY_FOLDERS[sname]
         s_doc = (overview or {}).get(sname) if isinstance((overview or {}).get(sname), dict) else _read_json(data_root / folder / "state.json")
         if isinstance(s_doc, dict):
-            s_eq = max(_f(s_doc.get("equity_usd")), 0.0)
+            s_eq = max(_f(s_doc.get("equity_usd")), 1.0)
             s_hlp = max(0.0, _f(s_doc.get("hlp_reserve_usd")))
             s_locked = max(0.0, _f(s_doc.get("margin_locked_usd")))
             s_free = _opt_f(s_doc.get("free_cash_usd"))
-            idle_u = max(0.0, s_free) if s_free is not None else max(0.0, s_eq - s_locked - s_hlp)
-            if idle_u > 0.0:
-                idle_by_sleeve[sname] = round(idle_u, 2)
+            unallocated_in_sleeve = max(0.0, s_free) if s_free is not None else max(0.0, s_eq - s_locked - s_hlp)
+            scaled_idle = round(alloc_u * min(1.0, unallocated_in_sleeve / s_eq), 2)
+            if scaled_idle > 0.0:
+                idle_by_sleeve[sname] = scaled_idle
     lt_idle_pct = _f(lookthrough.get("lookthrough_idle_cash_pct"))
     total_idle_usd = round(master_eq * (lt_idle_pct / 100.0), 2) if master_eq > 0.0 else round(sum(idle_by_sleeve.values()), 2)
     foregone_daily = round(total_idle_usd * (tier0_apr / 100.0) / 365.0, 4)
@@ -1546,9 +1558,10 @@ def build_autopilot_attribution_payload(
             "timestamp_sync_skew_usd": sync_skew_usd,
             "unallocated_cash_lag_usd": cash_lag_usd,
             "fee_accrual_rounding_usd": fee_rounding_usd,
+            "unexplained_residual_usd": unexplained_residual_usd,
         },
         "cum_turnover_usd": round(cum_turnover_usd, 2),
-        "target_jump_turnover_24h_pct": round(target_jump_turn_24h_pct, 2),
+        "target_jump_turnover_24h_pct": round(target_jump_turn_24h_pct, 2) if target_jump_turn_24h_pct is not None else None,
         "max_sleeve_nav_move_24h_pct": round(max_nav_move_24h_pct, 4),
         "rebalance_reasons": rebalance_reasons,
         "residual_dust_sleeves": residual_dust_sleeves,
@@ -1949,7 +1962,7 @@ def build_metrics_diagnostics_bundle(
                 notional_usd=ntl,
                 locked_spot_usd=max(0.0, _f(pos.get("spot_notional_usd"))),
                 locked_margin_usd=max(0.0, _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd")))),
-                nominal_apr_pct=_f(pos.get("live_spread_apr_pct"), _f(pos.get("entry_spread_apr_pct"))),
+                nominal_apr_pct=extract_position_nominal_apr(pos),
                 benchmark_tier0_apr_pct=tier0_apr,
             )
             position_excess_roe.append(
@@ -1986,11 +1999,9 @@ def build_metrics_diagnostics_bundle(
     tn_risk_doc = ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
     live_residual_delta_pct: dict[str, float] = {}
     if isinstance(tn_risk_doc, dict) and tn_risk_doc:
-        nd_pct = _opt_f(tn_risk_doc.get("net_delta_pct") or tn_risk_doc.get("net_directional_exposure_pct"))
-        if nd_pct is None and _f(tn_risk_doc.get("equity_usd")) > 0.0 and _opt_f(tn_risk_doc.get("net_notional_usd")) is not None:
-            nd_pct = (_f(tn_risk_doc.get("net_notional_usd")) / _f(tn_risk_doc.get("equity_usd"))) * 100.0
+        nd_pct = extract_testnet_net_delta_pct(tn_risk_doc)
         if nd_pct is not None:
-            live_residual_delta_pct["testnet"] = round(nd_pct, 2)
+            live_residual_delta_pct["testnet"] = nd_pct
 
     doctor_doc = build_doctor_diagnostics_payload(
         data_root,

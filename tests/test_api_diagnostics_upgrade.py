@@ -391,6 +391,7 @@ def test_diagnostics_upgrade_end_to_end(tmp_path: Path) -> None:
     assert ap_attr["rebalances"][0]["drift_breakdown"]["optimizer_target_jump_pct"] == 23.03
     assert ap_attr["netting_diagnostics"]["why_zero_reason"] == "sleeves_execute_in_isolated_paper_ledgers"
     assert "timestamp_sync_skew_usd" in ap_attr["unattributed_pnl_breakdown_usd"]
+    assert "unexplained_residual_usd" in ap_attr["unattributed_pnl_breakdown_usd"]
     assert ap_attr["lookthrough_idle_cash"]["benchmark_tier0_apr_pct"] == 11.24
 
     # 7. Doctor: all 10 invariant checks fire on the audit fixture
@@ -440,3 +441,105 @@ def test_diagnostics_upgrade_end_to_end(tmp_path: Path) -> None:
         "hl_gate_pass_rate_24h_pct",
     ):
         assert metric_name in metrics_txt, f"Missing metric: {metric_name}"
+
+
+def test_review_findings_regressions(tmp_path: Path) -> None:
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
+    hour_floor = (now_ms // 3_600_000) * 3_600_000
+    t_early_open = hour_floor - 30_000  # 12:59:30 -> -30.0s vs upcoming :00
+
+    # 1. Spot+Perp using live_funding_apr_pct
+    _write_json(
+        tmp_path / "hl_spot_perp_paper" / "state.json",
+        {
+            "equity_usd": 100_000.0,
+            "free_cash_usd": 50_000.0,
+            "positions": {
+                "ETH": {
+                    "coin": "ETH",
+                    "notional_usd": 10_000.0,
+                    "spot_notional_usd": 10_000.0,
+                    "perp_margin_usd": 0.0,
+                    "live_funding_apr_pct": 14.0,
+                }
+            },
+        },
+    )
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "risk_telemetry": {"tier0_lending_apr_pct": 5.0},
+            "sleeves": [{"name": "spot_perp_paper", "target_weight_pct": 10.0, "actual_weight_pct": 10.0, "allocation_usd": 10_000.0}],
+        },
+    )
+
+    # 2. Top-level calibration.json with horizon_sec=5.0 + active T-KAN telemetry
+    _write_json(
+        tmp_path / "hl_mm_paper_queue" / "summary.json",
+        {
+            "summaries": {
+                "ETH": {
+                    "coin": "ETH",
+                    "paused": False,
+                    "quote_lifetime_p50_ms": 30_000,
+                    "tkan_alpha_ic": 0.12,
+                    "tkan_tilt_bps": 1.4,
+                }
+            }
+        },
+    )
+    _write_json(tmp_path / "hl_mm_calibration" / "calibration.json", {"ETH": {"horizon_sec": 5.0, "calibration_ok": True}})
+
+    # 3. Testnet risk with per_coin only (no net_delta_pct)
+    _write_json(
+        tmp_path / "hl_testnet_risk" / "latest.json",
+        {"equity_usd": 1000.0, "per_coin": [{"coin": "WLFI", "notional_usd": -60.0}]},
+    )
+
+    # 4. Micro-alpha early settlement (-30s) & Stat-arb gross alpha recovery
+    (tmp_path / "hl_micro_alpha_paper").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "hl_stat_arb_paper").mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {"action": "SETTLEMENT_OPEN", "ts_ms": t_early_open, "coin": "SOL", "sleeve": "settlement_00", "notional_usd": 2000.0, "cost_usd": 1.0},
+            {"action": "SETTLEMENT_CLOSE", "ts_ms": hour_floor + 60_000, "coin": "SOL", "sleeve": "settlement_00", "notional_usd": 2000.0, "hours_held": 0.02, "cost_usd": 1.0, "net_pnl_usd": 3.0},
+        ]
+    ).to_parquet(tmp_path / "hl_micro_alpha_paper" / "trades.parquet", index=False)
+    pd.DataFrame(
+        [
+            {"action": "OPEN", "ts_ms": hour_floor - 3_600_000, "pair": "ETH/BTC", "notional_usd": 5000.0, "cost_usd": 2.5},
+            {"action": "CLOSE", "ts_ms": hour_floor, "pair": "ETH/BTC", "notional_usd": 5000.0, "hours_held": 1.0, "cost_usd": 2.5, "round_trip_cost_usd": 5.0, "final_net_pnl_usd": 95.0, "funding_pnl_usd": 2.0},
+        ]
+    ).to_parquet(tmp_path / "hl_stat_arb_paper" / "trades.parquet", index=False)
+
+    app = create_app(data_root=tmp_path, build_sha="rev123")
+    client = TestClient(app)
+
+    # Spot+Perp APR recognized -> beats 5% Tier-0, so CARRY_NEGATIVE_EXCESS_ROE is OK; ALO drift (-6%) fires CRIT; T-KAN active -> ML_ALPHA_DORMANT OK
+    doc = {c["check_id"]: c for c in client.get("/api/v1/diagnostics/doctor").json()["checks"]}
+    assert doc["CARRY_NEGATIVE_EXCESS_ROE"]["status"] == "OK"
+    assert doc["ALO_ASYMMETRIC_LEG_DRIFT"]["status"] == "CRIT"
+    assert doc["ALO_ASYMMETRIC_LEG_DRIFT"]["metric_value"] == 6.0
+    assert doc["ML_ALPHA_DORMANT"]["status"] == "OK"
+    assert doc["MM_HORIZON_MISMATCH"]["metric_value"] == 6.0
+
+    # Early settlement lag = -30.0s; Stat-arb gross_alpha = 100.0
+    trades = client.get("/api/v1/trades?status=closed").json()["trades"]
+    ma_t = next(t for t in trades if t["strategy_id"] == "micro_alpha_paper")
+    assert ma_t["event_timing"]["opened_lag_sec"] == -30.0
+    sa_t = next(t for t in trades if t["strategy_id"] == "stat_arb_paper")
+    assert sa_t["gross_alpha_usd"] == 100.0
+    assert sa_t["basis_or_pair_pnl_usd"] == 98.0
+
+    # Scaled idle cash: 10,000 / 100,000 * 50,000 = 5,000.0
+    ap_attr = client.get("/api/v1/autopilot/attribution").json()
+    assert ap_attr["lookthrough_idle_cash"]["by_sleeve_usd"]["spot_perp_paper"] == 5000.0
+    assert ap_attr["unattributed_pnl_breakdown_usd"]["timestamp_sync_skew_usd"] is None
+
+    # Bridge window truthfulness
+    br = client.get("/api/v1/live/reconciliation-bridge?window=24h").json()
+    assert br["requested_window"] == "24h"
+    assert br["effective_window"] == "itd"
+    assert br["window_applied"] is False

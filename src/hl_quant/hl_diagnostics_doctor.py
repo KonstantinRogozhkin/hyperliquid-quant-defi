@@ -254,6 +254,57 @@ def resolve_tier0_benchmark_apr(data_root: Path, overview: dict[str, Any] | None
     return 5.0
 
 
+def extract_position_nominal_apr(pos: dict[str, Any]) -> float:
+    """Normalize strategy-specific nominal APR fields (Spot+Perp, Cross-DEX, HIP-3, Boros)."""
+    for key in (
+        "live_spread_apr_pct",
+        "live_funding_apr_pct",
+        "entry_spread_apr_pct",
+        "entry_funding_apr_pct",
+        "entry_fixed_apr_pct",
+        "entry_apr_pct",
+    ):
+        val = _opt_f(pos.get(key))
+        if val is not None:
+            return val
+    return 0.0
+
+
+def extract_testnet_net_delta_pct(tn_risk: dict[str, Any]) -> float | None:
+    """Extract or derive signed net delta % from ``hl_testnet_risk/latest.json``."""
+    if not isinstance(tn_risk, dict) or not tn_risk:
+        return None
+    for key in ("net_delta_pct", "net_directional_exposure_pct"):
+        val = _opt_f(tn_risk.get(key))
+        if val is not None:
+            return round(val, 2)
+    eq = _f(tn_risk.get("equity_usd"))
+    if eq > 0.0:
+        net_ntl = _opt_f(tn_risk.get("net_notional_usd"))
+        if net_ntl is not None:
+            return round((net_ntl / eq) * 100.0, 2)
+        per_coin = tn_risk.get("per_coin")
+        if isinstance(per_coin, list) and per_coin:
+            signed_sum = 0.0
+            found_pos = False
+            for row in per_coin:
+                if not isinstance(row, dict):
+                    continue
+                ntl = _opt_f(row.get("notional_usd"))
+                if ntl is not None:
+                    signed_sum += ntl
+                    found_pos = True
+                else:
+                    szi = _opt_f(row.get("szi"))
+                    px = _opt_f(row.get("mark_px") or row.get("oracle_px") or row.get("px"))
+                    if szi is not None and px is not None:
+                        signed_sum += szi * px
+                        found_pos = True
+            if found_pos:
+                return round((signed_sum / eq) * 100.0, 2)
+    return None
+
+
 def compute_capital_efficiency(
     *,
     notional_usd: float,
@@ -321,7 +372,10 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
 
     sess = mm_q if mm_q else mm_t
     summaries = sess.get("summaries") if isinstance(sess.get("summaries"), dict) else {}
-    cal_coins = cal.get("coins") if isinstance(cal.get("coins"), dict) else {}
+    if isinstance(cal.get("coins"), dict):
+        cal_coins = cal["coins"]
+    else:
+        cal_coins = {k: v for k, v in cal.items() if isinstance(v, dict)}
 
     # 1. T-KAN Health
     tilts: list[float] = []
@@ -330,13 +384,14 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     inf_us: list[float] = []
     warmups: list[float] = []
     ic_by_coin: dict[str, float] = {}
-    weights_loaded = bool(sess.get("tkan_weights_loaded", False))
+    explicit_weights_flag = sess.get("tkan_weights_loaded")
+    weights_loaded = bool(explicit_weights_flag is True)
 
     for coin_k, csum in summaries.items():
         if not isinstance(csum, dict):
             continue
         c_name = str(csum.get("coin") or coin_k)
-        if csum.get("tkan_weights_loaded") is True:
+        if csum.get("tkan_weights_loaded") is True or (isinstance(csum.get("tkan_state"), dict) and csum["tkan_state"]):
             weights_loaded = True
         ic_1 = _opt_f(csum.get("tkan_ic_1s"))
         if ic_1 is None:
@@ -347,12 +402,18 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         if ic_1 is not None:
             ics_1s.append(ic_1)
             ic_by_coin[c_name] = round(ic_1, 4)
+            if abs(ic_1) > 0.0:
+                weights_loaded = True
         if ic_5 is not None:
             ics_5s.append(ic_5)
             ic_by_coin.setdefault(c_name, round(ic_5, 4))
+            if abs(ic_5) > 0.0:
+                weights_loaded = True
         t_bps = _opt_f(csum.get("tkan_tilt_bps") or csum.get("tkan_tilt_p90_bps"))
         if t_bps is not None:
             tilts.append(abs(t_bps))
+            if abs(t_bps) > 0.0:
+                weights_loaded = True
         if _opt_f(csum.get("tkan_inference_p99_us")) is not None:
             inf_us.append(_f(csum.get("tkan_inference_p99_us")))
         if _opt_f(csum.get("tkan_warmup_pct")) is not None:
@@ -403,13 +464,20 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         if lt_ms is not None and lt_ms > 0:
             lifetimes_sec.append(lt_ms / 1000.0)
 
-        cw_sec = _opt_f(cal_c.get("calibration_window_sec") or csum.get("calibration_window_sec"))
+        cw_sec = _opt_f(
+            cal_c.get("calibration_window_sec")
+            or csum.get("calibration_window_sec")
+            or cal_c.get("horizon_sec")
+            or csum.get("horizon_sec")
+        )
         if cw_sec is None:
-            # Derive from sample_count / duration if present (e.g. 299s / 59 = 5s)
-            dur = _opt_f(cal_c.get("sample_duration_sec"))
+            # Derive from duration_sec / sample_count if present
+            dur = _opt_f(cal_c.get("sample_duration_sec") or cal_c.get("duration_sec"))
             cnt = _opt_f(cal_c.get("sample_count"))
             if dur is not None and cnt is not None and cnt > 0:
                 cw_sec = dur / cnt
+            elif dur is not None and dur > 0:
+                cw_sec = dur
         if cw_sec is not None and cw_sec > 0:
             calib_windows_sec.append(cw_sec)
 
@@ -574,7 +642,11 @@ def build_live_reconciliation_bridge_payload(
     offenders.sort(key=lambda r: r["impact_bps"])
 
     return {
-        "window": norm_window,
+        "window": "itd",
+        "requested_window": norm_window,
+        "effective_window": "itd",
+        "window_applied": norm_window == "itd",
+        "window_note": None if norm_window == "itd" else "Cumulative ITD attribution returned; period-bounded bridge requires windowed snapshots.",
         "deploy_epoch": deploy_epoch,
         "strategy_id": "testnet_alo",
         "mode": "testnet",
@@ -631,7 +703,7 @@ def build_doctor_diagnostics_payload(
         for pkey, pos in positions.items():
             if not isinstance(pos, dict):
                 continue
-            nom_apr = _f(pos.get("live_spread_apr_pct"), _f(pos.get("entry_spread_apr_pct")))
+            nom_apr = extract_position_nominal_apr(pos)
             spot_l = max(0.0, _f(pos.get("spot_notional_usd")))
             marg_l = max(0.0, _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd"))))
             ntl = max(0.0, _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("perp_notional_usd") or spot_l))
@@ -825,9 +897,8 @@ def build_doctor_diagnostics_payload(
 
     # 8. ALO_ASYMMETRIC_LEG_DRIFT
     tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
-    net_delta_pct = abs(_f(tn_risk.get("net_delta_pct"), _f(tn_risk.get("net_directional_exposure_pct"))))
-    if net_delta_pct == 0.0 and _f(tn_risk.get("equity_usd")) > 0.0 and _opt_f(tn_risk.get("net_notional_usd")) is not None:
-        net_delta_pct = abs(_f(tn_risk.get("net_notional_usd")) / _f(tn_risk.get("equity_usd")) * 100.0)
+    raw_delta = extract_testnet_net_delta_pct(tn_risk)
+    net_delta_pct = abs(raw_delta) if raw_delta is not None else 0.0
     alo_drift = net_delta_pct > 2.5
     checks.append(
         _make_check(
