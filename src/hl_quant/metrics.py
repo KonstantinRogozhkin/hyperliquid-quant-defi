@@ -1978,4 +1978,64 @@ def render_prometheus_metrics(
     if rpc_p95 is not None:
         b.emit("hl_hyperevm_rpc_latency_p95_ms", rpc_p95, help_text="HyperEVM RPC p95 latency ms")
 
+    # 13f. Doctor Invariants, Capital-Adjusted ROE, Idle Cash, Premature Exits & Gate Pass Rates
+    doc_sum = diag.get("doctor_summary") if isinstance(diag.get("doctor_summary"), dict) else {}
+    if doc_sum:
+        b.emit("hl_doctor_critical_checks_total", doc_sum.get("crit", 0), help_text="Number of CRITICAL invariant checks from /diagnostics/doctor")
+        b.emit("hl_doctor_warning_checks_total", doc_sum.get("warn", 0), help_text="Number of WARNING invariant checks from /diagnostics/doctor")
+
+    for roe_item in diag.get("position_excess_roe_vs_tier0") or []:
+        if isinstance(roe_item, dict) and roe_item.get("strategy") and roe_item.get("coin"):
+            b.emit(
+                "hl_position_excess_roe_vs_tier0_pct",
+                roe_item.get("excess_roe_pct"),
+                help_text="Open carry position ROE on locked capital minus Tier-0 lending benchmark %",
+                labels={"strategy": str(roe_item["strategy"]), "coin": str(roe_item["coin"])},
+            )
+
+    for s_id, idle_u in (diag.get("sleeve_idle_uninvested_cash_usd") or {}).items():
+        b.emit(
+            "hl_sleeve_idle_uninvested_cash_usd",
+            idle_u,
+            help_text="Uninvested 0%-yield cash inside strategy sleeve USD",
+            labels={"strategy": str(s_id)},
+        )
+
+    for s_id, prem_cnt in (diag.get("trade_premature_exits_24h") or {}).items():
+        b.emit(
+            "hl_trade_premature_exits_24h_total",
+            prem_cnt,
+            help_text="Closed trades in last 24h exiting before 25% of fee-payback horizon without stop-loss",
+            labels={"strategy": str(s_id)},
+        )
+
+    mm_dm = diag.get("mm_diagnostics_metrics") if isinstance(diag.get("mm_diagnostics_metrics"), dict) else {}
+    for coin_k, ic_v in (mm_dm.get("tkan_active_ic_by_coin") or {}).items():
+        b.emit("hl_mm_tkan_active_ic", ic_v, help_text="Active T-KAN microprice IC by coin", labels={"coin": str(coin_k)})
+    if mm_dm.get("active_quoting_ratio") is not None:
+        b.emit("hl_mm_active_quoting_ratio", mm_dm.get("active_quoting_ratio"), help_text="Share of MM universe coins actively quoting (not paused)")
+    if mm_dm.get("horizon_to_calib_ratio") is not None:
+        b.emit("hl_mm_horizon_to_calib_ratio", mm_dm.get("horizon_to_calib_ratio"), help_text="Ratio of median quote lifetime to toxicity calibration window")
+
+    if diag.get("autopilot_target_jump_turnover_24h_pct") is not None:
+        b.emit("hl_autopilot_target_jump_turnover_24h_pct", diag.get("autopilot_target_jump_turnover_24h_pct"), help_text="Autopilot 24h rebalance turnover % driven by optimizer target jumps")
+    if diag.get("autopilot_unattributed_pnl_abs_usd") is not None:
+        b.emit("hl_autopilot_unattributed_pnl_abs_usd", diag.get("autopilot_unattributed_pnl_abs_usd"), help_text="Absolute unattributed master vault PnL USD")
+
+    for acct_k, delta_pct in (diag.get("live_unhedged_residual_delta_pct") or {}).items():
+        b.emit(
+            "hl_live_unhedged_residual_delta_pct",
+            delta_pct,
+            help_text="Live account net residual delta % from asymmetric ALO fills",
+            labels={"account": str(acct_k)},
+        )
+
+    for s_id, pr_pct in (diag.get("gate_pass_rate_24h_pct") or {}).items():
+        b.emit(
+            "hl_gate_pass_rate_24h_pct",
+            pr_pct,
+            help_text="Strategy signal gate pass rate % over 24h",
+            labels={"strategy": str(s_id)},
+        )
+
     return b.render()

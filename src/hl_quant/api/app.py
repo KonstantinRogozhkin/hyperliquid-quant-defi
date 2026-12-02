@@ -27,6 +27,13 @@ import pandas as pd
 from pydantic import BaseModel
 
 from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload, is_dry_run_audit_rec
+from hl_quant.hl_diagnostics_doctor import (
+    build_doctor_diagnostics_payload,
+    build_live_reconciliation_bridge_payload,
+    build_mm_diagnostics_payload,
+    canonical_strategy_id,
+    strategy_mode,
+)
 from hl_quant.hl_payback import build_payback_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.hl_telemetry_diagnostics import (
@@ -726,9 +733,64 @@ def create_app(
         )
 
     @app.get("/api/v1/overview")
-    def overview(response: Response) -> dict[str, Any]:
+    def overview(response: Response, include: str | None = None) -> dict[str, Any]:
         _no_store(response)
-        return _build_overview_payload(sanitized=True)
+        full = _build_overview_payload(sanitized=True)
+        doc_flags = _cached_subroute(
+            "overview_health_flags",
+            lambda: build_doctor_diagnostics_payload(
+                resolved_data_root,
+                build_sha=resolved_sha,
+                built_at=resolved_built_at,
+            ),
+        )
+        health_flags = {
+            "overall_status": (doc_flags or {}).get("overall_status", "OK"),
+            "summary": (doc_flags or {}).get("summary", {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}),
+            "active_alerts": [
+                {"check_id": c["check_id"], "status": c["status"], "summary": c["summary"]}
+                for c in ((doc_flags or {}).get("checks") or [])
+                if isinstance(c, dict) and c.get("status") != "OK"
+            ],
+        }
+        inc_raw = str(include or "").strip().lower()
+        if not inc_raw or inc_raw == "all":
+            return {**full, "system_health_flags": health_flags}
+        requested = {part.strip() for part in inc_raw.split(",") if part.strip()}
+        filtered: dict[str, Any] = {
+            "build_info": full.get("build_info"),
+            "system_health_flags": health_flags,
+        }
+        if "summary" in requested:
+            for k in (
+                "generated_at_utc",
+                "autopilot",
+                "hlp_metrics",
+                "spot_perp_paper",
+                "cross_dex_paper",
+                "cex_dex_paper",
+                "hip3_paper",
+                "stat_arb_paper",
+                "boros_paper",
+                "micro_alpha_paper",
+                "paper",
+            ):
+                if k in full:
+                    filtered[k] = full[k]
+        if "anomalies" in requested:
+            for k in ("circuit_breaker", "reconciliation", "testnet_risk"):
+                if k in full:
+                    filtered[k] = full[k]
+        if "scheduler" in requested:
+            for k in ("worker_status", "artifact_freshness"):
+                if k in full:
+                    filtered[k] = full[k]
+        if "payback" in requested and "payback" in full:
+            filtered["payback"] = full["payback"]
+        for extra_k in requested - {"summary", "anomalies", "scheduler", "payback"}:
+            if extra_k in full:
+                filtered[extra_k] = full[extra_k]
+        return filtered
 
     def _cached_subroute(route_key: str, builder: Any) -> Any:
         fp = _artifact_fingerprint(hash(route_key))
@@ -809,9 +871,26 @@ def create_app(
         )
 
     @app.get("/api/v1/analytics")
-    def analytics_risk(response: Response) -> dict[str, Any]:
+    def analytics_risk(
+        response: Response,
+        window: str = "itd",
+        epoch_id: str | None = None,
+    ) -> dict[str, Any]:
         _no_store(response)
-        return _build_analytics_cached(sanitized=True)
+        w_clean = str(window or "itd").strip()[:24]
+        e_clean = (epoch_id or "").strip()[:64] or None
+        if w_clean == "itd" and e_clean is None:
+            return _build_analytics_cached(sanitized=True)
+        return _cached_subroute(
+            f"analytics:{w_clean}:{e_clean or ''}",
+            lambda: build_desk_analytics_payload(
+                resolved_data_root,
+                window=w_clean,
+                build_sha=resolved_sha,
+                built_at=resolved_built_at,
+                epoch_id=e_clean,
+            ),
+        )
 
     @app.get("/api/v1/payback")
     def payback_telemetry(response: Response) -> dict[str, Any]:
@@ -858,14 +937,32 @@ def create_app(
     @app.get("/api/v1/scheduler/status")
     def scheduler_status(response: Response) -> dict[str, Any]:
         _no_store(response)
-        return _cached_subroute(
-            "scheduler_status",
-            lambda: {
+
+        def _build_sched() -> dict[str, Any]:
+            ws = _read_json(resolved_data_root / "hl_worker_status.json")
+            if isinstance(ws, dict) and isinstance(ws.get("jobs"), list):
+                ws = dict(ws)
+                enriched_jobs: list[Any] = []
+                for job in ws["jobs"]:
+                    if isinstance(job, dict):
+                        j_name = str(job.get("name") or "")
+                        enriched_jobs.append(
+                            {
+                                **job,
+                                "strategy_id": canonical_strategy_id(j_name),
+                                "mode": strategy_mode(j_name),
+                            }
+                        )
+                    else:
+                        enriched_jobs.append(job)
+                ws["jobs"] = enriched_jobs
+            return {
                 "build_info": dict(build_payload),
-                "worker_status": _read_json(resolved_data_root / "hl_worker_status.json"),
+                "worker_status": ws,
                 "artifact_freshness": collect_artifact_freshness(resolved_data_root),
-            },
-        )
+            }
+
+        return _cached_subroute("scheduler_status", _build_sched)
 
     @app.get("/api/v1/trades")
     def trades_journal(
@@ -873,16 +970,25 @@ def create_app(
         strategy: str | None = None,
         status: str = "closed",
         limit: int = 100,
+        window: str = "itd",
+        epoch_id: str | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        key = f"trades:{strategy or 'all'}:{status}:{limit}"
+        w_clean = str(window or "itd").strip()[:24]
+        e_clean = (epoch_id or "").strip()[:64] or None
+        s_clean = (strategy or "").strip()[:64] or None
+        key = f"trades:{s_clean or 'all'}:{status[:16]}:{limit}:{w_clean}:{e_clean or ''}"
         return _cached_subroute(
             key,
             lambda: build_trades_payload(
                 resolved_data_root,
-                strategy=strategy,
+                strategy=s_clean,
                 status=status,
                 limit=limit,
+                window=w_clean,
+                build_sha=resolved_sha,
+                built_at=resolved_built_at,
+                epoch_id=e_clean,
             ),
         )
 
@@ -891,21 +997,33 @@ def create_app(
         response: Response,
         window: str = "24h",
         limit: int = 10,
+        epoch_id: str | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        key = f"gates:{window}:{limit}"
+        w_clean = str(window or "24h").strip()[:24]
+        e_clean = (epoch_id or "").strip()[:64] or None
+        key = f"gates:{w_clean}:{limit}:{e_clean or ''}"
         return _cached_subroute(
             key,
             lambda: build_gates_diagnostics_payload(
                 resolved_data_root,
-                window=window,
+                window=w_clean,
                 limit=limit,
+                build_sha=resolved_sha,
+                built_at=resolved_built_at,
+                epoch_id=e_clean,
             ),
         )
 
     @app.get("/api/v1/autopilot/attribution")
-    def autopilot_attribution(response: Response) -> dict[str, Any]:
+    def autopilot_attribution(
+        response: Response,
+        window: str = "itd",
+        epoch_id: str | None = None,
+    ) -> dict[str, Any]:
         _no_store(response)
+        w_clean = str(window or "itd").strip()[:24]
+        e_clean = (epoch_id or "").strip()[:64] or None
 
         def _build() -> dict[str, Any]:
             ov = _build_overview_payload(sanitized=True)
@@ -914,9 +1032,64 @@ def create_app(
                 resolved_data_root,
                 overview=ov,
                 analytics=an,
+                window=w_clean,
+                build_sha=resolved_sha,
+                built_at=resolved_built_at,
+                epoch_id=e_clean,
             )
 
-        return _cached_subroute("autopilot_attribution", _build)
+        return _cached_subroute(f"autopilot_attribution:{w_clean}:{e_clean or ''}", _build)
+
+    @app.get("/api/v1/diagnostics/doctor")
+    def diagnostics_doctor(
+        response: Response,
+        window: str = "24h",
+        epoch_id: str | None = None,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        w_clean = str(window or "24h").strip()[:24]
+        e_clean = (epoch_id or "").strip()[:64] or None
+
+        def _build() -> dict[str, Any]:
+            an = _build_analytics_cached(sanitized=True)
+            return build_doctor_diagnostics_payload(
+                resolved_data_root,
+                window=w_clean,
+                build_sha=resolved_sha,
+                built_at=resolved_built_at,
+                epoch_id=e_clean,
+                analytics=an,
+            )
+
+        return _cached_subroute(f"doctor:{w_clean}:{e_clean or ''}", _build)
+
+    @app.get("/api/v1/live/reconciliation-bridge")
+    def live_reconciliation_bridge(
+        response: Response,
+        window: str = "7d",
+        epoch_id: str | None = None,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        w_clean = str(window or "7d").strip()[:24]
+        e_clean = (epoch_id or "").strip()[:64] or None
+        return _cached_subroute(
+            f"recon_bridge:{w_clean}:{e_clean or ''}",
+            lambda: build_live_reconciliation_bridge_payload(
+                resolved_data_root,
+                window=w_clean,
+                build_sha=resolved_sha,
+                built_at=resolved_built_at,
+                epoch_id=e_clean,
+            ),
+        )
+
+    @app.get("/api/v1/mm/diagnostics")
+    def mm_diagnostics(response: Response) -> dict[str, Any]:
+        _no_store(response)
+        return _cached_subroute(
+            "mm_diagnostics",
+            lambda: build_mm_diagnostics_payload(resolved_data_root),
+        )
 
     @app.get("/api/v1/risk/stress")
     def risk_stress(response: Response) -> dict[str, Any]:
