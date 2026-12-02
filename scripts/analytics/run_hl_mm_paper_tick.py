@@ -246,10 +246,11 @@ def warm_up_tkan_micro_burst(
         if eng._last_tick_ms <= 0:
             continue
         c_sum = dict(summaries.get(coin) or {})
-        c_sum["observed_at_ms"] = int(eng._last_tick_ms)
+        # Persist T-KAN observation clock separately so paper accounting coin_dt_s / last_mid_px stays intact!
+        c_sum["tkan_observed_at_ms"] = int(eng._last_tick_ms)
         c_sum["tkan_state"] = eng.to_dict()
         summaries[coin] = c_sum
-    prev_doc["observed_at_ms"] = now_obs_ms
+    prev_doc["tkan_observed_at_ms"] = now_obs_ms
     prev_doc["summaries"] = summaries
     tmp_path = out_dir / "summary.json.tmp"
     tmp_path.write_text(json.dumps(prev_doc, indent=2), encoding="utf-8")

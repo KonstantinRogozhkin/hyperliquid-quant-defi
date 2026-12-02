@@ -265,3 +265,189 @@ def test_testnet_executor_blocks_crowd_squeeze_above_50pct_apr_and_enforces_5k_d
     assert lim.max_abs_funding_apr_pct == pytest.approx(50.0)
     assert lim.min_entry_top5_depth_usd == pytest.approx(5_000.0)
     assert lim.blocked_coins == ("WLFI",)
+
+
+def test_review_fixes_mm_tkan_clock_micro_alpha_hedge_funding_freshness_and_hip3_subhourly(tmp_path: Path) -> None:
+    """Regression suite covering all 4 PR #97 review findings."""
+    from datetime import datetime, timezone
+    import json
+
+    import httpx
+    import numpy as np
+    import pandas as pd
+
+    from hl_quant import hl_hip3_builder_arb as hip3
+    from hl_quant import hl_hip3_paper as hp
+    from hl_quant import hl_lob_tkan as tkan
+    from hl_quant import hl_micro_alpha_paper as mapaper
+    from hl_quant import hl_mm_avellaneda_stoikov as mm
+    from scripts.analytics import run_hl_mm_paper_tick as mm_cli
+
+    # 1. MM T-KAN warm-up preserves paper accounting observed_at_ms (15m coin_dt_s, not 1s!)
+    rng = np.random.default_rng(11)
+    df = pd.DataFrame(
+        {
+            "imbalance1": rng.uniform(-0.8, 0.8, size=150),
+            "imbalance5": rng.uniform(-0.8, 0.8, size=150),
+            "micro_disp_bps": rng.normal(0.0, 1.0, size=150),
+            "spread_bps": rng.uniform(2.0, 5.0, size=150),
+        }
+    )
+    fc = tkan.TemporalKANSplineForecaster(n_knots=5, lags=(0, 1, 4), max_pred_bps=8.0)
+    x_m, f_names = fc.build_lagged_matrix(df)
+    fc.fit(x_m, 3.0 * df["imbalance1"].to_numpy(), feature_names=f_names)
+    cal_dir = tmp_path / "hl_mm_calibration"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    (cal_dir / "tkan_models.json").write_text(json.dumps({"xyz:ANT": fc.to_dict()}), encoding="utf-8")
+
+    prev_paper_ms = 1_796_000_000_000
+    mm.run_mm_paper_queue_tick(
+        tmp_path,
+        coins=("xyz:ANT",),
+        out_subdir="hl_mm_paper_queue",
+        snapshots={"xyz:ANT": ([(99.99, 50.0)], [(100.01, 50.0)])},
+        params=mm.ASParams.retargeted_hip3_growth(),
+        now_ms=prev_paper_ms,
+    )
+    step_c = {"k": 0}
+
+    def _l2_handler(req: httpx.Request) -> httpx.Response:
+        step_c["k"] += 1
+        k = step_c["k"]
+        obs = prev_paper_ms + 893_000 + (k * 250 if k < 6 else 6_500)
+        return httpx.Response(
+            200,
+            json={
+                "time": obs,
+                "levels": [[{"px": "100.01", "sz": "120.0"}], [{"px": "100.03", "sz": "40.0"}]],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(_l2_handler)) as client:
+        mm_cli.warm_up_tkan_micro_burst(tmp_path, client, coins=("xyz:ANT",), steps=6, step_sleep_s=0.0)
+        doc_after_warmup = json.loads((tmp_path / "hl_mm_paper_queue" / "summary.json").read_text(encoding="utf-8"))
+        # Paper accounting clock MUST remain at prev_paper_ms (15m earlier), NOT overwritten by warm-up!
+        assert doc_after_warmup["observed_at_ms"] == prev_paper_ms
+        assert doc_after_warmup["summaries"]["xyz:ANT"]["observed_at_ms"] == prev_paper_ms
+        assert doc_after_warmup["summaries"]["xyz:ANT"]["tkan_observed_at_ms"] > prev_paper_ms
+
+    # 2 & 4. Micro-Alpha: accrues signed funding on BTC beta-hedge leg AND blocks stale snapshot when only marks exist
+    ma_cfg = mapaper.MicroAlphaPaperConfig(
+        settlement_min_capture_1m_bps=5.0,
+        settlement_min_capture_5m_bps=5.0,
+        settlement_max_hold_minutes=8.0,
+        settlement_post_hour_max_minutes=5.0,
+        min_tick_interval_ms=60_000,
+        enforce_settlement_entry_window=True,
+        settlement_beta_hedge=True,
+        max_funding_age_minutes=75.0,
+    )
+    t_1158 = int(datetime(2026, 12, 2, 11, 58, tzinfo=timezone.utc).timestamp() * 1000)
+    snap_ma = {
+        "observed_at_ms": t_1158 - 15 * 60_000,
+        "clusters": [],
+        "funding_micro": [
+            {
+                "coin": "PENDLE",
+                "open_interest_usd": 35_000_000.0,
+                "mark_px": 5.0,
+                "funding_hourly_bps": 8.0,
+                "receiver_side": "short",
+                "net_capture_1m_bps": 14.0,
+                "net_capture_5m_bps": 15.0,
+                "beta_btc": 1.0,
+            },
+            {
+                "coin": "BTC",
+                "open_interest_usd": 500_000_000.0,
+                "mark_px": 90_000.0,
+                "funding_hourly_bps": 2.0,  # Long BTC hedge PAYS +2.0 bps ($0.80 on $4,000)!
+                "receiver_side": "short",
+                "net_capture_1m_bps": 1.0,
+                "net_capture_5m_bps": 1.0,
+            },
+        ],
+    }
+    ma_dir = tmp_path / "ma_rev"
+    mapaper.run_micro_alpha_paper_tick(
+        state_dir=ma_dir,
+        cfg=ma_cfg,
+        now_ms=t_1158,
+        snapshot=snap_ma,
+        live_marks={"PENDLE": 5.0, "BTC": 90_000.0},
+    )
+    t_1203 = int(datetime(2026, 12, 2, 12, 3, tzinfo=timezone.utc).timestamp() * 1000)
+    r_ma_close = mapaper.run_micro_alpha_paper_tick(
+        state_dir=ma_dir,
+        cfg=ma_cfg,
+        now_ms=t_1203,
+        snapshot=snap_ma,
+        live_marks={"PENDLE": 5.0, "BTC": 90_000.0},
+    )
+    tr_close = [t for t in r_ma_close["trades"] if t["action"] == "SETTLEMENT_CLOSE"][0]
+    # Primary short PENDLE receives +8 bps ($3.20), long BTC hedge pays -2 bps (-$0.80), exit fees = -$1.20 -> +$1.20!
+    assert tr_close["net_pnl_usd"] == pytest.approx(1.20, abs=0.02)
+
+    # Next hour at 13:58 UTC (snapshot is now 135m > 75m old!): marks-only MUST NOT reopen stale signal!
+    t_1358 = int(datetime(2026, 12, 2, 13, 58, tzinfo=timezone.utc).timestamp() * 1000)
+    r_stale = mapaper.run_micro_alpha_paper_tick(
+        state_dir=ma_dir,
+        cfg=ma_cfg,
+        now_ms=t_1358,
+        snapshot=snap_ma,
+        live_marks={"PENDLE": 5.0, "BTC": 90_000.0},
+    )
+    assert r_stale["state"]["settlement_positions"] == {}
+
+    # When live funding is refreshed via metaAndAssetCtxs (e.g. PENDLE +8.0 bps, BTC +1.0 bps), reopening succeeds!
+    t_1458 = int(datetime(2026, 12, 2, 14, 58, tzinfo=timezone.utc).timestamp() * 1000)
+    r_refreshed = mapaper.run_micro_alpha_paper_tick(
+        state_dir=ma_dir,
+        cfg=ma_cfg,
+        now_ms=t_1458,
+        snapshot=snap_ma,
+        live_marks={"PENDLE": 5.0, "BTC": 90_000.0},
+        live_funding_hourly_bps={"PENDLE": 8.0, "BTC": 1.0},
+    )
+    assert "PENDLE" in r_refreshed["state"]["settlement_positions"]
+
+    # 3. HIP-3 sub-hourly checks (:12, :24, :42, :54) accumulate actual elapsed fraction of an hour, not 1.0h per check!
+    t_h0 = 1_764_601_200_000
+    h_dir = tmp_path / "hip3_sub"
+    books = {"xyz:NVDA": ([(139.99, 500.0)], [(140.01, 500.0)]), "io:NVDA": ([(139.99, 500.0)], [(140.01, 500.0)])}
+
+    def _mk_hip3(short_apr: float) -> list[hip3.Hip3BuilderMarket]:
+        return [
+            hip3.Hip3BuilderMarket("xyz", "TradeXYZ", "xyz:NVDA", "NVDA", 140.0, 140.0, 0.0, short_apr / 876_000.0, short_apr, 8e6, 5e6, False, 20, growth_mode=True),
+            hip3.Hip3BuilderMarket("io", "IO", "io:NVDA", "NVDA", 140.0, 140.0, 0.0, 0.0, 0.0, 8e6, 5e6, False, 20, growth_mode=True),
+        ]
+
+    h_cfg = hp.Hip3PaperConfig(
+        entry_apr_pct=20.0,
+        exit_apr_pct=-12.0,
+        min_clean_streak=1,
+        use_ewma_entry_gate=False,
+        enable_two_tier_exit_hysteresis=True,
+        hysteresis_min_neg_hours=5,
+        exit_confirm_ticks=3,
+        min_negative_exit_ticks=3,
+        min_streak_spacing_hours=1.0,
+        min_tick_interval_ms=600_000,
+        block_off_hours_entries=False,
+        defer_off_hours_soft_exits=False,
+    )
+    hp.run_hip3_paper_tick(None, state_dir=h_dir, cfg=h_cfg, now_ms=t_h0, markets=_mk_hip3(35.0), book_fetcher=lambda s: books[s])
+    # Run 4 sub-hourly negative checks across only 60 real minutes (+15m, +30m, +45m, +60m):
+    # neg_carry_streak_hours MUST be ~1.0h (NOT 4.0h-5.0h!) and position MUST remain open!
+    for m_off, ex_only in ((15, True), (30, False), (45, True), (60, False)):
+        r_sub = hp.run_hip3_paper_tick(
+            None,
+            state_dir=h_dir,
+            cfg=h_cfg,
+            now_ms=t_h0 + m_off * 60_000,
+            markets=_mk_hip3(-15.0),
+            book_fetcher=lambda s: books[s],
+            exit_only=ex_only,
+        )
+    assert "NVDA" in r_sub["state"]["positions"]
+    assert r_sub["state"]["positions"]["NVDA"]["neg_carry_streak_hours"] == pytest.approx(1.0, abs=0.05)

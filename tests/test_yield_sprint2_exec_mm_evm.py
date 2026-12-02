@@ -374,7 +374,8 @@ def test_mm_cex_fallback_chain_hip3_lead_and_tkan_micro_burst(tmp_path: Path) ->
         assert warmed == 6
 
         summary_doc = json.loads((tmp_path / "hl_mm_paper_queue" / "summary.json").read_text(encoding="utf-8"))
-        tick_ms = int(summary_doc["observed_at_ms"]) + 1_000
+        assert "observed_at_ms" not in summary_doc
+        tick_ms = int(summary_doc["tkan_observed_at_ms"]) + 1_000
         res = mm.run_mm_paper_queue_tick(
             tmp_path,
             client=client,
