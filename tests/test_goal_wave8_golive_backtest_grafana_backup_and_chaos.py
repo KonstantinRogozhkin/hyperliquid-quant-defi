@@ -187,6 +187,7 @@ def test_chaos_proxy_depeg_funding_shock_and_api_outage(tmp_path: Path):
         starting_capital_usd=100_000.0,
         min_clean_streak=1,
         require_hlp_hurdle=False,
+        require_capital_adjusted_hurdle=False,
         max_proxy_basis_bps=40.0,
     )
 

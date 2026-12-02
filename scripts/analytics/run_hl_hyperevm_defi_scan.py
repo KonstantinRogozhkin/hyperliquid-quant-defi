@@ -54,7 +54,11 @@ def main(
         None,
         min=10.0,
         max=10_000.0,
-        help="Skip V3 spot-arb quoter loops when RPC latency exceeds this threshold (ms; default: HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS or 300.0)",
+        help="Skip V3 spot-arb quoter loops when RPC latency exceeds this threshold (ms; default: HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS or 100.0)",
+    ),
+    rpc_url: str | None = typer.Option(
+        None,
+        help="Primary/dedicated HyperEVM JSON-RPC URL (default: HL_HYPEREVM_RPC_URL or public RPC)",
     ),
     rpc_urls: str | None = typer.Option(
         None,
@@ -64,6 +68,7 @@ def main(
 ) -> None:
     _load_dotenv(ROOT / ".env")
     snap = defi.run_hyperevm_defi_scan(
+        rpc_url=rpc_url,
         max_spot_arb_rpc_latency_ms=max_spot_arb_rpc_latency_ms,
         candidate_urls=rpc_urls,
     )

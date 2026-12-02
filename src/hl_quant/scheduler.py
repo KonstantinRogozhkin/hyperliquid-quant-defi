@@ -309,11 +309,11 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _mm_calibration_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_mm_calibration.py"),
             "--coins",
-            os.environ.get("HL_MM_CALIBRATION_COINS", "BTC,ETH,SOL,HYPE"),
+            os.environ.get("HL_MM_CALIBRATION_COINS", "AUTO"),
             "--duration-sec",
             # >= 300s: 45s gave ~9 independent 5s windows per side, too few for a stable kappa fit.
             os.environ.get("HL_MM_CALIBRATION_SEC", "300"),
@@ -322,6 +322,11 @@ def build_job_specs() -> list[JobSpec]:
             "--capture-dir",
             str(data_dir / "paper/hl_mm_calibration"),
         ]
+        if _env_flag("HL_MM_HIP3_GROWTH_MODE", True):
+            cmd.append("--hip3-growth-mode")
+        else:
+            cmd.append("--no-hip3-growth-mode")
+        return cmd
 
     def _settlement_study_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         out_dir = data_dir / "paper/hl_funding_settlement_study"
@@ -391,8 +396,10 @@ def build_job_specs() -> list[JobSpec]:
         mm_coins = os.environ.get("HL_MM_COINS", "").strip()
         if mm_coins:
             cmd.extend(["--coins", mm_coins])
-        if _env_flag("HL_MM_HIP3_GROWTH_MODE", False):
+        if _env_flag("HL_MM_HIP3_GROWTH_MODE", True):
             cmd.append("--hip3-growth-mode")
+        else:
+            cmd.append("--no-hip3-growth-mode")
         return cmd
 
     def _boros_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

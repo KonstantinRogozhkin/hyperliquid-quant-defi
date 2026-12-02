@@ -114,8 +114,8 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 @app.command()
 def main(
-    coin: str = typer.Option("ETH", help="Single cross-margin Testnet asset to market-make"),
-    coins: str | None = typer.Option(None, help="Multi-coin comma list (e.g. BTC,ETH,SOL) for beta-neutral MM"),
+    coin: str = typer.Option("PENDLE", help="Single cross-margin Testnet asset to market-make (mid-liq alt)"),
+    coins: str | None = typer.Option(None, help="Multi-coin comma list (e.g. PENDLE,ENA,WIF) for beta-neutral MM"),
     execute_testnet: bool = typer.Option(False, help="Submit real ALO MM quotes to Hyperliquid Testnet"),
     use_ws: bool = typer.Option(True, "--ws/--rest", help="Use sub-second WebSocket stream vs REST polling"),
     duration_sec: float = typer.Option(30.0, help="Quoting session duration in seconds"),
@@ -130,6 +130,18 @@ def main(
     max_inventory_usd: float = typer.Option(100.0, help="Hard per-coin inventory limit in USD"),
     min_half_spread_bps: float = typer.Option(2.5, help="Floor on half-spread in bps (>= maker fee + edge)"),
     requote_threshold_bps: float = typer.Option(1.0, help="Price move threshold in bps before modify/replace"),
+    hip3_growth_mode: bool = typer.Option(
+        True,
+        "--hip3-growth-mode/--no-hip3-growth-mode",
+        envvar="HL_MM_HIP3_GROWTH_MODE",
+        help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier",
+    ),
+    min_book_spread_bps: float = typer.Option(
+        5.0,
+        "--min-book-spread-bps",
+        envvar="HL_MM_MIN_BOOK_SPREAD_BPS",
+        help="Minimum L2 book spread in bps to quote (0 disables)",
+    ),
     replay_l2: Path | None = typer.Option(None, help="Optional local L2 parquet file for offline replay"),
     benchmark_latency: bool = typer.Option(False, help="Run 5,000-tick hot-path tick-to-quote latency benchmark and exit"),
     output_dir: Path = typer.Option(ROOT / "data/paper/hl_mm_testnet", help="Directory for MM session artifacts"),
@@ -148,6 +160,8 @@ def main(
         max_inventory_usd=max_inventory_usd,
         min_half_spread_bps=min_half_spread_bps,
         requote_threshold_bps=requote_threshold_bps,
+        hip3_growth_mode=hip3_growth_mode,
+        min_book_spread_bps=max(0.0, float(min_book_spread_bps)),
     )
     coin_list = [c.strip() for c in coins.split(",") if c.strip()] if coins else [coin]
 

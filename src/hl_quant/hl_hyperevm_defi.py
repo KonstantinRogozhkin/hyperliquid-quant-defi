@@ -27,10 +27,14 @@ import math
 import os
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 HYPEREVM_RPC_URL = "https://rpc.hyperliquid.xyz/evm"
+DEFAULT_MAX_SPOT_ARB_RPC_LATENCY_MS = 100.0
+DEFAULT_RPC_PROBE_TIMEOUT_S = 1.5
+DEFAULT_RPC_TIMEOUT_S = 5.0
 HYPERCORE_INFO_URL = "https://api.hyperliquid.xyz/info"
 HLP_VAULT_ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
 
@@ -291,8 +295,36 @@ def compute_v3_virtual_depth_and_slippage(
     return round(v_depth_usd, 2), impacts
 
 
-def rpc_call(client: httpx.Client, method: str, params: list[Any], *, rpc_url: str = HYPEREVM_RPC_URL) -> Any:
-    resp = client.post(rpc_url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+def _validate_rpc_url(url: str) -> str:
+    cleaned = str(url or "").strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Invalid HyperEVM RPC URL: {url!r}")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"HyperEVM RPC URL must use http(s):// with a valid host: {url!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("HyperEVM RPC URL must not contain embedded userinfo credentials")
+    return cleaned
+
+
+def default_hyperevm_rpc_url() -> str:
+    raw = os.getenv("HL_HYPEREVM_RPC_URL", "").strip()
+    return _validate_rpc_url(raw or HYPEREVM_RPC_URL)
+
+
+def rpc_call(
+    client: httpx.Client,
+    method: str,
+    params: list[Any],
+    *,
+    rpc_url: str = HYPEREVM_RPC_URL,
+    timeout: float | None = None,
+) -> Any:
+    rpc_url = _validate_rpc_url(rpc_url)
+    kwargs: dict[str, Any] = {"json": {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}}
+    if timeout is not None:
+        kwargs["timeout"] = float(timeout)
+    resp = client.post(rpc_url, **kwargs)
     resp.raise_for_status()
     payload = resp.json() or {}
     if "error" in payload and payload["error"]:
@@ -301,13 +333,16 @@ def rpc_call(client: httpx.Client, method: str, params: list[Any], *, rpc_url: s
 
 
 def _parse_rpc_urls(raw: Iterable[str] | str | None, primary_url: str) -> list[str]:
-    """Build deduplicated list of non-empty RPC URLs, always including ``primary_url``."""
+    """Build deduplicated list of valid HTTP(S) RPC URLs, always including ``primary_url``."""
     items = raw.split(",") if isinstance(raw, str) else list(raw or ())
     urls: list[str] = []
     seen: set[str] = set()
     for candidate in [*items, primary_url]:
-        url = str(candidate).strip()
-        if url and url not in seen:
+        raw_url = str(candidate).strip()
+        if not raw_url:
+            continue
+        url = _validate_rpc_url(raw_url)
+        if url not in seen:
             seen.add(url)
             urls.append(url)
     return urls
@@ -328,20 +363,24 @@ def resolve_hyperevm_rpc_url(
     client: httpx.Client,
     primary_url: str = HYPEREVM_RPC_URL,
     candidate_urls: Iterable[str] | str | None = None,
+    *,
+    probe_timeout_s: float = DEFAULT_RPC_PROBE_TIMEOUT_S,
 ) -> tuple[str, float]:
     """Probe ``eth_blockNumber`` across unique RPC URLs and return ``(best_url, best_latency_ms)``.
 
     When ``candidate_urls`` is ``None``, reads comma-separated ``HL_HYPEREVM_RPC_URLS`` from the
     environment and races them alongside ``primary_url``.
     """
+    eff_primary = _validate_rpc_url(primary_url)
+    eff_timeout = max(0.1, float(probe_timeout_s)) if math.isfinite(probe_timeout_s) else DEFAULT_RPC_PROBE_TIMEOUT_S
     raw_candidates = os.getenv("HL_HYPEREVM_RPC_URLS", "") if candidate_urls is None else candidate_urls
-    urls = _parse_rpc_urls(raw_candidates, primary_url)
-    best_url = primary_url
+    urls = _parse_rpc_urls(raw_candidates, eff_primary)
+    best_url = eff_primary
     best_latency_ms = float("inf")
     for url in urls:
         t0 = time.perf_counter()
         try:
-            block_hex = rpc_call(client, "eth_blockNumber", [], rpc_url=url)
+            block_hex = rpc_call(client, "eth_blockNumber", [], rpc_url=url, timeout=eff_timeout)
             if not block_hex:
                 continue
             int(str(block_hex), 16)
@@ -385,11 +424,11 @@ def fetch_stable_peg_usdt0_per_usdc(
 
 
 def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM_RPC_URL) -> HyperEVMChainHealth:
-    t0 = datetime.now(tz=timezone.utc).timestamp()
     chain_hex = rpc_call(client, "eth_chainId", [], rpc_url=rpc_url)
+    t0 = time.perf_counter()
     block_hex = rpc_call(client, "eth_blockNumber", [], rpc_url=rpc_url)
+    dt_ms = (time.perf_counter() - t0) * 1000.0
     gas_hex = rpc_call(client, "eth_gasPrice", [], rpc_url=rpc_url)
-    dt_ms = (datetime.now(tz=timezone.utc).timestamp() - t0) * 1000.0
 
     l1_block = 0
     try:
@@ -513,6 +552,8 @@ def read_v3_pool_price(client: httpx.Client, pool: PoolSpec, *, rpc_url: str = H
 
 
 def _f(v: object, default: float = 0.0) -> float:
+    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
     try:
         x = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -856,23 +897,35 @@ def extract_extreme_funding_markets(perps: dict[str, dict[str, Any]], *, min_oi_
 def run_hyperevm_defi_scan(
     client: httpx.Client | None = None,
     *,
-    rpc_url: str = HYPEREVM_RPC_URL,
+    rpc_url: str | None = None,
     info_url: str = HYPERCORE_INFO_URL,
     max_spot_arb_rpc_latency_ms: float | None = None,
     candidate_urls: Iterable[str] | str | None = None,
+    probe_timeout_s: float | None = None,
 ) -> HyperEVMDefiSnapshot:
-    owns = client is None
-    http = client or httpx.Client(timeout=20.0)
+    eff_primary = _validate_rpc_url((rpc_url or "").strip() or default_hyperevm_rpc_url())
+    eff_probe_timeout = (
+        float(probe_timeout_s)
+        if probe_timeout_s is not None
+        else _env_float("HL_HYPEREVM_RPC_PROBE_TIMEOUT_S", DEFAULT_RPC_PROBE_TIMEOUT_S)
+    )
     eff_max_latency_ms = (
         float(max_spot_arb_rpc_latency_ms)
         if max_spot_arb_rpc_latency_ms is not None
-        else _env_float("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", 300.0)
+        else _env_float("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", DEFAULT_MAX_SPOT_ARB_RPC_LATENCY_MS)
     )
+    owns = client is None
+    http = client or httpx.Client(timeout=DEFAULT_RPC_TIMEOUT_S)
     try:
         if candidate_urls is not None or os.getenv("HL_HYPEREVM_RPC_URLS", "").strip():
-            selected_rpc_url, _ = resolve_hyperevm_rpc_url(http, primary_url=rpc_url, candidate_urls=candidate_urls)
+            selected_rpc_url, _ = resolve_hyperevm_rpc_url(
+                http,
+                primary_url=eff_primary,
+                candidate_urls=candidate_urls,
+                probe_timeout_s=eff_probe_timeout,
+            )
         else:
-            selected_rpc_url = rpc_url
+            selected_rpc_url = eff_primary
         chain = fetch_hyperevm_chain_health(http, rpc_url=selected_rpc_url)
         perps, spots = fetch_hypercore_markets(http, info_url=info_url)
         l1_oracles = fetch_hyperevm_l1_read_precompiles(http, perps, rpc_url=selected_rpc_url)

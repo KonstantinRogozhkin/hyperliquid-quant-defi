@@ -221,6 +221,7 @@ def test_cross_dex_ewma_hysteresis_negative_exit_and_opportunity_switch(tmp_path
         min_persistence_ticks=2,
         max_breakeven_hours=48.0,
         min_hold_hours_before_soft_exit=0.0,
+        require_cost_or_ewma_for_soft_exit=False,
         ewma_alpha=0.35,
     )
     with httpx.Client() as client:
@@ -370,7 +371,7 @@ def test_cex_dex_8h_settlement_clock_and_exit_only(tmp_path: Path):
         state_dir=tmp_path / "cex",
         cfg=cfg,
         now_ms=t_far,
-        hl_quotes={"BTC": _q("hyperliquid", "BTC", 100.0, 40.0)},
+        hl_quotes={"BTC": _q("hyperliquid", "BTC", 100.0, 85.0)},
         cex_quotes_by_venue={"okx": {"BTC": _q("okx", "BTC", 100.0, 0.0)}},
         book_fetcher=fake_book,
     )
@@ -381,7 +382,7 @@ def test_cex_dex_8h_settlement_clock_and_exit_only(tmp_path: Path):
         state_dir=tmp_path / "cex",
         cfg=cfg,
         now_ms=t_ok,
-        hl_quotes={"BTC": _q("hyperliquid", "BTC", 100.0, 40.0)},
+        hl_quotes={"BTC": _q("hyperliquid", "BTC", 100.0, 85.0)},
         cex_quotes_by_venue={"okx": {"BTC": _q("okx", "BTC", 100.0, 0.0)}},
         book_fetcher=fake_book,
         exit_only=True,
@@ -393,7 +394,7 @@ def test_cex_dex_8h_settlement_clock_and_exit_only(tmp_path: Path):
         state_dir=tmp_path / "cex",
         cfg=cfg,
         now_ms=t_ok + 3_600_000,
-        hl_quotes={"BTC": _q("hyperliquid", "BTC", 100.0, 40.0)},
+        hl_quotes={"BTC": _q("hyperliquid", "BTC", 100.0, 85.0)},
         cex_quotes_by_venue={"okx": {"BTC": _q("okx", "BTC", 100.0, 0.0)}},
         book_fetcher=fake_book,
     )

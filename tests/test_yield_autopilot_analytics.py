@@ -70,7 +70,7 @@ def _seed_basic_sleeves(data_root: Path, *, sp_apr: float = 12.0, cd_apr: float 
 
 def test_cli_runner_production_defaults() -> None:
     sig = inspect.signature(cli_runner.main)
-    assert sig.parameters["target_weight_ewma_alpha"].default.default == 0.35
+    assert sig.parameters["target_weight_ewma_alpha"].default.default == 0.2
     assert sig.parameters["min_rebalance_gain_to_cost_ratio"].default.default == 3.0
     assert sig.parameters["max_hlp_reserve_weight"].default.default == 0.20
     assert sig.parameters["max_yield_stack_weight"].default.default == 0.18

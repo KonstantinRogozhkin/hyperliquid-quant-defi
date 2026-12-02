@@ -44,6 +44,60 @@ class MetamodelSleeve:
     weight: float
 
 
+def _f(v: object, default: float = 0.0) -> float:
+    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
+def _opt_f(v: object) -> float | None:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return None
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _int_safe(v: object, default: int = 0) -> int:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
+    if isinstance(v, int):
+        return v
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(x):
+        return default
+    try:
+        return int(x)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _opt_int_safe(v: object) -> int | None:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return None
+    if isinstance(v, int):
+        return v
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x):
+        return None
+    try:
+        return int(x)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def default_frozen_metamodel() -> list[MetamodelSleeve]:
     """Frozen Dev-only ``shrinkage_sharpe`` metamodel after the ``best_cex`` venue-switch cost fix.
 
@@ -304,17 +358,130 @@ def _cex_legs(pos: dict[str, Any]) -> dict[str, float]:
     """CEX legs of a stored position; states written before per-venue legs keep one leg."""
     legs = pos.get("cex_legs")
     if isinstance(legs, dict):
-        return {str(v): float(w) for v, w in legs.items()}
-    cw = float(pos.get("cex_weight", 0.0))
+        return {str(v): _f(w, 0.0) for v, w in legs.items()}
+    cw = _f(pos.get("cex_weight"), 0.0)
     return {str(pos.get("cex_venue") or "bybit"): cw} if abs(cw) > 1e-9 else {}
 
 
 def _last_cex_prices(pos: dict[str, Any]) -> dict[str, float]:
     prices = pos.get("last_cex_px_by_venue")
     if isinstance(prices, dict):
-        return {str(v): float(px) for v, px in prices.items()}
-    px = float(pos.get("last_cex_px", 0.0) or 0.0)
+        return {str(v): _f(px, 0.0) for v, px in prices.items()}
+    px = _f(pos.get("last_cex_px"), 0.0)
     return {str(pos.get("cex_venue") or "bybit"): px} if px > 0 else {}
+
+
+def _sanitize_paper_position(raw_pos: dict[str, Any]) -> dict[str, Any]:
+    pos = dict(raw_pos)
+    pos["hl_weight"] = _f(pos.get("hl_weight"), 0.0)
+    raw_legs = pos.get("cex_legs")
+    if isinstance(raw_legs, dict):
+        clean_legs = {str(v): _f(w, 0.0) for v, w in raw_legs.items()}
+        pos["cex_legs"] = clean_legs
+        pos["cex_weight"] = _f(pos.get("cex_weight"), sum(clean_legs.values()))
+    else:
+        if "cex_legs" in pos:
+            pos["cex_legs"] = {}
+        pos["cex_weight"] = _f(pos.get("cex_weight"), 0.0)
+    pos["cex_venue"] = str(pos.get("cex_venue") or "")
+    if "hl_qty" in pos:
+        pos["hl_qty"] = _opt_f(pos.get("hl_qty"))
+    if "cex_qty_by_venue" in pos:
+        raw_cqty = pos.get("cex_qty_by_venue")
+        pos["cex_qty_by_venue"] = (
+            {str(v): _opt_f(q) for v, q in raw_cqty.items()}
+            if isinstance(raw_cqty, dict)
+            else {}
+        )
+    if "last_hl_px" in pos:
+        pos["last_hl_px"] = max(0.0, _f(pos.get("last_hl_px"), 0.0))
+    if "last_cex_px_by_venue" in pos:
+        raw_cpx = pos.get("last_cex_px_by_venue")
+        pos["last_cex_px_by_venue"] = (
+            {str(v): max(0.0, _f(px, 0.0)) for v, px in raw_cpx.items()}
+            if isinstance(raw_cpx, dict)
+            else {}
+        )
+    if "last_cex_px" in pos:
+        pos["last_cex_px"] = _opt_f(pos.get("last_cex_px"))
+    if "l2_spread_bps" in pos:
+        pos["l2_spread_bps"] = _opt_f(pos.get("l2_spread_bps"))
+    pos["cum_pnl_usd"] = _f(pos.get("cum_pnl_usd"), 0.0)
+    for k, v in list(pos.items()):
+        if isinstance(v, float) and not math.isfinite(v):
+            pos[k] = 0.0
+    return pos
+
+
+def _load_or_init_paper_state(state_path: Path, starting_capital_usd: float) -> dict[str, Any]:
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            state = None
+        if isinstance(state, dict):
+            start_cap = _f(state.get("starting_capital_usd"), starting_capital_usd)
+            if start_cap <= 0.0:
+                start_cap = starting_capital_usd
+            state["starting_capital_usd"] = start_cap
+            state["equity_usd"] = _f(state.get("equity_usd"), start_cap)
+            state["last_tick_hour_ms"] = _opt_int_safe(state.get("last_tick_hour_ms"))
+            state["last_clamped_tick_hour_ms"] = _opt_int_safe(state.get("last_clamped_tick_hour_ms"))
+            state["tick_count"] = max(0, _int_safe(state.get("tick_count"), 0))
+            state["nav_guard_triggers"] = max(0, _int_safe(state.get("nav_guard_triggers"), 0))
+            state["nav_guard_triggered"] = bool(state.get("nav_guard_triggered", False))
+            state["nav_guard_reason"] = str(state.get("nav_guard_reason") or "")
+            state["nav_guard_pending_tick_hour_ms"] = _opt_int_safe(state.get("nav_guard_pending_tick_hour_ms"))
+            state["nav_guard_pending_ret_pct"] = _opt_f(state.get("nav_guard_pending_ret_pct"))
+            for cum_k in ("cum_funding_usd", "cum_price_pnl_usd", "cum_costs_usd"):
+                if cum_k in state:
+                    state[cum_k] = _f(state.get(cum_k), 0.0)
+            raw_positions = state.get("positions")
+            if isinstance(raw_positions, dict):
+                state["positions"] = {
+                    str(c): _sanitize_paper_position(p)
+                    for c, p in raw_positions.items()
+                    if isinstance(p, dict)
+                }
+            else:
+                state["positions"] = {}
+            raw_stale = state.get("stale_excluded_coins")
+            state["stale_excluded_coins"] = (
+                [str(c) for c in raw_stale] if isinstance(raw_stale, list) else []
+            )
+            raw_forced = state.get("last_forced_stale_exits")
+            state["last_forced_stale_exits"] = (
+                [str(c) for c in raw_forced] if isinstance(raw_forced, list) else []
+            )
+            raw_sleeve_hl = state.get("sleeve_hl_weights")
+            if isinstance(raw_sleeve_hl, dict):
+                state["sleeve_hl_weights"] = {
+                    str(k): {
+                        str(c): _f(w, 0.0)
+                        for c, w in v.items()
+                        if _opt_f(w) is not None
+                    }
+                    for k, v in raw_sleeve_hl.items()
+                    if isinstance(v, dict)
+                }
+            else:
+                state["sleeve_hl_weights"] = {}
+            for k, v in list(state.items()):
+                if isinstance(v, float) and not math.isfinite(v):
+                    state[k] = 0.0
+            return state
+    return {
+        "starting_capital_usd": starting_capital_usd,
+        "equity_usd": starting_capital_usd,
+        "last_tick_hour_ms": None,
+        "positions": {},
+        "tick_count": 0,
+        "nav_guard_triggers": 0,
+        "nav_guard_triggered": False,
+        "cum_funding_usd": 0.0,
+        "cum_price_pnl_usd": 0.0,
+        "cum_costs_usd": 0.0,
+    }
 
 
 def _last_known(df: pd.DataFrame, coin: str, tick_hour_ms: int) -> float:
@@ -385,44 +552,30 @@ def run_paper_tick(
     trades_path = state_dir / "trades.parquet"
 
     active_sleeves = sleeves if sleeves is not None else default_frozen_metamodel()
-    tick_hour_ms = int(market.hours[-1])
+    tick_hour_ms = _int_safe(market.hours[-1], 0)
 
-    if state_path.exists():
-        state = json.loads(state_path.read_text())
-    else:
-        state = {
-            "starting_capital_usd": starting_capital_usd,
-            "equity_usd": starting_capital_usd,
-            "last_tick_hour_ms": None,
-            "positions": {},
-            "tick_count": 0,
-            "nav_guard_triggers": 0,
-            "nav_guard_triggered": False,
-            "cum_funding_usd": 0.0,
-            "cum_price_pnl_usd": 0.0,
-            "cum_costs_usd": 0.0,
-        }
+    state = _load_or_init_paper_state(state_path, starting_capital_usd)
 
-    prev_hour_ms = state.get("last_tick_hour_ms")
-    if prev_hour_ms is not None and int(prev_hour_ms) >= tick_hour_ms:
-        return {"status": "duplicate_hour_skipped", "tick_hour_ms": tick_hour_ms, "equity_usd": state["equity_usd"]}
+    prev_hour_ms = _opt_int_safe(state.get("last_tick_hour_ms"))
+    if prev_hour_ms is not None and prev_hour_ms >= tick_hour_ms:
+        return {"status": "duplicate_hour_skipped", "tick_hour_ms": tick_hour_ms, "equity_usd": _f(state.get("equity_usd"), starting_capital_usd)}
 
-    last_clamped_hour_raw = state.get("last_clamped_tick_hour_ms")
+    last_clamped_hour_raw = _opt_int_safe(state.get("last_clamped_tick_hour_ms"))
     if (
         last_clamped_hour_raw is not None
-        and int(last_clamped_hour_raw) == tick_hour_ms
+        and last_clamped_hour_raw == tick_hour_ms
         and state.get("nav_guard_pending_tick_hour_ms") is not None
     ):
-        prev_pos_cl = state.get("positions", {}) or {}
-        gross_hl_cl = sum(abs(float(p.get("hl_weight", 0.0))) for p in prev_pos_cl.values())
-        gross_cex_cl = sum(sum(abs(float(w)) for w in _cex_legs(p).values()) for p in prev_pos_cl.values())
-        net_beta_cl = sum(float(p.get("hl_weight", 0.0)) + float(p.get("cex_weight", 0.0)) for p in prev_pos_cl.values())
+        prev_pos_cl = state.get("positions") if isinstance(state.get("positions"), dict) else {}
+        gross_hl_cl = sum(abs(_f(p.get("hl_weight"), 0.0)) for p in prev_pos_cl.values() if isinstance(p, dict))
+        gross_cex_cl = sum(sum(abs(_f(w, 0.0)) for w in _cex_legs(p).values()) for p in prev_pos_cl.values() if isinstance(p, dict))
+        net_beta_cl = sum(_f(p.get("hl_weight"), 0.0) + _f(p.get("cex_weight"), 0.0) for p in prev_pos_cl.values() if isinstance(p, dict))
         med_l2_cl = float(np.median([q.spread_bps for q in quotes.values()])) if quotes else np.nan
         return {
             "status": "ok",
             "forced_stale_exits": [],
             "tick_hour_ms": tick_hour_ms,
-            "equity_usd": float(state["equity_usd"]),
+            "equity_usd": _f(state.get("equity_usd"), starting_capital_usd),
             "net_pnl_usd": 0.0,
             "price_pnl_usd": 0.0,
             "fund_pnl_usd": 0.0,
@@ -438,10 +591,10 @@ def run_paper_tick(
             "quotes_count": len(quotes),
         }
 
-    equity = float(state["equity_usd"])
-    prev_pos_full: dict[str, dict[str, Any]] = state.get("positions", {})
-    prev_pos: dict[str, dict[str, Any]] = dict(prev_pos_full)
-    nav_guard_triggers = int(state.get("nav_guard_triggers", 0) or 0)
+    equity = _f(state.get("equity_usd"), starting_capital_usd)
+    prev_pos_full: dict[str, dict[str, Any]] = state.get("positions") if isinstance(state.get("positions"), dict) else {}
+    prev_pos: dict[str, dict[str, Any]] = {k: dict(v) for k, v in prev_pos_full.items() if isinstance(v, dict)}
+    nav_guard_triggers = max(0, _int_safe(state.get("nav_guard_triggers"), 0))
 
     def _normalize_okx_k_px(venue: str, coin_name: str, px_val: float) -> float:
         if (
@@ -547,7 +700,7 @@ def run_paper_tick(
     raw_prev_sleeve_hl = state.get("sleeve_hl_weights")
     prev_sleeve_hl: dict[str, dict[str, float]] = (
         {
-            str(k): {str(c): float(w) for c, w in v.items()}
+            str(k): {str(c): _f(w, 0.0) for c, w in v.items() if _opt_f(w) is not None}
             for k, v in raw_prev_sleeve_hl.items()
             if isinstance(v, dict)
         }
@@ -619,14 +772,14 @@ def run_paper_tick(
     held_cex_qty: dict[str, dict[str, float]] = {}
     has_persisted_qty: dict[str, bool] = {}
     if prev_hour_ms is not None and prev_pos:
-        interval_hours = funding_interval_hours(market.hours, int(prev_hour_ms), tick_hour_ms)
+        interval_hours = funding_interval_hours(market.hours, prev_hour_ms, tick_hour_ms)
         for coin, p in prev_pos.items():
-            hw = float(p.get("hl_weight", 0.0))
-            prev_hl_px = float(p.get("last_hl_px", 0.0))
+            hw = _f(p.get("hl_weight"), 0.0)
+            prev_hl_px = _f(p.get("last_hl_px"), 0.0)
             prev_cex_px = _last_cex_prices(p)
-            has_qty = "hl_qty" in p and p.get("hl_qty") is not None
+            has_qty = "hl_qty" in p and _opt_f(p.get("hl_qty")) is not None
             has_persisted_qty[coin] = has_qty
-            hl_qty = float(p["hl_qty"]) if has_qty else ((equity * hw / prev_hl_px) if prev_hl_px > 0 else 0.0)
+            hl_qty = _f(p.get("hl_qty"), 0.0) if has_qty else ((equity * hw / prev_hl_px) if prev_hl_px > 0 else 0.0)
             held_hl_qty[coin] = hl_qty
             c_px_pnl = 0.0
             c_fn_pnl = 0.0
@@ -645,8 +798,8 @@ def run_paper_tick(
                 _, cex_fund_df = _cex_frames(market, venue)
                 cur_cex_px = _cur_cex_px(venue, coin)
                 prev_px = prev_cex_px.get(venue, 0.0)
-                if venue in raw_cex_qty_map and raw_cex_qty_map[venue] is not None:
-                    c_qty = float(raw_cex_qty_map[venue])
+                if venue in raw_cex_qty_map and _opt_f(raw_cex_qty_map[venue]) is not None:
+                    c_qty = _f(raw_cex_qty_map[venue], 0.0)
                 else:
                     c_qty = (equity * cw / prev_px) if prev_px > 0 else 0.0
                 held_cex_qty[coin][venue] = c_qty
@@ -665,23 +818,26 @@ def run_paper_tick(
     # confirming on the next tick hour ONLY if sign and magnitude remain consistent.
     nav_guard_triggered = False
     nav_guard_reason = ""
-    pending_raw = state.get("nav_guard_pending_tick_hour_ms")
-    nav_guard_pending: int | None = int(pending_raw) if pending_raw is not None else None
-    pending_ret_raw = state.get("nav_guard_pending_ret_pct")
-    nav_guard_pending_ret: float | None = float(pending_ret_raw) if pending_ret_raw is not None else None
+    nav_guard_pending: int | None = _opt_int_safe(state.get("nav_guard_pending_tick_hour_ms"))
+    nav_guard_pending_ret: float | None = _opt_f(state.get("nav_guard_pending_ret_pct"))
     raw_mtm_pnl = price_pnl_usd + fund_pnl_usd
     raw_ret_pct = (raw_mtm_pnl / equity * 100.0) if equity > 0 else 0.0
     jump_exceeded = (
         prev_hour_ms is not None
         and equity > 0
-        and max_tick_nav_jump_pct > 0.0
-        and abs(raw_ret_pct) > max_tick_nav_jump_pct
+        and (
+            (not math.isfinite(raw_ret_pct))
+            or (max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > max_tick_nav_jump_pct)
+        )
     )
     if jump_exceeded and nav_guard_pending is not None and tick_hour_ms > nav_guard_pending:
-        confirmed = nav_guard_pending_ret is None or (
-            (raw_ret_pct * nav_guard_pending_ret) > 0.0
-            and abs(raw_ret_pct - nav_guard_pending_ret)
-            <= max(max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+        confirmed = math.isfinite(raw_ret_pct) and (
+            nav_guard_pending_ret is None
+            or (
+                (raw_ret_pct * nav_guard_pending_ret) > 0.0
+                and abs(raw_ret_pct - nav_guard_pending_ret)
+                <= max(max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+            )
         )
         if confirmed:
             nav_guard_reason = (
@@ -693,7 +849,7 @@ def run_paper_tick(
             jump_exceeded = False
         else:
             nav_guard_pending = tick_hour_ms
-            nav_guard_pending_ret = round(raw_ret_pct, 6)
+            nav_guard_pending_ret = round(raw_ret_pct, 6) if math.isfinite(raw_ret_pct) else None
     elif not jump_exceeded:
         nav_guard_pending = None
         nav_guard_pending_ret = None
@@ -701,22 +857,26 @@ def run_paper_tick(
         if nav_guard_pending is None:
             nav_guard_pending = tick_hour_ms
         if nav_guard_pending_ret is None:
-            nav_guard_pending_ret = round(raw_ret_pct, 6)
+            nav_guard_pending_ret = round(raw_ret_pct, 6) if math.isfinite(raw_ret_pct) else None
         nav_guard_triggered = True
         nav_guard_triggers += 1
         nav_guard_reason = (
-            f"Tick MTM jump {raw_ret_pct:+.2f}% exceeded "
-            f"+/-{max_tick_nav_jump_pct:.1f}% guard; clamping MTM & freezing rebalance"
+            "Tick MTM jump non-finite; clamping MTM & freezing rebalance"
+            if not math.isfinite(raw_ret_pct)
+            else (
+                f"Tick MTM jump {raw_ret_pct:+.2f}% exceeded "
+                f"+/-{max_tick_nav_jump_pct:.1f}% guard; clamping MTM & freezing rebalance"
+            )
         )
         price_pnl_usd = 0.0
         fund_pnl_usd = 0.0
         cost_pnl_usd = 0.0
         total_turnover = 0.0
         trade_rows: list[dict[str, Any]] = []
-        new_positions: dict[str, dict[str, Any]] = {c: dict(p) for c, p in prev_pos_full.items()}
+        new_positions: dict[str, dict[str, Any]] = {c: _sanitize_paper_position(p) for c, p in prev_pos_full.items()}
         new_equity = equity
         forced_stale_exits = []
-        stale_excluded = set(state.get("stale_excluded_coins") or [])
+        stale_excluded = {str(c) for c in (state.get("stale_excluded_coins") or [])}
     else:
         mtm_equity = max(equity + price_pnl_usd + fund_pnl_usd, 1e-9)
 
@@ -727,14 +887,14 @@ def run_paper_tick(
             if has_persisted_qty.get(coin, False):
                 cur_hl_px = quotes[coin].mid_px if coin in quotes else _last_known(market.hl_close, coin, tick_hour_ms)
                 q_hl = held_hl_qty.get(coin, 0.0)
-                pre_trade_hw[coin] = (q_hl * cur_hl_px / mtm_equity) if (math.isfinite(cur_hl_px) and cur_hl_px > 0) else float(p.get("hl_weight", 0.0))
+                pre_trade_hw[coin] = (q_hl * cur_hl_px / mtm_equity) if (math.isfinite(cur_hl_px) and cur_hl_px > 0) else _f(p.get("hl_weight"), 0.0)
                 d_legs: dict[str, float] = {}
                 for venue, c_qty in (held_cex_qty.get(coin) or {}).items():
                     c_px = _cur_cex_px(venue, coin)
-                    d_legs[venue] = (c_qty * c_px / mtm_equity) if (math.isfinite(c_px) and c_px > 0) else float(_cex_legs(p).get(venue, 0.0))
+                    d_legs[venue] = (c_qty * c_px / mtm_equity) if (math.isfinite(c_px) and c_px > 0) else _f(_cex_legs(p).get(venue), 0.0)
                 pre_trade_legs[coin] = d_legs
             else:
-                pre_trade_hw[coin] = float(p.get("hl_weight", 0.0))
+                pre_trade_hw[coin] = _f(p.get("hl_weight"), 0.0)
                 pre_trade_legs[coin] = _cex_legs(p)
 
         # 2. Compute new target weights (with optional micro-turnover deadband) and L2-priced costs
@@ -838,14 +998,14 @@ def run_paper_tick(
 
         # Charge exit costs and log FORCED_STALE_EXIT for written-off held coins
         for coin, stale_p in stale_exit_positions.items():
-            old_hw = float(stale_p.get("hl_weight", 0.0))
+            old_hw = _f(stale_p.get("hl_weight"), 0.0)
             old_legs = _cex_legs(stale_p)
             old_cw = sum(old_legs.values())
             dhw_s = abs(old_hw)
             dcw_s = sum(abs(v) for v in old_legs.values())
             q_s = quotes.get(coin)
-            raw_stale_sp = stale_p.get("l2_spread_bps")
-            l2_sp_s = q_s.spread_bps if q_s is not None else float(raw_stale_sp if raw_stale_sp is not None else 10.0)
+            raw_stale_sp = _opt_f(stale_p.get("l2_spread_bps"))
+            l2_sp_s = q_s.spread_bps if q_s is not None else (raw_stale_sp if raw_stale_sp is not None else 10.0)
             hl_eff_s = hl_fee_bps + hl_frac * l2_sp_s
             cex_eff_s = cex_fee_bps + l2_spread_fraction * l2_sp_s
             stale_cost_usd = -mtm_equity * (dhw_s * hl_eff_s + dcw_s * cex_eff_s) / 1e4
@@ -944,23 +1104,27 @@ def run_paper_tick(
                     for v, w in t["cex_legs"].items()
                 }
                 pos_weights = dict(t)
-            prev_cum = float(prev_pos.get(coin, {}).get("cum_pnl_usd", 0.0)) if coin in prev_pos else 0.0
+            prev_cum = _f(prev_pos.get(coin, {}).get("cum_pnl_usd"), 0.0) if coin in prev_pos else 0.0
             cum_pnl = prev_cum + coin_tick_pnl.get(coin, 0.0) + coin_trade_cost.get(coin, 0.0)
-            new_positions[coin] = {
-                **pos_weights,
-                "hl_qty": hl_qty_out,
-                "cex_qty_by_venue": cex_qty_out,
-                "last_hl_px": cur_hl_px,
-                "last_cex_px_by_venue": cex_px_by_venue,
-                "last_cex_px": cex_px_by_venue.get(pos_weights["cex_venue"]) if pos_weights["cex_venue"] else None,
-                "l2_spread_bps": round(quotes[coin].spread_bps, 3) if coin in quotes else None,
-                "cum_pnl_usd": round(cum_pnl, 4),
-            }
+            safe_hl_px = cur_hl_px if (math.isfinite(cur_hl_px) and cur_hl_px > 0) else 0.0
+            safe_sp_bps = _opt_f(quotes[coin].spread_bps) if coin in quotes else None
+            new_positions[coin] = _sanitize_paper_position(
+                {
+                    **pos_weights,
+                    "hl_qty": hl_qty_out,
+                    "cex_qty_by_venue": cex_qty_out,
+                    "last_hl_px": safe_hl_px,
+                    "last_cex_px_by_venue": cex_px_by_venue,
+                    "last_cex_px": cex_px_by_venue.get(pos_weights["cex_venue"]) if pos_weights["cex_venue"] else None,
+                    "l2_spread_bps": round(safe_sp_bps, 3) if safe_sp_bps is not None else None,
+                    "cum_pnl_usd": round(_f(cum_pnl, 0.0), 4),
+                }
+            )
 
     net_pnl_usd = price_pnl_usd + fund_pnl_usd + cost_pnl_usd
-    gross_hl = sum(abs(float(p.get("hl_weight", 0.0))) for p in new_positions.values())
-    gross_cex = sum(sum(abs(float(w)) for w in _cex_legs(p).values()) for p in new_positions.values())
-    net_beta_hl = sum(float(p.get("hl_weight", 0.0)) + float(p.get("cex_weight", 0.0)) for p in new_positions.values())
+    gross_hl = sum(abs(_f(p.get("hl_weight"), 0.0)) for p in new_positions.values())
+    gross_cex = sum(sum(abs(_f(w, 0.0)) for w in _cex_legs(p).values()) for p in new_positions.values())
+    net_beta_hl = sum(_f(p.get("hl_weight"), 0.0) + _f(p.get("cex_weight"), 0.0) for p in new_positions.values())
     median_l2_bps = float(np.median([q.spread_bps for q in quotes.values()])) if quotes else np.nan
 
     tick_row = {
@@ -985,16 +1149,16 @@ def run_paper_tick(
         and "cum_price_pnl_usd" in state
         and "cum_costs_usd" in state
     ):
-        prev_cum_fund = float(state.get("cum_funding_usd") or 0.0)
-        prev_cum_px = float(state.get("cum_price_pnl_usd") or 0.0)
-        prev_cum_costs = float(state.get("cum_costs_usd") or 0.0)
+        prev_cum_fund = _f(state.get("cum_funding_usd"), 0.0)
+        prev_cum_px = _f(state.get("cum_price_pnl_usd"), 0.0)
+        prev_cum_costs = _f(state.get("cum_costs_usd"), 0.0)
     elif ticks_path.exists():
         old_t = pd.read_parquet(ticks_path)
         if "tick_hour_ms" in old_t.columns:
             old_t = old_t[old_t["tick_hour_ms"] < tick_hour_ms]
-        prev_cum_fund = float(old_t["fund_pnl_usd"].sum()) if "fund_pnl_usd" in old_t.columns else 0.0
-        prev_cum_px = float(old_t["price_pnl_usd"].sum()) if "price_pnl_usd" in old_t.columns else 0.0
-        prev_cum_costs = float((-old_t["cost_pnl_usd"]).clip(lower=0.0).sum()) if "cost_pnl_usd" in old_t.columns else 0.0
+        prev_cum_fund = _f(old_t["fund_pnl_usd"].sum(), 0.0) if "fund_pnl_usd" in old_t.columns else 0.0
+        prev_cum_px = _f(old_t["price_pnl_usd"].sum(), 0.0) if "price_pnl_usd" in old_t.columns else 0.0
+        prev_cum_costs = _f((-old_t["cost_pnl_usd"]).clip(lower=0.0).sum(), 0.0) if "cost_pnl_usd" in old_t.columns else 0.0
     else:
         prev_cum_fund = 0.0
         prev_cum_px = 0.0
@@ -1009,7 +1173,7 @@ def run_paper_tick(
         _append_parquet(trades_path, pd.DataFrame(trade_rows), dedup_subset=["tick_hour_ms", "coin"])
 
     state_out = {
-        "starting_capital_usd": float(state["starting_capital_usd"]),
+        "starting_capital_usd": _f(state.get("starting_capital_usd"), starting_capital_usd),
         "equity_usd": new_equity,
         "cum_funding_usd": cum_funding_usd,
         "cum_price_pnl_usd": cum_price_pnl_usd,
@@ -1017,7 +1181,7 @@ def run_paper_tick(
         # A clamped tick keeps the previous clock so the confirming tick covers the full interval.
         "last_tick_hour_ms": prev_hour_ms if nav_guard_triggered else tick_hour_ms,
         "last_clamped_tick_hour_ms": tick_hour_ms if nav_guard_triggered else None,
-        "tick_count": int(state.get("tick_count", 0)) + 1,
+        "tick_count": max(0, _int_safe(state.get("tick_count"), 0)) + 1,
         "nav_guard_triggers": nav_guard_triggers,
         "nav_guard_triggered": nav_guard_triggered,
         "nav_guard_reason": nav_guard_reason,

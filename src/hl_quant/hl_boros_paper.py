@@ -48,9 +48,13 @@ class BorosPaperConfig:
     perp_round_trip_cost_bps: float = DEFAULT_PERP_ROUND_TRIP_COST_BPS
     boros_fee_bps: float = 10.0
     jump_buffer_apr_pct: float = 0.75
+    max_breakeven_ttm_ratio: float = 0.25
+    min_spread_apr_pct: float = 4.0
+    hold_to_maturity: bool = True
+    exit_edge_apr_pct: float = -25.0
+    exit_confirm_ticks: int = 3
     min_entry_edge_apr_pct: float = 0.0
     max_payback_ttm_share: float = 0.0
-    exit_edge_apr_pct: float = -2.0
     max_missing_ticks: int = 3
     max_tick_nav_jump_pct: float = 8.0
 
@@ -59,6 +63,8 @@ class BorosPaperConfig:
 
 
 def _f(v: object, default: float = 0.0) -> float:
+    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
     try:
         x = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -67,13 +73,28 @@ def _f(v: object, default: float = 0.0) -> float:
 
 
 def _opt_f(v: object) -> float | None:
-    if v is None:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
         return None
     try:
         x = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+def _int_safe(v: object, default: int = 0) -> int:
+    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
+        return default
+    try:
+        x = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(x):
+        return default
+    try:
+        return int(x)
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -97,27 +118,74 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def _sanitize_boros_position(raw_pos: dict[str, Any], cfg: BorosPaperConfig) -> dict[str, Any]:
+    pos = dict(raw_pos)
+    pos["low_edge_streak"] = max(0, _int_safe(pos.get("low_edge_streak"), 0))
+    pos["missing_ticks"] = max(0, _int_safe(pos.get("missing_ticks"), 0))
+    pos["opened_ms"] = max(0, _int_safe(pos.get("opened_ms"), 0))
+    pos["notional_usd"] = max(0.0, _f(pos.get("notional_usd"), cfg.slot_notional_usd))
+    pos["collateral_posted_usd"] = max(0.0, _f(pos.get("collateral_posted_usd"), 0.0))
+    entry_fixed = _f(pos.get("entry_fixed_apr_pct"), 0.0)
+    pos["entry_fixed_apr_pct"] = entry_fixed
+    last_float = _f(pos.get("last_floating_apr_pct"), entry_fixed)
+    pos["last_floating_apr_pct"] = last_float
+    pos["last_mark_apr_pct"] = _f(pos.get("last_mark_apr_pct"), last_float)
+    pos["days_to_maturity"] = max(0.0, _f(pos.get("days_to_maturity"), 0.0))
+    for opt_k in ("breakeven_days", "spread_abs_apr_pct", "hurdle_apr_pct", "entry_edge_apr_pct"):
+        if opt_k in pos:
+            pos[opt_k] = _f(pos.get(opt_k), 0.0)
+    pos["mtm_value_usd"] = _f(pos.get("mtm_value_usd"), 0.0)
+    pos["hours_held"] = max(0.0, _f(pos.get("hours_held"), 0.0))
+    pos["cum_funding_usd"] = _f(pos.get("cum_funding_usd"), 0.0)
+    pos["cum_cost_usd"] = _f(pos.get("cum_cost_usd"), 0.0)
+    pos["net_pnl_usd"] = _f(
+        pos.get("net_pnl_usd"),
+        pos["cum_funding_usd"] + pos["mtm_value_usd"] - pos["cum_cost_usd"],
+    )
+    for k, v in list(pos.items()):
+        if isinstance(v, float) and not math.isfinite(v):
+            pos[k] = 0.0
+    return pos
+
+
 def _load_or_init_state(state_path: Path, cfg: BorosPaperConfig) -> dict[str, Any]:
     if state_path.is_file():
-        st = json.loads(state_path.read_text(encoding="utf-8"))
-        st.setdefault("starting_capital_usd", cfg.starting_capital_usd)
-        st.setdefault("equity_usd", cfg.starting_capital_usd)
-        st.setdefault("hwm_equity_usd", max(cfg.starting_capital_usd, _f(st.get("equity_usd"), cfg.starting_capital_usd)))
-        st.setdefault("max_dd_pct", 0.0)
-        st.setdefault("current_dd_pct", 0.0)
-        st.setdefault("cum_funding_usd", 0.0)
-        st.setdefault("cum_mtm_usd", 0.0)
-        st.setdefault("cum_costs_usd", 0.0)
-        st.setdefault("last_tick_ms", 0)
-        st.setdefault("last_clamped_ms", 0)
-        st.setdefault("positions", {})
-        st.setdefault("closed_trades_count", 0)
-        st.setdefault("nav_guard_triggers", 0)
-        st.setdefault("nav_guard_triggered", False)
-        st.setdefault("nav_guard_reason", "")
-        st.setdefault("nav_guard_pending_ms", None)
-        st.setdefault("nav_guard_pending_ret_pct", None)
-        return st
+        try:
+            st = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            st = None
+        if isinstance(st, dict):
+            start_cap = _f(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+            if start_cap <= 0.0:
+                start_cap = cfg.starting_capital_usd
+            st["starting_capital_usd"] = start_cap
+            st["equity_usd"] = _f(st.get("equity_usd"), start_cap)
+            st["hwm_equity_usd"] = max(start_cap, _f(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
+            st["max_dd_pct"] = max(0.0, _f(st.get("max_dd_pct"), 0.0))
+            st["current_dd_pct"] = max(0.0, _f(st.get("current_dd_pct"), 0.0))
+            st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
+            st["cum_mtm_usd"] = _f(st.get("cum_mtm_usd"), 0.0)
+            st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
+            st["last_tick_ms"] = _int_safe(st.get("last_tick_ms"), 0)
+            st["last_clamped_ms"] = _int_safe(st.get("last_clamped_ms"), 0)
+            raw_positions = st.get("positions")
+            if isinstance(raw_positions, dict):
+                st["positions"] = {
+                    str(mid): _sanitize_boros_position(pos_v, cfg)
+                    for mid, pos_v in raw_positions.items()
+                    if isinstance(pos_v, dict)
+                }
+            else:
+                st["positions"] = {}
+            st["closed_trades_count"] = max(0, _int_safe(st.get("closed_trades_count"), 0))
+            st["nav_guard_triggers"] = max(0, _int_safe(st.get("nav_guard_triggers"), 0))
+            st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
+            st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
+            ng_pend = _int_safe(st.get("nav_guard_pending_ms"), 0)
+            st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
+            st["nav_guard_pending_ret_pct"] = _opt_f(st.get("nav_guard_pending_ret_pct"))
+            st["free_collateral_usd"] = max(0.0, _f(st.get("free_collateral_usd"), st["equity_usd"]))
+            return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
         "equity_usd": cfg.starting_capital_usd,
@@ -152,8 +220,8 @@ def _load_snapshot(
 ) -> tuple[int, list[dict[str, Any]]]:
     if snapshot is not None:
         if isinstance(snapshot, BorosScannerSnapshot):
-            return int(snapshot.observed_at_ms), [_normalize_market(m) for m in snapshot.markets]
-        obs = int(snapshot.get("observed_at_ms") or 0)
+            return int(_f(snapshot.observed_at_ms, 0.0)), [_normalize_market(m) for m in snapshot.markets]
+        obs = int(_f(snapshot.get("observed_at_ms"), 0.0))
         raw_mkts = snapshot.get("markets") or []
         return obs, [_normalize_market(m) for m in raw_mkts if isinstance(m, (dict, BorosActiveMarket))]
 
@@ -163,7 +231,7 @@ def _load_snapshot(
             try:
                 doc = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(doc, dict):
-                    obs = int(doc.get("observed_at_ms") or 0)
+                    obs = int(_f(doc.get("observed_at_ms"), 0.0))
                     raw_mkts = doc.get("markets") or []
                     return obs, [_normalize_market(m) for m in raw_mkts if isinstance(m, dict)]
             except Exception:
@@ -225,7 +293,9 @@ def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str,
         boros_fee_bps=cfg.boros_fee_bps,
         jump_buffer_apr_pct=cfg.jump_buffer_apr_pct,
     )
-    floating_apr = _f(mkt.get("floating_apr_pct"), 0.0)
+    floating_apr = _opt_f(mkt.get("floating_apr_pct"))
+    if floating_apr is None:
+        return None
     bid_apr = _opt_f(mkt.get("best_bid_apr_pct"))
     ask_apr = _opt_f(mkt.get("best_ask_apr_pct"))
 
@@ -256,6 +326,15 @@ def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str,
         if payback_days > cfg.max_payback_ttm_share * days:
             return None
 
+    spread_abs = abs(float(entry_fixed_apr) - floating_apr)
+    if cfg.min_spread_apr_pct > 0.0 and spread_abs < cfg.min_spread_apr_pct:
+        return None
+
+    rt_cost_bps = max(0.0, float(cfg.perp_round_trip_cost_bps)) + max(0.0, float(cfg.boros_fee_bps))
+    breakeven_days = ((rt_cost_bps / 100.0) / best_edge) * 365.0 if best_edge > 1e-9 else math.inf
+    if cfg.max_breakeven_ttm_ratio > 0.0 and breakeven_days > cfg.max_breakeven_ttm_ratio * days:
+        return None
+
     return {
         "market_id": str(mkt.get("market_id") or mkt.get("symbol") or mkt.get("name")),
         "name": str(mkt.get("name") or ""),
@@ -267,6 +346,8 @@ def _evaluate_candidate(mkt: dict[str, Any], cfg: BorosPaperConfig) -> dict[str,
         "mark_apr_pct": _f(mkt.get("mark_apr_pct"), floating_apr),
         "days_to_maturity": days,
         "edge_apr_pct": round(best_edge, 4),
+        "spread_abs_apr_pct": round(spread_abs, 4),
+        "breakeven_days": round(breakeven_days, 3),
         "hurdle_apr_pct": hurdle,
         "collateral_symbol": str(mkt.get("collateral_symbol") or "USDT0"),
     }
@@ -299,13 +380,14 @@ def run_boros_paper_tick(
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent Pendle Boros YU paper tick and update the ledger."""
-    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    now_f = _opt_f(now_ms)
+    ts_ms = int(now_f if now_f is not None else time.time() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
     state = _load_or_init_state(state_path, cfg)
 
-    prev_ms = int(state.get("last_tick_ms", 0) or 0)
-    last_clamped_ms = int(state.get("last_clamped_ms", 0) or 0)
+    prev_ms = _int_safe(state.get("last_tick_ms"), 0)
+    last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
     same_prev_hour = prev_ms > 0 and (ts_ms // 3_600_000) <= (prev_ms // 3_600_000)
     same_clamped_hour = (
         bool(state.get("nav_guard_pending_ms"))
@@ -356,19 +438,21 @@ def run_boros_paper_tick(
         entry_fixed = _f(pos.get("entry_fixed_apr_pct"))
         mkt = mkt_by_id.get(mid)
 
+        prev_rem_days = max(0.0, _f(pos.get("days_to_maturity")))
+        accrual_hours = min(dt_hours, prev_rem_days * 24.0) if dt_hours > 0.0 else 0.0
         if mkt is None:
-            pos["missing_ticks"] = int(pos.get("missing_ticks", 0)) + 1
+            pos["missing_ticks"] = _int_safe(pos.get("missing_ticks"), 0) + 1
             live_float = _f(pos.get("last_floating_apr_pct"), entry_fixed)
             live_mark = _f(pos.get("last_mark_apr_pct"), entry_fixed)
-            rem_days = max(0.0, _f(pos.get("days_to_maturity")) - (dt_hours / 24.0))
+            rem_days = max(0.0, prev_rem_days - (dt_hours / 24.0))
         else:
             pos["missing_ticks"] = 0
             live_float = _f(mkt.get("floating_apr_pct"), entry_fixed)
             live_mark = _f(mkt.get("mark_apr_pct"), live_float)
-            rem_days = max(0.0, _f(mkt.get("days_to_maturity"), _f(pos.get("days_to_maturity")) - dt_hours / 24.0))
+            rem_days = max(0.0, _f(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
 
         carry_apr = side_sign * (live_float - entry_fixed)
-        fund_pnl = notional * (carry_apr / 100.0) * (dt_hours / HOURS_PER_YEAR) if dt_hours > 0 else 0.0
+        fund_pnl = notional * (carry_apr / 100.0) * (accrual_hours / HOURS_PER_YEAR) if accrual_hours > 0 else 0.0
 
         prev_mtm = _f(pos.get("mtm_value_usd"), 0.0)
         new_mtm = compute_implied_apr_mtm_usd(side, entry_fixed, live_mark, rem_days, notional)
@@ -378,7 +462,7 @@ def run_boros_paper_tick(
         pos["last_floating_apr_pct"] = round(live_float, 4)
         pos["last_mark_apr_pct"] = round(live_mark, 4)
         pos["mtm_value_usd"] = round(new_mtm, 4)
-        pos["hours_held"] = round(_f(pos.get("hours_held")) + dt_hours, 2)
+        pos["hours_held"] = round(_f(pos.get("hours_held")) + accrual_hours, 2)
         pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
         pos["net_pnl_usd"] = round(_f(pos.get("cum_funding_usd")) + new_mtm - _f(pos.get("cum_cost_usd")), 4)
 
@@ -389,23 +473,27 @@ def run_boros_paper_tick(
     prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
     raw_tick_pnl = tick_funding_usd + tick_mtm_usd
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
-    pending_raw = state.get("nav_guard_pending_ms")
-    nav_guard_pending: int | None = int(pending_raw) if pending_raw else None
-    pending_ret_raw = state.get("nav_guard_pending_ret_pct")
-    nav_guard_pending_ret: float | None = float(pending_ret_raw) if pending_ret_raw is not None else None
+    pending_ms_f = _opt_f(state.get("nav_guard_pending_ms"))
+    nav_guard_pending: int | None = int(pending_ms_f) if (pending_ms_f is not None and pending_ms_f != 0.0) else None
+    nav_guard_pending_ret: float | None = _opt_f(state.get("nav_guard_pending_ret_pct"))
     jump_exceeded = (
         prev_ms > 0
         and prev_equity > 0
-        and cfg.max_tick_nav_jump_pct > 0.0
-        and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct
+        and (
+            (not math.isfinite(raw_ret_pct))
+            or (cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct)
+        )
     )
     nav_guard_triggered = False
     nav_guard_reason = ""
     if jump_exceeded and nav_guard_pending is not None and ts_ms - nav_guard_pending >= NAV_GUARD_CONFIRM_MS:
-        confirmed = nav_guard_pending_ret is None or (
-            (raw_ret_pct * nav_guard_pending_ret) > 0.0
-            and abs(raw_ret_pct - nav_guard_pending_ret)
-            <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+        confirmed = math.isfinite(raw_ret_pct) and (
+            nav_guard_pending_ret is None
+            or (
+                (raw_ret_pct * nav_guard_pending_ret) > 0.0
+                and abs(raw_ret_pct - nav_guard_pending_ret)
+                <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+            )
         )
         if confirmed:
             nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% persisted >=1h; accepted"
@@ -413,15 +501,23 @@ def run_boros_paper_tick(
             nav_guard_pending_ret = None
         else:
             nav_guard_triggered = True
-            nav_guard_reason = f"NAV jump {raw_ret_pct:+.2f}% reversed vs pending {nav_guard_pending_ret:+.2f}%; clamped"
+            nav_guard_reason = (
+                "Tick NAV jump non-finite; clamped"
+                if not math.isfinite(raw_ret_pct)
+                else f"NAV jump {raw_ret_pct:+.2f}% reversed vs pending {nav_guard_pending_ret:+.2f}%; clamped"
+            )
             nav_guard_pending = ts_ms
-            nav_guard_pending_ret = round(raw_ret_pct, 4)
+            nav_guard_pending_ret = round(raw_ret_pct, 4) if math.isfinite(raw_ret_pct) else None
     elif jump_exceeded:
         nav_guard_triggered = True
         if nav_guard_pending is None:
             nav_guard_pending = ts_ms
-            nav_guard_pending_ret = round(raw_ret_pct, 4)
-        nav_guard_reason = f"Tick NAV jump {raw_ret_pct:+.2f}% exceeds +/-{cfg.max_tick_nav_jump_pct:.1f}% guard; clamped"
+            nav_guard_pending_ret = round(raw_ret_pct, 4) if math.isfinite(raw_ret_pct) else None
+        nav_guard_reason = (
+            "Tick NAV jump non-finite; clamped"
+            if not math.isfinite(raw_ret_pct)
+            else f"Tick NAV jump {raw_ret_pct:+.2f}% exceeds +/-{cfg.max_tick_nav_jump_pct:.1f}% guard; clamped"
+        )
     else:
         nav_guard_pending = None
         nav_guard_pending_ret = None
@@ -430,7 +526,7 @@ def run_boros_paper_tick(
         positions = positions_backup
         tick_funding_usd = 0.0
         tick_mtm_usd = 0.0
-        state["nav_guard_triggers"] = int(state.get("nav_guard_triggers", 0)) + 1
+        state["nav_guard_triggers"] = _int_safe(state.get("nav_guard_triggers"), 0) + 1
 
     # 2. Exits (maturity settlement, missing quote expiry, or edge inversion)
     half_rt_bps = 0.5 * (cfg.perp_round_trip_cost_bps + cfg.boros_fee_bps)
@@ -444,19 +540,28 @@ def run_boros_paper_tick(
             live_edge = side_sign * (live_float - entry_fixed)
 
             reason: str | None = None
-            if rem_days <= cfg.exit_days_to_maturity:
-                reason = "maturity_settlement" if rem_days <= 0.0 else "near_maturity_exit"
-            elif int(pos.get("missing_ticks", 0)) >= cfg.max_missing_ticks:
+            if rem_days <= 0.0:
+                reason = "maturity_settlement"
+            elif _int_safe(pos.get("missing_ticks"), 0) >= cfg.max_missing_ticks:
                 reason = "missing_quote"
-            elif live_edge < cfg.exit_edge_apr_pct:
-                reason = f"edge_inverted({live_edge:+.2f}%)"
+            elif not cfg.hold_to_maturity:
+                if rem_days <= cfg.exit_days_to_maturity:
+                    reason = "near_maturity_exit"
+                elif live_edge < cfg.exit_edge_apr_pct:
+                    pos["low_edge_streak"] = _int_safe(pos.get("low_edge_streak"), 0) + 1
+                    if pos["low_edge_streak"] >= max(1, int(cfg.exit_confirm_ticks)):
+                        reason = f"edge_inverted({live_edge:+.2f}%)"
+                else:
+                    pos["low_edge_streak"] = 0
+            else:
+                pos["low_edge_streak"] = 0
 
             if reason is not None:
                 notional = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
                 exit_cost = 0.0 if rem_days <= 0.0 else notional * half_rt_bps * 1e-4
                 tick_costs_usd += exit_cost
                 final_net = _f(pos.get("cum_funding_usd")) + _f(pos.get("mtm_value_usd")) - _f(pos.get("cum_cost_usd")) - exit_cost
-                state["closed_trades_count"] = int(state.get("closed_trades_count", 0)) + 1
+                state["closed_trades_count"] = _int_safe(state.get("closed_trades_count"), 0) + 1
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
@@ -466,10 +571,10 @@ def run_boros_paper_tick(
                         "side": side,
                         "notional_usd": notional,
                         "entry_fixed_apr_pct": entry_fixed,
-                        "exit_mark_apr_pct": pos.get("last_mark_apr_pct", 0.0),
+                        "exit_mark_apr_pct": _f(pos.get("last_mark_apr_pct"), 0.0),
                         "days_to_maturity": rem_days,
                         "cost_usd": round(exit_cost, 4),
-                        "hours_held": pos.get("hours_held", 0.0),
+                        "hours_held": _f(pos.get("hours_held"), 0.0),
                         "final_net_pnl_usd": round(final_net, 4),
                         "reason": reason,
                     }
@@ -525,8 +630,11 @@ def run_boros_paper_tick(
                 "last_floating_apr_pct": round(cand["floating_apr_pct"], 4),
                 "last_mark_apr_pct": round(cand["mark_apr_pct"], 4),
                 "days_to_maturity": round(cand["days_to_maturity"], 3),
+                "breakeven_days": cand["breakeven_days"],
+                "spread_abs_apr_pct": cand["spread_abs_apr_pct"],
                 "hurdle_apr_pct": cand["hurdle_apr_pct"],
                 "entry_edge_apr_pct": cand["edge_apr_pct"],
+                "low_edge_streak": 0,
                 "mtm_value_usd": round(init_mtm, 4),
                 "opened_ms": ts_ms,
                 "hours_held": 0.0,

@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import sys
 
+import httpx
+import numpy as np
 import pandas as pd
 import typer
 
@@ -21,6 +23,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant import hl_lob_tkan as tkan  # noqa: E402
 from hl_quant import hl_microstructure as ms  # noqa: E402
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
@@ -69,6 +72,64 @@ def _infer_sz_decimals(coin: str, mid_px: float) -> int:
     return 0
 
 
+def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
+    """Fit a causal +5s T-KAN spline forecaster on captured L2 ticks for online MM tilting."""
+    if len(l2_c) < 30:
+        return None
+    ts_col = "book_time_ms" if "book_time_ms" in l2_c.columns else ("recv_ms" if "recv_ms" in l2_c.columns else None)
+    if ts_col is None or "best_bid" not in l2_c.columns or "best_ask" not in l2_c.columns:
+        return None
+    ts_raw = pd.to_numeric(l2_c[ts_col], errors="coerce").to_numpy(dtype=np.float64)
+    valid_ts = np.isfinite(ts_raw)
+    if int(np.sum(valid_ts)) < 30:
+        return None
+    order = np.argsort(ts_raw[valid_ts], kind="mergesort")
+    df = l2_c.iloc[np.flatnonzero(valid_ts)[order]].reset_index(drop=True)
+    ts = ts_raw[valid_ts][order].astype(np.int64)
+    bb = pd.to_numeric(df["best_bid"], errors="coerce").to_numpy(dtype=np.float64)
+    ba = pd.to_numeric(df["best_ask"], errors="coerce").to_numpy(dtype=np.float64)
+    bb = np.where(np.isfinite(bb) & (bb > 0.0), bb, np.nan)
+    ba = np.where(np.isfinite(ba) & (ba > 0.0), ba, np.nan)
+    mid = 0.5 * (bb + ba)
+    bsz1 = pd.to_numeric(df.get("bid_sz1", pd.Series(np.ones(len(df)))), errors="coerce").fillna(1.0).to_numpy(dtype=np.float64)
+    asz1 = pd.to_numeric(df.get("ask_sz1", pd.Series(np.ones(len(df)))), errors="coerce").fillna(1.0).to_numpy(dtype=np.float64)
+    imb5 = pd.to_numeric(df.get("imbalance5", pd.Series(np.zeros(len(df)))), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+    bsz1 = np.where(np.isfinite(bsz1) & (bsz1 >= 0.0), bsz1, np.nan)
+    asz1 = np.where(np.isfinite(asz1) & (asz1 >= 0.0), asz1, np.nan)
+    imb5 = np.where(np.isfinite(imb5), imb5, 0.0)
+    tot1 = np.maximum(bsz1 + asz1, 1e-12)
+    imb1 = (bsz1 - asz1) / tot1
+    micro = (bb * asz1 + ba * bsz1) / tot1
+    valid_mid = np.isfinite(mid) & (mid > 0.0)
+    safe_mid = np.where(valid_mid, mid, 1.0)
+    micro_disp_bps = np.where(valid_mid, (micro - mid) / safe_mid * 1e4, np.nan)
+    spread_bps = np.where(valid_mid, (ba - bb) / safe_mid * 1e4, np.nan)
+
+    target_ts = ts + 5_000
+    fwd_idx = np.searchsorted(ts, target_ts, side="left")
+    valid_fwd = (fwd_idx < len(ts)) & valid_mid
+    y_fwd = np.full(len(ts), np.nan, dtype=np.float64)
+    y_fwd[valid_fwd] = (mid[fwd_idx[valid_fwd]] - mid[valid_fwd]) / safe_mid[valid_fwd] * 1e4
+
+    feat_df = pd.DataFrame(
+        {
+            "imbalance1": imb1,
+            "imbalance5": imb5,
+            "micro_disp_bps": micro_disp_bps,
+            "spread_bps": spread_bps,
+        }
+    )
+    fc = tkan.TemporalKANSplineForecaster(n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0)
+    X, names = fc.build_lagged_matrix(feat_df)
+    valid_mask = np.isfinite(y_fwd) & np.all(np.isfinite(X), axis=1)
+    if int(np.sum(np.isfinite(y_fwd))) < 20 or int(np.sum(valid_mask)) < 10:
+        return None
+    meta = fc.fit(X, y_fwd, feature_names=names)
+    out = fc.to_dict()
+    out["fit_meta"] = meta
+    return out
+
+
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
@@ -78,7 +139,12 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 @app.command()
 def main(
-    coins: str = typer.Option("ETH,BTC", help="Comma-separated coins to record & calibrate"),
+    coins: str = typer.Option(
+        "AUTO",
+        "--coins",
+        envvar="HL_MM_CALIBRATION_COINS",
+        help="Comma-separated coins to record & calibrate (or 'AUTO' for HIP-3 Growth Mode + mid-liq alt discovery)",
+    ),
     duration_sec: float = typer.Option(60.0, help="Seconds of live WebSocket L2 + trades to capture"),
     ws_network: str = typer.Option("mainnet", help="Public read-only WS source: 'mainnet' (deeper flow) or 'testnet'"),
     horizon_sec: float = typer.Option(30.0, help="Avellaneda–Stoikov inventory horizon tau (seconds)"),
@@ -87,13 +153,23 @@ def main(
     reuse_existing: bool = typer.Option(False, help="Skip WS recording and calibrate from existing parquet files in capture_dir"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path (e.g. docs/reports/YYYY-MM-DD/...)"),
     hip3_growth_mode: bool = typer.Option(
-        False,
+        True,
         "--hip3-growth-mode/--no-hip3-growth-mode",
         envvar="HL_MM_HIP3_GROWTH_MODE",
-        help="Use HIP-3 Growth Mode 0.30 bps maker fee tier instead of Tier-0 1.5 bps",
+        help="Use HIP-3 Growth Mode 0.30 bps maker fee tier on HIP-3 markets instead of Tier-0 1.5 bps",
     ),
 ) -> None:
-    coin_list = [c.strip() for c in coins.split(",") if c.strip()]
+    raw_coins = coins.strip()
+    if not raw_coins:
+        raise typer.BadParameter("coins must be non-empty")
+    if raw_coins.upper() == "AUTO":
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                coin_list = list(mm.discover_mm_target_coins(client))
+        except Exception:
+            coin_list = list(mm.DEFAULT_MM_RETARGET_COINS)
+    else:
+        coin_list = [c.strip() for c in raw_coins.split(",") if c.strip()]
     if not coin_list:
         raise typer.BadParameter("coins must be non-empty")
 
@@ -108,7 +184,6 @@ def main(
     l2_all = pd.read_parquet(l2_path)
     trades_all = pd.read_parquet(trades_path) if trades_path.is_file() else pd.DataFrame()
 
-    maker_fee_bps = mm.HIP3_GROWTH_MAKER_FEE_BPS if hip3_growth_mode else 1.5
     queue_summary_path = capture_dir.parent / "hl_mm_paper_queue" / "summary.json"
     online_summaries: dict[str, dict] = {}
     if queue_summary_path.is_file():
@@ -120,6 +195,7 @@ def main(
             online_summaries = {}
 
     calibrations: dict[str, dict] = {}
+    tkan_models: dict[str, dict] = {}
     md_lines = [
         "# Калибровка Avellaneda–Stoikov (γ, κ) на реальных тиках Hyperliquid WebSocket",
         "",
@@ -145,13 +221,15 @@ def main(
                 tr_c = tr_c[tr_c["recv_ms"] >= int(l2_c["recv_ms"].min())].copy()
         if l2_c.empty:
             continue
+        coin_hip3_growth = bool(hip3_growth_mode and mm.is_hip3_growth_market(coin))
+        coin_maker_fee_bps = mm.HIP3_GROWTH_MAKER_FEE_BPS if coin_hip3_growth else 1.5
         cal = mm.calibrate_as_arrival_intensity(
             l2_c,
             tr_c,
             coin=coin,
             horizon_sec=horizon_sec,
             window_sec=window_sec,
-            maker_fee_bps=maker_fee_bps,
+            maker_fee_bps=coin_maker_fee_bps,
         )
         cal_dict = cal.to_dict()
         online_c = online_summaries.get(coin) if isinstance(online_summaries.get(coin), dict) else None
@@ -161,6 +239,12 @@ def main(
             if online_c.get("ewma_markout_bps") is not None:
                 cal_dict["online_ewma_markout_bps"] = float(online_c["ewma_markout_bps"])
         calibrations[coin] = cal_dict
+        try:
+            tkan_doc = _fit_coin_tkan_model(l2_c)
+            if tkan_doc is not None:
+                tkan_models[coin] = tkan_doc
+        except Exception:
+            pass
         md_lines.append(
             f"| **{coin}** | {cal.l2_ticks} | {cal.trades_count} | {cal.median_book_spread_bps:.2f} б.п. | "
             f"{cal.empirical_sigma_1s_bps:.2f} б.п. | {cal.empirical_sigma_tau_bps:.1f} б.п. | "
@@ -175,8 +259,8 @@ def main(
             default_sigma_bps=max(4.0, cal.empirical_sigma_tau_bps),
             base_order_usd=40.0,
             max_inventory_usd=120.0,
-            maker_fee_bps=maker_fee_bps,
-            hip3_growth_mode=hip3_growth_mode,
+            maker_fee_bps=coin_maker_fee_bps,
+            hip3_growth_mode=coin_hip3_growth,
             min_half_spread_bps=2.0,
             requote_threshold_bps=1.0,
         )
@@ -204,6 +288,8 @@ def main(
     md = "\n".join(md_lines + sweep_blocks) + "\n"
     capture_dir.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(capture_dir / "calibration.json", json.dumps(calibrations, indent=2))
+    if tkan_models:
+        _atomic_write_text(capture_dir / "tkan_models.json", json.dumps(tkan_models, indent=2))
     _atomic_write_text(capture_dir / "calibration_report.md", md)
     if report_path is not None:
         _atomic_write_text(report_path, md)

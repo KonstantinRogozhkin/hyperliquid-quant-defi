@@ -65,6 +65,8 @@ def advance_streak(
     spacing_ms = int(max(0.0, min_spacing_hours) * MS_PER_HOUR)
     if max_gap_hours is not None:
         gap_h = max_gap_hours
+    elif min_spacing_hours <= 0.0:
+        gap_h = 0.0
     elif min_spacing_hours < 1.0:
         gap_h = max(2.0, GAP_SPACING_MULTIPLE * min_spacing_hours)
     else:

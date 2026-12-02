@@ -523,3 +523,154 @@ def test_open_trades_serializer_populates_spot_perp_and_stat_arb(tmp_path: Path)
     assert by_pair["BTC"]["entry_spread_apr"] == 14.5
     assert by_pair["BTC"]["avg_realized_spread_apr"] == 16.2
     assert by_pair["ETH/BTC"]["notional_usd"] == 10_000.0
+
+
+def test_mm_auto_discovery_filters_by_actual_bbo_spread(monkeypatch) -> None:
+    from hl_quant import hl_mm_avellaneda_stoikov as as_mm
+
+    quotes = {
+        "TIGHT": cds.DexMarketQuote("hyperliquid", "TIGHT", "TIGHT", 10.0, 0.0, 0.0, 5_000_000.0, 1_000_000.0, 10.0),
+        "WIDE": cds.DexMarketQuote("hyperliquid", "WIDE", "WIDE", 10.0, 0.0, 0.0, 2_000_000.0, 1_000_000.0, 10.0),
+    }
+    monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda _c, info_url="": quotes)
+
+    class _FakeResp:
+        def __init__(self, doc: dict) -> None:
+            self.status_code = 200
+            self._doc = doc
+
+        def json(self) -> dict:
+            return self._doc
+
+    class _FakeClient:
+        def post(self, _url: str, json: dict) -> _FakeResp:
+            coin = json.get("coin")
+            if coin == "TIGHT":
+                # 1 bps actual touch spread despite 10 bps impactPxs spread
+                return _FakeResp({"levels": [[{"px": "9.9995"}], [{"px": "10.0005"}]]})
+            # 8 bps actual touch spread
+            return _FakeResp({"levels": [[{"px": "9.996"}], [{"px": "10.004"}]]})
+
+    res = as_mm.discover_mm_target_coins(
+        _FakeClient(),  # type: ignore[arg-type]
+        include_hip3_growth=False,
+        include_mid_liq_alts=True,
+        min_book_spread_bps=5.0,
+        min_day_vol_usd=100_000.0,
+        max_coins=4,
+    )
+    assert res == ("WIDE",)
+
+
+def test_stat_arb_treasury_sweep_preserves_negative_working_cash(tmp_path: Path) -> None:
+    sdir = tmp_path / "sa_neg_cash"
+    sdir.mkdir(parents=True, exist_ok=True)
+    t0 = _ts_h(0)
+    # Seed state with free_cash=-1000 and locked_margin=60000 -> equity=59000
+    (sdir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 59_000.0,
+                "free_cash_usd": -1_000.0,
+                "swept_treasury_usd": 0.0,
+                "last_tick_ms": t0,
+                "positions": {
+                    "ETH/BTC": {
+                        "pair": "ETH/BTC",
+                        "coin_a": "ETH",
+                        "coin_b": "BTC",
+                        "sign_a": 1.0,
+                        "notional_a_usd": 60_000.0,
+                        "notional_b_usd": 60_000.0,
+                        "margin_locked_usd": 60_000.0,
+                        "last_px_a": 3000.0,
+                        "last_px_b": 90000.0,
+                        "cum_cost_usd": 10.0,
+                        "cum_pair_pnl_usd": 0.0,
+                        "net_pnl_usd": -10.0,
+                        "hours_held": 1.0,
+                        "opened_ms": t0,
+                        "last_accrual_ms": t0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    n = 60
+    eth = [3000.0] * n
+    btc = [90000.0] * n
+    cfg = sa.StatArbPaperConfig(
+        enable_treasury_auto_sweep=True,
+        accrue_funding=False,
+        use_alo_maker=False,
+        enable_cointegration_break_exit=False,
+        enable_vol_jump_exit=False,
+    )
+    res = sa.run_stat_arb_paper_tick(
+        state_dir=sdir,
+        cfg=cfg,
+        now_ms=t0 + 3_600_000,
+        pairs=(("ETH", "BTC"),),
+        candle_closes={"ETH": eth, "BTC": btc},
+        live_marks={"ETH": 3000.0, "BTC": 90000.0},
+    )
+    assert res["state"]["free_cash_usd"] == -1000.0
+    assert res["state"]["equity_usd"] == 59_000.0
+
+    # Second flat tick must NOT invent +$1,000 phantom profit
+    res2 = sa.run_stat_arb_paper_tick(
+        state_dir=sdir,
+        cfg=cfg,
+        now_ms=t0 + 2 * 3_600_000,
+        pairs=(("ETH", "BTC"),),
+        candle_closes={"ETH": eth, "BTC": btc},
+        live_marks={"ETH": 3000.0, "BTC": 90000.0},
+    )
+    assert res2["state"]["equity_usd"] == 59_000.0
+
+
+def test_boros_carry_accrual_capped_at_maturity(tmp_path: Path) -> None:
+    bdir = tmp_path / "boros_cap"
+    bdir.mkdir(parents=True, exist_ok=True)
+    t0 = _ts_h(0)
+    (bdir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 25_000.0,
+                "equity_usd": 25_000.0,
+                "last_tick_ms": t0,
+                "positions": {
+                    "btc-mat": {
+                        "market_id": "btc-mat",
+                        "symbol": "BTC",
+                        "side": "long_yu",
+                        "notional_usd": 5_000.0,
+                        "collateral_posted_usd": 1_250.0,
+                        "entry_fixed_apr_pct": 5.0,
+                        "last_floating_apr_pct": 30.0,  # 25% carry spread
+                        "last_mark_apr_pct": 5.0,
+                        "days_to_maturity": 0.5,  # exactly 12 hours remaining
+                        "mtm_value_usd": 0.0,
+                        "hours_held": 0.0,
+                        "cum_funding_usd": 0.0,
+                        "cum_cost_usd": 0.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = bp.BorosPaperConfig(hold_to_maturity=True)
+    # Run 13 hours later with expired market absent from snapshot
+    res = bp.run_boros_paper_tick(
+        state_dir=bdir,
+        cfg=cfg,
+        now_ms=t0 + 13 * 3_600_000,
+        snapshot={"observed_at_ms": t0 + 13 * 3_600_000, "markets": []},
+    )
+    expected_12h = 5_000.0 * 0.25 * (12.0 / 8_760.0)
+    assert abs(res["state"]["cum_funding_usd"] - expected_12h) < 1e-3
+    assert res["state"]["positions"] == {}
+

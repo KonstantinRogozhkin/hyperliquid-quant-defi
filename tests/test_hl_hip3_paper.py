@@ -61,6 +61,9 @@ def test_hip3_paper_lifecycle_streak_split_margin_funding_and_decay_exit(tmp_pat
         min_clean_streak=2,
         entry_apr_pct=20.0,
         exit_apr_pct=6.0,
+        use_taker_fees=True,
+        use_passive_alo=False,
+        require_cost_or_ewma_for_soft_exit=False,
         # Payback now charges the L2 slip on exit too (2x), which puts this 35%-APR fixture at ~26h.
         max_payback_hours=48.0,
     )

@@ -49,12 +49,12 @@ def test_h1_combo_requires_its_own_persistence_by_default(tmp_path: Path):
     """A one-tick basis+carry spike must not open an H1 combo pair (default 2 spaced ticks)."""
     t0 = 1_796_000_000_000
     quotes = dict(
-        hl_quotes={"NEAR": _q("hyperliquid", "NEAR", 3.0000, -13.0)},  # 13% < 15% carry gate, >= 12% combo
+        hl_quotes={"NEAR": _q("hyperliquid", "NEAR", 3.0000, -24.0)},  # 24% < 25% carry gate, >= 22% combo
         lighter_quotes={},
         extended_quotes={"NEAR": _q("extended", "NEAR", 3.0060, 0.0)},  # +20 bps mark basis
         book_fetcher=_near_book,
     )
-    cfg = cdp.CrossDexPaperConfig()
+    cfg = cdp.CrossDexPaperConfig(entry_apr_pct=25.0)
     with httpx.Client() as client:
         r1 = cdp.run_cross_dex_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=t0, **quotes)
         assert r1["state"]["positions"] == {}
@@ -77,14 +77,15 @@ def test_cross_dex_open_pair_reports_exit_cost_and_liquidation_nav(tmp_path: Pat
             state_dir=tmp_path,
             cfg=cfg,
             now_ms=t0,
-            hl_quotes={"NEAR": _q("hyperliquid", "NEAR", 3.0000, -20.0)},
+            hl_quotes={"NEAR": _q("hyperliquid", "NEAR", 3.0000, -25.0)},
             lighter_quotes={},
             extended_quotes={"NEAR": _q("extended", "NEAR", 3.0060, 0.0)},
             book_fetcher=_near_book,
         )
     st = r["state"]
     pos = st["positions"]["NEAR"]
-    expected_exit = 5_000.0 * (cfg.hl_fee_bps + cfg.extended_fee_bps + pos["entry_l2_slip_bps"]) * 1e-4
+    exit_slip = 0.0 if (cfg.use_alo_maker_active and cfg.use_other_maker_alo) else pos["entry_l2_slip_bps"]
+    expected_exit = 5_000.0 * (cfg.eff_hl_fee_bps + cfg.extended_fee_bps + exit_slip) * 1e-4
     assert pos["est_exit_cost_usd"] == pytest.approx(expected_exit, abs=1e-3)
     assert pos["liquidation_net_pnl_usd"] == pytest.approx(pos["net_pnl_usd"] - expected_exit, abs=1e-3)
     assert st["liquidation_equity_usd"] == pytest.approx(st["equity_usd"] - expected_exit, abs=1e-3)

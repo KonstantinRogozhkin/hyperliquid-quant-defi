@@ -128,6 +128,8 @@ def test_spot_perp_idle_hlp_sweep_slow_payback_scale_and_close_audit(tmp_path: P
         target_perp_leverage=2.0,
         min_clean_streak=2,
         require_hlp_hurdle=False,
+        require_capital_adjusted_hurdle=False,
+        hard_flip_confirm_ticks=1,
         enable_idle_hlp_sweep=True,
         idle_sweep_hot_cash_share=0.25,
         idle_sweep_max_hlp_share=0.45,
@@ -174,7 +176,8 @@ def test_spot_perp_idle_hlp_sweep_slow_payback_scale_and_close_audit(tmp_path: P
     )
     assert r1["state"]["positions"] == {}
     assert r1["state"]["hlp_reserve_usd"] == pytest.approx(45_000.0, abs=5.0)
-    assert r1["state"]["free_cash_usd"] == pytest.approx(55_000.0, abs=5.0)
+    assert r1["state"]["free_cash_usd"] == 0.0
+    assert r1["state"]["swept_treasury_usd"] == pytest.approx(55_000.0, abs=5.0)
 
     # Tick 2 (+4h): streak=2 -> BTC opens with 0.60x slow-payback sizing ($9,000 slot equity -> $6,000 spot notional)
     r2 = spa.run_spot_perp_paper_tick(

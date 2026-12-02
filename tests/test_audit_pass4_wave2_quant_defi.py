@@ -478,7 +478,7 @@ def test_quant_04_07_09_b1_carry_ledgers_liq_before_topup_split_margin_and_scann
         assert ("hyperliquid", "kFloki") in seen_books
         r_c2 = cdp.run_cross_dex_paper_tick(
             c_cd, state_dir=cd_dir, cfg=cdp.CrossDexPaperConfig(min_persistence_ticks=1), now_ms=T0 + 4 * H_MS,
-            hl_quotes={"kFLOKI": dataclasses.replace(q_hl, funding_apr_pct=0.0, funding_rate_h=0.0)},
+            hl_quotes={"kFLOKI": dataclasses.replace(q_hl, funding_apr_pct=-60.0, funding_rate_h=-60.0 / (100.0 * cds.HOURS_PER_YEAR))},
             lighter_quotes={"kFLOKI": q_lt}, book_fetcher=cd_book,
         )
         assert r_c2["trades"][0]["l2_slip_bps"] >= 2.0

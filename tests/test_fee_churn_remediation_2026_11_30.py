@@ -71,14 +71,14 @@ def test_cex_dex_bleed_guard_blocks_1h_panic_exit_and_enforces_payback_and_hl_ma
         )
     assert res_slow["state"]["positions"] == {}
 
-    # High 45% spread pays back in ~36h (<72h) -> opens after 2 persistence ticks
+    # High 85% spread clears both payback and 2.5x half-life/breakeven -> opens after 2 persistence ticks
     d2 = tmp_path / "cex_dex_kpepe"
     for k in range(2):
         res_open = cxdp.run_cex_dex_paper_tick(
             state_dir=d2,
             cfg=cfg,
             now_ms=t0 + k * 4 * 3_600_000,
-            hl_quotes={"BTC": _dex_q("hyperliquid", "BTC", 90_000.0, 47.0)},
+            hl_quotes={"BTC": _dex_q("hyperliquid", "BTC", 90_000.0, 87.0)},
             cex_quotes_by_venue={"okx": {"BTC": _dex_q("okx", "BTC", 90_000.0, 2.0)}},
             book_fetcher=lambda v, s, c="": _deep_book(90_000.0),
         )

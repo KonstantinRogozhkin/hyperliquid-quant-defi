@@ -58,7 +58,7 @@ def test_two_tier_reserve_weights_and_idle_sweep_routing(tmp_path: Path):
     assert w["tier0_lending_reserve"] >= cfg.min_tier0_reserve_weight - 1e-6
     assert w["hlp_savings_reserve"] <= cfg.max_hlp_reserve_weight + 1e-6
     assert w["tier0_lending_reserve"] > 0.10  # idle sweep routed into Tier-0 Lending, not HLP
-    assert w["hlp_savings_reserve"] == pytest.approx(0.05, abs=1e-4)
+    assert w["hlp_savings_reserve"] == pytest.approx(0.09, abs=1e-4)
 
 
 def test_legacy_autopilot_state_migration_preserves_nav_and_caps_hlp(tmp_path: Path):
@@ -125,7 +125,7 @@ def test_tier0_tvl_filter_fallback_and_downstream_telemetry(tmp_path: Path):
     norm = pdash.normalize_autopilot_state(ap_st)
     assert norm is not None
     assert norm["risk_telemetry"]["tier0_reserve_pct"] >= 9.9
-    assert norm["risk_telemetry"]["hlp_reserve_pct"] <= 5.1
+    assert 8.0 <= norm["risk_telemetry"]["hlp_reserve_pct"] <= 10.0
 
     risk_exp = ar.build_consolidated_risk_exposure(tmp_path)
     venue_labels = {r["label"] for r in risk_exp["venue_concentration"]}

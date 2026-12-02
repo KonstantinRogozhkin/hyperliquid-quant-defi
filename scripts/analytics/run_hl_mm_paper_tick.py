@@ -24,7 +24,7 @@ BINANCE_BOOK_TICKER_URL = "https://fapi.binance.com/fapi/v1/ticker/bookTicker"
 OKX_SWAP_TICKERS_URL = "https://www.okx.com/api/v5/market/tickers?instType=SWAP"
 
 
-def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")) -> dict[str, float]:
+def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT_MM_RETARGET_COINS) -> dict[str, float]:
     """Fetch live Binance Futures (or OKX Swap fallback) BBO mids in a single fast REST call."""
     sym_to_coin = {sym: c for c in coins if (sym := mm.binance_futures_symbol(c)) is not None}
     if sym_to_coin:
@@ -123,16 +123,28 @@ def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
     out_subdir: str = typer.Option("hl_mm_paper_queue", help="Output subdirectory under data_root"),
     coins: str = typer.Option(
-        "BTC,ETH,SOL,HYPE",
+        "AUTO",
         "--coins",
         envvar="HL_MM_COINS",
-        help="Comma-separated Hyperliquid coins (supports HIP-3 dex:SYMBOL tickers)",
+        help="Comma-separated Hyperliquid coins (or 'AUTO' for HIP-3 Growth Mode + mid-liq alt discovery)",
     ),
     hip3_growth_mode: bool = typer.Option(
-        False,
+        True,
         "--hip3-growth-mode/--no-hip3-growth-mode",
         envvar="HL_MM_HIP3_GROWTH_MODE",
-        help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier",
+        help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier for HIP-3 markets (native HyperCore perps use Tier-0 1.5 bps)",
+    ),
+    min_book_spread_bps: float = typer.Option(
+        5.0,
+        "--min-book-spread-bps",
+        envvar="HL_MM_MIN_BOOK_SPREAD_BPS",
+        help="Minimum L2 book spread in bps to quote (0 disables)",
+    ),
+    exclude_compressed_majors: bool | None = typer.Option(
+        None,
+        "--exclude-compressed-majors/--allow-compressed-majors",
+        envvar="HL_MM_EXCLUDE_COMPRESSED_MAJORS",
+        help="Exclude compressed-spread majors (BTC/ETH/SOL/HYPE); defaults to True when --coins=AUTO, False when explicit --coins passed",
     ),
     max_calibration_age_hours: float = typer.Option(
         3.0,
@@ -141,17 +153,28 @@ def main(
         help="Maximum calibration.json age in hours before marking calibration_stale",
     ),
 ) -> None:
-    coin_tuple = tuple(c.strip() for c in coins.split(",") if c.strip())
-    if not coin_tuple:
+    raw_coins = coins.strip()
+    if not raw_coins:
         raise typer.BadParameter("coins must be non-empty")
+    is_auto = raw_coins.upper() == "AUTO"
+    eff_min_spread = max(0.0, float(min_book_spread_bps))
+    eff_exclude_majors = is_auto if exclude_compressed_majors is None else bool(exclude_compressed_majors)
     params = mm.ASParams(
         hip3_growth_mode=hip3_growth_mode,
+        min_book_spread_bps=eff_min_spread,
+        exclude_compressed_majors=eff_exclude_majors,
         max_quoting_half_spread_bps=8.0,
         paper_adverse_pause_bps=-5.0,
         lead_pull_bps=1.0,
     )
     liq_biases = load_liq_cascade_biases(data_root)
     with httpx.Client(timeout=15.0) as client:
+        if is_auto:
+            coin_tuple = mm.discover_mm_target_coins(client, min_book_spread_bps=eff_min_spread)
+        else:
+            coin_tuple = tuple(c.strip() for c in raw_coins.split(",") if c.strip())
+        if not coin_tuple:
+            raise typer.BadParameter("coins must be non-empty")
         cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
         res = mm.run_mm_paper_queue_tick(
             data_root,

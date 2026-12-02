@@ -56,6 +56,30 @@ class TemporalKANSplineForecaster:
         self._weights_dm: np.ndarray | None = None  # shape (D_total, n_knots)
         self._bias: float = 0.0
         self._feature_names: list[str] = []
+        # Pure-Python hot-path caches populated on fit() / from_dict()
+        self._centers_list: list[float] = []
+        self._inv_scales_list: list[float] = []
+        self._weights_list: list[list[float]] = []
+        self._pred_specs: tuple[tuple[float, float, tuple[float, ...]], ...] = ()
+        self._n_knots_m1_int: int = self.n_knots - 1
+
+    def _sync_python_cache(self) -> None:
+        if self._feat_center is None or self._feat_scale is None or self._weights_dm is None:
+            self._centers_list = []
+            self._inv_scales_list = []
+            self._weights_list = []
+            self._pred_specs = ()
+            return
+        self._centers_list = [float(v) for v in self._feat_center.tolist()]
+        self._inv_scales_list = [
+            (1.0 / float(v)) if (math.isfinite(float(v)) and abs(float(v)) > 1e-12) else 1.0
+            for v in self._feat_scale.tolist()
+        ]
+        self._weights_list = [[float(w) for w in row] for row in self._weights_dm.tolist()]
+        self._pred_specs = tuple(
+            (c, inv_s, tuple(w))
+            for c, inv_s, w in zip(self._centers_list, self._inv_scales_list, self._weights_list, strict=True)
+        )
 
     @property
     def is_fitted(self) -> bool:
@@ -122,6 +146,7 @@ class TemporalKANSplineForecaster:
         self._weights_dm = w_flat.reshape(d_tot, self.n_knots)
         self._bias = y_mean
         self._feature_names = list(feature_names) if feature_names and len(feature_names) == d_tot else [f"f{i}" for i in range(d_tot)]
+        self._sync_python_cache()
 
         preds = np.clip(B @ w_flat + y_mean, -self.max_pred_bps, self.max_pred_bps)
         ic = float(np.corrcoef(preds, yv)[0, 1]) if (np.std(preds) > 1e-9 and np.std(yv) > 1e-9) else 0.0
@@ -141,22 +166,82 @@ class TemporalKANSplineForecaster:
         raw = B @ self._weights_dm.reshape(-1) + self._bias
         return np.clip(raw, -self.max_pred_bps, self.max_pred_bps)
 
-    def predict_one(self, x_row: np.ndarray | list[float]) -> float:
-        """Ultra-fast (< 20 us) single-tick KAN spline evaluation."""
-        if self._weights_dm is None or self._feat_center is None or self._feat_scale is None:
+    def predict_one(self, x_row: np.ndarray | list[float] | tuple[float, ...]) -> float:
+        """Ultra-fast (< 3 us) pure-Python single-tick KAN spline evaluation."""
+        specs = self._pred_specs
+        if not specs:
+            if self._weights_dm is None or self._feat_center is None or self._feat_scale is None:
+                return 0.0
+            self._sync_python_cache()
+            specs = self._pred_specs
+        seq = x_row.tolist() if (type(x_row) is not list and isinstance(x_row, np.ndarray)) else x_row
+        d_tot = len(specs)
+        if len(seq) < d_tot:
             return 0.0
-        xv = np.asarray(x_row, dtype=np.float64)
-        xn = np.tanh((xv - self._feat_center) / self._feat_scale)
-        # Map [-1, 1] directly to fractional knot index in [0, n_knots - 1]
-        pos = (np.clip(xn, -1.0, 1.0) + 1.0) * self.inv_step
-        idx_lo = np.minimum(pos.astype(np.int64), self.n_knots - 2)
-        frac = pos - idx_lo
-        rows = np.arange(xv.shape[0], dtype=np.int64)
-        val = float(
-            np.sum(self._weights_dm[rows, idx_lo] * (1.0 - frac) + self._weights_dm[rows, idx_lo + 1] * frac)
-            + self._bias
+        inv_step = self.inv_step
+        max_idx = self.n_knots - 2
+        n_knots_m1_int = self._n_knots_m1_int
+        acc = self._bias
+        tanh = math.tanh
+        for val, (c, inv_s, wj) in zip(seq, specs):
+            if val != val:
+                return 0.0
+            xn = tanh((val - c) * inv_s)
+            if -1.0 < xn < 1.0:
+                pos = (xn + 1.0) * inv_step
+                idx = int(pos)
+                if idx > max_idx:
+                    idx = max_idx
+                w0 = wj[idx]
+                acc += w0 + (wj[idx + 1] - w0) * (pos - idx)
+            elif xn <= -1.0:
+                acc += wj[0]
+            elif xn >= 1.0:
+                acc += wj[n_knots_m1_int]
+            else:
+                return 0.0
+        if acc - acc != 0.0:
+            return 0.0
+        mp = self.max_pred_bps
+        if acc > mp:
+            return mp
+        if acc < -mp:
+            return -mp
+        return acc
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "n_knots": self.n_knots,
+            "lags": list(self.lags),
+            "ridge_alpha": self.ridge_alpha,
+            "max_pred_bps": self.max_pred_bps,
+            "fitted": self.is_fitted,
+            "feature_names": list(self._feature_names),
+            "bias": float(self._bias),
+            "feat_center": self._feat_center.tolist() if self._feat_center is not None else None,
+            "feat_scale": self._feat_scale.tolist() if self._feat_scale is not None else None,
+            "weights_dm": self._weights_dm.tolist() if self._weights_dm is not None else None,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> TemporalKANSplineForecaster:
+        obj = cls(
+            n_knots=int(payload.get("n_knots", 7)),
+            lags=tuple(int(lg) for lg in (payload.get("lags") or (0, 1, 4))),
+            ridge_alpha=float(payload.get("ridge_alpha", 5.0)),
+            max_pred_bps=float(payload.get("max_pred_bps", 10.0)),
         )
-        return max(-self.max_pred_bps, min(self.max_pred_bps, val))
+        fc = payload.get("feat_center")
+        fs = payload.get("feat_scale")
+        wdm = payload.get("weights_dm")
+        if fc is not None and fs is not None and wdm is not None:
+            obj._feat_center = np.asarray(fc, dtype=np.float64)
+            obj._feat_scale = np.asarray(fs, dtype=np.float64)
+            obj._weights_dm = np.asarray(wdm, dtype=np.float64)
+            obj._bias = float(payload.get("bias", 0.0))
+            obj._feature_names = [str(n) for n in (payload.get("feature_names") or [])]
+            obj._sync_python_cache()
+        return obj
 
     def feature_importance(self) -> dict[str, float]:
         """Return interpretable per-feature L2 spline amplitude shares summing to 1.0."""
@@ -193,36 +278,387 @@ class RollingAlphaDecayMonitor:
         self.min_samples = max(5, min(self.window_size, int(min_samples)))
         self.full_ic_threshold = float(full_ic_threshold)
         self.zero_ic_threshold = min(float(zero_ic_threshold), self.full_ic_threshold - 1e-4)
+        self._inv_ic_span: float = 1.0 / (self.full_ic_threshold - self.zero_ic_threshold)
         self.cold_start_scale = max(0.0, min(1.0, float(cold_start_scale)))
         self._pairs: deque[tuple[float, float]] = deque(maxlen=self.window_size)
+        self._cached_snap: AlphaDecaySnapshot | None = None
+        self._sum_p: float = 0.0
+        self._sum_r: float = 0.0
+        self._sum_pp: float = 0.0
+        self._sum_rr: float = 0.0
+        self._sum_pr: float = 0.0
+        self._peak_sum_pp: float = 0.0
+        self._peak_sum_rr: float = 0.0
+        self._updates_since_resync: int = 0
 
-    def update(self, predicted_bps: float, realized_fwd_bps: float) -> AlphaDecaySnapshot:
-        if math.isfinite(predicted_bps) and math.isfinite(realized_fwd_bps):
-            self._pairs.append((float(predicted_bps), float(realized_fwd_bps)))
-        return self.snapshot()
+    def _resync_sums(self) -> None:
+        sp = sr = spp = srr = spr = 0.0
+        for p, r in self._pairs:
+            sp += p
+            sr += r
+            spp += p * p
+            srr += r * r
+            spr += p * r
+        self._sum_p = sp
+        self._sum_r = sr
+        self._sum_pp = spp
+        self._sum_rr = srr
+        self._sum_pr = spr
+        self._peak_sum_pp = spp
+        self._peak_sum_rr = srr
+        self._updates_since_resync = 0
 
-    def snapshot(self) -> AlphaDecaySnapshot:
+    def _compute_snapshot(self) -> AlphaDecaySnapshot:
         n = len(self._pairs)
         if n < self.min_samples:
-            return AlphaDecaySnapshot(samples=n, rolling_ic=0.0, confidence_scale=self.cold_start_scale, decayed=False)
-        arr = np.asarray(self._pairs, dtype=np.float64)
-        p_std = float(np.std(arr[:, 0]))
-        r_std = float(np.std(arr[:, 1]))
-        if p_std <= 1e-9 or r_std <= 1e-9:
+            snap = AlphaDecaySnapshot(samples=n, rolling_ic=0.0, confidence_scale=self.cold_start_scale, decayed=False)
+            self._cached_snap = snap
+            return snap
+        inv_n = 1.0 / n
+        mean_p = self._sum_p * inv_n
+        mean_r = self._sum_r * inv_n
+        var_p = self._sum_pp * inv_n - mean_p * mean_p
+        var_r = self._sum_rr * inv_n - mean_r * mean_r
+        tol_p = 1e-11 * mean_p * mean_p
+        if tol_p < 1e-18:
+            tol_p = 1e-18
+        tol_r = 1e-11 * mean_r * mean_r
+        if tol_r < 1e-18:
+            tol_r = 1e-18
+        if var_p < -tol_p or var_r < -tol_r:
+            self._resync_sums()
+            mean_p = self._sum_p * inv_n
+            mean_r = self._sum_r * inv_n
+            var_p = self._sum_pp * inv_n - mean_p * mean_p
+            if var_p < 0.0:
+                var_p = 0.0
+            var_r = self._sum_rr * inv_n - mean_r * mean_r
+            if var_r < 0.0:
+                var_r = 0.0
+            tol_p = 1e-11 * mean_p * mean_p
+            if tol_p < 1e-18:
+                tol_p = 1e-18
+            tol_r = 1e-11 * mean_r * mean_r
+            if tol_r < 1e-18:
+                tol_r = 1e-18
+        if var_p <= tol_p or var_r <= tol_r:
             ic = 0.0
         else:
-            ic = float(np.corrcoef(arr[:, 0], arr[:, 1])[0, 1])
-            if not math.isfinite(ic):
+            cov = self._sum_pr * inv_n - mean_p * mean_r
+            ic = cov / math.sqrt(var_p * var_r)
+            if ic - ic != 0.0:
                 ic = 0.0
-        if ic <= self.zero_ic_threshold:
+            elif ic > 1.0:
+                ic = 1.0
+            elif ic < -1.0:
+                ic = -1.0
+        z_th = self.zero_ic_threshold
+        if ic <= z_th:
             scale = 0.0
         elif ic >= self.full_ic_threshold:
             scale = 1.0
         else:
-            scale = (ic - self.zero_ic_threshold) / (self.full_ic_threshold - self.zero_ic_threshold)
-        return AlphaDecaySnapshot(
+            scale = (ic - z_th) * self._inv_ic_span
+        snap = AlphaDecaySnapshot(
             samples=n,
             rolling_ic=round(ic, 4),
             confidence_scale=round(scale, 4),
-            decayed=bool(scale <= 0.0),
+            decayed=scale <= 0.0,
         )
+        self._cached_snap = snap
+        return snap
+
+    def update(self, predicted_bps: float, realized_fwd_bps: float) -> AlphaDecaySnapshot:
+        if (predicted_bps - predicted_bps == 0.0) and (realized_fwd_bps - realized_fwd_bps == 0.0):
+            p = float(predicted_bps) if type(predicted_bps) is not float else predicted_bps
+            r = float(realized_fwd_bps) if type(realized_fwd_bps) is not float else realized_fwd_bps
+            pairs = self._pairs
+            need_resync = False
+            if len(pairs) == self.window_size:
+                op, or_ = pairs[0]
+                op2 = op * op
+                or2 = or_ * or_
+                if (
+                    (op2 > 0.0 and op2 >= 0.25 * self._sum_pp)
+                    or (or2 > 0.0 and or2 >= 0.25 * self._sum_rr)
+                    or self._sum_pp < 0.1 * self._peak_sum_pp
+                    or self._sum_rr < 0.1 * self._peak_sum_rr
+                    or self._sum_pp < 0.0
+                    or self._sum_rr < 0.0
+                ):
+                    need_resync = True
+                else:
+                    self._sum_p -= op
+                    self._sum_r -= or_
+                    self._sum_pp -= op2
+                    self._sum_rr -= or2
+                    self._sum_pr -= op * or_
+            pairs.append((p, r))
+            if need_resync or self._updates_since_resync >= 511:
+                self._resync_sums()
+            else:
+                self._sum_p += p
+                self._sum_r += r
+                pp = p * p
+                rr = r * r
+                self._sum_pp += pp
+                self._sum_rr += rr
+                self._sum_pr += p * r
+                if self._sum_pp > self._peak_sum_pp:
+                    self._peak_sum_pp = self._sum_pp
+                if self._sum_rr > self._peak_sum_rr:
+                    self._peak_sum_rr = self._sum_rr
+                self._updates_since_resync += 1
+            return self._compute_snapshot()
+        return self.snapshot()
+
+    def snapshot(self) -> AlphaDecaySnapshot:
+        if self._cached_snap is not None:
+            return self._cached_snap
+        return self._compute_snapshot()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "window_size": self.window_size,
+            "min_samples": self.min_samples,
+            "full_ic_threshold": self.full_ic_threshold,
+            "zero_ic_threshold": self.zero_ic_threshold,
+            "cold_start_scale": self.cold_start_scale,
+            "pairs": [[float(p), float(r)] for p, r in self._pairs],
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> RollingAlphaDecayMonitor:
+        mon = cls(
+            window_size=int(payload.get("window_size", 100)),
+            min_samples=int(payload.get("min_samples", 20)),
+            full_ic_threshold=float(payload.get("full_ic_threshold", 0.08)),
+            zero_ic_threshold=float(payload.get("zero_ic_threshold", 0.0)),
+            cold_start_scale=float(payload.get("cold_start_scale", 1.0)),
+        )
+        for item in payload.get("pairs") or []:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                p, r = float(item[0]), float(item[1])
+                if math.isfinite(p) and math.isfinite(r):
+                    mon._pairs.append((p, r))
+        mon._resync_sums()
+        return mon
+
+
+def extract_lob_features_from_snapshot(book: Any) -> list[float]:
+    """Extract causal 4-feature vector ``[imbalance1, imbalance5, micro_disp_bps, spread_bps]``."""
+    if isinstance(book, dict):
+        bid_sz1 = float(book.get("bid_sz1", 0.0) or 0.0)
+        ask_sz1 = float(book.get("ask_sz1", 0.0) or 0.0)
+        imb5 = float(book.get("imbalance5", 0.0) or 0.0)
+        mid_px = float(book.get("mid_px", 0.0) or 0.0)
+        micro = float(book.get("microprice", mid_px) or mid_px)
+        spread_bps = float(book.get("book_spread_bps", book.get("spread_bps", 0.0)) or 0.0)
+    else:
+        bid_sz1 = float(book.bid_sz1)
+        ask_sz1 = float(book.ask_sz1)
+        imb5 = float(book.imbalance5)
+        mid_px = float(book.mid_px)
+        micro = float(book.microprice)
+        spread_bps = float(book.book_spread_bps)
+    tot1 = bid_sz1 + ask_sz1
+    imb1 = (bid_sz1 - ask_sz1) / tot1 if (tot1 > 0.0 and math.isfinite(tot1)) else 0.0
+    micro_disp_bps = (
+        ((micro - mid_px) / mid_px * 1e4)
+        if (mid_px > 0.0 and math.isfinite(mid_px) and math.isfinite(micro))
+        else 0.0
+    )
+    if not math.isfinite(imb5):
+        imb5 = 0.0
+    if not math.isfinite(spread_bps):
+        spread_bps = 0.0
+    return [imb1, imb5, micro_disp_bps, spread_bps]
+
+
+class OnlineTKANEngine:
+    """Zero-allocation hot-path wrapper combining T-KAN spline inference, lag buffer, and +5s IC decay gate."""
+
+    def __init__(
+        self,
+        forecaster: TemporalKANSplineForecaster | None = None,
+        monitor: RollingAlphaDecayMonitor | None = None,
+        *,
+        horizon_ms: int = 5_000,
+        max_pending: int = 4_096,
+        max_horizon_ms: int | None = None,
+    ) -> None:
+        self.forecaster = forecaster or TemporalKANSplineForecaster()
+        self.monitor = monitor or RollingAlphaDecayMonitor()
+        self.horizon_ms = max(100, int(horizon_ms))
+        self.max_horizon_ms = (
+            max(self.horizon_ms, int(max_horizon_ms))
+            if max_horizon_ms is not None
+            else max(self.horizon_ms * 4, 20_000)
+        )
+        self._max_lag = max(self.forecaster.lags) if self.forecaster.lags else 0
+        self._max_lag_p1 = self._max_lag + 1
+        self._lag_buf: deque[list[float]] = deque(maxlen=self._max_lag_p1)
+        self._pending: deque[tuple[int, float, float]] = deque(maxlen=max(64, int(max_pending)))
+        self._last_tick_ms: int = 0
+        self._last_decay_snap: AlphaDecaySnapshot = self.monitor.snapshot()
+        self._last_raw_pred_bps: float = 0.0
+        self._last_tilt_bps: float = 0.0
+        self._lags = self.forecaster.lags
+        self._lag_neg_idx: tuple[int, ...] = tuple(-1 - lg for lg in self._lags)
+        self._x_buf: list[float] = [0.0] * (4 * len(self._lags))
+
+    @property
+    def last_decay_snapshot(self) -> AlphaDecaySnapshot:
+        return self._last_decay_snap
+
+    @property
+    def last_raw_pred_bps(self) -> float:
+        return self._last_raw_pred_bps
+
+    @property
+    def last_tilt_bps(self) -> float:
+        return self._last_tilt_bps
+
+    def on_tick(
+        self,
+        book: Any,
+        *,
+        ts_ms: int | None = None,
+        mid_px: float | None = None,
+    ) -> tuple[float, AlphaDecaySnapshot]:
+        """Advance lag buffer, mature ``+horizon_ms`` realized outcomes, and return ``(tilt_bps, decay_snap)``."""
+        is_dict = type(book) is dict or isinstance(book, dict)
+        if is_dict:
+            t_ms = int(book["observed_ms"]) if ts_ms is None else int(ts_ms)
+            cur_mid = float(book["mid_px"]) if mid_px is None else float(mid_px)
+            bid_sz1 = float(book.get("bid_sz1", 0.0) or 0.0)
+            ask_sz1 = float(book.get("ask_sz1", 0.0) or 0.0)
+            imb5 = float(book.get("imbalance5", 0.0) or 0.0)
+            micro = float(book.get("microprice", cur_mid) or cur_mid)
+            spread_bps = float(book.get("book_spread_bps", book.get("spread_bps", 0.0)) or 0.0)
+            mid_for_disp = float(book.get("mid_px", 0.0) or 0.0)
+        else:
+            t_ms = book.observed_ms if ts_ms is None else int(ts_ms)
+            b_mid = book.mid_px
+            cur_mid = b_mid if mid_px is None else float(mid_px)
+            bid_sz1 = book.bid_sz1
+            ask_sz1 = book.ask_sz1
+            imb5 = book.imbalance5
+            micro = book.microprice
+            spread_bps = book.book_spread_bps
+            mid_for_disp = b_mid
+
+        pending = self._pending
+        horizon_ms = self.horizon_ms
+        max_horizon_ms = self.max_horizon_ms
+        matured = False
+        cur_mid_valid = (cur_mid - cur_mid == 0.0) and cur_mid > 0.0
+        mon = self.monitor
+        if cur_mid_valid and pending:
+            while pending and (t_ms - pending[0][0]) >= horizon_ms:
+                p_ts, p_mid, p_pred = pending.popleft()
+                if (t_ms - p_ts) > max_horizon_ms:
+                    continue
+                if p_mid > 0.0 and (p_mid - p_mid == 0.0) and (p_pred - p_pred == 0.0):
+                    realized_bps = (cur_mid - p_mid) / p_mid * 1e4
+                    if realized_bps - realized_bps == 0.0:
+                        self._last_decay_snap = mon.update(p_pred, realized_bps)
+                        matured = True
+        if not matured and mon._cached_snap is None:
+            self._last_decay_snap = mon.snapshot()
+
+        if self._last_tick_ms > 0 and t_ms > self._last_tick_ms and (t_ms - self._last_tick_ms) > max_horizon_ms:
+            self._lag_buf.clear()
+        if t_ms > 0:
+            self._last_tick_ms = t_ms
+
+        tot1 = bid_sz1 + ask_sz1
+        imb1 = (bid_sz1 - ask_sz1) / tot1 if (tot1 > 0.0 and tot1 - tot1 == 0.0) else 0.0
+        micro_disp_bps = (
+            ((micro - mid_for_disp) / mid_for_disp * 1e4)
+            if (mid_for_disp > 0.0 and (mid_for_disp - mid_for_disp == 0.0) and (micro - micro == 0.0))
+            else 0.0
+        )
+        if imb5 - imb5 != 0.0:
+            imb5 = 0.0
+        if spread_bps - spread_bps != 0.0:
+            spread_bps = 0.0
+
+        lag_buf = self._lag_buf
+        max_len = self._max_lag_p1
+        if len(lag_buf) == max_len:
+            slot = lag_buf.popleft()
+            slot[0] = imb1
+            slot[1] = imb5
+            slot[2] = micro_disp_bps
+            slot[3] = spread_bps
+            lag_buf.append(slot)
+            buf_full = True
+        else:
+            lag_buf.append([imb1, imb5, micro_disp_bps, spread_bps])
+            buf_full = len(lag_buf) == max_len
+
+        fc = self.forecaster
+        if not fc._pred_specs and fc._weights_dm is None:
+            self._last_raw_pred_bps = 0.0
+            self._last_tilt_bps = 0.0
+            return 0.0, self._last_decay_snap
+
+        x_buf = self._x_buf
+        k = 0
+        if buf_full:
+            for neg_i in self._lag_neg_idx:
+                row = lag_buf[neg_i]
+                x_buf[k] = row[0]
+                x_buf[k + 1] = row[1]
+                x_buf[k + 2] = row[2]
+                x_buf[k + 3] = row[3]
+                k += 4
+        else:
+            buf_len = len(lag_buf)
+            first_row = lag_buf[0]
+            for lg in self._lags:
+                row = lag_buf[-1 - lg] if lg < buf_len else first_row
+                x_buf[k] = row[0]
+                x_buf[k + 1] = row[1]
+                x_buf[k + 2] = row[2]
+                x_buf[k + 3] = row[3]
+                k += 4
+
+        raw_pred = fc.predict_one(x_buf)
+        self._last_raw_pred_bps = raw_pred
+        if t_ms > 0 and cur_mid_valid and (raw_pred - raw_pred == 0.0):
+            pending.append((t_ms, cur_mid, raw_pred))
+
+        snap = self._last_decay_snap
+        eff_tilt = 0.0 if snap.decayed else raw_pred * snap.confidence_scale
+        self._last_tilt_bps = eff_tilt
+        return eff_tilt, snap
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "horizon_ms": self.horizon_ms,
+            "last_tick_ms": self._last_tick_ms,
+            "lag_buf": [list(row) for row in self._lag_buf],
+            "pending": [[int(t), float(m), float(p)] for t, m, p in self._pending],
+            "monitor": self.monitor.to_dict(),
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        self._last_tick_ms = int(state.get("last_tick_ms") or 0)
+        self._lag_buf.clear()
+        for row in state.get("lag_buf") or []:
+            if isinstance(row, (list, tuple)) and len(row) == 4:
+                vals = [float(v) for v in row]
+                self._lag_buf.append([v if math.isfinite(v) else 0.0 for v in vals])
+        self._pending.clear()
+        for item in state.get("pending") or []:
+            if isinstance(item, (list, tuple)) and len(item) == 3:
+                t_i, m_f, p_f = int(item[0]), float(item[1]), float(item[2])
+                if math.isfinite(m_f) and m_f > 0.0 and math.isfinite(p_f):
+                    self._pending.append((t_i, m_f, p_f))
+        mon_state = state.get("monitor")
+        if isinstance(mon_state, dict):
+            restored_mon = RollingAlphaDecayMonitor.from_dict(mon_state)
+            self.monitor = restored_mon
+            self._last_decay_snap = restored_mon.snapshot()
