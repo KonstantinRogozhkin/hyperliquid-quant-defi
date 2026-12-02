@@ -4104,6 +4104,18 @@ def reconcile_unhedged_leg_imbalance(
         if kind == "unwind_ioc" and _order_record_succeeded(resp):
             imbalance_usd += (sz_rounded * mid) if side == "buy" else -(sz_rounded * mid)
 
+    def _extract_ioc_filled_sz(resp: object) -> float:
+        if not isinstance(resp, dict):
+            return 0.0
+        statuses = ((resp.get("response") or {}).get("data") or {}).get("statuses")
+        if not isinstance(statuses, list):
+            return 0.0
+        tot = 0.0
+        for st in statuses:
+            if isinstance(st, dict) and isinstance(st.get("filled"), dict):
+                tot += max(0.0, _safe_finite_float((st["filled"] or {}).get("totalSz"), 0.0))
+        return tot
+
     failed_fb_coins: set[str] = set()
 
     def _next_fallback_order(cur_imbalance: float) -> PlannedOrder | None:
@@ -4200,6 +4212,13 @@ def reconcile_unhedged_leg_imbalance(
                     imbalance_usd = refreshed_imb
                     perp_eq = refreshed_eq
                 else:
+                    confirmed_sz = _extract_ioc_filled_sz(resp)
+                    if confirmed_sz > 0.0:
+                        fb_bid, fb_ask, _ = bbo_snap[ord_fb.coin]
+                        fb_mid = 0.5 * (fb_bid + fb_ask)
+                        imbalance_usd += (confirmed_sz * fb_mid) if ord_fb.side == "buy" else -(confirmed_sz * fb_mid)
+                        # Snapshot has not caught up with confirmed fill yet -> stop instead of double-hedging.
+                        break
                     # Exchange snapshot showed zero fill progress on this coin; try next fallback coin.
                     failed_fb_coins.add(ord_fb.coin)
             else:

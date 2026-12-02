@@ -459,6 +459,34 @@ def test_reconcile_cancels_resting_alo_unwind_before_fallback_and_respects_allow
     assert partial_adp.alo_orders[-1].reduce_only is True
     assert partial_adp.alo_orders[-1].notional_usd <= 1_550.0
 
+    # Case F (PR #101 558bf04 Codex finding): confirmed BTC IOC fill with delayed/stale account snapshot
+    # MUST NOT switch to ETH and double-hedge the already-neutralized exposure.
+    stale_adp = _RecordingAdapter()
+    stale_acct = ex.AccountSnapshot(
+        equity_usd=10_000.0,
+        free_margin_usd=8_000.0,
+        positions_sz={"ALT": 200.0},
+        open_orders=[],
+        observed_at_ms=1_700_000_000_000,
+        position_notional_usd={"ALT": 2_000.0},
+    )
+    res_stale = ex.reconcile_unhedged_leg_imbalance(
+        stale_adp,
+        meta_fb,
+        targets,
+        fetch_account_fn=lambda: stale_acct,
+        fetch_bbo_fn=lambda cs: {c: bbo_fb[c] for c in cs if c in bbo_fb},
+        fetch_reference_px_fn=lambda: ref_fb,
+        limits=ex.RiskLimits(max_entry_spread_bps=10.0, max_entry_oracle_dev_pct=0.5, max_child_usd=2_500.0),
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=0.0,
+        max_residual_delta_pct_nav=2.5,
+        enable_beta_hedge_fallback=True,
+        sleep_fn=lambda _: None,
+    )
+    assert res_stale["status"] == "hedged_fallback_ioc"
+    assert [o.coin for o in stale_adp.ioc_orders] == ["BTC"]
+
 
 def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     cli = CliRunner()
