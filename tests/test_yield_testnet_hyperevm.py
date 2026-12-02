@@ -90,7 +90,7 @@ def test_run_hl_testnet_executor_defaults_vol_50m_and_blocked_wlfi(monkeypatch: 
     limits = captured["limits"]
     assert isinstance(limits, ex.RiskLimits)
     assert limits.min_entry_day_vol_usd == 50_000_000.0
-    assert limits.blocked_coins == ("WLFI",)
+    assert limits.blocked_coins == ("WLFI", "SKY", "PONS", "VVV")
 
 
 def test_run_hl_testnet_executor_blocked_coins_env_and_cli_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

@@ -198,10 +198,10 @@ def build_autopilot_netting_snapshot(
         for base, p in (sp_st.get("positions") or {}).items():
             if isinstance(p, dict):
                 # Short perp leg on HL
-                ntl = _f(p.get("perp_notional_usd")) * scale
+                ntl = abs(_f(p.get("perp_notional_usd"))) * scale
                 cn = _canon_hl_coin(base)
                 if ntl > 0.0 and cn:
-                    sp_map[cn] = round(-ntl, 2)
+                    sp_map[cn] = round(sp_map.get(cn, 0.0) - ntl, 2)
         if sp_map:
             sleeve_targets["spot_perp_paper"] = sp_map
 
@@ -215,10 +215,10 @@ def build_autopilot_netting_snapshot(
             if isinstance(p, dict):
                 dir_low = str(p.get("direction") or "").lower().replace("_", " ")
                 hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
-                ntl = _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd"))) * scale
+                ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * scale
                 cn = _canon_hl_coin(coin)
                 if ntl > 0.0 and cn:
-                    cd_map[cn] = round(hl_sign * ntl, 2)
+                    cd_map[cn] = round(cd_map.get(cn, 0.0) + hl_sign * ntl, 2)
         if cd_map:
             sleeve_targets["cross_dex_paper"] = cd_map
 
@@ -232,10 +232,10 @@ def build_autopilot_netting_snapshot(
             if isinstance(p, dict):
                 dir_low = str(p.get("direction") or "").lower().replace("_", " ")
                 hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
-                ntl = _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd"))) * scale
+                ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * scale
                 cn = _canon_hl_coin(coin)
                 if ntl > 0.0 and cn:
-                    cxd_map[cn] = round(hl_sign * ntl, 2)
+                    cxd_map[cn] = round(cxd_map.get(cn, 0.0) + hl_sign * ntl, 2)
         if cxd_map:
             sleeve_targets["cex_dex_paper"] = cxd_map
 

@@ -15,6 +15,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from hl_quant import hl_cex_dex_paper as cdp  # noqa: E402
+from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -27,22 +28,29 @@ def main(
     max_single_cex_venue_share: float = typer.Option(0.25, help="Max equity share on a single CEX venue"),
     entry_apr_pct: float = typer.Option(22.0, help="Minimum persistent CEXxDEX spread APR (%)"),
     exit_apr_pct: float = typer.Option(-12.0, help="Exit pair when live directional APR drops below this (%)"),
-    hard_flip_apr_pct: float = typer.Option(-15.0, help="Moderate negative funding flip threshold (%)"),
-    emergency_flip_apr_pct: float = typer.Option(-80.0, help="Immediate 1-tick emergency negative funding flip (%)"),
+    hard_flip_apr_pct: float = typer.Option(-25.0, help="Moderate negative funding flip threshold (%)"),
+    emergency_flip_apr_pct: float = typer.Option(-50.0, help="Immediate 1-tick emergency negative funding flip (%)"),
     hard_flip_confirm_ticks: int = typer.Option(3, help="Spaced ticks required for moderate negative funding exit"),
-    ewma_exit_apr_pct: float = typer.Option(-18.0, help="EWMA(8h) sustained inversion exit threshold (%)"),
+    ewma_exit_apr_pct: float = typer.Option(-3.0, help="EWMA(24h) sustained inversion exit threshold (%)"),
+    exit_ewma_half_life_hours: float = typer.Option(24.0, help="EWMA half-life (hours) for exit hysteresis"),
+    exit_review_window_hours: float = typer.Option(24.0, help="Forward holding-loss horizon (hours) vs exit cost"),
+    exit_cost_bleed_ratio: float = typer.Option(1.0, help="Minimum holding-loss / exit-cost ratio before soft/hysteresis exit"),
     min_half_life_to_breakeven_ratio: float = typer.Option(2.5, help="Minimum Expected_Half_Life / Breakeven_Hours ratio on entry"),
     exit_confirm_ticks: int = typer.Option(3, help="Consecutive low-APR ticks required before soft exit"),
     min_negative_exit_ticks: int = typer.Option(3, help="Consecutive negative-APR ticks required before exit"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft carry-decay exit"),
     max_payback_hours: float | None = typer.Option(None, help="Max round-trip fee payback horizon (hours); defaults to 24h maker / 36h taker"),
-    payback_bleed_exit_cost_ratio: float = typer.Option(0.35, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
+    payback_bleed_exit_cost_ratio: float = typer.Option(1.0, help="Min 8h funding bleed vs exit cost before pre-payback exit"),
     enable_two_tier_exit_hysteresis: bool = typer.Option(True, help="Suppress single-tick near-zero/mild negative funding exits"),
     enable_positive_basis_fast_track: bool = typer.Option(True, help="Bypass ewma_gate when favorable basis >= +8 bps & OI >= $5M"),
     require_7d_hl_funding_stability: bool = typer.Option(True, help="Require trailing 7d same-sign HL funding stability"),
     use_hl_maker_fee: bool = typer.Option(True, "--use-hl-maker-fee/--no-use-hl-maker-fee", help="Price HL leg at passive ALO 1.5 bps + CEX taker hedge"),
-    use_maker_fees: bool = typer.Option(False, "--use-maker-fees/--no-use-maker-fees", help="Price both HL and CEX legs at passive ALO maker fees"),
+    use_maker_fees: bool = typer.Option(True, "--use-maker-fees/--no-use-maker-fees", help="Price both HL and CEX legs at passive ALO maker fees"),
     use_passive_alo: bool = typer.Option(True, "--use-passive-alo/--no-use-passive-alo", help="Route entry and normal exit via Post-Only Maker (ALO)"),
+    maker_subslot_lvr_bps: float = typer.Option(0.5, help="Sub-second adverse selection / LVR drag (bps) on passive maker leg"),
+    child_clip_usd: float = typer.Option(1_750.0, help="Child ALO slice size (USD) for L2 slippage evaluation"),
+    min_adaptive_clip_usd: float = typer.Option(1_500.0, help="Minimum adaptive child clip size (USD)"),
+    min_roe_excess_over_reserve_apr_pct: float = typer.Option(4.0, help="Required Net ROE excess (%) over max(Tier-0, HLP)"),
     enforce_cex_settlement_clock: bool = typer.Option(True, help="Prefer opens <= 4.0h before 8h CEX settlement and defer soft exits <= 1.5h before"),
     min_other_oi_usd: float = typer.Option(2_000_000.0, help="Minimum OI floor on CEX leg (USD)"),
     enable_adaptive_clip_sizing: bool = typer.Option(True, help="Step down L2 clip size (0.75/0.50/0.35/0.25x) when full slot exceeds slippage cap"),
@@ -55,6 +63,10 @@ def main(
     target_dir = state_dir
     if dry_run:
         target_dir = ROOT / "data/paper/.dry_run_cex_dex"
+    live_tier0_apr, _, live_reserve_bench = resolve_live_reserve_benchmark_apr(
+        target_dir.parent,
+        default_tier0_apr_pct=idle_cash_lending_apr_pct,
+    )
     cfg = cdp.CexDexPaperConfig(
         max_slots=max_slots,
         slot_notional_usd=slot_notional_usd,
@@ -78,19 +90,26 @@ def main(
         use_hl_maker_fee=use_hl_maker_fee,
         use_maker_fees=use_maker_fees,
         use_passive_alo=use_passive_alo,
+        maker_subslot_lvr_bps=maker_subslot_lvr_bps,
+        child_clip_usd=child_clip_usd,
         enforce_cex_settlement_clock=enforce_cex_settlement_clock,
         min_other_oi_usd=min_other_oi_usd,
         enable_adaptive_clip_sizing=enable_adaptive_clip_sizing,
-        min_adaptive_clip_usd=2_500.0,
+        min_adaptive_clip_usd=min_adaptive_clip_usd,
         enable_dynamic_slip_payback_gate=enable_dynamic_slip_payback_gate,
         max_dynamic_l2_slip_bps=16.0,
         max_dynamic_slip_payback_hours=24.0,
         ewma_alpha=0.45,
         ewma_entry_gate_ratio=0.85,
         hysteresis_min_neg_hours=5,
-        exit_ewma_apr_threshold=-10.0,
-        exit_review_window_hours=24.0,
-        idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
+        exit_ewma_apr_threshold=ewma_exit_apr_pct,
+        exit_ewma_half_life_hours=exit_ewma_half_life_hours,
+        exit_review_window_hours=exit_review_window_hours,
+        exit_cost_bleed_ratio=exit_cost_bleed_ratio,
+        hysteresis_bleed_exit_cost_ratio=exit_cost_bleed_ratio,
+        min_roe_excess_over_reserve_apr_pct=min_roe_excess_over_reserve_apr_pct,
+        reserve_benchmark_apr_pct=live_reserve_bench,
+        idle_cash_lending_apr_pct=live_tier0_apr,
         min_streak_spacing_hours=0.40,
         min_tick_interval_ms=1_200_000,
     )

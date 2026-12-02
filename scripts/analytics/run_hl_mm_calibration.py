@@ -122,11 +122,35 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
     fc = tkan.TemporalKANSplineForecaster(n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0)
     X, names = fc.build_lagged_matrix(feat_df)
     valid_mask = np.isfinite(y_fwd) & np.all(np.isfinite(X), axis=1)
-    if int(np.sum(np.isfinite(y_fwd))) < 20 or int(np.sum(valid_mask)) < 10:
+    valid_idx = np.flatnonzero(valid_mask)
+    if int(np.sum(np.isfinite(y_fwd))) < 20 or len(valid_idx) < 10:
         return None
+    warmup_pairs: list[list[float]] = []
+    n_valid = len(valid_idx)
+    ho_count = max(1, min(50, int(np.ceil(0.20 * n_valid))))
+    split = n_valid - ho_count
+    if split >= 10:
+        fc_ho = tkan.TemporalKANSplineForecaster(n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0)
+        fc_ho.fit(X[valid_idx[:split]], y_fwd[valid_idx[:split]], feature_names=names)
+        ho_preds = fc_ho.predict_batch(X[valid_idx[split:]])
+        ho_real = y_fwd[valid_idx[split:]]
+        warmup_pairs = [
+            [round(float(p), 6), round(float(r), 6)]
+            for p, r in zip(ho_preds[-50:], ho_real[-50:])
+            if np.isfinite(p) and np.isfinite(r)
+        ]
     meta = fc.fit(X, y_fwd, feature_names=names)
+    if not warmup_pairs:
+        tail_idx = valid_idx[-ho_count:]
+        tail_preds = fc.predict_batch(X[tail_idx])
+        warmup_pairs = [
+            [round(float(p), 6), round(float(r), 6)]
+            for p, r in zip(tail_preds[-50:], y_fwd[tail_idx][-50:])
+            if np.isfinite(p) and np.isfinite(r)
+        ]
     out = fc.to_dict()
     out["fit_meta"] = meta
+    out["warmup_ic_pairs"] = warmup_pairs
     return out
 
 
@@ -149,6 +173,11 @@ def main(
     ws_network: str = typer.Option("mainnet", help="Public read-only WS source: 'mainnet' (deeper flow) or 'testnet'"),
     horizon_sec: float = typer.Option(30.0, help="Avellaneda–Stoikov inventory horizon tau (seconds)"),
     window_sec: float = typer.Option(5.0, help="Poisson hazard window length (seconds) for kappa fit"),
+    adverse_horizon_sec: float | None = typer.Option(
+        None,
+        "--adverse-horizon-sec",
+        help="Adverse-selection markout horizon in seconds (defaults to horizon_sec, i.e. 30s)",
+    ),
     capture_dir: Path = typer.Option(ROOT / "data/paper/hl_mm_calibration", help="Directory for raw ticks & calibration outputs"),
     reuse_existing: bool = typer.Option(False, help="Skip WS recording and calibrate from existing parquet files in capture_dir"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path (e.g. docs/reports/YYYY-MM-DD/...)"),
@@ -165,7 +194,18 @@ def main(
     if raw_coins.upper() == "AUTO":
         try:
             with httpx.Client(timeout=10.0) as client:
-                coin_list = list(mm.discover_mm_target_coins(client))
+                if hip3_growth_mode:
+                    coin_list = list(
+                        mm.discover_mm_target_coins(
+                            client,
+                            include_hip3_growth=True,
+                            include_mid_liq_alts=False,
+                            min_book_spread_bps=2.5,
+                            hip3_min_book_spread_bps=2.5,
+                        )
+                    )
+                else:
+                    coin_list = list(mm.discover_mm_target_coins(client))
         except Exception:
             coin_list = list(mm.DEFAULT_MM_RETARGET_COINS)
     else:
@@ -223,12 +263,14 @@ def main(
             continue
         coin_hip3_growth = bool(hip3_growth_mode and mm.is_hip3_growth_market(coin))
         coin_maker_fee_bps = mm.HIP3_GROWTH_MAKER_FEE_BPS if coin_hip3_growth else 1.5
+        eff_adv_horizon = float(adverse_horizon_sec) if adverse_horizon_sec is not None else float(horizon_sec)
         cal = mm.calibrate_as_arrival_intensity(
             l2_c,
             tr_c,
             coin=coin,
             horizon_sec=horizon_sec,
             window_sec=window_sec,
+            adverse_horizon_sec=eff_adv_horizon,
             maker_fee_bps=coin_maker_fee_bps,
         )
         cal_dict = cal.to_dict()

@@ -157,6 +157,7 @@ def warm_up_tkan_micro_burst(
     """
     out_dir = data_root / out_subdir
     tkan_map: dict[str, tkan.TemporalKANSplineForecaster] = {}
+    tkan_warmup_map: dict[str, list[tuple[float, float]]] = {}
     for tm_path in (data_root / "hl_mm_calibration" / "tkan_models.json", out_dir / "tkan_models.json"):
         if tm_path.is_file():
             try:
@@ -167,6 +168,16 @@ def warm_up_tkan_micro_burst(
                             fc = tkan.TemporalKANSplineForecaster.from_dict(payload)
                             if fc.is_fitted:
                                 tkan_map[str(tm_coin)] = fc
+                                raw_wp = payload.get("warmup_ic_pairs")
+                                if isinstance(raw_wp, list):
+                                    wp_list: list[tuple[float, float]] = []
+                                    for item in raw_wp:
+                                        if isinstance(item, (list, tuple)) and len(item) == 2:
+                                            p_f, r_f = float(item[0]), float(item[1])
+                                            if math.isfinite(p_f) and math.isfinite(r_f):
+                                                wp_list.append((p_f, r_f))
+                                    if wp_list:
+                                        tkan_warmup_map[str(tm_coin)] = wp_list
             except Exception:
                 continue
     if not tkan_map or steps < 2:
@@ -191,7 +202,12 @@ def warm_up_tkan_micro_burst(
                 eng.load_state_dict(prev_state)
             except Exception:
                 pass
-        # Reset stale >20s gap cleanly before feeding the fresh 1s micro-burst
+        warmup_pairs = tkan_warmup_map.get(coin)
+        if warmup_pairs and len(eng.monitor._pairs) < eng.monitor.min_samples:
+            for p_val, r_val in warmup_pairs:
+                eng.monitor.update(p_val, r_val)
+            eng._last_decay_snap = eng.monitor.snapshot()
+        # Reset stale >20s gap cleanly before feeding the fresh 1s micro-burst (never wipe eng.monitor._pairs)
         eng._pending.clear()
         eng._lag_buf.clear()
         engines[coin] = eng
@@ -322,7 +338,7 @@ def main(
         help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier for HIP-3 markets (native HyperCore perps use Tier-0 1.5 bps)",
     ),
     min_book_spread_bps: float = typer.Option(
-        5.0,
+        2.5,
         "--min-book-spread-bps",
         envvar="HL_MM_MIN_BOOK_SPREAD_BPS",
         help="Minimum L2 book spread in bps to quote (0 disables)",
@@ -338,6 +354,20 @@ def main(
         "--max-calibration-age-hours",
         envvar="HL_MM_MAX_CALIBRATION_AGE_HOURS",
         help="Maximum calibration.json age in hours before marking calibration_stale",
+    ),
+    refresh_cycles: int = typer.Option(
+        1,
+        "--refresh-cycles",
+        min=1,
+        envvar="HL_MM_REFRESH_CYCLES",
+        help="Number of quote-refresh cycles per invocation (>1 enables continuous sub-2s quoting)",
+    ),
+    refresh_interval_sec: float = typer.Option(
+        1.5,
+        "--refresh-interval-sec",
+        min=0.1,
+        envvar="HL_MM_REFRESH_INTERVAL_SEC",
+        help="Sleep interval in seconds between continuous quote-refresh cycles",
     ),
 ) -> None:
     raw_coins = coins.strip()
@@ -359,7 +389,16 @@ def main(
     liq_biases = load_liq_cascade_biases(data_root)
     with httpx.Client(timeout=15.0) as client:
         if is_auto:
-            coin_tuple = mm.discover_mm_target_coins(client, min_book_spread_bps=eff_min_spread)
+            if hip3_growth_mode:
+                coin_tuple = mm.discover_mm_target_coins(
+                    client,
+                    include_hip3_growth=True,
+                    include_mid_liq_alts=False,
+                    min_book_spread_bps=eff_min_spread,
+                    hip3_min_book_spread_bps=eff_min_spread,
+                )
+            else:
+                coin_tuple = mm.discover_mm_target_coins(client, min_book_spread_bps=eff_min_spread)
         else:
             coin_tuple = tuple(c.strip() for c in raw_coins.split(",") if c.strip())
         if not coin_tuple:
@@ -373,16 +412,25 @@ def main(
             coins=coin_tuple,
             out_subdir=out_subdir,
         )
-        res = mm.run_mm_paper_queue_tick(
-            data_root,
-            client=client,
-            coins=coin_tuple,
-            out_subdir=out_subdir,
-            params=params,
-            cex_mids=merged_lead_mids or None,
-            liq_cascade_biases=liq_biases or None,
-            max_calibration_age_hours=max_calibration_age_hours,
-        )
+        cycles = max(1, int(refresh_cycles))
+        interval_s = max(0.1, float(refresh_interval_sec))
+        res: dict = {}
+        for cycle_idx in range(cycles):
+            if cycle_idx > 0:
+                time.sleep(interval_s)
+                cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
+                hip3_mids = fetch_hip3_lead_reference_mids(client, coins=coin_tuple)
+                merged_lead_mids = {**hip3_mids, **cex_mids}
+            res = mm.run_mm_paper_queue_tick(
+                data_root,
+                client=client,
+                coins=coin_tuple,
+                out_subdir=out_subdir,
+                params=params,
+                cex_mids=merged_lead_mids or None,
+                liq_cascade_biases=liq_biases or None,
+                max_calibration_age_hours=max_calibration_age_hours,
+            )
     typer.echo(json.dumps({"equity_usd": res.get("equity_usd"), "coins": len(res.get("summaries") or {})}))
 
 

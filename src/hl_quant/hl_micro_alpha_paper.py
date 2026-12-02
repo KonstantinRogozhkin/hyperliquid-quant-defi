@@ -68,6 +68,7 @@ class MicroAlphaPaperConfig:
     settlement_beta_hedge: bool = False
     settlement_hedge_coin: str = "BTC"
     settlement_default_beta: float = 1.0
+    settlement_blocked_coins: tuple[str, ...] = ()
     max_funding_age_minutes: float = 75.0
     max_snapshot_age_hours: float = 6.0
 
@@ -440,6 +441,7 @@ def run_micro_alpha_paper_tick(
     live_marks: dict[str, float] | None = None,
     live_funding_hourly_bps: dict[str, float] | None = None,
     settled_funding_hourly_bps: dict[str, float] | None = None,
+    live_betas: dict[str, float] | None = None,
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent :00 Settlement + H2 Liquidation-Wall Bounce paper tick."""
@@ -741,9 +743,17 @@ def run_micro_alpha_paper_tick(
             else (ts_ms // 3_600_000) * 3_600_000
         )
         liquid_1m_coins = {str(c).strip().upper() for c in cfg.settlement_liquid_1m_coins}
+        blocked_coins = {str(c).strip().upper() for c in cfg.settlement_blocked_coins if str(c).strip()}
+        live_betas_u = {
+            str(k).strip().upper(): float(v)
+            for k, v in (live_betas or {}).items()
+            if _opt_f(v) is not None
+        }
         qual_micro: list[tuple[float, int, dict[str, Any], float, str]] = []
         for r in funding_micro:
             coin = str(r.get("coin") or "").strip().upper()
+            if not coin or coin in blocked_coins:
+                continue
             eff_mark_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
             if _f(r.get("open_interest_usd")) < cfg.settlement_min_oi_usd or eff_mark_px <= 0.0:
                 continue
@@ -767,7 +777,18 @@ def run_micro_alpha_paper_tick(
             hedge_fund_drag_bps = 0.0
             if cfg.settlement_beta_hedge:
                 cand_h_chk = "ETH" if coin == "BTC" else cfg.settlement_hedge_coin.strip().upper()
-                beta_chk = max(0.0, min(2.5, _f(r.get("beta_btc"), cfg.settlement_default_beta)))
+                h_px_chk = _f(mark_by_coin.get(cand_h_chk))
+                raw_beta_chk = (
+                    _opt_f(live_betas_u.get(coin))
+                    if coin in live_betas_u
+                    else _opt_f(r.get("beta_btc"))
+                )
+                if raw_beta_chk is None:
+                    raw_beta_chk = _f(cfg.settlement_default_beta, 1.0)
+                if h_px_chk <= 0.0 or raw_beta_chk <= 0.0:
+                    # Fail-closed: never open an unhedged directional settlement trade when beta hedge is required
+                    continue
+                beta_chk = max(0.5, min(2.5, raw_beta_chk))
                 h_fund_chk = _f(entry_funding_bps_by_coin.get(cand_h_chk), 0.0)
                 side_sgn_chk = -1.0 if eff_side == "short" else 1.0
                 hedge_sgn_chk = -side_sgn_chk
@@ -788,7 +809,7 @@ def run_micro_alpha_paper_tick(
         qual_micro.sort(key=lambda item: -item[0])
         for selected_cap, exit_horizon_min, r, eff_fund_bps, side in qual_micro[: cfg.max_slots]:
             coin = str(r.get("coin") or "").strip().upper()
-            if not coin or coin in settlement_positions:
+            if not coin or coin in blocked_coins or coin in settlement_positions:
                 continue
             dedup_key = f"{coin}:{settle_hour_ms}"
             if dedup_key in seen_settlement_set:
@@ -804,14 +825,22 @@ def run_micro_alpha_paper_tick(
             if cfg.settlement_beta_hedge:
                 cand_h = "ETH" if coin == "BTC" else cfg.settlement_hedge_coin.strip().upper()
                 h_px = _f(mark_by_coin.get(cand_h))
-                beta_val = max(0.0, min(2.5, _f(r.get("beta_btc"), cfg.settlement_default_beta)))
-                if h_px > 0.0 and beta_val > 0.0:
-                    beta_hedged = True
-                    hedge_coin = cand_h
-                    hedge_entry_px = h_px
-                    hedge_notional = round(notional * beta_val, 2)
-                    hedge_fund_bps_open = _f(entry_funding_bps_by_coin.get(cand_h), 0.0)
-                    entry_fee += hedge_notional * cfg.maker_fee_bps * 1e-4
+                raw_beta = (
+                    _opt_f(live_betas_u.get(coin))
+                    if coin in live_betas_u
+                    else _opt_f(r.get("beta_btc"))
+                )
+                if raw_beta is None:
+                    raw_beta = _f(cfg.settlement_default_beta, 1.0)
+                if h_px <= 0.0 or raw_beta <= 0.0:
+                    continue
+                beta_val = max(0.5, min(2.5, raw_beta))
+                beta_hedged = True
+                hedge_coin = cand_h
+                hedge_entry_px = h_px
+                hedge_notional = round(notional * beta_val, 2)
+                hedge_fund_bps_open = _f(entry_funding_bps_by_coin.get(cand_h), 0.0)
+                entry_fee += hedge_notional * cfg.maker_fee_bps * 1e-4
             tick_costs_usd += entry_fee
             settlement_positions[coin] = {
                 "coin": coin,

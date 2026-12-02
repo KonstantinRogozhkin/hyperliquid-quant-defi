@@ -214,6 +214,11 @@ class AutopilotConfig:
     max_tier0_reserve_weight: float = 1.0
     rebalance_gain_horizon_days: float = 14.0
     enable_dynamic_reserve_yield_floor: bool = True
+    charge_mgmt_fee_on_passive_reserves: bool = True
+    enable_cta_collateral_yield: bool = False
+    cta_margin_requirement_ratio: float = 0.20
+    cta_max_idle_collateral_share: float = 0.90
+    unhedged_hlp_reserve_cap: float = 0.10
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -2697,7 +2702,17 @@ def run_autopilot_tick(
         else:
             cta_funding_ret += abs(sw) * (cfg.cta_funding_cost_apr_pct / 100.0 / HOURS_PER_YEAR) * accrual_hours
     cta_cost_ret = cta_turnover_cost_ret + cta_funding_ret
-    cta_net_ret = cta_tick_ret - cta_cost_ret
+    tier0_apr_cta = _f(
+        (sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"),
+        cfg.default_tier0_lending_apr_pct,
+    )
+    cta_collateral_yield_ret = 0.0
+    if cfg.enable_cta_collateral_yield and accrual_hours > 0.0 and tier0_apr_cta > 0.0:
+        cta_gross_lev_prev = sum(abs(sw) for sw in signed_prev_w.values())
+        cta_margin_used = cta_gross_lev_prev * max(0.0, cfg.cta_margin_requirement_ratio)
+        cta_idle_share = max(0.0, min(cfg.cta_max_idle_collateral_share, 1.0 - cta_margin_used))
+        cta_collateral_yield_ret = cta_idle_share * (tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * accrual_hours
+    cta_net_ret = cta_tick_ret - cta_cost_ret + cta_collateral_yield_ret
     new_last_closes = dict(cta_mark_map)
     for coin, w in prev_cta_w.items():
         if abs(_f(w, 0.0)) > 1e-9 and coin not in new_last_closes:
@@ -2711,9 +2726,9 @@ def run_autopilot_tick(
         mark_val = _f(cta_mark_map.get(coin)) or _f(new_last_closes.get(coin)) or sig_close
         a_det["mark_px"] = round(mark_val, 6)
 
-    # 2. Compute target master weights (hedge-gate HLP cap > 0.10 via hl_hlp_hedge/snapshot.json)
+    # 2. Compute target master weights (hedge-gate HLP cap > unhedged_hlp_reserve_cap via hl_hlp_hedge/snapshot.json)
     eff_max_hlp_weight = cfg.max_hlp_reserve_weight
-    if eff_max_hlp_weight > 0.10:
+    if eff_max_hlp_weight > cfg.unhedged_hlp_reserve_cap:
         hlp_hedge_snap = _read_json(data_root / "hl_hlp_hedge" / "snapshot.json")
         nd_raw = (
             hlp_hedge_snap.get("hlp_net_directional_pct", hlp_hedge_snap.get("net_delta_pct"))
@@ -2721,7 +2736,7 @@ def run_autopilot_tick(
             else None
         )
         if nd_raw is None or abs(_f(nd_raw, 999.0)) > 5.0:
-            eff_max_hlp_weight = 0.10
+            eff_max_hlp_weight = cfg.unhedged_hlp_reserve_cap
     eff_cfg = (
         cfg
         if eff_max_hlp_weight == cfg.max_hlp_reserve_weight
@@ -2948,6 +2963,8 @@ def run_autopilot_tick(
 
     def _est_sleeve_apr_pct(k_name: str) -> float:
         if k_name == "crisis_cta":
+            if cfg.enable_cta_collateral_yield:
+                return round(cfg.cta_max_idle_collateral_share * tier0_apr_cta - 0.5, 2)
             return -2.0
         if k_name == "hyperevm_yield_stack":
             return _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0)
@@ -3007,6 +3024,7 @@ def run_autopilot_tick(
     rebal_cost_usd = 0.0
     rebal_turnover = 0.0
     rebal_reason = ""
+    tail_sweep_usd = 0.0
     if should_rebalance:
         eff_target_weights = dict(target_weights)
         if cb_halted and hard_breach and not is_initial:
@@ -3099,6 +3117,44 @@ def run_autopilot_tick(
                     }
                 ],
             )
+    elif (
+        not nav_guard_triggered
+        and target_weights.get("hyperevm_yield_stack", 0.0) <= 1e-6
+        and actual_weights.get(
+            "hyperevm_yield_stack",
+            max(0.0, _f(alloc_usd.get("hyperevm_yield_stack"))) / max(gross_before_rebal, 1.0),
+        )
+        >= 0.005
+    ):
+        ys_tail = max(0.0, _f(alloc_usd.get("hyperevm_yield_stack")))
+        if ys_tail > 0.0:
+            hlp_apr_t = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
+            direct_hlp_cap_t = max(
+                0.0,
+                eff_cfg.max_hlp_reserve_weight - actual_weights.get("spot_perp_paper", 0.0) * internal_hlp_share,
+            )
+            hlp_room_usd = max(
+                0.0,
+                (direct_hlp_cap_t - actual_weights.get("hlp_savings_reserve", 0.0)) * gross_before_rebal,
+            )
+            if (not cb_halted) and hlp_apr_t > tier0_apr_cta and hlp_room_usd > 1e-2:
+                to_hlp = min(ys_tail, hlp_room_usd)
+                to_tier0 = ys_tail - to_hlp
+            else:
+                to_hlp = 0.0
+                to_tier0 = ys_tail
+            alloc_usd["hyperevm_yield_stack"] = 0.0
+            if to_hlp > 0.0:
+                alloc_usd["hlp_savings_reserve"] = round(_f(alloc_usd.get("hlp_savings_reserve")) + to_hlp, 2)
+            if to_tier0 > 0.0:
+                alloc_usd["tier0_lending_reserve"] = round(_f(alloc_usd.get("tier0_lending_reserve")) + to_tier0, 2)
+            tot_after_tail = sum(max(0.0, _f(v)) for v in alloc_usd.values())
+            if tot_after_tail > 0.0:
+                actual_weights = {
+                    k: round(max(0.0, _f(v)) / tot_after_tail, 4) for k, v in alloc_usd.items()
+                }
+            tail_sweep_usd = round(ys_tail, 2)
+            rebal_reason = "zero_target_tail_sweep"
 
     gross_equity = round(sum(alloc_usd.values()), 2)
     gross_share = round(gross_equity / start_cap, 6) if start_cap > 0 else 1.0
@@ -3128,6 +3184,14 @@ def run_autopilot_tick(
     eff_period_key = prev_period if nav_guard_triggered else period_key
     perf_fee_usd = 0.0  # crystallized this tick
     mgmt_hours = 0.0 if nav_guard_triggered else accrual_hours
+    passive_reserve_share = max(
+        0.0,
+        min(
+            1.0,
+            actual_weights.get("tier0_lending_reserve", 0.0) + actual_weights.get("hlp_savings_reserve", 0.0),
+        ),
+    )
+    mgmt_fee_base_mult = 1.0 if cfg.charge_mgmt_fee_on_passive_reserves else max(0.0, 1.0 - passive_reserve_share)
 
     if nav_guard_triggered:
         mgmt_fee_usd = 0.0
@@ -3137,7 +3201,7 @@ def run_autopilot_tick(
         # Prior tick in the old period was NAV-guard clamped: apply confirmed return BEFORE crystallizing!
         pre_fee = prev_pre_perf * (1.0 + tick_gross_ret)
         mgmt_fee_usd = (
-            round(pre_fee * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
+            round(pre_fee * mgmt_fee_base_mult * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
             if mgmt_hours > 0
             else 0.0
         )
@@ -3157,7 +3221,13 @@ def run_autopilot_tick(
             # never locks in a phantom performance fee, while new-period gains accrue in the new period.
             post_move_fee_base = prev_pre_perf * (1.0 + tick_gross_ret)
             est_mgmt = (
-                round(post_move_fee_base * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
+                round(
+                    post_move_fee_base
+                    * mgmt_fee_base_mult
+                    * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR)
+                    * mgmt_hours,
+                    4,
+                )
                 if mgmt_hours > 0
                 else 0.0
             )
@@ -3182,7 +3252,7 @@ def run_autopilot_tick(
         if not cryst_clamped_by_loss:
             pre_fee = prev_pre_perf * (1.0 + tick_gross_ret)
             mgmt_fee_usd = (
-                round(pre_fee * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
+                round(pre_fee * mgmt_fee_base_mult * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
                 if mgmt_hours > 0
                 else 0.0
             )
@@ -3246,6 +3316,11 @@ def run_autopilot_tick(
         cta_state["net_exposure"] = live_cta_net_exp
         cta_state["short_troughs"] = cta_snap.get("short_troughs") or {}
         cta_state["assets"] = cta_snap["assets"]
+        if not is_initial and cta_alloc_prev > 0.0 and cta_collateral_yield_ret > 0.0:
+            cta_state["cum_collateral_yield_usd"] = round(
+                _f(cta_state.get("cum_collateral_yield_usd"), 0.0) + cta_alloc_prev * cta_collateral_yield_ret,
+                4,
+            )
 
     # 5. Consolidated Risk Telemetry (weighted leverage, 30D avg/max, look-through venue breakdown)
     from hl_quant import hl_spot_perp_arb as spa
@@ -3495,6 +3570,7 @@ def run_autopilot_tick(
                 "pre_rebalance_l1_drift_pct": pre_rebalance_l1_drift_pct,
                 "rebalanced_this_tick": bool(should_rebalance and not is_initial),
                 "rebalance_reason": rebal_reason,
+                "tail_sweep_usd": tail_sweep_usd,
                 "venue_breakdown_usd": venue_breakdown,
                 "nav_guard_triggered": nav_guard_triggered,
                 "nav_guard_reason": nav_guard_reason,

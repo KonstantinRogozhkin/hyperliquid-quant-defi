@@ -32,6 +32,7 @@ import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
+from hl_quant.hl_payback import compute_carry_net_roe_apr, resolve_live_reserve_benchmark_apr
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import streak_count, update_streak_map
 
@@ -77,7 +78,6 @@ class CrossDexPaperConfig:
     emergency_flip_apr_pct: float = -50.0  # F7: 1-tick immediate exit on deep negative funding flip
     hard_flip_confirm_ticks: int = 2  # F7: consecutive negative-flip ticks when > emergency_flip_apr_pct
     ewma_exit_apr_pct: float = -18.0  # F7: EWMA(8h) sustained inversion exit threshold (%)
-    exit_ewma_half_life_hours: float = 8.0  # F7: EWMA half-life (6-12h)
     exit_review_window_hours: float = 12.0  # F7: review window (8-12h) for holding loss vs exit cost
     exit_cost_bleed_ratio: float = 1.0  # F7: close soft exit only if holding loss > ratio * exit_cost
     require_cost_or_ewma_for_soft_exit: bool = True  # F7: suppress zero/mild negative churn
@@ -114,6 +114,10 @@ class CrossDexPaperConfig:
     hysteresis_min_neg_hours: int = 3
     hysteresis_bleed_exit_cost_ratio: float = 0.35
     enable_maker_first_legging: bool = False
+    per_leg_leverage: float = 1.0
+    min_roe_excess_over_reserve_apr_pct: float = 0.0
+    reserve_benchmark_apr_pct: float = 0.0
+    roe_hurdle_amort_days: float = 14.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -1125,7 +1129,9 @@ def run_cross_dex_paper_tick(
                 if hyst_dt_h > 0.0
                 else 0.0
             )
-            prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_dir_apr))
+            prev_ewma_12 = float(
+                pos.get("ewma_12h_apr_pct", pos.get("ewma_spread_apr_pct", pos.get("entry_spread_apr_pct", live_dir_apr)))
+            )
             ewma_12h = alpha_12 * live_dir_apr + (1.0 - alpha_12) * prev_ewma_12
             pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
             if live_dir_apr < 0.0:
@@ -1161,6 +1167,18 @@ def run_cross_dex_paper_tick(
                 should_exit = bool(hyst_bleed_hit or hyst_ewma_hit)
                 if should_exit:
                     exit_reason = f"hard_flip({live_dir_apr:+.1f}%)"
+                elif live_dir_apr <= cfg.hard_flip_apr_pct:
+                    pos["hard_flip_streak"] = pc.advance_streak(
+                        pos.get("hard_flip_streak"),
+                        qualifies=True,
+                        now_ms=ts_ms,
+                        min_spacing_hours=cfg.min_streak_spacing_hours,
+                    )
+                    if streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks):
+                        should_exit = True
+                        exit_reason = f"hard_flip({live_dir_apr:+.1f}%)"
+                else:
+                    pos.pop("hard_flip_streak", None)
             else:
                 if live_dir_apr <= cfg.hard_flip_apr_pct:
                     pos["hard_flip_streak"] = pc.advance_streak(
@@ -1618,6 +1636,36 @@ def run_cross_dex_paper_tick(
                 gated_stats["skipped_breakeven"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="payback_gate", detail=f"be={be_hours:.1f}h>{eff_max_be:.1f}h")
                 continue
+
+            if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
+                total_locked_capital_usd = 2.0 * (cfg.slot_notional_usd / max(cfg.per_leg_leverage, 1.0))
+                expected_net_roe_apr = compute_carry_net_roe_apr(
+                    spread_apr_pct=spread_apr,
+                    leg_notional_usd=cfg.slot_notional_usd,
+                    total_locked_capital_usd=total_locked_capital_usd,
+                    rt_cost_bps=est_rt_cost_bps,
+                    amort_days=cfg.roe_hurdle_amort_days,
+                )
+                reserve_bench = (
+                    float(cfg.reserve_benchmark_apr_pct)
+                    if cfg.reserve_benchmark_apr_pct > 0.0
+                    else resolve_live_reserve_benchmark_apr(
+                        state_dir.parent,
+                        default_tier0_apr_pct=cfg.idle_cash_lending_apr_pct,
+                    )[2]
+                )
+                roe_hurdle_apr = reserve_bench + cfg.min_roe_excess_over_reserve_apr_pct
+                if expected_net_roe_apr < roe_hurdle_apr:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=expected_net_roe_apr,
+                        reason="roe_hurdle",
+                        detail=f"net_roe={expected_net_roe_apr:.2f}%<hurdle={roe_hurdle_apr:.2f}%",
+                    )
+                    continue
 
             expected_hl_h = estimate_carry_half_life_hours(
                 spread_hist_by_key.get(streak_key) or [],
