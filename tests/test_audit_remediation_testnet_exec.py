@@ -295,8 +295,37 @@ def test_reconcile_cancels_resting_alo_unwind_before_fallback_and_respects_allow
         sleep_fn=lambda _: None,
     )
     assert res_ro["status"] == "unwound_alo"
-    assert all(o.reduce_only for o in ro_adp.alo_batches)
+    assert len(ro_adp.alo_orders) == 1
+    assert all(o.reduce_only for o in ro_adp.alo_orders)
     assert ro_adp.ioc_orders == []
+
+    # Case C (PR #101 review finding): when BTC/ETH fail fallback eligibility (wide spread),
+    # Step 2's resting ALO unwind MUST NOT be cancelled.
+    bbo_wide_fb = {
+        "ALT": (9.975, 10.025, 1_000_000),
+        "ALT2": (9.975, 10.025, 1_000_000),
+        "BTC": (49_950.0, 50_050.0, 1_000_000),  # 20 bps > 10 bps cap
+    }
+    preserve_adp = _RecordingAdapter()
+    res_preserve = ex.reconcile_unhedged_leg_imbalance(
+        preserve_adp,
+        meta,
+        targets,
+        fetch_account_fn=lambda: acct_ro,
+        fetch_bbo_fn=lambda cs: {c: bbo_wide_fb[c] for c in cs if c in bbo_wide_fb},
+        fetch_reference_px_fn=lambda: ref_px,
+        limits=limits,
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=0.0,
+        max_residual_delta_pct_nav=2.5,
+        enable_beta_hedge_fallback=True,
+        sleep_fn=lambda _: None,
+    )
+    assert res_preserve["status"] == "unwound_alo"
+    assert preserve_adp.cancelled == []
+    assert preserve_adp.ioc_orders == []
+    assert len(preserve_adp.alo_orders) == 1
+    assert preserve_adp.alo_orders[0].reduce_only is True
 
 
 def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
