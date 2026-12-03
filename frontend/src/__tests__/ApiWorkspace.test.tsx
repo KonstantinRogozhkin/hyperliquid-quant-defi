@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiWorkspace } from "../components/ApiWorkspace";
+import { API_ENDPOINTS, ApiWorkspace, buildApiDocsMarkdown } from "../components/ApiWorkspace";
 import { LangProvider } from "../i18n";
 
 describe("ApiWorkspace", () => {
@@ -131,12 +131,49 @@ describe("ApiWorkspace", () => {
     expect(copiedMd).toContain("hlro_testpayload.testsig");
     expect(copiedMd).toContain("/api/v1/live/account");
     expect(copiedMd).toContain("/api/v1/trades");
+    expect(copiedMd).toContain("/api/v1/trades/{trade_id}/timeline");
+    expect(copiedMd).toContain("/api/v1/diagnostics/doctor");
     expect(copiedMd).toContain("/api/v1/diagnostics/gates");
+    expect(copiedMd).toContain("/api/v1/mm/diagnostics");
+    expect(copiedMd).toContain("/api/v1/live/reconciliation-bridge");
+    expect(copiedMd).toContain("/api/v1/strategies/{strategy_id}");
+    expect(copiedMd).toContain("/api/v1/strategies/{strategy_id}/export.csv");
+    expect(copiedMd).toContain("/api/v1/build-info.json");
 
     // Hiding the token also masks it in the Markdown preview
     fireEvent.click(screen.getByRole("button", { name: /^Hide$/i }));
     const previewEl = screen.getByTestId("api-docs-markdown-preview");
     expect(previewEl.textContent).not.toContain("hlro_testpayload.testsig");
     expect(previewEl.textContent).toContain("hlro_testpay...estsig");
+  });
+
+  it("escapes pipe separators in Markdown endpoint table cells so every row preserves 5 columns", () => {
+    for (const lang of ["en", "ru"] as const) {
+      const md = buildApiDocsMarkdown("https://hl.rogozhkin.com/", lang);
+      const tableRows = md
+        .split("\n")
+        .filter((line) => line.startsWith("| `GET` |") || line.startsWith("| `POST` |"));
+
+      expect(tableRows).toHaveLength(API_ENDPOINTS.length);
+
+      for (let i = 0; i < API_ENDPOINTS.length; i += 1) {
+        const ep = API_ENDPOINTS[i];
+        const row = tableRows[i];
+        // Split only on unescaped `|` separators so escaped `\|` stays inside its cell
+        const unescapedCells = row
+          .slice(1, -1)
+          .split(/(?<!\\)\|/)
+          .map((cell) => cell.trim());
+
+        expect(unescapedCells).toHaveLength(5);
+        expect(unescapedCells[1]).toBe(`\`${ep.path}\``);
+        expect(unescapedCells[4]).toBe(lang === "ru" ? ep.summaryRu : ep.summaryEn);
+        if (ep.params?.includes("|")) {
+          expect(unescapedCells[3]).toContain("\\|");
+        }
+      }
+
+      expect(md).toContain("`window=itd\\|7d\\|24h\\|since_deploy, epoch_id=...`");
+    }
   });
 });

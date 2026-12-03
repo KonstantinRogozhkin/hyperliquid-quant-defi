@@ -15,7 +15,7 @@ interface EndpointDoc {
   params?: string;
 }
 
-const API_ENDPOINTS: EndpointDoc[] = [
+export const API_ENDPOINTS: EndpointDoc[] = [
   {
     method: "GET",
     path: "/api/v1/auth/api-token/verify",
@@ -35,6 +35,7 @@ const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/overview",
     auth: "public",
+    params: "include=mm_paper_queue|...",
     summaryEn: "Full live desk snapshot: paper sleeves, Autopilot state, worker status, artifact freshness, and payback.",
     summaryRu: "Полный снимок деска: бумажные сливы, состояние Autopilot, статус воркера, свежесть артефактов и payback.",
   },
@@ -42,8 +43,9 @@ const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/analytics",
     auth: "public",
-    summaryEn: "Unified leaderboard (Gross/Net APY, Sharpe, Max DD), daily NAV curves, correlation matrix, and BTC/ETH/HYPE/PAXG betas.",
-    summaryRu: "Единый лидерборд (Gross/Net APY, Sharpe, Max DD), дневные кривые NAV, матрица корреляций и беты к BTC/ETH/HYPE/PAXG.",
+    params: "window=itd|7d|24h|since_deploy, epoch_id=...",
+    summaryEn: "Unified leaderboard (Gross/Net APY, Sharpe, Max DD), daily NAV curves, readiness matrix, correlation matrix, and betas.",
+    summaryRu: "Единый лидерборд (Gross/Net APY, Sharpe, Max DD), дневные кривые NAV, матрица готовности, корреляции и беты.",
   },
   {
     method: "GET",
@@ -56,24 +58,55 @@ const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/trades",
     auth: "public",
-    params: "strategy=spot_perp_paper|cross_dex_paper|cex_dex_paper|hip3_paper|stat_arb_paper|boros_paper|micro_alpha_paper, status=closed|open|all, limit=100",
+    params: "strategy=spot_perp_paper|cross_dex_paper|cex_dex_paper|hip3_paper|stat_arb_paper|boros_paper|micro_alpha_paper, status=closed|open|all, limit=100, window=itd|7d|24h|since_deploy, epoch_id=...",
     summaryEn: "Normalized trade journal with entry/exit APR, fees, hold_hours, MAE/MFE bps, payback flag, and exit_reason.",
     summaryRu: "Нормализованный журнал сделок: APR входа/выхода, комиссии, время удержания, MAE/MFE, окупаемость и причина закрытия.",
   },
   {
     method: "GET",
+    path: "/api/v1/trades/{trade_id}/timeline",
+    auth: "public",
+    summaryEn: "Hourly mark-to-market lifecycle timeline (APR, cumulative funding, fees, and net P&L snapshots) for a specific trade.",
+    summaryRu: "Почасовой timeline конкретной сделки: динамика APR, накопленного фандинга, комиссий и чистого P&L от входа до выхода.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/diagnostics/doctor",
+    auth: "public",
+    params: "window=24h|7d|itd|since_deploy, epoch_id=...",
+    summaryEn: "Automated quant health audit: 12 system invariants (INV-01..INV-12), anomaly list, MM calibration, and Testnet ALO diagnostics.",
+    summaryRu: "Автоматический квантовый аудит здоровья: 12 системных инвариантов (INV-01..INV-12), аномалии, MM и диагностика Testnet ALO.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/diagnostics/gates",
     auth: "public",
-    params: "window=24h, limit=10",
-    summaryEn: "Opportunity-cost report: gate rejection counts and top rejected high-APR signals with exact filter reasons.",
-    summaryRu: "Отчёт по упущенным возможностям: счётчики отказов по фильтрам и топ отклонённых высокодоходных сигналов.",
+    params: "window=24h|7d|itd|since_deploy, limit=10, epoch_id=...",
+    summaryEn: "Opportunity-cost report: gate rejection counts, counterfactual 24h shadow outcomes, and top rejected high-APR signals.",
+    summaryRu: "Отчёт по упущенным возможностям: счётчики отказов по фильтрам, shadow-исходы за 24ч и топ отклонённых высокодоходных сигналов.",
   },
   {
     method: "GET",
     path: "/api/v1/autopilot/attribution",
     auth: "public",
-    summaryEn: "Autopilot P&L bridge by sleeve, rebalance log with turnover/costs, look-through idle cash & HLP, and correlation matrix.",
-    summaryRu: "Разбор P&L Autopilot по сливам, лог ребалансов, сквозная (look-through) аллокация кэша/HLP и корреляции.",
+    params: "window=itd|7d|24h|since_deploy, epoch_id=...",
+    summaryEn: "Autopilot P&L bridge by sleeve, reconciliation waterfall, rebalance log with turnover/costs, look-through idle cash & HLP, and correlations.",
+    summaryRu: "Разбор P&L Autopilot по сливам, сверка атрибуции, лог ребалансов, сквозная (look-through) аллокация кэша/HLP и корреляции.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/live/reconciliation-bridge",
+    auth: "public",
+    params: "window=7d|24h|itd|since_deploy, epoch_id=...",
+    summaryEn: "Paper-vs-Testnet execution reconciliation bridge: fill drift, slippage delta, circuit-breaker state, and order audit parity.",
+    summaryRu: "Мост сверки paper vs Testnet: расхождения исполнений, дельта проскальзывания, статус circuit breaker и аудит ордеров.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/mm/diagnostics",
+    auth: "public",
+    summaryEn: "Market-making calibration freshness, T-KAN alpha IC, adverse-selection pause reasons, and half-spread diagnostics per symbol.",
+    summaryRu: "Диагностика маркет-мейкинга: свежесть калибровки, T-KAN alpha IC, причины пауз adverse selection и полуспреды по символам.",
   },
   {
     method: "GET",
@@ -84,9 +117,73 @@ const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/autopilot",
+    auth: "public",
+    summaryEn: "Raw Neutral Autopilot state, recent NAV ticks (up to 200), and rebalance history (up to 100).",
+    summaryRu: "Состояние Neutral Autopilot, последние тики NAV (до 200) и история ребалансировок (до 100).",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/spot-perp",
+    auth: "public",
+    summaryEn: "Spot+Perp delta-neutral sleeve state, latest funding scanner snapshot, recent ticks, and trades.",
+    summaryRu: "Состояние дельта-нейтрального слива Spot+Perp, последний скан фандинга, тики и журнал сделок.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/metamodel/positions",
+    auth: "public",
+    summaryEn: "Active paper positions and metadata for the cross-venue Metamodel allocator.",
+    summaryRu: "Активные бумажные позиции и метаданные кросс-биржевого Metamodel аллокатора.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/hip3/persistence",
+    auth: "public",
+    summaryEn: "HIP-3 builder arbitrage, Boros fixed-rate lock snapshot, HyperEVM yield stack, and frontier persistence history.",
+    summaryRu: "Арбитраж HIP-3 билдеров, снапшот фиксированных ставок Boros, HyperEVM yield stack и история персистентности.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/attribution",
+    auth: "public",
+    summaryEn: "BTC-deconfounded Testnet post-trade attribution, recent Testnet execution audits, risk probe, and MM session calibration.",
+    summaryRu: "Пост-трейд атрибуция Testnet (с очисткой от BTC), последние аудиты исполнений, риск-проба и сессия калибровки MM.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/events/latest",
+    auth: "public",
+    summaryEn: "Latest on-chain event alpha snapshot (whale flows, liquidations) and HyperEVM DeFi lending rates.",
+    summaryRu: "Последний снапшот ончейн-событий (потоки китов, ликвидации) и ставок HyperEVM DeFi.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/strategies/{strategy_id}",
+    auth: "public",
+    summaryEn: "Detailed strategy tear-sheet: mandate, summary metrics, daily gross/net share price series, positions, and liquidity ladder.",
+    summaryRu: "Детальная карточка стратегии: мандат, сводные метрики, дневная кривая gross/net share price, позиции и лестница ликвидности.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/strategies/{strategy_id}/export.csv",
+    auth: "public",
+    summaryEn: "Download daily gross/net share price and return history for a strategy as CSV.",
+    summaryRu: "Выгрузка дневной истории gross/net share price и доходности выбранной стратегии в формате CSV.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/updates",
+    auth: "public",
+    params: "strategy_id=..., limit=50",
+    summaryEn: "Chronological feed of strategy updates, rebalances, and notable operational events.",
+    summaryRu: "Хронологическая лента обновлений по стратегиям, ребалансировок и значимых событий деска.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/live/arb-spreads",
     auth: "public",
-    params: "min_day_vol_usd=250000, min_oi_usd=0, limit=80, include_cross_venue=false",
+    params: "min_day_vol_usd=250000, min_oi_usd=0, limit=80, include_cross_venue=false, force=false",
     summaryEn: "Live cross-exchange funding arbitrage spreads across Hyperliquid, Binance, Bybit, OKX, Lighter, Extended, dYdX v4, and Paradex.",
     summaryRu: "Живые кросс-биржевые спреды фандинга между Hyperliquid, Binance, Bybit, OKX, Lighter, Extended, dYdX v4 и Paradex.",
   },
@@ -94,7 +191,7 @@ const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/live/arb-depth",
     auth: "public",
-    params: "coin=BTC, venue=bybit, clip_usd=10000",
+    params: "coin=BTC, venue=bybit, clip_usd=10000, short_hl=true",
     summaryEn: "Executable L2 order-book depth, VWAP slippage, and executable entry basis for a coin/venue pair.",
     summaryRu: "Исполнимая глубина стакана L2, VWAP-проскальзывание и реальный базис входа для выбранной монеты и биржи.",
   },
@@ -111,6 +208,13 @@ const API_ENDPOINTS: EndpointDoc[] = [
     auth: "public",
     summaryEn: "Background worker heartbeat, build SHA, and per-job SLA freshness status.",
     summaryRu: "Пульс фонового воркера, build SHA и статус свежести всех фоновых задач.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/build-info.json",
+    auth: "public",
+    summaryEn: "Deployed backend/frontend build metadata: immutable git commit SHA and build timestamp.",
+    summaryRu: "Метаданные текущей сборки в проде: иммутабельный git commit SHA и время билда.",
   },
   {
     method: "GET",
@@ -186,6 +290,10 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+function escapeMarkdownTableCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
 export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string | null): string {
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const tok = token?.trim() || "<YOUR_READ_ONLY_TOKEN>";
@@ -228,8 +336,11 @@ export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string
     '    account = client.get("/api/v1/live/account", params={"network": "mainnet"}).json()',
     '    analytics = client.get("/api/v1/analytics").json()',
     '    trades = client.get("/api/v1/trades", params={"status": "closed", "limit": 50}).json()',
+    '    doctor = client.get("/api/v1/diagnostics/doctor", params={"window": "24h"}).json()',
     '    gates = client.get("/api/v1/diagnostics/gates", params={"window": "24h"}).json()',
     '    attribution = client.get("/api/v1/autopilot/attribution").json()',
+    '    mm_diag = client.get("/api/v1/mm/diagnostics").json()',
+    '    recon = client.get("/api/v1/live/reconciliation-bridge", params={"window": "7d"}).json()',
     '    stress = client.get("/api/v1/risk/stress").json()',
     "```",
     "",
@@ -252,9 +363,11 @@ export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string
             : isRu
               ? "Публичный (Read-Only)"
               : "Public (Read-Only)";
-    const desc = isRu ? ep.summaryRu : ep.summaryEn;
-    const params = ep.params ? `\`${ep.params}\`` : "—";
-    lines.push(`| \`${ep.method}\` | \`${ep.path}\` | ${authLabel} | ${params} | ${desc} |`);
+    const desc = escapeMarkdownTableCell(isRu ? ep.summaryRu : ep.summaryEn);
+    const params = ep.params ? `\`${escapeMarkdownTableCell(ep.params)}\`` : "—";
+    lines.push(
+      `| \`${escapeMarkdownTableCell(ep.method)}\` | \`${escapeMarkdownTableCell(ep.path)}\` | ${escapeMarkdownTableCell(authLabel)} | ${params} | ${desc} |`,
+    );
   }
 
   lines.push(
@@ -266,16 +379,21 @@ export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string
     `curl -fsS "${cleanBase}/api/v1/overview"`,
     `curl -fsS "${cleanBase}/api/v1/analytics"`,
     "",
-    isRu ? "# Журнал сделок и воронка отказов" : "# Trade journal & gate opportunity-cost diagnostics",
+    isRu ? "# Журнал сделок, timeline и квантовая диагностика" : "# Trade journal, timeline & quant diagnostics",
     `curl -fsS "${cleanBase}/api/v1/trades?status=closed&limit=100"`,
+    `curl -fsS "${cleanBase}/api/v1/diagnostics/doctor?window=24h"`,
     `curl -fsS "${cleanBase}/api/v1/diagnostics/gates?window=24h"`,
+    `curl -fsS "${cleanBase}/api/v1/mm/diagnostics"`,
+    `curl -fsS "${cleanBase}/api/v1/live/reconciliation-bridge?window=7d"`,
     "",
-    isRu ? "# Разбор P&L Autopilot и стресс-тесты" : "# Autopilot attribution & stress-test matrix",
+    isRu ? "# Разбор P&L Autopilot, стресс-тесты и CSV-выгрузка стратегии" : "# Autopilot attribution, stress tests & strategy CSV export",
     `curl -fsS "${cleanBase}/api/v1/autopilot/attribution"`,
     `curl -fsS "${cleanBase}/api/v1/risk/stress"`,
+    `curl -fsS "${cleanBase}/api/v1/strategies/autopilot/export.csv"`,
     "",
-    isRu ? "# Prometheus-метрики" : "# Prometheus metrics",
+    isRu ? "# Prometheus-метрики и информация о сборке" : "# Prometheus metrics & build metadata",
     `curl -fsS "${cleanBase}/api/v1/metrics"`,
+    `curl -fsS "${cleanBase}/api/v1/build-info.json"`,
     "```",
     "",
   );
