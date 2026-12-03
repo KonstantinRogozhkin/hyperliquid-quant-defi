@@ -76,7 +76,11 @@ def test_cex_dex_no_counterfeit_margin_ratchet_and_split_leg_liquidation(tmp_pat
     )
     assert "ETH" in r2["state"]["positions"]
     assert r2["state"]["equity_usd"] == pytest.approx(
-        100_000.0 + r2["state"]["cum_funding_usd"] - r2["state"]["cum_costs_usd"], abs=0.05
+        100_000.0
+        + r2["state"]["cum_funding_usd"]
+        + r2["state"].get("cum_idle_yield_usd", 0.0)
+        - r2["state"]["cum_costs_usd"],
+        abs=0.05,
     )
 
     # Tick 3: +65% synchronous rally from entry ($140 -> $165) breaches short-HL MMR and force-closes!

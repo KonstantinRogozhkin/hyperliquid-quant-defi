@@ -44,6 +44,20 @@ class AssetSpec:
 
 
 LIQUID_MAJOR_COINS = frozenset({"BTC", "ETH", "SOL", "HYPE"})
+DEFAULT_TESTNET_LIQUID_ALLOWLIST: tuple[str, ...] = (
+    "BTC",
+    "ETH",
+    "SOL",
+    "HYPE",
+    "ARB",
+    "OP",
+    "SUI",
+    "AVAX",
+)
+DEFAULT_TESTNET_MAX_ENTRY_SPREAD_BPS = 15.0
+DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD = 5_000.0
+DEFAULT_MIN_PERPS_EQUITY_USD = 50.0
+DEFAULT_SPOT_USDC_BUFFER_USD = 10.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,13 +126,15 @@ class RiskLimits:
     # this (reduce-only orders are still allowed): joining a dislocated book buys the dislocation.
     max_entry_oracle_dev_pct: float = 1.0
     # Thin-book entry spread & top-5 L2 depth guards (prevent entering empty/gapped Testnet alts like WLFI).
-    max_entry_spread_bps: float = 0.0
-    min_entry_top5_depth_usd: float = 250.0
+    max_entry_spread_bps: float = DEFAULT_TESTNET_MAX_ENTRY_SPREAD_BPS
+    min_entry_top5_depth_usd: float = DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD
     min_entry_depth_order_mult: float = 5.0
     # Optional tighter weight cap for non-major altcoins (0 falls back to max_single_coin_weight).
     max_alt_coin_weight: float = 0.0
     # Passive ALO price collar around oracle on reduce-only closes when free margin is healthy.
     max_exit_oracle_collar_pct: float = 3.0
+    # Optional allowlist for position-increasing entries (empty = allow all; reduce-only closes always permitted).
+    allowed_entry_coins: tuple[str, ...] = ()
     # Denylisted coins that must never be opened (reduce-only unwinds of existing positions remain allowed).
     blocked_coins: tuple[str, ...] = ()
     # Toxic-asset pre-trade entry filters (0 disables each individual filter).
@@ -190,6 +206,8 @@ class AccountSnapshot:
     position_unrealized_pnl_usd: dict[str, float] = field(default_factory=dict)
     perps_equity_usd: float | None = None
     is_unified: bool = True
+    spot_usdc_usd: float = 0.0
+    spot_usdc_hold_usd: float = 0.0
 
 
 def effective_perp_equity_usd(account: AccountSnapshot) -> float:
@@ -197,6 +215,35 @@ def effective_perp_equity_usd(account: AccountSnapshot) -> float:
     if not account.is_unified and account.perps_equity_usd is not None:
         return float(account.perps_equity_usd)
     return float(account.equity_usd)
+
+
+def diagnose_spot_to_perp_collateral(
+    account: AccountSnapshot,
+    *,
+    min_perps_equity_usd: float = DEFAULT_MIN_PERPS_EQUITY_USD,
+    spot_buffer_usd: float = DEFAULT_SPOT_USDC_BUFFER_USD,
+) -> dict[str, Any]:
+    """Detect Standard-Account idle-capital deadlock where funds sit in Spot USDC with empty Perps equity."""
+    perps_eq = effective_perp_equity_usd(account)
+    perps_eq_clean = float(perps_eq) if math.isfinite(perps_eq) else 0.0
+    spot_total = max(0.0, float(account.spot_usdc_usd or 0.0)) if math.isfinite(float(account.spot_usdc_usd or 0.0)) else 0.0
+    spot_hold = max(0.0, float(account.spot_usdc_hold_usd or 0.0)) if math.isfinite(float(account.spot_usdc_hold_usd or 0.0)) else 0.0
+    avail_spot = max(0.0, spot_total - spot_hold)
+    min_req = max(0.0, float(min_perps_equity_usd)) if math.isfinite(min_perps_equity_usd) else DEFAULT_MIN_PERPS_EQUITY_USD
+    buf = max(0.0, float(spot_buffer_usd)) if math.isfinite(spot_buffer_usd) else DEFAULT_SPOT_USDC_BUFFER_USD
+    transfer_needed = bool((not account.is_unified) and perps_eq_clean < min_req and avail_spot > 0.0)
+    rec_transfer = math.floor(max(0.0, avail_spot - buf) * 100.0 + 1e-9) / 100.0 if transfer_needed else 0.0
+    return {
+        "is_unified": bool(account.is_unified),
+        "perps_equity_usd": round(perps_eq_clean, 6),
+        "min_perps_equity_usd": round(min_req, 2),
+        "spot_usdc_usd": round(spot_total, 6),
+        "spot_usdc_hold_usd": round(spot_hold, 6),
+        "available_spot_usdc_usd": round(avail_spot, 6),
+        "spot_buffer_usd": round(buf, 2),
+        "recommended_transfer_usd": round(rec_transfer, 2),
+        "spot_to_perp_transfer_needed": transfer_needed,
+    }
 
 
 def account_gross_notional_usd(
@@ -665,11 +712,15 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
             non_usdc_spot_usd += tot_b * px_b
 
     usdc_found = False
+    spot_usdc_total = 0.0
+    spot_usdc_hold = 0.0
     for bal in spot_balances:
         if str(bal.get("coin")) == "USDC":
             usdc_found = True
             spot_total = float(bal.get("total", 0.0))
             spot_hold = float(bal.get("hold", 0.0))
+            spot_usdc_total = max(0.0, spot_total) if math.isfinite(spot_total) else 0.0
+            spot_usdc_hold = max(0.0, spot_hold) if math.isfinite(spot_hold) else 0.0
             if spot_total > 0 or is_unified_acct or non_usdc_spot_usd > 0:
                 if abstraction:
                     is_unified = abstraction in {"unifiedAccount", "portfolioMargin"}
@@ -729,6 +780,8 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
         position_unrealized_pnl_usd=position_unrealized_pnl_usd,
         perps_equity_usd=perps_equity,
         is_unified=is_unified_acct,
+        spot_usdc_usd=spot_usdc_total,
+        spot_usdc_hold_usd=spot_usdc_hold,
     )
 
 
@@ -1800,6 +1853,7 @@ class DryRunAdapter:
         self.cancelled: list[dict[str, Any]] = []
         self.leverage_updates: list[dict[str, Any]] = []
         self.scheduled_cancels: list[int | None] = []
+        self.spot_transfers: list[dict[str, Any]] = []
         self._next_oid: int = 100_000
 
     def place_alo_order(self, order: PlannedOrder) -> dict[str, Any]:
@@ -1855,6 +1909,30 @@ class DryRunAdapter:
         self.scheduled_cancels.append(trigger_time_ms)
         return {"mode": "dry_run", "status": "ok", "time": trigger_time_ms}
 
+    def transfer_spot_usdc_to_perps(
+        self,
+        amount_usd: float,
+        *,
+        available_spot_usdc_usd: float | None = None,
+        spot_buffer_usd: float = DEFAULT_SPOT_USDC_BUFFER_USD,
+    ) -> dict[str, Any]:
+        """Dry-run no-op mirror of Testnet-only Spot USDC -> Perps usdClassTransfer."""
+        amt = round(max(0.0, float(amount_usd)), 2) if math.isfinite(amount_usd) else 0.0
+        buf = round(max(0.0, float(spot_buffer_usd)), 2) if math.isfinite(spot_buffer_usd) else DEFAULT_SPOT_USDC_BUFFER_USD
+        rec = {
+            "mode": "dry_run",
+            "action": "usdClassTransfer",
+            "to_perp": True,
+            "testnet_url": TESTNET_API_URL,
+            "amount_usd": amt,
+            "available_spot_usdc_usd": round(float(available_spot_usdc_usd), 2) if available_spot_usdc_usd is not None else None,
+            "spot_buffer_usd": buf,
+            "status": "simulated_noop",
+            "transferred": False,
+        }
+        self.spot_transfers.append(rec)
+        return rec
+
 
 def extract_hl_order_statuses(resp: Any) -> tuple[list[Any], str | None]:
     """Safely extract ``response.data.statuses`` from any Hyperliquid order/modify response.
@@ -1901,6 +1979,7 @@ class HyperliquidTestnetSDKAdapter:
             raise ValueError(
                 "Refusing live execution with master wallet key; configure a trade-only Hyperliquid API/Agent Wallet"
             )
+        self.api_url = TESTNET_API_URL
         self._exchange = Exchange(wallet, base_url=TESTNET_API_URL, account_address=account_address, timeout=10.0)
 
     def place_alo_order(self, order: PlannedOrder) -> dict[str, Any]:
@@ -2009,6 +2088,66 @@ class HyperliquidTestnetSDKAdapter:
         """Set or disarm Hyperliquid native exchange-side Dead Man's Switch."""
         resp = self._exchange.schedule_cancel(trigger_time_ms)
         return {"mode": "testnet_live", "time": trigger_time_ms, "response": resp}
+
+    def transfer_spot_usdc_to_perps(
+        self,
+        amount_usd: float,
+        *,
+        available_spot_usdc_usd: float | None = None,
+        spot_buffer_usd: float = DEFAULT_SPOT_USDC_BUFFER_USD,
+    ) -> dict[str, Any]:
+        """Explicit opt-in Testnet-only Spot USDC -> Perps ``usdClassTransfer`` (hard-pinned to Testnet)."""
+        api_url = str(getattr(self, "api_url", TESTNET_API_URL) or "")
+        exch_base = str(getattr(self._exchange, "base_url", "") or "")
+        if api_url != TESTNET_API_URL or exch_base != TESTNET_API_URL:
+            raise ValueError(
+                f"transfer_spot_usdc_to_perps is hard-pinned to {TESTNET_API_URL} "
+                f"(got api_url={api_url!r}, base_url={exch_base!r})"
+            )
+        if not math.isfinite(amount_usd) or amount_usd <= 0.0:
+            raise ValueError(f"invalid transfer amount_usd={amount_usd!r}")
+        buf = max(0.0, float(spot_buffer_usd)) if math.isfinite(spot_buffer_usd) else DEFAULT_SPOT_USDC_BUFFER_USD
+        eff_amt = float(amount_usd)
+        if available_spot_usdc_usd is not None:
+            if not math.isfinite(available_spot_usdc_usd) or available_spot_usdc_usd <= buf:
+                return {
+                    "mode": "testnet_live",
+                    "action": "usdClassTransfer",
+                    "to_perp": True,
+                    "testnet_url": TESTNET_API_URL,
+                    "amount_usd": 0.0,
+                    "available_spot_usdc_usd": round(float(available_spot_usdc_usd), 2) if math.isfinite(available_spot_usdc_usd) else 0.0,
+                    "spot_buffer_usd": round(buf, 2),
+                    "status": "skipped_below_spot_buffer",
+                    "transferred": False,
+                }
+            eff_amt = min(eff_amt, available_spot_usdc_usd - buf)
+        eff_amt = math.floor(eff_amt * 100.0 + 1e-9) / 100.0
+        if eff_amt <= 0.0:
+            return {
+                "mode": "testnet_live",
+                "action": "usdClassTransfer",
+                "to_perp": True,
+                "testnet_url": TESTNET_API_URL,
+                "amount_usd": 0.0,
+                "spot_buffer_usd": round(buf, 2),
+                "status": "skipped_zero_amount",
+                "transferred": False,
+            }
+        resp = self._exchange.usd_class_transfer(eff_amt, to_perp=True)
+        ok = isinstance(resp, dict) and str(resp.get("status") or "").lower() == "ok"
+        return {
+            "mode": "testnet_live",
+            "action": "usdClassTransfer",
+            "to_perp": True,
+            "testnet_url": TESTNET_API_URL,
+            "amount_usd": round(eff_amt, 2),
+            "available_spot_usdc_usd": round(float(available_spot_usdc_usd), 2) if available_spot_usdc_usd is not None else None,
+            "spot_buffer_usd": round(buf, 2),
+            "status": "ok" if ok else "err",
+            "transferred": bool(ok),
+            "response": resp,
+        }
 
 
 def load_high_water_mark(path: Path) -> float:
@@ -2229,7 +2368,17 @@ def reanchor_hwm_after_flatten(
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and rec.get("mode") != "dry_run":
+        if (
+            isinstance(rec, dict)
+            and rec.get("mode") != "dry_run"
+            and rec.get("event") != "spot_to_perp_collateral_transfer"
+            and (
+                "violations" in rec
+                or "derisk_mode" in rec
+                or "placed_count" in rec
+                or "drawdown_pct" in rec
+            )
+        ):
             live_records.append(rec)
 
     if not live_records or not _is_drawdown_flatten_record(live_records[-1]):
@@ -2369,6 +2518,58 @@ def oracle_band_blocked_coins(
     return out
 
 
+def evaluate_testnet_l2_liquidity_filters(
+    bbo: dict[str, tuple[float, float, int]],
+    limits: RiskLimits,
+    *,
+    book_depth_usd: dict[str, BookDepthUSD] | None = None,
+    order_notional_by_coin: dict[str, float] | None = None,
+) -> dict[str, list[str]]:
+    """Evaluate LIVE Testnet L2 spread & top-5 depth filters and return ``{coin: [reason, ...]}``.
+
+    Explicit rejection reason codes:
+    * ``testnet_l2_spread_exceeded`` when BBO spread > ``limits.max_entry_spread_bps`` (default 15.0 bps)
+    * ``testnet_l2_depth_insufficient`` when bid or ask top-5 L2 depth < required USD depth (default $5,000)
+    """
+    reasons: dict[str, list[str]] = {}
+    order_ntls = order_notional_by_coin or {}
+    for coin, (bid, ask, _) in bbo.items():
+        coin_reasons: list[str] = []
+        mid = 0.5 * (bid + ask)
+        if not math.isfinite(mid) or mid <= 0.0:
+            coin_reasons.append("testnet_l2_spread_exceeded")
+            if book_depth_usd is not None:
+                coin_reasons.append("testnet_l2_depth_insufficient")
+            reasons[coin] = coin_reasons
+            continue
+        if limits.max_entry_spread_bps > 0:
+            spread_bps = ((ask - bid) / mid) * 10_000.0
+            if not math.isfinite(spread_bps) or spread_bps > limits.max_entry_spread_bps + 1e-9:
+                coin_reasons.append("testnet_l2_spread_exceeded")
+        if book_depth_usd is not None and (
+            limits.min_entry_top5_depth_usd > 0 or limits.min_entry_depth_order_mult > 0
+        ):
+            if coin not in book_depth_usd:
+                coin_reasons.append("testnet_l2_depth_insufficient")
+            else:
+                bid_d, ask_d = book_depth_usd[coin]
+                ord_ntl = max(0.0, float(order_ntls.get(coin, 0.0) or 0.0))
+                req_depth = max(
+                    float(limits.min_entry_top5_depth_usd),
+                    ord_ntl * max(0.0, float(limits.min_entry_depth_order_mult)),
+                )
+                if req_depth > 0 and (
+                    not math.isfinite(bid_d)
+                    or not math.isfinite(ask_d)
+                    or bid_d + 1e-9 < req_depth
+                    or ask_d + 1e-9 < req_depth
+                ):
+                    coin_reasons.append("testnet_l2_depth_insufficient")
+        if coin_reasons:
+            reasons[coin] = coin_reasons
+    return reasons
+
+
 def thin_book_blocked_coins(
     bbo: dict[str, tuple[float, float, int]],
     limits: RiskLimits,
@@ -2377,38 +2578,29 @@ def thin_book_blocked_coins(
     order_notional_by_coin: dict[str, float] | None = None,
 ) -> set[str]:
     """Coins whose two-sided book is too wide or too shallow to open new exposure safely."""
-    out: set[str] = set()
-    order_ntls = order_notional_by_coin or {}
-    for coin, (bid, ask, _) in bbo.items():
-        mid = 0.5 * (bid + ask)
-        if mid <= 0:
-            out.add(coin)
-            continue
-        if limits.max_entry_spread_bps > 0:
-            spread_bps = ((ask - bid) / mid) * 10_000.0
-            if spread_bps > limits.max_entry_spread_bps + 1e-9:
-                out.add(coin)
-                continue
-        if book_depth_usd is not None and (
-            limits.min_entry_top5_depth_usd > 0 or limits.min_entry_depth_order_mult > 0
-        ):
-            if coin not in book_depth_usd:
-                out.add(coin)
-                continue
-            bid_d, ask_d = book_depth_usd[coin]
-            ord_ntl = max(0.0, float(order_ntls.get(coin, 0.0) or 0.0))
-            req_depth = max(
-                float(limits.min_entry_top5_depth_usd),
-                ord_ntl * max(0.0, float(limits.min_entry_depth_order_mult)),
-            )
-            if req_depth > 0 and (
-                not math.isfinite(bid_d)
-                or not math.isfinite(ask_d)
-                or bid_d + 1e-9 < req_depth
-                or ask_d + 1e-9 < req_depth
-            ):
-                out.add(coin)
-    return out
+    return set(
+        evaluate_testnet_l2_liquidity_filters(
+            bbo,
+            limits,
+            book_depth_usd=book_depth_usd,
+            order_notional_by_coin=order_notional_by_coin,
+        ).keys()
+    )
+
+
+def allowlist_blocked_coins(
+    coins: Iterable[str],
+    limits: RiskLimits,
+) -> set[str]:
+    """Coins outside ``limits.allowed_entry_coins`` (empty allowlist allows all coins)."""
+    allowed_upper = {
+        str(c).strip().upper()
+        for c in limits.allowed_entry_coins
+        if str(c).strip() and str(c).strip().upper() not in {"*", "ALL"}
+    }
+    if not allowed_upper:
+        return set()
+    return {str(c) for c in coins if str(c).strip() and str(c).strip().upper() not in allowed_upper}
 
 
 def toxic_asset_blocked_coins(
@@ -2800,8 +2992,13 @@ def execute_rebalance_cycle(
     # Persist the account view the kill-switch evaluated, so the audit trail (and /metrics) show
     # equity, drawdown and orphan exposure even on cycles where nothing trips.
     orphan_notional_usd = sum(abs(float(account.position_notional_usd.get(c, 0.0) or 0.0)) for c in orphan_positions)
+    collateral_diag = diagnose_spot_to_perp_collateral(account)
     account_fields: dict[str, Any] = {
         "equity_usd": round(account.equity_usd, 6),
+        "perps_equity_usd": collateral_diag["perps_equity_usd"],
+        "spot_usdc_usd": collateral_diag["spot_usdc_usd"],
+        "available_spot_usdc_usd": collateral_diag["available_spot_usdc_usd"],
+        "spot_to_perp_transfer_needed": collateral_diag["spot_to_perp_transfer_needed"],
         "free_margin_usd": round(account.free_margin_usd, 6),
         "drawdown_pct": round(drawdown_pct(eff_dd_eq, hwm), 4),
         "orphan_notional_usd": round(orphan_notional_usd, 4),
@@ -2866,11 +3063,16 @@ def execute_rebalance_cycle(
                 est_entry_notional_by_coin[c_t] = abs(tgt_ntl_t)
             elif abs(tgt_ntl_t) > abs(cur_ntl_t):
                 est_entry_notional_by_coin[c_t] = abs(tgt_ntl_t) - abs(cur_ntl_t)
-    thin_blocked = thin_book_blocked_coins(
+    l2_liquidity_rejections = evaluate_testnet_l2_liquidity_filters(
         bbo,
         limits,
         book_depth_usd=book_depth_usd,
         order_notional_by_coin=est_entry_notional_by_coin,
+    )
+    thin_blocked = set(l2_liquidity_rejections.keys())
+    allowlist_blocked = allowlist_blocked_coins(
+        set(eff_target_weights) | set(bbo) | {str(c) for c in (blocked_entry_coins or set()) if c},
+        limits,
     )
     toxic_blocked = toxic_asset_blocked_coins(
         set(eff_target_weights) | set(bbo),
@@ -2884,7 +3086,11 @@ def execute_rebalance_cycle(
     }
     extra_entry_blocked |= {c for c in eff_target_weights if c.upper() in extra_upper}
     extra_entry_blocked |= {c for c in account.positions_sz if c.upper() in extra_upper}
-    entry_blocked = cancel_failed | oracle_blocked | thin_blocked | toxic_blocked | extra_entry_blocked
+    entry_blocked = cancel_failed | oracle_blocked | thin_blocked | toxic_blocked | allowlist_blocked | extra_entry_blocked
+
+    rejection_reasons: dict[str, list[str]] = {c: list(rs) for c, rs in sorted(l2_liquidity_rejections.items())}
+    for c_al in sorted(allowlist_blocked):
+        rejection_reasons.setdefault(c_al, []).append("testnet_universe_not_allowlisted")
 
     # Track uncancelled open orders by (coin, side) so cancel failures never stack duplicate reduce-only closes.
     uncancelled_by_coin_side: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -3062,6 +3268,9 @@ def execute_rebalance_cycle(
             "cancel_failed_coins": sorted(cancel_failed),
             "oracle_band_blocked_coins": sorted(oracle_blocked),
             "thin_book_blocked_coins": sorted(thin_blocked),
+            "l2_liquidity_rejections": l2_liquidity_rejections,
+            "allowlist_blocked_coins": sorted(allowlist_blocked),
+            "rejection_reasons": rejection_reasons,
             "toxic_asset_blocked_coins": sorted(toxic_blocked),
             "coin_stop_loss_triggered": coin_stop_loss_triggered,
             "coin_stop_loss_cooldown_coins": coin_sl_cooldown_coins,
@@ -3205,6 +3414,7 @@ def execute_rebalance_cycle(
             | oracle_blocked
             | thin_blocked
             | toxic_blocked
+            | allowlist_blocked
             | extra_entry_blocked
             | cb_dropped_coins
             | stp_dropped_coins
@@ -3447,6 +3657,9 @@ def execute_rebalance_cycle(
             "cancel_failed_coins": sorted(cancel_failed),
             "oracle_band_blocked_coins": sorted(oracle_blocked),
             "thin_book_blocked_coins": sorted(thin_blocked),
+            "l2_liquidity_rejections": l2_liquidity_rejections,
+            "allowlist_blocked_coins": sorted(allowlist_blocked),
+            "rejection_reasons": rejection_reasons,
             "toxic_asset_blocked_coins": sorted(toxic_blocked),
             "coin_stop_loss_triggered": coin_stop_loss_triggered,
             "coin_stop_loss_cooldown_coins": coin_sl_cooldown_coins,

@@ -35,6 +35,9 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
     ("AVAX", "LINK"),
     ("DOGE", "WIF"),
     ("ARB", "OP"),
+    ("DYDX", "ARB"),
+    ("TON", "SUI"),
+    ("AVAX", "DOT"),
     ("AAVE", "UNI"),
     ("TAO", "RENDER"),
     ("SUI", "SEI"),
@@ -43,6 +46,50 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
     ("LINK", "UNI"),
 )
 
+COIN_CLUSTERS: dict[str, str] = {
+    "BTC": "majors_l1",
+    "ETH": "majors_l1",
+    "SOL": "majors_l1",
+    "ARB": "l2_perp",
+    "OP": "l2_perp",
+    "DYDX": "l2_perp",
+    "STRK": "l2_perp",
+    "ZK": "l2_perp",
+    "SUI": "alt_l1",
+    "SEI": "alt_l1",
+    "TON": "alt_l1",
+    "AVAX": "alt_l1",
+    "DOT": "alt_l1",
+    "NEAR": "alt_l1",
+    "APT": "alt_l1",
+    "AAVE": "defi",
+    "UNI": "defi",
+    "LINK": "defi",
+    "PENDLE": "defi",
+    "ENA": "defi",
+    "MKR": "defi",
+    "CRV": "defi",
+    "TAO": "ai_compute",
+    "RENDER": "ai_compute",
+    "FET": "ai_compute",
+    "WLD": "ai_compute",
+    "DOGE": "memes",
+    "WIF": "memes",
+    "kPEPE": "memes",
+    "kBONK": "memes",
+}
+
+
+def pair_cluster(coin_a: str, coin_b: str) -> str:
+    """Return canonical sector cluster label for a Stat-Arb pair."""
+    a_up = str(coin_a or "").strip()
+    b_up = str(coin_b or "").strip()
+    ca = COIN_CLUSTERS.get(a_up, COIN_CLUSTERS.get(a_up.upper(), f"other:{a_up.upper()}"))
+    cb = COIN_CLUSTERS.get(b_up, COIN_CLUSTERS.get(b_up.upper(), f"other:{b_up.upper()}"))
+    if ca == cb:
+        return ca
+    return f"{min(ca, cb)}+{max(ca, cb)}"
+
 
 @dataclass(frozen=True, slots=True)
 class StatArbPaperConfig:
@@ -50,7 +97,9 @@ class StatArbPaperConfig:
     slot_notional_usd: float = 10_000.0
     slot_equity_frac: float = 0.0  # > 0 sizes each leg notional as cur_eq * slot_equity_frac
     per_leg_leverage: float = 2.0
-    max_slots: int = 4
+    max_slots: int = 6
+    max_pairs_per_cluster: int = 2  # Cap concurrent pairs in the same sector cluster (0 disables)
+    max_pairs_per_coin: int = 2  # Cap concurrent pairs sharing the same underlying coin (0 disables)
     lookback_bars: int = 60
     entry_z: float = 2.0
     max_entry_z: float = 0.0  # Optional upper z-score cap (0 disables) to skip runaway trends near stop_z
@@ -74,7 +123,7 @@ class StatArbPaperConfig:
     # F4: Centralized Treasury / Tier-0 Lending auto-sweep
     enable_treasury_auto_sweep: bool = True
     treasury_margin_buffer_share: float = 0.10
-    idle_cash_lending_apr_pct: float = 5.5
+    idle_cash_lending_apr_pct: float | None = None  # None = resolve live via hl_payback.resolve_live_reserve_benchmark_apr (fallback 5.5%)
     # F12: ALO Maker execution, cointegration/vol-jump exit, vol-scaled sizing, TP cost gate
     use_alo_maker: bool = True
     alo_urgency: float = 0.5
@@ -230,6 +279,11 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
             st["capital_pulled_back_usd"] = _f(st.get("capital_pulled_back_usd"), 0.0)
             st["cum_idle_yield_usd"] = _f(st.get("cum_idle_yield_usd"), 0.0)
             st["cum_tier0_lending_yield_usd"] = _f(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
+            st["reserve_yield_usd"] = _f(st.get("reserve_yield_usd"), st["cum_idle_yield_usd"])
+            st["idle_cash_yield_usd"] = _f(st.get("idle_cash_yield_usd"), st["cum_idle_yield_usd"])
+            st["tier0_reserve_usd"] = max(0.0, _f(st.get("tier0_reserve_usd"), st["swept_treasury_usd"]))
+            st["idle_cash_usd"] = max(0.0, _f(st.get("idle_cash_usd"), st["free_cash_usd"]))
+            st["reserve_apr_pct"] = max(0.0, _f(st.get("reserve_apr_pct"), _f(st.get("treasury_lending_apr_pct"), 0.0)))
             raw_positions = st.get("positions")
             st["positions"] = (
                 {
@@ -282,6 +336,12 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
         "capital_pulled_back_usd": 0.0,
         "cum_idle_yield_usd": 0.0,
         "cum_tier0_lending_yield_usd": 0.0,
+        "reserve_yield_usd": 0.0,
+        "idle_cash_yield_usd": 0.0,
+        "tier0_reserve_usd": 0.0,
+        "idle_cash_usd": cfg.starting_capital_usd,
+        "reserve_apr_pct": 0.0,
+        "margin_locked_usd": 0.0,
         "positions": {},
         "pair_cooldowns_ms": {},
         "cum_pair_pnl_usd": 0.0,
@@ -822,6 +882,7 @@ def run_stat_arb_paper_tick(
     client: httpx.Client | None = None,
     *,
     state_dir: Path,
+    data_root: Path | None = None,
     cfg: StatArbPaperConfig = StatArbPaperConfig(),
     now_ms: int | None = None,
     pairs: tuple[tuple[str, str], ...] = DEFAULT_PAIRS,
@@ -848,6 +909,18 @@ def run_stat_arb_paper_tick(
         return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
     if bool(state.get("nav_guard_pending_ms")) and last_clamped_ms > 0 and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000):
         return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
+
+    eff_data_root = data_root if data_root is not None else state_dir.parent
+    if cfg.idle_cash_lending_apr_pct is not None:
+        eff_tier0_apr = max(0.0, _f(cfg.idle_cash_lending_apr_pct, 0.0))
+    else:
+        from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
+
+        t0_apr_live, _hlp_apr_live, _bench_apr_live = resolve_live_reserve_benchmark_apr(
+            eff_data_root,
+            default_tier0_apr_pct=5.5,
+        )
+        eff_tier0_apr = max(0.0, round(_f(t0_apr_live, 5.5), 4))
 
     need_coins = {c for a, b in pairs for c in (a, b)} | {"BTC"}
     own_client = client is None and (candle_closes is None or live_marks is None)
@@ -993,6 +1066,7 @@ def run_stat_arb_paper_tick(
                 "pair": pair_id,
                 "coin_a": a,
                 "coin_b": b,
+                "cluster": pair_cluster(a, b),
                 "px_a": marks.get(a, 0.0),
                 "px_b": marks.get(b, 0.0),
                 "zscore": round(z, 3) if z is not None else None,
@@ -1134,7 +1208,7 @@ def run_stat_arb_paper_tick(
         tick_idle_yield = 0.0
         if not nav_guard_triggered and cfg.enable_treasury_auto_sweep:
             tick_idle_yield = round(
-                accrue_treasury_yield(prev_swept, cfg.idle_cash_lending_apr_pct, dt_hours),
+                accrue_treasury_yield(prev_swept, eff_tier0_apr, dt_hours),
                 6,
             )
             if tick_idle_yield > 0.0:
@@ -1353,6 +1427,52 @@ def run_stat_arb_paper_tick(
                 if pair_id.strip().upper() in blacklisted_set:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="other", detail="blacklisted_pair")
                     continue
+                cand_cluster = str(s.get("cluster") or pair_cluster(s["coin_a"], s["coin_b"]))
+                if cfg.max_pairs_per_cluster > 0:
+                    open_in_cluster = sum(
+                        1
+                        for op in positions.values()
+                        if isinstance(op, dict)
+                        and str(op.get("cluster") or pair_cluster(str(op.get("coin_a") or ""), str(op.get("coin_b") or "")))
+                        == cand_cluster
+                    )
+                    if open_in_cluster >= cfg.max_pairs_per_cluster:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=0.0,
+                            reason="slot_cap",
+                            detail=f"cluster_cap({cand_cluster}:{open_in_cluster}/{cfg.max_pairs_per_cluster})",
+                        )
+                        continue
+                if cfg.max_pairs_per_coin > 0:
+                    ca_u = str(s["coin_a"]).upper()
+                    cb_u = str(s["coin_b"]).upper()
+                    ca_cnt = sum(
+                        1
+                        for op in positions.values()
+                        if isinstance(op, dict)
+                        and (str(op.get("coin_a") or "").upper() == ca_u or str(op.get("coin_b") or "").upper() == ca_u)
+                    )
+                    cb_cnt = sum(
+                        1
+                        for op in positions.values()
+                        if isinstance(op, dict)
+                        and (str(op.get("coin_a") or "").upper() == cb_u or str(op.get("coin_b") or "").upper() == cb_u)
+                    )
+                    if ca_cnt >= cfg.max_pairs_per_coin or cb_cnt >= cfg.max_pairs_per_coin:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=0.0,
+                            reason="slot_cap",
+                            detail=f"coin_cap({ca_u}:{ca_cnt},{cb_u}:{cb_cnt}/{cfg.max_pairs_per_coin})",
+                        )
+                        continue
                 if cfg.min_take_profit_roe_bps > 0.0:
                     est_conv_bps = max(0.0, (abs(z) - cfg.exit_z) * float(s.get("std_log_ratio") or 0.0) * 1e4)
                     if est_conv_bps < cfg.min_take_profit_roe_bps:
@@ -1541,6 +1661,7 @@ def run_stat_arb_paper_tick(
                     "pair": pair_id,
                     "coin_a": s["coin_a"],
                     "coin_b": s["coin_b"],
+                    "cluster": cand_cluster,
                     "sign_a": sign_a,
                     "direction": f"Long {s['coin_a']} / Short {s['coin_b']}" if sign_a > 0 else f"Short {s['coin_a']} / Long {s['coin_b']}",
                     "notional_a_usd": notional_a,
@@ -1605,7 +1726,7 @@ def run_stat_arb_paper_tick(
                 len(positions),
                 margin_buffer_share=cfg.treasury_margin_buffer_share,
                 prev_swept_treasury_usd=prev_swept,
-                lending_apr_pct=cfg.idle_cash_lending_apr_pct,
+                lending_apr_pct=eff_tier0_apr,
                 dt_hours=0.0,
                 accrue_yield=False,
                 signal_triggered=False,
@@ -1619,7 +1740,7 @@ def run_stat_arb_paper_tick(
                 len(positions),
                 margin_buffer_share=cfg.treasury_margin_buffer_share,
                 prev_swept_treasury_usd=prev_swept,
-                lending_apr_pct=cfg.idle_cash_lending_apr_pct,
+                lending_apr_pct=eff_tier0_apr,
                 dt_hours=0.0,
                 accrue_yield=False,
                 signal_triggered=sig_triggered,
@@ -1628,6 +1749,7 @@ def run_stat_arb_paper_tick(
         apply_treasury_auto_sweep_to_state(state, sweep, tick_idle_yield_usd=tick_idle_yield)
         if not nav_guard_triggered and free_cash < 0.0:
             state["free_cash_usd"] = round(free_cash, 2)
+        eff_reserve_apr = round(eff_tier0_apr, 4)
     else:
         equity_usd = round(free_cash + locked_total, 2)
         state["equity_usd"] = equity_usd
@@ -1638,6 +1760,19 @@ def run_stat_arb_paper_tick(
         state["in_centralized_treasury"] = False
         state["capital_pullback_on_signal"] = False
         state["capital_pulled_back_usd"] = 0.0
+        eff_reserve_apr = 0.0
+
+    swept_now_usd = round(max(0.0, _f(state.get("swept_treasury_usd"))), 2)
+    idle_cash_now_usd = round(max(0.0, _f(state.get("free_cash_usd"))), 2)
+    cum_reserve_yield_now = round(_f(state.get("cum_idle_yield_usd")), 4)
+    blended_reserve_apr = round((swept_now_usd / max(equity_usd, 1.0)) * eff_reserve_apr, 2) if equity_usd > 0.0 else 0.0
+    open_clusters_list = sorted(
+        {
+            str(p.get("cluster") or pair_cluster(str(p.get("coin_a") or ""), str(p.get("coin_b") or "")))
+            for p in positions.values()
+            if isinstance(p, dict)
+        }
+    )
 
     gross_ntl = sum(_f(p.get("notional_a_usd")) + _f(p.get("notional_b_usd")) for p in positions.values())
     net_ntl = sum(
@@ -1690,6 +1825,15 @@ def run_stat_arb_paper_tick(
         {
             "positions": positions,
             "pair_cooldowns_ms": pair_cooldowns_ms,
+            "margin_locked_usd": round(locked_total, 2),
+            "idle_cash_usd": idle_cash_now_usd,
+            "tier0_reserve_usd": swept_now_usd,
+            "unallocated_cash_usd": round(idle_cash_now_usd + swept_now_usd, 2),
+            "reserve_apr_pct": eff_reserve_apr,
+            "reserve_yield_usd": cum_reserve_yield_now,
+            "idle_cash_yield_usd": cum_reserve_yield_now,
+            "tick_reserve_yield_usd": round(tick_idle_yield, 6),
+            "blended_portfolio_apr_pct": blended_reserve_apr,
             "cum_pair_pnl_usd": round(_f(state.get("cum_pair_pnl_usd")) + tick_mtm_usd, 4),
             "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
             "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
@@ -1703,6 +1847,12 @@ def run_stat_arb_paper_tick(
             "risk_telemetry": {
                 "gross_leverage": round(gross_ntl / max(equity_usd, 1.0), 3),
                 "open_pairs": len(positions),
+                "max_open_pairs": cfg.max_slots,
+                "open_clusters": open_clusters_list,
+                "idle_cash_usd": idle_cash_now_usd,
+                "swept_treasury_usd": swept_now_usd,
+                "reserve_apr_pct": eff_reserve_apr,
+                "reserve_yield_usd": cum_reserve_yield_now,
                 "net_delta_pct": net_delta_pct,
                 "ex_ante_beta_btc": ex_ante_beta_btc,
                 "nav_guard_triggered": nav_guard_triggered,

@@ -9,8 +9,12 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import json
 import math
-from typing import Any
+import os
+from pathlib import Path
+import threading
+from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
@@ -564,8 +568,9 @@ class OnlineTKANEngine:
                     if realized_bps - realized_bps == 0.0:
                         self._last_decay_snap = mon.update(p_pred, realized_bps)
                         matured = True
-        if not matured and mon._cached_snap is None:
-            self._last_decay_snap = mon.snapshot()
+        if not matured:
+            cached_snap = mon._cached_snap
+            self._last_decay_snap = cached_snap if cached_snap is not None else mon.snapshot()
 
         if self._last_tick_ms > 0 and t_ms > self._last_tick_ms and (t_ms - self._last_tick_ms) > max_horizon_ms:
             self._lag_buf.clear()
@@ -662,3 +667,143 @@ class OnlineTKANEngine:
             restored_mon = RollingAlphaDecayMonitor.from_dict(mon_state)
             self.monitor = restored_mon
             self._last_decay_snap = restored_mon.snapshot()
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """PID- and thread-safe atomic JSON persistence with guaranteed temp-file cleanup."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+def save_tkan_models_atomic(
+    path: Path,
+    models: dict[str, TemporalKANSplineForecaster | dict[str, Any]],
+    *,
+    warmup_pairs_by_coin: dict[str, list[tuple[float, float]]] | None = None,
+) -> None:
+    """Persist fitted ``TemporalKANSplineForecaster`` weights atomically to JSON."""
+    existing: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = dict(loaded)
+        except Exception:
+            existing = {}
+    wp_map = warmup_pairs_by_coin or {}
+    out: dict[str, Any] = dict(existing)
+    for coin, model in models.items():
+        if isinstance(model, TemporalKANSplineForecaster):
+            if not model.is_fitted:
+                continue
+            doc = model.to_dict()
+            prev_coin = existing.get(coin) if isinstance(existing.get(coin), dict) else {}
+            if coin in wp_map and wp_map[coin]:
+                doc["warmup_ic_pairs"] = [[round(float(p), 6), round(float(r), 6)] for p, r in wp_map[coin][-50:]]
+            elif isinstance(prev_coin.get("warmup_ic_pairs"), list):
+                doc["warmup_ic_pairs"] = prev_coin["warmup_ic_pairs"]
+            out[str(coin)] = doc
+        elif isinstance(model, dict) and model.get("weights_dm") is not None:
+            doc = dict(model)
+            if coin in wp_map and wp_map[coin] and "warmup_ic_pairs" not in doc:
+                doc["warmup_ic_pairs"] = [[round(float(p), 6), round(float(r), 6)] for p, r in wp_map[coin][-50:]]
+            out[str(coin)] = doc
+    if out:
+        _atomic_write_json(path, out)
+
+
+def load_tkan_models(
+    paths: Iterable[Path],
+    *,
+    coins: Iterable[str] | None = None,
+) -> tuple[dict[str, TemporalKANSplineForecaster], dict[str, list[tuple[float, float]]]]:
+    """Load fitted ``TemporalKANSplineForecaster`` models and optional causal warmup IC pairs."""
+    allowed = {str(c) for c in coins} if coins is not None else None
+    tkan_map: dict[str, TemporalKANSplineForecaster] = {}
+    warmup_map: dict[str, list[tuple[float, float]]] = {}
+    for tm_path in paths:
+        if not tm_path.is_file():
+            continue
+        try:
+            loaded = json.loads(tm_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(loaded, dict):
+            continue
+        for tm_coin, tm_payload in loaded.items():
+            c_key = str(tm_coin)
+            if allowed is not None and c_key not in allowed:
+                continue
+            if c_key in tkan_map or not isinstance(tm_payload, dict):
+                continue
+            try:
+                fc_obj = TemporalKANSplineForecaster.from_dict(tm_payload)
+            except Exception:
+                continue
+            if not fc_obj.is_fitted:
+                continue
+            tkan_map[c_key] = fc_obj
+            raw_wp = tm_payload.get("warmup_ic_pairs")
+            if isinstance(raw_wp, list):
+                wp_list: list[tuple[float, float]] = []
+                for item in raw_wp:
+                    if isinstance(item, (list, tuple)) and len(item) == 2:
+                        try:
+                            p_f, r_f = float(item[0]), float(item[1])
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(p_f) and math.isfinite(r_f):
+                            wp_list.append((p_f, r_f))
+                if wp_list:
+                    warmup_map[c_key] = wp_list
+    return tkan_map, warmup_map
+
+
+def save_alpha_decay_monitors_atomic(
+    path: Path,
+    monitors: dict[str, RollingAlphaDecayMonitor | dict[str, Any]],
+) -> None:
+    """Persist per-coin ``RollingAlphaDecayMonitor`` observations atomically across ticks."""
+    existing: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = dict(loaded)
+        except Exception:
+            existing = {}
+    out: dict[str, Any] = dict(existing)
+    for coin, mon in monitors.items():
+        if isinstance(mon, RollingAlphaDecayMonitor):
+            out[str(coin)] = mon.to_dict()
+        elif isinstance(mon, dict) and isinstance(mon.get("pairs"), list):
+            out[str(coin)] = dict(mon)
+    if out:
+        _atomic_write_json(path, out)
+
+
+def load_alpha_decay_monitors(path: Path) -> dict[str, RollingAlphaDecayMonitor]:
+    """Load persisted per-coin ``RollingAlphaDecayMonitor`` instances from JSON."""
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    out: dict[str, RollingAlphaDecayMonitor] = {}
+    for coin, payload in loaded.items():
+        if not isinstance(payload, dict):
+            continue
+        try:
+            out[str(coin)] = RollingAlphaDecayMonitor.from_dict(payload)
+        except Exception:
+            continue
+    return out

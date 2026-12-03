@@ -344,6 +344,19 @@ class SpotPerpPaperConfig:
     positive_basis_fast_track_cover_ratio: float = 0.0
     hysteresis_min_cum_bleed_bps: float = 0.0
     include_hlp_in_capital_hurdle: bool = False
+    # Audit 0ded5a8: Exact 24h EWMA Locked Capital ROE entry hurdle + passive underwater ROE exit
+    use_24h_ewma_roe_hurdle: bool = False
+    locked_roe_buffer_apr_pct: float = 2.0
+    enable_passive_underwater_roe_exit: bool = True
+    # P1 #7: Composite kHYPE / HyperLend Collateral Loop (caps effective capital lock at ~1.05x-1.15x)
+    enable_khype_collateral_loop: bool = True
+    khype_loop_assets: tuple[str, ...] = ("HYPE", "KHYPE", "STHYPE")
+    khype_loop_max_ltv: float = 0.60
+    khype_loop_repay_ltv: float = 0.65
+    khype_loop_liq_ltv: float = 0.80
+    khype_loop_own_margin_floor: float = 0.10
+    default_khype_staking_apr_pct: float = 3.0
+    default_khype_borrow_apr_pct: float = 4.5
 
     @property
     def one_way_fee_bps(self) -> float:
@@ -517,6 +530,146 @@ def _resolve_spot_collateral_apr_pct(
             float(cfg.default_ubtc_collateral_apr_pct),
         )
     return 0.0
+
+
+def compute_spot_perp_locked_roe_hurdle_apr(
+    *,
+    tier0_apr_pct: float,
+    hlp_apr_pct: float,
+    rt_cost_bps: float,
+    capital_lock_multiplier: float,
+    amort_days: float = 7.0,
+    buffer_apr_pct: float = 2.0,
+    net_collateral_yield_apr_pct: float = 0.0,
+) -> tuple[float, float]:
+    """Compute exact Locked Capital ROE entry hurdle for Spot+Perp carry.
+
+    Formula:
+        required_locked_roe = max(Tier0, HLP) + (RT_Cost_pct * 365 / amort_days) + buffer_apr_pct
+        required_nominal_funding_ewma_24h = required_locked_roe * capital_lock_multiplier - net_collateral_yield_apr
+
+    Returns ``(required_locked_roe_apr_pct, required_nominal_funding_apr_pct)``.
+    """
+    reserve_apr = max(0.0, _f(tier0_apr_pct, 0.0), _f(hlp_apr_pct, 0.0))
+    rt_cost_pct = max(0.0, _f(rt_cost_bps, 0.0)) / 100.0
+    amort_drag_apr = rt_cost_pct * (365.0 / max(1.0, _f(amort_days, 7.0)))
+    req_locked_roe = reserve_apr + amort_drag_apr + max(0.0, _f(buffer_apr_pct, 0.0))
+    mult = max(1.0, _f(capital_lock_multiplier, 1.0))
+    req_nominal = req_locked_roe * mult - _f(net_collateral_yield_apr_pct, 0.0)
+    return round(req_locked_roe, 4), round(req_nominal, 4)
+
+
+def _is_khype_loop_eligible(
+    base_symbol: str,
+    spot_token: str,
+    cfg: SpotPerpPaperConfig,
+    *,
+    direction: str = "forward",
+    use_portfolio_margin: bool = False,
+    only_isolated: bool = False,
+    is_proxy_hedge: bool = False,
+) -> bool:
+    if (
+        not cfg.enable_khype_collateral_loop
+        or not cfg.enable_yield_bearing_collateral
+        or direction == "reverse"
+        or use_portfolio_margin
+        or only_isolated
+        or is_proxy_hedge
+    ):
+        return False
+    allowed = {str(x).upper() for x in cfg.khype_loop_assets}
+    return str(base_symbol or "").upper() in allowed or str(spot_token or "").upper() in allowed
+
+
+def _resolve_khype_loop_rates(
+    ys_inputs: dict[str, Any],
+    cfg: SpotPerpPaperConfig,
+    data_root: Path | None = None,
+) -> tuple[float, float]:
+    """Resolve live ``(khype_staking_apr_pct, hyperlend_borrow_apr_pct)`` from HyperEVM snapshots with safe defaults."""
+    staking_apr = _f(ys_inputs.get("khype_apy_pct"), 0.0)
+    if staking_apr <= 0.0:
+        staking_apr = _f(ys_inputs.get("sthype_apy_pct"), 0.0)
+    borrow_apr = 0.0
+    for key in (
+        "hyperlend_borrow_apr_pct",
+        "hyperlend_usdc_borrow_apr_pct",
+        "felix_borrow_apr_pct",
+        "felix_feusd_borrow_apr_pct",
+        "stable_borrow_apr_pct",
+    ):
+        val = _f(ys_inputs.get(key), 0.0)
+        if val > 0.0:
+            borrow_apr = val
+            break
+
+    if (staking_apr <= 0.0 or borrow_apr <= 0.0) and data_root is not None:
+        for rel in (
+            "hl_hyperevm_defi/snapshot.json",
+            "paper/hl_hyperevm_defi/snapshot.json",
+            "hl_hyperevm_yield_stack/snapshot.json",
+            "paper/hl_hyperevm_yield_stack/snapshot.json",
+        ):
+            p = data_root / rel
+            if not p.is_file():
+                continue
+            try:
+                doc = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(doc, dict):
+                continue
+            inp = doc.get("inputs") if isinstance(doc.get("inputs"), dict) else doc
+            if staking_apr <= 0.0:
+                for sk in ("khype_apy_pct", "khype_staking_apr_pct", "sthype_apy_pct"):
+                    sv = _f(inp.get(sk), _f(doc.get(sk), 0.0))
+                    if sv > 0.0:
+                        staking_apr = sv
+                        break
+            if borrow_apr <= 0.0:
+                for bk in (
+                    "hyperlend_borrow_apr_pct",
+                    "hyperlend_usdc_borrow_apr_pct",
+                    "felix_borrow_apr_pct",
+                    "felix_feusd_borrow_apr_pct",
+                    "stable_borrow_apr_pct",
+                ):
+                    bv = _f(inp.get(bk), _f(doc.get(bk), 0.0))
+                    if bv > 0.0:
+                        borrow_apr = bv
+                        break
+            if staking_apr > 0.0 and borrow_apr > 0.0:
+                break
+
+    if staking_apr <= 0.0:
+        staking_apr = max(float(cfg.default_khype_staking_apr_pct), float(cfg.default_lst_collateral_apr_pct))
+    if borrow_apr <= 0.0:
+        borrow_apr = float(cfg.default_khype_borrow_apr_pct)
+    return round(min(20.0, max(0.0, staking_apr)), 3), round(min(25.0, max(0.0, borrow_apr)), 3)
+
+
+def _compute_khype_loop_sizing(
+    perp_leverage: float,
+    *,
+    max_ltv: float = 0.60,
+    own_margin_floor: float = 0.10,
+) -> tuple[float, float, float]:
+    """Compute ``(own_perp_margin_ratio, borrowed_margin_ratio, capital_lock_multiplier)`` for kHYPE/HyperLend loop.
+
+    With ``perp_leverage=2.3`` (full perp margin ``0.4348``), ``max_ltv=0.60``, and ``own_margin_floor=0.10``:
+    - ``borrowed_margin_ratio = min(0.60, max(0.0, 0.4348 - 0.10)) = 0.3348`` (safe LTV 33.5%)
+    - ``own_perp_margin_ratio = 0.4348 - 0.3348 = 0.10``
+    - ``capital_lock_multiplier = 1.0 + 0.10 = 1.10x`` (down from ``1.4348x``!)
+    """
+    lev = max(1.0, _f(perp_leverage, 2.0))
+    full_perp_ratio = 1.0 / lev
+    safe_ltv = min(0.65, max(0.0, _f(max_ltv, 0.60)))
+    floor_m = min(full_perp_ratio, max(0.05, _f(own_margin_floor, 0.10)))
+    borrowed_ratio = min(safe_ltv, max(0.0, full_perp_ratio - floor_m))
+    own_perp_ratio = max(0.0, full_perp_ratio - borrowed_ratio)
+    cap_lock_mult = 1.0 + own_perp_ratio
+    return round(own_perp_ratio, 6), round(borrowed_ratio, 6), round(cap_lock_mult, 6)
 
 
 def _compute_spot_leg_rt_slip_bps(
@@ -1309,7 +1462,7 @@ def _sanitize_spot_perp_position(raw_pos: dict[str, Any], cfg: SpotPerpPaperConf
     if "boros_maturity_ms" in pos:
         bm = _int_safe(pos.get("boros_maturity_ms"), 0)
         pos["boros_maturity_ms"] = bm if bm > 0 else None
-    for streak_k in ("missing_streak", "hard_flip_streak"):
+    for streak_k in ("missing_streak", "hard_flip_streak", "underwater_roe_streak"):
         if streak_k in pos:
             pos[streak_k] = _sanitize_streak_val(pos.get(streak_k))
     for opt_k in ("boros_locked_apr_pct", "spot_limit_px", "perp_limit_px", "alo_effective_cost_bps", "mae_bps", "mfe_bps"):
@@ -1348,10 +1501,25 @@ def _sanitize_spot_perp_position(raw_pos: dict[str, Any], cfg: SpotPerpPaperConf
         "neg_carry_bleed_usd": 0.0,
         "est_exit_cost_usd": 0.0,
         "liquidation_net_pnl_usd": 0.0,
+        "khype_borrowed_margin_usd": 0.0,
+        "cum_khype_borrow_cost_usd": 0.0,
+        "khype_staking_apr_pct": 0.0,
+        "khype_borrow_apr_pct": 0.0,
+        "khype_cdp_ltv": 0.0,
+        "khype_net_collateral_apr_pct": 0.0,
+        "cum_net_collateral_yield_usd": 0.0,
+        "margin_locked_usd": 0.0,
+        "capital_lock_multiplier": 1.0,
+        "ewma_24h_funding_apr_pct": 0.0,
+        "live_locked_roe_apr_pct": 0.0,
     }
     for fk, fdef in float_defaults.items():
         if fk in pos:
             pos[fk] = _f(pos.get(fk), fdef)
+    if "khype_borrowed_margin_usd" in pos:
+        pos["khype_borrowed_margin_usd"] = max(0.0, _f(pos.get("khype_borrowed_margin_usd"), 0.0))
+    if "cum_khype_borrow_cost_usd" in pos:
+        pos["cum_khype_borrow_cost_usd"] = max(0.0, _f(pos.get("cum_khype_borrow_cost_usd"), 0.0))
     if "spot_collateral_usd" in pos:
         pos["spot_collateral_usd"] = _f(pos.get("spot_collateral_usd"), _f(pos.get("spot_notional_usd"), 0.0))
     for k, v in list(pos.items()):
@@ -1382,6 +1550,7 @@ def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str,
             st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
             st["cum_hlp_yield_usd"] = _f(st.get("cum_hlp_yield_usd"), 0.0)
             st["cum_collateral_yield_usd"] = _f(st.get("cum_collateral_yield_usd"), 0.0)
+            st["cum_khype_borrow_cost_usd"] = max(0.0, _f(st.get("cum_khype_borrow_cost_usd"), 0.0))
             st["cum_basis_mtm_usd"] = _f(st.get("cum_basis_mtm_usd"), 0.0)
             st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
             st["last_tick_ms"] = _int_safe(st.get("last_tick_ms"), 0)
@@ -1401,7 +1570,7 @@ def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str,
             for map_k in ("clean_streaks", "low_apr_streaks", "gate_rejections"):
                 if not isinstance(st.get(map_k), dict):
                     st[map_k] = {}
-            for ewma_k in ("ewma_exit_apr_by_symbol", "ewma_entry_apr_by_symbol"):
+            for ewma_k in ("ewma_exit_apr_by_symbol", "ewma_entry_apr_by_symbol", "ewma_24h_apr_by_symbol"):
                 raw_ew = st.get(ewma_k)
                 if isinstance(raw_ew, dict):
                     clean_ew: dict[str, dict[str, Any]] = {}
@@ -1469,7 +1638,9 @@ def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str,
         "low_apr_streaks": {},
         "ewma_exit_apr_by_symbol": {},
         "ewma_entry_apr_by_symbol": {},
+        "ewma_24h_apr_by_symbol": {},
         "funding_history_by_symbol": {},
+        "cum_khype_borrow_cost_usd": 0.0,
         "closed_positions_count": 0,
         "rebalances_count": 0,
         "nav_guard_triggers": 0,
@@ -1825,6 +1996,15 @@ def run_spot_perp_paper_tick(
         def _pos_spot_equity(p_row: dict[str, Any]) -> float:
             return _f(p_row.get("spot_collateral_usd"), _f(p_row.get("spot_notional_usd"), 0.0))
 
+        def _pos_net_equity(p_row: dict[str, Any], *, include_boros: bool = True) -> float:
+            bm = _f(p_row.get("boros_margin_usd"), 0.0) if include_boros else 0.0
+            return (
+                _pos_spot_equity(p_row)
+                + _f(p_row.get("perp_margin_usd"), 0.0)
+                - _f(p_row.get("khype_borrowed_margin_usd"), 0.0)
+                + bm
+            )
+
         prev_ms = _int_safe(state.get("last_tick_ms"), 0)
         dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
         dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
@@ -1838,11 +2018,13 @@ def run_spot_perp_paper_tick(
         low_apr_streaks: dict[str, Any] = state.get("low_apr_streaks") or {}
         ewma_exit_map: dict[str, dict[str, Any]] = dict(state.get("ewma_exit_apr_by_symbol") or {})
         ewma_entry_map: dict[str, dict[str, Any]] = dict(state.get("ewma_entry_apr_by_symbol") or {})
+        ewma_24h_map: dict[str, dict[str, Any]] = dict(state.get("ewma_24h_apr_by_symbol") or {})
         fh_state_map: dict[str, list[dict[str, Any]]] = {
             k: list(v) for k, v in (state.get("funding_history_by_symbol") or {}).items() if isinstance(v, list)
         }
         ewma_exit_backup = {k: dict(v) for k, v in ewma_exit_map.items() if isinstance(v, dict)}
         ewma_entry_backup = {k: dict(v) for k, v in ewma_entry_map.items() if isinstance(v, dict)}
+        ewma_24h_backup = {k: dict(v) for k, v in ewma_24h_map.items() if isinstance(v, dict)}
         fh_state_backup = {k: list(v) for k, v in fh_state_map.items()}
         low_apr_backup = dict(low_apr_streaks)
         trade_rows: list[dict[str, Any]] = []
@@ -1853,11 +2035,12 @@ def run_spot_perp_paper_tick(
             apr_pct: float,
             tau_h: float,
             seed_rates: list[float] | None = None,
+            max_seed_len: int = 8,
         ) -> None:
             prev_rec = ewma_map.get(base_sym)
             if not isinstance(prev_rec, dict) or prev_rec.get("val") is None:
                 if seed_rates and len(seed_rates) >= 2:
-                    tail = seed_rates[-min(len(seed_rates), 8) :]
+                    tail = seed_rates[-min(len(seed_rates), max_seed_len) :]
                     a_seed = 1.0 - math.exp(-1.0 / max(tau_h, 0.1))
                     v = float(tail[0]) * HOURS_PER_YEAR * 100.0
                     for r_h in tail[1:]:
@@ -1886,6 +2069,7 @@ def run_spot_perp_paper_tick(
             seed_i = raw_m_hist_by_base.get(b_i) or fh_cache.get(b_i)
             _update_ewma_map(ewma_exit_map, b_i, opp_i.funding_apr_pct, cfg.ewma_exit_tau_hours, seed_i)
             _update_ewma_map(ewma_entry_map, b_i, opp_i.funding_apr_pct, cfg.ewma_entry_tau_hours, seed_i)
+            _update_ewma_map(ewma_24h_map, b_i, opp_i.funding_apr_pct, 24.0, seed_i, max_seed_len=24)
             hist_list = fh_state_map.setdefault(b_i, [])
             if not hist_list or ts_ms > _int_safe(hist_list[-1].get("t"), 0):
                 hist_list.append({"t": ts_ms, "r": opp_i.funding_rate_h})
@@ -1895,6 +2079,7 @@ def run_spot_perp_paper_tick(
         tick_funding_usd = 0.0
         tick_basis_mtm_usd = 0.0
         tick_collateral_yield_usd = 0.0
+        tick_khype_borrow_cost_usd = 0.0
         tick_costs_usd = 0.0
         nav_guard_triggered = False
         nav_guard_reason = ""
@@ -2135,6 +2320,56 @@ def run_spot_perp_paper_tick(
             else:
                 pos["collateral_apr_pct"] = round(col_apr, 2)
 
+            # P1 #7: Composite kHYPE / HyperLend collateral loop borrow accrual & live locked-margin telemetry
+            khype_borrowed = max(0.0, _f(pos.get("khype_borrowed_margin_usd"), 0.0))
+            if bool(pos.get("khype_collateral_loop")) and khype_borrowed > 0.0 and not is_rev:
+                _k_stake_live, k_borrow_live = _resolve_khype_loop_rates(ys_inputs, cfg, eff_data_root)
+                pos["khype_staking_apr_pct"] = round(col_apr if col_apr > 0.0 else _k_stake_live, 2)
+                pos["khype_borrow_apr_pct"] = round(k_borrow_live, 2)
+                pos["khype_cdp_ltv"] = round(khype_borrowed / max(spot_notional, 1.0), 4)
+                pos["khype_net_collateral_apr_pct"] = round(
+                    pos["khype_staking_apr_pct"] - pos["khype_cdp_ltv"] * k_borrow_live, 2
+                )
+                if pos_dt_hours > 0.0:
+                    khype_borrow_fee = khype_borrowed * (k_borrow_live / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
+                    free_cash = round(free_cash - khype_borrow_fee, 4)
+                    pos["cum_khype_borrow_cost_usd"] = round(
+                        _f(pos.get("cum_khype_borrow_cost_usd"), 0.0) + khype_borrow_fee, 4
+                    )
+                    pos["cum_borrow_usd"] = round(_f(pos.get("cum_borrow_usd"), 0.0) + khype_borrow_fee, 4)
+                    pos["cum_cost_usd"] = round(_f(pos.get("cum_cost_usd"), 0.0) + khype_borrow_fee, 4)
+                    tick_khype_borrow_cost_usd += khype_borrow_fee
+                    tick_costs_usd += khype_borrow_fee
+                pos["cum_net_collateral_yield_usd"] = round(
+                    _f(pos.get("cum_collateral_yield_usd"), 0.0) - _f(pos.get("cum_khype_borrow_cost_usd"), 0.0), 4
+                )
+            own_perp_locked = max(0.0, _f(pos.get("perp_margin_usd"), 0.0) - khype_borrowed)
+            pos["margin_locked_usd"] = round(own_perp_locked, 4)
+            pos["capital_lock_multiplier"] = round(
+                (_pos_spot_equity(pos) + own_perp_locked) / max(spot_notional, 1.0), 4
+            )
+            ewma24_rec_pos = ewma_24h_map.get(base)
+            ewma24_raw_pos = (
+                _f(ewma24_rec_pos.get("val"), _f(pos.get("live_funding_apr_pct"), 0.0))
+                if isinstance(ewma24_rec_pos, dict)
+                else _f(pos.get("live_funding_apr_pct"), 0.0)
+            )
+            ewma24_dir_pos = (
+                (-ewma24_raw_pos - _f(pos.get("borrow_apr_pct"), cfg.default_spot_borrow_apr_pct))
+                if is_rev
+                else ewma24_raw_pos
+            )
+            net_col_apr_pos = (
+                _f(pos.get("khype_net_collateral_apr_pct"), col_apr)
+                if bool(pos.get("khype_collateral_loop"))
+                else col_apr
+            )
+            pos_own_cap_now = max(1.0, _pos_net_equity(pos, include_boros=False))
+            pos["ewma_24h_funding_apr_pct"] = round(ewma24_dir_pos, 4)
+            pos["live_locked_roe_apr_pct"] = round(
+                ((ewma24_dir_pos + net_col_apr_pos) * perp_notional) / pos_own_cap_now, 2
+            )
+
             cum_col_usd = _f(pos.get("cum_collateral_yield_usd"), 0.0)
             gross_pos_carry = pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] + cum_col_usd
             pos["net_pnl_usd"] = round(
@@ -2169,6 +2404,7 @@ def run_spot_perp_paper_tick(
             + tick_hlp_usd
             + tick_collateral_yield_usd
             + tick_idle_yield_usd
+            - tick_khype_borrow_cost_usd
         )
         raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
         pending_raw = _int_safe(state.get("nav_guard_pending_ms"), 0)
@@ -2229,12 +2465,14 @@ def run_spot_perp_paper_tick(
             swept_usd = swept_prev
             ewma_exit_map = ewma_exit_backup
             ewma_entry_map = ewma_entry_backup
+            ewma_24h_map = ewma_24h_backup
             fh_state_map = fh_state_backup
             low_apr_streaks = low_apr_backup
             tick_funding_usd = 0.0
             tick_basis_mtm_usd = 0.0
             tick_hlp_usd = 0.0
             tick_collateral_yield_usd = 0.0
+            tick_khype_borrow_cost_usd = 0.0
             tick_idle_yield_usd = 0.0
             tick_costs_usd = 0.0
 
@@ -2243,16 +2481,7 @@ def run_spot_perp_paper_tick(
         # 3. Auto-rebalance perp margin if a sharp rally erodes short-perp margin beyond max_perp_leverage,
         # but NEVER resurrect an already-liquidated position (check maintenance margin BEFORE MARGIN_TOPUP).
         if not nav_guard_triggered:
-            cur_eq_step3 = (
-                sum(
-                    _pos_spot_equity(p)
-                    + float(p["perp_margin_usd"])
-                    + float(p.get("boros_margin_usd") or 0.0)
-                    for p in positions.values()
-                )
-                + hlp_usd
-                + free_cash
-            )
+            cur_eq_step3 = sum(_pos_net_equity(p) for p in positions.values()) + hlp_usd + free_cash
             base_target_hlp_step3 = cur_eq_step3 * min(cfg.hlp_reserve_share, cfg.max_hlp_reserve_share)
             for base, pos in list(positions.items()):
                 mmr_pre = _PerpMMR(pos.get("max_leverage", 10))
@@ -2327,6 +2556,74 @@ def run_spot_perp_paper_tick(
                             eff_lev = float(pos["effective_perp_leverage"])
                             liq_dist = float(pos["perp_liq_distance_pct"])
                             state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
+
+                # H2: Composite kHYPE / HyperLend CDP LTV repayment & liquidation guard on sharp HYPE drawdowns.
+                khype_borrowed_cur = max(0.0, _f(pos.get("khype_borrowed_margin_usd"), 0.0))
+                spot_ntl_cur_k = float(pos.get("spot_notional_usd", 0.0))
+                if bool(pos.get("khype_collateral_loop")) and khype_borrowed_cur > 0.0 and not is_rev_pos:
+                    cur_cdp_ltv = (khype_borrowed_cur / spot_ntl_cur_k) if spot_ntl_cur_k > 1e-6 else float("inf")
+                    pos["khype_cdp_ltv"] = round(cur_cdp_ltv, 4) if math.isfinite(cur_cdp_ltv) else 999.0
+                    if cur_cdp_ltv > cfg.khype_loop_repay_ltv:
+                        target_debt = max(0.0, spot_ntl_cur_k * cfg.khype_loop_max_ltv)
+                        repay_need = max(0.0, khype_borrowed_cur - target_debt)
+                        repaid_total = 0.0
+                        # 1) Withdraw excess short-perp margin above safe target_margin (equity-conserving)
+                        excess_perp_for_repay = max(0.0, float(pos.get("perp_margin_usd", 0.0)) - target_margin)
+                        repay_from_perp = min(repay_need, excess_perp_for_repay)
+                        if repay_from_perp > 1e-4:
+                            pos["perp_margin_usd"] = round(float(pos["perp_margin_usd"]) - repay_from_perp, 4)
+                            khype_borrowed_cur = round(max(0.0, khype_borrowed_cur - repay_from_perp), 4)
+                            repay_need = max(0.0, repay_need - repay_from_perp)
+                            repaid_total += repay_from_perp
+                        # 2) Top-up repayment from free_cash (and excess idle HLP if enabled, equity-conserving)
+                        if repay_need > 1e-4:
+                            if repay_need > free_cash and cfg.enable_idle_hlp_sweep and hlp_usd > base_target_hlp_step3:
+                                hlp_rel_k = min(hlp_usd - base_target_hlp_step3, repay_need - free_cash)
+                                if hlp_rel_k > 0.0:
+                                    hlp_usd = round(hlp_usd - hlp_rel_k, 4)
+                                    free_cash = round(free_cash + hlp_rel_k, 4)
+                            repay_from_cash = min(repay_need, max(0.0, free_cash))
+                            if repay_from_cash > 1e-4:
+                                free_cash = round(free_cash - repay_from_cash, 4)
+                                khype_borrowed_cur = round(max(0.0, khype_borrowed_cur - repay_from_cash), 4)
+                                repay_need = max(0.0, repay_need - repay_from_cash)
+                                repaid_total += repay_from_cash
+                        if repaid_total > 1e-4:
+                            pos["khype_borrowed_margin_usd"] = khype_borrowed_cur
+                            new_eff_m_k = float(pos["perp_margin_usd"]) + pm_credit_pre
+                            pos["effective_perp_leverage"] = round(perp_ntl / max(new_eff_m_k, 1.0), 3)
+                            pos["perp_liq_distance_pct"] = round(
+                                max(0.0, (new_eff_m_k / max(perp_ntl, 1.0) - mmr_pre) / (1.0 + mmr_pre) * 100.0),
+                                2,
+                            )
+                            pos["margin_locked_usd"] = round(
+                                max(0.0, float(pos["perp_margin_usd"]) - khype_borrowed_cur), 4
+                            )
+                            eff_lev = float(pos["effective_perp_leverage"])
+                            liq_dist = float(pos["perp_liq_distance_pct"])
+                            state["rebalances_count"] = int(state.get("rebalances_count", 0)) + 1
+                            trade_rows.append(
+                                {
+                                    "tick_ms": ts_ms,
+                                    "observed_at_utc": obs_utc,
+                                    "action": "KHYPE_CDP_REPAY",
+                                    "base_symbol": base,
+                                    "spot_pair": pos["spot_pair"],
+                                    "notional_usd": round(repaid_total, 2),
+                                    "funding_apr_pct": pos.get("live_funding_apr_pct", 0.0),
+                                    "cost_usd": 0.0,
+                                    "reason": f"khype_cdp_ltv>{cfg.khype_loop_repay_ltv:.2f}",
+                                }
+                            )
+                        new_cdp_ltv = (khype_borrowed_cur / spot_ntl_cur_k) if spot_ntl_cur_k > 1e-6 else float("inf")
+                        pos["khype_cdp_ltv"] = round(new_cdp_ltv, 4) if math.isfinite(new_cdp_ltv) else 999.0
+                        pos["capital_lock_multiplier"] = round(
+                            (_pos_spot_equity(pos) + max(0.0, float(pos["perp_margin_usd"]) - khype_borrowed_cur))
+                            / max(spot_ntl_cur_k, 1.0),
+                            4,
+                        )
+                        if new_cdp_ltv >= cfg.khype_loop_liq_ltv:
+                            pos["_khype_cdp_force_close"] = "khype_cdp_ltv_liquidation_guard"
 
                 pm_var_shortfall = (
                     max(0.0, perp_ntl * max(0.02, float(cfg.portfolio_margin_buffer_share)) - float(pos["perp_margin_usd"]))
@@ -2405,11 +2702,17 @@ def run_spot_perp_paper_tick(
                             new_perp_ntl_r = round(perp_ntl * scale, 4)
                             reduce_ntl = max(0.0, perp_ntl - new_perp_ntl_r)
                             exit_cost = reduce_ntl * fee_rate
-                            raw_freed = spot_col_old - new_spot_col - exit_cost
+                            khype_b_old = max(0.0, _f(pos.get("khype_borrowed_margin_usd"), 0.0))
+                            khype_b_new = round(khype_b_old * scale, 4)
+                            khype_repay = max(0.0, khype_b_old - khype_b_new)
+                            raw_freed = spot_col_old - new_spot_col - khype_repay - exit_cost
                             pos["qty"] = float(pos["qty"]) * scale
                             pos["spot_notional_usd"] = new_spot_ntl
                             pos["spot_collateral_usd"] = new_spot_col
                             pos["perp_notional_usd"] = new_perp_ntl_r
+                            if khype_b_old > 0.0:
+                                pos["khype_borrowed_margin_usd"] = khype_b_new
+                                pos["khype_cdp_ltv"] = round(khype_b_new / max(new_spot_ntl, 1.0), 4)
                             if is_pm_pos:
                                 hc_pre = float(pos.get("pm_collateral_haircut", cfg.portfolio_margin_collateral_haircut))
                                 pm_credit_new = new_spot_ntl * (1.0 - hc_pre)
@@ -2461,16 +2764,7 @@ def run_spot_perp_paper_tick(
                 if cfg.enable_idle_hlp_sweep
                 else cfg.max_hlp_reserve_share
             )
-            cur_eq_exit = (
-                sum(
-                    _pos_spot_equity(p)
-                    + float(p["perp_margin_usd"])
-                    + float(p.get("boros_margin_usd") or 0.0)
-                    for p in positions.values()
-                )
-                + hlp_usd
-                + free_cash
-            )
+            cur_eq_exit = sum(_pos_net_equity(p) for p in positions.values()) + hlp_usd + free_cash
             hlp_room_exit = max(0.0, cur_eq_exit * eff_max_hlp_share_exit - hlp_usd)
             for base in list(positions.keys()):
                 pos = positions[base]
@@ -2489,6 +2783,14 @@ def run_spot_perp_paper_tick(
                     and _pos_spot_equity(pos) <= float(pos.get("spot_notional_usd", 0.0)) * mmr_chk
                 )
                 force_close_reason = pos.pop("_deleverage_force_close", None)
+                khype_cdp_force_close = pos.pop("_khype_cdp_force_close", None)
+                khype_b_chk = max(0.0, _f(pos.get("khype_borrowed_margin_usd"), 0.0))
+                khype_cdp_liq_breached = (
+                    bool(pos.get("khype_collateral_loop"))
+                    and not is_rev_exit
+                    and khype_b_chk > 0.0
+                    and (khype_b_chk / max(float(pos.get("spot_notional_usd", 0.0)), 1e-6)) >= cfg.khype_loop_liq_ltv
+                )
                 if force_close_reason:
                     exit_reason = str(force_close_reason)
                 elif (
@@ -2497,6 +2799,8 @@ def run_spot_perp_paper_tick(
                     or spot_liq_breached
                 ):
                     exit_reason = "perp_margin_liquidation"
+                elif khype_cdp_force_close or khype_cdp_liq_breached:
+                    exit_reason = str(khype_cdp_force_close or "khype_cdp_ltv_liquidation_guard")
                 elif opp is None:
                     if not market_online:
                         continue
@@ -2668,6 +2972,33 @@ def run_spot_perp_paper_tick(
                                     exit_reason = f"funding_decay({live_dir_apr:+.1f}%)"
                             elif (
                                 not pos_boros_locked
+                                and cfg.enable_passive_underwater_roe_exit
+                                and cfg.require_capital_adjusted_hurdle
+                                and cfg.enable_treasury_auto_sweep
+                                and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
+                                and _f(pos.get("live_locked_roe_apr_pct"), live_opp_net_apr + col_roe_exit) < float(tier0_apr_eff)
+                                and (
+                                    (
+                                        float(tier0_apr_eff)
+                                        - _f(pos.get("live_locked_roe_apr_pct"), live_opp_net_apr + col_roe_exit)
+                                    )
+                                    / 100.0
+                                    * (14.0 / 365.0)
+                                    * max(1.0, _pos_net_equity(pos, include_boros=False))
+                                )
+                                > max(1.0, float(pos["perp_notional_usd"]) * (cfg.spot_maker_fee_bps + cfg.perp_maker_fee_bps) / 1e4)
+                            ):
+                                pos["underwater_roe_streak"] = advance_streak(
+                                    pos.get("underwater_roe_streak"),
+                                    qualifies=True,
+                                    now_ms=ts_ms,
+                                    min_spacing_hours=cfg.min_streak_spacing_hours,
+                                )
+                                if streak_count(pos["underwater_roe_streak"]) >= cfg.exit_confirm_ticks:
+                                    live_roe_ex = _f(pos.get("live_locked_roe_apr_pct"), live_opp_net_apr + col_roe_exit)
+                                    exit_reason = f"underwater_roe_passive_exit({live_roe_ex:+.2f}%<Tier0 {tier0_apr_eff:+.2f}%)"
+                            elif (
+                                not pos_boros_locked
                                 and cfg.require_hlp_hurdle
                                 and bool(pos.get("payback_achieved"))
                                 and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
@@ -2697,7 +3028,7 @@ def run_spot_perp_paper_tick(
                                     )
                                     / 100.0
                                     * (14.0 / 365.0)
-                                    * (_pos_spot_equity(pos) + float(pos.get("perp_margin_usd", 0.0)))
+                                    * max(1.0, _pos_net_equity(pos, include_boros=False))
                                 )
                                 > 2.0 * est_exit_chk
                             ):
@@ -2712,6 +3043,7 @@ def run_spot_perp_paper_tick(
                                     exit_reason = f"reserve_opportunity_cost({live_opp_net_apr + col_roe_exit:+.1f}%<Res {bench_ex:+.1f}%)"
                             else:
                                 low_apr_streaks[base] = advance_streak(None, qualifies=False, now_ms=ts_ms)
+                                pos.pop("underwater_roe_streak", None)
 
                 if exit_reason:
                     notional = float(pos["perp_notional_usd"])
@@ -2733,12 +3065,15 @@ def run_spot_perp_paper_tick(
                         )
                         exit_slip = sl if (sl is not None and full_ok) else max(float(sl or 0.0), 3.0)
 
+                    is_passive_opp_exit = exit_reason.startswith(
+                        ("underwater_roe_passive_exit(", "reserve_opportunity_cost(", "hlp_opportunity_cost(")
+                    )
                     close_exec_mode = "TAKER"
                     close_tif = "Ioc"
                     close_spot_limit_px: float | None = None
                     close_perp_limit_px: float | None = None
                     close_alo_safe: bool | None = None
-                    if cfg.use_alo_maker_execution:
+                    if cfg.use_alo_maker_execution or is_passive_opp_exit:
                         alo_exit = _quote_spot_perp_alo_legs(
                             base_symbol=base,
                             spot_pair=str(pos.get("spot_pair") or (opp.spot_pair if opp else base)),
@@ -2759,17 +3094,22 @@ def run_spot_perp_paper_tick(
                             alo_exit.get("halt_reason") is None
                             and (alo_exit["post_only_safe"] or alo_exit["used_l2_fallback"])
                             and exit_reason != "perp_margin_liquidation"
+                            and exit_reason != "khype_cdp_ltv_liquidation_guard"
                             and not exit_reason.startswith("deleverage_")
                         ):
                             exit_cost = notional * float(alo_exit["effective_cost_bps"]) / 1e4
                             close_exec_mode = "ALO"
                             close_tif = "Alo"
+                        elif is_passive_opp_exit:
+                            # Underwater-ROE / opportunity-cost unwinds MUST NOT cross as Taker and churn fees!
+                            pos["pending_passive_exit_reason"] = exit_reason
+                            continue
                         else:
                             exit_cost = notional * (cfg.one_way_fee_bps + exit_slip) / 1e4
                     else:
                         exit_cost = notional * (cfg.one_way_fee_bps + exit_slip) / 1e4
                     tick_costs_usd += exit_cost
-                    # Release spot collateral + perp margin back to free cash (minus exit cost)
+                    # Release spot collateral + perp margin (minus any HyperLend CDP debt repayment & exit cost)
                     raw_pm_close = _f(pos.get("perp_margin_usd"), 0.0)
                     perp_rem = (
                         max(0.0, raw_pm_close)
@@ -2779,6 +3119,7 @@ def run_spot_perp_paper_tick(
                     released_usd = (
                         _pos_spot_equity(pos)
                         + perp_rem
+                        - _f(pos.get("khype_borrowed_margin_usd"), 0.0)
                         + _f(pos.get("boros_margin_usd"), 0.0)
                         - exit_cost
                     )
@@ -2850,10 +3191,7 @@ def run_spot_perp_paper_tick(
         hurdle_apr = hlp_apr * cfg.hlp_hurdle_mult if cfg.require_hlp_hurdle else float("-inf")
 
         # Recompute total equity before sizing new entries
-        deployed_eq = sum(
-            _pos_spot_equity(p) + float(p["perp_margin_usd"]) + float(p.get("boros_margin_usd") or 0.0)
-            for p in positions.values()
-        )
+        deployed_eq = sum(_pos_net_equity(p) for p in positions.values())
         cur_equity = round(deployed_eq + hlp_usd + free_cash, 2)
         min_free_cash = cur_equity * cfg.min_cash_buffer_share
 
@@ -3130,13 +3468,57 @@ def run_spot_perp_paper_tick(
                 col_apr_open = _resolve_spot_collateral_apr_pct(
                     opp.base_symbol, opp.spot_token, ys_inputs, cfg, direction=opp.direction
                 )
-                col_bonus_apr = col_apr_open * cap_eff
-                opp_total_net_apr = opp.net_deposit_apr_pct + col_bonus_apr
-                opp_cap_eff = (opp.capital_efficiency_pct / 100.0) if opp.capital_efficiency_pct > 0 else cap_eff
-                eff_opp_apr = (opp.net_deposit_apr_pct / opp_cap_eff) if opp_cap_eff > 0 else 0.0
-                expected_roe = eff_opp_apr * cap_eff + col_bonus_apr
+                use_khype_loop_open = _is_khype_loop_eligible(
+                    opp.base_symbol,
+                    opp.spot_token,
+                    cfg,
+                    direction=opp.direction,
+                    use_portfolio_margin=use_pm_open,
+                    only_isolated=opp.only_isolated,
+                    is_proxy_hedge=opp.is_proxy_hedge,
+                )
+                khype_own_margin_ratio = 0.0
+                khype_borrowed_ratio = 0.0
+                khype_staking_apr_open = col_apr_open
+                khype_borrow_apr_open = 0.0
+                net_col_yield_on_notional = col_apr_open
+                if use_khype_loop_open:
+                    khype_own_margin_ratio, khype_borrowed_ratio, cap_lock_mult_open = _compute_khype_loop_sizing(
+                        eff_lev_open,
+                        max_ltv=cfg.khype_loop_max_ltv,
+                        own_margin_floor=cfg.khype_loop_own_margin_floor,
+                    )
+                    k_stake_r, k_borrow_r = _resolve_khype_loop_rates(ys_inputs, cfg, eff_data_root)
+                    khype_staking_apr_open = col_apr_open if col_apr_open > 0.0 else k_stake_r
+                    khype_borrow_apr_open = k_borrow_r
+                    net_col_yield_on_notional = khype_staking_apr_open - khype_borrowed_ratio * khype_borrow_apr_open
+                    eff_cap_eff_open = 1.0 / cap_lock_mult_open
+                else:
+                    eff_cap_eff_open = cap_eff
+                    cap_lock_mult_open = (1.0 / max(eff_cap_eff_open, 1e-6))
 
-                # F14: Capital-adjusted hurdle rate vs max(tier0_apr, hlp_apr, yield_stack_apr) + amortized_rt_cost
+                col_bonus_apr = net_col_yield_on_notional * eff_cap_eff_open
+                opp_total_net_apr = opp.net_deposit_apr_pct + col_bonus_apr
+                opp_cap_eff = (opp.capital_efficiency_pct / 100.0) if opp.capital_efficiency_pct > 0 else eff_cap_eff_open
+                eff_opp_apr = (opp.net_deposit_apr_pct / opp_cap_eff) if opp_cap_eff > 0 else 0.0
+
+                ewma24_rec_open = ewma_24h_map.get(opp.base_symbol)
+                ewma24_raw_open = (
+                    _f(ewma24_rec_open.get("val"), opp.funding_apr_pct)
+                    if isinstance(ewma24_rec_open, dict)
+                    else opp.funding_apr_pct
+                )
+                ewma24_dir_open = (
+                    (-ewma24_raw_open - opp.borrow_apr_pct)
+                    if opp.direction == "reverse"
+                    else ewma24_raw_open
+                )
+                if opp.is_proxy_hedge:
+                    ewma24_dir_open = ewma24_dir_open - cfg.proxy_apr_discount_pct
+                hurdle_nominal_apr_open = ewma24_dir_open if cfg.use_24h_ewma_roe_hurdle else eff_opp_apr
+                expected_roe = hurdle_nominal_apr_open * eff_cap_eff_open + col_bonus_apr
+
+                # F14 + Audit 0ded5a8: Exact Locked Capital ROE Entry Hurdle (24h EWMA when enabled)
                 rt_cost_bps_hurdle = (
                     2.0 * float(opp.alo_effective_cost_bps)
                     if (cfg.use_alo_maker_execution and opp.alo_effective_cost_bps is not None)
@@ -3149,17 +3531,44 @@ def run_spot_perp_paper_tick(
                     else None
                 )
                 basis_fast_track_open = (
-                    cfg.positive_basis_fast_track_cover_ratio > 0.0
+                    not cfg.use_24h_ewma_roe_hurdle
+                    and cfg.positive_basis_fast_track_cover_ratio > 0.0
                     and not opp.is_proxy_hedge
                     and eff_opp_apr >= 0.0
                     and cred_basis_open is not None
                     and cred_basis_open >= cfg.positive_basis_fast_track_cover_ratio * max(rt_cost_bps_hurdle, 1.0)
                 )
-                if cfg.require_capital_adjusted_hurdle and not basis_fast_track_open:
+                if cfg.use_24h_ewma_roe_hurdle:
+                    req_locked_roe, req_nominal_funding = compute_spot_perp_locked_roe_hurdle_apr(
+                        tier0_apr_pct=float(tier0_apr_eff),
+                        hlp_apr_pct=float(hlp_apr) if cfg.require_hlp_hurdle else 0.0,
+                        rt_cost_bps=rt_cost_bps_hurdle,
+                        capital_lock_multiplier=cap_lock_mult_open,
+                        amort_days=float(cfg.hurdle_amortization_days),
+                        buffer_apr_pct=float(cfg.locked_roe_buffer_apr_pct),
+                        net_collateral_yield_apr_pct=net_col_yield_on_notional,
+                    )
+                    if hurdle_nominal_apr_open < req_nominal_funding:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=opp.base_symbol,
+                            venue="hyperliquid",
+                            apr_pct=expected_roe,
+                            reason="roe_hurdle",
+                            detail=(
+                                f"ewma24={hurdle_nominal_apr_open:.2f}%<req_nom={req_nominal_funding:.2f}%"
+                                f"(roe={expected_roe:.2f}%<req_roe={req_locked_roe:.2f}%,mult={cap_lock_mult_open:.2f}x)"
+                            ),
+                            direction=opp.direction,
+                            borrow_apr_pct=opp.borrow_apr_pct,
+                        )
+                        continue
+                elif cfg.require_capital_adjusted_hurdle and not basis_fast_track_open:
                     amortized_rt_cost = (
                         (rt_cost_bps_hurdle / 100.0)
                         * (365.0 / max(float(cfg.hurdle_amortization_days), 1.0))
-                        * cap_eff
+                        * eff_cap_eff_open
                     )
                     reserve_bench_open = max(
                         float(tier0_apr_eff),
@@ -3194,6 +3603,19 @@ def run_spot_perp_paper_tick(
                 overflow_only_cap: float | None = None
                 is_core_pair = opp.base_symbol.upper() in {"BTC", "ETH"} or opp.spot_token.upper() in {"UBTC", "UETH"}
                 if needs_overflow_bypass:
+                    if cfg.use_24h_ewma_roe_hurdle:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=opp.base_symbol,
+                            venue="hyperliquid",
+                            apr_pct=expected_roe,
+                            reason="roe_hurdle",
+                            detail=f"roe={expected_roe:.2f}%<hurdle_no_overflow_bypass",
+                            direction=opp.direction,
+                            borrow_apr_pct=opp.borrow_apr_pct,
+                        )
+                        continue
                     if cfg.min_roe_excess_over_reserve_apr_pct > 0.0 and expected_roe <= tier0_apr_eff + 1.0:
                         record_gate_rejection(
                             state,
@@ -3263,8 +3685,16 @@ def run_spot_perp_paper_tick(
                         continue
                     break
                 alloc_eq = min(slot_eq, available_to_deploy)
-                notional = alloc_eq * cap_eff
-                perp_margin = alloc_eq - notional
+                if use_khype_loop_open:
+                    notional = alloc_eq * eff_cap_eff_open
+                    own_perp_margin = alloc_eq - notional
+                    khype_borrowed_open = round(notional * khype_borrowed_ratio, 4)
+                    perp_margin = own_perp_margin + khype_borrowed_open
+                else:
+                    notional = alloc_eq * cap_eff
+                    own_perp_margin = alloc_eq - notional
+                    khype_borrowed_open = 0.0
+                    perp_margin = own_perp_margin
                 entry_slip = (
                     float(boosted_entry_slip)
                     if boosted_entry_slip is not None
@@ -3412,6 +3842,19 @@ def run_spot_perp_paper_tick(
                     "spot_collateral_usd": round(notional, 4),
                     "perp_notional_usd": round(perp_ntl_open, 4),
                     "perp_margin_usd": round(perp_margin_after_fee, 4),
+                    "margin_locked_usd": round(max(0.0, perp_margin_after_fee - khype_borrowed_open), 4),
+                    "capital_lock_multiplier": round(cap_lock_mult_open, 4),
+                    "khype_collateral_loop": bool(use_khype_loop_open),
+                    "khype_staking_apr_pct": round(khype_staking_apr_open, 2) if use_khype_loop_open else 0.0,
+                    "khype_borrow_apr_pct": round(khype_borrow_apr_open, 2) if use_khype_loop_open else 0.0,
+                    "khype_borrowed_margin_usd": round(khype_borrowed_open, 4),
+                    "khype_cdp_ltv": round(khype_borrowed_open / max(notional, 1.0), 4) if use_khype_loop_open else 0.0,
+                    "khype_net_collateral_apr_pct": round(net_col_yield_on_notional, 2) if use_khype_loop_open else 0.0,
+                    "cum_khype_borrow_cost_usd": 0.0,
+                    "cum_net_collateral_yield_usd": 0.0,
+                    "ewma_24h_funding_apr_pct": round(ewma24_dir_open, 4),
+                    "gross_locked_roe_apr_pct": round(expected_roe, 2),
+                    "live_locked_roe_apr_pct": round(expected_roe, 2),
                     "portfolio_margin": use_pm_open,
                     "pm_collateral_haircut": hc_open,
                     "pm_collateral_credit_usd": round(pm_credit_open, 4),
@@ -3472,9 +3915,7 @@ def run_spot_perp_paper_tick(
         # 5b. Smart Idle-Cash HLP Auto-Sweep (zero entry fee; respects hot margin buffer & 4-day lockup cap)
         if cfg.enable_idle_hlp_sweep and not nav_guard_triggered:
             post_deployed_eq = sum(
-                _pos_spot_equity(p)
-                + float(p["perp_margin_usd"])
-                + (float(p.get("boros_margin_usd") or 0.0) if p.get("rate_mode") == "boros_fixed" else 0.0)
+                _pos_net_equity(p, include_boros=(p.get("rate_mode") == "boros_fixed"))
                 for p in positions.values()
             )
             post_eq = round(post_deployed_eq + hlp_usd + free_cash, 2)
@@ -3514,9 +3955,7 @@ def run_spot_perp_paper_tick(
                         )
                 else:
                     locked_capital_usd = sum(
-                        _pos_spot_equity(p)
-                        + float(p["perp_margin_usd"])
-                        + (float(p.get("boros_margin_usd") or 0.0) if p.get("rate_mode") == "boros_fixed" else 0.0)
+                        _pos_net_equity(p, include_boros=(p.get("rate_mode") == "boros_fixed"))
                         for p in positions.values()
                     )
                     pre_sweep_eq = locked_capital_usd + hlp_usd + free_cash
@@ -3560,13 +3999,20 @@ def run_spot_perp_paper_tick(
         spot_col_total_usd = sum(_pos_spot_equity(p) for p in positions.values())
         perp_total_usd = sum(_f(p.get("perp_notional_usd"), 0.0) for p in positions.values())
         perp_margin_total_usd = sum(_f(p.get("perp_margin_usd"), 0.0) for p in positions.values())
+        khype_borrowed_total_usd = sum(_f(p.get("khype_borrowed_margin_usd"), 0.0) for p in positions.values())
         boros_margin_total = sum(
             _f(p.get("boros_margin_usd"), 0.0)
             for p in positions.values()
             if p.get("rate_mode") == "boros_fixed"
         )
         raw_final_eq = (
-            spot_col_total_usd + perp_margin_total_usd + boros_margin_total + hlp_usd + free_cash + swept_usd
+            spot_col_total_usd
+            + perp_margin_total_usd
+            - khype_borrowed_total_usd
+            + boros_margin_total
+            + hlp_usd
+            + free_cash
+            + swept_usd
         )
         final_equity = round(raw_final_eq, 2) if math.isfinite(raw_final_eq) else round(prev_equity, 2)
         est_exit_costs_usd = round(sum(_f(p.get("est_exit_cost_usd"), 0.0) for p in positions.values()), 2)
@@ -3616,7 +4062,11 @@ def run_spot_perp_paper_tick(
         for p in positions.values():
             tier = str(p.get("asset_tier") or "Crypto - Small/Meme")
             tier_breakdown[tier] = round(
-                tier_breakdown.get(tier, 0.0) + _pos_spot_equity(p) + _f(p.get("perp_margin_usd"), 0.0), 2
+                tier_breakdown.get(tier, 0.0)
+                + _pos_spot_equity(p)
+                + _f(p.get("perp_margin_usd"), 0.0)
+                - _f(p.get("khype_borrowed_margin_usd"), 0.0),
+                2,
             )
         if boros_margin_total > 0:
             tier_breakdown["Pendle Boros Margin"] = round(boros_margin_total, 2)
@@ -3627,9 +4077,12 @@ def run_spot_perp_paper_tick(
         if abs(free_cash) > 0:
             tier_breakdown["Free USDC Buffer"] = round(free_cash, 2)
 
+        net_own_perp_margin_usd = max(0.0, perp_margin_total_usd - khype_borrowed_total_usd)
+        khype_debt_spillover_to_spot = max(0.0, khype_borrowed_total_usd - perp_margin_total_usd)
+        net_spot_venue_usd = max(0.0, spot_col_total_usd - khype_debt_spillover_to_spot)
         venue_breakdown = {
-            "HyperCore Spot": round(spot_col_total_usd, 2),
-            "HyperCore Perp Margin": round(perp_margin_total_usd, 2),
+            "HyperCore Spot": round(net_spot_venue_usd, 2),
+            "HyperCore Perp Margin": round(net_own_perp_margin_usd, 2),
             "HyperCore HLP Vault": round(hlp_usd, 2),
             "Free USDC Reserve": round(free_cash, 2),
         }
@@ -3638,6 +4091,7 @@ def run_spot_perp_paper_tick(
         if boros_margin_total > 0:
             venue_breakdown["Pendle Boros Margin"] = round(boros_margin_total, 2)
 
+        cum_idle_total = round(_f(state.get("cum_idle_yield_usd"), 0.0), 4)
         state.update(
             {
                 "equity_usd": final_equity,
@@ -3650,11 +4104,19 @@ def run_spot_perp_paper_tick(
                 "hlp_apr_pct": hlp_apr,
                 "hlp_tvl_usd": scan.hlp_tvl_usd,
                 "free_cash_usd": round(free_cash, 4),
+                "idle_cash_usd": round(swept_usd, 4),
+                "reserve_apr_pct": round(max(0.0, float(tier0_apr_eff)), 4),
+                "reserve_yield_usd": cum_idle_total,
+                "idle_cash_yield_usd": cum_idle_total,
+                "tick_reserve_yield_usd": round(tick_idle_yield_usd, 4),
                 "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
                 "blended_portfolio_apr_pct": blended_portfolio_apr_pct,
                 "cum_funding_usd": round(_f(state.get("cum_funding_usd"), 0.0) + tick_funding_usd, 4),
                 "cum_hlp_yield_usd": round(_f(state.get("cum_hlp_yield_usd"), 0.0) + tick_hlp_usd, 4),
                 "cum_collateral_yield_usd": round(_f(state.get("cum_collateral_yield_usd"), 0.0) + tick_collateral_yield_usd, 4),
+                "cum_khype_borrow_cost_usd": round(
+                    _f(state.get("cum_khype_borrow_cost_usd"), 0.0) + tick_khype_borrow_cost_usd, 4
+                ),
                 "cum_basis_mtm_usd": round(_f(state.get("cum_basis_mtm_usd"), 0.0) + tick_basis_mtm_usd, 4),
                 "cum_costs_usd": round(_f(state.get("cum_costs_usd"), 0.0) + tick_costs_usd, 4),
                 "last_tick_ms": prev_ms if (nav_guard_triggered or exit_only) else ts_ms,
@@ -3670,6 +4132,7 @@ def run_spot_perp_paper_tick(
                 "low_apr_streaks": low_apr_streaks,
                 "ewma_exit_apr_by_symbol": ewma_exit_map,
                 "ewma_entry_apr_by_symbol": ewma_entry_map,
+                "ewma_24h_apr_by_symbol": ewma_24h_map,
                 "funding_history_by_symbol": fh_state_map,
                 "risk_telemetry": {
                     "gross_leverage": gross_leverage,
@@ -3682,6 +4145,7 @@ def run_spot_perp_paper_tick(
                     "min_perp_liq_distance_pct": round(min_liq_dist, 2),
                     "venue_breakdown_usd": venue_breakdown,
                     "asset_tier_breakdown_usd": tier_breakdown,
+                    "khype_cdp_debt_usd": round(khype_borrowed_total_usd, 2),
                     "nav_guard_triggered": nav_guard_triggered,
                     "nav_guard_reason": nav_guard_reason,
                 },

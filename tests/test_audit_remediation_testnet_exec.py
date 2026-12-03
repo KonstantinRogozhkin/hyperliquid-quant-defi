@@ -593,6 +593,8 @@ def test_runner_defaults_and_wiring(tmp_path: Path) -> None:
             [
                 "--targets",
                 target_str,
+                "--allow-coins",
+                "*",
                 "--simulated-equity-usd",
                 "10000",
                 "--hwm-state",

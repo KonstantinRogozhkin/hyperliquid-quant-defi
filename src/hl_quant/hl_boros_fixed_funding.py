@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import html
@@ -27,6 +28,8 @@ from hl_quant import cross_dex_scanner as cds
 BOROS_MARKETS_URL = "https://api-boros.pendle.finance/apis/v1/markets"
 BOROS_ASSETS_URL = "https://api-boros.pendle.finance/apis/v1/assets"
 GATE_FUTURES_CONTRACTS_URL = "https://api.gateio.ws/api/v4/futures/usdt/contracts"
+GATE_FUNDING_HISTORY_URL = "https://api.gateio.ws/api/v4/futures/usdt/funding_rate"
+HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 
 _DEFAULT_COLLATERAL_SYMBOLS: dict[int, str] = {
     1: "WBTC",
@@ -72,6 +75,10 @@ class BorosActiveMarket:
     dynamic_lock_hurdle_apr_pct: float = 2.0
     floating_reference_source: str = "boros_api"
     spread_floating_apr_pct: float | None = None
+    ewma_72h_floating_apr_pct: float | None = None
+    ewma_7d_floating_apr_pct: float | None = None
+    hl_ewma_72h_floating_apr_pct: float | None = None
+    gate_ewma_72h_floating_apr_pct: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -235,6 +242,141 @@ def fetch_gate_funding_apr_pct(
     return out
 
 
+def compute_funding_ewma_apr_pct(
+    rates_apr_pct: Sequence[float],
+    *,
+    tau_hours: float = 72.0,
+    step_hours: float = 1.0,
+) -> float | None:
+    """Compute time-constant EWMA APR (%) from chronological funding APR samples."""
+    clean = [float(x) for x in rates_apr_pct if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))]
+    if not clean:
+        return None
+    tau = max(1.0, _f(tau_hours, 72.0))
+    step = max(0.25, _f(step_hours, 1.0))
+    alpha = 1.0 - math.exp(-step / tau)
+    ew = clean[0]
+    for val in clean[1:]:
+        ew = alpha * val + (1.0 - alpha) * ew
+    return round(ew, 4)
+
+
+def fetch_hl_funding_ewma_apr_pct(
+    client: httpx.Client,
+    coin: str,
+    *,
+    now_ms: int | None = None,
+    lookback_hours: int = 168,
+    info_url: str = HL_INFO_URL,
+    timeout_s: float = 10.0,
+) -> tuple[float | None, float | None]:
+    """Fetch Hyperliquid hourly fundingHistory and return ``(ewma_72h_apr_pct, ewma_7d_apr_pct)``."""
+    end_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    start_ms = max(0, end_ms - max(24, int(lookback_hours)) * 3_600_000)
+    try:
+        try:
+            resp = client.post(
+                info_url,
+                json={"type": "fundingHistory", "coin": str(coin).upper(), "startTime": start_ms, "endTime": end_ms},
+                timeout=timeout_s,
+            )
+        except TypeError:
+            resp = client.post(
+                info_url,
+                json={"type": "fundingHistory", "coin": str(coin).upper(), "startTime": start_ms, "endTime": end_ms},
+            )
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return None, None
+    if not isinstance(payload, list) or not payload:
+        return None, None
+    rows = sorted(
+        (r for r in payload if isinstance(r, dict)),
+        key=lambda r: _f(r.get("time"), 0.0),
+    )
+    aprs: list[float] = []
+    for row in rows:
+        fr = _opt_pct(row.get("fundingRate"))
+        if fr is not None:
+            aprs.append(fr * 8_760.0)
+    if not aprs:
+        return None, None
+    return (
+        compute_funding_ewma_apr_pct(aprs, tau_hours=72.0, step_hours=1.0),
+        compute_funding_ewma_apr_pct(aprs, tau_hours=168.0, step_hours=1.0),
+    )
+
+
+def fetch_gate_funding_ewma_apr_pct(
+    client: httpx.Client,
+    coin: str,
+    *,
+    limit: int = 24,
+    funding_interval_s: float | None = None,
+    url: str = GATE_FUNDING_HISTORY_URL,
+    timeout_s: float = 10.0,
+) -> tuple[float | None, float | None]:
+    """Fetch Gate.io USDT funding history and return ``(ewma_72h_apr_pct, ewma_7d_apr_pct)``.
+
+    Honors explicit per-contract ``funding_interval_s`` (seconds) or infers the median step
+    duration from adjacent timestamps (defaulting to 8.0h) so 1h/4h/8h contracts annualize accurately.
+    """
+    contract = f"{str(coin).upper()}_USDT"
+    try:
+        try:
+            resp = client.get(url, params={"contract": contract, "limit": max(3, int(limit))}, timeout=timeout_s)
+        except TypeError:
+            resp = client.get(url, params={"contract": contract, "limit": max(3, int(limit))})
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return None, None
+    if not isinstance(payload, list) or not payload:
+        return None, None
+    rows = sorted(
+        (r for r in payload if isinstance(r, dict)),
+        key=lambda r: _f(r.get("t"), 0.0),
+    )
+    step_hours = 8.0
+    if funding_interval_s is not None and math.isfinite(float(funding_interval_s)) and float(funding_interval_s) > 0.0:
+        step_hours = max(0.5, min(24.0, float(funding_interval_s) / 3_600.0))
+    else:
+        row_interval_s = next(
+            (_f(r.get("funding_interval"), 0.0) for r in rows if _f(r.get("funding_interval"), 0.0) > 0.0),
+            0.0,
+        )
+        if row_interval_s > 0.0:
+            step_hours = max(0.5, min(24.0, row_interval_s / 3_600.0))
+        else:
+            ts_list = [_f(r.get("t"), 0.0) for r in rows if _f(r.get("t"), 0.0) > 0.0]
+            dts_h: list[float] = []
+            for idx in range(len(ts_list) - 1):
+                dt_raw = ts_list[idx + 1] - ts_list[idx]
+                if dt_raw <= 0.0:
+                    continue
+                # Normalize millisecond timestamps (> 1e11) vs second timestamps
+                dt_sec = (dt_raw / 1_000.0) if ts_list[idx] > 1e11 else dt_raw
+                dt_h = dt_sec / 3_600.0
+                if 0.25 <= dt_h <= 24.0:
+                    dts_h.append(dt_h)
+            if dts_h:
+                dts_h.sort()
+                step_hours = max(0.5, min(24.0, dts_h[len(dts_h) // 2]))
+    periods_per_day = 24.0 / step_hours
+    aprs: list[float] = []
+    for row in rows:
+        fr = _opt_pct(row.get("r"))
+        if fr is not None:
+            aprs.append(fr * periods_per_day * 365.0)
+    if not aprs:
+        return None, None
+    return (
+        compute_funding_ewma_apr_pct(aprs, tau_hours=72.0, step_hours=step_hours),
+        compute_funding_ewma_apr_pct(aprs, tau_hours=168.0, step_hours=step_hours),
+    )
+
+
 def _resolve_collateral_usd(
     raw: dict[str, Any],
     data: dict[str, Any],
@@ -276,6 +418,10 @@ def parse_boros_market(
     lighter_quotes: dict[str, cds.DexMarketQuote] | None = None,
     hl_quotes: dict[str, cds.DexMarketQuote] | None = None,
     gate_quotes: dict[str, float] | None = None,
+    hl_ewma_72h_quotes: dict[str, float] | None = None,
+    hl_ewma_7d_quotes: dict[str, float] | None = None,
+    gate_ewma_72h_quotes: dict[str, float] | None = None,
+    gate_ewma_7d_quotes: dict[str, float] | None = None,
     collateral_assets: dict[int, tuple[str, float]] | None = None,
     min_volume_24h_usd: float = MIN_ACTIONABLE_VOLUME_24H_USD,
     min_oi_usd: float = MIN_ACTIONABLE_OI_USD,
@@ -375,6 +521,23 @@ def parse_boros_market(
         if bid_pct is not None:
             locked_vs_lt = round(bid_pct - lt_apr, 2)
 
+    hl_ew72 = hl_ewma_72h_quotes.get(under) if hl_ewma_72h_quotes else None
+    hl_ew7d = hl_ewma_7d_quotes.get(under) if hl_ewma_7d_quotes else None
+    gate_ew72 = gate_ewma_72h_quotes.get(under) if gate_ewma_72h_quotes else None
+    gate_ew7d = gate_ewma_7d_quotes.get(under) if gate_ewma_7d_quotes else None
+    ewma_72h_float: float | None = _opt_pct(d.get("ewma72hFloatingApr"))
+    ewma_7d_float: float | None = _opt_pct(d.get("ewma7dFloatingApr"))
+    if is_gate_spread and (is_hl or "HL" in name_u or "HL" in sym_u):
+        if hl_ew72 is not None and gate_ew72 is not None:
+            ewma_72h_float = round(float(hl_ew72) - float(gate_ew72), 4)
+        if hl_ew7d is not None and gate_ew7d is not None:
+            ewma_7d_float = round(float(hl_ew7d) - float(gate_ew7d), 4)
+    elif is_hl and not is_spread:
+        if hl_ew72 is not None:
+            ewma_72h_float = round(float(hl_ew72), 4)
+        if hl_ew7d is not None:
+            ewma_7d_float = round(float(hl_ew7d), 4)
+
     return BorosActiveMarket(
         market_id=int(raw.get("marketId") or 0),
         name=name,
@@ -405,6 +568,10 @@ def parse_boros_market(
         ),
         floating_reference_source=floating_reference_source,
         spread_floating_apr_pct=spread_floating_apr_pct,
+        ewma_72h_floating_apr_pct=ewma_72h_float,
+        ewma_7d_floating_apr_pct=ewma_7d_float,
+        hl_ewma_72h_floating_apr_pct=round(float(hl_ew72), 4) if hl_ew72 is not None else None,
+        gate_ewma_72h_floating_apr_pct=round(float(gate_ew72), 4) if gate_ew72 is not None else None,
     )
 
 
@@ -416,6 +583,10 @@ def fetch_boros_active_markets(
     lighter_quotes: dict[str, cds.DexMarketQuote] | None = None,
     hl_quotes: dict[str, cds.DexMarketQuote] | None = None,
     gate_quotes: dict[str, float] | None = None,
+    hl_ewma_72h_quotes: dict[str, float] | None = None,
+    hl_ewma_7d_quotes: dict[str, float] | None = None,
+    gate_ewma_72h_quotes: dict[str, float] | None = None,
+    gate_ewma_7d_quotes: dict[str, float] | None = None,
     collateral_assets: dict[int, tuple[str, float]] | None = None,
     max_pages: int = 15,
     min_volume_24h_usd: float = MIN_ACTIONABLE_VOLUME_24H_USD,
@@ -446,6 +617,10 @@ def fetch_boros_active_markets(
                 lighter_quotes=lighter_quotes,
                 hl_quotes=hl_quotes,
                 gate_quotes=gate_quotes,
+                hl_ewma_72h_quotes=hl_ewma_72h_quotes,
+                hl_ewma_7d_quotes=hl_ewma_7d_quotes,
+                gate_ewma_72h_quotes=gate_ewma_72h_quotes,
+                gate_ewma_7d_quotes=gate_ewma_7d_quotes,
                 collateral_assets=collaterals,
                 min_volume_24h_usd=min_volume_24h_usd,
                 min_oi_usd=min_oi_usd,
@@ -464,6 +639,7 @@ def run_boros_fixed_funding_scan(
     *,
     include_lighter_comparison: bool = True,
     include_gate_comparison: bool = True,
+    include_funding_ewma: bool = True,
     markets_url: str = BOROS_MARKETS_URL,
     assets_url: str = BOROS_ASSETS_URL,
     min_volume_24h_usd: float = MIN_ACTIONABLE_VOLUME_24H_USD,
@@ -503,11 +679,62 @@ def run_boros_fixed_funding_scan(
             min_oi_usd=min_oi_usd,
             perp_round_trip_cost_bps=perp_round_trip_cost_bps,
         )
+        hl_and_spread = [m for m in all_active if m.is_hyperliquid or m.is_spread_market]
+        if include_funding_ewma and hl_and_spread:
+            hl_ew72_map: dict[str, float] = {}
+            hl_ew7d_map: dict[str, float] = {}
+            gate_ew72_map: dict[str, float] = {}
+            gate_ew7d_map: dict[str, float] = {}
+            hl_coins = sorted({m.underlying for m in hl_and_spread if m.underlying})
+            gate_coins = sorted(
+                {
+                    m.underlying
+                    for m in hl_and_spread
+                    if m.underlying and (m.is_spread_market or "GATE" in m.name.upper() or "GATE" in m.symbol.upper())
+                }
+            )
+            for coin in hl_coins:
+                ew72, ew7d = fetch_hl_funding_ewma_apr_pct(c, coin, now_ms=now_ms)
+                if ew72 is not None:
+                    hl_ew72_map[coin] = ew72
+                if ew7d is not None:
+                    hl_ew7d_map[coin] = ew7d
+            for coin in gate_coins:
+                ew72_g, ew7d_g = fetch_gate_funding_ewma_apr_pct(c, coin)
+                if ew72_g is not None:
+                    gate_ew72_map[coin] = ew72_g
+                if ew7d_g is not None:
+                    gate_ew7d_map[coin] = ew7d_g
+            enriched: list[BorosActiveMarket] = []
+            for m in hl_and_spread:
+                u = m.underlying
+                is_gate_sp = m.is_spread_market and ("GATE" in m.name.upper() or "GATE" in m.symbol.upper())
+                e72 = m.ewma_72h_floating_apr_pct
+                e7d = m.ewma_7d_floating_apr_pct
+                if is_gate_sp:
+                    if u in hl_ew72_map and u in gate_ew72_map:
+                        e72 = round(hl_ew72_map[u] - gate_ew72_map[u], 4)
+                    if u in hl_ew7d_map and u in gate_ew7d_map:
+                        e7d = round(hl_ew7d_map[u] - gate_ew7d_map[u], 4)
+                elif m.is_hyperliquid and not m.is_spread_market:
+                    if u in hl_ew72_map:
+                        e72 = hl_ew72_map[u]
+                    if u in hl_ew7d_map:
+                        e7d = hl_ew7d_map[u]
+                if e72 != m.ewma_72h_floating_apr_pct or e7d != m.ewma_7d_floating_apr_pct or u in hl_ew72_map or u in gate_ew72_map:
+                    md_dict = m.to_dict()
+                    md_dict["ewma_72h_floating_apr_pct"] = e72
+                    md_dict["ewma_7d_floating_apr_pct"] = e7d
+                    md_dict["hl_ewma_72h_floating_apr_pct"] = hl_ew72_map.get(u, m.hl_ewma_72h_floating_apr_pct)
+                    md_dict["gate_ewma_72h_floating_apr_pct"] = gate_ew72_map.get(u, m.gate_ewma_72h_floating_apr_pct)
+                    enriched.append(BorosActiveMarket(**md_dict))
+                else:
+                    enriched.append(m)
+            hl_and_spread = enriched
     finally:
         if own:
             c.close()
 
-    hl_and_spread = [m for m in all_active if m.is_hyperliquid or m.is_spread_market]
     hl_and_spread.sort(key=lambda m: (-int(m.is_actionable), -int(m.days_to_maturity >= 7.0), -m.notional_oi))
     return BorosScannerSnapshot(
         observed_at_ms=now_ms,
