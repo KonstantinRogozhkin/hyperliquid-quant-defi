@@ -265,6 +265,8 @@ class ASParams:
     portfolio_beta_coupling: float = 0.25  # Cross-asset inventory beta spill in multi-coin MM
     funding_overlay_apr_threshold: float = 25.0  # Trigger :59->:05 quote skew when |funding APR| >= 25%
     funding_overlay_skew_bps: float = 2.5  # Bearish fair-price tilt (bps) across :59->:05 settlement window
+    continuous_funding_skew_beta: float = 0.0  # Continuous funding-drift reservation tilt (-beta * funding_1h_bps)
+    max_continuous_funding_skew_bps: float = 3.0  # Hard cap on continuous funding fair-price tilt (bps)
     vpin_window_sec: float = 15.0  # Rolling trade-flow toxicity window (seconds)
     vpin_min_volume_usd: float = 2_500.0  # Minimum notional flow before VPIN widens spreads
     vpin_widen_threshold: float = 0.75  # |V_buy - V_sell| / (V_buy + V_sell) trigger for 1.35x toxic spread + explicit cancel
@@ -1057,6 +1059,7 @@ def compute_as_quotes(
     lead_impulse_bps: float = 0.0,
     portfolio_other_inv_usd: float = 0.0,
     funding_overlay_bps: float = 0.0,
+    funding_rate_1h_bps: float = 0.0,
     account_position_sz: float | None = None,
     signed_vpin: float = 0.0,
     rolling_markout_5s_bps: float | None = None,
@@ -1166,8 +1169,17 @@ def compute_as_quotes(
         tkan_shift = max_lead_shift
     elif tkan_shift < -max_lead_shift:
         tkan_shift = -max_lead_shift
+    cont_fund_skew = 0.0
+    cf_beta = params.continuous_funding_skew_beta
+    if cf_beta > 0.0 and funding_rate_1h_bps != 0.0 and (funding_rate_1h_bps - funding_rate_1h_bps == 0.0):
+        cont_fund_skew = -cf_beta * funding_rate_1h_bps
+        max_cf = params.max_continuous_funding_skew_bps
+        if cont_fund_skew > max_cf:
+            cont_fund_skew = max_cf
+        elif cont_fund_skew < -max_cf:
+            cont_fund_skew = -max_cf
     fair_px = micro_px * (
-        1.0 + (params.obi_tilt_bps * imb5 + lead_shift + tkan_shift + fund_overlay) * 1e-4
+        1.0 + (params.obi_tilt_bps * imb5 + lead_shift + tkan_shift + fund_overlay + cont_fund_skew) * 1e-4
     )
 
     # Pre-quote circuit breakers
@@ -4121,6 +4133,7 @@ async def run_multi_coin_mm_ws_session(
                 lead_impulse_bps=lead_imp,
                 portfolio_other_inv_usd=other_inv_usd,
                 funding_overlay_bps=fund_ov_bps,
+                funding_rate_1h_bps=funding_apr_by_coin.get(c_name, 0.0) * (100.0 / 8760.0),
                 account_position_sz=ledgers[c_name].start_sz + ledgers[c_name].net_sz,
                 signed_vpin=cur_signed_vpin,
                 rolling_markout_5s_bps=mk5_live,
@@ -6198,6 +6211,7 @@ def run_mm_paper_queue_tick(
         "net_pnl_usd": round(tot_pnl, 4),
         "observed_at_ms": ts_ms,
         "observed_at_utc": obs_utc,
+        "active_universe": list(eff_coins),
         "tkan_weights_loaded": any(bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)),
         "toxicity_by_session": tox_by_session,
         "toxicity_by_vol_regime": tox_by_vol,
@@ -6919,6 +6933,7 @@ async def run_mm_paper_ws_loop(
                 "quote_refresh_ms": eff_refresh_ms,
                 "strict_adverse_fills": bool(strict_adverse_fills),
                 "ticks_processed": ticks_processed,
+                "active_universe": list(eff_coins),
                 "tkan_weights_loaded": any(
                     bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)
                 ),

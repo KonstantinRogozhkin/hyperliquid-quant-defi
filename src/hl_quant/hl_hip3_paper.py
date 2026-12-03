@@ -118,6 +118,7 @@ class Hip3PaperConfig:
     reserve_benchmark_apr_pct: float = 0.0
     roe_hurdle_amort_days: float = 14.0
     child_clip_usd: float = 0.0
+    enable_lighter_rwa: bool = False  # Cross-venue HIP-3 Growth Mode x Lighter RWA (0.00 bps Standard fee)
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -639,11 +640,19 @@ def run_hip3_paper_tick(
         if markets is None:
             assert http_client is not None
             _, live_markets = hip3.fetch_hip3_builders_and_markets(http_client, info_url=info_url, min_day_vol_usd=0.0)
+            if cfg.enable_lighter_rwa and live_markets:
+                hip3_bases = {m.base_symbol for m in live_markets}
+                lt_rwa_mkts = hip3.fetch_lighter_rwa_as_hip3_markets(
+                    http_client, hip3_bases=hip3_bases, min_day_vol_usd=0.0
+                )
+                live_markets = [*live_markets, *lt_rwa_mkts]
         else:
             live_markets = list(markets)
 
         def _default_book(sym: str) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
             assert http_client is not None
+            if sym.startswith("lighter:"):
+                return cds.fetch_dex_l2_book(http_client, "lighter", sym.split(":", 1)[1], info_url=info_url)
             return cds.fetch_dex_l2_book(http_client, "hyperliquid", sym, info_url=info_url)
 
         get_book = book_fetcher or _default_book
@@ -689,7 +698,10 @@ def run_hip3_paper_tick(
             settled_funding_by_position(
                 http_client,
                 positions,
-                lambda p: [p.get("short_symbol"), p.get("long_symbol")],
+                lambda p: [
+                    s for s in (p.get("short_symbol"), p.get("long_symbol"))
+                    if s and not str(s).startswith("lighter:")
+                ],
                 prev_ms,
                 ts_ms,
                 cap_hours=dt_cap_h,

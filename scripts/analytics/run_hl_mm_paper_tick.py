@@ -429,6 +429,7 @@ def main(
         lead_pull_bps=1.0,
         fee_scale_min_book_spread=True,
         tighten_unloading_quote_on_inventory=True,
+        continuous_funding_skew_beta=0.50,
     )
     liq_biases = load_liq_cascade_biases(data_root)
     with httpx.Client(timeout=15.0) as client:

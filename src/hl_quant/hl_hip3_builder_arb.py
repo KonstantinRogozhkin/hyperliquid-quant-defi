@@ -306,6 +306,83 @@ def fetch_hip3_builders_and_markets(
     return len(builders), markets
 
 
+_LIGHTER_RWA_BASE_ALIASES: dict[str, str] = {
+    "XAU": "GOLD",
+    "XAG": "SILVER",
+    "SKHY": "SKHX",
+    "SKHYNIX": "SKHX",
+    "BRENTOIL": "BRENT",
+}
+
+
+def fetch_lighter_rwa_as_hip3_markets(
+    client: httpx.Client,
+    *,
+    hip3_bases: set[str] | None = None,
+    min_day_vol_usd: float = 0.0,
+) -> list[Hip3BuilderMarket]:
+    """Fetch Lighter RWA/TradFi perps (0.00 bps Standard fee) mapped onto HIP-3 base symbols.
+
+    Reuses ``cross_dex_scanner.fetch_lighter_quotes`` so Lighter RWA contracts (``NVDA``, ``TSLA``,
+    ``MU``, ``AAPL``, ``COIN``, ``WTI``, ``XAU->GOLD``, ``XAG->SILVER``, ``SKHY->SKHX``) can
+    pair directly against HIP-3 Growth Mode legs (``0.30 bps`` HL + ``0.00 bps`` Lighter =
+    ``0.60 bps`` round-trip maker!) while retaining independent-venue margin and strict
+    mark/oracle-divergence checks inside ``scan_hip3_cross_builder_arb``.
+    """
+    try:
+        lt_quotes = cds.fetch_lighter_quotes(client)
+    except Exception:
+        return []
+    out: list[Hip3BuilderMarket] = []
+    target_bases = {b.strip().upper() for b in hip3_bases if b.strip()} if hip3_bases else None
+    for raw_coin, q in lt_quotes.items():
+        if not (math.isfinite(q.mark_px) and q.mark_px > 0.0 and math.isfinite(q.funding_apr_pct)):
+            continue
+        if q.day_vol_usd < min_day_vol_usd:
+            continue
+        sym_u = str(raw_coin or "").strip().upper()
+        if not sym_u:
+            continue
+        cand_bases = [sym_u]
+        alias = _LIGHTER_RWA_BASE_ALIASES.get(sym_u)
+        if alias and alias not in cand_bases:
+            cand_bases.append(alias)
+        matched_base: str | None = None
+        if target_bases is not None:
+            for cb in cand_bases:
+                if cb in target_bases:
+                    matched_base = cb
+                    break
+            if matched_base is None:
+                continue
+        else:
+            matched_base = alias or sym_u
+        out.append(
+            Hip3BuilderMarket(
+                dex="lighter",
+                dex_full_name="Lighter RWA Perp",
+                full_symbol=f"lighter:{q.raw_symbol}",
+                base_symbol=matched_base,
+                mark_px=float(q.mark_px),
+                oracle_px=float(q.oracle_px) if (q.oracle_px is not None and math.isfinite(q.oracle_px) and q.oracle_px > 0.0) else float(q.mark_px),
+                basis_vs_oracle_bps=0.0,
+                funding_rate_h=float(q.funding_rate_h),
+                funding_apr_pct=round(float(q.funding_apr_pct), 2),
+                day_vol_usd=round(float(q.day_vol_usd), 2),
+                oi_usd=round(float(q.oi_usd), 2),
+                only_isolated=False,
+                max_leverage=10,
+                growth_mode=True,  # Lighter Standard is 0.00 bps maker/taker (<= HIP-3 Growth Mode 0.30/0.90 bps)
+                deployer_fee_scale=0.0,
+                est_taker_fee_bps=0.0,
+                est_maker_fee_bps=0.0,
+                last_growth_change_time=None,
+                growth_mode_lock_days_left=None,
+            )
+        )
+    return out
+
+
 def scan_hip3_cross_builder_arb(
     markets: list[Hip3BuilderMarket],
     *,

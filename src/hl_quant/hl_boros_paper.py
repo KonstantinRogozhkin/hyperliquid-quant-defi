@@ -77,6 +77,18 @@ class BorosPaperConfig:
     enable_idle_cash_sweep: bool = True
     idle_cash_lending_apr_pct: float | None = None
     margin_buffer_share: float = 0.04
+    # Early Roll-Down take-profit, underwater legacy ROE exit & TTM margin recycling
+    enable_roll_down_exit: bool = False
+    roll_down_min_hold_hours: float = 24.0
+    roll_down_min_implied_move_apr_pct: float = 4.0
+    roll_down_min_exit_cost_mult: float = 2.5
+    roll_down_target_irr_pct: float = 35.0
+    roll_down_remaining_roe_buffer_pct: float = 2.0
+    enable_underwater_legacy_exit: bool = False
+    underwater_legacy_exit_gap_apr_pct: float = 3.0
+    underwater_exit_cost_mult: float = 1.5
+    enable_ttm_margin_recycling: bool = False
+    ttm_margin_floor_ratio: float = 0.25
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -771,6 +783,20 @@ def run_boros_paper_tick(
         pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
         pos["net_pnl_usd"] = round(_f(pos.get("cum_funding_usd")) + new_mtm - _f(pos.get("cum_cost_usd")), 4)
 
+        # Dynamic TTM margin recycling: as remaining maturity decays toward 0, Boros maintenance
+        # margin shrinks proportionally, releasing idle collateral back into live Tier-0 sweep.
+        if cfg.enable_ttm_margin_recycling and notional > 0.0:
+            base_collat = notional * max(0.01, float(cfg.collateral_margin_ratio))
+            entry_ttm_d = _f(pos.get("entry_days_to_maturity"), 0.0)
+            if entry_ttm_d <= 0.0:
+                entry_ttm_d = max(rem_days + _f(pos.get("hours_held"), 0.0) / 24.0, cfg.min_days_to_maturity, 1.0)
+                pos["entry_days_to_maturity"] = round(entry_ttm_d, 3)
+            floor_ratio = max(0.10, min(1.0, float(cfg.ttm_margin_floor_ratio)))
+            ttm_scale = max(floor_ratio, min(1.0, rem_days / max(entry_ttm_d, 1e-6)))
+            recycled_collat = round(base_collat * ttm_scale, 4)
+            pos["collateral_posted_usd"] = recycled_collat
+            pos["margin_locked_usd"] = recycled_collat
+
         tick_funding_usd += fund_pnl
         tick_mtm_usd += mtm_delta
 
@@ -865,11 +891,63 @@ def run_boros_paper_tick(
             exit_beats_cost_ok = (not cfg.require_exit_beats_cost) or (expected_neg_carry_bps > exit_cost_bps)
 
             reason: str | None = None
+            notional_pos = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
+            est_exit_cost_usd = 0.0 if rem_days <= 0.0 else notional_pos * exit_cost_bps * 1e-4
+            collat_pos = max(1.0, _f(pos.get("collateral_posted_usd"), notional_pos * max(0.01, float(cfg.collateral_margin_ratio))))
+            eff_margin_ratio = max(0.01, collat_pos / max(notional_pos, 1.0))
+            live_mark = _f(pos.get("last_mark_apr_pct"), entry_fixed)
+            hours_held_pos = _f(pos.get("hours_held"), 0.0)
+
             if rem_days <= 0.0:
                 reason = "maturity_settlement"
             elif _int_safe(pos.get("missing_ticks"), 0) >= cfg.max_missing_ticks:
                 reason = "missing_quote"
-            elif not cfg.hold_to_maturity:
+
+            # Roll-Down / Implied-APR Mean-Reversion Take-Profit Exit (active even when hold_to_maturity=True):
+            # When implied fixed APR compresses in our favor, harvest MTM + carry if realized IRR is high
+            # or remaining forward ROE on locked collateral fell below Tier-0 + buffer.
+            if reason is None and cfg.enable_roll_down_exit and rem_days > 0.0 and hours_held_pos >= cfg.roll_down_min_hold_hours:
+                implied_fav_move = side_sign * (live_mark - entry_fixed)
+                realized_if_closed = (
+                    _f(pos.get("cum_funding_usd"))
+                    + _f(pos.get("mtm_value_usd"))
+                    - _f(pos.get("cum_cost_usd"))
+                    - est_exit_cost_usd
+                )
+                realized_irr_pct = (realized_if_closed / collat_pos) * (HOURS_PER_YEAR / max(hours_held_pos, 1.0)) * 100.0
+                remaining_edge_from_mark = side_sign * (ref_float - live_mark)
+                remaining_roe_pct = remaining_edge_from_mark / eff_margin_ratio
+                if (
+                    implied_fav_move >= cfg.roll_down_min_implied_move_apr_pct
+                    and realized_if_closed > max(0.0, cfg.roll_down_min_exit_cost_mult) * est_exit_cost_usd
+                    and (
+                        realized_irr_pct >= cfg.roll_down_target_irr_pct
+                        or remaining_roe_pct < (tier0_hurdle_apr_pct + cfg.roll_down_remaining_roe_buffer_pct)
+                    )
+                ):
+                    reason = f"roll_down_take_profit(irr={realized_irr_pct:.1f}%,mark={live_mark:.2f}%)"
+
+            # Underwater Legacy Position Exit:
+            # Frees collateral trapped in pre-hurdle or inverted positions whose remaining locked ROE
+            # trails live Tier-0 lending by more than underwater_legacy_exit_gap_apr_pct and whose
+            # remaining opportunity-cost shortfall outweighs the limit exit cost.
+            if reason is None and cfg.enable_underwater_legacy_exit and rem_days >= 3.0:
+                min_uw_hold_h = max(24.0, float(cfg.min_hold_hours_before_exit))
+                rem_locked_roe_pct = live_edge / eff_margin_ratio
+                opp_shortfall_usd = collat_pos * max(0.0, (tier0_hurdle_apr_pct - rem_locked_roe_pct) / 100.0) * (rem_days / 365.0)
+                is_underwater = (
+                    rem_locked_roe_pct < (tier0_hurdle_apr_pct - cfg.underwater_legacy_exit_gap_apr_pct)
+                    and live_edge <= 0.0
+                    and opp_shortfall_usd > max(1.0, cfg.underwater_exit_cost_mult) * max(est_exit_cost_usd, 0.01)
+                )
+                if is_underwater and hours_held_pos >= min_uw_hold_h:
+                    pos["underwater_roe_streak"] = _int_safe(pos.get("underwater_roe_streak"), 0) + 1
+                    if pos["underwater_roe_streak"] >= max(1, int(cfg.exit_confirm_ticks)):
+                        reason = f"underwater_roe_below_tier0({rem_locked_roe_pct:+.1f}%<{tier0_hurdle_apr_pct:.1f}%)"
+                else:
+                    pos["underwater_roe_streak"] = 0
+
+            if reason is None and not cfg.hold_to_maturity:
                 if rem_days <= cfg.exit_days_to_maturity:
                     reason = "near_maturity_exit"
                 elif live_edge < cfg.exit_edge_apr_pct:
@@ -893,7 +971,7 @@ def run_boros_paper_tick(
                     pos["low_edge_streak"] = 0
                     pos["edge_inverted_since_ms"] = None
                     pos["edge_inverted_hours"] = 0.0
-            else:
+            elif reason is None:
                 pos["low_edge_streak"] = 0
                 pos["edge_inverted_since_ms"] = None
                 pos["edge_inverted_hours"] = 0.0
@@ -1033,6 +1111,7 @@ def run_boros_paper_tick(
                 "cum_neg_bleed_bps": 0.0,
                 "last_mark_apr_pct": round(cand["mark_apr_pct"], 4),
                 "days_to_maturity": round(cand["days_to_maturity"], 3),
+                "entry_days_to_maturity": round(cand["days_to_maturity"], 3),
                 "hours_to_maturity": cand["hours_to_maturity"],
                 "min_payback_hours_at_entry": cand["min_payback_hours_at_entry"],
                 "gross_locked_roe_apr_pct": cand["gross_locked_roe_apr_pct"],
