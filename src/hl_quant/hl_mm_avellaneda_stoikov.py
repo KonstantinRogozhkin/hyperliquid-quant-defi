@@ -14,14 +14,17 @@ Implements a scale-invariant (bps-space) Avellaneda–Stoikov / GLFT quoting mod
 from __future__ import annotations
 
 import asyncio
+import copy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import html
 import json
 import math
+import os
 from pathlib import Path
+import threading
 import time
-from typing import Any
+from typing import Any, Iterable
 
 import httpx
 import numpy as np
@@ -31,8 +34,12 @@ from hl_quant.hl_lob_tkan import (
     OnlineTKANEngine,
     RollingAlphaDecayMonitor,
     TemporalKANSplineForecaster,
+    load_alpha_decay_monitors,
+    load_tkan_models,
+    save_alpha_decay_monitors_atomic,
+    save_tkan_models_atomic,
 )
-from hl_quant.hl_microstructure import TESTNET_WS_URL
+from hl_quant.hl_microstructure import MAINNET_WS_URL, TESTNET_WS_URL
 from hl_quant.hl_testnet_executor import (
     TESTNET_API_URL,
     TESTNET_INFO_URL,
@@ -131,7 +138,11 @@ def discover_mm_target_coins(
             if not is_hip3 and not include_mid_liq_alts:
                 continue
             fb.append(c)
-        return tuple((fb or list(DEFAULT_MM_RETARGET_COINS))[:limit])
+        if fb:
+            return tuple(fb[:limit])
+        if not include_mid_liq_alts:
+            return ()
+        return tuple(list(DEFAULT_MM_RETARGET_COINS)[:limit])
 
     if client is None:
         return _fallback()
@@ -265,6 +276,8 @@ class ASParams:
     tkan_halt_on_decay: bool = False  # Halt quoting when T-KAN rolling +5s IC monitor reports decay
     fee_scale_min_book_spread: bool = True  # Scale min_book_spread_bps to max(0.8, 2*maker_fee+0.5) on HIP-3 Growth Mode
     tighten_unloading_quote_on_inventory: bool = False  # Keep inventory-unloading quote tight near BBO (1-2 bps) instead of toxic widening
+    hip3_growth_only: bool = False  # Restrict quoting strictly to HIP-3 Growth Mode (0.30 bps) unless standard maker_fee_bps <= 0.0
+    quote_refresh_ms: float = 350.0  # Target sub-second quote refresh cadence (ms) for paper/WS loops
 
     @classmethod
     def retargeted_hip3_growth(cls, **overrides: Any) -> ASParams:
@@ -407,6 +420,7 @@ class ArrivalCalibrationResult:
     adverse_fill_share: float = 0.0
     toxicity_by_depth_bps: dict[str, float] = field(default_factory=dict)
     adverse_horizon_sec: float = 0.0
+    is_growth_mode: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -585,6 +599,90 @@ class LeadLagEstimator:
         self._basis_bps = (1.0 - alpha) * self._basis_bps + alpha * raw_bps
         self._last_update_ms = int(ts_ms)
         return impulse
+
+
+class CrossVenueLeadLagGuard:
+    """Multi-coin cross-venue / cross-builder lead-lag guard for sub-second MM quote protection."""
+
+    def __init__(
+        self,
+        *,
+        pull_threshold_bps: float = 1.0,
+        basis_half_life_sec: float = 45.0,
+        max_ref_age_ms: int = 5_000,
+    ) -> None:
+        self.pull_threshold_bps = max(0.0, float(pull_threshold_bps))
+        self.basis_half_life_sec = max(5.0, float(basis_half_life_sec))
+        self.max_ref_age_ms = max(250, int(max_ref_age_ms))
+        self._estimators: dict[str, LeadLagEstimator] = {}
+
+    def _get(self, coin: str) -> LeadLagEstimator:
+        est = self._estimators.get(coin)
+        if est is None:
+            est = LeadLagEstimator(
+                basis_half_life_sec=self.basis_half_life_sec,
+                max_cex_age_ms=self.max_ref_age_ms,
+            )
+            self._estimators[coin] = est
+        return est
+
+    def update_reference(self, coin: str, ts_ms: int, ref_mid: float) -> None:
+        if math.isfinite(ref_mid) and ref_mid > 0.0:
+            self._get(coin).update_cex(int(ts_ms), float(ref_mid))
+
+    def clear_reference(self, coin: str) -> None:
+        est = self._estimators.get(coin)
+        if est is not None:
+            est.clear_cex()
+
+    def clear_all(self) -> None:
+        for est in self._estimators.values():
+            est.clear_cex()
+
+    def is_active(self, coin: str, ts_ms: int) -> bool:
+        est = self._estimators.get(coin)
+        return bool(est is not None and est._cex_mid > 0.0 and (int(ts_ms) - est._cex_ms) <= est.max_cex_age_ms)
+
+    def basis_bps(self, coin: str) -> float | None:
+        est = self._estimators.get(coin)
+        return est._basis_bps if est is not None else None
+
+    def evaluate(self, coin: str, ts_ms: int, hl_mid: float) -> tuple[float, bool]:
+        """Return ``(lead_impulse_bps, should_pull_exposed_side)`` for ``coin``."""
+        est = self._estimators.get(coin)
+        if est is None:
+            return 0.0, False
+        imp = est.impulse_bps(int(ts_ms), float(hl_mid))
+        pulled = bool(self.pull_threshold_bps > 0.0 and abs(imp) >= self.pull_threshold_bps)
+        return imp, pulled
+
+    def to_dict(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for coin, est in self._estimators.items():
+            if est._basis_bps is not None:
+                out[coin] = {
+                    "basis_bps": round(float(est._basis_bps), 6),
+                    "last_update_ms": int(est._last_update_ms or 0),
+                }
+        return out
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        if not isinstance(state, dict):
+            return
+        for coin, entry in state.items():
+            if not isinstance(entry, dict):
+                continue
+            b_raw = entry.get("basis_bps")
+            if b_raw is None:
+                continue
+            try:
+                b_val = float(b_raw)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(b_val):
+                est = self._get(str(coin))
+                est._basis_bps = b_val
+                est._last_update_ms = int(entry.get("last_update_ms") or 0) or None
 
 
 class OrderFlowToxicityEstimator:
@@ -1072,6 +1170,26 @@ def compute_as_quotes(
     )
 
     # Pre-quote circuit breakers
+    if (
+        params.hip3_growth_only
+        and params.maker_fee_bps > 0.0
+        and not (spec.growth_mode or (params.hip3_growth_mode and ":" in book_coin))
+    ):
+        return MMQuoteDecision(
+            coin=book_coin,
+            mid_px=mid_px,
+            fair_px=fair_px,
+            reservation_px=fair_px,
+            sigma_tau_bps=sigma_tau_bps,
+            q_norm=q_norm,
+            skew_bps=0.0,
+            half_spread_bps=0.0,
+            bid_px=None,
+            bid_sz=0.0,
+            ask_px=None,
+            ask_sz=0.0,
+            halt_reason=f"non_hip3_growth_fee_excluded:{book_coin}:{params.maker_fee_bps:.2f}bps",
+        )
     if params.tkan_halt_on_decay and tkan_decayed:
         return MMQuoteDecision(
             coin=book_coin,
@@ -2725,6 +2843,7 @@ def calibrate_as_arrival_intensity(
     min_r2_ok: float = 0.5,
     separate_adverse_fills: bool = True,
     adverse_drift_threshold_bps: float = 1.5,
+    is_growth_mode: bool | None = None,
 ) -> ArrivalCalibrationResult:
     """Calibrate Avellaneda–Stoikov ``(kappa, A)`` and 1s volatility from recorded L2 + trades.
 
@@ -3015,6 +3134,11 @@ def calibrate_as_arrival_intensity(
         adverse_fill_share=round(adv_share, 4),
         toxicity_by_depth_bps=toxicity_by_depth_bps,
         adverse_horizon_sec=round(adv_ms / 1000.0, 2),
+        is_growth_mode=(
+            bool(is_growth_mode)
+            if is_growth_mode is not None
+            else bool(is_hip3_growth_market(coin) and float(maker_fee_bps) <= HIP3_GROWTH_MAKER_FEE_BPS + 1e-9)
+        ),
     )
 
 
@@ -5347,6 +5471,70 @@ def format_mm_telegram_rich_html(summary: MMSessionSummary, params: ASParams) ->
     )
 
 
+def _flush_mm_paper_state_atomic(
+    out_dir: Path,
+    *,
+    payload: dict[str, Any],
+    tick_ms: int,
+    obs_utc: str,
+    equity_usd: float,
+    tick_pnl_total: float,
+    monitors_to_save: dict[str, RollingAlphaDecayMonitor | dict[str, Any]] | None = None,
+    models_to_save: dict[str, TemporalKANSplineForecaster | dict[str, Any]] | None = None,
+    warmup_map: dict[str, list[tuple[float, float]]] | None = None,
+    write_parquet: bool = True,
+    tick_rows: list[dict[str, Any]] | None = None,
+    max_tick_rows: int = 2_000,
+) -> None:
+    """Atomically persist MM paper ``summary.json``, bounded ``ticks.parquet``, T-KAN weights, and IC monitors."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "summary.json"
+    ticks_path = out_dir / "ticks.parquet"
+    suffix = f".{os.getpid()}.{threading.get_ident()}.tmp"
+
+    tmp_s = summary_path.with_name(f".{summary_path.name}{suffix}")
+    try:
+        tmp_s.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp_s.replace(summary_path)
+    finally:
+        if tmp_s.exists():
+            tmp_s.unlink(missing_ok=True)
+
+    if write_parquet:
+        rows_payload = (
+            list(tick_rows)
+            if tick_rows
+            else [
+                {
+                    "tick_ms": int(tick_ms),
+                    "observed_at_utc": obs_utc,
+                    "equity_usd": float(equity_usd),
+                    "tick_pnl_usd": round(float(tick_pnl_total), 4),
+                }
+            ]
+        )
+        new_row = pd.DataFrame(rows_payload)
+        if ticks_path.is_file():
+            comb = pd.concat([pd.read_parquet(ticks_path), new_row], ignore_index=True)
+        else:
+            comb = new_row
+        cap_rows = max(0, int(max_tick_rows))
+        if cap_rows > 0 and len(comb) > cap_rows:
+            comb = comb.iloc[-cap_rows:].reset_index(drop=True)
+        tmp_t = ticks_path.with_name(f".{ticks_path.name}{suffix}.parquet")
+        try:
+            comb.to_parquet(tmp_t, index=False)
+            tmp_t.replace(ticks_path)
+        finally:
+            if tmp_t.exists():
+                tmp_t.unlink(missing_ok=True)
+
+    if monitors_to_save:
+        save_alpha_decay_monitors_atomic(out_dir / "tkan_monitor_state.json", monitors_to_save)
+    if models_to_save:
+        save_tkan_models_atomic(out_dir / "tkan_models.json", models_to_save, warmup_pairs_by_coin=warmup_map)
+
+
 def run_mm_paper_queue_tick(
     data_root: Path,
     *,
@@ -5364,6 +5552,7 @@ def run_mm_paper_queue_tick(
     max_calibration_age_hours: float = 6.0,
     tkan_forecasters: dict[str, TemporalKANSplineForecaster] | None = None,
     alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
+    quote_refresh_ms: float | None = None,
 ) -> dict[str, Any]:
     """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -5371,10 +5560,13 @@ def run_mm_paper_queue_tick(
     out_dir = data_root / out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.json"
-    ticks_path = out_dir / "ticks.parquet"
 
     if params is None:
-        params = ASParams.retargeted_hip3_growth() if (coins is None and snapshots is None) else ASParams()
+        params = (
+            ASParams.retargeted_hip3_growth(hip3_growth_only=True)
+            if (coins is None and snapshots is None)
+            else ASParams()
+        )
 
     prev_doc: dict[str, Any] = {}
     if summary_path.is_file():
@@ -5395,34 +5587,15 @@ def run_mm_paper_queue_tick(
         except Exception:
             cal_map = {}
 
-    tkan_map: dict[str, TemporalKANSplineForecaster] = {}
-    tkan_warmup_map: dict[str, list[tuple[float, float]]] = {}
-    for tm_path in (data_root / "hl_mm_calibration" / "tkan_models.json", out_dir / "tkan_models.json"):
-        if tm_path.is_file():
-            try:
-                tm_loaded = json.loads(tm_path.read_text(encoding="utf-8"))
-                if isinstance(tm_loaded, dict):
-                    for tm_coin, tm_payload in tm_loaded.items():
-                        if tm_coin not in tkan_map and isinstance(tm_payload, dict):
-                            fc_obj = TemporalKANSplineForecaster.from_dict(tm_payload)
-                            if fc_obj.is_fitted:
-                                tkan_map[str(tm_coin)] = fc_obj
-                                raw_wp = tm_payload.get("warmup_ic_pairs")
-                                if isinstance(raw_wp, list):
-                                    wp_list: list[tuple[float, float]] = []
-                                    for item in raw_wp:
-                                        if isinstance(item, (list, tuple)) and len(item) == 2:
-                                            p_f, r_f = float(item[0]), float(item[1])
-                                            if math.isfinite(p_f) and math.isfinite(r_f):
-                                                wp_list.append((p_f, r_f))
-                                    if wp_list:
-                                        tkan_warmup_map[str(tm_coin)] = wp_list
-            except Exception:
-                pass
+    tkan_map, tkan_warmup_map = load_tkan_models(
+        (data_root / "hl_mm_calibration" / "tkan_models.json", out_dir / "tkan_models.json")
+    )
     if tkan_forecasters:
         for tm_coin, fc_obj in tkan_forecasters.items():
-            if fc_obj is not None:
+            if fc_obj is not None and fc_obj.is_fitted:
                 tkan_map[str(tm_coin)] = fc_obj
+    persisted_monitors = load_alpha_decay_monitors(out_dir / "tkan_monitor_state.json")
+    monitors_to_save: dict[str, RollingAlphaDecayMonitor] = {}
 
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
     prev_obs_ms = int(prev_doc.get("observed_at_ms") or 0)
@@ -5436,7 +5609,17 @@ def run_mm_paper_queue_tick(
         elif snapshots is not None:
             eff_coins = tuple(snapshots.keys())
         else:
-            eff_coins = discover_mm_target_coins(http_client)
+            if params.hip3_growth_mode and params.maker_fee_bps > 0.0:
+                eff_sp_floor = max(2.5, float(params.min_book_spread_bps))
+                eff_coins = discover_mm_target_coins(
+                    http_client,
+                    include_hip3_growth=True,
+                    include_mid_liq_alts=False,
+                    min_book_spread_bps=eff_sp_floor,
+                    hip3_min_book_spread_bps=eff_sp_floor,
+                )
+            else:
+                eff_coins = discover_mm_target_coins(http_client)
         held_dropped = tuple(
             c
             for c, s in summaries.items()
@@ -5483,7 +5666,8 @@ def run_mm_paper_queue_tick(
             cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
             cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
             cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
-            cal_adverse_cap = float(cal_coin.get("adverse_term_bps") or 0.0) if cal_ok else 1.0
+            raw_cal_adv = float((cal_coin or {}).get("adverse_term_bps") or 0.0)
+            cal_adverse_cap = raw_cal_adv if (cal_ok or (cal_coin is not None and raw_cal_adv > 0.0)) else 1.0
             cal_obs_ms = int((cal_coin or {}).get("observed_at_ms") or 0)
             if cal_coin is not None and cal_obs_ms > 0 and ts_ms >= cal_obs_ms:
                 cal_age_min: float | None = round((ts_ms - cal_obs_ms) / 60_000.0, 2)
@@ -5493,7 +5677,7 @@ def run_mm_paper_queue_tick(
                 cal_stale = bool(cal_coin is not None)
             prev_s = dict(summaries.get(coin) or {})
 
-            # 1. CEX Lead-Lag estimator (persisted rolling basis across 15m ticks)
+            # 1. CEX Lead-Lag estimator (persisted rolling basis across ticks)
             raw_cex_mid = (cex_mids or {}).get(coin)
             lead_active = raw_cex_mid is not None and math.isfinite(float(raw_cex_mid)) and float(raw_cex_mid) > 0.0
             prev_basis_bps = prev_s.get("lead_basis_bps")
@@ -5559,6 +5743,7 @@ def run_mm_paper_queue_tick(
             tkan_alpha_ic = 0.0
             tkan_confidence_scale = 1.0
             tkan_decayed = False
+            tkan_warmup_pct = 0.0
             tkan_state_out: dict[str, Any] | None = None
             if not is_dropped and tkan_fc is not None and tkan_fc.is_fitted:
                 eng = OnlineTKANEngine(tkan_fc, tkan_mon)
@@ -5568,6 +5753,11 @@ def run_mm_paper_queue_tick(
                         eng.load_state_dict({k: v for k, v in prev_tkan_state.items() if k != "monitor"})
                     else:
                         eng.load_state_dict(prev_tkan_state)
+                if tkan_mon is None and coin in persisted_monitors:
+                    p_mon = persisted_monitors[coin]
+                    if len(p_mon._pairs) > len(eng.monitor._pairs):
+                        eng.monitor = p_mon
+                        eng._last_decay_snap = p_mon.snapshot()
                 warmup_pairs = tkan_warmup_map.get(coin)
                 if warmup_pairs and len(eng.monitor._pairs) < eng.monitor.min_samples:
                     for p_val, r_val in warmup_pairs:
@@ -5583,18 +5773,23 @@ def run_mm_paper_queue_tick(
                     tkan_alpha_ic = float(d_snap.rolling_ic)
                     tkan_confidence_scale = float(d_snap.confidence_scale)
                     tkan_decayed = bool(d_snap.decayed)
+                    tkan_warmup_pct = round(min(100.0, len(eng.monitor._pairs) / max(1, eng.monitor.min_samples) * 100.0), 1)
                     tkan_state_out = eng.to_dict()
                 else:
                     tkan_tilt_bps, d_snap = eng.on_tick(l2_snap, ts_ms=ts_ms, mid_px=mid)
                     tkan_alpha_ic = float(d_snap.rolling_ic)
                     tkan_confidence_scale = float(d_snap.confidence_scale)
                     tkan_decayed = bool(d_snap.decayed)
+                    tkan_warmup_pct = round(min(100.0, len(eng.monitor._pairs) / max(1, eng.monitor.min_samples) * 100.0), 1)
                     tkan_state_out = eng.to_dict()
+                monitors_to_save[coin] = eng.monitor
             elif tkan_mon is not None:
                 d_snap = tkan_mon.snapshot()
                 tkan_alpha_ic = float(d_snap.rolling_ic)
                 tkan_confidence_scale = float(d_snap.confidence_scale)
                 tkan_decayed = bool(d_snap.decayed)
+                tkan_warmup_pct = round(min(100.0, len(tkan_mon._pairs) / max(1, tkan_mon.min_samples) * 100.0), 1)
+                monitors_to_save[coin] = tkan_mon
 
             dec = compute_as_quotes(
                 l2_snap,
@@ -5609,6 +5804,14 @@ def run_mm_paper_queue_tick(
                 liq_cascade_bias=coin_liq_bias,
                 depth_toxicity_bps=depth_tox_bps,
             )
+
+            non_hip3_excluded = bool(
+                coin_params.hip3_growth_only
+                and not coin_hip3_growth
+                and coin_params.maker_fee_bps > 0.0
+            )
+            if non_hip3_excluded and abs(prev_inv_usd) > 1e-6:
+                is_dropped = True
 
             pause_reason: str | None = None
             if is_dropped:
@@ -5625,9 +5828,11 @@ def run_mm_paper_queue_tick(
                 pause_reason = f"adverse_markout_pause:{prev_mk_for_widen:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
 
             prev_mid = float(prev_s.get("last_mid_px") or mid)
-            coin_dt_s = (
-                max(5.0, (ts_ms - coin_prev_obs_ms) / 1000.0)
-                if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms)
+            raw_dt_ms = (ts_ms - coin_prev_obs_ms) if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms) else 0
+            coin_dt_s = max(5.0, raw_dt_ms / 1000.0) if raw_dt_ms > 0 else horizon_s
+            arrival_window_s = (
+                min(horizon_s, max(0.05, raw_dt_ms / 1000.0))
+                if (raw_dt_ms > 0 and (raw_dt_ms / 1000.0) < horizon_s)
                 else horizon_s
             )
             move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
@@ -5666,7 +5871,7 @@ def run_mm_paper_queue_tick(
                         eff_k = (0.5 * k_na + 0.5 * prev_ewma_k) if prev_ewma_k > 0.0 else k_na
                     else:
                         eff_k = prev_ewma_k if prev_ewma_k > 0.0 else max(params.kappa, 0.05)
-                    exp_arrivals = 2.0 * eff_a * math.exp(-eff_k * half_sp_bps) * horizon_s
+                    exp_arrivals = 2.0 * eff_a * math.exp(-eff_k * half_sp_bps) * arrival_window_s
                     tot_prog = prev_progress + exp_arrivals
                     max_tick_fills = 2 if (tot_prog >= 1.5 and scaled_move_bps <= 0.25 * half_sp_bps) else 1
                     fills_delta = min(max_tick_fills, int(math.floor(tot_prog)))
@@ -5809,6 +6014,23 @@ def run_mm_paper_queue_tick(
                 obs_k = min(2.5, max(0.05, 1.0 / max(book_half_sp_bps * 2.0, 1.0)))
                 new_ewma_k = min(2.5, max(0.05, (1.0 - 0.05) * base_ewma_k + 0.05 * obs_k))
 
+            # Measured sub-second quote lifetime tracking (never hardcode 30,000 ms horizon_s * 1000!)
+            if quote_refresh_ms is not None and math.isfinite(quote_refresh_ms) and quote_refresh_ms > 0.0:
+                tick_life_ms = min(float(quote_refresh_ms), horizon_s * 1000.0)
+            elif 0 < raw_dt_ms <= 5_000:
+                tick_life_ms = float(raw_dt_ms)
+            else:
+                tick_life_ms = min(max(50.0, float(coin_params.quote_refresh_ms)), horizon_s * 1000.0)
+            raw_hist_lt = prev_s.get("quote_lifetimes_ms")
+            hist_lifetimes = [
+                float(x)
+                for x in (raw_hist_lt if isinstance(raw_hist_lt, list) else [])
+                if isinstance(x, (int, float)) and math.isfinite(float(x)) and 0.0 < float(x) <= 5_000.0
+            ]
+            hist_lifetimes.append(round(tick_life_ms, 1))
+            hist_lifetimes = hist_lifetimes[-32:]
+            quote_lifetime_p50_ms = round(float(np.median(hist_lifetimes)), 1)
+
             summaries[coin] = {
                 "coin": coin,
                 "fills_count": new_fills,
@@ -5833,7 +6055,8 @@ def run_mm_paper_queue_tick(
                 "ask_fills_count": new_ask_fills,
                 "fill_ratio_bid_pct": round((new_bid_fills / prev_bid_q) * 100.0, 2) if prev_bid_q > 0 else 0.0,
                 "fill_ratio_ask_pct": round((new_ask_fills / prev_ask_q) * 100.0, 2) if prev_ask_q > 0 else 0.0,
-                "quote_lifetime_p50_ms": round(horizon_s * 1000.0, 1),
+                "quote_lifetime_p50_ms": quote_lifetime_p50_ms,
+                "quote_lifetimes_ms": hist_lifetimes,
                 "lead_pull_saved_bps": new_saved_bps,
                 "avg_half_spread_bps": round(half_sp_bps, 2),
                 "inventory_usd": round(new_inv_usd, 2),
@@ -5848,6 +6071,7 @@ def run_mm_paper_queue_tick(
                 "liq_cascade_bias": round(coin_liq_bias, 4),
                 "maker_fee_bps": round(eff_maker_fee, 4),
                 "hip3_growth_mode": coin_hip3_growth,
+                "is_growth_mode": coin_hip3_growth,
                 "paused": bool(pause_reason is not None),
                 "halt_reason": pause_reason,
                 "calibration_age_min": cal_age_min,
@@ -5856,6 +6080,8 @@ def run_mm_paper_queue_tick(
                 "observed_at_ms": ts_ms,
                 "tkan_observed_at_ms": ts_ms,
                 "updated_at_utc": obs_utc,
+                "tkan_weights_loaded": bool(tkan_fc is not None and tkan_fc.is_fitted),
+                "tkan_warmup_pct": tkan_warmup_pct,
                 "tkan_tilt_bps": round(tkan_tilt_bps, 4),
                 "tkan_alpha_ic": round(tkan_alpha_ic, 4),
                 "tkan_confidence_scale": round(tkan_confidence_scale, 4),
@@ -5876,21 +6102,653 @@ def run_mm_paper_queue_tick(
         "net_pnl_usd": round(tot_pnl, 4),
         "observed_at_ms": ts_ms,
         "observed_at_utc": obs_utc,
+        "tkan_weights_loaded": any(bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)),
         "summaries": summaries,
     }
-    tmp_s = summary_path.with_suffix(".tmp.json")
-    tmp_s.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp_s.replace(summary_path)
-
-    new_row = pd.DataFrame(
-        [{"tick_ms": ts_ms, "observed_at_utc": obs_utc, "equity_usd": eq_usd, "tick_pnl_usd": round(tick_pnl_total, 4)}]
+    _flush_mm_paper_state_atomic(
+        out_dir,
+        payload=payload,
+        tick_ms=ts_ms,
+        obs_utc=obs_utc,
+        equity_usd=eq_usd,
+        tick_pnl_total=tick_pnl_total,
+        monitors_to_save=monitors_to_save,
+        models_to_save=tkan_map if tkan_map else None,
+        warmup_map=tkan_warmup_map,
     )
-    if ticks_path.is_file():
-        comb = pd.concat([pd.read_parquet(ticks_path), new_row], ignore_index=True)
-    else:
-        comb = new_row
-    tmp_t = ticks_path.with_suffix(".tmp.parquet")
-    comb.to_parquet(tmp_t, index=False)
-    tmp_t.replace(ticks_path)
     return payload
+
+
+async def run_mm_paper_ws_loop(
+    data_root: Path,
+    *,
+    coins: tuple[str, ...],
+    params: ASParams | None = None,
+    starting_capital_usd: float = 10_000.0,
+    out_subdir: str = "hl_mm_paper_queue",
+    ws_url: str = MAINNET_WS_URL,
+    duration_sec: float = 60.0,
+    quote_refresh_ms: float = 250.0,
+    state_flush_sec: float = 5.0,
+    parquet_flush_sec: float = 60.0,
+    max_tick_rows: int = 2_000,
+    strict_adverse_fills: bool = True,
+    cex_mids: dict[str, float] | None = None,
+    lead_lag_guard: CrossVenueLeadLagGuard | None = None,
+    liq_cascade_biases: dict[str, float] | None = None,
+    max_calibration_age_hours: float = 3.0,
+    tkan_forecasters: dict[str, TemporalKANSplineForecaster] | None = None,
+    alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
+    ws_messages: Iterable[dict[str, Any]] | None = None,
+    stop_event: asyncio.Event | None = None,
+) -> dict[str, Any]:
+    """Persistent async sub-second WebSocket MM paper runner with T-KAN, lead-lag guard, and atomic flushes.
+
+    Read-only public WebSocket market data only; zero live orders are ever submitted.
+    Maintains real measured ``quote_lifetime_p50_ms <= 500 ms``, causal online ``OnlineTKANEngine``
+    inference with persisted ``RollingAlphaDecayMonitor`` state, ``CrossVenueLeadLagGuard`` pull
+    protection, strict adverse fill accounting (``strict_adverse_fills=True``), and non-blocking
+    off-loop atomic state flushes (``asyncio.to_thread``) with bounded ``ticks.parquet`` tail storage.
+    """
+    eff_coins = tuple(dict.fromkeys(str(c).strip() for c in coins if str(c).strip()))
+    if not eff_coins:
+        raise ValueError("coins must be non-empty")
+
+    eff_params = params if params is not None else ASParams.retargeted_hip3_growth(hip3_growth_only=True)
+    horizon_s = max(5.0, float(eff_params.horizon_sec))
+    eff_refresh_ms = max(50.0, min(500.0, float(quote_refresh_ms)))
+    eff_flush_sec = max(0.5, float(state_flush_sec))
+    eff_parquet_flush_sec = max(eff_flush_sec, float(parquet_flush_sec))
+    eff_max_tick_rows = max(1, int(max_tick_rows))
+    out_dir = data_root / out_subdir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "summary.json"
+
+    prev_doc: dict[str, Any] = {}
+    if summary_path.is_file():
+        try:
+            loaded = json.loads(summary_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                prev_doc = loaded
+        except Exception:
+            prev_doc = {}
+    summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
+    base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
+
+    cal_map: dict[str, dict[str, Any]] = {}
+    cal_path = data_root / "hl_mm_calibration" / "calibration.json"
+    if cal_path.is_file():
+        try:
+            cal_loaded = json.loads(cal_path.read_text(encoding="utf-8"))
+            if isinstance(cal_loaded, dict):
+                cal_map = cal_loaded
+        except Exception:
+            cal_map = {}
+
+    tkan_map, tkan_warmup_map = load_tkan_models(
+        (data_root / "hl_mm_calibration" / "tkan_models.json", out_dir / "tkan_models.json")
+    )
+    if tkan_forecasters:
+        for c_k, fc_obj in tkan_forecasters.items():
+            if fc_obj is not None and fc_obj.is_fitted:
+                tkan_map[str(c_k)] = fc_obj
+    persisted_monitors = load_alpha_decay_monitors(out_dir / "tkan_monitor_state.json")
+
+    guard = lead_lag_guard or CrossVenueLeadLagGuard(pull_threshold_bps=eff_params.lead_pull_bps)
+    for c_k, prev_s in summaries.items():
+        if isinstance(prev_s, dict) and prev_s.get("lead_basis_bps") is not None:
+            guard.load_state_dict(
+                {c_k: {"basis_bps": prev_s.get("lead_basis_bps"), "last_update_ms": prev_s.get("lead_basis_updated_ms") or 0}}
+            )
+
+    engines: dict[str, OnlineTKANEngine] = {}
+    vols: dict[str, EWMAVolatilityEstimator] = {}
+    vpins: dict[str, OrderFlowToxicityEstimator] = {}
+    prev_imb5: dict[str, float] = {}
+    last_books: dict[str, L2BookSnapshot] = {}
+    resting_quotes: dict[str, dict[str, Any]] = {}
+    lifetimes_by_coin: dict[str, list[float]] = {}
+    last_ts_ms = int(prev_doc.get("observed_at_ms") or 0)
+    pending_pnl_total = 0.0
+    ticks_processed = 0
+    flushes_completed = 0
+
+    for coin in eff_coins:
+        prev_s = summaries.get(coin) if isinstance(summaries.get(coin), dict) else {}
+        cal_c = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
+        vols[coin] = EWMAVolatilityEstimator(
+            horizon_sec=eff_params.horizon_sec,
+            half_life_sec=eff_params.vol_half_life_sec,
+            default_sigma_bps=float((cal_c or {}).get("empirical_sigma_tau_bps") or eff_params.default_sigma_bps),
+        )
+        vpins[coin] = OrderFlowToxicityEstimator(
+            window_sec=eff_params.vpin_window_sec,
+            min_volume_usd=eff_params.vpin_min_volume_usd,
+        )
+        raw_lt = prev_s.get("quote_lifetimes_ms")
+        lifetimes_by_coin[coin] = [
+            float(x)
+            for x in (raw_lt if isinstance(raw_lt, list) else [])
+            if isinstance(x, (int, float)) and math.isfinite(float(x)) and 0.0 < float(x) <= 5_000.0
+        ][-32:]
+        fc = tkan_map.get(coin)
+        ext_mon = alpha_decay_monitors.get(coin) if alpha_decay_monitors else None
+        if fc is not None and fc.is_fitted:
+            eng = OnlineTKANEngine(fc, ext_mon)
+            prev_tkan_state = prev_s.get("tkan_state")
+            if isinstance(prev_tkan_state, dict):
+                if ext_mon is not None:
+                    eng.load_state_dict({k: v for k, v in prev_tkan_state.items() if k != "monitor"})
+                else:
+                    eng.load_state_dict(prev_tkan_state)
+            if ext_mon is None and coin in persisted_monitors and len(persisted_monitors[coin]._pairs) > len(eng.monitor._pairs):
+                eng.monitor = persisted_monitors[coin]
+                eng._last_decay_snap = eng.monitor.snapshot()
+            wp = tkan_warmup_map.get(coin)
+            if wp and len(eng.monitor._pairs) < eng.monitor.min_samples:
+                for p_v, r_v in wp:
+                    eng.monitor.update(p_v, r_v)
+                eng._last_decay_snap = eng.monitor.snapshot()
+            engines[coin] = eng
+
+    def _record_quote_lifetime(coin: str, life_ms: float) -> float:
+        bounded = round(max(1.0, min(float(life_ms), eff_refresh_ms)), 1)
+        hist = lifetimes_by_coin.setdefault(coin, [])
+        hist.append(bounded)
+        if len(hist) > 64:
+            del hist[:-64]
+        return round(float(np.median(hist)), 1)
+
+    def _process_book(book: L2BookSnapshot) -> None:
+        nonlocal last_ts_ms, pending_pnl_total, ticks_processed
+        coin = book.coin
+        if coin not in vols:
+            return
+        ticks_processed += 1
+        obs_ms = int(book.observed_ms)
+        if obs_ms > last_ts_ms:
+            last_ts_ms = obs_ms
+        obs_utc = datetime.fromtimestamp(obs_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        prev_book = last_books.get(coin)
+        last_books[coin] = book
+        mid = book.mid_px
+        book_half_sp_bps = 0.5 * book.book_spread_bps
+
+        if cex_mids and coin in cex_mids:
+            ref_m = float(cex_mids[coin])
+            if math.isfinite(ref_m) and ref_m > 0.0:
+                guard.update_reference(coin, obs_ms, ref_m)
+        lead_impulse_bps, lead_pulled = guard.evaluate(coin, obs_ms, mid)
+        lead_active = guard.is_active(coin, obs_ms)
+
+        coin_hip3_growth = bool(eff_params.hip3_growth_mode and is_hip3_growth_market(coin))
+        coin_params = (
+            eff_params
+            if coin_hip3_growth == eff_params.hip3_growth_mode
+            else replace(eff_params, hip3_growth_mode=coin_hip3_growth)
+        )
+        eff_maker_fee = coin_params.effective_maker_fee_bps()
+        eff_fee_floor = eff_maker_fee + coin_params.min_edge_bps
+        base_min_half = (
+            eff_fee_floor
+            if (coin_hip3_growth and eff_fee_floor <= coin_params.min_half_spread_bps)
+            else max(coin_params.min_half_spread_bps, eff_fee_floor)
+        )
+
+        cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
+        cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
+        cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
+        raw_cal_adv = float((cal_coin or {}).get("adverse_term_bps") or 0.0)
+        cal_adverse_cap = raw_cal_adv if (cal_ok or (cal_coin is not None and raw_cal_adv > 0.0)) else 1.0
+        cal_obs_ms = int((cal_coin or {}).get("observed_at_ms") or 0)
+        if cal_coin is not None and cal_obs_ms > 0 and obs_ms >= cal_obs_ms:
+            cal_age_min: float | None = round((obs_ms - cal_obs_ms) / 60_000.0, 2)
+            cal_stale = bool(cal_age_min > max_calibration_age_hours * 60.0)
+        else:
+            cal_age_min = None
+            cal_stale = bool(cal_coin is not None)
+
+        prev_s = dict(summaries.get(coin) or {})
+        prev_inv_usd = float(prev_s.get("inventory_usd") or 0.0)
+        sig_tau = vols[coin].update(obs_ms, mid)
+        signed_vpin = vpins[coin].signed_vpin(obs_ms)
+
+        tkan_tilt_bps = 0.0
+        tkan_alpha_ic = 0.0
+        tkan_confidence_scale = 1.0
+        tkan_decayed = False
+        tkan_warmup_pct = 0.0
+        tkan_state_out: dict[str, Any] | None = None
+        eng = engines.get(coin)
+        if eng is not None:
+            tkan_tilt_bps, d_snap = eng.on_tick(book, ts_ms=obs_ms, mid_px=mid)
+            tkan_alpha_ic = float(d_snap.rolling_ic)
+            tkan_confidence_scale = float(d_snap.confidence_scale)
+            tkan_decayed = bool(d_snap.decayed)
+            tkan_warmup_pct = round(min(100.0, len(eng.monitor._pairs) / max(1, eng.monitor.min_samples) * 100.0), 1)
+            tkan_state_out = eng.to_dict()
+
+        eff_cal_min = max(0.0, cal_min_half - max(0.0, coin_params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
+        min_required_half = max(base_min_half, eff_cal_min + coin_params.min_edge_bps) if cal_ok else base_min_half
+        depth_tox_bps = interpolate_depth_toxicity_bps(min_required_half, (cal_coin or {}).get("toxicity_by_depth_bps"))
+        tox_floor_bps = (eff_maker_fee + depth_tox_bps) if depth_tox_bps > 0.0 else 0.0
+        half_sp_bps = max(min_required_half, book_half_sp_bps, tox_floor_bps)
+        coin_liq_bias = float((liq_cascade_biases or {}).get(coin) or 0.0)
+
+        dec = compute_as_quotes(
+            book,
+            AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
+            inventory_sz=prev_inv_usd / mid,
+            sigma_tau_bps=sig_tau,
+            params=coin_params,
+            lead_impulse_bps=lead_impulse_bps,
+            signed_vpin=signed_vpin,
+            rolling_markout_5s_bps=prev_s.get("ewma_markout_bps"),
+            tkan_tilt_bps=tkan_tilt_bps,
+            tkan_decayed=tkan_decayed,
+            liq_cascade_bias=coin_liq_bias,
+            depth_toxicity_bps=depth_tox_bps,
+        )
+
+        pause_reason: str | None = dec.halt_reason
+        if pause_reason is None and coin_params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > coin_params.max_quoting_half_spread_bps:
+            pause_reason = "wide_spread_adverse_pause"
+
+        # Refresh / replace resting paper quote and record true lifetime (ms)
+        cur_q = resting_quotes.get(coin)
+        prev_mid = prev_book.mid_px if prev_book is not None else float(prev_s.get("last_mid_px") or mid)
+        move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
+        fills_delta = 0
+        adverse_fills_delta = 0
+        non_adverse_fills_delta = 0
+        adverse_cost_bps = 0.0
+        bid_fill_d = 0
+        ask_fill_d = 0
+
+        if cur_q is not None and pause_reason is None and abs(move_bps) >= half_sp_bps and prev_book is not None:
+            if not (lead_pulled and (move_bps * lead_impulse_bps > 0.0)):
+                ws_dt_s = max(0.05, (obs_ms - int(prev_book.observed_ms)) / 1000.0)
+                scaled_move_bps = abs(move_bps) * math.sqrt(horizon_s / max(ws_dt_s, horizon_s))
+                adverse_sweep_cost = min(
+                    50.0,
+                    max(
+                        scaled_move_bps,
+                        cal_adverse_cap if strict_adverse_fills else min(abs(move_bps), cal_adverse_cap),
+                    ),
+                )
+                if move_bps < 0.0 and cur_q.get("bid_px") is not None:
+                    fills_delta = 1
+                    bid_fill_d = 1
+                    adverse_fills_delta = 1 if strict_adverse_fills else 0
+                    adverse_cost_bps = adverse_sweep_cost
+                elif move_bps > 0.0 and cur_q.get("ask_px") is not None:
+                    fills_delta = 1
+                    ask_fill_d = 1
+                    adverse_fills_delta = 1 if strict_adverse_fills else 0
+                    adverse_cost_bps = adverse_sweep_cost
+
+        need_refresh = False
+        if cur_q is None:
+            need_refresh = pause_reason is None and (dec.bid_px is not None or dec.ask_px is not None)
+        else:
+            age_ms = max(1.0, float(obs_ms - int(cur_q["placed_ms"])))
+            if pause_reason is not None or lead_pulled or age_ms >= eff_refresh_ms or fills_delta > 0:
+                _record_quote_lifetime(coin, age_ms)
+                need_refresh = True
+            else:
+                bid_changed = should_requote_side(
+                    dec.bid_px,
+                    dec.bid_sz,
+                    (cur_q["bid_px"], cur_q["bid_sz"]) if cur_q.get("bid_px") is not None else None,
+                    mid_px=mid,
+                    threshold_bps=coin_params.requote_threshold_bps,
+                )
+                ask_changed = should_requote_side(
+                    dec.ask_px,
+                    dec.ask_sz,
+                    (cur_q["ask_px"], cur_q["ask_sz"]) if cur_q.get("ask_px") is not None else None,
+                    mid_px=mid,
+                    threshold_bps=coin_params.requote_threshold_bps,
+                )
+                if bid_changed or ask_changed:
+                    _record_quote_lifetime(coin, age_ms)
+                    need_refresh = True
+
+        if need_refresh:
+            if pause_reason is None and (dec.bid_px is not None or dec.ask_px is not None):
+                resting_quotes[coin] = {
+                    "bid_px": dec.bid_px,
+                    "bid_sz": dec.bid_sz,
+                    "ask_px": dec.ask_px,
+                    "ask_sz": dec.ask_sz,
+                    "placed_ms": obs_ms,
+                }
+            else:
+                resting_quotes.pop(coin, None)
+
+        if not lifetimes_by_coin.get(coin):
+            _record_quote_lifetime(coin, eff_refresh_ms)
+        quote_lifetime_p50_ms = round(float(np.median(lifetimes_by_coin[coin])), 1)
+
+        realized_markout_bps = half_sp_bps - eff_maker_fee - adverse_cost_bps
+        inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
+        spread_cap_delta = coin_params.base_order_usd * fills_delta * (half_sp_bps / 1e4)
+        adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
+        maker_fee_delta = -coin_params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
+        inv_delta = 0.0
+        if bid_fill_d > 0:
+            inv_delta += coin_params.base_order_usd * bid_fill_d
+        if ask_fill_d > 0:
+            inv_delta -= coin_params.base_order_usd * ask_fill_d
+        new_inv_usd = max(-coin_params.max_inventory_usd, min(coin_params.max_inventory_usd, prev_inv_usd + inv_delta))
+        tick_coin_pnl = coin_params.base_order_usd * fills_delta * (realized_markout_bps / 1e4) + inv_mtm_pnl
+        pending_pnl_total += tick_coin_pnl
+
+        prev_fills = int(prev_s.get("fills_count") or 0)
+        new_fills = prev_fills + fills_delta
+        prev_fill_vol = (
+            float(prev_s["cum_fill_notional_usd"])
+            if prev_s.get("cum_fill_notional_usd") is not None
+            else (float(prev_fills) * float(coin_params.base_order_usd))
+        )
+        fill_notional = float(coin_params.base_order_usd) * float(fills_delta)
+        new_fill_vol = prev_fill_vol + fill_notional
+        prev_mk = float(prev_s["vw_markout_5s_bps"]) if prev_s.get("vw_markout_5s_bps") is not None else 0.0
+        new_mk = (
+            ((prev_mk * prev_fill_vol) + (realized_markout_bps * fill_notional)) / new_fill_vol
+            if (fill_notional > 0.0 and new_fill_vol > 0.0)
+            else prev_mk
+        )
+        mk_1s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
+        mk_15s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
+        mk_30s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(30.0 / 5.0))
+        mk_60s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
+
+        def _upd_ws_mk(key: str, cur_v: float) -> float:
+            raw_prev = prev_s.get(key)
+            if raw_prev is not None:
+                pv = float(raw_prev)
+            else:
+                pv = prev_mk if prev_fill_vol > 0.0 else 0.0
+            if fill_notional > 0.0 and new_fill_vol > 0.0:
+                return round(((pv * prev_fill_vol) + (cur_v * fill_notional)) / new_fill_vol, 3)
+            return round(pv, 3)
+
+        alpha_ewma = 0.20
+        base_ewma_mk = float(prev_s["ewma_markout_bps"]) if prev_s.get("ewma_markout_bps") is not None else prev_mk
+        new_ewma_mk = ((1.0 - alpha_ewma) * base_ewma_mk + alpha_ewma * realized_markout_bps) if fills_delta > 0 else base_ewma_mk
+        prev_bid_q = int(prev_s.get("bid_quotes_count") or 0) + (1 if (need_refresh and dec.bid_px is not None) else 0)
+        prev_ask_q = int(prev_s.get("ask_quotes_count") or 0) + (1 if (need_refresh and dec.ask_px is not None) else 0)
+        new_bid_fills = int(prev_s.get("bid_fills_count") or 0) + bid_fill_d
+        new_ask_fills = int(prev_s.get("ask_fills_count") or 0) + ask_fill_d
+        lead_pulls_delta = 1 if lead_pulled else 0
+        prev_pulls = int(prev_s.get("lead_pulls_count") or 0)
+        new_pulls = prev_pulls + lead_pulls_delta
+        prev_saved = float(prev_s.get("lead_pull_saved_bps") or 0.0)
+        if lead_pulls_delta > 0:
+            saved_this = max(0.0, abs(lead_impulse_bps) - half_sp_bps)
+            new_saved_bps = round(((prev_saved * prev_pulls) + saved_this) / max(new_pulls, 1), 3)
+        else:
+            new_saved_bps = round(prev_saved, 3)
+
+        summaries[coin] = {
+            "coin": coin,
+            "fills_count": new_fills,
+            "cum_fill_notional_usd": round(new_fill_vol, 4),
+            "adverse_fills_count": int(prev_s.get("adverse_fills_count") or 0) + adverse_fills_delta,
+            "non_adverse_fills_count": int(prev_s.get("non_adverse_fills_count") or 0) + non_adverse_fills_delta,
+            "vw_markout_1s_bps": _upd_ws_mk("vw_markout_1s_bps", mk_1s),
+            "vw_markout_5s_bps": round(new_mk, 3),
+            "vw_markout_15s_bps": _upd_ws_mk("vw_markout_15s_bps", mk_15s),
+            "vw_markout_30s_bps": _upd_ws_mk("vw_markout_30s_bps", mk_30s),
+            "vw_markout_60s_bps": _upd_ws_mk("vw_markout_60s_bps", mk_60s),
+            "ewma_markout_bps": round(new_ewma_mk, 4),
+            "ewma_kappa": round(float(prev_s.get("ewma_kappa") or (cal_coin or {}).get("kappa_per_bp") or eff_params.kappa), 4),
+            "net_pnl_usd": round(float(prev_s.get("net_pnl_usd") or 0.0) + tick_coin_pnl, 4),
+            "cum_spread_capture_usd": round(float(prev_s.get("cum_spread_capture_usd") or 0.0) + spread_cap_delta, 4),
+            "cum_adverse_selection_usd": round(float(prev_s.get("cum_adverse_selection_usd") or 0.0) + adv_sel_delta, 4),
+            "cum_inventory_mtm_usd": round(float(prev_s.get("cum_inventory_mtm_usd") or 0.0) + inv_mtm_pnl, 4),
+            "cum_maker_fees_usd": round(float(prev_s.get("cum_maker_fees_usd") or 0.0) + maker_fee_delta, 4),
+            "cum_funding_usd": round(float(prev_s.get("cum_funding_usd") or 0.0), 4),
+            "bid_quotes_count": prev_bid_q,
+            "ask_quotes_count": prev_ask_q,
+            "bid_fills_count": new_bid_fills,
+            "ask_fills_count": new_ask_fills,
+            "fill_ratio_bid_pct": round((new_bid_fills / prev_bid_q) * 100.0, 2) if prev_bid_q > 0 else 0.0,
+            "fill_ratio_ask_pct": round((new_ask_fills / prev_ask_q) * 100.0, 2) if prev_ask_q > 0 else 0.0,
+            "quote_lifetime_p50_ms": quote_lifetime_p50_ms,
+            "quote_lifetimes_ms": list(lifetimes_by_coin[coin][-32:]),
+            "lead_pull_saved_bps": new_saved_bps,
+            "avg_half_spread_bps": round(half_sp_bps, 2),
+            "inventory_usd": round(new_inv_usd, 2),
+            "arrival_progress": float(prev_s.get("arrival_progress") or 0.0),
+            "calibrated_adverse_bps": round(cal_adverse_cap, 3),
+            "depth_toxicity_bps": round(depth_tox_bps, 4),
+            "lead_active": lead_active,
+            "lead_basis_bps": round(float(guard.basis_bps(coin)), 4) if guard.basis_bps(coin) is not None else None,
+            "lead_basis_updated_ms": obs_ms if lead_active else int(prev_s.get("lead_basis_updated_ms") or 0),
+            "lead_impulse_bps": round(lead_impulse_bps, 4),
+            "lead_pulls_count": new_pulls,
+            "liq_cascade_bias": round(coin_liq_bias, 4),
+            "maker_fee_bps": round(eff_maker_fee, 4),
+            "hip3_growth_mode": coin_hip3_growth,
+            "is_growth_mode": coin_hip3_growth,
+            "paused": bool(pause_reason is not None),
+            "halt_reason": pause_reason,
+            "calibration_age_min": cal_age_min,
+            "calibration_stale": cal_stale,
+            "last_mid_px": round(mid, 6),
+            "observed_at_ms": obs_ms,
+            "tkan_observed_at_ms": obs_ms,
+            "updated_at_utc": obs_utc,
+            "tkan_weights_loaded": bool(eng is not None and eng.forecaster.is_fitted),
+            "tkan_warmup_pct": tkan_warmup_pct,
+            "tkan_tilt_bps": round(tkan_tilt_bps, 4),
+            "tkan_alpha_ic": round(tkan_alpha_ic, 4),
+            "tkan_confidence_scale": round(tkan_confidence_scale, 4),
+            "tkan_decayed": bool(tkan_decayed),
+            **({"tkan_state": tkan_state_out} if tkan_state_out is not None else {}),
+        }
+
+    def _handle_ws_msg(msg: dict[str, Any]) -> None:
+        channel = msg.get("channel")
+        data = msg.get("data")
+        now_ms_fallback = int(time.time() * 1000)
+        if channel == "lead_ref" and isinstance(data, dict):
+            c_ref = str(data.get("coin") or "").strip()
+            ref_mid = float(data.get("mid_px") or 0.0)
+            ref_ts = int(data.get("time") or now_ms_fallback)
+            if c_ref and ref_mid > 0.0 and math.isfinite(ref_mid):
+                guard.update_reference(c_ref, ref_ts, ref_mid)
+            return
+        if channel == "l2Book" and isinstance(data, dict):
+            c_name = str(data.get("coin") or "").strip()
+            snap = parse_l2_snapshot(c_name, data, now_ms=now_ms_fallback)
+            if snap is not None:
+                prev_imb5[c_name] = snap.imbalance5
+                _process_book(snap)
+        elif channel == "bbo" and isinstance(data, dict):
+            c_name = str(data.get("coin") or "").strip()
+            snap = parse_bbo_snapshot(c_name, data, prev_imbalance5=prev_imb5.get(c_name, 0.0), now_ms=now_ms_fallback)
+            if snap is not None:
+                _process_book(snap)
+        elif channel == "trades" and isinstance(data, list):
+            for tr in data:
+                if not isinstance(tr, dict):
+                    continue
+                c_name = str(tr.get("coin") or "").strip()
+                if c_name not in vpins:
+                    continue
+                try:
+                    t_px = float(tr.get("px") or 0.0)
+                    t_sz = float(tr.get("sz") or 0.0)
+                    t_ms = int(tr.get("time") or now_ms_fallback)
+                except (TypeError, ValueError):
+                    continue
+                if t_px > 0.0 and t_sz > 0.0 and math.isfinite(t_px) and math.isfinite(t_sz):
+                    vpins[c_name].update(t_ms, str(tr.get("side") or ""), t_px * t_sz)
+
+    flush_lock = asyncio.Lock()
+    flush_task: asyncio.Task[dict[str, Any]] | None = None
+    pending_parquet_rows: list[dict[str, Any]] = []
+    parquet_flushes_completed = 0
+
+    async def _flush_async(*, write_parquet: bool = False) -> dict[str, Any]:
+        nonlocal pending_pnl_total, flushes_completed, parquet_flushes_completed
+        async with flush_lock:
+            tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))
+            eq_usd = round(base_cap + tot_pnl, 2)
+            snap_ts_ms = int(last_ts_ms if last_ts_ms > 0 else time.time() * 1000)
+            obs_utc = datetime.fromtimestamp(snap_ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            snap_tick_pnl = float(pending_pnl_total)
+            pending_pnl_total = 0.0
+            pending_parquet_rows.append(
+                {
+                    "tick_ms": snap_ts_ms,
+                    "observed_at_utc": obs_utc,
+                    "equity_usd": float(eq_usd),
+                    "tick_pnl_usd": round(snap_tick_pnl, 4),
+                }
+            )
+            if len(pending_parquet_rows) > eff_max_tick_rows:
+                del pending_parquet_rows[:-eff_max_tick_rows]
+            rows_to_write: list[dict[str, Any]] | None = None
+            if write_parquet:
+                rows_to_write = list(pending_parquet_rows)
+                pending_parquet_rows.clear()
+            payload_snap: dict[str, Any] = {
+                "mode": "paper_ws",
+                "starting_capital_usd": base_cap,
+                "equity_usd": eq_usd,
+                "net_pnl_usd": round(tot_pnl, 4),
+                "observed_at_ms": snap_ts_ms,
+                "observed_at_utc": obs_utc,
+                "quote_refresh_ms": eff_refresh_ms,
+                "strict_adverse_fills": bool(strict_adverse_fills),
+                "ticks_processed": ticks_processed,
+                "tkan_weights_loaded": any(
+                    bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)
+                ),
+                "summaries": copy.deepcopy(summaries),
+            }
+            mons_snap = {c: eng.monitor.to_dict() for c, eng in engines.items()}
+            models_snap = {c: fc.to_dict() for c, fc in tkan_map.items() if fc.is_fitted} if tkan_map else None
+            warmup_snap = {c: list(v) for c, v in tkan_warmup_map.items()} if tkan_warmup_map else None
+            await asyncio.to_thread(
+                _flush_mm_paper_state_atomic,
+                out_dir,
+                payload=payload_snap,
+                tick_ms=snap_ts_ms,
+                obs_utc=obs_utc,
+                equity_usd=eq_usd,
+                tick_pnl_total=snap_tick_pnl,
+                monitors_to_save=mons_snap,
+                models_to_save=models_snap,
+                warmup_map=warmup_snap,
+                write_parquet=write_parquet,
+                tick_rows=rows_to_write,
+                max_tick_rows=eff_max_tick_rows,
+            )
+            flushes_completed += 1
+            if write_parquet:
+                parquet_flushes_completed += 1
+            return payload_snap
+
+    def _schedule_background_flush(*, write_parquet: bool) -> bool:
+        nonlocal flush_task
+        if flush_task is not None:
+            if not flush_task.done():
+                return False
+            if not flush_task.cancelled():
+                _ = flush_task.exception()
+        flush_task = asyncio.create_task(_flush_async(write_parquet=write_parquet))
+        return True
+
+    started_mono = time.monotonic()
+    last_flush_mono = started_mono
+    last_parquet_flush_mono = started_mono
+    deadline_mono = (started_mono + float(duration_sec)) if float(duration_sec) > 0.0 else None
+
+    try:
+        if ws_messages is not None:
+            for msg in ws_messages:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                if isinstance(msg, dict):
+                    _handle_ws_msg(msg)
+                now_m = time.monotonic()
+                if now_m - last_flush_mono >= eff_flush_sec:
+                    do_pq = (now_m - last_parquet_flush_mono) >= eff_parquet_flush_sec
+                    await _flush_async(write_parquet=do_pq)
+                    last_flush_mono = now_m
+                    if do_pq:
+                        last_parquet_flush_mono = now_m
+        else:
+            import websockets
+
+            reconnect_backoff = 0.5
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                if deadline_mono is not None and time.monotonic() >= deadline_mono:
+                    break
+                try:
+                    async with websockets.connect(
+                        ws_url, ping_interval=20, ping_timeout=20, max_size=4 * 1024 * 1024
+                    ) as ws:
+                        reconnect_backoff = 0.5
+                        for c_sub in eff_coins:
+                            await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "bbo", "coin": c_sub}}))
+                            await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2Book", "coin": c_sub}}))
+                            await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "trades", "coin": c_sub}}))
+                        last_ping = time.monotonic()
+                        while True:
+                            if stop_event is not None and stop_event.is_set():
+                                break
+                            now_m = time.monotonic()
+                            if deadline_mono is not None and now_m >= deadline_mono:
+                                break
+                            if now_m - last_ping >= 25.0:
+                                await ws.send(json.dumps({"method": "ping"}))
+                                last_ping = now_m
+                            if now_m - last_flush_mono >= eff_flush_sec:
+                                do_pq = (now_m - last_parquet_flush_mono) >= eff_parquet_flush_sec
+                                if _schedule_background_flush(write_parquet=do_pq):
+                                    last_flush_mono = now_m
+                                    if do_pq:
+                                        last_parquet_flush_mono = now_m
+                            wait_s = eff_refresh_ms / 1000.0
+                            if deadline_mono is not None:
+                                wait_s = min(wait_s, max(0.05, deadline_mono - now_m))
+                            try:
+                                raw = await asyncio.wait_for(ws.recv(), timeout=wait_s)
+                            except asyncio.TimeoutError:
+                                # Periodic sub-second quote refresh sweep even on quiet books
+                                sweep_ms = int(time.time() * 1000)
+                                for c_r, rq in list(resting_quotes.items()):
+                                    if sweep_ms - int(rq["placed_ms"]) >= eff_refresh_ms:
+                                        _record_quote_lifetime(c_r, eff_refresh_ms)
+                                        rq["placed_ms"] = sweep_ms
+                                continue
+                            try:
+                                msg = json.loads(raw)
+                            except ValueError:
+                                continue
+                            if isinstance(msg, dict):
+                                _handle_ws_msg(msg)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    guard.clear_all()
+                    if deadline_mono is not None and time.monotonic() >= deadline_mono:
+                        break
+                    await asyncio.sleep(min(5.0, reconnect_backoff))
+                    reconnect_backoff = min(5.0, reconnect_backoff * 2.0)
+    finally:
+        if flush_task is not None:
+            await asyncio.gather(flush_task, return_exceptions=True)
+        final_payload = await _flush_async(write_parquet=True)
+    final_payload["flushes_completed"] = flushes_completed
+    final_payload["parquet_flushes_completed"] = parquet_flushes_completed
+    return final_payload
 

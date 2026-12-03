@@ -14,6 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -31,6 +32,17 @@ from hl_quant import hl_testnet_risk as risk  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
+
+_REDACT_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+_REDACT_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+_REDACT_EVM40_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+
+
+def _redact_transfer_error(raw: str) -> str:
+    s = _REDACT_BOT_TOKEN_RE.sub("bot[REDACTED]", str(raw))
+    s = _REDACT_HEX64_RE.sub("0x[REDACTED_KEY]", s)
+    s = _REDACT_EVM40_RE.sub(lambda m: f"{m.group(0)[:6]}...{m.group(0)[-4:]}", s)
+    return s[:400]
 
 
 def _strip_dotenv_value(raw_val: str) -> str:
@@ -68,6 +80,13 @@ def _env_float(name: str, fallback: float) -> float:
         return val if math.isfinite(val) else fallback
     except ValueError:
         return fallback
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _default_paper_root() -> Path:
@@ -163,7 +182,7 @@ def main(
     ),
     allow_coins: str | None = typer.Option(
         None,
-        help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS or '*'; '*'/'ALL' uses 24h-vol + L2-depth liquidity whitelist)",
+        help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS or liquid stat_arb allowlist 'BTC,ETH,SOL,HYPE,ARB,OP,SUI,AVAX'; '*'/'ALL' opts out to dynamic liquidity whitelist)",
     ),
     blocked_coins: str | None = typer.Option(
         None,
@@ -271,6 +290,19 @@ def main(
         None,
         help="Optional per-coin stop-loss cooldown JSON path (defaults under audit_log/hwm_state dir in live mode)",
     ),
+    auto_transfer_spot_usdc: bool | None = typer.Option(
+        None,
+        "--auto-transfer-spot-usdc/--no-auto-transfer-spot-usdc",
+        help="Explicit opt-in Testnet-only Spot USDC -> Perps usdClassTransfer when perps equity < min floor (default: HL_TESTNET_AUTO_TRANSFER_SPOT_USDC=false)",
+    ),
+    min_perps_equity_usd: float | None = typer.Option(
+        None,
+        help="Minimum Perps equity USD before flagging spot_to_perp_transfer_needed (default: HL_TESTNET_MIN_PERPS_EQUITY_USD or 50.0)",
+    ),
+    spot_usdc_buffer_usd: float | None = typer.Option(
+        None,
+        help="Spot USDC buffer retained on opt-in Testnet Spot->Perps transfer (default: HL_TESTNET_SPOT_USDC_BUFFER_USD or 10.0)",
+    ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
     paper_root = _default_paper_root()
@@ -317,14 +349,40 @@ def main(
     )
     raw_allow = allow_coins if allow_coins is not None else os.getenv("HL_TESTNET_ALLOW_COINS", "")
     if not raw_allow.strip():
-        raw_allow = "*"
+        raw_allow = ",".join(ex.DEFAULT_TESTNET_LIQUID_ALLOWLIST)
     allow_set = {c.strip().upper() for c in raw_allow.split(",") if c.strip()}
     use_liquidity_whitelist = not allow_set or "*" in allow_set or "ALL" in allow_set
+    all_raw_target_coins = (
+        set(target_weights.keys())
+        | set(sp_component_weights.keys())
+        | set(sa_component_weights.keys())
+        | {c for pw in sa_pair_weights for c in pw}
+    )
+    allowlist_blocked: set[str] = (
+        {c for c in all_raw_target_coins if c.upper() not in allow_set}
+        if not use_liquidity_whitelist
+        else set()
+    )
     if not use_liquidity_whitelist:
         target_weights = {c: w for c, w in target_weights.items() if c.upper() in allow_set}
         if is_composite_sp_sa:
             sp_component_weights = {c: w for c, w in sp_component_weights.items() if c.upper() in allow_set}
             sa_component_weights = {c: w for c, w in sa_component_weights.items() if c.upper() in allow_set}
+    eff_auto_transfer_spot = (
+        bool(auto_transfer_spot_usdc)
+        if auto_transfer_spot_usdc is not None
+        else _env_flag("HL_TESTNET_AUTO_TRANSFER_SPOT_USDC", False)
+    )
+    eff_min_perps_eq = (
+        max(0.0, float(min_perps_equity_usd))
+        if min_perps_equity_usd is not None
+        else max(0.0, _env_float("HL_TESTNET_MIN_PERPS_EQUITY_USD", ex.DEFAULT_MIN_PERPS_EQUITY_USD))
+    )
+    eff_spot_buf = (
+        max(0.0, float(spot_usdc_buffer_usd))
+        if spot_usdc_buffer_usd is not None
+        else max(0.0, _env_float("HL_TESTNET_SPOT_USDC_BUFFER_USD", ex.DEFAULT_SPOT_USDC_BUFFER_USD))
+    )
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     priv_key = os.getenv("HL_TESTNET_PRIVATE_KEY", "").strip()
 
@@ -423,9 +481,17 @@ def main(
         max_coin_unrealized_loss_pct_equity=eff_coin_sl_pct,
         coin_stop_loss_cooldown_hours=eff_coin_sl_cooldown_h,
         max_post_trade_net_delta_pct=eff_net_delta_pct,
+        allowed_entry_coins=() if use_liquidity_whitelist else tuple(sorted(allow_set)),
         blocked_coins=eff_blocked_coins,
         block_settlement_alo_blackout=True,
         use_kappa_alo_offset=True,
+    )
+    adapter: ex.ExchangeAdapter | None = None
+    spot_transfer_result: dict[str, object] | None = None
+    eff_audit_log = (
+        audit_log
+        if audit_log is not None
+        else ((hwm_state.parent / "hl_testnet_audit.jsonl") if execute_testnet else None)
     )
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)
@@ -462,6 +528,11 @@ def main(
                 open_orders=[],
                 observed_at_ms=int(time.time() * 1000),
             )
+        collateral_diag = ex.diagnose_spot_to_perp_collateral(
+            account,
+            min_perps_equity_usd=eff_min_perps_eq,
+            spot_buffer_usd=eff_spot_buf,
+        )
         if max_active_coins is not None:
             eff_max_active_coins = max(0, int(max_active_coins))
         else:
@@ -496,7 +567,6 @@ def main(
             if c in meta
             and (allow_only_isolated or not meta[c].only_isolated)
             and c not in foreign_coin_set
-            and (use_liquidity_whitelist or c.upper() in allow_set)
         }
         coins_to_quote = sorted(
             set(valid_targets.keys())
@@ -528,7 +598,7 @@ def main(
             | set(sa_component_weights.keys())
             | sa_eligible_coins
         )
-        if targets is None and use_liquidity_whitelist and whitelist_coins:
+        if targets is None and whitelist_coins:
             liq_blocked = ex.liquidity_whitelist_blocked_coins(
                 whitelist_coins,
                 bbo,
@@ -542,11 +612,6 @@ def main(
                 liq_blocked |= whitelist_coins
         h6_blocked = _load_h6_stressed_coins(onchain_events_json)
         perp_eq = ex.effective_perp_equity_usd(account)
-        eff_audit_log = (
-            audit_log
-            if audit_log is not None
-            else ((hwm_state.parent / "hl_testnet_audit.jsonl") if execute_testnet else None)
-        )
         eff_data_root = eff_audit_log.parent if eff_audit_log is not None else None
         eff_sl_cooldowns_path = (
             stop_loss_cooldowns_path
@@ -584,7 +649,6 @@ def main(
                 if c in meta
                 and (allow_only_isolated or not meta[c].only_isolated)
                 and c not in foreign_coin_set
-                and (use_liquidity_whitelist or c.upper() in allow_set)
             }
             quote_scope_coins = active_sa_coins | set(sp_component_weights.keys())
             outage_coins = {
@@ -602,7 +666,7 @@ def main(
                 )
             )
             blocked_upper_sa = {str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()}
-            entry_blocked_sa = liq_blocked | h6_blocked
+            entry_blocked_sa = liq_blocked | h6_blocked | allowlist_blocked
 
             def _scale_valid_sa_pair(pair_w: dict[str, float]) -> dict[str, float] | None:
                 blocked_legs: list[str] = []
@@ -611,12 +675,11 @@ def main(
                         return None
                     if c in foreign_coin_set:
                         return None
-                    if not use_liquidity_whitelist and c.upper() not in allow_set:
-                        return None
                     if c.upper() in blocked_upper_sa:
                         return None
                     is_entry_blocked = (
                         c in entry_blocked_sa
+                        or (not use_liquidity_whitelist and c.upper() not in allow_set)
                         or (
                             c not in bbo
                             and (
@@ -911,13 +974,13 @@ def main(
             dropped_set = set(dropped_active_coins)
             sa_final_pairs = [pw for pw in sa_final_pairs if not any(c in dropped_set for c in pw)]
 
-    adapter: ex.ExchangeAdapter
-    if execute_testnet:
-        if not (priv_key and account_addr):
-            raise typer.BadParameter("HL_TESTNET_PRIVATE_KEY and HL_TESTNET_ACCOUNT_ADDRESS are required for --execute-testnet")
-        adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr)
-    else:
-        adapter = ex.DryRunAdapter()
+    if adapter is None:
+        if execute_testnet:
+            if not (priv_key and account_addr):
+                raise typer.BadParameter("HL_TESTNET_PRIVATE_KEY and HL_TESTNET_ACCOUNT_ADDRESS are required for --execute-testnet")
+            adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr)
+        else:
+            adapter = ex.DryRunAdapter()
     # Cap HWM ratcheting at oracle-adjusted equity so thin-book mark spikes cannot inflate HWM,
     # and never mutate persisted HWM or production audit log during dry-run executions.
     oracle_eq = risk.oracle_adjusted_equity_usd(account, asset_ctxs) if asset_ctxs else account.equity_usd
@@ -968,6 +1031,114 @@ def main(
                 ex.save_high_water_mark(
                     hwm_state, hwm, net_external_flow_usd=cur_net_flow, last_equity_usd=oracle_eq
                 )
+    if (
+        eff_auto_transfer_spot
+        and collateral_diag["spot_to_perp_transfer_needed"]
+        and float(collateral_diag["recommended_transfer_usd"]) > 0.0
+    ):
+        from hl_quant.hl_circuit_breaker import is_entries_halted
+
+        now_xfer_ms = int(time.time() * 1000)
+        cb_roots = tuple(
+            dict.fromkeys(
+                p
+                for p in (eff_audit_log.parent if eff_audit_log is not None else None, hwm_state.parent)
+                if p is not None
+            )
+        )
+        cb_halted = False
+        cb_reason = ""
+        for cb_root in cb_roots:
+            halted_i, reason_i = is_entries_halted(cb_root, now_ms=now_xfer_ms)
+            if halted_i:
+                cb_halted = True
+                cb_reason = str(reason_i or "halted")
+                break
+        eff_dd_eq_xfer = (
+            min(account.equity_usd, float(oracle_eq))
+            if (oracle_eq is not None and math.isfinite(oracle_eq))
+            else account.equity_usd
+        )
+        dd_pct_xfer = ex.drawdown_pct(eff_dd_eq_xfer, hwm)
+        dd_breached = bool(limits.max_drawdown_pct > 0 and dd_pct_xfer >= limits.max_drawdown_pct)
+        cap_loss_xfer = ex.capital_loss_pct(eff_dd_eq_xfer, capital_base)
+        cap_floor_breached = bool(
+            limits.max_capital_loss_pct > 0
+            and cap_loss_xfer is not None
+            and cap_loss_xfer >= limits.max_capital_loss_pct
+        )
+        transfer_block_reasons: list[str] = []
+        if cb_halted:
+            transfer_block_reasons.append(f"global_circuit_breaker:{cb_reason}")
+        if dd_breached:
+            transfer_block_reasons.append(f"drawdown_limit:{dd_pct_xfer:.2f}%>={limits.max_drawdown_pct:.2f}%")
+        if cap_floor_breached:
+            transfer_block_reasons.append(f"capital_floor:{cap_loss_xfer:.2f}%>={limits.max_capital_loss_pct:.2f}%")
+        if transfer_block_reasons:
+            spot_transfer_result = {
+                "mode": "testnet_live" if execute_testnet else "dry_run",
+                "action": "usdClassTransfer",
+                "to_perp": True,
+                "testnet_url": ex.TESTNET_API_URL,
+                "amount_usd": 0.0,
+                "available_spot_usdc_usd": float(collateral_diag["available_spot_usdc_usd"]),
+                "spot_buffer_usd": eff_spot_buf,
+                "status": "blocked_by_risk_gate",
+                "transferred": False,
+                "blocked_reasons": transfer_block_reasons,
+            }
+        else:
+            try:
+                spot_transfer_result = adapter.transfer_spot_usdc_to_perps(
+                    float(collateral_diag["recommended_transfer_usd"]),
+                    available_spot_usdc_usd=float(collateral_diag["available_spot_usdc_usd"]),
+                    spot_buffer_usd=eff_spot_buf,
+                )
+            except Exception as exc:  # noqa: BLE001 - never abort protective cancels/reduce-only unwinds
+                spot_transfer_result = {
+                    "mode": "testnet_live" if execute_testnet else "dry_run",
+                    "action": "usdClassTransfer",
+                    "to_perp": True,
+                    "testnet_url": ex.TESTNET_API_URL,
+                    "amount_usd": 0.0,
+                    "available_spot_usdc_usd": float(collateral_diag["available_spot_usdc_usd"]),
+                    "spot_buffer_usd": eff_spot_buf,
+                    "status": "error",
+                    "transferred": False,
+                    "error": _redact_transfer_error(f"{type(exc).__name__}: {exc}"),
+                }
+        if eff_audit_log is not None and execute_testnet:
+            # Write transfer records to a dedicated sibling log so hl_testnet_audit.jsonl remains
+            # strictly cycle-schema records for reanchor_hwm_after_flatten and Prometheus tails.
+            transfer_audit_path = eff_audit_log.with_name("hl_testnet_transfers.jsonl")
+            try:
+                transfer_audit_path.parent.mkdir(parents=True, exist_ok=True)
+                audit_rec = {
+                    "ts_ms": now_xfer_ms,
+                    "event": "spot_to_perp_collateral_transfer",
+                    "testnet_url": ex.TESTNET_API_URL,
+                    "collateral_before": collateral_diag,
+                    **spot_transfer_result,
+                }
+                with transfer_audit_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(audit_rec, default=str) + "\n")
+            except OSError:
+                pass
+        if execute_testnet and account_addr and spot_transfer_result.get("transferred"):
+            try:
+                with httpx.Client(timeout=15.0) as xfer_client:
+                    account = ex.fetch_testnet_account(xfer_client, account_addr)
+                collateral_diag = ex.diagnose_spot_to_perp_collateral(
+                    account,
+                    min_perps_equity_usd=eff_min_perps_eq,
+                    spot_buffer_usd=eff_spot_buf,
+                )
+                perp_eq = ex.effective_perp_equity_usd(account)
+                oracle_eq = risk.oracle_adjusted_equity_usd(account, asset_ctxs) if asset_ctxs else account.equity_usd
+            except Exception as exc:  # noqa: BLE001 - continue cleanly to rebalance/unwind with existing snapshot
+                spot_transfer_result["account_refresh_error"] = _redact_transfer_error(
+                    f"{type(exc).__name__}: {exc}"
+                )
     exec_kwargs: dict[str, object] = {}
     if stop_loss_cooldowns_path is not None:
         exec_kwargs["stop_loss_cooldowns_path"] = eff_sl_cooldowns_path
@@ -990,7 +1161,7 @@ def main(
         oracle_equity_usd=oracle_eq,
         capital_base_usd=capital_base,
         book_depth_usd=book_depth_usd,
-        blocked_entry_coins=h6_blocked | liq_blocked,
+        blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
         asset_ctxs=asset_ctxs,
         pair_groups=sa_final_pairs if uses_stat_arb else None,
         **exec_kwargs,
@@ -1074,6 +1245,11 @@ def main(
                 "mode": "testnet_live" if execute_testnet else "testnet_dry_run",
                 "testnet_url": ex.TESTNET_API_URL,
                 "equity_usd": account.equity_usd,
+                "perps_equity_usd": collateral_diag["perps_equity_usd"],
+                "available_spot_usdc_usd": collateral_diag["available_spot_usdc_usd"],
+                "spot_to_perp_transfer_needed": collateral_diag["spot_to_perp_transfer_needed"],
+                "collateral_diagnostics": collateral_diag,
+                "spot_transfer": spot_transfer_result,
                 "valid_target_coins": len(valid_targets),
                 "capped_active_coins_dropped": dropped_active_coins,
                 "filtered_isolated_coins": filtered_isolated,

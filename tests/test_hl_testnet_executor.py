@@ -204,7 +204,7 @@ def test_only_isolated_coins_are_skipped_for_entry_and_unwound_if_held():
         "BTC": ex.AssetSpec("BTC", sz_decimals=5, max_leverage=40, only_isolated=False),
         "ZRO": ex.AssetSpec("ZRO", sz_decimals=1, max_leverage=10, only_isolated=True, margin_mode="strictIsolated"),
     }
-    bbo = {"BTC": (60_000.0, 60_002.0, now), "ZRO": (1.07, 1.08, now)}
+    bbo = {"BTC": (60_000.0, 60_002.0, now), "ZRO": (1.070, 1.071, now)}
     # Account currently holds 20 ZRO (~$21.5) in isolated:10 and target still asks for ZRO=+0.10
     acct = ex.AccountSnapshot(
         equity_usd=1_000.0,
@@ -301,7 +301,7 @@ def test_filter_unquoted_targets_skips_thin_testnet_books_and_fails_closed_on_ou
         "BTC": (60_000.0, 60_002.0, now),
         "ETH": (2_500.0, 2_501.0, now),
         "SOL": (100.0, 100.1, now),
-        "INIT": (0.12, 0.121, now),
+        "INIT": (0.1200, 0.1201, now),
     }
     filtered, skipped = ex.filter_unquoted_targets(raw_targets, bbo, max_missing_fraction=0.35)
     assert skipped == ["JUP", "PONS"]

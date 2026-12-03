@@ -142,6 +142,7 @@ def build_risk_snapshot(
     target_weights: dict[str, float] | None = None,
     foreign_coins: set[str] | None = None,
     min_orphan_alert_usd: float = 10.0,
+    min_perps_equity_usd: float = ex.DEFAULT_MIN_PERPS_EQUITY_USD,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Pure function: combine an account snapshot, HWM, asset contexts and book sides into a risk record.
@@ -268,10 +269,16 @@ def build_risk_snapshot(
     eq_pos = equity if math.isfinite(equity) and equity > 0 else 0.0
     perp_eq_raw = ex.effective_perp_equity_usd(account)
     perp_eq_pos = perp_eq_raw if math.isfinite(perp_eq_raw) and perp_eq_raw > 0 else eq_pos
+    collateral_diag = ex.diagnose_spot_to_perp_collateral(account, min_perps_equity_usd=min_perps_equity_usd)
     gap = upnl_mark - upnl_oracle
     return {
         "observed_at_ms": int(now_ms if now_ms is not None else time.time() * 1000),
         "equity_usd": round(equity, 6),
+        "perps_equity_usd": collateral_diag["perps_equity_usd"],
+        "spot_usdc_usd": collateral_diag["spot_usdc_usd"],
+        "available_spot_usdc_usd": collateral_diag["available_spot_usdc_usd"],
+        "spot_to_perp_transfer_needed": collateral_diag["spot_to_perp_transfer_needed"],
+        "recommended_spot_to_perp_transfer_usd": collateral_diag["recommended_transfer_usd"],
         "oracle_adjusted_equity_usd": round(oracle_eq, 6) if math.isfinite(oracle_eq) else round(equity, 6),
         "free_margin_usd": round(float(account.free_margin_usd), 6),
         "high_water_mark_usd": round(hwm, 6),

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from pathlib import Path
@@ -156,30 +157,10 @@ def warm_up_tkan_micro_burst(
     before ``run_mm_paper_queue_tick`` evaluates live quotes.
     """
     out_dir = data_root / out_subdir
-    tkan_map: dict[str, tkan.TemporalKANSplineForecaster] = {}
-    tkan_warmup_map: dict[str, list[tuple[float, float]]] = {}
-    for tm_path in (data_root / "hl_mm_calibration" / "tkan_models.json", out_dir / "tkan_models.json"):
-        if tm_path.is_file():
-            try:
-                loaded = json.loads(tm_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    for tm_coin, payload in loaded.items():
-                        if tm_coin in coins and tm_coin not in tkan_map and isinstance(payload, dict):
-                            fc = tkan.TemporalKANSplineForecaster.from_dict(payload)
-                            if fc.is_fitted:
-                                tkan_map[str(tm_coin)] = fc
-                                raw_wp = payload.get("warmup_ic_pairs")
-                                if isinstance(raw_wp, list):
-                                    wp_list: list[tuple[float, float]] = []
-                                    for item in raw_wp:
-                                        if isinstance(item, (list, tuple)) and len(item) == 2:
-                                            p_f, r_f = float(item[0]), float(item[1])
-                                            if math.isfinite(p_f) and math.isfinite(r_f):
-                                                wp_list.append((p_f, r_f))
-                                    if wp_list:
-                                        tkan_warmup_map[str(tm_coin)] = wp_list
-            except Exception:
-                continue
+    tkan_map, tkan_warmup_map = tkan.load_tkan_models(
+        (data_root / "hl_mm_calibration" / "tkan_models.json", out_dir / "tkan_models.json"),
+        coins=coins,
+    )
     if not tkan_map or steps < 2:
         return 0
 
@@ -193,6 +174,7 @@ def warm_up_tkan_micro_burst(
         except Exception:
             prev_doc = {}
     summaries = dict(prev_doc.get("summaries") or {})
+    persisted_monitors = tkan.load_alpha_decay_monitors(out_dir / "tkan_monitor_state.json")
     engines: dict[str, tkan.OnlineTKANEngine] = {}
     for coin, fc in tkan_map.items():
         eng = tkan.OnlineTKANEngine(fc)
@@ -202,6 +184,9 @@ def warm_up_tkan_micro_burst(
                 eng.load_state_dict(prev_state)
             except Exception:
                 pass
+        if coin in persisted_monitors and len(persisted_monitors[coin]._pairs) > len(eng.monitor._pairs):
+            eng.monitor = persisted_monitors[coin]
+            eng._last_decay_snap = eng.monitor.snapshot()
         warmup_pairs = tkan_warmup_map.get(coin)
         if warmup_pairs and len(eng.monitor._pairs) < eng.monitor.min_samples:
             for p_val, r_val in warmup_pairs:
@@ -271,6 +256,15 @@ def warm_up_tkan_micro_burst(
     tmp_path = out_dir / "summary.json.tmp"
     tmp_path.write_text(json.dumps(prev_doc, indent=2), encoding="utf-8")
     tmp_path.replace(summary_path)
+    tkan.save_alpha_decay_monitors_atomic(
+        out_dir / "tkan_monitor_state.json",
+        {c: eng.monitor for c, eng in engines.items() if eng._last_tick_ms > 0},
+    )
+    tkan.save_tkan_models_atomic(
+        out_dir / "tkan_models.json",
+        tkan_map,
+        warmup_pairs_by_coin=tkan_warmup_map,
+    )
     return updated
 
 
@@ -337,6 +331,18 @@ def main(
         envvar="HL_MM_HIP3_GROWTH_MODE",
         help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier for HIP-3 markets (native HyperCore perps use Tier-0 1.5 bps)",
     ),
+    maker_fee_bps: float = typer.Option(
+        1.5,
+        "--maker-fee-bps",
+        envvar="HL_MM_MAKER_FEE_BPS",
+        help="Standard HyperCore maker fee tier in bps (set <= 0.0 for zero/rebate VIP tiers to allow standard perps)",
+    ),
+    hip3_growth_only: bool | None = typer.Option(
+        None,
+        "--hip3-growth-only/--allow-standard-hypercore",
+        envvar="HL_MM_HIP3_GROWTH_ONLY",
+        help="Restrict quoting strictly to HIP-3 Growth Mode (0.30 bps) unless standard maker_fee_bps <= 0.0",
+    ),
     min_book_spread_bps: float = typer.Option(
         2.5,
         "--min-book-spread-bps",
@@ -356,18 +362,46 @@ def main(
         help="Maximum calibration.json age in hours before marking calibration_stale",
     ),
     refresh_cycles: int = typer.Option(
-        1,
+        4,
         "--refresh-cycles",
         min=1,
         envvar="HL_MM_REFRESH_CYCLES",
-        help="Number of quote-refresh cycles per invocation (>1 enables continuous sub-2s quoting)",
+        help="Number of sub-second quote-refresh cycles per invocation (default: 4 @ 0.35s)",
     ),
     refresh_interval_sec: float = typer.Option(
-        1.5,
+        0.35,
         "--refresh-interval-sec",
-        min=0.1,
+        min=0.05,
         envvar="HL_MM_REFRESH_INTERVAL_SEC",
-        help="Sleep interval in seconds between continuous quote-refresh cycles",
+        help="Sleep interval in seconds between sub-second quote-refresh cycles (default: 0.35s = 350ms)",
+    ),
+    persistent_ws: bool = typer.Option(
+        False,
+        "--persistent-ws/--no-persistent-ws",
+        envvar="HL_MM_PERSISTENT_WS",
+        help="Run persistent read-only WebSocket sub-second paper MM loop with CrossVenueLeadLagGuard and periodic atomic flushes",
+    ),
+    ws_duration_sec: float = typer.Option(
+        60.0,
+        "--ws-duration-sec",
+        min=0.0,
+        envvar="HL_MM_WS_DURATION_SEC",
+        help="Duration in seconds for --persistent-ws mode (0 = run continuously until terminated)",
+    ),
+    quote_refresh_ms: float = typer.Option(
+        350.0,
+        "--quote-refresh-ms",
+        min=50.0,
+        max=500.0,
+        envvar="HL_MM_QUOTE_REFRESH_MS",
+        help="Target sub-second quote refresh cadence in milliseconds (50..500 ms)",
+    ),
+    state_flush_sec: float = typer.Option(
+        5.0,
+        "--state-flush-sec",
+        min=0.5,
+        envvar="HL_MM_STATE_FLUSH_SEC",
+        help="Atomic state flush interval in seconds for --persistent-ws mode",
     ),
 ) -> None:
     raw_coins = coins.strip()
@@ -375,9 +409,19 @@ def main(
         raise typer.BadParameter("coins must be non-empty")
     is_auto = raw_coins.upper() == "AUTO"
     eff_min_spread = max(0.0, float(min_book_spread_bps))
+    eff_maker_fee = float(maker_fee_bps)
     eff_exclude_majors = is_auto if exclude_compressed_majors is None else bool(exclude_compressed_majors)
+    eff_hip3_only = (
+        bool(hip3_growth_mode and eff_maker_fee > 0.0)
+        if hip3_growth_only is None
+        else bool(hip3_growth_only)
+    )
+    eff_refresh_ms = max(50.0, min(500.0, float(quote_refresh_ms)))
     params = mm.ASParams(
+        maker_fee_bps=eff_maker_fee,
         hip3_growth_mode=hip3_growth_mode,
+        hip3_growth_only=eff_hip3_only,
+        quote_refresh_ms=eff_refresh_ms,
         min_book_spread_bps=eff_min_spread,
         exclude_compressed_majors=eff_exclude_majors,
         max_quoting_half_spread_bps=8.0,
@@ -389,7 +433,7 @@ def main(
     liq_biases = load_liq_cascade_biases(data_root)
     with httpx.Client(timeout=15.0) as client:
         if is_auto:
-            if hip3_growth_mode:
+            if hip3_growth_mode and eff_maker_fee > 0.0:
                 coin_tuple = mm.discover_mm_target_coins(
                     client,
                     include_hip3_growth=True,
@@ -406,31 +450,58 @@ def main(
         cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
         hip3_mids = fetch_hip3_lead_reference_mids(client, coins=coin_tuple)
         merged_lead_mids = {**hip3_mids, **cex_mids}
-        warm_up_tkan_micro_burst(
-            data_root,
-            client,
-            coins=coin_tuple,
-            out_subdir=out_subdir,
-        )
-        cycles = max(1, int(refresh_cycles))
-        interval_s = max(0.1, float(refresh_interval_sec))
-        res: dict = {}
-        for cycle_idx in range(cycles):
-            if cycle_idx > 0:
-                time.sleep(interval_s)
-                cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
-                hip3_mids = fetch_hip3_lead_reference_mids(client, coins=coin_tuple)
-                merged_lead_mids = {**hip3_mids, **cex_mids}
-            res = mm.run_mm_paper_queue_tick(
+        if persistent_ws:
+            guard = mm.CrossVenueLeadLagGuard(pull_threshold_bps=params.lead_pull_bps)
+            now_ms = int(time.time() * 1000)
+            for ref_c, ref_px in merged_lead_mids.items():
+                guard.update_reference(ref_c, now_ms, ref_px)
+            res = asyncio.run(
+                mm.run_mm_paper_ws_loop(
+                    data_root,
+                    coins=coin_tuple,
+                    params=params,
+                    out_subdir=out_subdir,
+                    duration_sec=ws_duration_sec,
+                    quote_refresh_ms=eff_refresh_ms,
+                    state_flush_sec=state_flush_sec,
+                    cex_mids=merged_lead_mids or None,
+                    lead_lag_guard=guard,
+                    liq_cascade_biases=liq_biases or None,
+                    max_calibration_age_hours=max_calibration_age_hours,
+                )
+            )
+        else:
+            warm_up_tkan_micro_burst(
                 data_root,
-                client=client,
+                client,
                 coins=coin_tuple,
                 out_subdir=out_subdir,
-                params=params,
-                cex_mids=merged_lead_mids or None,
-                liq_cascade_biases=liq_biases or None,
-                max_calibration_age_hours=max_calibration_age_hours,
             )
+            cycles = max(1, int(refresh_cycles))
+            interval_s = max(0.05, float(refresh_interval_sec))
+            burst_refresh_ms = min(500.0, max(50.0, interval_s * 1000.0))
+            last_ref_fetch_mono = time.monotonic()
+            res = {}
+            for cycle_idx in range(cycles):
+                if cycle_idx > 0:
+                    time.sleep(interval_s)
+                    now_mono = time.monotonic()
+                    if now_mono - last_ref_fetch_mono >= 2.0:
+                        cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
+                        hip3_mids = fetch_hip3_lead_reference_mids(client, coins=coin_tuple)
+                        merged_lead_mids = {**hip3_mids, **cex_mids}
+                        last_ref_fetch_mono = now_mono
+                res = mm.run_mm_paper_queue_tick(
+                    data_root,
+                    client=client,
+                    coins=coin_tuple,
+                    out_subdir=out_subdir,
+                    params=params,
+                    cex_mids=merged_lead_mids or None,
+                    liq_cascade_biases=liq_biases or None,
+                    max_calibration_age_hours=max_calibration_age_hours,
+                    quote_refresh_ms=burst_refresh_ms,
+                )
     typer.echo(json.dumps({"equity_usd": res.get("equity_usd"), "coins": len(res.get("summaries") or {})}))
 
 

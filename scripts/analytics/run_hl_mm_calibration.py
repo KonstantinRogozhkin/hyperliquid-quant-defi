@@ -127,7 +127,11 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
         return None
     warmup_pairs: list[list[float]] = []
     n_valid = len(valid_idx)
-    ho_count = max(1, min(50, int(np.ceil(0.20 * n_valid))))
+    if n_valid >= 30:
+        ho_count = min(50, max(20, int(np.ceil(0.25 * n_valid))))
+        ho_count = min(ho_count, n_valid - 10)
+    else:
+        ho_count = max(1, min(50, int(np.ceil(0.20 * n_valid))))
     split = n_valid - ho_count
     if split >= 10:
         fc_ho = tkan.TemporalKANSplineForecaster(n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0)
@@ -161,13 +165,115 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp.replace(path)
 
 
+def load_active_paper_mm_coins(
+    capture_dir: Path,
+    *,
+    hip3_growth_mode: bool = True,
+) -> list[str]:
+    """Read active non-dropped coins from ``hl_mm_paper_queue/summary.json`` for calibration sync."""
+    candidates = (
+        capture_dir.parent / "hl_mm_paper_queue" / "summary.json",
+        capture_dir.parent / "hl_mm_testnet" / "summary.json",
+    )
+    active: list[str] = []
+    seen: set[str] = set()
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        summaries = doc.get("summaries") if isinstance(doc, dict) else None
+        if not isinstance(summaries, dict):
+            continue
+        for coin_k, c_sum in summaries.items():
+            if not isinstance(c_sum, dict):
+                continue
+            coin = str(c_sum.get("coin") or coin_k).strip()
+            if not coin or coin in seen:
+                continue
+            halt_reason = str(c_sum.get("halt_reason") or "").strip()
+            if halt_reason == "dropped_from_universe_unwind" or halt_reason.startswith("non_hip3_growth_fee_excluded:"):
+                continue
+            if hip3_growth_mode and not mm.is_hip3_growth_market(coin):
+                continue
+            seen.add(coin)
+            active.append(coin)
+        if active:
+            break
+    return active
+
+
+def resolve_calibration_coins(
+    raw_coins: str,
+    *,
+    capture_dir: Path,
+    hip3_growth_mode: bool = True,
+    sync_paper_universe: bool = True,
+    max_coins: int = 16,
+) -> list[str]:
+    """Resolve calibration coins synced to active HIP-3 Growth Mode markets (never wasted on dropped majors)."""
+    cleaned = raw_coins.strip()
+    if not cleaned:
+        raise typer.BadParameter("coins must be non-empty")
+
+    active_paper = load_active_paper_mm_coins(capture_dir, hip3_growth_mode=hip3_growth_mode) if sync_paper_universe else []
+    parsed = [c.strip() for c in cleaned.split(",") if c.strip()]
+    legacy_majors = {c.upper() for c in mm._DEFAULT_COMPRESSED_MAJORS}
+    is_legacy_majors_only = bool(
+        hip3_growth_mode
+        and sync_paper_universe
+        and parsed
+        and all(c.upper() in legacy_majors for c in parsed)
+    )
+
+    if cleaned.upper() == "AUTO" or is_legacy_majors_only:
+        discovered: list[str] = []
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                if hip3_growth_mode:
+                    discovered = list(
+                        mm.discover_mm_target_coins(
+                            client,
+                            include_hip3_growth=True,
+                            include_mid_liq_alts=False,
+                            min_book_spread_bps=2.5,
+                            hip3_min_book_spread_bps=2.5,
+                        )
+                    )
+                else:
+                    discovered = list(mm.discover_mm_target_coins(client))
+        except Exception:
+            if hip3_growth_mode:
+                discovered = [
+                    c
+                    for c in mm.DEFAULT_MM_RETARGET_COINS
+                    if mm.is_hip3_growth_market(c)
+                    and c.split(":", 1)[-1].upper() not in mm._DEFAULT_COMPRESSED_HIP3_INDICES
+                ]
+            else:
+                discovered = list(mm.DEFAULT_MM_RETARGET_COINS)
+        merged: list[str] = []
+        seen: set[str] = set()
+        for c in (*active_paper, *discovered):
+            if hip3_growth_mode and not mm.is_hip3_growth_market(c):
+                continue
+            if c not in seen:
+                seen.add(c)
+                merged.append(c)
+        return merged[: max(1, int(max_coins))]
+
+    return parsed
+
+
 @app.command()
 def main(
     coins: str = typer.Option(
         "AUTO",
         "--coins",
         envvar="HL_MM_CALIBRATION_COINS",
-        help="Comma-separated coins to record & calibrate (or 'AUTO' for HIP-3 Growth Mode + mid-liq alt discovery)",
+        help="Comma-separated coins to record & calibrate (or 'AUTO' for active HIP-3 Growth Mode discovery + paper queue sync)",
     ),
     duration_sec: float = typer.Option(60.0, help="Seconds of live WebSocket L2 + trades to capture"),
     ws_network: str = typer.Option("mainnet", help="Public read-only WS source: 'mainnet' (deeper flow) or 'testnet'"),
@@ -187,29 +293,19 @@ def main(
         envvar="HL_MM_HIP3_GROWTH_MODE",
         help="Use HIP-3 Growth Mode 0.30 bps maker fee tier on HIP-3 markets instead of Tier-0 1.5 bps",
     ),
+    sync_paper_universe: bool = typer.Option(
+        True,
+        "--sync-paper-universe/--no-sync-paper-universe",
+        envvar="HL_MM_CALIBRATION_SYNC_PAPER_UNIVERSE",
+        help="Sync calibration coins with active HIP-3 Growth Mode coins in hl_mm_paper_queue/summary.json and skip dropped majors",
+    ),
 ) -> None:
-    raw_coins = coins.strip()
-    if not raw_coins:
-        raise typer.BadParameter("coins must be non-empty")
-    if raw_coins.upper() == "AUTO":
-        try:
-            with httpx.Client(timeout=10.0) as client:
-                if hip3_growth_mode:
-                    coin_list = list(
-                        mm.discover_mm_target_coins(
-                            client,
-                            include_hip3_growth=True,
-                            include_mid_liq_alts=False,
-                            min_book_spread_bps=2.5,
-                            hip3_min_book_spread_bps=2.5,
-                        )
-                    )
-                else:
-                    coin_list = list(mm.discover_mm_target_coins(client))
-        except Exception:
-            coin_list = list(mm.DEFAULT_MM_RETARGET_COINS)
-    else:
-        coin_list = [c.strip() for c in raw_coins.split(",") if c.strip()]
+    coin_list = resolve_calibration_coins(
+        coins,
+        capture_dir=capture_dir,
+        hip3_growth_mode=hip3_growth_mode,
+        sync_paper_universe=sync_paper_universe,
+    )
     if not coin_list:
         raise typer.BadParameter("coins must be non-empty")
 
@@ -272,6 +368,7 @@ def main(
             window_sec=window_sec,
             adverse_horizon_sec=eff_adv_horizon,
             maker_fee_bps=coin_maker_fee_bps,
+            is_growth_mode=coin_hip3_growth,
         )
         cal_dict = cal.to_dict()
         online_c = online_summaries.get(coin) if isinstance(online_summaries.get(coin), dict) else None

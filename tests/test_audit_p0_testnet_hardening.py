@@ -37,7 +37,8 @@ def _meta() -> dict[str, ex.AssetSpec]:
 def test_risk_limits_defaults_backward_compatible_and_blocked_coins() -> None:
     limits = ex.RiskLimits()
     assert limits.max_entry_oracle_dev_pct == 1.0
-    assert limits.max_entry_spread_bps == 0.0
+    assert limits.max_entry_spread_bps == ex.DEFAULT_TESTNET_MAX_ENTRY_SPREAD_BPS == 15.0
+    assert limits.min_entry_top5_depth_usd == ex.DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD == 5_000.0
     assert limits.blocked_coins == ()
 
 
