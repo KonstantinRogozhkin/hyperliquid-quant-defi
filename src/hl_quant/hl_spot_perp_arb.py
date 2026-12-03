@@ -3699,6 +3699,9 @@ def run_spot_perp_paper_tick(
                 }
             ],
         )
+        from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
         _append_parquet(trades_path, trade_rows)
         _write_json_atomic(state_path, state)
 

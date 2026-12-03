@@ -26,6 +26,11 @@ from fastapi.responses import PlainTextResponse
 import pandas as pd
 from pydantic import BaseModel
 
+from hl_quant.api.schemas import (
+    DoctorDiagnosticsResponse,
+    MmDiagnosticsResponse,
+    ReconciliationBridgeResponse,
+)
 from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload, is_dry_run_audit_rec
 from hl_quant.hl_diagnostics_doctor import (
     build_doctor_diagnostics_payload,
@@ -232,6 +237,9 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_boros_paper/trades.parquet",
     "hl_micro_alpha_paper/ticks.parquet",
     "hl_micro_alpha_paper/trades.parquet",
+    "hl_mm_calibration/tkan_models.json",
+    "deploy_epoch.json",
+    "hl_counterfactual/latest.json",
 )
 
 
@@ -1040,7 +1048,7 @@ def create_app(
 
         return _cached_subroute(f"autopilot_attribution:{w_clean}:{e_clean or ''}", _build)
 
-    @app.get("/api/v1/diagnostics/doctor")
+    @app.get("/api/v1/diagnostics/doctor", response_model=DoctorDiagnosticsResponse)
     def diagnostics_doctor(
         response: Response,
         window: str = "24h",
@@ -1063,7 +1071,7 @@ def create_app(
 
         return _cached_subroute(f"doctor:{w_clean}:{e_clean or ''}", _build)
 
-    @app.get("/api/v1/live/reconciliation-bridge")
+    @app.get("/api/v1/live/reconciliation-bridge", response_model=ReconciliationBridgeResponse)
     def live_reconciliation_bridge(
         response: Response,
         window: str = "7d",
@@ -1083,7 +1091,7 @@ def create_app(
             ),
         )
 
-    @app.get("/api/v1/mm/diagnostics")
+    @app.get("/api/v1/mm/diagnostics", response_model=MmDiagnosticsResponse)
     def mm_diagnostics(response: Response) -> dict[str, Any]:
         _no_store(response)
         return _cached_subroute(

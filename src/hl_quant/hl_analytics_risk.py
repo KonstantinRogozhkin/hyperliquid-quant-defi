@@ -2509,15 +2509,22 @@ def compute_strategy_readiness_and_capacity(
             payback_formula = "cum_funding_over_costs"
             if sid == "boros_paper":
                 carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_mtm_usd"))
+                total_gross = carry
             elif sid == "micro_alpha_paper":
                 carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_bounce_pnl_usd"))
+                total_gross = carry
             else:
                 carry = (
                     _f(st.get("cum_funding_usd"))
                     + _f(st.get("cum_hlp_yield_usd"))
                     + _f(st.get("cum_collateral_yield_usd"))
                 )
-            total_gross = carry + _f(st.get("cum_pair_pnl_usd")) + _f(st.get("cum_bounce_pnl_usd")) + _f(st.get("cum_mtm_usd"))
+                total_gross = (
+                    carry
+                    + _f(st.get("cum_pair_pnl_usd"))
+                    + _f(st.get("cum_bounce_pnl_usd"))
+                    + _f(st.get("cum_mtm_usd"))
+                )
             costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
             if cost_yield_ratio is None and costs > 0.0:
                 cost_yield_ratio = costs / carry if carry > 0.0 else 2.0
@@ -2824,27 +2831,81 @@ def _compute_metrics_by_window(
     row: dict[str, Any],
     curve: dict[str, Any] | None,
     cutoff_ms: int,
+    *,
+    intraday: tuple[list[str], list[float]] | None = None,
 ) -> dict[str, Any]:
     net_rets = row.get("net_returns") if isinstance(row.get("net_returns"), dict) else {}
+
+    def _parse_series(raw_dates: list[Any], raw_shares: list[Any]) -> tuple[list[datetime], list[float]]:
+        dts: list[datetime] = []
+        vals: list[float] = []
+        for dt_s, sh in zip(raw_dates, raw_shares, strict=False):
+            dt = _to_utc_dt(str(dt_s))
+            val = _f(sh, float("nan"))
+            if dt is not None and math.isfinite(val) and val > 0.0:
+                dts.append(dt)
+                vals.append(val)
+        return dts, vals
+
+    intra_dts: list[datetime] = []
+    intra_vals: list[float] = []
+    if intraday is not None:
+        intra_dts, intra_vals = _parse_series(intraday[0], intraday[1])
+
+    curve_dts: list[datetime] = []
+    curve_vals: list[float] = []
+    if isinstance(curve, dict):
+        c_dates = curve.get("dates") or []
+        c_shares = curve.get("net_shares") or curve.get("gross_shares") or []
+        if c_dates and len(c_dates) == len(c_shares):
+            curve_dts, curve_vals = _parse_series(c_dates, c_shares)
+
+    # 24h return: compute from intraday observations first, falling back to daily curve closes
+    ret_24h: float | None = net_rets.get("24h", net_rets.get("1d"))
+    if ret_24h is None:
+        if len(intra_dts) >= 2:
+            r24, _ = _window_return(intra_dts, intra_vals, days_back=1)
+            if r24 is not None:
+                ret_24h = round(r24, 4)
+        if ret_24h is None and len(curve_dts) >= 2:
+            r24_c, _ = _window_return(curve_dts, curve_vals, days_back=1)
+            if r24_c is not None:
+                ret_24h = round(r24_c, 4)
+
+    # since_deploy return: prefer exact intraday timestamp cutoff when available, else daily curve
     since_deploy_ret: float | None = net_rets.get("all_time")
-    if cutoff_ms > 0 and isinstance(curve, dict):
-        dates = curve.get("dates") or []
-        shares = curve.get("net_shares") or curve.get("gross_shares") or []
-        if dates and len(dates) == len(shares):
-            cutoff_day = datetime.fromtimestamp(cutoff_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
-            sliced = [
-                float(sh)
-                for dt, sh in zip(dates, shares)
-                if str(dt)[:10] >= cutoff_day and sh is not None and math.isfinite(_f(sh, float("nan")))
-            ]
-            if len(sliced) >= 2 and sliced[0] > 0.0:
-                since_deploy_ret = round(((sliced[-1] / sliced[0]) - 1.0) * 100.0, 4)
-            elif len(sliced) == 1:
+    if cutoff_ms > 0:
+        since_deploy_ret = None
+        if intra_dts:
+            pts = [(int(dt.timestamp() * 1000.0), v) for dt, v in zip(intra_dts, intra_vals, strict=False)]
+            before_or_at = [v for ts, v in pts if ts <= cutoff_ms]
+            after_or_at = [v for ts, v in pts if ts >= cutoff_ms]
+            if before_or_at and after_or_at:
+                anchor = before_or_at[-1]
+                since_deploy_ret = round(((after_or_at[-1] / anchor) - 1.0) * 100.0, 4) if anchor > 0.0 else None
+            elif len(after_or_at) >= 2 and after_or_at[0] > 0.0:
+                since_deploy_ret = round(((after_or_at[-1] / after_or_at[0]) - 1.0) * 100.0, 4)
+            elif len(after_or_at) == 1:
                 since_deploy_ret = 0.0
+        elif isinstance(curve, dict):
+            dates = curve.get("dates") or []
+            shares = curve.get("net_shares") or curve.get("gross_shares") or []
+            if dates and len(dates) == len(shares):
+                cutoff_day = datetime.fromtimestamp(cutoff_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                sliced = [
+                    float(sh)
+                    for dt, sh in zip(dates, shares, strict=False)
+                    if str(dt)[:10] >= cutoff_day and sh is not None and math.isfinite(_f(sh, float("nan")))
+                ]
+                if len(sliced) >= 2 and sliced[0] > 0.0:
+                    since_deploy_ret = round(((sliced[-1] / sliced[0]) - 1.0) * 100.0, 4)
+                elif len(sliced) == 1:
+                    since_deploy_ret = 0.0
+
     return {
         "itd": {"return_pct": net_rets.get("all_time")},
         "7d": {"return_pct": net_rets.get("7d")},
-        "24h": {"return_pct": net_rets.get("24h", net_rets.get("1d"))},
+        "24h": {"return_pct": ret_24h},
         "since_deploy": {"return_pct": since_deploy_ret},
     }
 
@@ -2984,6 +3045,7 @@ def build_desk_analytics_payload(
 
     leaderboard: list[dict[str, Any]] = []
     curves: dict[str, dict[str, Any]] = {}
+    intraday_map: dict[str, tuple[list[str], list[float]]] = {}
     corr_inputs: dict[str, pd.Series] = {}
     ols_strat_inputs: dict[str, tuple[str, pd.Series]] = {}
     parquet_cache: dict[Path, pd.DataFrame] = {}
@@ -3047,9 +3109,13 @@ def build_desk_analytics_payload(
         )
         row["is_experimental"] = bool(spec["id"] in eff_exp_ids)
         leaderboard.append(row)
+        if intra_dates and (intra_n or intra_g):
+            intraday_map[spec["id"]] = (list(intra_dates), list(intra_n or intra_g))
         curve_dates, curve_g, curve_n = _with_inception_anchor(dates, gross_s, net_s)
         curves[spec["id"]] = {
             "id": spec["id"],
+            "strategy_id": canonical_strategy_id(spec["id"]),
+            "mode": strategy_mode(spec["id"]),
             "name": spec["name"],
             "category": spec["category"],
             "is_benchmark": False,
@@ -3130,9 +3196,13 @@ def build_desk_analytics_payload(
             tn_row["max_dd_net_pct"] = eff_tn_max_dd
         tn_row["is_experimental"] = True
         leaderboard.append(tn_row)
+        if tn_intra_d and tn_intra_g:
+            intraday_map["testnet_alo_live"] = (list(tn_intra_d), list(tn_intra_g))
         tn_c_dates, tn_c_g, tn_c_n = _with_inception_anchor(tn_dates, tn_gross, tn_gross)
         curves["testnet_alo_live"] = {
             "id": "testnet_alo_live",
+            "strategy_id": canonical_strategy_id("testnet_alo_live"),
+            "mode": strategy_mode("testnet_alo_live"),
             "name": STRATEGY_NAMES["testnet_alo_live"],
             "category": "Live Testnet",
             "is_benchmark": False,
@@ -3230,7 +3300,9 @@ def build_desk_analytics_payload(
         row["capacity"] = cap
         row["strategy_id"] = canonical_strategy_id(rid)
         row["mode"] = strategy_mode(rid)
-        row["metrics_by_window"] = _compute_metrics_by_window(row, curves.get(rid), deploy_cutoff_ms)
+        row["metrics_by_window"] = _compute_metrics_by_window(
+            row, curves.get(rid), deploy_cutoff_ms, intraday=intraday_map.get(rid)
+        )
         idle_drag, cap_eff = _compute_row_idle_cash_and_capital_eff(data_root, rid, tier0_apr)
         if idle_drag is not None:
             row["idle_cash_drag"] = idle_drag
@@ -3265,7 +3337,9 @@ def build_desk_analytics_payload(
             row["capacity"] = cap
             row["strategy_id"] = "autopilot"
             row["mode"] = "paper"
-            row["metrics_by_window"] = _compute_metrics_by_window(row, curves.get("autopilot"), deploy_cutoff_ms)
+            row["metrics_by_window"] = _compute_metrics_by_window(
+                row, curves.get("autopilot"), deploy_cutoff_ms, intraday=intraday_map.get("autopilot")
+            )
             strategy_readiness.insert(
                 0,
                 {

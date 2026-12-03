@@ -1081,6 +1081,9 @@ def run_micro_alpha_paper_tick(
         "bounce_closed": bounce_closed,
         "nav_guard_triggered": nav_guard_triggered,
     }
+    from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
     _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _append_parquet(state_dir / "trades.parquet", trade_rows)
     _write_json_atomic(state_path, state)

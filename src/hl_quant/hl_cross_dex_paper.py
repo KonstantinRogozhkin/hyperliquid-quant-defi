@@ -1871,6 +1871,9 @@ def run_cross_dex_paper_tick(
         "closed_count": sum(1 for t in trade_rows if t["action"] == "CLOSE"),
         "nav_guard_triggered": nav_guard_triggered,
     }
+    from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
     # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
     _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _append_parquet(state_dir / "trades.parquet", trade_rows)

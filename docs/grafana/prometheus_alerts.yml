@@ -130,6 +130,26 @@ groups:
           summary: "CRITICAL: Testnet {{ $value | humanize }} pp from the capital-floor kill-switch"
           description: "Cumulative Testnet loss vs net deposited capital is within 2 pp of max_capital_loss_pct (default 10%). Unlike the HWM drawdown gate, the capital floor is never re-anchored: once it trips the executor flattens and stays halted until an operator raises --max-capital-loss-pct or adds capital."
 
+      - alert: HLDoctorCriticalChecks
+        expr: hl_doctor_critical_checks_total > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "CRITICAL: {{ $value }} invariant check(s) failed in /api/v1/diagnostics/doctor"
+          description: "Automated self-audit Doctor detected CRITICAL invariant violation(s) (e.g. signal sign conflict, severe premature churn, or live delta drift). Inspect GET /api/v1/diagnostics/doctor."
+
+      - alert: HLLiveResidualDeltaCritical
+        expr: abs(hl_live_unhedged_residual_delta_pct) > 5.0
+        for: 3m
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "CRITICAL: Live {{ $labels.account }} residual net delta is {{ $value | humanize }}% (> 5%)"
+          description: "Asymmetric ALO fill left live account net directional exposure above 5% for >3m. Inspect /api/v1/live/reconciliation-bridge and /api/v1/diagnostics/doctor."
+
   - name: hyperliquid-quant-defi-warning
     interval: 60s
     rules:
@@ -304,3 +324,63 @@ groups:
         annotations:
           summary: "Live exchange reconciliation detected position or equity drift"
           description: "hl_reconciliation_ok == 0 (drift USD={{ $value }}); inspect hl_reconciliation/latest.json."
+
+      - alert: HLDoctorWarningChecks
+        expr: hl_doctor_warning_checks_total > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Doctor self-audit reported {{ $value }} warning check(s)"
+          description: "Inspect GET /api/v1/diagnostics/doctor to see which alpha, ROE, MM, or allocator invariant raised WARN."
+
+      - alert: HLCarryNegativeExcessROE
+        expr: hl_position_excess_roe_vs_tier0_pct < 0
+        for: 30m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Carry position {{ $labels.strategy }}/{{ $labels.coin }} ROE below Tier-0 ({{ $value | humanize }}%)"
+          description: "Open carry position earns less capital-adjusted ROE on total locked capital than the Tier-0 lending benchmark."
+
+      - alert: HLTradePrematureExitChurn
+        expr: hl_trade_premature_exits_24h_total >= 3
+        for: 10m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Premature exit churn on {{ $labels.strategy }}: {{ $value }} exits < 25% fee payback in 24h"
+          description: "Inspect GET /api/v1/trades?strategy={{ $labels.strategy }} exit_diagnostics for churn or noisy exit threshold."
+
+      - alert: HLMMHorizonCalibrationMismatch
+        expr: hl_mm_horizon_to_calib_ratio > 2.0 or hl_mm_active_quoting_ratio < 0.5
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "MM microstructure degradation: horizon mismatch (>2x) or >50% universe paused"
+          description: "Inspect GET /api/v1/mm/diagnostics for horizon_calibration_audit, venue_fee_viability, and paused coins."
+
+      - alert: HLAutopilotUnattributedPnLHigh
+        expr: hl_autopilot_unattributed_pnl_abs_usd > 5.0 or hl_autopilot_target_jump_turnover_24h_pct > 20.0
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Autopilot unattributed PnL > $5 or 24h target-jump turnover > 20%"
+          description: "Inspect GET /api/v1/autopilot/attribution for unattributed_pnl_breakdown_usd and drift_breakdown."
+
+      - alert: HLGatePassRateAnomaly
+        expr: hl_gate_pass_rate_24h_pct == 0
+        for: 6h
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Strategy {{ $labels.strategy }} gate pass rate is 0% for 6h"
+          description: "All evaluated signals were blocked by entry gates. Inspect GET /api/v1/diagnostics/gates what_if_unlocks and rejected_counterfactual_24h."

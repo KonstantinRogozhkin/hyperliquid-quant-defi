@@ -128,11 +128,27 @@ def run_carry_risk_monitor(
         entry["duration_s"] = round(time.monotonic() - t0, 3)
         results.append(entry)
 
+    cf_summary: dict[str, Any] | None = None
+    try:
+        src_dir = root / "src"
+        if str(src_dir) not in sys.path:
+            sys.path.insert(0, str(src_dir))
+        from hl_quant.hl_counterfactual import evaluate_counterfactuals
+
+        cf_res = evaluate_counterfactuals(data_root)
+        cf_summary = {
+            "post_exit_trades_count": cf_res.get("post_exit_trades_count", 0),
+            "rejected_gates_count": cf_res.get("rejected_gates_count", 0),
+        }
+    except Exception:
+        cf_summary = None
+
     payload: dict[str, Any] = {
         "observed_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "status": "ok" if errors_count == 0 else "partial_error",
         "errors_count": errors_count,
         "sleeves": results,
+        **({"counterfactual": cf_summary} if cf_summary is not None else {}),
     }
     out_path = output_json or (data_root / "hl_carry_risk_monitor/latest.json")
     _write_json_atomic(out_path, payload)

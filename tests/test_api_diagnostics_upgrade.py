@@ -543,3 +543,302 @@ def test_review_findings_regressions(tmp_path: Path) -> None:
     assert br["requested_window"] == "24h"
     assert br["effective_window"] == "itd"
     assert br["window_applied"] is False
+
+
+def test_second_round_codex_findings_and_real_schemas(tmp_path: Path) -> None:
+    """Regression coverage for all 6 PR #100 second-round Codex findings + real ArrivalCalibrationResult schema."""
+    from hl_quant.hl_analytics_risk import compute_strategy_readiness_and_capacity
+    from hl_quant.hl_diagnostics_doctor import ensure_deploy_epoch_file, resolve_deploy_epoch
+
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
+    t_10d_ago = now_ms - 10 * 86_400_000
+    t_36h_ago = now_ms - 36 * 3_600_000
+    t_12h_ago = now_ms - 12 * 3_600_000
+    t_1h_ago = now_ms - 3_600_000
+
+    # 1. Analytics 24h return + intraday since_deploy cutoff
+    ensure_deploy_epoch_file(tmp_path, build_sha="sha_v1", now_ms=t_36h_ago)
+    ensure_deploy_epoch_file(tmp_path, build_sha="sha_v2", now_ms=t_12h_ago)
+    # Restart of same sha_v2 must preserve cutoff_ms == t_12h_ago
+    ep_same = ensure_deploy_epoch_file(tmp_path, build_sha="sha_v2", now_ms=now_ms)
+    assert ep_same["cutoff_ms"] == t_12h_ago
+    # Historical epoch lookup resolves sha_v1
+    ep_hist = resolve_deploy_epoch(tmp_path, epoch_id="sha_v1")
+    assert ep_hist["cutoff_ms"] == t_36h_ago
+    assert ep_hist["source"] == "deploy_epoch_history"
+
+    _write_json(
+        tmp_path / "hl_spot_perp_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 102_000.0,
+            "free_cash_usd": 10_000.0,
+            "positions": {},
+            "gate_rejections": {"l2_slippage": 50},
+            "recent_gate_rejections": [],
+        },
+    )
+    pd.DataFrame(
+        [
+            {"tick_ms": t_36h_ago, "equity_usd": 100_000.0},
+            {"tick_ms": t_12h_ago, "equity_usd": 101_000.0},
+            {"tick_ms": t_1h_ago, "equity_usd": 102_000.0},
+        ]
+    ).to_parquet(tmp_path / "hl_spot_perp_paper" / "ticks.parquet", index=False)
+
+    # 2. Gate pass rate:
+    # - cross_dex_paper has lifetime rejections, closed positions, NO passed counter & NO trades -> pass_rate_pct must be None (not 0.0%)
+    _write_json(
+        tmp_path / "hl_cross_dex_paper" / "state.json",
+        {"equity_usd": 50_000.0, "positions": {}, "gate_rejections": {"ewma_gate": 25}},
+    )
+    # - hip3_paper has 2 OPEN rows in trades.parquet within 24h (both already closed!) + 8 recent rejections in 24h -> 20.0% regardless of 0 open positions
+    _write_json(
+        tmp_path / "hl_hip3_paper" / "state.json",
+        {
+            "equity_usd": 50_000.0,
+            "positions": {},
+            "gate_rejections": {"l2_slippage": 500},
+            "recent_gate_rejections": [
+                {"ts_ms": t_1h_ago + i * 1000, "symbol": "NVDA", "reason": "l2_slippage", "apr_pct": 20.0}
+                for i in range(8)
+            ],
+        },
+    )
+    pd.DataFrame(
+        [
+            {"action": "OPEN", "ts_ms": t_1h_ago, "base_symbol": "NVDA", "notional_usd": 5000.0, "cost_usd": 2.0},
+            {"action": "CLOSE", "ts_ms": t_1h_ago + 100_000, "base_symbol": "NVDA", "notional_usd": 5000.0, "cost_usd": 2.0, "net_pnl_usd": 5.0},
+            {"action": "OPEN", "ts_ms": t_1h_ago + 200_000, "base_symbol": "AAPL", "notional_usd": 5000.0, "cost_usd": 2.0},
+            {"action": "CLOSE", "ts_ms": t_1h_ago + 300_000, "base_symbol": "AAPL", "notional_usd": 5000.0, "cost_usd": 2.0, "net_pnl_usd": 4.0},
+        ]
+    ).to_parquet(tmp_path / "hl_hip3_paper" / "trades.parquet", index=False)
+
+    # 3. MM producer writes paused=True + halt_reason (NO pause_reason) + real ArrivalCalibrationResult schema (duration_sec=299, n_windows=59, horizon_sec=30, median_book_spread_bps=0.4)
+    _write_json(
+        tmp_path / "hl_mm_paper_queue" / "summary.json",
+        {
+            "observed_at_ms": t_1h_ago,
+            "summaries": {
+                "ETH": {
+                    "coin": "ETH",
+                    "paused": True,
+                    "halt_reason": "compressed_book_spread:0.40bps<2.00bps",
+                    "avg_half_spread_bps": 4.0,
+                    "maker_fee_bps": 1.5,
+                    "quote_lifetime_p50_ms": 30_000,
+                    "tkan_alpha_ic": 0.05,
+                    "tkan_tilt_bps": 1.1,
+                },
+                "BTC": {
+                    "coin": "BTC",
+                    "paused": True,
+                    "halt_reason": "compressed_book_spread:0.20bps<2.00bps",
+                    "avg_half_spread_bps": 4.0,
+                    "maker_fee_bps": 1.5,
+                    "quote_lifetime_p50_ms": 30_000,
+                    "tkan_alpha_ic": 0.05,
+                    "tkan_tilt_bps": 1.1,
+                },
+            },
+        },
+    )
+    _write_json(
+        tmp_path / "hl_mm_calibration" / "calibration.json",
+        {
+            "ETH": {
+                "coin": "ETH",
+                "duration_sec": 299.0,
+                "n_windows": 59,
+                "horizon_sec": 30.0,
+                "adverse_horizon_sec": 0.0,
+                "median_book_spread_bps": 0.4,
+                "maker_fee_bps": 1.5,
+                "calibration_ok": True,
+            },
+            "BTC": {
+                "coin": "BTC",
+                "duration_sec": 299.0,
+                "n_windows": 59,
+                "horizon_sec": 30.0,
+                "adverse_horizon_sec": 0.0,
+                "median_book_spread_bps": 0.2,
+                "maker_fee_bps": 1.5,
+                "calibration_ok": True,
+            },
+        },
+    )
+
+    # 4. Ten-day-old Boros sign conflict must NOT trigger Doctor 24h or /metrics hl_doctor_critical_checks_total
+    _write_json(
+        tmp_path / "hl_boros_paper" / "state.json",
+        {"equity_usd": 20_000.0, "cum_funding_usd": -100.0, "cum_mtm_usd": 110.0, "cum_costs_usd": 50.0, "positions": {}},
+    )
+    pd.DataFrame(
+        [
+            {"action": "OPEN", "ts_ms": t_10d_ago, "symbol": "BTC-OLD", "market_id": "m_old", "notional_usd": 5000.0, "spread_apr_pct": 12.0, "cost_usd": 4.0},
+            {"action": "CLOSE", "ts_ms": t_10d_ago + 1_800_000, "symbol": "BTC-OLD", "market_id": "m_old", "notional_usd": 5000.0, "hours_held": 0.5, "spread_apr_pct": 11.5, "cost_usd": 4.0, "round_trip_cost_usd": 8.0, "net_pnl_usd": -7.5, "exit_reason": "edge_inverted"},
+        ]
+    ).to_parquet(tmp_path / "hl_boros_paper" / "trades.parquet", index=False)
+
+    # 5. Reconciliation Bridge: orphan SKY losing -$10 present in BOTH risk & attribution -> counted ONCE (-100 bps, NOT -200 bps!)
+    _write_json(
+        tmp_path / "hl_testnet_risk" / "latest.json",
+        {
+            "observed_at_ms": t_1h_ago,
+            "equity_usd": 1000.0,
+            "orphan_positions": {"SKY": {"szi": -100}},
+            "orphan_unrealized_pnl_usd": -10.0,
+            "per_coin": [{"coin": "SKY", "notional_usd": -10.0, "unrealized_pnl_mark_usd": -10.0, "orphan": True}],
+        },
+    )
+    _write_json(
+        tmp_path / "hl_testnet_attribution" / "attribution.json",
+        {
+            "observed_at_ms": t_1h_ago,
+            "equity_usd": 1000.0,
+            "net_attributed_pnl_usd": -10.0,
+            "paper_comparison": {"paper_return_pct": 0.0, "testnet_return_pct": -1.0, "tracking_diff_pct": -1.0},
+            "per_coin": [{"coin": "SKY", "net_pnl_usd": -10.0, "book": "ask_only"}],
+        },
+    )
+
+    app = create_app(data_root=tmp_path, build_sha="sha_v2")
+    client = TestClient(app)
+
+    # Assert Finding #1: 24h return computed (not None) and intraday since_deploy matches 101k -> 102k net of 20% perf fee (~+0.79%)
+    an = client.get("/api/v1/analytics").json()
+    sp_row = next(r for r in an["leaderboard"] if r["id"] == "spot_perp")
+    assert sp_row["metrics_by_window"]["24h"]["return_pct"] is not None
+    assert sp_row["metrics_by_window"]["24h"]["return_pct"] > 0.5
+    assert sp_row["metrics_by_window"]["since_deploy"]["return_pct"] is not None
+    assert 0.75 <= sp_row["metrics_by_window"]["since_deploy"]["return_pct"] <= 1.05
+
+    # Assert Findings #2 & #3: Gates pass rates
+    gates = client.get("/api/v1/diagnostics/gates?window=24h").json()
+    assert gates["by_strategy"]["cross_dex_paper"]["pass_rate_pct"] is None
+    assert gates["by_strategy"]["hip3_paper"]["passed"] == 2
+    assert gates["by_strategy"]["hip3_paper"]["rejected"] == 8
+    assert gates["by_strategy"]["hip3_paper"]["pass_rate_pct"] == 20.0
+    assert gates["by_strategy"]["mm_paper_queue"]["passed"] == 0
+    assert gates["by_strategy"]["mm_paper_queue"]["rejected"] == 2
+    assert gates["by_strategy"]["mm_paper_queue"]["pass_rate_pct"] == 0.0
+
+    # Assert MM diagnostics real calibration schema (299/59 = 5.07s vs 30s -> ~5.92x, halt_reason exposed, book half-spread < fee)
+    mm_d = client.get("/api/v1/mm/diagnostics").json()
+    assert mm_d["paused_coins_count"] == 2
+    assert mm_d["active_quoting_ratio"] == 0.0
+    assert mm_d["horizon_calibration_audit"]["horizon_to_calib_ratio"] > 5.0
+    assert mm_d["venue_fee_viability"]["hypercore"]["viable"] is False
+    assert all(u["pause_reason"] and "compressed_book_spread" in u["pause_reason"] for u in mm_d["universe_selector_audit"])
+
+    # Assert Finding #4: Old 10d sign conflict does NOT fire Doctor 24h OR metrics hl_doctor_critical_checks_total
+    doc = client.get("/api/v1/diagnostics/doctor?window=24h").json()
+    doc_map = {c["check_id"]: c for c in doc["checks"]}
+    assert doc_map["SIGNAL_EXIT_SIGN_CONFLICT"]["status"] == "OK"
+    assert doc_map["MM_HORIZON_MISMATCH"]["status"] == "WARN"
+    assert doc_map["MM_UNIVERSE_STARVATION"]["status"] == "WARN"
+    metrics_txt = client.get("/api/v1/metrics").text
+    assert "hl_doctor_critical_checks_total 0" in metrics_txt
+
+    # Assert Finding #5: Orphan PnL counted ONCE (-100 bps, partial_alo = 0 bps)
+    br = client.get("/api/v1/live/reconciliation-bridge").json()
+    assert br["bridge_components_bps"]["orphan_or_illiquid_book_gaps_bps"] == -100.0
+    assert br["bridge_components_bps"]["partial_alo_unhedged_delta_bps"] == 0.0
+
+    # Assert Finding #6: Boros gross_over_cost_ratio = (10 / 50) = 0.2 (NOT 2.4!) and no payback_formula_mismatch
+    rd, _ = compute_strategy_readiness_and_capacity(
+        tmp_path,
+        {"id": "boros_paper", "equity_usd": 20_000.0, "days_tracked": 5, "share_price_net": 0.998},
+    )
+    assert rd["axes_explain"]["payback"]["gross_over_cost_ratio"] == 0.2
+    assert "payback_formula_mismatch" not in rd["binding_constraints"]
+
+
+def test_counterfactual_evaluator_and_api_wiring(tmp_path: Path) -> None:
+    """Verify 4h/24h post-exit markouts and 24h rejected-gate Shadow PnL end-to-end."""
+    from hl_quant.hl_counterfactual import evaluate_counterfactuals
+
+    t0 = 1_796_000_000_000
+    t_close = t0
+    t_4h = t0 + 4 * 3_600_000
+    t_24h = t0 + 24 * 3_600_000
+
+    # Seed closed Spot+Perp trade + recent rejected gate signal at t0
+    _write_json(
+        tmp_path / "hl_spot_perp_paper" / "state.json",
+        {
+            "equity_usd": 50_000.0,
+            "positions": {},
+            "gate_rejections": {"l2_slippage": 1},
+            "recent_gate_rejections": [
+                {"ts_ms": t0, "symbol": "ETH", "venue": "", "apr_pct": 50.0, "reason": "l2_slippage"}
+            ],
+        },
+    )
+    pd.DataFrame(
+        [
+            {"action": "OPEN", "ts_ms": t0 - 3_600_000, "base_symbol": "ETH", "notional_usd": 10_000.0, "spread_apr_pct": 25.0, "cost_usd": 4.0},
+            {"action": "CLOSE", "ts_ms": t_close, "base_symbol": "ETH", "notional_usd": 10_000.0, "hours_held": 1.0, "spread_apr_pct": 10.0, "cost_usd": 4.0, "round_trip_cost_usd": 8.0, "net_pnl_usd": -5.0, "exit_reason": "below_exit_threshold"},
+        ]
+    ).to_parquet(tmp_path / "hl_spot_perp_paper" / "trades.parquet", index=False)
+
+    # Snapshot at t0 + 2h (36.5% APR -> 10 bps/day) and t0 + 12h (73.0% APR -> 20 bps/day)
+    _write_json(
+        tmp_path / "hl_spot_perp_paper" / "snapshot.json",
+        {"observed_at_ms": t0 + 2 * 3_600_000, "opportunities": [{"base_symbol": "ETH", "funding_apr_pct": 36.5}]},
+    )
+    evaluate_counterfactuals(tmp_path, now_ms=t_4h + 60_000)
+
+    _write_json(
+        tmp_path / "hl_spot_perp_paper" / "snapshot.json",
+        {"observed_at_ms": t0 + 12 * 3_600_000, "opportunities": [{"base_symbol": "ETH", "funding_apr_pct": 73.0}]},
+    )
+    res = evaluate_counterfactuals(tmp_path, now_ms=t_24h + 60_000)
+    assert res["post_exit_trades_count"] == 1
+    assert res["rejected_gates_count"] == 1
+
+    app = create_app(data_root=tmp_path, build_sha="cf123")
+    client = TestClient(app)
+
+    tr = client.get("/api/v1/trades?status=closed").json()["trades"][0]
+    # 4h: 10000 * 0.365 * (4/8760) = $1.6667
+    assert tr["post_exit_counterfactual"]["would_have_earned_4h_usd"] == 1.6667
+    # 24h avg APR = (36.5 + 73.0)/2 = 54.75% -> 10000 * 0.5475 * (24/8760) = $15.0
+    assert tr["post_exit_counterfactual"]["would_have_earned_24h_usd"] == 15.0
+
+    gates = client.get("/api/v1/diagnostics/gates?window=itd").json()
+    cf_g = gates["rejected_counterfactual_24h"]
+    assert cf_g["evaluated_count"] == 1
+    # 54.75% APR -> 15.0 bps/day minus 8.0 bps RT cost = +7.0 bps
+    assert cf_g["items"][0]["shadow_net_pnl_24h_bps"] == 7.0
+    assert cf_g["false_rejection_rate_pct"] == 100.0
+
+
+def test_producer_epoch_stamping_and_openapi_schemas(tmp_path: Path, monkeypatch) -> None:
+    """Verify stamp_strategy_tick_artifacts, Autopilot rebalance drift columns, and Pydantic OpenAPI schemas."""
+    from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+    monkeypatch.setenv("HL_BUILD_SHA", "deadbeef9999")
+    monkeypatch.setenv("HL_ENABLE_API_DOCS", "true")
+    st: dict = {"positions": {"ETH": {"notional_usd": 1000.0}}}
+    rows = [{"action": "OPEN", "ts_ms": 1_796_000_000_000, "coin": "ETH", "spread_apr_pct": 22.0}]
+    stamp_strategy_tick_artifacts(st, rows, cfg={"clip_usd": 2000.0}, ts_ms=1_796_000_000_000)
+    assert st["build_sha"] == "deadbeef9999"
+    assert len(st["config_hash"]) == 12
+    assert st["positions"]["ETH"]["build_sha"] == "deadbeef9999"
+    assert rows[0]["build_sha"] == "deadbeef9999"
+    assert rows[0]["config_hash"] == st["config_hash"]
+    assert st["signals_passed_count"] == 1
+    assert len(st["recent_gate_passes"]) == 1
+
+    # OpenAPI schema exports structured Pydantic response models for the 3 new diagnostic endpoints
+    app = create_app(data_root=tmp_path, build_sha="deadbeef9999")
+    client = TestClient(app)
+    schema = client.get("/api/openapi.json").json()
+    schemas = schema["components"]["schemas"]
+    assert "DoctorDiagnosticsResponse" in schemas
+    assert "ReconciliationBridgeResponse" in schemas
+    assert "MmDiagnosticsResponse" in schemas
+
+

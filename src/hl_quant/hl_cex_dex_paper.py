@@ -1859,8 +1859,11 @@ def run_cex_dex_paper_tick(
                 }
             ],
         )
+        from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
         _append_parquet(trades_path, trade_rows)
-        _write_json_atomic(snap_path, {"observed_at_utc": obs_utc, "candidates": candidates[:40]})
+        _write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "candidates": candidates[:40]})
         _write_json_atomic(state_path, state)
         return {"status": "ok", "state": state, "trades_this_tick": trade_rows}
     finally:

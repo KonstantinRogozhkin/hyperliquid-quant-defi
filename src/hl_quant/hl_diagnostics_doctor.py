@@ -11,9 +11,12 @@ Provides:
 
 from __future__ import annotations
 
+from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -163,6 +166,110 @@ def _fmt_utc(ts_ms: int) -> str | None:
         return None
 
 
+def current_build_sha(default: str = "dev") -> str:
+    """Return current build SHA from ``HL_BUILD_SHA`` env var."""
+    return str(os.environ.get("HL_BUILD_SHA", default) or default).strip() or default
+
+
+def compute_config_hash(cfg: Any) -> str:
+    """Compute a deterministic 12-char SHA-256 hash of a strategy/allocator config."""
+    if cfg is None:
+        return "default"
+    if is_dataclass(cfg) and not isinstance(cfg, type):
+        payload: Any = asdict(cfg)
+    elif isinstance(cfg, dict):
+        payload = cfg
+    elif hasattr(cfg, "__dict__"):
+        payload = {k: v for k, v in vars(cfg).items() if not k.startswith("_")}
+    else:
+        payload = str(cfg)
+    raw = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def stamp_epoch_metadata(
+    target: dict[str, Any],
+    *,
+    cfg: Any = None,
+    config_hash: str | None = None,
+    build_sha: str | None = None,
+) -> dict[str, Any]:
+    """Attach ``build_sha`` and ``config_hash`` to a state/trade/rebalance record in-place."""
+    sha = str(build_sha or current_build_sha()).strip() or "dev"
+    cfg_h = str(config_hash or (compute_config_hash(cfg) if cfg is not None else "")).strip()
+    target["build_sha"] = sha
+    if cfg_h:
+        target["config_hash"] = cfg_h
+    return target
+
+
+def ensure_deploy_epoch_file(
+    data_root: Path,
+    *,
+    build_sha: str | None = None,
+    now_ms: int | None = None,
+    epoch_id: str | None = None,
+    config_hash: str | None = None,
+) -> dict[str, Any]:
+    """Create or advance ``data_root/deploy_epoch.json`` when ``build_sha`` changes.
+
+    Preserves ``cutoff_ms`` across restarts of the same ``build_sha`` so ``?window=since_deploy``
+    tracks the entire deploy epoch rather than only the last process restart.
+    """
+    eff_sha = str(build_sha or current_build_sha()).strip() or "dev"
+    eff_now = int(now_ms if now_ms and now_ms > 0 else datetime.now(tz=timezone.utc).timestamp() * 1000.0)
+    eff_epoch_id = str(epoch_id or eff_sha).strip() or eff_sha
+    path = data_root / "deploy_epoch.json"
+    existing = _read_json(path) or {}
+    history = [h for h in (existing.get("history") or []) if isinstance(h, dict)]
+
+    same_sha = str(existing.get("build_sha") or "").strip() == eff_sha
+    same_epoch = (epoch_id is None) or (str(existing.get("epoch_id") or "").strip() == eff_epoch_id)
+    prev_cutoff = int(_f(existing.get("cutoff_ms"), 0.0))
+
+    if same_sha and same_epoch and prev_cutoff > 0:
+        doc = {
+            **existing,
+            "build_sha": eff_sha,
+            "epoch_id": str(existing.get("epoch_id") or eff_epoch_id),
+            "cutoff_ms": prev_cutoff,
+            "started_at_utc": existing.get("started_at_utc") or _fmt_utc(prev_cutoff),
+            "last_seen_ms": eff_now,
+            "last_seen_utc": _fmt_utc(eff_now),
+            "history": history[-20:],
+        }
+        if config_hash:
+            doc["config_hash"] = config_hash
+    else:
+        if prev_cutoff > 0 and existing.get("build_sha"):
+            history.append(
+                {
+                    "build_sha": str(existing.get("build_sha")),
+                    "epoch_id": str(existing.get("epoch_id") or existing.get("build_sha")),
+                    "cutoff_ms": prev_cutoff,
+                    "started_at_utc": existing.get("started_at_utc") or _fmt_utc(prev_cutoff),
+                    "ended_at_ms": eff_now,
+                    "ended_at_utc": _fmt_utc(eff_now),
+                }
+            )
+        doc = {
+            "build_sha": eff_sha,
+            "epoch_id": eff_epoch_id,
+            "cutoff_ms": eff_now,
+            "started_at_utc": _fmt_utc(eff_now),
+            "last_seen_ms": eff_now,
+            "last_seen_utc": _fmt_utc(eff_now),
+            **({"config_hash": config_hash} if config_hash else {}),
+            "history": history[-20:],
+        }
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    return doc
+
+
 def resolve_deploy_epoch(
     data_root: Path,
     *,
@@ -170,9 +277,26 @@ def resolve_deploy_epoch(
     built_at: str | None = None,
     epoch_id: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve current deploy epoch metadata and cutoff timestamp (ms)."""
+    """Resolve current or historical deploy epoch metadata and cutoff timestamp (ms)."""
     epoch_doc = _read_json(data_root / "deploy_epoch.json") or {}
     worker_doc = _read_json(data_root / "hl_worker_status.json") or {}
+
+    req_epoch = str(epoch_id or "").strip()
+    if req_epoch:
+        history = epoch_doc.get("history") if isinstance(epoch_doc.get("history"), list) else []
+        for h in reversed(history):
+            if not isinstance(h, dict):
+                continue
+            if req_epoch in {str(h.get("epoch_id") or "").strip(), str(h.get("build_sha") or "").strip()}:
+                h_cutoff = _parse_utc_to_ms(h.get("cutoff_ms") or h.get("started_at_utc"))
+                if h_cutoff > 0:
+                    return {
+                        "build_sha": str(h.get("build_sha") or req_epoch),
+                        "epoch_id": str(h.get("epoch_id") or req_epoch),
+                        "started_at_utc": _fmt_utc(h_cutoff),
+                        "cutoff_ms": h_cutoff,
+                        "source": "deploy_epoch_history",
+                    }
 
     resolved_sha = str(
         epoch_doc.get("build_sha")
@@ -181,7 +305,7 @@ def resolve_deploy_epoch(
         or "dev"
     ).strip() or "dev"
     resolved_epoch = str(
-        epoch_id
+        req_epoch
         or epoch_doc.get("epoch_id")
         or resolved_sha
     ).strip()
@@ -369,6 +493,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     mm_q = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or {}
     mm_t = _read_json(data_root / "hl_mm_testnet" / "summary.json") or {}
     cal = _read_json(data_root / "hl_mm_calibration" / "calibration.json") or {}
+    tkan_models_doc = _read_json(data_root / "hl_mm_calibration" / "tkan_models.json") or {}
 
     sess = mm_q if mm_q else mm_t
     summaries = sess.get("summaries") if isinstance(sess.get("summaries"), dict) else {}
@@ -385,13 +510,14 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     warmups: list[float] = []
     ic_by_coin: dict[str, float] = {}
     explicit_weights_flag = sess.get("tkan_weights_loaded")
-    weights_loaded = bool(explicit_weights_flag is True)
+    weights_loaded = bool(explicit_weights_flag is True) or (explicit_weights_flag is None and bool(tkan_models_doc))
 
     for coin_k, csum in summaries.items():
         if not isinstance(csum, dict):
             continue
         c_name = str(csum.get("coin") or coin_k)
-        if csum.get("tkan_weights_loaded") is True or (isinstance(csum.get("tkan_state"), dict) and csum["tkan_state"]):
+        tkan_st = csum.get("tkan_state") if isinstance(csum.get("tkan_state"), dict) else None
+        if csum.get("tkan_weights_loaded") is True or (tkan_st is not None and bool(tkan_st)):
             weights_loaded = True
         ic_1 = _opt_f(csum.get("tkan_ic_1s"))
         if ic_1 is None:
@@ -416,8 +542,14 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
                 weights_loaded = True
         if _opt_f(csum.get("tkan_inference_p99_us")) is not None:
             inf_us.append(_f(csum.get("tkan_inference_p99_us")))
-        if _opt_f(csum.get("tkan_warmup_pct")) is not None:
-            warmups.append(_f(csum.get("tkan_warmup_pct")))
+        wu = _opt_f(csum.get("tkan_warmup_pct"))
+        if wu is None and tkan_st is not None:
+            n_upd = _opt_f(tkan_st.get("n_updates") or tkan_st.get("samples_seen") or tkan_st.get("obs_count"))
+            min_wu = _opt_f(tkan_st.get("warmup_samples") or tkan_st.get("min_samples")) or 20.0
+            if n_upd is not None and min_wu > 0.0:
+                wu = min(100.0, max(0.0, (n_upd / min_wu) * 100.0))
+        if wu is not None:
+            warmups.append(wu)
 
     tilt_p90 = round(sorted(tilts)[min(len(tilts) - 1, int(0.9 * len(tilts)))], 3) if tilts else 0.0
     tilt_std = 0.0
@@ -440,7 +572,8 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     paused_coins: list[str] = []
     active_coins: list[str] = []
     universe_audit: list[dict[str, Any]] = []
-    half_spreads: list[float] = []
+    book_half_spreads: list[float] = []
+    book_full_spreads: list[float] = []
     lifetimes_sec: list[float] = []
     calib_windows_sec: list[float] = []
     maker_fees: list[float] = []
@@ -450,35 +583,60 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             continue
         c_name = str(csum.get("coin") or coin_k)
         cal_c = cal_coins.get(c_name) if isinstance(cal_coins.get(c_name), dict) else {}
-        pause_reason = str(csum.get("pause_reason") or "").strip()
+        pause_reason = str(csum.get("halt_reason") or csum.get("pause_reason") or "").strip()
         is_paused = bool(csum.get("paused") or pause_reason)
         if is_paused:
             paused_coins.append(c_name)
         else:
             active_coins.append(c_name)
 
-        hs = _opt_f(csum.get("avg_half_spread_bps") or cal_c.get("avg_half_spread_bps"))
+        med_bk_sp = _opt_f(cal_c.get("median_book_spread_bps"))
+        if med_bk_sp is None:
+            med_bk_sp = _opt_f(csum.get("median_book_spread_bps"))
+        if med_bk_sp is not None and med_bk_sp >= 0.0:
+            book_full_spreads.append(med_bk_sp)
+            hs: float | None = med_bk_sp * 0.5
+        else:
+            hs = _opt_f(csum.get("avg_half_spread_bps"))
+            if hs is None:
+                hs = _opt_f(cal_c.get("avg_half_spread_bps"))
         if hs is not None:
-            half_spreads.append(hs)
+            book_half_spreads.append(hs)
         lt_ms = _opt_f(csum.get("quote_lifetime_p50_ms"))
         if lt_ms is not None and lt_ms > 0:
             lifetimes_sec.append(lt_ms / 1000.0)
 
-        cw_sec = _opt_f(
-            cal_c.get("calibration_window_sec")
-            or csum.get("calibration_window_sec")
-            or cal_c.get("horizon_sec")
-            or csum.get("horizon_sec")
-        )
-        if cw_sec is None:
-            # Derive from duration_sec / sample_count if present
-            dur = _opt_f(cal_c.get("sample_duration_sec") or cal_c.get("duration_sec"))
-            cnt = _opt_f(cal_c.get("sample_count"))
-            if dur is not None and cnt is not None and cnt > 0:
-                cw_sec = dur / cnt
-            elif dur is not None and dur > 0:
-                cw_sec = dur
-        if cw_sec is not None and cw_sec > 0:
+        # Toxicity / arrival calibration window precedence:
+        # 1) explicit calibration_window_sec
+        # 2) adverse_horizon_sec (>0) from ArrivalCalibrationResult
+        # 3) duration_sec / n_windows (exact 299s / 59 = 5.07s window length)
+        # 4) sample_duration_sec / sample_count
+        # 5) horizon_sec fallback (legacy/synthetic calibration schema)
+        # 6) duration_sec fallback
+        cw_sec = _opt_f(cal_c.get("calibration_window_sec") or csum.get("calibration_window_sec"))
+        if cw_sec is None or cw_sec <= 0.0:
+            adv_h = _opt_f(cal_c.get("adverse_horizon_sec") or csum.get("adverse_horizon_sec"))
+            if adv_h is not None and adv_h > 0.0:
+                cw_sec = adv_h
+        if cw_sec is None or cw_sec <= 0.0:
+            dur = _opt_f(cal_c.get("duration_sec"))
+            n_win = _opt_f(cal_c.get("n_windows"))
+            if dur is not None and dur > 0.0 and n_win is not None and n_win > 0.0:
+                cw_sec = dur / n_win
+        if cw_sec is None or cw_sec <= 0.0:
+            s_dur = _opt_f(cal_c.get("sample_duration_sec") or cal_c.get("duration_sec"))
+            s_cnt = _opt_f(cal_c.get("sample_count"))
+            if s_dur is not None and s_dur > 0.0 and s_cnt is not None and s_cnt > 0.0:
+                cw_sec = s_dur / s_cnt
+        if cw_sec is None or cw_sec <= 0.0:
+            hz = _opt_f(cal_c.get("horizon_sec") or csum.get("horizon_sec"))
+            if hz is not None and hz > 0.0:
+                cw_sec = hz
+        if cw_sec is None or cw_sec <= 0.0:
+            dur_fb = _opt_f(cal_c.get("sample_duration_sec") or cal_c.get("duration_sec"))
+            if dur_fb is not None and dur_fb > 0.0:
+                cw_sec = dur_fb
+        if cw_sec is not None and cw_sec > 0.0:
             calib_windows_sec.append(cw_sec)
 
         mf = _opt_f(csum.get("maker_fee_bps") or cal_c.get("maker_fee_bps"))
@@ -495,19 +653,26 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
                 "pause_reason": pause_reason or None,
                 "active_quoting_uptime_pct": round(uptime, 1),
                 "avg_half_spread_bps": round(hs, 2) if hs is not None else None,
+                "median_book_spread_bps": round(med_bk_sp, 2) if med_bk_sp is not None else None,
                 "calibration_ok": bool(cal_c.get("calibration_ok", True)) if cal_c else None,
             }
         )
 
     total_coins = len(summaries)
     active_ratio = round(len(active_coins) / total_coins, 4) if total_coins > 0 else 1.0
-    med_half_spread = round(sorted(half_spreads)[len(half_spreads) // 2], 2) if half_spreads else None
+    med_half_spread = round(sorted(book_half_spreads)[len(book_half_spreads) // 2], 2) if book_half_spreads else None
+    med_full_spread = (
+        round(sorted(book_full_spreads)[len(book_full_spreads) // 2], 2)
+        if book_full_spreads
+        else (round(med_half_spread * 2.0, 2) if med_half_spread is not None else None)
+    )
     eff_maker_fee = round(sum(maker_fees) / len(maker_fees), 2) if maker_fees else 1.5
     min_profitable_hs = round(eff_maker_fee + 0.5, 2)
 
     venue_fee_viability = {
         "hypercore": {
             "maker_fee_bps": eff_maker_fee,
+            "median_book_spread_bps": med_full_spread,
             "median_book_half_spread_bps": med_half_spread,
             "min_profitable_half_spread_bps": min_profitable_hs,
             "viable": bool(med_half_spread is None or med_half_spread > eff_maker_fee),
@@ -589,11 +754,36 @@ def build_live_reconciliation_bridge_payload(
     orphans = tn_risk.get("orphan_positions") if isinstance(tn_risk.get("orphan_positions"), dict) else {}
     orphan_coins = {str(k).upper() for k in orphans.keys()}
 
-    # Compute component buckets from real attribution + risk artifacts
-    orphan_pnl = _f(tn_risk.get("orphan_unrealized_pnl_usd"))
+    # Compute component buckets from real attribution + risk artifacts without double-counting orphans:
+    # compute_post_trade_attribution() already includes unrealized PnL inside per_coin[coin].net_pnl_usd,
+    # so only add risk-snapshot unrealized PnL for orphan coins not covered by attribution per_coin.
+    orphan_pnl = 0.0
+    covered_orphan_coins: set[str] = set()
     for c in per_coin:
-        if str(c.get("coin") or "").upper() in orphan_coins:
+        cname = str(c.get("coin") or "").upper()
+        if cname in orphan_coins:
             orphan_pnl += _f(c.get("net_pnl_usd"))
+            covered_orphan_coins.add(cname)
+    uncovered_orphans = orphan_coins - covered_orphan_coins
+    if uncovered_orphans:
+        risk_per_coin = tn_risk.get("per_coin") if isinstance(tn_risk.get("per_coin"), list) else []
+        risk_orphan_map: dict[str, float] = {}
+        for rc in risk_per_coin:
+            if not isinstance(rc, dict):
+                continue
+            rc_name = str(rc.get("coin") or "").upper()
+            if rc_name in uncovered_orphans:
+                u_val = _opt_f(rc.get("unrealized_pnl_mark_usd"))
+                if u_val is None:
+                    u_val = _opt_f(rc.get("unrealized_pnl_usd"))
+                if u_val is not None:
+                    risk_orphan_map[rc_name] = u_val
+        if risk_orphan_map:
+            orphan_pnl += sum(risk_orphan_map.values())
+        elif not covered_orphan_coins:
+            orphan_pnl += _f(tn_risk.get("orphan_unrealized_pnl_usd"))
+    elif not orphan_coins:
+        orphan_pnl += _f(tn_risk.get("orphan_unrealized_pnl_usd"))
     orphan_bps = round((orphan_pnl / eq) * 1e4, 2)
 
     te = attr.get("tracking_error_components_bps") if isinstance(attr.get("tracking_error_components_bps"), dict) else {}
@@ -734,22 +924,25 @@ def build_doctor_diagnostics_payload(
         )
     )
 
-    # Load trades for checks 2, 3, 7
+    # Load trades for checks 2, 3, 7, 10 — enforce consistent Doctor window cutoff even when supplied by metrics bundle
     tr_list: list[dict[str, Any]] = []
     if isinstance(trades_payload, dict) and isinstance(trades_payload.get("trades"), list):
-        tr_list = trades_payload["trades"]
+        tr_list = [
+            t
+            for t in trades_payload["trades"]
+            if isinstance(t, dict)
+            and (cutoff_ms <= 0 or int(_f(t.get("closed_at_ms") or t.get("opened_at_ms"))) >= cutoff_ms)
+        ]
     else:
         from hl_quant.hl_telemetry_diagnostics import build_trades_payload
 
         tr_doc = build_trades_payload(data_root, status="closed", limit=500, window=norm_window, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
-        tr_list = tr_doc.get("trades") or []
+        tr_list = [t for t in (tr_doc.get("trades") or []) if isinstance(t, dict)]
 
     # 2. PREMATURE_EXIT_CHURN
     premature_trades = [
         t for t in tr_list
-        if isinstance(t, dict)
-        and (t.get("exit_diagnostics") or {}).get("premature_exit_flag") is True
-        and (cutoff_ms <= 0 or int(_f(t.get("closed_at_ms"))) >= cutoff_ms)
+        if (t.get("exit_diagnostics") or {}).get("premature_exit_flag") is True
     ]
     premature_strats = sorted({str(t.get("strategy_id") or t.get("strategy") or "") for t in premature_trades if t.get("strategy_id") or t.get("strategy")})
     checks.append(
