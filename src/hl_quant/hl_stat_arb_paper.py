@@ -1878,6 +1878,9 @@ def run_stat_arb_paper_tick(
             }
         ],
     )
+    from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
     if trade_rows:
         _append_parquet(trades_path, trade_rows)
     _write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "signals": signals})

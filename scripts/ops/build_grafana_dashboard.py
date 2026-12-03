@@ -1719,6 +1719,170 @@ def build_dashboard() -> dict[str, Any]:
         )
     )
 
+    # Row 9: Doctor Self-Audit Invariants, Capital-Adjusted ROE, Idle Cash & MM Diagnostics
+    panels.append(_row(next_id(), "Диагностика Doctor, Capital ROE и Микроструктура MM (10 инвариантов)", 174))
+    panels.append(
+        _stat(
+            next_id(),
+            "Doctor — Критические нарушения (CRIT)",
+            "hl_doctor_critical_checks_total",
+            0,
+            175,
+            6,
+            decimals=0,
+            description="Число активных CRIT-нарушений самоаудита /api/v1/diagnostics/doctor (цель: 0).",
+            thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Doctor — Предупреждения (WARN)",
+            "hl_doctor_warning_checks_total",
+            6,
+            175,
+            6,
+            decimals=0,
+            description="Число активных WARN-предупреждений самоаудита /api/v1/diagnostics/doctor.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "MM — Доля активных монет (Quoting Ratio)",
+            "hl_mm_active_quoting_ratio",
+            12,
+            175,
+            6,
+            decimals=2,
+            description="Доля монет вселенной MM, активно котирующихся без паузы (алерт < 0.50).",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 0.5}, {"color": "green", "value": 0.75}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "MM — Отношение жизни котировок к калибровке",
+            "hl_mm_horizon_to_calib_ratio",
+            18,
+            175,
+            6,
+            decimals=2,
+            description="Отношение медианного времени жизни котировок p50 к окну калибровки токсичности (алерт > 2.0x).",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1.5}, {"color": "red", "value": 2.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Autopilot — Оборот от скачков целей 24ч (%)",
+            "hl_autopilot_target_jump_turnover_24h_pct",
+            0,
+            179,
+            8,
+            unit="percent",
+            decimals=2,
+            description="Оборот ребалансировок Autopilot за 24ч, вызванный скачками целевых весов оптимизатора.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 10.0}, {"color": "red", "value": 20.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Autopilot — Неатрибутированный PnL (|USD|)",
+            "hl_autopilot_unattributed_pnl_abs_usd",
+            8,
+            179,
+            8,
+            unit="currencyUSD",
+            decimals=2,
+            description="Модуль необъяснённого PnL мастера относительно суммы сливов и комиссий (алерт > $5).",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 2.0}, {"color": "red", "value": 5.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Live Account — Остаточная дельта ALO (%)",
+            "max(abs(hl_live_unhedged_residual_delta_pct))",
+            16,
+            179,
+            8,
+            unit="percent",
+            decimals=2,
+            description="Максимальный перекос нетто-дельты живого аккаунта из-за асимметричного исполнения ALO-ног.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 2.5}, {"color": "red", "value": 5.0}],
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Carry — Избыточный ROE сверх Tier-0 (%)",
+            [_target("A", "hl_position_excess_roe_vs_tier0_pct", legend="{{strategy}} · {{coin}}", instant=True)],
+            0,
+            183,
+            12,
+            h=7,
+            unit="percent",
+            description="Capital-Adjusted ROE открытых Carry-позиций сверх ставки резерва Tier-0 (< 0% означает убыток к резерву).",
+            thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 0.0}],
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Простой кэша (0% APR) внутри сливов ($)",
+            [_target("A", "hl_sleeve_idle_uninvested_cash_usd", legend="{{strategy}}", instant=True)],
+            12,
+            183,
+            12,
+            h=7,
+            unit="currencyUSD",
+            description="Объём неинвестированного кэша под 0% годовых внутри каждого слива без свипа в HLP/Tier-0.",
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Проходимость гейтов за 24ч (%)",
+            [_target("A", "hl_gate_pass_rate_24h_pct", legend="{{strategy}}", instant=True)],
+            0,
+            190,
+            8,
+            h=7,
+            unit="percent",
+            description="Доля сигналов, прошедших входные фильтры стратегии за 24ч (0% указывает на пережатые гейты).",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 1.0}, {"color": "green", "value": 5.0}],
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "Преждевременные выходы за 24ч (< 25% payback)",
+            [_target("A", "hl_trade_premature_exits_24h_total", legend="{{strategy}}", instant=True)],
+            8,
+            190,
+            8,
+            h=7,
+            description="Число закрытых за 24ч сделок раньше 25% срока окупаемости комиссий без риск-стопа.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1}, {"color": "red", "value": 3}],
+        )
+    )
+    panels.append(
+        _bargauge(
+            next_id(),
+            "MM — Активный IC модели T-KAN по монетам",
+            [_target("A", "hl_mm_tkan_active_ic", legend="{{coin}}", instant=True)],
+            16,
+            190,
+            8,
+            h=7,
+            description="Текущий Information Coefficient (IC) T-KAN микропрайса по каждой монете MM.",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 0.01}, {"color": "green", "value": 0.05}],
+        )
+    )
+
     for _p in panels:
         if _p.get("type") != "row":
             _ru = PANEL_RU_DESCRIPTIONS.get(str(_p.get("title") or ""))

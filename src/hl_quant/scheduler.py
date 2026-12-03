@@ -1285,6 +1285,17 @@ class WorkerScheduler:
                         ],
                     }
                 _write_json_atomic(self.status_path, payload)
+                if not target_only:
+                    try:
+                        from hl_quant.hl_diagnostics_doctor import ensure_deploy_epoch_file
+
+                        ensure_deploy_epoch_file(
+                            self.paper_dir,
+                            build_sha=str(payload.get("build_sha") or "dev"),
+                            now_ms=int(now.timestamp() * 1000.0),
+                        )
+                    except Exception:
+                        pass
                 return payload
             finally:
                 self._release_process_lock(lock_fd)

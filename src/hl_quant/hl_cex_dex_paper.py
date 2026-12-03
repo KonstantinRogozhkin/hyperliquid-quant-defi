@@ -1287,7 +1287,9 @@ def run_cex_dex_paper_tick(
                     oth_oi = _f(r.get("other_oi_usd"))
                     if oth_oi > 0.0 and oth_oi < cfg.min_other_oi_usd:
                         continue
-                s_key = f"{coin}@{v}:{'short_hl' if r['short_hl'] else 'long_hl'}"
+                cand_short_hl = bool(r["short_hl"])
+                cand_dir = "short_hl" if cand_short_hl else "long_hl"
+                s_key = f"{coin}@{v}:{cand_dir}"
                 apr_cand = float(r["spread_apr_pct"])
                 if apr_cand < cfg.entry_apr_pct:
                     continue
@@ -1297,7 +1299,7 @@ def run_cex_dex_paper_tick(
                 oth_oi_usd = _f(r.get("other_oi_usd"))
                 pre_mark_basis = (
                     (r["hl_mark_px"] - r["cex_mark_px"]) / r["cex_mark_px"] * 1e4
-                    if r["short_hl"]
+                    if cand_short_hl
                     else (r["cex_mark_px"] - r["hl_mark_px"]) / r["hl_mark_px"] * 1e4
                 )
                 fast_track_ok = (
@@ -1321,22 +1323,24 @@ def run_cex_dex_paper_tick(
                                 apr_pct=apr_cand,
                                 reason="spread_gate",
                                 detail=f"funding_interval_mismatch_squeeze({cex_interval_h:.0f}h!=1h)",
+                                direction=cand_dir,
+                                short_hl=cand_short_hl,
                             )
                             continue
                 eff_ewma_floor = cfg.entry_apr_pct * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
                 if cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{eff_ewma_floor:.1f}%")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{eff_ewma_floor:.1f}%", direction=cand_dir, short_hl=cand_short_hl)
                     continue
                 req_streak = 1 if fast_track_ok else cfg.min_persistence_ticks
                 if streak_count(spread_streaks.get(s_key)) < req_streak:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail=f"streak={streak_count(spread_streaks.get(s_key))}<{req_streak}")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail=f"streak={streak_count(spread_streaks.get(s_key))}<{req_streak}", direction=cand_dir, short_hl=cand_short_hl)
                     continue
                 if hl_cand_q is not None and hl_cand_q.oracle_px is not None and hl_cand_q.oracle_px > 0:
                     hl_prem_bps = (hl_cand_q.mark_px - hl_cand_q.oracle_px) / hl_cand_q.oracle_px * 1e4
-                    if (bool(r["short_hl"]) and hl_prem_bps < -cfg.premium_contradiction_bps) or (
-                        (not bool(r["short_hl"])) and hl_prem_bps > cfg.premium_contradiction_bps
+                    if (cand_short_hl and hl_prem_bps < -cfg.premium_contradiction_bps) or (
+                        (not cand_short_hl) and hl_prem_bps > cfg.premium_contradiction_bps
                     ):
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"prem={hl_prem_bps:.1f}bps")
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"prem={hl_prem_bps:.1f}bps", direction=cand_dir, short_hl=cand_short_hl)
                         continue
 
                 need_switch = len(positions) >= cfg.max_slots
@@ -1532,7 +1536,7 @@ def run_cex_dex_paper_tick(
                             now_ms=ts_ms,
                         )
                         if (not hl_q_alo_pre.post_only_safe) or hl_q_alo_pre.halt_reason is not None:
-                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"hl={hl_q_alo_pre.post_only_safe}/{hl_q_alo_pre.halt_reason}")
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"hl={hl_q_alo_pre.post_only_safe}/{hl_q_alo_pre.halt_reason}", direction=cand_dir, short_hl=cand_short_hl)
                             continue
                     if cfg.cex_alo_active and maker_first_leg != "hyperliquid":
                         alo_clip_usd = min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
@@ -1550,7 +1554,7 @@ def run_cex_dex_paper_tick(
                             now_ms=ts_ms,
                         )
                         if (not cex_q_alo_pre.post_only_safe) or cex_q_alo_pre.halt_reason is not None:
-                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"cex={cex_q_alo_pre.post_only_safe}/{cex_q_alo_pre.halt_reason}")
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"cex={cex_q_alo_pre.post_only_safe}/{cex_q_alo_pre.halt_reason}", direction=cand_dir, short_hl=cand_short_hl)
                             continue
                 book_mid_basis = cds.compute_book_mid_basis_bps(hb, ha, cb, ca, short_hl=bool(r["short_hl"]))
                 mark_basis = (
@@ -1566,33 +1570,33 @@ def run_cex_dex_paper_tick(
                     or (not math.isfinite(exec_basis))
                     or l2_slip > eff_l2_slip_cap
                 ):
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="l2_slippage", detail=f"l2_slip={l2_slip}")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="l2_slippage", detail=f"l2_slip={l2_slip}", direction=cand_dir, short_hl=cand_short_hl)
                     continue
                 if exec_basis < cfg.min_exec_basis_bps:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"exec_basis={exec_basis:.2f}bps")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"exec_basis={exec_basis:.2f}bps", direction=cand_dir, short_hl=cand_short_hl)
                     continue
                 if fast_track_ok:
                     credited_ft = cds.credited_entry_basis_bps(exec_basis, mark_basis)
                     if credited_ft is None or credited_ft < cfg.fast_track_min_basis_bps:
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"fast_track_credited_basis={credited_ft}<{cfg.fast_track_min_basis_bps}")
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"fast_track_credited_basis={credited_ft}<{cfg.fast_track_min_basis_bps}", direction=cand_dir, short_hl=cand_short_hl)
                         continue
                 if (
                     book_mid_basis is None
                     or (not math.isfinite(book_mid_basis))
                     or abs(book_mid_basis - mark_basis) > cfg.max_book_mark_divergence_bps
                 ):
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="book_mark_div", detail=f"div={abs((book_mid_basis or 0.0) - mark_basis):.1f}bps")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="book_mark_div", detail=f"div={abs((book_mid_basis or 0.0) - mark_basis):.1f}bps", direction=cand_dir, short_hl=cand_short_hl)
                     continue
 
                 leg_margin = eff_clip_usd / max(cfg.per_leg_leverage, 1.0)
                 pair_margin = 2.0 * leg_margin
                 if not need_switch:
                     if free_cash - pair_margin < min_free_cash:
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail="free_cash_low")
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail="free_cash_low", direction=cand_dir, short_hl=cand_short_hl)
                         continue
                     cur_eq_live = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
                     if per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_single_cex_venue_share * 0.995:
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail=f"venue_cap:{v}")
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail=f"venue_cap:{v}", direction=cand_dir, short_hl=cand_short_hl)
                         continue
 
                 entry_tif = "Alo" if use_alo_entry else "Ioc"
@@ -1619,7 +1623,7 @@ def run_cex_dex_paper_tick(
                             now_ms=ts_ms,
                         )
                         if (not hl_q_alo.post_only_safe) or hl_q_alo.halt_reason is not None:
-                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"hl={hl_q_alo.post_only_safe}/{hl_q_alo.halt_reason}")
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"hl={hl_q_alo.post_only_safe}/{hl_q_alo.halt_reason}", direction=cand_dir, short_hl=cand_short_hl)
                             continue
                         entry_hl_limit_px = hl_q_alo.limit_px
                         safe_entry_flags.append(bool(hl_q_alo.post_only_safe))
@@ -1640,7 +1644,7 @@ def run_cex_dex_paper_tick(
                             now_ms=ts_ms,
                         )
                         if (not cex_q_alo.post_only_safe) or cex_q_alo.halt_reason is not None:
-                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"cex={cex_q_alo.post_only_safe}/{cex_q_alo.halt_reason}")
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="alo_safety", detail=f"cex={cex_q_alo.post_only_safe}/{cex_q_alo.halt_reason}", direction=cand_dir, short_hl=cand_short_hl)
                             continue
                         entry_cex_limit_px = cex_q_alo.limit_px
                         safe_entry_flags.append(bool(cex_q_alo.post_only_safe))
@@ -1697,7 +1701,7 @@ def run_cex_dex_paper_tick(
                     )
                 )
                 if eff_max_pb > 0.0 and est_payback_h > eff_max_pb:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="payback_gate", detail=f"payback={est_payback_h:.1f}h>{eff_max_pb:.1f}h")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="payback_gate", detail=f"payback={est_payback_h:.1f}h>{eff_max_pb:.1f}h", direction=cand_dir, short_hl=cand_short_hl)
                     continue
 
                 if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
@@ -1731,6 +1735,8 @@ def run_cex_dex_paper_tick(
                             apr_pct=expected_net_roe_apr,
                             reason="roe_hurdle",
                             detail=f"net_roe={expected_net_roe_apr:.2f}%<hurdle={roe_hurdle_apr:.2f}%",
+                            direction=cand_dir,
+                            short_hl=cand_short_hl,
                         )
                         continue
 
@@ -1751,6 +1757,8 @@ def run_cex_dex_paper_tick(
                         apr_pct=apr_cand,
                         reason="half_life_gate",
                         detail=f"hl={expected_hl_h:.1f}h/be={est_payback_h:.1f}h={hl_to_be_ratio:.2f}<{cfg.min_half_life_to_breakeven_ratio:.2f}",
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
                     )
                     continue
 
@@ -1758,7 +1766,7 @@ def run_cex_dex_paper_tick(
                     short_hl_flag = bool(r["short_hl"])
                     hl_apr_cur = float(r.get("hl_apr_pct", 0.0))
                     if (short_hl_flag and hl_apr_cur < -5.0) or ((not short_hl_flag) and hl_apr_cur > 5.0):
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_cur")
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_cur", direction=cand_dir, short_hl=cand_short_hl)
                         continue
                     can_query_hist = http_client is not None and (
                         hl_quotes is None
@@ -1776,7 +1784,7 @@ def run_cex_dex_paper_tick(
                             same_sign_pct = pos_7d if short_hl_flag else (100.0 - pos_7d)
                             adverse_med_7d = (short_hl_flag and med_7d < -5.0) or ((not short_hl_flag) and med_7d > 5.0)
                             if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
-                                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_hist")
+                                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_hist", direction=cand_dir, short_hl=cand_short_hl)
                                 continue
 
                 if need_switch:
@@ -1838,6 +1846,8 @@ def run_cex_dex_paper_tick(
                             apr_pct=apr_cand,
                             reason="margin_cap",
                             detail=f"switch_infeasible:{v}",
+                            direction=cand_dir,
+                            short_hl=cand_short_hl,
                         )
                         continue
                     if not _close_cex_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})"):
@@ -2013,8 +2023,11 @@ def run_cex_dex_paper_tick(
                 }
             ],
         )
+        from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
         _append_parquet(trades_path, trade_rows)
-        _write_json_atomic(snap_path, {"observed_at_utc": obs_utc, "candidates": candidates[:40]})
+        _write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "candidates": candidates[:40]})
         _write_json_atomic(state_path, state)
         return {"status": "ok", "state": state, "trades_this_tick": trade_rows}
     finally:

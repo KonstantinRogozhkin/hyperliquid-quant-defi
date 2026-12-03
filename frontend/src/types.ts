@@ -1192,3 +1192,156 @@ export interface LiveArbDepthPayload {
   taker_rt_bps: number;
   clips: LiveArbDepthClip[];
 }
+
+export interface DeployEpochInfo {
+  build_sha: string;
+  epoch_id: string;
+  started_at_utc: string | null;
+  cutoff_ms: number;
+  source: string;
+}
+
+export interface CapitalEfficiency {
+  notional_usd: number;
+  locked_spot_usd: number;
+  locked_margin_usd: number;
+  total_locked_capital_usd: number;
+  nominal_apr_pct: number;
+  gross_roe_on_locked_pct: number;
+  benchmark_tier0_apr_pct: number;
+  excess_roe_vs_tier0_pct: number;
+}
+
+export interface ReadinessAxisExplain {
+  score: number;
+  raw_value: number | null;
+  formula: string;
+  is_fallback: boolean;
+  fallback_reason?: string | null;
+  alt_trade_payback_pct?: number | null;
+  gross_over_cost_ratio?: number | null;
+  live_net_delta_pct?: number | null;
+  live_ex_ante_btc_beta?: number | null;
+}
+
+export interface TradeExitDiagnostics {
+  min_payback_hours_at_entry: number | null;
+  hold_to_payback_ratio: number | null;
+  premature_exit_flag: boolean;
+  entry_signal_ewma_apr: number | null;
+  exit_spot_apr: number | null;
+  exit_ewma_24h_apr: number | null;
+  exit_cost_vs_24h_bleed_ratio: number | null;
+}
+
+export interface DoctorCheckItem {
+  check_id: string;
+  category: string;
+  status: "OK" | "WARN" | "CRIT" | string;
+  summary: string;
+  metric_value: number | string | null;
+  threshold: number | string | null;
+  affected_strategies: string[];
+  hint: string;
+  evidence: Record<string, unknown>;
+}
+
+export interface DoctorDiagnosticsPayload {
+  generated_at_utc: string;
+  window: string;
+  deploy_epoch: DeployEpochInfo;
+  overall_status: "OK" | "WARN" | "CRIT" | string;
+  summary: {
+    total_checks: number;
+    ok: number;
+    warn: number;
+    crit: number;
+  };
+  checks: DoctorCheckItem[];
+}
+
+export interface ReconciliationBridgePayload {
+  window: string;
+  requested_window: string;
+  effective_window: string;
+  window_applied: boolean;
+  window_note: string | null;
+  deploy_epoch: DeployEpochInfo;
+  strategy_id: string;
+  mode: string;
+  paper_return_bps: number;
+  live_return_bps: number;
+  total_tracking_diff_bps: number;
+  bridge_components_bps: {
+    universe_mismatch_bps: number;
+    partial_alo_unhedged_delta_bps: number;
+    adverse_markout_vs_paper_fill_bps: number;
+    orphan_or_illiquid_book_gaps_bps: number;
+    fee_and_rebate_diff_bps: number;
+    funding_timing_diff_bps: number;
+  };
+  worst_offenders: Array<{
+    coin: string;
+    impact_bps: number;
+    net_pnl_usd: number;
+    root_cause: string;
+  }>;
+  data_completeness: {
+    has_attribution: boolean;
+    has_paper_comparison: boolean;
+    has_testnet_risk: boolean;
+  };
+}
+
+export interface MmDiagnosticsPayload {
+  strategy_id: string;
+  mode: string;
+  total_coins: number;
+  active_coins_count: number;
+  paused_coins_count: number;
+  active_quoting_ratio: number;
+  tkan_health: {
+    weights_artifact_loaded: boolean;
+    warmup_progress_pct: number;
+    inference_p99_us: number | null;
+    rolling_ic_1s: number;
+    rolling_ic_5s: number;
+    active_tilt_p90_bps: number;
+    tilt_std_bps: number;
+    ic_by_coin: Record<string, number>;
+  };
+  venue_fee_viability: Record<
+    string,
+    {
+      maker_fee_bps: number;
+      median_book_spread_bps?: number | null;
+      median_book_half_spread_bps?: number | null;
+      min_profitable_half_spread_bps: number;
+      viable: boolean;
+    }
+  >;
+  horizon_calibration_audit: {
+    quote_lifetime_p50_sec: number | null;
+    calibration_window_sec: number | null;
+    horizon_to_calib_ratio: number | null;
+    status: string;
+  };
+  universe_selector_audit: Array<{
+    coin: string;
+    paused: boolean;
+    pause_reason: string | null;
+    active_quoting_uptime_pct: number;
+    avg_half_spread_bps: number | null;
+    median_book_spread_bps?: number | null;
+    calibration_ok: boolean | null;
+  }>;
+  fill_toxicity_matrix: {
+    overall: {
+      vw_markout_5s_bps: number | null;
+      vw_markout_30s_bps: number | null;
+      coins_sampled: number;
+    };
+    by_session: Record<string, { fills: number; vw_markout_5s_bps: number; vw_markout_30s_bps: number }>;
+    by_btc_vol_regime: Record<string, { fills: number; vw_markout_5s_bps: number; vw_markout_30s_bps: number }>;
+  };
+}

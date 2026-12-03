@@ -999,6 +999,7 @@ def run_boros_paper_tick(
                     apr_pct=cand["edge_apr_pct"],
                     reason="margin_cap",
                     detail=f"free_collateral={free_collateral:.2f}<req={req_collateral:.2f}",
+                    direction=str(cand.get("side") or ""),
                 )
                 break
             mid = cand["market_id"]
@@ -1055,7 +1056,6 @@ def run_boros_paper_tick(
                 "floating_reference_source": str(cand.get("floating_reference_source") or "boros_api"),
             }
             opened_count += 1
-            state["signals_passed_count"] = _int_safe(state.get("signals_passed_count"), 0) + 1
             if sym_u:
                 open_symbols.add(sym_u)
             trade_rows.append(
@@ -1131,6 +1131,9 @@ def run_boros_paper_tick(
         "closed_count": sum(1 for t in trade_rows if t["action"] == "CLOSE"),
         "nav_guard_triggered": nav_guard_triggered,
     }
+    from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
     _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _append_parquet(state_dir / "trades.parquet", trade_rows)
     _write_json_atomic(state_path, state)

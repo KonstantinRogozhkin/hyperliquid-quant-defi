@@ -1434,9 +1434,6 @@ def run_micro_alpha_paper_tick(
     state["cum_bounce_pnl_usd"] = round(_f(state.get("cum_bounce_pnl_usd")) + tick_bounce_pnl_usd, 4)
     state["cum_costs_usd"] = round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4)
     state["settlement_trades_count"] = max(0, _int_safe(state.get("settlement_trades_count"), 0)) + settlement_trades
-    state["signals_passed_count"] = (
-        max(0, _int_safe(state.get("signals_passed_count"), 0)) + settlement_opened + bounce_opened
-    )
 
     prev_beta_sum = max(0.0, _f(state.get("unhedged_beta_sum_usd"), 0.0))
     prev_beta_cnt = max(0, _int_safe(state.get("unhedged_beta_samples"), 0))
@@ -1526,6 +1523,9 @@ def run_micro_alpha_paper_tick(
         "bounce_closed": bounce_closed,
         "nav_guard_triggered": nav_guard_triggered,
     }
+    from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
     _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _append_parquet(state_dir / "trades.parquet", trade_rows)
     _write_json_atomic(state_path, state)

@@ -248,6 +248,46 @@ groups:
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [2.0] } }], refId: C }
 
+      - uid: hl-crit-doctor-invariants
+        title: "CRITICAL: Doctor Invariant Violation (> 0 CRIT)"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Automated Doctor self-audit detected CRITICAL invariant check(s); inspect /api/v1/diagnostics/doctor"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "hl_doctor_critical_checks_total", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-crit-live-residual-delta
+        title: "CRITICAL: Live ALO Residual Net Delta > 5%"
+        condition: C
+        for: 3m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Asymmetric ALO fill left live account net delta above 5% for >3m; inspect /api/v1/live/reconciliation-bridge"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "max(abs(hl_live_unhedged_residual_delta_pct))", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [5.0] } }], refId: C }
+
   - orgId: 1
     name: hl-quant-warning
     folder: Hyperliquid Quant DeFi
@@ -572,3 +612,123 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [1] } }], refId: C }
+
+      - uid: hl-warn-doctor-checks
+        title: "WARNING: Doctor Self-Audit Warnings (> 0)"
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Doctor self-audit detected WARN invariant check(s); inspect /api/v1/diagnostics/doctor"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "hl_doctor_warning_checks_total", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-warn-carry-neg-excess-roe
+        title: "WARNING: Carry Position Excess ROE < 0% vs Tier-0"
+        condition: C
+        for: 30m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "At least one open carry position earns less capital-adjusted ROE than Tier-0 Lending benchmark"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "min(hl_position_excess_roe_vs_tier0_pct)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [0] } }], refId: C }
+
+      - uid: hl-warn-premature-exit-churn
+        title: "WARNING: Premature Exit Churn (>= 3 exits/24h < 25% payback)"
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Strategy closed >= 3 trades in 24h before 25% of fee-payback horizon without stop-loss; inspect /api/v1/trades"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "max(hl_trade_premature_exits_24h_total)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gte, params: [3] } }], refId: C }
+
+      - uid: hl-warn-mm-horizon-or-starvation
+        title: "WARNING: MM Horizon Mismatch (> 2x) or Universe Starvation (< 50%)"
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "MM quote lifetime exceeds 2x toxicity calibration window or >50% of MM coins are paused; inspect /api/v1/mm/diagnostics"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "(max(hl_mm_horizon_to_calib_ratio > bool 2.0) or vector(0)) + (max(hl_mm_active_quoting_ratio < bool 0.5) or vector(0))", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-warn-autopilot-unattr-or-churn
+        title: "WARNING: Autopilot Unattributed PnL > $5 or Target-Jump Turnover > 20%"
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Autopilot unattributed PnL exceeded $5 or 24h target-jump turnover exceeded 20%; inspect /api/v1/autopilot/attribution"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "(max(hl_autopilot_unattributed_pnl_abs_usd > bool 5.0) or vector(0)) + (max(hl_autopilot_target_jump_turnover_24h_pct > bool 20.0) or vector(0))", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-warn-gate-pass-rate-zero
+        title: "WARNING: Strategy Gate Pass Rate Stuck at 0% (6h)"
+        condition: C
+        for: 6h
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "At least one strategy has 0% entry gate pass rate for 6h; inspect /api/v1/diagnostics/gates"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "min(hl_gate_pass_rate_24h_pct)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lte, params: [0] } }], refId: C }
