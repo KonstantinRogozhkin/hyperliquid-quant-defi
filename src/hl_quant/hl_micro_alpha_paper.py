@@ -83,6 +83,12 @@ class MicroAlphaPaperConfig:
     settlement_default_beta: float = 1.0
     settlement_blocked_coins: tuple[str, ...] = ()
     settlement_margin_ratio: float = 0.25
+    settlement_enable_residual_vol_sizing: bool = False
+    settlement_target_residual_vol_18m_bps: float = 35.0
+    settlement_min_vol_scale: float = 0.25
+    settlement_max_vol_scale: float = 1.0
+    settlement_min_snr: float = 0.0  # > 0 requires selected_cap_bps / residual_vol_18m_bps >= threshold
+    settlement_fail_closed_missing_residual_vol: bool = False
     max_funding_age_minutes: float = 75.0
     max_snapshot_age_hours: float = 6.0
     idle_cash_lending_apr_pct: float = 0.0
@@ -197,9 +203,20 @@ def _sanitize_settlement_position(raw_pos: dict[str, Any], cfg: MicroAlphaPaperC
     pos["beta_hedged"] = bool(pos.get("beta_hedged", False))
     if "hedge_coin" in pos:
         pos["hedge_coin"] = str(pos.get("hedge_coin") or cfg.settlement_hedge_coin).strip().upper()
-    for hk in ("hedge_entry_px", "hedge_notional_usd", "beta_value", "unhedged_beta_usd", "entry_fee_usd", "margin_locked_usd"):
+    for hk in (
+        "hedge_entry_px",
+        "hedge_notional_usd",
+        "beta_value",
+        "unhedged_beta_usd",
+        "entry_fee_usd",
+        "margin_locked_usd",
+        "vol_scale",
+    ):
         if hk in pos:
             pos[hk] = max(0.0, _f(pos.get(hk), 0.0))
+    for opt_k in ("residual_vol_18m_bps", "snr"):
+        if opt_k in pos:
+            pos[opt_k] = _opt_f(pos.get(opt_k))
     if "hedge_funding_hourly_bps" in pos:
         pos["hedge_funding_hourly_bps"] = _f(pos.get("hedge_funding_hourly_bps"), 0.0)
     if "opened_lag_sec" in pos and pos.get("opened_lag_sec") is not None:
@@ -355,6 +372,15 @@ def _to_dict(item: CoinLiquidationCluster | HourlyFundingMicroRow | dict[str, An
     return dict(item)
 
 
+def default_snapshot_candidates(state_dir: Path) -> tuple[Path, ...]:
+    """Return ordered default snapshot paths shared by scanner discovery and paper tick loading."""
+    return (
+        state_dir.parent / "hl_liq_funding" / "latest.json",
+        state_dir.parent / "hl_liq_funding_alpha" / "snapshot.json",
+        state_dir.parent / "hl_liq_funding" / "snapshot.json",
+    )
+
+
 def _load_snapshot(
     snapshot: LiquidationAndFundingAlphaSnapshot | dict[str, Any] | None,
     snapshot_path: Path | None,
@@ -372,14 +398,7 @@ def _load_snapshot(
         micro = [_to_dict(f) for f in (snapshot.get("funding_micro") or []) if isinstance(f, (dict, HourlyFundingMicroRow))]
         return obs, clusters, micro
 
-    candidates = (
-        [snapshot_path]
-        if snapshot_path is not None
-        else [
-            state_dir.parent / "hl_liq_funding" / "latest.json",
-            state_dir.parent / "hl_liq_funding_alpha" / "snapshot.json",
-        ]
-    )
+    candidates = [snapshot_path] if snapshot_path is not None else list(default_snapshot_candidates(state_dir))
     for p in candidates:
         if p is not None and p.is_file():
             try:
@@ -554,6 +573,87 @@ def _update_dd_and_leverage(state: dict[str, Any]) -> None:
     state["max_dd_pct"] = round(max(_f(state.get("max_dd_pct")), cur_dd), 4)
 
 
+def compute_beta_and_residual_vol_18m_bps(
+    coin_rets: dict[int, float],
+    hedge_rets: dict[int, float],
+    *,
+    bar_minutes: float = 60.0,
+    horizon_minutes: float = 18.0,
+    min_samples: int = 24,
+    hedged: bool = True,
+) -> tuple[float | None, float | None]:
+    """Compute OLS beta vs hedge coin and 18-minute empirical exposure volatility (bps).
+
+    When ``hedged=True`` (default), returns ``(clamped_beta, residual_vol_18m_bps)`` where
+    volatility is measured on ``r_coin - beta * r_hedge``; preserves non-positive empirical
+    ``raw_beta`` so ``run_micro_alpha_paper_tick`` fails closed instead of falling back to
+    ``default_beta=1.0``. When ``hedged=False`` (``--no-beta-hedge``), measures the actual
+    unhedged 18-minute volatility of ``r_coin`` so sizing and SNR gates reflect true risk.
+    """
+    req_n = max(2, int(min_samples))
+    scale_horizon = math.sqrt(max(1.0, float(horizon_minutes)) / max(1.0, float(bar_minutes)))
+    common_ts = sorted(set(coin_rets.keys()) & set(hedge_rets.keys()))
+    raw_beta: float | None = None
+    clamped_beta: float | None = None
+    xs: list[float] = []
+    ys: list[float] = []
+    if len(common_ts) >= req_n:
+        xs = [float(hedge_rets[t]) for t in common_ts]
+        ys = [float(coin_rets[t]) for t in common_ts]
+        mx = sum(xs) / len(xs)
+        my = sum(ys) / len(ys)
+        var_x = sum((x - mx) ** 2 for x in xs)
+        if var_x > 1e-12 and math.isfinite(var_x):
+            cov_xy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
+            cand_beta = cov_xy / var_x
+            if math.isfinite(cand_beta):
+                raw_beta = cand_beta
+                if raw_beta > 0.0:
+                    clamped_beta = round(max(0.5, min(2.5, raw_beta)), 4)
+
+    if not hedged:
+        if len(coin_rets) < req_n:
+            return (clamped_beta if clamped_beta is not None else (round(raw_beta, 4) if raw_beta is not None else None)), None
+        vals = [float(coin_rets[t]) for t in sorted(coin_rets.keys())]
+        m_v = sum(vals) / len(vals)
+        var_v = sum((v - m_v) ** 2 for v in vals) / max(1, len(vals) - 1)
+        out_beta = clamped_beta if clamped_beta is not None else (round(raw_beta, 4) if raw_beta is not None else None)
+        if not math.isfinite(var_v) or var_v <= 0.0:
+            return out_beta, None
+        uvol_bps = round(math.sqrt(var_v) * scale_horizon * 1e4, 2)
+        return out_beta, (uvol_bps if (math.isfinite(uvol_bps) and uvol_bps > 0.0) else None)
+
+    if raw_beta is None:
+        return None, None
+    if raw_beta <= 0.0:
+        return round(raw_beta, 4), None
+    assert clamped_beta is not None
+    resids = [y - clamped_beta * x for x, y in zip(xs, ys, strict=True)]
+    m_res = sum(resids) / len(resids)
+    var_res = sum((e - m_res) ** 2 for e in resids) / max(1, len(resids) - 1)
+    if not math.isfinite(var_res) or var_res <= 0.0:
+        return clamped_beta, None
+    rvol_bps = round(math.sqrt(var_res) * scale_horizon * 1e4, 2)
+    return clamped_beta, (rvol_bps if (math.isfinite(rvol_bps) and rvol_bps > 0.0) else None)
+
+
+def compute_settlement_residual_vol_scale(
+    residual_vol_18m_bps: float | None,
+    cfg: MicroAlphaPaperConfig,
+) -> float:
+    """Scale ``:00`` settlement notional inversely to 18-minute hedged residual volatility."""
+    if not cfg.settlement_enable_residual_vol_sizing:
+        return 1.0
+    lo = max(0.05, min(1.0, _f(cfg.settlement_min_vol_scale, 0.25)))
+    hi = max(lo, _f(cfg.settlement_max_vol_scale, 1.0))
+    if residual_vol_18m_bps is None or not math.isfinite(residual_vol_18m_bps) or residual_vol_18m_bps <= 1e-8:
+        return round(lo, 4)
+    target = _f(cfg.settlement_target_residual_vol_18m_bps, 35.0)
+    if target <= 0.0:
+        return 1.0
+    return round(max(lo, min(hi, target / float(residual_vol_18m_bps))), 4)
+
+
 def run_micro_alpha_paper_tick(
     *,
     state_dir: Path,
@@ -565,6 +665,7 @@ def run_micro_alpha_paper_tick(
     live_funding_hourly_bps: dict[str, float] | None = None,
     settled_funding_hourly_bps: dict[str, float] | None = None,
     live_betas: dict[str, float] | None = None,
+    live_residual_vol_18m_bps: dict[str, float] | None = None,
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent :00 Settlement + H2 Liquidation-Wall Bounce paper tick."""
@@ -974,6 +1075,9 @@ def run_micro_alpha_paper_tick(
                 "hedge_notional_usd": round(h_ntl, 2),
                 "beta_value": round(beta_val, 4),
                 "avg_unhedged_beta_usd": avg_unhedged_beta_usd,
+                "vol_scale": round(_f(spos.get("vol_scale"), 1.0), 4),
+                "residual_vol_18m_bps": _opt_f(spos.get("residual_vol_18m_bps")),
+                "snr": _opt_f(spos.get("snr")),
                 "execution_mode": str(spos.get("execution_mode") or ("maker_alo" if cfg.settlement_use_maker_alo else "taker")),
                 "reason": "settlement_max_hold_timeout" if timed_out else "realized_settlement_exit",
             }
@@ -1025,7 +1129,12 @@ def run_micro_alpha_paper_tick(
             for k, v in (live_betas or {}).items()
             if _opt_f(v) is not None
         }
-        qual_micro: list[tuple[float, int, dict[str, Any], float, str, float]] = []
+        live_rvol_u = {
+            str(k).strip().upper(): float(v)
+            for k, v in (live_residual_vol_18m_bps or {}).items()
+            if _opt_f(v) is not None and float(v) > 0.0
+        }
+        qual_micro: list[tuple[float, int, dict[str, Any], float, str, float, float | None, float | None]] = []
         for r in funding_micro:
             coin = str(r.get("coin") or "").strip().upper()
             if not coin or coin in blocked_coins:
@@ -1149,7 +1258,36 @@ def run_micro_alpha_paper_tick(
             else:
                 selected_cap, exit_horizon_min = eff_cap_5m, 5
             if selected_cap >= cfg.settlement_min_capture_5m_bps:
-                qual_micro.append((selected_cap, exit_horizon_min, r, eff_fund_bps, eff_side, eff_fund_apr_pct))
+                rvol_18m = live_rvol_u.get(coin)
+                if rvol_18m is None:
+                    snap_rvol = _opt_f(r.get("residual_vol_18m_bps"))
+                    rvol_18m = snap_rvol if (snap_rvol is not None and snap_rvol > 0.0) else None
+                snr_val = round(selected_cap / rvol_18m, 4) if (rvol_18m is not None and rvol_18m > 0.0) else None
+                if cfg.settlement_min_snr > 0.0:
+                    if rvol_18m is None or rvol_18m <= 0.0:
+                        if cfg.settlement_fail_closed_missing_residual_vol:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=coin,
+                                venue="hyperliquid",
+                                apr_pct=abs(eff_fund_apr_pct),
+                                reason="missing_residual_vol",
+                                detail=f"cap={selected_cap:.2f}bps missing_rvol18m",
+                            )
+                            continue
+                    elif snr_val is not None and snr_val < cfg.settlement_min_snr:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue="hyperliquid",
+                            apr_pct=abs(eff_fund_apr_pct),
+                            reason="low_snr",
+                            detail=f"snr={snr_val:.3f} (cap={selected_cap:.2f}bps/rvol18m={rvol_18m:.1f}bps) < {cfg.settlement_min_snr:.2f}",
+                        )
+                        continue
+                qual_micro.append((selected_cap, exit_horizon_min, r, eff_fund_bps, eff_side, eff_fund_apr_pct, rvol_18m, snr_val))
             else:
                 record_gate_rejection(
                     state,
@@ -1160,10 +1298,15 @@ def run_micro_alpha_paper_tick(
                     reason="min_capture",
                     detail=f"cap={selected_cap:.2f} < {cfg.settlement_min_capture_5m_bps:.2f}",
                 )
-        qual_micro.sort(key=lambda item: -item[0])
+        qual_micro.sort(
+            key=lambda item: (
+                -(item[7] if (cfg.settlement_min_snr > 0.0 and item[7] is not None) else item[0]),
+                -item[0],
+            )
+        )
         target_ev_open_str = datetime.fromtimestamp(settle_hour_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         opened_lag_open = round((ts_ms - settle_hour_ms) / 1000.0, 1)
-        for selected_cap, exit_horizon_min, r, eff_fund_bps, side, eff_fund_apr_pct in qual_micro[: cfg.max_slots]:
+        for selected_cap, exit_horizon_min, r, eff_fund_bps, side, eff_fund_apr_pct, rvol_18m, snr_val in qual_micro[: cfg.max_slots]:
             if cfg.enforce_settlement_entry_window and ts_ms >= settle_hour_ms:
                 # Fail-closed invariant: never open a :00 settlement position at or after :00:00 UTC!
                 break
@@ -1174,7 +1317,8 @@ def run_micro_alpha_paper_tick(
             if dedup_key in seen_settlement_set:
                 continue
             entry_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
-            notional = cfg.settlement_slot_notional_usd
+            vol_scale = compute_settlement_residual_vol_scale(rvol_18m, cfg)
+            notional = round(cfg.settlement_slot_notional_usd * vol_scale, 2)
             use_maker = bool(cfg.settlement_use_maker_alo)
             entry_fee_bps = cfg.maker_fee_bps if use_maker else cfg.taker_fee_bps
             entry_fee = notional * entry_fee_bps * 1e-4
@@ -1242,6 +1386,9 @@ def run_micro_alpha_paper_tick(
                 "hedge_entry_px": hedge_entry_px,
                 "hedge_notional_usd": hedge_notional,
                 "hedge_funding_hourly_bps": hedge_fund_bps_open,
+                "vol_scale": vol_scale,
+                "residual_vol_18m_bps": round(rvol_18m, 2) if rvol_18m is not None else None,
+                "snr": snr_val,
                 "execution_mode": exec_mode,
             }
             seen_settlements.append(dedup_key)
@@ -1266,6 +1413,9 @@ def run_micro_alpha_paper_tick(
                     "hedge_coin": hedge_coin,
                     "hedge_notional_usd": hedge_notional,
                     "avg_unhedged_beta_usd": unhedged_beta_open,
+                    "vol_scale": vol_scale,
+                    "residual_vol_18m_bps": round(rvol_18m, 2) if rvol_18m is not None else None,
+                    "snr": snr_val,
                     "execution_mode": exec_mode,
                     "exit_horizon_min": exit_horizon_min,
                     "entry_lead_sec": cfg.settlement_entry_lead_sec,

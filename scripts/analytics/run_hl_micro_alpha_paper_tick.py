@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 from pathlib import Path
 import sys
@@ -137,11 +136,7 @@ def _fetch_settled_funding_bps_for_open_positions(
 
 
 def _extract_snapshot_coins(state_dir: Path, snapshot_path: Path | None) -> list[str]:
-    candidates = (
-        [snapshot_path]
-        if snapshot_path is not None
-        else [state_dir.parent / "hl_liq_funding" / "latest.json", state_dir.parent / "hl_liq_funding" / "snapshot.json"]
-    )
+    candidates = [snapshot_path] if snapshot_path is not None else list(mapaper.default_snapshot_candidates(state_dir))
     for p in candidates:
         if p is not None and p.is_file():
             try:
@@ -188,48 +183,52 @@ def _fetch_live_betas(
     now_ms: int,
     hedge_coin: str = "BTC",
     lookback_hours: int = 168,
+    out_residual_vol_18m_bps: dict[str, float] | None = None,
+    hedged: bool = True,
 ) -> dict[str, float]:
-    """Compute empirical 24h/7d hourly return betas vs ``hedge_coin`` (ETH for BTC) from HL public candles."""
+    """Compute empirical 24h/7d hourly return betas (and optional 18m exposure vol bps) vs ``hedge_coin``."""
     if not coins:
         return {}
     betas: dict[str, float] = {}
+    rvols_local: dict[str, float] = {}
     start_ms = now_ms - max(24, lookback_hours) * 3_600_000
     h_u = hedge_coin.strip().upper() or "BTC"
     try:
         with httpx.Client(timeout=5.0) as client:
             hedge_rets_cache: dict[str, dict[int, float]] = {}
-            hedge_rets_cache[h_u] = _fetch_candle_returns(client, h_u, start_ms, now_ms)
-            if "BTC" in coins and "ETH" not in hedge_rets_cache:
-                hedge_rets_cache["ETH"] = _fetch_candle_returns(client, "ETH", start_ms, now_ms)
+            if hedged:
+                hedge_rets_cache[h_u] = _fetch_candle_returns(client, h_u, start_ms, now_ms)
+                if "BTC" in coins and "ETH" not in hedge_rets_cache:
+                    hedge_rets_cache["ETH"] = _fetch_candle_returns(client, "ETH", start_ms, now_ms)
 
             for coin in coins:
                 target_h = "ETH" if coin == "BTC" else h_u
                 h_rets = hedge_rets_cache.get(target_h) or {}
-                if len(h_rets) < 24:
+                if hedged and len(h_rets) < 24:
                     continue
-                c_rets = h_rets if coin == target_h else _fetch_candle_returns(client, coin, start_ms, now_ms)
-                common_ts = sorted(set(c_rets.keys()) & set(h_rets.keys()))
-                if len(common_ts) < 24:
+                if hedged and coin == target_h:
+                    betas[coin] = 1.0
                     continue
-                xs = [h_rets[t] for t in common_ts]
-                ys = [c_rets[t] for t in common_ts]
-                mx = sum(xs) / len(xs)
-                my = sum(ys) / len(ys)
-                var_x = sum((x - mx) ** 2 for x in xs)
-                if var_x <= 1e-12:
+                try:
+                    c_rets = _fetch_candle_returns(client, coin, start_ms, now_ms)
+                except Exception:
                     continue
-                cov_xy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
-                raw_beta = cov_xy / var_x
-                if not math.isfinite(raw_beta):
-                    continue
-                if raw_beta > 0.0:
-                    betas[coin] = round(max(0.5, min(2.5, raw_beta)), 4)
-                else:
-                    # Preserve non-positive empirical beta (e.g. PAXG / decoupled coin) so
-                    # hl_micro_alpha_paper.py fails closed instead of falling back to default beta=1.0.
-                    betas[coin] = round(raw_beta, 4)
+                beta_v, vol_18m_bps = mapaper.compute_beta_and_residual_vol_18m_bps(
+                    c_rets,
+                    h_rets,
+                    bar_minutes=60.0,
+                    horizon_minutes=18.0,
+                    min_samples=24,
+                    hedged=hedged,
+                )
+                if beta_v is not None:
+                    betas[coin] = beta_v
+                if vol_18m_bps is not None and vol_18m_bps > 0.0 and ((not hedged) or (coin in betas)):
+                    rvols_local[coin] = vol_18m_bps
     except Exception:
         return {}
+    if out_residual_vol_18m_bps is not None:
+        out_residual_vol_18m_bps.update(rvols_local)
     return betas
 
 
@@ -250,6 +249,26 @@ def main(
     min_tick_interval_ms: int = typer.Option(120_000, help="Minimum sub-hourly spacing (ms) between :56:30 entry and :15:00 exit ticks"),
     enforce_settlement_entry_window: bool = typer.Option(True, "--enforce-entry-window/--no-enforce-entry-window", help="Restrict :00 settlement opens strictly to pre-settlement UTC :54:00..:59:45"),
     settlement_beta_hedge: bool = typer.Option(True, "--beta-hedge/--no-beta-hedge", help="Hedge :00 settlement directional beta via BTC/ETH perp (fail-closed)"),
+    settlement_enable_residual_vol_sizing: bool = typer.Option(
+        True,
+        "--residual-vol-sizing/--no-residual-vol-sizing",
+        help="Scale :00 settlement notional inversely to 18m hedged residual volatility vs BTC/ETH",
+    ),
+    settlement_target_residual_vol_18m_bps: float = typer.Option(
+        35.0,
+        help="Target 18m hedged residual volatility (bps) receiving 1.0x settlement slot size",
+    ),
+    settlement_min_vol_scale: float = typer.Option(0.25, help="Lower clamp for inverse residual-vol settlement sizing"),
+    settlement_max_vol_scale: float = typer.Option(1.0, help="Upper clamp for inverse residual-vol settlement sizing"),
+    settlement_min_snr: float = typer.Option(
+        0.15,
+        help="Minimum SNR (expected_net_capture_bps / residual_vol_18m_bps) required to open :00 settlement",
+    ),
+    settlement_fail_closed_missing_residual_vol: bool = typer.Option(
+        True,
+        "--fail-closed-missing-rvol/--allow-missing-rvol",
+        help="Reject :00 settlement entries lacking 24h empirical residual volatility when SNR gate is active",
+    ),
     idle_cash_lending_apr_pct: float | None = typer.Option(None, help="Override Tier-0 USDC reserve sweep APR (%) on idle cash (None = resolve live benchmark)"),
     reserve_sweep_enabled: bool = typer.Option(True, "--reserve-sweep/--no-reserve-sweep", help="Sweep unallocated cash into Tier-0 reserve yield every tick"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Manage open orders/positions without new entries"),
@@ -277,6 +296,12 @@ def main(
         min_tick_interval_ms=min_tick_interval_ms,
         enforce_settlement_entry_window=enforce_settlement_entry_window,
         settlement_beta_hedge=settlement_beta_hedge,
+        settlement_enable_residual_vol_sizing=settlement_enable_residual_vol_sizing,
+        settlement_target_residual_vol_18m_bps=settlement_target_residual_vol_18m_bps,
+        settlement_min_vol_scale=settlement_min_vol_scale,
+        settlement_max_vol_scale=settlement_max_vol_scale,
+        settlement_min_snr=settlement_min_snr,
+        settlement_fail_closed_missing_residual_vol=settlement_fail_closed_missing_residual_vol,
         h2_min_wall_usd=h2_min_wall_usd,
         idle_cash_lending_apr_pct=round(max(0.0, eff_tier0_apr), 4),
         reserve_sweep_enabled=reserve_sweep_enabled,
@@ -290,7 +315,14 @@ def main(
         default_hedge_coin=cfg.settlement_hedge_coin,
     )
     cand_coins = _extract_snapshot_coins(state_dir, snapshot_path)
-    live_betas = _fetch_live_betas(cand_coins, now_ms=now_ms, hedge_coin=cfg.settlement_hedge_coin)
+    live_residual_vols: dict[str, float] = {}
+    live_betas = _fetch_live_betas(
+        cand_coins,
+        now_ms=now_ms,
+        hedge_coin=cfg.settlement_hedge_coin,
+        out_residual_vol_18m_bps=live_residual_vols,
+        hedged=cfg.settlement_beta_hedge,
+    )
     res = mapaper.run_micro_alpha_paper_tick(
         state_dir=state_dir,
         cfg=cfg,
@@ -300,6 +332,7 @@ def main(
         live_funding_hourly_bps=live_funding_bps or None,
         settled_funding_hourly_bps=settled_funding_bps or None,
         live_betas=live_betas or None,
+        live_residual_vol_18m_bps=live_residual_vols or None,
         exit_only=exit_only,
     )
     if res.get("status") == "duplicate_hour_skipped":

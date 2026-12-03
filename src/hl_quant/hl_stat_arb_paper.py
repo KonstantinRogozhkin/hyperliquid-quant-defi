@@ -46,7 +46,6 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
     ("TAO", "RENDER"),
     ("SUI", "SEI"),
     ("BTC", "SOL"),
-    ("PENDLE", "ENA"),
     ("LINK", "UNI"),
 )
 
@@ -70,7 +69,7 @@ COIN_CLUSTERS: dict[str, str] = {
     "UNI": "defi",
     "LINK": "defi",
     "PENDLE": "defi",
-    "ENA": "defi",
+    "ENA": "synthetic_usd",
     "MKR": "defi",
     "CRV": "defi",
     "TAO": "ai_compute",
@@ -145,9 +144,11 @@ class StatArbPaperConfig:
     max_vol_scale: float = 1.0
     enable_vol_parity_sizing: bool = False  # Normalize slot notional inversely to 14d realized spread vol across universe
     vol_parity_lookback_bars: int = 336  # 14d hourly realized spread volatility window
-    enable_breakout_divergence_filter: bool = False  # Skip fading violent 1-leg momentum breakouts
+    enable_breakout_divergence_filter: bool = False  # Skip fading violent directional momentum/liquidation breakouts
     breakout_window_bars: int = 6
-    max_leg_breakout_z: float = 3.2
+    max_leg_breakout_z: float = 2.3  # Strictly below stop_z (3.1) so entries do not fade accelerating breakouts
+    require_z_hook_confirmation: bool = False  # Require |z_t| - |z_{t-1}| <= max_entry_z_accel (same sign) before opening
+    max_entry_z_accel: float = 0.0  # 0.0 = strict z-hook reversal/stall (|z_t| <= |z_{t-1}|)
     min_tp_cost_mult: float = 2.0
     blacklisted_pairs: tuple[str, ...] = ()
     max_loss_bps: float = 0.0
@@ -547,6 +548,34 @@ def compute_pair_zscore(
     return (z if math.isfinite(z) else None), mu, sd
 
 
+def compute_pair_prev_zscore(
+    series_a: list[float],
+    series_b: list[float],
+    *,
+    lookback: int = 60,
+    hedge_beta: float = 1.0,
+) -> float | None:
+    """Compute previous bar's spread z-score on the exact same rolling ``(mu, sd)`` as ``compute_pair_zscore``.
+
+    Allows apples-to-apples z-hook confirmation (``prev_z * z > 0`` and ``|z| <= |prev_z| + max_accel``)
+    without conflating window-shift variance changes with spread reversal.
+    """
+    n = min(len(series_a), len(series_b), lookback)
+    if n < 20:
+        return None
+    a = np.asarray(series_a[-n:], dtype=float)
+    b = np.asarray(series_b[-n:], dtype=float)
+    if np.any(a <= 0.0) or np.any(b <= 0.0):
+        return None
+    ratio = np.log(a) - float(hedge_beta) * np.log(b)
+    mu = float(np.mean(ratio[:-1]))
+    sd = float(np.std(ratio[:-1], ddof=1))
+    if sd <= 1e-8 or not math.isfinite(sd):
+        return None
+    prev_z = float((ratio[-2] - mu) / sd)
+    return prev_z if math.isfinite(prev_z) else None
+
+
 def compute_pair_half_life_hours(
     series_a: list[float],
     series_b: list[float],
@@ -926,7 +955,28 @@ def run_stat_arb_paper_tick(
         )
         eff_tier0_apr = max(0.0, round(_f(t0_apr_live, 5.5), 4))
 
-    need_coins = {c for a, b in pairs for c in (a, b)} | {"BTC"}
+    # Preserve candle fetches and exit-signal computation (stop_z, mean_reverted,
+    # cointegration_break, vol_jump_stop) for any open ledger pair retired from `pairs`
+    # whenever pair signal scanning is active (`pairs` non-empty).
+    configured_pair_ids = {f"{a}/{b}" for a, b in pairs}
+    signal_pairs: list[tuple[str, str]] = list(pairs)
+    retired_open_pair_ids: set[str] = set()
+    if pairs:
+        for pid, open_pos in (state.get("positions") or {}).items():
+            if not isinstance(open_pos, dict):
+                continue
+            ca_open = str(open_pos.get("coin_a") or "").strip()
+            cb_open = str(open_pos.get("coin_b") or "").strip()
+            if (not ca_open or not cb_open) and "/" in str(pid):
+                parts = str(pid).split("/", 1)
+                ca_open, cb_open = parts[0].strip(), parts[1].strip()
+            if ca_open and cb_open:
+                open_pid = f"{ca_open}/{cb_open}"
+                if open_pid not in configured_pair_ids and open_pid not in retired_open_pair_ids:
+                    signal_pairs.append((ca_open, cb_open))
+                    retired_open_pair_ids.add(open_pid)
+
+    need_coins = {c for a, b in signal_pairs for c in (a, b)} | {"BTC"}
     own_client = client is None and (candle_closes is None or live_marks is None)
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     closes_by_ts: dict[str, dict[int, float]] | None = None
@@ -968,7 +1018,7 @@ def run_stat_arb_paper_tick(
         signals: list[dict[str, Any]] = []
         sig_by_pair: dict[str, dict[str, Any]] = {}
         vol_stats_by_pair: dict[str, dict[str, float]] = {}
-        for a, b in pairs:
+        for a, b in signal_pairs:
             max_hist_bars = max(cfg.lookback_bars, cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars)
             if closes_by_ts is not None:
                 ts_a = closes_by_ts.get(a) or {}
@@ -1013,6 +1063,12 @@ def run_stat_arb_paper_tick(
                 else 1.0
             )
             z, mu, sd = compute_pair_zscore(sa, sb, lookback=cfg.lookback_bars, hedge_beta=hedge_beta)
+            prev_z = compute_pair_prev_zscore(sa, sb, lookback=cfg.lookback_bars, hedge_beta=hedge_beta)
+            z_delta_abs = (
+                round(abs(z) - abs(prev_z), 3)
+                if (z is not None and prev_z is not None)
+                else None
+            )
             sd_14d = sd
             n_14d = min(len(sa_14d), len(sb_14d), max_hist_bars)
             if cfg.enable_vol_parity_sizing and n_14d >= 20:
@@ -1074,6 +1130,8 @@ def run_stat_arb_paper_tick(
                 "px_a": marks.get(a, 0.0),
                 "px_b": marks.get(b, 0.0),
                 "zscore": round(z, 3) if z is not None else None,
+                "prev_zscore": round(prev_z, 3) if prev_z is not None else None,
+                "z_delta_abs": z_delta_abs,
                 "half_life_hours": round(hl_h, 2) if hl_h is not None else None,
                 "hedge_beta": round(hedge_beta, 4),
                 "adf_tstat": round(adf_tstat, 3) if adf_tstat is not None else None,
@@ -1425,14 +1483,18 @@ def run_stat_arb_paper_tick(
             valid_14d_vols = sorted(
                 float(sig_row.get("spread_vol_14d") or sig_row.get("std_log_ratio") or 0.0)
                 for sig_row in signals
-                if float(sig_row.get("spread_vol_14d") or sig_row.get("std_log_ratio") or 0.0) > 1e-8
+                if sig_row.get("pair") not in retired_open_pair_ids
+                and float(sig_row.get("spread_vol_14d") or sig_row.get("std_log_ratio") or 0.0) > 1e-8
             )
             median_uni_vol = (
                 float(np.median(valid_14d_vols))
                 if valid_14d_vols
                 else float(cfg.target_spread_vol)
             )
-            ranked = sorted((s for s in signals if s["zscore"] is not None), key=lambda r: -abs(float(r["zscore"])))
+            ranked = sorted(
+                (s for s in signals if s["zscore"] is not None and s["pair"] not in retired_open_pair_ids),
+                key=lambda r: -abs(float(r["zscore"])),
+            )
             for s in ranked:
                 if len(positions) >= cfg.max_slots:
                     break
@@ -1521,15 +1583,41 @@ def run_stat_arb_paper_tick(
                             detail=f"drift_diff={float(dd_ann):.1f}%>{cfg.max_drift_divergence_ann_pct:.1f}%",
                         )
                         continue
+                if cfg.require_z_hook_confirmation:
+                    prev_z_sig = _opt_f(s.get("prev_zscore"))
+                    if prev_z_sig is None or (prev_z_sig * z) <= 0.0:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=0.0,
+                            reason="z_hook_unconfirmed",
+                            detail=f"z={z:+.2f},prev={prev_z_sig}",
+                        )
+                        continue
+                    z_accel = abs(z) - abs(prev_z_sig)
+                    if z_accel > float(cfg.max_entry_z_accel) + 1e-9:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=0.0,
+                            reason="z_hook_unconfirmed",
+                            detail=f"z={z:+.2f},prev={prev_z_sig:+.2f},d|z|={z_accel:+.2f}>{cfg.max_entry_z_accel:.2f}",
+                        )
+                        continue
                 if cfg.enable_breakout_divergence_filter and cfg.max_leg_breakout_z > 0.0:
                     b_za = float(s.get("breakout_z_a") or 0.0)
                     b_zb = float(s.get("breakout_z_b") or 0.0)
-                    # Block fading a violent single-leg directional breakout while the hedge leg is flat
-                    one_leg_spike = (
-                        (z > 0.0 and ((b_za >= cfg.max_leg_breakout_z and abs(b_zb) < 1.0) or (b_zb <= -cfg.max_leg_breakout_z and abs(b_za) < 1.0)))
-                        or (z < 0.0 and ((b_za <= -cfg.max_leg_breakout_z and abs(b_zb) < 1.0) or (b_zb >= cfg.max_leg_breakout_z and abs(b_za) < 1.0)))
+                    # Block fading any leg experiencing an adverse directional momentum or
+                    # liquidation breakout (without requiring the hedge leg to be completely flat).
+                    adverse_leg_breakout = (
+                        (z > 0.0 and (b_za >= cfg.max_leg_breakout_z or b_zb <= -cfg.max_leg_breakout_z))
+                        or (z < 0.0 and (b_za <= -cfg.max_leg_breakout_z or b_zb >= cfg.max_leg_breakout_z))
                     )
-                    if one_leg_spike:
+                    if adverse_leg_breakout:
                         record_gate_rejection(
                             state,
                             ts_ms=ts_ms,
