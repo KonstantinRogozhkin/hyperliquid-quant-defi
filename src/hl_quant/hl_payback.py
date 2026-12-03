@@ -165,6 +165,142 @@ def compute_carry_net_roe_apr(
     return ((gross_annual - amort_cost_annual) / max(float(total_locked_capital_usd), 1e-9)) * 100.0
 
 
+def accrue_idle_cash_reserve_yield(
+    state: dict[str, Any],
+    *,
+    now_ms: int,
+    locked_capital_usd: float,
+    equity_usd: float,
+    reserve_apr_pct: float | None = None,
+    data_root: Path | None = None,
+    has_open_positions: bool = False,
+    margin_buffer_share: float = 0.05,
+    dt_cap_hours: float = 24.0,
+    prev_tick_ms: int | None = None,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Compute idempotent Tier-0 reserve yield accrual on unallocated sleeve cash.
+
+    Resolves live Tier-0 stablecoin lending APR via ``resolve_live_reserve_benchmark_apr`` when
+    ``reserve_apr_pct`` is ``None``. Never double-accrues when ``now_ms <= last_idle_accrual_ms``.
+    """
+    if not enabled:
+        eff_apr = 0.0
+    elif reserve_apr_pct is not None:
+        eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0))
+    else:
+        eff_apr = max(0.0, resolve_live_reserve_benchmark_apr(data_root)[0])
+
+    last_ms = int(_sf(state.get("last_idle_accrual_ms"), 0.0))
+    cap_h = max(0.0, _sf(dt_cap_hours, 24.0))
+    if last_ms > 0:
+        dt_hours = 0.0 if now_ms <= last_ms else min(cap_h, (now_ms - last_ms) / 3_600_000.0)
+    elif prev_tick_ms is not None and prev_tick_ms > 0 and now_ms > prev_tick_ms:
+        dt_hours = min(cap_h, (now_ms - prev_tick_ms) / 3_600_000.0)
+    else:
+        dt_hours = 0.0
+
+    eq = max(0.0, _sf(equity_usd, 0.0))
+    locked = max(0.0, _sf(locked_capital_usd, 0.0))
+    unallocated = max(0.0, eq - locked)
+    buf_share = min(0.10, max(0.0, _sf(margin_buffer_share, 0.05)))
+    buf_usd = 0.0 if not has_open_positions else min(unallocated, eq * buf_share)
+    computed_swept = max(0.0, unallocated - buf_usd) if (enabled and eff_apr > 0.0) else 0.0
+    prev_swept_raw = state.get("swept_treasury_usd")
+    prev_swept = max(0.0, _sf(prev_swept_raw, 0.0)) if prev_swept_raw is not None else -1.0
+
+    if enabled and eff_apr > 0.0:
+        if prev_swept > 0.0:
+            accrual_base = min(prev_swept, unallocated) if unallocated > 0.0 else 0.0
+        else:
+            accrual_base = computed_swept
+        tick_yield = accrual_base * (eff_apr / 100.0) * (dt_hours / 8_760.0) if dt_hours > 0.0 else 0.0
+    else:
+        accrual_base = 0.0
+        tick_yield = 0.0
+
+    return {
+        "reserve_apr_pct": round(eff_apr, 4),
+        "dt_hours": round(dt_hours, 6),
+        "accrual_base_usd": round(accrual_base, 4),
+        "tick_reserve_yield_usd": round(tick_yield, 6),
+        "prev_swept_usd": round(max(0.0, prev_swept), 4) if prev_swept >= 0.0 else 0.0,
+        "last_idle_accrual_ms": last_ms,
+    }
+
+
+def apply_idle_cash_reserve_sweep_to_state(
+    state: dict[str, Any],
+    *,
+    now_ms: int,
+    locked_capital_usd: float,
+    equity_usd: float,
+    reserve_apr_pct: float,
+    tick_reserve_yield_usd: float,
+    has_open_positions: bool,
+    margin_buffer_share: float = 0.05,
+    prev_swept_usd: float = 0.0,
+    prev_last_idle_ms: int = 0,
+    signal_triggered: bool = False,
+    nav_guard_triggered: bool = False,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Persist standardized Tier-0 idle-cash sweep & reserve yield telemetry onto a sleeve state."""
+    eq = max(0.0, _sf(equity_usd, 0.0))
+    locked = max(0.0, _sf(locked_capital_usd, 0.0))
+    unallocated = max(0.0, eq - locked)
+    eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0)) if enabled else 0.0
+    buf_share = min(0.10, max(0.0, _sf(margin_buffer_share, 0.05)))
+    if enabled:
+        buf_usd = 0.0 if not has_open_positions else min(unallocated, eq * buf_share)
+        swept_usd = max(0.0, unallocated - buf_usd)
+        free_cash_usd = buf_usd
+    else:
+        buf_usd = 0.0
+        swept_usd = 0.0
+        free_cash_usd = unallocated
+
+    prev_sw = max(0.0, _sf(prev_swept_usd, 0.0))
+    pulled_back = max(0.0, prev_sw - swept_usd) if (enabled and prev_sw > swept_usd) else 0.0
+    in_treasury = bool(enabled and (not has_open_positions) and swept_usd > 0.0)
+    eff_tick_yield = 0.0 if nav_guard_triggered else max(0.0, _sf(tick_reserve_yield_usd, 0.0))
+
+    prev_cum = max(
+        0.0,
+        _sf(state.get("cum_idle_yield_usd"), _sf(state.get("reserve_yield_usd"), 0.0)),
+    )
+    new_cum = round(prev_cum + eff_tick_yield, 4)
+
+    state["idle_cash_usd"] = round(swept_usd if enabled else unallocated, 4)
+    state["free_cash_usd"] = round(free_cash_usd, 4)
+    state["margin_buffer_usd"] = round(buf_usd, 4)
+    state["swept_treasury_usd"] = round(swept_usd, 4)
+    state["swept_to_treasury_usd"] = round(swept_usd, 4)
+    state["pooled_treasury_usd"] = round(swept_usd, 4)
+    state["in_centralized_treasury"] = in_treasury
+    state["capital_pullback_on_signal"] = bool(signal_triggered and pulled_back > 0.0)
+    state["capital_pulled_back_usd"] = round(pulled_back, 4)
+    state["reserve_apr_pct"] = round(eff_apr, 4)
+    state["treasury_lending_apr_pct"] = round(eff_apr, 2)
+    state["tick_reserve_yield_usd"] = round(eff_tick_yield, 4)
+    state["tick_idle_yield_usd"] = round(eff_tick_yield, 4)
+    state["reserve_yield_usd"] = new_cum
+    state["idle_cash_yield_usd"] = new_cum
+    state["cum_idle_yield_usd"] = new_cum
+    state["cum_tier0_lending_yield_usd"] = round(
+        max(new_cum, _sf(state.get("cum_tier0_lending_yield_usd"), 0.0)), 4
+    )
+    state["last_idle_accrual_ms"] = int(prev_last_idle_ms) if nav_guard_triggered else int(now_ms)
+    return {
+        "idle_cash_usd": state["idle_cash_usd"],
+        "free_cash_usd": state["free_cash_usd"],
+        "swept_treasury_usd": state["swept_treasury_usd"],
+        "reserve_apr_pct": state["reserve_apr_pct"],
+        "tick_reserve_yield_usd": state["tick_reserve_yield_usd"],
+        "reserve_yield_usd": state["reserve_yield_usd"],
+    }
+
+
 def _fmt_cap_tag(cap: float) -> str:
     c = max(0.0, float(cap))
     if c >= 1_000.0 and abs(c - round(c / 1_000.0) * 1_000.0) <= 25.0:
@@ -1460,6 +1596,16 @@ def build_payback_payload(
             }
         )
     cd_tag = _fmt_cap_tag(cd_start)
+    cd_swept = max(0.0, _sf((cd_state or {}).get("swept_treasury_usd"), 0.0))
+    cd_idle_yield = max(
+        0.0,
+        _sf((cd_state or {}).get("cum_idle_yield_usd"), _sf((cd_state or {}).get("reserve_yield_usd"), 0.0)),
+    )
+    cd_res_apr = max(
+        0.0,
+        _sf((cd_state or {}).get("reserve_apr_pct"), _sf((cd_state or {}).get("treasury_lending_apr_pct"), 0.0)),
+    )
+    cd_res_daily = cd_swept * (cd_res_apr / 100.0) / 365.0
     cd_row = _finalize_strategy_row(
         strategy_id="cross_dex_paper",
         label_en=f"Cross-DEX HL×Lighter×Ext ({cd_tag})",
@@ -1470,13 +1616,13 @@ def build_payback_payload(
         current_equity_usd=cd_eq,
         sunk_entry_fees_usd=cd_costs,
         est_exit_cost_usd=cd_exit_cost,
-        earned_carry_usd=cd_fund,
+        earned_carry_usd=cd_fund + cd_idle_yield,
         basis_mtm_usd=cd_basis,
-        gross_carry_per_day_usd=cd_daily,
+        gross_carry_per_day_usd=cd_daily + cd_res_daily,
         mgmt_fee_per_day_usd=0.0,
         open_positions_count=len(cd_pos_list),
         active_notional_usd=cd_active_ntl,
-        reserve_notional_usd=0.0,
+        reserve_notional_usd=cd_swept,
         target_working_apr_pct=9.0,
         conservative_apr_pct=4.5,
         history=_build_usd_history_from_ticks(
@@ -1557,6 +1703,16 @@ def build_payback_payload(
             }
         )
     h3_tag = _fmt_cap_tag(h3_start)
+    h3_swept = max(0.0, _sf((h3_state or {}).get("swept_treasury_usd"), 0.0))
+    h3_idle_yield = max(
+        0.0,
+        _sf((h3_state or {}).get("cum_idle_yield_usd"), _sf((h3_state or {}).get("reserve_yield_usd"), 0.0)),
+    )
+    h3_res_apr = max(
+        0.0,
+        _sf((h3_state or {}).get("reserve_apr_pct"), _sf((h3_state or {}).get("treasury_lending_apr_pct"), 0.0)),
+    )
+    h3_res_daily = h3_swept * (h3_res_apr / 100.0) / 365.0
     h3_row = _finalize_strategy_row(
         strategy_id="hip3_paper",
         label_en=f"HIP-3 Cross-Builder ({h3_tag})",
@@ -1567,13 +1723,13 @@ def build_payback_payload(
         current_equity_usd=h3_eq,
         sunk_entry_fees_usd=h3_costs,
         est_exit_cost_usd=h3_exit_cost,
-        earned_carry_usd=h3_fund,
+        earned_carry_usd=h3_fund + h3_idle_yield,
         basis_mtm_usd=h3_basis,
-        gross_carry_per_day_usd=h3_daily,
+        gross_carry_per_day_usd=h3_daily + h3_res_daily,
         mgmt_fee_per_day_usd=0.0,
         open_positions_count=len(h3_pos_list),
         active_notional_usd=h3_active_ntl,
-        reserve_notional_usd=0.0,
+        reserve_notional_usd=h3_swept,
         target_working_apr_pct=8.5,
         conservative_apr_pct=4.0,
         history=_build_usd_history_from_ticks(
@@ -1599,6 +1755,9 @@ def build_payback_payload(
     cx_open_entry_costs = 0.0
     cx_exit_cost = 0.0
     cx_active_ntl = 0.0
+    cx_swept = 0.0
+    cx_idle_yield = 0.0
+    cx_res_daily = 0.0
     cx_pos_list: list[tuple[str, dict[str, Any]]] = []
     cx_tag = _fmt_cap_tag(_sf((cx_state or {}).get("starting_capital_usd"), 100_000.0))
     if isinstance(cx_state, dict):
@@ -1649,6 +1808,16 @@ def build_payback_payload(
                     "status_ru": "Окупилась" if rem_usd <= 0.001 else (f"~{eta_h:.0f} ч до нуля" if eta_h is not None else "Спред сжался"),
                 }
             )
+        cx_swept = max(0.0, _sf(cx_state.get("swept_treasury_usd"), 0.0))
+        cx_idle_yield = max(
+            0.0,
+            _sf(cx_state.get("cum_idle_yield_usd"), _sf(cx_state.get("reserve_yield_usd"), 0.0)),
+        )
+        cx_res_apr = max(
+            0.0,
+            _sf(cx_state.get("reserve_apr_pct"), _sf(cx_state.get("treasury_lending_apr_pct"), 0.0)),
+        )
+        cx_res_daily = cx_swept * (cx_res_apr / 100.0) / 365.0
         cx_row = _finalize_strategy_row(
             strategy_id="cex_dex_paper",
             label_en=f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
@@ -1659,13 +1828,13 @@ def build_payback_payload(
             current_equity_usd=cx_eq,
             sunk_entry_fees_usd=cx_costs,
             est_exit_cost_usd=cx_exit_cost,
-            earned_carry_usd=cx_fund,
+            earned_carry_usd=cx_fund + cx_idle_yield,
             basis_mtm_usd=cx_basis,
-            gross_carry_per_day_usd=cx_daily,
+            gross_carry_per_day_usd=cx_daily + cx_res_daily,
             mgmt_fee_per_day_usd=0.0,
             open_positions_count=len(cx_pos_list),
             active_notional_usd=cx_active_ntl,
-            reserve_notional_usd=0.0,
+            reserve_notional_usd=cx_swept,
             target_working_apr_pct=10.0,
             conservative_apr_pct=5.0,
             history=_build_usd_history_from_ticks(
@@ -1886,14 +2055,17 @@ def build_payback_payload(
     if eff_hlp_apr <= 0.0 and isinstance(ov.get("yield_stack"), dict):
         eff_hlp_apr = _sf(((ov.get("yield_stack") or {}).get("inputs") or {}).get("hlp_apr_pct"), 13.5)
 
+    cd_total_daily = cd_daily + cd_res_daily
+    h3_total_daily = h3_daily + h3_res_daily
+    cx_total_daily = cx_daily + cx_res_daily
     sleeve_by_name = {
         "spot_perp_paper": (sp_eq, sp_days, sp_gross_daily, sp_fund + sp_hlp_yield, sp_costs, sp_open_entry_costs, sp_exit_cost, sp_active_ntl, sp_hlp_usd, len(sp_pos_list)),
-        "cross_dex_paper": (cd_eq, cd_days, cd_daily, cd_fund, cd_costs, cd_open_entry_costs, cd_exit_cost, cd_active_ntl, 0.0, len(cd_pos_list)),
-        "hip3_paper": (h3_eq, h3_days, h3_daily, h3_fund, h3_costs, h3_open_entry_costs, h3_exit_cost, h3_active_ntl, 0.0, len(h3_pos_list)),
+        "cross_dex_paper": (cd_eq, cd_days, cd_total_daily, cd_fund + cd_idle_yield, cd_costs, cd_open_entry_costs, cd_exit_cost, cd_active_ntl, cd_swept, len(cd_pos_list)),
+        "hip3_paper": (h3_eq, h3_days, h3_total_daily, h3_fund + h3_idle_yield, h3_costs, h3_open_entry_costs, h3_exit_cost, h3_active_ntl, h3_swept, len(h3_pos_list)),
         "metamodel_paper": (mm_eq, mm_days, mm_daily_carry - mm_daily_fee_burn, mm_fund, mm_costs, 0.0, mm_exit_cost, mm_active_ntl, 0.0, mm_open_cnt),
     }
     if cx_row is not None:
-        sleeve_by_name["cex_dex_paper"] = (cx_eq, cx_days, cx_daily, cx_fund, cx_costs, cx_open_entry_costs, cx_exit_cost, cx_active_ntl, 0.0, len(cx_pos_list))
+        sleeve_by_name["cex_dex_paper"] = (cx_eq, cx_days, cx_total_daily, cx_fund + cx_idle_yield, cx_costs, cx_open_entry_costs, cx_exit_cost, cx_active_ntl, cx_swept, len(cx_pos_list))
     if sa_row is not None:
         sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily, max(0.0, sa_pair_pnl), sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, 0.0, len(sa_pos_list))
     ap_gross_daily = 0.0
@@ -2434,8 +2606,8 @@ def build_payback_payload(
     cd_daily_fees = cd_churn_costs / max(cd_days, 1.0)
     cd_verdict = (
         "idle_cash"
-        if (cd_daily <= 0.01 and cd_daily_fees <= 0.01)
-        else ("healthy_carry" if cd_daily >= cd_daily_fees else "fee_churn_warning")
+        if (cd_total_daily <= 0.01 and cd_daily_fees <= 0.01)
+        else ("healthy_carry" if cd_total_daily >= cd_daily_fees else "fee_churn_warning")
     )
 
     h3_post_costs = _post_bootstrap_cost_usd(h3_ticks_df, "tick_costs_usd", max(0.0, h3_costs - h3_open_entry_costs))
@@ -2443,8 +2615,8 @@ def build_payback_payload(
     h3_daily_fees = h3_churn_costs / max(h3_days, 1.0)
     h3_verdict = (
         "idle_cash"
-        if (h3_daily <= 0.01 and h3_daily_fees <= 0.01)
-        else ("healthy_carry" if h3_daily >= h3_daily_fees else "fee_churn_warning")
+        if (h3_total_daily <= 0.01 and h3_daily_fees <= 0.01)
+        else ("healthy_carry" if h3_total_daily >= h3_daily_fees else "fee_churn_warning")
     )
 
     ap_verdict = (
@@ -2515,26 +2687,26 @@ def build_payback_payload(
             "label_en": f"Cross-DEX HL×Lighter×Ext ({cd_tag})",
             "label_ru": f"Кросс-DEX HL×Lighter×Ext ({cd_tag})",
             "days_observed": round(cd_days, 1),
-            "daily_carry_usd": round(cd_daily, 2),
+            "daily_carry_usd": round(cd_total_daily, 2),
             "daily_fee_burn_usd": round(cd_daily_fees, 2),
-            "fee_to_carry_ratio": round(cd_daily_fees / max(cd_daily, 0.01), 2) if cd_daily > 0.01 else None,
+            "fee_to_carry_ratio": round(cd_daily_fees / max(cd_total_daily, 0.01), 2) if cd_total_daily > 0.01 else None,
             "verdict": cd_verdict,
             "note_en": (
-                f"Active Cross-DEX spread carry (+${cd_daily:.2f}/d) exceeds rotation fee drag (-${cd_daily_fees:.2f}/d); 8h min-hold guard active."
+                f"Active Cross-DEX spread & reserve carry (+${cd_total_daily:.2f}/d) exceeds rotation fee drag (-${cd_daily_fees:.2f}/d); 8h min-hold guard active."
                 if cd_verdict == "healthy_carry"
                 else (
                     "In cash — awaiting >=15% persistent Cross-DEX spread."
                     if cd_verdict == "idle_cash"
-                    else f"Early pair rotation fees (-${cd_daily_fees:.2f}/d) > live carry (+${cd_daily:.2f}/d); 8h min-hold soft-exit guard active."
+                    else f"Early pair rotation fees (-${cd_daily_fees:.2f}/d) > live carry (+${cd_total_daily:.2f}/d); 8h min-hold soft-exit guard active."
                 )
             ),
             "note_ru": (
-                f"Кэри открытых кросс-DEX пар (+${cd_daily:.2f}/дн) выше расхода на ротацию (-${cd_daily_fees:.2f}/дн); включено удержание >=8 ч."
+                f"Кэри кросс-DEX пар и резерва (+${cd_total_daily:.2f}/дн) выше расхода на ротацию (-${cd_daily_fees:.2f}/дн); включено удержание >=8 ч."
                 if cd_verdict == "healthy_carry"
                 else (
                     "В кэше — ждёт устойчивый спред >=15% между DEX."
                     if cd_verdict == "idle_cash"
-                    else f"Комиссии ранней ротации пар (-${cd_daily_fees:.2f}/дн) выше текущего кэри (+${cd_daily:.2f}/дн); включён фильтр удержания >=8 ч."
+                    else f"Комиссии ранней ротации пар (-${cd_daily_fees:.2f}/дн) выше текущего кэри (+${cd_total_daily:.2f}/дн); включён фильтр удержания >=8 ч."
                 )
             ),
             "worst_coin": None,
@@ -2551,26 +2723,26 @@ def build_payback_payload(
             "label_en": f"HIP-3 Cross-Builder ({h3_tag})",
             "label_ru": f"HIP-3 Меж-площадочный ({h3_tag})",
             "days_observed": round(h3_days, 1),
-            "daily_carry_usd": round(h3_daily, 2),
+            "daily_carry_usd": round(h3_total_daily, 2),
             "daily_fee_burn_usd": round(h3_daily_fees, 2),
-            "fee_to_carry_ratio": round(h3_daily_fees / max(h3_daily, 0.01), 2) if h3_daily > 0.01 else None,
+            "fee_to_carry_ratio": round(h3_daily_fees / max(h3_total_daily, 0.01), 2) if h3_total_daily > 0.01 else None,
             "verdict": h3_verdict,
             "note_en": (
-                f"Active HIP-3 builder spread (+${h3_daily:.2f}/d) exceeds rotation fee burn (-${h3_daily_fees:.2f}/d)."
+                f"Active HIP-3 builder spread & reserve carry (+${h3_total_daily:.2f}/d) exceeds rotation fee burn (-${h3_daily_fees:.2f}/d)."
                 if h3_verdict == "healthy_carry"
                 else (
                     "In cash — zero weekend fee burn while awaiting US TradFi / RWA session spreads."
                     if h3_verdict == "idle_cash"
-                    else f"Prior session rotation fees (-${h3_daily_fees:.2f}/d) > weekend carry (+${h3_daily:.2f}/d); 8h min-hold guard active."
+                    else f"Prior session rotation fees (-${h3_daily_fees:.2f}/d) > weekend carry (+${h3_total_daily:.2f}/d); 8h min-hold guard active."
                 )
             ),
             "note_ru": (
-                f"Спред HIP-3 пар (+${h3_daily:.2f}/дн) перекрывает комиссии ротации (-${h3_daily_fees:.2f}/дн)."
+                f"Спред HIP-3 пар и резерва (+${h3_total_daily:.2f}/дн) перекрывает комиссии ротации (-${h3_daily_fees:.2f}/дн)."
                 if h3_verdict == "healthy_carry"
                 else (
                     "В кэше — нулевой расход комиссий в ожидании сессии TradFi / RWA."
                     if h3_verdict == "idle_cash"
-                    else f"Комиссии прошлых сделок (-${h3_daily_fees:.2f}/дн) выше кэри выходного дня (+${h3_daily:.2f}/дн); включён фильтр >=8 ч."
+                    else f"Комиссии прошлых сделок (-${h3_daily_fees:.2f}/дн) выше кэри выходного дня (+${h3_total_daily:.2f}/дн); включён фильтр >=8 ч."
                 )
             ),
             "worst_coin": None,
@@ -2664,8 +2836,8 @@ def build_payback_payload(
         cx_daily_fees = cx_churn_costs / max(cx_days, 1.0)
         cx_verdict = (
             "idle_cash"
-            if (cx_daily <= 0.01 and cx_daily_fees <= 0.01)
-            else ("healthy_carry" if cx_daily >= cx_daily_fees else "fee_churn_warning")
+            if (cx_total_daily <= 0.01 and cx_daily_fees <= 0.01)
+            else ("healthy_carry" if cx_total_daily >= cx_daily_fees else "fee_churn_warning")
         )
         churn_detectors.append(
             {
@@ -2673,17 +2845,17 @@ def build_payback_payload(
                 "label_en": f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
                 "label_ru": f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
                 "days_observed": round(cx_days, 1),
-                "daily_carry_usd": round(cx_daily, 2),
+                "daily_carry_usd": round(cx_total_daily, 2),
                 "daily_fee_burn_usd": round(cx_daily_fees, 2),
-                "fee_to_carry_ratio": round(cx_daily_fees / max(cx_daily, 0.01), 2) if cx_daily > 0.01 else None,
+                "fee_to_carry_ratio": round(cx_daily_fees / max(cx_total_daily, 0.01), 2) if cx_total_daily > 0.01 else None,
                 "verdict": cx_verdict,
                 "note_en": (
-                    f"Active CEX×DEX spread carry (+${cx_daily:.2f}/d) vs rotation fees (-${cx_daily_fees:.2f}/d)."
+                    f"Active CEX×DEX spread & reserve carry (+${cx_total_daily:.2f}/d) vs rotation fees (-${cx_daily_fees:.2f}/d)."
                     if cx_verdict != "idle_cash"
                     else "In cash — awaiting persistent CEX×DEX spread >=15% APR."
                 ),
                 "note_ru": (
-                    f"Кэри CEX×DEX (+${cx_daily:.2f}/дн) против комиссий (-${cx_daily_fees:.2f}/дн)."
+                    f"Кэри CEX×DEX и резерва (+${cx_total_daily:.2f}/дн) против комиссий (-${cx_daily_fees:.2f}/дн)."
                     if cx_verdict != "idle_cash"
                     else "В кэше — ждёт устойчивый спред CEX×DEX >=15% годовых."
                 ),

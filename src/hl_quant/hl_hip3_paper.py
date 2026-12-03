@@ -33,7 +33,12 @@ import pandas as pd
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import persistence_clock as pc
-from hl_quant.hl_payback import compute_carry_net_roe_apr, resolve_live_reserve_benchmark_apr
+from hl_quant.hl_payback import (
+    accrue_idle_cash_reserve_yield,
+    apply_idle_cash_reserve_sweep_to_state,
+    compute_carry_net_roe_apr,
+    resolve_live_reserve_benchmark_apr,
+)
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import streak_count, update_streak_map
 
@@ -106,7 +111,7 @@ class Hip3PaperConfig:
     min_leg_oi_usd: float = 0.0  # Optional OI floor per leg (CLI sets 2_000_000.0)
     require_growth_mode: bool = False  # Live CLI sets True to only enter both_growth_mode == True pairs
     basis_mean_reversion_weight: float = 0.0  # Live CLI sets 0.25 to reward positive mark-capped basis in ranking
-    idle_cash_lending_apr_pct: float = 5.5  # Tier-0 USDC lending sweep APR on idle free cash
+    idle_cash_lending_apr_pct: float | None = None  # None auto-resolves live Tier-0 APR via resolve_live_reserve_benchmark_apr
     margin_buffer_share: float = 0.10  # F4: retain <= 10% free cash buffer when positions open
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
     min_roe_excess_over_reserve_apr_pct: float = 0.0
@@ -330,7 +335,9 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
             st.setdefault("in_centralized_treasury", False)
             st.setdefault("capital_pullback_on_signal", False)
             st["capital_pulled_back_usd"] = _f(st.get("capital_pulled_back_usd"), 0.0)
-            st["treasury_lending_apr_pct"] = _f(st.get("treasury_lending_apr_pct"), cfg.idle_cash_lending_apr_pct)
+            st["treasury_lending_apr_pct"] = _f(
+                st.get("treasury_lending_apr_pct"), float(cfg.idle_cash_lending_apr_pct or 0.0)
+            )
             return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -347,7 +354,7 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         "in_centralized_treasury": True,
         "capital_pullback_on_signal": False,
         "capital_pulled_back_usd": 0.0,
-        "treasury_lending_apr_pct": cfg.idle_cash_lending_apr_pct,
+        "treasury_lending_apr_pct": float(cfg.idle_cash_lending_apr_pct or 0.0),
         "cum_funding_usd": 0.0,
         "cum_basis_mtm_usd": 0.0,
         "cum_costs_usd": 0.0,
@@ -627,7 +634,6 @@ def run_hip3_paper_tick(
     own_client = client is None and (markets is None or book_fetcher is None)
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     try:
-        from hl_quant.hl_autopilot import apply_treasury_auto_sweep_to_state, compute_treasury_auto_sweep
         from hl_quant.hl_mm_avellaneda_stoikov import compute_passive_execution_quote
 
         if markets is None:
@@ -656,19 +662,22 @@ def run_hip3_paper_tick(
         prev_equity_start = _f(state.get("equity_usd"), cfg.starting_capital_usd)
         locked_margin_start = sum(_f(p.get("margin_locked_usd"), 0.0) for p in positions.values())
         prev_swept = _f(state.get("swept_treasury_usd"), _f(state.get("swept_to_treasury_usd"), 0.0))
-        last_idle_ms = _int_safe(state.get("last_idle_accrual_ms"), prev_ms) or prev_ms
-        idle_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - last_idle_ms) / 3_600_000.0)) if last_idle_ms > 0 else 0.0
-        pre_sweep = compute_treasury_auto_sweep(
-            prev_equity_start,
-            locked_margin_start,
-            len(positions),
+        idle_accrual = accrue_idle_cash_reserve_yield(
+            state,
+            now_ms=ts_ms,
+            locked_capital_usd=locked_margin_start,
+            equity_usd=prev_equity_start,
+            reserve_apr_pct=cfg.idle_cash_lending_apr_pct,
+            data_root=state_dir.parent,
+            has_open_positions=bool(positions),
             margin_buffer_share=cfg.margin_buffer_share,
-            prev_swept_treasury_usd=prev_swept,
-            lending_apr_pct=cfg.idle_cash_lending_apr_pct,
-            dt_hours=idle_dt_hours,
-            accrue_yield=(idle_dt_hours > 0.0 and cfg.idle_cash_lending_apr_pct > 0.0),
+            dt_cap_hours=dt_cap_h,
+            prev_tick_ms=prev_ms,
+            enabled=True,
         )
-        tick_idle_yield_usd = pre_sweep.tick_idle_yield_usd
+        last_idle_ms = int(idle_accrual["last_idle_accrual_ms"])
+        eff_idle_apr_pct = float(idle_accrual["reserve_apr_pct"])
+        tick_idle_yield_usd = float(idle_accrual["tick_reserve_yield_usd"])
         tick_funding_usd = 0.0
         tick_basis_mtm_usd = 0.0
         tick_costs_usd = 0.0
@@ -1165,18 +1174,26 @@ def run_hip3_paper_tick(
                             )
                         else:
                             pos.pop("low_apr_streak", None)
-                        req_neg_ticks = max(3, int(cfg.exit_confirm_ticks), int(cfg.min_negative_exit_ticks))
-                        neg_ticks_ok = streak_count(pos.get("low_apr_streak")) >= req_neg_ticks
                         neg_hours_ok = float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
                         cum_bleed_ok = float(pos.get("neg_carry_cum_bleed_usd", 0.0)) >= (
                             cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
                         )
                         hard_flip_ok = streak_count(pos.get("hard_flip_streak")) >= max(1, cfg.hard_flip_confirm_ticks)
+                        strict_24h_guard = (
+                            cfg.min_hold_hours_before_soft_exit >= 24.0
+                            or cfg.exit_ewma_half_life_hours >= 24.0
+                        )
+                        hold_ok_hyst = (not strict_24h_guard) or (hours_held >= cfg.min_hold_hours_before_soft_exit)
                         ewma_bleed_ok = (
-                            ewma_12h < cfg.exit_ewma_apr_threshold and cum_bleed_ok and cost_justified
+                            hold_ok_hyst
+                            and ewma_12h < cfg.exit_ewma_apr_threshold
+                            and cum_bleed_ok
+                            and cost_justified
                         )
                         sustained_neg_bleed_ok = (
-                            (neg_ticks_ok or neg_hours_ok)
+                            hold_ok_hyst
+                            and ((not strict_24h_guard) or ewma_12h < cfg.exit_ewma_apr_threshold)
+                            and neg_hours_ok
                             and cum_bleed_ok
                             and cost_justified
                             and live_apr < cfg.exit_apr_pct
@@ -1184,8 +1201,8 @@ def run_hip3_paper_tick(
                         post_hold_ok = (
                             hours_held >= cfg.min_hold_hours_before_soft_exit
                             and paid_back_now
-                            and (neg_ticks_ok or neg_hours_ok)
-                            and (ewma_12h < cfg.exit_ewma_apr_threshold or (cost_justified and cum_bleed_ok))
+                            and neg_hours_ok
+                            and ewma_12h < cfg.exit_ewma_apr_threshold
                         )
                         if hard_flip_ok or ewma_bleed_ok or sustained_neg_bleed_ok or post_hold_ok:
                             exit_reason = "apr_decay"
@@ -1213,8 +1230,9 @@ def run_hip3_paper_tick(
                                     now_ms=ts_ms,
                                     min_spacing_hours=cfg.min_streak_spacing_hours,
                                 )
-                                if streak_count(pos["ewma_exit_streak"]) >= max(1, cfg.exit_confirm_ticks) and (
-                                    hours_held >= cfg.min_hold_hours_before_soft_exit or cost_justified or paid_back_now
+                                if (
+                                    streak_count(pos["ewma_exit_streak"]) >= max(1, cfg.exit_confirm_ticks)
+                                    and hours_held >= cfg.min_hold_hours_before_soft_exit
                                 ):
                                     exit_reason = "apr_decay"
                         elif live_apr < cfg.exit_apr_pct:
@@ -1370,7 +1388,7 @@ def run_hip3_paper_tick(
             "skipped_growth_mode": 0,
             "skipped_oi": 0,
         }
-        est_equity = float(state["equity_usd"]) + tick_funding_usd + tick_basis_mtm_usd - tick_costs_usd
+        est_equity = float(state["equity_usd"]) + tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd - tick_costs_usd
         used_margin = sum(float(p.get("margin_locked_usd", 0.0)) for p in positions.values())
         max_margin_usd = max(0.0, est_equity * cfg.max_margin_utilization)
         has_paid_back_slot = any(
@@ -1659,7 +1677,11 @@ def run_hip3_paper_tick(
                     if cfg.reserve_benchmark_apr_pct > 0.0
                     else resolve_live_reserve_benchmark_apr(
                         state_dir.parent,
-                        default_tier0_apr_pct=cfg.idle_cash_lending_apr_pct,
+                        default_tier0_apr_pct=(
+                            float(cfg.idle_cash_lending_apr_pct)
+                            if cfg.idle_cash_lending_apr_pct is not None and cfg.idle_cash_lending_apr_pct > 0.0
+                            else 10.42
+                        ),
                     )[2]
                 )
                 roe_hurdle_apr = reserve_bench + cfg.min_roe_excess_over_reserve_apr_pct
@@ -1866,27 +1888,25 @@ def run_hip3_paper_tick(
         state["cum_funding_usd"] = round(float(state["cum_funding_usd"]) + tick_funding_usd, 4)
         state["cum_basis_mtm_usd"] = round(float(state["cum_basis_mtm_usd"]) + tick_basis_mtm_usd, 4)
         state["cum_costs_usd"] = round(float(state["cum_costs_usd"]) + tick_costs_usd, 4)
-        post_sweep = compute_treasury_auto_sweep(
-            new_equity,
-            margin_locked,
-            len(positions),
-            margin_buffer_share=cfg.margin_buffer_share,
-            prev_swept_treasury_usd=prev_swept,
-            lending_apr_pct=cfg.idle_cash_lending_apr_pct,
-            dt_hours=0.0,
-            accrue_yield=False,
-            signal_triggered=bool(opened_symbols),
-        )
-        apply_treasury_auto_sweep_to_state(
+        apply_idle_cash_reserve_sweep_to_state(
             state,
-            post_sweep,
-            tick_idle_yield_usd=(0.0 if nav_guard_triggered else tick_idle_yield_usd),
+            now_ms=ts_ms,
+            locked_capital_usd=margin_locked,
+            equity_usd=new_equity,
+            reserve_apr_pct=eff_idle_apr_pct,
+            tick_reserve_yield_usd=tick_idle_yield_usd,
+            has_open_positions=bool(positions),
+            margin_buffer_share=cfg.margin_buffer_share,
+            prev_swept_usd=prev_swept,
+            prev_last_idle_ms=last_idle_ms,
+            signal_triggered=bool(opened_symbols),
+            nav_guard_triggered=nav_guard_triggered,
+            enabled=True,
         )
         if exit_only:
             state["last_risk_check_ms"] = prev_risk_ms if nav_guard_triggered else ts_ms
         else:
             state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
-        state["last_idle_accrual_ms"] = last_idle_ms if nav_guard_triggered else ts_ms
         state["last_clamped_ms"] = ts_ms if nav_guard_triggered else 0
         state["nav_guard_triggered"] = nav_guard_triggered
         state["nav_guard_reason"] = nav_guard_reason
@@ -1908,9 +1928,12 @@ def run_hip3_paper_tick(
             "margin_locked_usd": margin_locked,
             "margin_utilization_pct": margin_util,
             "net_delta_usd": net_delta_total,
+            "idle_cash_usd": state["idle_cash_usd"],
+            "swept_treasury_usd": state["swept_treasury_usd"],
             "tick_funding_usd": round(tick_funding_usd, 4),
             "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
             "tick_costs_usd": round(tick_costs_usd, 4),
+            "tick_reserve_yield_usd": round(tick_idle_yield_usd, 4),
             "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
             "tick_net_pnl_usd": round(tick_net_pnl, 4),
             "opened_count": len(opened_symbols),

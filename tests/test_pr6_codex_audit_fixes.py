@@ -114,7 +114,10 @@ def test_p1_1_cex_dex_positive_funding_increases_margin_and_equity(tmp_path: Pat
     assert eth_pos["cum_funding_usd"] > 0.0
     assert btc_pos["hl_margin_usd"] > 5_000.0
     assert eth_pos["cex_margin_usd"] > 5_000.0
-    expected_eq = round(100_000.0 + btc_pos["cum_funding_usd"] + eth_pos["cum_funding_usd"], 2)
+    expected_eq = round(
+        100_000.0 + btc_pos["cum_funding_usd"] + eth_pos["cum_funding_usd"] + st.get("cum_idle_yield_usd", 0.0),
+        2,
+    )
     assert st["equity_usd"] == pytest.approx(expected_eq, abs=0.05)
 
 
