@@ -2827,11 +2827,13 @@ def run_autopilot_tick(
     if last_ms <= 0:
         state["sleeve_pnl_backfill_v1"] = True
         state["sleeve_pnl_backfill_v2"] = True
-    elif not state.get("sleeve_pnl_backfill_v2"):
+        state["sleeve_pnl_backfill_v3"] = True
+    elif not state.get("sleeve_pnl_backfill_v3"):
         try:
             from hl_quant.hl_telemetry_diagnostics import (
                 _detect_day0_bootstrap_cost_usd,
                 _reconstruct_historical_sleeve_pnl,
+                _reconstruct_legacy_null_weight_attribution,
             )
 
             _reb_df = pd.read_parquet(rebal_path) if rebal_path.is_file() else None
@@ -2842,46 +2844,69 @@ def run_autopilot_tick(
                 if _det_boot > 0.0:
                     state["bootstrap_cost_usd"] = round(_det_boot, 4)
 
-            _hist_pnl = _reconstruct_historical_sleeve_pnl(data_root, state, _reb_df)
+            _gross_eq_bf = _f(state.get("gross_equity_usd"), _f(state.get("equity_usd"), _sc_bf))
+            _reb_cost_col = (
+                "cost_usd"
+                if (_reb_df is not None and not _reb_df.empty and "cost_usd" in _reb_df.columns)
+                else (
+                    "rebalance_cost_usd"
+                    if (_reb_df is not None and not _reb_df.empty and "rebalance_cost_usd" in _reb_df.columns)
+                    else None
+                )
+            )
+            _rebal_sum_bf = (
+                float(_reb_df[_reb_cost_col].fillna(0.0).abs().sum())
+                if (_reb_df is not None and _reb_cost_col is not None)
+                else 0.0
+            )
+            _ap_cum_reb_bf = _f(state.get("cum_rebalance_cost_usd"))
+            _boot_bf = _f(state.get("bootstrap_cost_usd"))
+            if _boot_bf > 0.0 and _ap_cum_reb_bf <= _rebal_sum_bf + _boot_bf * 0.5:
+                _eff_reb_bf = max(_ap_cum_reb_bf, _rebal_sum_bf) + _boot_bf
+            else:
+                _eff_reb_bf = max(_ap_cum_reb_bf, _rebal_sum_bf + _boot_bf)
+            _target_gross_sleeve = (_gross_eq_bf - _sc_bf) + _eff_reb_bf
+
             _cur_spnl = dict(state.get("sleeve_cum_pnl_usd") or {})
-            if not state.get("sleeve_pnl_backfill_v1"):
-                for _sk, _sv in _hist_pnl.items():
-                    if abs(_f(_cur_spnl.get(_sk))) < 1e-6 and abs(_sv) >= 1e-6:
-                        _cur_spnl[_sk] = round(_sv, 4)
-            if _hist_pnl:
-                _gross_eq_bf = _f(state.get("gross_equity_usd"), _f(state.get("equity_usd"), _sc_bf))
-                _reb_cost_col = (
-                    "cost_usd"
-                    if (_reb_df is not None and not _reb_df.empty and "cost_usd" in _reb_df.columns)
-                    else (
-                        "rebalance_cost_usd"
-                        if (_reb_df is not None and not _reb_df.empty and "rebalance_cost_usd" in _reb_df.columns)
-                        else None
-                    )
+            if not state.get("sleeve_pnl_backfill_v2"):
+                _hist_pnl = _reconstruct_historical_sleeve_pnl(data_root, state, _reb_df)
+                if not state.get("sleeve_pnl_backfill_v1"):
+                    for _sk, _sv in _hist_pnl.items():
+                        if abs(_f(_cur_spnl.get(_sk))) < 1e-6 and abs(_sv) >= 1e-6:
+                            _cur_spnl[_sk] = round(_sv, 4)
+                if _hist_pnl:
+                    _merged_spnl = dict(_cur_spnl)
+                    for _sk, _sv in _hist_pnl.items():
+                        if _sk in _merged_spnl or abs(_sv) >= 0.01:
+                            _merged_spnl[_sk] = round(_sv, 4)
+                    _cur_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _cur_spnl.values()))
+                    _rec_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _merged_spnl.values()))
+                    if _rec_gap + 1e-6 < _cur_gap:
+                        _cur_spnl = _merged_spnl
+
+            # One-time honest migration for legacy states with early null-weight rebalances:
+            # freeze the unlogged pre-schema external-sleeve remainder once instead of extrapolating
+            # post-upgrade weights backward across 8+ unlogged rebalances.
+            _cur_gap_v3 = abs(_target_gross_sleeve - sum(_f(v) for v in _cur_spnl.values()))
+            if _cur_gap_v3 > 0.50:
+                _legacy_v3 = _reconstruct_legacy_null_weight_attribution(
+                    data_root,
+                    state,
+                    _reb_df,
+                    target_gross_sleeve_usd=_target_gross_sleeve,
                 )
-                _rebal_sum_bf = (
-                    float(_reb_df[_reb_cost_col].fillna(0.0).abs().sum())
-                    if (_reb_df is not None and _reb_cost_col is not None)
-                    else 0.0
-                )
-                _ap_cum_reb_bf = _f(state.get("cum_rebalance_cost_usd"))
-                _boot_bf = _f(state.get("bootstrap_cost_usd"))
-                if _boot_bf > 0.0 and _ap_cum_reb_bf <= _rebal_sum_bf + _boot_bf * 0.5:
-                    _eff_reb_bf = max(_ap_cum_reb_bf, _rebal_sum_bf) + _boot_bf
-                else:
-                    _eff_reb_bf = max(_ap_cum_reb_bf, _rebal_sum_bf + _boot_bf)
-                _target_gross_sleeve = (_gross_eq_bf - _sc_bf) + _eff_reb_bf
-                _merged_spnl = dict(_cur_spnl)
-                for _sk, _sv in _hist_pnl.items():
-                    if _sk in _merged_spnl or abs(_sv) >= 0.01:
-                        _merged_spnl[_sk] = round(_sv, 4)
-                _cur_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _cur_spnl.values()))
-                _rec_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _merged_spnl.values()))
-                if _rec_gap + 1e-6 < _cur_gap:
-                    _cur_spnl = _merged_spnl
+                if _legacy_v3:
+                    _v3_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _legacy_v3.values()))
+                    if _v3_gap + 1e-6 < _cur_gap_v3:
+                        _cur_spnl = {
+                            _sk: round(_f(_legacy_v3.get(_sk), 0.0), 4)
+                            for _sk in (set(_cur_spnl) | set(_legacy_v3))
+                        }
+
             state["sleeve_cum_pnl_usd"] = _cur_spnl
             state["sleeve_pnl_backfill_v1"] = True
             state["sleeve_pnl_backfill_v2"] = True
+            state["sleeve_pnl_backfill_v3"] = True
         except Exception:
             pass
     last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
@@ -4478,6 +4503,7 @@ def run_autopilot_tick(
             },
             "sleeve_pnl_backfill_v1": True,
             "sleeve_pnl_backfill_v2": True,
+            "sleeve_pnl_backfill_v3": True,
             "rebalance_reasons": dict(state.get("rebalance_reasons") or {}),
             "rebalance_skip_counts": dict(state.get("rebalance_skip_counts") or {}),
             "cum_turnover_usd": round(_f(state.get("cum_turnover_usd")), 2),

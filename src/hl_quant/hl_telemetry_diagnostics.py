@@ -2541,10 +2541,29 @@ def _sleeve_daily_returns(path: Path) -> pd.Series | None:
     return rets if len(rets) >= 2 else None
 
 
+LEGACY_PRE_SCHEMA_SLEEVE_KEY = "legacy_pre_schema_sleeves"
+LEGACY_PRE_SCHEMA_SLEEVE_LABEL = "Legacy pre-schema sleeves (unlogged weights)"
+
+
+def _parse_weight_json(raw_json: Any) -> dict[str, float]:
+    if isinstance(raw_json, dict):
+        return {str(k): _f(v) for k, v in raw_json.items()}
+    if isinstance(raw_json, str) and raw_json.strip().startswith("{"):
+        try:
+            obj = json.loads(raw_json)
+            if isinstance(obj, dict):
+                return {str(k): _f(v) for k, v in obj.items()}
+        except Exception:
+            return {}
+    return {}
+
+
 def _reconstruct_historical_sleeve_pnl(
     data_root: Path,
     ap: dict[str, Any],
     rebal_df: pd.DataFrame | None,
+    *,
+    skip_pre_weight_extrapolation: bool = False,
 ) -> dict[str, float]:
     """Reconstruct ITD per-sleeve USD PnL from rebalance weight intervals and sleeve tick curves."""
     ap_ticks = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet")
@@ -2575,34 +2594,21 @@ def _reconstruct_historical_sleeve_pnl(
                 rebal_recs.append((rts, rec))
         rebal_recs.sort(key=lambda x: x[0])
 
-    def _parse_w(raw_json: Any) -> dict[str, float]:
-        if isinstance(raw_json, dict):
-            return {str(k): _f(v) for k, v in raw_json.items()}
-        if isinstance(raw_json, str) and raw_json.strip().startswith("{"):
-            try:
-                obj = json.loads(raw_json)
-                if isinstance(obj, dict):
-                    return {str(k): _f(v) for k, v in obj.items()}
-            except Exception:
-                return {}
-        return {}
-
     if rebal_recs:
-        first_ts, first_rec = rebal_recs[0]
+        first_ts, _first_rec = rebal_recs[0]
         if start_ms <= 0 or first_ts < start_ms:
             start_ms = first_ts
         if end_ms < rebal_recs[-1][0]:
             end_ms = rebal_recs[-1][0]
-        # Find the earliest rebalance carrying valid before_weights_json so legacy rows with null
-        # weights (pre-schema upgrade) do not truncate the entire pre-upgrade interval.
+        # Find the earliest rebalance carrying valid before_weights_json.
         first_w_idx: int | None = None
         first_bw: dict[str, float] = {}
         for idx, (rts, rec) in enumerate(rebal_recs):
-            bw_cand = _parse_w(rec.get("before_weights_json"))
+            bw_cand = _parse_weight_json(rec.get("before_weights_json"))
             if bw_cand:
                 first_w_idx = idx
                 first_bw = bw_cand
-                if rts > start_ms:
+                if rts > start_ms and not (skip_pre_weight_extrapolation and idx > 0):
                     eq_first_w = _f(rec.get("gross_equity_usd"), start_cap)
                     intervals.append((start_ms, rts, eq_first_w, first_bw, True))
                 break
@@ -2612,16 +2618,16 @@ def _reconstruct_historical_sleeve_pnl(
             nxt_ts = rebal_recs[idx + 1][0] if idx + 1 < len(rebal_recs) else end_ms
             if nxt_ts <= rts:
                 continue
-            aw = _parse_w(rec.get("after_weights_json"))
+            aw = _parse_weight_json(rec.get("after_weights_json"))
             if aw:
                 eq_a = _f(rec.get("gross_equity_usd"), start_cap)
                 intervals.append((rts, nxt_ts, eq_a, aw, False))
             elif idx + 1 < len(rebal_recs):
-                nxt_bw = _parse_w(rebal_recs[idx + 1][1].get("before_weights_json"))
+                nxt_bw = _parse_weight_json(rebal_recs[idx + 1][1].get("before_weights_json"))
                 if nxt_bw:
                     eq_b = _f(rebal_recs[idx + 1][1].get("gross_equity_usd"), start_cap)
                     intervals.append((rts, nxt_ts, eq_b, nxt_bw, True))
-        if not intervals and start_ms > 0 and end_ms > start_ms:
+        if not intervals and not skip_pre_weight_extrapolation and start_ms > 0 and end_ms > start_ms:
             cur_w = {
                 str(s["name"]): _f(s.get("actual_weight_pct")) / 100.0
                 for s in (ap.get("sleeves") or [])
@@ -2630,7 +2636,7 @@ def _reconstruct_historical_sleeve_pnl(
             if cur_w:
                 eq_end = _f(ap.get("gross_equity_usd"), start_cap)
                 intervals.append((start_ms, end_ms, eq_end, cur_w, True))
-    elif start_ms > 0 and end_ms > start_ms:
+    elif not skip_pre_weight_extrapolation and start_ms > 0 and end_ms > start_ms:
         cur_w = {
             str(s["name"]): _f(s.get("actual_weight_pct")) / 100.0
             for s in (ap.get("sleeves") or [])
@@ -2639,7 +2645,7 @@ def _reconstruct_historical_sleeve_pnl(
         eq_end = _f(ap.get("gross_equity_usd"), start_cap)
         intervals.append((start_ms, end_ms, eq_end, cur_w, True))
 
-    if not intervals:
+    if not intervals and not skip_pre_weight_extrapolation:
         return {}
 
     reconstructed: dict[str, float] = {}
@@ -2737,6 +2743,59 @@ def _reconstruct_historical_sleeve_pnl(
     return reconstructed
 
 
+def _reconstruct_legacy_null_weight_attribution(
+    data_root: Path,
+    ap: dict[str, Any],
+    rebal_df: pd.DataFrame | None,
+    *,
+    target_gross_sleeve_usd: float,
+) -> dict[str, float] | None:
+    """Reconcile legacy states whose early rebalances lacked logged ``before_weights_json``.
+
+    Avoids fabricating pre-schema per-sleeve PnL by extrapolating later weights backwards
+    across unlogged rebalances. Instead:
+    - Authoritative internal accumulators (Tier-0, HLP, CTA) keep exact ITD values.
+    - External trading sleeves are reconstructed strictly over intervals with logged weights.
+    - The exact unlogged pre-schema epoch residual is frozen once into
+      ``legacy_pre_schema_sleeves`` so future accounting bugs are never masked.
+
+    Returns ``None`` when no legacy null-weight rebalances precede logged-weight rebalances.
+    """
+    if rebal_df is None or rebal_df.empty or not math.isfinite(target_gross_sleeve_usd):
+        return None
+    rebal_recs: list[tuple[int, dict[str, Any]]] = []
+    for rec in rebal_df.to_dict(orient="records"):
+        rts = _row_ts_ms(rec)
+        if rts > 0:
+            rebal_recs.append((rts, rec))
+    if not rebal_recs:
+        return None
+    rebal_recs.sort(key=lambda x: x[0])
+
+    first_w_idx: int | None = None
+    for idx, (_rts, rec) in enumerate(rebal_recs):
+        if _parse_weight_json(rec.get("before_weights_json")):
+            first_w_idx = idx
+            break
+    if first_w_idx is None or first_w_idx == 0:
+        return None
+
+    rec_logged = _reconstruct_historical_sleeve_pnl(
+        data_root,
+        ap,
+        rebal_df,
+        skip_pre_weight_extrapolation=True,
+    )
+    if not rec_logged:
+        return None
+    known_sum = sum(_f(v) for v in rec_logged.values())
+    legacy_residual = round(float(target_gross_sleeve_usd) - known_sum, 2)
+    out = {k: round(_f(v), 2) for k, v in rec_logged.items()}
+    if abs(legacy_residual) >= 0.01:
+        out[LEGACY_PRE_SCHEMA_SLEEVE_KEY] = legacy_residual
+    return out
+
+
 def build_autopilot_attribution_payload(
     data_root: Path,
     *,
@@ -2817,12 +2876,17 @@ def build_autopilot_attribution_payload(
     for hist_sname, hist_pnl in sorted(sleeve_pnl_itd.items()):
         if hist_sname not in seen_row_sleeves and abs(hist_pnl) >= 0.01:
             seen_row_sleeves.add(hist_sname)
+            hist_label = (
+                LEGACY_PRE_SCHEMA_SLEEVE_LABEL
+                if hist_sname == LEGACY_PRE_SCHEMA_SLEEVE_KEY
+                else f"{hist_sname} (retired)"
+            )
             sleeve_rows.append(
                 {
                     "sleeve": hist_sname,
                     "strategy_id": canonical_strategy_id(hist_sname),
                     "mode": strategy_mode(hist_sname),
-                    "label": f"{hist_sname} (retired)",
+                    "label": hist_label,
                     "target_weight_pct": 0.0,
                     "actual_weight_pct": 0.0,
                     "allocation_usd": 0.0,
@@ -3066,6 +3130,46 @@ def build_autopilot_attribution_payload(
                                 "actual_weight_pct": 0.0,
                                 "allocation_usd": 0.0,
                                 "pnl_itd_usd": round(rval, 2),
+                            }
+                        )
+                attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
+                unattributed_pnl = round(master_net_pnl - (attributed_sleeve_sum - eff_rebal_cost - cum_fees_usd), 2)
+
+    # Reconcile pre-v3 legacy states whose early rebalances lacked weight snapshots without
+    # fabricating pre-upgrade external sleeve PnL by extrapolating later weights backward.
+    if isinstance(ap, dict) and not ap.get("sleeve_pnl_backfill_v3") and abs(unattributed_pnl) > 0.50:
+        target_gross_sleeve_v3 = round(master_net_pnl + eff_rebal_cost + cum_fees_usd, 2)
+        rec_v3 = _reconstruct_legacy_null_weight_attribution(
+            data_root,
+            ap,
+            rebal_df,
+            target_gross_sleeve_usd=target_gross_sleeve_v3,
+        )
+        if rec_v3:
+            rec_v3_sum = sum(_f(v) for v in rec_v3.values())
+            rec_v3_unattr = round(master_net_pnl - (rec_v3_sum - eff_rebal_cost - cum_fees_usd), 2)
+            if abs(rec_v3_unattr) < abs(unattributed_pnl):
+                row_by_name = {r["sleeve"]: r for r in sleeve_rows}
+                for row in sleeve_rows:
+                    sname_r = str(row["sleeve"])
+                    row["pnl_itd_usd"] = round(_f(rec_v3.get(sname_r), 0.0), 2)
+                for sname_v3, rval_v3 in rec_v3.items():
+                    if sname_v3 not in row_by_name and abs(rval_v3) >= 0.01:
+                        lbl_v3 = (
+                            LEGACY_PRE_SCHEMA_SLEEVE_LABEL
+                            if sname_v3 == LEGACY_PRE_SCHEMA_SLEEVE_KEY
+                            else f"{sname_v3} (retired)"
+                        )
+                        sleeve_rows.append(
+                            {
+                                "sleeve": sname_v3,
+                                "strategy_id": canonical_strategy_id(sname_v3),
+                                "mode": strategy_mode(sname_v3),
+                                "label": lbl_v3,
+                                "target_weight_pct": 0.0,
+                                "actual_weight_pct": 0.0,
+                                "allocation_usd": 0.0,
+                                "pnl_itd_usd": round(rval_v3, 2),
                             }
                         )
                 attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
