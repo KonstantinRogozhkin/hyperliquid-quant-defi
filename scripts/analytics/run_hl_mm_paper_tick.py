@@ -32,6 +32,33 @@ OKX_SWAP_TICKERS_URL = "https://www.okx.com/api/v5/market/tickers?instType=SWAP"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 CEX_REF_REFRESH_SEC = 2.0
 HIP3_REF_REFRESH_SEC = 10.0
+CEX_REF_MAX_AGE_SEC = 5.0
+HIP3_REF_MAX_AGE_SEC = 15.0
+
+
+def _merge_and_prune_ref_mids(
+    cached_mids: dict[str, float],
+    cached_ts: dict[str, float],
+    fresh_mids: dict[str, float] | None,
+    *,
+    now_mono: float,
+    max_age_s: float,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Merge fresh lead-reference mids with per-coin timestamps and expire stale entries."""
+    next_mids = dict(cached_mids)
+    next_ts = dict(cached_ts)
+    if fresh_mids:
+        for coin, px in fresh_mids.items():
+            next_mids[coin] = px
+            next_ts[coin] = now_mono
+    kept_mids: dict[str, float] = {}
+    kept_ts: dict[str, float] = {}
+    for coin, px in next_mids.items():
+        ts = next_ts.get(coin)
+        if ts is not None and (now_mono - ts) <= max_age_s:
+            kept_mids[coin] = px
+            kept_ts[coin] = ts
+    return kept_mids, kept_ts
 
 
 def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT_MM_RETARGET_COINS) -> dict[str, float]:
@@ -571,11 +598,15 @@ def main(
             sorted({c.split(":", 1)[0].strip() for c in coin_tuple if ":" in c and c.split(":", 1)[0].strip()})
         )
         cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
+        cex_fetch_mono = time.monotonic()
+        cex_mid_ts = {c: cex_fetch_mono for c in cex_mids}
         hip3_mids = fetch_hip3_lead_reference_mids(
             client,
             coins=coin_tuple,
             hip3_markets=shared_hip3_for_helpers,
         )
+        hip3_fetch_mono = time.monotonic()
+        hip3_mid_ts = {c: hip3_fetch_mono for c in hip3_mids}
         merged_lead_mids = {**hip3_mids, **cex_mids}
         funding_aprs = fetch_mm_funding_apr_by_coin(
             client,
@@ -637,42 +668,75 @@ def main(
             burst_refresh_ms = min(500.0, max(50.0, interval_s * 1000.0))
             if warmed > 0:
                 new_cex = fetch_cex_bbo_mids(client, coins=coin_tuple)
-                if new_cex:
-                    cex_mids = {**cex_mids, **new_cex}
+                cex_mids, cex_mid_ts = _merge_and_prune_ref_mids(
+                    cex_mids,
+                    cex_mid_ts,
+                    new_cex,
+                    now_mono=time.monotonic(),
+                    max_age_s=CEX_REF_MAX_AGE_SEC,
+                )
                 new_hip3 = fetch_hip3_lead_reference_mids(
                     client,
                     coins=coin_tuple,
                     dex_names=relevant_hip3_dexes,
                 )
-                if new_hip3:
-                    hip3_mids = {**hip3_mids, **new_hip3}
-                merged_lead_mids = {**hip3_mids, **cex_mids}
-            last_cex_ref_mono = time.monotonic()
-            last_hip3_ref_mono = last_cex_ref_mono
+                hip3_mids, hip3_mid_ts = _merge_and_prune_ref_mids(
+                    hip3_mids,
+                    hip3_mid_ts,
+                    new_hip3,
+                    now_mono=time.monotonic(),
+                    max_age_s=HIP3_REF_MAX_AGE_SEC,
+                )
+                last_cex_ref_mono = time.monotonic()
+                last_hip3_ref_mono = last_cex_ref_mono
+            else:
+                last_cex_ref_mono = cex_fetch_mono
+                last_hip3_ref_mono = hip3_fetch_mono
             res = {}
             for cycle_idx in range(cycles):
                 if cycle_idx > 0:
                     time.sleep(interval_s)
                     now_mono = time.monotonic()
-                    refreshed = False
                     if now_mono - last_cex_ref_mono >= CEX_REF_REFRESH_SEC:
                         new_cex = fetch_cex_bbo_mids(client, coins=coin_tuple)
-                        if new_cex:
-                            cex_mids = {**cex_mids, **new_cex}
-                            refreshed = True
                         last_cex_ref_mono = time.monotonic()
+                        cex_mids, cex_mid_ts = _merge_and_prune_ref_mids(
+                            cex_mids,
+                            cex_mid_ts,
+                            new_cex,
+                            now_mono=last_cex_ref_mono,
+                            max_age_s=CEX_REF_MAX_AGE_SEC,
+                        )
                     if now_mono - last_hip3_ref_mono >= HIP3_REF_REFRESH_SEC:
                         new_hip3 = fetch_hip3_lead_reference_mids(
                             client,
                             coins=coin_tuple,
                             dex_names=relevant_hip3_dexes,
                         )
-                        if new_hip3:
-                            hip3_mids = {**hip3_mids, **new_hip3}
-                            refreshed = True
                         last_hip3_ref_mono = time.monotonic()
-                    if refreshed:
-                        merged_lead_mids = {**hip3_mids, **cex_mids}
+                        hip3_mids, hip3_mid_ts = _merge_and_prune_ref_mids(
+                            hip3_mids,
+                            hip3_mid_ts,
+                            new_hip3,
+                            now_mono=last_hip3_ref_mono,
+                            max_age_s=HIP3_REF_MAX_AGE_SEC,
+                        )
+                tick_now_mono = time.monotonic()
+                cex_mids, cex_mid_ts = _merge_and_prune_ref_mids(
+                    cex_mids,
+                    cex_mid_ts,
+                    None,
+                    now_mono=tick_now_mono,
+                    max_age_s=CEX_REF_MAX_AGE_SEC,
+                )
+                hip3_mids, hip3_mid_ts = _merge_and_prune_ref_mids(
+                    hip3_mids,
+                    hip3_mid_ts,
+                    None,
+                    now_mono=tick_now_mono,
+                    max_age_s=HIP3_REF_MAX_AGE_SEC,
+                )
+                merged_lead_mids = {**hip3_mids, **cex_mids}
                 res = mm.run_mm_paper_queue_tick(
                     data_root,
                     client=client,

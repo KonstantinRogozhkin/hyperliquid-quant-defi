@@ -303,6 +303,34 @@ def test_resolve_relevant_hip3_dexes_and_transient_refresh_preservation(tmp_path
     assert res.exit_code == 0, res.output
     assert seen_lead_mids == [{"xyz:NVDA": 150.5, "km:GOLD": 2600.0}]
 
+    # Stale cached entries must expire once age exceeds max_age_s when refreshes keep failing
+    mids, ts = cli_mod._merge_and_prune_ref_mids(
+        {"xyz:NVDA": 150.0, "km:GOLD": 2600.0},
+        {"xyz:NVDA": 100.0, "km:GOLD": 100.0},
+        {"xyz:NVDA": 151.0},
+        now_mono=110.0,
+        max_age_s=15.0,
+    )
+    assert mids == {"xyz:NVDA": 151.0, "km:GOLD": 2600.0}
+    mids_expired, ts_expired = cli_mod._merge_and_prune_ref_mids(
+        mids,
+        ts,
+        {"xyz:NVDA": 152.0},
+        now_mono=120.0,
+        max_age_s=15.0,
+    )
+    assert mids_expired == {"xyz:NVDA": 152.0}
+    assert "km:GOLD" not in mids_expired and "km:GOLD" not in ts_expired
+    # All-empty failure after TTL leaves no frozen prices
+    mids_none, _ = cli_mod._merge_and_prune_ref_mids(
+        mids_expired,
+        ts_expired,
+        {},
+        now_mono=140.0,
+        max_age_s=15.0,
+    )
+    assert mids_none == {}
+
 
 def test_mm_paper_queue_scheduler_timeout_budget_has_headroom() -> None:
     jobs = {j.name: j for j in sched.build_job_specs()}
