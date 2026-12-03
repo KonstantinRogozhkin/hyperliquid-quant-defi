@@ -6493,6 +6493,7 @@ async def run_mm_paper_ws_loop(
         best_bid = float(book.best_bid) if book.best_bid > 0.0 else mid
         best_ask = float(book.best_ask) if book.best_ask > 0.0 else mid
         fills_delta = 0
+        fill_notional = 0.0
         adverse_fills_delta = 0
         non_adverse_fills_delta = 0
         adverse_cost_bps = 0.0
@@ -6530,6 +6531,12 @@ async def run_mm_paper_ws_loop(
                             else float(cur_q.get("half_sp_bps") or half_sp_bps)
                         )
                         through_bps = max(0.0, ((resting_bid - mid) / resting_bid) * 1e4) if resting_bid > 0.0 else 0.0
+                        raw_bid_sz = float(cur_q.get("bid_sz") or 0.0)
+                        fill_notional = (
+                            raw_bid_sz * resting_bid
+                            if (math.isfinite(raw_bid_sz) and raw_bid_sz > 0.0 and resting_bid > 0.0)
+                            else float(coin_params.base_order_usd)
+                        )
                         fills_delta = 1
                         bid_fill_d = 1
                         adverse_fills_delta = 1 if strict_adverse_fills else 0
@@ -6548,6 +6555,12 @@ async def run_mm_paper_ws_loop(
                             else float(cur_q.get("half_sp_bps") or half_sp_bps)
                         )
                         through_bps = max(0.0, ((mid - resting_ask) / resting_ask) * 1e4) if resting_ask > 0.0 else 0.0
+                        raw_ask_sz = float(cur_q.get("ask_sz") or 0.0)
+                        fill_notional = (
+                            raw_ask_sz * resting_ask
+                            if (math.isfinite(raw_ask_sz) and raw_ask_sz > 0.0 and resting_ask > 0.0)
+                            else float(coin_params.base_order_usd)
+                        )
                         fills_delta = 1
                         ask_fill_d = 1
                         adverse_fills_delta = 1 if strict_adverse_fills else 0
@@ -6621,14 +6634,14 @@ async def run_mm_paper_ws_loop(
             maker_fee_delta = -unwind_notional * (unwind_fee_bps / 1e4)
             new_inv_usd = 0.0
         else:
-            spread_cap_delta = coin_params.base_order_usd * fills_delta * (eff_fill_sp_bps / 1e4)
-            adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
-            maker_fee_delta = -coin_params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
+            spread_cap_delta = fill_notional * (eff_fill_sp_bps / 1e4)
+            adv_sel_delta = -fill_notional * (adverse_cost_bps / 1e4)
+            maker_fee_delta = -fill_notional * (eff_maker_fee / 1e4)
             inv_delta = 0.0
             if bid_fill_d > 0:
-                inv_delta += coin_params.base_order_usd * bid_fill_d
+                inv_delta += fill_notional
             if ask_fill_d > 0:
-                inv_delta -= coin_params.base_order_usd * ask_fill_d
+                inv_delta -= fill_notional
             new_inv_usd = max(-coin_params.max_inventory_usd, min(coin_params.max_inventory_usd, prev_inv_usd + inv_delta))
         tick_coin_pnl = spread_cap_delta + adv_sel_delta + maker_fee_delta + inv_mtm_pnl
         pending_pnl_total += tick_coin_pnl
@@ -6640,7 +6653,6 @@ async def run_mm_paper_ws_loop(
             if prev_s.get("cum_fill_notional_usd") is not None
             else (float(prev_fills) * float(coin_params.base_order_usd))
         )
-        fill_notional = float(coin_params.base_order_usd) * float(fills_delta)
         new_fill_vol = prev_fill_vol + fill_notional
         prev_mk = float(prev_s["vw_markout_5s_bps"]) if prev_s.get("vw_markout_5s_bps") is not None else 0.0
         new_mk = (

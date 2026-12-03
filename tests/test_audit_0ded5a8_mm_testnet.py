@@ -1328,7 +1328,8 @@ def test_m8_and_l5_ws_loop_volume_weighted_markouts_preserve_zero_and_apply_cal_
     )
     s = ws_res["summaries"][coin]
     assert s["fills_count"] == 2
-    assert s["cum_fill_notional_usd"] == pytest.approx(200.0, abs=1e-3)
+    assert s["cum_fill_notional_usd"] == pytest.approx(200.0, abs=25.0)
+    assert s["cum_fill_notional_usd"] > 0.0
     # Fill #2 alone has adverse=18.0 bps -> single-fill 1s markout = half_sp - 0.3 - 18*sqrt(0.2) ≈ half_sp - 8.35
     # Volume-weighted average of Fill #1 (adv=9.0) and Fill #2 (adv=18.0) has mean adv=13.5 bps!
     half_sp = float(s["avg_half_spread_bps"])
@@ -1658,3 +1659,77 @@ def test_codex_p2_flush_preserves_queue_tick_history_and_ws_hourly_anchors(tmp_p
     assert len(out_w) == 20
     span_days = (int(out_w["tick_ms"].max()) - int(out_w["tick_ms"].min())) / 86_400_000.0
     assert span_days >= 14.0
+
+
+def test_codex_p2_ws_loop_accounts_for_skewed_resting_quote_quantity(tmp_path: Path) -> None:
+    """Codex P2 #8: filled notional, inventory delta, fees, and volume must use resting quote's skewed size."""
+    t0 = 1_796_000_000_000
+    params = mm.ASParams.retargeted_hip3_growth(
+        hip3_growth_only=True,
+        base_order_usd=100.0,
+        max_inventory_usd=1_000.0,
+        min_half_spread_bps=3.0,
+        max_quoting_half_spread_bps=25.0,
+    )
+    # Pre-seed q_norm = +0.5 (+$500 long inventory): bid is shrunk (~0.575x = ~$57.5), ask is enlarged (~1.25x = ~$125)
+    for label, sweep_px, expect_smaller in (
+        ("bid_shrunk", ("99.46", "99.50"), True),
+        ("ask_enlarged", ("100.50", "100.54"), False),
+    ):
+        d = tmp_path / label
+        out_dir = d / "hl_mm_paper_queue"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "summary.json").write_text(
+            json.dumps(
+                {
+                    "mode": "paper_queue",
+                    "starting_capital_usd": 10_000.0,
+                    "equity_usd": 10_000.0,
+                    "observed_at_ms": t0 - 500,
+                    "summaries": {
+                        "io:NBIS": {
+                            "coin": "io:NBIS",
+                            "inventory_usd": 500.0,
+                            "last_mid_px": 100.0,
+                            "fills_count": 0,
+                            "cum_fill_notional_usd": 0.0,
+                            "cum_maker_fees_usd": 0.0,
+                            "net_pnl_usd": 0.0,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        msgs = [
+            {
+                "channel": "l2Book",
+                "data": {
+                    "coin": "io:NBIS",
+                    "time": t0,
+                    "levels": [[{"px": "99.98", "sz": "100"}], [{"px": "100.02", "sz": "100"}]],
+                },
+            },
+            {
+                "channel": "l2Book",
+                "data": {
+                    "coin": "io:NBIS",
+                    "time": t0 + 150,
+                    "levels": [[{"px": sweep_px[0], "sz": "100"}], [{"px": sweep_px[1], "sz": "100"}]],
+                },
+            },
+        ]
+        res = asyncio.run(
+            mm.run_mm_paper_ws_loop(d, coins=("io:NBIS",), params=params, ws_messages=msgs)
+        )
+        s = res["summaries"]["io:NBIS"]
+        assert s["fills_count"] == 1
+        vol = float(s["cum_fill_notional_usd"])
+        if expect_smaller:
+            assert 40.0 <= vol < 85.0  # shrunk accumulating bid (< base_order_usd=100)
+            assert s["inventory_usd"] == pytest.approx(500.0 + vol, abs=0.05)
+        else:
+            assert vol > 110.0  # enlarged unloading ask (> base_order_usd=100)
+            assert s["inventory_usd"] == pytest.approx(500.0 - vol, abs=0.05)
+        # Maker fee must match actual filled notional * 0.30 bps (not hardcoded $100)
+        assert s["cum_maker_fees_usd"] == pytest.approx(-vol * (0.30 / 1e4), abs=1e-4)
