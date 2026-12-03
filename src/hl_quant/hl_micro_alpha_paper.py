@@ -822,15 +822,21 @@ def run_micro_alpha_paper_tick(
                 and min_after_hour >= eff_post_hour_max_min
             )
         )
-        # When an explicit post-:00 close floor (e.g. 10m) is configured, hold through the target window
-        # unless the hard timeout has fired.
-        if (
-            cfg.settlement_min_post_hour_close_minutes > 0.0
-            and crossed_settlement
-            and not timed_out
-            and min_after_hour < cfg.settlement_min_post_hour_close_minutes
-        ):
-            continue
+        # Never soft-close a pre-settlement position before it crosses the :00:00 funding boundary,
+        # and when an explicit post-:00 close floor (e.g. 10m) is configured, hold through the
+        # target window unless the hard timeout has fired.
+        if not timed_out:
+            if (
+                cfg.enforce_settlement_entry_window
+                or cfg.settlement_min_post_hour_close_minutes > 0.0
+            ) and not crossed_settlement:
+                continue
+            if (
+                cfg.settlement_min_post_hour_close_minutes > 0.0
+                and crossed_settlement
+                and min_after_hour < cfg.settlement_min_post_hour_close_minutes
+            ):
+                continue
         exit_px = mark_by_coin.get(coin)
         if exit_px is None or exit_px <= 0.0:
             if not timed_out:
@@ -1107,8 +1113,13 @@ def run_micro_alpha_paper_tick(
                 hedge_rt_fee_bps = 2.0 * beta_chk * eff_fee_bps_chk
                 hedge_fund_contrib_bps = (-hedge_sgn_chk) * beta_chk * h_fund_chk
                 hedge_fund_drag_bps = hedge_fund_contrib_bps - hedge_rt_fee_bps
-            eff_cap_1m = cap_1m + hedge_fund_drag_bps
-            eff_cap_5m = cap_5m + hedge_fund_drag_bps
+            primary_extra_fee_bps = (
+                0.0
+                if cfg.settlement_use_maker_alo
+                else max(0.0, 2.0 * (cfg.taker_fee_bps - cfg.maker_fee_bps))
+            )
+            eff_cap_1m = cap_1m - primary_extra_fee_bps + hedge_fund_drag_bps
+            eff_cap_5m = cap_5m - primary_extra_fee_bps + hedge_fund_drag_bps
             if eff_cap_1m < cfg.settlement_min_capture_1m_bps:
                 record_gate_rejection(
                     state,

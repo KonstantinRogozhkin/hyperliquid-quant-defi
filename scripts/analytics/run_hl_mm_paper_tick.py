@@ -455,6 +455,13 @@ def main(
             now_ms = int(time.time() * 1000)
             for ref_c, ref_px in merged_lead_mids.items():
                 guard.update_reference(ref_c, now_ms, ref_px)
+
+            def _refresh_lead_mids() -> dict[str, float]:
+                with httpx.Client(timeout=3.0) as ref_client:
+                    c_m = fetch_cex_bbo_mids(ref_client, coins=coin_tuple)
+                    h_m = fetch_hip3_lead_reference_mids(ref_client, coins=coin_tuple)
+                    return {**h_m, **c_m}
+
             res = asyncio.run(
                 mm.run_mm_paper_ws_loop(
                     data_root,
@@ -465,6 +472,8 @@ def main(
                     quote_refresh_ms=eff_refresh_ms,
                     state_flush_sec=state_flush_sec,
                     cex_mids=merged_lead_mids or None,
+                    cex_mids_observed_ms=now_ms,
+                    cex_mids_refresher=_refresh_lead_mids,
                     lead_lag_guard=guard,
                     liq_cascade_biases=liq_biases or None,
                     max_calibration_age_hours=max_calibration_age_hours,

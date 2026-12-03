@@ -3629,17 +3629,35 @@ def run_autopilot_tick(
                 raw_rebal_cost, max(0.0, _f(actual_flow_netting.get("estimated_fee_savings_usd")))
             )
             rebal_cost_usd = round(max(0.0, raw_rebal_cost - rebal_flow_netting_savings_usd), 4)
+        prev_hlp_usd_before_rebal = _f(alloc_usd.get("hlp_savings_reserve"))
         if is_initial:
             base_eq = max(prev_gross - rebal_cost_usd, 1.0)
             alloc_usd = _allocate_exact_usd(base_eq, eff_target_weights)
             if cta_entry_cost > 0 and "crisis_cta" in alloc_usd:
                 alloc_usd["crisis_cta"] = round(max(0.0, alloc_usd["crisis_cta"] - cta_entry_cost), 4)
             post_eq = sum(alloc_usd.values())
-            if eff_target_weights.get("hlp_savings_reserve", 0.0) >= cfg.hlp_deposit_min_delta_weight:
+            if _f(alloc_usd.get("hlp_savings_reserve")) > 1e-6:
                 hlp_last_deposit_ts_ms = ts_ms
         else:
             post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
-            alloc_usd = _allocate_exact_usd(post_eq, eff_target_weights)
+            if hlp_lockup_active and _f(target_weights.get("hlp_savings_reserve")) < actual_weights.get("hlp_savings_reserve", 0.0):
+                # Hold locked HLP at its exact pre-rebalance USD balance so 4dp weight rounding
+                # never synthesizes a tiny deposit that would falsely restart the 96h vault lockup.
+                pinned_hlp_usd = round(min(post_eq, max(0.0, prev_hlp_usd_before_rebal)), 2)
+                rem_eq = max(0.0, post_eq - pinned_hlp_usd)
+                other_w = {k: max(0.0, float(v)) for k, v in eff_target_weights.items() if k != "hlp_savings_reserve"}
+                other_sum = sum(other_w.values())
+                if rem_eq > 0.0 and other_sum > 0.0:
+                    norm_other = {k: v / other_sum for k, v in other_w.items()}
+                    alloc_usd = _allocate_exact_usd(rem_eq, norm_other)
+                else:
+                    alloc_usd = {k: 0.0 for k in other_w}
+                alloc_usd["hlp_savings_reserve"] = pinned_hlp_usd
+                eff_target_weights = {
+                    k: round(max(0.0, _f(v)) / max(post_eq, 1.0), 4) for k, v in alloc_usd.items()
+                }
+            else:
+                alloc_usd = _allocate_exact_usd(post_eq, eff_target_weights)
         before_weights_snap = dict(actual_weights)
         actual_weights = dict(eff_target_weights)
         prev_target_snap = state.get("last_target_weights") if isinstance(state.get("last_target_weights"), dict) else None
@@ -3649,10 +3667,7 @@ def run_autopilot_tick(
         state["last_target_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         if not is_initial:
-            if (
-                actual_weights.get("hlp_savings_reserve", 0.0) - before_weights_snap.get("hlp_savings_reserve", 0.0)
-                >= cfg.hlp_deposit_min_delta_weight
-            ):
+            if _f(alloc_usd.get("hlp_savings_reserve")) > prev_hlp_usd_before_rebal + 1e-2:
                 hlp_last_deposit_ts_ms = ts_ms
             state["rebalances_count"] = _int_safe(state.get("rebalances_count"), 0) + 1
             state["last_rebalance_ms"] = ts_ms
@@ -3770,15 +3785,20 @@ def run_autopilot_tick(
                 and hlp_room_usd > 1e-2
             )
             if hlp_can_receive:
-                to_hlp = min(swept_total_usd, hlp_room_usd)
+                cand_to_hlp = min(swept_total_usd, hlp_room_usd)
+                # Route tiny sub-threshold dust to liquid Tier-0 instead of restarting HLP's 96h lockup;
+                # any actual positive HLP deposit ALWAYS restarts hlp_last_deposit_ts_ms.
+                if (cand_to_hlp / max(gross_before_rebal, 1.0)) >= cfg.hlp_deposit_min_delta_weight:
+                    to_hlp = cand_to_hlp
+                else:
+                    to_hlp = 0.0
                 to_tier0 = swept_total_usd - to_hlp
             else:
                 to_hlp = 0.0
                 to_tier0 = swept_total_usd
-            if to_hlp > 0.0:
+            if to_hlp > 1e-6:
                 alloc_usd["hlp_savings_reserve"] = round(_f(alloc_usd.get("hlp_savings_reserve")) + to_hlp, 2)
-                if (to_hlp / max(gross_before_rebal, 1.0)) >= cfg.hlp_deposit_min_delta_weight:
-                    hlp_last_deposit_ts_ms = ts_ms
+                hlp_last_deposit_ts_ms = ts_ms
             if to_tier0 > 0.0:
                 alloc_usd["tier0_lending_reserve"] = round(_f(alloc_usd.get("tier0_lending_reserve")) + to_tier0, 2)
             tot_after_tail = sum(max(0.0, _f(v)) for v in alloc_usd.values())

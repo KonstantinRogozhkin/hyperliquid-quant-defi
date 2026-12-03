@@ -24,7 +24,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import httpx
 import numpy as np
@@ -5484,7 +5484,7 @@ def _flush_mm_paper_state_atomic(
     warmup_map: dict[str, list[tuple[float, float]]] | None = None,
     write_parquet: bool = True,
     tick_rows: list[dict[str, Any]] | None = None,
-    max_tick_rows: int = 2_000,
+    max_tick_rows: int | None = None,
 ) -> None:
     """Atomically persist MM paper ``summary.json``, bounded ``ticks.parquet``, T-KAN weights, and IC monitors."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -5518,9 +5518,30 @@ def _flush_mm_paper_state_atomic(
             comb = pd.concat([pd.read_parquet(ticks_path), new_row], ignore_index=True)
         else:
             comb = new_row
-        cap_rows = max(0, int(max_tick_rows))
+        cap_rows = max(0, int(max_tick_rows)) if max_tick_rows is not None else 0
         if cap_rows > 0 and len(comb) > cap_rows:
-            comb = comb.iloc[-cap_rows:].reset_index(drop=True)
+            # Preserve multi-day analytics history (14+ days needed for Sharpe/MaxDD) by keeping
+            # 1 hourly anchor row per older UTC hour (up to half of cap_rows) alongside the newest tail.
+            if "tick_ms" in comb.columns and cap_rows >= 4:
+                hour_col = pd.to_numeric(comb["tick_ms"], errors="coerce").fillna(0).astype("int64") // 3_600_000
+                tail_n = max(1, cap_rows // 2)
+                head_df = comb.iloc[:-tail_n]
+                tail_hours = set(hour_col.iloc[-tail_n:].tolist())
+                head_hours = hour_col.iloc[:-tail_n]
+                older_mask = ~head_hours.isin(tail_hours)
+                if older_mask.any():
+                    older_df = head_df.loc[older_mask].copy()
+                    older_df["_h"] = head_hours.loc[older_mask].values
+                    anchors = older_df.groupby("_h", sort=True, as_index=False).last().drop(columns=["_h"])
+                    max_anchors = cap_rows - tail_n
+                    if len(anchors) > max_anchors:
+                        anchors = anchors.iloc[-max_anchors:]
+                    rem_tail_n = cap_rows - len(anchors)
+                    comb = pd.concat([anchors, comb.iloc[-rem_tail_n:]], ignore_index=True)
+                else:
+                    comb = comb.iloc[-cap_rows:].reset_index(drop=True)
+            else:
+                comb = comb.iloc[-cap_rows:].reset_index(drop=True)
         tmp_t = ticks_path.with_name(f".{ticks_path.name}{suffix}.parquet")
         try:
             comb.to_parquet(tmp_t, index=False)
@@ -6204,6 +6225,9 @@ async def run_mm_paper_ws_loop(
     max_tick_rows: int = 2_000,
     strict_adverse_fills: bool = True,
     cex_mids: dict[str, float] | None = None,
+    cex_mids_observed_ms: int | None = None,
+    cex_mids_refresher: Callable[[], dict[str, float]] | None = None,
+    cex_ref_refresh_sec: float = 2.0,
     lead_lag_guard: CrossVenueLeadLagGuard | None = None,
     liq_cascade_biases: dict[str, float] | None = None,
     max_calibration_age_hours: float = 3.0,
@@ -6270,6 +6294,18 @@ async def run_mm_paper_ws_loop(
             guard.load_state_dict(
                 {c_k: {"basis_bps": prev_s.get("lead_basis_bps"), "last_update_ms": prev_s.get("lead_basis_updated_ms") or 0}}
             )
+    seeded_static_refs: set[str] = set()
+    if cex_mids:
+        for ref_c, ref_px in cex_mids.items():
+            ref_f = float(ref_px)
+            if not (math.isfinite(ref_f) and ref_f > 0.0):
+                continue
+            existing_est = guard._estimators.get(ref_c)
+            if existing_est is not None and existing_est._cex_ms > 0:
+                seeded_static_refs.add(ref_c)
+            elif cex_mids_observed_ms is not None and int(cex_mids_observed_ms) > 0:
+                guard.update_reference(ref_c, int(cex_mids_observed_ms), ref_f)
+                seeded_static_refs.add(ref_c)
 
     engines: dict[str, OnlineTKANEngine] = {}
     vols: dict[str, EWMAVolatilityEstimator] = {}
@@ -6283,7 +6319,17 @@ async def run_mm_paper_ws_loop(
     ticks_processed = 0
     flushes_completed = 0
 
-    for coin in eff_coins:
+    held_dropped = tuple(
+        c
+        for c, s in summaries.items()
+        if c not in eff_coins
+        and isinstance(s, dict)
+        and abs(float(s.get("inventory_usd") or 0.0)) > 1e-6
+    )
+    dropped_set = set(held_dropped)
+    ws_coins = eff_coins + held_dropped
+
+    for coin in ws_coins:
         prev_s = summaries.get(coin) if isinstance(summaries.get(coin), dict) else {}
         cal_c = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
         vols[coin] = EWMAVolatilityEstimator(
@@ -6344,10 +6390,13 @@ async def run_mm_paper_ws_loop(
         mid = book.mid_px
         book_half_sp_bps = 0.5 * book.book_spread_bps
 
-        if cex_mids and coin in cex_mids:
+        # Seed static fallback reference AT MOST ONCE with its initial timestamp so max_ref_age_ms expires cleanly.
+        if cex_mids and coin in cex_mids and coin not in seeded_static_refs:
             ref_m = float(cex_mids[coin])
             if math.isfinite(ref_m) and ref_m > 0.0:
-                guard.update_reference(coin, obs_ms, ref_m)
+                init_ref_ms = int(cex_mids_observed_ms) if (cex_mids_observed_ms is not None and int(cex_mids_observed_ms) > 0) else obs_ms
+                guard.update_reference(coin, init_ref_ms, ref_m)
+            seeded_static_refs.add(coin)
         lead_impulse_bps, lead_pulled = guard.evaluate(coin, obs_ms, mid)
         lead_active = guard.is_active(coin, obs_ms)
 
@@ -6420,42 +6469,96 @@ async def run_mm_paper_ws_loop(
             depth_toxicity_bps=depth_tox_bps,
         )
 
-        pause_reason: str | None = dec.halt_reason
-        if pause_reason is None and coin_params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > coin_params.max_quoting_half_spread_bps:
+        non_hip3_excluded = bool(
+            coin_params.hip3_growth_only
+            and not coin_hip3_growth
+            and coin_params.maker_fee_bps > 0.0
+        )
+        is_dropped = bool(coin in dropped_set or (non_hip3_excluded and abs(prev_inv_usd) > 1e-6))
+
+        pause_reason: str | None = None
+        if is_dropped:
+            pause_reason = "dropped_from_universe_unwind"
+        elif dec.halt_reason is not None:
+            pause_reason = dec.halt_reason
+        elif coin_params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > coin_params.max_quoting_half_spread_bps:
             pause_reason = "wide_spread_adverse_pause"
 
-        # Refresh / replace resting paper quote and record true lifetime (ms)
+        # Evaluate fills against the ALREADY-RESTING quote's stored limit prices BEFORE applying
+        # the new book's pause/cancel/replacement decision so gradual walks across resting quotes
+        # and sweep-induced pauses never understate adverse fills or inventory PnL.
         cur_q = resting_quotes.get(coin)
         prev_mid = prev_book.mid_px if prev_book is not None else float(prev_s.get("last_mid_px") or mid)
         move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
+        best_bid = float(book.best_bid) if book.best_bid > 0.0 else mid
+        best_ask = float(book.best_ask) if book.best_ask > 0.0 else mid
         fills_delta = 0
         adverse_fills_delta = 0
         non_adverse_fills_delta = 0
         adverse_cost_bps = 0.0
+        fill_half_sp_bps = half_sp_bps
         bid_fill_d = 0
         ask_fill_d = 0
 
-        if cur_q is not None and pause_reason is None and abs(move_bps) >= half_sp_bps and prev_book is not None:
-            if not (lead_pulled and (move_bps * lead_impulse_bps > 0.0)):
-                ws_dt_s = max(0.05, (obs_ms - int(prev_book.observed_ms)) / 1000.0)
-                scaled_move_bps = abs(move_bps) * math.sqrt(horizon_s / max(ws_dt_s, horizon_s))
-                adverse_sweep_cost = min(
-                    50.0,
-                    max(
-                        scaled_move_bps,
-                        cal_adverse_cap if strict_adverse_fills else min(abs(move_bps), cal_adverse_cap),
-                    ),
+        if cur_q is not None:
+            resting_bid = float(cur_q["bid_px"]) if cur_q.get("bid_px") is not None else None
+            resting_ask = float(cur_q["ask_px"]) if cur_q.get("ask_px") is not None else None
+            bid_crossed = resting_bid is not None and (best_ask <= resting_bid + 1e-12 or mid <= resting_bid)
+            ask_crossed = resting_ask is not None and (best_bid >= resting_ask - 1e-12 or mid >= resting_ask)
+            if bid_crossed and ask_crossed:
+                if move_bps <= 0.0:
+                    ask_crossed = False
+                else:
+                    bid_crossed = False
+            if bid_crossed or ask_crossed:
+                # Only suppress if a fresh cross-venue lead-lag impulse aligned with the sweep pulled the quote pre-arrival
+                pre_arrival_pulled = bool(
+                    lead_pulled
+                    and ((bid_crossed and lead_impulse_bps < 0.0) or (ask_crossed and lead_impulse_bps > 0.0))
                 )
-                if move_bps < 0.0 and cur_q.get("bid_px") is not None:
-                    fills_delta = 1
-                    bid_fill_d = 1
-                    adverse_fills_delta = 1 if strict_adverse_fills else 0
-                    adverse_cost_bps = adverse_sweep_cost
-                elif move_bps > 0.0 and cur_q.get("ask_px") is not None:
-                    fills_delta = 1
-                    ask_fill_d = 1
-                    adverse_fills_delta = 1 if strict_adverse_fills else 0
-                    adverse_cost_bps = adverse_sweep_cost
+                if not pre_arrival_pulled:
+                    placed_mid = float(cur_q.get("placed_mid") or prev_mid or mid)
+                    ws_dt_s = max(0.05, (obs_ms - int(cur_q["placed_ms"])) / 1000.0)
+                    move_since_place_bps = (
+                        abs((mid - placed_mid) / placed_mid * 1e4) if placed_mid > 0.0 else abs(move_bps)
+                    )
+                    scaled_move_bps = move_since_place_bps * math.sqrt(horizon_s / max(ws_dt_s, horizon_s))
+                    if bid_crossed and resting_bid is not None:
+                        fill_half_sp_bps = (
+                            max(0.0, ((placed_mid - resting_bid) / placed_mid) * 1e4)
+                            if placed_mid > 0.0
+                            else float(cur_q.get("half_sp_bps") or half_sp_bps)
+                        )
+                        through_bps = max(0.0, ((resting_bid - mid) / resting_bid) * 1e4) if resting_bid > 0.0 else 0.0
+                        fills_delta = 1
+                        bid_fill_d = 1
+                        adverse_fills_delta = 1 if strict_adverse_fills else 0
+                        adverse_cost_bps = min(
+                            50.0,
+                            max(
+                                through_bps,
+                                scaled_move_bps,
+                                cal_adverse_cap if strict_adverse_fills else min(move_since_place_bps, cal_adverse_cap),
+                            ),
+                        )
+                    elif ask_crossed and resting_ask is not None:
+                        fill_half_sp_bps = (
+                            max(0.0, ((resting_ask - placed_mid) / placed_mid) * 1e4)
+                            if placed_mid > 0.0
+                            else float(cur_q.get("half_sp_bps") or half_sp_bps)
+                        )
+                        through_bps = max(0.0, ((mid - resting_ask) / resting_ask) * 1e4) if resting_ask > 0.0 else 0.0
+                        fills_delta = 1
+                        ask_fill_d = 1
+                        adverse_fills_delta = 1 if strict_adverse_fills else 0
+                        adverse_cost_bps = min(
+                            50.0,
+                            max(
+                                through_bps,
+                                scaled_move_bps,
+                                cal_adverse_cap if strict_adverse_fills else min(move_since_place_bps, cal_adverse_cap),
+                            ),
+                        )
 
         need_refresh = False
         if cur_q is None:
@@ -6491,6 +6594,8 @@ async def run_mm_paper_ws_loop(
                     "bid_sz": dec.bid_sz,
                     "ask_px": dec.ask_px,
                     "ask_sz": dec.ask_sz,
+                    "placed_mid": mid,
+                    "half_sp_bps": half_sp_bps,
                     "placed_ms": obs_ms,
                 }
             else:
@@ -6500,18 +6605,32 @@ async def run_mm_paper_ws_loop(
             _record_quote_lifetime(coin, eff_refresh_ms)
         quote_lifetime_p50_ms = round(float(np.median(lifetimes_by_coin[coin])), 1)
 
-        realized_markout_bps = half_sp_bps - eff_maker_fee - adverse_cost_bps
+        quoted_half_sp_bps = (
+            ((dec.ask_px - dec.bid_px) / (2.0 * mid)) * 1e4
+            if (dec.bid_px is not None and dec.ask_px is not None and mid > 0.0 and dec.ask_px >= dec.bid_px)
+            else half_sp_bps
+        )
+        eff_fill_sp_bps = fill_half_sp_bps if fills_delta > 0 else quoted_half_sp_bps
+        realized_markout_bps = eff_fill_sp_bps - eff_maker_fee - adverse_cost_bps
         inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
-        spread_cap_delta = coin_params.base_order_usd * fills_delta * (half_sp_bps / 1e4)
-        adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
-        maker_fee_delta = -coin_params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
-        inv_delta = 0.0
-        if bid_fill_d > 0:
-            inv_delta += coin_params.base_order_usd * bid_fill_d
-        if ask_fill_d > 0:
-            inv_delta -= coin_params.base_order_usd * ask_fill_d
-        new_inv_usd = max(-coin_params.max_inventory_usd, min(coin_params.max_inventory_usd, prev_inv_usd + inv_delta))
-        tick_coin_pnl = coin_params.base_order_usd * fills_delta * (realized_markout_bps / 1e4) + inv_mtm_pnl
+        if is_dropped and abs(prev_inv_usd) > 1e-6:
+            unwind_notional = abs(prev_inv_usd)
+            unwind_fee_bps = 0.90 if coin_hip3_growth else 4.50
+            spread_cap_delta = -unwind_notional * (book_half_sp_bps / 1e4)
+            adv_sel_delta = 0.0
+            maker_fee_delta = -unwind_notional * (unwind_fee_bps / 1e4)
+            new_inv_usd = 0.0
+        else:
+            spread_cap_delta = coin_params.base_order_usd * fills_delta * (eff_fill_sp_bps / 1e4)
+            adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
+            maker_fee_delta = -coin_params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
+            inv_delta = 0.0
+            if bid_fill_d > 0:
+                inv_delta += coin_params.base_order_usd * bid_fill_d
+            if ask_fill_d > 0:
+                inv_delta -= coin_params.base_order_usd * ask_fill_d
+            new_inv_usd = max(-coin_params.max_inventory_usd, min(coin_params.max_inventory_usd, prev_inv_usd + inv_delta))
+        tick_coin_pnl = spread_cap_delta + adv_sel_delta + maker_fee_delta + inv_mtm_pnl
         pending_pnl_total += tick_coin_pnl
 
         prev_fills = int(prev_s.get("fills_count") or 0)
@@ -6529,10 +6648,10 @@ async def run_mm_paper_ws_loop(
             if (fill_notional > 0.0 and new_fill_vol > 0.0)
             else prev_mk
         )
-        mk_1s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
-        mk_15s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
-        mk_30s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(30.0 / 5.0))
-        mk_60s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
+        mk_1s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
+        mk_15s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
+        mk_30s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(30.0 / 5.0))
+        mk_60s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
 
         def _upd_ws_mk(key: str, cur_v: float) -> float:
             raw_prev = prev_s.get(key)
@@ -6589,7 +6708,7 @@ async def run_mm_paper_ws_loop(
             "quote_lifetime_p50_ms": quote_lifetime_p50_ms,
             "quote_lifetimes_ms": list(lifetimes_by_coin[coin][-32:]),
             "lead_pull_saved_bps": new_saved_bps,
-            "avg_half_spread_bps": round(half_sp_bps, 2),
+            "avg_half_spread_bps": round(eff_fill_sp_bps, 2),
             "inventory_usd": round(new_inv_usd, 2),
             "arrival_progress": float(prev_s.get("arrival_progress") or 0.0),
             "calibrated_adverse_bps": round(cal_adverse_cap, 3),
@@ -6737,7 +6856,39 @@ async def run_mm_paper_ws_loop(
     started_mono = time.monotonic()
     last_flush_mono = started_mono
     last_parquet_flush_mono = started_mono
+    last_ref_refresh_mono = started_mono
+    eff_ref_refresh_sec = max(0.5, float(cex_ref_refresh_sec))
+    ref_refresh_task: asyncio.Task[None] | None = None
     deadline_mono = (started_mono + float(duration_sec)) if float(duration_sec) > 0.0 else None
+
+    async def _refresh_refs_async() -> None:
+        if cex_mids_refresher is None:
+            return
+        try:
+            fresh = await asyncio.to_thread(cex_mids_refresher)
+        except Exception:
+            return
+        if isinstance(fresh, dict):
+            ref_now_ms = int(time.time() * 1000)
+            for ref_c, ref_px in fresh.items():
+                try:
+                    rf = float(ref_px)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(rf) and rf > 0.0:
+                    guard.update_reference(str(ref_c), ref_now_ms, rf)
+
+    def _schedule_ref_refresh() -> bool:
+        nonlocal ref_refresh_task
+        if cex_mids_refresher is None:
+            return False
+        if ref_refresh_task is not None:
+            if not ref_refresh_task.done():
+                return False
+            if not ref_refresh_task.cancelled():
+                _ = ref_refresh_task.exception()
+        ref_refresh_task = asyncio.create_task(_refresh_refs_async())
+        return True
 
     try:
         if ws_messages is not None:
@@ -6767,7 +6918,7 @@ async def run_mm_paper_ws_loop(
                         ws_url, ping_interval=20, ping_timeout=20, max_size=4 * 1024 * 1024
                     ) as ws:
                         reconnect_backoff = 0.5
-                        for c_sub in eff_coins:
+                        for c_sub in ws_coins:
                             await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "bbo", "coin": c_sub}}))
                             await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2Book", "coin": c_sub}}))
                             await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "trades", "coin": c_sub}}))
@@ -6781,6 +6932,9 @@ async def run_mm_paper_ws_loop(
                             if now_m - last_ping >= 25.0:
                                 await ws.send(json.dumps({"method": "ping"}))
                                 last_ping = now_m
+                            if cex_mids_refresher is not None and (now_m - last_ref_refresh_mono) >= eff_ref_refresh_sec:
+                                if _schedule_ref_refresh():
+                                    last_ref_refresh_mono = now_m
                             if now_m - last_flush_mono >= eff_flush_sec:
                                 do_pq = (now_m - last_parquet_flush_mono) >= eff_parquet_flush_sec
                                 if _schedule_background_flush(write_parquet=do_pq):
@@ -6815,6 +6969,8 @@ async def run_mm_paper_ws_loop(
                     await asyncio.sleep(min(5.0, reconnect_backoff))
                     reconnect_backoff = min(5.0, reconnect_backoff * 2.0)
     finally:
+        if ref_refresh_task is not None:
+            await asyncio.gather(ref_refresh_task, return_exceptions=True)
         if flush_task is not None:
             await asyncio.gather(flush_task, return_exceptions=True)
         final_payload = await _flush_async(write_parquet=True)

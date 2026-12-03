@@ -1144,3 +1144,112 @@ def test_l3_clock_skew_hlp_remaining_hours_and_carry_sleeves_swept_share(tmp_pat
     rt = res["state"]["risk_telemetry"]
     assert rt["hlp_lockup_active"] is True
     assert rt["hlp_lockup_remaining_hours"] == pytest.approx(96.0, abs=1e-6)
+
+
+def test_codex_p2_hlp_lockup_restarts_on_every_actual_deposit_and_subthreshold_dust_goes_tier0(
+    tmp_path: Path,
+) -> None:
+    """Codex P2 #3: sub-threshold dust (<0.5% NAV) routes to Tier-0; any actual HLP deposit restarts 96h lockup."""
+    data_root = tmp_path / "paper"
+    _seed_reserves(data_root, tier0_apr=10.0, hlp_apr=12.0)
+    state_dir = data_root / "hl_autopilot"
+    t0 = 1_796_000_000_000
+    t_dust = t0 + 200 * 3_600_000  # well past any prior lockup
+
+    # Case 1: tiny 0.3% dust ($750 < 0.5% threshold) -> must route to Tier-0, NOT silently deposit unlocked HLP
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 250_000.0,
+            "gross_equity_usd": 250_000.0,
+            "net_equity_usd": 250_000.0,
+            "last_tick_ms": t_dust - 4 * 3_600_000,
+            "last_rebalance_ms": t_dust - 2 * 3_600_000,
+            "last_rebalance_ts_ms": t_dust - 2 * 3_600_000,
+            "hlp_last_deposit_ts_ms": 0,
+            "sleeve_allocations_usd": {
+                "tier0_lending_reserve": 209_250.0,
+                "hlp_savings_reserve": 40_000.0,
+                "hyperevm_yield_stack": 750.0,  # 0.3% NAV dust
+            },
+            "actual_weights": {
+                "tier0_lending_reserve": 0.837,
+                "hlp_savings_reserve": 0.16,
+                "hyperevm_yield_stack": 0.003,
+            },
+            "cta_state": {},
+        },
+    )
+    res_dust = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=ap.AutopilotConfig(
+            max_hlp_reserve_weight=0.20,
+            max_yield_stack_weight=0.0,
+            hlp_lockup_hours=96.0,
+            hlp_deposit_min_delta_weight=0.005,
+            min_rebalance_interval_hours=24.0,
+            min_tick_spacing_min=0.0,
+        ),
+        now_ms=t_dust,
+        daily_closes=_flat_closes(),
+    )
+    st_dust = res_dust["state"]
+    assert st_dust["sleeve_allocations_usd"]["hyperevm_yield_stack"] == pytest.approx(0.0, abs=1e-2)
+    # Proceeds routed to Tier-0 (not HLP), so HLP lockup stays 0
+    assert st_dust["sleeve_allocations_usd"]["hlp_savings_reserve"] == pytest.approx(40_000.0, abs=10.0)
+    assert int(st_dust["hlp_last_deposit_ts_ms"]) == 0
+
+    # Case 2: normal rebalance adding even 0.2% ($500) to HLP MUST unconditionally restart hlp_last_deposit_ts_ms
+    t_rebal = t_dust + 48 * 3_600_000
+    state_dir2 = tmp_path / "paper2" / "hl_autopilot"
+    _seed_reserves(tmp_path / "paper2", tier0_apr=10.0, hlp_apr=12.0, hlp_hedged=True)
+    _write_json(
+        state_dir2 / "state.json",
+        {
+            "starting_capital_usd": 250_000.0,
+            "gross_equity_usd": 250_000.0,
+            "net_equity_usd": 250_000.0,
+            "last_tick_ms": t_rebal - 4 * 3_600_000,
+            "last_rebalance_ms": t_rebal - 48 * 3_600_000,
+            "last_rebalance_ts_ms": t_rebal - 48 * 3_600_000,
+            "hlp_last_deposit_ts_ms": 0,
+            "sleeve_allocations_usd": {
+                "spot_perp_paper": 100_000.0,
+                "tier0_lending_reserve": 100_500.0,
+                "hlp_savings_reserve": 49_500.0,  # 19.8% -> rebalance to 20.0% (+0.2% < 0.5% threshold!)
+            },
+            "actual_weights": {
+                "spot_perp_paper": 0.40,
+                "tier0_lending_reserve": 0.402,
+                "hlp_savings_reserve": 0.198,
+            },
+            "cta_state": {},
+        },
+    )
+    res_reb = ap.run_autopilot_tick(
+        data_root=tmp_path / "paper2",
+        state_dir=state_dir2,
+        cfg=ap.AutopilotConfig(
+            target_reserve_weight=0.40,
+            min_tier0_reserve_weight=0.10,
+            target_hlp_reserve_weight=0.20,
+            max_hlp_reserve_weight=0.20,
+            unhedged_hlp_reserve_cap=0.20,
+            max_yield_stack_weight=0.0,
+            hlp_lockup_hours=96.0,
+            hlp_deposit_min_delta_weight=0.005,
+            min_rebalance_interval_hours=24.0,
+            rebalance_deadband_pct=0.05,
+            rebalance_l1_deadband_pct=0.05,
+            target_weight_ewma_alpha=1.0,
+            max_rebalance_payback_days=365.0,
+            min_tick_spacing_min=0.0,
+        ),
+        now_ms=t_rebal,
+        daily_closes=_flat_closes(),
+    )
+    assert res_reb["state"]["risk_telemetry"]["rebalanced_this_tick"] is True
+    assert res_reb["state"]["sleeve_allocations_usd"]["hlp_savings_reserve"] > 49_600.0
+    assert int(res_reb["state"]["hlp_last_deposit_ts_ms"]) == t_rebal
+    assert res_reb["state"]["risk_telemetry"]["hlp_lockup_active"] is True

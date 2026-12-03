@@ -1433,3 +1433,228 @@ def test_security_and_alo_batch_invariants_preserved() -> None:
     sdk._exchange = SimpleNamespace(base_url=ex.TESTNET_API_URL)
     with pytest.raises(ValueError, match="pure ALO"):
         sdk.place_bulk_alo_orders(mixed_batch)
+
+
+def test_codex_p2_ws_loop_preserves_reference_timestamp_and_expires_stale_ref(tmp_path: Path) -> None:
+    """Codex P2 #1: static cex_mids must keep initial acquisition timestamp and expire after max_ref_age_ms."""
+    t0 = 1_796_000_000_000
+    params = mm.ASParams.retargeted_hip3_growth(hip3_growth_only=True)
+    msgs = [
+        {
+            "channel": "l2Book",
+            "data": {
+                "coin": "io:NBIS",
+                "time": t0 + 100,
+                "levels": [
+                    [{"px": "99.98", "sz": "100"}],
+                    [{"px": "100.02", "sz": "100"}],
+                ],
+            },
+        },
+        # 10 seconds later (> 5s max_ref_age_ms): local mid moved to 100.50; frozen ref 100.00 must be EXPIRED!
+        {
+            "channel": "l2Book",
+            "data": {
+                "coin": "io:NBIS",
+                "time": t0 + 10_100,
+                "levels": [
+                    [{"px": "100.48", "sz": "100"}],
+                    [{"px": "100.52", "sz": "100"}],
+                ],
+            },
+        },
+    ]
+    res = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            tmp_path,
+            coins=("io:NBIS",),
+            params=params,
+            quote_refresh_ms=250.0,
+            cex_mids={"io:NBIS": 100.0},
+            cex_mids_observed_ms=t0,
+            ws_messages=msgs,
+        )
+    )
+    summary = res["summaries"]["io:NBIS"]
+    assert summary["lead_active"] is False
+    assert summary["lead_impulse_bps"] == 0.0
+    assert summary["lead_pulls_count"] == 0
+
+
+def test_codex_p2_ws_loop_detects_fills_against_resting_limit_price_and_on_pause(tmp_path: Path) -> None:
+    """Codex P2 #2: gradual moves crossing resting limit price AND sweep-triggered pauses must record fills."""
+    t0 = 1_796_000_000_000
+    params = mm.ASParams.retargeted_hip3_growth(
+        hip3_growth_only=True,
+        min_half_spread_bps=2.0,
+        requote_threshold_bps=50.0,  # keep quote resting while mid walks gradually
+        max_quoting_half_spread_bps=25.0,
+    )
+    # 1) Place resting quote around 100.00 (4 bps book spread > 2.5 bps min_book_spread_bps; resting bid ~99.97)
+    # 2) Gradual 1.5 bps step down to 99.985 (no fill yet, stays resting)
+    # 3) Gradual 3.0 bps step down to 99.955 -> crosses resting bid (~99.97) even though single-tick move < half_sp!
+    # 4) Next quote around 99.955, then sudden wide-spread sweep down to 98.60 (triggers wide_spread_adverse_pause)
+    #    -> already-resting quote MUST still register the fill!
+    msgs = [
+        {
+            "channel": "l2Book",
+            "data": {
+                "coin": "io:NBIS",
+                "time": t0,
+                "levels": [[{"px": "99.98", "sz": "100"}], [{"px": "100.02", "sz": "100"}]],
+            },
+        },
+        {
+            "channel": "l2Book",
+            "data": {
+                "coin": "io:NBIS",
+                "time": t0 + 80,
+                "levels": [[{"px": "99.96", "sz": "100"}], [{"px": "100.00", "sz": "100"}]],
+            },
+        },
+        {
+            "channel": "l2Book",
+            "data": {
+                "coin": "io:NBIS",
+                "time": t0 + 160,
+                "levels": [[{"px": "99.93", "sz": "100"}], [{"px": "99.955", "sz": "100"}]],
+            },
+        },
+        {
+            "channel": "l2Book",
+            "data": {
+                "coin": "io:NBIS",
+                "time": t0 + 240,
+                "levels": [[{"px": "98.00", "sz": "100"}], [{"px": "99.20", "sz": "100"}]],
+            },
+        },
+    ]
+    res = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            tmp_path,
+            coins=("io:NBIS",),
+            params=params,
+            quote_refresh_ms=500.0,
+            ws_messages=msgs,
+        )
+    )
+    summary = res["summaries"]["io:NBIS"]
+    assert summary["fills_count"] >= 2
+    assert summary["bid_fills_count"] >= 2
+    assert summary["paused"] is True
+    assert "wide_" in str(summary["halt_reason"] or "")
+
+
+def test_codex_p2_ws_loop_values_and_unwinds_held_dropped_inventory(tmp_path: Path) -> None:
+    """Codex P2 #5: held inventory outside new WS universe must be MTM-valued, unwound, and never newly quoted."""
+    t0 = 1_796_000_000_000
+    out_dir = tmp_path / "hl_mm_paper_queue"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Pre-seed dropped coin io:DRAM with +$500 inventory at last_mid_px=100.0
+    (out_dir / "summary.json").write_text(
+        json.dumps(
+            {
+                "mode": "paper_queue",
+                "starting_capital_usd": 10_000.0,
+                "equity_usd": 10_000.0,
+                "observed_at_ms": t0 - 1_000,
+                "summaries": {
+                    "io:DRAM": {
+                        "coin": "io:DRAM",
+                        "inventory_usd": 500.0,
+                        "last_mid_px": 100.0,
+                        "net_pnl_usd": 0.0,
+                        "cum_inventory_mtm_usd": 0.0,
+                        "cum_spread_capture_usd": 0.0,
+                        "cum_maker_fees_usd": 0.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Restart WS loop with only io:NBIS; send a book update for dropped io:DRAM moving -2% (100 -> 98)
+    msgs = [
+        {
+            "channel": "l2Book",
+            "data": {
+                "coin": "io:DRAM",
+                "time": t0,
+                "levels": [[{"px": "97.98", "sz": "100"}], [{"px": "98.02", "sz": "100"}]],
+            },
+        },
+        {
+            "channel": "l2Book",
+            "data": {
+                "coin": "io:NBIS",
+                "time": t0 + 100,
+                "levels": [[{"px": "49.98", "sz": "100"}], [{"px": "50.02", "sz": "100"}]],
+            },
+        },
+    ]
+    res = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            tmp_path,
+            coins=("io:NBIS",),
+            params=mm.ASParams.retargeted_hip3_growth(hip3_growth_only=True),
+            ws_messages=msgs,
+        )
+    )
+    dram = res["summaries"]["io:DRAM"]
+    assert dram["halt_reason"] == "dropped_from_universe_unwind"
+    assert dram["paused"] is True
+    assert dram["inventory_usd"] == 0.0
+    # -2% move on +$500 inventory = -$10.00 MTM minus unwind spread/fee (< -$10.0)
+    assert dram["cum_inventory_mtm_usd"] == pytest.approx(-10.0, abs=0.05)
+    assert dram["net_pnl_usd"] < -10.0
+    assert res["equity_usd"] < 9_990.0
+
+
+def test_codex_p2_flush_preserves_queue_tick_history_and_ws_hourly_anchors(tmp_path: Path) -> None:
+    """Codex P2 #6: queue-tick default does not truncate 14+ day history; WS cap preserves older hourly anchors."""
+    t0 = 1_796_000_000_000
+    # 1) Queue-tick default (max_tick_rows=None) keeps all 2,501 rows intact
+    q_dir = tmp_path / "queue_hist"
+    q_dir.mkdir(parents=True, exist_ok=True)
+    seed_q = pd.DataFrame(
+        [
+            {"tick_ms": t0 - (2_500 - i) * 600_000, "observed_at_utc": "2026-11-20 00:00 UTC", "equity_usd": 10_000.0 + i * 0.01, "tick_pnl_usd": 0.01}
+            for i in range(2_500)
+        ]
+    )
+    seed_q.to_parquet(q_dir / "ticks.parquet", index=False)
+    mm._flush_mm_paper_state_atomic(
+        q_dir,
+        payload={"equity_usd": 10_025.0, "summaries": {}},
+        tick_ms=t0,
+        obs_utc="2026-12-02 00:00 UTC",
+        equity_usd=10_025.0,
+        tick_pnl_total=0.01,
+    )
+    assert len(pd.read_parquet(q_dir / "ticks.parquet")) == 2_501
+
+    # 2) WS bounded flush (max_tick_rows=20) spanning 20 days retains oldest day anchors AND stays <= 20 rows
+    w_dir = tmp_path / "ws_hist"
+    w_dir.mkdir(parents=True, exist_ok=True)
+    # 10 rows spanning 10 distinct earlier days + 20 rows in current hour
+    rows_w = [
+        {"tick_ms": t0 - (15 - d) * 86_400_000, "observed_at_utc": f"2026-11-{10 + d:02d} 00:00 UTC", "equity_usd": 10_000.0 + d, "tick_pnl_usd": 1.0}
+        for d in range(10)
+    ] + [
+        {"tick_ms": t0 - (20 - i) * 1_000, "observed_at_utc": "2026-12-02 00:00 UTC", "equity_usd": 10_010.0, "tick_pnl_usd": 0.0}
+        for i in range(20)
+    ]
+    pd.DataFrame(rows_w).to_parquet(w_dir / "ticks.parquet", index=False)
+    mm._flush_mm_paper_state_atomic(
+        w_dir,
+        payload={"equity_usd": 10_010.0, "summaries": {}},
+        tick_ms=t0,
+        obs_utc="2026-12-02 00:00 UTC",
+        equity_usd=10_010.0,
+        tick_pnl_total=0.0,
+        max_tick_rows=20,
+    )
+    out_w = pd.read_parquet(w_dir / "ticks.parquet")
+    assert len(out_w) == 20
+    span_days = (int(out_w["tick_ms"].max()) - int(out_w["tick_ms"].min())) / 86_400_000.0
+    assert span_days >= 14.0

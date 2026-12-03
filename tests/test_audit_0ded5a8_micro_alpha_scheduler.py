@@ -1004,10 +1004,10 @@ def test_l1_micro_alpha_taker_exit_fee_no_hour_wraparound_and_closed_beta_preser
                 "coin": "PENDLE",
                 "mark_px": 5.0,
                 "open_interest_usd": 35_000_000.0,
-                "funding_hourly_bps": 20.0,
+                "funding_hourly_bps": 24.0,
                 "receiver_side": "short",
-                "net_capture_1m_bps": 18.0,
-                "net_capture_5m_bps": 18.0,
+                "net_capture_1m_bps": 22.0,
+                "net_capture_5m_bps": 22.0,
                 "beta_btc": 1.0,
             }
         ],
@@ -1019,7 +1019,7 @@ def test_l1_micro_alpha_taker_exit_fee_no_hour_wraparound_and_closed_beta_preser
         now_ms=t_open,
         snapshot=snap,
         live_marks={"PENDLE": 5.0, "BTC": 90_000.0},
-        live_funding_hourly_bps={"PENDLE": 20.0, "BTC": 0.0},
+        live_funding_hourly_bps={"PENDLE": 24.0, "BTC": 0.0},
     )
     assert "PENDLE" in r_open["state"]["settlement_positions"]
     # Entry fee = (4000 + 4000) * 4.5 bps = $3.60
@@ -1063,7 +1063,7 @@ def test_l1_micro_alpha_taker_exit_fee_no_hour_wraparound_and_closed_beta_preser
             ],
         ),
         live_marks={"PENDLE": 5.0, "BTC": 90_000.0},
-        live_funding_hourly_bps={"PENDLE": 20.0, "BTC": 0.0},
+        live_funding_hourly_bps={"PENDLE": 24.0, "BTC": 0.0},
     )
     assert "PENDLE" in r_open2["state"]["settlement_positions"]
     assert r_open2["state"]["avg_unhedged_beta_usd"] == pytest.approx(hist_beta)
@@ -1195,3 +1195,143 @@ def test_l4_scheduler_last_slot_run_second_level_hydration(tmp_path: Path) -> No
     sched_done = WorkerScheduler(data_dir=d_done, jobs=[ma], telegram_enabled=False, startup_catchup_minutes=20)
     assert sched_done._last_slot_run.get("micro_alpha_paper") == "2026-12-02 12:56:30"
     assert sched_done.collect_due_jobs(datetime(2026, 12, 2, 12, 56, 45, tzinfo=timezone.utc)) == []
+
+
+def test_codex_p2_micro_alpha_holds_position_opened_at_54_through_00_boundary(tmp_path: Path) -> None:
+    """Codex P2 #4: position opened at :54:00 (horizon=5m) must NOT close at :59:00 before :00:00 settlement."""
+    d = tmp_path / "micro_alpha_54"
+    cfg = mapaper.MicroAlphaPaperConfig(
+        enforce_settlement_entry_window=True,
+        settlement_beta_hedge=True,
+        settlement_hedge_coin="BTC",
+        settlement_use_maker_alo=True,
+        settlement_min_abs_apr_pct=50.0,
+        settlement_min_capture_1m_bps=5.0,
+        settlement_min_capture_5m_bps=5.0,
+        settlement_min_post_hour_close_minutes=10.0,
+        settlement_post_hour_max_minutes=20.0,
+        settlement_max_hold_minutes=25.0,
+        min_tick_interval_ms=60_000,
+    )
+    t_54 = _ts_utc(2026, 12, 2, 11, 54, 0)
+    t_59 = _ts_utc(2026, 12, 2, 11, 59, 0)
+    t_15 = _ts_utc(2026, 12, 2, 12, 15, 0)
+    snap = {
+        "observed_at_ms": t_54,
+        "funding_micro": [
+            {
+                "coin": "TRUMP",
+                "mark_px": 10.0,
+                "open_interest_usd": 40_000_000.0,
+                "funding_hourly_bps": 25.0,
+                "receiver_side": "short",
+                "net_capture_1m_bps": 18.0,
+                "net_capture_5m_bps": 22.0,
+                "beta_btc": 1.0,
+            }
+        ],
+        "liq_walls": [],
+    }
+    r1 = mapaper.run_micro_alpha_paper_tick(
+        state_dir=d,
+        cfg=cfg,
+        now_ms=t_54,
+        snapshot=snap,
+        live_marks={"TRUMP": 10.0, "BTC": 60_000.0},
+        live_funding_hourly_bps={"TRUMP": 25.0, "BTC": 1.0},
+        live_betas={"TRUMP": 1.0},
+    )
+    assert "TRUMP" in r1["state"]["settlement_positions"]
+
+    # Tick at :59:00 (elapsed 5m == exit_horizon_min, BEFORE :00:00!) -> MUST stay open!
+    r2 = mapaper.run_micro_alpha_paper_tick(
+        state_dir=d,
+        cfg=cfg,
+        now_ms=t_59,
+        snapshot={**snap, "observed_at_ms": t_59},
+        live_marks={"TRUMP": 10.0, "BTC": 60_000.0},
+        live_funding_hourly_bps={"TRUMP": 25.0, "BTC": 1.0},
+        live_betas={"TRUMP": 1.0},
+    )
+    assert "TRUMP" in r2["state"]["settlement_positions"]
+    assert r2["trades"] == []
+
+    # Tick at :15:00 (post-settlement >= 10m) -> closes with full :00:00 settlement capture!
+    r3 = mapaper.run_micro_alpha_paper_tick(
+        state_dir=d,
+        cfg=cfg,
+        now_ms=t_15,
+        snapshot={**snap, "observed_at_ms": t_15},
+        live_marks={"TRUMP": 10.0, "BTC": 60_000.0},
+        live_funding_hourly_bps={"TRUMP": 25.0, "BTC": 1.0},
+        settled_funding_hourly_bps={"TRUMP": 25.0, "BTC": 1.0},
+        live_betas={"TRUMP": 1.0},
+    )
+    assert "TRUMP" not in r3["state"]["settlement_positions"]
+    close_tr = next(t for t in r3["trades"] if t["action"] == "SETTLEMENT_CLOSE")
+    assert close_tr["crossed_settlement"] is True
+    assert close_tr["settlement_capture_usd"] > 0.0
+
+
+def test_codex_p2_micro_alpha_taker_mode_deducts_primary_leg_extra_fee(tmp_path: Path) -> None:
+    """Codex P2 #7: --taker mode must deduct 2*(taker-maker)=6 bps extra primary fee before capture gates."""
+    t_56 = _ts_utc(2026, 12, 2, 11, 56, 30)
+    # Snapshot capture = 15 bps (net of 3 bps maker RT). With beta=1, zero hedge funding:
+    # - Hedge taker RT fee = 2 * 1.0 * 4.5 = 9.0 bps
+    # - Primary extra taker RT fee = 2 * (4.5 - 1.5) = 6.0 bps
+    # Total extra drag = 15.0 bps -> true net capture = 0.0 bps < 5.0 bps floor -> MUST REJECT!
+    snap = {
+        "observed_at_ms": t_56,
+        "funding_micro": [
+            {
+                "coin": "WLD",
+                "mark_px": 2.0,
+                "open_interest_usd": 35_000_000.0,
+                "funding_hourly_bps": 18.0,
+                "receiver_side": "short",
+                "net_capture_1m_bps": 15.0,
+                "net_capture_5m_bps": 15.0,
+                "beta_btc": 1.0,
+            }
+        ],
+        "liq_walls": [],
+    }
+    cfg_taker = mapaper.MicroAlphaPaperConfig(
+        enforce_settlement_entry_window=True,
+        settlement_beta_hedge=True,
+        settlement_hedge_coin="BTC",
+        settlement_use_maker_alo=False,
+        maker_fee_bps=1.5,
+        taker_fee_bps=4.5,
+        settlement_min_abs_apr_pct=50.0,
+        settlement_min_capture_1m_bps=5.0,
+        settlement_min_capture_5m_bps=5.0,
+    )
+    res_rej = mapaper.run_micro_alpha_paper_tick(
+        state_dir=tmp_path / "taker_rej",
+        cfg=cfg_taker,
+        now_ms=t_56,
+        snapshot=snap,
+        live_marks={"WLD": 2.0, "BTC": 60_000.0},
+        live_funding_hourly_bps={"WLD": 18.0, "BTC": 0.0},
+        live_betas={"WLD": 1.0},
+    )
+    assert res_rej["state"]["settlement_positions"] == {}
+    assert res_rej["state"]["gate_rejections"].get("spread_gate", 0) >= 1
+
+    # With capture=21 bps: 21 - 6 (primary extra) - 9 (hedge RT) = 6.0 bps >= 5.0 -> ADMITTED!
+    snap_ok = {
+        "observed_at_ms": t_56,
+        "funding_micro": [{**snap["funding_micro"][0], "net_capture_1m_bps": 21.0, "net_capture_5m_bps": 21.0}],
+        "liq_walls": [],
+    }
+    res_ok = mapaper.run_micro_alpha_paper_tick(
+        state_dir=tmp_path / "taker_ok",
+        cfg=cfg_taker,
+        now_ms=t_56,
+        snapshot=snap_ok,
+        live_marks={"WLD": 2.0, "BTC": 60_000.0},
+        live_funding_hourly_bps={"WLD": 18.0, "BTC": 0.0},
+        live_betas={"WLD": 1.0},
+    )
+    assert "WLD" in res_ok["state"]["settlement_positions"]
