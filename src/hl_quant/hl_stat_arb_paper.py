@@ -956,23 +956,25 @@ def run_stat_arb_paper_tick(
         eff_tier0_apr = max(0.0, round(_f(t0_apr_live, 5.5), 4))
 
     # Preserve candle fetches and exit-signal computation (stop_z, mean_reverted,
-    # cointegration_break, vol_jump_stop) for any open ledger pair retired from `pairs`.
+    # cointegration_break, vol_jump_stop) for any open ledger pair retired from `pairs`
+    # whenever pair signal scanning is active (`pairs` non-empty).
     configured_pair_ids = {f"{a}/{b}" for a, b in pairs}
     signal_pairs: list[tuple[str, str]] = list(pairs)
     retired_open_pair_ids: set[str] = set()
-    for pid, open_pos in (state.get("positions") or {}).items():
-        if not isinstance(open_pos, dict):
-            continue
-        ca_open = str(open_pos.get("coin_a") or "").strip()
-        cb_open = str(open_pos.get("coin_b") or "").strip()
-        if (not ca_open or not cb_open) and "/" in str(pid):
-            parts = str(pid).split("/", 1)
-            ca_open, cb_open = parts[0].strip(), parts[1].strip()
-        if ca_open and cb_open:
-            open_pid = f"{ca_open}/{cb_open}"
-            if open_pid not in configured_pair_ids and open_pid not in retired_open_pair_ids:
-                signal_pairs.append((ca_open, cb_open))
-                retired_open_pair_ids.add(open_pid)
+    if pairs:
+        for pid, open_pos in (state.get("positions") or {}).items():
+            if not isinstance(open_pos, dict):
+                continue
+            ca_open = str(open_pos.get("coin_a") or "").strip()
+            cb_open = str(open_pos.get("coin_b") or "").strip()
+            if (not ca_open or not cb_open) and "/" in str(pid):
+                parts = str(pid).split("/", 1)
+                ca_open, cb_open = parts[0].strip(), parts[1].strip()
+            if ca_open and cb_open:
+                open_pid = f"{ca_open}/{cb_open}"
+                if open_pid not in configured_pair_ids and open_pid not in retired_open_pair_ids:
+                    signal_pairs.append((ca_open, cb_open))
+                    retired_open_pair_ids.add(open_pid)
 
     need_coins = {c for a, b in signal_pairs for c in (a, b)} | {"BTC"}
     own_client = client is None and (candle_closes is None or live_marks is None)
