@@ -213,6 +213,7 @@ class AutopilotConfig:
     micro_alpha_post_gate_cap_weight: float = 0.05
     use_ledoit_wolf_shrinkage: bool = False
     min_stat_arb_weight: float = 0.0
+    min_micro_alpha_weight: float = 0.0
     max_tier0_reserve_weight: float = 1.0
     rebalance_gain_horizon_days: float = 14.0
     enable_dynamic_reserve_yield_floor: bool = True
@@ -1478,6 +1479,18 @@ def _compute_sleeve_hard_cap(
                         cfg.stat_arb_post_gate_cap_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight,
                         cfg.max_single_sleeve_weight,
                     )
+            elif (
+                name == "micro_alpha_paper"
+                and cfg.min_micro_alpha_weight > 0.0
+                and cfg.enable_go_live_gate_scaling
+                and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.98
+            ):
+                target_ma_cap = cfg.micro_alpha_post_gate_cap_weight if ma_confirmed else max(
+                    cfg.min_micro_alpha_weight, cfg.micro_alpha_pre_gate_cap_weight
+                )
+                if eff_rc < target_ma_cap:
+                    eff_rc = min(target_ma_cap, cfg.max_single_sleeve_weight)
             readiness_cap_applied = eff_rc
             base_cap = min(base_cap, eff_rc)
     if name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
@@ -1497,6 +1510,23 @@ def _compute_sleeve_hard_cap(
         if readiness_cap_applied is not None:
             floor_ceiling = min(floor_ceiling, readiness_cap_applied)
         base_cap = max(base_cap, min(eff_sa_floor, floor_ceiling))
+    elif name == "micro_alpha_paper" and cfg.min_micro_alpha_weight > 0.0:
+        eff_ma_floor = (
+            max(cfg.min_micro_alpha_weight, cfg.micro_alpha_post_gate_target_weight)
+            if ma_confirmed
+            else cfg.min_micro_alpha_weight
+        )
+        ma_floor_ceiling = cfg.max_single_sleeve_weight
+        if cfg.enable_go_live_gate_scaling:
+            ma_floor_ceiling = min(
+                ma_floor_ceiling,
+                cfg.micro_alpha_post_gate_cap_weight
+                if ma_confirmed
+                else max(cfg.min_micro_alpha_weight, cfg.micro_alpha_pre_gate_cap_weight),
+            )
+        if readiness_cap_applied is not None:
+            ma_floor_ceiling = min(ma_floor_ceiling, readiness_cap_applied)
+        base_cap = max(base_cap, min(eff_ma_floor, ma_floor_ceiling))
     if cfg.enable_sleeve_dd_brake:
         dd = _f((sleeves.get(name) or {}).get("trailing_dd_pct"))
         if dd >= cfg.sleeve_dd_stop_pct:
@@ -1882,7 +1912,13 @@ def compute_autopilot_target_weights(
                 or "obs" in SLEEVE_CATEGORY.get(name, "").lower()
             )
             if is_obs and pos_cnt == 0:
-                if not (name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0):
+                ma_healthy_obs = (
+                    name == "micro_alpha_paper"
+                    and cfg.min_micro_alpha_weight > 0.0
+                    and _f(info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and _f(info.get("equity_usd"), 0.0) >= _f(info.get("starting_capital_usd"), 1e18) * 0.98
+                )
+                if not (name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0) and not ma_healthy_obs:
                     continue
         eligible_mn.append(name)
 
@@ -2102,6 +2138,15 @@ def compute_autopilot_target_weights(
                 )
                 if sa_healthy:
                     min_retained = max(min_retained, min(cfg.min_stat_arb_weight, _sleeve_cap("stat_arb_paper")))
+            elif n == "micro_alpha_paper" and cfg.min_micro_alpha_weight > 0.0:
+                ma_info = sleeves.get("micro_alpha_paper") or {}
+                ma_healthy = _f(ma_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+                    _f(ma_info.get("equity_usd"), 1.0) >= _f(ma_info.get("starting_capital_usd"), 1.0) * 0.98
+                )
+                if ma_healthy:
+                    # Micro-Alpha holds only :56:30..:15:00 UTC and is flat at :40 UTC when Autopilot runs,
+                    # while sweeping its own idle cash internally into Tier-0. Retain its healthy floor.
+                    min_retained = max(min_retained, min(cfg.min_micro_alpha_weight, _sleeve_cap("micro_alpha_paper")))
             if (cfg.sweep_all_idle_cash or dep_f < cfg.idle_sleeve_max_deployed_frac) and final[n] > min_retained:
                 sweep_frac = 1.0 if cfg.sweep_all_idle_cash else cfg.idle_sleeve_sweep_fraction
                 sweep_w = min(room, final[n] * (1.0 - dep_f) * sweep_frac, final[n] - min_retained)
@@ -2169,6 +2214,37 @@ def compute_autopilot_target_weights(
                         cut = min(final[n] - 0.01, need_sa * (final[n] / other_tot))
                         final[n] -= cut
                         final["stat_arb_paper"] += cut
+
+    # Enforce healthy micro_alpha_paper minimum allocation floor when configured
+    if cfg.min_micro_alpha_weight > 0.0 and "micro_alpha_paper" in eligible_mn:
+        ma_info = sleeves.get("micro_alpha_paper") or {}
+        ma_healthy = _f(ma_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+            _f(ma_info.get("equity_usd"), 1.0) >= _f(ma_info.get("starting_capital_usd"), 1.0) * 0.98
+        )
+        req_ma_floor = (
+            max(cfg.min_micro_alpha_weight, cfg.micro_alpha_post_gate_target_weight)
+            if ma_confirmed
+            else cfg.min_micro_alpha_weight
+        )
+        ma_floor = min(req_ma_floor, _sleeve_cap("micro_alpha_paper"))
+        if ma_healthy and final["micro_alpha_paper"] < ma_floor - 1e-6:
+            need_ma = ma_floor - final["micro_alpha_paper"]
+            take_t0 = min(need_ma, max(0.0, final["tier0_lending_reserve"] - cfg.min_tier0_reserve_weight))
+            final["tier0_lending_reserve"] -= take_t0
+            final["micro_alpha_paper"] += take_t0
+            need_ma -= take_t0
+            if need_ma > 1e-6:
+                other_mn = [
+                    n
+                    for n in eligible_mn
+                    if n not in ("micro_alpha_paper", "stat_arb_paper") and final.get(n, 0.0) > 0.01
+                ]
+                other_tot = sum(final[n] for n in other_mn)
+                if other_tot > 1e-6:
+                    for n in other_mn:
+                        cut = min(final[n] - 0.01, need_ma * (final[n] / other_tot))
+                        final[n] -= cut
+                        final["micro_alpha_paper"] += cut
 
     # Enforce Tier-0 reserve ceiling (JIT Margin Sweep) when max_tier0_reserve_weight < 1.0
     eff_tier0_cap = max(cfg.min_tier0_reserve_weight, cfg.max_tier0_reserve_weight)
@@ -2984,13 +3060,18 @@ def run_autopilot_tick(
             # while CTA TSMOM slices the trailing 60 completed daily closes below.
             cta_coins: list[str] = list(CTA_UNIVERSE)
             if cfg.enable_cta_hip3_equities and cfg.cta_hip3_equity_symbols:
-                h3_snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json") or {}
+                h3_snap = (
+                    _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
+                    or _read_json(data_root / "hl_hip3" / "snapshot.json")
+                    or {}
+                )
                 h3_opps = (
                     (h3_snap.get("cross_builder_opps") or h3_snap.get("opportunities"))
                     if isinstance(h3_snap, dict)
                     else None
                 )
                 want_eq = {s.upper() for s in cfg.cta_hip3_equity_symbols}
+                found_eq: set[str] = set()
                 if isinstance(h3_opps, list):
                     for o in h3_opps:
                         if not isinstance(o, dict):
@@ -2999,6 +3080,19 @@ def run_autopilot_tick(
                         ss = str(o.get("short_symbol") or "")
                         if bs in want_eq and ss and ss not in cta_coins:
                             cta_coins.append(ss)
+                            found_eq.add(bs)
+                missing_eq = want_eq - found_eq
+                if missing_eq and isinstance(h3_snap, dict):
+                    top_tradfi = h3_snap.get("top_tradfi_markets")
+                    if isinstance(top_tradfi, list):
+                        for m in top_tradfi:
+                            if not isinstance(m, dict):
+                                continue
+                            bs = str(m.get("base_symbol") or "").upper()
+                            fs = str(m.get("full_symbol") or "")
+                            if bs in missing_eq and fs and fs not in cta_coins:
+                                cta_coins.append(fs)
+                                missing_eq.discard(bs)
             dated_bars = fetch_hypercore_daily_closes_with_dates(
                 http_client, tuple(cta_coins), lookback_days=370, now_ms=ts_ms, info_url=info_url
             )
@@ -3517,14 +3611,35 @@ def run_autopilot_tick(
     ):
         alpha = cfg.target_weight_ewma_alpha
         all_keys = list(dict.fromkeys([*target_weights.keys(), *prev_targets.keys()]))
-        blended = {
-            k: (
-                0.0
-                if _f(target_weights.get(k), 0.0) <= 0.0
-                else alpha * _f(target_weights.get(k), 0.0) + (1.0 - alpha) * _f(prev_targets.get(k), 0.0)
+        hlp_apr_ewma = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), 0.0)
+        tier0_apr_ewma = _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 0.0)
+        blended: dict[str, float] = {}
+        extra_reserve_draw = 0.0
+        for k in all_keys:
+            tgt_v = _f(target_weights.get(k), 0.0)
+            prev_v = _f(prev_targets.get(k), 0.0)
+            if tgt_v <= 0.0:
+                blended[k] = 0.0
+            elif k == "crisis_cta" and prev_v <= 1e-6:
+                # Reactivating Crisis-CTA from a brief flat tick (prev_target == 0) must not
+                # slash an active bear-regime hedge down to alpha * target (e.g. 5% -> 1.25%).
+                blended[k] = tgt_v
+                extra_reserve_draw += tgt_v - (alpha * tgt_v + (1.0 - alpha) * prev_v)
+            else:
+                eff_alpha = (
+                    max(alpha, 0.50)
+                    if (k == "hlp_savings_reserve" and tgt_v > prev_v and hlp_apr_ewma > tier0_apr_ewma + 0.50)
+                    else alpha
+                )
+                val = eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v
+                blended[k] = val
+                if eff_alpha > alpha:
+                    extra_reserve_draw += val - (alpha * tgt_v + (1.0 - alpha) * prev_v)
+        if extra_reserve_draw > 1e-9 and "tier0_lending_reserve" in blended:
+            blended["tier0_lending_reserve"] = max(
+                cfg.min_tier0_reserve_weight,
+                blended["tier0_lending_reserve"] - extra_reserve_draw,
             )
-            for k in all_keys
-        }
         b_tot = sum(blended.values())
         if b_tot > 0.0:
             target_weights = _enforce_post_ewma_hard_caps(
