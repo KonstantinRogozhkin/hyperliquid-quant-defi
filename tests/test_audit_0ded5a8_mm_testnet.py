@@ -1330,7 +1330,8 @@ def test_m8_and_l5_ws_loop_volume_weighted_markouts_preserve_zero_and_apply_cal_
     )
     s = ws_res["summaries"][coin]
     assert s["fills_count"] == 2
-    assert s["cum_fill_notional_usd"] == pytest.approx(200.0, abs=25.0)
+    # Fill #1 is ~$100 bid; post-fill quote recomputation enlarges the unloading ask to ~$150 (~$250 total).
+    assert s["cum_fill_notional_usd"] == pytest.approx(250.0, abs=15.0)
     assert s["cum_fill_notional_usd"] > 0.0
     # Fill #2 alone has adverse=18.0 bps -> single-fill 1s markout = half_sp - 0.3 - 18*sqrt(0.2) ≈ half_sp - 8.35
     # Volume-weighted average of Fill #1 (adv=9.0) and Fill #2 (adv=18.0) has mean adv=13.5 bps!
@@ -1875,4 +1876,77 @@ def test_codex_p2_ws_loop_records_uncapped_lifetimes_and_sweeps_quiet_markets_on
     )
     quiet_p50 = float(res_b["summaries"]["io:NBIS"]["quote_lifetime_p50_ms"])
     assert 250.0 < quiet_p50 <= 350.0  # actual 300ms elapsed sweeps (neither stale 1200ms nor clamped 250ms)
+
+
+def test_codex_p2_ws_loop_recomputes_replacement_quotes_post_fill_without_clamping(tmp_path: Path) -> None:
+    """Codex P2: WS loop must recompute replacement quotes from post-fill inventory/markout and never clamp inventory."""
+    t0 = 1_796_000_000_000
+    params = mm.ASParams.retargeted_hip3_growth(
+        hip3_growth_only=True,
+        base_order_usd=100.0,
+        max_inventory_usd=100.0,
+        min_order_usd=15.0,
+        paper_adverse_pause_bps=0.0,
+        min_half_spread_bps=3.0,
+        max_quoting_half_spread_bps=25.0,
+    )
+
+    # Case A: flat -> tick 1 places bid+ask (~$100 each) -> tick 2 downward sweep fills ~$100 bid reaching max_inventory_usd
+    # -> replacement quote MUST be recomputed post-fill with bid disabled (bid_px=None, ask-only) -> tick 3 further down
+    # sweep MUST produce 0 additional fills, 0 replacement bid quotes, and honest MTM loss on full ~$100 long exposure!
+    d_cap = tmp_path / "post_fill_cap"
+    msgs_cap = [
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0, "levels": [[{"px": "99.95", "sz": "100"}], [{"px": "100.05", "sz": "100"}]]}},
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0 + 150, "levels": [[{"px": "99.50", "sz": "100"}], [{"px": "99.60", "sz": "100"}]]}},
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0 + 300, "levels": [[{"px": "98.50", "sz": "100"}], [{"px": "98.60", "sz": "100"}]]}},
+    ]
+    res_cap = asyncio.run(
+        mm.run_mm_paper_ws_loop(d_cap, coins=("io:NBIS",), params=params, quote_refresh_ms=250.0, ws_messages=msgs_cap)
+    )
+    s_cap = res_cap["summaries"]["io:NBIS"]
+    assert s_cap["fills_count"] == 1
+    assert s_cap["bid_fills_count"] == 1
+    assert s_cap["bid_quotes_count"] == 1  # only tick 1 placed a bid; post-fill tick 2 & tick 3 disabled bids!
+    assert s_cap["ask_quotes_count"] >= 2  # unloading ask remained active post-fill
+    assert s_cap["inventory_usd"] == pytest.approx(float(s_cap["cum_fill_notional_usd"]), abs=0.05)
+    assert s_cap["cum_inventory_mtm_usd"] < -0.90  # honest MTM loss on tick 3 drop (~-100 bps on $100 long)
+
+    # Case B: pre-existing inventory above a lowered max_inventory_usd cap MUST NOT be silently clamped away!
+    d_noclamp = tmp_path / "preserve_overcap"
+    out_nc = d_noclamp / "hl_mm_paper_queue"
+    out_nc.mkdir(parents=True, exist_ok=True)
+    (out_nc / "summary.json").write_text(
+        json.dumps(
+            {
+                "mode": "paper_ws",
+                "starting_capital_usd": 10_000.0,
+                "equity_usd": 10_000.0,
+                "observed_at_ms": t0 - 500,
+                "summaries": {
+                    "io:NBIS": {
+                        "coin": "io:NBIS",
+                        "inventory_usd": 150.0,
+                        "last_mid_px": 100.0,
+                        "fills_count": 1,
+                        "cum_fill_notional_usd": 150.0,
+                        "bid_quotes_count": 1,
+                        "ask_quotes_count": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    msgs_nc = [
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0, "levels": [[{"px": "99.95", "sz": "100"}], [{"px": "100.05", "sz": "100"}]]}},
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0 + 150, "levels": [[{"px": "99.45", "sz": "100"}], [{"px": "99.55", "sz": "100"}]]}},
+    ]
+    res_nc = asyncio.run(
+        mm.run_mm_paper_ws_loop(d_noclamp, coins=("io:NBIS",), params=params, quote_refresh_ms=250.0, ws_messages=msgs_nc)
+    )
+    s_nc = res_nc["summaries"]["io:NBIS"]
+    assert s_nc["inventory_usd"] == pytest.approx(150.0, abs=0.01)  # full exposure preserved, never silently clamped to 100!
+    assert s_nc["fills_count"] == 1  # no bid placed while over cap
+    assert s_nc["bid_quotes_count"] == 1
+
 

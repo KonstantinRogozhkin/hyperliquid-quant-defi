@@ -1907,15 +1907,55 @@ def run_cross_dex_paper_tick(
                 ]
                 if not paid_back_cands:
                     break
-                worst_coin, worst_pos = min(
-                    paid_back_cands, key=lambda kv: float(kv[1].get("live_spread_apr_pct", 0.0))
+
+                idle_apr_frac = max(0.0, float(eff_idle_apr_pct)) / 100.0
+
+                def _pos_excess_annual_carry_usd(pos_d: dict[str, Any]) -> float:
+                    p_ntl = max(1.0, float(pos_d.get("leg_notional_usd", cfg.slot_notional_usd) or cfg.slot_notional_usd))
+                    p_apr = float(pos_d.get("live_spread_apr_pct", 0.0) or 0.0)
+                    p_lev = max(float(pos_d.get("per_leg_leverage") or cfg.per_leg_leverage), 1.0)
+                    p_margin = float(pos_d.get("margin_locked_usd") or (2.0 * p_ntl / p_lev))
+                    return p_ntl * (p_apr * (1.0 - disc) / 100.0) - p_margin * idle_apr_frac
+
+                worst_coin, worst_pos = min(paid_back_cands, key=lambda kv: _pos_excess_annual_carry_usd(kv[1]))
+                old_leg_ntl = max(
+                    1.0, float(worst_pos.get("leg_notional_usd", cfg.slot_notional_usd) or cfg.slot_notional_usd)
                 )
-                uplift_apr = spread_apr - float(worst_pos.get("live_spread_apr_pct", 0.0))
+                old_apr = float(worst_pos.get("live_spread_apr_pct", 0.0) or 0.0)
+                uplift_apr = spread_apr - old_apr
                 worst_dex = str(worst_pos.get("other_dex") or "lighter")
-                switch_cost_bps = entry_cost_bps + cfg.eff_hl_fee_bps + cfg.other_fee_bps(worst_dex) + 2.0
-                switch_hourly_bps = max(0.0, uplift_apr * (1.0 - disc)) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
-                switch_be_h = (switch_cost_bps / switch_hourly_bps) if switch_hourly_bps > 1e-9 else float("inf")
-                if uplift_apr < cfg.switch_uplift_apr_pct or switch_be_h > cfg.switch_max_payback_hours:
+                old_margin_locked = float(
+                    worst_pos.get("margin_locked_usd")
+                    or (
+                        2.0
+                        * old_leg_ntl
+                        / max(float(worst_pos.get("per_leg_leverage") or cfg.per_leg_leverage), 1.0)
+                    )
+                )
+                new_pair_margin = 2.0 * eff_clip_usd / max(cfg.per_leg_leverage, 1.0)
+                margin_delta = old_margin_locked - new_pair_margin
+                old_annual_carry_usd = old_leg_ntl * (old_apr * (1.0 - disc) / 100.0)
+                new_annual_carry_usd = (
+                    eff_clip_usd * (spread_apr * (1.0 - disc) / 100.0) + margin_delta * idle_apr_frac
+                )
+                net_annual_uplift_usd = new_annual_carry_usd - old_annual_carry_usd
+                min_exit_slip_bps = 0.0 if (cfg.use_alo_maker_active and cfg.use_other_maker_alo) else 2.0
+                old_exit_cost_usd = max(
+                    _estimate_exit_cost_usd(cfg, worst_dex, old_leg_ntl, old_leg_ntl, worst_pos),
+                    old_leg_ntl * (cfg.eff_hl_fee_bps + cfg.other_fee_bps(worst_dex) + min_exit_slip_bps) * 1e-4,
+                )
+                new_entry_cost_usd = eff_clip_usd * entry_cost_bps * 1e-4
+                switch_cost_usd = old_exit_cost_usd + new_entry_cost_usd
+                switch_be_h = (
+                    (switch_cost_usd / (net_annual_uplift_usd / cds.HOURS_PER_YEAR))
+                    if net_annual_uplift_usd > 1e-9
+                    else float("inf")
+                )
+                if (
+                    uplift_apr < cfg.switch_uplift_apr_pct
+                    or net_annual_uplift_usd <= 0.0
+                    or switch_be_h > cfg.switch_max_payback_hours
+                ):
                     continue
                 if not _close_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})"):
                     continue

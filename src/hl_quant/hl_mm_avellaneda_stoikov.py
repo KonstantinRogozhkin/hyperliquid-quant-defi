@@ -6644,6 +6644,48 @@ async def run_mm_paper_ws_loop(
                 f"adverse_markout_pause:{new_ewma_mk:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
             )
 
+        inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
+        if is_dropped and abs(prev_inv_usd) > 1e-6:
+            unwind_notional = abs(prev_inv_usd)
+            unwind_fee_bps = 0.90 if coin_hip3_growth else 4.50
+            spread_cap_delta = -unwind_notional * (book_half_sp_bps / 1e4)
+            adv_sel_delta = 0.0
+            maker_fee_delta = -unwind_notional * (unwind_fee_bps / 1e4)
+            new_inv_usd = 0.0
+        else:
+            spread_cap_delta = fill_notional * (eff_fill_sp_bps / 1e4)
+            adv_sel_delta = -fill_notional * (adverse_cost_bps / 1e4)
+            maker_fee_delta = -fill_notional * (eff_maker_fee / 1e4)
+            inv_delta = 0.0
+            if bid_fill_d > 0:
+                inv_delta += fill_notional
+            if ask_fill_d > 0:
+                inv_delta -= fill_notional
+            # Preserve exact executed inventory (never silently clamp away executed fill exposure)
+            new_inv_usd = prev_inv_usd + inv_delta
+        tick_coin_pnl = spread_cap_delta + adv_sel_delta + maker_fee_delta + inv_mtm_pnl
+        pending_pnl_total += tick_coin_pnl
+
+        if fills_delta > 0 and pause_reason is None and not is_dropped:
+            # Recompute replacement quotes from updated post-fill inventory & markout so skew and
+            # max-inventory side disablement reflect the fill before installing replacement quotes.
+            dec = compute_as_quotes(
+                book,
+                AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
+                inventory_sz=new_inv_usd / mid,
+                sigma_tau_bps=sig_tau,
+                params=coin_params,
+                lead_impulse_bps=lead_impulse_bps,
+                signed_vpin=signed_vpin,
+                rolling_markout_5s_bps=new_ewma_mk,
+                tkan_tilt_bps=tkan_tilt_bps,
+                tkan_decayed=tkan_decayed,
+                liq_cascade_bias=coin_liq_bias,
+                depth_toxicity_bps=depth_tox_bps,
+            )
+            if dec.halt_reason is not None:
+                pause_reason = dec.halt_reason
+
         need_refresh = False
         if cur_q is None:
             need_refresh = pause_reason is None and (dec.bid_px is not None or dec.ask_px is not None)
@@ -6693,27 +6735,6 @@ async def run_mm_paper_ws_loop(
             if lifetimes_by_coin.get(coin)
             else round(eff_refresh_ms, 1)
         )
-
-        inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
-        if is_dropped and abs(prev_inv_usd) > 1e-6:
-            unwind_notional = abs(prev_inv_usd)
-            unwind_fee_bps = 0.90 if coin_hip3_growth else 4.50
-            spread_cap_delta = -unwind_notional * (book_half_sp_bps / 1e4)
-            adv_sel_delta = 0.0
-            maker_fee_delta = -unwind_notional * (unwind_fee_bps / 1e4)
-            new_inv_usd = 0.0
-        else:
-            spread_cap_delta = fill_notional * (eff_fill_sp_bps / 1e4)
-            adv_sel_delta = -fill_notional * (adverse_cost_bps / 1e4)
-            maker_fee_delta = -fill_notional * (eff_maker_fee / 1e4)
-            inv_delta = 0.0
-            if bid_fill_d > 0:
-                inv_delta += fill_notional
-            if ask_fill_d > 0:
-                inv_delta -= fill_notional
-            new_inv_usd = max(-coin_params.max_inventory_usd, min(coin_params.max_inventory_usd, prev_inv_usd + inv_delta))
-        tick_coin_pnl = spread_cap_delta + adv_sel_delta + maker_fee_delta + inv_mtm_pnl
-        pending_pnl_total += tick_coin_pnl
 
         new_mk = (
             ((prev_mk * prev_fill_vol) + (realized_markout_bps * fill_notional)) / new_fill_vol

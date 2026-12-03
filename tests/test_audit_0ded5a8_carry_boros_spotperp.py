@@ -1710,3 +1710,116 @@ def test_m9_payback_autopilot_and_churn_detectors_credit_swept_tier0_carry(tmp_p
     for sid in ("cross_dex_paper", "hip3_paper", "cex_dex_paper"):
         assert churn_by_sid[sid]["daily_carry_usd"] > 14.0, sid
         assert churn_by_sid[sid]["verdict"] == "healthy_carry", sid
+
+
+def test_codex_p2_cross_dex_switch_compares_dollar_carry_for_smaller_child_clip(tmp_path: Path) -> None:
+    """Codex P2: Cross-DEX opportunity switch must compare annual dollar carry (incl. freed margin @ Tier-0)
+    and dollar switch costs, so a $1,750 child clip cannot evict a larger $5,000 paid-back slot with higher dollar carry."""
+    t0 = _ts_h(0)
+    tight = lambda *_a, **_kw: ([(99.995, 5_000.0)], [(100.005, 5_000.0)])
+
+    def _seed_5k_sol(state_dir: Path) -> None:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "starting_capital_usd": 50_000.0,
+                    "equity_usd": 50_050.0,
+                    "free_cash_usd": 45_050.0,
+                    "swept_treasury_usd": 0.0,
+                    "last_tick_ms": t0 - 3_600_000,
+                    "last_idle_accrual_ms": t0 - 3_600_000,
+                    "positions": {
+                        "SOL": {
+                            "coin": "SOL",
+                            "raw_hl_symbol": "SOL",
+                            "other_dex": "lighter",
+                            "entry_type": "carry_persistent",
+                            "direction": "Short HL / Long Lighter",
+                            "hl_sign": -1.0,
+                            "leg_notional_usd": 5_000.0,
+                            "hl_qty": 50.0,
+                            "other_qty": 50.0,
+                            "hl_notional_usd": 5_000.0,
+                            "other_notional_usd": 5_000.0,
+                            "per_leg_leverage": 2.0,
+                            "margin_locked_usd": 5_000.0,
+                            "opened_ms": t0 - 48 * 3_600_000,
+                            "last_accrual_ms": t0 - 3_600_000,
+                            "hours_held": 48.0,
+                            "entry_hl_px": 100.0,
+                            "entry_other_px": 100.0,
+                            "last_hl_px": 100.0,
+                            "last_other_px": 100.0,
+                            "entry_spread_apr_pct": 40.0,
+                            "live_spread_apr_pct": 40.0,
+                            "ewma_spread_apr_pct": 40.0,
+                            "entry_cost_usd": 1.0,
+                            "cum_cost_usd": 1.0,
+                            "cum_funding_usd": 50.0,
+                            "cum_hl_funding_usd": 50.0,
+                            "cum_other_funding_usd": 0.0,
+                            "cum_basis_mtm_usd": 0.0,
+                            "payback_achieved": True,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    base_cfg = cdx.CrossDexPaperConfig(
+        max_slots=1,
+        slot_notional_usd=5_000.0,
+        child_clip_usd=1_750.0,
+        per_leg_leverage=2.0,
+        idle_cash_lending_apr_pct=10.42,
+        funding_mean_reversion_discount=0.0,
+        entry_apr_pct=20.0,
+        switch_uplift_apr_pct=25.0,
+        switch_max_payback_hours=24.0,
+        min_persistence_ticks=1,
+        use_ewma_entry_gate=False,
+        require_7d_hl_funding_stability=False,
+        min_half_life_to_breakeven_ratio=0.0,
+        max_breakeven_hours=200.0,
+    )
+
+    # Case A: ARB@lighter at 80% APR (+40% APR uplift > 25%) on $1,750 clip earns $1,750*80% + $3,250*10.42% = $1,738.65/yr
+    # which is LESS than existing $5,000 SOL @ 40% = $2,000/yr -> switch MUST BE REJECTED!
+    dir_reject = tmp_path / "cdx_sw_reject"
+    _seed_5k_sol(dir_reject)
+    r_rej = cdx.run_cross_dex_paper_tick(
+        None,  # type: ignore[arg-type]
+        state_dir=dir_reject,
+        cfg=base_cfg,
+        now_ms=t0,
+        hl_quotes={"SOL": _q("hyperliquid", "SOL", 100.0, 40.0), "ARB": _q("hyperliquid", "ARB", 100.0, 80.0)},
+        lighter_quotes={"SOL": _q("lighter", "SOL", 100.0, 0.0), "ARB": _q("lighter", "ARB", 100.0, 0.0)},
+        extended_quotes={},
+        book_fetcher=tight,
+    )
+    assert list(r_rej["state"]["positions"].keys()) == ["SOL"]
+    assert "ARB" not in r_rej["state"]["positions"]
+
+    # Case B: ARB@lighter at 200% APR on $1,750 clip earns $1,750*200% + $3,250*10.42% = $3,838.65/yr > $2,000/yr
+    # with dollar switch payback well under 24h -> switch MUST EXECUTE cleanly!
+    dir_accept = tmp_path / "cdx_sw_accept"
+    _seed_5k_sol(dir_accept)
+    r_acc = cdx.run_cross_dex_paper_tick(
+        None,  # type: ignore[arg-type]
+        state_dir=dir_accept,
+        cfg=base_cfg,
+        now_ms=t0,
+        hl_quotes={"SOL": _q("hyperliquid", "SOL", 100.0, 40.0), "ARB": _q("hyperliquid", "ARB", 100.0, 200.0)},
+        lighter_quotes={"SOL": _q("lighter", "SOL", 100.0, 0.0), "ARB": _q("lighter", "ARB", 100.0, 0.0)},
+        extended_quotes={},
+        book_fetcher=tight,
+    )
+    assert list(r_acc["state"]["positions"].keys()) == ["ARB"]
+    assert r_acc["state"]["positions"]["ARB"]["leg_notional_usd"] == pytest.approx(1_750.0)
+    assert any(
+        t.get("action") == "CLOSE" and t.get("coin") == "SOL" and "opportunity_switch(" in str(t.get("reason"))
+        for t in r_acc["trades"]
+    )
+
