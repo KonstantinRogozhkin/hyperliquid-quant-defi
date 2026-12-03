@@ -372,6 +372,15 @@ def _to_dict(item: CoinLiquidationCluster | HourlyFundingMicroRow | dict[str, An
     return dict(item)
 
 
+def default_snapshot_candidates(state_dir: Path) -> tuple[Path, ...]:
+    """Return ordered default snapshot paths shared by scanner discovery and paper tick loading."""
+    return (
+        state_dir.parent / "hl_liq_funding" / "latest.json",
+        state_dir.parent / "hl_liq_funding_alpha" / "snapshot.json",
+        state_dir.parent / "hl_liq_funding" / "snapshot.json",
+    )
+
+
 def _load_snapshot(
     snapshot: LiquidationAndFundingAlphaSnapshot | dict[str, Any] | None,
     snapshot_path: Path | None,
@@ -389,14 +398,7 @@ def _load_snapshot(
         micro = [_to_dict(f) for f in (snapshot.get("funding_micro") or []) if isinstance(f, (dict, HourlyFundingMicroRow))]
         return obs, clusters, micro
 
-    candidates = (
-        [snapshot_path]
-        if snapshot_path is not None
-        else [
-            state_dir.parent / "hl_liq_funding" / "latest.json",
-            state_dir.parent / "hl_liq_funding_alpha" / "snapshot.json",
-        ]
-    )
+    candidates = [snapshot_path] if snapshot_path is not None else list(default_snapshot_candidates(state_dir))
     for p in candidates:
         if p is not None and p.is_file():
             try:

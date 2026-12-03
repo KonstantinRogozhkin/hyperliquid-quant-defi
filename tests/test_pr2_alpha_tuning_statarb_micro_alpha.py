@@ -529,3 +529,67 @@ def test_micro_alpha_unhedged_mode_measures_total_exposure_vol(
     assert res.exit_code == 0, res.output
     assert captured_hedged == [False]
     assert captured_tick["live_residual_vol_18m_bps"]["ETH"] == pytest.approx(unhedged_vol, abs=0.1)
+
+
+def test_micro_alpha_extract_snapshot_coins_uses_shared_fallback_candidates(tmp_path: Path) -> None:
+    """Codex P2: standalone CLI without --snapshot-path discovers coins from hl_liq_funding_alpha/snapshot.json."""
+    import json
+
+    mod = _load_cli_module("scripts/analytics/run_hl_micro_alpha_paper_tick.py", "run_hl_ma_pr2_snap_fallback")
+    state_dir = tmp_path / "hl_micro_alpha_paper"
+    alpha_dir = tmp_path / "hl_liq_funding_alpha"
+    alpha_dir.mkdir(parents=True)
+    (alpha_dir / "snapshot.json").write_text(
+        json.dumps(
+            {
+                "observed_at_ms": _ts_utc(2026, 12, 3, 12, 55, 0),
+                "clusters": [],
+                "funding_micro": [{"coin": "XMR"}, {"coin": "ETH"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert mod._extract_snapshot_coins(state_dir, None) == ["ETH", "XMR"]
+
+
+def test_micro_alpha_fetch_live_betas_keeps_beta_and_rvol_atomically_paired_on_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex P2: per-coin candle failure preserves earlier (beta, rvol) pairs; outer failure leaves out_residual_vol empty."""
+    mod = _load_cli_module("scripts/analytics/run_hl_micro_alpha_paper_tick.py", "run_hl_ma_pr2_atomic_pair")
+    btc_rets = {i: (0.01 if i % 2 == 0 else -0.01) for i in range(48)}
+    orth_sign = {i: (1.0 if (i // 2) % 2 == 0 else -1.0) for i in range(48)}
+    xmr_rets = {i: 2.0 * v + 0.002 * orth_sign[i] for i, v in btc_rets.items()}
+
+    # 1. Per-coin failure on FLAKY must preserve XMR's fitted (beta=2.0, rvol) pair atomically
+    def _flaky_coin(_client, coin, _start, _end):
+        if coin == "BTC":
+            return btc_rets
+        if coin == "XMR":
+            return xmr_rets
+        raise RuntimeError("transient timeout")
+
+    monkeypatch.setattr(mod, "_fetch_candle_returns", _flaky_coin)
+    rvols_partial: dict[str, float] = {}
+    betas_partial = mod._fetch_live_betas(
+        ["XMR", "FLAKY"],
+        now_ms=_ts_utc(2026, 12, 3, 12, 56, 30),
+        out_residual_vol_18m_bps=rvols_partial,
+    )
+    assert "XMR" in betas_partial and betas_partial["XMR"] == pytest.approx(2.0, abs=0.05)
+    assert set(rvols_partial.keys()) == {"XMR"}
+    assert "FLAKY" not in betas_partial and "FLAKY" not in rvols_partial
+
+    # 2. Outer hedge-fetch failure must return {} AND leave out_residual_vol_18m_bps completely empty
+    def _hedge_fails(_client, _coin, _start, _end):
+        raise RuntimeError("hedge fetch failed")
+
+    monkeypatch.setattr(mod, "_fetch_candle_returns", _hedge_fails)
+    rvols_fail: dict[str, float] = {}
+    betas_fail = mod._fetch_live_betas(
+        ["XMR"],
+        now_ms=_ts_utc(2026, 12, 3, 12, 56, 30),
+        out_residual_vol_18m_bps=rvols_fail,
+    )
+    assert betas_fail == {}
+    assert rvols_fail == {}

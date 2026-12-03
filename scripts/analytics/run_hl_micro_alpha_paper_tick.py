@@ -136,11 +136,7 @@ def _fetch_settled_funding_bps_for_open_positions(
 
 
 def _extract_snapshot_coins(state_dir: Path, snapshot_path: Path | None) -> list[str]:
-    candidates = (
-        [snapshot_path]
-        if snapshot_path is not None
-        else [state_dir.parent / "hl_liq_funding" / "latest.json", state_dir.parent / "hl_liq_funding" / "snapshot.json"]
-    )
+    candidates = [snapshot_path] if snapshot_path is not None else list(mapaper.default_snapshot_candidates(state_dir))
     for p in candidates:
         if p is not None and p.is_file():
             try:
@@ -194,6 +190,7 @@ def _fetch_live_betas(
     if not coins:
         return {}
     betas: dict[str, float] = {}
+    rvols_local: dict[str, float] = {}
     start_ms = now_ms - max(24, lookback_hours) * 3_600_000
     h_u = hedge_coin.strip().upper() or "BTC"
     try:
@@ -212,7 +209,10 @@ def _fetch_live_betas(
                 if hedged and coin == target_h:
                     betas[coin] = 1.0
                     continue
-                c_rets = _fetch_candle_returns(client, coin, start_ms, now_ms)
+                try:
+                    c_rets = _fetch_candle_returns(client, coin, start_ms, now_ms)
+                except Exception:
+                    continue
                 beta_v, vol_18m_bps = mapaper.compute_beta_and_residual_vol_18m_bps(
                     c_rets,
                     h_rets,
@@ -223,10 +223,12 @@ def _fetch_live_betas(
                 )
                 if beta_v is not None:
                     betas[coin] = beta_v
-                if out_residual_vol_18m_bps is not None and vol_18m_bps is not None and vol_18m_bps > 0.0:
-                    out_residual_vol_18m_bps[coin] = vol_18m_bps
+                if vol_18m_bps is not None and vol_18m_bps > 0.0 and ((not hedged) or (coin in betas)):
+                    rvols_local[coin] = vol_18m_bps
     except Exception:
         return {}
+    if out_residual_vol_18m_bps is not None:
+        out_residual_vol_18m_bps.update(rvols_local)
     return betas
 
 
