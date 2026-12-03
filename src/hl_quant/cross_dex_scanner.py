@@ -241,16 +241,20 @@ def fetch_lighter_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
             (v for v in (_f(item.get(k)) for k in ("best_ask_price", "best_ask", "ask_price", "ask")) if v > 0),
             0.0,
         )
-        mark_cand = next(
-            (v for v in (_f(item.get(k)) for k in ("mark_price", "index_price")) if v > 0),
+        mark_cand = _f(item.get("mark_price"))
+        index_px = next(
+            (v for v in (_f(item.get(k)) for k in ("index_price", "oracle_price")) if v > 0),
             0.0,
         )
+        oracle_px = index_px if index_px > 0 else None
         sp_bps: float | None = None
         if bid > 0 and ask >= bid and (ask - bid) / (0.5 * (ask + bid)) <= 0.20:
             px = 0.5 * (bid + ask)
             sp_bps = (ask - bid) / px * 1e4
         elif mark_cand > 0:
             px = mark_cand
+        elif index_px > 0:
+            px = index_px
         else:
             px = _f(item.get("last_trade_price"))
         if px <= 0:
@@ -270,6 +274,7 @@ def fetch_lighter_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
             oi_usd=oi_usd,
             spread_bps=sp_bps,
             funding_interval_h=1.0,
+            oracle_px=oracle_px,
         )
     return out
 

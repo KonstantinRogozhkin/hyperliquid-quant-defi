@@ -5590,6 +5590,7 @@ def run_mm_paper_queue_tick(
     strict_adverse_fills: bool = True,
     cex_mids: dict[str, float] | None = None,
     liq_cascade_biases: dict[str, float] | None = None,
+    funding_apr_by_coin: dict[str, float] | None = None,
     max_calibration_age_hours: float = 6.0,
     tkan_forecasters: dict[str, TemporalKANSplineForecaster] | None = None,
     alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
@@ -5833,6 +5834,21 @@ def run_mm_paper_queue_tick(
                 tkan_warmup_pct = round(min(100.0, len(tkan_mon._pairs) / max(1, tkan_mon.min_samples) * 100.0), 1)
                 monitors_to_save[coin] = tkan_mon
 
+            raw_fund_apr = (funding_apr_by_coin or {}).get(coin, 0.0)
+            try:
+                coin_funding_apr = float(raw_fund_apr) if raw_fund_apr is not None else 0.0
+            except (TypeError, ValueError):
+                coin_funding_apr = 0.0
+            if not math.isfinite(coin_funding_apr):
+                coin_funding_apr = 0.0
+            coin_funding_1h_bps = coin_funding_apr * (100.0 / 8760.0)
+            coin_funding_overlay_bps = compute_funding_settlement_overlay_bps(
+                ts_ms,
+                coin_funding_apr,
+                apr_threshold=coin_params.funding_overlay_apr_threshold,
+                skew_bps=coin_params.funding_overlay_skew_bps,
+            )
+
             dec = compute_as_quotes(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
@@ -5840,6 +5856,8 @@ def run_mm_paper_queue_tick(
                 sigma_tau_bps=float((cal_coin or {}).get("empirical_sigma_tau_bps") or coin_params.default_sigma_bps),
                 params=coin_params,
                 lead_impulse_bps=lead_impulse_bps,
+                funding_overlay_bps=coin_funding_overlay_bps,
+                funding_rate_1h_bps=coin_funding_1h_bps,
                 rolling_markout_5s_bps=prev_s.get("ewma_markout_bps"),
                 tkan_tilt_bps=tkan_tilt_bps,
                 tkan_decayed=tkan_decayed,
@@ -6136,6 +6154,8 @@ def run_mm_paper_queue_tick(
                 "lead_impulse_bps": round(lead_impulse_bps, 4),
                 "lead_pulls_count": int(prev_s.get("lead_pulls_count") or 0) + lead_pulls_delta,
                 "liq_cascade_bias": round(coin_liq_bias, 4),
+                "funding_apr_pct": round(coin_funding_apr, 2),
+                "funding_rate_1h_bps": round(coin_funding_1h_bps, 4),
                 "maker_fee_bps": round(eff_maker_fee, 4),
                 "hip3_growth_mode": coin_hip3_growth,
                 "is_growth_mode": coin_hip3_growth,
@@ -6147,6 +6167,9 @@ def run_mm_paper_queue_tick(
                 "calibration_age_min": cal_age_min,
                 "calibration_stale": cal_stale,
                 "last_mid_px": round(mid, 6),
+                "last_fair_px": round(dec.fair_px, 6),
+                "last_bid_px": dec.bid_px,
+                "last_ask_px": dec.ask_px,
                 "observed_at_ms": ts_ms,
                 "tkan_observed_at_ms": ts_ms,
                 "updated_at_utc": obs_utc,
@@ -6251,6 +6274,9 @@ async def run_mm_paper_ws_loop(
     cex_ref_refresh_sec: float = 2.0,
     lead_lag_guard: CrossVenueLeadLagGuard | None = None,
     liq_cascade_biases: dict[str, float] | None = None,
+    funding_apr_by_coin: dict[str, float] | None = None,
+    funding_apr_refresher: Callable[[], dict[str, float]] | None = None,
+    funding_refresh_sec: float = 60.0,
     max_calibration_age_hours: float = 3.0,
     tkan_forecasters: dict[str, TemporalKANSplineForecaster] | None = None,
     alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
@@ -6327,6 +6353,16 @@ async def run_mm_paper_ws_loop(
             elif cex_mids_observed_ms is not None and int(cex_mids_observed_ms) > 0:
                 guard.update_reference(ref_c, int(cex_mids_observed_ms), ref_f)
                 seeded_static_refs.add(ref_c)
+
+    live_funding_apr: dict[str, float] = {}
+    if funding_apr_by_coin:
+        for f_c, f_apr in funding_apr_by_coin.items():
+            try:
+                f_val = float(f_apr)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(f_val):
+                live_funding_apr[str(f_c)] = f_val
 
     engines: dict[str, OnlineTKANEngine] = {}
     vols: dict[str, EWMAVolatilityEstimator] = {}
@@ -6498,6 +6534,16 @@ async def run_mm_paper_ws_loop(
         tox_floor_bps = (eff_maker_fee + depth_tox_bps) if depth_tox_bps > 0.0 else 0.0
         half_sp_bps = max(min_required_half, book_half_sp_bps, tox_floor_bps)
         coin_liq_bias = float((liq_cascade_biases or {}).get(coin) or 0.0)
+        coin_funding_apr = float(live_funding_apr.get(coin) or 0.0)
+        if not math.isfinite(coin_funding_apr):
+            coin_funding_apr = 0.0
+        coin_funding_1h_bps = coin_funding_apr * (100.0 / 8760.0)
+        coin_funding_overlay_bps = compute_funding_settlement_overlay_bps(
+            obs_ms,
+            coin_funding_apr,
+            apr_threshold=coin_params.funding_overlay_apr_threshold,
+            skew_bps=coin_params.funding_overlay_skew_bps,
+        )
 
         dec = compute_as_quotes(
             book,
@@ -6506,6 +6552,8 @@ async def run_mm_paper_ws_loop(
             sigma_tau_bps=sig_tau,
             params=coin_params,
             lead_impulse_bps=lead_impulse_bps,
+            funding_overlay_bps=coin_funding_overlay_bps,
+            funding_rate_1h_bps=coin_funding_1h_bps,
             signed_vpin=signed_vpin,
             rolling_markout_5s_bps=prev_s.get("ewma_markout_bps"),
             tkan_tilt_bps=tkan_tilt_bps,
@@ -6699,6 +6747,8 @@ async def run_mm_paper_ws_loop(
                 sigma_tau_bps=sig_tau,
                 params=coin_params,
                 lead_impulse_bps=lead_impulse_bps,
+                funding_overlay_bps=coin_funding_overlay_bps,
+                funding_rate_1h_bps=coin_funding_1h_bps,
                 signed_vpin=signed_vpin,
                 rolling_markout_5s_bps=new_ewma_mk,
                 tkan_tilt_bps=tkan_tilt_bps,
@@ -6833,6 +6883,8 @@ async def run_mm_paper_ws_loop(
             "lead_impulse_bps": round(lead_impulse_bps, 4),
             "lead_pulls_count": new_pulls,
             "liq_cascade_bias": round(coin_liq_bias, 4),
+            "funding_apr_pct": round(coin_funding_apr, 2),
+            "funding_rate_1h_bps": round(coin_funding_1h_bps, 4),
             "maker_fee_bps": round(eff_maker_fee, 4),
             "hip3_growth_mode": coin_hip3_growth,
             "is_growth_mode": coin_hip3_growth,
@@ -6841,6 +6893,9 @@ async def run_mm_paper_ws_loop(
             "calibration_age_min": cal_age_min,
             "calibration_stale": cal_stale,
             "last_mid_px": round(mid, 6),
+            "last_fair_px": round(dec.fair_px, 6),
+            "last_bid_px": dec.bid_px,
+            "last_ask_px": dec.ask_px,
             "observed_at_ms": obs_ms,
             "tkan_observed_at_ms": obs_ms,
             "updated_at_utc": obs_utc,
@@ -6976,8 +7031,11 @@ async def run_mm_paper_ws_loop(
     last_flush_mono = started_mono
     last_parquet_flush_mono = started_mono
     last_ref_refresh_mono = started_mono
+    last_funding_refresh_mono = started_mono
     eff_ref_refresh_sec = max(0.5, float(cex_ref_refresh_sec))
+    eff_funding_refresh_sec = max(5.0, float(funding_refresh_sec))
     ref_refresh_task: asyncio.Task[None] | None = None
+    funding_refresh_task: asyncio.Task[None] | None = None
     deadline_mono = (started_mono + float(duration_sec)) if float(duration_sec) > 0.0 else None
 
     async def _refresh_refs_async() -> None:
@@ -7007,6 +7065,34 @@ async def run_mm_paper_ws_loop(
             if not ref_refresh_task.cancelled():
                 _ = ref_refresh_task.exception()
         ref_refresh_task = asyncio.create_task(_refresh_refs_async())
+        return True
+
+    async def _refresh_funding_async() -> None:
+        if funding_apr_refresher is None:
+            return
+        try:
+            fresh = await asyncio.to_thread(funding_apr_refresher)
+        except Exception:
+            return
+        if isinstance(fresh, dict):
+            for f_c, f_apr in fresh.items():
+                try:
+                    fv = float(f_apr)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(fv):
+                    live_funding_apr[str(f_c)] = fv
+
+    def _schedule_funding_refresh() -> bool:
+        nonlocal funding_refresh_task
+        if funding_apr_refresher is None:
+            return False
+        if funding_refresh_task is not None:
+            if not funding_refresh_task.done():
+                return False
+            if not funding_refresh_task.cancelled():
+                _ = funding_refresh_task.exception()
+        funding_refresh_task = asyncio.create_task(_refresh_funding_async())
         return True
 
     try:
@@ -7054,6 +7140,9 @@ async def run_mm_paper_ws_loop(
                             if cex_mids_refresher is not None and (now_m - last_ref_refresh_mono) >= eff_ref_refresh_sec:
                                 if _schedule_ref_refresh():
                                     last_ref_refresh_mono = now_m
+                            if funding_apr_refresher is not None and (now_m - last_funding_refresh_mono) >= eff_funding_refresh_sec:
+                                if _schedule_funding_refresh():
+                                    last_funding_refresh_mono = now_m
                             if now_m - last_flush_mono >= eff_flush_sec:
                                 do_pq = (now_m - last_parquet_flush_mono) >= eff_parquet_flush_sec
                                 if _schedule_background_flush(write_parquet=do_pq):
@@ -7099,6 +7188,8 @@ async def run_mm_paper_ws_loop(
     finally:
         if ref_refresh_task is not None:
             await asyncio.gather(ref_refresh_task, return_exceptions=True)
+        if funding_refresh_task is not None:
+            await asyncio.gather(funding_refresh_task, return_exceptions=True)
         if flush_task is not None:
             await asyncio.gather(flush_task, return_exceptions=True)
         final_payload = await _flush_async(write_parquet=True)

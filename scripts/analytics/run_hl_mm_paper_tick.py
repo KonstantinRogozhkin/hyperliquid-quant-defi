@@ -138,6 +138,56 @@ def fetch_hip3_lead_reference_mids(
     return out
 
 
+def fetch_mm_funding_apr_by_coin(
+    client: httpx.Client,
+    coins: tuple[str, ...],
+    *,
+    info_url: str = HL_INFO_URL,
+) -> dict[str, float]:
+    """Fetch live annualized funding APR (%) for HyperCore and HIP-3 MM target coins."""
+    if not coins:
+        return {}
+    out: dict[str, float] = {}
+    need_native = any(":" not in c for c in coins)
+    need_hip3 = any(":" in c for c in coins)
+
+    if need_native:
+        try:
+            resp = client.post(info_url, json={"type": "metaAndAssetCtxs"}, timeout=5.0)
+            if resp.status_code == 200:
+                body = resp.json()
+                if isinstance(body, list) and len(body) >= 2 and isinstance(body[0], dict) and isinstance(body[1], list):
+                    universe = body[0].get("universe") or []
+                    ctxs = body[1]
+                    for u_row, ctx in zip(universe, ctxs):
+                        if not isinstance(u_row, dict) or not isinstance(ctx, dict):
+                            continue
+                        name = str(u_row.get("name") or "").strip()
+                        if not name:
+                            continue
+                        try:
+                            f_h = float(ctx.get("funding") or 0.0)
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(f_h):
+                            out[name] = round(f_h * 8760.0 * 100.0, 4)
+        except Exception:
+            pass
+
+    if need_hip3:
+        try:
+            from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
+
+            _, markets = fetch_hip3_builders_and_markets(client, info_url=info_url, min_day_vol_usd=0.0)
+            for m in markets:
+                if math.isfinite(m.funding_apr_pct):
+                    out[m.full_symbol] = float(m.funding_apr_pct)
+        except Exception:
+            pass
+
+    return out
+
+
 def warm_up_tkan_micro_burst(
     data_root: Path,
     client: httpx.Client,
@@ -451,6 +501,7 @@ def main(
         cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
         hip3_mids = fetch_hip3_lead_reference_mids(client, coins=coin_tuple)
         merged_lead_mids = {**hip3_mids, **cex_mids}
+        funding_aprs = fetch_mm_funding_apr_by_coin(client, coins=coin_tuple)
         if persistent_ws:
             guard = mm.CrossVenueLeadLagGuard(pull_threshold_bps=params.lead_pull_bps)
             now_ms = int(time.time() * 1000)
@@ -462,6 +513,10 @@ def main(
                     c_m = fetch_cex_bbo_mids(ref_client, coins=coin_tuple)
                     h_m = fetch_hip3_lead_reference_mids(ref_client, coins=coin_tuple)
                     return {**h_m, **c_m}
+
+            def _refresh_funding_aprs() -> dict[str, float]:
+                with httpx.Client(timeout=5.0) as fund_client:
+                    return fetch_mm_funding_apr_by_coin(fund_client, coins=coin_tuple)
 
             res = asyncio.run(
                 mm.run_mm_paper_ws_loop(
@@ -477,6 +532,8 @@ def main(
                     cex_mids_refresher=_refresh_lead_mids,
                     lead_lag_guard=guard,
                     liq_cascade_biases=liq_biases or None,
+                    funding_apr_by_coin=funding_aprs or None,
+                    funding_apr_refresher=_refresh_funding_aprs,
                     max_calibration_age_hours=max_calibration_age_hours,
                 )
             )
@@ -509,6 +566,7 @@ def main(
                     params=params,
                     cex_mids=merged_lead_mids or None,
                     liq_cascade_biases=liq_biases or None,
+                    funding_apr_by_coin=funding_aprs or None,
                     max_calibration_age_hours=max_calibration_age_hours,
                     quote_refresh_ms=burst_refresh_ms,
                 )

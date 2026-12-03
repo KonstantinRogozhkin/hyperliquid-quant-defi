@@ -1404,6 +1404,9 @@ def run_cex_dex_paper_tick(
                     else cfg.slot_notional_usd
                 )
                 eff_clip_usd = max_entry_clip_usd
+                concave_slice_count = 1
+                concave_child_clip_usd = eff_clip_usd
+                concave_exec_sec = 0.0
                 maker_first_leg = ""
                 exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                     hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=eff_clip_usd
@@ -1432,6 +1435,7 @@ def run_cex_dex_paper_tick(
                             and cand_slip <= cfg.max_l2_slip_bps
                         ):
                             eff_clip_usd = cand_clip
+                            concave_child_clip_usd = cand_clip
                             exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok
                             break
 
@@ -1485,6 +1489,7 @@ def run_cex_dex_paper_tick(
                                     cex_slip = max(0.0, (cex_exec - cex_mid) / cex_mid * 1e4)
                                     if cex_slip + max(0.0, float(cfg.maker_subslot_lvr_bps)) <= cfg.max_l2_slip_bps:
                                         eff_clip_usd = mf_clip
+                                        concave_child_clip_usd = mf_clip
                                         exec_basis = round((hl_passive - cex_exec) / cex_exec * 1e4, 4)
                                         l2_slip = round(cex_slip, 4)
                                         full_ok = True
@@ -1496,13 +1501,17 @@ def run_cex_dex_paper_tick(
                                     cex_slip = max(0.0, (cex_mid - cex_exec) / cex_mid * 1e4)
                                     if cex_slip + max(0.0, float(cfg.maker_subslot_lvr_bps)) <= cfg.max_l2_slip_bps:
                                         eff_clip_usd = mf_clip
+                                        concave_child_clip_usd = mf_clip
                                         exec_basis = round((cex_exec - hl_passive) / hl_passive * 1e4, 4)
                                         l2_slip = round(cex_slip, 4)
                                         full_ok = True
                                         maker_first_leg = "hyperliquid"
                                         break
 
-                # Concave-impact child slicing fallback when single clip exceeds max_l2_slip_bps
+                # Concave-impact child slicing fallback when single clip exceeds max_l2_slip_bps.
+                # Plans N child slices spaced by 2*tau_replenish (<= max_slice_exec_sec, inside one tick)
+                # and accounts for the FULL N-slice schedule notional (target_notional_usd) in margin,
+                # cost, and position sizing while quoting each resting child order at child_clip_usd.
                 if (
                     cfg.enable_concave_child_slicing
                     and (
@@ -1524,10 +1533,14 @@ def run_cex_dex_paper_tick(
                             eta=cfg.concave_impact_eta,
                             replenishment_half_life_sec=cfg.replenishment_half_life_sec,
                             max_exec_sec=cfg.max_slice_exec_sec,
-                            min_slice_usd=min(cfg.min_adaptive_clip_usd, 1_000.0),
+                            min_slice_usd=min(cfg.min_adaptive_clip_usd, 500.0),
                             max_slice_impact_bps=cfg.max_l2_slip_bps,
                         )
-                        if sl_plan.num_slices > 1 and sl_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6:
+                        if (
+                            sl_plan.feasible
+                            and sl_plan.num_slices > 1
+                            and sl_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
+                        ):
                             sc_exec, sc_slip, sc_ok = cds.compute_executable_cross_dex_entry_bps(
                                 hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=sl_plan.child_clip_usd
                             )
@@ -1539,8 +1552,13 @@ def run_cex_dex_paper_tick(
                                 and math.isfinite(sc_exec)
                                 and sc_slip <= cfg.max_l2_slip_bps
                             ):
-                                eff_clip_usd = sl_plan.child_clip_usd
-                                exec_basis, l2_slip, full_ok = sc_exec, sc_slip, sc_ok
+                                eff_clip_usd = round(sl_plan.target_notional_usd, 2)
+                                exec_basis = sc_exec
+                                l2_slip = round(max(float(sc_slip), float(sl_plan.concave_impact_bps)), 4)
+                                full_ok = True
+                                concave_slice_count = int(sl_plan.num_slices)
+                                concave_child_clip_usd = round(sl_plan.child_clip_usd, 2)
+                                concave_exec_sec = round(float(sl_plan.total_exec_sec), 1)
 
                 eff_l2_slip_cap = cfg.max_l2_slip_bps
                 if (
@@ -1594,6 +1612,7 @@ def run_cex_dex_paper_tick(
                             pb_h_dyn = rt_bps_dyn / hourly_bps_dyn
                             if pb_h_dyn <= cfg.max_dynamic_slip_payback_hours:
                                 eff_clip_usd = cand_clip
+                                concave_child_clip_usd = cand_clip
                                 exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok
                                 eff_l2_slip_cap = max(cfg.max_l2_slip_bps, float(cand_slip))
                                 break
@@ -1694,15 +1713,19 @@ def run_cex_dex_paper_tick(
                 if use_alo_entry:
                     safe_entry_flags: list[bool] = []
                     fill_probs: list[float] = []
+                    alo_clip_usd = min(
+                        eff_clip_usd,
+                        concave_child_clip_usd,
+                        cfg.child_clip_usd if cfg.child_clip_usd > 0.0 else eff_clip_usd,
+                    )
                     if cfg.hl_alo_active:
-                        alo_clip_usd = min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
                         hl_q_alo = hl_q_alo_pre or compute_passive_execution_quote(
                             coin,
                             "sell" if bool(r["short_hl"]) else "buy",
                             l2_book=raw_hl_book,
                             mid_px=r["hl_mark_px"],
                             notional_usd=alo_clip_usd,
-                            max_inventory_usd=max(alo_clip_usd, 10_000.0),
+                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
                             maker_fee_bps=cfg.hl_maker_fee_bps,
                             urgency=cfg.passive_urgency,
                             horizon_sec=cfg.passive_horizon_sec,
@@ -1716,14 +1739,13 @@ def run_cex_dex_paper_tick(
                         safe_entry_flags.append(bool(hl_q_alo.post_only_safe))
                         fill_probs.append(float(hl_q_alo.fill_prob_est))
                     if cfg.cex_alo_active and maker_first_leg != "hyperliquid":
-                        alo_clip_usd = min(eff_clip_usd, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else eff_clip_usd
                         cex_q_alo = cex_q_alo_pre or compute_passive_execution_quote(
                             coin,
                             "buy" if bool(r["short_hl"]) else "sell",
                             l2_book=raw_cex_book,
                             mid_px=r["cex_mark_px"],
                             notional_usd=alo_clip_usd,
-                            max_inventory_usd=max(alo_clip_usd, 10_000.0),
+                            max_inventory_usd=max(eff_clip_usd, 10_000.0),
                             maker_fee_bps=cfg.cex_maker_fee_bps,
                             urgency=cfg.passive_urgency,
                             horizon_sec=cfg.passive_horizon_sec,
@@ -1982,6 +2004,9 @@ def run_cex_dex_paper_tick(
                     "ewma_spread_apr_pct": round(float(r["spread_apr_pct"]), 4),
                     "entry_l2_slip_bps": round(l2_slip, 2),
                     "entry_exec_slip_bps": round(exec_slip_bps, 4),
+                    "concave_slice_count": int(concave_slice_count),
+                    "concave_child_clip_usd": round(concave_child_clip_usd, 2),
+                    "concave_exec_sec": round(concave_exec_sec, 1),
                     "entry_one_way_fee_bps": round(eff_one_way_fee_bps, 4),
                     "maker_first_leg": maker_first_leg,
                     "entry_exec_basis_bps": round(exec_basis or 0.0, 2),

@@ -338,6 +338,10 @@ def fetch_lighter_rwa_as_hip3_markets(
     for raw_coin, q in lt_quotes.items():
         if not (math.isfinite(q.mark_px) and q.mark_px > 0.0 and math.isfinite(q.funding_apr_pct)):
             continue
+        # Require a real upstream index/oracle price; never substitute mark_px,
+        # otherwise oracle-divergence guards in scan_hip3_cross_builder_arb become blind.
+        if q.oracle_px is None or (not math.isfinite(q.oracle_px)) or q.oracle_px <= 0.0:
+            continue
         if q.day_vol_usd < min_day_vol_usd:
             continue
         sym_u = str(raw_coin or "").strip().upper()
@@ -357,6 +361,8 @@ def fetch_lighter_rwa_as_hip3_markets(
                 continue
         else:
             matched_base = alias or sym_u
+        oracle_px = float(q.oracle_px)
+        basis_vs_oracle_bps = round((float(q.mark_px) - oracle_px) / oracle_px * 1e4, 2)
         out.append(
             Hip3BuilderMarket(
                 dex="lighter",
@@ -364,8 +370,8 @@ def fetch_lighter_rwa_as_hip3_markets(
                 full_symbol=f"lighter:{q.raw_symbol}",
                 base_symbol=matched_base,
                 mark_px=float(q.mark_px),
-                oracle_px=float(q.oracle_px) if (q.oracle_px is not None and math.isfinite(q.oracle_px) and q.oracle_px > 0.0) else float(q.mark_px),
-                basis_vs_oracle_bps=0.0,
+                oracle_px=oracle_px,
+                basis_vs_oracle_bps=basis_vs_oracle_bps,
                 funding_rate_h=float(q.funding_rate_h),
                 funding_apr_pct=round(float(q.funding_apr_pct), 2),
                 day_vol_usd=round(float(q.day_vol_usd), 2),

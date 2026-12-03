@@ -928,16 +928,17 @@ def run_boros_paper_tick(
                     reason = f"roll_down_take_profit(irr={realized_irr_pct:.1f}%,mark={live_mark:.2f}%)"
 
             # Underwater Legacy Position Exit:
-            # Frees collateral trapped in pre-hurdle or inverted positions whose remaining locked ROE
-            # trails live Tier-0 lending by more than underwater_legacy_exit_gap_apr_pct and whose
-            # remaining opportunity-cost shortfall outweighs the limit exit cost.
+            # Frees collateral trapped in pre-hurdle or inverted positions whose remaining forward ROE
+            # (relative to liquidating now, accounting for MTM decay to zero at maturity) trails live
+            # Tier-0 lending by more than underwater_legacy_exit_gap_apr_pct and outweighs exit cost.
             if reason is None and cfg.enable_underwater_legacy_exit and rem_days >= 3.0:
                 min_uw_hold_h = max(24.0, float(cfg.min_hold_hours_before_exit))
-                rem_locked_roe_pct = live_edge / eff_margin_ratio
+                forward_edge_from_mark = side_sign * (ref_float - live_mark)
+                rem_locked_roe_pct = forward_edge_from_mark / eff_margin_ratio
                 opp_shortfall_usd = collat_pos * max(0.0, (tier0_hurdle_apr_pct - rem_locked_roe_pct) / 100.0) * (rem_days / 365.0)
                 is_underwater = (
                     rem_locked_roe_pct < (tier0_hurdle_apr_pct - cfg.underwater_legacy_exit_gap_apr_pct)
-                    and live_edge <= 0.0
+                    and forward_edge_from_mark <= 0.0
                     and opp_shortfall_usd > max(1.0, cfg.underwater_exit_cost_mult) * max(est_exit_cost_usd, 0.01)
                 )
                 if is_underwater and hours_held_pos >= min_uw_hold_h:
