@@ -207,9 +207,9 @@ def normalize_gate_reason(raw: str | None) -> str:
         return "basis_gate"
     if "ewma" in s:
         return "ewma_gate"
-    if "post_settlement" in s or "entry_window" in s or "timing" in s:
+    if "post_settlement" in s or "entry_window" in s or "timing" in s or "z_hook" in s:
         return "timing_gate"
-    if "beta_hedge" in s or "hedge" in s:
+    if "beta_hedge" in s or "hedge" in s or "residual_vol" in s:
         return "hedge_gate"
     if "cooldown" in s:
         return "cooldown"
@@ -225,6 +225,7 @@ def normalize_gate_reason(raw: str | None) -> str:
         or "capture" in s
         or "fixed" in s
         or "sign_flip" in s
+        or "snr" in s
     ):
         return "spread_gate"
     return "other"

@@ -61,12 +61,19 @@ def main(
     max_pairs_per_cluster: int = typer.Option(2, help="Maximum concurrent pairs per sector cluster (0 disables)"),
     max_pairs_per_coin: int = typer.Option(2, help="Maximum concurrent pairs sharing one underlying coin (0 disables)"),
     slot_equity_frac: float = typer.Option(0.12, help="Per-slot equity fraction (> 0 overrides fixed slot_notional_usd)"),
-    blacklisted_pairs: str = typer.Option("HYPE/SOL", help="Comma-separated blacklisted pairs"),
+    blacklisted_pairs: str = typer.Option("HYPE/SOL,PENDLE/ENA", help="Comma-separated blacklisted pairs"),
     max_loss_bps: float = typer.Option(150.0, help="Hard MAE stop-loss on open pair (bps of avg leg notional)"),
     min_take_profit_roe_bps: float = typer.Option(18.0, help="Minimum ROE hurdle (bps) before mean_reverted exit / entry"),
     enable_vol_parity_sizing: bool = typer.Option(True, help="Normalize pair slot notional inversely to 14d realized spread vol across universe"),
-    enable_breakout_divergence_filter: bool = typer.Option(True, help="Skip entries fading a violent single-leg directional breakout"),
-    max_drift_divergence_ann_pct: float = typer.Option(50.0, help="Max annualized log-return drift divergence (%) between pair legs"),
+    enable_breakout_divergence_filter: bool = typer.Option(True, help="Skip entries fading a violent directional leg breakout"),
+    max_leg_breakout_z: float = typer.Option(2.3, help="Max adverse 6h leg breakout z-score (< stop_z) allowed at entry"),
+    require_z_hook_confirmation: bool = typer.Option(
+        True,
+        "--require-z-hook-confirmation/--no-require-z-hook-confirmation",
+        help="Require spread z-hook deceleration/reversal (|z_t| - |z_{t-1}| <= max_entry_z_accel, same sign) before opening",
+    ),
+    max_entry_z_accel: float = typer.Option(0.0, help="Max allowed |z_t| - |z_{t-1}| acceleration under z-hook confirmation (0.0 = strict hook)"),
+    max_drift_divergence_ann_pct: float = typer.Option(35.0, help="Max annualized log-return drift divergence (%) between pair legs"),
 ) -> None:
     bl_tuple = tuple(p.strip().upper() for p in blacklisted_pairs.split(",") if p.strip())
     eff_tier0_apr = (
@@ -99,6 +106,9 @@ def main(
         max_vol_scale=1.35 if enable_vol_parity_sizing else 1.0,
         enable_vol_parity_sizing=enable_vol_parity_sizing,
         enable_breakout_divergence_filter=enable_breakout_divergence_filter,
+        max_leg_breakout_z=max_leg_breakout_z,
+        require_z_hook_confirmation=require_z_hook_confirmation,
+        max_entry_z_accel=max_entry_z_accel,
         min_tp_cost_mult=min_tp_cost_mult,
         idle_cash_lending_apr_pct=eff_tier0_apr,
         treasury_margin_buffer_share=treasury_margin_buffer_share,
