@@ -64,6 +64,14 @@ def _opt_f(value: Any) -> float | None:
     return x if math.isfinite(x) else None
 
 
+def _first_opt_f(*values: Any) -> float | None:
+    for v in values:
+        parsed = _opt_f(v)
+        if parsed is not None:
+            return parsed
+    return None
+
+
 def _read_json(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -148,7 +156,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
             if not isinstance(opp, dict):
                 continue
             sym = _clean_str(opp.get("base_symbol"), opp.get("symbol"), opp.get("coin"))
-            apr = _opt_f(opp.get("funding_apr_pct") or opp.get("live_funding_apr_pct"))
+            apr = _first_opt_f(opp.get("funding_apr_pct"), opp.get("live_funding_apr_pct"))
             if sym and apr is not None and ts >= min_keep_ms:
                 out.append((_obs_key("spot_perp_paper", sym, dir_tag="short_perp"), ts, apr))
                 out.append((_obs_key("spot_perp_paper", sym), ts, apr))
@@ -165,9 +173,9 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
             ven = _clean_str(cand.get("cex_venue"), cand.get("venue"))
             if not sym:
                 continue
-            hl_apr = _opt_f(cand.get("hl_apr_pct") or cand.get("hl_funding_apr_pct"))
-            cex_apr = _opt_f(cand.get("cex_apr_pct") or cand.get("cex_funding_apr_pct"))
-            raw_spr = _opt_f(cand.get("spread_apr_pct") or cand.get("gross_spread_apr_pct"))
+            hl_apr = _first_opt_f(cand.get("hl_apr_pct"), cand.get("hl_funding_apr_pct"))
+            cex_apr = _first_opt_f(cand.get("cex_apr_pct"), cand.get("cex_funding_apr_pct"))
+            raw_spr = _first_opt_f(cand.get("spread_apr_pct"), cand.get("gross_spread_apr_pct"))
             is_short_hl = _infer_short_hl(cand)
             signed_short_hl: float | None = None
             if hl_apr is not None and cex_apr is not None:
@@ -192,8 +200,8 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
         ven = _clean_str(rec.get("other_dex"), rec.get("venue"))
         if not sym:
             return
-        hl_apr = _opt_f(rec.get("hl_funding_apr_pct") or rec.get("hl_apr_pct"))
-        oth_apr = _opt_f(rec.get("other_funding_apr_pct") or rec.get("other_apr_pct"))
+        hl_apr = _first_opt_f(rec.get("hl_funding_apr_pct"), rec.get("hl_apr_pct"))
+        oth_apr = _first_opt_f(rec.get("other_funding_apr_pct"), rec.get("other_apr_pct"))
         raw_spr = _opt_f(rec.get("spread_apr_pct"))
         is_short_hl = _infer_short_hl(rec)
         signed_short_hl: float | None = None
@@ -241,7 +249,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
         sym = _clean_str(rec.get("base_symbol"), rec.get("symbol"))
         s_sym = _clean_str(rec.get("short_symbol")).upper()
         l_sym = _clean_str(rec.get("long_symbol")).upper()
-        apr = _opt_f(rec.get("spread_apr_pct") or rec.get("gross_spread_apr_pct") or rec.get("apr_pct"))
+        apr = _first_opt_f(rec.get("spread_apr_pct"), rec.get("gross_spread_apr_pct"), rec.get("apr_pct"))
         if sym and s_sym and l_sym and apr is not None:
             out.append((_obs_key("hip3_paper", sym, dir_tag=f"{s_sym}/{l_sym}"), ts, apr))
             out.append((_obs_key("hip3_paper", sym, dir_tag=f"{l_sym}/{s_sym}"), ts, -apr))
@@ -266,7 +274,10 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
         except Exception:
             pass
 
-    # 5. Boros snapshot (fixed_minus_float_bid_pct is signed for short_yu; negated for long_yu)
+    # 5. Boros snapshot:
+    #    - Harvest live floating rate (dir_tag="floating_apr") so closed-trade post-exit counterfactuals
+    #      accrue side_sign * (live_float - entry_fixed_apr_pct) using the closed position's locked rate.
+    #    - Also harvest entry-edge quotes (short_yu / long_yu) for rejected-signal shadow PnL.
     bo_path = data_root / "hl_boros" / "snapshot.json"
     bo_snap = _read_json(bo_path)
     if isinstance(bo_snap, dict):
@@ -275,10 +286,31 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
             if not isinstance(mkt, dict) or ts < min_keep_ms:
                 continue
             sym = _clean_str(mkt.get("symbol"), mkt.get("market_id"))
+            mid = _clean_str(mkt.get("market_id"))
+            is_spread_mkt = (
+                bool(mkt.get("is_spread_market", False))
+                or "GATE" in str(mkt.get("name") or "").upper()
+                or "GATE" in str(mkt.get("symbol") or "").upper()
+            )
+            spread_flt = _opt_f(mkt.get("spread_floating_apr_pct"))
+            floating_apr = (
+                spread_flt
+                if (is_spread_mkt and spread_flt is not None)
+                else _opt_f(mkt.get("floating_apr_pct"))
+            )
+            if floating_apr is not None:
+                if sym:
+                    out.append((_obs_key("boros_paper", sym, dir_tag="floating_apr"), ts, floating_apr))
+                if mid and mid.upper() != sym.upper():
+                    out.append((_obs_key("boros_paper", mid, dir_tag="floating_apr"), ts, floating_apr))
             signed_short_yu = _opt_f(mkt.get("fixed_minus_float_bid_pct"))
-            if sym and signed_short_yu is not None:
-                out.append((_obs_key("boros_paper", sym, dir_tag="short_yu"), ts, signed_short_yu))
-                out.append((_obs_key("boros_paper", sym, dir_tag="long_yu"), ts, -signed_short_yu))
+            if signed_short_yu is not None:
+                if sym:
+                    out.append((_obs_key("boros_paper", sym, dir_tag="short_yu"), ts, signed_short_yu))
+                    out.append((_obs_key("boros_paper", sym, dir_tag="long_yu"), ts, -signed_short_yu))
+                if mid and mid.upper() != sym.upper():
+                    out.append((_obs_key("boros_paper", mid, dir_tag="short_yu"), ts, signed_short_yu))
+                    out.append((_obs_key("boros_paper", mid, dir_tag="long_yu"), ts, -signed_short_yu))
 
     return out
 
@@ -326,6 +358,17 @@ def _gate_direction_tag(strategy_id: str, ev: dict[str, Any]) -> str:
             return "short_hl"
         if is_short_hl is False:
             return "long_hl"
+        return ""
+    if sid == "hip3_paper":
+        d_raw = str(ev.get("direction") or "").strip()
+        if "/" in d_raw:
+            left, right = d_raw.split("/", 1)
+            if left.strip() and right.strip():
+                return f"{left.strip().upper()}/{right.strip().upper()}"
+        s_sym = _clean_str(ev.get("short_symbol")).upper()
+        l_sym = _clean_str(ev.get("long_symbol")).upper()
+        if s_sym and l_sym:
+            return f"{s_sym}/{l_sym}"
         return ""
     if sid == "boros_paper":
         d_raw = str(ev.get("direction") or ev.get("side") or ev.get("detail") or "").strip().lower()
@@ -457,7 +500,32 @@ def evaluate_counterfactuals(
             dir_tag = _trade_direction_tag(sid, tr)
             key = _trade_counterfactual_key(sid, pair, closed_ms)
             entry = dict(post_exit_trades.get(key) or {})
-            ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair, dir_tag=dir_tag)
+
+            boros_locked_fixed: float | None = None
+            boros_side_sign = 1.0
+            accr_4h_hours = 4.0
+            accr_24h_hours = 24.0
+            if sid == "boros_paper":
+                if dir_tag not in {"short_yu", "long_yu"}:
+                    continue
+                boros_locked_fixed = _first_opt_f(tr.get("entry_fixed_apr_pct"), tr.get("entry_spread_apr"))
+                if boros_locked_fixed is None:
+                    continue
+                boros_side_sign = 1.0 if dir_tag == "long_yu" else -1.0
+                rem_days = _opt_f(tr.get("days_to_maturity"))
+                if rem_days is not None:
+                    accr_4h_hours = min(4.0, max(0.0, rem_days * 24.0))
+                    accr_24h_hours = min(24.0, max(0.0, rem_days * 24.0))
+                mid = str(tr.get("market_id") or "").strip()
+                ser = (
+                    _lookup_series(obs_store, strategy_id=sid, symbol=mid, dir_tag="floating_apr")
+                    if mid
+                    else []
+                )
+                if not ser:
+                    ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair, dir_tag="floating_apr")
+            else:
+                ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair, dir_tag=dir_tag)
             if not ser:
                 continue
 
@@ -465,15 +533,29 @@ def evaluate_counterfactuals(
             if entry.get("would_have_earned_4h_usd") is None and eff_now >= closed_ms + FOUR_HOURS_MS:
                 avg_4h = _avg_apr_in_window(ser, start_ms=closed_ms + 1, end_ms=closed_ms + FOUR_HOURS_MS)
                 if avg_4h is not None:
-                    entry["would_have_earned_4h_usd"] = round(notional * (avg_4h / 100.0) * (4.0 / 8760.0), 4)
-                    entry["avg_post_exit_apr_4h_pct"] = round(avg_4h, 2)
+                    eff_4h_apr = (
+                        boros_side_sign * (avg_4h - boros_locked_fixed)
+                        if boros_locked_fixed is not None
+                        else avg_4h
+                    )
+                    entry["would_have_earned_4h_usd"] = round(
+                        notional * (eff_4h_apr / 100.0) * (accr_4h_hours / 8760.0), 4
+                    )
+                    entry["avg_post_exit_apr_4h_pct"] = round(eff_4h_apr, 2)
                     changed = True
 
             if entry.get("would_have_earned_24h_usd") is None and eff_now >= closed_ms + TWENTY_FOUR_HOURS_MS:
                 avg_24h = _avg_apr_in_window(ser, start_ms=closed_ms + 1, end_ms=closed_ms + TWENTY_FOUR_HOURS_MS)
                 if avg_24h is not None:
-                    entry["would_have_earned_24h_usd"] = round(notional * (avg_24h / 100.0) * (24.0 / 8760.0), 4)
-                    entry["avg_post_exit_apr_24h_pct"] = round(avg_24h, 2)
+                    eff_24h_apr = (
+                        boros_side_sign * (avg_24h - boros_locked_fixed)
+                        if boros_locked_fixed is not None
+                        else avg_24h
+                    )
+                    entry["would_have_earned_24h_usd"] = round(
+                        notional * (eff_24h_apr / 100.0) * (accr_24h_hours / 8760.0), 4
+                    )
+                    entry["avg_post_exit_apr_24h_pct"] = round(eff_24h_apr, 2)
                     changed = True
 
             if changed:
@@ -482,6 +564,7 @@ def evaluate_counterfactuals(
                         "strategy_id": sid,
                         "pair": pair,
                         "direction": dir_tag or None,
+                        **({"entry_fixed_apr_pct": round(boros_locked_fixed, 4)} if boros_locked_fixed is not None else {}),
                         "closed_at_ms": closed_ms,
                         "evaluated_at_ms": eff_now,
                     }
@@ -501,14 +584,19 @@ def evaluate_counterfactuals(
             if ev_ts <= 0 or not sym or ev_ts < min_keep_ms:
                 continue
             key = _gate_counterfactual_key(sid, sym, ven, ev_ts)
-            if key in rejected_gates or key in pending_gates:
+            ev_dir = _gate_direction_tag(sid, ev) or None
+            if key in rejected_gates:
+                continue
+            if key in pending_gates:
+                if not pending_gates[key].get("direction") and ev_dir:
+                    pending_gates[key]["direction"] = ev_dir
                 continue
             pending_gates[key] = {
                 "strategy_id": sid,
                 "symbol": sym,
                 "venue": ven,
                 "apr_pct": round(_f(ev.get("apr_pct")), 2),
-                "direction": _gate_direction_tag(sid, ev) or None,
+                "direction": ev_dir,
                 "ts_ms": ev_ts,
             }
 

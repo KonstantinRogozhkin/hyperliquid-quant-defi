@@ -1376,12 +1376,13 @@ def run_cross_dex_paper_tick(
             coin = str(r.coin)
             other_dex = str(r.other_dex)
             direction = str(r.direction)
+            short_hl = direction.startswith("Short HL")
             spread_apr = float(r.spread_apr_pct)
             if coin in positions or coin in closed_this_tick:
                 continue
             cd_blacklist = {str(p).strip().lower() for p in cfg.blacklisted_pairs if str(p).strip()}
             if coin.lower() in cd_blacklist or f"{coin}@{other_dex}".lower() in cd_blacklist:
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="other", detail="blacklisted_pair")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="other", detail="blacklisted_pair", direction=direction, short_hl=short_hl)
                 continue
 
             h = hl_q[coin]
@@ -1399,7 +1400,6 @@ def run_cross_dex_paper_tick(
                 if oth_oi > 0.0 and oth_oi < cfg.min_other_oi_usd:
                     gated_stats["skipped_oi"] += 1
                     continue
-            short_hl = direction.startswith("Short HL")
             streak_key = f"{coin}@{other_dex}:{direction}"
             ewma_apr = float(ewma_apr_by_key.get(streak_key, spread_apr))
             streak = streak_count(new_streaks.get(streak_key))
@@ -1412,7 +1412,7 @@ def run_cross_dex_paper_tick(
                     (not short_hl) and hl_prem_bps > cfg.premium_contradiction_bps
                 ):
                     gated_stats["skipped_premium_contradiction"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="basis_gate", detail=f"prem={hl_prem_bps:.1f}bps")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="basis_gate", detail=f"prem={hl_prem_bps:.1f}bps", direction=direction, short_hl=short_hl)
                     continue
 
             # Quick mark-basis pre-filter before hitting L2 endpoints if persistence not yet met
@@ -1432,7 +1432,7 @@ def run_cross_dex_paper_tick(
                     cfg.enable_basis_carry_combo and spread_apr >= cfg.combo_min_apr_pct and not combo_persist_ok
                 ):
                     gated_stats["skipped_persistence"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail=f"streak={streak}")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail=f"streak={streak}", direction=direction, short_hl=short_hl)
                 continue
 
             raw_hl_book = get_book("hyperliquid", h.raw_symbol)
@@ -1468,7 +1468,7 @@ def run_cross_dex_paper_tick(
                 )
                 if (not hl_q_alo_pre.post_only_safe) or hl_q_alo_pre.halt_reason is not None:
                     gated_stats["skipped_alo_safety"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"hl={hl_q_alo_pre.post_only_safe}/{hl_q_alo_pre.halt_reason}")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"hl={hl_q_alo_pre.post_only_safe}/{hl_q_alo_pre.halt_reason}", direction=direction, short_hl=short_hl)
                     continue
                 if cfg.use_other_maker_alo:
                     oth_q_alo_pre = compute_passive_execution_quote(
@@ -1486,7 +1486,7 @@ def run_cross_dex_paper_tick(
                     )
                     if (not oth_q_alo_pre.post_only_safe) or oth_q_alo_pre.halt_reason is not None:
                         gated_stats["skipped_alo_safety"] += 1
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"oth={oth_q_alo_pre.post_only_safe}/{oth_q_alo_pre.halt_reason}")
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"oth={oth_q_alo_pre.post_only_safe}/{oth_q_alo_pre.halt_reason}", direction=direction, short_hl=short_hl)
                         continue
             if (
                 not full_ok
@@ -1526,7 +1526,7 @@ def run_cross_dex_paper_tick(
                 or l2_slip > cfg.max_l2_slip_bps
             ):
                 gated_stats["skipped_l2_slip"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="l2_slippage", detail=f"l2_slip={l2_slip}")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="l2_slippage", detail=f"l2_slip={l2_slip}", direction=direction, short_hl=short_hl)
                 continue
 
             book_mid_basis = cds.compute_book_mid_basis_bps(hb, ha, ob, oa, short_hl=short_hl)
@@ -1536,7 +1536,7 @@ def run_cross_dex_paper_tick(
                 or abs(book_mid_basis - mark_basis_dir) > cfg.max_book_mark_divergence_bps
             ):
                 gated_stats["skipped_basis_source"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="book_mark_div", detail="book_mark_div")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="book_mark_div", detail="book_mark_div", direction=direction, short_hl=short_hl)
                 continue
             credited_basis = cds.credited_entry_basis_bps(exec_basis, mark_basis_dir)
             if not math.isfinite(credited_basis):
@@ -1554,17 +1554,17 @@ def run_cross_dex_paper_tick(
             if not is_h1_combo:
                 if not passes_persist:
                     gated_stats["skipped_persistence"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail=f"streak={streak}")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail=f"streak={streak}", direction=direction, short_hl=short_hl)
                     continue
                 if credited_basis < cfg.min_exec_basis_bps:
                     gated_stats["skipped_basis"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="basis_gate", detail=f"basis={credited_basis:.2f}bps")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="basis_gate", detail=f"basis={credited_basis:.2f}bps", direction=direction, short_hl=short_hl)
                     continue
 
             one_way_fee = cfg.eff_hl_fee_bps + oth_fee
             if cfg.use_ewma_entry_gate and not is_h1_combo and ewma_apr < cfg.entry_apr_pct:
                 gated_stats["skipped_ewma"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%", direction=direction, short_hl=short_hl)
                 continue
 
             entry_tif = "Alo" if use_alo_entry else "Ioc"
@@ -1588,7 +1588,7 @@ def run_cross_dex_paper_tick(
                 )
                 if (not hl_q_alo.post_only_safe) or hl_q_alo.halt_reason is not None:
                     gated_stats["skipped_alo_safety"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"hl={hl_q_alo.post_only_safe}/{hl_q_alo.halt_reason}")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"hl={hl_q_alo.post_only_safe}/{hl_q_alo.halt_reason}", direction=direction, short_hl=short_hl)
                     continue
                 entry_hl_limit_px = hl_q_alo.limit_px
                 entry_alo_post_only_safe = bool(hl_q_alo.post_only_safe)
@@ -1609,7 +1609,7 @@ def run_cross_dex_paper_tick(
                     )
                     if (not oth_q_alo.post_only_safe) or oth_q_alo.halt_reason is not None:
                         gated_stats["skipped_alo_safety"] += 1
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"oth={oth_q_alo.post_only_safe}/{oth_q_alo.halt_reason}")
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"oth={oth_q_alo.post_only_safe}/{oth_q_alo.halt_reason}", direction=direction, short_hl=short_hl)
                         continue
                     entry_other_limit_px = oth_q_alo.limit_px
                     entry_alo_fill_prob = round(min(entry_alo_fill_prob, float(oth_q_alo.fill_prob_est)), 4)
@@ -1634,7 +1634,7 @@ def run_cross_dex_paper_tick(
             eff_max_be = cfg.eff_max_breakeven_hours
             if eff_max_be > 0.0 and be_hours > eff_max_be:
                 gated_stats["skipped_breakeven"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="payback_gate", detail=f"be={be_hours:.1f}h>{eff_max_be:.1f}h")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="payback_gate", detail=f"be={be_hours:.1f}h>{eff_max_be:.1f}h", direction=direction, short_hl=short_hl)
                 continue
 
             if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
@@ -1664,6 +1664,8 @@ def run_cross_dex_paper_tick(
                         apr_pct=expected_net_roe_apr,
                         reason="roe_hurdle",
                         detail=f"net_roe={expected_net_roe_apr:.2f}%<hurdle={roe_hurdle_apr:.2f}%",
+                        direction=direction,
+                        short_hl=short_hl,
                     )
                     continue
 
@@ -1685,6 +1687,8 @@ def run_cross_dex_paper_tick(
                     apr_pct=spread_apr,
                     reason="half_life_gate",
                     detail=f"hl={expected_hl_h:.1f}h/be={be_hours:.1f}h={hl_to_be_ratio:.2f}<{cfg.min_half_life_to_breakeven_ratio:.2f}",
+                    direction=direction,
+                    short_hl=short_hl,
                 )
                 continue
 
@@ -1694,7 +1698,7 @@ def run_cross_dex_paper_tick(
                 )
                 if adverse_hl_leg:
                     gated_stats["skipped_7d_stability"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail="7d_stability_cur")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail="7d_stability_cur", direction=direction, short_hl=short_hl)
                     continue
                 if client is not None:
                     from .hl_spot_perp_arb import fetch_7d_funding_stability
@@ -1708,7 +1712,7 @@ def run_cross_dex_paper_tick(
                         adverse_med_7d = (short_hl and med_7d < -5.0) or ((not short_hl) and med_7d > 5.0)
                         if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
                             gated_stats["skipped_7d_stability"] += 1
-                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail="7d_stability_hist")
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail="7d_stability_hist", direction=direction, short_hl=short_hl)
                             continue
 
             if len(positions) >= cfg.max_slots:

@@ -298,6 +298,8 @@ def record_gate_rejection(
     apr_pct: float = 0.0,
     reason: str,
     detail: str = "",
+    direction: str = "",
+    short_hl: bool | None = None,
     max_recent: int = 100,
 ) -> None:
     """Increment low-cardinality gate rejection counter, hourly bucket, and bounded recent log."""
@@ -308,17 +310,20 @@ def record_gate_rejection(
     _increment_gate_hourly_bucket(state, ts_ms=int(ts_ms), field="rejected")
     recent = state.setdefault("recent_gate_rejections", [])
     if isinstance(recent, list):
-        recent.append(
-            {
-                "ts_ms": int(ts_ms),
-                "symbol": str(symbol),
-                "venue": str(venue),
-                "apr_pct": round(_f(apr_pct), 2),
-                "reason": canon,
-                "reason_raw": str(reason),
-                "detail": str(detail),
-            }
-        )
+        ev_row: dict[str, Any] = {
+            "ts_ms": int(ts_ms),
+            "symbol": str(symbol),
+            "venue": str(venue),
+            "apr_pct": round(_f(apr_pct), 2),
+            "reason": canon,
+            "reason_raw": str(reason),
+            "detail": str(detail),
+        }
+        if direction:
+            ev_row["direction"] = str(direction)
+        if isinstance(short_hl, bool):
+            ev_row["short_hl"] = short_hl
+        recent.append(ev_row)
         if len(recent) > max_recent:
             del recent[: len(recent) - max_recent]
 
@@ -511,7 +516,12 @@ def _extract_strategy_trades(
             if act in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
                 open_by_key[match_key] = {
                     "ts_ms": ts_ms,
-                    "entry_spread_apr": _opt_f(rec.get("spread_apr_pct") or rec.get("entry_fixed_apr_pct")),
+                    "entry_spread_apr": _opt_f(
+                        rec.get("spread_apr_pct")
+                        if rec.get("spread_apr_pct") is not None
+                        else rec.get("entry_fixed_apr_pct")
+                    ),
+                    "entry_fixed_apr_pct": _opt_f(rec.get("entry_fixed_apr_pct")),
                     "entry_ewma_apr": _opt_f(rec.get("entry_ewma_apr_pct") or rec.get("ewma_apr_pct") or rec.get("spread_apr_pct")),
                     "entry_cost_usd": abs(_f(rec.get("cost_usd"))),
                     "entry_fee_usd": _opt_f(rec.get("fee_usd")),
@@ -524,6 +534,7 @@ def _extract_strategy_trades(
                     "opened_lag_sec": _opt_f(rec.get("opened_lag_sec")),
                     "direction": _clean_str(rec.get("direction"), rec.get("side"), default="") or None,
                     "short_hl": rec.get("short_hl") if isinstance(rec.get("short_hl"), bool) else None,
+                    "market_id": _clean_str(rec.get("market_id"), default="") or None,
                 }
                 continue
             if act not in {"CLOSE", "SETTLEMENT_CLOSE"}:
@@ -591,8 +602,25 @@ def _extract_strategy_trades(
             else:
                 paid_back = bool(paid_back_raw)
 
-            exit_apr = _opt_f(rec.get("spread_apr_pct") or rec.get("exit_mark_apr_pct"))
-            entry_apr = _opt_f(rec.get("entry_spread_apr_pct") or prev_open.get("entry_spread_apr"))
+            exit_apr = _opt_f(
+                rec.get("spread_apr_pct")
+                if rec.get("spread_apr_pct") is not None
+                else rec.get("exit_mark_apr_pct")
+            )
+            entry_fixed_apr = _opt_f(
+                rec.get("entry_fixed_apr_pct")
+                if rec.get("entry_fixed_apr_pct") is not None
+                else prev_open.get("entry_fixed_apr_pct")
+            )
+            entry_apr = _opt_f(
+                rec.get("entry_spread_apr_pct")
+                if rec.get("entry_spread_apr_pct") is not None
+                else (
+                    entry_fixed_apr
+                    if entry_fixed_apr is not None
+                    else prev_open.get("entry_spread_apr")
+                )
+            )
             avg_apr = _opt_f(rec.get("avg_realized_spread_apr_pct"))
             if avg_apr is None and entry_apr is not None and exit_apr is not None:
                 avg_apr = round(0.5 * (entry_apr + exit_apr), 2)
@@ -643,6 +671,8 @@ def _extract_strategy_trades(
                 if isinstance(rec.get("short_hl"), bool)
                 else (prev_open.get("short_hl") if isinstance(prev_open.get("short_hl"), bool) else None)
             )
+            trade_market_id = _clean_str(rec.get("market_id"), prev_open.get("market_id"), default="") or None
+            trade_rem_days = _opt_f(rec.get("days_to_maturity"))
             closed_rows.append(
                 {
                     "strategy": strategy,
@@ -655,6 +685,9 @@ def _extract_strategy_trades(
                     "legs": legs,
                     **({"direction": trade_dir} if trade_dir is not None else {}),
                     **({"short_hl": trade_short_hl} if trade_short_hl is not None else {}),
+                    **({"market_id": trade_market_id} if trade_market_id is not None else {}),
+                    **({"entry_fixed_apr_pct": round(entry_fixed_apr, 4)} if entry_fixed_apr is not None else {}),
+                    **({"days_to_maturity": round(trade_rem_days, 4)} if trade_rem_days is not None else {}),
                     "opened_at": _fmt_utc(open_ms) if open_ms > 0 else None,
                     "opened_at_ms": open_ms if open_ms > 0 else None,
                     "closed_at": _clean_str(rec.get("observed_at_utc"), _fmt_utc(ts_ms), default=""),
@@ -1030,15 +1063,25 @@ def build_gates_diagnostics_payload(
             rej_for_rate = rej_lifetime
             rate_scope = "snapshot"
         elif cutoff_ms > 0:
-            # Prefer exact untruncated hourly buckets when available and within the 168h bucket retention horizon
+            # Prefer exact untruncated hourly buckets when available and within the 168h bucket retention horizon.
+            # When cutoff_ms falls partway through cutoff_hour, exclude pre-cutoff events using the fine-grained
+            # recent event rings whenever they provably cover [cutoff_ms, boundary_end_ms); otherwise explicitly
+            # report pass_rate_scope="window_hourly_approx" rather than mislabeling a full boundary hour as exact.
             raw_buckets = st.get("gate_hourly_buckets")
             bucket_used = False
             latest_hour = int(latest_ts_ms) // 3_600_000 if latest_ts_ms > 0 else 0
             cutoff_hour = int(cutoff_ms) // 3_600_000
+            boundary_end_ms = (cutoff_hour + 1) * 3_600_000
+            is_hour_aligned = (int(cutoff_ms) % 3_600_000) == 0
+            rej_ts_list = [int(_f(ev.get("ts_ms"))) for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) > 0]
+            pass_ts_list = [int(_f(ev.get("ts_ms"))) for ev in raw_recent_pass if int(_f(ev.get("ts_ms"))) > 0]
+
             if isinstance(raw_buckets, dict) and raw_buckets and (latest_hour <= 0 or (latest_hour - cutoff_hour) <= 168):
-                b_pass = 0
-                b_rej = 0
-                valid_b = False
+                post_pass = 0
+                post_rej = 0
+                bound_pass = 0
+                bound_rej = 0
+                has_valid_bucket = False
                 for hk, b_entry in raw_buckets.items():
                     if not isinstance(b_entry, dict):
                         continue
@@ -1046,21 +1089,50 @@ def build_gates_diagnostics_payload(
                         h_idx = int(hk)
                     except (TypeError, ValueError):
                         continue
-                    if h_idx >= cutoff_hour:
-                        b_pass += max(0, int(_f(b_entry.get("passed"))))
-                        b_rej += max(0, int(_f(b_entry.get("rejected"))))
-                        valid_b = True
-                if valid_b:
-                    passed_i = b_pass
-                    rej_for_rate = b_rej
-                    rate_scope = "window"
-                    bucket_used = True
+                    has_valid_bucket = True
+                    if h_idx > cutoff_hour:
+                        post_pass += max(0, int(_f(b_entry.get("passed"))))
+                        post_rej += max(0, int(_f(b_entry.get("rejected"))))
+                    elif h_idx == cutoff_hour:
+                        bound_pass += max(0, int(_f(b_entry.get("passed"))))
+                        bound_rej += max(0, int(_f(b_entry.get("rejected"))))
+                if has_valid_bucket:
+                    if is_hour_aligned or (bound_pass == 0 and bound_rej == 0):
+                        passed_i = post_pass + bound_pass
+                        rej_for_rate = post_rej + bound_rej
+                        rate_scope = "window"
+                        bucket_used = True
+                    else:
+                        def _ring_covers_boundary(ts_vals: list[int], raw_evs: list[dict[str, Any]], b_cnt: int) -> bool:
+                            if b_cnt <= 0:
+                                return True
+                            if not ts_vals:
+                                return False
+                            in_h = sum(1 for t in ts_vals if (t // 3_600_000) == cutoff_hour)
+                            if len(raw_evs) < 100:
+                                return in_h == b_cnt
+                            return min(ts_vals) < cutoff_ms and max(ts_vals) >= cutoff_hour * 3_600_000
+
+                        rej_cov = _ring_covers_boundary(rej_ts_list, raw_recent_rej, bound_rej)
+                        pass_cov = _ring_covers_boundary(pass_ts_list, raw_recent_pass, bound_pass)
+                        eff_bound_rej = (
+                            sum(1 for t in rej_ts_list if cutoff_ms <= t < boundary_end_ms)
+                            if rej_cov
+                            else bound_rej
+                        )
+                        eff_bound_pass = (
+                            sum(1 for t in pass_ts_list if cutoff_ms <= t < boundary_end_ms)
+                            if pass_cov
+                            else bound_pass
+                        )
+                        passed_i = post_pass + eff_bound_pass
+                        rej_for_rate = post_rej + eff_bound_rej
+                        rate_scope = "window" if (rej_cov and pass_cov) else "window_hourly_approx"
+                        bucket_used = True
 
             if not bucket_used:
-                rej_ts_list = [int(_f(ev.get("ts_ms"))) for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) > 0]
-                pass_ts_list = [int(_f(ev.get("ts_ms"))) for ev in raw_recent_pass if int(_f(ev.get("ts_ms"))) > 0]
-                rej_ring_truncated = len(raw_recent_rej) >= 100 and bool(rej_ts_list) and min(rej_ts_list) > cutoff_ms
-                pass_ring_truncated = len(raw_recent_pass) >= 100 and bool(pass_ts_list) and min(pass_ts_list) > cutoff_ms
+                rej_ring_truncated = len(raw_recent_rej) >= 100 and bool(rej_ts_list) and min(rej_ts_list) >= cutoff_ms
+                pass_ring_truncated = len(raw_recent_pass) >= 100 and bool(pass_ts_list) and min(pass_ts_list) >= cutoff_ms
 
                 if rej_ring_truncated or pass_ring_truncated:
                     if explicit_passed is not None:
