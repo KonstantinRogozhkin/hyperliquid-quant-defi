@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiWorkspace } from "./components/ApiWorkspace";
 import { MarketRadarWorkspace } from "./components/MarketRadarWorkspace";
+import {
+  formatCircuitBreakerReasons,
+  isHardCircuitBreakerHalt,
+  NotificationCenter,
+} from "./components/NotificationCenter";
 import { PortfolioWorkspace, type AccountScope } from "./components/PortfolioWorkspace";
 import { StrategiesWorkspace } from "./components/StrategiesWorkspace";
 import { SystemWorkspace } from "./components/SystemWorkspace";
 import { Tip } from "./components/Tooltip";
 import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
-import type { AnalyticsPayload, AuthSessionPayload, BuildInfo, OverviewPayload } from "./types";
+import type { AnalyticsPayload, AuthSessionPayload, BuildInfo, OverviewPayload, WorkspaceId } from "./types";
 
 export {
   FETCH_TIMEOUT_MS,
@@ -23,7 +28,7 @@ export {
   workerLiveness,
 } from "./helpers";
 
-export type WorkspaceId = "portfolio" | "radar" | "strategies" | "api" | "system";
+export type { WorkspaceId } from "./types";
 export type UiMode = "simple" | "pro";
 
 const UI_MODE_STORAGE_KEY = "hl_desk_ui_mode";
@@ -294,10 +299,19 @@ function Desk() {
           <button type="button" className="btn btn-sm" onClick={() => void loadAll()}>
             {t("Refresh", "Обновить")}
           </button>
+
+          <NotificationCenter
+            data={data}
+            analyticsError={analyticsError}
+            feBuild={feBuild}
+            shaAligned={shaAligned}
+            workerState={workerState}
+            onNavigate={setWorkspace}
+          />
         </div>
       </header>
 
-      {data?.circuit_breaker?.tripped && (
+      {isHardCircuitBreakerHalt(data?.circuit_breaker) && data?.circuit_breaker && (
         <div className="error-box" role="alert">
           <strong>
             {t(
@@ -305,11 +319,11 @@ function Desk() {
               `Глобальный стоп-кран (${data.circuit_breaker.severity.toUpperCase()}):`,
             )}
           </strong>{" "}
-          {t("New risk-increasing entries are halted.", "Новые рисковые входы остановлены.")}{" "}
-          {(data.circuit_breaker.reasons ?? [])
-            .map((r) => (r.code && r.detail ? `${r.code} (${r.detail})` : r.code || r.detail))
-            .filter(Boolean)
-            .join(", ")}
+          {t(
+            "New risk-increasing entries are halted until manual operator acknowledgment (reduce-only exits remain active).",
+            "Новые рисковые входы остановлены до ручного сброса оператором (закрытие позиций reduce-only продолжает работать).",
+          )}{" "}
+          {formatCircuitBreakerReasons(data.circuit_breaker.reasons)}
         </div>
       )}
 

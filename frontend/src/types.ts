@@ -1,3 +1,37 @@
+export type WorkspaceId = "portfolio" | "radar" | "strategies" | "api" | "system";
+
+export interface CircuitBreakerReason {
+  source?: string;
+  code?: string;
+  detail?: string;
+}
+
+export interface CircuitBreakerState {
+  tripped: boolean;
+  severity: "ok" | "degraded" | "halted" | string;
+  manual_ack_required?: boolean;
+  reasons?: CircuitBreakerReason[];
+  tripped_at_ms?: number;
+  cooldown_until_ms?: number;
+  market_cooldown_until_ms?: number;
+  market_cooldown_reasons?: CircuitBreakerReason[];
+  evaluated_at_ms?: number;
+  evaluated_at_utc?: string;
+  config_hash?: string;
+}
+
+export interface ReconciliationSummary {
+  ok: boolean;
+  breaches?: string[];
+  total_pos_drift_usd?: number;
+  local_equity_usd?: number;
+  exchange_equity_usd?: number;
+  equity_drift_usd?: number;
+  equity_drift_pct?: number;
+  observed_at_ms?: number;
+  observed_at_utc?: string;
+}
+
 export interface BuildInfo {
   service: string;
   sha: string;
@@ -460,13 +494,8 @@ export interface OverviewPayload {
     positions?: Record<string, unknown>;
     risk_telemetry?: Record<string, unknown>;
   } | null;
-  circuit_breaker?: {
-    tripped: boolean;
-    severity: "ok" | "degraded" | "halted" | string;
-    manual_ack_required?: boolean;
-    reasons?: Array<{ source?: string; code?: string; detail?: string }>;
-    evaluated_at_utc?: string;
-  } | null;
+  circuit_breaker?: CircuitBreakerState | null;
+  reconciliation?: ReconciliationSummary | null;
   portfolio_netting?: {
     gross_order_notional_usd: number;
     net_order_notional_usd: number;
