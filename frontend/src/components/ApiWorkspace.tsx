@@ -290,6 +290,10 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+function escapeMarkdownTableCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
 export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string | null): string {
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const tok = token?.trim() || "<YOUR_READ_ONLY_TOKEN>";
@@ -359,9 +363,11 @@ export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string
             : isRu
               ? "Публичный (Read-Only)"
               : "Public (Read-Only)";
-    const desc = isRu ? ep.summaryRu : ep.summaryEn;
-    const params = ep.params ? `\`${ep.params}\`` : "—";
-    lines.push(`| \`${ep.method}\` | \`${ep.path}\` | ${authLabel} | ${params} | ${desc} |`);
+    const desc = escapeMarkdownTableCell(isRu ? ep.summaryRu : ep.summaryEn);
+    const params = ep.params ? `\`${escapeMarkdownTableCell(ep.params)}\`` : "—";
+    lines.push(
+      `| \`${escapeMarkdownTableCell(ep.method)}\` | \`${escapeMarkdownTableCell(ep.path)}\` | ${escapeMarkdownTableCell(authLabel)} | ${params} | ${desc} |`,
+    );
   }
 
   lines.push(

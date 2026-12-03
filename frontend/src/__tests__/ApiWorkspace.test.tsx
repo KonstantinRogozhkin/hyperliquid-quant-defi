@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiWorkspace } from "../components/ApiWorkspace";
+import { API_ENDPOINTS, ApiWorkspace, buildApiDocsMarkdown } from "../components/ApiWorkspace";
 import { LangProvider } from "../i18n";
 
 describe("ApiWorkspace", () => {
@@ -145,5 +145,35 @@ describe("ApiWorkspace", () => {
     const previewEl = screen.getByTestId("api-docs-markdown-preview");
     expect(previewEl.textContent).not.toContain("hlro_testpayload.testsig");
     expect(previewEl.textContent).toContain("hlro_testpay...estsig");
+  });
+
+  it("escapes pipe separators in Markdown endpoint table cells so every row preserves 5 columns", () => {
+    for (const lang of ["en", "ru"] as const) {
+      const md = buildApiDocsMarkdown("https://hl.rogozhkin.com/", lang);
+      const tableRows = md
+        .split("\n")
+        .filter((line) => line.startsWith("| `GET` |") || line.startsWith("| `POST` |"));
+
+      expect(tableRows).toHaveLength(API_ENDPOINTS.length);
+
+      for (let i = 0; i < API_ENDPOINTS.length; i += 1) {
+        const ep = API_ENDPOINTS[i];
+        const row = tableRows[i];
+        // Split only on unescaped `|` separators so escaped `\|` stays inside its cell
+        const unescapedCells = row
+          .slice(1, -1)
+          .split(/(?<!\\)\|/)
+          .map((cell) => cell.trim());
+
+        expect(unescapedCells).toHaveLength(5);
+        expect(unescapedCells[1]).toBe(`\`${ep.path}\``);
+        expect(unescapedCells[4]).toBe(lang === "ru" ? ep.summaryRu : ep.summaryEn);
+        if (ep.params?.includes("|")) {
+          expect(unescapedCells[3]).toContain("\\|");
+        }
+      }
+
+      expect(md).toContain("`window=itd\\|7d\\|24h\\|since_deploy, epoch_id=...`");
+    }
   });
 });
