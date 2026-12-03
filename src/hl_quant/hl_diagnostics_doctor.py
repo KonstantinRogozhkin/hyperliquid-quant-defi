@@ -544,10 +544,16 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             inf_us.append(_f(csum.get("tkan_inference_p99_us")))
         wu = _opt_f(csum.get("tkan_warmup_pct"))
         if wu is None and tkan_st is not None:
-            n_upd = _opt_f(tkan_st.get("n_updates") or tkan_st.get("samples_seen") or tkan_st.get("obs_count"))
-            min_wu = _opt_f(tkan_st.get("warmup_samples") or tkan_st.get("min_samples")) or 20.0
-            if n_upd is not None and min_wu > 0.0:
-                wu = min(100.0, max(0.0, (n_upd / min_wu) * 100.0))
+            mon = tkan_st.get("monitor") if isinstance(tkan_st.get("monitor"), dict) else None
+            if mon is not None:
+                pairs_list = mon.get("pairs") if isinstance(mon.get("pairs"), list) else []
+                min_wu = max(1.0, float(_opt_f(mon.get("min_samples")) or 20.0))
+                wu = min(100.0, max(0.0, (len(pairs_list) / min_wu) * 100.0))
+            else:
+                n_upd = _opt_f(tkan_st.get("n_updates") or tkan_st.get("samples_seen") or tkan_st.get("obs_count"))
+                min_wu = _opt_f(tkan_st.get("warmup_samples") or tkan_st.get("min_samples")) or 20.0
+                if n_upd is not None and min_wu > 0.0:
+                    wu = min(100.0, max(0.0, (n_upd / min_wu) * 100.0))
         if wu is not None:
             warmups.append(wu)
 

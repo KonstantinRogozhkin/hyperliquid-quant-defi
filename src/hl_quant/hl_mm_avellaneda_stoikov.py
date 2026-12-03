@@ -5425,14 +5425,12 @@ def run_mm_paper_queue_tick(
                 tkan_map[str(tm_coin)] = fc_obj
 
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
-    prev_summaries: dict[str, dict[str, Any]] = {
-        k: dict(v) for k, v in summaries.items() if isinstance(v, dict)
-    }
     prev_obs_ms = int(prev_doc.get("observed_at_ms") or 0)
     horizon_s = max(5.0, float(params.horizon_sec))
     own_client = client is None and snapshots is None
     http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
     tick_pnl_total = 0.0
+    tick_fill_samples: list[tuple[str, int, float, float]] = []
     try:
         if coins is not None:
             eff_coins = tuple(coins)
@@ -5822,8 +5820,18 @@ def run_mm_paper_queue_tick(
             )
             tkan_warmup_pct_c: float | None = None
             if isinstance(tkan_state_out, dict):
-                n_obs = float(tkan_state_out.get("n_updates") or tkan_state_out.get("obs_count") or 0.0)
-                tkan_warmup_pct_c = round(min(100.0, max(0.0, (n_obs / 20.0) * 100.0)), 1)
+                mon = tkan_state_out.get("monitor") if isinstance(tkan_state_out.get("monitor"), dict) else None
+                if mon is not None:
+                    pairs_list = mon.get("pairs") if isinstance(mon.get("pairs"), list) else []
+                    min_req = max(1, int(mon.get("min_samples") or 20))
+                    tkan_warmup_pct_c = round(min(100.0, max(0.0, (len(pairs_list) / float(min_req)) * 100.0)), 1)
+                elif tkan_state_out.get("n_updates") is not None or tkan_state_out.get("obs_count") is not None:
+                    n_obs = float(tkan_state_out.get("n_updates") or tkan_state_out.get("obs_count") or 0.0)
+                    min_req_f = max(1.0, float(tkan_state_out.get("min_samples") or 20.0))
+                    tkan_warmup_pct_c = round(min(100.0, max(0.0, (n_obs / min_req_f) * 100.0)), 1)
+
+            if fills_delta > 0:
+                tick_fill_samples.append((coin, int(fills_delta), float(realized_markout_bps), float(mk_30s)))
 
             summaries[coin] = {
                 "coin": coin,
@@ -5917,19 +5925,13 @@ def run_mm_paper_queue_tick(
             "vw_markout_30s_bps": round(((p30 * prev_n) + (mk30 * n_new)) / max(tot_n, 1), 3),
         }
 
-    for coin_k, csum in summaries.items():
-        if not isinstance(csum, dict):
-            continue
-        prev_c = prev_summaries.get(coin_k) if isinstance(prev_summaries.get(coin_k), dict) else {}
-        d_fills = max(0, int(csum.get("fills_count") or 0) - int(prev_c.get("fills_count") or 0))
+    for coin_k, d_fills, tick_mk5, tick_mk30 in tick_fill_samples:
         if d_fills > 0:
-            c_mk5 = float(csum.get("vw_markout_5s_bps") or 0.0)
-            c_mk30 = float(csum.get("vw_markout_30s_bps") or 0.0)
-            _upd_tox_bucket(tox_by_session, session_bucket, c_mk5, c_mk30, d_fills)
+            _upd_tox_bucket(tox_by_session, session_bucket, tick_mk5, tick_mk30, d_fills)
             c_cal = cal_map.get(coin_k) if isinstance(cal_map.get(coin_k), dict) else {}
             sig_tau = float(c_cal.get("empirical_sigma_tau_bps") or params.default_sigma_bps)
             vol_key = "high_vol" if sig_tau >= 20.0 else ("normal_vol" if sig_tau >= 8.0 else "low_vol")
-            _upd_tox_bucket(tox_by_vol, vol_key, c_mk5, c_mk30, d_fills)
+            _upd_tox_bucket(tox_by_vol, vol_key, tick_mk5, tick_mk30, d_fills)
 
     base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
     tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))

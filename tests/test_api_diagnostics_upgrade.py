@@ -842,3 +842,160 @@ def test_producer_epoch_stamping_and_openapi_schemas(tmp_path: Path, monkeypatch
     assert "MmDiagnosticsResponse" in schemas
 
 
+def test_pr102_codex_review_regressions(tmp_path: Path) -> None:
+    """Regression coverage for all 6 PR #102 Codex review findings."""
+    from hl_quant.hl_autopilot import AutopilotConfig, run_autopilot_tick
+    from hl_quant.hl_counterfactual import evaluate_counterfactuals
+    from hl_quant.hl_mm_avellaneda_stoikov import ASParams, run_mm_paper_queue_tick
+    from hl_quant.hl_telemetry_diagnostics import (
+        build_gates_diagnostics_payload,
+        record_gate_pass,
+        record_gate_rejection,
+    )
+
+    t0 = 1_796_000_000_000
+    t_4h = t0 + 4 * 3_600_000
+    t_24h = t0 + 24 * 3_600_000
+
+    # 1. Counterfactual preserves original CEXxDEX direction: funding flips against short_hl -> NEGATIVE foregone earnings
+    _write_json(tmp_path / "hl_cex_dex_paper" / "state.json", {"equity_usd": 50_000.0, "positions": {}})
+    pd.DataFrame(
+        [
+            {"action": "OPEN", "ts_ms": t0 - 3_600_000, "coin": "ETH", "cex_venue": "okx", "direction": "Long OKX / Short HL", "short_hl": True, "notional_usd": 10_000.0, "spread_apr_pct": 30.0, "cost_usd": 4.0},
+            {"action": "CLOSE", "ts_ms": t0, "coin": "ETH", "cex_venue": "okx", "direction": "Long OKX / Short HL", "short_hl": True, "notional_usd": 10_000.0, "hours_held": 1.0, "spread_apr_pct": 10.0, "cost_usd": 4.0, "round_trip_cost_usd": 8.0, "net_pnl_usd": -2.0},
+        ]
+    ).to_parquet(tmp_path / "hl_cex_dex_paper" / "trades.parquet", index=False)
+    # After exit, funding flips strongly AGAINST original short_hl (now short_hl=False with 200% abs spread -> -200% for original leg!)
+    _write_json(
+        tmp_path / "hl_cex_dex_paper" / "snapshot.json",
+        {
+            "observed_at_ms": t0 + 2 * 3_600_000,
+            "candidates": [{"coin": "ETH", "cex_venue": "okx", "short_hl": False, "spread_apr_pct": 200.0}],
+        },
+    )
+    evaluate_counterfactuals(tmp_path, now_ms=t_4h + 60_000)
+    app = create_app(data_root=tmp_path, build_sha="rev102")
+    client = TestClient(app)
+    tr_cx = next(t for t in client.get("/api/v1/trades?status=closed&strategy=cex_dex_paper").json()["trades"])
+    assert tr_cx["post_exit_counterfactual"]["would_have_earned_4h_usd"] < 0.0
+
+    # 2. Durable pending_gates survives >100 source ring evictions before 24h maturity
+    sp_state: dict = {"equity_usd": 50_000.0, "positions": {}}
+    record_gate_rejection(sp_state, ts_ms=t0, symbol="SOL", venue="", apr_pct=90.0, reason="l2_slippage")
+    _write_json(tmp_path / "hl_spot_perp_paper" / "state.json", sp_state)
+    # First run at t0 + 1h ingests SOL into pending_gates
+    ev1 = evaluate_counterfactuals(tmp_path, now_ms=t0 + 3_600_000)
+    assert ev1["pending_gates_count"] >= 1
+    # Now rotate recent_gate_rejections 150 times so SOL disappears from state.json ring
+    for i in range(150):
+        record_gate_rejection(sp_state, ts_ms=t0 + 2 * 3_600_000 + i * 1000, symbol=f"NOISE{i}", venue="", apr_pct=10.0, reason="ewma_gate")
+    _write_json(tmp_path / "hl_spot_perp_paper" / "state.json", sp_state)
+    _write_json(
+        tmp_path / "hl_spot_perp_paper" / "snapshot.json",
+        {"observed_at_ms": t0 + 12 * 3_600_000, "opportunities": [{"base_symbol": "SOL", "funding_apr_pct": 73.0}]},
+    )
+    ev2 = evaluate_counterfactuals(tmp_path, now_ms=t_24h + 60_000)
+    assert ev2["rejected_gates_count"] >= 1
+    gates_p = build_gates_diagnostics_payload(tmp_path, window="24h")
+    assert gates_p["rejected_counterfactual_24h"]["evaluated_count"] >= 1
+    assert any(it["symbol"] == "SOL" and it["shadow_net_pnl_24h_bps"] == 12.0 for it in gates_p["rejected_counterfactual_24h"]["items"])
+
+    # 3. Untruncated hourly buckets report exact 10 / 1010 = 0.99% (not 10/110 = 9.09%), and legacy truncated ring returns None
+    for i in range(849):
+        record_gate_rejection(sp_state, ts_ms=t_24h - 3_600_000 + i * 10, symbol="BTC", reason="ewma_gate")
+    for i in range(10):
+        record_gate_pass(sp_state, ts_ms=t_24h - 1_800_000 + i * 10, symbol="BTC")
+    _write_json(tmp_path / "hl_spot_perp_paper" / "state.json", sp_state)
+    g_exact = build_gates_diagnostics_payload(tmp_path, window="24h")
+    assert g_exact["by_strategy"]["spot_perp_paper"]["rejected"] == 1000
+    assert g_exact["by_strategy"]["spot_perp_paper"]["passed"] == 10
+    assert g_exact["by_strategy"]["spot_perp_paper"]["pass_rate_pct"] == 0.99
+
+    # Legacy truncated ring (no gate_hourly_buckets, no signals_passed_count, 100 items newer than cutoff_ms) -> pass_rate_pct None
+    _write_json(
+        tmp_path / "hl_cross_dex_paper" / "state.json",
+        {
+            "equity_usd": 50_000.0,
+            "last_tick_ms": t_24h,
+            "positions": {},
+            "gate_rejections": {"ewma_gate": 1000},
+            "recent_gate_rejections": [
+                {"ts_ms": t_24h - 600_000 + i * 1000, "symbol": "ETH", "reason": "ewma_gate", "apr_pct": 15.0}
+                for i in range(100)
+            ],
+        },
+    )
+    g_trunc = build_gates_diagnostics_payload(tmp_path, window="24h")
+    assert g_trunc["by_strategy"]["cross_dex_paper"]["pass_rate_pct"] is None
+    assert g_trunc["by_strategy"]["cross_dex_paper"]["pass_rate_scope"] == "truncated_ring"
+
+    # 4 & 5. MM incremental toxicity buckets (no lifetime contamination) + OnlineTKANEngine monitor.pairs warmup
+    mm_dir = tmp_path / "hl_mm_paper_queue"
+    mm_dir.mkdir(parents=True, exist_ok=True)
+    # Seed 100 historical fills averaging +10 bps in asia session + fully warmed monitor (20 pairs / 20 min_samples)
+    _write_json(
+        mm_dir / "summary.json",
+        {
+            "observed_at_ms": t0,
+            "starting_capital_usd": 10_000.0,
+            "toxicity_by_session": {"asia": {"fills": 100, "vw_markout_5s_bps": 10.0, "vw_markout_30s_bps": 9.0}},
+            "summaries": {
+                "ETH": {
+                    "coin": "ETH",
+                    "fills_count": 100,
+                    "vw_markout_5s_bps": 10.0,
+                    "vw_markout_30s_bps": 9.0,
+                    "last_mid_px": 2000.0,
+                    "observed_at_ms": t0,
+                    "tkan_state": {
+                        "horizon_ms": 5000,
+                        "monitor": {"min_samples": 20, "pairs": [[0.5, 0.5]] * 20},
+                    },
+                }
+            },
+        },
+    )
+    # Tick during US open (15:00 UTC) with adverse price jump -> new us_open bucket must NOT be contaminated with +10 bps from asia
+    us_open_ms = int(datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc).timestamp() * 1000.0)
+    run_mm_paper_queue_tick(
+        tmp_path,
+        coins=("ETH",),
+        params=ASParams(horizon_sec=30.0, min_book_spread_bps=0.0, max_book_spread_bps=200.0, vol_halt_sigma_bps=500.0),
+        snapshots={
+            "ETH": (
+                [(2010.0, 10.0)],
+                [(2012.0, 10.0)],
+            )
+        },
+        now_ms=us_open_ms,
+    )
+    mm_diag = client.get("/api/v1/mm/diagnostics").json()
+    assert mm_diag["tkan_health"]["warmup_progress_pct"] == 100.0
+    us_bucket = mm_diag["fill_toxicity_matrix"]["by_session"].get("us_open")
+    if us_bucket:
+        assert us_bucket["vw_markout_5s_bps"] < 5.0
+
+    # 6. Autopilot retains last_target_weights baseline across deferred ticks until rebalance executes
+    ap_root = tmp_path / "ap_deferred"
+    ap_cfg = AutopilotConfig(min_rebalance_interval_hours=24.0, rebalance_deadband_pct=3.0, max_rebalance_payback_days=0.0, min_rebalance_gain_to_cost_ratio=0.0)
+    offline_closes = {"BTC": [90_000.0] * 40, "ETH": [3_000.0] * 40, "SOL": [150.0] * 40, "HYPE": [25.0] * 40}
+    # Tick 1: initial bootstrap
+    run_autopilot_tick(data_root=ap_root, cfg=ap_cfg, now_ms=t0, daily_closes=offline_closes)
+    # Tick 2: trigger first non-initial rebalance so cooldown starts
+    _write_json(ap_root / "hl_spot_perp_paper" / "state.json", {"equity_usd": 100_000.0, "blended_portfolio_apr_pct": 45.0, "positions": {"ETH": {"notional_usd": 50_000.0}}})
+    r2 = run_autopilot_tick(data_root=ap_root, cfg=ap_cfg, now_ms=t0 + 2 * 3_600_000, daily_closes=offline_closes)
+    assert r2["state"]["rebalances_count"] == 1
+    baseline_targets = dict(r2["state"]["last_target_weights"])
+    # Tick 3 (inside 24h cooldown): shift targets via new active sleeve; rebalance deferred -> last_target_weights stays anchored!
+    _write_json(ap_root / "hl_cross_dex_paper" / "state.json", {"equity_usd": 100_000.0, "blended_portfolio_apr_pct": 60.0, "positions": {"SOL": {"leg_notional_usd": 40_000.0, "live_spread_apr_pct": 60.0}}})
+    r3 = run_autopilot_tick(data_root=ap_root, cfg=ap_cfg, now_ms=t0 + 4 * 3_600_000, daily_closes=offline_closes)
+    assert r3["state"]["rebalances_count"] == 1
+    assert r3["state"]["last_target_weights"] == baseline_targets
+    # Tick 4 (after 24h cooldown): deferred rebalance executes -> optimizer_target_jump_pct > 0 (not wiped to 0!)
+    r4 = run_autopilot_tick(data_root=ap_root, cfg=ap_cfg, now_ms=t0 + 27 * 3_600_000, daily_closes=offline_closes)
+    assert r4["state"]["rebalances_count"] == 2
+    rebal_df = pd.read_parquet(ap_root / "hl_autopilot" / "rebalances.parquet")
+    assert float(rebal_df.iloc[-1]["optimizer_target_jump_pct"]) > 0.0
+
+
+

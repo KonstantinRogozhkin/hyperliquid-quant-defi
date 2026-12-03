@@ -3089,7 +3089,8 @@ def run_autopilot_tick(
         prev_post_rebal_snap = (
             state.get("last_post_rebal_weights") if isinstance(state.get("last_post_rebal_weights"), dict) else None
         )
-        state["last_post_rebal_weights"] = dict(actual_weights)
+        state["last_target_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
+        state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         if not is_initial:
             state["rebalances_count"] = _int_safe(state.get("rebalances_count"), 0) + 1
             state["last_rebalance_ms"] = ts_ms
@@ -3639,7 +3640,10 @@ def run_autopilot_tick(
 
     state["build_sha"] = current_build_sha()
     state["config_hash"] = compute_config_hash(cfg)
-    state["last_target_weights"] = {k: round(float(v), 6) for k, v in target_weights.items()}
+    # Retain last_target_weights baseline across deferred ticks until a rebalance executes;
+    # only initialize once for legacy states that lack the baseline.
+    if not isinstance(state.get("last_target_weights"), dict):
+        state["last_target_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
     if not isinstance(state.get("last_post_rebal_weights"), dict):
         state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
 

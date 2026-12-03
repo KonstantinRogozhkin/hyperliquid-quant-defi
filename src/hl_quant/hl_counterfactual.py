@@ -1,13 +1,13 @@
 """Post-Exit Trade & Rejected-Signal Counterfactual Evaluator (4h / 24h Markouts).
 
 Pure-local, zero-HTTP evaluator running from persisted worker snapshots and trade logs:
-1. Harvests current live spread/funding APR observations from persisted strategy snapshots
-   into a bounded 72h rolling store (``hl_counterfactual/rate_observations.json``).
+1. Harvests signed, direction-preserving spread/funding APR observations from persisted
+   strategy snapshots into a bounded 72h rolling store (``hl_counterfactual/rate_observations.json``).
 2. Scores closed paper trades at +4h and +24h after exit (``would_have_earned_4h_usd``,
-   ``would_have_earned_24h_usd``) from real post-exit market observations only.
-3. Scores top rejected gate signals at +24h after rejection (``shadow_net_pnl_24h_bps``)
-   subtracting conservative round-trip execution cost so ``/api/v1/diagnostics/gates``
-   can report ``false_rejection_rate_pct`` and ``saved_loss_bps``.
+   ``would_have_earned_24h_usd``) strictly along the closed trade's original leg direction.
+3. Persists top rejected gate signals into a durable ``pending_gates`` queue on first observation
+   (so signals survive 100-item source-ring rotation) and scores matured (+24h) entries
+   (``shadow_net_pnl_24h_bps``) for ``/api/v1/diagnostics/gates``.
 """
 
 from __future__ import annotations
@@ -30,6 +30,8 @@ from hl_quant.hl_telemetry_diagnostics import (
 FOUR_HOURS_MS = 4 * 3_600_000
 TWENTY_FOUR_HOURS_MS = 24 * 3_600_000
 MAX_OBSERVATION_AGE_MS = 72 * 3_600_000
+
+_BIDIRECTIONAL_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper", "hip3_paper", "boros_paper"})
 
 _DEFAULT_SHADOW_RT_COST_BPS: dict[str, float] = {
     "spot_perp_paper": 8.0,
@@ -79,11 +81,13 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _obs_key(strategy_id: str, symbol: str, venue: str = "") -> str:
+def _obs_key(strategy_id: str, symbol: str, venue: str = "", *, dir_tag: str = "") -> str:
     s_norm = canonical_strategy_id(strategy_id)
     sym_u = str(symbol or "").strip().upper()
     ven_l = str(venue or "").strip().lower()
-    return f"{s_norm}|{sym_u}|{ven_l}" if ven_l else f"{s_norm}|{sym_u}"
+    dir_l = str(dir_tag or "").strip().lower()
+    base = f"{s_norm}|{sym_u}|{ven_l}" if ven_l else f"{s_norm}|{sym_u}"
+    return f"{base}|dir:{dir_l}" if dir_l else base
 
 
 def _snapshot_ts_ms(doc: dict[str, Any], path: Path) -> int:
@@ -100,11 +104,40 @@ def _snapshot_ts_ms(doc: dict[str, Any], path: Path) -> int:
         return 0
 
 
+def _infer_short_hl(rec: dict[str, Any]) -> bool | None:
+    raw = rec.get("short_hl")
+    if isinstance(raw, bool):
+        return raw
+    d_str = str(rec.get("direction") or rec.get("detail") or "").strip().lower()
+    if "short hl" in d_str or "short_hl" in d_str:
+        return True
+    if "long hl" in d_str or "long_hl" in d_str:
+        return False
+    return None
+
+
+def _emit_short_hl_pair_rates(
+    out: list[tuple[str, int, float]],
+    *,
+    strategy_id: str,
+    sym: str,
+    ven: str,
+    ts: int,
+    signed_short_hl_apr: float,
+) -> None:
+    """Emit signed directional rates for both ``short_hl`` and ``long_hl`` orientations."""
+    for d_tag, val in (("short_hl", signed_short_hl_apr), ("long_hl", -signed_short_hl_apr)):
+        if ven:
+            out.append((_obs_key(strategy_id, sym, ven, dir_tag=d_tag), ts, val))
+            out.append((_obs_key(strategy_id, f"{sym}@{ven}", dir_tag=d_tag), ts, val))
+        out.append((_obs_key(strategy_id, sym, dir_tag=d_tag), ts, val))
+
+
 def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[str, int, float]]:
-    """Collect current observed spread/funding APRs from persisted snapshots on disk."""
+    """Collect signed, direction-preserving spread/funding APRs from persisted snapshots on disk."""
     out: list[tuple[str, int, float]] = []
 
-    # 1. Spot+Perp snapshot
+    # 1. Spot+Perp snapshot (funding_apr_pct is inherently signed for long spot / short perp)
     sp_path = data_root / "hl_spot_perp_paper" / "snapshot.json"
     if not sp_path.is_file():
         sp_path = data_root / "hl_spot_perp_arb" / "snapshot.json"
@@ -117,26 +150,67 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
             sym = _clean_str(opp.get("base_symbol"), opp.get("symbol"), opp.get("coin"))
             apr = _opt_f(opp.get("funding_apr_pct") or opp.get("live_funding_apr_pct"))
             if sym and apr is not None and ts >= min_keep_ms:
+                out.append((_obs_key("spot_perp_paper", sym, dir_tag="short_perp"), ts, apr))
                 out.append((_obs_key("spot_perp_paper", sym), ts, apr))
 
-    # 2. CEXxDEX snapshot
+    # 2. CEXxDEX snapshot (preserve signed short_hl vs long_hl spread; never credit free flips)
     cx_path = data_root / "hl_cex_dex_paper" / "snapshot.json"
     cx_snap = _read_json(cx_path)
     if isinstance(cx_snap, dict):
         ts = _snapshot_ts_ms(cx_snap, cx_path)
         for cand in cx_snap.get("candidates") or []:
-            if not isinstance(cand, dict):
+            if not isinstance(cand, dict) or ts < min_keep_ms:
                 continue
             sym = _clean_str(cand.get("coin"), cand.get("symbol"))
             ven = _clean_str(cand.get("cex_venue"), cand.get("venue"))
-            apr = _opt_f(cand.get("spread_apr_pct") or cand.get("gross_spread_apr_pct"))
-            if sym and apr is not None and ts >= min_keep_ms:
-                if ven:
-                    out.append((_obs_key("cex_dex_paper", sym, ven), ts, apr))
-                    out.append((_obs_key("cex_dex_paper", f"{sym}@{ven}"), ts, apr))
-                out.append((_obs_key("cex_dex_paper", sym), ts, apr))
+            if not sym:
+                continue
+            hl_apr = _opt_f(cand.get("hl_apr_pct") or cand.get("hl_funding_apr_pct"))
+            cex_apr = _opt_f(cand.get("cex_apr_pct") or cand.get("cex_funding_apr_pct"))
+            raw_spr = _opt_f(cand.get("spread_apr_pct") or cand.get("gross_spread_apr_pct"))
+            is_short_hl = _infer_short_hl(cand)
+            signed_short_hl: float | None = None
+            if hl_apr is not None and cex_apr is not None:
+                signed_short_hl = hl_apr - cex_apr
+            elif raw_spr is not None and is_short_hl is not None:
+                signed_short_hl = raw_spr if is_short_hl else -raw_spr
+            if signed_short_hl is not None:
+                _emit_short_hl_pair_rates(
+                    out,
+                    strategy_id="cex_dex_paper",
+                    sym=sym,
+                    ven=ven,
+                    ts=ts,
+                    signed_short_hl_apr=signed_short_hl,
+                )
 
     # 3. Cross-DEX snapshot (JSON or hl_cross_dex_v2/opportunities.parquet)
+    def _ingest_cross_dex_row(rec: dict[str, Any], ts: int) -> None:
+        if ts < min_keep_ms:
+            return
+        sym = _clean_str(rec.get("coin"), rec.get("symbol"))
+        ven = _clean_str(rec.get("other_dex"), rec.get("venue"))
+        if not sym:
+            return
+        hl_apr = _opt_f(rec.get("hl_funding_apr_pct") or rec.get("hl_apr_pct"))
+        oth_apr = _opt_f(rec.get("other_funding_apr_pct") or rec.get("other_apr_pct"))
+        raw_spr = _opt_f(rec.get("spread_apr_pct"))
+        is_short_hl = _infer_short_hl(rec)
+        signed_short_hl: float | None = None
+        if hl_apr is not None and oth_apr is not None:
+            signed_short_hl = hl_apr - oth_apr
+        elif raw_spr is not None and is_short_hl is not None:
+            signed_short_hl = raw_spr if is_short_hl else -raw_spr
+        if signed_short_hl is not None:
+            _emit_short_hl_pair_rates(
+                out,
+                strategy_id="cross_dex_paper",
+                sym=sym,
+                ven=ven,
+                ts=ts,
+                signed_short_hl_apr=signed_short_hl,
+            )
+
     cd_path = data_root / "hl_cross_dex_paper" / "snapshot.json"
     if not cd_path.is_file():
         cd_path = data_root / "hl_cross_dex" / "snapshot.json"
@@ -145,16 +219,8 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
         ts = _snapshot_ts_ms(cd_snap, cd_path)
         rows = cd_snap.get("opportunities") or cd_snap.get("all_opportunities") or cd_snap.get("candidates") or []
         for cand in rows:
-            if not isinstance(cand, dict):
-                continue
-            sym = _clean_str(cand.get("coin"), cand.get("symbol"))
-            ven = _clean_str(cand.get("other_dex"), cand.get("venue"))
-            apr = _opt_f(cand.get("spread_apr_pct"))
-            if sym and apr is not None and ts >= min_keep_ms:
-                if ven:
-                    out.append((_obs_key("cross_dex_paper", sym, ven), ts, apr))
-                    out.append((_obs_key("cross_dex_paper", f"{sym}@{ven}"), ts, apr))
-                out.append((_obs_key("cross_dex_paper", sym), ts, apr))
+            if isinstance(cand, dict):
+                _ingest_cross_dex_row(cand, ts)
     cd_pq = data_root / "hl_cross_dex_v2" / "opportunities.parquet"
     if cd_pq.is_file():
         try:
@@ -163,30 +229,30 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
             df_cd = pd.read_parquet(cd_pq)
             pq_ts = int(cd_pq.stat().st_mtime * 1000.0)
             for rec in df_cd.to_dict(orient="records"):
-                sym = _clean_str(rec.get("coin"), rec.get("symbol"))
-                ven = _clean_str(rec.get("other_dex"), rec.get("venue"))
-                apr = _opt_f(rec.get("spread_apr_pct"))
                 r_ts = int(_f(rec.get("observed_at_ms") or rec.get("ts_ms"), pq_ts))
-                if sym and apr is not None and r_ts >= min_keep_ms:
-                    if ven:
-                        out.append((_obs_key("cross_dex_paper", sym, ven), r_ts, apr))
-                        out.append((_obs_key("cross_dex_paper", f"{sym}@{ven}"), r_ts, apr))
-                    out.append((_obs_key("cross_dex_paper", sym), r_ts, apr))
+                _ingest_cross_dex_row(rec, r_ts)
         except Exception:
             pass
 
-    # 4. HIP-3 snapshot & frontier history parquet
+    # 4. HIP-3 snapshot & frontier history parquet (keyed by signed short_symbol/long_symbol pair)
+    def _ingest_hip3_row(rec: dict[str, Any], ts: int) -> None:
+        if ts < min_keep_ms:
+            return
+        sym = _clean_str(rec.get("base_symbol"), rec.get("symbol"))
+        s_sym = _clean_str(rec.get("short_symbol")).upper()
+        l_sym = _clean_str(rec.get("long_symbol")).upper()
+        apr = _opt_f(rec.get("spread_apr_pct") or rec.get("gross_spread_apr_pct") or rec.get("apr_pct"))
+        if sym and s_sym and l_sym and apr is not None:
+            out.append((_obs_key("hip3_paper", sym, dir_tag=f"{s_sym}/{l_sym}"), ts, apr))
+            out.append((_obs_key("hip3_paper", sym, dir_tag=f"{l_sym}/{s_sym}"), ts, -apr))
+
     hip3_path = data_root / "hl_hip3_arb" / "snapshot.json"
     hip3_snap = _read_json(hip3_path)
     if isinstance(hip3_snap, dict):
         ts = _snapshot_ts_ms(hip3_snap, hip3_path)
         for opp in hip3_snap.get("cross_builder_opps") or []:
-            if not isinstance(opp, dict):
-                continue
-            sym = _clean_str(opp.get("base_symbol"), opp.get("symbol"))
-            apr = _opt_f(opp.get("spread_apr_pct") or opp.get("gross_spread_apr_pct"))
-            if sym and apr is not None and ts >= min_keep_ms:
-                out.append((_obs_key("hip3_paper", sym), ts, apr))
+            if isinstance(opp, dict):
+                _ingest_hip3_row(opp, ts)
     hip3_hist = data_root / "hl_frontier_history" / "hip3_history.parquet"
     if hip3_hist.is_file():
         try:
@@ -196,27 +262,79 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
             if not df_h.empty:
                 for rec in df_h.tail(400).to_dict(orient="records"):
                     r_ts = int(_f(rec.get("ts_ms") or rec.get("observed_at_ms")))
-                    sym = _clean_str(rec.get("base_symbol"), rec.get("symbol"))
-                    apr = _opt_f(rec.get("spread_apr_pct") or rec.get("apr_pct"))
-                    if r_ts >= min_keep_ms and sym and apr is not None:
-                        out.append((_obs_key("hip3_paper", sym), r_ts, apr))
+                    _ingest_hip3_row(rec, r_ts)
         except Exception:
             pass
 
-    # 5. Boros snapshot
+    # 5. Boros snapshot (fixed_minus_float_bid_pct is signed for short_yu; negated for long_yu)
     bo_path = data_root / "hl_boros" / "snapshot.json"
     bo_snap = _read_json(bo_path)
     if isinstance(bo_snap, dict):
         ts = _snapshot_ts_ms(bo_snap, bo_path)
         for mkt in bo_snap.get("markets") or []:
-            if not isinstance(mkt, dict):
+            if not isinstance(mkt, dict) or ts < min_keep_ms:
                 continue
             sym = _clean_str(mkt.get("symbol"), mkt.get("market_id"))
-            apr = _opt_f(mkt.get("fixed_minus_float_bid_pct") or mkt.get("best_bid_apr_pct") or mkt.get("mark_apr_pct"))
-            if sym and apr is not None and ts >= min_keep_ms:
-                out.append((_obs_key("boros_paper", sym), ts, apr))
+            signed_short_yu = _opt_f(mkt.get("fixed_minus_float_bid_pct"))
+            if sym and signed_short_yu is not None:
+                out.append((_obs_key("boros_paper", sym, dir_tag="short_yu"), ts, signed_short_yu))
+                out.append((_obs_key("boros_paper", sym, dir_tag="long_yu"), ts, -signed_short_yu))
 
     return out
+
+
+def _trade_direction_tag(strategy_id: str, tr: dict[str, Any]) -> str:
+    sid = canonical_strategy_id(strategy_id)
+    if sid == "spot_perp_paper":
+        return "short_perp"
+    if sid in {"cex_dex_paper", "cross_dex_paper"}:
+        is_short_hl = _infer_short_hl(tr)
+        if is_short_hl is True:
+            return "short_hl"
+        if is_short_hl is False:
+            return "long_hl"
+        return ""
+    if sid == "hip3_paper":
+        legs = tr.get("legs") if isinstance(tr.get("legs"), list) else []
+        if len(legs) >= 2 and legs[0] and legs[1]:
+            return f"{str(legs[0]).strip().upper()}/{str(legs[1]).strip().upper()}"
+        return ""
+    if sid == "boros_paper":
+        d_raw = str(tr.get("direction") or tr.get("side") or "").strip().lower()
+        if "short_yu" in d_raw:
+            return "short_yu"
+        if "long_yu" in d_raw:
+            return "long_yu"
+        legs = tr.get("legs") if isinstance(tr.get("legs"), list) else []
+        for lg in legs:
+            lg_l = str(lg or "").lower()
+            if ":short_yu" in lg_l:
+                return "short_yu"
+            if ":long_yu" in lg_l:
+                return "long_yu"
+        return ""
+    return ""
+
+
+def _gate_direction_tag(strategy_id: str, ev: dict[str, Any]) -> str:
+    sid = canonical_strategy_id(strategy_id)
+    if sid == "spot_perp_paper":
+        return "short_perp"
+    if sid in {"cex_dex_paper", "cross_dex_paper"}:
+        is_short_hl = _infer_short_hl(ev)
+        if is_short_hl is True:
+            return "short_hl"
+        if is_short_hl is False:
+            return "long_hl"
+        return ""
+    if sid == "boros_paper":
+        d_raw = str(ev.get("direction") or ev.get("side") or ev.get("detail") or "").strip().lower()
+        if "short_yu" in d_raw:
+            return "short_yu"
+        if "long_yu" in d_raw:
+            return "long_yu"
+        return ""
+    return ""
 
 
 def _avg_apr_in_window(
@@ -237,17 +355,36 @@ def _lookup_series(
     strategy_id: str,
     symbol: str,
     venue: str = "",
+    dir_tag: str = "",
 ) -> list[list[float]]:
+    sid = canonical_strategy_id(strategy_id)
+    if sid in _BIDIRECTIONAL_STRATEGIES and not dir_tag:
+        # Never credit unsigned abs() spread to a bidirectional strategy when direction is unknown
+        return []
+
     candidates: list[str] = []
-    if venue:
-        candidates.append(_obs_key(strategy_id, symbol, venue))
-    if "@" in symbol:
-        base_s, ven_s = symbol.split("@", 1)
-        candidates.append(_obs_key(strategy_id, symbol))
-        candidates.append(_obs_key(strategy_id, base_s, ven_s))
-        candidates.append(_obs_key(strategy_id, base_s))
-    else:
-        candidates.append(_obs_key(strategy_id, symbol))
+    if dir_tag:
+        if venue:
+            candidates.append(_obs_key(sid, symbol, venue, dir_tag=dir_tag))
+        if "@" in symbol:
+            base_s, ven_s = symbol.split("@", 1)
+            candidates.append(_obs_key(sid, symbol, dir_tag=dir_tag))
+            candidates.append(_obs_key(sid, base_s, ven_s, dir_tag=dir_tag))
+            candidates.append(_obs_key(sid, base_s, dir_tag=dir_tag))
+        else:
+            candidates.append(_obs_key(sid, symbol, dir_tag=dir_tag))
+
+    if sid not in _BIDIRECTIONAL_STRATEGIES:
+        if venue:
+            candidates.append(_obs_key(sid, symbol, venue))
+        if "@" in symbol:
+            base_s, ven_s = symbol.split("@", 1)
+            candidates.append(_obs_key(sid, symbol))
+            candidates.append(_obs_key(sid, base_s, ven_s))
+            candidates.append(_obs_key(sid, base_s))
+        else:
+            candidates.append(_obs_key(sid, symbol))
+
     for k in candidates:
         ser = obs_store.get(k)
         if isinstance(ser, list) and ser:
@@ -281,7 +418,7 @@ def evaluate_counterfactuals(
         if cleaned:
             obs_store[str(k)] = cleaned[-200:]
 
-    # Append fresh observations from persisted snapshots (dedup same timestamp)
+    # Append fresh signed observations from persisted snapshots (dedup same timestamp)
     for key, ts, apr in _harvest_current_rates(data_root, min_keep_ms=min_keep_ms):
         if ts < min_keep_ms:
             continue
@@ -297,12 +434,17 @@ def evaluate_counterfactuals(
             if len(ser) > 200:
                 del ser[: len(ser) - 200]
 
-    # Load previous evaluated entries so completed 4h/24h outcomes stay preserved
+    # Load previous evaluated entries and durable pending rejected-signal queue
     prev_latest = _read_json(latest_path) or {}
     post_exit_trades: dict[str, dict[str, Any]] = dict(prev_latest.get("post_exit_trades") or {})
     rejected_gates: dict[str, dict[str, Any]] = dict(prev_latest.get("rejected_gates") or {})
+    pending_gates: dict[str, dict[str, Any]] = {
+        str(k): dict(v)
+        for k, v in (prev_latest.get("pending_gates") or {}).items()
+        if isinstance(v, dict) and int(_f(v.get("ts_ms"))) >= min_keep_ms
+    }
 
-    # 1. Evaluate closed paper trades at +4h and +24h post-exit
+    # 1. Evaluate closed paper trades at +4h and +24h post-exit along original trade direction
     for strat in _STRATEGY_FOLDERS:
         closed_rows, _ = _extract_strategy_trades(data_root, strat)
         for tr in closed_rows:
@@ -312,9 +454,10 @@ def evaluate_counterfactuals(
             sid = canonical_strategy_id(tr.get("strategy_id") or strat)
             if closed_ms <= 0 or notional <= 0.0 or not pair or closed_ms < min_keep_ms:
                 continue
+            dir_tag = _trade_direction_tag(sid, tr)
             key = _trade_counterfactual_key(sid, pair, closed_ms)
             entry = dict(post_exit_trades.get(key) or {})
-            ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair)
+            ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair, dir_tag=dir_tag)
             if not ser:
                 continue
 
@@ -338,50 +481,84 @@ def evaluate_counterfactuals(
                     {
                         "strategy_id": sid,
                         "pair": pair,
+                        "direction": dir_tag or None,
                         "closed_at_ms": closed_ms,
                         "evaluated_at_ms": eff_now,
                     }
                 )
                 post_exit_trades[key] = entry
 
-    # 2. Evaluate top rejected gate signals at +24h post-rejection
+    # 2a. Persist newly observed top rejected signals into durable pending_gates before source ring rotates
     for strat, folder in _STRATEGY_FOLDERS.items():
         st = _read_json(data_root / folder / "state.json") or {}
         raw_rej = [e for e in (st.get("recent_gate_rejections") or []) if isinstance(e, dict)]
         raw_rej.sort(key=lambda e: (-_f(e.get("apr_pct")), -int(_f(e.get("ts_ms")))))
         sid = canonical_strategy_id(strat)
-        rt_cost_bps = _DEFAULT_SHADOW_RT_COST_BPS.get(sid, 10.0)
-        for ev in raw_rej[:10]:
+        for ev in raw_rej[:20]:
             ev_ts = int(_f(ev.get("ts_ms")))
             sym = _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair"))
             ven = _clean_str(ev.get("venue"))
             if ev_ts <= 0 or not sym or ev_ts < min_keep_ms:
                 continue
-            if eff_now < ev_ts + TWENTY_FOUR_HOURS_MS:
-                continue
             key = _gate_counterfactual_key(sid, sym, ven, ev_ts)
-            if isinstance(rejected_gates.get(key), dict) and rejected_gates[key].get("shadow_net_pnl_24h_bps") is not None:
+            if key in rejected_gates or key in pending_gates:
                 continue
-            ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven)
-            if not ser:
-                continue
-            avg_24h = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
-            if avg_24h is None:
-                continue
-            gross_24h_bps = (avg_24h * 100.0) / 365.0
-            shadow_net_bps = round(gross_24h_bps - rt_cost_bps, 2)
-            rejected_gates[key] = {
+            pending_gates[key] = {
                 "strategy_id": sid,
                 "symbol": sym,
                 "venue": ven,
+                "apr_pct": round(_f(ev.get("apr_pct")), 2),
+                "direction": _gate_direction_tag(sid, ev) or None,
                 "ts_ms": ev_ts,
-                "avg_apr_24h_pct": round(avg_24h, 2),
-                "modeled_rt_cost_bps": rt_cost_bps,
-                "shadow_net_pnl_24h_bps": shadow_net_bps,
-                "evaluated_at_ms": eff_now,
             }
 
-    # Bound stored dictionaries to recent entries
+    # 2b. Evaluate matured (+24h) pending rejected signals from durable queue
+    for key, pev in list(pending_gates.items()):
+        ev_ts = int(_f(pev.get("ts_ms")))
+        if ev_ts < min_keep_ms:
+            pending_gates.pop(key, None)
+            continue
+        if eff_now < ev_ts + TWENTY_FOUR_HOURS_MS:
+            continue
+        sid = str(pev.get("strategy_id") or "")
+        sym = str(pev.get("symbol") or "")
+        ven = str(pev.get("venue") or "")
+        dir_tag = str(pev.get("direction") or "")
+        rt_cost_bps = _DEFAULT_SHADOW_RT_COST_BPS.get(sid, 10.0)
+        ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven, dir_tag=dir_tag)
+        if not ser:
+            # Drop expired pending items that never acquired rate observations within 48h past maturity
+            if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
+                pending_gates.pop(key, None)
+            continue
+        avg_24h = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
+        if avg_24h is None:
+            if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
+                pending_gates.pop(key, None)
+            continue
+        gross_24h_bps = (avg_24h * 100.0) / 365.0
+        shadow_net_bps = round(gross_24h_bps - rt_cost_bps, 2)
+        rejected_gates[key] = {
+            "strategy_id": sid,
+            "symbol": sym,
+            "venue": ven,
+            "direction": dir_tag or None,
+            "ts_ms": ev_ts,
+            "avg_apr_24h_pct": round(avg_24h, 2),
+            "modeled_rt_cost_bps": rt_cost_bps,
+            "shadow_net_pnl_24h_bps": shadow_net_bps,
+            "evaluated_at_ms": eff_now,
+        }
+        pending_gates.pop(key, None)
+
+    # Bound stored dictionaries to recent / highest-APR entries
+    if len(pending_gates) > 200:
+        keep_p = sorted(
+            pending_gates.items(),
+            key=lambda kv: (_f((kv[1] or {}).get("apr_pct")), int(_f((kv[1] or {}).get("ts_ms")))),
+            reverse=True,
+        )[:200]
+        pending_gates = dict(keep_p)
     if len(post_exit_trades) > 200:
         keep_tr = sorted(
             post_exit_trades.items(),
@@ -411,8 +588,10 @@ def evaluate_counterfactuals(
         "observed_at_utc": obs_utc,
         "post_exit_trades_count": len(post_exit_trades),
         "rejected_gates_count": len(rejected_gates),
+        "pending_gates_count": len(pending_gates),
         "post_exit_trades": post_exit_trades,
         "rejected_gates": rejected_gates,
+        "pending_gates": pending_gates,
     }
     _write_json_atomic(latest_path, latest_payload)
     return latest_payload
