@@ -32,6 +32,7 @@ TWENTY_FOUR_HOURS_MS = 24 * 3_600_000
 MAX_OBSERVATION_AGE_MS = 72 * 3_600_000
 
 _BIDIRECTIONAL_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper", "hip3_paper", "boros_paper"})
+_VENUE_SCOPED_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper"})
 
 _DEFAULT_SHADOW_RT_COST_BPS: dict[str, float] = {
     "spot_perp_paper": 8.0,
@@ -133,19 +134,19 @@ def _emit_short_hl_pair_rates(
     ts: int,
     signed_short_hl_apr: float,
 ) -> None:
-    """Emit signed directional rates for both ``short_hl`` and ``long_hl`` orientations."""
+    """Emit venue-scoped signed directional rates for ``short_hl`` and ``long_hl`` orientations."""
+    if not ven:
+        return
     for d_tag, val in (("short_hl", signed_short_hl_apr), ("long_hl", -signed_short_hl_apr)):
-        if ven:
-            out.append((_obs_key(strategy_id, sym, ven, dir_tag=d_tag), ts, val))
-            out.append((_obs_key(strategy_id, f"{sym}@{ven}", dir_tag=d_tag), ts, val))
-        out.append((_obs_key(strategy_id, sym, dir_tag=d_tag), ts, val))
+        out.append((_obs_key(strategy_id, sym, ven, dir_tag=d_tag), ts, val))
+        out.append((_obs_key(strategy_id, f"{sym}@{ven}", dir_tag=d_tag), ts, val))
 
 
 def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[str, int, float]]:
     """Collect signed, direction-preserving spread/funding APRs from persisted snapshots on disk."""
     out: list[tuple[str, int, float]] = []
 
-    # 1. Spot+Perp snapshot (funding_apr_pct is inherently signed for long spot / short perp)
+    # 1. Spot+Perp snapshot: emit both forward (short_perp = +funding) and reverse (long_perp = -funding)
     sp_path = data_root / "hl_spot_perp_paper" / "snapshot.json"
     if not sp_path.is_file():
         sp_path = data_root / "hl_spot_perp_arb" / "snapshot.json"
@@ -159,6 +160,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
             apr = _first_opt_f(opp.get("funding_apr_pct"), opp.get("live_funding_apr_pct"))
             if sym and apr is not None and ts >= min_keep_ms:
                 out.append((_obs_key("spot_perp_paper", sym, dir_tag="short_perp"), ts, apr))
+                out.append((_obs_key("spot_perp_paper", sym, dir_tag="long_perp"), ts, -apr))
                 out.append((_obs_key("spot_perp_paper", sym), ts, apr))
 
     # 2. CEXxDEX snapshot (preserve signed short_hl vs long_hl spread; never credit free flips)
@@ -318,6 +320,9 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
 def _trade_direction_tag(strategy_id: str, tr: dict[str, Any]) -> str:
     sid = canonical_strategy_id(strategy_id)
     if sid == "spot_perp_paper":
+        d_raw = str(tr.get("direction") or "").strip().lower()
+        if "reverse" in d_raw or "long_perp" in d_raw:
+            return "long_perp"
         return "short_perp"
     if sid in {"cex_dex_paper", "cross_dex_paper"}:
         is_short_hl = _infer_short_hl(tr)
@@ -351,6 +356,9 @@ def _trade_direction_tag(strategy_id: str, tr: dict[str, Any]) -> str:
 def _gate_direction_tag(strategy_id: str, ev: dict[str, Any]) -> str:
     sid = canonical_strategy_id(strategy_id)
     if sid == "spot_perp_paper":
+        d_raw = str(ev.get("direction") or "").strip().lower()
+        if "reverse" in d_raw or "long_perp" in d_raw:
+            return "long_perp"
         return "short_perp"
     if sid in {"cex_dex_paper", "cross_dex_paper"}:
         is_short_hl = _infer_short_hl(ev)
@@ -406,27 +414,40 @@ def _lookup_series(
         return []
 
     candidates: list[str] = []
-    if dir_tag:
-        if venue:
-            candidates.append(_obs_key(sid, symbol, venue, dir_tag=dir_tag))
+    if sid in _VENUE_SCOPED_STRATEGIES:
         if "@" in symbol:
             base_s, ven_s = symbol.split("@", 1)
-            candidates.append(_obs_key(sid, symbol, dir_tag=dir_tag))
-            candidates.append(_obs_key(sid, base_s, ven_s, dir_tag=dir_tag))
-            candidates.append(_obs_key(sid, base_s, dir_tag=dir_tag))
+            eff_ven = venue or ven_s
         else:
-            candidates.append(_obs_key(sid, symbol, dir_tag=dir_tag))
+            base_s, eff_ven = symbol, venue
+        if not eff_ven:
+            # Never substitute another venue's funding spread when the original venue is missing
+            return []
+        candidates.append(_obs_key(sid, base_s, eff_ven, dir_tag=dir_tag))
+        candidates.append(_obs_key(sid, f"{base_s}@{eff_ven}", dir_tag=dir_tag))
+    else:
+        if dir_tag:
+            if venue:
+                candidates.append(_obs_key(sid, symbol, venue, dir_tag=dir_tag))
+            if "@" in symbol:
+                base_s, ven_s = symbol.split("@", 1)
+                candidates.append(_obs_key(sid, symbol, dir_tag=dir_tag))
+                candidates.append(_obs_key(sid, base_s, ven_s, dir_tag=dir_tag))
+                candidates.append(_obs_key(sid, base_s, dir_tag=dir_tag))
+            else:
+                candidates.append(_obs_key(sid, symbol, dir_tag=dir_tag))
 
-    if sid not in _BIDIRECTIONAL_STRATEGIES:
-        if venue:
-            candidates.append(_obs_key(sid, symbol, venue))
-        if "@" in symbol:
-            base_s, ven_s = symbol.split("@", 1)
-            candidates.append(_obs_key(sid, symbol))
-            candidates.append(_obs_key(sid, base_s, ven_s))
-            candidates.append(_obs_key(sid, base_s))
-        else:
-            candidates.append(_obs_key(sid, symbol))
+        # Only allow untagged fallback for non-bidirectional forward series (never reverse long_perp!)
+        if sid not in _BIDIRECTIONAL_STRATEGIES and dir_tag != "long_perp":
+            if venue:
+                candidates.append(_obs_key(sid, symbol, venue))
+            if "@" in symbol:
+                base_s, ven_s = symbol.split("@", 1)
+                candidates.append(_obs_key(sid, symbol))
+                candidates.append(_obs_key(sid, base_s, ven_s))
+                candidates.append(_obs_key(sid, base_s))
+            else:
+                candidates.append(_obs_key(sid, symbol))
 
     for k in candidates:
         ser = obs_store.get(k)
@@ -503,6 +524,7 @@ def evaluate_counterfactuals(
 
             boros_locked_fixed: float | None = None
             boros_side_sign = 1.0
+            borrow_drag_apr = 0.0
             accr_4h_hours = 4.0
             accr_24h_hours = 24.0
             if sid == "boros_paper":
@@ -525,6 +547,8 @@ def evaluate_counterfactuals(
                 if not ser:
                     ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair, dir_tag="floating_apr")
             else:
+                if sid == "spot_perp_paper" and dir_tag == "long_perp":
+                    borrow_drag_apr = max(0.0, _f(tr.get("borrow_apr_pct"), 0.0))
                 ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair, dir_tag=dir_tag)
             if not ser:
                 continue
@@ -536,7 +560,7 @@ def evaluate_counterfactuals(
                     eff_4h_apr = (
                         boros_side_sign * (avg_4h - boros_locked_fixed)
                         if boros_locked_fixed is not None
-                        else avg_4h
+                        else (avg_4h - borrow_drag_apr)
                     )
                     entry["would_have_earned_4h_usd"] = round(
                         notional * (eff_4h_apr / 100.0) * (accr_4h_hours / 8760.0), 4
@@ -550,7 +574,7 @@ def evaluate_counterfactuals(
                     eff_24h_apr = (
                         boros_side_sign * (avg_24h - boros_locked_fixed)
                         if boros_locked_fixed is not None
-                        else avg_24h
+                        else (avg_24h - borrow_drag_apr)
                     )
                     entry["would_have_earned_24h_usd"] = round(
                         notional * (eff_24h_apr / 100.0) * (accr_24h_hours / 8760.0), 4
@@ -565,6 +589,7 @@ def evaluate_counterfactuals(
                         "pair": pair,
                         "direction": dir_tag or None,
                         **({"entry_fixed_apr_pct": round(boros_locked_fixed, 4)} if boros_locked_fixed is not None else {}),
+                        **({"borrow_apr_pct": round(borrow_drag_apr, 4)} if borrow_drag_apr > 0.0 else {}),
                         "closed_at_ms": closed_ms,
                         "evaluated_at_ms": eff_now,
                     }
@@ -585,11 +610,14 @@ def evaluate_counterfactuals(
                 continue
             key = _gate_counterfactual_key(sid, sym, ven, ev_ts)
             ev_dir = _gate_direction_tag(sid, ev) or None
+            ev_borrow = _opt_f(ev.get("borrow_apr_pct"))
             if key in rejected_gates:
                 continue
             if key in pending_gates:
                 if not pending_gates[key].get("direction") and ev_dir:
                     pending_gates[key]["direction"] = ev_dir
+                if pending_gates[key].get("borrow_apr_pct") is None and ev_borrow is not None:
+                    pending_gates[key]["borrow_apr_pct"] = round(max(0.0, ev_borrow), 4)
                 continue
             pending_gates[key] = {
                 "strategy_id": sid,
@@ -597,6 +625,7 @@ def evaluate_counterfactuals(
                 "venue": ven,
                 "apr_pct": round(_f(ev.get("apr_pct")), 2),
                 "direction": ev_dir,
+                **({"borrow_apr_pct": round(max(0.0, ev_borrow), 4)} if ev_borrow is not None else {}),
                 "ts_ms": ev_ts,
             }
 
@@ -624,7 +653,9 @@ def evaluate_counterfactuals(
             if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
                 pending_gates.pop(key, None)
             continue
-        gross_24h_bps = (avg_24h * 100.0) / 365.0
+        gate_borrow_drag = max(0.0, _f(pev.get("borrow_apr_pct"), 0.0)) if (sid == "spot_perp_paper" and dir_tag == "long_perp") else 0.0
+        eff_gate_apr = avg_24h - gate_borrow_drag
+        gross_24h_bps = (eff_gate_apr * 100.0) / 365.0
         shadow_net_bps = round(gross_24h_bps - rt_cost_bps, 2)
         rejected_gates[key] = {
             "strategy_id": sid,
@@ -632,7 +663,7 @@ def evaluate_counterfactuals(
             "venue": ven,
             "direction": dir_tag or None,
             "ts_ms": ev_ts,
-            "avg_apr_24h_pct": round(avg_24h, 2),
+            "avg_apr_24h_pct": round(eff_gate_apr, 2),
             "modeled_rt_cost_bps": rt_cost_bps,
             "shadow_net_pnl_24h_bps": shadow_net_bps,
             "evaluated_at_ms": eff_now,

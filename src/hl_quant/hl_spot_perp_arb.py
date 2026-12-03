@@ -2801,6 +2801,8 @@ def run_spot_perp_paper_tick(
                             "action": "CLOSE",
                             "base_symbol": base,
                             "spot_pair": pos["spot_pair"],
+                            "direction": str(pos.get("direction") or "forward"),
+                            "borrow_apr_pct": round(_f(pos.get("borrow_apr_pct"), 0.0), 4),
                             "notional_usd": round(notional, 2),
                             "funding_apr_pct": opp.funding_apr_pct if opp else 0.0,
                             "cost_usd": round(exit_cost, 4),
@@ -3003,15 +3005,17 @@ def run_spot_perp_paper_tick(
                             apr_pct=opp.net_deposit_apr_pct,
                             reason="l2_slip",
                             detail=detail_r,
+                            direction=opp.direction,
+                            borrow_apr_pct=opp.borrow_apr_pct,
                         )
                     continue
                 if opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
                     continue
                 if opp.base_symbol.strip().upper() in sp_blacklist:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="other", detail="blacklisted_coin")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="other", detail="blacklisted_coin", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                     continue
                 if streak_count(clean_streaks.get(opp.base_symbol)) < cfg.min_clean_streak:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="persistence", detail=f"streak={streak_count(clean_streaks.get(opp.base_symbol))}")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="persistence", detail=f"streak={streak_count(clean_streaks.get(opp.base_symbol))}", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                     continue
 
                 # F10: Per-coin pre-settlement (< 45m before :00) 4-6h EWMA confirmation filter
@@ -3045,6 +3049,8 @@ def run_spot_perp_paper_tick(
                             apr_pct=opp.net_deposit_apr_pct,
                             reason="ewma_gate",
                             detail=f"pre_settlement_ewma={ewma_ent_dir:.1f}%,n={ewma_ent_samples}",
+                            direction=opp.direction,
+                            borrow_apr_pct=opp.borrow_apr_pct,
                         )
                         continue
 
@@ -3170,6 +3176,8 @@ def run_spot_perp_paper_tick(
                             apr_pct=expected_roe,
                             reason="roe_hurdle",
                             detail=f"roe={expected_roe:.2f}%<=cap_hurdle={cap_hurdle_floor:.2f}%",
+                            direction=opp.direction,
+                            borrow_apr_pct=opp.borrow_apr_pct,
                         )
                         continue
 
@@ -3195,6 +3203,8 @@ def run_spot_perp_paper_tick(
                             apr_pct=expected_roe,
                             reason="roe_hurdle",
                             detail=f"net={expected_roe:.1f}%<=floor={tier0_apr_eff + 1.0:.1f}%",
+                            direction=opp.direction,
+                            borrow_apr_pct=opp.borrow_apr_pct,
                         )
                         continue
                     # When idle HLP sweep is enabled and HLP reserve capacity is already saturated,
@@ -3220,7 +3230,7 @@ def run_spot_perp_paper_tick(
                             continue
                         overflow_only_cap = overflow_cash
                     else:
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=expected_roe, reason="roe_hurdle", detail=f"net={expected_roe:.1f}%<hurdle={hurdle_apr:.1f}%")
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=expected_roe, reason="roe_hurdle", detail=f"net={expected_roe:.1f}%<hurdle={hurdle_apr:.1f}%", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                         continue
 
                 if cfg.require_7d_funding_stability and http_client is not None:
@@ -3239,10 +3249,10 @@ def run_spot_perp_paper_tick(
                         med_7d, pos_7d = stab
                         if opp.direction == "reverse":
                             if (-med_7d) < cfg.min_7d_median_apr_pct or (100.0 - pos_7d) < cfg.min_7d_positive_share_pct:
-                                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability_rev")
+                                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability_rev", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                                 continue
                         elif med_7d < cfg.min_7d_median_apr_pct or pos_7d < cfg.min_7d_positive_share_pct:
-                            record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability")
+                            record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                             continue
 
                 available_to_deploy = max(0.0, free_cash - min_free_cash)
@@ -3303,6 +3313,8 @@ def run_spot_perp_paper_tick(
                             apr_pct=expected_roe,
                             reason="l2_slip",
                             detail=str(alo_entry.get("halt_reason") or "alo_not_post_only_safe"),
+                            direction=opp.direction,
+                            borrow_apr_pct=opp.borrow_apr_pct,
                         )
                         continue
                     open_spot_limit_px = float(alo_entry["spot_limit_px"])
@@ -3443,6 +3455,8 @@ def run_spot_perp_paper_tick(
                         "action": "OPEN",
                         "base_symbol": opp.base_symbol,
                         "spot_pair": opp.spot_pair,
+                        "direction": opp.direction,
+                        "borrow_apr_pct": round(_f(opp.borrow_apr_pct, 0.0), 4),
                         "notional_usd": round(notional, 2),
                         "funding_apr_pct": opp.funding_apr_pct,
                         "cost_usd": round(entry_cost, 4),

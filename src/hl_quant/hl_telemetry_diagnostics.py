@@ -289,6 +289,21 @@ def _increment_gate_hourly_bucket(
                 del buckets[old_k]
 
 
+def _init_gate_bucket_coverage_marker(state: dict[str, Any], *, ts_ms: int) -> None:
+    """Record when hourly-bucket aggregation began so legacy upgrades never drop pre-upgrade events.
+
+    Fresh states with zero prior events get ``gate_hourly_buckets_since_ms = 1`` (complete coverage
+    from inception); pre-existing states with prior rejections/passes get ``int(ts_ms)``.
+    """
+    if int(_f(state.get("gate_hourly_buckets_since_ms"))) > 0 or ts_ms <= 0:
+        return
+    counts = state.get("gate_rejections")
+    prior_rej = sum(max(0, int(_f(v))) for v in counts.values()) if isinstance(counts, dict) else 0
+    prior_pass = max(0, int(_f(state.get("signals_passed_count"))))
+    prior_ring = len(state.get("recent_gate_rejections") or []) + len(state.get("recent_gate_passes") or [])
+    state["gate_hourly_buckets_since_ms"] = int(ts_ms) if (prior_rej > 0 or prior_pass > 0 or prior_ring > 0) else 1
+
+
 def record_gate_rejection(
     state: dict[str, Any],
     *,
@@ -300,9 +315,11 @@ def record_gate_rejection(
     detail: str = "",
     direction: str = "",
     short_hl: bool | None = None,
+    borrow_apr_pct: float | None = None,
     max_recent: int = 100,
 ) -> None:
     """Increment low-cardinality gate rejection counter, hourly bucket, and bounded recent log."""
+    _init_gate_bucket_coverage_marker(state, ts_ms=int(ts_ms))
     canon = normalize_gate_reason(reason)
     counts = state.setdefault("gate_rejections", {})
     if isinstance(counts, dict):
@@ -323,6 +340,8 @@ def record_gate_rejection(
             ev_row["direction"] = str(direction)
         if isinstance(short_hl, bool):
             ev_row["short_hl"] = short_hl
+        if borrow_apr_pct is not None and math.isfinite(float(borrow_apr_pct)):
+            ev_row["borrow_apr_pct"] = round(max(0.0, float(borrow_apr_pct)), 4)
         recent.append(ev_row)
         if len(recent) > max_recent:
             del recent[: len(recent) - max_recent]
@@ -338,6 +357,7 @@ def record_gate_pass(
     max_recent: int = 100,
 ) -> None:
     """Increment passed-signal counter, hourly bucket, and timestamped pass log for period-matched pass rates."""
+    _init_gate_bucket_coverage_marker(state, ts_ms=int(ts_ms))
     state["signals_passed_count"] = int(state.get("signals_passed_count", 0) or 0) + 1
     _increment_gate_hourly_bucket(state, ts_ms=int(ts_ms), field="passed")
     recent = state.setdefault("recent_gate_passes", [])
@@ -534,6 +554,7 @@ def _extract_strategy_trades(
                     "opened_lag_sec": _opt_f(rec.get("opened_lag_sec")),
                     "direction": _clean_str(rec.get("direction"), rec.get("side"), default="") or None,
                     "short_hl": rec.get("short_hl") if isinstance(rec.get("short_hl"), bool) else None,
+                    "borrow_apr_pct": _opt_f(rec.get("borrow_apr_pct")),
                     "market_id": _clean_str(rec.get("market_id"), default="") or None,
                 }
                 continue
@@ -673,6 +694,11 @@ def _extract_strategy_trades(
             )
             trade_market_id = _clean_str(rec.get("market_id"), prev_open.get("market_id"), default="") or None
             trade_rem_days = _opt_f(rec.get("days_to_maturity"))
+            trade_borrow_apr = _opt_f(
+                rec.get("borrow_apr_pct")
+                if rec.get("borrow_apr_pct") is not None
+                else prev_open.get("borrow_apr_pct")
+            )
             closed_rows.append(
                 {
                     "strategy": strategy,
@@ -685,6 +711,7 @@ def _extract_strategy_trades(
                     "legs": legs,
                     **({"direction": trade_dir} if trade_dir is not None else {}),
                     **({"short_hl": trade_short_hl} if trade_short_hl is not None else {}),
+                    **({"borrow_apr_pct": round(trade_borrow_apr, 4)} if trade_borrow_apr is not None else {}),
                     **({"market_id": trade_market_id} if trade_market_id is not None else {}),
                     **({"entry_fixed_apr_pct": round(entry_fixed_apr, 4)} if entry_fixed_apr is not None else {}),
                     **({"days_to_maturity": round(trade_rem_days, 4)} if trade_rem_days is not None else {}),
@@ -1063,12 +1090,14 @@ def build_gates_diagnostics_payload(
             rej_for_rate = rej_lifetime
             rate_scope = "snapshot"
         elif cutoff_ms > 0:
-            # Prefer exact untruncated hourly buckets when available and within the 168h bucket retention horizon.
+            # Prefer exact untruncated hourly buckets ONLY when bucket coverage starts at or before
+            # cutoff_ms and falls within the 168h retention horizon (never discard pre-upgrade legacy events).
             # When cutoff_ms falls partway through cutoff_hour, exclude pre-cutoff events using the fine-grained
             # recent event rings whenever they provably cover [cutoff_ms, boundary_end_ms); otherwise explicitly
             # report pass_rate_scope="window_hourly_approx" rather than mislabeling a full boundary hour as exact.
             raw_buckets = st.get("gate_hourly_buckets")
             bucket_used = False
+            incomplete_bucket_coverage = False
             latest_hour = int(latest_ts_ms) // 3_600_000 if latest_ts_ms > 0 else 0
             cutoff_hour = int(cutoff_ms) // 3_600_000
             boundary_end_ms = (cutoff_hour + 1) * 3_600_000
@@ -1076,12 +1105,14 @@ def build_gates_diagnostics_payload(
             rej_ts_list = [int(_f(ev.get("ts_ms"))) for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) > 0]
             pass_ts_list = [int(_f(ev.get("ts_ms"))) for ev in raw_recent_pass if int(_f(ev.get("ts_ms"))) > 0]
 
-            if isinstance(raw_buckets, dict) and raw_buckets and (latest_hour <= 0 or (latest_hour - cutoff_hour) <= 168):
+            if isinstance(raw_buckets, dict) and raw_buckets:
+                valid_hours: list[int] = []
+                tot_b_rej = 0
+                tot_b_pass = 0
                 post_pass = 0
                 post_rej = 0
                 bound_pass = 0
                 bound_rej = 0
-                has_valid_bucket = False
                 for hk, b_entry in raw_buckets.items():
                     if not isinstance(b_entry, dict):
                         continue
@@ -1089,53 +1120,81 @@ def build_gates_diagnostics_payload(
                         h_idx = int(hk)
                     except (TypeError, ValueError):
                         continue
-                    has_valid_bucket = True
+                    valid_hours.append(h_idx)
+                    bp = max(0, int(_f(b_entry.get("passed"))))
+                    br = max(0, int(_f(b_entry.get("rejected"))))
+                    tot_b_pass += bp
+                    tot_b_rej += br
                     if h_idx > cutoff_hour:
-                        post_pass += max(0, int(_f(b_entry.get("passed"))))
-                        post_rej += max(0, int(_f(b_entry.get("rejected"))))
+                        post_pass += bp
+                        post_rej += br
                     elif h_idx == cutoff_hour:
-                        bound_pass += max(0, int(_f(b_entry.get("passed"))))
-                        bound_rej += max(0, int(_f(b_entry.get("rejected"))))
-                if has_valid_bucket:
-                    if is_hour_aligned or (bound_pass == 0 and bound_rej == 0):
-                        passed_i = post_pass + bound_pass
-                        rej_for_rate = post_rej + bound_rej
-                        rate_scope = "window"
-                        bucket_used = True
-                    else:
-                        def _ring_covers_boundary(ts_vals: list[int], raw_evs: list[dict[str, Any]], b_cnt: int) -> bool:
-                            if b_cnt <= 0:
-                                return True
-                            if not ts_vals:
-                                return False
-                            in_h = sum(1 for t in ts_vals if (t // 3_600_000) == cutoff_hour)
-                            if len(raw_evs) < 100:
-                                return in_h == b_cnt
-                            return min(ts_vals) < cutoff_ms and max(ts_vals) >= cutoff_hour * 3_600_000
+                        bound_pass += bp
+                        bound_rej += br
 
-                        rej_cov = _ring_covers_boundary(rej_ts_list, raw_recent_rej, bound_rej)
-                        pass_cov = _ring_covers_boundary(pass_ts_list, raw_recent_pass, bound_pass)
-                        eff_bound_rej = (
-                            sum(1 for t in rej_ts_list if cutoff_ms <= t < boundary_end_ms)
-                            if rej_cov
-                            else bound_rej
+                if valid_hours:
+                    raw_since = int(_f(st.get("gate_hourly_buckets_since_ms")))
+                    if raw_since > 0:
+                        buckets_since_ms = raw_since
+                    else:
+                        min_b_hour = min(valid_hours)
+                        all_ts = rej_ts_list + pass_ts_list
+                        earliest_ring_ts = min(all_ts) if all_ts else 0
+                        all_accounted = (
+                            tot_b_rej >= rej_lifetime
+                            and (explicit_passed is None or tot_b_pass >= int(explicit_passed))
+                            and (earliest_ring_ts == 0 or earliest_ring_ts >= min_b_hour * 3_600_000)
                         )
-                        eff_bound_pass = (
-                            sum(1 for t in pass_ts_list if cutoff_ms <= t < boundary_end_ms)
-                            if pass_cov
-                            else bound_pass
-                        )
-                        passed_i = post_pass + eff_bound_pass
-                        rej_for_rate = post_rej + eff_bound_rej
-                        rate_scope = "window" if (rej_cov and pass_cov) else "window_hourly_approx"
-                        bucket_used = True
+                        buckets_since_ms = 1 if all_accounted else min_b_hour * 3_600_000
+
+                    within_retention = latest_hour <= 0 or (latest_hour - cutoff_hour) <= 168
+                    if buckets_since_ms <= cutoff_ms and within_retention:
+                        if is_hour_aligned or (bound_pass == 0 and bound_rej == 0):
+                            passed_i = post_pass + bound_pass
+                            rej_for_rate = post_rej + bound_rej
+                            rate_scope = "window"
+                            bucket_used = True
+                        else:
+                            def _ring_covers_boundary(ts_vals: list[int], raw_evs: list[dict[str, Any]], b_cnt: int) -> bool:
+                                if b_cnt <= 0:
+                                    return True
+                                if not ts_vals:
+                                    return False
+                                in_h = sum(1 for t in ts_vals if (t // 3_600_000) == cutoff_hour)
+                                if len(raw_evs) < 100:
+                                    return in_h == b_cnt
+                                return min(ts_vals) < cutoff_ms and max(ts_vals) >= cutoff_hour * 3_600_000
+
+                            rej_cov = _ring_covers_boundary(rej_ts_list, raw_recent_rej, bound_rej)
+                            pass_cov = _ring_covers_boundary(pass_ts_list, raw_recent_pass, bound_pass)
+                            eff_bound_rej = (
+                                sum(1 for t in rej_ts_list if cutoff_ms <= t < boundary_end_ms)
+                                if rej_cov
+                                else bound_rej
+                            )
+                            eff_bound_pass = (
+                                sum(1 for t in pass_ts_list if cutoff_ms <= t < boundary_end_ms)
+                                if pass_cov
+                                else bound_pass
+                            )
+                            passed_i = post_pass + eff_bound_pass
+                            rej_for_rate = post_rej + eff_bound_rej
+                            rate_scope = "window" if (rej_cov and pass_cov) else "window_hourly_approx"
+                            bucket_used = True
+                    elif buckets_since_ms > cutoff_ms:
+                        incomplete_bucket_coverage = True
 
             if not bucket_used:
                 rej_ring_truncated = len(raw_recent_rej) >= 100 and bool(rej_ts_list) and min(rej_ts_list) >= cutoff_ms
                 pass_ring_truncated = len(raw_recent_pass) >= 100 and bool(pass_ts_list) and min(pass_ts_list) >= cutoff_ms
 
                 if rej_ring_truncated or pass_ring_truncated:
-                    if explicit_passed is not None:
+                    if incomplete_bucket_coverage:
+                        # Do not mix post-upgrade signals_passed_count with pre-upgrade lifetime rejections
+                        passed_i = None
+                        rej_for_rate = rej_lifetime
+                        rate_scope = "incomplete_coverage"
+                    elif explicit_passed is not None:
                         passed_i = max(0, int(explicit_passed))
                         rej_for_rate = rej_lifetime
                         rate_scope = "cumulative_counter"
@@ -1147,7 +1206,12 @@ def build_gates_diagnostics_payload(
                     win_rej = sum(1 for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) >= cutoff_ms)
                     win_pass_ev: int | None = None
                     if raw_recent_pass:
-                        win_pass_ev = sum(1 for ev in raw_recent_pass if int(_f(ev.get("ts_ms"))) >= cutoff_ms)
+                        win_pass_ring = sum(1 for ev in raw_recent_pass if int(_f(ev.get("ts_ms"))) >= cutoff_ms)
+                        if incomplete_bucket_coverage:
+                            tr_opens = _count_trade_opens(strat_key, min_ts_ms=cutoff_ms)
+                            win_pass_ev = max(win_pass_ring, tr_opens) if tr_opens is not None else win_pass_ring
+                        else:
+                            win_pass_ev = win_pass_ring
                     else:
                         tr_opens = _count_trade_opens(strat_key, min_ts_ms=cutoff_ms)
                         if tr_opens is not None:
@@ -1157,6 +1221,10 @@ def build_gates_diagnostics_payload(
                         passed_i = max(0, int(win_pass_ev))
                         rej_for_rate = win_rej
                         rate_scope = "window"
+                    elif incomplete_bucket_coverage:
+                        passed_i = None
+                        rej_for_rate = rej_lifetime
+                        rate_scope = "incomplete_coverage"
                     elif explicit_passed is not None:
                         passed_i = max(0, int(explicit_passed))
                         rej_for_rate = rej_lifetime
