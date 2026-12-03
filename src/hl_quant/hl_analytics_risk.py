@@ -1306,6 +1306,8 @@ _SLEEVE_TIER_LABEL = {
     "metamodel_paper": "Crypto - Multi-Factor Neutral",
     "mm_as_sleeve": "Crypto - Market Making (AS)",
     "hip3_paper": "US Equities / HIP-3 Builders",
+    "boros_paper": "Crypto - Boros Fixed Funding",
+    "micro_alpha_paper": "Crypto - Micro-Alpha Neutral",
 }
 
 VENUE_HLP = "HyperCore HLP Vault"
@@ -1336,11 +1338,73 @@ _SLEEVE_VENUE_LABEL = {
     "mm_as_sleeve": "HyperCore MM (Avellaneda-Stoikov)",
     "hip3_paper": "HIP-3 Builders",
     "spot_perp_paper": "HyperCore",
+    "boros_paper": "Pendle Boros",
+    "micro_alpha_paper": "HyperCore Perp (Micro-Alpha)",
 }
 
 
 def canonical_venue(label: str) -> str:
     return _CANONICAL_VENUE.get(str(label), str(label))
+
+
+def _cxd_locked_margin(cxd_doc: dict[str, Any]) -> float:
+    locked_pos = sum(
+        _f(p.get("margin_locked_usd"))
+        if p.get("margin_locked_usd") is not None
+        else (
+            _f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))
+            + _f(p.get("cex_notional_usd"), _f(p.get("leg_notional_usd")))
+        )
+        / max(_f(p.get("per_leg_leverage"), 2.0), 1.0)
+        for p in (cxd_doc.get("positions") or {}).values()
+        if isinstance(p, dict)
+    )
+    if locked_pos > 0.0:
+        return locked_pos
+    cxd_v = (cxd_doc.get("risk_telemetry") or {}).get("venue_breakdown_usd") or {}
+    return sum(
+        max(0.0, _f(amt))
+        for v, amt in cxd_v.items()
+        if canonical_venue(str(v)) not in (TIER_CASH, VENUE_LENDING, VENUE_HLP)
+    )
+
+
+def _boros_locked_margin(boros_doc: dict[str, Any]) -> float:
+    locked = max(0.0, _f(boros_doc.get("margin_locked_usd"), _f(boros_doc.get("collateral_used_usd"))))
+    if locked > 0.0:
+        return locked
+    return sum(
+        max(
+            0.0,
+            _f(
+                p.get("margin_locked_usd"),
+                _f(p.get("collateral_posted_usd"), _f(p.get("boros_margin_usd"), _f(p.get("notional_usd")))),
+            ),
+        )
+        for p in (boros_doc.get("positions") or {}).values()
+        if isinstance(p, dict)
+    )
+
+
+def _micro_alpha_locked_margin(ma_doc: dict[str, Any]) -> float:
+    locked = max(0.0, _f(ma_doc.get("margin_locked_usd")))
+    if locked > 0.0:
+        return locked
+    tot = 0.0
+    for p in (ma_doc.get("positions") or {}).values():
+        if isinstance(p, dict) and p.get("status") == "open":
+            m = max(0.0, _f(p.get("margin_locked_usd")))
+            tot += m if m > 0.0 else max(0.0, _f(p.get("notional_usd"))) * 0.25
+    for sp_pos in (ma_doc.get("settlement_positions") or {}).values():
+        if isinstance(sp_pos, dict):
+            m = max(0.0, _f(sp_pos.get("margin_locked_usd")))
+            if m > 0.0:
+                tot += m
+            else:
+                ntl = max(0.0, _f(sp_pos.get("notional_usd")))
+                h_ntl = max(0.0, _f(sp_pos.get("hedge_notional_usd"))) if bool(sp_pos.get("beta_hedged")) else 0.0
+                tot += (ntl + h_ntl) * 0.25
+    return tot
 
 
 def _autopilot_look_through_venues(
@@ -1351,6 +1415,8 @@ def _autopilot_look_through_venues(
     mm: dict[str, Any] | None = None,
     cxd: dict[str, Any] | None = None,
     sa: dict[str, Any] | None = None,
+    boros: dict[str, Any] | None = None,
+    micro_alpha: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Venue USD breakdown of the Autopilot NAV with deployed-vs-idle sleeve look-through."""
     out: dict[str, float] = {}
@@ -1359,6 +1425,19 @@ def _autopilot_look_through_venues(
         if usd > 0:
             key = canonical_venue(label)
             out[key] = round(out.get(key, 0.0) + usd, 2)
+
+    def _add_sleeve_unallocated(st_doc: dict[str, Any], eq_val: float, locked_val: float, rem_usd: float) -> None:
+        if rem_usd <= 0.0 or eq_val <= 0.0:
+            return
+        cash_info = extract_sleeve_cash_and_sweep(st_doc, eq=eq_val, locked=locked_val, tier0_apr=0.0)
+        swept_val = max(0.0, _f(cash_info.get("tier0_swept_usd")))
+        avail = max(0.0, eq_val - locked_val)
+        if swept_val > 0.0 and avail > 0.0:
+            swept_share = min(1.0, swept_val / avail)
+            _add(VENUE_LENDING, rem_usd * swept_share)
+            _add(TIER_CASH, rem_usd * (1.0 - swept_share))
+        else:
+            _add(TIER_CASH, rem_usd)
 
     for sleeve, alloc_raw in (ap.get("sleeve_allocations_usd") or {}).items():
         alloc = _f(alloc_raw)
@@ -1382,7 +1461,7 @@ def _autopilot_look_through_venues(
             if h3_eq > 0:
                 frac = min(1.0, max(0.0, locked / h3_eq))
                 _add(_SLEEVE_VENUE_LABEL["hip3_paper"], alloc * frac)
-                _add(TIER_CASH, alloc * (1.0 - frac))
+                _add_sleeve_unallocated(h3, h3_eq, locked, alloc * (1.0 - frac))
                 continue
         if sleeve == "cross_dex_paper" and cd:
             cd_eq = _f(cd.get("equity_usd"))
@@ -1396,7 +1475,7 @@ def _autopilot_look_through_venues(
             if cd_eq > 0:
                 frac = min(1.0, max(0.0, locked_cd / cd_eq))
                 _add(_SLEEVE_VENUE_LABEL["cross_dex_paper"], alloc * frac)
-                _add(TIER_CASH, alloc * (1.0 - frac))
+                _add_sleeve_unallocated(cd, cd_eq, locked_cd, alloc * (1.0 - frac))
                 continue
         if sleeve == "cex_dex_paper" and cxd:
             cxd_eq = _f(cxd.get("equity_usd"))
@@ -1408,7 +1487,14 @@ def _autopilot_look_through_venues(
                     part = max(0.0, _f(amt)) * scale
                     used += part
                     _add(str(v), part)
-                _add(TIER_CASH, alloc - used)
+                locked_cxd = sum(max(0.0, _f(amt)) for amt in cxd_venues.values())
+                _add_sleeve_unallocated(cxd, cxd_eq, locked_cxd, alloc - used)
+                continue
+            if cxd_eq > 0:
+                locked_cxd = _cxd_locked_margin(cxd)
+                frac = min(1.0, max(0.0, locked_cxd / cxd_eq))
+                _add(_SLEEVE_VENUE_LABEL["cex_dex_paper"], alloc * frac)
+                _add_sleeve_unallocated(cxd, cxd_eq, locked_cxd, alloc * (1.0 - frac))
                 continue
         if sleeve == "stat_arb_paper" and sa:
             sa_eq = _f(sa.get("equity_usd"))
@@ -1420,7 +1506,23 @@ def _autopilot_look_through_venues(
             if sa_eq > 0:
                 frac = min(1.0, max(0.0, locked_sa / sa_eq))
                 _add(_SLEEVE_VENUE_LABEL["stat_arb_paper"], alloc * frac)
-                _add(TIER_CASH, alloc * (1.0 - frac))
+                _add_sleeve_unallocated(sa, sa_eq, locked_sa, alloc * (1.0 - frac))
+                continue
+        if sleeve == "boros_paper" and boros:
+            b_eq = _f(boros.get("equity_usd"))
+            if b_eq > 0:
+                locked_b = _boros_locked_margin(boros)
+                frac = min(1.0, max(0.0, locked_b / b_eq))
+                _add(_SLEEVE_VENUE_LABEL["boros_paper"], alloc * frac)
+                _add_sleeve_unallocated(boros, b_eq, locked_b, alloc * (1.0 - frac))
+                continue
+        if sleeve == "micro_alpha_paper" and micro_alpha:
+            ma_eq = _f(micro_alpha.get("equity_usd"))
+            if ma_eq > 0:
+                locked_ma = _micro_alpha_locked_margin(micro_alpha)
+                frac = min(1.0, max(0.0, locked_ma / ma_eq))
+                _add(_SLEEVE_VENUE_LABEL["micro_alpha_paper"], alloc * frac)
+                _add_sleeve_unallocated(micro_alpha, ma_eq, locked_ma, alloc * (1.0 - frac))
                 continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
@@ -1450,6 +1552,9 @@ def _autopilot_look_through_tiers(
     cd: dict[str, Any] | None = None,
     mm: dict[str, Any] | None = None,
     sa: dict[str, Any] | None = None,
+    cxd: dict[str, Any] | None = None,
+    boros: dict[str, Any] | None = None,
+    micro_alpha: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Asset-tier USD breakdown of the Autopilot NAV (sums to its sleeve allocations)."""
     out: dict[str, float] = {}
@@ -1458,6 +1563,21 @@ def _autopilot_look_through_tiers(
         if usd > 0:
             key = canonical_tier(label)
             out[key] = round(out.get(key, 0.0) + usd, 2)
+
+    def _add_sleeve_unallocated_tier(
+        st_doc: dict[str, Any], eq_val: float, locked_val: float, rem_usd: float, cash_label: str
+    ) -> None:
+        if rem_usd <= 0.0 or eq_val <= 0.0:
+            return
+        cash_info = extract_sleeve_cash_and_sweep(st_doc, eq=eq_val, locked=locked_val, tier0_apr=0.0)
+        swept_val = max(0.0, _f(cash_info.get("tier0_swept_usd")))
+        avail = max(0.0, eq_val - locked_val)
+        if swept_val > 0.0 and avail > 0.0:
+            swept_share = min(1.0, swept_val / avail)
+            _add(TIER_LENDING, rem_usd * swept_share)
+            _add(cash_label, rem_usd * (1.0 - swept_share))
+        else:
+            _add(cash_label, rem_usd)
 
     for sleeve, alloc_raw in (ap.get("sleeve_allocations_usd") or {}).items():
         alloc = _f(alloc_raw)
@@ -1481,7 +1601,7 @@ def _autopilot_look_through_tiers(
             if h3_eq > 0:
                 frac = min(1.0, max(0.0, locked / h3_eq))
                 _add(_SLEEVE_TIER_LABEL["hip3_paper"], alloc * frac)
-                _add("Cash (HIP-3 sleeve)", alloc * (1.0 - frac))
+                _add_sleeve_unallocated_tier(h3, h3_eq, locked, alloc * (1.0 - frac), "Cash (HIP-3 sleeve)")
                 continue
         if sleeve == "cross_dex_paper" and cd:
             cd_eq = _f(cd.get("equity_usd"))
@@ -1495,7 +1615,34 @@ def _autopilot_look_through_tiers(
             if cd_eq > 0:
                 frac = min(1.0, max(0.0, locked_cd / cd_eq))
                 _add(_SLEEVE_TIER_LABEL["cross_dex_paper"], alloc * frac)
-                _add("Cash (Cross-DEX sleeve)", alloc * (1.0 - frac))
+                _add_sleeve_unallocated_tier(cd, cd_eq, locked_cd, alloc * (1.0 - frac), "Cash (Cross-DEX sleeve)")
+                continue
+        if sleeve == "cex_dex_paper" and cxd:
+            cxd_eq = _f(cxd.get("equity_usd"))
+            cxd_venues = (cxd.get("risk_telemetry") or {}).get("venue_breakdown_usd") or {}
+            if cxd_eq > 0 and cxd_venues:
+                scale = alloc / cxd_eq
+                used = 0.0
+                for v, amt in cxd_venues.items():
+                    part = max(0.0, _f(amt)) * scale
+                    used += part
+                    cv = canonical_venue(str(v))
+                    if cv == VENUE_LENDING:
+                        _add(TIER_LENDING, part)
+                    elif cv == VENUE_HLP:
+                        _add(TIER_HLP, part)
+                    elif cv == TIER_CASH:
+                        _add(TIER_CASH, part)
+                    else:
+                        _add(_SLEEVE_TIER_LABEL["cex_dex_paper"], part)
+                locked_cxd = sum(max(0.0, _f(amt)) for amt in cxd_venues.values())
+                _add_sleeve_unallocated_tier(cxd, cxd_eq, locked_cxd, alloc - used, TIER_CASH)
+                continue
+            if cxd_eq > 0:
+                locked_cxd = _cxd_locked_margin(cxd)
+                frac = min(1.0, max(0.0, locked_cxd / cxd_eq))
+                _add(_SLEEVE_TIER_LABEL["cex_dex_paper"], alloc * frac)
+                _add_sleeve_unallocated_tier(cxd, cxd_eq, locked_cxd, alloc * (1.0 - frac), TIER_CASH)
                 continue
         if sleeve == "stat_arb_paper" and sa:
             sa_eq = _f(sa.get("equity_usd"))
@@ -1507,7 +1654,23 @@ def _autopilot_look_through_tiers(
             if sa_eq > 0:
                 frac = min(1.0, max(0.0, locked_sa / sa_eq))
                 _add(_SLEEVE_TIER_LABEL["stat_arb_paper"], alloc * frac)
-                _add(TIER_CASH, alloc * (1.0 - frac))
+                _add_sleeve_unallocated_tier(sa, sa_eq, locked_sa, alloc * (1.0 - frac), TIER_CASH)
+                continue
+        if sleeve == "boros_paper" and boros:
+            b_eq = _f(boros.get("equity_usd"))
+            if b_eq > 0:
+                locked_b = _boros_locked_margin(boros)
+                frac = min(1.0, max(0.0, locked_b / b_eq))
+                _add(_SLEEVE_TIER_LABEL["boros_paper"], alloc * frac)
+                _add_sleeve_unallocated_tier(boros, b_eq, locked_b, alloc * (1.0 - frac), TIER_CASH)
+                continue
+        if sleeve == "micro_alpha_paper" and micro_alpha:
+            ma_eq = _f(micro_alpha.get("equity_usd"))
+            if ma_eq > 0:
+                locked_ma = _micro_alpha_locked_margin(micro_alpha)
+                frac = min(1.0, max(0.0, locked_ma / ma_eq))
+                _add(_SLEEVE_TIER_LABEL["micro_alpha_paper"], alloc * frac)
+                _add_sleeve_unallocated_tier(micro_alpha, ma_eq, locked_ma, alloc * (1.0 - frac), TIER_CASH)
                 continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
@@ -2008,8 +2171,14 @@ def build_consolidated_risk_exposure(
     # Autopilot master vault exists, both are derived from its sleeve allocations (look-through into
     # each sleeve's own deployed vs idle cash mix, scaled to the USD the Autopilot allocates to it).
     if ap and ap.get("sleeve_allocations_usd"):
-        tier_usd = _autopilot_look_through_tiers(ap, sp, h3, cd, mm, sa=sa)
-        venue_usd = _autopilot_look_through_venues(ap, sp, h3, cd, mm, cxd=cxd, sa=sa)
+        boros_st = _read_json(data_root / "hl_boros_paper" / "state.json")
+        micro_alpha_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+        tier_usd = _autopilot_look_through_tiers(
+            ap, sp, h3, cd, mm, sa=sa, cxd=cxd, boros=boros_st, micro_alpha=micro_alpha_st
+        )
+        venue_usd = _autopilot_look_through_venues(
+            ap, sp, h3, cd, mm, cxd=cxd, sa=sa, boros=boros_st, micro_alpha=micro_alpha_st
+        )
 
     def _to_pct_rows(raw_map: dict[str, float]) -> list[dict[str, Any]]:
         tot = sum(v for v in raw_map.values() if v > 0)
@@ -2509,15 +2678,22 @@ def compute_strategy_readiness_and_capacity(
             payback_formula = "cum_funding_over_costs"
             if sid == "boros_paper":
                 carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_mtm_usd"))
+                total_gross = carry
             elif sid == "micro_alpha_paper":
                 carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_bounce_pnl_usd"))
+                total_gross = carry
             else:
                 carry = (
                     _f(st.get("cum_funding_usd"))
                     + _f(st.get("cum_hlp_yield_usd"))
                     + _f(st.get("cum_collateral_yield_usd"))
                 )
-            total_gross = carry + _f(st.get("cum_pair_pnl_usd")) + _f(st.get("cum_bounce_pnl_usd")) + _f(st.get("cum_mtm_usd"))
+                total_gross = (
+                    carry
+                    + _f(st.get("cum_pair_pnl_usd"))
+                    + _f(st.get("cum_bounce_pnl_usd"))
+                    + _f(st.get("cum_mtm_usd"))
+                )
             costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
             if cost_yield_ratio is None and costs > 0.0:
                 cost_yield_ratio = costs / carry if carry > 0.0 else 2.0
@@ -2747,6 +2923,104 @@ def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:
     return eff
 
 
+def extract_sleeve_cash_and_sweep(
+    st: dict[str, Any],
+    *,
+    eq: float,
+    locked: float,
+    tier0_apr: float,
+) -> dict[str, Any]:
+    """Extract unified HLP/Tier-0 swept cash, reserve yield, and uninvested idle cash drag for any paper sleeve."""
+    eq_v = max(0.0, _f(eq))
+    locked_v = max(0.0, _f(locked))
+    hlp_res = max(0.0, _f(st.get("hlp_reserve_usd")))
+    avail_cash = max(0.0, eq_v - locked_v - hlp_res)
+
+    explicit_swept = 0.0
+    has_explicit_swept_key = False
+    for key in (
+        "swept_treasury_usd",
+        "swept_to_treasury_usd",
+        "pooled_treasury_usd",
+        "tier0_reserve_usd",
+        "reserve_swept_usd",
+        "idle_cash_swept_usd",
+    ):
+        if key in st and st.get(key) is not None:
+            val = _f(st.get(key), -1.0)
+            if val >= 0.0:
+                has_explicit_swept_key = True
+                if val > explicit_swept:
+                    explicit_swept = val
+
+    reserve_yield_usd = max(
+        0.0,
+        _f(st.get("reserve_yield_usd")),
+        _f(st.get("idle_cash_yield_usd")),
+        _f(st.get("cum_idle_yield_usd")),
+        _f(st.get("cum_tier0_lending_yield_usd")),
+    )
+    reserve_apr_pct = max(
+        0.0,
+        _f(st.get("reserve_apr_pct")),
+        _f(st.get("treasury_lending_apr_pct")),
+        _f(st.get("idle_cash_lending_apr_pct")),
+    )
+    if st.get("reserve_sweep_enabled") is not None:
+        sweep_enabled = bool(st.get("reserve_sweep_enabled"))
+    else:
+        sweep_enabled = bool(
+            explicit_swept > 0.0
+            or reserve_yield_usd > 0.0
+            or reserve_apr_pct > 0.0
+            or bool(st.get("in_centralized_treasury"))
+        )
+
+    if explicit_swept > 0.0:
+        tier0_swept = min(avail_cash, explicit_swept)
+    elif sweep_enabled and not has_explicit_swept_key:
+        hot_buf = max(0.0, _f(st.get("margin_buffer_usd")))
+        raw_idle = st.get("idle_cash_usd")
+        raw_free_col = st.get("free_collateral_usd")
+        if raw_idle is not None and math.isfinite(_f(raw_idle, float("nan"))):
+            swept_cand = max(0.0, _f(raw_idle))
+        elif raw_free_col is not None and math.isfinite(_f(raw_free_col, float("nan"))):
+            swept_cand = max(0.0, _f(raw_free_col))
+        else:
+            swept_cand = max(0.0, avail_cash - hot_buf)
+        tier0_swept = min(avail_cash, swept_cand)
+    else:
+        tier0_swept = 0.0
+
+    residual_after_sweep = max(0.0, avail_cash - tier0_swept)
+    raw_free = st.get("free_cash_usd")
+    free_opt = _f(raw_free, float("nan")) if raw_free is not None else float("nan")
+    if math.isfinite(free_opt):
+        if tier0_swept > 0.0:
+            uninvested = min(max(0.0, free_opt), residual_after_sweep)
+        else:
+            uninvested = max(0.0, free_opt)
+    else:
+        uninvested = residual_after_sweep
+
+    eff_reserve_apr = reserve_apr_pct if reserve_apr_pct > 0.0 else (tier0_apr if tier0_swept > 0.0 else 0.0)
+    uninvested_pct = round((uninvested / eq_v) * 100.0, 2) if eq_v > 0.0 else 0.0
+    foregone_daily = round(uninvested * (tier0_apr / 100.0) / 365.0, 4)
+    return {
+        "hlp_reserve_usd": round(hlp_res, 2),
+        "tier0_swept_usd": round(tier0_swept, 2),
+        "hlp_or_tier0_swept_usd": round(hlp_res + tier0_swept, 2),
+        "uninvested_cash_usd": round(uninvested, 2),
+        "uninvested_cash_pct": uninvested_pct,
+        "deployed_usd": round(locked_v, 2),
+        "foregone_tier0_yield_usd_per_day": foregone_daily,
+        "idle_cash_drag_usd_per_day": foregone_daily,
+        "reserve_sweep_enabled": bool(sweep_enabled or tier0_swept > 0.0 or hlp_res > 0.0),
+        "reserve_apr_pct": round(eff_reserve_apr, 2),
+        "reserve_yield_usd": round(reserve_yield_usd, 4),
+    }
+
+
 def _compute_row_idle_cash_and_capital_eff(
     data_root: Path,
     rid: str,
@@ -2769,22 +3043,36 @@ def _compute_row_idle_cash_and_capital_eff(
         return None, None
 
     eq = max(0.0, _f(st.get("equity_usd")))
-    hlp_res = max(0.0, _f(st.get("hlp_reserve_usd")))
     positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
-    locked = max(0.0, _f(st.get("margin_locked_usd")))
+    settlement_positions = (
+        st.get("settlement_positions")
+        if rid == "micro_alpha_paper" and isinstance(st.get("settlement_positions"), dict)
+        else {}
+    )
+    locked = max(0.0, _f(st.get("margin_locked_usd"), _f(st.get("collateral_used_usd"))))
     spot_locked = 0.0
     margin_locked = 0.0
     tot_ntl = 0.0
     weighted_apr = 0.0
-    for pos in positions.values():
+    from hl_quant.hl_diagnostics_doctor import extract_position_nominal_apr
+
+    for pos in [*positions.values(), *settlement_positions.values()]:
         if not isinstance(pos, dict):
             continue
+        if rid == "micro_alpha_paper" and pos.get("status") == "resting_alo":
+            continue
         s_l = max(0.0, _f(pos.get("spot_notional_usd")))
-        m_l = max(0.0, _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd"))))
+        m_l = max(
+            0.0,
+            _f(
+                pos.get("margin_locked_usd"),
+                _f(pos.get("perp_margin_usd"), _f(pos.get("collateral_posted_usd"), _f(pos.get("boros_margin_usd")))),
+            ),
+        )
         ntl = max(0.0, _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("perp_notional_usd") or s_l))
-        from hl_quant.hl_diagnostics_doctor import extract_position_nominal_apr
-
         apr = extract_position_nominal_apr(pos)
+        if apr == 0.0 and pos.get("entry_funding_apr_pct") is not None:
+            apr = abs(_f(pos.get("entry_funding_apr_pct")))
         spot_locked += s_l
         margin_locked += m_l
         tot_ntl += ntl
@@ -2792,23 +3080,24 @@ def _compute_row_idle_cash_and_capital_eff(
 
     if locked <= 0.0:
         locked = spot_locked + margin_locked if (spot_locked + margin_locked) > 0.0 else tot_ntl
-    raw_free = st.get("free_cash_usd")
-    free_opt = _f(raw_free, float("nan")) if raw_free is not None else float("nan")
-    uninvested = max(0.0, free_opt) if math.isfinite(free_opt) else max(0.0, eq - locked - hlp_res)
-    uninvested_pct = round((uninvested / eq) * 100.0, 2) if eq > 0.0 else 0.0
-    foregone_daily = round(uninvested * (tier0_apr / 100.0) / 365.0, 4)
+
+    cash_info = extract_sleeve_cash_and_sweep(st, eq=eq, locked=locked, tier0_apr=tier0_apr)
     idle_drag = {
-        "uninvested_cash_usd": round(uninvested, 2),
-        "uninvested_cash_pct": uninvested_pct,
-        "deployed_usd": round(locked, 2),
-        "hlp_or_tier0_swept_usd": round(hlp_res, 2),
-        "foregone_tier0_yield_usd_per_day": foregone_daily,
+        "uninvested_cash_usd": cash_info["uninvested_cash_usd"],
+        "uninvested_cash_pct": cash_info["uninvested_cash_pct"],
+        "deployed_usd": cash_info["deployed_usd"],
+        "hlp_or_tier0_swept_usd": cash_info["hlp_or_tier0_swept_usd"],
+        "foregone_tier0_yield_usd_per_day": cash_info["foregone_tier0_yield_usd_per_day"],
+        "idle_cash_drag_usd_per_day": cash_info["idle_cash_drag_usd_per_day"],
+        "reserve_sweep_enabled": cash_info["reserve_sweep_enabled"],
+        "reserve_apr_pct": cash_info["reserve_apr_pct"],
+        "reserve_yield_usd": cash_info["reserve_yield_usd"],
     }
 
     cap_eff: dict[str, Any] | None = None
-    if tot_ntl > 0.0:
-        from hl_quant.hl_diagnostics_doctor import compute_capital_efficiency
+    from hl_quant.hl_diagnostics_doctor import compute_capital_efficiency
 
+    if tot_ntl > 0.0:
         nom_apr = weighted_apr / tot_ntl
         cap_eff = compute_capital_efficiency(
             notional_usd=tot_ntl,
@@ -2817,6 +3106,23 @@ def _compute_row_idle_cash_and_capital_eff(
             nominal_apr_pct=nom_apr,
             benchmark_tier0_apr_pct=tier0_apr,
         )
+        cap_eff["reserve_swept_usd"] = cash_info["tier0_swept_usd"]
+        cap_eff["reserve_apr_pct"] = cash_info["reserve_apr_pct"]
+        cap_eff["reserve_yield_usd"] = cash_info["reserve_yield_usd"]
+        cap_eff["reserve_sweep_enabled"] = cash_info["reserve_sweep_enabled"]
+    elif cash_info["tier0_swept_usd"] > 0.0:
+        swept_v = float(cash_info["tier0_swept_usd"])
+        cap_eff = compute_capital_efficiency(
+            notional_usd=swept_v,
+            locked_spot_usd=0.0,
+            locked_margin_usd=swept_v,
+            nominal_apr_pct=float(cash_info["reserve_apr_pct"]),
+            benchmark_tier0_apr_pct=tier0_apr,
+        )
+        cap_eff["reserve_swept_usd"] = cash_info["tier0_swept_usd"]
+        cap_eff["reserve_apr_pct"] = cash_info["reserve_apr_pct"]
+        cap_eff["reserve_yield_usd"] = cash_info["reserve_yield_usd"]
+        cap_eff["reserve_sweep_enabled"] = cash_info["reserve_sweep_enabled"]
     return idle_drag, cap_eff
 
 
@@ -3236,6 +3542,13 @@ def build_desk_analytics_payload(
             row["idle_cash_drag"] = idle_drag
         if cap_eff is not None:
             row["capital_efficiency"] = cap_eff
+        if rid == "micro_alpha_paper":
+            ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json") or {}
+            ma_sum = ma_st.get("summary") if isinstance(ma_st.get("summary"), dict) else {}
+            row["avg_unhedged_beta_usd"] = round(
+                max(0.0, _f(ma_st.get("avg_unhedged_beta_usd"), _f(ma_sum.get("avg_unhedged_beta_usd"), 0.0))),
+                4,
+            )
         if rid in ("spot_perp", "cross_dex", "hip3_paper"):
             child_caps[rid] = _f(cap.get("capacity_cap_usd"))
         strategy_readiness.append(

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -18,6 +19,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from hl_quant import hl_micro_alpha_paper as mapaper  # noqa: E402
+from hl_quant import hl_payback as pb  # noqa: E402
 from hl_quant import hl_spot_perp_arb as sparb  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 
@@ -218,8 +220,14 @@ def _fetch_live_betas(
                     continue
                 cov_xy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
                 raw_beta = cov_xy / var_x
+                if not math.isfinite(raw_beta):
+                    continue
                 if raw_beta > 0.0:
                     betas[coin] = round(max(0.5, min(2.5, raw_beta)), 4)
+                else:
+                    # Preserve non-positive empirical beta (e.g. PAXG / decoupled coin) so
+                    # hl_micro_alpha_paper.py fails closed instead of falling back to default beta=1.0.
+                    betas[coin] = round(raw_beta, 4)
     except Exception:
         return {}
     return betas
@@ -233,28 +241,46 @@ def main(
     settlement_min_oi_usd: float = typer.Option(10_000_000.0, help="Min OI ($) for :00 settlement capture"),
     settlement_min_capture_1m_bps: float = typer.Option(5.0, help="Min 1m net capture (bps) for :00 settlement"),
     settlement_min_capture_5m_bps: float = typer.Option(5.0, help="Min 5m net capture (bps) for :00 settlement"),
+    settlement_min_abs_apr_pct: float = typer.Option(50.0, help="Min |funding APR| (%) for Maker ALO pre-settlement capture"),
+    settlement_use_maker_alo: bool = typer.Option(True, "--maker-alo/--taker", help="Use Maker ALO limit entry assumption for :00 settlement"),
     h2_min_wall_usd: float = typer.Option(25_000_000.0, help="Min liquidation wall ($) within 3% of mark"),
-    settlement_max_hold_minutes: float = typer.Option(15.0, help="Hard timeout (minutes) for :00 settlement directional holds (t-5m -> t+10m)"),
-    settlement_post_hour_max_minutes: float = typer.Option(12.0, help="Max post-:00 minutes allowed before mandatory settlement exit"),
-    min_tick_interval_ms: int = typer.Option(120_000, help="Minimum sub-hourly spacing (ms) between :55 entry and :10 exit ticks"),
-    enforce_settlement_entry_window: bool = typer.Option(True, "--enforce-entry-window/--no-enforce-entry-window", help="Restrict :00 settlement opens to UTC :55..:59"),
-    settlement_beta_hedge: bool = typer.Option(True, "--beta-hedge/--no-beta-hedge", help="Hedge :00 settlement directional beta via BTC/ETH perp"),
+    settlement_max_hold_minutes: float = typer.Option(25.0, help="Hard timeout (<=30m) for :00 settlement holds (:56:30 -> :15:00)"),
+    settlement_post_hour_max_minutes: float = typer.Option(20.0, help="Max post-:00 minutes (10-20m) allowed before mandatory settlement exit"),
+    settlement_min_post_hour_close_minutes: float = typer.Option(10.0, help="Min post-:00 minutes before auto-closing :00 settlement position"),
+    min_tick_interval_ms: int = typer.Option(120_000, help="Minimum sub-hourly spacing (ms) between :56:30 entry and :15:00 exit ticks"),
+    enforce_settlement_entry_window: bool = typer.Option(True, "--enforce-entry-window/--no-enforce-entry-window", help="Restrict :00 settlement opens strictly to pre-settlement UTC :54:00..:59:45"),
+    settlement_beta_hedge: bool = typer.Option(True, "--beta-hedge/--no-beta-hedge", help="Hedge :00 settlement directional beta via BTC/ETH perp (fail-closed)"),
+    idle_cash_lending_apr_pct: float | None = typer.Option(None, help="Override Tier-0 USDC reserve sweep APR (%) on idle cash (None = resolve live benchmark)"),
+    reserve_sweep_enabled: bool = typer.Option(True, "--reserve-sweep/--no-reserve-sweep", help="Sweep unallocated cash into Tier-0 reserve yield every tick"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Manage open orders/positions without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     _load_dotenv(ROOT / ".env")
+    eff_max_hold_min = min(30.0, max(1.0, float(settlement_max_hold_minutes)))
+    eff_post_hour_max_min = min(20.0, max(1.0, float(settlement_post_hour_max_minutes)))
+    eff_tier0_apr = (
+        float(idle_cash_lending_apr_pct)
+        if idle_cash_lending_apr_pct is not None
+        else float(pb.resolve_live_reserve_benchmark_apr(state_dir.parent, default_tier0_apr_pct=10.42)[0])
+    )
     cfg = mapaper.MicroAlphaPaperConfig(
         max_slots=max_slots,
         settlement_min_oi_usd=settlement_min_oi_usd,
         settlement_min_capture_1m_bps=settlement_min_capture_1m_bps,
         settlement_min_capture_5m_bps=settlement_min_capture_5m_bps,
-        settlement_max_hold_minutes=settlement_max_hold_minutes,
-        settlement_post_hour_max_minutes=settlement_post_hour_max_minutes,
+        settlement_min_abs_apr_pct=settlement_min_abs_apr_pct,
+        settlement_use_maker_alo=settlement_use_maker_alo,
+        settlement_max_hold_minutes=eff_max_hold_min,
+        settlement_post_hour_max_minutes=eff_post_hour_max_min,
+        settlement_min_post_hour_close_minutes=settlement_min_post_hour_close_minutes,
         min_tick_interval_ms=min_tick_interval_ms,
         enforce_settlement_entry_window=enforce_settlement_entry_window,
         settlement_beta_hedge=settlement_beta_hedge,
         h2_min_wall_usd=h2_min_wall_usd,
+        idle_cash_lending_apr_pct=round(max(0.0, eff_tier0_apr), 4),
+        reserve_sweep_enabled=reserve_sweep_enabled,
+        use_live_reserve_benchmark=(idle_cash_lending_apr_pct is None),
     )
     now_ms = int(time.time() * 1000)
     live_marks, live_funding_bps = _fetch_live_hl_marks_and_funding()

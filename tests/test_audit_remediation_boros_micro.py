@@ -156,12 +156,14 @@ def test_boros_paper_signed_edge_spread_ewma_cost_gate_and_limit_exit(tmp_path: 
         use_term_ewma_exit_reference=True,
         exit_edge_apr_pct=-3.0,
         exit_confirm_ticks=1,
+        exit_inversion_hysteresis_hours=0.0,
         min_hold_hours_before_exit=0.0,
         min_cum_neg_bleed_bps_for_exit=0.0,
         require_exit_beats_cost=True,
         use_limit_exit_order=True,
         min_spread_apr_pct=2.0,
         min_entry_edge_apr_pct=2.0,
+        max_payback_ttm_share=0.5,
         max_breakeven_ttm_ratio=0.5,
         min_abs_fixed_apr_pct=1.0,
     )
@@ -235,8 +237,12 @@ def test_run_hl_boros_paper_tick_cli_defaults(monkeypatch: pytest.MonkeyPatch, t
     cfg: bp.BorosPaperConfig = captured["cfg"]
     assert cfg.hold_to_maturity is True
     assert cfg.use_term_ewma_exit_reference is True
-    assert cfg.floating_ewma_tau_hours == pytest.approx(168.0)
-    assert cfg.exit_edge_apr_pct == pytest.approx(-3.0)
+    assert cfg.floating_ewma_tau_hours == pytest.approx(72.0)
+    assert cfg.exit_edge_apr_pct == pytest.approx(-2.0)
+    assert cfg.exit_inversion_hysteresis_hours == pytest.approx(12.0)
+    assert cfg.max_payback_ttm_share == pytest.approx(0.40)
+    assert cfg.min_locked_roe_excess_over_tier0_pct == pytest.approx(3.0)
+    assert cfg.enable_idle_cash_sweep is True
     assert cfg.require_exit_beats_cost is True
     assert cfg.min_hold_hours_before_exit == pytest.approx(48.0)
     assert cfg.min_cum_neg_bleed_bps_for_exit == pytest.approx(9.5)
@@ -257,10 +263,10 @@ def _make_micro_snap(ts_ms: int, coin: str = "PEPE", beta_btc: float = 1.4) -> d
                 "coin": coin,
                 "mark_px": 0.01,
                 "open_interest_usd": 25_000_000.0,
-                "funding_hourly_bps": 12.0,
+                "funding_hourly_bps": 22.0,
                 "receiver_side": "short",
-                "net_capture_1m_bps": 9.0,
-                "net_capture_5m_bps": 10.0,
+                "net_capture_1m_bps": 18.0,
+                "net_capture_5m_bps": 20.0,
                 "beta_btc": beta_btc,
             }
         ],
@@ -286,7 +292,7 @@ def test_micro_alpha_fail_closed_beta_hedge_skips_when_hedge_missing_or_zero_bet
         now_ms=ts_ms,
         snapshot=_make_micro_snap(ts_ms, "PEPE", beta_btc=1.4),
         live_marks={"PEPE": 0.01},  # no BTC!
-        live_funding_hourly_bps={"PEPE": 12.0},
+        live_funding_hourly_bps={"PEPE": 22.0},
     )
     assert res_no_hedge["state"]["settlement_positions"] == {}
     assert res_no_hedge["trades"] == []
@@ -298,7 +304,7 @@ def test_micro_alpha_fail_closed_beta_hedge_skips_when_hedge_missing_or_zero_bet
         now_ms=ts_ms,
         snapshot=_make_micro_snap(ts_ms, "PEPE", beta_btc=0.0),
         live_marks={"PEPE": 0.01, "BTC": 90_000.0},
-        live_funding_hourly_bps={"PEPE": 12.0, "BTC": 1.0},
+        live_funding_hourly_bps={"PEPE": 22.0, "BTC": 1.0},
     )
     assert res_zero_beta["state"]["settlement_positions"] == {}
     assert res_zero_beta["trades"] == []
@@ -315,7 +321,7 @@ def test_micro_alpha_fail_closed_beta_hedge_skips_when_hedge_missing_or_zero_bet
         now_ms=ts_ms,
         snapshot=_make_micro_snap(ts_ms, "PEPE", beta_btc=1.4),
         live_marks={"PEPE": 0.01, "BTC": 90_000.0},
-        live_funding_hourly_bps={"PEPE": 12.0, "BTC": 1.0},
+        live_funding_hourly_bps={"PEPE": 22.0, "BTC": 1.0},
     )
     assert res_blocked["state"]["settlement_positions"] == {}
 
@@ -326,7 +332,7 @@ def test_micro_alpha_fail_closed_beta_hedge_skips_when_hedge_missing_or_zero_bet
         now_ms=ts_ms,
         snapshot=_make_micro_snap(ts_ms, "PEPE", beta_btc=1.0),
         live_marks={"PEPE": 0.01, "BTC": 90_000.0},
-        live_funding_hourly_bps={"PEPE": 12.0, "BTC": 1.0},
+        live_funding_hourly_bps={"PEPE": 22.0, "BTC": 1.0},
         live_betas={"PEPE": 4.2},  # clamped to 2.5
     )
     spos = res_ok["state"]["settlement_positions"]["PEPE"]
@@ -357,13 +363,15 @@ def test_run_hl_micro_alpha_paper_tick_cli_defaults_and_scheduler(
     cfg: mapaper.MicroAlphaPaperConfig = captured["cfg"]
     assert cfg.enforce_settlement_entry_window is True
     assert cfg.settlement_beta_hedge is True
-    assert cfg.settlement_max_hold_minutes == pytest.approx(15.0)
-    assert cfg.settlement_post_hour_max_minutes == pytest.approx(12.0)
+    assert cfg.settlement_max_hold_minutes == pytest.approx(25.0)
+    assert cfg.settlement_post_hour_max_minutes == pytest.approx(20.0)
     assert cfg.min_tick_interval_ms == 120_000
 
     # Verify scheduler JobSpec for micro_alpha_paper
     jobs = {j.name: j for j in scheduler.build_job_specs()}
     ma = jobs["micro_alpha_paper"]
-    assert ma.minutes == (10, 55)
-    assert ma.cron_expr == "10,55 * * * *"
-    assert ":55,:10" in ma.description
+    assert ma.minutes == (15, 56)
+    assert ma.cron_expr == "15,56 * * * *"
+    assert ma.second_for_minute(56) == 30
+    assert ma.second_for_minute(15) == 0
+    assert ":56:30,:15:00" in ma.description

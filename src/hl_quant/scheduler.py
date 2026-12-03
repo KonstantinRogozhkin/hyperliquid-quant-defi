@@ -77,19 +77,40 @@ class JobSpec:
     is_enabled: Callable[[], tuple[bool, str]]
     has_required_credentials: Callable[[], tuple[bool, str]]
     retries: int | None = None
+    minute_seconds: tuple[tuple[int, int], ...] = ()
+    minute_max_catchup_lag_s: tuple[tuple[int, int], ...] = ()
 
-    def should_run_at(self, dt_utc: datetime) -> bool:
+    def second_for_minute(self, minute: int) -> int:
+        for m, sec in self.minute_seconds:
+            if m == minute:
+                return max(0, min(59, int(sec)))
+        return 0
+
+    def max_catchup_lag_s_for_minute(self, minute: int) -> int | None:
+        for m, lag_s in self.minute_max_catchup_lag_s:
+            if m == minute:
+                return max(0, int(lag_s))
+        return None
+
+    def matches_minute_slot(self, dt_utc: datetime) -> bool:
         if dt_utc.minute not in self.minutes:
             return False
         if self.hours is not None and dt_utc.hour not in self.hours:
             return False
         return True
 
+    def should_run_at(self, dt_utc: datetime) -> bool:
+        if not self.matches_minute_slot(dt_utc):
+            return False
+        return dt_utc.second >= self.second_for_minute(dt_utc.minute)
+
     def next_run_utc(self, after_utc: datetime) -> datetime:
-        cursor = after_utc.replace(second=0, microsecond=0) + timedelta(minutes=1)
-        for _ in range(60 * 24 + 2):
-            if self.should_run_at(cursor):
-                return cursor
+        cursor = after_utc.replace(second=0, microsecond=0)
+        for _ in range(60 * 24 + 3):
+            if self.matches_minute_slot(cursor):
+                cand = cursor.replace(second=self.second_for_minute(cursor.minute), microsecond=0)
+                if cand > after_utc:
+                    return cand
             cursor += timedelta(minutes=1)
         return cursor
 
@@ -309,11 +330,12 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _mm_calibration_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        cal_coins = os.environ.get("HL_MM_CALIBRATION_COINS", "").strip() or "AUTO"
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_mm_calibration.py"),
             "--coins",
-            os.environ.get("HL_MM_CALIBRATION_COINS", "AUTO"),
+            cal_coins,
             "--duration-sec",
             # >= 300s: 45s gave ~9 independent 5s windows per side, too few for a stable kappa fit.
             os.environ.get("HL_MM_CALIBRATION_SEC", "300"),
@@ -326,6 +348,10 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--hip3-growth-mode")
         else:
             cmd.append("--no-hip3-growth-mode")
+        if _env_flag("HL_MM_CALIBRATION_SYNC_PAPER_UNIVERSE", True):
+            cmd.append("--sync-paper-universe")
+        else:
+            cmd.append("--no-sync-paper-universe")
         return cmd
 
     def _settlement_study_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -696,9 +722,9 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="micro_alpha_paper",
-            description=":00 Settlement (t-5m -> t+10m, BTC/ETH beta-hedged) & H2 Liq-Wall Bounce (:55,:10)",
-            cron_expr="10,55 * * * *",
-            minutes=(10, 55),
+            description=":00 Settlement (:56:30 pre-settlement entry -> :15:00 auto-close, BTC/ETH beta-hedged) & H2 Liq-Wall Bounce (:56:30,:15:00)",
+            cron_expr="15,56 * * * *",
+            minutes=(15, 56),
             hours=None,
             timeout_s=120,
             readonly=True,
@@ -706,6 +732,8 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_micro_alpha_paper_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            minute_seconds=((15, 0), (56, 30)),
+            minute_max_catchup_lag_s=((56, 180),),
         ),
         JobSpec(
             name="settlement_study",
@@ -774,6 +802,10 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
+
+
+def _fmt_next_run_utc(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%d %H:%M:%S UTC") if dt.second > 0 else dt.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _parse_status_utc(raw: object) -> datetime | None:
@@ -950,15 +982,30 @@ class WorkerScheduler:
                 # ``collect_due_jobs`` re-runs the interrupted slot on startup instead of stranding it.
                 self._last_started_dt[job.name] = datetime.min.replace(tzinfo=timezone.utc)
             elif isinstance(last_started, str) and len(last_started) >= 16:
-                # Hydrate in-memory slot guard (`YYYY-MM-DD HH:MM`) so a container restart inside a scheduled
-                # UTC minute never executes `testnet_executor` or already-completed paper ledgers a second time.
-                self._last_slot_run[job.name] = last_started[:16]
-                try:
-                    self._last_started_dt[job.name] = datetime.strptime(
-                        last_started[:19], "%Y-%m-%d %H:%M:%S"
-                    ).replace(tzinfo=timezone.utc)
-                except ValueError:
-                    pass
+                # Hydrate in-memory slot guard so a container restart inside a scheduled UTC slot
+                # never executes `testnet_executor` or already-completed paper ledgers a second time,
+                # while preserving second-level precision for sub-minute slots (e.g. :56:30) so an
+                # earlier manual/bootstrap run between :56:00 and :56:29 never suppresses :56:30.
+                parsed_started: datetime | None = None
+                if len(last_started) >= 19:
+                    try:
+                        parsed_started = datetime.strptime(
+                            last_started[:19], "%Y-%m-%d %H:%M:%S"
+                        ).replace(tzinfo=timezone.utc)
+                        self._last_started_dt[job.name] = parsed_started
+                    except ValueError:
+                        parsed_started = None
+                if parsed_started is not None:
+                    target_sec = job.second_for_minute(parsed_started.minute)
+                    if target_sec > 0:
+                        if parsed_started.second >= target_sec:
+                            self._last_slot_run[job.name] = parsed_started.replace(
+                                second=target_sec, microsecond=0
+                            ).strftime("%Y-%m-%d %H:%M:%S")
+                    else:
+                        self._last_slot_run[job.name] = parsed_started.strftime("%Y-%m-%d %H:%M")
+                else:
+                    self._last_slot_run[job.name] = last_started[:16]
             prior_alerted = bool(prev["alerted_failed"]) if "alerted_failed" in prev else (restored_state == "failed")
             if prior_alerted and enabled:
                 self._alerted_failed_jobs.add(job.name)
@@ -983,7 +1030,7 @@ class WorkerScheduler:
                 "runs_failed": int(prev.get("runs_failed", 0)),
                 "alerted_failed": job.name in self._alerted_failed_jobs,
                 "last_failure_alert_utc": prev_alert_utc if isinstance(prev_alert_utc, str) else None,
-                "next_run_utc": job.next_run_utc(now).strftime("%Y-%m-%d %H:%M UTC"),
+                "next_run_utc": _fmt_next_run_utc(job.next_run_utc(now)),
             }
 
     @staticmethod
@@ -1121,7 +1168,7 @@ class WorkerScheduler:
                 )
                 if not enabled and entry["state"] != "running" and not preserve_forced_once:
                     entry["state"] = "disabled"
-                entry["next_run_utc"] = job.next_run_utc(now).strftime("%Y-%m-%d %H:%M UTC")
+                entry["next_run_utc"] = _fmt_next_run_utc(job.next_run_utc(now))
 
             lock_fd = self._acquire_status_file_lock()
             try:
@@ -1746,7 +1793,10 @@ class WorkerScheduler:
             # missed while the worker was down. Jobs already started at/after a slot are skipped.
             minutes_to_scan = [cur_min - timedelta(minutes=k) for k in range(self.startup_catchup_minutes, -1, -1)]
         else:
-            start_min = max(self._last_checked_minute + timedelta(minutes=1), cur_min - timedelta(minutes=max_catchup_minutes))
+            # Include ``_last_checked_minute`` so sub-minute scheduled jobs (e.g. :56:30) that were
+            # not yet due at :56:00 fire cleanly once ``now_utc >= :56:30`` without re-running jobs
+            # whose ``_last_slot_run`` is already stamped for that minute.
+            start_min = max(self._last_checked_minute, cur_min - timedelta(minutes=max_catchup_minutes))
             minutes_to_scan = []
             cursor = start_min
             while cursor <= cur_min:
@@ -1758,26 +1808,57 @@ class WorkerScheduler:
         seen_jobs_this_poll: set[str] = set()
         # Newest slot first, so a job that missed several slots runs once, for the latest one.
         for slot_dt in reversed(minutes_to_scan):
-            slot_key = slot_dt.strftime("%Y-%m-%d %H:%M")
+            minute_slot_key = slot_dt.strftime("%Y-%m-%d %H:%M")
             for job in self.jobs:
                 if job.name in seen_jobs_this_poll:
                     continue
-                if not job.should_run_at(slot_dt) or self._last_slot_run.get(job.name) == slot_key:
+                if not job.matches_minute_slot(slot_dt):
+                    continue
+                target_sec = job.second_for_minute(slot_dt.minute)
+                trigger_dt = slot_dt.replace(second=target_sec, microsecond=0)
+                slot_key = (
+                    trigger_dt.strftime("%Y-%m-%d %H:%M:%S")
+                    if target_sec > 0
+                    else minute_slot_key
+                )
+                if self._last_slot_run.get(job.name) == slot_key:
+                    continue
+                if trigger_dt > now_utc:
+                    # Sub-minute trigger (e.g. :56:30) has not been reached yet.
+                    continue
+                max_lag_s = job.max_catchup_lag_s_for_minute(slot_dt.minute)
+                if max_lag_s is not None and (now_utc - trigger_dt).total_seconds() > float(max_lag_s):
+                    # Stale time-critical slot (e.g. pre-settlement :56:30 after :59:30 / :00:00):
+                    # NEVER trigger late via startup catch-up or delayed poll!
                     continue
                 started = self._last_started_dt.get(job.name)
                 if startup_scan and slot_dt < cur_min and started is None:
                     # Restart catch-up only for jobs with run history; a fresh worker relies on
                     # bootstrap seeding instead of replaying the last minutes.
                     continue
-                if started is not None and started >= slot_dt:
+                if started is not None and started >= trigger_dt:
                     # Already started at/after this slot (e.g. delayed by a dependency wait).
                     seen_jobs_this_poll.add(job.name)
                     continue
                 self._last_slot_run[job.name] = slot_key
                 seen_jobs_this_poll.add(job.name)
-                due.append((slot_dt, job, slot_key))
+                due.append((trigger_dt, job, slot_key))
         due.sort(key=lambda item: (item[0], self._dependency_depth(item[1].name)))
         return [(job, slot_key) for _, job, slot_key in due]
+
+    def _next_poll_wait_seconds(self, now_utc: datetime, poll_seconds: float) -> float:
+        wait_s = max(0.25, float(poll_seconds))
+        for job in self.jobs:
+            if not job.minute_seconds:
+                continue
+            enabled, _ = job.is_enabled()
+            if not enabled:
+                continue
+            nxt = job.next_run_utc(now_utc)
+            delta_s = (nxt - now_utc).total_seconds()
+            if 0.0 < delta_s < wait_s:
+                wait_s = max(0.25, delta_s + 0.05)
+        return wait_s
 
     def tick_minute(self, now_utc: datetime) -> list[str]:
         """Synchronously execute any jobs due at or since the last checked minute (deterministic for tests)."""
@@ -1834,7 +1915,8 @@ class WorkerScheduler:
                             raise
                     futures = {f for f in futures if not f.done()}
                     self.publish_status(now_utc)
-                    self._stop_event.wait(timeout=poll_seconds)
+                    wait_s = self._next_poll_wait_seconds(datetime.now(tz=timezone.utc), poll_seconds)
+                    self._stop_event.wait(timeout=wait_s)
             finally:
                 self.terminate_active_children(grace_sec=15.0)
                 if bootstrap_thread is not None and bootstrap_thread.is_alive():

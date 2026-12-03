@@ -30,13 +30,20 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.hl_autopilot import (
+    apply_treasury_auto_sweep_to_state,
+    compute_treasury_auto_sweep,
+)
 from hl_quant.hl_liquidation_and_funding_alpha import (
     CoinLiquidationCluster,
     HourlyFundingMicroRow,
     LiquidationAndFundingAlphaSnapshot,
 )
+from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
+from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
+HOURS_PER_YEAR = 8_760.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +59,7 @@ class MicroAlphaPaperConfig:
     settlement_max_hold_minutes: float = 0.0
     min_tick_interval_ms: int = 0
     maker_fee_bps: float = 1.5
+    taker_fee_bps: float = 4.5
     h2_min_wall_usd: float = 25_000_000.0
     h2_max_wall_dist_pct: float = 3.0
     h2_min_asymmetry_ratio: float = 1.5
@@ -64,13 +72,23 @@ class MicroAlphaPaperConfig:
     max_tick_nav_jump_pct: float = 8.0
     settlement_min_capture_1m_bps: float = 0.0
     settlement_post_hour_max_minutes: float = 0.0
+    settlement_min_post_hour_close_minutes: float = 0.0
     enforce_settlement_entry_window: bool = False
+    settlement_entry_window_start_sec: int = 54 * 60
+    settlement_entry_window_end_sec: int = 59 * 60 + 45
+    settlement_min_abs_apr_pct: float = 0.0
+    settlement_use_maker_alo: bool = True
     settlement_beta_hedge: bool = False
     settlement_hedge_coin: str = "BTC"
     settlement_default_beta: float = 1.0
     settlement_blocked_coins: tuple[str, ...] = ()
+    settlement_margin_ratio: float = 0.25
     max_funding_age_minutes: float = 75.0
     max_snapshot_age_hours: float = 6.0
+    idle_cash_lending_apr_pct: float = 0.0
+    reserve_sweep_enabled: bool | None = None
+    use_live_reserve_benchmark: bool = True
+    margin_buffer_share: float = 0.10
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -179,11 +197,15 @@ def _sanitize_settlement_position(raw_pos: dict[str, Any], cfg: MicroAlphaPaperC
     pos["beta_hedged"] = bool(pos.get("beta_hedged", False))
     if "hedge_coin" in pos:
         pos["hedge_coin"] = str(pos.get("hedge_coin") or cfg.settlement_hedge_coin).strip().upper()
-    for hk in ("hedge_entry_px", "hedge_notional_usd"):
+    for hk in ("hedge_entry_px", "hedge_notional_usd", "beta_value", "unhedged_beta_usd", "entry_fee_usd", "margin_locked_usd"):
         if hk in pos:
             pos[hk] = max(0.0, _f(pos.get(hk), 0.0))
     if "hedge_funding_hourly_bps" in pos:
         pos["hedge_funding_hourly_bps"] = _f(pos.get("hedge_funding_hourly_bps"), 0.0)
+    if "opened_lag_sec" in pos and pos.get("opened_lag_sec") is not None:
+        pos["opened_lag_sec"] = _f(pos.get("opened_lag_sec"), 0.0)
+    if "entry_funding_apr_pct" in pos:
+        pos["entry_funding_apr_pct"] = _f(pos.get("entry_funding_apr_pct"), 0.0)
     for k, v in list(pos.items()):
         if isinstance(v, float) and not math.isfinite(v):
             pos[k] = 0.0
@@ -206,9 +228,28 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
             st["max_dd_pct"] = max(0.0, _f(st.get("max_dd_pct"), 0.0))
             st["current_dd_pct"] = max(0.0, _f(st.get("current_dd_pct"), 0.0))
             st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
+            st["cum_settlement_capture_usd"] = _f(st.get("cum_settlement_capture_usd"), 0.0)
+            st["cum_hedge_pnl_usd"] = _f(st.get("cum_hedge_pnl_usd"), 0.0)
             st["cum_bounce_pnl_usd"] = _f(st.get("cum_bounce_pnl_usd"), 0.0)
             st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
+            st["cum_idle_yield_usd"] = max(0.0, _f(st.get("cum_idle_yield_usd"), _f(st.get("reserve_yield_usd"), 0.0)))
+            st["cum_tier0_lending_yield_usd"] = max(
+                st["cum_idle_yield_usd"], _f(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
+            )
+            st["reserve_yield_usd"] = round(st["cum_idle_yield_usd"], 4)
+            st["idle_cash_yield_usd"] = round(st["cum_idle_yield_usd"], 4)
+            st["reserve_apr_pct"] = max(0.0, _f(st.get("reserve_apr_pct"), _f(st.get("treasury_lending_apr_pct"), 0.0)))
+            st["reserve_sweep_enabled"] = bool(st.get("reserve_sweep_enabled", False))
+            st["swept_treasury_usd"] = max(0.0, _f(st.get("swept_treasury_usd"), _f(st.get("pooled_treasury_usd"), 0.0)))
+            st["pooled_treasury_usd"] = max(0.0, _f(st.get("pooled_treasury_usd"), st["swept_treasury_usd"]))
+            st["idle_cash_usd"] = max(0.0, _f(st.get("idle_cash_usd"), st["equity_usd"]))
+            st["free_cash_usd"] = max(0.0, _f(st.get("free_cash_usd"), st["idle_cash_usd"]))
+            st["margin_locked_usd"] = max(0.0, _f(st.get("margin_locked_usd"), 0.0))
+            st["avg_unhedged_beta_usd"] = max(0.0, _f(st.get("avg_unhedged_beta_usd"), 0.0))
+            st["unhedged_beta_sum_usd"] = max(0.0, _f(st.get("unhedged_beta_sum_usd"), 0.0))
+            st["unhedged_beta_samples"] = max(0, _int_safe(st.get("unhedged_beta_samples"), 0))
             st["last_tick_ms"] = max(0, _int_safe(st.get("last_tick_ms"), 0))
+            st["last_idle_accrual_ms"] = max(0, _int_safe(st.get("last_idle_accrual_ms"), st["last_tick_ms"]))
             st["last_clamped_ms"] = max(0, _int_safe(st.get("last_clamped_ms"), 0))
             st["snapshot_observed_at_ms"] = max(0, _int_safe(st.get("snapshot_observed_at_ms"), 0))
             raw_positions = st.get("positions")
@@ -239,6 +280,15 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
             st["seen_settlement_keys"] = [str(k) for k in raw_seen if isinstance(k, str)] if isinstance(raw_seen, list) else []
             st["settlement_trades_count"] = max(0, _int_safe(st.get("settlement_trades_count"), 0))
             st["bounce_trades_count"] = max(0, _int_safe(st.get("bounce_trades_count"), 0))
+            st["signals_passed_count"] = max(0, _int_safe(st.get("signals_passed_count"), 0))
+            if not isinstance(st.get("gate_rejections"), dict):
+                st["gate_rejections"] = {}
+            else:
+                st["gate_rejections"] = {
+                    str(gk): max(0, _int_safe(gv, 0)) for gk, gv in st["gate_rejections"].items()
+                }
+            if not isinstance(st.get("recent_gate_rejections"), list):
+                st["recent_gate_rejections"] = []
             st["nav_guard_triggers"] = max(0, _int_safe(st.get("nav_guard_triggers"), 0))
             st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
             st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
@@ -261,9 +311,26 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
         "max_dd_pct": 0.0,
         "current_dd_pct": 0.0,
         "cum_funding_usd": 0.0,
+        "cum_settlement_capture_usd": 0.0,
+        "cum_hedge_pnl_usd": 0.0,
         "cum_bounce_pnl_usd": 0.0,
         "cum_costs_usd": 0.0,
+        "cum_idle_yield_usd": 0.0,
+        "cum_tier0_lending_yield_usd": 0.0,
+        "reserve_yield_usd": 0.0,
+        "idle_cash_yield_usd": 0.0,
+        "reserve_apr_pct": 0.0,
+        "reserve_sweep_enabled": False,
+        "swept_treasury_usd": 0.0,
+        "pooled_treasury_usd": 0.0,
+        "idle_cash_usd": cfg.starting_capital_usd,
+        "free_cash_usd": cfg.starting_capital_usd,
+        "margin_locked_usd": 0.0,
+        "avg_unhedged_beta_usd": 0.0,
+        "unhedged_beta_sum_usd": 0.0,
+        "unhedged_beta_samples": 0,
         "last_tick_ms": 0,
+        "last_idle_accrual_ms": 0,
         "last_clamped_ms": 0,
         "snapshot_observed_at_ms": 0,
         "positions": {},
@@ -271,6 +338,9 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
         "seen_settlement_keys": [],
         "settlement_trades_count": 0,
         "bounce_trades_count": 0,
+        "signals_passed_count": 0,
+        "gate_rejections": {},
+        "recent_gate_rejections": [],
         "nav_guard_triggers": 0,
         "nav_guard_triggered": False,
         "nav_guard_reason": "",
@@ -324,6 +394,50 @@ def _load_snapshot(
     return 0, [], []
 
 
+def _resolve_reserve_sweep_config(state_dir: Path, cfg: MicroAlphaPaperConfig) -> tuple[bool, float]:
+    """Resolve Tier-0 idle-cash reserve sweep toggle and live benchmark APR (%)."""
+    enabled = (
+        bool(cfg.reserve_sweep_enabled)
+        if cfg.reserve_sweep_enabled is not None
+        else (cfg.idle_cash_lending_apr_pct > 0.0)
+    )
+    if not enabled:
+        return False, 0.0
+    fallback = cfg.idle_cash_lending_apr_pct if cfg.idle_cash_lending_apr_pct > 0.0 else 10.42
+    if cfg.use_live_reserve_benchmark:
+        tier0_apr, _hlp_apr, _bench = resolve_live_reserve_benchmark_apr(
+            state_dir.parent,
+            default_tier0_apr_pct=fallback,
+        )
+        return True, round(max(0.0, float(tier0_apr)), 4)
+    return True, round(max(0.0, float(fallback)), 4)
+
+
+def _compute_locked_margin_usd(
+    positions: dict[str, dict[str, Any]],
+    settlement_positions: dict[str, dict[str, Any]],
+    cfg: MicroAlphaPaperConfig,
+) -> float:
+    """Compute conservative margin locked across open H2 bounce & beta-hedged :00 settlement legs."""
+    margin_ratio = max(0.05, min(1.0, _f(cfg.settlement_margin_ratio, 0.25)))
+    locked = 0.0
+    for pos in positions.values():
+        if isinstance(pos, dict) and pos.get("status") == "open":
+            m = _f(pos.get("margin_locked_usd"), 0.0)
+            locked += m if m > 0.0 else max(0.0, _f(pos.get("notional_usd"))) * margin_ratio
+    for spos in settlement_positions.values():
+        if not isinstance(spos, dict):
+            continue
+        m = _f(spos.get("margin_locked_usd"), 0.0)
+        if m > 0.0:
+            locked += m
+        else:
+            ntl = max(0.0, _f(spos.get("notional_usd")))
+            h_ntl = max(0.0, _f(spos.get("hedge_notional_usd"))) if bool(spos.get("beta_hedged", False)) else 0.0
+            locked += (ntl + h_ntl) * margin_ratio
+    return round(locked, 4)
+
+
 def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     """Build the standardized Autopilot/API/metrics summary dict."""
     start_cap = max(_f(state.get("starting_capital_usd"), 1.0), 1e-9)
@@ -339,13 +453,22 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
         max(0.0, _f(p.get("notional_usd"))) for p in settlement_positions.values() if isinstance(p, dict)
     )
     leverage = gross_notional / max(equity, 1.0)
+    idle_yield = max(0.0, _f(state.get("cum_idle_yield_usd"), _f(state.get("reserve_yield_usd"), 0.0)))
     return {
         "equity_usd": round(equity, 4),
         "starting_capital_usd": round(start_cap, 4),
         "return_pct": round(ret_pct, 4),
         "net_pnl_usd": round(net_pnl, 4),
         "funding_pnl_usd": round(_f(state.get("cum_funding_usd")), 4),
+        "settlement_capture_usd": round(_f(state.get("cum_settlement_capture_usd")), 4),
+        "hedge_pnl_usd": round(_f(state.get("cum_hedge_pnl_usd")), 4),
+        "avg_unhedged_beta_usd": round(max(0.0, _f(state.get("avg_unhedged_beta_usd"), 0.0)), 4),
         "costs_usd": round(_f(state.get("cum_costs_usd")), 4),
+        "idle_cash_usd": round(max(0.0, _f(state.get("idle_cash_usd"), equity)), 2),
+        "reserve_yield_usd": round(idle_yield, 4),
+        "idle_cash_yield_usd": round(idle_yield, 4),
+        "reserve_apr_pct": round(max(0.0, _f(state.get("reserve_apr_pct"), _f(state.get("treasury_lending_apr_pct"), 0.0))), 2),
+        "reserve_sweep_enabled": bool(state.get("reserve_sweep_enabled", False)),
         "open_positions": len(positions) + len(settlement_positions),
         "leverage": round(leverage, 4),
         "max_dd_pct": round(_f(state.get("max_dd_pct")), 4),
@@ -556,14 +679,43 @@ def run_micro_alpha_paper_tick(
     seen_settlement_set: set[str] = set(seen_settlements)
     prev_snap_obs_ms = max(0, _int_safe(state.get("snapshot_observed_at_ms"), 0))
     fresh_snapshot = snap_obs_ms > prev_snap_obs_ms or prev_snap_obs_ms == 0
+
+    # Tier-0 idle cash reserve sweep accrual (idempotent via last_idle_accrual_ms)
+    reserve_sweep_enabled, reserve_apr_pct = _resolve_reserve_sweep_config(state_dir, cfg)
+    prev_equity_start = _f(state.get("equity_usd"), cfg.starting_capital_usd)
+    prev_swept = max(0.0, _f(state.get("swept_treasury_usd"), _f(state.get("pooled_treasury_usd"), 0.0)))
+    locked_start = _compute_locked_margin_usd(positions, settlement_positions, cfg)
+    open_cnt_start = sum(1 for p in positions.values() if p.get("status") == "open") + len(settlement_positions)
+    last_idle_ms = max(0, _int_safe(state.get("last_idle_accrual_ms"), prev_ms)) or prev_ms
+    idle_dt_hours = (
+        max(0.0, min(dt_cap_h, (ts_ms - last_idle_ms) / 3_600_000.0))
+        if (last_idle_ms > 0 and ts_ms > last_idle_ms)
+        else 0.0
+    )
+    pre_sweep = compute_treasury_auto_sweep(
+        prev_equity_start,
+        locked_start,
+        open_cnt_start,
+        margin_buffer_share=cfg.margin_buffer_share,
+        prev_swept_treasury_usd=prev_swept,
+        lending_apr_pct=reserve_apr_pct,
+        dt_hours=idle_dt_hours,
+        accrue_yield=(reserve_sweep_enabled and idle_dt_hours > 0.0 and reserve_apr_pct > 0.0),
+    )
+    tick_reserve_yield_usd = pre_sweep.tick_idle_yield_usd if reserve_sweep_enabled else 0.0
+
     tick_funding_usd = 0.0
+    tick_settlement_capture_usd = 0.0
+    tick_hedge_pnl_usd = 0.0
     tick_bounce_pnl_usd = 0.0
     tick_costs_usd = 0.0
     trade_rows: list[dict[str, Any]] = []
     settlement_trades = 0
+    settlement_opened = 0
     bounce_opened = 0
     bounce_closed = 0
     closed_this_tick: set[str] = set()
+    closed_unhedged_betas: list[float] = []
 
     micro_by_coin: dict[str, dict[str, Any]] = {
         str(r.get("coin") or "").strip().upper(): r
@@ -622,26 +774,63 @@ def run_micro_alpha_paper_tick(
             pos["net_pnl_usd"] = round(_f(pos.get("cum_pnl_usd")) - _f(pos.get("cum_cost_usd")), 4)
 
     # 2. :00 Settlement sleeve — signal selection from historical study, realized PnL from subsequent mark + funding
+    eff_max_hold_min = (
+        min(30.0, cfg.settlement_max_hold_minutes)
+        if (cfg.enforce_settlement_entry_window and cfg.settlement_max_hold_minutes > 0.0)
+        else (30.0 if cfg.enforce_settlement_entry_window else cfg.settlement_max_hold_minutes)
+    )
+    eff_post_hour_max_min = (
+        min(20.0, cfg.settlement_post_hour_max_minutes)
+        if (cfg.enforce_settlement_entry_window and cfg.settlement_post_hour_max_minutes > 0.0)
+        else (20.0 if cfg.enforce_settlement_entry_window else cfg.settlement_post_hour_max_minutes)
+    )
+    min_post_close_min = (
+        max(1.0, float(cfg.settlement_min_post_hour_close_minutes))
+        if cfg.settlement_min_post_hour_close_minutes > 0.0
+        else 1.0
+    )
+
     for coin, spos in list(settlement_positions.items()):
         opened_snap = max(0, _int_safe(spos.get("opened_snap_ms"), 0))
         opened_ms = max(0, _int_safe(spos.get("opened_ms"), 0))
         exit_horizon_min = max(1, _int_safe(spos.get("exit_horizon_min"), 5))
         elapsed_min = ((ts_ms - opened_ms) / 60_000.0) if opened_ms > 0 else float(exit_horizon_min)
         crossed_settlement = (ts_ms // 3_600_000) > (opened_ms // 3_600_000) if opened_ms > 0 else True
-        min_after_hour = ((ts_ms - (ts_ms // 3_600_000) * 3_600_000) / 60_000.0) if crossed_settlement else 0.0
+        s_hour_ms_chk = max(0, _int_safe(spos.get("settlement_hour_ms"), 0))
+        if crossed_settlement:
+            if s_hour_ms_chk > opened_ms and s_hour_ms_chk > 0:
+                target_settle_ms = s_hour_ms_chk
+            elif opened_ms > 0:
+                target_settle_ms = ((opened_ms // 3_600_000) + 1) * 3_600_000
+            elif s_hour_ms_chk > 0:
+                target_settle_ms = s_hour_ms_chk
+            else:
+                target_settle_ms = (ts_ms // 3_600_000) * 3_600_000
+            min_after_hour = max(0.0, (ts_ms - target_settle_ms) / 60_000.0)
+        else:
+            min_after_hour = 0.0
         post_hour_expired = (
-            cfg.settlement_post_hour_max_minutes > 0.0
+            eff_post_hour_max_min > 0.0
             and crossed_settlement
-            and min_after_hour >= 1.0
+            and min_after_hour >= min_post_close_min
         )
         timed_out = (
-            (cfg.settlement_max_hold_minutes > 0.0 and elapsed_min >= cfg.settlement_max_hold_minutes)
+            (eff_max_hold_min > 0.0 and elapsed_min >= eff_max_hold_min)
             or (
-                cfg.settlement_post_hour_max_minutes > 0.0
+                eff_post_hour_max_min > 0.0
                 and crossed_settlement
-                and min_after_hour >= cfg.settlement_post_hour_max_minutes
+                and min_after_hour >= eff_post_hour_max_min
             )
         )
+        # When an explicit post-:00 close floor (e.g. 10m) is configured, hold through the target window
+        # unless the hard timeout has fired.
+        if (
+            cfg.settlement_min_post_hour_close_minutes > 0.0
+            and crossed_settlement
+            and not timed_out
+            and min_after_hour < cfg.settlement_min_post_hour_close_minutes
+        ):
+            continue
         exit_px = mark_by_coin.get(coin)
         if exit_px is None or exit_px <= 0.0:
             if not timed_out:
@@ -665,27 +854,42 @@ def run_micro_alpha_paper_tick(
         side_sign = -1.0 if side == "short" else 1.0
         qty = (notional / entry_px) if entry_px > 0.0 else 0.0
         price_pnl = side_sign * qty * (exit_px - entry_px)
+        beta_val = _f(spos.get("beta_value"), _f(cfg.settlement_default_beta, 1.0))
+        if beta_val <= 0.0:
+            beta_val = 1.0
+        is_hedged = bool(spos.get("beta_hedged", False))
+        h_coin = str(spos.get("hedge_coin") or cfg.settlement_hedge_coin).strip().upper() if is_hedged else ""
+        h_entry_px = _f(spos.get("hedge_entry_px"))
+        h_ntl = _f(spos.get("hedge_notional_usd"))
+        h_exit_px = _f(mark_by_coin.get(h_coin), h_entry_px) if is_hedged else 0.0
+        eff_exit_fee_bps = cfg.maker_fee_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps
         hedge_pnl = 0.0
         hedge_exit_fee = 0.0
         hedge_funding_usd = 0.0
-        if bool(spos.get("beta_hedged", False)):
-            h_coin = str(spos.get("hedge_coin") or cfg.settlement_hedge_coin).strip().upper()
-            h_entry_px = _f(spos.get("hedge_entry_px"))
-            h_ntl = _f(spos.get("hedge_notional_usd"))
-            h_exit_px = _f(mark_by_coin.get(h_coin), h_entry_px)
-            if h_entry_px > 0.0 and h_exit_px > 0.0 and h_ntl > 0.0:
-                hedge_sign = -side_sign
-                hedge_pnl = hedge_sign * (h_ntl / h_entry_px) * (h_exit_px - h_entry_px)
-                hedge_exit_fee = h_ntl * cfg.maker_fee_bps * 1e-4
-                if crossed_settlement:
-                    if h_coin in settled_funding_map:
-                        h_fund_bps = settled_funding_map[h_coin]
-                    elif spos.get("hedge_funding_hourly_bps") is not None:
-                        h_fund_bps = _f(spos.get("hedge_funding_hourly_bps"), 0.0)
-                    else:
-                        h_fund_bps = _f(snap_funding_bps_by_coin.get(h_coin), 0.0)
-                    # Long hedge (+1) pays positive funding (-h_fund_bps); short hedge (-1) receives positive funding (+h_fund_bps)
-                    hedge_funding_usd = (-hedge_sign) * h_ntl * (h_fund_bps * 1e-4)
+        if is_hedged and h_entry_px > 0.0 and h_exit_px > 0.0 and h_ntl > 0.0:
+            hedge_sign = -side_sign
+            hedge_pnl = hedge_sign * (h_ntl / h_entry_px) * (h_exit_px - h_entry_px)
+            hedge_exit_fee = h_ntl * eff_exit_fee_bps * 1e-4
+            if crossed_settlement:
+                if h_coin in settled_funding_map:
+                    h_fund_bps = settled_funding_map[h_coin]
+                elif spos.get("hedge_funding_hourly_bps") is not None:
+                    h_fund_bps = _f(spos.get("hedge_funding_hourly_bps"), 0.0)
+                else:
+                    h_fund_bps = _f(snap_funding_bps_by_coin.get(h_coin), 0.0)
+                # Long hedge (+1) pays positive funding (-h_fund_bps); short hedge (-1) receives positive funding (+h_fund_bps)
+                hedge_funding_usd = (-hedge_sign) * h_ntl * (h_fund_bps * 1e-4)
+
+        primary_cur_val = notional * (exit_px / entry_px) if (entry_px > 0.0 and exit_px > 0.0) else notional
+        if is_hedged and h_ntl > 0.0:
+            hedge_cur_val = h_ntl * (h_exit_px / h_entry_px) if (h_entry_px > 0.0 and h_exit_px > 0.0) else h_ntl
+            unhedged_open = abs(side_sign * notional * beta_val + (-side_sign) * h_ntl)
+            unhedged_close = abs(side_sign * primary_cur_val * beta_val + (-side_sign) * hedge_cur_val)
+        else:
+            unhedged_open = abs(notional * beta_val)
+            unhedged_close = abs(primary_cur_val * beta_val)
+        avg_unhedged_beta_usd = round(0.5 * (unhedged_open + unhedged_close), 4)
+
         m_row = micro_by_coin.get(coin) or {}
         if coin in settled_funding_map:
             fund_bps = settled_funding_map[coin]
@@ -696,10 +900,31 @@ def run_micro_alpha_paper_tick(
         # Short receives positive funding; long receives negative funding, only when spanning :00 settlement boundary
         primary_funding_usd = ((-side_sign) * notional * (fund_bps * 1e-4)) if crossed_settlement else 0.0
         funding_usd = primary_funding_usd + hedge_funding_usd
-        exit_fee = notional * cfg.maker_fee_bps * 1e-4 + hedge_exit_fee
+        settlement_capture_usd = round(funding_usd, 4)
+        exit_fee = notional * eff_exit_fee_bps * 1e-4 + hedge_exit_fee
+        entry_fee_recorded = _f(spos.get("entry_fee_usd"), exit_fee)
+        rt_cost_usd = round(entry_fee_recorded + exit_fee, 4)
+        close_net_pnl = round(funding_usd + price_pnl + hedge_pnl - exit_fee, 4)
+        final_rt_net_pnl = round(funding_usd + price_pnl + hedge_pnl - exit_fee - entry_fee_recorded, 4)
+        s_hour_ms = max(0, _int_safe(spos.get("settlement_hour_ms"), 0))
+        if s_hour_ms <= 0 and opened_ms > 0:
+            rem_o = opened_ms % 3_600_000
+            s_hour_ms = opened_ms - rem_o if rem_o <= 1_800_000 else opened_ms + (3_600_000 - rem_o)
+        target_ev_str = str(spos.get("target_event_ts") or "") or (
+            datetime.fromtimestamp(s_hour_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            if s_hour_ms > 0
+            else None
+        )
+        opened_lag = _opt_f(spos.get("opened_lag_sec"))
+        if opened_lag is None and opened_ms > 0 and s_hour_ms > 0:
+            opened_lag = round((opened_ms - s_hour_ms) / 1000.0, 1)
+
         tick_funding_usd += funding_usd + price_pnl + hedge_pnl
+        tick_settlement_capture_usd += settlement_capture_usd
+        tick_hedge_pnl_usd += hedge_pnl
         tick_costs_usd += exit_fee
         settlement_trades += 1
+        closed_unhedged_betas.append(avg_unhedged_beta_usd)
         settlement_positions.pop(coin, None)
         trade_rows.append(
             {
@@ -711,13 +936,36 @@ def run_micro_alpha_paper_tick(
                 "notional_usd": notional,
                 "price": exit_px,
                 "cost_usd": round(exit_fee, 4),
-                "net_pnl_usd": round(funding_usd + price_pnl + hedge_pnl - exit_fee, 4),
+                "round_trip_cost_usd": rt_cost_usd,
+                "funding_pnl_usd": 0.0,
+                "settlement_capture_usd": settlement_capture_usd,
+                "primary_funding_usd": round(primary_funding_usd, 4),
+                "hedge_funding_usd": round(hedge_funding_usd, 4),
+                "basis_pnl_usd": round(price_pnl + hedge_pnl, 4),
+                "price_pnl_usd": round(price_pnl, 4),
+                "hedge_pnl_usd": round(hedge_pnl, 4),
+                "net_pnl_usd": close_net_pnl,
+                "final_net_pnl_usd": final_rt_net_pnl,
+                "hours_held": round(max(0.0, elapsed_min) / 60.0, 4),
+                "hold_minutes": round(max(0.0, elapsed_min), 2),
+                "crossed_settlement": bool(crossed_settlement),
+                "target_event_ts": target_ev_str,
+                "opened_lag_sec": opened_lag,
+                "beta_hedged": is_hedged,
+                "hedge_coin": h_coin,
+                "hedge_notional_usd": round(h_ntl, 2),
+                "beta_value": round(beta_val, 4),
+                "avg_unhedged_beta_usd": avg_unhedged_beta_usd,
+                "execution_mode": str(spos.get("execution_mode") or ("maker_alo" if cfg.settlement_use_maker_alo else "taker")),
                 "reason": "settlement_max_hold_timeout" if timed_out else "realized_settlement_exit",
             }
         )
 
-    utc_minute = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).minute
-    entry_window_ok = (not cfg.enforce_settlement_entry_window) or (55 <= utc_minute <= 59)
+    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    sec_in_hour = dt_utc.minute * 60 + dt_utc.second
+    win_start_sec = max(0, min(3599, int(cfg.settlement_entry_window_start_sec)))
+    win_end_sec = max(win_start_sec, min(3599, int(cfg.settlement_entry_window_end_sec)))
+    entry_window_ok = (not cfg.enforce_settlement_entry_window) or (win_start_sec <= sec_in_hour <= win_end_sec)
     snap_age_ms = (ts_ms - snap_obs_ms) if (snap_obs_ms > 0 and ts_ms >= snap_obs_ms) else float("inf")
     funding_obs_fresh = (
         cfg.max_funding_age_minutes <= 0.0
@@ -736,10 +984,20 @@ def run_micro_alpha_paper_tick(
         )
     else:
         can_open_settlement = fresh_snapshot and (prev_snap_obs_ms == 0 or study_obs_fresh)
+    if not exit_only and not entry_window_ok and funding_micro and cfg.enforce_settlement_entry_window:
+        record_gate_rejection(
+            state,
+            ts_ms=ts_ms,
+            symbol="ALL",
+            venue="hyperliquid",
+            apr_pct=0.0,
+            reason="post_settlement_window" if dt_utc.minute < 30 else "outside_entry_window",
+            detail=f"utc={dt_utc.strftime('%H:%M:%S')} outside :{win_start_sec // 60:02d}:{win_start_sec % 60:02d}..:{win_end_sec // 60:02d}:{win_end_sec % 60:02d}",
+        )
     if not exit_only and entry_window_ok and can_open_settlement:
         settle_hour_ms = (
             ((ts_ms // 3_600_000) + 1) * 3_600_000
-            if (cfg.enforce_settlement_entry_window and utc_minute >= 55)
+            if (cfg.enforce_settlement_entry_window or sec_in_hour >= win_start_sec)
             else (ts_ms // 3_600_000) * 3_600_000
         )
         liquid_1m_coins = {str(c).strip().upper() for c in cfg.settlement_liquid_1m_coins}
@@ -749,13 +1007,32 @@ def run_micro_alpha_paper_tick(
             for k, v in (live_betas or {}).items()
             if _opt_f(v) is not None
         }
-        qual_micro: list[tuple[float, int, dict[str, Any], float, str]] = []
+        qual_micro: list[tuple[float, int, dict[str, Any], float, str, float]] = []
         for r in funding_micro:
             coin = str(r.get("coin") or "").strip().upper()
             if not coin or coin in blocked_coins:
+                if coin in blocked_coins:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue="hyperliquid",
+                        apr_pct=abs(_f(r.get("funding_hourly_bps")) * 87.6),
+                        reason="blocked_coin",
+                        detail="coin in settlement_blocked_coins",
+                    )
                 continue
             eff_mark_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
             if _f(r.get("open_interest_usd")) < cfg.settlement_min_oi_usd or eff_mark_px <= 0.0:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(_f(r.get("funding_hourly_bps")) * 87.6),
+                    reason="min_oi",
+                    detail=f"oi={_f(r.get('open_interest_usd')):.0f} < {cfg.settlement_min_oi_usd:.0f}",
+                )
                 continue
             snap_fund_bps = _f(r.get("funding_hourly_bps"))
             snap_side = str(r.get("receiver_side") or ("short" if snap_fund_bps >= 0.0 else "long"))
@@ -766,17 +1043,41 @@ def run_micro_alpha_paper_tick(
                 eff_side = "short" if eff_fund_bps > 0.0 else "long"
                 if eff_side != snap_side:
                     # Live funding flipped sign since empirical snapshot -> do not enter stale direction!
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue="hyperliquid",
+                        apr_pct=abs(eff_fund_bps * 87.6),
+                        reason="funding_sign_flip",
+                        detail=f"live={eff_side} != snap={snap_side}",
+                    )
                     continue
                 live_fund_delta_bps = abs(eff_fund_bps) - abs(snap_fund_bps)
             else:
                 eff_fund_bps = snap_fund_bps
                 eff_side = snap_side
                 live_fund_delta_bps = 0.0
+            eff_fund_apr_pct = eff_fund_bps * 87.6
+            if cfg.settlement_min_abs_apr_pct > 0.0 and abs(eff_fund_apr_pct) < cfg.settlement_min_abs_apr_pct:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(eff_fund_apr_pct),
+                    reason="min_apr",
+                    detail=f"|apr|={abs(eff_fund_apr_pct):.1f}% < {cfg.settlement_min_abs_apr_pct:.1f}%",
+                )
+                continue
             cap_1m = _f(r.get("net_capture_1m_bps")) + live_fund_delta_bps
             cap_5m = _f(r.get("net_capture_5m_bps")) + live_fund_delta_bps
             hedge_fund_drag_bps = 0.0
             if cfg.settlement_beta_hedge:
-                cand_h_chk = "ETH" if coin == "BTC" else cfg.settlement_hedge_coin.strip().upper()
+                cand_h_chk = (
+                    str(r.get("hedge_coin") or "").strip().upper()
+                    or ("ETH" if coin == "BTC" else cfg.settlement_hedge_coin.strip().upper())
+                )
                 h_px_chk = _f(mark_by_coin.get(cand_h_chk))
                 raw_beta_chk = (
                     _opt_f(live_betas_u.get(coin))
@@ -787,17 +1088,37 @@ def run_micro_alpha_paper_tick(
                     raw_beta_chk = _f(cfg.settlement_default_beta, 1.0)
                 if h_px_chk <= 0.0 or raw_beta_chk <= 0.0:
                     # Fail-closed: never open an unhedged directional settlement trade when beta hedge is required
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue="hyperliquid",
+                        apr_pct=abs(eff_fund_apr_pct),
+                        reason="missing_beta_hedge",
+                        detail=f"hedge={cand_h_chk} px={h_px_chk:.4f} beta={raw_beta_chk:.4f}",
+                    )
                     continue
                 beta_chk = max(0.5, min(2.5, raw_beta_chk))
                 h_fund_chk = _f(entry_funding_bps_by_coin.get(cand_h_chk), 0.0)
                 side_sgn_chk = -1.0 if eff_side == "short" else 1.0
                 hedge_sgn_chk = -side_sgn_chk
-                # Signed hedge funding contribution per 1x primary notional in bps
+                # Signed hedge funding contribution + round-trip beta-hedge execution fee per 1x primary notional in bps
+                eff_fee_bps_chk = cfg.maker_fee_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps
+                hedge_rt_fee_bps = 2.0 * beta_chk * eff_fee_bps_chk
                 hedge_fund_contrib_bps = (-hedge_sgn_chk) * beta_chk * h_fund_chk
-                hedge_fund_drag_bps = hedge_fund_contrib_bps
+                hedge_fund_drag_bps = hedge_fund_contrib_bps - hedge_rt_fee_bps
             eff_cap_1m = cap_1m + hedge_fund_drag_bps
             eff_cap_5m = cap_5m + hedge_fund_drag_bps
             if eff_cap_1m < cfg.settlement_min_capture_1m_bps:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(eff_fund_apr_pct),
+                    reason="min_capture",
+                    detail=f"cap_1m={eff_cap_1m:.2f} < {cfg.settlement_min_capture_1m_bps:.2f}",
+                )
                 continue
             can_enforce_1m = 0 < cfg.min_tick_interval_ms <= 60_000
             if can_enforce_1m and coin in liquid_1m_coins and eff_cap_1m >= cfg.settlement_min_capture_5m_bps:
@@ -805,9 +1126,24 @@ def run_micro_alpha_paper_tick(
             else:
                 selected_cap, exit_horizon_min = eff_cap_5m, 5
             if selected_cap >= cfg.settlement_min_capture_5m_bps:
-                qual_micro.append((selected_cap, exit_horizon_min, r, eff_fund_bps, eff_side))
+                qual_micro.append((selected_cap, exit_horizon_min, r, eff_fund_bps, eff_side, eff_fund_apr_pct))
+            else:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(eff_fund_apr_pct),
+                    reason="min_capture",
+                    detail=f"cap={selected_cap:.2f} < {cfg.settlement_min_capture_5m_bps:.2f}",
+                )
         qual_micro.sort(key=lambda item: -item[0])
-        for selected_cap, exit_horizon_min, r, eff_fund_bps, side in qual_micro[: cfg.max_slots]:
+        target_ev_open_str = datetime.fromtimestamp(settle_hour_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        opened_lag_open = round((ts_ms - settle_hour_ms) / 1000.0, 1)
+        for selected_cap, exit_horizon_min, r, eff_fund_bps, side, eff_fund_apr_pct in qual_micro[: cfg.max_slots]:
+            if cfg.enforce_settlement_entry_window and ts_ms >= settle_hour_ms:
+                # Fail-closed invariant: never open a :00 settlement position at or after :00:00 UTC!
+                break
             coin = str(r.get("coin") or "").strip().upper()
             if not coin or coin in blocked_coins or coin in settlement_positions:
                 continue
@@ -816,14 +1152,22 @@ def run_micro_alpha_paper_tick(
                 continue
             entry_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
             notional = cfg.settlement_slot_notional_usd
-            entry_fee = notional * cfg.maker_fee_bps * 1e-4
+            use_maker = bool(cfg.settlement_use_maker_alo)
+            entry_fee_bps = cfg.maker_fee_bps if use_maker else cfg.taker_fee_bps
+            entry_fee = notional * entry_fee_bps * 1e-4
             beta_hedged = False
             hedge_coin = ""
             hedge_entry_px = 0.0
             hedge_notional = 0.0
             hedge_fund_bps_open = 0.0
+            beta_val_open = _f(cfg.settlement_default_beta, 1.0)
+            if beta_val_open <= 0.0:
+                beta_val_open = 1.0
             if cfg.settlement_beta_hedge:
-                cand_h = "ETH" if coin == "BTC" else cfg.settlement_hedge_coin.strip().upper()
+                cand_h = (
+                    str(r.get("hedge_coin") or "").strip().upper()
+                    or ("ETH" if coin == "BTC" else cfg.settlement_hedge_coin.strip().upper())
+                )
                 h_px = _f(mark_by_coin.get(cand_h))
                 raw_beta = (
                     _opt_f(live_betas_u.get(coin))
@@ -834,30 +1178,48 @@ def run_micro_alpha_paper_tick(
                     raw_beta = _f(cfg.settlement_default_beta, 1.0)
                 if h_px <= 0.0 or raw_beta <= 0.0:
                     continue
-                beta_val = max(0.5, min(2.5, raw_beta))
+                beta_val_open = max(0.5, min(2.5, raw_beta))
                 beta_hedged = True
                 hedge_coin = cand_h
                 hedge_entry_px = h_px
-                hedge_notional = round(notional * beta_val, 2)
+                hedge_notional = round(notional * beta_val_open, 2)
                 hedge_fund_bps_open = _f(entry_funding_bps_by_coin.get(cand_h), 0.0)
-                entry_fee += hedge_notional * cfg.maker_fee_bps * 1e-4
+                entry_fee += hedge_notional * entry_fee_bps * 1e-4
+            side_sign_open = -1.0 if side == "short" else 1.0
+            unhedged_beta_open = (
+                round(abs(side_sign_open * notional * beta_val_open + (-side_sign_open) * hedge_notional), 4)
+                if beta_hedged
+                else round(abs(notional * beta_val_open), 4)
+            )
+            margin_ratio = max(0.05, min(1.0, _f(cfg.settlement_margin_ratio, 0.25)))
+            pos_margin_locked = round((notional + (hedge_notional if beta_hedged else 0.0)) * margin_ratio, 2)
+            exec_mode = "maker_alo" if use_maker else "taker"
             tick_costs_usd += entry_fee
+            settlement_opened += 1
             settlement_positions[coin] = {
                 "coin": coin,
                 "side": side,
                 "notional_usd": notional,
+                "margin_locked_usd": pos_margin_locked,
                 "entry_mark_px": entry_px,
                 "funding_hourly_bps": eff_fund_bps,
+                "entry_funding_apr_pct": round(eff_fund_apr_pct, 2),
+                "entry_fee_usd": round(entry_fee, 4),
                 "opened_ms": ts_ms,
                 "opened_snap_ms": snap_obs_ms,
                 "settlement_hour_ms": settle_hour_ms,
+                "target_event_ts": target_ev_open_str,
+                "opened_lag_sec": opened_lag_open,
                 "exit_horizon_min": exit_horizon_min,
                 "entry_lead_sec": cfg.settlement_entry_lead_sec,
                 "beta_hedged": beta_hedged,
+                "beta_value": round(beta_val_open, 4),
+                "unhedged_beta_usd": unhedged_beta_open,
                 "hedge_coin": hedge_coin,
                 "hedge_entry_px": hedge_entry_px,
                 "hedge_notional_usd": hedge_notional,
                 "hedge_funding_hourly_bps": hedge_fund_bps_open,
+                "execution_mode": exec_mode,
             }
             seen_settlements.append(dedup_key)
             seen_settlement_set.add(dedup_key)
@@ -872,6 +1234,16 @@ def run_micro_alpha_paper_tick(
                     "price": entry_px,
                     "cost_usd": round(entry_fee, 4),
                     "net_pnl_usd": round(-entry_fee, 4),
+                    "spread_apr_pct": round(abs(eff_fund_apr_pct), 2),
+                    "target_event_ts": target_ev_open_str,
+                    "settle_hour_ms": settle_hour_ms,
+                    "opened_lag_sec": opened_lag_open,
+                    "beta_hedged": beta_hedged,
+                    "beta_value": round(beta_val_open, 4),
+                    "hedge_coin": hedge_coin,
+                    "hedge_notional_usd": hedge_notional,
+                    "avg_unhedged_beta_usd": unhedged_beta_open,
+                    "execution_mode": exec_mode,
                     "exit_horizon_min": exit_horizon_min,
                     "entry_lead_sec": cfg.settlement_entry_lead_sec,
                     "reason": f"signal_oi>=$10M_hist{exit_horizon_min}m({selected_cap:.2f}bps)",
@@ -880,7 +1252,7 @@ def run_micro_alpha_paper_tick(
 
     # 3. Bounded NAV Sanity Guard
     prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
-    raw_tick_pnl = tick_funding_usd + tick_bounce_pnl_usd
+    raw_tick_pnl = tick_funding_usd + tick_bounce_pnl_usd + tick_reserve_yield_usd
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_ms_f = _opt_f(state.get("nav_guard_pending_ms"))
     nav_guard_pending: int | None = int(pending_ms_f) if (pending_ms_f is not None and pending_ms_f > 0.0) else None
@@ -935,10 +1307,15 @@ def run_micro_alpha_paper_tick(
         positions = positions_backup
         settlement_positions = settlement_backup
         tick_funding_usd = 0.0
+        tick_settlement_capture_usd = 0.0
+        tick_hedge_pnl_usd = 0.0
         tick_bounce_pnl_usd = 0.0
+        tick_reserve_yield_usd = 0.0
         tick_costs_usd = 0.0
         trade_rows = []
         settlement_trades = 0
+        settlement_opened = 0
+        closed_unhedged_betas = []
         state["nav_guard_triggers"] = max(0, _int_safe(state.get("nav_guard_triggers"), 0)) + 1
 
     # 4. Close H2 bounce positions hitting TP / SL / time-stop (or cancel stale resting ALO)
@@ -1045,14 +1422,77 @@ def run_micro_alpha_paper_tick(
                 }
             )
 
-    # 6. Finalize equity, drawdown, and persist atomically
-    tick_net_pnl = tick_funding_usd + tick_bounce_pnl_usd - tick_costs_usd
-    state["equity_usd"] = round(_f(state.get("equity_usd"), cfg.starting_capital_usd) + tick_net_pnl, 4)
+    # 6. Finalize equity, Tier-0 idle-cash sweep, drawdown, and persist atomically
+    tick_net_pnl = tick_funding_usd + tick_bounce_pnl_usd + tick_reserve_yield_usd - tick_costs_usd
+    final_equity = round(_f(state.get("equity_usd"), cfg.starting_capital_usd) + tick_net_pnl, 4)
+    state["equity_usd"] = final_equity
     state["cum_funding_usd"] = round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4)
+    state["cum_settlement_capture_usd"] = round(
+        _f(state.get("cum_settlement_capture_usd")) + tick_settlement_capture_usd, 4
+    )
+    state["cum_hedge_pnl_usd"] = round(_f(state.get("cum_hedge_pnl_usd")) + tick_hedge_pnl_usd, 4)
     state["cum_bounce_pnl_usd"] = round(_f(state.get("cum_bounce_pnl_usd")) + tick_bounce_pnl_usd, 4)
     state["cum_costs_usd"] = round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4)
     state["settlement_trades_count"] = max(0, _int_safe(state.get("settlement_trades_count"), 0)) + settlement_trades
+    state["signals_passed_count"] = (
+        max(0, _int_safe(state.get("signals_passed_count"), 0)) + settlement_opened + bounce_opened
+    )
+
+    prev_beta_sum = max(0.0, _f(state.get("unhedged_beta_sum_usd"), 0.0))
+    prev_beta_cnt = max(0, _int_safe(state.get("unhedged_beta_samples"), 0))
+    open_betas = [max(0.0, _f(p.get("unhedged_beta_usd"), 0.0)) for p in settlement_positions.values()]
+    state["open_unhedged_beta_usd"] = round(sum(open_betas) / len(open_betas), 4) if open_betas else 0.0
+    if closed_unhedged_betas:
+        new_beta_sum = prev_beta_sum + sum(closed_unhedged_betas)
+        new_beta_cnt = prev_beta_cnt + len(closed_unhedged_betas)
+        state["unhedged_beta_sum_usd"] = round(new_beta_sum, 4)
+        state["unhedged_beta_samples"] = new_beta_cnt
+        state["avg_unhedged_beta_usd"] = round(new_beta_sum / max(1, new_beta_cnt), 4)
+    elif prev_beta_cnt > 0:
+        state["avg_unhedged_beta_usd"] = round(prev_beta_sum / prev_beta_cnt, 4)
+    elif open_betas:
+        state["avg_unhedged_beta_usd"] = state["open_unhedged_beta_usd"]
+    else:
+        state["avg_unhedged_beta_usd"] = round(max(0.0, _f(state.get("avg_unhedged_beta_usd"), 0.0)), 4)
+
+    final_locked = _compute_locked_margin_usd(positions, settlement_positions, cfg)
+    final_open_cnt = sum(1 for p in positions.values() if p.get("status") == "open") + len(settlement_positions)
+    unallocated_cash = max(0.0, final_equity - final_locked)
+    state["margin_locked_usd"] = round(final_locked, 2)
+    state["idle_cash_usd"] = round(unallocated_cash, 2)
+    state["reserve_sweep_enabled"] = bool(reserve_sweep_enabled)
+    state["reserve_apr_pct"] = round(reserve_apr_pct, 2) if reserve_sweep_enabled else 0.0
+    if reserve_sweep_enabled:
+        post_sweep = compute_treasury_auto_sweep(
+            final_equity,
+            final_locked,
+            final_open_cnt,
+            margin_buffer_share=cfg.margin_buffer_share,
+            prev_swept_treasury_usd=prev_swept,
+            lending_apr_pct=reserve_apr_pct,
+            dt_hours=0.0,
+            accrue_yield=False,
+            signal_triggered=bool(settlement_opened > 0 or bounce_opened > 0),
+        )
+        apply_treasury_auto_sweep_to_state(
+            state,
+            post_sweep,
+            tick_idle_yield_usd=(0.0 if nav_guard_triggered else tick_reserve_yield_usd),
+        )
+        state["reserve_yield_usd"] = round(_f(state.get("cum_idle_yield_usd")), 4)
+        state["idle_cash_yield_usd"] = round(_f(state.get("cum_idle_yield_usd")), 4)
+    else:
+        state["free_cash_usd"] = round(unallocated_cash, 2)
+        state["swept_treasury_usd"] = 0.0
+        state["swept_to_treasury_usd"] = 0.0
+        state["pooled_treasury_usd"] = 0.0
+        state["in_centralized_treasury"] = False
+        state["treasury_lending_apr_pct"] = 0.0
+        state["reserve_yield_usd"] = round(_f(state.get("cum_idle_yield_usd")), 4)
+        state["idle_cash_yield_usd"] = round(_f(state.get("cum_idle_yield_usd")), 4)
+
     state["last_tick_ms"] = prev_ms if nav_guard_triggered else ts_ms
+    state["last_idle_accrual_ms"] = last_idle_ms if nav_guard_triggered else ts_ms
     state["last_clamped_ms"] = ts_ms if nav_guard_triggered else 0
     state["nav_guard_triggered"] = nav_guard_triggered
     state["nav_guard_reason"] = nav_guard_reason
@@ -1073,9 +1513,14 @@ def run_micro_alpha_paper_tick(
         "open_positions": len(positions),
         "gross_notional_usd": state["gross_notional_usd"],
         "tick_funding_usd": round(tick_funding_usd, 4),
+        "tick_settlement_capture_usd": round(tick_settlement_capture_usd, 4),
+        "tick_hedge_pnl_usd": round(tick_hedge_pnl_usd, 4),
         "tick_bounce_pnl_usd": round(tick_bounce_pnl_usd, 4),
+        "tick_reserve_yield_usd": round(tick_reserve_yield_usd, 6),
         "tick_costs_usd": round(tick_costs_usd, 4),
         "tick_net_pnl_usd": round(tick_net_pnl, 4),
+        "idle_cash_usd": state["idle_cash_usd"],
+        "reserve_apr_pct": state["reserve_apr_pct"],
         "settlement_trades": settlement_trades,
         "bounce_opened": bounce_opened,
         "bounce_closed": bounce_closed,
@@ -1105,8 +1550,8 @@ def format_micro_alpha_paper_markdown(result: dict[str, Any]) -> str:
         f"# Micro-Alpha Paper Sleeve (:00 Settlement + H2 Bounce · {ts})",
         "",
         f"- **Equity:** `${sm['equity_usd']:,.2f}` (`{sm['return_pct']:+.3f}%` · Share `${sm['share_price']:.4f}` · MaxDD `{sm['max_dd_pct']:.2f}%`)",
-        f"- **Open Bounce Orders/Positions:** `{sm['open_positions']}` · Leverage `{sm['leverage']:.2f}x`",
-        f"- **Cumulative PnL:** `:00` Settlement `{sm['funding_pnl_usd']:+.2f}$` + H2 Bounce `{st.get('cum_bounce_pnl_usd', 0.0):+.2f}$` - Costs `{sm['costs_usd']:.2f}$`",
+        f"- **Open Orders/Positions:** `{sm['open_positions']}` · Leverage `{sm['leverage']:.2f}x` · Avg Unhedged Beta `${sm.get('avg_unhedged_beta_usd', 0.0):,.2f}`",
+        f"- **Cumulative PnL:** `:00` Settlement `{sm['funding_pnl_usd']:+.2f}$` (Capture `{sm.get('settlement_capture_usd', 0.0):+.2f}$`, Hedge `{sm.get('hedge_pnl_usd', 0.0):+.2f}$`) + H2 Bounce `{st.get('cum_bounce_pnl_usd', 0.0):+.2f}$` + Tier-0 Reserve `{sm.get('reserve_yield_usd', 0.0):+.2f}$` (`{sm.get('reserve_apr_pct', 0.0):.2f}%` APR on `${sm.get('idle_cash_usd', 0.0):,.0f}`) - Costs `{sm['costs_usd']:.2f}$`",
         f"- **Activity:** Settlement Trades `{st.get('settlement_trades_count', 0)}` · Closed Bounces `{st.get('bounce_trades_count', 0)}`",
     ]
     if st.get("positions"):

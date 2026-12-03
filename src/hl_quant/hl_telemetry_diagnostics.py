@@ -17,7 +17,11 @@ from typing import Any
 
 import pandas as pd
 
-from hl_quant.hl_analytics_risk import _read_parquet_cached
+from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
+from hl_quant.hl_boros_fixed_funding import (
+    DEFAULT_PERP_ROUND_TRIP_COST_BPS,
+    compute_boros_ttm_lock_hurdle_apr,
+)
 from hl_quant.hl_diagnostics_doctor import (
     build_doctor_diagnostics_payload,
     build_mm_diagnostics_payload,
@@ -74,6 +78,8 @@ CANONICAL_GATE_REASONS = frozenset(
         "ewma_gate",
         "spread_gate",
         "slot_cap",
+        "timing_gate",
+        "hedge_gate",
         "other",
     }
 )
@@ -182,23 +188,35 @@ def normalize_gate_reason(raw: str | None) -> str:
         return "lvr_gate"
     if "persist" in s or "streak" in s:
         return "persistence"
+    if "payback" in s or "breakeven" in s or "ttm" in s or "maturity" in s:
+        return "payback_gate"
     if "roe" in s or "hurdle" in s:
         return "roe_hurdle"
     if "book_mark" in s or "book-mark" in s:
         return "book_mark_div"
     if "basis" in s:
         return "basis_gate"
-    if "payback" in s or "breakeven" in s:
-        return "payback_gate"
     if "ewma" in s:
         return "ewma_gate"
+    if "post_settlement" in s or "entry_window" in s or "timing" in s:
+        return "timing_gate"
+    if "beta_hedge" in s or "hedge" in s:
+        return "hedge_gate"
     if "cooldown" in s:
         return "cooldown"
     if "slot" in s:
         return "slot_cap"
-    if "margin" in s or "cap" in s or "venue_cap" in s:
+    if "margin" in s or "venue_cap" in s or "collateral" in s or ("cap" in s and "capture" not in s):
         return "margin_cap"
-    if "spread" in s or "apr" in s or "z_score" in s or "edge" in s:
+    if (
+        "spread" in s
+        or "apr" in s
+        or "z_score" in s
+        or "edge" in s
+        or "capture" in s
+        or "fixed" in s
+        or "sign_flip" in s
+    ):
         return "spread_gate"
     return "other"
 
@@ -400,6 +418,10 @@ def _extract_strategy_trades(
                     "config_hash": str(rec.get("config_hash") or "") or None,
                     "target_event_ts": rec.get("target_event_ts") or rec.get("settle_hour_ms"),
                     "opened_lag_sec": _opt_f(rec.get("opened_lag_sec")),
+                    "beta_hedged": bool(rec.get("beta_hedged", False)),
+                    "beta_value": _opt_f(rec.get("beta_value")),
+                    "hedge_notional_usd": _opt_f(rec.get("hedge_notional_usd")),
+                    "avg_unhedged_beta_usd": _opt_f(rec.get("avg_unhedged_beta_usd")),
                 }
                 continue
             if act not in {"CLOSE", "SETTLEMENT_CLOSE"}:
@@ -429,8 +451,12 @@ def _extract_strategy_trades(
                 if net_pnl is not None and act == "SETTLEMENT_CLOSE":
                     net_pnl = round(net_pnl - entry_cost_usd, 4)
             funding_pnl = _opt_f(rec.get("funding_pnl_usd"))
-            basis_pnl = _opt_f(rec.get("basis_pnl_usd") or rec.get("pair_pnl_usd"))
-            settlement_pnl = _opt_f(rec.get("settlement_capture_usd") or rec.get("bounce_pnl_usd"))
+            basis_pnl = _opt_f(rec.get("basis_pnl_usd"))
+            if basis_pnl is None:
+                basis_pnl = _opt_f(rec.get("pair_pnl_usd"))
+            settlement_pnl = _opt_f(rec.get("settlement_capture_usd"))
+            if settlement_pnl is None:
+                settlement_pnl = _opt_f(rec.get("bounce_pnl_usd"))
             if net_pnl is not None:
                 if funding_pnl is None and basis_pnl is None and settlement_pnl is None:
                     funding_pnl = round(net_pnl + rt_cost_usd, 4)
@@ -490,8 +516,14 @@ def _extract_strategy_trades(
                     exit_cost_vs_bleed = round(exit_cost_usd / daily_bleed, 2)
 
             # Event timing for :00 settlement sleeve only
-            target_ev = rec.get("target_event_ts") or prev_open.get("target_event_ts")
-            opened_lag_sec = _opt_f(rec.get("opened_lag_sec") or prev_open.get("opened_lag_sec"))
+            target_ev = rec.get("target_event_ts")
+            if target_ev is None or (isinstance(target_ev, float) and math.isnan(target_ev)) or str(target_ev).strip() == "":
+                target_ev = prev_open.get("target_event_ts")
+            if isinstance(target_ev, (int, float)) and not isinstance(target_ev, bool) and math.isfinite(float(target_ev)) and float(target_ev) > 1e9:
+                target_ev = _fmt_utc(int(target_ev))
+            opened_lag_sec = _opt_f(rec.get("opened_lag_sec"))
+            if opened_lag_sec is None:
+                opened_lag_sec = _opt_f(prev_open.get("opened_lag_sec"))
             is_settlement_trade = act == "SETTLEMENT_CLOSE" or str(rec.get("sleeve") or "").strip().lower().startswith("settlement")
             if opened_lag_sec is None and open_ms > 0 and strategy == "micro_alpha_paper" and is_settlement_trade:
                 # Signed distance to nearest :00 hour boundary (e.g. 12:59:30 -> -30.0s, 13:03:00 -> +180.0s)
@@ -500,6 +532,17 @@ def _extract_strategy_trades(
                 opened_lag_sec = round((open_ms - nearest_hour) / 1000.0, 1)
                 if target_ev is None:
                     target_ev = _fmt_utc(nearest_hour)
+            avg_unhedged_beta = _opt_f(rec.get("avg_unhedged_beta_usd"))
+            if avg_unhedged_beta is None:
+                avg_unhedged_beta = _opt_f(prev_open.get("avg_unhedged_beta_usd"))
+            if avg_unhedged_beta is None and strategy == "micro_alpha_paper" and is_settlement_trade:
+                was_hedged = bool(rec.get("beta_hedged") or prev_open.get("beta_hedged"))
+                if was_hedged:
+                    h_ntl = max(0.0, _f(rec.get("hedge_notional_usd"), _f(prev_open.get("hedge_notional_usd"), 0.0)))
+                    b_val = max(0.0, _f(rec.get("beta_value"), _f(prev_open.get("beta_value"), 1.0))) or 1.0
+                    avg_unhedged_beta = round(abs(notional * b_val - h_ntl), 4)
+                else:
+                    avg_unhedged_beta = round(notional, 2)
 
             closed_rows.append(
                 {
@@ -554,7 +597,7 @@ def _extract_strategy_trades(
                     "event_timing": {
                         "target_event_ts": target_ev,
                         "opened_lag_sec": opened_lag_sec,
-                        "avg_unhedged_beta_usd": _opt_f(rec.get("avg_unhedged_beta_usd")),
+                        "avg_unhedged_beta_usd": avg_unhedged_beta,
                     },
                     "post_exit_counterfactual": {
                         "would_have_earned_4h_usd": _opt_f(rec.get("would_have_earned_4h_usd")),
@@ -608,42 +651,64 @@ def _extract_strategy_trades(
                 if notional > 0.0
                 else None
             )
-            open_rows.append(
-                {
-                    "strategy": strategy,
-                    "strategy_id": canon_sid,
-                    "mode": s_mode,
-                    "build_sha": str(pos.get("build_sha") or st_sha or "") or None,
-                    "config_hash": str(pos.get("config_hash") or st_cfg_hash or "") or None,
-                    "status": "open",
-                    "pair": pair,
-                    "legs": legs,
-                    "opened_at": str(pos.get("opened_at_utc") or _fmt_utc(open_ms) or ""),
-                    "opened_at_ms": open_ms if open_ms > 0 else None,
-                    "closed_at": None,
-                    "closed_at_ms": None,
-                    "hold_hours": round(_f(pos.get("hours_held")), 2),
-                    "notional_usd": round(notional, 2),
-                    "entry_spread_apr": entry_spr,
-                    "avg_realized_spread_apr": avg_spr,
-                    "exit_spread_apr": None,
-                    "entry_cost_bps": None,
-                    "exit_cost_bps": None,
-                    "round_trip_cost_usd": round(_f(pos.get("cum_cost_usd")), 4),
-                    "gross_alpha_usd": round(_f(pos.get("cum_funding_usd")) + _f(pos.get("cum_basis_mtm_usd")), 4),
-                    "funding_pnl_usd": round(_f(pos.get("cum_funding_usd")), 4),
-                    "basis_pnl_usd": round(_f(pos.get("cum_basis_mtm_usd")), 4),
-                    "basis_or_pair_pnl_usd": round(_f(pos.get("cum_basis_mtm_usd")), 4),
-                    "settlement_capture_usd": 0.0,
-                    "net_pnl_usd": round(_f(pos.get("net_pnl_usd")), 4),
-                    "payback_achieved": bool(pos.get("payback_achieved")),
-                    "exit_reason": None,
-                    "exit_reason_raw": None,
-                    "capital_efficiency": cap_eff,
-                    "max_adverse_excursion_bps": _opt_f(pos.get("mae_bps")),
-                    "max_favorable_excursion_bps": _opt_f(pos.get("mfe_bps")),
+            open_event_timing: dict[str, Any] | None = None
+            if strategy == "micro_alpha_paper" and sleeve_tag.startswith("settlement"):
+                o_target = pos.get("target_event_ts") or _fmt_utc(int(_f(pos.get("settlement_hour_ms") or pos.get("settle_hour_ms"))))
+                o_lag = _opt_f(pos.get("opened_lag_sec"))
+                if o_lag is None and open_ms > 0:
+                    s_h_ms = int(_f(pos.get("settlement_hour_ms") or pos.get("settle_hour_ms")))
+                    if s_h_ms > 0:
+                        o_lag = round((open_ms - s_h_ms) / 1000.0, 1)
+                o_unhedged = _opt_f(pos.get("unhedged_beta_usd"))
+                if o_unhedged is None:
+                    if bool(pos.get("beta_hedged", False)):
+                        h_ntl = max(0.0, _f(pos.get("hedge_notional_usd")))
+                        b_val = max(0.0, _f(pos.get("beta_value"), 1.0)) or 1.0
+                        o_unhedged = round(abs(notional * b_val - h_ntl), 4)
+                    else:
+                        o_unhedged = round(notional, 2)
+                open_event_timing = {
+                    "target_event_ts": o_target,
+                    "opened_lag_sec": o_lag,
+                    "avg_unhedged_beta_usd": o_unhedged,
                 }
-            )
+            open_row: dict[str, Any] = {
+                "strategy": strategy,
+                "strategy_id": canon_sid,
+                "mode": s_mode,
+                "build_sha": str(pos.get("build_sha") or st_sha or "") or None,
+                "config_hash": str(pos.get("config_hash") or st_cfg_hash or "") or None,
+                "status": "open",
+                "pair": pair,
+                "legs": legs,
+                "opened_at": str(pos.get("opened_at_utc") or _fmt_utc(open_ms) or ""),
+                "opened_at_ms": open_ms if open_ms > 0 else None,
+                "closed_at": None,
+                "closed_at_ms": None,
+                "hold_hours": round(_f(pos.get("hours_held")), 2),
+                "notional_usd": round(notional, 2),
+                "entry_spread_apr": entry_spr,
+                "avg_realized_spread_apr": avg_spr,
+                "exit_spread_apr": None,
+                "entry_cost_bps": None,
+                "exit_cost_bps": None,
+                "round_trip_cost_usd": round(_f(pos.get("cum_cost_usd")), 4),
+                "gross_alpha_usd": round(_f(pos.get("cum_funding_usd")) + _f(pos.get("cum_basis_mtm_usd")), 4),
+                "funding_pnl_usd": round(_f(pos.get("cum_funding_usd")), 4),
+                "basis_pnl_usd": round(_f(pos.get("cum_basis_mtm_usd")), 4),
+                "basis_or_pair_pnl_usd": round(_f(pos.get("cum_basis_mtm_usd")), 4),
+                "settlement_capture_usd": 0.0,
+                "net_pnl_usd": round(_f(pos.get("net_pnl_usd")), 4),
+                "payback_achieved": bool(pos.get("payback_achieved")),
+                "exit_reason": None,
+                "exit_reason_raw": None,
+                "capital_efficiency": cap_eff,
+                "max_adverse_excursion_bps": _opt_f(pos.get("mae_bps")),
+                "max_favorable_excursion_bps": _opt_f(pos.get("mfe_bps")),
+            }
+            if open_event_timing is not None:
+                open_row["event_timing"] = open_event_timing
+            open_rows.append(open_row)
     return closed_rows, open_rows
 
 
@@ -719,6 +784,113 @@ def build_trades_payload(
     }
 
 
+def _extract_boros_gate_state(data_root: Path, st: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Resolve Boros gate rejections from persisted state counters or derive from ``hl_boros/snapshot.json``."""
+    if not isinstance(st, dict):
+        return None
+    raw_counts = st.get("gate_rejections") or st.get("gate_rejection_counts") or st.get("rejection_counts")
+    if isinstance(raw_counts, dict) and any(int(_f(v)) > 0 for v in raw_counts.values()):
+        return st
+
+    snap = _read_json(data_root / "hl_boros" / "snapshot.json")
+    markets = snap.get("markets") if isinstance(snap, dict) and isinstance(snap.get("markets"), list) else None
+    if not markets:
+        return st
+
+    positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+    open_ids = {str(k) for k in positions.keys()}
+    open_syms = {str(p.get("symbol") or "").strip().upper() for p in positions.values() if isinstance(p, dict) and p.get("symbol")}
+    snap_obs_ms = int(_f(snap.get("observed_at_ms"), _f(st.get("last_tick_ms"))))
+    synth_counts: dict[str, int] = {}
+    synth_recent: list[dict[str, Any]] = []
+    rt_cost_bps = float(DEFAULT_PERP_ROUND_TRIP_COST_BPS) + 10.0
+
+    for mkt in markets:
+        if not isinstance(mkt, dict):
+            continue
+        mid = str(mkt.get("market_id") or mkt.get("symbol") or mkt.get("name") or "")
+        sym = str(mkt.get("symbol") or mkt.get("name") or mid)
+        sym_u = sym.strip().upper()
+        if mid in open_ids or (sym_u and sym_u in open_syms):
+            continue
+
+        days = _f(mkt.get("days_to_maturity"), 0.0)
+        is_spread = (
+            bool(mkt.get("is_spread_market", False))
+            or "GATE" in str(mkt.get("name") or "").upper()
+            or "GATE" in sym_u
+        )
+        ref_source = str(mkt.get("floating_reference_source") or "boros_api")
+        spread_flt = _opt_f(mkt.get("spread_floating_apr_pct"))
+        flt = _opt_f(mkt.get("floating_apr_pct"))
+        if is_spread and spread_flt is not None and (flt is None or ref_source == "hl_minus_gate_live"):
+            flt = spread_flt
+        bid = _opt_f(mkt.get("best_bid_apr_pct"))
+        ask = _opt_f(mkt.get("best_ask_apr_pct"))
+
+        reason_raw = ""
+        detail = ""
+        cand_apr = 0.0
+        if not bool(mkt.get("is_actionable", True)):
+            reason_raw = "not_actionable"
+            detail = "illiquid or unquoted Boros market"
+        elif days < 7.0:
+            reason_raw = "min_days_to_maturity"
+            detail = f"ttm={days:.1f}d < 7.0d"
+        elif flt is None or (bid is None and ask is None):
+            reason_raw = "missing_quote"
+            detail = "missing floating or bid/ask APR"
+        else:
+            hurdle = compute_boros_ttm_lock_hurdle_apr(days, perp_rt_cost_bps=DEFAULT_PERP_ROUND_TRIP_COST_BPS, boros_fee_bps=10.0)
+            long_e = (flt - ask) if ask is not None else -math.inf
+            short_e = (bid - flt) if bid is not None else -math.inf
+            best_e = max(long_e, short_e)
+            entry_fixed = ask if (long_e >= short_e and ask is not None) else (bid if bid is not None else 0.0)
+            cand_apr = round(max(0.0, best_e), 2) if math.isfinite(best_e) else 0.0
+            if best_e < hurdle:
+                reason_raw = "below_ttm_hurdle"
+                detail = f"edge={best_e:+.2f}% < hurdle={hurdle:.2f}%"
+            elif abs(float(entry_fixed)) < 1.0:
+                reason_raw = "min_abs_fixed_apr"
+                detail = f"|fixed|={abs(float(entry_fixed)):.2f}% < 1.0%"
+            elif abs(float(entry_fixed) - flt) < 4.0:
+                reason_raw = "min_spread_apr"
+                detail = f"|spread|={abs(float(entry_fixed) - flt):.2f}% < 4.0%"
+            else:
+                breakeven_days = ((rt_cost_bps / 100.0) / best_e) * 365.0 if best_e > 1e-9 else math.inf
+                if breakeven_days > 0.40 * days:
+                    reason_raw = "breakeven_ttm_ratio"
+                    detail = f"breakeven={breakeven_days:.1f}d > 0.40*ttm({days:.1f}d)"
+                elif len(open_ids) >= 4:
+                    reason_raw = "slot_cap"
+                    detail = f"open_slots={len(open_ids)} >= 4"
+                else:
+                    continue
+
+        canon = normalize_gate_reason(reason_raw)
+        synth_counts[canon] = synth_counts.get(canon, 0) + 1
+        synth_recent.append(
+            {
+                "ts_ms": snap_obs_ms,
+                "symbol": sym,
+                "venue": "boros",
+                "apr_pct": cand_apr,
+                "reason": canon,
+                "reason_raw": reason_raw,
+                "detail": detail,
+            }
+        )
+
+    if not synth_counts:
+        return st
+    merged = dict(st)
+    merged["gate_rejections"] = synth_counts
+    existing_recent = st.get("recent_gate_rejections") if isinstance(st.get("recent_gate_rejections"), list) else []
+    merged["recent_gate_rejections"] = existing_recent if existing_recent else synth_recent[:100]
+    merged["last_tick_ms"] = max(int(_f(st.get("last_tick_ms"))), snap_obs_ms)
+    return merged
+
+
 def build_gates_diagnostics_payload(
     data_root: Path,
     *,
@@ -760,20 +932,23 @@ def build_gates_diagnostics_payload(
         if ts > latest_ts_ms:
             latest_ts_ms = ts
         strat_map: dict[str, int] = {}
-        raw_counts = st.get("gate_rejections")
+        raw_counts = st.get("gate_rejections") or st.get("gate_rejection_counts") or st.get("rejection_counts")
         if isinstance(raw_counts, dict):
             for r_key, cnt in raw_counts.items():
                 canon = normalize_gate_reason(str(r_key))
                 c_val = max(0, int(_f(cnt)))
-                strat_map[canon] = strat_map.get(canon, 0) + c_val
-                total_rejections += c_val
+                if c_val > 0:
+                    strat_map[canon] = strat_map.get(canon, 0) + c_val
+                    total_rejections += c_val
         if strat_map:
             counts_by_strategy_reason[strat_key] = strat_map
 
         rej_sum = sum(strat_map.values())
-        passed_cnt = _opt_f(st.get("signals_passed_count") or st.get("opened_count"))
+        passed_cnt = _opt_f(st.get("signals_passed_count"))
         if passed_cnt is None:
-            passed_cnt = float(len(st.get("positions") or {}))
+            passed_cnt = _opt_f(st.get("opened_count"))
+        if passed_cnt is None:
+            passed_cnt = float(len(st.get("positions") or {}) + len(st.get("settlement_positions") or {}))
         passed_i = max(0, int(passed_cnt))
         tot_eval = max(rej_sum + passed_i, int(_f(st.get("total_evaluated"), rej_sum + passed_i)))
         pass_rate = round((passed_i / tot_eval) * 100.0, 2) if tot_eval > 0 else None
@@ -806,6 +981,8 @@ def build_gates_diagnostics_payload(
         }
 
         raw_recent = st.get("recent_gate_rejections")
+        if not isinstance(raw_recent, list):
+            raw_recent = st.get("rejected_candidates")
         if isinstance(raw_recent, list):
             for ev in raw_recent:
                 if not isinstance(ev, dict):
@@ -816,7 +993,10 @@ def build_gates_diagnostics_payload(
                 recent_events.append({"strategy": strat_key, "strategy_id": canon_sid, "mode": s_mode, **ev})
 
     for strat, folder in _STRATEGY_FOLDERS.items():
-        _ingest_gate_source(strat, _read_json(data_root / folder / "state.json"))
+        st_loaded = _read_json(data_root / folder / "state.json")
+        if strat == "boros_paper":
+            st_loaded = _extract_boros_gate_state(data_root, st_loaded)
+        _ingest_gate_source(strat, st_loaded)
 
     # Include 8th & 9th sleeves: mm_paper_queue and testnet_executor
     mm_doc = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or {}
@@ -1029,15 +1209,15 @@ def _compute_lookthrough_metrics(
         s_doc = sleeve_docs.get(sname)
         if isinstance(s_doc, dict):
             s_eq = max(_f(s_doc.get("equity_usd")), 1.0)
-            s_hlp = max(0.0, _f(s_doc.get("hlp_reserve_usd")))
-            s_swept_t0 = max(0.0, _f(s_doc.get("swept_treasury_usd"), _f(s_doc.get("pooled_treasury_usd"))))
-            s_free_opt = _opt_f(s_doc.get("free_cash_usd"))
-            s_locked = max(0.0, _f(s_doc.get("margin_locked_usd")))
-            if s_locked <= 0.0 and isinstance(s_doc.get("positions"), dict):
-                for p in s_doc["positions"].values():
+            s_locked = max(0.0, _f(s_doc.get("margin_locked_usd"), _f(s_doc.get("collateral_used_usd"))))
+            if s_locked <= 0.0:
+                pos_vals = list((s_doc.get("positions") or {}).values()) if isinstance(s_doc.get("positions"), dict) else []
+                if sname == "micro_alpha_paper" and isinstance(s_doc.get("settlement_positions"), dict):
+                    pos_vals.extend(s_doc["settlement_positions"].values())
+                for p in pos_vals:
                     if not isinstance(p, dict):
                         continue
-                    pm = max(0.0, _f(p.get("margin_locked_usd")))
+                    pm = max(0.0, _f(p.get("margin_locked_usd"), _f(p.get("collateral_posted_usd"))))
                     if pm <= 0.0:
                         pm = (
                             max(0.0, _f(p.get("spot_notional_usd")))
@@ -1045,10 +1225,10 @@ def _compute_lookthrough_metrics(
                             + max(0.0, _f(p.get("boros_margin_usd")))
                         )
                     s_locked += pm
-            if s_free_opt is not None:
-                unallocated_in_sleeve = max(0.0, s_free_opt)
-            else:
-                unallocated_in_sleeve = max(0.0, s_eq - s_locked - s_hlp - s_swept_t0)
+            cash_info = extract_sleeve_cash_and_sweep(s_doc, eq=s_eq, locked=s_locked, tier0_apr=tier0_apr)
+            s_hlp = float(cash_info["hlp_reserve_usd"])
+            s_swept_t0 = float(cash_info["tier0_swept_usd"])
+            unallocated_in_sleeve = float(cash_info["uninvested_cash_usd"])
             hlp_usd += alloc * min(1.0, s_hlp / s_eq)
             tier0_usd += alloc * min(1.0, s_swept_t0 / s_eq)
             idle_cash_usd += alloc * min(1.0, unallocated_in_sleeve / s_eq)
@@ -1449,7 +1629,7 @@ def build_autopilot_attribution_payload(
         row0 = ap_ticks_df.iloc[0]
         row0_reb = abs(_f(row0.get("rebalance_cost_usd"), 0.0)) if "rebalance_cost_usd" in ap_ticks_df.columns else 0.0
         row0_eq_col = next((c for c in ("equity_usd", "gross_equity_usd") if c in ap_ticks_df.columns), None)
-        if row0_reb > 0.0:
+        if row0_reb > 0.0 and not bool(row0.get("rebalanced", False)):
             bootstrap_cost_usd = round(row0_reb, 2)
         elif row0_eq_col is not None and not bool(row0.get("rebalanced", False)):
             row0_eq = _f(row0.get(row0_eq_col), sc)
@@ -1534,10 +1714,9 @@ def build_autopilot_attribution_payload(
         s_doc = (overview or {}).get(sname) if isinstance((overview or {}).get(sname), dict) else _read_json(data_root / folder / "state.json")
         if isinstance(s_doc, dict):
             s_eq = max(_f(s_doc.get("equity_usd")), 1.0)
-            s_hlp = max(0.0, _f(s_doc.get("hlp_reserve_usd")))
-            s_locked = max(0.0, _f(s_doc.get("margin_locked_usd")))
-            s_free = _opt_f(s_doc.get("free_cash_usd"))
-            unallocated_in_sleeve = max(0.0, s_free) if s_free is not None else max(0.0, s_eq - s_locked - s_hlp)
+            s_locked = max(0.0, _f(s_doc.get("margin_locked_usd"), _f(s_doc.get("collateral_used_usd"))))
+            cash_info = extract_sleeve_cash_and_sweep(s_doc, eq=s_eq, locked=s_locked, tier0_apr=tier0_apr)
+            unallocated_in_sleeve = float(cash_info["uninvested_cash_usd"])
             scaled_idle = round(alloc_u * min(1.0, unallocated_in_sleeve / s_eq), 2)
             if scaled_idle > 0.0:
                 idle_by_sleeve[sname] = scaled_idle
@@ -1794,31 +1973,46 @@ def build_metrics_diagnostics_bundle(
     strategy_ratios: dict[str, dict[str, float]] = {}
     sleeve_stats: dict[str, dict[str, float]] = {}
 
+    tier0_apr_bundle = resolve_tier0_benchmark_apr(data_root, overview=ov)
     for strat, folder in _STRATEGY_FOLDERS.items():
         st = ov.get(strat) if isinstance(ov.get(strat), dict) else _read_json(data_root / folder / "state.json")
+        if strat == "boros_paper" and isinstance(st, dict):
+            st = _extract_boros_gate_state(data_root, st)
         if isinstance(st, dict):
-            raw_gr = st.get("gate_rejections")
+            raw_gr = st.get("gate_rejections") or st.get("gate_rejection_counts") or st.get("rejection_counts")
             if isinstance(raw_gr, dict):
                 gmap: dict[str, int] = {}
                 for k, v in raw_gr.items():
                     c = normalize_gate_reason(str(k))
-                    gmap[c] = gmap.get(c, 0) + max(0, int(_f(v)))
+                    c_v = max(0, int(_f(v)))
+                    if c_v > 0:
+                        gmap[c] = gmap.get(c, 0) + c_v
                 if gmap:
                     gate_rejections[strat] = gmap
 
             eq = _f(st.get("equity_usd"))
             costs = _f(st.get("cum_costs_usd"), _f(st.get("cum_cost_usd")))
             funding = _f(st.get("cum_funding_usd"))
-            locked = _f(st.get("margin_locked_usd"))
-            if locked <= 0.0 and isinstance(st.get("positions"), dict):
-                locked = sum(max(0.0, _f(p.get("margin_locked_usd") or p.get("notional_usd"))) for p in st["positions"].values() if isinstance(p, dict))
-            free_cash = max(0.0, _f(st.get("free_cash_usd"), max(0.0, eq - locked - _f(st.get("hlp_reserve_usd")))))
+            locked = _f(st.get("margin_locked_usd"), _f(st.get("collateral_used_usd")))
+            if locked <= 0.0:
+                pos_iter = list((st.get("positions") or {}).values()) if isinstance(st.get("positions"), dict) else []
+                if strat == "micro_alpha_paper" and isinstance(st.get("settlement_positions"), dict):
+                    pos_iter.extend(st["settlement_positions"].values())
+                locked = sum(
+                    max(0.0, _f(p.get("margin_locked_usd") or p.get("collateral_posted_usd") or p.get("notional_usd")))
+                    for p in pos_iter
+                    if isinstance(p, dict)
+                )
+            cash_info = extract_sleeve_cash_and_sweep(st, eq=eq, locked=locked, tier0_apr=tier0_apr_bundle)
+            free_cash = float(cash_info["uninvested_cash_usd"])
             sleeve_stats[strat] = {
                 "equity_usd": round(eq, 2),
                 "cum_costs_usd": round(costs, 4),
                 "deployed_notional_usd": round(locked, 2),
                 "idle_cash_usd": round(free_cash, 2),
+                "swept_tier0_usd": float(cash_info["tier0_swept_usd"]),
             }
+            reserve_yield = float(cash_info["reserve_yield_usd"])
             gross_alpha = (
                 funding
                 + _f(st.get("cum_pair_pnl_usd"))
@@ -1826,6 +2020,7 @@ def build_metrics_diagnostics_bundle(
                 + _f(st.get("cum_collateral_yield_usd"))
                 + _f(st.get("cum_bounce_pnl_usd"))
                 + _f(st.get("cum_mtm_usd"))
+                + reserve_yield
             )
             if gross_alpha > 0.0:
                 strategy_ratios.setdefault(strat, {})["cost_to_alpha_ratio"] = round(costs / gross_alpha, 4)
