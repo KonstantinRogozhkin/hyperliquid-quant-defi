@@ -140,6 +140,7 @@ class AutopilotConfig:
     rebalance_deadband_pct: float = 3.0  # Rebalance only if max sleeve drift >= 3.0%
     rebalance_l1_deadband_pct: float = 8.0  # Or total L1 drift sum(|actual - target|) >= 8.0%
     min_rebalance_interval_hours: float = 72.0  # Cooldown (48-72h) between non-breach deadband rebalances
+    rebalance_cooldown_jitter_minutes: float = 5.0  # Cron-jitter allowance (min) so e.g. 23.998h satisfies a 24h cooldown
     max_rebalance_payback_days: float = 0.0  # > 0 skips fee-charging non-breach rebalances if carry uplift payback > N days
     min_rebalance_gain_to_cost_ratio: float = 0.0  # > 0 requires 30d expected carry gain > N * rebalance cost
     target_weight_ewma_alpha: float = 0.2  # < 1.0 applies EWMA smoothing to non-initial, non-breach target weights
@@ -2353,7 +2354,7 @@ def _apply_single_step_unwind_cap(
         if k in locked_floors:
             out[k] = max(out[k], locked_floors[k])
             continue
-        if tgt_w <= 1e-6 and 0.001 < cur_w < dust_thresh:
+        if tgt_w <= 1e-6 and 0.001 < cur_w <= dust_thresh + 1e-9:
             out[k] = 0.0
             dust_full_unwinds.append(k)
             continue
@@ -2825,18 +2826,62 @@ def run_autopilot_tick(
     last_ms = _int_safe(state.get("last_tick_ms"), 0)
     if last_ms <= 0:
         state["sleeve_pnl_backfill_v1"] = True
-    elif not state.get("sleeve_pnl_backfill_v1"):
+        state["sleeve_pnl_backfill_v2"] = True
+    elif not state.get("sleeve_pnl_backfill_v2"):
         try:
-            from hl_quant.hl_telemetry_diagnostics import _reconstruct_historical_sleeve_pnl
+            from hl_quant.hl_telemetry_diagnostics import (
+                _detect_day0_bootstrap_cost_usd,
+                _reconstruct_historical_sleeve_pnl,
+            )
 
             _reb_df = pd.read_parquet(rebal_path) if rebal_path.is_file() else None
+            _ap_ticks_df = pd.read_parquet(ticks_path) if ticks_path.is_file() else None
+            _sc_bf = _f(state.get("starting_capital_usd"), cfg.starting_capital_usd)
+            if _f(state.get("bootstrap_cost_usd")) <= 0.0 and _ap_ticks_df is not None and not _ap_ticks_df.empty:
+                _det_boot = _detect_day0_bootstrap_cost_usd(_ap_ticks_df, _reb_df, starting_capital_usd=_sc_bf)
+                if _det_boot > 0.0:
+                    state["bootstrap_cost_usd"] = round(_det_boot, 4)
+
             _hist_pnl = _reconstruct_historical_sleeve_pnl(data_root, state, _reb_df)
             _cur_spnl = dict(state.get("sleeve_cum_pnl_usd") or {})
-            for _sk, _sv in _hist_pnl.items():
-                if abs(_f(_cur_spnl.get(_sk))) < 1e-6 and abs(_sv) >= 1e-6:
-                    _cur_spnl[_sk] = round(_sv, 4)
+            if not state.get("sleeve_pnl_backfill_v1"):
+                for _sk, _sv in _hist_pnl.items():
+                    if abs(_f(_cur_spnl.get(_sk))) < 1e-6 and abs(_sv) >= 1e-6:
+                        _cur_spnl[_sk] = round(_sv, 4)
+            if _hist_pnl:
+                _gross_eq_bf = _f(state.get("gross_equity_usd"), _f(state.get("equity_usd"), _sc_bf))
+                _reb_cost_col = (
+                    "cost_usd"
+                    if (_reb_df is not None and not _reb_df.empty and "cost_usd" in _reb_df.columns)
+                    else (
+                        "rebalance_cost_usd"
+                        if (_reb_df is not None and not _reb_df.empty and "rebalance_cost_usd" in _reb_df.columns)
+                        else None
+                    )
+                )
+                _rebal_sum_bf = (
+                    float(_reb_df[_reb_cost_col].fillna(0.0).abs().sum())
+                    if (_reb_df is not None and _reb_cost_col is not None)
+                    else 0.0
+                )
+                _ap_cum_reb_bf = _f(state.get("cum_rebalance_cost_usd"))
+                _boot_bf = _f(state.get("bootstrap_cost_usd"))
+                if _boot_bf > 0.0 and _ap_cum_reb_bf <= _rebal_sum_bf + _boot_bf * 0.5:
+                    _eff_reb_bf = max(_ap_cum_reb_bf, _rebal_sum_bf) + _boot_bf
+                else:
+                    _eff_reb_bf = max(_ap_cum_reb_bf, _rebal_sum_bf + _boot_bf)
+                _target_gross_sleeve = (_gross_eq_bf - _sc_bf) + _eff_reb_bf
+                _merged_spnl = dict(_cur_spnl)
+                for _sk, _sv in _hist_pnl.items():
+                    if _sk in _merged_spnl or abs(_sv) >= 0.01:
+                        _merged_spnl[_sk] = round(_sv, 4)
+                _cur_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _cur_spnl.values()))
+                _rec_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _merged_spnl.values()))
+                if _rec_gap + 1e-6 < _cur_gap:
+                    _cur_spnl = _merged_spnl
             state["sleeve_cum_pnl_usd"] = _cur_spnl
             state["sleeve_pnl_backfill_v1"] = True
+            state["sleeve_pnl_backfill_v2"] = True
         except Exception:
             pass
     last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
@@ -3522,10 +3567,19 @@ def run_autopilot_tick(
     hours_since_last_rebal = (
         round(max(0.0, (ts_ms - last_rebal_ms) / 3_600_000.0), 2) if last_rebal_ms > 0 else None
     )
+    eff_jitter_h = (
+        min(
+            max(0.0, float(cfg.rebalance_cooldown_jitter_minutes)) / 60.0,
+            0.25 * float(cfg.min_rebalance_interval_hours),
+        )
+        if cfg.min_rebalance_interval_hours > 0.0
+        else 0.0
+    )
+    eff_cooldown_h = max(0.0, float(cfg.min_rebalance_interval_hours) - eff_jitter_h)
     rebal_cooldown_ok = (
         cfg.min_rebalance_interval_hours <= 0.0
         or last_rebal_ms <= 0
-        or ((ts_ms - last_rebal_ms) / 3_600_000.0) >= cfg.min_rebalance_interval_hours
+        or ((ts_ms - last_rebal_ms) / 3_600_000.0) >= eff_cooldown_h
     )
 
     def _est_sleeve_apr_pct(k_name: str) -> float:
@@ -4123,6 +4177,13 @@ def run_autopilot_tick(
         cta_state["net_exposure"] = live_cta_net_exp
         cta_state["short_troughs"] = cta_snap.get("short_troughs") or {}
         cta_state["assets"] = cta_snap["assets"]
+        cta_margin_used_live = live_cta_gross_lev * max(0.0, cfg.cta_margin_requirement_ratio)
+        cta_state["collateral_yield_enabled"] = bool(cfg.enable_cta_collateral_yield)
+        cta_state["idle_collateral_swept_share"] = (
+            round(max(0.0, min(cfg.cta_max_idle_collateral_share, 1.0 - cta_margin_used_live)), 4)
+            if cfg.enable_cta_collateral_yield
+            else 0.0
+        )
         if not is_initial and cta_alloc_prev > 0.0 and cta_collateral_yield_ret > 0.0:
             cta_state["cum_collateral_yield_usd"] = round(
                 _f(cta_state.get("cum_collateral_yield_usd"), 0.0) + cta_alloc_prev * cta_collateral_yield_ret,
@@ -4416,6 +4477,7 @@ def run_autopilot_tick(
                 for k in (set(state.get("sleeve_cum_pnl_usd") or {}) | set(sleeve_tick_pnl) | set(alloc_usd))
             },
             "sleeve_pnl_backfill_v1": True,
+            "sleeve_pnl_backfill_v2": True,
             "rebalance_reasons": dict(state.get("rebalance_reasons") or {}),
             "rebalance_skip_counts": dict(state.get("rebalance_skip_counts") or {}),
             "cum_turnover_usd": round(_f(state.get("cum_turnover_usd")), 2),

@@ -473,6 +473,64 @@ def load_liq_cascade_biases(data_root: Path) -> dict[str, float]:
     return out
 
 
+def _prioritize_calibrated_coins(
+    data_root: Path,
+    discovered: Sequence[str],
+    *,
+    hip3_growth_mode: bool,
+    max_calibration_age_hours: float,
+    now_ms: int | None = None,
+) -> tuple[str, ...]:
+    """Order freshly calibrated coins ahead of newly discovered uncalibrated ones to keep MM universe synced."""
+    if not discovered:
+        return ()
+    cal_path = data_root / "hl_mm_calibration" / "calibration.json"
+    if not cal_path.is_file():
+        return tuple(discovered)
+    try:
+        cal_doc = json.loads(cal_path.read_text(encoding="utf-8"))
+    except Exception:
+        return tuple(discovered)
+    if not isinstance(cal_doc, dict) or not cal_doc:
+        return tuple(discovered)
+    eff_now = int(now_ms if now_ms and now_ms > 0 else time.time() * 1000.0)
+    max_age_ms = max(0.0, float(max_calibration_age_hours)) * 3_600_000.0
+    fresh_calibrated: list[str] = []
+    for coin, row in cal_doc.items():
+        if not isinstance(row, dict) or not row.get("calibration_ok"):
+            continue
+        c_str = str(coin).strip()
+        if not c_str:
+            continue
+        if hip3_growth_mode and not mm.is_hip3_growth_market(c_str):
+            continue
+        obs_ms = int(row.get("observed_at_ms") or 0)
+        if obs_ms <= 0 or (max_age_ms > 0.0 and (eff_now - obs_ms) > max_age_ms):
+            continue
+        fresh_calibrated.append(c_str)
+    if not fresh_calibrated:
+        return tuple(discovered)
+    fresh_set = set(fresh_calibrated)
+    ordered: list[str] = []
+    seen: set[str] = set()
+    # 1. Discovered coins that already have fresh calibration (highest priority)
+    for c in discovered:
+        if c in fresh_set and c not in seen:
+            seen.add(c)
+            ordered.append(c)
+    # 2. Remaining freshly calibrated coins (keeps calibrated HIP-3 universe quoting without churn)
+    for c in fresh_calibrated:
+        if c not in seen and len(ordered) < len(discovered):
+            seen.add(c)
+            ordered.append(c)
+    # 3. Remaining newly discovered coins (paused until next calibration cycle via require_fresh_calibration)
+    for c in discovered:
+        if c not in seen and len(ordered) < max(len(discovered), len(ordered)):
+            seen.add(c)
+            ordered.append(c)
+    return tuple(ordered[: len(discovered)])
+
+
 @app.command()
 def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
@@ -518,6 +576,24 @@ def main(
         "--max-calibration-age-hours",
         envvar="HL_MM_MAX_CALIBRATION_AGE_HOURS",
         help="Maximum calibration.json age in hours before marking calibration_stale",
+    ),
+    require_fresh_calibration: bool = typer.Option(
+        True,
+        "--require-fresh-calibration/--allow-uncalibrated",
+        envvar="HL_MM_REQUIRE_FRESH_CALIBRATION",
+        help="Hard-gate quoting whenever calibration_age_min is None, stale, or calibration_ok is False",
+    ),
+    max_quoting_half_spread_book_mult: float = typer.Option(
+        6.0,
+        "--max-quoting-half-spread-book-mult",
+        envvar="HL_MM_MAX_QUOTING_HALF_SPREAD_BOOK_MULT",
+        help="Scale wide_spread_adverse_pause cap to mult * rolling_median_half_spread_bps for wider HIP-3 books",
+    ),
+    max_quoting_half_spread_hard_cap_bps: float = typer.Option(
+        20.0,
+        "--max-quoting-half-spread-hard-cap-bps",
+        envvar="HL_MM_MAX_QUOTING_HALF_SPREAD_HARD_CAP_BPS",
+        help="Absolute upper cap (bps) for relative wide_spread_adverse_pause ceiling",
     ),
     refresh_cycles: int = typer.Option(
         4,
@@ -583,6 +659,9 @@ def main(
         min_book_spread_bps=eff_min_spread,
         exclude_compressed_majors=eff_exclude_majors,
         max_quoting_half_spread_bps=8.0,
+        max_quoting_half_spread_book_mult=max(0.0, float(max_quoting_half_spread_book_mult)),
+        max_quoting_half_spread_hard_cap_bps=max(0.0, float(max_quoting_half_spread_hard_cap_bps)),
+        require_fresh_calibration=bool(require_fresh_calibration),
         paper_adverse_pause_bps=-5.0,
         lead_pull_bps=1.0,
         fee_scale_min_book_spread=True,
@@ -614,6 +693,12 @@ def main(
                     min_book_spread_bps=eff_min_spread,
                     hip3_markets=shared_hip3_markets,
                 )
+            coin_tuple = _prioritize_calibrated_coins(
+                data_root,
+                coin_tuple,
+                hip3_growth_mode=bool(hip3_growth_mode and eff_maker_fee > 0.0),
+                max_calibration_age_hours=max_calibration_age_hours,
+            )
         else:
             coin_tuple = tuple(c.strip() for c in raw_coins.split(",") if c.strip())
         if not coin_tuple:

@@ -280,6 +280,9 @@ class ASParams:
     api_budget_free_buffer_reqs: int = 40  # Initial free requests before adaptive rate-limit throttle engages
     hip3_growth_mode: bool = False  # HIP-3 Growth Mode (-90% fee/volume tier: 0.30 bps maker fee)
     max_quoting_half_spread_bps: float = 0.0  # Pause quoting if required half-spread exceeds this (0 = disabled)
+    max_quoting_half_spread_book_mult: float = 0.0  # > 0 scales wide-spread pause cap to mult * rolling_median_half_spread_bps
+    max_quoting_half_spread_hard_cap_bps: float = 20.0  # Absolute ceiling (bps) for relative wide-spread pause cap
+    require_fresh_calibration: bool = False  # Hard-gate: pause quoting if calibration_age_min is None, stale, or not ok
     paper_adverse_pause_bps: float = 0.0  # Pause paper quoting if rolling markout <= this after >= 6 fills (CLI sets -5.0)
     tkan_tilt_weight: float = 1.0  # Weight applied to T-KAN +5s microprice tilt (bps)
     tkan_halt_on_decay: bool = False  # Halt quoting when T-KAN rolling +5s IC monitor reports decay
@@ -309,6 +312,21 @@ class ASParams:
         if self.hip3_growth_mode:
             return HIP3_GROWTH_MAKER_FEE_BPS
         return float(self.maker_fee_bps)
+
+    def effective_max_quoting_half_spread_bps(self, ref_book_half_spread_bps: float = 0.0) -> float:
+        """Return effective wide-spread adverse pause cap (bps), optionally scaled to book half-spread."""
+        base_cap = float(self.max_quoting_half_spread_bps)
+        if base_cap <= 0.0:
+            return 0.0
+        mult = float(self.max_quoting_half_spread_book_mult)
+        if mult > 0.0 and ref_book_half_spread_bps > 0.0 and math.isfinite(ref_book_half_spread_bps):
+            rel_cap = mult * float(ref_book_half_spread_bps)
+            hard_cap = float(self.max_quoting_half_spread_hard_cap_bps)
+            if hard_cap > 0.0 and rel_cap > hard_cap:
+                rel_cap = hard_cap
+            if rel_cap > base_cap:
+                return rel_cap
+        return base_cap
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1075,6 +1093,7 @@ def compute_as_quotes(
     liq_cascade_bias: float = 0.0,
     depth_toxicity_bps: float = 0.0,
     calibrated_min_half_spread_bps: float = 0.0,
+    rolling_median_half_spread_bps: float | None = None,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -1381,7 +1400,20 @@ def compute_as_quotes(
         base_half_spread_bps = fee_floor
     if base_half_spread_bps > eff_max_half_sp:
         base_half_spread_bps = eff_max_half_sp
-    if params.max_quoting_half_spread_bps > 0.0 and base_half_spread_bps > params.max_quoting_half_spread_bps:
+    eff_quote_pause_cap = params.max_quoting_half_spread_bps
+    if eff_quote_pause_cap > 0.0 and params.max_quoting_half_spread_book_mult > 0.0:
+        ref_book_half = (
+            rolling_median_half_spread_bps
+            if (rolling_median_half_spread_bps is not None and rolling_median_half_spread_bps > 0.0)
+            else (0.5 * book_spread_bps)
+        )
+        if ref_book_half > 0.0:
+            rel_pause_cap = params.max_quoting_half_spread_book_mult * ref_book_half
+            if params.max_quoting_half_spread_hard_cap_bps > 0.0 and rel_pause_cap > params.max_quoting_half_spread_hard_cap_bps:
+                rel_pause_cap = params.max_quoting_half_spread_hard_cap_bps
+            if rel_pause_cap > eff_quote_pause_cap:
+                eff_quote_pause_cap = rel_pause_cap
+    if eff_quote_pause_cap > 0.0 and base_half_spread_bps > eff_quote_pause_cap:
         return MMQuoteDecision(
             coin=book_coin,
             mid_px=mid_px,
@@ -1447,9 +1479,9 @@ def compute_as_quotes(
                 bid_half_spread_bps = unload_cap
 
     if (
-        params.max_quoting_half_spread_bps > 0.0
-        and bid_half_spread_bps > params.max_quoting_half_spread_bps
-        and ask_half_spread_bps > params.max_quoting_half_spread_bps
+        eff_quote_pause_cap > 0.0
+        and bid_half_spread_bps > eff_quote_pause_cap
+        and ask_half_spread_bps > eff_quote_pause_cap
     ):
         return MMQuoteDecision(
             coin=book_coin,
@@ -5856,6 +5888,13 @@ def run_mm_paper_queue_tick(
                 skew_bps=coin_params.funding_overlay_skew_bps,
             )
 
+            ref_med_half_bps = (
+                0.5 * float(prev_s.get("median_book_spread_bps") or 0.0)
+                if float(prev_s.get("median_book_spread_bps") or 0.0) > 0.0
+                else book_half_sp_bps
+            )
+            eff_max_quote_half = coin_params.effective_max_quoting_half_spread_bps(ref_med_half_bps)
+
             dec = compute_as_quotes(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
@@ -5870,6 +5909,7 @@ def run_mm_paper_queue_tick(
                 tkan_decayed=tkan_decayed,
                 liq_cascade_bias=coin_liq_bias,
                 depth_toxicity_bps=depth_tox_bps,
+                rolling_median_half_spread_bps=ref_med_half_bps,
             )
 
             non_hip3_excluded = bool(
@@ -5883,9 +5923,15 @@ def run_mm_paper_queue_tick(
             pause_reason: str | None = None
             if is_dropped:
                 pause_reason = "dropped_from_universe_unwind"
+            elif coin_params.require_fresh_calibration and (cal_coin is None or cal_age_min is None):
+                pause_reason = "missing_calibration"
+            elif coin_params.require_fresh_calibration and cal_stale:
+                pause_reason = f"stale_calibration:{cal_age_min:.1f}m>{max_calibration_age_hours * 60.0:.0f}m"
+            elif coin_params.require_fresh_calibration and not cal_ok:
+                pause_reason = "uncalibrated_kappa_fit"
             elif dec.halt_reason:
                 pause_reason = dec.halt_reason
-            elif coin_params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > coin_params.max_quoting_half_spread_bps:
+            elif eff_max_quote_half > 0.0 and half_sp_bps > eff_max_quote_half:
                 pause_reason = "wide_spread_adverse_pause"
             elif (
                 coin_params.paper_adverse_pause_bps < 0.0
@@ -6552,6 +6598,13 @@ async def run_mm_paper_ws_loop(
             skew_bps=coin_params.funding_overlay_skew_bps,
         )
 
+        ref_med_half_bps = (
+            0.5 * float(prev_s.get("median_book_spread_bps") or 0.0)
+            if float(prev_s.get("median_book_spread_bps") or 0.0) > 0.0
+            else book_half_sp_bps
+        )
+        eff_max_quote_half = coin_params.effective_max_quoting_half_spread_bps(ref_med_half_bps)
+
         dec = compute_as_quotes(
             book,
             AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
@@ -6568,6 +6621,7 @@ async def run_mm_paper_ws_loop(
             liq_cascade_bias=coin_liq_bias,
             depth_toxicity_bps=depth_tox_bps,
             calibrated_min_half_spread_bps=eff_cal_floor,
+            rolling_median_half_spread_bps=ref_med_half_bps,
         )
 
         non_hip3_excluded = bool(
@@ -6586,9 +6640,15 @@ async def run_mm_paper_ws_loop(
         pause_reason: str | None = None
         if is_dropped:
             pause_reason = "dropped_from_universe_unwind"
+        elif coin_params.require_fresh_calibration and (cal_coin is None or cal_age_min is None):
+            pause_reason = "missing_calibration"
+        elif coin_params.require_fresh_calibration and cal_stale:
+            pause_reason = f"stale_calibration:{cal_age_min:.1f}m>{max_calibration_age_hours * 60.0:.0f}m"
+        elif coin_params.require_fresh_calibration and not cal_ok:
+            pause_reason = "uncalibrated_kappa_fit"
         elif dec.halt_reason is not None:
             pause_reason = dec.halt_reason
-        elif coin_params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > coin_params.max_quoting_half_spread_bps:
+        elif eff_max_quote_half > 0.0 and half_sp_bps > eff_max_quote_half:
             pause_reason = "wide_spread_adverse_pause"
         elif (
             coin_params.paper_adverse_pause_bps < 0.0

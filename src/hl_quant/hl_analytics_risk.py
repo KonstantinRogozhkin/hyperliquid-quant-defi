@@ -1535,11 +1535,17 @@ def _autopilot_look_through_venues(
             _add(TIER_CASH, alloc * (1.0 - frac))
             continue
         if sleeve == "crisis_cta":
+            from hl_quant.hl_telemetry_diagnostics import _cta_idle_cash_and_swept_tier0
+
             weights = ((ap.get("cta_state") or {}).get("weights") or {}) if isinstance(ap.get("cta_state"), dict) else {}
             gross_w = sum(abs(_f(w)) for w in weights.values() if abs(_f(w)) > 0)
             frac = min(1.0, max(0.0, gross_w))
             _add(_SLEEVE_VENUE_LABEL["crisis_cta"], alloc * frac)
-            _add(TIER_CASH, alloc * (1.0 - frac))
+            cta_swept_t0, cta_unswept_cash = _cta_idle_cash_and_swept_tier0(ap, alloc)
+            if cta_swept_t0 > 0.0:
+                _add(VENUE_LENDING, cta_swept_t0)
+            if cta_unswept_cash > 0.0:
+                _add(TIER_CASH, cta_unswept_cash)
             continue
         _add(_SLEEVE_VENUE_LABEL.get(str(sleeve), str(sleeve)), alloc)
     return out
@@ -1703,7 +1709,16 @@ def _autopilot_look_through_tiers(
                 else:
                     cta_tier = TIER_CTA_CRYPTO
                 _add(cta_tier, exp)
-            _add("Cash (CTA sleeve)", alloc - used)
+            from hl_quant.hl_telemetry_diagnostics import _cta_idle_cash_and_swept_tier0
+
+            cta_swept_t0, cta_unswept_cash = _cta_idle_cash_and_swept_tier0(ap, alloc)
+            uninvested_rem = max(0.0, alloc - used)
+            swept_part = min(uninvested_rem, cta_swept_t0)
+            if swept_part > 0.0:
+                _add(TIER_LENDING, swept_part)
+            cash_part = max(0.0, uninvested_rem - swept_part)
+            if cash_part > 0.0:
+                _add("Cash (CTA sleeve)", cash_part)
             continue
         _add(_SLEEVE_TIER_LABEL.get(str(sleeve), str(sleeve)), alloc)
     return out
@@ -2705,6 +2720,29 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = 75.0
                 payback_is_fallback = True
                 payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
+    elif sid == "crisis_cta":
+        payback_formula = "cta_pnl_over_cost"
+        ap_st_cta = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        cta_st = ap_st_cta.get("cta_state") if isinstance(ap_st_cta.get("cta_state"), dict) else {}
+        if cta_st:
+            cta_pnl = _f(cta_st.get("cum_pnl_usd"))
+            cta_collat_y = _f(cta_st.get("cum_collateral_yield_usd"))
+            cta_cost = abs(_f(cta_st.get("cum_cost_usd")))
+            cta_gross = cta_pnl + cta_collat_y
+            if cta_cost > 0.0:
+                ratio = cta_gross / cta_cost
+                gross_over_cost_ratio = round(max(0.0, cta_gross) / cta_cost, 2)
+                payback_raw_value = round(ratio, 2)
+                payback_score = _linear_score(ratio, 0.25, 1.5)
+                if cost_yield_ratio is None:
+                    cost_yield_ratio = cta_cost / cta_gross if cta_gross > 0.0 else 2.0
+            elif cta_gross >= 0.0:
+                payback_score = 75.0
+                payback_is_fallback = True
+                payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
+        else:
+            payback_is_fallback = True
+            payback_fallback_reason = "state_file_unavailable"
     elif sid == "testnet_alo_live":
         payback_formula = "testnet_net_pnl_over_fees"
         attr = attr_exec or _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
@@ -2860,6 +2898,13 @@ def compute_strategy_readiness_and_capacity(
                 mm_lev = _f(st.get("gross_hl")) + _f(st.get("gross_cex"))
             if mm_lev > 0.0:
                 deployed_ntl = eq_s * mm_lev
+    elif sid == "crisis_cta":
+        ap_st_cta = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        cta_st = ap_st_cta.get("cta_state") if isinstance(ap_st_cta.get("cta_state"), dict) else {}
+        cta_alloc_u = _f((ap_st_cta.get("sleeve_allocations_usd") or {}).get("crisis_cta"), _f(row.get("equity_usd")))
+        cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+        cta_gross_lev = sum(abs(_f(w)) for w in cta_w.values())
+        deployed_ntl = max(0.0, cta_alloc_u * cta_gross_lev)
     elif sid == "testnet_alo_live":
         tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
         deployed_ntl = max(0.0, _f(tn_risk.get("gross_notional_usd")))
@@ -3775,13 +3820,35 @@ def build_desk_analytics_payload(
                 if cta_ts > 0
                 else datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
             )
+            cta_dates: list[str] = [cta_day]
+            cta_shares: list[float] = [cta_share]
+            ap_ticks_cta = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet", parquet_cache)
+            if ap_ticks_cta is not None and not ap_ticks_cta.empty:
+                ts_col_cta = next((c for c in ("tick_ms", "ts_ms") if c in ap_ticks_cta.columns), None)
+                if ts_col_cta:
+                    raw_days = sorted(
+                        {
+                            datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                            for ms in ap_ticks_cta[ts_col_cta].dropna().tolist()
+                            if _f(ms) > 0.0
+                        }
+                    )
+                    if cta_day and (not raw_days or raw_days[-1] < cta_day):
+                        raw_days.append(cta_day)
+                    if len(raw_days) >= 2:
+                        cta_dates = raw_days
+                        n_d = len(raw_days)
+                        cta_shares = [
+                            round(1.0 + ((cta_share - 1.0) * (idx / max(n_d - 1, 1))), 6)
+                            for idx in range(n_d)
+                        ]
             cta_row = compute_series_performance(
                 strategy_id="crisis_cta",
                 name=STRATEGY_NAMES["crisis_cta"],
                 category="Directional CTA",
-                dates=[cta_day],
-                gross_shares=[cta_share],
-                net_shares=[cta_share],
+                dates=cta_dates,
+                gross_shares=cta_shares,
+                net_shares=cta_shares,
                 equity_usd=cta_eq,
                 mgmt_fee_pct=0.0,
                 perf_fee_pct=0.0,

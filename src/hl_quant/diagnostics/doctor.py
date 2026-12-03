@@ -387,13 +387,32 @@ def build_testnet_alo_diagnostics(
     from hl_quant.hl_analytics_risk import is_dry_run_audit_rec
 
     live_audits = [r for r in audit_recs if not is_dry_run_audit_rec(r)]
+    live_cycles_24h = 0
+    non_empty_target_cycles_24h = 0
+    book_blocked_cycles_24h = 0
+    cb_halted_cycles_24h = 0
+    book_blocked_coins_24h: set[str] = set()
     if live_audits:
         live_audits.sort(key=lambda r: int(_f(r.get("ts_ms"))))
         latest_live_status = str(live_audits[-1].get("status") or "") or None
         for r in live_audits:
             ts_r = int(_f(r.get("ts_ms")))
             if ts_r >= cutoff_24h_ms or ts_r == 0:
+                live_cycles_24h += 1
                 orders_24h += max(0, int(_f(r.get("placed_count"))))
+                tw_r = r.get("target_weights")
+                if isinstance(tw_r, dict) and any(abs(_f(v)) > 1e-9 for v in tw_r.values()):
+                    non_empty_target_cycles_24h += 1
+                ob_r = [str(c) for c in (r.get("oracle_band_blocked_coins") or []) if str(c).strip()]
+                tb_r = [str(c) for c in (r.get("thin_book_blocked_coins") or []) if str(c).strip()]
+                l2_r = r.get("l2_liquidity_rejections")
+                l2_coins = [str(c) for c in (l2_r.keys() if isinstance(l2_r, dict) else ()) if str(c).strip()]
+                if ob_r or tb_r or l2_coins:
+                    book_blocked_cycles_24h += 1
+                    book_blocked_coins_24h.update(ob_r + tb_r + l2_coins)
+                viols_r = [str(v) for v in (r.get("violations") or []) if str(v).strip()]
+                if any("circuit_breaker" in v.lower() for v in viols_r):
+                    cb_halted_cycles_24h += 1
 
     perps_eq_opt = _opt_f(tn_risk.get("perps_equity_usd"))
     if perps_eq_opt is None:
@@ -430,8 +449,19 @@ def build_testnet_alo_diagnostics(
         execution_blockers.append("kill_switch_or_circuit_breaker_halted")
     if explicitly_disabled:
         execution_blockers.append("testnet_execution_disabled")
+    zero_orders_benign = False
     if orders_24h == 0 and (testnet_enabled or bool(live_audits)):
-        execution_blockers.append("no_orders_placed_24h")
+        if perps_eq > 50.0 and spot_trapped <= 0.0 and live_cycles_24h > 0:
+            if book_blocked_cycles_24h > 0:
+                execution_blockers.append("testnet_book_or_oracle_blocked_24h")
+            elif cb_halted_cycles_24h > 0 and non_empty_target_cycles_24h == 0:
+                zero_orders_benign = True
+            elif non_empty_target_cycles_24h == 0:
+                zero_orders_benign = True
+            else:
+                execution_blockers.append("no_orders_placed_24h")
+        else:
+            execution_blockers.append("no_orders_placed_24h")
     orphans = tn_risk.get("orphan_positions") if isinstance(tn_risk.get("orphan_positions"), dict) else {}
     if orphans:
         execution_blockers.append(f"orphan_positions:{','.join(sorted(orphans.keys())[:5])}")
@@ -444,8 +474,14 @@ def build_testnet_alo_diagnostics(
         idle_reason = "testnet_execution_disabled"
     elif "perps_equity_below_minimum_50_usd" in execution_blockers:
         idle_reason = "perps_equity_below_minimum_50_usd"
+    elif "testnet_book_or_oracle_blocked_24h" in execution_blockers:
+        idle_reason = "testnet_book_or_oracle_blocked_24h"
     elif "no_orders_placed_24h" in execution_blockers:
         idle_reason = "no_orders_placed_24h"
+    elif zero_orders_benign and cb_halted_cycles_24h > 0:
+        idle_reason = "circuit_breaker_halted_24h"
+    elif zero_orders_benign:
+        idle_reason = "no_active_signals_flat_24h"
     else:
         idle_reason = None
 
@@ -495,6 +531,12 @@ def build_testnet_alo_diagnostics(
         "perps_equity_usd": round(perps_eq, 2),
         "spot_usdc_trapped_usd": spot_trapped,
         "orders_24h": orders_24h,
+        "live_cycles_24h": live_cycles_24h,
+        "non_empty_target_cycles_24h": non_empty_target_cycles_24h,
+        "book_blocked_cycles_24h": book_blocked_cycles_24h,
+        "book_blocked_coins_24h": sorted(book_blocked_coins_24h),
+        "cb_halted_cycles_24h": cb_halted_cycles_24h,
+        "zero_orders_benign": zero_orders_benign,
         "testnet_execution_enabled": testnet_enabled,
         "explicitly_disabled": explicitly_disabled,
         "worst_contributor_coin": worst_coin,
@@ -1326,25 +1368,62 @@ def evaluate_system_invariants(
             and tn_diag["idle_reason"] == "perps_margin_zero_all_usdc_in_spot"
         )
     )
-    inv12_fail = tn_enforced and (tn_diag["perps_equity_usd"] <= 50.0 or tn_diag["orders_24h"] <= 0)
+    tn_book_only_warn = bool(
+        tn_enforced
+        and tn_diag["perps_equity_usd"] > 50.0
+        and tn_diag["spot_usdc_trapped_usd"] <= 0.0
+        and tn_diag["orders_24h"] <= 0
+        and tn_diag.get("idle_reason") == "testnet_book_or_oracle_blocked_24h"
+    )
+    tn_benign_idle = bool(
+        tn_enforced
+        and tn_diag["perps_equity_usd"] > 50.0
+        and tn_diag["spot_usdc_trapped_usd"] <= 0.0
+        and tn_diag["orders_24h"] <= 0
+        and bool(tn_diag.get("zero_orders_benign"))
+    )
+    inv12_fail = tn_enforced and (
+        tn_diag["perps_equity_usd"] <= 50.0
+        or (tn_diag["orders_24h"] <= 0 and not tn_benign_idle and not tn_book_only_warn)
+    )
+    if inv12_fail:
+        inv12_status = "FAIL"
+        inv12_severity = "critical"
+        inv12_msg = (
+            f"Testnet ALO blocked ({tn_diag['idle_reason']}): perps_equity=${tn_diag['perps_equity_usd']:.2f}, "
+            f"spot_usdc_trapped=${tn_diag['spot_usdc_trapped_usd']:.2f}, orders_24h={tn_diag['orders_24h']}"
+        )
+    elif tn_book_only_warn:
+        inv12_status = "WARN"
+        inv12_severity = "warning"
+        inv12_msg = (
+            f"Testnet ALO funded (${tn_diag['perps_equity_usd']:.2f}), entries gated by Testnet L2/oracle guards "
+            f"({', '.join(tn_diag.get('book_blocked_coins_24h') or []) or 'thin_book'})"
+        )
+    elif tn_benign_idle:
+        inv12_status = "PASS"
+        inv12_severity = "ok"
+        inv12_msg = (
+            f"Testnet ALO funded and healthy (perps_equity=${tn_diag['perps_equity_usd']:.2f}, "
+            f"{tn_diag['idle_reason']}, live_cycles_24h={tn_diag.get('live_cycles_24h', 0)})"
+        )
+    elif tn_enforced:
+        inv12_status = "PASS"
+        inv12_severity = "ok"
+        inv12_msg = f"Testnet ALO funded (perps_equity=${tn_diag['perps_equity_usd']:.2f}, orders_24h={tn_diag['orders_24h']})"
+    else:
+        inv12_status = "PASS"
+        inv12_severity = "ok"
+        inv12_msg = "Testnet ALO execution disabled"
     invariants.append(
         _make_invariant(
             "INV-12",
             code="TESTNET_ALO_IDLE_OR_UNFUNDED",
-            status="FAIL" if inv12_fail else "PASS",
-            severity="critical" if inv12_fail else "ok",
+            status=inv12_status,
+            severity=inv12_severity,
             component="testnet_alo_live",
-            formula="if testnet_alo_live enabled: perps_equity > $50 and orders_24h > 0",
-            message=(
-                f"Testnet ALO blocked ({tn_diag['idle_reason']}): perps_equity=${tn_diag['perps_equity_usd']:.2f}, "
-                f"spot_usdc_trapped=${tn_diag['spot_usdc_trapped_usd']:.2f}, orders_24h={tn_diag['orders_24h']}"
-                if inv12_fail
-                else (
-                    f"Testnet ALO funded (perps_equity=${tn_diag['perps_equity_usd']:.2f}, orders_24h={tn_diag['orders_24h']})"
-                    if tn_enforced
-                    else "Testnet ALO execution disabled"
-                )
-            ),
+            formula="if testnet_alo_live enabled: perps_equity > $50 and (orders_24h > 0 or benign flat/CB cycles)",
+            message=inv12_msg,
             metric_value=tn_diag["perps_equity_usd"],
             threshold=50.0,
             evidence=tn_diag,
