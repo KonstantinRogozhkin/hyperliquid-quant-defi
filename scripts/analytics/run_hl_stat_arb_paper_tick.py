@@ -58,6 +58,8 @@ def main(
     idle_cash_lending_apr_pct: float | None = typer.Option(None, help="Tier-0 USDC lending sweep APR (%) on swept idle cash (None = resolve live from hl_hyperevm_defi/snapshot.json, fallback 11.24)"),
     treasury_margin_buffer_share: float = typer.Option(0.10, help="Max hot-cash margin buffer share retained when positions are open"),
     max_slots: int = typer.Option(6, help="Maximum concurrent Stat-Arb pair slots"),
+    max_pairs_per_cluster: int = typer.Option(2, help="Maximum concurrent pairs per sector cluster (0 disables)"),
+    max_pairs_per_coin: int = typer.Option(2, help="Maximum concurrent pairs sharing one underlying coin (0 disables)"),
     slot_equity_frac: float = typer.Option(0.12, help="Per-slot equity fraction (> 0 overrides fixed slot_notional_usd)"),
     blacklisted_pairs: str = typer.Option("HYPE/SOL", help="Comma-separated blacklisted pairs"),
     max_loss_bps: float = typer.Option(150.0, help="Hard MAE stop-loss on open pair (bps of avg leg notional)"),
@@ -102,6 +104,8 @@ def main(
         treasury_margin_buffer_share=treasury_margin_buffer_share,
         min_cash_buffer_share=0.10,
         max_slots=max_slots,
+        max_pairs_per_cluster=max_pairs_per_cluster,
+        max_pairs_per_coin=max_pairs_per_coin,
         slot_equity_frac=slot_equity_frac,
         blacklisted_pairs=bl_tuple,
         max_loss_bps=max_loss_bps,
@@ -109,7 +113,7 @@ def main(
         max_drift_divergence_ann_pct=max_drift_divergence_ann_pct,
     )
     with httpx.Client(timeout=20.0) as client:
-        res = sa.run_stat_arb_paper_tick(client, state_dir=state_dir, cfg=cfg)
+        res = sa.run_stat_arb_paper_tick(client, state_dir=state_dir, data_root=state_dir.parent, cfg=cfg)
     st = res.get("state") or {}
     typer.echo(
         json.dumps(

@@ -46,10 +46,20 @@ def compute_netted_portfolio_targets(
     est_fee_bps: float = 5.0,
 ) -> dict[str, Any]:
     """Aggregate signed per-coin USD targets across sleeves and compute internal netting savings."""
+    canon_targets: dict[str, dict[str, float]] = {}
     all_coins: set[str] = set()
-    for cmap in sleeve_targets_usd.values():
-        if isinstance(cmap, dict):
-            all_coins.update(str(c) for c in cmap.keys() if c)
+    for sname, cmap in sleeve_targets_usd.items():
+        if not isinstance(cmap, dict):
+            continue
+        s_clean: dict[str, float] = {}
+        for raw_c, raw_v in cmap.items():
+            cn = _canon_hl_coin(raw_c)
+            val = _f(raw_v)
+            if cn and abs(val) > 1e-6:
+                s_clean[cn] = s_clean.get(cn, 0.0) + val
+                all_coins.add(cn)
+        if s_clean:
+            canon_targets[sname] = s_clean
 
     per_coin: list[dict[str, Any]] = []
     gross_tot = 0.0
@@ -59,8 +69,8 @@ def compute_netted_portfolio_targets(
         by_sleeve: dict[str, float] = {}
         gross_c = 0.0
         net_c = 0.0
-        for sname, cmap in sleeve_targets_usd.items():
-            val = _f((cmap or {}).get(coin))
+        for sname, cmap in canon_targets.items():
+            val = _f(cmap.get(coin))
             if abs(val) <= 1e-6:
                 continue
             by_sleeve[sname] = round(val, 2)
@@ -88,6 +98,7 @@ def compute_netted_portfolio_targets(
         "gross_order_notional_usd": round(gross_tot, 2),
         "net_order_notional_usd": round(net_tot, 2),
         "netted_offset_usd": round(offset_tot, 2),
+        "netted_notional_usd": round(offset_tot, 2),
         "netting_efficiency_pct": eff_pct,
         "estimated_fee_savings_usd": fee_savings,
         "per_coin": per_coin,
@@ -101,11 +112,25 @@ def compute_pretrade_net_deltas(
     est_fee_bps: float = 5.0,
 ) -> dict[str, Any]:
     """Aggregate signed per-coin sleeve targets before execution and return netted order deltas + bps savings."""
-    cur_map = {str(k): _f(v) for k, v in (current_positions_by_coin or {}).items() if k}
+    cur_map: dict[str, float] = {}
+    for k, v in (current_positions_by_coin or {}).items():
+        cn = _canon_hl_coin(k)
+        if cn:
+            cur_map[cn] = cur_map.get(cn, 0.0) + _f(v)
+    canon_targets: dict[str, dict[str, float]] = {}
     all_coins: set[str] = set(cur_map.keys())
-    for cmap in sleeve_targets_by_coin.values():
-        if isinstance(cmap, dict):
-            all_coins.update(str(c) for c in cmap.keys() if c)
+    for sname, cmap in sleeve_targets_by_coin.items():
+        if not isinstance(cmap, dict):
+            continue
+        s_clean: dict[str, float] = {}
+        for raw_c, raw_v in cmap.items():
+            cn = _canon_hl_coin(raw_c)
+            val = _f(raw_v)
+            if cn and abs(val) > 1e-6:
+                s_clean[cn] = s_clean.get(cn, 0.0) + val
+                all_coins.add(cn)
+        if s_clean:
+            canon_targets[sname] = s_clean
 
     netted_orders: list[dict[str, Any]] = []
     net_targets_by_coin: dict[str, float] = {}
@@ -116,8 +141,8 @@ def compute_pretrade_net_deltas(
     for coin in sorted(all_coins):
         gross_c = 0.0
         net_c = 0.0
-        for cmap in sleeve_targets_by_coin.values():
-            val = _f((cmap or {}).get(coin))
+        for cmap in canon_targets.values():
+            val = _f(cmap.get(coin))
             if abs(val) <= 1e-6:
                 continue
             gross_c += abs(val)
@@ -151,6 +176,7 @@ def compute_pretrade_net_deltas(
         "gross_target_notional_usd": round(gross_target_tot, 2),
         "net_target_notional_usd": round(net_target_tot, 2),
         "netted_offset_usd": round(offset_tot, 2),
+        "netted_notional_usd": round(offset_tot, 2),
         "total_net_order_usd": round(total_net_order_usd, 2),
         "netting_efficiency_pct": eff_pct,
         "netting_cost_savings_bps": savings_bps,
@@ -158,124 +184,151 @@ def compute_pretrade_net_deltas(
     }
 
 
+_KILO_HL_COINS: dict[str, str] = {
+    "KPEPE": "kPEPE",
+    "KBONK": "kBONK",
+    "KSHIB": "kSHIB",
+    "KFLOKI": "kFLOKI",
+    "KLUNC": "kLUNC",
+    "KNEIRO": "kNEIRO",
+    "KDOGS": "kDOGS",
+}
+
+
 def _canon_hl_coin(raw: object) -> str:
-    """Normalize HyperCore ticker while preserving case-sensitive kilo prefixes (``kPEPE``, ``kBONK``, ...)."""
+    """Normalize HyperCore ticker while preserving kilo prefixes (``kPEPE``) & HIP-3 dex prefixes (``xyz:NVDA``)."""
     s = str(raw or "").strip()
     if not s:
         return ""
+    dex_prefix = ""
+    if ":" in s:
+        dex_raw, sym_raw = s.split(":", 1)
+        dex_prefix = dex_raw.strip().lower()
+        s = sym_raw.strip()
+        if not s:
+            return ""
+    for suffix in ("-PERP", "_PERP", "/USDC", "/USD", "-USDC", "-USD"):
+        if s.upper().endswith(suffix) and len(s) > len(suffix):
+            s = s[: -len(suffix)].strip()
+            break
     if len(s) >= 2 and s[0] == "k" and s[1:].isupper():
-        return s
-    return s.upper()
+        base = s
+    else:
+        up = s.upper()
+        base = _KILO_HL_COINS.get(up, up)
+    return f"{dex_prefix}:{base}" if dex_prefix else base
 
 
-def build_autopilot_netting_snapshot(
+def extract_sleeve_exposures_per_usd(
     data_root: Path,
-    autopilot_state: dict[str, Any],
     *,
-    now_ms: int | None = None,
-    est_fee_bps: float = 5.0,
-) -> dict[str, Any]:
-    """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
-    alloc = autopilot_state.get("sleeve_allocations_usd") or {}
-    sleeve_targets: dict[str, dict[str, float]] = {}
+    cta_state: dict[str, Any] | None = None,
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
+    """Extract signed per-coin USD exposure per $1 of sleeve equity + intra-sleeve offset ratios.
 
-    # 1. Crisis-CTA signed weights
-    cta_alloc = _f(alloc.get("crisis_cta"))
-    cta_w = ((autopilot_state.get("cta_state") or {}).get("weights") or {}) if isinstance(autopilot_state.get("cta_state"), dict) else {}
-    if cta_alloc > 0.0 and isinstance(cta_w, dict):
-        sleeve_targets["crisis_cta"] = {
-            _canon_hl_coin(c): round(cta_alloc * _f(w), 2)
-            for c, w in cta_w.items()
-            if abs(_f(w)) > 1e-6 and _canon_hl_coin(c)
-        }
+    Returns ``(net_per_usd_by_sleeve, intra_offset_per_usd_by_sleeve)`` across all active HyperCore sleeves.
+    """
+    net_per_usd: dict[str, dict[str, float]] = {}
+    intra_per_usd: dict[str, dict[str, float]] = {}
 
-    # 2. Spot+Perp short perp legs (scaled to Autopilot allocation)
-    sp_alloc = _f(alloc.get("spot_perp_paper"))
+    # 1. Crisis-CTA signed weights (already per $1 of CTA sleeve allocation)
+    cta_w = (cta_state.get("weights") or {}) if isinstance(cta_state, dict) else {}
+    if isinstance(cta_w, dict):
+        cta_map: dict[str, float] = {}
+        for c, w in cta_w.items():
+            cn = _canon_hl_coin(c)
+            wv = _f(w)
+            if abs(wv) > 1e-6 and cn:
+                cta_map[cn] = cta_map.get(cn, 0.0) + wv
+        cta_clean = {c: v for c, v in cta_map.items() if abs(v) > 1e-6}
+        if cta_clean:
+            net_per_usd["crisis_cta"] = cta_clean
+
+    # 2. Spot+Perp perp legs on HyperCore (forward carry = short perp, reverse carry = long perp)
     sp_st = _read_json(data_root / "hl_spot_perp_paper" / "state.json")
-    if sp_alloc > 0.0 and isinstance(sp_st, dict) and _f(sp_st.get("equity_usd")) > 0.0:
-        scale = sp_alloc / _f(sp_st.get("equity_usd"))
+    if isinstance(sp_st, dict) and _f(sp_st.get("equity_usd")) > 0.0:
+        inv_eq = 1.0 / _f(sp_st.get("equity_usd"))
         sp_map: dict[str, float] = {}
         for base, p in (sp_st.get("positions") or {}).items():
             if isinstance(p, dict):
-                # Short perp leg on HL
-                ntl = abs(_f(p.get("perp_notional_usd"))) * scale
-                cn = _canon_hl_coin(base)
-                if ntl > 0.0 and cn:
-                    sp_map[cn] = round(sp_map.get(cn, 0.0) - ntl, 2)
+                ntl = abs(
+                    _f(
+                        p.get("perp_notional_usd"),
+                        _f(p.get("notional_usd"), _f(p.get("leg_notional_usd"))),
+                    )
+                ) * inv_eq
+                perp_sign = 1.0 if str(p.get("direction") or "").strip().lower() == "reverse" else -1.0
+                cn = _canon_hl_coin(p.get("base_symbol") or p.get("coin") or base)
+                if ntl > 1e-9 and cn:
+                    sp_map[cn] = sp_map.get(cn, 0.0) + perp_sign * ntl
         if sp_map:
-            sleeve_targets["spot_perp_paper"] = sp_map
+            net_per_usd["spot_perp_paper"] = sp_map
 
     # 3. Cross-DEX HL legs
-    cd_alloc = _f(alloc.get("cross_dex_paper"))
     cd_st = _read_json(data_root / "hl_cross_dex_paper" / "state.json")
-    if cd_alloc > 0.0 and isinstance(cd_st, dict) and _f(cd_st.get("equity_usd")) > 0.0:
-        scale = cd_alloc / _f(cd_st.get("equity_usd"))
+    if isinstance(cd_st, dict) and _f(cd_st.get("equity_usd")) > 0.0:
+        inv_eq = 1.0 / _f(cd_st.get("equity_usd"))
         cd_map: dict[str, float] = {}
         for coin, p in (cd_st.get("positions") or {}).items():
             if isinstance(p, dict):
                 dir_low = str(p.get("direction") or "").lower().replace("_", " ")
                 hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
-                ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * scale
-                cn = _canon_hl_coin(coin)
-                if ntl > 0.0 and cn:
-                    cd_map[cn] = round(cd_map.get(cn, 0.0) + hl_sign * ntl, 2)
+                ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * inv_eq
+                cn = _canon_hl_coin(p.get("coin") or p.get("base_symbol") or coin)
+                if ntl > 1e-9 and cn:
+                    cd_map[cn] = cd_map.get(cn, 0.0) + hl_sign * ntl
         if cd_map:
-            sleeve_targets["cross_dex_paper"] = cd_map
+            net_per_usd["cross_dex_paper"] = cd_map
 
     # 4. CEX x DEX HL legs
-    cxd_alloc = _f(alloc.get("cex_dex_paper"))
     cxd_st = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
-    if cxd_alloc > 0.0 and isinstance(cxd_st, dict) and _f(cxd_st.get("equity_usd")) > 0.0:
-        scale = cxd_alloc / _f(cxd_st.get("equity_usd"))
+    if isinstance(cxd_st, dict) and _f(cxd_st.get("equity_usd")) > 0.0:
+        inv_eq = 1.0 / _f(cxd_st.get("equity_usd"))
         cxd_map: dict[str, float] = {}
         for coin, p in (cxd_st.get("positions") or {}).items():
             if isinstance(p, dict):
                 dir_low = str(p.get("direction") or "").lower().replace("_", " ")
                 hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
-                ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * scale
-                cn = _canon_hl_coin(coin)
-                if ntl > 0.0 and cn:
-                    cxd_map[cn] = round(cxd_map.get(cn, 0.0) + hl_sign * ntl, 2)
+                ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * inv_eq
+                cn = _canon_hl_coin(p.get("coin") or p.get("base_symbol") or coin)
+                if ntl > 1e-9 and cn:
+                    cxd_map[cn] = cxd_map.get(cn, 0.0) + hl_sign * ntl
         if cxd_map:
-            sleeve_targets["cex_dex_paper"] = cxd_map
+            net_per_usd["cex_dex_paper"] = cxd_map
 
-    # 5. Stat-Arb Pairs (both legs on HyperCore; keep "stat_arb_paper" key and track intra-sleeve offsets)
-    sa_alloc = _f(alloc.get("stat_arb_paper"))
+    # 5. Stat-Arb Pairs (both legs on HyperCore; track intra-sleeve offsets)
     sa_st = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
-    intra_offset_by_coin: dict[str, float] = {}
-    if sa_alloc > 0.0 and isinstance(sa_st, dict) and _f(sa_st.get("equity_usd")) > 0.0:
-        scale = sa_alloc / _f(sa_st.get("equity_usd"))
+    if isinstance(sa_st, dict) and _f(sa_st.get("equity_usd")) > 0.0:
+        inv_eq = 1.0 / _f(sa_st.get("equity_usd"))
         sa_raw: dict[str, float] = {}
-        sa_gross_by_coin: dict[str, float] = {}
+        sa_gross: dict[str, float] = {}
         for p in (sa_st.get("positions") or {}).values():
             if not isinstance(p, dict):
                 continue
             coin_a = _canon_hl_coin(p.get("coin_a"))
             coin_b = _canon_hl_coin(p.get("coin_b"))
             sign_a = _f(p.get("sign_a"), 1.0)
-            ntl_a = abs(_f(p.get("notional_a_usd"))) * scale
-            ntl_b = abs(_f(p.get("notional_b_usd"))) * scale
-            if coin_a and ntl_a > 0.0:
+            ntl_a = abs(_f(p.get("notional_a_usd"))) * inv_eq
+            ntl_b = abs(_f(p.get("notional_b_usd"))) * inv_eq
+            if coin_a and ntl_a > 1e-9:
                 sa_raw[coin_a] = sa_raw.get(coin_a, 0.0) + sign_a * ntl_a
-                sa_gross_by_coin[coin_a] = sa_gross_by_coin.get(coin_a, 0.0) + ntl_a
-            if coin_b and ntl_b > 0.0:
+                sa_gross[coin_a] = sa_gross.get(coin_a, 0.0) + ntl_a
+            if coin_b and ntl_b > 1e-9:
                 sa_raw[coin_b] = sa_raw.get(coin_b, 0.0) - sign_a * ntl_b
-                sa_gross_by_coin[coin_b] = sa_gross_by_coin.get(coin_b, 0.0) + ntl_b
-        for c, g_val in sa_gross_by_coin.items():
-            off = max(0.0, g_val - abs(sa_raw.get(c, 0.0)))
-            if off > 1e-2:
-                intra_offset_by_coin[c] = round(off, 2)
-        sa_map = {c: round(v, 2) for c, v in sa_raw.items() if abs(v) > 1e-2}
-        if sa_map:
-            sleeve_targets["stat_arb_paper"] = sa_map
+                sa_gross[coin_b] = sa_gross.get(coin_b, 0.0) + ntl_b
+        sa_intra = {c: g_val - abs(sa_raw.get(c, 0.0)) for c, g_val in sa_gross.items() if g_val - abs(sa_raw.get(c, 0.0)) > 1e-9}
+        if sa_intra:
+            intra_per_usd["stat_arb_paper"] = sa_intra
+        sa_clean = {c: v for c, v in sa_raw.items() if abs(v) > 1e-9}
+        if sa_clean:
+            net_per_usd["stat_arb_paper"] = sa_clean
 
     # 6. Micro-Alpha Paper (filled active positions + settlement positions; skip resting unfilled ALO limits)
-    ma_alloc = _f(alloc.get("micro_alpha_paper"))
     ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
-    if ma_alloc > 0.0 and isinstance(ma_st, dict) and _f(ma_st.get("equity_usd")) > 0.0:
-        scale = ma_alloc / _f(ma_st.get("equity_usd"))
+    if isinstance(ma_st, dict) and _f(ma_st.get("equity_usd")) > 0.0:
+        inv_eq = 1.0 / _f(ma_st.get("equity_usd"))
         ma_raw: dict[str, float] = {}
-        ma_gross_by_coin: dict[str, float] = {}
+        ma_gross: dict[str, float] = {}
         for book_key in ("positions", "settlement_positions"):
             book = ma_st.get(book_key)
             if not isinstance(book, dict):
@@ -286,29 +339,163 @@ def build_autopilot_netting_snapshot(
                 if str(p.get("status") or "").strip().lower() == "resting_alo":
                     continue
                 cn = _canon_hl_coin(p.get("coin") or p.get("symbol") or key)
-                ntl = abs(_f(p.get("notional_usd"))) * scale
-                if not cn or ntl <= 0.0:
+                ntl = abs(_f(p.get("notional_usd"))) * inv_eq
+                if not cn or ntl <= 1e-9:
                     continue
                 side = str(p.get("side") or "").strip().lower()
                 sgn = -1.0 if side in {"short", "sell", "s"} else 1.0
                 ma_raw[cn] = ma_raw.get(cn, 0.0) + sgn * ntl
-                ma_gross_by_coin[cn] = ma_gross_by_coin.get(cn, 0.0) + ntl
-        for c, g_val in ma_gross_by_coin.items():
-            off = max(0.0, g_val - abs(ma_raw.get(c, 0.0)))
-            if off > 1e-2:
-                intra_offset_by_coin[c] = round(intra_offset_by_coin.get(c, 0.0) + off, 2)
-        ma_map = {c: round(v, 2) for c, v in ma_raw.items() if abs(v) > 1e-2}
-        if ma_map:
-            sleeve_targets["micro_alpha_paper"] = ma_map
+                ma_gross[cn] = ma_gross.get(cn, 0.0) + ntl
+        ma_intra = {c: g_val - abs(ma_raw.get(c, 0.0)) for c, g_val in ma_gross.items() if g_val - abs(ma_raw.get(c, 0.0)) > 1e-9}
+        if ma_intra:
+            intra_per_usd["micro_alpha_paper"] = ma_intra
+        ma_clean = {c: v for c, v in ma_raw.items() if abs(v) > 1e-9}
+        if ma_clean:
+            net_per_usd["micro_alpha_paper"] = ma_clean
+
+    # 7. HIP-3 Cross-Builder Paper (signed legs per builder contract, e.g. xyz:NVDA / flx:NVDA)
+    h3_st = _read_json(data_root / "hl_hip3_paper" / "state.json")
+    if isinstance(h3_st, dict) and _f(h3_st.get("equity_usd")) > 0.0:
+        inv_eq = 1.0 / _f(h3_st.get("equity_usd"))
+        h3_raw: dict[str, float] = {}
+        for p in (h3_st.get("positions") or {}).values():
+            if not isinstance(p, dict):
+                continue
+            s_sym = _canon_hl_coin(p.get("short_symbol"))
+            l_sym = _canon_hl_coin(p.get("long_symbol"))
+            s_ntl = abs(_f(p.get("short_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
+            l_ntl = abs(_f(p.get("long_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
+            if s_sym and s_ntl > 1e-9:
+                h3_raw[s_sym] = h3_raw.get(s_sym, 0.0) - s_ntl
+            if l_sym and l_ntl > 1e-9:
+                h3_raw[l_sym] = h3_raw.get(l_sym, 0.0) + l_ntl
+        h3_clean = {c: v for c, v in h3_raw.items() if abs(v) > 1e-9}
+        if h3_clean:
+            net_per_usd["hip3_paper"] = h3_clean
+
+    return net_per_usd, intra_per_usd
+
+
+def compute_rebalance_flow_netting(
+    data_root: Path,
+    *,
+    prev_alloc_usd: dict[str, float],
+    target_alloc_usd: dict[str, float],
+    cta_state: dict[str, Any] | None = None,
+    prev_cta_state: dict[str, Any] | None = None,
+    est_fee_bps: float = 5.0,
+) -> dict[str, Any]:
+    """Compute signed per-coin rebalance flow deltas across sleeves and internal netting fee savings.
+
+    Only current rebalance flows (``target_exposure - current_exposure``) are netted so unrelated
+    prior-holdings overlap never artificially discounts rebalance fees.
+    """
+    net_per_usd, _ = extract_sleeve_exposures_per_usd(data_root, cta_state=cta_state)
+    sleeve_flows: dict[str, dict[str, float]] = {}
+
+    all_sleeves = sorted(set(prev_alloc_usd.keys()) | set(target_alloc_usd.keys()))
+    for sname in all_sleeves:
+        if sname in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
+            continue
+        prev_a = max(0.0, _f(prev_alloc_usd.get(sname)))
+        tgt_a = max(0.0, _f(target_alloc_usd.get(sname)))
+        if sname == "crisis_cta":
+            cur_w = (prev_cta_state.get("weights") or {}) if isinstance(prev_cta_state, dict) else {}
+            new_w = (cta_state.get("weights") or {}) if isinstance(cta_state, dict) else {}
+            coins_cta = {_canon_hl_coin(c) for c in set(cur_w) | set(new_w) if _canon_hl_coin(c)}
+            cur_map: dict[str, float] = {}
+            for c, w in cur_w.items():
+                cn = _canon_hl_coin(c)
+                if cn:
+                    cur_map[cn] = cur_map.get(cn, 0.0) + prev_a * _f(w)
+            new_map: dict[str, float] = {}
+            for c, w in new_w.items():
+                cn = _canon_hl_coin(c)
+                if cn:
+                    new_map[cn] = new_map.get(cn, 0.0) + tgt_a * _f(w)
+            cta_flow = {
+                cn: round(new_map.get(cn, 0.0) - cur_map.get(cn, 0.0), 2)
+                for cn in coins_cta
+                if abs(new_map.get(cn, 0.0) - cur_map.get(cn, 0.0)) > 1e-2
+            }
+            if cta_flow:
+                sleeve_flows["crisis_cta"] = cta_flow
+            continue
+
+        delta_alloc = tgt_a - prev_a
+        if abs(delta_alloc) <= 1e-2:
+            continue
+        per_usd = net_per_usd.get(sname) or {}
+        if not per_usd:
+            continue
+        s_flow = {
+            cn: round(exp_u * delta_alloc, 2)
+            for cn, exp_u in per_usd.items()
+            if abs(exp_u * delta_alloc) > 1e-2
+        }
+        if s_flow:
+            sleeve_flows[sname] = s_flow
+
+    rep = compute_netted_portfolio_targets(sleeve_flows, est_fee_bps=est_fee_bps)
+    matched_one_way = round(0.5 * _f(rep.get("netted_offset_usd")), 2)
+    one_way_savings = round(matched_one_way * (max(0.0, est_fee_bps) / 1e4), 4)
+    return {
+        "gross_flow_notional_usd": rep["gross_order_notional_usd"],
+        "net_flow_notional_usd": rep["net_order_notional_usd"],
+        "netted_offset_usd": rep["netted_offset_usd"],
+        "netted_notional_usd": rep["netted_offset_usd"],
+        "matched_one_way_notional_usd": matched_one_way,
+        "netting_efficiency_pct": rep["netting_efficiency_pct"],
+        "estimated_fee_savings_usd": one_way_savings,
+        "gross_fee_savings_usd": rep["estimated_fee_savings_usd"],
+        "per_coin": rep["per_coin"],
+    }
+
+
+def build_autopilot_netting_snapshot(
+    data_root: Path,
+    autopilot_state: dict[str, Any],
+    *,
+    now_ms: int | None = None,
+    est_fee_bps: float = 5.0,
+    rebalance_flow_netting: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
+    alloc = autopilot_state.get("sleeve_allocations_usd") or {}
+    cta_state = autopilot_state.get("cta_state") if isinstance(autopilot_state.get("cta_state"), dict) else {}
+    net_per_usd, intra_per_usd = extract_sleeve_exposures_per_usd(data_root, cta_state=cta_state)
+
+    sleeve_targets: dict[str, dict[str, float]] = {}
+    intra_offset_by_coin: dict[str, float] = {}
+    for sname, per_usd in net_per_usd.items():
+        s_alloc = max(0.0, _f(alloc.get(sname)))
+        if s_alloc <= 0.0:
+            continue
+        scaled = {c: round(v * s_alloc, 2) for c, v in per_usd.items() if abs(v * s_alloc) > 1e-2}
+        if scaled:
+            sleeve_targets[sname] = scaled
+    for sname, i_map in intra_per_usd.items():
+        s_alloc = max(0.0, _f(alloc.get(sname)))
+        if s_alloc <= 0.0:
+            continue
+        for c, i_ratio in i_map.items():
+            off_usd = round(i_ratio * s_alloc, 2)
+            if off_usd > 1e-2:
+                intra_offset_by_coin[c] = round(intra_offset_by_coin.get(c, 0.0) + off_usd, 2)
 
     report = compute_netted_portfolio_targets(sleeve_targets, est_fee_bps=est_fee_bps)
     if intra_offset_by_coin:
         extra_off = sum(intra_offset_by_coin.values())
         by_c_row = {str(r["coin"]): r for r in report["per_coin"]}
+        intra_cancelled: dict[str, float] = {}
         for c, off_v in intra_offset_by_coin.items():
             if c in by_c_row:
                 by_c_row[c]["gross_notional_usd"] = round(float(by_c_row[c]["gross_notional_usd"]) + off_v, 2)
                 by_c_row[c]["netted_offset_usd"] = round(float(by_c_row[c]["netted_offset_usd"]) + off_v, 2)
+            else:
+                intra_cancelled[c] = round(off_v, 2)
+        if intra_cancelled:
+            report["intra_sleeve_cancelled_coins"] = intra_cancelled
         report["per_coin"].sort(key=lambda r: (-r["netted_offset_usd"], -r["gross_notional_usd"]))
         gross_tot = round(report["gross_order_notional_usd"] + extra_off, 2)
         offset_tot = round(report["netted_offset_usd"] + extra_off, 2)
@@ -317,6 +504,9 @@ def build_autopilot_netting_snapshot(
         report["netting_efficiency_pct"] = round((offset_tot / gross_tot * 100.0), 2) if gross_tot > 0.0 else 0.0
         report["estimated_fee_savings_usd"] = round(offset_tot * (max(0.0, est_fee_bps) / 1e4), 4)
         report["intra_sleeve_offset_usd"] = round(extra_off, 2)
+    report["netted_notional_usd"] = report["netted_offset_usd"]
+    if isinstance(rebalance_flow_netting, dict):
+        report["rebalance_flow_netting"] = rebalance_flow_netting
     same_sign_coins: list[str] = []
     opp_sign_coins: list[str] = []
     for r in report.get("per_coin") or []:
