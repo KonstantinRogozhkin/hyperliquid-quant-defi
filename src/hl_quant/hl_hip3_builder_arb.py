@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import html
@@ -234,18 +235,35 @@ def fetch_hip3_builders_and_markets(
     *,
     info_url: str = HL_INFO_URL,
     min_day_vol_usd: float = 0.0,
+    dex_names: Sequence[str] | None = None,
+    deadline_mono: float | None = None,
 ) -> tuple[int, list[Hip3BuilderMarket]]:
-    """Discover all HIP-3 builder DEXs via ``perpDexs`` and collect active market contexts."""
-    r = client.post(info_url, json={"type": "perpDexs"})
-    r.raise_for_status()
-    raw_dexs = r.json() or []
+    """Discover HIP-3 builder DEXs via ``perpDexs`` (or query explicit ``dex_names``) and collect active markets."""
     builders: list[tuple[str, str]] = []
-    for item in raw_dexs:
-        if isinstance(item, dict) and item.get("name"):
-            builders.append((str(item["name"]), str(item.get("fullName") or item["name"])))
+    if dex_names is not None:
+        raw_names: Sequence[str] = (dex_names,) if isinstance(dex_names, str) else dex_names
+        seen_dex: set[str] = set()
+        for raw_dex in raw_names:
+            name = str(raw_dex or "").strip()
+            if name and name not in seen_dex:
+                seen_dex.add(name)
+                builders.append((name, name))
+        if not builders:
+            return 0, []
+    else:
+        if deadline_mono is not None and time.monotonic() >= deadline_mono:
+            return 0, []
+        r = client.post(info_url, json={"type": "perpDexs"})
+        r.raise_for_status()
+        raw_dexs = r.json() or []
+        for item in raw_dexs:
+            if isinstance(item, dict) and item.get("name"):
+                builders.append((str(item["name"]), str(item.get("fullName") or item["name"])))
 
     markets: list[Hip3BuilderMarket] = []
     for dex_name, full_name in builders:
+        if deadline_mono is not None and time.monotonic() >= deadline_mono:
+            break
         try:
             rm = client.post(info_url, json={"type": "metaAndAssetCtxs", "dex": dex_name})
             if rm.status_code != 200:

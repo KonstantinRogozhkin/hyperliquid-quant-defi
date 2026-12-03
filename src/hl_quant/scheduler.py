@@ -635,7 +635,7 @@ def build_job_specs() -> list[JobSpec]:
             cron_expr="11-59/15 * * * *",
             minutes=(11, 26, 41, 56),
             hours=None,
-            timeout_s=60,
+            timeout_s=180,
             readonly=True,
             bootstrap_eligible=True,
             build_command=_mm_paper_queue_cmd,
