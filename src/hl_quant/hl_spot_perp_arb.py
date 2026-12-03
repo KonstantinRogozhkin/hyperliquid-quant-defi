@@ -3135,6 +3135,36 @@ def run_spot_perp_paper_tick(
                     state["closed_positions_count"] = _int_safe(state.get("closed_positions_count"), 0) + 1
                     if paid_back_ok:
                         state["payback_achieved_count"] = _int_safe(state.get("payback_achieved_count"), 0) + 1
+                    from hl_quant.hl_telemetry_diagnostics import (
+                        append_trade_timeline_snapshot,
+                        make_trade_id,
+                        persist_closed_trade_timeline,
+                    )
+
+                    sp_trade_id = make_trade_id(
+                        "spot_perp_paper",
+                        base,
+                        _int_safe(pos.get("opened_ms"), 0) or None,
+                        fallback_ts_ms=ts_ms,
+                    )
+                    append_trade_timeline_snapshot(
+                        pos,
+                        ts_ms=ts_ms,
+                        spot_1h_apr=opp.funding_apr_pct if opp else _opt_f(pos.get("live_funding_apr_pct")),
+                        ewma_24h_apr=_opt_f(pos.get("ewma_24h_funding_apr_pct")),
+                        fixed_yu_apr=_opt_f(pos.get("boros_locked_apr_pct")) if pos.get("rate_mode") == "boros_fixed" else None,
+                        cum_funding_usd=_f(pos.get("cum_funding_usd"), 0.0),
+                        cum_fees_usd=tot_rt_cost,
+                        net_pnl_usd=final_net_pnl,
+                        event=f"exit:{exit_reason}",
+                    )
+                    persist_closed_trade_timeline(
+                        state_dir,
+                        trade_id=sp_trade_id,
+                        strategy_id="spot_perp_paper",
+                        pair=base,
+                        snapshots=list(pos.get("timeline_snapshots") or []),
+                    )
                     trade_rows.append(
                         {
                             "tick_ms": ts_ms,
@@ -3890,6 +3920,11 @@ def run_spot_perp_paper_tick(
                     "alo_effective_cost_bps": open_alo_cost_bps,
                     "alo_post_only_safe": open_alo_safe,
                     "alo_used_l2_fallback": open_alo_fb,
+                    "signal_source": "ewma_24h_funding" if cfg.use_24h_ewma_roe_hurdle else "spot_1h_funding",
+                    "spot_apr_at_entry": round(float(opp.funding_apr_pct), 2),
+                    "ewma_24h_apr_at_entry": round(float(ewma24_dir_open), 2),
+                    "locked_roe_at_entry_pct": round(float(expected_roe), 2),
+                    "benchmark_tier0_apr_at_entry": round(float(tier0_apr_eff), 2),
                 }
                 trade_rows.append(
                     {
@@ -3901,7 +3936,15 @@ def run_spot_perp_paper_tick(
                         "direction": opp.direction,
                         "borrow_apr_pct": round(_f(opp.borrow_apr_pct, 0.0), 4),
                         "notional_usd": round(notional, 2),
+                        "spot_notional_usd": round(notional, 2),
+                        "margin_locked_usd": round(max(0.0, perp_margin_after_fee - khype_borrowed_open), 2),
                         "funding_apr_pct": opp.funding_apr_pct,
+                        "signal_source": "ewma_24h_funding" if cfg.use_24h_ewma_roe_hurdle else "spot_1h_funding",
+                        "spot_apr_at_entry": round(float(opp.funding_apr_pct), 2),
+                        "ewma_24h_apr_at_entry": round(float(ewma24_dir_open), 2),
+                        "capital_lock_multiplier": round(float(cap_lock_mult_open), 4),
+                        "locked_roe_at_entry_pct": round(float(expected_roe), 2),
+                        "benchmark_tier0_apr_at_entry": round(float(tier0_apr_eff), 2),
                         "cost_usd": round(entry_cost, 4),
                         "reason": f"streak={streak_count(clean_streaks[opp.base_symbol])},basis={opp.exec_basis_bps}bps",
                         "execution_mode": open_exec_mode,

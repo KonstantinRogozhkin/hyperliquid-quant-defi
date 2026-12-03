@@ -52,6 +52,39 @@ class DoctorSummaryModel(_FlexibleModel):
     crit: int
 
 
+class SystemInvariantModel(_FlexibleModel):
+    id: str
+    code: str
+    status: str
+    severity: str
+    component: str
+    formula: str
+    message: str
+    metric_value: Any = None
+    threshold: Any = None
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+class InvariantsSummaryModel(_FlexibleModel):
+    total: int
+    pass_count: int = Field(alias="pass", default=0)
+    warn: int = 0
+    fail: int = 0
+    critical: int = 0
+    warning: int = 0
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+
+class ActiveAnomalyModel(_FlexibleModel):
+    id: str | None = None
+    code: str
+    severity: str
+    component: str
+    message: str
+    metric_value: Any = None
+    threshold: Any = None
+
+
 class DoctorDiagnosticsResponse(_FlexibleModel):
     generated_at_utc: str
     window: str
@@ -59,6 +92,31 @@ class DoctorDiagnosticsResponse(_FlexibleModel):
     overall_status: str
     summary: DoctorSummaryModel
     checks: list[DoctorCheckModel] = Field(default_factory=list)
+    invariants_summary: dict[str, Any] = Field(default_factory=dict)
+    invariants: list[SystemInvariantModel] = Field(default_factory=list)
+    active_anomalies: list[ActiveAnomalyModel] = Field(default_factory=list)
+
+
+class TradeTimelineSnapshotModel(_FlexibleModel):
+    t_plus_h: float
+    ts_ms: int | None = None
+    observed_at_utc: str | None = None
+    spot_1h_apr: float | None = None
+    ewma_24h_apr: float | None = None
+    fixed_yu_apr: float | None = None
+    cum_funding_usd: float = 0.0
+    cum_fees_usd: float = 0.0
+    net_pnl_usd: float = 0.0
+    event: str | None = None
+
+
+class TradeTimelineResponse(_FlexibleModel):
+    trade_id: str
+    strategy_id: str
+    pair: str
+    status: str
+    source: str = "ring_buffer"
+    snapshots: list[TradeTimelineSnapshotModel] = Field(default_factory=list)
 
 
 class BridgeComponentsModel(_FlexibleModel):

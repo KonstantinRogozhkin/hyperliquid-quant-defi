@@ -39,7 +39,11 @@ from hl_quant.hl_payback import (
     compute_carry_net_roe_apr,
     resolve_live_reserve_benchmark_apr,
 )
-from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
+from hl_quant.hl_telemetry_diagnostics import (
+    finalize_closed_position_timeline,
+    record_gate_rejection,
+    update_position_excursion,
+)
 from hl_quant.persistence_clock import streak_count, update_streak_map
 
 
@@ -1072,6 +1076,19 @@ def run_hip3_paper_tick(
                     "mae_bps": c_pos.get("mae_bps"),
                     "mfe_bps": c_pos.get("mfe_bps"),
                 }
+            )
+            finalize_closed_position_timeline(
+                state_dir,
+                strategy_id="hip3_paper",
+                pair=close_base,
+                pos=c_pos,
+                ts_ms=ts_ms,
+                exit_reason=reason or "apr_decay",
+                spot_1h_apr=float(c_pos.get("live_spread_apr_pct", 0.0)),
+                ewma_24h_apr=_opt_f(c_pos.get("ewma_spread_apr_pct")),
+                cum_funding_usd=float(c_pos.get("cum_funding_usd", 0.0)),
+                cum_fees_usd=float(c_pos.get("cum_cost_usd", 0.0)),
+                net_pnl_usd=final_net,
             )
             positions.pop(close_base, None)
             closed_this_tick.add(close_base)

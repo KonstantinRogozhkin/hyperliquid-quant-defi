@@ -28,6 +28,7 @@ from hl_quant.hl_telemetry_diagnostics import (
 )
 
 FOUR_HOURS_MS = 4 * 3_600_000
+SIX_HOURS_MS = 6 * 3_600_000
 TWENTY_FOUR_HOURS_MS = 24 * 3_600_000
 MAX_OBSERVATION_AGE_MS = 72 * 3_600_000
 
@@ -629,20 +630,28 @@ def evaluate_counterfactuals(
                 "ts_ms": ev_ts,
             }
 
-    # 2b. Evaluate matured (+24h) pending rejected signals from durable queue
+    # 2b. Evaluate intermediate (+6h) and matured (+24h) pending rejected signals from durable queue
     for key, pev in list(pending_gates.items()):
         ev_ts = int(_f(pev.get("ts_ms")))
         if ev_ts < min_keep_ms:
             pending_gates.pop(key, None)
             continue
-        if eff_now < ev_ts + TWENTY_FOUR_HOURS_MS:
-            continue
         sid = str(pev.get("strategy_id") or "")
         sym = str(pev.get("symbol") or "")
         ven = str(pev.get("venue") or "")
         dir_tag = str(pev.get("direction") or "")
+        gate_borrow_drag = max(0.0, _f(pev.get("borrow_apr_pct"), 0.0)) if (sid == "spot_perp_paper" and dir_tag == "long_perp") else 0.0
         rt_cost_bps = _DEFAULT_SHADOW_RT_COST_BPS.get(sid, 10.0)
         ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven, dir_tag=dir_tag)
+
+        # Intermediate 6h shadow check
+        if pev.get("avg_apr_6h_pct") is None and eff_now >= ev_ts + SIX_HOURS_MS and ser:
+            avg_6h_raw = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
+            if avg_6h_raw is not None:
+                pev["avg_apr_6h_pct"] = round(avg_6h_raw - gate_borrow_drag, 2)
+
+        if eff_now < ev_ts + TWENTY_FOUR_HOURS_MS:
+            continue
         if not ser:
             # Drop expired pending items that never acquired rate observations within 48h past maturity
             if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
@@ -653,19 +662,28 @@ def evaluate_counterfactuals(
             if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
                 pending_gates.pop(key, None)
             continue
-        gate_borrow_drag = max(0.0, _f(pev.get("borrow_apr_pct"), 0.0)) if (sid == "spot_perp_paper" and dir_tag == "long_perp") else 0.0
+        avg_6h = _opt_f(pev.get("avg_apr_6h_pct"))
+        if avg_6h is None:
+            avg_6h_raw = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
+            if avg_6h_raw is not None:
+                avg_6h = round(avg_6h_raw - gate_borrow_drag, 2)
         eff_gate_apr = avg_24h - gate_borrow_drag
         gross_24h_bps = (eff_gate_apr * 100.0) / 365.0
         shadow_net_bps = round(gross_24h_bps - rt_cost_bps, 2)
+        would_have_paid_back = shadow_net_bps > 0.0
+        verdict = "true_missed_alpha" if would_have_paid_back else "saved_from_funding_mirage"
         rejected_gates[key] = {
             "strategy_id": sid,
             "symbol": sym,
             "venue": ven,
             "direction": dir_tag or None,
             "ts_ms": ev_ts,
+            "avg_apr_6h_pct": avg_6h,
             "avg_apr_24h_pct": round(eff_gate_apr, 2),
             "modeled_rt_cost_bps": rt_cost_bps,
             "shadow_net_pnl_24h_bps": shadow_net_bps,
+            "would_have_paid_back": would_have_paid_back,
+            "verdict": verdict,
             "evaluated_at_ms": eff_now,
         }
         pending_gates.pop(key, None)

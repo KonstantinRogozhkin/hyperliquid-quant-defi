@@ -94,6 +94,7 @@ class PostTradeAttribution:
     account_return_pct: float = 0.0
     vw_deconfounded_markout_bps: float | None = None
     vw_market_confounding_bps: float | None = None
+    illiquid_fills_gt_100bps_drift_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         obs_utc = (
@@ -1129,6 +1130,7 @@ def compute_post_trade_attribution(
     tot_dr_num = 0.0
     tot_dr_den = 0.0
     mk_fills_used = 0
+    illiquid_gt_100bps_count = 0
     perp_fills_count = 0
     fill_by_oid_vol: dict[int, float] = {}
     btc_bench_series = markout_series.get("BTC")
@@ -1187,8 +1189,10 @@ def compute_post_trade_attribution(
         sgn = 1.0 if side == "B" else -1.0
         # (a) Directional drift vs CURRENT mid (hours/days after fill) -- NOT execution quality.
         mid = mids.get(coin, 0.0)
+        fill_dr_bps: float | None = None
         if mid > 0 and px > 0 and notional > 0:
             dr_bps = sgn * (mid - px) / px * 1e4
+            fill_dr_bps = dr_bps
             st["dr_num"] += dr_bps * notional
             st["dr_den"] += notional
             tot_dr_num += dr_bps * notional
@@ -1249,6 +1253,8 @@ def compute_post_trade_attribution(
                     tot_dmk_num += dmk_bps * notional
                     tot_dmk_den += notional
                     tot_conf_num += conf_bps * notional
+            if (fill_dr_bps is not None and abs(fill_dr_bps) > 100.0) or (mk_bps is not None and abs(mk_bps) > 100.0):
+                illiquid_gt_100bps_count += 1
 
     if markout_cache_path is not None and mk_cache_dirty:
         try:
@@ -1564,6 +1570,7 @@ def compute_post_trade_attribution(
         account_return_pct=round(acct_ret_pct, 4),
         vw_deconfounded_markout_bps=round(tot_dmk_num / tot_dmk_den, 2) if tot_dmk_den > 0 else None,
         vw_market_confounding_bps=round(tot_conf_num / tot_dmk_den, 2) if tot_dmk_den > 0 else None,
+        illiquid_fills_gt_100bps_drift_count=illiquid_gt_100bps_count,
     )
 
 

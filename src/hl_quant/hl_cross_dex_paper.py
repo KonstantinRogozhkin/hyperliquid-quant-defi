@@ -43,7 +43,11 @@ from hl_quant.hl_payback import (
     compute_carry_net_roe_apr,
     resolve_live_reserve_benchmark_apr,
 )
-from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
+from hl_quant.hl_telemetry_diagnostics import (
+    finalize_closed_position_timeline,
+    record_gate_rejection,
+    update_position_excursion,
+)
 from hl_quant.persistence_clock import streak_count, update_streak_map
 
 
@@ -1099,6 +1103,19 @@ def run_cross_dex_paper_tick(
                 "paid_back": paid_back_ok,
             }
         )
+        finalize_closed_position_timeline(
+            state_dir,
+            strategy_id="cross_dex_paper",
+            pair=f"{close_coin}@{c_dex}" if c_dex else close_coin,
+            pos=c_pos,
+            ts_ms=ts_ms,
+            exit_reason=reason or "apr_decay",
+            spot_1h_apr=c_live_dir_apr,
+            ewma_24h_apr=_opt_f(c_pos.get("ewma_spread_apr_pct")),
+            cum_funding_usd=float(c_pos.get("cum_funding_usd", 0.0)),
+            cum_fees_usd=float(c_pos.get("cum_cost_usd", 0.0)),
+            net_pnl_usd=final_net,
+        )
         positions.pop(close_coin, None)
         closed_this_tick.add(close_coin)
         return True
@@ -1825,7 +1842,23 @@ def run_cross_dex_paper_tick(
                 or l2_slip > eff_l2_slip_cap
             ):
                 gated_stats["skipped_l2_slip"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="l2_slippage", detail=f"l2_slip={l2_slip}", direction=direction, short_hl=short_hl)
+                _cd_fg = ["l2_slippage"]
+                if not passes_persist:
+                    _cd_fg.append("persistence")
+                if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
+                    _cd_fg.append("ewma_gate")
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue=other_dex,
+                    apr_pct=spread_apr,
+                    reason="l2_slippage",
+                    detail=f"l2_slip={l2_slip}",
+                    direction=direction,
+                    short_hl=short_hl,
+                    failed_gates=_cd_fg,
+                )
                 continue
 
             book_mid_basis = cds.compute_book_mid_basis_bps(hb, ha, ob, oa, short_hl=short_hl)
@@ -1835,7 +1868,23 @@ def run_cross_dex_paper_tick(
                 or abs(book_mid_basis - mark_basis_dir) > cfg.max_book_mark_divergence_bps
             ):
                 gated_stats["skipped_basis_source"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="book_mark_div", detail="book_mark_div", direction=direction, short_hl=short_hl)
+                _bm_fg = ["book_mark_div"]
+                if not passes_persist:
+                    _bm_fg.append("persistence")
+                if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
+                    _bm_fg.append("ewma_gate")
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue=other_dex,
+                    apr_pct=spread_apr,
+                    reason="book_mark_div",
+                    detail="book_mark_div",
+                    direction=direction,
+                    short_hl=short_hl,
+                    failed_gates=_bm_fg,
+                )
                 continue
             credited_basis = cds.credited_entry_basis_bps(exec_basis, mark_basis_dir)
             if not math.isfinite(credited_basis):
@@ -1859,18 +1908,58 @@ def run_cross_dex_paper_tick(
                 and credited_basis >= combo_basis_floor
             )
             if not is_h1_combo:
+                _post_fg: list[str] = []
+                if not passes_persist:
+                    _post_fg.append("persistence")
+                if credited_basis < cfg.min_exec_basis_bps:
+                    _post_fg.append("basis_gate")
+                if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
+                    _post_fg.append("ewma_gate")
                 if not passes_persist:
                     gated_stats["skipped_persistence"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail=f"streak={streak}", direction=direction, short_hl=short_hl)
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=spread_apr,
+                        reason="persistence",
+                        detail=f"streak={streak}",
+                        direction=direction,
+                        short_hl=short_hl,
+                        failed_gates=_post_fg,
+                    )
                     continue
                 if credited_basis < cfg.min_exec_basis_bps:
                     gated_stats["skipped_basis"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="basis_gate", detail=f"basis={credited_basis:.2f}bps", direction=direction, short_hl=short_hl)
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=spread_apr,
+                        reason="basis_gate",
+                        detail=f"basis={credited_basis:.2f}bps",
+                        direction=direction,
+                        short_hl=short_hl,
+                        failed_gates=_post_fg,
+                    )
                     continue
 
             if cfg.use_ewma_entry_gate and not is_h1_combo and ewma_apr < cfg.entry_apr_pct:
                 gated_stats["skipped_ewma"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%", direction=direction, short_hl=short_hl)
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue=other_dex,
+                    apr_pct=spread_apr,
+                    reason="ewma_gate",
+                    detail=f"ewma={ewma_apr:.1f}%",
+                    direction=direction,
+                    short_hl=short_hl,
+                    failed_gates=["ewma_gate"],
+                )
                 continue
 
             entry_tif = "Alo" if (use_alo_entry or bool(maker_first_leg)) else "Ioc"

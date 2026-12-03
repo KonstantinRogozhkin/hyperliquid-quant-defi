@@ -40,7 +40,7 @@ from hl_quant.hl_liquidation_and_funding_alpha import (
     LiquidationAndFundingAlphaSnapshot,
 )
 from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
-from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
+from hl_quant.hl_telemetry_diagnostics import finalize_closed_position_timeline, record_gate_rejection
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
 HOURS_PER_YEAR = 8_760.0
@@ -931,6 +931,18 @@ def run_micro_alpha_paper_tick(
         tick_costs_usd += exit_fee
         settlement_trades += 1
         closed_unhedged_betas.append(avg_unhedged_beta_usd)
+        finalize_closed_position_timeline(
+            state_dir,
+            strategy_id="micro_alpha_paper",
+            pair=coin,
+            pos=spos,
+            ts_ms=ts_ms,
+            exit_reason="settlement_exit",
+            spot_1h_apr=_opt_f(spos.get("funding_apr_pct")),
+            cum_funding_usd=round(primary_funding_usd + hedge_funding_usd, 4),
+            cum_fees_usd=rt_cost_usd,
+            net_pnl_usd=final_rt_net_pnl,
+        )
         settlement_positions.pop(coin, None)
         trade_rows.append(
             {
@@ -1382,6 +1394,17 @@ def run_micro_alpha_paper_tick(
                         "net_pnl_usd": round(final_net, 4),
                         "reason": reason,
                     }
+                )
+                finalize_closed_position_timeline(
+                    state_dir,
+                    strategy_id="micro_alpha_paper",
+                    pair=coin,
+                    pos=pos,
+                    ts_ms=ts_ms,
+                    exit_reason=reason,
+                    cum_funding_usd=0.0,
+                    cum_fees_usd=_f(pos.get("cum_cost_usd")) + exit_fee,
+                    net_pnl_usd=round(final_net, 4),
                 )
                 positions.pop(coin, None)
                 closed_this_tick.add(coin)

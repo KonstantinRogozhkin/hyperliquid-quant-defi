@@ -725,6 +725,17 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         "by_btc_vol_regime": sess.get("toxicity_by_vol_regime") if isinstance(sess.get("toxicity_by_vol_regime"), dict) else {},
     }
 
+    from hl_quant.diagnostics.doctor import build_mm_feature_health
+
+    cal_path = data_root / "hl_mm_calibration" / "calibration.json"
+    cal_mtime_ms: int | None = None
+    try:
+        if cal_path.is_file():
+            cal_mtime_ms = int(cal_path.stat().st_mtime * 1000.0)
+    except OSError:
+        cal_mtime_ms = None
+    feature_health = build_mm_feature_health(sess, calibration=cal, calibration_mtime_ms=cal_mtime_ms)
+
     return {
         "strategy_id": "mm_as",
         "mode": "testnet" if (mm_t and not mm_q) else "paper",
@@ -733,6 +744,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         "paused_coins_count": len(paused_coins),
         "active_quoting_ratio": active_ratio,
         "tkan_health": tkan_health,
+        "feature_health": feature_health,
         "venue_fee_viability": venue_fee_viability,
         "horizon_calibration_audit": horizon_audit,
         "universe_selector_audit": universe_audit,
@@ -884,6 +896,7 @@ def build_doctor_diagnostics_payload(
     build_sha: str | None = None,
     built_at: str | None = None,
     epoch_id: str | None = None,
+    overview: dict[str, Any] | None = None,
     analytics: dict[str, Any] | None = None,
     trades_payload: dict[str, Any] | None = None,
     autopilot_attr: dict[str, Any] | None = None,
@@ -1199,6 +1212,18 @@ def build_doctor_diagnostics_payload(
         )
     )
 
+    from hl_quant.diagnostics.doctor import evaluate_system_invariants
+
+    invariants, invariants_summary, active_anomalies = evaluate_system_invariants(
+        data_root,
+        window=norm_window,
+        overview=overview,
+        analytics=analytics,
+        trades_payload={"trades": tr_list} if trades_payload is not None else None,
+        autopilot_attr=ap_attr,
+        mm_diag=mm_doc,
+    )
+
     crit_cnt = sum(1 for c in checks if c["status"] == "CRIT")
     warn_cnt = sum(1 for c in checks if c["status"] == "WARN")
     ok_cnt = sum(1 for c in checks if c["status"] == "OK")
@@ -1216,4 +1241,7 @@ def build_doctor_diagnostics_payload(
             "crit": crit_cnt,
         },
         "checks": checks,
+        "invariants_summary": invariants_summary,
+        "invariants": invariants,
+        "active_anomalies": active_anomalies,
     }

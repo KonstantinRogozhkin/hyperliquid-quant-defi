@@ -150,6 +150,16 @@ groups:
           summary: "CRITICAL: Live {{ $labels.account }} residual net delta is {{ $value | humanize }}% (> 5%)"
           description: "Asymmetric ALO fill left live account net directional exposure above 5% for >3m. Inspect /api/v1/live/reconciliation-bridge and /api/v1/diagnostics/doctor."
 
+      - alert: HLAnomalyInvariantsFailedCritical
+        expr: hl_anomaly_invariants_failed_total{severity="critical"} > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "{{ $value }} CRITICAL quantitative system invariant(s) failed (INV-01..INV-12)"
+          description: "Inspect GET /api/v1/diagnostics/doctor invariants and GET /api/v1/overview active_anomalies immediately."
+
   - name: hyperliquid-quant-defi-warning
     interval: 60s
     rules:
@@ -384,3 +394,13 @@ groups:
         annotations:
           summary: "Strategy {{ $labels.strategy }} gate pass rate is 0% for 6h"
           description: "All evaluated signals were blocked by entry gates. Inspect GET /api/v1/diagnostics/gates what_if_unlocks and rejected_counterfactual_24h."
+
+      - alert: HLWorkerJobPhaseLagViolated
+        expr: hl_worker_job_phase_lag_seconds > 120
+        for: 10m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Worker job {{ $labels.worker_job }} domain cron phase lag is {{ $value }}s (>120s)"
+          description: "Job ran outside its target market window (e.g. :00 settlement capture). Inspect GET /api/v1/scheduler/status domain_sla_status."
