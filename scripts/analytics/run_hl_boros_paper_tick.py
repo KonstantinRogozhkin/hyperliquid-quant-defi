@@ -67,6 +67,9 @@ def main(
     use_limit_exit_order: bool = typer.Option(True, "--limit-exit/--market-exit", help="Use passive limit exit on Boros book (halves Boros exit fee)"),
     enable_idle_cash_sweep: bool = typer.Option(True, "--idle-cash-sweep/--no-idle-cash-sweep", help="Accrue live Tier-0 reserve yield on unallocated Boros cash"),
     idle_cash_lending_apr_pct: float | None = typer.Option(None, help="Optional Tier-0 sweep APR override (%); None auto-resolves live Tier-0 APR"),
+    enable_roll_down_exit: bool = typer.Option(True, "--roll-down-exit/--no-roll-down-exit", help="Harvest implied-APR mean-reversion MTM early when realized IRR is high or remaining ROE < Tier-0"),
+    enable_underwater_legacy_exit: bool = typer.Option(True, "--underwater-legacy-exit/--no-underwater-legacy-exit", help="Exit underwater locked positions whose remaining ROE trails Tier-0 by more than exit cost"),
+    enable_ttm_margin_recycling: bool = typer.Option(True, "--ttm-margin-recycling/--no-ttm-margin-recycling", help="Scale down collateral lock as TTM decays and sweep freed margin into Tier-0"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -95,6 +98,9 @@ def main(
         use_limit_exit_order=use_limit_exit_order,
         enable_idle_cash_sweep=enable_idle_cash_sweep,
         idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
+        enable_roll_down_exit=enable_roll_down_exit,
+        enable_underwater_legacy_exit=enable_underwater_legacy_exit,
+        enable_ttm_margin_recycling=enable_ttm_margin_recycling,
     )
     res = bp.run_boros_paper_tick(
         state_dir=state_dir,

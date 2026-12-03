@@ -22,6 +22,11 @@ import pandas as pd
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.execution_stress import (
+    compute_top5_book_depth_usd,
+    evaluate_settlement_timing_overlay,
+    plan_concave_child_slices,
+)
 from hl_quant.hl_payback import (
     accrue_idle_cash_reserve_yield,
     apply_idle_cash_reserve_sweep_to_state,
@@ -180,6 +185,12 @@ class CexDexPaperConfig:
     roe_hurdle_amort_days: float = 14.0
     child_clip_usd: float = 0.0
     enable_maker_first_legging: bool = False  # Live CLI sets True: passive ALO first leg on HL + CEX market hedge
+    enable_concave_child_slicing: bool = False  # Plan N concave-impact child slices spaced by 2*tau_replenish (<=180s)
+    concave_impact_eta: float = 0.55
+    replenishment_half_life_sec: float = 15.0
+    max_slice_exec_sec: float = 180.0
+    enable_settlement_timing_overlay: bool = False  # Free :00 UTC entry/soft-exit timing overlay when |HL funding| >= 40%
+    settlement_overlay_min_apr_pct: float = 40.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -1162,6 +1173,20 @@ def run_cex_dex_paper_tick(
                                 pos.pop("low_apr_streak", None)
 
                 if exit_reason:
+                    if (
+                        cfg.enable_settlement_timing_overlay
+                        and hl_q is not None
+                        and not str(exit_reason).startswith(("hard_", "split_margin_", "missing_"))
+                    ):
+                        defer_ex, _defer_ex_rsn = evaluate_settlement_timing_overlay(
+                            ts_ms,
+                            hl_funding_apr_pct=float(hl_q.funding_apr_pct),
+                            is_entry=False,
+                            short_hl=_f(pos.get("hl_sign"), -1.0) < 0.0,
+                            high_funding_apr_threshold=cfg.settlement_overlay_min_apr_pct,
+                        )
+                        if defer_ex:
+                            continue
                     _close_cex_position(coin, exit_reason)
 
             # 3b. Dynamic post-MTM <= max_single_cex_venue_share rebalance
@@ -1343,6 +1368,28 @@ def run_cex_dex_paper_tick(
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"prem={hl_prem_bps:.1f}bps", direction=cand_dir, short_hl=cand_short_hl)
                         continue
 
+                if cfg.enable_settlement_timing_overlay and hl_cand_q is not None:
+                    defer_en, defer_en_rsn = evaluate_settlement_timing_overlay(
+                        ts_ms,
+                        hl_funding_apr_pct=float(hl_cand_q.funding_apr_pct),
+                        is_entry=True,
+                        short_hl=cand_short_hl,
+                        high_funding_apr_threshold=cfg.settlement_overlay_min_apr_pct,
+                    )
+                    if defer_en:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue=v,
+                            apr_pct=apr_cand,
+                            reason="timing_gate",
+                            detail=defer_en_rsn,
+                            direction=cand_dir,
+                            short_hl=cand_short_hl,
+                        )
+                        continue
+
                 need_switch = len(positions) >= cfg.max_slots
                 try:
                     raw_hl_book = get_book("hyperliquid", coin)
@@ -1454,6 +1501,46 @@ def run_cex_dex_paper_tick(
                                         full_ok = True
                                         maker_first_leg = "hyperliquid"
                                         break
+
+                # Concave-impact child slicing fallback when single clip exceeds max_l2_slip_bps
+                if (
+                    cfg.enable_concave_child_slicing
+                    and (
+                        l2_slip is None
+                        or exec_basis is None
+                        or (not full_ok)
+                        or (not math.isfinite(l2_slip))
+                        or (not math.isfinite(exec_basis))
+                        or l2_slip > cfg.max_l2_slip_bps
+                    )
+                ):
+                    hl_d5 = compute_top5_book_depth_usd(hb if bool(r["short_hl"]) else ha)
+                    cex_d5 = compute_top5_book_depth_usd(ca if bool(r["short_hl"]) else cb)
+                    min_d5 = min(hl_d5, cex_d5)
+                    if min_d5 > 0.0:
+                        sl_plan = plan_concave_child_slices(
+                            max_entry_clip_usd,
+                            min_d5,
+                            eta=cfg.concave_impact_eta,
+                            replenishment_half_life_sec=cfg.replenishment_half_life_sec,
+                            max_exec_sec=cfg.max_slice_exec_sec,
+                            min_slice_usd=min(cfg.min_adaptive_clip_usd, 1_000.0),
+                            max_slice_impact_bps=cfg.max_l2_slip_bps,
+                        )
+                        if sl_plan.num_slices > 1 and sl_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6:
+                            sc_exec, sc_slip, sc_ok = cds.compute_executable_cross_dex_entry_bps(
+                                hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=sl_plan.child_clip_usd
+                            )
+                            if (
+                                sc_ok
+                                and sc_slip is not None
+                                and sc_exec is not None
+                                and math.isfinite(sc_slip)
+                                and math.isfinite(sc_exec)
+                                and sc_slip <= cfg.max_l2_slip_bps
+                            ):
+                                eff_clip_usd = sl_plan.child_clip_usd
+                                exec_basis, l2_slip, full_ok = sc_exec, sc_slip, sc_ok
 
                 eff_l2_slip_cap = cfg.max_l2_slip_bps
                 if (

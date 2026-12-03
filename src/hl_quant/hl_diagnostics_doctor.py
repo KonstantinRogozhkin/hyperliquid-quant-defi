@@ -575,8 +575,15 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     }
 
     # 2. Venue Fee Viability & 3. Universe Selector Audit
+    raw_active_univ = sess.get("active_universe")
+    active_univ_set: set[str] | None = (
+        {str(c).strip() for c in raw_active_univ if str(c).strip()}
+        if isinstance(raw_active_univ, list) and raw_active_univ
+        else None
+    )
     paused_coins: list[str] = []
     active_coins: list[str] = []
+    retired_coins: list[str] = []
     universe_audit: list[dict[str, Any]] = []
     book_half_spreads: list[float] = []
     book_full_spreads: list[float] = []
@@ -591,6 +598,10 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         cal_c = cal_coins.get(c_name) if isinstance(cal_coins.get(c_name), dict) else {}
         pause_reason = str(csum.get("halt_reason") or csum.get("pause_reason") or "").strip()
         is_paused = bool(csum.get("paused") or pause_reason)
+        inv_usd_abs = abs(_f(csum.get("inventory_usd"), 0.0))
+        if active_univ_set is not None and c_name not in active_univ_set and inv_usd_abs <= 1e-6:
+            retired_coins.append(c_name)
+            continue
         if is_paused:
             paused_coins.append(c_name)
         else:
@@ -664,7 +675,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             }
         )
 
-    total_coins = len(summaries)
+    total_coins = len(active_coins) + len(paused_coins)
     active_ratio = round(len(active_coins) / total_coins, 4) if total_coins > 0 else 1.0
     med_half_spread = round(sorted(book_half_spreads)[len(book_half_spreads) // 2], 2) if book_half_spreads else None
     med_full_spread = (
@@ -1069,12 +1080,20 @@ def build_doctor_diagnostics_payload(
     )
 
     # 7. EVENT_CRON_PHASE_ERROR
-    phase_errs = [
-        t for t in tr_list
-        if isinstance(t, dict)
-        and str(t.get("strategy_id") or t.get("strategy") or "") == "micro_alpha_paper"
-        and abs(_f((t.get("event_timing") or {}).get("opened_lag_sec"))) > 120.0
-    ]
+    # micro_alpha_paper intentionally enters pre-settlement at :56:30 UTC (-210s before :00:00Z,
+    # valid pre-settlement window [-360s, 0s]). Flag post-:00 late entries (> 0s) or entries
+    # opened >360s early (< -360s) relative to the target :00:00Z settlement boundary.
+    phase_errs = []
+    for t in tr_list:
+        if not isinstance(t, dict):
+            continue
+        if str(t.get("strategy_id") or t.get("strategy") or "") != "micro_alpha_paper":
+            continue
+        lag_v = _opt_f((t.get("event_timing") or {}).get("opened_lag_sec"))
+        if lag_v is None:
+            continue
+        if lag_v > 0.0 or lag_v < -360.0:
+            phase_errs.append(t)
     max_lag = max((abs(_f((t.get("event_timing") or {}).get("opened_lag_sec"))) for t in phase_errs), default=0.0)
     checks.append(
         _make_check(
@@ -1082,14 +1101,14 @@ def build_doctor_diagnostics_payload(
             category="scheduling",
             status="WARN" if phase_errs else "OK",
             summary=(
-                f"{len(phase_errs)} micro_alpha trade(s) opened >120s off :00 settlement boundary (max lag {max_lag:.0f}s)"
+                f"{len(phase_errs)} micro_alpha trade(s) opened outside pre-settlement window [-360s, 0s] (max lag {max_lag:.0f}s)"
                 if phase_errs
-                else "Event-driven cron phase alignment within +-120s"
+                else "Event-driven cron phase alignment within pre-settlement window [-360s, 0s]"
             ),
             metric_value=round(max_lag, 1),
-            threshold=120.0,
+            threshold="[-360s, 0s]",
             affected_strategies=["micro_alpha_paper"] if phase_errs else [],
-            hint="Align micro_alpha scheduler trigger to :00:00Z settlement boundary.",
+            hint="Align micro_alpha scheduler trigger to :56:30 UTC pre-settlement slot (never after :00:00Z).",
             evidence={"lagging_trades": len(phase_errs)},
         )
     )

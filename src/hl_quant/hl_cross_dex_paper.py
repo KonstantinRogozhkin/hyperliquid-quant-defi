@@ -32,6 +32,11 @@ import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
+from hl_quant.execution_stress import (
+    compute_top5_book_depth_usd,
+    evaluate_settlement_timing_overlay,
+    plan_concave_child_slices,
+)
 from hl_quant.hl_payback import (
     accrue_idle_cash_reserve_yield,
     apply_idle_cash_reserve_sweep_to_state,
@@ -68,7 +73,8 @@ class CrossDexPaperConfig:
     passive_urgency: float = 0.6
     passive_horizon_sec: float = 30.0
     lighter_fee_bps: float = 0.0  # Lighter standard 0% fee
-    extended_fee_bps: float = 2.0  # Extended conservative maker/taker fee
+    extended_fee_bps: float = 2.0  # Extended conservative taker fee
+    extended_maker_fee_bps: float | None = None  # Extended passive maker fee (CLI sets 0.0 bps; None falls back to extended_fee_bps)
     bridge_drag_bps: float = 1.5  # amortized cross-DEX margin rebalance cost per entry
     min_other_oi_usd: float = 0.0  # Optional OI floor on other DEX leg (CLI sets 2_000_000.0)
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
@@ -127,6 +133,15 @@ class CrossDexPaperConfig:
     enable_adaptive_clip_sizing: bool = False
     min_adaptive_clip_usd: float = 1_500.0
     maker_subslot_lvr_bps: float = 0.0  # Sub-second adverse selection / LVR drag on passive HL maker leg
+    enable_dynamic_slip_payback_gate: bool = False  # Allow higher L2 slip (<=16 bps) when shrunk EWMA APR pays back <=24h
+    max_dynamic_l2_slip_bps: float = 16.0
+    max_dynamic_slip_payback_hours: float = 24.0
+    enable_concave_child_slicing: bool = False  # Plan N concave-impact child slices spaced by 2*tau_replenish (<=180s)
+    concave_impact_eta: float = 0.55
+    replenishment_half_life_sec: float = 15.0
+    max_slice_exec_sec: float = 180.0
+    enable_settlement_timing_overlay: bool = False  # Free :00 UTC entry/soft-exit timing overlay when |HL funding| >= 40%
+    settlement_overlay_min_apr_pct: float = 40.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -148,8 +163,12 @@ class CrossDexPaperConfig:
             else float(self.max_breakeven_hours_taker)
         )
 
-    def other_fee_bps(self, dex: str) -> float:
-        return self.lighter_fee_bps if dex == "lighter" else self.extended_fee_bps
+    def other_fee_bps(self, dex: str, *, is_maker: bool = False) -> float:
+        if dex == "lighter":
+            return self.lighter_fee_bps
+        if is_maker and self.extended_maker_fee_bps is not None:
+            return float(self.extended_maker_fee_bps)
+        return self.extended_fee_bps
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1280,6 +1299,20 @@ def run_cross_dex_paper_tick(
                         pos.pop("low_apr_streak", None)
                         should_exit = False
         if should_exit:
+            if (
+                cfg.enable_settlement_timing_overlay
+                and h is not None
+                and not str(exit_reason or "").startswith(("hard_", "split_margin_", "missing_"))
+            ):
+                defer_exit, _defer_rsn = evaluate_settlement_timing_overlay(
+                    ts_ms,
+                    hl_funding_apr_pct=float(h.funding_apr_pct),
+                    is_entry=False,
+                    short_hl=float(pos.get("hl_sign", -1.0)) < 0.0,
+                    high_funding_apr_threshold=cfg.settlement_overlay_min_apr_pct,
+                )
+                if defer_exit:
+                    continue
             _close_position(coin, exit_reason or "apr_decay")
 
     # 3. Scan multi-venue opportunities (Lighter + Extended) and update persistence streaks
@@ -1463,6 +1496,28 @@ def run_cross_dex_paper_tick(
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail=f"streak={streak}", direction=direction, short_hl=short_hl)
                 continue
 
+            if cfg.enable_settlement_timing_overlay:
+                defer_entry, defer_entry_rsn = evaluate_settlement_timing_overlay(
+                    ts_ms,
+                    hl_funding_apr_pct=float(h.funding_apr_pct),
+                    is_entry=True,
+                    short_hl=short_hl,
+                    high_funding_apr_threshold=cfg.settlement_overlay_min_apr_pct,
+                )
+                if defer_entry:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=spread_apr,
+                        reason="timing_gate",
+                        detail=defer_entry_rsn,
+                        direction=direction,
+                        short_hl=short_hl,
+                    )
+                    continue
+
             raw_hl_book = get_book("hyperliquid", h.raw_symbol)
             raw_oth_book = get_book(other_dex, oth.raw_symbol)
             hb, ha = _split_raw_l2_book(raw_hl_book)
@@ -1474,6 +1529,7 @@ def run_cross_dex_paper_tick(
             )
             eff_clip_usd = max_entry_clip_usd
             maker_first_leg = ""
+            concave_slice_count = 1
             exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                 hb, ha, ob, oa, short_hl=short_hl, clip_usd=eff_clip_usd
             )
@@ -1504,7 +1560,8 @@ def run_cross_dex_paper_tick(
                         exec_basis, l2_slip, full_ok = c_exec, c_slip, c_ok
                         break
             use_alo_entry = cfg.use_alo_maker_active
-            oth_fee = cfg.other_fee_bps(other_dex)
+            oth_fee = cfg.other_fee_bps(other_dex, is_maker=False)
+            oth_maker_fee = cfg.other_fee_bps(other_dex, is_maker=True)
             lvr_v = max(0.0, float(cfg.maker_subslot_lvr_bps))
             dual_l2_failed = (
                 not full_ok
@@ -1546,7 +1603,8 @@ def run_cross_dex_paper_tick(
                                 mf_clips.append(c_cl)
                     for mf_clip in mf_clips:
                         best_mf: tuple[float, float, float, str] | None = None  # (total_one_way_cost, slip, basis, maker_leg)
-                        # Option A: Passive Maker ALO first leg on Lighter/Extended (+ LVR) + immediate HL TAKER market hedge
+                        # Option A: Passive Maker ALO first leg on Lighter/Extended (+ LVR) + immediate HL TAKER market hedge.
+                        # On Lighter Standard, passive-first maker also avoids the 300ms taker last-look latency window.
                         if hl_mid > 0.0:
                             if short_hl:
                                 hl_exec, hl_filled = cds.compute_book_vwap(hb, mf_clip)
@@ -1554,7 +1612,7 @@ def run_cross_dex_paper_tick(
                                 if hl_exec is not None and hl_filled >= mf_clip * 0.98 and oth_passive > 0.0:
                                     m_slip = max(0.0, (hl_mid - hl_exec) / hl_mid * 1e4)
                                     if m_slip + lvr_v <= cfg.max_l2_slip_bps:
-                                        tot_cost_a = oth_fee + lvr_v + cfg.hl_fee_bps + m_slip
+                                        tot_cost_a = oth_maker_fee + lvr_v + cfg.hl_fee_bps + m_slip
                                         best_mf = (tot_cost_a, round(m_slip, 4), round((hl_exec - oth_passive) / oth_passive * 1e4, 4), other_dex)
                             else:
                                 hl_exec, hl_filled = cds.compute_book_vwap(ha, mf_clip)
@@ -1562,17 +1620,18 @@ def run_cross_dex_paper_tick(
                                 if hl_exec is not None and hl_filled >= mf_clip * 0.98 and oth_passive > 0.0:
                                     m_slip = max(0.0, (hl_exec - hl_mid) / hl_mid * 1e4)
                                     if m_slip + lvr_v <= cfg.max_l2_slip_bps:
-                                        tot_cost_a = oth_fee + lvr_v + cfg.hl_fee_bps + m_slip
+                                        tot_cost_a = oth_maker_fee + lvr_v + cfg.hl_fee_bps + m_slip
                                         best_mf = (tot_cost_a, round(m_slip, 4), round((oth_passive - hl_exec) / hl_exec * 1e4, 4), other_dex)
                         # Option B: Passive Maker ALO first leg on Hyperliquid (+ LVR) + immediate Lighter/Extended market hedge
                         if oth_mid > 0.0 and cfg.use_alo_maker_active:
+                            lighter_taker_pen = 1.5 if other_dex == "lighter" else 0.0
                             if short_hl:
                                 oth_exec, oth_filled = cds.compute_book_vwap(oa, mf_clip)
                                 hl_passive = hl_bbo_xd[1]
                                 if oth_exec is not None and oth_filled >= mf_clip * 0.98 and hl_passive > 0.0:
                                     m_slip = max(0.0, (oth_exec - oth_mid) / oth_mid * 1e4)
                                     if m_slip + lvr_v <= cfg.max_l2_slip_bps:
-                                        tot_cost_b = cfg.hl_maker_fee_bps + lvr_v + oth_fee + m_slip
+                                        tot_cost_b = cfg.hl_maker_fee_bps + lvr_v + oth_fee + m_slip + lighter_taker_pen
                                         cand_b = (tot_cost_b, round(m_slip, 4), round((hl_passive - oth_exec) / oth_exec * 1e4, 4), "hyperliquid")
                                         if best_mf is None or cand_b[0] < best_mf[0]:
                                             best_mf = cand_b
@@ -1582,7 +1641,7 @@ def run_cross_dex_paper_tick(
                                 if oth_exec is not None and oth_filled >= mf_clip * 0.98 and hl_passive > 0.0:
                                     m_slip = max(0.0, (oth_mid - oth_exec) / oth_mid * 1e4)
                                     if m_slip + lvr_v <= cfg.max_l2_slip_bps:
-                                        tot_cost_b = cfg.hl_maker_fee_bps + lvr_v + oth_fee + m_slip
+                                        tot_cost_b = cfg.hl_maker_fee_bps + lvr_v + oth_fee + m_slip + lighter_taker_pen
                                         cand_b = (tot_cost_b, round(m_slip, 4), round((oth_exec - hl_passive) / hl_passive * 1e4, 4), "hyperliquid")
                                         if best_mf is None or cand_b[0] < best_mf[0]:
                                             best_mf = cand_b
@@ -1591,6 +1650,104 @@ def run_cross_dex_paper_tick(
                             _, l2_slip, exec_basis, maker_first_leg = best_mf
                             full_ok = True
                             break
+
+            # Concave-impact child slicing fallback when single clip exceeds max_l2_slip_bps
+            if (
+                cfg.enable_concave_child_slicing
+                and (
+                    not full_ok
+                    or l2_slip is None
+                    or exec_basis is None
+                    or (not math.isfinite(l2_slip))
+                    or (not math.isfinite(exec_basis))
+                    or l2_slip > cfg.max_l2_slip_bps
+                )
+            ):
+                hl_depth_5 = compute_top5_book_depth_usd(hb if short_hl else ha)
+                oth_depth_5 = compute_top5_book_depth_usd(oa if short_hl else ob)
+                min_top5 = min(hl_depth_5, oth_depth_5)
+                if min_top5 > 0.0:
+                    slice_plan = plan_concave_child_slices(
+                        max_entry_clip_usd,
+                        min_top5,
+                        eta=cfg.concave_impact_eta,
+                        replenishment_half_life_sec=cfg.replenishment_half_life_sec,
+                        max_exec_sec=cfg.max_slice_exec_sec,
+                        min_slice_usd=min(cfg.min_adaptive_clip_usd, 1_000.0),
+                        max_slice_impact_bps=cfg.max_l2_slip_bps,
+                    )
+                    if slice_plan.num_slices > 1 and slice_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6:
+                        s_exec, s_slip, s_ok = cds.compute_executable_cross_dex_entry_bps(
+                            hb, ha, ob, oa, short_hl=short_hl, clip_usd=slice_plan.child_clip_usd
+                        )
+                        if (
+                            s_ok
+                            and s_slip is not None
+                            and s_exec is not None
+                            and math.isfinite(s_slip)
+                            and math.isfinite(s_exec)
+                            and s_slip <= cfg.max_l2_slip_bps
+                        ):
+                            eff_clip_usd = slice_plan.child_clip_usd
+                            exec_basis, l2_slip, full_ok = s_exec, s_slip, s_ok
+                            concave_slice_count = slice_plan.num_slices
+
+            eff_l2_slip_cap = cfg.max_l2_slip_bps
+            if (
+                cfg.enable_dynamic_slip_payback_gate
+                and (
+                    not full_ok
+                    or l2_slip is None
+                    or exec_basis is None
+                    or (not math.isfinite(l2_slip))
+                    or (not math.isfinite(exec_basis))
+                    or l2_slip > cfg.max_l2_slip_bps
+                )
+            ):
+                disc_dyn = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
+                ref_apr_dyn = min(spread_apr, ewma_apr) if cfg.use_ewma_entry_gate else spread_apr
+                hourly_bps_dyn = max(0.0, ref_apr_dyn * (1.0 - disc_dyn)) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
+                clip_scales = (1.0, 0.75, 0.50, 0.35, 0.25) if cfg.enable_adaptive_clip_sizing else (1.0,)
+                if hourly_bps_dyn > 1e-9:
+                    oth_eff_dyn = oth_maker_fee if (use_alo_entry and cfg.use_other_maker_alo) else oth_fee
+                    one_way_dyn = cfg.eff_hl_fee_bps + oth_eff_dyn
+                    for sc in clip_scales:
+                        cand_clip = (
+                            max_entry_clip_usd
+                            if sc >= 1.0
+                            else max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
+                        )
+                        if cand_clip > max_entry_clip_usd:
+                            continue
+                        c_exec, c_slip, c_ok = cds.compute_executable_cross_dex_entry_bps(
+                            hb, ha, ob, oa, short_hl=short_hl, clip_usd=cand_clip
+                        )
+                        if (
+                            not c_ok
+                            or c_slip is None
+                            or c_exec is None
+                            or (not math.isfinite(c_slip))
+                            or (not math.isfinite(c_exec))
+                            or c_slip > cfg.max_dynamic_l2_slip_bps
+                        ):
+                            continue
+                        eff_slip_dyn = (
+                            0.0
+                            if (use_alo_entry and cfg.use_other_maker_alo)
+                            else (0.5 * float(c_slip) if use_alo_entry else float(c_slip))
+                        )
+                        adv_basis_dyn = min(0.0, float(mark_basis_dir))
+                        rt_bps_dyn = max(
+                            1.0,
+                            2.0 * one_way_dyn + cfg.bridge_drag_bps + 2.0 * eff_slip_dyn - max(-50.0, adv_basis_dyn),
+                        )
+                        pb_h_dyn = rt_bps_dyn / hourly_bps_dyn
+                        if pb_h_dyn <= cfg.max_dynamic_slip_payback_hours:
+                            eff_clip_usd = cand_clip
+                            exec_basis, l2_slip, full_ok = c_exec, c_slip, c_ok
+                            eff_l2_slip_cap = max(cfg.max_l2_slip_bps, float(c_slip))
+                            break
+
             hl_q_alo_pre: Any = None
             oth_q_alo_pre: Any = None
             if use_alo_entry and (
@@ -1626,7 +1783,7 @@ def run_cross_dex_paper_tick(
                         mid_px=oth.mark_px,
                         notional_usd=eff_clip_usd,
                         max_inventory_usd=max(eff_clip_usd, 10_000.0),
-                        maker_fee_bps=oth_fee,
+                        maker_fee_bps=oth_maker_fee,
                         urgency=cfg.passive_urgency,
                         horizon_sec=cfg.passive_horizon_sec,
                         reduce_only=False,
@@ -1642,7 +1799,7 @@ def run_cross_dex_paper_tick(
                 or exec_basis is None
                 or (not math.isfinite(l2_slip))
                 or (not math.isfinite(exec_basis))
-                or l2_slip > cfg.max_l2_slip_bps
+                or l2_slip > eff_l2_slip_cap
             ):
                 gated_stats["skipped_l2_slip"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="l2_slippage", detail=f"l2_slip={l2_slip}", direction=direction, short_hl=short_hl)
@@ -1667,9 +1824,9 @@ def run_cross_dex_paper_tick(
             if maker_first_leg == "hyperliquid":
                 one_way_fee = cfg.hl_maker_fee_bps + lvr_v + oth_fee
             elif maker_first_leg == other_dex:
-                one_way_fee = cfg.hl_fee_bps + oth_fee + lvr_v
+                one_way_fee = cfg.hl_fee_bps + oth_maker_fee + lvr_v
             else:
-                one_way_fee = cfg.eff_hl_fee_bps + oth_fee
+                one_way_fee = cfg.eff_hl_fee_bps + (oth_maker_fee if (use_alo_entry and cfg.use_other_maker_alo) else oth_fee)
             venue_rt_fee_bps = 2.0 * one_way_fee + cfg.bridge_drag_bps
             combo_basis_floor = max(cfg.combo_min_exec_basis_bps, venue_rt_fee_bps)
             is_h1_combo = (
@@ -1729,7 +1886,7 @@ def run_cross_dex_paper_tick(
                     mid_px=oth.mark_px,
                     notional_usd=eff_clip_usd,
                     max_inventory_usd=max(eff_clip_usd, 10_000.0),
-                    maker_fee_bps=oth_fee,
+                    maker_fee_bps=oth_maker_fee,
                     urgency=cfg.passive_urgency,
                     horizon_sec=cfg.passive_horizon_sec,
                     reduce_only=False,
@@ -1997,6 +2154,7 @@ def run_cross_dex_paper_tick(
                 "entry_alo_fill_prob": entry_alo_fill_prob,
                 "entry_l2_slip_bps": round(l2_slip, 2),
                 "entry_exec_slip_bps": round(exec_slip_bps, 4),
+                "concave_slice_count": int(concave_slice_count),
                 "entry_one_way_fee_bps": round(one_way_fee, 4),
                 "entry_exec_basis_bps": round(exec_basis, 2),
                 "entry_book_mid_basis_bps": round(book_mid_basis, 2),

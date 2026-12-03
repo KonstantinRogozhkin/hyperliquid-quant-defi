@@ -226,6 +226,8 @@ class AutopilotConfig:
     hlp_yield_floor_exit_hysteresis_pct: float = 1.0
     max_single_step_unwind_frac: float = 1.0  # < 1.0 (e.g. 0.70) limits large unwinds per rebalance
     dust_unwind_full_threshold_weight: float = 0.05  # Zero-target sleeves < 5% NAV unwind 100% in 1 step
+    carry_tilt_strength: float = 0.0  # > 0 tilts Ledoit-Wolf / ERC weights by shrunk excess APR over Tier-0
+    event_sleeve_shrinkage_half_life_days: float = 7.0  # Bayesian shrinkage prior half-life for stat_arb / micro_alpha APR
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1721,6 +1723,85 @@ def _sleeve_sharpe_and_vol(
     return mean / vol, max(vol, 0.01)
 
 
+_EVENT_ALPHA_SLEEVES: frozenset[str] = frozenset({"stat_arb_paper", "micro_alpha_paper"})
+
+
+def estimate_sleeve_expected_apr_pct(
+    k_name: str,
+    sleeves: dict[str, dict[str, Any]],
+    *,
+    cfg: AutopilotConfig,
+    tier0_apr_pct: float,
+) -> float:
+    """Estimate expected net APR (%) for rebalance payback & carry-tilted optimization.
+
+    For reserve sleeves and sleeves publishing an explicit ``apr_pct``, preserves the exact
+    reported yield. For event/mean-reversion sleeves (``stat_arb_paper``, ``micro_alpha_paper``)
+    that frequently sit flat in Tier-0 between trades, blends Bayesian-shrunk realized tick
+    return with the Tier-0 reserve floor instead of treating a temporarily flat timestamp as
+    zero alpha (which previously blocked Autopilot from allocating capital into profitable
+    mean-reversion sleeves).
+    """
+    if k_name == "crisis_cta":
+        if cfg.enable_cta_collateral_yield:
+            return round(cfg.cta_max_idle_collateral_share * tier0_apr_pct - 0.5, 2)
+        return -2.0
+    if k_name == "hyperevm_yield_stack":
+        return _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0)
+    s_info = sleeves.get(k_name) or {}
+    if s_info.get("apr_pct") is not None:
+        return max(-25.0, _f(s_info.get("apr_pct")))
+
+    dep = max(0.0, min(1.0, _f(s_info.get("deployed_frac"), 0.0)))
+    pos_c = int(_f(s_info.get("positions_count"), 0.0))
+    swept_sh = max(0.0, min(1.0, _f(s_info.get("swept_share"), 0.0)))
+    raw_res_apr = _f(s_info.get("reserve_apr_pct"), 0.0)
+    res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
+    idle_apr = swept_sh * res_apr if (swept_sh > 0.0 and res_apr > 0.0) else 0.0
+
+    # Bayesian-shrunk realized APR from tick history (bounded [-25%, +45%] to suppress small-sample noise)
+    shrunk_realized_apr: float | None = None
+    rets = [float(r) for r in (s_info.get("returns") or []) if isinstance(r, (int, float)) and math.isfinite(float(r))]
+    dts_raw = s_info.get("returns_dt_hours")
+    half_life_h = max(24.0, float(cfg.event_sleeve_shrinkage_half_life_days) * 24.0)
+    if len(rets) >= 3:
+        if isinstance(dts_raw, list) and len(dts_raw) == len(rets):
+            tot_h = sum(max(0.05, _f(d, 1.0)) for d in dts_raw)
+        else:
+            tot_h = max(1.0, float(len(rets)) * 4.0)
+        if tot_h >= 6.0:
+            cum_ret = sum(rets)
+            ann_realized = max(-25.0, min(45.0, cum_ret * (HOURS_PER_YEAR / tot_h) * 100.0))
+            w_obs = min(0.85, tot_h / (tot_h + half_life_h))
+            shrunk_realized_apr = w_obs * ann_realized + (1.0 - w_obs) * res_apr
+    elif k_name in _EVENT_ALPHA_SLEEVES:
+        eq_v = _f(s_info.get("equity_usd"), 0.0)
+        st_v = _f(s_info.get("starting_capital_usd"), 0.0)
+        obs_ticks = max(0, int(_f(s_info.get("ticks"), 0.0)))
+        if eq_v > 0.0 and st_v > 0.0 and obs_ticks >= 3:
+            est_h = max(24.0, float(obs_ticks) * 1.0)
+            ann_realized = max(-25.0, min(45.0, ((eq_v / st_v) - 1.0) * (HOURS_PER_YEAR / est_h) * 100.0))
+            w_obs = min(0.85, est_h / (est_h + half_life_h))
+            shrunk_realized_apr = w_obs * ann_realized + (1.0 - w_obs) * res_apr
+
+    if k_name in _EVENT_ALPHA_SLEEVES:
+        if shrunk_realized_apr is not None:
+            return round(max(idle_apr, shrunk_realized_apr) if shrunk_realized_apr >= res_apr else shrunk_realized_apr, 3)
+        if pos_c > 0:
+            active_est = max(16.0, res_apr + 4.0)
+            return round(dep * active_est + (1.0 - dep) * res_apr, 3)
+        return round(idle_apr, 3)
+
+    if pos_c > 0:
+        deployed_est = max(12.0, res_apr + 2.0)
+        if shrunk_realized_apr is not None:
+            deployed_est = max(0.0, 0.5 * deployed_est + 0.5 * shrunk_realized_apr)
+        active_apr = dep * deployed_est
+    else:
+        active_apr = 0.0
+    return round(active_apr + idle_apr, 3)
+
+
 def compute_autopilot_target_weights(
     sleeves: dict[str, dict[str, Any]],
     *,
@@ -1887,7 +1968,16 @@ def compute_autopilot_target_weights(
                     for idx_w, n_w in enumerate(with_hist):
                         shrunk_vol_map[n_w] = float(raw_mv[idx_w])
         opt_sleeves = [n for n in eligible_mn if n in with_hist and int(sleeves[n].get("positions_count", 0) or 0) > 0]
-        tilts_map = {n: max(0.25, min(2.5, 1.0 + 0.25 * sharpe_map[n])) for n in opt_sleeves}
+        tier0_ref_apr = max(0.0, _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 10.0))
+        tilts_map = {}
+        for n in opt_sleeves:
+            base_tilt = max(0.25, min(2.5, 1.0 + 0.25 * sharpe_map[n]))
+            if cfg.carry_tilt_strength > 0.0:
+                est_apr_n = estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=tier0_ref_apr)
+                excess_apr_n = est_apr_n - tier0_ref_apr
+                carry_mult = max(0.35, min(2.25, 1.0 + float(cfg.carry_tilt_strength) * (excess_apr_n / 10.0)))
+                base_tilt = max(0.25, min(3.0, base_tilt * carry_mult))
+            tilts_map[n] = base_tilt
         erc_scores = dict(tilts_map)
         if not cfg.use_ledoit_wolf_shrinkage and len(opt_sleeves) >= 2:
             dr_map: dict[str, Any] = {}
@@ -3433,22 +3523,7 @@ def run_autopilot_tick(
     )
 
     def _est_sleeve_apr_pct(k_name: str) -> float:
-        if k_name == "crisis_cta":
-            if cfg.enable_cta_collateral_yield:
-                return round(cfg.cta_max_idle_collateral_share * tier0_apr_cta - 0.5, 2)
-            return -2.0
-        if k_name == "hyperevm_yield_stack":
-            return _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0)
-        s_info = sleeves.get(k_name) or {}
-        if s_info.get("apr_pct") is not None:
-            return max(-25.0, _f(s_info.get("apr_pct")))
-        dep = max(0.0, min(1.0, _f(s_info.get("deployed_frac"), 0.0)))
-        pos_c = int(_f(s_info.get("positions_count"), 0.0))
-        swept_sh = max(0.0, min(1.0, _f(s_info.get("swept_share"), 0.0)))
-        raw_res_apr = _f(s_info.get("reserve_apr_pct"), 0.0)
-        res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_cta
-        active_apr = (dep * 12.0) if pos_c > 0 else 0.0
-        return active_apr + (swept_sh * res_apr if swept_sh > 0.0 and res_apr > 0.0 else 0.0)
+        return estimate_sleeve_expected_apr_pct(k_name, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_cta)
 
     # Compute genuine current-rebalance cross-sleeve coin flow netting (never from stale prior-holdings overlap)
     flow_netting: dict[str, Any] = {

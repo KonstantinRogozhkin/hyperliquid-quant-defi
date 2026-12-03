@@ -679,7 +679,15 @@ def _extract_strategy_trades(
             premature_flag = bool(
                 hold_to_payback is not None
                 and hold_to_payback < 0.25
-                and canon_exit not in {"stop_loss", "liquidation", "missing_market", "oracle_divergence"}
+                and (not paid_back)
+                and canon_exit not in {
+                    "stop_loss",
+                    "liquidation",
+                    "missing_market",
+                    "oracle_divergence",
+                    "maturity",
+                    "take_profit",
+                }
             )
             exit_ewma_24h = _opt_f(rec.get("exit_ewma_24h_apr_pct") or rec.get("ewma_24h_apr_pct"))
             exit_cost_vs_bleed: float | None = None

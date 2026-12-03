@@ -367,8 +367,11 @@ def extract_sleeve_exposures_per_usd(
         for p in (h3_st.get("positions") or {}).values():
             if not isinstance(p, dict):
                 continue
-            s_sym = _canon_hl_coin(p.get("short_symbol"))
-            l_sym = _canon_hl_coin(p.get("long_symbol"))
+            raw_s_sym = str(p.get("short_symbol") or "").strip()
+            raw_l_sym = str(p.get("long_symbol") or "").strip()
+            # Exclude external Lighter RWA legs from HyperCore internal netting exposure
+            s_sym = "" if raw_s_sym.lower().startswith("lighter:") else _canon_hl_coin(raw_s_sym)
+            l_sym = "" if raw_l_sym.lower().startswith("lighter:") else _canon_hl_coin(raw_l_sym)
             s_ntl = abs(_f(p.get("short_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
             l_ntl = abs(_f(p.get("long_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
             if s_sym and s_ntl > 1e-9:
