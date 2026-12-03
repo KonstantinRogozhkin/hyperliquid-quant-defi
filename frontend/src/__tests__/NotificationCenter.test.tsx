@@ -329,7 +329,40 @@ describe("NotificationCenter", () => {
       "sha-mismatch",
     ]);
     expect(notices[0].recovery).toContain("Cooldown elapsed");
+    expect(notices[0].recovery).toContain("once underlying signals normalize");
     expect(notices[4].detail).toContain("H6: MEME · H2: BTC");
+  });
+
+  it("keeps elapsed-cooldown recovery conditional on clean signals even when H6 already cleared", () => {
+    const baseMs = Date.parse("2026-12-03T16:45:00Z");
+    const overview = makeMinimalOverview({
+      circuit_breaker: {
+        tripped: true,
+        severity: "degraded",
+        manual_ack_required: false,
+        reasons: [
+          { source: "onchain_events", code: "h6_critical_stress", detail: "coins=ZEC stress_type=CRASH_BOOK_STRESS" },
+        ],
+        cooldown_until_ms: Date.parse("2026-12-03T16:39:02Z"),
+        evaluated_at_ms: Date.parse("2026-12-03T16:38:00Z"),
+      },
+      onchain_events: {
+        observed_at_utc: "2026-12-03 16:30 UTC",
+        hlp_tvl_usd: 150_000_000,
+        any_alert: false,
+        h6_events: [],
+      },
+    });
+    const notices = buildDeskNotices({
+      data: overview,
+      analyticsError: null,
+      feBuild: overview.build_info ?? null,
+      shaAligned: true,
+      workerState: "online",
+      lang: "en",
+      nowMs: baseMs,
+    });
+    expect(notices[0].recovery).toContain("if underlying signals remain clean");
   });
 
   it("correctly classifies hard halts and coin-scoped cleared H6 stress", () => {

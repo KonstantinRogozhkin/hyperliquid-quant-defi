@@ -104,6 +104,9 @@ export function isStressAlreadyCleared(
   data: OverviewPayload | null,
 ): boolean {
   const reasons = cb.reasons ?? [];
+  if (reasons.some((r) => r.code === "reconciliation_drift")) {
+    return false;
+  }
   const onlyH6OrCooldown =
     reasons.length > 0 &&
     reasons.every((r) => r.code === "h6_critical_stress" || r.code === "cooldown_active");
@@ -230,10 +233,16 @@ export function buildDeskNotices(params: {
               `Авто-снятие после нормализации и cooldown: ${remStr} (после ${whenStr}).`,
             );
       } else if (cooldownUntilMs > 0 && remainingMs <= 0) {
-        recovery = tr(
-          "Cooldown elapsed — will auto-clear on the next health tick (≤15 min).",
-          "Cooldown завершён — снимется автоматически на ближайшем тике проверки (≤15 мин).",
-        );
+        recovery =
+          cleared && !cbHasReconReason
+            ? tr(
+                "Cooldown elapsed — will auto-clear on the next health tick (≤15 min) if underlying signals remain clean.",
+                "Cooldown завершён — снимется автоматически на ближайшем тике проверки (≤15 мин), если сигналы останутся чистыми.",
+              )
+            : tr(
+                "Cooldown elapsed — will auto-clear on the next health tick once underlying signals normalize (otherwise pause extends).",
+                "Cooldown завершён — снимется автоматически на ближайшем тике проверки после нормализации сигналов (иначе пауза продлится).",
+              );
       } else {
         recovery = tr(
           "Auto-clears on the next health tick once underlying signals normalize.",
