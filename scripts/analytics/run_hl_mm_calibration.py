@@ -184,22 +184,33 @@ def load_active_paper_mm_coins(
             doc = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             continue
-        summaries = doc.get("summaries") if isinstance(doc, dict) else None
-        if not isinstance(summaries, dict):
+        if not isinstance(doc, dict):
             continue
-        for coin_k, c_sum in summaries.items():
-            if not isinstance(c_sum, dict):
-                continue
-            coin = str(c_sum.get("coin") or coin_k).strip()
-            if not coin or coin in seen:
-                continue
-            halt_reason = str(c_sum.get("halt_reason") or "").strip()
-            if halt_reason == "dropped_from_universe_unwind" or halt_reason.startswith("non_hip3_growth_fee_excluded:"):
-                continue
-            if hip3_growth_mode and not mm.is_hip3_growth_market(coin):
-                continue
-            seen.add(coin)
-            active.append(coin)
+        raw_universe = doc.get("active_universe")
+        if isinstance(raw_universe, list):
+            for raw_c in raw_universe:
+                coin = str(raw_c or "").strip()
+                if not coin or coin in seen:
+                    continue
+                if hip3_growth_mode and not mm.is_hip3_growth_market(coin):
+                    continue
+                seen.add(coin)
+                active.append(coin)
+        summaries = doc.get("summaries")
+        if isinstance(summaries, dict):
+            for coin_k, c_sum in summaries.items():
+                if not isinstance(c_sum, dict):
+                    continue
+                coin = str(c_sum.get("coin") or coin_k).strip()
+                if not coin or coin in seen:
+                    continue
+                halt_reason = str(c_sum.get("halt_reason") or "").strip()
+                if halt_reason == "dropped_from_universe_unwind" or halt_reason.startswith("non_hip3_growth_fee_excluded:"):
+                    continue
+                if hip3_growth_mode and not mm.is_hip3_growth_market(coin):
+                    continue
+                seen.add(coin)
+                active.append(coin)
         if active:
             break
     return active
@@ -262,7 +273,8 @@ def resolve_calibration_coins(
             if c not in seen:
                 seen.add(c)
                 merged.append(c)
-        return merged[: max(1, int(max_coins))]
+        eff_max = max(1, int(max_coins), len(active_paper))
+        return merged[:eff_max]
 
     return parsed
 

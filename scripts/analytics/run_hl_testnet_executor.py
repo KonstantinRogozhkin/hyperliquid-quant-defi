@@ -397,6 +397,10 @@ def main(
         if max_entry_spread_bps is not None
         else _env_float("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", 10.0)
     )
+    explicit_top5_depth_override = (
+        min_entry_top5_depth_usd is not None
+        or bool(os.getenv("HL_TESTNET_MIN_TOP5_DEPTH_USD", "").strip())
+    )
     eff_top5_depth_usd = (
         min_entry_top5_depth_usd
         if min_entry_top5_depth_usd is not None
@@ -590,6 +594,14 @@ def main(
             reference_px = {}
             asset_ctxs_fetch_failed = True
         funding_apr_by_coin = ex.fetch_testnet_funding_apr(client)
+        perp_eq = ex.effective_perp_equity_usd(account)
+        if not explicit_top5_depth_override and 0.0 < perp_eq < 2_500.0:
+            # On small Testnet accounts (e.g. ~$940 equity placing ~$100 orders), scale the
+            # un-overridden $5k absolute top-5 depth floor proportionally (min $1,000, still paired
+            # with min_entry_depth_order_mult >= 5x) so liquid Testnet books are not falsely starved.
+            scaled_depth_floor = max(1_000.0, min(eff_top5_depth_usd, round(perp_eq * 2.0, 2)))
+            if scaled_depth_floor < limits.min_entry_top5_depth_usd:
+                limits = dataclasses.replace(limits, min_entry_top5_depth_usd=scaled_depth_floor)
         skipped_unquoted: list[str] = []
         liq_blocked: set[str] = set()
         whitelist_coins = (
@@ -611,7 +623,6 @@ def main(
             if asset_ctxs_fetch_failed and (limits.min_entry_day_vol_usd > 0.0 or limits.min_entry_oi_usd > 0.0):
                 liq_blocked |= whitelist_coins
         h6_blocked = _load_h6_stressed_coins(onchain_events_json)
-        perp_eq = ex.effective_perp_equity_usd(account)
         eff_data_root = eff_audit_log.parent if eff_audit_log is not None else None
         eff_sl_cooldowns_path = (
             stop_loss_cooldowns_path

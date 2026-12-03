@@ -2400,8 +2400,11 @@ def _compute_lookthrough_metrics(
             cta_w = ((ap.get("cta_state") or {}).get("weights") or {}) if isinstance(ap.get("cta_state"), dict) else {}
             btc_w = _f(cta_w.get("BTC"))
             net_beta_sum += wt * btc_w
-            cta_gross = min(1.0, sum(abs(_f(w)) for w in cta_w.values()))
-            idle_cash_usd += alloc * max(0.0, 1.0 - cta_gross)
+            cta_swept_t0, cta_unswept_cash = _cta_idle_cash_and_swept_tier0(ap, alloc)
+            tier0_usd += cta_swept_t0
+            idle_cash_usd += cta_unswept_cash
+            if cta_swept_t0 > 0.0 and master_eq > 0.0:
+                weighted_apr_sum += (cta_swept_t0 / master_eq) * tier0_apr
             continue
 
         s_doc = sleeve_docs.get(sname)
@@ -2457,6 +2460,67 @@ def _compute_lookthrough_metrics(
         "expected_blended_net_apr_pct": round(weighted_apr_sum, 2),
         "net_btc_beta": round(net_beta_sum, 4),
     }
+
+
+def _cta_idle_cash_and_swept_tier0(ap: dict[str, Any] | None, alloc_usd: float) -> tuple[float, float]:
+    """Split uninvested ``crisis_cta`` allocation into ``(swept_tier0_usd, unswept_idle_cash_usd)``.
+
+    When ``enable_cta_collateral_yield`` is active (evidenced by ``idle_collateral_swept_share``,
+    ``collateral_yield_enabled``, or positive ``cum_collateral_yield_usd``), up to 90% of uninvested
+    CTA collateral earns live Tier-0 lending yield rather than sitting as 0% idle cash.
+    """
+    alloc = max(0.0, _f(alloc_usd))
+    if alloc <= 0.0:
+        return 0.0, 0.0
+    cta_st = ap.get("cta_state") if isinstance(ap, dict) and isinstance(ap.get("cta_state"), dict) else {}
+    cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+    cta_gross = min(1.0, sum(abs(_f(w)) for w in cta_w.values()))
+    uninvested_frac = max(0.0, 1.0 - cta_gross)
+    if uninvested_frac <= 0.0:
+        return 0.0, 0.0
+    explicit_swept = _opt_f(cta_st.get("idle_collateral_swept_share"))
+    if explicit_swept is not None:
+        swept_frac = min(uninvested_frac, max(0.0, explicit_swept))
+    elif bool(cta_st.get("collateral_yield_enabled")) or _f(cta_st.get("cum_collateral_yield_usd")) > 0.0:
+        swept_frac = min(uninvested_frac, 0.90)
+    else:
+        swept_frac = 0.0
+    swept_usd = alloc * swept_frac
+    unswept_usd = alloc * max(0.0, uninvested_frac - swept_frac)
+    return swept_usd, unswept_usd
+
+
+def _detect_day0_bootstrap_cost_usd(
+    ap_ticks_df: pd.DataFrame | None,
+    rebal_df: pd.DataFrame | None,
+    *,
+    starting_capital_usd: float,
+) -> float:
+    """Detect Day-0 initial portfolio allocation cost when omitted from ``rebalances.parquet``."""
+    if ap_ticks_df is None or ap_ticks_df.empty or starting_capital_usd <= 0.0:
+        return 0.0
+    row0 = ap_ticks_df.iloc[0]
+    row0_ts = _row_ts_ms(row0.to_dict())
+    first_rebal_ts = 0
+    if rebal_df is not None and not rebal_df.empty:
+        reb_ts_list = [_row_ts_ms(rec) for rec in rebal_df.to_dict(orient="records")]
+        pos_reb_ts = [t for t in reb_ts_list if t > 0]
+        if pos_reb_ts:
+            first_rebal_ts = min(pos_reb_ts)
+    row0_rebalanced = bool(row0.get("rebalanced", False))
+    row0_before_first_rebal = row0_ts > 0 and first_rebal_ts > 0 and row0_ts < first_rebal_ts - 60_000
+    if row0_rebalanced and not row0_before_first_rebal:
+        return 0.0
+    row0_reb = abs(_f(row0.get("rebalance_cost_usd"), 0.0)) if "rebalance_cost_usd" in ap_ticks_df.columns else 0.0
+    if row0_reb > 0.0:
+        return round(row0_reb, 2)
+    row0_eq_col = next((c for c in ("gross_equity_usd", "equity_usd") if c in ap_ticks_df.columns), None)
+    if row0_eq_col is not None:
+        row0_eq = _f(row0.get(row0_eq_col), starting_capital_usd)
+        gap0 = starting_capital_usd - row0_eq
+        if 0.0 < gap0 <= starting_capital_usd * 0.002:
+            return round(gap0, 2)
+    return 0.0
 
 
 def _sleeve_daily_returns(path: Path) -> pd.Series | None:
@@ -2528,16 +2592,43 @@ def _reconstruct_historical_sleeve_pnl(
             start_ms = first_ts
         if end_ms < rebal_recs[-1][0]:
             end_ms = rebal_recs[-1][0]
-        bw0 = _parse_w(first_rec.get("before_weights_json"))
-        if bw0 and first_ts > start_ms:
-            eq_first_rebal = _f(first_rec.get("gross_equity_usd"), start_cap)
-            intervals.append((start_ms, first_ts, eq_first_rebal, bw0, True))
+        # Find the earliest rebalance carrying valid before_weights_json so legacy rows with null
+        # weights (pre-schema upgrade) do not truncate the entire pre-upgrade interval.
+        first_w_idx: int | None = None
+        first_bw: dict[str, float] = {}
         for idx, (rts, rec) in enumerate(rebal_recs):
+            bw_cand = _parse_w(rec.get("before_weights_json"))
+            if bw_cand:
+                first_w_idx = idx
+                first_bw = bw_cand
+                if rts > start_ms:
+                    eq_first_w = _f(rec.get("gross_equity_usd"), start_cap)
+                    intervals.append((start_ms, rts, eq_first_w, first_bw, True))
+                break
+        start_loop_idx = first_w_idx if first_w_idx is not None else 0
+        for idx in range(start_loop_idx, len(rebal_recs)):
+            rts, rec = rebal_recs[idx]
             nxt_ts = rebal_recs[idx + 1][0] if idx + 1 < len(rebal_recs) else end_ms
+            if nxt_ts <= rts:
+                continue
             aw = _parse_w(rec.get("after_weights_json"))
-            eq_a = _f(rec.get("gross_equity_usd"), start_cap)
-            if aw and nxt_ts > rts:
+            if aw:
+                eq_a = _f(rec.get("gross_equity_usd"), start_cap)
                 intervals.append((rts, nxt_ts, eq_a, aw, False))
+            elif idx + 1 < len(rebal_recs):
+                nxt_bw = _parse_w(rebal_recs[idx + 1][1].get("before_weights_json"))
+                if nxt_bw:
+                    eq_b = _f(rebal_recs[idx + 1][1].get("gross_equity_usd"), start_cap)
+                    intervals.append((rts, nxt_ts, eq_b, nxt_bw, True))
+        if not intervals and start_ms > 0 and end_ms > start_ms:
+            cur_w = {
+                str(s["name"]): _f(s.get("actual_weight_pct")) / 100.0
+                for s in (ap.get("sleeves") or [])
+                if isinstance(s, dict) and s.get("name")
+            }
+            if cur_w:
+                eq_end = _f(ap.get("gross_equity_usd"), start_cap)
+                intervals.append((start_ms, end_ms, eq_end, cur_w, True))
     elif start_ms > 0 and end_ms > start_ms:
         cur_w = {
             str(s["name"]): _f(s.get("actual_weight_pct")) / 100.0
@@ -2606,25 +2697,41 @@ def _reconstruct_historical_sleeve_pnl(
                     ys_pnl += (eq_ref * w) * r_int
         reconstructed["hyperevm_yield_stack"] = round(ys_pnl, 2)
 
-    t0_apr_rec = _f((ap.get("risk_telemetry") or {}).get("tier0_lending_apr_pct"), 5.0)
-    if t0_apr_rec > 0.0:
-        t0_pnl_rec = 0.0
-        for t_a, t_b, eq_ref, w_map, is_closing in intervals:
-            w = _f(w_map.get("tier0_lending_reserve"))
-            if w > 0.0 and t_b > t_a and eq_ref > 0.0:
-                r_int = (t0_apr_rec / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
-                t0_pnl_rec += (eq_ref * w) * (r_int / (1.0 + r_int)) if is_closing else (eq_ref * w) * r_int
-        reconstructed["tier0_lending_reserve"] = round(t0_pnl_rec, 2)
+    t0_cum_auth = _f(ap.get("cum_tier0_lending_yield_usd"))
+    if t0_cum_auth > 0.0:
+        reconstructed["tier0_lending_reserve"] = round(t0_cum_auth, 2)
+    else:
+        t0_apr_rec = _f((ap.get("risk_telemetry") or {}).get("tier0_lending_apr_pct"), 5.0)
+        if t0_apr_rec > 0.0:
+            t0_pnl_rec = 0.0
+            for t_a, t_b, eq_ref, w_map, is_closing in intervals:
+                w = _f(w_map.get("tier0_lending_reserve"))
+                if w > 0.0 and t_b > t_a and eq_ref > 0.0:
+                    r_int = (t0_apr_rec / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
+                    t0_pnl_rec += (eq_ref * w) * (r_int / (1.0 + r_int)) if is_closing else (eq_ref * w) * r_int
+            reconstructed["tier0_lending_reserve"] = round(t0_pnl_rec, 2)
 
-    hlp_apr_rec = _f((ap.get("risk_telemetry") or {}).get("hlp_reserve_apr_pct"), 10.0)
-    if hlp_apr_rec > 0.0:
-        hlp_pnl_rec = 0.0
-        for t_a, t_b, eq_ref, w_map, is_closing in intervals:
-            w = _f(w_map.get("hlp_savings_reserve"))
-            if w > 0.0 and t_b > t_a and eq_ref > 0.0:
-                r_int = (hlp_apr_rec / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
-                hlp_pnl_rec += (eq_ref * w) * (r_int / (1.0 + r_int)) if is_closing else (eq_ref * w) * r_int
-        reconstructed["hlp_savings_reserve"] = round(hlp_pnl_rec, 2)
+    hlp_cum_auth = _f(ap.get("cum_hlp_savings_yield_usd"))
+    if hlp_cum_auth > 0.0:
+        reconstructed["hlp_savings_reserve"] = round(hlp_cum_auth, 2)
+    else:
+        hlp_apr_rec = _f((ap.get("risk_telemetry") or {}).get("hlp_reserve_apr_pct"), 10.0)
+        if hlp_apr_rec > 0.0:
+            hlp_pnl_rec = 0.0
+            for t_a, t_b, eq_ref, w_map, is_closing in intervals:
+                w = _f(w_map.get("hlp_savings_reserve"))
+                if w > 0.0 and t_b > t_a and eq_ref > 0.0:
+                    r_int = (hlp_apr_rec / 100.0) * ((t_b - t_a) / (8760.0 * 3_600_000.0))
+                    hlp_pnl_rec += (eq_ref * w) * (r_int / (1.0 + r_int)) if is_closing else (eq_ref * w) * r_int
+            reconstructed["hlp_savings_reserve"] = round(hlp_pnl_rec, 2)
+
+    cta_st_rec = ap.get("cta_state") if isinstance(ap.get("cta_state"), dict) else None
+    if isinstance(cta_st_rec, dict):
+        cta_raw_pnl = _f(cta_st_rec.get("cum_pnl_usd"))
+        cta_raw_cost = _f(cta_st_rec.get("cum_cost_usd"))
+        cta_raw_yield = _f(cta_st_rec.get("cum_collateral_yield_usd"))
+        if abs(cta_raw_pnl) > 1e-6 or abs(cta_raw_cost) > 1e-6 or abs(cta_raw_yield) > 1e-6:
+            reconstructed["crisis_cta"] = round(cta_raw_pnl - cta_raw_cost + cta_raw_yield, 2)
 
     return reconstructed
 
@@ -2725,6 +2832,7 @@ def build_autopilot_attribution_payload(
     rebalance_log: list[dict[str, Any]] = []
     rebalance_reasons: dict[str, int] = {}
     cum_rebal_cost = 0.0
+    cum_rebal_cost_all = 0.0
     rebal_turnover_sum = 0.0
     cum_turnover_usd = _f((ap or {}).get("cum_turnover_usd"))
     now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
@@ -2785,12 +2893,15 @@ def build_autopilot_attribution_payload(
                         break
                 prior_rebal_deltas.append((ts_ms, cur_deltas))
 
+            cost_u_all = _f(rec.get("cost_usd"), _f(rec.get("rebalance_cost_usd")))
+            cum_rebal_cost_all += cost_u_all
+
             if cutoff_ms > 0 and ts_ms > 0 and ts_ms < cutoff_ms:
                 continue
             raw_r = _clean_str(rec.get("reason"), default="weight_drift")
             norm_r = normalize_rebalance_reason(raw_r)
             rebalance_reasons[norm_r] = rebalance_reasons.get(norm_r, 0) + 1
-            cost_u = _f(rec.get("cost_usd"))
+            cost_u = cost_u_all
             cum_rebal_cost += cost_u
             turn_u = _opt_f(rec.get("turnover_usd"))
             gross_eq_r = max(_f(rec.get("gross_equity_usd"), _f((ap or {}).get("gross_equity_usd"))), 1.0)
@@ -2899,30 +3010,30 @@ def build_autopilot_attribution_payload(
         )
 
     ticks_rebal_cost = 0.0
-    bootstrap_cost_usd = 0.0
+    bootstrap_cost_usd = round(_f((ap or {}).get("bootstrap_cost_usd")), 2)
     if ap_ticks_df is not None and not ap_ticks_df.empty:
         if "rebalance_cost_usd" in ap_ticks_df.columns:
             ticks_rebal_cost = float(ap_ticks_df["rebalance_cost_usd"].fillna(0.0).abs().sum())
-        row0 = ap_ticks_df.iloc[0]
-        row0_reb = abs(_f(row0.get("rebalance_cost_usd"), 0.0)) if "rebalance_cost_usd" in ap_ticks_df.columns else 0.0
-        row0_eq_col = next((c for c in ("equity_usd", "gross_equity_usd") if c in ap_ticks_df.columns), None)
-        if row0_reb > 0.0 and not bool(row0.get("rebalanced", False)):
-            bootstrap_cost_usd = round(row0_reb, 2)
-        elif row0_eq_col is not None and not bool(row0.get("rebalanced", False)):
-            row0_eq = _f(row0.get(row0_eq_col), sc)
-            gap0 = sc - row0_eq
-            # Day-0 bootstrap allocation fee (e.g. 5 bps on $140k fundable sleeves = $70.00)
-            if 0.0 < gap0 <= sc * 0.002:
-                bootstrap_cost_usd = round(gap0, 2)
+        if bootstrap_cost_usd <= 0.0:
+            bootstrap_cost_usd = _detect_day0_bootstrap_cost_usd(
+                ap_ticks_df,
+                rebal_df,
+                starting_capital_usd=sc,
+            )
 
-    eff_rebal_cost = round(
-        max(
-            _f((ap or {}).get("cum_rebalance_cost_usd")),
-            cum_rebal_cost + bootstrap_cost_usd,
-            ticks_rebal_cost,
-        ),
-        2,
-    )
+    ap_cum_rebal = _f((ap or {}).get("cum_rebalance_cost_usd"))
+    ongoing_rebal_itd = max(ap_cum_rebal, cum_rebal_cost_all, cum_rebal_cost, ticks_rebal_cost)
+    if bootstrap_cost_usd > 0.0 and ap_cum_rebal <= max(cum_rebal_cost_all, ticks_rebal_cost) + bootstrap_cost_usd * 0.5:
+        eff_rebal_cost = round(ongoing_rebal_itd + bootstrap_cost_usd, 2)
+    else:
+        eff_rebal_cost = round(
+            max(
+                ap_cum_rebal,
+                max(cum_rebal_cost_all, cum_rebal_cost) + bootstrap_cost_usd,
+                ticks_rebal_cost,
+            ),
+            2,
+        )
     attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
     unattributed_pnl = round(master_net_pnl - (attributed_sleeve_sum - eff_rebal_cost - cum_fees_usd), 2)
 
@@ -3067,10 +3178,10 @@ def build_autopilot_attribution_payload(
             if aw_f - tw_f > 0.002:
                 if sn == "hlp_savings_reserve" and hlp_locked_flag:
                     cl_rsn = "hlp_96h_lockup_active"
-                elif tw_f <= 1e-6 and aw_f > 0.002:
-                    cl_rsn = "max_single_step_unwind_70pct"
                 elif skip_rsn:
                     cl_rsn = skip_rsn
+                elif tw_f <= 1e-6 and aw_f > 0.002:
+                    cl_rsn = "max_single_step_unwind_70pct"
                 else:
                     cl_rsn = "deadband_or_step_constraint"
                 weight_constraints_active.append(
@@ -3103,7 +3214,14 @@ def build_autopilot_attribution_payload(
     for s_row in sleeve_rows:
         sname = str(s_row.get("sleeve") or "")
         alloc_u = max(0.0, _f(s_row.get("allocation_usd"), _f(alloc_map.get(sname))))
-        if alloc_u <= 0.0 or sname not in _STRATEGY_FOLDERS:
+        if alloc_u <= 0.0:
+            continue
+        if sname == "crisis_cta":
+            _, cta_unswept = _cta_idle_cash_and_swept_tier0(ap, alloc_u)
+            if cta_unswept > 0.01:
+                idle_by_sleeve["crisis_cta"] = round(cta_unswept, 2)
+            continue
+        if sname not in _STRATEGY_FOLDERS:
             continue
         folder = _STRATEGY_FOLDERS[sname]
         s_doc = (overview or {}).get(sname) if isinstance((overview or {}).get(sname), dict) else _read_json(data_root / folder / "state.json")
