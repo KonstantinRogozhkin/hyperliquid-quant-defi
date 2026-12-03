@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 import json
 import math
 from pathlib import Path
 import sys
 import time
+from typing import Any
 
 import httpx
 import typer
@@ -28,6 +30,8 @@ BINANCE_VISION_BOOK_TICKER_URL = "https://data-api.binance.vision/api/v3/ticker/
 BYBIT_LINEAR_TICKERS_URL = "https://api.bybit.com/v5/market/tickers?category=linear"
 OKX_SWAP_TICKERS_URL = "https://www.okx.com/api/v5/market/tickers?instType=SWAP"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
+CEX_REF_REFRESH_SEC = 2.0
+HIP3_REF_REFRESH_SEC = 10.0
 
 
 def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT_MM_RETARGET_COINS) -> dict[str, float]:
@@ -105,22 +109,66 @@ def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT
     return {}
 
 
+def _fetch_hip3_markets_safe(
+    client: httpx.Client,
+    *,
+    info_url: str = HL_INFO_URL,
+    dex_names: Sequence[str] | None = None,
+) -> list[Any] | None:
+    """Fetch HIP-3 builder markets once, returning ``None`` on network/API failure."""
+    try:
+        from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
+
+        _, markets = fetch_hip3_builders_and_markets(
+            client,
+            info_url=info_url,
+            min_day_vol_usd=0.0,
+            dex_names=dex_names,
+        )
+        return markets
+    except Exception:
+        return None
+
+
+def resolve_relevant_hip3_dexes(
+    coins: tuple[str, ...],
+    hip3_markets: Sequence[Any] | None,
+) -> tuple[str, ...] | None:
+    """Return the minimal sorted HIP-3 builder DEX set hosting ``coins`` and their cross-builder siblings."""
+    hip3_coins = [c for c in coins if ":" in c]
+    if not hip3_coins:
+        return ()
+    if not hip3_markets:
+        return None
+    hip3_bases = {c.split(":", 1)[-1].upper() for c in hip3_coins}
+    dexes = {c.split(":", 1)[0].strip() for c in hip3_coins if c.split(":", 1)[0].strip()}
+    for m in hip3_markets:
+        base = str(getattr(m, "base_symbol", "") or "").upper()
+        dex = str(getattr(m, "dex", "") or "").strip()
+        if dex and base in hip3_bases:
+            dexes.add(dex)
+    return tuple(sorted(dexes)) if dexes else None
+
+
 def fetch_hip3_lead_reference_mids(
     client: httpx.Client,
     coins: tuple[str, ...],
     *,
     info_url: str = HL_INFO_URL,
+    hip3_markets: Sequence[Any] | None = None,
+    dex_names: Sequence[str] | None = None,
 ) -> dict[str, float]:
     """Resolve cross-builder / oracle lead-lag reference mids for HIP-3 markets (``xyz:*``, ``km:*``)."""
     hip3_coins = [c for c in coins if ":" in c]
     if not hip3_coins:
         return {}
-    try:
-        from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
-
-        _, markets = fetch_hip3_builders_and_markets(client, info_url=info_url, min_day_vol_usd=0.0)
-    except Exception:
-        return {}
+    if hip3_markets is not None:
+        markets = list(hip3_markets)
+    else:
+        fetched = _fetch_hip3_markets_safe(client, info_url=info_url, dex_names=dex_names)
+        if fetched is None:
+            return {}
+        markets = fetched
     by_full = {m.full_symbol: m for m in markets}
     by_base: dict[str, list] = {}
     for m in markets:
@@ -143,6 +191,8 @@ def fetch_mm_funding_apr_by_coin(
     coins: tuple[str, ...],
     *,
     info_url: str = HL_INFO_URL,
+    hip3_markets: Sequence[Any] | None = None,
+    dex_names: Sequence[str] | None = None,
 ) -> dict[str, float]:
     """Fetch live annualized funding APR (%) for HyperCore and HIP-3 MM target coins."""
     if not coins:
@@ -175,15 +225,14 @@ def fetch_mm_funding_apr_by_coin(
             pass
 
     if need_hip3:
-        try:
-            from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
-
-            _, markets = fetch_hip3_builders_and_markets(client, info_url=info_url, min_day_vol_usd=0.0)
-            for m in markets:
-                if math.isfinite(m.funding_apr_pct):
-                    out[m.full_symbol] = float(m.funding_apr_pct)
-        except Exception:
-            pass
+        markets = (
+            list(hip3_markets)
+            if hip3_markets is not None
+            else (_fetch_hip3_markets_safe(client, info_url=info_url, dex_names=dex_names) or [])
+        )
+        for m in markets:
+            if math.isfinite(m.funding_apr_pct):
+                out[m.full_symbol] = float(m.funding_apr_pct)
 
     return out
 
@@ -482,8 +531,13 @@ def main(
         continuous_funding_skew_beta=0.50,
     )
     liq_biases = load_liq_cascade_biases(data_root)
-    with httpx.Client(timeout=15.0) as client:
+    with httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0)) as client:
+        hip3_markets: list[Any] | None = None
+        hip3_fetch_attempted = False
         if is_auto:
+            hip3_markets = _fetch_hip3_markets_safe(client)
+            hip3_fetch_attempted = True
+            shared_hip3_markets: Sequence[Any] = hip3_markets if hip3_markets is not None else ()
             if hip3_growth_mode and eff_maker_fee > 0.0:
                 coin_tuple = mm.discover_mm_target_coins(
                     client,
@@ -491,17 +545,43 @@ def main(
                     include_mid_liq_alts=False,
                     min_book_spread_bps=eff_min_spread,
                     hip3_min_book_spread_bps=eff_min_spread,
+                    hip3_markets=shared_hip3_markets,
                 )
             else:
-                coin_tuple = mm.discover_mm_target_coins(client, min_book_spread_bps=eff_min_spread)
+                coin_tuple = mm.discover_mm_target_coins(
+                    client,
+                    min_book_spread_bps=eff_min_spread,
+                    hip3_markets=shared_hip3_markets,
+                )
         else:
             coin_tuple = tuple(c.strip() for c in raw_coins.split(",") if c.strip())
         if not coin_tuple:
             raise typer.BadParameter("coins must be non-empty")
+        has_hip3_coins = any(":" in c for c in coin_tuple)
+        if has_hip3_coins and not hip3_fetch_attempted:
+            hip3_markets = _fetch_hip3_markets_safe(client)
+            hip3_fetch_attempted = True
+        shared_hip3_for_helpers: Sequence[Any] | None = (
+            (hip3_markets if hip3_markets is not None else ())
+            if hip3_fetch_attempted
+            else None
+        )
+        relevant_hip3_dexes = resolve_relevant_hip3_dexes(coin_tuple, hip3_markets)
+        coin_hip3_dexes = tuple(
+            sorted({c.split(":", 1)[0].strip() for c in coin_tuple if ":" in c and c.split(":", 1)[0].strip()})
+        )
         cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
-        hip3_mids = fetch_hip3_lead_reference_mids(client, coins=coin_tuple)
+        hip3_mids = fetch_hip3_lead_reference_mids(
+            client,
+            coins=coin_tuple,
+            hip3_markets=shared_hip3_for_helpers,
+        )
         merged_lead_mids = {**hip3_mids, **cex_mids}
-        funding_aprs = fetch_mm_funding_apr_by_coin(client, coins=coin_tuple)
+        funding_aprs = fetch_mm_funding_apr_by_coin(
+            client,
+            coins=coin_tuple,
+            hip3_markets=shared_hip3_for_helpers,
+        )
         if persistent_ws:
             guard = mm.CrossVenueLeadLagGuard(pull_threshold_bps=params.lead_pull_bps)
             now_ms = int(time.time() * 1000)
@@ -511,12 +591,20 @@ def main(
             def _refresh_lead_mids() -> dict[str, float]:
                 with httpx.Client(timeout=3.0) as ref_client:
                     c_m = fetch_cex_bbo_mids(ref_client, coins=coin_tuple)
-                    h_m = fetch_hip3_lead_reference_mids(ref_client, coins=coin_tuple)
+                    h_m = fetch_hip3_lead_reference_mids(
+                        ref_client,
+                        coins=coin_tuple,
+                        dex_names=relevant_hip3_dexes,
+                    )
                     return {**h_m, **c_m}
 
             def _refresh_funding_aprs() -> dict[str, float]:
                 with httpx.Client(timeout=5.0) as fund_client:
-                    return fetch_mm_funding_apr_by_coin(fund_client, coins=coin_tuple)
+                    return fetch_mm_funding_apr_by_coin(
+                        fund_client,
+                        coins=coin_tuple,
+                        dex_names=coin_hip3_dexes or None,
+                    )
 
             res = asyncio.run(
                 mm.run_mm_paper_ws_loop(
@@ -538,7 +626,7 @@ def main(
                 )
             )
         else:
-            warm_up_tkan_micro_burst(
+            warmed = warm_up_tkan_micro_burst(
                 data_root,
                 client,
                 coins=coin_tuple,
@@ -547,17 +635,44 @@ def main(
             cycles = max(1, int(refresh_cycles))
             interval_s = max(0.05, float(refresh_interval_sec))
             burst_refresh_ms = min(500.0, max(50.0, interval_s * 1000.0))
-            last_ref_fetch_mono = time.monotonic()
+            if warmed > 0:
+                new_cex = fetch_cex_bbo_mids(client, coins=coin_tuple)
+                if new_cex:
+                    cex_mids = {**cex_mids, **new_cex}
+                new_hip3 = fetch_hip3_lead_reference_mids(
+                    client,
+                    coins=coin_tuple,
+                    dex_names=relevant_hip3_dexes,
+                )
+                if new_hip3:
+                    hip3_mids = {**hip3_mids, **new_hip3}
+                merged_lead_mids = {**hip3_mids, **cex_mids}
+            last_cex_ref_mono = time.monotonic()
+            last_hip3_ref_mono = last_cex_ref_mono
             res = {}
             for cycle_idx in range(cycles):
                 if cycle_idx > 0:
                     time.sleep(interval_s)
                     now_mono = time.monotonic()
-                    if now_mono - last_ref_fetch_mono >= 2.0:
-                        cex_mids = fetch_cex_bbo_mids(client, coins=coin_tuple)
-                        hip3_mids = fetch_hip3_lead_reference_mids(client, coins=coin_tuple)
+                    refreshed = False
+                    if now_mono - last_cex_ref_mono >= CEX_REF_REFRESH_SEC:
+                        new_cex = fetch_cex_bbo_mids(client, coins=coin_tuple)
+                        if new_cex:
+                            cex_mids = {**cex_mids, **new_cex}
+                            refreshed = True
+                        last_cex_ref_mono = time.monotonic()
+                    if now_mono - last_hip3_ref_mono >= HIP3_REF_REFRESH_SEC:
+                        new_hip3 = fetch_hip3_lead_reference_mids(
+                            client,
+                            coins=coin_tuple,
+                            dex_names=relevant_hip3_dexes,
+                        )
+                        if new_hip3:
+                            hip3_mids = {**hip3_mids, **new_hip3}
+                            refreshed = True
+                        last_hip3_ref_mono = time.monotonic()
+                    if refreshed:
                         merged_lead_mids = {**hip3_mids, **cex_mids}
-                        last_ref_fetch_mono = now_mono
                 res = mm.run_mm_paper_queue_tick(
                     data_root,
                     client=client,

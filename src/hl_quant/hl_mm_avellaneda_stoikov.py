@@ -24,7 +24,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 import httpx
 import numpy as np
@@ -114,6 +114,7 @@ def discover_mm_target_coins(
     max_coins: int = 8,
     info_url: str = "https://api.hyperliquid.xyz/info",
     excluded_coins: tuple[str, ...] = _DEFAULT_COMPRESSED_MAJORS,
+    hip3_markets: Sequence[Any] | None = None,
 ) -> tuple[str, ...]:
     """Discover HIP-3 Growth Mode (0.30 bps maker) + mid-liq alt MM targets excluding compressed majors."""
     limit = max(0, int(max_coins))
@@ -152,13 +153,17 @@ def discover_mm_target_coins(
 
     if include_hip3_growth:
         try:
-            from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
+            min_vol = max(0.0, float(min_day_vol_usd))
+            if hip3_markets is not None:
+                markets = [m for m in hip3_markets if float(getattr(m, "day_vol_usd", 0.0)) >= min_vol]
+            else:
+                from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
 
-            _, markets = fetch_hip3_builders_and_markets(
-                client,
-                info_url=info_url,
-                min_day_vol_usd=max(0.0, float(min_day_vol_usd)),
-            )
+                _, markets = fetch_hip3_builders_and_markets(
+                    client,
+                    info_url=info_url,
+                    min_day_vol_usd=min_vol,
+                )
             gm_markets = [
                 m
                 for m in markets
@@ -174,6 +179,8 @@ def discover_mm_target_coins(
                     if bbo_sp is not None and bbo_sp > min_hip3_sp:
                         if m.full_symbol not in hip3_candidates:
                             hip3_candidates.append(m.full_symbol)
+                            if len(hip3_candidates) >= limit:
+                                break
             else:
                 for m in gm_markets:
                     if m.full_symbol not in hip3_candidates:
