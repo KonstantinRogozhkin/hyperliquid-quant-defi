@@ -188,8 +188,9 @@ def _fetch_live_betas(
     hedge_coin: str = "BTC",
     lookback_hours: int = 168,
     out_residual_vol_18m_bps: dict[str, float] | None = None,
+    hedged: bool = True,
 ) -> dict[str, float]:
-    """Compute empirical 24h/7d hourly return betas (and optional 18m residual vol bps) vs ``hedge_coin``."""
+    """Compute empirical 24h/7d hourly return betas (and optional 18m exposure vol bps) vs ``hedge_coin``."""
     if not coins:
         return {}
     betas: dict[str, float] = {}
@@ -198,31 +199,32 @@ def _fetch_live_betas(
     try:
         with httpx.Client(timeout=5.0) as client:
             hedge_rets_cache: dict[str, dict[int, float]] = {}
-            hedge_rets_cache[h_u] = _fetch_candle_returns(client, h_u, start_ms, now_ms)
-            if "BTC" in coins and "ETH" not in hedge_rets_cache:
-                hedge_rets_cache["ETH"] = _fetch_candle_returns(client, "ETH", start_ms, now_ms)
+            if hedged:
+                hedge_rets_cache[h_u] = _fetch_candle_returns(client, h_u, start_ms, now_ms)
+                if "BTC" in coins and "ETH" not in hedge_rets_cache:
+                    hedge_rets_cache["ETH"] = _fetch_candle_returns(client, "ETH", start_ms, now_ms)
 
             for coin in coins:
                 target_h = "ETH" if coin == "BTC" else h_u
                 h_rets = hedge_rets_cache.get(target_h) or {}
-                if len(h_rets) < 24:
+                if hedged and len(h_rets) < 24:
                     continue
-                if coin == target_h:
+                if hedged and coin == target_h:
                     betas[coin] = 1.0
                     continue
                 c_rets = _fetch_candle_returns(client, coin, start_ms, now_ms)
-                beta_v, rvol_18m_bps = mapaper.compute_beta_and_residual_vol_18m_bps(
+                beta_v, vol_18m_bps = mapaper.compute_beta_and_residual_vol_18m_bps(
                     c_rets,
                     h_rets,
                     bar_minutes=60.0,
                     horizon_minutes=18.0,
                     min_samples=24,
+                    hedged=hedged,
                 )
-                if beta_v is None:
-                    continue
-                betas[coin] = beta_v
-                if out_residual_vol_18m_bps is not None and rvol_18m_bps is not None and rvol_18m_bps > 0.0:
-                    out_residual_vol_18m_bps[coin] = rvol_18m_bps
+                if beta_v is not None:
+                    betas[coin] = beta_v
+                if out_residual_vol_18m_bps is not None and vol_18m_bps is not None and vol_18m_bps > 0.0:
+                    out_residual_vol_18m_bps[coin] = vol_18m_bps
     except Exception:
         return {}
     return betas
@@ -317,6 +319,7 @@ def main(
         now_ms=now_ms,
         hedge_coin=cfg.settlement_hedge_coin,
         out_residual_vol_18m_bps=live_residual_vols,
+        hedged=cfg.settlement_beta_hedge,
     )
     res = mapaper.run_micro_alpha_paper_tick(
         state_dir=state_dir,

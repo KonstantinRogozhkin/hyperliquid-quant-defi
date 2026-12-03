@@ -578,35 +578,59 @@ def compute_beta_and_residual_vol_18m_bps(
     bar_minutes: float = 60.0,
     horizon_minutes: float = 18.0,
     min_samples: int = 24,
+    hedged: bool = True,
 ) -> tuple[float | None, float | None]:
-    """Compute OLS beta vs hedge coin and 18-minute empirical residual volatility (bps).
+    """Compute OLS beta vs hedge coin and 18-minute empirical exposure volatility (bps).
 
-    Preserves non-positive empirical ``raw_beta`` (e.g. inversely correlated or decoupled coins)
-    so ``run_micro_alpha_paper_tick`` fails closed instead of falling back to ``default_beta=1.0``.
+    When ``hedged=True`` (default), returns ``(clamped_beta, residual_vol_18m_bps)`` where
+    volatility is measured on ``r_coin - beta * r_hedge``; preserves non-positive empirical
+    ``raw_beta`` so ``run_micro_alpha_paper_tick`` fails closed instead of falling back to
+    ``default_beta=1.0``. When ``hedged=False`` (``--no-beta-hedge``), measures the actual
+    unhedged 18-minute volatility of ``r_coin`` so sizing and SNR gates reflect true risk.
     """
+    req_n = max(2, int(min_samples))
+    scale_horizon = math.sqrt(max(1.0, float(horizon_minutes)) / max(1.0, float(bar_minutes)))
     common_ts = sorted(set(coin_rets.keys()) & set(hedge_rets.keys()))
-    if len(common_ts) < max(2, int(min_samples)):
-        return None, None
-    xs = [float(hedge_rets[t]) for t in common_ts]
-    ys = [float(coin_rets[t]) for t in common_ts]
-    mx = sum(xs) / len(xs)
-    my = sum(ys) / len(ys)
-    var_x = sum((x - mx) ** 2 for x in xs)
-    if var_x <= 1e-12 or not math.isfinite(var_x):
-        return None, None
-    cov_xy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
-    raw_beta = cov_xy / var_x
-    if not math.isfinite(raw_beta):
+    raw_beta: float | None = None
+    clamped_beta: float | None = None
+    xs: list[float] = []
+    ys: list[float] = []
+    if len(common_ts) >= req_n:
+        xs = [float(hedge_rets[t]) for t in common_ts]
+        ys = [float(coin_rets[t]) for t in common_ts]
+        mx = sum(xs) / len(xs)
+        my = sum(ys) / len(ys)
+        var_x = sum((x - mx) ** 2 for x in xs)
+        if var_x > 1e-12 and math.isfinite(var_x):
+            cov_xy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
+            cand_beta = cov_xy / var_x
+            if math.isfinite(cand_beta):
+                raw_beta = cand_beta
+                if raw_beta > 0.0:
+                    clamped_beta = round(max(0.5, min(2.5, raw_beta)), 4)
+
+    if not hedged:
+        if len(coin_rets) < req_n:
+            return (clamped_beta if clamped_beta is not None else (round(raw_beta, 4) if raw_beta is not None else None)), None
+        vals = [float(coin_rets[t]) for t in sorted(coin_rets.keys())]
+        m_v = sum(vals) / len(vals)
+        var_v = sum((v - m_v) ** 2 for v in vals) / max(1, len(vals) - 1)
+        out_beta = clamped_beta if clamped_beta is not None else (round(raw_beta, 4) if raw_beta is not None else None)
+        if not math.isfinite(var_v) or var_v <= 0.0:
+            return out_beta, None
+        uvol_bps = round(math.sqrt(var_v) * scale_horizon * 1e4, 2)
+        return out_beta, (uvol_bps if (math.isfinite(uvol_bps) and uvol_bps > 0.0) else None)
+
+    if raw_beta is None:
         return None, None
     if raw_beta <= 0.0:
         return round(raw_beta, 4), None
-    clamped_beta = round(max(0.5, min(2.5, raw_beta)), 4)
+    assert clamped_beta is not None
     resids = [y - clamped_beta * x for x, y in zip(xs, ys, strict=True)]
     m_res = sum(resids) / len(resids)
     var_res = sum((e - m_res) ** 2 for e in resids) / max(1, len(resids) - 1)
     if not math.isfinite(var_res) or var_res <= 0.0:
         return clamped_beta, None
-    scale_horizon = math.sqrt(max(1.0, float(horizon_minutes)) / max(1.0, float(bar_minutes)))
     rvol_bps = round(math.sqrt(var_res) * scale_horizon * 1e4, 2)
     return clamped_beta, (rvol_bps if (math.isfinite(rvol_bps) and rvol_bps > 0.0) else None)
 

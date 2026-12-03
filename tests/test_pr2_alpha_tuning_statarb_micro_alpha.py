@@ -394,3 +394,138 @@ def test_micro_alpha_cli_pr2_defaults_and_single_pass_rvol_fetch(
     assert cfg.settlement_min_snr == pytest.approx(0.15)
     assert cfg.settlement_fail_closed_missing_residual_vol is True
     assert captured["live_residual_vol_18m_bps"] == {"XMR": 68.5}
+
+
+def test_stat_arb_preserves_exit_signals_for_retired_open_pair(tmp_path: Path) -> None:
+    """Codex P1: open persisted PENDLE/ENA position keeps full stop_z/mean_reverted exit monitoring despite retirement from DEFAULT_PAIRS."""
+    import json
+
+    t0 = 1_796_000_000_000
+    t1 = t0 + 3_600_000
+    state_dir = tmp_path / "sa_retired_exit"
+    state_dir.mkdir(parents=True)
+    # Seed a persisted open PENDLE/ENA position (Long PENDLE / Short ENA) before retirement deploy
+    (state_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 100_000.0,
+                "free_cash_usd": 90_000.0,
+                "margin_locked_usd": 10_000.0,
+                "last_tick_ms": t0,
+                "positions": {
+                    "PENDLE/ENA": {
+                        "pair": "PENDLE/ENA",
+                        "coin_a": "PENDLE",
+                        "coin_b": "ENA",
+                        "cluster": "defi+synthetic_usd",
+                        "sign_a": 1.0,
+                        "notional_a_usd": 10_000.0,
+                        "notional_b_usd": 10_000.0,
+                        "margin_locked_usd": 10_000.0,
+                        "last_px_a": 4.0,
+                        "last_px_b": 0.5,
+                        "entry_z": -2.2,
+                        "cum_cost_usd": 3.0,
+                        "cum_pair_pnl_usd": 0.0,
+                        "net_pnl_usd": -3.0,
+                        "hours_held": 1.0,
+                        "opened_ms": t0,
+                        "last_accrual_ms": t0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # PENDLE drops sharply vs ENA so spread hits |z| >= 3.1 (stop_z!) even though PENDLE/ENA is NOT in DEFAULT_PAIRS
+    pendle_s = _stationary_oscillation(4.0, 0.004, 59) + [4.0 * 0.980]
+    ena_s = [0.5 for _ in range(60)]
+    closes = {"PENDLE": pendle_s, "ENA": ena_s, "BTC": [90_000.0] * 60}
+    books = {c: ([(v[-1] * 0.9999, 50_000.0)], [(v[-1] * 1.0001, 50_000.0)]) for c, v in closes.items()}
+
+    cfg = sa.StatArbPaperConfig(
+        stop_z=3.1,
+        max_loss_bps=0.0,  # Disable PnL stop so closure MUST come from z-score signal monitoring!
+        enable_cointegration_break_exit=False,
+        enable_vol_jump_exit=False,
+        enable_stationarity_filter=False,
+        min_tp_cost_mult=0.0,
+    )
+    res1 = sa.run_stat_arb_paper_tick(
+        None,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t1,
+        pairs=sa.DEFAULT_PAIRS,  # PENDLE/ENA is retired from DEFAULT_PAIRS!
+        candle_closes=closes,
+        live_marks={c: v[-1] for c, v in closes.items()},
+        l2_books=books,
+    )
+    assert "PENDLE/ENA" not in res1["state"]["positions"]
+    close_trades = [t for t in res1["trades_this_tick"] if t["action"] == "CLOSE" and t["pair"] == "PENDLE/ENA"]
+    assert len(close_trades) == 1
+    assert str(close_trades[0]["reason"]).startswith("stop_z(")
+    assert any(s["pair"] == "PENDLE/ENA" and s["zscore"] is not None for s in res1["signals"])
+
+    # Next tick: retired pair must NOT re-open even with an extreme z-score
+    res2 = sa.run_stat_arb_paper_tick(
+        None,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t1 + 3_600_000,
+        pairs=sa.DEFAULT_PAIRS,
+        candle_closes=closes,
+        live_marks={c: v[-1] for c, v in closes.items()},
+        l2_books=books,
+    )
+    assert "PENDLE/ENA" not in res2["state"]["positions"]
+
+
+def test_micro_alpha_unhedged_mode_measures_total_exposure_vol(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Codex P2: --no-beta-hedge measures actual unhedged 18m coin vol instead of artificially low BTC-hedged residual vol."""
+    mod = _load_cli_module("scripts/analytics/run_hl_micro_alpha_paper_tick.py", "run_hl_ma_pr2_unhedged")
+    # Strongly BTC-correlated coin (beta=1.0, huge BTC swings +/-2%/h, tiny residual +/-0.1%/h)
+    btc_rets = {i: (0.02 if i % 2 == 0 else -0.02) for i in range(48)}
+    orth_sign = {i: (1.0 if (i // 2) % 2 == 0 else -1.0) for i in range(48)}
+    corr_coin_rets = {i: 1.0 * v + 0.001 * orth_sign[i] for i, v in btc_rets.items()}
+
+    _b_h, hedged_rvol = mapaper.compute_beta_and_residual_vol_18m_bps(corr_coin_rets, btc_rets, hedged=True)
+    _b_u, unhedged_vol = mapaper.compute_beta_and_residual_vol_18m_bps(corr_coin_rets, btc_rets, hedged=False)
+    assert hedged_rvol is not None and unhedged_vol is not None
+    # Hedged residual vol is tiny (~5.5 bps), while actual unhedged exposure vol is ~110 bps!
+    assert hedged_rvol < 15.0
+    assert unhedged_vol > 90.0
+
+    # Verify CLI --no-beta-hedge wires hedged=False into _fetch_live_betas
+    captured_hedged: list[bool] = []
+    monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
+    monkeypatch.setattr(mod, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}))
+    monkeypatch.setattr(mod, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {})
+    monkeypatch.setattr(mod, "_extract_snapshot_coins", lambda *_a, **_kw: ["ETH"])
+
+    def _fake_candle_returns(_client, coin, _start, _end):
+        return {"BTC": btc_rets, "ETH": corr_coin_rets}.get(coin, {})
+
+    monkeypatch.setattr(mod, "_fetch_candle_returns", _fake_candle_returns)
+    orig_fetch_betas = mod._fetch_live_betas
+
+    def _spy_fetch_betas(*args, **kwargs):
+        captured_hedged.append(bool(kwargs.get("hedged", True)))
+        return orig_fetch_betas(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_fetch_live_betas", _spy_fetch_betas)
+    captured_tick: dict[str, Any] = {}
+
+    def _fake_tick(**kwargs):
+        captured_tick.update(kwargs)
+        return {"status": "duplicate_hour_skipped", "tick": {"ts_ms": 1}}
+
+    monkeypatch.setattr(mod.mapaper, "run_micro_alpha_paper_tick", _fake_tick)
+    res = CliRunner().invoke(mod.app, ["--state-dir", str(tmp_path / "ma_unhedged"), "--no-beta-hedge"])
+    assert res.exit_code == 0, res.output
+    assert captured_hedged == [False]
+    assert captured_tick["live_residual_vol_18m_bps"]["ETH"] == pytest.approx(unhedged_vol, abs=0.1)

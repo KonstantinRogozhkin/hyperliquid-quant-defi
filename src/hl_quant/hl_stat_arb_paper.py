@@ -955,7 +955,26 @@ def run_stat_arb_paper_tick(
         )
         eff_tier0_apr = max(0.0, round(_f(t0_apr_live, 5.5), 4))
 
-    need_coins = {c for a, b in pairs for c in (a, b)} | {"BTC"}
+    # Preserve candle fetches and exit-signal computation (stop_z, mean_reverted,
+    # cointegration_break, vol_jump_stop) for any open ledger pair retired from `pairs`.
+    configured_pair_ids = {f"{a}/{b}" for a, b in pairs}
+    signal_pairs: list[tuple[str, str]] = list(pairs)
+    retired_open_pair_ids: set[str] = set()
+    for pid, open_pos in (state.get("positions") or {}).items():
+        if not isinstance(open_pos, dict):
+            continue
+        ca_open = str(open_pos.get("coin_a") or "").strip()
+        cb_open = str(open_pos.get("coin_b") or "").strip()
+        if (not ca_open or not cb_open) and "/" in str(pid):
+            parts = str(pid).split("/", 1)
+            ca_open, cb_open = parts[0].strip(), parts[1].strip()
+        if ca_open and cb_open:
+            open_pid = f"{ca_open}/{cb_open}"
+            if open_pid not in configured_pair_ids and open_pid not in retired_open_pair_ids:
+                signal_pairs.append((ca_open, cb_open))
+                retired_open_pair_ids.add(open_pid)
+
+    need_coins = {c for a, b in signal_pairs for c in (a, b)} | {"BTC"}
     own_client = client is None and (candle_closes is None or live_marks is None)
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     closes_by_ts: dict[str, dict[int, float]] | None = None
@@ -997,7 +1016,7 @@ def run_stat_arb_paper_tick(
         signals: list[dict[str, Any]] = []
         sig_by_pair: dict[str, dict[str, Any]] = {}
         vol_stats_by_pair: dict[str, dict[str, float]] = {}
-        for a, b in pairs:
+        for a, b in signal_pairs:
             max_hist_bars = max(cfg.lookback_bars, cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars)
             if closes_by_ts is not None:
                 ts_a = closes_by_ts.get(a) or {}
@@ -1462,14 +1481,18 @@ def run_stat_arb_paper_tick(
             valid_14d_vols = sorted(
                 float(sig_row.get("spread_vol_14d") or sig_row.get("std_log_ratio") or 0.0)
                 for sig_row in signals
-                if float(sig_row.get("spread_vol_14d") or sig_row.get("std_log_ratio") or 0.0) > 1e-8
+                if sig_row.get("pair") not in retired_open_pair_ids
+                and float(sig_row.get("spread_vol_14d") or sig_row.get("std_log_ratio") or 0.0) > 1e-8
             )
             median_uni_vol = (
                 float(np.median(valid_14d_vols))
                 if valid_14d_vols
                 else float(cfg.target_spread_vol)
             )
-            ranked = sorted((s for s in signals if s["zscore"] is not None), key=lambda r: -abs(float(r["zscore"])))
+            ranked = sorted(
+                (s for s in signals if s["zscore"] is not None and s["pair"] not in retired_open_pair_ids),
+                key=lambda r: -abs(float(r["zscore"])),
+            )
             for s in ranked:
                 if len(positions) >= cfg.max_slots:
                     break
