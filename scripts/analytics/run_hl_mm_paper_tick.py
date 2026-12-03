@@ -34,6 +34,7 @@ CEX_REF_REFRESH_SEC = 2.0
 HIP3_REF_REFRESH_SEC = 10.0
 CEX_REF_MAX_AGE_SEC = 5.0
 HIP3_REF_MAX_AGE_SEC = 15.0
+POST_WARMUP_REF_BUDGET_SEC = 6.0
 
 
 def _merge_and_prune_ref_mids(
@@ -61,7 +62,21 @@ def _merge_and_prune_ref_mids(
     return kept_mids, kept_ts
 
 
-def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT_MM_RETARGET_COINS) -> dict[str, float]:
+def _remaining_timeout(deadline_mono: float | None, default_s: float = 4.0) -> float | None:
+    if deadline_mono is None:
+        return default_s
+    rem = deadline_mono - time.monotonic()
+    if rem <= 0.05:
+        return None
+    return min(default_s, rem)
+
+
+def fetch_cex_bbo_mids(
+    client: httpx.Client,
+    coins: tuple[str, ...] = mm.DEFAULT_MM_RETARGET_COINS,
+    *,
+    deadline_mono: float | None = None,
+) -> dict[str, float]:
     """Fetch live CEX BBO mids via Binance Futures -> Binance Vision CDN -> Bybit Linear -> OKX Swap fallback chain."""
     sym_to_coin = {sym: c for c in coins if (sym := mm.binance_futures_symbol(c)) is not None}
     vision_to_coin = {f"{c.upper()}USDT": c for c in coins if ":" not in c}
@@ -71,8 +86,11 @@ def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT
     ):
         if not mapping:
             continue
+        req_timeout = _remaining_timeout(deadline_mono, 4.0)
+        if req_timeout is None:
+            return {}
         try:
-            resp = client.get(url, timeout=4.0)
+            resp = client.get(url, timeout=req_timeout)
             if resp.status_code == 200 and isinstance(resp.json(), list):
                 out: dict[str, float] = {}
                 for row in resp.json():
@@ -92,8 +110,11 @@ def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT
 
     bybit_to_coin = {**vision_to_coin, **sym_to_coin}
     if bybit_to_coin:
+        req_timeout = _remaining_timeout(deadline_mono, 4.0)
+        if req_timeout is None:
+            return {}
         try:
-            resp = client.get(BYBIT_LINEAR_TICKERS_URL, timeout=4.0)
+            resp = client.get(BYBIT_LINEAR_TICKERS_URL, timeout=req_timeout)
             if resp.status_code == 200 and isinstance(resp.json(), dict):
                 rows = (resp.json().get("result") or {}).get("list") or []
                 out = {}
@@ -115,8 +136,11 @@ def fetch_cex_bbo_mids(client: httpx.Client, coins: tuple[str, ...] = mm.DEFAULT
     okx_to_coin = {f"{c.upper()}-USDT-SWAP": c for c in coins if ":" not in c}
     if not okx_to_coin:
         return {}
+    req_timeout = _remaining_timeout(deadline_mono, 4.0)
+    if req_timeout is None:
+        return {}
     try:
-        resp = client.get(OKX_SWAP_TICKERS_URL, timeout=4.0)
+        resp = client.get(OKX_SWAP_TICKERS_URL, timeout=req_timeout)
         if resp.status_code == 200 and isinstance(resp.json(), dict):
             rows = resp.json().get("data") or []
             out = {}
@@ -141,6 +165,7 @@ def _fetch_hip3_markets_safe(
     *,
     info_url: str = HL_INFO_URL,
     dex_names: Sequence[str] | None = None,
+    deadline_mono: float | None = None,
 ) -> list[Any] | None:
     """Fetch HIP-3 builder markets once, returning ``None`` on network/API failure."""
     try:
@@ -151,6 +176,7 @@ def _fetch_hip3_markets_safe(
             info_url=info_url,
             min_day_vol_usd=0.0,
             dex_names=dex_names,
+            deadline_mono=deadline_mono,
         )
         return markets
     except Exception:
@@ -184,6 +210,7 @@ def fetch_hip3_lead_reference_mids(
     info_url: str = HL_INFO_URL,
     hip3_markets: Sequence[Any] | None = None,
     dex_names: Sequence[str] | None = None,
+    deadline_mono: float | None = None,
 ) -> dict[str, float]:
     """Resolve cross-builder / oracle lead-lag reference mids for HIP-3 markets (``xyz:*``, ``km:*``)."""
     hip3_coins = [c for c in coins if ":" in c]
@@ -192,7 +219,12 @@ def fetch_hip3_lead_reference_mids(
     if hip3_markets is not None:
         markets = list(hip3_markets)
     else:
-        fetched = _fetch_hip3_markets_safe(client, info_url=info_url, dex_names=dex_names)
+        fetched = _fetch_hip3_markets_safe(
+            client,
+            info_url=info_url,
+            dex_names=dex_names,
+            deadline_mono=deadline_mono,
+        )
         if fetched is None:
             return {}
         markets = fetched
@@ -560,8 +592,10 @@ def main(
     liq_biases = load_liq_cascade_biases(data_root)
     with httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0)) as client:
         hip3_markets: list[Any] | None = None
+        hip3_snapshot_mono: float | None = None
         hip3_fetch_attempted = False
         if is_auto:
+            hip3_snapshot_mono = time.monotonic()
             hip3_markets = _fetch_hip3_markets_safe(client)
             hip3_fetch_attempted = True
             shared_hip3_markets: Sequence[Any] = hip3_markets if hip3_markets is not None else ()
@@ -586,6 +620,7 @@ def main(
             raise typer.BadParameter("coins must be non-empty")
         has_hip3_coins = any(":" in c for c in coin_tuple)
         if has_hip3_coins and not hip3_fetch_attempted:
+            hip3_snapshot_mono = time.monotonic()
             hip3_markets = _fetch_hip3_markets_safe(client)
             hip3_fetch_attempted = True
         shared_hip3_for_helpers: Sequence[Any] | None = (
@@ -605,7 +640,9 @@ def main(
             coins=coin_tuple,
             hip3_markets=shared_hip3_for_helpers,
         )
-        hip3_fetch_mono = time.monotonic()
+        # Preserve actual acquisition time of the pre-discovery HIP-3 snapshot so L2 probing
+        # never masks an aged reference behind a freshly stamped post-discovery timestamp.
+        hip3_fetch_mono = hip3_snapshot_mono if hip3_snapshot_mono is not None else time.monotonic()
         hip3_mid_ts = {c: hip3_fetch_mono for c in hip3_mids}
         merged_lead_mids = {**hip3_mids, **cex_mids}
         funding_aprs = fetch_mm_funding_apr_by_coin(
@@ -667,31 +704,58 @@ def main(
             interval_s = max(0.05, float(refresh_interval_sec))
             burst_refresh_ms = min(500.0, max(50.0, interval_s * 1000.0))
             if warmed > 0:
-                new_cex = fetch_cex_bbo_mids(client, coins=coin_tuple)
-                cex_mids, cex_mid_ts = _merge_and_prune_ref_mids(
-                    cex_mids,
-                    cex_mid_ts,
-                    new_cex,
-                    now_mono=time.monotonic(),
-                    max_age_s=CEX_REF_MAX_AGE_SEC,
-                )
-                new_hip3 = fetch_hip3_lead_reference_mids(
-                    client,
-                    coins=coin_tuple,
-                    dex_names=relevant_hip3_dexes,
-                )
-                hip3_mids, hip3_mid_ts = _merge_and_prune_ref_mids(
-                    hip3_mids,
-                    hip3_mid_ts,
-                    new_hip3,
-                    now_mono=time.monotonic(),
-                    max_age_s=HIP3_REF_MAX_AGE_SEC,
-                )
+                # Bound post-warmup refresh strictly below OnlineTKANEngine.max_horizon_ms (20s)
+                # so slow reference endpoints never expire the freshly primed T-KAN lag buffer.
+                post_deadline = time.monotonic() + POST_WARMUP_REF_BUDGET_SEC
+                with httpx.Client(timeout=httpx.Timeout(2.5, connect=1.5)) as post_ref_client:
+                    new_cex = (
+                        fetch_cex_bbo_mids(post_ref_client, coins=coin_tuple, deadline_mono=post_deadline)
+                        if time.monotonic() < post_deadline
+                        else {}
+                    )
+                    cex_mids, cex_mid_ts = _merge_and_prune_ref_mids(
+                        cex_mids,
+                        cex_mid_ts,
+                        new_cex,
+                        now_mono=time.monotonic(),
+                        max_age_s=CEX_REF_MAX_AGE_SEC,
+                    )
+                    new_hip3 = (
+                        fetch_hip3_lead_reference_mids(
+                            post_ref_client,
+                            coins=coin_tuple,
+                            dex_names=relevant_hip3_dexes,
+                            deadline_mono=post_deadline,
+                        )
+                        if time.monotonic() < post_deadline
+                        else {}
+                    )
+                    hip3_mids, hip3_mid_ts = _merge_and_prune_ref_mids(
+                        hip3_mids,
+                        hip3_mid_ts,
+                        new_hip3,
+                        now_mono=time.monotonic(),
+                        max_age_s=HIP3_REF_MAX_AGE_SEC,
+                    )
                 last_cex_ref_mono = time.monotonic()
                 last_hip3_ref_mono = last_cex_ref_mono
             else:
                 last_cex_ref_mono = cex_fetch_mono
                 last_hip3_ref_mono = hip3_fetch_mono
+                if has_hip3_coins and (time.monotonic() - last_hip3_ref_mono) >= HIP3_REF_REFRESH_SEC:
+                    new_hip3 = fetch_hip3_lead_reference_mids(
+                        client,
+                        coins=coin_tuple,
+                        dex_names=relevant_hip3_dexes,
+                    )
+                    last_hip3_ref_mono = time.monotonic()
+                    hip3_mids, hip3_mid_ts = _merge_and_prune_ref_mids(
+                        hip3_mids,
+                        hip3_mid_ts,
+                        new_hip3,
+                        now_mono=last_hip3_ref_mono,
+                        max_age_s=HIP3_REF_MAX_AGE_SEC,
+                    )
             res = {}
             for cycle_idx in range(cycles):
                 if cycle_idx > 0:

@@ -64,6 +64,12 @@ def test_fetch_hip3_builders_and_markets_dex_names_skips_perp_dexs() -> None:
         assert [m.full_symbol for m in mkts_single] == ["xyz:NVDA"]
         assert [c.get("dex") for c in calls] == ["xyz"]
 
+        # Expired deadline_mono stops immediately with zero HTTP calls
+        calls.clear()
+        _, mkts_expired = hip3.fetch_hip3_builders_and_markets(client, dex_names=("xyz", "io"), deadline_mono=0.0)
+        assert mkts_expired == []
+        assert calls == []
+
 
 def test_discover_mm_target_coins_reuses_hip3_markets_and_stops_early_at_limit() -> None:
     l2_calls: list[str] = []
@@ -330,6 +336,17 @@ def test_resolve_relevant_hip3_dexes_and_transient_refresh_preservation(tmp_path
         max_age_s=15.0,
     )
     assert mids_none == {}
+
+    # CEX helper also honors an already-expired deadline without firing network requests
+    cex_calls: list[str] = []
+
+    def _cex_handler(req: httpx.Request) -> httpx.Response:
+        cex_calls.append(str(req.url))
+        return httpx.Response(200, json=[])
+
+    with httpx.Client(transport=httpx.MockTransport(_cex_handler)) as cli:
+        assert cli_mod.fetch_cex_bbo_mids(cli, coins=("BTC",), deadline_mono=0.0) == {}
+    assert cex_calls == []
 
 
 def test_mm_paper_queue_scheduler_timeout_budget_has_headroom() -> None:

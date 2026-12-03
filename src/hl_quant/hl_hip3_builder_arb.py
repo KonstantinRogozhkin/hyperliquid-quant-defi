@@ -236,6 +236,7 @@ def fetch_hip3_builders_and_markets(
     info_url: str = HL_INFO_URL,
     min_day_vol_usd: float = 0.0,
     dex_names: Sequence[str] | None = None,
+    deadline_mono: float | None = None,
 ) -> tuple[int, list[Hip3BuilderMarket]]:
     """Discover HIP-3 builder DEXs via ``perpDexs`` (or query explicit ``dex_names``) and collect active markets."""
     builders: list[tuple[str, str]] = []
@@ -250,6 +251,8 @@ def fetch_hip3_builders_and_markets(
         if not builders:
             return 0, []
     else:
+        if deadline_mono is not None and time.monotonic() >= deadline_mono:
+            return 0, []
         r = client.post(info_url, json={"type": "perpDexs"})
         r.raise_for_status()
         raw_dexs = r.json() or []
@@ -259,6 +262,8 @@ def fetch_hip3_builders_and_markets(
 
     markets: list[Hip3BuilderMarket] = []
     for dex_name, full_name in builders:
+        if deadline_mono is not None and time.monotonic() >= deadline_mono:
+            break
         try:
             rm = client.post(info_url, json={"type": "metaAndAssetCtxs", "dex": dex_name})
             if rm.status_code != 200:
