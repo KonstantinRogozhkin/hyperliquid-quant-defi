@@ -1950,3 +1950,93 @@ def test_codex_p2_ws_loop_recomputes_replacement_quotes_post_fill_without_clampi
     assert s_nc["bid_quotes_count"] == 1
 
 
+def test_codex_p2_ws_loop_applies_calibrated_spread_floor_to_initial_and_replacement_quotes(tmp_path: Path) -> None:
+    """Codex P2: calibrated implied_min_half_spread_bps must govern initial AND post-fill WS quotes
+    even without toxicity_by_depth_bps so fills never occur inside the calibrated break-even spread."""
+    coin = "io:NBIS"
+    t0 = 1_796_000_000_000
+    cal_dir = tmp_path / "hl_mm_calibration"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    # Calibrated implied_min_half_spread_bps=12.0 on HIP-3 Growth (maker 0.30 vs base 1.50 -> eff_cal_min=10.8 + min_edge 1.0 = 11.8 bps)
+    # Without toxicity_by_depth_bps, AS model alone would quote ~3-5 bps; calibrated floor MUST push quotes >= 11.8 bps!
+    (cal_dir / "calibration.json").write_text(
+        json.dumps(
+            {
+                coin: {
+                    "coin": coin,
+                    "calibration_ok": True,
+                    "observed_at_ms": t0 - 30_000,
+                    "adverse_term_bps": 10.5,
+                    "maker_fee_bps": 0.30,
+                    "implied_min_half_spread_bps": 12.0,
+                    "empirical_sigma_tau_bps": 6.0,
+                    "kappa_per_bp": 0.6,
+                    "is_growth_mode": True,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    params = mm.ASParams.retargeted_hip3_growth(
+        hip3_growth_only=True,
+        base_order_usd=40.0,
+        max_inventory_usd=200.0,
+        min_half_spread_bps=3.0,
+        max_quoting_half_spread_bps=25.0,
+        paper_adverse_pause_bps=0.0,
+        tighten_unloading_quote_on_inventory=False,
+    )
+
+    def _book(ts: int, mid: float) -> dict:
+        return {
+            "channel": "l2Book",
+            "data": {
+                "coin": coin,
+                "time": ts,
+                "levels": [[{"px": f"{mid - 0.03:.4f}", "sz": "100"}], [{"px": f"{mid + 0.03:.4f}", "sz": "100"}]],
+            },
+        }
+
+    # Check 1 (initial flat quote): -7 bps drop MUST NOT fill and quoted half-spread strictly obeys calibrated >= 11.8 bps
+    flat_dir = tmp_path / "flat_cal"
+    (flat_dir / "hl_mm_calibration").mkdir(parents=True, exist_ok=True)
+    (flat_dir / "hl_mm_calibration" / "calibration.json").write_text(
+        (cal_dir / "calibration.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    res_flat = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            flat_dir,
+            coins=(coin,),
+            params=params,
+            quote_refresh_ms=250.0,
+            ws_messages=[_book(t0, 100.00), _book(t0 + 150, 99.93)],
+        )
+    )
+    sf = res_flat["summaries"][coin]
+    assert sf["fills_count"] == 0
+    assert sf["avg_half_spread_bps"] >= 11.5
+
+    # Check 2 (fill + post-fill replacement):
+    # Tick 0: mid=100.00 -> resting bid <= ~99.882 (>= 11.8 bps wide), NOT at ~99.95 (~5 bps)!
+    # Tick 1: -7 bps drop to mid=99.93 (best_ask=99.96) -> MUST NOT fill; requotes resting bid down to ~99.812.
+    # Tick 2: -18 bps drop from 99.93 to mid=99.75 -> crosses calibrated bid (Fill #1 at >= 11.8 bps capture!);
+    #         post-fill replacement bid <= ~99.62 (>= 11.8 bps wide).
+    # Tick 3: another -7 bps drop to mid=99.68 (best_ask=99.71) -> MUST NOT fill post-fill replacement inside 11.8 bps floor!
+    res = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            tmp_path,
+            coins=(coin,),
+            params=params,
+            quote_refresh_ms=250.0,
+            ws_messages=[_book(t0, 100.00), _book(t0 + 150, 99.93), _book(t0 + 300, 99.75), _book(t0 + 450, 99.68)],
+        )
+    )
+    s = res["summaries"][coin]
+    assert s["fills_count"] == 1
+    assert s["bid_fills_count"] == 1
+    captured_half_sp_bps = (float(s["cum_spread_capture_usd"]) / float(s["cum_fill_notional_usd"])) * 1e4
+    assert captured_half_sp_bps >= 11.5
+
+
+

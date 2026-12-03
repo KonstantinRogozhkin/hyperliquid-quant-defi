@@ -1064,6 +1064,7 @@ def compute_as_quotes(
     tkan_decayed: bool = False,
     liq_cascade_bias: float = 0.0,
     depth_toxicity_bps: float = 0.0,
+    calibrated_min_half_spread_bps: float = 0.0,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -1350,11 +1351,17 @@ def compute_as_quotes(
         d_floor = eff_maker_fee + depth_toxicity_bps
         if d_floor > fee_floor:
             fee_floor = d_floor
+    if (
+        calibrated_min_half_spread_bps > fee_floor
+        and calibrated_min_half_spread_bps - calibrated_min_half_spread_bps == 0.0
+    ):
+        fee_floor = calibrated_min_half_spread_bps
+    eff_max_half_sp = max_half_sp if max_half_sp >= fee_floor else fee_floor
     base_half_spread_bps = 0.5 * total_spread_bps
     if base_half_spread_bps < fee_floor:
         base_half_spread_bps = fee_floor
-    if base_half_spread_bps > max_half_sp:
-        base_half_spread_bps = max_half_sp
+    if base_half_spread_bps > eff_max_half_sp:
+        base_half_spread_bps = eff_max_half_sp
     if params.max_quoting_half_spread_bps > 0.0 and base_half_spread_bps > params.max_quoting_half_spread_bps:
         return MMQuoteDecision(
             coin=book_coin,
@@ -1400,13 +1407,13 @@ def compute_as_quotes(
     bid_half_spread_bps = base_half_spread_bps + bid_add_bps
     if bid_half_spread_bps < fee_floor:
         bid_half_spread_bps = fee_floor
-    if bid_half_spread_bps > max_half_sp:
-        bid_half_spread_bps = max_half_sp
+    if bid_half_spread_bps > eff_max_half_sp:
+        bid_half_spread_bps = eff_max_half_sp
     ask_half_spread_bps = base_half_spread_bps + ask_add_bps
     if ask_half_spread_bps < fee_floor:
         ask_half_spread_bps = fee_floor
-    if ask_half_spread_bps > max_half_sp:
-        ask_half_spread_bps = max_half_sp
+    if ask_half_spread_bps > eff_max_half_sp:
+        ask_half_spread_bps = eff_max_half_sp
 
     # Never push the inventory-unloading quote out into the 10-15 bps toxic sweep zone:
     # keep the unloading side tight near BBO (1.3-2.0 bps) while widening/pausing the accumulating side.
@@ -6472,6 +6479,7 @@ async def run_mm_paper_ws_loop(
 
         eff_cal_min = max(0.0, cal_min_half - max(0.0, coin_params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
         min_required_half = max(base_min_half, eff_cal_min + coin_params.min_edge_bps) if cal_ok else base_min_half
+        eff_cal_floor = min_required_half if cal_ok else 0.0
         depth_tox_bps = interpolate_depth_toxicity_bps(min_required_half, (cal_coin or {}).get("toxicity_by_depth_bps"))
         tox_floor_bps = (eff_maker_fee + depth_tox_bps) if depth_tox_bps > 0.0 else 0.0
         half_sp_bps = max(min_required_half, book_half_sp_bps, tox_floor_bps)
@@ -6490,6 +6498,7 @@ async def run_mm_paper_ws_loop(
             tkan_decayed=tkan_decayed,
             liq_cascade_bias=coin_liq_bias,
             depth_toxicity_bps=depth_tox_bps,
+            calibrated_min_half_spread_bps=eff_cal_floor,
         )
 
         non_hip3_excluded = bool(
@@ -6682,6 +6691,7 @@ async def run_mm_paper_ws_loop(
                 tkan_decayed=tkan_decayed,
                 liq_cascade_bias=coin_liq_bias,
                 depth_toxicity_bps=depth_tox_bps,
+                calibrated_min_half_spread_bps=eff_cal_floor,
             )
             if dec.halt_reason is not None:
                 pause_reason = dec.halt_reason
