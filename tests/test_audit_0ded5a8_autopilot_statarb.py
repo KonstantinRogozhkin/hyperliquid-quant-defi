@@ -1326,3 +1326,125 @@ def test_codex_p2_micro_alpha_settlement_hedge_leg_included_in_portfolio_netting
     assert flow["matched_one_way_notional_usd"] == pytest.approx(1_500.0, abs=0.05)
     assert flow["estimated_fee_savings_usd"] == pytest.approx(1_500.0 * 5.0 / 1e4, abs=1e-4)
 
+
+def test_codex_p2_autopilot_netting_discount_normalized_to_cost_basis(tmp_path: Path) -> None:
+    """Codex P2: partial netting on multi-leg sleeves must NOT wipe out fees on residual unnetted orders."""
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _seed_reserves(data_root, tier0_apr=8.0, hlp_apr=8.0)
+
+    # Fully deployed CEXxDEX BTC-short (-$1/alloc) + Stat-Arb BTC-long/ETH-short (+$1 BTC, -$1 ETH per $1 alloc).
+    # Scaling both sleeves up by +$1,000 produces $3,000 gross HyperCore flow ($2,000 BTC netted, $1,000 ETH residual).
+    # Naive allocation-based cost at 5 bps is 0.5*($1k+$1k)*5bps = $0.50; raw exposure savings is $0.50,
+    # so unnormalized subtraction would yield $0.00 cost and bypass the payback gate!
+    _write_json(
+        data_root / "hl_cex_dex_paper" / "state.json",
+        {
+            "equity_usd": 10_000.0,
+            "starting_capital_usd": 10_000.0,
+            "free_cash_usd": 0.0,
+            "margin_locked_usd": 10_000.0,
+            "blended_portfolio_apr_pct": 10.0,
+            "positions": {"BTC": {"coin": "BTC", "direction": "short_hl", "hl_notional_usd": 10_000.0}},
+        },
+    )
+    _write_json(
+        data_root / "hl_stat_arb_paper" / "state.json",
+        {
+            "equity_usd": 10_000.0,
+            "starting_capital_usd": 10_000.0,
+            "free_cash_usd": 0.0,
+            "margin_locked_usd": 10_000.0,
+            "blended_portfolio_apr_pct": 10.0,
+            "positions": {
+                "BTC/ETH": {
+                    "coin_a": "BTC",
+                    "coin_b": "ETH",
+                    "sign_a": 1.0,
+                    "notional_a_usd": 10_000.0,
+                    "notional_b_usd": 10_000.0,
+                }
+            },
+        },
+    )
+    t0 = 1_796_000_000_000
+    t1 = t0 + 48 * 3_600_000
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0,
+            "last_rebalance_ts_ms": t0,
+            "sleeve_allocations_usd": {
+                "cex_dex_paper": 0.0,
+                "stat_arb_paper": 0.0,
+                "tier0_lending_reserve": 100_000.0,
+            },
+            "actual_weights": {
+                "cex_dex_paper": 0.0,
+                "stat_arb_paper": 0.0,
+                "tier0_lending_reserve": 1.0,
+            },
+            "cta_state": {},
+        },
+    )
+
+    # With strict payback hurdle (max 0.01 days) and modest carry uplift, residual fee (> $0) MUST trigger payback_hurdle_failed
+    res_blocked = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=ap.AutopilotConfig(
+            rebalance_cost_bps=5.0,
+            rebalance_deadband_pct=0.5,
+            rebalance_l1_deadband_pct=0.5,
+            max_rebalance_payback_days=0.01,
+            min_rebalance_gain_to_cost_ratio=100.0,
+            min_rebalance_interval_hours=24.0,
+            target_weight_ewma_alpha=1.0,
+            min_tick_spacing_min=0.0,
+            max_hlp_reserve_weight=0.0,
+            max_yield_stack_weight=0.0,
+            target_reserve_weight=0.80,
+            min_tier0_reserve_weight=0.80,
+        ),
+        now_ms=t1,
+        daily_closes=_flat_closes(),
+    )
+    assert res_blocked["state"]["risk_telemetry"]["rebalanced_this_tick"] is False
+    assert res_blocked["state"]["risk_telemetry"]["rebalance_skip_reason"] == "payback_hurdle_failed"
+
+    # When payback check allows execution, actual rebalance cost MUST remain strictly positive (residual ETH trade is not free!)
+    res_exec = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=ap.AutopilotConfig(
+            rebalance_cost_bps=5.0,
+            rebalance_deadband_pct=0.5,
+            rebalance_l1_deadband_pct=0.5,
+            max_rebalance_payback_days=0.0,
+            min_rebalance_gain_to_cost_ratio=0.0,
+            min_rebalance_interval_hours=24.0,
+            target_weight_ewma_alpha=1.0,
+            min_tick_spacing_min=0.0,
+            max_hlp_reserve_weight=0.0,
+            max_yield_stack_weight=0.0,
+            target_reserve_weight=0.80,
+            min_tier0_reserve_weight=0.80,
+        ),
+        now_ms=t1 + 3_600_000,
+        daily_closes=_flat_closes(),
+    )
+    assert res_exec["state"]["risk_telemetry"]["rebalanced_this_tick"] is True
+    reb_df = pd.read_parquet(state_dir / "rebalances.parquet")
+    reb_cost = float(reb_df.iloc[-1]["cost_usd"])
+    reb_sav = float(reb_df.iloc[-1]["netting_fee_savings_usd"])
+    assert reb_cost > 0.0
+    assert reb_sav > 0.0
+    assert reb_cost >= 0.30 * (reb_cost + reb_sav)
+
+

@@ -1735,3 +1735,144 @@ def test_codex_p2_ws_loop_accounts_for_skewed_resting_quote_quantity(tmp_path: P
             assert s["inventory_usd"] == pytest.approx(500.0 - vol, abs=0.05)
         # Maker fee must match actual filled notional * 0.30 bps (not hardcoded $100)
         assert s["cum_maker_fees_usd"] == pytest.approx(-vol * (0.30 / 1e4), abs=1e-4)
+
+
+def test_codex_p1_ws_loop_enforces_adverse_markout_pause_after_accounting_resting_fill(tmp_path: Path) -> None:
+    """Codex P1: --persistent-ws must enforce paper_adverse_pause_bps after accounting for any resting fill."""
+    t0 = 1_796_000_000_000
+    params = mm.ASParams.retargeted_hip3_growth(
+        hip3_growth_only=True,
+        paper_adverse_pause_bps=-5.0,
+        min_half_spread_bps=3.0,
+        max_quoting_half_spread_bps=25.0,
+    )
+
+    # Case A: pre-seeded >= 6 fills with EWMA markout <= -5 bps -> paused immediately, 0 replacement quotes & 0 new fills
+    d_a = tmp_path / "already_paused"
+    out_a = d_a / "hl_mm_paper_queue"
+    out_a.mkdir(parents=True, exist_ok=True)
+    (out_a / "summary.json").write_text(
+        json.dumps(
+            {
+                "mode": "paper_ws",
+                "starting_capital_usd": 10_000.0,
+                "equity_usd": 9_980.0,
+                "observed_at_ms": t0 - 500,
+                "summaries": {
+                    "io:NBIS": {
+                        "coin": "io:NBIS",
+                        "fills_count": 6,
+                        "ewma_markout_bps": -7.5,
+                        "vw_markout_5s_bps": -7.5,
+                        "bid_quotes_count": 0,
+                        "ask_quotes_count": 0,
+                        "inventory_usd": 0.0,
+                        "last_mid_px": 100.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    msgs_a = [
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0, "levels": [[{"px": "99.95", "sz": "100"}], [{"px": "100.05", "sz": "100"}]]}},
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0 + 150, "levels": [[{"px": "99.50", "sz": "100"}], [{"px": "99.60", "sz": "100"}]]}},
+    ]
+    res_a = asyncio.run(mm.run_mm_paper_ws_loop(d_a, coins=("io:NBIS",), params=params, ws_messages=msgs_a))
+    sa = res_a["summaries"]["io:NBIS"]
+    assert sa["paused"] is True
+    assert "adverse_markout_pause" in str(sa["halt_reason"])
+    assert sa["fills_count"] == 6
+    assert sa["bid_quotes_count"] == 0
+    assert sa["ask_quotes_count"] == 0
+
+    # Case B: 5 prior fills at -4.5 bps -> tick 1 places resting quote -> tick 2 harsh sweep fills resting quote (6th fill)
+    # pushing EWMA <= -5 bps -> resting fill MUST be accounted for, replacement quotes cancelled, tick 3 sweep yields 0 fills!
+    d_b = tmp_path / "cross_threshold_on_6th"
+    out_b = d_b / "hl_mm_paper_queue"
+    out_b.mkdir(parents=True, exist_ok=True)
+    (out_b / "summary.json").write_text(
+        json.dumps(
+            {
+                "mode": "paper_ws",
+                "starting_capital_usd": 10_000.0,
+                "equity_usd": 9_990.0,
+                "observed_at_ms": t0 - 500,
+                "summaries": {
+                    "io:NBIS": {
+                        "coin": "io:NBIS",
+                        "fills_count": 5,
+                        "ewma_markout_bps": -4.5,
+                        "vw_markout_5s_bps": -4.5,
+                        "bid_quotes_count": 0,
+                        "ask_quotes_count": 0,
+                        "inventory_usd": 0.0,
+                        "last_mid_px": 100.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    msgs_b = [
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0, "levels": [[{"px": "99.95", "sz": "100"}], [{"px": "100.05", "sz": "100"}]]}},
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0 + 150, "levels": [[{"px": "99.50", "sz": "100"}], [{"px": "99.60", "sz": "100"}]]}},
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0 + 300, "levels": [[{"px": "99.00", "sz": "100"}], [{"px": "99.10", "sz": "100"}]]}},
+    ]
+    res_b = asyncio.run(mm.run_mm_paper_ws_loop(d_b, coins=("io:NBIS",), params=params, ws_messages=msgs_b))
+    sb = res_b["summaries"]["io:NBIS"]
+    assert sb["fills_count"] == 6
+    assert sb["inventory_usd"] > 0.0
+    assert sb["paused"] is True
+    assert "adverse_markout_pause" in str(sb["halt_reason"])
+    assert sb["bid_quotes_count"] == 1  # only tick 1 placed; tick 2 cancelled rather than replaced
+
+
+def test_codex_p2_ws_loop_records_uncapped_lifetimes_and_sweeps_quiet_markets_on_busy_ws(tmp_path: Path) -> None:
+    """Codex P2: quote lifetimes must not be clamped to eff_refresh_ms, and quiet coins must refresh behind busy coins."""
+    t0 = 1_796_000_000_000
+    params = mm.ASParams.retargeted_hip3_growth(
+        hip3_growth_only=True,
+        min_half_spread_bps=3.0,
+        max_quoting_half_spread_bps=25.0,
+    )
+
+    # Case A: 2,000 ms missed refresh on single coin is exposed honestly as 2000.0 ms (NOT clamped to 250.0 ms!)
+    d_uncap = tmp_path / "uncapped"
+    msgs_uncap = [
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0, "levels": [[{"px": "99.95", "sz": "100"}], [{"px": "100.05", "sz": "100"}]]}},
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0 + 2_000, "levels": [[{"px": "99.95", "sz": "100"}], [{"px": "100.05", "sz": "100"}]]}},
+    ]
+    res_u = asyncio.run(
+        mm.run_mm_paper_ws_loop(d_uncap, coins=("io:NBIS",), params=params, quote_refresh_ms=250.0, ws_messages=msgs_uncap)
+    )
+    assert res_u["summaries"]["io:NBIS"]["quote_lifetime_p50_ms"] == pytest.approx(2_000.0, abs=1.0)
+
+    # Case B: quiet coin io:NBIS behind busy coin io:PLTR (100 ms stream) still refreshes at actual ~300 ms cadence
+    d_busy = tmp_path / "quiet_behind_busy"
+    msgs_busy = [
+        {"channel": "l2Book", "data": {"coin": "io:NBIS", "time": t0, "levels": [[{"px": "99.95", "sz": "100"}], [{"px": "100.05", "sz": "100"}]]}},
+    ]
+    for step in range(1, 13):
+        msgs_busy.append(
+            {
+                "channel": "l2Book",
+                "data": {
+                    "coin": "io:PLTR",
+                    "time": t0 + step * 100,
+                    "levels": [[{"px": "49.95", "sz": "100"}], [{"px": "50.05", "sz": "100"}]],
+                },
+            }
+        )
+    res_b = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            d_busy,
+            coins=("io:NBIS", "io:PLTR"),
+            params=params,
+            quote_refresh_ms=250.0,
+            ws_messages=msgs_busy,
+        )
+    )
+    quiet_p50 = float(res_b["summaries"]["io:NBIS"]["quote_lifetime_p50_ms"])
+    assert 250.0 < quiet_p50 <= 350.0  # actual 300ms elapsed sweeps (neither stale 1200ms nor clamped 250ms)
+

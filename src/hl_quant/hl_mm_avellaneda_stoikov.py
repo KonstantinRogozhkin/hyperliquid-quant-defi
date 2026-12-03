@@ -6368,12 +6368,35 @@ async def run_mm_paper_ws_loop(
             engines[coin] = eng
 
     def _record_quote_lifetime(coin: str, life_ms: float) -> float:
-        bounded = round(max(1.0, min(float(life_ms), eff_refresh_ms)), 1)
+        actual = round(max(1.0, float(life_ms)), 1)
         hist = lifetimes_by_coin.setdefault(coin, [])
-        hist.append(bounded)
+        hist.append(actual)
         if len(hist) > 64:
             del hist[:-64]
         return round(float(np.median(hist)), 1)
+
+    def _sweep_expired_resting_quotes(
+        *,
+        now_ms: int,
+        now_mono: float | None = None,
+        exclude_coin: str | None = None,
+    ) -> None:
+        """Refresh quiet resting quotes whose actual elapsed age reached ``eff_refresh_ms``."""
+        for c_r, rq in list(resting_quotes.items()):
+            if exclude_coin is not None and c_r == exclude_coin:
+                continue
+            if now_mono is not None and rq.get("placed_mono") is not None:
+                age_r = (now_mono - float(rq["placed_mono"])) * 1000.0
+            else:
+                age_r = float(now_ms - int(rq["placed_ms"]))
+            if age_r >= eff_refresh_ms:
+                p50_r = _record_quote_lifetime(c_r, age_r)
+                rq["placed_ms"] = now_ms
+                if now_mono is not None:
+                    rq["placed_mono"] = now_mono
+                if c_r in summaries and isinstance(summaries[c_r], dict):
+                    summaries[c_r]["quote_lifetime_p50_ms"] = p50_r
+                    summaries[c_r]["quote_lifetimes_ms"] = list(lifetimes_by_coin[c_r][-32:])
 
     def _process_book(book: L2BookSnapshot) -> None:
         nonlocal last_ts_ms, pending_pnl_total, ticks_processed
@@ -6476,6 +6499,12 @@ async def run_mm_paper_ws_loop(
         )
         is_dropped = bool(coin in dropped_set or (non_hip3_excluded and abs(prev_inv_usd) > 1e-6))
 
+        prev_fills_for_pause = int(prev_s.get("fills_count") or 0)
+        prev_mk_for_pause = float(
+            prev_s["ewma_markout_bps"]
+            if prev_s.get("ewma_markout_bps") is not None
+            else (prev_s.get("vw_markout_5s_bps") or 0.0)
+        )
         pause_reason: str | None = None
         if is_dropped:
             pause_reason = "dropped_from_universe_unwind"
@@ -6483,6 +6512,14 @@ async def run_mm_paper_ws_loop(
             pause_reason = dec.halt_reason
         elif coin_params.max_quoting_half_spread_bps > 0.0 and half_sp_bps > coin_params.max_quoting_half_spread_bps:
             pause_reason = "wide_spread_adverse_pause"
+        elif (
+            coin_params.paper_adverse_pause_bps < 0.0
+            and prev_fills_for_pause >= 6
+            and prev_mk_for_pause <= coin_params.paper_adverse_pause_bps
+        ):
+            pause_reason = (
+                f"adverse_markout_pause:{prev_mk_for_pause:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
+            )
 
         # Evaluate fills against the ALREADY-RESTING quote's stored limit prices BEFORE applying
         # the new book's pause/cancel/replacement decision so gradual walks across resting quotes
@@ -6573,6 +6610,40 @@ async def run_mm_paper_ws_loop(
                             ),
                         )
 
+        quoted_half_sp_bps = (
+            ((dec.ask_px - dec.bid_px) / (2.0 * mid)) * 1e4
+            if (dec.bid_px is not None and dec.ask_px is not None and mid > 0.0 and dec.ask_px >= dec.bid_px)
+            else half_sp_bps
+        )
+        eff_fill_sp_bps = fill_half_sp_bps if fills_delta > 0 else quoted_half_sp_bps
+        realized_markout_bps = eff_fill_sp_bps - eff_maker_fee - adverse_cost_bps
+
+        prev_fills = int(prev_s.get("fills_count") or 0)
+        new_fills = prev_fills + fills_delta
+        prev_fill_vol = (
+            float(prev_s["cum_fill_notional_usd"])
+            if prev_s.get("cum_fill_notional_usd") is not None
+            else (float(prev_fills) * float(coin_params.base_order_usd))
+        )
+        new_fill_vol = prev_fill_vol + fill_notional
+        prev_mk = float(prev_s["vw_markout_5s_bps"]) if prev_s.get("vw_markout_5s_bps") is not None else 0.0
+        alpha_ewma = 0.20
+        base_ewma_mk = float(prev_s["ewma_markout_bps"]) if prev_s.get("ewma_markout_bps") is not None else prev_mk
+        new_ewma_mk = (
+            ((1.0 - alpha_ewma) * base_ewma_mk + alpha_ewma * realized_markout_bps)
+            if fills_delta > 0
+            else base_ewma_mk
+        )
+        if (
+            pause_reason is None
+            and coin_params.paper_adverse_pause_bps < 0.0
+            and new_fills >= 6
+            and new_ewma_mk <= coin_params.paper_adverse_pause_bps
+        ):
+            pause_reason = (
+                f"adverse_markout_pause:{new_ewma_mk:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
+            )
+
         need_refresh = False
         if cur_q is None:
             need_refresh = pause_reason is None and (dec.bid_px is not None or dec.ask_px is not None)
@@ -6600,6 +6671,7 @@ async def run_mm_paper_ws_loop(
                     _record_quote_lifetime(coin, age_ms)
                     need_refresh = True
 
+        placed_replacement = False
         if need_refresh:
             if pause_reason is None and (dec.bid_px is not None or dec.ask_px is not None):
                 resting_quotes[coin] = {
@@ -6610,21 +6682,18 @@ async def run_mm_paper_ws_loop(
                     "placed_mid": mid,
                     "half_sp_bps": half_sp_bps,
                     "placed_ms": obs_ms,
+                    "placed_mono": time.monotonic(),
                 }
+                placed_replacement = True
             else:
                 resting_quotes.pop(coin, None)
 
-        if not lifetimes_by_coin.get(coin):
-            _record_quote_lifetime(coin, eff_refresh_ms)
-        quote_lifetime_p50_ms = round(float(np.median(lifetimes_by_coin[coin])), 1)
-
-        quoted_half_sp_bps = (
-            ((dec.ask_px - dec.bid_px) / (2.0 * mid)) * 1e4
-            if (dec.bid_px is not None and dec.ask_px is not None and mid > 0.0 and dec.ask_px >= dec.bid_px)
-            else half_sp_bps
+        quote_lifetime_p50_ms = (
+            round(float(np.median(lifetimes_by_coin[coin])), 1)
+            if lifetimes_by_coin.get(coin)
+            else round(eff_refresh_ms, 1)
         )
-        eff_fill_sp_bps = fill_half_sp_bps if fills_delta > 0 else quoted_half_sp_bps
-        realized_markout_bps = eff_fill_sp_bps - eff_maker_fee - adverse_cost_bps
+
         inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
         if is_dropped and abs(prev_inv_usd) > 1e-6:
             unwind_notional = abs(prev_inv_usd)
@@ -6646,15 +6715,6 @@ async def run_mm_paper_ws_loop(
         tick_coin_pnl = spread_cap_delta + adv_sel_delta + maker_fee_delta + inv_mtm_pnl
         pending_pnl_total += tick_coin_pnl
 
-        prev_fills = int(prev_s.get("fills_count") or 0)
-        new_fills = prev_fills + fills_delta
-        prev_fill_vol = (
-            float(prev_s["cum_fill_notional_usd"])
-            if prev_s.get("cum_fill_notional_usd") is not None
-            else (float(prev_fills) * float(coin_params.base_order_usd))
-        )
-        new_fill_vol = prev_fill_vol + fill_notional
-        prev_mk = float(prev_s["vw_markout_5s_bps"]) if prev_s.get("vw_markout_5s_bps") is not None else 0.0
         new_mk = (
             ((prev_mk * prev_fill_vol) + (realized_markout_bps * fill_notional)) / new_fill_vol
             if (fill_notional > 0.0 and new_fill_vol > 0.0)
@@ -6675,11 +6735,8 @@ async def run_mm_paper_ws_loop(
                 return round(((pv * prev_fill_vol) + (cur_v * fill_notional)) / new_fill_vol, 3)
             return round(pv, 3)
 
-        alpha_ewma = 0.20
-        base_ewma_mk = float(prev_s["ewma_markout_bps"]) if prev_s.get("ewma_markout_bps") is not None else prev_mk
-        new_ewma_mk = ((1.0 - alpha_ewma) * base_ewma_mk + alpha_ewma * realized_markout_bps) if fills_delta > 0 else base_ewma_mk
-        prev_bid_q = int(prev_s.get("bid_quotes_count") or 0) + (1 if (need_refresh and dec.bid_px is not None) else 0)
-        prev_ask_q = int(prev_s.get("ask_quotes_count") or 0) + (1 if (need_refresh and dec.ask_px is not None) else 0)
+        prev_bid_q = int(prev_s.get("bid_quotes_count") or 0) + (1 if (placed_replacement and dec.bid_px is not None) else 0)
+        prev_ask_q = int(prev_s.get("ask_quotes_count") or 0) + (1 if (placed_replacement and dec.ask_px is not None) else 0)
         new_bid_fills = int(prev_s.get("bid_fills_count") or 0) + bid_fill_d
         new_ask_fills = int(prev_s.get("ask_fills_count") or 0) + ask_fill_d
         lead_pulls_delta = 1 if lead_pulled else 0
@@ -6768,11 +6825,15 @@ async def run_mm_paper_ws_loop(
             if snap is not None:
                 prev_imb5[c_name] = snap.imbalance5
                 _process_book(snap)
+                if ws_messages is not None:
+                    _sweep_expired_resting_quotes(now_ms=int(snap.observed_ms), exclude_coin=c_name)
         elif channel == "bbo" and isinstance(data, dict):
             c_name = str(data.get("coin") or "").strip()
             snap = parse_bbo_snapshot(c_name, data, prev_imbalance5=prev_imb5.get(c_name, 0.0), now_ms=now_ms_fallback)
             if snap is not None:
                 _process_book(snap)
+                if ws_messages is not None:
+                    _sweep_expired_resting_quotes(now_ms=int(snap.observed_ms), exclude_coin=c_name)
         elif channel == "trades" and isinstance(data, list):
             for tr in data:
                 if not isinstance(tr, dict):
@@ -6953,18 +7014,24 @@ async def run_mm_paper_ws_loop(
                                     last_flush_mono = now_m
                                     if do_pq:
                                         last_parquet_flush_mono = now_m
+                            # Drive per-market refresh deadlines independently of ws.recv() timeouts so quiet
+                            # books never wait behind busy markets on the shared WebSocket connection.
+                            _sweep_expired_resting_quotes(now_ms=int(time.time() * 1000), now_mono=now_m)
                             wait_s = eff_refresh_ms / 1000.0
+                            if resting_quotes:
+                                next_rem = min(
+                                    max(0.005, (eff_refresh_ms / 1000.0) - (now_m - float(rq.get("placed_mono", now_m))))
+                                    for rq in resting_quotes.values()
+                                )
+                                wait_s = min(wait_s, next_rem)
                             if deadline_mono is not None:
-                                wait_s = min(wait_s, max(0.05, deadline_mono - now_m))
+                                wait_s = min(wait_s, max(0.01, deadline_mono - now_m))
                             try:
                                 raw = await asyncio.wait_for(ws.recv(), timeout=wait_s)
                             except asyncio.TimeoutError:
-                                # Periodic sub-second quote refresh sweep even on quiet books
-                                sweep_ms = int(time.time() * 1000)
-                                for c_r, rq in list(resting_quotes.items()):
-                                    if sweep_ms - int(rq["placed_ms"]) >= eff_refresh_ms:
-                                        _record_quote_lifetime(c_r, eff_refresh_ms)
-                                        rq["placed_ms"] = sweep_ms
+                                _sweep_expired_resting_quotes(
+                                    now_ms=int(time.time() * 1000), now_mono=time.monotonic()
+                                )
                                 continue
                             try:
                                 msg = json.loads(raw)
@@ -6972,6 +7039,9 @@ async def run_mm_paper_ws_loop(
                                 continue
                             if isinstance(msg, dict):
                                 _handle_ws_msg(msg)
+                            _sweep_expired_resting_quotes(
+                                now_ms=int(time.time() * 1000), now_mono=time.monotonic()
+                            )
                 except asyncio.CancelledError:
                     raise
                 except Exception:

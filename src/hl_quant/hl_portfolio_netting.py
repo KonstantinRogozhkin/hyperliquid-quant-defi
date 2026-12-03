@@ -454,6 +454,7 @@ def compute_rebalance_flow_netting(
         "netting_efficiency_pct": rep["netting_efficiency_pct"],
         "estimated_fee_savings_usd": one_way_savings,
         "gross_fee_savings_usd": rep["estimated_fee_savings_usd"],
+        "participating_sleeves": sorted(sleeve_flows.keys()),
         "per_coin": rep["per_coin"],
     }
 

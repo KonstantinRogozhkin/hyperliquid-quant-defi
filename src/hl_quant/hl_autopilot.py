@@ -3475,6 +3475,43 @@ def run_autopilot_tick(
         except Exception:
             pass
 
+    def _compute_netting_savings_on_cost_basis(
+        *,
+        naive_cost_usd: float,
+        tgt_w: dict[str, float],
+        act_w: dict[str, float],
+        netting_doc: dict[str, Any],
+    ) -> float:
+        """Normalize exposure-based netting savings onto the allocation-based cost basis.
+
+        When sleeves hold >1 HyperCore leg per $1 of allocation (e.g. Stat-Arb 2 legs vs CEXxDEX 1 leg),
+        subtracting raw flow savings from allocation-based naive cost could zero out fees even while
+        residual unnetted orders remain. Scaling the cap by ``part_cost_usd * (netted_offset / gross_flow)``
+        guarantees partial netting leaves proportional fees on residual trades.
+        """
+        raw_savings = max(0.0, _f(netting_doc.get("estimated_fee_savings_usd")))
+        if naive_cost_usd <= 0.0 or raw_savings <= 0.0:
+            return 0.0
+        gross_flow = max(0.0, _f(netting_doc.get("gross_flow_notional_usd")))
+        netted_offset = max(0.0, _f(netting_doc.get("netted_offset_usd")))
+        if gross_flow <= 1e-6 or netted_offset <= 1e-6:
+            return 0.0
+        eff_frac = max(0.0, min(1.0, netted_offset / gross_flow))
+        part_raw = netting_doc.get("participating_sleeves")
+        if isinstance(part_raw, list) and part_raw:
+            part_set = {str(s) for s in part_raw}
+            part_turn = 0.5 * sum(
+                abs(tgt_w.get(k, 0.0) - act_w.get(k, 0.0))
+                * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+                for k in set(tgt_w) | set(act_w)
+                if k in part_set
+                and k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
+            )
+            part_cost_usd = min(naive_cost_usd, gross_before_rebal * part_turn * (cfg.rebalance_cost_bps / 1e4))
+        else:
+            part_cost_usd = naive_cost_usd
+        return round(min(raw_savings, part_cost_usd * eff_frac), 4)
+
     est_traded_turn = (
         0.5
         * sum(
@@ -3487,8 +3524,11 @@ def run_autopilot_tick(
         else 0.0
     )
     est_naive_cost_usd = gross_before_rebal * est_traded_turn * (cfg.rebalance_cost_bps / 1e4)
-    est_flow_netting_savings_usd = min(
-        est_naive_cost_usd, max(0.0, _f(flow_netting.get("estimated_fee_savings_usd")))
+    est_flow_netting_savings_usd = _compute_netting_savings_on_cost_basis(
+        naive_cost_usd=est_naive_cost_usd,
+        tgt_w=exec_target_weights,
+        act_w=actual_weights,
+        netting_doc=flow_netting,
     )
     est_rebal_cost_usd = max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd)
 
@@ -3625,8 +3665,11 @@ def run_autopilot_tick(
                 )
             except Exception:
                 actual_flow_netting = flow_netting
-            rebal_flow_netting_savings_usd = min(
-                raw_rebal_cost, max(0.0, _f(actual_flow_netting.get("estimated_fee_savings_usd")))
+            rebal_flow_netting_savings_usd = _compute_netting_savings_on_cost_basis(
+                naive_cost_usd=raw_rebal_cost,
+                tgt_w=eff_target_weights,
+                act_w=actual_weights,
+                netting_doc=actual_flow_netting,
             )
             rebal_cost_usd = round(max(0.0, raw_rebal_cost - rebal_flow_netting_savings_usd), 4)
         prev_hlp_usd_before_rebal = _f(alloc_usd.get("hlp_savings_reserve"))
