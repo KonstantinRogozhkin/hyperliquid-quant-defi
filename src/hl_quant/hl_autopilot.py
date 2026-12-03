@@ -3085,6 +3085,12 @@ def run_autopilot_tick(
             alloc_usd = {k: round(post_eq * w, 2) for k, w in eff_target_weights.items()}
         before_weights_snap = dict(actual_weights)
         actual_weights = dict(eff_target_weights)
+        prev_target_snap = state.get("last_target_weights") if isinstance(state.get("last_target_weights"), dict) else None
+        prev_post_rebal_snap = (
+            state.get("last_post_rebal_weights") if isinstance(state.get("last_post_rebal_weights"), dict) else None
+        )
+        state["last_target_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
+        state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         if not is_initial:
             state["rebalances_count"] = _int_safe(state.get("rebalances_count"), 0) + 1
             state["last_rebalance_ms"] = ts_ms
@@ -3100,6 +3106,36 @@ def run_autopilot_tick(
             state["rebalance_reasons"] = rebal_reasons_map
             turnover_usd = round(gross_before_rebal * rebal_turnover, 2)
             state["cum_turnover_usd"] = round(_f(state.get("cum_turnover_usd")) + turnover_usd, 2)
+
+            all_w_keys = set(before_weights_snap) | set(eff_target_weights)
+            market_nav_drift_pct: float | None = None
+            if prev_post_rebal_snap:
+                mk_keys = all_w_keys | set(prev_post_rebal_snap)
+                market_nav_drift_pct = round(
+                    0.5 * sum(abs(before_weights_snap.get(k, 0.0) - _f(prev_post_rebal_snap.get(k))) for k in mk_keys) * 100.0,
+                    2,
+                )
+            optimizer_target_jump_pct: float | None = None
+            if prev_target_snap:
+                tj_keys = all_w_keys | set(prev_target_snap)
+                optimizer_target_jump_pct = round(
+                    0.5 * sum(abs(eff_target_weights.get(k, 0.0) - _f(prev_target_snap.get(k))) for k in tj_keys) * 100.0,
+                    2,
+                )
+            cur_daily_exp = sum(
+                gross_before_rebal * before_weights_snap.get(k, 0.0) * (_est_sleeve_apr_pct(k) / 100.0) / 365.0
+                for k in eff_target_weights
+            )
+            new_daily_exp = sum(
+                gross_before_rebal * eff_target_weights[k] * (_est_sleeve_apr_pct(k) / 100.0) / 365.0
+                for k in eff_target_weights
+            )
+            expected_7d_uplift_usd = round((new_daily_exp - cur_daily_exp) * 7.0, 4)
+
+            from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+            ap_sha = current_build_sha()
+            ap_cfg_hash = compute_config_hash(cfg)
             _append_parquet(
                 rebal_path,
                 [
@@ -3112,6 +3148,11 @@ def run_autopilot_tick(
                         "turnover_usd": turnover_usd,
                         "cost_usd": rebal_cost_usd,
                         "gross_equity_usd": round(post_eq, 2),
+                        "market_nav_drift_pct": market_nav_drift_pct,
+                        "optimizer_target_jump_pct": optimizer_target_jump_pct,
+                        "expected_7d_yield_uplift_usd": expected_7d_uplift_usd,
+                        "build_sha": ap_sha,
+                        "config_hash": ap_cfg_hash,
                         "before_weights_json": json.dumps(before_weights_snap, sort_keys=True),
                         "after_weights_json": json.dumps(actual_weights, sort_keys=True),
                     }
@@ -3595,6 +3636,17 @@ def run_autopilot_tick(
     state["risk_telemetry"]["netting_efficiency_pct"] = netting_report.get("netting_efficiency_pct", 0.0)
     state["risk_telemetry"]["netting_fee_savings_usd"] = netting_report.get("estimated_fee_savings_usd", 0.0)
 
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    state["build_sha"] = current_build_sha()
+    state["config_hash"] = compute_config_hash(cfg)
+    # Retain last_target_weights baseline across deferred ticks until a rebalance executes;
+    # only initialize once for legacy states that lack the baseline.
+    if not isinstance(state.get("last_target_weights"), dict):
+        state["last_target_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
+    if not isinstance(state.get("last_post_rebal_weights"), dict):
+        state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
+
     # Append the tick row BEFORE persisting state: if anything fails in between, the retry re-runs
     # the same interval from the old state instead of leaving state ahead of ticks.parquet.
     _append_parquet(
@@ -3617,6 +3669,8 @@ def run_autopilot_tick(
                 "rebalanced": bool(should_rebalance and not is_initial),
                 "rebalance_cost_usd": rebal_cost_usd,
                 "nav_guard_triggered": nav_guard_triggered,
+                "build_sha": state["build_sha"],
+                "config_hash": state["config_hash"],
             }
         ],
     )

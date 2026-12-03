@@ -1411,6 +1411,7 @@ def run_hip3_paper_tick(
                 gated_stats["skipped_oracle"] += 1
                 continue
             key = f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
+            opp_dir = f"{opp.short_symbol}/{opp.long_symbol}"
             med_ora = float(med_ora_by_key.get(key, opp.oracle_divergence_bps))
             if _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg):
                 gated_stats["skipped_oracle"] += 1
@@ -1423,6 +1424,7 @@ def run_hip3_paper_tick(
                     apr_pct=opp.spread_apr_pct,
                     reason="oracle_div_median",
                     detail=f"med_ora={med_ora:.2f}bps>{cfg.max_median_oracle_div_bps:.1f}",
+                    direction=opp_dir,
                 )
                 continue
             if opp.any_only_isolated and not cfg.allow_only_isolated:
@@ -1474,7 +1476,7 @@ def run_hip3_paper_tick(
                 s_prem_bps = (s_mkt.mark_px - s_mkt.oracle_px) / s_mkt.oracle_px * 1e4
                 if s_prem_bps < -cfg.premium_contradiction_bps:
                     gated_stats["skipped_premium_contradiction"] += 1
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="basis_gate", detail=f"prem={s_prem_bps:.1f}bps")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="basis_gate", detail=f"prem={s_prem_bps:.1f}bps", direction=opp_dir)
                     continue
 
             raw_s_book = get_book(opp.short_symbol)
@@ -1536,6 +1538,7 @@ def run_hip3_paper_tick(
                         apr_pct=opp.spread_apr_pct,
                         reason="alo_safety",
                         detail=f"s={s_q_pre.post_only_safe}/{s_q_pre.halt_reason},l={l_q_pre.post_only_safe}/{l_q_pre.halt_reason}",
+                        direction=opp_dir,
                     )
                     continue
             if (
@@ -1547,7 +1550,7 @@ def run_hip3_paper_tick(
                 or l2_slip > cfg.max_l2_slip_bps
             ):
                 gated_stats["skipped_l2_slip"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="l2_slippage", detail=f"l2_slip={l2_slip}")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="l2_slippage", detail=f"l2_slip={l2_slip}", direction=opp_dir)
                 continue
             book_mid_basis = cds.compute_book_mid_basis_bps(sb, sa, lb, la, short_hl=True)
             if (
@@ -1556,7 +1559,7 @@ def run_hip3_paper_tick(
                 or abs(book_mid_basis - opp.mark_basis_bps) > cfg.max_book_mark_divergence_bps
             ):
                 gated_stats["skipped_basis_source"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="book_mark_div", detail="book_mark_div")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="book_mark_div", detail="book_mark_div", direction=opp_dir)
                 continue
             # Positions are marked on mark_px: an L2 basis better than the mark basis never realizes,
             # and the part of the mark basis explained by builder oracle divergence is structural
@@ -1564,7 +1567,7 @@ def run_hip3_paper_tick(
             mark_credit = cds.credited_entry_basis_bps(exec_basis, opp.mark_basis_bps)
             if (not math.isfinite(mark_credit)) or mark_credit < cfg.min_exec_basis_bps:
                 gated_stats["skipped_basis"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="basis_gate", detail=f"basis={mark_credit:.2f}bps")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="basis_gate", detail=f"basis={mark_credit:.2f}bps", direction=opp_dir)
                 continue
             credited_basis = (
                 max(0.0, mark_credit - abs(float(opp.oracle_divergence_bps))) if mark_credit > 0 else mark_credit
@@ -1611,6 +1614,7 @@ def run_hip3_paper_tick(
                         apr_pct=opp.spread_apr_pct,
                         reason="alo_safety",
                         detail=f"s={s_q.post_only_safe}/{s_q.halt_reason},l={l_q.post_only_safe}/{l_q.halt_reason}",
+                        direction=opp_dir,
                     )
                     continue
                 entry_fee_bps = float(s_q.maker_fee_bps) + float(l_q.maker_fee_bps)
@@ -1643,7 +1647,7 @@ def run_hip3_paper_tick(
             be_hours = (est_rt_cost_bps / hourly_bps) if hourly_bps > 1e-9 else float("inf")
             if be_hours > cfg.max_payback_hours:
                 gated_stats["skipped_payback"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="payback_gate", detail=f"be={be_hours:.1f}h")
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="payback_gate", detail=f"be={be_hours:.1f}h", direction=opp_dir)
                 continue
             if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
                 total_locked_capital_usd = 2.0 * (leg_notional / max(cfg.per_leg_leverage, 1.0))
@@ -1672,6 +1676,7 @@ def run_hip3_paper_tick(
                         apr_pct=expected_net_roe_apr,
                         reason="roe_hurdle",
                         detail=f"net_roe={expected_net_roe_apr:.2f}%<hurdle={roe_hurdle_apr:.2f}%",
+                        direction=opp_dir,
                     )
                     continue
             expected_hl_h = estimate_carry_half_life_hours(
@@ -1692,6 +1697,7 @@ def run_hip3_paper_tick(
                     apr_pct=opp.spread_apr_pct,
                     reason="half_life_gate",
                     detail=f"hl={expected_hl_h:.1f}h/be={be_hours:.1f}h={hl_to_be_ratio:.2f}<{cfg.min_half_life_to_breakeven_ratio:.2f}",
+                    direction=opp_dir,
                 )
                 continue
 
@@ -1917,6 +1923,9 @@ def run_hip3_paper_tick(
             "closed_count": sum(1 for t in trade_rows if t["action"] == "CLOSE"),
             "nav_guard_triggered": nav_guard_triggered,
         }
+        from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
         # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
         _append_parquet(state_dir / "ticks.parquet", [tick_row])
         _append_parquet(state_dir / "trades.parquet", trade_rows)

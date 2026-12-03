@@ -259,6 +259,51 @@ def normalize_rebalance_reason(raw: str | None) -> str:
     return "other"
 
 
+def _increment_gate_hourly_bucket(
+    state: dict[str, Any],
+    *,
+    ts_ms: int,
+    field: str,
+    max_hours: int = 168,
+) -> None:
+    """Maintain bounded per-hour aggregate gate counts (up to 7d) immune to 100-item ring truncation."""
+    if ts_ms <= 0:
+        return
+    hour_idx = int(ts_ms) // 3_600_000
+    buckets = state.setdefault("gate_hourly_buckets", {})
+    if not isinstance(buckets, dict):
+        return
+    hk = str(hour_idx)
+    entry = buckets.get(hk)
+    if not isinstance(entry, dict):
+        entry = {"rejected": 0, "passed": 0}
+        buckets[hk] = entry
+    entry[field] = int(entry.get(field, 0) or 0) + 1
+    if len(buckets) > max_hours:
+        min_keep_hour = hour_idx - max_hours
+        for old_k in list(buckets.keys()):
+            try:
+                if int(old_k) < min_keep_hour:
+                    del buckets[old_k]
+            except ValueError:
+                del buckets[old_k]
+
+
+def _init_gate_bucket_coverage_marker(state: dict[str, Any], *, ts_ms: int) -> None:
+    """Record when hourly-bucket aggregation began so legacy upgrades never drop pre-upgrade events.
+
+    Fresh states with zero prior events get ``gate_hourly_buckets_since_ms = 1`` (complete coverage
+    from inception); pre-existing states with prior rejections/passes get ``int(ts_ms)``.
+    """
+    if int(_f(state.get("gate_hourly_buckets_since_ms"))) > 0 or ts_ms <= 0:
+        return
+    counts = state.get("gate_rejections")
+    prior_rej = sum(max(0, int(_f(v))) for v in counts.values()) if isinstance(counts, dict) else 0
+    prior_pass = max(0, int(_f(state.get("signals_passed_count"))))
+    prior_ring = len(state.get("recent_gate_rejections") or []) + len(state.get("recent_gate_passes") or [])
+    state["gate_hourly_buckets_since_ms"] = int(ts_ms) if (prior_rej > 0 or prior_pass > 0 or prior_ring > 0) else 1
+
+
 def record_gate_rejection(
     state: dict[str, Any],
     *,
@@ -268,14 +313,54 @@ def record_gate_rejection(
     apr_pct: float = 0.0,
     reason: str,
     detail: str = "",
+    direction: str = "",
+    short_hl: bool | None = None,
+    borrow_apr_pct: float | None = None,
     max_recent: int = 100,
 ) -> None:
-    """Increment low-cardinality gate rejection counter and append to bounded recent log."""
+    """Increment low-cardinality gate rejection counter, hourly bucket, and bounded recent log."""
+    _init_gate_bucket_coverage_marker(state, ts_ms=int(ts_ms))
     canon = normalize_gate_reason(reason)
     counts = state.setdefault("gate_rejections", {})
     if isinstance(counts, dict):
         counts[canon] = int(counts.get(canon, 0) or 0) + 1
+    _increment_gate_hourly_bucket(state, ts_ms=int(ts_ms), field="rejected")
     recent = state.setdefault("recent_gate_rejections", [])
+    if isinstance(recent, list):
+        ev_row: dict[str, Any] = {
+            "ts_ms": int(ts_ms),
+            "symbol": str(symbol),
+            "venue": str(venue),
+            "apr_pct": round(_f(apr_pct), 2),
+            "reason": canon,
+            "reason_raw": str(reason),
+            "detail": str(detail),
+        }
+        if direction:
+            ev_row["direction"] = str(direction)
+        if isinstance(short_hl, bool):
+            ev_row["short_hl"] = short_hl
+        if borrow_apr_pct is not None and math.isfinite(float(borrow_apr_pct)):
+            ev_row["borrow_apr_pct"] = round(max(0.0, float(borrow_apr_pct)), 4)
+        recent.append(ev_row)
+        if len(recent) > max_recent:
+            del recent[: len(recent) - max_recent]
+
+
+def record_gate_pass(
+    state: dict[str, Any],
+    *,
+    ts_ms: int,
+    symbol: str,
+    venue: str = "",
+    apr_pct: float = 0.0,
+    max_recent: int = 100,
+) -> None:
+    """Increment passed-signal counter, hourly bucket, and timestamped pass log for period-matched pass rates."""
+    _init_gate_bucket_coverage_marker(state, ts_ms=int(ts_ms))
+    state["signals_passed_count"] = int(state.get("signals_passed_count", 0) or 0) + 1
+    _increment_gate_hourly_bucket(state, ts_ms=int(ts_ms), field="passed")
+    recent = state.setdefault("recent_gate_passes", [])
     if isinstance(recent, list):
         recent.append(
             {
@@ -283,13 +368,58 @@ def record_gate_rejection(
                 "symbol": str(symbol),
                 "venue": str(venue),
                 "apr_pct": round(_f(apr_pct), 2),
-                "reason": canon,
-                "reason_raw": str(reason),
-                "detail": str(detail),
             }
         )
         if len(recent) > max_recent:
             del recent[: len(recent) - max_recent]
+
+
+def stamp_strategy_tick_artifacts(
+    state: dict[str, Any],
+    trade_rows: list[dict[str, Any]],
+    *,
+    cfg: Any = None,
+    build_sha: str | None = None,
+    ts_ms: int | None = None,
+) -> None:
+    """Stamp ``build_sha`` & ``config_hash`` onto strategy state, positions, and trades, and log OPEN gate passes."""
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    sha = str(build_sha or current_build_sha()).strip() or "dev"
+    cfg_h = compute_config_hash(cfg)
+    state["build_sha"] = sha
+    state["config_hash"] = cfg_h
+    for pos_key in ("positions", "settlement_positions"):
+        p_map = state.get(pos_key)
+        if isinstance(p_map, dict):
+            for pos in p_map.values():
+                if isinstance(pos, dict):
+                    pos.setdefault("build_sha", sha)
+                    pos.setdefault("config_hash", cfg_h)
+    for row in trade_rows:
+        if not isinstance(row, dict):
+            continue
+        row["build_sha"] = sha
+        row["config_hash"] = cfg_h
+        act = str(row.get("action") or "").upper()
+        if act in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
+            ev_ts = int(ts_ms if ts_ms and ts_ms > 0 else _row_ts_ms(row))
+            sym = _clean_str(
+                row.get("pair"),
+                row.get("base_symbol"),
+                row.get("symbol"),
+                row.get("coin"),
+                row.get("market_id"),
+                default="",
+            )
+            ven = _clean_str(row.get("cex_venue"), row.get("other_dex"), row.get("sleeve"), default="")
+            apr = _f(
+                row.get("spread_apr_pct")
+                or row.get("entry_spread_apr_pct")
+                or row.get("entry_fixed_apr_pct")
+                or row.get("funding_apr_pct")
+            )
+            record_gate_pass(state, ts_ms=ev_ts, symbol=sym, venue=ven, apr_pct=apr)
 
 
 def update_position_excursion(pos: dict[str, Any], *, notional_usd: float, pnl_usd: float) -> None:
@@ -359,11 +489,28 @@ def _compute_min_payback_hours(notional: float, rt_cost_usd: float, entry_apr_pc
     return round(rt_cost_usd / hourly_earn, 2)
 
 
+def _load_counterfactual_lookup(data_root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Load read-only persisted counterfactual evaluations (trade post-exit & gate shadow PnL)."""
+    doc = _read_json(data_root / "hl_counterfactual" / "latest.json") or {}
+    tr_map = doc.get("post_exit_trades") if isinstance(doc.get("post_exit_trades"), dict) else {}
+    gate_map = doc.get("rejected_gates") if isinstance(doc.get("rejected_gates"), dict) else {}
+    return tr_map, gate_map
+
+
+def _trade_counterfactual_key(strategy_id: str, pair: str, closed_at_ms: int) -> str:
+    return f"{strategy_id}|{pair}|{int(closed_at_ms)}"
+
+
+def _gate_counterfactual_key(strategy_id: str, symbol: str, venue: str, ts_ms: int) -> str:
+    return f"{strategy_id}|{symbol}|{venue}|{int(ts_ms)}"
+
+
 def _extract_strategy_trades(
     data_root: Path,
     strategy: str,
     *,
     tier0_apr: float = 5.0,
+    counterfactual_trades: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     folder = _STRATEGY_FOLDERS[strategy]
     st = _read_json(data_root / folder / "state.json") or {}
@@ -389,7 +536,12 @@ def _extract_strategy_trades(
             if act in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
                 open_by_key[match_key] = {
                     "ts_ms": ts_ms,
-                    "entry_spread_apr": _opt_f(rec.get("spread_apr_pct") or rec.get("entry_fixed_apr_pct")),
+                    "entry_spread_apr": _opt_f(
+                        rec.get("spread_apr_pct")
+                        if rec.get("spread_apr_pct") is not None
+                        else rec.get("entry_fixed_apr_pct")
+                    ),
+                    "entry_fixed_apr_pct": _opt_f(rec.get("entry_fixed_apr_pct")),
                     "entry_ewma_apr": _opt_f(rec.get("entry_ewma_apr_pct") or rec.get("ewma_apr_pct") or rec.get("spread_apr_pct")),
                     "entry_cost_usd": abs(_f(rec.get("cost_usd"))),
                     "entry_fee_usd": _opt_f(rec.get("fee_usd")),
@@ -400,6 +552,10 @@ def _extract_strategy_trades(
                     "config_hash": str(rec.get("config_hash") or "") or None,
                     "target_event_ts": rec.get("target_event_ts") or rec.get("settle_hour_ms"),
                     "opened_lag_sec": _opt_f(rec.get("opened_lag_sec")),
+                    "direction": _clean_str(rec.get("direction"), rec.get("side"), default="") or None,
+                    "short_hl": rec.get("short_hl") if isinstance(rec.get("short_hl"), bool) else None,
+                    "borrow_apr_pct": _opt_f(rec.get("borrow_apr_pct")),
+                    "market_id": _clean_str(rec.get("market_id"), default="") or None,
                 }
                 continue
             if act not in {"CLOSE", "SETTLEMENT_CLOSE"}:
@@ -467,8 +623,25 @@ def _extract_strategy_trades(
             else:
                 paid_back = bool(paid_back_raw)
 
-            exit_apr = _opt_f(rec.get("spread_apr_pct") or rec.get("exit_mark_apr_pct"))
-            entry_apr = _opt_f(rec.get("entry_spread_apr_pct") or prev_open.get("entry_spread_apr"))
+            exit_apr = _opt_f(
+                rec.get("spread_apr_pct")
+                if rec.get("spread_apr_pct") is not None
+                else rec.get("exit_mark_apr_pct")
+            )
+            entry_fixed_apr = _opt_f(
+                rec.get("entry_fixed_apr_pct")
+                if rec.get("entry_fixed_apr_pct") is not None
+                else prev_open.get("entry_fixed_apr_pct")
+            )
+            entry_apr = _opt_f(
+                rec.get("entry_spread_apr_pct")
+                if rec.get("entry_spread_apr_pct") is not None
+                else (
+                    entry_fixed_apr
+                    if entry_fixed_apr is not None
+                    else prev_open.get("entry_spread_apr")
+                )
+            )
             avg_apr = _opt_f(rec.get("avg_realized_spread_apr_pct"))
             if avg_apr is None and entry_apr is not None and exit_apr is not None:
                 avg_apr = round(0.5 * (entry_apr + exit_apr), 2)
@@ -501,6 +674,31 @@ def _extract_strategy_trades(
                 if target_ev is None:
                     target_ev = _fmt_utc(nearest_hour)
 
+            cf_tr = (
+                (counterfactual_trades or {}).get(_trade_counterfactual_key(canon_sid, pair, ts_ms))
+                if ts_ms > 0
+                else None
+            )
+            cf_4h = _opt_f(rec.get("would_have_earned_4h_usd"))
+            if cf_4h is None and isinstance(cf_tr, dict):
+                cf_4h = _opt_f(cf_tr.get("would_have_earned_4h_usd"))
+            cf_24h = _opt_f(rec.get("would_have_earned_24h_usd"))
+            if cf_24h is None and isinstance(cf_tr, dict):
+                cf_24h = _opt_f(cf_tr.get("would_have_earned_24h_usd"))
+
+            trade_dir = _clean_str(rec.get("direction"), rec.get("side"), prev_open.get("direction"), default="") or None
+            trade_short_hl = (
+                rec.get("short_hl")
+                if isinstance(rec.get("short_hl"), bool)
+                else (prev_open.get("short_hl") if isinstance(prev_open.get("short_hl"), bool) else None)
+            )
+            trade_market_id = _clean_str(rec.get("market_id"), prev_open.get("market_id"), default="") or None
+            trade_rem_days = _opt_f(rec.get("days_to_maturity"))
+            trade_borrow_apr = _opt_f(
+                rec.get("borrow_apr_pct")
+                if rec.get("borrow_apr_pct") is not None
+                else prev_open.get("borrow_apr_pct")
+            )
             closed_rows.append(
                 {
                     "strategy": strategy,
@@ -511,6 +709,12 @@ def _extract_strategy_trades(
                     "status": "closed",
                     "pair": pair,
                     "legs": legs,
+                    **({"direction": trade_dir} if trade_dir is not None else {}),
+                    **({"short_hl": trade_short_hl} if trade_short_hl is not None else {}),
+                    **({"borrow_apr_pct": round(trade_borrow_apr, 4)} if trade_borrow_apr is not None else {}),
+                    **({"market_id": trade_market_id} if trade_market_id is not None else {}),
+                    **({"entry_fixed_apr_pct": round(entry_fixed_apr, 4)} if entry_fixed_apr is not None else {}),
+                    **({"days_to_maturity": round(trade_rem_days, 4)} if trade_rem_days is not None else {}),
                     "opened_at": _fmt_utc(open_ms) if open_ms > 0 else None,
                     "opened_at_ms": open_ms if open_ms > 0 else None,
                     "closed_at": _clean_str(rec.get("observed_at_utc"), _fmt_utc(ts_ms), default=""),
@@ -557,8 +761,8 @@ def _extract_strategy_trades(
                         "avg_unhedged_beta_usd": _opt_f(rec.get("avg_unhedged_beta_usd")),
                     },
                     "post_exit_counterfactual": {
-                        "would_have_earned_4h_usd": _opt_f(rec.get("would_have_earned_4h_usd")),
-                        "would_have_earned_24h_usd": _opt_f(rec.get("would_have_earned_24h_usd")),
+                        "would_have_earned_4h_usd": cf_4h,
+                        "would_have_earned_24h_usd": cf_24h,
                     },
                     "max_adverse_excursion_bps": _opt_f(rec.get("mae_bps")),
                     "max_favorable_excursion_bps": _opt_f(rec.get("mfe_bps")),
@@ -667,9 +871,11 @@ def build_trades_payload(
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
     norm_window, cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
     tier0_apr = resolve_tier0_benchmark_apr(data_root)
+    cf_trades, _ = _load_counterfactual_lookup(data_root)
 
     if strategy:
-        canon = _STRATEGY_ALIASES.get(strategy.strip().lower(), strategy.strip())
+        raw_s = strategy.strip().lower()
+        canon = _STRATEGY_ALIASES.get(raw_s, canonical_strategy_id(raw_s))
         target_strategies = [canon] if canon in _STRATEGY_FOLDERS else []
     else:
         target_strategies = list(_STRATEGY_FOLDERS.keys())
@@ -677,7 +883,9 @@ def build_trades_payload(
     trades: list[dict[str, Any]] = []
     summary_by_strategy: dict[str, dict[str, Any]] = {}
     for strat in target_strategies:
-        c_rows, o_rows = _extract_strategy_trades(data_root, strat, tier0_apr=tier0_apr)
+        c_rows, o_rows = _extract_strategy_trades(
+            data_root, strat, tier0_apr=tier0_apr, counterfactual_trades=cf_trades
+        )
         if cutoff_ms > 0:
             c_rows = [r for r in c_rows if int(_f(r.get("closed_at_ms") or r.get("opened_at_ms"))) >= cutoff_ms]
         if c_rows or o_rows:
@@ -733,15 +941,110 @@ def build_gates_diagnostics_payload(
     norm_window, abs_cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
     window_ms = _parse_window_ms(window, default_hours=24.0)
     eff_limit = max(1, min(int(limit or 10), 100))
+    _, cf_gates = _load_counterfactual_lookup(data_root)
 
+    # First pass: load all 9 sleeve state/summary docs to establish latest_ts_ms and consistent cutoff_ms
+    raw_sources: list[tuple[str, dict[str, Any] | None, bool]] = []
     latest_ts_ms = 0
+
+    def _scan_latest(st: dict[str, Any] | None) -> None:
+        nonlocal latest_ts_ms
+        if not isinstance(st, dict):
+            return
+        ts = int(_f(st.get("last_tick_ms") or st.get("observed_at_ms")))
+        if ts > latest_ts_ms:
+            latest_ts_ms = ts
+        for key in ("recent_gate_rejections", "recent_gate_passes"):
+            raw_ev = st.get(key)
+            if isinstance(raw_ev, list):
+                for ev in raw_ev:
+                    if isinstance(ev, dict):
+                        ev_ts = int(_f(ev.get("ts_ms")))
+                        if ev_ts > latest_ts_ms:
+                            latest_ts_ms = ev_ts
+
+    for strat, folder in _STRATEGY_FOLDERS.items():
+        st_doc = _read_json(data_root / folder / "state.json")
+        _scan_latest(st_doc)
+        raw_sources.append((strat, st_doc, False))
+
+    # 8th sleeve: mm_paper_queue (read both halt_reason & pause_reason plus paused flag)
+    mm_doc = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or {}
+    mm_synth: dict[str, Any] | None = None
+    if mm_doc:
+        summaries = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
+        mm_rej: dict[str, int] = {}
+        active_mm = 0
+        for csum in summaries.values():
+            if not isinstance(csum, dict):
+                continue
+            pr = str(csum.get("halt_reason") or csum.get("pause_reason") or "").strip()
+            is_paused = bool(csum.get("paused") or pr)
+            if is_paused:
+                r_key = normalize_gate_reason(pr or "paused")
+                mm_rej[r_key] = mm_rej.get(r_key, 0) + 1
+            else:
+                active_mm += 1
+        mm_synth = {
+            "last_tick_ms": mm_doc.get("observed_at_ms"),
+            "gate_rejections": mm_doc.get("gate_rejections") or mm_rej,
+            "signals_passed_count": active_mm,
+            "recent_gate_rejections": mm_doc.get("recent_gate_rejections") or [],
+        }
+        _scan_latest(mm_synth)
+    raw_sources.append(("mm_paper_queue", mm_synth, True))
+
+    # 9th sleeve: testnet_executor
+    tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
+    tn_attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
+    tn_synth: dict[str, Any] | None = None
+    if tn_risk or tn_attr:
+        tn_rej: dict[str, int] = {}
+        if isinstance(tn_attr.get("gate_rejections"), dict):
+            tn_rej = dict(tn_attr["gate_rejections"])
+        elif int(_f(tn_attr.get("alo_rejected_cross"))) > 0:
+            tn_rej["spread_gate"] = int(_f(tn_attr.get("alo_rejected_cross")))
+        passed_tn = _opt_f(tn_attr.get("total_fills"))
+        if passed_tn is None:
+            passed_tn = _opt_f(tn_attr.get("fills_count"))
+        tn_synth = {
+            "last_tick_ms": tn_risk.get("observed_at_ms") or tn_attr.get("observed_at_ms"),
+            "gate_rejections": tn_rej,
+            **({"signals_passed_count": int(passed_tn)} if passed_tn is not None else {}),
+            "recent_gate_rejections": tn_attr.get("recent_gate_rejections") or [],
+        }
+        _scan_latest(tn_synth)
+    raw_sources.append(("testnet_executor", tn_synth, False))
+
+    if norm_window in {"since_deploy", "itd"}:
+        cutoff_ms = abs_cutoff_ms
+    else:
+        cutoff_ms = (latest_ts_ms - window_ms) if latest_ts_ms > 0 else abs_cutoff_ms
+
+    def _count_trade_opens(strat_key: str, *, min_ts_ms: int) -> int | None:
+        folder = _STRATEGY_FOLDERS.get(strat_key)
+        if not folder:
+            return None
+        df = _read_parquet_cached(data_root / folder / "trades.parquet")
+        if df is None or df.empty or "action" not in df.columns:
+            return None
+        cnt = 0
+        for rec in df.to_dict(orient="records"):
+            act = str(rec.get("action") or "").upper()
+            if act not in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
+                continue
+            ev_ts = _row_ts_ms(rec)
+            if min_ts_ms > 0 and ev_ts > 0 and ev_ts < min_ts_ms:
+                continue
+            cnt += 1
+        return cnt
+
     recent_events: list[dict[str, Any]] = []
     counts_by_strategy_reason: dict[str, dict[str, int]] = {}
     by_strategy: dict[str, dict[str, Any]] = {}
     total_rejections = 0
 
-    def _ingest_gate_source(strat_key: str, st: dict[str, Any] | None) -> None:
-        nonlocal latest_ts_ms, total_rejections
+    for strat_key, st, is_snapshot in raw_sources:
         canon_sid = canonical_strategy_id(strat_key)
         s_mode = strategy_mode(strat_key)
         if not isinstance(st, dict):
@@ -749,16 +1052,15 @@ def build_gates_diagnostics_payload(
                 "strategy_id": canon_sid,
                 "mode": s_mode,
                 "total_evaluated": 0,
-                "passed": 0,
+                "passed": None,
                 "rejected": 0,
                 "pass_rate_pct": None,
+                "pass_rate_scope": "unavailable",
                 "counts_by_reason": {},
                 "what_if_unlocks": {},
             }
-            return
-        ts = int(_f(st.get("last_tick_ms") or st.get("observed_at_ms")))
-        if ts > latest_ts_ms:
-            latest_ts_ms = ts
+            continue
+
         strat_map: dict[str, int] = {}
         raw_counts = st.get("gate_rejections")
         if isinstance(raw_counts, dict):
@@ -770,13 +1072,181 @@ def build_gates_diagnostics_payload(
         if strat_map:
             counts_by_strategy_reason[strat_key] = strat_map
 
-        rej_sum = sum(strat_map.values())
-        passed_cnt = _opt_f(st.get("signals_passed_count") or st.get("opened_count"))
-        if passed_cnt is None:
-            passed_cnt = float(len(st.get("positions") or {}))
-        passed_i = max(0, int(passed_cnt))
-        tot_eval = max(rej_sum + passed_i, int(_f(st.get("total_evaluated"), rej_sum + passed_i)))
-        pass_rate = round((passed_i / tot_eval) * 100.0, 2) if tot_eval > 0 else None
+        rej_lifetime = sum(strat_map.values())
+        raw_recent_rej = [e for e in (st.get("recent_gate_rejections") or []) if isinstance(e, dict)]
+        raw_recent_pass = [e for e in (st.get("recent_gate_passes") or []) if isinstance(e, dict)]
+
+        for ev in raw_recent_rej:
+            recent_events.append({"strategy": strat_key, "strategy_id": canon_sid, "mode": s_mode, **ev})
+
+        # Compute period-matched passed/rejected counts (never compare open positions against lifetime rejections)
+        passed_i: int | None = None
+        rej_for_rate = rej_lifetime
+        rate_scope = "unavailable"
+        explicit_passed = _opt_f(st.get("signals_passed_count") or st.get("opened_count"))
+
+        if is_snapshot:
+            passed_i = max(0, int(explicit_passed or 0))
+            rej_for_rate = rej_lifetime
+            rate_scope = "snapshot"
+        elif cutoff_ms > 0:
+            # Prefer exact untruncated hourly buckets ONLY when bucket coverage starts at or before
+            # cutoff_ms and falls within the 168h retention horizon (never discard pre-upgrade legacy events).
+            # When cutoff_ms falls partway through cutoff_hour, exclude pre-cutoff events using the fine-grained
+            # recent event rings whenever they provably cover [cutoff_ms, boundary_end_ms); otherwise explicitly
+            # report pass_rate_scope="window_hourly_approx" rather than mislabeling a full boundary hour as exact.
+            raw_buckets = st.get("gate_hourly_buckets")
+            bucket_used = False
+            incomplete_bucket_coverage = False
+            latest_hour = int(latest_ts_ms) // 3_600_000 if latest_ts_ms > 0 else 0
+            cutoff_hour = int(cutoff_ms) // 3_600_000
+            boundary_end_ms = (cutoff_hour + 1) * 3_600_000
+            is_hour_aligned = (int(cutoff_ms) % 3_600_000) == 0
+            rej_ts_list = [int(_f(ev.get("ts_ms"))) for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) > 0]
+            pass_ts_list = [int(_f(ev.get("ts_ms"))) for ev in raw_recent_pass if int(_f(ev.get("ts_ms"))) > 0]
+
+            if isinstance(raw_buckets, dict) and raw_buckets:
+                valid_hours: list[int] = []
+                tot_b_rej = 0
+                tot_b_pass = 0
+                post_pass = 0
+                post_rej = 0
+                bound_pass = 0
+                bound_rej = 0
+                for hk, b_entry in raw_buckets.items():
+                    if not isinstance(b_entry, dict):
+                        continue
+                    try:
+                        h_idx = int(hk)
+                    except (TypeError, ValueError):
+                        continue
+                    valid_hours.append(h_idx)
+                    bp = max(0, int(_f(b_entry.get("passed"))))
+                    br = max(0, int(_f(b_entry.get("rejected"))))
+                    tot_b_pass += bp
+                    tot_b_rej += br
+                    if h_idx > cutoff_hour:
+                        post_pass += bp
+                        post_rej += br
+                    elif h_idx == cutoff_hour:
+                        bound_pass += bp
+                        bound_rej += br
+
+                if valid_hours:
+                    raw_since = int(_f(st.get("gate_hourly_buckets_since_ms")))
+                    if raw_since > 0:
+                        buckets_since_ms = raw_since
+                    else:
+                        min_b_hour = min(valid_hours)
+                        all_ts = rej_ts_list + pass_ts_list
+                        earliest_ring_ts = min(all_ts) if all_ts else 0
+                        all_accounted = (
+                            tot_b_rej >= rej_lifetime
+                            and (explicit_passed is None or tot_b_pass >= int(explicit_passed))
+                            and (earliest_ring_ts == 0 or earliest_ring_ts >= min_b_hour * 3_600_000)
+                        )
+                        buckets_since_ms = 1 if all_accounted else min_b_hour * 3_600_000
+
+                    within_retention = latest_hour <= 0 or (latest_hour - cutoff_hour) <= 168
+                    if buckets_since_ms <= cutoff_ms and within_retention:
+                        if is_hour_aligned or (bound_pass == 0 and bound_rej == 0):
+                            passed_i = post_pass + bound_pass
+                            rej_for_rate = post_rej + bound_rej
+                            rate_scope = "window"
+                            bucket_used = True
+                        else:
+                            def _ring_covers_boundary(ts_vals: list[int], raw_evs: list[dict[str, Any]], b_cnt: int) -> bool:
+                                if b_cnt <= 0:
+                                    return True
+                                if not ts_vals:
+                                    return False
+                                in_h = sum(1 for t in ts_vals if (t // 3_600_000) == cutoff_hour)
+                                if len(raw_evs) < 100:
+                                    return in_h == b_cnt
+                                return min(ts_vals) < cutoff_ms and max(ts_vals) >= cutoff_hour * 3_600_000
+
+                            rej_cov = _ring_covers_boundary(rej_ts_list, raw_recent_rej, bound_rej)
+                            pass_cov = _ring_covers_boundary(pass_ts_list, raw_recent_pass, bound_pass)
+                            eff_bound_rej = (
+                                sum(1 for t in rej_ts_list if cutoff_ms <= t < boundary_end_ms)
+                                if rej_cov
+                                else bound_rej
+                            )
+                            eff_bound_pass = (
+                                sum(1 for t in pass_ts_list if cutoff_ms <= t < boundary_end_ms)
+                                if pass_cov
+                                else bound_pass
+                            )
+                            passed_i = post_pass + eff_bound_pass
+                            rej_for_rate = post_rej + eff_bound_rej
+                            rate_scope = "window" if (rej_cov and pass_cov) else "window_hourly_approx"
+                            bucket_used = True
+                    elif buckets_since_ms > cutoff_ms:
+                        incomplete_bucket_coverage = True
+
+            if not bucket_used:
+                rej_ring_truncated = len(raw_recent_rej) >= 100 and bool(rej_ts_list) and min(rej_ts_list) >= cutoff_ms
+                pass_ring_truncated = len(raw_recent_pass) >= 100 and bool(pass_ts_list) and min(pass_ts_list) >= cutoff_ms
+
+                if rej_ring_truncated or pass_ring_truncated:
+                    if incomplete_bucket_coverage:
+                        # Do not mix post-upgrade signals_passed_count with pre-upgrade lifetime rejections
+                        passed_i = None
+                        rej_for_rate = rej_lifetime
+                        rate_scope = "incomplete_coverage"
+                    elif explicit_passed is not None:
+                        passed_i = max(0, int(explicit_passed))
+                        rej_for_rate = rej_lifetime
+                        rate_scope = "cumulative_counter"
+                    else:
+                        passed_i = None
+                        rej_for_rate = rej_lifetime
+                        rate_scope = "truncated_ring"
+                else:
+                    win_rej = sum(1 for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) >= cutoff_ms)
+                    win_pass_ev: int | None = None
+                    if raw_recent_pass:
+                        win_pass_ring = sum(1 for ev in raw_recent_pass if int(_f(ev.get("ts_ms"))) >= cutoff_ms)
+                        if incomplete_bucket_coverage:
+                            tr_opens = _count_trade_opens(strat_key, min_ts_ms=cutoff_ms)
+                            win_pass_ev = max(win_pass_ring, tr_opens) if tr_opens is not None else win_pass_ring
+                        else:
+                            win_pass_ev = win_pass_ring
+                    else:
+                        tr_opens = _count_trade_opens(strat_key, min_ts_ms=cutoff_ms)
+                        if tr_opens is not None:
+                            win_pass_ev = tr_opens
+
+                    if win_pass_ev is not None and (raw_recent_rej or rej_lifetime == 0):
+                        passed_i = max(0, int(win_pass_ev))
+                        rej_for_rate = win_rej
+                        rate_scope = "window"
+                    elif incomplete_bucket_coverage:
+                        passed_i = None
+                        rej_for_rate = rej_lifetime
+                        rate_scope = "incomplete_coverage"
+                    elif explicit_passed is not None:
+                        passed_i = max(0, int(explicit_passed))
+                        rej_for_rate = rej_lifetime
+                        rate_scope = "cumulative_counter"
+        else:
+            if explicit_passed is not None:
+                passed_i = max(0, int(explicit_passed))
+                rej_for_rate = rej_lifetime
+                rate_scope = "itd"
+            else:
+                tr_opens_itd = _count_trade_opens(strat_key, min_ts_ms=0)
+                if tr_opens_itd is not None:
+                    passed_i = max(0, int(tr_opens_itd))
+                    rej_for_rate = rej_lifetime
+                    rate_scope = "itd"
+
+        if passed_i is not None:
+            tot_eval = max(rej_for_rate + passed_i, int(_f(st.get("total_evaluated"), 0)) if rate_scope in {"itd", "cumulative_counter"} else rej_for_rate + passed_i)
+            pass_rate = round((passed_i / tot_eval) * 100.0, 2) if tot_eval > 0 else None
+        else:
+            tot_eval = rej_for_rate
+            pass_rate = None
 
         what_if: dict[str, Any] = {}
         if strat_map.get("l2_slippage", 0) > 0:
@@ -799,70 +1269,13 @@ def build_gates_diagnostics_payload(
             "mode": s_mode,
             "total_evaluated": tot_eval,
             "passed": passed_i,
-            "rejected": rej_sum,
+            "rejected": rej_for_rate,
+            "rejected_lifetime": rej_lifetime,
             "pass_rate_pct": pass_rate,
+            "pass_rate_scope": rate_scope,
             "counts_by_reason": strat_map,
             "what_if_unlocks": what_if,
         }
-
-        raw_recent = st.get("recent_gate_rejections")
-        if isinstance(raw_recent, list):
-            for ev in raw_recent:
-                if not isinstance(ev, dict):
-                    continue
-                ev_ts = int(_f(ev.get("ts_ms")))
-                if ev_ts > latest_ts_ms:
-                    latest_ts_ms = ev_ts
-                recent_events.append({"strategy": strat_key, "strategy_id": canon_sid, "mode": s_mode, **ev})
-
-    for strat, folder in _STRATEGY_FOLDERS.items():
-        _ingest_gate_source(strat, _read_json(data_root / folder / "state.json"))
-
-    # Include 8th & 9th sleeves: mm_paper_queue and testnet_executor
-    mm_doc = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or {}
-    mm_synth: dict[str, Any] = {}
-    if mm_doc:
-        summaries = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
-        mm_rej: dict[str, int] = {}
-        active_mm = 0
-        for csum in summaries.values():
-            if not isinstance(csum, dict):
-                continue
-            pr = str(csum.get("pause_reason") or "").strip()
-            if pr:
-                r_key = normalize_gate_reason(pr)
-                mm_rej[r_key] = mm_rej.get(r_key, 0) + 1
-            else:
-                active_mm += 1
-        mm_synth = {
-            "last_tick_ms": mm_doc.get("observed_at_ms"),
-            "gate_rejections": mm_doc.get("gate_rejections") or mm_rej,
-            "signals_passed_count": active_mm,
-            "recent_gate_rejections": mm_doc.get("recent_gate_rejections") or [],
-        }
-    _ingest_gate_source("mm_paper_queue", mm_synth if mm_doc else None)
-
-    tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
-    tn_attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
-    tn_synth: dict[str, Any] | None = None
-    if tn_risk or tn_attr:
-        tn_rej: dict[str, int] = {}
-        if isinstance(tn_attr.get("gate_rejections"), dict):
-            tn_rej = dict(tn_attr["gate_rejections"])
-        elif int(_f(tn_attr.get("alo_rejected_cross"))) > 0:
-            tn_rej["spread_gate"] = int(_f(tn_attr.get("alo_rejected_cross")))
-        tn_synth = {
-            "last_tick_ms": tn_risk.get("observed_at_ms") or tn_attr.get("observed_at_ms"),
-            "gate_rejections": tn_rej,
-            "signals_passed_count": int(_f(tn_attr.get("total_fills"), _f(tn_risk.get("open_positions")))),
-            "recent_gate_rejections": tn_attr.get("recent_gate_rejections") or [],
-        }
-    _ingest_gate_source("testnet_executor", tn_synth)
-
-    if norm_window in {"since_deploy", "itd"}:
-        cutoff_ms = abs_cutoff_ms
-    else:
-        cutoff_ms = (latest_ts_ms - window_ms) if latest_ts_ms > 0 else 0
 
     window_events: list[dict[str, Any]] = []
     for ev in recent_events:
@@ -870,14 +1283,20 @@ def build_gates_diagnostics_payload(
         if cutoff_ms > 0 and ev_ts > 0 and ev_ts < cutoff_ms:
             continue
         raw_reason = _clean_str(ev.get("reason"), default="other")
+        sym_s = _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair"), default="")
+        ven_s = _clean_str(ev.get("venue"), default="")
         shadow_bps = _opt_f(ev.get("shadow_net_pnl_24h_bps") or ev.get("counterfactual_24h_bps"))
+        if shadow_bps is None and ev_ts > 0:
+            cf_g = cf_gates.get(_gate_counterfactual_key(str(ev.get("strategy_id") or ""), sym_s, ven_s, ev_ts))
+            if isinstance(cf_g, dict):
+                shadow_bps = _opt_f(cf_g.get("shadow_net_pnl_24h_bps"))
         window_events.append(
             {
                 "strategy": ev.get("strategy"),
                 "strategy_id": ev.get("strategy_id"),
                 "mode": ev.get("mode"),
-                "symbol": _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair"), default=""),
-                "venue": _clean_str(ev.get("venue"), default=""),
+                "symbol": sym_s,
+                "venue": ven_s,
                 "apr_pct": round(_f(ev.get("apr_pct")), 2),
                 "reason": normalize_gate_reason(raw_reason),
                 "reason_raw": raw_reason,
@@ -891,6 +1310,50 @@ def build_gates_diagnostics_payload(
     window_events.sort(key=lambda r: (-_f(r.get("apr_pct")), -int(r.get("ts_ms") or 0)))
     top_rejected = window_events[:eff_limit]
     shadow_items = [e for e in top_rejected if e.get("shadow_net_pnl_24h_bps") is not None]
+    seen_shadow_keys = {
+        _gate_counterfactual_key(
+            str(e.get("strategy_id") or ""),
+            str(e.get("symbol") or ""),
+            str(e.get("venue") or ""),
+            int(_f(e.get("ts_ms"))),
+        )
+        for e in shadow_items
+    }
+    # Also surface matured evaluations from durable hl_counterfactual/latest.json even if source ring rotated
+    for cf_k, cf_v in sorted(
+        cf_gates.items(),
+        key=lambda kv: int(_f((kv[1] or {}).get("evaluated_at_ms") or (kv[1] or {}).get("ts_ms"))),
+        reverse=True,
+    ):
+        if len(shadow_items) >= eff_limit:
+            break
+        if cf_k in seen_shadow_keys or not isinstance(cf_v, dict):
+            continue
+        sh_bps = _opt_f(cf_v.get("shadow_net_pnl_24h_bps"))
+        if sh_bps is None:
+            continue
+        ev_ts = int(_f(cf_v.get("ts_ms")))
+        eval_ts = int(_f(cf_v.get("evaluated_at_ms"), ev_ts))
+        if cutoff_ms > 0 and eval_ts > 0 and eval_ts < cutoff_ms and ev_ts < cutoff_ms:
+            continue
+        sid_cf = str(cf_v.get("strategy_id") or "")
+        shadow_items.append(
+            {
+                "strategy": sid_cf,
+                "strategy_id": canonical_strategy_id(sid_cf),
+                "mode": strategy_mode(sid_cf),
+                "symbol": str(cf_v.get("symbol") or ""),
+                "venue": str(cf_v.get("venue") or ""),
+                "apr_pct": round(_f(cf_v.get("avg_apr_24h_pct")), 2),
+                "reason": "counterfactual_matured",
+                "reason_raw": "counterfactual_matured",
+                "detail": str(cf_v.get("direction") or ""),
+                "shadow_net_pnl_24h_bps": sh_bps,
+                "ts_ms": ev_ts,
+                "observed_at_utc": _fmt_utc(ev_ts),
+            }
+        )
+        seen_shadow_keys.add(cf_k)
     false_rej = sum(1 for e in shadow_items if _f(e.get("shadow_net_pnl_24h_bps")) > 0.0)
     saved_loss_bps = round(sum(abs(_f(e.get("shadow_net_pnl_24h_bps"))) for e in shadow_items if _f(e.get("shadow_net_pnl_24h_bps")) < 0.0), 2)
 
@@ -1490,6 +1953,8 @@ def build_autopilot_attribution_payload(
                         sleeve_rows.append(
                             {
                                 "sleeve": sname,
+                                "strategy_id": canonical_strategy_id(sname),
+                                "mode": strategy_mode(sname),
                                 "label": f"{sname} (retired)",
                                 "target_weight_pct": 0.0,
                                 "actual_weight_pct": 0.0,
@@ -1819,14 +2284,19 @@ def build_metrics_diagnostics_bundle(
                 "deployed_notional_usd": round(locked, 2),
                 "idle_cash_usd": round(free_cash, 2),
             }
-            gross_alpha = (
-                funding
-                + _f(st.get("cum_pair_pnl_usd"))
-                + _f(st.get("cum_hlp_yield_usd"))
-                + _f(st.get("cum_collateral_yield_usd"))
-                + _f(st.get("cum_bounce_pnl_usd"))
-                + _f(st.get("cum_mtm_usd"))
-            )
+            if strat == "stat_arb_paper":
+                gross_alpha = _f(st.get("cum_pair_pnl_usd")) + _f(
+                    st.get("cum_idle_yield_usd"), _f(st.get("cum_tier0_lending_yield_usd"))
+                )
+            else:
+                gross_alpha = (
+                    funding
+                    + _f(st.get("cum_pair_pnl_usd"))
+                    + _f(st.get("cum_hlp_yield_usd"))
+                    + _f(st.get("cum_collateral_yield_usd"))
+                    + _f(st.get("cum_bounce_pnl_usd"))
+                    + _f(st.get("cum_mtm_usd"))
+                )
             if gross_alpha > 0.0:
                 strategy_ratios.setdefault(strat, {})["cost_to_alpha_ratio"] = round(costs / gross_alpha, 4)
 
@@ -2005,6 +2475,7 @@ def build_metrics_diagnostics_bundle(
 
     doctor_doc = build_doctor_diagnostics_payload(
         data_root,
+        window="24h",
         analytics=analytics,
         trades_payload={"trades": all_tr_for_doctor},
         autopilot_attr=ap_attr,

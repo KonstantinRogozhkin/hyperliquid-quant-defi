@@ -5430,6 +5430,7 @@ def run_mm_paper_queue_tick(
     own_client = client is None and snapshots is None
     http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
     tick_pnl_total = 0.0
+    tick_fill_samples: list[tuple[str, int, float, float]] = []
     try:
         if coins is not None:
             eff_coins = tuple(coins)
@@ -5809,6 +5810,29 @@ def run_mm_paper_queue_tick(
                 obs_k = min(2.5, max(0.05, 1.0 / max(book_half_sp_bps * 2.0, 1.0)))
                 new_ewma_k = min(2.5, max(0.05, (1.0 - 0.05) * base_ewma_k + 0.05 * obs_k))
 
+            ticks_total_c = int(prev_s.get("ticks_total") or 0) + 1
+            ticks_active_c = int(prev_s.get("ticks_active") or 0) + (0 if pause_reason is not None else 1)
+            uptime_pct_c = round((ticks_active_c / max(ticks_total_c, 1)) * 100.0, 1)
+            tkan_loaded_c = bool(
+                tkan_state_out is not None
+                or abs(tkan_alpha_ic) > 0.0
+                or abs(tkan_tilt_bps) > 0.0
+            )
+            tkan_warmup_pct_c: float | None = None
+            if isinstance(tkan_state_out, dict):
+                mon = tkan_state_out.get("monitor") if isinstance(tkan_state_out.get("monitor"), dict) else None
+                if mon is not None:
+                    pairs_list = mon.get("pairs") if isinstance(mon.get("pairs"), list) else []
+                    min_req = max(1, int(mon.get("min_samples") or 20))
+                    tkan_warmup_pct_c = round(min(100.0, max(0.0, (len(pairs_list) / float(min_req)) * 100.0)), 1)
+                elif tkan_state_out.get("n_updates") is not None or tkan_state_out.get("obs_count") is not None:
+                    n_obs = float(tkan_state_out.get("n_updates") or tkan_state_out.get("obs_count") or 0.0)
+                    min_req_f = max(1.0, float(tkan_state_out.get("min_samples") or 20.0))
+                    tkan_warmup_pct_c = round(min(100.0, max(0.0, (n_obs / min_req_f) * 100.0)), 1)
+
+            if fills_delta > 0:
+                tick_fill_samples.append((coin, int(fills_delta), float(realized_markout_bps), float(mk_30s)))
+
             summaries[coin] = {
                 "coin": coin,
                 "fills_count": new_fills,
@@ -5836,6 +5860,7 @@ def run_mm_paper_queue_tick(
                 "quote_lifetime_p50_ms": round(horizon_s * 1000.0, 1),
                 "lead_pull_saved_bps": new_saved_bps,
                 "avg_half_spread_bps": round(half_sp_bps, 2),
+                "median_book_spread_bps": round(book_half_sp_bps * 2.0, 2),
                 "inventory_usd": round(new_inv_usd, 2),
                 "arrival_progress": round(new_progress, 4),
                 "calibrated_adverse_bps": round(cal_adverse_cap, 3),
@@ -5850,12 +5875,17 @@ def run_mm_paper_queue_tick(
                 "hip3_growth_mode": coin_hip3_growth,
                 "paused": bool(pause_reason is not None),
                 "halt_reason": pause_reason,
+                "ticks_total": ticks_total_c,
+                "ticks_active": ticks_active_c,
+                "active_quoting_uptime_pct": uptime_pct_c,
                 "calibration_age_min": cal_age_min,
                 "calibration_stale": cal_stale,
                 "last_mid_px": round(mid, 6),
                 "observed_at_ms": ts_ms,
                 "tkan_observed_at_ms": ts_ms,
                 "updated_at_utc": obs_utc,
+                "tkan_weights_loaded": tkan_loaded_c,
+                **({"tkan_warmup_pct": tkan_warmup_pct_c} if tkan_warmup_pct_c is not None else {}),
                 "tkan_tilt_bps": round(tkan_tilt_bps, 4),
                 "tkan_alpha_ic": round(tkan_alpha_ic, 4),
                 "tkan_confidence_scale": round(tkan_confidence_scale, 4),
@@ -5866,16 +5896,58 @@ def run_mm_paper_queue_tick(
         if own_client and http_client is not None:
             http_client.close()
 
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    # Update rolling fill toxicity buckets by UTC trading session and volatility regime
+    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    hh_mm = dt_utc.hour * 60 + dt_utc.minute
+    if 13 * 60 + 30 <= hh_mm < 21 * 60:
+        session_bucket = "us_open"
+    elif 0 <= hh_mm < 8 * 60:
+        session_bucket = "asia"
+    else:
+        session_bucket = "off_hours"
+
+    tox_by_session = dict(prev_doc.get("toxicity_by_session") or {}) if isinstance(prev_doc.get("toxicity_by_session"), dict) else {}
+    tox_by_vol = dict(prev_doc.get("toxicity_by_vol_regime") or {}) if isinstance(prev_doc.get("toxicity_by_vol_regime"), dict) else {}
+
+    def _upd_tox_bucket(store: dict[str, Any], key: str, mk5: float, mk30: float, n_new: int) -> None:
+        if n_new <= 0:
+            return
+        cur = dict(store.get(key) or {}) if isinstance(store.get(key), dict) else {}
+        prev_n = int(cur.get("fills") or 0)
+        tot_n = prev_n + n_new
+        p5 = float(cur.get("vw_markout_5s_bps") or 0.0)
+        p30 = float(cur.get("vw_markout_30s_bps") or 0.0)
+        store[key] = {
+            "fills": tot_n,
+            "vw_markout_5s_bps": round(((p5 * prev_n) + (mk5 * n_new)) / max(tot_n, 1), 3),
+            "vw_markout_30s_bps": round(((p30 * prev_n) + (mk30 * n_new)) / max(tot_n, 1), 3),
+        }
+
+    for coin_k, d_fills, tick_mk5, tick_mk30 in tick_fill_samples:
+        if d_fills > 0:
+            _upd_tox_bucket(tox_by_session, session_bucket, tick_mk5, tick_mk30, d_fills)
+            c_cal = cal_map.get(coin_k) if isinstance(cal_map.get(coin_k), dict) else {}
+            sig_tau = float(c_cal.get("empirical_sigma_tau_bps") or params.default_sigma_bps)
+            vol_key = "high_vol" if sig_tau >= 20.0 else ("normal_vol" if sig_tau >= 8.0 else "low_vol")
+            _upd_tox_bucket(tox_by_vol, vol_key, tick_mk5, tick_mk30, d_fills)
+
     base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
     tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))
     eq_usd = round(base_cap + tot_pnl, 2)
     payload = {
         "mode": "paper_queue",
+        "build_sha": current_build_sha(),
+        "config_hash": compute_config_hash(params),
         "starting_capital_usd": base_cap,
         "equity_usd": eq_usd,
         "net_pnl_usd": round(tot_pnl, 4),
         "observed_at_ms": ts_ms,
         "observed_at_utc": obs_utc,
+        "tkan_weights_loaded": any(bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)),
+        "toxicity_by_session": tox_by_session,
+        "toxicity_by_vol_regime": tox_by_vol,
         "summaries": summaries,
     }
     tmp_s = summary_path.with_suffix(".tmp.json")
