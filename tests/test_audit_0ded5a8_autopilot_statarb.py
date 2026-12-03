@@ -1253,3 +1253,76 @@ def test_codex_p2_hlp_lockup_restarts_on_every_actual_deposit_and_subthreshold_d
     assert res_reb["state"]["sleeve_allocations_usd"]["hlp_savings_reserve"] > 49_600.0
     assert int(res_reb["state"]["hlp_last_deposit_ts_ms"]) == t_rebal
     assert res_reb["state"]["risk_telemetry"]["hlp_lockup_active"] is True
+
+
+def test_codex_p2_micro_alpha_settlement_hedge_leg_included_in_portfolio_netting(tmp_path: Path) -> None:
+    """Codex P2 #9: beta-hedged Micro-Alpha settlement positions must contribute opposite-signed hedge leg to netting."""
+    data_root = tmp_path / "paper"
+    # Micro-Alpha holds $2,000 SOL short hedged with $2,000 BTC long on $10,000 equity (-0.20 SOL, +0.20 BTC)
+    # Plus an intra-sleeve $500 BTC short in active positions -> net BTC = +0.15, intra-sleeve offset = 0.10 ($1,000 gross offset)
+    _write_json(
+        data_root / "hl_micro_alpha_paper" / "state.json",
+        {
+            "equity_usd": 10_000.0,
+            "positions": {
+                "BTC": {"coin": "BTC", "side": "short", "notional_usd": 500.0, "status": "open"},
+            },
+            "settlement_positions": {
+                "SOL": {
+                    "coin": "SOL",
+                    "side": "short",
+                    "notional_usd": 2_000.0,
+                    "beta_hedged": True,
+                    "hedge_coin": "BTC",
+                    "hedge_notional_usd": 2_000.0,
+                },
+                "DOGE": {
+                    "coin": "DOGE",
+                    "side": "long",
+                    "notional_usd": 1_000.0,
+                    "beta_hedged": False,
+                    "hedge_coin": "BTC",
+                    "hedge_notional_usd": 1_000.0,  # ignored when beta_hedged is False
+                },
+            },
+        },
+    )
+    # Opposing $2,000 BTC short in Spot+Perp (on $10,000 equity -> -0.20 BTC)
+    _write_json(
+        data_root / "hl_spot_perp_paper" / "state.json",
+        {
+            "equity_usd": 10_000.0,
+            "positions": {
+                "BTC": {"coin": "BTC", "direction": "forward", "perp_notional_usd": 2_000.0},
+            },
+        },
+    )
+
+    net_per_usd, intra_per_usd = pn.extract_sleeve_exposures_per_usd(data_root)
+    assert net_per_usd["micro_alpha_paper"]["SOL"] == pytest.approx(-0.20, abs=1e-6)
+    assert net_per_usd["micro_alpha_paper"]["DOGE"] == pytest.approx(0.10, abs=1e-6)
+    assert net_per_usd["micro_alpha_paper"]["BTC"] == pytest.approx(0.15, abs=1e-6)
+    assert intra_per_usd["micro_alpha_paper"]["BTC"] == pytest.approx(0.10, abs=1e-6)
+
+    # Cross-sleeve netting snapshot: Micro-Alpha net +$1,500 BTC offsets Spot+Perp -$2,000 BTC
+    snap = pn.build_autopilot_netting_snapshot(
+        data_root,
+        {"sleeve_allocations_usd": {"micro_alpha_paper": 10_000.0, "spot_perp_paper": 10_000.0}},
+        est_fee_bps=5.0,
+    )
+    by_coin = {r["coin"]: r for r in snap["per_coin"]}
+    assert by_coin["BTC"]["net_notional_usd"] == pytest.approx(-500.0, abs=0.05)
+    # Gross BTC = $2,000 (MA hedge) + $500 (MA pos) + $2,000 (SP) = $4,500; net = -$500 -> netted = $4,000
+    assert by_coin["BTC"]["netted_offset_usd"] == pytest.approx(4_000.0, abs=0.05)
+
+    # Rebalance flow netting: scaling both sleeves up by +$10k adds +$1,500 BTC (MA) vs -$2,000 BTC (SP) -> $3,000 flow offset
+    flow = pn.compute_rebalance_flow_netting(
+        data_root,
+        prev_alloc_usd={"micro_alpha_paper": 0.0, "spot_perp_paper": 0.0},
+        target_alloc_usd={"micro_alpha_paper": 10_000.0, "spot_perp_paper": 10_000.0},
+        est_fee_bps=5.0,
+    )
+    assert flow["netted_offset_usd"] == pytest.approx(3_000.0, abs=0.05)
+    assert flow["matched_one_way_notional_usd"] == pytest.approx(1_500.0, abs=0.05)
+    assert flow["estimated_fee_savings_usd"] == pytest.approx(1_500.0 * 5.0 / 1e4, abs=1e-4)
+

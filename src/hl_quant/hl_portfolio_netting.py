@@ -346,6 +346,12 @@ def extract_sleeve_exposures_per_usd(
                 sgn = -1.0 if side in {"short", "sell", "s"} else 1.0
                 ma_raw[cn] = ma_raw.get(cn, 0.0) + sgn * ntl
                 ma_gross[cn] = ma_gross.get(cn, 0.0) + ntl
+                if bool(p.get("beta_hedged", False)):
+                    h_cn = _canon_hl_coin(p.get("hedge_coin") or ("ETH" if cn == "BTC" else "BTC"))
+                    h_ntl = abs(_f(p.get("hedge_notional_usd"))) * inv_eq
+                    if h_cn and h_ntl > 1e-9:
+                        ma_raw[h_cn] = ma_raw.get(h_cn, 0.0) - sgn * h_ntl
+                        ma_gross[h_cn] = ma_gross.get(h_cn, 0.0) + h_ntl
         ma_intra = {c: g_val - abs(ma_raw.get(c, 0.0)) for c, g_val in ma_gross.items() if g_val - abs(ma_raw.get(c, 0.0)) > 1e-9}
         if ma_intra:
             intra_per_usd["micro_alpha_paper"] = ma_intra
