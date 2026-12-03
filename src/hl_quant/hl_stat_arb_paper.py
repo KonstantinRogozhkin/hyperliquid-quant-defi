@@ -25,7 +25,11 @@ from hl_quant.hl_autopilot import (
     apply_treasury_auto_sweep_to_state,
     compute_treasury_auto_sweep,
 )
-from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
+from hl_quant.hl_telemetry_diagnostics import (
+    finalize_closed_position_timeline,
+    record_gate_rejection,
+    update_position_excursion,
+)
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 3_600_000
@@ -1388,6 +1392,18 @@ def run_stat_arb_paper_tick(
                             "exit_limit_px_b": round(float(q_exit_b.limit_px), 6) if q_exit_b is not None else None,
                             "reason": exit_reason,
                         }
+                    )
+                    finalize_closed_position_timeline(
+                        state_dir,
+                        strategy_id="stat_arb_paper",
+                        pair=pair_id,
+                        pos=pos,
+                        ts_ms=ts_ms,
+                        exit_reason=exit_reason or "mean_reverted",
+                        spot_1h_apr=_opt_f(pos.get("live_funding_apr_pct")),
+                        cum_funding_usd=_f(pos.get("cum_funding_usd")),
+                        cum_fees_usd=tot_cost,
+                        net_pnl_usd=round(gross_pnl - tot_cost, 4),
                     )
                     del positions[pair_id]
                     closed_this_tick.add(pair_id)

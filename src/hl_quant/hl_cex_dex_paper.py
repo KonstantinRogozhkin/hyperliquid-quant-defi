@@ -33,7 +33,11 @@ from hl_quant.hl_payback import (
     compute_carry_net_roe_apr,
     resolve_live_reserve_benchmark_apr,
 )
-from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
+from hl_quant.hl_telemetry_diagnostics import (
+    finalize_closed_position_timeline,
+    record_gate_rejection,
+    update_position_excursion,
+)
 from hl_quant.persistence_clock import advance_streak, streak_count, update_streak_map
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
@@ -1006,6 +1010,19 @@ def run_cex_dex_paper_tick(
                     "reason": reason,
                 }
             )
+            finalize_closed_position_timeline(
+                state_dir,
+                strategy_id="cex_dex_paper",
+                pair=f"{close_coin}@{cv}" if cv else close_coin,
+                pos=c_pos,
+                ts_ms=ts_ms,
+                exit_reason=reason or "apr_decay",
+                spot_1h_apr=_f(c_pos.get("live_spread_apr_pct")),
+                ewma_24h_apr=_f(c_pos.get("ewma_spread_apr_pct")) if c_pos.get("ewma_spread_apr_pct") is not None else None,
+                cum_funding_usd=_f(c_pos.get("cum_funding_usd")),
+                cum_fees_usd=tot_cost,
+                net_pnl_usd=round(gross_cb - tot_cost, 4),
+            )
             del positions[close_coin]
             closed_this_tick.add(close_coin)
             return True
@@ -1353,21 +1370,19 @@ def run_cex_dex_paper_tick(
                             )
                             continue
                 eff_ewma_floor = cfg.entry_apr_pct * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
-                if cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{eff_ewma_floor:.1f}%", direction=cand_dir, short_hl=cand_short_hl)
-                    continue
                 req_streak = 1 if fast_track_ok else cfg.min_persistence_ticks
-                if streak_count(spread_streaks.get(s_key)) < req_streak:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail=f"streak={streak_count(spread_streaks.get(s_key))}<{req_streak}", direction=cand_dir, short_hl=cand_short_hl)
-                    continue
+                ewma_failed = bool(cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok)
+                persist_failed = streak_count(spread_streaks.get(s_key)) < req_streak
+                basis_prem_failed = False
+                hl_prem_bps = 0.0
                 if hl_cand_q is not None and hl_cand_q.oracle_px is not None and hl_cand_q.oracle_px > 0:
                     hl_prem_bps = (hl_cand_q.mark_px - hl_cand_q.oracle_px) / hl_cand_q.oracle_px * 1e4
                     if (cand_short_hl and hl_prem_bps < -cfg.premium_contradiction_bps) or (
                         (not cand_short_hl) and hl_prem_bps > cfg.premium_contradiction_bps
                     ):
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"prem={hl_prem_bps:.1f}bps", direction=cand_dir, short_hl=cand_short_hl)
-                        continue
-
+                        basis_prem_failed = True
+                defer_en = False
+                defer_en_rsn = ""
                 if cfg.enable_settlement_timing_overlay and hl_cand_q is not None:
                     defer_en, defer_en_rsn = evaluate_settlement_timing_overlay(
                         ts_ms,
@@ -1376,19 +1391,72 @@ def run_cex_dex_paper_tick(
                         short_hl=cand_short_hl,
                         high_funding_apr_threshold=cfg.settlement_overlay_min_apr_pct,
                     )
-                    if defer_en:
-                        record_gate_rejection(
-                            state,
-                            ts_ms=ts_ms,
-                            symbol=coin,
-                            venue=v,
-                            apr_pct=apr_cand,
-                            reason="timing_gate",
-                            detail=defer_en_rsn,
-                            direction=cand_dir,
-                            short_hl=cand_short_hl,
-                        )
-                        continue
+                pre_failed: list[str] = []
+                if ewma_failed:
+                    pre_failed.append("ewma_gate")
+                if persist_failed:
+                    pre_failed.append("persistence")
+                if basis_prem_failed:
+                    pre_failed.append("basis_gate")
+                if defer_en:
+                    pre_failed.append("timing_gate")
+
+                if ewma_failed:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="ewma_gate",
+                        detail=f"ewma={ewma_apr:.1f}%<{eff_ewma_floor:.1f}%",
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
+                        failed_gates=pre_failed,
+                    )
+                    continue
+                if persist_failed:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="persistence",
+                        detail=f"streak={streak_count(spread_streaks.get(s_key))}<{req_streak}",
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
+                        failed_gates=pre_failed,
+                    )
+                    continue
+                if basis_prem_failed:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="basis_gate",
+                        detail=f"prem={hl_prem_bps:.1f}bps",
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
+                        failed_gates=pre_failed,
+                    )
+                    continue
+                if defer_en:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="timing_gate",
+                        detail=defer_en_rsn,
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
+                        failed_gates=pre_failed,
+                    )
+                    continue
 
                 need_switch = len(positions) >= cfg.max_slots
                 try:

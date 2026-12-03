@@ -3126,6 +3126,334 @@ def _compute_row_idle_cash_and_capital_eff(
     return idle_drag, cap_eff
 
 
+def _compute_row_pnl_bridge(
+    data_root: Path,
+    rid: str,
+    row: dict[str, Any],
+    *,
+    tier0_apr: float,
+    parquet_cache: dict[Path, pd.DataFrame] | None = None,
+) -> dict[str, Any]:
+    """Compute Gross-to-Net P&L Waterfall Bridge & ``cost_to_gross_alpha_ratio`` for a leaderboard row."""
+    folder_map = {
+        "spot_perp": "hl_spot_perp_paper",
+        "cross_dex": "hl_cross_dex_paper",
+        "cex_dex_paper": "hl_cex_dex_paper",
+        "hip3_paper": "hl_hip3_paper",
+        "stat_arb_paper": "hl_stat_arb_paper",
+        "boros_paper": "hl_boros_paper",
+        "micro_alpha_paper": "hl_micro_alpha_paper",
+        "metamodel": "hl_metamodel",
+    }
+    gross_funding = 0.0
+    gross_basis_mtm = 0.0
+    idle_reserve_yield = 0.0
+    fees_abs = 0.0
+    slip_abs = 0.0
+    net_total_pnl = 0.0
+
+    if rid == "autopilot":
+        st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        sc = _f(st.get("starting_capital_usd"), 250_000.0)
+        gross_eq = _f(st.get("gross_equity_usd"), _f(st.get("equity_usd"), sc))
+        net_eq = _f(st.get("net_equity_usd"), gross_eq)
+        rebal_cost = abs(_f(st.get("cum_rebalance_cost_usd")))
+        mgmt_perf = abs(_f(st.get("cum_mgmt_fee_usd"))) + abs(_f(st.get("cum_perf_fee_usd"))) + abs(_f(st.get("accrued_perf_fee_usd")))
+        fees_abs = rebal_cost + mgmt_perf
+        idle_reserve_yield = max(0.0, _f(st.get("cum_tier0_lending_yield_usd"))) + max(0.0, _f(st.get("cum_hlp_savings_yield_usd")))
+        cta_pnl = _f((st.get("cta_state") or {}).get("cum_pnl_usd")) if isinstance(st.get("cta_state"), dict) else 0.0
+        gross_basis_mtm = cta_pnl
+        raw_gross_gain = (gross_eq - sc) + rebal_cost
+        gross_funding = raw_gross_gain - idle_reserve_yield - gross_basis_mtm
+        net_total_pnl = net_eq - sc
+    elif rid == "crisis_cta":
+        ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        cta_st = ap_st.get("cta_state") if isinstance(ap_st.get("cta_state"), dict) else {}
+        fees_abs = abs(_f(cta_st.get("cum_cost_usd")))
+        net_total_pnl = _f(cta_st.get("cum_pnl_usd"))
+        gross_basis_mtm = net_total_pnl + fees_abs
+    elif rid == "testnet_alo_live":
+        attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
+        gross_funding = _f(attr.get("funding_pnl_usd"))
+        gross_basis_mtm = _f(attr.get("realized_price_pnl_usd")) + _f(attr.get("unrealized_price_pnl_usd"))
+        fees_abs = abs(_f(attr.get("fees_usd")))
+        net_total_pnl = _f(attr.get("net_attributed_pnl_usd"), gross_funding + gross_basis_mtm - fees_abs)
+    elif rid == "mm_paper_queue":
+        mm_doc = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(data_root / "hl_mm_testnet" / "summary.json") or {}
+        summaries = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
+        for csum in summaries.values():
+            if not isinstance(csum, dict):
+                continue
+            gross_funding += _f(csum.get("cum_spread_capture_usd")) + _f(csum.get("cum_funding_usd"))
+            gross_basis_mtm += _f(csum.get("cum_adverse_selection_usd")) + _f(csum.get("cum_inventory_mtm_usd"))
+            fees_abs += abs(_f(csum.get("cum_maker_fees_usd")))
+            net_total_pnl += _f(csum.get("net_pnl_usd"))
+    elif rid in folder_map:
+        folder = folder_map[rid]
+        st = _read_json(data_root / folder / "state.json") or {}
+        eq = _f(st.get("equity_usd"), _f(row.get("equity_usd")))
+        sc = _f(st.get("starting_capital_usd"))
+        locked = max(0.0, _f(st.get("margin_locked_usd"), _f(st.get("collateral_used_usd"))))
+        cash_info = extract_sleeve_cash_and_sweep(st, eq=eq, locked=locked, tier0_apr=tier0_apr)
+
+        gross_funding = _f(st.get("cum_funding_usd"))
+        if rid == "micro_alpha_paper":
+            gross_funding += _f(st.get("cum_settlement_capture_usd"))
+            gross_basis_mtm = _f(st.get("cum_bounce_pnl_usd")) + _f(st.get("cum_hedge_pnl_usd"))
+        elif rid == "boros_paper":
+            gross_basis_mtm = _f(st.get("cum_mtm_usd"))
+        elif rid == "stat_arb_paper":
+            gross_basis_mtm = _f(st.get("cum_pair_pnl_usd"))
+        elif rid == "metamodel":
+            ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
+            if gross_funding == 0.0 and ticks_df is not None and not ticks_df.empty and "fund_pnl_usd" in ticks_df.columns:
+                gross_funding = float(pd.to_numeric(ticks_df["fund_pnl_usd"], errors="coerce").fillna(0.0).sum())
+            if sc > 0.0:
+                mm_costs = abs(_f(st.get("cum_costs_usd")))
+                if mm_costs == 0.0 and ticks_df is not None and not ticks_df.empty and "cost_pnl_usd" in ticks_df.columns:
+                    mm_costs = float(pd.to_numeric(ticks_df["cost_pnl_usd"], errors="coerce").fillna(0.0).abs().sum())
+                gross_basis_mtm = (eq - sc) + mm_costs - gross_funding
+        else:
+            gross_basis_mtm = _f(st.get("cum_basis_mtm_usd")) + _f(st.get("cum_pair_pnl_usd")) + _f(st.get("cum_mtm_usd"))
+
+        idle_reserve_yield = (
+            max(0.0, _f(st.get("cum_hlp_yield_usd")))
+            + max(0.0, _f(st.get("cum_collateral_yield_usd")))
+            + max(0.0, float(cash_info.get("reserve_yield_usd") or 0.0))
+        )
+
+        total_costs_abs = abs(_f(st.get("cum_costs_usd"), _f(st.get("cum_cost_usd")))) + abs(_f(st.get("cum_rebalance_cost_usd")))
+        if rid == "metamodel" and total_costs_abs == 0.0:
+            ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
+            if ticks_df is not None and not ticks_df.empty and "cost_pnl_usd" in ticks_df.columns:
+                total_costs_abs = float(pd.to_numeric(ticks_df["cost_pnl_usd"], errors="coerce").fillna(0.0).abs().sum())
+
+        explicit_fee = _f(st.get("cum_fee_usd"), _f(st.get("cum_fees_usd"), -1.0))
+        explicit_slip = _f(st.get("cum_slippage_usd"), -1.0)
+        if explicit_fee >= 0.0 or explicit_slip >= 0.0:
+            fees_abs = max(0.0, explicit_fee) if explicit_fee >= 0.0 else max(0.0, total_costs_abs - max(0.0, explicit_slip))
+            slip_abs = max(0.0, explicit_slip) if explicit_slip >= 0.0 else max(0.0, total_costs_abs - fees_abs)
+        else:
+            # Check trades.parquet for explicit fee_usd / slippage_usd breakdown
+            tr_df = _read_parquet_cached(data_root / folder / "trades.parquet", parquet_cache)
+            tr_fee_sum = 0.0
+            tr_slip_sum = 0.0
+            if tr_df is not None and not tr_df.empty:
+                if "fee_usd" in tr_df.columns:
+                    tr_fee_sum += float(pd.to_numeric(tr_df["fee_usd"], errors="coerce").fillna(0.0).abs().sum())
+                if "slippage_usd" in tr_df.columns:
+                    tr_slip_sum += float(pd.to_numeric(tr_df["slippage_usd"], errors="coerce").fillna(0.0).abs().sum())
+                if "exit_fee_usd" in tr_df.columns:
+                    tr_fee_sum += float(pd.to_numeric(tr_df["exit_fee_usd"], errors="coerce").fillna(0.0).abs().sum())
+                if "exit_slippage_usd" in tr_df.columns:
+                    tr_slip_sum += float(pd.to_numeric(tr_df["exit_slippage_usd"], errors="coerce").fillna(0.0).abs().sum())
+            if tr_slip_sum > 0.0:
+                if tr_fee_sum + tr_slip_sum > 0.0 and total_costs_abs > 0.0:
+                    scale_c = total_costs_abs / (tr_fee_sum + tr_slip_sum)
+                    fees_abs = tr_fee_sum * scale_c
+                    slip_abs = tr_slip_sum * scale_c
+                else:
+                    fees_abs = max(0.0, total_costs_abs - tr_slip_sum)
+                    slip_abs = min(total_costs_abs, tr_slip_sum) if total_costs_abs > 0.0 else tr_slip_sum
+            else:
+                fees_abs = total_costs_abs
+                slip_abs = 0.0
+
+        total_costs_eff = fees_abs + slip_abs
+        if sc > 0.0:
+            net_total_pnl = eq - sc
+        else:
+            net_total_pnl = (gross_funding + gross_basis_mtm + idle_reserve_yield) - total_costs_eff
+
+    total_gross_income = gross_funding + gross_basis_mtm + idle_reserve_yield
+    total_costs_eff = fees_abs + slip_abs
+    gross_alpha = gross_funding + gross_basis_mtm
+    if total_costs_eff <= 1e-9:
+        cost_ratio: float | None = 0.0
+    elif gross_alpha > 1e-4:
+        cost_ratio = round(total_costs_eff / gross_alpha, 2)
+    else:
+        cost_ratio = None
+
+    return {
+        "gross_funding_usd": round(gross_funding, 2),
+        "gross_basis_or_pair_mtm_usd": round(gross_basis_mtm, 2),
+        "idle_reserve_yield_usd": round(idle_reserve_yield, 2),
+        "total_gross_income_usd": round(total_gross_income, 2),
+        "entry_exit_fees_usd": _clean_zero(round(-fees_abs, 2)),
+        "slippage_impact_usd": _clean_zero(round(-slip_abs, 2)),
+        "total_execution_costs_usd": _clean_zero(round(-total_costs_eff, 2)),
+        "net_total_pnl_usd": round(net_total_pnl, 2),
+        "cost_to_gross_alpha_ratio": cost_ratio,
+    }
+
+
+def _compute_row_neutrality_audit(
+    data_root: Path,
+    rid: str,
+    row: dict[str, Any],
+    *,
+    btc_exposure: dict[str, Any] | None = None,
+    net_exposure_pct: float | None = None,
+    parquet_cache: dict[Path, pd.DataFrame] | None = None,
+) -> dict[str, Any]:
+    """Compute honest market-neutrality audit (hedged structure, 24h peak directional USD/NAV%, BTC beta)."""
+    folder_map = {
+        "spot_perp": "hl_spot_perp_paper",
+        "cross_dex": "hl_cross_dex_paper",
+        "cex_dex_paper": "hl_cex_dex_paper",
+        "hip3_paper": "hl_hip3_paper",
+        "stat_arb_paper": "hl_stat_arb_paper",
+        "boros_paper": "hl_boros_paper",
+        "micro_alpha_paper": "hl_micro_alpha_paper",
+        "metamodel": "hl_metamodel",
+        "autopilot": "hl_autopilot",
+    }
+    realized_beta: float | None = None
+    if isinstance(btc_exposure, dict) and btc_exposure.get("beta") is not None:
+        realized_beta = round(_f(btc_exposure.get("beta")), 4)
+
+    eq = max(_f(row.get("equity_usd")), 0.0)
+    is_hedged = rid not in {"crisis_cta", "mm_paper_queue"}
+    max_dir_usd = 0.0
+    max_dir_pct = 0.0
+
+    if rid == "micro_alpha_paper":
+        st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json") or {}
+        eq = max(eq, _f(st.get("equity_usd"), 25_000.0), 1.0)
+        if realized_beta is None and st.get("ex_ante_beta_btc") is not None:
+            realized_beta = round(_f(st.get("ex_ante_beta_btc")), 4)
+
+        # Open naked directional notional
+        open_unhedged_signed = 0.0
+        open_unhedged_gross = 0.0
+        any_unhedged = False
+        for p in (st.get("positions") or {}).values() if isinstance(st.get("positions"), dict) else ():
+            if isinstance(p, dict) and str(p.get("status") or "open").lower() != "resting_alo":
+                ntl = abs(_f(p.get("notional_usd")))
+                sgn = 1.0 if str(p.get("side") or "long").lower() == "long" else -1.0
+                open_unhedged_signed += sgn * ntl
+                open_unhedged_gross += ntl
+                if ntl > 0.0:
+                    any_unhedged = True
+        for sp_p in (st.get("settlement_positions") or {}).values() if isinstance(st.get("settlement_positions"), dict) else ():
+            if isinstance(sp_p, dict):
+                ntl = abs(_f(sp_p.get("notional_usd")))
+                sgn = 1.0 if str(sp_p.get("side") or "short").lower() == "long" else -1.0
+                if bool(sp_p.get("beta_hedged", False)):
+                    unh = abs(_f(sp_p.get("unhedged_beta_usd")))
+                    open_unhedged_signed += sgn * unh
+                    open_unhedged_gross += unh
+                else:
+                    open_unhedged_signed += sgn * ntl
+                    open_unhedged_gross += ntl
+                    if ntl > 0.0:
+                        any_unhedged = True
+
+        # Inspect 24h trades for unhedged naked directional legs (e.g. TRUMP / kPEPE)
+        tr_df = _read_parquet_cached(data_root / "hl_micro_alpha_paper" / "trades.parquet", parquet_cache)
+        peak_24h_unhedged = 0.0
+        if tr_df is not None and not tr_df.empty and "action" in tr_df.columns:
+            ts_col = next((c for c in ("ts_ms", "tick_ms") if c in tr_df.columns), None)
+            ts_series = pd.to_numeric(tr_df[ts_col], errors="coerce") if ts_col else pd.Series(dtype=float)
+            max_ts = int(ts_series.max()) if not ts_series.dropna().empty else 0
+            cutoff_24h = max(0, max_ts - 86_400_000) if max_ts > 0 else 0
+            by_tick_unhedged: dict[int, float] = {}
+            for rec in tr_df.to_dict(orient="records"):
+                act = str(rec.get("action") or "").upper()
+                if act not in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
+                    continue
+                t_ms = int(_f(rec.get("ts_ms") or rec.get("tick_ms")))
+                if cutoff_24h > 0 and t_ms > 0 and t_ms < cutoff_24h:
+                    continue
+                ntl = abs(_f(rec.get("notional_usd")))
+                if ntl <= 0.0:
+                    continue
+                is_b_hedged = bool(rec.get("beta_hedged", False))
+                if not is_b_hedged:
+                    any_unhedged = True
+                    bucket = t_ms // 60_000 if t_ms > 0 else 0
+                    by_tick_unhedged[bucket] = by_tick_unhedged.get(bucket, 0.0) + ntl
+                else:
+                    unh_b = abs(_f(rec.get("avg_unhedged_beta_usd"), _f(rec.get("unhedged_beta_usd"), 0.0)))
+                    if unh_b > 0.0:
+                        bucket = t_ms // 60_000 if t_ms > 0 else 0
+                        by_tick_unhedged[bucket] = by_tick_unhedged.get(bucket, 0.0) + unh_b
+            if by_tick_unhedged:
+                peak_24h_unhedged = max(by_tick_unhedged.values())
+
+        state_unhedged = max(0.0, _f(st.get("avg_unhedged_beta_usd")))
+        if state_unhedged > 0.0:
+            any_unhedged = True
+        max_dir_usd = max(abs(open_unhedged_signed), open_unhedged_gross, peak_24h_unhedged, state_unhedged)
+        max_dir_pct = (max_dir_usd / eq) * 100.0 if eq > 0.0 else 0.0
+        is_hedged = not any_unhedged
+    elif rid == "crisis_cta":
+        ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        cta_st = ap_st.get("cta_state") if isinstance(ap_st.get("cta_state"), dict) else {}
+        cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+        cta_alloc = max(eq, _f((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta")), 0.0)
+        net_w = abs(sum(_f(w) for w in cta_w.values()))
+        max_dir_usd = cta_alloc * net_w
+        max_dir_pct = net_w * 100.0
+        is_hedged = False
+    elif rid == "mm_paper_queue":
+        mm_doc = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(data_root / "hl_mm_testnet" / "summary.json") or {}
+        summaries = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
+        net_inv = abs(sum(_f(c.get("inventory_usd")) for c in summaries.values() if isinstance(c, dict)))
+        eq = max(eq, _f(mm_doc.get("equity_usd"), _f(mm_doc.get("starting_capital_usd"), 10_000.0)), 1.0)
+        max_dir_usd = net_inv
+        max_dir_pct = (net_inv / eq) * 100.0 if eq > 0.0 else 0.0
+        is_hedged = False
+    elif rid == "testnet_alo_live":
+        tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
+        eq = max(eq, _f(tn_risk.get("equity_usd")), 1.0)
+        from hl_quant.hl_diagnostics_doctor import extract_testnet_net_delta_pct
+
+        nd_p = extract_testnet_net_delta_pct(tn_risk)
+        if nd_p is not None:
+            max_dir_pct = abs(nd_p)
+        elif net_exposure_pct is not None:
+            max_dir_pct = abs(float(net_exposure_pct))
+        max_dir_usd = eq * (max_dir_pct / 100.0)
+    else:
+        folder = folder_map.get(rid)
+        st = (_read_json(data_root / folder / "state.json") if folder else None) or {}
+        rt = st.get("risk_telemetry") if isinstance(st.get("risk_telemetry"), dict) else {}
+        if realized_beta is None:
+            eb = st.get("ex_ante_beta_btc", rt.get("ex_ante_beta_btc"))
+            if eb is not None and math.isfinite(_f(eb, float("nan"))):
+                realized_beta = round(_f(eb), 4)
+        eq = max(eq, _f(st.get("equity_usd"), _f(st.get("gross_equity_usd"), 0.0)))
+        cur_pct = abs(float(net_exposure_pct)) if net_exposure_pct is not None else abs(
+            _f(st.get("net_delta_pct"), _f(rt.get("net_delta_pct"), _f(rt.get("net_directional_exposure_pct"), 0.0)))
+        )
+        peak_pct = cur_pct
+        if folder:
+            t_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
+            if t_df is not None and not t_df.empty:
+                nd_col = next((c for c in ("net_delta_pct", "net_exposure_pct", "net_directional_exposure_pct") if c in t_df.columns), None)
+                ts_col = next((c for c in ("tick_ms", "ts_ms") if c in t_df.columns), None)
+                if nd_col:
+                    sub = t_df
+                    if ts_col:
+                        ts_v = pd.to_numeric(t_df[ts_col], errors="coerce")
+                        if not ts_v.dropna().empty:
+                            sub = t_df[ts_v >= float(ts_v.max()) - 86_400_000.0]
+                    nd_vals = pd.to_numeric(sub[nd_col], errors="coerce").dropna().abs()
+                    if not nd_vals.empty:
+                        peak_pct = max(peak_pct, float(nd_vals.max()))
+        max_dir_pct = peak_pct
+        max_dir_usd = eq * (max_dir_pct / 100.0) if eq > 0.0 else 0.0
+
+    return {
+        "is_hedged_structure": bool(is_hedged),
+        "max_net_directional_usd_24h": round(max_dir_usd, 2),
+        "max_net_directional_pct_nav": round(max_dir_pct, 2),
+        "realized_beta_btc": realized_beta,
+    }
+
+
 def _compute_metrics_by_window(
     row: dict[str, Any],
     curve: dict[str, Any] | None,
@@ -3607,11 +3935,24 @@ def build_desk_analytics_payload(
             row["idle_cash_drag"] = idle_drag
         if cap_eff is not None:
             row["capital_efficiency"] = cap_eff
+        row["pnl_bridge"] = _compute_row_pnl_bridge(
+            data_root, rid, row, tier0_apr=tier0_apr, parquet_cache=parquet_cache
+        )
+        neutrality_audit = _compute_row_neutrality_audit(
+            data_root,
+            rid,
+            row,
+            btc_exposure=btc_exp_by_id.get(rid),
+            net_exposure_pct=net_exp_by_id.get(rid),
+            parquet_cache=parquet_cache,
+        )
+        row["neutrality_audit"] = neutrality_audit
         if rid == "micro_alpha_paper":
             ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json") or {}
             ma_sum = ma_st.get("summary") if isinstance(ma_st.get("summary"), dict) else {}
+            raw_unh = max(0.0, _f(ma_st.get("avg_unhedged_beta_usd"), _f(ma_sum.get("avg_unhedged_beta_usd"), 0.0)))
             row["avg_unhedged_beta_usd"] = round(
-                max(0.0, _f(ma_st.get("avg_unhedged_beta_usd"), _f(ma_sum.get("avg_unhedged_beta_usd"), 0.0))),
+                raw_unh if raw_unh > 0.0 else float(neutrality_audit["max_net_directional_usd_24h"]),
                 4,
             )
         if rid in ("spot_perp", "cross_dex", "hip3_paper"):
@@ -3645,6 +3986,17 @@ def build_desk_analytics_payload(
             row["mode"] = "paper"
             row["metrics_by_window"] = _compute_metrics_by_window(
                 row, curves.get("autopilot"), deploy_cutoff_ms, intraday=intraday_map.get("autopilot")
+            )
+            row["pnl_bridge"] = _compute_row_pnl_bridge(
+                data_root, "autopilot", row, tier0_apr=tier0_apr, parquet_cache=parquet_cache
+            )
+            row["neutrality_audit"] = _compute_row_neutrality_audit(
+                data_root,
+                "autopilot",
+                row,
+                btc_exposure=btc_exp_by_id.get("autopilot"),
+                net_exposure_pct=net_exp_by_id.get("autopilot"),
+                parquet_cache=parquet_cache,
             )
             strategy_readiness.insert(
                 0,

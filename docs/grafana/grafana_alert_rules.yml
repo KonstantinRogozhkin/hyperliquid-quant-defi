@@ -288,6 +288,26 @@ groups:
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [5.0] } }], refId: C }
 
+      - uid: hl-crit-anomaly-invariants-failed
+        title: "CRITICAL: Quantitative System Invariant(s) Failed (INV-01..INV-12)"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "One or more critical quantitative invariants failed; inspect /api/v1/diagnostics/doctor and /api/v1/overview"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'hl_anomaly_invariants_failed_total{severity="critical"}', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
   - orgId: 1
     name: hl-quant-warning
     folder: Hyperliquid Quant DeFi
@@ -732,3 +752,23 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lte, params: [0] } }], refId: C }
+
+      - uid: hl-warn-worker-phase-lag
+        title: "WARNING: Worker Job Domain Cron Phase Lag > 120s"
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "A scheduled worker job ran >120s outside its target market cron window; inspect /api/v1/scheduler/status"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "max(hl_worker_job_phase_lag_seconds)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [120] } }], refId: C }

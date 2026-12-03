@@ -432,18 +432,19 @@ def _resolve_live_floating_apr(mkt: dict[str, Any], *, is_spread_mkt: bool) -> f
     return floating_apr
 
 
-def _evaluate_candidate_with_reason(
+def _evaluate_candidate_full(
     mkt: dict[str, Any],
     cfg: BorosPaperConfig,
     *,
     ewma_floating_apr_pct: float | None = None,
     tier0_apr_pct: float = 10.42,
-) -> tuple[dict[str, Any] | None, str | None, str]:
+) -> tuple[dict[str, Any] | None, str | None, str, list[str]]:
+    """Evaluate all entry gates without early return once quotes exist so co-failing masks are preserved."""
     if not bool(mkt.get("is_actionable", True)):
-        return None, "illiquid_or_inactive", "is_actionable=False"
+        return None, "illiquid_or_inactive", "is_actionable=False", ["illiquid_or_inactive"]
     days = _f(mkt.get("days_to_maturity"), 0.0)
     if days < cfg.min_days_to_maturity:
-        return None, "ttm_below_min_days", f"days={days:.2f}<{cfg.min_days_to_maturity:.2f}"
+        return None, "ttm_below_min_days", f"days={days:.2f}<{cfg.min_days_to_maturity:.2f}", ["ttm_below_min_days"]
     hours_to_maturity = days * 24.0
 
     hurdle = compute_boros_ttm_lock_hurdle_apr(
@@ -457,10 +458,10 @@ def _evaluate_candidate_with_reason(
     ref_source = str(mkt.get("floating_reference_source") or "boros_api")
     floating_apr = _resolve_live_floating_apr(mkt, is_spread_mkt=is_spread_mkt)
     if floating_apr is None:
-        return None, "missing_floating_rate", "floating_apr=None"
+        return None, "missing_floating_rate", "floating_apr=None", ["missing_floating_rate"]
 
     if cfg.use_term_ewma_exit_reference and ewma_floating_apr_pct is None and not cfg.allow_spot_fallback_when_ewma_cold:
-        return None, "ewma_warmup_pending", "ewma_floating_apr_pct=None"
+        return None, "ewma_warmup_pending", "ewma_floating_apr_pct=None", ["ewma_warmup_pending"]
 
     ref_float = (
         ewma_floating_apr_pct
@@ -489,7 +490,7 @@ def _evaluate_candidate_with_reason(
 
     eff_hurdle = max(hurdle, cfg.min_entry_edge_apr_pct)
     if best_side is None or best_edge <= 0.0:
-        return None, "ewma_edge_below_hurdle", f"edge={best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%"
+        return None, "ewma_edge_below_hurdle", f"edge={best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%", ["ewma_edge_below_hurdle"]
 
     rt_cost_bps = max(0.0, float(cfg.perp_round_trip_cost_bps)) + max(0.0, float(cfg.boros_fee_bps))
     rt_cost_frac = rt_cost_bps / 1e4
@@ -497,49 +498,50 @@ def _evaluate_candidate_with_reason(
     min_payback_hours = (rt_cost_frac / expected_net_spread_apr_frac) * HOURS_PER_YEAR if expected_net_spread_apr_frac > 1e-9 else math.inf
     breakeven_days = min_payback_hours / 24.0
     gross_locked_roe_apr_pct = best_edge / max(float(cfg.collateral_margin_ratio), 1e-6)
-
-    # Strict TTM Payback Gate:
-    # expected_net_spread_apr_frac * (hours_to_maturity / 8760) >= (1 / max_payback_ttm_share) * rt_cost_frac
-    # For max_payback_ttm_share=0.40: >= 2.5 * rt_cost_frac <=> min_payback_hours <= 0.40 * hours_to_maturity.
-    if cfg.max_payback_ttm_share > 0.0:
-        req_mult = 1.0 / float(cfg.max_payback_ttm_share)
-        term_expected_carry_frac = expected_net_spread_apr_frac * (hours_to_maturity / HOURS_PER_YEAR)
-        if term_expected_carry_frac + 1e-12 < req_mult * rt_cost_frac or min_payback_hours > float(cfg.max_payback_ttm_share) * hours_to_maturity + 1e-6:
-            return (
-                None,
-                "ttm_payback_exceeds_maturity",
-                f"payback={min_payback_hours:.1f}h>{cfg.max_payback_ttm_share * hours_to_maturity:.1f}h(ttm={hours_to_maturity:.1f}h)",
-            )
-
-    if cfg.min_locked_roe_excess_over_tier0_pct > 0.0:
-        roe_hurdle_apr = float(tier0_apr_pct) + float(cfg.min_locked_roe_excess_over_tier0_pct)
-        if gross_locked_roe_apr_pct + 1e-9 < roe_hurdle_apr:
-            return (
-                None,
-                "locked_roe_below_tier0_hurdle",
-                f"roe={gross_locked_roe_apr_pct:.2f}%<tier0+{cfg.min_locked_roe_excess_over_tier0_pct:.1f}%({roe_hurdle_apr:.2f}%)",
-            )
-
-    if best_edge < eff_hurdle:
-        return None, "ewma_edge_below_hurdle", f"edge={best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%"
-
-    if cfg.min_abs_fixed_apr_pct > 0.0 and abs(float(entry_fixed_apr)) < cfg.min_abs_fixed_apr_pct:
-        return None, "fixed_apr_below_min", f"|fixed|={abs(float(entry_fixed_apr)):.2f}%<{cfg.min_abs_fixed_apr_pct:.2f}%"
-
     spread_abs = (
         abs(float(entry_fixed_apr) - ref_float)
         if cfg.use_term_ewma_exit_reference
         else min(abs(float(entry_fixed_apr) - floating_apr), abs(float(entry_fixed_apr) - ref_float))
     )
-    if cfg.min_spread_apr_pct > 0.0 and spread_abs < cfg.min_spread_apr_pct:
-        return None, "spread_below_min", f"spread={spread_abs:.2f}%<{cfg.min_spread_apr_pct:.2f}%"
 
+    # Evaluate all post-quote gates without early return to preserve exact first-hit AND full co-failure mask.
+    failures: list[tuple[str, str]] = []
+    if cfg.max_payback_ttm_share > 0.0:
+        req_mult = 1.0 / float(cfg.max_payback_ttm_share)
+        term_expected_carry_frac = expected_net_spread_apr_frac * (hours_to_maturity / HOURS_PER_YEAR)
+        if term_expected_carry_frac + 1e-12 < req_mult * rt_cost_frac or min_payback_hours > float(cfg.max_payback_ttm_share) * hours_to_maturity + 1e-6:
+            failures.append(
+                (
+                    "ttm_payback_exceeds_maturity",
+                    f"payback={min_payback_hours:.1f}h>{cfg.max_payback_ttm_share * hours_to_maturity:.1f}h(ttm={hours_to_maturity:.1f}h)",
+                )
+            )
+    if cfg.min_locked_roe_excess_over_tier0_pct > 0.0:
+        roe_hurdle_apr = float(tier0_apr_pct) + float(cfg.min_locked_roe_excess_over_tier0_pct)
+        if gross_locked_roe_apr_pct + 1e-9 < roe_hurdle_apr:
+            failures.append(
+                (
+                    "locked_roe_below_tier0_hurdle",
+                    f"roe={gross_locked_roe_apr_pct:.2f}%<tier0+{cfg.min_locked_roe_excess_over_tier0_pct:.1f}%({roe_hurdle_apr:.2f}%)",
+                )
+            )
+    if best_edge < eff_hurdle:
+        failures.append(("ewma_edge_below_hurdle", f"edge={best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%"))
+    if cfg.min_abs_fixed_apr_pct > 0.0 and abs(float(entry_fixed_apr)) < cfg.min_abs_fixed_apr_pct:
+        failures.append(("fixed_apr_below_min", f"|fixed|={abs(float(entry_fixed_apr)):.2f}%<{cfg.min_abs_fixed_apr_pct:.2f}%"))
+    if cfg.min_spread_apr_pct > 0.0 and spread_abs < cfg.min_spread_apr_pct:
+        failures.append(("spread_below_min", f"spread={spread_abs:.2f}%<{cfg.min_spread_apr_pct:.2f}%"))
     if cfg.max_breakeven_ttm_ratio > 0.0 and breakeven_days > cfg.max_breakeven_ttm_ratio * days:
-        return (
-            None,
-            "ttm_payback_exceeds_maturity",
-            f"breakeven={breakeven_days:.2f}d>{cfg.max_breakeven_ttm_ratio * days:.2f}d",
+        failures.append(
+            (
+                "ttm_payback_exceeds_maturity",
+                f"breakeven={breakeven_days:.2f}d>{cfg.max_breakeven_ttm_ratio * days:.2f}d",
+            )
         )
+
+    if failures:
+        first_r, first_d = failures[0]
+        return None, first_r, first_d, [r for r, _ in failures]
 
     return (
         {
@@ -566,7 +568,24 @@ def _evaluate_candidate_with_reason(
         },
         None,
         "",
+        [],
     )
+
+
+def _evaluate_candidate_with_reason(
+    mkt: dict[str, Any],
+    cfg: BorosPaperConfig,
+    *,
+    ewma_floating_apr_pct: float | None = None,
+    tier0_apr_pct: float = 10.42,
+) -> tuple[dict[str, Any] | None, str | None, str]:
+    cand, rsn, det, _ = _evaluate_candidate_full(
+        mkt,
+        cfg,
+        ewma_floating_apr_pct=ewma_floating_apr_pct,
+        tier0_apr_pct=tier0_apr_pct,
+    )
+    return cand, rsn, det
 
 
 def _evaluate_candidate(
@@ -988,6 +1007,36 @@ def run_boros_paper_tick(
                     - exit_cost
                 )
                 state["closed_trades_count"] = _int_safe(state.get("closed_trades_count"), 0) + 1
+                from hl_quant.hl_telemetry_diagnostics import (
+                    append_trade_timeline_snapshot,
+                    make_trade_id,
+                    persist_closed_trade_timeline,
+                )
+
+                b_trade_id = make_trade_id(
+                    "boros_paper",
+                    str(pos.get("symbol") or mid),
+                    _int_safe(pos.get("opened_ms"), 0) or None,
+                    fallback_ts_ms=ts_ms,
+                )
+                append_trade_timeline_snapshot(
+                    pos,
+                    ts_ms=ts_ms,
+                    spot_1h_apr=_opt_f(pos.get("last_floating_apr_pct")),
+                    ewma_24h_apr=_opt_f(pos.get("ewma_floating_apr_pct")),
+                    fixed_yu_apr=entry_fixed,
+                    cum_funding_usd=_f(pos.get("cum_funding_usd")),
+                    cum_fees_usd=_f(pos.get("cum_cost_usd")) + exit_cost,
+                    net_pnl_usd=final_net,
+                    event=f"exit:{reason}",
+                )
+                persist_closed_trade_timeline(
+                    state_dir,
+                    trade_id=b_trade_id,
+                    strategy_id="boros_paper",
+                    pair=str(pos.get("symbol") or mid),
+                    snapshots=list(pos.get("timeline_snapshots") or []),
+                )
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
@@ -1033,7 +1082,7 @@ def run_boros_paper_tick(
                     else None
                 )
             )
-            cand, rej_reason, rej_detail = _evaluate_candidate_with_reason(
+            cand, rej_reason, rej_detail, failed_gates = _evaluate_candidate_full(
                 mkt,
                 cfg,
                 ewma_floating_apr_pct=ew_val_c,
@@ -1051,6 +1100,7 @@ def run_boros_paper_tick(
                     apr_pct=_opt_f(mkt.get("mark_apr_pct")),
                     reason=rej_reason,
                     detail=rej_detail,
+                    failed_gates=failed_gates,
                 )
         cands.sort(key=lambda c: -c["edge_apr_pct"])
 
@@ -1134,6 +1184,13 @@ def run_boros_paper_tick(
                 "missing_ticks": 0,
                 "is_spread_market": bool(cand.get("is_spread_market", False)),
                 "floating_reference_source": str(cand.get("floating_reference_source") or "boros_api"),
+                "signal_source": "ewma_72h_floating" if cfg.use_term_ewma_exit_reference else "spot_1h_funding",
+                "spot_apr_at_entry": round(cand["floating_apr_pct"], 2),
+                "ewma_24h_apr_at_entry": round(cand.get("ewma_floating_apr_pct", cand["floating_apr_pct"]), 2),
+                "capital_lock_multiplier": round(float(cfg.collateral_margin_ratio), 4),
+                "locked_roe_at_entry_pct": round(cand["gross_locked_roe_apr_pct"], 2),
+                "benchmark_tier0_apr_at_entry": round(float(tier0_hurdle_apr_pct), 2),
+                "hours_to_maturity_at_entry": round(cand["hours_to_maturity"], 2),
             }
             opened_count += 1
             if sym_u:
@@ -1149,8 +1206,15 @@ def run_boros_paper_tick(
                     "entry_fixed_apr_pct": cand["entry_fixed_apr_pct"],
                     "exit_mark_apr_pct": cand["mark_apr_pct"],
                     "days_to_maturity": cand["days_to_maturity"],
+                    "hours_to_maturity_at_entry": round(cand["hours_to_maturity"], 2),
                     "min_payback_hours_at_entry": cand["min_payback_hours_at_entry"],
                     "gross_locked_roe_apr_pct": cand["gross_locked_roe_apr_pct"],
+                    "locked_roe_at_entry_pct": round(cand["gross_locked_roe_apr_pct"], 2),
+                    "capital_lock_multiplier": round(float(cfg.collateral_margin_ratio), 4),
+                    "benchmark_tier0_apr_at_entry": round(float(tier0_hurdle_apr_pct), 2),
+                    "signal_source": "ewma_72h_floating" if cfg.use_term_ewma_exit_reference else "spot_1h_funding",
+                    "spot_apr_at_entry": round(cand["floating_apr_pct"], 2),
+                    "ewma_24h_apr_at_entry": round(cand.get("ewma_floating_apr_pct", cand["floating_apr_pct"]), 2),
                     "cost_usd": round(entry_cost, 4),
                     "hours_held": 0.0,
                     "final_net_pnl_usd": round(init_mtm - entry_cost, 4),

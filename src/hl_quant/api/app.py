@@ -30,6 +30,12 @@ from hl_quant.api.schemas import (
     DoctorDiagnosticsResponse,
     MmDiagnosticsResponse,
     ReconciliationBridgeResponse,
+    TradeTimelineResponse,
+)
+from hl_quant.diagnostics.doctor import (
+    build_mm_feature_health,
+    build_testnet_alo_diagnostics,
+    compute_job_phase_sla,
 )
 from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload, is_dry_run_audit_rec
 from hl_quant.hl_diagnostics_doctor import (
@@ -46,6 +52,7 @@ from hl_quant.hl_telemetry_diagnostics import (
     build_gates_diagnostics_payload,
     build_metrics_diagnostics_bundle,
     build_risk_stress_payload,
+    build_trade_timeline_payload,
     build_trades_payload,
 )
 from hl_quant.live_desk import (
@@ -233,6 +240,13 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_funding_settlement_study_52d/last_attempt.json",
     "hl_spot_perp_arb/snapshot.json",
     "hl_testnet_drawdown.json",
+    "hl_spot_perp_paper/trade_timelines.json",
+    "hl_cross_dex_paper/trade_timelines.json",
+    "hl_cex_dex_paper/trade_timelines.json",
+    "hl_hip3_paper/trade_timelines.json",
+    "hl_stat_arb_paper/trade_timelines.json",
+    "hl_boros_paper/trade_timelines.json",
+    "hl_micro_alpha_paper/trade_timelines.json",
     "hl_boros_paper/ticks.parquet",
     "hl_boros_paper/trades.parquet",
     "hl_micro_alpha_paper/ticks.parquet",
@@ -616,6 +630,61 @@ def create_app(
             payload["yield_stack"] = _read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if payload.get("hlp_hedge") is None:
             payload["hlp_hedge"] = _read_json(resolved_data_root / "hl_hlp_hedge" / "snapshot.json")
+
+        # Enrich mm_session & mm_paper_queue with top-level feature_health (silent ML / fee-tier breakdown)
+        mm_cal_path = resolved_data_root / "hl_mm_calibration" / "calibration.json"
+        mm_cal_doc = payload.get("mm_calibration") if isinstance(payload.get("mm_calibration"), dict) else _read_json(mm_cal_path)
+        mm_cal_mtime_ms: int | None = None
+        if mm_cal_path.is_file():
+            try:
+                mm_cal_mtime_ms = int(mm_cal_path.stat().st_mtime * 1000.0)
+            except OSError:
+                mm_cal_mtime_ms = None
+        if isinstance(payload.get("mm_session"), dict):
+            mm_fh = build_mm_feature_health(
+                payload["mm_session"],
+                calibration=mm_cal_doc,
+                calibration_mtime_ms=mm_cal_mtime_ms,
+            )
+            payload["mm_session"] = {**payload["mm_session"], "feature_health": mm_fh}
+        if isinstance(payload.get("mm_paper_queue"), dict):
+            mm_pq_fh = build_mm_feature_health(
+                payload["mm_paper_queue"],
+                calibration=mm_cal_doc,
+                calibration_mtime_ms=mm_cal_mtime_ms,
+            )
+            payload["mm_paper_queue"] = {**payload["mm_paper_queue"], "feature_health": mm_pq_fh}
+
+        # Enrich testnet_alo_live & attribution with execution_blockers / concentration_risk diagnostics
+        tn_diag_bundle = build_testnet_alo_diagnostics(resolved_data_root, overview=payload)
+        tn_diag_public = {
+            "idle_reason": tn_diag_bundle.get("idle_reason"),
+            "perps_available_margin_usd": tn_diag_bundle.get("perps_available_margin_usd"),
+            "spot_usdc_trapped_usd": tn_diag_bundle.get("spot_usdc_trapped_usd"),
+            "worst_contributor_coin": tn_diag_bundle.get("worst_contributor_coin"),
+            "worst_contributor_share_of_loss_pct": tn_diag_bundle.get("worst_contributor_share_of_loss_pct"),
+            "illiquid_fills_gt_100bps_drift_count": tn_diag_bundle.get("illiquid_fills_gt_100bps_drift_count"),
+        }
+        attr_doc = payload.get("attribution") if isinstance(payload.get("attribution"), dict) else None
+        tn_risk_doc = payload.get("testnet_risk") if isinstance(payload.get("testnet_risk"), dict) else None
+        if attr_doc is not None or tn_risk_doc is not None or tn_diag_bundle.get("testnet_execution_enabled"):
+            payload["testnet_alo_live"] = {
+                "enabled": bool(tn_diag_bundle.get("testnet_execution_enabled")),
+                "equity_usd": (tn_risk_doc or {}).get("equity_usd") if (tn_risk_doc or {}).get("equity_usd") is not None else (attr_doc or {}).get("equity_usd"),
+                "perps_equity_usd": tn_diag_bundle.get("perps_equity_usd"),
+                "spot_usdc_usd": (tn_risk_doc or {}).get("available_spot_usdc_usd")
+                if (tn_risk_doc or {}).get("available_spot_usdc_usd") is not None
+                else (attr_doc or {}).get("spot_usdc_usd"),
+                "total_fills": (attr_doc or {}).get("total_fills", 0),
+                "net_pnl_usd": (attr_doc or {}).get("net_attributed_pnl_usd"),
+                "orders_24h": tn_diag_bundle.get("orders_24h", 0),
+                "execution_blockers": tn_diag_bundle.get("execution_blockers") or [],
+                "concentration_risk": tn_diag_bundle.get("concentration_risk") or {},
+                "diagnostics": tn_diag_public,
+            }
+            if attr_doc is not None:
+                payload["attribution"] = {**attr_doc, "diagnostics": tn_diag_public}
+
         payload["payback"] = build_payback_payload(resolved_data_root, overview=payload)
         return payload
 
@@ -750,20 +819,23 @@ def create_app(
                 resolved_data_root,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
+                overview=full,
             ),
         )
         health_flags = {
             "overall_status": (doc_flags or {}).get("overall_status", "OK"),
             "summary": (doc_flags or {}).get("summary", {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}),
+            "invariants_summary": (doc_flags or {}).get("invariants_summary") or {},
             "active_alerts": [
                 {"check_id": c["check_id"], "status": c["status"], "summary": c["summary"]}
                 for c in ((doc_flags or {}).get("checks") or [])
                 if isinstance(c, dict) and c.get("status") != "OK"
             ],
         }
+        active_anomalies = list((doc_flags or {}).get("active_anomalies") or [])
         inc_raw = str(include or "").strip().lower()
         if not inc_raw or inc_raw == "all":
-            return {**full, "system_health_flags": health_flags}
+            return {**full, "system_health_flags": health_flags, "active_anomalies": active_anomalies}
         requested = {part.strip() for part in inc_raw.split(",") if part.strip()}
         filtered: dict[str, Any] = {
             "build_info": full.get("build_info"),
@@ -786,7 +858,8 @@ def create_app(
                 if k in full:
                     filtered[k] = full[k]
         if "anomalies" in requested:
-            for k in ("circuit_breaker", "reconciliation", "testnet_risk"):
+            filtered["active_anomalies"] = active_anomalies
+            for k in ("circuit_breaker", "reconciliation", "testnet_risk", "testnet_alo_live"):
                 if k in full:
                     filtered[k] = full[k]
         if "scheduler" in requested:
@@ -930,23 +1003,62 @@ def create_app(
     @app.get("/api/v1/attribution")
     def attribution(response: Response) -> dict[str, Any]:
         _no_store(response)
-        return _cached_subroute(
-            "attribution",
-            lambda: {
-                "attribution": _read_json(resolved_data_root / "hl_testnet_attribution" / "attribution.json"),
+
+        def _build_attr() -> dict[str, Any]:
+            attr_doc = _read_json(resolved_data_root / "hl_testnet_attribution" / "attribution.json")
+            tn_risk = _read_json(resolved_data_root / "hl_testnet_risk" / "latest.json")
+            mm_sess = _read_json(resolved_data_root / "hl_mm_testnet" / "summary.json") or _read_json(
+                resolved_data_root / "hl_mm_paper_queue" / "summary.json"
+            )
+            cal_path = resolved_data_root / "hl_mm_calibration" / "calibration.json"
+            mm_cal = _read_json(cal_path)
+            cal_mtime_ms: int | None = None
+            if cal_path.is_file():
+                try:
+                    cal_mtime_ms = int(cal_path.stat().st_mtime * 1000.0)
+                except OSError:
+                    cal_mtime_ms = None
+            if isinstance(mm_sess, dict):
+                mm_sess = {
+                    **mm_sess,
+                    "feature_health": build_mm_feature_health(
+                        mm_sess,
+                        calibration=mm_cal,
+                        calibration_mtime_ms=cal_mtime_ms,
+                    ),
+                }
+            tn_diag = build_testnet_alo_diagnostics(
+                resolved_data_root,
+                overview={"attribution": attr_doc, "testnet_risk": tn_risk},
+            )
+            if isinstance(attr_doc, dict):
+                attr_doc = {
+                    **attr_doc,
+                    "diagnostics": {
+                        "idle_reason": tn_diag.get("idle_reason"),
+                        "perps_available_margin_usd": tn_diag.get("perps_available_margin_usd"),
+                        "spot_usdc_trapped_usd": tn_diag.get("spot_usdc_trapped_usd"),
+                        "worst_contributor_coin": tn_diag.get("worst_contributor_coin"),
+                        "worst_contributor_share_of_loss_pct": tn_diag.get("worst_contributor_share_of_loss_pct"),
+                        "illiquid_fills_gt_100bps_drift_count": tn_diag.get("illiquid_fills_gt_100bps_drift_count"),
+                    },
+                }
+            return {
+                "attribution": attr_doc,
                 "testnet_audit_recent": _read_testnet_audit_tail(resolved_data_root, limit=15),
-                "testnet_risk": _read_json(resolved_data_root / "hl_testnet_risk" / "latest.json"),
-                "mm_session": _read_json(resolved_data_root / "hl_mm_testnet" / "summary.json")
-                or _read_json(resolved_data_root / "hl_mm_paper_queue" / "summary.json"),
-                "mm_calibration": _read_json(resolved_data_root / "hl_mm_calibration" / "calibration.json"),
-            },
-        )
+                "testnet_risk": tn_risk,
+                "mm_session": mm_sess,
+                "mm_calibration": mm_cal,
+            }
+
+        return _cached_subroute("attribution", _build_attr)
 
     @app.get("/api/v1/scheduler/status")
     def scheduler_status(response: Response) -> dict[str, Any]:
         _no_store(response)
 
         def _build_sched() -> dict[str, Any]:
+            freshness = collect_artifact_freshness(resolved_data_root)
             ws = _read_json(resolved_data_root / "hl_worker_status.json")
             if isinstance(ws, dict) and isinstance(ws.get("jobs"), list):
                 ws = dict(ws)
@@ -954,11 +1066,13 @@ def create_app(
                 for job in ws["jobs"]:
                     if isinstance(job, dict):
                         j_name = str(job.get("name") or "")
+                        phase_sla = compute_job_phase_sla(job, freshness=freshness)
                         enriched_jobs.append(
                             {
                                 **job,
                                 "strategy_id": canonical_strategy_id(j_name),
                                 "mode": strategy_mode(j_name),
+                                **phase_sla,
                             }
                         )
                     else:
@@ -967,10 +1081,24 @@ def create_app(
             return {
                 "build_info": dict(build_payload),
                 "worker_status": ws,
-                "artifact_freshness": collect_artifact_freshness(resolved_data_root),
+                "artifact_freshness": freshness,
             }
 
         return _cached_subroute("scheduler_status", _build_sched)
+
+    @app.get("/api/v1/trades/{trade_id:path}/timeline", response_model=TradeTimelineResponse)
+    def trade_timeline(trade_id: str, response: Response) -> dict[str, Any]:
+        _no_store(response)
+        tid = str(trade_id or "").strip()
+        if not tid or len(tid) > 200 or ".." in tid:
+            raise HTTPException(status_code=400, detail="Invalid trade_id")
+        payload = _cached_subroute(
+            f"trade_timeline:{tid}",
+            lambda: build_trade_timeline_payload(resolved_data_root, tid),
+        )
+        if payload is None:
+            raise HTTPException(status_code=404, detail=f"Trade timeline not found: {tid}")
+        return payload
 
     @app.get("/api/v1/trades")
     def trades_journal(
@@ -1059,6 +1187,7 @@ def create_app(
         e_clean = (epoch_id or "").strip()[:64] or None
 
         def _build() -> dict[str, Any]:
+            ov = _build_overview_payload(sanitized=True)
             an = _build_analytics_cached(sanitized=True)
             return build_doctor_diagnostics_payload(
                 resolved_data_root,
@@ -1066,6 +1195,7 @@ def create_app(
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
                 epoch_id=e_clean,
+                overview=ov,
                 analytics=an,
             )
 

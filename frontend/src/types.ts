@@ -89,12 +89,21 @@ export interface ArtifactFreshness {
 
 export interface WorkerJobStatus {
   name: string;
+  job_id?: string;
+  strategy_id?: string;
+  mode?: string;
   description: string;
   cron_expr: string;
   readonly: boolean;
   enabled: boolean;
   status_reason: string;
   state: string;
+  process_status?: string;
+  domain_sla_status?: "ok" | "violated" | "idle" | "disabled" | string;
+  expected_cron_window?: string;
+  last_run_utc?: string | null;
+  phase_lag_sec?: number | null;
+  noop_consecutive_runs?: number;
   last_started_at_utc: string | null;
   last_finished_at_utc: string | null;
   last_exit_code: number | null;
@@ -532,6 +541,10 @@ export interface OverviewPayload {
     vaults?: Array<Record<string, unknown>>;
   } | null;
   mm_calibration?: Record<string, CoinCalibration> | null;
+  mm_session?: (Record<string, unknown> & { feature_health?: MmFeatureHealth }) | null;
+  mm_paper_queue?: (Record<string, unknown> & { feature_health?: MmFeatureHealth }) | null;
+  testnet_alo_live?: TestnetAloLiveSummary | null;
+  active_anomalies?: ActiveAnomaly[];
   spot_perp_paper?: SpotPerpPaperState | null;
   spot_perp_scan?: SpotPerpScanSnapshot | null;
   autopilot?: AutopilotState | null;
@@ -921,6 +934,8 @@ export interface LeaderboardRow {
   monthly_net: MonthlyReturnRow[];
   readiness?: StrategyReadinessSummary;
   capacity?: StrategyCapacitySummary;
+  pnl_bridge?: PnlBridge | null;
+  neutrality_audit?: NeutralityAudit | null;
 }
 
 export type AnalyticsLeaderboardRow = LeaderboardRow;
@@ -1275,6 +1290,146 @@ export interface DoctorCheckItem {
   evidence: Record<string, unknown>;
 }
 
+export interface ActiveAnomaly {
+  code: string;
+  severity: "critical" | "warning" | string;
+  component: string;
+  message: string;
+  metric_value?: number | string | null;
+  threshold?: number | string | null;
+  uncalibrated_active?: string[];
+  calibrated_but_halted?: string[];
+}
+
+export interface MmFeeTierBreakdownRow {
+  fills: number;
+  net_pnl_usd: number;
+  vw_markout_60s_bps: number | null;
+}
+
+export interface MmFeatureHealth {
+  tkan_nonzero_coins_count: number;
+  tkan_status: string;
+  lead_lag_active_coins_count: number;
+  calibrated_active_coverage_pct: number;
+  uncalibrated_active?: string[];
+  calibrated_but_halted?: string[];
+  fee_tier_breakdown: {
+    hip3_growth_0_3bps: MmFeeTierBreakdownRow;
+    core_standard_1_5bps: MmFeeTierBreakdownRow;
+  };
+}
+
+export interface TestnetAloDiagnostics {
+  idle_reason: string | null;
+  perps_available_margin_usd: number;
+  spot_usdc_trapped_usd: number;
+  worst_contributor_coin: string | null;
+  worst_contributor_share_of_loss_pct: number | null;
+  illiquid_fills_gt_100bps_drift_count: number;
+}
+
+export interface TestnetAloLiveSummary {
+  enabled: boolean;
+  equity_usd?: number | null;
+  perps_equity_usd?: number | null;
+  spot_usdc_usd?: number | null;
+  total_fills?: number;
+  net_pnl_usd?: number | null;
+  orders_24h?: number;
+  execution_blockers: string[];
+  concentration_risk: Record<string, unknown>;
+  diagnostics: TestnetAloDiagnostics;
+}
+
+export interface PnlBridge {
+  gross_funding_usd: number;
+  gross_basis_or_pair_mtm_usd: number;
+  idle_reserve_yield_usd: number;
+  total_gross_income_usd: number;
+  entry_exit_fees_usd: number;
+  slippage_impact_usd: number;
+  total_execution_costs_usd: number;
+  net_total_pnl_usd: number;
+  cost_to_gross_alpha_ratio: number | null;
+}
+
+export interface NeutralityAudit {
+  is_hedged_structure: boolean;
+  max_net_directional_usd_24h: number;
+  max_net_directional_pct_nav: number;
+  realized_beta_btc: number | null;
+}
+
+export interface EntryDecisionAudit {
+  signal_source: string;
+  spot_apr_at_entry: number | null;
+  ewma_24h_apr_at_entry: number | null;
+  ewma_7d_apr_at_entry: number | null;
+  capital_lock_multiplier: number | null;
+  locked_roe_at_entry_pct: number | null;
+  benchmark_tier0_apr_at_entry: number | null;
+  excess_roe_at_entry_pct: number | null;
+  hours_to_maturity_at_entry: number | null;
+  payback_exceeds_maturity: boolean;
+}
+
+export interface TradeLiveHealth {
+  current_spread_spot_apr: number | null;
+  current_spread_ewma_24h_apr: number | null;
+  live_locked_roe_pct: number | null;
+  live_excess_vs_tier0_pct: number | null;
+  payback_progress_pct: number | null;
+  eta_to_breakeven_hours: number | null;
+  distance_to_exit_trigger_apr: number | null;
+  nearest_exit_rule: string | null;
+}
+
+export interface TradeTimelineSnapshot {
+  t_plus_h: number;
+  ts_ms?: number | null;
+  observed_at_utc?: string | null;
+  spot_1h_apr?: number | null;
+  ewma_24h_apr?: number | null;
+  fixed_yu_apr?: number | null;
+  cum_funding_usd: number;
+  cum_fees_usd: number;
+  net_pnl_usd: number;
+  event?: string | null;
+}
+
+export interface TradeTimelineResponse {
+  trade_id: string;
+  strategy_id: string;
+  pair: string;
+  status: string;
+  source?: string;
+  snapshots: TradeTimelineSnapshot[];
+}
+
+export interface SystemInvariantItem {
+  id: string;
+  code: string;
+  name: string;
+  status: "PASS" | "WARN" | "FAIL" | string;
+  severity: "critical" | "warning" | "info" | string;
+  component: string;
+  formula: string;
+  message: string;
+  metric_value: number | string | null;
+  threshold: number | string | null;
+  evidence: Record<string, unknown>;
+}
+
+export interface InvariantsSummary {
+  total: number;
+  pass: number;
+  warn: number;
+  fail: number;
+  critical: number;
+  warning: number;
+}
+
 export interface DoctorDiagnosticsPayload {
   generated_at_utc: string;
   window: string;
@@ -1287,6 +1442,9 @@ export interface DoctorDiagnosticsPayload {
     crit: number;
   };
   checks: DoctorCheckItem[];
+  invariants_summary?: InvariantsSummary;
+  invariants?: SystemInvariantItem[];
+  active_anomalies?: ActiveAnomaly[];
 }
 
 export interface ReconciliationBridgePayload {
@@ -1329,6 +1487,7 @@ export interface MmDiagnosticsPayload {
   active_coins_count: number;
   paused_coins_count: number;
   active_quoting_ratio: number;
+  feature_health?: MmFeatureHealth;
   tkan_health: {
     weights_artifact_loaded: boolean;
     warmup_progress_pct: number;

@@ -306,6 +306,17 @@ def render_prometheus_metrics(
                 help_text="Last run duration in seconds",
                 labels=lbl,
             )
+            from hl_quant.diagnostics.doctor import compute_job_phase_sla
+
+            freshness_map = overview.get("artifact_freshness") if isinstance(overview.get("artifact_freshness"), dict) else None
+            phase_sla = compute_job_phase_sla(job, freshness=freshness_map, now_utc=now)
+            if phase_sla.get("phase_lag_sec") is not None:
+                b.emit(
+                    "hl_worker_job_phase_lag_seconds",
+                    phase_sla["phase_lag_sec"],
+                    help_text="Worker job execution phase lag in seconds relative to its target market cron window",
+                    labels=lbl,
+                )
 
     # 2. Artifact freshness
     freshness = overview.get("artifact_freshness")
@@ -1983,6 +1994,31 @@ def render_prometheus_metrics(
     if doc_sum:
         b.emit("hl_doctor_critical_checks_total", doc_sum.get("crit", 0), help_text="Number of CRITICAL invariant checks from /diagnostics/doctor")
         b.emit("hl_doctor_warning_checks_total", doc_sum.get("warn", 0), help_text="Number of WARNING invariant checks from /diagnostics/doctor")
+
+    inv_sum = diag.get("invariants_summary") if isinstance(diag.get("invariants_summary"), dict) else {}
+    if inv_sum or isinstance(overview.get("active_anomalies"), list):
+        crit_inv = inv_sum.get("critical") if inv_sum.get("critical") is not None else inv_sum.get("critical_failed")
+        warn_inv = inv_sum.get("warning") if inv_sum.get("warning") is not None else inv_sum.get("warning_failed")
+        if crit_inv is None or warn_inv is None:
+            anoms = overview.get("active_anomalies") or []
+            crit_inv = sum(
+                1 for a in anoms if isinstance(a, dict) and str(a.get("severity") or "").lower() == "critical"
+            )
+            warn_inv = sum(
+                1 for a in anoms if isinstance(a, dict) and str(a.get("severity") or "").lower() == "warning"
+            )
+        b.emit(
+            "hl_anomaly_invariants_failed_total",
+            crit_inv,
+            help_text="Count of failed quantitative system invariants (INV-01..INV-12) by severity",
+            labels={"severity": "critical"},
+        )
+        b.emit(
+            "hl_anomaly_invariants_failed_total",
+            warn_inv,
+            help_text="Count of failed quantitative system invariants (INV-01..INV-12) by severity",
+            labels={"severity": "warning"},
+        )
 
     for roe_item in diag.get("position_excess_roe_vs_tier0") or []:
         if isinstance(roe_item, dict) and roe_item.get("strategy") and roe_item.get("coin"):

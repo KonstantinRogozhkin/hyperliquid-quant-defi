@@ -24,7 +24,17 @@ def _sample_full_metrics_names() -> set[str]:
             "heartbeat_utc": "2026-11-27 14:00:00 UTC",
             "telegram_enabled": True,
             "testnet_execution_enabled": True,
-            "jobs": [{"name": "spot_perp_paper", "enabled": True, "state": "ok", "runs_ok": 3, "runs_failed": 0, "last_duration_s": 5.0}],
+            "jobs": [
+                {
+                    "name": "spot_perp_paper",
+                    "enabled": True,
+                    "state": "ok",
+                    "runs_ok": 3,
+                    "runs_failed": 0,
+                    "last_duration_s": 5.0,
+                    "last_started_at_utc": "2026-11-27 14:00:00 UTC",
+                }
+            ],
         },
         "artifact_freshness": {"spot_perp_paper": {"exists": True, "age_minutes": 1.0}},
         "attribution": {
@@ -242,6 +252,7 @@ def _sample_full_metrics_names() -> set[str]:
         "venue_margin_headroom_pct": {"hyperliquid": 80.0},
         "hyperevm_rpc_latency_p95_ms": 65.0,
         "doctor_summary": {"total_checks": 10, "ok": 9, "warn": 1, "crit": 0},
+        "invariants_summary": {"total": 12, "pass": 11, "warn": 1, "fail": 0, "critical": 0, "warning": 1},
         "position_excess_roe_vs_tier0": [{"strategy": "spot_perp_paper", "coin": "ETH", "excess_roe_pct": 1.25}],
         "sleeve_idle_uninvested_cash_usd": {"spot_perp_paper": 8000.0},
         "trade_premature_exits_24h": {"boros_paper": 1},
@@ -311,8 +322,8 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     assert len(groups) == 2
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
-    assert len(crit_rules) == 14
-    assert len(warn_rules) == 22
+    assert len(crit_rules) == 15
+    assert len(warn_rules) == 23
     for grp in groups:
         for rule in grp["rules"]:
             assert rule.get("alert") and rule.get("expr")
@@ -320,8 +331,8 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
                 assert m in emitted, f"Prometheus alert '{rule['alert']}' references unknown metric '{m}'"
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
-    assert len(graf["groups"][0]["rules"]) == 14
-    assert len(graf["groups"][1]["rules"]) == 22
+    assert len(graf["groups"][0]["rules"]) == 15
+    assert len(graf["groups"][1]["rules"]) == 23
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]
     assert len(uids) == len(set(uids)), "Grafana alert rule uids must be unique"

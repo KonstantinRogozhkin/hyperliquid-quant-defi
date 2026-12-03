@@ -3370,6 +3370,7 @@ def run_autopilot_tick(
     )
 
     hlp_last_deposit_ts_ms = _int_safe(state.get("hlp_last_deposit_ts_ms"), 0)
+    pre_rebal_hlp_deposit_ts_ms = hlp_last_deposit_ts_ms
     hlp_lockup_ms = int(round(max(0.0, cfg.hlp_lockup_hours) * 3_600_000.0))
     hlp_lockup_active = bool(
         (not is_initial)
@@ -3377,6 +3378,11 @@ def run_autopilot_tick(
         and hlp_last_deposit_ts_ms > 0
         and (ts_ms - hlp_last_deposit_ts_ms) < hlp_lockup_ms
         and actual_weights.get("hlp_savings_reserve", 0.0) > 1e-6
+    )
+    pre_rebal_hlp_lockup_remaining_h = (
+        round(max(0.0, (hlp_lockup_ms - max(0, ts_ms - pre_rebal_hlp_deposit_ts_ms)) / 3_600_000.0), 2)
+        if hlp_lockup_active
+        else 0.0
     )
 
     _trading_sleeve_keys = (
@@ -3832,6 +3838,19 @@ def run_autopilot_tick(
 
             ap_sha = current_build_sha()
             ap_cfg_hash = compute_config_hash(cfg)
+            if hard_breach:
+                rebal_trigger_reason = "hard_limit_breach"
+            elif (
+                rebal_optimizer_target_jump_pct is not None
+                and rebal_optimizer_target_jump_pct >= cfg.rebalance_deadband_pct
+                and (
+                    rebal_market_nav_drift_pct is None
+                    or rebal_optimizer_target_jump_pct > rebal_market_nav_drift_pct * 1.25
+                )
+            ):
+                rebal_trigger_reason = "regime_shift"
+            else:
+                rebal_trigger_reason = "drift_band_breach"
             _append_parquet(
                 rebal_path,
                 [
@@ -3839,12 +3858,14 @@ def run_autopilot_tick(
                         "tick_ms": ts_ms,
                         "observed_at_utc": obs_utc,
                         "reason": rebal_reason,
+                        "trigger_reason": rebal_trigger_reason,
                         "max_drift_pct": max_drift_pct,
                         "market_nav_drift_pct": rebal_market_nav_drift_pct,
                         "optimizer_target_jump_pct": rebal_optimizer_target_jump_pct,
                         "expected_7d_yield_uplift_usd": rebal_expected_7d_uplift_usd,
                         "delta_expected_daily_net_carry_usd": round(delta_expected_daily_net_carry_usd, 4),
                         "rebalance_payback_days_est": rebalance_payback_days_est,
+                        "hlp_lockup_remaining_hours": pre_rebal_hlp_lockup_remaining_h,
                         "netting_fee_savings_usd": round(rebal_flow_netting_savings_usd, 4),
                         "turnover_pct": round(rebal_turnover * 100.0, 2),
                         "turnover_usd": turnover_usd,
@@ -4307,6 +4328,46 @@ def run_autopilot_tick(
         post_hlp_lockup_remaining_h = 0.0
     active_flow_netting = actual_flow_netting if (should_rebalance and not is_initial) else flow_netting
 
+    tick_mgmt_fee_passive_usd = (
+        round(mgmt_fee_usd * passive_reserve_share, 4)
+        if (cfg.charge_mgmt_fee_on_passive_reserves and mgmt_fee_usd > 0.0)
+        else 0.0
+    )
+    weight_constraints_active: list[dict[str, Any]] = []
+    all_wc_keys = sorted(set(target_weights) | set(actual_weights))
+    deficits = [
+        (k_d, _f(target_weights.get(k_d)) - _f(actual_weights.get(k_d)))
+        for k_d in all_wc_keys
+        if _f(target_weights.get(k_d)) - _f(actual_weights.get(k_d)) > 0.002
+    ]
+    deficits.sort(key=lambda kv: -kv[1])
+    top_blocked_dest = deficits[0][0] if deficits else None
+    for k_wc in all_wc_keys:
+        tw_wc = round(_f(target_weights.get(k_wc)), 4)
+        aw_wc = round(_f(actual_weights.get(k_wc)), 4)
+        if abs(aw_wc - tw_wc) <= 0.002:
+            continue
+        if aw_wc > tw_wc:
+            if k_wc == "hlp_savings_reserve" and post_hlp_lockup_active:
+                c_reason = "hlp_96h_lockup_active"
+            elif should_rebalance and not is_initial and cfg.max_single_step_unwind_frac < 1.0:
+                c_reason = f"max_single_step_unwind_{int(round(cfg.max_single_step_unwind_frac * 100))}pct"
+            elif rebalance_skip_reason:
+                c_reason = rebalance_skip_reason
+            elif cb_halted:
+                c_reason = "circuit_breaker_halted"
+            else:
+                c_reason = "deadband_or_step_constraint"
+            weight_constraints_active.append(
+                {
+                    "sleeve": k_wc,
+                    "target_weight": tw_wc,
+                    "actual_weight": aw_wc,
+                    "clamp_reason": c_reason,
+                    "blocked_destination_sleeve": top_blocked_dest if top_blocked_dest != k_wc else None,
+                }
+            )
+
     state.update(
         {
             "gross_equity_usd": gross_equity,
@@ -4322,7 +4383,11 @@ def run_autopilot_tick(
             "gross_return_pct": gross_ret_pct,
             "net_return_pct": net_ret_pct,
             "cum_mgmt_fee_usd": round(_f(state.get("cum_mgmt_fee_usd"), 0.0) + mgmt_fee_usd, 4),
+            "cum_mgmt_fee_on_passive_reserves_usd": round(
+                _f(state.get("cum_mgmt_fee_on_passive_reserves_usd"), 0.0) + tick_mgmt_fee_passive_usd, 4
+            ),
             "cum_perf_fee_usd": round(_f(state.get("cum_perf_fee_usd"), 0.0) + perf_fee_usd, 4),
+            "weight_constraints_active": weight_constraints_active,
             "cum_rebalance_cost_usd": eff_cum_rebal_cost,
             "bootstrap_cost_usd": round(hist_bootstrap_cost, 4),
             "cum_tier0_lending_yield_usd": cum_tier0_yield,
