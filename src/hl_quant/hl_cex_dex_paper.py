@@ -537,6 +537,26 @@ def hours_to_next_cex_settlement(
     return rem_sec / 3600.0
 
 
+def _hours_to_upcoming_cex_settlement(
+    ts_ms: int,
+    *,
+    next_funding_ms: int,
+    interval_hours: float,
+) -> float:
+    """Return hours remaining ``(0, interval_hours]`` until the next upcoming CEX settlement.
+
+    Normalizes venues such as OKX whose ``nextFundingTime`` can be one full funding interval
+    after the upcoming ``fundingTime`` (so ``next_funding_ms - ts_ms > interval_hours``) by
+    folding modulo ``interval_hours``.
+    """
+    iv_h = max(1.0, float(interval_hours)) if (math.isfinite(interval_hours) and interval_hours > 0.0) else 8.0
+    if next_funding_ms > ts_ms:
+        raw_h = (next_funding_ms - ts_ms) / 3_600_000.0
+        rem_h = raw_h % iv_h
+        return iv_h if rem_h <= 1e-6 else rem_h
+    return hours_to_next_cex_settlement(ts_ms, interval_hours=iv_h)
+
+
 def _count_discrete_settlements(
     start_ms: int,
     end_ms: int,
@@ -813,13 +833,19 @@ def run_cex_dex_paper_tick(
             pos["cex_funding_interval_hours"] = live_cex_iv_h
             if live_cex_next_ms > 0:
                 pos["cex_next_funding_ms"] = live_cex_next_ms
-            use_discrete_pos = bool(
-                cfg.use_discrete_settlement_accrual
-                or (exit_only and bool(pos.get("discrete_settlement_accrual", False)))
-            )
+            # Preserve each position's accounting mode across deploys: pre-existing legacy positions
+            # without ``discrete_settlement_accrual`` already accrued continuous pro-rata funding inside
+            # the current settlement period, so keep them continuous until closed instead of double-booking
+            # a full CEX settlement coupon on the first post-deploy crossing.
+            if "discrete_settlement_accrual" in pos:
+                use_discrete_pos = bool(pos.get("discrete_settlement_accrual"))
+            else:
+                use_discrete_pos = False
             if use_discrete_pos and p_start > 0:
+                cap_window_ms = int(round(dt_cap_h * 3_600_000.0))
+                eff_start_ms = max(p_start, ts_ms - cap_window_ms)
                 hl_crossings = _count_discrete_settlements(
-                    p_start,
+                    eff_start_ms,
                     ts_ms,
                     interval_hours=1.0,
                     anchor_ms=0,
@@ -827,11 +853,11 @@ def run_cex_dex_paper_tick(
                 )
                 cex_anchor_ms = live_cex_next_ms or _int_safe(pos.get("cex_next_funding_ms"), 0)
                 cex_crossings = _count_discrete_settlements(
-                    p_start,
+                    eff_start_ms,
                     ts_ms,
                     interval_hours=live_cex_iv_h,
                     anchor_ms=cex_anchor_ms,
-                    max_count=max(1, int(math.ceil(dt_cap_h / max(1.0, live_cex_iv_h))) + 1),
+                    max_count=max(1, int(math.ceil(dt_cap_h / max(1.0, live_cex_iv_h)))),
                 )
                 hl_fund_leg = (-hl_sign) * hl_ntl * _f(hl_q.funding_rate_h, 0.0) * float(hl_crossings)
                 cex_fund_leg = hl_sign * cex_ntl * _f(cq.funding_rate_h, 0.0) * live_cex_iv_h * float(cex_crossings)
@@ -1513,10 +1539,10 @@ def run_cex_dex_paper_tick(
                 calendar_squeeze_used = False
                 cex_interval_h_cand = _f(r.get("cex_funding_interval_hours"), 8.0)
                 next_cex_ms_cand = _int_safe(r.get("cex_next_funding_ms"), 0)
-                hrs_to_cex_cand = (
-                    (next_cex_ms_cand - ts_ms) / 3_600_000.0
-                    if next_cex_ms_cand > ts_ms
-                    else hours_to_next_cex_settlement(ts_ms, interval_hours=cex_interval_h_cand)
+                hrs_to_cex_cand = _hours_to_upcoming_cex_settlement(
+                    ts_ms,
+                    next_funding_ms=next_cex_ms_cand,
+                    interval_hours=cex_interval_h_cand,
                 )
                 cand_cex_open_window_ok = (not cfg.enforce_cex_settlement_clock) or (hrs_to_cex_cand <= 3.75)
                 if cfg.require_funding_interval_match_on_squeeze:
@@ -1532,7 +1558,7 @@ def run_cex_dex_paper_tick(
                         cex_interval_h = cex_interval_h_cand
                         if abs(cex_interval_h - 1.0) > 1e-3:
                             hrs_to_cex_sq = (
-                                (next_cex_ms_cand - ts_ms) / 3_600_000.0
+                                hrs_to_cex_cand
                                 if next_cex_ms_cand > ts_ms
                                 else float("inf")
                             )

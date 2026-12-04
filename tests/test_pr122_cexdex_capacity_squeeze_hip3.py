@@ -408,3 +408,129 @@ def test_hip3_stores_ewma_24h_apr_at_entry_and_seeds_ewma_spread(tmp_path: Path)
     assert pos["entry_spread_apr_pct"] == pytest.approx(60.0)
     assert pos["ewma_24h_apr_at_entry"] == pytest.approx(42.0, abs=0.1)
     assert pos["ewma_spread_apr_pct"] == pytest.approx(42.0, abs=0.1)
+
+
+# --------------------------------------------------------------------------- 6. Codex review regressions
+
+
+def test_okx_next_funding_time_normalized_for_entry_window_and_lever5(tmp_path: Path) -> None:
+    # OKX API sets next_funding_ms = nextFundingTime (00:00 next day) when upcoming fundingTime is 16:00!
+    # At 14:00 UTC, raw (00:00 - 14:00) = 10h, but upcoming settlement is 2.0h away (<= 3.75h -> ALLOWED!).
+    t_14 = _ts_utc(2026, 12, 4, 14, 0)
+    okx_following_settle = _ts_utc(2026, 12, 5, 0, 0)  # 10h away (upcoming is 16:00 = 2h away)
+
+    cfg = cdp.CexDexPaperConfig(
+        slot_notional_usd=8_000.0,
+        enforce_cex_settlement_clock=True,
+        min_persistence_ticks=1,
+        use_ewma_entry_gate=False,
+        max_payback_hours=60.0,
+        min_half_life_to_breakeven_ratio=0.0,
+    )
+    res = cdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=tmp_path / "cx_okx_norm",
+        cfg=cfg,
+        now_ms=t_14,
+        hl_quotes={"SOL": _q("hyperliquid", "SOL", 100.0, 50.0)},
+        cex_quotes_by_venue={"okx": {"SOL": _q("okx", "SOL", 100.0, 0.0, interval_h=8.0, next_ms=okx_following_settle)}},
+        book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+    )
+    assert "SOL" in res["state"]["positions"]
+
+
+def test_legacy_continuous_position_preserves_mode_and_long_gap_caps_both_legs_equally(tmp_path: Path) -> None:
+    # 1. Pre-existing legacy position (no discrete_settlement_accrual key) must keep continuous accrual
+    #    even when deployed config sets use_discrete_settlement_accrual=True -> no double-booked CEX coupon!
+    t_prev = _ts_utc(2026, 12, 4, 15, 40)
+    t_after = _ts_utc(2026, 12, 4, 16, 10)  # +0.5h across 16:00 UTC boundary
+    d_leg = tmp_path / "cx_legacy_cont"
+    d_leg.mkdir(parents=True, exist_ok=True)
+    (d_leg / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 100_000.0,
+                "free_cash_usd": 92_000.0,
+                "last_tick_ms": t_prev,
+                "positions": {
+                    "ETH": {
+                        "coin": "ETH",
+                        "cex_venue": "okx",
+                        "cex_raw_symbol": "ETH-USDT-SWAP",
+                        "hl_sign": -1.0,
+                        "leg_notional_usd": 8_000.0,
+                        "hl_notional_usd": 8_000.0,
+                        "cex_notional_usd": 8_000.0,
+                        "hl_margin_usd": 4_000.0,
+                        "cex_margin_usd": 4_000.0,
+                        "margin_locked_usd": 8_000.0,
+                        "last_hl_px": 100.0,
+                        "last_cex_px": 100.0,
+                        "entry_spread_apr_pct": 43.8,
+                        "live_spread_apr_pct": 43.8,
+                        "ewma_spread_apr_pct": 43.8,
+                        "cum_cost_usd": 4.0,
+                        "cum_funding_usd": 3.0667,
+                        "cum_basis_mtm_usd": 0.0,
+                        "hours_held": 7.67,
+                        "opened_ms": _ts_utc(2026, 12, 4, 8, 0),
+                        "last_accrual_ms": t_prev,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_disc = cdp.CexDexPaperConfig(
+        slot_notional_usd=8_000.0,
+        use_discrete_settlement_accrual=True,
+        enforce_cex_settlement_clock=False,
+        min_tick_interval_ms=600_000,
+    )
+    # Both legs at identical 43.8% APR (0.5 bp/h) -> continuous 0.5h net funding = $0.00 (no phantom -$3.20 spike!)
+    r_leg = cdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=d_leg,
+        cfg=cfg_disc,
+        now_ms=t_after,
+        hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 43.8)},
+        cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 43.8, interval_h=8.0, next_ms=_ts_utc(2026, 12, 5, 0, 0))}},
+        book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+    )
+    assert r_leg["state"]["positions"]["ETH"]["cum_funding_usd"] == pytest.approx(3.0667, abs=1e-3)
+
+    # 2. Discrete position after a 32-hour outage (Day 1 08:05 -> Day 2 16:05, capped at 24h):
+    #    Shared capped window [Day 1 16:05, Day 2 16:05] counts 24 HL crossings (24h) and 3 CEX 8h crossings (24h).
+    #    Equal $8k legs at identical 87.6% APR (1 bp/h) must cancel to exact $0.00 net funding!
+    t_open = _ts_utc(2026, 12, 4, 8, 5)
+    t_gap = _ts_utc(2026, 12, 5, 16, 5)  # 32h later (> 24h cap)
+    d_gap = tmp_path / "cx_gap_cap"
+    cdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=d_gap,
+        cfg=cdp.CexDexPaperConfig(
+            slot_notional_usd=8_000.0,
+            use_discrete_settlement_accrual=True,
+            min_persistence_ticks=1,
+            use_ewma_entry_gate=False,
+            enforce_cex_settlement_clock=False,
+            max_payback_hours=100.0,
+            min_half_life_to_breakeven_ratio=0.0,
+        ),
+        now_ms=t_open,
+        hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 87.6)},
+        cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 0.0, interval_h=8.0, next_ms=_ts_utc(2026, 12, 4, 16, 0))}},
+        book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+    )
+    r_gap = cdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=d_gap,
+        cfg=cfg_disc,
+        now_ms=t_gap,
+        hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 87.6)},
+        cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 87.6, interval_h=8.0, next_ms=_ts_utc(2026, 12, 6, 0, 0))}},
+        book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+    )
+    assert r_gap["state"]["positions"]["ETH"]["cum_funding_usd"] == pytest.approx(0.0, abs=1e-4)
+
