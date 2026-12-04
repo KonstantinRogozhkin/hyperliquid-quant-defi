@@ -6013,6 +6013,23 @@ def run_mm_paper_queue_tick(
                 calibrated_min_half_spread_bps=eff_cal_floor,
                 rolling_median_half_spread_bps=ref_med_half_bps,
             )
+            bid_quote_dist_bps = (
+                max(0.0, (mid - dec.bid_px) / mid * 1e4) if (dec.bid_px is not None and mid > 0.0) else None
+            )
+            ask_quote_dist_bps = (
+                max(0.0, (dec.ask_px - mid) / mid * 1e4) if (dec.ask_px is not None and mid > 0.0) else None
+            )
+            if bid_quote_dist_bps is not None and ask_quote_dist_bps is not None:
+                quoted_half_sp_bps = 0.5 * (bid_quote_dist_bps + ask_quote_dist_bps)
+            elif bid_quote_dist_bps is not None:
+                quoted_half_sp_bps = bid_quote_dist_bps
+            elif ask_quote_dist_bps is not None:
+                quoted_half_sp_bps = ask_quote_dist_bps
+            else:
+                quoted_half_sp_bps = max(0.0, float(dec.half_spread_bps))
+            floor_half_sp_bps = half_sp_bps
+            if quoted_half_sp_bps > half_sp_bps:
+                half_sp_bps = quoted_half_sp_bps
 
             non_hip3_excluded = bool(
                 coin_params.hip3_growth_only
@@ -6033,7 +6050,7 @@ def run_mm_paper_queue_tick(
                 pause_reason = "uncalibrated_kappa_fit"
             elif dec.halt_reason:
                 pause_reason = dec.halt_reason
-            elif eff_max_quote_half > 0.0 and half_sp_bps > eff_max_quote_half:
+            elif eff_max_quote_half > 0.0 and floor_half_sp_bps > eff_max_quote_half:
                 pause_reason = "wide_spread_adverse_pause"
             elif adv_should_pause:
                 pause_reason = f"adverse_markout_pause:{prev_mk_for_widen:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
@@ -6048,20 +6065,26 @@ def run_mm_paper_queue_tick(
             )
             move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
             scaled_move_bps = abs(move_bps) * math.sqrt(horizon_s / max(coin_dt_s, horizon_s))
+            exposed_quote_dist_bps = half_sp_bps
+            if move_bps < 0.0 and bid_quote_dist_bps is not None:
+                exposed_quote_dist_bps = max(half_sp_bps, bid_quote_dist_bps)
+            elif move_bps > 0.0 and ask_quote_dist_bps is not None:
+                exposed_quote_dist_bps = max(half_sp_bps, ask_quote_dist_bps)
             prev_progress = float(prev_s.get("arrival_progress") or 0.0)
             new_progress = prev_progress
             lead_pulls_delta = 1 if lead_pulled else 0
+            fill_half_sp_bps = half_sp_bps
             if pause_reason is not None:
                 fills_delta = 0
                 adverse_fills_delta = 0
                 non_adverse_fills_delta = 0
                 adverse_cost_bps = 0.0
             elif strict_adverse_fills:
-                # Lalor & Swishchuk (2026): directional sweeps (>= half_sp_bps) hit ONLY the exposed
+                # Lalor & Swishchuk (2026): directional sweeps (>= exposed_quote_dist_bps) hit ONLY the exposed
                 # quote with p=1.0 (never a fake two-sided spread round-trip), while bounded intra-spread
                 # oscillations earn non-adverse Poisson arrival fills governed by (A_non_adv, kappa_non_adv)
                 # without any artificial >= 1 fill floor when arrival intensity is low.
-                if scaled_move_bps >= half_sp_bps:
+                if scaled_move_bps >= exposed_quote_dist_bps:
                     if lead_pulled and (move_bps * lead_impulse_bps > 0.0):
                         fills_delta = 0
                         adverse_fills_delta = 0
@@ -6071,6 +6094,7 @@ def run_mm_paper_queue_tick(
                         fills_delta = 1
                         adverse_fills_delta = 1
                         non_adverse_fills_delta = 0
+                        fill_half_sp_bps = exposed_quote_dist_bps
                         adverse_cost_bps = min(50.0, max(scaled_move_bps, min(abs(move_bps), cal_adverse_cap)))
                 else:
                     adverse_fills_delta = 0
@@ -6095,7 +6119,7 @@ def run_mm_paper_queue_tick(
                     )
             else:
                 fills_delta = 2 if scaled_move_bps >= half_sp_bps * 0.5 else 1
-                adverse_fills_delta = 1 if scaled_move_bps >= half_sp_bps else 0
+                adverse_fills_delta = 1 if scaled_move_bps >= exposed_quote_dist_bps else 0
                 non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
                 adverse_cost_bps = (
                     min(50.0, max(min(scaled_move_bps, cal_adverse_cap), scaled_move_bps * 0.5))
@@ -6110,7 +6134,7 @@ def run_mm_paper_queue_tick(
             elif (dec.bid_px is None or dec.ask_px is None) and fills_delta > 1:
                 fills_delta = 1
                 non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
-            realized_markout_bps = half_sp_bps - eff_maker_fee - adverse_cost_bps
+            realized_markout_bps = fill_half_sp_bps - eff_maker_fee - adverse_cost_bps
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
             if is_dropped:
                 unwind_notional = abs(prev_inv_usd)
@@ -6121,7 +6145,7 @@ def run_mm_paper_queue_tick(
                 new_inv_usd = 0.0
                 tick_coin_pnl = inv_mtm_pnl + spread_cap_delta + maker_fee_delta
             else:
-                spread_cap_delta = coin_params.base_order_usd * fills_delta * (half_sp_bps / 1e4)
+                spread_cap_delta = coin_params.base_order_usd * fills_delta * (fill_half_sp_bps / 1e4)
                 adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
                 maker_fee_delta = -coin_params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
                 if fills_delta == 0 or (fills_delta == 2 and adverse_fills_delta == 0):
@@ -6165,10 +6189,10 @@ def run_mm_paper_queue_tick(
             base_30s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(30.0 / 5.0))
             base_60s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(60.0 / 5.0))
 
-            mk_1s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
-            mk_15s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
-            mk_30s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(30.0 / 5.0))
-            mk_60s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
+            mk_1s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
+            mk_15s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
+            mk_30s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(30.0 / 5.0))
+            mk_60s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
 
             def _upd_mk(key: str, cur_v: float, fallback_base: float | None = None) -> float:
                 if markouts_collapsed and fallback_base is not None:
@@ -6767,6 +6791,18 @@ async def run_mm_paper_ws_loop(
             calibrated_min_half_spread_bps=eff_cal_floor,
             rolling_median_half_spread_bps=ref_med_half_bps,
         )
+        ws_quoted_half_sp_bps = 0.0
+        if dec.bid_px is not None and dec.ask_px is not None and mid > 0.0:
+            ws_quoted_half_sp_bps = max(0.0, (dec.ask_px - dec.bid_px) / (2.0 * mid) * 1e4)
+        elif dec.bid_px is not None and mid > 0.0:
+            ws_quoted_half_sp_bps = max(0.0, (mid - dec.bid_px) / mid * 1e4)
+        elif dec.ask_px is not None and mid > 0.0:
+            ws_quoted_half_sp_bps = max(0.0, (dec.ask_px - mid) / mid * 1e4)
+        elif dec.half_spread_bps > 0.0:
+            ws_quoted_half_sp_bps = float(dec.half_spread_bps)
+        ws_floor_half_sp_bps = half_sp_bps
+        if ws_quoted_half_sp_bps > half_sp_bps:
+            half_sp_bps = ws_quoted_half_sp_bps
 
         non_hip3_excluded = bool(
             coin_params.hip3_growth_only
@@ -6786,7 +6822,7 @@ async def run_mm_paper_ws_loop(
             pause_reason = "uncalibrated_kappa_fit"
         elif dec.halt_reason is not None:
             pause_reason = dec.halt_reason
-        elif eff_max_quote_half > 0.0 and half_sp_bps > eff_max_quote_half:
+        elif eff_max_quote_half > 0.0 and ws_floor_half_sp_bps > eff_max_quote_half:
             pause_reason = "wide_spread_adverse_pause"
         elif adv_should_pause_ws:
             pause_reason = (

@@ -260,6 +260,31 @@ def test_mm_paper_queue_enforces_calibrated_min_half_spread_and_us_open_surcharg
     assert s_open["paused"] is False
     open_half_bps = (s_open["last_ask_px"] - s_open["last_bid_px"]) / (2.0 * s_open["last_mid_px"]) * 1e4
     assert open_half_bps > norm_half_bps
+    assert s_open["avg_half_spread_bps"] > s_norm["avg_half_spread_bps"]
+
+    # Price move strictly between normal quote distance and widened US-Open quote distance:
+    # sweeps the normal quote (adverse fill = 1), but does NOT falsely sweep the widened US-Open quote (adverse fill = 0)!
+    mid_move_bps = 0.5 * (norm_half_bps + open_half_bps)
+    moved_mid = 100.0 * (1.0 + mid_move_bps / 1e4)
+    snap_moved = {"xyz:NET": ([(moved_mid - 0.01, 50.0)], [(moved_mid + 0.01, 50.0)])}
+    res_norm_m = mm.run_mm_paper_queue_tick(
+        data_root,
+        coins=("xyz:NET",),
+        snapshots=snap_moved,
+        params=params,
+        now_ms=normal_ms + 5_000,
+        out_subdir="mm_norm",
+    )
+    res_open_m = mm.run_mm_paper_queue_tick(
+        data_root,
+        coins=("xyz:NET",),
+        snapshots=snap_moved,
+        params=params,
+        now_ms=us_open_est_ms + 5_000,
+        out_subdir="mm_open",
+    )
+    assert res_norm_m["summaries"]["xyz:NET"]["adverse_fills_count"] == 1
+    assert res_open_m["summaries"]["xyz:NET"]["adverse_fills_count"] == 0
 
 
 def test_mm_adverse_markout_pause_cooldown_recovery_and_profitable_tkan_exemption(tmp_path: Path) -> None:
