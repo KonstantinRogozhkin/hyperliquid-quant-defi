@@ -87,11 +87,36 @@ class BorosPaperConfig:
     enable_underwater_legacy_exit: bool = False
     underwater_legacy_exit_gap_apr_pct: float = 3.0
     underwater_exit_cost_mult: float = 1.5
+    underwater_require_nonpositive_edge: bool = True  # CLI sets False so positive-edge sub-Tier-0 ROE positions also unwind
+    scale_boros_fee_by_ttm: bool = False  # CLI sets True: scale Boros protocol fee by TTM/365 per Pendle Boros YU spec
+    include_perp_hedge_cost: bool = True  # CLI sets False for standalone Boros YU sleeve with no perp hedge leg
     enable_ttm_margin_recycling: bool = False
     ttm_margin_floor_ratio: float = 0.25
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _effective_boros_cost_bps(days_to_maturity: float, cfg: BorosPaperConfig) -> tuple[float, float, float, float, float]:
+    """Return ``(rt_cost_bps, entry_cost_bps, exit_cost_bps, eff_perp_rt_bps, eff_boros_rt_bps)``."""
+    eff_perp_rt = max(0.0, float(cfg.perp_round_trip_cost_bps)) if cfg.include_perp_hedge_cost else 0.0
+    raw_boros = max(0.0, float(cfg.boros_fee_bps))
+    if not cfg.scale_boros_fee_by_ttm and cfg.include_perp_hedge_cost:
+        rt_bps = eff_perp_rt + raw_boros
+        entry_bps = 0.5 * rt_bps
+        exit_boros = (0.25 if cfg.use_limit_exit_order else 0.5) * raw_boros
+        exit_bps = 0.5 * eff_perp_rt + exit_boros
+        return rt_bps, entry_bps, exit_bps, eff_perp_rt, raw_boros
+    ttm_scale = min(1.0, max(0.05, max(0.0, float(days_to_maturity)) / 365.0)) if cfg.scale_boros_fee_by_ttm else 1.0
+    eff_boros_rt = raw_boros * ttm_scale
+    # Include a realistic 0.5 bps/leg YU book-crossing floor when perp hedge cost is excluded or TTM-scaled.
+    book_entry_bps = 0.5
+    book_exit_bps = 0.25 if cfg.use_limit_exit_order else 0.5
+    entry_bps = 0.5 * eff_perp_rt + 0.5 * eff_boros_rt + book_entry_bps
+    exit_boros = (0.25 if cfg.use_limit_exit_order else 0.5) * eff_boros_rt
+    exit_bps = 0.5 * eff_perp_rt + exit_boros + book_exit_bps
+    rt_bps = entry_bps + exit_bps
+    return rt_bps, entry_bps, exit_bps, eff_perp_rt, eff_boros_rt + book_entry_bps + book_exit_bps
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -447,11 +472,12 @@ def _evaluate_candidate_full(
         return None, "ttm_below_min_days", f"days={days:.2f}<{cfg.min_days_to_maturity:.2f}", ["ttm_below_min_days"]
     hours_to_maturity = days * 24.0
 
+    rt_cost_bps, _entry_bps_c, _exit_bps_c, eff_perp_rt_c, eff_boros_rt_c = _effective_boros_cost_bps(days, cfg)
     hurdle = compute_boros_ttm_lock_hurdle_apr(
         days,
         base_edge_apr_pct=cfg.base_edge_apr_pct,
-        perp_rt_cost_bps=cfg.perp_round_trip_cost_bps,
-        boros_fee_bps=cfg.boros_fee_bps,
+        perp_rt_cost_bps=eff_perp_rt_c,
+        boros_fee_bps=eff_boros_rt_c,
         jump_buffer_apr_pct=cfg.jump_buffer_apr_pct,
     )
     is_spread_mkt = _is_spread_market_row(mkt)
@@ -492,7 +518,6 @@ def _evaluate_candidate_full(
     if best_side is None or best_edge <= 0.0:
         return None, "ewma_edge_below_hurdle", f"edge={best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%", ["ewma_edge_below_hurdle"]
 
-    rt_cost_bps = max(0.0, float(cfg.perp_round_trip_cost_bps)) + max(0.0, float(cfg.boros_fee_bps))
     rt_cost_frac = rt_cost_bps / 1e4
     expected_net_spread_apr_frac = best_edge / 100.0
     min_payback_hours = (rt_cost_frac / expected_net_spread_apr_frac) * HOURS_PER_YEAR if expected_net_spread_apr_frac > 1e-9 else math.inf
@@ -880,9 +905,6 @@ def run_boros_paper_tick(
         state["nav_guard_triggers"] = _int_safe(state.get("nav_guard_triggers"), 0) + 1
 
     # 2. Exits (maturity settlement, missing quote expiry, or edge inversion with 12h hysteresis)
-    half_rt_bps = 0.5 * (cfg.perp_round_trip_cost_bps + cfg.boros_fee_bps)
-    exit_boros_fee_bps = (0.25 if cfg.use_limit_exit_order else 0.5) * cfg.boros_fee_bps
-    exit_cost_bps = 0.5 * cfg.perp_round_trip_cost_bps + exit_boros_fee_bps
     eff_inv_hysteresis_h = (
         max(0.0, float(cfg.exit_inversion_hysteresis_hours))
         if cfg.exit_inversion_hysteresis_hours is not None
@@ -891,6 +913,7 @@ def run_boros_paper_tick(
     if not nav_guard_triggered:
         for mid, pos in list(positions.items()):
             rem_days = _f(pos.get("days_to_maturity"))
+            _, _, pos_exit_cost_bps, _, _ = _effective_boros_cost_bps(rem_days, cfg)
             side = str(pos.get("side") or "long_yu")
             side_sign = 1.0 if side == "long_yu" else -1.0
             entry_fixed = _f(pos.get("entry_fixed_apr_pct"))
@@ -907,11 +930,11 @@ def run_boros_paper_tick(
                 or _f(pos.get("cum_neg_bleed_bps")) >= cfg.min_cum_neg_bleed_bps_for_exit
             )
             expected_neg_carry_bps = (abs(live_edge) * (rem_days / 365.0) * 100.0) if live_edge < 0.0 else 0.0
-            exit_beats_cost_ok = (not cfg.require_exit_beats_cost) or (expected_neg_carry_bps > exit_cost_bps)
+            exit_beats_cost_ok = (not cfg.require_exit_beats_cost) or (expected_neg_carry_bps > pos_exit_cost_bps)
 
             reason: str | None = None
             notional_pos = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
-            est_exit_cost_usd = 0.0 if rem_days <= 0.0 else notional_pos * exit_cost_bps * 1e-4
+            est_exit_cost_usd = 0.0 if rem_days <= 0.0 else notional_pos * pos_exit_cost_bps * 1e-4
             collat_pos = max(1.0, _f(pos.get("collateral_posted_usd"), notional_pos * max(0.01, float(cfg.collateral_margin_ratio))))
             eff_margin_ratio = max(0.01, collat_pos / max(notional_pos, 1.0))
             live_mark = _f(pos.get("last_mark_apr_pct"), entry_fixed)
@@ -951,13 +974,18 @@ def run_boros_paper_tick(
             # (relative to liquidating now, accounting for MTM decay to zero at maturity) trails live
             # Tier-0 lending by more than underwater_legacy_exit_gap_apr_pct and outweighs exit cost.
             if reason is None and cfg.enable_underwater_legacy_exit and rem_days >= 3.0:
-                min_uw_hold_h = max(24.0, float(cfg.min_hold_hours_before_exit))
+                min_uw_hold_h = (
+                    min(24.0, max(12.0, float(cfg.min_hold_hours_before_exit)))
+                    if float(cfg.min_hold_hours_before_exit) > 0.0
+                    else 24.0
+                )
                 forward_edge_from_mark = side_sign * (ref_float - live_mark)
                 rem_locked_roe_pct = forward_edge_from_mark / eff_margin_ratio
                 opp_shortfall_usd = collat_pos * max(0.0, (tier0_hurdle_apr_pct - rem_locked_roe_pct) / 100.0) * (rem_days / 365.0)
+                edge_gate_ok = (forward_edge_from_mark <= 0.0) if cfg.underwater_require_nonpositive_edge else True
                 is_underwater = (
                     rem_locked_roe_pct < (tier0_hurdle_apr_pct - cfg.underwater_legacy_exit_gap_apr_pct)
-                    and forward_edge_from_mark <= 0.0
+                    and edge_gate_ok
                     and opp_shortfall_usd > max(1.0, cfg.underwater_exit_cost_mult) * max(est_exit_cost_usd, 0.01)
                 )
                 if is_underwater and hours_held_pos >= min_uw_hold_h:
@@ -998,7 +1026,7 @@ def run_boros_paper_tick(
 
             if reason is not None:
                 notional = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
-                exit_cost = 0.0 if rem_days <= 0.0 else notional * exit_cost_bps * 1e-4
+                exit_cost = 0.0 if rem_days <= 0.0 else notional * pos_exit_cost_bps * 1e-4
                 tick_costs_usd += exit_cost
                 final_net = (
                     _f(pos.get("cum_funding_usd"))
@@ -1135,7 +1163,8 @@ def run_boros_paper_tick(
             sym_u = str(cand.get("symbol") or "").strip().upper()
             if mid in positions or mid in closed_this_tick or (sym_u and sym_u in open_symbols):
                 continue
-            entry_cost = cfg.slot_notional_usd * half_rt_bps * 1e-4
+            _, cand_entry_bps, _, _, _ = _effective_boros_cost_bps(cand["days_to_maturity"], cfg)
+            entry_cost = cfg.slot_notional_usd * cand_entry_bps * 1e-4
             tick_costs_usd += entry_cost
             free_collateral = max(0.0, free_collateral - req_collateral - entry_cost)
             init_mtm = compute_implied_apr_mtm_usd(

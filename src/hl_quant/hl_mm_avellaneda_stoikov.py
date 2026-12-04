@@ -25,6 +25,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Iterable, Sequence
+from zoneinfo import ZoneInfo
 
 import httpx
 import numpy as np
@@ -284,6 +285,8 @@ class ASParams:
     max_quoting_half_spread_hard_cap_bps: float = 20.0  # Absolute ceiling (bps) for relative wide-spread pause cap
     require_fresh_calibration: bool = False  # Hard-gate: pause quoting if calibration_age_min is None, stale, or not ok
     paper_adverse_pause_bps: float = 0.0  # Pause paper quoting if rolling markout <= this after >= 6 fills (CLI sets -5.0)
+    paper_adverse_pause_cooldown_min: float = 0.0  # > 0 enables auto-recovery after cooldown (decays stale EWMA markout & probes at 0.5x size)
+    us_open_toxicity_mult: float = 1.0  # > 1.0 widens HIP-3 quotes during US equity cash open (13:30-14:30 UTC)
     tkan_tilt_weight: float = 1.0  # Weight applied to T-KAN +5s microprice tilt (bps)
     tkan_halt_on_decay: bool = False  # Halt quoting when T-KAN rolling +5s IC monitor reports decay
     fee_scale_min_book_spread: bool = True  # Scale min_book_spread_bps to max(0.8, 2*maker_fee+0.5) on HIP-3 Growth Mode
@@ -5615,6 +5618,77 @@ def _flush_mm_paper_state_atomic(
         save_tkan_models_atomic(out_dir / "tkan_models.json", models_to_save, warmup_pairs_by_coin=warmup_map)
 
 
+try:
+    _US_EASTERN_TZ: ZoneInfo | None = ZoneInfo("America/New_York")
+except Exception:
+    _US_EASTERN_TZ = None
+
+_ADVERSE_RECOVERY_PROBE_FILLS = 2
+
+
+def _is_us_equity_open_window(ts_ms: int) -> bool:
+    """Return True during the weekday US equity cash-open adverse-selection window (09:30..10:30 America/New_York)."""
+    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    if _US_EASTERN_TZ is not None:
+        dt_ny = dt_utc.astimezone(_US_EASTERN_TZ)
+        if dt_ny.weekday() >= 5:
+            return False
+        mod_min = dt_ny.hour * 60 + dt_ny.minute
+        return 570 <= mod_min < 630
+    if dt_utc.weekday() >= 5:
+        return False
+    mod_min = dt_utc.hour * 60 + dt_utc.minute
+    return 810 <= mod_min < 930
+
+
+def _resolve_adverse_markout_pause_state(
+    *,
+    prev_s: dict[str, Any],
+    ts_ms: int,
+    prev_fills: int,
+    prev_mk: float,
+    tkan_alpha_ic: float,
+    coin_params: ASParams,
+) -> tuple[bool, int | None, float, float, float, int | None]:
+    """Evaluate adverse-markout pause with optional cooldown auto-recovery and profitable high-IC exemption.
+
+    Returns ``(should_pause, next_pause_since_ms, eff_ewma_mk, recovery_tox_mult, recovery_size_scale, next_recovery_until_fills)``.
+    When ``paper_adverse_pause_cooldown_min <= 0`` (default), preserves legacy sticky pause behavior.
+    """
+    thresh = float(coin_params.paper_adverse_pause_bps)
+    cooldown_min = float(coin_params.paper_adverse_pause_cooldown_min)
+    raw_recovery_until = int(prev_s.get("adverse_recovery_until_fills") or 0)
+    if thresh >= 0.0 or prev_fills < 6:
+        return False, None, prev_mk, 1.0, 1.0, None
+    if prev_mk > thresh:
+        if cooldown_min > 0.0 and raw_recovery_until > 0 and prev_fills < raw_recovery_until:
+            return False, None, prev_mk, 1.35, 0.50, raw_recovery_until
+        return False, None, prev_mk, 1.0, 1.0, None
+
+    raw_since = int(prev_s.get("adverse_pause_since_ms") or 0)
+    if cooldown_min <= 0.0:
+        return True, (raw_since if raw_since > 0 else ts_ms), prev_mk, 1.0, 1.0, None
+
+    # Proven net-profitable symbol with strong positive T-KAN alpha IC: widen defensively instead of hard-pausing.
+    if float(prev_s.get("net_pnl_usd") or 0.0) > 0.0 and tkan_alpha_ic >= 0.10:
+        return False, None, prev_mk, 1.35, 0.75, None
+
+    pause_since_ms = raw_since
+    if pause_since_ms <= 0:
+        if prev_s.get("paused") and str(prev_s.get("halt_reason") or "").startswith("adverse_markout_pause"):
+            prev_obs = int(prev_s.get("observed_at_ms") or 0)
+            pause_since_ms = prev_obs if (0 < prev_obs <= ts_ms) else ts_ms
+        else:
+            pause_since_ms = ts_ms
+    elapsed_min = max(0.0, (ts_ms - pause_since_ms) / 60_000.0)
+    if elapsed_min >= cooldown_min:
+        # Decay stale EWMA markout 50% toward 0 (strictly above pause threshold) and hold reduced-size probe
+        # across subsequent ticks until fresh fills evaluate whether normal quoting can safely resume.
+        decayed_mk = min(0.0, max(0.5 * prev_mk, thresh + 0.5))
+        return False, None, decayed_mk, 1.35, 0.50, prev_fills + _ADVERSE_RECOVERY_PROBE_FILLS
+    return True, pause_since_ms, prev_mk, 1.0, 1.0, None
+
+
 def run_mm_paper_queue_tick(
     data_root: Path,
     *,
@@ -5786,6 +5860,7 @@ def run_mm_paper_queue_tick(
             )
             eff_cal_min = max(0.0, cal_min_half - max(0.0, coin_params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
             min_required_half = max(base_min_half, eff_cal_min + coin_params.min_edge_bps) if cal_ok else base_min_half
+            eff_cal_floor = min_required_half if cal_ok else 0.0
             depth_tox_bps = interpolate_depth_toxicity_bps(min_required_half, (cal_coin or {}).get("toxicity_by_depth_bps"))
             tox_floor_bps = (eff_maker_fee + depth_tox_bps) if depth_tox_bps > 0.0 else 0.0
             half_sp_bps = max(min_required_half, book_half_sp_bps, tox_floor_bps) + online_adverse_widen_bps
@@ -5895,22 +5970,66 @@ def run_mm_paper_queue_tick(
             )
             eff_max_quote_half = coin_params.effective_max_quoting_half_spread_bps(ref_med_half_bps)
 
+            (
+                adv_should_pause,
+                next_adv_pause_since_ms,
+                eff_prev_ewma_mk,
+                adv_tox_mult,
+                adv_size_scale,
+                next_adv_recovery_until,
+            ) = _resolve_adverse_markout_pause_state(
+                prev_s=prev_s,
+                ts_ms=ts_ms,
+                prev_fills=prev_fills_for_widen,
+                prev_mk=prev_mk_for_widen,
+                tkan_alpha_ic=tkan_alpha_ic,
+                coin_params=coin_params,
+            )
+            us_open_mult = (
+                float(coin_params.us_open_toxicity_mult)
+                if (coin_params.us_open_toxicity_mult > 1.0 and ":" in coin and _is_us_equity_open_window(ts_ms))
+                else 1.0
+            )
+            eff_tox_mult = max(1.0, adv_tox_mult * us_open_mult)
+            if adv_size_scale < 0.999:
+                eff_order_usd = max(coin_params.min_order_usd, round(coin_params.base_order_usd * adv_size_scale, 2))
+                coin_params = replace(coin_params, base_order_usd=eff_order_usd)
+
             dec = compute_as_quotes(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
                 inventory_sz=prev_inv_usd / mid,
                 sigma_tau_bps=float((cal_coin or {}).get("empirical_sigma_tau_bps") or coin_params.default_sigma_bps),
                 params=coin_params,
+                toxicity_mult=eff_tox_mult,
                 lead_impulse_bps=lead_impulse_bps,
                 funding_overlay_bps=coin_funding_overlay_bps,
                 funding_rate_1h_bps=coin_funding_1h_bps,
-                rolling_markout_5s_bps=prev_s.get("ewma_markout_bps"),
+                rolling_markout_5s_bps=eff_prev_ewma_mk if prev_s.get("ewma_markout_bps") is not None else None,
                 tkan_tilt_bps=tkan_tilt_bps,
                 tkan_decayed=tkan_decayed,
                 liq_cascade_bias=coin_liq_bias,
                 depth_toxicity_bps=depth_tox_bps,
+                calibrated_min_half_spread_bps=eff_cal_floor,
                 rolling_median_half_spread_bps=ref_med_half_bps,
             )
+            bid_quote_dist_bps = (
+                max(0.0, (mid - dec.bid_px) / mid * 1e4) if (dec.bid_px is not None and mid > 0.0) else None
+            )
+            ask_quote_dist_bps = (
+                max(0.0, (dec.ask_px - mid) / mid * 1e4) if (dec.ask_px is not None and mid > 0.0) else None
+            )
+            if bid_quote_dist_bps is not None and ask_quote_dist_bps is not None:
+                quoted_half_sp_bps = 0.5 * (bid_quote_dist_bps + ask_quote_dist_bps)
+            elif bid_quote_dist_bps is not None:
+                quoted_half_sp_bps = bid_quote_dist_bps
+            elif ask_quote_dist_bps is not None:
+                quoted_half_sp_bps = ask_quote_dist_bps
+            else:
+                quoted_half_sp_bps = max(0.0, float(dec.half_spread_bps))
+            floor_half_sp_bps = half_sp_bps
+            if quoted_half_sp_bps > half_sp_bps:
+                half_sp_bps = quoted_half_sp_bps
 
             non_hip3_excluded = bool(
                 coin_params.hip3_growth_only
@@ -5931,13 +6050,9 @@ def run_mm_paper_queue_tick(
                 pause_reason = "uncalibrated_kappa_fit"
             elif dec.halt_reason:
                 pause_reason = dec.halt_reason
-            elif eff_max_quote_half > 0.0 and half_sp_bps > eff_max_quote_half:
+            elif eff_max_quote_half > 0.0 and floor_half_sp_bps > eff_max_quote_half:
                 pause_reason = "wide_spread_adverse_pause"
-            elif (
-                coin_params.paper_adverse_pause_bps < 0.0
-                and prev_fills_for_widen >= 6
-                and prev_mk_for_widen <= coin_params.paper_adverse_pause_bps
-            ):
+            elif adv_should_pause:
                 pause_reason = f"adverse_markout_pause:{prev_mk_for_widen:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
 
             prev_mid = float(prev_s.get("last_mid_px") or mid)
@@ -5950,20 +6065,26 @@ def run_mm_paper_queue_tick(
             )
             move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
             scaled_move_bps = abs(move_bps) * math.sqrt(horizon_s / max(coin_dt_s, horizon_s))
+            exposed_quote_dist_bps = half_sp_bps
+            if move_bps < 0.0 and bid_quote_dist_bps is not None:
+                exposed_quote_dist_bps = max(half_sp_bps, bid_quote_dist_bps)
+            elif move_bps > 0.0 and ask_quote_dist_bps is not None:
+                exposed_quote_dist_bps = max(half_sp_bps, ask_quote_dist_bps)
             prev_progress = float(prev_s.get("arrival_progress") or 0.0)
             new_progress = prev_progress
             lead_pulls_delta = 1 if lead_pulled else 0
+            fill_half_sp_bps = half_sp_bps
             if pause_reason is not None:
                 fills_delta = 0
                 adverse_fills_delta = 0
                 non_adverse_fills_delta = 0
                 adverse_cost_bps = 0.0
             elif strict_adverse_fills:
-                # Lalor & Swishchuk (2026): directional sweeps (>= half_sp_bps) hit ONLY the exposed
+                # Lalor & Swishchuk (2026): directional sweeps (>= exposed_quote_dist_bps) hit ONLY the exposed
                 # quote with p=1.0 (never a fake two-sided spread round-trip), while bounded intra-spread
                 # oscillations earn non-adverse Poisson arrival fills governed by (A_non_adv, kappa_non_adv)
                 # without any artificial >= 1 fill floor when arrival intensity is low.
-                if scaled_move_bps >= half_sp_bps:
+                if scaled_move_bps >= exposed_quote_dist_bps:
                     if lead_pulled and (move_bps * lead_impulse_bps > 0.0):
                         fills_delta = 0
                         adverse_fills_delta = 0
@@ -5973,6 +6094,7 @@ def run_mm_paper_queue_tick(
                         fills_delta = 1
                         adverse_fills_delta = 1
                         non_adverse_fills_delta = 0
+                        fill_half_sp_bps = exposed_quote_dist_bps
                         adverse_cost_bps = min(50.0, max(scaled_move_bps, min(abs(move_bps), cal_adverse_cap)))
                 else:
                     adverse_fills_delta = 0
@@ -5997,7 +6119,7 @@ def run_mm_paper_queue_tick(
                     )
             else:
                 fills_delta = 2 if scaled_move_bps >= half_sp_bps * 0.5 else 1
-                adverse_fills_delta = 1 if scaled_move_bps >= half_sp_bps else 0
+                adverse_fills_delta = 1 if scaled_move_bps >= exposed_quote_dist_bps else 0
                 non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
                 adverse_cost_bps = (
                     min(50.0, max(min(scaled_move_bps, cal_adverse_cap), scaled_move_bps * 0.5))
@@ -6012,7 +6134,7 @@ def run_mm_paper_queue_tick(
             elif (dec.bid_px is None or dec.ask_px is None) and fills_delta > 1:
                 fills_delta = 1
                 non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
-            realized_markout_bps = half_sp_bps - eff_maker_fee - adverse_cost_bps
+            realized_markout_bps = fill_half_sp_bps - eff_maker_fee - adverse_cost_bps
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
             if is_dropped:
                 unwind_notional = abs(prev_inv_usd)
@@ -6023,7 +6145,7 @@ def run_mm_paper_queue_tick(
                 new_inv_usd = 0.0
                 tick_coin_pnl = inv_mtm_pnl + spread_cap_delta + maker_fee_delta
             else:
-                spread_cap_delta = coin_params.base_order_usd * fills_delta * (half_sp_bps / 1e4)
+                spread_cap_delta = coin_params.base_order_usd * fills_delta * (fill_half_sp_bps / 1e4)
                 adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
                 maker_fee_delta = -coin_params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
                 if fills_delta == 0 or (fills_delta == 2 and adverse_fills_delta == 0):
@@ -6067,10 +6189,10 @@ def run_mm_paper_queue_tick(
             base_30s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(30.0 / 5.0))
             base_60s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(60.0 / 5.0))
 
-            mk_1s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
-            mk_15s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
-            mk_30s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(30.0 / 5.0))
-            mk_60s = half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
+            mk_1s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
+            mk_15s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
+            mk_30s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(30.0 / 5.0))
+            mk_60s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
 
             def _upd_mk(key: str, cur_v: float, fallback_base: float | None = None) -> float:
                 if markouts_collapsed and fallback_base is not None:
@@ -6112,7 +6234,11 @@ def run_mm_paper_queue_tick(
             else:
                 new_saved_bps = round(prev_saved, 3)
             alpha_ewma = 0.20
-            base_ewma_mk = float(prev_s.get("ewma_markout_bps")) if prev_s.get("ewma_markout_bps") is not None else prev_mk
+            base_ewma_mk = (
+                eff_prev_ewma_mk
+                if (prev_s.get("ewma_markout_bps") is not None or eff_prev_ewma_mk != prev_mk_for_widen)
+                else prev_mk
+            )
             new_ewma_mk = (
                 ((1.0 - alpha_ewma) * base_ewma_mk + alpha_ewma * realized_markout_bps)
                 if fills_delta > 0
@@ -6214,6 +6340,16 @@ def run_mm_paper_queue_tick(
                 "is_growth_mode": coin_hip3_growth,
                 "paused": bool(pause_reason is not None),
                 "halt_reason": pause_reason,
+                "adverse_pause_since_ms": next_adv_pause_since_ms if (pause_reason or "").startswith("adverse_markout_pause") else None,
+                "adverse_recovery_until_fills": (
+                    next_adv_recovery_until
+                    if (
+                        next_adv_recovery_until is not None
+                        and not (pause_reason or "").startswith("adverse_markout_pause")
+                        and new_fills < next_adv_recovery_until
+                    )
+                    else None
+                ),
                 "ticks_total": ticks_total_c,
                 "ticks_active": ticks_active_c,
                 "active_quoting_uptime_pct": uptime_pct_c,
@@ -6605,17 +6741,49 @@ async def run_mm_paper_ws_loop(
         )
         eff_max_quote_half = coin_params.effective_max_quoting_half_spread_bps(ref_med_half_bps)
 
+        prev_fills_for_pause = int(prev_s.get("fills_count") or 0)
+        prev_mk_for_pause = float(
+            prev_s["ewma_markout_bps"]
+            if prev_s.get("ewma_markout_bps") is not None
+            else (prev_s.get("vw_markout_5s_bps") or 0.0)
+        )
+        (
+            adv_should_pause_ws,
+            next_adv_pause_since_ws,
+            eff_prev_ewma_mk_ws,
+            adv_tox_mult_ws,
+            adv_size_scale_ws,
+            next_adv_recovery_until_ws,
+        ) = _resolve_adverse_markout_pause_state(
+            prev_s=prev_s,
+            ts_ms=obs_ms,
+            prev_fills=prev_fills_for_pause,
+            prev_mk=prev_mk_for_pause,
+            tkan_alpha_ic=tkan_alpha_ic,
+            coin_params=coin_params,
+        )
+        us_open_mult_ws = (
+            float(coin_params.us_open_toxicity_mult)
+            if (coin_params.us_open_toxicity_mult > 1.0 and ":" in coin and _is_us_equity_open_window(obs_ms))
+            else 1.0
+        )
+        eff_tox_mult_ws = max(1.0, adv_tox_mult_ws * us_open_mult_ws)
+        if adv_size_scale_ws < 0.999:
+            eff_ws_ord = max(coin_params.min_order_usd, round(coin_params.base_order_usd * adv_size_scale_ws, 2))
+            coin_params = replace(coin_params, base_order_usd=eff_ws_ord)
+
         dec = compute_as_quotes(
             book,
             AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
             inventory_sz=prev_inv_usd / mid,
             sigma_tau_bps=sig_tau,
             params=coin_params,
+            toxicity_mult=eff_tox_mult_ws,
             lead_impulse_bps=lead_impulse_bps,
             funding_overlay_bps=coin_funding_overlay_bps,
             funding_rate_1h_bps=coin_funding_1h_bps,
             signed_vpin=signed_vpin,
-            rolling_markout_5s_bps=prev_s.get("ewma_markout_bps"),
+            rolling_markout_5s_bps=eff_prev_ewma_mk_ws if prev_s.get("ewma_markout_bps") is not None else None,
             tkan_tilt_bps=tkan_tilt_bps,
             tkan_decayed=tkan_decayed,
             liq_cascade_bias=coin_liq_bias,
@@ -6623,6 +6791,18 @@ async def run_mm_paper_ws_loop(
             calibrated_min_half_spread_bps=eff_cal_floor,
             rolling_median_half_spread_bps=ref_med_half_bps,
         )
+        ws_quoted_half_sp_bps = 0.0
+        if dec.bid_px is not None and dec.ask_px is not None and mid > 0.0:
+            ws_quoted_half_sp_bps = max(0.0, (dec.ask_px - dec.bid_px) / (2.0 * mid) * 1e4)
+        elif dec.bid_px is not None and mid > 0.0:
+            ws_quoted_half_sp_bps = max(0.0, (mid - dec.bid_px) / mid * 1e4)
+        elif dec.ask_px is not None and mid > 0.0:
+            ws_quoted_half_sp_bps = max(0.0, (dec.ask_px - mid) / mid * 1e4)
+        elif dec.half_spread_bps > 0.0:
+            ws_quoted_half_sp_bps = float(dec.half_spread_bps)
+        ws_floor_half_sp_bps = half_sp_bps
+        if ws_quoted_half_sp_bps > half_sp_bps:
+            half_sp_bps = ws_quoted_half_sp_bps
 
         non_hip3_excluded = bool(
             coin_params.hip3_growth_only
@@ -6631,12 +6811,6 @@ async def run_mm_paper_ws_loop(
         )
         is_dropped = bool(coin in dropped_set or (non_hip3_excluded and abs(prev_inv_usd) > 1e-6))
 
-        prev_fills_for_pause = int(prev_s.get("fills_count") or 0)
-        prev_mk_for_pause = float(
-            prev_s["ewma_markout_bps"]
-            if prev_s.get("ewma_markout_bps") is not None
-            else (prev_s.get("vw_markout_5s_bps") or 0.0)
-        )
         pause_reason: str | None = None
         if is_dropped:
             pause_reason = "dropped_from_universe_unwind"
@@ -6648,13 +6822,9 @@ async def run_mm_paper_ws_loop(
             pause_reason = "uncalibrated_kappa_fit"
         elif dec.halt_reason is not None:
             pause_reason = dec.halt_reason
-        elif eff_max_quote_half > 0.0 and half_sp_bps > eff_max_quote_half:
+        elif eff_max_quote_half > 0.0 and ws_floor_half_sp_bps > eff_max_quote_half:
             pause_reason = "wide_spread_adverse_pause"
-        elif (
-            coin_params.paper_adverse_pause_bps < 0.0
-            and prev_fills_for_pause >= 6
-            and prev_mk_for_pause <= coin_params.paper_adverse_pause_bps
-        ):
+        elif adv_should_pause_ws:
             pause_reason = (
                 f"adverse_markout_pause:{prev_mk_for_pause:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
             )
@@ -6766,7 +6936,11 @@ async def run_mm_paper_ws_loop(
         new_fill_vol = prev_fill_vol + fill_notional
         prev_mk = float(prev_s["vw_markout_5s_bps"]) if prev_s.get("vw_markout_5s_bps") is not None else 0.0
         alpha_ewma = 0.20
-        base_ewma_mk = float(prev_s["ewma_markout_bps"]) if prev_s.get("ewma_markout_bps") is not None else prev_mk
+        base_ewma_mk = (
+            eff_prev_ewma_mk_ws
+            if (prev_s.get("ewma_markout_bps") is not None or eff_prev_ewma_mk_ws != prev_mk_for_pause)
+            else prev_mk
+        )
         new_ewma_mk = (
             ((1.0 - alpha_ewma) * base_ewma_mk + alpha_ewma * realized_markout_bps)
             if fills_delta > 0
@@ -6777,10 +6951,16 @@ async def run_mm_paper_ws_loop(
             and coin_params.paper_adverse_pause_bps < 0.0
             and new_fills >= 6
             and new_ewma_mk <= coin_params.paper_adverse_pause_bps
+            and not (
+                coin_params.paper_adverse_pause_cooldown_min > 0.0
+                and (float(prev_s.get("net_pnl_usd") or 0.0) > 0.0 and tkan_alpha_ic >= 0.10)
+            )
         ):
             pause_reason = (
                 f"adverse_markout_pause:{new_ewma_mk:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
             )
+            if next_adv_pause_since_ws is None:
+                next_adv_pause_since_ws = obs_ms
 
         inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
         if is_dropped and abs(prev_inv_usd) > 1e-6:
@@ -6813,6 +6993,7 @@ async def run_mm_paper_ws_loop(
                 inventory_sz=new_inv_usd / mid,
                 sigma_tau_bps=sig_tau,
                 params=coin_params,
+                toxicity_mult=eff_tox_mult_ws,
                 lead_impulse_bps=lead_impulse_bps,
                 funding_overlay_bps=coin_funding_overlay_bps,
                 funding_rate_1h_bps=coin_funding_1h_bps,
@@ -6823,6 +7004,7 @@ async def run_mm_paper_ws_loop(
                 liq_cascade_bias=coin_liq_bias,
                 depth_toxicity_bps=depth_tox_bps,
                 calibrated_min_half_spread_bps=eff_cal_floor,
+                rolling_median_half_spread_bps=ref_med_half_bps,
             )
             if dec.halt_reason is not None:
                 pause_reason = dec.halt_reason
@@ -6957,6 +7139,16 @@ async def run_mm_paper_ws_loop(
             "is_growth_mode": coin_hip3_growth,
             "paused": bool(pause_reason is not None),
             "halt_reason": pause_reason,
+            "adverse_pause_since_ms": next_adv_pause_since_ws if (pause_reason or "").startswith("adverse_markout_pause") else None,
+            "adverse_recovery_until_fills": (
+                next_adv_recovery_until_ws
+                if (
+                    next_adv_recovery_until_ws is not None
+                    and not (pause_reason or "").startswith("adverse_markout_pause")
+                    and new_fills < next_adv_recovery_until_ws
+                )
+                else None
+            ),
             "calibration_age_min": cal_age_min,
             "calibration_stale": cal_stale,
             "last_mid_px": round(mid, 6),

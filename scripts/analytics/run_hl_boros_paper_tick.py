@@ -69,6 +69,9 @@ def main(
     idle_cash_lending_apr_pct: float | None = typer.Option(None, help="Optional Tier-0 sweep APR override (%); None auto-resolves live Tier-0 APR"),
     enable_roll_down_exit: bool = typer.Option(True, "--roll-down-exit/--no-roll-down-exit", help="Harvest implied-APR mean-reversion MTM early when realized IRR is high or remaining ROE < Tier-0"),
     enable_underwater_legacy_exit: bool = typer.Option(True, "--underwater-legacy-exit/--no-underwater-legacy-exit", help="Exit underwater locked positions whose remaining ROE trails Tier-0 by more than exit cost"),
+    underwater_require_nonpositive_edge: bool = typer.Option(False, "--underwater-require-nonpositive-edge/--underwater-allow-positive-sub-tier0", help="Allow exiting positive-edge positions whose remaining locked ROE trails Tier-0"),
+    scale_boros_fee_by_ttm: bool = typer.Option(True, "--scale-boros-fee-by-ttm/--flat-boros-fee", help="Scale Boros YU protocol fee by TTM/365 per Pendle Boros specification"),
+    include_perp_hedge_cost: bool = typer.Option(False, "--include-perp-hedge-cost/--standalone-yu-fees", help="Exclude simulated perp-hedge RT cost when running standalone Boros YU sleeve"),
     enable_ttm_margin_recycling: bool = typer.Option(True, "--ttm-margin-recycling/--no-ttm-margin-recycling", help="Scale down collateral lock as TTM decays and sweep freed margin into Tier-0"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
@@ -100,6 +103,9 @@ def main(
         idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
         enable_roll_down_exit=enable_roll_down_exit,
         enable_underwater_legacy_exit=enable_underwater_legacy_exit,
+        underwater_require_nonpositive_edge=underwater_require_nonpositive_edge,
+        scale_boros_fee_by_ttm=scale_boros_fee_by_ttm,
+        include_perp_hedge_cost=include_perp_hedge_cost,
         enable_ttm_margin_recycling=enable_ttm_margin_recycling,
     )
     res = bp.run_boros_paper_tick(

@@ -95,6 +95,10 @@ class MicroAlphaPaperConfig:
     reserve_sweep_enabled: bool | None = None
     use_live_reserve_benchmark: bool = True
     margin_buffer_share: float = 0.10
+    settlement_tier2_min_oi_usd: float = 0.0  # > 0 enables Tier-2 mid-cap OI band (e.g. $5M..$10M) at reduced size & stricter SNR
+    settlement_tier2_slot_scale: float = 0.45
+    settlement_tier2_min_snr: float = 0.18
+    settlement_tier2_max_spread_bps: float = 10.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -666,6 +670,9 @@ def run_micro_alpha_paper_tick(
     settled_funding_hourly_bps: dict[str, float] | None = None,
     live_betas: dict[str, float] | None = None,
     live_residual_vol_18m_bps: dict[str, float] | None = None,
+    live_funding_micro_rows: list[dict[str, Any]] | None = None,
+    live_oi_usd: dict[str, float] | None = None,
+    live_bbo_spread_bps: dict[str, float] | None = None,
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent :00 Settlement + H2 Liquidation-Wall Bounce paper tick."""
@@ -710,6 +717,37 @@ def run_micro_alpha_paper_tick(
         }
 
     snap_obs_ms, clusters, funding_micro = _load_snapshot(snapshot, snapshot_path, state_dir)
+    live_micro_coins: set[str] = set()
+    if isinstance(live_funding_micro_rows, list) and live_funding_micro_rows:
+        merged_micro: dict[str, dict[str, Any]] = {}
+        for f_row in funding_micro:
+            if isinstance(f_row, dict):
+                c_u = str(f_row.get("coin") or "").strip().upper()
+                if c_u:
+                    merged_micro[c_u] = dict(f_row)
+        for lr in live_funding_micro_rows:
+            if isinstance(lr, dict):
+                c_u = str(lr.get("coin") or "").strip().upper()
+                if c_u:
+                    merged_micro[c_u] = dict(lr)
+                    live_micro_coins.add(c_u)
+        if live_micro_coins:
+            funding_micro = list(merged_micro.values())
+    has_live_micro_rows = bool(live_micro_coins)
+    live_oi_map: dict[str, float] = {}
+    if isinstance(live_oi_usd, dict):
+        for k, v in live_oi_usd.items():
+            c_u = str(k or "").strip().upper()
+            fv = _opt_f(v)
+            if c_u and fv is not None and fv > 0.0:
+                live_oi_map[c_u] = fv
+    live_bbo_map: dict[str, float] = {}
+    if isinstance(live_bbo_spread_bps, dict):
+        for k, v in live_bbo_spread_bps.items():
+            c_u = str(k or "").strip().upper()
+            fv = _opt_f(v)
+            if c_u and fv is not None and fv >= 0.0:
+                live_bbo_map[c_u] = fv
     mark_by_coin: dict[str, float] = {}
     cluster_by_coin: dict[str, dict[str, Any]] = {}
     for c in clusters:
@@ -1094,18 +1132,19 @@ def run_micro_alpha_paper_tick(
         or (snap_obs_ms > 0 and snap_age_ms <= cfg.max_funding_age_minutes * 60_000.0)
         or has_live_funding
     )
-    study_obs_fresh = (
+    snapshot_obs_fresh = (
         cfg.max_snapshot_age_hours <= 0.0
         or (snap_obs_ms > 0 and snap_age_ms <= cfg.max_snapshot_age_hours * 3_600_000.0)
     )
+    study_obs_fresh = snapshot_obs_fresh or has_live_micro_rows
     if cfg.enforce_settlement_entry_window:
         can_open_settlement = (
             study_obs_fresh
             and funding_obs_fresh
-            and (fresh_snapshot or has_live_marks or has_live_funding)
+            and (fresh_snapshot or has_live_marks or has_live_funding or has_live_micro_rows)
         )
     else:
-        can_open_settlement = fresh_snapshot and (prev_snap_obs_ms == 0 or study_obs_fresh)
+        can_open_settlement = (fresh_snapshot or has_live_micro_rows) and (prev_snap_obs_ms == 0 or study_obs_fresh)
     if not exit_only and not entry_window_ok and funding_micro and cfg.enforce_settlement_entry_window:
         record_gate_rejection(
             state,
@@ -1134,7 +1173,7 @@ def run_micro_alpha_paper_tick(
             for k, v in (live_residual_vol_18m_bps or {}).items()
             if _opt_f(v) is not None and float(v) > 0.0
         }
-        qual_micro: list[tuple[float, int, dict[str, Any], float, str, float, float | None, float | None]] = []
+        qual_micro: list[tuple[float, int, dict[str, Any], float, str, float, float | None, float | None, float]] = []
         for r in funding_micro:
             coin = str(r.get("coin") or "").strip().upper()
             if not coin or coin in blocked_coins:
@@ -1149,8 +1188,22 @@ def run_micro_alpha_paper_tick(
                         detail="coin in settlement_blocked_coins",
                     )
                 continue
+            if not snapshot_obs_fresh and coin not in live_micro_coins:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(_f(r.get("funding_hourly_bps")) * 87.6),
+                    reason="stale_snapshot",
+                    detail="snapshot expired and coin not refreshed by live scan",
+                )
+                continue
             eff_mark_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
-            if _f(r.get("open_interest_usd")) < cfg.settlement_min_oi_usd or eff_mark_px <= 0.0:
+            eff_oi_usd = live_oi_map.get(coin, _f(r.get("open_interest_usd")))
+            tier2_enabled = 0.0 < cfg.settlement_tier2_min_oi_usd < cfg.settlement_min_oi_usd
+            eff_min_oi = cfg.settlement_tier2_min_oi_usd if tier2_enabled else cfg.settlement_min_oi_usd
+            if eff_oi_usd < eff_min_oi or eff_mark_px <= 0.0:
                 record_gate_rejection(
                     state,
                     ts_ms=ts_ms,
@@ -1158,9 +1211,28 @@ def run_micro_alpha_paper_tick(
                     venue="hyperliquid",
                     apr_pct=abs(_f(r.get("funding_hourly_bps")) * 87.6),
                     reason="min_oi",
-                    detail=f"oi={_f(r.get('open_interest_usd')):.0f} < {cfg.settlement_min_oi_usd:.0f}",
+                    detail=f"oi={eff_oi_usd:.0f} < {eff_min_oi:.0f}",
                 )
                 continue
+            is_tier2_oi = tier2_enabled and eff_oi_usd < cfg.settlement_min_oi_usd
+            tier_slot_scale = (
+                max(0.10, min(1.0, float(cfg.settlement_tier2_slot_scale)))
+                if is_tier2_oi
+                else 1.0
+            )
+            if is_tier2_oi and cfg.settlement_tier2_max_spread_bps > 0.0:
+                coin_bbo_sp = live_bbo_map.get(coin)
+                if coin_bbo_sp is not None and coin_bbo_sp > cfg.settlement_tier2_max_spread_bps:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue="hyperliquid",
+                        apr_pct=abs(_f(r.get("funding_hourly_bps")) * 87.6),
+                        reason="tier2_wide_spread",
+                        detail=f"oi={eff_oi_usd:.0f} bbo_spread={coin_bbo_sp:.2f}bps>{cfg.settlement_tier2_max_spread_bps:.1f}bps",
+                    )
+                    continue
             snap_fund_bps = _f(r.get("funding_hourly_bps"))
             snap_side = str(r.get("receiver_side") or ("short" if snap_fund_bps >= 0.0 else "long"))
             if coin in live_funding_map:
@@ -1263,7 +1335,12 @@ def run_micro_alpha_paper_tick(
                     snap_rvol = _opt_f(r.get("residual_vol_18m_bps"))
                     rvol_18m = snap_rvol if (snap_rvol is not None and snap_rvol > 0.0) else None
                 snr_val = round(selected_cap / rvol_18m, 4) if (rvol_18m is not None and rvol_18m > 0.0) else None
-                if cfg.settlement_min_snr > 0.0:
+                eff_min_snr = (
+                    max(float(cfg.settlement_min_snr), float(cfg.settlement_tier2_min_snr))
+                    if is_tier2_oi
+                    else float(cfg.settlement_min_snr)
+                )
+                if eff_min_snr > 0.0:
                     if rvol_18m is None or rvol_18m <= 0.0:
                         if cfg.settlement_fail_closed_missing_residual_vol:
                             record_gate_rejection(
@@ -1276,7 +1353,7 @@ def run_micro_alpha_paper_tick(
                                 detail=f"cap={selected_cap:.2f}bps missing_rvol18m",
                             )
                             continue
-                    elif snr_val is not None and snr_val < cfg.settlement_min_snr:
+                    elif snr_val is not None and snr_val < eff_min_snr:
                         record_gate_rejection(
                             state,
                             ts_ms=ts_ms,
@@ -1284,10 +1361,10 @@ def run_micro_alpha_paper_tick(
                             venue="hyperliquid",
                             apr_pct=abs(eff_fund_apr_pct),
                             reason="low_snr",
-                            detail=f"snr={snr_val:.3f} (cap={selected_cap:.2f}bps/rvol18m={rvol_18m:.1f}bps) < {cfg.settlement_min_snr:.2f}",
+                            detail=f"snr={snr_val:.3f} (cap={selected_cap:.2f}bps/rvol18m={rvol_18m:.1f}bps) < {eff_min_snr:.2f}",
                         )
                         continue
-                qual_micro.append((selected_cap, exit_horizon_min, r, eff_fund_bps, eff_side, eff_fund_apr_pct, rvol_18m, snr_val))
+                qual_micro.append((selected_cap, exit_horizon_min, r, eff_fund_bps, eff_side, eff_fund_apr_pct, rvol_18m, snr_val, tier_slot_scale))
             else:
                 record_gate_rejection(
                     state,
@@ -1306,7 +1383,7 @@ def run_micro_alpha_paper_tick(
         )
         target_ev_open_str = datetime.fromtimestamp(settle_hour_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         opened_lag_open = round((ts_ms - settle_hour_ms) / 1000.0, 1)
-        for selected_cap, exit_horizon_min, r, eff_fund_bps, side, eff_fund_apr_pct, rvol_18m, snr_val in qual_micro[: cfg.max_slots]:
+        for selected_cap, exit_horizon_min, r, eff_fund_bps, side, eff_fund_apr_pct, rvol_18m, snr_val, tier_slot_scale in qual_micro[: cfg.max_slots]:
             if cfg.enforce_settlement_entry_window and ts_ms >= settle_hour_ms:
                 # Fail-closed invariant: never open a :00 settlement position at or after :00:00 UTC!
                 break
@@ -1318,7 +1395,7 @@ def run_micro_alpha_paper_tick(
                 continue
             entry_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
             vol_scale = compute_settlement_residual_vol_scale(rvol_18m, cfg)
-            notional = round(cfg.settlement_slot_notional_usd * vol_scale, 2)
+            notional = round(cfg.settlement_slot_notional_usd * vol_scale * tier_slot_scale, 2)
             use_maker = bool(cfg.settlement_use_maker_alo)
             entry_fee_bps = cfg.maker_fee_bps if use_maker else cfg.taker_fee_bps
             entry_fee = notional * entry_fee_bps * 1e-4
