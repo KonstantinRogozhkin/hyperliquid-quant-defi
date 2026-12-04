@@ -471,9 +471,10 @@ def test_live_settlement_scan_fails_closed_without_funding_history_and_uses_make
     )
     assert rows == []
 
-    # Verify CLI passes maker-fee basis even when settlement_use_maker_alo=False (no double taker fee subtraction)
+    # Verify CLI passes maker-fee basis (or ALO RT override) even when settlement_use_maker_alo=False (no double taker fee subtraction)
     src_text = script_path.read_text(encoding="utf-8")
-    assert "round_trip_maker_bps=2.0 * float(cfg.maker_fee_bps)" in src_text
+    assert "round_trip_maker_bps=cfg.effective_settlement_rt_cost_bps" in src_text
+    assert mod.mapaper.MicroAlphaPaperConfig(settlement_use_maker_alo=False).effective_settlement_rt_cost_bps == pytest.approx(3.0)
 
 
 def test_boros_ttm_scaled_standalone_fee_model_and_underwater_positive_sub_tier0_exit(tmp_path: Path) -> None:

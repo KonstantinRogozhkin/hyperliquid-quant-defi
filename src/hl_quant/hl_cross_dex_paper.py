@@ -74,6 +74,7 @@ class CrossDexPaperConfig:
     use_hl_maker_fee: bool = True  # F11: default passive HL ALO maker leg
     use_passive_alo: bool = True  # F11: route entry & normal exit through Post-Only Maker (ALO)
     use_other_maker_alo: bool = True  # F11: quote counterparty leg passively when ALO active
+    entry_mode: str = "maker_alo"  # "maker_alo" (post-only 2-4 bps RT) | "taker"
     passive_urgency: float = 0.6
     passive_horizon_sec: float = 30.0
     lighter_fee_bps: float = 0.0  # Lighter standard 0% fee
@@ -133,8 +134,8 @@ class CrossDexPaperConfig:
     min_roe_excess_over_reserve_apr_pct: float = 0.0
     reserve_benchmark_apr_pct: float = 0.0
     roe_hurdle_amort_days: float = 14.0
-    child_clip_usd: float = 0.0  # TWAP/Iceberg child clip (CLI sets $1,750-$2,000)
-    enable_adaptive_clip_sizing: bool = False
+    child_clip_usd: float = 0.0  # Optional hard cap on entry clip; adaptive slicing uses $1.5k-$2.5k when L2 slip > cap
+    enable_adaptive_clip_sizing: bool = True
     min_adaptive_clip_usd: float = 1_500.0
     maker_subslot_lvr_bps: float = 0.0  # Sub-second adverse selection / LVR drag on passive HL maker leg
     enable_dynamic_slip_payback_gate: bool = False  # Allow higher L2 slip (<=16 bps) when shrunk EWMA APR pays back <=24h
@@ -149,6 +150,8 @@ class CrossDexPaperConfig:
 
     @property
     def use_alo_maker_active(self) -> bool:
+        if str(self.entry_mode).lower() == "taker":
+            return False
         return bool(self.use_passive_alo and self.use_hl_maker_fee)
 
     @property
@@ -1209,8 +1212,10 @@ def run_cross_dex_paper_tick(
                 )
                 hold_window_ok = (not strict_24h_guard) or (hours_held >= cfg.min_hold_hours_before_soft_exit)
                 ewma_inverted_ok = ewma_12h < cfg.exit_ewma_apr_threshold
+                hyst_payback_ok = (cfg.payback_bleed_exit_cost_ratio <= 0.0) or paid_back_now or bleed_override
                 hyst_bleed_hit = (
                     hold_window_ok
+                    and hyst_payback_ok
                     and ((not strict_24h_guard) or ewma_inverted_ok)
                     and float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
                     and float(pos.get("neg_carry_cum_bleed_usd", 0.0))
@@ -1218,6 +1223,7 @@ def run_cross_dex_paper_tick(
                 )
                 hyst_ewma_hit = (
                     hold_window_ok
+                    and hyst_payback_ok
                     and ewma_inverted_ok
                     and float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
                     and (
@@ -1268,6 +1274,7 @@ def run_cross_dex_paper_tick(
                         should_exit = (
                             streak_count(pos["ewma_exit_streak"]) >= max(1, cfg.exit_confirm_ticks)
                             and hours_held >= cfg.min_hold_hours_before_soft_exit
+                            and (payback_lock_ok or bleed_override)
                         )
                         if should_exit:
                             exit_reason = f"apr_decay({live_dir_apr:+.1f}%)"
@@ -1564,8 +1571,12 @@ def run_cross_dex_paper_tick(
                 or l2_slip > cfg.max_l2_slip_bps
             ) and cfg.enable_adaptive_clip_sizing:
                 seen_clips: set[float] = set()
-                for sc in (0.75, 0.50, 0.35, 0.25):
-                    cand_clip = max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
+                adaptive_cands = [
+                    max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
+                    for sc in (0.75, 0.50, 0.35, 0.25)
+                ] + [2_500.0, 2_000.0, 1_500.0]
+                for cand_clip in adaptive_cands:
+                    cand_clip = max(cfg.min_adaptive_clip_usd, min(max_entry_clip_usd, cand_clip))
                     if cand_clip > max_entry_clip_usd or cand_clip in seen_clips:
                         continue
                     seen_clips.add(cand_clip)

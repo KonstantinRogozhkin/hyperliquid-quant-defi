@@ -918,14 +918,27 @@ def _build_closed_deals_analytics(
         if tr_df is not None and not tr_df.empty and "action" in tr_df.columns:
             open_cost_map: dict[str, float] = {}
             open_ts_map: dict[str, int] = {}
+            partial_net_map: dict[str, float] = {}
+            partial_rt_map: dict[str, float] = {}
             for row in tr_df.to_dict("records"):
                 act = str(row.get("action") or "").upper()
                 sym = str(row.get("pair") or row.get("base_symbol") or row.get("coin") or "UNKNOWN")
                 t_ms = int(_sf(row.get("ts_ms"), _sf(row.get("tick_ms"), 0.0)))
                 if act == "OPEN":
                     open_cost_map[sym] = abs(_sf(row.get("cost_usd"), 0.0))
+                    partial_net_map[sym] = 0.0
+                    partial_rt_map[sym] = 0.0
                     if t_ms > 0:
                         open_ts_map[sym] = t_ms
+                elif act == "PARTIAL_CLOSE":
+                    partial_net_map[sym] = partial_net_map.get(sym, 0.0) + _sf(row.get("final_net_pnl_usd"), 0.0)
+                    raw_p_rt = row.get("round_trip_cost_usd")
+                    p_cost = abs(_sf(row.get("cost_usd"), 0.0))
+                    partial_rt_map[sym] = partial_rt_map.get(sym, 0.0) + (
+                        abs(_sf(raw_p_rt, 0.0))
+                        if (raw_p_rt is not None and not pd.isna(raw_p_rt))
+                        else p_cost
+                    )
                 elif act == "CLOSE":
                     o_ts = open_ts_map.get(sym, 0)
                     raw_hrs = row.get("hours_held")
@@ -937,8 +950,8 @@ def _build_closed_deals_analytics(
                         abs(_sf(raw_rt, 0.0))
                         if (raw_rt is not None and not pd.isna(raw_rt))
                         else (open_cost_map.get(sym, exit_c) + exit_c)
-                    )
-                    net_v = _sf(row.get("final_net_pnl_usd"), 0.0)
+                    ) + partial_rt_map.pop(sym, 0.0)
+                    net_v = _sf(row.get("final_net_pnl_usd"), 0.0) + partial_net_map.pop(sym, 0.0)
                     paid_ok = net_v >= -1e-6
                     c_rows.append(
                         {

@@ -245,7 +245,12 @@ def build_job_specs() -> list[JobSpec]:
             "--state-dir",
             str(data_dir / "paper/hl_cex_dex_paper"),
             "--child-clip-usd",
-            os.environ.get("HL_CEX_DEX_CHILD_CLIP_USD", "3500"),
+            os.environ.get("HL_CEX_DEX_CHILD_CLIP_USD", "2000"),
+            "--margin-buffer-share",
+            os.environ.get("HL_CEX_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
+            "--allow-calendar-normalized-squeeze",
+            "--entry-mode",
+            os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
         ]
 
     def _frontier_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -264,6 +269,12 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_hip3_paper"),
             "--frontier-summary",
             str(data_dir / "paper/hl_frontier_history/latest_summary.json"),
+            "--min-leg-oi-usd",
+            os.environ.get("HL_HIP3_MIN_LEG_OI_USD", "0"),
+            "--max-leg-oi-share",
+            os.environ.get("HL_HIP3_MAX_LEG_OI_SHARE", "0.025"),
+            "--margin-buffer-share",
+            os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
         ]
         if tg:
             cmd.append("--telegram")
@@ -305,19 +316,41 @@ def build_job_specs() -> list[JobSpec]:
             "--stat-arb-post-gate-cap-weight",
             os.environ.get("HL_AP_STAT_ARB_POST_CAP", "0.40"),
             "--min-micro-alpha-weight",
-            os.environ.get("HL_AP_MIN_MICRO_ALPHA_WEIGHT", "0.14"),
+            os.environ.get("HL_AP_MIN_MICRO_ALPHA_WEIGHT", "0.03"),
             "--micro-alpha-pre-gate-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_PRE_CAP", "0.16"),
+            os.environ.get("HL_AP_MICRO_ALPHA_PRE_CAP", "0.03"),
             "--micro-alpha-post-gate-target-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_POST_TARGET", "0.16"),
+            os.environ.get("HL_AP_MICRO_ALPHA_POST_TARGET", "0.04"),
             "--micro-alpha-post-gate-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_POST_CAP", "0.18"),
+            os.environ.get("HL_AP_MICRO_ALPHA_POST_CAP", "0.05"),
             "--min-healthy-cex-dex-weight",
             os.environ.get("HL_AP_MIN_CEX_DEX_WEIGHT", "0.08"),
             "--max-tier0-reserve-weight",
-            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.15"),
+            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.30"),
             "--carry-tilt-strength",
             os.environ.get("HL_AP_CARRY_TILT", "1.0"),
+            "--target-hlp-reserve-weight",
+            os.environ.get("HL_AP_TARGET_HLP_WEIGHT", "0.35"),
+            "--max-hlp-reserve-weight",
+            os.environ.get("HL_AP_MAX_HLP_WEIGHT", "0.40"),
+            "--max-yield-stack-weight",
+            os.environ.get("HL_AP_MAX_YIELD_STACK_WEIGHT", "0.20"),
+            "--rebalance-deadband-pct",
+            os.environ.get("HL_AP_REBALANCE_DEADBAND_PCT", "8.0"),
+            "--rebalance-l1-deadband-pct",
+            os.environ.get("HL_AP_REBALANCE_L1_DEADBAND_PCT", "10.0"),
+            "--min-rebalance-gain-to-cost-ratio",
+            os.environ.get("HL_AP_MIN_REBAL_GAIN_COST_RATIO", "3.0"),
+            "--target-weight-ewma-alpha",
+            os.environ.get("HL_AP_TARGET_WEIGHT_EWMA_ALPHA", "0.3"),
+            "--reserve-to-alpha-deadband-pct",
+            os.environ.get("HL_AP_RESERVE_TO_ALPHA_DEADBAND_PCT", "3.0"),
+            "--reserve-to-alpha-cooldown-hours",
+            os.environ.get("HL_AP_RESERVE_TO_ALPHA_COOLDOWN_HOURS", "4.0"),
+            "--min-crisis-cta-floor-weight",
+            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.04"),
+            "--micro-alpha-unproven-cap-weight",
+            os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.05"),
         ]
         if _env_flag("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", False):
             cmd.append("--enforce-readiness-caps")
@@ -426,6 +459,9 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_STAT_ARB_SLOT_EQUITY_FRAC", "0.15"),
             "--extra-pairs",
             os.environ.get("HL_STAT_ARB_EXTRA_PAIRS", "AVAX/NEAR,AAVE/CRV,LTC/BCH"),
+            "--enable-hip3-growth-pairs",
+            "--target-risk-usd",
+            os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "300"),
         ]
 
     def _hlp_delta_hedge_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -468,6 +504,8 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_boros_paper"),
             "--snapshot-path",
             str(data_dir / "paper/hl_boros/snapshot.json"),
+            "--max-payback-ttm-share",
+            os.environ.get("HL_BOROS_MAX_PAYBACK_TTM_SHARE", "0.35"),
         ]
 
     def _micro_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -484,6 +522,12 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_MICRO_ALPHA_TARGET_RVOL_BPS", "50.0"),
             "--settlement-tier2-slot-scale",
             os.environ.get("HL_MICRO_ALPHA_TIER2_SCALE", "0.60"),
+            "--settlement-alo-rt-cost-bps",
+            os.environ.get("HL_MICRO_ALPHA_ALO_RT_COST_BPS", "1.75"),
+            "--settlement-min-net-funding-bps",
+            os.environ.get("HL_MICRO_ALPHA_MIN_NET_FUNDING_BPS", "0.5"),
+            "--settlement-stop-loss-rvol-mult",
+            os.environ.get("HL_MICRO_ALPHA_STOP_LOSS_RVOL_MULT", "2.0"),
         ]
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

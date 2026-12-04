@@ -77,6 +77,10 @@ def main(
     cta_short_min_ann_vol: float = typer.Option(0.35, help="Minimum annualized vol required to confirm Crisis-CTA short entries"),
     cta_short_confirm_z: float = typer.Option(-0.5, help="Max TSMOM z-score required to confirm Crisis-CTA short entries"),
     cta_short_trailing_stop_pct: float = typer.Option(4.0, help="Per-leg trailing stop (%) from trough to exit Crisis-CTA shorts"),
+    reserve_to_alpha_deadband_pct: float = typer.Option(0.0, help="Responsive deadband (%) for passive Tier-0 reserve -> alpha transfers"),
+    reserve_to_alpha_cooldown_hours: float = typer.Option(0.0, help="Short asymmetric cooldown (h) for Tier-0 reserve -> alpha"),
+    min_crisis_cta_floor_weight: float = typer.Option(0.0, help="Minimum Crisis-CTA floor weight when TSMOM convexity is active"),
+    micro_alpha_unproven_cap_weight: float = typer.Option(1.0, help="Cap for micro_alpha_paper while closed_trades < 100 or ex-outlier Sharpe < 0.5"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     cfg = ap.AutopilotConfig(
@@ -129,6 +133,10 @@ def main(
         cta_short_min_ann_vol=cta_short_min_ann_vol,
         cta_short_confirm_z=cta_short_confirm_z,
         cta_short_trailing_stop_pct=cta_short_trailing_stop_pct,
+        reserve_to_alpha_deadband_pct=reserve_to_alpha_deadband_pct,
+        reserve_to_alpha_cooldown_hours=reserve_to_alpha_cooldown_hours,
+        min_crisis_cta_floor_weight=min_crisis_cta_floor_weight,
+        micro_alpha_unproven_cap_weight=micro_alpha_unproven_cap_weight,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:

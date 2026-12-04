@@ -182,7 +182,9 @@ def _fetch_live_settlement_micro_rows(
                         require_prior_hour=True,
                     )
                     if row is not None and row.settlements_measured >= 3:
-                        out.append(asdict(row))
+                        row_d = asdict(row)
+                        row_d["round_trip_maker_bps"] = float(round_trip_maker_bps)
+                        out.append(row_d)
                 except Exception:
                     continue
     except Exception:
@@ -379,6 +381,9 @@ def main(
     settlement_tier2_min_snr: float = typer.Option(0.18, help="Minimum SNR required for Tier-2 mid-cap settlement trades"),
     settlement_tier2_max_spread_bps: float = typer.Option(10.0, help="Max impact/BBO spread (bps) for Tier-2 mid-cap settlement trades"),
     enable_live_settlement_scan: bool = typer.Option(True, "--live-settlement-scan/--no-live-settlement-scan", help="Run causal live hourly :00 settlement microstructure scan on top HyperCore coins during pre-settlement window"),
+    settlement_alo_rt_cost_bps: float = typer.Option(0.0, help="Maker ALO round-trip cost bps (e.g. 1.75)"),
+    settlement_min_net_funding_bps: float = typer.Option(0.0, help="Min net funding bps above RT cost for :00 settlement"),
+    settlement_stop_loss_rvol_mult: float = typer.Option(0.0, help="Dynamic stop-loss multiplier on 18m residual vol"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Manage open orders/positions without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -420,6 +425,9 @@ def main(
         settlement_tier2_slot_scale=settlement_tier2_slot_scale,
         settlement_tier2_min_snr=settlement_tier2_min_snr,
         settlement_tier2_max_spread_bps=settlement_tier2_max_spread_bps,
+        settlement_alo_rt_cost_bps=settlement_alo_rt_cost_bps,
+        settlement_min_net_funding_bps=settlement_min_net_funding_bps,
+        settlement_stop_loss_rvol_mult=settlement_stop_loss_rvol_mult,
     )
     now_ms = int(time.time() * 1000)
     live_marks, live_funding_bps, live_oi_usd, live_bbo_spread_bps = _fetch_live_hl_market_context()
@@ -447,7 +455,7 @@ def main(
             now_ms=now_ms,
             min_abs_apr_pct=cfg.settlement_min_abs_apr_pct,
             min_oi_usd=eff_min_oi_scan,
-            round_trip_maker_bps=2.0 * float(cfg.maker_fee_bps),
+            round_trip_maker_bps=cfg.effective_settlement_rt_cost_bps,
         )
     cand_coins = sorted(
         set(_extract_snapshot_coins(state_dir, snapshot_path))

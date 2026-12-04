@@ -86,8 +86,8 @@ class Hip3PaperConfig:
     hard_flip_apr_pct: float = -20.0  # F7: confirmed negative funding flip threshold (%)
     emergency_flip_apr_pct: float = -50.0  # F7: 1-tick immediate exit on deep negative funding flip
     hard_flip_confirm_ticks: int = 3  # F7: consecutive negative-flip ticks when > emergency_flip_apr_pct
-    ewma_exit_apr_pct: float = -18.0  # F7: EWMA(8h) sustained inversion exit threshold (%)
-    exit_ewma_half_life_hours: float = 8.0  # F7: EWMA half-life (6-12h)
+    ewma_exit_apr_pct: float = -18.0  # F7: EWMA(12h) sustained inversion exit threshold (%)
+    exit_ewma_half_life_hours: float = 12.0  # F7: EWMA half-life (12-24h)
     exit_review_window_hours: float = 8.0  # F7: review window for expected holding loss vs exit cost
     exit_cost_bleed_ratio: float = 1.0  # F7: close soft exit only if holding loss > ratio * exit_cost
     require_cost_or_ewma_for_soft_exit: bool = True  # F7: suppress zero/mild negative churn
@@ -118,8 +118,8 @@ class Hip3PaperConfig:
     switch_uplift_apr_pct: float = 25.0  # Post-payback opportunity switching minimum APR uplift
     switch_max_payback_hours: float = 24.0  # Post-payback opportunity switching max payback hours
     premium_contradiction_bps: float = 25.0  # Block entry if short-leg mark-oracle premium contradicts funding direction
-    min_leg_oi_usd: float = 0.0  # Optional OI floor per leg (CLI sets 250_000.0)
-    max_leg_oi_share: float = 0.0  # > 0 caps leg notional at N * min(short_oi, long_oi)
+    min_leg_oi_usd: float = 0.0  # Optional static OI floor (disabled by default; dynamic OI sizing used instead)
+    max_leg_oi_share: float = 0.0  # > 0 caps leg notional at N * min(short_oi, long_oi) (0.025 in prod)
     min_oi_scaled_notional_usd: float = 500.0
     enable_underwater_roe_exit: bool = False  # Passive ALO exit when 12h EWMA ROE trails Tier-0
     underwater_roe_min_hold_hours: float = 24.0
@@ -131,7 +131,7 @@ class Hip3PaperConfig:
     require_growth_mode: bool = False  # Live CLI sets True to only enter both_growth_mode == True pairs
     basis_mean_reversion_weight: float = 0.0  # Live CLI sets 0.25 to reward positive mark-capped basis in ranking
     idle_cash_lending_apr_pct: float | None = None  # None auto-resolves live Tier-0 APR via resolve_live_reserve_benchmark_apr
-    margin_buffer_share: float = 0.10  # F4: retain <= 10% free cash buffer when positions open
+    margin_buffer_share: float = 0.10  # F4: retain <= 10% free cash buffer when positions open (0.0075 in prod)
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
     min_roe_excess_over_reserve_apr_pct: float = 0.0
     reserve_benchmark_apr_pct: float = 0.0
@@ -1238,14 +1238,17 @@ def run_hip3_paper_tick(
                             or cfg.exit_ewma_half_life_hours >= 24.0
                         )
                         hold_ok_hyst = (not strict_24h_guard) or (hours_held >= cfg.min_hold_hours_before_soft_exit)
+                        hyst_payback_ok = (cfg.payback_bleed_exit_cost_ratio <= 0.0) or paid_back_now or bleed_override
                         ewma_bleed_ok = (
                             hold_ok_hyst
+                            and hyst_payback_ok
                             and ewma_12h < cfg.exit_ewma_apr_threshold
                             and cum_bleed_ok
                             and cost_justified
                         )
                         sustained_neg_bleed_ok = (
                             hold_ok_hyst
+                            and hyst_payback_ok
                             and ((not strict_24h_guard) or ewma_12h < cfg.exit_ewma_apr_threshold)
                             and neg_hours_ok
                             and cum_bleed_ok
@@ -1287,6 +1290,7 @@ def run_hip3_paper_tick(
                                 if (
                                     streak_count(pos["ewma_exit_streak"]) >= max(1, cfg.exit_confirm_ticks)
                                     and hours_held >= cfg.min_hold_hours_before_soft_exit
+                                    and (payback_lock_ok or bleed_override)
                                 ):
                                     exit_reason = "apr_decay"
                         elif live_apr < cfg.exit_apr_pct:
