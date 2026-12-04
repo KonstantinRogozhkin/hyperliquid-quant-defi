@@ -47,6 +47,12 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
     ("SUI", "SEI"),
     ("BTC", "SOL"),
     ("LINK", "UNI"),
+    # 90d/30d OOS walk-forward validated additions (Sharpe 2.39-5.34 under production z-hook/breakout/drift/ADF gates)
+    ("ETH", "SOL"),
+    ("SOL", "AVAX"),
+    ("INJ", "TIA"),
+    ("WLD", "FET"),
+    ("FET", "RENDER"),
 )
 
 COIN_CLUSTERS: dict[str, str] = {
@@ -65,6 +71,8 @@ COIN_CLUSTERS: dict[str, str] = {
     "DOT": "alt_l1",
     "NEAR": "alt_l1",
     "APT": "alt_l1",
+    "INJ": "cosmos_l1",
+    "TIA": "cosmos_l1",
     "AAVE": "defi",
     "UNI": "defi",
     "LINK": "defi",

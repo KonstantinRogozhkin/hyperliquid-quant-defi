@@ -591,9 +591,19 @@ def _parse_book_levels(
 _BINANCE_FUNDING_INFO_LOCK = threading.Lock()
 _BINANCE_FUNDING_INFO_CACHE: dict[Any, tuple[float, dict[str, float]]] = {}
 _BINANCE_FUNDING_INFO_TTL_S = 1800.0
+_BINANCE_OI_LOCK = threading.Lock()
+_BINANCE_OI_CACHE: dict[Any, dict[str, tuple[float, float]]] = {}
+_BINANCE_OI_TTL_S = 300.0
 
 
-def fetch_binance_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQuote]:
+def fetch_binance_live_quotes(
+    client: httpx.Client,
+    *,
+    fetch_oi_limit: int = 15,
+    oi_min_abs_apr_pct: float = 18.0,
+    oi_budget_sec: float = 2.5,
+    oi_priority_coins: Iterable[str] | None = None,
+) -> dict[str, cds.DexMarketQuote]:
     """Fetch zero-key live USD-M perpetual quotes & 1h-normalized funding from Binance Futures."""
     prem_r = client.get(f"{BINANCE_FAPI}/fapi/v1/premiumIndex")
     prem_r.raise_for_status()
@@ -688,6 +698,62 @@ def fetch_binance_live_quotes(client: httpx.Client) -> dict[str, cds.DexMarketQu
             next_funding_ms=next_ms,
             vol_missing=not vol_ok,
         )
+
+    # Populate real Binance USD open interest for priority & top high-funding candidates (bounded TTL cache & deadline).
+    if fetch_oi_limit > 0 and out:
+        prio_set = {str(c).strip().upper() for c in (oi_priority_coins or ()) if str(c).strip()}
+        cands = [
+            q
+            for q in out.values()
+            if (q.coin in prio_set)
+            or (
+                abs(q.funding_apr_pct) >= max(0.0, float(oi_min_abs_apr_pct))
+                and (not vol_ok or q.day_vol_usd >= 250_000.0)
+            )
+        ]
+        cands.sort(key=lambda q: (0 if q.coin in prio_set else 1, -abs(q.funding_apr_pct), -q.day_vol_usd))
+        oi_deadline = time.monotonic() + max(0.25, float(oi_budget_sec))
+        with _BINANCE_OI_LOCK:
+            cached_oi = dict(_BINANCE_OI_CACHE.get(cache_key) or {})
+        updated_oi: dict[str, tuple[float, float]] = {}
+        for q in cands[: int(fetch_oi_limit)]:
+            c_entry = cached_oi.get(q.raw_symbol)
+            if c_entry is not None and (now_mono - c_entry[0]) < _BINANCE_OI_TTL_S:
+                oi_val = c_entry[1]
+            else:
+                if time.monotonic() >= oi_deadline:
+                    break
+                oi_val = 0.0
+                try:
+                    oi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/openInterest", params={"symbol": q.raw_symbol})
+                    if oi_r.status_code == 200 and isinstance(oi_r.json(), dict):
+                        oi_qty = _pos_float(oi_r.json().get("openInterest"))
+                        if oi_qty > 0.0 and q.mark_px > 0.0:
+                            oi_val = round(oi_qty * q.mark_px, 2)
+                            updated_oi[q.raw_symbol] = (now_mono, oi_val)
+                except Exception:
+                    oi_val = 0.0
+            if oi_val > 0.0:
+                out[q.coin] = cds.DexMarketQuote(
+                    dex=q.dex,
+                    coin=q.coin,
+                    raw_symbol=q.raw_symbol,
+                    mark_px=q.mark_px,
+                    funding_rate_h=q.funding_rate_h,
+                    funding_apr_pct=q.funding_apr_pct,
+                    day_vol_usd=q.day_vol_usd,
+                    oi_usd=oi_val,
+                    spread_bps=q.spread_bps,
+                    funding_interval_h=q.funding_interval_h,
+                    next_funding_ms=q.next_funding_ms,
+                    vol_missing=q.vol_missing,
+                )
+        if updated_oi:
+            with _BINANCE_OI_LOCK:
+                if len(_BINANCE_OI_CACHE) > 64 and cache_key not in _BINANCE_OI_CACHE:
+                    _BINANCE_OI_CACHE.clear()
+                bucket = _BINANCE_OI_CACHE.setdefault(cache_key, {})
+                bucket.update(updated_oi)
     return out
 
 

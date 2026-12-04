@@ -195,6 +195,13 @@ class CexDexPaperConfig:
     max_slice_exec_sec: float = 180.0
     enable_settlement_timing_overlay: bool = False  # Free :00 UTC entry/soft-exit timing overlay when |HL funding| >= 40%
     settlement_overlay_min_apr_pct: float = 40.0
+    enable_adaptive_book_mark_div: bool = False  # CLI sets True: scale book_mark_div cap by 25% of expected 24h carry (up to cap)
+    max_adaptive_book_mark_div_bps: float = 15.0
+    allow_persistent_4h_squeeze: bool = False  # CLI sets True: permit persistent (>=3 streak) 1h<->4h squeezes with favorable basis or <=2.5h to CEX settlement
+    enable_underwater_roe_exit: bool = False  # CLI sets True: unwind positions held >=12h whose locked ROE trails Tier-0 by >=3% and 14d shortfall > 1.5x exit cost
+    underwater_roe_exit_min_hold_hours: float = 12.0
+    underwater_roe_exit_gap_apr_pct: float = 3.0
+    underwater_roe_exit_cost_mult: float = 1.5
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -580,9 +587,24 @@ def run_cex_dex_paper_tick(
                 for c, p in (state.get("positions") or {}).items()
                 if isinstance(p, dict) and str(p.get("cex_venue") or "") == "okx"
             ]
+            hl_prio_oi_coins = [
+                c
+                for c, hq in sorted(
+                    hl_map.items(),
+                    key=lambda kv: -abs(float(getattr(kv[1], "funding_apr_pct", 0.0) or 0.0)),
+                )[:15]
+                if abs(float(getattr(hq, "funding_apr_pct", 0.0) or 0.0)) >= 18.0
+            ]
+
+            def _fetch_binance_quotes(c: httpx.Client) -> dict[str, cds.DexMarketQuote]:
+                try:
+                    return cex.fetch_binance_live_quotes(c, oi_priority_coins=hl_prio_oi_coins)
+                except TypeError:
+                    return cex.fetch_binance_live_quotes(c)
+
             cex_maps: dict[str, dict[str, cds.DexMarketQuote]] = {}
             for v, fn in (
-                ("binance", cex.fetch_binance_live_quotes),
+                ("binance", _fetch_binance_quotes),
                 ("bybit", cex.fetch_bybit_live_quotes),
                 ("okx", lambda c: cex.fetch_okx_live_quotes(c, coins=hl_map.keys(), held_coins=held_okx_coins)),
             ):
@@ -658,6 +680,7 @@ def run_cex_dex_paper_tick(
                         or getattr(cq, "funding_interval_hours", None)
                         or 8.0
                     ),
+                    "cex_next_funding_ms": int(getattr(cq, "next_funding_ms", 0) or 0),
                 }
                 candidates.append(row)
                 pair_by_key[(coin, v)] = row
@@ -1189,6 +1212,45 @@ def run_cex_dex_paper_tick(
                                 pos.pop("ewma_exit_streak", None)
                                 pos.pop("low_apr_streak", None)
 
+                    # Passive underwater ROE exit (evaluated uniformly across live_apr regimes; always resets streak on nonqualifying ticks)
+                    if not exit_reason and cfg.enable_underwater_roe_exit:
+                        locked_cap_uw = max(1.0, _f(pos.get("margin_locked_usd"), 2.0 * leg_ntl_chk / max(cfg.per_leg_leverage, 1.0)))
+                        live_roe_uw = (pos_ewma * leg_ntl_chk) / locked_cap_uw
+                        t0_bench_uw = (
+                            float(cfg.reserve_benchmark_apr_pct)
+                            if cfg.reserve_benchmark_apr_pct > 0.0
+                            else (
+                                float(cfg.idle_cash_lending_apr_pct)
+                                if cfg.idle_cash_lending_apr_pct is not None and cfg.idle_cash_lending_apr_pct > 0.0
+                                else 10.42
+                            )
+                        )
+                        shortfall_14d_uw = (
+                            max(0.0, t0_bench_uw - live_roe_uw)
+                            / 100.0
+                            * (14.0 / 365.0)
+                            * locked_cap_uw
+                        )
+                        uw_base_qualifies = (
+                            hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours))
+                            and live_roe_uw < (t0_bench_uw - float(cfg.underwater_roe_exit_gap_apr_pct))
+                            and shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
+                        )
+                        if uw_base_qualifies:
+                            if not defer_soft_cex_exit:
+                                pos["underwater_roe_streak"] = advance_streak(
+                                    pos.get("underwater_roe_streak"),
+                                    qualifies=True,
+                                    now_ms=ts_ms,
+                                    min_spacing_hours=cfg.min_streak_spacing_hours,
+                                )
+                                if streak_count(pos["underwater_roe_streak"]) >= max(1, cfg.exit_confirm_ticks):
+                                    exit_reason = f"underwater_roe_exit({live_roe_uw:+.1f}%<{t0_bench_uw:.1f}%)"
+                        else:
+                            pos.pop("underwater_roe_streak", None)
+                    elif exit_reason:
+                        pos.pop("underwater_roe_streak", None)
+
                 if exit_reason:
                     if (
                         cfg.enable_settlement_timing_overlay
@@ -1357,18 +1419,31 @@ def run_cex_dex_paper_tick(
                     if min(hl_apr_v, cex_apr_v) <= cfg.squeeze_funding_apr_threshold:
                         cex_interval_h = _f(r.get("cex_funding_interval_hours"), 8.0)
                         if abs(cex_interval_h - 1.0) > 1e-3:
-                            record_gate_rejection(
-                                state,
-                                ts_ms=ts_ms,
-                                symbol=coin,
-                                venue=v,
-                                apr_pct=apr_cand,
-                                reason="spread_gate",
-                                detail=f"funding_interval_mismatch_squeeze({cex_interval_h:.0f}h!=1h)",
-                                direction=cand_dir,
-                                short_hl=cand_short_hl,
+                            next_cex_ms_sq = _int_safe(r.get("cex_next_funding_ms"), 0)
+                            hrs_to_cex_sq = (
+                                (next_cex_ms_sq - ts_ms) / 3_600_000.0
+                                if next_cex_ms_sq > ts_ms
+                                else float("inf")
                             )
-                            continue
+                            persistent_4h_ok = (
+                                cfg.allow_persistent_4h_squeeze
+                                and abs(cex_interval_h - 4.0) <= 0.5
+                                and streak_count(spread_streaks.get(s_key)) >= 3
+                                and (pre_mark_basis >= 5.0 or hrs_to_cex_sq <= 2.5)
+                            )
+                            if not persistent_4h_ok:
+                                record_gate_rejection(
+                                    state,
+                                    ts_ms=ts_ms,
+                                    symbol=coin,
+                                    venue=v,
+                                    apr_pct=apr_cand,
+                                    reason="spread_gate",
+                                    detail=f"funding_interval_mismatch_squeeze({cex_interval_h:.0f}h!=1h)",
+                                    direction=cand_dir,
+                                    short_hl=cand_short_hl,
+                                )
+                                continue
                 eff_ewma_floor = cfg.entry_apr_pct * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
                 req_streak = 1 if fast_track_ok else cfg.min_persistence_ticks
                 ewma_failed = bool(cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok)
@@ -1754,13 +1829,23 @@ def run_cex_dex_paper_tick(
                     if credited_ft is None or credited_ft < cfg.fast_track_min_basis_bps:
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"fast_track_credited_basis={credited_ft}<{cfg.fast_track_min_basis_bps}", direction=cand_dir, short_hl=cand_short_hl)
                         continue
+                eff_max_bm_div = float(cfg.max_book_mark_divergence_bps)
+                if cfg.enable_adaptive_book_mark_div:
+                    ref_apr_bm = min(apr_cand, ewma_apr) if (cfg.use_ewma_entry_gate and not fast_track_ok) else apr_cand
+                    exp_24h_carry_bps = max(0.0, ref_apr_bm) / 365.0 * 100.0
+                    eff_max_bm_div = min(
+                        max(eff_max_bm_div, float(cfg.max_adaptive_book_mark_div_bps)),
+                        max(eff_max_bm_div, 0.25 * exp_24h_carry_bps),
+                    )
+                bm_div_bps = abs((book_mid_basis or 0.0) - mark_basis)
                 if (
                     book_mid_basis is None
                     or (not math.isfinite(book_mid_basis))
-                    or abs(book_mid_basis - mark_basis) > cfg.max_book_mark_divergence_bps
+                    or bm_div_bps > eff_max_bm_div
                 ):
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="book_mark_div", detail=f"div={abs((book_mid_basis or 0.0) - mark_basis):.1f}bps", direction=cand_dir, short_hl=cand_short_hl)
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="book_mark_div", detail=f"div={bm_div_bps:.1f}bps>{eff_max_bm_div:.1f}bps", direction=cand_dir, short_hl=cand_short_hl)
                     continue
+                extra_bm_div_cost_bps = max(0.0, bm_div_bps - float(cfg.max_book_mark_divergence_bps)) if cfg.enable_adaptive_book_mark_div else 0.0
 
                 leg_margin = eff_clip_usd / max(cfg.per_leg_leverage, 1.0)
                 pair_margin = 2.0 * leg_margin
@@ -1855,7 +1940,7 @@ def run_cex_dex_paper_tick(
 
                 disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
                 if cfg.credit_entry_basis_in_breakeven:
-                    rt_cost_bps = 2.0 * eff_one_way_fee_bps + exec_slip_bps + (0.0 if both_legs_alo_entry else 2.0)
+                    rt_cost_bps = 2.0 * eff_one_way_fee_bps + exec_slip_bps + extra_bm_div_cost_bps + (0.0 if both_legs_alo_entry else 2.0)
                     eff_basis_credit = min(
                         max(0.5 * float(exec_basis or 0.0) if (exec_basis or 0.0) > 0 else float(exec_basis or 0.0), -50.0),
                         eff_one_way_fee_bps,
@@ -1864,7 +1949,7 @@ def run_cex_dex_paper_tick(
                 else:
                     basis_ref_for_be = mark_basis if cfg.enable_dynamic_slip_payback_gate else (exec_basis or 0.0)
                     adverse_basis = min(0.0, float(basis_ref_for_be))
-                    net_rt_bps = max(1.0, 2.0 * eff_one_way_fee_bps + 2.0 * exec_slip_bps - max(-50.0, adverse_basis))
+                    net_rt_bps = max(1.0, 2.0 * eff_one_way_fee_bps + 2.0 * exec_slip_bps + extra_bm_div_cost_bps - max(-50.0, adverse_basis))
                 eff_spread_apr = max(0.0, float(r["spread_apr_pct"]) * (1.0 - disc))
                 hourly_spread_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
                 est_payback_h = (net_rt_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else float("inf")
