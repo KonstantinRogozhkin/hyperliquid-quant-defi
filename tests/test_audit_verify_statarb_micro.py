@@ -206,16 +206,14 @@ def test_statarb_realistic_alo_l2_book_slippage_recorded(tmp_path: Path) -> None
 
 def test_statarb_cli_has_realistic_alo_slippage_flag(tmp_path: Path) -> None:
     """run_hl_stat_arb_paper_tick.py exposes --enable-realistic-alo-slippage."""
+    import inspect
     import scripts.analytics.run_hl_stat_arb_paper_tick as cli_mod
 
-    import re
+    sig = inspect.signature(cli_mod.main)
+    assert "enable_realistic_alo_slippage" in sig.parameters
+    assert sig.parameters["enable_realistic_alo_slippage"].default.default is False
 
     runner = CliRunner()
-    res_help = runner.invoke(cli_mod.app, ["--help"], env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"})
-    assert res_help.exit_code == 0
-    clean_help = re.sub(r"\x1b\[[0-9;]*m", "", res_help.output)
-    assert "--enable-realistic-alo-slippage" in clean_help
-
     with patch.object(cli_mod.sa, "run_stat_arb_paper_tick", return_value={"status": "ok", "state": {"equity_usd": 100000.0, "positions": {}}, "trades_this_tick": []}) as mock_tick:
         res = runner.invoke(
             cli_mod.app,
@@ -366,12 +364,14 @@ def test_micro_alpha_winning_coin_no_cooldown(tmp_path: Path) -> None:
 
 def test_micro_alpha_cli_has_losing_coin_cooldown_flag() -> None:
     """run_hl_micro_alpha_paper_tick.py exposes --losing-coin-cooldown-hours defaulting to 4.0."""
+    import inspect
+    import typer.main
     import scripts.analytics.run_hl_micro_alpha_paper_tick as cli_mod
 
-    import re
+    sig = inspect.signature(cli_mod.main)
+    assert "losing_coin_cooldown_hours" in sig.parameters
+    assert sig.parameters["losing_coin_cooldown_hours"].default.default == 4.0
 
-    runner = CliRunner()
-    res_help = runner.invoke(cli_mod.app, ["--help"], env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"})
-    assert res_help.exit_code == 0
-    clean_help = re.sub(r"\x1b\[[0-9;]*m", "", res_help.output)
-    assert "--losing-coin-cooldown-hours" in clean_help
+    cmd = typer.main.get_command(cli_mod.app)
+    all_opts = {opt for p in cmd.params for opt in p.opts}
+    assert "--losing-coin-cooldown-hours" in all_opts
