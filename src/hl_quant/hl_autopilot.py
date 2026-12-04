@@ -4178,12 +4178,9 @@ def run_autopilot_tick(
         0.5
         * sum(
             abs(exec_target_weights[k] - actual_weights.get(k, 0.0))
-            * (
-                1.0
-                if k in _reserve_leg_keys
-                else max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
-            )
+            * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
             for k in exec_target_weights
+            if k not in _reserve_leg_keys
         )
         if not is_initial
         else 0.0
@@ -4390,6 +4387,26 @@ def run_autopilot_tick(
                 }
             else:
                 alloc_usd = _allocate_exact_usd(post_eq, eff_target_weights)
+                if hlp_lockup_active and locked_hlp_usd > 0.0:
+                    locked_floor_usd = min(post_eq, locked_hlp_usd)
+                    if _f(alloc_usd.get("hlp_savings_reserve")) < locked_floor_usd - 1e-4:
+                        pinned_hlp_usd = round(min(post_eq, max(locked_floor_usd, 0.0)), 2)
+                        rem_eq = max(0.0, post_eq - pinned_hlp_usd)
+                        other_w = {
+                            k: max(0.0, float(v))
+                            for k, v in eff_target_weights.items()
+                            if k != "hlp_savings_reserve"
+                        }
+                        other_sum = sum(other_w.values())
+                        if rem_eq > 0.0 and other_sum > 0.0:
+                            norm_other = {k: v / other_sum for k, v in other_w.items()}
+                            alloc_usd = _allocate_exact_usd(rem_eq, norm_other)
+                        else:
+                            alloc_usd = {k: 0.0 for k in other_w}
+                        alloc_usd["hlp_savings_reserve"] = pinned_hlp_usd
+                        eff_target_weights = {
+                            k: round(max(0.0, _f(v)) / max(post_eq, 1.0), 4) for k, v in alloc_usd.items()
+                        }
         before_weights_snap = dict(actual_weights)
         actual_weights = dict(eff_target_weights)
         prev_target_snap = state.get("last_target_weights") if isinstance(state.get("last_target_weights"), dict) else None

@@ -907,8 +907,6 @@ def load_h2_liq_wall_biases(
                 signed = -severity
             elif short_0_5 > long_0_5:
                 signed = severity
-            elif bool(ev.get("alert")):
-                signed = -severity
             else:
                 continue
         prev = out.get(coin)

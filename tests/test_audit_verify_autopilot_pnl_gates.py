@@ -309,9 +309,14 @@ def test_hlp_tranches_do_not_relock_unlocked_tranche(tmp_path: Path) -> None:
     assert res["state"]["hlp_tranches"][0]["ts_ms"] == t_new
 
 
-def test_est_traded_turn_includes_reserve_legs(tmp_path: Path) -> None:
+def test_est_traded_turn_excludes_fee_free_reserve_transfers(tmp_path: Path) -> None:
     data_root = tmp_path / "paper"
     _seed_base_sleeves(data_root)
+    # Force Tier-0 -> HLP reserve-only transfer (no active trading sleeve changes)
+    _write_json(
+        data_root / "hl_lending_yield" / "snapshot.json",
+        {"tier0_lending_apr_pct": 4.0, "hlp_apr_pct": 14.0},
+    )
     t0 = 1_796_200_000_000
     state_dir = data_root / "hl_autopilot_turn"
     _write_json(
@@ -327,19 +332,22 @@ def test_est_traded_turn_includes_reserve_legs(tmp_path: Path) -> None:
             "last_rebalance_ts_ms": t0,
             "rebalances_count": 1,
             "sleeve_allocations_usd": {
-                "spot_perp_paper": 10_000.0,
-                "stat_arb_paper": 10_000.0,
-                "tier0_lending_reserve": 80_000.0,
+                "spot_perp_paper": 30_000.0,
+                "stat_arb_paper": 30_000.0,
+                "tier0_lending_reserve": 40_000.0,
+                "hlp_savings_reserve": 0.0,
             },
             "actual_weights": {
-                "spot_perp_paper": 0.10,
-                "stat_arb_paper": 0.10,
-                "tier0_lending_reserve": 0.80,
+                "spot_perp_paper": 0.30,
+                "stat_arb_paper": 0.30,
+                "tier0_lending_reserve": 0.40,
+                "hlp_savings_reserve": 0.0,
             },
             "target_weights": {
-                "spot_perp_paper": 0.10,
-                "stat_arb_paper": 0.10,
-                "tier0_lending_reserve": 0.80,
+                "spot_perp_paper": 0.30,
+                "stat_arb_paper": 0.30,
+                "tier0_lending_reserve": 0.40,
+                "hlp_savings_reserve": 0.0,
             },
             "cta_state": {},
         },
@@ -349,7 +357,10 @@ def test_est_traded_turn_includes_reserve_legs(tmp_path: Path) -> None:
         rebalance_deadband_pct=5.0,
         target_weight_ewma_alpha=1.0,
         rebalance_cost_bps=20.0,
-        min_rebalance_gain_to_cost_ratio=0.0,
+        target_hlp_reserve_weight=0.30,
+        max_hlp_reserve_weight=0.30,
+        max_single_sleeve_weight=0.30,
+        min_rebalance_gain_to_cost_ratio=3.0,
         min_tick_spacing_min=0.0,
     )
     res = ap.run_autopilot_tick(
@@ -361,9 +372,81 @@ def test_est_traded_turn_includes_reserve_legs(tmp_path: Path) -> None:
     )
     rt = res["state"]["risk_telemetry"]
     assert rt["rebalanced_this_tick"] is True
-    # Tier-0 drops from 0.80 to ~0.38 (~0.42 outflow into sleeves); full one-way turnover is ~0.42, not 0.21
-    assert rt["est_rebalance_cost_usd"] >= 80.0
-    assert res["state"]["cum_turnover_usd"] >= 50_000.0
+    # Reserve-only transfers carry 0.0 estimated and realized trading fee
+    assert rt["est_rebalance_cost_usd"] == pytest.approx(0.0)
+    assert res["state"]["cum_rebalance_cost_usd"] == pytest.approx(0.0)
+
+
+def test_hlp_partial_withdrawal_preserves_locked_usd_floor(tmp_path: Path) -> None:
+    data_root = tmp_path / "paper"
+    _seed_base_sleeves(data_root)
+    _write_json(
+        data_root / "hl_lending_yield" / "snapshot.json",
+        {"tier0_lending_apr_pct": 12.0, "hlp_apr_pct": 4.0},
+    )
+    t_old = 1_796_000_000_000
+    t_new = t_old + 90 * 3_600_000
+    t_now = t_old + 100 * 3_600_000
+    state_dir = data_root / "hl_autopilot_locked_floor"
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_new,
+            "last_rebalance_ms": t_old,
+            "last_rebalance_ts_ms": t_old,
+            "hlp_last_deposit_ts_ms": t_new,
+            "hlp_tranches": [
+                {"ts_ms": t_old, "amount_usd": 15_000.0},
+                {"ts_ms": t_new, "amount_usd": 5_000.0},
+            ],
+            "rebalances_count": 2,
+            "sleeve_allocations_usd": {
+                "spot_perp_paper": 20_000.0,
+                "stat_arb_paper": 20_000.0,
+                "tier0_lending_reserve": 40_000.0,
+                "hlp_savings_reserve": 20_000.0,
+            },
+            "actual_weights": {
+                "spot_perp_paper": 0.20,
+                "stat_arb_paper": 0.20,
+                "tier0_lending_reserve": 0.40,
+                "hlp_savings_reserve": 0.20,
+            },
+            "target_weights": {
+                "spot_perp_paper": 0.20,
+                "stat_arb_paper": 0.20,
+                "tier0_lending_reserve": 0.40,
+                "hlp_savings_reserve": 0.20,
+            },
+            "cta_state": {},
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        hlp_lockup_hours=96.0,
+        rebalance_deadband_pct=5.0,
+        min_rebalance_interval_hours=1.0,
+        target_hlp_reserve_weight=0.0,
+        target_weight_ewma_alpha=1.0,
+        rebalance_cost_bps=25.0,
+        min_rebalance_gain_to_cost_ratio=0.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    # Locked $5,000 tranche must never dip below $5,000 due to rebalance fees
+    assert res["state"]["sleeve_allocations_usd"]["hlp_savings_reserve"] >= 5_000.0
+    assert len(res["state"]["hlp_tranches"]) == 1
+    assert res["state"]["hlp_tranches"][0]["amount_usd"] >= 5_000.0
 
 
 def test_normalize_gate_reason_maps_all_16_reasons_away_from_other() -> None:

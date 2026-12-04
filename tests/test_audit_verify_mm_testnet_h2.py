@@ -307,3 +307,27 @@ def test_testnet_runner_defaults_and_scheduler_flags(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert captured["limits"].enforce_paper_universe_parity is True
     assert captured["paper_universe"] == ["BTC", "ETH"]
+
+
+def test_h2_balanced_alert_stays_neutral(tmp_path: Path) -> None:
+    snap_dir = tmp_path / "hl_onchain_events"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    (snap_dir / "latest_snapshot.json").write_text(
+        json.dumps(
+            {
+                "h2_events": [
+                    {
+                        "coin": "BTC",
+                        "nearest_wall_pct": 2.0,
+                        "cascade_bias": "balanced",
+                        "long_0_5_usd": 1_000_000.0,
+                        "short_0_5_usd": 1_000_000.0,
+                        "alert": True,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    biases = onchain.load_h2_liq_wall_biases(tmp_path)
+    assert biases == {}

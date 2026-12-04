@@ -208,10 +208,13 @@ def test_statarb_cli_has_realistic_alo_slippage_flag(tmp_path: Path) -> None:
     """run_hl_stat_arb_paper_tick.py exposes --enable-realistic-alo-slippage."""
     import scripts.analytics.run_hl_stat_arb_paper_tick as cli_mod
 
+    import re
+
     runner = CliRunner()
-    res_help = runner.invoke(cli_mod.app, ["--help"], env={"COLUMNS": "200", "NO_COLOR": "1"})
+    res_help = runner.invoke(cli_mod.app, ["--help"], env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"})
     assert res_help.exit_code == 0
-    assert "--enable-realistic-alo-slippage" in res_help.output
+    clean_help = re.sub(r"\x1b\[[0-9;]*m", "", res_help.output)
+    assert "--enable-realistic-alo-slippage" in clean_help
 
     with patch.object(cli_mod.sa, "run_stat_arb_paper_tick", return_value={"status": "ok", "state": {"equity_usd": 100000.0, "positions": {}}, "trades_this_tick": []}) as mock_tick:
         res = runner.invoke(
@@ -365,7 +368,10 @@ def test_micro_alpha_cli_has_losing_coin_cooldown_flag() -> None:
     """run_hl_micro_alpha_paper_tick.py exposes --losing-coin-cooldown-hours defaulting to 4.0."""
     import scripts.analytics.run_hl_micro_alpha_paper_tick as cli_mod
 
+    import re
+
     runner = CliRunner()
-    res_help = runner.invoke(cli_mod.app, ["--help"], env={"COLUMNS": "200", "NO_COLOR": "1"})
+    res_help = runner.invoke(cli_mod.app, ["--help"], env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"})
     assert res_help.exit_code == 0
-    assert "--losing-coin-cooldown-hours" in res_help.output
+    clean_help = re.sub(r"\x1b\[[0-9;]*m", "", res_help.output)
+    assert "--losing-coin-cooldown-hours" in clean_help
