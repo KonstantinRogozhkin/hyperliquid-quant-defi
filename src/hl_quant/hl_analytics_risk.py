@@ -2743,6 +2743,48 @@ def compute_strategy_readiness_and_capacity(
         else:
             payback_is_fallback = True
             payback_fallback_reason = "state_file_unavailable"
+    elif sid == "mm_paper_queue":
+        payback_formula = "mm_gross_pnl_over_fees"
+        mm_doc = (
+            _read_json(data_root / "hl_mm_paper_queue" / "summary.json")
+            or _read_json(data_root / "hl_mm_testnet" / "summary.json")
+            or {}
+        )
+        mm_sums = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
+        if mm_sums:
+            signed_fees = sum(_f(v.get("cum_maker_fees_usd")) for v in mm_sums.values() if isinstance(v, dict))
+            mm_paid_fees = sum(max(0.0, -_f(v.get("cum_maker_fees_usd"))) for v in mm_sums.values() if isinstance(v, dict))
+            mm_rebates = sum(max(0.0, _f(v.get("cum_maker_fees_usd"))) for v in mm_sums.values() if isinstance(v, dict))
+            mm_net = sum(_f(v.get("net_pnl_usd")) for v in mm_sums.values() if isinstance(v, dict))
+            # cum_maker_fees_usd is negative for paid maker fees and positive for VIP maker rebates.
+            mm_gross = mm_net - signed_fees
+            if mm_paid_fees > 0.0:
+                ratio = mm_gross / mm_paid_fees
+                gross_over_cost_ratio = round(max(0.0, mm_gross) / mm_paid_fees, 2)
+                payback_raw_value = round(ratio, 2)
+                payback_score = _linear_score(ratio, 0.25, 1.5)
+                if cost_yield_ratio is None:
+                    cost_yield_ratio = mm_paid_fees / mm_gross if mm_gross > 0.0 else 2.0
+            elif mm_rebates > 0.0:
+                if mm_net > 0.0:
+                    gross_over_cost_ratio = round(mm_net / mm_rebates, 2)
+                    payback_raw_value = round(mm_gross / mm_rebates, 2)
+                    payback_score = 100.0 if mm_gross >= 0.0 else _linear_score(mm_net / mm_rebates, 0.0, 1.0)
+                    if cost_yield_ratio is None:
+                        cost_yield_ratio = 0.0
+                else:
+                    gross_over_cost_ratio = 0.0
+                    payback_raw_value = 0.0
+                    payback_score = 0.0
+                    if cost_yield_ratio is None:
+                        cost_yield_ratio = 2.0
+            elif mm_net >= 0.0:
+                payback_score = 75.0
+                payback_is_fallback = True
+                payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
+        else:
+            payback_is_fallback = True
+            payback_fallback_reason = "state_file_unavailable"
     elif sid == "testnet_alo_live":
         payback_formula = "testnet_net_pnl_over_fees"
         attr = attr_exec or _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
@@ -2905,6 +2947,14 @@ def compute_strategy_readiness_and_capacity(
         cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
         cta_gross_lev = sum(abs(_f(w)) for w in cta_w.values())
         deployed_ntl = max(0.0, cta_alloc_u * cta_gross_lev)
+    elif sid == "mm_paper_queue":
+        mm_doc_cap = (
+            _read_json(data_root / "hl_mm_paper_queue" / "summary.json")
+            or _read_json(data_root / "hl_mm_testnet" / "summary.json")
+            or {}
+        )
+        mm_sums_cap = mm_doc_cap.get("summaries") if isinstance(mm_doc_cap.get("summaries"), dict) else {}
+        deployed_ntl = sum(abs(_f(v.get("inventory_usd"))) for v in mm_sums_cap.values() if isinstance(v, dict))
     elif sid == "testnet_alo_live":
         tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
         deployed_ntl = max(0.0, _f(tn_risk.get("gross_notional_usd")))

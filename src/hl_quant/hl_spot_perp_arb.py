@@ -2909,6 +2909,30 @@ def run_spot_perp_paper_tick(
                         pos["neg_carry_streak_hours"] = 0.0
                         pos["neg_carry_cum_bleed_usd"] = 0.0
 
+                    live_roe_exit = _f(pos.get("live_locked_roe_apr_pct"), live_opp_net_apr + col_roe_exit)
+                    is_paid_back_neg_roe = bool(pos.get("payback_achieved")) and live_roe_exit < 0.0
+                    uw_min_hold_h = (
+                        min(6.0, max(1.0, cfg.min_hold_hours_before_soft_exit))
+                        if is_paid_back_neg_roe
+                        else max(24.0, cfg.min_hold_hours_before_soft_exit)
+                    )
+                    uw_shortfall_14d = (
+                        (float(tier0_apr_eff) - live_roe_exit)
+                        / 100.0
+                        * (14.0 / 365.0)
+                        * max(1.0, _pos_net_equity(pos, include_boros=False))
+                    )
+                    uw_passive_ok = (
+                        not pos_boros_locked
+                        and cfg.enable_passive_underwater_roe_exit
+                        and cfg.require_capital_adjusted_hurdle
+                        and cfg.enable_treasury_auto_sweep
+                        and held_h >= uw_min_hold_h
+                        and live_roe_exit < float(tier0_apr_eff)
+                        and uw_shortfall_14d
+                        > max(1.0, float(pos["perp_notional_usd"]) * (cfg.spot_maker_fee_bps + cfg.perp_maker_fee_bps) / 1e4)
+                    )
+
                     if not pos_boros_locked and live_dir_apr <= cfg.emergency_flip_apr_pct:
                         exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
                     elif not pos_boros_locked and cfg.enable_two_tier_exit_hysteresis and live_dir_apr <= 0.0:
@@ -2928,6 +2952,17 @@ def run_spot_perp_paper_tick(
                         )
                         if hyst_bleed_hit or hyst_ewma_hit:
                             exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
+                        elif uw_passive_ok and is_paid_back_neg_roe:
+                            pos["underwater_roe_streak"] = advance_streak(
+                                pos.get("underwater_roe_streak"),
+                                qualifies=True,
+                                now_ms=ts_ms,
+                                min_spacing_hours=cfg.min_streak_spacing_hours,
+                            )
+                            if streak_count(pos["underwater_roe_streak"]) >= cfg.exit_confirm_ticks:
+                                exit_reason = f"underwater_roe_passive_exit({live_roe_exit:+.2f}%<Tier0 {tier0_apr_eff:+.2f}%)"
+                        else:
+                            pos.pop("underwater_roe_streak", None)
                     elif opp.is_proxy_hedge and abs(opp.mark_basis_bps) > cfg.max_proxy_basis_bps * 1.5:
                         exit_reason = f"proxy_basis_break({opp.mark_basis_bps:+.1f}bps)"
                     else:
@@ -2970,24 +3005,7 @@ def run_spot_perp_paper_tick(
                                     and held_h >= cfg.min_hold_hours_before_soft_exit
                                 ):
                                     exit_reason = f"funding_decay({live_dir_apr:+.1f}%)"
-                            elif (
-                                not pos_boros_locked
-                                and cfg.enable_passive_underwater_roe_exit
-                                and cfg.require_capital_adjusted_hurdle
-                                and cfg.enable_treasury_auto_sweep
-                                and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
-                                and _f(pos.get("live_locked_roe_apr_pct"), live_opp_net_apr + col_roe_exit) < float(tier0_apr_eff)
-                                and (
-                                    (
-                                        float(tier0_apr_eff)
-                                        - _f(pos.get("live_locked_roe_apr_pct"), live_opp_net_apr + col_roe_exit)
-                                    )
-                                    / 100.0
-                                    * (14.0 / 365.0)
-                                    * max(1.0, _pos_net_equity(pos, include_boros=False))
-                                )
-                                > max(1.0, float(pos["perp_notional_usd"]) * (cfg.spot_maker_fee_bps + cfg.perp_maker_fee_bps) / 1e4)
-                            ):
+                            elif uw_passive_ok:
                                 pos["underwater_roe_streak"] = advance_streak(
                                     pos.get("underwater_roe_streak"),
                                     qualifies=True,
@@ -2995,8 +3013,7 @@ def run_spot_perp_paper_tick(
                                     min_spacing_hours=cfg.min_streak_spacing_hours,
                                 )
                                 if streak_count(pos["underwater_roe_streak"]) >= cfg.exit_confirm_ticks:
-                                    live_roe_ex = _f(pos.get("live_locked_roe_apr_pct"), live_opp_net_apr + col_roe_exit)
-                                    exit_reason = f"underwater_roe_passive_exit({live_roe_ex:+.2f}%<Tier0 {tier0_apr_eff:+.2f}%)"
+                                    exit_reason = f"underwater_roe_passive_exit({live_roe_exit:+.2f}%<Tier0 {tier0_apr_eff:+.2f}%)"
                             elif (
                                 not pos_boros_locked
                                 and cfg.require_hlp_hurdle
