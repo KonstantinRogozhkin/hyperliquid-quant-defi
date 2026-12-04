@@ -3940,6 +3940,7 @@ def build_metrics_diagnostics_bundle(
                     + _f(st.get("cum_hlp_yield_usd"))
                     + _f(st.get("cum_collateral_yield_usd"))
                     + _f(st.get("cum_bounce_pnl_usd"))
+                    + _f(st.get("cum_settlement_price_pnl_usd"))
                     + _f(st.get("cum_mtm_usd"))
                     + reserve_yield
                 )

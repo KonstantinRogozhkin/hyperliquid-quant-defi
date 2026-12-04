@@ -307,9 +307,10 @@ def test_settlement_00_adaptive_1m_5m_horizon_and_lead_sec(tmp_path: Path) -> No
     assert res_t1["tick"]["settlement_trades"] == 1
     assert "BTC" not in res_t1["state"]["settlement_positions"]
     assert set(res_t1["state"]["settlement_positions"].keys()) == {"KPEPE", "SKY"}
-    # t0 -> t0+65s does NOT cross :00 hourly boundary, so tick_funding_usd only reflects price move (no hourly funding)
-    # BTC short $4k moved 90,000 -> 89,900 (+1/900 = +$4.4444 price PnL, 0.0 funding)
-    assert res_t1["tick"]["tick_funding_usd"] == pytest.approx(4_000.0 * (100.0 / 90_000.0), abs=1e-2)
+    # t0 -> t0+65s does NOT cross :00 hourly boundary, so tick_funding_usd == 0.0 (pure funding)
+    # and tick_settlement_price_pnl_usd captures the price move (+1/900 = +$4.4444).
+    assert res_t1["tick"]["tick_funding_usd"] == pytest.approx(0.0, abs=1e-6)
+    assert res_t1["tick"]["tick_settlement_price_pnl_usd"] == pytest.approx(4_000.0 * (100.0 / 90_000.0), abs=1e-2)
 
 
 def test_worker_job_ok_for_running_state() -> None:

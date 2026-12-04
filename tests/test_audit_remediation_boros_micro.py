@@ -370,8 +370,10 @@ def test_run_hl_micro_alpha_paper_tick_cli_defaults_and_scheduler(
     # Verify scheduler JobSpec for micro_alpha_paper
     jobs = {j.name: j for j in scheduler.build_job_specs()}
     ma = jobs["micro_alpha_paper"]
-    assert ma.minutes == (15, 56)
-    assert ma.cron_expr == "15,56 * * * *"
+    assert ma.minutes == (1, 5, 15, 56)
+    assert ma.cron_expr == "1,5,15,56 * * * *"
     assert ma.second_for_minute(56) == 30
+    assert ma.second_for_minute(1) == 0
+    assert ma.second_for_minute(5) == 0
     assert ma.second_for_minute(15) == 0
-    assert ":56:30,:15:00" in ma.description
+    assert ":56:30,:01:00,:05:00,:15:00" in ma.description

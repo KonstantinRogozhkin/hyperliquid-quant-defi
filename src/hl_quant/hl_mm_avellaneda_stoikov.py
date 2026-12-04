@@ -5908,6 +5908,162 @@ def _resolve_adverse_markout_pause_state(
     return True, pause_since_ms, prev_mk, 1.0, 1.0, None
 
 
+def _resolve_and_record_pending_60s_markouts(
+    prev_s: dict[str, Any],
+    *,
+    now_ms: int,
+    mid_px: float,
+    new_fills: list[tuple[str, float, float, float, int]],
+    synthetic_vw_60s_bps: float,
+    horizon_ms: int = 60_000,
+    max_age_ms: int = 600_000,
+    max_pending: int = 64,
+) -> dict[str, Any]:
+    """Resolve matured real ``+60s`` post-fill markouts against live ``mid_px`` and queue new fills.
+
+    Eliminates synthetic ``sqrt(60/5) = 3.464x`` 60s distortion once real ``+60s`` observations mature,
+    while marking cold-start (<60s) fallback explicitly via ``markout_60s_source``.
+    """
+    real_vol = max(0.0, float(prev_s.get("realized_60s_fill_notional_usd") or 0.0))
+    real_cnt = max(0, int(prev_s.get("realized_60s_fills_count") or 0))
+    real_vw = float(prev_s.get("realized_vw_markout_60s_bps") or 0.0) if real_cnt > 0 else 0.0
+    raw_pending = prev_s.get("pending_60s_markouts")
+    still_pending: list[dict[str, Any]] = []
+
+    if isinstance(raw_pending, list):
+        for item in raw_pending:
+            if not isinstance(item, dict):
+                continue
+            try:
+                f_ts = int(item.get("ts_ms") or 0)
+                f_px = float(item.get("fill_px") or 0.0)
+                f_ntl = float(item.get("notional_usd") or 0.0)
+                f_fee = float(item.get("fee_bps") or 0.0)
+                f_cnt = max(1, int(item.get("count") or 1))
+                f_side = str(item.get("side") or "")
+            except (TypeError, ValueError):
+                continue
+            if f_ts <= 0 or f_px <= 0.0 or f_ntl <= 0.0 or f_side not in {"bid", "ask"}:
+                continue
+            age_ms = now_ms - f_ts
+            if age_ms > max_age_ms or age_ms < 0:
+                continue
+            if age_ms >= horizon_ms and mid_px > 0.0 and math.isfinite(mid_px):
+                side_sgn = 1.0 if f_side == "bid" else -1.0
+                mk_real = side_sgn * ((mid_px - f_px) / f_px) * 1e4 - f_fee
+                if math.isfinite(mk_real):
+                    new_vol = real_vol + f_ntl
+                    real_vw = ((real_vw * real_vol) + (mk_real * f_ntl)) / max(new_vol, 1e-9)
+                    real_vol = new_vol
+                    real_cnt += f_cnt
+            else:
+                still_pending.append(
+                    {
+                        "ts_ms": f_ts,
+                        "side": f_side,
+                        "fill_px": round(f_px, 6),
+                        "notional_usd": round(f_ntl, 4),
+                        "fee_bps": round(f_fee, 4),
+                        "count": f_cnt,
+                    }
+                )
+
+    for f_side, f_px, f_ntl, f_fee, f_cnt in new_fills:
+        if f_side in {"bid", "ask"} and f_px > 0.0 and f_ntl > 0.0 and f_cnt > 0 and math.isfinite(f_px) and math.isfinite(f_ntl):
+            still_pending.append(
+                {
+                    "ts_ms": int(now_ms),
+                    "side": f_side,
+                    "fill_px": round(float(f_px), 6),
+                    "notional_usd": round(float(f_ntl), 4),
+                    "fee_bps": round(float(f_fee), 4),
+                    "count": int(f_cnt),
+                }
+            )
+    if len(still_pending) > max_pending:
+        still_pending = still_pending[-max_pending:]
+
+    if real_cnt > 0:
+        eff_60s = round(real_vw, 3)
+        source = "realized_60s"
+    else:
+        eff_60s = round(float(synthetic_vw_60s_bps), 3)
+        source = "synthetic_sqrt_fallback"
+
+    return {
+        "vw_markout_60s_bps": eff_60s,
+        "realized_vw_markout_60s_bps": round(real_vw, 3) if real_cnt > 0 else None,
+        "synthetic_vw_markout_60s_bps": round(float(synthetic_vw_60s_bps), 3),
+        "realized_60s_fills_count": real_cnt,
+        "realized_60s_fill_notional_usd": round(real_vol, 4),
+        "markout_60s_source": source,
+        "pending_60s_markouts": still_pending,
+    }
+
+
+def _update_model_challengers(
+    prev_s: dict[str, Any],
+    *,
+    mid_px: float,
+    microprice_px: float,
+    tkan_tilt_bps: float,
+    half_sp_bps: float,
+    eff_maker_fee: float,
+    move_bps: float,
+    adverse_cost_bps: float,
+    order_usd: float,
+    fills_delta: int,
+    active_quoting: bool,
+) -> dict[str, dict[str, Any]]:
+    """Track lightweight O(1) champion/challenger net-PnL for zero-ML vs linear-microprice vs T-KAN."""
+    prev_ch = prev_s.get("model_challengers") if isinstance(prev_s.get("model_challengers"), dict) else {}
+    linear_tilt = (
+        max(-15.0, min(15.0, ((microprice_px - mid_px) / mid_px) * 1e4))
+        if (mid_px > 0.0 and microprice_px > 0.0 and math.isfinite(mid_px) and math.isfinite(microprice_px))
+        else 0.0
+    )
+    tkan_tilt_c = max(-15.0, min(15.0, float(tkan_tilt_bps))) if math.isfinite(float(tkan_tilt_bps)) else 0.0
+    variants = (
+        ("zero_ml", 0.0),
+        ("linear_microprice", linear_tilt),
+        ("tkan", linear_tilt + tkan_tilt_c),
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for name, cur_tilt in variants:
+        cur = dict(prev_ch.get(name) or {}) if isinstance(prev_ch.get(name), dict) else {}
+        p_fills = max(0, int(cur.get("fills") or 0))
+        p_pnl = float(cur.get("net_pnl_usd") or 0.0)
+        p_mk = float(cur.get("avg_markout_bps") or 0.0)
+        # Strictly causal: evaluate tick t's move_bps against tick t-1's resting quote tilt (zero look-ahead).
+        v_tilt = 0.0 if name == "zero_ml" else float(cur.get("last_tilt_bps") or 0.0)
+        v_fills_d = 0
+        v_mk = 0.0
+        if active_quoting and order_usd > 0.0 and half_sp_bps > 0.0:
+            bid_dist = max(0.25, half_sp_bps - v_tilt)
+            ask_dist = max(0.25, half_sp_bps + v_tilt)
+            if move_bps < -1e-9 and abs(move_bps) >= bid_dist:
+                v_fills_d = 1
+                adv_v = max(abs(move_bps) - bid_dist, 0.0)
+                v_mk = bid_dist - eff_maker_fee - min(50.0, adv_v)
+            elif move_bps > 1e-9 and abs(move_bps) >= ask_dist:
+                v_fills_d = 1
+                adv_v = max(abs(move_bps) - ask_dist, 0.0)
+                v_mk = ask_dist - eff_maker_fee - min(50.0, adv_v)
+            elif fills_delta > 0 and adverse_cost_bps <= 1e-9:
+                v_fills_d = int(fills_delta)
+                v_mk = half_sp_bps - eff_maker_fee
+        n_fills = p_fills + v_fills_d
+        pnl_d = (order_usd * v_fills_d * (v_mk / 1e4)) if v_fills_d > 0 else 0.0
+        avg_mk = ((p_mk * p_fills) + (v_mk * v_fills_d)) / n_fills if (v_fills_d > 0 and n_fills > 0) else p_mk
+        out[name] = {
+            "fills": n_fills,
+            "net_pnl_usd": round(p_pnl + pnl_d, 4),
+            "avg_markout_bps": round(avg_mk, 3),
+            "last_tilt_bps": round(cur_tilt, 4),
+        }
+    return out
+
+
 def run_mm_paper_queue_tick(
     data_root: Path,
     *,
@@ -6525,6 +6681,47 @@ def run_mm_paper_queue_tick(
             if fills_delta > 0:
                 tick_fill_samples.append((coin, int(fills_delta), float(realized_markout_bps), float(mk_30s)))
 
+            synth_key_q = "synthetic_vw_markout_60s_bps" if prev_s.get("synthetic_vw_markout_60s_bps") is not None else "vw_markout_60s_bps"
+            synth_vw_60s = _upd_mk(synth_key_q, mk_60s, base_60s)
+            new_pending_60s: list[tuple[str, float, float, float, int]] = []
+            if not is_dropped and fills_delta > 0:
+                prev_bid_px = float(prev_s.get("bid_px") or 0.0)
+                prev_ask_px = float(prev_s.get("ask_px") or 0.0)
+                if bid_fill_d > 0:
+                    f_px_b = (
+                        prev_bid_px
+                        if prev_bid_px > 0.0
+                        else (float(dec.bid_px) if dec.bid_px is not None else mid * (1.0 - fill_half_sp_bps / 1e4))
+                    )
+                    new_pending_60s.append(("bid", f_px_b, coin_params.base_order_usd * bid_fill_d, eff_maker_fee, int(bid_fill_d)))
+                if ask_fill_d > 0:
+                    f_px_a = (
+                        prev_ask_px
+                        if prev_ask_px > 0.0
+                        else (float(dec.ask_px) if dec.ask_px is not None else mid * (1.0 + fill_half_sp_bps / 1e4))
+                    )
+                    new_pending_60s.append(("ask", f_px_a, coin_params.base_order_usd * ask_fill_d, eff_maker_fee, int(ask_fill_d)))
+            mk60_fields = _resolve_and_record_pending_60s_markouts(
+                prev_s,
+                now_ms=ts_ms,
+                mid_px=mid,
+                new_fills=new_pending_60s,
+                synthetic_vw_60s_bps=synth_vw_60s,
+            )
+            challengers_c = _update_model_challengers(
+                prev_s,
+                mid_px=mid,
+                microprice_px=micro_px,
+                tkan_tilt_bps=tkan_tilt_bps,
+                half_sp_bps=half_sp_bps,
+                eff_maker_fee=eff_maker_fee,
+                move_bps=move_bps,
+                adverse_cost_bps=adverse_cost_bps,
+                order_usd=coin_params.base_order_usd,
+                fills_delta=fills_delta,
+                active_quoting=(pause_reason is None and not is_dropped),
+            )
+
             summaries[coin] = {
                 "coin": coin,
                 "fills_count": new_fills,
@@ -6534,7 +6731,8 @@ def run_mm_paper_queue_tick(
                 "vw_markout_5s_bps": round(new_mk, 3),
                 "vw_markout_15s_bps": _upd_mk("vw_markout_15s_bps", mk_15s, base_15s),
                 "vw_markout_30s_bps": _upd_mk("vw_markout_30s_bps", mk_30s, base_30s),
-                "vw_markout_60s_bps": _upd_mk("vw_markout_60s_bps", mk_60s, base_60s),
+                **mk60_fields,
+                "model_challengers": challengers_c,
                 "ewma_markout_bps": round(new_ewma_mk, 4),
                 "ewma_kappa": round(new_ewma_k, 4),
                 "net_pnl_usd": round(prev_net + tick_coin_pnl, 4),
@@ -7328,6 +7526,38 @@ async def run_mm_paper_ws_loop(
         else:
             new_saved_bps = round(prev_saved, 3)
 
+        synth_key_ws = "synthetic_vw_markout_60s_bps" if prev_s.get("synthetic_vw_markout_60s_bps") is not None else "vw_markout_60s_bps"
+        synth_ws_60s = _upd_ws_mk(synth_key_ws, mk_60s)
+        ws_new_pending_60s: list[tuple[str, float, float, float, int]] = []
+        if not is_dropped and fills_delta > 0 and fill_notional > 0.0:
+            side_tot = max(1, int(bid_fill_d) + int(ask_fill_d))
+            if bid_fill_d > 0:
+                f_px_b = float((cur_q or {}).get("bid_px") or (dec.bid_px or mid * (1.0 - eff_fill_sp_bps / 1e4)))
+                ws_new_pending_60s.append(("bid", f_px_b, fill_notional * (bid_fill_d / side_tot), eff_maker_fee, int(bid_fill_d)))
+            if ask_fill_d > 0:
+                f_px_a = float((cur_q or {}).get("ask_px") or (dec.ask_px or mid * (1.0 + eff_fill_sp_bps / 1e4)))
+                ws_new_pending_60s.append(("ask", f_px_a, fill_notional * (ask_fill_d / side_tot), eff_maker_fee, int(ask_fill_d)))
+        ws_mk60_fields = _resolve_and_record_pending_60s_markouts(
+            prev_s,
+            now_ms=obs_ms,
+            mid_px=mid,
+            new_fills=ws_new_pending_60s,
+            synthetic_vw_60s_bps=synth_ws_60s,
+        )
+        ws_challengers = _update_model_challengers(
+            prev_s,
+            mid_px=mid,
+            microprice_px=book.microprice,
+            tkan_tilt_bps=tkan_tilt_bps,
+            half_sp_bps=eff_fill_sp_bps,
+            eff_maker_fee=eff_maker_fee,
+            move_bps=move_bps,
+            adverse_cost_bps=adverse_cost_bps,
+            order_usd=fill_notional if fill_notional > 0.0 else coin_params.base_order_usd,
+            fills_delta=fills_delta,
+            active_quoting=(pause_reason is None and not is_dropped),
+        )
+
         summaries[coin] = {
             "coin": coin,
             "fills_count": new_fills,
@@ -7338,7 +7568,8 @@ async def run_mm_paper_ws_loop(
             "vw_markout_5s_bps": round(new_mk, 3),
             "vw_markout_15s_bps": _upd_ws_mk("vw_markout_15s_bps", mk_15s),
             "vw_markout_30s_bps": _upd_ws_mk("vw_markout_30s_bps", mk_30s),
-            "vw_markout_60s_bps": _upd_ws_mk("vw_markout_60s_bps", mk_60s),
+            **ws_mk60_fields,
+            "model_challengers": ws_challengers,
             "ewma_markout_bps": round(new_ewma_mk, 4),
             "ewma_kappa": round(float(prev_s.get("ewma_kappa") or (cal_coin or {}).get("kappa_per_bp") or eff_params.kappa), 4),
             "net_pnl_usd": round(float(prev_s.get("net_pnl_usd") or 0.0) + tick_coin_pnl, 4),

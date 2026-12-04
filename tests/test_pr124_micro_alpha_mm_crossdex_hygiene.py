@@ -1,0 +1,511 @@
+"""Regression tests for PR #124: Micro-Alpha accounting + H2 bounce + intrahour ticks,
+MM/T-KAN 5s calibration alignment + real +60s fill markouts + uniform lag warmup + model challengers,
+and Cross-DEX full-capacity concave slicing + H1 combo EWMA closure + underwater ROE exit.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+import numpy as np
+import pandas as pd
+import pytest
+
+from hl_quant import cross_dex_scanner as cds
+from hl_quant import hl_cross_dex_paper as cdp
+from hl_quant import hl_lob_tkan as tkan
+from hl_quant import hl_micro_alpha_paper as ma
+from hl_quant import hl_mm_avellaneda_stoikov as mm
+from hl_quant import scheduler
+from hl_quant.hl_liquidation_and_funding_alpha import (
+    HourlyFundingMicroRow,
+    LiquidationAndFundingAlphaSnapshot,
+)
+from scripts.analytics import run_hl_cross_dex_paper_tick as cd_cli
+from scripts.analytics import run_hl_mm_paper_tick as mm_cli
+
+
+def _micro_row(
+    coin: str,
+    *,
+    mark_px: float = 100.0,
+    funding_hourly_bps: float = 12.0,
+    oi_usd: float = 50_000_000.0,
+    cap_5m_bps: float = 10.0,
+) -> HourlyFundingMicroRow:
+    return HourlyFundingMicroRow(
+        coin=coin,
+        mark_px=mark_px,
+        open_interest_usd=oi_usd,
+        funding_hourly_bps=funding_hourly_bps,
+        funding_apr_pct=funding_hourly_bps * 87.6,
+        settlements_measured=10,
+        avg_pre_5m_bps=0.0,
+        avg_post_1m_bps=cap_5m_bps * 0.5,
+        avg_post_5m_bps=cap_5m_bps * 0.8,
+        net_capture_1m_bps=cap_5m_bps * 0.7,
+        net_capture_5m_bps=cap_5m_bps,
+        receiver_side="short" if funding_hourly_bps >= 0 else "long",
+    )
+
+
+def _dex_quote(
+    dex: str,
+    coin: str,
+    *,
+    funding_apr_pct: float,
+    mark_px: float = 100.0,
+    oracle_px: float | None = None,
+    day_vol_usd: float = 20_000_000.0,
+    oi_usd: float = 10_000_000.0,
+    spread_bps: float = 1.0,
+) -> cds.DexMarketQuote:
+    return cds.DexMarketQuote(
+        dex=dex,
+        coin=coin,
+        raw_symbol=coin,
+        mark_px=mark_px,
+        funding_rate_h=funding_apr_pct / (8760.0 * 100.0),
+        funding_apr_pct=funding_apr_pct,
+        day_vol_usd=day_vol_usd,
+        oi_usd=oi_usd,
+        spread_bps=spread_bps,
+        oracle_px=mark_px if oracle_px is None else oracle_px,
+    )
+
+
+def test_pr124_micro_alpha_pure_funding_separation_and_scheduler_wiring(tmp_path: Path) -> None:
+    """Micro-Alpha separates pure funding coupons from settlement price/hedge PnL and wires 4 intrahour ticks + 3.0 bps RT."""
+    jobs = {j.name: j for j in scheduler.build_job_specs()}
+    ma_job = jobs["micro_alpha_paper"]
+    assert ma_job.minutes == (1, 5, 15, 56)
+    assert ma_job.second_for_minute(56) == 30
+    assert ma_job.second_for_minute(1) == 0
+    assert ma_job.second_for_minute(5) == 0
+    assert ma_job.second_for_minute(15) == 0
+    ma_cmd = ma_job.build_command(Path("/repo"), tmp_path, False)
+    assert ma_cmd[ma_cmd.index("--settlement-alo-rt-cost-bps") + 1] == "3.0"
+    assert ma_cmd[ma_cmd.index("--h2-min-wall-usd") + 1] == "3000000"
+    assert ma_cmd[ma_cmd.index("--h2-max-wall-dist-pct") + 1] == "5.0"
+    assert ma_cmd[ma_cmd.index("--settlement-min-post-hour-close-minutes") + 1] == "5.0"
+    assert "--onchain-snapshot-path" in ma_cmd
+
+    # Open :00 settlement at 12:56:30 UTC (short SOL @ 100.0, funding +10 bps), close at 13:05:00 UTC @ 99.50.
+    # Pure funding = $4,000 * 10 bps = +$4.00; directional price PnL = +$4,000 * (0.5/100) = +$20.00!
+    t_open = 1_796_216_190_000  # 2026-12-02 12:56:30 UTC
+    t_close = t_open + 510_000  # 13:05:00 UTC (crossed :00!)
+    s_dir = tmp_path / "hl_micro_alpha_paper"
+    cfg = ma.MicroAlphaPaperConfig(
+        settlement_slot_notional_usd=4_000.0,
+        settlement_min_capture_5m_bps=5.0,
+        settlement_alo_rt_cost_bps=3.0,
+        settlement_min_post_hour_close_minutes=5.0,
+        min_tick_interval_ms=60_000,
+    )
+    snap_open = LiquidationAndFundingAlphaSnapshot(
+        observed_at_ms=t_open,
+        whales_scanned=5,
+        whales_with_positions=2,
+        liq_positions_count=2,
+        clusters=[],
+        funding_micro=[_micro_row("SOL", mark_px=100.0, funding_hourly_bps=10.0)],
+    )
+    r_open = ma.run_micro_alpha_paper_tick(state_dir=s_dir, cfg=cfg, now_ms=t_open, snapshot=snap_open)
+    assert "SOL" in r_open["state"]["settlement_positions"]
+
+    r_close = ma.run_micro_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t_close,
+        snapshot=snap_open,
+        live_marks={"SOL": 99.5},
+        settled_funding_hourly_bps={"SOL": 10.0},
+    )
+    assert r_close["tick"]["settlement_trades"] == 1
+    assert r_close["tick"]["tick_funding_usd"] == pytest.approx(4.0, abs=1e-3)
+    assert r_close["tick"]["tick_settlement_price_pnl_usd"] == pytest.approx(20.0, abs=1e-3)
+    assert r_close["state"]["cum_funding_usd"] == pytest.approx(4.0, abs=1e-3)
+    assert r_close["state"]["cum_settlement_price_pnl_usd"] == pytest.approx(20.0, abs=1e-3)
+    assert r_close["summary"]["funding_pnl_usd"] == pytest.approx(4.0, abs=1e-3)
+    assert r_close["summary"]["settlement_price_pnl_usd"] == pytest.approx(20.0, abs=1e-3)
+    close_row = next(tr for tr in r_close["trades"] if tr["action"] == "SETTLEMENT_CLOSE")
+    assert close_row["funding_pnl_usd"] == pytest.approx(4.0, abs=1e-3)
+    assert close_row["basis_pnl_usd"] == pytest.approx(20.0, abs=1e-3)
+
+
+def test_pr124_micro_alpha_h2_onchain_walls_and_wick_fill_with_sl_priority(tmp_path: Path) -> None:
+    """H2 bounce ingests fresh 15m onchain_events walls, fills on 1m wicks, and prioritizes SL conservatively."""
+    t0 = 1_796_210_000_000
+    oc_path = tmp_path / "hl_onchain_events" / "latest_snapshot.json"
+    oc_path.parent.mkdir(parents=True, exist_ok=True)
+    oc_path.write_text(
+        json.dumps(
+            {
+                "observed_at_ms": t0 - 60_000,
+                "h2_events": [
+                    {
+                        "coin": "ETH",
+                        "mark_px": 3_000.0,
+                        "long_0_5_usd": 4_500_000.0,
+                        "short_0_5_usd": 500_000.0,
+                        "nearest_wall_pct": 2.0,
+                        "cascade_bias": -0.8,
+                        "ts_ms": t0 - 60_000,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Stale 12h hl_liq_funding_alpha snapshot must NOT have its snap_obs_ms masked by fresh onchain_events!
+    liq_path = tmp_path / "hl_liq_funding_alpha" / "snapshot.json"
+    liq_path.parent.mkdir(parents=True, exist_ok=True)
+    liq_path.write_text(
+        json.dumps({"observed_at_ms": t0 - 12 * 3_600_000, "clusters": [], "funding_micro": []}),
+        encoding="utf-8",
+    )
+    s_dir = tmp_path / "hl_micro_alpha_paper"
+    cfg = ma.MicroAlphaPaperConfig(
+        h2_min_wall_usd=3_000_000.0,
+        h2_max_wall_dist_pct=5.0,
+        min_tick_interval_ms=60_000,
+    )
+    r0 = ma.run_micro_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t0,
+        snapshot_path=liq_path,
+        onchain_snapshot_path=oc_path,
+    )
+    assert "ETH" in r0["state"]["positions"]
+    eth_pos = r0["state"]["positions"]["ETH"]
+    assert eth_pos["status"] == "resting_alo"
+    assert eth_pos["side"] == "long"
+    # snap_obs_ms stayed anchored to stale liq snapshot (not overwritten by onchain_events!)
+    assert r0["state"]["snapshot_observed_at_ms"] == t0 - 12 * 3_600_000
+    limit_px = float(eth_pos["limit_px"])
+    sl_px = float(eth_pos["sl_px"])
+
+    # Tick 1: mark already bounced back above limit_px, but 1m wick touched limit_px (above sl_px) -> FILLS!
+    t1 = t0 + 300_000
+    r1 = ma.run_micro_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t1,
+        snapshot_path=liq_path,
+        onchain_snapshot_path=oc_path,
+        live_marks={"ETH": limit_px * 1.002},
+        live_candle_ranges={"ETH": (limit_px * 0.999, limit_px * 1.003)},
+    )
+    assert r1["state"]["positions"]["ETH"]["status"] == "open"
+    assert any(tr["action"] == "FILL" and tr["reason"] == "alo_wall_bounce_wick_fill" for tr in r1["trades"])
+
+    # Tick 2: wick dips below sl_px even though current mark recovered above tp_px -> conservative SL wins!
+    t2 = t1 + 300_000
+    r2 = ma.run_micro_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t2,
+        snapshot_path=liq_path,
+        onchain_snapshot_path=oc_path,
+        live_marks={"ETH": float(eth_pos["tp_px"]) * 1.005},
+        live_candle_ranges={"ETH": (sl_px * 0.998, float(eth_pos["tp_px"]) * 1.006)},
+    )
+    assert "ETH" not in r2["state"]["positions"]
+    close_h2 = next(tr for tr in r2["trades"] if tr["action"] == "CLOSE" and tr["sleeve"] == "h2_bounce")
+    assert close_h2["reason"] == "stop_loss"
+    assert close_h2["price"] == pytest.approx(sl_px, abs=1e-4)
+
+
+def test_pr124_mm_calibration_5s_real_60s_markouts_and_challengers(tmp_path: Path) -> None:
+    """MM calibration aligns to 5s horizon; +60s fill markouts resolve from real mid_px and track challengers."""
+    jobs = {j.name: j for j in scheduler.build_job_specs()}
+    cal_cmd = jobs["mm_calibration"].build_command(Path("/repo"), tmp_path, False)
+    assert cal_cmd[cal_cmd.index("--horizon-sec") + 1] == "5.0"
+    assert cal_cmd[cal_cmd.index("--adverse-horizon-sec") + 1] == "5.0"
+
+    coin = "io:NVDA"
+    t0 = 1_796_200_000_000
+    cal_dir = tmp_path / "hl_mm_calibration"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    (cal_dir / "calibration.json").write_text(
+        json.dumps(
+            {
+                coin: {
+                    "coin": coin,
+                    "observed_at_ms": t0 - 30_000,
+                    "adverse_term_bps": 4.0,
+                    "maker_fee_bps": 0.3,
+                    "implied_min_half_spread_bps": 4.3,
+                    "empirical_sigma_tau_bps": 6.0,
+                    "kappa_per_bp": 0.6,
+                    "is_growth_mode": True,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _msg(ts_ms: int, mid: float) -> dict:
+        return {
+            "channel": "l2Book",
+            "data": {
+                "coin": coin,
+                "time": ts_ms,
+                "levels": [[{"px": f"{mid - 0.02:.4f}", "sz": "30.0"}], [{"px": f"{mid + 0.02:.4f}", "sz": "10.0"}]],
+            },
+        }
+
+    params = mm.ASParams.retargeted_hip3_growth(
+        hip3_growth_only=True,
+        min_half_spread_bps=3.0,
+        max_quoting_half_spread_bps=25.0,
+        base_order_usd=100.0,
+    )
+    # t0: quote @ 100.00; t0+500ms: down sweep -10 bps fills resting bid (~99.95);
+    # t0+65s: mid recovers to 100.05 -> REAL +60s markout is POSITIVE (~+9.7 bps), NOT synthetic -30 bps!
+    ws_res = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            tmp_path,
+            coins=(coin,),
+            params=params,
+            strict_adverse_fills=True,
+            ws_messages=[
+                _msg(t0, 100.0),
+                _msg(t0 + 500, 99.90),
+                _msg(t0 + 65_000, 100.05),
+            ],
+        )
+    )
+    s = ws_res["summaries"][coin]
+    assert s["markout_60s_source"] == "realized_60s"
+    assert s["realized_60s_fills_count"] >= 1
+    assert s["vw_markout_60s_bps"] == s["realized_vw_markout_60s_bps"]
+    assert s["vw_markout_60s_bps"] > 0.0  # real recovery (+~9.7 bps), NOT synthetic sqrt(12) negative penalty!
+    assert s["synthetic_vw_markout_60s_bps"] < 0.0
+    assert set(s["model_challengers"].keys()) == {"zero_ml", "linear_microprice", "tkan"}
+
+
+def test_pr124_tkan_warmup_uses_uniform_time_buckets_without_step5_jump(tmp_path: Path) -> None:
+    """warm_up_tkan_micro_burst samples uniform intervals (default steps=10 @ 1s) with zero 5.05s jump."""
+    sig = inspect.signature(mm_cli.warm_up_tkan_micro_burst)
+    assert sig.parameters["steps"].default == 10
+
+    rng = np.random.default_rng(7)
+    n = 120
+    imb1 = rng.normal(0.0, 0.5, size=n)
+    imb5 = rng.normal(0.0, 0.5, size=n)
+    micro_d = 1.5 * imb1 + rng.normal(0.0, 0.2, size=n)
+    sp = np.full(n, 4.0)
+    y = 2.0 * imb1 + 1.0 * imb5 + rng.normal(0.0, 0.1, size=n)
+    X_raw = np.column_stack([imb1, imb5, micro_d, sp])
+    X_lag = np.hstack([X_raw, X_raw, X_raw])
+    fc = tkan.TemporalKANSplineForecaster(lags=(0, 1, 4))
+    fc.fit(X_lag, y)
+
+    out_dir = tmp_path / "hl_mm_paper_queue"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tkan.save_tkan_models_atomic(out_dir / "tkan_models.json", {"xyz:NVDA": fc})
+
+    observed_ts: list[int] = []
+    orig_on_tick = tkan.OnlineTKANEngine.on_tick
+
+    def _spy_on_tick(self, book, *, ts_ms=None, mid_px=None):
+        observed_ts.append(int(ts_ms if ts_ms is not None else book.observed_ms))
+        return orig_on_tick(self, book, ts_ms=ts_ms, mid_px=mid_px)
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self) -> dict:
+            return {"levels": [[{"px": "99.98", "sz": "20.0"}], [{"px": "100.02", "sz": "10.0"}]]}
+
+    with (
+        httpx.Client() as client,
+        patch.object(client, "post", return_value=_FakeResp()),
+        patch.object(tkan.OnlineTKANEngine, "on_tick", _spy_on_tick),
+    ):
+        updated = mm_cli.warm_up_tkan_micro_burst(
+            tmp_path,
+            client,
+            coins=("xyz:NVDA",),
+            out_subdir="hl_mm_paper_queue",
+            steps=10,
+            step_sleep_s=0.0,
+        )
+    assert updated == 10
+    assert len(observed_ts) == 10
+    diffs = [observed_ts[i + 1] - observed_ts[i] for i in range(len(observed_ts) - 1)]
+    assert all(d == 1_000 for d in diffs)
+
+
+def test_pr124_cross_dex_full_slot_concave_slicing_combo_ewma_and_underwater_roe(tmp_path: Path) -> None:
+    """Cross-DEX unlocks full $5k slot via concave slicing, closes H1 combo EWMA bypass, and exits underwater ROE."""
+    # 1. CLI defaults verified
+    sig = inspect.signature(cd_cli.main)
+    assert sig.parameters["min_streak_spacing_hours"].default.default == 2.0
+    assert sig.parameters["combo_require_ewma_gate"].default.default is True
+    assert sig.parameters["enable_underwater_roe_exit"].default.default is True
+
+    # 2. Full $5,000 slot unlocked with child_clip_usd=1,750 when enable_concave_child_slicing=True
+    t0 = 1_796_200_000_000
+    hl_q = {"SOL": _dex_quote("hyperliquid", "SOL", funding_apr_pct=45.0, mark_px=100.0)}
+    lt_q = {"SOL": _dex_quote("lighter", "SOL", funding_apr_pct=5.0, mark_px=100.0, day_vol_usd=10_000_000.0, oi_usd=5_000_000.0)}
+    # Book depth: top level $2,000 @ tight 0.5 bps, level 2 $8,000 @ 10 bps away -> single $5k clip fails 5 bps cap,
+    # whereas concave child slices (~$1,667 each) pass <= 5 bps AND deploy full $5,000 slot!
+    shallow_top_book = (
+        [(99.995, 20.0), (99.85, 80.0), (99.75, 100.0)],
+        [(100.005, 20.0), (100.15, 80.0), (100.25, 100.0)],
+    )
+
+    def _fetcher(_v: str, _s: str) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+        return shallow_top_book
+
+    cfg_slice = cdp.CrossDexPaperConfig(
+        slot_notional_usd=5_000.0,
+        child_clip_usd=1_750.0,
+        enable_concave_child_slicing=True,
+        enable_adaptive_clip_sizing=True,
+        max_l2_slip_bps=5.0,
+        entry_apr_pct=35.0,
+        combo_min_apr_pct=35.0,
+        combo_require_ewma_gate=True,
+        min_persistence_ticks=1,
+        combo_min_persistence_ticks=1,
+        enable_basis_carry_combo=False,
+        use_ewma_entry_gate=True,
+        min_streak_spacing_hours=0.0,
+    )
+    d_slice = tmp_path / "cd_slice"
+    with httpx.Client() as client:
+        r_slice = cdp.run_cross_dex_paper_tick(
+            client,
+            state_dir=d_slice,
+            cfg=cfg_slice,
+            now_ms=t0,
+            hl_quotes=hl_q,
+            lighter_quotes=lt_q,
+            extended_quotes={},
+            book_fetcher=_fetcher,
+        )
+    assert "SOL" in r_slice["state"]["positions"]
+    sol_pos = r_slice["state"]["positions"]["SOL"]
+    assert sol_pos["leg_notional_usd"] == pytest.approx(5_000.0, abs=1.0)
+    assert int(sol_pos.get("concave_slice_count", 1)) >= 2
+
+    # 3. H1 combo loophole closed: high basis (+15 bps) + 40% live APR but cold EWMA (10% < 35%) MUST be rejected!
+    d_combo = tmp_path / "cd_combo"
+    d_combo.mkdir(parents=True, exist_ok=True)
+    (d_combo / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 50_000.0,
+                "equity_usd": 50_000.0,
+                "hwm_equity_usd": 50_000.0,
+                "last_tick_ms": t0 - 3_600_000,
+                "positions": {},
+                "ewma_apr_by_key": {"SOL@lighter:Short HL / Long lighter": 10.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    combo_hl = {"SOL": _dex_quote("hyperliquid", "SOL", funding_apr_pct=45.0, mark_px=100.15)}
+    combo_lt = {"SOL": _dex_quote("lighter", "SOL", funding_apr_pct=5.0, mark_px=100.0, day_vol_usd=10_000_000.0, oi_usd=5_000_000.0)}
+    deep_hl = ([(100.145, 500.0)], [(100.155, 500.0)])
+    deep_lt = ([(99.995, 500.0)], [(100.005, 500.0)])
+    cfg_combo = cdp.CrossDexPaperConfig(
+        entry_apr_pct=35.0,
+        combo_min_apr_pct=35.0,
+        combo_require_ewma_gate=True,
+        enable_basis_carry_combo=True,
+        combo_min_persistence_ticks=1,
+        min_persistence_ticks=1,
+        use_ewma_entry_gate=True,
+        min_streak_spacing_hours=0.0,
+    )
+    with httpx.Client() as client:
+        r_combo = cdp.run_cross_dex_paper_tick(
+            client,
+            state_dir=d_combo,
+            cfg=cfg_combo,
+            now_ms=t0,
+            hl_quotes=combo_hl,
+            lighter_quotes=combo_lt,
+            extended_quotes={},
+            book_fetcher=lambda v, _s: deep_hl if v == "hyperliquid" else deep_lt,
+        )
+    assert r_combo["state"]["positions"] == {}
+    assert r_combo["state"].get("gate_rejections", {}).get("ewma_gate", 0) >= 1
+
+    # 4. Underwater ROE exit closes pair held >= 12h whose locked ROE trails Tier-0 benchmark!
+    d_uw = tmp_path / "cd_uw"
+    d_uw.mkdir(parents=True, exist_ok=True)
+    (d_uw / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 50_000.0,
+                "equity_usd": 50_000.0,
+                "hwm_equity_usd": 50_000.0,
+                "last_tick_ms": t0 - 3_600_000,
+                "positions": {
+                    "SOL": {
+                        "coin": "SOL",
+                        "other_dex": "lighter",
+                        "raw_hl_symbol": "SOL",
+                        "direction": "short_hl",
+                        "hl_sign": -1.0,
+                        "leg_notional_usd": 5_000.0,
+                        "margin_locked_usd": 5_000.0,
+                        "hl_qty": 50.0,
+                        "other_qty": 50.0,
+                        "entry_hl_px": 100.0,
+                        "entry_other_px": 100.0,
+                        "last_hl_px": 100.0,
+                        "last_other_px": 100.0,
+                        "entry_spread_apr_pct": 40.0,
+                        "ewma_spread_apr_pct": 2.0,
+                        "live_spread_apr_pct": 2.0,
+                        "est_exit_cost_usd": 1.0,
+                        "cum_funding_usd": 10.0,
+                        "cum_basis_mtm_usd": 0.0,
+                        "cum_cost_usd": 2.0,
+                        "hours_held": 18.0,
+                        "opened_ms": t0 - 18 * 3_600_000,
+                        "payback_achieved": True,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    low_hl = {"SOL": _dex_quote("hyperliquid", "SOL", funding_apr_pct=3.0, mark_px=100.0)}
+    low_lt = {"SOL": _dex_quote("lighter", "SOL", funding_apr_pct=1.0, mark_px=100.0, day_vol_usd=10_000_000.0, oi_usd=5_000_000.0)}
+    cfg_uw = cdp.CrossDexPaperConfig(
+        enable_underwater_roe_exit=True,
+        underwater_roe_exit_min_hold_hours=12.0,
+        underwater_roe_exit_gap_apr_pct=3.0,
+        underwater_roe_exit_cost_mult=1.5,
+        reserve_benchmark_apr_pct=10.0,
+        exit_confirm_ticks=1,
+        min_streak_spacing_hours=0.0,
+    )
+    with httpx.Client() as client:
+        r_uw = cdp.run_cross_dex_paper_tick(
+            client,
+            state_dir=d_uw,
+            cfg=cfg_uw,
+            now_ms=t0,
+            hl_quotes=low_hl,
+            lighter_quotes=low_lt,
+            extended_quotes={},
+            book_fetcher=lambda _v, _s: deep_lt,
+            exit_only=True,
+        )
+    assert "SOL" not in r_uw["state"]["positions"]
+    trades_uw = pd.read_parquet(d_uw / "trades.parquet")
+    assert any("underwater_roe_exit" in str(r) for r in trades_uw["exit_reason"].tolist())

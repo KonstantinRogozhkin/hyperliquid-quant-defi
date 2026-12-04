@@ -56,13 +56,17 @@ def test_scheduler_micro_alpha_exact_56_30_and_15_00_triggers_and_no_post_00_cat
     jobs = {j.name: j for j in build_job_specs()}
     ma = jobs["micro_alpha_paper"]
 
-    # Hourly cadence at :56:30 UTC entry and :15:00 UTC auto-close
+    # Hourly cadence at :56:30 UTC entry, :01:00/:05:00 settlement exits, and :15:00 UTC auto-close
     assert ma.hours is None
-    assert ma.minutes == (15, 56)
-    assert ma.cron_expr == "15,56 * * * *"
+    assert ma.minutes == (1, 5, 15, 56)
+    assert ma.cron_expr == "1,5,15,56 * * * *"
     assert ma.second_for_minute(56) == 30
+    assert ma.second_for_minute(1) == 0
+    assert ma.second_for_minute(5) == 0
     assert ma.second_for_minute(15) == 0
     assert ma.max_catchup_lag_s_for_minute(56) == 180
+    assert ma.max_catchup_lag_s_for_minute(1) == 90
+    assert ma.max_catchup_lag_s_for_minute(5) == 90
     assert ma.max_catchup_lag_s_for_minute(15) is None
     assert ARTIFACT_SLA_MINUTES["micro_alpha_paper"] == 120
 
@@ -77,6 +81,12 @@ def test_scheduler_micro_alpha_exact_56_30_and_15_00_triggers_and_no_post_00_cat
         2026, 12, 2, 12, 56, 30, tzinfo=timezone.utc
     )
     assert ma.next_run_utc(datetime(2026, 12, 2, 12, 56, 30, tzinfo=timezone.utc)) == datetime(
+        2026, 12, 2, 13, 1, 0, tzinfo=timezone.utc
+    )
+    assert ma.next_run_utc(datetime(2026, 12, 2, 13, 1, 0, tzinfo=timezone.utc)) == datetime(
+        2026, 12, 2, 13, 5, 0, tzinfo=timezone.utc
+    )
+    assert ma.next_run_utc(datetime(2026, 12, 2, 13, 5, 0, tzinfo=timezone.utc)) == datetime(
         2026, 12, 2, 13, 15, 0, tzinfo=timezone.utc
     )
     assert ma.next_run_utc(datetime(2026, 12, 2, 13, 15, 0, tzinfo=timezone.utc)) == datetime(

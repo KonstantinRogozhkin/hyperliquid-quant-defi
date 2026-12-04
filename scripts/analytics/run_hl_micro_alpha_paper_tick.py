@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -335,6 +336,84 @@ def _fetch_live_betas(
     return betas
 
 
+def _fetch_resting_bounce_candle_ranges(
+    state_dir: Path,
+    *,
+    now_ms: int,
+    max_lookback_minutes: int = 60,
+) -> dict[str, tuple[float, float]]:
+    """Fetch 1m candle high/low ranges for coins with resting or open H2 bounce orders."""
+    state_path = state_dir / "state.json"
+    if not state_path.is_file():
+        return {}
+    try:
+        st = json.loads(state_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(st, dict):
+        return {}
+    raw_pos = st.get("positions")
+    if not isinstance(raw_pos, dict) or not raw_pos:
+        return {}
+    last_tick_ms = int(st.get("last_tick_ms") or 0)
+    watch_coins: list[tuple[str, int]] = []
+    for k, p in raw_pos.items():
+        if not isinstance(p, dict):
+            continue
+        status = str(p.get("status") or "")
+        if status not in {"resting_alo", "open"}:
+            continue
+        coin = str(p.get("coin") or k).strip()
+        if not coin:
+            continue
+        opened_ms = int(p.get("opened_ms") or 0)
+        filled_ms = int(p.get("filled_ms") or 0)
+        anchor_ms = filled_ms if (status == "open" and filled_ms > 0) else opened_ms
+        start_ms = max(last_tick_ms, anchor_ms, now_ms - max(5, int(max_lookback_minutes)) * 60_000)
+        if start_ms < now_ms:
+            watch_coins.append((coin, start_ms))
+    if not watch_coins:
+        return {}
+    out: dict[str, tuple[float, float]] = {}
+    try:
+        with httpx.Client(timeout=8.0) as client:
+            for coin, start_ms in watch_coins:
+                try:
+                    resp = client.post(
+                        "https://api.hyperliquid.xyz/info",
+                        json={
+                            "type": "candleSnapshot",
+                            "req": {"coin": coin, "interval": "1m", "startTime": start_ms, "endTime": now_ms},
+                        },
+                    )
+                    if resp.status_code != 200:
+                        continue
+                    rows = resp.json()
+                    if not isinstance(rows, list) or not rows:
+                        continue
+                    lows: list[float] = []
+                    highs: list[float] = []
+                    strict_after_start = (now_ms - start_ms) >= 60_000
+                    for bar in rows:
+                        if not isinstance(bar, dict):
+                            continue
+                        bar_t = int(bar.get("t") or 0)
+                        if strict_after_start and bar_t > 0 and bar_t < start_ms:
+                            continue
+                        lo_v = float(bar.get("l") or 0.0)
+                        hi_v = float(bar.get("h") or 0.0)
+                        if math.isfinite(lo_v) and math.isfinite(hi_v) and lo_v > 0.0 and hi_v >= lo_v:
+                            lows.append(lo_v)
+                            highs.append(hi_v)
+                    if lows and highs:
+                        out[coin.upper()] = (min(lows), max(highs))
+                except Exception:
+                    continue
+    except Exception:
+        return {}
+    return out
+
+
 @app.command()
 def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_micro_alpha_paper", help="Append-only paper ledger directory"),
@@ -346,7 +425,9 @@ def main(
     settlement_min_capture_5m_bps: float = typer.Option(5.0, help="Min 5m net capture (bps) for :00 settlement"),
     settlement_min_abs_apr_pct: float = typer.Option(50.0, help="Min |funding APR| (%) for Maker ALO pre-settlement capture"),
     settlement_use_maker_alo: bool = typer.Option(True, "--maker-alo/--taker", help="Use Maker ALO limit entry assumption for :00 settlement"),
-    h2_min_wall_usd: float = typer.Option(25_000_000.0, help="Min liquidation wall ($) within 3% of mark"),
+    h2_min_wall_usd: float = typer.Option(25_000_000.0, help="Min liquidation wall ($) within max distance of mark"),
+    h2_max_wall_dist_pct: float = typer.Option(5.0, help="Max liquidation wall distance (% of mark) for H2 bounce"),
+    onchain_snapshot_path: Path | None = typer.Option(None, help="Optional hl_onchain_events/latest_snapshot.json path for fresh 15m H2 walls"),
     settlement_max_hold_minutes: float = typer.Option(25.0, help="Hard timeout (<=30m) for :00 settlement holds (:56:30 -> :15:00)"),
     settlement_post_hour_max_minutes: float = typer.Option(20.0, help="Max post-:00 minutes (10-20m) allowed before mandatory settlement exit"),
     settlement_min_post_hour_close_minutes: float = typer.Option(10.0, help="Min post-:00 minutes before auto-closing :00 settlement position"),
@@ -422,6 +503,7 @@ def main(
         settlement_min_snr=settlement_min_snr,
         settlement_fail_closed_missing_residual_vol=settlement_fail_closed_missing_residual_vol,
         h2_min_wall_usd=h2_min_wall_usd,
+        h2_max_wall_dist_pct=h2_max_wall_dist_pct,
         idle_cash_lending_apr_pct=round(max(0.0, eff_tier0_apr), 4),
         reserve_sweep_enabled=reserve_sweep_enabled,
         use_live_reserve_benchmark=(idle_cash_lending_apr_pct is None),
@@ -475,6 +557,7 @@ def main(
         out_residual_vol_18m_bps=live_residual_vols,
         hedged=cfg.settlement_beta_hedge,
     )
+    live_candle_ranges = _fetch_resting_bounce_candle_ranges(state_dir, now_ms=now_ms)
     res = mapaper.run_micro_alpha_paper_tick(
         state_dir=state_dir,
         cfg=cfg,
@@ -488,6 +571,8 @@ def main(
         live_funding_micro_rows=live_micro_rows or None,
         live_oi_usd=live_oi_usd or None,
         live_bbo_spread_bps=live_bbo_spread_bps or None,
+        onchain_snapshot_path=onchain_snapshot_path,
+        live_candle_ranges=live_candle_ranges or None,
         exit_only=exit_only,
     )
     if res.get("status") == "duplicate_hour_skipped":
