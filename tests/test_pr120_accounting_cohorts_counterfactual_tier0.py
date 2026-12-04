@@ -247,6 +247,24 @@ def test_post_trade_attribution_markout_outliers_and_reconciliation_window_and_s
     assert bridge_7d["effective_window"] == "7d"
     assert bridge_7d["paper_source"] == "stat_arb_paper"
     assert bridge_7d["bridge_components_bps"]["universe_mismatch_bps"] == 0.0
+    # Without aligned windowed paper fee/funding components, never fabricate raw live-only diffs
+    assert bridge_7d["bridge_components_bps"]["fee_and_rebate_diff_bps"] == 0.0
+    assert bridge_7d["bridge_components_bps"]["funding_timing_diff_bps"] == 0.0
+    assert bridge_7d["data_completeness"]["windowed_paper_components_available"] is False
+
+    # Ledger fetch failure must leave windowed MTM return unavailable instead of treating external flow as 0
+    ledger_fail_snap = {
+        **snapshot,
+        "ledger_updates": [],
+        "ledger_complete": False,
+        "equity_history": [
+            {"ts_ms": now_ms - 7 * 86_400_000, "equity_usd": 1000.0},
+            {"ts_ms": now_ms, "equity_usd": 1100.0},
+        ],
+    }
+    attr_ledger_fail = compute_post_trade_attribution(ledger_fail_snap, paper_dir=sa_dir)
+    assert attr_ledger_fail.windowed_attribution["7d"]["mtm_boundary_available"] is False
+    assert attr_ledger_fail.windowed_attribution["7d"]["testnet_return_pct"] is None
 
     # 24h has <2 paper ticks -> paper_return_pct is None -> bridge must fall back BOTH sides to ITD
     bridge_24h = build_live_reconciliation_bridge_payload(tmp_path, window="24h")

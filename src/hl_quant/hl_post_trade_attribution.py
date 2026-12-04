@@ -689,12 +689,14 @@ def fetch_post_trade_snapshot(
         markout_series = {}
 
     ledger_updates: list[dict[str, Any]] = []
+    ledger_complete = True
     try:
         ledger_updates = fetch_all_user_ledger_updates(
             client, account_address, info_url=info_url, start_time_ms=int(start_time_ms)
         )
     except Exception:
         ledger_updates = []
+        ledger_complete = False
 
     return {
         "account_address": account_address,
@@ -702,6 +704,7 @@ def fetch_post_trade_snapshot(
         "markout_series": markout_series,
         "user_abstraction": user_abstraction,
         "ledger_updates": ledger_updates,
+        "ledger_complete": ledger_complete,
         "fills": fills_list,
         "fills_complete": fills_complete,
         "funding": funding if isinstance(funding, list) else [],
@@ -1648,23 +1651,29 @@ def compute_post_trade_attribution(
                 base_pt = pt_e
         mtm_boundary_available = False
         w_live_ret_pct: float | None = None
+        ledger_complete_flag = bool(snapshot.get("ledger_complete", ledger_rows is not None))
         if base_pt is not None and base_pt[1] > 0.0:
             b_ts, b_eq, b_flow = base_pt
+            flow_known = False
+            win_ext_flow = 0.0
             if b_flow is not None and persisted_net_flow is not None:
                 win_ext_flow = persisted_net_flow - b_flow
-            else:
+                flow_known = True
+            elif ledger_complete_flag:
                 win_ledger = [
                     r
                     for r in (ledger_rows or [])
                     if isinstance(r, dict) and b_ts < int(_f(r.get("time"), 0.0)) <= obs_ms_eff
                 ]
                 win_ext_flow = float(net_external_usdc_flow_usd(win_ledger, acct_addr_str) or 0.0)
-            mtm_pnl = (total_eq - b_eq) - win_ext_flow
-            w_live_ret_pct = round((mtm_pnl / b_eq) * 100.0, 4)
-            w_net_pnl = mtm_pnl
-            mtm_boundary_available = True
-        elif len(pos_map) == 0 and abs(tot_unrealized) <= 1e-6 and not has_pre_cutoff_perp_fills:
-            # Flat account with zero pre-cutoff fills: reconstruct starting equity before window P&L & external flows
+                flow_known = True
+            if flow_known:
+                mtm_pnl = (total_eq - b_eq) - win_ext_flow
+                w_live_ret_pct = round((mtm_pnl / b_eq) * 100.0, 4)
+                w_net_pnl = mtm_pnl
+                mtm_boundary_available = True
+        elif ledger_complete_flag and len(pos_map) == 0 and abs(tot_unrealized) <= 1e-6 and not has_pre_cutoff_perp_fills:
+            # Flat account with complete ledger and zero pre-cutoff fills: reconstruct starting equity before window P&L & flows
             win_ledger_fb = [
                 r
                 for r in (ledger_rows or [])

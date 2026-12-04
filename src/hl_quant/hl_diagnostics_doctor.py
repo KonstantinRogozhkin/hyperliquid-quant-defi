@@ -941,11 +941,23 @@ def build_live_reconciliation_bridge_payload(
     orphan_bps = round((orphan_pnl / eq) * 1e4, 2)
 
     te = attr.get("tracking_error_components_bps") if isinstance(attr.get("tracking_error_components_bps"), dict) else {}
+    windowed_paper_components_available = False
     if win_slice is not None:
         dmk_w = _opt_f(win_slice.get("vw_deconfounded_markout_bps") or win_slice.get("vw_markout_bps"))
         adverse_bps = round(min(0.0, dmk_w), 2) if dmk_w is not None else 0.0
-        fee_diff_bps = round((_f(win_slice.get("fees_usd")) / eq) * 1e4, 2)
-        funding_diff_bps = round((_f(win_slice.get("funding_pnl_usd")) / eq) * 1e4, 2)
+        # Only report windowed fee/funding differentials when aligned paper component bps exist;
+        # never emit raw live-only fees/funding as a diff (which fabricates offsetting residual delta).
+        paper_fee_bps_w = _opt_f(win_slice.get("paper_fees_bps"))
+        paper_fund_bps_w = _opt_f(win_slice.get("paper_funding_bps"))
+        if paper_fee_bps_w is not None and paper_fund_bps_w is not None:
+            live_fee_bps_w = (_f(win_slice.get("fees_usd")) / eq) * 1e4
+            live_fund_bps_w = (_f(win_slice.get("funding_pnl_usd")) / eq) * 1e4
+            fee_diff_bps = round(live_fee_bps_w - paper_fee_bps_w, 2)
+            funding_diff_bps = round(live_fund_bps_w - paper_fund_bps_w, 2)
+            windowed_paper_components_available = True
+        else:
+            fee_diff_bps = 0.0
+            funding_diff_bps = 0.0
     else:
         adverse_bps = _opt_f(te.get("price_slippage"))
         if adverse_bps is None:
@@ -1017,6 +1029,7 @@ def build_live_reconciliation_bridge_payload(
             "has_attribution": bool(attr),
             "has_paper_comparison": bool(pc),
             "has_testnet_risk": bool(tn_risk),
+            "windowed_paper_components_available": windowed_paper_components_available,
         },
     }
 
