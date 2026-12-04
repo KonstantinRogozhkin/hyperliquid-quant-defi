@@ -1359,6 +1359,18 @@ def main(
             expected_res_net = perp_eq * sum(float(w) for c, w in post_sl_targets.items() if c not in foreign_coin_set)
             residual_delta_usd = abs(net_res_usd - expected_res_net)
             residual_delta_pct_nav = residual_delta_usd / perp_eq * 100.0
+        two_leg_events = (
+            (result.get("two_leg_sequential") or {}).get("events")
+            if isinstance(result.get("two_leg_sequential"), dict)
+            else []
+        )
+        unconfirmed_first_leg_coins = {
+            str(c)
+            for ev in (two_leg_events or [])
+            if isinstance(ev, dict) and ev.get("first_leg_cancel_unconfirmed")
+            for c in (ev.get("first_leg_coins") or [])
+            if c
+        }
         if watchdog_only:
             wd_imbalanced = has_open_managed_pos and (
                 (eff_max_residual_delta_pct_nav > 0.0 and residual_delta_pct_nav > eff_max_residual_delta_pct_nav)
@@ -1375,7 +1387,8 @@ def main(
                 and account_addr
                 and entries_allowed
                 and (
-                    (result.get("placed_count", 0) > 0 and (has_paired_targets or eff_max_residual_delta_pct_nav > 0.0))
+                    bool(unconfirmed_first_leg_coins)
+                    or (result.get("placed_count", 0) > 0 and (has_paired_targets or eff_max_residual_delta_pct_nav > 0.0))
                     or (
                         has_open_managed_pos
                         and eff_max_residual_delta_pct_nav > 0.0
@@ -1405,6 +1418,7 @@ def main(
                     foreign_coins=foreign_coin_set,
                     initial_bbo=bbo,
                     pair_groups=sa_final_pairs if uses_stat_arb else None,
+                    cancel_unconfirmed_coins=unconfirmed_first_leg_coins or None,
                 )
             if watchdog_only and eff_audit_log is not None and leg_reconciliation and leg_reconciliation.get("actions"):
                 wd_log_path = eff_audit_log.with_name("hl_testnet_watchdog.jsonl")

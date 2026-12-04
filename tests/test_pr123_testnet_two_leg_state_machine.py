@@ -687,3 +687,273 @@ def test_pr123_codex_p1_sequential_units_revalidate_quote_freshness_and_refresh_
     assert all(ev["phase"] == "first_leg_unfilled_cancelled" for ev in events_fresh)
     a4_order = next(o for o in adapter_fresh.alo_orders if o.coin == "A4")
     assert a4_order.limit_px == pytest.approx(101.00)
+
+
+def test_pr123_codex_r2_unconfirmed_first_leg_cancel_skips_partial_second_leg_and_reconcile_retries() -> None:
+    """When partial first-leg cancel fails/remains unconfirmed, second leg is skipped and reconcile retries cancel."""
+    meta = {"BTC": _spec("BTC", 4), "WIF": _spec("WIF", 0)}
+    now_ms = 1_700_000_000_000
+    bbo = {"BTC": (99_990.0, 100_010.0, now_ms), "WIF": (1.999, 2.001, now_ms)}
+    depth = {"BTC": (500_000.0, 500_000.0), "WIF": (15_000.0, 15_000.0)}
+
+    class _StickyCancelAdapter(_StatefulSeqAdapter):
+        def __init__(self) -> None:
+            super().__init__(fill_ratio_by_coin={"WIF": 0.5, "BTC": 1.0})
+            self.cancel_attempts = 0
+
+        def cancel_all_open_orders(self, open_orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]:
+            self.cancel_attempts += 1
+            self.cancelled.extend(open_orders)
+            # First cancel fails to clear open_orders (unconfirmed!); second attempt (in reconcile) succeeds.
+            if self.cancel_attempts >= 2:
+                oids = {o.get("oid") for o in open_orders}
+                self.open_orders = [o for o in self.open_orders if o.get("oid") not in oids]
+            return [{"status": "ok", "fast": fast}]
+
+    adapter = _StickyCancelAdapter()
+    t_now = [0.0]
+    limits = ex.RiskLimits(
+        max_entry_spread_bps=25.0,
+        min_entry_top5_depth_usd=1_000.0,
+        two_leg_sequential_mode=True,
+        two_leg_first_leg_timeout_s=4.0,
+    )
+    res = ex.execute_rebalance_cycle(
+        adapter.snapshot(bbo, equity_usd=1_000.0),
+        {"BTC": 0.20, "WIF": -0.20},
+        meta,
+        bbo,
+        adapter,
+        limits=limits,
+        book_depth_usd=depth,
+        pair_groups=[{"BTC": 0.20, "WIF": -0.20}],
+        now_ms=now_ms,
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=1_000.0),
+        two_leg_poll_interval_s=2.0,
+        sleep_fn=lambda dt: t_now.__setitem__(0, t_now[0] + dt),
+        monotonic_fn=lambda: t_now[0],
+    )
+    # BTC second leg MUST NOT be submitted while WIF remainder is still resting uncancelled!
+    assert [o.coin for o in adapter.alo_orders] == ["WIF"]
+    ev = res["two_leg_sequential"]["events"][0]
+    assert ev["phase"] == "first_leg_cancel_unconfirmed_skip_second"
+    assert ev["first_leg_cancel_unconfirmed"] is True
+
+    # Reconcile retries cancelling unconfirmed WIF order even if imbalance is later 0!
+    adapter.positions_sz = {}
+    rec = ex.reconcile_unhedged_leg_imbalance(
+        adapter,
+        meta,
+        {"BTC": 0.20, "WIF": -0.20},
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=1_000.0),
+        fetch_bbo_fn=lambda cs: {c: bbo[c] for c in cs if c in bbo},
+        limits=limits,
+        leg_chase_timeout_s=0.0,
+        cancel_unconfirmed_coins={"WIF"},
+    )
+    assert rec["status"] == "hedged"
+    assert any(a["action"] == "retry_cancel_unconfirmed_first_leg" for a in rec["actions"])
+    assert adapter.open_orders == []
+
+
+def test_pr123_codex_r2_subsequent_unit_rechecks_account_risk_and_circuit_breaker(tmp_path: Path) -> None:
+    """Subsequent sequential entry units abort if free margin breaches kill-switch or circuit breaker trips."""
+    coins = ("A1", "B1", "A2", "B2")
+    meta = {c: _spec(c, 2) for c in coins}
+    now_ms = 1_700_000_000_000
+    bbo = {c: (99.99, 100.01, now_ms) for c in coins}
+    depth = {c: (10_000.0 if c.startswith("A") else 500_000.0, 10_000.0 if c.startswith("A") else 500_000.0) for c in coins}
+    pairs = [{"A1": 0.15, "B1": -0.15}, {"A2": 0.15, "B2": -0.15}]
+    targets = {c: w for pw in pairs for c, w in pw.items()}
+    limits = ex.RiskLimits(
+        max_stale_feed_sec=30.0,
+        min_free_margin_pct=20.0,
+        max_entry_spread_bps=25.0,
+        min_entry_top5_depth_usd=1_000.0,
+        two_leg_sequential_mode=True,
+        two_leg_first_leg_timeout_s=4.0,
+    )
+    adapter = _StatefulSeqAdapter(fill_ratio_by_coin={c: 0.0 for c in coins})
+    t_now = [0.0]
+
+    def _acct_degrading() -> ex.AccountSnapshot:
+        snap = adapter.snapshot(bbo, equity_usd=1_000.0)
+        # Once unit 1 finishes polling (t >= 4s), free margin collapses to 0% (< 20% limit)!
+        if t_now[0] >= 4.0:
+            return ex.AccountSnapshot(
+                equity_usd=1_000.0,
+                free_margin_usd=0.0,
+                positions_sz=snap.positions_sz,
+                position_notional_usd=snap.position_notional_usd,
+                open_orders=snap.open_orders,
+                observed_at_ms=now_ms + int(t_now[0] * 1000),
+            )
+        return snap
+
+    res = ex.execute_rebalance_cycle(
+        adapter.snapshot(bbo, equity_usd=1_000.0),
+        targets,
+        meta,
+        bbo,
+        adapter,
+        limits=limits,
+        high_water_mark_usd=1_000.0,
+        data_root=tmp_path,
+        book_depth_usd=depth,
+        pair_groups=pairs,
+        now_ms=now_ms,
+        fetch_account_fn=_acct_degrading,
+        fetch_bbo_fn=lambda cs: {c: (99.99, 100.01, now_ms + int(t_now[0] * 1000)) for c in cs},
+        fetch_book_depth_fn=lambda cs: {c: depth[c] for c in cs if c in depth},
+        two_leg_poll_interval_s=2.0,
+        sleep_fn=lambda dt: t_now.__setitem__(0, t_now[0] + dt),
+        monotonic_fn=lambda: t_now[0],
+    )
+    evs = res["two_leg_sequential"]["events"]
+    assert len(evs) == 2
+    assert evs[0]["phase"] == "first_leg_unfilled_cancelled"
+    assert evs[1]["phase"] == "skipped_account_risk_or_circuit_breaker"
+    assert any("low_free_margin" in r for r in evs[1]["reasons"])
+    assert "A2" not in [o.coin for o in adapter.alo_orders]
+
+
+def test_pr123_codex_r2_repriced_orders_reslice_to_max_child_usd() -> None:
+    """When refreshed BBO prices rise on a delayed full-fill second leg, orders re-slice <= max_child_usd."""
+    meta = {"BTC": _spec("BTC", 4), "WIF": _spec("WIF", 0)}
+    now_ms = 1_700_000_000_000
+    bbo = {"BTC": (99_995.0, 100_005.0, now_ms), "WIF": (1.999, 2.001, now_ms)}
+    depth = {"BTC": (500_000.0, 500_000.0), "WIF": (15_000.0, 15_000.0)}
+
+    class _DelayedFillAdapter(_StatefulSeqAdapter):
+        def __init__(self) -> None:
+            super().__init__(fill_ratio_by_coin={"WIF": 0.0, "BTC": 1.0})
+            self._polls = 0
+
+        def snapshot(self, bbo_m: dict[str, tuple[float, float, int]], equity_usd: float = 1_000.0) -> ex.AccountSnapshot:
+            self._polls += 1
+            # Fill WIF 100% on the 2nd poll (after 2s wait) so delayed BTC second leg triggers refresh+reprice!
+            if self._polls >= 2 and self.open_orders:
+                self.positions_sz["WIF"] = -125.0
+                self.open_orders = []
+            return super().snapshot(bbo_m, equity_usd=equity_usd)
+
+    adapter = _DelayedFillAdapter()
+    t_now = [0.0]
+    limits = ex.RiskLimits(
+        max_child_usd=250.0,
+        max_entry_spread_bps=25.0,
+        min_entry_top5_depth_usd=1_000.0,
+        two_leg_sequential_mode=True,
+        two_leg_first_leg_timeout_s=6.0,
+    )
+
+    def _higher_bbo(cs: list[str]) -> dict[str, tuple[float, float, int]]:
+        ts_c = now_ms + int(t_now[0] * 1000)
+        # BTC jumps +10% to $110,000 -> original 0.0025 BTC ($250) becomes $275 (> $250 max_child_usd!)
+        return {
+            c: (109_995.0, 110_005.0, ts_c) if c == "BTC" else (1.999, 2.001, ts_c)
+            for c in cs
+        }
+
+    res = ex.execute_rebalance_cycle(
+        ex.AccountSnapshot(1_000.0, 1_000.0, {}, [], now_ms),
+        {"BTC": 0.25, "WIF": -0.25},
+        meta,
+        bbo,
+        adapter,
+        limits=limits,
+        book_depth_usd=depth,
+        pair_groups=[{"BTC": 0.25, "WIF": -0.25}],
+        now_ms=now_ms,
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=1_000.0),
+        fetch_bbo_fn=_higher_bbo,
+        fetch_book_depth_fn=lambda cs: {c: depth[c] for c in cs if c in depth},
+        two_leg_poll_interval_s=2.0,
+        sleep_fn=lambda dt: t_now.__setitem__(0, t_now[0] + dt),
+        monotonic_fn=lambda: t_now[0],
+    )
+    assert res["status"] == "ok"
+    btc_orders = [o for o in adapter.alo_orders if o.coin == "BTC"]
+    assert len(btc_orders) >= 2
+    assert all(o.notional_usd <= 250.0 + 1e-6 for o in btc_orders)
+
+
+def test_pr123_codex_r2_partial_watchdog_ioc_leaves_passive_alo_on_residual() -> None:
+    """In watchdog mode, a 40% partial IOC unwind leaves a resting reduce-only ALO protecting the 60% residual."""
+    meta = {"BTC": _spec("BTC", 4)}
+    bbo = {"BTC": (99_995.0, 100_005.0, 1_700_000_000_000)}
+    adapter = _StatefulSeqAdapter(ioc_fill_ratio_by_coin={"BTC": 0.4}, wrap_sdk_response=True)
+    adapter.positions_sz = {"BTC": 0.005}  # +$500 naked long BTC -> 40% IOC fills $200, $300 remains!
+    res = ex.reconcile_unhedged_leg_imbalance(
+        adapter,
+        meta,
+        {},
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=1_000.0),
+        fetch_bbo_fn=lambda cs: {c: bbo[c] for c in cs if c in bbo},
+        fetch_reference_px_fn=lambda: {"BTC": 100_000.0},
+        limits=ex.RiskLimits(max_entry_spread_bps=10.0, max_exit_oracle_collar_pct=3.0),
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=25.0,
+        allow_entry_orders=False,
+        enable_beta_hedge_fallback=False,
+        force_residual_unwind=True,
+    )
+    assert res["status"] == "unwound_alo"
+    assert len(adapter.ioc_orders) == 1
+    assert len(adapter.alo_orders) == 1
+    alo_res = adapter.alo_orders[0]
+    assert alo_res.coin == "BTC"
+    assert alo_res.side == "sell"
+    assert alo_res.reduce_only is True
+    assert 280.0 <= alo_res.notional_usd <= 320.0
+
+
+def test_pr123_codex_r2_watchdog_entry_filtering_runs_before_exec10_rotation_guard() -> None:
+    """In watchdog_reduce_only mode, stripping a replacement entry defers its paired rotation close (no naked ETH)."""
+    meta = {c: _spec(c, 3) for c in ("SOL", "ETH", "BTC", "DOGE")}
+    now_ms = 1_700_000_000_000
+    bbo = {
+        "SOL": (99.99, 100.01, now_ms),
+        "ETH": (2_999.5, 3_000.5, now_ms),
+        "BTC": (99_995.0, 100_005.0, now_ms),
+        "DOGE": (0.1999, 0.2001, now_ms),
+    }
+    # Held: +$300 SOL long hedging -$300 ETH short, PLUS -$50 DOGE short that hit per-coin stop-loss (-$25 >= 1.5% of $1000).
+    # Targets rotate SOL -> BTC (+0.30 BTC, -0.30 ETH).
+    acct = ex.AccountSnapshot(
+        equity_usd=1_000.0,
+        free_margin_usd=800.0,
+        positions_sz={"SOL": 3.0, "ETH": -0.1, "DOGE": -250.0},
+        position_notional_usd={"SOL": 300.0, "ETH": -300.0, "DOGE": -50.0},
+        position_unrealized_pnl_usd={"SOL": 0.0, "ETH": 0.0, "DOGE": -25.0},
+        open_orders=[],
+        observed_at_ms=now_ms,
+    )
+    adapter = ex.DryRunAdapter()
+    limits = ex.RiskLimits(
+        max_single_coin_weight=0.35,
+        max_coin_unrealized_loss_pct_equity=1.5,
+        max_post_trade_net_delta_pct=3.0,
+        max_entry_spread_bps=25.0,
+        min_entry_top5_depth_usd=0.0,
+        min_entry_depth_order_mult=0.0,
+    )
+    res = ex.execute_rebalance_cycle(
+        acct,
+        {"BTC": 0.30, "ETH": -0.30, "DOGE": -0.05},
+        meta,
+        bbo,
+        adapter,
+        limits=limits,
+        now_ms=now_ms,
+        watchdog_reduce_only=True,
+    )
+    assert res["status"] == "ok"
+    assert "DOGE" in res["coin_stop_loss_triggered"]
+    # Zero non-reduce-only orders (BTC buy stripped), DOGE stop-loss close MUST execute,
+    # and SOL rotation close MUST be deferred/trimmed so ETH is NOT stranded -$300 naked!
+    assert all(o["reduce_only"] is True for o in adapter.placed)
+    placed_by_coin = {o["coin"]: o["notional_usd"] for o in adapter.placed}
+    assert "BTC" not in placed_by_coin
+    assert "DOGE" in placed_by_coin
+    assert placed_by_coin.get("SOL", 0.0) < 100.0
