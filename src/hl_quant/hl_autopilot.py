@@ -3613,33 +3613,55 @@ def run_autopilot_tick(
         all_keys = list(dict.fromkeys([*target_weights.keys(), *prev_targets.keys()]))
         hlp_apr_ewma = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), 0.0)
         tier0_apr_ewma = _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 0.0)
-        blended: dict[str, float] = {}
-        extra_reserve_draw = 0.0
+        base_blended: dict[str, float] = {}
+        accel_want: dict[str, float] = {}
         for k in all_keys:
             tgt_v = _f(target_weights.get(k), 0.0)
             prev_v = _f(prev_targets.get(k), 0.0)
             if tgt_v <= 0.0:
-                blended[k] = 0.0
-            elif k == "crisis_cta" and prev_v <= 1e-6:
+                base_blended[k] = 0.0
+                continue
+            base_v = alpha * tgt_v + (1.0 - alpha) * prev_v
+            base_blended[k] = base_v
+            if k == "crisis_cta" and prev_v <= 1e-6:
                 # Reactivating Crisis-CTA from a brief flat tick (prev_target == 0) must not
                 # slash an active bear-regime hedge down to alpha * target (e.g. 5% -> 1.25%).
-                blended[k] = tgt_v
-                extra_reserve_draw += tgt_v - (alpha * tgt_v + (1.0 - alpha) * prev_v)
-            else:
-                eff_alpha = (
-                    max(alpha, 0.50)
-                    if (k == "hlp_savings_reserve" and tgt_v > prev_v and hlp_apr_ewma > tier0_apr_ewma + 0.50)
-                    else alpha
-                )
-                val = eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v
-                blended[k] = val
-                if eff_alpha > alpha:
-                    extra_reserve_draw += val - (alpha * tgt_v + (1.0 - alpha) * prev_v)
-        if extra_reserve_draw > 1e-9 and "tier0_lending_reserve" in blended:
-            blended["tier0_lending_reserve"] = max(
-                cfg.min_tier0_reserve_weight,
-                blended["tier0_lending_reserve"] - extra_reserve_draw,
+                accel_want[k] = max(0.0, tgt_v - base_v)
+            elif k == "hlp_savings_reserve" and tgt_v > prev_v and hlp_apr_ewma > tier0_apr_ewma + 0.50:
+                eff_alpha = max(alpha, 0.50)
+                accel_want[k] = max(0.0, (eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v) - base_v)
+
+        blended = dict(base_blended)
+        if accel_want:
+            # Fund accelerated EWMA increases strictly from Tier-0 headroom above min_tier0_reserve_weight
+            # plus downward-moving sleeves (never pushing any sleeve past its target), keeping sum(blended)
+            # invariant so normalization never dilutes Tier-0 below its floor.
+            t0_room = (
+                max(0.0, blended["tier0_lending_reserve"] - cfg.min_tier0_reserve_weight)
+                if "tier0_lending_reserve" in blended
+                else 0.0
             )
+            down_rooms: dict[str, float] = {}
+            for dk, dv in blended.items():
+                if dk == "tier0_lending_reserve" or dk in accel_want:
+                    continue
+                tgt_d = _f(target_weights.get(dk), 0.0)
+                if dv > tgt_d + 1e-9:
+                    down_rooms[dk] = dv - tgt_d
+            tot_down_room = sum(down_rooms.values())
+            tot_want = sum(accel_want.values())
+            funded_total = min(tot_want, t0_room + tot_down_room)
+            if funded_total > 1e-9 and tot_want > 1e-9:
+                scale = funded_total / tot_want
+                for ak, aw in accel_want.items():
+                    blended[ak] = blended.get(ak, 0.0) + aw * scale
+                t0_take = min(funded_total, t0_room)
+                if t0_take > 1e-9 and "tier0_lending_reserve" in blended:
+                    blended["tier0_lending_reserve"] -= t0_take
+                rem_draw = funded_total - t0_take
+                if rem_draw > 1e-9 and tot_down_room > 1e-9:
+                    for dk, droom in down_rooms.items():
+                        blended[dk] -= rem_draw * (droom / tot_down_room)
         b_tot = sum(blended.values())
         if b_tot > 0.0:
             target_weights = _enforce_post_ewma_hard_caps(

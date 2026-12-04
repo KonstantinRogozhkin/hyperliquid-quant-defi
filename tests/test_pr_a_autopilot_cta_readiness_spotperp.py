@@ -288,9 +288,9 @@ def test_spot_perp_paid_back_negative_roe_exits_without_waiting_24h(tmp_path: Pa
                     "live_locked_roe_apr_pct": -4.0,
                     "entry_cost_usd": 2.5,
                     "cum_cost_usd": 2.5,
-                    "cum_funding_usd": 1.3,
+                    "cum_funding_usd": 8.0,
                     "cum_basis_mtm_usd": 4.3,
-                    "net_pnl_usd": 3.1,
+                    "net_pnl_usd": 9.8,
                     "hours_held": 9.0,
                     "opened_ms": t0,
                     "last_accrual_ms": t_now - 3_600_000,
@@ -346,3 +346,246 @@ def test_spot_perp_paid_back_negative_roe_exits_without_waiting_24h(tmp_path: Pa
     close_trades = [t for t in res.get("trades_this_tick") or [] if t.get("action") == "CLOSE"]
     assert len(close_trades) == 1
     assert "underwater_roe_passive_exit" in str(close_trades[0].get("reason") or "")
+
+
+def test_spot_perp_underwater_streak_resets_on_nonqualifying_tick_under_hysteresis(tmp_path: Path) -> None:
+    """Qualifying -> nonqualifying -> qualifying under two-tier hysteresis must reset streak and NOT close early."""
+    state_dir = tmp_path / "hl_spot_perp_paper"
+    t0 = 1_796_260_000_000
+    t_tick1 = t0 + int(10.0 * 3_600_000)  # qualifying tick 1 (10h held, negative ROE)
+    t_tick2 = t_tick1 + int(4.0 * 3_600_000)  # nonqualifying tick (funding=0.0 -> live ROE >= 0.0)
+    t_tick3 = t_tick2 + int(4.0 * 3_600_000)  # qualifying tick again (must restart at n=1, NOT exit on n=2!)
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 99_875.0,
+            "share_price": 0.99875,
+            "hlp_reserve_usd": 20_000.0,
+            "free_cash_usd": 4_000.0,
+            "swept_treasury_usd": 65_700.0,
+            "last_tick_ms": t_tick1 - 3_600_000,
+            "last_idle_accrual_ms": t_tick1 - 3_600_000,
+            "positions": {
+                "ZEC": {
+                    "base_symbol": "ZEC",
+                    "spot_pair": "@272",
+                    "spot_token": "UZEC",
+                    "asset_tier": "Crypto - Mid Cap",
+                    "direction": "forward",
+                    "qty": 6.5,
+                    "entry_spot_px": 770.0,
+                    "entry_perp_px": 771.0,
+                    "last_spot_px": 950.0,
+                    "last_perp_px": 950.5,
+                    "spot_notional_usd": 6175.0,
+                    "spot_collateral_usd": 6175.0,
+                    "perp_notional_usd": 6178.25,
+                    "perp_margin_usd": 4000.0,
+                    "margin_locked_usd": 4000.0,
+                    "entry_funding_apr_pct": 10.95,
+                    "live_funding_apr_pct": -6.5,
+                    "ewma_funding_apr_pct": -6.5,
+                    "ewma_24h_funding_apr_pct": -6.5,
+                    "live_locked_roe_apr_pct": -4.0,
+                    "entry_cost_usd": 2.5,
+                    "cum_cost_usd": 2.5,
+                    "cum_funding_usd": 8.0,
+                    "cum_basis_mtm_usd": 4.3,
+                    "net_pnl_usd": 9.8,
+                    "hours_held": 9.0,
+                    "opened_ms": t0,
+                    "last_accrual_ms": t_tick1 - 3_600_000,
+                    "payback_achieved": True,
+                }
+            },
+        },
+    )
+    cfg = spa.SpotPerpPaperConfig(
+        min_hold_hours_before_soft_exit=24.0,
+        exit_confirm_ticks=2,
+        enable_two_tier_exit_hysteresis=True,
+        hysteresis_min_neg_hours=72,
+        hysteresis_min_cum_bleed_bps=50.0,
+        enable_passive_underwater_roe_exit=True,
+        require_capital_adjusted_hurdle=True,
+        enable_treasury_auto_sweep=True,
+        tier0_lending_apr_pct=11.21,
+        ewma_exit_apr_pct=-20.0,
+        exit_apr_pct=-20.0,
+        hard_flip_apr_pct=-25.0,
+        emergency_flip_apr_pct=-50.0,
+    )
+
+    def _mkt(apr_pct: float) -> list[dict[str, object]]:
+        return [
+            {
+                "base_symbol": "ZEC",
+                "spot_pair": "@272",
+                "spot_token": "UZEC",
+                "quote_token": "USDC",
+                "asset_tier": "Crypto - Mid Cap",
+                "is_proxy_hedge": False,
+                "only_isolated": False,
+                "max_leverage": 10,
+                "spot_mid_px": 950.0,
+                "spot_day_vol_usd": 2_000_000.0,
+                "perp_mark_px": 950.5,
+                "perp_oracle_px": 950.5,
+                "funding_rate_h": apr_pct / 100.0 / 8760.0,
+                "perp_day_vol_usd": 20_000_000.0,
+                "perp_oi_usd": 50_000_000.0,
+            }
+        ]
+
+    book = lambda _k: ([(949.9, 100.0)], [(950.1, 100.0)])  # noqa: E731
+    # Tick 1 (qualifying): streak -> 1
+    r1 = spa.run_spot_perp_paper_tick(
+        None, state_dir=state_dir, cfg=cfg, now_ms=t_tick1, markets=_mkt(-6.5), book_fetcher=book, hlp_summary=(12.0, 150_000_000.0), exit_only=True
+    )
+    assert "ZEC" in r1["state"]["positions"]
+    assert r1["state"]["positions"]["ZEC"]["underwater_roe_streak"]["n"] == 1
+
+    # Tick 2 (nonqualifying inside two-tier branch live_dir_apr <= 0.0):
+    # 24h EWMA is positive (+5% => locked ROE > 0), while spot dips to -0.5% (enters two-tier branch <= 0.0).
+    st_after_r1 = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    st_after_r1.setdefault("ewma_24h_apr_by_symbol", {})["ZEC"] = {"val": 5.0, "ts_ms": t_tick1, "samples": 10}
+    _write_json(state_dir / "state.json", st_after_r1)
+    r2 = spa.run_spot_perp_paper_tick(
+        None, state_dir=state_dir, cfg=cfg, now_ms=t_tick2, markets=_mkt(-0.5), book_fetcher=book, hlp_summary=(12.0, 150_000_000.0), exit_only=True
+    )
+    assert "ZEC" in r2["state"]["positions"]
+    assert r2["state"]["positions"]["ZEC"].get("underwater_roe_streak") is None
+
+    # Tick 3 (qualifying again): 24h EWMA turns negative again -> streak must restart at 1 (NOT exit on confirm=2!)
+    st_after_r2 = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    st_after_r2.setdefault("ewma_24h_apr_by_symbol", {})["ZEC"] = {"val": -6.5, "ts_ms": t_tick2, "samples": 10}
+    _write_json(state_dir / "state.json", st_after_r2)
+    r3 = spa.run_spot_perp_paper_tick(
+        None, state_dir=state_dir, cfg=cfg, now_ms=t_tick3, markets=_mkt(-6.5), book_fetcher=book, hlp_summary=(12.0, 150_000_000.0), exit_only=True
+    )
+    assert "ZEC" in r3["state"]["positions"]
+    assert r3["state"]["positions"]["ZEC"]["underwater_roe_streak"]["n"] == 1
+
+
+def test_mm_readiness_preserves_maker_rebate_sign(tmp_path: Path) -> None:
+    """Positive cum_maker_fees_usd (VIP maker rebates) with negative net_pnl_usd must yield 0 payback, never inflated gross."""
+    data_root = tmp_path / "paper"
+    _write_json(
+        data_root / "hl_mm_paper_queue" / "summary.json",
+        {
+            "equity_usd": 49_999.0,
+            "summaries": {
+                "xyz:NET": {
+                    "net_pnl_usd": -1.0,
+                    "cum_maker_fees_usd": 2.0,  # +$2 rebate income => pre-fee trading PnL = -$3
+                    "inventory_usd": 50.0,
+                    "fills_count": 20,
+                },
+            },
+        },
+    )
+    rd, _cap = ar.compute_strategy_readiness_and_capacity(
+        data_root,
+        {
+            "id": "mm_paper_queue",
+            "equity_usd": 49_999.0,
+            "share_price_net": 0.99998,
+            "days_tracked": 5,
+            "max_dd_net_pct": 0.05,
+            "net_returns": {"all_time": -0.01},
+        },
+    )
+    assert rd["axes_explain"]["payback"]["formula"] == "mm_gross_pnl_over_fees"
+    assert rd["axes"]["payback"] == 0.0
+    assert rd["axes_explain"]["payback"]["raw_value"] == 0.0
+
+
+def test_autopilot_ewma_acceleration_never_dilutes_tier0_floor(tmp_path: Path) -> None:
+    """When Tier-0 is already at min_tier0_reserve_weight, HLP fast-ramp acceleration must not dilute Tier-0 below floor."""
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    t0 = 1_796_300_000_000
+    t_now = t0 + 4 * 3_600_000
+    _write_json(
+        data_root / "hl_hyperevm_defi" / "snapshot.json",
+        {"tier0_usdc_lending_apr_pct": 10.0, "observed_at_ms": t_now},
+    )
+    _write_json(
+        data_root / "hl_spot_perp_paper" / "latest_scan.json",
+        {"hlp_apr_pct": 12.0, "observed_at_ms": t_now},
+    )
+    _write_json(
+        data_root / "hl_spot_perp_paper" / "state.json",
+        {
+            "equity_usd": 100_500.0,
+            "starting_capital_usd": 100_000.0,
+            "margin_locked_usd": 80_000.0,
+            "positions": {"BTC": {"notional_usd": 50_000.0, "spot_notional_usd": 50_000.0, "perp_margin_usd": 30_000.0, "live_funding_apr_pct": 25.0}},
+            "last_tick_ms": t_now,
+        },
+    )
+    _write_json(
+        data_root / "hl_cross_dex_paper" / "state.json",
+        {
+            "equity_usd": 50_500.0,
+            "starting_capital_usd": 50_000.0,
+            "margin_locked_usd": 40_000.0,
+            "positions": {"ETH": {"notional_usd": 20_000.0, "margin_locked_usd": 20_000.0, "live_spread_apr_pct": 30.0}},
+            "last_tick_ms": t_now,
+        },
+    )
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 250_000.0,
+            "gross_equity_usd": 250_000.0,
+            "net_equity_usd": 250_000.0,
+            "gross_share_price": 1.0,
+            "net_share_price": 1.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0 - 30 * 3_600_000,
+            "last_target_weights": {
+                "tier0_lending_reserve": 0.10,
+                "hlp_savings_reserve": 0.10,
+                "spot_perp_paper": 0.40,
+                "cross_dex_paper": 0.40,
+                "crisis_cta": 0.0,
+            },
+            "sleeve_allocations_usd": {
+                "tier0_lending_reserve": 25_000.0,
+                "hlp_savings_reserve": 25_000.0,
+                "spot_perp_paper": 100_000.0,
+                "cross_dex_paper": 100_000.0,
+                "crisis_cta": 0.0,
+            },
+            "last_sleeve_equities": {
+                "spot_perp_paper": 100_500.0,
+                "cross_dex_paper": 50_500.0,
+            },
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        target_weight_ewma_alpha=0.25,
+        min_tier0_reserve_weight=0.10,
+        target_reserve_weight=0.30,
+        target_hlp_reserve_weight=0.20,
+        max_hlp_reserve_weight=0.20,
+        unhedged_hlp_reserve_cap=0.20,
+        enforce_readiness_caps=False,
+        enable_idle_sleeve_hlp_sweep=False,
+        enable_idle_sleeve_lending_sweep=False,
+        max_directional_weight=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        None,
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        daily_closes={},
+        now_ms=t_now,
+    )
+    tw = res["state"]["target_weights"]
+    assert tw["tier0_lending_reserve"] >= 0.10 - 1e-6, f"Tier-0 diluted below 10% floor: {tw}"
+    assert abs(sum(tw.values()) - 1.0) <= 1e-4

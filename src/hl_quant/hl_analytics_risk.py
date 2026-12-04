@@ -2752,16 +2752,32 @@ def compute_strategy_readiness_and_capacity(
         )
         mm_sums = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
         if mm_sums:
-            mm_fees = sum(abs(_f(v.get("cum_maker_fees_usd"))) for v in mm_sums.values() if isinstance(v, dict))
+            signed_fees = sum(_f(v.get("cum_maker_fees_usd")) for v in mm_sums.values() if isinstance(v, dict))
+            mm_paid_fees = sum(max(0.0, -_f(v.get("cum_maker_fees_usd"))) for v in mm_sums.values() if isinstance(v, dict))
+            mm_rebates = sum(max(0.0, _f(v.get("cum_maker_fees_usd"))) for v in mm_sums.values() if isinstance(v, dict))
             mm_net = sum(_f(v.get("net_pnl_usd")) for v in mm_sums.values() if isinstance(v, dict))
-            mm_gross = mm_net + mm_fees
-            if mm_fees > 0.0:
-                ratio = mm_gross / mm_fees
-                gross_over_cost_ratio = round(max(0.0, mm_gross) / mm_fees, 2)
+            # cum_maker_fees_usd is negative for paid maker fees and positive for VIP maker rebates.
+            mm_gross = mm_net - signed_fees
+            if mm_paid_fees > 0.0:
+                ratio = mm_gross / mm_paid_fees
+                gross_over_cost_ratio = round(max(0.0, mm_gross) / mm_paid_fees, 2)
                 payback_raw_value = round(ratio, 2)
                 payback_score = _linear_score(ratio, 0.25, 1.5)
                 if cost_yield_ratio is None:
-                    cost_yield_ratio = mm_fees / mm_gross if mm_gross > 0.0 else 2.0
+                    cost_yield_ratio = mm_paid_fees / mm_gross if mm_gross > 0.0 else 2.0
+            elif mm_rebates > 0.0:
+                if mm_net > 0.0:
+                    gross_over_cost_ratio = round(mm_net / mm_rebates, 2)
+                    payback_raw_value = round(mm_gross / mm_rebates, 2)
+                    payback_score = 100.0 if mm_gross >= 0.0 else _linear_score(mm_net / mm_rebates, 0.0, 1.0)
+                    if cost_yield_ratio is None:
+                        cost_yield_ratio = 0.0
+                else:
+                    gross_over_cost_ratio = 0.0
+                    payback_raw_value = 0.0
+                    payback_score = 0.0
+                    if cost_yield_ratio is None:
+                        cost_yield_ratio = 2.0
             elif mm_net >= 0.0:
                 payback_score = 75.0
                 payback_is_fallback = True

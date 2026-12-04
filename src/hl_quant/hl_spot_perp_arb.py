@@ -2961,6 +2961,8 @@ def run_spot_perp_paper_tick(
                             )
                             if streak_count(pos["underwater_roe_streak"]) >= cfg.exit_confirm_ticks:
                                 exit_reason = f"underwater_roe_passive_exit({live_roe_exit:+.2f}%<Tier0 {tier0_apr_eff:+.2f}%)"
+                        else:
+                            pos.pop("underwater_roe_streak", None)
                     elif opp.is_proxy_hedge and abs(opp.mark_basis_bps) > cfg.max_proxy_basis_bps * 1.5:
                         exit_reason = f"proxy_basis_break({opp.mark_basis_bps:+.1f}bps)"
                     else:
