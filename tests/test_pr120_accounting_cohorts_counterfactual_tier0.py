@@ -343,7 +343,7 @@ def test_counterfactual_penalizes_real_l2_slip_and_adverse_basis(tmp_path: Path)
     _write_json(tmp_path / "hl_cex_dex_paper" / "state.json", cx_state)
     # Seed rate_observations with 100% APR over 24h -> gross = 27.4 bps.
     # Flat 12 bps would falsely call it +15.4 bps "true_missed_alpha";
-    # real cost = 12 + 25 + 15 = 52 bps -> -24.6 bps "saved_from_funding_mirage"!
+    # non-overlapping cost = 12 + max(25, 15) = 37 bps -> -9.6 bps "saved_from_funding_mirage" (no double-counting!).
     _write_json(
         tmp_path / "hl_counterfactual" / "rate_observations.json",
         {
@@ -357,7 +357,7 @@ def test_counterfactual_penalizes_real_l2_slip_and_adverse_basis(tmp_path: Path)
     )
     res = evaluate_counterfactuals(tmp_path, now_ms=now_ms)
     scored = next(iter(res["rejected_gates"].values()))
-    assert scored["modeled_rt_cost_bps"] == 52.0
+    assert scored["modeled_rt_cost_bps"] == 37.0
     assert scored["shadow_net_pnl_24h_bps"] < 0.0
     assert scored["verdict"] == "saved_from_funding_mirage"
     assert scored["samples_24h"] == 2

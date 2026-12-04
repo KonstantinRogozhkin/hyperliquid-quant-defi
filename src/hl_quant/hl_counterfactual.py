@@ -668,13 +668,11 @@ def evaluate_counterfactuals(
         base_rt_cost_bps = _DEFAULT_SHADOW_RT_COST_BPS.get(sid, 10.0)
         entry_l2_slip = _opt_f(pev.get("l2_slip_bps"))
         entry_exec_basis = _opt_f(pev.get("exec_basis_bps"))
-        # Account for observed L2 slippage and adverse entry basis when captured on rejection
-        rt_cost_bps = round(
-            base_rt_cost_bps
-            + (max(0.0, entry_l2_slip) if entry_l2_slip is not None else 0.0)
-            + (max(0.0, -entry_exec_basis) if entry_exec_basis is not None else 0.0),
-            2,
-        )
+        # exec_basis from VWAP L2 simulation already embeds entry l2_slip_bps; use max(l2_slip, -exec_basis)
+        # so adverse mid-price basis beyond slippage is captured without double-counting entry slippage.
+        slip_pen = max(0.0, entry_l2_slip) if entry_l2_slip is not None else 0.0
+        adverse_basis_pen = max(0.0, -entry_exec_basis) if entry_exec_basis is not None else 0.0
+        rt_cost_bps = round(base_rt_cost_bps + max(slip_pen, adverse_basis_pen), 2)
         ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven, dir_tag=dir_tag)
 
         # Intermediate 6h shadow check
