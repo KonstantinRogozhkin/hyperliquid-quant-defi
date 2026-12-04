@@ -2457,9 +2457,9 @@ def _compute_lookthrough_metrics(
                 return max(swept_reserve_apr, shrunk_apr) if shrunk_apr >= tier0_apr else shrunk_apr
             return swept_reserve_apr
 
-        explicit_apr = _f(s_doc.get("blended_portfolio_apr_pct"), 0.0)
-        if explicit_apr != 0.0:
-            return explicit_apr
+        explicit_apr_opt = _opt_f(s_doc.get("blended_portfolio_apr_pct"))
+        if explicit_apr_opt is not None:
+            return explicit_apr_opt
         active_carry_apr = 0.0
         if isinstance(s_doc.get("positions"), dict) and s_doc["positions"]:
             active_carry_apr = sum(
