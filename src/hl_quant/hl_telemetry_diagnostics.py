@@ -842,6 +842,8 @@ def _extract_strategy_trades(
                         "has_funding": 0.0,
                         "exit_cost": 0.0,
                         "rt_cost": 0.0,
+                        "exit_fee": 0.0,
+                        "has_fee": 0.0,
                         "exit_slip": 0.0,
                         "has_slip": 0.0,
                         "notional": 0.0,
@@ -857,7 +859,11 @@ def _extract_strategy_trades(
                 p_exit_c = abs(_f(rec.get("cost_usd")))
                 p_acc["exit_cost"] += p_exit_c
                 p_acc["rt_cost"] += _f(rec.get("round_trip_cost_usd"), p_exit_c)
-                p_slip = _opt_f(rec.get("exit_slippage_usd") or rec.get("slippage_usd"))
+                p_fee = _first_opt_f(rec.get("exit_fee_usd"), rec.get("fee_usd"))
+                if p_fee is not None:
+                    p_acc["exit_fee"] += abs(p_fee)
+                    p_acc["has_fee"] = 1.0
+                p_slip = _first_opt_f(rec.get("exit_slippage_usd"), rec.get("slippage_usd"))
                 if p_slip is not None:
                     p_acc["exit_slip"] += abs(p_slip)
                     p_acc["has_slip"] = 1.0
@@ -930,14 +936,18 @@ def _extract_strategy_trades(
 
             entry_fee = _opt_f(prev_open.get("entry_fee_usd"))
             entry_slip = _opt_f(prev_open.get("entry_slippage_usd"))
-            exit_fee = _opt_f(rec.get("exit_fee_usd") or rec.get("fee_usd"))
-            exit_slip = _opt_f(rec.get("exit_slippage_usd") or rec.get("slippage_usd"))
+            exit_fee = _first_opt_f(rec.get("exit_fee_usd"), rec.get("fee_usd"))
+            exit_slip = _first_opt_f(rec.get("exit_slippage_usd"), rec.get("slippage_usd"))
+            if partial_acc and partial_acc.get("has_slip", 0.0) > 0.0:
+                exit_slip = round(_f(exit_slip) + _f(partial_acc.get("exit_slip")), 4)
+            if partial_acc and partial_acc.get("has_fee", 0.0) > 0.0 and exit_fee is not None:
+                exit_fee = round(exit_fee + _f(partial_acc.get("exit_fee")), 4)
             if entry_fee is None:
-                entry_fee = round(entry_cost_usd - _f(entry_slip), 4) if entry_slip is not None else round(entry_cost_usd, 4)
+                entry_fee = round(max(0.0, entry_cost_usd - _f(entry_slip)), 4) if entry_slip is not None else round(entry_cost_usd, 4)
             if entry_slip is None:
                 entry_slip = round(max(0.0, entry_cost_usd - entry_fee), 4)
             if exit_fee is None:
-                exit_fee = round(exit_cost_usd - _f(exit_slip), 4) if exit_slip is not None else round(exit_cost_usd, 4)
+                exit_fee = round(max(0.0, exit_cost_usd - _f(exit_slip)), 4) if exit_slip is not None else round(exit_cost_usd, 4)
             if exit_slip is None:
                 exit_slip = round(max(0.0, exit_cost_usd - exit_fee), 4)
 

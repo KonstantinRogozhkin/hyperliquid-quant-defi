@@ -98,8 +98,8 @@ def test_stat_arb_legacy_attribution_partial_close_and_prometheus_funding(tmp_pa
             {"ts_ms": t_open, "action": "OPEN", "pair": "AAVE/UNI", "notional_usd": 10_000.0, "cost_usd": 4.0},
             {"ts_ms": t_close, "action": "CLOSE", "pair": "AAVE/UNI", "notional_usd": 10_000.0, "cost_usd": 4.0, "round_trip_cost_usd": 8.0, "final_net_pnl_usd": 100.0, "hours_held": 2.0},
             {"ts_ms": t_open + 10_000, "action": "OPEN", "pair": "ARB/OP", "notional_usd": 10_000.0, "cost_usd": 4.0},
-            {"ts_ms": t_partial, "action": "PARTIAL_CLOSE", "pair": "ARB/OP", "notional_usd": 5_000.0, "cost_usd": 2.0, "round_trip_cost_usd": 4.0, "funding_pnl_usd": -1.0, "final_net_pnl_usd": 45.0, "hours_held": 1.0},
-            {"ts_ms": t_close + 10_000, "action": "CLOSE", "pair": "ARB/OP", "notional_usd": 5_000.0, "cost_usd": 2.0, "round_trip_cost_usd": 4.0, "funding_pnl_usd": -1.5, "final_net_pnl_usd": 55.0, "hours_held": 2.0},
+            {"ts_ms": t_partial, "action": "PARTIAL_CLOSE", "pair": "ARB/OP", "notional_usd": 5_000.0, "cost_usd": 2.0, "slippage_usd": 0.6, "round_trip_cost_usd": 4.0, "funding_pnl_usd": -1.0, "final_net_pnl_usd": 45.0, "hours_held": 1.0},
+            {"ts_ms": t_close + 10_000, "action": "CLOSE", "pair": "ARB/OP", "notional_usd": 5_000.0, "cost_usd": 2.0, "slippage_usd": 0.4, "round_trip_cost_usd": 4.0, "funding_pnl_usd": -1.5, "final_net_pnl_usd": 55.0, "hours_held": 2.0},
         ]
     )
     df.to_parquet(tmp_path / "hl_stat_arb_paper" / "trades.parquet", index=False)
@@ -112,12 +112,14 @@ def test_stat_arb_legacy_attribution_partial_close_and_prometheus_funding(tmp_pa
     assert leg["funding_pnl_usd"] == 0.0
     assert leg["basis_pnl_usd"] == 108.0
 
-    # PARTIAL_CLOSE folded into final CLOSE
+    # PARTIAL_CLOSE folded into final CLOSE (including partial slippage breakdown)
     part = by_pair_status[("ARB/OP", "closed")]
     assert part["net_pnl_usd"] == 100.0
     assert part["funding_pnl_usd"] == -2.5
     assert part["round_trip_cost_usd"] == 8.0
     assert part["basis_pnl_usd"] == 110.5
+    assert part["costs_breakdown_usd"]["exit_slippage"] == 1.0
+    assert part["costs_breakdown_usd"]["exit_fee"] == 3.0
 
     # Open position separates basis vs funding properly
     op = by_pair_status[("ETH/SOL", "open")]
