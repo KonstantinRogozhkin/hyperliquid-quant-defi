@@ -154,6 +154,21 @@ class RiskLimits:
     use_kappa_alo_offset: bool = False
     # Max active non-zero target coins (0 = unlimited for legacy tests).
     max_active_coins: int = 0
+    # Enforce 100% paper/live universe parity when paper_universe is supplied.
+    enforce_paper_universe_parity: bool = False
+
+    @classmethod
+    def strict_testnet_alo(cls, **overrides: Any) -> "RiskLimits":
+        """Lever 9B preset: |mid - oracle| < 15 bps, >= $5k L2 depth, 100% paper/live universe parity."""
+        defaults: dict[str, Any] = {
+            "max_entry_oracle_dev_pct": 0.15,
+            "max_entry_spread_bps": DEFAULT_TESTNET_MAX_ENTRY_SPREAD_BPS,
+            "min_entry_top5_depth_usd": DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD,
+            "min_entry_depth_order_mult": 5.0,
+            "enforce_paper_universe_parity": True,
+        }
+        defaults.update(overrides)
+        return cls(**defaults)
 
     def coin_weight_cap(self, coin: str) -> float:
         base_cap = float(self.max_single_coin_weight)
@@ -860,6 +875,41 @@ def _coin_liquidity_rank(
     except (TypeError, ValueError):
         oi = 0.0
     return (vol if math.isfinite(vol) and vol > 0.0 else 0.0), (oi if math.isfinite(oi) and oi > 0.0 else 0.0)
+
+
+def enforce_paper_live_universe_parity(
+    target_weights: dict[str, float],
+    paper_universe: Iterable[str] | None,
+    *,
+    pair_groups: Sequence[dict[str, float]] | None = None,
+    foreign_coins: set[str] | None = None,
+) -> tuple[dict[str, float], list[str]]:
+    """Zero out target weights for coins absent from ``paper_universe`` (and their pair legs)."""
+    if paper_universe is None:
+        return dict(target_weights), []
+    paper_set = {str(c).strip() for c in paper_universe if str(c).strip()}
+    paper_upper = {c.upper() for c in paper_set}
+    foreign = set(foreign_coins or ())
+    out = dict(target_weights)
+    mismatch: list[str] = []
+    for coin, w in list(out.items()):
+        if coin in foreign:
+            continue
+        if abs(float(w or 0.0)) <= 1e-9:
+            continue
+        if coin not in paper_set and str(coin).strip().upper() not in paper_upper:
+            mismatch.append(coin)
+            out[coin] = 0.0
+    if pair_groups and mismatch:
+        mismatch_set = set(mismatch)
+        for pw in pair_groups:
+            if not isinstance(pw, dict):
+                continue
+            if any(c in mismatch_set for c in pw):
+                for c in pw:
+                    if c not in foreign and c in out:
+                        out[c] = 0.0
+    return out, sorted(set(mismatch))
 
 
 def cap_targets_to_top_liquid_coins(
@@ -1869,6 +1919,8 @@ class DryRunAdapter:
         return rec
 
     def place_bulk_alo_orders(self, orders: list[PlannedOrder]) -> list[dict[str, Any]]:
+        if any(str(o.tif) != "Alo" for o in orders):
+            raise ValueError("place_bulk_alo_orders requires a pure ALO batch (mixing GTC/IOC forfeits HyperCore mempool priority)")
         return [self.place_alo_order(o) for o in orders]
 
     def modify_bulk_alo_orders(self, modifications: list[tuple[int, PlannedOrder]]) -> list[dict[str, Any]]:
@@ -2879,6 +2931,7 @@ def execute_rebalance_cycle(
     asset_ctxs: dict[str, Any] | None = None,
     stop_loss_cooldowns_path: Path | None = None,
     pair_groups: Sequence[dict[str, float]] | None = None,
+    paper_universe: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -2931,7 +2984,12 @@ def execute_rebalance_cycle(
         stop_loss_cooldowns_path=eff_sl_cd_path,
         foreign_coins=foreign,
     )
-    eff_target_weights = dict(target_weights)
+    eff_target_weights, universe_mismatch_coins = enforce_paper_live_universe_parity(
+        dict(target_weights),
+        paper_universe,
+        pair_groups=pair_groups,
+        foreign_coins=foreign,
+    )
     for c_sl in coin_stop_loss_triggered:
         eff_target_weights[c_sl] = 0.0
 
@@ -3086,6 +3144,21 @@ def execute_rebalance_cycle(
     }
     extra_entry_blocked |= {c for c in eff_target_weights if c.upper() in extra_upper}
     extra_entry_blocked |= {c for c in account.positions_sz if c.upper() in extra_upper}
+    if pair_groups:
+        pre_leg_blocked = oracle_blocked | thin_blocked | toxic_blocked | allowlist_blocked
+        healthy_pair_coins: set[str] = set()
+        blocked_pair_coins: set[str] = set()
+        for pw in pair_groups:
+            if not isinstance(pw, dict):
+                continue
+            pw_coins = [c for c in pw if c not in foreign]
+            if any(c in (pre_leg_blocked | extra_entry_blocked) for c in pw_coins):
+                if any(c in pre_leg_blocked for c in pw_coins):
+                    blocked_pair_coins.update(pw_coins)
+            else:
+                healthy_pair_coins.update(pw_coins)
+        for c in blocked_pair_coins - healthy_pair_coins:
+            extra_entry_blocked.add(c)
     entry_blocked = cancel_failed | oracle_blocked | thin_blocked | toxic_blocked | allowlist_blocked | extra_entry_blocked
 
     rejection_reasons: dict[str, list[str]] = {c: list(rs) for c, rs in sorted(l2_liquidity_rejections.items())}
@@ -3268,6 +3341,8 @@ def execute_rebalance_cycle(
             "cancel_failed_coins": sorted(cancel_failed),
             "oracle_band_blocked_coins": sorted(oracle_blocked),
             "thin_book_blocked_coins": sorted(thin_blocked),
+            "universe_mismatch_coins": universe_mismatch_coins,
+            "universe_parity_ok": len(universe_mismatch_coins) == 0,
             "l2_liquidity_rejections": l2_liquidity_rejections,
             "allowlist_blocked_coins": sorted(allowlist_blocked),
             "rejection_reasons": rejection_reasons,
@@ -3657,6 +3732,8 @@ def execute_rebalance_cycle(
             "cancel_failed_coins": sorted(cancel_failed),
             "oracle_band_blocked_coins": sorted(oracle_blocked),
             "thin_book_blocked_coins": sorted(thin_blocked),
+            "universe_mismatch_coins": universe_mismatch_coins,
+            "universe_parity_ok": len(universe_mismatch_coins) == 0,
             "l2_liquidity_rejections": l2_liquidity_rejections,
             "allowlist_blocked_coins": sorted(allowlist_blocked),
             "rejection_reasons": rejection_reasons,
@@ -4103,6 +4180,7 @@ def reconcile_unhedged_leg_imbalance(
     fetch_account_fn: Callable[[], AccountSnapshot],
     fetch_bbo_fn: Callable[[list[str]], dict[str, tuple[float, float, int]]],
     fetch_reference_px_fn: Callable[[], dict[str, float]] | None = None,
+    fetch_book_depth_fn: Callable[[list[str]], dict[str, BookDepthUSD]] | None = None,
     limits: RiskLimits | None = None,
     leg_chase_timeout_s: float = 30.0,
     max_unhedged_leg_usd: float = 25.0,
@@ -4191,6 +4269,7 @@ def reconcile_unhedged_leg_imbalance(
     )
     bbo_snap = fetch_bbo_fn(bbo_coins)
     ref_px = fetch_reference_px_fn() if fetch_reference_px_fn is not None else {}
+    depth_snap = fetch_book_depth_fn(bbo_coins) if fetch_book_depth_fn is not None else None
     imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
     if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
         return {"status": "hedged", "imbalance_usd": round(imbalance_usd, 2), "actions": []}
@@ -4223,6 +4302,13 @@ def reconcile_unhedged_leg_imbalance(
         r_px = float(ref_px.get(c, 0.0) or 0.0)
         if eff_limits.max_entry_oracle_dev_pct > 0.0 and r_px > 0.0:
             if abs(mid - r_px) / r_px * 100.0 > eff_limits.max_entry_oracle_dev_pct:
+                continue
+        if depth_snap is not None and (eff_limits.min_entry_top5_depth_usd > 0.0 or eff_limits.min_entry_depth_order_mult > 0.0):
+            if c not in depth_snap:
+                continue
+            bid_d, ask_d = depth_snap[c]
+            req_d = max(float(eff_limits.min_entry_top5_depth_usd), chase_usd * max(0.0, float(eff_limits.min_entry_depth_order_mult)))
+            if not (math.isfinite(bid_d) and math.isfinite(ask_d)) or bid_d < req_d or ask_d < req_d:
                 continue
         side = "buy" if delta_sz > 0 else "sell"
         spec = meta[c]

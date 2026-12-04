@@ -113,7 +113,7 @@ class CexDexPaperConfig:
     slot_notional_usd: float = 8_000.0  # per leg -> $16k gross per pair
     per_leg_leverage: float = 2.0  # $4k/leg = $8k margin locked per $8k/leg pair
     max_single_cex_venue_share: float = 0.25  # Velox-style <= 25% equity on any single CEX
-    min_cash_buffer_share: float = 0.10
+    min_cash_buffer_share: float = 0.10  # 0.0075 in prod via scheduler/CLI
     min_day_vol_usd: float = 2_000_000.0
     entry_apr_pct: float = 22.0
     exit_apr_pct: float = -5.0
@@ -143,6 +143,7 @@ class CexDexPaperConfig:
     use_maker_fees: bool = False
     use_hl_maker_fee: bool = True  # Passive ALO maker leg on HL + CEX hedge
     use_passive_alo: bool = True  # F11: route entry & normal exit through Post-Only Maker (ALO)
+    entry_mode: str = "maker_alo"  # "maker_alo" (post-only 2-4 bps RT) | "taker"
     passive_urgency: float = 0.6
     passive_horizon_sec: float = 30.0
     hl_taker_fee_bps: float = 4.5
@@ -169,7 +170,7 @@ class CexDexPaperConfig:
     premium_contradiction_bps: float = 25.0
     enforce_cex_settlement_clock: bool = False
     min_other_oi_usd: float = 0.0  # Optional OI floor on CEX leg (CLI sets 2_000_000.0)
-    enable_adaptive_clip_sizing: bool = False  # Step down L2 clip (0.75/0.50/0.25x) if full slot exceeds slip cap
+    enable_adaptive_clip_sizing: bool = True  # Step down L2 clip ($1.5k-$2.5k child clips) if full slot exceeds slip cap
     min_adaptive_clip_usd: float = 2_000.0
     idle_cash_lending_apr_pct: float | None = None  # None auto-resolves live Tier-0 APR via resolve_live_reserve_benchmark_apr
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
@@ -187,7 +188,7 @@ class CexDexPaperConfig:
     min_roe_excess_over_reserve_apr_pct: float = 0.0
     reserve_benchmark_apr_pct: float = 0.0
     roe_hurdle_amort_days: float = 14.0
-    child_clip_usd: float = 0.0
+    child_clip_usd: float = 0.0  # Optional hard cap on entry clip; adaptive slicing uses $1.5k-$2.5k when L2 slip > cap
     enable_maker_first_legging: bool = False  # Live CLI sets True: passive ALO first leg on HL + CEX market hedge
     enable_concave_child_slicing: bool = False  # Plan N concave-impact child slices spaced by 2*tau_replenish (<=180s)
     concave_impact_eta: float = 0.55
@@ -202,6 +203,10 @@ class CexDexPaperConfig:
     persistent_8h_squeeze_min_streak: int = 4
     persistent_8h_squeeze_min_apr_pct: float = 100.0
     persistent_8h_squeeze_slot_scale: float = 0.50
+    allow_calendar_normalized_squeeze: bool = False  # Lever 5: permit post-CEX-settlement aligned 4h/8h squeezes with net positive carry & $2k clip
+    squeeze_mismatch_clip_usd: float = 2_000.0
+    squeeze_post_cex_align_hours: float = 2.0
+    squeeze_basis_stop_guard_bps: float = -15.0
     max_high_slip_payback_hours: float = 12.0  # Stricter payback cap (h) when cand_slip > 16.0 bps
     enable_underwater_roe_exit: bool = False  # CLI sets True: unwind positions held >=12h whose locked ROE trails Tier-0 by >=3% and 14d shortfall > 1.5x exit cost
     underwater_roe_exit_min_hold_hours: float = 12.0
@@ -210,14 +215,20 @@ class CexDexPaperConfig:
 
     @property
     def use_alo_maker_active(self) -> bool:
+        if str(self.entry_mode).lower() == "taker":
+            return False
         return bool(self.use_passive_alo and (self.use_hl_maker_fee or self.use_maker_fees))
 
     @property
     def hl_alo_active(self) -> bool:
+        if str(self.entry_mode).lower() == "taker":
+            return False
         return bool(self.use_passive_alo and self.use_hl_maker_fee)
 
     @property
     def cex_alo_active(self) -> bool:
+        if str(self.entry_mode).lower() == "taker":
+            return False
         return bool(self.use_passive_alo and self.use_maker_fees)
 
     @property
@@ -1078,6 +1089,12 @@ def run_cex_dex_paper_tick(
                             exit_reason = "missing_market"
                 else:
                     live_apr = _f(pos.get("live_spread_apr_pct"))
+                    raw_bsg = pos.get("basis_stop_guard_bps")
+                    if raw_bsg is not None and cq.mark_px > 0.0:
+                        hl_sign_pos = _f(pos.get("hl_sign"), -1.0)
+                        live_mtm_basis_bps = hl_sign_pos * (hl_q.mark_px - cq.mark_px) / cq.mark_px * 1e4
+                        if live_mtm_basis_bps <= _f(raw_bsg):
+                            exit_reason = "basis_stop_guard"
                     pos_ewma = _f(pos.get("ewma_spread_apr_pct"), live_apr)
                     hours_held = _f(pos.get("hours_held"))
                     leg_ntl_chk = 0.5 * (_f(pos.get("hl_notional_usd")) + _f(pos.get("cex_notional_usd")))
@@ -1419,6 +1436,7 @@ def run_cex_dex_paper_tick(
                     and (oth_oi_usd <= 0.0 or oth_oi_usd >= cfg.fast_track_min_oi_usd)
                 )
                 persistent_8h_squeeze_used = False
+                calendar_squeeze_used = False
                 if cfg.require_funding_interval_match_on_squeeze:
                     hl_apr_v = _f(r.get("hl_apr_pct"), _f(r.get("hl_funding_apr_pct")))
                     cex_apr_v = _f(r.get("cex_apr_pct"), _f(r.get("cex_funding_apr_pct")))
@@ -1446,9 +1464,32 @@ def run_cex_dex_paper_tick(
                                 and pre_mark_basis >= 5.0
                                 and hrs_to_cex_sq <= 2.5
                             )
+                            # Lever 5: Calendar-normalized tolerance (compare accumulated 4h/8h HL funding vs
+                            # projected CEX settlement, require post-CEX-settlement alignment, $2k clip, basis stop guard).
+                            hl_window_bps = (hl_apr_v / (cds.HOURS_PER_YEAR * 100.0) * 1e4) * cex_interval_h
+                            cex_window_bps = (cex_apr_v / (cds.HOURS_PER_YEAR * 100.0) * 1e4) * cex_interval_h
+                            net_window_bps = (hl_window_bps - cex_window_bps) if cand_short_hl else (cex_window_bps - hl_window_bps)
+                            elapsed_since_cex_sq = (
+                                (cex_interval_h - hrs_to_cex_sq)
+                                if (math.isfinite(hrs_to_cex_sq) and hrs_to_cex_sq <= cex_interval_h)
+                                else float("inf")
+                            )
+                            post_cex_aligned = (
+                                math.isfinite(elapsed_since_cex_sq)
+                                and 0.0 <= elapsed_since_cex_sq <= float(cfg.squeeze_post_cex_align_hours)
+                            )
+                            calendar_normalized_ok = (
+                                cfg.allow_calendar_normalized_squeeze
+                                and post_cex_aligned
+                                and net_window_bps > 0.0
+                                and apr_cand >= cfg.entry_apr_pct
+                                and pre_mark_basis >= float(cfg.squeeze_basis_stop_guard_bps)
+                            )
                             if persistent_8h_ok and not persistent_4h_ok:
                                 persistent_8h_squeeze_used = True
-                            if not (persistent_4h_ok or persistent_8h_ok):
+                            if calendar_normalized_ok and not (persistent_4h_ok or persistent_8h_ok):
+                                calendar_squeeze_used = True
+                            if not (persistent_4h_ok or persistent_8h_ok or calendar_normalized_ok):
                                 record_gate_rejection(
                                     state,
                                     ts_ms=ts_ms,
@@ -1570,6 +1611,8 @@ def run_cex_dex_paper_tick(
                         if max_entry_clip_usd >= cfg.min_adaptive_clip_usd
                         else scaled_8h
                     )
+                if calendar_squeeze_used and cfg.squeeze_mismatch_clip_usd > 0.0:
+                    max_entry_clip_usd = min(max_entry_clip_usd, float(cfg.squeeze_mismatch_clip_usd))
                 eff_clip_usd = max_entry_clip_usd
                 concave_slice_count = 1
                 concave_child_clip_usd = eff_clip_usd
@@ -1587,8 +1630,12 @@ def run_cex_dex_paper_tick(
                     or l2_slip > cfg.max_l2_slip_bps
                 ) and cfg.enable_adaptive_clip_sizing:
                     seen_clips: set[float] = set()
-                    for scale in (0.75, 0.50, 0.35, 0.25):
-                        cand_clip = max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * scale, 2))
+                    adaptive_cands = [
+                        max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * scale, 2))
+                        for scale in (0.75, 0.50, 0.35, 0.25)
+                    ] + [2_500.0, 2_000.0, 1_500.0]
+                    for cand_clip in adaptive_cands:
+                        cand_clip = max(cfg.min_adaptive_clip_usd, min(max_entry_clip_usd, cand_clip))
                         if cand_clip > max_entry_clip_usd or cand_clip in seen_clips:
                             continue
                         seen_clips.add(cand_clip)
@@ -2197,6 +2244,10 @@ def run_cex_dex_paper_tick(
                     "entry_breakeven_hours": round(est_payback_h, 1),
                     "entry_expected_half_life_hours": round(expected_hl_h, 2),
                     "entry_hl_to_breakeven_ratio": round(hl_to_be_ratio, 3),
+                    "interval_mismatch_aligned": bool(calendar_squeeze_used),
+                    "basis_stop_guard_bps": (
+                        float(cfg.squeeze_basis_stop_guard_bps) if calendar_squeeze_used else None
+                    ),
                     "cum_cost_usd": round(entry_cost, 4),
                     "cum_funding_usd": 0.0,
                     "cum_basis_mtm_usd": 0.0,

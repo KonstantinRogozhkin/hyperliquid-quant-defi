@@ -137,12 +137,14 @@ class AutopilotConfig:
     max_hlp_reserve_weight: float = 0.10
     target_hlp_reserve_weight: float = 0.09
     max_directional_weight: float = 0.05  # Neutral Autopilot hard cap: <= 5% Directional CTA
-    rebalance_deadband_pct: float = 3.0  # Rebalance only if max sleeve drift >= 3.0%
-    rebalance_l1_deadband_pct: float = 8.0  # Or total L1 drift sum(|actual - target|) >= 8.0%
-    min_rebalance_interval_hours: float = 72.0  # Cooldown (48-72h) between non-breach deadband rebalances
+    rebalance_deadband_pct: float = 3.0  # Active<->active deadband (8-10% in prod) to suppress churn
+    rebalance_l1_deadband_pct: float = 8.0  # Or total L1 drift sum(|actual - target|) >= N%
+    reserve_to_alpha_deadband_pct: float = 0.0  # > 0 enables responsive deadband for passive reserve -> alpha transfers
+    min_rebalance_interval_hours: float = 72.0  # Cooldown (48-72h) between active<->active rebalances
+    reserve_to_alpha_cooldown_hours: float = 0.0  # > 0 enables short asymmetric cooldown (4-6h) for Tier-0 reserve -> alpha
     rebalance_cooldown_jitter_minutes: float = 5.0  # Cron-jitter allowance (min) so e.g. 23.998h satisfies a 24h cooldown
     max_rebalance_payback_days: float = 0.0  # > 0 skips fee-charging non-breach rebalances if carry uplift payback > N days
-    min_rebalance_gain_to_cost_ratio: float = 0.0  # > 0 requires 30d expected carry gain > N * rebalance cost
+    min_rebalance_gain_to_cost_ratio: float = 0.0  # > 0 requires expected carry gain >= N * rebalance cost
     target_weight_ewma_alpha: float = 0.2  # < 1.0 applies EWMA smoothing to non-initial, non-breach target weights
     rebalance_cost_bps: float = 5.0  # Realistic HL reallocation cost
     min_metamodel_sharpe: float = 0.50  # Keep observation-only metamodel at 0% unless live Sharpe >= 0.50
@@ -234,6 +236,10 @@ class AutopilotConfig:
     zero_cost_rebalance_min_interval_hours: float = 0.0  # > 0 allows faster zero-cost reserve/floor rebalances
     zero_cost_rebalance_deadband_pct: float = 0.0  # > 0 lowers drift deadband for zero-cost carry-improving transfers
     exclude_zero_payback_underwater_sleeves: bool = False  # Exclude carry sleeves with >=5 closed, 0 payback, equity<start
+    min_crisis_cta_floor_weight: float = 0.0  # > 0 preserves Crisis-CTA convexity floor when TSMOM is active
+    micro_alpha_min_closed_trades: int = 100
+    micro_alpha_min_ex_outlier_sharpe: float = 0.50
+    micro_alpha_unproven_cap_weight: float = 1.0  # <= 0.05 caps unproven micro_alpha_paper in prod
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1433,6 +1439,41 @@ def _is_14d_track_confirmed(
     return days >= float(cfg.go_live_gate_min_days)
 
 
+def _is_micro_alpha_statistically_proven(
+    info: dict[str, Any],
+    *,
+    cfg: AutopilotConfig,
+) -> bool:
+    """Return True only when Micro-Alpha has >=100 closed trades and statistically positive ex-outlier Sharpe."""
+    if not isinstance(info, dict) or not info:
+        return False
+    closed_trades = max(
+        _int_safe(info.get("closed_trades"), 0),
+        _int_safe(info.get("closed_trades_count"), 0),
+        _int_safe(info.get("closed_pairs_count"), 0),
+    )
+    if closed_trades < int(cfg.micro_alpha_min_closed_trades):
+        return False
+    raw_ex_sh = info.get("ex_outlier_sharpe")
+    if raw_ex_sh is not None:
+        ex_sh = _f(raw_ex_sh, float("nan"))
+        return math.isfinite(ex_sh) and ex_sh >= float(cfg.micro_alpha_min_ex_outlier_sharpe)
+    rets = [
+        _f(r, 0.0)
+        for r in (info.get("returns") or [])
+        if isinstance(r, (int, float)) and math.isfinite(float(r))
+    ]
+    if len(rets) < 5:
+        return False
+    dts_raw = info.get("returns_dt_hours")
+    dts = list(dts_raw) if isinstance(dts_raw, list) and len(dts_raw) == len(rets) else None
+    max_idx = max(range(len(rets)), key=lambda i: rets[i])
+    trimmed_rets = [r for i, r in enumerate(rets) if i != max_idx]
+    trimmed_dts = [d for i, d in enumerate(dts) if i != max_idx] if dts is not None else None
+    sh_ex, _ = _sleeve_sharpe_and_vol(trimmed_rets, dt_hours=trimmed_dts)
+    return math.isfinite(sh_ex) and sh_ex >= float(cfg.micro_alpha_min_ex_outlier_sharpe)
+
+
 def _compute_sleeve_hard_cap(
     name: str,
     sleeves: dict[str, dict[str, Any]],
@@ -1557,6 +1598,14 @@ def _compute_sleeve_hard_cap(
             base_cap = 0.0
         elif dd >= cfg.sleeve_dd_warn_pct:
             base_cap = base_cap * 0.5
+    if name == "micro_alpha_paper":
+        ma_info = sleeves.get("micro_alpha_paper") or {}
+        has_trade_telemetry = any(
+            k in ma_info for k in ("closed_trades", "closed_trades_count", "closed_pairs_count", "ex_outlier_sharpe")
+        )
+        if has_trade_telemetry or cfg.min_micro_alpha_weight <= cfg.micro_alpha_unproven_cap_weight:
+            if not _is_micro_alpha_statistically_proven(ma_info, cfg=cfg):
+                base_cap = min(base_cap, cfg.micro_alpha_unproven_cap_weight)
     return max(0.0, base_cap)
 
 
@@ -3752,8 +3801,37 @@ def run_autopilot_tick(
                         blended[dk] -= rem_draw * (droom / tot_down_room)
         b_tot = sum(blended.values())
         if b_tot > 0.0:
+            normed_blended = {k: v / b_tot for k, v in blended.items()}
+            cta_floor_target = min(cfg.min_crisis_cta_floor_weight, cfg.max_directional_weight)
+            if (
+                cta_floor_target > 0.0
+                and target_weights.get("crisis_cta", 0.0) >= cta_floor_target - 1e-6
+                and normed_blended.get("crisis_cta", 0.0) < cta_floor_target - 1e-6
+            ):
+                cta_need = cta_floor_target - normed_blended.get("crisis_cta", 0.0)
+                t0_avail = max(
+                    0.0,
+                    normed_blended.get("tier0_lending_reserve", 0.0) - cfg.min_tier0_reserve_weight,
+                )
+                take_t0 = min(cta_need, t0_avail)
+                if take_t0 > 1e-9:
+                    normed_blended["tier0_lending_reserve"] -= take_t0
+                    normed_blended["crisis_cta"] = normed_blended.get("crisis_cta", 0.0) + take_t0
+                    cta_need -= take_t0
+                if cta_need > 1e-9:
+                    donors = [
+                        dk
+                        for dk in normed_blended
+                        if dk not in ("crisis_cta", "tier0_lending_reserve") and normed_blended[dk] > 0.01
+                    ]
+                    donor_tot = sum(normed_blended[dk] - 0.01 for dk in donors)
+                    if donor_tot > 1e-9:
+                        take_d = min(cta_need, donor_tot)
+                        for dk in donors:
+                            normed_blended[dk] -= take_d * ((normed_blended[dk] - 0.01) / donor_tot)
+                        normed_blended["crisis_cta"] = normed_blended.get("crisis_cta", 0.0) + take_d
             target_weights = _enforce_post_ewma_hard_caps(
-                {k: v / b_tot for k, v in blended.items()},
+                normed_blended,
                 sleeves,
                 cfg=eff_cfg,
                 internal_hlp_share=internal_hlp_share,
@@ -3802,32 +3880,62 @@ def run_autopilot_tick(
     l1_drift_pct = round(
         sum(abs(actual_weights.get(k, 0.0) - exec_target_weights[k]) for k in exec_target_weights) * 100.0, 3
     )
+    _alpha_sleeve_keys = (
+        "spot_perp_paper",
+        "cross_dex_paper",
+        "cex_dex_paper",
+        "stat_arb_paper",
+        "hip3_paper",
+        "boros_paper",
+        "micro_alpha_paper",
+        "mm_as_sleeve",
+        "metamodel_paper",
+    )
+    t0_outflow = max(0.0, actual_weights.get("tier0_lending_reserve", 0.0) - exec_target_weights.get("tier0_lending_reserve", 0.0))
+    alpha_increases = sum(max(0.0, exec_target_weights.get(k, 0.0) - actual_weights.get(k, 0.0)) for k in _alpha_sleeve_keys)
+    alpha_decreases = sum(max(0.0, actual_weights.get(k, 0.0) - exec_target_weights.get(k, 0.0)) for k in _alpha_sleeve_keys)
+    is_reserve_to_alpha = (
+        (not is_initial)
+        and (t0_outflow > 0.005)
+        and (alpha_increases > 0.005)
+        and (alpha_decreases <= 0.005)
+    )
+    eff_deadband_pct = (
+        cfg.reserve_to_alpha_deadband_pct
+        if is_reserve_to_alpha and cfg.reserve_to_alpha_deadband_pct > 0.0
+        else cfg.rebalance_deadband_pct
+    )
     eff_l1_deadband_pct = (
-        max(cfg.rebalance_l1_deadband_pct, cfg.rebalance_deadband_pct)
+        max(cfg.rebalance_l1_deadband_pct, eff_deadband_pct)
         if cfg.rebalance_l1_deadband_pct > 0.0
         else 0.0
     )
-    model_deadband_triggered = (model_max_drift_pct >= cfg.rebalance_deadband_pct) or (
+    model_deadband_triggered = (model_max_drift_pct >= eff_deadband_pct) or (
         eff_l1_deadband_pct > 0.0 and model_l1_drift_pct >= eff_l1_deadband_pct
     )
-    deadband_triggered = (max_drift_pct >= cfg.rebalance_deadband_pct) or (
+    deadband_triggered = (max_drift_pct >= eff_deadband_pct) or (
         eff_l1_deadband_pct > 0.0 and l1_drift_pct >= eff_l1_deadband_pct
     )
     last_rebal_ms = max(_int_safe(state.get("last_rebalance_ms"), 0), _int_safe(state.get("last_rebalance_ts_ms"), 0))
     hours_since_last_rebal = (
         round(max(0.0, (ts_ms - last_rebal_ms) / 3_600_000.0), 2) if last_rebal_ms > 0 else None
     )
+    eff_interval_h = (
+        min(float(cfg.min_rebalance_interval_hours), float(cfg.reserve_to_alpha_cooldown_hours))
+        if is_reserve_to_alpha and cfg.min_rebalance_interval_hours > 0.0 and cfg.reserve_to_alpha_cooldown_hours > 0.0
+        else float(cfg.min_rebalance_interval_hours)
+    )
     eff_jitter_h = (
         min(
             max(0.0, float(cfg.rebalance_cooldown_jitter_minutes)) / 60.0,
-            0.25 * float(cfg.min_rebalance_interval_hours),
+            0.25 * eff_interval_h,
         )
-        if cfg.min_rebalance_interval_hours > 0.0
+        if eff_interval_h > 0.0
         else 0.0
     )
-    eff_cooldown_h = max(0.0, float(cfg.min_rebalance_interval_hours) - eff_jitter_h)
+    eff_cooldown_h = max(0.0, eff_interval_h - eff_jitter_h)
     rebal_cooldown_ok = (
-        cfg.min_rebalance_interval_hours <= 0.0
+        eff_interval_h <= 0.0
         or last_rebal_ms <= 0
         or ((ts_ms - last_rebal_ms) / 3_600_000.0) >= eff_cooldown_h
     )
@@ -3951,7 +4059,7 @@ def run_autopilot_tick(
             )
             gain_horizon_d = max(1.0, float(cfg.rebalance_gain_horizon_days))
             gain_ratio_ok = (
-                (gain_horizon_d * uplift_d > cfg.min_rebalance_gain_to_cost_ratio * est_rebal_cost_usd)
+                (gain_horizon_d * uplift_d >= cfg.min_rebalance_gain_to_cost_ratio * est_rebal_cost_usd)
                 if cfg.min_rebalance_gain_to_cost_ratio > 0.0
                 else True
             )
@@ -4834,12 +4942,21 @@ def run_autopilot_tick(
         netting_report = {}
     state["risk_telemetry"]["netting_efficiency_pct"] = netting_report.get("netting_efficiency_pct", 0.0)
     state["risk_telemetry"]["netted_notional_usd"] = netting_report.get("netted_notional_usd", 0.0)
+    state["risk_telemetry"]["matched_internal_volume_usd"] = netting_report.get("matched_internal_volume_usd", 0.0)
+    state["risk_telemetry"]["net_delta_vector"] = netting_report.get("net_delta_vector", {})
     state["risk_telemetry"]["netting_fee_savings_usd"] = netting_report.get("estimated_fee_savings_usd", 0.0)
     state["risk_telemetry"]["rebalance_flow_netting_efficiency_pct"] = round(
         _f(active_flow_netting.get("netting_efficiency_pct")), 2
     )
     state["risk_telemetry"]["rebalance_flow_netted_notional_usd"] = round(
         _f(active_flow_netting.get("netted_notional_usd")), 2
+    )
+    state["risk_telemetry"]["rebalance_flow_matched_internal_volume_usd"] = round(
+        _f(
+            active_flow_netting.get("matched_internal_volume_usd"),
+            _f(active_flow_netting.get("matched_one_way_notional_usd")),
+        ),
+        2,
     )
     state["risk_telemetry"]["rebalance_flow_netting_fee_savings_usd"] = round(rebal_flow_netting_savings_usd, 4)
 

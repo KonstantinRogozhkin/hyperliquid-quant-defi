@@ -76,6 +76,8 @@ def main(
     max_entry_z_accel: float = typer.Option(0.0, help="Max allowed |z_t| - |z_{t-1}| acceleration under z-hook confirmation (0.0 = strict hook)"),
     hook_confirmed_max_entry_z: float = typer.Option(3.25, help="Upper |z| entry cap when z-hook reversal is confirmed (scaled 0.65x above max_entry_z)"),
     max_drift_divergence_ann_pct: float = typer.Option(35.0, help="Max annualized log-return drift divergence (%) between pair legs"),
+    enable_hip3_growth_pairs: bool = typer.Option(False, "--enable-hip3-growth-pairs/--no-enable-hip3-growth-pairs", help="Include HIP-3 Growth Mode pairs (0.30 bps maker)"),
+    target_risk_usd: float = typer.Option(0.0, help="Target 24h risk USD for vol-parity sizing (0 = legacy slot_equity_frac)"),
 ) -> None:
     bl_tuple = tuple(p.strip().upper() for p in blacklisted_pairs.split(",") if p.strip())
     ex_tuple = tuple(
@@ -130,6 +132,8 @@ def main(
         max_loss_bps=max_loss_bps,
         min_take_profit_roe_bps=min_take_profit_roe_bps,
         max_drift_divergence_ann_pct=max_drift_divergence_ann_pct,
+        enable_hip3_growth_pairs=enable_hip3_growth_pairs,
+        target_risk_usd=target_risk_usd,
     )
     with httpx.Client(timeout=20.0) as client:
         res = sa.run_stat_arb_paper_tick(client, state_dir=state_dir, data_root=state_dir.parent, cfg=cfg)

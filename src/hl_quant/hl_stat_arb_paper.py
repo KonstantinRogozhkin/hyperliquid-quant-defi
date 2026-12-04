@@ -25,6 +25,8 @@ from hl_quant.hl_autopilot import (
     apply_treasury_auto_sweep_to_state,
     compute_treasury_auto_sweep,
 )
+from hl_quant.hl_hip3_builder_arb import is_hip3_underlying_off_hours
+from hl_quant.hl_mm_avellaneda_stoikov import HIP3_GROWTH_MAKER_FEE_BPS, is_hip3_growth_market
 from hl_quant.hl_telemetry_diagnostics import (
     finalize_closed_position_timeline,
     record_gate_rejection,
@@ -58,6 +60,14 @@ WAVE2_OOS_PAIRS: tuple[tuple[str, str], ...] = (
     ("AVAX", "NEAR"),
     ("AAVE", "CRV"),
     ("LTC", "BCH"),
+)
+HIP3_GROWTH_PAIRS: tuple[tuple[str, str], ...] = (
+    ("xyz:NVDA", "xyz:AVGO"),
+    ("xyz:NVDA", "xyz:MRVL"),
+    ("xyz:LRCX", "xyz:INTC"),
+    ("xyz:AVGO", "xyz:MRVL"),
+    ("xyz:XYZ100", "xyz:SP500"),
+    ("xyz:GOLD", "xyz:SILVER"),
 )
 
 COIN_CLUSTERS: dict[str, str] = {
@@ -95,6 +105,16 @@ COIN_CLUSTERS: dict[str, str] = {
     "kBONK": "memes",
     "LTC": "pow_legacy",
     "BCH": "pow_legacy",
+    # HIP-3 Growth Mode sectors (semiconductors, indices, commodities)
+    "NVDA": "hip3_semis",
+    "AVGO": "hip3_semis",
+    "MRVL": "hip3_semis",
+    "LRCX": "hip3_semis",
+    "INTC": "hip3_semis",
+    "XYZ100": "hip3_indices",
+    "SP500": "hip3_indices",
+    "GOLD": "hip3_commodities",
+    "SILVER": "hip3_commodities",
 }
 
 
@@ -102,8 +122,10 @@ def pair_cluster(coin_a: str, coin_b: str) -> str:
     """Return canonical sector cluster label for a Stat-Arb pair."""
     a_up = str(coin_a or "").strip()
     b_up = str(coin_b or "").strip()
-    ca = COIN_CLUSTERS.get(a_up, COIN_CLUSTERS.get(a_up.upper(), f"other:{a_up.upper()}"))
-    cb = COIN_CLUSTERS.get(b_up, COIN_CLUSTERS.get(b_up.upper(), f"other:{b_up.upper()}"))
+    a_base = a_up.split(":", 1)[-1]
+    b_base = b_up.split(":", 1)[-1]
+    ca = COIN_CLUSTERS.get(a_up, COIN_CLUSTERS.get(a_base, COIN_CLUSTERS.get(a_base.upper(), f"other:{a_base.upper()}")))
+    cb = COIN_CLUSTERS.get(b_up, COIN_CLUSTERS.get(b_base, COIN_CLUSTERS.get(b_base.upper(), f"other:{b_base.upper()}")))
     if ca == cb:
         return ca
     return f"{min(ca, cb)}+{max(ca, cb)}"
@@ -172,6 +194,18 @@ class StatArbPaperConfig:
     max_loss_bps: float = 0.0
     min_take_profit_roe_bps: float = 0.0
     max_drift_divergence_ann_pct: float = 0.0  # > 0 rejects pairs with |ann_drift_a - ann_drift_b| > threshold (%)
+    # Lever 6: MFE partial TP + breakeven trailing stop, target_risk_usd / sigma_spread_24h, HIP-3 Growth Mode pairs
+    enable_mfe_partial_tp: bool = True
+    mfe_partial_tp_bps: float = 75.0
+    mfe_partial_retrace_frac: float = 0.50
+    mfe_partial_realize_frac: float = 0.50
+    mfe_breakeven_stop_bps: float = 10.0
+    target_risk_usd: float = 0.0  # > 0 sizes pair leg notional as target_risk_usd / sigma_spread_24h (clamped)
+    min_slot_notional_usd: float = 0.0  # Optional lower clip for vol-parity notional (<= 0 uses min_vol_scale * base)
+    max_slot_notional_usd: float = 0.0  # Optional upper clip for vol-parity notional (<= 0 uses max_vol_scale * base)
+    enable_hip3_growth_pairs: bool = False  # Include HIP3_GROWTH_PAIRS (0.30 bps maker, off-hours guarded)
+    hip3_growth_maker_fee_bps: float = HIP3_GROWTH_MAKER_FEE_BPS
+    respect_hip3_off_hours: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -245,9 +279,12 @@ def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig
         "entry_limit_px_b",
         "mae_bps",
         "mfe_bps",
+        "trailing_stop_bps",
     ):
         if opt_k in pos:
             pos[opt_k] = _opt_f(pos.get(opt_k))
+    if "partial_tp_taken" in pos:
+        pos["partial_tp_taken"] = bool(pos.get("partial_tp_taken", False))
     float_defaults: dict[str, float] = {
         "sign_a": 1.0,
         "notional_a_usd": cfg.slot_notional_usd,
@@ -681,6 +718,33 @@ def compute_vol_scaled_slot_scale(
     return round(max(lo, min(hi, raw)), 4)
 
 
+def compute_vol_parity_notional_usd(
+    sigma_spread_24h: float,
+    cfg: StatArbPaperConfig,
+    *,
+    base_slot_ntl: float,
+    fallback_vol_scale: float = 1.0,
+) -> tuple[float, float]:
+    """Size pair leg notional as ``target_risk_usd / sigma_spread_24h`` clamped to safe clip bounds."""
+    if cfg.target_risk_usd > 0.0 and math.isfinite(sigma_spread_24h) and sigma_spread_24h > 1e-8:
+        raw_ntl = float(cfg.target_risk_usd) / float(sigma_spread_24h)
+        lo_clip = (
+            float(cfg.min_slot_notional_usd)
+            if cfg.min_slot_notional_usd > 0.0
+            else base_slot_ntl * max(0.05, float(cfg.min_vol_scale))
+        )
+        hi_clip = (
+            float(cfg.max_slot_notional_usd)
+            if cfg.max_slot_notional_usd > 0.0
+            else base_slot_ntl * max(float(cfg.min_vol_scale), float(cfg.max_vol_scale))
+        )
+        hi_clip = max(lo_clip, hi_clip)
+        eff_ntl = round(max(lo_clip, min(hi_clip, raw_ntl)), 4)
+        scale = round(eff_ntl / max(base_slot_ntl, 1.0), 4)
+        return eff_ntl, scale
+    return round(base_slot_ntl * fallback_vol_scale, 4), fallback_vol_scale
+
+
 def compute_single_leg_breakout_divergence(
     series_a: list[float],
     series_b: list[float],
@@ -801,6 +865,9 @@ def _quote_alo_pair_legs(
     quotes_out: list[Any] = []
     eff_bps_out: list[float] = []
     for coin, side, ntl in ((coin_a, side_a, notional_a), (coin_b, side_b, notional_b)):
+        is_hip3 = is_hip3_growth_market(coin)
+        leg_maker_fee = float(cfg.hip3_growth_maker_fee_bps) if is_hip3 else float(cfg.maker_fee_bps)
+        leg_min_alo = min(float(cfg.min_alo_cost_bps), leg_maker_fee) if is_hip3 else float(cfg.min_alo_cost_bps)
         px = float(marks.get(coin, 0.0) or 0.0)
         book = _get_book(coin)
         q_hl = hl_quotes.get(coin)
@@ -911,7 +978,7 @@ def _quote_alo_pair_legs(
                 mid_px=px if px > 0.0 else None,
                 notional_usd=max(0.0, float(ntl)),
                 urgency=cfg.alo_urgency,
-                maker_fee_bps=cfg.maker_fee_bps,
+                maker_fee_bps=leg_maker_fee,
                 reduce_only=reduce_only,
                 now_ms=ts_ms,
             )
@@ -923,7 +990,7 @@ def _quote_alo_pair_legs(
             )
             eff_bps_out.append(float(cfg.one_way_cost_bps))
             continue
-        eff_bps = float(q.maker_fee_bps) if q.used_fallback else max(float(cfg.min_alo_cost_bps), float(q.effective_cost_bps))
+        eff_bps = float(q.maker_fee_bps) if q.used_fallback else max(leg_min_alo, float(q.effective_cost_bps))
         quotes_out.append(q)
         eff_bps_out.append(eff_bps)
     return quotes_out[0], quotes_out[1], eff_bps_out[0], eff_bps_out[1]
@@ -945,6 +1012,9 @@ def run_stat_arb_paper_tick(
     book_fetcher: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent hourly tick of the HyperCore Stat-Arb Pairs Paper sleeve."""
+    if cfg.enable_hip3_growth_pairs:
+        seen_p = {tuple(p) for p in pairs}
+        pairs = tuple(pairs) + tuple(p for p in HIP3_GROWTH_PAIRS if tuple(p) not in seen_p)
     if cfg.extra_pairs:
         seen_p = {tuple(p) for p in pairs}
         pairs = tuple(pairs) + tuple(p for p in cfg.extra_pairs if tuple(p) not in seen_p)
@@ -1091,15 +1161,18 @@ def run_stat_arb_paper_tick(
                 else None
             )
             sd_14d = sd
+            sigma_spread_24h = sd * math.sqrt(24.0) if sd > 1e-8 else 0.0
             n_14d = min(len(sa_14d), len(sb_14d), max_hist_bars)
-            if cfg.enable_vol_parity_sizing and n_14d >= 20:
+            if n_14d >= 20:
                 arr_a14 = np.asarray(sa_14d[-n_14d:], dtype=float)
                 arr_b14 = np.asarray(sb_14d[-n_14d:], dtype=float)
                 if np.all(arr_a14 > 0.0) and np.all(arr_b14 > 0.0):
                     sp_14 = np.log(arr_a14) - hedge_beta * np.log(arr_b14)
                     cand_sd14 = float(np.std(np.diff(sp_14), ddof=1)) * math.sqrt(24.0) if len(sp_14) >= 24 else float(np.std(sp_14[:-1], ddof=1))
                     if math.isfinite(cand_sd14) and cand_sd14 > 1e-8:
-                        sd_14d = cand_sd14
+                        sigma_spread_24h = cand_sd14
+                        if cfg.enable_vol_parity_sizing:
+                            sd_14d = cand_sd14
             brk_za, brk_zb = (
                 compute_single_leg_breakout_divergence(
                     sa,
@@ -1161,6 +1234,7 @@ def run_stat_arb_paper_tick(
                 "std_log_ratio": round(sd, 6),
                 "spread_vol": round(sd, 6),
                 "spread_vol_14d": round(sd_14d, 6),
+                "sigma_spread_24h": round(sigma_spread_24h, 6),
                 "breakout_z_a": round(brk_za, 3),
                 "breakout_z_b": round(brk_zb, 3),
                 "vol_jump_ratio": round(vol_jump_ratio, 3),
@@ -1391,6 +1465,10 @@ def run_stat_arb_paper_tick(
                     exit_reason = f"time_stop({hours_held:.1f}h>{cfg.time_stop_half_life_mult:.1f}x{entry_hl:.1f}h)"
                 elif z is not None and abs(float(z)) >= max(cfg.stop_z, _f(pos.get("effective_stop_z"), cfg.stop_z)):
                     exit_reason = f"stop_z({z:+.2f})"
+                elif bool(pos.get("partial_tp_taken", False)) and net_pnl_bps <= _f(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps):
+                    be_bps = _f(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps)
+                    exit_reason = f"mfe_breakeven_stop({net_pnl_bps:+.1f}bps<={be_bps:+.1f}bps)"
+                    is_voluntary_tp = net_pnl_bps > 0.0
                 elif z is not None:
                     crossed_zero = (sign_a > 0 and float(z) >= 0.0) or (sign_a < 0 and float(z) <= 0.0)
                     in_tp_band = (sign_a > 0 and float(z) >= -cfg.exit_z) or (sign_a < 0 and float(z) <= cfg.exit_z)
@@ -1431,6 +1509,65 @@ def run_stat_arb_paper_tick(
                     )
                     if eff_vol_ratio >= cfg.vol_jump_exit_mult:
                         exit_reason = f"vol_jump_stop(ratio={eff_vol_ratio:.2f}x)"
+
+                if not exit_reason and cfg.enable_mfe_partial_tp and not bool(pos.get("partial_tp_taken", False)):
+                    mfe_val = _opt_f(pos.get("mfe_bps"))
+                    entry_z_val = _f(pos.get("entry_z"))
+                    mfe_hit = cfg.mfe_partial_tp_bps > 0.0 and mfe_val is not None and mfe_val >= cfg.mfe_partial_tp_bps
+                    z_retrace_hit = (
+                        cfg.mfe_partial_retrace_frac > 0.0
+                        and z is not None
+                        and abs(entry_z_val) > 1e-6
+                        and (float(z) * entry_z_val) > 0.0
+                        and abs(float(z)) <= (1.0 - cfg.mfe_partial_retrace_frac) * abs(entry_z_val)
+                        and net_pnl_bps > 0.0
+                    )
+                    if (mfe_hit or z_retrace_hit) and not (cfg.use_alo_maker and not alo_exit_safe):
+                        frac = max(0.1, min(0.9, float(cfg.mfe_partial_realize_frac)))
+                        rem_frac = 1.0 - frac
+                        partial_leg_ntl = leg_ntl * frac
+                        partial_exit_cost = (
+                            (alo_exit_cost * frac)
+                            if cfg.use_alo_maker
+                            else (2.0 * partial_leg_ntl * (cfg.one_way_cost_bps / 1e4))
+                        )
+                        tick_costs_usd += partial_exit_cost
+                        realized_margin = _f(pos.get("margin_locked_usd")) * frac
+                        free_cash = round(free_cash + realized_margin - partial_exit_cost, 4)
+                        partial_gross = _f(pos.get("cum_pair_pnl_usd")) * frac
+                        partial_fund = _f(pos.get("cum_funding_usd")) * frac
+                        partial_entry_cost = _f(pos.get("cum_cost_usd")) * frac
+                        pos["notional_a_usd"] = round(ntl_a * rem_frac, 4)
+                        pos["notional_b_usd"] = round(ntl_b * rem_frac, 4)
+                        pos["margin_locked_usd"] = round(_f(pos.get("margin_locked_usd")) - realized_margin, 4)
+                        pos["cum_pair_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) - partial_gross, 4)
+                        pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) - partial_fund, 4)
+                        pos["cum_cost_usd"] = round(_f(pos.get("cum_cost_usd")) - partial_entry_cost, 4)
+                        pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_cost_usd"], 4)
+                        pos["partial_tp_taken"] = True
+                        pos["trailing_stop_bps"] = float(cfg.mfe_breakeven_stop_bps)
+                        trade_rows.append(
+                            {
+                                "tick_ms": ts_ms,
+                                "observed_at_utc": obs_utc,
+                                "action": "PARTIAL_CLOSE",
+                                "pair": pair_id,
+                                "notional_usd": round(partial_leg_ntl, 2),
+                                "cost_usd": round(partial_exit_cost, 4),
+                                "round_trip_cost_usd": round(partial_entry_cost + partial_exit_cost, 4),
+                                "hours_held": round(_f(pos.get("hours_held")), 2),
+                                "final_net_pnl_usd": round(partial_gross - partial_entry_cost - partial_exit_cost, 4),
+                                "funding_pnl_usd": round(partial_fund, 4),
+                                "mae_bps": pos.get("mae_bps"),
+                                "mfe_bps": pos.get("mfe_bps"),
+                                "paid_back": partial_gross >= (partial_entry_cost + partial_exit_cost),
+                                "execution_mode": "ALO" if cfg.use_alo_maker else "TAKER",
+                                "tif": "Alo" if cfg.use_alo_maker else "Ioc",
+                                "exit_limit_px_a": round(float(q_exit_a.limit_px), 6) if q_exit_a is not None else None,
+                                "exit_limit_px_b": round(float(q_exit_b.limit_px), 6) if q_exit_b is not None else None,
+                                "reason": f"mfe_partial_tp(mfe={mfe_val or 0.0:+.1f}bps,z={float(z) if z is not None else 0.0:+.2f})",
+                            }
+                        )
 
                 if exit_reason:
                     if cfg.use_alo_maker and (alo_exit_safe or is_voluntary_tp):
@@ -1525,6 +1662,12 @@ def run_stat_arb_paper_tick(
                     continue
                 if pair_id.strip().upper() in blacklisted_set:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="other", detail="blacklisted_pair")
+                    continue
+                if cfg.respect_hip3_off_hours and (
+                    (is_hip3_growth_market(s["coin_a"]) and is_hip3_underlying_off_hours(s["coin_a"].split(":", 1)[-1], ts_ms))
+                    or (is_hip3_growth_market(s["coin_b"]) and is_hip3_underlying_off_hours(s["coin_b"].split(":", 1)[-1], ts_ms))
+                ):
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hip3", apr_pct=0.0, reason="hip3_off_hours", detail="underlying_off_hours")
                     continue
                 cand_cluster = str(s.get("cluster") or pair_cluster(s["coin_a"], s["coin_b"]))
                 if cfg.max_pairs_per_cluster > 0:
@@ -1677,9 +1820,18 @@ def run_stat_arb_paper_tick(
                     continue
                 spread_vol = _f(s.get("std_log_ratio"))
                 if cfg.min_tp_cost_mult > 0.0 and spread_vol > 1e-8:
-                    est_one_way_bps = cfg.maker_fee_bps if cfg.use_alo_maker else cfg.one_way_cost_bps
-                    # 2 legs * (entry + exit) = 4 * one_way_bps per 1-leg notional, matching exit est_rt_cost
-                    est_rt_bps = 4.0 * est_one_way_bps
+                    est_ow_a = (
+                        (cfg.hip3_growth_maker_fee_bps if is_hip3_growth_market(s["coin_a"]) else cfg.maker_fee_bps)
+                        if cfg.use_alo_maker
+                        else cfg.one_way_cost_bps
+                    )
+                    est_ow_b = (
+                        (cfg.hip3_growth_maker_fee_bps if is_hip3_growth_market(s["coin_b"]) else cfg.maker_fee_bps)
+                        if cfg.use_alo_maker
+                        else cfg.one_way_cost_bps
+                    )
+                    # 2 legs * (entry + exit) = 2 * (one_way_a + one_way_b) per 1-leg notional, matching exit est_rt_cost
+                    est_rt_bps = 2.0 * (est_ow_a + est_ow_b)
                     exp_gross_bps = max(0.0, abs(z) - cfg.exit_z) * spread_vol * 1e4
                     if exp_gross_bps <= cfg.min_tp_cost_mult * est_rt_bps:
                         record_gate_rejection(
@@ -1702,12 +1854,17 @@ def run_stat_arb_paper_tick(
                     if cfg.enable_vol_parity_sizing
                     else spread_vol
                 )
-                vol_scale = compute_vol_scaled_slot_scale(
+                fallback_vol_scale = compute_vol_scaled_slot_scale(
                     vol_for_sizing,
                     cfg,
                     median_universe_vol=median_uni_vol if cfg.enable_vol_parity_sizing else None,
                 )
-                eff_slot_ntl = round(base_slot_ntl * vol_scale, 4)
+                eff_slot_ntl, vol_scale = compute_vol_parity_notional_usd(
+                    _f(s.get("sigma_spread_24h"), spread_vol * math.sqrt(24.0)),
+                    cfg,
+                    base_slot_ntl=base_slot_ntl,
+                    fallback_vol_scale=fallback_vol_scale,
+                )
                 if hook_extended_entry:
                     eff_slot_ntl = round(eff_slot_ntl * max(0.1, min(1.0, float(cfg.hook_extended_slot_scale))), 4)
                 hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0

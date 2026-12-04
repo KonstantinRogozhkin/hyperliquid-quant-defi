@@ -99,6 +99,11 @@ class MicroAlphaPaperConfig:
     settlement_tier2_slot_scale: float = 0.45
     settlement_tier2_min_snr: float = 0.18
     settlement_tier2_max_spread_bps: float = 10.0
+    # Lever 8: Maker ALO 1.5-2.0 bps RT cost model, net-positive funding hurdle, dynamic SL, ex-outlier Sharpe
+    settlement_alo_rt_cost_bps: float = 0.0  # > 0 overrides 2*maker_fee_bps for :00 settlement ALO (e.g. 1.75 bps RT)
+    settlement_min_net_funding_bps: float = 0.0  # > 0 requires |funding_hourly_bps| >= total_rt_cost_bps + hurdle
+    settlement_stop_loss_bps: float = 0.0
+    settlement_stop_loss_rvol_mult: float = 2.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -273,6 +278,24 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
             st["last_idle_accrual_ms"] = max(0, _int_safe(st.get("last_idle_accrual_ms"), st["last_tick_ms"]))
             st["last_clamped_ms"] = max(0, _int_safe(st.get("last_clamped_ms"), 0))
             st["snapshot_observed_at_ms"] = max(0, _int_safe(st.get("snapshot_observed_at_ms"), 0))
+            raw_rets = st.get("closed_trade_returns_bps")
+            clean_rets = (
+                [float(x) for x in raw_rets if _opt_f(x) is not None][-1000:]
+                if isinstance(raw_rets, list)
+                else []
+            )
+            st["closed_trade_returns_bps"] = clean_rets
+            st["closed_trades_count"] = max(
+                0,
+                _int_safe(
+                    st.get("closed_trades_count"),
+                    _int_safe(st.get("settlement_trades_count"), 0) + _int_safe(st.get("bounce_trades_count"), 0),
+                ),
+            )
+            st["sharpe_ex_outliers"] = _f(
+                st.get("sharpe_ex_outliers"),
+                compute_sharpe_ex_outliers(clean_rets),
+            )
             raw_positions = st.get("positions")
             if isinstance(raw_positions, dict):
                 clean_positions: dict[str, dict[str, Any]] = {}
@@ -461,6 +484,24 @@ def _compute_locked_margin_usd(
     return round(locked, 4)
 
 
+def compute_sharpe_ex_outliers(returns_bps: list[float]) -> float:
+    """Compute per-trade Sharpe ratio after trimming top/bottom 5% outlier trades."""
+    vals = sorted(float(x) for x in returns_bps if _opt_f(x) is not None)
+    if len(vals) < 5:
+        return 0.0
+    k = max(1, int(len(vals) * 0.05))
+    trimmed = vals[k : len(vals) - k]
+    if len(trimmed) < 3:
+        return 0.0
+    mean_r = sum(trimmed) / len(trimmed)
+    var_r = sum((x - mean_r) ** 2 for x in trimmed) / (len(trimmed) - 1)
+    std_r = math.sqrt(var_r)
+    if not math.isfinite(std_r) or std_r <= 1e-9:
+        return 0.0
+    res = mean_r / std_r
+    return round(res, 4) if math.isfinite(res) else 0.0
+
+
 def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     """Build the standardized Autopilot/API/metrics summary dict."""
     start_cap = max(_f(state.get("starting_capital_usd"), 1.0), 1e-9)
@@ -477,6 +518,23 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     )
     leverage = gross_notional / max(equity, 1.0)
     idle_yield = max(0.0, _f(state.get("cum_idle_yield_usd"), _f(state.get("reserve_yield_usd"), 0.0)))
+    closed_cnt = max(
+        0,
+        _int_safe(
+            state.get("closed_trades_count"),
+            _int_safe(state.get("settlement_trades_count"), 0) + _int_safe(state.get("bounce_trades_count"), 0),
+        ),
+    )
+    raw_rets = state.get("closed_trade_returns_bps")
+    clean_rets = (
+        [float(x) for x in raw_rets if _opt_f(x) is not None]
+        if isinstance(raw_rets, list)
+        else []
+    )
+    sharpe_ex = _f(
+        state.get("sharpe_ex_outliers"),
+        compute_sharpe_ex_outliers(clean_rets),
+    )
     return {
         "equity_usd": round(equity, 4),
         "starting_capital_usd": round(start_cap, 4),
@@ -498,6 +556,8 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
         "current_dd_pct": round(_f(state.get("current_dd_pct")), 4),
         "share_price": round(equity / start_cap, 6),
         "nav_guard_active": bool(state.get("nav_guard_triggered", False)),
+        "closed_trades_count": closed_cnt,
+        "sharpe_ex_outliers": round(sharpe_ex, 4),
     }
 
 
@@ -855,6 +915,13 @@ def run_micro_alpha_paper_tick(
     bounce_closed = 0
     closed_this_tick: set[str] = set()
     closed_unhedged_betas: list[float] = []
+    closed_returns_bps: list[float] = list(state.get("closed_trade_returns_bps") or [])
+    closed_returns_backup: list[float] = list(closed_returns_bps)
+    eff_settlement_maker_one_way_bps = (
+        min(float(cfg.maker_fee_bps), 0.5 * float(cfg.settlement_alo_rt_cost_bps))
+        if (cfg.settlement_use_maker_alo and cfg.settlement_alo_rt_cost_bps > 0.0)
+        else float(cfg.maker_fee_bps)
+    )
 
     micro_by_coin: dict[str, dict[str, Any]] = {
         str(r.get("coin") or "").strip().upper(): r
@@ -963,8 +1030,46 @@ def run_micro_alpha_paper_tick(
         )
         # Never soft-close a pre-settlement position before it crosses the :00:00 funding boundary,
         # and when an explicit post-:00 close floor (e.g. 10m) is configured, hold through the
-        # target window unless the hard timeout has fired.
-        if not timed_out:
+        # target window unless the hard timeout or dynamic stop-loss has fired.
+        live_exit_px = mark_by_coin.get(coin)
+        stop_loss_triggered = False
+        stop_loss_detail = ""
+        if live_exit_px is not None and live_exit_px > 0.0:
+            sl_entry_px = _f(spos.get("entry_mark_px"))
+            sl_ntl = _f(spos.get("notional_usd"), cfg.settlement_slot_notional_usd)
+            if sl_entry_px > 0.0 and sl_ntl > 0.0:
+                sl_side_sgn = -1.0 if str(spos.get("side") or "short") == "short" else 1.0
+                sl_price_pnl = sl_side_sgn * (sl_ntl / sl_entry_px) * (live_exit_px - sl_entry_px)
+                sl_hedge_pnl = 0.0
+                sl_h_ntl = _f(spos.get("hedge_notional_usd"))
+                sl_h_epx = _f(spos.get("hedge_entry_px"))
+                if bool(spos.get("beta_hedged", False)) and sl_h_ntl > 0.0 and sl_h_epx > 0.0:
+                    sl_h_coin = str(spos.get("hedge_coin") or cfg.settlement_hedge_coin).strip().upper()
+                    sl_h_px = _f(mark_by_coin.get(sl_h_coin), sl_h_epx)
+                    sl_hedge_pnl = (-sl_side_sgn) * (sl_h_ntl / sl_h_epx) * (sl_h_px - sl_h_epx)
+                sl_fee_bps = eff_settlement_maker_one_way_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps
+                sl_exit_fee = (sl_ntl + (sl_h_ntl if bool(spos.get("beta_hedged", False)) else 0.0)) * sl_fee_bps * 1e-4
+                sl_entry_fee = _f(spos.get("entry_fee_usd"), sl_exit_fee)
+                sl_fund_usd = 0.0
+                if crossed_settlement:
+                    sl_fund_bps = _f(
+                        settled_funding_map.get(coin),
+                        _f(spos.get("funding_hourly_bps"), _f(snap_funding_bps_by_coin.get(coin), 0.0)),
+                    )
+                    sl_fund_usd = (-sl_side_sgn) * sl_ntl * (sl_fund_bps * 1e-4)
+                cur_net_bps = ((sl_fund_usd + sl_price_pnl + sl_hedge_pnl - sl_entry_fee - sl_exit_fee) / sl_ntl) * 1e4
+                rvol_pos = _opt_f(spos.get("residual_vol_18m_bps"))
+                rvol_sl = (
+                    max(15.0, float(cfg.settlement_stop_loss_rvol_mult) * float(rvol_pos))
+                    if (cfg.settlement_stop_loss_rvol_mult > 0.0 and rvol_pos is not None and rvol_pos > 0.0)
+                    else 0.0
+                )
+                hard_sl = max(0.0, float(cfg.settlement_stop_loss_bps))
+                dyn_sl_bps = min(hard_sl, rvol_sl) if (hard_sl > 0.0 and rvol_sl > 0.0) else max(hard_sl, rvol_sl)
+                if dyn_sl_bps > 0.0 and cur_net_bps <= -dyn_sl_bps:
+                    stop_loss_triggered = True
+                    stop_loss_detail = f"settlement_dynamic_stop_loss({cur_net_bps:+.1f}bps<=-{dyn_sl_bps:.1f}bps)"
+        if not timed_out and not stop_loss_triggered:
             if (
                 cfg.enforce_settlement_entry_window
                 or cfg.settlement_min_post_hour_close_minutes > 0.0
@@ -976,14 +1081,14 @@ def run_micro_alpha_paper_tick(
                 and min_after_hour < cfg.settlement_min_post_hour_close_minutes
             ):
                 continue
-        exit_px = mark_by_coin.get(coin)
+        exit_px = live_exit_px
         if exit_px is None or exit_px <= 0.0:
             if not timed_out:
                 continue
             exit_px = _f(spos.get("entry_mark_px"))
             if exit_px <= 0.0:
                 continue
-        if not timed_out and not post_hour_expired:
+        if not timed_out and not post_hour_expired and not stop_loss_triggered:
             # Only settle against a newer observation (or live mark) after the selected exit horizon has elapsed
             if elapsed_min < float(exit_horizon_min):
                 continue
@@ -1007,7 +1112,7 @@ def run_micro_alpha_paper_tick(
         h_entry_px = _f(spos.get("hedge_entry_px"))
         h_ntl = _f(spos.get("hedge_notional_usd"))
         h_exit_px = _f(mark_by_coin.get(h_coin), h_entry_px) if is_hedged else 0.0
-        eff_exit_fee_bps = cfg.maker_fee_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps
+        eff_exit_fee_bps = eff_settlement_maker_one_way_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps
         hedge_pnl = 0.0
         hedge_exit_fee = 0.0
         hedge_funding_usd = 0.0
@@ -1070,13 +1175,15 @@ def run_micro_alpha_paper_tick(
         tick_costs_usd += exit_fee
         settlement_trades += 1
         closed_unhedged_betas.append(avg_unhedged_beta_usd)
+        if notional > 0.0:
+            closed_returns_bps.append(round((final_rt_net_pnl / notional) * 1e4, 4))
         finalize_closed_position_timeline(
             state_dir,
             strategy_id="micro_alpha_paper",
             pair=coin,
             pos=spos,
             ts_ms=ts_ms,
-            exit_reason="settlement_exit",
+            exit_reason=stop_loss_detail if stop_loss_triggered else "settlement_exit",
             spot_1h_apr=_opt_f(spos.get("funding_apr_pct")),
             cum_funding_usd=round(primary_funding_usd + hedge_funding_usd, 4),
             cum_fees_usd=rt_cost_usd,
@@ -1117,7 +1224,7 @@ def run_micro_alpha_paper_tick(
                 "residual_vol_18m_bps": _opt_f(spos.get("residual_vol_18m_bps")),
                 "snr": _opt_f(spos.get("snr")),
                 "execution_mode": str(spos.get("execution_mode") or ("maker_alo" if cfg.settlement_use_maker_alo else "taker")),
-                "reason": "settlement_max_hold_timeout" if timed_out else "realized_settlement_exit",
+                "reason": stop_loss_detail if stop_loss_triggered else ("settlement_max_hold_timeout" if timed_out else "realized_settlement_exit"),
             }
         )
 
@@ -1302,14 +1409,29 @@ def run_micro_alpha_paper_tick(
                 side_sgn_chk = -1.0 if eff_side == "short" else 1.0
                 hedge_sgn_chk = -side_sgn_chk
                 # Signed hedge funding contribution + round-trip beta-hedge execution fee per 1x primary notional in bps
-                eff_fee_bps_chk = cfg.maker_fee_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps
+                eff_fee_bps_chk = eff_settlement_maker_one_way_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps
                 hedge_rt_fee_bps = 2.0 * beta_chk * eff_fee_bps_chk
                 hedge_fund_contrib_bps = (-hedge_sgn_chk) * beta_chk * h_fund_chk
                 hedge_fund_drag_bps = hedge_fund_contrib_bps - hedge_rt_fee_bps
+            primary_ow_fee_chk = eff_settlement_maker_one_way_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps
+            primary_rt_fee_chk = 2.0 * primary_ow_fee_chk
+            total_rt_fee_chk = primary_rt_fee_chk + (hedge_rt_fee_bps if cfg.settlement_beta_hedge else 0.0)
+            min_fund_hurdle_bps = total_rt_fee_chk + max(0.0, float(cfg.settlement_min_net_funding_bps))
+            if (cfg.settlement_alo_rt_cost_bps > 0.0 or cfg.settlement_min_net_funding_bps > 0.0) and abs(eff_fund_bps) < min_fund_hurdle_bps:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(eff_fund_apr_pct),
+                    reason="min_funding_net_cost",
+                    detail=f"|fund|={abs(eff_fund_bps):.2f}bps < hurdle={min_fund_hurdle_bps:.2f}bps (rt={total_rt_fee_chk:.2f}bps)",
+                )
+                continue
             primary_extra_fee_bps = (
                 0.0
                 if cfg.settlement_use_maker_alo
-                else max(0.0, 2.0 * (cfg.taker_fee_bps - cfg.maker_fee_bps))
+                else max(0.0, 2.0 * (cfg.taker_fee_bps - eff_settlement_maker_one_way_bps))
             )
             eff_cap_1m = cap_1m - primary_extra_fee_bps + hedge_fund_drag_bps
             eff_cap_5m = cap_5m - primary_extra_fee_bps + hedge_fund_drag_bps
@@ -1397,7 +1519,7 @@ def run_micro_alpha_paper_tick(
             vol_scale = compute_settlement_residual_vol_scale(rvol_18m, cfg)
             notional = round(cfg.settlement_slot_notional_usd * vol_scale * tier_slot_scale, 2)
             use_maker = bool(cfg.settlement_use_maker_alo)
-            entry_fee_bps = cfg.maker_fee_bps if use_maker else cfg.taker_fee_bps
+            entry_fee_bps = eff_settlement_maker_one_way_bps if use_maker else cfg.taker_fee_bps
             entry_fee = notional * entry_fee_bps * 1e-4
             beta_hedged = False
             hedge_coin = ""
@@ -1566,6 +1688,7 @@ def run_micro_alpha_paper_tick(
         settlement_trades = 0
         settlement_opened = 0
         closed_unhedged_betas = []
+        closed_returns_bps = closed_returns_backup
         state["nav_guard_triggers"] = max(0, _int_safe(state.get("nav_guard_triggers"), 0)) + 1
 
     # 4. Close H2 bounce positions hitting TP / SL / time-stop (or cancel stale resting ALO)
@@ -1607,6 +1730,8 @@ def run_micro_alpha_paper_tick(
                 final_net = _f(pos.get("cum_pnl_usd")) - _f(pos.get("cum_cost_usd")) - exit_fee
                 bounce_closed += 1
                 state["bounce_trades_count"] = max(0, _int_safe(state.get("bounce_trades_count"), 0)) + 1
+                if notional > 0.0:
+                    closed_returns_bps.append(round((final_net / notional) * 1e4, 4))
                 reason = "take_profit" if hit_tp else ("stop_loss" if hit_sl else "max_hold_exit")
                 trade_rows.append(
                     {
@@ -1695,6 +1820,11 @@ def run_micro_alpha_paper_tick(
     state["cum_bounce_pnl_usd"] = round(_f(state.get("cum_bounce_pnl_usd")) + tick_bounce_pnl_usd, 4)
     state["cum_costs_usd"] = round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4)
     state["settlement_trades_count"] = max(0, _int_safe(state.get("settlement_trades_count"), 0)) + settlement_trades
+    state["closed_trade_returns_bps"] = closed_returns_bps[-1000:]
+    state["closed_trades_count"] = max(0, _int_safe(state.get("settlement_trades_count"), 0)) + max(
+        0, _int_safe(state.get("bounce_trades_count"), 0)
+    )
+    state["sharpe_ex_outliers"] = compute_sharpe_ex_outliers(state["closed_trade_returns_bps"])
 
     prev_beta_sum = max(0.0, _f(state.get("unhedged_beta_sum_usd"), 0.0))
     prev_beta_cnt = max(0, _int_safe(state.get("unhedged_beta_samples"), 0))

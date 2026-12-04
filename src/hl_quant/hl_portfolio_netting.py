@@ -448,12 +448,19 @@ def compute_rebalance_flow_netting(
     rep = compute_netted_portfolio_targets(sleeve_flows, est_fee_bps=est_fee_bps)
     matched_one_way = round(0.5 * _f(rep.get("netted_offset_usd")), 2)
     one_way_savings = round(matched_one_way * (max(0.0, est_fee_bps) / 1e4), 4)
+    net_delta_vector = {
+        str(r["coin"]): round(_f(r.get("net_notional_usd")), 2)
+        for r in (rep.get("per_coin") or [])
+        if abs(_f(r.get("net_notional_usd"))) > 1e-6
+    }
     return {
         "gross_flow_notional_usd": rep["gross_order_notional_usd"],
         "net_flow_notional_usd": rep["net_order_notional_usd"],
         "netted_offset_usd": rep["netted_offset_usd"],
         "netted_notional_usd": rep["netted_offset_usd"],
         "matched_one_way_notional_usd": matched_one_way,
+        "matched_internal_volume_usd": matched_one_way,
+        "net_delta_vector": net_delta_vector,
         "netting_efficiency_pct": rep["netting_efficiency_pct"],
         "estimated_fee_savings_usd": one_way_savings,
         "gross_fee_savings_usd": rep["estimated_fee_savings_usd"],
@@ -515,8 +522,21 @@ def build_autopilot_netting_snapshot(
         report["estimated_fee_savings_usd"] = round(offset_tot * (max(0.0, est_fee_bps) / 1e4), 4)
         report["intra_sleeve_offset_usd"] = round(extra_off, 2)
     report["netted_notional_usd"] = report["netted_offset_usd"]
+    report["matched_internal_volume_usd"] = round(0.5 * _f(report.get("netted_offset_usd")), 2)
+    report["net_delta_vector"] = {
+        str(r["coin"]): round(_f(r.get("net_notional_usd")), 2)
+        for r in (report.get("per_coin") or [])
+        if abs(_f(r.get("net_notional_usd"))) > 1e-6
+    }
     if isinstance(rebalance_flow_netting, dict):
         report["rebalance_flow_netting"] = rebalance_flow_netting
+        report["rebalance_flow_matched_internal_volume_usd"] = round(
+            _f(
+                rebalance_flow_netting.get("matched_internal_volume_usd"),
+                _f(rebalance_flow_netting.get("matched_one_way_notional_usd")),
+            ),
+            2,
+        )
     same_sign_coins: list[str] = []
     opp_sign_coins: list[str] = []
     for r in report.get("per_coin") or []:

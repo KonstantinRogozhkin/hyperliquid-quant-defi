@@ -559,6 +559,33 @@ def compute_spot_perp_locked_roe_hurdle_apr(
     return round(req_locked_roe, 4), round(req_nominal, 4)
 
 
+def compute_spot_perp_exit_roe_hurdle_apr(
+    *,
+    exit_benchmark_apr_pct: float,
+    exit_cost_usd: float,
+    net_equity_usd: float,
+    exit_amort_days: float = 14.0,
+    entry_roe_hurdle_apr_pct: float | None = None,
+    min_hysteresis_gap_apr_pct: float = 0.01,
+) -> float:
+    """Compute sunk-cost-aware passive ROE exit hurdle: ``exit_benchmark - exit_fee_amortization``.
+
+    Strictly guarantees ``exit_roe_hurdle < entry_roe_hurdle`` when ``entry_roe_hurdle_apr_pct``
+    is provided (hysteresis invariant).
+    """
+    bench = max(0.0, _f(exit_benchmark_apr_pct, 0.0))
+    eq = max(1.0, _f(net_equity_usd, 1.0))
+    cost = max(0.0, _f(exit_cost_usd, 0.0))
+    amort_d = max(1.0, _f(exit_amort_days, 14.0))
+    exit_fee_amort_apr = (cost / eq) * 100.0 * (365.0 / amort_d)
+    exit_hurdle = bench - exit_fee_amort_apr
+    if entry_roe_hurdle_apr_pct is not None:
+        max_allowed = float(entry_roe_hurdle_apr_pct) - max(1e-4, _f(min_hysteresis_gap_apr_pct, 0.01))
+        if exit_hurdle >= max_allowed:
+            exit_hurdle = max_allowed
+    return round(exit_hurdle, 4)
+
+
 def _is_khype_loop_eligible(
     base_symbol: str,
     spot_token: str,
@@ -2910,17 +2937,37 @@ def run_spot_perp_paper_tick(
                         pos["neg_carry_cum_bleed_usd"] = 0.0
 
                     live_roe_exit = _f(pos.get("live_locked_roe_apr_pct"), live_opp_net_apr + col_roe_exit)
+                    pos_eq_exit = max(1.0, _pos_net_equity(pos, include_boros=False))
+                    pos_cap_mult_exit = max(1.0, pos_eq_exit / max(ntl_chk, 1.0))
+                    pos_rt_bps_exit = 2.0 * (
+                        float(opp.alo_effective_cost_bps)
+                        if (cfg.use_alo_maker_execution and opp.alo_effective_cost_bps is not None)
+                        else float(cfg.one_way_fee_bps)
+                    )
+                    entry_roe_hurdle_exit, _ = compute_spot_perp_locked_roe_hurdle_apr(
+                        tier0_apr_pct=float(tier0_apr_eff),
+                        hlp_apr_pct=float(hlp_apr) if cfg.require_hlp_hurdle else 0.0,
+                        rt_cost_bps=pos_rt_bps_exit,
+                        capital_lock_multiplier=pos_cap_mult_exit,
+                        amort_days=float(cfg.hurdle_amortization_days),
+                        buffer_apr_pct=float(cfg.locked_roe_buffer_apr_pct),
+                    )
+                    maker_exit_cost_usd = max(
+                        1.0,
+                        float(pos["perp_notional_usd"]) * (cfg.spot_maker_fee_bps + cfg.perp_maker_fee_bps) / 1e4,
+                    )
+                    uw_exit_hurdle = compute_spot_perp_exit_roe_hurdle_apr(
+                        exit_benchmark_apr_pct=float(tier0_apr_eff),
+                        exit_cost_usd=maker_exit_cost_usd,
+                        net_equity_usd=pos_eq_exit,
+                        exit_amort_days=14.0,
+                        entry_roe_hurdle_apr_pct=entry_roe_hurdle_exit,
+                    )
                     is_paid_back_neg_roe = bool(pos.get("payback_achieved")) and live_roe_exit < 0.0
                     uw_min_hold_h = (
                         min(6.0, max(1.0, cfg.min_hold_hours_before_soft_exit))
                         if is_paid_back_neg_roe
                         else max(24.0, cfg.min_hold_hours_before_soft_exit)
-                    )
-                    uw_shortfall_14d = (
-                        (float(tier0_apr_eff) - live_roe_exit)
-                        / 100.0
-                        * (14.0 / 365.0)
-                        * max(1.0, _pos_net_equity(pos, include_boros=False))
                     )
                     uw_passive_ok = (
                         not pos_boros_locked
@@ -2928,9 +2975,7 @@ def run_spot_perp_paper_tick(
                         and cfg.require_capital_adjusted_hurdle
                         and cfg.enable_treasury_auto_sweep
                         and held_h >= uw_min_hold_h
-                        and live_roe_exit < float(tier0_apr_eff)
-                        and uw_shortfall_14d
-                        > max(1.0, float(pos["perp_notional_usd"]) * (cfg.spot_maker_fee_bps + cfg.perp_maker_fee_bps) / 1e4)
+                        and live_roe_exit < uw_exit_hurdle
                     )
 
                     if not pos_boros_locked and live_dir_apr <= cfg.emergency_flip_apr_pct:
@@ -3036,18 +3081,17 @@ def run_spot_perp_paper_tick(
                                 and cfg.include_hlp_in_capital_hurdle
                                 and cfg.enable_treasury_auto_sweep
                                 and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
-                                and (live_opp_net_apr + col_roe_exit)
-                                < max(hlp_apr if cfg.require_hlp_hurdle else 0.0, float(tier0_apr_eff)) - 2.0
-                                and (
-                                    (
-                                        max(hlp_apr if cfg.require_hlp_hurdle else 0.0, float(tier0_apr_eff))
-                                        - (live_opp_net_apr + col_roe_exit)
-                                    )
-                                    / 100.0
-                                    * (14.0 / 365.0)
-                                    * max(1.0, _pos_net_equity(pos, include_boros=False))
+                                and live_roe_exit
+                                < compute_spot_perp_exit_roe_hurdle_apr(
+                                    exit_benchmark_apr_pct=max(
+                                        hlp_apr if cfg.require_hlp_hurdle else 0.0,
+                                        float(tier0_apr_eff),
+                                    ),
+                                    exit_cost_usd=2.0 * est_exit_chk,
+                                    net_equity_usd=pos_eq_exit,
+                                    exit_amort_days=14.0,
+                                    entry_roe_hurdle_apr_pct=entry_roe_hurdle_exit,
                                 )
-                                > 2.0 * est_exit_chk
                             ):
                                 low_apr_streaks[base] = advance_streak(
                                     low_apr_streaks.get(base),
@@ -3057,7 +3101,7 @@ def run_spot_perp_paper_tick(
                                 )
                                 if streak_count(low_apr_streaks[base]) >= cfg.exit_confirm_ticks:
                                     bench_ex = max(hlp_apr if cfg.require_hlp_hurdle else 0.0, float(tier0_apr_eff))
-                                    exit_reason = f"reserve_opportunity_cost({live_opp_net_apr + col_roe_exit:+.1f}%<Res {bench_ex:+.1f}%)"
+                                    exit_reason = f"reserve_opportunity_cost({live_roe_exit:+.1f}%<Res {bench_ex:+.1f}%)"
                             else:
                                 low_apr_streaks[base] = advance_streak(None, qualifies=False, now_ms=ts_ms)
                                 pos.pop("underwater_roe_streak", None)
@@ -3585,7 +3629,7 @@ def run_spot_perp_paper_tick(
                     and cred_basis_open is not None
                     and cred_basis_open >= cfg.positive_basis_fast_track_cover_ratio * max(rt_cost_bps_hurdle, 1.0)
                 )
-                if cfg.use_24h_ewma_roe_hurdle:
+                if cfg.use_24h_ewma_roe_hurdle and cfg.require_capital_adjusted_hurdle:
                     req_locked_roe, req_nominal_funding = compute_spot_perp_locked_roe_hurdle_apr(
                         tier0_apr_pct=float(tier0_apr_eff),
                         hlp_apr_pct=float(hlp_apr) if cfg.require_hlp_hurdle else 0.0,
@@ -3650,7 +3694,7 @@ def run_spot_perp_paper_tick(
                 overflow_only_cap: float | None = None
                 is_core_pair = opp.base_symbol.upper() in {"BTC", "ETH"} or opp.spot_token.upper() in {"UBTC", "UETH"}
                 if needs_overflow_bypass:
-                    if cfg.use_24h_ewma_roe_hurdle:
+                    if cfg.use_24h_ewma_roe_hurdle and cfg.require_capital_adjusted_hurdle:
                         record_gate_rejection(
                             state,
                             ts_ms=ts_ms,

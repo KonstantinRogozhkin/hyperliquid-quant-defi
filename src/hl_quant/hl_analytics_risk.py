@@ -2689,6 +2689,30 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = 75.0
                 payback_is_fallback = True
                 payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
+        elif sid in ("cex_dex_paper", "hip3_paper"):
+            payback_formula = "funding_plus_basis_mtm_over_costs"
+            realized_basis_mtm = _f(
+                st.get("cum_basis_mtm_usd"),
+                _f(st.get("realized_basis_mtm_usd"), _f(st.get("cum_mtm_usd"))),
+            )
+            carry = (
+                _f(st.get("cum_funding_usd"))
+                + realized_basis_mtm
+                + _f(st.get("cum_collateral_yield_usd"))
+                + _f(st.get("cum_hlp_yield_usd"))
+            )
+            total_gross = carry + _f(st.get("cum_pair_pnl_usd")) + _f(st.get("cum_bounce_pnl_usd"))
+            costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
+            if cost_yield_ratio is None and costs > 0.0:
+                cost_yield_ratio = costs / carry if carry > 0.0 else 2.0
+            if costs > 0.0:
+                payback_raw_value = round(max(0.0, carry) / costs, 2)
+                gross_over_cost_ratio = round(max(0.0, total_gross) / costs, 2)
+                payback_score = _clamp_0_100((max(0.0, carry) / max(1.0, costs)) * 50.0)
+            elif _f(row.get("share_price_net"), 1.0) >= 1.0:
+                payback_score = 75.0
+                payback_is_fallback = True
+                payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
         else:
             payback_formula = "cum_funding_over_costs"
             if sid == "boros_paper":

@@ -506,6 +506,10 @@ def _evaluate_candidate_full(
     # so a transient 1h dip below HL's 10.95% shelf can NEVER trigger a doomed short_yu entry.
     long_edge = (ref_float - ask_apr) if ask_apr is not None else None
     short_edge = (bid_apr - ref_float) if bid_apr is not None else None
+    if long_edge is not None and long_edge <= 0.0:
+        long_edge = None
+    if short_edge is not None and short_edge <= 0.0:
+        short_edge = None
     if (
         cfg.block_short_yu_below_hl_baseline
         and (not is_spread_mkt)
