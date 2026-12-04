@@ -1096,6 +1096,25 @@ def run_stat_arb_paper_tick(
             marks = {c: q.mark_px for c, q in hl_q.items() if math.isfinite(q.mark_px) and q.mark_px > 0.0}
             if funding_rates_h is None:
                 rates_h = {c: _f(q.funding_rate_h, 0.0) for c, q in hl_q.items()}
+            builder_coins = {c for a, b in signal_pairs for c in (a, b) if ":" in c}
+            for _p in (state.get("positions") or {}).values():
+                if isinstance(_p, dict):
+                    for _ck in ("coin_a", "coin_b"):
+                        _cv = str(_p.get(_ck) or "").strip()
+                        if ":" in _cv:
+                            builder_coins.add(_cv)
+            builder_dexes = tuple(sorted({c.split(":", 1)[0] for c in builder_coins if ":" in c}))
+            if builder_dexes:
+                from hl_quant import hl_hip3_builder_arb as hip3_arb
+
+                _, builder_mkts = hip3_arb.fetch_hip3_builders_and_markets(
+                    http_client, dex_names=builder_dexes, info_url=info_url
+                )
+                for bm in builder_mkts:
+                    if math.isfinite(bm.mark_px) and bm.mark_px > 0.0:
+                        marks[bm.full_symbol] = float(bm.mark_px)
+                    if funding_rates_h is None and math.isfinite(bm.funding_rate_h):
+                        rates_h[bm.full_symbol] = float(bm.funding_rate_h)
         else:
             marks = {str(k): _f(v, 0.0) for k, v in live_marks.items() if _f(v, 0.0) > 0.0}
 

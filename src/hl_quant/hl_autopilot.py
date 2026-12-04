@@ -1244,6 +1244,8 @@ def collect_desk_sleeve_metrics(
             "positions_count": len(ma_pos) + len(ma_spos),
             "ticks": int(_f(ma_st.get("ticks_count", ma_st.get("ticks")), len(ma_rets))),
             "deployed_frac": ma_dep,
+            "closed_trades_count": _int_safe(ma_st.get("closed_trades_count", ma_st.get("closed_trades")), 0),
+            "sharpe_ex_outliers": ma_st.get("sharpe_ex_outliers", ma_st.get("ex_outlier_sharpe")),
             "returns": ma_rets,
             "returns_dt_hours": ma_rets_dt,
             "venue": "HyperCore Micro-Alpha",
@@ -1454,7 +1456,9 @@ def _is_micro_alpha_statistically_proven(
     )
     if closed_trades < int(cfg.micro_alpha_min_closed_trades):
         return False
-    raw_ex_sh = info.get("ex_outlier_sharpe")
+    raw_ex_sh = info.get("sharpe_ex_outliers")
+    if raw_ex_sh is None:
+        raw_ex_sh = info.get("ex_outlier_sharpe")
     if raw_ex_sh is not None:
         ex_sh = _f(raw_ex_sh, float("nan"))
         return math.isfinite(ex_sh) and ex_sh >= float(cfg.micro_alpha_min_ex_outlier_sharpe)
@@ -1601,7 +1605,14 @@ def _compute_sleeve_hard_cap(
     if name == "micro_alpha_paper":
         ma_info = sleeves.get("micro_alpha_paper") or {}
         has_trade_telemetry = any(
-            k in ma_info for k in ("closed_trades", "closed_trades_count", "closed_pairs_count", "ex_outlier_sharpe")
+            k in ma_info
+            for k in (
+                "closed_trades",
+                "closed_trades_count",
+                "closed_pairs_count",
+                "sharpe_ex_outliers",
+                "ex_outlier_sharpe",
+            )
         )
         if has_trade_telemetry or cfg.min_micro_alpha_weight <= cfg.micro_alpha_unproven_cap_weight:
             if not _is_micro_alpha_statistically_proven(ma_info, cfg=cfg):

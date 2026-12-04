@@ -350,3 +350,105 @@ def test_lever8_exposes_closed_trades_count_and_sharpe_ex_outliers(tmp_path: Pat
     assert r1["state"]["closed_trades_count"] == 1
     assert r1["summary"]["closed_trades_count"] == 1
     assert len(r1["state"]["closed_trade_returns_bps"]) == 1
+
+
+def test_statarb_fetches_hip3_builder_contexts_and_payback_aggregates_partial_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """HIP-3 builder marks/funding are fetched when live_marks is None, and hl_payback aggregates PARTIAL_CLOSE."""
+    import json
+    import pandas as pd
+    from hl_quant import cross_dex_scanner as cds
+    from hl_quant import hl_hip3_builder_arb as hip3_arb
+    from hl_quant import hl_payback as pb
+
+    monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        hip3_arb,
+        "fetch_hip3_builders_and_markets",
+        lambda *_a, **_kw: (
+            1,
+            [
+                hip3_arb.Hip3BuilderMarket(
+                    "xyz",
+                    "TradeXYZ",
+                    "xyz:NVDA",
+                    "NVDA",
+                    150.0,
+                    150.0,
+                    0.0,
+                    0.0001,
+                    87.6,
+                    5_000_000.0,
+                    5_000_000.0,
+                    False,
+                    20,
+                    growth_mode=True,
+                ),
+                hip3_arb.Hip3BuilderMarket(
+                    "xyz",
+                    "TradeXYZ",
+                    "xyz:AVGO",
+                    "AVGO",
+                    200.0,
+                    200.0,
+                    0.0,
+                    -0.0001,
+                    -87.6,
+                    5_000_000.0,
+                    5_000_000.0,
+                    False,
+                    20,
+                    growth_mode=True,
+                ),
+            ],
+        ),
+    )
+    t_ny = _ts_utc(2026, 12, 3, 15, 0, 0)
+    sa_dir = tmp_path / "sa_builder"
+    cfg = sa.StatArbPaperConfig(
+        enable_hip3_growth_pairs=True,
+        enable_stationarity_filter=False,
+        require_z_hook_confirmation=False,
+        enable_breakout_divergence_filter=False,
+        min_take_profit_roe_bps=0.0,
+        min_tp_cost_mult=0.0,
+        max_adverse_funding_apr_pct=1000.0,
+    )
+    # Seed oscillating candles so sd > 0; live_marks=None & funding_rates_h=None must pull xyz:NVDA / xyz:AVGO from builder fetch
+    closes = {
+        "xyz:NVDA": [140.0 + 0.2 * ((-1) ** i) for i in range(120)],
+        "xyz:AVGO": [200.0 + 0.2 * ((-1) ** (i + 1)) for i in range(120)],
+    }
+    import httpx
+    res = sa.run_stat_arb_paper_tick(
+        httpx.Client(),
+        state_dir=sa_dir,
+        cfg=cfg,
+        now_ms=t_ny,
+        pairs=(("xyz:NVDA", "xyz:AVGO"),),
+        candle_closes=closes,
+        live_marks=None,
+        funding_rates_h=None,
+    )
+    assert res["status"] == "ok"
+    assert "xyz:NVDA/xyz:AVGO" in res["state"]["positions"]
+
+    # Verify hl_payback aggregates PARTIAL_CLOSE + CLOSE into realized_net_pnl_usd
+    pb_root = tmp_path / "paper"
+    sa_pb = pb_root / "hl_stat_arb_paper"
+    sa_pb.mkdir(parents=True, exist_ok=True)
+    (sa_pb / "state.json").write_text(
+        json.dumps({"starting_capital_usd": 100_000.0, "equity_usd": 100_090.0, "closed_pairs_count": 1, "payback_achieved_count": 1}),
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        [
+            {"tick_ms": 1_000, "action": "OPEN", "pair": "ETH/SOL", "cost_usd": 3.0, "round_trip_cost_usd": 6.0},
+            {"tick_ms": 2_000, "action": "PARTIAL_CLOSE", "pair": "ETH/SOL", "cost_usd": 1.5, "round_trip_cost_usd": 3.0, "final_net_pnl_usd": 80.0, "hours_held": 5.0},
+            {"tick_ms": 3_000, "action": "CLOSE", "pair": "ETH/SOL", "cost_usd": 1.5, "round_trip_cost_usd": 3.0, "final_net_pnl_usd": 10.0, "hours_held": 10.0, "reason": "mean_reverted"},
+        ]
+    ).to_parquet(sa_pb / "trades.parquet", index=False)
+    rep = pb.build_payback_payload(pb_root)
+    sa_closed = [s for s in rep["closed_summary"] if s["strategy_id"] == "stat_arb_paper"]
+    assert len(sa_closed) == 1
+    assert sa_closed[0]["realized_net_pnl_usd"] == pytest.approx(90.0)
+    assert sa_closed[0]["paid_back_count"] == 1

@@ -489,3 +489,44 @@ def test_scheduler_wires_all_9_lever_production_flags(tmp_path: Path) -> None:
     assert "--enable-hip3-growth-pairs" in sa_cmd
     assert "--target-risk-usd" in sa_cmd and "300" in sa_cmd
     assert "--settlement-alo-rt-cost-bps" in ma_cmd and "1.75" in ma_cmd
+
+
+def test_lever8_collect_desk_sleeve_metrics_propagates_sharpe_ex_outliers(tmp_path: Path) -> None:
+    """collect_desk_sleeve_metrics propagates closed_trades_count & sharpe_ex_outliers from hl_micro_alpha_paper/state.json."""
+    data_root = tmp_path / "paper"
+    _seed_base_sleeves(data_root)
+    _write_json(
+        data_root / "hl_micro_alpha_paper" / "state.json",
+        {
+            "starting_capital_usd": 25_000.0,
+            "equity_usd": 26_000.0,
+            "closed_trades_count": 120,
+            "sharpe_ex_outliers": 0.1,
+        },
+    )
+    sleeves = ap.collect_desk_sleeve_metrics(data_root)
+    assert sleeves["micro_alpha_paper"]["closed_trades_count"] == 120
+    assert sleeves["micro_alpha_paper"]["sharpe_ex_outliers"] == pytest.approx(0.1)
+
+    cfg = ap.AutopilotConfig(
+        min_micro_alpha_weight=0.14,
+        micro_alpha_pre_gate_cap_weight=0.16,
+        micro_alpha_post_gate_target_weight=0.16,
+        micro_alpha_post_gate_cap_weight=0.18,
+        micro_alpha_unproven_cap_weight=0.05,
+    )
+    w_bad = ap.compute_autopilot_target_weights(sleeves, cta_active=False, cfg=cfg)
+    assert w_bad["micro_alpha_paper"] <= 0.05 + 1e-6
+
+    _write_json(
+        data_root / "hl_micro_alpha_paper" / "state.json",
+        {
+            "starting_capital_usd": 25_000.0,
+            "equity_usd": 26_000.0,
+            "closed_trades_count": 120,
+            "sharpe_ex_outliers": 1.2,
+        },
+    )
+    sleeves_ok = ap.collect_desk_sleeve_metrics(data_root)
+    w_ok = ap.compute_autopilot_target_weights(sleeves_ok, cta_active=False, cfg=cfg)
+    assert w_ok["micro_alpha_paper"] > 0.05

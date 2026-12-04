@@ -407,3 +407,63 @@ def test_lever2_cash_buffer_swept_to_0_5_to_1_pct(tmp_path: Path) -> None:
     assert "NVDA" in res_hp["state"]["positions"]
     assert res_hp["state"]["free_cash_usd"] <= res_hp["state"]["equity_usd"] * 0.01 + 1.0
     assert res_hp["state"]["swept_treasury_usd"] > 40_000.0
+
+
+def test_lever5_basis_stop_guard_measures_relative_to_entry_basis(tmp_path: Path) -> None:
+    """Short-HL entry with +20 bps favorable basis must NOT trip -15 bps stop when prices stay unchanged."""
+    t0 = 1_796_400_000_000
+    next_8h_ms = t0 + 7 * 3_600_000
+    cfg = cxd.CexDexPaperConfig(
+        starting_capital_usd=100_000.0,
+        slot_notional_usd=4_000.0,
+        min_persistence_ticks=1,
+        use_ewma_entry_gate=False,
+        allow_calendar_normalized_squeeze=True,
+        squeeze_mismatch_clip_usd=2_000.0,
+        squeeze_post_cex_align_hours=2.0,
+        squeeze_basis_stop_guard_bps=-15.0,
+        max_payback_hours=72.0,
+    )
+    # Long HL at 99.80 vs CEX at 100.00 (-250% HL funding squeeze) -> favorable +20 bps entry basis (hl_sign = +1 -> signed_spread = -20 bps)
+    res_open = cxd.run_cex_dex_paper_tick(
+        None,
+        state_dir=tmp_path / "cx_rel",
+        cfg=cfg,
+        now_ms=t0,
+        hl_quotes={"BERA": _cex_q("hyperliquid", "BERA", 99.80, -250.0)},
+        cex_quotes_by_venue={
+            "okx": {"BERA": _cex_q("okx", "BERA", 100.00, 0.0, raw_sym="BERA-USDT-SWAP", interval_h=8.0, next_ms=next_8h_ms)}
+        },
+        book_fetcher=lambda v, _s, _c="": _deep_book(99.80 if v == "hyperliquid" else 100.00),
+    )
+    assert "BERA" in res_open["state"]["positions"]
+    assert res_open["state"]["positions"]["BERA"]["basis_stop_guard_bps"] == pytest.approx(-15.0)
+    assert res_open["state"]["positions"]["BERA"]["entry_signed_spread_bps"] == pytest.approx(-20.0)
+
+    # Next tick with unchanged prices: live_basis_change = 0.0 bps -> MUST stay open!
+    res_hold = cxd.run_cex_dex_paper_tick(
+        None,
+        state_dir=tmp_path / "cx_rel",
+        cfg=cfg,
+        now_ms=t0 + 3_600_000,
+        hl_quotes={"BERA": _cex_q("hyperliquid", "BERA", 99.80, -250.0)},
+        cex_quotes_by_venue={
+            "okx": {"BERA": _cex_q("okx", "BERA", 100.00, 0.0, raw_sym="BERA-USDT-SWAP", interval_h=8.0, next_ms=next_8h_ms - 3_600_000)}
+        },
+        book_fetcher=lambda v, _s, _c="": _deep_book(99.80 if v == "hyperliquid" else 100.00),
+    )
+    assert "BERA" in res_hold["state"]["positions"]
+
+    # Adverse basis move of -20 bps relative to entry (HL drops to 99.60 vs CEX 100.00) -> MUST trigger basis_stop_guard!
+    res_stop = cxd.run_cex_dex_paper_tick(
+        None,
+        state_dir=tmp_path / "cx_rel",
+        cfg=cfg,
+        now_ms=t0 + 2 * 3_600_000,
+        hl_quotes={"BERA": _cex_q("hyperliquid", "BERA", 99.60, -250.0)},
+        cex_quotes_by_venue={
+            "okx": {"BERA": _cex_q("okx", "BERA", 100.00, 0.0, raw_sym="BERA-USDT-SWAP", interval_h=8.0, next_ms=next_8h_ms - 2 * 3_600_000)}
+        },
+        book_fetcher=lambda v, _s, _c="": _deep_book(99.60 if v == "hyperliquid" else 100.00),
+    )
+    assert "BERA" not in res_stop["state"]["positions"]

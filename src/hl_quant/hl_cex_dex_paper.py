@@ -1092,8 +1092,17 @@ def run_cex_dex_paper_tick(
                     raw_bsg = pos.get("basis_stop_guard_bps")
                     if raw_bsg is not None and cq.mark_px > 0.0:
                         hl_sign_pos = _f(pos.get("hl_sign"), -1.0)
-                        live_mtm_basis_bps = hl_sign_pos * (hl_q.mark_px - cq.mark_px) / cq.mark_px * 1e4
-                        if live_mtm_basis_bps <= _f(raw_bsg):
+                        live_signed_spread_bps = hl_sign_pos * (hl_q.mark_px - cq.mark_px) / cq.mark_px * 1e4
+                        raw_entry_spread = pos.get("entry_signed_spread_bps")
+                        if raw_entry_spread is not None:
+                            entry_signed_spread_bps = _f(raw_entry_spread, live_signed_spread_bps)
+                        elif _f(pos.get("entry_cex_mark_px")) > 0.0 and _f(pos.get("entry_hl_mark_px")) > 0.0:
+                            e_hl = _f(pos.get("entry_hl_mark_px"))
+                            e_cx = _f(pos.get("entry_cex_mark_px"))
+                            entry_signed_spread_bps = hl_sign_pos * (e_hl - e_cx) / e_cx * 1e4
+                        else:
+                            entry_signed_spread_bps = live_signed_spread_bps
+                        if (live_signed_spread_bps - entry_signed_spread_bps) <= _f(raw_bsg):
                             exit_reason = "basis_stop_guard"
                     pos_ewma = _f(pos.get("ewma_spread_apr_pct"), live_apr)
                     hours_held = _f(pos.get("hours_held"))
@@ -1277,7 +1286,7 @@ def run_cex_dex_paper_tick(
                     if (
                         cfg.enable_settlement_timing_overlay
                         and hl_q is not None
-                        and not str(exit_reason).startswith(("hard_", "split_margin_", "missing_"))
+                        and not str(exit_reason).startswith(("hard_", "split_margin_", "missing_", "basis_stop_guard"))
                     ):
                         defer_ex, _defer_ex_rsn = evaluate_settlement_timing_overlay(
                             ts_ms,
@@ -2241,6 +2250,13 @@ def run_cex_dex_paper_tick(
                     "entry_one_way_fee_bps": round(eff_one_way_fee_bps, 4),
                     "maker_first_leg": maker_first_leg,
                     "entry_exec_basis_bps": round(exec_basis or 0.0, 2),
+                    "entry_hl_mark_px": r["hl_mark_px"],
+                    "entry_cex_mark_px": r["cex_mark_px"],
+                    "entry_signed_spread_bps": (
+                        round(_f(r["hl_sign"], -1.0) * (r["hl_mark_px"] - r["cex_mark_px"]) / r["cex_mark_px"] * 1e4, 4)
+                        if r["cex_mark_px"] > 0.0
+                        else 0.0
+                    ),
                     "entry_breakeven_hours": round(est_payback_h, 1),
                     "entry_expected_half_life_hours": round(expected_hl_h, 2),
                     "entry_hl_to_breakeven_ratio": round(hl_to_be_ratio, 3),
