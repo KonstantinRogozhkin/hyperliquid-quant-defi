@@ -585,8 +585,14 @@ def finalize_closed_position_timeline(
         )
         opened_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms"), ts_ms))
         eff_qual = qualifier
-        if not eff_qual and canonical_strategy_id(strategy_id) == "boros_paper":
+        canon_s = canonical_strategy_id(strategy_id)
+        if not eff_qual and canon_s == "boros_paper":
             eff_qual = _clean_str(pos.get("market_id"), default="") or None
+        elif not eff_qual and canon_s == "micro_alpha_paper":
+            eff_qual = (
+                _clean_str(pos.get("sleeve"), default="")
+                or ("settlement_00" if (pos.get("settlement_hour_ms") or pos.get("settle_hour_ms")) else "h2_bounce")
+            )
         tid = make_trade_id(strategy_id, pair, opened_ms, fallback_ts_ms=ts_ms, qualifier=eff_qual)
         persist_closed_trade_timeline(
             state_dir,
@@ -1562,11 +1568,21 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
     if not req_id or len(req_id) > 200 or ".." in req_id:
         return None
 
+    # Build legacy unqualified fallback key (e.g. ``sid:pair~qual:ts`` -> ``sid:pair:ts``) for pre-qualifier sidecars
+    legacy_req_id: str | None = None
+    if "~" in req_id and ":" in req_id:
+        parts_r = req_id.split(":")
+        if len(parts_r) >= 3 and "~" in parts_r[1]:
+            base_pair_r = parts_r[1].split("~", 1)[0]
+            legacy_req_id = ":".join([parts_r[0], base_pair_r, *parts_r[2:]])
+
     # 1. Check persisted closed trade timelines sidecars first
     for strat, folder in _STRATEGY_FOLDERS.items():
         tl_doc = _read_json(data_root / folder / "trade_timelines.json")
         if isinstance(tl_doc, dict) and isinstance(tl_doc.get("trades"), dict):
             hit = tl_doc["trades"].get(req_id)
+            if hit is None and legacy_req_id:
+                hit = tl_doc["trades"].get(legacy_req_id)
             if isinstance(hit, dict) and isinstance(hit.get("snapshots"), list):
                 return {
                     "trade_id": req_id,

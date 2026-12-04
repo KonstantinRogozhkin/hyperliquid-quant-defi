@@ -808,14 +808,27 @@ def build_live_reconciliation_bridge_payload(
 
     pc = attr.get("paper_comparison") if isinstance(attr.get("paper_comparison"), dict) else {}
     win_slices = attr.get("windowed_attribution") if isinstance(attr.get("windowed_attribution"), dict) else {}
-    win_slice = win_slices.get(norm_window) if (norm_window != "itd" and isinstance(win_slices.get(norm_window), dict)) else None
+    raw_win_slice = (
+        win_slices.get(norm_window)
+        if (norm_window != "itd" and isinstance(win_slices.get(norm_window), dict))
+        else None
+    )
+    # Require BOTH windowed paper and windowed MTM live returns before applying a bounded window;
+    # never mix a windowed live return against an ITD paper return.
+    win_slice = (
+        raw_win_slice
+        if (
+            raw_win_slice is not None
+            and _opt_f(raw_win_slice.get("paper_return_pct")) is not None
+            and _opt_f(raw_win_slice.get("testnet_return_pct")) is not None
+        )
+        else None
+    )
     window_applied = (norm_window == "itd") or (win_slice is not None)
     eff_window = norm_window if window_applied else "itd"
 
     if win_slice is not None:
         paper_ret_bps = _opt_f(win_slice.get("paper_return_pct"))
-        if paper_ret_bps is None:
-            paper_ret_bps = _opt_f(pc.get("paper_return_pct"))
         live_ret_bps = _opt_f(win_slice.get("testnet_return_pct"))
         per_coin = [c for c in (win_slice.get("per_coin") or []) if isinstance(c, dict)]
     else:

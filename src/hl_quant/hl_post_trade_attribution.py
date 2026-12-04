@@ -1053,6 +1053,7 @@ def compute_post_trade_attribution(
     adl_warn_threshold: float = 2.0,
     is_growth_mode: bool = False,
     markout_cache_path: Path | None = None,
+    equity_history_path: Path | None = None,
 ) -> PostTradeAttribution:
     """Compute complete post-trade attribution, real ALO fill rate, markout & liquidation audit."""
     fills: list[dict[str, Any]] = snapshot.get("fills") or []
@@ -1531,11 +1532,40 @@ def compute_post_trade_attribution(
     if abstraction and abstraction not in {"disabled", "default", "standard", "unifiedAccount", "portfolioMargin"}:
         mixed_warning = (mixed_warning + "; " if mixed_warning else "") + f"unrecognized userAbstraction={abstraction}"
 
-    # Period-bounded attribution slices (24h, 7d) so Reconciliation Bridge can apply requested windows cleanly.
+    # Period-bounded attribution slices (24h, 7d) using MTM flow-adjusted equity history when available
+    # so Reconciliation Bridge never compares realized-only live PnL against MTM paper equity.
     obs_ms_eff = int(snapshot.get("observed_at_ms", 0))
     if obs_ms_eff <= 0:
         obs_ms_eff = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
     windowed_attr: dict[str, dict[str, Any]] = {}
+    eq_hist_pts: list[tuple[int, float, float | None]] = []
+    raw_eq_hist = snapshot.get("equity_history")
+    if isinstance(raw_eq_hist, list):
+        for er in raw_eq_hist:
+            if isinstance(er, dict):
+                e_ts = int(_f(er.get("ts_ms"), _f(er.get("observed_at_ms"), 0.0)))
+                e_val = _f(er.get("equity_usd"), 0.0)
+                ef_raw = er.get("net_external_flow_usd")
+                ef_val = _f(ef_raw) if (ef_raw is not None and math.isfinite(_f(ef_raw, float("nan")))) else None
+                if e_ts > 0 and e_val > 0.0:
+                    eq_hist_pts.append((e_ts, e_val, ef_val))
+    if equity_history_path is not None and equity_history_path.is_file():
+        try:
+            eh_df = pd.read_parquet(equity_history_path)
+            if not eh_df.empty and "equity_usd" in eh_df.columns:
+                ts_c_eh = "ts_ms" if "ts_ms" in eh_df.columns else ("observed_at_ms" if "observed_at_ms" in eh_df.columns else None)
+                if ts_c_eh:
+                    for er in eh_df.to_dict(orient="records"):
+                        e_ts = int(_f(er.get(ts_c_eh), 0.0))
+                        e_val = _f(er.get("equity_usd"), 0.0)
+                        ef_raw = er.get("net_external_flow_usd")
+                        ef_val = _f(ef_raw) if (ef_raw is not None and not pd.isna(ef_raw) and math.isfinite(_f(ef_raw, float("nan")))) else None
+                        if e_ts > 0 and e_val > 0.0:
+                            eq_hist_pts.append((e_ts, e_val, ef_val))
+        except Exception:
+            pass
+    eq_hist_pts.sort(key=lambda x: x[0])
+
     paper_ticks_df: pd.DataFrame | None = None
     if paper_dir is not None and (paper_dir / "ticks.parquet").is_file():
         try:
@@ -1546,6 +1576,7 @@ def compute_post_trade_attribution(
         w_cut = obs_ms_eff - w_ms
         w_coin: dict[str, dict[str, float]] = {}
         w_fills_cnt = 0
+        has_pre_cutoff_perp_fills = False
         w_vol = 0.0
         w_fees = 0.0
         w_real = 0.0
@@ -1559,6 +1590,7 @@ def compute_post_trade_attribution(
                 continue
             f_ms = int(_f(fl.get("time")))
             if f_ms > 0 and f_ms < w_cut:
+                has_pre_cutoff_perp_fills = True
                 continue
             px_f = _f(fl.get("px"))
             sz_f = abs(_f(fl.get("sz")))
@@ -1600,8 +1632,38 @@ def compute_post_trade_attribution(
                 wc = w_coin.setdefault(c_fw, {"realized": 0.0, "fees": 0.0, "funding": 0.0, "vol": 0.0, "fills": 0.0})
                 wc["funding"] += u_fw
         w_net_pnl = w_real + w_fund_tot - w_fees
-        w_base_eq = max(eff_dep_cap, total_eq, 1.0)
-        w_live_ret_pct = (w_net_pnl / w_base_eq) * 100.0
+        # Resolve MTM boundary equity for flow-adjusted live return (includes unrealized PnL delta)
+        base_pt: tuple[int, float, float | None] | None = None
+        for pt_e in eq_hist_pts:
+            if pt_e[0] <= w_cut and (w_cut - pt_e[0]) <= 72 * 3_600_000:
+                base_pt = pt_e
+        if base_pt is None:
+            for pt_e in eq_hist_pts:
+                if w_cut <= pt_e[0] < obs_ms_eff and (pt_e[0] - w_cut) <= 6 * 3_600_000:
+                    base_pt = pt_e
+                    break
+        mtm_boundary_available = False
+        w_live_ret_pct: float | None = None
+        if base_pt is not None and base_pt[1] > 0.0:
+            b_ts, b_eq, b_flow = base_pt
+            if b_flow is not None and persisted_net_flow is not None:
+                win_ext_flow = persisted_net_flow - b_flow
+            else:
+                win_ledger = [
+                    r
+                    for r in (ledger_rows or [])
+                    if isinstance(r, dict) and b_ts < int(_f(r.get("time"), 0.0)) <= obs_ms_eff
+                ]
+                win_ext_flow = float(net_external_usdc_flow_usd(win_ledger, acct_addr_str) or 0.0)
+            mtm_pnl = (total_eq - b_eq) - win_ext_flow
+            w_live_ret_pct = round((mtm_pnl / b_eq) * 100.0, 4)
+            w_net_pnl = mtm_pnl
+            mtm_boundary_available = True
+        elif len(pos_map) == 0 and abs(tot_unrealized) <= 1e-6 and not has_pre_cutoff_perp_fills:
+            # Flat account with zero pre-cutoff fills: realized + funding - fees equals exact MTM PnL
+            w_base_eq = max(eff_dep_cap, total_eq, 1.0)
+            w_live_ret_pct = round((w_net_pnl / w_base_eq) * 100.0, 4)
+            mtm_boundary_available = True
         w_paper_ret_pct: float | None = None
         if paper_ticks_df is not None and not paper_ticks_df.empty and "equity_usd" in paper_ticks_df.columns:
             ts_col_w = "tick_ms" if "tick_ms" in paper_ticks_df.columns else ("ts_ms" if "ts_ms" in paper_ticks_df.columns else None)
@@ -1627,13 +1689,14 @@ def compute_post_trade_attribution(
         windowed_attr[w_label] = {
             "window": w_label,
             "cutoff_ms": w_cut,
+            "mtm_boundary_available": mtm_boundary_available,
             "fills_count": w_fills_cnt,
             "total_volume_usd": round(w_vol, 2),
             "realized_price_pnl_usd": round(w_real, 4),
             "funding_pnl_usd": round(w_fund_tot, 4),
             "fees_usd": round(-w_fees, 4),
             "net_pnl_usd": round(w_net_pnl, 4),
-            "testnet_return_pct": round(w_live_ret_pct, 4),
+            "testnet_return_pct": w_live_ret_pct,
             "paper_return_pct": w_paper_ret_pct,
             "vw_markout_bps": round(w_mk_num / w_mk_den, 2) if w_mk_den > 0 else None,
             "vw_deconfounded_markout_bps": round(w_dmk_num / w_dmk_den, 2) if w_dmk_den > 0 else None,

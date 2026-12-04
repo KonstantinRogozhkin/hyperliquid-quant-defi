@@ -1132,7 +1132,7 @@ def _build_go_live_gate(
             window_deals = ordered_deals[: max(1, rolling_max_deals)]
         tot_closed = len(window_deals)
         tot_paid = sum(1 for r in window_deals if bool(r.get("paid_back")))
-        if all_closed > len(eligible_deals) and tot_closed == 0:
+        if cohort_cutoff_ms <= 0 and all_closed > len(eligible_deals) and tot_closed == 0:
             tot_closed, tot_paid = all_closed, all_paid
     else:
         tot_closed = all_closed
@@ -2202,7 +2202,10 @@ def build_payback_payload(
                     (
                         _sf(s.get("net_deposit_apr_pct"), 0.0)
                         for s in ys_strats_pb
-                        if isinstance(s, dict) and not s.get("is_benchmark")
+                        if isinstance(s, dict)
+                        and str(s.get("rate_type") or "").lower() != "benchmark"
+                        and not s.get("is_benchmark")
+                        and (s.get("liq_buffer_pct") is None or _sf(s.get("liq_buffer_pct"), 0.0) >= 20.0)
                     ),
                     default=0.0,
                 )

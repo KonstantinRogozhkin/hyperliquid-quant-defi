@@ -69,6 +69,7 @@ def main(
         raise typer.BadParameter("account_address or HL_TESTNET_ACCOUNT_ADDRESS is required")
 
     mk_cache_path = (output_dir / "markout_cache.json") if output_dir is not None else None
+    eq_hist_path = (output_dir / "equity_history.parquet") if output_dir is not None else None
     with httpx.Client(timeout=15.0) as client:
         snap = pta.fetch_post_trade_snapshot(client, addr, markout_cache_path=mk_cache_path)
 
@@ -78,6 +79,7 @@ def main(
         mm_audit_log_path=mm_audit_log,
         paper_dir=paper_dir,
         markout_cache_path=mk_cache_path,
+        equity_history_path=eq_hist_path,
     )
     md = pta.format_attribution_markdown(attr)
 
@@ -85,6 +87,28 @@ def main(
         output_dir.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(output_dir / "report.md", md)
         _atomic_write_text(output_dir / "attribution.json", json.dumps(attr.to_dict(), indent=2))
+        if attr.observed_at_ms > 0 and attr.equity_usd > 0.0 and eq_hist_path is not None:
+            new_eh = pd.DataFrame(
+                [
+                    {
+                        "ts_ms": int(attr.observed_at_ms),
+                        "equity_usd": float(attr.equity_usd),
+                        "net_external_flow_usd": attr.net_external_flow_usd,
+                    }
+                ]
+            )
+            if eq_hist_path.is_file():
+                try:
+                    old_eh = pd.read_parquet(eq_hist_path)
+                    eh_comb = pd.concat([old_eh, new_eh], ignore_index=True)
+                except Exception:
+                    eh_comb = new_eh
+            else:
+                eh_comb = new_eh
+            eh_comb = eh_comb.drop_duplicates(subset=["ts_ms"], keep="last").sort_values("ts_ms").tail(2000)
+            eh_tmp = output_dir / f".equity_history.parquet.{os.getpid()}.tmp"
+            eh_comb.to_parquet(eh_tmp, index=False)
+            eh_tmp.replace(eq_hist_path)
         if snap["fills"]:
             fills_tmp = output_dir / f".fills.parquet.{os.getpid()}.tmp"
             pd.DataFrame(snap["fills"]).to_parquet(fills_tmp, index=False)

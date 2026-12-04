@@ -16,7 +16,9 @@ from hl_quant.hl_diagnostics_doctor import (
 from hl_quant.hl_payback import _build_go_live_gate, build_payback_payload
 from hl_quant.hl_post_trade_attribution import compute_post_trade_attribution
 from hl_quant.hl_telemetry_diagnostics import (
+    build_trade_timeline_payload,
     build_trades_payload,
+    finalize_closed_position_timeline,
     make_trade_id,
     record_gate_rejection,
 )
@@ -216,6 +218,10 @@ def test_post_trade_attribution_markout_outliers_and_reconciliation_window_and_s
             "SOL": [(rec_ms + 60_000, 177.3)],
         },
         "ledger_updates": [{"time": old_ms - 1000, "delta": {"type": "deposit", "usdc": "1000"}}],
+        "equity_history": [
+            {"ts_ms": now_ms - 7 * 86_400_000, "equity_usd": 995.0, "net_external_flow_usd": 1000.0},
+            {"ts_ms": now_ms, "equity_usd": 1000.0, "net_external_flow_usd": 1000.0},
+        ],
     }
     attr = compute_post_trade_attribution(snapshot, paper_dir=sa_dir)
     assert attr.illiquid_fills_gt_100bps_drift_count == 1
@@ -223,6 +229,14 @@ def test_post_trade_attribution_markout_outliers_and_reconciliation_window_and_s
     assert attr.paper_comparison["paper_source"] == "hl_stat_arb_paper"
     assert "7d" in attr.windowed_attribution
     assert attr.windowed_attribution["7d"]["fills_count"] == 1
+    assert attr.windowed_attribution["7d"]["mtm_boundary_available"] is True
+    assert abs(attr.windowed_attribution["7d"]["testnet_return_pct"] - ((1000.0 - 995.0) / 995.0 * 100.0)) < 1e-3
+
+    # Without equity_history boundary + pre-cutoff fills, windowed MTM return must be None (no realized-only vs MTM mismatch)
+    snap_no_hist = {k: v for k, v in snapshot.items() if k != "equity_history"}
+    attr_no_hist = compute_post_trade_attribution(snap_no_hist, paper_dir=sa_dir)
+    assert attr_no_hist.windowed_attribution["7d"]["testnet_return_pct"] is None
+    assert attr_no_hist.windowed_attribution["7d"]["mtm_boundary_available"] is False
 
     _write_json(tmp_path / "hl_testnet_attribution" / "attribution.json", attr.to_dict())
     _write_json(tmp_path / "hl_testnet_risk" / "latest.json", {"equity_usd": 1000.0, "orphan_positions": {}})
@@ -232,6 +246,11 @@ def test_post_trade_attribution_markout_outliers_and_reconciliation_window_and_s
     assert bridge_7d["effective_window"] == "7d"
     assert bridge_7d["paper_source"] == "stat_arb_paper"
     assert bridge_7d["bridge_components_bps"]["universe_mismatch_bps"] == 0.0
+
+    # 24h has <2 paper ticks -> paper_return_pct is None -> bridge must fall back BOTH sides to ITD
+    bridge_24h = build_live_reconciliation_bridge_payload(tmp_path, window="24h")
+    assert bridge_24h["window_applied"] is False
+    assert bridge_24h["effective_window"] == "itd"
 
 
 def test_inv05_inv06_inv07_since_deploy_cohort_isolation(tmp_path: Path) -> None:
@@ -407,6 +426,79 @@ def test_spot_perp_mixed_legacy_payback_and_tier0_benchmark_analytics(tmp_path: 
     t0b = an["tier0_benchmark"]
     assert t0b is not None
     assert t0b["benchmark_id"] == "bench_tier0"
+    assert t0b["rate_source"] == "historical_ticks"
+    assert t0b["historical_rate_coverage_pct"] == 100.0
     assert t0b["beats_tier0_benchmark"] is True
     assert t0b["excess_return_vs_tier0_pct"] > 0.0
     assert t0b["excess_alpha_vs_tier0_apr_pct"] > 0.0
+
+
+def test_pr120_codex_fixes_micro_timeline_empty_cohort_and_yield_stack_filter(tmp_path: Path) -> None:
+    t_open = 1_764_860_000_000
+    t_close = t_open + 900_000
+    ma_dir = tmp_path / "hl_micro_alpha_paper"
+    ma_dir.mkdir(parents=True, exist_ok=True)
+    # 1. Micro-Alpha closed timeline persists with sleeve qualifier matching journal trade_id
+    pos = {
+        "opened_ms": t_open,
+        "settlement_hour_ms": t_open + 210_000,
+        "timeline_snapshots": [{"t_plus_h": 0.0, "ts_ms": t_open, "net_pnl_usd": 0.0, "event": "open"}],
+    }
+    finalize_closed_position_timeline(
+        ma_dir,
+        strategy_id="micro_alpha_paper",
+        pair="SOL",
+        pos=pos,
+        ts_ms=t_close,
+        exit_reason="settlement_exit",
+        net_pnl_usd=5.0,
+        qualifier="settlement_00",
+    )
+    tid = make_trade_id("micro_alpha_paper", "SOL", t_open, qualifier="settlement_00")
+    tl = build_trade_timeline_payload(tmp_path, tid)
+    assert tl is not None
+    assert tl["source"] == "ring_buffer"
+    assert len(tl["snapshots"]) == 2
+
+    # 2. Empty post-deploy cohort must NOT fall back to pre-deploy ITD deals
+    gl_empty = _build_go_live_gate(
+        strategies=[{"strategy_id": "autopilot", "starting_capital_usd": 250_000.0, "current_equity_usd": 250_500.0}],
+        closed_summary=[{"strategy_id": "stat_arb_paper", "closed_count": 10, "paid_back_count": 10}],
+        churn_detectors=[],
+        ov={},
+        rolling_paper_deals=[
+            {"_ts_ms": t_open - 3_600_000, "strategy_id": "stat_arb_paper", "paid_back": True}
+            for _ in range(10)
+        ],
+        cohort_cutoff_ms=t_close,
+    )
+    c2_empty = next(c for c in gl_empty["criteria"] if c["id"] == "closed_hit_rate")
+    assert c2_empty["window_closed"] == 0
+    assert c2_empty["window_paid"] == 0
+    assert c2_empty["passed"] is False
+
+    # 3. Payback hyperevm_yield_stack ignores rate_type="Benchmark" and low liq_buffer_pct < 20%
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 250_000.0,
+            "gross_equity_usd": 250_000.0,
+            "net_equity_usd": 250_000.0,
+            "risk_telemetry": {"mgmt_fee_base_mult": 0.0},
+            "sleeves": [{"name": "hyperevm_yield_stack", "actual_weight_pct": 100.0, "allocation_usd": 250_000.0}],
+        },
+    )
+    pb_ys = build_payback_payload(
+        tmp_path,
+        overview={
+            "yield_stack": {
+                "strategies": [
+                    {"name": "HLP Benchmark", "rate_type": "Benchmark", "net_deposit_apr_pct": 45.0, "liq_buffer_pct": 100.0},
+                    {"name": "Unsafe Loop", "rate_type": "Composable Loop", "net_deposit_apr_pct": 30.0, "liq_buffer_pct": 10.0},
+                    {"name": "Safe Stack", "rate_type": "Delta-Neutral", "net_deposit_apr_pct": 12.0, "liq_buffer_pct": 42.9},
+                ]
+            }
+        },
+    )
+    ap_ys = next(s for s in pb_ys["strategies"] if s["strategy_id"] == "autopilot")
+    assert abs(ap_ys["gross_carry_per_day_usd"] - (250_000.0 * 0.12 / 365.0)) < 0.25

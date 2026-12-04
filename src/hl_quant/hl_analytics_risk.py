@@ -4154,23 +4154,25 @@ def build_desk_analytics_payload(
             ap_net_ret_pct = ((ap_net_eq / ap_start_cap) - 1.0) * 100.0
             bench_share = 1.0
             total_t0_hours = 0.0
+            measured_t0_hours = 0.0
             weighted_apr_sum = 0.0
             if ap_ticks_df is not None and len(ap_ticks_df) >= 2:
                 ts_col_t0 = "tick_ms" if "tick_ms" in ap_ticks_df.columns else ("ts_ms" if "ts_ms" in ap_ticks_df.columns else None)
                 if ts_col_t0:
                     df_t0 = ap_ticks_df.sort_values(ts_col_t0)
                     ts_vals = df_t0[ts_col_t0].astype(float).tolist()
-                    apr_vals = (
-                        df_t0["tier0_lending_apr_pct"].tolist()
-                        if "tier0_lending_apr_pct" in df_t0.columns
-                        else [tier0_apr] * len(ts_vals)
-                    )
+                    has_t0_col = "tier0_lending_apr_pct" in df_t0.columns
+                    apr_vals = df_t0["tier0_lending_apr_pct"].tolist() if has_t0_col else [None] * len(ts_vals)
                     for idx_t in range(1, len(ts_vals)):
                         dt_h = max(0.0, (ts_vals[idx_t] - ts_vals[idx_t - 1]) / 3_600_000.0)
                         if dt_h <= 0.0 or dt_h > 168.0:
                             continue
-                        r_apr = _f(apr_vals[idx_t], 0.0)
-                        eff_r_apr = r_apr if r_apr > 0.0 else tier0_apr
+                        r_apr = _f(apr_vals[idx_t], 0.0) if has_t0_col else 0.0
+                        if r_apr > 0.0:
+                            eff_r_apr = r_apr
+                            measured_t0_hours += dt_h
+                        else:
+                            eff_r_apr = tier0_apr
                         bench_share *= 1.0 + (eff_r_apr / 100.0) * (dt_h / 8760.0)
                         total_t0_hours += dt_h
                         weighted_apr_sum += eff_r_apr * dt_h
@@ -4185,8 +4187,17 @@ def build_desk_analytics_payload(
             excess_ret_pct = ap_net_ret_pct - t0_ret_pct
             excess_apr_pct = (excess_ret_pct * (365.0 / t0_days)) if t0_days >= 1.0 else None
             avg_t0_apr = (weighted_apr_sum / total_t0_hours) if total_t0_hours > 0.0 else tier0_apr
+            hist_cov_pct = round((measured_t0_hours / total_t0_hours) * 100.0, 1) if total_t0_hours > 0.0 else 0.0
+            if hist_cov_pct >= 99.0:
+                t0_rate_source = "historical_ticks"
+            elif hist_cov_pct > 0.0:
+                t0_rate_source = "mixed_historical_and_fallback"
+            else:
+                t0_rate_source = "fallback_current_rate"
             tier0_benchmark = {
                 "benchmark_id": "bench_tier0",
+                "rate_source": t0_rate_source,
+                "historical_rate_coverage_pct": hist_cov_pct,
                 "starting_capital_usd": round(ap_start_cap, 2),
                 "tier0_benchmark_equity_usd": round(ap_start_cap * bench_share, 2),
                 "autopilot_net_equity_usd": round(ap_net_eq, 2),
