@@ -594,6 +594,7 @@ def test_stat_arb_exit_only_closes_stopped_open_pair_and_blocks_new_entries(tmp_
         entry_z=1.5,
         exit_z=0.10,
         stop_z=3.0,
+        stop_cooldown_hours=24.0,
         max_loss_bps=150.0,
         enable_stationarity_filter=False,
         enable_breakout_divergence_filter=False,
@@ -681,11 +682,173 @@ def test_perf_fee_hurdle_tier0_crystallizes_across_quarter_boundary(tmp_path: Pa
     assert accrued_q4 > 0.0
     assert r_q4["state"]["cum_perf_fee_usd"] == 0.0
 
-    # Cross into 2027-Q1 with flat marks: accrued Q4 fee crystallizes cleanly and hurdle ratchets >= new HWM
+    # Cross into 2027-Q1 beating Tier-0 slightly: full accrued Q4 fee crystallizes cleanly and hurdle ratchets >= new HWM
+    sa_st["equity_usd"] = round(sa_st["equity_usd"] * 1.001, 2)
+    _write_json(data_root / "hl_stat_arb_paper" / "state.json", sa_st)
     r_q1 = ap.run_autopilot_tick(data_root=data_root, state_dir=state_dir, cfg=cfg, now_ms=t_q1_a, daily_closes=_flat_closes())
     st_q1 = r_q1["state"]
     assert st_q1["cum_perf_fee_usd"] == pytest.approx(accrued_q4, abs=0.05)
     assert st_q1["hwm_net_share_price"] > 1.0
     assert st_q1["hwm_hurdle_share_price"] >= st_q1["hwm_net_share_price"]
+    assert st_q1["net_equity_usd"] == pytest.approx(st_q1["pre_perf_net_equity_usd"] - st_q1["accrued_perf_fee_usd"], abs=0.02)
+    assert abs(st_q1["cum_fee_accrual_rounding_usd"]) < 0.25
+
+
+def test_perf_fee_hurdle_tier0_advances_on_loss_clamped_boundary_crystallization(tmp_path: Path) -> None:
+    data_root = tmp_path / "paper"
+    _seed_autopilot_env(data_root, tier0_apr=10.0, hlp_apr=10.0)
+    state_dir = data_root / "hl_autopilot_q_loss_clamp"
+    cfg = ap.AutopilotConfig(
+        perf_fee_pct=10.0,
+        perf_fee_hurdle_tier0=True,
+        perf_fee_crystallization="quarter",
+        mgmt_fee_annual_pct=0.0,
+        rebalance_cost_bps=0.0,
+        target_hlp_reserve_weight=0.0,
+        max_hlp_reserve_weight=0.0,
+        min_stat_arb_weight=0.35,
+        stat_arb_pre_gate_cap_weight=0.40,
+        min_rebalance_interval_hours=72.0,
+        min_tick_spacing_min=0.0,
+    )
+    t_q4_a = int(datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    t_q4_b = int(datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    t_q1_a = int(datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)  # 48h across boundary
+
+    ap.run_autopilot_tick(data_root=data_root, state_dir=state_dir, cfg=cfg, now_ms=t_q4_a, daily_closes=_flat_closes())
+
+    # Q4 gain -> accrues performance fee above hurdle
+    sa_st = json.loads((data_root / "hl_stat_arb_paper" / "state.json").read_text(encoding="utf-8"))
+    sa_st["equity_usd"] = round(sa_st["equity_usd"] * 1.05, 2)
+    _write_json(data_root / "hl_stat_arb_paper" / "state.json", sa_st)
+    r_q4 = ap.run_autopilot_tick(data_root=data_root, state_dir=state_dir, cfg=cfg, now_ms=t_q4_b, daily_closes=_flat_closes())
+    accrued_q4 = r_q4["state"]["accrued_perf_fee_usd"]
+    hurdle_q4 = r_q4["state"]["hwm_hurdle_share_price"]
+    assert accrued_q4 > 0.0
+
+    # Boundary tick has partial pullback: reduces excess above hurdle without eliminating it (cryst_clamped_by_loss=True).
+    sa_st["equity_usd"] = round(sa_st["equity_usd"] * 0.985, 2)
+    _write_json(data_root / "hl_stat_arb_paper" / "state.json", sa_st)
+    r_q1 = ap.run_autopilot_tick(data_root=data_root, state_dir=state_dir, cfg=cfg, now_ms=t_q1_a, daily_closes=_flat_closes())
+    st_q1 = r_q1["state"]
+    assert 0.0 < st_q1["cum_perf_fee_usd"] < accrued_q4
+    # Hurdle must include the 48h Tier-0 benchmark growth even on the loss-clamped path!
+    expected_min_hurdle = hurdle_q4 * (1.0 + 0.10 * (48.0 / 8760.0))
+    assert st_q1["hwm_hurdle_share_price"] >= expected_min_hurdle - 1e-8
+    assert st_q1["hwm_hurdle_share_price"] >= st_q1["hwm_net_share_price"]
     assert abs(st_q1["cum_fee_accrual_rounding_usd"]) < 0.05
+
+
+def test_stat_arb_scheduler_and_ledger_lock_serialize_concurrent_writers(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from hl_quant.scheduler import WorkerScheduler
+
+    # 1. WorkerScheduler serializes stat_arb_paper and stat_arb_exit_monitor via shared ledger_lock_name
+    events: list[tuple[str, str, float]] = []
+    ev_lock = threading.Lock()
+    active_count = 0
+    max_overlap = 0
+
+    def fake_runner(cmd: list[str], _env: dict[str, str], _timeout: int) -> int:
+        nonlocal active_count, max_overlap
+        tag = "exit_only" if "--exit-only" in cmd else "full"
+        with ev_lock:
+            active_count += 1
+            max_overlap = max(max_overlap, active_count)
+            events.append(("start", tag, time.monotonic()))
+        time.sleep(0.15)
+        with ev_lock:
+            events.append(("end", tag, time.monotonic()))
+            active_count -= 1
+        return 0
+
+    sched = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False, runner=fake_runner)
+    jobs = {j.name: j for j in sched.jobs}
+    assert jobs["stat_arb_paper"].ledger_lock_name == "stat_arb_paper"
+    assert jobs["stat_arb_exit_monitor"].ledger_lock_name == "stat_arb_paper"
+
+    rcs: list[int] = []
+    t_a = threading.Thread(target=lambda: rcs.append(sched.run_job(jobs["stat_arb_paper"])))
+    t_b = threading.Thread(target=lambda: rcs.append(sched.run_job(jobs["stat_arb_exit_monitor"])))
+    t_a.start()
+    t_b.start()
+    t_a.join(timeout=10.0)
+    t_b.join(timeout=10.0)
+
+    assert rcs == [0, 0]
+    assert max_overlap == 1
+    assert len(events) == 4
+
+    # 2. Direct concurrent run_stat_arb_paper_tick() writers (full + exit_only) serialize cleanly via _stat_arb_ledger_lock
+    t0 = int(datetime(2026, 12, 4, 10, 29, tzinfo=timezone.utc).timestamp() * 1000)
+    eth_hist = _oscillating_series(3000.0, 0.004, 58) + [3000.0 * 0.985, 3000.0 * 0.987]
+    btc_hist = [90_000.0] * 60
+    cfg = sa.StatArbPaperConfig(
+        slot_notional_usd=10_000.0,
+        entry_z=1.5,
+        exit_z=0.10,
+        stop_z=3.0,
+        stop_cooldown_hours=24.0,
+        max_loss_bps=150.0,
+        enable_stationarity_filter=False,
+        enable_breakout_divergence_filter=False,
+        require_z_hook_confirmation=False,
+        min_tp_cost_mult=0.0,
+        enable_vol_scaled_sizing=False,
+        enable_cointegration_break_exit=False,
+        enable_vol_jump_exit=False,
+    )
+    sa_dir = tmp_path / "paper" / "hl_stat_arb_concurrent"
+    sa.run_stat_arb_paper_tick(
+        None,
+        state_dir=sa_dir,
+        cfg=cfg,
+        now_ms=t0,
+        pairs=(("ETH", "BTC"),),
+        candle_closes={"ETH": eth_hist, "BTC": btc_hist},
+        live_marks={"ETH": eth_hist[-1], "BTC": 90_000.0},
+        l2_books={
+            "ETH": ([(eth_hist[-1] * 0.9999, 50_000.0)], [(eth_hist[-1] * 1.0001, 50_000.0)]),
+            "BTC": ([(90_000.0 * 0.9999, 50_000.0)], [(90_000.0 * 1.0001, 50_000.0)]),
+        },
+    )
+    errors: list[Exception] = []
+    results: list[dict[str, Any]] = []
+    eth_crash = eth_hist[-1] * 0.975
+
+    def _run_concurrent(is_exit_only: bool, ts: int) -> None:
+        try:
+            r = sa.run_stat_arb_paper_tick(
+                None,
+                state_dir=sa_dir,
+                cfg=cfg,
+                now_ms=ts,
+                pairs=(("ETH", "BTC"),),
+                candle_closes={"ETH": eth_hist[-59:] + [eth_crash], "BTC": btc_hist},
+                live_marks={"ETH": eth_crash, "BTC": 90_000.0},
+                l2_books={
+                    "ETH": ([(eth_crash * 0.9999, 50_000.0)], [(eth_crash * 1.0001, 50_000.0)]),
+                    "BTC": ([(90_000.0 * 0.9999, 50_000.0)], [(90_000.0 * 1.0001, 50_000.0)]),
+                },
+                exit_only=is_exit_only,
+            )
+            results.append(r)
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    th1 = threading.Thread(target=_run_concurrent, args=(True, t0 + 15 * 60_000))
+    th2 = threading.Thread(target=_run_concurrent, args=(False, t0 + 60 * 60_000))
+    th1.start()
+    th2.start()
+    th1.join(timeout=10.0)
+    th2.join(timeout=10.0)
+
+    assert errors == []
+    assert len(results) == 2
+    final_st = json.loads((sa_dir / "state.json").read_text(encoding="utf-8"))
+    assert "ETH/BTC" not in final_st["positions"]
+    assert final_st["closed_pairs_count"] == 1
+
 

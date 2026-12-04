@@ -4726,7 +4726,13 @@ def run_autopilot_tick(
         if prev_period != period_key and prev_accrued > 0 and start_cap > 0:
             # Cap crystallized prior-period fee by post-boundary-move HWM excess so a boundary loss
             # never locks in a phantom performance fee, while new-period gains accrue in the new period.
-            eff_hwm_prior = max(hwm_share, hwm_hurdle_share) if cfg.perf_fee_hurdle_tier0 else hwm_share
+            # Because ``post_move_net`` already includes ``mgmt_hours`` of benchmark growth, advance
+            # the Tier-0 hurdle by ``tier0_hurdle_growth`` on this boundary check too.
+            hurdle_at_tick_end = (
+                max(hwm_share, hwm_hurdle_share * tier0_hurdle_growth)
+                if cfg.perf_fee_hurdle_tier0
+                else hwm_share
+            )
             post_move_fee_base = prev_pre_perf * (1.0 + tick_gross_ret)
             est_mgmt = (
                 round(
@@ -4742,7 +4748,7 @@ def run_autopilot_tick(
             post_move_net = max(post_move_fee_base - est_mgmt, 1.0)
             max_cryst = max(
                 0.0,
-                round((post_move_net / start_cap - eff_hwm_prior) * start_cap * (cfg.perf_fee_pct / 100.0), 4),
+                round((post_move_net / start_cap - hurdle_at_tick_end) * start_cap * (cfg.perf_fee_pct / 100.0), 4),
             )
             accrued_r = round(prev_accrued, 4)
             perf_fee_usd = min(accrued_r, max_cryst)
@@ -4750,11 +4756,12 @@ def run_autopilot_tick(
                 if max_cryst < accrued_r:
                     # Boundary tick eroded part of prior-period gain: deduct capped fee from post-move net
                     # and ratchet HWM strictly to the post-loss net share (never the pre-loss peak!).
+                    # Persist the elapsed Tier-0 benchmark growth consistently on this boundary path too.
                     cryst_clamped_by_loss = True
                     mgmt_fee_usd = est_mgmt
                     pre_perf_net = max(post_move_net - perf_fee_usd, 1.0)
                     hwm_share = max(hwm_share, round(pre_perf_net / start_cap, 6))
-                    hwm_hurdle_share = max(hwm_hurdle_share, hwm_share)
+                    hwm_hurdle_share = max(hurdle_at_tick_end, hwm_share)
                 else:
                     prev_pre_perf = prev_pre_perf - perf_fee_usd
                     hwm_share = max(hwm_share, round(prev_pre_perf / start_cap, 6))
@@ -4767,10 +4774,11 @@ def run_autopilot_tick(
                 else 0.0
             )
             pre_perf_net = max(pre_fee - mgmt_fee_usd, 1.0)
-        if cfg.perf_fee_hurdle_tier0:
-            if not cryst_clamped_by_loss:
+            if cfg.perf_fee_hurdle_tier0:
                 hwm_hurdle_share = max(hwm_share, hwm_hurdle_share * tier0_hurdle_growth)
-        else:
+            else:
+                hwm_hurdle_share = hwm_share
+        elif not cfg.perf_fee_hurdle_tier0:
             hwm_hurdle_share = hwm_share
         eff_hwm_accrue = max(hwm_share, hwm_hurdle_share) if cfg.perf_fee_hurdle_tier0 else hwm_share
         accrued_perf_fee_usd = 0.0

@@ -7,13 +7,17 @@ completely independent of perp funding rates.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
+import threading
 import time
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 import numpy as np
@@ -252,25 +256,70 @@ def _int_safe(v: object, default: int = 0) -> int:
         return default
 
 
+_LEDGER_LOCKS_GUARD = threading.Lock()
+_LEDGER_THREAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+@contextmanager
+def _stat_arb_ledger_lock(state_dir: Path) -> Iterator[None]:
+    """Serialize in-process and cross-process Stat-Arb ledger ticks (hourly + 15m exit_only)."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    key = str(state_dir.resolve())
+    with _LEDGER_LOCKS_GUARD:
+        t_lock = _LEDGER_THREAD_LOCKS.setdefault(key, threading.Lock())
+    t_lock.acquire()
+    fd = -1
+    try:
+        try:
+            import fcntl
+
+            fd = os.open(state_dir / ".ledger.lock", os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = -1
+        yield
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        t_lock.release()
+
+
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         return
+    path.parent.mkdir(parents=True, exist_ok=True)
     new_df = pd.DataFrame(rows)
     if path.is_file():
         old = pd.read_parquet(path)
         combined = pd.concat([old, new_df], ignore_index=True)
     else:
         combined = new_df
-    tmp = path.with_suffix(".tmp.parquet")
-    combined.to_parquet(tmp, index=False)
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp.parquet")
+    try:
+        combined.to_parquet(tmp, index=False)
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig) -> dict[str, Any]:
@@ -1107,6 +1156,41 @@ def run_stat_arb_paper_tick(
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent hourly (or intrahour ``exit_only``) tick of the HyperCore Stat-Arb Pairs Paper sleeve."""
+    with _stat_arb_ledger_lock(state_dir):
+        return _run_stat_arb_paper_tick_locked(
+            client=client,
+            state_dir=state_dir,
+            data_root=data_root,
+            cfg=cfg,
+            now_ms=now_ms,
+            pairs=pairs,
+            candle_closes=candle_closes,
+            live_marks=live_marks,
+            funding_rates_h=funding_rates_h,
+            info_url=info_url,
+            l2_books=l2_books,
+            book_fetcher=book_fetcher,
+            exit_only=exit_only,
+        )
+
+
+def _run_stat_arb_paper_tick_locked(
+    *,
+    client: httpx.Client | None = None,
+    state_dir: Path,
+    data_root: Path | None = None,
+    cfg: StatArbPaperConfig = StatArbPaperConfig(),
+    now_ms: int | None = None,
+    pairs: tuple[tuple[str, str], ...] = DEFAULT_PAIRS,
+    candle_closes: dict[str, list[float]] | None = None,
+    live_marks: dict[str, float] | None = None,
+    funding_rates_h: dict[str, float] | None = None,
+    info_url: str = HL_INFO_URL,
+    l2_books: dict[str, Any] | None = None,
+    book_fetcher: Callable[[str], Any] | None = None,
+    exit_only: bool = False,
+) -> dict[str, Any]:
+    """Locked implementation of :func:`run_stat_arb_paper_tick`."""
     if cfg.enable_hip3_growth_pairs:
         seen_p = {tuple(p) for p in pairs}
         pairs = tuple(pairs) + tuple(p for p in HIP3_GROWTH_PAIRS if tuple(p) not in seen_p)

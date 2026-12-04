@@ -79,6 +79,7 @@ class JobSpec:
     retries: int | None = None
     minute_seconds: tuple[tuple[int, int], ...] = ()
     minute_max_catchup_lag_s: tuple[tuple[int, int], ...] = ()
+    ledger_lock_name: str | None = None
 
     def second_for_minute(self, minute: int) -> int:
         for m, sec in self.minute_seconds:
@@ -727,6 +728,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_stat_arb_paper_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            ledger_lock_name="stat_arb_paper",
         ),
         JobSpec(
             name="stat_arb_exit_monitor",
@@ -740,6 +742,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_stat_arb_exit_monitor_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            ledger_lock_name="stat_arb_paper",
         ),
         JobSpec(
             name="hlp_delta_hedge",
@@ -1065,6 +1068,11 @@ class WorkerScheduler:
         self._procs_lock = threading.Lock()
         self._active_procs: set[subprocess.Popen[Any]] = set()
         self._job_locks: dict[str, threading.Lock] = {j.name: threading.Lock() for j in self.jobs}
+        self._ledger_locks: dict[str, threading.Lock] = {
+            j.ledger_lock_name: threading.Lock()
+            for j in self.jobs
+            if j.ledger_lock_name
+        }
         self._state: dict[str, dict[str, Any]] = {}
         self._last_slot_run: dict[str, str] = {}
         self._last_checked_minute: datetime | None = None
@@ -1447,6 +1455,9 @@ class WorkerScheduler:
         dep_lock = self._job_locks.get(dep_name)
         if dep_lock is not None and dep_lock.locked():
             return True
+        ledger_lock = self._ledger_locks.get(dep_name)
+        if ledger_lock is not None and ledger_lock.locked():
+            return True
         with self._status_lock:
             if self._queued_or_running.get(dep_name, 0) > 0:
                 return True
@@ -1535,6 +1546,22 @@ class WorkerScheduler:
             lock.release()
             print(f"[hl-worker] skipping {job.name}: another process holds its run lock", flush=True)
             return 0
+        ledger_lock: threading.Lock | None = None
+        ledger_proc_fd: int | None = None
+        if job.ledger_lock_name:
+            acquired = self._acquire_ledger_lock(
+                job.ledger_lock_name,
+                timeout_s=float(max(30, min(job.timeout_s, 180))),
+            )
+            if acquired is None:
+                self._release_process_lock(proc_lock_fd)
+                lock.release()
+                print(
+                    f"[hl-worker] skipping {job.name}: timed out or stopped waiting for ledger lock {job.ledger_lock_name}",
+                    flush=True,
+                )
+                return 0
+            ledger_lock, ledger_proc_fd = acquired
         try:
             if self._wait_for_dependency(job.name):
                 return 0
@@ -1631,8 +1658,31 @@ class WorkerScheduler:
             self.publish_status(end_dt)
             return exit_code
         finally:
+            if ledger_proc_fd is not None:
+                self._release_process_lock(ledger_proc_fd)
+            if ledger_lock is not None:
+                ledger_lock.release()
             self._release_process_lock(proc_lock_fd)
             lock.release()
+
+    def _acquire_ledger_lock(self, ledger_name: str, *, timeout_s: float = 120.0) -> tuple[threading.Lock, int] | None:
+        """Serialize distinct jobs that read/write the same paper ledger (in-process & cross-process)."""
+        with self._status_lock:
+            t_lock = self._ledger_locks.setdefault(ledger_name, threading.Lock())
+        deadline = time.monotonic() + max(0.5, float(timeout_s))
+        lock_key = f"ledger_{ledger_name}"
+        while not self._stop_event.is_set():
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                return None
+            if not t_lock.acquire(timeout=min(0.1, rem)):
+                continue
+            fd = self._acquire_process_lock(lock_key)
+            if fd is not None:
+                return t_lock, fd
+            t_lock.release()
+            self._stop_event.wait(timeout=min(0.1, max(0.01, deadline - time.monotonic())))
+        return None
 
     def _is_process_lock_held(self, job_name: str) -> bool:
         """Return True when another process currently holds ``locks/{job_name}.lock``."""
