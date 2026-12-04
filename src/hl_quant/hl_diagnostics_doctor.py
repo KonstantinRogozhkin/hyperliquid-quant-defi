@@ -380,9 +380,11 @@ def resolve_tier0_benchmark_apr(data_root: Path, overview: dict[str, Any] | None
 
 def extract_position_nominal_apr(pos: dict[str, Any]) -> float:
     """Normalize strategy-specific nominal APR fields (Spot+Perp, Cross-DEX, HIP-3, Boros)."""
+    ewma_fallback = _opt_f(pos.get("ewma_spread_apr_pct"))
     for key in (
         "live_spread_apr_pct",
         "live_funding_apr_pct",
+        "ewma_spread_apr_pct",
         "entry_spread_apr_pct",
         "entry_funding_apr_pct",
         "entry_fixed_apr_pct",
@@ -390,6 +392,8 @@ def extract_position_nominal_apr(pos: dict[str, Any]) -> float:
     ):
         val = _opt_f(pos.get(key))
         if val is not None:
+            if key == "live_spread_apr_pct" and val == 0.0 and ewma_fallback is not None and ewma_fallback != 0.0:
+                continue
             return val
     return 0.0
 
