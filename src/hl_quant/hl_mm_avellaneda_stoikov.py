@@ -267,6 +267,10 @@ class ASParams:
     max_session_drawdown_usd: float = 10.0  # Hard session PnL stop-loss
     adverse_markout_widen_bps: float = -8.0  # Widen spreads 1.5x if rolling markout falls below this
     adverse_markout_halt_bps: float = -20.0  # Halt quoting if rolling markout collapses below this
+    enable_markout_spread_widening: bool = True  # Widen min half-spread floor on negative rolling 5s markout
+    markout_widen_trigger_bps: float = -1.0  # Rolling 5s markout (bps) below which spread floor widens
+    markout_widen_slope: float = 0.5  # Half-spread widening (bps) per 1 bps markout below trigger
+    markout_widen_max_bps: float = 3.0  # Max additive markout-based half-spread widening (bps)
     lead_beta: float = 0.60  # Cross-exchange CEX lead-lag weight into fair price
     lead_pull_bps: float = 2.0  # Pull exposed side immediately if CEX jumps >= this many bps vs basis
     max_lead_shift_bps: float = 15.0  # Cap on lead-lag fair-price shift
@@ -1397,6 +1401,17 @@ def compute_as_quotes(
         and calibrated_min_half_spread_bps - calibrated_min_half_spread_bps == 0.0
     ):
         fee_floor = calibrated_min_half_spread_bps
+    if (
+        params.enable_markout_spread_widening
+        and rolling_markout_5s_bps is not None
+        and (rolling_markout_5s_bps - rolling_markout_5s_bps == 0.0)
+        and rolling_markout_5s_bps < params.markout_widen_trigger_bps
+    ):
+        widen_add = (params.markout_widen_trigger_bps - rolling_markout_5s_bps) * params.markout_widen_slope
+        if widen_add > params.markout_widen_max_bps:
+            widen_add = params.markout_widen_max_bps
+        if widen_add > 0.0:
+            fee_floor += widen_add
     eff_max_half_sp = max_half_sp if max_half_sp >= fee_floor else fee_floor
     base_half_spread_bps = 0.5 * total_spread_bps
     if base_half_spread_bps < fee_floor:

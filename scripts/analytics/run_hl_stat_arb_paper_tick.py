@@ -62,6 +62,7 @@ def main(
     max_pairs_per_coin: int = typer.Option(2, help="Maximum concurrent pairs sharing one underlying coin (0 disables)"),
     slot_equity_frac: float = typer.Option(0.12, help="Per-slot equity fraction (> 0 overrides fixed slot_notional_usd)"),
     blacklisted_pairs: str = typer.Option("HYPE/SOL,PENDLE/ENA", help="Comma-separated blacklisted pairs"),
+    extra_pairs: str = typer.Option("", help="Comma-separated extra pairs (e.g. AVAX/NEAR,AAVE/CRV,LTC/BCH)"),
     max_loss_bps: float = typer.Option(150.0, help="Hard MAE stop-loss on open pair (bps of avg leg notional)"),
     min_take_profit_roe_bps: float = typer.Option(18.0, help="Minimum ROE hurdle (bps) before mean_reverted exit / entry"),
     enable_vol_parity_sizing: bool = typer.Option(True, help="Normalize pair slot notional inversely to 14d realized spread vol across universe"),
@@ -77,6 +78,11 @@ def main(
     max_drift_divergence_ann_pct: float = typer.Option(35.0, help="Max annualized log-return drift divergence (%) between pair legs"),
 ) -> None:
     bl_tuple = tuple(p.strip().upper() for p in blacklisted_pairs.split(",") if p.strip())
+    ex_tuple = tuple(
+        (parts[0].strip(), parts[1].strip())
+        for p in extra_pairs.split(",")
+        if "/" in p and len(parts := p.split("/", 1)) == 2 and parts[0].strip() and parts[1].strip()
+    )
     eff_tier0_apr = (
         float(idle_cash_lending_apr_pct)
         if idle_cash_lending_apr_pct is not None
@@ -120,6 +126,7 @@ def main(
         max_pairs_per_coin=max_pairs_per_coin,
         slot_equity_frac=slot_equity_frac,
         blacklisted_pairs=bl_tuple,
+        extra_pairs=ex_tuple,
         max_loss_bps=max_loss_bps,
         min_take_profit_roe_bps=min_take_profit_roe_bps,
         max_drift_divergence_ann_pct=max_drift_divergence_ann_pct,

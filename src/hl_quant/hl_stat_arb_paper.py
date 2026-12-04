@@ -54,6 +54,11 @@ DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (
     ("WLD", "FET"),
     ("FET", "RENDER"),
 )
+WAVE2_OOS_PAIRS: tuple[tuple[str, str], ...] = (
+    ("AVAX", "NEAR"),
+    ("AAVE", "CRV"),
+    ("LTC", "BCH"),
+)
 
 COIN_CLUSTERS: dict[str, str] = {
     "BTC": "majors_l1",
@@ -88,6 +93,8 @@ COIN_CLUSTERS: dict[str, str] = {
     "WIF": "memes",
     "kPEPE": "memes",
     "kBONK": "memes",
+    "LTC": "pow_legacy",
+    "BCH": "pow_legacy",
 }
 
 
@@ -161,6 +168,7 @@ class StatArbPaperConfig:
     hook_extended_slot_scale: float = 0.65  # Slot notional multiplier for z-hook-confirmed entries above max_entry_z
     min_tp_cost_mult: float = 2.0
     blacklisted_pairs: tuple[str, ...] = ()
+    extra_pairs: tuple[tuple[str, str], ...] = ()
     max_loss_bps: float = 0.0
     min_take_profit_roe_bps: float = 0.0
     max_drift_divergence_ann_pct: float = 0.0  # > 0 rejects pairs with |ann_drift_a - ann_drift_b| > threshold (%)
@@ -937,6 +945,9 @@ def run_stat_arb_paper_tick(
     book_fetcher: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent hourly tick of the HyperCore Stat-Arb Pairs Paper sleeve."""
+    if cfg.extra_pairs:
+        seen_p = {tuple(p) for p in pairs}
+        pairs = tuple(pairs) + tuple(p for p in cfg.extra_pairs if tuple(p) not in seen_p)
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     state_dir.mkdir(parents=True, exist_ok=True)

@@ -198,6 +198,11 @@ class CexDexPaperConfig:
     enable_adaptive_book_mark_div: bool = False  # CLI sets True: scale book_mark_div cap by 25% of expected 24h carry (up to cap)
     max_adaptive_book_mark_div_bps: float = 15.0
     allow_persistent_4h_squeeze: bool = False  # CLI sets True: permit persistent (>=3 streak) 1h<->4h squeezes with favorable basis or <=2.5h to CEX settlement
+    allow_persistent_8h_squeeze: bool = False  # CLI sets True: permit persistent (>=4 streak) >=100% APR 1h<->8h squeezes at 0.5x clip <=2.5h to CEX settlement
+    persistent_8h_squeeze_min_streak: int = 4
+    persistent_8h_squeeze_min_apr_pct: float = 100.0
+    persistent_8h_squeeze_slot_scale: float = 0.50
+    max_high_slip_payback_hours: float = 12.0  # Stricter payback cap (h) when cand_slip > 16.0 bps
     enable_underwater_roe_exit: bool = False  # CLI sets True: unwind positions held >=12h whose locked ROE trails Tier-0 by >=3% and 14d shortfall > 1.5x exit cost
     underwater_roe_exit_min_hold_hours: float = 12.0
     underwater_roe_exit_gap_apr_pct: float = 3.0
@@ -1413,6 +1418,7 @@ def run_cex_dex_paper_tick(
                     and (hl_oi_usd <= 0.0 or hl_oi_usd >= cfg.fast_track_min_oi_usd)
                     and (oth_oi_usd <= 0.0 or oth_oi_usd >= cfg.fast_track_min_oi_usd)
                 )
+                persistent_8h_squeeze_used = False
                 if cfg.require_funding_interval_match_on_squeeze:
                     hl_apr_v = _f(r.get("hl_apr_pct"), _f(r.get("hl_funding_apr_pct")))
                     cex_apr_v = _f(r.get("cex_apr_pct"), _f(r.get("cex_funding_apr_pct")))
@@ -1425,13 +1431,24 @@ def run_cex_dex_paper_tick(
                                 if next_cex_ms_sq > ts_ms
                                 else float("inf")
                             )
+                            cur_sq_streak = streak_count(spread_streaks.get(s_key))
                             persistent_4h_ok = (
                                 cfg.allow_persistent_4h_squeeze
                                 and abs(cex_interval_h - 4.0) <= 0.5
-                                and streak_count(spread_streaks.get(s_key)) >= 3
+                                and cur_sq_streak >= 3
                                 and (pre_mark_basis >= 5.0 or hrs_to_cex_sq <= 2.5)
                             )
-                            if not persistent_4h_ok:
+                            persistent_8h_ok = (
+                                cfg.allow_persistent_8h_squeeze
+                                and abs(cex_interval_h - 8.0) <= 0.5
+                                and cur_sq_streak >= max(1, int(cfg.persistent_8h_squeeze_min_streak))
+                                and apr_cand >= float(cfg.persistent_8h_squeeze_min_apr_pct)
+                                and pre_mark_basis >= 5.0
+                                and hrs_to_cex_sq <= 2.5
+                            )
+                            if persistent_8h_ok and not persistent_4h_ok:
+                                persistent_8h_squeeze_used = True
+                            if not (persistent_4h_ok or persistent_8h_ok):
                                 record_gate_rejection(
                                     state,
                                     ts_ms=ts_ms,
@@ -1546,6 +1563,13 @@ def run_cex_dex_paper_tick(
                     if cfg.child_clip_usd > 0.0
                     else cfg.slot_notional_usd
                 )
+                if persistent_8h_squeeze_used:
+                    scaled_8h = round(max_entry_clip_usd * max(0.1, min(1.0, float(cfg.persistent_8h_squeeze_slot_scale))), 2)
+                    max_entry_clip_usd = (
+                        max(cfg.min_adaptive_clip_usd, scaled_8h)
+                        if max_entry_clip_usd >= cfg.min_adaptive_clip_usd
+                        else scaled_8h
+                    )
                 eff_clip_usd = max_entry_clip_usd
                 concave_slice_count = 1
                 concave_child_clip_usd = eff_clip_usd
@@ -1755,7 +1779,12 @@ def run_cex_dex_paper_tick(
                                 2.0 * cfg.one_way_total_bps + 2.0 * eff_slip_dyn - max(-50.0, adv_basis_dyn),
                             )
                             pb_h_dyn = rt_bps_dyn / hourly_bps_dyn
-                            if pb_h_dyn <= cfg.max_dynamic_slip_payback_hours:
+                            eff_dyn_pb_cap = (
+                                cfg.max_high_slip_payback_hours
+                                if cand_slip > 16.0
+                                else cfg.max_dynamic_slip_payback_hours
+                            )
+                            if pb_h_dyn <= eff_dyn_pb_cap:
                                 eff_clip_usd = cand_clip
                                 concave_child_clip_usd = cand_clip
                                 exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok

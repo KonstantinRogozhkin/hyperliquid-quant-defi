@@ -338,6 +338,7 @@ def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_micro_alpha_paper", help="Append-only paper ledger directory"),
     snapshot_path: Path | None = typer.Option(None, help="Optional hl_liq_funding/latest.json or snapshot.json path"),
     max_slots: int = typer.Option(6, help="Max concurrent H2 bounce orders / settlement slots"),
+    settlement_slot_notional_usd: float = typer.Option(4_000.0, help="Per-slot notional USD for :00 settlement capture"),
     settlement_min_oi_usd: float = typer.Option(10_000_000.0, help="Min OI ($) for :00 settlement capture"),
     settlement_min_capture_1m_bps: float = typer.Option(5.0, help="Min 1m net capture (bps) for :00 settlement"),
     settlement_min_capture_5m_bps: float = typer.Option(5.0, help="Min 5m net capture (bps) for :00 settlement"),
@@ -392,6 +393,7 @@ def main(
     )
     cfg = mapaper.MicroAlphaPaperConfig(
         max_slots=max_slots,
+        settlement_slot_notional_usd=settlement_slot_notional_usd,
         settlement_min_oi_usd=settlement_min_oi_usd,
         settlement_min_capture_1m_bps=settlement_min_capture_1m_bps,
         settlement_min_capture_5m_bps=settlement_min_capture_5m_bps,
