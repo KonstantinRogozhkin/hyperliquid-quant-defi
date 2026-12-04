@@ -716,3 +716,99 @@ def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_
     by_pair = {row["pair"]: row for row in closed_rows if row["status"] == "closed"}
     assert by_pair["SOL"]["gross_alpha_usd"] == pytest.approx(24.0, abs=1e-3)
     assert by_pair["ETH"]["gross_alpha_usd"] == pytest.approx(24.0, abs=1e-3)
+
+    # 5. Challenger fills evaluate pre-observation resting quote BEFORE applying the current tick's pause
+    ch0 = mm._update_model_challengers(
+        {},
+        mid_px=100.0,
+        microprice_px=100.0,
+        tkan_tilt_bps=0.0,
+        half_sp_bps=4.0,
+        eff_maker_fee=0.3,
+        move_bps=0.0,
+        adverse_cost_bps=0.0,
+        order_usd=100.0,
+        fills_delta=0,
+        active_quoting=True,
+        had_resting_quote=False,
+    )
+    assert ch0["zero_ml"]["fills"] == 0
+    assert ch0["zero_ml"]["was_quoting"] is True
+    # Adverse -15 bps sweep hits resting quote AND triggers pause on the same tick (active_quoting=False) -> MUST record fill!
+    ch1 = mm._update_model_challengers(
+        {"model_challengers": ch0},
+        mid_px=99.85,
+        microprice_px=99.85,
+        tkan_tilt_bps=0.0,
+        half_sp_bps=4.0,
+        eff_maker_fee=0.3,
+        move_bps=-15.0,
+        adverse_cost_bps=15.0,
+        order_usd=100.0,
+        fills_delta=1,
+        active_quoting=False,
+        had_resting_quote=True,
+    )
+    assert ch1["zero_ml"]["fills"] == 1
+    assert ch1["zero_ml"]["net_pnl_usd"] < 0.0
+    assert ch1["zero_ml"]["was_quoting"] is False
+    # Next tick while paused (had_resting_quote=False) -> MUST NOT record another fill!
+    ch2 = mm._update_model_challengers(
+        {"model_challengers": ch1},
+        mid_px=99.70,
+        microprice_px=99.70,
+        tkan_tilt_bps=0.0,
+        half_sp_bps=4.0,
+        eff_maker_fee=0.3,
+        move_bps=-15.0,
+        adverse_cost_bps=15.0,
+        order_usd=100.0,
+        fills_delta=0,
+        active_quoting=False,
+        had_resting_quote=False,
+    )
+    assert ch2["zero_ml"]["fills"] == 1
+
+    # 6. Cross-DEX ordinary carry entry succeeds when combo_min_apr_pct > entry_apr_pct and only combo EWMA fails
+    d_ord = tmp_path / "cd_ord_fallthrough"
+    d_ord.mkdir(parents=True, exist_ok=True)
+    (d_ord / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 50_000.0,
+                "equity_usd": 50_000.0,
+                "hwm_equity_usd": 50_000.0,
+                "last_tick_ms": t0 - 3_600_000,
+                "positions": {},
+                "ewma_apr_by_key": {"SOL@lighter:Short HL / Long lighter": 40.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    hl_ord = {"SOL": _dex_quote("hyperliquid", "SOL", funding_apr_pct=115.0, mark_px=100.15)}
+    lt_ord = {"SOL": _dex_quote("lighter", "SOL", funding_apr_pct=5.0, mark_px=100.0, day_vol_usd=10_000_000.0, oi_usd=5_000_000.0)}
+    deep_hl_ord = ([(100.145, 500.0)], [(100.155, 500.0)])
+    deep_lt_ord = ([(99.995, 500.0)], [(100.005, 500.0)])
+    cfg_ord = cdp.CrossDexPaperConfig(
+        entry_apr_pct=20.0,
+        combo_min_apr_pct=100.0,
+        combo_require_ewma_gate=True,
+        enable_basis_carry_combo=True,
+        min_persistence_ticks=1,
+        combo_min_persistence_ticks=1,
+        use_ewma_entry_gate=True,
+        min_streak_spacing_hours=0.0,
+    )
+    with httpx.Client() as client:
+        r_ord = cdp.run_cross_dex_paper_tick(
+            client,
+            state_dir=d_ord,
+            cfg=cfg_ord,
+            now_ms=t0,
+            hl_quotes=hl_ord,
+            lighter_quotes=lt_ord,
+            extended_quotes={},
+            book_fetcher=lambda v, _s: deep_hl_ord if v == "hyperliquid" else deep_lt_ord,
+        )
+    # EWMA updates to 0.35*110 + 0.65*40 = 64.5% (< 100% combo threshold, >= 20% ordinary carry threshold) -> OPENS!
+    assert "SOL" in r_ord["state"]["positions"]

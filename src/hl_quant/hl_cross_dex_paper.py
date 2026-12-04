@@ -2078,7 +2078,8 @@ def run_cross_dex_paper_tick(
                 if (cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct) or (not combo_ewma_ok):
                     _post_fg.append("ewma_gate")
                 if (
-                    not combo_ewma_ok
+                    not passes_persist
+                    and not combo_ewma_ok
                     and cfg.enable_basis_carry_combo
                     and spread_apr >= cfg.combo_min_apr_pct
                     and combo_persist_ok

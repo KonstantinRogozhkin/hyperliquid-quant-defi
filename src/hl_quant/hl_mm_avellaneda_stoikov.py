@@ -6015,8 +6015,14 @@ def _update_model_challengers(
     order_usd: float,
     fills_delta: int,
     active_quoting: bool,
+    had_resting_quote: bool | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Track lightweight O(1) champion/challenger net-PnL for zero-ML vs linear-microprice vs T-KAN."""
+    """Track lightweight O(1) causal champion/challenger net-PnL for zero-ML vs linear-microprice vs T-KAN.
+
+    Evaluates fills against the pre-observation resting quote state (``had_resting_quote`` / prior
+    ``was_quoting``) BEFORE applying the current tick's ``active_quoting`` pause to subsequent ticks,
+    so adverse sweeps that both fill a resting quote and trigger a pause are never dropped.
+    """
     prev_ch = prev_s.get("model_challengers") if isinstance(prev_s.get("model_challengers"), dict) else {}
     linear_tilt = (
         max(-15.0, min(15.0, ((microprice_px - mid_px) / mid_px) * 1e4))
@@ -6035,11 +6041,16 @@ def _update_model_challengers(
         p_fills = max(0, int(cur.get("fills") or 0))
         p_pnl = float(cur.get("net_pnl_usd") or 0.0)
         p_mk = float(cur.get("avg_markout_bps") or 0.0)
-        # Strictly causal: evaluate tick t's move_bps against tick t-1's resting quote tilt (zero look-ahead).
+        # Strictly causal: evaluate tick t's move_bps against tick t-1's resting quote state & tilt.
         v_tilt = 0.0 if name == "zero_ml" else float(cur.get("last_tilt_bps") or 0.0)
+        had_quote = (
+            bool(had_resting_quote)
+            if had_resting_quote is not None
+            else bool(cur.get("was_quoting", active_quoting))
+        )
         v_fills_d = 0
         v_mk = 0.0
-        if active_quoting and order_usd > 0.0 and half_sp_bps > 0.0:
+        if had_quote and order_usd > 0.0 and half_sp_bps > 0.0:
             bid_dist = max(0.25, half_sp_bps - v_tilt)
             ask_dist = max(0.25, half_sp_bps + v_tilt)
             if move_bps < -1e-9 and abs(move_bps) >= bid_dist:
@@ -6061,6 +6072,7 @@ def _update_model_challengers(
             "net_pnl_usd": round(p_pnl + pnl_d, 4),
             "avg_markout_bps": round(avg_mk, 3),
             "last_tilt_bps": round(cur_tilt, 4),
+            "was_quoting": bool(active_quoting),
         }
     return out
 
@@ -6721,6 +6733,7 @@ def run_mm_paper_queue_tick(
                 order_usd=coin_params.base_order_usd,
                 fills_delta=fills_delta,
                 active_quoting=(pause_reason is None and not is_dropped),
+                had_resting_quote=False if is_dropped else None,
             )
 
             summaries[coin] = {
@@ -7554,9 +7567,10 @@ async def run_mm_paper_ws_loop(
             eff_maker_fee=eff_maker_fee,
             move_bps=move_bps,
             adverse_cost_bps=adverse_cost_bps,
-            order_usd=fill_notional if fill_notional > 0.0 else coin_params.base_order_usd,
+            order_usd=(fill_notional / max(1, fills_delta)) if (fill_notional > 0.0 and fills_delta > 0) else coin_params.base_order_usd,
             fills_delta=fills_delta,
             active_quoting=(pause_reason is None and not is_dropped),
+            had_resting_quote=(cur_q is not None and not is_dropped),
         )
 
         summaries[coin] = {
