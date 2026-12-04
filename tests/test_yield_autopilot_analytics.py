@@ -252,7 +252,7 @@ def test_hedged_hlp_cap_clamps_when_missing_or_unhedged(tmp_path: Path) -> None:
 
 def test_boros_and_micro_alpha_autopilot_caps_and_gating(tmp_path: Path) -> None:
     assert ap.SLEEVE_CATEGORY["boros_paper"] == "MN"
-    assert ap.SLEEVE_CATEGORY["micro_alpha_paper"] == "MN"
+    assert ap.SLEEVE_CATEGORY["micro_alpha_paper"] == "ED"
     assert ap.DEFAULT_BASE_WEIGHTS["boros_paper"] == pytest.approx(0.08)
     assert ap.DEFAULT_BASE_WEIGHTS["micro_alpha_paper"] == pytest.approx(0.04)
 

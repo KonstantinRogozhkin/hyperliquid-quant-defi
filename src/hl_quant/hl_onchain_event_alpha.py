@@ -845,3 +845,73 @@ def format_onchain_events_telegram_rich_html(res: dict[str, Any]) -> str:
         f'<table bordered striped>{"".join(rows)}</table>'
         "<footer>100% read-only логгер событий L1 + HyperEVM + HLP + BookMid/Mark/Oracle с авторазметкой +15m/+1h/+4h</footer>"
     )
+
+
+def load_h2_liq_wall_biases(
+    data_dir: Path,
+    *,
+    max_wall_pct: float = 8.0,
+) -> dict[str, float]:
+    """Read H2 whale liquidation walls (< ``max_wall_pct`` % of mark) from ``hl_onchain_events/latest_snapshot.json``.
+
+    Returns signed per-coin bias/severity in ``[-1.0, 1.0]`` (negative for downside long-liq
+    cascades, positive for upside short-liq squeezes) suitable for merging with MM
+    ``liq_cascade_biases``.
+    """
+    candidates = [
+        data_dir / "hl_onchain_events" / "latest_snapshot.json",
+        data_dir / "latest_snapshot.json",
+    ]
+    doc: dict[str, Any] | None = None
+    for path in candidates:
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    doc = loaded
+                    break
+            except Exception:
+                continue
+    if not doc:
+        return {}
+    events = doc.get("h2_events") or []
+    if not isinstance(events, list):
+        return {}
+    out: dict[str, float] = {}
+    eff_max_pct = max(1e-6, float(max_wall_pct))
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        coin = str(ev.get("coin") or "").strip()
+        if not coin:
+            continue
+        try:
+            wall_pct = float(ev.get("nearest_wall_pct"))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(wall_pct) or wall_pct < 0.0 or wall_pct >= eff_max_pct:
+            continue
+        severity = max(0.25, min(1.0, 1.0 - (wall_pct / eff_max_pct)))
+        bias_str = str(ev.get("cascade_bias") or "balanced").strip()
+        if bias_str == "downside_cascade":
+            signed = -severity
+        elif bias_str == "upside_squeeze":
+            signed = severity
+        else:
+            try:
+                long_0_5 = float(ev.get("long_0_5_usd") or 0.0)
+                short_0_5 = float(ev.get("short_0_5_usd") or 0.0)
+            except (TypeError, ValueError):
+                long_0_5, short_0_5 = 0.0, 0.0
+            if long_0_5 > short_0_5:
+                signed = -severity
+            elif short_0_5 > long_0_5:
+                signed = severity
+            elif bool(ev.get("alert")):
+                signed = -severity
+            else:
+                continue
+        prev = out.get(coin)
+        if prev is None or abs(signed) > abs(prev):
+            out[coin] = round(signed, 4)
+    return out

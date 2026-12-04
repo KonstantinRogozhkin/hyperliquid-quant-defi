@@ -206,6 +206,8 @@ class StatArbPaperConfig:
     enable_hip3_growth_pairs: bool = False  # Include HIP3_GROWTH_PAIRS (0.30 bps maker, off-hours guarded)
     hip3_growth_maker_fee_bps: float = HIP3_GROWTH_MAKER_FEE_BPS
     respect_hip3_off_hours: bool = True
+    enable_realistic_alo_slippage: bool = False  # Enforce 4.0 bps RT HL ALO floor + L2 depth slippage
+    realistic_hl_min_alo_cost_bps: float = 1.0  # 1.0 bps/leg/side (= 4.0 bps RT) for standard HL pairs
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -300,6 +302,7 @@ def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig
         "last_px_b": 0.0,
         "entry_z": 0.0,
         "cum_cost_usd": 0.0,
+        "cum_slippage_usd": 0.0,
         "cum_funding_usd": 0.0,
         "cum_pair_pnl_usd": 0.0,
         "net_pnl_usd": 0.0,
@@ -369,6 +372,7 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
             st["cum_pair_pnl_usd"] = _f(st.get("cum_pair_pnl_usd"), 0.0)
             st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
             st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
+            st["cum_slippage_usd"] = _f(st.get("cum_slippage_usd"), 0.0)
             if "cum_netted_fee_savings_usd" in st:
                 st["cum_netted_fee_savings_usd"] = _f(st.get("cum_netted_fee_savings_usd"), 0.0)
             st["closed_pairs_count"] = _int_safe(st.get("closed_pairs_count"), 0)
@@ -409,6 +413,7 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
         "cum_pair_pnl_usd": 0.0,
         "cum_funding_usd": 0.0,
         "cum_costs_usd": 0.0,
+        "cum_slippage_usd": 0.0,
         "closed_pairs_count": 0,
         "payback_achieved_count": 0,
         "nav_guard_triggers": 0,
@@ -835,6 +840,54 @@ def _effective_leg_maker_fee_bps(
     return float(cfg.maker_fee_bps)
 
 
+def _estimate_l2_book_slippage_bps(
+    book: Any,
+    side: str,
+    notional_usd: float,
+    mid_px: float,
+) -> float:
+    """Estimate extra L2 depth slippage (bps) beyond BBO for ``notional_usd``."""
+    if book is None or notional_usd <= 0.0 or mid_px <= 0.0 or not math.isfinite(mid_px):
+        return 0.0
+    from hl_quant.hl_mm_avellaneda_stoikov import L2BookSnapshot
+
+    s_norm = str(side or "").strip().lower()
+    is_buy = s_norm in {"buy", "long", "b"}
+    if isinstance(book, L2BookSnapshot):
+        top_px = book.best_ask if is_buy else book.best_bid
+        top_sz = book.ask_sz1 if is_buy else book.bid_sz1
+        top_usd = max(0.0, float(top_px) * float(top_sz))
+        if top_usd <= 0.0 or notional_usd <= top_usd:
+            return 0.0
+        half_sp = max(0.25, 0.5 * float(book.book_spread_bps))
+        excess_ratio = (notional_usd - top_usd) / max(top_usd, 1.0)
+        return round(min(25.0, half_sp * excess_ratio), 4)
+    if isinstance(book, (tuple, list)) and len(book) == 2:
+        levels = book[1] if is_buy else book[0]
+        if not isinstance(levels, (list, tuple)) or not levels:
+            return 0.0
+        try:
+            bbo_px = float(levels[0][0])
+        except (TypeError, ValueError, IndexError):
+            return 0.0
+        if not math.isfinite(bbo_px) or bbo_px <= 0.0:
+            return 0.0
+        vwap_px, filled_usd = cds.compute_book_vwap(list(levels), notional_usd)
+        if vwap_px is None or vwap_px <= 0.0:
+            return 0.0
+        depth_slip = (
+            ((vwap_px - bbo_px) / mid_px * 1e4)
+            if is_buy
+            else ((bbo_px - vwap_px) / mid_px * 1e4)
+        )
+        depth_slip = max(0.0, depth_slip)
+        if filled_usd < notional_usd * 0.99:
+            shortfall_frac = (notional_usd - filled_usd) / max(notional_usd, 1.0)
+            depth_slip += 5.0 * shortfall_frac
+        return round(min(50.0, depth_slip), 4)
+    return 0.0
+
+
 def _quote_alo_pair_legs(
     coin_a: str,
     coin_b: str,
@@ -855,6 +908,7 @@ def _quote_alo_pair_legs(
     reduce_only: bool,
     l2_cache: dict[str, Any],
     maker_fee_bps_by_coin: dict[str, float] | None = None,
+    out_slippage_bps: list[float] | None = None,
 ) -> tuple[Any, Any, float, float]:
     """Quote both Stat-Arb legs via ``compute_passive_execution_quote`` (Post-Only ALO)."""
     from hl_quant.hl_mm_avellaneda_stoikov import L2BookSnapshot, compute_passive_execution_quote
@@ -882,7 +936,12 @@ def _quote_alo_pair_legs(
     eff_bps_out: list[float] = []
     for coin, side, ntl in ((coin_a, side_a, notional_a), (coin_b, side_b, notional_b)):
         leg_maker_fee = _effective_leg_maker_fee_bps(coin, cfg, maker_fee_bps_by_coin)
-        leg_min_alo = min(float(cfg.min_alo_cost_bps), leg_maker_fee) if is_hip3_growth_market(coin) else float(cfg.min_alo_cost_bps)
+        base_min_alo = (
+            max(float(cfg.min_alo_cost_bps), float(cfg.realistic_hl_min_alo_cost_bps))
+            if cfg.enable_realistic_alo_slippage
+            else float(cfg.min_alo_cost_bps)
+        )
+        leg_min_alo = min(base_min_alo, leg_maker_fee) if is_hip3_growth_market(coin) else base_min_alo
         px = float(marks.get(coin, 0.0) or 0.0)
         book = _get_book(coin)
         q_hl = hl_quotes.get(coin)
@@ -1005,7 +1064,23 @@ def _quote_alo_pair_legs(
             )
             eff_bps_out.append(float(cfg.one_way_cost_bps))
             continue
-        eff_bps = float(q.maker_fee_bps) if q.used_fallback else max(leg_min_alo, float(q.effective_cost_bps))
+        ref_mid = float(q.mid_px) if float(q.mid_px) > 0.0 else px
+        l2_slip_bps = (
+            _estimate_l2_book_slippage_bps(book, side, max(0.0, float(ntl)), ref_mid)
+            if cfg.enable_realistic_alo_slippage and not q.used_fallback
+            else 0.0
+        )
+        if cfg.enable_realistic_alo_slippage:
+            base_eff = (
+                max(leg_min_alo, float(q.maker_fee_bps))
+                if q.used_fallback
+                else max(leg_min_alo, float(q.effective_cost_bps))
+            )
+            eff_bps = base_eff + l2_slip_bps
+        else:
+            eff_bps = float(q.maker_fee_bps) if q.used_fallback else max(leg_min_alo, float(q.effective_cost_bps))
+        if out_slippage_bps is not None:
+            out_slippage_bps.append(l2_slip_bps)
         quotes_out.append(q)
         eff_bps_out.append(eff_bps)
     return quotes_out[0], quotes_out[1], eff_bps_out[0], eff_bps_out[1]
@@ -1311,6 +1386,7 @@ def run_stat_arb_paper_tick(
         tick_mtm_usd = 0.0
         tick_funding_usd = 0.0
         tick_costs_usd = 0.0
+        tick_slippage_usd = 0.0
         trade_rows: list[dict[str, Any]] = []
         l2_cache: dict[str, Any] = {}
         for pair_id, pos in positions.items():
@@ -1456,6 +1532,7 @@ def run_stat_arb_paper_tick(
                 )
                 q_exit_a = q_exit_b = None
                 eff_exit_bps_a = eff_exit_bps_b = cfg.one_way_cost_bps
+                exit_slip_bps: list[float] = []
                 if cfg.use_alo_maker and (has_live_marks or has_books):
                     close_side_a = "sell" if sign_a > 0 else "buy"
                     close_side_b = "buy" if sign_a > 0 else "sell"
@@ -1478,6 +1555,7 @@ def run_stat_arb_paper_tick(
                         reduce_only=True,
                         l2_cache=l2_cache,
                         maker_fee_bps_by_coin=maker_fee_bps_by_coin,
+                        out_slippage_bps=exit_slip_bps,
                     )
                     alo_exit_safe = bool(
                         q_exit_a.post_only_safe
@@ -1486,12 +1564,19 @@ def run_stat_arb_paper_tick(
                         and q_exit_b.halt_reason is None
                     )
                     alo_exit_cost = ntl_a * (eff_exit_bps_a / 1e4) + ntl_b * (eff_exit_bps_b / 1e4)
+                    alo_exit_slippage_usd = (
+                        ntl_a * (exit_slip_bps[0] / 1e4) + ntl_b * (exit_slip_bps[1] / 1e4)
+                        if len(exit_slip_bps) == 2
+                        else 0.0
+                    )
                 elif cfg.use_alo_maker:
                     alo_exit_safe = False
                     alo_exit_cost = 2.0 * leg_ntl * (cfg.one_way_cost_bps / 1e4)
+                    alo_exit_slippage_usd = 0.0
                 else:
                     alo_exit_safe = True
                     alo_exit_cost = 2.0 * leg_ntl * (cfg.one_way_cost_bps / 1e4)
+                    alo_exit_slippage_usd = 0.0
 
                 avg_leg_ntl_chk = max(0.5 * (ntl_a + ntl_b), 1.0)
                 net_pnl_bps = (_f(pos.get("net_pnl_usd")) / avg_leg_ntl_chk) * 1e4
@@ -1572,7 +1657,9 @@ def run_stat_arb_paper_tick(
                             if cfg.use_alo_maker
                             else (2.0 * partial_leg_ntl * (cfg.one_way_cost_bps / 1e4))
                         )
+                        partial_exit_slippage = (alo_exit_slippage_usd * frac) if cfg.use_alo_maker else 0.0
                         tick_costs_usd += partial_exit_cost
+                        tick_slippage_usd += partial_exit_slippage
                         realized_margin = _f(pos.get("margin_locked_usd")) * frac
                         free_cash = round(free_cash + realized_margin - partial_exit_cost, 4)
                         partial_gross = _f(pos.get("cum_pair_pnl_usd")) * frac
@@ -1601,6 +1688,7 @@ def run_stat_arb_paper_tick(
                                 "pair": pair_id,
                                 "notional_usd": round(partial_leg_ntl, 2),
                                 "cost_usd": round(partial_exit_cost, 4),
+                                "slippage_usd": round(partial_exit_slippage, 4),
                                 "round_trip_cost_usd": round(partial_entry_cost + partial_exit_cost, 4),
                                 "hours_held": round(_f(pos.get("hours_held")), 2),
                                 "final_net_pnl_usd": round(partial_gross - partial_entry_cost - partial_exit_cost, 4),
@@ -1619,13 +1707,16 @@ def run_stat_arb_paper_tick(
                 if exit_reason:
                     if cfg.use_alo_maker and (alo_exit_safe or is_voluntary_tp):
                         exit_cost = alo_exit_cost
+                        exit_slippage_usd = alo_exit_slippage_usd
                         exit_mode = "ALO"
                         exit_tif = "Alo"
                     else:
                         exit_cost = 2.0 * leg_ntl * (cfg.one_way_cost_bps / 1e4)
+                        exit_slippage_usd = 0.0
                         exit_mode = "ALO_PROTECTIVE_FALLBACK" if cfg.use_alo_maker else "TAKER"
                         exit_tif = "Alo" if cfg.use_alo_maker else "Ioc"
                     tick_costs_usd += exit_cost
+                    tick_slippage_usd += exit_slippage_usd
                     released = _f(pos.get("margin_locked_usd")) - exit_cost
                     free_cash = round(free_cash + released, 4)
                     tot_cost = _f(pos.get("cum_cost_usd")) + exit_cost
@@ -1644,6 +1735,7 @@ def run_stat_arb_paper_tick(
                             "pair": pair_id,
                             "notional_usd": round(leg_ntl, 2),
                             "cost_usd": round(exit_cost, 4),
+                            "slippage_usd": round(exit_slippage_usd, 4),
                             "round_trip_cost_usd": round(tot_cost, 4),
                             "hours_held": round(_f(pos.get("hours_held")), 2),
                             "final_net_pnl_usd": round(gross_pnl - tot_cost, 4),
@@ -1944,6 +2036,7 @@ def run_stat_arb_paper_tick(
 
                 q_ent_a = q_ent_b = None
                 eff_bps_a = eff_bps_b = cfg.one_way_cost_bps
+                ent_slip_bps: list[float] = []
                 if cfg.use_alo_maker:
                     ent_side_a = "buy" if sign_a > 0 else "sell"
                     ent_side_b = "sell" if sign_a > 0 else "buy"
@@ -1966,6 +2059,7 @@ def run_stat_arb_paper_tick(
                         reduce_only=False,
                         l2_cache=l2_cache,
                         maker_fee_bps_by_coin=maker_fee_bps_by_coin,
+                        out_slippage_bps=ent_slip_bps,
                     )
                     if not (
                         q_ent_a.post_only_safe
@@ -1997,9 +2091,16 @@ def run_stat_arb_paper_tick(
                 offset_b = min(notional_b, max(0.0, sign_a * net_by_coin.get(s["coin_b"], 0.0)))
                 fee_savings = round(offset_a * (eff_bps_a / 1e4) + offset_b * (eff_bps_b / 1e4), 4)
                 entry_cost = max(0.0, notional_a - offset_a) * (eff_bps_a / 1e4) + max(0.0, notional_b - offset_b) * (eff_bps_b / 1e4)
+                entry_slippage_usd = (
+                    max(0.0, notional_a - offset_a) * (ent_slip_bps[0] / 1e4)
+                    + max(0.0, notional_b - offset_b) * (ent_slip_bps[1] / 1e4)
+                    if (cfg.use_alo_maker and len(ent_slip_bps) == 2)
+                    else 0.0
+                )
                 if fee_savings > 0.0:
                     state["cum_netted_fee_savings_usd"] = round(_f(state.get("cum_netted_fee_savings_usd")) + fee_savings, 4)
                 tick_costs_usd += entry_cost
+                tick_slippage_usd += entry_slippage_usd
                 free_cash = round(free_cash - pair_margin - entry_cost, 4)
                 v_stats_ent = vol_stats_by_pair.get(pair_id) or {}
                 positions[pair_id] = {
@@ -2030,6 +2131,7 @@ def run_stat_arb_paper_tick(
                     "effective_stop_z": max(cfg.stop_z, round(abs(z) + 0.85, 3)) if hook_extended_entry else cfg.stop_z,
                     "hook_extended_entry": hook_extended_entry,
                     "cum_cost_usd": round(entry_cost, 4),
+                    "cum_slippage_usd": round(entry_slippage_usd, 4),
                     "cum_pair_pnl_usd": 0.0,
                     "net_pnl_usd": round(-entry_cost, 4),
                     "hours_held": 0.0,
@@ -2047,6 +2149,7 @@ def run_stat_arb_paper_tick(
                         "notional_usd": round(eff_slot_ntl, 2),
                         "vol_scale": vol_scale,
                         "cost_usd": round(entry_cost, 4),
+                        "slippage_usd": round(entry_slippage_usd, 4),
                         "netted_fee_savings_usd": fee_savings,
                         "final_net_pnl_usd": round(-entry_cost, 4),
                         "paid_back": False,
@@ -2184,6 +2287,7 @@ def run_stat_arb_paper_tick(
             "cum_pair_pnl_usd": round(_f(state.get("cum_pair_pnl_usd")) + tick_mtm_usd, 4),
             "cum_funding_usd": round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4),
             "cum_costs_usd": round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4),
+            "cum_slippage_usd": round(_f(state.get("cum_slippage_usd")) + tick_slippage_usd, 4),
             "net_delta_pct": net_delta_pct,
             "ex_ante_beta_btc": ex_ante_beta_btc,
             "last_tick_ms": prev_ms if nav_guard_triggered else ts_ms,

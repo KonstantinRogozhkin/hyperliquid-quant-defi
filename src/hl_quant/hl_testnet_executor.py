@@ -3721,6 +3721,33 @@ def execute_rebalance_cycle(
                                 stp_conflicts.extend(stp_c_str)
                             surviving.extend(stranded_unwinds)
 
+        def _order_liquidity_key(order: PlannedOrder) -> tuple[int, float]:
+            ro_prio = 0 if order.reduce_only else 1
+            c_ord = order.coin
+            if book_depth_usd and c_ord in book_depth_usd:
+                b_d, a_d = book_depth_usd[c_ord]
+                return (ro_prio, float(b_d) + float(a_d))
+            if book_tops and c_ord in book_tops:
+                top_entry = book_tops[c_ord]
+                top_mid = 0.5 * (float(top_entry[0]) + float(top_entry[1]))
+                if len(top_entry) >= 4 and top_mid > 0.0:
+                    return (ro_prio, (float(top_entry[2]) + float(top_entry[3])) * top_mid)
+            if asset_ctxs and c_ord in asset_ctxs:
+                ctx_obj = asset_ctxs[c_ord]
+                day_vol = getattr(ctx_obj, "day_ntl_vlm", None)
+                if day_vol is None and isinstance(ctx_obj, dict):
+                    day_vol = ctx_obj.get("dayNtlVlm") or ctx_obj.get("day_ntl_vlm")
+                if day_vol is not None:
+                    try:
+                        dv = float(day_vol)
+                        if math.isfinite(dv):
+                            return (ro_prio, dv)
+                    except (TypeError, ValueError):
+                        pass
+            return (ro_prio, float("inf"))
+
+        if len(surviving) > 1:
+            surviving = sorted(surviving, key=_order_liquidity_key)
         executable = surviving + orphan_unwinds
         placed = _submit_alo_orders(adapter, executable)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
@@ -4193,6 +4220,7 @@ def reconcile_unhedged_leg_imbalance(
     fetch_book_depth_fn: Callable[[list[str]], dict[str, BookDepthUSD]] | None = None,
     limits: RiskLimits | None = None,
     leg_chase_timeout_s: float = 30.0,
+    leg_chase_mid_shift_bps: float = 4.0,
     max_unhedged_leg_usd: float = 25.0,
     max_residual_delta_pct_nav: float = 0.0,
     residual_hedge_fallback_coins: tuple[str, ...] = ("BTC", "ETH"),
@@ -4245,6 +4273,8 @@ def reconcile_unhedged_leg_imbalance(
     acct = fetch_account_fn()
     managed_coins = sorted((set(target_weights.keys()) | set(acct.positions_sz.keys())) - foreign)
     bbo_snap: dict[str, tuple[float, float, int]] = {}
+    ref_mids: dict[str, float] = {}
+    eff_mid_shift_bps = max(0.0, float(leg_chase_mid_shift_bps))
     imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
 
     while abs(imbalance_usd) > _eff_max_imbalance(perp_eq):
@@ -4256,8 +4286,36 @@ def reconcile_unhedged_leg_imbalance(
         elapsed = monotonic_fn() - start_t
         if elapsed >= leg_chase_timeout_s or not managed_open:
             break
+        if eff_mid_shift_bps > 0.0 and not ref_mids and managed_coins:
+            try:
+                init_bbo = fetch_bbo_fn(managed_coins)
+                if isinstance(init_bbo, dict):
+                    bbo_snap = init_bbo
+                    for c_m, q_m in init_bbo.items():
+                        if isinstance(q_m, (tuple, list)) and len(q_m) >= 2 and q_m[0] > 0.0 and q_m[1] > 0.0:
+                            ref_mids[c_m] = 0.5 * (float(q_m[0]) + float(q_m[1]))
+            except Exception:
+                pass
         sleep_fn(min(max(0.05, poll_interval_s), max(0.0, leg_chase_timeout_s - elapsed)))
         acct = fetch_account_fn()
+        if eff_mid_shift_bps > 0.0 and ref_mids and managed_coins:
+            try:
+                cur_bbo = fetch_bbo_fn(managed_coins)
+                if isinstance(cur_bbo, dict) and cur_bbo:
+                    bbo_snap = cur_bbo
+                    mid_shifted = False
+                    for c_m, ref_m in ref_mids.items():
+                        q_m = cur_bbo.get(c_m)
+                        if ref_m > 0.0 and isinstance(q_m, (tuple, list)) and len(q_m) >= 2 and q_m[0] > 0.0 and q_m[1] > 0.0:
+                            cur_mid = 0.5 * (float(q_m[0]) + float(q_m[1]))
+                            if abs(cur_mid - ref_m) / ref_m * 10_000.0 >= eff_mid_shift_bps:
+                                mid_shifted = True
+                                break
+                    if mid_shifted:
+                        imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
+                        break
+            except Exception:
+                pass
         imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
 
     if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):

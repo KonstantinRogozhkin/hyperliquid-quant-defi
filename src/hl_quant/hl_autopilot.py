@@ -61,7 +61,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "stat_arb_paper": "Market Neutral (Stat-Arb)",
     "hip3_paper": "Market Neutral",
     "boros_paper": "MN",
-    "micro_alpha_paper": "MN",
+    "micro_alpha_paper": "ED",
     "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
@@ -218,7 +218,7 @@ class AutopilotConfig:
     min_micro_alpha_weight: float = 0.0
     min_healthy_cex_dex_weight: float = 0.0
     max_tier0_reserve_weight: float = 1.0
-    rebalance_gain_horizon_days: float = 14.0
+    rebalance_gain_horizon_days: float = 7.0
     enable_dynamic_reserve_yield_floor: bool = True
     charge_mgmt_fee_on_passive_reserves: bool = False  # Exclude passive Tier-0/HLP reserves from 1% mgmt fee
     enable_cta_collateral_yield: bool = False
@@ -2026,20 +2026,54 @@ def compute_autopilot_target_weights(
         else 0.25
     )
 
-    def _split_reserve(total_res_w: float, *, sp_w: float = 0.0, sp_hlp_share: float = 0.0) -> tuple[float, float]:
+    def _split_reserve(total_res_w: float, *, sp_w: float = 0.0, sp_hlp_share: float = 0.0) -> tuple[float, float, float]:
         res = max(0.0, total_res_w)
-        t0_apr_s = _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        t0_info_s = sleeves.get("tier0_lending_reserve") or {}
+        t0_apr_s = _f(t0_info_s.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
         hlp_apr_s = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
-        if cfg.enable_dynamic_reserve_yield_floor and t0_apr_s > hlp_apr_s + hlp_yield_floor_margin:
-            return res, 0.0
-        direct_cap = min(cfg.target_hlp_reserve_weight, max(0.0, cfg.max_hlp_reserve_weight - sp_w * sp_hlp_share))
-        hlp_w = min(direct_cap, max(0.0, res - cfg.min_tier0_reserve_weight))
+        ys_healthy_s = bool(t0_info_s.get("yield_stack_healthy", False))
+        ys_apr_s = _f(t0_info_s.get("yield_stack_apr_pct"), 0.0)
+        ys_eligible = (
+            cfg.max_yield_stack_weight > 0.0
+            and ys_healthy_s
+            and ys_apr_s > max(cfg.yield_stack_min_apr_pct, t0_apr_s)
+        )
+        hlp_eligible = not (cfg.enable_dynamic_reserve_yield_floor and t0_apr_s > hlp_apr_s + hlp_yield_floor_margin)
+        direct_cap = (
+            min(cfg.target_hlp_reserve_weight, max(0.0, cfg.max_hlp_reserve_weight - sp_w * sp_hlp_share))
+            if hlp_eligible
+            else 0.0
+        )
+        avail = max(0.0, res - cfg.min_tier0_reserve_weight)
+        if ys_eligible:
+            ys_cap = cfg.max_yield_stack_weight
+            tot_cap = direct_cap + ys_cap
+            if avail > 0.0 and tot_cap > 1e-9:
+                hlp_w = min(direct_cap, avail * (direct_cap / tot_cap))
+                ys_w = min(ys_cap, avail * (ys_cap / tot_cap))
+                leftover = max(0.0, avail - hlp_w - ys_w)
+                if leftover > 1e-9:
+                    if hlp_w < direct_cap:
+                        add_h = min(leftover, direct_cap - hlp_w)
+                        hlp_w += add_h
+                        leftover -= add_h
+                    if leftover > 1e-9 and ys_w < ys_cap:
+                        add_y = min(leftover, ys_cap - ys_w)
+                        ys_w += add_y
+            else:
+                hlp_w = 0.0
+                ys_w = 0.0
+            tier0_w = max(0.0, res - hlp_w - ys_w)
+            return tier0_w, hlp_w, ys_w
+        if not hlp_eligible:
+            return res, 0.0, 0.0
+        hlp_w = min(direct_cap, avail)
         tier0_w = max(0.0, res - hlp_w)
-        return tier0_w, hlp_w
+        return tier0_w, hlp_w, 0.0
 
     if not eligible_mn:
-        tier0_w, hlp_w = _split_reserve(1.0 - cta_w)
-        return {
+        tier0_w, hlp_w, ys_w = _split_reserve(1.0 - cta_w)
+        res_empty = {
             "spot_perp_paper": 0.0,
             "cross_dex_paper": 0.0,
             "cex_dex_paper": 0.0,
@@ -2053,6 +2087,11 @@ def compute_autopilot_target_weights(
             "hlp_savings_reserve": round(hlp_w, 4),
             "crisis_cta": round(cta_w, 4),
         }
+        if ys_w > 0.005:
+            res_empty["hyperevm_yield_stack"] = round(ys_w, 4)
+        elif ys_w > 0.0:
+            res_empty["tier0_lending_reserve"] = round(tier0_w + ys_w, 4)
+        return res_empty
 
     # Reserve share: at least target_reserve_weight (and never below min_reserve_weight or min_tier0_reserve_weight),
     # growing automatically if few market-neutral sleeves are active so single-sleeve cap holds.
@@ -2188,7 +2227,9 @@ def compute_autopilot_target_weights(
             share = (mn_weights[n] / u_sum) if u_sum > 0 else (1.0 / len(under))
             mn_weights[n] += excess * share
 
-    tier0_w, hlp_w = _split_reserve(reserve_w, sp_w=mn_weights.get("spot_perp_paper", 0.0), sp_hlp_share=internal_hlp_share)
+    tier0_w, hlp_w, ys_w_init = _split_reserve(
+        reserve_w, sp_w=mn_weights.get("spot_perp_paper", 0.0), sp_hlp_share=internal_hlp_share
+    )
     final = {
         "spot_perp_paper": 0.0,
         "cross_dex_paper": 0.0,
@@ -2203,11 +2244,15 @@ def compute_autopilot_target_weights(
         "hlp_savings_reserve": hlp_w,
         "crisis_cta": cta_w,
     }
+    if ys_w_init > 0.005:
+        final["hyperevm_yield_stack"] = ys_w_init
+    elif ys_w_init > 0.0:
+        final["tier0_lending_reserve"] += ys_w_init
     for n, w in mn_weights.items():
         final[n] = w
 
     idle_sweep_on = cfg.enable_idle_sleeve_hlp_sweep or cfg.enable_idle_sleeve_lending_sweep
-    total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"]
+    total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"] + final.get("hyperevm_yield_stack", 0.0)
     if idle_sweep_on and total_res_now < cfg.max_idle_reserve_weight:
         t0_apr_sweep = _f(
             (sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"),
@@ -2288,10 +2333,11 @@ def compute_autopilot_target_weights(
         t0_apr = _f(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
         if ys_healthy and ys_apr > max(cfg.yield_stack_min_apr_pct, t0_apr):
             idle_treasury = max(0.0, final["tier0_lending_reserve"] - cfg.min_tier0_reserve_weight)
-            ys_w = min(cfg.max_yield_stack_weight, idle_treasury)
-            if ys_w > 0.005:
-                final["tier0_lending_reserve"] -= ys_w
-                final["hyperevm_yield_stack"] = ys_w
+            cur_ys_w = final.get("hyperevm_yield_stack", 0.0)
+            ys_add = min(max(0.0, cfg.max_yield_stack_weight - cur_ys_w), idle_treasury)
+            if ys_add > 0.005 or (cur_ys_w > 0.0 and ys_add > 1e-6):
+                final["tier0_lending_reserve"] -= ys_add
+                final["hyperevm_yield_stack"] = cur_ys_w + ys_add
 
     # Enforce healthy stat_arb_paper minimum allocation floor when configured
     if cfg.min_stat_arb_weight > 0.0 and "stat_arb_paper" in eligible_mn:
@@ -2386,26 +2432,50 @@ def compute_autopilot_target_weights(
         t0_apr_cap = _f(t0_info_cap.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
         hlp_apr_cap = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
         hlp_room = max(0.0, direct_hlp_cap - final["hlp_savings_reserve"])
-        if (
+        hlp_eligible_cap = (
             (not cfg.enable_dynamic_reserve_yield_floor or hlp_apr_cap >= t0_apr_cap - hlp_yield_floor_margin)
             and hlp_room > 1e-6
-            and excess_t0 > 1e-6
-        ):
-            add_hlp = min(excess_t0, hlp_room)
+        )
+        ys_apr_cap = _f(t0_info_cap.get("yield_stack_apr_pct"), 0.0)
+        ys_beats_t0 = (not cfg.enable_dynamic_reserve_yield_floor) or (
+            ys_apr_cap > max(cfg.yield_stack_min_apr_pct, t0_apr_cap)
+        )
+        cur_ys = final.get("hyperevm_yield_stack", 0.0)
+        ys_room = max(0.0, cfg.max_yield_stack_weight - cur_ys)
+        ys_eligible_cap = (
+            cfg.max_yield_stack_weight > 0.0
+            and bool(t0_info_cap.get("yield_stack_healthy", False))
+            and ys_beats_t0
+            and ys_room > 1e-6
+        )
+        if hlp_eligible_cap and ys_eligible_cap and excess_t0 > 1e-6:
+            hlp_tgt_w = max(1e-9, cfg.target_hlp_reserve_weight)
+            ys_tgt_w = max(1e-9, cfg.max_yield_stack_weight)
+            tot_tgt_w = hlp_tgt_w + ys_tgt_w
+            add_hlp = min(hlp_room, excess_t0 * (hlp_tgt_w / tot_tgt_w))
+            add_ys = min(ys_room, excess_t0 * (ys_tgt_w / tot_tgt_w))
+            rem_ex = max(0.0, excess_t0 - add_hlp - add_ys)
+            if rem_ex > 1e-6:
+                if add_hlp < hlp_room:
+                    more_h = min(rem_ex, hlp_room - add_hlp)
+                    add_hlp += more_h
+                    rem_ex -= more_h
+                if rem_ex > 1e-6 and add_ys < ys_room:
+                    more_y = min(rem_ex, ys_room - add_ys)
+                    add_ys += more_y
+                    rem_ex -= more_y
             final["hlp_savings_reserve"] += add_hlp
-            excess_t0 -= add_hlp
-        if cfg.max_yield_stack_weight > 0.0 and excess_t0 > 1e-6:
-            ys_apr_cap = _f(t0_info_cap.get("yield_stack_apr_pct"), 0.0)
-            ys_beats_t0 = (not cfg.enable_dynamic_reserve_yield_floor) or (
-                ys_apr_cap > max(cfg.yield_stack_min_apr_pct, t0_apr_cap)
-            )
-            if bool(t0_info_cap.get("yield_stack_healthy", False)) and ys_beats_t0:
-                cur_ys = final.get("hyperevm_yield_stack", 0.0)
-                ys_room = max(0.0, cfg.max_yield_stack_weight - cur_ys)
-                if ys_room > 1e-6:
-                    add_ys = min(excess_t0, ys_room)
-                    final["hyperevm_yield_stack"] = cur_ys + add_ys
-                    excess_t0 -= add_ys
+            final["hyperevm_yield_stack"] = cur_ys + add_ys
+            excess_t0 = rem_ex
+        else:
+            if hlp_eligible_cap and excess_t0 > 1e-6:
+                add_hlp = min(excess_t0, hlp_room)
+                final["hlp_savings_reserve"] += add_hlp
+                excess_t0 -= add_hlp
+            if ys_eligible_cap and excess_t0 > 1e-6:
+                add_ys = min(excess_t0, ys_room)
+                final["hyperevm_yield_stack"] = cur_ys + add_ys
+                excess_t0 -= add_ys
         if excess_t0 > 1e-6 and eligible_mn:
             est_apr_by_mn = {
                 k: estimate_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_cap)
@@ -2449,11 +2519,15 @@ def _apply_hlp_lockup_constraint(
     hlp_lockup_active: bool,
     max_hlp_reserve_weight: float | None = None,
     internal_hlp_share: float = 0.0,
+    locked_hlp_weight: float | None = None,
+    min_crisis_cta_floor_weight: float = 0.0,
+    cta_active: bool = False,
 ) -> tuple[dict[str, float], float]:
-    """Block reducing ``hlp_savings_reserve`` while inside HLP's 96h deposit lockup.
+    """Block reducing ``hlp_savings_reserve`` below its locked tranche weight while inside HLP's 96h deposit lockup.
 
     Preserves ``sum(weights) == 1.0`` by absorbing the locked HLP delta from liquid reserves
     (``tier0_lending_reserve`` first, then trimming planned target increases on other sleeves),
+    protects ``crisis_cta`` floor when ``cta_active`` is True,
     and caps ``spot_perp_paper`` so look-through HLP (direct HLP + spot_perp internal HLP)
     never breaches ``max_hlp_reserve_weight`` while direct HLP is locked.
     Returns ``(constrained_weights, blocked_reduction_weight)``.
@@ -2462,16 +2536,17 @@ def _apply_hlp_lockup_constraint(
     if not hlp_lockup_active:
         return out, 0.0
     cur_hlp = max(0.0, _f(actual_weights.get("hlp_savings_reserve"), 0.0))
+    min_hlp_w = cur_hlp if locked_hlp_weight is None else min(cur_hlp, max(0.0, _f(locked_hlp_weight, 0.0)))
     tgt_hlp = max(0.0, _f(out.get("hlp_savings_reserve"), 0.0))
-    if cur_hlp <= tgt_hlp + 1e-9:
+    if min_hlp_w <= tgt_hlp + 1e-9:
         return out, 0.0
 
-    blocked = cur_hlp - tgt_hlp
-    out["hlp_savings_reserve"] = cur_hlp
+    blocked = min_hlp_w - tgt_hlp
+    out["hlp_savings_reserve"] = min_hlp_w
     need = blocked
 
     if max_hlp_reserve_weight is not None and internal_hlp_share > 1e-6 and "spot_perp_paper" in out:
-        sp_cap_locked = max(0.0, (max_hlp_reserve_weight - cur_hlp) / max(internal_hlp_share, 1e-6))
+        sp_cap_locked = max(0.0, (max_hlp_reserve_weight - min_hlp_w) / max(internal_hlp_share, 1e-6))
         if out["spot_perp_paper"] > sp_cap_locked + 1e-9:
             sp_excess = out["spot_perp_paper"] - sp_cap_locked
             out["spot_perp_paper"] = sp_cap_locked
@@ -2483,33 +2558,49 @@ def _apply_hlp_lockup_constraint(
         out["tier0_lending_reserve"] = max(0.0, t0_avail - take_t0)
         need -= take_t0
 
+    cta_floor = (
+        min(max(0.0, min_crisis_cta_floor_weight), out.get("crisis_cta", 0.0))
+        if (cta_active and min_crisis_cta_floor_weight > 0.0)
+        else 0.0
+    )
+
     if need > 1e-9:
-        inc_keys = [
-            k
-            for k in out
-            if k not in ("hlp_savings_reserve", "tier0_lending_reserve")
-            and out[k] > max(0.0, _f(actual_weights.get(k), 0.0)) + 1e-9
-        ]
-        inc_tot = sum(out[k] - max(0.0, _f(actual_weights.get(k), 0.0)) for k in inc_keys)
+        inc_avail: dict[str, float] = {}
+        for k in out:
+            if k in ("hlp_savings_reserve", "tier0_lending_reserve"):
+                continue
+            act_k = max(0.0, _f(actual_weights.get(k), 0.0))
+            if out[k] <= act_k + 1e-9:
+                continue
+            avail_k = out[k] - max(act_k, cta_floor) if k == "crisis_cta" else (out[k] - act_k)
+            if avail_k > 1e-9:
+                inc_avail[k] = avail_k
+        inc_tot = sum(inc_avail.values())
         if inc_tot > 1e-9:
             scale = min(1.0, need / inc_tot)
-            for k in inc_keys:
-                delta_k = (out[k] - max(0.0, _f(actual_weights.get(k), 0.0))) * scale
+            for k, avail_k in inc_avail.items():
+                delta_k = avail_k * scale
                 out[k] = max(0.0, out[k] - delta_k)
                 need -= delta_k
 
     if need > 1e-9:
-        rem_keys = [k for k in out if k != "hlp_savings_reserve" and out[k] > 1e-9]
-        rem_tot = sum(out[k] for k in rem_keys)
+        rem_avail = {
+            k: (max(0.0, out[k] - cta_floor) if k == "crisis_cta" else out[k])
+            for k in out
+            if k != "hlp_savings_reserve"
+        }
+        rem_tot = sum(v for v in rem_avail.values() if v > 1e-9)
         if rem_tot > 1e-9:
             scale = min(1.0, need / rem_tot)
-            for k in rem_keys:
-                delta_k = out[k] * scale
+            for k, avail_k in rem_avail.items():
+                if avail_k <= 1e-9:
+                    continue
+                delta_k = avail_k * scale
                 out[k] = max(0.0, out[k] - delta_k)
                 need -= delta_k
 
     rounded = {k: round(v, 4) for k, v in out.items()}
-    rounded["hlp_savings_reserve"] = round(cur_hlp, 4)
+    rounded["hlp_savings_reserve"] = round(min_hlp_w, 4)
     if max_hlp_reserve_weight is not None and internal_hlp_share > 1e-6 and "spot_perp_paper" in rounded:
         max_sp_r = max(0.0, (max_hlp_reserve_weight - rounded["hlp_savings_reserve"]) / max(internal_hlp_share, 1e-6))
         if rounded["spot_perp_paper"] > max_sp_r + 1e-12:
@@ -2519,7 +2610,12 @@ def _apply_hlp_lockup_constraint(
         if rounded.get("tier0_lending_reserve", 0.0) + diff >= 0.0:
             rounded["tier0_lending_reserve"] = round(rounded.get("tier0_lending_reserve", 0.0) + diff, 4)
         else:
-            cand = [k for k in rounded if k != "hlp_savings_reserve" and rounded[k] + diff >= 0.0]
+            cand = [
+                k
+                for k in rounded
+                if k != "hlp_savings_reserve"
+                and rounded[k] + diff >= (cta_floor if k == "crisis_cta" else 0.0)
+            ]
             if cand:
                 pick = max(cand, key=lambda k: rounded[k])
                 rounded[pick] = round(rounded[pick] + diff, 4)
@@ -2551,7 +2647,7 @@ def _apply_single_step_unwind_cap(
     locked_floors: dict[str, float] = {
         str(k): max(0.0, _f(v, 0.0)) for k, v in (locked_floor_weights or {}).items() if _f(v, 0.0) > 1e-9
     }
-    if hlp_lockup_active:
+    if hlp_lockup_active and "hlp_savings_reserve" not in (locked_floor_weights or {}):
         cur_hlp_floor = max(0.0, _f(actual_weights.get("hlp_savings_reserve"), 0.0))
         if cur_hlp_floor > 1e-9:
             locked_floors["hlp_savings_reserve"] = max(locked_floors.get("hlp_savings_reserve", 0.0), cur_hlp_floor)
@@ -2706,6 +2802,16 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
         st["last_rebalance_ms"] = lrm
         st["last_rebalance_ts_ms"] = lrm
         st["hlp_last_deposit_ts_ms"] = _int_safe(st.get("hlp_last_deposit_ts_ms"), 0)
+        raw_tranches = st.get("hlp_tranches")
+        st["hlp_tranches"] = (
+            [
+                {"ts_ms": _int_safe(t.get("ts_ms"), 0), "amount_usd": round(_f(t.get("amount_usd")), 4)}
+                for t in raw_tranches
+                if isinstance(t, dict) and _int_safe(t.get("ts_ms"), 0) > 0 and _f(t.get("amount_usd")) > 1e-6
+            ]
+            if isinstance(raw_tranches, list)
+            else []
+        )
         st["cta_marks_ts_ms"] = _int_safe(st.get("cta_marks_ts_ms"), 0)
         st["cum_mgmt_fee_usd"] = _f(st.get("cum_mgmt_fee_usd"), 0.0)
         st["cum_perf_fee_usd"] = _f(st.get("cum_perf_fee_usd"), 0.0)
@@ -2834,6 +2940,7 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
         "last_rebalance_ms": 0,
         "last_rebalance_ts_ms": 0,
         "hlp_last_deposit_ts_ms": 0,
+        "hlp_tranches": [],
         "sleeve_allocations_usd": {},
         "last_sleeve_equities": {},
         "cta_state": {
@@ -3670,18 +3777,51 @@ def run_autopilot_tick(
         + actual_weights.get("spot_perp_paper", 0.0) * internal_hlp_share
     )
 
+    cta_active_now = any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values())
     hlp_last_deposit_ts_ms = _int_safe(state.get("hlp_last_deposit_ts_ms"), 0)
     pre_rebal_hlp_deposit_ts_ms = hlp_last_deposit_ts_ms
     hlp_lockup_ms = int(round(max(0.0, cfg.hlp_lockup_hours) * 3_600_000.0))
+    cur_hlp_usd_pre = max(0.0, _f(alloc_usd.get("hlp_savings_reserve"), 0.0))
+    raw_tranches = state.get("hlp_tranches")
+    hlp_tranches: list[dict[str, Any]] = (
+        [
+            {"ts_ms": _int_safe(t.get("ts_ms"), 0), "amount_usd": round(_f(t.get("amount_usd")), 4)}
+            for t in raw_tranches
+            if isinstance(t, dict) and _int_safe(t.get("ts_ms"), 0) > 0 and _f(t.get("amount_usd")) > 1e-6
+        ]
+        if isinstance(raw_tranches, list)
+        else []
+    )
+    if cur_hlp_usd_pre <= 1e-6:
+        hlp_tranches = []
+    elif not hlp_tranches and hlp_last_deposit_ts_ms > 0:
+        hlp_tranches = [{"ts_ms": hlp_last_deposit_ts_ms, "amount_usd": round(cur_hlp_usd_pre, 4)}]
+    elif hlp_tranches:
+        tr_sum = sum(t["amount_usd"] for t in hlp_tranches)
+        if tr_sum > 1e-6 and abs(cur_hlp_usd_pre - tr_sum) > 1e-4:
+            scale_tr = cur_hlp_usd_pre / tr_sum
+            hlp_tranches = [
+                {"ts_ms": t["ts_ms"], "amount_usd": round(t["amount_usd"] * scale_tr, 4)}
+                for t in hlp_tranches
+                if t["amount_usd"] * scale_tr > 1e-6
+            ]
+    locked_tranches_pre = [
+        t for t in hlp_tranches if hlp_lockup_ms > 0 and (ts_ms - t["ts_ms"]) < hlp_lockup_ms and t["amount_usd"] > 1e-6
+    ]
+    locked_hlp_usd = sum(t["amount_usd"] for t in locked_tranches_pre)
+    locked_hlp_weight = round(
+        min(actual_weights.get("hlp_savings_reserve", 0.0), locked_hlp_usd / max(gross_before_rebal, 1.0)),
+        4,
+    )
     hlp_lockup_active = bool(
         (not is_initial)
         and hlp_lockup_ms > 0
-        and hlp_last_deposit_ts_ms > 0
-        and (ts_ms - hlp_last_deposit_ts_ms) < hlp_lockup_ms
+        and locked_hlp_usd > 1e-2
         and actual_weights.get("hlp_savings_reserve", 0.0) > 1e-6
     )
+    newest_locked_ts_ms = max((t["ts_ms"] for t in locked_tranches_pre), default=pre_rebal_hlp_deposit_ts_ms)
     pre_rebal_hlp_lockup_remaining_h = (
-        round(max(0.0, (hlp_lockup_ms - max(0, ts_ms - pre_rebal_hlp_deposit_ts_ms)) / 3_600_000.0), 2)
+        round(max(0.0, (hlp_lockup_ms - max(0, ts_ms - newest_locked_ts_ms)) / 3_600_000.0), 2)
         if hlp_lockup_active
         else 0.0
     )
@@ -3876,6 +4016,9 @@ def run_autopilot_tick(
         hlp_lockup_active=hlp_lockup_active,
         max_hlp_reserve_weight=eff_cfg.max_hlp_reserve_weight,
         internal_hlp_share=internal_hlp_share,
+        locked_hlp_weight=locked_hlp_weight,
+        min_crisis_cta_floor_weight=eff_cfg.min_crisis_cta_floor_weight,
+        cta_active=cta_active_now,
     )
 
     model_max_drift_pct = round(
@@ -3902,13 +4045,27 @@ def run_autopilot_tick(
         "mm_as_sleeve",
         "metamodel_paper",
     )
+    _deploy_target_keys = (
+        _alpha_sleeve_keys
+        + ("hlp_savings_reserve", "hyperevm_yield_stack")
+        + (("crisis_cta",) if cta_active_now else ())
+    )
     t0_outflow = max(0.0, actual_weights.get("tier0_lending_reserve", 0.0) - exec_target_weights.get("tier0_lending_reserve", 0.0))
-    alpha_increases = sum(max(0.0, exec_target_weights.get(k, 0.0) - actual_weights.get(k, 0.0)) for k in _alpha_sleeve_keys)
-    alpha_decreases = sum(max(0.0, actual_weights.get(k, 0.0) - exec_target_weights.get(k, 0.0)) for k in _alpha_sleeve_keys)
+    deploy_increases = sum(max(0.0, exec_target_weights.get(k, 0.0) - actual_weights.get(k, 0.0)) for k in _deploy_target_keys)
+    alpha_decreases = sum(
+        max(0.0, actual_weights.get(k, 0.0) - exec_target_weights.get(k, 0.0))
+        for k in _alpha_sleeve_keys
+        if SLEEVE_CATEGORY.get(k) != "ED"
+    )
+    _t0_deadband_w = (
+        max(0.005, float(cfg.reserve_to_alpha_deadband_pct) / 100.0)
+        if cfg.reserve_to_alpha_deadband_pct > 0.0
+        else 0.005
+    )
     is_reserve_to_alpha = (
         (not is_initial)
-        and (t0_outflow > 0.005)
-        and (alpha_increases > 0.005)
+        and (t0_outflow >= _t0_deadband_w)
+        and (deploy_increases > 0.005)
         and (alpha_decreases <= 0.005)
     )
     eff_deadband_pct = (
@@ -4016,13 +4173,17 @@ def run_autopilot_tick(
             part_cost_usd = naive_cost_usd
         return round(min(raw_savings, part_cost_usd * eff_frac), 4)
 
+    _reserve_leg_keys = ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
     est_traded_turn = (
         0.5
         * sum(
             abs(exec_target_weights[k] - actual_weights.get(k, 0.0))
-            * max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+            * (
+                1.0
+                if k in _reserve_leg_keys
+                else max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+            )
             for k in exec_target_weights
-            if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
         )
         if not is_initial
         else 0.0
@@ -4141,6 +4302,9 @@ def run_autopilot_tick(
                 hlp_lockup_active=hlp_lockup_active,
                 max_hlp_reserve_weight=eff_cfg.max_hlp_reserve_weight,
                 internal_hlp_share=internal_hlp_share,
+                locked_hlp_weight=locked_hlp_weight,
+                min_crisis_cta_floor_weight=eff_cfg.min_crisis_cta_floor_weight,
+                cta_active=cta_active_now,
             )
         if not is_initial:
             eff_target_weights, dust_unwound_sleeves = _apply_single_step_unwind_cap(
@@ -4149,6 +4313,7 @@ def run_autopilot_tick(
                 max_single_step_unwind_frac=1.0 if hard_breach else cfg.max_single_step_unwind_frac,
                 dust_unwind_full_threshold_weight=cfg.dust_unwind_full_threshold_weight,
                 hlp_lockup_active=hlp_lockup_active,
+                locked_floor_weights={"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None,
             )
         rebal_turnover = 0.5 * sum(abs(eff_target_weights[k] - actual_weights.get(k, 0.0)) for k in eff_target_weights)
         if is_initial:
@@ -4197,11 +4362,17 @@ def run_autopilot_tick(
             if cta_entry_cost > 0 and "crisis_cta" in alloc_usd:
                 alloc_usd["crisis_cta"] = round(max(0.0, alloc_usd["crisis_cta"] - cta_entry_cost), 4)
             post_eq = sum(alloc_usd.values())
-            if _f(alloc_usd.get("hlp_savings_reserve")) > 1e-6:
+            hlp_dep_init = _f(alloc_usd.get("hlp_savings_reserve"))
+            if hlp_dep_init > 1e-6:
                 hlp_last_deposit_ts_ms = ts_ms
+                hlp_tranches = [{"ts_ms": ts_ms, "amount_usd": round(hlp_dep_init, 4)}]
         else:
             post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
-            if hlp_lockup_active and _f(target_weights.get("hlp_savings_reserve")) < actual_weights.get("hlp_savings_reserve", 0.0):
+            if (
+                hlp_lockup_active
+                and _f(target_weights.get("hlp_savings_reserve")) < actual_weights.get("hlp_savings_reserve", 0.0)
+                and locked_hlp_usd >= prev_hlp_usd_before_rebal - 1e-2
+            ):
                 # Hold locked HLP at its exact pre-rebalance USD balance so 4dp weight rounding
                 # never synthesizes a tiny deposit that would falsely restart the 96h vault lockup.
                 pinned_hlp_usd = round(min(post_eq, max(0.0, prev_hlp_usd_before_rebal)), 2)
@@ -4228,8 +4399,28 @@ def run_autopilot_tick(
         state["last_target_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         if not is_initial:
-            if _f(alloc_usd.get("hlp_savings_reserve")) > prev_hlp_usd_before_rebal + 1e-2:
+            new_hlp_usd = _f(alloc_usd.get("hlp_savings_reserve"))
+            if new_hlp_usd > prev_hlp_usd_before_rebal + 1e-2:
+                added_hlp_usd = round(new_hlp_usd - prev_hlp_usd_before_rebal, 4)
+                hlp_tranches.append({"ts_ms": ts_ms, "amount_usd": added_hlp_usd})
                 hlp_last_deposit_ts_ms = ts_ms
+            elif new_hlp_usd < prev_hlp_usd_before_rebal - 1e-2:
+                withdraw_rem = prev_hlp_usd_before_rebal - new_hlp_usd
+                # FIFO withdrawal: unlocked tranches first (oldest-first), then oldest locked if forced
+                unlocked_idx = [
+                    i for i, t in enumerate(hlp_tranches)
+                    if hlp_lockup_ms <= 0 or (ts_ms - t["ts_ms"]) >= hlp_lockup_ms
+                ]
+                locked_idx = [i for i in range(len(hlp_tranches)) if i not in unlocked_idx]
+                for idx in unlocked_idx + locked_idx:
+                    if withdraw_rem <= 1e-6:
+                        break
+                    take_tr = min(withdraw_rem, hlp_tranches[idx]["amount_usd"])
+                    hlp_tranches[idx]["amount_usd"] = round(hlp_tranches[idx]["amount_usd"] - take_tr, 4)
+                    withdraw_rem -= take_tr
+                hlp_tranches = [t for t in hlp_tranches if t["amount_usd"] > 1e-4]
+                if not hlp_tranches:
+                    hlp_last_deposit_ts_ms = 0
             state["rebalances_count"] = _int_safe(state.get("rebalances_count"), 0) + 1
             state["last_rebalance_ms"] = ts_ms
             state["last_rebalance_ts_ms"] = ts_ms
@@ -4374,6 +4565,7 @@ def run_autopilot_tick(
                 to_tier0 = swept_total_usd
             if to_hlp > 1e-6:
                 alloc_usd["hlp_savings_reserve"] = round(_f(alloc_usd.get("hlp_savings_reserve")) + to_hlp, 2)
+                hlp_tranches.append({"ts_ms": ts_ms, "amount_usd": round(to_hlp, 4)})
                 hlp_last_deposit_ts_ms = ts_ms
             if to_tier0 > 0.0:
                 alloc_usd["tier0_lending_reserve"] = round(_f(alloc_usd.get("tier0_lending_reserve")) + to_tier0, 2)
@@ -4766,18 +4958,17 @@ def run_autopilot_tick(
     )
 
     eff_last_rebal_ms = max(_int_safe(state.get("last_rebalance_ms"), 0), _int_safe(state.get("last_rebalance_ts_ms"), 0))
-    post_hlp_lockup_active = bool(
-        hlp_lockup_ms > 0
-        and hlp_last_deposit_ts_ms > 0
-        and (ts_ms - hlp_last_deposit_ts_ms) < hlp_lockup_ms
-        and actual_weights.get("hlp_savings_reserve", 0.0) > 1e-6
-    )
+    post_locked_tranches = [
+        t for t in hlp_tranches if hlp_lockup_ms > 0 and (ts_ms - t["ts_ms"]) < hlp_lockup_ms and t["amount_usd"] > 1e-4
+    ]
+    post_hlp_lockup_active = bool(post_locked_tranches and actual_weights.get("hlp_savings_reserve", 0.0) > 1e-6)
     if post_hlp_lockup_active:
-        if ts_ms < hlp_last_deposit_ts_ms:
+        post_newest_ts = max(t["ts_ms"] for t in post_locked_tranches)
+        if ts_ms < post_newest_ts:
             post_hlp_lockup_remaining_h = round(max(0.0, cfg.hlp_lockup_hours), 2)
         else:
             post_hlp_lockup_remaining_h = round(
-                max(0.0, (hlp_lockup_ms - (ts_ms - hlp_last_deposit_ts_ms)) / 3_600_000.0), 2
+                max(0.0, (hlp_lockup_ms - (ts_ms - post_newest_ts)) / 3_600_000.0), 2
             )
     else:
         post_hlp_lockup_remaining_h = 0.0
@@ -4856,6 +5047,7 @@ def run_autopilot_tick(
             "last_rebalance_ms": eff_last_rebal_ms,
             "last_rebalance_ts_ms": eff_last_rebal_ms,
             "hlp_last_deposit_ts_ms": hlp_last_deposit_ts_ms,
+            "hlp_tranches": hlp_tranches,
             "cta_marks_ts_ms": (_int_safe(state.get("cta_marks_ts_ms"), 0) or prev_ms) if nav_guard_triggered else ts_ms,
             "observed_at_utc": obs_utc,
             "target_weights": target_weights,

@@ -137,6 +137,7 @@ class CexDexPaperConfig:
     min_7d_hl_same_sign_share_pct: float = 60.0
     max_l2_slip_bps: float = 4.0
     min_exec_basis_bps: float = -3.0
+    max_adverse_exec_basis_bps: float = -80.0
     max_book_mark_divergence_bps: float = 6.0
     max_tick_nav_jump_pct: float = 6.0
     max_missing_ticks: int = 3
@@ -293,6 +294,7 @@ def _sanitize_cex_dex_position(raw_pos: dict[str, Any], cfg: CexDexPaperConfig) 
         "last_cex_px": 0.0,
         "entry_spread_apr_pct": 0.0,
         "live_spread_apr_pct": 0.0,
+        "ewma_24h_apr_at_entry": 0.0,
         "ewma_spread_apr_pct": 0.0,
         "entry_l2_slip_bps": 0.0,
         "entry_exec_basis_bps": 0.0,
@@ -1908,9 +1910,58 @@ def run_cex_dex_paper_tick(
                 ):
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="l2_slippage", detail=f"l2_slip={l2_slip}", direction=cand_dir, short_hl=cand_short_hl)
                     continue
-                if exec_basis < cfg.min_exec_basis_bps:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="basis_gate", detail=f"exec_basis={exec_basis:.2f}bps", direction=cand_dir, short_hl=cand_short_hl)
+                if exec_basis < cfg.max_adverse_exec_basis_bps:
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="basis_gate",
+                        detail=f"exec_basis={exec_basis:.2f}bps<floor={cfg.max_adverse_exec_basis_bps:.2f}bps",
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
+                    )
                     continue
+                if exec_basis < cfg.min_exec_basis_bps:
+                    eff_one_way_fee_bps_bg = (
+                        (
+                            cfg.hl_maker_fee_bps
+                            + max(0.0, float(cfg.maker_subslot_lvr_bps))
+                            + cfg.cex_taker_fee_bps
+                            + cfg.rebalance_drag_bps
+                        )
+                        if maker_first_leg == "hyperliquid"
+                        else cfg.one_way_total_bps
+                    )
+                    rt_fee_bps_bg = 2.0 * eff_one_way_fee_bps_bg
+                    eff_max_pb_bg = (
+                        float(cfg.max_payback_hours)
+                        if cfg.max_payback_hours is not None
+                        else (
+                            float(cfg.max_payback_hours_taker)
+                            if maker_first_leg == "hyperliquid"
+                            else cfg.eff_max_payback_hours
+                        )
+                    )
+                    basis_pb_ok = False
+                    total_pb_h_bg = float("inf")
+                    if ewma_apr > 0.0 and eff_max_pb_bg > 0.0:
+                        total_pb_h_bg = (rt_fee_bps_bg + max(0.0, -float(exec_basis))) / (ewma_apr / 87.6)
+                        basis_pb_ok = total_pb_h_bg <= eff_max_pb_bg
+                    if not basis_pb_ok:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue=v,
+                            apr_pct=apr_cand,
+                            reason="basis_gate",
+                            detail=f"exec_basis={exec_basis:.2f}bps,pb={total_pb_h_bg:.1f}h>{eff_max_pb_bg:.1f}h",
+                            direction=cand_dir,
+                            short_hl=cand_short_hl,
+                        )
+                        continue
                 if fast_track_ok:
                     credited_ft = cds.credited_entry_basis_bps(exec_basis, mark_basis)
                     if credited_ft is None or credited_ft < cfg.fast_track_min_basis_bps:
@@ -2241,7 +2292,8 @@ def run_cex_dex_paper_tick(
                     "last_cex_px": r["cex_mark_px"],
                     "entry_spread_apr_pct": r["spread_apr_pct"],
                     "live_spread_apr_pct": r["spread_apr_pct"],
-                    "ewma_spread_apr_pct": round(float(r["spread_apr_pct"]), 4),
+                    "ewma_24h_apr_at_entry": round(float(ewma_apr), 4),
+                    "ewma_spread_apr_pct": round(float(ewma_apr), 4),
                     "entry_l2_slip_bps": round(l2_slip, 2),
                     "entry_exec_slip_bps": round(exec_slip_bps, 4),
                     "concave_slice_count": int(concave_slice_count),

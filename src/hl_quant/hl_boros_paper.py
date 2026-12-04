@@ -73,6 +73,7 @@ class BorosPaperConfig:
     min_cum_neg_bleed_bps_for_exit: float = 0.0
     min_abs_fixed_apr_pct: float = 0.0
     require_exit_beats_cost: bool = True
+    use_maker_entry_order: bool = False
     use_limit_exit_order: bool = False
     enable_idle_cash_sweep: bool = True
     idle_cash_lending_apr_pct: float | None = None
@@ -105,21 +106,26 @@ def _effective_boros_cost_bps(days_to_maturity: float, cfg: BorosPaperConfig) ->
     eff_perp_rt = max(0.0, float(cfg.perp_round_trip_cost_bps)) if cfg.include_perp_hedge_cost else 0.0
     raw_boros = max(0.0, float(cfg.boros_fee_bps))
     if not cfg.scale_boros_fee_by_ttm and cfg.include_perp_hedge_cost:
-        rt_bps = eff_perp_rt + raw_boros
-        entry_bps = 0.5 * rt_bps
         exit_boros = (0.25 if cfg.use_limit_exit_order else 0.5) * raw_boros
         exit_bps = 0.5 * eff_perp_rt + exit_boros
+        if cfg.use_maker_entry_order:
+            entry_bps = 0.5 * eff_perp_rt
+            rt_bps = entry_bps + exit_bps
+            return rt_bps, entry_bps, exit_bps, eff_perp_rt, exit_boros
+        rt_bps = eff_perp_rt + raw_boros
+        entry_bps = 0.5 * rt_bps
         return rt_bps, entry_bps, exit_bps, eff_perp_rt, raw_boros
     ttm_scale = min(1.0, max(0.05, max(0.0, float(days_to_maturity)) / 365.0)) if cfg.scale_boros_fee_by_ttm else 1.0
     eff_boros_rt = raw_boros * ttm_scale
     # Include a realistic 0.5 bps/leg YU book-crossing floor when perp hedge cost is excluded or TTM-scaled.
-    book_entry_bps = 0.5
+    book_entry_bps = 0.0 if cfg.use_maker_entry_order else 0.5
     book_exit_bps = 0.25 if cfg.use_limit_exit_order else 0.5
-    entry_bps = 0.5 * eff_perp_rt + 0.5 * eff_boros_rt + book_entry_bps
+    entry_boros = 0.0 if cfg.use_maker_entry_order else 0.5 * eff_boros_rt
+    entry_bps = 0.5 * eff_perp_rt + entry_boros + book_entry_bps
     exit_boros = (0.25 if cfg.use_limit_exit_order else 0.5) * eff_boros_rt
     exit_bps = 0.5 * eff_perp_rt + exit_boros + book_exit_bps
     rt_bps = entry_bps + exit_bps
-    return rt_bps, entry_bps, exit_bps, eff_perp_rt, eff_boros_rt + book_entry_bps + book_exit_bps
+    return rt_bps, entry_bps, exit_bps, eff_perp_rt, entry_boros + exit_boros + book_entry_bps + book_exit_bps
 
 
 def _f(v: object, default: float = 0.0) -> float:

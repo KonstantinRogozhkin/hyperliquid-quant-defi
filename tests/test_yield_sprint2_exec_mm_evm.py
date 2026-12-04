@@ -389,7 +389,8 @@ def test_mm_cex_fallback_chain_hip3_lead_and_tkan_micro_burst(tmp_path: Path) ->
     ant = res["summaries"]["xyz:ANT"]
     assert ant["lead_active"] is True
     assert ant["paused"] is False
-    assert abs(float(ant["tkan_tilt_bps"])) > 0.0
+    assert abs(float(ant["tkan_tilt_bps"])) == 0.0
+    assert float(ant["tkan_confidence_scale"]) == 0.0
     assert len(ant["tkan_state"]["monitor"]["pairs"]) >= 1
 
 

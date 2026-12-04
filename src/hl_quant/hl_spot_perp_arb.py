@@ -251,6 +251,7 @@ class SpotPerpPaperConfig:
     # (net_deposit_apr >= hlp_apr * hurdle_mult); otherwise skip the entry and its fees.
     require_hlp_hurdle: bool = True
     hlp_hurdle_mult: float = 1.0
+    max_reserve_switch_payback_hours: float = 72.0
     max_l2_slip_bps: float = 10.0
     min_exec_basis_bps: float = -12.0
     max_book_mark_divergence_bps: float = 15.0
@@ -3066,6 +3067,19 @@ def run_spot_perp_paper_tick(
                                 and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
                                 and hlp_room_exit >= float(pos.get("spot_notional_usd", 0.0)) * 0.5
                                 and (live_opp_net_apr + col_roe_exit) < hlp_apr * 0.65
+                                and (hlp_apr - (live_opp_net_apr + col_roe_exit)) > 0.0
+                                and (
+                                    cfg.max_reserve_switch_payback_hours <= 0.0
+                                    or (
+                                        (
+                                            (est_exit_chk / max(ntl_chk, 1.0)) * 1e4
+                                            if ntl_chk > 0.0
+                                            else float(cfg.one_way_fee_bps)
+                                        )
+                                        / ((hlp_apr - (live_opp_net_apr + col_roe_exit)) / 87.6)
+                                    )
+                                    <= cfg.max_reserve_switch_payback_hours
+                                )
                             ):
                                 low_apr_streaks[base] = advance_streak(
                                     low_apr_streaks.get(base),

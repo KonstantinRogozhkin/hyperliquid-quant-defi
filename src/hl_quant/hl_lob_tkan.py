@@ -276,7 +276,7 @@ class RollingAlphaDecayMonitor:
         min_samples: int = 20,
         full_ic_threshold: float = 0.08,
         zero_ic_threshold: float = 0.03,
-        cold_start_scale: float = 1.0,
+        cold_start_scale: float = 0.0,
     ) -> None:
         self.window_size = max(10, int(window_size))
         self.min_samples = max(5, min(self.window_size, int(min_samples)))
@@ -438,7 +438,7 @@ class RollingAlphaDecayMonitor:
             min_samples=int(payload.get("min_samples", 20)),
             full_ic_threshold=float(payload.get("full_ic_threshold", 0.08)),
             zero_ic_threshold=float(payload.get("zero_ic_threshold", 0.03)),
-            cold_start_scale=float(payload.get("cold_start_scale", 1.0)),
+            cold_start_scale=float(payload.get("cold_start_scale", 0.0)),
         )
         for item in payload.get("pairs") or []:
             if isinstance(item, (list, tuple)) and len(item) == 2:

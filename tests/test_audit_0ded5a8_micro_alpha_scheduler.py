@@ -788,7 +788,7 @@ def test_m1_lookthrough_venue_and_tier_symmetry_for_cxd_boros_micro_alpha(tmp_pa
     assert venues["Pendle Boros"] == pytest.approx(6_000.0)
     assert tiers["Crypto - Boros Fixed Funding"] == pytest.approx(6_000.0)
     assert venues["HyperCore Perp (Micro-Alpha)"] == pytest.approx(2_000.0)
-    assert tiers["Crypto - Micro-Alpha Neutral"] == pytest.approx(2_000.0)
+    assert tiers["Crypto - Event-Driven / Directional-Tilted"] == pytest.approx(2_000.0)
 
     # Backward compatibility: direct call without new kwargs still succeeds
     legacy_tiers = ar._autopilot_look_through_tiers(ap, None, None, None, None, None)
@@ -1043,9 +1043,12 @@ def test_l1_micro_alpha_taker_exit_fee_no_hour_wraparound_and_closed_beta_preser
 
     # 3. Opening a new perfectly hedged position (open unhedged = 0.0) must preserve historical closed avg_unhedged_beta_usd
     t_open2 = _ts_utc(2026, 12, 2, 12, 56, 30)
+    from dataclasses import replace
+
+    cfg_taker_nocd = replace(cfg_taker, losing_coin_cooldown_hours=0.0)
     r_open2 = mapaper.run_micro_alpha_paper_tick(
         state_dir=d_taker,
-        cfg=cfg_taker,
+        cfg=cfg_taker_nocd,
         now_ms=t_open2,
         snapshot=_micro_snap(
             t_open2,

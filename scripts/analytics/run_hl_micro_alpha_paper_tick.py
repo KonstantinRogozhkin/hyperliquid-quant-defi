@@ -384,6 +384,11 @@ def main(
     settlement_alo_rt_cost_bps: float = typer.Option(0.0, help="Maker ALO round-trip cost bps (e.g. 1.75)"),
     settlement_min_net_funding_bps: float = typer.Option(0.0, help="Min net funding bps above RT cost for :00 settlement"),
     settlement_stop_loss_rvol_mult: float = typer.Option(0.0, help="Dynamic stop-loss multiplier on 18m residual vol"),
+    losing_coin_cooldown_hours: float = typer.Option(
+        4.0,
+        "--losing-coin-cooldown-hours",
+        help="Per-coin cooldown (hours) after a losing :00 settlement close",
+    ),
     exit_only: bool = typer.Option(False, "--exit-only", help="Manage open orders/positions without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -428,6 +433,7 @@ def main(
         settlement_alo_rt_cost_bps=settlement_alo_rt_cost_bps,
         settlement_min_net_funding_bps=settlement_min_net_funding_bps,
         settlement_stop_loss_rvol_mult=settlement_stop_loss_rvol_mult,
+        losing_coin_cooldown_hours=losing_coin_cooldown_hours,
     )
     now_ms = int(time.time() * 1000)
     live_marks, live_funding_bps, live_oi_usd, live_bbo_spread_bps = _fetch_live_hl_market_context()

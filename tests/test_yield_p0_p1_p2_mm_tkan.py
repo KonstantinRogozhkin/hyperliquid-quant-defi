@@ -355,7 +355,8 @@ def test_tkan_wired_into_as_quotes_paper_queue_and_l2_sim(tmp_path: Path) -> Non
     assert "tkan_alpha_ic" in s2
     assert "tkan_confidence_scale" in s2
     assert "tkan_decayed" in s2
-    assert s2["tkan_tilt_bps"] != 0.0
+    assert s2["tkan_tilt_bps"] == 0.0
+    assert s2["tkan_confidence_scale"] == 0.0
     assert r1["summaries"]["PENDLE"]["vw_markout_5s_bps"] is not None
     assert "cum_spread_capture_usd" in s2
 

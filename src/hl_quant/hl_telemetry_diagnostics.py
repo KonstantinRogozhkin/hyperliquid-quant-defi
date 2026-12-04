@@ -191,27 +191,34 @@ def normalize_gate_reason(raw: str | None) -> str:
         return "other"
     if s in CANONICAL_GATE_REASONS:
         return s
-    if "l2" in s or "slip" in s:
+    if "l2" in s or "slip" in s or "alo_" in s or "min_oi" in s:
         return "l2_slippage"
     if "lvr" in s:
         return "lvr_gate"
-    if "persist" in s or "streak" in s:
+    if "persist" in s or "streak" in s or "half_life" in s:
         return "persistence"
     if "payback" in s or "breakeven" in s or "ttm" in s or "maturity" in s:
         return "payback_gate"
     if "roe" in s or "hurdle" in s:
         return "roe_hurdle"
-    if "book_mark" in s or "book-mark" in s:
+    if "book_mark" in s or "book-mark" in s or "oracle_div" in s:
         return "book_mark_div"
-    if "basis" in s:
+    if "basis" in s or "drift_divergence" in s or "momentum_breakout" in s:
         return "basis_gate"
     if "ewma" in s:
         return "ewma_gate"
-    if "post_settlement" in s or "entry_window" in s or "timing" in s or "z_hook" in s:
+    if (
+        "post_settlement" in s
+        or "entry_window" in s
+        or "timing" in s
+        or "z_hook" in s
+        or "off_hours" in s
+        or "stale_snapshot" in s
+    ):
         return "timing_gate"
     if "beta_hedge" in s or "hedge" in s or "residual_vol" in s:
         return "hedge_gate"
-    if "cooldown" in s:
+    if "cooldown" in s or "blacklisted_pair" in s or "blocked_coin" in s:
         return "cooldown"
     if "slot" in s:
         return "slot_cap"
@@ -226,6 +233,8 @@ def normalize_gate_reason(raw: str | None) -> str:
         or "fixed" in s
         or "sign_flip" in s
         or "snr" in s
+        or "growth_mode" in s
+        or "min_funding_net_cost" in s
     ):
         return "spread_gate"
     return "other"
