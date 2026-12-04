@@ -721,11 +721,20 @@ def fetch_binance_live_quotes(
             if c_entry is not None and (now_mono - c_entry[0]) < _BINANCE_OI_TTL_S:
                 oi_val = c_entry[1]
             else:
-                if time.monotonic() >= oi_deadline:
+                rem_sec = oi_deadline - time.monotonic()
+                if rem_sec <= 0.05:
                     break
+                req_timeout = min(1.5, rem_sec)
                 oi_val = 0.0
                 try:
-                    oi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/openInterest", params={"symbol": q.raw_symbol})
+                    try:
+                        oi_r = client.get(
+                            f"{BINANCE_FAPI}/fapi/v1/openInterest",
+                            params={"symbol": q.raw_symbol},
+                            timeout=req_timeout,
+                        )
+                    except TypeError:
+                        oi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/openInterest", params={"symbol": q.raw_symbol})
                     if oi_r.status_code == 200 and isinstance(oi_r.json(), dict):
                         oi_qty = _pos_float(oi_r.json().get("openInterest"))
                         if oi_qty > 0.0 and q.mark_px > 0.0:

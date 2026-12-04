@@ -50,6 +50,7 @@ def test_stat_arb_oos_validated_pair_expansion_and_exclusions() -> None:
 def test_binance_live_quotes_populates_cached_real_oi_and_falls_back_gracefully() -> None:
     """fetch_binance_live_quotes fetches /fapi/v1/openInterest with 300s cache and handles 404/error cleanly."""
     oi_calls: list[str] = []
+    oi_timeouts: list[float] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -86,19 +87,24 @@ def test_binance_live_quotes_populates_cached_real_oi_and_falls_back_gracefully(
         if path.endswith("/fapi/v1/openInterest"):
             sym = request.url.params.get("symbol", "")
             oi_calls.append(sym)
+            t_ext = request.extensions.get("timeout") or {}
+            if isinstance(t_ext, dict) and t_ext.get("read") is not None:
+                oi_timeouts.append(float(t_ext["read"]))
             if sym == "TESTUSDT":
                 return httpx.Response(200, json={"symbol": "TESTUSDT", "openInterest": "3500000"})
             return httpx.Response(404, json={"code": -1121, "msg": "Invalid symbol"})
         return httpx.Response(404)
 
     transport = httpx.MockTransport(_handler)
-    with httpx.Client(transport=transport) as client:
-        q1 = cex.fetch_binance_live_quotes(client)
+    with httpx.Client(transport=transport, timeout=20.0) as client:
+        q1 = cex.fetch_binance_live_quotes(client, oi_budget_sec=0.6)
         assert q1["TEST"].oi_usd == pytest.approx(7_000_000.0)
         assert q1["FAIL"].oi_usd == 0.0
         assert oi_calls.count("TESTUSDT") == 1
+        # Every OI request must be capped by remaining oi_budget_sec (<= 0.6s), NOT the caller's 20s timeout!
+        assert oi_timeouts and all(t <= 0.65 for t in oi_timeouts)
         # Second call within TTL uses cached TESTUSDT OI without hitting /openInterest again for TESTUSDT
-        q2 = cex.fetch_binance_live_quotes(client)
+        q2 = cex.fetch_binance_live_quotes(client, oi_budget_sec=0.6)
         assert q2["TEST"].oi_usd == pytest.approx(7_000_000.0)
         assert oi_calls.count("TESTUSDT") == 1
 
@@ -396,6 +402,8 @@ def test_hip3_short_sample_half_life_shrinkage_concave_slicing_and_gate_telemetr
     pos = res["state"]["positions"]
     assert "DEEP" in pos
     assert pos["DEEP"]["leg_notional_usd"] == pytest.approx(5_000.0)
+    # Sliced IOC entry must incorporate concave_impact_bps (~1.8 bps on $125k depth), not only 0 bps child book slip
+    assert float(pos["DEEP"]["entry_l2_slip_bps"]) >= 1.5
     assert "THIN" in pos
     assert pos["THIN"]["leg_notional_usd"] == pytest.approx(1_750.0)
     assert "ORABLOCK" not in pos

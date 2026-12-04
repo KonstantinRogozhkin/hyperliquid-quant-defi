@@ -1562,6 +1562,7 @@ def run_hip3_paper_tick(
             sb, sa = _split_raw_l2_book(raw_s_book)
             lb, la = _split_raw_l2_book(raw_l_book)
             l2_eval_clip = min(leg_notional, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else leg_notional
+            concave_impact_bps = 0.0
             if cfg.enable_concave_child_slicing and cfg.child_clip_usd > 0.0 and leg_notional > cfg.child_clip_usd:
                 min_d5 = min(compute_top5_book_depth_usd(sb), compute_top5_book_depth_usd(la))
                 if min_d5 > 0.0:
@@ -1574,8 +1575,13 @@ def run_hip3_paper_tick(
                         min_slice_usd=min(cfg.child_clip_usd, 500.0),
                         max_slice_impact_bps=cfg.max_l2_slip_bps,
                     )
-                    if sl_plan.feasible and sl_plan.child_clip_usd > 0.0:
+                    if (
+                        sl_plan.feasible
+                        and sl_plan.child_clip_usd > 0.0
+                        and sl_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
+                    ):
                         l2_eval_clip = min(leg_notional, sl_plan.child_clip_usd, cfg.child_clip_usd)
+                        concave_impact_bps = max(0.0, float(sl_plan.concave_impact_bps))
                     else:
                         leg_notional = round(min(leg_notional, cfg.child_clip_usd), 2)
                         pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
@@ -1587,6 +1593,8 @@ def run_hip3_paper_tick(
             exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                 sb, sa, lb, la, short_hl=True, clip_usd=l2_eval_clip
             )
+            if concave_impact_bps > 0.0 and l2_slip is not None and math.isfinite(l2_slip):
+                l2_slip = round(max(float(l2_slip), concave_impact_bps), 4)
             use_alo_entry = cfg.use_alo_maker_active
             s_q_pre: Any = None
             l_q_pre: Any = None
