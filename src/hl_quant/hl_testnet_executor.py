@@ -906,9 +906,15 @@ def enforce_paper_live_universe_parity(
             if not isinstance(pw, dict):
                 continue
             if any(c in mismatch_set for c in pw):
-                for c in pw:
-                    if c not in foreign and c in out:
-                        out[c] = 0.0
+                for c, pw_w in pw.items():
+                    if c in foreign:
+                        continue
+                    if c in mismatch_set:
+                        if c in out:
+                            out[c] = 0.0
+                    elif c in out:
+                        nxt = round(float(out.get(c, 0.0)) - float(pw_w or 0.0), 8)
+                        out[c] = 0.0 if abs(nxt) <= 1e-9 else nxt
     return out, sorted(set(mismatch))
 
 

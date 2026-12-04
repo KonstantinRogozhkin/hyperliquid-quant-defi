@@ -452,3 +452,121 @@ def test_statarb_fetches_hip3_builder_contexts_and_payback_aggregates_partial_cl
     assert len(sa_closed) == 1
     assert sa_closed[0]["realized_net_pnl_usd"] == pytest.approx(90.0)
     assert sa_closed[0]["paid_back_count"] == 1
+
+
+def test_micro_alpha_dynamic_stop_includes_hedge_funding_and_statarb_whole_trade_payback(tmp_path: Path) -> None:
+    """1) Micro-Alpha dynamic stop includes hedge funding; 2) Stat-Arb whole-trade payback includes PARTIAL_CLOSE."""
+    # 1) Micro-Alpha: short ETH + long BTC hedge.
+    # Primary ETH price loss = -39.5 bps; RT fees = -3.5 bps; primary funding = +5.0 bps;
+    # long BTC hedge pays +2.5 bps funding -> net = -39.5 - 3.5 + 5.0 - 2.5 = -40.5 bps <= -40.0 bps stop!
+    # Without hedge funding it would be -38.0 bps (> -40.0 bps) and miss the stop.
+    t_open = _ts_utc(2026, 12, 3, 12, 56, 0)
+    snap = {
+        "observed_at_ms": t_open,
+        "clusters": [],
+        "funding_micro": [
+            {
+                "coin": "ETH",
+                "mark_px": 3_000.0,
+                "open_interest_usd": 50_000_000.0,
+                "funding_hourly_bps": 5.0,
+                "receiver_side": "short",
+                "net_capture_1m_bps": 12.0,
+                "net_capture_5m_bps": 12.0,
+            }
+        ],
+    }
+    cfg_ma = ma.MicroAlphaPaperConfig(
+        settlement_slot_notional_usd=4_000.0,
+        settlement_alo_rt_cost_bps=1.75,
+        settlement_min_abs_apr_pct=0.0,
+        settlement_min_snr=0.0,
+        settlement_beta_hedge=True,
+        settlement_stop_loss_bps=40.0,
+        settlement_stop_loss_rvol_mult=2.0,
+        enforce_settlement_entry_window=True,
+        settlement_min_post_hour_close_minutes=10.0,
+    )
+    ma_dir = tmp_path / "ma_hfund"
+    r_open = ma.run_micro_alpha_paper_tick(
+        state_dir=ma_dir,
+        cfg=cfg_ma,
+        now_ms=t_open,
+        snapshot=snap,
+        live_marks={"BTC": 60_000.0, "ETH": 3_000.0},
+        live_funding_hourly_bps={"BTC": 2.5, "ETH": 5.0},
+        live_betas={"ETH": 1.0},
+        live_residual_vol_18m_bps={"ETH": 20.0},
+    )
+    assert "ETH" in r_open["state"]["settlement_positions"]
+    t_sl = _ts_utc(2026, 12, 3, 13, 2, 0)
+    r_sl = ma.run_micro_alpha_paper_tick(
+        state_dir=ma_dir,
+        cfg=cfg_ma,
+        now_ms=t_sl,
+        snapshot=snap,
+        live_marks={"BTC": 60_000.0, "ETH": 3_011.85},  # -39.5 bps primary move
+        settled_funding_hourly_bps={"BTC": 2.5, "ETH": 5.0},
+    )
+    assert "ETH" not in r_sl["state"]["settlement_positions"]
+    closes = [t for t in r_sl["trades"] if t["action"] == "SETTLEMENT_CLOSE"]
+    assert len(closes) == 1
+    assert str(closes[0]["reason"]).startswith("settlement_dynamic_stop_loss(")
+
+    # 2) Stat-Arb: profitable PARTIAL_CLOSE (+$80 net) followed by slightly losing remainder (-$10 net)
+    # Whole-trade net = +$70 >= 0 -> payback_achieved_count MUST increment to 1!
+    t0 = _ts_utc(2026, 12, 3, 10, 0, 0)
+    sa_dir = tmp_path / "sa_whole_pb"
+    cfg_sa = sa.StatArbPaperConfig(
+        slot_notional_usd=10_000.0,
+        slot_equity_frac=0.0,
+        enable_stationarity_filter=False,
+        require_z_hook_confirmation=False,
+        enable_breakout_divergence_filter=False,
+        enable_mfe_partial_tp=True,
+        mfe_partial_tp_bps=75.0,
+        mfe_breakeven_stop_bps=10.0,
+        min_take_profit_roe_bps=0.0,
+        min_tp_cost_mult=0.0,
+    )
+    closes_sa = {
+        "BTC": [100.0 + 3.0 * ((-1) ** i) for i in range(120)],
+        "ETH": [100.0 + 0.1 * ((-1) ** (i + 1)) for i in range(120)],
+    }
+    r_sa0 = sa.run_stat_arb_paper_tick(
+        None,
+        state_dir=sa_dir,
+        cfg=cfg_sa,
+        now_ms=t0,
+        pairs=(("BTC", "ETH"),),
+        candle_closes=closes_sa,
+        live_marks={"BTC": 109.0, "ETH": 100.0},  # z ~ +2.9 < stop_z, short BTC / long ETH
+        funding_rates_h={"BTC": 0.0, "ETH": 0.0},
+    )
+    assert "BTC/ETH" in r_sa0["state"]["positions"]
+    # Trigger PARTIAL_CLOSE at +120 bps MFE (BTC drops to 107.7, z ~ +2.5)
+    r_part = sa.run_stat_arb_paper_tick(
+        None,
+        state_dir=sa_dir,
+        cfg=cfg_sa,
+        now_ms=t0 + 3_600_000,
+        pairs=(("BTC", "ETH"),),
+        candle_closes=closes_sa,
+        live_marks={"BTC": 107.7, "ETH": 100.0},
+        funding_rates_h={"BTC": 0.0, "ETH": 0.0},
+    )
+    assert r_part["state"]["positions"]["BTC/ETH"]["partial_tp_taken"] is True
+    # Remainder reverses slightly negative (-10 bps on remaining half -> triggers mfe_breakeven_stop <= +10 bps)
+    r_fin = sa.run_stat_arb_paper_tick(
+        None,
+        state_dir=sa_dir,
+        cfg=cfg_sa,
+        now_ms=t0 + 2 * 3_600_000,
+        pairs=(("BTC", "ETH"),),
+        candle_closes=closes_sa,
+        live_marks={"BTC": 109.05, "ETH": 100.0},
+        funding_rates_h={"BTC": 0.0, "ETH": 0.0},
+    )
+    assert "BTC/ETH" not in r_fin["state"]["positions"]
+    assert r_fin["state"]["closed_pairs_count"] == 1
+    assert r_fin["state"]["payback_achieved_count"] == 1

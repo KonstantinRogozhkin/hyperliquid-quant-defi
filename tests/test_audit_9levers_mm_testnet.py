@@ -269,3 +269,18 @@ def test_lever9b_universe_parity_oracle_depth_guards_and_ioc_hedge() -> None:
     )
     assert rec["status"] == "chased_ioc"
     assert any(a["action"] == "chase_ioc" and a["order"]["coin"] == "ETH" and a["order"]["tif"] == "Ioc" for a in rec["actions"])
+
+
+def test_lever9b_universe_parity_subtracts_only_excluded_pair_on_shared_coin() -> None:
+    """Excluding BTC/ETH via paper_universe subtracts only BTC/ETH's weights, preserving valid BTC/SOL."""
+    targets = {"BTC": 0.2, "ETH": -0.1, "SOL": -0.1}
+    pairs = [{"BTC": 0.1, "ETH": -0.1}, {"BTC": 0.1, "SOL": -0.1}]
+    adj, mismatch = ex.enforce_paper_live_universe_parity(
+        targets,
+        paper_universe={"BTC", "SOL"},
+        pair_groups=pairs,
+    )
+    assert mismatch == ["ETH"]
+    assert adj["ETH"] == pytest.approx(0.0)
+    assert adj["BTC"] == pytest.approx(0.1)
+    assert adj["SOL"] == pytest.approx(-0.1)

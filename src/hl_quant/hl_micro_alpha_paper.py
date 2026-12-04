@@ -1051,13 +1051,23 @@ def run_micro_alpha_paper_tick(
                 sl_exit_fee = (sl_ntl + (sl_h_ntl if bool(spos.get("beta_hedged", False)) else 0.0)) * sl_fee_bps * 1e-4
                 sl_entry_fee = _f(spos.get("entry_fee_usd"), sl_exit_fee)
                 sl_fund_usd = 0.0
+                sl_hedge_fund_usd = 0.0
                 if crossed_settlement:
                     sl_fund_bps = _f(
                         settled_funding_map.get(coin),
                         _f(spos.get("funding_hourly_bps"), _f(snap_funding_bps_by_coin.get(coin), 0.0)),
                     )
                     sl_fund_usd = (-sl_side_sgn) * sl_ntl * (sl_fund_bps * 1e-4)
-                cur_net_bps = ((sl_fund_usd + sl_price_pnl + sl_hedge_pnl - sl_entry_fee - sl_exit_fee) / sl_ntl) * 1e4
+                    if bool(spos.get("beta_hedged", False)) and sl_h_ntl > 0.0 and sl_h_epx > 0.0:
+                        sl_h_coin = str(spos.get("hedge_coin") or cfg.settlement_hedge_coin).strip().upper()
+                        if sl_h_coin in settled_funding_map:
+                            sl_h_fund_bps = settled_funding_map[sl_h_coin]
+                        elif spos.get("hedge_funding_hourly_bps") is not None:
+                            sl_h_fund_bps = _f(spos.get("hedge_funding_hourly_bps"), 0.0)
+                        else:
+                            sl_h_fund_bps = _f(snap_funding_bps_by_coin.get(sl_h_coin), 0.0)
+                        sl_hedge_fund_usd = (-(-sl_side_sgn)) * sl_h_ntl * (sl_h_fund_bps * 1e-4)
+                cur_net_bps = ((sl_fund_usd + sl_hedge_fund_usd + sl_price_pnl + sl_hedge_pnl - sl_entry_fee - sl_exit_fee) / sl_ntl) * 1e4
                 rvol_pos = _opt_f(spos.get("residual_vol_18m_bps"))
                 rvol_sl = (
                     max(15.0, float(cfg.settlement_stop_loss_rvol_mult) * float(rvol_pos))

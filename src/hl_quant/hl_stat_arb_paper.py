@@ -280,6 +280,8 @@ def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig
         "mae_bps",
         "mfe_bps",
         "trailing_stop_bps",
+        "partial_realized_gross_pnl_usd",
+        "partial_realized_cost_usd",
     ):
         if opt_k in pos:
             pos[opt_k] = _opt_f(pos.get(opt_k))
@@ -1563,6 +1565,12 @@ def run_stat_arb_paper_tick(
                         pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) - partial_fund, 4)
                         pos["cum_cost_usd"] = round(_f(pos.get("cum_cost_usd")) - partial_entry_cost, 4)
                         pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_cost_usd"], 4)
+                        pos["partial_realized_gross_pnl_usd"] = round(
+                            _f(pos.get("partial_realized_gross_pnl_usd")) + partial_gross, 4
+                        )
+                        pos["partial_realized_cost_usd"] = round(
+                            _f(pos.get("partial_realized_cost_usd")) + partial_entry_cost + partial_exit_cost, 4
+                        )
                         pos["partial_tp_taken"] = True
                         pos["trailing_stop_bps"] = float(cfg.mfe_breakeven_stop_bps)
                         trade_rows.append(
@@ -1602,7 +1610,9 @@ def run_stat_arb_paper_tick(
                     free_cash = round(free_cash + released, 4)
                     tot_cost = _f(pos.get("cum_cost_usd")) + exit_cost
                     gross_pnl = _f(pos.get("cum_pair_pnl_usd"))
-                    paid_back = gross_pnl >= tot_cost
+                    whole_gross_pnl = gross_pnl + _f(pos.get("partial_realized_gross_pnl_usd"))
+                    whole_tot_cost = tot_cost + _f(pos.get("partial_realized_cost_usd"))
+                    paid_back = whole_gross_pnl >= whole_tot_cost
                     state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
                     if paid_back:
                         state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
