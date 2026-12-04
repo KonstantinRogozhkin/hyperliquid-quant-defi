@@ -528,7 +528,37 @@ def _prioritize_calibrated_coins(
         if c not in seen and len(ordered) < max(len(discovered), len(ordered)):
             seen.add(c)
             ordered.append(c)
-    return tuple(ordered[: len(discovered)])
+    result = ordered[: len(discovered)]
+    # 4. T-KAN IC tie-break: favor coins with positive rolling IC (>= +0.05) and demote negative IC (<= -0.08)
+    ic_by_coin: dict[str, float] = {}
+    sum_path = data_root / "hl_mm_paper_queue" / "summary.json"
+    if sum_path.is_file():
+        try:
+            sum_doc = json.loads(sum_path.read_text(encoding="utf-8"))
+            if isinstance(sum_doc, dict):
+                summaries = sum_doc.get("summaries") or {}
+                if isinstance(summaries, dict):
+                    for k_c, s_c in summaries.items():
+                        if not isinstance(s_c, dict):
+                            continue
+                        ic_raw = s_c.get("tkan_alpha_ic") if s_c.get("tkan_alpha_ic") is not None else s_c.get("tkan_ic_5s")
+                        if ic_raw is not None:
+                            ic_by_coin[str(k_c)] = float(ic_raw)
+        except Exception:
+            ic_by_coin = {}
+    if ic_by_coin:
+        def _ic_tier(coin_name: str) -> int:
+            ic_v = ic_by_coin.get(coin_name)
+            if ic_v is None:
+                return 1
+            if ic_v >= 0.05:
+                return 0
+            if ic_v <= -0.08:
+                return 2
+            return 1
+
+        result = sorted(result, key=_ic_tier)
+    return tuple(result)
 
 
 @app.command()

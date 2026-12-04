@@ -1563,10 +1563,12 @@ def run_cross_dex_paper_tick(
                 or (not math.isfinite(exec_basis))
                 or l2_slip > cfg.max_l2_slip_bps
             ) and cfg.enable_adaptive_clip_sizing:
+                seen_clips: set[float] = set()
                 for sc in (0.75, 0.50, 0.35, 0.25):
                     cand_clip = max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
-                    if cand_clip > max_entry_clip_usd:
+                    if cand_clip > max_entry_clip_usd or cand_clip in seen_clips:
                         continue
+                    seen_clips.add(cand_clip)
                     c_exec, c_slip, c_ok = cds.compute_executable_cross_dex_entry_bps(
                         hb, ha, ob, oa, short_hl=short_hl, clip_usd=cand_clip
                     )

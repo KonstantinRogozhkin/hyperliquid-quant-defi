@@ -55,13 +55,15 @@ def main(
     min_negative_exit_ticks: int = typer.Option(3, help="Consecutive negative-APR ticks required before exit"),
     max_payback_hours: float = typer.Option(24.0, help="Reject slow-payback pairs (> N hours)"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),
-    min_leg_oi_usd: float = typer.Option(2_000_000.0, help="Minimum OI floor per builder leg (USD)"),
+    min_leg_oi_usd: float = typer.Option(250_000.0, help="Minimum OI floor per builder leg (USD)"),
+    max_leg_oi_share: float = typer.Option(0.02, help="Cap leg notional at this share of min(short_oi, long_oi)"),
+    enable_underwater_roe_exit: bool = typer.Option(True, "--underwater-roe-exit/--no-underwater-roe-exit", help="Exit held positions whose 12h EWMA ROE trails Tier-0 by >=3%"),
     require_growth_mode: bool = typer.Option(True, help="Only enter pairs where both legs are in Growth Mode"),
     enable_lighter_rwa: bool = typer.Option(True, "--lighter-rwa/--no-lighter-rwa", help="Include Lighter RWA perps (0.00 bps fee) paired against HIP-3 Growth Mode"),
     use_taker_fees: bool = typer.Option(False, help="Use taker fees instead of 0.30 bps Growth Mode maker fees"),
     use_passive_alo: bool = typer.Option(True, "--use-passive-alo/--no-use-passive-alo", help="Route entry and normal exit via Post-Only Maker (ALO)"),
     basis_mean_reversion_weight: float = typer.Option(0.25, help="Weight on favorable mark-capped basis in ranking"),
-    idle_cash_lending_apr_pct: float = typer.Option(10.42, help="Tier-0 USDC lending sweep APR (%) on idle free cash"),
+    idle_cash_lending_apr_pct: float | None = typer.Option(None, help="Tier-0 USDC lending sweep APR (%) on idle free cash (None = resolve live)"),
     margin_buffer_share: float = typer.Option(0.04, help="Max operational free-cash margin buffer share when positions open"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -69,7 +71,7 @@ def main(
     allowlist_tuple = tuple(s.strip().upper() for s in oracle_div_allowlist.split(",") if s.strip())
     live_tier0_apr, _, live_reserve_bench = resolve_live_reserve_benchmark_apr(
         state_dir.parent,
-        default_tier0_apr_pct=idle_cash_lending_apr_pct,
+        default_tier0_apr_pct=float(idle_cash_lending_apr_pct) if idle_cash_lending_apr_pct is not None else 5.79,
     )
     cfg = hp.Hip3PaperConfig(
         allow_only_isolated=allow_only_isolated,
@@ -102,6 +104,8 @@ def main(
         credit_entry_basis_in_breakeven=False,
         funding_mean_reversion_discount=0.35,
         min_leg_oi_usd=min_leg_oi_usd,
+        max_leg_oi_share=max_leg_oi_share,
+        enable_underwater_roe_exit=enable_underwater_roe_exit,
         require_growth_mode=require_growth_mode,
         enable_lighter_rwa=enable_lighter_rwa,
         use_taker_fees=use_taker_fees,

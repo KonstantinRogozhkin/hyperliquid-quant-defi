@@ -898,8 +898,19 @@ def _extract_strategy_trades(
             if min_payback_h is None:
                 min_payback_h = _compute_min_payback_hours(notional, rt_cost_usd, entry_apr)
             hold_to_payback = round(hold_hours / min_payback_h, 4) if (min_payback_h is not None and min_payback_h > 0.0) else None
+            is_settlement_trade = act == "SETTLEMENT_CLOSE" or str(rec.get("sleeve") or "").strip().lower().startswith("settlement")
+            is_scheduled_settlement_exit = bool(
+                strategy == "micro_alpha_paper"
+                and is_settlement_trade
+                and (
+                    "post_hour" in str(raw_reason or "").lower()
+                    or "settlement" in str(raw_reason or "").lower()
+                    or canon_exit in {"below_exit_threshold", "time_stop", "other"}
+                )
+            )
             premature_flag = bool(
-                hold_to_payback is not None
+                (not is_scheduled_settlement_exit)
+                and hold_to_payback is not None
                 and hold_to_payback < 0.25
                 and (not paid_back)
                 and canon_exit not in {
@@ -927,7 +938,6 @@ def _extract_strategy_trades(
             opened_lag_sec = _opt_f(rec.get("opened_lag_sec"))
             if opened_lag_sec is None:
                 opened_lag_sec = _opt_f(prev_open.get("opened_lag_sec"))
-            is_settlement_trade = act == "SETTLEMENT_CLOSE" or str(rec.get("sleeve") or "").strip().lower().startswith("settlement")
             if opened_lag_sec is None and open_ms > 0 and strategy == "micro_alpha_paper" and is_settlement_trade:
                 # Signed distance to nearest :00 hour boundary (e.g. 12:59:30 -> -30.0s, 13:03:00 -> +180.0s)
                 rem_ms = open_ms % 3_600_000

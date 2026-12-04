@@ -118,7 +118,16 @@ class Hip3PaperConfig:
     switch_uplift_apr_pct: float = 25.0  # Post-payback opportunity switching minimum APR uplift
     switch_max_payback_hours: float = 24.0  # Post-payback opportunity switching max payback hours
     premium_contradiction_bps: float = 25.0  # Block entry if short-leg mark-oracle premium contradicts funding direction
-    min_leg_oi_usd: float = 0.0  # Optional OI floor per leg (CLI sets 2_000_000.0)
+    min_leg_oi_usd: float = 0.0  # Optional OI floor per leg (CLI sets 250_000.0)
+    max_leg_oi_share: float = 0.0  # > 0 caps leg notional at N * min(short_oi, long_oi)
+    min_oi_scaled_notional_usd: float = 500.0
+    enable_underwater_roe_exit: bool = False  # Passive ALO exit when 12h EWMA ROE trails Tier-0
+    underwater_roe_min_hold_hours: float = 24.0
+    underwater_roe_gap_apr_pct: float = 3.0
+    underwater_roe_exit_cost_mult: float = 1.5
+    underwater_roe_horizon_days: float = 14.0
+    underwater_roe_confirm_ticks: int = 3
+    underwater_off_hours_bypass_hours: float = 48.0
     require_growth_mode: bool = False  # Live CLI sets True to only enter both_growth_mode == True pairs
     basis_mean_reversion_weight: float = 0.0  # Live CLI sets 0.25 to reward positive mark-capped basis in ranking
     idle_cash_lending_apr_pct: float | None = None  # None auto-resolves live Tier-0 APR via resolve_live_reserve_benchmark_apr
@@ -1312,6 +1321,30 @@ def run_hip3_paper_tick(
                             pos.pop("ewma_exit_streak", None)
                             pos.pop("low_apr_streak", None)
 
+                if not exit_reason and cfg.enable_underwater_roe_exit and hours_held >= cfg.underwater_roe_min_hold_hours and paid_back_now:
+                    margin_locked_pos = max(_f(pos.get("margin_locked_usd"), 0.0), 1.0)
+                    leg_ntl_pos = max(_f(pos.get("leg_notional_usd"), cfg.slot_notional_usd), 1.0)
+                    locked_roe_12h = ewma_12h * (leg_ntl_pos / margin_locked_pos)
+                    tier0_ref = max(eff_idle_apr_pct, _f(cfg.reserve_benchmark_apr_pct, 0.0))
+                    shortfall_usd = (
+                        margin_locked_pos
+                        * max(0.0, (tier0_ref - locked_roe_12h) / 100.0)
+                        * (max(1.0, cfg.underwater_roe_horizon_days) / 365.0)
+                    )
+                    is_underwater_roe = (
+                        locked_roe_12h < (tier0_ref - cfg.underwater_roe_gap_apr_pct)
+                        and shortfall_usd > max(1.0, cfg.underwater_roe_exit_cost_mult) * max(est_exit_chk, 0.01)
+                    )
+                    off_hours_uw_ok = (not (cfg.defer_off_hours_soft_exits and sym_off_hours)) or (
+                        hours_held >= cfg.underwater_off_hours_bypass_hours and live_apr < -2.0
+                    )
+                    if is_underwater_roe and off_hours_uw_ok:
+                        pos["underwater_roe_streak"] = int(pos.get("underwater_roe_streak") or 0) + 1
+                        if pos["underwater_roe_streak"] >= max(1, int(cfg.underwater_roe_confirm_ticks)):
+                            exit_reason = f"underwater_roe_below_tier0({locked_roe_12h:+.1f}%<{tier0_ref:.1f}%)"
+                    else:
+                        pos["underwater_roe_streak"] = 0
+
             if exit_reason:
                 _close_hip3_position(base, exit_reason)
 
@@ -1520,6 +1553,21 @@ def run_hip3_paper_tick(
             leg_notional = round(
                 cfg.slot_notional_usd * (cfg.isolated_slot_scale if opp.any_only_isolated else 1.0), 2
             )
+            if cfg.max_leg_oi_share > 0.0:
+                leg_ois = [
+                    v
+                    for v in (
+                        float(getattr(opp, "short_oi_usd", 0.0) or 0.0),
+                        float(getattr(opp, "long_oi_usd", 0.0) or 0.0),
+                    )
+                    if v > 0.0
+                ]
+                if leg_ois:
+                    oi_cap_ntl = round(min(leg_ois) * cfg.max_leg_oi_share, 2)
+                    leg_notional = min(leg_notional, oi_cap_ntl)
+                    if leg_notional < cfg.min_oi_scaled_notional_usd:
+                        gated_stats["skipped_oi"] += 1
+                        continue
             if cfg.child_clip_usd > 0.0 and not cfg.enable_concave_child_slicing:
                 leg_notional = round(min(leg_notional, cfg.child_clip_usd), 2)
             min_possible_ntl = (

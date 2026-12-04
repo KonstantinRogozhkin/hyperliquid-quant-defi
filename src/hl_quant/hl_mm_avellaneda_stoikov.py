@@ -5641,6 +5641,12 @@ def _is_us_equity_open_window(ts_ms: int) -> bool:
     return 810 <= mod_min < 930
 
 
+def _is_recoverable_adverse_pause_reason(reason: str | None) -> bool:
+    """Return True for adverse-selection pauses eligible for cooldown auto-recovery."""
+    r = str(reason or "")
+    return r.startswith("adverse_markout_pause") or r == "wide_spread_adverse_pause"
+
+
 def _resolve_adverse_markout_pause_state(
     *,
     prev_s: dict[str, Any],
@@ -5658,14 +5664,26 @@ def _resolve_adverse_markout_pause_state(
     thresh = float(coin_params.paper_adverse_pause_bps)
     cooldown_min = float(coin_params.paper_adverse_pause_cooldown_min)
     raw_recovery_until = int(prev_s.get("adverse_recovery_until_fills") or 0)
+    raw_since = int(prev_s.get("adverse_pause_since_ms") or 0)
+    was_wide_spread_pause = bool(
+        prev_s.get("paused") and str(prev_s.get("halt_reason") or "") == "wide_spread_adverse_pause"
+    )
     if thresh >= 0.0 or prev_fills < 6:
         return False, None, prev_mk, 1.0, 1.0, None
     if prev_mk > thresh:
+        if cooldown_min > 0.0 and was_wide_spread_pause and prev_mk < -0.25:
+            pause_since_ws = raw_since
+            if pause_since_ws <= 0:
+                prev_obs_ws = int(prev_s.get("observed_at_ms") or 0)
+                pause_since_ws = prev_obs_ws if (0 < prev_obs_ws <= ts_ms) else ts_ms
+            if max(0.0, (ts_ms - pause_since_ws) / 60_000.0) >= cooldown_min:
+                decayed_mk_ws = min(0.0, 0.5 * prev_mk)
+                return False, None, decayed_mk_ws, 1.15, 0.50, prev_fills + _ADVERSE_RECOVERY_PROBE_FILLS
+            return False, pause_since_ws, prev_mk, 1.0, 1.0, None
         if cooldown_min > 0.0 and raw_recovery_until > 0 and prev_fills < raw_recovery_until:
             return False, None, prev_mk, 1.35, 0.50, raw_recovery_until
         return False, None, prev_mk, 1.0, 1.0, None
 
-    raw_since = int(prev_s.get("adverse_pause_since_ms") or 0)
     if cooldown_min <= 0.0:
         return True, (raw_since if raw_since > 0 else ts_ms), prev_mk, 1.0, 1.0, None
 
@@ -5675,7 +5693,7 @@ def _resolve_adverse_markout_pause_state(
 
     pause_since_ms = raw_since
     if pause_since_ms <= 0:
-        if prev_s.get("paused") and str(prev_s.get("halt_reason") or "").startswith("adverse_markout_pause"):
+        if prev_s.get("paused") and _is_recoverable_adverse_pause_reason(prev_s.get("halt_reason")):
             prev_obs = int(prev_s.get("observed_at_ms") or 0)
             pause_since_ms = prev_obs if (0 < prev_obs <= ts_ms) else ts_ms
         else:
@@ -6340,12 +6358,16 @@ def run_mm_paper_queue_tick(
                 "is_growth_mode": coin_hip3_growth,
                 "paused": bool(pause_reason is not None),
                 "halt_reason": pause_reason,
-                "adverse_pause_since_ms": next_adv_pause_since_ms if (pause_reason or "").startswith("adverse_markout_pause") else None,
+                "adverse_pause_since_ms": (
+                    (next_adv_pause_since_ms if next_adv_pause_since_ms is not None else (int(prev_s.get("adverse_pause_since_ms") or 0) or ts_ms))
+                    if _is_recoverable_adverse_pause_reason(pause_reason)
+                    else None
+                ),
                 "adverse_recovery_until_fills": (
                     next_adv_recovery_until
                     if (
                         next_adv_recovery_until is not None
-                        and not (pause_reason or "").startswith("adverse_markout_pause")
+                        and not _is_recoverable_adverse_pause_reason(pause_reason)
                         and new_fills < next_adv_recovery_until
                     )
                     else None
@@ -7139,12 +7161,16 @@ async def run_mm_paper_ws_loop(
             "is_growth_mode": coin_hip3_growth,
             "paused": bool(pause_reason is not None),
             "halt_reason": pause_reason,
-            "adverse_pause_since_ms": next_adv_pause_since_ws if (pause_reason or "").startswith("adverse_markout_pause") else None,
+            "adverse_pause_since_ms": (
+                (next_adv_pause_since_ws if next_adv_pause_since_ws is not None else (int(prev_s.get("adverse_pause_since_ms") or 0) or obs_ms))
+                if _is_recoverable_adverse_pause_reason(pause_reason)
+                else None
+            ),
             "adverse_recovery_until_fills": (
                 next_adv_recovery_until_ws
                 if (
                     next_adv_recovery_until_ws is not None
-                    and not (pause_reason or "").startswith("adverse_markout_pause")
+                    and not _is_recoverable_adverse_pause_reason(pause_reason)
                     and new_fills < next_adv_recovery_until_ws
                 )
                 else None
