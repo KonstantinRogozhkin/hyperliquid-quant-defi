@@ -308,8 +308,9 @@ def test_pr123_reconcile_pair_scoped_cancels_and_initial_bbo_mid_shift() -> None
     # Exited on first poll due to initial_bbo mid shift (well before 20s timeout)
     assert t_now[0] <= 2.5
     assert res["status"] == "chased_ioc"
-    # Only SOL was cancelled; BTC and AVAX resting orders were preserved!
+    # Only SOL was cancelled and chased; BTC and AVAX resting orders were preserved and NEVER chased!
     assert [o["coin"] for o in adapter.cancelled] == ["SOL"]
+    assert [o.coin for o in adapter.ioc_orders] == ["SOL"]
     assert sorted(o["coin"] for o in adapter.open_orders) == ["AVAX", "BTC"]
 
 
@@ -514,3 +515,175 @@ def test_pr123_go_live_gate_fails_on_testnet_drawdown_or_orphans_preserving_9_ga
     assert g_ok["total_count"] == 9
     assert g_ok["passed_count"] == 9
     assert g_ok["ready_for_mainnet"] is True
+
+
+def test_pr123_codex_p2_rejected_zero_fill_ioc_unwind_falls_back_to_passive_alo() -> None:
+    """When reduce-only IOC unwind returns an exchange no-match error in watchdog mode, fallback ALO rests."""
+    meta = {"BTC": _spec("BTC", 4), "ETH": _spec("ETH", 3)}
+    bbo = {
+        "BTC": (99_995.0, 100_005.0, 1_700_000_000_000),
+        "ETH": (2_999.5, 3_000.5, 1_700_000_000_000),
+    }
+    # IOC fill ratio 0.0 -> returns {"statuses": [{"error": "Order could not immediately match"}]}
+    adapter = _StatefulSeqAdapter(ioc_fill_ratio_by_coin={"BTC": 0.0}, wrap_sdk_response=True)
+    adapter.positions_sz = {"BTC": 0.005}  # +$500 naked long BTC
+    res = ex.reconcile_unhedged_leg_imbalance(
+        adapter,
+        meta,
+        {},
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=1_000.0),
+        fetch_bbo_fn=lambda cs: {c: bbo[c] for c in cs if c in bbo},
+        fetch_reference_px_fn=lambda: {"BTC": 100_000.0, "ETH": 3_000.0},
+        limits=ex.RiskLimits(max_entry_spread_bps=10.0, max_exit_oracle_collar_pct=3.0),
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=25.0,
+        allow_entry_orders=False,
+        enable_beta_hedge_fallback=False,
+        force_residual_unwind=True,
+    )
+    assert res["status"] == "unwound_alo"
+    assert len(adapter.ioc_orders) == 1
+    assert adapter.ioc_orders[0].reduce_only is True
+    assert len(adapter.alo_orders) == 1
+    assert adapter.alo_orders[0].coin == "BTC"
+    assert adapter.alo_orders[0].side == "sell"
+    assert adapter.alo_orders[0].reduce_only is True
+    assert any(a["action"] == "unwind_alo_after_unfilled_ioc" for a in res["actions"])
+
+
+def test_pr123_codex_p1_sign_reversal_close_fill_not_counted_as_entry_fill() -> None:
+    """Sign-reversing reduce-only close fills must NOT count as first-leg entry fills."""
+    meta = {"BTC": _spec("BTC", 4), "WIF": _spec("WIF", 0)}
+    now_ms = 1_700_000_000_000
+    bbo = {"BTC": (99_990.0, 100_010.0, now_ms), "WIF": (1.999, 2.001, now_ms)}
+    depth = {"BTC": (500_000.0, 500_000.0), "WIF": (15_000.0, 15_000.0)}
+
+    class _ReversalAdapter(_StatefulSeqAdapter):
+        def place_alo_order(self, order: ex.PlannedOrder) -> dict[str, Any]:
+            # Reduce-only closes fill 100% immediately; new entry orders rest unfilled (0% fill)!
+            self.alo_orders.append(order)
+            if order.reduce_only:
+                signed = order.sz if order.side == "buy" else -order.sz
+                self.positions_sz[order.coin] = self.positions_sz.get(order.coin, 0.0) + signed
+                return self._wrap(order, [{"filled": {"totalSz": str(order.sz)}}])
+            self._next_oid += 1
+            self.open_orders.append(
+                {
+                    "coin": order.coin,
+                    "oid": self._next_oid,
+                    "side": "B" if order.side == "buy" else "A",
+                    "sz": str(order.sz),
+                    "reduceOnly": False,
+                }
+            )
+            return self._wrap(order, [{"resting": {"oid": self._next_oid}}])
+
+    adapter = _ReversalAdapter()
+    # Start LONG WIF (+100 = +$200) and SHORT BTC (-0.002 = -$200); reverse to SHORT WIF / LONG BTC!
+    adapter.positions_sz = {"WIF": 100.0, "BTC": -0.002}
+    t_now = [0.0]
+    limits = ex.RiskLimits(
+        max_entry_spread_bps=25.0,
+        min_entry_top5_depth_usd=1_000.0,
+        two_leg_sequential_mode=True,
+        two_leg_first_leg_timeout_s=6.0,
+    )
+    res = ex.execute_rebalance_cycle(
+        adapter.snapshot(bbo, equity_usd=1_000.0),
+        {"WIF": -0.20, "BTC": 0.20},
+        meta,
+        bbo,
+        adapter,
+        limits=limits,
+        book_depth_usd=depth,
+        pair_groups=[{"WIF": -0.20, "BTC": 0.20}],
+        now_ms=now_ms,
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=1_000.0),
+        two_leg_poll_interval_s=3.0,
+        sleep_fn=lambda dt: t_now.__setitem__(0, t_now[0] + dt),
+        monotonic_fn=lambda: t_now[0],
+    )
+    assert res["status"] == "ok"
+    # Reduce-only closes ran on WIF and BTC, then ONLY WIF entry was attempted (unfilled -> cancelled),
+    # and BTC entry was NEVER submitted!
+    non_ro_entries = [o for o in adapter.alo_orders if not o.reduce_only]
+    assert [o.coin for o in non_ro_entries] == ["WIF"]
+    assert res["two_leg_sequential"]["events"][0]["phase"] == "first_leg_unfilled_cancelled"
+    assert res["two_leg_sequential"]["events"][0]["fill_ratio"] == 0.0
+
+
+def test_pr123_codex_p1_sequential_units_revalidate_quote_freshness_and_refresh_bbo() -> None:
+    """Later sequential units MUST abort when quotes exceed max_stale_feed_sec, and re-price when refreshed."""
+    coins = ("A1", "B1", "A2", "B2", "A3", "B3", "A4", "B4")
+    meta = {c: _spec(c, 2) for c in coins}
+    now_ms = 1_700_000_000_000
+    bbo = {c: (99.99, 100.01, now_ms) for c in coins}
+    depth = {c: (10_000.0 if c.startswith("A") else 500_000.0, 10_000.0 if c.startswith("A") else 500_000.0) for c in coins}
+    pairs = [
+        {"A1": 0.10, "B1": -0.10},
+        {"A2": 0.10, "B2": -0.10},
+        {"A3": 0.10, "B3": -0.10},
+        {"A4": 0.10, "B4": -0.10},
+    ]
+    targets = {c: w for pw in pairs for c, w in pw.items()}
+    limits = ex.RiskLimits(
+        max_stale_feed_sec=30.0,
+        max_entry_spread_bps=25.0,
+        min_entry_top5_depth_usd=1_000.0,
+        two_leg_sequential_mode=True,
+        two_leg_first_leg_timeout_s=12.0,
+    )
+
+    # Case A: No BBO refresh -> unit 4 at t=36s (> 30s max_stale_feed_sec) MUST be skipped!
+    adapter_stale = _StatefulSeqAdapter(fill_ratio_by_coin={c: 0.0 for c in coins})
+    t_stale = [0.0]
+    res_stale = ex.execute_rebalance_cycle(
+        adapter_stale.snapshot(bbo, equity_usd=1_000.0),
+        targets,
+        meta,
+        bbo,
+        adapter_stale,
+        limits=limits,
+        book_depth_usd=depth,
+        pair_groups=pairs,
+        now_ms=now_ms,
+        fetch_account_fn=lambda: adapter_stale.snapshot(bbo, equity_usd=1_000.0),
+        two_leg_poll_interval_s=6.0,
+        sleep_fn=lambda dt: t_stale.__setitem__(0, t_stale[0] + dt),
+        monotonic_fn=lambda: t_stale[0],
+    )
+    events_stale = res_stale["two_leg_sequential"]["events"]
+    assert len(events_stale) == 4
+    assert events_stale[3]["phase"] == "skipped_stale_or_dislocated_market"
+    assert any("stale_feed" in r for r in events_stale[3]["reasons"])
+    assert "A4" not in [o.coin for o in adapter_stale.alo_orders]
+
+    # Case B: Fresh BBO refresh updates price + timestamp at t=36s -> unit 4 executes at refreshed BBO!
+    adapter_fresh = _StatefulSeqAdapter(fill_ratio_by_coin={c: 0.0 for c in coins})
+    t_fresh = [0.0]
+
+    def _fresh_bbo(cs: list[str]) -> dict[str, tuple[float, float, int]]:
+        ts_cur = now_ms + int(t_fresh[0] * 1000)
+        return {c: (101.00, 101.02, ts_cur) for c in cs}
+
+    res_fresh = ex.execute_rebalance_cycle(
+        adapter_fresh.snapshot(bbo, equity_usd=1_000.0),
+        targets,
+        meta,
+        bbo,
+        adapter_fresh,
+        limits=limits,
+        book_depth_usd=depth,
+        pair_groups=pairs,
+        now_ms=now_ms,
+        fetch_account_fn=lambda: adapter_fresh.snapshot(bbo, equity_usd=1_000.0),
+        fetch_bbo_fn=_fresh_bbo,
+        fetch_book_depth_fn=lambda cs: {c: depth[c] for c in cs if c in depth},
+        two_leg_poll_interval_s=6.0,
+        sleep_fn=lambda dt: t_fresh.__setitem__(0, t_fresh[0] + dt),
+        monotonic_fn=lambda: t_fresh[0],
+    )
+    events_fresh = res_fresh["two_leg_sequential"]["events"]
+    assert all(ev["phase"] == "first_leg_unfilled_cancelled" for ev in events_fresh)
+    a4_order = next(o for o in adapter_fresh.alo_orders if o.coin == "A4")
+    assert a4_order.limit_px == pytest.approx(101.00)

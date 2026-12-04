@@ -1284,7 +1284,22 @@ def main(
             with contextlib.ExitStack() as seq_stack:
                 if eff_two_leg_seq and execute_testnet and account_addr:
                     seq_client = seq_stack.enter_context(httpx.Client(timeout=15.0))
+                    _seq_depth_cache: dict[str, ex.BookDepthUSD] = {}
+
+                    def _seq_fetch_bbo(cs: list[str]) -> dict[str, tuple[float, float, int]]:
+                        tops_i, depth_i = ex.fetch_testnet_book_tops_and_depth(seq_client, cs)
+                        _seq_depth_cache.clear()
+                        _seq_depth_cache.update(depth_i)
+                        return ex.two_sided_bbo(tops_i)
+
                     exec_kwargs["fetch_account_fn"] = lambda: ex.fetch_testnet_account(seq_client, account_addr)
+                    exec_kwargs["fetch_bbo_fn"] = _seq_fetch_bbo
+                    exec_kwargs["fetch_reference_px_fn"] = lambda: {
+                        c: ctx.oracle_px for c, ctx in risk.fetch_testnet_asset_ctxs(seq_client).items()
+                    }
+                    exec_kwargs["fetch_book_depth_fn"] = lambda cs: {
+                        c: _seq_depth_cache[c] for c in cs if c in _seq_depth_cache
+                    }
                 result = ex.execute_rebalance_cycle(
                     account,
                     valid_targets,
