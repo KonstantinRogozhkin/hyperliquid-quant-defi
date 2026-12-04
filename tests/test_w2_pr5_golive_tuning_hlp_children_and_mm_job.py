@@ -102,7 +102,7 @@ def test_hlp_delta_hedge_rejects_vault_details_failure(tmp_path: Path):
 
 def test_mm_paper_queue_scheduled_in_21_jobs(tmp_path: Path):
     jobs = {j.name: j for j in sched.build_job_specs()}
-    assert len(jobs) == 24
+    assert len(jobs) == 25
     assert "mm_paper_queue" in jobs
     mm_job = jobs["mm_paper_queue"]
     assert mm_job.minutes == (11, 26, 41, 56)

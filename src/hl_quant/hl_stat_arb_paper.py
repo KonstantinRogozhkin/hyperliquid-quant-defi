@@ -7,13 +7,17 @@ completely independent of perp funding rates.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
+import threading
 import time
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 import numpy as np
@@ -194,12 +198,16 @@ class StatArbPaperConfig:
     max_loss_bps: float = 0.0
     min_take_profit_roe_bps: float = 0.0
     max_drift_divergence_ann_pct: float = 0.0  # > 0 rejects pairs with |ann_drift_a - ann_drift_b| > threshold (%)
+    enable_vol_normalized_drift_filter: bool = False  # When True, use vol-normalized drift t-stat (|cum_diff| / (bar_sd * sqrt(T))) instead of flat ann %
+    max_drift_divergence_z: float = 1.5  # Max vol-normalized drift divergence t-stat when enable_vol_normalized_drift_filter=True
     # Lever 6: MFE partial TP + breakeven trailing stop, target_risk_usd / sigma_spread_24h, HIP-3 Growth Mode pairs
     enable_mfe_partial_tp: bool = True
     mfe_partial_tp_bps: float = 75.0
     mfe_partial_retrace_frac: float = 0.50
+    mfe_partial_retrace_min_pnl_bps: float = 25.0  # Require net_pnl_bps >= threshold before z-retrace partial TP fires
     mfe_partial_realize_frac: float = 0.50
     mfe_breakeven_stop_bps: float = 10.0
+    mfe_trailing_stop_vol_mult: float = 0.0  # > 0 dynamically ratchets post-partial-TP trailing stop to max(be, mfe - mult * sigma_24h_bps)
     target_risk_usd: float = 0.0  # > 0 sizes pair leg notional as target_risk_usd / sigma_spread_24h (clamped)
     min_slot_notional_usd: float = 0.0  # Optional lower clip for vol-parity notional (<= 0 uses min_vol_scale * base)
     max_slot_notional_usd: float = 0.0  # Optional upper clip for vol-parity notional (<= 0 uses max_vol_scale * base)
@@ -248,25 +256,70 @@ def _int_safe(v: object, default: int = 0) -> int:
         return default
 
 
+_LEDGER_LOCKS_GUARD = threading.Lock()
+_LEDGER_THREAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+@contextmanager
+def _stat_arb_ledger_lock(state_dir: Path) -> Iterator[None]:
+    """Serialize in-process and cross-process Stat-Arb ledger ticks (hourly + 15m exit_only)."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    key = str(state_dir.resolve())
+    with _LEDGER_LOCKS_GUARD:
+        t_lock = _LEDGER_THREAD_LOCKS.setdefault(key, threading.Lock())
+    t_lock.acquire()
+    fd = -1
+    try:
+        try:
+            import fcntl
+
+            fd = os.open(state_dir / ".ledger.lock", os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = -1
+        yield
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        t_lock.release()
+
+
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         return
+    path.parent.mkdir(parents=True, exist_ok=True)
     new_df = pd.DataFrame(rows)
     if path.is_file():
         old = pd.read_parquet(path)
         combined = pd.concat([old, new_df], ignore_index=True)
     else:
         combined = new_df
-    tmp = path.with_suffix(".tmp.parquet")
-    combined.to_parquet(tmp, index=False)
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp.parquet")
+    try:
+        combined.to_parquet(tmp, index=False)
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig) -> dict[str, Any]:
@@ -1100,8 +1153,44 @@ def run_stat_arb_paper_tick(
     info_url: str = HL_INFO_URL,
     l2_books: dict[str, Any] | None = None,
     book_fetcher: Callable[[str], Any] | None = None,
+    exit_only: bool = False,
 ) -> dict[str, Any]:
-    """Run one idempotent hourly tick of the HyperCore Stat-Arb Pairs Paper sleeve."""
+    """Run one idempotent hourly (or intrahour ``exit_only``) tick of the HyperCore Stat-Arb Pairs Paper sleeve."""
+    with _stat_arb_ledger_lock(state_dir):
+        return _run_stat_arb_paper_tick_locked(
+            client=client,
+            state_dir=state_dir,
+            data_root=data_root,
+            cfg=cfg,
+            now_ms=now_ms,
+            pairs=pairs,
+            candle_closes=candle_closes,
+            live_marks=live_marks,
+            funding_rates_h=funding_rates_h,
+            info_url=info_url,
+            l2_books=l2_books,
+            book_fetcher=book_fetcher,
+            exit_only=exit_only,
+        )
+
+
+def _run_stat_arb_paper_tick_locked(
+    *,
+    client: httpx.Client | None = None,
+    state_dir: Path,
+    data_root: Path | None = None,
+    cfg: StatArbPaperConfig = StatArbPaperConfig(),
+    now_ms: int | None = None,
+    pairs: tuple[tuple[str, str], ...] = DEFAULT_PAIRS,
+    candle_closes: dict[str, list[float]] | None = None,
+    live_marks: dict[str, float] | None = None,
+    funding_rates_h: dict[str, float] | None = None,
+    info_url: str = HL_INFO_URL,
+    l2_books: dict[str, Any] | None = None,
+    book_fetcher: Callable[[str], Any] | None = None,
+    exit_only: bool = False,
+) -> dict[str, Any]:
+    """Locked implementation of :func:`run_stat_arb_paper_tick`."""
     if cfg.enable_hip3_growth_pairs:
         seen_p = {tuple(p) for p in pairs}
         pairs = tuple(pairs) + tuple(p for p in HIP3_GROWTH_PAIRS if tuple(p) not in seen_p)
@@ -1118,11 +1207,26 @@ def run_stat_arb_paper_tick(
     state = _load_or_init_state(state_path, cfg)
 
     prev_ms = _int_safe(state.get("last_tick_ms"), 0)
+    prev_risk_ms = _int_safe(state.get("last_risk_check_ms"), 0)
+    prev_idle_ms = max(prev_ms, prev_risk_ms, _int_safe(state.get("last_idle_accrual_ms"), 0))
     last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
-    if prev_ms > 0 and (ts_ms <= prev_ms or (ts_ms // 3_600_000) == (prev_ms // 3_600_000) or (ts_ms - prev_ms) < 60_000):
-        return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
-    if bool(state.get("nav_guard_pending_ms")) and last_clamped_ms > 0 and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000):
-        return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
+    if exit_only:
+        same_prev = (
+            (prev_risk_ms > 0 and (ts_ms <= prev_risk_ms or (ts_ms - prev_risk_ms) < 600_000))
+            or (prev_ms > 0 and ts_ms <= prev_ms)
+        )
+        same_clamped = (
+            bool(state.get("nav_guard_pending_ms"))
+            and last_clamped_ms > 0
+            and (ts_ms <= last_clamped_ms or (ts_ms - last_clamped_ms) < 600_000)
+        )
+        if same_prev or same_clamped:
+            return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": [], "exit_only": True}
+    else:
+        if prev_ms > 0 and (ts_ms <= prev_ms or (ts_ms // 3_600_000) == (prev_ms // 3_600_000) or (ts_ms - prev_ms) < 60_000):
+            return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
+        if bool(state.get("nav_guard_pending_ms")) and last_clamped_ms > 0 and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000):
+            return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
 
     eff_data_root = data_root if data_root is not None else state_dir.parent
     if cfg.idle_cash_lending_apr_pct is not None:
@@ -1139,10 +1243,13 @@ def run_stat_arb_paper_tick(
     # Preserve candle fetches and exit-signal computation (stop_z, mean_reverted,
     # cointegration_break, vol_jump_stop) for any open ledger pair retired from `pairs`
     # whenever pair signal scanning is active (`pairs` non-empty).
+    # In ``exit_only`` mode, restrict scanning exclusively to currently open positions so
+    # intrahour 15m risk/TP checks remain lightweight and never fetch idle-universe candles.
     configured_pair_ids = {f"{a}/{b}" for a, b in pairs}
-    signal_pairs: list[tuple[str, str]] = list(pairs)
+    signal_pairs: list[tuple[str, str]] = [] if exit_only else list(pairs)
     retired_open_pair_ids: set[str] = set()
-    if pairs:
+    open_seen_exit_only: set[str] = set()
+    if exit_only or pairs:
         for pid, open_pos in (state.get("positions") or {}).items():
             if not isinstance(open_pos, dict):
                 continue
@@ -1153,64 +1260,80 @@ def run_stat_arb_paper_tick(
                 ca_open, cb_open = parts[0].strip(), parts[1].strip()
             if ca_open and cb_open:
                 open_pid = f"{ca_open}/{cb_open}"
-                if open_pid not in configured_pair_ids and open_pid not in retired_open_pair_ids:
+                if exit_only:
+                    if open_pid not in open_seen_exit_only:
+                        signal_pairs.append((ca_open, cb_open))
+                        open_seen_exit_only.add(open_pid)
+                elif open_pid not in configured_pair_ids and open_pid not in retired_open_pair_ids:
                     signal_pairs.append((ca_open, cb_open))
                     retired_open_pair_ids.add(open_pid)
 
-    need_coins = {c for a, b in signal_pairs for c in (a, b)} | {"BTC"}
-    own_client = client is None and (candle_closes is None or live_marks is None)
+    has_open_positions = bool(state.get("positions"))
+    need_coins = ({c for a, b in signal_pairs for c in (a, b)} | {"BTC"}) if (signal_pairs or not exit_only) else set()
+    need_network_fetch = (not exit_only) or has_open_positions
+    own_client = need_network_fetch and client is None and (candle_closes is None or live_marks is None)
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     closes_by_ts: dict[str, dict[int, float]] | None = None
     hl_q: dict[str, Any] = {}
     try:
         if candle_closes is None:
-            assert http_client is not None
-            eff_fetch_bars = max(
-                cfg.lookback_bars,
-                cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars,
-                1440 if cfg.max_drift_divergence_ann_pct > 0.0 else cfg.lookback_bars,
-            )
-            closes_by_ts = _fetch_hourly_closes_by_ts(
-                http_client, need_coins, lookback_bars=eff_fetch_bars, now_ms=ts_ms, info_url=info_url
-            )
-            closes_map = {
-                coin: [ts_map[t] for t in sorted(ts_map.keys())] for coin, ts_map in closes_by_ts.items()
-            }
+            if not need_network_fetch or not need_coins:
+                closes_map: dict[str, list[float]] = {}
+            else:
+                assert http_client is not None
+                need_drift_fetch = (not exit_only) and (
+                    cfg.max_drift_divergence_ann_pct > 0.0
+                    or (cfg.enable_vol_normalized_drift_filter and cfg.max_drift_divergence_z > 0.0)
+                )
+                eff_fetch_bars = max(
+                    cfg.lookback_bars,
+                    cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars,
+                    1440 if need_drift_fetch else cfg.lookback_bars,
+                )
+                closes_by_ts = _fetch_hourly_closes_by_ts(
+                    http_client, need_coins, lookback_bars=eff_fetch_bars, now_ms=ts_ms, info_url=info_url
+                )
+                closes_map = {
+                    coin: [ts_map[t] for t in sorted(ts_map.keys())] for coin, ts_map in closes_by_ts.items()
+                }
         else:
             closes_map = {str(k): list(v) for k, v in candle_closes.items()}
 
         rates_h: dict[str, float] = {str(k): _f(v, 0.0) for k, v in (funding_rates_h or {}).items()}
         maker_fee_bps_by_coin: dict[str, float] = {}
         if live_marks is None:
-            assert http_client is not None
-            hl_q = cds.fetch_hyperliquid_quotes(http_client, info_url=info_url)
-            marks = {c: q.mark_px for c, q in hl_q.items() if math.isfinite(q.mark_px) and q.mark_px > 0.0}
-            if funding_rates_h is None:
-                rates_h = {c: _f(q.funding_rate_h, 0.0) for c, q in hl_q.items()}
-            builder_coins = {c for a, b in signal_pairs for c in (a, b) if ":" in c}
-            for _p in (state.get("positions") or {}).values():
-                if isinstance(_p, dict):
-                    for _ck in ("coin_a", "coin_b"):
-                        _cv = str(_p.get(_ck) or "").strip()
-                        if ":" in _cv:
-                            builder_coins.add(_cv)
-            builder_dexes = tuple(sorted({c.split(":", 1)[0] for c in builder_coins if ":" in c}))
-            if builder_dexes:
-                from hl_quant import hl_hip3_builder_arb as hip3_arb
+            if not need_network_fetch:
+                marks: dict[str, float] = {}
+            else:
+                assert http_client is not None
+                hl_q = cds.fetch_hyperliquid_quotes(http_client, info_url=info_url)
+                marks = {c: q.mark_px for c, q in hl_q.items() if math.isfinite(q.mark_px) and q.mark_px > 0.0}
+                if funding_rates_h is None:
+                    rates_h = {c: _f(q.funding_rate_h, 0.0) for c, q in hl_q.items()}
+                builder_coins = {c for a, b in signal_pairs for c in (a, b) if ":" in c}
+                for _p in (state.get("positions") or {}).values():
+                    if isinstance(_p, dict):
+                        for _ck in ("coin_a", "coin_b"):
+                            _cv = str(_p.get(_ck) or "").strip()
+                            if ":" in _cv:
+                                builder_coins.add(_cv)
+                builder_dexes = tuple(sorted({c.split(":", 1)[0] for c in builder_coins if ":" in c}))
+                if builder_dexes:
+                    from hl_quant import hl_hip3_builder_arb as hip3_arb
 
-                _, builder_mkts = hip3_arb.fetch_hip3_builders_and_markets(
-                    http_client, dex_names=builder_dexes, info_url=info_url
-                )
-                for bm in builder_mkts:
-                    if math.isfinite(bm.mark_px) and bm.mark_px > 0.0:
-                        marks[bm.full_symbol] = float(bm.mark_px)
-                    if funding_rates_h is None and math.isfinite(bm.funding_rate_h):
-                        rates_h[bm.full_symbol] = float(bm.funding_rate_h)
-                    est_fee = float(getattr(bm, "est_maker_fee_bps", 0.0) or 0.0)
-                    if bool(getattr(bm, "growth_mode", False)):
-                        maker_fee_bps_by_coin[bm.full_symbol] = max(float(cfg.hip3_growth_maker_fee_bps), est_fee)
-                    else:
-                        maker_fee_bps_by_coin[bm.full_symbol] = max(float(cfg.maker_fee_bps), est_fee)
+                    _, builder_mkts = hip3_arb.fetch_hip3_builders_and_markets(
+                        http_client, dex_names=builder_dexes, info_url=info_url
+                    )
+                    for bm in builder_mkts:
+                        if math.isfinite(bm.mark_px) and bm.mark_px > 0.0:
+                            marks[bm.full_symbol] = float(bm.mark_px)
+                        if funding_rates_h is None and math.isfinite(bm.funding_rate_h):
+                            rates_h[bm.full_symbol] = float(bm.funding_rate_h)
+                        est_fee = float(getattr(bm, "est_maker_fee_bps", 0.0) or 0.0)
+                        if bool(getattr(bm, "growth_mode", False)):
+                            maker_fee_bps_by_coin[bm.full_symbol] = max(float(cfg.hip3_growth_maker_fee_bps), est_fee)
+                        else:
+                            maker_fee_bps_by_coin[bm.full_symbol] = max(float(cfg.maker_fee_bps), est_fee)
         else:
             marks = {str(k): _f(v, 0.0) for k, v in live_marks.items() if _f(v, 0.0) > 0.0}
 
@@ -1321,15 +1444,30 @@ def run_stat_arb_paper_tick(
                     if len(d_arr) >= 5:
                         entry_dv = float(np.std(d_arr[:-1], ddof=1))
             drift_divergence_ann_pct: float | None = None
+            drift_divergence_z: float | None = None
             n_drift = min(len(sa_drift), len(sb_drift), 1440)
             if n_drift >= 24:
                 a0, a1 = _f(sa_drift[-n_drift]), _f(sa_drift[-1])
                 b0, b1 = _f(sb_drift[-n_drift]), _f(sb_drift[-1])
                 if a0 > 0.0 and a1 > 0.0 and b0 > 0.0 and b1 > 0.0:
                     bars_elapsed = max(1, n_drift - 1)
+                    cum_diff = math.log(a1 / a0) - math.log(b1 / b0)
                     drift_a_ann = (math.log(a1 / a0) / bars_elapsed) * 8760.0 * 100.0
                     drift_b_ann = (math.log(b1 / b0) / bars_elapsed) * 8760.0 * 100.0
                     drift_divergence_ann_pct = round(abs(drift_a_ann - drift_b_ann), 2)
+                    arr_da = np.asarray(sa_drift[-n_drift:], dtype=float)
+                    arr_db = np.asarray(sb_drift[-n_drift:], dtype=float)
+                    if np.all(arr_da > 0.0) and np.all(arr_db > 0.0):
+                        rel_diffs = np.diff(np.log(arr_da) - np.log(arr_db))
+                        bar_sd = float(np.std(rel_diffs, ddof=1)) if len(rel_diffs) >= 2 else 0.0
+                        if math.isfinite(bar_sd) and bar_sd > 1e-8:
+                            dz = abs(cum_diff) / (bar_sd * math.sqrt(bars_elapsed))
+                            if math.isfinite(dz):
+                                drift_divergence_z = round(dz, 3)
+                        elif abs(cum_diff) > 1e-6:
+                            drift_divergence_z = 999.0
+                        else:
+                            drift_divergence_z = 0.0
             pair_id = f"{a}/{b}"
             row = {
                 "pair": pair_id,
@@ -1354,6 +1492,7 @@ def run_stat_arb_paper_tick(
                 "breakout_z_b": round(brk_zb, 3),
                 "vol_jump_ratio": round(vol_jump_ratio, 3),
                 "drift_divergence_ann_pct": drift_divergence_ann_pct,
+                "drift_divergence_z": drift_divergence_z,
             }
             signals.append(row)
             sig_by_pair[pair_id] = row
@@ -1381,6 +1520,7 @@ def run_stat_arb_paper_tick(
         positions_backup = {k: dict(v) for k, v in positions.items()}
         dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
         dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
+        idle_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_idle_ms) / 3_600_000.0)) if prev_idle_ms > 0 else 0.0
 
         # 1. MTM open positions & accrue directional funding
         tick_mtm_usd = 0.0
@@ -1481,7 +1621,7 @@ def run_stat_arb_paper_tick(
         tick_idle_yield = 0.0
         if not nav_guard_triggered and cfg.enable_treasury_auto_sweep:
             tick_idle_yield = round(
-                accrue_treasury_yield(prev_swept, eff_tier0_apr, dt_hours),
+                accrue_treasury_yield(prev_swept, eff_tier0_apr, idle_dt_hours),
                 6,
             )
             if tick_idle_yield > 0.0:
@@ -1581,6 +1721,19 @@ def run_stat_arb_paper_tick(
                 avg_leg_ntl_chk = max(0.5 * (ntl_a + ntl_b), 1.0)
                 net_pnl_bps = (_f(pos.get("net_pnl_usd")) / avg_leg_ntl_chk) * 1e4
                 gross_pnl_bps = (_f(pos.get("cum_pair_pnl_usd")) / avg_leg_ntl_chk) * 1e4
+                sigma_24h_bps_pos = max(
+                    10.0,
+                    _f(sig.get("sigma_spread_24h"), _f(pos.get("entry_spread_vol"), 0.015) * math.sqrt(24.0)) * 1e4,
+                )
+                if bool(pos.get("partial_tp_taken", False)) and cfg.mfe_trailing_stop_vol_mult > 0.0:
+                    mfe_tr_now = _opt_f(pos.get("mfe_bps"))
+                    if mfe_tr_now is not None:
+                        dyn_trail_bps = mfe_tr_now - float(cfg.mfe_trailing_stop_vol_mult) * sigma_24h_bps_pos
+                        cur_trail_bps = _f(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps)
+                        pos["trailing_stop_bps"] = round(
+                            max(cur_trail_bps, float(cfg.mfe_breakeven_stop_bps), dyn_trail_bps),
+                            2,
+                        )
                 if acct_liquidated:
                     exit_reason = "cross_margin_liquidation"
                 elif hours_held >= cfg.max_hold_hours:
@@ -1640,12 +1793,18 @@ def run_stat_arb_paper_tick(
                     mfe_val = _opt_f(pos.get("mfe_bps"))
                     entry_z_val = _f(pos.get("entry_z"))
                     mfe_hit = cfg.mfe_partial_tp_bps > 0.0 and mfe_val is not None and mfe_val >= cfg.mfe_partial_tp_bps
+                    min_retrace_pnl = (
+                        max(float(cfg.mfe_partial_retrace_min_pnl_bps), float(cfg.mfe_breakeven_stop_bps) + 5.0)
+                        if cfg.mfe_partial_retrace_min_pnl_bps > 0.0
+                        else 0.0
+                    )
                     z_retrace_hit = (
                         cfg.mfe_partial_retrace_frac > 0.0
                         and z is not None
                         and abs(entry_z_val) > 1e-6
                         and (float(z) * entry_z_val) > 0.0
                         and abs(float(z)) <= (1.0 - cfg.mfe_partial_retrace_frac) * abs(entry_z_val)
+                        and net_pnl_bps >= min_retrace_pnl
                         and net_pnl_bps > 0.0
                     )
                     if (mfe_hit or z_retrace_hit) and not (cfg.use_alo_maker and not alo_exit_safe):
@@ -1679,7 +1838,13 @@ def run_stat_arb_paper_tick(
                             _f(pos.get("partial_realized_cost_usd")) + partial_entry_cost + partial_exit_cost, 4
                         )
                         pos["partial_tp_taken"] = True
-                        pos["trailing_stop_bps"] = float(cfg.mfe_breakeven_stop_bps)
+                        init_trail_bps = float(cfg.mfe_breakeven_stop_bps)
+                        if cfg.mfe_trailing_stop_vol_mult > 0.0 and mfe_val is not None:
+                            init_trail_bps = round(
+                                max(init_trail_bps, mfe_val - float(cfg.mfe_trailing_stop_vol_mult) * sigma_24h_bps_pos),
+                                2,
+                            )
+                        pos["trailing_stop_bps"] = init_trail_bps
                         trade_rows.append(
                             {
                                 "tick_ms": ts_ms,
@@ -1775,7 +1940,7 @@ def run_stat_arb_paper_tick(
             # Prune expired cooldowns
             pair_cooldowns_ms = {k: v for k, v in pair_cooldowns_ms.items() if v > ts_ms}
 
-            # 4. New Entries on |z| >= entry_z
+            # 4. New Entries on |z| >= entry_z (skipped on intrahour exit_only risk/TP ticks)
             cur_eq = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
             min_free = cur_eq * cfg.min_cash_buffer_share
             blacklisted_set = {str(p).strip().upper() for p in cfg.blacklisted_pairs if str(p).strip()}
@@ -1790,9 +1955,13 @@ def run_stat_arb_paper_tick(
                 if valid_14d_vols
                 else float(cfg.target_spread_vol)
             )
-            ranked = sorted(
-                (s for s in signals if s["zscore"] is not None and s["pair"] not in retired_open_pair_ids),
-                key=lambda r: -abs(float(r["zscore"])),
+            ranked = (
+                []
+                if exit_only
+                else sorted(
+                    (s for s in signals if s["zscore"] is not None and s["pair"] not in retired_open_pair_ids),
+                    key=lambda r: -abs(float(r["zscore"])),
+                )
             )
             for s in ranked:
                 if len(positions) >= cfg.max_slots:
@@ -1886,7 +2055,34 @@ def run_stat_arb_paper_tick(
                     and cfg.hook_confirmed_max_entry_z > cfg.max_entry_z
                     and abs(z) >= cfg.max_entry_z
                 )
-                if cfg.max_drift_divergence_ann_pct > 0.0:
+                if cfg.enable_vol_normalized_drift_filter and cfg.max_drift_divergence_z > 0.0:
+                    dz_val = s.get("drift_divergence_z")
+                    if dz_val is not None:
+                        if float(dz_val) > cfg.max_drift_divergence_z:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=pair_id,
+                                venue="hyperliquid",
+                                apr_pct=0.0,
+                                reason="drift_divergence",
+                                detail=f"drift_z={float(dz_val):.2f}>{cfg.max_drift_divergence_z:.2f}",
+                            )
+                            continue
+                    elif cfg.max_drift_divergence_ann_pct > 0.0:
+                        dd_ann = s.get("drift_divergence_ann_pct")
+                        if dd_ann is not None and float(dd_ann) > cfg.max_drift_divergence_ann_pct:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=pair_id,
+                                venue="hyperliquid",
+                                apr_pct=0.0,
+                                reason="drift_divergence",
+                                detail=f"drift_diff={float(dd_ann):.1f}%>{cfg.max_drift_divergence_ann_pct:.1f}%",
+                            )
+                            continue
+                elif cfg.max_drift_divergence_ann_pct > 0.0:
                     dd_ann = s.get("drift_divergence_ann_pct")
                     if dd_ann is not None and float(dd_ann) > cfg.max_drift_divergence_ann_pct:
                         record_gate_rejection(
@@ -2290,7 +2486,9 @@ def run_stat_arb_paper_tick(
             "cum_slippage_usd": round(_f(state.get("cum_slippage_usd")) + tick_slippage_usd, 4),
             "net_delta_pct": net_delta_pct,
             "ex_ante_beta_btc": ex_ante_beta_btc,
-            "last_tick_ms": prev_ms if nav_guard_triggered else ts_ms,
+            "last_tick_ms": prev_ms if (nav_guard_triggered or exit_only) else ts_ms,
+            "last_risk_check_ms": (prev_risk_ms if nav_guard_triggered else ts_ms) if exit_only else prev_risk_ms,
+            "last_idle_accrual_ms": prev_idle_ms if nav_guard_triggered else max(prev_idle_ms, ts_ms),
             "observed_at_utc": obs_utc,
             "nav_guard_pending_ms": nav_guard_pending if nav_guard_triggered else None,
             "nav_guard_pending_ret_pct": nav_guard_pending_ret if nav_guard_triggered else None,
@@ -2312,28 +2510,30 @@ def run_stat_arb_paper_tick(
         }
     )
 
-    _append_parquet(
-        ticks_path,
-        [
-            {
-                "tick_ms": ts_ms,
-                "observed_at_utc": obs_utc,
-                "equity_usd": equity_usd,
-                "free_cash_usd": _f(state.get("free_cash_usd"), 0.0),
-                "swept_treasury_usd": _f(state.get("swept_treasury_usd"), 0.0),
-                "tick_idle_yield_usd": round(tick_idle_yield, 6),
-                "open_pairs": len(positions),
-                "tick_mtm_usd": round(tick_mtm_usd, 4),
-                "tick_costs_usd": round(tick_costs_usd, 4),
-                "nav_guard_triggered": nav_guard_triggered,
-            }
-        ],
-    )
+    if (not exit_only) or bool(trade_rows):
+        _append_parquet(
+            ticks_path,
+            [
+                {
+                    "tick_ms": ts_ms,
+                    "observed_at_utc": obs_utc,
+                    "equity_usd": equity_usd,
+                    "free_cash_usd": _f(state.get("free_cash_usd"), 0.0),
+                    "swept_treasury_usd": _f(state.get("swept_treasury_usd"), 0.0),
+                    "tick_idle_yield_usd": round(tick_idle_yield, 6),
+                    "open_pairs": len(positions),
+                    "tick_mtm_usd": round(tick_mtm_usd, 4),
+                    "tick_costs_usd": round(tick_costs_usd, 4),
+                    "nav_guard_triggered": nav_guard_triggered,
+                }
+            ],
+        )
     from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
     stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
     if trade_rows:
         _append_parquet(trades_path, trade_rows)
-    _write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "signals": signals})
+    if (not exit_only) or (not snap_path.is_file()):
+        _write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "signals": signals})
     _write_json_atomic(state_path, state)
-    return {"status": "ok", "state": state, "trades_this_tick": trade_rows, "signals": signals}
+    return {"status": "ok", "state": state, "trades_this_tick": trade_rows, "signals": signals, "exit_only": bool(exit_only)}

@@ -164,6 +164,7 @@ class AutopilotConfig:
     # Performance fee ACCRUES every tick (reversible liability in net NAV) and is CRYSTALLIZED
     # (paid, HWM reset) only once per period: "quarter" or "month".
     perf_fee_crystallization: str = "quarter"
+    perf_fee_hurdle_tier0: bool = False  # When True, compound HWM hurdle at live Tier-0 lending APR (alpha-only perf fee)
     max_tick_nav_jump_pct: float = 4.0  # Bounded NAV sanity guard
     # A second invocation within this window (scheduler retry, manual re-run) is a no-op instead of
     # booking another tick with dt ~ 0 on top of an already persisted state.
@@ -219,6 +220,7 @@ class AutopilotConfig:
     min_healthy_cex_dex_weight: float = 0.0
     max_tier0_reserve_weight: float = 1.0
     rebalance_gain_horizon_days: float = 7.0
+    reserve_to_alpha_gain_horizon_days: float = 0.0  # > 0 widens payback horizon for Tier-0 -> alpha deployments only
     enable_dynamic_reserve_yield_floor: bool = True
     charge_mgmt_fee_on_passive_reserves: bool = False  # Exclude passive Tier-0/HLP reserves from 1% mgmt fee
     enable_cta_collateral_yield: bool = False
@@ -794,7 +796,7 @@ def _read_sleeve_tick_returns_with_dt(ticks_path: Path, eq_col: str = "equity_us
         if ts_col is None:
             return [float(r) for r in rets if math.isfinite(r)], []
         ts_arr = work["_ts"].to_numpy(dtype=float)
-        dt_h = np.clip(np.diff(ts_arr) / 3_600_000.0, 0.5, 48.0)
+        dt_h = np.clip(np.diff(ts_arr) / 3_600_000.0, 0.15, 48.0)
         pairs = [(float(r), float(d)) for r, d in zip(rets, dt_h, strict=False) if math.isfinite(r) and math.isfinite(d)]
         return [r for r, _ in pairs], [d for _, d in pairs]
     except Exception:
@@ -1282,10 +1284,26 @@ def collect_desk_sleeve_metrics(
         cand_tvl = ys_inputs.get(tvl_key)
         if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
             tier0_candidates.append(min(25.0, cand_apy))
-    tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
 
     # HyperEVM Yield Stack health & net APR (gated by hl_hyperevm_defi peg & frontier_persistence LTV/health)
     evm_snap = _read_json(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
+    if not tier0_candidates and evm_snap:
+        # Fallback to hl_hyperevm_defi/snapshot.json (matching hl_payback.resolve_live_reserve_benchmark_apr)
+        for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
+            val = _f(evm_snap.get(key))
+            if val > 0.0:
+                tier0_candidates.append(min(25.0, val))
+        evm_inputs = evm_snap.get("inputs") if isinstance(evm_snap.get("inputs"), dict) else evm_snap
+        for apy_key, tvl_key in (
+            ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
+            ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
+            ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
+        ):
+            cand_apy = _f(evm_inputs.get(apy_key))
+            cand_tvl = evm_inputs.get(tvl_key)
+            if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
+                tier0_candidates.append(min(25.0, cand_apy))
+    tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
     fh_snap = _read_json(data_root / "hl_frontier_history" / "latest_summary.json") or {}
     evm_chain = (evm_snap.get("chain") or {}) if isinstance(evm_snap.get("chain"), dict) else evm_snap
     peg_disc_bps = abs(_f(evm_chain.get("usdt0_peg_discount_bps"), 0.0))
@@ -3028,6 +3046,7 @@ def _heal_legacy_single_period_perf_fee(
         {
             "cum_perf_fee_usd": 0.0,
             "hwm_net_share_price": 1.0,
+            "hwm_hurdle_share_price": 1.0,
             "pre_perf_net_equity_usd": healed_pre_perf,
             "accrued_perf_fee_usd": healed_accrued,
             "net_equity_usd": healed_net,
@@ -4062,11 +4081,22 @@ def run_autopilot_tick(
         if cfg.reserve_to_alpha_deadband_pct > 0.0
         else 0.005
     )
+    t0_over_cap = (
+        cfg.max_tier0_reserve_weight < 0.999
+        and actual_weights.get("tier0_lending_reserve", 0.0) > (cfg.max_tier0_reserve_weight + _t0_deadband_w)
+    )
     is_reserve_to_alpha = (
         (not is_initial)
         and (t0_outflow >= _t0_deadband_w)
         and (deploy_increases > 0.005)
-        and (alpha_decreases <= 0.005)
+        and (
+            alpha_decreases <= 0.005
+            or (
+                t0_over_cap
+                and t0_outflow >= max(0.10, 3.0 * alpha_decreases)
+                and deploy_increases >= 2.0 * alpha_decreases
+            )
+        )
     )
     eff_deadband_pct = (
         cfg.reserve_to_alpha_deadband_pct
@@ -4221,12 +4251,28 @@ def run_autopilot_tick(
     ):
         if est_rebal_cost_usd > 0.01:
             uplift_d = delta_expected_daily_net_carry_usd
+            gain_horizon_d = (
+                max(1.0, float(cfg.rebalance_gain_horizon_days), float(cfg.reserve_to_alpha_gain_horizon_days))
+                if (is_reserve_to_alpha and cfg.reserve_to_alpha_gain_horizon_days > 0.0)
+                else max(1.0, float(cfg.rebalance_gain_horizon_days))
+            )
+            eff_max_payback_d = (
+                max(
+                    float(cfg.max_rebalance_payback_days),
+                    gain_horizon_d / max(float(cfg.min_rebalance_gain_to_cost_ratio), 1.0),
+                )
+                if (
+                    is_reserve_to_alpha
+                    and cfg.reserve_to_alpha_gain_horizon_days > 0.0
+                    and cfg.max_rebalance_payback_days > 0.0
+                )
+                else float(cfg.max_rebalance_payback_days)
+            )
             payback_ok = (
-                (uplift_d > 0.0 and (est_rebal_cost_usd / uplift_d) < cfg.max_rebalance_payback_days)
-                if cfg.max_rebalance_payback_days > 0.0
+                (uplift_d > 0.0 and (est_rebal_cost_usd / uplift_d) < eff_max_payback_d)
+                if eff_max_payback_d > 0.0
                 else True
             )
-            gain_horizon_d = max(1.0, float(cfg.rebalance_gain_horizon_days))
             gain_ratio_ok = (
                 (gain_horizon_d * uplift_d >= cfg.min_rebalance_gain_to_cost_ratio * est_rebal_cost_usd)
                 if cfg.min_rebalance_gain_to_cost_ratio > 0.0
@@ -4616,6 +4662,7 @@ def run_autopilot_tick(
     # (``prior_deferred_hours > 0``), apply the confirmed ``tick_gross_ret`` BEFORE crystallizing!
     tick_gross_ret = (gross_equity / prev_gross - 1.0) if prev_gross > 0 else 0.0
     hwm_share = _f(state.get("hwm_net_share_price"), 1.0)
+    hwm_hurdle_share = max(hwm_share, _f(state.get("hwm_hurdle_share_price"), hwm_share))
     prev_accrued = _f(state.get("accrued_perf_fee_usd"), 0.0)
     prev_pre_perf = _f(state.get("pre_perf_net_equity_usd"), prev_net + prev_accrued)
     period_key = _fee_period_key(ts_ms, cfg.perf_fee_crystallization)
@@ -4623,6 +4670,11 @@ def run_autopilot_tick(
     eff_period_key = prev_period if nav_guard_triggered else period_key
     perf_fee_usd = 0.0  # crystallized this tick
     mgmt_hours = 0.0 if nav_guard_triggered else accrual_hours
+    tier0_hurdle_growth = (
+        1.0 + (max(0.0, float(tier0_apr_cta)) / 100.0) * (mgmt_hours / HOURS_PER_YEAR)
+        if (cfg.perf_fee_hurdle_tier0 and mgmt_hours > 0.0)
+        else 1.0
+    )
     child_passive_reserve_share = sum(
         max(0.0, pre_rebal_actual_weights.get(sk, 0.0))
         * min(
@@ -4650,6 +4702,9 @@ def run_autopilot_tick(
         accrued_perf_fee_usd = round(prev_accrued, 4)
     elif prev_period != period_key and prior_deferred_hours > 0.0:
         # Prior tick in the old period was NAV-guard clamped: apply confirmed return BEFORE crystallizing!
+        if cfg.perf_fee_hurdle_tier0:
+            hwm_hurdle_share = max(hwm_share, hwm_hurdle_share * tier0_hurdle_growth)
+        eff_hwm_cryst = max(hwm_share, hwm_hurdle_share) if cfg.perf_fee_hurdle_tier0 else hwm_share
         pre_fee = prev_pre_perf * (1.0 + tick_gross_ret)
         mgmt_fee_usd = (
             round(pre_fee * mgmt_fee_base_mult * (cfg.mgmt_fee_annual_pct / 100.0 / HOURS_PER_YEAR) * mgmt_hours, 4)
@@ -4659,17 +4714,25 @@ def run_autopilot_tick(
         pre_perf_after_move = max(pre_fee - mgmt_fee_usd, 1.0)
         if cfg.perf_fee_pct > 0 and start_cap > 0:
             cand_share_cryst = pre_perf_after_move / start_cap
-            if cand_share_cryst > hwm_share:
-                perf_fee_usd = round((cand_share_cryst - hwm_share) * start_cap * (cfg.perf_fee_pct / 100.0), 4)
+            if cand_share_cryst > eff_hwm_cryst:
+                perf_fee_usd = round((cand_share_cryst - eff_hwm_cryst) * start_cap * (cfg.perf_fee_pct / 100.0), 4)
         pre_perf_net = max(pre_perf_after_move - perf_fee_usd, 1.0)
         if perf_fee_usd > 0 and start_cap > 0:
             hwm_share = max(hwm_share, round(pre_perf_net / start_cap, 6))
+            hwm_hurdle_share = max(hwm_hurdle_share, hwm_share)
         accrued_perf_fee_usd = 0.0
     else:
         cryst_clamped_by_loss = False
         if prev_period != period_key and prev_accrued > 0 and start_cap > 0:
             # Cap crystallized prior-period fee by post-boundary-move HWM excess so a boundary loss
             # never locks in a phantom performance fee, while new-period gains accrue in the new period.
+            # Because ``post_move_net`` already includes ``mgmt_hours`` of benchmark growth, advance
+            # the Tier-0 hurdle by ``tier0_hurdle_growth`` on this boundary check too.
+            hurdle_at_tick_end = (
+                max(hwm_share, hwm_hurdle_share * tier0_hurdle_growth)
+                if cfg.perf_fee_hurdle_tier0
+                else hwm_share
+            )
             post_move_fee_base = prev_pre_perf * (1.0 + tick_gross_ret)
             est_mgmt = (
                 round(
@@ -4685,7 +4748,7 @@ def run_autopilot_tick(
             post_move_net = max(post_move_fee_base - est_mgmt, 1.0)
             max_cryst = max(
                 0.0,
-                round((post_move_net / start_cap - hwm_share) * start_cap * (cfg.perf_fee_pct / 100.0), 4),
+                round((post_move_net / start_cap - hurdle_at_tick_end) * start_cap * (cfg.perf_fee_pct / 100.0), 4),
             )
             accrued_r = round(prev_accrued, 4)
             perf_fee_usd = min(accrued_r, max_cryst)
@@ -4693,13 +4756,16 @@ def run_autopilot_tick(
                 if max_cryst < accrued_r:
                     # Boundary tick eroded part of prior-period gain: deduct capped fee from post-move net
                     # and ratchet HWM strictly to the post-loss net share (never the pre-loss peak!).
+                    # Persist the elapsed Tier-0 benchmark growth consistently on this boundary path too.
                     cryst_clamped_by_loss = True
                     mgmt_fee_usd = est_mgmt
                     pre_perf_net = max(post_move_net - perf_fee_usd, 1.0)
                     hwm_share = max(hwm_share, round(pre_perf_net / start_cap, 6))
+                    hwm_hurdle_share = max(hurdle_at_tick_end, hwm_share)
                 else:
                     prev_pre_perf = prev_pre_perf - perf_fee_usd
                     hwm_share = max(hwm_share, round(prev_pre_perf / start_cap, 6))
+                    hwm_hurdle_share = max(hwm_hurdle_share, hwm_share)
         if not cryst_clamped_by_loss:
             pre_fee = prev_pre_perf * (1.0 + tick_gross_ret)
             mgmt_fee_usd = (
@@ -4708,11 +4774,18 @@ def run_autopilot_tick(
                 else 0.0
             )
             pre_perf_net = max(pre_fee - mgmt_fee_usd, 1.0)
+            if cfg.perf_fee_hurdle_tier0:
+                hwm_hurdle_share = max(hwm_share, hwm_hurdle_share * tier0_hurdle_growth)
+            else:
+                hwm_hurdle_share = hwm_share
+        elif not cfg.perf_fee_hurdle_tier0:
+            hwm_hurdle_share = hwm_share
+        eff_hwm_accrue = max(hwm_share, hwm_hurdle_share) if cfg.perf_fee_hurdle_tier0 else hwm_share
         accrued_perf_fee_usd = 0.0
         if cfg.perf_fee_pct > 0 and start_cap > 0:
             cand_share = pre_perf_net / start_cap
-            if cand_share > hwm_share:
-                accrued_perf_fee_usd = round((cand_share - hwm_share) * start_cap * (cfg.perf_fee_pct / 100.0), 4)
+            if cand_share > eff_hwm_accrue:
+                accrued_perf_fee_usd = round((cand_share - eff_hwm_accrue) * start_cap * (cfg.perf_fee_pct / 100.0), 4)
 
     net_equity = round(pre_perf_net - accrued_perf_fee_usd, 2)
     net_share = round(net_equity / start_cap, 6) if start_cap > 0 else 1.0
@@ -5039,6 +5112,8 @@ def run_autopilot_tick(
             "gross_share_price": gross_share,
             "net_share_price": net_share,
             "hwm_net_share_price": hwm_share,
+            "hwm_hurdle_share_price": round(hwm_hurdle_share, 8),
+            "perf_fee_hurdle_tier0": bool(cfg.perf_fee_hurdle_tier0),
             "pre_perf_net_equity_usd": round(pre_perf_net, 4),
             "accrued_perf_fee_usd": accrued_perf_fee_usd,
             "perf_fee_period": eff_period_key,
@@ -5138,6 +5213,8 @@ def run_autopilot_tick(
                 "dust_unwound_sleeves": dust_unwound_sleeves,
                 "tail_sweep_usd": tail_sweep_usd,
                 "mgmt_fee_base_mult": round(mgmt_fee_base_mult, 4),
+                "hwm_hurdle_share_price": round(hwm_hurdle_share, 8),
+                "perf_fee_hurdle_tier0": bool(cfg.perf_fee_hurdle_tier0),
                 "venue_breakdown_usd": venue_breakdown,
                 "nav_guard_triggered": nav_guard_triggered,
                 "nav_guard_reason": nav_guard_reason,

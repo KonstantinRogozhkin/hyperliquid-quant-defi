@@ -58,6 +58,7 @@ def main(
     idle_cash_lending_apr_pct: float | None = typer.Option(None, help="Tier-0 USDC lending sweep APR (%) on swept idle cash (None = resolve live from hl_hyperevm_defi/snapshot.json, fallback 11.24)"),
     treasury_margin_buffer_share: float = typer.Option(0.10, help="Max hot-cash margin buffer share retained when positions are open"),
     max_slots: int = typer.Option(6, help="Maximum concurrent Stat-Arb pair slots"),
+    per_leg_leverage: float = typer.Option(2.0, help="Per-leg margin leverage for Stat-Arb slots (default 2.0x; prod 3.0x)"),
     max_pairs_per_cluster: int = typer.Option(2, help="Maximum concurrent pairs per sector cluster (0 disables)"),
     max_pairs_per_coin: int = typer.Option(2, help="Maximum concurrent pairs sharing one underlying coin (0 disables)"),
     slot_equity_frac: float = typer.Option(0.12, help="Per-slot equity fraction (> 0 overrides fixed slot_notional_usd)"),
@@ -76,6 +77,15 @@ def main(
     max_entry_z_accel: float = typer.Option(0.0, help="Max allowed |z_t| - |z_{t-1}| acceleration under z-hook confirmation (0.0 = strict hook)"),
     hook_confirmed_max_entry_z: float = typer.Option(3.25, help="Upper |z| entry cap when z-hook reversal is confirmed (scaled 0.65x above max_entry_z)"),
     max_drift_divergence_ann_pct: float = typer.Option(35.0, help="Max annualized log-return drift divergence (%) between pair legs"),
+    enable_vol_normalized_drift_filter: bool = typer.Option(
+        False,
+        "--enable-vol-normalized-drift-filter/--no-enable-vol-normalized-drift-filter",
+        help="Use vol-normalized drift t-stat (|cum_diff| / (bar_sd * sqrt(T))) instead of flat annualized %",
+    ),
+    max_drift_divergence_z: float = typer.Option(1.5, help="Max vol-normalized drift t-stat when vol-normalized drift filter is enabled"),
+    max_vol_scale: float | None = typer.Option(None, help="Upper vol-parity slot scale cap (None = 1.05 when vol-parity enabled else 1.0)"),
+    mfe_partial_retrace_min_pnl_bps: float = typer.Option(25.0, help="Minimum net_pnl_bps required before z-retrace partial TP fires"),
+    mfe_trailing_stop_vol_mult: float = typer.Option(0.0, help="Dynamic post-partial-TP trailing stop width in multiples of 24h spread vol (0 = static breakeven)"),
     enable_hip3_growth_pairs: bool = typer.Option(False, "--enable-hip3-growth-pairs/--no-enable-hip3-growth-pairs", help="Include HIP-3 Growth Mode pairs (0.30 bps maker)"),
     target_risk_usd: float = typer.Option(0.0, help="Target 24h risk USD for vol-parity sizing (0 = legacy slot_equity_frac)"),
     enable_realistic_alo_slippage: bool = typer.Option(
@@ -86,6 +96,11 @@ def main(
     realistic_hl_min_alo_cost_bps: float = typer.Option(
         1.0,
         help="Minimum one-way ALO cost bps per leg for standard HL pairs when realistic ALO slippage is enabled",
+    ),
+    exit_only: bool = typer.Option(
+        False,
+        "--exit-only/--no-exit-only",
+        help="Intrahour risk/TP monitor mode: run MTM + exits/partial-TP on open pairs only without opening new slots",
     ),
 ) -> None:
     bl_tuple = tuple(p.strip().upper() for p in blacklisted_pairs.split(",") if p.strip())
@@ -121,7 +136,7 @@ def main(
         vol_jump_exit_mult=vol_jump_exit_mult,
         enable_vol_scaled_sizing=enable_vol_scaled_sizing,
         target_spread_vol=target_spread_vol,
-        max_vol_scale=1.05 if enable_vol_parity_sizing else 1.0,
+        max_vol_scale=float(max_vol_scale) if max_vol_scale is not None else (1.05 if enable_vol_parity_sizing else 1.0),
         enable_vol_parity_sizing=enable_vol_parity_sizing,
         enable_breakout_divergence_filter=enable_breakout_divergence_filter,
         max_leg_breakout_z=max_leg_breakout_z,
@@ -133,6 +148,7 @@ def main(
         treasury_margin_buffer_share=treasury_margin_buffer_share,
         min_cash_buffer_share=0.10,
         max_slots=max_slots,
+        per_leg_leverage=per_leg_leverage,
         max_pairs_per_cluster=max_pairs_per_cluster,
         max_pairs_per_coin=max_pairs_per_coin,
         slot_equity_frac=slot_equity_frac,
@@ -141,13 +157,23 @@ def main(
         max_loss_bps=max_loss_bps,
         min_take_profit_roe_bps=min_take_profit_roe_bps,
         max_drift_divergence_ann_pct=max_drift_divergence_ann_pct,
+        enable_vol_normalized_drift_filter=enable_vol_normalized_drift_filter,
+        max_drift_divergence_z=max_drift_divergence_z,
+        mfe_partial_retrace_min_pnl_bps=mfe_partial_retrace_min_pnl_bps,
+        mfe_trailing_stop_vol_mult=mfe_trailing_stop_vol_mult,
         enable_hip3_growth_pairs=enable_hip3_growth_pairs,
         target_risk_usd=target_risk_usd,
         enable_realistic_alo_slippage=enable_realistic_alo_slippage,
         realistic_hl_min_alo_cost_bps=realistic_hl_min_alo_cost_bps,
     )
     with httpx.Client(timeout=20.0) as client:
-        res = sa.run_stat_arb_paper_tick(client, state_dir=state_dir, data_root=state_dir.parent, cfg=cfg)
+        res = sa.run_stat_arb_paper_tick(
+            client,
+            state_dir=state_dir,
+            data_root=state_dir.parent,
+            cfg=cfg,
+            exit_only=exit_only,
+        )
     st = res.get("state") or {}
     typer.echo(
         json.dumps(

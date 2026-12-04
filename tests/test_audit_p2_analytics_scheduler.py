@@ -145,7 +145,7 @@ def test_carry_risk_monitor_isolated_errors_and_scheduler_order(tmp_path: Path):
     assert (tmp_path / "hl_carry_risk_monitor/latest.json").is_file()
 
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 24
+    assert len(jobs) == 25
     assert jobs["autopilot_allocator"].minutes[0] > jobs["liq_funding_alpha"].minutes[0]
     assert jobs["mm_calibration"].cron_expr == "18 */2 * * *"
 
