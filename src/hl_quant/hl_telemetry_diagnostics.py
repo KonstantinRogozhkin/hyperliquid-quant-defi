@@ -1012,7 +1012,17 @@ def _extract_strategy_trades(
                 prev_open.get("locked_roe_at_entry_pct"),
             )
             if eda_locked_roe is None and entry_apr is not None and eda_cap_mult > 0.0:
-                eda_locked_roe = round(entry_apr / eda_cap_mult, 2)
+                eff_entry_apr = (
+                    -entry_apr
+                    if (
+                        strategy == "micro_alpha_paper"
+                        and is_settlement_trade
+                        and str(trade_dir or "").strip().lower() == "long"
+                        and entry_apr < 0.0
+                    )
+                    else entry_apr
+                )
+                eda_locked_roe = round(eff_entry_apr / eda_cap_mult, 2)
             eda_bench_t0 = _first_opt_f(
                 rec.get("benchmark_tier0_apr_at_entry"),
                 prev_open.get("benchmark_tier0_apr_at_entry"),
@@ -1141,6 +1151,17 @@ def _extract_strategy_trades(
                 or pos.get("entry_apr_pct")
             )
             avg_spr = _opt_f(pos.get("live_spread_apr_pct") or pos.get("live_funding_apr_pct"))
+            is_long_settle_open = (
+                strategy == "micro_alpha_paper"
+                and sleeve_tag.startswith("settlement")
+                and str(pos.get("side") or "").strip().lower() == "long"
+            )
+            if is_long_settle_open:
+                # Long :00 settlement positions receive negative funding; orient APR in receiver direction.
+                if entry_spr is not None and pos.get("entry_spread_apr_pct") is None and entry_spr < 0.0:
+                    entry_spr = -entry_spr
+                if avg_spr is not None and pos.get("live_spread_apr_pct") is None and avg_spr < 0.0:
+                    avg_spr = -avg_spr
             spot_l = max(0.0, _f(pos.get("spot_notional_usd")))
             marg_l = max(0.0, _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd"))))
             cap_eff = (
@@ -1181,7 +1202,11 @@ def _extract_strategy_trades(
             o_cap_mult = _opt_f(pos.get("capital_lock_multiplier"))
             if o_cap_mult is None:
                 o_cap_mult = round(o_tot_locked / notional, 3) if (o_tot_locked > 0.0 and notional > 0.0) else (0.25 if strategy == "boros_paper" else 1.0)
-            o_spot_entry = _opt_f(pos.get("spot_apr_at_entry") or pos.get("entry_funding_apr_pct") or entry_spr)
+            o_spot_entry = (
+                entry_spr
+                if is_long_settle_open and entry_spr is not None
+                else _opt_f(pos.get("spot_apr_at_entry") or pos.get("entry_funding_apr_pct") or entry_spr)
+            )
             o_ewma24_entry = _opt_f(pos.get("ewma_24h_apr_at_entry") or pos.get("entry_ewma_apr_pct") or pos.get("ewma_floating_apr_pct"))
             o_ewma7d_entry = _opt_f(pos.get("ewma_7d_apr_at_entry"))
             o_sig_src = _clean_str(pos.get("signal_source"), default="")

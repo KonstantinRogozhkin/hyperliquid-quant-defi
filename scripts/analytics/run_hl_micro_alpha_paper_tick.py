@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import sys
 import time
+from typing import Any
 
 import httpx
 import typer
@@ -17,6 +20,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant import hl_liquidation_and_funding_alpha as lfa  # noqa: E402
 from hl_quant import hl_micro_alpha_paper as mapaper  # noqa: E402
 from hl_quant import hl_payback as pb  # noqa: E402
 from hl_quant import hl_spot_perp_arb as sparb  # noqa: E402
@@ -45,10 +49,12 @@ def _write_text_atomic(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def _fetch_live_hl_marks_and_funding() -> tuple[dict[str, float], dict[str, float]]:
-    """Fetch live HyperCore markPx and hourly funding (bps) via metaAndAssetCtxs, with allMids mark-only fallback."""
+def _fetch_live_hl_market_context() -> tuple[dict[str, float], dict[str, float], dict[str, float], dict[str, float]]:
+    """Fetch live HyperCore markPx, hourly funding (bps), OI ($), and impact spread (bps) via metaAndAssetCtxs."""
     marks: dict[str, float] = {}
     funding_bps: dict[str, float] = {}
+    oi_usd: dict[str, float] = {}
+    bbo_spread_bps: dict[str, float] = {}
     try:
         with httpx.Client(timeout=8.0) as client:
             resp = client.post("https://api.hyperliquid.xyz/info", json={"type": "metaAndAssetCtxs"})
@@ -60,6 +66,7 @@ def _fetch_live_hl_marks_and_funding() -> tuple[dict[str, float], dict[str, floa
                     coin = str(u.get("name") or "").strip().upper()
                     if not coin:
                         continue
+                    mk = 0.0
                     try:
                         mk = float(ctx.get("markPx") or 0.0)
                         if mk > 0.0:
@@ -72,8 +79,22 @@ def _fetch_live_hl_marks_and_funding() -> tuple[dict[str, float], dict[str, floa
                             funding_bps[coin] = fh * 1e4
                     except (TypeError, ValueError):
                         pass
+                    try:
+                        raw_oi = float(ctx.get("openInterest") or 0.0)
+                        if raw_oi > 0.0 and mk > 0.0:
+                            oi_usd[coin] = raw_oi * mk
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        imp = ctx.get("impactPxs")
+                        if isinstance(imp, list) and len(imp) >= 2 and mk > 0.0:
+                            ib, ia = float(imp[0] or 0.0), float(imp[1] or 0.0)
+                            if ib > 0.0 and ia >= ib:
+                                bbo_spread_bps[coin] = round((ia - ib) / mk * 1e4, 2)
+                    except (TypeError, ValueError):
+                        pass
                 if marks:
-                    return marks, funding_bps
+                    return marks, funding_bps, oi_usd, bbo_spread_bps
 
             resp_mids = client.post("https://api.hyperliquid.xyz/info", json={"type": "allMids"})
             if resp_mids.status_code == 200 and isinstance(resp_mids.json(), dict):
@@ -86,7 +107,87 @@ def _fetch_live_hl_marks_and_funding() -> tuple[dict[str, float], dict[str, floa
                         continue
     except Exception:
         pass
+    return marks, funding_bps, oi_usd, bbo_spread_bps
+
+
+def _fetch_live_hl_marks_and_funding() -> tuple[dict[str, float], dict[str, float]]:
+    """Fetch live HyperCore markPx and hourly funding (bps) via metaAndAssetCtxs, with allMids mark-only fallback."""
+    marks, funding_bps, _oi, _sp = _fetch_live_hl_market_context()
     return marks, funding_bps
+
+
+def _fetch_live_settlement_micro_rows(
+    live_marks: dict[str, float],
+    live_funding_bps: dict[str, float],
+    live_oi_usd: dict[str, float],
+    *,
+    now_ms: int,
+    min_abs_apr_pct: float,
+    min_oi_usd: float,
+    round_trip_maker_bps: float = 3.0,
+    max_coins: int = 8,
+    lookback_hours: int = 36,
+    budget_sec: float = 10.0,
+) -> list[dict[str, Any]]:
+    """Run causal live :00 settlement microstructure scan on top qualifying HyperCore coins every hour."""
+    if not live_funding_bps or not live_marks:
+        return []
+    ranked: list[tuple[float, str, float, float, float]] = []
+    eff_min_apr = max(25.0, float(min_abs_apr_pct))
+    for coin, f_bps in live_funding_bps.items():
+        apr_abs = abs(float(f_bps) * 87.6)
+        oi = float(live_oi_usd.get(coin, 0.0))
+        mk = float(live_marks.get(coin, 0.0))
+        if apr_abs >= eff_min_apr and oi >= max(0.0, float(min_oi_usd)) and mk > 0.0:
+            ranked.append((apr_abs, coin, float(f_bps) / 1e4, mk, oi))
+    if not ranked:
+        return []
+    ranked.sort(key=lambda item: -item[0])
+    start_ms = now_ms - max(12, int(lookback_hours)) * 3_600_000
+    deadline = time.monotonic() + max(2.0, float(budget_sec))
+    out: list[dict[str, Any]] = []
+    try:
+        with httpx.Client(timeout=4.5) as client:
+            for _apr_abs, coin, fund_h, mk, oi in ranked[: max(1, int(max_coins))]:
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    c_resp = client.post(
+                        "https://api.hyperliquid.xyz/info",
+                        json={
+                            "type": "candleSnapshot",
+                            "req": {"coin": coin, "interval": "1m", "startTime": start_ms, "endTime": now_ms},
+                        },
+                    )
+                    if c_resp.status_code != 200 or not isinstance(c_resp.json(), list):
+                        continue
+                    candles_1m = c_resp.json()
+                    f_resp = client.post(
+                        "https://api.hyperliquid.xyz/info",
+                        json={"type": "fundingHistory", "coin": coin, "startTime": start_ms, "endTime": now_ms},
+                    )
+                    f_hist = (
+                        lfa.parse_funding_history(f_resp.json())
+                        if f_resp.status_code == 200 and isinstance(f_resp.json(), list)
+                        else None
+                    )
+                    row = lfa.compute_hourly_settlement_microstructure(
+                        candles_1m,
+                        coin=coin,
+                        mark_px=mk,
+                        open_interest_usd=oi,
+                        funding_hourly=fund_h,
+                        round_trip_maker_bps=round_trip_maker_bps,
+                        funding_history=f_hist,
+                        require_prior_hour=bool(f_hist),
+                    )
+                    if row is not None and row.settlements_measured >= 3:
+                        out.append(asdict(row))
+                except Exception:
+                    continue
+    except Exception:
+        return out
+    return out
 
 
 def _fetch_settled_funding_bps_for_open_positions(
@@ -271,6 +372,12 @@ def main(
     ),
     idle_cash_lending_apr_pct: float | None = typer.Option(None, help="Override Tier-0 USDC reserve sweep APR (%) on idle cash (None = resolve live benchmark)"),
     reserve_sweep_enabled: bool = typer.Option(True, "--reserve-sweep/--no-reserve-sweep", help="Sweep unallocated cash into Tier-0 reserve yield every tick"),
+    margin_buffer_share: float = typer.Option(0.04, help="Operational hot-cash margin buffer share retained before Tier-0 sweep"),
+    settlement_tier2_min_oi_usd: float = typer.Option(5_000_000.0, help="Tier-2 mid-cap OI floor ($) sized at reduced slot scale & stricter SNR"),
+    settlement_tier2_slot_scale: float = typer.Option(0.45, help="Slot notional scale for Tier-2 ($5M-$10M OI) settlement trades"),
+    settlement_tier2_min_snr: float = typer.Option(0.18, help="Minimum SNR required for Tier-2 mid-cap settlement trades"),
+    settlement_tier2_max_spread_bps: float = typer.Option(10.0, help="Max impact/BBO spread (bps) for Tier-2 mid-cap settlement trades"),
+    enable_live_settlement_scan: bool = typer.Option(True, "--live-settlement-scan/--no-live-settlement-scan", help="Run causal live hourly :00 settlement microstructure scan on top HyperCore coins during pre-settlement window"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Manage open orders/positions without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -306,15 +413,44 @@ def main(
         idle_cash_lending_apr_pct=round(max(0.0, eff_tier0_apr), 4),
         reserve_sweep_enabled=reserve_sweep_enabled,
         use_live_reserve_benchmark=(idle_cash_lending_apr_pct is None),
+        margin_buffer_share=margin_buffer_share,
+        settlement_tier2_min_oi_usd=settlement_tier2_min_oi_usd,
+        settlement_tier2_slot_scale=settlement_tier2_slot_scale,
+        settlement_tier2_min_snr=settlement_tier2_min_snr,
+        settlement_tier2_max_spread_bps=settlement_tier2_max_spread_bps,
     )
     now_ms = int(time.time() * 1000)
-    live_marks, live_funding_bps = _fetch_live_hl_marks_and_funding()
+    live_marks, live_funding_bps, live_oi_usd, live_bbo_spread_bps = _fetch_live_hl_market_context()
     settled_funding_bps = _fetch_settled_funding_bps_for_open_positions(
         state_dir,
         now_ms=now_ms,
         default_hedge_coin=cfg.settlement_hedge_coin,
     )
-    cand_coins = _extract_snapshot_coins(state_dir, snapshot_path)
+    dt_utc = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc)
+    sec_in_hour = dt_utc.minute * 60 + dt_utc.second
+    in_entry_window = (not cfg.enforce_settlement_entry_window) or (
+        cfg.settlement_entry_window_start_sec <= sec_in_hour <= cfg.settlement_entry_window_end_sec
+    )
+    eff_min_oi_scan = (
+        cfg.settlement_tier2_min_oi_usd
+        if (0.0 < cfg.settlement_tier2_min_oi_usd < cfg.settlement_min_oi_usd)
+        else cfg.settlement_min_oi_usd
+    )
+    live_micro_rows: list[dict[str, Any]] = []
+    if enable_live_settlement_scan and not exit_only and in_entry_window:
+        live_micro_rows = _fetch_live_settlement_micro_rows(
+            live_marks,
+            live_funding_bps,
+            live_oi_usd,
+            now_ms=now_ms,
+            min_abs_apr_pct=cfg.settlement_min_abs_apr_pct,
+            min_oi_usd=eff_min_oi_scan,
+            round_trip_maker_bps=2.0 * (cfg.maker_fee_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps),
+        )
+    cand_coins = sorted(
+        set(_extract_snapshot_coins(state_dir, snapshot_path))
+        | {str(r.get("coin") or "").strip().upper() for r in live_micro_rows if r.get("coin")}
+    )
     live_residual_vols: dict[str, float] = {}
     live_betas = _fetch_live_betas(
         cand_coins,
@@ -333,6 +469,9 @@ def main(
         settled_funding_hourly_bps=settled_funding_bps or None,
         live_betas=live_betas or None,
         live_residual_vol_18m_bps=live_residual_vols or None,
+        live_funding_micro_rows=live_micro_rows or None,
+        live_oi_usd=live_oi_usd or None,
+        live_bbo_spread_bps=live_bbo_spread_bps or None,
         exit_only=exit_only,
     )
     if res.get("status") == "duplicate_hour_skipped":

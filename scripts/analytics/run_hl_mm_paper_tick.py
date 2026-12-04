@@ -637,6 +637,20 @@ def main(
         envvar="HL_MM_STATE_FLUSH_SEC",
         help="Atomic state flush interval in seconds for --persistent-ws mode",
     ),
+    adverse_pause_cooldown_min: float = typer.Option(
+        60.0,
+        "--adverse-pause-cooldown-min",
+        min=0.0,
+        envvar="HL_MM_ADVERSE_PAUSE_COOLDOWN_MIN",
+        help="Auto-recovery cooldown (minutes) after adverse_markout_pause before probing at 0.5x size with wider spread",
+    ),
+    us_open_toxicity_mult: float = typer.Option(
+        1.5,
+        "--us-open-toxicity-mult",
+        min=1.0,
+        envvar="HL_MM_US_OPEN_TOXICITY_MULT",
+        help="Spread toxicity multiplier during weekday US equity open (13:30-14:30 UTC) for HIP-3 markets",
+    ),
 ) -> None:
     raw_coins = coins.strip()
     if not raw_coins:
@@ -663,6 +677,8 @@ def main(
         max_quoting_half_spread_hard_cap_bps=max(0.0, float(max_quoting_half_spread_hard_cap_bps)),
         require_fresh_calibration=bool(require_fresh_calibration),
         paper_adverse_pause_bps=-5.0,
+        paper_adverse_pause_cooldown_min=max(0.0, float(adverse_pause_cooldown_min)),
+        us_open_toxicity_mult=max(1.0, float(us_open_toxicity_mult)),
         lead_pull_bps=1.0,
         fee_scale_min_book_spread=True,
         tighten_unloading_quote_on_inventory=True,
