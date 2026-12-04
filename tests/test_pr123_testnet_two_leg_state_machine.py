@@ -1,0 +1,516 @@
+"""Regression & security tests for PR #123: Testnet two-leg sequential state machine,
+IOC fill verification + slippage collar, orphan watchdog, and Go-Live Gate Testnet hygiene.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import time
+from typing import Any
+from unittest.mock import patch
+
+import pandas as pd
+import pytest
+from typer.testing import CliRunner
+
+from hl_quant import hl_payback as pb
+from hl_quant import hl_testnet_executor as ex
+from hl_quant import scheduler
+from scripts.analytics import run_hl_testnet_executor as runner
+
+
+def _spec(coin: str, sz_decimals: int = 3) -> ex.AssetSpec:
+    return ex.AssetSpec(coin=coin, sz_decimals=sz_decimals, max_leverage=20)
+
+
+class _StatefulSeqAdapter:
+    """Stateful non-DryRun adapter simulating Hyperliquid Testnet ALO/IOC responses & fills."""
+
+    def __init__(
+        self,
+        *,
+        fill_ratio_by_coin: dict[str, float] | None = None,
+        ioc_fill_ratio_by_coin: dict[str, float] | None = None,
+        wrap_sdk_response: bool = True,
+    ) -> None:
+        self.fill_ratio_by_coin = dict(fill_ratio_by_coin or {})
+        self.ioc_fill_ratio_by_coin = dict(ioc_fill_ratio_by_coin or {})
+        self.wrap_sdk_response = wrap_sdk_response
+        self.batches: list[list[ex.PlannedOrder]] = []
+        self.alo_orders: list[ex.PlannedOrder] = []
+        self.ioc_orders: list[ex.PlannedOrder] = []
+        self.cancelled: list[dict[str, Any]] = []
+        self.positions_sz: dict[str, float] = {}
+        self.open_orders: list[dict[str, Any]] = []
+        self._next_oid = 5000
+
+    def _wrap(self, order: ex.PlannedOrder, statuses: list[dict[str, Any]]) -> dict[str, Any]:
+        sdk_resp = {"status": "ok", "response": {"type": "order", "data": {"statuses": statuses}}}
+        if self.wrap_sdk_response:
+            return {"mode": "testnet_live", "order": order.to_dict(), "response": sdk_resp}
+        return sdk_resp
+
+    def place_alo_order(self, order: ex.PlannedOrder) -> dict[str, Any]:
+        if order.tif != "Alo":
+            raise ValueError("place_alo_order requires Alo")
+        self.alo_orders.append(order)
+        fr = float(self.fill_ratio_by_coin.get(order.coin, 0.0))
+        signed = order.sz if order.side == "buy" else -order.sz
+        if fr > 0.0:
+            self.positions_sz[order.coin] = self.positions_sz.get(order.coin, 0.0) + signed * fr
+        rem = order.sz * max(0.0, 1.0 - fr)
+        self._next_oid += 1
+        if rem > 1e-9:
+            self.open_orders.append(
+                {
+                    "coin": order.coin,
+                    "oid": self._next_oid,
+                    "side": "B" if order.side == "buy" else "A",
+                    "sz": str(round(rem, 6)),
+                    "reduceOnly": bool(order.reduce_only),
+                }
+            )
+            return self._wrap(order, [{"resting": {"oid": self._next_oid}}])
+        return self._wrap(order, [{"filled": {"totalSz": str(order.sz)}}])
+
+    def place_bulk_alo_orders(self, orders: list[ex.PlannedOrder]) -> list[dict[str, Any]]:
+        if any(str(o.tif) != "Alo" for o in orders):
+            raise ValueError("place_bulk_alo_orders requires a pure ALO batch")
+        self.batches.append(list(orders))
+        return [self.place_alo_order(o) for o in orders]
+
+    def place_ioc_order(self, order: ex.PlannedOrder) -> dict[str, Any]:
+        self.ioc_orders.append(order)
+        fr = float(self.ioc_fill_ratio_by_coin.get(order.coin, 1.0))
+        filled_sz = round(order.sz * max(0.0, min(1.0, fr)), 6)
+        if filled_sz > 0.0:
+            signed = filled_sz if order.side == "buy" else -filled_sz
+            self.positions_sz[order.coin] = self.positions_sz.get(order.coin, 0.0) + signed
+            return self._wrap(order, [{"filled": {"totalSz": str(filled_sz)}}])
+        return self._wrap(order, [{"error": "Order could not immediately match"}])
+
+    def cancel_all_open_orders(self, open_orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]:
+        oids = {o.get("oid") for o in open_orders}
+        self.cancelled.extend(open_orders)
+        self.open_orders = [o for o in self.open_orders if o.get("oid") not in oids]
+        return [{"status": "ok", "fast": fast, "count": len(open_orders)}]
+
+    def set_leverage(self, coin: str, leverage: int, *, is_cross: bool) -> dict[str, Any]:
+        return {"status": "ok", "coin": coin, "leverage": leverage, "is_cross": is_cross}
+
+    def snapshot(self, bbo: dict[str, tuple[float, float, int]], equity_usd: float = 1_000.0) -> ex.AccountSnapshot:
+        pos_ntl = {
+            c: sz * 0.5 * (bbo[c][0] + bbo[c][1])
+            for c, sz in self.positions_sz.items()
+            if abs(sz) > 1e-12 and c in bbo
+        }
+        return ex.AccountSnapshot(
+            equity_usd=equity_usd,
+            free_margin_usd=equity_usd * 0.8,
+            positions_sz=dict(self.positions_sz),
+            position_notional_usd=pos_ntl,
+            open_orders=list(self.open_orders),
+            observed_at_ms=1_700_000_000_000,
+        )
+
+
+def test_pr123_security_invariants_and_scheduler_watchdog_wiring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Watchdog and sequential mode preserve Testnet hard-pin, opt-in gating, and shared lock."""
+    assert ex.TESTNET_API_URL == "https://api.hyperliquid-testnet.xyz"
+    monkeypatch.delenv("HL_ENABLE_TESTNET_EXECUTION", raising=False)
+    monkeypatch.delenv("HL_TESTNET_PRIVATE_KEY", raising=False)
+    monkeypatch.delenv("HL_TESTNET_ACCOUNT_ADDRESS", raising=False)
+
+    jobs = {j.name: j for j in scheduler.build_job_specs()}
+    assert "testnet_executor" in jobs
+    assert "testnet_orphan_watchdog" in jobs
+
+    exec_job = jobs["testnet_executor"]
+    wd_job = jobs["testnet_orphan_watchdog"]
+    assert exec_job.ledger_lock_name == "testnet_executor"
+    assert wd_job.ledger_lock_name == "testnet_executor"
+    assert wd_job.readonly is False
+    assert wd_job.bootstrap_eligible is False
+    assert wd_job.is_enabled()[0] is False
+    assert wd_job.minutes == (7, 22, 37, 52)
+
+    exec_cmd = exec_job.build_command(tmp_path, tmp_path / "data", False)
+    wd_cmd = wd_job.build_command(tmp_path, tmp_path / "data", False)
+    assert "--two-leg-sequential" in exec_cmd
+    assert "--watchdog-only" in wd_cmd
+    assert "--telegram" not in wd_cmd
+
+
+def test_pr123_two_leg_sequential_unfilled_first_leg_skips_second_leg() -> None:
+    """When less-liquid ALO leg never fills, it is cancelled and liquid leg is NEVER placed."""
+    meta = {"BTC": _spec("BTC", 4), "WIF": _spec("WIF", 0)}
+    bbo = {"BTC": (99_990.0, 100_010.0, 1_700_000_000_000), "WIF": (1.999, 2.001, 1_700_000_000_000)}
+    depth = {"BTC": (500_000.0, 500_000.0), "WIF": (15_000.0, 15_000.0)}
+    adapter = _StatefulSeqAdapter(fill_ratio_by_coin={"WIF": 0.0, "BTC": 1.0})
+    t_now = [0.0]
+
+    limits = ex.RiskLimits(
+        max_entry_spread_bps=25.0,
+        min_entry_top5_depth_usd=1_000.0,
+        two_leg_sequential_mode=True,
+        two_leg_first_leg_timeout_s=10.0,
+    )
+    res = ex.execute_rebalance_cycle(
+        adapter.snapshot(bbo, equity_usd=1_000.0),
+        {"BTC": 0.25, "WIF": -0.25},
+        meta,
+        bbo,
+        adapter,
+        limits=limits,
+        book_depth_usd=depth,
+        pair_groups=[{"BTC": 0.25, "WIF": -0.25}],
+        now_ms=1_700_000_000_000,
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=1_000.0),
+        two_leg_poll_interval_s=5.0,
+        sleep_fn=lambda dt: t_now.__setitem__(0, t_now[0] + dt),
+        monotonic_fn=lambda: t_now[0],
+    )
+    assert res["status"] == "ok"
+    assert [o.coin for o in adapter.alo_orders] == ["WIF"]
+    assert len(adapter.cancelled) == 1
+    assert adapter.cancelled[0]["coin"] == "WIF"
+    assert adapter.positions_sz == {}
+    assert res["two_leg_sequential"]["events"][0]["phase"] == "first_leg_unfilled_cancelled"
+
+
+def test_pr123_two_leg_sequential_partial_fill_scales_second_leg_proportionally() -> None:
+    """When less-liquid ALO leg fills 50%, remaining first-leg order cancels and liquid leg scales to 50%."""
+    meta = {"BTC": _spec("BTC", 4), "WIF": _spec("WIF", 0)}
+    bbo = {"BTC": (99_990.0, 100_010.0, 1_700_000_000_000), "WIF": (1.999, 2.001, 1_700_000_000_000)}
+    depth = {"BTC": (500_000.0, 500_000.0), "WIF": (15_000.0, 15_000.0)}
+    adapter = _StatefulSeqAdapter(fill_ratio_by_coin={"WIF": 0.5, "BTC": 1.0})
+    t_now = [0.0]
+
+    limits = ex.RiskLimits(
+        max_entry_spread_bps=25.0,
+        min_entry_top5_depth_usd=1_000.0,
+        two_leg_sequential_mode=True,
+        two_leg_first_leg_timeout_s=6.0,
+    )
+    res = ex.execute_rebalance_cycle(
+        adapter.snapshot(bbo, equity_usd=1_000.0),
+        {"BTC": 0.20, "WIF": -0.20},
+        meta,
+        bbo,
+        adapter,
+        limits=limits,
+        book_depth_usd=depth,
+        pair_groups=[{"BTC": 0.20, "WIF": -0.20}],
+        now_ms=1_700_000_000_000,
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=1_000.0),
+        two_leg_poll_interval_s=3.0,
+        sleep_fn=lambda dt: t_now.__setitem__(0, t_now[0] + dt),
+        monotonic_fn=lambda: t_now[0],
+    )
+    assert res["status"] == "ok"
+    assert [o.coin for o in adapter.alo_orders] == ["WIF", "BTC"]
+    # WIF planned $200, filled 50% ($100) -> BTC scaled to ~$100 (0.0010 BTC) instead of $200 (0.0020 BTC).
+    btc_ord = adapter.alo_orders[1]
+    assert btc_ord.coin == "BTC"
+    assert 85.0 <= btc_ord.notional_usd <= 115.0
+    assert res["two_leg_sequential"]["events"][0]["phase"] == "second_leg_submitted"
+    assert res["two_leg_sequential"]["events"][0]["fill_ratio"] == pytest.approx(0.5, abs=0.05)
+
+
+def test_pr123_reconcile_verifies_wrapped_ioc_partial_and_zero_fills_with_collar() -> None:
+    """Adapter-wrapped IOC partial fills do NOT falsely claim hedged; slippage collar crosses BBO."""
+    meta = {"BTC": _spec("BTC", 4), "ETH": _spec("ETH", 3)}
+    bbo = {
+        "BTC": (99_995.0, 100_005.0, 1_700_000_000_000),
+        "ETH": (2_999.5, 3_000.5, 1_700_000_000_000),
+    }
+    # Verify _extract_ioc_filled_sz unwraps HyperliquidTestnetSDKAdapter nested response shape.
+    wrapped_partial = {
+        "mode": "testnet_live",
+        "order": {"coin": "ETH", "sz": 0.2},
+        "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"totalSz": "0.08"}}]}}},
+    }
+    sz, has_st = ex._extract_ioc_filled_sz(wrapped_partial)
+    assert has_st is True
+    assert sz == pytest.approx(0.08)
+
+    # ETH chase IOC fills ONLY 40% ($200 of $500) -> imbalance drops from +$500 to +$300 (> $25) ->
+    # must NOT return "chased_ioc"; must fall through to Step 2 reduce-only unwind on BTC!
+    adapter = _StatefulSeqAdapter(ioc_fill_ratio_by_coin={"ETH": 0.4, "BTC": 1.0}, wrap_sdk_response=True)
+    adapter.positions_sz = {"BTC": 0.005}  # +$500 long BTC, 0 ETH
+    limits = ex.RiskLimits(
+        max_entry_spread_bps=10.0,
+        max_entry_oracle_dev_pct=0.25,
+        ioc_chase_slippage_bps=5.0,
+    )
+    res = ex.reconcile_unhedged_leg_imbalance(
+        adapter,
+        meta,
+        {"BTC": 0.05, "ETH": -0.05},
+        fetch_account_fn=lambda: adapter.snapshot(bbo, equity_usd=10_000.0),
+        fetch_bbo_fn=lambda cs: {c: bbo[c] for c in cs if c in bbo},
+        fetch_reference_px_fn=lambda: {"BTC": 100_000.0, "ETH": 3_000.0},
+        limits=limits,
+        leg_chase_timeout_s=0.0,
+        max_unhedged_leg_usd=25.0,
+        initial_bbo=bbo,
+    )
+    assert res["status"] == "unwound_ioc"
+    assert abs(res["imbalance_usd"]) <= 25.0
+    # First IOC was ETH sell chase with 5 bps collar below bid (2999.5 -> <= 2999.5)
+    eth_ioc = next(o for o in adapter.ioc_orders if o.coin == "ETH")
+    assert eth_ioc.side == "sell"
+    assert eth_ioc.limit_px < bbo["ETH"][0]
+    # Second IOC unwound the remaining $300 BTC exposure reduce_only=True
+    btc_ioc = next(o for o in adapter.ioc_orders if o.coin == "BTC")
+    assert btc_ioc.reduce_only is True
+    assert btc_ioc.side == "sell"
+
+
+def test_pr123_reconcile_pair_scoped_cancels_and_initial_bbo_mid_shift() -> None:
+    """Balanced pairs preserve resting ALO orders while imbalanced pair cancels; initial_bbo catches instant shift."""
+    meta = {c: _spec(c, 3) for c in ("ETH", "SOL", "BTC", "AVAX")}
+    bbo_init = {
+        "ETH": (2_999.5, 3_000.5, 1_700_000_000_000),
+        "SOL": (99.98, 100.02, 1_700_000_000_000),
+        "BTC": (99_995.0, 100_005.0, 1_700_000_000_000),
+        "AVAX": (24.99, 25.01, 1_700_000_000_000),
+    }
+    # SOL shifted +10 bps right after submission (before reconcile loop starts polling!).
+    bbo_shifted = {**bbo_init, "SOL": (100.08, 100.12, 1_700_000_001_000)}
+
+    adapter = _StatefulSeqAdapter(ioc_fill_ratio_by_coin={"SOL": 1.0})
+    adapter.positions_sz = {"ETH": 0.1}  # +$300 ETH long, SOL short unfilled; BTC/AVAX balanced (0/0)
+    adapter.open_orders = [
+        {"coin": "SOL", "oid": 101, "side": "A", "sz": "3.0"},
+        {"coin": "BTC", "oid": 201, "side": "B", "sz": "0.003"},
+        {"coin": "AVAX", "oid": 202, "side": "A", "sz": "12.0"},
+    ]
+    t_now = [0.0]
+    res = ex.reconcile_unhedged_leg_imbalance(
+        adapter,
+        meta,
+        {"ETH": 0.30, "SOL": -0.30, "BTC": 0.30, "AVAX": -0.30},
+        fetch_account_fn=lambda: adapter.snapshot(bbo_shifted, equity_usd=1_000.0),
+        fetch_bbo_fn=lambda cs: {c: bbo_shifted[c] for c in cs if c in bbo_shifted},
+        fetch_reference_px_fn=lambda: {"ETH": 3_000.0, "SOL": 100.10, "BTC": 100_000.0, "AVAX": 25.0},
+        limits=ex.RiskLimits(max_entry_spread_bps=15.0, max_entry_oracle_dev_pct=0.25),
+        leg_chase_timeout_s=20.0,
+        leg_chase_mid_shift_bps=4.0,
+        max_unhedged_leg_usd=25.0,
+        poll_interval_s=2.0,
+        initial_bbo=bbo_init,
+        pair_groups=[{"ETH": 0.30, "SOL": -0.30}, {"BTC": 0.30, "AVAX": -0.30}],
+        sleep_fn=lambda dt: t_now.__setitem__(0, t_now[0] + dt),
+        monotonic_fn=lambda: t_now[0],
+    )
+    # Exited on first poll due to initial_bbo mid shift (well before 20s timeout)
+    assert t_now[0] <= 2.5
+    assert res["status"] == "chased_ioc"
+    # Only SOL was cancelled; BTC and AVAX resting orders were preserved!
+    assert [o["coin"] for o in adapter.cancelled] == ["SOL"]
+    assert sorted(o["coin"] for o in adapter.open_orders) == ["AVAX", "BTC"]
+
+
+def test_pr123_watchdog_only_never_opens_entries_and_unwinds_naked_position(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """--watchdog-only is strictly reduce-only: flat exits cleanly, unhedged position unwinds with allow_entry_orders=False."""
+    cli = CliRunner()
+    now_ms = int(time.time() * 1000)
+    meta = {"BTC": _spec("BTC", 4), "ETH": _spec("ETH", 3)}
+    bbo = {"BTC": (50_000.0, 50_010.0, now_ms), "ETH": (3_000.0, 3_001.0, now_ms)}
+    book_tops = {"BTC": (50_000.0, 50_010.0, now_ms), "ETH": (3_000.0, 3_001.0, now_ms)}
+    depth = {"BTC": (200_000.0, 200_000.0), "ETH": (200_000.0, 200_000.0)}
+
+    monkeypatch.setenv("HL_TESTNET_PRIVATE_KEY", "0x" + "1" * 64)
+    monkeypatch.setenv("HL_TESTNET_ACCOUNT_ADDRESS", "0x" + "2" * 40)
+    monkeypatch.setattr(runner, "_load_dotenv", lambda _p: None)
+    monkeypatch.setattr(ex, "fetch_testnet_meta", lambda _c: meta)
+    monkeypatch.setattr(ex, "fetch_testnet_book_tops_and_depth", lambda _c, _cs, open_orders=None: (book_tops, depth))
+    monkeypatch.setattr(ex, "two_sided_bbo", lambda _bt: bbo)
+    monkeypatch.setattr(ex, "fetch_testnet_funding_apr", lambda _c: {"BTC": 5.0, "ETH": 5.0})
+    monkeypatch.setattr(runner.risk, "fetch_testnet_asset_ctxs", lambda _c: {})
+    monkeypatch.setattr(runner.pta, "fetch_all_user_ledger_updates", lambda _c, _a: [])
+
+    # Case 1: Flat account with active targets -> watchdog_flat, ZERO orders placed!
+    flat_acct = ex.AccountSnapshot(
+        equity_usd=1_000.0,
+        free_margin_usd=1_000.0,
+        positions_sz={},
+        open_orders=[],
+        observed_at_ms=now_ms,
+    )
+    adp1 = _StatefulSeqAdapter()
+    monkeypatch.setattr(ex, "fetch_testnet_account", lambda _c, _a: flat_acct)
+    monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_kw: adp1)
+    res1 = cli.invoke(
+        runner.app,
+        [
+            "--targets",
+            "BTC=0.20,ETH=-0.20",
+            "--execute-testnet",
+            "--watchdog-only",
+            "--hwm-state",
+            str(tmp_path / "hwm1.json"),
+            "--onchain-events-json",
+            str(tmp_path / "missing_onchain.json"),
+        ],
+    )
+    assert res1.exit_code == 0, res1.output
+    p1 = json.loads(res1.output)
+    assert p1["status"] == "watchdog_flat"
+    assert adp1.alo_orders == []
+    assert adp1.ioc_orders == []
+
+    # Case 2: Unhedged naked BTC position (+$300 on $1000 NAV = 30% > 2.5%) -> strictly reduce-only unwind!
+    naked_acct = ex.AccountSnapshot(
+        equity_usd=1_000.0,
+        free_margin_usd=800.0,
+        positions_sz={"BTC": 0.006},
+        position_notional_usd={"BTC": 300.0},
+        open_orders=[],
+        observed_at_ms=now_ms,
+    )
+    captured_rec: dict[str, Any] = {}
+    monkeypatch.setattr(ex, "fetch_testnet_account", lambda _c, _a: naked_acct)
+
+    def _capture_rec(*_a: Any, **kw: Any) -> dict[str, Any]:
+        captured_rec.update(kw)
+        return {"status": "unwound_ioc", "imbalance_usd": 0.0, "actions": [{"action": "unwind_ioc"}]}
+
+    with patch.object(ex, "reconcile_unhedged_leg_imbalance", side_effect=_capture_rec):
+        res2 = cli.invoke(
+            runner.app,
+            [
+                "--targets",
+                "BTC=0.20,ETH=-0.20",
+                "--execute-testnet",
+                "--watchdog-only",
+                "--hwm-state",
+                str(tmp_path / "hwm2.json"),
+                "--audit-log",
+                str(tmp_path / "hl_testnet_audit.jsonl"),
+                "--onchain-events-json",
+                str(tmp_path / "missing_onchain.json"),
+            ],
+        )
+    assert res2.exit_code == 0, res2.output
+    assert captured_rec["allow_entry_orders"] is False
+    assert captured_rec["enable_beta_hedge_fallback"] is False
+    assert captured_rec["force_residual_unwind"] is True
+    assert captured_rec["leg_chase_timeout_s"] == 0.0
+    assert callable(captured_rec["fetch_book_depth_fn"])
+    assert captured_rec["initial_bbo"] == bbo
+    assert (tmp_path / "hl_testnet_watchdog.jsonl").is_file()
+
+    # Case 3: Drawdown kill-switch breach in --watchdog-only flattens reduce-only and does NOT cancel fresh flatten orders!
+    hwm3 = tmp_path / "hwm3.json"
+    ex.save_high_water_mark(hwm3, 1_200.0, net_external_flow_usd=0.0, last_equity_usd=1_200.0)
+    adp3 = _StatefulSeqAdapter()
+    monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_kw: adp3)
+    rec_calls_3: list[dict[str, Any]] = []
+    with patch.object(ex, "reconcile_unhedged_leg_imbalance", side_effect=lambda *_a, **kw: rec_calls_3.append(kw) or {}):
+        res3 = cli.invoke(
+            runner.app,
+            [
+                "--targets",
+                "BTC=0.20,ETH=-0.20",
+                "--execute-testnet",
+                "--watchdog-only",
+                "--hwm-state",
+                str(hwm3),
+                "--audit-log",
+                str(tmp_path / "hl_testnet_audit3.jsonl"),
+                "--onchain-events-json",
+                str(tmp_path / "missing_onchain.json"),
+            ],
+        )
+    assert res3.exit_code == 0, res3.output
+    p3 = json.loads(res3.output)
+    assert p3["status"] == "kill_switch_triggered"
+    assert p3["derisk_mode"] == "flatten"
+    assert all(o.reduce_only for o in adp3.alo_orders)
+    assert rec_calls_3 == []
+
+
+def test_pr123_go_live_gate_fails_on_testnet_drawdown_or_orphans_preserving_9_gates(tmp_path: Path) -> None:
+    """Go-Live Gate keeps total_count == 9 while failing Gate #5 on Testnet DD >= 5% or active orphans."""
+    ap_dir = tmp_path / "hl_autopilot"
+    ap_dir.mkdir(parents=True)
+    t0_ms = 1_794_000_000_000
+    pd.DataFrame(
+        [
+            {"tick_ms": t0_ms, "net_equity_usd": 250_000.0, "rebalance_cost_usd": 0.0},
+            {"tick_ms": t0_ms + 15 * 86_400_000, "net_equity_usd": 251_250.0, "rebalance_cost_usd": 12.0},
+        ]
+    ).to_parquet(ap_dir / "ticks.parquet", index=False)
+
+    sp_dir = tmp_path / "hl_spot_perp_paper"
+    sp_dir.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {
+                "tick_ms": t0_ms + (i + 1) * 86_400_000,
+                "observed_at_utc": "2026-11-28 12:00 UTC",
+                "action": "CLOSE",
+                "base_symbol": f"COIN{i}",
+                "spot_pair": "@107",
+                "notional_usd": 10_000.0,
+                "cost_usd": 6.0,
+                "round_trip_cost_usd": 12.0,
+                "hours_held": 36.0,
+                "final_net_pnl_usd": 15.0,
+                "paid_back": True,
+                "reason": "funding_decay",
+            }
+            for i in range(6)
+        ]
+    ).to_parquet(sp_dir / "trades.parquet", index=False)
+
+    base_ov: dict[str, Any] = {
+        "autopilot": {
+            "starting_capital_usd": 250_000.0,
+            "equity_usd": 251_250.0,
+            "cum_mgmt_fees_usd": 50.0,
+            "cum_rebalance_costs_usd": 12.0,
+            "weights": {"hlp_savings_reserve": 0.35, "spot_perp_paper": 0.45},
+        },
+        "spot_perp_paper": {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_600.0,
+            "hlp_reserve_usd": 45_000.0,
+            "hlp_apr_pct": 14.6,
+            "closed_positions_count": 6,
+            "payback_achieved_count": 6,
+            "positions": {},
+        },
+        "attribution": {"equity_usd": 937.56, "real_alo_fill_rate_pct": 92.0, "total_fills": 50, "per_coin": []},
+        "worker_status": {"jobs": [{"name": "spot_perp_paper", "state": "ok"}]},
+        "testnet_audit": [{"mode": "testnet_live", "is_agent_wallet": True}],
+        "circuit_breaker": {"tripped": False, "severity": "ok"},
+    }
+
+    # Testnet DD 6.24% -> Gate #5 fails, total_count stays 9!
+    ov_dd = {**base_ov, "testnet_risk": {"drawdown_from_peak_pct": 6.24, "capital_loss_pct": 6.24, "unmanaged_orphan_positions": 0}}
+    g_dd = pb.build_payback_payload(tmp_path, overview=ov_dd)["go_live_gate"]
+    assert g_dd["total_count"] == 9
+    assert g_dd["ready_for_mainnet"] is False
+    c5_dd = next(c for c in g_dd["criteria"] if c["id"] == "testnet_alo_quality")
+    assert c5_dd["passed"] is False
+    assert "DD 6.2%" in c5_dd["actual_en"]
+
+    # Active unmanaged orphan -> Gate #5 fails!
+    ov_orph = {**base_ov, "testnet_risk": {"drawdown_from_peak_pct": 1.2, "capital_loss_pct": 1.2, "unmanaged_orphan_positions": 2}}
+    g_orph = pb.build_payback_payload(tmp_path, overview=ov_orph)["go_live_gate"]
+    c5_orph = next(c for c in g_orph["criteria"] if c["id"] == "testnet_alo_quality")
+    assert c5_orph["passed"] is False
+    assert "2 orphan(s)" in c5_orph["actual_en"]
+
+    # Clean Testnet risk (<5% DD, 0 orphans) -> all 9 gates pass!
+    ov_ok = {**base_ov, "testnet_risk": {"drawdown_from_peak_pct": 1.2, "capital_loss_pct": 1.2, "unmanaged_orphan_positions": 0}}
+    g_ok = pb.build_payback_payload(tmp_path, overview=ov_ok)["go_live_gate"]
+    assert g_ok["total_count"] == 9
+    assert g_ok["passed_count"] == 9
+    assert g_ok["ready_for_mainnet"] is True

@@ -223,11 +223,47 @@ def build_job_specs() -> list[JobSpec]:
             "20.0",
             "--neutralize-net",
         ]
+        if _env_flag("HL_TESTNET_TWO_LEG_SEQUENTIAL", True):
+            cmd.append("--two-leg-sequential")
+        else:
+            cmd.append("--no-two-leg-sequential")
         cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
         if cap_loss:
             cmd.extend(["--max-capital-loss-pct", cap_loss])
         if tg:
             cmd.append("--telegram")
+        return cmd
+
+    def _testnet_watchdog_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        signal_source = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "stat_arb").strip().lower() or "stat_arb"
+        cmd = [
+            py,
+            str(root / "scripts/analytics/run_hl_testnet_executor.py"),
+            "--state-json",
+            str(data_dir / "paper/hl_metamodel/state.json"),
+            "--signal-source",
+            signal_source,
+            "--stat-arb-state-json",
+            str(data_dir / "paper/hl_stat_arb_paper/state.json"),
+            "--spot-perp-state-json",
+            str(data_dir / "paper/hl_spot_perp_paper/state.json"),
+            "--audit-log",
+            str(data_dir / "paper/hl_testnet_audit.jsonl"),
+            "--hwm-state",
+            str(data_dir / "paper/hl_testnet_hwm.json"),
+            "--mm-audit-log",
+            str(data_dir / "paper/hl_mm_testnet/mm_audit.jsonl"),
+            "--onchain-events-json",
+            str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
+            "--execute-testnet",
+            "--watchdog-only",
+            "--max-child-usd",
+            os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
+            "--neutralize-net",
+        ]
+        cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
+        if cap_loss:
+            cmd.extend(["--max-capital-loss-pct", cap_loss])
         return cmd
 
     def _cross_dex_paper_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
@@ -642,6 +678,21 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_testnet_exec_cmd,
             is_enabled=_testnet_exec_enabled,
             has_required_credentials=_testnet_exec_creds,
+            ledger_lock_name="testnet_executor",
+        ),
+        JobSpec(
+            name="testnet_orphan_watchdog",
+            description="Hyperliquid Testnet Orphan & Delta Watchdog (15m reduce-only, opt-in)",
+            cron_expr="7,22,37,52 * * * *",
+            minutes=(7, 22, 37, 52),
+            hours=None,
+            timeout_s=120,
+            readonly=False,
+            bootstrap_eligible=False,
+            build_command=_testnet_watchdog_cmd,
+            is_enabled=_testnet_exec_enabled,
+            has_required_credentials=_testnet_exec_creds,
+            ledger_lock_name="testnet_executor",
         ),
         JobSpec(
             name="cex_dex_paper",

@@ -1095,6 +1095,7 @@ def _build_go_live_gate(
     rolling_max_deals: int = 20,
     excluded_strategy_ids: set[str] | frozenset[str] | None = None,
     cohort_cutoff_ms: int = 0,
+    testnet_risk: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate objective readiness gates before enabling Mainnet real-capital execution."""
     ap_churn = next((c for c in churn_detectors if c.get("strategy_id") == "autopilot"), None) or {}
@@ -1146,6 +1147,18 @@ def _build_go_live_gate(
     attr = ov.get("attribution") if isinstance(ov.get("attribution"), dict) else {}
     alo_fill = _sf(attr.get("real_alo_fill_rate_pct"), 0.0)
     total_fills = int(_sf(attr.get("total_fills"), 0.0))
+    tn_risk = (
+        testnet_risk
+        if isinstance(testnet_risk, dict)
+        else (ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else {})
+    )
+    tn_dd_pct = _sf(tn_risk.get("drawdown_from_peak_pct"), _sf(tn_risk.get("drawdown_pct"), 0.0)) if tn_risk else 0.0
+    tn_cap_loss_pct = _sf(tn_risk.get("capital_loss_pct"), 0.0) if tn_risk else 0.0
+    tn_unmanaged_orphans = int(_sf(tn_risk.get("unmanaged_orphan_positions"), 0.0)) if tn_risk else 0
+    tn_max_dd_gate = 5.0
+    tn_worst_dd_pct = max(tn_dd_pct, tn_cap_loss_pct)
+    tn_dd_breached = bool(tn_risk) and tn_worst_dd_pct >= tn_max_dd_gate
+    tn_orphans_active = bool(tn_risk) and tn_unmanaged_orphans > 0
 
     ws = ov.get("worker_status") if isinstance(ov.get("worker_status"), dict) else {}
     jobs = [j for j in (ws.get("jobs") or []) if isinstance(j, dict)]
@@ -1155,7 +1168,7 @@ def _build_go_live_gate(
     c2_pass = tot_closed >= 5 and hit_rate_pct >= 60.0
     c3_pass = ap_eq >= ap_start and ap_dd_pct < 3.0
     c4_pass = f2c_val is not None and f2c_val <= 0.50 and ap_pace > 0.0
-    c5_pass = alo_fill >= 85.0 and total_fills >= 20
+    c5_pass = alo_fill >= 85.0 and total_fills >= 20 and not tn_dd_breached and not tn_orphans_active
     c6_pass = len(jobs) >= 1 and failed_jobs == 0
 
     criteria = [
@@ -1232,14 +1245,34 @@ def _build_go_live_gate(
         },
         {
             "id": "testnet_alo_quality",
-            "label_en": "Testnet ALO Fill Quality",
-            "label_ru": "Качество ALO на Testnet",
-            "target_en": ">= 85% (>= 20 fills)",
-            "target_ru": ">= 85% (>= 20 сделок)",
-            "actual_en": f"{alo_fill:.1f}% ({total_fills} fills)",
-            "actual_ru": f"{alo_fill:.1f}% ({total_fills} филл.)",
+            "label_en": "Testnet ALO Fill Quality & Risk Hygiene",
+            "label_ru": "Качество ALO и гигиена риска Testnet",
+            "target_en": ">= 85% (>= 20 fills), DD < 5%, 0 orphans",
+            "target_ru": ">= 85% (>= 20 сделок), DD < 5%, 0 сирот",
+            "actual_en": (
+                f"{alo_fill:.1f}% ({total_fills} fills)"
+                + (f" · DD {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
+                + (f" · {tn_unmanaged_orphans} orphan(s)" if tn_orphans_active else "")
+            ),
+            "actual_ru": (
+                f"{alo_fill:.1f}% ({total_fills} филл.)"
+                + (f" · DD {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
+                + (f" · {tn_unmanaged_orphans} сирот" if tn_orphans_active else "")
+            ),
+            "testnet_drawdown_pct": round(tn_dd_pct, 2),
+            "testnet_capital_loss_pct": round(tn_cap_loss_pct, 2),
+            "testnet_unmanaged_orphans": tn_unmanaged_orphans,
             "passed": c5_pass,
-            "progress_pct": round(min(100.0, max(0.0, alo_fill / 85.0 * 100.0)) if total_fills > 0 else 0.0, 1),
+            "progress_pct": round(
+                (
+                    min(75.0, max(0.0, alo_fill / 85.0 * 75.0))
+                    if (tn_dd_breached or tn_orphans_active)
+                    else min(100.0, max(0.0, alo_fill / 85.0 * 100.0))
+                )
+                if total_fills > 0
+                else 0.0,
+                1,
+            ),
         },
         {
             "id": "worker_reliability",
@@ -3041,6 +3074,7 @@ def build_payback_payload(
         ov,
         rolling_paper_deals=paper_closed_rows,
         excluded_strategy_ids=excluded_for_hit_rate,
+        testnet_risk=tn_risk,
     )
 
     effective_exp_ids = set(EXPERIMENTAL_STRATEGY_IDS)
