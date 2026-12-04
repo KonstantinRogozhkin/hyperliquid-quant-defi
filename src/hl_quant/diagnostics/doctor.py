@@ -706,6 +706,9 @@ def evaluate_system_invariants(
     data_root: Path,
     *,
     window: str = "24h",
+    build_sha: str | None = None,
+    built_at: str | None = None,
+    epoch_id: str | None = None,
     overview: dict[str, Any] | None = None,
     analytics: dict[str, Any] | None = None,
     trades_payload: dict[str, Any] | None = None,
@@ -730,7 +733,7 @@ def evaluate_system_invariants(
     eff_now_ms = int(now_ms if now_ms and now_ms > 0 else datetime.now(tz=timezone.utc).timestamp() * 1000.0)
     cutoff_24h_ms = eff_now_ms - 86_400_000
     ov = overview or {}
-    deploy_epoch = resolve_deploy_epoch(data_root)
+    deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
     norm_window, cutoff_ms = resolve_window_cutoff_ms(window, now_ms=eff_now_ms, deploy_epoch=deploy_epoch)
     tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=ov)
 
@@ -977,10 +980,13 @@ def evaluate_system_invariants(
     # ------------------------------------------------------------------ INV-05
     # Expiry positions (Boros): min_payback_h <= 0.6 * ttm_h
     boros_ttm_breaches: list[dict[str, Any]] = []
+    boros_legacy_breaches_excluded = 0
     boros_st = ov.get("boros_paper") if isinstance(ov.get("boros_paper"), dict) else (_read_json(data_root / "hl_boros_paper" / "state.json") or {})
     for mid, pos in ((boros_st.get("positions") or {}).items() if isinstance(boros_st.get("positions"), dict) else ()):
         if not isinstance(pos, dict):
             continue
+        pos_opened_ms = int(_f(pos.get("opened_ms"), 0))
+        is_pre_deploy_open = norm_window == "since_deploy" and cutoff_ms > 0 and pos_opened_ms > 0 and pos_opened_ms < cutoff_ms
         ttm_h = _opt_f(pos.get("hours_to_maturity"))
         if ttm_h is None and _opt_f(pos.get("days_to_maturity")) is not None:
             ttm_h = _f(pos.get("days_to_maturity")) * 24.0
@@ -988,6 +994,9 @@ def evaluate_system_invariants(
         if pb_h is None and _opt_f(pos.get("breakeven_days")) is not None:
             pb_h = _f(pos.get("breakeven_days")) * 24.0
         if ttm_h is not None and ttm_h > 0.0 and pb_h is not None and pb_h > 0.6 * ttm_h:
+            if is_pre_deploy_open:
+                boros_legacy_breaches_excluded += 1
+                continue
             boros_ttm_breaches.append(
                 {
                     "symbol": str(pos.get("symbol") or mid),
@@ -1034,12 +1043,14 @@ def evaluate_system_invariants(
             ),
             metric_value=worst_b["ratio"] if worst_b else 0.0,
             threshold=0.6,
-            evidence={"breaches": boros_ttm_breaches[:8]},
+            evidence={"breaches": boros_ttm_breaches[:8], "legacy_open_breaches_excluded": boros_legacy_breaches_excluded},
         )
     )
 
     # ------------------------------------------------------------------ INV-06
     # When closed >= 5: premature_exit_rate < 40% and costs / gross_carry < 0.8
+    # When a bounded window (e.g. since_deploy / 24h / 7d) is requested, strictly evaluate window-scoped trades
+    # so pre-deploy legacy churn cannot taint post-deploy cohorts.
     inv06_offenders: list[dict[str, Any]] = []
     lb_by_sid: dict[str, dict[str, Any]] = {}
     if isinstance(analytics, dict):
@@ -1048,13 +1059,17 @@ def evaluate_system_invariants(
                 cs = canonical_strategy_id(r.get("strategy_id") or r.get("id"))
                 if cs:
                     lb_by_sid[cs] = r
+    inv06_use_window_only = norm_window == "since_deploy" and cutoff_ms > 0
     for sid, rows_itd in closed_by_strat_itd.items():
-        rows = closed_by_strat.get(sid) if len(closed_by_strat.get(sid) or []) >= 5 else rows_itd
+        if inv06_use_window_only:
+            rows = closed_by_strat.get(sid) or []
+        else:
+            rows = closed_by_strat.get(sid) if len(closed_by_strat.get(sid) or []) >= 5 else rows_itd
         if len(rows) < 5:
             continue
         prem_cnt = sum(1 for r in rows if (r.get("exit_diagnostics") or {}).get("premature_exit_flag") is True)
         prem_rate = round((prem_cnt / len(rows)) * 100.0, 1)
-        bridge = (lb_by_sid.get(sid) or {}).get("pnl_bridge")
+        bridge = (lb_by_sid.get(sid) or {}).get("pnl_bridge") if not inv06_use_window_only else None
         if isinstance(bridge, dict) and "cost_to_gross_alpha_ratio" in bridge:
             cost_ratio = _opt_f(bridge.get("cost_to_gross_alpha_ratio"))
             costs_abs = abs(_f(bridge.get("total_execution_costs_usd")))
@@ -1071,6 +1086,7 @@ def evaluate_system_invariants(
                     "closed_count": len(rows),
                     "premature_exit_rate_pct": prem_rate,
                     "cost_to_gross_alpha_ratio": cost_ratio,
+                    "window": norm_window,
                 }
             )
     inv06_fail = bool(inv06_offenders)
@@ -1103,6 +1119,10 @@ def evaluate_system_invariants(
     ma_phase_bad: list[dict[str, Any]] = []
     seen_ma_open: set[str] = set()
     for t in [*closed_by_strat.get("micro_alpha_paper", []), *[x for x in open_trades if canonical_strategy_id(x.get("strategy_id") or x.get("strategy")) == "micro_alpha_paper"]]:
+        if str(t.get("status") or "") == "open" and norm_window == "since_deploy" and cutoff_ms > 0:
+            t_op_ms = int(_f(t.get("opened_at_ms"), 0))
+            if t_op_ms > 0 and t_op_ms < cutoff_ms:
+                continue
         lag = _opt_f((t.get("event_timing") or {}).get("opened_lag_sec"))
         if lag is None:
             continue
@@ -1114,6 +1134,10 @@ def evaluate_system_invariants(
     for sp_k, sp_pos in ((ma_st_inv7.get("settlement_positions") or {}).items() if isinstance(ma_st_inv7.get("settlement_positions"), dict) else ()):
         if not isinstance(sp_pos, dict):
             continue
+        if norm_window == "since_deploy" and cutoff_ms > 0:
+            sp_op_ms = int(_f(sp_pos.get("opened_ms"), 0))
+            if sp_op_ms > 0 and sp_op_ms < cutoff_ms:
+                continue
         c_lbl = str(sp_pos.get("coin") or sp_k)
         if c_lbl in seen_ma_open:
             continue

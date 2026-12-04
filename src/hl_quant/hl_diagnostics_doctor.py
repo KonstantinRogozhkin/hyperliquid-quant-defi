@@ -591,9 +591,15 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     universe_audit: list[dict[str, Any]] = []
     book_half_spreads: list[float] = []
     book_full_spreads: list[float] = []
+    hypercore_half_spreads: list[float] = []
+    hypercore_full_spreads: list[float] = []
+    hip3_half_spreads: list[float] = []
+    hip3_full_spreads: list[float] = []
     lifetimes_sec: list[float] = []
     calib_windows_sec: list[float] = []
     maker_fees: list[float] = []
+    hypercore_maker_fees: list[float] = []
+    hip3_maker_fees: list[float] = []
 
     for coin_k, csum in summaries.items():
         if not isinstance(csum, dict):
@@ -621,8 +627,18 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             hs = _opt_f(csum.get("avg_half_spread_bps"))
             if hs is None:
                 hs = _opt_f(cal_c.get("avg_half_spread_bps"))
+        is_hip3_coin = (":" in c_name) or bool(csum.get("hip3_growth_mode") or cal_c.get("hip3_growth_mode"))
         if hs is not None:
             book_half_spreads.append(hs)
+            if is_hip3_coin:
+                hip3_half_spreads.append(hs)
+            else:
+                hypercore_half_spreads.append(hs)
+        if med_bk_sp is not None and med_bk_sp >= 0.0:
+            if is_hip3_coin:
+                hip3_full_spreads.append(med_bk_sp)
+            else:
+                hypercore_full_spreads.append(med_bk_sp)
         lt_ms = _opt_f(csum.get("quote_lifetime_p50_ms"))
         if lt_ms is not None and lt_ms > 0:
             lifetimes_sec.append(lt_ms / 1000.0)
@@ -663,6 +679,10 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         mf = _opt_f(csum.get("maker_fee_bps") or cal_c.get("maker_fee_bps"))
         if mf is not None:
             maker_fees.append(mf)
+            if is_hip3_coin:
+                hip3_maker_fees.append(mf)
+            else:
+                hypercore_maker_fees.append(mf)
 
         uptime = _opt_f(csum.get("active_quoting_uptime_pct"))
         if uptime is None:
@@ -681,27 +701,40 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
 
     total_coins = len(active_coins) + len(paused_coins)
     active_ratio = round(len(active_coins) / total_coins, 4) if total_coins > 0 else 1.0
-    med_half_spread = round(sorted(book_half_spreads)[len(book_half_spreads) // 2], 2) if book_half_spreads else None
-    med_full_spread = (
-        round(sorted(book_full_spreads)[len(book_full_spreads) // 2], 2)
-        if book_full_spreads
-        else (round(med_half_spread * 2.0, 2) if med_half_spread is not None else None)
+    hc_med_hs = round(sorted(hypercore_half_spreads)[len(hypercore_half_spreads) // 2], 2) if hypercore_half_spreads else None
+    hc_med_full = (
+        round(sorted(hypercore_full_spreads)[len(hypercore_full_spreads) // 2], 2)
+        if hypercore_full_spreads
+        else (round(hc_med_hs * 2.0, 2) if hc_med_hs is not None else None)
     )
-    eff_maker_fee = round(sum(maker_fees) / len(maker_fees), 2) if maker_fees else 1.5
-    min_profitable_hs = round(eff_maker_fee + 0.5, 2)
+    hip3_med_hs = round(sorted(hip3_half_spreads)[len(hip3_half_spreads) // 2], 2) if hip3_half_spreads else None
+    hip3_med_full = (
+        round(sorted(hip3_full_spreads)[len(hip3_full_spreads) // 2], 2)
+        if hip3_full_spreads
+        else (round(hip3_med_hs * 2.0, 2) if hip3_med_hs is not None else None)
+    )
+    # Never contaminate standard HyperCore maker_fee_bps (1.5 bps) with HIP-3 Growth (0.30 bps) coins.
+    hc_maker_fee = round(sum(hypercore_maker_fees) / len(hypercore_maker_fees), 2) if hypercore_maker_fees else 1.5
+    hip3_maker_fee = round(sum(hip3_maker_fees) / len(hip3_maker_fees), 2) if hip3_maker_fees else 0.30
+    min_profitable_hs = round(hc_maker_fee + 0.5, 2)
+    hip3_min_profitable_hs = round(hip3_maker_fee + 0.5, 2)
 
     venue_fee_viability = {
         "hypercore": {
-            "maker_fee_bps": eff_maker_fee,
-            "median_book_spread_bps": med_full_spread,
-            "median_book_half_spread_bps": med_half_spread,
+            "maker_fee_bps": hc_maker_fee,
+            "median_book_spread_bps": hc_med_full,
+            "median_book_half_spread_bps": hc_med_hs,
             "min_profitable_half_spread_bps": min_profitable_hs,
-            "viable": bool(med_half_spread is None or med_half_spread > eff_maker_fee),
+            "active_coins_count": len(hypercore_maker_fees),
+            "viable": bool(hc_med_hs is None or hc_med_hs > hc_maker_fee),
         },
         "hip3_growth": {
-            "maker_fee_bps": 0.30,
-            "min_profitable_half_spread_bps": 0.80,
-            "viable": True,
+            "maker_fee_bps": hip3_maker_fee,
+            "median_book_spread_bps": hip3_med_full,
+            "median_book_half_spread_bps": hip3_med_hs,
+            "min_profitable_half_spread_bps": hip3_min_profitable_hs,
+            "active_coins_count": len(hip3_maker_fees),
+            "viable": bool(hip3_med_hs is None or hip3_med_hs > hip3_maker_fee),
         },
     }
 
@@ -766,23 +799,98 @@ def build_live_reconciliation_bridge_payload(
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/live/reconciliation-bridge`` additive Paper-vs-Live waterfall."""
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
-    norm_window, _ = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
+    norm_window, cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
 
     attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
     tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
     mm_state = _read_json(data_root / "hl_metamodel" / "state.json") or {}
+    sa_state = _read_json(data_root / "hl_stat_arb_paper" / "state.json") or {}
 
     pc = attr.get("paper_comparison") if isinstance(attr.get("paper_comparison"), dict) else {}
-    paper_ret_bps = _opt_f(pc.get("paper_return_pct"))
-    live_ret_bps = _opt_f(pc.get("testnet_return_pct"))
+    win_slices = attr.get("windowed_attribution") if isinstance(attr.get("windowed_attribution"), dict) else {}
+    win_slice = win_slices.get(norm_window) if (norm_window != "itd" and isinstance(win_slices.get(norm_window), dict)) else None
+    window_applied = (norm_window == "itd") or (win_slice is not None)
+    eff_window = norm_window if window_applied else "itd"
+
+    if win_slice is not None:
+        paper_ret_bps = _opt_f(win_slice.get("paper_return_pct"))
+        if paper_ret_bps is None:
+            paper_ret_bps = _opt_f(pc.get("paper_return_pct"))
+        live_ret_bps = _opt_f(win_slice.get("testnet_return_pct"))
+        per_coin = [c for c in (win_slice.get("per_coin") or []) if isinstance(c, dict)]
+    else:
+        paper_ret_bps = _opt_f(pc.get("paper_return_pct"))
+        live_ret_bps = _opt_f(pc.get("testnet_return_pct"))
+        per_coin = [c for c in (attr.get("per_coin") or []) if isinstance(c, dict)]
+
     paper_bps = round(paper_ret_bps * 100.0, 2) if paper_ret_bps is not None else 0.0
     live_bps = round(live_ret_bps * 100.0, 2) if live_ret_bps is not None else 0.0
     total_diff_bps = round(live_bps - paper_bps, 2)
 
     eq = max(_f(attr.get("equity_usd"), _f(tn_risk.get("equity_usd"))), 1.0)
-    per_coin = [c for c in (attr.get("per_coin") or []) if isinstance(c, dict)]
-    paper_pos = mm_state.get("positions") if isinstance(mm_state.get("positions"), dict) else {}
-    paper_coins = {str(k).upper() for k in paper_pos.keys()}
+
+    def _stat_arb_coins(st_doc: dict[str, Any]) -> set[str]:
+        coins_out: set[str] = set()
+        pos_d = st_doc.get("positions") if isinstance(st_doc.get("positions"), dict) else {}
+        for pkey, pval in pos_d.items():
+            if isinstance(pval, dict):
+                ca = str(pval.get("coin_a") or "").strip().upper()
+                cb = str(pval.get("coin_b") or "").strip().upper()
+                if ca:
+                    coins_out.add(ca)
+                if cb:
+                    coins_out.add(cb)
+            if "/" in str(pkey):
+                for part in str(pkey).split("/", 1):
+                    if part.strip():
+                        coins_out.add(part.strip().upper())
+        # Include recent closed Stat-Arb legs within the bridge window so closed pairs aren't flagged as mismatch
+        sa_tr_path = data_root / "hl_stat_arb_paper" / "trades.parquet"
+        if sa_tr_path.is_file():
+            try:
+                import pandas as pd
+
+                sa_df = pd.read_parquet(sa_tr_path)
+                if not sa_df.empty:
+                    ts_c = "ts_ms" if "ts_ms" in sa_df.columns else ("tick_ms" if "tick_ms" in sa_df.columns else None)
+                    if cutoff_ms > 0 and ts_c:
+                        sa_df = sa_df[sa_df[ts_c].astype(float) >= float(cutoff_ms)]
+                    for col_c in ("coin_a", "coin_b"):
+                        if col_c in sa_df.columns:
+                            for v_c in sa_df[col_c].dropna().tolist():
+                                s_c = str(v_c).strip().upper()
+                                if s_c:
+                                    coins_out.add(s_c)
+                    if "pair" in sa_df.columns:
+                        for v_p in sa_df["pair"].dropna().tolist():
+                            if "/" in str(v_p):
+                                for part in str(v_p).split("/", 1):
+                                    if part.strip():
+                                        coins_out.add(part.strip().upper())
+            except Exception:
+                pass
+        return coins_out
+
+    mm_pos = mm_state.get("positions") if isinstance(mm_state.get("positions"), dict) else {}
+    mm_coins = {str(k).upper() for k in mm_pos.keys()}
+    raw_paper_src = str(pc.get("paper_source") or attr.get("paper_source") or "").strip().lower()
+    if "stat_arb" in raw_paper_src:
+        paper_coins = _stat_arb_coins(sa_state)
+        paper_source_used = "stat_arb_paper"
+    elif "metamodel" in raw_paper_src:
+        paper_coins = mm_coins
+        paper_source_used = "metamodel"
+    else:
+        sa_coins = _stat_arb_coins(sa_state)
+        if mm_coins and not (sa_state.get("positions")):
+            paper_coins = mm_coins
+            paper_source_used = "metamodel"
+        elif sa_coins:
+            paper_coins = sa_coins
+            paper_source_used = "stat_arb_paper"
+        else:
+            paper_coins = mm_coins
+            paper_source_used = "metamodel"
 
     orphans = tn_risk.get("orphan_positions") if isinstance(tn_risk.get("orphan_positions"), dict) else {}
     orphan_coins = {str(k).upper() for k in orphans.keys()}
@@ -820,15 +928,21 @@ def build_live_reconciliation_bridge_payload(
     orphan_bps = round((orphan_pnl / eq) * 1e4, 2)
 
     te = attr.get("tracking_error_components_bps") if isinstance(attr.get("tracking_error_components_bps"), dict) else {}
-    adverse_bps = _opt_f(te.get("price_slippage"))
-    if adverse_bps is None:
-        dmk = _opt_f(attr.get("vw_deconfounded_markout_bps") or attr.get("vw_markout_bps"))
-        adverse_bps = round(min(0.0, dmk), 2) if dmk is not None else 0.0
+    if win_slice is not None:
+        dmk_w = _opt_f(win_slice.get("vw_deconfounded_markout_bps") or win_slice.get("vw_markout_bps"))
+        adverse_bps = round(min(0.0, dmk_w), 2) if dmk_w is not None else 0.0
+        fee_diff_bps = round((_f(win_slice.get("fees_usd")) / eq) * 1e4, 2)
+        funding_diff_bps = round((_f(win_slice.get("funding_pnl_usd")) / eq) * 1e4, 2)
     else:
-        adverse_bps = round(adverse_bps, 2)
+        adverse_bps = _opt_f(te.get("price_slippage"))
+        if adverse_bps is None:
+            dmk = _opt_f(attr.get("vw_deconfounded_markout_bps") or attr.get("vw_markout_bps"))
+            adverse_bps = round(min(0.0, dmk), 2) if dmk is not None else 0.0
+        else:
+            adverse_bps = round(adverse_bps, 2)
 
-    fee_diff_bps = round(_f(te.get("fees")), 2)
-    funding_diff_bps = round(_f(te.get("funding")), 2)
+        fee_diff_bps = round(_f(te.get("fees")), 2)
+        funding_diff_bps = round(_f(te.get("funding")), 2)
 
     # Universe mismatch: live coins not in paper positions (excluding orphans already counted)
     mismatch_pnl = 0.0
@@ -865,11 +979,12 @@ def build_live_reconciliation_bridge_payload(
     offenders.sort(key=lambda r: r["impact_bps"])
 
     return {
-        "window": "itd",
+        "window": eff_window,
         "requested_window": norm_window,
-        "effective_window": "itd",
-        "window_applied": norm_window == "itd",
-        "window_note": None if norm_window == "itd" else "Cumulative ITD attribution returned; period-bounded bridge requires windowed snapshots.",
+        "effective_window": eff_window,
+        "window_applied": window_applied,
+        "window_note": None if window_applied else "Cumulative ITD attribution returned; period-bounded bridge requires windowed snapshots.",
+        "paper_source": paper_source_used,
         "deploy_epoch": deploy_epoch,
         "strategy_id": "testnet_alo",
         "mode": "testnet",
@@ -1221,6 +1336,9 @@ def build_doctor_diagnostics_payload(
     invariants, invariants_summary, active_anomalies = evaluate_system_invariants(
         data_root,
         window=norm_window,
+        build_sha=build_sha,
+        built_at=built_at,
+        epoch_id=epoch_id,
         overview=overview,
         analytics=analytics,
         trades_payload={"trades": tr_list} if trades_payload is not None else None,
