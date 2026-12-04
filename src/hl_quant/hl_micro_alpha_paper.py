@@ -717,7 +717,7 @@ def run_micro_alpha_paper_tick(
         }
 
     snap_obs_ms, clusters, funding_micro = _load_snapshot(snapshot, snapshot_path, state_dir)
-    has_live_micro_rows = False
+    live_micro_coins: set[str] = set()
     if isinstance(live_funding_micro_rows, list) and live_funding_micro_rows:
         merged_micro: dict[str, dict[str, Any]] = {}
         for f_row in funding_micro:
@@ -730,9 +730,10 @@ def run_micro_alpha_paper_tick(
                 c_u = str(lr.get("coin") or "").strip().upper()
                 if c_u:
                     merged_micro[c_u] = dict(lr)
-                    has_live_micro_rows = True
-        if has_live_micro_rows:
+                    live_micro_coins.add(c_u)
+        if live_micro_coins:
             funding_micro = list(merged_micro.values())
+    has_live_micro_rows = bool(live_micro_coins)
     live_oi_map: dict[str, float] = {}
     if isinstance(live_oi_usd, dict):
         for k, v in live_oi_usd.items():
@@ -1131,11 +1132,11 @@ def run_micro_alpha_paper_tick(
         or (snap_obs_ms > 0 and snap_age_ms <= cfg.max_funding_age_minutes * 60_000.0)
         or has_live_funding
     )
-    study_obs_fresh = (
+    snapshot_obs_fresh = (
         cfg.max_snapshot_age_hours <= 0.0
         or (snap_obs_ms > 0 and snap_age_ms <= cfg.max_snapshot_age_hours * 3_600_000.0)
-        or has_live_micro_rows
     )
+    study_obs_fresh = snapshot_obs_fresh or has_live_micro_rows
     if cfg.enforce_settlement_entry_window:
         can_open_settlement = (
             study_obs_fresh
@@ -1186,6 +1187,17 @@ def run_micro_alpha_paper_tick(
                         reason="blocked_coin",
                         detail="coin in settlement_blocked_coins",
                     )
+                continue
+            if not snapshot_obs_fresh and coin not in live_micro_coins:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(_f(r.get("funding_hourly_bps")) * 87.6),
+                    reason="stale_snapshot",
+                    detail="snapshot expired and coin not refreshed by live scan",
+                )
                 continue
             eff_mark_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
             eff_oi_usd = live_oi_map.get(coin, _f(r.get("open_interest_usd")))

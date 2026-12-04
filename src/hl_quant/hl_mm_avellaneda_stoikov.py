@@ -25,6 +25,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Iterable, Sequence
+from zoneinfo import ZoneInfo
 
 import httpx
 import numpy as np
@@ -5617,13 +5618,27 @@ def _flush_mm_paper_state_atomic(
         save_tkan_models_atomic(out_dir / "tkan_models.json", models_to_save, warmup_pairs_by_coin=warmup_map)
 
 
+try:
+    _US_EASTERN_TZ: ZoneInfo | None = ZoneInfo("America/New_York")
+except Exception:
+    _US_EASTERN_TZ = None
+
+_ADVERSE_RECOVERY_PROBE_FILLS = 2
+
+
 def _is_us_equity_open_window(ts_ms: int) -> bool:
-    """Return True during the weekday US equity open adverse-selection window (13:30..14:30 UTC)."""
-    dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
-    if dt.weekday() >= 5:
+    """Return True during the weekday US equity cash-open adverse-selection window (09:30..10:30 America/New_York)."""
+    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    if _US_EASTERN_TZ is not None:
+        dt_ny = dt_utc.astimezone(_US_EASTERN_TZ)
+        if dt_ny.weekday() >= 5:
+            return False
+        mod_min = dt_ny.hour * 60 + dt_ny.minute
+        return 570 <= mod_min < 630
+    if dt_utc.weekday() >= 5:
         return False
-    mod_min = dt.hour * 60 + dt.minute
-    return 810 <= mod_min < 870
+    mod_min = dt_utc.hour * 60 + dt_utc.minute
+    return 810 <= mod_min < 930
 
 
 def _resolve_adverse_markout_pause_state(
@@ -5634,24 +5649,29 @@ def _resolve_adverse_markout_pause_state(
     prev_mk: float,
     tkan_alpha_ic: float,
     coin_params: ASParams,
-) -> tuple[bool, int | None, float, float, float]:
+) -> tuple[bool, int | None, float, float, float, int | None]:
     """Evaluate adverse-markout pause with optional cooldown auto-recovery and profitable high-IC exemption.
 
-    Returns ``(should_pause, next_pause_since_ms, eff_ewma_mk, recovery_tox_mult, recovery_size_scale)``.
+    Returns ``(should_pause, next_pause_since_ms, eff_ewma_mk, recovery_tox_mult, recovery_size_scale, next_recovery_until_fills)``.
     When ``paper_adverse_pause_cooldown_min <= 0`` (default), preserves legacy sticky pause behavior.
     """
     thresh = float(coin_params.paper_adverse_pause_bps)
-    if thresh >= 0.0 or prev_fills < 6 or prev_mk > thresh:
-        return False, None, prev_mk, 1.0, 1.0
-
     cooldown_min = float(coin_params.paper_adverse_pause_cooldown_min)
+    raw_recovery_until = int(prev_s.get("adverse_recovery_until_fills") or 0)
+    if thresh >= 0.0 or prev_fills < 6:
+        return False, None, prev_mk, 1.0, 1.0, None
+    if prev_mk > thresh:
+        if cooldown_min > 0.0 and raw_recovery_until > 0 and prev_fills < raw_recovery_until:
+            return False, None, prev_mk, 1.35, 0.50, raw_recovery_until
+        return False, None, prev_mk, 1.0, 1.0, None
+
     raw_since = int(prev_s.get("adverse_pause_since_ms") or 0)
     if cooldown_min <= 0.0:
-        return True, (raw_since if raw_since > 0 else ts_ms), prev_mk, 1.0, 1.0
+        return True, (raw_since if raw_since > 0 else ts_ms), prev_mk, 1.0, 1.0, None
 
     # Proven net-profitable symbol with strong positive T-KAN alpha IC: widen defensively instead of hard-pausing.
     if float(prev_s.get("net_pnl_usd") or 0.0) > 0.0 and tkan_alpha_ic >= 0.10:
-        return False, None, prev_mk, 1.35, 0.75
+        return False, None, prev_mk, 1.35, 0.75, None
 
     pause_since_ms = raw_since
     if pause_since_ms <= 0:
@@ -5662,10 +5682,11 @@ def _resolve_adverse_markout_pause_state(
             pause_since_ms = ts_ms
     elapsed_min = max(0.0, (ts_ms - pause_since_ms) / 60_000.0)
     if elapsed_min >= cooldown_min:
-        # Decay stale EWMA markout 50% toward 0 (strictly above pause threshold) and probe at reduced size + wider spread.
+        # Decay stale EWMA markout 50% toward 0 (strictly above pause threshold) and hold reduced-size probe
+        # across subsequent ticks until fresh fills evaluate whether normal quoting can safely resume.
         decayed_mk = min(0.0, max(0.5 * prev_mk, thresh + 0.5))
-        return False, None, decayed_mk, 1.35, 0.50
-    return True, pause_since_ms, prev_mk, 1.0, 1.0
+        return False, None, decayed_mk, 1.35, 0.50, prev_fills + _ADVERSE_RECOVERY_PROBE_FILLS
+    return True, pause_since_ms, prev_mk, 1.0, 1.0, None
 
 
 def run_mm_paper_queue_tick(
@@ -5955,6 +5976,7 @@ def run_mm_paper_queue_tick(
                 eff_prev_ewma_mk,
                 adv_tox_mult,
                 adv_size_scale,
+                next_adv_recovery_until,
             ) = _resolve_adverse_markout_pause_state(
                 prev_s=prev_s,
                 ts_ms=ts_ms,
@@ -6295,6 +6317,15 @@ def run_mm_paper_queue_tick(
                 "paused": bool(pause_reason is not None),
                 "halt_reason": pause_reason,
                 "adverse_pause_since_ms": next_adv_pause_since_ms if (pause_reason or "").startswith("adverse_markout_pause") else None,
+                "adverse_recovery_until_fills": (
+                    next_adv_recovery_until
+                    if (
+                        next_adv_recovery_until is not None
+                        and not (pause_reason or "").startswith("adverse_markout_pause")
+                        and new_fills < next_adv_recovery_until
+                    )
+                    else None
+                ),
                 "ticks_total": ticks_total_c,
                 "ticks_active": ticks_active_c,
                 "active_quoting_uptime_pct": uptime_pct_c,
@@ -6698,6 +6729,7 @@ async def run_mm_paper_ws_loop(
             eff_prev_ewma_mk_ws,
             adv_tox_mult_ws,
             adv_size_scale_ws,
+            next_adv_recovery_until_ws,
         ) = _resolve_adverse_markout_pause_state(
             prev_s=prev_s,
             ts_ms=obs_ms,
@@ -7072,6 +7104,15 @@ async def run_mm_paper_ws_loop(
             "paused": bool(pause_reason is not None),
             "halt_reason": pause_reason,
             "adverse_pause_since_ms": next_adv_pause_since_ws if (pause_reason or "").startswith("adverse_markout_pause") else None,
+            "adverse_recovery_until_fills": (
+                next_adv_recovery_until_ws
+                if (
+                    next_adv_recovery_until_ws is not None
+                    and not (pause_reason or "").startswith("adverse_markout_pause")
+                    and new_fills < next_adv_recovery_until_ws
+                )
+                else None
+            ),
             "calibration_age_min": cal_age_min,
             "calibration_stale": cal_stale,
             "last_mid_px": round(mid, 6),

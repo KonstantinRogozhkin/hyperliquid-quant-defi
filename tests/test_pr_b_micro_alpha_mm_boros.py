@@ -28,7 +28,19 @@ def test_micro_alpha_live_micro_rows_and_tier2_oi_sizing(tmp_path: Path) -> None
     stale_snap = {
         "observed_at_ms": ts_ms - 8 * 3_600_000,  # stale 8h snapshot (> max_snapshot_age_hours=6h)
         "clusters": [],
-        "funding_micro": [],
+        "funding_micro": [
+            {
+                "coin": "STALEONLY",
+                "mark_px": 3.0,
+                "open_interest_usd": 25_000_000.0,
+                "funding_hourly_bps": 5.0,
+                "funding_apr_pct": 438.0,
+                "settlements_measured": 12,
+                "net_capture_1m_bps": 18.0,
+                "net_capture_5m_bps": 18.0,
+                "receiver_side": "short",
+            }
+        ],
     }
     live_rows = [
         {
@@ -88,18 +100,25 @@ def test_micro_alpha_live_micro_rows_and_tier2_oi_sizing(tmp_path: Path) -> None
         cfg=cfg,
         now_ms=ts_ms,
         snapshot=stale_snap,
-        live_marks={"BTC": 60_000.0, "WLFI": 0.20, "WIDESP": 1.0, "LOWSNR": 2.0},
-        live_funding_hourly_bps={"BTC": 0.1, "WLFI": 4.9, "WIDESP": 5.0, "LOWSNR": 4.0},
-        live_betas={"WLFI": 1.0, "WIDESP": 1.0, "LOWSNR": 1.0},
-        live_residual_vol_18m_bps={"WLFI": 35.0, "WIDESP": 35.0, "LOWSNR": 55.0},
+        live_marks={"BTC": 60_000.0, "WLFI": 0.20, "WIDESP": 1.0, "LOWSNR": 2.0, "STALEONLY": 3.0},
+        live_funding_hourly_bps={"BTC": 0.1, "WLFI": 4.9, "WIDESP": 5.0, "LOWSNR": 4.0, "STALEONLY": 5.0},
+        live_betas={"WLFI": 1.0, "WIDESP": 1.0, "LOWSNR": 1.0, "STALEONLY": 1.0},
+        live_residual_vol_18m_bps={"WLFI": 35.0, "WIDESP": 35.0, "LOWSNR": 55.0, "STALEONLY": 35.0},
         live_funding_micro_rows=live_rows,
-        live_oi_usd={"WLFI": 6_500_000.0, "WIDESP": 6_000_000.0, "LOWSNR": 6_200_000.0},
-        live_bbo_spread_bps={"WLFI": 4.0, "WIDESP": 18.0, "LOWSNR": 4.0},
+        live_oi_usd={"WLFI": 6_500_000.0, "WIDESP": 6_000_000.0, "LOWSNR": 6_200_000.0, "STALEONLY": 25_000_000.0},
+        live_bbo_spread_bps={"WLFI": 4.0, "WIDESP": 18.0, "LOWSNR": 4.0, "STALEONLY": 2.0},
     )
     spos = res["state"]["settlement_positions"]
     assert "WLFI" in spos
     assert "WIDESP" not in spos
     assert "LOWSNR" not in spos
+    # Unrefreshed coin from expired snapshot must NOT inherit live freshness exemption!
+    assert "STALEONLY" not in spos
+    stale_rej = [
+        r for r in (res["state"].get("recent_gate_rejections") or [])
+        if r.get("symbol") == "STALEONLY" and r.get("reason_raw") == "stale_snapshot"
+    ]
+    assert len(stale_rej) >= 1
     # vol_scale=1.0 (rvol=35/35), tier_slot_scale=0.45 -> $4,000 * 0.45 = $1,800
     assert spos["WLFI"]["notional_usd"] == pytest.approx(1_800.0, rel=1e-3)
 
@@ -172,10 +191,21 @@ def test_micro_alpha_long_settlement_telemetry_roe_sign(tmp_path: Path) -> None:
 
 
 def test_mm_paper_queue_enforces_calibrated_min_half_spread_and_us_open_surcharge(tmp_path: Path) -> None:
-    """run_mm_paper_queue_tick passes calibrated_min_half_spread_bps and widens HIP-3 quotes during US Open."""
+    """run_mm_paper_queue_tick passes calibrated_min_half_spread_bps and widens HIP-3 quotes during NY 09:30-10:30 open (DST-aware)."""
     data_root = tmp_path / "paper"
-    # Thursday 2026-12-03 13:45 UTC (inside US equity open 13:30..14:30 UTC)
-    us_open_ms = 1_796_305_500_000
+    # Thursday 2026-12-03 14:45 UTC = 09:45 EST (inside US equity open during standard time)
+    us_open_est_ms = 1_796_309_100_000
+    # Thursday 2026-12-03 13:45 UTC = 08:45 EST (pre-open during standard time)
+    pre_open_est_ms = 1_796_305_500_000
+    # Thursday 2026-07-02 13:45 UTC = 09:45 EDT (inside US equity open during daylight time)
+    us_open_edt_ms = 1_782_999_900_000
+    # Thursday 2026-07-02 14:45 UTC = 10:45 EDT (post-open during daylight time)
+    post_open_edt_ms = 1_783_003_500_000
+    assert mm._is_us_equity_open_window(us_open_est_ms) is True
+    assert mm._is_us_equity_open_window(pre_open_est_ms) is False
+    assert mm._is_us_equity_open_window(us_open_edt_ms) is True
+    assert mm._is_us_equity_open_window(post_open_edt_ms) is False
+
     # Thursday 2026-12-03 18:00 UTC (outside US equity open)
     normal_ms = 1_796_320_800_000
 
@@ -185,7 +215,7 @@ def test_mm_paper_queue_enforces_calibrated_min_half_spread_and_us_open_surcharg
             "xyz:NET": {
                 "coin": "xyz:NET",
                 "calibration_ok": True,
-                "observed_at_ms": us_open_ms - 600_000,
+                "observed_at_ms": us_open_est_ms - 600_000,
                 "implied_min_half_spread_bps": 4.0,
                 "empirical_sigma_tau_bps": 8.0,
                 "kappa_per_bp": 0.40,
@@ -217,13 +247,13 @@ def test_mm_paper_queue_enforces_calibrated_min_half_spread_and_us_open_surcharg
     norm_half_bps = (s_norm["last_ask_px"] - s_norm["last_bid_px"]) / (2.0 * s_norm["last_mid_px"]) * 1e4
     assert norm_half_bps >= 4.9
 
-    # US Open window (13:45 UTC): 1.5x toxicity surcharge widens quotes further vs normal hour
+    # US Open window (09:45 EST = 14:45 UTC): 1.5x toxicity surcharge widens quotes further vs normal hour
     res_open = mm.run_mm_paper_queue_tick(
         data_root,
         coins=("xyz:NET",),
         snapshots=snap,
         params=params,
-        now_ms=us_open_ms,
+        now_ms=us_open_est_ms,
         out_subdir="mm_open",
     )
     s_open = res_open["summaries"]["xyz:NET"]
@@ -326,12 +356,99 @@ def test_mm_adverse_markout_pause_cooldown_recovery_and_profitable_tkan_exemptio
     )
     net_s = res["summaries"]["xyz:NET"]
     nbis_s = res["summaries"]["io:NBIS"]
-    # xyz:NET recovered after 65m cooldown with decayed ewma_markout_bps > -5.0
+    # xyz:NET recovered after 65m cooldown with decayed ewma_markout_bps > -5.0 AND persisted recovery probe target
     assert net_s["paused"] is False
     assert net_s["ewma_markout_bps"] > -5.0
     assert net_s["adverse_pause_since_ms"] is None
+    assert net_s["adverse_recovery_until_fills"] == 17  # prev_fills=15 + 2 probe fills
+
+    # Next zero-fill tick MUST retain defensive recovery mode (1.35x tox, 0.50x size), NOT revert immediately
+    should_p2, _ps2, _mk2, tox2, sz2, rec2 = mm._resolve_adverse_markout_pause_state(
+        prev_s=net_s,
+        ts_ms=t_after_cd + 1_000,
+        prev_fills=15,
+        prev_mk=float(net_s["ewma_markout_bps"]),
+        tkan_alpha_ic=0.0,
+        coin_params=params,
+    )
+    assert should_p2 is False
+    assert tox2 == pytest.approx(1.35)
+    assert sz2 == pytest.approx(0.50)
+    assert rec2 == 17
+
+    # Once 2 fresh fills complete (prev_fills >= 17) with healthy markout, normal size & spread resume
+    should_p3, _ps3, _mk3, tox3, sz3, rec3 = mm._resolve_adverse_markout_pause_state(
+        prev_s=net_s,
+        ts_ms=t_after_cd + 60_000,
+        prev_fills=17,
+        prev_mk=-2.0,
+        tkan_alpha_ic=0.0,
+        coin_params=params,
+    )
+    assert should_p3 is False
+    assert tox3 == pytest.approx(1.0)
+    assert sz3 == pytest.approx(1.0)
+    assert rec3 is None
+
     # io:NBIS stayed active due to net_pnl > 0 + T-KAN IC >= 0.10
     assert nbis_s["paused"] is False
+
+
+def test_live_settlement_scan_fails_closed_without_funding_history_and_uses_maker_basis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live scan skips coins when fundingHistory fails (no look-ahead) and keeps maker-fee basis even in taker mode."""
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_micro_alpha_paper_tick.py"
+    spec = importlib.util.spec_from_file_location("run_hl_micro_alpha_paper_tick", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    base_ms = 1_796_328_000_000  # exact hour
+    fake_candles = [
+        {"t": base_ms - (h * 3_600_000) + (m * 60_000), "o": "10.0", "c": "10.0"}
+        for h in range(1, 8)
+        for m in (-5, 0, 4)
+    ]
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> Any:
+            return self._payload
+
+    class _FailFundingClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> "_FailFundingClient":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def post(self, _url: str, json: dict[str, Any]) -> _FakeResp:  # noqa: A002
+            if json.get("type") == "candleSnapshot":
+                return _FakeResp(200, fake_candles)
+            return _FakeResp(503, {"error": "temporarily unavailable"})
+
+    monkeypatch.setattr(mod.httpx, "Client", _FailFundingClient)
+    rows = mod._fetch_live_settlement_micro_rows(
+        {"TEST": 10.0},
+        {"TEST": 10.0},
+        {"TEST": 20_000_000.0},
+        now_ms=base_ms,
+        min_abs_apr_pct=50.0,
+        min_oi_usd=5_000_000.0,
+        round_trip_maker_bps=3.0,
+    )
+    assert rows == []
+
+    # Verify CLI passes maker-fee basis even when settlement_use_maker_alo=False (no double taker fee subtraction)
+    src_text = script_path.read_text(encoding="utf-8")
+    assert "round_trip_maker_bps=2.0 * float(cfg.maker_fee_bps)" in src_text
 
 
 def test_boros_ttm_scaled_standalone_fee_model_and_underwater_positive_sub_tier0_exit(tmp_path: Path) -> None:

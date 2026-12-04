@@ -166,11 +166,11 @@ def _fetch_live_settlement_micro_rows(
                         "https://api.hyperliquid.xyz/info",
                         json={"type": "fundingHistory", "coin": coin, "startTime": start_ms, "endTime": now_ms},
                     )
-                    f_hist = (
-                        lfa.parse_funding_history(f_resp.json())
-                        if f_resp.status_code == 200 and isinstance(f_resp.json(), list)
-                        else None
-                    )
+                    if f_resp.status_code != 200 or not isinstance(f_resp.json(), list):
+                        continue
+                    f_hist = lfa.parse_funding_history(f_resp.json())
+                    if not f_hist:
+                        continue
                     row = lfa.compute_hourly_settlement_microstructure(
                         candles_1m,
                         coin=coin,
@@ -179,7 +179,7 @@ def _fetch_live_settlement_micro_rows(
                         funding_hourly=fund_h,
                         round_trip_maker_bps=round_trip_maker_bps,
                         funding_history=f_hist,
-                        require_prior_hour=bool(f_hist),
+                        require_prior_hour=True,
                     )
                     if row is not None and row.settlements_measured >= 3:
                         out.append(asdict(row))
@@ -445,7 +445,7 @@ def main(
             now_ms=now_ms,
             min_abs_apr_pct=cfg.settlement_min_abs_apr_pct,
             min_oi_usd=eff_min_oi_scan,
-            round_trip_maker_bps=2.0 * (cfg.maker_fee_bps if cfg.settlement_use_maker_alo else cfg.taker_fee_bps),
+            round_trip_maker_bps=2.0 * float(cfg.maker_fee_bps),
         )
     cand_coins = sorted(
         set(_extract_snapshot_coins(state_dir, snapshot_path))
