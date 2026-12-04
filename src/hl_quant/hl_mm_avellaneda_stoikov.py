@@ -7240,6 +7240,7 @@ async def run_mm_paper_ws_loop(
                 depth_toxicity_bps=depth_tox_bps,
                 calibrated_min_half_spread_bps=eff_cal_floor,
                 rolling_median_half_spread_bps=ref_med_half_bps,
+                session_vol_mult=sess_vol_mult_ws,
             )
             if dec.halt_reason is not None:
                 pause_reason = dec.halt_reason

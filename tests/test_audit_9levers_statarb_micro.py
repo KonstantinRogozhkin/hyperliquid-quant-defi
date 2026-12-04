@@ -570,3 +570,55 @@ def test_micro_alpha_dynamic_stop_includes_hedge_funding_and_statarb_whole_trade
     assert "BTC/ETH" not in r_fin["state"]["positions"]
     assert r_fin["state"]["closed_pairs_count"] == 1
     assert r_fin["state"]["payback_achieved_count"] == 1
+
+
+def test_micro_alpha_dynamic_stop_ignores_stale_snapshot_when_live_marks_missing(tmp_path: Path) -> None:
+    """When live_marks is None and snapshot is unchanged (stale), dynamic stop-loss MUST NOT fire."""
+    t_open = _ts_utc(2026, 12, 3, 12, 56, 0)
+    stale_snap = {
+        "observed_at_ms": t_open - 60_000,
+        "clusters": [],
+        "funding_micro": [
+            {
+                "coin": "ETH",
+                "mark_px": 101.0,  # stale snapshot mark 100 bps above live entry 100.0
+                "open_interest_usd": 50_000_000.0,
+                "funding_hourly_bps": 5.0,
+                "receiver_side": "short",
+                "net_capture_1m_bps": 12.0,
+                "net_capture_5m_bps": 12.0,
+            }
+        ],
+    }
+    cfg_ma = ma.MicroAlphaPaperConfig(
+        settlement_slot_notional_usd=4_000.0,
+        settlement_alo_rt_cost_bps=1.75,
+        settlement_min_abs_apr_pct=0.0,
+        settlement_min_snr=0.0,
+        settlement_beta_hedge=False,
+        settlement_stop_loss_bps=40.0,
+        settlement_stop_loss_rvol_mult=2.0,
+        enforce_settlement_entry_window=True,
+        settlement_min_post_hour_close_minutes=10.0,
+    )
+    ma_dir = tmp_path / "ma_stale"
+    r_open = ma.run_micro_alpha_paper_tick(
+        state_dir=ma_dir,
+        cfg=cfg_ma,
+        now_ms=t_open,
+        snapshot=stale_snap,
+        live_marks={"ETH": 100.0},
+        live_funding_hourly_bps={"ETH": 5.0},
+        live_residual_vol_18m_bps={"ETH": 20.0},
+    )
+    assert "ETH" in r_open["state"]["settlement_positions"]
+
+    # Next tick 2m later: live_marks=None (fetch failed) and snapshot is the exact same stale snapshot -> MUST hold!
+    r_next = ma.run_micro_alpha_paper_tick(
+        state_dir=ma_dir,
+        cfg=cfg_ma,
+        now_ms=t_open + 120_000,
+        snapshot=stale_snap,
+        live_marks=None,
+    )
+    assert "ETH" in r_next["state"]["settlement_positions"]

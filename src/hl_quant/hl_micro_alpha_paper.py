@@ -823,12 +823,14 @@ def run_micro_alpha_paper_tick(
         if coin and px > 0.0 and coin not in mark_by_coin:
             mark_by_coin[coin] = px
     has_live_marks = False
+    live_mark_coins: set[str] = set()
     if isinstance(live_marks, dict):
         for lm_coin, lm_px in live_marks.items():
             c_u = str(lm_coin or "").strip().upper()
             px_v = _f(lm_px)
             if c_u and px_v > 0.0:
                 mark_by_coin[c_u] = px_v
+                live_mark_coins.add(c_u)
                 has_live_marks = True
 
     snap_funding_bps_by_coin: dict[str, float] = {}
@@ -1034,7 +1036,12 @@ def run_micro_alpha_paper_tick(
         live_exit_px = mark_by_coin.get(coin)
         stop_loss_triggered = False
         stop_loss_detail = ""
-        if live_exit_px is not None and live_exit_px > 0.0:
+        fresh_stop_obs = (
+            (snap_obs_ms > opened_snap and opened_snap > 0)
+            or (fresh_snapshot and ts_ms > opened_ms)
+            or (has_live_marks and ts_ms > opened_ms and coin in live_mark_coins)
+        )
+        if fresh_stop_obs and live_exit_px is not None and live_exit_px > 0.0:
             sl_entry_px = _f(spos.get("entry_mark_px"))
             sl_ntl = _f(spos.get("notional_usd"), cfg.settlement_slot_notional_usd)
             if sl_entry_px > 0.0 and sl_ntl > 0.0:

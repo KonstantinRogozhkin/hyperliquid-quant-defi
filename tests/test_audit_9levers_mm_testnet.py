@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -284,3 +285,66 @@ def test_lever9b_universe_parity_subtracts_only_excluded_pair_on_shared_coin() -
     assert adj["ETH"] == pytest.approx(0.0)
     assert adj["BTC"] == pytest.approx(0.1)
     assert adj["SOL"] == pytest.approx(-0.1)
+
+
+def test_lever9a_ws_loop_post_fill_replacement_preserves_session_vol_mult(tmp_path: Path) -> None:
+    """Post-fill replacement quotes in run_mm_paper_ws_loop preserve session_vol_mult during us_open."""
+    import asyncio
+    import json
+    # Thursday 2026-12-03 14:45 UTC = 09:45 EST (us_open)
+    t_open = 1_796_309_100_000
+    coin = "xyz:NET"
+    cal_dir = tmp_path / "hl_mm_calibration"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    (cal_dir / "calibration.json").write_text(
+        json.dumps(
+            {
+                coin: {
+                    "coin": coin,
+                    "calibration_ok": True,
+                    "observed_at_ms": t_open - 60_000,
+                    "adverse_term_bps": 4.0,
+                    "maker_fee_bps": 0.3,
+                    "implied_min_half_spread_bps": 4.3,
+                    "empirical_sigma_tau_bps": 5.0,  # low_vol so only us_open 1.8x applies -> >= 7.74 bps
+                    "kappa_per_bp": 0.5,
+                    "is_growth_mode": True,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    params = mm.ASParams.mm_v31_hip3_growth(
+        hip3_growth_only=True,
+        min_half_spread_bps=3.0,
+        max_quoting_half_spread_bps=25.0,
+        base_order_usd=100.0,
+        max_inventory_usd=500.0,
+        require_book_half_spread_ge_calibrated=False,
+    )
+
+    def _book(ts: int, mid: float) -> dict:
+        return {
+            "channel": "l2Book",
+            "data": {
+                "coin": coin,
+                "time": ts,
+                "levels": [[{"px": f"{mid - 0.05:.4f}", "sz": "50"}], [{"px": f"{mid + 0.05:.4f}", "sz": "50"}]],
+            },
+        }
+
+    # Tick 0 places resting bid at ~99.92 (1.8x * 4.3 = 7.74 bps); Tick 1 sweeps -15 bps to 99.85 -> fills!
+    # Post-fill replacement quote MUST preserve 1.8x us_open widening (>= 7.5 bps half-spread from 99.85).
+    res = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            tmp_path,
+            coins=(coin,),
+            params=params,
+            quote_refresh_ms=500.0,
+            ws_messages=[_book(t_open, 100.0), _book(t_open + 150, 99.85)],
+        )
+    )
+    s = res["summaries"][coin]
+    assert s["fills_count"] == 1
+    repl_half_bps = (s["last_ask_px"] - s["last_bid_px"]) / (2.0 * s["last_mid_px"]) * 1e4
+    assert repl_half_bps >= 7.5
