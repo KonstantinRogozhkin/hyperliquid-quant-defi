@@ -929,8 +929,15 @@ def _extract_strategy_trades(
                     # Recover price/pair PnL for strategies (e.g. stat_arb_paper) that only emit final_net_pnl_usd + funding_pnl_usd
                     basis_pnl = round((net_pnl + rt_cost_usd) - funding_pnl, 4)
 
+            # On SETTLEMENT_CLOSE rows, settlement_capture_usd aliases pure funding_pnl_usd (since PR #124).
+            # Only add settlement_pnl when funding_pnl is absent/zero (preserving legacy pre-PR #124 rows).
+            eff_settlement_pnl = (
+                0.0
+                if (act == "SETTLEMENT_CLOSE" and funding_pnl is not None and abs(funding_pnl) > 1e-9)
+                else _f(settlement_pnl)
+            )
             gross_alpha = round(
-                _f(funding_pnl) + _f(basis_pnl) + _f(settlement_pnl),
+                _f(funding_pnl) + _f(basis_pnl) + eff_settlement_pnl,
                 4,
             )
 

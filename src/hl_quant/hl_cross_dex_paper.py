@@ -1614,8 +1614,14 @@ def run_cross_dex_paper_tick(
                 hb, ha, ob, oa, short_hl=short_hl, clip_usd=eff_clip_usd
             )
 
+            single_clip_cap = (
+                min(max_entry_clip_usd, cfg.child_clip_usd)
+                if cfg.child_clip_usd > 0.0
+                else max_entry_clip_usd
+            )
             # Try full-capacity concave child slicing BEFORE adaptive downsizing so a $5k slot is
             # sliced into N child clips spaced by 2*tau_replenish instead of permanently downsized.
+            concave_selected = False
             if (
                 cfg.enable_concave_child_slicing
                 and (
@@ -1632,30 +1638,38 @@ def run_cross_dex_paper_tick(
                 oth_depth_5 = compute_top5_book_depth_usd(oa if short_hl else ob)
                 min_top5 = min(hl_depth_5, oth_depth_5)
                 if min_top5 > 0.0:
+                    min_slice_floor = (
+                        min(cfg.min_adaptive_clip_usd, 500.0, cfg.child_clip_usd)
+                        if cfg.child_clip_usd > 0.0
+                        else min(cfg.min_adaptive_clip_usd, 500.0)
+                    )
                     slice_plan = plan_concave_child_slices(
                         max_entry_clip_usd,
                         min_top5,
                         eta=cfg.concave_impact_eta,
                         replenishment_half_life_sec=cfg.replenishment_half_life_sec,
                         max_exec_sec=cfg.max_slice_exec_sec,
-                        min_slice_usd=min(cfg.min_adaptive_clip_usd, 500.0),
+                        min_slice_usd=min_slice_floor,
                         max_slice_impact_bps=cfg.max_l2_slip_bps,
                     )
+                    interval_s = max(
+                        1.0,
+                        float(slice_plan.interval_sec) or (2.0 * max(1.0, float(cfg.replenishment_half_life_sec))),
+                    )
+                    max_n_time = max(1, int(math.floor(max(0.0, float(cfg.max_slice_exec_sec)) / interval_s)) + 1)
+                    max_n_size = max(
+                        1,
+                        int(math.floor(max_entry_clip_usd / max(1.0, min_slice_floor))),
+                    )
+                    cap_n = min(8, max_n_time, max_n_size)
+                    eta_c = max(0.35, min(0.85, float(cfg.concave_impact_eta)))
                     if (
                         slice_plan.feasible
                         and slice_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
                     ):
-                        interval_s = max(1.0, float(slice_plan.interval_sec) or (2.0 * max(1.0, float(cfg.replenishment_half_life_sec))))
-                        max_n_time = max(1, int(math.floor(max(0.0, float(cfg.max_slice_exec_sec)) / interval_s)) + 1)
-                        max_n_size = max(
-                            1,
-                            int(math.floor(max_entry_clip_usd / max(1.0, min(cfg.min_adaptive_clip_usd, 500.0)))),
-                        )
-                        cap_n = min(8, max_n_time, max_n_size)
                         start_n = max(2, int(slice_plan.num_slices))
                         if cfg.child_clip_usd > 0.0 and max_entry_clip_usd > cfg.child_clip_usd + 1e-6:
                             start_n = max(start_n, int(math.ceil(max_entry_clip_usd / cfg.child_clip_usd)))
-                        eta_c = max(0.35, min(0.85, float(cfg.concave_impact_eta)))
                         for cand_n in range(start_n, cap_n + 1):
                             cand_child_clip = round(max_entry_clip_usd / cand_n, 2)
                             cand_exec_sec = round((cand_n - 1) * interval_s, 1)
@@ -1683,7 +1697,57 @@ def run_cross_dex_paper_tick(
                                 concave_slice_count = cand_n
                                 concave_child_clip_usd = round(cand_child_clip, 2)
                                 concave_exec_sec = cand_exec_sec
+                                concave_selected = True
                                 break
+                    # If full parent notional requires > cap_n child slices within max_slice_exec_sec,
+                    # scale parent down to the largest feasible capped schedule (cap_n * child_clip_usd)
+                    # rather than ever leaking an uncapped parent order > child_clip_usd.
+                    if (
+                        not concave_selected
+                        and cfg.child_clip_usd > 0.0
+                        and cap_n >= 2
+                        and (cap_n * cfg.child_clip_usd) < max_entry_clip_usd
+                    ):
+                        capped_child = round(float(cfg.child_clip_usd), 2)
+                        capped_parent = round(min(max_entry_clip_usd, cap_n * capped_child), 2)
+                        capped_exec_sec = round((cap_n - 1) * interval_s, 1)
+                        capped_concave_bps = round(15.0 * ((capped_child / min_top5) ** eta_c), 4)
+                        if (
+                            capped_exec_sec <= cfg.max_slice_exec_sec + 1e-6
+                            and capped_concave_bps <= cfg.max_l2_slip_bps
+                        ):
+                            s_exec, s_slip, s_ok = cds.compute_executable_cross_dex_entry_bps(
+                                hb, ha, ob, oa, short_hl=short_hl, clip_usd=capped_child
+                            )
+                            if (
+                                s_ok
+                                and s_slip is not None
+                                and s_exec is not None
+                                and math.isfinite(s_slip)
+                                and math.isfinite(s_exec)
+                                and s_slip <= cfg.max_l2_slip_bps
+                            ):
+                                eff_clip_usd = capped_parent
+                                alo_order_clip_usd = capped_child
+                                exec_basis = s_exec
+                                l2_slip = round(max(float(s_slip), float(capped_concave_bps)), 4)
+                                full_ok = True
+                                concave_slice_count = cap_n
+                                concave_child_clip_usd = capped_child
+                                concave_exec_sec = capped_exec_sec
+                                concave_selected = True
+
+            # Hard invariant: when child_clip_usd > 0 and no multi-slice schedule was selected,
+            # downsize strictly to single_clip_cap and re-verify L2 (never keep an uncapped parent order).
+            if cfg.child_clip_usd > 0.0 and not concave_selected and alo_order_clip_usd > single_clip_cap + 1e-6:
+                eff_clip_usd = single_clip_cap
+                alo_order_clip_usd = single_clip_cap
+                concave_child_clip_usd = single_clip_cap
+                concave_slice_count = 1
+                concave_exec_sec = 0.0
+                exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
+                    hb, ha, ob, oa, short_hl=short_hl, clip_usd=eff_clip_usd
+                )
 
             if (
                 not full_ok
@@ -1694,13 +1758,14 @@ def run_cross_dex_paper_tick(
                 or l2_slip > cfg.max_l2_slip_bps
             ) and cfg.enable_adaptive_clip_sizing:
                 seen_clips: set[float] = set()
+                adaptive_min_clip = min(cfg.min_adaptive_clip_usd, single_clip_cap)
                 adaptive_cands = [
-                    max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
-                    for sc in (0.75, 0.50, 0.35, 0.25)
+                    max(adaptive_min_clip, round(single_clip_cap * sc, 2))
+                    for sc in (1.0, 0.75, 0.50, 0.35, 0.25)
                 ] + [2_500.0, 2_000.0, 1_500.0]
                 for cand_clip in adaptive_cands:
-                    cand_clip = max(cfg.min_adaptive_clip_usd, min(max_entry_clip_usd, cand_clip))
-                    if cand_clip > max_entry_clip_usd or cand_clip in seen_clips:
+                    cand_clip = max(adaptive_min_clip, min(single_clip_cap, cand_clip))
+                    if cand_clip > single_clip_cap or cand_clip in seen_clips:
                         continue
                     seen_clips.add(cand_clip)
                     c_exec, c_slip, c_ok = cds.compute_executable_cross_dex_entry_bps(
@@ -1717,6 +1782,8 @@ def run_cross_dex_paper_tick(
                         eff_clip_usd = cand_clip
                         alo_order_clip_usd = cand_clip
                         concave_child_clip_usd = cand_clip
+                        concave_slice_count = 1
+                        concave_exec_sec = 0.0
                         exec_basis, l2_slip, full_ok = c_exec, c_slip, c_ok
                         break
             use_alo_entry = cfg.use_alo_maker_active
@@ -1755,11 +1822,12 @@ def run_cross_dex_paper_tick(
                 if hl_bbo_xd is not None and oth_bbo_xd is not None:
                     hl_mid = 0.5 * (hl_bbo_xd[0] + hl_bbo_xd[1])
                     oth_mid = 0.5 * (oth_bbo_xd[0] + oth_bbo_xd[1])
-                    mf_clips = [eff_clip_usd]
+                    mf_clips = [min(eff_clip_usd, single_clip_cap)]
                     if cfg.enable_adaptive_clip_sizing:
+                        mf_min = min(cfg.min_adaptive_clip_usd, single_clip_cap)
                         for sc in (0.75, 0.50, 0.35, 0.25):
-                            c_cl = max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
-                            if c_cl <= max_entry_clip_usd and c_cl not in mf_clips:
+                            c_cl = max(mf_min, round(single_clip_cap * sc, 2))
+                            if c_cl <= single_clip_cap and c_cl not in mf_clips:
                                 mf_clips.append(c_cl)
                     for mf_clip in mf_clips:
                         best_mf: tuple[float, float, float, str] | None = None  # (total_one_way_cost, slip, basis, maker_leg)
@@ -1809,6 +1877,8 @@ def run_cross_dex_paper_tick(
                             eff_clip_usd = mf_clip
                             alo_order_clip_usd = mf_clip
                             concave_child_clip_usd = mf_clip
+                            concave_slice_count = 1
+                            concave_exec_sec = 0.0
                             _, l2_slip, exec_basis, maker_first_leg = best_mf
                             full_ok = True
                             break
@@ -1833,12 +1903,13 @@ def run_cross_dex_paper_tick(
                     oth_eff_dyn = oth_maker_fee if (use_alo_entry and cfg.use_other_maker_alo) else oth_fee
                     one_way_dyn = cfg.eff_hl_fee_bps + oth_eff_dyn
                     for sc in clip_scales:
+                        dyn_min = min(cfg.min_adaptive_clip_usd, single_clip_cap)
                         cand_clip = (
-                            max_entry_clip_usd
+                            single_clip_cap
                             if sc >= 1.0
-                            else max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
+                            else max(dyn_min, round(single_clip_cap * sc, 2))
                         )
-                        if cand_clip > max_entry_clip_usd:
+                        if cand_clip > single_clip_cap:
                             continue
                         c_exec, c_slip, c_ok = cds.compute_executable_cross_dex_entry_bps(
                             hb, ha, ob, oa, short_hl=short_hl, clip_usd=cand_clip
@@ -1867,6 +1938,8 @@ def run_cross_dex_paper_tick(
                             eff_clip_usd = cand_clip
                             alo_order_clip_usd = cand_clip
                             concave_child_clip_usd = cand_clip
+                            concave_slice_count = 1
+                            concave_exec_sec = 0.0
                             exec_basis, l2_slip, full_ok = c_exec, c_slip, c_ok
                             eff_l2_slip_cap = max(cfg.max_l2_slip_bps, float(c_slip))
                             break

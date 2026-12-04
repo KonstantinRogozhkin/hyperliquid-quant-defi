@@ -502,18 +502,32 @@ def _load_onchain_h2_clusters(
         short_0_5 = max(0.0, _f(ev.get("short_0_5_usd"), 0.0))
         if long_0_5 <= 0.0 and short_0_5 <= 0.0:
             continue
-        wall_pct = _opt_f(ev.get("nearest_wall_pct"))
+        long_0_2_opt = _opt_f(ev.get("long_liq_0_2_usd"))
+        long_2_5_opt = _opt_f(ev.get("long_liq_2_5_usd"))
+        short_0_2_opt = _opt_f(ev.get("short_liq_0_2_usd"))
+        short_2_5_opt = _opt_f(ev.get("short_liq_2_5_usd"))
+        has_side_dist = ("nearest_long_dist_pct" in ev) or ("nearest_short_dist_pct" in ev)
+        near_l = _opt_f(ev.get("nearest_long_dist_pct"))
+        near_s = _opt_f(ev.get("nearest_short_dist_pct"))
+        if not has_side_dist:
+            # Legacy snapshot without side-specific distances: only map nearest_wall_pct when a single side has walls;
+            # never guess the side from notional when both long and short walls are present.
+            wall_pct = _opt_f(ev.get("nearest_wall_pct"))
+            if long_0_5 > 0.0 and short_0_5 <= 0.0:
+                near_l = wall_pct
+            elif short_0_5 > 0.0 and long_0_5 <= 0.0:
+                near_s = wall_pct
         row_ts = max(obs_ms, _int_safe(ev.get("ts_ms"), 0))
         out.append(
             {
                 "coin": coin,
                 "mark_px": mark_px,
-                "long_liq_0_2_usd": long_0_5,
-                "long_liq_2_5_usd": 0.0,
-                "short_liq_0_2_usd": short_0_5,
-                "short_liq_2_5_usd": 0.0,
-                "nearest_long_dist_pct": wall_pct if long_0_5 >= short_0_5 else None,
-                "nearest_short_dist_pct": wall_pct if short_0_5 > long_0_5 else None,
+                "long_liq_0_2_usd": max(0.0, long_0_2_opt) if long_0_2_opt is not None else long_0_5,
+                "long_liq_2_5_usd": max(0.0, long_2_5_opt) if long_2_5_opt is not None else 0.0,
+                "short_liq_0_2_usd": max(0.0, short_0_2_opt) if short_0_2_opt is not None else short_0_5,
+                "short_liq_2_5_usd": max(0.0, short_2_5_opt) if short_2_5_opt is not None else 0.0,
+                "nearest_long_dist_pct": near_l,
+                "nearest_short_dist_pct": near_s,
                 "cascade_bias": _f(ev.get("cascade_bias"), 0.0),
                 "source": "hl_onchain_events",
                 "observed_at_ms": row_ts,

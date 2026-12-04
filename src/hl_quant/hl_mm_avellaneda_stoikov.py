@@ -5916,13 +5916,14 @@ def _resolve_and_record_pending_60s_markouts(
     new_fills: list[tuple[str, float, float, float, int]],
     synthetic_vw_60s_bps: float,
     horizon_ms: int = 60_000,
-    max_age_ms: int = 600_000,
+    max_age_ms: int = 75_000,
     max_pending: int = 64,
 ) -> dict[str, Any]:
     """Resolve matured real ``+60s`` post-fill markouts against live ``mid_px`` and queue new fills.
 
-    Eliminates synthetic ``sqrt(60/5) = 3.464x`` 60s distortion once real ``+60s`` observations mature,
-    while marking cold-start (<60s) fallback explicitly via ``markout_60s_source``.
+    Eliminates synthetic ``sqrt(60/5) = 3.464x`` 60s distortion once real ``+60s`` observations mature
+    inside a bounded ``[horizon_ms, max_age_ms]`` tolerance window (default ``60s..75s``), while expiring
+    stale/sparse observations so late ticks never contaminate the ``+60s`` horizon metric.
     """
     real_vol = max(0.0, float(prev_s.get("realized_60s_fill_notional_usd") or 0.0))
     real_cnt = max(0, int(prev_s.get("realized_60s_fills_count") or 0))

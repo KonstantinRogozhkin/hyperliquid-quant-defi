@@ -21,8 +21,11 @@ from hl_quant import hl_cross_dex_paper as cdp
 from hl_quant import hl_lob_tkan as tkan
 from hl_quant import hl_micro_alpha_paper as ma
 from hl_quant import hl_mm_avellaneda_stoikov as mm
+from hl_quant import hl_onchain_event_alpha as ocea
+from hl_quant import hl_telemetry_diagnostics as diag
 from hl_quant import scheduler
 from hl_quant.hl_liquidation_and_funding_alpha import (
+    CoinLiquidationCluster,
     HourlyFundingMicroRow,
     LiquidationAndFundingAlphaSnapshot,
 )
@@ -154,6 +157,8 @@ def test_pr124_micro_alpha_h2_onchain_walls_and_wick_fill_with_sl_priority(tmp_p
                         "long_0_5_usd": 4_500_000.0,
                         "short_0_5_usd": 500_000.0,
                         "nearest_wall_pct": 2.0,
+                        "nearest_long_dist_pct": 2.0,
+                        "nearest_short_dist_pct": 4.2,
                         "cascade_bias": -0.8,
                         "ts_ms": t0 - 60_000,
                     }
@@ -509,3 +514,205 @@ def test_pr124_cross_dex_full_slot_concave_slicing_combo_ewma_and_underwater_roe
     assert "SOL" not in r_uw["state"]["positions"]
     trades_uw = pd.read_parquet(d_uw / "trades.parquet")
     assert any("underwater_roe_exit" in str(r) for r in trades_uw["exit_reason"].tolist())
+
+
+def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_child_cap(
+    tmp_path: Path,
+) -> None:
+    """Regression coverage for all 4 PR #124 Codex P2 review findings."""
+    t0 = 1_796_210_000_000
+
+    # 1. H2 producer emits side-specific distances; consumer never assigns smaller-side nearest_wall_pct to larger side
+    cluster = CoinLiquidationCluster(
+        coin="BTC",
+        mark_px=100_000.0,
+        whales_count=5,
+        long_liq_0_2_usd=0.0,
+        long_liq_2_5_usd=4_000_000.0,
+        long_liq_5_10_usd=0.0,
+        short_liq_0_2_usd=500_000.0,
+        short_liq_2_5_usd=0.0,
+        short_liq_5_10_usd=0.0,
+        total_0_10_usd=4_500_000.0,
+        nearest_long_liq_px=96_000.0,
+        nearest_long_dist_pct=4.0,
+        nearest_short_liq_px=100_500.0,
+        nearest_short_dist_pct=0.5,
+        cascade_bias="downside_cascade_magnet",
+    )
+    h2_rows = ocea.extract_h2_liq_events([cluster], ts_ms=t0, cfg=ocea.OnChainEventConfig())
+    assert len(h2_rows) == 1
+    assert h2_rows[0]["nearest_wall_pct"] == pytest.approx(0.5, abs=1e-3)
+    assert h2_rows[0]["nearest_long_dist_pct"] == pytest.approx(4.0, abs=1e-3)
+    assert h2_rows[0]["nearest_short_dist_pct"] == pytest.approx(0.5, abs=1e-3)
+
+    oc_path = tmp_path / "hl_onchain_events" / "latest_snapshot.json"
+    oc_path.parent.mkdir(parents=True, exist_ok=True)
+    oc_path.write_text(json.dumps({"observed_at_ms": t0, "h2_events": h2_rows}), encoding="utf-8")
+    _, loaded_clusters = ma._load_onchain_h2_clusters(tmp_path / "hl_micro_alpha_paper", oc_path, now_ms=t0)
+    assert loaded_clusters[0]["nearest_long_dist_pct"] == pytest.approx(4.0, abs=1e-3)
+    assert loaded_clusters[0]["nearest_short_dist_pct"] == pytest.approx(0.5, abs=1e-3)
+
+    # Ambiguous legacy dual-sided event without side-specific distances must NOT guess nearest_wall_pct onto larger side
+    legacy_path = tmp_path / "hl_onchain_events" / "legacy.json"
+    legacy_path.write_text(
+        json.dumps(
+            {
+                "observed_at_ms": t0,
+                "h2_events": [
+                    {
+                        "coin": "BTC",
+                        "mark_px": 100_000.0,
+                        "long_0_5_usd": 4_000_000.0,
+                        "short_0_5_usd": 500_000.0,
+                        "nearest_wall_pct": 0.5,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _, legacy_loaded = ma._load_onchain_h2_clusters(tmp_path / "hl_micro_alpha_paper", legacy_path, now_ms=t0)
+    assert legacy_loaded[0]["nearest_long_dist_pct"] is None
+    assert legacy_loaded[0]["nearest_short_dist_pct"] is None
+
+    # 2. Realized +60s markout rejects late observations beyond bounded [60s, 75s] tolerance
+    prev_pending = {
+        "pending_60s_markouts": [
+            {"ts_ms": t0, "side": "bid", "fill_px": 100.0, "notional_usd": 100.0, "fee_bps": 0.3, "count": 1}
+        ]
+    }
+    late_res = mm._resolve_and_record_pending_60s_markouts(
+        prev_pending,
+        now_ms=t0 + 120_000,  # +120s > 75s tolerance -> must expire, NOT pollute realized_60s!
+        mid_px=105.0,
+        new_fills=[],
+        synthetic_vw_60s_bps=-5.0,
+    )
+    assert late_res["realized_60s_fills_count"] == 0
+    assert late_res["markout_60s_source"] == "synthetic_sqrt_fallback"
+    assert late_res["pending_60s_markouts"] == []
+
+    # 3. Cross-DEX enforces child_clip_usd cap even when required slice count exceeds cap_n
+    hl_q = {"SOL": _dex_quote("hyperliquid", "SOL", funding_apr_pct=45.0, mark_px=100.0)}
+    lt_q = {"SOL": _dex_quote("lighter", "SOL", funding_apr_pct=5.0, mark_px=100.0, day_vol_usd=10_000_000.0, oi_usd=5_000_000.0)}
+    deep_book = ([(99.995, 500.0)], [(100.005, 500.0)])
+
+    # 3a: $5k slot with $500 child cap & 180s window -> cap_n=7 slices of $500 ($3,500), NEVER uncapped $5k ALO!
+    cfg_cap = cdp.CrossDexPaperConfig(
+        slot_notional_usd=5_000.0,
+        child_clip_usd=500.0,
+        enable_concave_child_slicing=True,
+        max_slice_exec_sec=180.0,
+        replenishment_half_life_sec=15.0,
+        entry_apr_pct=35.0,
+        min_persistence_ticks=1,
+        enable_basis_carry_combo=False,
+        min_streak_spacing_hours=0.0,
+    )
+    with httpx.Client() as client:
+        r_cap = cdp.run_cross_dex_paper_tick(
+            client,
+            state_dir=tmp_path / "cd_cap_multi",
+            cfg=cfg_cap,
+            now_ms=t0,
+            hl_quotes=hl_q,
+            lighter_quotes=lt_q,
+            extended_quotes={},
+            book_fetcher=lambda _v, _s: deep_book,
+        )
+    pos_cap = r_cap["state"]["positions"]["SOL"]
+    assert pos_cap["concave_child_clip_usd"] <= 500.0 + 1e-6
+    assert pos_cap["leg_notional_usd"] == pytest.approx(3_500.0, abs=1.0)
+    assert pos_cap["concave_slice_count"] == 7
+
+    # 3b: $5k slot with $500 child cap & 10s window (cap_n=1) -> downsizes strictly to $500 single clip!
+    cfg_cap1 = cdp.CrossDexPaperConfig(
+        slot_notional_usd=5_000.0,
+        child_clip_usd=500.0,
+        enable_concave_child_slicing=True,
+        max_slice_exec_sec=10.0,
+        replenishment_half_life_sec=15.0,
+        entry_apr_pct=35.0,
+        min_persistence_ticks=1,
+        enable_basis_carry_combo=False,
+        min_streak_spacing_hours=0.0,
+    )
+    with httpx.Client() as client:
+        r_cap1 = cdp.run_cross_dex_paper_tick(
+            client,
+            state_dir=tmp_path / "cd_cap_single",
+            cfg=cfg_cap1,
+            now_ms=t0,
+            hl_quotes=hl_q,
+            lighter_quotes=lt_q,
+            extended_quotes={},
+            book_fetcher=lambda _v, _s: deep_book,
+        )
+    pos_cap1 = r_cap1["state"]["positions"]["SOL"]
+    assert pos_cap1["leg_notional_usd"] <= 500.0 + 1e-6
+    assert pos_cap1["concave_child_clip_usd"] <= 500.0 + 1e-6
+    assert pos_cap1["concave_slice_count"] == 1
+
+    # 4. Telemetry _extract_strategy_trades does NOT double-count funding_pnl_usd + settlement_capture_usd
+    ma_dir = tmp_path / "paper" / "hl_micro_alpha_paper"
+    ma_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {
+                "ts_ms": t0,
+                "action": "SETTLEMENT_OPEN",
+                "sleeve": "settlement",
+                "coin": "SOL",
+                "side": "short",
+                "notional_usd": 4_000.0,
+                "price": 100.0,
+                "cost_usd": 0.6,
+            },
+            {
+                "ts_ms": t0 + 510_000,
+                "action": "SETTLEMENT_CLOSE",
+                "sleeve": "settlement",
+                "coin": "SOL",
+                "side": "short",
+                "notional_usd": 4_000.0,
+                "price": 99.5,
+                "cost_usd": 0.6,
+                "funding_pnl_usd": 4.0,
+                "settlement_capture_usd": 4.0,
+                "basis_pnl_usd": 20.0,
+                "net_pnl_usd": 23.4,
+                "reason": "post_hour_settlement_close",
+            },
+            {
+                "ts_ms": t0 + 3_600_000,
+                "action": "SETTLEMENT_OPEN",
+                "sleeve": "settlement",
+                "coin": "ETH",
+                "side": "short",
+                "notional_usd": 4_000.0,
+                "price": 3_000.0,
+                "cost_usd": 0.6,
+            },
+            {
+                "ts_ms": t0 + 4_110_000,
+                "action": "SETTLEMENT_CLOSE",
+                "sleeve": "settlement",
+                "coin": "ETH",
+                "side": "short",
+                "notional_usd": 4_000.0,
+                "price": 2_985.0,
+                "cost_usd": 0.6,
+                "funding_pnl_usd": 0.0,  # legacy pre-PR #124 row
+                "settlement_capture_usd": 4.0,
+                "basis_pnl_usd": 20.0,
+                "net_pnl_usd": 23.4,
+                "reason": "post_hour_settlement_close",
+            },
+        ]
+    ).to_parquet(ma_dir / "trades.parquet", index=False)
+    (ma_dir / "state.json").write_text(json.dumps({"equity_usd": 50_000.0, "positions": {}}), encoding="utf-8")
+    closed_rows, _open_rows = diag._extract_strategy_trades(tmp_path / "paper", strategy="micro_alpha_paper")
+    by_pair = {row["pair"]: row for row in closed_rows if row["status"] == "closed"}
+    assert by_pair["SOL"]["gross_alpha_usd"] == pytest.approx(24.0, abs=1e-3)
+    assert by_pair["ETH"]["gross_alpha_usd"] == pytest.approx(24.0, abs=1e-3)
