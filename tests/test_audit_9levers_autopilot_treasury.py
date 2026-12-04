@@ -487,7 +487,12 @@ def test_scheduler_wires_all_9_lever_production_flags(tmp_path: Path) -> None:
     assert "--max-leg-oi-share" in hp_cmd and "0.025" in hp_cmd
     assert "--max-payback-ttm-share" in br_cmd and "0.35" in br_cmd
     assert "--enable-hip3-growth-pairs" in sa_cmd
-    assert "--target-risk-usd" in sa_cmd and "300" in sa_cmd
+    assert "--target-risk-usd" in sa_cmd and "600" in sa_cmd
+    assert "--per-leg-leverage" in sa_cmd and "3.0" in sa_cmd
+    assert "--enable-vol-normalized-drift-filter" in sa_cmd
+    assert "--no-enforce-readiness-caps" in ap_cmd
+    assert "--perf-fee-hurdle-tier0" in ap_cmd
+    assert "--reserve-to-alpha-gain-horizon-days" in ap_cmd and "14.0" in ap_cmd
     assert "--settlement-alo-rt-cost-bps" in ma_cmd and "1.75" in ma_cmd
 
 
