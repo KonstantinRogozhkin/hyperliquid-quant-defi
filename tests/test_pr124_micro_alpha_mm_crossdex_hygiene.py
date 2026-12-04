@@ -734,24 +734,45 @@ def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_
     )
     assert ch0["zero_ml"]["fills"] == 0
     assert ch0["zero_ml"]["was_quoting"] is True
-    # Adverse -15 bps sweep hits resting quote AND triggers pause on the same tick (active_quoting=False) -> MUST record fill!
+    assert ch0["zero_ml"]["last_half_sp_bps"] == pytest.approx(4.0, abs=1e-4)
+    # Adverse -10 bps sweep hits resting 4 bps bid EVEN THOUGH current tick widens spread to 20 bps & pauses!
+    # Exact fill-to-current-mid markout = -(10 - 4) - 0.3 = -6.3 bps (NO double-credit of resting 4 bps spread!).
     ch1 = mm._update_model_challengers(
         {"model_challengers": ch0},
-        mid_px=99.85,
-        microprice_px=99.85,
+        mid_px=99.90,
+        microprice_px=99.90,
         tkan_tilt_bps=0.0,
-        half_sp_bps=4.0,
+        half_sp_bps=20.0,
         eff_maker_fee=0.3,
-        move_bps=-15.0,
-        adverse_cost_bps=15.0,
+        move_bps=-10.0,
+        adverse_cost_bps=10.0,
         order_usd=100.0,
         fills_delta=1,
         active_quoting=False,
         had_resting_quote=True,
     )
     assert ch1["zero_ml"]["fills"] == 1
-    assert ch1["zero_ml"]["net_pnl_usd"] < 0.0
+    assert ch1["zero_ml"]["avg_markout_bps"] == pytest.approx(-6.3, abs=1e-3)
+    assert ch1["zero_ml"]["net_pnl_usd"] == pytest.approx(-0.063, abs=1e-4)
     assert ch1["zero_ml"]["was_quoting"] is False
+    assert ch1["zero_ml"]["last_half_sp_bps"] == pytest.approx(20.0, abs=1e-4)
+    # Touching exact boundary (-4 bps on 4 bps bid) -> markout is -0.3 bps (fee only, NOT +3.7 bps!)
+    ch_touch = mm._update_model_challengers(
+        {"model_challengers": ch0},
+        mid_px=99.96,
+        microprice_px=99.96,
+        tkan_tilt_bps=0.0,
+        half_sp_bps=4.0,
+        eff_maker_fee=0.3,
+        move_bps=-4.0,
+        adverse_cost_bps=4.0,
+        order_usd=100.0,
+        fills_delta=1,
+        active_quoting=True,
+        had_resting_quote=True,
+    )
+    assert ch_touch["zero_ml"]["fills"] == 1
+    assert ch_touch["zero_ml"]["avg_markout_bps"] == pytest.approx(-0.3, abs=1e-3)
     # Next tick while paused (had_resting_quote=False) -> MUST NOT record another fill!
     ch2 = mm._update_model_challengers(
         {"model_challengers": ch1},
