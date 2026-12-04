@@ -1938,8 +1938,14 @@ def build_payback_payload(
         else:
             sa_daily = 0.0
         sa_swept = max(0.0, _sf(sa_state.get("swept_treasury_usd"), 0.0))
-        sa_idle_yield = max(0.0, _sf(sa_state.get("cum_idle_reserve_yield_usd"), 0.0))
-        sa_t0_apr = _sf(sa_state.get("idle_reserve_apr_pct"), resolve_live_reserve_benchmark_apr(data_root)[0])
+        sa_idle_yield = max(
+            0.0,
+            _sf(sa_state.get("cum_idle_yield_usd"), _sf(sa_state.get("cum_idle_reserve_yield_usd"), 0.0)),
+        )
+        sa_t0_apr = _sf(
+            sa_state.get("reserve_apr_pct"),
+            _sf(sa_state.get("idle_reserve_apr_pct"), resolve_live_reserve_benchmark_apr(data_root)[0]),
+        )
         sa_res_daily = sa_swept * (sa_t0_apr / 100.0) / 365.0
         sa_row = _finalize_strategy_row(
             strategy_id="stat_arb_paper",

@@ -4165,10 +4165,11 @@ def build_desk_analytics_payload(
                     apr_vals = df_t0["tier0_lending_apr_pct"].tolist() if has_t0_col else [None] * len(ts_vals)
                     for idx_t in range(1, len(ts_vals)):
                         dt_h = max(0.0, (ts_vals[idx_t] - ts_vals[idx_t - 1]) / 3_600_000.0)
-                        if dt_h <= 0.0 or dt_h > 168.0:
+                        if dt_h <= 0.0:
                             continue
                         r_apr = _f(apr_vals[idx_t], 0.0) if has_t0_col else 0.0
-                        if r_apr > 0.0:
+                        # Always integrate full elapsed horizon; only count contiguous intervals (<= 7d) with recorded rates as measured.
+                        if r_apr > 0.0 and dt_h <= 168.0:
                             eff_r_apr = r_apr
                             measured_t0_hours += dt_h
                         else:

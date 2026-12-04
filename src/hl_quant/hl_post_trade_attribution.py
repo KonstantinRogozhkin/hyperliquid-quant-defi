@@ -1632,16 +1632,18 @@ def compute_post_trade_attribution(
                 wc = w_coin.setdefault(c_fw, {"realized": 0.0, "fees": 0.0, "funding": 0.0, "vol": 0.0, "fills": 0.0})
                 wc["funding"] += u_fw
         w_net_pnl = w_real + w_fund_tot - w_fees
-        # Resolve MTM boundary equity for flow-adjusted live return (includes unrealized PnL delta)
+        # Resolve tightly-aligned MTM boundary equity for flow-adjusted live return (includes unrealized PnL delta).
+        # Require baseline within +/- max_align_ms (<= 6h) of w_cut so live and paper windows measure the same horizon.
+        max_align_ms = min(6 * 3_600_000, w_ms // 4)
         base_pt: tuple[int, float, float | None] | None = None
+        best_dist: int | None = None
         for pt_e in eq_hist_pts:
-            if pt_e[0] <= w_cut and (w_cut - pt_e[0]) <= 72 * 3_600_000:
+            if pt_e[0] >= obs_ms_eff:
+                continue
+            dist = abs(pt_e[0] - w_cut)
+            if dist <= max_align_ms and (best_dist is None or dist < best_dist):
+                best_dist = dist
                 base_pt = pt_e
-        if base_pt is None:
-            for pt_e in eq_hist_pts:
-                if w_cut <= pt_e[0] < obs_ms_eff and (pt_e[0] - w_cut) <= 6 * 3_600_000:
-                    base_pt = pt_e
-                    break
         mtm_boundary_available = False
         w_live_ret_pct: float | None = None
         if base_pt is not None and base_pt[1] > 0.0:
@@ -1660,19 +1662,38 @@ def compute_post_trade_attribution(
             w_net_pnl = mtm_pnl
             mtm_boundary_available = True
         elif len(pos_map) == 0 and abs(tot_unrealized) <= 1e-6 and not has_pre_cutoff_perp_fills:
-            # Flat account with zero pre-cutoff fills: realized + funding - fees equals exact MTM PnL
-            w_base_eq = max(eff_dep_cap, total_eq, 1.0)
-            w_live_ret_pct = round((w_net_pnl / w_base_eq) * 100.0, 4)
-            mtm_boundary_available = True
+            # Flat account with zero pre-cutoff fills: reconstruct starting equity before window P&L & external flows
+            win_ledger_fb = [
+                r
+                for r in (ledger_rows or [])
+                if isinstance(r, dict) and w_cut < int(_f(r.get("time"), 0.0)) <= obs_ms_eff
+            ]
+            win_flow_fb = float(net_external_usdc_flow_usd(win_ledger_fb, acct_addr_str) or 0.0)
+            start_eq_fb = total_eq - w_net_pnl - win_flow_fb
+            if start_eq_fb > 1.0:
+                w_live_ret_pct = round((w_net_pnl / start_eq_fb) * 100.0, 4)
+                mtm_boundary_available = True
         w_paper_ret_pct: float | None = None
         if paper_ticks_df is not None and not paper_ticks_df.empty and "equity_usd" in paper_ticks_df.columns:
             ts_col_w = "tick_ms" if "tick_ms" in paper_ticks_df.columns else ("ts_ms" if "ts_ms" in paper_ticks_df.columns else None)
             if ts_col_w:
-                sub_p = paper_ticks_df[paper_ticks_df[ts_col_w].astype(float) >= float(w_cut)]
-                if len(sub_p) >= 2:
-                    p0 = _f(sub_p["equity_usd"].iloc[0])
-                    p1 = _f(sub_p["equity_usd"].iloc[-1])
-                    if p0 > 0.0:
+                df_p_sorted = paper_ticks_df.sort_values(ts_col_w)
+                p_ts_arr = df_p_sorted[ts_col_w].astype(float).tolist()
+                p_eq_arr = df_p_sorted["equity_usd"].astype(float).tolist()
+                # Find paper boundary tick aligned within +/- max_align_ms of w_cut
+                p0_idx: int | None = None
+                p0_best_dist: int | None = None
+                for idx_p, pt_ms in enumerate(p_ts_arr):
+                    if int(pt_ms) >= obs_ms_eff:
+                        continue
+                    dist_p = abs(int(pt_ms) - w_cut)
+                    if dist_p <= max_align_ms and (p0_best_dist is None or dist_p < p0_best_dist):
+                        p0_best_dist = dist_p
+                        p0_idx = idx_p
+                if p0_idx is not None and p0_idx < len(p_eq_arr) - 1:
+                    p0 = _f(p_eq_arr[p0_idx])
+                    p1 = _f(p_eq_arr[-1])
+                    if p0 > 0.0 and p_ts_arr[-1] > p_ts_arr[p0_idx]:
                         w_paper_ret_pct = round((p1 / p0 - 1.0) * 100.0, 4)
         w_per_coin = [
             {

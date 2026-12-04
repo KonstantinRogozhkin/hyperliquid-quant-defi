@@ -1469,7 +1469,27 @@ def _extract_strategy_trades(
             if open_event_timing is not None:
                 open_row["event_timing"] = open_event_timing
             open_rows.append(open_row)
+    # Deterministically disambiguate any legacy colliding trade_ids per strategy in stable row order
+    # so both /api/v1/trades and /api/v1/trades/{trade_id}/timeline resolve identical IDs.
+    _disambiguate_trade_ids([*closed_rows, *open_rows])
     return closed_rows, open_rows
+
+
+def _disambiguate_trade_ids(rows: list[dict[str, Any]]) -> int:
+    """Guarantee deterministic, stable unique ``trade_id`` values across extracted rows."""
+    seen: dict[str, int] = {}
+    disambiguated = 0
+    for row in rows:
+        raw_tid = str(row.get("trade_id") or "")
+        if not raw_tid:
+            continue
+        cnt = seen.get(raw_tid, 0) + 1
+        seen[raw_tid] = cnt
+        if cnt > 1:
+            row["trade_id"] = f"{raw_tid}~{cnt}"
+            row["_trade_id_disambiguated"] = True
+            disambiguated += 1
+    return disambiguated
 
 
 def build_trades_payload(
@@ -1537,18 +1557,11 @@ def build_trades_payload(
             str(r.get("pair") or ""),
         )
     )
-    # Guarantee unique trade_ids across the returned journal (disambiguating any legacy parquet collisions)
-    seen_trade_ids: dict[str, int] = {}
-    disambiguated_count = 0
+    # Count rows already disambiguated stably in _extract_strategy_trades and guard against any cross-strategy collision
+    disambiguated_count = sum(1 for row in trades if row.pop("_trade_id_disambiguated", False))
+    disambiguated_count += _disambiguate_trade_ids(trades)
     for row in trades:
-        raw_tid = str(row.get("trade_id") or "")
-        if not raw_tid:
-            continue
-        cnt = seen_trade_ids.get(raw_tid, 0) + 1
-        seen_trade_ids[raw_tid] = cnt
-        if cnt > 1:
-            row["trade_id"] = f"{raw_tid}~{cnt}"
-            disambiguated_count += 1
+        row.pop("_trade_id_disambiguated", None)
     return {
         "window": norm_window,
         "deploy_epoch": deploy_epoch,
@@ -1568,9 +1581,14 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
     if not req_id or len(req_id) > 200 or ".." in req_id:
         return None
 
-    # Build legacy unqualified fallback key (e.g. ``sid:pair~qual:ts`` -> ``sid:pair:ts``) for pre-qualifier sidecars
+    # Build legacy unqualified fallback key (e.g. ``sid:pair~qual:ts`` -> ``sid:pair:ts``) for pre-qualifier sidecars;
+    # keep collision-suffixed IDs (``...:ts~2``) targeting their exact disambiguated record in step 3 unless directly stored.
+    has_collision_suffix = False
+    tail_parts = req_id.rsplit(":", 1)
+    if len(tail_parts) == 2 and "~" in tail_parts[1] and tail_parts[1].split("~", 1)[1].isdigit():
+        has_collision_suffix = True
     legacy_req_id: str | None = None
-    if "~" in req_id and ":" in req_id:
+    if (not has_collision_suffix) and "~" in req_id and ":" in req_id:
         parts_r = req_id.split(":")
         if len(parts_r) >= 3 and "~" in parts_r[1]:
             base_pair_r = parts_r[1].split("~", 1)[0]

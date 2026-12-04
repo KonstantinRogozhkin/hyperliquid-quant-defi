@@ -191,7 +191,8 @@ def test_post_trade_attribution_markout_outliers_and_reconciliation_window_and_s
     pd.DataFrame(
         [
             {"tick_ms": old_ms, "equity_usd": 100_000.0},
-            {"tick_ms": rec_ms - 3_600_000, "equity_usd": 100_500.0},
+            {"tick_ms": now_ms - 7 * 86_400_000, "equity_usd": 100_500.0},
+            {"tick_ms": rec_ms - 3_600_000, "equity_usd": 100_750.0},
             {"tick_ms": now_ms, "equity_usd": 101_000.0},
         ]
     ).to_parquet(sa_dir / "ticks.parquet", index=False)
@@ -502,3 +503,199 @@ def test_pr120_codex_fixes_micro_timeline_empty_cohort_and_yield_stack_filter(tm
     )
     ap_ys = next(s for s in pb_ys["strategies"] if s["strategy_id"] == "autopilot")
     assert abs(ap_ys["gross_carry_per_day_usd"] - (250_000.0 * 0.12 / 365.0)) < 0.25
+
+
+def test_pr120_round2_codex_fixes_disambig_timeline_flat_denom_statarb_fields_and_tier0_gap(tmp_path: Path) -> None:
+    now_ms = int(datetime(2026, 12, 4, 17, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+    # 1. Legacy colliding trade_id (~2) from /api/v1/trades resolves cleanly in build_trade_timeline_payload (no 404)
+    _write_json(tmp_path / "hl_boros_paper" / "state.json", {"equity_usd": 25_000.0, "positions": {}})
+    pd.DataFrame(
+        [
+            {"ts_ms": now_ms - 7_200_000, "action": "CLOSE", "symbol": "DUP-MKT", "notional_usd": 5000.0, "cost_usd": 2.0, "round_trip_cost_usd": 4.0, "final_net_pnl_usd": -3.0, "hours_held": 1.0},
+            {"ts_ms": now_ms - 7_200_000, "action": "CLOSE", "symbol": "DUP-MKT", "notional_usd": 5000.0, "cost_usd": 2.0, "round_trip_cost_usd": 4.0, "final_net_pnl_usd": -2.0, "hours_held": 1.0},
+        ]
+    ).to_parquet(tmp_path / "hl_boros_paper" / "trades.parquet", index=False)
+    tr_doc = build_trades_payload(tmp_path, strategy="boros_paper", status="closed", window="itd")
+    tids = [t["trade_id"] for t in tr_doc["trades"]]
+    assert len(tids) == 2 and len(set(tids)) == 2
+    suffixed = next(t for t in tids if t.endswith("~2"))
+    tl_dup = build_trade_timeline_payload(tmp_path, suffixed)
+    assert tl_dup is not None
+    assert tl_dup["trade_id"] == suffixed
+
+    # 2. Flat account without equity_history reconstructs starting equity ($1,000 + $100 profit = 10.0%, not 9.09%)
+    #    AND stale 96h-old equity_history boundary is rejected for 24h window
+    flat_snap = {
+        "account_address": "0x2222222222222222222222222222222222222222",
+        "observed_at_ms": now_ms,
+        "mids": {"ETH": 3000.0},
+        "clearinghouse": {"marginSummary": {"accountValue": 1100.0}, "assetPositions": []},
+        "spot": {"balances": []},
+        "open_orders": [],
+        "fills": [
+            {"coin": "ETH", "px": 3000.0, "sz": 0.1, "side": "B", "fee": 0.0, "closedPnl": 100.0, "time": now_ms - 3_600_000, "tid": 9, "oid": 99, "crossed": False}
+        ],
+        "funding": [],
+        "ledger_updates": [{"time": now_ms - 5 * 86_400_000, "delta": {"type": "deposit", "usdc": "1000"}}],
+    }
+    attr_flat = compute_post_trade_attribution(flat_snap)
+    assert abs(attr_flat.windowed_attribution["24h"]["testnet_return_pct"] - 10.0) < 1e-3
+
+    stale_hist_snap = {
+        **flat_snap,
+        "fills": [
+            {"coin": "ETH", "px": 3000.0, "sz": 0.1, "side": "B", "fee": 0.0, "closedPnl": 10.0, "time": now_ms - 4 * 86_400_000, "tid": 8, "oid": 98, "crossed": False}
+        ],
+        "equity_history": [
+            {"ts_ms": now_ms - 96 * 3_600_000, "equity_usd": 900.0, "net_external_flow_usd": 1000.0},
+        ],
+    }
+    attr_stale = compute_post_trade_attribution(stale_hist_snap)
+    assert attr_stale.windowed_attribution["24h"]["mtm_boundary_available"] is False
+    assert attr_stale.windowed_attribution["24h"]["testnet_return_pct"] is None
+
+    # 3. Stat-Arb persisted state fields cum_idle_yield_usd & reserve_apr_pct are consumed by Payback
+    _write_json(
+        tmp_path / "hl_stat_arb_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_100.0,
+            "cum_pair_pnl_usd": 60.0,
+            "cum_idle_yield_usd": 40.0,
+            "swept_treasury_usd": 80_000.0,
+            "reserve_apr_pct": 9.5,
+            "cum_costs_usd": 0.0,
+            "positions": {},
+        },
+    )
+    pd.DataFrame(
+        [
+            {"tick_ms": now_ms - 7 * 86_400_000, "equity_usd": 100_000.0},
+            {"tick_ms": now_ms, "equity_usd": 100_100.0},
+        ]
+    ).to_parquet(tmp_path / "hl_stat_arb_paper" / "ticks.parquet", index=False)
+    pb_sa = build_payback_payload(tmp_path, overview={})
+    sa_pb_row = next(s for s in pb_sa["strategies"] if s["strategy_id"] == "stat_arb_paper")
+    assert sa_pb_row["earned_carry_usd"] == 100.0
+    assert abs(sa_pb_row["gross_carry_per_day_usd"] - (60.0 / 7.0 + 80_000.0 * 0.095 / 365.0)) < 0.25
+
+    # 4. Long (>7d) gap in Autopilot ticks is integrated over full horizon and lowers historical_rate_coverage_pct
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 250_000.0,
+            "gross_equity_usd": 250_500.0,
+            "net_equity_usd": 250_500.0,
+            "risk_telemetry": {"tier0_lending_apr_pct": 10.0},
+            "sleeves": [],
+        },
+    )
+    pd.DataFrame(
+        [
+            {"tick_ms": now_ms - 11 * 86_400_000, "equity_usd": 250_000.0, "net_equity_usd": 250_000.0, "tier0_lending_apr_pct": 10.0},
+            {"tick_ms": now_ms - 10 * 86_400_000, "equity_usd": 250_050.0, "net_equity_usd": 250_050.0, "tier0_lending_apr_pct": 10.0},
+            {"tick_ms": now_ms, "equity_usd": 250_500.0, "net_equity_usd": 250_500.0, "tier0_lending_apr_pct": 10.0},
+        ]
+    ).to_parquet(tmp_path / "hl_autopilot" / "ticks.parquet", index=False)
+    an_gap = build_desk_analytics_payload(tmp_path)
+    t0_gap = an_gap["tier0_benchmark"]
+    assert t0_gap is not None
+    assert abs(t0_gap["days_observed"] - 11.0) < 0.1
+    assert t0_gap["historical_rate_coverage_pct"] < 15.0
+    assert t0_gap["rate_source"] == "mixed_historical_and_fallback"
+
+    # 5. Strategy-produced CEXxDEX gate rejection carries l2_slip_bps & exec_basis_bps into Counterfactual
+    from hl_quant.hl_cex_dex_paper import CexDexPaperConfig, run_cex_dex_paper_tick
+
+    ev_ts = now_ms - 25 * 3_600_000
+    cx_dir = tmp_path / "hl_cex_dex_paper"
+    cx_dir.mkdir(parents=True, exist_ok=True)
+    # Seed 2-tick streak so candidate reaches L2/basis gate directly
+    _write_json(
+        cx_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "free_cash_usd": 100_000.0,
+            "spread_streaks": {"APE@binance:short_hl": {"count": 5, "last_ms": ev_ts - 3_600_000}},
+            "ewma_apr_by_key": {"APE@binance:short_hl": 120.0},
+            "positions": {},
+        },
+    )
+    from hl_quant.cross_dex_scanner import DexMarketQuote
+
+    hl_q = {
+        "APE": DexMarketQuote(
+            dex="hyperliquid",
+            coin="APE",
+            raw_symbol="APE",
+            mark_px=1.0,
+            funding_rate_h=120.0 / 876_000.0,
+            funding_apr_pct=120.0,
+            day_vol_usd=10_000_000.0,
+            oi_usd=5_000_000.0,
+            spread_bps=5.0,
+            oracle_px=1.0,
+        )
+    }
+    cex_q = {
+        "binance": {
+            "APE": DexMarketQuote(
+                dex="binance",
+                coin="APE",
+                raw_symbol="APEUSDT",
+                mark_px=1.0,
+                funding_rate_h=0.0,
+                funding_apr_pct=0.0,
+                day_vol_usd=10_000_000.0,
+                oi_usd=5_000_000.0,
+                spread_bps=5.0,
+                oracle_px=1.0,
+                funding_interval_h=8.0,
+                next_funding_ms=ev_ts + 2 * 3_600_000,
+            )
+        }
+    }
+
+    def _mock_book_fetcher(venue: str, raw_sym: str, coin: str | None = None) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+        if venue == "hyperliquid":
+            return ([(0.9905, 100_000.0)], [(0.9910, 100_000.0)])
+        return ([(0.9995, 100_000.0)], [(1.0000, 100_000.0)])
+
+    # Wide book with -95 bps adverse exec_basis (sell HL @ 0.9905, buy Binance @ 1.0000) -> rejected by basis_gate floor
+    run_cex_dex_paper_tick(
+        None,
+        state_dir=cx_dir,
+        cfg=CexDexPaperConfig(
+            use_ewma_entry_gate=False,
+            min_persistence_ticks=1,
+            enforce_cex_settlement_clock=False,
+            enable_settlement_timing_overlay=False,
+            require_7d_hl_funding_stability=False,
+            enable_maker_first_legging=False,
+            enable_concave_child_slicing=False,
+            enable_dynamic_slip_payback_gate=False,
+            use_passive_alo=False,
+            entry_mode="taker_ioc",
+            max_l2_slip_bps=50.0,
+            max_adverse_exec_basis_bps=-80.0,
+        ),
+        now_ms=ev_ts,
+        hl_quotes=hl_q,
+        cex_quotes_by_venue=cex_q,
+        book_fetcher=_mock_book_fetcher,
+    )
+    st_after = json.loads((cx_dir / "state.json").read_text())
+    rej = st_after["recent_gate_rejections"][-1]
+    assert rej["reason"] == "basis_gate"
+    assert rej["exec_basis_bps"] < -80.0
+    assert rej["l2_slip_bps"] is not None
+    _write_json(
+        tmp_path / "hl_counterfactual" / "rate_observations.json",
+        {"series": {"cex_dex_paper|APE|binance|dir:short_hl": [[ev_ts + 2 * 3_600_000, 120.0], [ev_ts + 12 * 3_600_000, 120.0]]}},
+    )
+    cf_res = evaluate_counterfactuals(tmp_path, now_ms=now_ms)
+    scored_bg = next(v for v in cf_res["rejected_gates"].values() if v["symbol"] == "APE")
+    assert scored_bg["modeled_rt_cost_bps"] > 100.0
+    assert scored_bg["verdict"] == "saved_from_funding_mirage"
