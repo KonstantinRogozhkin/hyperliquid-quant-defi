@@ -560,10 +560,13 @@ def test_pr120_round2_codex_fixes_disambig_timeline_flat_denom_statarb_fields_an
     attr_flat = compute_post_trade_attribution(flat_snap)
     assert abs(attr_flat.windowed_attribution["24h"]["testnet_return_pct"] - 10.0) < 1e-3
 
-    # Truncated fill history (fills_complete=False) must disable flat-account starting equity reconstruction
+    # Truncated fill history (fills_complete=False) or non-USDC spot exposure disables flat-account reconstruction
     attr_trunc = compute_post_trade_attribution({**flat_snap, "fills_complete": False})
     assert attr_trunc.windowed_attribution["24h"]["mtm_boundary_available"] is False
     assert attr_trunc.windowed_attribution["24h"]["testnet_return_pct"] is None
+    attr_spot = compute_post_trade_attribution({**flat_snap, "spot": {"balances": [{"coin": "HYPE", "total": "10.0"}]}})
+    assert attr_spot.windowed_attribution["24h"]["mtm_boundary_available"] is False
+    assert attr_spot.windowed_attribution["24h"]["testnet_return_pct"] is None
 
     # Non-USD feeToken + builderFee normalized identically to ITD in windowed attribution,
     # and stale ending paper tick (12h before obs_ms) leaves 24h paper_return_pct as None.

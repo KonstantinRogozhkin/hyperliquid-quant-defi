@@ -1577,6 +1577,17 @@ def compute_post_trade_attribution(
             paper_ticks_df = pd.read_parquet(paper_dir / "ticks.parquet")
         except Exception:
             paper_ticks_df = None
+    has_non_usdc_spot_bal = any(
+        isinstance(b, dict)
+        and str(b.get("coin") or "").strip().upper() not in {"", "USDC"}
+        and _f(b.get("total")) > 1e-12
+        for b in ((spot.get("balances") if isinstance(spot, dict) else None) or [])
+    )
+    has_any_spot_fills = any(
+        _is_spot_fill_coin(str(fl.get("coin") or "").strip())
+        for fl in fills
+    )
+
     for w_label, w_ms in (("24h", 86_400_000), ("7d", 7 * 86_400_000)):
         w_cut = obs_ms_eff - w_ms
         w_coin: dict[str, dict[str, float]] = {}
@@ -1678,6 +1689,8 @@ def compute_post_trade_attribution(
             and len(pos_map) == 0
             and abs(tot_unrealized) <= 1e-6
             and not has_pre_cutoff_perp_fills
+            and not has_non_usdc_spot_bal
+            and not has_any_spot_fills
         ):
             # Flat account with complete ledger and zero pre-cutoff fills: reconstruct starting equity before window P&L & flows
             win_ledger_fb = [
