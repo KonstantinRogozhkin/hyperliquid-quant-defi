@@ -1946,8 +1946,10 @@ def run_cex_dex_paper_tick(
                     )
                     basis_pb_ok = False
                     total_pb_h_bg = float("inf")
-                    if ewma_apr > 0.0 and eff_max_pb_bg > 0.0:
-                        total_pb_h_bg = (rt_fee_bps_bg + max(0.0, -float(exec_basis))) / (ewma_apr / 87.6)
+                    disc_bg = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
+                    eff_ewma_apr_bg = ewma_apr * (1.0 - disc_bg)
+                    if eff_ewma_apr_bg > 0.0 and eff_max_pb_bg > 0.0:
+                        total_pb_h_bg = (rt_fee_bps_bg + max(0.0, -float(exec_basis))) / (eff_ewma_apr_bg / 87.6)
                         basis_pb_ok = total_pb_h_bg <= eff_max_pb_bg
                     if not basis_pb_ok:
                         record_gate_rejection(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -69,6 +70,7 @@ def test_load_h2_liq_wall_biases_filters_under_8pct(tmp_path: Path) -> None:
     ev_dir = tmp_path / "hl_onchain_events"
     ev_dir.mkdir(parents=True)
     snapshot = {
+        "ts_ms": 1_796_000_000_000,
         "h2_events": [
             {
                 "coin": "ETH",
@@ -97,7 +99,7 @@ def test_load_h2_liq_wall_biases_filters_under_8pct(tmp_path: Path) -> None:
         ]
     }
     (ev_dir / "latest_snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
-    biases = onchain.load_h2_liq_wall_biases(tmp_path)
+    biases = onchain.load_h2_liq_wall_biases(tmp_path, now_ms=1_796_000_060_000)
     assert "ETH" in biases and biases["ETH"] < -0.5
     assert "SOL" in biases and 0.25 <= biases["SOL"] <= 0.5
     assert "BTC" not in biases
@@ -109,6 +111,7 @@ def test_mm_runner_wires_v31_preset_and_h2_biases(tmp_path: Path) -> None:
     (ev_dir / "latest_snapshot.json").write_text(
         json.dumps(
             {
+                "ts_ms": int(time.time() * 1000),
                 "h2_events": [
                     {
                         "coin": "xyz:NVDA",
@@ -315,6 +318,7 @@ def test_h2_balanced_alert_stays_neutral(tmp_path: Path) -> None:
     (snap_dir / "latest_snapshot.json").write_text(
         json.dumps(
             {
+                "ts_ms": 1_796_000_000_000,
                 "h2_events": [
                     {
                         "coin": "BTC",
@@ -324,10 +328,34 @@ def test_h2_balanced_alert_stays_neutral(tmp_path: Path) -> None:
                         "short_0_5_usd": 1_000_000.0,
                         "alert": True,
                     }
-                ]
+                ],
             }
         ),
         encoding="utf-8",
     )
-    biases = onchain.load_h2_liq_wall_biases(tmp_path)
+    biases = onchain.load_h2_liq_wall_biases(tmp_path, now_ms=1_796_000_060_000)
     assert biases == {}
+
+
+def test_h2_stale_snapshot_is_rejected(tmp_path: Path) -> None:
+    snap_dir = tmp_path / "hl_onchain_events"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    (snap_dir / "latest_snapshot.json").write_text(
+        json.dumps(
+            {
+                "ts_ms": 1,
+                "h2_events": [
+                    {
+                        "coin": "ETH",
+                        "nearest_wall_pct": 2.0,
+                        "cascade_bias": "downside_cascade",
+                        "long_0_5_usd": 5_000_000.0,
+                        "short_0_5_usd": 500_000.0,
+                        "alert": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert onchain.load_h2_liq_wall_biases(tmp_path, now_ms=1_796_000_000_000) == {}

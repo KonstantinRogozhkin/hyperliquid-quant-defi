@@ -3072,9 +3072,9 @@ def run_spot_perp_paper_tick(
                                     cfg.max_reserve_switch_payback_hours <= 0.0
                                     or (
                                         (
-                                            (est_exit_chk / max(ntl_chk, 1.0)) * 1e4
+                                            (est_exit_chk / max(pos_eq_exit, 1.0)) * 1e4
                                             if ntl_chk > 0.0
-                                            else float(cfg.one_way_fee_bps)
+                                            else float(cfg.one_way_fee_bps) / max(pos_cap_mult_exit, 1.0)
                                         )
                                         / ((hlp_apr - (live_opp_net_apr + col_roe_exit)) / 87.6)
                                     )

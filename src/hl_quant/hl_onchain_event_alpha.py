@@ -851,9 +851,13 @@ def load_h2_liq_wall_biases(
     data_dir: Path,
     *,
     max_wall_pct: float = 8.0,
+    max_age_ms: int = 30 * 60_000,
+    now_ms: int | None = None,
 ) -> dict[str, float]:
     """Read H2 whale liquidation walls (< ``max_wall_pct`` % of mark) from ``hl_onchain_events/latest_snapshot.json``.
 
+    Rejects missing or stale snapshots (older than ``max_age_ms`` relative to ``now_ms``) so
+    obsolete liquidation walls cannot bias live MM quotes indefinitely.
     Returns signed per-coin bias/severity in ``[-1.0, 1.0]`` (negative for downside long-liq
     cascades, positive for upside short-liq squeezes) suitable for merging with MM
     ``liq_cascade_biases``.
@@ -874,6 +878,14 @@ def load_h2_liq_wall_biases(
                 continue
     if not doc:
         return {}
+    if max_age_ms > 0:
+        try:
+            snap_ts_ms = int(doc.get("ts_ms") or 0)
+        except (TypeError, ValueError):
+            snap_ts_ms = 0
+        ref_now_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+        if snap_ts_ms <= 0 or (ref_now_ms - snap_ts_ms) > int(max_age_ms):
+            return {}
     events = doc.get("h2_events") or []
     if not isinstance(events, list):
         return {}

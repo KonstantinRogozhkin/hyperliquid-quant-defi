@@ -125,6 +125,21 @@ def test_cex_dex_apr_normalized_basis_gate_allows_fast_payback_and_blocks_floor(
     assert res_c["state"]["positions"] == {}
     assert (res_c["state"].get("gate_rejections") or {}).get("basis_gate", 0) >= 1
 
+    # Case D: funding_mean_reversion_discount=0.35 with 230% APR and -70 bps exec_basis
+    # Discounted carry = 149.5% -> (10 + 70) / (149.5 / 87.6) = 46.88h > 36h -> REJECTED (basis_gate)
+    with httpx.Client() as client:
+        res_d = cxdp.run_cex_dex_paper_tick(
+            client,
+            state_dir=tmp_path / "case_d",
+            cfg=cxdp.CexDexPaperConfig(**{**base_cfg, "funding_mean_reversion_discount": 0.35, "hl_taker_fee_bps": 1.5, "cex_taker_fee_bps": 3.5}),
+            now_ms=t0,
+            hl_quotes={"ETH": _q("hyperliquid", "ETH", "ETH", 100.0, 230.0)},
+            cex_quotes_by_venue={"binance": {"ETH": _q("binance", "ETH", "ETHUSDT", 100.0, 0.0)}},
+            book_fetcher=make_book_fetcher(-70.0),
+        )
+    assert res_d["state"]["positions"] == {}
+    assert (res_d["state"].get("gate_rejections") or {}).get("basis_gate", 0) >= 1
+
 
 def test_cex_dex_stores_ewma_24h_apr_at_entry_and_seeds_ewma_spread(tmp_path: Path):
     """Position open stores ewma_24h_apr_at_entry and seeds ewma_spread_apr_pct with entry EWMA."""
@@ -309,8 +324,8 @@ def test_spot_perp_hlp_opportunity_cost_respects_switching_payback_guard(tmp_pat
             res2 = spa.run_spot_perp_paper_tick(client, state_dir=sub_dir, cfg=cfg, now_ms=t0 + 30 * 3_600_000)
         return res2
 
-    # Case 1: hlp_apr=12%, live_opp_net_apr ~= 7.0 * (10/12.67) ~= 5.52% -> uplift=6.48%, exit_cost ~ 6.5 bps -> 6.5/(6.48/87.6) = 87.9h > 72h -> HOLD
-    res_hold = run_hlp_exit_scenario(tmp_path / "hold", perp_apr=7.0, hlp_apr=12.0)
+    # Case 1: hlp_apr=9.5%, live_opp_net_apr ~= 5.25% (< 9.5%*0.65=6.18%) -> uplift=4.25%, capital-normalized exit_cost ~ 4.125 bps -> 4.125/(4.25/87.6) = 85.0h > 72h -> HOLD
+    res_hold = run_hlp_exit_scenario(tmp_path / "hold", perp_apr=7.0, hlp_apr=9.5)
     assert "HYPE" in res_hold["state"]["positions"]
 
     # Case 2: hlp_apr=25%, live_opp_net_apr ~= 5.0 * (10/12.67) ~= 3.95% -> uplift=21.05%, exit_cost ~ 6.5 bps -> 6.5/(21.05/87.6) = 27.0h <= 72h -> EXIT
