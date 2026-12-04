@@ -2304,9 +2304,15 @@ def compute_autopilot_target_weights(
                     final["hyperevm_yield_stack"] = cur_ys + add_ys
                     excess_t0 -= add_ys
         if excess_t0 > 1e-6 and eligible_mn:
-            for n in sorted(eligible_mn, key=lambda k: -final.get(k, 0.0)):
+            est_apr_by_mn = {
+                k: estimate_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_cap)
+                for k in eligible_mn
+            }
+            for n in sorted(eligible_mn, key=lambda k: (est_apr_by_mn[k], final.get(k, 0.0)), reverse=True):
                 if excess_t0 <= 1e-6:
                     break
+                if n not in _EVENT_ALPHA_SLEEVES and est_apr_by_mn[n] < t0_apr_cap:
+                    continue
                 cap_n = _sleeve_cap(n)
                 room_n = max(0.0, cap_n - final[n])
                 if room_n > 1e-6:

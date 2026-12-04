@@ -2385,14 +2385,22 @@ def _compute_lookthrough_metrics(
     net_beta_sum = 0.0
 
     lb_beta: dict[str, float] = {}
+    lb_days: dict[str, float] = {}
+    lb_rows_by_id: dict[str, dict[str, Any]] = {}
     if isinstance(analytics, dict):
         btc_rows = ((analytics.get("market_exposure") or {}).get("BTC") or {}).get("rows") or []
         for row in btc_rows:
             if isinstance(row, dict) and row.get("id") and _opt_f(row.get("beta")) is not None:
                 lb_beta[str(row["id"])] = _f(row["beta"])
         for row in analytics.get("leaderboard") or []:
-            if isinstance(row, dict) and row.get("id") and row.get("beta_btc") is not None:
-                lb_beta.setdefault(str(row["id"]), _f(row["beta_btc"]))
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            rid = str(row["id"])
+            lb_rows_by_id[rid] = row
+            if row.get("beta_btc") is not None:
+                lb_beta.setdefault(rid, _f(row["beta_btc"]))
+            if row.get("days_tracked") is not None:
+                lb_days[rid] = max(0.0, _f(row["days_tracked"]))
     lb_beta_aliases = {
         "spot_perp_paper": lb_beta.get("spot_perp", 0.0),
         "cross_dex_paper": lb_beta.get("cross_dex", 0.0),
@@ -2402,6 +2410,64 @@ def _compute_lookthrough_metrics(
         "boros_paper": lb_beta.get("boros_paper", 0.0),
         "micro_alpha_paper": lb_beta.get("micro_alpha_paper", 0.0),
     }
+
+    def _estimate_lookthrough_sleeve_apr_pct(
+        sname: str,
+        s_doc: dict[str, Any],
+        *,
+        s_eq: float,
+        s_swept_t0: float,
+        s_hlp: float,
+    ) -> float:
+        swept_reserve_apr = (s_swept_t0 / s_eq) * tier0_apr + (s_hlp / s_eq) * hlp_apr
+        if sname in ("stat_arb_paper", "micro_alpha_paper"):
+            cum_ret: float | None = None
+            tot_h = 0.0
+            folder = _STRATEGY_FOLDERS.get(sname)
+            if folder:
+                t_df = _read_parquet_cached(data_root / folder / "ticks.parquet")
+                ts_col = (
+                    "tick_ms"
+                    if (t_df is not None and "tick_ms" in t_df.columns)
+                    else ("ts_ms" if (t_df is not None and "ts_ms" in t_df.columns) else None)
+                )
+                if t_df is not None and not t_df.empty and "equity_usd" in t_df.columns and ts_col is not None:
+                    valid_df = (
+                        t_df[[ts_col, "equity_usd"]]
+                        .rename(columns={ts_col: "tick_ms"})
+                        .apply(pd.to_numeric, errors="coerce")
+                        .dropna()
+                        .sort_values("tick_ms")
+                    )
+                    if len(valid_df) >= 2 and float(valid_df["equity_usd"].iloc[0]) > 0.0:
+                        span_h = (float(valid_df["tick_ms"].iloc[-1]) - float(valid_df["tick_ms"].iloc[0])) / 3_600_000.0
+                        if span_h >= 6.0:
+                            cum_ret = (float(valid_df["equity_usd"].iloc[-1]) / float(valid_df["equity_usd"].iloc[0])) - 1.0
+                            tot_h = span_h
+            if cum_ret is None:
+                st_cap = _f(s_doc.get("starting_capital_usd"), 0.0)
+                days_t = lb_days.get(sname, 0.0)
+                if st_cap > 0.0 and days_t >= 1.0:
+                    cum_ret = (s_eq / st_cap) - 1.0
+                    tot_h = days_t * 24.0
+            if cum_ret is not None and tot_h >= 6.0:
+                ann_realized = max(-25.0, min(45.0, cum_ret * (8760.0 / tot_h) * 100.0))
+                w_obs = min(0.85, tot_h / (tot_h + 168.0))
+                shrunk_apr = w_obs * ann_realized + (1.0 - w_obs) * tier0_apr
+                return max(swept_reserve_apr, shrunk_apr) if shrunk_apr >= tier0_apr else shrunk_apr
+            return swept_reserve_apr
+
+        explicit_apr_opt = _opt_f(s_doc.get("blended_portfolio_apr_pct"))
+        if explicit_apr_opt is not None:
+            return explicit_apr_opt
+        active_carry_apr = 0.0
+        if isinstance(s_doc.get("positions"), dict) and s_doc["positions"]:
+            active_carry_apr = sum(
+                _f(p.get("leg_notional_usd") or p.get("hl_notional_usd") or p.get("notional_usd")) * _f(p.get("live_spread_apr_pct"))
+                for p in s_doc["positions"].values()
+                if isinstance(p, dict)
+            ) / s_eq
+        return active_carry_apr + swept_reserve_apr
 
     seen_sleeves: set[str] = set()
     sleeve_iter: list[tuple[str, float, float]] = []
@@ -2418,6 +2484,7 @@ def _compute_lookthrough_metrics(
             a_v = max(0.0, _f(alloc))
             sleeve_iter.append((str(sname), a_v, a_v / master_eq if master_eq > 0 else 0.0))
 
+    active_risk_weight = 0.0
     for sname, alloc, wt in sleeve_iter:
         if alloc <= 0.0 and wt <= 0.0:
             continue
@@ -2433,16 +2500,27 @@ def _compute_lookthrough_metrics(
             weighted_apr_sum += wt * ys_best_apr
             continue
         if sname == "crisis_cta":
+            active_risk_weight += wt
             cta_w = ((ap.get("cta_state") or {}).get("weights") or {}) if isinstance(ap.get("cta_state"), dict) else {}
             btc_w = _f(cta_w.get("BTC"))
             net_beta_sum += wt * btc_w
             cta_swept_t0, cta_unswept_cash = _cta_idle_cash_and_swept_tier0(ap, alloc)
             tier0_usd += cta_swept_t0
             idle_cash_usd += cta_unswept_cash
-            if cta_swept_t0 > 0.0 and master_eq > 0.0:
-                weighted_apr_sum += (cta_swept_t0 / master_eq) * tier0_apr
+            cta_idle_apr = ((cta_swept_t0 / alloc) * tier0_apr) if alloc > 0.0 else 0.0
+            cta_lb = lb_rows_by_id.get("crisis_cta") or {}
+            cta_days = _f(cta_lb.get("days_tracked"), 0.0)
+            cta_sp = _f(cta_lb.get("share_price_gross"), 0.0)
+            if cta_days >= 3.0 and cta_sp > 0.0:
+                ann_cta = max(-15.0, min(25.0, (cta_sp - 1.0) * (365.0 / cta_days) * 100.0))
+                w_cta = min(0.75, (cta_days * 24.0) / (cta_days * 24.0 + 336.0))
+                cta_est_apr = cta_idle_apr + w_cta * ann_cta
+                weighted_apr_sum += wt * cta_est_apr
+            else:
+                weighted_apr_sum += wt * cta_idle_apr
             continue
 
+        active_risk_weight += wt
         s_doc = sleeve_docs.get(sname)
         if isinstance(s_doc, dict):
             s_eq = max(_f(s_doc.get("equity_usd")), 1.0)
@@ -2470,15 +2548,19 @@ def _compute_lookthrough_metrics(
             tier0_usd += alloc * min(1.0, s_swept_t0 / s_eq)
             idle_cash_usd += alloc * min(1.0, unallocated_in_sleeve / s_eq)
 
-            s_apr = _f(s_doc.get("blended_portfolio_apr_pct"), 0.0)
-            if s_apr == 0.0 and isinstance(s_doc.get("positions"), dict) and s_doc["positions"]:
-                s_apr = sum(
-                    _f(p.get("leg_notional_usd") or p.get("hl_notional_usd") or p.get("notional_usd")) * _f(p.get("live_spread_apr_pct"))
-                    for p in s_doc["positions"].values()
-                    if isinstance(p, dict)
-                ) / s_eq
+            s_apr = _estimate_lookthrough_sleeve_apr_pct(
+                sname,
+                s_doc,
+                s_eq=s_eq,
+                s_swept_t0=s_swept_t0,
+                s_hlp=s_hlp,
+            )
             weighted_apr_sum += wt * s_apr
         net_beta_sum += wt * lb_beta_aliases.get(sname, 0.0)
+
+    if active_risk_weight > 0.0 and master_eq > 0.0:
+        lookthrough_active_share = max(0.0, 1.0 - (tier0_usd + hlp_usd) / master_eq)
+        weighted_apr_sum -= 1.0 * lookthrough_active_share
 
     if master_eq <= 0.0:
         return {

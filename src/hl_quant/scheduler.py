@@ -244,6 +244,8 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_cex_dex_paper"),
+            "--child-clip-usd",
+            os.environ.get("HL_CEX_DEX_CHILD_CLIP_USD", "3500"),
         ]
 
     def _frontier_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -274,6 +276,8 @@ def build_job_specs() -> list[JobSpec]:
             "--state-dir",
             str(data_dir / "paper/hl_spot_perp_paper"),
         ]
+        if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
+            cmd.append("--enable-portfolio-margin")
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -292,6 +296,26 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_hl_autopilot_tick.py"),
             "--data-root",
             str(data_dir / "paper"),
+            "--min-stat-arb-weight",
+            os.environ.get("HL_AP_MIN_STAT_ARB_WEIGHT", "0.26"),
+            "--stat-arb-pre-gate-cap-weight",
+            os.environ.get("HL_AP_STAT_ARB_PRE_CAP", "0.30"),
+            "--stat-arb-post-gate-target-weight",
+            os.environ.get("HL_AP_STAT_ARB_POST_TARGET", "0.32"),
+            "--stat-arb-post-gate-cap-weight",
+            os.environ.get("HL_AP_STAT_ARB_POST_CAP", "0.35"),
+            "--min-micro-alpha-weight",
+            os.environ.get("HL_AP_MIN_MICRO_ALPHA_WEIGHT", "0.08"),
+            "--micro-alpha-pre-gate-cap-weight",
+            os.environ.get("HL_AP_MICRO_ALPHA_PRE_CAP", "0.10"),
+            "--micro-alpha-post-gate-target-weight",
+            os.environ.get("HL_AP_MICRO_ALPHA_POST_TARGET", "0.10"),
+            "--micro-alpha-post-gate-cap-weight",
+            os.environ.get("HL_AP_MICRO_ALPHA_POST_CAP", "0.12"),
+            "--max-tier0-reserve-weight",
+            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.35"),
+            "--carry-tilt-strength",
+            os.environ.get("HL_AP_CARRY_TILT", "0.85"),
         ]
         if _env_flag("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", False):
             cmd.append("--enforce-readiness-caps")
@@ -394,6 +418,12 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_hl_stat_arb_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_stat_arb_paper"),
+            "--max-slots",
+            os.environ.get("HL_STAT_ARB_MAX_SLOTS", "8"),
+            "--slot-equity-frac",
+            os.environ.get("HL_STAT_ARB_SLOT_EQUITY_FRAC", "0.15"),
+            "--extra-pairs",
+            os.environ.get("HL_STAT_ARB_EXTRA_PAIRS", "AVAX/NEAR,AAVE/CRV,LTC/BCH"),
         ]
 
     def _hlp_delta_hedge_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -446,6 +476,12 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_micro_alpha_paper"),
             "--snapshot-path",
             str(data_dir / "paper/hl_liq_funding_alpha/snapshot.json"),
+            "--settlement-slot-notional-usd",
+            os.environ.get("HL_MICRO_ALPHA_SLOT_USD", "6000"),
+            "--settlement-target-residual-vol-18m-bps",
+            os.environ.get("HL_MICRO_ALPHA_TARGET_RVOL_BPS", "50.0"),
+            "--settlement-tier2-slot-scale",
+            os.environ.get("HL_MICRO_ALPHA_TIER2_SCALE", "0.60"),
         ]
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

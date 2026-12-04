@@ -1002,9 +1002,15 @@ def run_boros_paper_tick(
                     and edge_gate_ok
                     and opp_shortfall_usd > max(1.0, cfg.underwater_exit_cost_mult) * max(est_exit_cost_usd, 0.01)
                 )
-                if is_underwater and hours_held_pos >= min_uw_hold_h:
+                eff_min_uw_hold_h = min(min_uw_hold_h, 12.0) if rem_locked_roe_pct < 0.0 else min_uw_hold_h
+                eff_uw_confirm = (
+                    min(max(1, int(cfg.exit_confirm_ticks)), 2)
+                    if rem_locked_roe_pct < 0.0
+                    else max(1, int(cfg.exit_confirm_ticks))
+                )
+                if is_underwater and hours_held_pos >= eff_min_uw_hold_h:
                     pos["underwater_roe_streak"] = _int_safe(pos.get("underwater_roe_streak"), 0) + 1
-                    if pos["underwater_roe_streak"] >= max(1, int(cfg.exit_confirm_ticks)):
+                    if pos["underwater_roe_streak"] >= eff_uw_confirm:
                         reason = f"underwater_roe_below_tier0({rem_locked_roe_pct:+.1f}%<{tier0_hurdle_apr_pct:.1f}%)"
                 else:
                     pos["underwater_roe_streak"] = 0
