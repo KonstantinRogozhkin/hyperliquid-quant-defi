@@ -577,6 +577,132 @@ def _count_discrete_settlements(
     return max(0, min(max(1, int(max_count)), int(cnt)))
 
 
+class _HttpxVenueGetAdapter:
+    """Minimal ``PublicGetClient.get`` adapter backed by an existing ``httpx.Client``."""
+
+    __slots__ = ("_client", "_base_url")
+
+    def __init__(self, client: httpx.Client, base_url: str) -> None:
+        self._client = client
+        self._base_url = base_url.rstrip("/")
+
+    def get(self, path: str, params: dict[str, Any]) -> Any:
+        url = f"{self._base_url}{path}" if path.startswith("/") else f"{self._base_url}/{path}"
+        resp = self._client.get(url, params=params)
+        if resp.status_code != 200:
+            raise cex.CexDataError(f"{path} rejected with HTTP {resp.status_code}")
+        return resp.json()
+
+
+def _fetch_hl_settled_funding_events(
+    client: httpx.Client,
+    coin: str,
+    start_ms: int,
+    end_ms: int,
+    *,
+    info_url: str = cds.HL_INFO_URL,
+) -> list[tuple[int, float]] | None:
+    """Fetch realized Hyperliquid ``fundingHistory`` events in ``[start_ms, end_ms]``."""
+    if end_ms < start_ms or not coin:
+        return None
+    events: dict[int, float] = {}
+    cursor = int(start_ms)
+    try:
+        for _ in range(4):
+            resp = client.post(
+                info_url,
+                json={"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": int(end_ms)},
+            )
+            if resp.status_code != 200:
+                return None
+            rows = resp.json()
+            if not isinstance(rows, list):
+                return None
+            if not rows:
+                break
+            max_t = cursor
+            for item in rows:
+                if not isinstance(item, dict) or "fundingRate" not in item:
+                    continue
+                t_val = _int_safe(item.get("time"), -1)
+                r_val = _opt_f(item.get("fundingRate"))
+                if r_val is not None and start_ms <= t_val <= end_ms:
+                    events[t_val] = r_val
+                if t_val > max_t:
+                    max_t = t_val
+            if len(rows) < 500 or max_t <= cursor or max_t >= end_ms:
+                break
+            cursor = max_t + 1
+    except Exception:
+        return None
+    return sorted(events.items()) if events else None
+
+
+def _fetch_cex_settled_funding_events(
+    client: httpx.Client,
+    venue: str,
+    raw_symbol: str,
+    start_ms: int,
+    end_ms: int,
+    *,
+    now_ms: int,
+) -> list[tuple[int, float]] | None:
+    """Fetch realized historical CEX settlement coupons in ``[start_ms, end_ms]``."""
+    if end_ms < start_ms or not raw_symbol:
+        return None
+    base_urls = {
+        "binance": cex.BINANCE_FAPI,
+        "bybit": cex.BYBIT_API,
+        "okx": cex.OKX_API,
+    }
+    base_url = base_urls.get(str(venue).lower())
+    if not base_url:
+        return None
+    try:
+        adapter = _HttpxVenueGetAdapter(client, base_url)
+        collected = cex.collect_funding(
+            adapter,  # type: ignore[arg-type]
+            str(venue).lower(),
+            raw_symbol,
+            int(start_ms),
+            int(end_ms),
+            now_ms=int(now_ms),
+            max_pages=4,
+        )
+        df = collected.rows
+        if df is None or df.empty:
+            return None
+        out: list[tuple[int, float]] = []
+        for row in df.itertuples(index=False):
+            t_val = _int_safe(getattr(row, "time_ms", -1), -1)
+            r_val = _opt_f(getattr(row, "funding_rate", None))
+            if r_val is not None and start_ms <= t_val <= end_ms:
+                out.append((t_val, r_val))
+        out.sort(key=lambda kv: kv[0])
+        return out if out else None
+    except Exception:
+        return None
+
+
+def _resolve_discrete_coupon_sum(
+    events: list[tuple[int, float]] | None,
+    *,
+    expected_crossings: int,
+    fallback_coupon_rate: float,
+) -> float:
+    """Resolve total settled coupon rate for ``expected_crossings`` using historical events + pre-settlement fallback."""
+    if expected_crossings <= 0:
+        return 0.0
+    if events:
+        # Take at most the ``expected_crossings`` latest settled events in (eff_start_ms, ts_ms]
+        # so millisecond timestamp jitter at an already-booked boundary cannot double-count.
+        used = events[-expected_crossings:]
+        hist_sum = sum(r for _, r in used)
+        missing = expected_crossings - len(used)
+        return hist_sum + (float(missing) * fallback_coupon_rate if missing > 0 else 0.0)
+    return float(expected_crossings) * fallback_coupon_rate
+
+
 def run_cex_dex_paper_tick(
     client: httpx.Client | None = None,
     *,
@@ -586,6 +712,7 @@ def run_cex_dex_paper_tick(
     hl_quotes: dict[str, cds.DexMarketQuote] | None = None,
     cex_quotes_by_venue: dict[str, dict[str, cds.DexMarketQuote]] | None = None,
     book_fetcher: Any = None,
+    settled_funding_fetcher: Any = None,
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent CEX x DEX paper tick across Hyperliquid x {OKX, Bybit, Binance}."""
@@ -841,6 +968,10 @@ def run_cex_dex_paper_tick(
                 use_discrete_pos = bool(pos.get("discrete_settlement_accrual"))
             else:
                 use_discrete_pos = False
+            cur_hl_rate_h = _f(hl_q.funding_rate_h, 0.0)
+            cur_cex_rate_h = _f(cq.funding_rate_h, 0.0)
+            pre_settle_hl_rate_h = _f(pos.get("last_hl_funding_rate_h"), cur_hl_rate_h)
+            pre_settle_cex_rate_h = _f(pos.get("last_cex_funding_rate_h"), cur_cex_rate_h)
             if use_discrete_pos and p_start > 0:
                 cap_window_ms = int(round(dt_cap_h * 3_600_000.0))
                 eff_start_ms = max(p_start, ts_ms - cap_window_ms)
@@ -859,11 +990,46 @@ def run_cex_dex_paper_tick(
                     anchor_ms=cex_anchor_ms,
                     max_count=max(1, int(math.ceil(dt_cap_h / max(1.0, live_cex_iv_h)))),
                 )
-                hl_fund_leg = (-hl_sign) * hl_ntl * _f(hl_q.funding_rate_h, 0.0) * float(hl_crossings)
-                cex_fund_leg = hl_sign * cex_ntl * _f(cq.funding_rate_h, 0.0) * live_cex_iv_h * float(cex_crossings)
+                hl_settled_events: list[tuple[int, float]] | None = None
+                cex_settled_events: list[tuple[int, float]] | None = None
+                if hl_crossings > 0:
+                    if settled_funding_fetcher is not None:
+                        try:
+                            hl_settled_events = settled_funding_fetcher("hyperliquid", coin, eff_start_ms + 1, ts_ms)
+                        except Exception:
+                            hl_settled_events = None
+                    elif http_client is not None:
+                        hl_settled_events = _fetch_hl_settled_funding_events(
+                            http_client, coin, eff_start_ms + 1, ts_ms
+                        )
+                if cex_crossings > 0:
+                    raw_sym_pos = str(pos.get("cex_raw_symbol") or getattr(cq, "raw_symbol", "") or "")
+                    if settled_funding_fetcher is not None:
+                        try:
+                            cex_settled_events = settled_funding_fetcher(v, raw_sym_pos, eff_start_ms + 1, ts_ms)
+                        except Exception:
+                            cex_settled_events = None
+                    elif http_client is not None and raw_sym_pos:
+                        cex_settled_events = _fetch_cex_settled_funding_events(
+                            http_client, v, raw_sym_pos, eff_start_ms + 1, ts_ms, now_ms=ts_ms
+                        )
+                hl_coupon_sum = _resolve_discrete_coupon_sum(
+                    hl_settled_events,
+                    expected_crossings=hl_crossings,
+                    fallback_coupon_rate=pre_settle_hl_rate_h,
+                )
+                cex_coupon_sum = _resolve_discrete_coupon_sum(
+                    cex_settled_events,
+                    expected_crossings=cex_crossings,
+                    fallback_coupon_rate=pre_settle_cex_rate_h * live_cex_iv_h,
+                )
+                hl_fund_leg = (-hl_sign) * hl_ntl * hl_coupon_sum
+                cex_fund_leg = hl_sign * cex_ntl * cex_coupon_sum
             else:
-                hl_fund_leg = (-hl_sign) * hl_ntl * _f(hl_q.funding_rate_h, 0.0) * pos_dt_h
-                cex_fund_leg = hl_sign * cex_ntl * _f(cq.funding_rate_h, 0.0) * pos_dt_h
+                hl_fund_leg = (-hl_sign) * hl_ntl * cur_hl_rate_h * pos_dt_h
+                cex_fund_leg = hl_sign * cex_ntl * cur_cex_rate_h * pos_dt_h
+            pos["last_hl_funding_rate_h"] = cur_hl_rate_h
+            pos["last_cex_funding_rate_h"] = cur_cex_rate_h
             fund_pnl = hl_fund_leg + cex_fund_leg
             if not (math.isfinite(basis_pnl) and math.isfinite(fund_pnl)):
                 continue
@@ -2499,6 +2665,14 @@ def run_cex_dex_paper_tick(
                     "cex_funding_interval_hours": round(float(cex_interval_h_cand), 2),
                     "cex_next_funding_ms": int(next_cex_ms_cand),
                     "discrete_settlement_accrual": bool(cfg.use_discrete_settlement_accrual),
+                    "last_hl_funding_rate_h": _f(
+                        getattr(hl_cand_q, "funding_rate_h", None),
+                        _f(r.get("hl_apr_pct")) / (cds.HOURS_PER_YEAR * 100.0),
+                    ),
+                    "last_cex_funding_rate_h": _f(
+                        getattr((cex_maps.get(v) or {}).get(coin), "funding_rate_h", None),
+                        _f(r.get("cex_apr_pct")) / (cds.HOURS_PER_YEAR * 100.0),
+                    ),
                     "cum_cost_usd": round(entry_cost, 4),
                     "cum_funding_usd": 0.0,
                     "cum_basis_mtm_usd": 0.0,

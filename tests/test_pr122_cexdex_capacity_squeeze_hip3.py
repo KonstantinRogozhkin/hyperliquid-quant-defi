@@ -502,9 +502,10 @@ def test_legacy_continuous_position_preserves_mode_and_long_gap_caps_both_legs_e
 
     # 2. Discrete position after a 32-hour outage (Day 1 08:05 -> Day 2 16:05, capped at 24h):
     #    Shared capped window [Day 1 16:05, Day 2 16:05] counts 24 HL crossings (24h) and 3 CEX 8h crossings (24h).
-    #    Equal $8k legs at identical 87.6% APR (1 bp/h) must cancel to exact $0.00 net funding!
+    #    Equal $8k legs with identical constant settled funding of 1 bp/h must cancel to exact $0.00 net funding!
     t_open = _ts_utc(2026, 12, 4, 8, 5)
-    t_gap = _ts_utc(2026, 12, 5, 16, 5)  # 32h later (> 24h cap)
+    t_pre_gap = _ts_utc(2026, 12, 4, 8, 25)
+    t_gap = _ts_utc(2026, 12, 5, 16, 25)  # 32h later (> 24h cap)
     d_gap = tmp_path / "cx_gap_cap"
     cdp.run_cex_dex_paper_tick(
         None,
@@ -517,10 +518,21 @@ def test_legacy_continuous_position_preserves_mode_and_long_gap_caps_both_legs_e
             enforce_cex_settlement_clock=False,
             max_payback_hours=100.0,
             min_half_life_to_breakeven_ratio=0.0,
+            min_tick_interval_ms=600_000,
         ),
         now_ms=t_open,
         hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 87.6)},
         cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 0.0, interval_h=8.0, next_ms=_ts_utc(2026, 12, 4, 16, 0))}},
+        book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+    )
+    # Before the outage, CEX rate converges to 87.6% (still 08:25 -> 0 crossings)
+    cdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=d_gap,
+        cfg=cfg_disc,
+        now_ms=t_pre_gap,
+        hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 87.6)},
+        cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 87.6, interval_h=8.0, next_ms=_ts_utc(2026, 12, 4, 16, 0))}},
         book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
     )
     r_gap = cdp.run_cex_dex_paper_tick(
@@ -533,4 +545,83 @@ def test_legacy_continuous_position_preserves_mode_and_long_gap_caps_both_legs_e
         book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
     )
     assert r_gap["state"]["positions"]["ETH"]["cum_funding_usd"] == pytest.approx(0.0, abs=1e-4)
+
+
+def test_discrete_settlement_uses_historical_settled_coupons_not_post_reset_live_estimate(tmp_path: Path) -> None:
+    import httpx
+
+    t_open = _ts_utc(2026, 12, 4, 15, 20)
+    t_settle = _ts_utc(2026, 12, 4, 16, 0)
+    t_after = _ts_utc(2026, 12, 4, 16, 10)
+    next_00 = _ts_utc(2026, 12, 5, 0, 0)
+
+    cfg = cdp.CexDexPaperConfig(
+        slot_notional_usd=8_000.0,
+        use_discrete_settlement_accrual=True,
+        min_persistence_ticks=1,
+        use_ewma_entry_gate=False,
+        enforce_cex_settlement_clock=False,
+        max_payback_hours=100.0,
+        min_half_life_to_breakeven_ratio=0.0,
+        min_tick_interval_ms=600_000,
+    )
+
+    # 1. Live HTTP path: at 16:10 UTC, live OKX quote has ALREADY reset to 0% for the 00:00 cycle,
+    #    while historical funding-rate-history reports the actual 16:00 coupon of +0.0008 (8 bps -> -$6.40 for Long OKX)
+    #    and Hyperliquid fundingHistory reports +0.0002 (2 bps -> +$1.60 for Short HL).
+    #    Net settled funding MUST be +$1.60 - $6.40 = -$4.80 (NEVER $0.00 from post-settlement estimate!).
+    def mock_handler(req: httpx.Request) -> httpx.Response:
+        if "hyperliquid.xyz" in str(req.url) and req.method == "POST":
+            return httpx.Response(200, json=[{"coin": "ETH", "time": t_settle, "fundingRate": "0.0002", "premium": "0.0"}])
+        if "/api/v5/public/funding-rate-history" in req.url.path:
+            return httpx.Response(
+                200,
+                json={"code": "0", "data": [{"instId": "ETH-USDT-SWAP", "fundingTime": str(t_settle), "fundingRate": "0.0008"}]},
+            )
+        return httpx.Response(404)
+
+    d_live = tmp_path / "cx_hist_live"
+    cdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=d_live,
+        cfg=cfg,
+        now_ms=t_open,
+        hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 175.2)},  # 2 bp/h
+        cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 87.6, interval_h=8.0, next_ms=next_00)}},  # 1 bp/h = 8 bp/8h
+        book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+    )
+    with httpx.Client(transport=httpx.MockTransport(mock_handler)) as client:
+        r_live = cdp.run_cex_dex_paper_tick(
+            client,
+            state_dir=d_live,
+            cfg=cfg,
+            now_ms=t_after,
+            hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 0.0)},  # Post-settlement reset to 0%!
+            cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 0.0, interval_h=8.0, next_ms=next_00)}},
+            book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+        )
+    assert r_live["state"]["positions"]["ETH"]["cum_funding_usd"] == pytest.approx(1.60 - 6.40, abs=1e-3)
+
+    # 2. Offline fallback (no HTTP client): even when 16:10 live quotes reset to 0%, pre-settlement
+    #    persisted rates (2 bp HL + 8 bp OKX from 15:20) book exact -$4.80 instead of $0.00!
+    d_off = tmp_path / "cx_hist_offline"
+    cdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=d_off,
+        cfg=cfg,
+        now_ms=t_open,
+        hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 175.2)},
+        cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 87.6, interval_h=8.0, next_ms=next_00)}},
+        book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+    )
+    r_off = cdp.run_cex_dex_paper_tick(
+        None,
+        state_dir=d_off,
+        cfg=cfg,
+        now_ms=t_after,
+        hl_quotes={"ETH": _q("hyperliquid", "ETH", 100.0, 0.0)},
+        cex_quotes_by_venue={"okx": {"ETH": _q("okx", "ETH", 100.0, 0.0, interval_h=8.0, next_ms=next_00)}},
+        book_fetcher=lambda _v, _s, _c="": _deep_book(100.0),
+    )
+    assert r_off["state"]["positions"]["ETH"]["cum_funding_usd"] == pytest.approx(1.60 - 6.40, abs=1e-3)
 
