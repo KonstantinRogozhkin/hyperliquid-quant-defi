@@ -169,31 +169,34 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
     cx_snap = _read_json(cx_path)
     if isinstance(cx_snap, dict):
         ts = _snapshot_ts_ms(cx_snap, cx_path)
-        for cand in cx_snap.get("candidates") or []:
-            if not isinstance(cand, dict) or ts < min_keep_ms:
-                continue
-            sym = _clean_str(cand.get("coin"), cand.get("symbol"))
-            ven = _clean_str(cand.get("cex_venue"), cand.get("venue"))
-            if not sym:
-                continue
-            hl_apr = _first_opt_f(cand.get("hl_apr_pct"), cand.get("hl_funding_apr_pct"))
-            cex_apr = _first_opt_f(cand.get("cex_apr_pct"), cand.get("cex_funding_apr_pct"))
-            raw_spr = _first_opt_f(cand.get("spread_apr_pct"), cand.get("gross_spread_apr_pct"))
-            is_short_hl = _infer_short_hl(cand)
-            signed_short_hl: float | None = None
-            if hl_apr is not None and cex_apr is not None:
-                signed_short_hl = hl_apr - cex_apr
-            elif raw_spr is not None and is_short_hl is not None:
-                signed_short_hl = raw_spr if is_short_hl else -raw_spr
-            if signed_short_hl is not None:
-                _emit_short_hl_pair_rates(
-                    out,
-                    strategy_id="cex_dex_paper",
-                    sym=sym,
-                    ven=ven,
-                    ts=ts,
-                    signed_short_hl_apr=signed_short_hl,
-                )
+        seen_cx_obs: set[tuple[str, str]] = set()
+        for src_key in ("candidates", "all_spread_rates"):
+            for cand in cx_snap.get(src_key) or []:
+                if not isinstance(cand, dict) or ts < min_keep_ms:
+                    continue
+                sym = _clean_str(cand.get("coin"), cand.get("symbol"))
+                ven = _clean_str(cand.get("cex_venue"), cand.get("venue"))
+                if not sym or (sym.upper(), ven.lower()) in seen_cx_obs:
+                    continue
+                seen_cx_obs.add((sym.upper(), ven.lower()))
+                hl_apr = _first_opt_f(cand.get("hl_apr_pct"), cand.get("hl_funding_apr_pct"))
+                cex_apr = _first_opt_f(cand.get("cex_apr_pct"), cand.get("cex_funding_apr_pct"))
+                raw_spr = _first_opt_f(cand.get("spread_apr_pct"), cand.get("gross_spread_apr_pct"))
+                is_short_hl = _infer_short_hl(cand)
+                signed_short_hl: float | None = None
+                if hl_apr is not None and cex_apr is not None:
+                    signed_short_hl = hl_apr - cex_apr
+                elif raw_spr is not None and is_short_hl is not None:
+                    signed_short_hl = raw_spr if is_short_hl else -raw_spr
+                if signed_short_hl is not None:
+                    _emit_short_hl_pair_rates(
+                        out,
+                        strategy_id="cex_dex_paper",
+                        sym=sym,
+                        ven=ven,
+                        ts=ts,
+                        signed_short_hl_apr=signed_short_hl,
+                    )
 
     # 3. Cross-DEX snapshot (JSON or hl_cross_dex_v2/opportunities.parquet)
     def _ingest_cross_dex_row(rec: dict[str, Any], ts: int) -> None:
@@ -389,16 +392,29 @@ def _gate_direction_tag(strategy_id: str, ev: dict[str, Any]) -> str:
     return ""
 
 
+def _window_stats(
+    series: list[list[float]],
+    *,
+    start_ms: int,
+    end_ms: int,
+) -> tuple[float | None, int, float]:
+    pts = [(int(ts), float(apr)) for ts, apr in series if start_ms <= int(ts) <= end_ms]
+    if not pts:
+        return None, 0, 0.0
+    pts.sort(key=lambda p: p[0])
+    avg_v = sum(p[1] for p in pts) / len(pts)
+    span_h = max(0.0, (pts[-1][0] - pts[0][0]) / 3_600_000.0)
+    return avg_v, len(pts), round(span_h, 2)
+
+
 def _avg_apr_in_window(
     series: list[list[float]],
     *,
     start_ms: int,
     end_ms: int,
 ) -> float | None:
-    vals = [float(apr) for ts, apr in series if start_ms <= int(ts) <= end_ms]
-    if not vals:
-        return None
-    return sum(vals) / len(vals)
+    avg_v, _, _ = _window_stats(series, start_ms=start_ms, end_ms=end_ms)
+    return avg_v
 
 
 def _lookup_series(
@@ -612,6 +628,8 @@ def evaluate_counterfactuals(
             key = _gate_counterfactual_key(sid, sym, ven, ev_ts)
             ev_dir = _gate_direction_tag(sid, ev) or None
             ev_borrow = _opt_f(ev.get("borrow_apr_pct"))
+            ev_l2_slip = _opt_f(ev.get("l2_slip_bps"))
+            ev_exec_basis = _opt_f(ev.get("exec_basis_bps"))
             if key in rejected_gates:
                 continue
             if key in pending_gates:
@@ -619,6 +637,10 @@ def evaluate_counterfactuals(
                     pending_gates[key]["direction"] = ev_dir
                 if pending_gates[key].get("borrow_apr_pct") is None and ev_borrow is not None:
                     pending_gates[key]["borrow_apr_pct"] = round(max(0.0, ev_borrow), 4)
+                if pending_gates[key].get("l2_slip_bps") is None and ev_l2_slip is not None:
+                    pending_gates[key]["l2_slip_bps"] = round(max(0.0, ev_l2_slip), 3)
+                if pending_gates[key].get("exec_basis_bps") is None and ev_exec_basis is not None:
+                    pending_gates[key]["exec_basis_bps"] = round(ev_exec_basis, 3)
                 continue
             pending_gates[key] = {
                 "strategy_id": sid,
@@ -627,6 +649,8 @@ def evaluate_counterfactuals(
                 "apr_pct": round(_f(ev.get("apr_pct")), 2),
                 "direction": ev_dir,
                 **({"borrow_apr_pct": round(max(0.0, ev_borrow), 4)} if ev_borrow is not None else {}),
+                **({"l2_slip_bps": round(max(0.0, ev_l2_slip), 3)} if ev_l2_slip is not None else {}),
+                **({"exec_basis_bps": round(ev_exec_basis, 3)} if ev_exec_basis is not None else {}),
                 "ts_ms": ev_ts,
             }
 
@@ -641,7 +665,14 @@ def evaluate_counterfactuals(
         ven = str(pev.get("venue") or "")
         dir_tag = str(pev.get("direction") or "")
         gate_borrow_drag = max(0.0, _f(pev.get("borrow_apr_pct"), 0.0)) if (sid == "spot_perp_paper" and dir_tag == "long_perp") else 0.0
-        rt_cost_bps = _DEFAULT_SHADOW_RT_COST_BPS.get(sid, 10.0)
+        base_rt_cost_bps = _DEFAULT_SHADOW_RT_COST_BPS.get(sid, 10.0)
+        entry_l2_slip = _opt_f(pev.get("l2_slip_bps"))
+        entry_exec_basis = _opt_f(pev.get("exec_basis_bps"))
+        # exec_basis from VWAP L2 simulation already embeds entry l2_slip_bps; use max(l2_slip, -exec_basis)
+        # so adverse mid-price basis beyond slippage is captured without double-counting entry slippage.
+        slip_pen = max(0.0, entry_l2_slip) if entry_l2_slip is not None else 0.0
+        adverse_basis_pen = max(0.0, -entry_exec_basis) if entry_exec_basis is not None else 0.0
+        rt_cost_bps = round(base_rt_cost_bps + max(slip_pen, adverse_basis_pen), 2)
         ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven, dir_tag=dir_tag)
 
         # Intermediate 6h shadow check
@@ -657,7 +688,9 @@ def evaluate_counterfactuals(
             if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
                 pending_gates.pop(key, None)
             continue
-        avg_24h = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
+        avg_24h, samples_24h, coverage_h_24h = _window_stats(
+            ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS
+        )
         if avg_24h is None:
             if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
                 pending_gates.pop(key, None)
@@ -671,6 +704,7 @@ def evaluate_counterfactuals(
         gross_24h_bps = (eff_gate_apr * 100.0) / 365.0
         shadow_net_bps = round(gross_24h_bps - rt_cost_bps, 2)
         would_have_paid_back = shadow_net_bps > 0.0
+        coverage_quality = "full" if (samples_24h >= 4 and coverage_h_24h >= 6.0) else "sparse"
         verdict = "true_missed_alpha" if would_have_paid_back else "saved_from_funding_mirage"
         rejected_gates[key] = {
             "strategy_id": sid,
@@ -681,6 +715,11 @@ def evaluate_counterfactuals(
             "avg_apr_6h_pct": avg_6h,
             "avg_apr_24h_pct": round(eff_gate_apr, 2),
             "modeled_rt_cost_bps": rt_cost_bps,
+            **({"entry_l2_slip_bps": round(entry_l2_slip, 3)} if entry_l2_slip is not None else {}),
+            **({"entry_exec_basis_bps": round(entry_exec_basis, 3)} if entry_exec_basis is not None else {}),
+            "samples_24h": samples_24h,
+            "coverage_hours_24h": coverage_h_24h,
+            "coverage_quality": coverage_quality,
             "shadow_net_pnl_24h_bps": shadow_net_bps,
             "would_have_paid_back": would_have_paid_back,
             "verdict": verdict,

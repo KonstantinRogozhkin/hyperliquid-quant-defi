@@ -95,6 +95,7 @@ class PostTradeAttribution:
     vw_deconfounded_markout_bps: float | None = None
     vw_market_confounding_bps: float | None = None
     illiquid_fills_gt_100bps_drift_count: int = 0
+    windowed_attribution: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         obs_utc = (
@@ -688,12 +689,14 @@ def fetch_post_trade_snapshot(
         markout_series = {}
 
     ledger_updates: list[dict[str, Any]] = []
+    ledger_complete = True
     try:
         ledger_updates = fetch_all_user_ledger_updates(
             client, account_address, info_url=info_url, start_time_ms=int(start_time_ms)
         )
     except Exception:
         ledger_updates = []
+        ledger_complete = False
 
     return {
         "account_address": account_address,
@@ -701,6 +704,7 @@ def fetch_post_trade_snapshot(
         "markout_series": markout_series,
         "user_abstraction": user_abstraction,
         "ledger_updates": ledger_updates,
+        "ledger_complete": ledger_complete,
         "fills": fills_list,
         "fills_complete": fills_complete,
         "funding": funding if isinstance(funding, list) else [],
@@ -1031,6 +1035,7 @@ def load_paper_comparison(
         attributed_ret_pct = (testnet_net_pnl_usd / testnet_start) * 100.0
         testnet_ret_pct = attributed_ret_pct
     return {
+        "paper_source": paper_dir.name,
         "paper_ticks": int(len(ticks)),
         "paper_equity_usd": round(paper_eq, 2),
         "paper_return_pct": round(paper_ret_pct, 4),
@@ -1051,6 +1056,7 @@ def compute_post_trade_attribution(
     adl_warn_threshold: float = 2.0,
     is_growth_mode: bool = False,
     markout_cache_path: Path | None = None,
+    equity_history_path: Path | None = None,
 ) -> PostTradeAttribution:
     """Compute complete post-trade attribution, real ALO fill rate, markout & liquidation audit."""
     fills: list[dict[str, Any]] = snapshot.get("fills") or []
@@ -1139,6 +1145,18 @@ def compute_post_trade_attribution(
     mk_cache_dirty = False
     usd_fee_tokens = {"", "USDC", "USD", "USDT", "USDT0", "USDH", "USDE"}
 
+    def _normalize_fill_fee_usd(fl_row: dict[str, Any], fl_coin: str, fl_px: float) -> float:
+        raw_fee_v = _f(fl_row.get("fee"))
+        builder_fee_v = _f(fl_row.get("builderFee"))
+        fee_tok_v = str(fl_row.get("feeToken") or "USDC").strip().upper()
+        if fee_tok_v in usd_fee_tokens:
+            return raw_fee_v + builder_fee_v
+        if fee_tok_v == fl_coin.upper() and fl_px > 0:
+            return raw_fee_v * fl_px + builder_fee_v
+        if mids.get(fee_tok_v, 0.0) > 0:
+            return raw_fee_v * mids[fee_tok_v] + builder_fee_v
+        return builder_fee_v
+
     for fl in fills:
         coin = str(fl.get("coin") or "").strip()
         if not coin or _is_spot_fill_coin(coin):
@@ -1147,17 +1165,7 @@ def compute_post_trade_attribution(
         px = _f(fl.get("px"))
         sz = abs(_f(fl.get("sz")))
         notional = px * sz
-        raw_fee = _f(fl.get("fee"))
-        builder_fee = _f(fl.get("builderFee"))
-        fee_tok = str(fl.get("feeToken") or "USDC").strip().upper()
-        if fee_tok in usd_fee_tokens:
-            fee = raw_fee + builder_fee
-        elif fee_tok == coin.upper() and px > 0:
-            fee = raw_fee * px + builder_fee
-        elif mids.get(fee_tok, 0.0) > 0:
-            fee = raw_fee * mids[fee_tok] + builder_fee
-        else:
-            fee = builder_fee
+        fee = _normalize_fill_fee_usd(fl, coin, px)
         closed_pnl = _f(fl.get("closedPnl"))
         crossed = bool(fl.get("crossed", False))
         if "oid" in fl and fl["oid"] is not None:
@@ -1189,10 +1197,8 @@ def compute_post_trade_attribution(
         sgn = 1.0 if side == "B" else -1.0
         # (a) Directional drift vs CURRENT mid (hours/days after fill) -- NOT execution quality.
         mid = mids.get(coin, 0.0)
-        fill_dr_bps: float | None = None
         if mid > 0 and px > 0 and notional > 0:
             dr_bps = sgn * (mid - px) / px * 1e4
-            fill_dr_bps = dr_bps
             st["dr_num"] += dr_bps * notional
             st["dr_den"] += notional
             tot_dr_num += dr_bps * notional
@@ -1253,7 +1259,9 @@ def compute_post_trade_attribution(
                     tot_dmk_num += dmk_bps * notional
                     tot_dmk_den += notional
                     tot_conf_num += conf_bps * notional
-            if (fill_dr_bps is not None and abs(fill_dr_bps) > 100.0) or (mk_bps is not None and abs(mk_bps) > 100.0):
+            # Only count true fixed-horizon execution markout outliers (>100 bps);
+            # never conflate multi-day directional drift vs today's mid with execution slippage.
+            if mk_bps is not None and abs(mk_bps) > 100.0:
                 illiquid_gt_100bps_count += 1
 
     if markout_cache_path is not None and mk_cache_dirty:
@@ -1529,6 +1537,229 @@ def compute_post_trade_attribution(
     if abstraction and abstraction not in {"disabled", "default", "standard", "unifiedAccount", "portfolioMargin"}:
         mixed_warning = (mixed_warning + "; " if mixed_warning else "") + f"unrecognized userAbstraction={abstraction}"
 
+    # Period-bounded attribution slices (24h, 7d) using MTM flow-adjusted equity history when available
+    # so Reconciliation Bridge never compares realized-only live PnL against MTM paper equity.
+    obs_ms_eff = int(snapshot.get("observed_at_ms", 0))
+    if obs_ms_eff <= 0:
+        obs_ms_eff = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
+    windowed_attr: dict[str, dict[str, Any]] = {}
+    eq_hist_pts: list[tuple[int, float, float | None]] = []
+    raw_eq_hist = snapshot.get("equity_history")
+    if isinstance(raw_eq_hist, list):
+        for er in raw_eq_hist:
+            if isinstance(er, dict):
+                e_ts = int(_f(er.get("ts_ms"), _f(er.get("observed_at_ms"), 0.0)))
+                e_val = _f(er.get("equity_usd"), 0.0)
+                ef_raw = er.get("net_external_flow_usd")
+                ef_val = _f(ef_raw) if (ef_raw is not None and math.isfinite(_f(ef_raw, float("nan")))) else None
+                if e_ts > 0 and e_val > 0.0:
+                    eq_hist_pts.append((e_ts, e_val, ef_val))
+    if equity_history_path is not None and equity_history_path.is_file():
+        try:
+            eh_df = pd.read_parquet(equity_history_path)
+            if not eh_df.empty and "equity_usd" in eh_df.columns:
+                ts_c_eh = "ts_ms" if "ts_ms" in eh_df.columns else ("observed_at_ms" if "observed_at_ms" in eh_df.columns else None)
+                if ts_c_eh:
+                    for er in eh_df.to_dict(orient="records"):
+                        e_ts = int(_f(er.get(ts_c_eh), 0.0))
+                        e_val = _f(er.get("equity_usd"), 0.0)
+                        ef_raw = er.get("net_external_flow_usd")
+                        ef_val = _f(ef_raw) if (ef_raw is not None and not pd.isna(ef_raw) and math.isfinite(_f(ef_raw, float("nan")))) else None
+                        if e_ts > 0 and e_val > 0.0:
+                            eq_hist_pts.append((e_ts, e_val, ef_val))
+        except Exception:
+            pass
+    eq_hist_pts.sort(key=lambda x: x[0])
+
+    paper_ticks_df: pd.DataFrame | None = None
+    if paper_dir is not None and (paper_dir / "ticks.parquet").is_file():
+        try:
+            paper_ticks_df = pd.read_parquet(paper_dir / "ticks.parquet")
+        except Exception:
+            paper_ticks_df = None
+    has_non_usdc_spot_bal = any(
+        isinstance(b, dict)
+        and str(b.get("coin") or "").strip().upper() not in {"", "USDC"}
+        and _f(b.get("total")) > 1e-12
+        for b in ((spot.get("balances") if isinstance(spot, dict) else None) or [])
+    )
+    has_any_spot_fills = any(
+        _is_spot_fill_coin(str(fl.get("coin") or "").strip())
+        for fl in fills
+    )
+
+    for w_label, w_ms in (("24h", 86_400_000), ("7d", 7 * 86_400_000)):
+        w_cut = obs_ms_eff - w_ms
+        w_coin: dict[str, dict[str, float]] = {}
+        w_fills_cnt = 0
+        has_pre_cutoff_perp_fills = False
+        w_vol = 0.0
+        w_fees = 0.0
+        w_real = 0.0
+        w_mk_num = 0.0
+        w_mk_den = 0.0
+        w_dmk_num = 0.0
+        w_dmk_den = 0.0
+        for fl in fills:
+            c_fl = str(fl.get("coin") or "").strip()
+            if not c_fl or _is_spot_fill_coin(c_fl):
+                continue
+            f_ms = int(_f(fl.get("time")))
+            if f_ms > 0 and f_ms < w_cut:
+                has_pre_cutoff_perp_fills = True
+                continue
+            px_f = _f(fl.get("px"))
+            sz_f = abs(_f(fl.get("sz")))
+            ntl_f = px_f * sz_f
+            fee_f = _normalize_fill_fee_usd(fl, c_fl, px_f)
+            cpnl_f = _f(fl.get("closedPnl"))
+            w_fills_cnt += 1
+            w_vol += ntl_f
+            w_fees += fee_f
+            w_real += cpnl_f
+            wc = w_coin.setdefault(c_fl, {"realized": 0.0, "fees": 0.0, "funding": 0.0, "vol": 0.0, "fills": 0.0})
+            wc["realized"] += cpnl_f
+            wc["fees"] += fee_f
+            wc["vol"] += ntl_f
+            wc["fills"] += 1.0
+            if ntl_f > 0.0:
+                ck_w = _markout_cache_key(fl)
+                ce_w = mk_cache.get(ck_w) if mk_cache else None
+                raw_mk_w = ce_w.get("mk_bps") if isinstance(ce_w, dict) else None
+                raw_dmk_w = ce_w.get("dmk_bps") if isinstance(ce_w, dict) else None
+                mk_w = _f(raw_mk_w) if (raw_mk_w is not None and math.isfinite(_f(raw_mk_w, float("nan")))) else None
+                dmk_w = _f(raw_dmk_w) if (raw_dmk_w is not None and math.isfinite(_f(raw_dmk_w, float("nan")))) else None
+                if mk_w is not None:
+                    w_mk_num += mk_w * ntl_f
+                    w_mk_den += ntl_f
+                if dmk_w is not None:
+                    w_dmk_num += dmk_w * ntl_f
+                    w_dmk_den += ntl_f
+        w_fund_tot = 0.0
+        for item in funding:
+            ft_w = int(_f(item.get("time")))
+            if ft_w > 0 and ft_w < w_cut:
+                continue
+            d_w = item.get("delta") if isinstance(item.get("delta"), dict) else item
+            c_fw = str(d_w.get("coin") or "").strip()
+            u_fw = _f(d_w.get("usdc"))
+            w_fund_tot += u_fw
+            if c_fw:
+                wc = w_coin.setdefault(c_fw, {"realized": 0.0, "fees": 0.0, "funding": 0.0, "vol": 0.0, "fills": 0.0})
+                wc["funding"] += u_fw
+        w_net_pnl = w_real + w_fund_tot - w_fees
+        # Resolve tightly-aligned MTM boundary equity for flow-adjusted live return (includes unrealized PnL delta).
+        # Require baseline within +/- max_align_ms (<= 6h) of w_cut so live and paper windows measure the same horizon.
+        max_align_ms = min(6 * 3_600_000, w_ms // 4)
+        base_pt: tuple[int, float, float | None] | None = None
+        best_dist: int | None = None
+        for pt_e in eq_hist_pts:
+            if pt_e[0] >= obs_ms_eff:
+                continue
+            dist = abs(pt_e[0] - w_cut)
+            if dist <= max_align_ms and (best_dist is None or dist < best_dist):
+                best_dist = dist
+                base_pt = pt_e
+        mtm_boundary_available = False
+        w_live_ret_pct: float | None = None
+        ledger_complete_flag = bool(snapshot.get("ledger_complete", ledger_rows is not None))
+        if base_pt is not None and base_pt[1] > 0.0:
+            b_ts, b_eq, b_flow = base_pt
+            flow_known = False
+            win_ext_flow = 0.0
+            if b_flow is not None and persisted_net_flow is not None:
+                win_ext_flow = persisted_net_flow - b_flow
+                flow_known = True
+            elif ledger_complete_flag:
+                win_ledger = [
+                    r
+                    for r in (ledger_rows or [])
+                    if isinstance(r, dict) and b_ts < int(_f(r.get("time"), 0.0)) <= obs_ms_eff
+                ]
+                win_ext_flow = float(net_external_usdc_flow_usd(win_ledger, acct_addr_str) or 0.0)
+                flow_known = True
+            if flow_known:
+                mtm_pnl = (total_eq - b_eq) - win_ext_flow
+                w_live_ret_pct = round((mtm_pnl / b_eq) * 100.0, 4)
+                w_net_pnl = mtm_pnl
+                mtm_boundary_available = True
+        elif (
+            ledger_complete_flag
+            and bool(snapshot.get("fills_complete", True))
+            and len(pos_map) == 0
+            and abs(tot_unrealized) <= 1e-6
+            and not has_pre_cutoff_perp_fills
+            and not has_non_usdc_spot_bal
+            and not has_any_spot_fills
+        ):
+            # Flat account with complete ledger and zero pre-cutoff fills: reconstruct starting equity before window P&L & flows
+            win_ledger_fb = [
+                r
+                for r in (ledger_rows or [])
+                if isinstance(r, dict) and w_cut < int(_f(r.get("time"), 0.0)) <= obs_ms_eff
+            ]
+            win_flow_fb = float(net_external_usdc_flow_usd(win_ledger_fb, acct_addr_str) or 0.0)
+            start_eq_fb = total_eq - w_net_pnl - win_flow_fb
+            if start_eq_fb > 1.0:
+                w_live_ret_pct = round((w_net_pnl / start_eq_fb) * 100.0, 4)
+                mtm_boundary_available = True
+        w_paper_ret_pct: float | None = None
+        if paper_ticks_df is not None and not paper_ticks_df.empty and "equity_usd" in paper_ticks_df.columns:
+            ts_col_w = "tick_ms" if "tick_ms" in paper_ticks_df.columns else ("ts_ms" if "ts_ms" in paper_ticks_df.columns else None)
+            if ts_col_w:
+                df_p_sorted = paper_ticks_df.sort_values(ts_col_w)
+                p_ts_arr = df_p_sorted[ts_col_w].astype(float).tolist()
+                p_eq_arr = df_p_sorted["equity_usd"].astype(float).tolist()
+                # Find paper start & end ticks tightly aligned within +/- max_align_ms of w_cut and obs_ms_eff
+                p0_idx: int | None = None
+                p0_best_dist: int | None = None
+                p1_idx: int | None = None
+                p1_best_dist: int | None = None
+                for idx_p, pt_ms in enumerate(p_ts_arr):
+                    pt_i = int(pt_ms)
+                    if pt_i < obs_ms_eff:
+                        dist_p0 = abs(pt_i - w_cut)
+                        if dist_p0 <= max_align_ms and (p0_best_dist is None or dist_p0 < p0_best_dist):
+                            p0_best_dist = dist_p0
+                            p0_idx = idx_p
+                    dist_p1 = abs(pt_i - obs_ms_eff)
+                    if pt_i <= obs_ms_eff + max_align_ms and dist_p1 <= max_align_ms and (p1_best_dist is None or dist_p1 < p1_best_dist):
+                        p1_best_dist = dist_p1
+                        p1_idx = idx_p
+                if p0_idx is not None and p1_idx is not None and p1_idx > p0_idx:
+                    p0 = _f(p_eq_arr[p0_idx])
+                    p1 = _f(p_eq_arr[p1_idx])
+                    if p0 > 0.0 and p_ts_arr[p1_idx] > p_ts_arr[p0_idx]:
+                        w_paper_ret_pct = round((p1 / p0 - 1.0) * 100.0, 4)
+        w_per_coin = [
+            {
+                "coin": ck,
+                "fills_count": int(cv["fills"]),
+                "fill_volume_usd": round(cv["vol"], 2),
+                "realized_pnl_usd": round(cv["realized"], 4),
+                "funding_pnl_usd": round(cv["funding"], 4),
+                "fees_usd": round(-cv["fees"], 4),
+                "net_pnl_usd": round(cv["realized"] + cv["funding"] - cv["fees"], 4),
+            }
+            for ck, cv in sorted(w_coin.items(), key=lambda kv: -kv[1]["vol"])
+        ]
+        windowed_attr[w_label] = {
+            "window": w_label,
+            "cutoff_ms": w_cut,
+            "mtm_boundary_available": mtm_boundary_available,
+            "fills_count": w_fills_cnt,
+            "total_volume_usd": round(w_vol, 2),
+            "realized_price_pnl_usd": round(w_real, 4),
+            "funding_pnl_usd": round(w_fund_tot, 4),
+            "fees_usd": round(-w_fees, 4),
+            "net_pnl_usd": round(w_net_pnl, 4),
+            "testnet_return_pct": w_live_ret_pct,
+            "paper_return_pct": w_paper_ret_pct,
+            "vw_markout_bps": round(w_mk_num / w_mk_den, 2) if w_mk_den > 0 else None,
+            "vw_deconfounded_markout_bps": round(w_dmk_num / w_dmk_den, 2) if w_dmk_den > 0 else None,
+            "per_coin": w_per_coin,
+        }
+
     return PostTradeAttribution(
         account_address=str(snapshot.get("account_address", "")),
         observed_at_ms=int(snapshot.get("observed_at_ms", 0)),
@@ -1571,6 +1802,7 @@ def compute_post_trade_attribution(
         vw_deconfounded_markout_bps=round(tot_dmk_num / tot_dmk_den, 2) if tot_dmk_den > 0 else None,
         vw_market_confounding_bps=round(tot_conf_num / tot_dmk_den, 2) if tot_dmk_den > 0 else None,
         illiquid_fills_gt_100bps_drift_count=illiquid_gt_100bps_count,
+        windowed_attribution=windowed_attr,
     )
 
 

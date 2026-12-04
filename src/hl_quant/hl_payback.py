@@ -834,11 +834,13 @@ def _build_closed_deals_analytics(
         int(_sf((sp_state or {}).get("payback_achieved_count"), 0.0)),
     )
     sp_has_row_net = any(r["net_pnl_usd"] is not None for r in sp_closed_rows)
-    if sp_has_row_net:
-        sp_real_pnl: float | None = round(sum(r["net_pnl_usd"] for r in sp_closed_rows if r["net_pnl_usd"] is not None), 2)
-    elif sp_closed_cnt > 0 and isinstance(sp_state, dict) and (
+    sp_has_missing_row_net = any(r["net_pnl_usd"] is None for r in sp_closed_rows)
+    sp_state_has_cum = isinstance(sp_state, dict) and (
         sp_state.get("cum_costs_usd") is not None or sp_state.get("cum_funding_usd") is not None
-    ):
+    )
+    if sp_has_row_net and not sp_has_missing_row_net:
+        sp_real_pnl: float | None = round(sum(r["net_pnl_usd"] for r in sp_closed_rows if r["net_pnl_usd"] is not None), 2)
+    elif sp_closed_cnt > 0 and sp_state_has_cum:
         sp_open_pos = _extract_positions_list(sp_state.get("positions"))
         open_f = sum(_sf(p.get("cum_funding_usd"), 0.0) for _, p in sp_open_pos)
         open_b = sum(_sf(p.get("cum_basis_mtm_usd"), 0.0) for _, p in sp_open_pos)
@@ -847,6 +849,8 @@ def _build_closed_deals_analytics(
         closed_b = _sf(sp_state.get("cum_basis_mtm_usd"), 0.0) - open_b
         closed_c = max(0.0, abs(_sf(sp_state.get("cum_costs_usd"), 0.0)) - open_c)
         sp_real_pnl = round(closed_f + closed_b - closed_c, 2)
+    elif sp_has_row_net:
+        sp_real_pnl = round(sum(r["net_pnl_usd"] for r in sp_closed_rows if r["net_pnl_usd"] is not None), 2)
     else:
         sp_real_pnl = None
     summaries.append(
@@ -1090,6 +1094,7 @@ def _build_go_live_gate(
     rolling_window_days: float = 14.0,
     rolling_max_deals: int = 20,
     excluded_strategy_ids: set[str] | frozenset[str] | None = None,
+    cohort_cutoff_ms: int = 0,
 ) -> dict[str, Any]:
     """Evaluate objective readiness gates before enabling Mainnet real-capital execution."""
     ap_churn = next((c for c in churn_detectors if c.get("strategy_id") == "autopilot"), None) or {}
@@ -1108,7 +1113,12 @@ def _build_go_live_gate(
     all_paid = sum(int(_sf(c.get("paid_back_count"), 0.0)) for c in paper_closed)
 
     if rolling_paper_deals:
-        eligible_deals = [r for r in rolling_paper_deals if str(r.get("strategy_id") or "") not in excl]
+        eligible_deals = [
+            r
+            for r in rolling_paper_deals
+            if str(r.get("strategy_id") or "") not in excl
+            and (cohort_cutoff_ms <= 0 or int(r.get("_ts_ms") or 0) >= cohort_cutoff_ms)
+        ]
         ordered_deals = sorted(
             eligible_deals,
             key=lambda r: (int(r.get("_ts_ms") or 0), 1 if r.get("paid_back") else 0),
@@ -1122,7 +1132,7 @@ def _build_go_live_gate(
             window_deals = ordered_deals[: max(1, rolling_max_deals)]
         tot_closed = len(window_deals)
         tot_paid = sum(1 for r in window_deals if bool(r.get("paid_back")))
-        if all_closed > len(eligible_deals) and tot_closed == 0:
+        if cohort_cutoff_ms <= 0 and all_closed > len(eligible_deals) and tot_closed == 0:
             tot_closed, tot_paid = all_closed, all_paid
     else:
         tot_closed = all_closed
@@ -1927,6 +1937,16 @@ def build_payback_payload(
                 sa_daily = min(sa_daily, sa_start * (25.0 / 100.0) / 365.0)
         else:
             sa_daily = 0.0
+        sa_swept = max(0.0, _sf(sa_state.get("swept_treasury_usd"), 0.0))
+        sa_idle_yield = max(
+            0.0,
+            _sf(sa_state.get("cum_idle_yield_usd"), _sf(sa_state.get("cum_idle_reserve_yield_usd"), 0.0)),
+        )
+        sa_t0_apr = _sf(
+            sa_state.get("reserve_apr_pct"),
+            _sf(sa_state.get("idle_reserve_apr_pct"), resolve_live_reserve_benchmark_apr(data_root)[0]),
+        )
+        sa_res_daily = sa_swept * (sa_t0_apr / 100.0) / 365.0
         sa_row = _finalize_strategy_row(
             strategy_id="stat_arb_paper",
             label_en=f"Stat-Arb Pairs ({sa_tag})",
@@ -1937,13 +1957,13 @@ def build_payback_payload(
             current_equity_usd=sa_eq,
             sunk_entry_fees_usd=sa_costs,
             est_exit_cost_usd=sa_exit_cost,
-            earned_carry_usd=max(0.0, sa_pair_pnl),
+            earned_carry_usd=max(0.0, sa_pair_pnl) + sa_idle_yield,
             basis_mtm_usd=min(0.0, sa_pair_pnl),
-            gross_carry_per_day_usd=sa_daily,
+            gross_carry_per_day_usd=sa_daily + sa_res_daily,
             mgmt_fee_per_day_usd=0.0,
             open_positions_count=len(sa_pos_list),
             active_notional_usd=sa_active_ntl,
-            reserve_notional_usd=0.0,
+            reserve_notional_usd=sa_swept,
             target_working_apr_pct=12.0,
             conservative_apr_pct=6.0,
             history=_build_usd_history_from_ticks(
@@ -2080,7 +2100,7 @@ def build_payback_payload(
     if cx_row is not None:
         sleeve_by_name["cex_dex_paper"] = (cx_eq, cx_days, cx_total_daily, cx_fund + cx_idle_yield, cx_costs, cx_open_entry_costs, cx_exit_cost, cx_active_ntl, cx_swept, len(cx_pos_list))
     if sa_row is not None:
-        sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily, max(0.0, sa_pair_pnl), sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, 0.0, len(sa_pos_list))
+        sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily + sa_res_daily, max(0.0, sa_pair_pnl) + sa_idle_yield, sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, sa_swept, len(sa_pos_list))
     ap_gross_daily = 0.0
     ap_earned_carry = 0.0
     ap_exit_cost = 0.0
@@ -2181,6 +2201,23 @@ def build_payback_payload(
                         "status_ru": "Доход хранилища без комиссий",
                     },
                 )
+            elif s_name == "hyperevm_yield_stack":
+                ys_doc_pb = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else {}
+                ys_strats_pb = ys_doc_pb.get("strategies") if isinstance(ys_doc_pb.get("strategies"), list) else []
+                ys_best_apr = max(
+                    (
+                        _sf(s.get("net_deposit_apr_pct"), 0.0)
+                        for s in ys_strats_pb
+                        if isinstance(s, dict)
+                        and str(s.get("rate_type") or "").lower() != "benchmark"
+                        and not s.get("is_benchmark")
+                        and (s.get("liq_buffer_pct") is None or _sf(s.get("liq_buffer_pct"), 0.0) >= 20.0)
+                    ),
+                    default=0.0,
+                )
+                ys_dir_daily = alloc_usd * (max(0.0, ys_best_apr) / 100.0) / 365.0
+                ap_gross_daily += ys_dir_daily
+                ap_reserve_ntl += alloc_usd
             elif s_name == "crisis_cta":
                 cta_lev = abs(_sf(cta_st.get("gross_leverage"), 0.0))
                 cta_ntl = alloc_usd * cta_lev
@@ -2231,7 +2268,15 @@ def build_payback_payload(
             + 37_500.0 * (eff_hlp_apr / 100.0) / 365.0
         )
         ap_reserve_ntl = sp_hlp_usd * (85_000.0 / max(sp_eq, 1.0)) + 37_500.0
-    ap_mgmt_daily = ap_eq * 0.01 / 365.0
+    ap_rt_mgmt = (autopilot.get("risk_telemetry") or {}) if isinstance(autopilot, dict) else {}
+    raw_mgmt_mult = ap_rt_mgmt.get("mgmt_fee_base_mult")
+    if raw_mgmt_mult is not None:
+        eff_mgmt_mult = max(0.0, min(1.0, _sf(raw_mgmt_mult, 1.0)))
+    elif ap_sleeves:
+        eff_mgmt_mult = max(0.0, min(1.0, 1.0 - (ap_reserve_ntl / max(ap_eq, 1.0))))
+    else:
+        eff_mgmt_mult = 1.0
+    ap_mgmt_daily = ap_eq * eff_mgmt_mult * 0.01 / 365.0
     ap_basis_mtm = (ap_eq - ap_start) - ap_earned_carry + ap_sunk_fees
     ap_tag = _fmt_cap_tag(ap_start)
     ap_row = _finalize_strategy_row(

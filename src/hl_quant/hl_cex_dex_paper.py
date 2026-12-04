@@ -1908,7 +1908,19 @@ def run_cex_dex_paper_tick(
                     or (not math.isfinite(exec_basis))
                     or l2_slip > eff_l2_slip_cap
                 ):
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="l2_slippage", detail=f"l2_slip={l2_slip}", direction=cand_dir, short_hl=cand_short_hl)
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="l2_slippage",
+                        detail=f"l2_slip={l2_slip}",
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
+                        l2_slip_bps=l2_slip if (l2_slip is not None and math.isfinite(l2_slip)) else None,
+                        exec_basis_bps=exec_basis if (exec_basis is not None and math.isfinite(exec_basis)) else None,
+                    )
                     continue
                 if exec_basis < cfg.max_adverse_exec_basis_bps:
                     record_gate_rejection(
@@ -1921,6 +1933,8 @@ def run_cex_dex_paper_tick(
                         detail=f"exec_basis={exec_basis:.2f}bps<floor={cfg.max_adverse_exec_basis_bps:.2f}bps",
                         direction=cand_dir,
                         short_hl=cand_short_hl,
+                        l2_slip_bps=l2_slip,
+                        exec_basis_bps=exec_basis,
                     )
                     continue
                 if exec_basis < cfg.min_exec_basis_bps:
@@ -1962,12 +1976,26 @@ def run_cex_dex_paper_tick(
                             detail=f"exec_basis={exec_basis:.2f}bps,pb={total_pb_h_bg:.1f}h>{eff_max_pb_bg:.1f}h",
                             direction=cand_dir,
                             short_hl=cand_short_hl,
+                            l2_slip_bps=l2_slip,
+                            exec_basis_bps=exec_basis,
                         )
                         continue
                 if fast_track_ok:
                     credited_ft = cds.credited_entry_basis_bps(exec_basis, mark_basis)
                     if credited_ft is None or credited_ft < cfg.fast_track_min_basis_bps:
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="ewma_gate", detail=f"fast_track_credited_basis={credited_ft}<{cfg.fast_track_min_basis_bps}", direction=cand_dir, short_hl=cand_short_hl)
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue=v,
+                            apr_pct=apr_cand,
+                            reason="ewma_gate",
+                            detail=f"fast_track_credited_basis={credited_ft}<{cfg.fast_track_min_basis_bps}",
+                            direction=cand_dir,
+                            short_hl=cand_short_hl,
+                            l2_slip_bps=l2_slip,
+                            exec_basis_bps=exec_basis,
+                        )
                         continue
                 eff_max_bm_div = float(cfg.max_book_mark_divergence_bps)
                 if cfg.enable_adaptive_book_mark_div:
@@ -2103,7 +2131,19 @@ def run_cex_dex_paper_tick(
                     )
                 )
                 if eff_max_pb > 0.0 and est_payback_h > eff_max_pb:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="payback_gate", detail=f"payback={est_payback_h:.1f}h>{eff_max_pb:.1f}h", direction=cand_dir, short_hl=cand_short_hl)
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="payback_gate",
+                        detail=f"payback={est_payback_h:.1f}h>{eff_max_pb:.1f}h",
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
+                        l2_slip_bps=l2_slip,
+                        exec_basis_bps=exec_basis,
+                    )
                     continue
 
                 if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
@@ -2139,6 +2179,8 @@ def run_cex_dex_paper_tick(
                             detail=f"net_roe={expected_net_roe_apr:.2f}%<hurdle={roe_hurdle_apr:.2f}%",
                             direction=cand_dir,
                             short_hl=cand_short_hl,
+                            l2_slip_bps=l2_slip,
+                            exec_basis_bps=exec_basis,
                         )
                         continue
 
@@ -2161,6 +2203,8 @@ def run_cex_dex_paper_tick(
                         detail=f"hl={expected_hl_h:.1f}h/be={est_payback_h:.1f}h={hl_to_be_ratio:.2f}<{cfg.min_half_life_to_breakeven_ratio:.2f}",
                         direction=cand_dir,
                         short_hl=cand_short_hl,
+                        l2_slip_bps=l2_slip,
+                        exec_basis_bps=exec_basis,
                     )
                     continue
 

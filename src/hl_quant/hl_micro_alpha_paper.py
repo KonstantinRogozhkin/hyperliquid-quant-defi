@@ -1230,6 +1230,7 @@ def run_micro_alpha_paper_tick(
             cum_funding_usd=round(primary_funding_usd + hedge_funding_usd, 4),
             cum_fees_usd=rt_cost_usd,
             net_pnl_usd=final_rt_net_pnl,
+            qualifier="settlement_00",
         )
         settlement_positions.pop(coin, None)
         if cfg.losing_coin_cooldown_hours > 0.0 and final_rt_net_pnl < 0.0:
@@ -1820,6 +1821,7 @@ def run_micro_alpha_paper_tick(
                     cum_funding_usd=0.0,
                     cum_fees_usd=_f(pos.get("cum_cost_usd")) + exit_fee,
                     net_pnl_usd=round(final_net, 4),
+                    qualifier="h2_bounce",
                 )
                 positions.pop(coin, None)
                 closed_this_tick.add(coin)

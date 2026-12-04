@@ -5212,6 +5212,7 @@ def run_autopilot_tick(
                 "pre_rebalance_max_drift_pct": pre_rebalance_drift_pct,
                 "rebalanced": bool(should_rebalance and not is_initial),
                 "rebalance_cost_usd": rebal_cost_usd,
+                "tier0_lending_apr_pct": round(tier0_apr_cta, 4),
                 "nav_guard_triggered": nav_guard_triggered,
                 "build_sha": state["build_sha"],
                 "config_hash": state["config_hash"],

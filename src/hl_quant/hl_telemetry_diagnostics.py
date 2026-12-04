@@ -353,6 +353,8 @@ def record_gate_rejection(
     direction: str = "",
     short_hl: bool | None = None,
     borrow_apr_pct: float | None = None,
+    l2_slip_bps: float | None = None,
+    exec_basis_bps: float | None = None,
     failed_gates: list[str] | tuple[str, ...] | set[str] | None = None,
     max_recent: int = 100,
 ) -> None:
@@ -406,6 +408,10 @@ def record_gate_rejection(
             ev_row["short_hl"] = short_hl
         if borrow_apr_pct is not None and math.isfinite(float(borrow_apr_pct)):
             ev_row["borrow_apr_pct"] = round(max(0.0, float(borrow_apr_pct)), 4)
+        if l2_slip_bps is not None and math.isfinite(float(l2_slip_bps)):
+            ev_row["l2_slip_bps"] = round(max(0.0, float(l2_slip_bps)), 3)
+        if exec_basis_bps is not None and math.isfinite(float(exec_basis_bps)):
+            ev_row["exec_basis_bps"] = round(float(exec_basis_bps), 3)
         recent.append(ev_row)
         if len(recent) > max_recent:
             del recent[: len(recent) - max_recent]
@@ -444,14 +450,18 @@ def make_trade_id(
     opened_at_ms: int | None,
     *,
     fallback_ts_ms: int | None = None,
+    qualifier: str | None = None,
 ) -> str:
-    """Build deterministic trade identifier (``<strategy_id>:<pair>:<opened_ts_sec>``)."""
+    """Build deterministic URL-safe trade identifier (``<strategy_id>:<pair>[~<qualifier>]:<opened_ts_sec>``)."""
     sid = canonical_strategy_id(strategy_id) or str(strategy_id or "unknown").strip()
     p_clean = str(pair or "UNKNOWN").strip()
+    q_clean = str(qualifier or "").strip()
     ts_ref = int(opened_at_ms or 0)
     if ts_ref <= 0:
         ts_ref = int(fallback_ts_ms or 0)
     ts_sec = ts_ref // 1000 if ts_ref > 10_000_000_000 else ts_ref
+    if q_clean and q_clean.upper() != p_clean.upper():
+        return f"{sid}:{p_clean}~{q_clean}:{ts_sec}"
     return f"{sid}:{p_clean}:{ts_sec}"
 
 
@@ -558,6 +568,7 @@ def finalize_closed_position_timeline(
     cum_funding_usd: float = 0.0,
     cum_fees_usd: float = 0.0,
     net_pnl_usd: float = 0.0,
+    qualifier: str | None = None,
 ) -> None:
     """Append exit event onto a position's timeline ring buffer and persist to ``trade_timelines.json``."""
     try:
@@ -573,7 +584,16 @@ def finalize_closed_position_timeline(
             event=f"exit:{exit_reason or 'closed'}",
         )
         opened_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms"), ts_ms))
-        tid = make_trade_id(strategy_id, pair, opened_ms, fallback_ts_ms=ts_ms)
+        eff_qual = qualifier
+        canon_s = canonical_strategy_id(strategy_id)
+        if not eff_qual and canon_s == "boros_paper":
+            eff_qual = _clean_str(pos.get("market_id"), default="") or None
+        elif not eff_qual and canon_s == "micro_alpha_paper":
+            eff_qual = (
+                _clean_str(pos.get("sleeve"), default="")
+                or ("settlement_00" if (pos.get("settlement_hour_ms") or pos.get("settle_hour_ms")) else "h2_bounce")
+            )
+        tid = make_trade_id(strategy_id, pair, opened_ms, fallback_ts_ms=ts_ms, qualifier=eff_qual)
         persist_closed_trade_timeline(
             state_dir,
             trade_id=tid,
@@ -755,23 +775,25 @@ def _extract_strategy_trades(
     df = _read_parquet_cached(data_root / folder / "trades.parquet")
     canon_sid = canonical_strategy_id(strategy)
     s_mode = strategy_mode(strategy)
-    st_sha = str(st.get("build_sha") or "") or None
-    st_cfg_hash = str(st.get("config_hash") or "") or None
+    st_sha = _clean_str(st.get("build_sha"), default="") or None
+    st_cfg_hash = _clean_str(st.get("config_hash"), default="") or None
 
     closed_rows: list[dict[str, Any]] = []
     if df is not None and not df.empty and "action" in df.columns:
         open_by_key: dict[str, dict[str, Any]] = {}
+        partials_by_key: dict[str, dict[str, float]] = {}
         for rec in df.to_dict(orient="records"):
             act = str(rec.get("action") or "").upper()
             pair, legs = _trade_pair_and_legs(strategy, rec)
-            if strategy == "micro_alpha_paper" and rec.get("sleeve"):
-                match_key = f"{pair}:{rec.get('sleeve')}"
-            elif strategy == "boros_paper" and rec.get("market_id"):
-                match_key = str(rec.get("market_id"))
+            if strategy == "micro_alpha_paper" and _clean_str(rec.get("sleeve"), default=""):
+                match_key = f"{pair}:{_clean_str(rec.get('sleeve'), default='')}"
+            elif strategy == "boros_paper" and _clean_str(rec.get("market_id"), default=""):
+                match_key = _clean_str(rec.get("market_id"), default="")
             else:
                 match_key = pair
             ts_ms = _row_ts_ms(rec)
             if act in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
+                partials_by_key.pop(match_key, None)
                 open_by_key[match_key] = {
                     "ts_ms": ts_ms,
                     "entry_spread_apr": _first_opt_f(rec.get("spread_apr_pct"), rec.get("entry_fixed_apr_pct")),
@@ -811,9 +833,46 @@ def _extract_strategy_trades(
                     "margin_locked_usd": _first_opt_f(rec.get("margin_locked_usd"), rec.get("perp_margin_usd")),
                 }
                 continue
+            if act == "PARTIAL_CLOSE":
+                p_acc = partials_by_key.setdefault(
+                    match_key,
+                    {
+                        "net_pnl": 0.0,
+                        "funding_pnl": 0.0,
+                        "has_funding": 0.0,
+                        "exit_cost": 0.0,
+                        "rt_cost": 0.0,
+                        "exit_fee": 0.0,
+                        "has_fee": 0.0,
+                        "exit_slip": 0.0,
+                        "has_slip": 0.0,
+                        "notional": 0.0,
+                    },
+                )
+                p_net = _first_opt_f(rec.get("final_net_pnl_usd"), rec.get("net_pnl_usd"))
+                if p_net is not None:
+                    p_acc["net_pnl"] += p_net
+                p_fund = _opt_f(rec.get("funding_pnl_usd"))
+                if p_fund is not None:
+                    p_acc["funding_pnl"] += p_fund
+                    p_acc["has_funding"] = 1.0
+                p_exit_c = abs(_f(rec.get("cost_usd")))
+                p_acc["exit_cost"] += p_exit_c
+                p_acc["rt_cost"] += _f(rec.get("round_trip_cost_usd"), p_exit_c)
+                p_fee = _first_opt_f(rec.get("exit_fee_usd"), rec.get("fee_usd"))
+                if p_fee is not None:
+                    p_acc["exit_fee"] += abs(p_fee)
+                    p_acc["has_fee"] = 1.0
+                p_slip = _first_opt_f(rec.get("exit_slippage_usd"), rec.get("slippage_usd"))
+                if p_slip is not None:
+                    p_acc["exit_slip"] += abs(p_slip)
+                    p_acc["has_slip"] = 1.0
+                p_acc["notional"] += abs(_f(_first_opt_f(rec.get("notional_usd"), rec.get("leg_notional_usd")), 0.0))
+                continue
             if act not in {"CLOSE", "SETTLEMENT_CLOSE"}:
                 continue
-            prev_open = open_by_key.get(match_key) or {}
+            prev_open = open_by_key.pop(match_key, None) or {}
+            partial_acc = partials_by_key.pop(match_key, None) or {}
             open_ms = int(prev_open.get("ts_ms") or _f(rec.get("opened_ms")))
             hrs_raw = _opt_f(rec.get("hours_held"))
             if hrs_raw is not None:
@@ -824,9 +883,17 @@ def _extract_strategy_trades(
                 hold_hours = 0.0
 
             notional = abs(_f(rec.get("notional_usd") or rec.get("leg_notional_usd") or prev_open.get("notional_usd")))
-            exit_cost_usd = abs(_f(rec.get("cost_usd")))
+            if partial_acc and prev_open.get("notional_usd"):
+                notional = max(notional, abs(_f(prev_open.get("notional_usd"))))
+            elif partial_acc and partial_acc.get("notional", 0.0) > 0.0:
+                notional = notional + partial_acc["notional"]
+            exit_cost_usd = abs(_f(rec.get("cost_usd"))) + _f(partial_acc.get("exit_cost"))
             entry_cost_usd = abs(_f(prev_open.get("entry_cost_usd")))
-            rt_cost_usd = _f(rec.get("round_trip_cost_usd"), entry_cost_usd + exit_cost_usd)
+            raw_rt_cost = _opt_f(rec.get("round_trip_cost_usd"))
+            if raw_rt_cost is not None:
+                rt_cost_usd = raw_rt_cost + _f(partial_acc.get("rt_cost"))
+            else:
+                rt_cost_usd = entry_cost_usd + exit_cost_usd
             if entry_cost_usd <= 0.0 and rt_cost_usd > exit_cost_usd:
                 entry_cost_usd = rt_cost_usd - exit_cost_usd
             entry_cost_bps = round((entry_cost_usd / notional) * 1e4, 2) if notional > 0 else None
@@ -837,16 +904,27 @@ def _extract_strategy_trades(
                 net_pnl = _opt_f(rec.get("net_pnl_usd"))
                 if net_pnl is not None and act == "SETTLEMENT_CLOSE":
                     net_pnl = round(net_pnl - entry_cost_usd, 4)
+            if net_pnl is not None and partial_acc:
+                net_pnl = round(net_pnl + _f(partial_acc.get("net_pnl")), 4)
             funding_pnl = _opt_f(rec.get("funding_pnl_usd"))
+            if partial_acc and partial_acc.get("has_funding", 0.0) > 0.0:
+                funding_pnl = round(_f(funding_pnl) + _f(partial_acc.get("funding_pnl")), 4)
             basis_pnl = _opt_f(rec.get("basis_pnl_usd"))
             if basis_pnl is None:
                 basis_pnl = _opt_f(rec.get("pair_pnl_usd"))
             settlement_pnl = _opt_f(rec.get("settlement_capture_usd"))
             if settlement_pnl is None:
                 settlement_pnl = _opt_f(rec.get("bounce_pnl_usd"))
+            if net_pnl is None and funding_pnl is not None:
+                net_pnl = round(funding_pnl + _f(basis_pnl) - rt_cost_usd, 4)
             if net_pnl is not None:
                 if funding_pnl is None and basis_pnl is None and settlement_pnl is None:
-                    funding_pnl = round(net_pnl + rt_cost_usd, 4)
+                    if strategy == "stat_arb_paper":
+                        # Legacy pre-PR-#90 Stat-Arb rows omitted funding_pnl_usd; gross PnL is pair price spread, not funding.
+                        basis_pnl = round(net_pnl + rt_cost_usd, 4)
+                        funding_pnl = 0.0
+                    else:
+                        funding_pnl = round(net_pnl + rt_cost_usd, 4)
                 elif basis_pnl is None and settlement_pnl is None and funding_pnl is not None:
                     # Recover price/pair PnL for strategies (e.g. stat_arb_paper) that only emit final_net_pnl_usd + funding_pnl_usd
                     basis_pnl = round((net_pnl + rt_cost_usd) - funding_pnl, 4)
@@ -858,14 +936,18 @@ def _extract_strategy_trades(
 
             entry_fee = _opt_f(prev_open.get("entry_fee_usd"))
             entry_slip = _opt_f(prev_open.get("entry_slippage_usd"))
-            exit_fee = _opt_f(rec.get("exit_fee_usd") or rec.get("fee_usd"))
-            exit_slip = _opt_f(rec.get("exit_slippage_usd") or rec.get("slippage_usd"))
+            exit_fee = _first_opt_f(rec.get("exit_fee_usd"), rec.get("fee_usd"))
+            exit_slip = _first_opt_f(rec.get("exit_slippage_usd"), rec.get("slippage_usd"))
+            if partial_acc and partial_acc.get("has_slip", 0.0) > 0.0:
+                exit_slip = round(_f(exit_slip) + _f(partial_acc.get("exit_slip")), 4)
+            if partial_acc and partial_acc.get("has_fee", 0.0) > 0.0 and exit_fee is not None:
+                exit_fee = round(exit_fee + _f(partial_acc.get("exit_fee")), 4)
             if entry_fee is None:
-                entry_fee = round(entry_cost_usd - _f(entry_slip), 4) if entry_slip is not None else round(entry_cost_usd, 4)
+                entry_fee = round(max(0.0, entry_cost_usd - _f(entry_slip)), 4) if entry_slip is not None else round(entry_cost_usd, 4)
             if entry_slip is None:
                 entry_slip = round(max(0.0, entry_cost_usd - entry_fee), 4)
             if exit_fee is None:
-                exit_fee = round(exit_cost_usd - _f(exit_slip), 4) if exit_slip is not None else round(exit_cost_usd, 4)
+                exit_fee = round(max(0.0, exit_cost_usd - _f(exit_slip)), 4) if exit_slip is not None else round(exit_cost_usd, 4)
             if exit_slip is None:
                 exit_slip = round(max(0.0, exit_cost_usd - exit_fee), 4)
 
@@ -991,7 +1073,21 @@ def _extract_strategy_trades(
                 if rec.get("borrow_apr_pct") is not None
                 else prev_open.get("borrow_apr_pct")
             )
-            trade_id = make_trade_id(canon_sid, pair, open_ms if open_ms > 0 else None, fallback_ts_ms=ts_ms)
+            trade_qualifier: str | None = None
+            if strategy == "boros_paper" and trade_market_id:
+                trade_qualifier = trade_market_id
+            elif strategy == "micro_alpha_paper":
+                slv_q = _clean_str(rec.get("sleeve"), default="")
+                if slv_q:
+                    trade_qualifier = slv_q
+            explicit_tid = _clean_str(rec.get("trade_id"), default="")
+            trade_id = explicit_tid or make_trade_id(
+                canon_sid,
+                pair,
+                open_ms if open_ms > 0 else None,
+                fallback_ts_ms=ts_ms,
+                qualifier=trade_qualifier,
+            )
             if min_payback_h is None:
                 min_payback_h = _opt_f(prev_open.get("min_payback_hours_at_entry"))
             # Build entry_decision_audit for closed trade (use _first_opt_f to avoid truthy pandas NaN traps)
@@ -1063,8 +1159,8 @@ def _extract_strategy_trades(
                     "strategy": strategy,
                     "strategy_id": canon_sid,
                     "mode": s_mode,
-                    "build_sha": str(rec.get("build_sha") or prev_open.get("build_sha") or st_sha or "") or None,
-                    "config_hash": str(rec.get("config_hash") or prev_open.get("config_hash") or st_cfg_hash or "") or None,
+                    "build_sha": _clean_str(rec.get("build_sha"), prev_open.get("build_sha"), st_sha, default="") or None,
+                    "config_hash": _clean_str(rec.get("config_hash"), prev_open.get("config_hash"), st_cfg_hash, default="") or None,
                     "status": "closed",
                     "pair": pair,
                     "legs": legs,
@@ -1215,7 +1311,18 @@ def _extract_strategy_trades(
                     "opened_lag_sec": o_lag,
                     "avg_unhedged_beta_usd": o_unhedged,
                 }
-            open_trade_id = make_trade_id(canon_sid, pair, open_ms if open_ms > 0 else None, fallback_ts_ms=int(_f(st.get("last_tick_ms"))))
+            open_qual: str | None = None
+            if strategy == "boros_paper":
+                open_qual = _clean_str(pos.get("market_id"), key, default="") or None
+            elif strategy == "micro_alpha_paper" and sleeve_tag:
+                open_qual = sleeve_tag
+            open_trade_id = make_trade_id(
+                canon_sid,
+                pair,
+                open_ms if open_ms > 0 else None,
+                fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
+                qualifier=open_qual,
+            )
             # Build entry_decision_audit + live_health for open position
             o_tot_locked = spot_l + marg_l
             o_cap_mult = _opt_f(pos.get("capital_lock_multiplier"))
@@ -1306,13 +1413,19 @@ def _extract_strategy_trades(
                 dist_exit_apr = None
                 nearest_rule_out = None
 
+            o_funding_usd = _f(pos.get("cum_funding_usd"))
+            o_basis_usd = (
+                (_f(pos.get("cum_pair_pnl_usd")) - o_funding_usd)
+                if (strategy == "stat_arb_paper" and pos.get("cum_pair_pnl_usd") is not None)
+                else _f(pos.get("cum_basis_mtm_usd"))
+            )
             open_row: dict[str, Any] = {
                 "trade_id": open_trade_id,
                 "strategy": strategy,
                 "strategy_id": canon_sid,
                 "mode": s_mode,
-                "build_sha": str(pos.get("build_sha") or st_sha or "") or None,
-                "config_hash": str(pos.get("config_hash") or st_cfg_hash or "") or None,
+                "build_sha": _clean_str(pos.get("build_sha"), st_sha, default="") or None,
+                "config_hash": _clean_str(pos.get("config_hash"), st_cfg_hash, default="") or None,
                 "status": "open",
                 "pair": pair,
                 "legs": legs,
@@ -1328,10 +1441,10 @@ def _extract_strategy_trades(
                 "entry_cost_bps": None,
                 "exit_cost_bps": None,
                 "round_trip_cost_usd": round(_f(pos.get("cum_cost_usd")), 4),
-                "gross_alpha_usd": round(_f(pos.get("cum_funding_usd")) + _f(pos.get("cum_basis_mtm_usd")), 4),
-                "funding_pnl_usd": round(_f(pos.get("cum_funding_usd")), 4),
-                "basis_pnl_usd": round(_f(pos.get("cum_basis_mtm_usd")), 4),
-                "basis_or_pair_pnl_usd": round(_f(pos.get("cum_basis_mtm_usd")), 4),
+                "gross_alpha_usd": round(o_funding_usd + o_basis_usd, 4),
+                "funding_pnl_usd": round(o_funding_usd, 4),
+                "basis_pnl_usd": round(o_basis_usd, 4),
+                "basis_or_pair_pnl_usd": round(o_basis_usd, 4),
                 "settlement_capture_usd": 0.0,
                 "net_pnl_usd": round(_f(pos.get("net_pnl_usd")), 4),
                 "payback_achieved": bool(pos.get("payback_achieved")),
@@ -1366,7 +1479,27 @@ def _extract_strategy_trades(
             if open_event_timing is not None:
                 open_row["event_timing"] = open_event_timing
             open_rows.append(open_row)
+    # Deterministically disambiguate any legacy colliding trade_ids per strategy in stable row order
+    # so both /api/v1/trades and /api/v1/trades/{trade_id}/timeline resolve identical IDs.
+    _disambiguate_trade_ids([*closed_rows, *open_rows])
     return closed_rows, open_rows
+
+
+def _disambiguate_trade_ids(rows: list[dict[str, Any]]) -> int:
+    """Guarantee deterministic, stable unique ``trade_id`` values across extracted rows."""
+    seen: dict[str, int] = {}
+    disambiguated = 0
+    for row in rows:
+        raw_tid = str(row.get("trade_id") or "")
+        if not raw_tid:
+            continue
+        cnt = seen.get(raw_tid, 0) + 1
+        seen[raw_tid] = cnt
+        if cnt > 1:
+            row["trade_id"] = f"{raw_tid}~{cnt}"
+            row["_trade_id_disambiguated"] = True
+            disambiguated += 1
+    return disambiguated
 
 
 def build_trades_payload(
@@ -1420,6 +1553,7 @@ def build_trades_payload(
                 if c_rows
                 else None,
                 "realized_net_pnl_usd": round(sum(_f(r.get("net_pnl_usd")) for r in c_rows), 2) if c_rows else 0.0,
+                "missing_net_pnl_count": sum(1 for r in c_rows if r.get("net_pnl_usd") is None),
             }
         if norm_status in {"closed", "all"}:
             trades.extend(c_rows)
@@ -1433,6 +1567,11 @@ def build_trades_payload(
             str(r.get("pair") or ""),
         )
     )
+    # Count rows already disambiguated stably in _extract_strategy_trades and guard against any cross-strategy collision
+    disambiguated_count = sum(1 for row in trades if row.pop("_trade_id_disambiguated", False))
+    disambiguated_count += _disambiguate_trade_ids(trades)
+    for row in trades:
+        row.pop("_trade_id_disambiguated", None)
     return {
         "window": norm_window,
         "deploy_epoch": deploy_epoch,
@@ -1440,6 +1579,7 @@ def build_trades_payload(
         "strategy": strategy,
         "count": len(trades[:eff_limit]),
         "total_available": len(trades),
+        "duplicate_trade_ids_disambiguated": disambiguated_count,
         "summary_by_strategy": summary_by_strategy,
         "trades": trades[:eff_limit],
     }
@@ -1451,11 +1591,26 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
     if not req_id or len(req_id) > 200 or ".." in req_id:
         return None
 
+    # Build legacy unqualified fallback key (e.g. ``sid:pair~qual:ts`` -> ``sid:pair:ts``) for pre-qualifier sidecars;
+    # keep collision-suffixed IDs (``...:ts~2``) targeting their exact disambiguated record in step 3 unless directly stored.
+    has_collision_suffix = False
+    tail_parts = req_id.rsplit(":", 1)
+    if len(tail_parts) == 2 and "~" in tail_parts[1] and tail_parts[1].split("~", 1)[1].isdigit():
+        has_collision_suffix = True
+    legacy_req_id: str | None = None
+    if (not has_collision_suffix) and "~" in req_id and ":" in req_id:
+        parts_r = req_id.split(":")
+        if len(parts_r) >= 3 and "~" in parts_r[1]:
+            base_pair_r = parts_r[1].split("~", 1)[0]
+            legacy_req_id = ":".join([parts_r[0], base_pair_r, *parts_r[2:]])
+
     # 1. Check persisted closed trade timelines sidecars first
     for strat, folder in _STRATEGY_FOLDERS.items():
         tl_doc = _read_json(data_root / folder / "trade_timelines.json")
         if isinstance(tl_doc, dict) and isinstance(tl_doc.get("trades"), dict):
             hit = tl_doc["trades"].get(req_id)
+            if hit is None and legacy_req_id:
+                hit = tl_doc["trades"].get(legacy_req_id)
             if isinstance(hit, dict) and isinstance(hit.get("snapshots"), list):
                 return {
                     "trade_id": req_id,
@@ -1470,10 +1625,10 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
     for strat, folder in _STRATEGY_FOLDERS.items():
         st = _read_json(data_root / folder / "state.json") or {}
         canon_sid = canonical_strategy_id(strat)
-        pos_books = [st.get("positions")]
+        pos_books_tl: list[tuple[dict[str, Any] | None, str | None]] = [(st.get("positions"), None)]
         if strat == "micro_alpha_paper":
-            pos_books.append(st.get("settlement_positions"))
-        for raw_pos in pos_books:
+            pos_books_tl.append((st.get("settlement_positions"), "settlement_00"))
+        for raw_pos, book_sleeve in pos_books_tl:
             if not isinstance(raw_pos, dict):
                 continue
             for key, pos in raw_pos.items():
@@ -1481,8 +1636,25 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                     continue
                 pair = str(pos.get("pair") or pos.get("symbol") or pos.get("coin") or key)
                 open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms")))
-                cand_id = make_trade_id(canon_sid, pair, open_ms if open_ms > 0 else None, fallback_ts_ms=int(_f(st.get("last_tick_ms"))))
-                if cand_id == req_id:
+                tl_qual: str | None = None
+                if strat == "boros_paper":
+                    tl_qual = _clean_str(pos.get("market_id"), key, default="") or None
+                elif strat == "micro_alpha_paper":
+                    tl_qual = _clean_str(pos.get("sleeve"), book_sleeve, "h2_bounce", default="") or None
+                cand_id = make_trade_id(
+                    canon_sid,
+                    pair,
+                    open_ms if open_ms > 0 else None,
+                    fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
+                    qualifier=tl_qual,
+                )
+                legacy_id = make_trade_id(
+                    canon_sid,
+                    pair,
+                    open_ms if open_ms > 0 else None,
+                    fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
+                )
+                if cand_id == req_id or legacy_id == req_id:
                     snaps = pos.get("timeline_snapshots") if isinstance(pos.get("timeline_snapshots"), list) else []
                     if snaps:
                         return {

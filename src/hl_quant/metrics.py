@@ -1363,7 +1363,7 @@ def render_prometheus_metrics(
             return_pct=ret,
             net_return_pct=net_r,
             net_pnl_usd=_lb_net_pnl_usd("stat_arb_paper", sc, eq),
-            funding_pnl_usd=_num(sa.get("cum_pair_pnl_usd")) or 0.0,
+            funding_pnl_usd=_num(sa.get("cum_funding_usd")) or 0.0,
             costs_usd=abs(_num(sa.get("cum_costs_usd")) or 0.0),
             live_apr_pct=0.0,
             open_positions=pos_cnt,

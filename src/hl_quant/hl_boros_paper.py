@@ -789,6 +789,7 @@ def run_boros_paper_tick(
     tick_costs_usd = 0.0
     trade_rows: list[dict[str, Any]] = []
     closed_this_tick: set[str] = set()
+    closed_symbols_this_tick: set[str] = set()
 
     # 1. Accrue fixed-vs-floating carry & implied-APR MTM on open YU positions
     for mid, pos in list(positions.items()):
@@ -1081,6 +1082,7 @@ def run_boros_paper_tick(
                     str(pos.get("symbol") or mid),
                     _int_safe(pos.get("opened_ms"), 0) or None,
                     fallback_ts_ms=ts_ms,
+                    qualifier=str(mid),
                 )
                 append_trade_timeline_snapshot(
                     pos,
@@ -1103,6 +1105,8 @@ def run_boros_paper_tick(
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
+                        "opened_ms": _int_safe(pos.get("opened_ms"), 0) or None,
+                        "trade_id": b_trade_id,
                         "action": "CLOSE",
                         "market_id": mid,
                         "symbol": pos.get("symbol", ""),
@@ -1117,6 +1121,9 @@ def run_boros_paper_tick(
                         "reason": reason,
                     }
                 )
+                closed_sym_u = str(pos.get("symbol") or "").strip().upper()
+                if closed_sym_u:
+                    closed_symbols_this_tick.add(closed_sym_u)
                 positions.pop(mid, None)
                 closed_this_tick.add(mid)
 
@@ -1196,7 +1203,7 @@ def run_boros_paper_tick(
                 break
             mid = cand["market_id"]
             sym_u = str(cand.get("symbol") or "").strip().upper()
-            if mid in positions or mid in closed_this_tick or (sym_u and sym_u in open_symbols):
+            if mid in positions or mid in closed_this_tick or (sym_u and (sym_u in open_symbols or sym_u in closed_symbols_this_tick)):
                 continue
             _, cand_entry_bps, _, _, _ = _effective_boros_cost_bps(cand["days_to_maturity"], cfg)
             entry_cost = cfg.slot_notional_usd * cand_entry_bps * 1e-4

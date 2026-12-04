@@ -4116,7 +4116,8 @@ def build_desk_analytics_payload(
             }
         )
 
-    # Pass 2: autopilot master vault
+    # Pass 2: autopilot master vault + compounding historical Tier-0 benchmark comparison
+    tier0_benchmark: dict[str, Any] | None = None
     for row in leaderboard:
         if row.get("id") == "autopilot":
             rd, cap = compute_strategy_readiness_and_capacity(
@@ -4145,6 +4146,72 @@ def build_desk_analytics_payload(
                 net_exposure_pct=net_exp_by_id.get("autopilot"),
                 parquet_cache=parquet_cache,
             )
+            # Compute historical compounding Tier-0 lending benchmark over Autopilot's observed tick span
+            ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet", parquet_cache)
+            ap_st_t0 = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+            ap_start_cap = max(_f(ap_st_t0.get("starting_capital_usd"), 250_000.0), 1.0)
+            ap_net_eq = _f(ap_st_t0.get("net_equity_usd"), _f(row.get("equity_usd"), ap_start_cap))
+            ap_net_ret_pct = ((ap_net_eq / ap_start_cap) - 1.0) * 100.0
+            bench_share = 1.0
+            total_t0_hours = 0.0
+            measured_t0_hours = 0.0
+            weighted_apr_sum = 0.0
+            if ap_ticks_df is not None and len(ap_ticks_df) >= 2:
+                ts_col_t0 = "tick_ms" if "tick_ms" in ap_ticks_df.columns else ("ts_ms" if "ts_ms" in ap_ticks_df.columns else None)
+                if ts_col_t0:
+                    df_t0 = ap_ticks_df.sort_values(ts_col_t0)
+                    ts_vals = df_t0[ts_col_t0].astype(float).tolist()
+                    has_t0_col = "tier0_lending_apr_pct" in df_t0.columns
+                    apr_vals = df_t0["tier0_lending_apr_pct"].tolist() if has_t0_col else [None] * len(ts_vals)
+                    for idx_t in range(1, len(ts_vals)):
+                        dt_h = max(0.0, (ts_vals[idx_t] - ts_vals[idx_t - 1]) / 3_600_000.0)
+                        if dt_h <= 0.0:
+                            continue
+                        r_apr = _f(apr_vals[idx_t], 0.0) if has_t0_col else 0.0
+                        # Always integrate full elapsed horizon; only count contiguous intervals (<= 7d) with recorded rates as measured.
+                        if r_apr > 0.0 and dt_h <= 168.0:
+                            eff_r_apr = r_apr
+                            measured_t0_hours += dt_h
+                        else:
+                            eff_r_apr = tier0_apr
+                        bench_share *= 1.0 + (eff_r_apr / 100.0) * (dt_h / 8760.0)
+                        total_t0_hours += dt_h
+                        weighted_apr_sum += eff_r_apr * dt_h
+            t0_days = total_t0_hours / 24.0
+            if t0_days <= 0.0:
+                t0_days = max(0.0, _f(row.get("days_tracked"), 0.0))
+                if t0_days > 0.0:
+                    bench_share = 1.0 + (tier0_apr / 100.0) * (t0_days / 365.0)
+                    weighted_apr_sum = tier0_apr * (t0_days * 24.0)
+                    total_t0_hours = t0_days * 24.0
+            t0_ret_pct = (bench_share - 1.0) * 100.0
+            excess_ret_pct = ap_net_ret_pct - t0_ret_pct
+            excess_apr_pct = (excess_ret_pct * (365.0 / t0_days)) if t0_days >= 1.0 else None
+            avg_t0_apr = (weighted_apr_sum / total_t0_hours) if total_t0_hours > 0.0 else tier0_apr
+            hist_cov_pct = round((measured_t0_hours / total_t0_hours) * 100.0, 1) if total_t0_hours > 0.0 else 0.0
+            if hist_cov_pct >= 99.0:
+                t0_rate_source = "historical_ticks"
+            elif hist_cov_pct > 0.0:
+                t0_rate_source = "mixed_historical_and_fallback"
+            else:
+                t0_rate_source = "fallback_current_rate"
+            tier0_benchmark = {
+                "benchmark_id": "bench_tier0",
+                "rate_source": t0_rate_source,
+                "historical_rate_coverage_pct": hist_cov_pct,
+                "starting_capital_usd": round(ap_start_cap, 2),
+                "tier0_benchmark_equity_usd": round(ap_start_cap * bench_share, 2),
+                "autopilot_net_equity_usd": round(ap_net_eq, 2),
+                "days_observed": round(t0_days, 3),
+                "avg_tier0_apr_pct": round(avg_t0_apr, 3),
+                "tier0_benchmark_return_pct": round(t0_ret_pct, 4),
+                "autopilot_net_return_pct": round(ap_net_ret_pct, 4),
+                "excess_return_vs_tier0_pct": round(excess_ret_pct, 4),
+                "excess_pnl_vs_tier0_usd": round(ap_net_eq - ap_start_cap * bench_share, 2),
+                "excess_alpha_vs_tier0_apr_pct": round(excess_apr_pct, 2) if excess_apr_pct is not None else None,
+                "beats_tier0_benchmark": bool(excess_ret_pct > 0.0),
+            }
+            row["tier0_benchmark"] = tier0_benchmark
             strategy_readiness.insert(
                 0,
                 {
@@ -4165,6 +4232,7 @@ def build_desk_analytics_payload(
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "window": norm_window,
         "deploy_epoch": deploy_epoch,
+        "tier0_benchmark": tier0_benchmark,
         "methodology": {
             "sharpe_sortino_window_days": 90,
             "sharpe_min_elapsed_days": MIN_SHARPE_DAYS,
