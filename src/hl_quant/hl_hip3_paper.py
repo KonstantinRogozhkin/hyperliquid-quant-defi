@@ -33,6 +33,10 @@ import pandas as pd
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import persistence_clock as pc
+from hl_quant.execution_stress import (
+    compute_top5_book_depth_usd,
+    plan_concave_child_slices,
+)
 from hl_quant.hl_payback import (
     accrue_idle_cash_reserve_yield,
     apply_idle_cash_reserve_sweep_to_state,
@@ -107,6 +111,8 @@ class Hip3PaperConfig:
     use_ewma_entry_gate: bool = True  # Gate new entries on EWMA spread >= entry_apr_pct
     min_half_life_to_breakeven_ratio: float = 2.5  # F8: Expected_Half_Life / Breakeven_Hours >= 2.5
     default_expected_half_life_hours: float = 72.0  # F8: cold-start prior half-life (hours)
+    half_life_min_samples: int = 6  # Minimum samples before AR(1) overrides cold-start prior (CLI sets 16)
+    shrink_short_half_life: bool = False  # CLI sets True: empirical-Bayes shrink AR(1) half-life toward prior when samples < 24
     apr_history_window: int = 48  # F8: rolling APR samples per pair for AR(1) half-life estimation
     min_negative_exit_ticks: int = 2  # Confirm true negative-funding inversion (< exit_apr_pct) over >= 2 ticks
     switch_uplift_apr_pct: float = 25.0  # Post-payback opportunity switching minimum APR uplift
@@ -122,6 +128,10 @@ class Hip3PaperConfig:
     reserve_benchmark_apr_pct: float = 0.0
     roe_hurdle_amort_days: float = 14.0
     child_clip_usd: float = 0.0
+    enable_concave_child_slicing: bool = False  # CLI sets True: deploy full slot via concave slices sized on child_clip_usd L2 check
+    concave_impact_eta: float = 0.55
+    replenishment_half_life_sec: float = 15.0
+    max_slice_exec_sec: float = 180.0
     enable_lighter_rwa: bool = False  # Cross-venue HIP-3 Growth Mode x Lighter RWA (0.00 bps Standard fee)
 
     @property
@@ -405,6 +415,7 @@ def estimate_carry_half_life_hours(
     default_half_life_hours: float = 72.0,
     min_samples: int = 6,
     explicit_half_life_hours: float | None = None,
+    shrink_short_samples: bool = False,
 ) -> float:
     """Estimate expected carry spread half-life in hours via AR(1) or cold-start EWMA prior."""
     if explicit_half_life_hours is not None and math.isfinite(float(explicit_half_life_hours)) and float(explicit_half_life_hours) > 0.0:
@@ -446,11 +457,16 @@ def estimate_carry_half_life_hours(
         return round(prior, 3)
     phi = num / den
     if phi >= 0.995:
-        return round(min(240.0, max(prior, dt_h * len(vals))), 3)
-    if phi <= 0.0:
-        return round(max(0.5, dt_h), 3)
-    hl_h = -dt_h * math.log(2.0) / math.log(phi)
-    return round(max(0.5, min(240.0, hl_h)), 3)
+        emp_hl = min(240.0, max(prior, dt_h * len(vals)))
+    elif phi <= 0.0:
+        emp_hl = max(0.5, dt_h)
+    else:
+        emp_hl = max(0.5, min(240.0, -dt_h * math.log(2.0) / math.log(phi)))
+    if shrink_short_samples and len(vals) < 24:
+        # Reduce finite-sample Kendall negative bias in short AR(1) windows by shrinking smoothly toward prior.
+        w_emp = max(0.0, min(1.0, len(vals) / 24.0))
+        emp_hl = w_emp * emp_hl + (1.0 - w_emp) * prior
+    return round(max(0.5, min(240.0, emp_hl)), 3)
 
 
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -1441,24 +1457,28 @@ def run_hip3_paper_tick(
                 break
             if opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
                 continue
+            key = f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
+            opp_dir = f"{opp.short_symbol}/{opp.long_symbol}"
             if cfg.require_growth_mode and not opp.both_growth_mode:
                 gated_stats["skipped_growth_mode"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="growth_mode", detail="not_both_growth_mode", direction=opp_dir)
                 continue
             if cfg.min_leg_oi_usd > 0.0:
                 s_oi = float(getattr(opp, "short_oi_usd", 0.0) or 0.0)
                 l_oi = float(getattr(opp, "long_oi_usd", 0.0) or 0.0)
                 if (s_oi > 0.0 and s_oi < cfg.min_leg_oi_usd) or (l_oi > 0.0 and l_oi < cfg.min_leg_oi_usd):
                     gated_stats["skipped_oi"] += 1
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="min_oi", detail=f"s_oi={s_oi:.0f},l_oi={l_oi:.0f}<{cfg.min_leg_oi_usd:.0f}", direction=opp_dir)
                     continue
             if cfg.block_off_hours_entries and hip3.is_hip3_underlying_off_hours(
                 opp.base_symbol, ts_ms, ny_session=ny_session
             ):
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="off_hours", detail="underlying_cash_closed", direction=opp_dir)
                 continue
             if opp.oracle_risk_warning or opp.oracle_divergence_bps > cfg.max_oracle_div_bps:
                 gated_stats["skipped_oracle"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="oracle_div", detail=f"ora={opp.oracle_divergence_bps:.2f}bps>{cfg.max_oracle_div_bps:.1f}", direction=opp_dir)
                 continue
-            key = f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
-            opp_dir = f"{opp.short_symbol}/{opp.long_symbol}"
             med_ora = float(med_ora_by_key.get(key, opp.oracle_divergence_bps))
             if _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg):
                 gated_stats["skipped_oracle"] += 1
@@ -1481,6 +1501,7 @@ def run_hip3_paper_tick(
             ewma_apr = float(ewma_apr_by_key.get(key, opp.spread_apr_pct))
             if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
                 gated_stats["skipped_ewma"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{cfg.entry_apr_pct:.1f}%", direction=opp_dir)
                 continue
             local_streak = streak_count(new_streaks.get(key))
             # The frontier tracker counts streaks at a looser oracle cap (25 bps) with no wall-clock
@@ -1493,18 +1514,28 @@ def run_hip3_paper_tick(
                 eff_streak = local_streak
             if eff_streak < cfg.min_clean_streak:
                 gated_stats["skipped_streak"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="persistence", detail=f"streak={eff_streak}<{cfg.min_clean_streak}", direction=opp_dir)
                 continue
 
             leg_notional = round(
                 cfg.slot_notional_usd * (cfg.isolated_slot_scale if opp.any_only_isolated else 1.0), 2
             )
-            if cfg.child_clip_usd > 0.0:
+            if cfg.child_clip_usd > 0.0 and not cfg.enable_concave_child_slicing:
                 leg_notional = round(min(leg_notional, cfg.child_clip_usd), 2)
-            pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
+            min_possible_ntl = (
+                round(min(leg_notional, cfg.child_clip_usd), 2)
+                if (cfg.enable_concave_child_slicing and cfg.child_clip_usd > 0.0)
+                else leg_notional
+            )
             need_switch = len(positions) >= cfg.max_slots
-            if not need_switch and used_margin + pair_margin > max_margin_usd + 1e-6:
-                gated_stats["skipped_margin"] += 1
-                continue
+            if not need_switch:
+                avail_ntl = round(max(0.0, (max_margin_usd - used_margin) * max(cfg.per_leg_leverage, 1.0) / 2.0), 2)
+                if avail_ntl + 1e-6 < min_possible_ntl:
+                    gated_stats["skipped_margin"] += 1
+                    continue
+                if cfg.enable_concave_child_slicing and avail_ntl < leg_notional:
+                    leg_notional = avail_ntl
+            pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
 
             s_mkt = by_symbol.get(opp.short_symbol)
             l_mkt = by_symbol.get(opp.long_symbol)
@@ -1531,9 +1562,39 @@ def run_hip3_paper_tick(
             sb, sa = _split_raw_l2_book(raw_s_book)
             lb, la = _split_raw_l2_book(raw_l_book)
             l2_eval_clip = min(leg_notional, cfg.child_clip_usd) if cfg.child_clip_usd > 0.0 else leg_notional
+            concave_impact_bps = 0.0
+            if cfg.enable_concave_child_slicing and cfg.child_clip_usd > 0.0 and leg_notional > cfg.child_clip_usd:
+                min_d5 = min(compute_top5_book_depth_usd(sb), compute_top5_book_depth_usd(la))
+                if min_d5 > 0.0:
+                    sl_plan = plan_concave_child_slices(
+                        leg_notional,
+                        min_d5,
+                        eta=cfg.concave_impact_eta,
+                        replenishment_half_life_sec=cfg.replenishment_half_life_sec,
+                        max_exec_sec=cfg.max_slice_exec_sec,
+                        min_slice_usd=min(cfg.child_clip_usd, 500.0),
+                        max_slice_impact_bps=cfg.max_l2_slip_bps,
+                    )
+                    if (
+                        sl_plan.feasible
+                        and sl_plan.child_clip_usd > 0.0
+                        and sl_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
+                    ):
+                        l2_eval_clip = min(leg_notional, sl_plan.child_clip_usd, cfg.child_clip_usd)
+                        concave_impact_bps = max(0.0, float(sl_plan.concave_impact_bps))
+                    else:
+                        leg_notional = round(min(leg_notional, cfg.child_clip_usd), 2)
+                        pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
+                        l2_eval_clip = leg_notional
+                else:
+                    leg_notional = round(min(leg_notional, cfg.child_clip_usd), 2)
+                    pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
+                    l2_eval_clip = leg_notional
             exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                 sb, sa, lb, la, short_hl=True, clip_usd=l2_eval_clip
             )
+            if concave_impact_bps > 0.0 and l2_slip is not None and math.isfinite(l2_slip):
+                l2_slip = round(max(float(l2_slip), concave_impact_bps), 4)
             use_alo_entry = cfg.use_alo_maker_active
             s_q_pre: Any = None
             l_q_pre: Any = None
@@ -1735,7 +1796,9 @@ def run_hip3_paper_tick(
                 spread_apr=opp.spread_apr_pct,
                 ewma_apr=ewma_apr,
                 default_half_life_hours=cfg.default_expected_half_life_hours,
+                min_samples=cfg.half_life_min_samples,
                 explicit_half_life_hours=getattr(opp, "expected_half_life_hours", None),
+                shrink_short_samples=cfg.shrink_short_half_life,
             )
             hl_to_be_ratio = expected_hl_h / max(be_hours, 1e-6)
             if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio:
