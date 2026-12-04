@@ -104,6 +104,7 @@ class MicroAlphaPaperConfig:
     settlement_min_net_funding_bps: float = 0.0  # > 0 requires |funding_hourly_bps| >= total_rt_cost_bps + hurdle
     settlement_stop_loss_bps: float = 0.0
     settlement_stop_loss_rvol_mult: float = 2.0
+    losing_coin_cooldown_hours: float = 4.0  # Per-coin cooldown (hours) after a losing :00 settlement close
 
     @property
     def effective_settlement_rt_cost_bps(self) -> float:
@@ -329,6 +330,16 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
                 st["settlement_positions"] = {}
             raw_seen = st.get("seen_settlement_keys")
             st["seen_settlement_keys"] = [str(k) for k in raw_seen if isinstance(k, str)] if isinstance(raw_seen, list) else []
+            raw_coin_cd = st.get("coin_loss_cooldown_until_ms")
+            st["coin_loss_cooldown_until_ms"] = (
+                {
+                    str(k).strip().upper(): _int_safe(v, 0)
+                    for k, v in raw_coin_cd.items()
+                    if str(k).strip() and _int_safe(v, 0) > 0
+                }
+                if isinstance(raw_coin_cd, dict)
+                else {}
+            )
             st["settlement_trades_count"] = max(0, _int_safe(st.get("settlement_trades_count"), 0))
             st["bounce_trades_count"] = max(0, _int_safe(st.get("bounce_trades_count"), 0))
             st["signals_passed_count"] = max(0, _int_safe(st.get("signals_passed_count"), 0))
@@ -387,6 +398,7 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
         "positions": {},
         "settlement_positions": {},
         "seen_settlement_keys": [],
+        "coin_loss_cooldown_until_ms": {},
         "settlement_trades_count": 0,
         "bounce_trades_count": 0,
         "signals_passed_count": 0,
@@ -882,6 +894,12 @@ def run_micro_alpha_paper_tick(
         else {}
     )
     settlement_backup = {k: dict(v) for k, v in settlement_positions.items()}
+    coin_loss_cooldowns = {
+        str(k).strip().upper(): _int_safe(v, 0)
+        for k, v in (state.get("coin_loss_cooldown_until_ms") or {}).items()
+        if str(k).strip() and _int_safe(v, 0) > ts_ms
+    }
+    coin_loss_cooldowns_backup = dict(coin_loss_cooldowns)
     raw_seen = state.get("seen_settlement_keys")
     seen_settlements: list[str] = [str(k) for k in raw_seen if isinstance(k, str)] if isinstance(raw_seen, list) else []
     seen_settlement_set: set[str] = set(seen_settlements)
@@ -1214,6 +1232,8 @@ def run_micro_alpha_paper_tick(
             net_pnl_usd=final_rt_net_pnl,
         )
         settlement_positions.pop(coin, None)
+        if cfg.losing_coin_cooldown_hours > 0.0 and final_rt_net_pnl < 0.0:
+            coin_loss_cooldowns[coin] = ts_ms + int(cfg.losing_coin_cooldown_hours * 3_600_000)
         trade_rows.append(
             {
                 "ts_ms": ts_ms,
@@ -1318,6 +1338,17 @@ def run_micro_alpha_paper_tick(
                         reason="blocked_coin",
                         detail="coin in settlement_blocked_coins",
                     )
+                continue
+            if cfg.losing_coin_cooldown_hours > 0.0 and ts_ms < coin_loss_cooldowns.get(coin, 0):
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(_f(r.get("funding_hourly_bps")) * 87.6),
+                    reason="coin_loss_cooldown",
+                    detail=f"until={coin_loss_cooldowns[coin]}",
+                )
                 continue
             if not snapshot_obs_fresh and coin not in live_micro_coins:
                 record_gate_rejection(
@@ -1709,6 +1740,7 @@ def run_micro_alpha_paper_tick(
     if nav_guard_triggered:
         positions = positions_backup
         settlement_positions = settlement_backup
+        coin_loss_cooldowns = coin_loss_cooldowns_backup
         tick_funding_usd = 0.0
         tick_settlement_capture_usd = 0.0
         tick_hedge_pnl_usd = 0.0
@@ -1920,6 +1952,7 @@ def run_micro_alpha_paper_tick(
     state["positions"] = positions
     state["settlement_positions"] = settlement_positions
     state["seen_settlement_keys"] = seen_settlements[-500:]
+    state["coin_loss_cooldown_until_ms"] = {k: v for k, v in coin_loss_cooldowns.items() if v > ts_ms}
     state["snapshot_observed_at_ms"] = snap_obs_ms
     _update_dd_and_leverage(state)
     summary = build_summary(state)

@@ -22,6 +22,7 @@ if str(SRC) not in sys.path:
 
 from hl_quant import hl_lob_tkan as tkan  # noqa: E402
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
+from hl_quant import hl_onchain_event_alpha as onchain  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -674,12 +675,18 @@ def main(
         envvar="HL_MM_ADVERSE_PAUSE_COOLDOWN_MIN",
         help="Auto-recovery cooldown (minutes) after adverse_markout_pause before probing at 0.5x size with wider spread",
     ),
-    us_open_toxicity_mult: float = typer.Option(
-        1.5,
+    us_open_toxicity_mult: float | None = typer.Option(
+        None,
         "--us-open-toxicity-mult",
         min=1.0,
         envvar="HL_MM_US_OPEN_TOXICITY_MULT",
-        help="Spread toxicity multiplier during weekday US equity open (13:30-14:30 UTC) for HIP-3 markets",
+        help="Spread toxicity multiplier during weekday US equity open (13:30-14:30 UTC) for HIP-3 markets (default: 1.8 in MM v3.1)",
+    ),
+    mm_v31_hip3_growth: bool = typer.Option(
+        True,
+        "--mm-v31-hip3-growth/--no-mm-v31-hip3-growth",
+        envvar="HL_MM_V31_HIP3_GROWTH",
+        help="Use ASParams.mm_v31_hip3_growth() preset (5s horizon, gamma=0.08, 1.8x vol/US-open throttle, book half-spread >= calibrated floor)",
     ),
 ) -> None:
     raw_coins = coins.strip()
@@ -695,26 +702,41 @@ def main(
         else bool(hip3_growth_only)
     )
     eff_refresh_ms = max(50.0, min(500.0, float(quote_refresh_ms)))
-    params = mm.ASParams(
-        maker_fee_bps=eff_maker_fee,
-        hip3_growth_mode=hip3_growth_mode,
-        hip3_growth_only=eff_hip3_only,
-        quote_refresh_ms=eff_refresh_ms,
-        min_book_spread_bps=eff_min_spread,
-        exclude_compressed_majors=eff_exclude_majors,
-        max_quoting_half_spread_bps=8.0,
-        max_quoting_half_spread_book_mult=max(0.0, float(max_quoting_half_spread_book_mult)),
-        max_quoting_half_spread_hard_cap_bps=max(0.0, float(max_quoting_half_spread_hard_cap_bps)),
-        require_fresh_calibration=bool(require_fresh_calibration),
-        paper_adverse_pause_bps=-5.0,
-        paper_adverse_pause_cooldown_min=max(0.0, float(adverse_pause_cooldown_min)),
-        us_open_toxicity_mult=max(1.0, float(us_open_toxicity_mult)),
-        lead_pull_bps=1.0,
-        fee_scale_min_book_spread=True,
-        tighten_unloading_quote_on_inventory=True,
-        continuous_funding_skew_beta=0.50,
+    eff_us_open_mult = (
+        max(1.0, float(us_open_toxicity_mult))
+        if us_open_toxicity_mult is not None
+        else (1.8 if mm_v31_hip3_growth else 1.5)
+    )
+    common_param_kwargs: dict[str, Any] = {
+        "maker_fee_bps": eff_maker_fee,
+        "hip3_growth_mode": hip3_growth_mode,
+        "hip3_growth_only": eff_hip3_only,
+        "quote_refresh_ms": eff_refresh_ms,
+        "min_book_spread_bps": eff_min_spread,
+        "exclude_compressed_majors": eff_exclude_majors,
+        "max_quoting_half_spread_bps": 8.0,
+        "max_quoting_half_spread_book_mult": max(0.0, float(max_quoting_half_spread_book_mult)),
+        "max_quoting_half_spread_hard_cap_bps": max(0.0, float(max_quoting_half_spread_hard_cap_bps)),
+        "require_fresh_calibration": bool(require_fresh_calibration),
+        "paper_adverse_pause_bps": -5.0,
+        "paper_adverse_pause_cooldown_min": max(0.0, float(adverse_pause_cooldown_min)),
+        "us_open_toxicity_mult": eff_us_open_mult,
+        "lead_pull_bps": 1.0,
+        "fee_scale_min_book_spread": True,
+        "tighten_unloading_quote_on_inventory": True,
+        "continuous_funding_skew_beta": 0.50,
+    }
+    params = (
+        mm.ASParams.mm_v31_hip3_growth(**common_param_kwargs)
+        if mm_v31_hip3_growth
+        else mm.ASParams(**common_param_kwargs)
     )
     liq_biases = load_liq_cascade_biases(data_root)
+    h2_wall_biases = onchain.load_h2_liq_wall_biases(data_root)
+    for h2_coin, h2_bias in h2_wall_biases.items():
+        prev_bias = liq_biases.get(h2_coin)
+        if prev_bias is None or abs(h2_bias) > abs(prev_bias):
+            liq_biases[h2_coin] = h2_bias
     with httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0)) as client:
         hip3_markets: list[Any] | None = None
         hip3_snapshot_mono: float | None = None

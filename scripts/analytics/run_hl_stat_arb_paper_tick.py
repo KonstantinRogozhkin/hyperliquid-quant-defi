@@ -78,6 +78,15 @@ def main(
     max_drift_divergence_ann_pct: float = typer.Option(35.0, help="Max annualized log-return drift divergence (%) between pair legs"),
     enable_hip3_growth_pairs: bool = typer.Option(False, "--enable-hip3-growth-pairs/--no-enable-hip3-growth-pairs", help="Include HIP-3 Growth Mode pairs (0.30 bps maker)"),
     target_risk_usd: float = typer.Option(0.0, help="Target 24h risk USD for vol-parity sizing (0 = legacy slot_equity_frac)"),
+    enable_realistic_alo_slippage: bool = typer.Option(
+        False,
+        "--enable-realistic-alo-slippage/--no-enable-realistic-alo-slippage",
+        help="Enforce realistic 4.0 bps RT HL ALO floor (1.0 bps/leg/side; keeps 0.30 bps/leg/side for HIP-3 Growth) and L2 book slippage estimation",
+    ),
+    realistic_hl_min_alo_cost_bps: float = typer.Option(
+        1.0,
+        help="Minimum one-way ALO cost bps per leg for standard HL pairs when realistic ALO slippage is enabled",
+    ),
 ) -> None:
     bl_tuple = tuple(p.strip().upper() for p in blacklisted_pairs.split(",") if p.strip())
     ex_tuple = tuple(
@@ -134,6 +143,8 @@ def main(
         max_drift_divergence_ann_pct=max_drift_divergence_ann_pct,
         enable_hip3_growth_pairs=enable_hip3_growth_pairs,
         target_risk_usd=target_risk_usd,
+        enable_realistic_alo_slippage=enable_realistic_alo_slippage,
+        realistic_hl_min_alo_cost_bps=realistic_hl_min_alo_cost_bps,
     )
     with httpx.Client(timeout=20.0) as client:
         res = sa.run_stat_arb_paper_tick(client, state_dir=state_dir, data_root=state_dir.parent, cfg=cfg)

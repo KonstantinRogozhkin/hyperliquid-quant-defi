@@ -1307,7 +1307,7 @@ _SLEEVE_TIER_LABEL = {
     "mm_as_sleeve": "Crypto - Market Making (AS)",
     "hip3_paper": "US Equities / HIP-3 Builders",
     "boros_paper": "Crypto - Boros Fixed Funding",
-    "micro_alpha_paper": "Crypto - Micro-Alpha Neutral",
+    "micro_alpha_paper": "Crypto - Event-Driven / Directional-Tilted",
 }
 
 VENUE_HLP = "HyperCore HLP Vault"
@@ -3317,12 +3317,18 @@ def _compute_row_pnl_bridge(
 
         gross_funding = _f(st.get("cum_funding_usd"))
         if rid == "micro_alpha_paper":
-            gross_funding += _f(st.get("cum_settlement_capture_usd"))
-            gross_basis_mtm = _f(st.get("cum_bounce_pnl_usd")) + _f(st.get("cum_hedge_pnl_usd"))
+            settle_cap = _f(st.get("cum_settlement_capture_usd"))
+            hedge_pnl = _f(st.get("cum_hedge_pnl_usd"))
+            bounce_pnl = _f(st.get("cum_bounce_pnl_usd"))
+            if settle_cap != 0.0 or hedge_pnl != 0.0:
+                gross_basis_mtm = (gross_funding - settle_cap) + bounce_pnl
+                gross_funding = settle_cap
+            else:
+                gross_basis_mtm = bounce_pnl
         elif rid == "boros_paper":
             gross_basis_mtm = _f(st.get("cum_mtm_usd"))
         elif rid == "stat_arb_paper":
-            gross_basis_mtm = _f(st.get("cum_pair_pnl_usd"))
+            gross_basis_mtm = _f(st.get("cum_pair_pnl_usd")) - gross_funding
         elif rid == "metamodel":
             ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if gross_funding == 0.0 and ticks_df is not None and not ticks_df.empty and "fund_pnl_usd" in ticks_df.columns:

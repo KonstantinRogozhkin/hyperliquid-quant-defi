@@ -218,6 +218,8 @@ def build_job_specs() -> list[JobSpec]:
             "--execute-testnet",
             "--max-child-usd",
             os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
+            "--leg-chase-timeout-s",
+            "20.0",
             "--neutralize-net",
         ]
         cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
@@ -460,6 +462,7 @@ def build_job_specs() -> list[JobSpec]:
             "--extra-pairs",
             os.environ.get("HL_STAT_ARB_EXTRA_PAIRS", "AVAX/NEAR,AAVE/CRV,LTC/BCH"),
             "--enable-hip3-growth-pairs",
+            "--enable-realistic-alo-slippage",
             "--target-risk-usd",
             os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "300"),
         ]
@@ -494,6 +497,10 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--hip3-growth-mode")
         else:
             cmd.append("--no-hip3-growth-mode")
+        if _env_flag("HL_MM_V31_HIP3_GROWTH", True):
+            cmd.append("--mm-v31-hip3-growth")
+        else:
+            cmd.append("--no-mm-v31-hip3-growth")
         return cmd
 
     def _boros_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -506,6 +513,7 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_boros/snapshot.json"),
             "--max-payback-ttm-share",
             os.environ.get("HL_BOROS_MAX_PAYBACK_TTM_SHARE", "0.35"),
+            "--use-maker-entry-order",
         ]
 
     def _micro_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

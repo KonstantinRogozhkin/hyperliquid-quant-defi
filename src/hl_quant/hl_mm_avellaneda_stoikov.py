@@ -62,7 +62,6 @@ HIP3_GROWTH_MAKER_FEE_BPS = 0.30
 DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
     "xyz:NVDA",
     "xyz:TSLA",
-    "xyz:SP500",
     "PENDLE",
     "ENA",
     "WIF",

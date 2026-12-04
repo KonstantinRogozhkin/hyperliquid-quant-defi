@@ -275,7 +275,7 @@ def main(
         help="Onchain events snapshot JSON; H6-stressed coins are blocked from new entries",
     ),
     leg_chase_timeout_s: float = typer.Option(
-        90.0,
+        20.0,
         help="Seconds to wait for opposing ALO leg in paired trades before IOC chase, unwind, or residual delta catch-up",
     ),
     max_unhedged_leg_usd: float = typer.Option(
@@ -489,6 +489,7 @@ def main(
         blocked_coins=eff_blocked_coins,
         block_settlement_alo_blackout=True,
         use_kappa_alo_offset=True,
+        enforce_paper_universe_parity=True,
     )
     adapter: ex.ExchangeAdapter | None = None
     spot_transfer_result: dict[str, object] | None = None
@@ -1175,6 +1176,7 @@ def main(
         blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
         asset_ctxs=asset_ctxs,
         pair_groups=sa_final_pairs if uses_stat_arb else None,
+        paper_universe=sorted(all_raw_target_coins) if targets is None else None,
         **exec_kwargs,
     )
     leg_reconciliation: dict[str, object] | None = None

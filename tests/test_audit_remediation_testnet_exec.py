@@ -553,7 +553,7 @@ def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch:
 
 def test_runner_defaults_and_wiring(tmp_path: Path) -> None:
     sig = inspect.signature(runner.main)
-    assert sig.parameters["leg_chase_timeout_s"].default.default == 90.0
+    assert sig.parameters["leg_chase_timeout_s"].default.default == 20.0
     assert sig.parameters["max_active_coins"].default.default is None
     assert sig.parameters["max_residual_delta_pct_nav"].default.default is None
 
