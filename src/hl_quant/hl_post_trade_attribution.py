@@ -1142,6 +1142,18 @@ def compute_post_trade_attribution(
     mk_cache_dirty = False
     usd_fee_tokens = {"", "USDC", "USD", "USDT", "USDT0", "USDH", "USDE"}
 
+    def _normalize_fill_fee_usd(fl_row: dict[str, Any], fl_coin: str, fl_px: float) -> float:
+        raw_fee_v = _f(fl_row.get("fee"))
+        builder_fee_v = _f(fl_row.get("builderFee"))
+        fee_tok_v = str(fl_row.get("feeToken") or "USDC").strip().upper()
+        if fee_tok_v in usd_fee_tokens:
+            return raw_fee_v + builder_fee_v
+        if fee_tok_v == fl_coin.upper() and fl_px > 0:
+            return raw_fee_v * fl_px + builder_fee_v
+        if mids.get(fee_tok_v, 0.0) > 0:
+            return raw_fee_v * mids[fee_tok_v] + builder_fee_v
+        return builder_fee_v
+
     for fl in fills:
         coin = str(fl.get("coin") or "").strip()
         if not coin or _is_spot_fill_coin(coin):
@@ -1150,17 +1162,7 @@ def compute_post_trade_attribution(
         px = _f(fl.get("px"))
         sz = abs(_f(fl.get("sz")))
         notional = px * sz
-        raw_fee = _f(fl.get("fee"))
-        builder_fee = _f(fl.get("builderFee"))
-        fee_tok = str(fl.get("feeToken") or "USDC").strip().upper()
-        if fee_tok in usd_fee_tokens:
-            fee = raw_fee + builder_fee
-        elif fee_tok == coin.upper() and px > 0:
-            fee = raw_fee * px + builder_fee
-        elif mids.get(fee_tok, 0.0) > 0:
-            fee = raw_fee * mids[fee_tok] + builder_fee
-        else:
-            fee = builder_fee
+        fee = _normalize_fill_fee_usd(fl, coin, px)
         closed_pnl = _f(fl.get("closedPnl"))
         crossed = bool(fl.get("crossed", False))
         if "oid" in fl and fl["oid"] is not None:
@@ -1595,7 +1597,7 @@ def compute_post_trade_attribution(
             px_f = _f(fl.get("px"))
             sz_f = abs(_f(fl.get("sz")))
             ntl_f = px_f * sz_f
-            fee_f = _f(fl.get("fee"))
+            fee_f = _normalize_fill_fee_usd(fl, c_fl, px_f)
             cpnl_f = _f(fl.get("closedPnl"))
             w_fills_cnt += 1
             w_vol += ntl_f
@@ -1680,20 +1682,26 @@ def compute_post_trade_attribution(
                 df_p_sorted = paper_ticks_df.sort_values(ts_col_w)
                 p_ts_arr = df_p_sorted[ts_col_w].astype(float).tolist()
                 p_eq_arr = df_p_sorted["equity_usd"].astype(float).tolist()
-                # Find paper boundary tick aligned within +/- max_align_ms of w_cut
+                # Find paper start & end ticks tightly aligned within +/- max_align_ms of w_cut and obs_ms_eff
                 p0_idx: int | None = None
                 p0_best_dist: int | None = None
+                p1_idx: int | None = None
+                p1_best_dist: int | None = None
                 for idx_p, pt_ms in enumerate(p_ts_arr):
-                    if int(pt_ms) >= obs_ms_eff:
-                        continue
-                    dist_p = abs(int(pt_ms) - w_cut)
-                    if dist_p <= max_align_ms and (p0_best_dist is None or dist_p < p0_best_dist):
-                        p0_best_dist = dist_p
-                        p0_idx = idx_p
-                if p0_idx is not None and p0_idx < len(p_eq_arr) - 1:
+                    pt_i = int(pt_ms)
+                    if pt_i < obs_ms_eff:
+                        dist_p0 = abs(pt_i - w_cut)
+                        if dist_p0 <= max_align_ms and (p0_best_dist is None or dist_p0 < p0_best_dist):
+                            p0_best_dist = dist_p0
+                            p0_idx = idx_p
+                    dist_p1 = abs(pt_i - obs_ms_eff)
+                    if pt_i <= obs_ms_eff + max_align_ms and dist_p1 <= max_align_ms and (p1_best_dist is None or dist_p1 < p1_best_dist):
+                        p1_best_dist = dist_p1
+                        p1_idx = idx_p
+                if p0_idx is not None and p1_idx is not None and p1_idx > p0_idx:
                     p0 = _f(p_eq_arr[p0_idx])
-                    p1 = _f(p_eq_arr[-1])
-                    if p0 > 0.0 and p_ts_arr[-1] > p_ts_arr[p0_idx]:
+                    p1 = _f(p_eq_arr[p1_idx])
+                    if p0 > 0.0 and p_ts_arr[p1_idx] > p_ts_arr[p0_idx]:
                         w_paper_ret_pct = round((p1 / p0 - 1.0) * 100.0, 4)
         w_per_coin = [
             {

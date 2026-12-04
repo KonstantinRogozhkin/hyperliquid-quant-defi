@@ -542,6 +542,29 @@ def test_pr120_round2_codex_fixes_disambig_timeline_flat_denom_statarb_fields_an
     attr_flat = compute_post_trade_attribution(flat_snap)
     assert abs(attr_flat.windowed_attribution["24h"]["testnet_return_pct"] - 10.0) < 1e-3
 
+    # Non-USD feeToken + builderFee normalized identically to ITD in windowed attribution,
+    # and stale ending paper tick (12h before obs_ms) leaves 24h paper_return_pct as None.
+    stale_paper_dir = tmp_path / "stale_paper"
+    stale_paper_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(stale_paper_dir / "state.json", {"starting_capital_usd": 100_000.0})
+    pd.DataFrame(
+        [
+            {"tick_ms": now_ms - 24 * 3_600_000, "equity_usd": 100_000.0},
+            {"tick_ms": now_ms - 12 * 3_600_000, "equity_usd": 100_500.0},
+        ]
+    ).to_parquet(stale_paper_dir / "ticks.parquet", index=False)
+    fee_snap = {
+        **flat_snap,
+        "fills": [
+            {"coin": "ETH", "px": 3000.0, "sz": 0.1, "side": "B", "fee": 0.001, "builderFee": 1.0, "feeToken": "ETH", "closedPnl": 104.0, "time": now_ms - 3_600_000, "tid": 11, "oid": 111, "crossed": False}
+        ],
+    }
+    attr_fee = compute_post_trade_attribution(fee_snap, paper_dir=stale_paper_dir)
+    # 0.001 ETH * 3000 + $1 builderFee = $4.0 total USD fee -> net = $100 on $1000 start = 10.0%
+    assert abs(attr_fee.windowed_attribution["24h"]["fees_usd"] - (-4.0)) < 1e-3
+    assert abs(attr_fee.windowed_attribution["24h"]["testnet_return_pct"] - 10.0) < 1e-3
+    assert attr_fee.windowed_attribution["24h"]["paper_return_pct"] is None
+
     stale_hist_snap = {
         **flat_snap,
         "fills": [
