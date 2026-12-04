@@ -1672,7 +1672,13 @@ def compute_post_trade_attribution(
                 w_live_ret_pct = round((mtm_pnl / b_eq) * 100.0, 4)
                 w_net_pnl = mtm_pnl
                 mtm_boundary_available = True
-        elif ledger_complete_flag and len(pos_map) == 0 and abs(tot_unrealized) <= 1e-6 and not has_pre_cutoff_perp_fills:
+        elif (
+            ledger_complete_flag
+            and bool(snapshot.get("fills_complete", True))
+            and len(pos_map) == 0
+            and abs(tot_unrealized) <= 1e-6
+            and not has_pre_cutoff_perp_fills
+        ):
             # Flat account with complete ledger and zero pre-cutoff fills: reconstruct starting equity before window P&L & flows
             win_ledger_fb = [
                 r
