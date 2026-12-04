@@ -182,7 +182,9 @@ def _fetch_live_settlement_micro_rows(
                         require_prior_hour=True,
                     )
                     if row is not None and row.settlements_measured >= 3:
-                        out.append(asdict(row))
+                        row_d = asdict(row)
+                        row_d["round_trip_maker_bps"] = float(round_trip_maker_bps)
+                        out.append(row_d)
                 except Exception:
                     continue
     except Exception:
@@ -453,7 +455,7 @@ def main(
             now_ms=now_ms,
             min_abs_apr_pct=cfg.settlement_min_abs_apr_pct,
             min_oi_usd=eff_min_oi_scan,
-            round_trip_maker_bps=2.0 * float(cfg.maker_fee_bps),
+            round_trip_maker_bps=cfg.effective_settlement_rt_cost_bps,
         )
     cand_coins = sorted(
         set(_extract_snapshot_coins(state_dir, snapshot_path))

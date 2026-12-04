@@ -622,3 +622,44 @@ def test_micro_alpha_dynamic_stop_ignores_stale_snapshot_when_live_marks_missing
         live_marks=None,
     )
     assert "ETH" in r_next["state"]["settlement_positions"]
+
+
+def test_micro_alpha_effective_settlement_rt_cost_normalizes_capture_gate(tmp_path: Path) -> None:
+    """settlement_alo_rt_cost_bps=1.75 normalizes 3.0 bps snapshot net_capture_1m_bps (+1.25 bps) before capture gate."""
+    t_open = _ts_utc(2026, 12, 3, 12, 56, 0)
+    snap = {
+        "observed_at_ms": t_open,
+        "clusters": [],
+        "funding_micro": [
+            {
+                "coin": "ETH",
+                "mark_px": 3_000.0,
+                "open_interest_usd": 50_000_000.0,
+                "funding_hourly_bps": 5.0,
+                "receiver_side": "short",
+                # Measured at default 3.0 bps RT; at 1.75 bps RT this is 7.0 + 1.25 = 8.25 bps >= 8.0 bps hurdle
+                "net_capture_1m_bps": 7.0,
+                "net_capture_5m_bps": 7.0,
+            }
+        ],
+    }
+    cfg = ma.MicroAlphaPaperConfig(
+        settlement_slot_notional_usd=4_000.0,
+        settlement_alo_rt_cost_bps=1.75,
+        settlement_min_capture_1m_bps=8.0,
+        settlement_min_capture_5m_bps=8.0,
+        settlement_min_abs_apr_pct=0.0,
+        settlement_min_snr=0.0,
+        settlement_beta_hedge=False,
+        enforce_settlement_entry_window=True,
+    )
+    assert cfg.effective_settlement_rt_cost_bps == pytest.approx(1.75)
+    r_open = ma.run_micro_alpha_paper_tick(
+        state_dir=tmp_path / "ma_norm",
+        cfg=cfg,
+        now_ms=t_open,
+        snapshot=snap,
+        live_marks={"ETH": 3_000.0},
+        live_funding_hourly_bps={"ETH": 5.0},
+    )
+    assert "ETH" in r_open["state"]["settlement_positions"]

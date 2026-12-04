@@ -105,6 +105,13 @@ class MicroAlphaPaperConfig:
     settlement_stop_loss_bps: float = 0.0
     settlement_stop_loss_rvol_mult: float = 2.0
 
+    @property
+    def effective_settlement_rt_cost_bps(self) -> float:
+        """Return effective round-trip maker cost (bps) for :00 settlement measurement and accounting."""
+        if self.settlement_alo_rt_cost_bps > 0.0:
+            return float(self.settlement_alo_rt_cost_bps)
+        return 2.0 * float(self.maker_fee_bps)
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -1393,8 +1400,15 @@ def run_micro_alpha_paper_tick(
                     detail=f"|apr|={abs(eff_fund_apr_pct):.1f}% < {cfg.settlement_min_abs_apr_pct:.1f}%",
                 )
                 continue
-            cap_1m = _f(r.get("net_capture_1m_bps")) + live_fund_delta_bps
-            cap_5m = _f(r.get("net_capture_5m_bps")) + live_fund_delta_bps
+            eff_rt_cost_bps = cfg.effective_settlement_rt_cost_bps
+            row_rt_bps = _f(r.get("round_trip_maker_bps"), 2.0 * float(cfg.maker_fee_bps))
+            rt_cost_adj_bps = (
+                (row_rt_bps - eff_rt_cost_bps)
+                if (cfg.settlement_use_maker_alo and cfg.settlement_alo_rt_cost_bps > 0.0)
+                else 0.0
+            )
+            cap_1m = _f(r.get("net_capture_1m_bps")) + live_fund_delta_bps + rt_cost_adj_bps
+            cap_5m = _f(r.get("net_capture_5m_bps")) + live_fund_delta_bps + rt_cost_adj_bps
             hedge_fund_drag_bps = 0.0
             if cfg.settlement_beta_hedge:
                 cand_h_chk = (

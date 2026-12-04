@@ -3011,10 +3011,14 @@ def execute_rebalance_cycle(
         if c_cd not in foreign and c_cd in eff_target_weights:
             eff_target_weights[c_cd] = 0.0
     sl_active_coins = (set(coin_stop_loss_triggered) | set(active_sl_cooldowns.keys())) - foreign
+    universe_mismatch_set = set(universe_mismatch_coins)
     sl_pair_adjustments: dict[str, float] = {}
     if pair_groups and sl_active_coins:
         for pair_w in pair_groups:
             if not isinstance(pair_w, dict) or not any(c in sl_active_coins for c in pair_w):
+                continue
+            # Skip pairs already subtracted by enforce_paper_live_universe_parity to avoid double-subtraction.
+            if any(c in universe_mismatch_set for c in pair_w):
                 continue
             if not any(abs(float(target_weights.get(c, 0.0) or 0.0)) > 1e-9 for c in pair_w):
                 continue

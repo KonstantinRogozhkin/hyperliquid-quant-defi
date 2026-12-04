@@ -348,3 +348,40 @@ def test_lever9a_ws_loop_post_fill_replacement_preserves_session_vol_mult(tmp_pa
     assert s["fills_count"] == 1
     repl_half_bps = (s["last_ask_px"] - s["last_bid_px"]) / (2.0 * s["last_mid_px"]) * 1e4
     assert repl_half_bps >= 7.5
+
+
+def test_lever9b_universe_parity_plus_sl_cooldown_no_double_subtraction(tmp_path: Path) -> None:
+    """A pair excluded by paper_universe AND stop-loss/cooldown must be subtracted only once (no naked flip)."""
+    meta = {
+        "BTC": ex.AssetSpec("BTC", 4, 25),
+        "ETH": ex.AssetSpec("ETH", 4, 25),
+    }
+    bbo = {
+        "BTC": (99_990.0, 100_010.0, 1_700_000_000_000),
+        "ETH": (2_999.0, 3_001.0, 1_700_000_000_000),
+    }
+    acct = ex.AccountSnapshot(
+        equity_usd=10_000.0,
+        free_margin_usd=9_000.0,
+        positions_sz={},
+        position_notional_usd={},
+        position_unrealized_pnl_usd={},
+        open_orders=[],
+        observed_at_ms=1_700_000_000_000,
+    )
+    cd_path = tmp_path / "sl_cd.json"
+    cd_path.write_text('{"ETH": 1700003600000}', encoding="utf-8")
+    res = ex.execute_rebalance_cycle(
+        acct,
+        {"BTC": 0.1, "ETH": -0.1},
+        meta,
+        bbo,
+        ex.DryRunAdapter(),
+        limits=ex.RiskLimits(min_entry_top5_depth_usd=0.0, coin_stop_loss_cooldown_hours=24.0),
+        now_ms=1_700_000_000_000,
+        stop_loss_cooldowns_path=cd_path,
+        pair_groups=[{"BTC": 0.1, "ETH": -0.1}],
+        paper_universe={"BTC"},
+    )
+    assert res["target_weights"].get("BTC", 0.0) == pytest.approx(0.0)
+    assert res["target_weights"].get("ETH", 0.0) == pytest.approx(0.0)
