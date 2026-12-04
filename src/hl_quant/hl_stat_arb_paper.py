@@ -822,6 +822,19 @@ def _blocked_passive_quote(
     )
 
 
+def _effective_leg_maker_fee_bps(
+    coin: str,
+    cfg: StatArbPaperConfig,
+    maker_fee_bps_by_coin: dict[str, float] | None = None,
+) -> float:
+    """Return effective one-way maker fee (bps) using fetched HIP-3 metadata when available."""
+    if maker_fee_bps_by_coin and coin in maker_fee_bps_by_coin:
+        return float(maker_fee_bps_by_coin[coin])
+    if is_hip3_growth_market(coin) and cfg.enable_hip3_growth_pairs:
+        return float(cfg.hip3_growth_maker_fee_bps)
+    return float(cfg.maker_fee_bps)
+
+
 def _quote_alo_pair_legs(
     coin_a: str,
     coin_b: str,
@@ -841,6 +854,7 @@ def _quote_alo_pair_legs(
     ts_ms: int,
     reduce_only: bool,
     l2_cache: dict[str, Any],
+    maker_fee_bps_by_coin: dict[str, float] | None = None,
 ) -> tuple[Any, Any, float, float]:
     """Quote both Stat-Arb legs via ``compute_passive_execution_quote`` (Post-Only ALO)."""
     from hl_quant.hl_mm_avellaneda_stoikov import L2BookSnapshot, compute_passive_execution_quote
@@ -867,9 +881,8 @@ def _quote_alo_pair_legs(
     quotes_out: list[Any] = []
     eff_bps_out: list[float] = []
     for coin, side, ntl in ((coin_a, side_a, notional_a), (coin_b, side_b, notional_b)):
-        is_hip3 = is_hip3_growth_market(coin)
-        leg_maker_fee = float(cfg.hip3_growth_maker_fee_bps) if is_hip3 else float(cfg.maker_fee_bps)
-        leg_min_alo = min(float(cfg.min_alo_cost_bps), leg_maker_fee) if is_hip3 else float(cfg.min_alo_cost_bps)
+        leg_maker_fee = _effective_leg_maker_fee_bps(coin, cfg, maker_fee_bps_by_coin)
+        leg_min_alo = min(float(cfg.min_alo_cost_bps), leg_maker_fee) if is_hip3_growth_market(coin) else float(cfg.min_alo_cost_bps)
         px = float(marks.get(coin, 0.0) or 0.0)
         book = _get_book(coin)
         q_hl = hl_quotes.get(coin)
@@ -1092,6 +1105,7 @@ def run_stat_arb_paper_tick(
             closes_map = {str(k): list(v) for k, v in candle_closes.items()}
 
         rates_h: dict[str, float] = {str(k): _f(v, 0.0) for k, v in (funding_rates_h or {}).items()}
+        maker_fee_bps_by_coin: dict[str, float] = {}
         if live_marks is None:
             assert http_client is not None
             hl_q = cds.fetch_hyperliquid_quotes(http_client, info_url=info_url)
@@ -1117,6 +1131,11 @@ def run_stat_arb_paper_tick(
                         marks[bm.full_symbol] = float(bm.mark_px)
                     if funding_rates_h is None and math.isfinite(bm.funding_rate_h):
                         rates_h[bm.full_symbol] = float(bm.funding_rate_h)
+                    est_fee = float(getattr(bm, "est_maker_fee_bps", 0.0) or 0.0)
+                    if bool(getattr(bm, "growth_mode", False)):
+                        maker_fee_bps_by_coin[bm.full_symbol] = max(float(cfg.hip3_growth_maker_fee_bps), est_fee)
+                    else:
+                        maker_fee_bps_by_coin[bm.full_symbol] = max(float(cfg.maker_fee_bps), est_fee)
         else:
             marks = {str(k): _f(v, 0.0) for k, v in live_marks.items() if _f(v, 0.0) > 0.0}
 
@@ -1458,6 +1477,7 @@ def run_stat_arb_paper_tick(
                         ts_ms=ts_ms,
                         reduce_only=True,
                         l2_cache=l2_cache,
+                        maker_fee_bps_by_coin=maker_fee_bps_by_coin,
                     )
                     alo_exit_safe = bool(
                         q_exit_a.post_only_safe
@@ -1850,12 +1870,12 @@ def run_stat_arb_paper_tick(
                 spread_vol = _f(s.get("std_log_ratio"))
                 if cfg.min_tp_cost_mult > 0.0 and spread_vol > 1e-8:
                     est_ow_a = (
-                        (cfg.hip3_growth_maker_fee_bps if is_hip3_growth_market(s["coin_a"]) else cfg.maker_fee_bps)
+                        _effective_leg_maker_fee_bps(s["coin_a"], cfg, maker_fee_bps_by_coin)
                         if cfg.use_alo_maker
                         else cfg.one_way_cost_bps
                     )
                     est_ow_b = (
-                        (cfg.hip3_growth_maker_fee_bps if is_hip3_growth_market(s["coin_b"]) else cfg.maker_fee_bps)
+                        _effective_leg_maker_fee_bps(s["coin_b"], cfg, maker_fee_bps_by_coin)
                         if cfg.use_alo_maker
                         else cfg.one_way_cost_bps
                     )
@@ -1945,6 +1965,7 @@ def run_stat_arb_paper_tick(
                         ts_ms=ts_ms,
                         reduce_only=False,
                         l2_cache=l2_cache,
+                        maker_fee_bps_by_coin=maker_fee_bps_by_coin,
                     )
                     if not (
                         q_ent_a.post_only_safe

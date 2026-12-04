@@ -663,3 +663,64 @@ def test_micro_alpha_effective_settlement_rt_cost_normalizes_capture_gate(tmp_pa
         live_funding_hourly_bps={"ETH": 5.0},
     )
     assert "ETH" in r_open["state"]["settlement_positions"]
+
+
+def test_statarb_uses_fetched_hip3_per_market_maker_fees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-growth or scaled-fee HIP-3 markets use actual est_maker_fee_bps rather than 0.30 bps."""
+    import httpx
+    from hl_quant import cross_dex_scanner as cds
+    from hl_quant import hl_hip3_builder_arb as hip3_arb
+
+    monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        hip3_arb,
+        "fetch_hip3_builders_and_markets",
+        lambda *_a, **_kw: (
+            1,
+            [
+                hip3_arb.Hip3BuilderMarket(
+                    "xyz", "TradeXYZ", "xyz:NVDA", "NVDA", 150.0, 150.0, 0.0, 0.0, 0.0,
+                    5_000_000.0, 5_000_000.0, False, 20, growth_mode=False, est_maker_fee_bps=3.0,
+                ),
+                hip3_arb.Hip3BuilderMarket(
+                    "xyz", "TradeXYZ", "xyz:AVGO", "AVGO", 200.0, 200.0, 0.0, 0.0, 0.0,
+                    5_000_000.0, 5_000_000.0, False, 20, growth_mode=True, est_maker_fee_bps=2.0,
+                ),
+            ],
+        ),
+    )
+    t_ny = _ts_utc(2026, 12, 3, 15, 0, 0)
+    cfg = sa.StatArbPaperConfig(
+        slot_notional_usd=10_000.0,
+        slot_equity_frac=0.0,
+        use_alo_maker=True,
+        enable_hip3_growth_pairs=True,
+        enable_stationarity_filter=False,
+        require_z_hook_confirmation=False,
+        enable_breakout_divergence_filter=False,
+        min_take_profit_roe_bps=0.0,
+        min_tp_cost_mult=0.0,
+    )
+    closes = {
+        "xyz:NVDA": [140.0 + 0.2 * ((-1) ** i) for i in range(120)],
+        "xyz:AVGO": [200.0 + 0.2 * ((-1) ** (i + 1)) for i in range(120)],
+    }
+    res = sa.run_stat_arb_paper_tick(
+        httpx.Client(),
+        state_dir=tmp_path / "sa_fees",
+        cfg=cfg,
+        now_ms=t_ny,
+        pairs=(("xyz:NVDA", "xyz:AVGO"),),
+        candle_closes=closes,
+        live_marks=None,
+        funding_rates_h=None,
+        l2_books={
+            "xyz:NVDA": ([(149.99, 100.0)], [(150.01, 100.0)]),
+            "xyz:AVGO": ([(199.99, 100.0)], [(200.01, 100.0)]),
+        },
+    )
+    pos = res["state"]["positions"]["xyz:NVDA/xyz:AVGO"]
+    # Non-growth xyz:NVDA (3.0 bps) + growth xyz:AVGO (2.0 bps) -> strictly higher than 0.30 bps/leg ($0.60-$1.00)
+    assert pos["cum_cost_usd"] > 1.0
+    assert sa._effective_leg_maker_fee_bps("xyz:NVDA", cfg, {"xyz:NVDA": 3.0}) == pytest.approx(3.0)
+    assert sa._effective_leg_maker_fee_bps("xyz:AVGO", cfg, {"xyz:AVGO": 2.0}) == pytest.approx(2.0)
