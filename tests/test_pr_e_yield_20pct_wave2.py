@@ -20,13 +20,16 @@ from hl_quant.scheduler import build_job_specs
 
 def test_lookthrough_credits_realized_event_alpha_and_swept_reserves_net_of_fee(tmp_path: Path) -> None:
     data_root = tmp_path / "paper"
-    for folder, start_eq, end_eq in (("hl_stat_arb_paper", 100_000.0, 100_750.0), ("hl_micro_alpha_paper", 25_000.0, 25_180.0)):
+    for folder, ts_col, start_eq, end_eq in (
+        ("hl_stat_arb_paper", "tick_ms", 100_000.0, 100_750.0),
+        ("hl_micro_alpha_paper", "ts_ms", 25_000.0, 25_180.0),
+    ):
         p = data_root / folder
         p.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(
             [
-                {"tick_ms": 1_796_000_000_000, "equity_usd": start_eq},
-                {"tick_ms": 1_796_000_000_000 + 7 * 86_400_000, "equity_usd": end_eq},
+                {ts_col: 1_796_000_000_000, "equity_usd": start_eq},
+                {ts_col: 1_796_000_000_000 + 7 * 86_400_000, "equity_usd": end_eq},
             ]
         ).to_parquet(p / "ticks.parquet", index=False)
 

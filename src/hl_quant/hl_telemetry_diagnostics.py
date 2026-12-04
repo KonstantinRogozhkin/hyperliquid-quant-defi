@@ -2426,8 +2426,19 @@ def _compute_lookthrough_metrics(
             folder = _STRATEGY_FOLDERS.get(sname)
             if folder:
                 t_df = _read_parquet_cached(data_root / folder / "ticks.parquet")
-                if t_df is not None and not t_df.empty and "equity_usd" in t_df.columns and "tick_ms" in t_df.columns:
-                    valid_df = t_df[["tick_ms", "equity_usd"]].apply(pd.to_numeric, errors="coerce").dropna().sort_values("tick_ms")
+                ts_col = (
+                    "tick_ms"
+                    if (t_df is not None and "tick_ms" in t_df.columns)
+                    else ("ts_ms" if (t_df is not None and "ts_ms" in t_df.columns) else None)
+                )
+                if t_df is not None and not t_df.empty and "equity_usd" in t_df.columns and ts_col is not None:
+                    valid_df = (
+                        t_df[[ts_col, "equity_usd"]]
+                        .rename(columns={ts_col: "tick_ms"})
+                        .apply(pd.to_numeric, errors="coerce")
+                        .dropna()
+                        .sort_values("tick_ms")
+                    )
                     if len(valid_df) >= 2 and float(valid_df["equity_usd"].iloc[0]) > 0.0:
                         span_h = (float(valid_df["tick_ms"].iloc[-1]) - float(valid_df["tick_ms"].iloc[0])) / 3_600_000.0
                         if span_h >= 6.0:
