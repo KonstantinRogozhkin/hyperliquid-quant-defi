@@ -9,6 +9,7 @@ sliced post-only ``ALO`` child orders.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import math
@@ -303,6 +304,24 @@ def main(
         None,
         help="Spot USDC buffer retained on opt-in Testnet Spot->Perps transfer (default: HL_TESTNET_SPOT_USDC_BUFFER_USD or 10.0)",
     ),
+    two_leg_sequential: bool | None = typer.Option(
+        None,
+        "--two-leg-sequential/--no-two-leg-sequential",
+        help="Execute paired entries sequentially (less-liquid ALO leg first -> confirm fill -> hedge liquid leg; default: HL_TESTNET_TWO_LEG_SEQUENTIAL or false)",
+    ),
+    two_leg_first_leg_timeout_s: float = typer.Option(
+        12.0,
+        help="Seconds to wait for the less-liquid ALO leg to fill before cancelling in two-leg sequential mode",
+    ),
+    ioc_chase_slippage_bps: float | None = typer.Option(
+        None,
+        help="Controlled IOC crossing slippage collar in bps for leg chase/unwind (default: HL_TESTNET_IOC_SLIPPAGE_BPS or 5.0)",
+    ),
+    watchdog_only: bool = typer.Option(
+        False,
+        "--watchdog-only/--no-watchdog-only",
+        help="Protective reduce-only watchdog mode: never opens new entries; unwinds kill-switch/stop-loss/orphans/unhedged delta only",
+    ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
     paper_root = _default_paper_root()
@@ -369,9 +388,27 @@ def main(
             sp_component_weights = {c: w for c, w in sp_component_weights.items() if c.upper() in allow_set}
             sa_component_weights = {c: w for c, w in sa_component_weights.items() if c.upper() in allow_set}
     eff_auto_transfer_spot = (
-        bool(auto_transfer_spot_usdc)
-        if auto_transfer_spot_usdc is not None
-        else _env_flag("HL_TESTNET_AUTO_TRANSFER_SPOT_USDC", False)
+        False
+        if watchdog_only
+        else (
+            bool(auto_transfer_spot_usdc)
+            if auto_transfer_spot_usdc is not None
+            else _env_flag("HL_TESTNET_AUTO_TRANSFER_SPOT_USDC", False)
+        )
+    )
+    eff_two_leg_seq = (
+        False
+        if watchdog_only
+        else (
+            bool(two_leg_sequential)
+            if two_leg_sequential is not None
+            else _env_flag("HL_TESTNET_TWO_LEG_SEQUENTIAL", False)
+        )
+    )
+    eff_ioc_slippage_bps = (
+        max(0.0, float(ioc_chase_slippage_bps))
+        if ioc_chase_slippage_bps is not None
+        else max(0.0, _env_float("HL_TESTNET_IOC_SLIPPAGE_BPS", 5.0))
     )
     eff_min_perps_eq = (
         max(0.0, float(min_perps_equity_usd))
@@ -490,6 +527,9 @@ def main(
         block_settlement_alo_blackout=True,
         use_kappa_alo_offset=True,
         enforce_paper_universe_parity=True,
+        two_leg_sequential_mode=eff_two_leg_seq,
+        two_leg_first_leg_timeout_s=max(0.0, float(two_leg_first_leg_timeout_s)),
+        ioc_chase_slippage_bps=eff_ioc_slippage_bps,
     )
     adapter: ex.ExchangeAdapter | None = None
     spot_transfer_result: dict[str, object] | None = None
@@ -1154,93 +1194,247 @@ def main(
     exec_kwargs: dict[str, object] = {}
     if stop_loss_cooldowns_path is not None:
         exec_kwargs["stop_loss_cooldowns_path"] = eff_sl_cooldowns_path
-    result = ex.execute_rebalance_cycle(
-        account,
-        valid_targets,
-        meta,
-        bbo,
-        adapter,
-        limits=limits,
-        high_water_mark_usd=hwm,
-        audit_log_path=eff_audit_log,
-        funding_apr_by_coin=funding_apr_by_coin,
-        skipped_unquoted_coins=skipped_unquoted,
-        book_tops=book_tops,
-        reference_px=reference_px,
-        foreign_order_oids=mm_order_oids,
-        foreign_coins=foreign_coin_set,
-        orphan_target_weights=intended_targets,
-        oracle_equity_usd=oracle_eq,
-        capital_base_usd=capital_base,
-        book_depth_usd=book_depth_usd,
-        blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
-        asset_ctxs=asset_ctxs,
-        pair_groups=sa_final_pairs if uses_stat_arb else None,
-        paper_universe=sorted(all_raw_target_coins) if targets is None else None,
-        **exec_kwargs,
+    if watchdog_only:
+        exec_kwargs["watchdog_reduce_only"] = True
+
+    cycle_lock_cm = (
+        ex.hwm_file_lock(hwm_state.with_name("testnet_executor_cycle"))
+        if execute_testnet
+        else contextlib.nullcontext()
     )
     leg_reconciliation: dict[str, object] | None = None
-    post_sl_targets = result.get("target_weights") if isinstance(result.get("target_weights"), dict) else valid_targets
-    has_paired_targets = any(w > 1e-9 for w in post_sl_targets.values()) and any(
-        w < -1e-9 for w in post_sl_targets.values()
-    )
-    cycle_status = str(result.get("status") or "")
-    derisk_mode = str(result.get("derisk_mode") or "")
-    cycle_violations = list(result.get("violations") or [])
-    entries_allowed = (
-        cycle_status not in ("kill_switch_triggered", "halted", "circuit_breaker_halted", "error")
-        and derisk_mode not in ("halt", "flatten", "reduce_only", "orphan_unwind_only")
-        and not cycle_violations
-    )
-    has_open_managed_pos = False
-    residual_delta_pct_nav = 0.0
-    if eff_max_residual_delta_pct_nav > 0.0 and perp_eq > 0.0:
-        managed_res = (set(post_sl_targets.keys()) | set(account.positions_sz.keys())) - foreign_coin_set
-        has_open_managed_pos = any(
-            abs(float(account.positions_sz.get(c, 0.0) or 0.0)) > 1e-12 for c in managed_res
-        )
-        net_res_usd = 0.0
-        for c in managed_res:
-            sz = float(account.positions_sz.get(c, 0.0) or 0.0)
-            if abs(sz) <= 1e-12:
-                continue
-            if c in account.position_notional_usd and abs(float(account.position_notional_usd[c])) > 0.0:
-                net_res_usd += float(account.position_notional_usd[c])
-            elif c in bbo:
-                net_res_usd += sz * 0.5 * (bbo[c][0] + bbo[c][1])
-        expected_res_net = perp_eq * sum(float(w) for c, w in post_sl_targets.items() if c not in foreign_coin_set)
-        residual_delta_pct_nav = abs(net_res_usd - expected_res_net) / perp_eq * 100.0
-    should_reconcile_legs = (
-        execute_testnet
-        and account_addr
-        and entries_allowed
-        and (
-            (result.get("placed_count", 0) > 0 and (has_paired_targets or eff_max_residual_delta_pct_nav > 0.0))
-            or (
-                has_open_managed_pos
-                and eff_max_residual_delta_pct_nav > 0.0
-                and residual_delta_pct_nav > eff_max_residual_delta_pct_nav
+    with cycle_lock_cm:
+        if watchdog_only:
+            wd_managed_pos = [
+                c
+                for c, sz in account.positions_sz.items()
+                if c not in foreign_coin_set and abs(float(sz or 0.0)) > 1e-12
+            ]
+            wd_violations = ex.check_kill_switch(
+                account,
+                valid_targets,
+                bbo,
+                limits,
+                high_water_mark_usd=hwm,
+                now_ms=account.observed_at_ms,
+                retained_coins=foreign_coin_set,
+                oracle_equity_usd=oracle_eq,
+                capital_base_usd=capital_base,
             )
-        )
-    )
-    if should_reconcile_legs:
-        with httpx.Client(timeout=15.0) as leg_client:
-            leg_reconciliation = ex.reconcile_unhedged_leg_imbalance(
-                adapter,
-                meta,
-                post_sl_targets,
-                fetch_account_fn=lambda: ex.fetch_testnet_account(leg_client, account_addr),
-                fetch_bbo_fn=lambda cs: ex.two_sided_bbo(ex.fetch_testnet_book_tops(leg_client, cs)),
-                fetch_reference_px_fn=lambda: {
-                    c: ctx.oracle_px for c, ctx in risk.fetch_testnet_asset_ctxs(leg_client).items()
-                },
-                limits=limits,
-                leg_chase_timeout_s=leg_chase_timeout_s,
-                max_unhedged_leg_usd=max_unhedged_leg_usd,
-                max_residual_delta_pct_nav=eff_max_residual_delta_pct_nav,
-                enable_beta_hedge_fallback=True,
-                foreign_coins=foreign_coin_set,
+            wd_hard_data = any(v.startswith(ex.HARD_DATA_VIOLATIONS) for v in wd_violations)
+            wd_orphans = (
+                ex.plan_orphan_unwind_orders(
+                    account,
+                    meta,
+                    bbo,
+                    book_tops,
+                    reference_px,
+                    limits=limits,
+                    exclude_coins=foreign_coin_set,
+                    target_weights=intended_targets,
+                )
+                if (limits.unwind_unquoted_orphans and not wd_hard_data)
+                else []
             )
+            wd_sl_triggered = bool(pre_sl_active_coins and any(c in wd_managed_pos for c in pre_sl_active_coins))
+            if wd_violations or wd_orphans or wd_sl_triggered:
+                result = ex.execute_rebalance_cycle(
+                    account,
+                    valid_targets,
+                    meta,
+                    bbo,
+                    adapter,
+                    limits=limits,
+                    high_water_mark_usd=hwm,
+                    audit_log_path=eff_audit_log,
+                    funding_apr_by_coin=funding_apr_by_coin,
+                    skipped_unquoted_coins=skipped_unquoted,
+                    book_tops=book_tops,
+                    reference_px=reference_px,
+                    foreign_order_oids=mm_order_oids,
+                    foreign_coins=foreign_coin_set,
+                    orphan_target_weights=intended_targets,
+                    oracle_equity_usd=oracle_eq,
+                    capital_base_usd=capital_base,
+                    book_depth_usd=book_depth_usd,
+                    blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
+                    asset_ctxs=asset_ctxs,
+                    pair_groups=sa_final_pairs if uses_stat_arb else None,
+                    paper_universe=sorted(all_raw_target_coins) if targets is None else None,
+                    **exec_kwargs,
+                )
+            else:
+                result = {
+                    "mode": "testnet_live" if execute_testnet else "dry_run",
+                    "status": "watchdog_flat" if not wd_managed_pos else "watchdog_ok",
+                    "watchdog_only": True,
+                    "watchdog_reduce_only": True,
+                    "violations": [],
+                    "cancelled_count": 0,
+                    "placed_count": 0,
+                    "rejected_count": 0,
+                    "total_notional_usd": 0.0,
+                    "orphan_unwind_count": 0,
+                    "orphan_positions": {},
+                    "foreign_coins": sorted(foreign_coin_set),
+                    "target_weights": valid_targets,
+                    "orders": [],
+                }
+        else:
+            with contextlib.ExitStack() as seq_stack:
+                if eff_two_leg_seq and execute_testnet and account_addr:
+                    seq_client = seq_stack.enter_context(httpx.Client(timeout=15.0))
+                    _seq_depth_cache: dict[str, ex.BookDepthUSD] = {}
+
+                    def _seq_fetch_bbo(cs: list[str]) -> dict[str, tuple[float, float, int]]:
+                        tops_i, depth_i = ex.fetch_testnet_book_tops_and_depth(seq_client, cs)
+                        _seq_depth_cache.clear()
+                        _seq_depth_cache.update(depth_i)
+                        return ex.two_sided_bbo(tops_i)
+
+                    exec_kwargs["fetch_account_fn"] = lambda: ex.fetch_testnet_account(seq_client, account_addr)
+                    exec_kwargs["fetch_bbo_fn"] = _seq_fetch_bbo
+                    exec_kwargs["fetch_reference_px_fn"] = lambda: {
+                        c: ctx.oracle_px for c, ctx in risk.fetch_testnet_asset_ctxs(seq_client).items()
+                    }
+                    exec_kwargs["fetch_book_depth_fn"] = lambda cs: {
+                        c: _seq_depth_cache[c] for c in cs if c in _seq_depth_cache
+                    }
+                result = ex.execute_rebalance_cycle(
+                    account,
+                    valid_targets,
+                    meta,
+                    bbo,
+                    adapter,
+                    limits=limits,
+                    high_water_mark_usd=hwm,
+                    audit_log_path=eff_audit_log,
+                    funding_apr_by_coin=funding_apr_by_coin,
+                    skipped_unquoted_coins=skipped_unquoted,
+                    book_tops=book_tops,
+                    reference_px=reference_px,
+                    foreign_order_oids=mm_order_oids,
+                    foreign_coins=foreign_coin_set,
+                    orphan_target_weights=intended_targets,
+                    oracle_equity_usd=oracle_eq,
+                    capital_base_usd=capital_base,
+                    book_depth_usd=book_depth_usd,
+                    blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
+                    asset_ctxs=asset_ctxs,
+                    pair_groups=sa_final_pairs if uses_stat_arb else None,
+                    paper_universe=sorted(all_raw_target_coins) if targets is None else None,
+                    **exec_kwargs,
+                )
+        post_sl_targets = result.get("target_weights") if isinstance(result.get("target_weights"), dict) else valid_targets
+        has_paired_targets = any(w > 1e-9 for w in post_sl_targets.values()) and any(
+            w < -1e-9 for w in post_sl_targets.values()
+        )
+        cycle_status = str(result.get("status") or "")
+        derisk_mode = str(result.get("derisk_mode") or "")
+        cycle_violations = list(result.get("violations") or [])
+        hard_data_cycle = any(str(v).startswith(ex.HARD_DATA_VIOLATIONS) for v in cycle_violations)
+        entries_allowed = (
+            not watchdog_only
+            and cycle_status not in ("kill_switch_triggered", "halted", "circuit_breaker_halted", "error")
+            and derisk_mode not in ("halt", "flatten", "reduce_only", "orphan_unwind_only")
+            and not cycle_violations
+        )
+        has_open_managed_pos = False
+        residual_delta_pct_nav = 0.0
+        residual_delta_usd = 0.0
+        if perp_eq > 0.0:
+            managed_res = (set(post_sl_targets.keys()) | set(account.positions_sz.keys())) - foreign_coin_set
+            has_open_managed_pos = any(
+                abs(float(account.positions_sz.get(c, 0.0) or 0.0)) > 1e-12 for c in managed_res
+            )
+            net_res_usd = 0.0
+            for c in managed_res:
+                sz = float(account.positions_sz.get(c, 0.0) or 0.0)
+                if abs(sz) <= 1e-12:
+                    continue
+                if c in account.position_notional_usd and abs(float(account.position_notional_usd[c])) > 0.0:
+                    net_res_usd += float(account.position_notional_usd[c])
+                elif c in bbo:
+                    net_res_usd += sz * 0.5 * (bbo[c][0] + bbo[c][1])
+            expected_res_net = perp_eq * sum(float(w) for c, w in post_sl_targets.items() if c not in foreign_coin_set)
+            residual_delta_usd = abs(net_res_usd - expected_res_net)
+            residual_delta_pct_nav = residual_delta_usd / perp_eq * 100.0
+        two_leg_events = (
+            (result.get("two_leg_sequential") or {}).get("events")
+            if isinstance(result.get("two_leg_sequential"), dict)
+            else []
+        )
+        unconfirmed_first_leg_coins = {
+            str(c)
+            for ev in (two_leg_events or [])
+            if isinstance(ev, dict) and ev.get("first_leg_cancel_unconfirmed")
+            for c in (ev.get("first_leg_coins") or [])
+            if c
+        }
+        if watchdog_only:
+            wd_imbalanced = has_open_managed_pos and (
+                (eff_max_residual_delta_pct_nav > 0.0 and residual_delta_pct_nav > eff_max_residual_delta_pct_nav)
+                or (eff_max_residual_delta_pct_nav <= 0.0 and residual_delta_usd > max_unhedged_leg_usd)
+            )
+            # Never immediately cancel freshly submitted kill-switch/SL/orphan reduce-only orders in the same tick.
+            wd_placed_protective = cycle_status == "kill_switch_triggered" or int(result.get("placed_count", 0) or 0) > 0
+            should_reconcile_legs = bool(
+                execute_testnet and account_addr and not hard_data_cycle and not wd_placed_protective and wd_imbalanced
+            )
+        else:
+            should_reconcile_legs = (
+                execute_testnet
+                and account_addr
+                and entries_allowed
+                and (
+                    bool(unconfirmed_first_leg_coins)
+                    or (result.get("placed_count", 0) > 0 and (has_paired_targets or eff_max_residual_delta_pct_nav > 0.0))
+                    or (
+                        has_open_managed_pos
+                        and eff_max_residual_delta_pct_nav > 0.0
+                        and residual_delta_pct_nav > eff_max_residual_delta_pct_nav
+                    )
+                )
+            )
+        if should_reconcile_legs:
+            with httpx.Client(timeout=15.0) as leg_client:
+                leg_reconciliation = ex.reconcile_unhedged_leg_imbalance(
+                    adapter,
+                    meta,
+                    post_sl_targets,
+                    fetch_account_fn=lambda: ex.fetch_testnet_account(leg_client, account_addr),
+                    fetch_bbo_fn=lambda cs: ex.two_sided_bbo(ex.fetch_testnet_book_tops(leg_client, cs)),
+                    fetch_reference_px_fn=lambda: {
+                        c: ctx.oracle_px for c, ctx in risk.fetch_testnet_asset_ctxs(leg_client).items()
+                    },
+                    fetch_book_depth_fn=lambda cs: ex.fetch_testnet_book_tops_and_depth(leg_client, cs)[1],
+                    limits=limits,
+                    leg_chase_timeout_s=0.0 if watchdog_only else leg_chase_timeout_s,
+                    max_unhedged_leg_usd=max_unhedged_leg_usd,
+                    max_residual_delta_pct_nav=eff_max_residual_delta_pct_nav,
+                    enable_beta_hedge_fallback=not watchdog_only,
+                    allow_entry_orders=not watchdog_only,
+                    force_residual_unwind=watchdog_only,
+                    foreign_coins=foreign_coin_set,
+                    initial_bbo=bbo,
+                    pair_groups=sa_final_pairs if uses_stat_arb else None,
+                    cancel_unconfirmed_coins=unconfirmed_first_leg_coins or None,
+                )
+            if watchdog_only and eff_audit_log is not None and leg_reconciliation and leg_reconciliation.get("actions"):
+                wd_log_path = eff_audit_log.with_name("hl_testnet_watchdog.jsonl")
+                try:
+                    wd_log_path.parent.mkdir(parents=True, exist_ok=True)
+                    wd_rec = {
+                        "ts_ms": int(time.time() * 1000),
+                        "event": "testnet_orphan_watchdog_reconcile",
+                        "testnet_url": ex.TESTNET_API_URL,
+                        "residual_delta_pct_nav": round(residual_delta_pct_nav, 4),
+                        "leg_reconciliation": leg_reconciliation,
+                    }
+                    with wd_log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(wd_rec, default=str) + "\n")
+                except OSError:
+                    pass
     tg_resp = None
     if telegram:
         token, chat_id, thread_id = pt.load_telegram_credentials(
