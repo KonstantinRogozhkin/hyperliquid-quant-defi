@@ -289,6 +289,7 @@ def test_hip3_oi_proportional_sizing_and_underwater_roe_exit(tmp_path: Path) -> 
         ),
     ]
     cfg = hp.Hip3PaperConfig(
+        enable_two_tier_exit_hysteresis=True,
         enable_underwater_roe_exit=True,
         underwater_roe_confirm_ticks=3,
         idle_cash_lending_apr_pct=9.45,

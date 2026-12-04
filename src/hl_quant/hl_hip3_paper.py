@@ -1321,29 +1321,29 @@ def run_hip3_paper_tick(
                             pos.pop("ewma_exit_streak", None)
                             pos.pop("low_apr_streak", None)
 
-                    if not exit_reason and cfg.enable_underwater_roe_exit and hours_held >= cfg.underwater_roe_min_hold_hours and paid_back_now:
-                        margin_locked_pos = max(_f(pos.get("margin_locked_usd"), 0.0), 1.0)
-                        leg_ntl_pos = max(_f(pos.get("leg_notional_usd"), cfg.slot_notional_usd), 1.0)
-                        locked_roe_12h = ewma_12h * (leg_ntl_pos / margin_locked_pos)
-                        tier0_ref = max(eff_idle_apr_pct, _f(cfg.reserve_benchmark_apr_pct, 0.0))
-                        shortfall_usd = (
-                            margin_locked_pos
-                            * max(0.0, (tier0_ref - locked_roe_12h) / 100.0)
-                            * (max(1.0, cfg.underwater_roe_horizon_days) / 365.0)
-                        )
-                        is_underwater_roe = (
-                            locked_roe_12h < (tier0_ref - cfg.underwater_roe_gap_apr_pct)
-                            and shortfall_usd > max(1.0, cfg.underwater_roe_exit_cost_mult) * max(est_exit_chk, 0.01)
-                        )
-                        off_hours_uw_ok = (not (cfg.defer_off_hours_soft_exits and sym_off_hours)) or (
-                            hours_held >= cfg.underwater_off_hours_bypass_hours and live_apr < -2.0
-                        )
-                        if is_underwater_roe and off_hours_uw_ok:
-                            pos["underwater_roe_streak"] = int(pos.get("underwater_roe_streak") or 0) + 1
-                            if pos["underwater_roe_streak"] >= max(1, int(cfg.underwater_roe_confirm_ticks)):
-                                exit_reason = f"underwater_roe_below_tier0({locked_roe_12h:+.1f}%<{tier0_ref:.1f}%)"
-                        else:
-                            pos["underwater_roe_streak"] = 0
+                if not exit_reason and cfg.enable_underwater_roe_exit and hours_held >= cfg.underwater_roe_min_hold_hours and paid_back_now:
+                    margin_locked_pos = max(_f(pos.get("margin_locked_usd"), 0.0), 1.0)
+                    leg_ntl_pos = max(_f(pos.get("leg_notional_usd"), cfg.slot_notional_usd), 1.0)
+                    locked_roe_12h = ewma_12h * (leg_ntl_pos / margin_locked_pos)
+                    tier0_ref = max(eff_idle_apr_pct, _f(cfg.reserve_benchmark_apr_pct, 0.0))
+                    shortfall_usd = (
+                        margin_locked_pos
+                        * max(0.0, (tier0_ref - locked_roe_12h) / 100.0)
+                        * (max(1.0, cfg.underwater_roe_horizon_days) / 365.0)
+                    )
+                    is_underwater_roe = (
+                        locked_roe_12h < (tier0_ref - cfg.underwater_roe_gap_apr_pct)
+                        and shortfall_usd > max(1.0, cfg.underwater_roe_exit_cost_mult) * max(est_exit_chk, 0.01)
+                    )
+                    off_hours_uw_ok = (not (cfg.defer_off_hours_soft_exits and sym_off_hours)) or (
+                        hours_held >= cfg.underwater_off_hours_bypass_hours and live_apr < -2.0
+                    )
+                    if is_underwater_roe and off_hours_uw_ok:
+                        pos["underwater_roe_streak"] = int(pos.get("underwater_roe_streak") or 0) + 1
+                        if pos["underwater_roe_streak"] >= max(1, int(cfg.underwater_roe_confirm_ticks)):
+                            exit_reason = f"underwater_roe_below_tier0({locked_roe_12h:+.1f}%<{tier0_ref:.1f}%)"
+                    else:
+                        pos["underwater_roe_streak"] = 0
 
             if exit_reason:
                 _close_hip3_position(base, exit_reason)
