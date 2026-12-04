@@ -214,6 +214,7 @@ class AutopilotConfig:
     use_ledoit_wolf_shrinkage: bool = False
     min_stat_arb_weight: float = 0.0
     min_micro_alpha_weight: float = 0.0
+    min_healthy_cex_dex_weight: float = 0.0
     max_tier0_reserve_weight: float = 1.0
     rebalance_gain_horizon_days: float = 14.0
     enable_dynamic_reserve_yield_floor: bool = True
@@ -1505,6 +1506,15 @@ def _compute_sleeve_hard_cap(
                 )
                 if eff_rc < target_ma_cap:
                     eff_rc = min(target_ma_cap, cfg.max_single_sleeve_weight)
+            elif (
+                name == "cex_dex_paper"
+                and cfg.min_healthy_cex_dex_weight > 0.0
+                and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.99
+            ):
+                target_cx_cap = min(cfg.min_healthy_cex_dex_weight, cfg.max_single_sleeve_weight)
+                if eff_rc < target_cx_cap:
+                    eff_rc = target_cx_cap
             readiness_cap_applied = eff_rc
             base_cap = min(base_cap, eff_rc)
     if name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
@@ -2175,6 +2185,13 @@ def compute_autopilot_target_weights(
                     # Micro-Alpha holds only :56:30..:15:00 UTC and is flat at :40 UTC when Autopilot runs,
                     # while sweeping its own idle cash internally into Tier-0. Retain its healthy floor.
                     min_retained = max(min_retained, min(cfg.min_micro_alpha_weight, _sleeve_cap("micro_alpha_paper")))
+            elif n == "cex_dex_paper" and cfg.min_healthy_cex_dex_weight > 0.0:
+                cx_info = sleeves.get("cex_dex_paper") or {}
+                cx_healthy = _f(cx_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+                    _f(cx_info.get("equity_usd"), 1.0) >= _f(cx_info.get("starting_capital_usd"), 1.0) * 0.99
+                )
+                if cx_healthy:
+                    min_retained = max(min_retained, min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper")))
             if (cfg.sweep_all_idle_cash or dep_f < cfg.idle_sleeve_max_deployed_frac) and final[n] > min_retained:
                 sweep_frac = 1.0 if cfg.sweep_all_idle_cash else cfg.idle_sleeve_sweep_fraction
                 sweep_w = min(room, final[n] * (1.0 - dep_f) * sweep_frac, final[n] - min_retained)
@@ -2273,6 +2290,32 @@ def compute_autopilot_target_weights(
                         cut = min(final[n] - 0.01, need_ma * (final[n] / other_tot))
                         final[n] -= cut
                         final["micro_alpha_paper"] += cut
+
+    # Enforce healthy cex_dex_paper minimum allocation floor when configured
+    if cfg.min_healthy_cex_dex_weight > 0.0 and "cex_dex_paper" in eligible_mn:
+        cx_info = sleeves.get("cex_dex_paper") or {}
+        cx_healthy = _f(cx_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+            _f(cx_info.get("equity_usd"), 1.0) >= _f(cx_info.get("starting_capital_usd"), 1.0) * 0.99
+        )
+        cx_floor = min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper"))
+        if cx_healthy and final["cex_dex_paper"] < cx_floor - 1e-6:
+            need_cx = cx_floor - final["cex_dex_paper"]
+            take_t0 = min(need_cx, max(0.0, final["tier0_lending_reserve"] - cfg.min_tier0_reserve_weight))
+            final["tier0_lending_reserve"] -= take_t0
+            final["cex_dex_paper"] += take_t0
+            need_cx -= take_t0
+            if need_cx > 1e-6:
+                other_mn = [
+                    n
+                    for n in eligible_mn
+                    if n not in ("cex_dex_paper", "stat_arb_paper", "micro_alpha_paper") and final.get(n, 0.0) > 0.01
+                ]
+                other_tot = sum(final[n] for n in other_mn)
+                if other_tot > 1e-6:
+                    for n in other_mn:
+                        cut = min(final[n] - 0.01, need_cx * (final[n] / other_tot))
+                        final[n] -= cut
+                        final["cex_dex_paper"] += cut
 
     # Enforce Tier-0 reserve ceiling (JIT Margin Sweep) when max_tier0_reserve_weight < 1.0
     eff_tier0_cap = max(cfg.min_tier0_reserve_weight, cfg.max_tier0_reserve_weight)
@@ -3664,7 +3707,10 @@ def run_autopilot_tick(
             elif k == "hlp_savings_reserve" and tgt_v > prev_v and hlp_apr_ewma > tier0_apr_ewma + 0.50:
                 eff_alpha = max(alpha, 0.75)
                 accel_want[k] = max(0.0, (eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v) - base_v)
-            elif k in ("stat_arb_paper", "micro_alpha_paper") and tgt_v > prev_v + 1e-6:
+            elif (
+                k in ("stat_arb_paper", "micro_alpha_paper")
+                or (k == "cex_dex_paper" and cfg.min_healthy_cex_dex_weight > 0.0)
+            ) and tgt_v > prev_v + 1e-6:
                 s_info_ew = sleeves.get(k) or {}
                 s_healthy_ew = _f(s_info_ew.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
                     _f(s_info_ew.get("equity_usd"), 1.0) >= _f(s_info_ew.get("starting_capital_usd"), 1.0) * 0.98
