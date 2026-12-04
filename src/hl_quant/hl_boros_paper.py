@@ -1048,10 +1048,12 @@ def run_boros_paper_tick(
                     - _f(pos.get("cum_cost_usd"))
                     - exit_cost
                 )
-                state["closed_trades_count"] = _int_safe(state.get("closed_trades_count"), 0) + 1
-                state["payback_achieved_count"] = _int_safe(state.get("payback_achieved_count"), 0) + (
-                    1 if final_net > 0.0 else 0
-                )
+                prev_closed_b = _int_safe(state.get("closed_trades_count"), 0)
+                state["closed_trades_count"] = prev_closed_b + 1
+                if prev_closed_b == 0 or state.get("payback_achieved_count") is not None:
+                    state["payback_achieved_count"] = _int_safe(state.get("payback_achieved_count"), 0) + (
+                        1 if final_net > 0.0 else 0
+                    )
                 from hl_quant.hl_telemetry_diagnostics import (
                     append_trade_timeline_snapshot,
                     make_trade_id,
