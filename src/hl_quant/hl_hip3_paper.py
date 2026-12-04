@@ -1936,7 +1936,8 @@ def run_hip3_paper_tick(
                 "last_long_px": l_mkt.mark_px,
                 "entry_spread_apr_pct": opp.spread_apr_pct,
                 "live_spread_apr_pct": opp.spread_apr_pct,
-                "ewma_spread_apr_pct": round(opp.spread_apr_pct, 4),
+                "ewma_24h_apr_at_entry": round(float(ewma_apr), 4),
+                "ewma_spread_apr_pct": round(float(ewma_apr), 4),
                 # Return on the 2 * N / L margin locked across both DEXs: spread * L / 2.
                 "net_apr_split_margin_pct": round(opp.spread_apr_pct * cfg.per_leg_leverage / 2.0, 2),
                 "entry_oracle_div_bps": opp.oracle_divergence_bps,

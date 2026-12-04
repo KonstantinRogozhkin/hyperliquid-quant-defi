@@ -242,7 +242,7 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _cex_dex_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
             "--state-dir",
@@ -255,6 +255,11 @@ def build_job_specs() -> list[JobSpec]:
             "--entry-mode",
             os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
         ]
+        if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True):
+            cmd.append("--use-discrete-settlement-accrual")
+        else:
+            cmd.append("--no-use-discrete-settlement-accrual")
+        return cmd
 
     def _frontier_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [

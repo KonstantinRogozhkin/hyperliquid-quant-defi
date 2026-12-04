@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -73,6 +74,11 @@ def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = 
                 "--state-dir",
                 str(data_root / "hl_cex_dex_paper"),
                 "--exit-only",
+                (
+                    "--no-use-discrete-settlement-accrual"
+                    if os.environ.get("HL_CEX_DEX_DISCRETE_SETTLEMENT", "true").strip().lower() in {"0", "false", "no", "off"}
+                    else "--use-discrete-settlement-accrual"
+                ),
             ],
         ),
     ]

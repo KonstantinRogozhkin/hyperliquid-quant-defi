@@ -213,6 +213,8 @@ class CexDexPaperConfig:
     underwater_roe_exit_min_hold_hours: float = 12.0
     underwater_roe_exit_gap_apr_pct: float = 3.0
     underwater_roe_exit_cost_mult: float = 1.5
+    use_discrete_settlement_accrual: bool = False  # When True, accrue HL 1h (:00) and CEX 4h/8h funding only on discrete settlement crossings
+    guard_positive_funding_squeeze: bool = False  # Guard >= +|squeeze_funding_apr_threshold| symmetrically (auto-active when allow_calendar_normalized_squeeze=True)
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -512,8 +514,12 @@ def _compute_30d_leverage_stats(ticks_path: Path, cur_lev: float, now_ms: int) -
     return round(sum(vals) / len(vals), 3), round(max(vals), 3)
 
 
-def hours_to_next_cex_settlement(now_utc: datetime | int | float | None = None) -> float:
-    """Return hours remaining until the next 8h CEX funding settlement (00:00, 08:00, 16:00 UTC)."""
+def hours_to_next_cex_settlement(
+    now_utc: datetime | int | float | None = None,
+    *,
+    interval_hours: float = 8.0,
+) -> float:
+    """Return hours remaining until the next CEX funding settlement (default 8h: 00:00, 08:00, 16:00 UTC)."""
     if now_utc is None:
         dt = datetime.now(tz=timezone.utc)
     elif isinstance(now_utc, (int, float)):
@@ -524,11 +530,31 @@ def hours_to_next_cex_settlement(now_utc: datetime | int | float | None = None) 
     else:
         dt = now_utc.astimezone(timezone.utc) if now_utc.tzinfo else now_utc.replace(tzinfo=timezone.utc)
     sec_in_day = dt.hour * 3600.0 + dt.minute * 60.0 + dt.second + dt.microsecond / 1e6
-    period_sec = 8.0 * 3600.0
+    period_sec = max(1.0, float(interval_hours)) * 3600.0
     rem_sec = period_sec - (sec_in_day % period_sec)
     if rem_sec <= 0.0:
         rem_sec = period_sec
     return rem_sec / 3600.0
+
+
+def _count_discrete_settlements(
+    start_ms: int,
+    end_ms: int,
+    *,
+    interval_hours: float,
+    anchor_ms: int = 0,
+    max_count: int = 168,
+) -> int:
+    """Count exact discrete funding settlement crossings in ``(start_ms, end_ms]``."""
+    if end_ms <= start_ms or not math.isfinite(interval_hours) or interval_hours <= 0.0:
+        return 0
+    iv_ms = max(60_000, int(round(float(interval_hours) * 3_600_000.0)))
+    # Round exchange-provided next_funding_ms to the nearest minute so sub-second API jitter
+    # near :00:00 never creates a phantom extra or missed crossing.
+    norm_anchor = int(round(float(anchor_ms) / 60_000.0)) * 60_000 if anchor_ms > 0 else 0
+    phase = norm_anchor % iv_ms if norm_anchor > 0 else 0
+    cnt = ((end_ms - phase) // iv_ms) - ((start_ms - phase) // iv_ms)
+    return max(0, min(max(1, int(max_count)), int(cnt)))
 
 
 def run_cex_dex_paper_tick(
@@ -777,8 +803,41 @@ def run_cex_dex_paper_tick(
                 else prev_live_dir
             )
             # Note: hl_sign == -1 means short HL (earns +hl_rate) & long CEX (pays +cex_rate)
-            hl_fund_leg = (-hl_sign) * hl_ntl * _f(hl_q.funding_rate_h, 0.0) * pos_dt_h
-            cex_fund_leg = hl_sign * cex_ntl * _f(cq.funding_rate_h, 0.0) * pos_dt_h
+            live_cex_iv_h = float(
+                getattr(cq, "funding_interval_h", None)
+                or getattr(cq, "funding_interval_hours", None)
+                or pos.get("cex_funding_interval_hours")
+                or 8.0
+            )
+            live_cex_next_ms = int(getattr(cq, "next_funding_ms", 0) or 0)
+            pos["cex_funding_interval_hours"] = live_cex_iv_h
+            if live_cex_next_ms > 0:
+                pos["cex_next_funding_ms"] = live_cex_next_ms
+            use_discrete_pos = bool(
+                cfg.use_discrete_settlement_accrual
+                or (exit_only and bool(pos.get("discrete_settlement_accrual", False)))
+            )
+            if use_discrete_pos and p_start > 0:
+                hl_crossings = _count_discrete_settlements(
+                    p_start,
+                    ts_ms,
+                    interval_hours=1.0,
+                    anchor_ms=0,
+                    max_count=max(1, int(math.ceil(dt_cap_h))),
+                )
+                cex_anchor_ms = live_cex_next_ms or _int_safe(pos.get("cex_next_funding_ms"), 0)
+                cex_crossings = _count_discrete_settlements(
+                    p_start,
+                    ts_ms,
+                    interval_hours=live_cex_iv_h,
+                    anchor_ms=cex_anchor_ms,
+                    max_count=max(1, int(math.ceil(dt_cap_h / max(1.0, live_cex_iv_h))) + 1),
+                )
+                hl_fund_leg = (-hl_sign) * hl_ntl * _f(hl_q.funding_rate_h, 0.0) * float(hl_crossings)
+                cex_fund_leg = hl_sign * cex_ntl * _f(cq.funding_rate_h, 0.0) * live_cex_iv_h * float(cex_crossings)
+            else:
+                hl_fund_leg = (-hl_sign) * hl_ntl * _f(hl_q.funding_rate_h, 0.0) * pos_dt_h
+                cex_fund_leg = hl_sign * cex_ntl * _f(cq.funding_rate_h, 0.0) * pos_dt_h
             fund_pnl = hl_fund_leg + cex_fund_leg
             if not (math.isfinite(basis_pnl) and math.isfinite(fund_pnl)):
                 continue
@@ -1413,7 +1472,11 @@ def run_cex_dex_paper_tick(
                 for p in positions.values()
             )
 
-            for r in (candidates if (not exit_only and cex_open_window_ok) else []):
+            # Evaluate candidates even outside the pre-settlement 3.75h window when Lever 5
+            # calendar-normalized post-settlement squeeze entries are enabled (which are mathematically
+            # disjoint from hrs_to_cex_settle <= 3.75 on 8h CEX contracts).
+            allow_loop = (not exit_only) and (cex_open_window_ok or cfg.allow_calendar_normalized_squeeze)
+            for r in (candidates if allow_loop else []):
                 if len(positions) >= cfg.max_slots and not has_paid_back_slot:
                     break
                 coin = r["coin"]
@@ -1448,16 +1511,29 @@ def run_cex_dex_paper_tick(
                 )
                 persistent_8h_squeeze_used = False
                 calendar_squeeze_used = False
+                cex_interval_h_cand = _f(r.get("cex_funding_interval_hours"), 8.0)
+                next_cex_ms_cand = _int_safe(r.get("cex_next_funding_ms"), 0)
+                hrs_to_cex_cand = (
+                    (next_cex_ms_cand - ts_ms) / 3_600_000.0
+                    if next_cex_ms_cand > ts_ms
+                    else hours_to_next_cex_settlement(ts_ms, interval_hours=cex_interval_h_cand)
+                )
+                cand_cex_open_window_ok = (not cfg.enforce_cex_settlement_clock) or (hrs_to_cex_cand <= 3.75)
                 if cfg.require_funding_interval_match_on_squeeze:
                     hl_apr_v = _f(r.get("hl_apr_pct"), _f(r.get("hl_funding_apr_pct")))
                     cex_apr_v = _f(r.get("cex_apr_pct"), _f(r.get("cex_funding_apr_pct")))
-                    if min(hl_apr_v, cex_apr_v) <= cfg.squeeze_funding_apr_threshold:
-                        cex_interval_h = _f(r.get("cex_funding_interval_hours"), 8.0)
+                    sq_abs_thresh = abs(float(cfg.squeeze_funding_apr_threshold))
+                    check_pos_squeeze = bool(cfg.guard_positive_funding_squeeze or cfg.allow_calendar_normalized_squeeze)
+                    is_extreme_squeeze = (
+                        min(hl_apr_v, cex_apr_v) <= cfg.squeeze_funding_apr_threshold
+                        or (check_pos_squeeze and sq_abs_thresh > 0.0 and max(hl_apr_v, cex_apr_v) >= sq_abs_thresh)
+                    )
+                    if is_extreme_squeeze:
+                        cex_interval_h = cex_interval_h_cand
                         if abs(cex_interval_h - 1.0) > 1e-3:
-                            next_cex_ms_sq = _int_safe(r.get("cex_next_funding_ms"), 0)
                             hrs_to_cex_sq = (
-                                (next_cex_ms_sq - ts_ms) / 3_600_000.0
-                                if next_cex_ms_sq > ts_ms
+                                (next_cex_ms_cand - ts_ms) / 3_600_000.0
+                                if next_cex_ms_cand > ts_ms
                                 else float("inf")
                             )
                             cur_sq_streak = streak_count(spread_streaks.get(s_key))
@@ -1480,9 +1556,10 @@ def run_cex_dex_paper_tick(
                             hl_window_bps = (hl_apr_v / (cds.HOURS_PER_YEAR * 100.0) * 1e4) * cex_interval_h
                             cex_window_bps = (cex_apr_v / (cds.HOURS_PER_YEAR * 100.0) * 1e4) * cex_interval_h
                             net_window_bps = (hl_window_bps - cex_window_bps) if cand_short_hl else (cex_window_bps - hl_window_bps)
+                            eff_hrs_for_align = hrs_to_cex_sq if math.isfinite(hrs_to_cex_sq) else hrs_to_cex_cand
                             elapsed_since_cex_sq = (
-                                (cex_interval_h - hrs_to_cex_sq)
-                                if (math.isfinite(hrs_to_cex_sq) and hrs_to_cex_sq <= cex_interval_h)
+                                (cex_interval_h - eff_hrs_for_align)
+                                if (math.isfinite(eff_hrs_for_align) and eff_hrs_for_align <= cex_interval_h + 1e-6)
                                 else float("inf")
                             )
                             post_cex_aligned = (
@@ -1501,6 +1578,8 @@ def run_cex_dex_paper_tick(
                             if calendar_normalized_ok and not (persistent_4h_ok or persistent_8h_ok):
                                 calendar_squeeze_used = True
                             if not (persistent_4h_ok or persistent_8h_ok or calendar_normalized_ok):
+                                if not cand_cex_open_window_ok:
+                                    continue
                                 record_gate_rejection(
                                     state,
                                     ts_ms=ts_ms,
@@ -1513,6 +1592,8 @@ def run_cex_dex_paper_tick(
                                     short_hl=cand_short_hl,
                                 )
                                 continue
+                if (not cand_cex_open_window_ok) and (not calendar_squeeze_used):
+                    continue
                 eff_ewma_floor = cfg.entry_apr_pct * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
                 req_streak = 1 if fast_track_ok else cfg.min_persistence_ticks
                 ewma_failed = bool(cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok)
@@ -1612,7 +1693,7 @@ def run_cex_dex_paper_tick(
                 cb, ca = _split_raw_l2_book(raw_cex_book)
                 max_entry_clip_usd = (
                     min(cfg.slot_notional_usd, cfg.child_clip_usd)
-                    if cfg.child_clip_usd > 0.0
+                    if (cfg.child_clip_usd > 0.0 and not cfg.enable_concave_child_slicing)
                     else cfg.slot_notional_usd
                 )
                 if persistent_8h_squeeze_used:
@@ -1626,12 +1707,88 @@ def run_cex_dex_paper_tick(
                     max_entry_clip_usd = min(max_entry_clip_usd, float(cfg.squeeze_mismatch_clip_usd))
                 eff_clip_usd = max_entry_clip_usd
                 concave_slice_count = 1
-                concave_child_clip_usd = eff_clip_usd
+                concave_child_clip_usd = (
+                    min(eff_clip_usd, cfg.child_clip_usd)
+                    if (cfg.enable_concave_child_slicing and cfg.child_clip_usd > 0.0)
+                    else eff_clip_usd
+                )
+                if cfg.enable_concave_child_slicing and concave_child_clip_usd > 0.0 and eff_clip_usd > concave_child_clip_usd:
+                    concave_slice_count = max(1, int(math.ceil(eff_clip_usd / concave_child_clip_usd)))
                 concave_exec_sec = 0.0
                 maker_first_leg = ""
                 exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                     hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=eff_clip_usd
                 )
+
+                # Concave-impact child slicing runs BEFORE adaptive downsizing so full slot_notional_usd
+                # (e.g. $8k split into 4 x $2k child clips) can deploy on medium-depth books instead of
+                # being prematurely shrunk down to a single $2k clip.
+                if (
+                    cfg.enable_concave_child_slicing
+                    and (
+                        l2_slip is None
+                        or exec_basis is None
+                        or (not full_ok)
+                        or (not math.isfinite(l2_slip))
+                        or (not math.isfinite(exec_basis))
+                        or l2_slip > cfg.max_l2_slip_bps
+                    )
+                ):
+                    hl_d5 = compute_top5_book_depth_usd(hb if bool(r["short_hl"]) else ha)
+                    cex_d5 = compute_top5_book_depth_usd(ca if bool(r["short_hl"]) else cb)
+                    min_d5 = min(hl_d5, cex_d5)
+                    if min_d5 > 0.0:
+                        sl_plan = plan_concave_child_slices(
+                            max_entry_clip_usd,
+                            min_d5,
+                            eta=cfg.concave_impact_eta,
+                            replenishment_half_life_sec=cfg.replenishment_half_life_sec,
+                            max_exec_sec=cfg.max_slice_exec_sec,
+                            min_slice_usd=min(cfg.min_adaptive_clip_usd, 500.0),
+                            max_slice_impact_bps=cfg.max_l2_slip_bps,
+                        )
+                        if (
+                            sl_plan.feasible
+                            and (
+                                sl_plan.num_slices > 1
+                                or (cfg.child_clip_usd > 0.0 and cfg.child_clip_usd < max_entry_clip_usd)
+                            )
+                            and sl_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
+                        ):
+                            planned_child = (
+                                min(float(sl_plan.child_clip_usd), float(cfg.child_clip_usd))
+                                if cfg.child_clip_usd > 0.0
+                                else float(sl_plan.child_clip_usd)
+                            )
+                            planned_n = max(int(sl_plan.num_slices), int(math.ceil(max_entry_clip_usd / max(planned_child, 1.0))))
+                            interval_s_eff = float(sl_plan.interval_sec) if float(sl_plan.interval_sec) > 0.0 else max(1.0, 2.0 * float(cfg.replenishment_half_life_sec))
+                            max_n_fit = max(1, int(math.floor(float(cfg.max_slice_exec_sec) / interval_s_eff)) + 1)
+                            if planned_n > max_n_fit:
+                                planned_n = max_n_fit
+                                planned_target = round(min(max_entry_clip_usd, planned_child * planned_n), 2)
+                            else:
+                                planned_target = round(max_entry_clip_usd, 2)
+                            planned_exec_s = round((planned_n - 1) * interval_s_eff, 1)
+                            sc_exec, sc_slip, sc_ok = cds.compute_executable_cross_dex_entry_bps(
+                                hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=planned_child
+                            )
+                            if (
+                                sc_ok
+                                and sc_slip is not None
+                                and sc_exec is not None
+                                and math.isfinite(sc_slip)
+                                and math.isfinite(sc_exec)
+                                and sc_slip <= cfg.max_l2_slip_bps
+                                and planned_target >= cfg.min_adaptive_clip_usd
+                            ):
+                                eff_clip_usd = planned_target
+                                exec_basis = sc_exec
+                                l2_slip = round(max(float(sc_slip), float(sl_plan.concave_impact_bps)), 4)
+                                full_ok = True
+                                concave_slice_count = int(planned_n)
+                                concave_child_clip_usd = round(planned_child, 2)
+                                concave_exec_sec = planned_exec_s
+
                 if (
                     l2_slip is None
                     or exec_basis is None
@@ -1662,6 +1819,7 @@ def run_cex_dex_paper_tick(
                             and cand_slip <= cfg.max_l2_slip_bps
                         ):
                             eff_clip_usd = cand_clip
+                            concave_slice_count = 1
                             concave_child_clip_usd = cand_clip
                             exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok
                             break
@@ -1716,6 +1874,7 @@ def run_cex_dex_paper_tick(
                                     cex_slip = max(0.0, (cex_exec - cex_mid) / cex_mid * 1e4)
                                     if cex_slip + max(0.0, float(cfg.maker_subslot_lvr_bps)) <= cfg.max_l2_slip_bps:
                                         eff_clip_usd = mf_clip
+                                        concave_slice_count = 1
                                         concave_child_clip_usd = mf_clip
                                         exec_basis = round((hl_passive - cex_exec) / cex_exec * 1e4, 4)
                                         l2_slip = round(cex_slip, 4)
@@ -1728,64 +1887,13 @@ def run_cex_dex_paper_tick(
                                     cex_slip = max(0.0, (cex_mid - cex_exec) / cex_mid * 1e4)
                                     if cex_slip + max(0.0, float(cfg.maker_subslot_lvr_bps)) <= cfg.max_l2_slip_bps:
                                         eff_clip_usd = mf_clip
+                                        concave_slice_count = 1
                                         concave_child_clip_usd = mf_clip
                                         exec_basis = round((cex_exec - hl_passive) / hl_passive * 1e4, 4)
                                         l2_slip = round(cex_slip, 4)
                                         full_ok = True
                                         maker_first_leg = "hyperliquid"
                                         break
-
-                # Concave-impact child slicing fallback when single clip exceeds max_l2_slip_bps.
-                # Plans N child slices spaced by 2*tau_replenish (<= max_slice_exec_sec, inside one tick)
-                # and accounts for the FULL N-slice schedule notional (target_notional_usd) in margin,
-                # cost, and position sizing while quoting each resting child order at child_clip_usd.
-                if (
-                    cfg.enable_concave_child_slicing
-                    and (
-                        l2_slip is None
-                        or exec_basis is None
-                        or (not full_ok)
-                        or (not math.isfinite(l2_slip))
-                        or (not math.isfinite(exec_basis))
-                        or l2_slip > cfg.max_l2_slip_bps
-                    )
-                ):
-                    hl_d5 = compute_top5_book_depth_usd(hb if bool(r["short_hl"]) else ha)
-                    cex_d5 = compute_top5_book_depth_usd(ca if bool(r["short_hl"]) else cb)
-                    min_d5 = min(hl_d5, cex_d5)
-                    if min_d5 > 0.0:
-                        sl_plan = plan_concave_child_slices(
-                            max_entry_clip_usd,
-                            min_d5,
-                            eta=cfg.concave_impact_eta,
-                            replenishment_half_life_sec=cfg.replenishment_half_life_sec,
-                            max_exec_sec=cfg.max_slice_exec_sec,
-                            min_slice_usd=min(cfg.min_adaptive_clip_usd, 500.0),
-                            max_slice_impact_bps=cfg.max_l2_slip_bps,
-                        )
-                        if (
-                            sl_plan.feasible
-                            and sl_plan.num_slices > 1
-                            and sl_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
-                        ):
-                            sc_exec, sc_slip, sc_ok = cds.compute_executable_cross_dex_entry_bps(
-                                hb, ha, cb, ca, short_hl=bool(r["short_hl"]), clip_usd=sl_plan.child_clip_usd
-                            )
-                            if (
-                                sc_ok
-                                and sc_slip is not None
-                                and sc_exec is not None
-                                and math.isfinite(sc_slip)
-                                and math.isfinite(sc_exec)
-                                and sc_slip <= cfg.max_l2_slip_bps
-                            ):
-                                eff_clip_usd = round(sl_plan.target_notional_usd, 2)
-                                exec_basis = sc_exec
-                                l2_slip = round(max(float(sc_slip), float(sl_plan.concave_impact_bps)), 4)
-                                full_ok = True
-                                concave_slice_count = int(sl_plan.num_slices)
-                                concave_child_clip_usd = round(sl_plan.child_clip_usd, 2)
-                                concave_exec_sec = round(float(sl_plan.total_exec_sec), 1)
 
                 eff_l2_slip_cap = cfg.max_l2_slip_bps
                 if (
@@ -2362,6 +2470,9 @@ def run_cex_dex_paper_tick(
                     "basis_stop_guard_bps": (
                         float(cfg.squeeze_basis_stop_guard_bps) if calendar_squeeze_used else None
                     ),
+                    "cex_funding_interval_hours": round(float(cex_interval_h_cand), 2),
+                    "cex_next_funding_ms": int(next_cex_ms_cand),
+                    "discrete_settlement_accrual": bool(cfg.use_discrete_settlement_accrual),
                     "cum_cost_usd": round(entry_cost, 4),
                     "cum_funding_usd": 0.0,
                     "cum_basis_mtm_usd": 0.0,
@@ -2488,7 +2599,26 @@ def run_cex_dex_paper_tick(
 
         stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
         _append_parquet(trades_path, trade_rows)
-        _write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "candidates": candidates[:40]})
+        all_spread_rates = [
+            {
+                "coin": r["coin"],
+                "cex_venue": r["cex_venue"],
+                "short_hl": bool(r["short_hl"]),
+                "hl_apr_pct": r["hl_apr_pct"],
+                "cex_apr_pct": r["cex_apr_pct"],
+                "spread_apr_pct": r["spread_apr_pct"],
+            }
+            for r in candidates[40:]
+        ]
+        _write_json_atomic(
+            snap_path,
+            {
+                "observed_at_ms": ts_ms,
+                "observed_at_utc": obs_utc,
+                "candidates": candidates[:40],
+                "all_spread_rates": all_spread_rates,
+            },
+        )
         _write_json_atomic(state_path, state)
         return {"status": "ok", "state": state, "trades_this_tick": trade_rows}
     finally:
