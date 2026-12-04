@@ -242,13 +242,23 @@ def test_post_trade_attribution_markout_outliers_and_reconciliation_window_and_s
     assert attr_no_hist.windowed_attribution["7d"]["mtm_boundary_available"] is False
 
     _write_json(tmp_path / "hl_testnet_attribution" / "attribution.json", attr.to_dict())
-    _write_json(tmp_path / "hl_testnet_risk" / "latest.json", {"equity_usd": 1000.0, "orphan_positions": {}})
+    _write_json(
+        tmp_path / "hl_testnet_risk" / "latest.json",
+        {
+            "equity_usd": 1000.0,
+            "orphan_positions": {"OLDORPHAN": {"szi": 10.0}},
+            "orphan_unrealized_pnl_usd": 100.0,
+            "per_coin": [{"coin": "OLDORPHAN", "unrealized_pnl_mark_usd": 100.0}],
+        },
+    )
 
     bridge_7d = build_live_reconciliation_bridge_payload(tmp_path, window="7d")
     assert bridge_7d["window_applied"] is True
     assert bridge_7d["effective_window"] == "7d"
     assert bridge_7d["paper_source"] == "stat_arb_paper"
     assert bridge_7d["bridge_components_bps"]["universe_mismatch_bps"] == 0.0
+    # Lifetime tn_risk unrealized orphan PnL (+$100) must NOT leak into bounded 7d window
+    assert bridge_7d["bridge_components_bps"]["orphan_or_illiquid_book_gaps_bps"] == 0.0
     # Without aligned windowed paper fee/funding components, never fabricate raw live-only diffs
     assert bridge_7d["bridge_components_bps"]["fee_and_rebate_diff_bps"] == 0.0
     assert bridge_7d["bridge_components_bps"]["funding_timing_diff_bps"] == 0.0

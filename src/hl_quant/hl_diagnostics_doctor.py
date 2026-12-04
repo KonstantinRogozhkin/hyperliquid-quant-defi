@@ -918,26 +918,29 @@ def build_live_reconciliation_bridge_payload(
         if cname in orphan_coins:
             orphan_pnl += _f(c.get("net_pnl_usd"))
             covered_orphan_coins.add(cname)
-    uncovered_orphans = orphan_coins - covered_orphan_coins
-    if uncovered_orphans:
-        risk_per_coin = tn_risk.get("per_coin") if isinstance(tn_risk.get("per_coin"), list) else []
-        risk_orphan_map: dict[str, float] = {}
-        for rc in risk_per_coin:
-            if not isinstance(rc, dict):
-                continue
-            rc_name = str(rc.get("coin") or "").upper()
-            if rc_name in uncovered_orphans:
-                u_val = _opt_f(rc.get("unrealized_pnl_mark_usd"))
-                if u_val is None:
-                    u_val = _opt_f(rc.get("unrealized_pnl_usd"))
-                if u_val is not None:
-                    risk_orphan_map[rc_name] = u_val
-        if risk_orphan_map:
-            orphan_pnl += sum(risk_orphan_map.values())
-        elif not covered_orphan_coins:
+    if win_slice is None:
+        # Lifetime unrealized orphan P&L from tn_risk applies strictly to ITD; never inject cumulative
+        # unrealized P&L into bounded 24h/7d windows where it would fabricate offsetting residuals.
+        uncovered_orphans = orphan_coins - covered_orphan_coins
+        if uncovered_orphans:
+            risk_per_coin = tn_risk.get("per_coin") if isinstance(tn_risk.get("per_coin"), list) else []
+            risk_orphan_map: dict[str, float] = {}
+            for rc in risk_per_coin:
+                if not isinstance(rc, dict):
+                    continue
+                rc_name = str(rc.get("coin") or "").upper()
+                if rc_name in uncovered_orphans:
+                    u_val = _opt_f(rc.get("unrealized_pnl_mark_usd"))
+                    if u_val is None:
+                        u_val = _opt_f(rc.get("unrealized_pnl_usd"))
+                    if u_val is not None:
+                        risk_orphan_map[rc_name] = u_val
+            if risk_orphan_map:
+                orphan_pnl += sum(risk_orphan_map.values())
+            elif not covered_orphan_coins:
+                orphan_pnl += _f(tn_risk.get("orphan_unrealized_pnl_usd"))
+        elif not orphan_coins:
             orphan_pnl += _f(tn_risk.get("orphan_unrealized_pnl_usd"))
-    elif not orphan_coins:
-        orphan_pnl += _f(tn_risk.get("orphan_unrealized_pnl_usd"))
     orphan_bps = round((orphan_pnl / eq) * 1e4, 2)
 
     te = attr.get("tracking_error_components_bps") if isinstance(attr.get("tracking_error_components_bps"), dict) else {}
