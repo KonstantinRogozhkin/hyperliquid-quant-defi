@@ -2514,7 +2514,7 @@ def _compute_lookthrough_metrics(
             if cta_days >= 3.0 and cta_sp > 0.0:
                 ann_cta = max(-15.0, min(25.0, (cta_sp - 1.0) * (365.0 / cta_days) * 100.0))
                 w_cta = min(0.75, (cta_days * 24.0) / (cta_days * 24.0 + 336.0))
-                cta_est_apr = w_cta * ann_cta + (1.0 - w_cta) * cta_idle_apr
+                cta_est_apr = cta_idle_apr + w_cta * ann_cta
                 weighted_apr_sum += wt * cta_est_apr
             else:
                 weighted_apr_sum += wt * cta_idle_apr
