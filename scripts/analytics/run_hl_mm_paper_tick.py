@@ -539,8 +539,11 @@ def _prioritize_calibrated_coins(
                 summaries = sum_doc.get("summaries") or {}
                 if isinstance(summaries, dict):
                     for k_c, s_c in summaries.items():
-                        if isinstance(s_c, dict) and s_c.get("tkan_ic_5s") is not None:
-                            ic_by_coin[str(k_c)] = float(s_c["tkan_ic_5s"])
+                        if not isinstance(s_c, dict):
+                            continue
+                        ic_raw = s_c.get("tkan_alpha_ic") if s_c.get("tkan_alpha_ic") is not None else s_c.get("tkan_ic_5s")
+                        if ic_raw is not None:
+                            ic_by_coin[str(k_c)] = float(ic_raw)
         except Exception:
             ic_by_coin = {}
     if ic_by_coin:

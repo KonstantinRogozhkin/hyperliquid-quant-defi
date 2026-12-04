@@ -428,3 +428,110 @@ def test_telemetry_settlement_timestop_not_premature(tmp_path: Path) -> None:
     ).to_parquet(ma_dir / "trades.parquet", index=False)
     payload = td.build_trades_payload(data_root, window="itd")
     assert payload["summary_by_strategy"]["micro_alpha_paper"]["premature_exits_count"] == 0
+
+
+def test_codex_review_regressions_missing_quote_unknown_payback_and_tkan_ic(tmp_path: Path) -> None:
+    # 1. Autopilot: missing payback_achieved_count (None) is treated as unknown, NOT 0 paybacks
+    sleeves = {
+        "stat_arb_paper": {
+            "active": True,
+            "equity_usd": 100_500.0,
+            "starting_capital_usd": 100_000.0,
+            "closed_pairs_count": 10,
+            "payback_achieved_count": 7,
+            "positions_count": 1,
+            "returns": [0.001] * 10,
+            "deployed_frac": 0.5,
+        },
+        "boros_paper": {
+            "active": True,
+            "equity_usd": 24_860.0,
+            "starting_capital_usd": 25_000.0,
+            "closed_pairs_count": 13,
+            "payback_achieved_count": None,
+            "positions_count": 1,
+            "returns": [-0.0002] * 10,
+            "deployed_frac": 0.2,
+        },
+        "tier0_lending_reserve": {"active": True, "apr_pct": 9.45},
+        "hlp_savings_reserve": {"active": True, "apr_pct": 12.0},
+    }
+    w = ap.compute_autopilot_target_weights(
+        sleeves,
+        cta_active=False,
+        cfg=ap.AutopilotConfig(exclude_zero_payback_underwater_sleeves=True, enforce_readiness_caps=False),
+    )
+    assert w["boros_paper"] > 0.0
+
+    # 2. HIP-3: missing quote with enable_underwater_roe_exit=True must not raise UnboundLocalError
+    t0 = 1_796_000_000_000
+    h3_dir = tmp_path / "hip3_missing"
+    _write_json(
+        h3_dir / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": 50_000.0,
+            "free_cash_usd": 45_000.0,
+            "last_tick_ms": t0 - 3_600_000,
+            "positions": {
+                "NVDA": {
+                    "base_symbol": "NVDA",
+                    "short_symbol": "io:NVDA",
+                    "long_symbol": "xyz:NVDA",
+                    "direction": "Short io:NVDA / Long xyz:NVDA",
+                    "short_dex": "io",
+                    "long_dex": "xyz",
+                    "leg_notional_usd": 5000.0,
+                    "margin_locked_usd": 5000.0,
+                    "per_leg_leverage": 2.0,
+                    "opened_ms": t0 - 80 * 3_600_000,
+                    "last_accrual_ms": t0 - 3_600_000,
+                    "hours_held": 80.0,
+                }
+            },
+        },
+    )
+    res_h3 = hp.run_hip3_paper_tick(
+        None,
+        state_dir=h3_dir,
+        cfg=hp.Hip3PaperConfig(enable_underwater_roe_exit=True),
+        markets=[],
+        now_ms=t0,
+    )
+    assert "NVDA" in res_h3["state"]["positions"]
+
+    # 3. MM AUTO ranking reads producer field tkan_alpha_ic from summary.json
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "run_hl_mm_paper_tick",
+        Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_mm_paper_tick.py",
+    )
+    assert spec and spec.loader
+    mm_cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mm_cli)
+    data_root = tmp_path / "paper_mm"
+    _write_json(
+        data_root / "hl_mm_calibration" / "calibration.json",
+        {
+            "xyz:NEG": {"calibration_ok": True, "observed_at_ms": t0},
+            "io:POS": {"calibration_ok": True, "observed_at_ms": t0},
+        },
+    )
+    _write_json(
+        data_root / "hl_mm_paper_queue" / "summary.json",
+        {
+            "summaries": {
+                "xyz:NEG": {"tkan_alpha_ic": -0.15},
+                "io:POS": {"tkan_alpha_ic": 0.25},
+            }
+        },
+    )
+    ordered = mm_cli._prioritize_calibrated_coins(
+        data_root,
+        ("xyz:NEG", "io:POS"),
+        hip3_growth_mode=True,
+        max_calibration_age_hours=3.0,
+        now_ms=t0,
+    )
+    assert ordered == ("io:POS", "xyz:NEG")

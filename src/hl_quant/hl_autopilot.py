@@ -1362,9 +1362,9 @@ def collect_desk_sleeve_metrics(
                 ),
                 0,
             )
-            out[s_name]["payback_achieved_count"] = _int_safe(
-                s_doc.get("payback_achieved_count", s_doc.get("paid_back_count")),
-                0,
+            raw_paid_cnt = s_doc.get("payback_achieved_count", s_doc.get("paid_back_count"))
+            out[s_name]["payback_achieved_count"] = (
+                _int_safe(raw_paid_cnt, 0) if raw_paid_cnt is not None else None
             )
         daily_rets, days_tracked, elapsed_days = _read_sleeve_daily_returns_and_days(t_path)
         out[s_name].setdefault("daily_returns", daily_rets)
@@ -1920,10 +1920,11 @@ def compute_autopilot_target_weights(
             "boros_paper",
         ):
             closed_cnt = _int_safe(info.get("closed_pairs_count"), 0)
-            paid_cnt = _int_safe(info.get("payback_achieved_count"), 0)
+            raw_paid = info.get("payback_achieved_count")
+            paid_cnt = _int_safe(raw_paid, 0) if raw_paid is not None else None
             s_eq_v = _f(info.get("equity_usd"), 0.0)
             s_start_v = _f(info.get("starting_capital_usd"), 0.0)
-            if closed_cnt >= 5 and paid_cnt == 0 and s_start_v > 0.0 and s_eq_v < s_start_v:
+            if closed_cnt >= 5 and paid_cnt is not None and paid_cnt == 0 and s_start_v > 0.0 and s_eq_v < s_start_v:
                 continue
         if cfg.enforce_readiness_caps:
             pos_cnt = int(_f(info.get("positions_count"), 0.0))

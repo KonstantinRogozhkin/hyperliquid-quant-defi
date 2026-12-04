@@ -1049,6 +1049,9 @@ def run_boros_paper_tick(
                     - exit_cost
                 )
                 state["closed_trades_count"] = _int_safe(state.get("closed_trades_count"), 0) + 1
+                state["payback_achieved_count"] = _int_safe(state.get("payback_achieved_count"), 0) + (
+                    1 if final_net > 0.0 else 0
+                )
                 from hl_quant.hl_telemetry_diagnostics import (
                     append_trade_timeline_snapshot,
                     make_trade_id,
