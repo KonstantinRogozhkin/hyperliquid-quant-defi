@@ -16,6 +16,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant import hl_payback as pb  # noqa: E402
 from hl_quant import hl_spot_perp_arb as spa  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 
@@ -106,7 +107,7 @@ def main(
     min_roe_excess_over_reserve_apr_pct: float = typer.Option(
         4.0, help="Required expected ROE excess (%) over max(HLP, Tier-0 lending) for standard entries"
     ),
-    tier0_lending_apr_pct: float = typer.Option(10.42, help="Hyperliquid Tier-0 USDC lending benchmark APR (%)"),
+    tier0_lending_apr_pct: float | None = typer.Option(None, help="Hyperliquid Tier-0 USDC lending benchmark APR (%; None = resolve live from hl_hyperevm_defi/snapshot.json)"),
     enable_treasury_auto_sweep: bool = typer.Option(True, help="Sweep idle USDC beyond margin buffer into Tier-0 Treasury pool"),
     treasury_margin_buffer_share: float = typer.Option(0.04, help="Operational margin buffer share retained when positions are open (<= 0.10)"),
     min_half_life_breakeven_ratio: float = typer.Option(2.5, help="Minimum Expected_Half_Life / Breakeven_Hours ratio for entry"),
@@ -133,6 +134,11 @@ def main(
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, liq protection, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
+    if tier0_lending_apr_pct is not None:
+        eff_tier0_apr = float(tier0_lending_apr_pct)
+    else:
+        live_t0, _live_hlp, _live_bench = pb.resolve_live_reserve_benchmark_apr(state_dir.parent)
+        eff_tier0_apr = round(float(live_t0), 4)
     cfg = spa.SpotPerpPaperConfig(
         min_clean_streak=min_clean_streak,
         hlp_reserve_share=hlp_reserve_share,
@@ -177,7 +183,7 @@ def main(
         payback_bleed_exit_cost_ratio=payback_bleed_exit_cost_ratio,
         exit_confirm_ticks=exit_confirm_ticks,
         min_roe_excess_over_reserve_apr_pct=min_roe_excess_over_reserve_apr_pct,
-        tier0_lending_apr_pct=tier0_lending_apr_pct,
+        tier0_lending_apr_pct=eff_tier0_apr,
         enable_treasury_auto_sweep=enable_treasury_auto_sweep,
         treasury_margin_buffer_share=treasury_margin_buffer_share,
         min_half_life_breakeven_ratio=min_half_life_breakeven_ratio,

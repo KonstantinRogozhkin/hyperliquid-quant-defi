@@ -92,6 +92,9 @@ class BorosPaperConfig:
     include_perp_hedge_cost: bool = True  # CLI sets False for standalone Boros YU sleeve with no perp hedge leg
     enable_ttm_margin_recycling: bool = False
     ttm_margin_floor_ratio: float = 0.25
+    block_short_yu_below_hl_baseline: bool = True
+    hl_baseline_floor_apr_pct: float = 10.5
+    short_yu_bear_float_max_apr_pct: float = 5.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -485,6 +488,8 @@ def _evaluate_candidate_full(
     floating_apr = _resolve_live_floating_apr(mkt, is_spread_mkt=is_spread_mkt)
     if floating_apr is None:
         return None, "missing_floating_rate", "floating_apr=None", ["missing_floating_rate"]
+    if is_spread_mkt and abs(floating_apr) < 1e-6 and (ewma_floating_apr_pct is None or abs(ewma_floating_apr_pct) > 0.5):
+        return None, "missing_floating_rate", "spread_floating_zero_mismatch", ["missing_floating_rate"]
 
     if cfg.use_term_ewma_exit_reference and ewma_floating_apr_pct is None and not cfg.allow_spot_fallback_when_ewma_cold:
         return None, "ewma_warmup_pending", "ewma_floating_apr_pct=None", ["ewma_warmup_pending"]
@@ -501,6 +506,15 @@ def _evaluate_candidate_full(
     # so a transient 1h dip below HL's 10.95% shelf can NEVER trigger a doomed short_yu entry.
     long_edge = (ref_float - ask_apr) if ask_apr is not None else None
     short_edge = (bid_apr - ref_float) if bid_apr is not None else None
+    if (
+        cfg.block_short_yu_below_hl_baseline
+        and (not is_spread_mkt)
+        and bool(mkt.get("is_hyperliquid", True))
+        and bid_apr is not None
+        and bid_apr < cfg.hl_baseline_floor_apr_pct
+        and ref_float >= cfg.short_yu_bear_float_max_apr_pct
+    ):
+        short_edge = None
 
     best_side: str | None = None
     best_edge = -math.inf

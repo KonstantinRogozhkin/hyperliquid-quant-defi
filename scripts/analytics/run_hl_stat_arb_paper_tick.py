@@ -73,6 +73,7 @@ def main(
         help="Require spread z-hook deceleration/reversal (|z_t| - |z_{t-1}| <= max_entry_z_accel, same sign) before opening",
     ),
     max_entry_z_accel: float = typer.Option(0.0, help="Max allowed |z_t| - |z_{t-1}| acceleration under z-hook confirmation (0.0 = strict hook)"),
+    hook_confirmed_max_entry_z: float = typer.Option(3.25, help="Upper |z| entry cap when z-hook reversal is confirmed (scaled 0.65x above max_entry_z)"),
     max_drift_divergence_ann_pct: float = typer.Option(35.0, help="Max annualized log-return drift divergence (%) between pair legs"),
 ) -> None:
     bl_tuple = tuple(p.strip().upper() for p in blacklisted_pairs.split(",") if p.strip())
@@ -103,12 +104,13 @@ def main(
         vol_jump_exit_mult=vol_jump_exit_mult,
         enable_vol_scaled_sizing=enable_vol_scaled_sizing,
         target_spread_vol=target_spread_vol,
-        max_vol_scale=1.35 if enable_vol_parity_sizing else 1.0,
+        max_vol_scale=1.05 if enable_vol_parity_sizing else 1.0,
         enable_vol_parity_sizing=enable_vol_parity_sizing,
         enable_breakout_divergence_filter=enable_breakout_divergence_filter,
         max_leg_breakout_z=max_leg_breakout_z,
         require_z_hook_confirmation=require_z_hook_confirmation,
         max_entry_z_accel=max_entry_z_accel,
+        hook_confirmed_max_entry_z=hook_confirmed_max_entry_z,
         min_tp_cost_mult=min_tp_cost_mult,
         idle_cash_lending_apr_pct=eff_tier0_apr,
         treasury_margin_buffer_share=treasury_margin_buffer_share,

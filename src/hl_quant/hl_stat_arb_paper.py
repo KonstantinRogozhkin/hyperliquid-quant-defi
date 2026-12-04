@@ -157,6 +157,8 @@ class StatArbPaperConfig:
     max_leg_breakout_z: float = 2.3  # Strictly below stop_z (3.1) so entries do not fade accelerating breakouts
     require_z_hook_confirmation: bool = False  # Require |z_t| - |z_{t-1}| <= max_entry_z_accel (same sign) before opening
     max_entry_z_accel: float = 0.0  # 0.0 = strict z-hook reversal/stall (|z_t| <= |z_{t-1}|)
+    hook_confirmed_max_entry_z: float = 0.0  # > max_entry_z allows z-hook-confirmed entries up to this |z| at scaled size
+    hook_extended_slot_scale: float = 0.65  # Slot notional multiplier for z-hook-confirmed entries above max_entry_z
     min_tp_cost_mult: float = 2.0
     blacklisted_pairs: tuple[str, ...] = ()
     max_loss_bps: float = 0.0
@@ -1376,7 +1378,7 @@ def run_stat_arb_paper_tick(
                     exit_reason = f"stop_loss_bps({net_pnl_bps:+.1f}bps)"
                 elif cfg.time_stop_half_life_mult > 0.0 and entry_hl > 0.0 and hours_held > cfg.time_stop_half_life_mult * entry_hl:
                     exit_reason = f"time_stop({hours_held:.1f}h>{cfg.time_stop_half_life_mult:.1f}x{entry_hl:.1f}h)"
-                elif z is not None and abs(float(z)) >= cfg.stop_z:
+                elif z is not None and abs(float(z)) >= max(cfg.stop_z, _f(pos.get("effective_stop_z"), cfg.stop_z)):
                     exit_reason = f"stop_z({z:+.2f})"
                 elif z is not None:
                     crossed_zero = (sign_a > 0 and float(z) >= 0.0) or (sign_a < 0 and float(z) <= 0.0)
@@ -1575,9 +1577,20 @@ def run_stat_arb_paper_tick(
                 if ts_ms < int(pair_cooldowns_ms.get(pair_id, 0) or 0):
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="cooldown", detail=f"z={z:+.2f}")
                     continue
-                if cfg.max_entry_z > 0.0 and abs(z) >= cfg.max_entry_z:
+                eff_max_entry_z = (
+                    max(cfg.max_entry_z, cfg.hook_confirmed_max_entry_z)
+                    if (cfg.require_z_hook_confirmation and cfg.max_entry_z > 0.0 and cfg.hook_confirmed_max_entry_z > cfg.max_entry_z)
+                    else cfg.max_entry_z
+                )
+                if eff_max_entry_z > 0.0 and abs(z) >= eff_max_entry_z:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="spread_gate", detail=f"max_z={z:+.2f}")
                     continue
+                hook_extended_entry = bool(
+                    cfg.require_z_hook_confirmation
+                    and cfg.max_entry_z > 0.0
+                    and cfg.hook_confirmed_max_entry_z > cfg.max_entry_z
+                    and abs(z) >= cfg.max_entry_z
+                )
                 if cfg.max_drift_divergence_ann_pct > 0.0:
                     dd_ann = s.get("drift_divergence_ann_pct")
                     if dd_ann is not None and float(dd_ann) > cfg.max_drift_divergence_ann_pct:
@@ -1684,6 +1697,8 @@ def run_stat_arb_paper_tick(
                     median_universe_vol=median_uni_vol if cfg.enable_vol_parity_sizing else None,
                 )
                 eff_slot_ntl = round(base_slot_ntl * vol_scale, 4)
+                if hook_extended_entry:
+                    eff_slot_ntl = round(eff_slot_ntl * max(0.1, min(1.0, float(cfg.hook_extended_slot_scale))), 4)
                 hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
                 notional_a = round((2.0 * eff_slot_ntl) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
                 notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
@@ -1794,6 +1809,8 @@ def run_stat_arb_paper_tick(
                     "last_px_a": s["px_a"],
                     "last_px_b": s["px_b"],
                     "entry_z": round(z, 3),
+                    "effective_stop_z": max(cfg.stop_z, round(abs(z) + 0.85, 3)) if hook_extended_entry else cfg.stop_z,
+                    "hook_extended_entry": hook_extended_entry,
                     "cum_cost_usd": round(entry_cost, 4),
                     "cum_pair_pnl_usd": 0.0,
                     "net_pnl_usd": round(-entry_cost, 4),

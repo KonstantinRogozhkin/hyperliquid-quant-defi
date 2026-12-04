@@ -230,6 +230,9 @@ class AutopilotConfig:
     dust_unwind_full_threshold_weight: float = 0.05  # Zero-target sleeves < 5% NAV unwind 100% in 1 step
     carry_tilt_strength: float = 0.0  # > 0 tilts Ledoit-Wolf / ERC weights by shrunk excess APR over Tier-0
     event_sleeve_shrinkage_half_life_days: float = 7.0  # Bayesian shrinkage prior half-life for stat_arb / micro_alpha APR
+    zero_cost_rebalance_min_interval_hours: float = 0.0  # > 0 allows faster zero-cost reserve/floor rebalances
+    zero_cost_rebalance_deadband_pct: float = 0.0  # > 0 lowers drift deadband for zero-cost carry-improving transfers
+    exclude_zero_payback_underwater_sleeves: bool = False  # Exclude carry sleeves with >=5 closed, 0 payback, equity<start
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1352,6 +1355,17 @@ def collect_desk_sleeve_metrics(
                 _f(s_doc.get("idle_cash_lending_apr_pct"), 0.0),
             )
             out[s_name]["reserve_apr_pct"] = round(res_apr_s, 4)
+            out[s_name]["closed_pairs_count"] = _int_safe(
+                s_doc.get(
+                    "closed_pairs_count",
+                    s_doc.get("closed_trades_count", s_doc.get("closed_positions_count")),
+                ),
+                0,
+            )
+            out[s_name]["payback_achieved_count"] = _int_safe(
+                s_doc.get("payback_achieved_count", s_doc.get("paid_back_count")),
+                0,
+            )
         daily_rets, days_tracked, elapsed_days = _read_sleeve_daily_returns_and_days(t_path)
         out[s_name].setdefault("daily_returns", daily_rets)
         out[s_name].setdefault("days_tracked", days_tracked)
@@ -1897,6 +1911,19 @@ def compute_autopilot_target_weights(
                 int(_f(info.get("fills_count"))) < cfg.min_mm_fills_for_alloc
                 or _f(info.get("avg_markout_bps")) <= 0.0
             ):
+                continue
+        if cfg.exclude_zero_payback_underwater_sleeves and name in (
+            "spot_perp_paper",
+            "cross_dex_paper",
+            "cex_dex_paper",
+            "hip3_paper",
+            "boros_paper",
+        ):
+            closed_cnt = _int_safe(info.get("closed_pairs_count"), 0)
+            paid_cnt = _int_safe(info.get("payback_achieved_count"), 0)
+            s_eq_v = _f(info.get("equity_usd"), 0.0)
+            s_start_v = _f(info.get("starting_capital_usd"), 0.0)
+            if closed_cnt >= 5 and paid_cnt == 0 and s_start_v > 0.0 and s_eq_v < s_start_v:
                 continue
         if cfg.enforce_readiness_caps:
             pos_cnt = int(_f(info.get("positions_count"), 0.0))
@@ -3623,13 +3650,21 @@ def run_autopilot_tick(
                 continue
             base_v = alpha * tgt_v + (1.0 - alpha) * prev_v
             base_blended[k] = base_v
-            if k == "crisis_cta" and prev_v <= 1e-6:
-                # Reactivating Crisis-CTA from a brief flat tick (prev_target == 0) must not
-                # slash an active bear-regime hedge down to alpha * target (e.g. 5% -> 1.25%).
+            if k == "crisis_cta" and tgt_v > prev_v + 1e-6:
+                # Reactivating or scaling Crisis-CTA upward in a confirmed bear regime must not
+                # be choked down by EWMA (e.g. 1.25% -> 2.19% instead of 5.0%).
                 accel_want[k] = max(0.0, tgt_v - base_v)
             elif k == "hlp_savings_reserve" and tgt_v > prev_v and hlp_apr_ewma > tier0_apr_ewma + 0.50:
-                eff_alpha = max(alpha, 0.50)
+                eff_alpha = max(alpha, 0.75)
                 accel_want[k] = max(0.0, (eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v) - base_v)
+            elif k in ("stat_arb_paper", "micro_alpha_paper") and tgt_v > prev_v + 1e-6:
+                s_info_ew = sleeves.get(k) or {}
+                s_healthy_ew = _f(s_info_ew.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+                    _f(s_info_ew.get("equity_usd"), 1.0) >= _f(s_info_ew.get("starting_capital_usd"), 1.0) * 0.98
+                )
+                if s_healthy_ew:
+                    eff_alpha = max(alpha, 0.75)
+                    accel_want[k] = max(0.0, (eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v) - base_v)
 
         blended = dict(base_blended)
         if accel_want:
@@ -3869,9 +3904,23 @@ def run_autopilot_tick(
             )
             rebal_payback_ok = payback_ok and gain_ratio_ok
 
+    is_zero_cost_carry_uplift = (
+        (not is_initial)
+        and est_rebal_cost_usd <= 0.01
+        and delta_expected_daily_net_carry_usd > 0.0
+        and cfg.zero_cost_rebalance_min_interval_hours > 0.0
+    )
+    eff_rebal_cooldown_ok = rebal_cooldown_ok
+    eff_deadband_triggered = deadband_triggered
+    if is_zero_cost_carry_uplift:
+        zc_eff_h = max(0.0, float(cfg.zero_cost_rebalance_min_interval_hours) - min(eff_jitter_h, 0.25 * float(cfg.zero_cost_rebalance_min_interval_hours)))
+        eff_rebal_cooldown_ok = last_rebal_ms <= 0 or ((ts_ms - last_rebal_ms) / 3_600_000.0) >= zc_eff_h
+        if cfg.zero_cost_rebalance_deadband_pct > 0.0:
+            eff_deadband_triggered = deadband_triggered or (max_drift_pct >= cfg.zero_cost_rebalance_deadband_pct)
+
     should_rebalance = (not nav_guard_triggered) and (
         (is_initial and not cb_halted)
-        or ((not cb_halted) and rebal_cooldown_ok and rebal_payback_ok and deadband_triggered)
+        or ((not cb_halted) and eff_rebal_cooldown_ok and rebal_payback_ok and eff_deadband_triggered)
         or hard_breach
     )
 
@@ -3879,13 +3928,13 @@ def run_autopilot_tick(
     if not should_rebalance and not is_initial:
         if nav_guard_triggered:
             rebalance_skip_reason = "nav_guard_triggered"
-        elif hlp_lockup_blocked_w > 1e-6 and model_deadband_triggered and not deadband_triggered:
+        elif hlp_lockup_blocked_w > 1e-6 and model_deadband_triggered and not eff_deadband_triggered:
             rebalance_skip_reason = "hlp_lockup_active"
-        elif deadband_triggered and cb_halted and not hard_breach:
+        elif eff_deadband_triggered and cb_halted and not hard_breach:
             rebalance_skip_reason = "circuit_breaker_halted"
-        elif deadband_triggered and not rebal_cooldown_ok and not hard_breach:
+        elif eff_deadband_triggered and not eff_rebal_cooldown_ok and not hard_breach:
             rebalance_skip_reason = "cooldown_active"
-        elif deadband_triggered and rebal_cooldown_ok and not rebal_payback_ok and not hard_breach:
+        elif eff_deadband_triggered and eff_rebal_cooldown_ok and not rebal_payback_ok and not hard_breach:
             rebalance_skip_reason = "payback_hurdle_failed"
     if rebalance_skip_reason:
         skip_counts_map = dict(state.get("rebalance_skip_counts") or {})
@@ -4193,12 +4242,23 @@ def run_autopilot_tick(
     eff_period_key = prev_period if nav_guard_triggered else period_key
     perf_fee_usd = 0.0  # crystallized this tick
     mgmt_hours = 0.0 if nav_guard_triggered else accrual_hours
+    child_passive_reserve_share = sum(
+        max(0.0, pre_rebal_actual_weights.get(sk, 0.0))
+        * min(
+            1.0,
+            max(0.0, _f((sleeves.get(sk) or {}).get("swept_share"), 0.0))
+            + max(0.0, _f((sleeves.get(sk) or {}).get("internal_hlp_share"), 0.0)),
+        )
+        for sk in pre_rebal_actual_weights
+        if sk not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+    )
     passive_reserve_share = max(
         0.0,
         min(
             1.0,
             pre_rebal_actual_weights.get("tier0_lending_reserve", 0.0)
-            + pre_rebal_actual_weights.get("hlp_savings_reserve", 0.0),
+            + pre_rebal_actual_weights.get("hlp_savings_reserve", 0.0)
+            + child_passive_reserve_share,
         ),
     )
     mgmt_fee_base_mult = 1.0 if cfg.charge_mgmt_fee_on_passive_reserves else max(0.0, 1.0 - passive_reserve_share)
