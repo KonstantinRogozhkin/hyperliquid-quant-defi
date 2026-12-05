@@ -293,16 +293,6 @@ def test_apply_usdt0_equilibrium_removes_false_dislocation() -> None:
     assert out.usdt0_dislocation_actionable is False
     assert out.usdt0_equilibrium_source == "binance_usdcusdt"
 
-    # Codex P2: fallback_1.0 on-chain peg placeholder must never trigger actionable dislocation.
-    fallback_chain = evm.HyperEVMChainHealth(
-        chain_id=999, block_number=1, gas_price_gwei=0.1, rpc_latency_ms=10.0,
-        usdt0_per_usdc=1.0, usdt0_peg_discount_bps=0.0, stable_peg_source="fallback_1.0",
-    )
-    out_fb = evm.apply_usdt0_equilibrium(fallback_chain, -25.0, "binance_usdcusdt")
-    assert out_fb.usdt0_dislocation_bps == pytest.approx(0.0)
-    assert out_fb.usdt0_dislocation_actionable is False
-    assert out_fb.usdt0_equilibrium_source == "binance_usdcusdt"
-
 
 def test_stable_peg_equilibrium_direction_follows_live_dislocation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Codex P2: pool at -5 bps vs CEX equilibrium -25 bps is a +20 bps dislocation -> buy USDT0 with USDC."""

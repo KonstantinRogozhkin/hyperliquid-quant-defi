@@ -2294,6 +2294,7 @@ def build_consolidated_risk_exposure(
         ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
         ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
         ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
+        ("listing_short_paper", "hl_listing_short_paper"),
     ):
         xs_st = _read_json(data_root / xs_folder / "state.json")
         if xs_st:
@@ -2313,10 +2314,16 @@ def build_consolidated_risk_exposure(
                 state_ts_ms=_state_ts(xs_st),
                 parquet_cache=parquet_cache,
             )
-            xs_net_usd = _f(
-                xs_st.get("net_dollar_exposure_usd"),
-                sum(_f(p.get("signed_notional_usd")) for p in xs_pos.values() if isinstance(p, dict)),
-            )
+            if xs_sid == "listing_short_paper":
+                pos_net_fallback = sum(
+                    _f(p.get("btc_size")) * (_f(p.get("last_btc_px")) or _f(p.get("btc_entry_px")))
+                    - _f(p.get("size")) * (_f(p.get("last_mark_px")) or _f(p.get("entry_px")))
+                    for p in xs_pos.values()
+                    if isinstance(p, dict)
+                )
+            else:
+                pos_net_fallback = sum(_f(p.get("signed_notional_usd")) for p in xs_pos.values() if isinstance(p, dict))
+            xs_net_usd = _f(xs_st.get("net_dollar_exposure_usd"), pos_net_fallback)
             xs_net_pct = (
                 _f(xs_st.get("net_delta_pct"))
                 if xs_st.get("net_delta_pct") is not None
@@ -3838,6 +3845,14 @@ def _compute_row_neutrality_audit(
             cur_pct = abs(_f(rt.get("net_delta_pct"), _f(rt.get("net_directional_exposure_pct"), 0.0)))
         elif st.get("net_dollar_exposure_usd") is not None and eq > 0.0:
             cur_pct = abs(_f(st.get("net_dollar_exposure_usd"), 0.0) / eq * 100.0)
+        elif rid == "listing_short_paper" and isinstance(st.get("positions"), dict) and eq > 0.0:
+            ls_net_usd = sum(
+                _f(p.get("btc_size")) * (_f(p.get("last_btc_px")) or _f(p.get("btc_entry_px")))
+                - _f(p.get("size")) * (_f(p.get("last_mark_px")) or _f(p.get("entry_px")))
+                for p in st["positions"].values()
+                if isinstance(p, dict)
+            )
+            cur_pct = abs(ls_net_usd / eq * 100.0)
         else:
             cur_pct = 0.0
         peak_pct = cur_pct

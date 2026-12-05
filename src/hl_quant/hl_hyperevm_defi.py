@@ -578,6 +578,7 @@ def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM
         l1_block = 0
 
     usdt0_per_usdc, _, peg_src = fetch_stable_peg_usdt0_per_usdc(client, rpc_url=rpc_url)
+    peg_observed = not str(peg_src or "").startswith("fallback")
     peg_disc_bps = round((usdt0_per_usdc - 1.0) * 1e4, 2)
     eq_disc_bps = float(DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS)
     disloc_bps = round(peg_disc_bps - eq_disc_bps, 2)
@@ -591,10 +592,10 @@ def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM
         usdt0_per_usdc=round(usdt0_per_usdc, 6),
         usdt0_peg_discount_bps=peg_disc_bps,
         stable_peg_source=peg_src,
-        usdt0_discount_actionable=bool(peg_disc_bps >= 5.0),
+        usdt0_discount_actionable=bool(peg_observed and peg_disc_bps >= 5.0),
         usdt0_equilibrium_discount_bps=eq_disc_bps,
         usdt0_dislocation_bps=disloc_bps,
-        usdt0_dislocation_actionable=bool(abs(disloc_bps) >= 15.0),
+        usdt0_dislocation_actionable=bool(peg_observed and abs(disloc_bps) >= 15.0),
     )
 
 
