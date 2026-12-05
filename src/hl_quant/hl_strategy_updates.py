@@ -95,6 +95,14 @@ STRATEGY_MANDATES: dict[str, dict[str, Any]] = {
         "redemption_window_ru": "T+1ч ликвидное закрытие корзины",
         "fee_structure": "1% mgmt + 20% perf",
     },
+    "listing_short_paper": {
+        "max_leverage": "1.5x gross (6 slots x [10% short + 15% BTC hedge])",
+        "max_dd_pct": "25.0% entry halt / +100% per-position catastrophe stop",
+        "venue_caps": "New HyperCore main-dex perps with day 0-1 volume >= $20M, 30d hold, beta=1.5 BTC hedge (0% Autopilot allocation until 6+ closed paper trades)",
+        "redemption_window_en": "T+1h liquid unwind (Observation)",
+        "redemption_window_ru": "T+1ч ликвидное закрытие (Наблюдение)",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
     "hip3_paper": {
         "max_leverage": "2.0x split-margin",
         "max_dd_pct": "5.0%",
@@ -323,6 +331,7 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
         "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "state.json",
         "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "state.json",
         "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "state.json",
+        "listing_short_paper": data_root / "hl_listing_short_paper" / "state.json",
         "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
         "metamodel": data_root / "hl_metamodel" / "state.json",
     }

@@ -52,8 +52,14 @@ def analyze_hlp_vault_delta(
     top_n: int = 10,
     min_hedge_notional_usd: float = 10.0,
     vault_tvl_usd: float | None = None,
+    funding_rates_hourly: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Compute HLP vault net directional exposure and scaled hedge notionals.
+
+    ``funding_rates_hourly`` (coin -> current hourly perp funding rate, longs pay when positive)
+    turns the hedge funding estimate into a signed, side-aware number: a SHORT hedge receives
+    positive funding (negative drag = carry income) and a LONG hedge pays it. Without live rates
+    the legacy conservative ``10% APR`` drag on gross executable hedge notional is kept.
 
     When ``vault_tvl_usd`` (from ``vaultDetails.portfolio``) is provided and exceeds the raw
     perp clearinghouse ``accountValue`` (which omits spot/parent vault collateral), uses the
@@ -104,11 +110,20 @@ def analyze_hlp_vault_delta(
         )
 
     net_dir_pct = (net_delta_usd / hlp_equity * 100.0) if hlp_equity > 0.0 else 0.0
-    # Conservative annualized funding drag estimate (~10% APR on executable gross hedge notional / alloc)
     exec_hedges = [h for h in recommended_hedges if h["executable"]]
     total_hedge_gross = sum(abs(h["recommended_hedge_usd"]) for h in exec_hedges)
+    rates = {str(k): _f(v) for k, v in (funding_rates_hourly or {}).items()}
+    live_rates_ok = bool(exec_hedges) and all(h["coin"] in rates for h in exec_hedges)
+    if live_rates_ok:
+        # Signed annual funding cost: a long hedge (+usd) pays +rate, a short hedge (-usd) receives it.
+        est_annual_drag_usd = sum(h["recommended_hedge_usd"] * rates[h["coin"]] * 24.0 * 365.0 for h in exec_hedges)
+        drag_source = "live_funding"
+    else:
+        # Conservative fallback (~10% APR on executable gross hedge notional) when live rates are missing.
+        est_annual_drag_usd = total_hedge_gross * 0.10
+        drag_source = "conservative_10pct" if exec_hedges else "no_executable_hedges"
     est_hedge_drag_apr_pct = (
-        round((total_hedge_gross / max(autopilot_hlp_alloc_usd, 1.0)) * 10.0, 2)
+        round(est_annual_drag_usd / max(autopilot_hlp_alloc_usd, 1.0) * 100.0, 2)
         if autopilot_hlp_alloc_usd > 0.0
         else 0.0
     )
@@ -124,6 +139,8 @@ def analyze_hlp_vault_delta(
         "min_hedge_notional_usd": round(max(0.0, float(min_hedge_notional_usd)), 2),
         "executable_hedges_count": len(exec_hedges),
         "est_hedge_funding_drag_apr_pct": est_hedge_drag_apr_pct,
+        "est_annual_funding_drag_usd": round(est_annual_drag_usd, 2) if autopilot_hlp_alloc_usd > 0.0 else 0.0,
+        "est_hedge_funding_drag_source": drag_source,
         "recommended_hedges": recommended_hedges,
     }
 
@@ -167,6 +184,24 @@ def fetch_hlp_vault_details(client: httpx.Client, *, info_url: str = HL_INFO_URL
     child_addrs = [str(a).strip() for a in (children or []) if str(a).strip()]
     vault_tvl_usd = _extract_vault_tvl_usd(payload)
     return child_addrs, vault_tvl_usd
+
+
+def fetch_perp_funding_rates_hourly(client: httpx.Client, *, info_url: str = HL_INFO_URL) -> dict[str, float] | None:
+    """Best-effort ``coin -> current hourly funding rate`` map from ``metaAndAssetCtxs`` (``None`` on any failure)."""
+    try:
+        resp = client.post(info_url, json={"type": "metaAndAssetCtxs"})
+        resp.raise_for_status()
+        payload = resp.json()
+        meta, ctxs = payload[0], payload[1]
+        out: dict[str, float] = {}
+        for asset, ctx in zip(meta.get("universe") or [], ctxs or []):
+            name = str((asset or {}).get("name") or "").strip()
+            rate = _f((ctx or {}).get("funding"), float("nan"))
+            if name and math.isfinite(rate):
+                out[name] = rate
+        return out or None
+    except Exception:
+        return None
 
 
 def fetch_hlp_child_addresses(client: httpx.Client, *, info_url: str = HL_INFO_URL) -> list[str]:
@@ -219,6 +254,7 @@ def run_hlp_delta_hedge_tick(
     now_ms: int | None = None,
     clearinghouse_state: dict[str, Any] | None = None,
     info_url: str = HL_INFO_URL,
+    funding_rates_hourly: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Fetch public HLP vault + child strategy vaults and persist ``data_root / hl_hlp_hedge / snapshot.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -244,6 +280,8 @@ def run_hlp_delta_hedge_tick(
                     raise RuntimeError(f"Unexpected clearinghouseState payload for HLP vault {addr}")
                 states.append(body)
             ch = merge_clearinghouse_states(states)
+            if funding_rates_hourly is None:
+                funding_rates_hourly = fetch_perp_funding_rates_hourly(http_client, info_url=info_url)
         finally:
             if own_client:
                 http_client.close()
@@ -254,6 +292,7 @@ def run_hlp_delta_hedge_tick(
         ch,
         autopilot_hlp_alloc_usd=hlp_alloc,
         vault_tvl_usd=vault_tvl_usd if vault_tvl_usd > 0.0 else None,
+        funding_rates_hourly=funding_rates_hourly,
     )
     report["child_vaults_count"] = len(child_addrs)
     report["observed_at_ms"] = ts_ms

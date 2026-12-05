@@ -83,7 +83,14 @@ def main(
     use_dynamic_boros_ttm_hurdle: bool = typer.Option(True, help="Use TTM-aware dynamic hurdle for Pendle Boros fixed locks"),
     allow_proxy_hedges: bool = typer.Option(False, help="Allow cross-issuer gold proxy hedges (XAUT0/PAXG)"),
     min_liq_distance_pct: float = typer.Option(30.0, help="Dynamic perp liquidation-distance floor (%)"),
-    enable_reverse_carry: bool = typer.Option(True, help="Enable reverse carry (short spot borrow + long perp)"),
+    enable_reverse_carry: bool = typer.Option(
+        False,
+        help=(
+            "Enable reverse carry (short spot borrow + long perp). Off by default: HyperCore portfolio margin lends "
+            "only stablecoins (USDC/USDT0), so a borrowed spot short is not executable on-venue and the flat "
+            "--default-spot-borrow-apr-pct would book unrealizable paper P&L."
+        ),
+    ),
     default_spot_borrow_apr_pct: float = typer.Option(5.0, help="Default annual spot borrow APR (%) for reverse carry"),
     enforce_settlement_window: bool = typer.Option(True, help="Defer new receiver opens during :00..:10 post-settlement"),
     min_hold_hours_before_soft_exit: float = typer.Option(24.0, help="Minimum hours held before soft APR-decay exit"),

@@ -48,6 +48,8 @@ CANONICAL_STRATEGY_MAP: dict[str, str] = {
     "testnet_executor": "testnet_alo",
     "metamodel": "metamodel",
     "metamodel_paper": "metamodel",
+    "listing_short": "listing_short_paper",
+    "listing_short_paper": "listing_short_paper",
     "crisis_cta": "crisis_cta",
     "autopilot": "autopilot",
     "tier0_lending_reserve": "tier0_lending_reserve",

@@ -145,7 +145,7 @@ def test_carry_risk_monitor_isolated_errors_and_scheduler_order(tmp_path: Path):
     assert (tmp_path / "hl_carry_risk_monitor/latest.json").is_file()
 
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 31
+    assert len(jobs) == 32
     assert "xs_funding_shock_paper" in jobs
     assert "xs_session_vol_paper" in jobs
     assert "xs_clv_pressure_paper" in jobs
@@ -168,6 +168,7 @@ def test_hyperevm_skips_spot_arb_on_high_rpc_latency(monkeypatch: pytest.MonkeyP
             usdt0_peg_discount_bps=0.0,
         ),
     )
+    monkeypatch.setattr(defi, "fetch_cex_usdc_usdt_equilibrium_bps", lambda *_a, **_kw: (0.0, "mock_cex"))
     monkeypatch.setattr(defi, "fetch_hypercore_markets", lambda *_a, **_kw: ({}, {}))
     monkeypatch.setattr(defi, "fetch_hyperevm_l1_read_precompiles", lambda *_a, **_kw: [])
     monkeypatch.setattr(

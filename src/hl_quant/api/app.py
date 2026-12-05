@@ -116,6 +116,7 @@ ARTIFACT_FILES: dict[str, str] = {
     "xs_session_vol_paper": "hl_xs_session_vol_paper/state.json",
     "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper/state.json",
     "xs_funding_vr_paper": "hl_xs_funding_vr_paper/state.json",
+    "listing_short_paper": "hl_listing_short_paper/state.json",
 }
 
 
@@ -278,6 +279,8 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_xs_clv_pressure_paper/trades.parquet",
     "hl_xs_funding_vr_paper/ticks.parquet",
     "hl_xs_funding_vr_paper/trades.parquet",
+    "hl_listing_short_paper/ticks.parquet",
+    "hl_listing_short_paper/trades.parquet",
     "hl_mm_calibration/tkan_models.json",
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",
@@ -491,6 +494,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "xs_session_vol_paper": 180,
     "xs_clv_pressure_paper": 180,
     "xs_funding_vr_paper": 180,
+    "listing_short_paper": 180,
 }
 
 
@@ -748,6 +752,7 @@ def create_app(
         payload["xs_session_vol_paper"] = _read_json(resolved_data_root / "hl_xs_session_vol_paper" / "state.json")
         payload["xs_clv_pressure_paper"] = _read_json(resolved_data_root / "hl_xs_clv_pressure_paper" / "state.json")
         payload["xs_funding_vr_paper"] = _read_json(resolved_data_root / "hl_xs_funding_vr_paper" / "state.json")
+        payload["listing_short_paper"] = _read_json(resolved_data_root / "hl_listing_short_paper" / "state.json")
         if payload.get("yield_stack") is None:
             payload["yield_stack"] = _read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if payload.get("hlp_hedge") is None:
@@ -996,6 +1001,7 @@ def create_app(
                 "xs_session_vol_paper",
                 "xs_clv_pressure_paper",
                 "xs_funding_vr_paper",
+                "listing_short_paper",
                 "paper",
             ):
                 if k in full:

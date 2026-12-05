@@ -49,6 +49,7 @@ _STRATEGY_FOLDERS: dict[str, str] = {
     "xs_session_vol_paper": "hl_xs_session_vol_paper",
     "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
     "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
+    "listing_short_paper": "hl_listing_short_paper",
 }
 
 _STRATEGY_ALIASES: dict[str, str] = {
@@ -77,6 +78,8 @@ _STRATEGY_ALIASES: dict[str, str] = {
     "xs_clv_pressure_paper": "xs_clv_pressure_paper",
     "xs_funding_vr": "xs_funding_vr_paper",
     "xs_funding_vr_paper": "xs_funding_vr_paper",
+    "listing_short": "listing_short_paper",
+    "listing_short_paper": "listing_short_paper",
 }
 
 CANONICAL_GATE_REASONS = frozenset(
@@ -193,7 +196,7 @@ def _fmt_utc(ts_ms: int) -> str | None:
 
 
 def _row_ts_ms(row: dict[str, Any]) -> int:
-    for key in ("ts_ms", "tick_ms", "time_ms", "closed_at_ms", "opened_ms"):
+    for key in ("ts_ms", "tick_ms", "time_ms", "closed_at_ms", "exit_ms", "opened_ms"):
         v = _opt_f(row.get(key))
         if v is not None and v > 0:
             return int(v)
@@ -277,9 +280,9 @@ def normalize_exit_reason(raw: str | None) -> str:
         return "mean_reverted"
     if "time_stop" in s:
         return "time_stop"
-    if "max_hold" in s:
+    if "max_hold" in s or "hold_expiry" in s:
         return "max_hold"
-    if "stop_z" in s or "stop_loss" in s:
+    if "stop_z" in s or "stop_loss" in s or "catastrophe_stop" in s:
         return "stop_loss"
     if "take_profit" in s:
         return "take_profit"
@@ -765,6 +768,9 @@ def _trade_pair_and_legs(strategy: str, row: dict[str, Any]) -> tuple[str, list[
         coin = str(row.get("coin") or row.get("symbol") or "").strip()
         sleeve = str(row.get("sleeve") or "").strip()
         return coin, [f"{coin}:{sleeve}"] if coin and sleeve else ([coin] if coin else [])
+    if strategy == "listing_short_paper":
+        coin = str(row.get("coin") or row.get("symbol") or row.get("pair") or "").strip()
+        return coin, [f"SHORT {coin}", "LONG BTC (1.5x)"] if coin else []
     sym = str(row.get("pair") or row.get("symbol") or row.get("coin") or "").strip()
     return sym, [sym] if sym else []
 
@@ -810,11 +816,13 @@ def _extract_strategy_trades(
     st_cfg_hash = _clean_str(st.get("config_hash"), default="") or None
 
     closed_rows: list[dict[str, Any]] = []
-    if df is not None and not df.empty and "action" in df.columns:
+    if df is not None and not df.empty and ("action" in df.columns or strategy == "listing_short_paper"):
         open_by_key: dict[str, dict[str, Any]] = {}
         partials_by_key: dict[str, dict[str, float]] = {}
         for rec in df.to_dict(orient="records"):
             act = str(rec.get("action") or "").upper()
+            if not act and strategy == "listing_short_paper" and _opt_f(rec.get("exit_ms")) is not None:
+                act = "CLOSE_SHORT"
             pair, legs = _trade_pair_and_legs(strategy, rec)
             if strategy == "micro_alpha_paper" and _clean_str(rec.get("sleeve"), default=""):
                 match_key = f"{pair}:{_clean_str(rec.get('sleeve'), default='')}"
@@ -904,11 +912,11 @@ def _extract_strategy_trades(
                     p_acc["has_slip"] = 1.0
                 p_acc["notional"] += abs(_f(_first_opt_f(rec.get("notional_usd"), rec.get("leg_notional_usd")), 0.0))
                 continue
-            if act not in {"CLOSE", "SETTLEMENT_CLOSE"}:
+            if act not in {"CLOSE", "SETTLEMENT_CLOSE", "CLOSE_SHORT"}:
                 continue
             prev_open = open_by_key.pop(match_key, None) or {}
             partial_acc = partials_by_key.pop(match_key, None) or {}
-            open_ms = int(prev_open.get("ts_ms") or _f(rec.get("opened_ms")))
+            open_ms = int(prev_open.get("ts_ms") or _f(rec.get("opened_ms") or rec.get("entry_ms")))
             hrs_raw = _opt_f(rec.get("hours_held"))
             if hrs_raw is not None:
                 hold_hours = max(0.0, hrs_raw)
@@ -925,7 +933,7 @@ def _extract_strategy_trades(
             exit_cost_usd = abs(_f(rec.get("cost_usd"))) + _f(partial_acc.get("exit_cost"))
             entry_cost_usd = abs(_f(prev_open.get("entry_cost_usd")))
             settle_fee_usd = max(0.0, _f(rec.get("settle_fee_usd")))
-            raw_rt_cost = _opt_f(rec.get("round_trip_cost_usd"))
+            raw_rt_cost = _first_opt_f(rec.get("round_trip_cost_usd"), rec.get("costs_usd"))
             if raw_rt_cost is not None:
                 rt_cost_usd = raw_rt_cost + _f(partial_acc.get("rt_cost"))
             else:
@@ -942,12 +950,10 @@ def _extract_strategy_trades(
                     net_pnl = round(net_pnl - entry_cost_usd, 4)
             if net_pnl is not None and partial_acc:
                 net_pnl = round(net_pnl + _f(partial_acc.get("net_pnl")), 4)
-            funding_pnl = _opt_f(rec.get("funding_pnl_usd"))
+            funding_pnl = _first_opt_f(rec.get("funding_pnl_usd"), rec.get("funding_usd"))
             if partial_acc and partial_acc.get("has_funding", 0.0) > 0.0:
                 funding_pnl = round(_f(funding_pnl) + _f(partial_acc.get("funding_pnl")), 4)
-            basis_pnl = _opt_f(rec.get("basis_pnl_usd"))
-            if basis_pnl is None:
-                basis_pnl = _opt_f(rec.get("pair_pnl_usd"))
+            basis_pnl = _first_opt_f(rec.get("basis_pnl_usd"), rec.get("pair_pnl_usd"), rec.get("price_pnl_usd"))
             settlement_pnl = _opt_f(rec.get("settlement_capture_usd"))
             if settlement_pnl is None:
                 settlement_pnl = _opt_f(rec.get("bounce_pnl_usd"))
@@ -1123,6 +1129,8 @@ def _extract_strategy_trades(
                     _ls = _clean_str(rec.get("long_symbol"), prev_open.get("long_symbol"), default="")
                     if _ss and _ls:
                         trade_dir = f"short_{_ss}/long_{_ls}"
+                elif strategy == "listing_short_paper":
+                    trade_dir = "short_listing/long_btc"
             trade_symbol = (
                 _clean_str(
                     rec.get("symbol"),
@@ -1193,6 +1201,8 @@ def _extract_strategy_trades(
                     eda_sig_src = "zscore_pairs"
                 elif strategy == "micro_alpha_paper":
                     eda_sig_src = "settlement_00" if is_settlement_trade else "h2_liq_wall"
+                elif strategy == "listing_short_paper":
+                    eda_sig_src = "listing_short_vol20m_btc15"
                 else:
                     eda_sig_src = "ewma_funding_spread" if eda_ewma24 is not None else "spot_1h_funding"
             eda_cap_mult = _first_opt_f(rec.get("capital_lock_multiplier"), prev_open.get("capital_lock_multiplier"))
@@ -1337,8 +1347,11 @@ def _extract_strategy_trades(
                 continue
             pair = str(pos.get("pair") or pos.get("symbol") or pos.get("coin") or key)
             sleeve_tag = str(pos.get("sleeve") or book_sleeve or ("h2_bounce" if strategy == "micro_alpha_paper" else ""))
-            legs = [f"{pair}:{sleeve_tag}"] if sleeve_tag else [pair]
-            open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms")))
+            if strategy == "listing_short_paper":
+                legs = [f"SHORT {pair}", "LONG BTC (1.5x)"]
+            else:
+                legs = [f"{pair}:{sleeve_tag}"] if sleeve_tag else [pair]
+            open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms") or pos.get("entry_ms")))
             raw_ntl = pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("hl_notional_usd")
             if not raw_ntl and strategy == "spot_perp_paper":
                 raw_ntl = pos.get("perp_notional_usd") or pos.get("spot_notional_usd")
@@ -1442,6 +1455,8 @@ def _extract_strategy_trades(
                     o_sig_src = "xs_clv_14d_rank"
                 elif strategy == "xs_funding_vr_paper":
                     o_sig_src = "xs_nfrc_30d_var_ratio_14d"
+                elif strategy == "listing_short_paper":
+                    o_sig_src = "listing_short_vol20m_btc15"
                 else:
                     o_sig_src = "ewma_funding_spread" if o_ewma24_entry is not None else "spot_1h_funding"
             o_locked_roe_entry = _opt_f(pos.get("locked_roe_at_entry_pct") or pos.get("gross_locked_roe_apr_pct"))
@@ -1477,15 +1492,23 @@ def _extract_strategy_trades(
             live_locked_roe = cap_eff["gross_roe_on_locked_pct"] if isinstance(cap_eff, dict) else None
             live_excess_t0 = cap_eff["excess_roe_vs_tier0_pct"] if isinstance(cap_eff, dict) else None
 
-            o_funding_usd = _f(pos.get("cum_funding_usd"))
-            if strategy == "stat_arb_paper" and pos.get("cum_pair_pnl_usd") is not None:
+            o_funding_usd = _f(pos.get("cum_funding_usd"), _f(pos.get("funding_usd")))
+            if strategy == "listing_short_paper":
+                ls_size = _f(pos.get("size"))
+                ls_epx = _f(pos.get("entry_px"))
+                ls_mpx = _f(pos.get("last_mark_px"), ls_epx) or ls_epx
+                ls_bsize = _f(pos.get("btc_size"))
+                ls_bepx = _f(pos.get("btc_entry_px"))
+                ls_bmpx = _f(pos.get("last_btc_px"), ls_bepx) or ls_bepx
+                o_basis_usd = ls_size * (ls_epx - ls_mpx) + ls_bsize * (ls_bmpx - ls_bepx)
+            elif strategy == "stat_arb_paper" and pos.get("cum_pair_pnl_usd") is not None:
                 o_basis_usd = _f(pos.get("cum_pair_pnl_usd")) - o_funding_usd
             elif strategy in ("xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper") and pos.get("cum_price_pnl_usd") is not None:
                 o_basis_usd = _f(pos.get("cum_price_pnl_usd"))
             else:
                 o_basis_usd = _f(pos.get("cum_basis_mtm_usd"))
 
-            cum_cost_o = abs(_f(pos.get("cum_cost_usd")))
+            cum_cost_o = abs(_f(pos.get("cum_cost_usd"), _f(pos.get("costs_usd"))))
             est_rt_cost_o = _opt_f(pos.get("est_rt_cost_usd"))
             if est_rt_cost_o is None or est_rt_cost_o <= 0.0:
                 est_rt_cost_o = cum_cost_o * 2.0 if cum_cost_o > 0.0 else 0.0
@@ -1533,6 +1556,8 @@ def _extract_strategy_trades(
                     _o_ls = _clean_str(pos.get("long_symbol"), default="")
                     if _o_ss and _o_ls:
                         o_dir = f"short_{_o_ss}/long_{_o_ls}"
+                elif strategy == "listing_short_paper":
+                    o_dir = "short_listing/long_btc"
             o_symbol = (
                 _clean_str(pos.get("symbol"), pos.get("coin"), pos.get("base_symbol"), pos.get("pair_id"), pair, default="")
                 or pair
@@ -1548,6 +1573,15 @@ def _extract_strategy_trades(
                     default="",
                 )
                 or ("boros" if strategy == "boros_paper" else "hyperliquid")
+            )
+            o_hold_hours = _opt_f(pos.get("hours_held"))
+            if o_hold_hours is None:
+                st_last_ms = int(_f(st.get("last_tick_ms")))
+                o_hold_hours = round((st_last_ms - open_ms) / 3_600_000.0, 2) if (open_ms > 0 and st_last_ms > open_ms) else 0.0
+            o_net_pnl_usd = (
+                round(o_funding_usd + o_basis_usd - cum_cost_o, 4)
+                if strategy == "listing_short_paper" and pos.get("net_pnl_usd") is None
+                else round(_f(pos.get("net_pnl_usd")), 4)
             )
             open_row: dict[str, Any] = {
                 "trade_id": open_trade_id,
@@ -1566,20 +1600,20 @@ def _extract_strategy_trades(
                 "opened_at_ms": open_ms if open_ms > 0 else None,
                 "closed_at": None,
                 "closed_at_ms": None,
-                "hold_hours": round(_f(pos.get("hours_held")), 2),
+                "hold_hours": round(o_hold_hours, 2),
                 "notional_usd": round(notional, 2),
                 "entry_spread_apr": entry_spr,
                 "avg_realized_spread_apr": avg_spr,
                 "exit_spread_apr": None,
                 "entry_cost_bps": None,
                 "exit_cost_bps": None,
-                "round_trip_cost_usd": round(_f(pos.get("cum_cost_usd")), 4),
+                "round_trip_cost_usd": round(cum_cost_o, 4),
                 "gross_alpha_usd": round(o_funding_usd + o_basis_usd, 4),
                 "funding_pnl_usd": round(o_funding_usd, 4),
                 "basis_pnl_usd": round(o_basis_usd, 4),
                 "basis_or_pair_pnl_usd": round(o_basis_usd, 4),
                 "settlement_capture_usd": 0.0,
-                "net_pnl_usd": round(_f(pos.get("net_pnl_usd")), 4),
+                "net_pnl_usd": o_net_pnl_usd,
                 "payback_achieved": bool(pos.get("payback_achieved")),
                 "exit_reason": None,
                 "exit_reason_raw": None,
@@ -1768,7 +1802,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                 if not isinstance(pos, dict):
                     continue
                 pair = str(pos.get("pair") or pos.get("symbol") or pos.get("coin") or key)
-                open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms")))
+                open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms") or pos.get("entry_ms")))
                 tl_qual: str | None = None
                 if strat == "boros_paper":
                     tl_qual = _clean_str(pos.get("market_id"), key, default="") or None

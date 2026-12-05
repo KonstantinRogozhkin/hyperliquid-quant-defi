@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import html
 import math
@@ -52,7 +52,12 @@ SEL_TOKEN0 = "0x0dfe1681"
 SEL_TOKEN1 = "0xd21220a7"
 SEL_DECIMALS = "0x313ce567"
 SEL_BALANCE_OF = "0x70a08231"
-DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS = 10.0  # Structural Hyperliquid USDC margin premium (~10 bps)
+# Fallback only: the "structural" USDT0 discount is the global USDC/USDT cross rate (Binance 90d median
+# ~ -8.7 bps, range -23..+6 bps), not a Hyperliquid constant. Live value: ``fetch_cex_usdc_usdt_equilibrium_bps``.
+DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS = 10.0
+BINANCE_USDCUSDT_BOOK_URL = "https://api.binance.com/api/v3/ticker/bookTicker?symbol=USDCUSDT"
+BYBIT_USDCUSDT_TICKER_URL = "https://api.bybit.com/v5/market/tickers?category=spot&symbol=USDCUSDT"
+MAX_ABS_USDC_USDT_EQUILIBRIUM_BPS = 100.0
 
 # HyperEVM native L1Read precompile addresses (Chain 999)
 PRECOMPILE_MARK_PX = "0x0000000000000000000000000000000000000806"
@@ -123,6 +128,68 @@ DEFAULT_HYPEREVM_POOLS: tuple[PoolSpec, ...] = (
 )
 
 
+def fetch_cex_usdc_usdt_equilibrium_bps(
+    client: httpx.Client,
+    *,
+    timeout_s: float = 5.0,
+    fallback_bps: float = DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS,
+) -> tuple[float, str]:
+    """Return the live global ``USDT per 1 USDC`` premium in bps (same sign as ``usdt0_peg_discount_bps``).
+
+    Order: Binance ``USDCUSDT`` book mid -> Bybit spot ``USDCUSDT`` bid/ask mid -> ``fallback_bps``.
+    Any transport/parse error or an implausible value (``|bps| > 100``) falls through to the next source.
+    """
+
+    def _mid_bps(bid: object, ask: object) -> float | None:
+        try:
+            b, a = float(bid), float(ask)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(b) and math.isfinite(a)) or b <= 0.0 or a <= 0.0 or a < b:
+            return None
+        bps = ((b + a) / 2.0 - 1.0) * 1e4
+        return bps if abs(bps) <= MAX_ABS_USDC_USDT_EQUILIBRIUM_BPS else None
+
+    try:
+        resp = client.get(BINANCE_USDCUSDT_BOOK_URL, timeout=timeout_s)
+        resp.raise_for_status()
+        body = resp.json()
+        bps = _mid_bps(body.get("bidPrice"), body.get("askPrice")) if isinstance(body, dict) else None
+        if bps is not None:
+            return round(bps, 3), "binance_usdcusdt"
+    except Exception:
+        pass
+    try:
+        resp = client.get(BYBIT_USDCUSDT_TICKER_URL, timeout=timeout_s)
+        resp.raise_for_status()
+        rows = ((resp.json() or {}).get("result") or {}).get("list") or []
+        row = rows[0] if rows and isinstance(rows[0], dict) else {}
+        bps = _mid_bps(row.get("bid1Price"), row.get("ask1Price"))
+        if bps is not None:
+            return round(bps, 3), "bybit_usdcusdt"
+    except Exception:
+        pass
+    return float(fallback_bps), "fallback_constant"
+
+
+def apply_usdt0_equilibrium(chain: "HyperEVMChainHealth", equilibrium_bps: float, source: str) -> "HyperEVMChainHealth":
+    """Re-derive USDT0 dislocation vs a live USDC/USDT equilibrium instead of the static constant.
+
+    When the on-chain peg itself is a placeholder (``stable_peg_source`` starting with ``fallback``,
+    i.e. every stable-pool read failed) there is no observed price, so the dislocation is never
+    marked actionable no matter how far the CEX equilibrium sits from 1.0.
+    """
+    disloc = round(chain.usdt0_peg_discount_bps - float(equilibrium_bps), 2)
+    peg_observed = not str(chain.stable_peg_source or "").startswith("fallback")
+    return replace(
+        chain,
+        usdt0_equilibrium_discount_bps=round(float(equilibrium_bps), 3),
+        usdt0_equilibrium_source=source,
+        usdt0_dislocation_bps=disloc,
+        usdt0_dislocation_actionable=bool(peg_observed and abs(disloc) >= 15.0),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class HyperEVMChainHealth:
     chain_id: int
@@ -137,6 +204,7 @@ class HyperEVMChainHealth:
     usdt0_equilibrium_discount_bps: float = DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS
     usdt0_dislocation_bps: float = 0.0
     usdt0_dislocation_actionable: bool = False
+    usdt0_equilibrium_source: str = "fallback_constant"
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +298,11 @@ class StablePegSweepOpportunity:
     onchain_tvl_usd: float | None = None
     equilibrium_dislocation_bps: float = 0.0
     dislocation_executable: bool = False
+    # Swap direction / slippage for the equilibrium-relative dislocation trade, which can be the
+    # opposite of the absolute-peg ``direction`` once the live USDC/USDT equilibrium is signed.
+    equilibrium_direction: str = ""
+    equilibrium_slippage_5k_bps: float = 0.0
+    equilibrium_slippage_25k_bps: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -505,6 +578,7 @@ def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM
         l1_block = 0
 
     usdt0_per_usdc, _, peg_src = fetch_stable_peg_usdt0_per_usdc(client, rpc_url=rpc_url)
+    peg_observed = not str(peg_src or "").startswith("fallback")
     peg_disc_bps = round((usdt0_per_usdc - 1.0) * 1e4, 2)
     eq_disc_bps = float(DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS)
     disloc_bps = round(peg_disc_bps - eq_disc_bps, 2)
@@ -518,10 +592,10 @@ def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM
         usdt0_per_usdc=round(usdt0_per_usdc, 6),
         usdt0_peg_discount_bps=peg_disc_bps,
         stable_peg_source=peg_src,
-        usdt0_discount_actionable=bool(peg_disc_bps >= 5.0),
+        usdt0_discount_actionable=bool(peg_observed and peg_disc_bps >= 5.0),
         usdt0_equilibrium_discount_bps=eq_disc_bps,
         usdt0_dislocation_bps=disloc_bps,
-        usdt0_dislocation_actionable=bool(abs(disloc_bps) >= 15.0),
+        usdt0_dislocation_actionable=bool(peg_observed and abs(disloc_bps) >= 15.0),
     )
 
 
@@ -1019,8 +1093,13 @@ def scan_stable_peg_sweep_opportunities(
             peg_disc_bps = round((px - 1.0) * 1e4, 2)
             abs_disc = abs(peg_disc_bps)
             net_0 = round(abs_disc - float(fee_bps), 2)
-            direction = "USDC -> USDT0" if peg_disc_bps >= 0.0 else "USDT0 -> USDC"
-            swap_side = ("sell" if t0_is_usdc else "buy") if peg_disc_bps >= 0.0 else ("buy" if t0_is_usdc else "sell")
+            def _side_for(sign_bps: float) -> tuple[str, str]:
+                # >= 0: the pool pays more USDT0 per USDC than the reference -> sell USDC for USDT0.
+                if sign_bps >= 0.0:
+                    return "USDC -> USDT0", ("sell" if t0_is_usdc else "buy")
+                return "USDT0 -> USDC", ("buy" if t0_is_usdc else "sell")
+
+            direction, swap_side = _side_for(peg_disc_bps)
             v_depth_usd, impacts = compute_v3_virtual_depth_and_slippage(
                 liq_raw,
                 sq,
@@ -1042,7 +1121,21 @@ def scan_stable_peg_sweep_opportunities(
                 else None
             )
             eq_disloc_bps = round(peg_disc_bps - float(equilibrium_offset_bps), 2)
-            eq_net_edge = abs(eq_disloc_bps) - float(fee_bps) - min(slip_5k, slip_25k)
+            eq_direction, eq_swap_side = _side_for(eq_disloc_bps)
+            if eq_swap_side == swap_side:
+                eq_slip_5k, eq_slip_25k = slip_5k, slip_25k
+            else:
+                _, eq_impacts = compute_v3_virtual_depth_and_slippage(
+                    liq_raw,
+                    sq,
+                    dec0=6,
+                    token0_usd=1.0,
+                    side=eq_swap_side,
+                    tick_spacing_bps=1.0,
+                )
+                eq_slip_5k = float(eq_impacts.get(5_000.0, 9999.0))
+                eq_slip_25k = float(eq_impacts.get(25_000.0, 9999.0))
+            eq_net_edge = abs(eq_disloc_bps) - float(fee_bps) - min(eq_slip_5k, eq_slip_25k)
             tvl_ok = onchain_tvl is None or onchain_tvl >= 50_000.0
             disloc_exec = bool(abs(eq_disloc_bps) >= 15.0 and eq_net_edge >= float(min_net_edge_bps) and tvl_ok)
             out.append(
@@ -1064,6 +1157,9 @@ def scan_stable_peg_sweep_opportunities(
                     onchain_tvl_usd=onchain_tvl,
                     equilibrium_dislocation_bps=eq_disloc_bps,
                     dislocation_executable=disloc_exec,
+                    equilibrium_direction=eq_direction,
+                    equilibrium_slippage_5k_bps=eq_slip_5k,
+                    equilibrium_slippage_25k_bps=eq_slip_25k,
                 )
             )
         except Exception:
@@ -1243,8 +1339,12 @@ def run_hyperevm_defi_scan(
         else:
             selected_rpc_url = eff_primary
         chain = fetch_hyperevm_chain_health(http, rpc_url=selected_rpc_url)
+        usdt0_eq_bps, usdt0_eq_src = fetch_cex_usdc_usdt_equilibrium_bps(http)
+        chain = apply_usdt0_equilibrium(chain, usdt0_eq_bps, usdt0_eq_src)
         stable_peg_arb = (
-            scan_stable_peg_sweep_opportunities(http, rpc_url=selected_rpc_url)
+            scan_stable_peg_sweep_opportunities(
+                http, rpc_url=selected_rpc_url, equilibrium_offset_bps=usdt0_eq_bps
+            )
             if DEFAULT_HYPEREVM_POOLS
             else []
         )

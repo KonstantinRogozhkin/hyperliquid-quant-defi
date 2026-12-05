@@ -60,6 +60,7 @@ STRATEGY_NAMES: dict[str, str] = {
     "xs_session_vol_paper": "Cross-Sectional US-Session + Vol-Surge (LIQ30)",
     "xs_clv_pressure_paper": "Cross-Sectional CLV-14 Bar-Pressure (LIQ30)",
     "xs_funding_vr_paper": "Cross-Sectional Funding-Vol + VarRatio (LIQ30)",
+    "listing_short_paper": "New-Listing Short (BTC-beta hedged)",
     "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
@@ -67,7 +68,7 @@ STRATEGY_NAMES: dict[str, str] = {
 }
 
 EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = frozenset(
-    {"metamodel", "testnet_alo_live", "mm_paper_queue"}
+    {"metamodel", "testnet_alo_live", "mm_paper_queue", "listing_short_paper"}
 )
 
 
@@ -2293,6 +2294,7 @@ def build_consolidated_risk_exposure(
         ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
         ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
         ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
+        ("listing_short_paper", "hl_listing_short_paper"),
     ):
         xs_st = _read_json(data_root / xs_folder / "state.json")
         if xs_st:
@@ -2312,10 +2314,16 @@ def build_consolidated_risk_exposure(
                 state_ts_ms=_state_ts(xs_st),
                 parquet_cache=parquet_cache,
             )
-            xs_net_usd = _f(
-                xs_st.get("net_dollar_exposure_usd"),
-                sum(_f(p.get("signed_notional_usd")) for p in xs_pos.values() if isinstance(p, dict)),
-            )
+            if xs_sid == "listing_short_paper":
+                pos_net_fallback = sum(
+                    _f(p.get("btc_size")) * (_f(p.get("last_btc_px")) or _f(p.get("btc_entry_px")))
+                    - _f(p.get("size")) * (_f(p.get("last_mark_px")) or _f(p.get("entry_px")))
+                    for p in xs_pos.values()
+                    if isinstance(p, dict)
+                )
+            else:
+                pos_net_fallback = sum(_f(p.get("signed_notional_usd")) for p in xs_pos.values() if isinstance(p, dict))
+            xs_net_usd = _f(xs_st.get("net_dollar_exposure_usd"), pos_net_fallback)
             xs_net_pct = (
                 _f(xs_st.get("net_delta_pct"))
                 if xs_st.get("net_delta_pct") is not None
@@ -3274,6 +3282,8 @@ def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:
         eff.discard("metamodel")
     if "mm_as_sleeve" in allocated or "mm_paper_queue" in allocated:
         eff.discard("mm_paper_queue")
+    if "listing_short_paper" in allocated:
+        eff.discard("listing_short_paper")
     return eff
 
 
@@ -3393,6 +3403,7 @@ def _compute_row_idle_cash_and_capital_eff(
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
+        "listing_short_paper": "hl_listing_short_paper",
     }
     folder = folder_map.get(rid)
     if not folder:
@@ -3507,6 +3518,7 @@ def _compute_row_pnl_bridge(
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
+        "listing_short_paper": "hl_listing_short_paper",
         "metamodel": "hl_metamodel",
     }
     gross_funding = 0.0
@@ -3561,7 +3573,19 @@ def _compute_row_pnl_bridge(
         cash_info = extract_sleeve_cash_and_sweep(st, eq=eq, locked=locked, tier0_apr=tier0_apr)
 
         gross_funding = _f(st.get("cum_funding_usd"))
-        if rid == "micro_alpha_paper":
+        if rid == "listing_short_paper":
+            summary = st.get("summary") if isinstance(st.get("summary"), dict) else {}
+            gross_funding = _f(st.get("funding_pnl_usd"), _f(summary.get("funding_pnl_usd")))
+            realized_price = _f(st.get("realized_pnl_usd"), _f(summary.get("realized_pnl_usd")))
+            if summary.get("unrealized_pnl_usd") is not None:
+                unrealized_price = _f(summary.get("unrealized_pnl_usd"))
+            elif sc > 0.0:
+                ls_costs = abs(_f(st.get("costs_usd"), _f(summary.get("costs_usd"))))
+                unrealized_price = (eq - sc) + ls_costs - realized_price - gross_funding
+            else:
+                unrealized_price = 0.0
+            gross_basis_mtm = realized_price + unrealized_price
+        elif rid == "micro_alpha_paper":
             settle_cap = _f(st.get("cum_settlement_capture_usd"))
             settle_price_pnl = _f(st.get("cum_settlement_price_pnl_usd"))
             hedge_pnl = _f(st.get("cum_hedge_pnl_usd"))
@@ -3602,6 +3626,9 @@ def _compute_row_pnl_bridge(
         )
 
         total_costs_abs = abs(_f(st.get("cum_costs_usd"), _f(st.get("cum_cost_usd")))) + abs(_f(st.get("cum_rebalance_cost_usd")))
+        if rid == "listing_short_paper" and total_costs_abs == 0.0:
+            summary = st.get("summary") if isinstance(st.get("summary"), dict) else {}
+            total_costs_abs = abs(_f(st.get("costs_usd"), _f(summary.get("costs_usd"))))
         if rid == "metamodel" and total_costs_abs == 0.0:
             ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if ticks_df is not None and not ticks_df.empty and "cost_pnl_usd" in ticks_df.columns:
@@ -3690,6 +3717,7 @@ def _compute_row_neutrality_audit(
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
+        "listing_short_paper": "hl_listing_short_paper",
         "metamodel": "hl_metamodel",
         "autopilot": "hl_autopilot",
     }
@@ -3817,6 +3845,14 @@ def _compute_row_neutrality_audit(
             cur_pct = abs(_f(rt.get("net_delta_pct"), _f(rt.get("net_directional_exposure_pct"), 0.0)))
         elif st.get("net_dollar_exposure_usd") is not None and eq > 0.0:
             cur_pct = abs(_f(st.get("net_dollar_exposure_usd"), 0.0) / eq * 100.0)
+        elif rid == "listing_short_paper" and isinstance(st.get("positions"), dict) and eq > 0.0:
+            ls_net_usd = sum(
+                _f(p.get("btc_size")) * (_f(p.get("last_btc_px")) or _f(p.get("btc_entry_px")))
+                - _f(p.get("size")) * (_f(p.get("last_mark_px")) or _f(p.get("entry_px")))
+                for p in st["positions"].values()
+                if isinstance(p, dict)
+            )
+            cur_pct = abs(ls_net_usd / eq * 100.0)
         else:
             cur_pct = 0.0
         peak_pct = cur_pct
@@ -4091,6 +4127,16 @@ def build_desk_analytics_payload(
             "category": "Market Neutral",
             "ticks": data_root / "hl_xs_funding_vr_paper" / "ticks.parquet",
             "state": data_root / "hl_xs_funding_vr_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "listing_short_paper",
+            "name": STRATEGY_NAMES["listing_short_paper"],
+            "category": "Event Driven",
+            "ticks": data_root / "hl_listing_short_paper" / "ticks.parquet",
+            "state": data_root / "hl_listing_short_paper" / "state.json",
             "net_col": None,
             "mgmt": 1.0,
             "perf": 20.0,
