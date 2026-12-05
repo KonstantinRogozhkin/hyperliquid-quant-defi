@@ -33,6 +33,7 @@ def _resolve_live_tier0_apr_pct(data_root: Path, fallback: float = 11.24) -> flo
 @app.command()
 def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_stat_arb_paper", help="Stat-Arb paper state directory"),
+    entry_z: float = typer.Option(2.0, help="Minimum |z| entry threshold"),
     max_entry_z: float = typer.Option(2.75, help="Upper |z| entry cap (0 disables) to skip runaway trends near stop_z"),
     exit_z: float = typer.Option(0.10, help="Take-profit |z| threshold"),
     stop_z: float = typer.Option(3.1, help="Stop-loss |z| threshold"),
@@ -45,6 +46,11 @@ def main(
     max_hurst: float = typer.Option(0.45, help="Max Hurst exponent for mean-reverting spread entry"),
     max_funding_drag_share: float = typer.Option(0.25, help="Max fraction of expected convergence PnL eaten by negative funding"),
     max_adverse_funding_apr_pct: float = typer.Option(10.0, help="Max annualized net adverse funding drag (% APR)"),
+    require_non_negative_funding: bool = typer.Option(
+        False,
+        "--require-non-negative-funding/--allow-negative-funding",
+        help="Reject Stat-Arb entries with negative expected net perp funding APR",
+    ),
     time_stop_half_life_mult: float = typer.Option(2.5, help="Exit if hours_held > mult * entry_half_life_hours"),
     one_way_cost_bps: float = typer.Option(1.5, help="One-way execution cost bps fallback (passive HyperCore ALO 1.5 bps)"),
     use_alo_maker: bool = typer.Option(True, help="Route Stat-Arb entry/exit legs through Post-Only ALO Maker quotes"),
@@ -115,6 +121,7 @@ def main(
         else _resolve_live_tier0_apr_pct(state_dir.parent, fallback=11.24)
     )
     cfg = sa.StatArbPaperConfig(
+        entry_z=entry_z,
         max_entry_z=max_entry_z,
         exit_z=exit_z,
         stop_z=stop_z,
@@ -127,6 +134,7 @@ def main(
         max_hurst=max_hurst,
         max_funding_drag_share=max_funding_drag_share,
         max_adverse_funding_apr_pct=max_adverse_funding_apr_pct,
+        require_non_negative_funding=require_non_negative_funding,
         time_stop_half_life_mult=time_stop_half_life_mult,
         one_way_cost_bps=one_way_cost_bps,
         use_alo_maker=use_alo_maker,

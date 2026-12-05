@@ -30,6 +30,7 @@ from hl_quant.hl_boros_fixed_funding import (
     BorosScannerSnapshot,
     DEFAULT_PERP_ROUND_TRIP_COST_BPS,
     compute_boros_ttm_lock_hurdle_apr,
+    is_boros_spread_market_meta,
 )
 from hl_quant.hl_payback import (
     accrue_idle_cash_reserve_yield,
@@ -96,9 +97,25 @@ class BorosPaperConfig:
     block_short_yu_below_hl_baseline: bool = True
     hl_baseline_floor_apr_pct: float = 10.5
     short_yu_bear_float_max_apr_pct: float = 5.0
+    use_market_margin_ratio: bool = False  # Prod CLI/scheduler enables True to price ROE/collateral from live Boros kIM/maxLeverage
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _effective_market_margin_ratio(mkt_or_pos: dict[str, Any] | None, cfg: BorosPaperConfig) -> float:
+    """Resolve effective Boros collateral margin ratio (floored at ``cfg.collateral_margin_ratio``)."""
+    base = max(0.01, min(1.0, float(cfg.collateral_margin_ratio)))
+    if not cfg.use_market_margin_ratio or not isinstance(mkt_or_pos, dict):
+        return base
+    est_mr = _opt_f(mkt_or_pos.get("est_margin_ratio"))
+    if est_mr is None or est_mr <= 0.0:
+        max_lev = _opt_f(mkt_or_pos.get("max_leverage"))
+        if max_lev is not None and max_lev > 0.0:
+            est_mr = 1.0 / max_lev
+    if est_mr is not None and est_mr > 0.0:
+        return round(min(1.0, max(base, est_mr)), 4)
+    return base
 
 
 def _effective_boros_cost_bps(days_to_maturity: float, cfg: BorosPaperConfig) -> tuple[float, float, float, float, float]:
@@ -416,10 +433,10 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def _is_spread_market_row(mkt: dict[str, Any]) -> bool:
-    return (
-        bool(mkt.get("is_spread_market", False))
-        or "GATE" in str(mkt.get("name") or "").upper()
-        or "GATE" in str(mkt.get("symbol") or "").upper()
+    return is_boros_spread_market_meta(
+        explicit_flag=mkt.get("is_spread_market"),
+        name=mkt.get("name"),
+        symbol=mkt.get("symbol"),
     )
 
 
@@ -546,7 +563,8 @@ def _evaluate_candidate_full(
     expected_net_spread_apr_frac = best_edge / 100.0
     min_payback_hours = (rt_cost_frac / expected_net_spread_apr_frac) * HOURS_PER_YEAR if expected_net_spread_apr_frac > 1e-9 else math.inf
     breakeven_days = min_payback_hours / 24.0
-    gross_locked_roe_apr_pct = best_edge / max(float(cfg.collateral_margin_ratio), 1e-6)
+    eff_mr = _effective_market_margin_ratio(mkt, cfg)
+    gross_locked_roe_apr_pct = best_edge / max(eff_mr, 1e-6)
     spread_abs = (
         abs(float(entry_fixed_apr) - ref_float)
         if cfg.use_term_ewma_exit_reference
@@ -612,6 +630,8 @@ def _evaluate_candidate_full(
             "breakeven_days": round(breakeven_days, 3),
             "hurdle_apr_pct": hurdle,
             "collateral_symbol": str(mkt.get("collateral_symbol") or "USDT0"),
+            "est_margin_ratio": round(eff_mr, 4),
+            "max_leverage": _opt_f(mkt.get("max_leverage")),
             "is_spread_market": is_spread_mkt,
             "floating_reference_source": ref_source,
         },
@@ -808,9 +828,10 @@ def run_boros_paper_tick(
             rem_days = max(0.0, prev_rem_days - (dt_hours / 24.0))
         else:
             pos["missing_ticks"] = 0
-            is_spread_pos = (
-                bool(mkt.get("is_spread_market", pos.get("is_spread_market", False)))
-                or "GATE" in str(mkt.get("name") or pos.get("name") or "").upper()
+            is_spread_pos = is_boros_spread_market_meta(
+                explicit_flag=(mkt.get("is_spread_market") if "is_spread_market" in mkt else pos.get("is_spread_market")),
+                name=mkt.get("name") or pos.get("name"),
+                symbol=mkt.get("symbol") or pos.get("symbol"),
             )
             resolved_flt = _resolve_live_floating_apr(mkt, is_spread_mkt=is_spread_pos)
             live_float = resolved_flt if resolved_flt is not None else entry_fixed
@@ -855,7 +876,7 @@ def run_boros_paper_tick(
         # Dynamic TTM margin recycling: as remaining maturity decays toward 0, Boros maintenance
         # margin shrinks proportionally, releasing idle collateral back into live Tier-0 sweep.
         if cfg.enable_ttm_margin_recycling and notional > 0.0:
-            base_collat = notional * max(0.01, float(cfg.collateral_margin_ratio))
+            base_collat = notional * _effective_market_margin_ratio(pos, cfg)
             entry_ttm_d = _f(pos.get("entry_days_to_maturity"), 0.0)
             if entry_ttm_d <= 0.0:
                 entry_ttm_d = max(rem_days + _f(pos.get("hours_held"), 0.0) / 24.0, cfg.min_days_to_maturity, 1.0)
@@ -960,7 +981,7 @@ def run_boros_paper_tick(
             reason: str | None = None
             notional_pos = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
             est_exit_cost_usd = 0.0 if rem_days <= 0.0 else notional_pos * pos_exit_cost_bps * 1e-4
-            collat_pos = max(1.0, _f(pos.get("collateral_posted_usd"), notional_pos * max(0.01, float(cfg.collateral_margin_ratio))))
+            collat_pos = max(1.0, _f(pos.get("collateral_posted_usd"), notional_pos * _effective_market_margin_ratio(pos, cfg)))
             eff_margin_ratio = max(0.01, collat_pos / max(notional_pos, 1.0))
             live_mark = _f(pos.get("last_mark_apr_pct"), entry_fixed)
             hours_held_pos = _f(pos.get("hours_held"), 0.0)
@@ -1077,10 +1098,11 @@ def run_boros_paper_tick(
                     persist_closed_trade_timeline,
                 )
 
-                b_trade_id = make_trade_id(
+                b_opened_ms = _int_safe(pos.get("opened_ms"), 0)
+                b_trade_id = str(pos.get("trade_id") or "").strip() or make_trade_id(
                     "boros_paper",
                     str(pos.get("symbol") or mid),
-                    _int_safe(pos.get("opened_ms"), 0) or None,
+                    b_opened_ms or None,
                     fallback_ts_ms=ts_ms,
                     qualifier=str(mid),
                 )
@@ -1183,12 +1205,13 @@ def run_boros_paper_tick(
         )
         collateral_used = sum(max(0.0, _f(p.get("collateral_posted_usd"))) for p in positions.values())
         free_collateral = max(0.0, cur_equity_pre_open - collateral_used)
-        req_collateral = cfg.slot_notional_usd * cfg.collateral_margin_ratio
         open_symbols = {str(p.get("symbol") or "").strip().upper() for p in positions.values() if p.get("symbol")}
 
         for cand in cands:
             if len(positions) >= cfg.max_slots:
                 break
+            cand_mr = _effective_market_margin_ratio(cand, cfg)
+            req_collateral = cfg.slot_notional_usd * cand_mr
             if free_collateral < req_collateral:
                 record_gate_rejection(
                     state,
@@ -1200,7 +1223,7 @@ def run_boros_paper_tick(
                     detail=f"free_collateral={free_collateral:.2f}<req={req_collateral:.2f}",
                     direction=str(cand.get("side") or ""),
                 )
-                break
+                continue
             mid = cand["market_id"]
             sym_u = str(cand.get("symbol") or "").strip().upper()
             if mid in positions or mid in closed_this_tick or (sym_u and (sym_u in open_symbols or sym_u in closed_symbols_this_tick)):
@@ -1217,8 +1240,18 @@ def run_boros_paper_tick(
                 cfg.slot_notional_usd,
             )
             tick_mtm_usd += init_mtm
+            from hl_quant.hl_telemetry_diagnostics import make_trade_id as _make_boros_trade_id
+
+            open_trade_id = _make_boros_trade_id(
+                "boros_paper",
+                str(cand.get("symbol") or mid),
+                ts_ms,
+                fallback_ts_ms=ts_ms,
+                qualifier=str(mid),
+            )
             positions[mid] = {
                 "market_id": mid,
+                "trade_id": open_trade_id,
                 "name": cand["name"],
                 "symbol": cand["symbol"],
                 "underlying": cand["underlying"],
@@ -1226,6 +1259,8 @@ def run_boros_paper_tick(
                 "notional_usd": cfg.slot_notional_usd,
                 "collateral_posted_usd": round(req_collateral, 4),
                 "margin_locked_usd": round(req_collateral, 4),
+                "est_margin_ratio": round(cand_mr, 4),
+                "max_leverage": cand.get("max_leverage"),
                 "collateral_symbol": cand["collateral_symbol"],
                 "entry_fixed_apr_pct": round(cand["entry_fixed_apr_pct"], 4),
                 "last_floating_apr_pct": round(cand["floating_apr_pct"], 4),
@@ -1258,7 +1293,7 @@ def run_boros_paper_tick(
                 "signal_source": "ewma_72h_floating" if cfg.use_term_ewma_exit_reference else "spot_1h_funding",
                 "spot_apr_at_entry": round(cand["floating_apr_pct"], 2),
                 "ewma_24h_apr_at_entry": round(cand.get("ewma_floating_apr_pct", cand["floating_apr_pct"]), 2),
-                "capital_lock_multiplier": round(float(cfg.collateral_margin_ratio), 4),
+                "capital_lock_multiplier": round(cand_mr, 4),
                 "locked_roe_at_entry_pct": round(cand["gross_locked_roe_apr_pct"], 2),
                 "benchmark_tier0_apr_at_entry": round(float(tier0_hurdle_apr_pct), 2),
                 "hours_to_maturity_at_entry": round(cand["hours_to_maturity"], 2),
@@ -1269,6 +1304,8 @@ def run_boros_paper_tick(
             trade_rows.append(
                 {
                     "ts_ms": ts_ms,
+                    "opened_ms": ts_ms,
+                    "trade_id": open_trade_id,
                     "action": "OPEN",
                     "market_id": mid,
                     "symbol": cand["symbol"],
@@ -1281,7 +1318,7 @@ def run_boros_paper_tick(
                     "min_payback_hours_at_entry": cand["min_payback_hours_at_entry"],
                     "gross_locked_roe_apr_pct": cand["gross_locked_roe_apr_pct"],
                     "locked_roe_at_entry_pct": round(cand["gross_locked_roe_apr_pct"], 2),
-                    "capital_lock_multiplier": round(float(cfg.collateral_margin_ratio), 4),
+                    "capital_lock_multiplier": round(cand_mr, 4),
                     "benchmark_tier0_apr_at_entry": round(float(tier0_hurdle_apr_pct), 2),
                     "signal_source": "ewma_72h_floating" if cfg.use_term_ewma_exit_reference else "spot_1h_funding",
                     "spot_apr_at_entry": round(cand["floating_apr_pct"], 2),
