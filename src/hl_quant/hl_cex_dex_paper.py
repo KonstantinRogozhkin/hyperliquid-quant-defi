@@ -42,7 +42,17 @@ from hl_quant.persistence_clock import advance_streak, streak_count, update_stre
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
 CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance")
-ALL_CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance", "gate", "bitget", "mexc", "kraken_futures")
+ALL_CEX_VENUES: tuple[str, ...] = (
+    "okx",
+    "bybit",
+    "binance",
+    "gate",
+    "bitget",
+    "mexc",
+    "kraken_futures",
+    "deribit_usdc",
+    "phemex",
+)
 VENUE_DISPLAY: dict[str, str] = {
     "hyperliquid": "Hyperliquid",
     "okx": "OKX",
@@ -52,6 +62,8 @@ VENUE_DISPLAY: dict[str, str] = {
     "bitget": "Bitget",
     "mexc": "MEXC",
     "kraken_futures": "Kraken Futures",
+    "deribit_usdc": "Deribit USDC",
+    "phemex": "Phemex",
 }
 
 
@@ -227,10 +239,22 @@ class CexDexPaperConfig:
     mexc_taker_fee_bps: float = 2.0
     kraken_futures_maker_fee_bps: float = 2.0
     kraken_futures_taker_fee_bps: float = 5.0
+    deribit_usdc_maker_fee_bps: float = 0.0
+    deribit_usdc_taker_fee_bps: float = 5.0
+    phemex_maker_fee_bps: float = 1.0
+    phemex_taker_fee_bps: float = 6.0
     max_mexc_venue_share: float = 0.15  # Counterparty cap: <= 15% equity on MEXC
     max_kraken_futures_venue_share: float = 0.15  # Counterparty cap: <= 15% equity on Kraken Futures
-    kraken_futures_entry_apr_pct: float = 30.0  # Calibrated hurdle for Kraken 1h funding dispersion
-    kraken_futures_min_persistence_ticks: int = 3  # 12h persistence on 4h spacing to filter 1h noise
+    max_deribit_usdc_venue_share: float = 0.25  # Counterparty cap: <= 25% equity on Deribit USDC
+    max_phemex_venue_share: float = 0.20  # Counterparty cap: <= 20% equity on Phemex
+    kraken_futures_entry_apr_pct: float = 22.0  # Calibrated hurdle for Kraken 1h funding dispersion
+    kraken_futures_min_persistence_ticks: int = 2  # Calibrated 2-tick persistence for 1h-aligned Kraken
+    kraken_futures_min_oi_usd: float = 1_000_000.0  # Calibrated Kraken OI floor (paired with 2.5% OI sizing cap)
+    max_leg_oi_share: float = 0.025  # Dynamic cap: leg_notional <= 2.5% of min(HL, CEX) OI when OI > 0
+    maker_alo_max_tob_spread_bps: float = 12.0  # Separate ALO ToB gate (decoupled from 4 bps taker cap)
+    maker_alo_min_depth_25bps_mult: float = 3.0  # Require >= 3x child clip within 25 bps of mid in ALO mode
+    maker_first_max_slices: int = 4  # Allow maker-first legging to accumulate up to 4 child slices
+    use_streak_decay_hysteresis: bool = False  # Optional decay-by-1 hysteresis instead of binary wipe-to-0
     cex_entry_blackout_min: float = 0.0  # Prod sets 15.0: block new CEXxDEX entry within [T-15m, T-0m] pre-settlement
     cex_soft_exit_blackout_min: float = 0.0  # Prod sets 25.0: defer non-protective soft exits within [T-0m, T+25m] post-settlement
 
@@ -282,6 +306,10 @@ class CexDexPaperConfig:
             return float(self.mexc_taker_fee_bps)
         if v_low == "kraken_futures":
             return float(self.kraken_futures_taker_fee_bps)
+        if v_low == "deribit_usdc":
+            return float(self.deribit_usdc_taker_fee_bps)
+        if v_low == "phemex":
+            return float(self.phemex_taker_fee_bps)
         return float(self.cex_taker_fee_bps)
 
     def cex_maker_fee_bps_for(self, venue: str) -> float:
@@ -290,6 +318,10 @@ class CexDexPaperConfig:
             return float(self.mexc_maker_fee_bps)
         if v_low == "kraken_futures":
             return float(self.kraken_futures_maker_fee_bps)
+        if v_low == "deribit_usdc":
+            return float(self.deribit_usdc_maker_fee_bps)
+        if v_low == "phemex":
+            return float(self.phemex_maker_fee_bps)
         return float(self.cex_maker_fee_bps)
 
     def one_way_cex_bps_for(self, venue: str) -> float:
@@ -302,6 +334,19 @@ class CexDexPaperConfig:
             return min(base, float(self.max_mexc_venue_share))
         if v_low == "kraken_futures":
             return min(base, float(self.max_kraken_futures_venue_share))
+        if v_low == "deribit_usdc":
+            return min(base, float(self.max_deribit_usdc_venue_share))
+        if v_low == "phemex":
+            return min(base, float(self.max_phemex_venue_share))
+        return base
+
+    def min_other_oi_usd_for(self, venue: str) -> float:
+        v_low = str(venue or "").strip().lower()
+        base = float(self.min_other_oi_usd)
+        if base <= 0.0:
+            return 0.0
+        if v_low == "kraken_futures" and self.kraken_futures_min_oi_usd > 0.0:
+            return min(base, float(self.kraken_futures_min_oi_usd))
         return base
 
     def entry_apr_pct_for(self, venue: str) -> float:
@@ -517,8 +562,9 @@ def estimate_carry_half_life_hours(
     default_half_life_hours: float = 72.0,
     min_samples: int = 6,
     explicit_half_life_hours: float | None = None,
+    entry_apr_pct: float | None = None,
 ) -> float:
-    """Estimate expected carry spread half-life in hours via AR(1) or cold-start EWMA prior."""
+    """Estimate expected carry spread half-life in hours via uncentered zero-origin AR(1) + shelf guard."""
     if explicit_half_life_hours is not None and math.isfinite(float(explicit_half_life_hours)) and float(explicit_half_life_hours) > 0.0:
         return float(explicit_half_life_hours)
     prior = max(1.0, float(default_half_life_hours))
@@ -552,17 +598,33 @@ def estimate_carry_half_life_hours(
     if var <= 1e-6 or (abs(mu) > 1e-6 and std <= 0.10 * abs(mu) and vals[-1] >= 0.85 * abs(mu)):
         return round(prior, 3)
 
-    num = sum((vals[i - 1] - mu) * (vals[i] - mu) for i in range(1, len(vals)))
-    den = sum((vals[i - 1] - mu) ** 2 for i in range(1, len(vals)))
-    if den <= 1e-9:
-        return round(prior, 3)
-    phi = num / den
-    if phi >= 0.995:
-        return round(min(240.0, max(prior, dt_h * len(vals))), 3)
-    if phi <= 0.0:
+    # Zero-origin (uncentered) AR(1) decay estimator: clips adverse-sign samples to 0 so persistent
+    # high-mean regimes (e.g. +155%..+210% noisy around +185%) measure true decay toward 0 rather than
+    # mean-reversion noise around mu, while genuine decay or sign flips still yield short half-lives.
+    y_pos = [max(0.0, v) for v in vals]
+    if y_pos[-1] <= 1e-9:
         return round(max(0.5, dt_h), 3)
-    hl_h = -dt_h * math.log(2.0) / math.log(phi)
-    return round(max(0.5, min(240.0, hl_h)), 3)
+    num = sum(y_pos[i - 1] * y_pos[i] for i in range(1, len(y_pos)))
+    den = sum(y_pos[i - 1] ** 2 for i in range(1, len(y_pos)))
+    if den <= 1e-9:
+        emp_hl = max(0.5, dt_h)
+    else:
+        phi = num / den
+        if phi >= 0.995:
+            emp_hl = min(240.0, max(prior, dt_h * len(vals)))
+        elif phi <= 0.0:
+            emp_hl = max(0.5, dt_h)
+        else:
+            emp_hl = max(0.5, min(240.0, -dt_h * math.log(2.0) / math.log(phi)))
+
+    # High-mean structural shelf persistence override
+    span_h = max(dt_h * len(vals), (clean[-1][0] - clean[0][0]) / 3_600_000.0)
+    eff_entry = float(entry_apr_pct) if (entry_apr_pct is not None and float(entry_apr_pct) > 0.0) else 0.0
+    if eff_entry > 0.0 and len(vals) >= 12:
+        frac_above = sum(1 for v in vals if v >= eff_entry) / float(len(vals))
+        if mu >= 1.5 * eff_entry and frac_above >= 0.75 and vals[-1] >= eff_entry:
+            emp_hl = max(emp_hl, min(240.0, max(24.0, span_h)))
+    return round(max(0.5, min(240.0, emp_hl)), 3)
 
 
 def _compute_30d_leverage_stats(ticks_path: Path, cur_lev: float, now_ms: int) -> tuple[float, float]:
@@ -823,6 +885,56 @@ def _fetch_cex_settled_funding_events(
             return out_k if out_k else None
         except Exception:
             return None
+    if v_low == "deribit_usdc":
+        try:
+            resp = client.get(
+                f"{cex.DERIBIT_API}/get_funding_rate_history",
+                params={
+                    "instrument_name": raw_symbol,
+                    "start_timestamp": int(start_ms),
+                    "end_timestamp": int(end_ms),
+                },
+            )
+            if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                return None
+            rows_d = resp.json().get("result")
+            if not isinstance(rows_d, list):
+                return None
+            out_d: list[tuple[int, float]] = []
+            for item in rows_d:
+                if not isinstance(item, dict):
+                    continue
+                t_ms_v = _int_safe(item.get("timestamp"), -1)
+                r_val = _opt_f(item.get("interest_1h"))
+                if r_val is not None and start_ms <= t_ms_v <= end_ms:
+                    out_d.append((t_ms_v, r_val))
+            out_d.sort(key=lambda kv: kv[0])
+            return out_d if out_d else None
+        except Exception:
+            return None
+    if v_low == "phemex":
+        try:
+            resp = client.get(
+                f"{cex.PHEMEX_API}/api-data/public/data/funding-rate-history",
+                params={"symbol": raw_symbol, "limit": 100},
+            )
+            if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                return None
+            rows_p = (resp.json().get("data") or {}).get("rows")
+            if not isinstance(rows_p, list):
+                return None
+            out_p: list[tuple[int, float]] = []
+            for item in rows_p:
+                if not isinstance(item, dict):
+                    continue
+                t_ms_v = _int_safe(item.get("fundingTime"), -1)
+                r_val = _opt_f(item.get("fundingRate"))
+                if r_val is not None and start_ms <= t_ms_v <= end_ms:
+                    out_p.append((t_ms_v, r_val))
+            out_p.sort(key=lambda kv: kv[0])
+            return out_p if out_p else None
+        except Exception:
+            return None
     base_urls = {
         "binance": cex.BINANCE_FAPI,
         "bybit": cex.BYBIT_API,
@@ -981,6 +1093,16 @@ def run_cex_dex_paper_tick(
                 for c, p in (state.get("positions") or {}).items()
                 if isinstance(p, dict) and str(p.get("cex_venue") or "") == "kraken_futures"
             ]
+            held_deribit_coins = [
+                c
+                for c, p in (state.get("positions") or {}).items()
+                if isinstance(p, dict) and str(p.get("cex_venue") or "") == "deribit_usdc"
+            ]
+            held_phemex_coins = [
+                c
+                for c, p in (state.get("positions") or {}).items()
+                if isinstance(p, dict) and str(p.get("cex_venue") or "") == "phemex"
+            ]
             hl_prio_oi_coins = [
                 c
                 for c, hq in sorted(
@@ -996,14 +1118,29 @@ def run_cex_dex_paper_tick(
                 except TypeError:
                     return cex.fetch_binance_live_quotes(c)
 
+            def _fetch_mexc_quotes(c: httpx.Client) -> dict[str, cds.DexMarketQuote]:
+                try:
+                    return cex.fetch_mexc_live_quotes(
+                        c,
+                        coins=hl_map.keys(),
+                        held_coins=held_mexc_coins,
+                        hl_coins=hl_map.keys(),
+                        cache_path=state_dir.parent / "mexc_funding_cycle_cache.json",
+                        require_verified_interval=True,
+                    )
+                except TypeError:
+                    return cex.fetch_mexc_live_quotes(c, coins=hl_map.keys(), held_coins=held_mexc_coins)
+
             venue_fetchers: dict[str, Any] = {
                 "binance": _fetch_binance_quotes,
                 "bybit": cex.fetch_bybit_live_quotes,
                 "okx": lambda c: cex.fetch_okx_live_quotes(c, coins=hl_map.keys(), held_coins=held_okx_coins),
                 "gate": lambda c: cex.fetch_gate_live_quotes(c, coins=hl_map.keys(), held_coins=held_gate_coins),
                 "bitget": lambda c: cex.fetch_bitget_live_quotes(c, coins=hl_map.keys(), held_coins=held_bitget_coins),
-                "mexc": lambda c: cex.fetch_mexc_live_quotes(c, coins=hl_map.keys(), held_coins=held_mexc_coins),
+                "mexc": _fetch_mexc_quotes,
                 "kraken_futures": lambda c: cex.fetch_kraken_futures_live_quotes(c, coins=hl_map.keys(), held_coins=held_kraken_coins),
+                "deribit_usdc": lambda c: cex.fetch_deribit_usdc_live_quotes(c, coins=hl_map.keys(), held_coins=held_deribit_coins),
+                "phemex": lambda c: cex.fetch_phemex_live_quotes(c, coins=hl_map.keys(), held_coins=held_phemex_coins),
             }
             cex_maps: dict[str, dict[str, cds.DexMarketQuote]] = {}
             for v in fetch_venues:
@@ -1056,6 +1193,12 @@ def run_cex_dex_paper_tick(
                     and math.isfinite(hl_q.funding_apr_pct)
                     and math.isfinite(cq.funding_apr_pct)
                 ):
+                    continue
+                # Global cross-venue mark-price parity guard (kills 120x ticker collisions like Bybit PURRUSDT)
+                if not cds.is_mark_price_parity_ok(hl_q.mark_px, cq.mark_px):
+                    continue
+                # Reject unverified funding interval symbols (e.g. MEXC unverified collectCycle)
+                if getattr(cq, "interval_verified", True) is False:
                     continue
                 # Long CEX, Short HL when HL funding > CEX funding; else Short CEX, Long HL
                 diff_apr = hl_q.funding_apr_pct - cq.funding_apr_pct
@@ -1877,6 +2020,7 @@ def run_cex_dex_paper_tick(
                 qual_keys,
                 now_ms=ts_ms,
                 min_spacing_hours=cfg.min_streak_spacing_hours,
+                decay_step=1 if cfg.use_streak_decay_hysteresis else None,
             )
 
             cur_eq_pre = round(
@@ -1890,16 +2034,14 @@ def run_cex_dex_paper_tick(
                 if pv:
                     per_cex_locked[pv] = per_cex_locked.get(pv, 0.0) + _f(p.get("cex_margin_usd"))
             stability_cache: dict[str, tuple[float, float] | None] = {}
-            cex_open_window_ok = (not cfg.enforce_cex_settlement_clock) or (hrs_to_cex_settle <= 3.75)
             has_paid_back_slot = (not defer_soft_cex_exit) and any(
                 bool(p.get("payback_achieved")) and not p.get("split_margin_leg_liquidated")
                 for p in positions.values()
             )
 
-            # Evaluate candidates even outside the pre-settlement 3.75h window when Lever 5
-            # calendar-normalized post-settlement squeeze entries are enabled (which are mathematically
-            # disjoint from hrs_to_cex_settle <= 3.75 on 8h CEX contracts).
-            allow_loop = (not exit_only) and (cex_open_window_ok or cfg.allow_calendar_normalized_squeeze)
+            # Evaluate every candidate inside the loop so 1h/continuous venues (Kraken, Deribit USDC)
+            # and post-settlement calendar squeezes are never starved by the 8h CEX settlement clock.
+            allow_loop = not exit_only
             for r in (candidates if allow_loop else []):
                 if len(positions) >= cfg.max_slots and not has_paid_back_slot:
                     break
@@ -1907,9 +2049,10 @@ def run_cex_dex_paper_tick(
                 v = r["cex_venue"]
                 if coin in positions or coin in closed_this_tick:
                     continue
-                if cfg.min_other_oi_usd > 0.0:
+                venue_min_oi = cfg.min_other_oi_usd_for(v)
+                if venue_min_oi > 0.0:
                     oth_oi = _f(r.get("other_oi_usd"))
-                    if oth_oi > 0.0 and oth_oi < cfg.min_other_oi_usd:
+                    if oth_oi > 0.0 and oth_oi < venue_min_oi:
                         continue
                 cand_short_hl = bool(r["short_hl"])
                 cand_dir = "short_hl" if cand_short_hl else "long_hl"
@@ -1943,7 +2086,14 @@ def run_cex_dex_paper_tick(
                     next_funding_ms=next_cex_ms_cand,
                     interval_hours=cex_interval_h_cand,
                 )
-                cand_cex_open_window_ok = (not cfg.enforce_cex_settlement_clock) or (hrs_to_cex_cand <= 3.75)
+                cand_is_hourly_or_continuous = bool(
+                    cex_interval_h_cand <= 1.05 or v in ("kraken_futures", "deribit_usdc")
+                )
+                cand_cex_open_window_ok = (
+                    (not cfg.enforce_cex_settlement_clock)
+                    or cand_is_hourly_or_continuous
+                    or (hrs_to_cex_cand <= 3.75)
+                )
                 if cfg.require_funding_interval_match_on_squeeze:
                     hl_apr_v = _f(r.get("hl_apr_pct"), _f(r.get("hl_funding_apr_pct")))
                     cex_apr_v = _f(r.get("cex_apr_pct"), _f(r.get("cex_funding_apr_pct")))
@@ -2021,7 +2171,7 @@ def run_cex_dex_paper_tick(
                     continue
                 eff_ewma_floor = venue_entry_apr * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
                 venue_min_persist = cfg.min_persistence_ticks_for(v)
-                req_streak = 1 if (fast_track_ok and v != "kraken_futures") else venue_min_persist
+                req_streak = 1 if fast_track_ok else venue_min_persist
                 ewma_failed = bool(cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok)
                 persist_failed = streak_count(spread_streaks.get(s_key)) < req_streak
                 basis_prem_failed = False
@@ -2035,7 +2185,11 @@ def run_cex_dex_paper_tick(
                 defer_en = False
                 defer_en_rsn = ""
                 mins_to_cex_cand = hrs_to_cex_cand * 60.0
-                if cfg.cex_entry_blackout_min > 0.0 and 0.0 < mins_to_cex_cand <= float(cfg.cex_entry_blackout_min):
+                if (
+                    (not cand_is_hourly_or_continuous)
+                    and cfg.cex_entry_blackout_min > 0.0
+                    and 0.0 < mins_to_cex_cand <= float(cfg.cex_entry_blackout_min)
+                ):
                     defer_en = True
                     defer_en_rsn = f"cex_pre_settle_blackout({mins_to_cex_cand:.1f}m<={cfg.cex_entry_blackout_min:.0f}m)"
                 elif cfg.enable_settlement_timing_overlay and hl_cand_q is not None:
@@ -2135,6 +2289,31 @@ def run_cex_dex_paper_tick(
                     )
                 if calendar_squeeze_used and cfg.squeeze_mismatch_clip_usd > 0.0:
                     max_entry_clip_usd = min(max_entry_clip_usd, float(cfg.squeeze_mismatch_clip_usd))
+                # Enforce per-leg OI sizing cap across ALL execution paths (normal L2, concave, adaptive, maker-first, dual-maker, dynamic).
+                if cfg.max_leg_oi_share > 0.0:
+                    oi_caps = [
+                        x * float(cfg.max_leg_oi_share)
+                        for x in (hl_oi_usd, oth_oi_usd)
+                        if math.isfinite(x) and x > 0.0
+                    ]
+                    if oi_caps:
+                        oi_cap_usd = round(min(oi_caps), 2)
+                        min_oi_clip = min(cfg.min_adaptive_clip_usd, max_entry_clip_usd)
+                        if oi_cap_usd < min_oi_clip or oi_cap_usd <= 0.0:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=coin,
+                                venue=v,
+                                apr_pct=apr_cand,
+                                reason="l2_gate",
+                                detail=f"oi_cap=${oi_cap_usd:.0f}<min=${min_oi_clip:.0f}",
+                                direction=cand_dir,
+                                short_hl=cand_short_hl,
+                                failed_gates=["l2_gate"],
+                            )
+                            continue
+                        max_entry_clip_usd = min(max_entry_clip_usd, oi_cap_usd)
                 eff_clip_usd = max_entry_clip_usd
                 concave_slice_count = 1
                 concave_child_clip_usd = (
@@ -2303,8 +2482,11 @@ def run_cex_dex_paper_tick(
                                 if cex_exec is not None and cex_filled >= mf_clip * 0.98:
                                     cex_slip = max(0.0, (cex_exec - cex_mid) / cex_mid * 1e4)
                                     if cex_slip + max(0.0, float(cfg.maker_subslot_lvr_bps)) <= cfg.max_l2_slip_bps:
-                                        eff_clip_usd = mf_clip
-                                        concave_slice_count = 1
+                                        # Scale maker-first child clips up to maker_first_max_slices (bounded by OI-capped max_entry_clip_usd)
+                                        cap_total_mf = max_entry_clip_usd
+                                        n_mf = max(1, min(int(cfg.maker_first_max_slices), int(math.floor(cap_total_mf / max(mf_clip, 1.0)))))
+                                        eff_clip_usd = round(min(cap_total_mf, mf_clip * n_mf), 2)
+                                        concave_slice_count = n_mf
                                         concave_child_clip_usd = mf_clip
                                         exec_basis = round((hl_passive - cex_exec) / cex_exec * 1e4, 4)
                                         l2_slip = round(cex_slip, 4)
@@ -2316,8 +2498,10 @@ def run_cex_dex_paper_tick(
                                 if cex_exec is not None and cex_filled >= mf_clip * 0.98:
                                     cex_slip = max(0.0, (cex_mid - cex_exec) / cex_mid * 1e4)
                                     if cex_slip + max(0.0, float(cfg.maker_subslot_lvr_bps)) <= cfg.max_l2_slip_bps:
-                                        eff_clip_usd = mf_clip
-                                        concave_slice_count = 1
+                                        cap_total_mf = max_entry_clip_usd
+                                        n_mf = max(1, min(int(cfg.maker_first_max_slices), int(math.floor(cap_total_mf / max(mf_clip, 1.0)))))
+                                        eff_clip_usd = round(min(cap_total_mf, mf_clip * n_mf), 2)
+                                        concave_slice_count = n_mf
                                         concave_child_clip_usd = mf_clip
                                         exec_basis = round((cex_exec - hl_passive) / hl_passive * 1e4, 4)
                                         l2_slip = round(cex_slip, 4)
@@ -2325,7 +2509,69 @@ def run_cex_dex_paper_tick(
                                         maker_first_leg = "hyperliquid"
                                         break
 
+                # Initialize effective slippage cap BEFORE the Dual-Maker ALO gate so passing it retains the relaxed cap.
                 eff_l2_slip_cap = cfg.max_l2_slip_bps
+
+                # Separate Dual-Maker ALO L2 gate (decoupled from 4 bps taker sweep cap):
+                # When both legs execute passively via ALO, verify ToB spread <= 12 bps and 25 bps depth >= 3x child clip.
+                if (
+                    cfg.hl_alo_active
+                    and cfg.cex_alo_active
+                    and hb
+                    and ha
+                    and cb
+                    and ca
+                    and (
+                        l2_slip is None
+                        or exec_basis is None
+                        or (not full_ok)
+                        or (not math.isfinite(l2_slip))
+                        or (not math.isfinite(exec_basis))
+                        or l2_slip > cfg.max_l2_slip_bps
+                    )
+                ):
+                    def _alo_book_metrics(bids_l: Any, asks_l: Any) -> tuple[float, float, float, float] | None:
+                        if not bids_l or not asks_l:
+                            return None
+                        bp0, ap0 = _opt_f(bids_l[0][0]), _opt_f(asks_l[0][0])
+                        if bp0 is None or ap0 is None or bp0 <= 0.0 or ap0 <= 0.0 or bp0 > ap0:
+                            return None
+                        mid0 = 0.5 * (bp0 + ap0)
+                        tob0 = (ap0 - bp0) / mid0 * 1e4
+                        d25_b = sum(
+                            float(lv[0]) * float(lv[1])
+                            for lv in bids_l
+                            if len(lv) >= 2 and float(lv[0]) >= mid0 * (1.0 - 0.0025) and float(lv[1]) > 0.0
+                        )
+                        d25_a = sum(
+                            float(lv[0]) * float(lv[1])
+                            for lv in asks_l
+                            if len(lv) >= 2 and float(lv[0]) <= mid0 * (1.0 + 0.0025) and float(lv[1]) > 0.0
+                        )
+                        return bp0, ap0, tob0, min(d25_b, d25_a)
+
+                    hm_alo = _alo_book_metrics(hb, ha)
+                    cm_alo = _alo_book_metrics(cb, ca)
+                    child_ref_alo = concave_child_clip_usd if concave_child_clip_usd > 0.0 else min(eff_clip_usd, 2_000.0)
+                    if (
+                        hm_alo is not None
+                        and cm_alo is not None
+                        and hm_alo[2] <= float(cfg.maker_alo_max_tob_spread_bps)
+                        and cm_alo[2] <= float(cfg.maker_alo_max_tob_spread_bps)
+                        and min(hm_alo[3], cm_alo[3]) >= float(cfg.maker_alo_min_depth_25bps_mult) * child_ref_alo
+                    ):
+                        hl_px_alo = hm_alo[1] if bool(r["short_hl"]) else hm_alo[0]
+                        cex_px_alo = cm_alo[0] if bool(r["short_hl"]) else cm_alo[1]
+                        exec_basis = round(
+                            ((hl_px_alo - cex_px_alo) / cex_px_alo * 1e4)
+                            if bool(r["short_hl"])
+                            else ((cex_px_alo - hl_px_alo) / hl_px_alo * 1e4),
+                            4,
+                        )
+                        l2_slip = round(0.25 * (hm_alo[2] + cm_alo[2]), 4)
+                        full_ok = True
+                        eff_l2_slip_cap = max(cfg.max_l2_slip_bps, l2_slip)
+
                 if (
                     cfg.enable_dynamic_slip_payback_gate
                     and (
@@ -2334,7 +2580,7 @@ def run_cex_dex_paper_tick(
                         or (not full_ok)
                         or (not math.isfinite(l2_slip))
                         or (not math.isfinite(exec_basis))
-                        or l2_slip > cfg.max_l2_slip_bps
+                        or l2_slip > eff_l2_slip_cap
                     )
                 ):
                     disc_dyn = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
@@ -2728,6 +2974,7 @@ def run_cex_dex_paper_tick(
                     ewma_apr=ewma_apr,
                     default_half_life_hours=cfg.default_expected_half_life_hours,
                     explicit_half_life_hours=r.get("expected_half_life_hours"),
+                    entry_apr_pct=venue_entry_apr,
                 )
                 hl_to_be_ratio = expected_hl_h / max(est_payback_h, 1e-6)
                 if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio and not fast_track_ok:

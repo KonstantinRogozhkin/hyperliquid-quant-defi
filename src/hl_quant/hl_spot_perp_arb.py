@@ -869,6 +869,22 @@ def compute_funding_half_life_hours(
         vals = [max(0.0, sgn * v) for v in vals]
         if vals[-1] <= 0.0:
             return 1.0
+
+    # Structural-shelf & upside-spike protection (Bug 3B):
+    # A transient upside funding spike (e.g. +106% -> +10.95% HL baseline) must not dominate
+    # sum(y^2) 100x and collapse half-life to 1.9h when >= 85% of the lookback stays on a positive shelf.
+    shelf_floor_hl: float | None = None
+    if directional_sign is not None and vals[-1] > 0.0:
+        sorted_v = sorted(vals)
+        med_v = sorted_v[len(sorted_v) // 2]
+        frac_above_cur = sum(1 for v in vals if v >= 0.80 * vals[-1]) / float(len(vals))
+        span_h = float(len(vals)) * dt_step
+        if med_v > 0.0 and vals[-1] >= 0.85 * med_v and frac_above_cur >= 0.85:
+            spike_cap = max(2.0 * med_v, 1.5 * vals[-1])
+            vals = [min(v, spike_cap) for v in vals]
+            if span_h >= 24.0:
+                shelf_floor_hl = min(float(max_half_life_hours), max(168.0, span_h))
+
     y = vals[:-1]
     y_next = vals[1:]
     denom = sum(v * v for v in y)
@@ -877,7 +893,7 @@ def compute_funding_half_life_hours(
             return None
         if all(abs(v - vals[-1]) <= 1e-12 for v in vals):
             return float(max_half_life_hours)
-        return 1.0
+        return round(shelf_floor_hl, 2) if shelf_floor_hl is not None else 1.0
     phi = sum(y[i] * y_next[i] for i in range(len(y))) / denom
     if not math.isfinite(phi):
         return None
@@ -885,10 +901,12 @@ def compute_funding_half_life_hours(
         mean_abs = abs(sum(vals) / len(vals))
         return float(max_half_life_hours) if mean_abs > 1e-9 else 1.0
     if phi <= 1e-6:
-        return 1.0
+        return round(shelf_floor_hl, 2) if shelf_floor_hl is not None else 1.0
     hl = (-math.log(2.0) / math.log(phi)) * dt_step
     if not math.isfinite(hl):
         return None
+    if shelf_floor_hl is not None:
+        hl = max(hl, shelf_floor_hl)
     return round(max(1.0, min(float(max_half_life_hours), hl)), 2)
 
 
@@ -1381,16 +1399,34 @@ def scan_spot_perp_opportunities(
             if dir_fund_apr < cfg.entry_apr_pct and not basis_fast_track_ok:
                 reasons.append(f"apr<{cfg.entry_apr_pct:.1f}%")
             if fetch_l2:
+                alo_maker_gate_active = bool(
+                    cfg.use_maker_fees
+                    and cfg.use_alo_maker_execution
+                    and alo_safe is True
+                    and alo_cost_bps is not None
+                    and math.isfinite(alo_cost_bps)
+                )
                 if cfg.use_alo_maker_execution and alo_halt_reason in {"invalid_book", "crossed_book"}:
                     reasons.append(alo_halt_reason)
-                elif entry_slip is None or (not math.isfinite(entry_slip)) or not full_ok:
-                    reasons.append("thin_l2_book")
-                elif entry_slip > cfg.max_l2_slip_bps:
-                    reasons.append(f"l2_slip>{cfg.max_l2_slip_bps:.1f}bps")
-                if cfg.max_spot_leg_rt_slip_bps > 0.0 and (
-                    spot_rt_slip_bps is None or spot_rt_slip_bps > cfg.max_spot_leg_rt_slip_bps
-                ):
-                    reasons.append(f"spot_l2_rt_slip>{cfg.max_spot_leg_rt_slip_bps:.1f}bps")
+                elif alo_maker_gate_active:
+                    # In passive ALO mode, gate on ALO effective cost + depth sanity rather than full-clip taker sweep cap.
+                    max_alo_one_way_bps = max(8.0, 2.0 * float(cfg.max_l2_slip_bps))
+                    max_alo_book_sanity_bps = max(20.0, 4.0 * float(cfg.max_l2_slip_bps))
+                    if float(alo_cost_bps) > max_alo_one_way_bps:  # type: ignore[arg-type]
+                        reasons.append(f"alo_cost>{max_alo_one_way_bps:.1f}bps")
+                    elif entry_slip is None or (not math.isfinite(entry_slip)) or (not full_ok):
+                        reasons.append("thin_l2_book")
+                    elif entry_slip > max_alo_book_sanity_bps:
+                        reasons.append(f"l2_slip>{max_alo_book_sanity_bps:.1f}bps")
+                else:
+                    if entry_slip is None or (not math.isfinite(entry_slip)) or not full_ok:
+                        reasons.append("thin_l2_book")
+                    elif entry_slip > cfg.max_l2_slip_bps:
+                        reasons.append(f"l2_slip>{cfg.max_l2_slip_bps:.1f}bps")
+                    if cfg.max_spot_leg_rt_slip_bps > 0.0 and (
+                        spot_rt_slip_bps is None or spot_rt_slip_bps > cfg.max_spot_leg_rt_slip_bps
+                    ):
+                        reasons.append(f"spot_l2_rt_slip>{cfg.max_spot_leg_rt_slip_bps:.1f}bps")
                 if eff_exec_basis is not None and (not math.isfinite(eff_exec_basis) or eff_exec_basis < cfg.min_exec_basis_bps):
                     reasons.append(f"neg_basis<{cfg.min_exec_basis_bps:.0f}bps")
                 if (
@@ -1399,7 +1435,12 @@ def scan_spot_perp_opportunities(
                     and abs(book_mid_basis - dir_mark_basis_bps) > cfg.max_book_mark_divergence_bps
                 ):
                     reasons.append(f"book_mark_div>{cfg.max_book_mark_divergence_bps:.0f}bps")
-            if not basis_fast_track_ok and (raw_payback_h is None or raw_payback_h > cfg.max_payback_hours):
+            eff_pb_check = (
+                raw_alo_payback_h
+                if (cfg.use_maker_fees and cfg.use_alo_maker_execution and raw_alo_payback_h is not None)
+                else raw_payback_h
+            )
+            if not basis_fast_track_ok and (eff_pb_check is None or eff_pb_check > cfg.max_payback_hours):
                 reasons.append(f"payback>{cfg.max_payback_hours:.0f}h")
             if cfg.enforce_half_life_gate and not basis_fast_track_ok:
                 if raw_expected_hl is None:
@@ -3477,7 +3518,28 @@ def run_spot_perp_paper_tick(
                 if opp.base_symbol.strip().upper() in sp_blacklist:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="other", detail="blacklisted_coin", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                     continue
-                if streak_count(clean_streaks.get(opp.base_symbol)) < cfg.min_clean_streak:
+                ewma_ent_rec_ft = ewma_entry_map.get(opp.base_symbol)
+                ewma_ent_raw_ft = (
+                    float(ewma_ent_rec_ft["val"])
+                    if isinstance(ewma_ent_rec_ft, dict) and ewma_ent_rec_ft.get("val") is not None
+                    else opp.funding_apr_pct
+                )
+                ewma_ent_samples_ft = int(ewma_ent_rec_ft.get("samples", 1)) if isinstance(ewma_ent_rec_ft, dict) else 1
+                ewma_ent_dir_ft = (
+                    -ewma_ent_raw_ft - opp.borrow_apr_pct
+                    if opp.direction == "reverse"
+                    else ewma_ent_raw_ft
+                )
+                dir_mark_ft = -opp.mark_basis_bps if opp.direction == "reverse" else opp.mark_basis_bps
+                live_dir_ft = (-opp.funding_apr_pct - opp.borrow_apr_pct) if opp.direction == "reverse" else opp.funding_apr_pct
+                high_funding_fast_track = (
+                    not opp.is_proxy_hedge
+                    and live_dir_ft >= 25.0
+                    and ewma_ent_dir_ft >= 20.0
+                    and dir_mark_ft >= 0.0
+                )
+                req_sp_streak = 1 if high_funding_fast_track else cfg.min_clean_streak
+                if streak_count(clean_streaks.get(opp.base_symbol)) < req_sp_streak:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="persistence", detail=f"streak={streak_count(clean_streaks.get(opp.base_symbol))}", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                     continue
 
@@ -3640,7 +3702,12 @@ def run_spot_perp_paper_tick(
                 )
                 if opp.is_proxy_hedge:
                     ewma24_dir_open = ewma24_dir_open - cfg.proxy_apr_discount_pct
-                hurdle_nominal_apr_open = ewma24_dir_open if cfg.use_24h_ewma_roe_hurdle else eff_opp_apr
+                eff_ewma_hurdle_apr = (
+                    max(ewma24_dir_open, 0.5 * ewma_ent_dir_ft + 0.5 * ewma24_dir_open)
+                    if (high_funding_fast_track and ewma_ent_samples_ft >= 2)
+                    else ewma24_dir_open
+                )
+                hurdle_nominal_apr_open = eff_ewma_hurdle_apr if cfg.use_24h_ewma_roe_hurdle else eff_opp_apr
                 expected_roe = hurdle_nominal_apr_open * eff_cap_eff_open + col_bonus_apr
 
                 # F14 + Audit 0ded5a8: Exact Locked Capital ROE Entry Hurdle (24h EWMA when enabled)

@@ -275,7 +275,13 @@ def build_job_specs() -> list[JobSpec]:
             "--entry-apr-pct",
             os.environ.get("HL_CROSS_DEX_ENTRY_APR_PCT", "22.0"),
             "--min-other-oi-usd",
-            os.environ.get("HL_CROSS_DEX_MIN_OTHER_OI_USD", "1000000"),
+            os.environ.get("HL_CROSS_DEX_MIN_OTHER_OI_USD", "200000"),
+            "--max-leg-oi-share",
+            os.environ.get("HL_CROSS_DEX_MAX_LEG_OI_SHARE", "0.025"),
+            "--margin-buffer-share",
+            os.environ.get("HL_CROSS_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
+            "--min-streak-spacing-hours",
+            os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "1.0"),
             "--max-book-mark-divergence-bps",
             os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
             "--adaptive-book-mark-div",
@@ -288,7 +294,7 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--enable-paradex")
         else:
             cmd.append("--no-enable-paradex")
-        if _env_flag("HL_CROSS_DEX_ENABLE_DYDX", True):
+        if _env_flag("HL_CROSS_DEX_ENABLE_DYDX", False):
             cmd.append("--enable-dydx")
         else:
             cmd.append("--no-enable-dydx")
@@ -296,6 +302,14 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--enable-aster")
         else:
             cmd.append("--no-enable-aster")
+        if _env_flag("HL_CROSS_DEX_ENABLE_VARIATIONAL", True):
+            cmd.append("--enable-variational")
+        else:
+            cmd.append("--no-enable-variational")
+        if _env_flag("HL_CROSS_DEX_ENABLE_GRVT", True):
+            cmd.append("--enable-grvt")
+        else:
+            cmd.append("--no-enable-grvt")
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -307,21 +321,34 @@ def build_job_specs() -> list[JobSpec]:
             "--state-dir",
             str(data_dir / "paper/hl_cex_dex_paper"),
             "--child-clip-usd",
-            os.environ.get("HL_CEX_DEX_CHILD_CLIP_USD", "2000"),
+            os.environ.get("HL_CEX_DEX_CHILD_CLIP_USD", "2500"),
             "--margin-buffer-share",
             os.environ.get("HL_CEX_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
             "--allow-calendar-normalized-squeeze",
             "--entry-mode",
             os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
             "--enabled-cex-venues",
-            os.environ.get("HL_CEX_DEX_VENUES", "okx,bybit,binance,gate,bitget,mexc,kraken_futures"),
+            os.environ.get(
+                "HL_CEX_DEX_VENUES",
+                "okx,bybit,binance,gate,bitget,mexc,kraken_futures,deribit_usdc,phemex",
+            ),
             "--cex-entry-blackout-min",
             os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
             "--cex-soft-exit-blackout-min",
             os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
+            "--kraken-entry-apr-pct",
+            os.environ.get("HL_CEX_DEX_KRAKEN_ENTRY_APR_PCT", "22.0"),
+            "--kraken-min-persistence-ticks",
+            os.environ.get("HL_CEX_DEX_KRAKEN_MIN_PERSISTENCE_TICKS", "2"),
+            "--kraken-min-oi-usd",
+            os.environ.get("HL_CEX_DEX_KRAKEN_MIN_OI_USD", "1000000"),
             "--min-streak-spacing-hours",
-            os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "4.0"),
+            os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
         ]
+        if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True):
+            cmd.append("--streak-decay-hysteresis")
+        else:
+            cmd.append("--no-streak-decay-hysteresis")
         if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True):
             cmd.append("--use-discrete-settlement-accrual")
         else:
@@ -345,7 +372,7 @@ def build_job_specs() -> list[JobSpec]:
             "--frontier-summary",
             str(data_dir / "paper/hl_frontier_history/latest_summary.json"),
             "--allowed-dexes",
-            os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io"),
+            os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io,para"),
             "--oracle-div-allowlist",
             os.environ.get("HL_HIP3_ORACLE_DIV_ALLOWLIST", ""),
             "--default-expected-half-life-hours",
@@ -357,7 +384,7 @@ def build_job_specs() -> list[JobSpec]:
             "--min-exec-basis-bps",
             os.environ.get("HL_HIP3_MIN_EXEC_BASIS_BPS", "0.0"),
             "--min-leg-oi-usd",
-            os.environ.get("HL_HIP3_MIN_LEG_OI_USD", "500000"),
+            os.environ.get("HL_HIP3_MIN_LEG_OI_USD", "150000"),
             "--max-leg-oi-share",
             os.environ.get("HL_HIP3_MAX_LEG_OI_SHARE", "0.025"),
             "--child-clip-usd",
@@ -366,11 +393,18 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_HIP3_ALO_ADVERSE_HALF_SPREAD_MULT", "0.5"),
             "--margin-buffer-share",
             os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
-            "--no-lighter-rwa",
             "--no-underwater-roe-exit",
             "--cap-to-child-clip",
             "--payback-funding-only",
         ]
+        if _env_flag("HL_HIP3_ENABLE_LIGHTER_RWA", True):
+            cmd.append("--lighter-rwa")
+        else:
+            cmd.append("--no-lighter-rwa")
+        if _env_flag("HL_HIP3_ENABLE_VARIATIONAL_RWA", True):
+            cmd.append("--variational-rwa")
+        else:
+            cmd.append("--no-variational-rwa")
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -382,7 +416,7 @@ def build_job_specs() -> list[JobSpec]:
             "--state-dir",
             str(data_dir / "paper/hl_spot_perp_paper"),
             "--min-streak-spacing-hours",
-            os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "3.0"),
+            os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "1.0"),
             "--hurdle-amortization-days",
             os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "14.0"),
             "--default-ueth-collateral-apr-pct",

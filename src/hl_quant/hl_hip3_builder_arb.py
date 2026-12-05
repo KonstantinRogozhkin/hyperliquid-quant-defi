@@ -41,6 +41,24 @@ KRX_EQUITY_BASES: frozenset[str] = frozenset({"SKHX", "SMSN", "HYNIX", "SAMSUNG"
 CRYPTO_24X7_BASES: frozenset[str] = frozenset(
     {"BTC", "ETH", "SOL", "HYPE", "XRP", "DOGE", "SUI", "ARB", "OP", "AVAX", "LINK", "PAXG"}
 )
+COMMODITY_AND_PREIPO_24X7_BASES: frozenset[str] = frozenset(
+    {
+        "GOLD",
+        "SILVER",
+        "XAU",
+        "XAG",
+        "SPCX",
+        "ANT",
+        "ANTH",
+        "BRENTOIL",
+        "BRENT",
+        "NATGAS",
+        "WTI",
+        "CL",
+        "COPPER",
+        "PLATINUM",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +82,8 @@ class Hip3BuilderMarket:
     est_maker_fee_bps: float = 1.5
     last_growth_change_time: str | None = None
     growth_mode_lock_days_left: float | None = None
+    funding_interval_h: float = 1.0
+    next_funding_ms: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -209,7 +229,7 @@ def classify_ny_tradfi_session(ts_ms: int) -> str:
 def is_hip3_underlying_off_hours(base_symbol: str, ts_ms: int, ny_session: str | None = None) -> bool:
     """Return True when the underlying primary exchange for ``base_symbol`` is closed/off-hours."""
     sym = str(base_symbol or "").strip().upper()
-    if sym in CRYPTO_24X7_BASES:
+    if sym in CRYPTO_24X7_BASES or sym in COMMODITY_AND_PREIPO_24X7_BASES:
         return False
     if sym in KRX_EQUITY_BASES:
         dt_kr = datetime.fromtimestamp(ts_ms / 1000.0, tz=SEOUL_TZ)
@@ -332,6 +352,89 @@ _LIGHTER_RWA_BASE_ALIASES: dict[str, str] = {
     "BRENTOIL": "BRENT",
 }
 
+_VARIATIONAL_RWA_BASE_ALIASES: dict[str, str] = {
+    "XAU": "GOLD",
+    "XAG": "SILVER",
+    "US500": "SP500",
+    "SPX": "SP500",
+    "NDX": "XYZ100",
+    "SKHY": "SKHX",
+    "SKHYNIX": "SKHX",
+    "BRENTOIL": "BRENT",
+}
+
+
+def fetch_variational_rwa_as_hip3_markets(
+    client: httpx.Client,
+    *,
+    hip3_bases: set[str] | None = None,
+    min_day_vol_usd: float = 0.0,
+) -> list[Hip3BuilderMarket]:
+    """Fetch Variational Omni RWA/TradFi perps (0.00 bps explicit RFQ fee) mapped onto HIP-3 base symbols.
+
+    Pairs Variational RWA contracts (``XAU->GOLD``, ``XAG->SILVER``, ``US500->SP500``, ``QQQ``,
+    US equities) against HIP-3 Growth Mode legs while keeping independent venue margin, strict
+    ``oracle_divergence_bps <= 15 bps`` checks, and equity off-hours protection intact.
+    """
+    try:
+        var_quotes = cds.fetch_variational_quotes(client)
+    except Exception:
+        return []
+    out: list[Hip3BuilderMarket] = []
+    target_bases = {b.strip().upper() for b in hip3_bases if b.strip()} if hip3_bases else None
+    for raw_coin, q in var_quotes.items():
+        if not (math.isfinite(q.mark_px) and q.mark_px > 0.0 and math.isfinite(q.funding_apr_pct)):
+            continue
+        if q.oracle_px is None or (not math.isfinite(q.oracle_px)) or q.oracle_px <= 0.0:
+            continue
+        if q.day_vol_usd < min_day_vol_usd:
+            continue
+        sym_u = str(raw_coin or "").strip().upper()
+        if not sym_u:
+            continue
+        cand_bases = [sym_u]
+        alias = _VARIATIONAL_RWA_BASE_ALIASES.get(sym_u)
+        if alias and alias not in cand_bases:
+            cand_bases.append(alias)
+        matched_base: str | None = None
+        if target_bases is not None:
+            for cb in cand_bases:
+                if cb in target_bases:
+                    matched_base = cb
+                    break
+            if matched_base is None:
+                continue
+        else:
+            matched_base = alias or sym_u
+        oracle_px = float(q.oracle_px)
+        basis_vs_oracle_bps = round((float(q.mark_px) - oracle_px) / oracle_px * 1e4, 2)
+        out.append(
+            Hip3BuilderMarket(
+                dex="variational",
+                dex_full_name="Variational Omni RWA",
+                full_symbol=f"variational:{q.raw_symbol}",
+                base_symbol=matched_base,
+                mark_px=float(q.mark_px),
+                oracle_px=oracle_px,
+                basis_vs_oracle_bps=basis_vs_oracle_bps,
+                funding_rate_h=float(q.funding_rate_h),
+                funding_apr_pct=round(float(q.funding_apr_pct), 2),
+                day_vol_usd=round(float(q.day_vol_usd), 2),
+                oi_usd=round(float(q.oi_usd), 2),
+                only_isolated=False,
+                max_leverage=10,
+                growth_mode=True,  # Variational Omni charges 0.00 bps explicit fee (RFQ spread modeled in L2)
+                deployer_fee_scale=0.0,
+                est_taker_fee_bps=0.0,
+                est_maker_fee_bps=0.0,
+                last_growth_change_time=None,
+                growth_mode_lock_days_left=None,
+                funding_interval_h=float(q.funding_interval_h or 8.0),
+                next_funding_ms=q.next_funding_ms,
+            )
+        )
+    return out
+
 
 def fetch_lighter_rwa_as_hip3_markets(
     client: httpx.Client,
@@ -402,6 +505,8 @@ def fetch_lighter_rwa_as_hip3_markets(
                 est_maker_fee_bps=0.0,
                 last_growth_change_time=None,
                 growth_mode_lock_days_left=None,
+                funding_interval_h=float(q.funding_interval_h or 8.0),
+                next_funding_ms=q.next_funding_ms,
             )
         )
     return out

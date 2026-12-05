@@ -297,26 +297,34 @@ def test_cex_dex_underwater_roe_exit_and_streak_reset(tmp_path: Path) -> None:
 
 def test_hip3_short_sample_half_life_shrinkage_concave_slicing_and_gate_telemetry(tmp_path: Path) -> None:
     """HIP-3 curbs 6-sample Kendall bias, deploys full slot via concave slices on deep books (and falls back on thin books), and logs silent skip gates."""
-    # 1. Half-life cold-sample shrinkage
-    noisy_6 = [
-        (1_000_000 + i * 1_800_000, 40.0 if i % 2 == 0 else 25.0)
+    # 1. Half-life cold-sample shrinkage + uncentered zero-origin AR(1) shelf behavior:
+    # A sign-flipping / zero-collapsing series has tiny uncentered persistence (<= 1.0h),
+    # whereas min_samples=16 and shrink_short_samples=True shrink smoothly toward the prior.
+    # Meanwhile a persistently positive oscillating carry shelf (40%/25%) no longer falsely collapses to 0.5h.
+    flip_6 = [
+        (1_000_000 + i * 1_800_000, 40.0 if i % 2 == 0 else -15.0)
         for i in range(6)
     ]
-    # Legacy 6-sample AR(1) collapses alternating noise to 0.5h; min_samples=16 keeps cold-start prior!
-    hl_legacy = hp.estimate_carry_half_life_hours(noisy_6, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=6)
-    hl_cold16 = hp.estimate_carry_half_life_hours(noisy_6, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=16, shrink_short_samples=True)
+    hl_legacy = hp.estimate_carry_half_life_hours(flip_6, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=6)
+    hl_cold16 = hp.estimate_carry_half_life_hours(flip_6, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=16, shrink_short_samples=True)
     assert hl_legacy <= 1.0
     assert hl_cold16 >= 60.0
 
-    # 16 alternating samples with shrink_short_samples=True shrink smoothly toward prior instead of collapsing to 0.5h
-    noisy_16 = [
+    flip_16 = [
+        (1_000_000 + i * 1_800_000, 40.0 if i % 2 == 0 else -15.0)
+        for i in range(16)
+    ]
+    hl_raw16 = hp.estimate_carry_half_life_hours(flip_16, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=16, shrink_short_samples=False)
+    hl_shrunk16 = hp.estimate_carry_half_life_hours(flip_16, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=16, shrink_short_samples=True)
+    assert hl_raw16 <= 1.0
+    assert hl_shrunk16 > 20.0
+
+    shelf_16 = [
         (1_000_000 + i * 1_800_000, 40.0 if i % 2 == 0 else 25.0)
         for i in range(16)
     ]
-    hl_raw16 = hp.estimate_carry_half_life_hours(noisy_16, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=16, shrink_short_samples=False)
-    hl_shrunk16 = hp.estimate_carry_half_life_hours(noisy_16, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=16, shrink_short_samples=True)
-    assert hl_raw16 <= 1.0
-    assert hl_shrunk16 > 20.0
+    hl_shelf16 = hp.estimate_carry_half_life_hours(shelf_16, spread_apr=35.0, ewma_apr=35.0, default_half_life_hours=72.0, min_samples=16, shrink_short_samples=False, entry_apr_pct=20.0)
+    assert hl_shelf16 >= 20.0
 
     # 2. Concave slicing deploys full $5,000 slot on deep book, falls back to $1,750 on thin book, and logs silent skip gates
     ts_ms = 1_796_314_200_000  # Thursday 2026-12-03 16:10 UTC (NY regular session)
