@@ -174,6 +174,18 @@ def _effective_market_margin_ratio(mkt_or_pos: dict[str, Any] | None, cfg: Boros
     return base
 
 
+def _coin_margin_hedge_leg_bps(mkt_or_pos: dict[str, Any] | None, cfg: BorosPaperConfig) -> float:
+    """Return one-way (4.5 bps of locked collateral) delta-hedge cost for coin-margined markets."""
+    if not cfg.use_market_cost_model or not isinstance(mkt_or_pos, dict):
+        return 0.0
+    collat_sym = str(mkt_or_pos.get("collateral_symbol") or "").strip().upper()
+    is_coin_margined = bool(collat_sym) and collat_sym not in {"USD", "USDC", "USDT", "USDT0"}
+    if not is_coin_margined:
+        return 0.0
+    eff_mr = _effective_market_margin_ratio(mkt_or_pos, cfg)
+    return 4.5 * eff_mr
+
+
 def _effective_boros_cost_bps(
     days_to_maturity: float,
     cfg: BorosPaperConfig,
@@ -197,10 +209,7 @@ def _effective_boros_cost_bps(
             l2_half_bps = 0.5
         entry_book_bps = 0.0 if cfg.use_maker_entry_order else l2_half_bps
         exit_book_bps = (0.5 if cfg.use_limit_exit_order else 1.0) * l2_half_bps
-        collat_sym = str(mkt.get("collateral_symbol") or "").strip().upper()
-        is_coin_margined = bool(collat_sym) and collat_sym not in {"USD", "USDC", "USDT", "USDT0"}
-        eff_mr = _effective_market_margin_ratio(mkt, cfg)
-        coin_hedge_leg_bps = (4.5 * eff_mr) if is_coin_margined else 0.0
+        coin_hedge_leg_bps = _coin_margin_hedge_leg_bps(mkt, cfg)
         entry_bps = 0.5 * eff_perp_rt + entry_fee_bps + entry_book_bps + coin_hedge_leg_bps
         exit_bps = 0.5 * eff_perp_rt + exit_fee_bps + exit_book_bps + coin_hedge_leg_bps
         rt_bps = entry_bps + exit_bps
@@ -972,6 +981,10 @@ def run_boros_paper_tick(
             pos["is_spread_market"] = is_spread_pos
             if mkt.get("floating_reference_source"):
                 pos["floating_reference_source"] = str(mkt["floating_reference_source"])
+            for live_k in ("l2_half_spread_apr_pct", "taker_fee_bps", "settle_fee_apr_pct"):
+                live_v = _opt_f(mkt.get(live_k))
+                if live_v is not None:
+                    pos[live_k] = live_v
             live_mark = _f(mkt.get("mark_apr_pct"), live_float)
             rem_days = max(0.0, _f(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
 
@@ -1106,7 +1119,17 @@ def run_boros_paper_tick(
     if not nav_guard_triggered:
         for mid, pos in list(positions.items()):
             rem_days = _f(pos.get("days_to_maturity"))
-            _, _, pos_exit_cost_bps, _, _ = _effective_boros_cost_bps(rem_days, cfg, mkt=pos)
+            live_mkt_exit = mkt_by_id.get(mid)
+            exit_cost_mkt: dict[str, Any] = dict(pos)
+            if isinstance(live_mkt_exit, dict):
+                for cost_k in ("l2_half_spread_apr_pct", "taker_fee_bps", "settle_fee_apr_pct", "collateral_symbol"):
+                    if live_mkt_exit.get(cost_k) is not None:
+                        exit_cost_mkt[cost_k] = live_mkt_exit[cost_k]
+            _, _, pos_exit_cost_bps, _, _ = _effective_boros_cost_bps(rem_days, cfg, mkt=exit_cost_mkt)
+            # At maturity settlement, Boros book/taker exit fees are waived, while coin-margined
+            # collateral delta hedges still incur their closing trading fee leg.
+            maturity_exit_bps = _coin_margin_hedge_leg_bps(pos, cfg)
+            eff_close_exit_bps = maturity_exit_bps if rem_days <= 0.0 else pos_exit_cost_bps
             side = str(pos.get("side") or "long_yu")
             side_sign = 1.0 if side == "long_yu" else -1.0
             entry_fixed = _f(pos.get("entry_fixed_apr_pct"))
@@ -1127,7 +1150,7 @@ def run_boros_paper_tick(
 
             reason: str | None = None
             notional_pos = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
-            est_exit_cost_usd = 0.0 if rem_days <= 0.0 else notional_pos * pos_exit_cost_bps * 1e-4
+            est_exit_cost_usd = notional_pos * eff_close_exit_bps * 1e-4
             collat_pos = max(1.0, _f(pos.get("collateral_posted_usd"), notional_pos * _effective_market_margin_ratio(pos, cfg)))
             eff_margin_ratio = max(0.01, collat_pos / max(notional_pos, 1.0))
             live_mark = _f(pos.get("last_mark_apr_pct"), entry_fixed)
@@ -1231,7 +1254,7 @@ def run_boros_paper_tick(
 
             if reason is not None:
                 notional = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
-                exit_cost = 0.0 if rem_days <= 0.0 else notional * pos_exit_cost_bps * 1e-4
+                exit_cost = notional * eff_close_exit_bps * 1e-4
                 tick_costs_usd += exit_cost
                 final_net = (
                     _f(pos.get("cum_funding_usd"))

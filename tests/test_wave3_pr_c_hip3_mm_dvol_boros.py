@@ -812,3 +812,100 @@ def test_pr138_round3_cex_short_interval_14d_ewma_full_window_and_okx_pagination
         s72, s7d, s14d = bff.fetch_cex_funding_ewma_14d_apr_pct(c_short, "gate", "NEWCOIN")
     assert s72 is not None
     assert s7d is None and s14d is None
+
+
+def test_pr138_round4_live_exit_l2_spread_and_maturity_coin_hedge_unwind(tmp_path: Path) -> None:
+    """PR #138 round-4 Codex regressions: early exits price live L2 spread from current snapshot, and coin-margined HTM positions pay hedge-unwind fee at maturity."""
+    t0 = 1_796_000_000_000
+
+    # 1. Early exit uses widened live l2_half_spread_apr_pct (1.0 vs 0.1 at entry)
+    cfg_early = bp.BorosPaperConfig(
+        starting_capital_usd=25_000.0,
+        max_slots=2,
+        slot_notional_usd=25_000.0,
+        min_days_to_maturity=10.0,
+        max_days_to_maturity=60.0,
+        min_entry_edge_apr_pct=1.5,
+        min_spread_apr_pct=1.0,
+        base_edge_apr_pct=1.0,
+        jump_buffer_apr_pct=0.25,
+        max_payback_ttm_share=0.35,
+        min_locked_roe_excess_over_tier0_pct=3.0,
+        reserve_tier0_apr_pct=7.0,
+        hold_to_maturity=False,
+        exit_edge_apr_pct=-1.0,
+        exit_confirm_ticks=1,
+        require_exit_beats_cost=False,
+        use_term_ewma_exit_reference=False,
+        use_market_margin_ratio=True,
+        use_market_cost_model=True,
+        enable_settle_fee_accrual=False,
+        use_maker_entry_order=True,
+        use_limit_exit_order=False,
+        scale_boros_fee_by_ttm=True,
+        include_perp_hedge_cost=False,
+    )
+    mkt_entry = {
+        "market_id": 241, "venue": "hyperliquid", "symbol": "HL-BTC-DEC", "name": "Hyperliquid BTC", "underlying": "BTC",
+        "is_spread_market": False, "is_hyperliquid": True, "days_to_maturity": 30.0, "is_actionable": True,
+        "mark_apr_pct": 6.0, "best_bid_apr_pct": 5.9, "best_ask_apr_pct": 6.0, "floating_apr_pct": 12.0,
+        "safe_margin_ratio": 0.04, "collateral_symbol": "USDT0",
+        "taker_fee_bps": 5.0, "settle_fee_apr_pct": 0.10, "l2_half_spread_apr_pct": 0.10,
+    }
+    d_early = tmp_path / "boros_early_l2"
+    r0 = bp.run_boros_paper_tick(state_dir=d_early, cfg=cfg_early, now_ms=t0, snapshot={"observed_at_ms": t0, "markets": [mkt_entry]})
+    assert "241" in r0["state"]["positions"]
+    # 10 days later (20d left): L2 half-spread widens 10x from 0.10 -> 1.00 APR pct AND edge inverts to trigger early exit
+    t_ex = t0 + 10 * 86_400_000
+    mkt_wide_exit = {**mkt_entry, "days_to_maturity": 20.0, "floating_apr_pct": 1.0, "mark_apr_pct": 5.5, "l2_half_spread_apr_pct": 1.00}
+    r_ex = bp.run_boros_paper_tick(state_dir=d_early, cfg=cfg_early, now_ms=t_ex, snapshot={"observed_at_ms": t_ex, "markets": [mkt_wide_exit]})
+    cls_early = next(tr for tr in r_ex["trades"] if tr["action"] == "CLOSE")
+    # At 20d TTM, taker_leg = 5*(20/365)=0.274 bps + l2_half = 1.0*(20/365)*100=5.479 bps -> ~5.753 bps * $25k = $14.38
+    # (vs stale entry l2_half=0.10 which would have charged only ~$2.05!)
+    assert cls_early["cost_usd"] == pytest.approx(25_000.0 * ((5.0 + 100.0) * (20.0 / 365.0)) * 1e-4, rel=0.02)
+    assert cls_early["cost_usd"] > 12.0
+
+    # 2. Coin-margined (WETH) HTM position pays the closing 4.5 * mr bps hedge-unwind fee at maturity settlement
+    cfg_htm = bp.BorosPaperConfig(
+        starting_capital_usd=25_000.0,
+        max_slots=2,
+        slot_notional_usd=25_000.0,
+        min_days_to_maturity=10.0,
+        max_days_to_maturity=60.0,
+        min_entry_edge_apr_pct=1.0,
+        min_spread_apr_pct=1.0,
+        base_edge_apr_pct=1.0,
+        jump_buffer_apr_pct=0.25,
+        max_payback_ttm_share=0.35,
+        min_locked_roe_excess_over_tier0_pct=3.0,
+        reserve_tier0_apr_pct=7.0,
+        hold_to_maturity=True,
+        enable_roll_down_exit=False,
+        enable_underwater_legacy_exit=False,
+        use_term_ewma_exit_reference=False,
+        use_market_margin_ratio=True,
+        use_market_cost_model=True,
+        enable_settle_fee_accrual=False,
+        use_maker_entry_order=True,
+        use_limit_exit_order=True,
+        scale_boros_fee_by_ttm=True,
+        include_perp_hedge_cost=False,
+    )
+    mkt_weth = {
+        "market_id": 228, "venue": "gate", "symbol": "GATE-ETH-DEC", "name": "Gate ETH", "underlying": "ETH",
+        "is_spread_market": False, "is_hyperliquid": False, "days_to_maturity": 30.0, "is_actionable": True,
+        "notional_oi": 1_200_000.0, "volume_24h": 250_000.0,
+        "mark_apr_pct": 9.5, "best_bid_apr_pct": 9.5, "best_ask_apr_pct": 9.7, "floating_apr_pct": 5.0,
+        "safe_margin_ratio": 0.04, "collateral_symbol": "WETH",
+        "taker_fee_bps": 5.0, "settle_fee_apr_pct": 0.10, "l2_half_spread_apr_pct": 0.10,
+    }
+    d_weth = tmp_path / "boros_weth_mat"
+    r_w0 = bp.run_boros_paper_tick(state_dir=d_weth, cfg=cfg_htm, now_ms=t0, snapshot={"observed_at_ms": t0, "markets": [mkt_weth]})
+    expected_leg_usd = 25_000.0 * (4.5 * 0.04) * 1e-4  # $0.45 each way ($0.90 RT for 9 bps on $1,000 WETH collateral)
+    assert r_w0["trades"][0]["cost_usd"] == pytest.approx(expected_leg_usd, abs=1e-4)
+    t_mat = t0 + 30 * 86_400_000
+    r_wm = bp.run_boros_paper_tick(state_dir=d_weth, cfg=cfg_htm, now_ms=t_mat, snapshot={"observed_at_ms": t_mat, "markets": [{**mkt_weth, "days_to_maturity": 0.0}]})
+    cls_weth = next(tr for tr in r_wm["trades"] if tr["action"] == "CLOSE")
+    assert cls_weth["reason"] == "maturity_settlement"
+    assert cls_weth["cost_usd"] == pytest.approx(expected_leg_usd, abs=1e-4)
+    assert cls_weth["round_trip_cost_usd"] == pytest.approx(2.0 * expected_leg_usd, abs=1e-4)
