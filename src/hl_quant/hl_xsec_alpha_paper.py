@@ -323,6 +323,15 @@ def compute_xsec_target_weights(
         if effective_gross_leverage is not None
         else max(0.0, min(cfg.max_gross_leverage, float(cfg.target_gross_leverage)))
     )
+    if target_gross <= 1e-12:
+        return {}, {
+            "eligible_count": 0,
+            "alpha_count": 0,
+            "min_active_coins": cfg.min_active_coins,
+            "gross_leverage": 0.0,
+            "intentional_flatten": True,
+            "reason": "zero_target_gross",
+        }
     btc_series = _extract_closed_hourly_closes(candles_by_coin.get("BTC") or [], now_ms=now_ms)
     btc_by_ts = dict(btc_series)
     btc_ts = [t for t, _ in btc_series]
@@ -428,10 +437,15 @@ def compute_xsec_target_weights(
                 beta_i = 1.0
         betas[coin] = beta_i
 
-        # 24h BTC-residual return (strictly closed bars)
+        # 24h BTC-residual return (strictly closed bars resolved by exact timestamp)
+        series_by_ts = dict(series)
         t_last, p_last = series[-1]
-        t_prev_sig, p_prev_sig = series[-(lb_sig + 1)]
-        ret_sig = math.log(p_last / p_prev_sig) if (p_last > 0.0 and p_prev_sig > 0.0) else 0.0
+        t_prev_sig = t_last - lb_sig * MS_PER_HOUR
+        p_prev_sig = series_by_ts.get(t_prev_sig)
+        if p_prev_sig is None or p_prev_sig <= 0.0:
+            rejected[coin] = "gappy_signal_window"
+            continue
+        ret_sig = math.log(p_last / p_prev_sig) if p_last > 0.0 else 0.0
         btc_now = btc_by_ts.get(t_last)
         btc_prev = btc_by_ts.get(t_prev_sig)
         if btc_now is None or btc_prev is None or btc_now <= 0.0 or btc_prev <= 0.0:
@@ -922,7 +936,7 @@ def run_xsec_alpha_paper_tick(
         # Drawdown brake: halve leverage above dd_half_leverage_pct, flatten above dd_halt_entries_pct
         if dd_cur >= cfg.dd_halt_entries_pct:
             target_weights: dict[str, float] = {}
-            sig_meta = {"reason": f"dd_halt({dd_cur:.2f}%)", "gross_leverage": 0.0}
+            sig_meta = {"reason": f"dd_halt({dd_cur:.2f}%)", "gross_leverage": 0.0, "intentional_flatten": True}
         else:
             eff_gross = cfg.target_gross_leverage * (0.5 if dd_cur >= cfg.dd_half_leverage_pct else 1.0)
             cur_weights = {
@@ -955,7 +969,8 @@ def run_xsec_alpha_paper_tick(
                     ),
                 )
 
-        if target_weights or (dd_cur >= cfg.dd_halt_entries_pct and positions):
+        intentional_flatten = bool(sig_meta.get("intentional_flatten")) or dd_cur >= cfg.dd_halt_entries_pct
+        if target_weights or (intentional_flatten and positions):
             did_rebalance = True
             state["last_rebalance_ms"] = ts_ms
             state["rebalance_count"] = int(state.get("rebalance_count") or 0) + 1
@@ -1011,7 +1026,11 @@ def run_xsec_alpha_paper_tick(
                     exit_rsn = (
                         f"dd_halt({dd_cur:.1f}%)"
                         if dd_cur >= cfg.dd_halt_entries_pct
-                        else ("signal_flip" if is_flip else "rebalance_exit")
+                        else (
+                            "zero_target_gross"
+                            if sig_meta.get("reason") == "zero_target_gross"
+                            else ("signal_flip" if is_flip else "rebalance_exit")
+                        )
                     )
                     state["closed_trades_count"] = int(state.get("closed_trades_count") or 0) + 1
                     if close_ntl > 0.0:

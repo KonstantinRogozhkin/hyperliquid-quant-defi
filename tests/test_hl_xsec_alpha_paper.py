@@ -585,3 +585,52 @@ def test_xsec_open_trade_extraction_and_cross_sleeve_netting(tmp_path: Path) -> 
     )
     assert flow["net_delta_vector"] == {"SOL": -10_000.0}
     assert flow["estimated_fee_savings_usd"] == pytest.approx(5.0, abs=0.01)
+
+
+def test_gappy_signal_window_rejected_by_timestamp_and_zero_gross_flattens(tmp_path: Path) -> None:
+    now_ms = 1_796_500_000_000
+    ctxs, candles, funding = _make_synthetic_market(now_ms=now_ms, n_hours=190)
+    # Remove the exact 24h-ago candle (plus 5 neighbors) from SOL so candle-count indexing would read 30h ago
+    sol_bars = list(candles["SOL"])
+    t_last_sol = sol_bars[-1]["t"]
+    drop_ts = {t_last_sol - k * 3_600_000 for k in range(20, 26)}
+    candles_gappy = dict(candles)
+    candles_gappy["SOL"] = [b for b in sol_bars if b["t"] not in drop_ts]
+
+    cfg = xsec.XSecAlphaConfig(min_active_coins=8, target_gross_leverage=1.5)
+    weights, meta = xsec.compute_xsec_target_weights(
+        live_ctxs=ctxs,
+        candles_by_coin=candles_gappy,
+        funding_by_coin=funding,
+        now_ms=now_ms,
+        cfg=cfg,
+    )
+    assert "SOL" not in weights
+    assert meta["rejected"].get("SOL") == "gappy_signal_window"
+
+    # Open a live basket, then set target_gross_leverage=0 -> must intentionally flatten all positions
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    r_open = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=now_ms,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+    )
+    assert r_open["summary"]["open_positions"] >= 8
+
+    cfg_zero = xsec.XSecAlphaConfig(min_active_coins=8, target_gross_leverage=0.0)
+    r_flat = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg_zero,
+        now_ms=now_ms + 3_600_000,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        force_rebalance=True,
+    )
+    assert r_flat["tick"]["did_rebalance"] is True
+    assert r_flat["summary"]["open_positions"] == 0
+    assert r_flat["summary"]["gross_notional_usd"] == 0.0
+    assert all(tr["exit_reason"] == "zero_target_gross" for tr in r_flat["trades"] if tr["action"] == "CLOSE")
