@@ -258,3 +258,156 @@ def test_xsec_paper_tick_lifecycle_funding_rebalance_cadence_and_dd_halt(tmp_pat
     )
     assert r3["summary"]["open_positions"] == 0
     assert math.isfinite(r3["summary"]["equity_usd"])
+
+
+def test_btc_history_required_when_beta_neutralize_enabled(tmp_path: Path) -> None:
+    now_ms = 1_796_500_000_000
+    ctxs, candles, funding = _make_synthetic_market(now_ms=now_ms, n_hours=190)
+    candles_no_btc = {k: v for k, v in candles.items() if k != "BTC"}
+    cfg = xsec.XSecAlphaConfig(btc_beta_neutralize=True, min_active_coins=8)
+
+    weights, meta = xsec.compute_xsec_target_weights(
+        live_ctxs=ctxs,
+        candles_by_coin=candles_no_btc,
+        funding_by_coin=funding,
+        now_ms=now_ms,
+        cfg=cfg,
+    )
+    assert weights == {}
+    assert meta["reason"] == "btc_history_unavailable"
+
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    res = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=now_ms,
+        live_ctxs=ctxs,
+        candles_by_coin=candles_no_btc,
+        funding_by_coin=funding,
+    )
+    assert res["tick"]["did_rebalance"] is False
+    assert res["summary"]["open_positions"] == 0
+
+
+def test_realized_funding_history_accrual_not_snapshot_override(tmp_path: Path) -> None:
+    # Constant $10,000 long, two realized settlements at +0.001, current snapshot rate -0.001 -> must debit -$20!
+    h_ms = 3_600_000
+    t0 = 499_000 * h_ms + 30 * 60_000  # 09:30
+    t1 = 499_002 * h_ms + 30 * 60_000  # 11:30 (crosses 10:00 and 11:00 settlements)
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    init_state = {
+        "starting_capital_usd": 50_000.0,
+        "equity_usd": 50_000.0,
+        "hwm_equity_usd": 50_000.0,
+        "last_tick_ms": t0,
+        "last_rebalance_ms": t0,
+        "positions": {
+            "ETH": {
+                "coin": "ETH",
+                "side": "long",
+                "qty": 5.0,
+                "entry_px": 2000.0,
+                "last_mark_px": 2000.0,
+                "notional_usd": 10_000.0,
+                "signed_notional_usd": 10_000.0,
+                "margin_locked_usd": 3333.33,
+                "opened_ms": t0,
+                "last_accrual_ms": t0,
+                "hours_held": 0.0,
+                "cum_cost_usd": 0.0,
+                "cum_funding_usd": 0.0,
+                "cum_price_pnl_usd": 0.0,
+                "net_pnl_usd": 0.0,
+                "btc_beta": 1.1,
+            }
+        },
+    }
+    (s_dir / "state.json").write_text(json.dumps(init_state), encoding="utf-8")
+
+    live_ctxs = {
+        "ETH": {
+            "mark_px": 2000.0,
+            "oracle_px": 2000.0,
+            "oi_usd": 50_000_000.0,
+            "day_vol_usd": 50_000_000.0,
+            "funding_hourly": -0.001,
+            "impact_spread_bps": 2.0,
+        }
+    }
+    fund_hist = {
+        "ETH": [
+            {"time": 499_001 * h_ms, "fundingRate": "0.001", "premium": "0.001"},
+            {"time": 499_002 * h_ms, "fundingRate": "0.001", "premium": "0.001"},
+        ]
+    }
+    cfg = xsec.XSecAlphaConfig(rebalance_interval_hours=12, idle_cash_lending_apr_pct=0.0)
+    res = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t1,
+        live_ctxs=live_ctxs,
+        candles_by_coin={},
+        funding_by_coin=fund_hist,
+    )
+    assert res["tick"]["tick_funding_usd"] == pytest.approx(-20.0, abs=1e-4)
+    assert res["state"]["positions"]["ETH"]["cum_funding_usd"] == pytest.approx(-20.0, abs=1e-4)
+    assert res["state"]["positions"]["ETH"]["margin_locked_usd"] == pytest.approx(3333.33, abs=0.05)
+
+
+def test_xsec_margin_headroom_and_neutrality_audit(tmp_path: Path) -> None:
+    from hl_quant import hl_analytics_risk as ar
+
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    # Test legacy state without per-position margin_locked_usd and without net_delta_pct
+    st_legacy = {
+        "equity_usd": 50_000.0,
+        "starting_capital_usd": 50_000.0,
+        "gross_notional_usd": 75_000.0,
+        "margin_locked_usd": 25_000.0,
+        "net_dollar_exposure_usd": 3_000.0,
+        "net_btc_beta": 0.04,
+        "last_tick_ms": 1_796_500_000_000,
+        "positions": {
+            "ETH": {"coin": "ETH", "side": "long", "notional_usd": 39_000.0, "signed_notional_usd": 39_000.0},
+            "SOL": {"coin": "SOL", "side": "short", "notional_usd": 36_000.0, "signed_notional_usd": -36_000.0},
+        },
+    }
+    (s_dir / "state.json").write_text(json.dumps(st_legacy), encoding="utf-8")
+    pd.DataFrame(
+        [
+            {
+                "ts_ms": 1_796_496_400_000,
+                "equity_usd": 50_000.0,
+                "gross_leverage": 1.5,
+                "net_dollar_exposure_usd": 4_000.0,
+                "net_delta_pct": 8.0,
+            },
+            {
+                "ts_ms": 1_796_500_000_000,
+                "equity_usd": 50_000.0,
+                "gross_leverage": 1.5,
+                "net_dollar_exposure_usd": 3_000.0,
+                "net_delta_pct": 6.0,
+            },
+        ]
+    ).to_parquet(s_dir / "ticks.parquet", index=False)
+
+    headroom = diag._compute_venue_margin_headroom(tmp_path, overview=None)
+    assert headroom["hyperliquid"] == pytest.approx(50.0, abs=0.01)
+
+    risk_exp = ar.build_consolidated_risk_exposure(tmp_path)
+    xs_lev_row = next((r for r in risk_exp["leverage_by_strategy"] if r["id"] == "xsec_alpha_paper"), None)
+    assert xs_lev_row is not None
+    assert xs_lev_row["net_exposure_pct"] == pytest.approx(6.0, abs=0.01)
+
+    audit = ar._compute_row_neutrality_audit(
+        tmp_path,
+        "xsec_alpha_paper",
+        {"equity_usd": 50_000.0},
+        net_exposure_pct=xs_lev_row["net_exposure_pct"],
+    )
+    assert audit["max_net_directional_pct_nav"] == pytest.approx(8.0, abs=0.01)
+    assert audit["max_net_directional_usd_24h"] == pytest.approx(4_000.0, abs=1.0)
+    assert audit["realized_beta_btc"] == pytest.approx(0.04, abs=1e-4)

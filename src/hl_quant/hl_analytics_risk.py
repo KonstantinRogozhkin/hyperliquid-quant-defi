@@ -2203,6 +2203,45 @@ def build_consolidated_risk_exposure(
             }
         )
 
+    xs_st = _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
+    if xs_st:
+        xs_nav_guards = int(xs_st.get("nav_guard_triggers", 0) or 0)
+        total_nav_guard_triggers += xs_nav_guards
+        xs_eq = max(_f(xs_st.get("equity_usd"), 50_000.0), 1.0)
+        xs_pos = xs_st.get("positions") if isinstance(xs_st.get("positions"), dict) else {}
+        xs_gross = _f(
+            xs_st.get("gross_notional_usd"),
+            sum(abs(_f(p.get("notional_usd"))) for p in xs_pos.values() if isinstance(p, dict)),
+        )
+        xs_lev = round(xs_gross / xs_eq, 3)
+        xs_avg, xs_max = _leverage_history_stats(
+            data_root / "hl_xsec_alpha_paper" / "ticks.parquet",
+            xs_lev,
+            now_ms=eff_now_ms,
+            state_ts_ms=_state_ts(xs_st),
+            parquet_cache=parquet_cache,
+        )
+        xs_net_usd = _f(
+            xs_st.get("net_dollar_exposure_usd"),
+            sum(_f(p.get("signed_notional_usd")) for p in xs_pos.values() if isinstance(p, dict)),
+        )
+        xs_net_pct = (
+            _f(xs_st.get("net_delta_pct"))
+            if xs_st.get("net_delta_pct") is not None
+            else (xs_net_usd / xs_eq * 100.0)
+        )
+        leverage_rows.append(
+            {
+                "id": "xsec_alpha_paper",
+                "strategy": STRATEGY_NAMES["xsec_alpha_paper"],
+                "current_leverage": xs_lev,
+                "leverage_30d_avg": xs_avg,
+                "leverage_30d_max": xs_max,
+                "net_exposure_pct": _clean_zero(round(xs_net_pct, 3)),
+                "nav_guard_triggers": xs_nav_guards,
+            }
+        )
+
     # Asset-tier concentration must describe the SAME portfolio as venue concentration. When the
     # Autopilot master vault exists, both are derived from its sleeve allocations (look-through into
     # each sleeve's own deployed vs idle cash mix, scaled to the USD the Autopilot allocates to it).
@@ -3575,26 +3614,39 @@ def _compute_row_neutrality_audit(
         st = (_read_json(data_root / folder / "state.json") if folder else None) or {}
         rt = st.get("risk_telemetry") if isinstance(st.get("risk_telemetry"), dict) else {}
         if realized_beta is None:
-            eb = st.get("ex_ante_beta_btc", rt.get("ex_ante_beta_btc"))
+            eb = st.get("ex_ante_beta_btc", st.get("net_btc_beta", rt.get("ex_ante_beta_btc")))
             if eb is not None and math.isfinite(_f(eb, float("nan"))):
                 realized_beta = round(_f(eb), 4)
         eq = max(eq, _f(st.get("equity_usd"), _f(st.get("gross_equity_usd"), 0.0)))
-        cur_pct = abs(float(net_exposure_pct)) if net_exposure_pct is not None else abs(
-            _f(st.get("net_delta_pct"), _f(rt.get("net_delta_pct"), _f(rt.get("net_directional_exposure_pct"), 0.0)))
-        )
+        if net_exposure_pct is not None:
+            cur_pct = abs(float(net_exposure_pct))
+        elif st.get("net_delta_pct") is not None:
+            cur_pct = abs(_f(st.get("net_delta_pct"), 0.0))
+        elif rt.get("net_delta_pct") is not None or rt.get("net_directional_exposure_pct") is not None:
+            cur_pct = abs(_f(rt.get("net_delta_pct"), _f(rt.get("net_directional_exposure_pct"), 0.0)))
+        elif st.get("net_dollar_exposure_usd") is not None and eq > 0.0:
+            cur_pct = abs(_f(st.get("net_dollar_exposure_usd"), 0.0) / eq * 100.0)
+        else:
+            cur_pct = 0.0
         peak_pct = cur_pct
         if folder:
             t_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if t_df is not None and not t_df.empty:
                 nd_col = next((c for c in ("net_delta_pct", "net_exposure_pct", "net_directional_exposure_pct") if c in t_df.columns), None)
                 ts_col = next((c for c in ("tick_ms", "ts_ms") if c in t_df.columns), None)
+                sub = t_df
+                if ts_col:
+                    ts_v = pd.to_numeric(t_df[ts_col], errors="coerce")
+                    if not ts_v.dropna().empty:
+                        sub = t_df[ts_v >= float(ts_v.max()) - 86_400_000.0]
                 if nd_col:
-                    sub = t_df
-                    if ts_col:
-                        ts_v = pd.to_numeric(t_df[ts_col], errors="coerce")
-                        if not ts_v.dropna().empty:
-                            sub = t_df[ts_v >= float(ts_v.max()) - 86_400_000.0]
                     nd_vals = pd.to_numeric(sub[nd_col], errors="coerce").dropna().abs()
+                    if not nd_vals.empty:
+                        peak_pct = max(peak_pct, float(nd_vals.max()))
+                elif "net_dollar_exposure_usd" in sub.columns and "equity_usd" in sub.columns:
+                    nd_u = pd.to_numeric(sub["net_dollar_exposure_usd"], errors="coerce")
+                    eq_s = pd.to_numeric(sub["equity_usd"], errors="coerce").replace(0.0, np.nan)
+                    nd_vals = (nd_u / eq_s * 100.0).dropna().abs()
                     if not nd_vals.empty:
                         peak_pct = max(peak_pct, float(nd_vals.max()))
         max_dir_pct = peak_pct

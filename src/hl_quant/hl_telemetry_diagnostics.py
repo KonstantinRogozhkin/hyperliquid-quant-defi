@@ -3712,11 +3712,13 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
             continue
         positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
         if strat in {"spot_perp_paper", "hip3_paper", "stat_arb_paper", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper"}:
-            locked = sum(
+            pos_locked = sum(
                 max(0.0, _f(p.get("margin_locked_usd"), _f(p.get("perp_margin_usd"))))
                 for p in positions.values()
                 if isinstance(p, dict)
             )
+            agg_locked = max(0.0, _f(st.get("margin_locked_usd")))
+            locked = pos_locked if pos_locked > 0.0 else agg_locked
             venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + locked
             venue_equity["hyperliquid"] = venue_equity.get("hyperliquid", 0.0) + eq
         elif strat in {"cross_dex_paper", "cex_dex_paper"}:

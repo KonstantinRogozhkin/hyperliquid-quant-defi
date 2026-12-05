@@ -209,6 +209,49 @@ def _extract_funding_series(
     return f_vals, p_vals
 
 
+def _compute_realized_funding_rate_sum(
+    rows: list[dict[str, Any]],
+    *,
+    start_ms: int,
+    end_ms: int,
+    fallback_hourly_rate: float,
+    cap_hours: float,
+) -> tuple[float, int]:
+    """Sum realized hourly funding rates over crossed ``:00`` settlements in ``(start_ms, end_ms]``.
+
+    Uses realized ``fundingHistory`` rows when available for each crossed settlement hour,
+    falling back to ``fallback_hourly_rate`` only for crossed hours absent from ``rows``.
+    """
+    settled_h = int(pc.settled_hours_between(start_ms, end_ms, cap_hours=cap_hours))
+    if settled_h <= 0:
+        return 0.0, 0
+    end_hour = int(end_ms) // MS_PER_HOUR
+    start_hour = max(int(start_ms) // MS_PER_HOUR, end_hour - settled_h)
+    realized_by_hour: dict[int, float] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ts = _int_safe(row.get("time") if "time" in row else row.get("ts_ms"), 0)
+        if ts <= 0 or ts <= start_ms or ts > end_ms:
+            continue
+        fr = _opt_f(row.get("fundingRate") if "fundingRate" in row else row.get("funding_rate"))
+        if fr is None:
+            continue
+        # Hyperliquid hourly settlements land on :00:00 (with occasional millisecond jitter).
+        nearest_h = int(round(ts / MS_PER_HOUR))
+        bucket_h = nearest_h if abs(ts - nearest_h * MS_PER_HOUR) <= 300_000 else (ts // MS_PER_HOUR)
+        if start_hour < bucket_h <= end_hour:
+            realized_by_hour[bucket_h] = fr
+    total_rate = 0.0
+    for h_bucket in range(start_hour + 1, end_hour + 1):
+        total_rate += realized_by_hour.get(h_bucket, fallback_hourly_rate)
+    return total_rate, settled_h
+
+
+def _pos_margin_locked_usd(notional_usd: float, leverage: float) -> float:
+    return round(abs(_f(notional_usd, 0.0)) / max(_f(leverage, 1.0), 1.0), 2)
+
+
 def _project_dollar_and_beta_neutral(
     raw_weights: dict[str, float],
     betas: dict[str, float],
@@ -293,6 +336,17 @@ def compute_xsec_target_weights(
     lb_beta = max(48, int(cfg.beta_lookback_hours))
     lb_vol = max(24, int(cfg.vol_lookback_hours))
 
+    if cfg.btc_beta_neutralize and (
+        len(btc_series) < max(lb_sig + 2, 48) or len(btc_ret_by_ts) < 24
+    ):
+        return {}, {
+            "eligible_count": 0,
+            "alpha_count": 0,
+            "min_active_coins": cfg.min_active_coins,
+            "rejected": {"BTC": "btc_history_unavailable"},
+            "reason": "btc_history_unavailable",
+        }
+
     eligible_coins: list[str] = []
     rejected: dict[str, str] = {}
     resid_rev_raw: dict[str, float] = {}
@@ -363,6 +417,9 @@ def compute_xsec_target_weights(
                     beta_i = max(0.0, min(3.0, cov_xy / var_x))
                 else:
                     beta_i = 1.0
+            elif cfg.btc_beta_neutralize:
+                rejected[coin] = "insufficient_btc_overlap"
+                continue
             else:
                 beta_i = 1.0
         betas[coin] = beta_i
@@ -373,9 +430,13 @@ def compute_xsec_target_weights(
         ret_sig = math.log(p_last / p_prev_sig) if (p_last > 0.0 and p_prev_sig > 0.0) else 0.0
         btc_now = btc_by_ts.get(t_last)
         btc_prev = btc_by_ts.get(t_prev_sig)
-        if btc_now is None and btc_ts:
-            btc_now = btc_by_ts[btc_ts[-1]]
-            btc_prev = btc_by_ts[btc_ts[max(0, len(btc_ts) - lb_sig - 1)]]
+        if btc_now is None or btc_prev is None or btc_now <= 0.0 or btc_prev <= 0.0:
+            if cfg.btc_beta_neutralize:
+                rejected[coin] = "unaligned_btc_window"
+                continue
+            if btc_ts:
+                btc_now = btc_by_ts[btc_ts[-1]]
+                btc_prev = btc_by_ts[btc_ts[max(0, len(btc_ts) - lb_sig - 1)]]
         btc_ret_sig = (
             math.log(btc_now / btc_prev)
             if (btc_now is not None and btc_prev is not None and btc_now > 0.0 and btc_prev > 0.0)
@@ -595,6 +656,7 @@ def fetch_xsec_live_inputs(
     info_url: str = HL_INFO_URL,
     max_fetch_coins: int = 36,
     lookback_hours: int = 192,
+    extra_coins: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
     """Fetch public read-only HyperCore meta, 1h candles, and 1h funding history."""
     resp = client.post(info_url, json={"type": "metaAndAssetCtxs"}, timeout=10.0)
@@ -637,7 +699,7 @@ def fetch_xsec_live_inputs(
                 "impact_spread_bps": round(imp_bps, 3),
             }
 
-    # Fetch 1h candles & funding history ONLY for BTC + top liquid coins above half the liquidity floor
+    # Fetch 1h candles & funding history ONLY for BTC + top liquid coins (+ any currently open positions)
     cand_coins = sorted(
         [
             c
@@ -647,6 +709,9 @@ def fetch_xsec_live_inputs(
         ],
         key=lambda c: (0 if c == "BTC" else 1, -live_ctxs[c]["oi_usd"]),
     )[: max(12, int(max_fetch_coins))]
+    for ec in sorted(extra_coins or ()):
+        if ec in live_ctxs and ec not in cand_coins:
+            cand_coins.append(ec)
 
     start_ms = max(0, int(now_ms) - max(72, int(lookback_hours)) * MS_PER_HOUR)
     candles_by_coin: dict[str, list[dict[str, Any]]] = {}
@@ -708,14 +773,15 @@ def run_xsec_alpha_paper_tick(
         }
 
     if live_ctxs is None or candles_by_coin is None:
+        open_pos_coins = list((state.get("positions") or {}).keys())
         if client is None:
             with httpx.Client(timeout=10.0) as own_client:
                 f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
-                    own_client, now_ms=ts_ms, cfg=cfg, info_url=info_url
+                    own_client, now_ms=ts_ms, cfg=cfg, info_url=info_url, extra_coins=open_pos_coins
                 )
         else:
             f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
-                client, now_ms=ts_ms, cfg=cfg, info_url=info_url
+                client, now_ms=ts_ms, cfg=cfg, info_url=info_url, extra_coins=open_pos_coins
             )
         ctxs = live_ctxs if live_ctxs is not None else f_ctxs
         candles = candles_by_coin if candles_by_coin is not None else f_candles
@@ -774,12 +840,18 @@ def run_xsec_alpha_paper_tick(
         if cur_px <= 0.0 or last_px <= 0.0 or abs(qty) <= 1e-12:
             continue
         p_start = pc.position_accrual_start_ms(pos, prev_ms)
-        settled_h = pc.settled_hours_between(p_start, ts_ms, cap_hours=dt_cap_h)
         price_d = qty * (cur_px - last_px)
         cur_signed_ntl = qty * cur_px
         fund_h = _f(c_ctx.get("funding_hourly"), 0.0)
+        total_fund_rate, _settled_h = _compute_realized_funding_rate_sum(
+            fund_hist.get(coin) or [],
+            start_ms=p_start,
+            end_ms=ts_ms,
+            fallback_hourly_rate=fund_h,
+            cap_hours=dt_cap_h,
+        )
         # Positive funding rate: shorts (cur_signed_ntl < 0) receive; longs pay.
-        fund_d = (-cur_signed_ntl) * fund_h * settled_h
+        fund_d = (-cur_signed_ntl) * total_fund_rate
         if not (math.isfinite(price_d) and math.isfinite(fund_d)):
             continue
         tick_price_pnl += price_d
@@ -787,6 +859,7 @@ def run_xsec_alpha_paper_tick(
         pos["last_mark_px"] = cur_px
         pos["notional_usd"] = round(abs(cur_signed_ntl), 2)
         pos["signed_notional_usd"] = round(cur_signed_ntl, 2)
+        pos["margin_locked_usd"] = _pos_margin_locked_usd(cur_signed_ntl, cfg.per_leg_margin_leverage)
         pos["last_accrual_ms"] = ts_ms
         pos["hours_held"] = round(_f(pos.get("hours_held")) + max(0.0, (ts_ms - p_start) / 3_600_000.0), 2)
         pos["cum_price_pnl_usd"] = round(_f(pos.get("cum_price_pnl_usd")) + price_d, 4)
@@ -806,6 +879,7 @@ def run_xsec_alpha_paper_tick(
     if cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct:
         if nav_guard_pending is None or (ts_ms - nav_guard_pending) < NAV_GUARD_CONFIRM_MS:
             nav_guard_triggered = True
+            state["nav_guard_triggers"] = int(state.get("nav_guard_triggers") or 0) + 1
             if nav_guard_pending is None:
                 state["nav_guard_pending_ms"] = ts_ms
                 state["nav_guard_pending_ret_pct"] = round(raw_ret_pct, 4)
@@ -861,15 +935,20 @@ def run_xsec_alpha_paper_tick(
                 prev_weights=cur_weights,
                 effective_gross_leverage=eff_gross,
             )
-            if not target_weights and sig_meta.get("reason") == "insufficient_liquid_universe":
+            if not target_weights and sig_meta.get("reason") in ("insufficient_liquid_universe", "btc_history_unavailable"):
+                rsn_str = str(sig_meta.get("reason") or "other")
                 record_gate_rejection(
                     state,
                     ts_ms=ts_ms,
-                    symbol="BASKET",
+                    symbol="BTC" if rsn_str == "btc_history_unavailable" else "BASKET",
                     venue="hyperliquid",
                     apr_pct=0.0,
                     reason="other",
-                    detail=f"eligible={sig_meta.get('alpha_count', 0)}<{cfg.min_active_coins}",
+                    detail=(
+                        "btc_history_unavailable"
+                        if rsn_str == "btc_history_unavailable"
+                        else f"eligible={sig_meta.get('alpha_count', 0)}<{cfg.min_active_coins}"
+                    ),
                 )
 
         if target_weights or (dd_cur >= cfg.dd_halt_entries_pct and positions):
@@ -974,6 +1053,7 @@ def run_xsec_alpha_paper_tick(
                             "last_mark_px": cur_px,
                             "notional_usd": round(abs(raw_target_ntl), 2),
                             "signed_notional_usd": round(raw_target_ntl, 2),
+                            "margin_locked_usd": _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage),
                             "opened_ms": ts_ms,
                             "opened_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
                             "last_accrual_ms": ts_ms,
@@ -1013,6 +1093,7 @@ def run_xsec_alpha_paper_tick(
                         "last_mark_px": cur_px,
                         "notional_usd": round(abs(raw_target_ntl), 2),
                         "signed_notional_usd": round(raw_target_ntl, 2),
+                        "margin_locked_usd": _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage),
                         "opened_ms": ts_ms,
                         "opened_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
                         "last_accrual_ms": ts_ms,
@@ -1048,6 +1129,7 @@ def run_xsec_alpha_paper_tick(
                     cur_pos["last_mark_px"] = cur_px
                     cur_pos["notional_usd"] = round(abs(raw_target_ntl), 2)
                     cur_pos["signed_notional_usd"] = round(raw_target_ntl, 2)
+                    cur_pos["margin_locked_usd"] = _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage)
                     cur_pos["cum_cost_usd"] = round(_f(cur_pos.get("cum_cost_usd")) + fee_usd, 4)
                     cur_pos["net_pnl_usd"] = round(
                         _f(cur_pos.get("cum_price_pnl_usd")) + _f(cur_pos.get("cum_funding_usd")) - cur_pos["cum_cost_usd"],
@@ -1093,7 +1175,9 @@ def run_xsec_alpha_paper_tick(
     state["gross_leverage"] = round(gross_ntl / max(final_equity, 1.0), 4)
     state["margin_locked_usd"] = round(locked_end, 2)
     state["net_dollar_exposure_usd"] = round(net_dollar, 2)
+    state["net_delta_pct"] = round((net_dollar / max(final_equity, 1.0)) * 100.0, 4)
     state["net_btc_beta"] = round(net_beta_usd / max(final_equity, 1.0), 4)
+    state["ex_ante_beta_btc"] = state["net_btc_beta"]
 
     apply_idle_cash_reserve_sweep_to_state(
         state,
@@ -1119,6 +1203,8 @@ def run_xsec_alpha_paper_tick(
         "gross_notional_usd": state["gross_notional_usd"],
         "gross_leverage": state["gross_leverage"],
         "margin_locked_usd": state["margin_locked_usd"],
+        "net_dollar_exposure_usd": state["net_dollar_exposure_usd"],
+        "net_delta_pct": state["net_delta_pct"],
         "net_btc_beta": state["net_btc_beta"],
         "idle_cash_usd": state.get("idle_cash_usd", 0.0),
         "swept_treasury_usd": state.get("swept_treasury_usd", 0.0),
