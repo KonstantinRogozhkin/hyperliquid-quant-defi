@@ -96,7 +96,8 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
     # so lags=(0, 1, 4) matches exact 0s/1s/4s online inference cadence instead of irregular tick counts.
     sec_buckets = ts // 1_000
     unique_secs = np.unique(sec_buckets)
-    if len(unique_secs) >= 30 and int(unique_secs[-1] - unique_secs[0]) <= 86_400:
+    resampled_1s = bool(len(unique_secs) >= 30 and int(unique_secs[-1] - unique_secs[0]) <= 86_400)
+    if resampled_1s:
         res_df = pd.DataFrame(
             {"sec": sec_buckets, "bb": bb, "ba": ba, "bsz1": bsz1, "asz1": asz1, "imb5": imb5}
         ).groupby("sec", sort=True).last()
@@ -137,7 +138,10 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
             "spread_bps": spread_bps,
         }
     )
-    fc = tkan.TemporalKANSplineForecaster(n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0)
+    eff_lag_grid_sec = 1.0 if resampled_1s else 0.0
+    fc = tkan.TemporalKANSplineForecaster(
+        n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0, lag_grid_sec=eff_lag_grid_sec
+    )
     X, names = fc.build_lagged_matrix(feat_df)
     valid_mask = np.isfinite(y_fwd) & np.all(np.isfinite(X), axis=1)
     valid_idx = np.flatnonzero(valid_mask)
@@ -152,7 +156,9 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
         ho_count = max(1, min(50, int(np.ceil(0.20 * n_valid))))
     split = n_valid - ho_count
     if split >= 10:
-        fc_ho = tkan.TemporalKANSplineForecaster(n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0)
+        fc_ho = tkan.TemporalKANSplineForecaster(
+            n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0, lag_grid_sec=eff_lag_grid_sec
+        )
         fc_ho.fit(X[valid_idx[:split]], y_fwd[valid_idx[:split]], feature_names=names)
         ho_preds = fc_ho.predict_batch(X[valid_idx[split:]])
         ho_real = y_fwd[valid_idx[split:]]

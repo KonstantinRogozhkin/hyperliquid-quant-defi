@@ -6519,6 +6519,7 @@ def run_mm_paper_queue_tick(
                     # Sparse snapshot (e.g. 15m paper tick): skip +5s inference/decay update to avoid horizon mismatch.
                     eng._pending.clear()
                     eng._lag_buf.clear()
+                    eng._last_lag_bucket = -1
                     eng._last_tick_ms = ts_ms
                     d_snap = eng.monitor.snapshot()
                     tkan_tilt_bps = 0.0
@@ -6748,11 +6749,13 @@ def run_mm_paper_queue_tick(
                 non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
             realized_markout_bps = fill_half_sp_bps - eff_maker_fee - adverse_cost_bps
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
+            prev_fund_wm_q = max(int(prev_s.get("last_funding_accrual_ms") or 0), coin_prev_obs_ms)
             settled_h = (
-                settled_hours_between(coin_prev_obs_ms, ts_ms, cap_hours=24.0)
-                if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms)
+                settled_hours_between(prev_fund_wm_q, ts_ms, cap_hours=24.0)
+                if (prev_fund_wm_q > 0 and ts_ms > prev_fund_wm_q)
                 else 0.0
             )
+            next_fund_wm_q = max(prev_fund_wm_q, ts_ms)
             funding_pnl = (
                 -prev_inv_usd * (coin_funding_1h_bps * 1e-4) * settled_h
                 if (abs(prev_inv_usd) > 1e-6 and settled_h > 0.0 and coin_funding_1h_bps != 0.0)
@@ -7035,6 +7038,7 @@ def run_mm_paper_queue_tick(
                 "last_bid_px": dec.bid_px,
                 "last_ask_px": dec.ask_px,
                 "observed_at_ms": ts_ms,
+                "last_funding_accrual_ms": next_fund_wm_q,
                 "tkan_observed_at_ms": ts_ms,
                 "updated_at_utc": obs_utc,
                 "tkan_weights_loaded": tkan_loaded_c,
@@ -7236,6 +7240,7 @@ async def run_mm_paper_ws_loop(
     last_books: dict[str, L2BookSnapshot] = {}
     resting_quotes: dict[str, dict[str, Any]] = {}
     ws_touch_prog: dict[str, float] = {}
+    ws_funding_watermarks: dict[str, int] = {}
     lifetimes_by_coin: dict[str, list[float]] = {}
     last_ts_ms = int(prev_doc.get("observed_at_ms") or 0)
     pending_pnl_total = 0.0
@@ -7265,6 +7270,10 @@ async def run_mm_paper_ws_loop(
             min_volume_usd=eff_params.vpin_min_volume_usd,
         )
         ws_touch_prog[coin] = float(prev_s.get("arrival_progress") or 0.0)
+        ws_funding_watermarks[coin] = max(
+            int(prev_s.get("last_funding_accrual_ms") or 0),
+            int(prev_s.get("observed_at_ms") or 0),
+        )
         raw_lt = prev_s.get("quote_lifetimes_ms")
         lifetimes_by_coin[coin] = [
             float(x)
@@ -7613,11 +7622,19 @@ async def run_mm_paper_ws_loop(
                 ask_q_vol = float(cur_q.get("ask_trade_vol_at_px") or 0.0)
                 bid_q_ahead = float(cur_q.get("bid_queue_ahead_sz") or 0.0)
                 ask_q_ahead = float(cur_q.get("ask_queue_ahead_sz") or 0.0)
+                bid_order_sz = float(cur_q.get("bid_sz") or 0.0)
+                if not (math.isfinite(bid_order_sz) and bid_order_sz > 0.0):
+                    bid_order_sz = (float(coin_params.base_order_usd) / resting_bid) if (resting_bid and resting_bid > 0.0) else 0.0
+                ask_order_sz = float(cur_q.get("ask_sz") or 0.0)
+                if not (math.isfinite(ask_order_sz) and ask_order_sz > 0.0):
+                    ask_order_sz = (float(coin_params.base_order_usd) / resting_ask) if (resting_ask and resting_ask > 0.0) else 0.0
+                bid_req_vol = bid_q_ahead + max(1e-9, bid_order_sz)
+                ask_req_vol = ask_q_ahead + max(1e-9, ask_order_sz)
                 bid_trade_filled = bool(
-                    bid_at_bbo and not bid_pre_pulled and bid_q_vol > 0.0 and bid_q_vol >= max(1e-9, bid_q_ahead)
+                    bid_at_bbo and not bid_pre_pulled and bid_q_vol > 0.0 and bid_q_vol >= bid_req_vol
                 )
                 ask_trade_filled = bool(
-                    ask_at_bbo and not ask_pre_pulled and ask_q_vol > 0.0 and ask_q_vol >= max(1e-9, ask_q_ahead)
+                    ask_at_bbo and not ask_pre_pulled and ask_q_vol > 0.0 and ask_q_vol >= ask_req_vol
                 )
                 if bid_trade_filled or ask_trade_filled:
                     if bid_trade_filled and (not ask_trade_filled or move_bps <= 0.0) and resting_bid is not None:
@@ -7737,12 +7754,18 @@ async def run_mm_paper_ws_loop(
                 next_adv_pause_since_ws = obs_ms
 
         inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
-        prev_coin_obs_ms_ws = int(prev_s.get("observed_at_ms") or 0)
+        prev_fund_wm_ws = max(
+            int(ws_funding_watermarks.get(coin) or 0),
+            int(prev_s.get("last_funding_accrual_ms") or 0),
+            int(prev_s.get("observed_at_ms") or 0),
+        )
         settled_h_ws = (
-            settled_hours_between(prev_coin_obs_ms_ws, obs_ms, cap_hours=24.0)
-            if (prev_coin_obs_ms_ws > 0 and obs_ms > prev_coin_obs_ms_ws)
+            settled_hours_between(prev_fund_wm_ws, obs_ms, cap_hours=24.0)
+            if (prev_fund_wm_ws > 0 and obs_ms > prev_fund_wm_ws)
             else 0.0
         )
+        next_fund_wm_ws = max(prev_fund_wm_ws, obs_ms)
+        ws_funding_watermarks[coin] = next_fund_wm_ws
         funding_pnl_ws = (
             -prev_inv_usd * (coin_funding_1h_bps * 1e-4) * settled_h_ws
             if (abs(prev_inv_usd) > 1e-6 and settled_h_ws > 0.0 and coin_funding_1h_bps != 0.0)
@@ -7993,6 +8016,7 @@ async def run_mm_paper_ws_loop(
             "last_bid_px": dec.bid_px,
             "last_ask_px": dec.ask_px,
             "observed_at_ms": obs_ms,
+            "last_funding_accrual_ms": next_fund_wm_ws,
             "tkan_observed_at_ms": obs_ms,
             "updated_at_utc": obs_utc,
             "tkan_weights_loaded": bool(eng is not None and eng.forecaster.is_fitted),

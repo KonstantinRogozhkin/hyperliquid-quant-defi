@@ -220,30 +220,51 @@ def test_mm_queue_tick_and_ws_loop_accrue_hourly_funding_and_ws_queue_touch_fill
         funding_target_inventory_share=0.0,
         enable_ws_queue_touch_fills=True,
     )
-    # Book 0 (t_before): spread is 16 bps (99.92 / 100.08) -> resting quote clamps to BBO (99.92 / 100.08) with bid_sz1=5.0
-    # Trades message: sell print of sz=6.0 at 99.92 depletes queue ahead (5.0) without crossing mid!
-    # Book 1 (t_before + 200ms): BBO still 99.92 / 100.08 -> triggers non-adverse passive bid fill (+$100 long)
-    # Book 2 (t_after): crosses hour boundary with +$100 long inventory and +87.6% APR -> pays -$0.01 funding!
+    # Book 0 (t_before): spread is 16 bps (99.92 / 100.08) -> resting quote clamps to BBO (99.92 / 100.08) with bid_sz1=5.0, bid_sz=~1.0
+    # Trades 1: sell print of sz=5.0 at 99.92 ONLY clears queue ahead (5.0) without covering our resting order (~1.0) -> MUST NOT fill!
+    # Trades 2: additional sell print of sz=1.5 at 99.92 brings cum trade vol to 6.5 >= 5.0 + ~1.0 -> triggers non-adverse passive bid fill!
+    # Book 3 (t_after): crosses hour boundary -> pays funding ONCE;
+    # Book 4 (t_before + 300ms, out-of-order delayed packet) -> Book 5 (t_after + 500ms) -> MUST NOT double-charge funding!
     msgs = [
         {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_before, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
-        {"channel": "trades", "data": [{"coin": "xyz:NVDA", "side": "A", "px": "99.92", "sz": "6.0", "time": t_before + 100}]},
-        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_before + 200, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
-        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_after, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
+        {"channel": "trades", "data": [{"coin": "xyz:NVDA", "side": "A", "px": "99.92", "sz": "5.0", "time": t_before + 80}]},
+        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_before + 100, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
     ]
-    res_ws = asyncio.run(
+    res_no_fill = asyncio.run(
         mm.run_mm_paper_ws_loop(
-            d_ws,
+            d_ws / "no_fill",
             coins=("xyz:NVDA",),
             params=ws_params,
             funding_apr_by_coin={"xyz:NVDA": 87.6},
             ws_messages=msgs,
         )
     )
+    assert res_no_fill["summaries"]["xyz:NVDA"]["fills_count"] == 0
+
+    msgs_fill = msgs + [
+        {"channel": "trades", "data": [{"coin": "xyz:NVDA", "side": "A", "px": "99.92", "sz": "1.5", "time": t_before + 150}]},
+        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_before + 200, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
+        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_after, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
+        # Out-of-order delayed BBO before hour boundary followed by fresh packet after hour boundary: must NOT double-charge funding!
+        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_before + 300, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
+        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_after + 500, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
+    ]
+    res_ws = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            d_ws / "fill_and_monotonic_funding",
+            coins=("xyz:NVDA",),
+            params=ws_params,
+            funding_apr_by_coin={"xyz:NVDA": 87.6},
+            ws_messages=msgs_fill,
+        )
+    )
     sws = res_ws["summaries"]["xyz:NVDA"]
-    assert sws["non_adverse_fills_count"] >= 1
+    assert sws["non_adverse_fills_count"] == 1
     assert sws["adverse_fills_count"] == 0
     assert sws["vw_markout_5s_bps"] > 0.0
-    assert sws["cum_funding_usd"] < 0.0  # long inventory paid positive funding across hour boundary
+    # Exactly 1 hour settlement on ~$100 long at +1.0 bps/h = -$0.01 (never doubled to -$0.02!)
+    assert sws["cum_funding_usd"] == pytest.approx(-sws["inventory_usd"] * 1e-4, abs=1e-4)
+    assert sws["last_funding_accrual_ms"] == t_after + 500
 
 
 def test_tkan_fit_resamples_variable_rate_ticks_to_1s_grid() -> None:
@@ -274,6 +295,19 @@ def test_tkan_fit_resamples_variable_rate_ticks_to_1s_grid() -> None:
     # Resampled onto 90 uniform 1s buckets -> n_samples <= 90 (not 180 raw irregular ticks!)
     assert out["fit_meta"]["n_samples"] <= 90
     assert out["fit_meta"]["n_samples"] >= 60
+    assert out["lag_grid_sec"] == pytest.approx(1.0)
+
+    # OnlineTKANEngine must align _lag_buf onto the exact same 1s grid (sub-second ticks update lag-0 in place!)
+    from hl_quant.hl_lob_tkan import OnlineTKANEngine, TemporalKANSplineForecaster
+
+    fc_loaded = TemporalKANSplineForecaster.from_dict(out)
+    assert fc_loaded.lag_grid_sec == pytest.approx(1.0)
+    eng = OnlineTKANEngine(fc_loaded)
+    for k in range(5):
+        eng.on_tick(_make_book("xyz:NVDA", mid=100.0, ts_ms=t0 + k * 150), ts_ms=t0 + k * 150, mid_px=100.0)
+    assert len(eng._lag_buf) == 1  # 5 sub-second messages in the same 1s bucket -> single lag-0 bucket!
+    eng.on_tick(_make_book("xyz:NVDA", mid=100.0, ts_ms=t0 + 1_100), ts_ms=t0 + 1_100, mid_px=100.0)
+    assert len(eng._lag_buf) == 2  # next 1s bucket advances lag buffer by 1!
 
 
 # --------------------------------------------------------------------------- Part 2: HIP-3 Carry Bugfixes & Autopilot Cap

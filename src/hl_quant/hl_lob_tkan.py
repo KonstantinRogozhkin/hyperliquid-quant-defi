@@ -46,6 +46,7 @@ class TemporalKANSplineForecaster:
         lags: tuple[int, ...] = (0, 1, 4),
         ridge_alpha: float = 5.0,
         max_pred_bps: float = 10.0,
+        lag_grid_sec: float = 0.0,
     ) -> None:
         if n_knots < 3:
             raise ValueError("n_knots must be >= 3")
@@ -53,6 +54,7 @@ class TemporalKANSplineForecaster:
         self.lags = tuple(sorted({max(0, int(lg)) for lg in lags}))
         self.ridge_alpha = max(1e-6, float(ridge_alpha))
         self.max_pred_bps = max(0.5, float(max_pred_bps))
+        self.lag_grid_sec = max(0.0, float(lag_grid_sec)) if math.isfinite(float(lag_grid_sec)) else 0.0
         self.knots = np.linspace(-1.0, 1.0, self.n_knots, dtype=np.float64)
         self.inv_step = float(self.n_knots - 1) / 2.0  # 1 / knot_spacing on [-1, 1]
         self._feat_center: np.ndarray | None = None
@@ -219,6 +221,7 @@ class TemporalKANSplineForecaster:
             "lags": list(self.lags),
             "ridge_alpha": self.ridge_alpha,
             "max_pred_bps": self.max_pred_bps,
+            "lag_grid_sec": self.lag_grid_sec,
             "fitted": self.is_fitted,
             "feature_names": list(self._feature_names),
             "bias": float(self._bias),
@@ -234,6 +237,7 @@ class TemporalKANSplineForecaster:
             lags=tuple(int(lg) for lg in (payload.get("lags") or (0, 1, 4))),
             ridge_alpha=float(payload.get("ridge_alpha", 5.0)),
             max_pred_bps=float(payload.get("max_pred_bps", 10.0)),
+            lag_grid_sec=float(payload.get("lag_grid_sec", 0.0) or 0.0),
         )
         fc = payload.get("feat_center")
         fs = payload.get("feat_scale")
@@ -504,6 +508,8 @@ class OnlineTKANEngine:
         self._lag_buf: deque[list[float]] = deque(maxlen=self._max_lag_p1)
         self._pending: deque[tuple[int, float, float]] = deque(maxlen=max(64, int(max_pending)))
         self._last_tick_ms: int = 0
+        self._lag_grid_ms: int = max(0, int(round(float(self.forecaster.lag_grid_sec) * 1000.0)))
+        self._last_lag_bucket: int = -1
         self._last_decay_snap: AlphaDecaySnapshot = self.monitor.snapshot()
         self._last_raw_pred_bps: float = 0.0
         self._last_tilt_bps: float = 0.0
@@ -574,6 +580,7 @@ class OnlineTKANEngine:
 
         if self._last_tick_ms > 0 and t_ms > self._last_tick_ms and (t_ms - self._last_tick_ms) > max_horizon_ms:
             self._lag_buf.clear()
+            self._last_lag_bucket = -1
         if t_ms > 0:
             self._last_tick_ms = t_ms
 
@@ -591,17 +598,61 @@ class OnlineTKANEngine:
 
         lag_buf = self._lag_buf
         max_len = self._max_lag_p1
-        if len(lag_buf) == max_len:
-            slot = lag_buf.popleft()
-            slot[0] = imb1
-            slot[1] = imb5
-            slot[2] = micro_disp_bps
-            slot[3] = spread_bps
-            lag_buf.append(slot)
-            buf_full = True
+        grid_ms = self._lag_grid_ms
+        if grid_ms > 0 and t_ms > 0:
+            cur_bucket = t_ms // grid_ms
+            last_bucket = self._last_lag_bucket
+            if last_bucket >= 0 and cur_bucket <= last_bucket and lag_buf:
+                # Same time bucket (or delayed packet): update current lag-0 slot in place without shifting historical second-lags.
+                if cur_bucket == last_bucket:
+                    slot = lag_buf[-1]
+                    slot[0] = imb1
+                    slot[1] = imb5
+                    slot[2] = micro_disp_bps
+                    slot[3] = spread_bps
+                buf_full = len(lag_buf) == max_len
+            else:
+                if last_bucket >= 0 and lag_buf:
+                    missed = cur_bucket - last_bucket - 1
+                    if missed > 3:
+                        lag_buf.clear()
+                    elif missed > 0:
+                        prev_row = lag_buf[-1]
+                        fill_n = missed if missed < max_len else max_len
+                        for _ in range(fill_n):
+                            if len(lag_buf) == max_len:
+                                slot = lag_buf.popleft()
+                                slot[0] = prev_row[0]
+                                slot[1] = prev_row[1]
+                                slot[2] = prev_row[2]
+                                slot[3] = prev_row[3]
+                                lag_buf.append(slot)
+                            else:
+                                lag_buf.append([prev_row[0], prev_row[1], prev_row[2], prev_row[3]])
+                if len(lag_buf) == max_len:
+                    slot = lag_buf.popleft()
+                    slot[0] = imb1
+                    slot[1] = imb5
+                    slot[2] = micro_disp_bps
+                    slot[3] = spread_bps
+                    lag_buf.append(slot)
+                    buf_full = True
+                else:
+                    lag_buf.append([imb1, imb5, micro_disp_bps, spread_bps])
+                    buf_full = len(lag_buf) == max_len
+                self._last_lag_bucket = cur_bucket
         else:
-            lag_buf.append([imb1, imb5, micro_disp_bps, spread_bps])
-            buf_full = len(lag_buf) == max_len
+            if len(lag_buf) == max_len:
+                slot = lag_buf.popleft()
+                slot[0] = imb1
+                slot[1] = imb5
+                slot[2] = micro_disp_bps
+                slot[3] = spread_bps
+                lag_buf.append(slot)
+                buf_full = True
+            else:
+                lag_buf.append([imb1, imb5, micro_disp_bps, spread_bps])
+                buf_full = len(lag_buf) == max_len
 
         fc = self.forecaster
         if not fc._pred_specs and fc._weights_dm is None:
@@ -644,6 +695,7 @@ class OnlineTKANEngine:
         return {
             "horizon_ms": self.horizon_ms,
             "last_tick_ms": self._last_tick_ms,
+            "last_lag_bucket": self._last_lag_bucket,
             "lag_buf": [list(row) for row in self._lag_buf],
             "pending": [[int(t), float(m), float(p)] for t, m, p in self._pending],
             "monitor": self.monitor.to_dict(),
@@ -651,6 +703,13 @@ class OnlineTKANEngine:
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         self._last_tick_ms = int(state.get("last_tick_ms") or 0)
+        raw_lb = state.get("last_lag_bucket")
+        if raw_lb is not None:
+            self._last_lag_bucket = int(raw_lb)
+        elif self._lag_grid_ms > 0 and self._last_tick_ms > 0:
+            self._last_lag_bucket = self._last_tick_ms // self._lag_grid_ms
+        else:
+            self._last_lag_bucket = -1
         self._lag_buf.clear()
         for row in state.get("lag_buf") or []:
             if isinstance(row, (list, tuple)) and len(row) == 4:
