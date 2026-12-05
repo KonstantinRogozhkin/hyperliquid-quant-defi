@@ -692,12 +692,24 @@ def run_hip3_paper_tick(
         if markets is None:
             assert http_client is not None
             _, live_markets = hip3.fetch_hip3_builders_and_markets(http_client, info_url=info_url, min_day_vol_usd=0.0)
-            if cfg.enable_lighter_rwa and live_markets:
-                hip3_bases = {m.base_symbol for m in live_markets}
-                lt_rwa_mkts = hip3.fetch_lighter_rwa_as_hip3_markets(
-                    http_client, hip3_bases=hip3_bases, min_day_vol_usd=0.0
+            has_legacy_lighter_pos = any(
+                isinstance(p, dict)
+                and (
+                    str(p.get("short_symbol") or "").startswith("lighter:")
+                    or str(p.get("long_symbol") or "").startswith("lighter:")
                 )
-                live_markets = [*live_markets, *lt_rwa_mkts]
+                for p in (state.get("positions") or {}).values()
+            )
+            if (cfg.enable_lighter_rwa or has_legacy_lighter_pos) and live_markets:
+                hip3_bases = {m.base_symbol for m in live_markets}
+                try:
+                    lt_rwa_mkts = hip3.fetch_lighter_rwa_as_hip3_markets(
+                        http_client, hip3_bases=hip3_bases, min_day_vol_usd=0.0
+                    )
+                    live_markets = [*live_markets, *lt_rwa_mkts]
+                except Exception:
+                    if cfg.enable_lighter_rwa:
+                        raise
         else:
             live_markets = list(markets)
 
@@ -1171,13 +1183,24 @@ def run_hip3_paper_tick(
             s_mkt = by_symbol.get(str(pos["short_symbol"]))
             l_mkt = by_symbol.get(str(pos["long_symbol"]))
             exit_reason = ""
+            is_legacy_lighter = (
+                str(pos.get("short_symbol") or "").startswith("lighter:")
+                or str(pos.get("long_symbol") or "").startswith("lighter:")
+            )
             if bool(pos.get("split_margin_leg_liquidated", False)):
                 exit_reason = "split_margin_leg_liquidation"
+            elif is_legacy_lighter and (not cfg.enable_lighter_rwa) and (s_mkt and l_mkt):
+                exit_reason = "venue_disabled_policy"
             elif not (s_mkt and l_mkt):
                 if not hip3_online:
                     continue
                 # Wall-clock ticks, not invocations (see cross_dex_paper).
-                pos["missing_streak"] = pc.advance_streak(pos.get("missing_streak"), qualifies=True, now_ms=ts_ms)
+                pos["missing_streak"] = pc.advance_streak(
+                    pos.get("missing_streak"),
+                    qualifies=True,
+                    now_ms=ts_ms,
+                    min_spacing_hours=cfg.min_streak_spacing_hours,
+                )
                 miss = streak_count(pos["missing_streak"])
                 pos["missing_quote_ticks"] = miss
                 if miss >= cfg.max_missing_ticks:
@@ -1401,11 +1424,12 @@ def run_hip3_paper_tick(
 
         # 3. Scan cross-builder candidates (restricted to allowed_dexes if configured) and update local clean streaks
         allowed_dex_set = {str(d).strip().lower() for d in cfg.allowed_dexes if str(d).strip()}
-        scan_markets = (
-            [m for m in live_markets if str(getattr(m, "dex", "") or "").strip().lower() in allowed_dex_set]
-            if allowed_dex_set
-            else live_markets
-        )
+        scan_markets = [
+            m
+            for m in live_markets
+            if (cfg.enable_lighter_rwa or (str(getattr(m, "dex", "") or "").strip().lower() != "lighter" and not str(getattr(m, "full_symbol", "") or "").startswith("lighter:")))
+            and (not allowed_dex_set or str(getattr(m, "dex", "") or "").strip().lower() in allowed_dex_set)
+        ]
         opps = hip3.scan_hip3_cross_builder_arb(
             scan_markets,
             min_leg_vol_usd=cfg.min_leg_vol_usd,

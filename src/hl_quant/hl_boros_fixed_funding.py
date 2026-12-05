@@ -27,9 +27,14 @@ from hl_quant import cross_dex_scanner as cds
 
 BOROS_MARKETS_URL = "https://api-boros.pendle.finance/apis/v1/markets"
 BOROS_ASSETS_URL = "https://api-boros.pendle.finance/apis/v1/assets"
+BOROS_ORDERBOOK_URL = "https://api-boros.pendle.finance/apis/v1/markets/order-book"
 GATE_FUTURES_CONTRACTS_URL = "https://api.gateio.ws/api/v4/futures/usdt/contracts"
 GATE_FUNDING_HISTORY_URL = "https://api.gateio.ws/api/v4/futures/usdt/funding_rate"
+BINANCE_FUNDING_HISTORY_URL = "https://fapi.binance.com/fapi/v1/fundingRate"
+OKX_FUNDING_HISTORY_URL = "https://www.okx.com/api/v5/public/funding-rate-history"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
+SOLO_CEX_MIN_OI_USD = 500_000.0
+SOLO_CEX_MIN_VOLUME_24H_USD = 50_000.0
 
 _DEFAULT_COLLATERAL_SYMBOLS: dict[int, str] = {
     1: "WBTC",
@@ -81,6 +86,20 @@ class BorosActiveMarket:
     gate_ewma_72h_floating_apr_pct: float | None = None
     max_leverage: float | None = None
     est_margin_ratio: float | None = None
+    venue: str = ""
+    margin_floor_pct: float | None = None
+    t_thresh_days: float | None = None
+    k_im: float | None = None
+    taker_fee_bps: float | None = None
+    settle_fee_apr_pct: float | None = None
+    est_im_ratio_short: float | None = None
+    est_im_ratio_long: float | None = None
+    safe_margin_ratio: float | None = None
+    ewma_14d_floating_apr_pct: float | None = None
+    bid_vwap_25k_apr_pct: float | None = None
+    ask_vwap_25k_apr_pct: float | None = None
+    l2_half_spread_apr_pct: float | None = None
+    collateral_usd_px: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -117,23 +136,119 @@ def is_boros_spread_market_meta(
     return has_gate and has_hl
 
 
-def _extract_boros_margin_params(raw: dict[str, Any]) -> tuple[float | None, float | None]:
-    """Extract ``(max_leverage, est_margin_ratio)`` from raw Boros ``metadata`` / ``config``."""
+def classify_boros_market_venue(
+    *,
+    is_spread: bool,
+    is_hl: bool,
+    name: object = "",
+    symbol: object = "",
+    funding_rate_symbol: object = "",
+) -> str:
+    """Classify Boros market venue (``hyperliquid``, ``gate``, ``binance``, ``okx``, ``spread``, or ``""``)."""
+    if is_spread:
+        return "spread"
+    if is_hl:
+        return "hyperliquid"
+    blob = f"{name or ''} {symbol or ''} {funding_rate_symbol or ''}".upper()
+    if "GATE" in blob:
+        return "gate"
+    if "BINANCE" in blob or "BN-" in blob or "-BN-" in blob:
+        return "binance"
+    if "OKX" in blob:
+        return "okx"
+    return ""
+
+
+def _extract_boros_margin_details(
+    raw: dict[str, Any],
+    *,
+    days_to_maturity: float = 0.0,
+    mark_apr_frac: float = 0.0,
+) -> dict[str, float | None]:
+    """Extract true on-chain Boros IM, fee parameters, and 3x-buffered ``safe_margin_ratio``.
+
+    Verified against Pendle Boros ``/v1/simulations/place-order-anonymous``:
+      ``est_im_short = max(|markApr|, marginFloor) * max(TTM_yr, tThresh_yr) * kIM``
+      ``est_im_long  = est_im_short + max(0, markApr) * TTM_yr``
+      ``safe_margin_ratio = max(3.0 * max(est_im_short, est_im_long), 0.025)``
+    """
+    im = raw.get("imData") or {}
     md = raw.get("metadata") or {}
     cfg_raw = raw.get("config") or {}
+    ext_cfg = raw.get("extConfig") or {}
+
     max_lev_val = _f(md.get("maxLeverage"), 0.0)
     max_lev = round(max_lev_val, 4) if max_lev_val > 0.0 else None
 
     k_im_raw = _f(cfg_raw.get("kIM"), 0.0)
-    k_im_ratio = (k_im_raw / 1e18) if k_im_raw > 10.0 else k_im_raw
-    k_im_opt = k_im_ratio if 0.01 <= k_im_ratio <= 1.0 else None
+    k_im_val = (k_im_raw / 1e18) if k_im_raw > 10.0 else k_im_raw
+    if k_im_val <= 0.0 and max_lev_val > 0.0:
+        k_im_val = 1.0 / max_lev_val
+    k_im = round(k_im_val, 6) if k_im_val > 0.0 else None
 
-    lev_ratio = (1.0 / max_lev_val) if max_lev_val > 0.0 else None
-    candidates = [x for x in (k_im_opt, lev_ratio) if x is not None and math.isfinite(x) and x > 0.0]
-    if not candidates:
-        return max_lev, None
-    est_ratio = round(min(1.0, max(0.05, max(candidates))), 4)
-    return max_lev, est_ratio
+    mf_raw = _f(im.get("marginFloor"), 0.0)
+    margin_floor = (mf_raw / 100.0) if mf_raw > 1.5 else mf_raw
+    margin_floor_pct = round(margin_floor * 100.0, 4) if margin_floor > 0.0 else None
+
+    t_thresh_sec = _f(cfg_raw.get("tThresh"), 0.0)
+    t_thresh_days_val = (t_thresh_sec / 86_400.0) if t_thresh_sec > 0.0 else 0.0
+    t_thresh_days = round(t_thresh_days_val, 3) if t_thresh_days_val > 0.0 else None
+
+    taker_raw = _f(cfg_raw.get("takerFee"), 0.0)
+    taker_frac = (taker_raw / 1e18) if taker_raw > 1.0 else taker_raw
+    taker_fee_bps = round(taker_frac * 1e4, 4) if taker_frac > 0.0 else None
+
+    settle_raw = _f(ext_cfg.get("settleFeeRate"), 0.0)
+    settle_frac = (settle_raw / 1e18) if settle_raw > 1.0 else settle_raw
+    settle_fee_apr_pct = round(settle_frac * 100.0, 4) if settle_frac > 0.0 else None
+
+    ttm_d = max(0.0, _f(days_to_maturity, 0.0))
+    ttm_yr = ttm_d / 365.0
+    eff_ttm_yr = max(ttm_yr, t_thresh_days_val / 365.0)
+    eff_rate = max(abs(_f(mark_apr_frac, 0.0)), margin_floor)
+
+    est_im_short: float | None = None
+    est_im_long: float | None = None
+    safe_margin_ratio: float | None = None
+    if k_im is not None and eff_rate > 0.0 and eff_ttm_yr > 0.0:
+        im_s = eff_rate * eff_ttm_yr * k_im
+        im_l = im_s + max(0.0, _f(mark_apr_frac, 0.0)) * ttm_yr
+        est_im_short = round(min(1.0, max(0.0, im_s)), 6)
+        est_im_long = round(min(1.0, max(0.0, im_l)), 6)
+        safe_margin_ratio = round(min(1.0, max(0.025, 3.0 * max(im_s, im_l))), 4)
+    elif k_im is not None or max_lev is not None:
+        # Fallback when marginFloor/markApr/TTM are all absent (e.g. minimal offline fixtures)
+        candidates = [x for x in (k_im, (1.0 / max_lev) if max_lev else None) if x is not None and x > 0.0]
+        if candidates:
+            safe_margin_ratio = round(min(1.0, max(0.025, max(candidates))), 4)
+
+    return {
+        "max_leverage": max_lev,
+        "margin_floor_pct": margin_floor_pct,
+        "t_thresh_days": t_thresh_days,
+        "k_im": k_im,
+        "taker_fee_bps": taker_fee_bps,
+        "settle_fee_apr_pct": settle_fee_apr_pct,
+        "est_im_ratio_short": est_im_short,
+        "est_im_ratio_long": est_im_long,
+        "safe_margin_ratio": safe_margin_ratio,
+        "est_margin_ratio": safe_margin_ratio,
+    }
+
+
+def _extract_boros_margin_params(
+    raw: dict[str, Any],
+    *,
+    days_to_maturity: float = 0.0,
+    mark_apr_frac: float = 0.0,
+) -> tuple[float | None, float | None]:
+    """Extract ``(max_leverage, safe_margin_ratio)`` from raw Boros ``imData`` / ``metadata`` / ``config``."""
+    det = _extract_boros_margin_details(
+        raw,
+        days_to_maturity=days_to_maturity,
+        mark_apr_frac=mark_apr_frac,
+    )
+    return det["max_leverage"], det["safe_margin_ratio"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,6 +544,272 @@ def fetch_gate_funding_ewma_apr_pct(
     )
 
 
+def _infer_step_hours(ts_list: Sequence[float], default_hours: float = 8.0) -> float:
+    dts_h: list[float] = []
+    for idx in range(len(ts_list) - 1):
+        dt_raw = ts_list[idx + 1] - ts_list[idx]
+        if dt_raw <= 0.0:
+            continue
+        dt_sec = (dt_raw / 1_000.0) if ts_list[idx] > 1e11 else dt_raw
+        dt_h = dt_sec / 3_600.0
+        if 0.25 <= dt_h <= 24.0:
+            dts_h.append(dt_h)
+    if dts_h:
+        dts_h.sort()
+        return max(0.5, min(24.0, dts_h[len(dts_h) // 2]))
+    return default_hours
+
+
+def fetch_hl_funding_ewma_14d_apr_pct(
+    client: httpx.Client,
+    coin: str,
+    *,
+    now_ms: int | None = None,
+    info_url: str = HL_INFO_URL,
+    timeout_s: float = 10.0,
+) -> tuple[float | None, float | None, float | None]:
+    """Fetch Hyperliquid 14d hourly fundingHistory and return ``(ewma_72h, ewma_7d, ewma_14d)``."""
+    end_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    start_ms = max(0, end_ms - 336 * 3_600_000)
+    try:
+        try:
+            resp = client.post(
+                info_url,
+                json={"type": "fundingHistory", "coin": str(coin).upper(), "startTime": start_ms, "endTime": end_ms},
+                timeout=timeout_s,
+            )
+        except TypeError:
+            resp = client.post(
+                info_url,
+                json={"type": "fundingHistory", "coin": str(coin).upper(), "startTime": start_ms, "endTime": end_ms},
+            )
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return None, None, None
+    if not isinstance(payload, list) or not payload:
+        return None, None, None
+    rows = sorted((r for r in payload if isinstance(r, dict)), key=lambda r: _f(r.get("time"), 0.0))
+    aprs = [fr * 8_760.0 for row in rows if (fr := _opt_pct(row.get("fundingRate"))) is not None]
+    if not aprs:
+        return None, None, None
+    return (
+        compute_funding_ewma_apr_pct(aprs, tau_hours=72.0, step_hours=1.0),
+        compute_funding_ewma_apr_pct(aprs, tau_hours=168.0, step_hours=1.0),
+        compute_funding_ewma_apr_pct(aprs, tau_hours=336.0, step_hours=1.0),
+    )
+
+
+def _row_ts_sec(row: dict[str, Any], ts_key: str) -> float:
+    raw = _f(row.get(ts_key), 0.0)
+    if raw <= 0.0:
+        return 0.0
+    return (raw / 1_000.0) if raw > 1e11 else raw
+
+
+def fetch_cex_funding_ewma_14d_apr_pct(
+    client: httpx.Client,
+    venue: str,
+    coin: str,
+    *,
+    limit: int = 360,
+    lookback_hours: float = 336.0,
+    timeout_s: float = 8.0,
+) -> tuple[float | None, float | None, float | None]:
+    """Fetch Gate.io / Binance / OKX funding history covering ``lookback_hours`` (336h) and return ``(ewma_72h, ewma_7d, ewma_14d)``.
+
+    Uses a 360-record window for Gate/Binance (covering >=14d even for 1h contracts) and paginates
+    OKX ``funding-rate-history`` via ``after`` (max 100/page, up to 4 pages) until the full 336h
+    window is covered. Suppresses 7d / 14d outputs when the returned history spans less than 75%
+    of the requested horizon so truncated boundary spikes cannot masquerade as long-term EWMAs.
+    """
+    v = str(venue or "").strip().lower()
+    sym_u = str(coin or "").strip().upper()
+    if not sym_u:
+        return None, None, None
+    eff_limit = max(6, int(limit))
+    target_span_sec = max(24.0, float(lookback_hours)) * 3_600.0
+    rows: list[dict[str, Any]] = []
+    ts_key = "t"
+    rate_key = "r"
+    try:
+        if v == "gate":
+            resp = client.get(
+                GATE_FUNDING_HISTORY_URL,
+                params={"contract": f"{sym_u}_USDT", "limit": min(1000, eff_limit)},
+                timeout=timeout_s,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            if isinstance(payload, list):
+                rows = [r for r in payload if isinstance(r, dict)]
+        elif v == "binance":
+            resp = client.get(
+                BINANCE_FUNDING_HISTORY_URL,
+                params={"symbol": f"{sym_u}USDT", "limit": min(1000, eff_limit)},
+                timeout=timeout_s,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            if isinstance(payload, list):
+                rows = [r for r in payload if isinstance(r, dict)]
+            ts_key, rate_key = "fundingTime", "fundingRate"
+        elif v == "okx":
+            ts_key, rate_key = "fundingTime", "fundingRate"
+            page_limit = min(100, eff_limit)
+            seen_ts: set[int] = set()
+            after_cursor: str | None = None
+            max_pages = max(1, min(6, (eff_limit + page_limit - 1) // page_limit))
+            for _ in range(max_pages):
+                params: dict[str, Any] = {"instId": f"{sym_u}-USDT-SWAP", "limit": page_limit}
+                if after_cursor is not None:
+                    params["after"] = after_cursor
+                resp = client.get(OKX_FUNDING_HISTORY_URL, params=params, timeout=timeout_s)
+                resp.raise_for_status()
+                payload = resp.json()
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(data, list) or not data:
+                    break
+                page_rows = [r for r in data if isinstance(r, dict)]
+                oldest_raw: int | None = None
+                added = 0
+                for r in page_rows:
+                    ts_raw = int(_f(r.get(ts_key), 0.0))
+                    if ts_raw > 0:
+                        if oldest_raw is None or ts_raw < oldest_raw:
+                            oldest_raw = ts_raw
+                        if ts_raw in seen_ts:
+                            continue
+                        seen_ts.add(ts_raw)
+                    rows.append(r)
+                    added += 1
+                if added == 0 or len(page_rows) < page_limit or oldest_raw is None:
+                    break
+                cur_ts_secs = [_row_ts_sec(r, ts_key) for r in rows if _row_ts_sec(r, ts_key) > 0.0]
+                if cur_ts_secs and (max(cur_ts_secs) - min(cur_ts_secs)) >= target_span_sec:
+                    break
+                after_cursor = str(oldest_raw)
+        else:
+            return None, None, None
+    except Exception:
+        return None, None, None
+    if not rows:
+        return None, None, None
+    # Deduplicate by normalized timestamp and sort chronologically
+    dedup_by_ts: dict[float, dict[str, Any]] = {}
+    for r in rows:
+        ts_s = _row_ts_sec(r, ts_key)
+        if ts_s > 0.0:
+            dedup_by_ts[ts_s] = r
+    if dedup_by_ts:
+        rows = [dedup_by_ts[k] for k in sorted(dedup_by_ts.keys())]
+    else:
+        rows.sort(key=lambda r: _f(r.get(ts_key), 0.0))
+    ts_list = [_f(r.get(ts_key), 0.0) for r in rows if _f(r.get(ts_key), 0.0) > 0.0]
+    row_iv_s = next((_f(r.get("funding_interval"), 0.0) for r in rows if _f(r.get("funding_interval"), 0.0) > 0.0), 0.0)
+    step_hours = max(0.5, min(24.0, row_iv_s / 3_600.0)) if row_iv_s > 0.0 else _infer_step_hours(ts_list, 8.0)
+    ts_secs = [_row_ts_sec(r, ts_key) for r in rows if _row_ts_sec(r, ts_key) > 0.0]
+    span_hours = ((max(ts_secs) - min(ts_secs)) / 3_600.0) if len(ts_secs) >= 2 else 0.0
+    periods_per_day = 24.0 / step_hours
+    aprs = [fr * periods_per_day * 365.0 for row in rows if (fr := _opt_pct(row.get(rate_key))) is not None]
+    if not aprs:
+        return None, None, None
+    ew72 = compute_funding_ewma_apr_pct(aprs, tau_hours=72.0, step_hours=step_hours) if (span_hours >= 24.0 or len(ts_secs) < 2) else None
+    ew7d = compute_funding_ewma_apr_pct(aprs, tau_hours=168.0, step_hours=step_hours) if (span_hours >= 126.0 or len(ts_secs) < 2) else None
+    ew14d = (
+        compute_funding_ewma_apr_pct(aprs, tau_hours=336.0, step_hours=step_hours)
+        if (span_hours >= 0.75 * float(lookback_hours) or len(ts_secs) < 2)
+        else None
+    )
+    return ew72, ew7d, ew14d
+
+
+def _walk_boros_l2_side(
+    ia_list: Sequence[Any],
+    sz_list: Sequence[Any],
+    *,
+    tick_size: float,
+    collateral_usd_px: float,
+    target_usd: float,
+) -> float | None:
+    """Walk one Boros L2 orderbook side using ``collateral_usd_px`` (verified unit convention)."""
+    if not ia_list or not sz_list or collateral_usd_px <= 0.0 or target_usd <= 0.0:
+        return None
+    filled = 0.0
+    weighted = 0.0
+    for ia_raw, sz_raw in zip(ia_list, sz_list):
+        ia_v = _f(ia_raw, math.nan)
+        sz_v = _f(sz_raw, math.nan)
+        if not (math.isfinite(ia_v) and math.isfinite(sz_v)) or sz_v <= 0.0:
+            continue
+        apr_pct = ia_v * tick_size * 100.0
+        sz_units = (sz_v / 1e18) if sz_v > 1e9 else sz_v
+        lvl_usd = sz_units * collateral_usd_px
+        take = min(lvl_usd, target_usd - filled)
+        if take > 0.0:
+            weighted += take * apr_pct
+            filled += take
+        if filled >= target_usd * 0.999:
+            break
+    if filled < target_usd * 0.999:
+        return None
+    return round(weighted / filled, 4)
+
+
+def fetch_boros_orderbook_vwap(
+    client: httpx.Client,
+    market_id: int,
+    *,
+    collateral_usd_px: float,
+    target_notional_usd: float = 25_000.0,
+    tick_size: float = 0.0001,
+    url: str = BOROS_ORDERBOOK_URL,
+    timeout_s: float = 4.0,
+) -> tuple[float | None, float | None, float | None]:
+    """Fetch Boros L2 orderbook (+AMM) and return ``(bid_vwap_25k_apr, ask_vwap_25k_apr, l2_half_spread_apr)``."""
+    if market_id <= 0 or collateral_usd_px <= 0.0 or not math.isfinite(collateral_usd_px):
+        return None, None, None
+    try:
+        try:
+            resp = client.get(
+                url,
+                params={"marketId": int(market_id), "tickSize": tick_size, "includeAmm": "true"},
+                timeout=timeout_s,
+            )
+        except TypeError:
+            resp = client.get(
+                url,
+                params={"marketId": int(market_id), "tickSize": tick_size, "includeAmm": "true"},
+            )
+        if getattr(resp, "status_code", 0) != 200:
+            return None, None, None
+        doc = resp.json()
+    except Exception:
+        return None, None, None
+    if not isinstance(doc, dict):
+        return None, None, None
+    long_side = doc.get("long") if isinstance(doc.get("long"), dict) else {}
+    short_side = doc.get("short") if isinstance(doc.get("short"), dict) else {}
+    bid_vwap = _walk_boros_l2_side(
+        long_side.get("ia") or (),
+        long_side.get("sz") or (),
+        tick_size=tick_size,
+        collateral_usd_px=collateral_usd_px,
+        target_usd=target_notional_usd,
+    )
+    ask_vwap = _walk_boros_l2_side(
+        short_side.get("ia") or (),
+        short_side.get("sz") or (),
+        tick_size=tick_size,
+        collateral_usd_px=collateral_usd_px,
+        target_usd=target_notional_usd,
+    )
+    half_spread: float | None = None
+    if bid_vwap is not None and ask_vwap is not None:
+        half_spread = round(max(0.0, 0.5 * (ask_vwap - bid_vwap)), 4)
+    return bid_vwap, ask_vwap, half_spread
+
+
 def _resolve_collateral_usd(
     raw: dict[str, Any],
     data: dict[str, Any],
@@ -502,7 +883,13 @@ def parse_boros_market(
     )
     is_gate_spread = is_spread and ("GATE" in name_u or "GATE" in sym_u)
     is_hl = "hyperliquid" in name.lower() or "hyperliquid" in str(md.get("fundingRateSymbol") or "").lower()
-    max_lev_boros, est_margin_ratio_boros = _extract_boros_margin_params(raw)
+    venue = classify_boros_market_venue(
+        is_spread=is_spread,
+        is_hl=is_hl,
+        name=name,
+        symbol=sym,
+        funding_rate_symbol=md.get("fundingRateSymbol"),
+    )
 
     days = ttm_sec / 86_400.0
     mark_opt = _opt_pct(d.get("markApr"))
@@ -513,6 +900,13 @@ def parse_boros_market(
     float_pct = float_opt if float_opt is not None else mid_pct
     bid_pct = _opt_pct(d.get("bestBid"))
     ask_pct = _opt_pct(d.get("bestAsk"))
+    margin_det = _extract_boros_margin_details(
+        raw,
+        days_to_maturity=days,
+        mark_apr_frac=mark_pct / 100.0,
+    )
+    max_lev_boros = margin_det["max_leverage"]
+    est_margin_ratio_boros = margin_det["est_margin_ratio"]
 
     floating_reference_source = "boros_api"
     spread_floating_apr_pct: float | None = None
@@ -564,8 +958,11 @@ def parse_boros_market(
     collateral_sym, collateral_usd_px = _resolve_collateral_usd(raw, d, under, collateral_assets)
     oi_usd = _f(d.get("notionalOI")) * collateral_usd_px
     vol_usd = _f(d.get("volume24h")) * collateral_usd_px
+    is_solo_cex = (not is_spread) and venue in {"gate", "binance", "okx"}
+    eff_min_oi = max(min_oi_usd, SOLO_CEX_MIN_OI_USD) if is_solo_cex else min_oi_usd
+    eff_min_vol = max(min_volume_24h_usd, SOLO_CEX_MIN_VOLUME_24H_USD) if is_solo_cex else min_volume_24h_usd
     has_liq_fields = "volume24h" in d or "notionalOI" in d  # absent fields are unknown, not zero
-    illiquid = has_liq_fields and (vol_usd < min_volume_24h_usd or oi_usd < min_oi_usd)
+    illiquid = has_liq_fields and (vol_usd < eff_min_vol or oi_usd < eff_min_oi)
     is_actionable = (not illiquid) and (bid_pct is not None or ask_pct is not None)
     if illiquid:
         action = f"Illiquid (vol24h ${vol_usd:,.0f}, OI ${oi_usd:,.0f}) - no action"
@@ -631,6 +1028,17 @@ def parse_boros_market(
         gate_ewma_72h_floating_apr_pct=round(float(gate_ew72), 4) if gate_ew72 is not None else None,
         max_leverage=max_lev_boros,
         est_margin_ratio=est_margin_ratio_boros,
+        venue=venue,
+        margin_floor_pct=margin_det["margin_floor_pct"],
+        t_thresh_days=margin_det["t_thresh_days"],
+        k_im=margin_det["k_im"],
+        taker_fee_bps=margin_det["taker_fee_bps"],
+        settle_fee_apr_pct=margin_det["settle_fee_apr_pct"],
+        est_im_ratio_short=margin_det["est_im_ratio_short"],
+        est_im_ratio_long=margin_det["est_im_ratio_long"],
+        safe_margin_ratio=margin_det["safe_margin_ratio"],
+        ewma_14d_floating_apr_pct=_opt_pct(d.get("ewma14dFloatingApr")),
+        collateral_usd_px=round(collateral_usd_px, 6) if collateral_usd_px > 0.0 else None,
     )
 
 
@@ -699,8 +1107,11 @@ def run_boros_fixed_funding_scan(
     include_lighter_comparison: bool = True,
     include_gate_comparison: bool = True,
     include_funding_ewma: bool = True,
+    include_solo_cex_markets: bool = True,
+    include_orderbook_vwap: bool = True,
     markets_url: str = BOROS_MARKETS_URL,
     assets_url: str = BOROS_ASSETS_URL,
+    orderbook_url: str = BOROS_ORDERBOOK_URL,
     min_volume_24h_usd: float = MIN_ACTIONABLE_VOLUME_24H_USD,
     min_oi_usd: float = MIN_ACTIONABLE_OI_USD,
     perp_round_trip_cost_bps: float = DEFAULT_PERP_ROUND_TRIP_COST_BPS,
@@ -738,58 +1149,126 @@ def run_boros_fixed_funding_scan(
             min_oi_usd=min_oi_usd,
             perp_round_trip_cost_bps=perp_round_trip_cost_bps,
         )
-        hl_and_spread = [m for m in all_active if m.is_hyperliquid or m.is_spread_market]
+        # Retain all active solo CEX markets (even if OI/volume dips below entry floors) so open
+        # positions keep receiving live MTM/funding quotes instead of hitting missing_quote exits;
+        # entry liquidity floors are enforced via is_actionable and candidate entry gating.
+        hl_and_spread = [
+            m
+            for m in all_active
+            if m.is_hyperliquid
+            or m.is_spread_market
+            or (include_solo_cex_markets and m.venue in {"gate", "binance", "okx"})
+        ]
         if include_funding_ewma and hl_and_spread:
             hl_ew72_map: dict[str, float] = {}
             hl_ew7d_map: dict[str, float] = {}
-            gate_ew72_map: dict[str, float] = {}
-            gate_ew7d_map: dict[str, float] = {}
-            hl_coins = sorted({m.underlying for m in hl_and_spread if m.underlying})
+            hl_ew14d_map: dict[str, float] = {}
+            cex_ew_maps: dict[str, dict[str, tuple[float | None, float | None, float | None]]] = {
+                "gate": {},
+                "binance": {},
+                "okx": {},
+            }
+            hl_coins = sorted({m.underlying for m in hl_and_spread if m.underlying and (m.is_hyperliquid or m.is_spread_market)})
             gate_coins = sorted(
                 {
                     m.underlying
                     for m in hl_and_spread
-                    if m.underlying and m.is_spread_market and ("GATE" in m.name.upper() or "GATE" in m.symbol.upper())
+                    if m.underlying
+                    and (
+                        (m.venue == "gate" and m.is_actionable)
+                        or (m.is_spread_market and ("GATE" in m.name.upper() or "GATE" in m.symbol.upper()))
+                    )
                 }
             )
+            binance_coins = sorted({m.underlying for m in hl_and_spread if m.underlying and m.venue == "binance" and m.is_actionable})
+            okx_coins = sorted({m.underlying for m in hl_and_spread if m.underlying and m.venue == "okx" and m.is_actionable})
             for coin in hl_coins:
-                ew72, ew7d = fetch_hl_funding_ewma_apr_pct(c, coin, now_ms=now_ms)
+                ew72, ew7d, ew14d = fetch_hl_funding_ewma_14d_apr_pct(c, coin, now_ms=now_ms)
                 if ew72 is not None:
                     hl_ew72_map[coin] = ew72
                 if ew7d is not None:
                     hl_ew7d_map[coin] = ew7d
-            for coin in gate_coins:
-                ew72_g, ew7d_g = fetch_gate_funding_ewma_apr_pct(c, coin)
-                if ew72_g is not None:
-                    gate_ew72_map[coin] = ew72_g
-                if ew7d_g is not None:
-                    gate_ew7d_map[coin] = ew7d_g
+                if ew14d is not None:
+                    hl_ew14d_map[coin] = ew14d
+            for v_name, v_coins in (("gate", gate_coins), ("binance", binance_coins), ("okx", okx_coins)):
+                for coin in v_coins:
+                    cex_ew_maps[v_name][coin] = fetch_cex_funding_ewma_14d_apr_pct(c, v_name, coin)
+            gate_ew72_map = {u: t[0] for u, t in cex_ew_maps["gate"].items() if t[0] is not None}
+            gate_ew7d_map = {u: t[1] for u, t in cex_ew_maps["gate"].items() if t[1] is not None}
+            gate_ew14d_map = {u: t[2] for u, t in cex_ew_maps["gate"].items() if t[2] is not None}
             enriched: list[BorosActiveMarket] = []
             for m in hl_and_spread:
                 u = m.underlying
                 is_gate_sp = m.is_spread_market and ("GATE" in m.name.upper() or "GATE" in m.symbol.upper())
                 e72 = m.ewma_72h_floating_apr_pct
                 e7d = m.ewma_7d_floating_apr_pct
+                e14d = m.ewma_14d_floating_apr_pct
                 if is_gate_sp:
                     if u in hl_ew72_map and u in gate_ew72_map:
                         e72 = round(hl_ew72_map[u] - gate_ew72_map[u], 4)
                     if u in hl_ew7d_map and u in gate_ew7d_map:
                         e7d = round(hl_ew7d_map[u] - gate_ew7d_map[u], 4)
+                    if u in hl_ew14d_map and u in gate_ew14d_map:
+                        e14d = round(hl_ew14d_map[u] - gate_ew14d_map[u], 4)
                 elif m.is_hyperliquid and not m.is_spread_market:
                     if u in hl_ew72_map:
                         e72 = hl_ew72_map[u]
                     if u in hl_ew7d_map:
                         e7d = hl_ew7d_map[u]
-                if e72 != m.ewma_72h_floating_apr_pct or e7d != m.ewma_7d_floating_apr_pct or u in hl_ew72_map or u in gate_ew72_map:
+                    if u in hl_ew14d_map:
+                        e14d = hl_ew14d_map[u]
+                elif m.venue in cex_ew_maps and u in cex_ew_maps[m.venue]:
+                    v72, v7d, v14d = cex_ew_maps[m.venue][u]
+                    if v72 is not None:
+                        e72 = v72
+                    if v7d is not None:
+                        e7d = v7d
+                    if v14d is not None:
+                        e14d = v14d
+                changed = (
+                    e72 != m.ewma_72h_floating_apr_pct
+                    or e7d != m.ewma_7d_floating_apr_pct
+                    or e14d != m.ewma_14d_floating_apr_pct
+                    or u in hl_ew72_map
+                    or u in gate_ew72_map
+                )
+                if changed:
                     md_dict = m.to_dict()
                     md_dict["ewma_72h_floating_apr_pct"] = e72
                     md_dict["ewma_7d_floating_apr_pct"] = e7d
+                    md_dict["ewma_14d_floating_apr_pct"] = e14d
                     md_dict["hl_ewma_72h_floating_apr_pct"] = hl_ew72_map.get(u, m.hl_ewma_72h_floating_apr_pct)
                     md_dict["gate_ewma_72h_floating_apr_pct"] = gate_ew72_map.get(u, m.gate_ewma_72h_floating_apr_pct)
                     enriched.append(BorosActiveMarket(**md_dict))
                 else:
                     enriched.append(m)
             hl_and_spread = enriched
+        if include_orderbook_vwap and hl_and_spread:
+            ob_candidates = sorted(
+                (m for m in hl_and_spread if m.is_actionable and m.market_id > 0 and (m.collateral_usd_px or 0.0) > 0.0),
+                key=lambda x: -x.notional_oi,
+            )[:16]
+            ob_map: dict[int, tuple[float | None, float | None, float | None]] = {}
+            for m in ob_candidates:
+                ob_map[m.market_id] = fetch_boros_orderbook_vwap(
+                    c,
+                    m.market_id,
+                    collateral_usd_px=float(m.collateral_usd_px or 0.0),
+                    url=orderbook_url,
+                )
+            if ob_map:
+                with_ob: list[BorosActiveMarket] = []
+                for m in hl_and_spread:
+                    vw = ob_map.get(m.market_id)
+                    if vw is not None and any(x is not None for x in vw):
+                        md_dict = m.to_dict()
+                        md_dict["bid_vwap_25k_apr_pct"] = vw[0]
+                        md_dict["ask_vwap_25k_apr_pct"] = vw[1]
+                        md_dict["l2_half_spread_apr_pct"] = vw[2]
+                        with_ob.append(BorosActiveMarket(**md_dict))
+                    else:
+                        with_ob.append(m)
+                hl_and_spread = with_ob
     finally:
         if own:
             c.close()

@@ -494,7 +494,7 @@ def build_job_specs() -> list[JobSpec]:
             "--micro-alpha-unproven-cap-weight",
             os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.0"),
             "--boros-min-closed-trades",
-            os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "10"),
+            os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "15"),
             "--hip3-min-closed-trades",
             os.environ.get("HL_AP_HIP3_MIN_CLOSED_TRADES", "10"),
             "--max-hip3-weight",
@@ -758,6 +758,10 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--pause-on-us-open-equities")
         else:
             cmd.append("--no-pause-on-us-open-equities")
+        if _env_flag("HL_MM_REQUIRE_BOOK_HALF_GE_CAL", False):
+            cmd.append("--require-book-half-spread-ge-calibrated")
+        else:
+            cmd.append("--no-require-book-half-spread-ge-calibrated")
         return cmd
 
     def _boros_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -768,8 +772,36 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_boros_paper"),
             "--snapshot-path",
             str(data_dir / "paper/hl_boros/snapshot.json"),
+            "--max-slots",
+            os.environ.get("HL_BOROS_MAX_SLOTS", "4"),
+            "--max-hl-slots",
+            os.environ.get("HL_BOROS_MAX_HL_SLOTS", "2"),
+            "--max-cex-slots",
+            os.environ.get("HL_BOROS_MAX_CEX_SLOTS", "2"),
+            "--slot-notional-usd",
+            os.environ.get("HL_BOROS_SLOT_NOTIONAL_USD", "25000"),
+            "--hype-max-slot-notional-usd",
+            os.environ.get("HL_BOROS_HYPE_MAX_SLOT_USD", "10000"),
+            "--min-days-to-maturity",
+            os.environ.get("HL_BOROS_MIN_DAYS_TO_MATURITY", "10.0"),
+            "--max-days-to-maturity",
+            os.environ.get("HL_BOROS_MAX_DAYS_TO_MATURITY", "60.0"),
+            "--min-entry-edge-apr-pct",
+            os.environ.get("HL_BOROS_MIN_ENTRY_EDGE_APR_PCT", "1.5"),
+            "--cex-min-entry-edge-apr-pct",
+            os.environ.get("HL_BOROS_CEX_MIN_ENTRY_EDGE_APR_PCT", "1.0"),
+            "--min-spread-apr-pct",
+            os.environ.get("HL_BOROS_MIN_SPREAD_APR_PCT", "1.0"),
             "--max-payback-ttm-share",
             os.environ.get("HL_BOROS_MAX_PAYBACK_TTM_SHARE", "0.35"),
+            "--hold-to-maturity",
+            "--no-roll-down-exit",
+            "--no-underwater-legacy-exit",
+            "--no-allow-spread-markets",
+            "--block-cex-long-yu",
+            "--prefer-ewma-14d",
+            "--use-market-cost-model",
+            "--enable-settle-fee-accrual",
             "--use-maker-entry-order",
             "--underwater-require-nonpositive-edge",
             "--use-market-margin-ratio",

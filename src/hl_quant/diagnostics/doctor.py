@@ -1008,7 +1008,11 @@ def evaluate_system_invariants(
             continue
         pos_opened_ms = int(_f(pos.get("opened_ms"), 0))
         is_pre_deploy_open = norm_window == "since_deploy" and cutoff_ms > 0 and pos_opened_ms > 0 and pos_opened_ms < cutoff_ms
-        ttm_h = _opt_f(pos.get("hours_to_maturity"))
+        ttm_h = _opt_f(pos.get("hours_to_maturity_at_entry"))
+        if ttm_h is None and _opt_f(pos.get("entry_days_to_maturity")) is not None:
+            ttm_h = _f(pos.get("entry_days_to_maturity")) * 24.0
+        if ttm_h is None:
+            ttm_h = _opt_f(pos.get("hours_to_maturity"))
         if ttm_h is None and _opt_f(pos.get("days_to_maturity")) is not None:
             ttm_h = _f(pos.get("days_to_maturity")) * 24.0
         pb_h = _opt_f(pos.get("min_payback_hours_at_entry"))
