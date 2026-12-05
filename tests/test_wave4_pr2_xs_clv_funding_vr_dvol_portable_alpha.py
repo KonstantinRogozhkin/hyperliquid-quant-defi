@@ -581,7 +581,7 @@ def test_p1_etag_stable_across_ttl_buckets_and_dead_field_removed(tmp_path: Path
 def test_wave4_pr2_full_registration_scheduler_autopilot_metrics_analytics(tmp_path: Path) -> None:
     """All 5 XS sleeves are registered across Scheduler (31 jobs), Capital Efficiency, Netting, Analytics, and Metrics."""
     jobs = {j.name: j for j in sched.build_job_specs()}
-    assert len(jobs) == 31
+    assert len(jobs) == 32
     assert jobs["xs_clv_pressure_paper"].minutes == (6,)
     assert jobs["xs_funding_vr_paper"].minutes == (16,)
     ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)

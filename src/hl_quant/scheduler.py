@@ -1077,6 +1077,24 @@ def build_job_specs() -> list[JobSpec]:
             "--maker-alo",
         ]
 
+    def _listing_short_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_listing_short_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_listing_short_paper"),
+            "--report-path",
+            str(data_dir / "paper/hl_listing_short_paper/report.md"),
+            "--slot-notional-frac",
+            os.environ.get("HL_LISTING_SHORT_SLOT_FRAC", "0.10"),
+            "--max-slots",
+            os.environ.get("HL_LISTING_SHORT_MAX_SLOTS", "6"),
+            "--btc-hedge-beta",
+            os.environ.get("HL_LISTING_SHORT_BTC_BETA", "1.5"),
+            "--min-first-days-volume-usd",
+            os.environ.get("HL_LISTING_SHORT_MIN_VOL_USD", "20000000"),
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd = [
             py,
@@ -1463,6 +1481,20 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
             ledger_lock_name="xs_funding_vr_paper",
+        ),
+        JobSpec(
+            name="listing_short_paper",
+            description="New-Listing Short Paper Sleeve (BTC-beta 1.5 hedged, >=$20M day-0..1 volume gate, hourly :38)",
+            cron_expr="38 * * * *",
+            minutes=(38,),
+            hours=None,
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_listing_short_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+            ledger_lock_name="listing_short_paper",
         ),
         JobSpec(
             name="settlement_study",
@@ -2526,6 +2558,7 @@ class WorkerScheduler:
             "xs_session_vol_paper": self.paper_dir / "hl_xs_session_vol_paper" / "state.json",
             "xs_clv_pressure_paper": self.paper_dir / "hl_xs_clv_pressure_paper" / "state.json",
             "xs_funding_vr_paper": self.paper_dir / "hl_xs_funding_vr_paper" / "state.json",
+            "listing_short_paper": self.paper_dir / "hl_listing_short_paper" / "state.json",
         }
         return sentinels.get(job_name)
 

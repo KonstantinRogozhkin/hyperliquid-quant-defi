@@ -60,6 +60,7 @@ STRATEGY_NAMES: dict[str, str] = {
     "xs_session_vol_paper": "Cross-Sectional US-Session + Vol-Surge (LIQ30)",
     "xs_clv_pressure_paper": "Cross-Sectional CLV-14 Bar-Pressure (LIQ30)",
     "xs_funding_vr_paper": "Cross-Sectional Funding-Vol + VarRatio (LIQ30)",
+    "listing_short_paper": "New-Listing Short (BTC-beta hedged)",
     "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",

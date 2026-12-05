@@ -1,0 +1,272 @@
+"""Wave 5: New-Listing Short paper sleeve + three accounting fixes found by the strategy hunt.
+
+1. ``listing_short_paper``: causal day-0..1 volume gate, BTC-beta hedge, funding signs,
+   catastrophe stop, idempotent clock and scheduler/API/metrics registration.
+2. HLP delta-hedge funding drag is signed per hedge side from live funding (was a flat 10% cost).
+3. USDT0 "equilibrium" discount comes from the live global USDC/USDT rate (was a 10 bps constant).
+4. Spot+Perp reverse carry (borrowed spot short) is off by default in the paper CLI.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import httpx
+import pandas as pd
+import pytest
+
+from hl_quant import hl_hlp_delta_hedge as hdh
+from hl_quant import hl_hyperevm_defi as evm
+from hl_quant import hl_listing_short_paper as lsp
+from hl_quant import scheduler as sched
+
+ROOT = Path(__file__).resolve().parents[1]
+DAY = lsp.DAY_MS
+HOUR = lsp.HOUR_MS
+T0 = 1_780_000_000_000 - (1_780_000_000_000 % DAY)  # a UTC midnight
+
+
+def _candle(t: int, close: float, base_vol: float) -> dict:
+    return {"t": t, "T": t + DAY - 1, "o": str(close), "h": str(close), "l": str(close), "c": str(close), "v": str(base_vol)}
+
+
+# --------------------------------------------------------------------------------------------
+# 1. Pure listing-short helpers
+# --------------------------------------------------------------------------------------------
+
+
+def test_entry_gate_waits_until_close_of_day1_then_checks_volume() -> None:
+    cfg = lsp.ListingShortConfig()
+    bars = [_candle(T0, 1.0, 15_000_000), _candle(T0 + DAY, 1.0, 10_000_000)]  # $25M over day 0..1
+    assert lsp.evaluate_listing_entry(bars, now_ms=T0 + DAY + HOUR, cfg=cfg)["action"] == "wait"
+    ok = lsp.evaluate_listing_entry(bars, now_ms=T0 + 2 * DAY + HOUR, cfg=cfg)
+    assert ok["action"] == "enter" and ok["first_days_volume_usd"] == pytest.approx(25_000_000)
+    stale = lsp.evaluate_listing_entry(bars, now_ms=T0 + 2 * DAY + 25 * HOUR, cfg=cfg)
+    assert stale == {"action": "skip", "reason": "stale_listing", "day0_ms": T0}
+
+
+def test_entry_gate_skips_thin_listings() -> None:
+    cfg = lsp.ListingShortConfig()
+    bars = [_candle(T0, 2.0, 1_000_000), _candle(T0 + DAY, 2.0, 1_000_000)]  # $4M
+    res = lsp.evaluate_listing_entry(bars, now_ms=T0 + 2 * DAY + HOUR, cfg=cfg)
+    assert res["action"] == "skip" and res["reason"] == "thin_listing"
+
+
+def test_entry_gate_rejects_coins_older_than_the_lookback_window() -> None:
+    cfg = lsp.ListingShortConfig()
+    window_start = T0 - 60 * DAY
+    old = [_candle(window_start + i * DAY, 1.0, 50_000_000) for i in range(62)]
+    res = lsp.evaluate_listing_entry(old, now_ms=T0 + 2 * DAY + HOUR, cfg=cfg, window_start_ms=window_start)
+    assert res["action"] == "skip" and res["reason"] == "not_fresh_listing"
+
+
+def test_detect_new_listings_ignores_known_and_delisted() -> None:
+    universe = [{"name": "BTC"}, {"name": "NEW"}, {"name": "DEAD", "isDelisted": True}]
+    assert lsp.detect_new_listings(universe, {"BTC": 1}, now_ms=2) == ["NEW"]
+
+
+def test_mtm_and_exit_rules() -> None:
+    cfg = lsp.ListingShortConfig()
+    pos = lsp.ListingPosition(
+        coin="NEW", entry_ms=0, entry_px=1.0, size=1000.0, notional_usd=1000.0,
+        btc_entry_px=50_000.0, btc_size=0.03, day0_ms=0, first_days_volume_usd=3e7,
+    )
+    # short gains 300, BTC hedge (1500 notional) loses 10% -> -150
+    assert lsp.position_mtm(pos, 0.7, 45_000.0) == pytest.approx(300.0 - 150.0)
+    assert lsp.exit_reason(pos, mark_px=2.0, now_ms=1, delisted=False, cfg=cfg) == "catastrophe_stop"
+    assert lsp.exit_reason(pos, mark_px=1.1, now_ms=30 * DAY, delisted=False, cfg=cfg) == "hold_expiry"
+    assert lsp.exit_reason(pos, mark_px=1.1, now_ms=1, delisted=True, cfg=cfg) == "delisted"
+    assert lsp.exit_reason(pos, mark_px=1.1, now_ms=1, delisted=False, cfg=cfg) is None
+
+
+# --------------------------------------------------------------------------------------------
+# 2. End-to-end paper tick over a mocked HL info API
+# --------------------------------------------------------------------------------------------
+
+
+class _FakeHL:
+    def __init__(self) -> None:
+        self.universe = [{"name": "BTC"}, {"name": "ETH"}]
+        self.marks = {"BTC": 50_000.0, "ETH": 2_000.0}
+        self.candles: dict[str, list[dict]] = {}
+        self.funding: dict[str, list[dict]] = {}
+
+    def handler(self, req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        t = body["type"]
+        if t == "metaAndAssetCtxs":
+            ctxs = [{"markPx": str(self.marks.get(a["name"], 0.0)), "funding": "0.0000125"} for a in self.universe]
+            return httpx.Response(200, json=[{"universe": self.universe}, ctxs])
+        if t == "candleSnapshot":
+            return httpx.Response(200, json=self.candles.get(body["req"]["coin"], []))
+        if t == "fundingHistory":
+            rows = [r for r in self.funding.get(body["coin"], []) if body["startTime"] <= r["time"] <= body["endTime"]]
+            return httpx.Response(200, json=rows)
+        return httpx.Response(400)
+
+
+def test_listing_short_tick_lifecycle(tmp_path: Path) -> None:
+    hl = _FakeHL()
+    cfg = lsp.ListingShortConfig(starting_capital_usd=100_000.0)
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        # Bootstrap: existing universe is only recorded, nothing traded.
+        r0 = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 - DAY)
+        assert r0["summary"]["open_positions"] == 0 and r0["summary"]["pending_listings"] == 0
+
+        # A new perp appears on day 0 -> pending, waits for the close of day 1.
+        hl.universe.append({"name": "NEW"})
+        hl.marks["NEW"] = 1.0
+        hl.candles["NEW"] = [_candle(T0, 1.0, 12_000_000)]
+        r1 = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 + HOUR)
+        assert r1["summary"]["pending_listings"] == 1 and r1["summary"]["open_positions"] == 0
+
+        # Idempotent clock: a duplicate invocation 2 minutes later is skipped.
+        dup = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 + HOUR + 120_000)
+        assert dup["skipped"] is True
+
+        # Close of day 1 with $24M day-0..1 volume -> enter short + 1.5x BTC hedge.
+        hl.candles["NEW"].append(_candle(T0 + DAY, 1.0, 12_000_000))
+        entry_ms = T0 + 2 * DAY + HOUR
+        r2 = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=entry_ms)
+        assert r2["summary"]["open_positions"] == 1
+        st = json.loads((tmp_path / "state.json").read_text())
+        pos = st["positions"]["NEW"]
+        assert pos["notional_usd"] == pytest.approx(10_000.0, rel=1e-3)
+        assert pos["btc_size"] * 50_000.0 == pytest.approx(1.5 * pos["notional_usd"], rel=1e-6)
+
+        # Funding: NEW +0.01% (short receives), BTC +0.00125% (hedge pays) over one hour.
+        hl.funding["NEW"] = [{"time": entry_ms + HOUR, "fundingRate": "0.0001"}]
+        hl.funding["BTC"] = [{"time": entry_ms + HOUR, "fundingRate": "0.0000125"}]
+        r3 = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=entry_ms + 2 * HOUR)
+        expected_funding = 0.0001 * 10_000.0 - 0.0000125 * 15_000.0
+        assert r3["summary"]["funding_pnl_usd"] == pytest.approx(expected_funding, abs=0.05)
+
+        # Squeeze to 2x entry -> catastrophe stop, trade persisted.
+        hl.marks["NEW"] = 2.05
+        r4 = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=entry_ms + 5 * HOUR)
+    assert r4["summary"]["open_positions"] == 0
+    assert r4["closed_trades"][0]["exit_reason"] == "catastrophe_stop"
+    trades = pd.read_parquet(tmp_path / "trades.parquet")
+    assert len(trades) == 1 and trades["net_pnl_usd"].iloc[0] < -9_000.0
+    ticks = pd.read_parquet(tmp_path / "ticks.parquet")
+    assert len(ticks) == 5  # duplicate invocation did not append a tick
+    # Equity identity: start + realized + funding - costs (flat book).
+    s = r4["summary"]
+    assert s["equity_usd"] == pytest.approx(100_000.0 + s["realized_pnl_usd"] + s["funding_pnl_usd"] - s["costs_usd"], abs=0.05)
+
+
+def test_listing_short_skips_thin_listing_and_logs_reason(tmp_path: Path) -> None:
+    hl = _FakeHL()
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, now_ms=T0 - DAY)
+        hl.universe.append({"name": "THIN"})
+        hl.marks["THIN"] = 0.5
+        hl.candles["THIN"] = [_candle(T0, 0.5, 1_000_000), _candle(T0 + DAY, 0.5, 1_000_000)]
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, now_ms=T0 + HOUR)
+        res = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, now_ms=T0 + 2 * DAY + HOUR)
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert res["summary"]["open_positions"] == 0 and st["pending"] == {}
+    assert st["skipped"][-1]["coin"] == "THIN" and st["skipped"][-1]["reason"] == "thin_listing"
+
+
+def test_listing_short_registered_in_scheduler_api_and_metrics() -> None:
+    jobs = {j.name: j for j in sched.build_job_specs()}
+    job = jobs["listing_short_paper"]
+    assert job.readonly and job.minutes == (38,) and job.ledger_lock_name == "listing_short_paper"
+    cmd = job.build_command(ROOT, Path("/tmp/hl-data"), False)
+    assert cmd[1].endswith("scripts/analytics/run_hl_listing_short_paper_tick.py")
+    assert "/tmp/hl-data/paper/hl_listing_short_paper" in cmd
+    from hl_quant.api import app as api_app
+
+    assert api_app.ARTIFACT_SLA_MINUTES["listing_short_paper"] == 180
+    assert "listing_short_paper" in Path(ROOT / "src/hl_quant/metrics.py").read_text()
+
+
+# --------------------------------------------------------------------------------------------
+# 3. HLP hedge funding drag is side-aware
+# --------------------------------------------------------------------------------------------
+
+
+def _hlp_state(signed_ntl: float) -> dict:
+    return {
+        "marginSummary": {"accountValue": "1000000"},
+        "assetPositions": [
+            {"position": {"coin": "BTC", "szi": "1" if signed_ntl > 0 else "-1", "positionValue": str(abs(signed_ntl)), "entryPx": "1"}}
+        ],
+    }
+
+
+def test_hlp_short_hedge_earns_positive_funding() -> None:
+    # HLP is net long BTC -> recommended hedge is a SHORT, which receives +10.95% APR funding.
+    rep = hdh.analyze_hlp_vault_delta(_hlp_state(500_000.0), autopilot_hlp_alloc_usd=100_000.0, funding_rates_hourly={"BTC": 0.0000125})
+    assert rep["recommended_hedges"][0]["hedge_side"] == "SHORT"
+    assert rep["est_hedge_funding_drag_source"] == "live_funding"
+    # hedge 50k short * 10.95% = -5,475 USD/yr -> -5.475% of the 100k allocation (income, not cost)
+    assert rep["est_hedge_funding_drag_apr_pct"] == pytest.approx(-5.475, abs=0.01)
+
+
+def test_hlp_long_hedge_pays_and_missing_rates_keep_conservative_fallback() -> None:
+    rep_long = hdh.analyze_hlp_vault_delta(_hlp_state(-500_000.0), autopilot_hlp_alloc_usd=100_000.0, funding_rates_hourly={"BTC": 0.0000125})
+    assert rep_long["est_hedge_funding_drag_apr_pct"] == pytest.approx(5.475, abs=0.01)
+    rep_none = hdh.analyze_hlp_vault_delta(_hlp_state(500_000.0), autopilot_hlp_alloc_usd=100_000.0)
+    assert rep_none["est_hedge_funding_drag_source"] == "conservative_10pct"
+    assert rep_none["est_hedge_funding_drag_apr_pct"] == pytest.approx(5.0, abs=0.01)  # 10% of 50k hedge / 100k
+
+
+# --------------------------------------------------------------------------------------------
+# 4. USDT0 equilibrium from the live USDC/USDT rate
+# --------------------------------------------------------------------------------------------
+
+
+def _cex_client(binance: httpx.Response | None, bybit: httpx.Response | None) -> httpx.Client:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if str(req.url) == evm.BINANCE_USDCUSDT_BOOK_URL and binance is not None:
+            return binance
+        if str(req.url) == evm.BYBIT_USDCUSDT_TICKER_URL and bybit is not None:
+            return bybit
+        return httpx.Response(503)
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_usdt0_equilibrium_prefers_binance_then_bybit_then_constant() -> None:
+    with _cex_client(httpx.Response(200, json={"bidPrice": "1.0008", "askPrice": "1.0010"}), None) as c:
+        assert evm.fetch_cex_usdc_usdt_equilibrium_bps(c) == (pytest.approx(9.0), "binance_usdcusdt")
+    bybit = httpx.Response(200, json={"result": {"list": [{"bid1Price": "0.9997", "ask1Price": "0.9999"}]}})
+    with _cex_client(httpx.Response(500), bybit) as c:
+        assert evm.fetch_cex_usdc_usdt_equilibrium_bps(c) == (pytest.approx(-2.0), "bybit_usdcusdt")
+    implausible = httpx.Response(200, json={"bidPrice": "1.05", "askPrice": "1.06"})
+    with _cex_client(implausible, None) as c:
+        assert evm.fetch_cex_usdc_usdt_equilibrium_bps(c) == (evm.DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS, "fallback_constant")
+
+
+def test_apply_usdt0_equilibrium_removes_false_dislocation() -> None:
+    chain = evm.HyperEVMChainHealth(
+        chain_id=999, block_number=1, gas_price_gwei=0.1, rpc_latency_ms=10.0,
+        usdt0_per_usdc=0.9988, usdt0_peg_discount_bps=-12.0,
+        usdt0_dislocation_bps=-22.0, usdt0_dislocation_actionable=True,
+    )
+    # Global USDC/USDT is itself at -9 bps -> HyperEVM USDT0 is only 3 bps off: not actionable.
+    out = evm.apply_usdt0_equilibrium(chain, -9.0, "binance_usdcusdt")
+    assert out.usdt0_dislocation_bps == pytest.approx(-3.0)
+    assert out.usdt0_dislocation_actionable is False
+    assert out.usdt0_equilibrium_source == "binance_usdcusdt"
+
+
+# --------------------------------------------------------------------------------------------
+# 5. Reverse carry is opt-in in the Spot+Perp paper CLI
+# --------------------------------------------------------------------------------------------
+
+
+def test_spot_perp_cli_reverse_carry_default_off() -> None:
+    path = ROOT / "scripts/analytics/run_hl_spot_perp_paper_tick.py"
+    spec = importlib.util.spec_from_file_location("spot_perp_cli_wave5", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    import inspect
+
+    param = inspect.signature(mod.main).parameters["enable_reverse_carry"]
+    assert param.default.default is False

@@ -838,6 +838,8 @@ def test_hyperevm_rpc_url_env_cli_validation_and_defaults(monkeypatch: pytest.Mo
             if t == "spotMetaAndAssetCtxs":
                 return httpx.Response(200, json=[{"tokens": [], "universe": []}, []])
             return httpx.Response(200, json={})
+        if url in (evm.BINANCE_USDCUSDT_BOOK_URL, evm.BYBIT_USDCUSDT_TICKER_URL):
+            return httpx.Response(503)  # public CEX USDC/USDT equilibrium (not an RPC call)
         seen_rpc_urls.append(url)
         m = json.loads(req.content)["method"]
         if m == "eth_chainId":
@@ -852,8 +854,9 @@ def test_hyperevm_rpc_url_env_cli_validation_and_defaults(monkeypatch: pytest.Mo
     monkeypatch.setattr(evm, "DEFAULT_HYPEREVM_POOLS", ())
     monkeypatch.setattr(evm, "fetch_hl_vault_intelligence", lambda _c, info_url="": [])
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        evm.run_hyperevm_defi_scan(client)
+        snap_eq = evm.run_hyperevm_defi_scan(client)
     assert seen_rpc_urls and all(u == "http://127.0.0.1:8545/evm" for u in seen_rpc_urls)
+    assert snap_eq.chain.usdt0_equilibrium_source == "fallback_constant"
 
     # CLI --rpc-url flag passes through
     cli_mod = _load_script("scripts/analytics/run_hl_hyperevm_defi_scan.py", "run_hl_hyperevm_defi_scan_m4")
