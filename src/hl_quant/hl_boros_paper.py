@@ -29,6 +29,8 @@ from hl_quant.hl_boros_fixed_funding import (
     BorosActiveMarket,
     BorosScannerSnapshot,
     DEFAULT_PERP_ROUND_TRIP_COST_BPS,
+    SOLO_CEX_MIN_OI_USD,
+    SOLO_CEX_MIN_VOLUME_24H_USD,
     classify_boros_market_venue,
     compute_boros_ttm_lock_hurdle_apr,
     is_boros_spread_market_meta,
@@ -588,6 +590,18 @@ def _evaluate_candidate_full(
     venue = _resolve_boros_venue(mkt)
     if is_spread_mkt and not cfg.allow_spread_markets:
         return None, "spread_market_disabled", "is_spread_market=True", ["spread_market_disabled"]
+    if (not is_spread_mkt) and venue in {"gate", "binance", "okx"}:
+        oi_opt = _opt_f(mkt.get("notional_oi"))
+        vol_opt = _opt_f(mkt.get("volume_24h"))
+        if (oi_opt is not None and oi_opt < SOLO_CEX_MIN_OI_USD) or (
+            vol_opt is not None and vol_opt < SOLO_CEX_MIN_VOLUME_24H_USD
+        ):
+            return (
+                None,
+                "illiquid_or_inactive",
+                f"cex_liq_below_floor(oi={oi_opt},vol={vol_opt})",
+                ["illiquid_or_inactive"],
+            )
     days = _f(mkt.get("days_to_maturity"), 0.0)
     if days < cfg.min_days_to_maturity:
         return None, "ttm_below_min_days", f"days={days:.2f}<{cfg.min_days_to_maturity:.2f}", ["ttm_below_min_days"]
@@ -1019,7 +1033,7 @@ def run_boros_paper_tick(
         tick_mtm_usd += mtm_delta
 
     # 1b. Bounded NAV Sanity Guard
-    raw_tick_pnl = tick_funding_usd + tick_mtm_usd + tick_reserve_yield_usd
+    raw_tick_pnl = tick_funding_usd + tick_mtm_usd + tick_reserve_yield_usd - tick_costs_usd
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_ms_f = _opt_f(state.get("nav_guard_pending_ms"))
     nav_guard_pending: int | None = int(pending_ms_f) if (pending_ms_f is not None and pending_ms_f != 0.0) else None
@@ -1076,6 +1090,7 @@ def run_boros_paper_tick(
         tick_funding_usd = 0.0
         tick_mtm_usd = 0.0
         tick_reserve_yield_usd = 0.0
+        tick_costs_usd = 0.0
         state["nav_guard_triggers"] = _int_safe(state.get("nav_guard_triggers"), 0) + 1
 
     # 2. Exits (maturity settlement, missing quote expiry, or edge inversion with 12h hysteresis)

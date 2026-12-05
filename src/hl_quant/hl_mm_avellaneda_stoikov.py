@@ -7295,6 +7295,8 @@ async def run_mm_paper_ws_loop(
     growth_mode_by_coin: Mapping[str, bool] | None = None,
     btc_dvol: float | None = None,
     btc_dvol_24h_ratio: float | None = None,
+    btc_dvol_refresher: Callable[[], tuple[float | None, float | None]] | None = None,
+    dvol_refresh_sec: float = 900.0,
 ) -> dict[str, Any]:
     """Persistent async sub-second WebSocket MM paper runner with T-KAN, lead-lag guard, and atomic flushes.
 
@@ -7376,6 +7378,8 @@ async def run_mm_paper_ws_loop(
                 continue
             if math.isfinite(f_val):
                 live_funding_apr[str(f_c)] = f_val
+    cur_btc_dvol: float | None = btc_dvol
+    cur_btc_dvol_ratio: float | None = btc_dvol_24h_ratio
 
     engines: dict[str, OnlineTKANEngine] = {}
     vols: dict[str, EWMAVolatilityEstimator] = {}
@@ -7638,8 +7642,8 @@ async def run_mm_paper_ws_loop(
             calibrated_min_half_spread_bps=eff_cal_floor,
             rolling_median_half_spread_bps=ref_med_half_bps,
             session_vol_mult=sess_vol_mult_ws,
-            btc_dvol=btc_dvol,
-            btc_dvol_24h_ratio=btc_dvol_24h_ratio,
+            btc_dvol=cur_btc_dvol,
+            btc_dvol_24h_ratio=cur_btc_dvol_ratio,
         )
         ws_quoted_half_sp_bps = 0.0
         if dec.bid_px is not None and dec.ask_px is not None and mid > 0.0:
@@ -7970,8 +7974,8 @@ async def run_mm_paper_ws_loop(
                 calibrated_min_half_spread_bps=eff_cal_floor,
                 rolling_median_half_spread_bps=ref_med_half_bps,
                 session_vol_mult=sess_vol_mult_ws,
-                btc_dvol=btc_dvol,
-                btc_dvol_24h_ratio=btc_dvol_24h_ratio,
+                btc_dvol=cur_btc_dvol,
+                btc_dvol_24h_ratio=cur_btc_dvol_ratio,
             )
             if dec.halt_reason is not None:
                 pause_reason = dec.halt_reason
@@ -8280,8 +8284,8 @@ async def run_mm_paper_ws_loop(
                 "tkan_weights_loaded": any(
                     bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)
                 ),
-                "btc_dvol": btc_dvol,
-                "btc_dvol_24h_ratio": btc_dvol_24h_ratio,
+                "btc_dvol": cur_btc_dvol,
+                "btc_dvol_24h_ratio": cur_btc_dvol_ratio,
                 "summaries": copy.deepcopy(summaries),
             }
             mons_snap = {c: eng.monitor.to_dict() for c, eng in engines.items()}
@@ -8322,10 +8326,13 @@ async def run_mm_paper_ws_loop(
     last_parquet_flush_mono = started_mono
     last_ref_refresh_mono = started_mono
     last_funding_refresh_mono = started_mono
+    last_dvol_refresh_mono = started_mono
     eff_ref_refresh_sec = max(0.5, float(cex_ref_refresh_sec))
     eff_funding_refresh_sec = max(5.0, float(funding_refresh_sec))
+    eff_dvol_refresh_sec = max(0.05, float(dvol_refresh_sec))
     ref_refresh_task: asyncio.Task[None] | None = None
     funding_refresh_task: asyncio.Task[None] | None = None
+    dvol_refresh_task: asyncio.Task[None] | None = None
     deadline_mono = (started_mono + float(duration_sec)) if float(duration_sec) > 0.0 else None
 
     async def _refresh_refs_async() -> None:
@@ -8385,11 +8392,42 @@ async def run_mm_paper_ws_loop(
         funding_refresh_task = asyncio.create_task(_refresh_funding_async())
         return True
 
+    async def _refresh_dvol_async() -> None:
+        nonlocal cur_btc_dvol, cur_btc_dvol_ratio
+        if btc_dvol_refresher is None:
+            return
+        try:
+            fresh = await asyncio.to_thread(btc_dvol_refresher)
+        except Exception:
+            return
+        if isinstance(fresh, tuple) and len(fresh) == 2:
+            raw_dv, raw_rt = fresh
+            next_dv = float(raw_dv) if (raw_dv is not None and math.isfinite(float(raw_dv)) and float(raw_dv) > 0.0) else None
+            next_rt = float(raw_rt) if (raw_rt is not None and math.isfinite(float(raw_rt)) and float(raw_rt) > 0.0) else None
+            cur_btc_dvol = next_dv
+            cur_btc_dvol_ratio = next_rt
+
+    def _schedule_dvol_refresh() -> bool:
+        nonlocal dvol_refresh_task
+        if btc_dvol_refresher is None:
+            return False
+        if dvol_refresh_task is not None:
+            if not dvol_refresh_task.done():
+                return False
+            if not dvol_refresh_task.cancelled():
+                _ = dvol_refresh_task.exception()
+        dvol_refresh_task = asyncio.create_task(_refresh_dvol_async())
+        return True
+
     try:
         if ws_messages is not None:
             for msg in ws_messages:
                 if stop_event is not None and stop_event.is_set():
                     break
+                now_m_pre = time.monotonic()
+                if btc_dvol_refresher is not None and (now_m_pre - last_dvol_refresh_mono) >= eff_dvol_refresh_sec:
+                    await _refresh_dvol_async()
+                    last_dvol_refresh_mono = time.monotonic()
                 if isinstance(msg, dict):
                     _handle_ws_msg(msg)
                 now_m = time.monotonic()
@@ -8433,6 +8471,9 @@ async def run_mm_paper_ws_loop(
                             if funding_apr_refresher is not None and (now_m - last_funding_refresh_mono) >= eff_funding_refresh_sec:
                                 if _schedule_funding_refresh():
                                     last_funding_refresh_mono = now_m
+                            if btc_dvol_refresher is not None and (now_m - last_dvol_refresh_mono) >= eff_dvol_refresh_sec:
+                                if _schedule_dvol_refresh():
+                                    last_dvol_refresh_mono = now_m
                             if now_m - last_flush_mono >= eff_flush_sec:
                                 do_pq = (now_m - last_parquet_flush_mono) >= eff_parquet_flush_sec
                                 if _schedule_background_flush(write_parquet=do_pq):
@@ -8480,6 +8521,8 @@ async def run_mm_paper_ws_loop(
             await asyncio.gather(ref_refresh_task, return_exceptions=True)
         if funding_refresh_task is not None:
             await asyncio.gather(funding_refresh_task, return_exceptions=True)
+        if dvol_refresh_task is not None:
+            await asyncio.gather(dvol_refresh_task, return_exceptions=True)
         if flush_task is not None:
             await asyncio.gather(flush_task, return_exceptions=True)
         final_payload = await _flush_async(write_parquet=True)

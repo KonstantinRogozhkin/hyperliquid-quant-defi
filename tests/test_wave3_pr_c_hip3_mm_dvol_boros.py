@@ -368,7 +368,10 @@ def test_boros_true_im_l2_orderbook_asym_gating_telemetry_and_doctor_inv05(tmp_p
             include_orderbook_vwap=True,
         )
     by_id = {m.market_id: m for m in snap.markets}
-    assert 241 in by_id and 228 in by_id and 299 not in by_id
+    assert 241 in by_id and 228 in by_id and 299 in by_id
+    assert by_id[228].is_actionable is True
+    # Thin solo CEX market (<$500k OI) is retained in snapshot for live valuation of open positions, but marked non-actionable for new entries!
+    assert by_id[299].is_actionable is False
     m_btc = by_id[241]
     assert m_btc.venue == "hyperliquid"
     assert m_btc.taker_fee_bps == pytest.approx(5.0)
@@ -492,3 +495,138 @@ def test_boros_true_im_l2_orderbook_asym_gating_telemetry_and_doctor_inv05(tmp_p
     assert "--hype-max-slot-notional-usd" in br_cmd and "10000" in br_cmd
     assert CliRunner().invoke(_load_cli_app("scripts/analytics/run_hl_boros_paper_tick.py"), ["--help"]).exit_code == 0
     assert isinstance(pd.read_parquet(b_dir / "trades.parquet"), pd.DataFrame)
+
+
+def test_pr138_codex_regressions_nav_guard_settle_fee_cex_retention_and_ws_dvol_refresh(tmp_path: Path) -> None:
+    """PR #138 Codex regressions: NAV guard rolls back settle fees, thin CEX quotes stay valued without missing_quote, and persistent WS refreshes DVOL."""
+    import asyncio
+    import time
+
+    t0 = 1_796_000_000_000
+
+    # 1 & 2. Open solo CEX position, verify OI drop below $500k keeps live valuation without missing_quote,
+    # and verify NAV guard rollback resets tick_costs_usd (no double-charged settle fees).
+    cfg = bp.BorosPaperConfig(
+        starting_capital_usd=25_000.0,
+        max_slots=4,
+        max_hl_slots=2,
+        max_cex_slots=2,
+        slot_notional_usd=25_000.0,
+        min_days_to_maturity=10.0,
+        max_days_to_maturity=60.0,
+        min_entry_edge_apr_pct=1.5,
+        cex_min_entry_edge_apr_pct=1.0,
+        min_spread_apr_pct=1.0,
+        base_edge_apr_pct=1.0,
+        jump_buffer_apr_pct=0.25,
+        max_payback_ttm_share=0.35,
+        min_locked_roe_excess_over_tier0_pct=3.0,
+        reserve_tier0_apr_pct=7.0,
+        hold_to_maturity=True,
+        enable_roll_down_exit=False,
+        enable_underwater_legacy_exit=False,
+        allow_spread_markets=False,
+        block_cex_long_yu=True,
+        prefer_ewma_14d=True,
+        use_term_ewma_exit_reference=True,
+        use_market_margin_ratio=True,
+        use_market_cost_model=True,
+        enable_settle_fee_accrual=True,
+        use_maker_entry_order=True,
+        use_limit_exit_order=True,
+        scale_boros_fee_by_ttm=True,
+        include_perp_hedge_cost=False,
+        max_missing_ticks=2,
+        max_tick_nav_jump_pct=2.0,
+    )
+    mkt_open = {
+        "market_id": 228, "venue": "gate", "symbol": "GATE-ETH-DEC", "name": "Gate ETH", "underlying": "ETH",
+        "is_spread_market": False, "is_hyperliquid": False, "days_to_maturity": 30.0, "is_actionable": True,
+        "notional_oi": 1_200_000.0, "volume_24h": 250_000.0,
+        "mark_apr_pct": 9.5, "best_bid_apr_pct": 9.5, "best_ask_apr_pct": 9.7, "floating_apr_pct": 6.0,
+        "ewma_14d_floating_apr_pct": 6.0, "safe_margin_ratio": 0.035, "collateral_symbol": "USDT0",
+        "taker_fee_bps": 5.0, "settle_fee_apr_pct": 0.50, "l2_half_spread_apr_pct": 0.10,
+    }
+    mkt_thin_new = {
+        **mkt_open, "market_id": 299, "symbol": "OKX-SOL-DEC", "venue": "okx", "underlying": "SOL",
+        "is_actionable": True, "notional_oi": 100_000.0, "volume_24h": 10_000.0,  # below CEX floor!
+    }
+    b_dir = tmp_path / "hl_boros_codex"
+    r0 = bp.run_boros_paper_tick(state_dir=b_dir, cfg=cfg, now_ms=t0, snapshot={"observed_at_ms": t0, "markets": [mkt_open, mkt_thin_new]})
+    assert set(r0["state"]["positions"].keys()) == {"228"}  # 299 rejected by solo-CEX floor
+
+    # Now market 228 OI dips below $500k (is_actionable=False) for 4 consecutive ticks: must stay open & valued, never missing_quote!
+    mkt_dipped = {**mkt_open, "is_actionable": False, "notional_oi": 200_000.0, "volume_24h": 20_000.0}
+    for k in range(1, 5):
+        tk = t0 + k * 3_600_000
+        rk = bp.run_boros_paper_tick(state_dir=b_dir, cfg=cfg, now_ms=tk, snapshot={"observed_at_ms": tk, "markets": [mkt_dipped]})
+        assert "228" in rk["state"]["positions"]
+        assert rk["state"]["positions"]["228"]["missing_ticks"] == 0
+
+    eq_before_jump = rk["state"]["equity_usd"]
+    costs_before_jump = rk["state"]["cum_costs_usd"]
+
+    # Inject huge bogus mark_apr spike that trips NAV guard (> 2% jump): tick_costs_usd (settle fee) MUST roll back!
+    t_jump = t0 + 5 * 3_600_000
+    mkt_jump = {**mkt_dipped, "mark_apr_pct": 150.0}
+    r_jump = bp.run_boros_paper_tick(state_dir=b_dir, cfg=cfg, now_ms=t_jump, snapshot={"observed_at_ms": t_jump, "markets": [mkt_jump]})
+    assert r_jump["state"]["nav_guard_triggered"] is True
+    assert r_jump["tick"]["tick_costs_usd"] == pytest.approx(0.0)
+    assert r_jump["state"]["cum_costs_usd"] == pytest.approx(costs_before_jump)
+    assert r_jump["state"]["equity_usd"] == pytest.approx(eq_before_jump)
+
+    # 3. Persistent WS loop refreshes BTC DVOL via btc_dvol_refresher mid-session!
+    ws_root = tmp_path / "ws_dvol_refresh"
+    cal_dir = ws_root / "hl_mm_calibration"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    (cal_dir / "calibration.json").write_text(
+        json.dumps(
+            {
+                "xyz:SILVER": {
+                    "coin": "xyz:SILVER",
+                    "calibration_ok": True,
+                    "observed_at_ms": t0 - 60_000,
+                    "implied_min_half_spread_bps": 2.0,
+                    "maker_fee_bps": 0.30,
+                    "adverse_term_bps": 1.70,
+                    "empirical_sigma_tau_bps": 3.0,
+                    "kappa": 0.5,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    refresh_calls = {"n": 0}
+
+    def _dvol_refresher() -> tuple[float | None, float | None]:
+        refresh_calls["n"] += 1
+        return (80.0, 1.35)
+
+    def _msg_stream():
+        yield {
+            "channel": "l2Book",
+            "data": {"coin": "xyz:SILVER", "time": t0, "levels": [[{"px": "29.99", "sz": "500"}], [{"px": "30.01", "sz": "500"}]]},
+        }
+        time.sleep(0.08)
+        yield {
+            "channel": "l2Book",
+            "data": {"coin": "xyz:SILVER", "time": t0 + 500, "levels": [[{"px": "29.99", "sz": "500"}], [{"px": "30.01", "sz": "500"}]]},
+        }
+
+    ws_params = mm.ASParams.mm_v31_hip3_growth(require_book_half_spread_ge_calibrated=False)
+    res_ws = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            ws_root,
+            coins=("xyz:SILVER",),
+            params=ws_params,
+            ws_messages=_msg_stream(),
+            growth_mode_by_coin={"xyz:SILVER": True},
+            btc_dvol=45.0,
+            btc_dvol_24h_ratio=1.0,
+            btc_dvol_refresher=_dvol_refresher,
+            dvol_refresh_sec=0.05,
+        )
+    )
+    assert refresh_calls["n"] >= 1
+    assert res_ws["btc_dvol"] == pytest.approx(80.0)
+    assert str(res_ws["summaries"]["xyz:SILVER"]["halt_reason"]).startswith("btc_dvol_halt:")

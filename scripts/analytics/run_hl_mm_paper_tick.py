@@ -855,6 +855,10 @@ def main(
                         dex_names=coin_hip3_dexes or None,
                     )
 
+            def _refresh_btc_dvol() -> tuple[float | None, float | None]:
+                with httpx.Client(timeout=3.0) as dvol_client:
+                    return mm.fetch_deribit_btc_dvol(dvol_client)
+
             res = asyncio.run(
                 mm.run_mm_paper_ws_loop(
                     data_root,
@@ -875,6 +879,7 @@ def main(
                     growth_mode_by_coin=live_growth_mode_map or None,
                     btc_dvol=btc_dvol,
                     btc_dvol_24h_ratio=btc_dvol_24h_ratio,
+                    btc_dvol_refresher=(_refresh_btc_dvol if enable_btc_dvol_guard else None),
                 )
             )
         else:

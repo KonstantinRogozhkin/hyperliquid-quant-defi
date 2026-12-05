@@ -905,8 +905,11 @@ def parse_boros_market(
     collateral_sym, collateral_usd_px = _resolve_collateral_usd(raw, d, under, collateral_assets)
     oi_usd = _f(d.get("notionalOI")) * collateral_usd_px
     vol_usd = _f(d.get("volume24h")) * collateral_usd_px
+    is_solo_cex = (not is_spread) and venue in {"gate", "binance", "okx"}
+    eff_min_oi = max(min_oi_usd, SOLO_CEX_MIN_OI_USD) if is_solo_cex else min_oi_usd
+    eff_min_vol = max(min_volume_24h_usd, SOLO_CEX_MIN_VOLUME_24H_USD) if is_solo_cex else min_volume_24h_usd
     has_liq_fields = "volume24h" in d or "notionalOI" in d  # absent fields are unknown, not zero
-    illiquid = has_liq_fields and (vol_usd < min_volume_24h_usd or oi_usd < min_oi_usd)
+    illiquid = has_liq_fields and (vol_usd < eff_min_vol or oi_usd < eff_min_oi)
     is_actionable = (not illiquid) and (bid_pct is not None or ask_pct is not None)
     if illiquid:
         action = f"Illiquid (vol24h ${vol_usd:,.0f}, OI ${oi_usd:,.0f}) - no action"
@@ -1093,17 +1096,15 @@ def run_boros_fixed_funding_scan(
             min_oi_usd=min_oi_usd,
             perp_round_trip_cost_bps=perp_round_trip_cost_bps,
         )
+        # Retain all active solo CEX markets (even if OI/volume dips below entry floors) so open
+        # positions keep receiving live MTM/funding quotes instead of hitting missing_quote exits;
+        # entry liquidity floors are enforced via is_actionable and candidate entry gating.
         hl_and_spread = [
             m
             for m in all_active
             if m.is_hyperliquid
             or m.is_spread_market
-            or (
-                include_solo_cex_markets
-                and m.venue in {"gate", "binance", "okx"}
-                and m.notional_oi >= SOLO_CEX_MIN_OI_USD
-                and m.volume_24h >= SOLO_CEX_MIN_VOLUME_24H_USD
-            )
+            or (include_solo_cex_markets and m.venue in {"gate", "binance", "okx"})
         ]
         if include_funding_ewma and hl_and_spread:
             hl_ew72_map: dict[str, float] = {}
@@ -1121,13 +1122,13 @@ def run_boros_fixed_funding_scan(
                     for m in hl_and_spread
                     if m.underlying
                     and (
-                        m.venue == "gate"
+                        (m.venue == "gate" and m.is_actionable)
                         or (m.is_spread_market and ("GATE" in m.name.upper() or "GATE" in m.symbol.upper()))
                     )
                 }
             )
-            binance_coins = sorted({m.underlying for m in hl_and_spread if m.underlying and m.venue == "binance"})
-            okx_coins = sorted({m.underlying for m in hl_and_spread if m.underlying and m.venue == "okx"})
+            binance_coins = sorted({m.underlying for m in hl_and_spread if m.underlying and m.venue == "binance" and m.is_actionable})
+            okx_coins = sorted({m.underlying for m in hl_and_spread if m.underlying and m.venue == "okx" and m.is_actionable})
             for coin in hl_coins:
                 ew72, ew7d, ew14d = fetch_hl_funding_ewma_14d_apr_pct(c, coin, now_ms=now_ms)
                 if ew72 is not None:
