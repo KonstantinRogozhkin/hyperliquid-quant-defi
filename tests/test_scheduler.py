@@ -13,7 +13,7 @@ from hl_quant.scheduler import WorkerScheduler, app, build_job_specs
 
 def test_job_schedule_matching(tmp_path: Path):
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 26
+    assert len(jobs) == 27
 
     probe = jobs["testnet_risk_probe"]
     assert probe.readonly is True
@@ -76,6 +76,12 @@ def test_job_schedule_matching(tmp_path: Path):
     micro_cmd = jobs["micro_alpha_paper"].build_command(Path("/app"), tmp_path, False)
     assert "--state-dir" in micro_cmd
     assert "--data-root" not in micro_cmd
+
+    assert jobs["xsec_alpha_paper"].should_run_at(datetime(2026, 11, 26, 8, 34, tzinfo=timezone.utc))
+    assert not jobs["xsec_alpha_paper"].should_run_at(datetime(2026, 11, 26, 8, 35, tzinfo=timezone.utc))
+    xsec_cmd = jobs["xsec_alpha_paper"].build_command(Path("/app"), tmp_path, False)
+    assert "--state-dir" in xsec_cmd
+    assert str(tmp_path / "paper/hl_xsec_alpha_paper") in xsec_cmd
 
 
 def test_testnet_execution_disabled_by_default(monkeypatch):

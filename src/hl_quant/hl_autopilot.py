@@ -48,6 +48,7 @@ DEFAULT_BASE_WEIGHTS: dict[str, float] = {
     "hip3_paper": 0.20,
     "boros_paper": 0.08,
     "micro_alpha_paper": 0.04,
+    "xsec_alpha_paper": 0.25,
     "tier0_lending_reserve": 0.10,
     "hlp_savings_reserve": 0.09,
     "crisis_cta": 0.05,
@@ -62,6 +63,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "hip3_paper": "Market Neutral",
     "boros_paper": "MN",
     "micro_alpha_paper": "ED",
+    "xsec_alpha_paper": "Market Neutral (XSec)",
     "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
@@ -242,6 +244,7 @@ class AutopilotConfig:
     micro_alpha_min_closed_trades: int = 100
     micro_alpha_min_ex_outlier_sharpe: float = 0.50
     micro_alpha_unproven_cap_weight: float = 1.0  # <= 0.05 caps unproven micro_alpha_paper in prod
+    max_xsec_alpha_weight: float = 0.25  # Ultra-liquid HyperCore cross-sectional 24h reversal cap
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1253,6 +1256,36 @@ def collect_desk_sleeve_metrics(
             "venue": "HyperCore Micro-Alpha",
         }
 
+    # 4e. Ultra-Liquid Cross-Sectional Alpha Paper (HyperCore 24h BTC-Residual Reversal + Dislocation)
+    xs_st = _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
+    xs_rets, xs_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xsec_alpha_paper" / "ticks.parquet")
+    if xs_st:
+        xs_pos = xs_st.get("positions") if isinstance(xs_st.get("positions"), dict) else {}
+        xs_eq = max(_f(xs_st.get("equity_usd"), 50_000.0), 1.0)
+        xs_locked = _f(xs_st.get("margin_locked_usd"), 0.0)
+        xs_ntl = _f(xs_st.get("gross_notional_usd"), 0.0)
+        xs_dep = round(min(1.0, max(0.0, xs_locked / xs_eq)), 6) if xs_locked > 0.0 else (
+            round(min(1.0, max(0.0, (xs_ntl / 3.0) / xs_eq)), 6) if xs_ntl > 0.0 else 0.0
+        )
+        xs_swept = max(0.0, _f(xs_st.get("swept_treasury_usd"), 0.0))
+        out["xsec_alpha_paper"] = {
+            "active": True,
+            "equity_usd": xs_eq,
+            "starting_capital_usd": _f(xs_st.get("starting_capital_usd"), 50_000.0),
+            "leverage": _f(xs_st.get("gross_leverage"), 0.0),
+            "net_exposure_frac": round(_f(xs_st.get("net_dollar_exposure_usd"), 0.0) / xs_eq, 6),
+            "net_btc_beta": round(_f(xs_st.get("net_btc_beta"), 0.0), 4),
+            "positions_count": len(xs_pos),
+            "ticks": len(xs_rets),
+            "deployed_frac": xs_dep,
+            "swept_share": round(min(1.0, max(0.0, xs_swept / xs_eq)), 6),
+            "reserve_apr_pct": round(_f(xs_st.get("reserve_apr_pct"), 0.0), 4),
+            "closed_trades_count": _int_safe(xs_st.get("closed_trades_count"), 0),
+            "returns": xs_rets,
+            "returns_dt_hours": xs_rets_dt,
+            "venue": "HyperCore Cross-Sectional Alpha",
+        }
+
     # 5. Live HLP & Tier-0 Stable Lending Reserve benchmark APRs
     ys = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     ys_inputs = (ys.get("inputs") or {}) if isinstance(ys, dict) else {}
@@ -1346,6 +1379,7 @@ def collect_desk_sleeve_metrics(
         "hip3_paper": data_root / "hl_hip3_paper" / "ticks.parquet",
         "boros_paper": data_root / "hl_boros_paper" / "ticks.parquet",
         "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
+        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "ticks.parquet",
         "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
         "mm_as_sleeve": data_root / "hl_mm_testnet" / "ticks.parquet",
     }
@@ -1357,6 +1391,7 @@ def collect_desk_sleeve_metrics(
         "hip3_paper": h3_st,
         "boros_paper": boros_st,
         "micro_alpha_paper": ma_st,
+        "xsec_alpha_paper": xs_st,
         "metamodel_paper": mm_st,
         "mm_as_sleeve": mm_as_doc,
     }
@@ -1519,6 +1554,8 @@ def _compute_sleeve_hard_cap(
     elif name == "stat_arb_paper" and cfg.enable_go_live_gate_scaling:
         sa_cap = cfg.stat_arb_post_gate_cap_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight
         base_cap = min(base_cap, sa_cap)
+    elif name == "xsec_alpha_paper":
+        base_cap = min(base_cap, cfg.max_xsec_alpha_weight)
     if name == "spot_perp_paper" and internal_hlp_share > 1e-6:
         # Reserve direct HLP room so spot_perp internal HLP never squeezes direct hlp_savings_reserve to 0%
         reserved_direct_hlp = min(cfg.target_hlp_reserve_weight, 0.80 * cfg.max_hlp_reserve_weight)
@@ -1856,7 +1893,7 @@ def _sleeve_sharpe_and_vol(
     return mean / vol, max(vol, 0.01)
 
 
-_EVENT_ALPHA_SLEEVES: frozenset[str] = frozenset({"stat_arb_paper", "micro_alpha_paper"})
+_EVENT_ALPHA_SLEEVES: frozenset[str] = frozenset({"stat_arb_paper", "micro_alpha_paper", "xsec_alpha_paper"})
 
 
 def estimate_sleeve_expected_apr_pct(
@@ -1954,6 +1991,7 @@ def compute_autopilot_target_weights(
         "hip3_paper",
         "boros_paper",
         "micro_alpha_paper",
+        "xsec_alpha_paper",
         "mm_as_sleeve",
         "metamodel_paper",
     ]
@@ -2099,6 +2137,7 @@ def compute_autopilot_target_weights(
             "hip3_paper": 0.0,
             "boros_paper": 0.0,
             "micro_alpha_paper": 0.0,
+            "xsec_alpha_paper": 0.0,
             "mm_as_sleeve": 0.0,
             "metamodel_paper": 0.0,
             "tier0_lending_reserve": round(tier0_w, 4),
@@ -2256,6 +2295,7 @@ def compute_autopilot_target_weights(
         "hip3_paper": 0.0,
         "boros_paper": 0.0,
         "micro_alpha_paper": 0.0,
+        "xsec_alpha_paper": 0.0,
         "mm_as_sleeve": 0.0,
         "metamodel_paper": 0.0,
         "tier0_lending_reserve": tier0_w,
@@ -3286,6 +3326,7 @@ def run_autopilot_tick(
                 "hip3_paper": "hip3_paper",
                 "boros_paper": "boros_paper",
                 "micro_alpha_paper": "micro_alpha_paper",
+                "xsec_alpha_paper": "xsec_alpha_paper",
                 "metamodel": "metamodel_paper",
             }
             for s_row in (
@@ -3853,6 +3894,7 @@ def run_autopilot_tick(
         "hip3_paper",
         "boros_paper",
         "micro_alpha_paper",
+        "xsec_alpha_paper",
         "mm_as_sleeve",
         "metamodel_paper",
         "crisis_cta",
@@ -4061,6 +4103,7 @@ def run_autopilot_tick(
         "hip3_paper",
         "boros_paper",
         "micro_alpha_paper",
+        "xsec_alpha_paper",
         "mm_as_sleeve",
         "metamodel_paper",
     )

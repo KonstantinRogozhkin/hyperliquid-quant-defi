@@ -44,6 +44,7 @@ _STRATEGY_FOLDERS: dict[str, str] = {
     "stat_arb_paper": "hl_stat_arb_paper",
     "boros_paper": "hl_boros_paper",
     "micro_alpha_paper": "hl_micro_alpha_paper",
+    "xsec_alpha_paper": "hl_xsec_alpha_paper",
 }
 
 _STRATEGY_ALIASES: dict[str, str] = {
@@ -62,6 +63,8 @@ _STRATEGY_ALIASES: dict[str, str] = {
     "boros_paper": "boros_paper",
     "micro_alpha": "micro_alpha_paper",
     "micro_alpha_paper": "micro_alpha_paper",
+    "xsec_alpha": "xsec_alpha_paper",
+    "xsec_alpha_paper": "xsec_alpha_paper",
 }
 
 CANONICAL_GATE_REASONS = frozenset(
@@ -2546,6 +2549,7 @@ def _compute_lookthrough_metrics(
     sa_st = ov.get("stat_arb_paper") if isinstance(ov.get("stat_arb_paper"), dict) else _read_json(data_root / "hl_stat_arb_paper" / "state.json")
     bo_st = ov.get("boros_paper") if isinstance(ov.get("boros_paper"), dict) else _read_json(data_root / "hl_boros_paper" / "state.json")
     ma_st = ov.get("micro_alpha_paper") if isinstance(ov.get("micro_alpha_paper"), dict) else _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+    xs_st = ov.get("xsec_alpha_paper") if isinstance(ov.get("xsec_alpha_paper"), dict) else _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
     ys_snap = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     hlp_apr = _f((ov.get("hlp_metrics") or {}).get("apr_pct"), _f((sp_st or {}).get("hlp_apr_pct"), 0.0))
     tier0_apr = _f((ap.get("risk_telemetry") or {}).get("tier0_lending_apr_pct"), 5.0)
@@ -2564,6 +2568,7 @@ def _compute_lookthrough_metrics(
         "stat_arb_paper": sa_st,
         "boros_paper": bo_st,
         "micro_alpha_paper": ma_st,
+        "xsec_alpha_paper": xs_st,
     }
 
     idle_cash_usd = 0.0
@@ -2597,6 +2602,7 @@ def _compute_lookthrough_metrics(
         "stat_arb_paper": lb_beta.get("stat_arb_paper", 0.0),
         "boros_paper": lb_beta.get("boros_paper", 0.0),
         "micro_alpha_paper": lb_beta.get("micro_alpha_paper", 0.0),
+        "xsec_alpha_paper": lb_beta.get("xsec_alpha_paper", 0.0),
     }
 
     def _estimate_lookthrough_sleeve_apr_pct(
@@ -2608,7 +2614,7 @@ def _compute_lookthrough_metrics(
         s_hlp: float,
     ) -> float:
         swept_reserve_apr = (s_swept_t0 / s_eq) * tier0_apr + (s_hlp / s_eq) * hlp_apr
-        if sname in ("stat_arb_paper", "micro_alpha_paper"):
+        if sname in ("stat_arb_paper", "micro_alpha_paper", "xsec_alpha_paper"):
             cum_ret: float | None = None
             tot_h = 0.0
             folder = _STRATEGY_FOLDERS.get(sname)
@@ -3705,7 +3711,7 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
         if eq <= 0.0:
             continue
         positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
-        if strat in {"spot_perp_paper", "hip3_paper", "stat_arb_paper", "boros_paper", "micro_alpha_paper"}:
+        if strat in {"spot_perp_paper", "hip3_paper", "stat_arb_paper", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper"}:
             locked = sum(
                 max(0.0, _f(p.get("margin_locked_usd"), _f(p.get("perp_margin_usd"))))
                 for p in positions.values()
@@ -3948,6 +3954,7 @@ def build_metrics_diagnostics_bundle(
                     + _f(st.get("cum_collateral_yield_usd"))
                     + _f(st.get("cum_bounce_pnl_usd"))
                     + _f(st.get("cum_settlement_price_pnl_usd"))
+                    + _f(st.get("cum_price_pnl_usd"))
                     + _f(st.get("cum_mtm_usd"))
                     + reserve_yield
                 )

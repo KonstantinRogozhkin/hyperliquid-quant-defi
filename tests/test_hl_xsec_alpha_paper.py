@@ -1,0 +1,260 @@
+"""Regression & walk-forward causality tests for HyperCore Ultra-Liquid Cross-Sectional Alpha (PR #125)."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from hl_quant import hl_autopilot as ap
+from hl_quant import hl_telemetry_diagnostics as diag
+from hl_quant import hl_xsec_alpha_paper as xsec
+from hl_quant import scheduler
+from hl_quant.api import app as api_app
+
+
+def _make_synthetic_market(
+    *,
+    now_ms: int,
+    n_hours: int = 200,
+    seed: int = 42,
+    shock_last_24h: dict[str, float] | None = None,
+    funding_shock_last_8h: dict[str, float] | None = None,
+) -> tuple[dict[str, dict], dict[str, list[dict]], dict[str, list[dict]]]:
+    rng = np.random.default_rng(seed)
+    hour_ms = 3_600_000
+    base_hour = ((now_ms // hour_ms) - n_hours) * hour_ms
+    coins = ["BTC", "ETH", "SOL", "HYPE", "LINK", "AAVE", "SUI", "DOGE", "XRP", "BNB", "NEAR", "ZEC"]
+    true_betas = {
+        "BTC": 1.0,
+        "ETH": 1.15,
+        "SOL": 1.35,
+        "HYPE": 1.40,
+        "LINK": 1.25,
+        "AAVE": 1.20,
+        "SUI": 1.50,
+        "DOGE": 1.30,
+        "XRP": 0.90,
+        "BNB": 0.85,
+        "NEAR": 1.45,
+        "ZEC": 0.95,
+    }
+    btc_r = rng.normal(0.0, 0.006, size=n_hours)
+    shocks = shock_last_24h or {}
+    f_shocks = funding_shock_last_8h or {}
+
+    live_ctxs: dict[str, dict] = {}
+    candles_by_coin: dict[str, list[dict]] = {}
+    funding_by_coin: dict[str, list[dict]] = {}
+
+    for coin in coins:
+        b = true_betas[coin]
+        idio = rng.normal(0.0, 0.005, size=n_hours) if coin != "BTC" else np.zeros(n_hours)
+        rets = b * btc_r + idio
+        if coin in shocks:
+            rets[-24:] += shocks[coin] / 24.0
+        px = 100.0 * np.exp(np.cumsum(rets))
+        bars = []
+        f_rows = []
+        for i in range(n_hours):
+            t_o = base_hour + i * hour_ms
+            bars.append({"t": t_o, "T": t_o + hour_ms - 1, "c": float(px[i])})
+            fr = 0.0000125 + (f_shocks.get(coin, 0.0) if i >= n_hours - 8 else 0.0)
+            pr = 0.0001 + (f_shocks.get(coin, 0.0) * 10.0 if i >= n_hours - 4 else 0.0)
+            f_rows.append({"time": t_o + hour_ms, "fundingRate": fr, "premium": pr})
+        candles_by_coin[coin] = bars
+        funding_by_coin[coin] = f_rows
+        live_ctxs[coin] = {
+            "mark_px": float(px[-1]),
+            "oracle_px": float(px[-1]),
+            "oi_usd": 50_000_000.0 if coin != "BTC" else 2_000_000_000.0,
+            "day_vol_usd": 40_000_000.0 if coin != "BTC" else 5_000_000_000.0,
+            "funding_hourly": float(f_rows[-1]["fundingRate"]),
+            "impact_spread_bps": 4.0,
+        }
+    return live_ctxs, candles_by_coin, funding_by_coin
+
+
+def test_xsec_signal_neutrality_causality_and_universe_filters() -> None:
+    """Signal is dollar-neutral, BTC-beta-neutral, respects ultra-liquid filters, and ignores future/in-progress bars."""
+    t0 = 1_796_256_000_000  # exact UTC hour
+    ctxs, candles, funding = _make_synthetic_market(
+        now_ms=t0,
+        shock_last_24h={"SOL": +0.18, "HYPE": +0.14, "SUI": -0.16, "NEAR": -0.12},
+        funding_shock_last_8h={"SOL": +0.0005, "SUI": -0.0004},
+    )
+    # Add an illiquid microcap (post-JELLY hygiene) & a wide-impact coin -> MUST be excluded!
+    ctxs["JELLY"] = {
+        "mark_px": 1.0,
+        "oracle_px": 1.0,
+        "oi_usd": 1_500_000.0,
+        "day_vol_usd": 2_000_000.0,
+        "funding_hourly": 0.001,
+        "impact_spread_bps": 4.0,
+    }
+    ctxs["WIDECOIN"] = {
+        "mark_px": 10.0,
+        "oracle_px": 10.0,
+        "oi_usd": 25_000_000.0,
+        "day_vol_usd": 20_000_000.0,
+        "funding_hourly": 0.0001,
+        "impact_spread_bps": 25.0,
+    }
+    candles["JELLY"] = candles["SOL"]
+    candles["WIDECOIN"] = candles["SOL"]
+
+    cfg = xsec.XSecAlphaConfig(target_gross_leverage=1.5, max_single_coin_weight=0.25)
+    weights, meta = xsec.compute_xsec_target_weights(
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        now_ms=t0,
+        cfg=cfg,
+    )
+    assert "JELLY" not in weights
+    assert "WIDECOIN" not in weights
+    assert meta["rejected"]["JELLY"].startswith("oi<")
+    assert meta["rejected"]["WIDECOIN"].startswith("impact>")
+
+    # Reversal direction: strong 24h winners (SOL, HYPE) are SHORT; oversold (SUI, NEAR) are LONG!
+    assert weights["SOL"] < 0.0
+    assert weights["HYPE"] < 0.0
+    assert weights["SUI"] > 0.0
+    assert weights["NEAR"] > 0.0
+
+    # Strict dollar neutrality, BTC-beta neutrality, gross leverage, and per-coin weight cap!
+    assert abs(meta["net_dollar_exposure"]) < 1e-4
+    assert abs(meta["net_btc_beta"]) < 0.03
+    assert meta["gross_leverage"] == pytest.approx(1.5, abs=0.05)
+    assert all(abs(w) <= cfg.max_single_coin_weight + 1e-4 for w in weights.values())
+
+    # Causality check: appending an in-progress bar beyond now_ms MUST NOT change weights!
+    candles_future = {k: list(v) for k, v in candles.items()}
+    candles_future["SOL"].append({"t": t0, "T": t0 + 3_600_000 - 1, "c": 999.0})
+    weights_future, _ = xsec.compute_xsec_target_weights(
+        live_ctxs=ctxs,
+        candles_by_coin=candles_future,
+        funding_by_coin=funding,
+        now_ms=t0 + 10_000,  # mid-hour: bar [t0, t0+1h) is STILL in-progress!
+        cfg=cfg,
+    )
+    assert weights_future == pytest.approx(weights, abs=1e-6)
+
+
+def test_xsec_paper_tick_lifecycle_funding_rebalance_cadence_and_dd_halt(tmp_path: Path) -> None:
+    """Paper sleeve accrues hourly MTM & funding cleanly with zero non-rebalance churn, respects DD halt, and wires Autopilot/API."""
+    t0 = 1_796_256_000_000
+    ctxs, candles, funding = _make_synthetic_market(
+        now_ms=t0,
+        shock_last_24h={"SOL": +0.18, "HYPE": +0.14, "SUI": -0.16, "NEAR": -0.12},
+    )
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    cfg = xsec.XSecAlphaConfig(
+        starting_capital_usd=50_000.0,
+        target_gross_leverage=1.5,
+        rebalance_interval_hours=12.0,
+        idle_cash_lending_apr_pct=6.0,
+        min_tick_interval_ms=60_000,
+    )
+
+    # Tick 0: initial bootstrap rebalance opens balanced long/short basket
+    r0 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t0,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+    )
+    assert r0["skipped"] is False
+    assert r0["tick"]["did_rebalance"] is True
+    assert r0["summary"]["open_positions"] >= 8
+    assert r0["summary"]["gross_leverage"] == pytest.approx(1.5, abs=0.1)
+    assert r0["tick"]["tick_costs_usd"] > 0.0
+    assert (s_dir / "state.json").is_file()
+    assert (s_dir / "ticks.parquet").is_file()
+    assert (s_dir / "trades.parquet").is_file()
+
+    # Tick 1 (+1h, NOT a rebalance hour): mean reversion occurs (SOL drops 3%, SUI rallies 3%) -> ZERO fees, positive MTM!
+    t1 = t0 + 3_600_000
+    ctxs1 = {k: dict(v) for k, v in ctxs.items()}
+    ctxs1["SOL"]["mark_px"] *= 0.97
+    ctxs1["HYPE"]["mark_px"] *= 0.98
+    ctxs1["SUI"]["mark_px"] *= 1.03
+    ctxs1["NEAR"]["mark_px"] *= 1.02
+    r1 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t1,
+        live_ctxs=ctxs1,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+    )
+    assert r1["tick"]["did_rebalance"] is False
+    assert r1["tick"]["tick_costs_usd"] == 0.0
+    assert r1["tick"]["tick_price_pnl_usd"] > 0.0
+    assert r1["tick"]["tick_reserve_yield_usd"] > 0.0
+    assert r1["summary"]["equity_usd"] > r0["summary"]["equity_usd"]
+
+    # Tick 2 (+12h, scheduled rebalance with inverted shocks): flips positions cleanly & records CLOSED trades + timelines!
+    t2 = t0 + 12 * 3_600_000
+    ctxs2, candles2, funding2 = _make_synthetic_market(
+        now_ms=t2,
+        seed=99,
+        shock_last_24h={"SOL": -0.20, "HYPE": -0.16, "SUI": +0.18, "NEAR": +0.15},
+    )
+    # Keep marks close to t1 to stay well inside 8% NAV sanity guard
+    for k in ctxs2:
+        ctxs2[k]["mark_px"] = ctxs1[k]["mark_px"]
+    r2 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t2,
+        live_ctxs=ctxs2,
+        candles_by_coin=candles2,
+        funding_by_coin=funding2,
+    )
+    assert r2["tick"]["did_rebalance"] is True
+    assert r2["summary"]["rebalance_count"] == 2
+    assert r2["summary"]["closed_trades_count"] >= 1
+    tr_df = pd.read_parquet(s_dir / "trades.parquet")
+    assert "CLOSE" in tr_df["action"].tolist()
+    assert (s_dir / "trade_timelines.json").is_file()
+
+    # Telemetry extraction & Autopilot discovery & API SLA registration
+    closed_rows, open_rows = diag._extract_strategy_trades(tmp_path, strategy="xsec_alpha_paper")
+    assert len(closed_rows) >= 1
+    assert len(open_rows) >= 8
+
+    sleeves = ap.collect_desk_sleeve_metrics(tmp_path)
+    assert "xsec_alpha_paper" in sleeves
+    assert sleeves["xsec_alpha_paper"]["active"] is True
+    assert sleeves["xsec_alpha_paper"]["positions_count"] >= 8
+
+    weights_ap = ap.compute_autopilot_target_weights(sleeves, cfg=ap.AutopilotConfig(max_xsec_alpha_weight=0.25))
+    assert 0.0 < weights_ap["xsec_alpha_paper"] <= 0.25 + 1e-6
+
+    assert api_app.ARTIFACT_SLA_MINUTES["xsec_alpha_paper"] == 180
+    assert api_app.ARTIFACT_FILES["xsec_alpha_paper"] == "hl_xsec_alpha_paper/state.json"
+    jobs = {j.name: j for j in scheduler.build_job_specs()}
+    assert "xsec_alpha_paper" in jobs
+
+    # Verify DD halt flattens portfolio cleanly when equity drops >= dd_halt_entries_pct
+    st_path = s_dir / "state.json"
+    st_doc = json.loads(st_path.read_text(encoding="utf-8"))
+    st_doc["hwm_equity_usd"] = st_doc["equity_usd"] * 1.20  # 16.7% drawdown > 12% halt!
+    st_path.write_text(json.dumps(st_doc), encoding="utf-8")
+    r3 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t2 + 12 * 3_600_000,
+        live_ctxs=ctxs2,
+        candles_by_coin=candles2,
+        funding_by_coin=funding2,
+    )
+    assert r3["summary"]["open_positions"] == 0
+    assert math.isfinite(r3["summary"]["equity_usd"])

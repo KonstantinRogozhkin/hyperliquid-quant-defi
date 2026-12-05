@@ -614,6 +614,27 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
         ]
 
+    def _xsec_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_xsec_alpha_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_xsec_alpha_paper"),
+            "--report-path",
+            str(data_dir / "paper/hl_xsec_alpha_paper/report.md"),
+            "--target-gross-leverage",
+            os.environ.get("HL_XSEC_ALPHA_GROSS_LEV", "1.5"),
+            "--per-leg-margin-leverage",
+            os.environ.get("HL_XSEC_ALPHA_MARGIN_LEV", "3.0"),
+            "--min-oi-usd",
+            os.environ.get("HL_XSEC_ALPHA_MIN_OI_USD", "10000000"),
+            "--min-day-vol-usd",
+            os.environ.get("HL_XSEC_ALPHA_MIN_VOL_USD", "10000000"),
+            "--rebalance-interval-hours",
+            os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "12.0"),
+            "--maker-alo",
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd = [
             py,
@@ -930,6 +951,20 @@ def build_job_specs() -> list[JobSpec]:
             has_required_credentials=_default_enabled,
             minute_seconds=((1, 0), (5, 0), (15, 0), (56, 30)),
             minute_max_catchup_lag_s=((56, 180), (1, 90), (5, 90)),
+        ),
+        JobSpec(
+            name="xsec_alpha_paper",
+            description="Ultra-Liquid HyperCore 24h BTC-Residual Reversal + Dislocation Paper Sleeve (hourly :34, 12h rebal)",
+            cron_expr="34 * * * *",
+            minutes=(34,),
+            hours=None,
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_xsec_alpha_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+            ledger_lock_name="xsec_alpha_paper",
         ),
         JobSpec(
             name="settlement_study",
@@ -1916,6 +1951,7 @@ class WorkerScheduler:
             "testnet_reconciliation": self.paper_dir / "hl_reconciliation" / "latest.json",
             "boros_paper": self.paper_dir / "hl_boros_paper" / "state.json",
             "micro_alpha_paper": self.paper_dir / "hl_micro_alpha_paper" / "state.json",
+            "xsec_alpha_paper": self.paper_dir / "hl_xsec_alpha_paper" / "state.json",
         }
         return sentinels.get(job_name)
 

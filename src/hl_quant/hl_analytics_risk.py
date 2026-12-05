@@ -55,6 +55,7 @@ STRATEGY_NAMES: dict[str, str] = {
     "hip3_paper": "HIP-3 Growth Split-Margin",
     "boros_paper": "Pendle Boros YU Paper",
     "micro_alpha_paper": "Micro-Alpha (:00 + H2)",
+    "xsec_alpha_paper": "Cross-Sectional 24h Reversal (HyperCore)",
     "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
@@ -1308,6 +1309,7 @@ _SLEEVE_TIER_LABEL = {
     "hip3_paper": "US Equities / HIP-3 Builders",
     "boros_paper": "Crypto - Boros Fixed Funding",
     "micro_alpha_paper": "Crypto - Event-Driven / Directional-Tilted",
+    "xsec_alpha_paper": "Crypto - Cross-Sectional Neutral",
 }
 
 VENUE_HLP = "HyperCore HLP Vault"
@@ -1340,6 +1342,7 @@ _SLEEVE_VENUE_LABEL = {
     "spot_perp_paper": "HyperCore",
     "boros_paper": "Pendle Boros",
     "micro_alpha_paper": "HyperCore Perp (Micro-Alpha)",
+    "xsec_alpha_paper": "HyperCore Perp (XSec Alpha)",
 }
 
 
@@ -1417,6 +1420,7 @@ def _autopilot_look_through_venues(
     sa: dict[str, Any] | None = None,
     boros: dict[str, Any] | None = None,
     micro_alpha: dict[str, Any] | None = None,
+    xsec_alpha: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Venue USD breakdown of the Autopilot NAV with deployed-vs-idle sleeve look-through."""
     out: dict[str, float] = {}
@@ -1524,6 +1528,14 @@ def _autopilot_look_through_venues(
                 _add(_SLEEVE_VENUE_LABEL["micro_alpha_paper"], alloc * frac)
                 _add_sleeve_unallocated(micro_alpha, ma_eq, locked_ma, alloc * (1.0 - frac))
                 continue
+        if sleeve == "xsec_alpha_paper" and xsec_alpha:
+            xs_eq = _f(xsec_alpha.get("equity_usd"))
+            if xs_eq > 0:
+                locked_xs = max(0.0, _f(xsec_alpha.get("margin_locked_usd")))
+                frac = min(1.0, max(0.0, locked_xs / xs_eq))
+                _add(_SLEEVE_VENUE_LABEL["xsec_alpha_paper"], alloc * frac)
+                _add_sleeve_unallocated(xsec_alpha, xs_eq, locked_xs, alloc * (1.0 - frac))
+                continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
                 metamodel_position_gross(p)
@@ -1561,6 +1573,7 @@ def _autopilot_look_through_tiers(
     cxd: dict[str, Any] | None = None,
     boros: dict[str, Any] | None = None,
     micro_alpha: dict[str, Any] | None = None,
+    xsec_alpha: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Asset-tier USD breakdown of the Autopilot NAV (sums to its sleeve allocations)."""
     out: dict[str, float] = {}
@@ -1677,6 +1690,14 @@ def _autopilot_look_through_tiers(
                 frac = min(1.0, max(0.0, locked_ma / ma_eq))
                 _add(_SLEEVE_TIER_LABEL["micro_alpha_paper"], alloc * frac)
                 _add_sleeve_unallocated_tier(micro_alpha, ma_eq, locked_ma, alloc * (1.0 - frac), TIER_CASH)
+                continue
+        if sleeve == "xsec_alpha_paper" and xsec_alpha:
+            xs_eq = _f(xsec_alpha.get("equity_usd"))
+            if xs_eq > 0:
+                locked_xs = max(0.0, _f(xsec_alpha.get("margin_locked_usd")))
+                frac = min(1.0, max(0.0, locked_xs / xs_eq))
+                _add(_SLEEVE_TIER_LABEL["xsec_alpha_paper"], alloc * frac)
+                _add_sleeve_unallocated_tier(xsec_alpha, xs_eq, locked_xs, alloc * (1.0 - frac), TIER_CASH)
                 continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
@@ -2188,11 +2209,12 @@ def build_consolidated_risk_exposure(
     if ap and ap.get("sleeve_allocations_usd"):
         boros_st = _read_json(data_root / "hl_boros_paper" / "state.json")
         micro_alpha_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+        xsec_alpha_st = _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
         tier_usd = _autopilot_look_through_tiers(
-            ap, sp, h3, cd, mm, sa=sa, cxd=cxd, boros=boros_st, micro_alpha=micro_alpha_st
+            ap, sp, h3, cd, mm, sa=sa, cxd=cxd, boros=boros_st, micro_alpha=micro_alpha_st, xsec_alpha=xsec_alpha_st
         )
         venue_usd = _autopilot_look_through_venues(
-            ap, sp, h3, cd, mm, cxd=cxd, sa=sa, boros=boros_st, micro_alpha=micro_alpha_st
+            ap, sp, h3, cd, mm, cxd=cxd, sa=sa, boros=boros_st, micro_alpha=micro_alpha_st, xsec_alpha=xsec_alpha_st
         )
 
     def _to_pct_rows(raw_map: dict[str, float]) -> list[dict[str, Any]]:
@@ -2552,6 +2574,7 @@ def compute_strategy_readiness_and_capacity(
         "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
         "boros_paper": data_root / "hl_boros_paper" / "state.json",
         "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "state.json",
+        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "state.json",
         "metamodel": data_root / "hl_metamodel" / "state.json",
     }
     st = _read_json(state_map[sid]) if sid in state_map else None
@@ -2996,6 +3019,7 @@ def compute_strategy_readiness_and_capacity(
         "hip3_paper": "hip3_paper",
         "boros_paper": "boros_paper",
         "micro_alpha_paper": "micro_alpha_paper",
+        "xsec_alpha_paper": "xsec_alpha_paper",
     }
     ap_sleeve_key = _analytics_to_ap_sleeve.get(sid)
     if ap_sleeve_key:
@@ -3153,6 +3177,7 @@ def _compute_row_idle_cash_and_capital_eff(
         "stat_arb_paper": "hl_stat_arb_paper",
         "boros_paper": "hl_boros_paper",
         "micro_alpha_paper": "hl_micro_alpha_paper",
+        "xsec_alpha_paper": "hl_xsec_alpha_paper",
     }
     folder = folder_map.get(rid)
     if not folder:
@@ -3262,6 +3287,7 @@ def _compute_row_pnl_bridge(
         "stat_arb_paper": "hl_stat_arb_paper",
         "boros_paper": "hl_boros_paper",
         "micro_alpha_paper": "hl_micro_alpha_paper",
+        "xsec_alpha_paper": "hl_xsec_alpha_paper",
         "metamodel": "hl_metamodel",
     }
     gross_funding = 0.0
@@ -3329,6 +3355,8 @@ def _compute_row_pnl_bridge(
             gross_basis_mtm = _f(st.get("cum_mtm_usd"))
         elif rid == "stat_arb_paper":
             gross_basis_mtm = _f(st.get("cum_pair_pnl_usd")) - gross_funding
+        elif rid == "xsec_alpha_paper":
+            gross_basis_mtm = _f(st.get("cum_price_pnl_usd"))
         elif rid == "metamodel":
             ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if gross_funding == 0.0 and ticks_df is not None and not ticks_df.empty and "fund_pnl_usd" in ticks_df.columns:
@@ -3431,6 +3459,7 @@ def _compute_row_neutrality_audit(
         "stat_arb_paper": "hl_stat_arb_paper",
         "boros_paper": "hl_boros_paper",
         "micro_alpha_paper": "hl_micro_alpha_paper",
+        "xsec_alpha_paper": "hl_xsec_alpha_paper",
         "metamodel": "hl_metamodel",
         "autopilot": "hl_autopilot",
     }
@@ -3769,6 +3798,16 @@ def build_desk_analytics_payload(
             "category": "Market Neutral",
             "ticks": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
             "state": data_root / "hl_micro_alpha_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "xsec_alpha_paper",
+            "name": STRATEGY_NAMES["xsec_alpha_paper"],
+            "category": "Market Neutral",
+            "ticks": data_root / "hl_xsec_alpha_paper" / "ticks.parquet",
+            "state": data_root / "hl_xsec_alpha_paper" / "state.json",
             "net_col": None,
             "mgmt": 1.0,
             "perf": 20.0,
