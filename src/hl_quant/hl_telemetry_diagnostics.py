@@ -3417,7 +3417,7 @@ def build_autopilot_attribution_payload(
 
     ap_cum_rebal = _f((ap or {}).get("cum_rebalance_cost_usd"))
     ongoing_rebal_itd = max(ap_cum_rebal, cum_rebal_cost_all, cum_rebal_cost, ticks_rebal_cost)
-    if bootstrap_cost_usd > 0.0 and ap_cum_rebal <= max(cum_rebal_cost_all, ticks_rebal_cost) + bootstrap_cost_usd * 0.5:
+    if bootstrap_cost_usd > 0.0 and ap_cum_rebal <= cum_rebal_cost_all + bootstrap_cost_usd * 0.5:
         eff_rebal_cost = round(ongoing_rebal_itd + bootstrap_cost_usd, 2)
     else:
         eff_rebal_cost = round(
@@ -3700,6 +3700,10 @@ def build_autopilot_attribution_payload(
             "net_portfolio_deltas_usd": net_deltas,
             "matched_internal_volume_usd": round(matched_internal, 2),
             "netting_efficiency_pct": round(net_eff_pct, 2),
+            "pretrade_netting_efficiency_pct": round(_f(net_snap.get("pretrade_netting_efficiency_pct")), 2),
+            "pretrade_estimated_fee_savings_usd": round(_f(net_snap.get("pretrade_estimated_fee_savings_usd")), 4),
+            "standing_freed_margin_usd": round(_f(net_snap.get("standing_freed_margin_usd")), 2),
+            "standing_margin_recycle_apr_pct": round(_f(net_snap.get("standing_margin_recycle_apr_pct")), 4),
             "why_zero_reason": why_zero,
         },
         "lookthrough": lookthrough,

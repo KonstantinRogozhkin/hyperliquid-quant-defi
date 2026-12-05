@@ -425,7 +425,17 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.05"),
             "--boros-min-closed-trades",
             os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "10"),
+            "--yield-collateral-max-susde-nav-share",
+            os.environ.get("HL_AP_MAX_SUSDE_NAV_SHARE", "0.15"),
         ]
+        if _env_flag("HL_AP_ENABLE_YIELD_COLLATERAL", True):
+            cmd.append("--enable-yield-bearing-margin-collateral")
+        else:
+            cmd.append("--no-yield-bearing-margin-collateral")
+        if _env_flag("HL_AP_ENABLE_MARGIN_NETTING_RECYCLE", True):
+            cmd.append("--enable-standing-margin-netting-recycle")
+        else:
+            cmd.append("--no-standing-margin-netting-recycle")
         if _env_flag("HL_AP_CTA_COV_VOL_TARGET", True):
             cmd.append("--enable-cta-cov-vol-target")
         if _env_flag("HL_AP_CTA_DONCHIAN_BLEND", True):
