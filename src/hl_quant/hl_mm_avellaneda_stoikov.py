@@ -41,6 +41,7 @@ from hl_quant.hl_lob_tkan import (
     save_tkan_models_atomic,
 )
 from hl_quant.hl_microstructure import MAINNET_WS_URL, TESTNET_WS_URL
+from hl_quant.persistence_clock import settled_hours_between
 from hl_quant.hl_testnet_executor import (
     TESTNET_API_URL,
     TESTNET_INFO_URL,
@@ -68,11 +69,74 @@ DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
 )
 _DEFAULT_COMPRESSED_MAJORS: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")
 _DEFAULT_COMPRESSED_HIP3_INDICES: tuple[str, ...] = ("SP500", "XYZ100", "USTECH", "US500")
+# HIP-3 builder markets known to run on Standard fee tier (deployerFeeScale=1.0 -> 3.0/9.0 bps, NOT Growth Mode)
+_KNOWN_HIP3_STANDARD_FEE_MARKETS: frozenset[str] = frozenset(
+    {"XYZ:GOLD", "XYZ:MSTR", "XYZ:STRC", "XYZ:PURRDAT", "MKTS:BVIV"}
+)
+_HIP3_NON_US_EQUITY_BASES: frozenset[str] = frozenset(
+    {
+        "BTC",
+        "ETH",
+        "SOL",
+        "HYPE",
+        "XRP",
+        "DOGE",
+        "BNB",
+        "AVAX",
+        "LINK",
+        "SUI",
+        "TAO",
+        "PAXG",
+        "GOLD",
+        "SILVER",
+        "CL",
+        "BRENTOIL",
+        "NATGAS",
+        "COPPER",
+        "PLATINUM",
+        "EUR",
+        "JPY",
+        "GBP",
+        "AUD",
+        "CHF",
+        "CAD",
+        "DXY",
+        "SP500",
+        "XYZ100",
+        "USTECH",
+        "US500",
+        "BVIV",
+        "SKHX",
+        "SKHY",
+        "SMSN",
+        "EWY",
+        "EWT",
+    }
+)
 
 
-def is_hip3_growth_market(coin: str) -> bool:
-    """Return True for builder-deployed HIP-3 markets (``<builder>:<base>``), False for native HyperCore perps."""
-    return ":" in str(coin or "").strip()
+def is_hip3_growth_market(coin: str, *, growth_mode: bool | None = None) -> bool:
+    """Return True only for HIP-3 builder markets confirmed (or expected) to run in Growth Mode (0.30 bps maker).
+
+    When ``growth_mode`` metadata from live ``metaAndAssetCtxs`` is passed, it is authoritative.
+    Otherwise falls back to rejecting native HyperCore symbols and known Standard-fee HIP-3 markets
+    (e.g. ``xyz:GOLD``, ``xyz:MSTR``, ``xyz:STRC``, ``xyz:PURRDAT``, ``mkts:BVIV``).
+    """
+    c = str(coin or "").strip()
+    if ":" not in c:
+        return False
+    if growth_mode is not None:
+        return bool(growth_mode)
+    return c.upper() not in _KNOWN_HIP3_STANDARD_FEE_MARKETS
+
+
+def _is_hip3_us_equity_ticker(coin: str) -> bool:
+    """Return True for HIP-3 single-name US equity perp tickers (e.g. ``xyz:NVDA``, ``xyz:TSLA``)."""
+    c = str(coin or "").strip()
+    if ":" not in c:
+        return False
+    base = c.split(":", 1)[-1].strip().upper()
+    return bool(base) and base not in _HIP3_NON_US_EQUITY_BASES
 
 
 def _fetch_l2_bbo_spread_bps(client: Any, coin: str, *, info_url: str) -> float | None:
@@ -402,7 +466,14 @@ class ASParams:
     high_vol_toxicity_mult: float = 1.0  # > 1.0 widens spreads during high_vol regime (sigma >= 20 bps)
     pause_on_high_vol: bool = False  # Pause MM quoting during high_vol regime (focus on low_vol/off_hours)
     pause_on_us_open: bool = False  # Pause MM quoting during us_open session instead of widening
+    pause_on_us_open_equities: bool = False  # Pause US equity HIP-3 tickers during 09:30-10:30 ET cash open
     require_book_half_spread_ge_calibrated: bool = False  # Gate quoting on median_book_half_spread_bps >= calibrated_min_half_spread_bps
+    funding_target_inventory_share: float = 0.0  # > 0 shifts target inventory q*_fund toward funding-receiving side (up to share * max_inventory_usd)
+    funding_target_inventory_min_apr_pct: float = 10.0  # Minimum |funding APR| (%) to activate target inventory shift q*_fund
+    high_vol_relative_mult: float = 0.0  # > 0 triggers scale-invariant high_vol pause when sigma_tau >= mult * baseline_sigma_tau
+    tkan_asymmetric_widen_mult: float = 0.0  # > 0 asymmetrically widens the vulnerable side proportional to |tkan_shift|
+    enable_hip3_growth_lead_widening: bool = False  # Enable soft cross-builder/oracle lead-lag widening on HIP-3 Growth markets
+    enable_ws_queue_touch_fills: bool = False  # Enable non-adverse passive queue-touch fills in run_mm_paper_ws_loop
 
     @classmethod
     def retargeted_hip3_growth(cls, **overrides: Any) -> ASParams:
@@ -422,7 +493,7 @@ class ASParams:
 
     @classmethod
     def mm_v31_hip3_growth(cls, **overrides: Any) -> ASParams:
-        """Lever 9A MM v3.1 preset: book half-spread >= calibrated floor, 5s horizon, 1.8x session/vol throttle."""
+        """Lever 9A / Wave-2 MM v3.1 preset: 5s horizon, gamma=0.08, funding q*, scale-invariant vol pause, asymmetric T-KAN & WS queue-touch."""
         defaults: dict[str, Any] = {
             "gamma": 0.08,
             "horizon_sec": 5.0,
@@ -431,6 +502,11 @@ class ASParams:
             "high_vol_toxicity_mult": 1.8,
             "pause_on_high_vol": True,
             "require_book_half_spread_ge_calibrated": True,
+            "funding_target_inventory_share": 0.35,
+            "high_vol_relative_mult": 2.5,
+            "tkan_asymmetric_widen_mult": 0.50,
+            "enable_hip3_growth_lead_widening": True,
+            "enable_ws_queue_touch_fills": True,
         }
         defaults.update(overrides)
         return cls.retargeted_hip3_growth(**defaults)
@@ -1341,7 +1417,7 @@ def compute_as_quotes(
     if (
         params.hip3_growth_only
         and params.maker_fee_bps > 0.0
-        and not (spec.growth_mode or (params.hip3_growth_mode and ":" in book_coin))
+        and not (spec.growth_mode or (params.hip3_growth_mode and is_hip3_growth_market(book_coin)))
     ):
         return MMQuoteDecision(
             coin=book_coin,
@@ -1426,7 +1502,7 @@ def compute_as_quotes(
         if (
             min_bk_sp > 0.0
             and params.fee_scale_min_book_spread
-            and (spec.growth_mode or (params.hip3_growth_mode and ":" in book_coin))
+            and (spec.growth_mode or (params.hip3_growth_mode and is_hip3_growth_market(book_coin)))
         ):
             fee_min_sp = 2.0 * HIP3_GROWTH_MAKER_FEE_BPS + 0.5
             if fee_min_sp < 0.8:
@@ -1494,11 +1570,22 @@ def compute_as_quotes(
     if kappa < 1e-4:
         kappa = 1e-4
     # Avellaneda-Stoikov HJB dimensional consistency: reservation skew uses inventory in order-lot
-    # units q_lots = eff_inv_usd / base_order_usd with the same gamma as total_spread_bps, so holding
-    # >= 1 lot tightens the inventory-unloading quote on volatility spikes regardless of max_inventory_usd.
+    # units q_lots = (eff_inv_usd - target_inv_usd) / base_order_usd with the same gamma as total_spread_bps,
+    # optionally centering equilibrium inventory q*_fund toward the funding-receiving side.
     base_order_usd = params.base_order_usd
     order_unit_usd = base_order_usd if base_order_usd > 1.0 else 1.0
-    q_lots = eff_inv_usd / order_unit_usd
+    target_inv_usd = 0.0
+    f_share = params.funding_target_inventory_share
+    if f_share > 0.0 and funding_rate_1h_bps != 0.0 and (funding_rate_1h_bps - funding_rate_1h_bps == 0.0):
+        abs_apr_est = (funding_rate_1h_bps if funding_rate_1h_bps >= 0.0 else -funding_rate_1h_bps) * 87.6
+        if abs_apr_est >= params.funding_target_inventory_min_apr_pct:
+            ramp = abs_apr_est / 40.0
+            if ramp > 1.0:
+                ramp = 1.0
+            if f_share > 0.75:
+                f_share = 0.75
+            target_inv_usd = (-1.0 if funding_rate_1h_bps > 0.0 else 1.0) * f_share * max_inv_usd * ramp
+    q_lots = (eff_inv_usd - target_inv_usd) / order_unit_usd
     max_inv_or_unit = max_inv_usd if max_inv_usd > order_unit_usd else order_unit_usd
     max_lots_cap = 1.5 * max_inv_or_unit / order_unit_usd
     if max_lots_cap < 1.5:
@@ -1616,8 +1703,14 @@ def compute_as_quotes(
         bid_add_bps += (-liq_bias) * 4.0
     elif liq_bias > 0.0:
         ask_add_bps += liq_bias * 4.0
+    tkan_asym = params.tkan_asymmetric_widen_mult
+    if tkan_asym > 0.0 and tkan_shift != 0.0:
+        if tkan_shift > 0.0:
+            ask_add_bps += tkan_shift * tkan_asym
+        else:
+            bid_add_bps += (-tkan_shift) * tkan_asym
     lead_pull_bps = params.lead_pull_bps
-    if not is_growth and lead_pull_bps > 0.0:
+    if (not is_growth or params.enable_hip3_growth_lead_widening) and lead_pull_bps > 0.0:
         abs_lead = lead_imp if lead_imp >= 0.0 else -lead_imp
         if abs_lead >= 0.5 * lead_pull_bps:
             if lead_imp > 0.0:
@@ -5821,18 +5914,44 @@ def _resolve_session_vol_throttle(
     ts_ms: int,
     sigma_tau_bps: float,
     params: ASParams,
+    *,
+    baseline_sigma_tau_bps: float | None = None,
+    coin: str | None = None,
 ) -> tuple[float, str | None]:
-    """Return ``(toxicity_mult, pause_reason)`` for UTC session and volatility regime."""
+    """Return ``(toxicity_mult, pause_reason)`` for UTC session and scale-invariant volatility regime."""
     is_us_open = _is_us_equity_open_window(ts_ms)
-    vol_regime = "high_vol" if sigma_tau_bps >= 20.0 else ("normal_vol" if sigma_tau_bps >= 8.0 else "low_vol")
+    rel_mult = float(params.high_vol_relative_mult)
+    rel_base = (
+        float(baseline_sigma_tau_bps)
+        if (
+            baseline_sigma_tau_bps is not None
+            and math.isfinite(float(baseline_sigma_tau_bps))
+            and float(baseline_sigma_tau_bps) > 0.0
+        )
+        else None
+    )
+    rel_high_triggered = bool(rel_mult > 0.0 and rel_base is not None and (sigma_tau_bps / rel_base) >= rel_mult)
+    rel_norm_triggered = bool(
+        rel_mult > 0.0 and rel_base is not None and (sigma_tau_bps / rel_base) >= max(1.35, 0.6 * rel_mult)
+    )
+    if sigma_tau_bps >= 20.0 or rel_high_triggered:
+        vol_regime = "high_vol"
+    elif sigma_tau_bps >= 8.0 or rel_norm_triggered:
+        vol_regime = "normal_vol"
+    else:
+        vol_regime = "low_vol"
     mult = 1.0
     if is_us_open:
-        if params.pause_on_us_open:
+        if params.pause_on_us_open or (
+            params.pause_on_us_open_equities and coin is not None and _is_hip3_us_equity_ticker(coin)
+        ):
             return 1.0, "us_open_session_pause"
         if params.us_open_toxicity_mult > 1.0:
             mult *= float(params.us_open_toxicity_mult)
     if vol_regime == "high_vol":
         if params.pause_on_high_vol:
+            if rel_high_triggered and rel_base is not None:
+                return mult, f"high_vol_regime_pause:{sigma_tau_bps:.2f}bps>={rel_mult:.1f}x*{rel_base:.2f}bps"
             return mult, f"high_vol_regime_pause:{sigma_tau_bps:.1f}bps>=20.0bps"
         if params.high_vol_toxicity_mult > 1.0:
             mult *= float(params.high_vol_toxicity_mult)
@@ -6168,6 +6287,7 @@ def run_mm_paper_queue_tick(
     tkan_forecasters: dict[str, TemporalKANSplineForecaster] | None = None,
     alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
     quote_refresh_ms: float | None = None,
+    growth_mode_by_coin: Mapping[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -6259,7 +6379,10 @@ def run_mm_paper_queue_tick(
         eval_coins = eff_coins + held_dropped
         for coin in eval_coins:
             is_dropped = coin in dropped_set
-            coin_hip3_growth = bool(params.hip3_growth_mode and is_hip3_growth_market(coin))
+            coin_live_gm = growth_mode_by_coin.get(coin) if growth_mode_by_coin is not None else None
+            coin_hip3_growth = bool(
+                params.hip3_growth_mode and is_hip3_growth_market(coin, growth_mode=coin_live_gm)
+            )
             coin_params = (
                 params
                 if coin_hip3_growth == params.hip3_growth_mode
@@ -6457,8 +6580,25 @@ def run_mm_paper_queue_tick(
                 tkan_alpha_ic=tkan_alpha_ic,
                 coin_params=coin_params,
             )
-            coin_sigma_tau = float((cal_coin or {}).get("empirical_sigma_tau_bps") or coin_params.default_sigma_bps)
-            sess_vol_mult, sess_vol_pause = _resolve_session_vol_throttle(ts_ms, coin_sigma_tau, coin_params)
+            cal_sigma_tau = float((cal_coin or {}).get("empirical_sigma_tau_bps") or coin_params.default_sigma_bps)
+            prev_mid_vol = float(prev_s.get("last_mid_px") or mid)
+            raw_dt_ms_vol = (ts_ms - coin_prev_obs_ms) if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms) else 0
+            prev_ewma_sig_1s = float(prev_s.get("ewma_sigma_1s_bps") or (cal_sigma_tau / math.sqrt(horizon_s)))
+            if raw_dt_ms_vol > 0 and prev_mid_vol > 0.0 and mid != prev_mid_vol:
+                vol_dt_s = max(0.25, min(3600.0, raw_dt_ms_vol / 1000.0))
+                inst_sig_1s = abs((mid - prev_mid_vol) / prev_mid_vol * 1e4) / math.sqrt(vol_dt_s)
+                new_ewma_sig_1s = 0.75 * prev_ewma_sig_1s + 0.25 * min(50.0, inst_sig_1s)
+                coin_sigma_tau = max(cal_sigma_tau, new_ewma_sig_1s * math.sqrt(horizon_s))
+            else:
+                new_ewma_sig_1s = prev_ewma_sig_1s
+                coin_sigma_tau = cal_sigma_tau
+            sess_vol_mult, sess_vol_pause = _resolve_session_vol_throttle(
+                ts_ms,
+                coin_sigma_tau,
+                coin_params,
+                baseline_sigma_tau_bps=cal_sigma_tau,
+                coin=coin,
+            )
             eff_tox_mult = max(1.0, adv_tox_mult)
             if adv_size_scale < 0.999:
                 eff_order_usd = max(coin_params.min_order_usd, round(coin_params.base_order_usd * adv_size_scale, 2))
@@ -6608,6 +6748,16 @@ def run_mm_paper_queue_tick(
                 non_adverse_fills_delta = max(0, fills_delta - adverse_fills_delta)
             realized_markout_bps = fill_half_sp_bps - eff_maker_fee - adverse_cost_bps
             inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
+            settled_h = (
+                settled_hours_between(coin_prev_obs_ms, ts_ms, cap_hours=24.0)
+                if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms)
+                else 0.0
+            )
+            funding_pnl = (
+                -prev_inv_usd * (coin_funding_1h_bps * 1e-4) * settled_h
+                if (abs(prev_inv_usd) > 1e-6 and settled_h > 0.0 and coin_funding_1h_bps != 0.0)
+                else 0.0
+            )
             if is_dropped:
                 unwind_notional = abs(prev_inv_usd)
                 unwind_fee_bps = 0.90 if coin_hip3_growth else 4.50
@@ -6615,7 +6765,7 @@ def run_mm_paper_queue_tick(
                 adv_sel_delta = 0.0
                 maker_fee_delta = -unwind_notional * (unwind_fee_bps / 1e4)
                 new_inv_usd = 0.0
-                tick_coin_pnl = inv_mtm_pnl + spread_cap_delta + maker_fee_delta
+                tick_coin_pnl = inv_mtm_pnl + spread_cap_delta + maker_fee_delta + funding_pnl
             else:
                 spread_cap_delta = coin_params.base_order_usd * fills_delta * (fill_half_sp_bps / 1e4)
                 adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
@@ -6632,7 +6782,11 @@ def run_mm_paper_queue_tick(
                     -coin_params.max_inventory_usd,
                     min(coin_params.max_inventory_usd, prev_inv_usd + inv_delta),
                 )
-                tick_coin_pnl = coin_params.base_order_usd * fills_delta * (realized_markout_bps / 1e4) + inv_mtm_pnl
+                tick_coin_pnl = (
+                    coin_params.base_order_usd * fills_delta * (realized_markout_bps / 1e4)
+                    + inv_mtm_pnl
+                    + funding_pnl
+                )
             tick_pnl_total += tick_coin_pnl
             prev_fills = int(prev_s.get("fills_count") or 0)
             prev_adv_fills = int(prev_s.get("adverse_fills_count") or 0)
@@ -6827,7 +6981,8 @@ def run_mm_paper_queue_tick(
                 "cum_adverse_selection_usd": round(prev_as + adv_sel_delta, 4),
                 "cum_inventory_mtm_usd": round(prev_im + inv_mtm_pnl, 4),
                 "cum_maker_fees_usd": round(prev_mf + maker_fee_delta, 4),
-                "cum_funding_usd": round(prev_fn, 4),
+                "cum_funding_usd": round(prev_fn + funding_pnl, 4),
+                "ewma_sigma_1s_bps": round(new_ewma_sig_1s, 4),
                 "bid_quotes_count": prev_bid_q,
                 "ask_quotes_count": prev_ask_q,
                 "bid_fills_count": new_bid_fills,
@@ -6991,6 +7146,7 @@ async def run_mm_paper_ws_loop(
     alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
     ws_messages: Iterable[dict[str, Any]] | None = None,
     stop_event: asyncio.Event | None = None,
+    growth_mode_by_coin: Mapping[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Persistent async sub-second WebSocket MM paper runner with T-KAN, lead-lag guard, and atomic flushes.
 
@@ -7079,6 +7235,7 @@ async def run_mm_paper_ws_loop(
     prev_imb5: dict[str, float] = {}
     last_books: dict[str, L2BookSnapshot] = {}
     resting_quotes: dict[str, dict[str, Any]] = {}
+    ws_touch_prog: dict[str, float] = {}
     lifetimes_by_coin: dict[str, list[float]] = {}
     last_ts_ms = int(prev_doc.get("observed_at_ms") or 0)
     pending_pnl_total = 0.0
@@ -7107,6 +7264,7 @@ async def run_mm_paper_ws_loop(
             window_sec=eff_params.vpin_window_sec,
             min_volume_usd=eff_params.vpin_min_volume_usd,
         )
+        ws_touch_prog[coin] = float(prev_s.get("arrival_progress") or 0.0)
         raw_lt = prev_s.get("quote_lifetimes_ms")
         lifetimes_by_coin[coin] = [
             float(x)
@@ -7189,7 +7347,10 @@ async def run_mm_paper_ws_loop(
         lead_impulse_bps, lead_pulled = guard.evaluate(coin, obs_ms, mid)
         lead_active = guard.is_active(coin, obs_ms)
 
-        coin_hip3_growth = bool(eff_params.hip3_growth_mode and is_hip3_growth_market(coin))
+        coin_live_gm_ws = growth_mode_by_coin.get(coin) if growth_mode_by_coin is not None else None
+        coin_hip3_growth = bool(
+            eff_params.hip3_growth_mode and is_hip3_growth_market(coin, growth_mode=coin_live_gm_ws)
+        )
         coin_params = (
             eff_params
             if coin_hip3_growth == eff_params.hip3_growth_mode
@@ -7282,7 +7443,14 @@ async def run_mm_paper_ws_loop(
             tkan_alpha_ic=tkan_alpha_ic,
             coin_params=coin_params,
         )
-        sess_vol_mult_ws, sess_vol_pause_ws = _resolve_session_vol_throttle(obs_ms, sig_tau, coin_params)
+        cal_baseline_sigma_ws = float((cal_coin or {}).get("empirical_sigma_tau_bps") or 0.0)
+        sess_vol_mult_ws, sess_vol_pause_ws = _resolve_session_vol_throttle(
+            obs_ms,
+            sig_tau,
+            coin_params,
+            baseline_sigma_tau_bps=cal_baseline_sigma_ws if cal_baseline_sigma_ws > 0.0 else None,
+            coin=coin,
+        )
         eff_tox_mult_ws = max(1.0, adv_tox_mult_ws)
         if adv_size_scale_ws < 0.999:
             eff_ws_ord = max(coin_params.min_order_usd, round(coin_params.base_order_usd * adv_size_scale_ws, 2))
@@ -7436,6 +7604,93 @@ async def run_mm_paper_ws_loop(
                                 cal_adverse_cap if strict_adverse_fills else min(move_since_place_bps, cal_adverse_cap),
                             ),
                         )
+            elif coin_params.enable_ws_queue_touch_fills and pause_reason is None and not is_dropped:
+                bid_at_bbo = resting_bid is not None and best_bid <= resting_bid + 1e-12
+                ask_at_bbo = resting_ask is not None and best_ask >= resting_ask - 1e-12
+                bid_pre_pulled = bool(lead_pulled and lead_impulse_bps < 0.0)
+                ask_pre_pulled = bool(lead_pulled and lead_impulse_bps > 0.0)
+                bid_q_vol = float(cur_q.get("bid_trade_vol_at_px") or 0.0)
+                ask_q_vol = float(cur_q.get("ask_trade_vol_at_px") or 0.0)
+                bid_q_ahead = float(cur_q.get("bid_queue_ahead_sz") or 0.0)
+                ask_q_ahead = float(cur_q.get("ask_queue_ahead_sz") or 0.0)
+                bid_trade_filled = bool(
+                    bid_at_bbo and not bid_pre_pulled and bid_q_vol > 0.0 and bid_q_vol >= max(1e-9, bid_q_ahead)
+                )
+                ask_trade_filled = bool(
+                    ask_at_bbo and not ask_pre_pulled and ask_q_vol > 0.0 and ask_q_vol >= max(1e-9, ask_q_ahead)
+                )
+                if bid_trade_filled or ask_trade_filled:
+                    if bid_trade_filled and (not ask_trade_filled or move_bps <= 0.0) and resting_bid is not None:
+                        fill_half_sp_bps = max(0.0, ((mid - resting_bid) / mid) * 1e4) if mid > 0.0 else half_sp_bps
+                        raw_bid_sz = float(cur_q.get("bid_sz") or 0.0)
+                        fill_notional = (
+                            raw_bid_sz * resting_bid
+                            if (math.isfinite(raw_bid_sz) and raw_bid_sz > 0.0 and resting_bid > 0.0)
+                            else float(coin_params.base_order_usd)
+                        )
+                        fills_delta = 1
+                        bid_fill_d = 1
+                        non_adverse_fills_delta = 1
+                        adverse_fills_delta = 0
+                        adverse_cost_bps = max(0.0, -move_bps) * 0.25
+                        cur_q["bid_trade_vol_at_px"] = 0.0
+                    elif ask_trade_filled and resting_ask is not None:
+                        fill_half_sp_bps = max(0.0, ((resting_ask - mid) / mid) * 1e4) if mid > 0.0 else half_sp_bps
+                        raw_ask_sz = float(cur_q.get("ask_sz") or 0.0)
+                        fill_notional = (
+                            raw_ask_sz * resting_ask
+                            if (math.isfinite(raw_ask_sz) and raw_ask_sz > 0.0 and resting_ask > 0.0)
+                            else float(coin_params.base_order_usd)
+                        )
+                        fills_delta = 1
+                        ask_fill_d = 1
+                        non_adverse_fills_delta = 1
+                        adverse_fills_delta = 0
+                        adverse_cost_bps = max(0.0, move_bps) * 0.25
+                        cur_q["ask_trade_vol_at_px"] = 0.0
+                elif (bid_at_bbo and not bid_pre_pulled) or (ask_at_bbo and not ask_pre_pulled):
+                    prev_obs_t = prev_book.observed_ms if prev_book is not None else int(cur_q.get("placed_ms") or obs_ms)
+                    touch_dt_s = min(horizon_s, max(0.0, (obs_ms - prev_obs_t) / 1000.0))
+                    if touch_dt_s > 0.0:
+                        a_na = float((cal_coin or {}).get("arrival_a_non_adverse_per_sec") or 0.0) if cal_ok else 0.0
+                        k_na = float((cal_coin or {}).get("kappa_non_adverse_per_bp") or 0.0) if cal_ok else 0.0
+                        eff_a = a_na if (a_na > 0.0 and k_na > 0.0) else 0.08
+                        eff_k = k_na if (a_na > 0.0 and k_na > 0.0) else max(coin_params.kappa, 0.05)
+                        active_sides = (1 if (bid_at_bbo and not bid_pre_pulled) else 0) + (
+                            1 if (ask_at_bbo and not ask_pre_pulled) else 0
+                        )
+                        ws_prog = ws_touch_prog.get(coin, 0.0) + active_sides * eff_a * math.exp(-eff_k * half_sp_bps) * touch_dt_s
+                        if ws_prog >= 1.0:
+                            ws_touch_prog[coin] = max(0.0, min(0.99, ws_prog - 1.0))
+                            choose_bid = bool(bid_at_bbo and not bid_pre_pulled and (not (ask_at_bbo and not ask_pre_pulled) or move_bps <= 0.0))
+                            if choose_bid and resting_bid is not None:
+                                fill_half_sp_bps = max(0.0, ((mid - resting_bid) / mid) * 1e4) if mid > 0.0 else half_sp_bps
+                                raw_bid_sz = float(cur_q.get("bid_sz") or 0.0)
+                                fill_notional = (
+                                    raw_bid_sz * resting_bid
+                                    if (math.isfinite(raw_bid_sz) and raw_bid_sz > 0.0 and resting_bid > 0.0)
+                                    else float(coin_params.base_order_usd)
+                                )
+                                fills_delta = 1
+                                bid_fill_d = 1
+                                non_adverse_fills_delta = 1
+                                adverse_fills_delta = 0
+                                adverse_cost_bps = max(0.0, -move_bps) * 0.25
+                            elif resting_ask is not None:
+                                fill_half_sp_bps = max(0.0, ((resting_ask - mid) / mid) * 1e4) if mid > 0.0 else half_sp_bps
+                                raw_ask_sz = float(cur_q.get("ask_sz") or 0.0)
+                                fill_notional = (
+                                    raw_ask_sz * resting_ask
+                                    if (math.isfinite(raw_ask_sz) and raw_ask_sz > 0.0 and resting_ask > 0.0)
+                                    else float(coin_params.base_order_usd)
+                                )
+                                fills_delta = 1
+                                ask_fill_d = 1
+                                non_adverse_fills_delta = 1
+                                adverse_fills_delta = 0
+                                adverse_cost_bps = max(0.0, move_bps) * 0.25
+                        else:
+                            ws_touch_prog[coin] = ws_prog
 
         quoted_half_sp_bps = (
             ((dec.ask_px - dec.bid_px) / (2.0 * mid)) * 1e4
@@ -7482,6 +7737,17 @@ async def run_mm_paper_ws_loop(
                 next_adv_pause_since_ws = obs_ms
 
         inv_mtm_pnl = prev_inv_usd * (move_bps / 1e4)
+        prev_coin_obs_ms_ws = int(prev_s.get("observed_at_ms") or 0)
+        settled_h_ws = (
+            settled_hours_between(prev_coin_obs_ms_ws, obs_ms, cap_hours=24.0)
+            if (prev_coin_obs_ms_ws > 0 and obs_ms > prev_coin_obs_ms_ws)
+            else 0.0
+        )
+        funding_pnl_ws = (
+            -prev_inv_usd * (coin_funding_1h_bps * 1e-4) * settled_h_ws
+            if (abs(prev_inv_usd) > 1e-6 and settled_h_ws > 0.0 and coin_funding_1h_bps != 0.0)
+            else 0.0
+        )
         if is_dropped and abs(prev_inv_usd) > 1e-6:
             unwind_notional = abs(prev_inv_usd)
             unwind_fee_bps = 0.90 if coin_hip3_growth else 4.50
@@ -7500,7 +7766,7 @@ async def run_mm_paper_ws_loop(
                 inv_delta -= fill_notional
             # Preserve exact executed inventory (never silently clamp away executed fill exposure)
             new_inv_usd = prev_inv_usd + inv_delta
-        tick_coin_pnl = spread_cap_delta + adv_sel_delta + maker_fee_delta + inv_mtm_pnl
+        tick_coin_pnl = spread_cap_delta + adv_sel_delta + maker_fee_delta + inv_mtm_pnl + funding_pnl_ws
         pending_pnl_total += tick_coin_pnl
 
         if fills_delta > 0 and pause_reason is None and not is_dropped:
@@ -7568,6 +7834,18 @@ async def run_mm_paper_ws_loop(
                     "half_sp_bps": half_sp_bps,
                     "placed_ms": obs_ms,
                     "placed_mono": time.monotonic(),
+                    "bid_queue_ahead_sz": (
+                        float(book.bid_sz1)
+                        if (dec.bid_px is not None and abs(dec.bid_px - best_bid) <= max(1e-9, best_bid * 1e-6))
+                        else 0.0
+                    ),
+                    "ask_queue_ahead_sz": (
+                        float(book.ask_sz1)
+                        if (dec.ask_px is not None and abs(dec.ask_px - best_ask) <= max(1e-9, best_ask * 1e-6))
+                        else 0.0
+                    ),
+                    "bid_trade_vol_at_px": 0.0,
+                    "ask_trade_vol_at_px": 0.0,
                 }
                 placed_replacement = True
             else:
@@ -7666,7 +7944,7 @@ async def run_mm_paper_ws_loop(
             "cum_adverse_selection_usd": round(float(prev_s.get("cum_adverse_selection_usd") or 0.0) + adv_sel_delta, 4),
             "cum_inventory_mtm_usd": round(float(prev_s.get("cum_inventory_mtm_usd") or 0.0) + inv_mtm_pnl, 4),
             "cum_maker_fees_usd": round(float(prev_s.get("cum_maker_fees_usd") or 0.0) + maker_fee_delta, 4),
-            "cum_funding_usd": round(float(prev_s.get("cum_funding_usd") or 0.0), 4),
+            "cum_funding_usd": round(float(prev_s.get("cum_funding_usd") or 0.0) + funding_pnl_ws, 4),
             "bid_quotes_count": prev_bid_q,
             "ask_quotes_count": prev_ask_q,
             "bid_fills_count": new_bid_fills,
@@ -7678,7 +7956,7 @@ async def run_mm_paper_ws_loop(
             "lead_pull_saved_bps": new_saved_bps,
             "avg_half_spread_bps": round(eff_fill_sp_bps, 2),
             "inventory_usd": round(new_inv_usd, 2),
-            "arrival_progress": float(prev_s.get("arrival_progress") or 0.0),
+            "arrival_progress": round(float(ws_touch_prog.get(coin, 0.0)), 4),
             "calibrated_adverse_bps": round(cal_adverse_cap, 3),
             "depth_toxicity_bps": round(depth_tox_bps, 4),
             "lead_active": lead_active,
@@ -7766,7 +8044,17 @@ async def run_mm_paper_ws_loop(
                 except (TypeError, ValueError):
                     continue
                 if t_px > 0.0 and t_sz > 0.0 and math.isfinite(t_px) and math.isfinite(t_sz):
-                    vpins[c_name].update(t_ms, str(tr.get("side") or ""), t_px * t_sz)
+                    tr_side_raw = str(tr.get("side") or "")
+                    vpins[c_name].update(t_ms, tr_side_raw, t_px * t_sz)
+                    rq_t = resting_quotes.get(c_name)
+                    if rq_t is not None:
+                        tr_side_u = tr_side_raw.upper()
+                        r_bid_t = rq_t.get("bid_px")
+                        r_ask_t = rq_t.get("ask_px")
+                        if tr_side_u in {"A", "S", "SELL"} and r_bid_t is not None and t_px <= float(r_bid_t) + 1e-12:
+                            rq_t["bid_trade_vol_at_px"] = float(rq_t.get("bid_trade_vol_at_px") or 0.0) + t_sz
+                        elif tr_side_u in {"B", "BUY"} and r_ask_t is not None and t_px >= float(r_ask_t) - 1e-12:
+                            rq_t["ask_trade_vol_at_px"] = float(rq_t.get("ask_trade_vol_at_px") or 0.0) + t_sz
 
     flush_lock = asyncio.Lock()
     flush_task: asyncio.Task[dict[str, Any]] | None = None

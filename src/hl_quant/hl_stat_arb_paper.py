@@ -2229,8 +2229,8 @@ def _run_stat_arb_paper_tick_locked(
                             )
                             continue
                 if cfg.respect_hip3_off_hours and (
-                    (is_hip3_growth_market(s["coin_a"]) and is_hip3_underlying_off_hours(s["coin_a"].split(":", 1)[-1], ts_ms))
-                    or (is_hip3_growth_market(s["coin_b"]) and is_hip3_underlying_off_hours(s["coin_b"].split(":", 1)[-1], ts_ms))
+                    (":" in s["coin_a"] and is_hip3_underlying_off_hours(s["coin_a"].split(":", 1)[-1], ts_ms))
+                    or (":" in s["coin_b"] and is_hip3_underlying_off_hours(s["coin_b"].split(":", 1)[-1], ts_ms))
                 ):
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hip3", apr_pct=0.0, reason="hip3_off_hours", detail="underlying_off_hours")
                     continue

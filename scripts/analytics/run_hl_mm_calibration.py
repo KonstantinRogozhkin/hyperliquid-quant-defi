@@ -88,12 +88,30 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
     ts = ts_raw[valid_ts][order].astype(np.int64)
     bb = pd.to_numeric(df["best_bid"], errors="coerce").to_numpy(dtype=np.float64)
     ba = pd.to_numeric(df["best_ask"], errors="coerce").to_numpy(dtype=np.float64)
-    bb = np.where(np.isfinite(bb) & (bb > 0.0), bb, np.nan)
-    ba = np.where(np.isfinite(ba) & (ba > 0.0), ba, np.nan)
-    mid = 0.5 * (bb + ba)
     bsz1 = pd.to_numeric(df.get("bid_sz1", pd.Series(np.ones(len(df)))), errors="coerce").fillna(1.0).to_numpy(dtype=np.float64)
     asz1 = pd.to_numeric(df.get("ask_sz1", pd.Series(np.ones(len(df)))), errors="coerce").fillna(1.0).to_numpy(dtype=np.float64)
     imb5 = pd.to_numeric(df.get("imbalance5", pd.Series(np.zeros(len(df)))), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+
+    # Resample variable-rate ticks onto a uniform 1s grid when the capture spans >= 30 distinct seconds
+    # so lags=(0, 1, 4) matches exact 0s/1s/4s online inference cadence instead of irregular tick counts.
+    sec_buckets = ts // 1_000
+    unique_secs = np.unique(sec_buckets)
+    if len(unique_secs) >= 30 and int(unique_secs[-1] - unique_secs[0]) <= 86_400:
+        res_df = pd.DataFrame(
+            {"sec": sec_buckets, "bb": bb, "ba": ba, "bsz1": bsz1, "asz1": asz1, "imb5": imb5}
+        ).groupby("sec", sort=True).last()
+        full_grid = pd.Index(np.arange(int(unique_secs[0]), int(unique_secs[-1]) + 1, dtype=np.int64), name="sec")
+        res_df = res_df.reindex(full_grid).ffill(limit=3)
+        ts = res_df.index.to_numpy(dtype=np.int64) * 1_000
+        bb = res_df["bb"].to_numpy(dtype=np.float64)
+        ba = res_df["ba"].to_numpy(dtype=np.float64)
+        bsz1 = res_df["bsz1"].to_numpy(dtype=np.float64)
+        asz1 = res_df["asz1"].to_numpy(dtype=np.float64)
+        imb5 = res_df["imb5"].to_numpy(dtype=np.float64)
+
+    bb = np.where(np.isfinite(bb) & (bb > 0.0), bb, np.nan)
+    ba = np.where(np.isfinite(ba) & (ba > 0.0), ba, np.nan)
+    mid = 0.5 * (bb + ba)
     bsz1 = np.where(np.isfinite(bsz1) & (bsz1 >= 0.0), bsz1, np.nan)
     asz1 = np.where(np.isfinite(asz1) & (asz1 >= 0.0), asz1, np.nan)
     imb5 = np.where(np.isfinite(imb5), imb5, 0.0)

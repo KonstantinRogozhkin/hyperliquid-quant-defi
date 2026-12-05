@@ -291,6 +291,8 @@ class AutopilotConfig:
     micro_alpha_min_ex_outlier_sharpe: float = 0.50
     micro_alpha_unproven_cap_weight: float = 1.0  # <= 0.05 caps unproven micro_alpha_paper in prod
     boros_min_closed_trades: int = 0  # > 0 keeps standalone boros_paper at 0% until >= N closed trades AND equity > starting capital
+    hip3_min_closed_trades: int = 0  # > 0 keeps hip3_paper at 0% until >= N closed trades AND equity > starting capital
+    max_hip3_weight: float = 1.0  # <= 0.02 caps low-capacity io cross-builder carry sleeve to <= $5k on $250k NAV
     max_xsec_alpha_weight: float = 0.25  # Ultra-liquid HyperCore cross-sectional 24h reversal cap
     max_xs_funding_shock_weight: float = 0.25  # HyperCore LIQ30 cross-sectional funding-shock dispersion cap
     # Crisis-CTA v2/v3 (expanded liquid crypto + PAXG + HIP-3 GrowthMacro9, cov vol-targeting, Donchian blend, ATR Chandelier)
@@ -1960,6 +1962,8 @@ def _compute_sleeve_hard_cap(
         base_cap = min(base_cap, cfg.max_xsec_alpha_weight)
     elif name == "xs_funding_shock_paper":
         base_cap = min(base_cap, cfg.max_xs_funding_shock_weight)
+    elif name == "hip3_paper":
+        base_cap = min(base_cap, cfg.max_hip3_weight)
     if name == "spot_perp_paper" and internal_hlp_share > 1e-6:
         # Reserve direct HLP room so spot_perp internal HLP never squeezes direct hlp_savings_reserve to 0%
         reserved_direct_hlp = min(cfg.target_hlp_reserve_weight, 0.80 * cfg.max_hlp_reserve_weight)
@@ -2496,6 +2500,12 @@ def compute_autopilot_target_weights(
             b_eq_v = _f(info.get("equity_usd"), 0.0)
             b_start_v = _f(info.get("starting_capital_usd"), 0.0)
             if b_closed < cfg.boros_min_closed_trades or (b_start_v > 0.0 and b_eq_v <= b_start_v):
+                continue
+        if name == "hip3_paper" and cfg.hip3_min_closed_trades > 0:
+            h3_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
+            h3_eq_v = _f(info.get("equity_usd"), 0.0)
+            h3_start_v = _f(info.get("starting_capital_usd"), 0.0)
+            if h3_closed < cfg.hip3_min_closed_trades or (h3_start_v > 0.0 and h3_eq_v <= h3_start_v):
                 continue
         if cfg.enforce_readiness_caps:
             pos_cnt = int(_f(info.get("positions_count"), 0.0))

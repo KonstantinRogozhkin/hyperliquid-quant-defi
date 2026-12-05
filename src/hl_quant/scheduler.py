@@ -333,12 +333,32 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_hip3_paper"),
             "--frontier-summary",
             str(data_dir / "paper/hl_frontier_history/latest_summary.json"),
+            "--allowed-dexes",
+            os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io"),
+            "--oracle-div-allowlist",
+            os.environ.get("HL_HIP3_ORACLE_DIV_ALLOWLIST", ""),
+            "--default-expected-half-life-hours",
+            os.environ.get("HL_HIP3_DEFAULT_HALF_LIFE_HOURS", "6.0"),
+            "--min-clean-streak",
+            os.environ.get("HL_HIP3_MIN_CLEAN_STREAK", "3"),
+            "--min-streak-spacing-hours",
+            os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "1.0"),
+            "--min-exec-basis-bps",
+            os.environ.get("HL_HIP3_MIN_EXEC_BASIS_BPS", "0.0"),
             "--min-leg-oi-usd",
-            os.environ.get("HL_HIP3_MIN_LEG_OI_USD", "0"),
+            os.environ.get("HL_HIP3_MIN_LEG_OI_USD", "500000"),
             "--max-leg-oi-share",
             os.environ.get("HL_HIP3_MAX_LEG_OI_SHARE", "0.025"),
+            "--child-clip-usd",
+            os.environ.get("HL_HIP3_CHILD_CLIP_USD", "0"),
+            "--alo-adverse-selection-half-spread-mult",
+            os.environ.get("HL_HIP3_ALO_ADVERSE_HALF_SPREAD_MULT", "0.5"),
             "--margin-buffer-share",
             os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
+            "--no-lighter-rwa",
+            "--no-underwater-roe-exit",
+            "--cap-to-child-clip",
+            "--payback-funding-only",
         ]
         if tg:
             cmd.append("--telegram")
@@ -446,6 +466,10 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.05"),
             "--boros-min-closed-trades",
             os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "10"),
+            "--hip3-min-closed-trades",
+            os.environ.get("HL_AP_HIP3_MIN_CLOSED_TRADES", "10"),
+            "--max-hip3-weight",
+            os.environ.get("HL_AP_MAX_HIP3_WEIGHT", "0.02"),
             "--yield-collateral-usdh-apr-pct",
             os.environ.get("HL_AP_YIELD_COLLATERAL_USDH_APR_PCT", "2.55"),
             "--yield-collateral-susde-apr-pct",
@@ -685,6 +709,10 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--mm-v31-hip3-growth")
         else:
             cmd.append("--no-mm-v31-hip3-growth")
+        if _env_flag("HL_MM_PAUSE_US_OPEN_EQUITIES", True):
+            cmd.append("--pause-on-us-open-equities")
+        else:
+            cmd.append("--no-pause-on-us-open-equities")
         return cmd
 
     def _boros_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
