@@ -1642,7 +1642,22 @@ def create_app(
         return _sanitize_json_inner(payload, expose_addr=False)
 
     _ARB_DEPTH_COIN_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
-    _ARB_DEPTH_VENUES = frozenset({"binance", "bybit", "okx", "lighter", "extended", "dydx", "paradex"})
+    _ARB_DEPTH_VENUES = frozenset(
+        {
+            "binance",
+            "bybit",
+            "okx",
+            "gate",
+            "bitget",
+            "mexc",
+            "kraken_futures",
+            "lighter",
+            "extended",
+            "dydx",
+            "paradex",
+            "aster",
+        }
+    )
 
     @app.get("/api/v1/live/arb-depth")
     def live_arb_depth(

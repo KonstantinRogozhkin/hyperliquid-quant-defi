@@ -12,6 +12,7 @@ panel can join them:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 import math
 import threading
@@ -1293,13 +1294,59 @@ def fetch_bitget_l2_book(
     return bids, asks
 
 
+_MEXC_FUNDING_META_LOCK = threading.Lock()
+_MEXC_FUNDING_META_CACHE: dict[Any, dict[str, tuple[float, int | None, float | None, float]]] = {}
+_MEXC_FUNDING_META_TTL_SEC = 600.0
+
+
+def _fetch_mexc_symbol_funding_meta(
+    client: httpx.Client,
+    raw_sym: str,
+) -> tuple[float, int | None, float | None] | None:
+    """Fetch per-symbol MEXC ``/funding_rate/{symbol}`` returning ``(collect_cycle_h, next_settle_ms, funding_rate)``."""
+    try:
+        r_fr = client.get(f"{MEXC_API}/funding_rate/{raw_sym}")
+        if r_fr.status_code != 200:
+            return None
+        body = r_fr.json() or {}
+    except Exception:
+        return None
+    data = body.get("data") if isinstance(body, dict) else None
+    row: dict[str, Any] | None = None
+    if isinstance(data, dict):
+        row = data
+    elif isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict) and str(item.get("symbol") or "").strip() == raw_sym:
+                row = item
+                break
+    if not isinstance(row, dict):
+        return None
+    cycle = _pos_float(row.get("collectCycle"))
+    if cycle <= 0.0:
+        return None
+    next_ms_val = int(_pos_float(row.get("nextSettleTime")))
+    next_ms = next_ms_val if next_ms_val > 0 else None
+    fr_val: float | None = None
+    if row.get("fundingRate") is not None:
+        try:
+            f_parsed = float(row["fundingRate"])
+            if math.isfinite(f_parsed):
+                fr_val = f_parsed
+        except (TypeError, ValueError):
+            fr_val = None
+    return (max(1.0, cycle), next_ms, fr_val)
+
+
 def fetch_mexc_live_quotes(
     client: httpx.Client,
     *,
     coins: Iterable[str] | None = None,
     held_coins: Iterable[str] | None = None,
+    funding_meta_limit: int = 60,
+    funding_meta_budget_sec: float = 4.0,
 ) -> dict[str, cds.DexMarketQuote]:
-    """Fetch zero-key live USDT linear perpetual quotes & 1h-normalized funding from MEXC Futures (0.0 bps maker / 2.0 bps taker)."""
+    """Fetch zero-key live USDT linear perpetual quotes & exact per-symbol normalized funding from MEXC Futures."""
     det_map: dict[str, dict[str, Any]] = {}
     try:
         r_dt = client.get(f"{MEXC_API}/detail")
@@ -1315,23 +1362,13 @@ def fetch_mexc_live_quotes(
     t_body = r_tk.json() or {}
     t_rows = t_body.get("data") if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []
 
-    fr_map: dict[str, dict[str, Any]] = {}
-    try:
-        r_fr = client.get(f"{MEXC_API}/funding_rate")
-        if r_fr.status_code == 200 and isinstance(r_fr.json(), dict):
-            for frow in r_fr.json().get("data") or []:
-                if isinstance(frow, dict) and frow.get("symbol"):
-                    fr_map[str(frow["symbol"]).strip()] = frow
-    except Exception:
-        pass
-
     want = {str(c) for c in coins} if coins is not None else None
     held = {str(c) for c in (held_coins or ())}
     transport = getattr(client, "_transport", None)
     cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
     csz_updates: dict[str, float] = {}
 
-    out: dict[str, cds.DexMarketQuote] = {}
+    parsed_rows: list[tuple[str, str, float, dict[str, Any], float, float, float, float, float]] = []
     for item in t_rows:
         if not isinstance(item, dict):
             continue
@@ -1350,26 +1387,93 @@ def fetch_mexc_live_quotes(
         raw_mark = _pos_float(item.get("fairPrice")) or _pos_float(item.get("lastPrice"))
         if raw_mark <= 0.0:
             continue
-        mark = raw_mark * px_scale
         csz = _pos_float(det.get("contractSize")) or 1.0
         csz_updates[raw_sym] = csz
-        f_row = fr_map.get(raw_sym) or {}
-        interval_h = max(1.0, _pos_float(f_row.get("collectCycle")) or 8.0)
         try:
-            raw_fr_src = f_row.get("fundingRate") if f_row.get("fundingRate") is not None else item.get("fundingRate")
-            rate_raw = float(raw_fr_src or 0.0)
+            tk_fr = float(item.get("fundingRate") or 0.0)
         except (TypeError, ValueError):
-            rate_raw = 0.0
-        if not math.isfinite(rate_raw):
-            rate_raw = 0.0
-        rate_h = rate_raw / interval_h
-        next_ms = int(_pos_float(f_row.get("nextSettleTime"))) or None
-        bid = _pos_float(item.get("bid1")) * px_scale
-        ask = _pos_float(item.get("ask1")) * px_scale
-        sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+            tk_fr = 0.0
+        if not math.isfinite(tk_fr):
+            tk_fr = 0.0
         hold_vol = _pos_float(item.get("holdVol"))
         oi_usd = round(hold_vol * csz * raw_mark, 2) if hold_vol > 0.0 else 0.0
         vol_usd = _pos_float(item.get("amount24"))
+        parsed_rows.append((raw_sym, coin, px_scale, item, raw_mark, csz, tk_fr, oi_usd, vol_usd))
+
+    # Fetch exact per-symbol collectCycle & nextSettleTime via documented /funding_rate/{symbol}.
+    now_mono = time.monotonic()
+    now_wall_ms = int(time.time() * 1000)
+    with _MEXC_FUNDING_META_LOCK:
+        cached_bucket = dict(_MEXC_FUNDING_META_CACHE.get(cache_key) or {})
+    meta_by_sym: dict[str, tuple[float, int | None, float | None]] = {}
+    need_meta: list[tuple[int, int, float, str]] = []
+    for raw_sym, coin, _px_s, _it, _rm, _csz, tk_fr, oi_usd, _vol in parsed_rows:
+        ent = cached_bucket.get(raw_sym)
+        if ent is not None:
+            c_cyc, c_next, c_fr, c_mono = ent
+            fresh = (now_mono - c_mono) < _MEXC_FUNDING_META_TTL_SEC and (
+                c_next is None or now_wall_ms < c_next
+            )
+            if fresh:
+                meta_by_sym[raw_sym] = (c_cyc, c_next, c_fr)
+                continue
+        is_held = 0 if coin in held else 1
+        liq_bucket = 0 if oi_usd >= 500_000.0 else 1
+        need_meta.append((is_held, liq_bucket, -abs(tk_fr), raw_sym))
+
+    if need_meta and funding_meta_limit > 0 and funding_meta_budget_sec > 0.0:
+        need_meta.sort()
+        batch_syms = [row[3] for row in need_meta[: int(funding_meta_limit)]]
+        deadline = time.monotonic() + float(funding_meta_budget_sec)
+        fetched_updates: dict[str, tuple[float, int | None, float | None, float]] = {}
+        if len(batch_syms) == 1:
+            res_one = _fetch_mexc_symbol_funding_meta(client, batch_syms[0])
+            if res_one is not None:
+                meta_by_sym[batch_syms[0]] = res_one
+                fetched_updates[batch_syms[0]] = (*res_one, time.monotonic())
+        else:
+            max_workers = min(6, len(batch_syms))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futs = {pool.submit(_fetch_mexc_symbol_funding_meta, client, s): s for s in batch_syms}
+                try:
+                    rem = max(0.1, deadline - time.monotonic())
+                    for fut in as_completed(futs, timeout=rem):
+                        sym_k = futs[fut]
+                        try:
+                            res_m = fut.result()
+                        except Exception:
+                            res_m = None
+                        if res_m is not None:
+                            meta_by_sym[sym_k] = res_m
+                            fetched_updates[sym_k] = (*res_m, time.monotonic())
+                except Exception:
+                    pass
+                finally:
+                    for fut in futs:
+                        if not fut.done():
+                            fut.cancel()
+        if fetched_updates:
+            with _MEXC_FUNDING_META_LOCK:
+                if len(_MEXC_FUNDING_META_CACHE) > 64 and cache_key not in _MEXC_FUNDING_META_CACHE:
+                    _MEXC_FUNDING_META_CACHE.clear()
+                bkt = _MEXC_FUNDING_META_CACHE.setdefault(cache_key, {})
+                bkt.update(fetched_updates)
+
+    out: dict[str, cds.DexMarketQuote] = {}
+    for raw_sym, coin, px_scale, item, raw_mark, _csz, tk_fr, oi_usd, vol_usd in parsed_rows:
+        mark = raw_mark * px_scale
+        f_meta = meta_by_sym.get(raw_sym)
+        if f_meta is not None:
+            interval_h, next_ms, meta_fr = f_meta
+            rate_raw = meta_fr if meta_fr is not None else tk_fr
+        else:
+            interval_h = 8.0
+            next_ms = None
+            rate_raw = tk_fr
+        rate_h = rate_raw / interval_h
+        bid = _pos_float(item.get("bid1")) * px_scale
+        ask = _pos_float(item.get("ask1")) * px_scale
+        sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
         out[coin] = cds.DexMarketQuote(
             dex="mexc",
             coin=coin,

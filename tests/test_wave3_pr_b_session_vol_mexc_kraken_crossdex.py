@@ -213,8 +213,10 @@ def test_mexc_and_kraken_futures_collectors_and_cex_dex_guardrails(tmp_path: Pat
             ]})
         if "contract.mexc.com/api/v1/contract/funding_rate/history" in url:
             return httpx.Response(200, json={"data": {"resultList": [{"settleTime": t_now - 3_600_000, "fundingRate": 0.0004, "collectCycle": 8}]}})
-        if "contract.mexc.com/api/v1/contract/funding_rate" in url:
-            return httpx.Response(200, json={"data": [{"symbol": "BTC_USDT", "fundingRate": 0.0004, "collectCycle": 8, "nextSettleTime": t_now + 3_600_000}]})
+        if url.endswith("/funding_rate/BTC_USDT"):
+            return httpx.Response(200, json={"data": {"symbol": "BTC_USDT", "fundingRate": 0.0004, "collectCycle": 8, "nextSettleTime": t_now + 3_600_000}})
+        if url.endswith("/funding_rate/PEPE_USDT"):
+            return httpx.Response(200, json={"data": {"symbol": "PEPE_USDT", "fundingRate": 0.0008, "collectCycle": 4, "nextSettleTime": t_now + 7_200_000}})
         if "contract.mexc.com/api/v1/contract/depth/BTC_USDT" in url:
             return httpx.Response(200, json={"data": {"bids": [[49999.0, 20000.0]], "asks": [[50001.0, 20000.0]]}})
         if "futures.kraken.com/derivatives/api/v3/tickers" in url:
@@ -231,7 +233,14 @@ def test_mexc_and_kraken_futures_collectors_and_cex_dex_guardrails(tmp_path: Pat
     with httpx.Client(transport=httpx.MockTransport(mock_handler)) as client:
         mq = cex.fetch_mexc_live_quotes(client, coins={"BTC", "kPEPE"})
         assert "BTC" in mq and mq["BTC"].oi_usd == pytest.approx(5_000_000.0)
+        assert mq["BTC"].funding_interval_h == pytest.approx(8.0)
+        assert mq["BTC"].funding_rate_h == pytest.approx(0.0004 / 8.0)
+        assert mq["BTC"].next_funding_ms == t_now + 3_600_000
+        # 4h contract fetched via per-symbol /funding_rate/PEPE_USDT reports exact 4h interval & 2x hourly rate vs 8h!
         assert "kPEPE" in mq and mq["kPEPE"].mark_px == pytest.approx(0.010)
+        assert mq["kPEPE"].funding_interval_h == pytest.approx(4.0)
+        assert mq["kPEPE"].funding_rate_h == pytest.approx(0.0008 / 4.0)
+        assert mq["kPEPE"].next_funding_ms == t_now + 7_200_000
         mb, ma = cex.fetch_cex_l2_book(client, "mexc", "BTC_USDT")
         assert mb[0] == pytest.approx((49999.0, 2.0))  # 20,000 * 0.0001 contractSize = 2.0 BTC
 
@@ -322,3 +331,93 @@ def test_live_desk_venue_parity_and_scheduler_pr_b_cli_parsing(tmp_path: Path) -
         "scripts/analytics/run_hl_autopilot_tick.py",
     ):
         assert runner.invoke(_load_cli_app(rel), ["--help"]).exit_code == 0
+
+
+def test_arb_depth_http_route_allows_new_venues_and_ema_accumulates_across_deadband(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #137 Codex regressions: /api/v1/live/arb-depth accepts all 5 new venues, and latent EMA weights accumulate across deadband."""
+    from fastapi.testclient import TestClient
+
+    from hl_quant.api.app import create_app
+
+    called_venues: list[str] = []
+
+    def _fake_depth(_self, coin: str, venue: str, *, clip_usd: float = 10_000.0, short_hl: bool = True) -> dict:
+        called_venues.append(venue)
+        return {"coin": coin, "venue": venue, "clip_usd": clip_usd, "short_hl": short_hl, "ok": True}
+
+    monkeypatch.setattr(ld.LiveDeskService, "get_live_arb_depth", _fake_depth)
+    client = TestClient(create_app(data_root=tmp_path))
+    for v in ("gate", "bitget", "mexc", "kraken_futures", "aster"):
+        r = client.get(f"/api/v1/live/arb-depth?coin=BTC&venue={v}&clip_usd=5000")
+        assert r.status_code == 200, f"{v}: {r.status_code} {r.text}"
+        assert r.json()["venue"] == v
+    assert called_venues == ["gate", "bitget", "mexc", "kraken_futures", "aster"]
+    assert client.get("/api/v1/live/arb-depth?coin=BTC&venue=not_a_venue").status_code == 422
+
+    # Latent EMA target accumulation: with alpha=0.04 and 3% deadband, sustained regime shift must
+    # accumulate in latent_target_weights and eventually breach the 3% deadband to update executed positions.
+    cfg = xssv.default_xs_session_vol_config(
+        min_active_coins=4,
+        starting_capital_usd=50_000.0,
+        weight_ema_alpha=0.04,
+        rebalance_deadband_frac=0.03,
+    )
+    t_end_ms = 1_796_400_000_000
+    coins = ["BTC", "ETH", "SOL", "HYPE", "SUI", "AVAX"]
+
+    def _make_panel(end_ms: int, *, flip_leaders: bool) -> tuple[dict[str, dict], dict[str, list[dict]]]:
+        t0_ms = end_ms - 390 * 3_600_000
+        candles_m: dict[str, list[dict]] = {}
+        ctxs_m: dict[str, dict] = {}
+        for idx, coin in enumerate(coins):
+            rows = []
+            px = 100.0 * (idx + 1)
+            for h in range(390):
+                ts_o = t0_ms + h * 3_600_000
+                ts_c = ts_o + 3_599_999
+                utc_hr = (ts_o // 3_600_000) % 24
+                if not flip_leaders:
+                    us_drift = (0.0025 if idx in (3, 4) else (-0.0020 if idx in (1, 5) else 0.0002)) if (13 <= utc_hr < 21) else 0.0
+                    vol_base = 10_000.0 * (4.0 if (idx in (3, 4) and h >= 376) else 1.0)
+                else:
+                    us_drift = (0.0030 if idx in (1, 2) else (-0.0025 if idx in (3, 4) else 0.0001)) if (13 <= utc_hr < 21) else 0.0
+                    vol_base = 10_000.0 * (5.0 if (idx in (1, 2) and h >= 376) else 1.0)
+                px_next = px * (1.0 + us_drift)
+                rows.append({"t": ts_o, "T": ts_c, "o": f"{px:.4f}", "h": f"{max(px, px_next):.4f}", "l": f"{min(px, px_next):.4f}", "c": f"{px_next:.4f}", "v": f"{vol_base:.2f}"})
+                px = px_next
+            candles_m[coin] = rows
+            ctxs_m[coin] = {
+                "mark_px": px,
+                "oracle_px": px,
+                "mid_px": px,
+                "impact_spread_bps": 4.0,
+                "funding_rate_h": 0.0,
+                "oi_usd": 50_000_000.0,
+                "day_vol_usd": 40_000_000.0,
+            }
+        return ctxs_m, candles_m
+
+    st_dir = tmp_path / "hl_xs_session_vol_ema"
+    ctxs0, candles0 = _make_panel(t_end_ms, flip_leaders=False)
+    r0 = xssv.run_xs_session_vol_paper_tick(state_dir=st_dir, cfg=cfg, now_ms=t_end_ms, live_ctxs=ctxs0, candles_by_coin=candles0)
+    init_pos = {c: p["signed_notional_usd"] for c, p in r0["state"]["positions"].items()}
+    init_latent = dict(r0["state"]["latent_target_weights"])
+    assert init_latent
+
+    # Feed 15 consecutive hours of flipped regime: latent weights must drift monotonically and executed positions must change!
+    resized_or_flipped = False
+    last_latent = init_latent
+    for step in range(1, 16):
+        ts_step = t_end_ms + step * 3_600_000
+        ctxs_s, candles_s = _make_panel(ts_step, flip_leaders=True)
+        rs = xssv.run_xs_session_vol_paper_tick(state_dir=st_dir, cfg=cfg, now_ms=ts_step, live_ctxs=ctxs_s, candles_by_coin=candles_s)
+        last_latent = dict(rs["state"]["latent_target_weights"])
+        if any(tr["action"] in ("REBALANCE", "CLOSE", "OPEN") for tr in rs["trades"]):
+            resized_or_flipped = True
+    assert last_latent != init_latent
+    assert resized_or_flipped, "Latent EMA weights must accumulate across hourly ticks and cross the 3% deadband"
+    final_pos = {c: p["signed_notional_usd"] for c, p in rs["state"]["positions"].items()}
+    assert final_pos != init_pos

@@ -1147,13 +1147,27 @@ def run_xsec_alpha_paper_tick(
                 for c, p in positions.items()
                 if abs(_f(p.get("signed_notional_usd"))) > 1e-6
             }
+            # Persist and accumulate latent smoothed EMA target weights separately from executed
+            # positions so sub-deadband hourly EMA steps (e.g. alpha=0.04 vs 3% deadband) accumulate
+            # smoothly across ticks until they breach the turnover deadband instead of freezing.
+            ema_prev_weights = cur_weights
+            if cfg.weight_ema_alpha < 1.0:
+                raw_latent = state.get("latent_target_weights")
+                if isinstance(raw_latent, dict) and raw_latent:
+                    parsed_latent = {
+                        str(k): float(v)
+                        for k, v in raw_latent.items()
+                        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and abs(float(v)) > 1e-8
+                    }
+                    if parsed_latent:
+                        ema_prev_weights = parsed_latent
             target_weights, sig_meta = compute_xsec_target_weights(
                 live_ctxs=ctxs,
                 candles_by_coin=candles,
                 funding_by_coin=fund_hist,
                 now_ms=ts_ms,
                 cfg=cfg,
-                prev_weights=cur_weights,
+                prev_weights=ema_prev_weights,
                 effective_gross_leverage=eff_gross,
                 equity_usd=mid_equity,
             )
@@ -1193,6 +1207,14 @@ def run_xsec_alpha_paper_tick(
                     raw_abs = abs(w_chk * mid_equity)
                     if c_oi_chk > 0.0 and raw_abs > c_oi_chk * cfg.max_coin_oi_share:
                         oi_scale = min(oi_scale, (c_oi_chk * cfg.max_coin_oi_share) / raw_abs)
+            if intentional_flatten and not target_weights:
+                state["latent_target_weights"] = {}
+            elif target_weights:
+                state["latent_target_weights"] = {
+                    c: round(float(w) * oi_scale, 8)
+                    for c, w in target_weights.items()
+                    if abs(float(w) * oi_scale) > 1e-8
+                }
             all_coins = sorted(set(positions.keys()) | set(target_weights.keys()))
             for coin in all_coins:
                 c_ctx = ctxs.get(coin)
