@@ -144,18 +144,24 @@ def classify_boros_market_venue(
     symbol: object = "",
     funding_rate_symbol: object = "",
 ) -> str:
-    """Classify Boros market venue (``hyperliquid``, ``gate``, ``binance``, ``okx``, ``spread``, or ``""``)."""
+    """Classify Boros market venue (``hyperliquid``, ``lighter``, ``gate``, ``binance``, ``okx``, ``bybit``, ``kucoin``, ``spread``, or ``""``)."""
     if is_spread:
         return "spread"
     if is_hl:
         return "hyperliquid"
     blob = f"{name or ''} {symbol or ''} {funding_rate_symbol or ''}".upper()
+    if "LIGHTER" in blob or "LT-" in blob or "-LT-" in blob:
+        return "lighter"
     if "GATE" in blob:
         return "gate"
     if "BINANCE" in blob or "BN-" in blob or "-BN-" in blob:
         return "binance"
     if "OKX" in blob:
         return "okx"
+    if "BYBIT" in blob or "BB-" in blob or "-BB-" in blob:
+        return "bybit"
+    if "KUCOIN" in blob or "KC-" in blob or "-KC-" in blob:
+        return "kucoin"
     return ""
 
 
@@ -415,17 +421,25 @@ def compute_funding_ewma_apr_pct(
     tau_hours: float = 72.0,
     step_hours: float = 1.0,
 ) -> float | None:
-    """Compute time-constant EWMA APR (%) from chronological funding APR samples."""
+    """Compute exact finite-sample normalized (``adjust=True``) time-constant EWMA APR (%).
+
+    Using ``adjust=True`` normalization eliminates the ~37% initial-observation anchor bias that
+    ``adjust=False`` suffers when the sample window equals ``tau_hours`` (e.g. 336h for 14d EWMA).
+    """
     clean = [float(x) for x in rates_apr_pct if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))]
     if not clean:
         return None
     tau = max(1.0, _f(tau_hours, 72.0))
     step = max(0.25, _f(step_hours, 1.0))
-    alpha = 1.0 - math.exp(-step / tau)
-    ew = clean[0]
-    for val in clean[1:]:
-        ew = alpha * val + (1.0 - alpha) * ew
-    return round(ew, 4)
+    decay = math.exp(-step / tau)
+    num = 0.0
+    den = 0.0
+    for val in clean:
+        num = decay * num + val
+        den = decay * den + 1.0
+    if den <= 0.0:
+        return None
+    return round(num / den, 4)
 
 
 def fetch_hl_funding_ewma_apr_pct(
@@ -565,31 +579,54 @@ def fetch_hl_funding_ewma_14d_apr_pct(
     coin: str,
     *,
     now_ms: int | None = None,
+    lookback_hours: int = 1008,
     info_url: str = HL_INFO_URL,
     timeout_s: float = 10.0,
 ) -> tuple[float | None, float | None, float | None]:
-    """Fetch Hyperliquid 14d hourly fundingHistory and return ``(ewma_72h, ewma_7d, ewma_14d)``."""
+    """Fetch Hyperliquid hourly fundingHistory up to ``3*tau`` (1008h) and return ``(ewma_72h, ewma_7d, ewma_14d)``."""
     end_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-    start_ms = max(0, end_ms - 336 * 3_600_000)
-    try:
+    eff_lb = max(336, int(lookback_hours))
+    cur_start = max(0, end_ms - eff_lb * 3_600_000)
+    by_ts: dict[int, dict[str, Any]] = {}
+    for _ in range(3):
+        if cur_start >= end_ms:
+            break
         try:
-            resp = client.post(
-                info_url,
-                json={"type": "fundingHistory", "coin": str(coin).upper(), "startTime": start_ms, "endTime": end_ms},
-                timeout=timeout_s,
-            )
-        except TypeError:
-            resp = client.post(
-                info_url,
-                json={"type": "fundingHistory", "coin": str(coin).upper(), "startTime": start_ms, "endTime": end_ms},
-            )
-        resp.raise_for_status()
-        payload = resp.json()
-    except Exception:
+            try:
+                resp = client.post(
+                    info_url,
+                    json={"type": "fundingHistory", "coin": str(coin).upper(), "startTime": cur_start, "endTime": end_ms},
+                    timeout=timeout_s,
+                )
+            except TypeError:
+                resp = client.post(
+                    info_url,
+                    json={"type": "fundingHistory", "coin": str(coin).upper(), "startTime": cur_start, "endTime": end_ms},
+                )
+            resp.raise_for_status()
+            payload = resp.json()
+        except Exception:
+            break
+        if not isinstance(payload, list) or not payload:
+            break
+        max_ts_page = cur_start
+        added = 0
+        for row in payload:
+            if not isinstance(row, dict):
+                continue
+            ts_v = int(_f(row.get("time"), 0.0))
+            if ts_v > 0:
+                if ts_v not in by_ts:
+                    added += 1
+                by_ts[ts_v] = row
+                if ts_v > max_ts_page:
+                    max_ts_page = ts_v
+        if len(payload) < 500 or added == 0 or max_ts_page <= cur_start:
+            break
+        cur_start = max_ts_page + 1
+    if not by_ts:
         return None, None, None
-    if not isinstance(payload, list) or not payload:
-        return None, None, None
-    rows = sorted((r for r in payload if isinstance(r, dict)), key=lambda r: _f(r.get("time"), 0.0))
+    rows = [by_ts[k] for k in sorted(by_ts.keys())]
     aprs = [fr * 8_760.0 for row in rows if (fr := _opt_pct(row.get("fundingRate"))) is not None]
     if not aprs:
         return None, None, None
@@ -612,8 +649,8 @@ def fetch_cex_funding_ewma_14d_apr_pct(
     venue: str,
     coin: str,
     *,
-    limit: int = 360,
-    lookback_hours: float = 336.0,
+    limit: int = 1000,
+    lookback_hours: float = 1008.0,
     timeout_s: float = 8.0,
 ) -> tuple[float | None, float | None, float | None]:
     """Fetch Gate.io / Binance / OKX funding history covering ``lookback_hours`` (336h) and return ``(ewma_72h, ewma_7d, ewma_14d)``.
@@ -718,7 +755,7 @@ def fetch_cex_funding_ewma_14d_apr_pct(
     ew7d = compute_funding_ewma_apr_pct(aprs, tau_hours=168.0, step_hours=step_hours) if (span_hours >= 126.0 or len(ts_secs) < 2) else None
     ew14d = (
         compute_funding_ewma_apr_pct(aprs, tau_hours=336.0, step_hours=step_hours)
-        if (span_hours >= 0.75 * float(lookback_hours) or len(ts_secs) < 2)
+        if (span_hours >= min(252.0, 0.75 * float(lookback_hours)) or len(ts_secs) < 2)
         else None
     )
     return ew72, ew7d, ew14d
@@ -766,44 +803,60 @@ def fetch_boros_orderbook_vwap(
     url: str = BOROS_ORDERBOOK_URL,
     timeout_s: float = 4.0,
 ) -> tuple[float | None, float | None, float | None]:
-    """Fetch Boros L2 orderbook (+AMM) and return ``(bid_vwap_25k_apr, ask_vwap_25k_apr, l2_half_spread_apr)``."""
+    """Fetch Boros L2 orderbook (+AMM) and return ``(bid_vwap_25k_apr, ask_vwap_25k_apr, l2_half_spread_apr)``.
+
+    When fine ``tickSize=0.0001`` truncates AMM depth at 50 levels (``0.5%`` APR band) and fails to
+    fill ``target_notional_usd`` on either side, automatically queries coarser ``tickSize=0.001``
+    (``5%`` APR band) to capture deeper AMM liquidity without losing fine top-of-book resolution.
+    """
     if market_id <= 0 or collateral_usd_px <= 0.0 or not math.isfinite(collateral_usd_px):
         return None, None, None
-    try:
+
+    def _fetch_one(eff_tick: float) -> tuple[float | None, float | None]:
         try:
-            resp = client.get(
-                url,
-                params={"marketId": int(market_id), "tickSize": tick_size, "includeAmm": "true"},
-                timeout=timeout_s,
-            )
-        except TypeError:
-            resp = client.get(
-                url,
-                params={"marketId": int(market_id), "tickSize": tick_size, "includeAmm": "true"},
-            )
-        if getattr(resp, "status_code", 0) != 200:
-            return None, None, None
-        doc = resp.json()
-    except Exception:
-        return None, None, None
-    if not isinstance(doc, dict):
-        return None, None, None
-    long_side = doc.get("long") if isinstance(doc.get("long"), dict) else {}
-    short_side = doc.get("short") if isinstance(doc.get("short"), dict) else {}
-    bid_vwap = _walk_boros_l2_side(
-        long_side.get("ia") or (),
-        long_side.get("sz") or (),
-        tick_size=tick_size,
-        collateral_usd_px=collateral_usd_px,
-        target_usd=target_notional_usd,
-    )
-    ask_vwap = _walk_boros_l2_side(
-        short_side.get("ia") or (),
-        short_side.get("sz") or (),
-        tick_size=tick_size,
-        collateral_usd_px=collateral_usd_px,
-        target_usd=target_notional_usd,
-    )
+            try:
+                resp = client.get(
+                    url,
+                    params={"marketId": int(market_id), "tickSize": eff_tick, "includeAmm": "true"},
+                    timeout=timeout_s,
+                )
+            except TypeError:
+                resp = client.get(
+                    url,
+                    params={"marketId": int(market_id), "tickSize": eff_tick, "includeAmm": "true"},
+                )
+            if getattr(resp, "status_code", 0) != 200:
+                return None, None
+            doc = resp.json()
+        except Exception:
+            return None, None
+        if not isinstance(doc, dict):
+            return None, None
+        long_side = doc.get("long") if isinstance(doc.get("long"), dict) else {}
+        short_side = doc.get("short") if isinstance(doc.get("short"), dict) else {}
+        b_vw = _walk_boros_l2_side(
+            long_side.get("ia") or (),
+            long_side.get("sz") or (),
+            tick_size=eff_tick,
+            collateral_usd_px=collateral_usd_px,
+            target_usd=target_notional_usd,
+        )
+        a_vw = _walk_boros_l2_side(
+            short_side.get("ia") or (),
+            short_side.get("sz") or (),
+            tick_size=eff_tick,
+            collateral_usd_px=collateral_usd_px,
+            target_usd=target_notional_usd,
+        )
+        return b_vw, a_vw
+
+    bid_vwap, ask_vwap = _fetch_one(tick_size)
+    if (bid_vwap is None or ask_vwap is None) and tick_size < 0.001:
+        coarse_bid, coarse_ask = _fetch_one(0.001)
+        if bid_vwap is None:
+            bid_vwap = coarse_bid
+        if ask_vwap is None:
+            ask_vwap = coarse_ask
     half_spread: float | None = None
     if bid_vwap is not None and ask_vwap is not None:
         half_spread = round(max(0.0, 0.5 * (ask_vwap - bid_vwap)), 4)
@@ -1157,7 +1210,8 @@ def run_boros_fixed_funding_scan(
             for m in all_active
             if m.is_hyperliquid
             or m.is_spread_market
-            or (include_solo_cex_markets and m.venue in {"gate", "binance", "okx"})
+            or m.venue == "lighter"
+            or (include_solo_cex_markets and m.venue in {"gate", "binance", "okx", "bybit", "kucoin"})
         ]
         if include_funding_ewma and hl_and_spread:
             hl_ew72_map: dict[str, float] = {}

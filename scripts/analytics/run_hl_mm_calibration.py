@@ -140,7 +140,7 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
     )
     eff_lag_grid_sec = 1.0 if resampled_1s else 0.0
     fc = tkan.TemporalKANSplineForecaster(
-        n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0, lag_grid_sec=eff_lag_grid_sec
+        n_knots=5, lags=(0, 2), ridge_alpha=35.0, max_pred_bps=5.0, lag_grid_sec=eff_lag_grid_sec
     )
     X, names = fc.build_lagged_matrix(feat_df)
     valid_mask = np.isfinite(y_fwd) & np.all(np.isfinite(X), axis=1)
@@ -157,16 +157,30 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
     split = n_valid - ho_count
     if split >= 10:
         fc_ho = tkan.TemporalKANSplineForecaster(
-            n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0, lag_grid_sec=eff_lag_grid_sec
+            n_knots=5, lags=(0, 2), ridge_alpha=35.0, max_pred_bps=5.0, lag_grid_sec=eff_lag_grid_sec
         )
         fc_ho.fit(X[valid_idx[:split]], y_fwd[valid_idx[:split]], feature_names=names)
-        ho_preds = fc_ho.predict_batch(X[valid_idx[split:]])
-        ho_real = y_fwd[valid_idx[split:]]
-        warmup_pairs = [
-            [round(float(p), 6), round(float(r), 6)]
-            for p, r in zip(ho_preds[-50:], ho_real[-50:])
-            if np.isfinite(p) and np.isfinite(r)
-        ]
+        ho_idx = valid_idx[split:]
+        ho_preds = fc_ho.predict_batch(X[ho_idx])
+        ho_real = y_fwd[ho_idx]
+        ho_ts = ts[ho_idx]
+        # Decimate holdout warmup pairs to non-overlapping 5s windows when duration supports >= 10 points.
+        decimated_pairs: list[list[float]] = []
+        last_w_ts = -1
+        for t_pt, p, r in zip(ho_ts, ho_preds, ho_real, strict=False):
+            if not (np.isfinite(p) and np.isfinite(r)):
+                continue
+            if last_w_ts < 0 or (int(t_pt) - last_w_ts) >= 5_000:
+                decimated_pairs.append([round(float(p), 6), round(float(r), 6)])
+                last_w_ts = int(t_pt)
+        if len(decimated_pairs) >= 10:
+            warmup_pairs = decimated_pairs[-50:]
+        else:
+            warmup_pairs = [
+                [round(float(p), 6), round(float(r), 6)]
+                for p, r in zip(ho_preds[-50:], ho_real[-50:])
+                if np.isfinite(p) and np.isfinite(r)
+            ]
     meta = fc.fit(X, y_fwd, feature_names=names)
     if not warmup_pairs:
         tail_idx = valid_idx[-ho_count:]
@@ -379,6 +393,19 @@ def main(
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
+    hip3_fee_by_coin: dict[str, float] = {}
+    if not reuse_existing and hip3_growth_mode and any(":" in c for c in coin_list):
+        try:
+            from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
+
+            with httpx.Client(timeout=8.0) as fee_client:
+                _, h3_mkts = fetch_hip3_builders_and_markets(fee_client, min_day_vol_usd=0.0)
+            for hm in h3_mkts:
+                if getattr(hm, "full_symbol", ""):
+                    hip3_fee_by_coin[str(hm.full_symbol)] = float(getattr(hm, "est_maker_fee_bps", mm.HIP3_GROWTH_MAKER_FEE_BPS))
+        except Exception:
+            hip3_fee_by_coin = {}
+
     sweep_blocks: list[str] = []
     for coin in coin_list:
         l2_c = l2_all[l2_all["coin"] == coin].copy() if "coin" in l2_all.columns else l2_all.copy()
@@ -394,7 +421,11 @@ def main(
         if l2_c.empty:
             continue
         coin_hip3_growth = bool(hip3_growth_mode and mm.is_hip3_growth_market(coin))
-        coin_maker_fee_bps = mm.HIP3_GROWTH_MAKER_FEE_BPS if coin_hip3_growth else 1.5
+        coin_maker_fee_bps = (
+            hip3_fee_by_coin[coin]
+            if coin in hip3_fee_by_coin
+            else (mm.HIP3_GROWTH_MAKER_FEE_BPS if coin_hip3_growth else 1.5)
+        )
         eff_adv_horizon = float(adverse_horizon_sec) if adverse_horizon_sec is not None else float(horizon_sec)
         cal = mm.calibrate_as_arrival_intensity(
             l2_c,

@@ -515,7 +515,14 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     else:
         cal_coins = {k: v for k, v in cal.items() if isinstance(v, dict)}
 
-    # 1. T-KAN Health
+    raw_active_univ = sess.get("active_universe")
+    active_univ_set: set[str] | None = (
+        {str(c).strip() for c in raw_active_univ if str(c).strip()}
+        if isinstance(raw_active_univ, list) and raw_active_univ
+        else None
+    )
+
+    # 1. T-KAN Health (scoped strictly to active universe + open-inventory coins so retired coins never distort IC/tilt)
     tilts: list[float] = []
     ics_1s: list[float] = []
     ics_5s: list[float] = []
@@ -529,6 +536,8 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         if not isinstance(csum, dict):
             continue
         c_name = str(csum.get("coin") or coin_k)
+        if active_univ_set is not None and c_name not in active_univ_set and abs(_f(csum.get("inventory_usd"), 0.0)) <= 1e-6:
+            continue
         tkan_st = csum.get("tkan_state") if isinstance(csum.get("tkan_state"), dict) else None
         if csum.get("tkan_weights_loaded") is True or (tkan_st is not None and bool(tkan_st)):
             weights_loaded = True
@@ -588,15 +597,14 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     }
 
     # 2. Venue Fee Viability & 3. Universe Selector Audit
-    raw_active_univ = sess.get("active_universe")
-    active_univ_set: set[str] | None = (
-        {str(c).strip() for c in raw_active_univ if str(c).strip()}
-        if isinstance(raw_active_univ, list) and raw_active_univ
-        else None
-    )
     paused_coins: list[str] = []
+    paused_reasons: dict[str, int] = {}
     active_coins: list[str] = []
     retired_coins: list[str] = []
+    hypercore_universe_count = 0
+    hypercore_quoting_count = 0
+    hip3_universe_count = 0
+    hip3_quoting_count = 0
     universe_audit: list[dict[str, Any]] = []
     book_half_spreads: list[float] = []
     book_full_spreads: list[float] = []
@@ -621,10 +629,21 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         if active_univ_set is not None and c_name not in active_univ_set and inv_usd_abs <= 1e-6:
             retired_coins.append(c_name)
             continue
+        is_hip3_coin = (":" in c_name) or bool(csum.get("hip3_growth_mode") or cal_c.get("hip3_growth_mode"))
+        if is_hip3_coin:
+            hip3_universe_count += 1
+        else:
+            hypercore_universe_count += 1
         if is_paused:
             paused_coins.append(c_name)
+            if pause_reason:
+                paused_reasons[pause_reason] = paused_reasons.get(pause_reason, 0) + 1
         else:
             active_coins.append(c_name)
+            if is_hip3_coin:
+                hip3_quoting_count += 1
+            else:
+                hypercore_quoting_count += 1
 
         med_bk_sp = _opt_f(cal_c.get("median_book_spread_bps"))
         if med_bk_sp is None:
@@ -636,7 +655,6 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             hs = _opt_f(csum.get("avg_half_spread_bps"))
             if hs is None:
                 hs = _opt_f(cal_c.get("avg_half_spread_bps"))
-        is_hip3_coin = (":" in c_name) or bool(csum.get("hip3_growth_mode") or cal_c.get("hip3_growth_mode"))
         if hs is not None:
             book_half_spreads.append(hs)
             if is_hip3_coin:
@@ -728,13 +746,17 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     min_profitable_hs = round(hc_maker_fee + 0.5, 2)
     hip3_min_profitable_hs = round(hip3_maker_fee + 0.5, 2)
 
+    dominant_pause_reason = (
+        max(paused_reasons.items(), key=lambda kv: (kv[1], kv[0]))[0] if paused_reasons else None
+    )
     venue_fee_viability = {
         "hypercore": {
             "maker_fee_bps": hc_maker_fee,
             "median_book_spread_bps": hc_med_full,
             "median_book_half_spread_bps": hc_med_hs,
             "min_profitable_half_spread_bps": min_profitable_hs,
-            "active_coins_count": len(hypercore_maker_fees),
+            "universe_coins_count": hypercore_universe_count,
+            "active_coins_count": hypercore_quoting_count,
             "viable": bool(hc_med_hs is None or hc_med_hs > hc_maker_fee),
         },
         "hip3_growth": {
@@ -742,7 +764,8 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             "median_book_spread_bps": hip3_med_full,
             "median_book_half_spread_bps": hip3_med_hs,
             "min_profitable_half_spread_bps": hip3_min_profitable_hs,
-            "active_coins_count": len(hip3_maker_fees),
+            "universe_coins_count": hip3_universe_count,
+            "active_coins_count": hip3_quoting_count,
             "viable": bool(hip3_med_hs is None or hip3_med_hs > hip3_maker_fee),
         },
     }
@@ -786,8 +809,11 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         "strategy_id": "mm_as",
         "mode": "testnet" if (mm_t and not mm_q) else "paper",
         "total_coins": total_coins,
+        "universe_coins_count": total_coins,
         "active_coins_count": len(active_coins),
         "paused_coins_count": len(paused_coins),
+        "dominant_pause_reason": dominant_pause_reason,
+        "pause_reasons_breakdown": paused_reasons,
         "active_quoting_ratio": active_ratio,
         "tkan_health": tkan_health,
         "feature_health": feature_health,
@@ -1227,9 +1253,27 @@ def build_doctor_diagnostics_payload(
     # 6. MM_UNIVERSE_STARVATION
     paused_cnt = int(_f(mm_doc.get("paused_coins_count")))
     paused_ratio = (paused_cnt / total_mm) if total_mm > 0 else 0.0
-    hc_fee = mm_doc.get("venue_fee_viability", {}).get("hypercore", {}) if isinstance(mm_doc.get("venue_fee_viability"), dict) else {}
-    med_hs = _opt_f(hc_fee.get("median_book_half_spread_bps"))
-    maker_fee = _f(hc_fee.get("maker_fee_bps"), 1.5)
+    vfv = mm_doc.get("venue_fee_viability") if isinstance(mm_doc.get("venue_fee_viability"), dict) else {}
+    hc_fee = vfv.get("hypercore", {}) if isinstance(vfv.get("hypercore"), dict) else {}
+    hip3_fee = vfv.get("hip3_growth", {}) if isinstance(vfv.get("hip3_growth"), dict) else {}
+    hc_u_cnt = int(_f(hc_fee.get("universe_coins_count"), _f(hc_fee.get("active_coins_count"))))
+    hip3_u_cnt = int(_f(hip3_fee.get("universe_coins_count"), _f(hip3_fee.get("active_coins_count"))))
+    active_venue_name = "hip3_growth" if (hip3_u_cnt > 0 and hip3_u_cnt >= hc_u_cnt) else "hypercore"
+    active_venue_fee = hip3_fee if active_venue_name == "hip3_growth" else hc_fee
+    med_hs = _opt_f(active_venue_fee.get("median_book_half_spread_bps"))
+    maker_fee = _f(active_venue_fee.get("maker_fee_bps"), 0.30 if active_venue_name == "hip3_growth" else 1.5)
+    dom_pause = mm_doc.get("dominant_pause_reason")
+    if not dom_pause and isinstance(mm_doc.get("universe_selector_audit"), list):
+        pr_counts: dict[str, int] = {}
+        for row_u in mm_doc["universe_selector_audit"]:
+            if isinstance(row_u, dict) and row_u.get("paused") and row_u.get("pause_reason"):
+                pr_k = str(row_u["pause_reason"]).strip()
+                if pr_k:
+                    pr_counts[pr_k] = pr_counts.get(pr_k, 0) + 1
+        if pr_counts:
+            dom_pause = max(pr_counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+    med_hs_label = f"{med_hs:.2f}bps" if med_hs is not None else "N/A"
+    pause_tag = f" (dominant={dom_pause})" if dom_pause else ""
     starved = (paused_ratio > 0.50) or (med_hs is not None and maker_fee >= med_hs)
     checks.append(
         _make_check(
@@ -1237,15 +1281,27 @@ def build_doctor_diagnostics_payload(
             category="microstructure",
             status="WARN" if starved else "OK",
             summary=(
-                f"MM universe starved: {paused_cnt}/{total_mm} coins paused, maker_fee={maker_fee}bps vs half_spread={med_hs}bps"
+                f"MM universe starved ({active_venue_name}): {paused_cnt}/{total_mm} coins paused{pause_tag}, maker_fee={maker_fee:.2f}bps vs half_spread={med_hs_label}"
                 if starved
                 else "MM universe quoting capacity healthy"
             ),
             metric_value=round(paused_ratio, 3),
             threshold=0.50,
             affected_strategies=["mm_as"] if starved else [],
-            hint="Filter out compressed_book_spread coins or route to HIP-3 Growth Mode (0.30 bps).",
-            evidence={"paused_coins": paused_cnt, "total_coins": total_mm, "hypercore_fee": hc_fee},
+            hint=(
+                f"Investigate dominant pause reason '{dom_pause}' or filter compressed/high-vol coins."
+                if dom_pause
+                else "Filter out compressed_book_spread coins or route to HIP-3 Growth Mode (0.30 bps)."
+            ),
+            evidence={
+                "paused_coins": paused_cnt,
+                "total_coins": total_mm,
+                "active_venue": active_venue_name,
+                "dominant_pause_reason": dom_pause,
+                "active_venue_fee": active_venue_fee,
+                "hypercore_fee": hc_fee,
+                "hip3_growth_fee": hip3_fee,
+            },
         )
     )
 

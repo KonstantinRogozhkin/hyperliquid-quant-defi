@@ -827,7 +827,11 @@ def _extract_strategy_trades(
                 partials_by_key.pop(match_key, None)
                 open_by_key[match_key] = {
                     "ts_ms": ts_ms,
-                    "entry_spread_apr": _first_opt_f(rec.get("spread_apr_pct"), rec.get("entry_fixed_apr_pct")),
+                    "entry_spread_apr": _first_opt_f(
+                        rec.get("entry_spread_apr_pct"),
+                        rec.get("spread_apr_pct"),
+                        rec.get("entry_fixed_apr_pct"),
+                    ),
                     "entry_fixed_apr_pct": _opt_f(rec.get("entry_fixed_apr_pct")),
                     "entry_ewma_apr": _first_opt_f(rec.get("entry_ewma_apr_pct"), rec.get("ewma_apr_pct"), rec.get("spread_apr_pct")),
                     "entry_cost_usd": abs(_f(rec.get("cost_usd"))),

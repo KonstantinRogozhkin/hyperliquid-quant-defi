@@ -153,6 +153,7 @@ def _load_targets(
     signal_source: str | None = None,
     stat_arb_state_json: Path | None = None,
     spot_perp_state_json: Path | None = None,
+    xs_funding_shock_state_json: Path | None = None,
 ) -> dict[str, float]:
     try:
         return ex.resolve_executor_target_weights(
@@ -161,6 +162,7 @@ def _load_targets(
             signal_source=signal_source,
             stat_arb_state_json=stat_arb_state_json,
             spot_perp_state_json=spot_perp_state_json,
+            xs_funding_shock_state_json=xs_funding_shock_state_json,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -171,7 +173,7 @@ def main(
     state_json: Path | None = typer.Option(None, help="Metamodel paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)"),
     signal_source: str | None = typer.Option(
         None,
-        help="Target signal source: 'stat_arb', 'spot_perp', 'spot_perp+stat_arb', or 'metamodel' (or HL_TESTNET_SIGNAL_SOURCE)",
+        help="Target signal source: 'stat_arb', 'spot_perp', 'xs_funding_shock', 'spot_perp+stat_arb', 'stat_arb+xs_funding_shock', or 'metamodel' (or HL_TESTNET_SIGNAL_SOURCE)",
     ),
     stat_arb_state_json: Path | None = typer.Option(
         None,
@@ -181,13 +183,17 @@ def main(
         None,
         help="Spot-Perp paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)",
     ),
+    xs_funding_shock_state_json: Path | None = typer.Option(
+        None,
+        help="XS Funding-Shock paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)",
+    ),
     allow_coins: str | None = typer.Option(
         None,
         help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS or liquid stat_arb allowlist 'BTC,ETH,SOL,HYPE,ARB,OP,SUI,AVAX'; '*'/'ALL' opts out to dynamic liquidity whitelist)",
     ),
     blocked_coins: str | None = typer.Option(
         None,
-        help="Comma-separated coins blocked from new entries (default: HL_TESTNET_BLOCKED_COINS or 'WLFI,SKY,PONS,VVV'; 'NONE'/'-' disables)",
+        help="Comma-separated coins blocked from new entries (default: HL_TESTNET_BLOCKED_COINS or DEFAULT_TESTNET_BLOCKED_COINS; 'NONE'/'-' disables)",
     ),
     max_active_coins: int | None = typer.Option(
         None,
@@ -219,6 +225,10 @@ def main(
     max_entry_oracle_dev_pct: float | None = typer.Option(
         None,
         help="Max book-mid deviation (%) from oracle allowed for new entries (default: HL_TESTNET_MAX_ORACLE_DEV_PCT or 0.15)",
+    ),
+    max_major_oracle_dev_pct: float | None = typer.Option(
+        None,
+        help="Optional looser oracle deviation (%) for liquid majors BTC/ETH/SOL/HYPE (default: HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT or 0.0 = use max_entry_oracle_dev_pct)",
     ),
     max_alt_coin_weight: float | None = typer.Option(
         None,
@@ -332,6 +342,11 @@ def main(
     eff_spot_perp_json = (
         spot_perp_state_json if spot_perp_state_json is not None else (paper_root / "hl_spot_perp_paper/state.json")
     )
+    eff_xs_fshock_json = (
+        xs_funding_shock_state_json
+        if xs_funding_shock_state_json is not None
+        else (paper_root / "hl_xs_funding_shock_paper/state.json")
+    )
     eff_src = (
         "targets_override"
         if targets is not None
@@ -340,6 +355,7 @@ def main(
             signal_source=signal_source,
             stat_arb_state_json=eff_stat_arb_json,
             spot_perp_state_json=eff_spot_perp_json,
+            xs_funding_shock_state_json=eff_xs_fshock_json,
         )
     )
     target_weights = _load_targets(
@@ -348,12 +364,25 @@ def main(
         signal_source=signal_source,
         stat_arb_state_json=eff_stat_arb_json,
         spot_perp_state_json=eff_spot_perp_json,
+        xs_funding_shock_state_json=eff_xs_fshock_json,
     )
     is_composite_sp_sa = targets is None and eff_src in {"spot_perp+stat_arb", "stat_arb+spot_perp"}
-    uses_stat_arb = targets is None and eff_src in {"stat_arb", "spot_perp+stat_arb", "stat_arb+spot_perp"}
+    is_composite_sa_xs = targets is None and eff_src in {"stat_arb+xs_funding_shock", "xs_funding_shock+stat_arb"}
+    uses_stat_arb = targets is None and eff_src in {
+        "stat_arb",
+        "spot_perp+stat_arb",
+        "stat_arb+spot_perp",
+        "stat_arb+xs_funding_shock",
+        "xs_funding_shock+stat_arb",
+    }
     sp_component_weights: dict[str, float] = (
         ex.spot_perp_state_to_target_weights(eff_spot_perp_json)
         if is_composite_sp_sa and eff_spot_perp_json.is_file()
+        else {}
+    )
+    xs_component_weights: dict[str, float] = (
+        ex.xs_funding_shock_state_to_target_weights(eff_xs_fshock_json)
+        if is_composite_sa_xs and eff_xs_fshock_json.is_file()
         else {}
     )
     sa_pair_weights: list[dict[str, float]] = (
@@ -363,7 +392,7 @@ def main(
     )
     sa_component_weights: dict[str, float] = (
         ex.stat_arb_state_to_target_weights(eff_stat_arb_json)
-        if is_composite_sp_sa and eff_stat_arb_json.is_file()
+        if (is_composite_sp_sa or is_composite_sa_xs) and eff_stat_arb_json.is_file()
         else {}
     )
     raw_allow = allow_coins if allow_coins is not None else os.getenv("HL_TESTNET_ALLOW_COINS", "")
@@ -375,6 +404,7 @@ def main(
         set(target_weights.keys())
         | set(sp_component_weights.keys())
         | set(sa_component_weights.keys())
+        | set(xs_component_weights.keys())
         | {c for pw in sa_pair_weights for c in pw}
     )
     allowlist_blocked: set[str] = (
@@ -386,6 +416,9 @@ def main(
         target_weights = {c: w for c, w in target_weights.items() if c.upper() in allow_set}
         if is_composite_sp_sa:
             sp_component_weights = {c: w for c, w in sp_component_weights.items() if c.upper() in allow_set}
+            sa_component_weights = {c: w for c, w in sa_component_weights.items() if c.upper() in allow_set}
+        if is_composite_sa_xs:
+            xs_component_weights = {c: w for c, w in xs_component_weights.items() if c.upper() in allow_set}
             sa_component_weights = {c: w for c, w in sa_component_weights.items() if c.upper() in allow_set}
     eff_auto_transfer_spot = (
         False
@@ -448,6 +481,11 @@ def main(
         if max_entry_oracle_dev_pct is not None
         else _env_float("HL_TESTNET_MAX_ORACLE_DEV_PCT", 0.15)
     )
+    eff_major_oracle_dev_pct = (
+        max(0.0, float(max_major_oracle_dev_pct))
+        if max_major_oracle_dev_pct is not None
+        else max(0.0, _env_float("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", 0.0))
+    )
     eff_alt_weight = (
         max_alt_coin_weight
         if max_alt_coin_weight is not None
@@ -496,7 +534,7 @@ def main(
 
     raw_blocked = blocked_coins if blocked_coins is not None else os.getenv("HL_TESTNET_BLOCKED_COINS", "")
     if not raw_blocked.strip():
-        raw_blocked = "WLFI,SKY,PONS,VVV"
+        raw_blocked = ",".join(ex.DEFAULT_TESTNET_BLOCKED_COINS)
     eff_blocked_coins = tuple(
         c.strip().upper()
         for c in raw_blocked.split(",")
@@ -513,6 +551,7 @@ def main(
         min_entry_top5_depth_usd=eff_top5_depth_usd,
         min_entry_depth_order_mult=min_entry_depth_order_mult,
         max_entry_oracle_dev_pct=eff_oracle_dev_pct,
+        max_major_entry_oracle_dev_pct=eff_major_oracle_dev_pct,
         max_alt_coin_weight=eff_alt_weight,
         max_exit_oracle_collar_pct=eff_exit_collar_pct,
         max_abs_funding_apr_pct=eff_max_fund_apr,
@@ -563,6 +602,17 @@ def main(
                 for c, w in sa_component_weights.items()
                 if c in meta and (allow_only_isolated or not meta[c].only_isolated)
             }
+        if is_composite_sa_xs:
+            xs_component_weights = {
+                c: w
+                for c, w in xs_component_weights.items()
+                if c in meta and (allow_only_isolated or not meta[c].only_isolated)
+            }
+            sa_component_weights = {
+                c: w
+                for c, w in sa_component_weights.items()
+                if c in meta and (allow_only_isolated or not meta[c].only_isolated)
+            }
         if account_addr:
             account = ex.fetch_testnet_account(client, account_addr)
         else:
@@ -606,6 +656,9 @@ def main(
             if is_composite_sp_sa:
                 sp_component_weights = {c: w for c, w in sp_component_weights.items() if c not in foreign_coin_set}
                 sa_component_weights = {c: w for c, w in sa_component_weights.items() if c not in foreign_coin_set}
+            if is_composite_sa_xs:
+                xs_component_weights = {c: w for c, w in xs_component_weights.items() if c not in foreign_coin_set}
+                sa_component_weights = {c: w for c, w in sa_component_weights.items() if c not in foreign_coin_set}
         sa_eligible_coins = {
             c
             for c in sa_pair_coins
@@ -617,6 +670,7 @@ def main(
             set(valid_targets.keys())
             | set(sp_component_weights.keys())
             | set(sa_component_weights.keys())
+            | set(xs_component_weights.keys())
             | sa_eligible_coins
             | set(account.positions_sz.keys())
         )
@@ -649,6 +703,7 @@ def main(
             set(valid_targets.keys())
             | set(sp_component_weights.keys())
             | set(sa_component_weights.keys())
+            | set(xs_component_weights.keys())
             | sa_eligible_coins
         )
         if targets is None and whitelist_coins:
@@ -790,6 +845,11 @@ def main(
             sa_component_weights = {c: round(w, 6) for c, w in sa_net_w.items() if abs(w) >= 1e-4}
             if is_composite_sp_sa:
                 comb_raw = dict(sp_component_weights)
+                for c, w in sa_component_weights.items():
+                    comb_raw[c] = comb_raw.get(c, 0.0) + w
+                valid_targets = {c: round(w, 6) for c, w in comb_raw.items() if abs(w) >= 1e-4}
+            elif is_composite_sa_xs:
+                comb_raw = dict(xs_component_weights)
                 for c, w in sa_component_weights.items():
                     comb_raw[c] = comb_raw.get(c, 0.0) + w
                 valid_targets = {c: round(w, 6) for c, w in comb_raw.items() if abs(w) >= 1e-4}

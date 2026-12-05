@@ -122,7 +122,14 @@ def test_compute_as_quotes_funding_target_inventory_shift_and_asymmetric_tkan() 
     dec_pos = mm.compute_as_quotes(book, spec, inventory_sz=0.0, sigma_tau_bps=5.0, params=base_p, funding_rate_1h_bps=0.50)
     dec_neg = mm.compute_as_quotes(book, spec, inventory_sz=0.0, sigma_tau_bps=5.0, params=base_p, funding_rate_1h_bps=-0.50)
     assert dec_pos.reservation_px < dec_zero.reservation_px
-    assert dec_neg.reservation_px > dec_zero.reservation_px
+    # Wave-4 PR 4 restricts HIP-3 US equity funding-skew strictly to SHORT+ (negative funding on US equities stays neutral)
+    assert dec_neg.reservation_px == pytest.approx(dec_zero.reservation_px)
+    # Non-equity HIP-3 commodity (xyz:SILVER) preserves symmetric negative-funding long skew
+    book_ag = _make_book("xyz:SILVER", mid=100.0, half_spread_bps=5.0)
+    spec_ag = AssetSpec(coin="xyz:SILVER", sz_decimals=4, max_leverage=25, growth_mode=True)
+    dec_ag_zero = mm.compute_as_quotes(book_ag, spec_ag, inventory_sz=0.0, sigma_tau_bps=5.0, params=base_p, funding_rate_1h_bps=0.0)
+    dec_ag_neg = mm.compute_as_quotes(book_ag, spec_ag, inventory_sz=0.0, sigma_tau_bps=5.0, params=base_p, funding_rate_1h_bps=-0.50)
+    assert dec_ag_neg.reservation_px > dec_ag_zero.reservation_px
 
     # 2. Asymmetric T-KAN widening + opt-in HIP-3 growth lead-lag widening
     asym_p = mm.ASParams(

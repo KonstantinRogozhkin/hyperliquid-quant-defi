@@ -42,10 +42,10 @@ class TemporalKANSplineForecaster:
     def __init__(
         self,
         *,
-        n_knots: int = 7,
-        lags: tuple[int, ...] = (0, 1, 4),
-        ridge_alpha: float = 5.0,
-        max_pred_bps: float = 10.0,
+        n_knots: int = 5,
+        lags: tuple[int, ...] = (0, 2),
+        ridge_alpha: float = 35.0,
+        max_pred_bps: float = 5.0,
         lag_grid_sec: float = 0.0,
     ) -> None:
         if n_knots < 3:
@@ -278,8 +278,8 @@ class RollingAlphaDecayMonitor:
         *,
         window_size: int = 100,
         min_samples: int = 20,
-        full_ic_threshold: float = 0.08,
-        zero_ic_threshold: float = 0.03,
+        full_ic_threshold: float = 0.15,
+        zero_ic_threshold: float = 0.05,
         cold_start_scale: float = 0.0,
     ) -> None:
         self.window_size = max(10, int(window_size))
@@ -437,12 +437,17 @@ class RollingAlphaDecayMonitor:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> RollingAlphaDecayMonitor:
+        # Force-upgrade legacy weak IC gates (0.03/0.08 or non-zero cold_start_scale) to Wave-4 hardened floors.
+        raw_zero = float(payload.get("zero_ic_threshold", 0.05))
+        raw_full = float(payload.get("full_ic_threshold", 0.15))
+        eff_zero = max(0.05, raw_zero) if math.isfinite(raw_zero) else 0.05
+        eff_full = max(0.15, raw_full, eff_zero + 0.05) if math.isfinite(raw_full) else max(0.15, eff_zero + 0.05)
         mon = cls(
             window_size=int(payload.get("window_size", 100)),
             min_samples=int(payload.get("min_samples", 20)),
-            full_ic_threshold=float(payload.get("full_ic_threshold", 0.08)),
-            zero_ic_threshold=float(payload.get("zero_ic_threshold", 0.03)),
-            cold_start_scale=float(payload.get("cold_start_scale", 0.0)),
+            full_ic_threshold=eff_full,
+            zero_ic_threshold=eff_zero,
+            cold_start_scale=0.0,
         )
         for item in payload.get("pairs") or []:
             if isinstance(item, (list, tuple)) and len(item) == 2:
@@ -494,6 +499,7 @@ class OnlineTKANEngine:
         horizon_ms: int = 5_000,
         max_pending: int = 4_096,
         max_horizon_ms: int | None = None,
+        decimate_monitor_updates: bool = True,
     ) -> None:
         self.forecaster = forecaster or TemporalKANSplineForecaster()
         self.monitor = monitor or RollingAlphaDecayMonitor()
@@ -503,6 +509,8 @@ class OnlineTKANEngine:
             if max_horizon_ms is not None
             else max(self.horizon_ms * 4, 20_000)
         )
+        self.decimate_monitor_updates = bool(decimate_monitor_updates)
+        self._last_mon_update_ms: int = 0
         self._max_lag = max(self.forecaster.lags) if self.forecaster.lags else 0
         self._max_lag_p1 = self._max_lag + 1
         self._lag_buf: deque[list[float]] = deque(maxlen=self._max_lag_p1)
@@ -565,14 +573,18 @@ class OnlineTKANEngine:
         cur_mid_valid = (cur_mid - cur_mid == 0.0) and cur_mid > 0.0
         mon = self.monitor
         if cur_mid_valid and pending:
+            decimate = self.decimate_monitor_updates
             while pending and (t_ms - pending[0][0]) >= horizon_ms:
                 p_ts, p_mid, p_pred = pending.popleft()
                 if (t_ms - p_ts) > max_horizon_ms:
+                    continue
+                if decimate and self._last_mon_update_ms > 0 and (t_ms - self._last_mon_update_ms) < horizon_ms:
                     continue
                 if p_mid > 0.0 and (p_mid - p_mid == 0.0) and (p_pred - p_pred == 0.0):
                     realized_bps = (cur_mid - p_mid) / p_mid * 1e4
                     if realized_bps - realized_bps == 0.0:
                         self._last_decay_snap = mon.update(p_pred, realized_bps)
+                        self._last_mon_update_ms = t_ms
                         matured = True
         if not matured:
             cached_snap = mon._cached_snap
@@ -696,6 +708,7 @@ class OnlineTKANEngine:
             "horizon_ms": self.horizon_ms,
             "last_tick_ms": self._last_tick_ms,
             "last_lag_bucket": self._last_lag_bucket,
+            "last_mon_update_ms": self._last_mon_update_ms,
             "lag_buf": [list(row) for row in self._lag_buf],
             "pending": [[int(t), float(m), float(p)] for t, m, p in self._pending],
             "monitor": self.monitor.to_dict(),
@@ -703,6 +716,7 @@ class OnlineTKANEngine:
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         self._last_tick_ms = int(state.get("last_tick_ms") or 0)
+        self._last_mon_update_ms = int(state.get("last_mon_update_ms") or 0)
         raw_lb = state.get("last_lag_bucket")
         if raw_lb is not None:
             self._last_lag_bucket = int(raw_lb)
