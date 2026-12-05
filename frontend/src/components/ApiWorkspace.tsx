@@ -83,6 +83,14 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/positions/spread-history",
+    auth: "public",
+    params: "strategy_id=hip3_paper|cex_dex_paper|cross_dex_paper|stat_arb_paper|spot_perp_paper|autopilot, symbol=NATGAS|xyz:NVDA/xyz:AVGO|BTC (CTA)",
+    summaryEn: "Hourly price history of both legs of an open paper position plus the spread between them (bps), entry marks and data sources.",
+    summaryRu: "Почасовая история цен обеих ног открытой paper-позиции и спреда между ними (б.п.), цены входа и источники данных.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/diagnostics/doctor",
     auth: "public",
     params: "window=24h|7d|itd|since_deploy, epoch_id=...",
