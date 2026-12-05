@@ -538,6 +538,8 @@ def extract_sleeve_exposures_per_usd(
         ("xsec_alpha_paper", "hl_xsec_alpha_paper"),
         ("xs_funding_shock_paper", "hl_xs_funding_shock_paper"),
         ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
+        ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
+        ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
     ):
         xs_st = _read_json(data_root / xs_folder / "state.json")
         if isinstance(xs_st, dict) and _f(xs_st.get("equity_usd")) > 0.0:
@@ -658,6 +660,7 @@ def build_autopilot_netting_snapshot(
     rebalance_flow_netting: dict[str, Any] | None = None,
     tier0_apr_pct: float = 5.5,
     avg_perp_leverage: float = 2.5,
+    overlay_alloc_usd: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
     snap_path = data_root / "hl_autopilot" / "netting_snapshot.json"
@@ -674,20 +677,21 @@ def build_autopilot_netting_snapshot(
             prev_sleeve_targets[str(ps_name)] = cleaned_ps
 
     alloc = autopilot_state.get("sleeve_allocations_usd") or {}
+    overlay_map = overlay_alloc_usd if isinstance(overlay_alloc_usd, dict) else {}
     cta_state = autopilot_state.get("cta_state") if isinstance(autopilot_state.get("cta_state"), dict) else {}
     net_per_usd, intra_per_usd = extract_sleeve_exposures_per_usd(data_root, cta_state=cta_state)
 
     sleeve_targets: dict[str, dict[str, float]] = {}
     intra_offset_by_coin: dict[str, float] = {}
     for sname, per_usd in net_per_usd.items():
-        s_alloc = max(0.0, _f(alloc.get(sname)))
+        s_alloc = max(0.0, _f(alloc.get(sname))) + max(0.0, _f(overlay_map.get(sname)))
         if s_alloc <= 0.0:
             continue
         scaled = {c: round(v * s_alloc, 2) for c, v in per_usd.items() if abs(v * s_alloc) > 1e-2}
         if scaled:
             sleeve_targets[sname] = scaled
     for sname, i_map in intra_per_usd.items():
-        s_alloc = max(0.0, _f(alloc.get(sname)))
+        s_alloc = max(0.0, _f(alloc.get(sname))) + max(0.0, _f(overlay_map.get(sname)))
         if s_alloc <= 0.0:
             continue
         for c, i_ratio in i_map.items():

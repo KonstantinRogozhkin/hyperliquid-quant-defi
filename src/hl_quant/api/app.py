@@ -114,6 +114,8 @@ ARTIFACT_FILES: dict[str, str] = {
     "xsec_alpha_paper": "hl_xsec_alpha_paper/state.json",
     "xs_funding_shock_paper": "hl_xs_funding_shock_paper/state.json",
     "xs_session_vol_paper": "hl_xs_session_vol_paper/state.json",
+    "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper/state.json",
+    "xs_funding_vr_paper": "hl_xs_funding_vr_paper/state.json",
 }
 
 
@@ -260,6 +262,8 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_xsec_alpha_paper/trade_timelines.json",
     "hl_xs_funding_shock_paper/trade_timelines.json",
     "hl_xs_session_vol_paper/trade_timelines.json",
+    "hl_xs_clv_pressure_paper/trade_timelines.json",
+    "hl_xs_funding_vr_paper/trade_timelines.json",
     "hl_boros_paper/ticks.parquet",
     "hl_boros_paper/trades.parquet",
     "hl_micro_alpha_paper/ticks.parquet",
@@ -270,6 +274,10 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_xs_funding_shock_paper/trades.parquet",
     "hl_xs_session_vol_paper/ticks.parquet",
     "hl_xs_session_vol_paper/trades.parquet",
+    "hl_xs_clv_pressure_paper/ticks.parquet",
+    "hl_xs_clv_pressure_paper/trades.parquet",
+    "hl_xs_funding_vr_paper/ticks.parquet",
+    "hl_xs_funding_vr_paper/trades.parquet",
     "hl_mm_calibration/tkan_models.json",
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",
@@ -481,12 +489,14 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "xsec_alpha_paper": 180,
     "xs_funding_shock_paper": 180,
     "xs_session_vol_paper": 180,
+    "xs_clv_pressure_paper": 180,
+    "xs_funding_vr_paper": 180,
 }
 
 
 def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None) -> dict[str, dict[str, Any]]:
     """Return existence, UTC mtime, age in minutes, and SLA staleness for each expected artifact."""
-    now = now_utc or datetime.now(tz=timezone.utc)
+    now = now_utc or datetime.fromtimestamp(time.time(), tz=timezone.utc)
     disabled_jobs: set[str] = set()
     ws_rel = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
     ws_doc = _read_json(data_root / ws_rel)
@@ -670,8 +680,41 @@ def create_app(
         bucket = int(time.monotonic() // max(1, int(ttl_seconds)))
         return (dir_exists, bucket, extra_id, expose_flag, tuple(stats))
 
-    def _weak_etag(route_key: str, fp: tuple[Any, ...]) -> str:
-        raw = f"{resolved_sha}:{route_key}:{fp!r}".encode("utf-8")
+    def _freshness_validator(
+        fp: tuple[Any, ...],
+        *,
+        max_age_bucket_s: int = 120,
+    ) -> tuple[Any, ...]:
+        """Wall-clock freshness signature for time-dependent routes (/overview, /diagnostics/doctor).
+
+        Combines immediate per-artifact SLA transition flags (derived from mtimes already in ``fp[4]``
+        against ``ARTIFACT_SLA_MINUTES``) with a bounded wall-clock revalidation bucket so expired SLAs
+        invalidate conditional requests immediately and ``age_minutes`` never freezes when the worker stops.
+        """
+        now_s = time.time()
+        mtime_by_rel: dict[str, int] = {}
+        if len(fp) >= 5 and isinstance(fp[4], tuple):
+            for entry in fp[4]:
+                if isinstance(entry, tuple) and len(entry) >= 2:
+                    mtime_by_rel[str(entry[0])] = int(entry[1])
+        stale_flags = tuple(
+            (
+                key,
+                (mtime_ns < 0)
+                or (((now_s - (mtime_ns / 1e9)) / 60.0) > float(ARTIFACT_SLA_MINUTES.get(key, 300))),
+            )
+            for key, rel in ARTIFACT_FILES.items()
+            for mtime_ns in (mtime_by_rel.get(rel, -1),)
+        )
+        return (int(now_s // max(1, int(max_age_bucket_s))), stale_flags)
+
+    def _weak_etag(route_key: str, fp: tuple[Any, ...], *, extra: Any = None) -> str:
+        # Exclude monotonic TTL bucket (fp[1]) so ETag stays genuinely stable across 30s/60s
+        # boundaries whenever backing artifact mtimes/sizes have not changed.
+        # Time-dependent routes pass ``extra=_freshness_validator(fp)`` to reflect SLA expiry and
+        # bounded wall-clock freshness revalidation.
+        content_fp = (fp[0], fp[2], fp[3], fp[4]) if len(fp) >= 5 else fp
+        raw = f"{resolved_sha}:{route_key}:{content_fp!r}:{extra!r}".encode("utf-8")
         return f'W/"{hashlib.sha256(raw).hexdigest()[:16]}"'
 
     def _maybe_not_modified(request: Request, response: Response, etag: str) -> Response | None:
@@ -703,6 +746,8 @@ def create_app(
         payload["xsec_alpha_paper"] = _read_json(resolved_data_root / "hl_xsec_alpha_paper" / "state.json")
         payload["xs_funding_shock_paper"] = _read_json(resolved_data_root / "hl_xs_funding_shock_paper" / "state.json")
         payload["xs_session_vol_paper"] = _read_json(resolved_data_root / "hl_xs_session_vol_paper" / "state.json")
+        payload["xs_clv_pressure_paper"] = _read_json(resolved_data_root / "hl_xs_clv_pressure_paper" / "state.json")
+        payload["xs_funding_vr_paper"] = _read_json(resolved_data_root / "hl_xs_funding_vr_paper" / "state.json")
         if payload.get("yield_stack") is None:
             payload["yield_stack"] = _read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if payload.get("hlp_hedge") is None:
@@ -766,7 +811,8 @@ def create_app(
         return payload
 
     def _build_overview_payload(*, sanitized: bool = False) -> dict[str, Any]:
-        fp = _artifact_fingerprint(id(collect_dashboard_payload))
+        base_fp = _artifact_fingerprint(id(collect_dashboard_payload))
+        fp = (base_fp, _freshness_validator(base_fp, max_age_bucket_s=120))
         cached_raw: dict[str, Any] | None = None
         with cache_lock:
             if overview_cache["fp"] == fp and overview_cache["raw"] is not None:
@@ -790,11 +836,10 @@ def create_app(
         return clean if sanitized and clean is not None else built
 
     def _build_analytics_cached(*, sanitized: bool = False) -> dict[str, Any]:
-        has_deploy_epoch = (resolved_data_root / "deploy_epoch.json").is_file()
         fp = _artifact_fingerprint(
             id(build_desk_analytics_payload),
             ttl_seconds=60,
-            include_worker_status=not has_deploy_epoch,
+            include_worker_status=False,
         )
         cached_raw: dict[str, Any] | None = None
         with cache_lock:
@@ -895,9 +940,11 @@ def create_app(
     def overview(request: Request, response: Response, include: str | None = None) -> Any:
         _no_store(response)
         inc_raw = str(include or "").strip().lower()
+        ov_fp = _artifact_fingerprint(id(collect_dashboard_payload), ttl_seconds=30)
         ov_etag = _weak_etag(
             f"overview:{inc_raw or 'all'}",
-            _artifact_fingerprint(id(collect_dashboard_payload), ttl_seconds=30),
+            ov_fp,
+            extra=_freshness_validator(ov_fp, max_age_bucket_s=120),
         )
         not_mod = _maybe_not_modified(request, response, ov_etag)
         if not_mod is not None:
@@ -912,6 +959,7 @@ def create_app(
                 overview=full,
                 analytics=_build_analytics_cached(sanitized=False),
             ),
+            include_freshness=True,
         )
         health_flags = {
             "overall_status": (doc_flags or {}).get("overall_status", "OK"),
@@ -946,6 +994,8 @@ def create_app(
                 "xsec_alpha_paper",
                 "xs_funding_shock_paper",
                 "xs_session_vol_paper",
+                "xs_clv_pressure_paper",
+                "xs_funding_vr_paper",
                 "paper",
             ):
                 if k in full:
@@ -966,8 +1016,13 @@ def create_app(
                 filtered[extra_k] = full[extra_k]
         return filtered
 
-    def _cached_subroute(route_key: str, builder: Any) -> Any:
-        fp = _artifact_fingerprint(hash(route_key))
+    def _cached_subroute(route_key: str, builder: Any, *, include_freshness: bool = False) -> Any:
+        base_fp = _artifact_fingerprint(hash(route_key))
+        fp: tuple[Any, ...] = (
+            (base_fp, _freshness_validator(base_fp, max_age_bucket_s=120))
+            if include_freshness
+            else base_fp
+        )
         with cache_lock:
             hit = subroute_cache.get(route_key)
             if hit is not None and hit[0] == fp:
@@ -1061,7 +1116,7 @@ def create_app(
             _artifact_fingerprint(
                 id(build_desk_analytics_payload),
                 ttl_seconds=60 if use_base_an else 30,
-                include_worker_status=(not use_base_an) or (not has_deploy_epoch),
+                include_worker_status=(not use_base_an) and (not has_deploy_epoch),
             ),
         )
         not_mod = _maybe_not_modified(request, response, an_etag)
@@ -1331,7 +1386,11 @@ def create_app(
         e_clean = (epoch_id or "").strip()[:64] or None
         attr_etag = _weak_etag(
             f"autopilot_attribution:{w_clean}:{e_clean or ''}",
-            _artifact_fingerprint(id(build_autopilot_attribution_payload), ttl_seconds=30),
+            _artifact_fingerprint(
+                id(build_autopilot_attribution_payload),
+                ttl_seconds=60,
+                include_worker_status=False,
+            ),
         )
         not_mod = _maybe_not_modified(request, response, attr_etag)
         if not_mod is not None:
@@ -1362,9 +1421,11 @@ def create_app(
         _no_store(response)
         w_clean = str(window or "24h").strip()[:24]
         e_clean = (epoch_id or "").strip()[:64] or None
+        doc_fp = _artifact_fingerprint(id(build_doctor_diagnostics_payload), ttl_seconds=30)
         doc_etag = _weak_etag(
             f"doctor:{w_clean}:{e_clean or ''}",
-            _artifact_fingerprint(id(build_doctor_diagnostics_payload), ttl_seconds=30),
+            doc_fp,
+            extra=_freshness_validator(doc_fp, max_age_bucket_s=120),
         )
         not_mod = _maybe_not_modified(request, response, doc_etag)
         if not_mod is not None:
@@ -1383,7 +1444,11 @@ def create_app(
                 analytics=an,
             )
 
-        return _cached_subroute(f"doctor:{w_clean}:{e_clean or ''}", _build)
+        return _cached_subroute(
+            f"doctor:{w_clean}:{e_clean or ''}",
+            _build,
+            include_freshness=True,
+        )
 
     @app.get("/api/v1/live/reconciliation-bridge", response_model=ReconciliationBridgeResponse)
     def live_reconciliation_bridge(

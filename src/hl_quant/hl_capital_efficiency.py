@@ -33,6 +33,8 @@ HYPERCORE_MARGIN_SLEEVES = frozenset(
         "xsec_alpha_paper",
         "xs_funding_shock_paper",
         "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
         "micro_alpha_paper",
         "crisis_cta",
     }

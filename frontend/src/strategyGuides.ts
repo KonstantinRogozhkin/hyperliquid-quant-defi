@@ -438,8 +438,94 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Трендовые расхождения между монетами и недели институциональной ротации, когда реальный капитал перетекает в отдельных лидеров.",
     },
     risksAndGuards: {
-      en: "Main risk is sudden momentum-crash reversals during acute panic spikes. Protected by slow hourly EMA smoothing (0.04), strict LIQ30 liquidity & OI caps, BTC-beta neutralization, and drawdown governors (8% half / 12% halt).",
-      ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,04), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
+      en: "Main risk is sudden momentum-crash reversals during acute panic spikes. Protected by slow hourly EMA smoothing (0.04), Deribit BTC DVOL spike throttling (0.40x when DVOL >= 65 or +12%/24h), strict LIQ30 liquidity & OI caps, BTC-beta neutralization, and drawdown governors (8% half / 12% halt).",
+      ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,04), авто-тормоз при скачке волатильности BTC DVOL на Deribit (0,40× при DVOL >= 65 или +12%/24ч), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
+    },
+  },
+  {
+    id: "xs_clv_pressure_paper",
+    hasDetailModal: true,
+    group: "alpha",
+    title: {
+      en: "Cross-Sectional CLV-14 Bar-Pressure",
+      ru: "Кросс-секционное давление свечей (CLV-14)",
+    },
+    tagline: {
+      en: "Measures where hourly candles persistently close inside their high-low range over 14 days — buying coins showing steady intrabar accumulation and shorting coins fading into their lows.",
+      ru: "Измеряет, где часовые свечи систематически закрываются внутри своего диапазона за 14 дней — покупает монеты со стабильным выкупом просадок и шортит монеты с постоянным давлением продавцов.",
+    },
+    neutrality: {
+      en: "Dollar- and BTC-beta neutral basket across top-30 liquid Hyperliquid coins (LIQ30), with post-deadband neutrality projection (|net_delta| <= 2.5%).",
+      ru: "Долларово- и BTC-нейтральная корзина по топ-30 ликвидным монетам Hyperliquid (LIQ30) с проверкой нейтральности после deadband (|net_delta| <= 2,5%).",
+    },
+    howItWorks: {
+      en: "For each closed hourly bar, Close Location Value (CLV = (2*C - H - L) / (H - L)) tells us whether buyers controlled the close near the high (+1) or sellers pushed it to the low (-1). Averaged causally across 14 days (336 hours), this microstructure order-flow pressure factor runs almost orthogonally to 24h return reversal and funding shocks.",
+      ru: "Для каждой закрытой часовой свечи показатель CLV = (2*Close − High − Low) / (High − Low) показывает, кто выиграл час: покупатели у максимума (+1) или продавцы у минимума (−1). Усреднение за 14 дней (336 часов) выделяет устойчивый микроструктурный спрос, почти не коррелирующий с 24-часовым откатом и фандингом.",
+    },
+    howItEarns: {
+      en: [
+        "Captures slow institutional absorption and persistent intrabar buying pressure that standard close-to-close return factors miss.",
+        "Smooth EMA(0.06) weights keep turnover tiny while diversifying the cross-sectional alpha book.",
+      ],
+      ru: [
+        "Ловит медленное накопление позиций и постоянный выкуп внутри часа, который не виден в обычных доходностях по ценам закрытия.",
+        "Плавные веса EMA(0,06) удерживают оборот и комиссии минимальными, усиливая диверсификацию корзины.",
+      ],
+    },
+    example: {
+      en: "Two liquid coins both stay flat over a week, but Coin A repeatedly gets bought up off its hourly lows (CLV +0.35) while Coin B repeatedly gets sold down from its highs (CLV -0.35). We go long Coin A and short Coin B without taking BTC market direction.",
+      ru: "Две ликвидные монеты за неделю почти не изменились в цене, но Монету А каждый час выкупают с минимумов (CLV +0,35), а Монету Б постоянно сливают с максимумов (CLV −0,35). Мы открываем лонг А и шорт Б без риска на направление рынка.",
+    },
+    whenItShines: {
+      en: "Sideways accumulation phases, quiet rotational markets, and multi-week institutional positioning shifts.",
+      ru: "Боковые фазы накопления, спокойная ротация ликвидности и многонедельное перестроение позиций крупных игроков.",
+    },
+    risksAndGuards: {
+      en: "Main risk is sudden order-flow regime flips during sharp macro shocks. Protected by 14-day causal smoothing, LIQ30 liquidity & OI caps (<=1% OI), strict BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
+      ru: "Главный риск — резкая смена потока заявок при макрошоках. Защита: 14-дневное сглаживание, фильтр ликвидности LIQ30 (не более 1% OI на монету), обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
+    },
+  },
+  {
+    id: "xs_funding_vr_paper",
+    hasDetailModal: true,
+    group: "alpha",
+    title: {
+      en: "Cross-Sectional Funding-Vol + Variance-Ratio",
+      ru: "Кросс-секционный Carry-Vol + Variance-Ratio",
+    },
+    tagline: {
+      en: "Combines 30-day volatility-adjusted funding carry with 14-day Lo-MacKinlay mean-reversion persistence — structurally defensive and orthogonal to short-term reversal.",
+      ru: "Объединяет 30-дневный фандинг с поправкой на волатильность и 14-дневный тест устойчивости тренда/отката (Variance-Ratio) — устойчивый, низкокоррелированный фактор.",
+    },
+    neutrality: {
+      en: "Dollar- and BTC-beta neutral basket across top-30 liquid Hyperliquid coins (LIQ30), with post-deadband neutrality projection (|net_delta| <= 2.5%).",
+      ru: "Долларово- и BTC-нейтральная корзина по топ-30 ликвидным монетам Hyperliquid (LIQ30) с контролем нейтральности после deadband (|net_delta| <= 2,5%).",
+    },
+    howItWorks: {
+      en: "Blends 60% 30-day Normalized Funding Rate Carry (cumulative 30d funding divided by realized 30d volatility, identifying coins with structurally high funding per unit of risk) and 40% 14-day Lo-MacKinlay Variance Ratio across 4h/12h/24h horizons (separating mean-reverting noise from persistent trending coins). Slow EMA(0.04) rebalancing keeps fees near zero.",
+      ru: "Смешивает 60% 30-дневного фандинга, делённого на 30-дневную волатильность (ищет перегретый или недооценённый фандинг на единицу риска), и 40% 14-дневного Variance Ratio (горизонты 4ч/12ч/24ч), отделяющего шумный откат от устойчивого движения. Медленный EMA(0,04) удерживает издержки почти на нуле.",
+    },
+    howItEarns: {
+      en: [
+        "Earns persistent risk-adjusted funding dispersion across a 30-day cycle while avoiding noisy high-volatility funding traps.",
+        "Near-zero correlation to both 24h reversal and intraday session momentum, lowering total portfolio volatility.",
+      ],
+      ru: [
+        "Зарабатывает на устойчивой разнице фандинга за 30 дней с защитой от «ловушек» чрезмерно волатильных монет.",
+        "Почти нулевая корреляция с 24-часовым откатом и дневным импульсом — снижает общую волатильность портфеля.",
+      ],
+    },
+    example: {
+      en: "Coin X has paid persistently high funding for a month on calm volatility while Coin Y shows calm negative funding and clean mean-reversion structure. We short X and buy Y smoothly over weeks, harvesting carry and dispersion with minimal trading.",
+      ru: "Монета X целый месяц платит высокий фандинг при спокойной волатильности, а Монета Y имеет стабильно отрицательный фандинг. Алгоритм плавно держит шорт X и лонг Y неделями, собирая фандинг и расхождение почти без торговых комиссий.",
+    },
+    whenItShines: {
+      en: "All-weather perp regimes, especially slow drift weeks and high-dispersion funding cycles where ultra-low turnover shines.",
+      ru: "Всепогодный режим перпов, особенно недели спокойного дрейфа и устойчивых перекосов фандинга, где решает минимальный оборот.",
+    },
+    risksAndGuards: {
+      en: "Main risk is multi-week crowded squeezes on negative-funding laggards. Protected by 30d volatility normalization, slow EMA(0.04) rebalancing, LIQ30 liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
+      ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: нормировка на 30-дневную волатильность, медленный EMA(0,04), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
     },
   },
   {

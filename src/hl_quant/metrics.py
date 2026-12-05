@@ -1592,6 +1592,8 @@ def render_prometheus_metrics(
         ("xsec_alpha_paper", "Market Neutral"),
         ("xs_funding_shock_paper", "Market Neutral"),
         ("xs_session_vol_paper", "Market Neutral"),
+        ("xs_clv_pressure_paper", "Market Neutral"),
+        ("xs_funding_vr_paper", "Market Neutral"),
     ):
         extra_st = overview.get(extra_key)
         if isinstance(extra_st, dict):

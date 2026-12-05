@@ -947,6 +947,72 @@ describe("App", () => {
     expect(screen.getByText("● Calm Regime")).toBeInTheDocument();
   });
 
+  it("sends If-None-Match on subsequent polls and reuses cached overview/analytics on HTTP 304", async () => {
+    const seenIfNoneMatch: Record<string, string | null> = {};
+    let ovCalls = 0;
+    let anCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      const inm = hdrs["If-None-Match"] ?? hdrs["if-none-match"] ?? null;
+      if (url.includes("/api/v1/overview")) {
+        ovCalls += 1;
+        seenIfNoneMatch[`ov_${ovCalls}`] = inm;
+        if (ovCalls === 1) {
+          return new Response(JSON.stringify(makeOverview()), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ETag: 'W/"ov-tag-1"', "Cache-Control": "no-store" },
+          });
+        }
+        return new Response(null, {
+          status: 304,
+          headers: { ETag: 'W/"ov-tag-1"', "Cache-Control": "no-store" },
+        });
+      }
+      if (url.includes("/api/v1/analytics")) {
+        anCalls += 1;
+        seenIfNoneMatch[`an_${anCalls}`] = inm;
+        if (anCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              generated_at_utc: "2026-12-05 19:00 UTC",
+              leaderboard: [],
+              curves: {},
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json", ETag: 'W/"an-tag-1"', "Cache-Control": "no-store" },
+            },
+          );
+        }
+        return new Response(null, {
+          status: 304,
+          headers: { ETag: 'W/"an-tag-1"', "Cache-Control": "no-store" },
+        });
+      }
+      return new Response(JSON.stringify({ service: "hl-frontend", sha: BASE_SHA, built_at: "" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    expect(seenIfNoneMatch.ov_1).toBeNull();
+    expect(seenIfNoneMatch.an_1).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(ovCalls).toBeGreaterThanOrEqual(2);
+      expect(anCalls).toBeGreaterThanOrEqual(2);
+    });
+    expect(seenIfNoneMatch.ov_2).toBe('W/"ov-tag-1"');
+    expect(seenIfNoneMatch.an_2).toBe('W/"an-tag-1"');
+    expect(screen.queryByText(/returned HTTP 304/i)).not.toBeInTheDocument();
+    expect(screen.getByText("Hyperliquid Quant DeFi · Live Desk")).toBeInTheDocument();
+  });
+
   it("renders analyticsError banner on Analytics & Risk tab when /api/v1/analytics returns HTTP 500", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;

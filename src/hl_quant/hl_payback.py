@@ -1090,6 +1090,41 @@ def _build_boros_locks(ov: dict[str, Any], sp_pos_list: list[tuple[str, dict[str
     return locks[:6]
 
 
+def _ticks_max_drawdown_pct(df: pd.DataFrame | None) -> float | None:
+    """Compute true peak-to-trough max drawdown (%) across a ticks.parquet equity series."""
+    if df is None or df.empty:
+        return None
+    work = df
+    if "tick_ms" in work.columns:
+        try:
+            work = work.sort_values("tick_ms", kind="mergesort")
+        except Exception:
+            pass
+    series: pd.Series | None = None
+    for col in ("net_equity_usd", "equity_usd", "net_share_price", "gross_share_price"):
+        if col in work.columns:
+            cand = pd.to_numeric(work[col], errors="coerce").dropna()
+            cand = cand[cand > 0.0]
+            if len(cand) >= 2:
+                series = cand
+                break
+    if series is None or len(series) < 2:
+        return None
+    peak = -1.0
+    max_dd = 0.0
+    for val in series.tolist():
+        v = float(val)
+        if not math.isfinite(v) or v <= 0.0:
+            continue
+        if v > peak:
+            peak = v
+        elif peak > 0.0:
+            dd = (peak - v) / peak * 100.0
+            if dd > max_dd:
+                max_dd = dd
+    return round(max_dd, 4)
+
+
 def _build_go_live_gate(
     strategies: list[dict[str, Any]],
     closed_summary: list[dict[str, Any]],
@@ -1102,6 +1137,8 @@ def _build_go_live_gate(
     excluded_strategy_ids: set[str] | frozenset[str] | None = None,
     cohort_cutoff_ms: int = 0,
     testnet_risk: dict[str, Any] | None = None,
+    autopilot_max_dd_pct: float | None = None,
+    reconciliation_bridge: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate objective readiness gates before enabling Mainnet real-capital execution."""
     ap_churn = next((c for c in churn_detectors if c.get("strategy_id") == "autopilot"), None) or {}
@@ -1110,7 +1147,22 @@ def _build_go_live_gate(
     ap_start = _sf(ap.get("starting_capital_usd"), 250_000.0)
     ap_eq = _sf(ap.get("current_equity_usd"), ap_start)
     ap_net_pct = _sf(ap.get("net_delta_pct"), 0.0)
-    ap_dd_pct = abs(min(0.0, ap_net_pct))
+    # True peak-to-trough MaxDD (never just abs(min(0, cumulative_return)) which misses +20% -> -15% drawdowns)
+    ap_dd_candidates: list[float] = [abs(min(0.0, ap_net_pct))]
+    if autopilot_max_dd_pct is not None and math.isfinite(float(autopilot_max_dd_pct)):
+        ap_dd_candidates.append(max(0.0, float(autopilot_max_dd_pct)))
+    if ap.get("max_drawdown_pct") is not None:
+        ap_dd_candidates.append(max(0.0, _sf(ap.get("max_drawdown_pct"), 0.0)))
+    ap_ov_st = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else {}
+    hwm_sp = _sf(ap_ov_st.get("hwm_net_share_price"), 0.0)
+    cur_sp = _sf(ap_ov_st.get("net_share_price"), 0.0)
+    if hwm_sp > 0.0 and cur_sp > 0.0 and hwm_sp > cur_sp:
+        ap_dd_candidates.append((hwm_sp - cur_sp) / hwm_sp * 100.0)
+    hwm_g_sp = _sf(ap_ov_st.get("hwm_gross_share_price"), 0.0)
+    cur_g_sp = _sf(ap_ov_st.get("gross_share_price"), 0.0)
+    if hwm_g_sp > 0.0 and cur_g_sp > 0.0 and hwm_g_sp > cur_g_sp:
+        ap_dd_candidates.append((hwm_g_sp - cur_g_sp) / hwm_g_sp * 100.0)
+    ap_dd_pct = round(max(ap_dd_candidates), 2)
     ap_pace = _sf(ap.get("net_carry_per_day_usd"), 0.0)
 
     excl = set(excluded_strategy_ids) if excluded_strategy_ids is not None else set(SANDBOX_PAPER_STRATEGY_IDS)
@@ -1158,23 +1210,67 @@ def _build_go_live_gate(
         if isinstance(testnet_risk, dict)
         else (ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else {})
     )
-    tn_dd_pct = _sf(tn_risk.get("drawdown_from_peak_pct"), _sf(tn_risk.get("drawdown_pct"), 0.0)) if tn_risk else 0.0
-    tn_cap_loss_pct = _sf(tn_risk.get("capital_loss_pct"), 0.0) if tn_risk else 0.0
-    tn_unmanaged_orphans = int(_sf(tn_risk.get("unmanaged_orphan_positions"), 0.0)) if tn_risk else 0
+    tn_risk_present = bool(
+        isinstance(tn_risk, dict)
+        and any(
+            k in tn_risk and tn_risk.get(k) is not None
+            for k in (
+                "drawdown_from_peak_pct",
+                "drawdown_pct",
+                "capital_loss_pct",
+                "unmanaged_orphan_positions",
+                "equity_usd",
+            )
+        )
+    )
+    tn_dd_pct = _sf(tn_risk.get("drawdown_from_peak_pct"), _sf(tn_risk.get("drawdown_pct"), 0.0)) if tn_risk_present else 0.0
+    tn_cap_loss_pct = _sf(tn_risk.get("capital_loss_pct"), 0.0) if tn_risk_present else 0.0
+    tn_unmanaged_orphans = int(_sf(tn_risk.get("unmanaged_orphan_positions"), 0.0)) if tn_risk_present else 0
     tn_max_dd_gate = 5.0
     tn_worst_dd_pct = max(tn_dd_pct, tn_cap_loss_pct)
-    tn_dd_breached = bool(tn_risk) and tn_worst_dd_pct >= tn_max_dd_gate
-    tn_orphans_active = bool(tn_risk) and tn_unmanaged_orphans > 0
+    tn_dd_breached = tn_risk_present and tn_worst_dd_pct >= tn_max_dd_gate
+    tn_orphans_active = tn_risk_present and tn_unmanaged_orphans > 0
 
     ws = ov.get("worker_status") if isinstance(ov.get("worker_status"), dict) else {}
     jobs = [j for j in (ws.get("jobs") or []) if isinstance(j, dict)]
     failed_jobs = sum(1 for j in jobs if str(j.get("state") or "").lower() in ("failed", "error"))
 
+    # Fail-closed Circuit Breaker & Exchange Reconciliation + Paper<->Live Bridge tracking diff
+    cb_doc = ov.get("circuit_breaker") if isinstance(ov.get("circuit_breaker"), dict) else None
+    cb_present = cb_doc is not None and ("tripped" in cb_doc)
+    cb_tripped = bool(cb_doc.get("tripped")) if cb_present else False
+    cb_pass = cb_present and (not cb_tripped)
+
+    recon_doc = ov.get("reconciliation") if isinstance(ov.get("reconciliation"), dict) else None
+    recon_present = recon_doc is not None and isinstance(recon_doc.get("ok"), bool)
+    recon_ok = bool(recon_doc.get("ok")) if recon_present else False
+    bridge_doc = (
+        reconciliation_bridge
+        if isinstance(reconciliation_bridge, dict)
+        else (ov.get("reconciliation_bridge") if isinstance(ov.get("reconciliation_bridge"), dict) else None)
+    )
+    bridge_diff_bps: float | None = None
+    bridge_univ_bps: float | None = None
+    if isinstance(bridge_doc, dict):
+        raw_td = bridge_doc.get("total_tracking_diff_bps")
+        if raw_td is not None and math.isfinite(_sf(raw_td, float("nan"))):
+            bridge_diff_bps = round(_sf(raw_td, 0.0), 2)
+        raw_um = bridge_doc.get("universe_mismatch_bps")
+        if raw_um is not None and math.isfinite(_sf(raw_um, float("nan"))):
+            bridge_univ_bps = round(_sf(raw_um, 0.0), 2)
+    elif isinstance(attr.get("paper_comparison"), dict):
+        pc_td_pct = attr["paper_comparison"].get("tracking_diff_pct")
+        if pc_td_pct is not None and math.isfinite(_sf(pc_td_pct, float("nan"))):
+            bridge_diff_bps = round(_sf(pc_td_pct, 0.0) * 100.0, 2)
+    bridge_max_diff_bps = 250.0
+    bridge_breached = bridge_diff_bps is not None and abs(bridge_diff_bps) > bridge_max_diff_bps
+    recon_pass = recon_present and recon_ok and (not bridge_breached)
+
     c1_pass = ap_days >= 14.0
     c2_pass = tot_closed >= 5 and hit_rate_pct >= 60.0
     c3_pass = ap_eq >= ap_start and ap_dd_pct < 3.0
     c4_pass = f2c_val is not None and f2c_val <= 0.50 and ap_pace > 0.0
-    c5_pass = alo_fill >= 85.0 and total_fills >= 20 and not tn_dd_breached and not tn_orphans_active
+    c5_pass = alo_fill >= 85.0 and total_fills >= 20 and tn_risk_present and not tn_dd_breached and not tn_orphans_active
     c6_pass = len(jobs) >= 1 and failed_jobs == 0
 
     criteria = [
@@ -1225,10 +1321,24 @@ def _build_go_live_gate(
             "label_ru": "Плюс Автопилота и просадка",
             "target_en": f">= ${ap_start:,.0f} & DD < 3%",
             "target_ru": f">= ${ap_start:,.0f} и DD < 3%",
-            "actual_en": f"${ap_eq:,.2f} ({ap_net_pct:+.2f}%)",
-            "actual_ru": f"${ap_eq:,.2f} ({ap_net_pct:+.2f}%)",
+            "actual_en": f"${ap_eq:,.2f} ({ap_net_pct:+.2f}%, MaxDD {ap_dd_pct:.2f}%)",
+            "actual_ru": f"${ap_eq:,.2f} ({ap_net_pct:+.2f}%, MaxDD {ap_dd_pct:.2f}%)",
+            "max_drawdown_pct": round(ap_dd_pct, 2),
             "passed": c3_pass,
-            "progress_pct": 100.0 if c3_pass else round(max(0.0, min(95.0, (ap_eq / max(ap_start, 1.0)) * 95.0)), 1),
+            "progress_pct": (
+                100.0
+                if c3_pass
+                else round(
+                    max(
+                        0.0,
+                        min(
+                            75.0 if ap_dd_pct >= 3.0 else 95.0,
+                            (ap_eq / max(ap_start, 1.0)) * (75.0 if ap_dd_pct >= 3.0 else 95.0),
+                        ),
+                    ),
+                    1,
+                )
+            ),
         },
         {
             "id": "fee_to_carry",
@@ -1257,14 +1367,17 @@ def _build_go_live_gate(
             "target_ru": ">= 85% (>= 20 сделок), DD < 5%, 0 сирот",
             "actual_en": (
                 f"{alo_fill:.1f}% ({total_fills} fills)"
+                + (" · No risk telemetry" if not tn_risk_present else "")
                 + (f" · DD {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
                 + (f" · {tn_unmanaged_orphans} orphan(s)" if tn_orphans_active else "")
             ),
             "actual_ru": (
                 f"{alo_fill:.1f}% ({total_fills} филл.)"
+                + (" · Нет данных риска" if not tn_risk_present else "")
                 + (f" · DD {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
                 + (f" · {tn_unmanaged_orphans} сирот" if tn_orphans_active else "")
             ),
+            "testnet_risk_telemetry_present": tn_risk_present,
             "testnet_drawdown_pct": round(tn_dd_pct, 2),
             "testnet_capital_loss_pct": round(tn_cap_loss_pct, 2),
             "testnet_unmanaged_orphans": tn_unmanaged_orphans,
@@ -1272,7 +1385,7 @@ def _build_go_live_gate(
             "progress_pct": round(
                 (
                     min(75.0, max(0.0, alo_fill / 85.0 * 75.0))
-                    if (tn_dd_breached or tn_orphans_active)
+                    if ((not tn_risk_present) or tn_dd_breached or tn_orphans_active)
                     else min(100.0, max(0.0, alo_fill / 85.0 * 100.0))
                 )
                 if total_fills > 0
@@ -1330,21 +1443,47 @@ def _build_go_live_gate(
             "label_ru": "Глобальный стоп-кран снят",
             "target_en": "tripped == false",
             "target_ru": "tripped == false",
-            "actual_en": "Tripped" if bool((ov.get("circuit_breaker") or {}).get("tripped")) else "Clear",
-            "actual_ru": "Сработал" if bool((ov.get("circuit_breaker") or {}).get("tripped")) else "Чисто",
-            "passed": not bool((ov.get("circuit_breaker") or {}).get("tripped")),
-            "progress_pct": 0.0 if bool((ov.get("circuit_breaker") or {}).get("tripped")) else 100.0,
+            "actual_en": "Tripped" if cb_tripped else ("Clear" if cb_present else "No telemetry"),
+            "actual_ru": "Сработал" if cb_tripped else ("Чисто" if cb_present else "Нет данных"),
+            "passed": cb_pass,
+            "progress_pct": 100.0 if cb_pass else 0.0,
         },
         {
             "id": "reconciliation_clean",
             "label_en": "Exchange Reconciliation Clean",
             "label_ru": "Сверка с биржей без расхождений",
-            "target_en": "drift == 0",
-            "target_ru": "drift == 0",
-            "actual_en": "Drift Detected" if (isinstance(ov.get("reconciliation"), dict) and ov["reconciliation"].get("ok") is False) else "Clean",
-            "actual_ru": "Расхождение" if (isinstance(ov.get("reconciliation"), dict) and ov["reconciliation"].get("ok") is False) else "Чисто",
-            "passed": not (isinstance(ov.get("reconciliation"), dict) and ov["reconciliation"].get("ok") is False),
-            "progress_pct": 0.0 if (isinstance(ov.get("reconciliation"), dict) and ov["reconciliation"].get("ok") is False) else 100.0,
+            "target_en": "ok == true & |bridge diff| <= 250 bps",
+            "target_ru": "ok == true и |мост| <= 250 б.п.",
+            "actual_en": (
+                "No telemetry"
+                if not recon_present
+                else (
+                    "Drift Detected"
+                    if not recon_ok
+                    else (
+                        f"Bridge diff {bridge_diff_bps:+.0f} bps"
+                        if (bridge_breached and bridge_diff_bps is not None)
+                        else "Clean"
+                    )
+                )
+            ),
+            "actual_ru": (
+                "Нет данных"
+                if not recon_present
+                else (
+                    "Расхождение"
+                    if not recon_ok
+                    else (
+                        f"Мост {bridge_diff_bps:+.0f} б.п."
+                        if (bridge_breached and bridge_diff_bps is not None)
+                        else "Чисто"
+                    )
+                )
+            ),
+            "bridge_tracking_diff_bps": bridge_diff_bps,
+            "bridge_universe_mismatch_bps": bridge_univ_bps,
+            "passed": recon_pass,
+            "progress_pct": 100.0 if recon_pass else 0.0,
         },
     ]
 
@@ -2183,6 +2322,8 @@ def build_payback_payload(
         ("xsec_alpha_paper", "hl_xsec_alpha_paper", 50_000.0, 0.00025),
         ("xs_funding_shock_paper", "hl_xs_funding_shock_paper", 50_000.0, 0.00025),
         ("xs_session_vol_paper", "hl_xs_session_vol_paper", 50_000.0, 0.00025),
+        ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper", 50_000.0, 0.00025),
+        ("xs_funding_vr_paper", "hl_xs_funding_vr_paper", 50_000.0, 0.00025),
         ("micro_alpha_paper", "hl_micro_alpha_paper", 25_000.0, 0.00035),
         ("boros_paper", "hl_boros_paper", 50_000.0, 0.0005),
     )
@@ -2467,6 +2608,38 @@ def build_payback_payload(
                 if recycle_inc_apr > 0.0:
                     ap_gross_daily += ap_eq * (recycle_inc_apr / 100.0) / 365.0
             ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_margin_netting_recycle_usd"), 0.0))
+        # Gated Portable Alpha Overlay: add strictly pure excess alpha minus Tier-0 opportunity cost
+        # of incremental HyperCore margin (zero double-counting with Tier-0 sweep or collateral yield).
+        ap_pa_pb = (
+            ap_rt_pb_top.get("portable_alpha")
+            if isinstance(ap_rt_pb_top.get("portable_alpha"), dict)
+            else {}
+        )
+        if ap_pa_pb.get("enabled") and isinstance(ap_pa_pb.get("overlay_usd"), dict):
+            ov_margin_map = (
+                ap_pa_pb.get("per_sleeve_overlay_margin_usd")
+                if isinstance(ap_pa_pb.get("per_sleeve_overlay_margin_usd"), dict)
+                else {}
+            )
+            for ov_s, raw_ov_u in ap_pa_pb["overlay_usd"].items():
+                ov_u = max(0.0, _sf(raw_ov_u, 0.0))
+                if ov_u <= 0.01 or ov_s not in sleeve_by_name:
+                    continue
+                b_eq, _b_days, b_daily, _b_carry, _b_costs, _b_open_c, b_exit, b_act, b_res, _b_cnt = sleeve_by_name[ov_s]
+                ov_ratio = ov_u / max(b_eq, 1.0)
+                b_idle_daily = max(0.0, b_res) * (eff_tier0_apr_ap / 100.0) / 365.0
+                ov_excess_daily = (b_daily - b_idle_daily) * ov_ratio
+                ov_m_u = (
+                    max(0.0, _sf(ov_margin_map.get(ov_s), 0.0))
+                    if ov_s in ov_margin_map
+                    else ov_u * min(1.0, max(0.0, 1.0 - max(0.0, b_res) / max(b_eq, 1.0)))
+                )
+                ov_opp_daily = ov_m_u * (eff_tier0_apr_ap / 100.0) / 365.0
+                ap_gross_daily += ov_excess_daily - ov_opp_daily
+                ap_exit_cost += b_exit * ov_ratio
+                ap_active_ntl += b_act * ov_ratio
+                ap_reserve_ntl = max(0.0, ap_reserve_ntl - ov_m_u)
+            ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_portable_alpha_net_pnl_usd"), 0.0))
     else:
         ap_gross_daily = (
             sp_gross_daily * (85_000.0 / max(sp_eq, 1.0))
@@ -3241,6 +3414,17 @@ def build_payback_payload(
                 zero_target_sleeves.add(sl_name)
 
     excluded_for_hit_rate = (SANDBOX_PAPER_STRATEGY_IDS - allocated_sleeves) | (zero_target_sleeves - allocated_sleeves)
+    ap_ticks_mdd = _ticks_max_drawdown_pct(ap_ticks_df)
+    recon_bridge_for_gate: dict[str, Any] | None = (
+        ov.get("reconciliation_bridge") if isinstance(ov.get("reconciliation_bridge"), dict) else None
+    )
+    if recon_bridge_for_gate is None and (data_root / "hl_testnet_attribution" / "attribution.json").is_file():
+        try:
+            from hl_quant.hl_diagnostics_doctor import build_live_reconciliation_bridge_payload
+
+            recon_bridge_for_gate = build_live_reconciliation_bridge_payload(data_root, window="7d")
+        except Exception:
+            recon_bridge_for_gate = None
     go_live_gate = _build_go_live_gate(
         strategies,
         closed_summary,
@@ -3249,6 +3433,8 @@ def build_payback_payload(
         rolling_paper_deals=paper_closed_rows,
         excluded_strategy_ids=excluded_for_hit_rate,
         testnet_risk=tn_risk,
+        autopilot_max_dd_pct=ap_ticks_mdd,
+        reconciliation_bridge=recon_bridge_for_gate,
     )
 
     effective_exp_ids = set(EXPERIMENTAL_STRATEGY_IDS)
