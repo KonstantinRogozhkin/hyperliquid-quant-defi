@@ -91,6 +91,14 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/scanner/pair-history",
+    auth: "public",
+    params: "kind=hip3|spot_perp, base=GOOGL|HYPE",
+    summaryEn: "7-day history behind a Market Radar row: hourly prices of both legs and their basis (bps), hourly realized funding per leg and net carry APR, and the HIP-3 scanner's own 30-min history.",
+    summaryRu: "История за 7 дней по строке сканера: почасовые цены обеих ног и базис (б.п.), почасовой фактический фандинг по ногам и чистый кэри APR, а также 30-минутная история самого сканера HIP-3.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/diagnostics/doctor",
     auth: "public",
     params: "window=24h|7d|itd|since_deploy, epoch_id=...",

@@ -1,9 +1,31 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { cascadeBiasLabel, fmtBps, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { OverviewPayload } from "../types";
+import { decodeReason, splitReasons } from "../scannerReasons";
 import { LiveAccountTab } from "./LiveAccountTab";
-import { KpiLabel, SectionTitle, Th } from "./Tooltip";
+import { LegChip } from "./PositionSpreadModal";
+import { ScannerPairModal } from "./ScannerPairModal";
+import { KpiLabel, SectionTitle, Th, Tip } from "./Tooltip";
+
+type ScanList = "persist" | "live" | "spot";
+type ScanRow = { key: string; base: string; short?: string; long?: string };
+
+/** Make a table row open the scanner modal by mouse or keyboard. */
+function rowProps(label: string, open: () => void) {
+  return {
+    className: "deal-row",
+    tabIndex: 0,
+    "aria-label": label,
+    onClick: open,
+    onKeyDown: (e: ReactKeyboardEvent<HTMLTableRowElement>) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open();
+      }
+    },
+  };
+}
 
 export type RadarView = "spreads" | "yield" | "signals";
 
@@ -14,7 +36,7 @@ export function MarketRadarWorkspace({
   data: OverviewPayload | null;
   proMode: boolean;
 }) {
-  const { lang, t, p } = useLang();
+  const { lang, t, p, g } = useLang();
   const [radarView, setRadarView] = useState<RadarView>("spreads");
 
   // Filters
@@ -23,6 +45,7 @@ export function MarketRadarWorkspace({
   const [activeOnly, setActiveOnly] = useState<boolean>(true);
   const [hip3Query, setHip3Query] = useState<string>("");
   const [hip3Tab, setHip3Tab] = useState<"persistence" | "live">("persistence");
+  const [scanSel, setScanSel] = useState<{ list: ScanList; key: string } | null>(null);
 
   const crossDexFiltered = useMemo(() => {
     const rows = data?.cross_dex_all ?? [];
@@ -51,6 +74,36 @@ export function MarketRadarWorkspace({
     const q = hip3Query.trim().toUpperCase();
     return q ? rows.filter((r) => r.base_symbol.toUpperCase().includes(q)) : rows;
   }, [data, hip3Query]);
+
+  const spotScanRows = useMemo(() => (data?.spot_perp_scan?.opportunities ?? []).slice(0, 10), [data]);
+  // Selection is tracked by a stable row key so overview refreshes never silently swap the open row. Live HIP-3
+  // rows are keyed by their exact pair (one base can appear with several builder combinations / directions).
+  const scanRows = useMemo((): ScanRow[] => {
+    if (!scanSel) return [];
+    const rows: ScanRow[] =
+      scanSel.list === "persist"
+        ? hip3PersistenceFiltered.map((r) => ({ key: r.base_symbol, base: r.base_symbol, short: r.short_symbol, long: r.long_symbol }))
+        : scanSel.list === "live"
+          ? hip3LiveOppsFiltered.map((o) => ({
+              key: `${o.base_symbol}|${o.short_symbol}|${o.long_symbol}`,
+              base: o.base_symbol,
+              short: o.short_symbol,
+              long: o.long_symbol,
+            }))
+          : spotScanRows.map((o) => ({ key: o.base_symbol, base: o.base_symbol }));
+    const seen = new Set<string>();
+    return rows.filter((r) => (seen.has(r.key) ? false : (seen.add(r.key), true)));
+  }, [scanSel, hip3PersistenceFiltered, hip3LiveOppsFiltered, spotScanRows]);
+  const scanIdx = scanSel ? scanRows.findIndex((r) => r.key === scanSel.key) : -1;
+  const scanRow = scanIdx >= 0 ? scanRows[scanIdx] : null;
+  useEffect(() => {
+    if (scanSel && data && scanIdx < 0) setScanSel(null);
+  }, [scanSel, scanIdx, data]);
+  const stepScan = (delta: number) => {
+    if (!scanSel || scanIdx < 0 || scanRows.length === 0) return;
+    setScanSel({ list: scanSel.list, key: scanRows[(scanIdx + delta + scanRows.length) % scanRows.length].key });
+  };
+  const openScan = (list: ScanList, key: string) => setScanSel({ list, key });
 
   const topHip3 = useMemo(() => {
     const list = (data?.frontier_history?.hip3_persistence ?? []).filter(
@@ -793,7 +846,7 @@ export function MarketRadarWorkspace({
             </div>
 
             <div className="card">
-              <div className="kpi-label">{t("Top Fixed Rate (Pendle Boros)", "Лучшая фикс. ставка (Boros)")}</div>
+              <KpiLabel k="kpiBorosTop" />
               <div className="kpi-value">
                 {topBoros ? `${topBoros.name || topBoros.symbol} ${fmtPct(topBoros.best_bid_apr_pct, 1)}` : "—"}
               </div>
@@ -820,8 +873,8 @@ export function MarketRadarWorkspace({
                 </div>
                 <div className="section-sub">
                   {t(
-                    "Same-chain equity & commodity funding spreads across Hyperliquid builders (zero bridge risk)",
-                    "Арбитраж фандинга на акции и сырьё внутри Hyperliquid без мостов",
+                    "Same-chain equity & commodity funding spreads across Hyperliquid builders (zero bridge risk) · click a row for 7-day prices, basis and realized funding",
+                    "Арбитраж фандинга на акции и сырьё внутри Hyperliquid без мостов · нажмите на строку — цены ног, базис и фактический фандинг за 7 дней",
                   )}
                 </div>
               </div>
@@ -878,34 +931,59 @@ export function MarketRadarWorkspace({
                       <Th k="colMedianApr" num />
                       <Th k="colMedianOracleDiv" num />
                       <Th k="colMode" />
+                      <th aria-hidden="true" />
                     </tr>
                   </thead>
                   <tbody>
                     {hip3PersistenceFiltered.map((r) => (
-                      <tr key={r.base_symbol}>
+                      <tr
+                        key={r.base_symbol}
+                        {...rowProps(t(`Open history for ${r.base_symbol}`, `Открыть историю ${r.base_symbol}`), () =>
+                          openScan("persist", r.base_symbol),
+                        )}
+                      >
                         <td>
                           <strong>{r.base_symbol}</strong>
                         </td>
                         <td>
-                          <span className={`badge ${r.active_in_latest_tick === false ? "badge-warn" : "badge-ok"}`}>
+                          <Tip
+                            focusable={false}
+                            className={`badge badge-tip ${r.active_in_latest_tick === false ? "badge-warn" : "badge-ok"}`}
+                            text={g(r.active_in_latest_tick === false ? "cellHip3Stale" : "cellHip3Active").tip}
+                          >
                             {r.active_in_latest_tick === false
                               ? t(
                                   `Stale (-${r.ticks_since_last_seen ?? 1}t)`,
                                   `Устар. (-${r.ticks_since_last_seen ?? 1}т)`,
                                 )
                               : t("Active", "Активна")}
+                          </Tip>
+                        </td>
+                        <td>
+                          <span className="deal-legs">
+                            <LegChip side="short" label={r.short_symbol} />
+                            <LegChip side="long" label={r.long_symbol} />
                           </span>
                         </td>
-                        <td className="mono">{`S ${r.short_symbol} / L ${r.long_symbol}`}</td>
                         {proMode && <td className="num">{r.ticks_seen}</td>}
                         {proMode && <td className="num">{r.raw_apr_streak}</td>}
                         <td className="num">
-                          <span className={`badge ${r.clean_streak >= 2 ? "badge-ok" : ""}`}>{r.clean_streak}</span>
+                          <Tip
+                            focusable={false}
+                            className={`badge badge-tip ${r.clean_streak >= 2 ? "badge-ok" : ""}`}
+                            text={g("cellCleanStreak").tip}
+                          >
+                            {r.clean_streak}
+                          </Tip>
                         </td>
                         <td className="num">
-                          <span className={`badge ${(r.direction_flips ?? 0) > 0 ? "badge-warn" : "badge-ok"}`}>
+                          <Tip
+                            focusable={false}
+                            className={`badge badge-tip ${(r.direction_flips ?? 0) > 0 ? "badge-warn" : "badge-ok"}`}
+                            text={g("cellFlips").tip}
+                          >
                             {r.direction_flips ?? 0}
-                          </span>
+                          </Tip>
                         </td>
                         <td className={`num ${signCls(r.latest_apr_pct, 1)}`}>{fmtPct(r.latest_apr_pct, 1)}</td>
                         <td className="num">{fmtPct(r.median_apr_pct, 1)}</td>
@@ -913,15 +991,22 @@ export function MarketRadarWorkspace({
                           {fmtBps(r.median_oracle_div_bps)}
                         </td>
                         <td>
-                          <span className={`badge ${r.both_growth_mode ? "badge-cyan" : ""}`}>
+                          <Tip
+                            focusable={false}
+                            className={`badge badge-tip ${r.both_growth_mode ? "badge-cyan" : ""}`}
+                            text={g(r.both_growth_mode ? "cellGrowthMode" : "cellStdMode").tip}
+                          >
                             {r.both_growth_mode ? "⚡ GM" : t("Std", "Станд.")}
-                          </span>
+                          </Tip>
+                        </td>
+                        <td className="deal-chevron" aria-hidden="true">
+                          ›
                         </td>
                       </tr>
                     ))}
                     {hip3PersistenceFiltered.length === 0 && (
                       <tr>
-                        <td colSpan={proMode ? 11 : 9} className="muted">
+                        <td colSpan={proMode ? 12 : 10} className="muted">
                           {t("No HIP-3 persistence rows matching filters.", "Нет строк HIP-3 под эти фильтры.")}
                         </td>
                       </tr>
@@ -942,15 +1027,26 @@ export function MarketRadarWorkspace({
                       <Th k="colL2Slip5k" num />
                       <Th k="colPayback5k" num />
                       <Th k="colGmLockDays" num />
+                      <th aria-hidden="true" />
                     </tr>
                   </thead>
                   <tbody>
                     {hip3LiveOppsFiltered.map((o) => (
-                      <tr key={`${o.base_symbol}-${o.short_symbol}-${o.long_symbol}`}>
+                      <tr
+                        key={`${o.base_symbol}-${o.short_symbol}-${o.long_symbol}`}
+                        {...rowProps(t(`Open history for ${o.base_symbol}`, `Открыть историю ${o.base_symbol}`), () =>
+                          openScan("live", `${o.base_symbol}|${o.short_symbol}|${o.long_symbol}`),
+                        )}
+                      >
                         <td>
                           <strong>{o.base_symbol}</strong>
                         </td>
-                        <td className="mono">{`${o.short_symbol} / ${o.long_symbol}`}</td>
+                        <td>
+                          <span className="deal-legs">
+                            <LegChip side="short" label={o.short_symbol} />
+                            <LegChip side="long" label={o.long_symbol} />
+                          </span>
+                        </td>
                         <td className={`num ${signCls(o.spread_apr_pct, 1)}`}>{fmtPct(o.spread_apr_pct, 1)}</td>
                         <td className={`num ${signCls(o.net_apr_split_margin_pct, 1)}`}>
                           {fmtPct(o.net_apr_split_margin_pct, 1)}
@@ -966,11 +1062,14 @@ export function MarketRadarWorkspace({
                         </td>
                         <td className="num">{fx(o.payback_hours_5k, 1, t("h", "ч"))}</td>
                         <td className="num">{fx(o.min_growth_lock_days_left, 0, t("d", "д"))}</td>
+                        <td className="deal-chevron" aria-hidden="true">
+                          ›
+                        </td>
                       </tr>
                     ))}
                     {hip3LiveOppsFiltered.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="muted">
+                        <td colSpan={9} className="muted">
                           {t("No live HIP-3 L2 opportunities matching filter.", "Нет живых возможностей HIP-3 L2.")}
                         </td>
                       </tr>
@@ -1122,7 +1221,15 @@ export function MarketRadarWorkspace({
 
           <section className="card" data-testid="spot-perp-scanner-card">
             <div className="section-header">
-              <SectionTitle k="blkSpotPerpScanner" />
+              <div>
+                <SectionTitle k="blkSpotPerpScanner" />
+                <div className="section-sub">
+                  {t(
+                    "Click a row for 7-day spot vs perp prices, basis, realized funding and why the scanner skips it",
+                    "Нажмите на строку — цены спота и перпа, базис, фактический фандинг за 7 дней и почему сканер пропускает рынок",
+                  )}
+                </div>
+              </div>
               {data?.spot_perp_scan?.observed_at_utc && (
                 <span className="section-sub">{data.spot_perp_scan.observed_at_utc}</span>
               )}
@@ -1138,11 +1245,19 @@ export function MarketRadarWorkspace({
                     <Th k="colMarkBasis" num />
                     <Th k="colBreakeven" num />
                     <Th k="colScanStatus" />
+                    <th aria-hidden="true" />
                   </tr>
                 </thead>
                 <tbody>
-                  {(data?.spot_perp_scan?.opportunities ?? []).slice(0, 10).map((o) => (
-                    <tr key={`${o.base_symbol}-${o.spot_pair}`}>
+                  {spotScanRows.map((o) => {
+                    const reasons = o.eligible ? [] : splitReasons(o.reject_reason).map((c) => decodeReason(c, lang));
+                    return (
+                    <tr
+                      key={`${o.base_symbol}-${o.spot_pair}`}
+                      {...rowProps(t(`Open history for ${o.base_symbol}`, `Открыть историю ${o.base_symbol}`), () =>
+                        openScan("spot", o.base_symbol),
+                      )}
+                    >
                       <td>
                         <strong>{o.base_symbol}</strong>
                       </td>
@@ -1152,16 +1267,42 @@ export function MarketRadarWorkspace({
                       <td className={`num ${signCls(o.mark_basis_bps, 1)}`}>{fmtBps(o.mark_basis_bps, 1, true)}</td>
                       <td className="num">{fx(o.payback_hours, 1, t("h", "ч"))}</td>
                       <td>
-                        <span className={`badge ${o.eligible ? "badge-ok" : "badge-warn"}`}>
-                          {o.eligible ? t("ELIGIBLE", "ПОДХОДИТ") : t("SKIP", "ПРОПУСК")}
-                        </span>{" "}
-                        {!o.eligible && o.reject_reason && <span className="muted mono">{o.reject_reason}</span>}
+                        <span className="reason-chips">
+                          <Tip
+                            focusable={false}
+                            className={`badge badge-tip ${o.eligible ? "badge-ok" : "badge-warn"}`}
+                            text={g(o.eligible ? "cellEligible" : "cellSkip").tip}
+                          >
+                            {o.eligible ? t("ELIGIBLE", "ПОДХОДИТ") : t("SKIP", "ПРОПУСК")}
+                          </Tip>
+                          {reasons.slice(0, 2).map((r) => (
+                            <Tip key={r.code} focusable={false} className="reason-chip" text={`${r.tip} (${r.code})`}>
+                              {r.label}
+                            </Tip>
+                          ))}
+                          {reasons.length > 2 && (
+                            <Tip
+                              focusable={false}
+                              className="reason-chip"
+                              text={reasons
+                                .slice(2)
+                                .map((r) => `• ${r.label}`)
+                                .join("\n")}
+                            >
+                              +{reasons.length - 2}
+                            </Tip>
+                          )}
+                        </span>
+                      </td>
+                      <td className="deal-chevron" aria-hidden="true">
+                        ›
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {(data?.spot_perp_scan?.opportunities ?? []).length === 0 && (
                     <tr>
-                      <td colSpan={7} className="muted">
+                      <td colSpan={8} className="muted">
                         {t("No Spot+Perp opportunities loaded yet.", "Возможности Spot+Perp пока не загружены.")}
                       </td>
                     </tr>
@@ -1354,6 +1495,31 @@ export function MarketRadarWorkspace({
             </details>
           )}
         </div>
+      )}
+      {scanSel && scanRow && (
+        <ScannerPairModal
+          kind={scanSel.list === "spot" ? "spot_perp" : "hip3"}
+          base={scanRow.base}
+          legs={scanRow.short && scanRow.long ? { short: scanRow.short, long: scanRow.long } : null}
+          source={scanSel.list === "live" ? "live" : scanSel.list === "persist" ? "persistence" : undefined}
+          liveApr={
+            scanSel.list === "live"
+              ? (hip3LiveOppsFiltered.find(
+                  (o) => o.base_symbol === scanRow.base && o.short_symbol === scanRow.short && o.long_symbol === scanRow.long,
+                )?.spread_apr_pct ?? null)
+              : null
+          }
+          persist={
+            (data?.frontier_history?.hip3_persistence ?? []).find(
+              (r) => r.base_symbol === scanRow.base && r.short_symbol === scanRow.short && r.long_symbol === scanRow.long,
+            ) ?? null
+          }
+          spot={scanSel.list === "spot" ? (spotScanRows.find((r) => r.base_symbol === scanRow.base) ?? null) : null}
+          onClose={() => setScanSel(null)}
+          onPrev={() => stepScan(-1)}
+          onNext={() => stepScan(1)}
+          position={{ index: scanIdx, total: scanRows.length }}
+        />
       )}
     </div>
   );

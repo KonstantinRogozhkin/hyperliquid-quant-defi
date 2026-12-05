@@ -2448,6 +2448,9 @@ def test_f13_executor_routes_spot_perp_paper_default_path(
         lambda *args, **kwargs: orig_client(*args, **{**kwargs, "transport": httpx.MockTransport(_testnet_handler)}),
     )
 
+    # The CLI enables the 59:30-00:30 UTC settlement ALO blackout (covered by its own tests in
+    # test_yield_audit_p0_p2.py); pin it off so this routing test does not flake near the top of the hour.
+    monkeypatch.setattr("hl_quant.hl_testnet_executor.is_funding_settlement_blackout", lambda *_a, **_k: False)
     r_exec = h.invoke_script_app(
         "run_hl_testnet_executor",
         ["--signal-source", "spot_perp"],

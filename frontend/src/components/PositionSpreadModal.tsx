@@ -5,9 +5,9 @@ import { useLang } from "../i18n";
 import type { PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint } from "../types";
 import { InfoTip, Tip } from "./Tooltip";
 
-type RangeKey = "24h" | "3d" | "7d" | "all";
+export type RangeKey = "24h" | "3d" | "7d" | "all";
 export const SPREAD_POLL_MS = 60_000;
-const RANGE_MS: Record<RangeKey, number> = { "24h": 86_400_000, "3d": 3 * 86_400_000, "7d": 7 * 86_400_000, all: Infinity };
+export const RANGE_MS: Record<RangeKey, number> = { "24h": 86_400_000, "3d": 3 * 86_400_000, "7d": 7 * 86_400_000, all: Infinity };
 
 const C_LONG = "#10b981";
 const C_SHORT = "#f87171";
@@ -59,7 +59,7 @@ export function fmtPx(v: number | null | undefined): string {
   return v.toPrecision(5);
 }
 
-function fmtTs(ms: number, withDate = true): string {
+export function fmtTs(ms: number, withDate = true): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
   const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -74,7 +74,7 @@ function fmtHeld(hours: number | null, lang: string): string {
   return d > 0 ? `${d}d ${h}h` : `${h}h`;
 }
 
-function fmtSignedBps(v: number | null): string {
+export function fmtSignedBps(v: number | null): string {
   if (v === null || !Number.isFinite(v)) return "—";
   const norm = Math.abs(v) < 0.05 ? 0 : v;
   return `${norm > 0 ? "+" : ""}${norm.toFixed(1)}`;
@@ -114,7 +114,7 @@ function paddedDomain(vals: number[], padFrac = 0.08): [number, number] {
   return [lo - pad, hi + pad];
 }
 
-function KpiCell({ k, value, cls, sub }: { k: GlossaryKey; value: ReactNode; cls?: string; sub?: ReactNode }) {
+export function KpiCell({ k, value, cls, sub }: { k: GlossaryKey; value: ReactNode; cls?: string; sub?: ReactNode }) {
   const { g } = useLang();
   const entry = g(k);
   return (
@@ -129,7 +129,7 @@ function KpiCell({ k, value, cls, sub }: { k: GlossaryKey; value: ReactNode; cls
   );
 }
 
-function BpsValue({ v }: { v: number | null }) {
+export function BpsValue({ v }: { v: number | null }) {
   const { t } = useLang();
   return (
     <>
@@ -139,7 +139,7 @@ function BpsValue({ v }: { v: number | null }) {
   );
 }
 
-interface ChartModel {
+export interface ChartModel {
   pts: PositionSpreadPoint[];
   topLong: Array<number | null>;
   topShort: Array<number | null>;
@@ -152,7 +152,7 @@ interface ChartModel {
   topUnit: "px" | "pct";
 }
 
-function buildModel(data: PositionSpreadPayload, rangeMs: number): ChartModel {
+export function buildModel(data: PositionSpreadPayload, rangeMs: number): ChartModel {
   const cutoff = data.observed_at_ms - rangeMs;
   let pts = data.points.filter((p) => p.ts_ms >= cutoff);
   if (pts.length < 2) pts = data.points.slice(-2);
@@ -201,7 +201,19 @@ function buildModel(data: PositionSpreadPayload, rangeMs: number): ChartModel {
   };
 }
 
-function SpreadChart({ data, model }: { data: PositionSpreadPayload; model: ChartModel }) {
+export function SpreadChart({
+  data,
+  model,
+  refLabel,
+  showFill = true,
+}: {
+  data: PositionSpreadPayload;
+  model: ChartModel;
+  /** Label of the horizontal reference line on the spread panel (default: "entry"). */
+  refLabel?: string;
+  /** Colour the area between the spread and the reference line as favourable / unfavourable. */
+  showFill?: boolean;
+}) {
   const { t } = useLang();
   const wrapRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -376,7 +388,7 @@ function SpreadChart({ data, model }: { data: PositionSpreadPayload; model: Char
             {data.kind === "same_asset" && bMin < 0 && bMax > 0 && (
               <line x1={PL} x2={W - PR} y1={syBot(0)} y2={syBot(0)} stroke="#475569" />
             )}
-            {areaPath && (
+            {showFill && areaPath && (
               <>
                 <path d={areaPath} fill={upColor} opacity={0.18} clipPath="url(#dm-clip-up)" />
                 <path d={areaPath} fill={downColor} opacity={0.18} clipPath="url(#dm-clip-down)" />
@@ -386,7 +398,9 @@ function SpreadChart({ data, model }: { data: PositionSpreadPayload; model: Char
               <g>
                 <line x1={PL} x2={W - PR} y1={refY} y2={refY} stroke={C_ENTRY} strokeDasharray="4 4" />
                 <text x={PL + 4} y={refY - 4} fill={C_ENTRY} fontSize="10" fontFamily="monospace">
-                  {data.kind === "pair" ? t("entry 0", "вход 0") : `${t("entry", "вход")} ${fmtSignedBps(model.bottomRef)}`}
+                  {data.kind === "pair"
+                    ? t("entry 0", "вход 0")
+                    : `${refLabel ?? t("entry", "вход")} ${fmtSignedBps(model.bottomRef)}`}
                 </text>
               </g>
             )}
@@ -478,7 +492,7 @@ function SpreadChart({ data, model }: { data: PositionSpreadPayload; model: Char
               {hoverMove !== null && (
                 <span className={hoverMove * model.goodDir > 0.05 ? "pos" : hoverMove * model.goodDir < -0.05 ? "neg" : "muted"}>
                   {" "}
-                  ({fmtSignedBps(hoverMove)} {t("vs entry", "к входу")})
+                  ({fmtSignedBps(hoverMove)} {refLabel ? t("vs avg", "к среднему") : t("vs entry", "к входу")})
                 </span>
               )}
             </div>

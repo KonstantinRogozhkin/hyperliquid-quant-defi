@@ -747,6 +747,8 @@ export interface SpotPerpOpportunity {
   entry_l2_slip_bps: number | null;
   payback_hours: number | null;
   boros_fixed_apr_pct: number | null;
+  /** "forward" = long spot / short perp; "reverse" = short (borrowed) spot / long perp. */
+  direction?: "forward" | "reverse" | string;
   eligible: boolean;
   reject_reason: string;
 }
@@ -1617,5 +1619,45 @@ export interface PositionSpreadPayload {
   /** True when an entry price was taken from the opening-hour candle (engine stored none). */
   entry_px_estimated?: boolean;
   sources: string[];
+  warnings: string[];
+}
+
+export interface ScannerFundingPoint {
+  ts_ms: number;
+  short_apr_pct: number;
+  long_apr_pct: number | null;
+  /** What the pair collects: short-leg funding minus long-leg funding, annualised %. */
+  net_apr_pct: number;
+}
+
+export interface ScannerHistoryPoint {
+  ts_ms: number;
+  spread_apr_pct: number | null;
+  oracle_divergence_bps: number | null;
+  exec_basis_5k_bps: number | null;
+  l2_slip_5k_bps: number | null;
+  payback_hours_5k: number | null;
+}
+
+export interface ScannerPairPayload {
+  kind: "hip3" | "spot_perp";
+  base_symbol: string;
+  direction: string;
+  observed_at_ms: number;
+  window_start_ms: number;
+  legs: Array<{ side: "long" | "short"; venue: string; symbol: string; has_history: boolean }>;
+  points: PositionSpreadPoint[];
+  funding: ScannerFundingPoint[];
+  scanner_history: ScannerHistoryPoint[];
+  snapshot: Record<string, string | number | boolean | null>;
+  stats: {
+    basis_now_bps: number | null;
+    basis_mean_bps: number | null;
+    basis_std_bps: number | null;
+    realized_net_apr_24h_pct: number | null;
+    realized_net_apr_7d_pct: number | null;
+    funding_positive_share_pct: number | null;
+    funding_hours: number;
+  };
   warnings: string[];
 }

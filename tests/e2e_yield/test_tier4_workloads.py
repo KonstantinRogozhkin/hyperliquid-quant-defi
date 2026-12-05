@@ -1231,6 +1231,9 @@ def test_tier4_s9_stat_arb_to_testnet_executor_cli_sl_whitelist_cb(
         return httpx.Response(200, json={})
 
     monkeypatch.setattr(httpx, "Client", lambda *a, **kw: orig_client_cls(transport=httpx.MockTransport(_tn_handler), timeout=5.0))
+    # The CLI enables the 59:30-00:30 UTC settlement ALO blackout (covered by its own tests in
+    # test_yield_audit_p0_p2.py); pin it off so this routing test does not flake near the top of the hour.
+    monkeypatch.setattr("hl_quant.hl_testnet_executor.is_funding_settlement_blackout", lambda *_a, **_k: False)
     cli_res = h.invoke_script_app(
         "run_hl_testnet_executor",
         [
