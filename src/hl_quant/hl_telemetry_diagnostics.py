@@ -1353,6 +1353,8 @@ def _extract_strategy_trades(
                     o_sig_src = "zscore_pairs"
                 elif strategy == "micro_alpha_paper":
                     o_sig_src = "settlement_00" if sleeve_tag.startswith("settlement") else "h2_liq_wall"
+                elif strategy == "xsec_alpha_paper":
+                    o_sig_src = "xsec_24h_btc_resid_rev"
                 else:
                     o_sig_src = "ewma_funding_spread" if o_ewma24_entry is not None else "spot_1h_funding"
             o_locked_roe_entry = _opt_f(pos.get("locked_roe_at_entry_pct") or pos.get("gross_locked_roe_apr_pct"))
@@ -1388,11 +1390,19 @@ def _extract_strategy_trades(
             live_locked_roe = cap_eff["gross_roe_on_locked_pct"] if isinstance(cap_eff, dict) else None
             live_excess_t0 = cap_eff["excess_roe_vs_tier0_pct"] if isinstance(cap_eff, dict) else None
 
+            o_funding_usd = _f(pos.get("cum_funding_usd"))
+            if strategy == "stat_arb_paper" and pos.get("cum_pair_pnl_usd") is not None:
+                o_basis_usd = _f(pos.get("cum_pair_pnl_usd")) - o_funding_usd
+            elif strategy == "xsec_alpha_paper" and pos.get("cum_price_pnl_usd") is not None:
+                o_basis_usd = _f(pos.get("cum_price_pnl_usd"))
+            else:
+                o_basis_usd = _f(pos.get("cum_basis_mtm_usd"))
+
             cum_cost_o = abs(_f(pos.get("cum_cost_usd")))
             est_rt_cost_o = _opt_f(pos.get("est_rt_cost_usd"))
             if est_rt_cost_o is None or est_rt_cost_o <= 0.0:
                 est_rt_cost_o = cum_cost_o * 2.0 if cum_cost_o > 0.0 else 0.0
-            earned_o = _f(pos.get("cum_funding_usd")) + _f(pos.get("cum_basis_mtm_usd")) + _f(pos.get("mtm_value_usd"))
+            earned_o = o_funding_usd + o_basis_usd + _f(pos.get("mtm_value_usd"))
             if pos.get("payback_achieved"):
                 pb_prog_pct = 100.0
             elif est_rt_cost_o > 1e-6:
@@ -1422,13 +1432,6 @@ def _extract_strategy_trades(
             else:
                 dist_exit_apr = None
                 nearest_rule_out = None
-
-            o_funding_usd = _f(pos.get("cum_funding_usd"))
-            o_basis_usd = (
-                (_f(pos.get("cum_pair_pnl_usd")) - o_funding_usd)
-                if (strategy == "stat_arb_paper" and pos.get("cum_pair_pnl_usd") is not None)
-                else _f(pos.get("cum_basis_mtm_usd"))
-            )
             open_row: dict[str, Any] = {
                 "trade_id": open_trade_id,
                 "strategy": strategy,

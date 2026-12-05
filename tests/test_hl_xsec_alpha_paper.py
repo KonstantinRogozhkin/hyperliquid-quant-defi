@@ -488,3 +488,100 @@ def test_xsec_readiness_includes_price_pnl(tmp_path: Path) -> None:
     assert rd["axes_explain"]["payback"]["gross_over_cost_ratio"] == pytest.approx(6.0, abs=0.01)
     assert rd["axes_explain"]["payback"]["score"] == pytest.approx(100.0, abs=0.01)
     assert rd["axes_explain"]["execution"]["score"] == pytest.approx(100.0, abs=0.01)
+
+
+def test_single_coin_weight_cap_is_strictly_honored() -> None:
+    # 8 eligible coins, target_gross=1.5, max_single_coin_weight=0.10 -> every weight <= 0.10 and gross <= 0.80
+    raw = {f"C{i}": (1.0 if i % 2 == 0 else -1.0) * (i + 1) for i in range(8)}
+    betas = {f"C{i}": 0.8 + 0.1 * i for i in range(8)}
+    out = xsec._project_dollar_and_beta_neutral(
+        raw,
+        betas,
+        target_gross=1.5,
+        max_single_weight=0.10,
+        btc_beta_neutralize=True,
+        allow_btc_hedge=False,
+    )
+    assert out
+    assert max(abs(w) for w in out.values()) <= 0.10 + 1e-9
+    assert sum(abs(w) for w in out.values()) <= 0.80 + 1e-9
+    assert abs(sum(out.values())) < 1e-6
+
+
+def test_xsec_open_trade_extraction_and_cross_sleeve_netting(tmp_path: Path) -> None:
+    from hl_quant import hl_portfolio_netting as pnet
+
+    xs_dir = tmp_path / "hl_xsec_alpha_paper"
+    xs_dir.mkdir(parents=True, exist_ok=True)
+    (xs_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 50_000.0,
+                "starting_capital_usd": 50_000.0,
+                "positions": {
+                    "ETH": {
+                        "coin": "ETH",
+                        "side": "long",
+                        "notional_usd": 10_000.0,
+                        "signed_notional_usd": 10_000.0,
+                        "cum_price_pnl_usd": 1_200.0,
+                        "cum_funding_usd": 0.0,
+                        "cum_cost_usd": 10.0,
+                        "net_pnl_usd": 1_190.0,
+                        "hours_held": 6.0,
+                        "opened_ms": 1_796_500_000_000,
+                    },
+                    "SOL": {
+                        "coin": "SOL",
+                        "side": "short",
+                        "notional_usd": 10_000.0,
+                        "signed_notional_usd": -10_000.0,
+                        "cum_price_pnl_usd": 50.0,
+                        "cum_funding_usd": 0.0,
+                        "cum_cost_usd": 10.0,
+                        "net_pnl_usd": 40.0,
+                        "hours_held": 6.0,
+                        "opened_ms": 1_796_500_000_000,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    sp_dir = tmp_path / "hl_spot_perp_paper"
+    sp_dir.mkdir(parents=True, exist_ok=True)
+    (sp_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 50_000.0,
+                "positions": {
+                    "ETH": {"base_symbol": "ETH", "perp_notional_usd": 10_000.0},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _, open_rows = diag._extract_strategy_trades(tmp_path, strategy="xsec_alpha_paper")
+    eth_row = next(r for r in open_rows if r["pair"] == "ETH")
+    assert eth_row["basis_pnl_usd"] == pytest.approx(1_200.0, abs=0.01)
+    assert eth_row["gross_alpha_usd"] == pytest.approx(1_200.0, abs=0.01)
+    assert eth_row["net_pnl_usd"] == pytest.approx(1_190.0, abs=0.01)
+    assert eth_row["live_health"]["payback_progress_pct"] == pytest.approx(100.0, abs=0.01)
+
+    # Cross-sleeve netting: XSec +10k ETH, -10k SOL vs Spot+Perp -10k ETH -> ETH nets to 0, net_delta_vector={"SOL": -10000}
+    snap = pnet.build_autopilot_netting_snapshot(
+        tmp_path,
+        {"sleeve_allocations_usd": {"xsec_alpha_paper": 50_000.0, "spot_perp_paper": 50_000.0}},
+    )
+    assert snap["net_delta_vector"] == {"SOL": -10_000.0}
+    assert snap["netted_offset_usd"] == pytest.approx(20_000.0, abs=0.01)
+
+    flow = pnet.compute_rebalance_flow_netting(
+        tmp_path,
+        prev_alloc_usd={"xsec_alpha_paper": 0.0, "spot_perp_paper": 0.0},
+        target_alloc_usd={"xsec_alpha_paper": 50_000.0, "spot_perp_paper": 50_000.0},
+        est_fee_bps=5.0,
+    )
+    assert flow["net_delta_vector"] == {"SOL": -10_000.0}
+    assert flow["estimated_fee_savings_usd"] == pytest.approx(5.0, abs=0.01)

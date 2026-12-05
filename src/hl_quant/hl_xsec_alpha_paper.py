@@ -274,7 +274,8 @@ def _project_dollar_and_beta_neutral(
     b = np.array([float(betas.get(c, 1.0)) for c in coins], dtype=np.float64)
     b_centered = b - np.mean(b)
     b_denom = float(np.dot(b_centered, b_centered))
-    eff_cap = max(float(max_single_weight), target_gross / max(n, 1) + 1e-6)
+    eff_cap = max(1e-6, float(max_single_weight))
+    eff_target_gross = min(float(target_gross), eff_cap * float(n))
 
     def _subspace_project(vec: np.ndarray) -> np.ndarray:
         v = vec - np.mean(vec)
@@ -288,17 +289,17 @@ def _project_dollar_and_beta_neutral(
         gross = float(np.sum(np.abs(w)))
         if gross <= 1e-12:
             return {}
-        w = w * (target_gross / gross)
+        w = w * (eff_target_gross / gross)
         if float(np.max(np.abs(w))) <= eff_cap + 1e-9:
             break
         w = np.clip(w, -eff_cap, eff_cap)
 
-    # Final exact subspace projection + uniform scaling (preserves exact neutrality and all caps)
+    # Final exact subspace projection + uniform scaling (preserves exact neutrality and hard single-coin cap)
     w = _subspace_project(w)
     gross = float(np.sum(np.abs(w)))
     if gross <= 1e-12:
         return {}
-    w = w * (target_gross / gross)
+    w = w * (eff_target_gross / gross)
     max_abs = float(np.max(np.abs(w)))
     if max_abs > eff_cap + 1e-9:
         w = w * (eff_cap / max_abs)
