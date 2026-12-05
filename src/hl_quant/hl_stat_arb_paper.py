@@ -1537,7 +1537,11 @@ def _run_stat_arb_paper_tick_locked(
         sig_by_pair: dict[str, dict[str, Any]] = {}
         vol_stats_by_pair: dict[str, dict[str, float]] = {}
         for a, b in signal_pairs:
-            max_hist_bars = max(cfg.lookback_bars, cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars)
+            max_hist_bars = max(
+                cfg.lookback_bars,
+                cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars,
+                (cfg.lookback_bars + 24) if cfg.enable_reversion_prob_model else cfg.lookback_bars,
+            )
             if closes_by_ts is not None:
                 ts_a = closes_by_ts.get(a) or {}
                 ts_b = closes_by_ts.get(b) or {}
@@ -2532,7 +2536,12 @@ def _run_stat_arb_paper_tick_locked(
                         min_scale=cfg.reversion_prob_min_scale,
                         max_scale=cfg.reversion_prob_max_scale,
                     )
-                    eff_slot_ntl = round(eff_slot_ntl * entry_conf_scale, 4)
+                    eff_slot_ntl = eff_slot_ntl * entry_conf_scale
+                    if cfg.min_slot_notional_usd > 0.0 and not hook_extended_entry:
+                        eff_slot_ntl = max(float(cfg.min_slot_notional_usd), eff_slot_ntl)
+                    if cfg.max_slot_notional_usd > 0.0:
+                        eff_slot_ntl = min(float(cfg.max_slot_notional_usd), eff_slot_ntl)
+                    eff_slot_ntl = round(eff_slot_ntl, 4)
 
                 notional_a = round((2.0 * eff_slot_ntl) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
                 notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl

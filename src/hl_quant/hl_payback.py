@@ -80,6 +80,8 @@ def resolve_live_reserve_benchmark_apr(
     if paper_sub != data_root:
         roots.append(paper_sub)
 
+    from hl_quant.hl_hyperevm_yield_stack import is_tier0_lending_pool_eligible
+
     for root in roots:
         evm_doc = _read_json(root / "hl_hyperevm_defi" / "snapshot.json")
         if evm_doc:
@@ -94,6 +96,8 @@ def resolve_live_reserve_benchmark_apr(
                 ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
                 ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
             ):
+                if not is_tier0_lending_pool_eligible(inputs_doc, apy_key):
+                    continue
                 apy_v = _sf(inputs_doc.get(apy_key), 0.0)
                 tvl_v = inputs_doc.get(tvl_key)
                 if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= 1_000_000.0):
@@ -110,6 +114,8 @@ def resolve_live_reserve_benchmark_apr(
                 ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
                 ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
             ):
+                if not is_tier0_lending_pool_eligible(ys_in, apy_key):
+                    continue
                 apy_v = _sf(ys_in.get(apy_key), 0.0)
                 tvl_v = ys_in.get(tvl_key)
                 if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= 1_000_000.0):
@@ -2237,6 +2243,8 @@ def build_payback_payload(
                     },
                 )
             elif s_name == "hyperevm_yield_stack":
+                from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
+
                 ys_doc_pb = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else {}
                 ys_strats_pb = ys_doc_pb.get("strategies") if isinstance(ys_doc_pb.get("strategies"), list) else []
                 ys_best_apr = max(
@@ -2244,8 +2252,7 @@ def build_payback_payload(
                         _sf(s.get("net_deposit_apr_pct"), 0.0)
                         for s in ys_strats_pb
                         if isinstance(s, dict)
-                        and str(s.get("rate_type") or "").lower() != "benchmark"
-                        and not s.get("is_benchmark")
+                        and is_allocatable_yield_stack_strategy(s)
                         and (s.get("liq_buffer_pct") is None or _sf(s.get("liq_buffer_pct"), 0.0) >= 20.0)
                     ),
                     default=0.0,

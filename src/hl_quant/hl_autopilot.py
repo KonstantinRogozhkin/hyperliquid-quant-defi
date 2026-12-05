@@ -1674,6 +1674,11 @@ def collect_desk_sleeve_metrics(
             if oc and _f(oc.get("hlp_apr_pct")) != 0.0:
                 hlp_apr = _f(oc.get("hlp_apr_pct"))
 
+    from hl_quant.hl_hyperevm_yield_stack import (
+        is_allocatable_yield_stack_strategy,
+        is_tier0_lending_pool_eligible,
+    )
+
     tier0_candidates: list[float] = []
     morpho_apy = _f(ys_inputs.get("morpho_feusd_apy_pct"))
     morpho_tvl = ys_inputs.get("morpho_feusd_tvl_usd")
@@ -1683,6 +1688,8 @@ def collect_desk_sleeve_metrics(
         ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
         ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
     ):
+        if not is_tier0_lending_pool_eligible(ys_inputs, apy_key):
+            continue
         cand_apy = _f(ys_inputs.get(apy_key))
         cand_tvl = ys_inputs.get(tvl_key)
         if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
@@ -1702,6 +1709,8 @@ def collect_desk_sleeve_metrics(
             ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
             ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
         ):
+            if not is_tier0_lending_pool_eligible(evm_inputs, apy_key):
+                continue
             cand_apy = _f(evm_inputs.get(apy_key))
             cand_tvl = evm_inputs.get(tvl_key)
             if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
@@ -1716,7 +1725,7 @@ def collect_desk_sleeve_metrics(
     ys_strategies = [
         s for s in ((ys.get("strategies") or []) if isinstance(ys, dict) else [])
         if isinstance(s, dict)
-        and str(s.get("rate_type") or "").lower() != "benchmark"
+        and is_allocatable_yield_stack_strategy(s)
         and _f(s.get("net_deposit_apr_pct"), 0.0) > 0.0
         and (s.get("liq_buffer_pct") is None or _f(s.get("liq_buffer_pct"), 0.0) >= 20.0)
     ]

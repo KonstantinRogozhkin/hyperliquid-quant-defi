@@ -438,6 +438,11 @@ def _load_yield_benchmarks(
         except Exception:
             ys_doc = None
     if isinstance(ys_doc, dict):
+        from hl_quant.hl_hyperevm_yield_stack import (
+            is_allocatable_yield_stack_strategy,
+            is_tier0_lending_pool_eligible,
+        )
+
         raw_in = ys_doc.get("inputs")
         if isinstance(raw_in, dict):
             ys_inputs = raw_in
@@ -447,6 +452,8 @@ def _load_yield_benchmarks(
             ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
             ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
         ):
+            if not is_tier0_lending_pool_eligible(ys_inputs, apy_key):
+                continue
             cand_apy = _f(ys_inputs.get(apy_key))
             cand_tvl = ys_inputs.get(tvl_key)
             if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= 1_000_000.0):
@@ -470,7 +477,7 @@ def _load_yield_benchmarks(
                 _f(s.get("net_deposit_apr_pct"))
                 for s in (ys_doc.get("strategies") or [])
                 if isinstance(s, dict)
-                and str(s.get("rate_type") or "").lower() != "benchmark"
+                and is_allocatable_yield_stack_strategy(s)
                 and _f(s.get("net_deposit_apr_pct"), 0.0) > 0.0
                 and (s.get("liq_buffer_pct") is None or _f(s.get("liq_buffer_pct"), 0.0) >= 20.0)
             ]

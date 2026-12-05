@@ -80,7 +80,7 @@ class HyperEvmYieldInputs:
 @dataclass(frozen=True, slots=True)
 class YieldStackStrategyRow:
     name: str
-    rate_type: str  # "Fixed (Boros)" | "Floating" | "Benchmark"
+    rate_type: str  # "Fixed (Boros)" | "Floating" | "Benchmark" | "Blocked (Neg-Carry)"
     gross_stacked_apr_pct: float  # on hedged notional
     capital_efficiency_pct: float  # % of total deposit deployed as hedged notional (e.g. 66.7% at 2x perp margin)
     net_deposit_apr_pct: float  # true net APR on total $ deposit after margin split & borrow cost
@@ -88,9 +88,38 @@ class YieldStackStrategyRow:
     perp_leverage: float
     liq_buffer_pct: float  # approximate % upward HYPE rally before short perp margin hits liquidation
     key_risks: str
+    allocatable: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def is_allocatable_yield_stack_strategy(row: dict[str, Any] | YieldStackStrategyRow) -> bool:
+    """Return True only when a Yield Stack row is eligible for capital allocation (excludes Benchmarks and Blocked loops)."""
+    if isinstance(row, YieldStackStrategyRow):
+        if not row.allocatable:
+            return False
+        rt = str(row.rate_type or "").strip().lower()
+        return rt != "benchmark" and not rt.startswith("blocked")
+    if not isinstance(row, dict):
+        return False
+    if row.get("allocatable") is False or bool(row.get("is_benchmark")) or bool(row.get("negative_carry_loop")):
+        return False
+    rt = str(row.get("rate_type") or "").strip().lower()
+    return rt != "benchmark" and not rt.startswith("blocked")
+
+
+def is_tier0_lending_pool_eligible(inputs: dict[str, Any] | None, apy_key: str) -> bool:
+    """Return False when a lending pool is utilization-gated (e.g. HyperLend USDC > 88% utilization)."""
+    if not isinstance(inputs, dict):
+        return True
+    if apy_key == "hyperlend_usdc_apy_pct":
+        if bool(inputs.get("hyperlend_usdc_utilization_gated")):
+            return False
+        util_pct = _f(inputs.get("hyperlend_usdc_utilization_pct"), 0.0)
+        if util_pct > HYPERLEND_MAX_SAFE_UTILIZATION_PCT:
+            return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +262,7 @@ def build_hyperevm_yield_strategies(
             perp_leverage=loop_lev,
             liq_buffer_pct=loop_liq_buf,
             key_risks=loop_risks,
+            allocatable=not negative_carry_loop,
         )
     )
 
@@ -312,6 +342,7 @@ def build_hyperevm_yield_strategies(
             perp_leverage=1.0,
             liq_buffer_pct=100.0,
             key_risks="Токсичный поток / инвентарь ликвидаций (кейс JELLYJELLY), 4д lockup",
+            allocatable=False,
         )
     )
     if inp.liminal_xhype_apy_pct > 0:
@@ -326,10 +357,11 @@ def build_hyperevm_yield_strategies(
                 perp_leverage=1.0,
                 liq_buffer_pct=100.0,
                 key_risks="Смарт-контракт протокола, плавающий фандинг HYPE",
+                allocatable=False,
             )
         )
 
-    rows.sort(key=lambda r: (r.rate_type == "Benchmark", -r.net_deposit_apr_pct))
+    rows.sort(key=lambda r: (not r.allocatable, r.rate_type == "Benchmark", -r.net_deposit_apr_pct))
     return rows
 
 

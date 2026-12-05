@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 from typer.testing import CliRunner
 
@@ -437,8 +438,134 @@ def test_hyperevm_yield_stack_lend_borrow_blocks_negative_carry_and_excludes_res
     strats = hys.build_hyperevm_yield_strategies(inp)
     loop_row = next(s for s in strats if s.name.startswith("Composable Loop:"))
     assert loop_row.rate_type == "Blocked (Neg-Carry)"
+    assert loop_row.allocatable is False
     assert "NEGATIVE-CARRY LOOP BLOCKED" in loop_row.key_risks
     val_row = next(s for s in strats if "Valantis stHYPE" in s.name)
     assert val_row.net_deposit_apr_pct > 0.0
     lim_row = next(s for s in strats if "LIMUSD" in s.name)
     assert "БЕЗ лупинга" in lim_row.key_risks
+
+
+def test_codex_regression_utilization_gate_and_blocked_loop_excluded_downstream(tmp_path: Path) -> None:
+    """Codex P2 regressions: HyperLend >88% utilization & Blocked (Neg-Carry) loops must be excluded downstream."""
+    from hl_quant import hl_payback as pb
+    from hl_quant import hl_spot_perp_arb as sp
+
+    # Even with 20% 30d Boros fixed bid producing +14.28% net APR on the loop row,
+    # live borrow 10.25% >= kHYPE(2.05%) + floating(6.0%) blocks the loop from allocation.
+    inp = hys.HyperEvmYieldInputs(
+        observed_at_ms=1_797_000_000_000,
+        hype_mark_px=32.0,
+        hype_funding_apr_pct=6.0,
+        boros_hype_market_name="HYPE-30D",
+        boros_hype_fixed_bid_apr_pct=20.0,
+        boros_hype_days_to_maturity=30.0,
+        khype_apy_pct=2.05,
+        khype_tvl_usd=300_000_000.0,
+        sthype_apy_pct=2.0,
+        sthype_tvl_usd=50_000_000.0,
+        morpho_feusd_apy_pct=4.5,
+        morpho_feusd_tvl_usd=10_000_000.0,
+        hyperlend_khype_tvl_usd=20_000_000.0,
+        felix_whype_tvl_usd=15_000_000.0,
+        liminal_xhype_apy_pct=8.0,
+        hlp_apr_pct=11.0,
+        hlp_tvl_usd=150_000_000.0,
+        hyperlend_usdc_apy_pct=12.0,
+        hyperlend_usdc_tvl_usd=10_000_000.0,
+        felix_usdc_apy_pct=4.4,
+        felix_usdc_tvl_usd=8_000_000.0,
+        khype_borrow_apr_pct=10.25,
+        hyperlend_usdc_utilization_pct=95.0,
+        hyperlend_usdc_utilization_gated=True,
+    )
+    strats = hys.build_hyperevm_yield_strategies(inp)
+    loop_row = next(s for s in strats if s.name.startswith("Composable Loop:"))
+    assert loop_row.rate_type == "Blocked (Neg-Carry)"
+    assert loop_row.allocatable is False
+    assert loop_row.net_deposit_apr_pct > 10.0  # positive due to Boros leg, yet still blocked!
+    assert hys.is_allocatable_yield_stack_strategy(loop_row) is False
+
+    # Build snapshot where ONLY the blocked loop has a huge APR (14.28%) and another valid strategy has 7.5%
+    ys_dir = tmp_path / "hl_hyperevm_yield_stack"
+    ys_dir.mkdir(parents=True)
+    snap_doc = {
+        "inputs": inp.to_dict(),
+        "strategies": [
+            loop_row.to_dict(),
+            {
+                "name": "Safe Floating Stack",
+                "rate_type": "Floating",
+                "allocatable": True,
+                "net_deposit_apr_pct": 7.5,
+                "liq_buffer_pct": 40.0,
+            },
+        ],
+    }
+    (ys_dir / "snapshot.json").write_text(json.dumps(snap_doc), encoding="utf-8")
+
+    # 1. HyperLend 12% APY at 95% util MUST be ignored; Morpho 4.5% wins instead of 12.0%
+    t0_pb, _, _ = pb.resolve_live_reserve_benchmark_apr(tmp_path, default_tier0_apr_pct=3.0)
+    assert t0_pb == pytest.approx(4.5)
+
+    sleeves = ap.collect_desk_sleeve_metrics(tmp_path, default_tier0_lending_apr_pct=3.0)
+    assert sleeves["tier0_lending_reserve"]["apr_pct"] == pytest.approx(4.5)
+    assert sleeves["tier0_lending_reserve"]["yield_stack_apr_pct"] == pytest.approx(7.5)
+
+    sp_t0, sp_ys, _ = sp._load_yield_benchmarks(tmp_path, sp.SpotPerpPaperConfig(tier0_lending_apr_pct=3.0))
+    assert sp_t0 == pytest.approx(4.5)
+    assert sp_ys == pytest.approx(7.5)
+
+
+def test_codex_regression_statarb_half_life_change_history_and_max_slot_notional_clamp(tmp_path: Path) -> None:
+    """Codex P2 regressions: prob model retains >=lookback+24 bars AND respects max_slot_notional_usd after conf scale."""
+    rng = np.random.default_rng(77)
+    n_bars = 120
+    # Slowly reverting early segment -> rapidly reverting recent segment so hl_change_24h != 0.5
+    spread = np.zeros(n_bars, dtype=float)
+    for t in range(1, n_bars):
+        phi = 0.96 if t < 70 else 0.55
+        spread[t] = phi * spread[t - 1] + 0.008 * float(rng.standard_normal())
+    sd_tail = float(np.std(spread[-60:-1], ddof=1))
+    spread[-1] = -2.6 * sd_tail
+    sa_s = [100.0 * math.exp(float(x)) for x in spread]
+    sb_s = [100.0] * n_bars
+    btc_s = [50_000.0 * math.exp(0.002 * math.sin(i / 5.0)) for i in range(n_bars)]
+
+    cfg = sa.StatArbPaperConfig(
+        starting_capital_usd=200_000.0,
+        use_alo_maker=False,
+        use_beta_neutral_sizing=False,
+        enable_vol_parity_sizing=False,  # default False!
+        enable_reversion_prob_model=True,
+        reversion_prob_min_threshold=0.05,  # ensure entry executes
+        reversion_prob_hi_threshold=0.20,   # drive entry_conf_scale to max_scale (1.35)
+        reversion_prob_max_scale=1.35,
+        target_risk_usd=1_200.0,
+        max_slot_notional_usd=10_500.0,
+        min_slot_notional_usd=2_000.0,
+        max_half_life_hours=0.0,
+        enable_stationarity_filter=False,
+        enable_breakout_divergence_filter=False,
+        enable_vol_normalized_drift_filter=False,
+        max_drift_divergence_ann_pct=0.0,
+        enable_vol_jump_exit=False,
+        min_tp_cost_mult=0.0,
+    )
+    res = sa.run_stat_arb_paper_tick(
+        state_dir=tmp_path / "statarb_codex_reg",
+        cfg=cfg,
+        now_ms=1_797_000_000_000,
+        pairs=(("ETH", "SOL"),),
+        candle_closes={"ETH": sa_s, "SOL": sb_s, "BTC": btc_s},
+        live_marks={"ETH": sa_s[-1], "SOL": sb_s[-1], "BTC": btc_s[-1]},
+        funding_rates_h={"ETH": 0.0, "SOL": 0.0001, "BTC": 0.0},
+    )
+    sig = res["signals"][0]
+    # Real 24h half-life change computed instead of constant 0.5 fallback!
+    assert sig["half_life_change_24h"] != pytest.approx(0.5)
+    pos = res["state"]["positions"]["ETH/SOL"]
+    assert pos["entry_conf_scale"] == pytest.approx(1.35)
+    # Explicit max_slot_notional_usd cap MUST still hold after confidence scaling!
+    assert pos["notional_a_usd"] <= 10_500.0 + 1e-6
+    assert pos["notional_b_usd"] <= 10_500.0 + 1e-6
