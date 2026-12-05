@@ -55,6 +55,14 @@ STRATEGY_MANDATES: dict[str, dict[str, Any]] = {
         "redemption_window_ru": "T+1ч закрытие пар",
         "fee_structure": "1% mgmt + 20% perf",
     },
+    "xsec_alpha_paper": {
+        "max_leverage": "1.5x gross (2.0x hard cap)",
+        "max_dd_pct": "6.0% half-lev / 12.0% halt",
+        "venue_caps": "Ultra-liquid HyperCore perps (OI>=$10M, Vol>=$10M, <=1% OI/coin, BTC-beta neutral)",
+        "redemption_window_en": "T+1h liquid basket unwind",
+        "redemption_window_ru": "T+1ч ликвидное закрытие корзины",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
     "hip3_paper": {
         "max_leverage": "2.0x split-margin",
         "max_dd_pct": "5.0%",
@@ -278,6 +286,7 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
         "cross_dex": data_root / "hl_cross_dex_paper" / "state.json",
         "cex_dex_paper": data_root / "hl_cex_dex_paper" / "state.json",
         "stat_arb_paper": data_root / "hl_stat_arb_paper" / "state.json",
+        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "state.json",
         "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
         "metamodel": data_root / "hl_metamodel" / "state.json",
     }

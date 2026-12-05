@@ -1589,7 +1589,7 @@ def render_prometheus_metrics(
     for extra_key, extra_cat in (
         ("boros_paper", "Rates"),
         ("micro_alpha_paper", "MicroAlpha"),
-        ("xsec_alpha_paper", "XSecAlpha"),
+        ("xsec_alpha_paper", "Market Neutral"),
     ):
         extra_st = overview.get(extra_key)
         if isinstance(extra_st, dict):

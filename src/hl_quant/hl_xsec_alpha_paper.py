@@ -260,6 +260,7 @@ def _project_dollar_and_beta_neutral(
     max_single_weight: float,
     btc_beta_neutralize: bool,
     allow_btc_hedge: bool,
+    per_coin_caps: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """Project weights onto dollar-neutral & BTC-beta-neutral subspace with per-coin caps."""
     if not raw_weights or target_gross <= 0.0:
@@ -275,7 +276,17 @@ def _project_dollar_and_beta_neutral(
     b_centered = b - np.mean(b)
     b_denom = float(np.dot(b_centered, b_centered))
     eff_cap = max(1e-6, float(max_single_weight))
-    eff_target_gross = min(float(target_gross), eff_cap * float(n))
+    if per_coin_caps:
+        cap_vec = np.array(
+            [max(0.0, min(eff_cap, float(per_coin_caps.get(c, eff_cap)))) for c in coins],
+            dtype=np.float64,
+        )
+    else:
+        cap_vec = np.full(n, eff_cap, dtype=np.float64)
+    cap_sum = float(np.sum(cap_vec))
+    if cap_sum <= 1e-12:
+        return {}
+    eff_target_gross = min(float(target_gross), cap_sum)
 
     def _subspace_project(vec: np.ndarray) -> np.ndarray:
         v = vec - np.mean(vec)
@@ -290,19 +301,21 @@ def _project_dollar_and_beta_neutral(
         if gross <= 1e-12:
             return {}
         w = w * (eff_target_gross / gross)
-        if float(np.max(np.abs(w))) <= eff_cap + 1e-9:
+        if bool(np.all(np.abs(w) <= cap_vec + 1e-9)):
             break
-        w = np.clip(w, -eff_cap, eff_cap)
+        w = np.clip(w, -cap_vec, cap_vec)
 
-    # Final exact subspace projection + uniform scaling (preserves exact neutrality and hard single-coin cap)
+    # Final exact subspace projection + uniform scaling (preserves exact neutrality and all per-coin & OI caps)
     w = _subspace_project(w)
     gross = float(np.sum(np.abs(w)))
     if gross <= 1e-12:
         return {}
     w = w * (eff_target_gross / gross)
-    max_abs = float(np.max(np.abs(w)))
-    if max_abs > eff_cap + 1e-9:
-        w = w * (eff_cap / max_abs)
+    abs_w = np.abs(w)
+    ratios = np.where(abs_w > 1e-12, cap_vec / np.maximum(abs_w, 1e-12), np.inf)
+    min_ratio = float(np.min(ratios))
+    if min_ratio < 1.0:
+        w = w * max(0.0, min_ratio)
     return {c: float(w[i]) for i, c in enumerate(coins) if abs(float(w[i])) > 1e-6}
 
 
@@ -315,6 +328,7 @@ def compute_xsec_target_weights(
     cfg: XSecAlphaConfig,
     prev_weights: dict[str, float] | None = None,
     effective_gross_leverage: float | None = None,
+    equity_usd: float | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Compute strictly causal cross-sectional target weights and diagnostic metadata."""
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
@@ -345,9 +359,13 @@ def compute_xsec_target_weights(
     lb_sig = max(6, int(cfg.signal_lookback_hours))
     lb_beta = max(48, int(cfg.beta_lookback_hours))
     lb_vol = max(24, int(cfg.vol_lookback_hours))
+    expected_last_ts = ((int(now_ms) // MS_PER_HOUR) - 1) * MS_PER_HOUR
+    min_fresh_end_ts = expected_last_ts - MS_PER_HOUR
 
     if cfg.btc_beta_neutralize and (
-        len(btc_series) < max(lb_sig + 2, 48) or len(btc_ret_by_ts) < 24
+        len(btc_series) < max(lb_sig + 2, 48)
+        or len(btc_ret_by_ts) < 24
+        or btc_series[-1][0] < min_fresh_end_ts
     ):
         return {}, {
             "eligible_count": 0,
@@ -356,6 +374,11 @@ def compute_xsec_target_weights(
             "rejected": {"BTC": "btc_history_unavailable"},
             "reason": "btc_history_unavailable",
         }
+    common_end_ts = (
+        btc_series[-1][0]
+        if (btc_series and btc_series[-1][0] >= min_fresh_end_ts)
+        else expected_last_ts
+    )
 
     eligible_coins: list[str] = []
     rejected: dict[str, str] = {}
@@ -437,9 +460,13 @@ def compute_xsec_target_weights(
                 beta_i = 1.0
         betas[coin] = beta_i
 
-        # 24h BTC-residual return (strictly closed bars resolved by exact timestamp)
+        # 24h BTC-residual return (strictly closed bars on a common fresh UTC endpoint)
         series_by_ts = dict(series)
-        t_last, p_last = series[-1]
+        if series[-1][0] < common_end_ts or common_end_ts not in series_by_ts:
+            rejected[coin] = "stale_candle_endpoint"
+            continue
+        t_last = common_end_ts
+        p_last = series_by_ts[t_last]
         t_prev_sig = t_last - lb_sig * MS_PER_HOUR
         p_prev_sig = series_by_ts.get(t_prev_sig)
         if p_prev_sig is None or p_prev_sig <= 0.0:
@@ -508,6 +535,14 @@ def compute_xsec_target_weights(
         score = comp / max(w_sum, 1e-9)
         raw_w[c] = score / max(vols.get(c, 0.01), 0.002)
 
+    per_coin_caps: dict[str, float] | None = None
+    if equity_usd is not None and equity_usd > 0.0 and cfg.max_coin_oi_share > 0.0:
+        per_coin_caps = {}
+        for c in eligible_coins:
+            c_oi = _f((live_ctxs.get(c) or {}).get("oi_usd"), 0.0)
+            oi_w_cap = (c_oi * cfg.max_coin_oi_share) / float(equity_usd) if c_oi > 0.0 else cfg.max_single_coin_weight
+            per_coin_caps[c] = min(cfg.max_single_coin_weight, oi_w_cap)
+
     fresh_weights = _project_dollar_and_beta_neutral(
         raw_w,
         betas,
@@ -515,6 +550,7 @@ def compute_xsec_target_weights(
         max_single_weight=cfg.max_single_coin_weight,
         btc_beta_neutralize=cfg.btc_beta_neutralize,
         allow_btc_hedge=btc_eligible,
+        per_coin_caps=per_coin_caps,
     )
     if not fresh_weights:
         return {}, {
@@ -541,6 +577,7 @@ def compute_xsec_target_weights(
             max_single_weight=cfg.max_single_coin_weight,
             btc_beta_neutralize=cfg.btc_beta_neutralize,
             allow_btc_hedge=btc_eligible,
+            per_coin_caps=per_coin_caps,
         )
     else:
         target_weights = fresh_weights
@@ -952,6 +989,7 @@ def run_xsec_alpha_paper_tick(
                 cfg=cfg,
                 prev_weights=cur_weights,
                 effective_gross_leverage=eff_gross,
+                equity_usd=mid_equity,
             )
             if not target_weights and sig_meta.get("reason") in ("insufficient_liquid_universe", "btc_history_unavailable"):
                 rsn_str = str(sig_meta.get("reason") or "other")
@@ -977,6 +1015,14 @@ def run_xsec_alpha_paper_tick(
             state["last_signal_meta"] = sig_meta
 
             deadband_usd = max(cfg.min_position_notional_usd, mid_equity * cfg.rebalance_deadband_frac)
+            # Defensive uniform scale if any leg still exceeds OI cap (preserves dollar + BTC-beta neutrality)
+            oi_scale = 1.0
+            if target_weights and cfg.max_coin_oi_share > 0.0:
+                for c_chk, w_chk in target_weights.items():
+                    c_oi_chk = _f((ctxs.get(c_chk) or {}).get("oi_usd"), 0.0)
+                    raw_abs = abs(w_chk * mid_equity)
+                    if c_oi_chk > 0.0 and raw_abs > c_oi_chk * cfg.max_coin_oi_share:
+                        oi_scale = min(oi_scale, (c_oi_chk * cfg.max_coin_oi_share) / raw_abs)
             all_coins = sorted(set(positions.keys()) | set(target_weights.keys()))
             for coin in all_coins:
                 c_ctx = ctxs.get(coin)
@@ -985,15 +1031,11 @@ def run_xsec_alpha_paper_tick(
                 cur_px = _f(c_ctx.get("mark_px"), 0.0)
                 if cur_px <= 0.0:
                     continue
-                oi_usd = _f(c_ctx.get("oi_usd"), 0.0)
                 imp_bps_opt = _opt_f(c_ctx.get("impact_spread_bps"))
                 imp_bps = imp_bps_opt if (imp_bps_opt is not None and imp_bps_opt >= 0.0) else cfg.max_impact_spread_bps
                 one_way_bps = cfg.base_fee_bps + max(cfg.min_slippage_bps, 0.5 * imp_bps)
 
-                raw_target_ntl = target_weights.get(coin, 0.0) * mid_equity
-                if oi_usd > 0.0 and cfg.max_coin_oi_share > 0.0:
-                    oi_cap = oi_usd * cfg.max_coin_oi_share
-                    raw_target_ntl = max(-oi_cap, min(oi_cap, raw_target_ntl))
+                raw_target_ntl = target_weights.get(coin, 0.0) * oi_scale * mid_equity
                 if abs(raw_target_ntl) < cfg.min_position_notional_usd:
                     raw_target_ntl = 0.0
 
@@ -1001,9 +1043,10 @@ def run_xsec_alpha_paper_tick(
                 cur_signed_ntl = _f(cur_pos.get("signed_notional_usd"), 0.0) if cur_pos else 0.0
                 delta_ntl = raw_target_ntl - cur_signed_ntl
                 is_closing = raw_target_ntl == 0.0 and cur_pos is not None
+                is_opening = raw_target_ntl != 0.0 and cur_pos is None
                 is_flip = (cur_signed_ntl * raw_target_ntl) < -1e-6
 
-                if (not is_closing) and (not is_flip) and abs(delta_ntl) < deadband_usd:
+                if (not is_closing) and (not is_opening) and (not is_flip) and abs(delta_ntl) < deadband_usd:
                     continue
 
                 trade_ntl = abs(delta_ntl)

@@ -634,3 +634,61 @@ def test_gappy_signal_window_rejected_by_timestamp_and_zero_gross_flattens(tmp_p
     assert r_flat["summary"]["open_positions"] == 0
     assert r_flat["summary"]["gross_notional_usd"] == 0.0
     assert all(tr["exit_reason"] == "zero_target_gross" for tr in r_flat["trades"] if tr["action"] == "CLOSE")
+
+
+def test_stale_endpoint_rejected_oi_neutral_projection_detail_loader_and_metrics(tmp_path: Path) -> None:
+    from hl_quant import hl_strategy_updates as su
+    from hl_quant import metrics as m_mod
+
+    now_ms = 1_796_500_000_000
+    ctxs, candles, funding = _make_synthetic_market(now_ms=now_ms, n_hours=190)
+
+    # 1. Removing ETH's last 6 candles makes its endpoint stale -> must reject ETH instead of trading stale signal
+    candles_stale_eth = dict(candles)
+    candles_stale_eth["ETH"] = list(candles["ETH"][:-6])
+    cfg = xsec.XSecAlphaConfig(min_active_coins=8, target_gross_leverage=1.5)
+    weights_st, meta_st = xsec.compute_xsec_target_weights(
+        live_ctxs=ctxs,
+        candles_by_coin=candles_stale_eth,
+        funding_by_coin=funding,
+        now_ms=now_ms,
+        cfg=cfg,
+    )
+    assert "ETH" not in weights_st
+    assert meta_st["rejected"].get("ETH") == "stale_candle_endpoint"
+
+    # 2. Binding 1%-of-OI limit at $1M equity must be incorporated inside projection, preserving neutrality
+    ctxs_tight_oi = {k: dict(v) for k, v in ctxs.items()}
+    ctxs_tight_oi["ETH"]["oi_usd"] = 10_000_000.0  # 1% OI = $100k = 10% weight cap on $1M equity
+    cfg_big = xsec.XSecAlphaConfig(
+        starting_capital_usd=1_000_000.0,
+        min_active_coins=8,
+        target_gross_leverage=1.5,
+        max_single_coin_weight=0.20,
+        max_coin_oi_share=0.01,
+    )
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    res = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg_big,
+        now_ms=now_ms,
+        live_ctxs=ctxs_tight_oi,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+    )
+    assert res["summary"]["open_positions"] >= 8
+    eth_pos = res["state"]["positions"].get("ETH")
+    if eth_pos is not None:
+        assert float(eth_pos["notional_usd"]) <= 100_000.0 + 1.0
+    assert abs(res["state"]["net_dollar_exposure_usd"]) / res["state"]["equity_usd"] < 0.01
+    assert abs(res["state"]["net_btc_beta"]) < 0.01
+
+    # 3. Strategy detail loader returns non-empty positions and mandate for xsec_alpha_paper
+    detail = su.build_strategy_detail_payload(tmp_path, "xsec_alpha_paper")
+    assert detail is not None
+    assert len(detail["positions"]) == res["summary"]["open_positions"]
+    assert detail["mandate"].get("max_leverage")
+
+    # 4. OpenMetrics emits Grafana core-compatible category="Market Neutral"
+    text = m_mod.render_prometheus_metrics({"xsec_alpha_paper": res["state"]}, analytics={})
+    assert 'strategy="xsec_alpha_paper",category="Market Neutral"' in text
