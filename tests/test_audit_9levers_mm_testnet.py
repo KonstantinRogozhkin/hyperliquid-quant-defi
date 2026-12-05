@@ -87,9 +87,9 @@ def test_lever9a_dynamic_quoting_floor_and_no_bbo_clamp_below_calibrated() -> No
 
 
 def test_lever9a_tkan_ic_gating_zeroes_below_0_03_and_universe_scoring() -> None:
-    """RollingAlphaDecayMonitor zeroes tkan_tilt_bps when IC < +0.03; universe scoring prefers +IC/+margin."""
+    """RollingAlphaDecayMonitor zeroes tkan_tilt_bps when IC < +0.05 (T-KAN v4); universe scoring prefers +IC/+margin."""
     mon = tkan.RollingAlphaDecayMonitor(window_size=30, min_samples=10)
-    assert mon.zero_ic_threshold == pytest.approx(0.03)
+    assert mon.zero_ic_threshold == pytest.approx(0.05)
 
     # Feed weakly/negatively correlated predictions so IC < 0.03
     rng = np.random.default_rng(7)

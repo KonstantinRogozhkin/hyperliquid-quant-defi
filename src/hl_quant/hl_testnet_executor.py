@@ -44,6 +44,16 @@ class AssetSpec:
 
 
 LIQUID_MAJOR_COINS = frozenset({"BTC", "ETH", "SOL", "HYPE"})
+DEFAULT_TESTNET_BLOCKED_COINS: tuple[str, ...] = (
+    "WLFI",
+    "SKY",
+    "PONS",
+    "VVV",
+    "TRUMP",
+    "XMR",
+    "LIT",
+    "INJ",
+)
 DEFAULT_TESTNET_LIQUID_ALLOWLIST: tuple[str, ...] = (
     "BTC",
     "ETH",
@@ -125,6 +135,9 @@ class RiskLimits:
     # Do not OPEN exposure where the thin Testnet book mid deviates from the oracle by more than
     # this (reduce-only orders are still allowed): joining a dislocated book buys the dislocation.
     max_entry_oracle_dev_pct: float = 1.0
+    # Optional tiered oracle band (%) for LIQUID_MAJOR_COINS only (e.g. 0.35% on BTC/ETH/SOL/HYPE
+    # while keeping 0.15% strict on non-major alts; 0.0 falls back to max_entry_oracle_dev_pct).
+    max_major_entry_oracle_dev_pct: float = 0.0
     # Thin-book entry spread & top-5 L2 depth guards (prevent entering empty/gapped Testnet alts like WLFI).
     max_entry_spread_bps: float = DEFAULT_TESTNET_MAX_ENTRY_SPREAD_BPS
     min_entry_top5_depth_usd: float = DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD
@@ -2610,16 +2623,23 @@ def cancel_failed_coins(records: list[dict[str, Any]], requested: list[dict[str,
 def oracle_band_blocked_coins(
     bbo: dict[str, tuple[float, float, int]], reference_px: dict[str, float] | None, limits: RiskLimits
 ) -> set[str]:
-    """Coins whose book mid deviates from the oracle reference by more than ``max_entry_oracle_dev_pct``."""
+    """Coins whose book mid deviates from the oracle reference by more than the applicable oracle band."""
     out: set[str] = set()
     if not reference_px or limits.max_entry_oracle_dev_pct <= 0:
         return out
+    major_dev = float(limits.max_major_entry_oracle_dev_pct)
     for coin, (bid, ask, _) in bbo.items():
         ref = reference_px.get(coin)
         mid = 0.5 * (bid + ask)
         if ref is None or not (math.isfinite(float(ref)) and float(ref) > 0) or mid <= 0:
             continue
-        if abs(mid / float(ref) - 1.0) * 100.0 > limits.max_entry_oracle_dev_pct:
+        is_major = str(coin or "").strip().upper() in LIQUID_MAJOR_COINS
+        coin_dev_cap = (
+            max(float(limits.max_entry_oracle_dev_pct), major_dev)
+            if (is_major and major_dev > 0.0)
+            else float(limits.max_entry_oracle_dev_pct)
+        )
+        if abs(mid / float(ref) - 1.0) * 100.0 > coin_dev_cap:
             out.add(coin)
     return out
 
@@ -2880,29 +2900,100 @@ def _extract_ioc_filled_sz(resp: object) -> tuple[float, bool]:
     return tot, True
 
 
-def _submit_alo_orders(adapter: Any, orders: list[PlannedOrder]) -> list[dict[str, Any]]:
-    """Submit pure ALO batch via ``place_bulk_alo_orders`` when available, catching transport errors."""
+def _is_post_only_cross_rejection(resp: dict[str, Any]) -> bool:
+    """Return True when a Hyperliquid ALO response indicates a post-only BBO cross rejection."""
+    blob = json.dumps(resp, default=str).lower()
+    return (
+        "post only" in blob
+        or "post-only" in blob
+        or "immediately matched" in blob
+        or "alo_would_cross" in blob
+        or "would have immediately matched" in blob
+    )
+
+
+def _step_order_passive_one_tick(order: PlannedOrder, spec: AssetSpec | None) -> PlannedOrder | None:
+    """Return a strictly more passive pure-ALO copy stepped 1 tick away from touch (buy down, sell up)."""
+    sz_dec = spec.sz_decimals if spec is not None else 2
+    px = float(order.limit_px)
+    if not (math.isfinite(px) and px > 0.0):
+        return None
+    # One minimal price step consistent with HL 5-sig-fig / (6 - sz_decimals) tick grid
+    max_dec = max(0, 6 - int(sz_dec))
+    dec_step = 10.0 ** (-max_dec)
+    sig_exp = int(math.floor(math.log10(px))) - 4
+    sig_step = 10.0 ** sig_exp
+    tick = max(dec_step, sig_step)
+    raw_px = (px - tick) if order.side == "buy" else (px + tick)
+    if raw_px <= 0.0:
+        return None
+    try:
+        new_px = round_hl_price(raw_px, sz_dec, side=order.side)
+    except ValueError:
+        return None
+    if (order.side == "buy" and new_px >= px) or (order.side == "sell" and new_px <= px):
+        return None
+    return PlannedOrder(
+        coin=order.coin,
+        side=order.side,
+        limit_px=new_px,
+        sz=order.sz,
+        notional_usd=round(order.sz * new_px, 2),
+        tif="Alo",
+        reduce_only=order.reduce_only,
+        child_index=order.child_index,
+        recommended_pause_sec=order.recommended_pause_sec,
+        est_concave_impact_bps=order.est_concave_impact_bps,
+    )
+
+
+def _submit_alo_orders(
+    adapter: Any,
+    orders: list[PlannedOrder],
+    *,
+    meta: dict[str, AssetSpec] | None = None,
+    retry_post_only_cross: bool = True,
+) -> list[dict[str, Any]]:
+    """Submit pure ALO batch via ``place_bulk_alo_orders`` when available, with pure-ALO 1-tick passive retry on post-only crosses."""
     if not orders:
         return []
-    if hasattr(adapter, "place_bulk_alo_orders"):
-        try:
-            resps = adapter.place_bulk_alo_orders(orders)
-            if isinstance(resps, list) and len(resps) == len(orders):
-                return resps
-        except Exception as exc:
-            err_str = f"{type(exc).__name__}: {exc}"
-            return [
-                {"order": o.to_dict(), "status": "err", "response": {"status": "err", "response": err_str}}
-                for o in orders
-            ]
-    out: list[dict[str, Any]] = []
-    for o in orders:
-        try:
-            out.append(adapter.place_alo_order(o))
-        except Exception as exc:
-            err_str = f"{type(exc).__name__}: {exc}"
-            out.append({"order": o.to_dict(), "status": "err", "response": {"status": "err", "response": err_str}})
-    return out
+
+    def _submit_once(batch: list[PlannedOrder]) -> list[dict[str, Any]]:
+        if hasattr(adapter, "place_bulk_alo_orders"):
+            try:
+                resps = adapter.place_bulk_alo_orders(batch)
+                if isinstance(resps, list) and len(resps) == len(batch):
+                    return resps
+            except Exception as exc:
+                err_str = f"{type(exc).__name__}: {exc}"
+                return [
+                    {"order": o.to_dict(), "status": "err", "response": {"status": "err", "response": err_str}}
+                    for o in batch
+                ]
+        out_single: list[dict[str, Any]] = []
+        for o in batch:
+            try:
+                out_single.append(adapter.place_alo_order(o))
+            except Exception as exc:
+                err_str = f"{type(exc).__name__}: {exc}"
+                out_single.append({"order": o.to_dict(), "status": "err", "response": {"status": "err", "response": err_str}})
+        return out_single
+
+    resps = _submit_once(orders)
+    if retry_post_only_cross and len(resps) == len(orders):
+        retry_indices: list[int] = []
+        retry_batch: list[PlannedOrder] = []
+        for idx, (ord_i, resp_i) in enumerate(zip(orders, resps, strict=True)):
+            if isinstance(resp_i, dict) and _is_post_only_cross_rejection(resp_i):
+                stepped = _step_order_passive_one_tick(ord_i, (meta or {}).get(ord_i.coin))
+                if stepped is not None:
+                    retry_indices.append(idx)
+                    retry_batch.append(stepped)
+        if retry_batch:
+            retry_resps = _submit_once(retry_batch)
+            for idx, r_new in zip(retry_indices, retry_resps, strict=False):
+                resps[idx] = r_new
+    return resps
 
 
 def _execute_two_leg_sequential(
@@ -2956,7 +3047,7 @@ def _execute_two_leg_sequential(
     events: list[dict[str, Any]] = []
 
     if ro_orders:
-        ro_resps = _submit_alo_orders(adapter, ro_orders)
+        ro_resps = _submit_alo_orders(adapter, ro_orders, meta=meta)
         submitted.extend(ro_orders)
         placed.extend(ro_resps)
 
@@ -3145,7 +3236,7 @@ def _execute_two_leg_sequential(
         rem_entries = []
     elif rem_entries:
         # Unpaired single-sided remaining entries (already delta-guarded by EXEC-10): submit directly.
-        rem_resps = _submit_alo_orders(adapter, rem_entries)
+        rem_resps = _submit_alo_orders(adapter, rem_entries, meta=meta)
         submitted.extend(rem_entries)
         placed.extend(rem_resps)
 
@@ -3249,7 +3340,7 @@ def _execute_two_leg_sequential(
         planned_a_ntl = sum(_order_ntl(o) for o in leg_a)
         planned_b_ntl = sum(_order_ntl(o) for o in leg_b)
 
-        resps_a = _submit_alo_orders(adapter, leg_a)
+        resps_a = _submit_alo_orders(adapter, leg_a, meta=meta)
         submitted.extend(leg_a)
         placed.extend(resps_a)
         ok_a = sum(1 for r in resps_a if _order_record_succeeded(r))
@@ -3403,7 +3494,7 @@ def _execute_two_leg_sequential(
                 )
 
         if scaled_b:
-            resps_b = _submit_alo_orders(adapter, scaled_b)
+            resps_b = _submit_alo_orders(adapter, scaled_b, meta=meta)
             submitted.extend(scaled_b)
             placed.extend(resps_b)
             events.append(
@@ -3950,7 +4041,7 @@ def execute_rebalance_cycle(
                 sibling_open_orders_by_subaccount,
                 own_subaccount=subaccount_address or sleeve_id,
             )
-        placed = _submit_alo_orders(adapter, derisk_orders)
+        placed = _submit_alo_orders(adapter, derisk_orders, meta=meta)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count
         summary = {
@@ -4419,7 +4510,7 @@ def execute_rebalance_cycle(
             )
         else:
             submitted_orders = executable
-            placed = _submit_alo_orders(adapter, submitted_orders)
+            placed = _submit_alo_orders(adapter, submitted_orders, meta=meta)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count
         cycle_status = "order_rejected" if (submitted_orders and ok_count == 0 and rejected_count > 0) else "ok"
@@ -4794,14 +4885,58 @@ def spot_perp_state_to_target_weights(spot_perp_state_json: Path) -> dict[str, f
     return {c: round(v / equity, 6) for c, v in net_usd.items() if math.isfinite(v) and abs(v / equity) >= 1e-4}
 
 
+def xs_funding_shock_state_to_target_weights(
+    state_json: Path,
+    *,
+    max_gross_leverage: float = 1.0,
+) -> dict[str, float]:
+    """Convert ``hl_xs_funding_shock_paper/state.json`` open positions into signed per-coin target weights."""
+    if not state_json.is_file():
+        return {}
+    try:
+        st = json.loads(state_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(st, dict):
+        return {}
+    eq = max(_safe_finite_float(st.get("equity_usd"), 100_000.0), 1.0)
+    positions = st.get("positions")
+    if not isinstance(positions, dict):
+        return {}
+    raw: dict[str, float] = {}
+    for coin_k, pos in positions.items():
+        if not isinstance(pos, dict):
+            continue
+        coin = str(pos.get("coin") or coin_k).strip()
+        if not coin:
+            continue
+        w_val = _safe_finite_float(pos.get("weight"), 0.0)
+        if abs(w_val) < 1e-6:
+            signed_ntl = _safe_finite_float(pos.get("signed_notional_usd"), 0.0)
+            if abs(signed_ntl) < 1e-6:
+                ntl = abs(_safe_finite_float(pos.get("notional_usd"), 0.0))
+                side_s = str(pos.get("side") or "").strip().lower()
+                sgn = -1.0 if side_s in {"short", "sell"} else (1.0 if side_s in {"long", "buy"} else 0.0)
+                signed_ntl = sgn * ntl
+            w_val = signed_ntl / eq
+        if abs(w_val) >= 1e-4:
+            raw[coin] = raw.get(coin, 0.0) + w_val
+    gross = sum(abs(v) for v in raw.values())
+    if max_gross_leverage > 0.0 and gross > max_gross_leverage:
+        scale = max_gross_leverage / gross
+        raw = {c: v * scale for c, v in raw.items()}
+    return {c: round(v, 6) for c, v in raw.items() if abs(v) >= 1e-4}
+
+
 def resolve_effective_signal_source(
     state_json: Path | None,
     *,
     signal_source: str | None = None,
     stat_arb_state_json: Path | None = None,
     spot_perp_state_json: Path | None = None,
+    xs_funding_shock_state_json: Path | None = None,
 ) -> str:
-    """Resolve effective target signal source ('stat_arb', 'spot_perp', 'spot_perp+stat_arb', or 'metamodel')."""
+    """Resolve effective target signal source ('stat_arb', 'spot_perp', 'xs_funding_shock', composite, or 'metamodel')."""
     eff_src = (
         signal_source.strip().lower()
         if signal_source and signal_source.strip()
@@ -4811,6 +4946,8 @@ def resolve_effective_signal_source(
         return eff_src
     if stat_arb_state_json is not None and stat_arb_state_json.is_file():
         return "stat_arb"
+    if xs_funding_shock_state_json is not None and xs_funding_shock_state_json.is_file():
+        return "xs_funding_shock"
     if (
         spot_perp_state_json is not None
         and spot_perp_state_json.is_file()
@@ -4827,8 +4964,9 @@ def resolve_executor_target_weights(
     signal_source: str | None = None,
     stat_arb_state_json: Path | None = None,
     spot_perp_state_json: Path | None = None,
+    xs_funding_shock_state_json: Path | None = None,
 ) -> dict[str, float]:
-    """Resolve per-coin executor target weights from explicit CLI override, Spot-Perp/Stat-Arb, or Metamodel state."""
+    """Resolve per-coin executor target weights from explicit CLI override, Spot-Perp/Stat-Arb/XS-Funding-Shock, or Metamodel state."""
     if targets_str:
         out: dict[str, float] = {}
         for part in targets_str.split(","):
@@ -4843,12 +4981,30 @@ def resolve_executor_target_weights(
         signal_source=signal_source,
         stat_arb_state_json=stat_arb_state_json,
         spot_perp_state_json=spot_perp_state_json,
+        xs_funding_shock_state_json=xs_funding_shock_state_json,
     )
 
     if eff_src == "stat_arb":
         if stat_arb_state_json is None:
             raise ValueError("stat_arb_state_json is required when signal_source='stat_arb'")
         return stat_arb_state_to_target_weights(stat_arb_state_json)
+
+    if eff_src == "xs_funding_shock":
+        if xs_funding_shock_state_json is None:
+            raise ValueError("xs_funding_shock_state_json is required when signal_source='xs_funding_shock'")
+        return xs_funding_shock_state_to_target_weights(xs_funding_shock_state_json)
+
+    if eff_src in {"stat_arb+xs_funding_shock", "xs_funding_shock+stat_arb"}:
+        if stat_arb_state_json is None and xs_funding_shock_state_json is None:
+            raise ValueError("stat_arb_state_json or xs_funding_shock_state_json is required for composite signal_source")
+        combined_sa_xs: dict[str, float] = {}
+        if stat_arb_state_json is not None:
+            for c, w in stat_arb_state_to_target_weights(stat_arb_state_json).items():
+                combined_sa_xs[c] = combined_sa_xs.get(c, 0.0) + w
+        if xs_funding_shock_state_json is not None:
+            for c, w in xs_funding_shock_state_to_target_weights(xs_funding_shock_state_json).items():
+                combined_sa_xs[c] = combined_sa_xs.get(c, 0.0) + w
+        return {c: round(w, 6) for c, w in combined_sa_xs.items() if abs(w) >= 1e-4}
 
     if eff_src == "spot_perp":
         if spot_perp_state_json is None:

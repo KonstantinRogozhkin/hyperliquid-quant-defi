@@ -130,6 +130,42 @@ def is_hip3_growth_market(coin: str, *, growth_mode: bool | None = None) -> bool
     return c.upper() not in _KNOWN_HIP3_STANDARD_FEE_MARKETS
 
 
+_CRYPTO_DVOL_SENSITIVE_HIP3_BASES: frozenset[str] = frozenset(
+    {
+        "BTC",
+        "ETH",
+        "SOL",
+        "HYPE",
+        "XRP",
+        "DOGE",
+        "SUI",
+        "ARB",
+        "OP",
+        "AVAX",
+        "LINK",
+        "PAXG",
+        "MSTR",
+        "COIN",
+        "CRCL",
+        "STRC",
+    }
+)
+
+
+def is_crypto_dvol_sensitive_coin(coin: str) -> bool:
+    """Return True when ``coin`` is crypto or a crypto-proxy equity sensitive to BTC DVOL.
+
+    Native HyperCore crypto perps (no ``:`` prefix) and HIP-3 crypto / crypto-proxy tickers
+    (``MSTR``, ``COIN``, ``CRCL``, ``STRC``, ``BTC``, ``ETH``, etc.) remain guarded by Deribit
+    BTC DVOL; non-crypto TradFi equities, commodities, FX, and indices are never halted by BTC DVOL.
+    """
+    c = str(coin or "").strip()
+    if not c or ":" not in c:
+        return True
+    base = c.split(":", 1)[-1].strip().upper()
+    return base in _CRYPTO_DVOL_SENSITIVE_HIP3_BASES
+
+
 def _is_hip3_us_equity_ticker(coin: str) -> bool:
     """Return True for HIP-3 single-name US equity perp tickers (e.g. ``xyz:NVDA``, ``xyz:TSLA``)."""
     c = str(coin or "").strip()
@@ -148,17 +184,22 @@ def evaluate_dvol_mm_guard(
     btc_dvol: float | None,
     btc_dvol_24h_ratio: float | None = None,
     *,
+    coin: str | None = None,
     warn_level: float = 60.0,
     halt_level: float = 75.0,
     spike_ratio: float = 1.15,
 ) -> tuple[bool, float, float, str | None]:
     """Evaluate MM-only Deribit BTC DVOL regime guard (strictly fail-open on missing/invalid inputs).
 
+    When ``coin`` is provided and is a non-crypto TradFi HIP-3 asset (e.g. ``xyz:NVDA``,
+    ``xyz:SILVER``), BTC DVOL never throttles or halts quoting.
     Returns ``(should_halt, spread_mult, inv_cap_scale, halt_or_regime_tag)``:
     - ``btc_dvol > 75`` -> halt quoting / flatten (`should_halt=True`, `inv_cap_scale=0.0`).
     - ``btc_dvol > 60`` or ``btc_dvol_24h_ratio > 1.15`` -> widen spreads `2.0x`, cut max inventory to `0.25x`.
     - Missing / non-finite / normal -> `(False, 1.0, 1.0, None)`.
     """
+    if coin is not None and not is_crypto_dvol_sensitive_coin(coin):
+        return False, 1.0, 1.0, None
     dvol_ok = btc_dvol is not None and math.isfinite(btc_dvol) and btc_dvol > 0.0
     ratio_ok = btc_dvol_24h_ratio is not None and math.isfinite(btc_dvol_24h_ratio) and btc_dvol_24h_ratio > 0.0
     if not dvol_ok and not ratio_ok:
@@ -304,6 +345,10 @@ def discover_mm_target_coins(
     tkan_ic_by_coin: Mapping[str, float] | None = None,
     as_min_half_spread_by_coin: Mapping[str, float] | None = None,
     book_spread_by_coin: Mapping[str, float] | None = None,
+    sigma_1s_by_coin: Mapping[str, float] | None = None,
+    maker_fee_by_coin: Mapping[str, float] | None = None,
+    min_spread_to_vol_ratio: float | None = None,
+    min_tkan_ic: float | None = None,
 ) -> tuple[str, ...]:
     """Discover HIP-3 Growth Mode (0.30 bps maker) + mid-liq alt MM targets excluding compressed majors."""
     limit = max(0, int(max_coins))
@@ -313,7 +358,32 @@ def discover_mm_target_coins(
     hip3_excluded = excluded | (
         set(_DEFAULT_COMPRESSED_HIP3_INDICES) if hip3_min_book_spread_bps is not None else set()
     )
-    use_alpha_scoring = tkan_ic_by_coin is not None or as_min_half_spread_by_coin is not None
+    use_alpha_scoring = (
+        tkan_ic_by_coin is not None
+        or as_min_half_spread_by_coin is not None
+        or sigma_1s_by_coin is not None
+        or min_spread_to_vol_ratio is not None
+        or min_tkan_ic is not None
+    )
+
+    def _passes_v4_quality_gates(sym: str, eff_full_sp_bps: float | None) -> bool:
+        if min_tkan_ic is not None and tkan_ic_by_coin is not None and sym in tkan_ic_by_coin:
+            ic_v = float(tkan_ic_by_coin[sym])
+            if math.isfinite(ic_v) and ic_v < float(min_tkan_ic):
+                return False
+        if min_spread_to_vol_ratio is not None and sigma_1s_by_coin is not None and sym in sigma_1s_by_coin:
+            sig_v = float(sigma_1s_by_coin[sym])
+            sp_v = eff_full_sp_bps if eff_full_sp_bps is not None else (book_spread_by_coin or {}).get(sym)
+            if sp_v is not None and math.isfinite(float(sp_v)) and math.isfinite(sig_v) and sig_v > 0.0:
+                coin_fee = (
+                    float(maker_fee_by_coin[sym])
+                    if (maker_fee_by_coin is not None and sym in maker_fee_by_coin)
+                    else (HIP3_GROWTH_MAKER_FEE_BPS if ":" in sym else 1.5)
+                )
+                stv = (0.5 * float(sp_v) - coin_fee) / max(sig_v, 0.10)
+                if stv < float(min_spread_to_vol_ratio):
+                    return False
+        return True
 
     def _fallback() -> tuple[str, ...]:
         fb: list[str] = []
@@ -379,7 +449,7 @@ def discover_mm_target_coins(
                 min_hip3_sp = float(hip3_min_book_spread_bps)
                 for m in gm_markets[: max(limit * 4, 24)]:
                     bbo_sp = _fetch_l2_bbo_spread_bps(client, m.full_symbol, info_url=info_url)
-                    if bbo_sp is not None and bbo_sp > min_hip3_sp:
+                    if bbo_sp is not None and bbo_sp > min_hip3_sp and _passes_v4_quality_gates(m.full_symbol, bbo_sp):
                         if m.full_symbol not in hip3_candidates:
                             hip3_candidates.append(m.full_symbol)
                             if use_alpha_scoring:
@@ -401,6 +471,8 @@ def discover_mm_target_coins(
                                 break
             else:
                 for m in gm_markets:
+                    if not _passes_v4_quality_gates(m.full_symbol, None):
+                        continue
                     if m.full_symbol not in hip3_candidates:
                         hip3_candidates.append(m.full_symbol)
                         if use_alpha_scoring:
@@ -438,7 +510,7 @@ def discover_mm_target_coins(
             for q in pre_alts[: max(limit * 4, 24)]:
                 bbo_sp = _fetch_l2_bbo_spread_bps(client, q.raw_symbol, info_url=info_url)
                 eff_sp = bbo_sp if bbo_sp is not None else q.spread_bps
-                if eff_sp is not None and eff_sp > float(min_book_spread_bps):
+                if eff_sp is not None and eff_sp > float(min_book_spread_bps) and _passes_v4_quality_gates(q.raw_symbol, float(eff_sp)):
                     scored_alts.append((q.day_vol_usd, float(eff_sp), q.raw_symbol))
                     if use_alpha_scoring:
                         scored_pool.append(
@@ -542,7 +614,8 @@ class ASParams:
     vpin_min_volume_usd: float = 2_500.0  # Minimum notional flow before VPIN widens spreads
     vpin_widen_threshold: float = 0.75  # |V_buy - V_sell| / (V_buy + V_sell) trigger for 1.35x toxic spread + explicit cancel
     api_budget_free_buffer_reqs: int = 40  # Initial free requests before adaptive rate-limit throttle engages
-    hip3_growth_mode: bool = False  # HIP-3 Growth Mode (-90% fee/volume tier: 0.30 bps maker fee)
+    hip3_growth_mode: bool = False  # HIP-3 Growth Mode (-90% fee/volume tier: 0.30 bps maker fee at deployerFeeScale=1.0)
+    deployer_fee_scale: float | None = None  # Exact per-asset HIP-3 deployerFeeScale (None defaults to 1.0 -> 0.30 bps)
     max_quoting_half_spread_bps: float = 0.0  # Pause quoting if required half-spread exceeds this (0 = disabled)
     max_quoting_half_spread_book_mult: float = 0.0  # > 0 scales wide-spread pause cap to mult * rolling_median_half_spread_bps
     max_quoting_half_spread_hard_cap_bps: float = 20.0  # Absolute ceiling (bps) for relative wide-spread pause cap
@@ -606,8 +679,13 @@ class ASParams:
         return cls.retargeted_hip3_growth(**defaults)
 
     def effective_maker_fee_bps(self) -> float:
-        """Return active maker fee in bps (0.30 bps on HIP-3 Growth Mode, else ``maker_fee_bps``)."""
+        """Return active maker fee in bps (exact HIP-3 deployerFeeScale Growth tier, else ``maker_fee_bps``)."""
         if self.hip3_growth_mode:
+            dfs = self.deployer_fee_scale
+            if dfs is not None and (dfs - dfs == 0.0):
+                fs = dfs if dfs > 0.0 else 0.0
+                scale_mult = (1.0 + fs) if fs <= 1.0 else (2.0 * fs)
+                return round(0.15 * scale_mult, 4)
             return HIP3_GROWTH_MAKER_FEE_BPS
         return float(self.maker_fee_bps)
 
@@ -1395,6 +1473,7 @@ def compute_as_quotes(
     session_vol_mult: float = 1.0,
     btc_dvol: float | None = None,
     btc_dvol_24h_ratio: float | None = None,
+    h6_stress_bias: float = 0.0,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -1481,7 +1560,7 @@ def compute_as_quotes(
 
     dvol_spread_mult = 1.0
     dvol_inv_scale = 1.0
-    if btc_dvol is not None or btc_dvol_24h_ratio is not None:
+    if (btc_dvol is not None or btc_dvol_24h_ratio is not None) and is_crypto_dvol_sensitive_coin(book_coin):
         dvol_ok = btc_dvol is not None and btc_dvol > 0.0 and btc_dvol - btc_dvol == 0.0
         ratio_ok = (
             btc_dvol_24h_ratio is not None
@@ -1704,14 +1783,23 @@ def compute_as_quotes(
     target_inv_usd = 0.0
     f_share = params.funding_target_inventory_share
     if f_share > 0.0 and funding_rate_1h_bps != 0.0 and (funding_rate_1h_bps - funding_rate_1h_bps == 0.0):
-        abs_apr_est = (funding_rate_1h_bps if funding_rate_1h_bps >= 0.0 else -funding_rate_1h_bps) * 87.6
-        if abs_apr_est >= params.funding_target_inventory_min_apr_pct:
-            ramp = abs_apr_est / 40.0
-            if ramp > 1.0:
-                ramp = 1.0
-            if f_share > 0.75:
-                f_share = 0.75
-            target_inv_usd = (-1.0 if funding_rate_1h_bps > 0.0 else 1.0) * f_share * max_inv_usd * ramp
+        # HIP-3 US equity negative-funding spikes are 1h session/oracle artifacts that flip back positive:
+        # restrict HIP-3 US equity funding-skew strictly to SHORT+ (positive funding >= 30% APR).
+        is_hip3_eq_f = (":" in book_coin) and _is_hip3_us_equity_ticker(book_coin)
+        if not (is_hip3_eq_f and funding_rate_1h_bps < 0.0):
+            abs_apr_est = (funding_rate_1h_bps if funding_rate_1h_bps >= 0.0 else -funding_rate_1h_bps) * 87.6
+            min_f_apr = (
+                30.0
+                if (is_hip3_eq_f and params.funding_target_inventory_min_apr_pct < 30.0)
+                else params.funding_target_inventory_min_apr_pct
+            )
+            if abs_apr_est >= min_f_apr:
+                ramp = abs_apr_est / 40.0
+                if ramp > 1.0:
+                    ramp = 1.0
+                if f_share > 0.75:
+                    f_share = 0.75
+                target_inv_usd = (-1.0 if funding_rate_1h_bps > 0.0 else 1.0) * f_share * max_inv_usd * ramp
     q_lots = (eff_inv_usd - target_inv_usd) / order_unit_usd
     max_inv_or_unit = max_inv_usd if max_inv_usd > order_unit_usd else order_unit_usd
     max_lots_cap = 1.5 * max_inv_or_unit / order_unit_usd
@@ -1749,7 +1837,7 @@ def compute_as_quotes(
     total_spread_bps = (gamma * eff_sigma2 + adverse_term) * tox_mult
 
     is_growth = params.hip3_growth_mode
-    eff_maker_fee = HIP3_GROWTH_MAKER_FEE_BPS if is_growth else float(params.maker_fee_bps)
+    eff_maker_fee = params.effective_maker_fee_bps()
     eff_fee_floor = eff_maker_fee + params.min_edge_bps
     min_half_sp = params.min_half_spread_bps
     fee_floor = (
@@ -2024,11 +2112,13 @@ def compute_as_quotes(
             bid_px = None
             bid_sz = 0.0
 
-    # 5. Liquidation cascade one-sided block (never buy into downside cascade or sell into upside squeeze)
-    if liq_bias <= -0.5:
+    # 5. Liquidation cascade & H6 mark-oracle dislocation one-sided block
+    # (never catch a falling knife or sell into an upside squeeze / mark-oracle dislocation;
+    # apply bid & ask vetoes independently so conflicting signals suppress both sides!)
+    if liq_bias <= -0.5 or (h6_stress_bias <= -0.5 and (h6_stress_bias - h6_stress_bias == 0.0)):
         bid_px = None
         bid_sz = 0.0
-    elif liq_bias >= 0.5:
+    if liq_bias >= 0.5 or (h6_stress_bias >= 0.5 and (h6_stress_bias - h6_stress_bias == 0.0)):
         ask_px = None
         ask_sz = 0.0
 
@@ -3449,7 +3539,9 @@ def calibrate_as_arrival_intensity(
         non_adv_hits = max(0, hits - adv_hits)
         key_d = f"{float(d):g}"
         if hits > 0:
-            depth_tox_bps = float(np.mean(np.maximum(0.0, adv_drift[hit_mask])))
+            # Measure post-fill adverse toxicity relative to the resting quote fill price (m0 +/- d),
+            # not from mid m0, preventing the tox(d) > d back-of-book death spiral.
+            depth_tox_bps = max(0.0, float(np.mean(adv_drift[hit_mask] - float(d))))
             if depth_tox_bps > 0.0:
                 last_nonzero_tox_bps = depth_tox_bps
         else:
@@ -6415,6 +6507,8 @@ def run_mm_paper_queue_tick(
     alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
     quote_refresh_ms: float | None = None,
     growth_mode_by_coin: Mapping[str, bool] | None = None,
+    deployer_fee_scale_by_coin: Mapping[str, float] | None = None,
+    h6_stress_biases: Mapping[str, float] | None = None,
     btc_dvol: float | None = None,
     btc_dvol_24h_ratio: float | None = None,
 ) -> dict[str, Any]:
@@ -6512,10 +6606,15 @@ def run_mm_paper_queue_tick(
             coin_hip3_growth = bool(
                 params.hip3_growth_mode and is_hip3_growth_market(coin, growth_mode=coin_live_gm)
             )
+            coin_dfs = (
+                float(deployer_fee_scale_by_coin[coin])
+                if (deployer_fee_scale_by_coin is not None and coin in deployer_fee_scale_by_coin)
+                else params.deployer_fee_scale
+            )
             coin_params = (
                 params
-                if coin_hip3_growth == params.hip3_growth_mode
-                else replace(params, hip3_growth_mode=coin_hip3_growth)
+                if (coin_hip3_growth == params.hip3_growth_mode and coin_dfs == params.deployer_fee_scale)
+                else replace(params, hip3_growth_mode=coin_hip3_growth, deployer_fee_scale=coin_dfs)
             )
             eff_maker_fee = coin_params.effective_maker_fee_bps()
             eff_fee_floor = eff_maker_fee + coin_params.min_edge_bps
@@ -6743,6 +6842,7 @@ def run_mm_paper_queue_tick(
                 eff_order_usd = max(coin_params.min_order_usd, round(coin_params.base_order_usd * adv_size_scale, 2))
                 coin_params = replace(coin_params, base_order_usd=eff_order_usd)
 
+            coin_h6_bias = float((h6_stress_biases or {}).get(coin) or 0.0)
             dec = compute_as_quotes(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
@@ -6763,6 +6863,7 @@ def run_mm_paper_queue_tick(
                 session_vol_mult=sess_vol_mult,
                 btc_dvol=btc_dvol,
                 btc_dvol_24h_ratio=btc_dvol_24h_ratio,
+                h6_stress_bias=coin_h6_bias,
             )
             bid_quote_dist_bps = (
                 max(0.0, (mid - dec.bid_px) / mid * 1e4) if (dec.bid_px is not None and mid > 0.0) else None
@@ -6914,7 +7015,7 @@ def run_mm_paper_queue_tick(
                 new_inv_usd = 0.0
                 tick_coin_pnl = inv_mtm_pnl + spread_cap_delta + maker_fee_delta + funding_pnl
             else:
-                _, _, dvol_inv_scale_q, _ = evaluate_dvol_mm_guard(btc_dvol, btc_dvol_24h_ratio)
+                _, _, dvol_inv_scale_q, _ = evaluate_dvol_mm_guard(btc_dvol, btc_dvol_24h_ratio, coin=coin)
                 eff_max_inv_q = coin_params.max_inventory_usd * dvol_inv_scale_q
                 bid_q_usd = (
                     (float(dec.bid_sz) * float(dec.bid_px))
@@ -7336,6 +7437,8 @@ async def run_mm_paper_ws_loop(
     ws_messages: Iterable[dict[str, Any]] | None = None,
     stop_event: asyncio.Event | None = None,
     growth_mode_by_coin: Mapping[str, bool] | None = None,
+    deployer_fee_scale_by_coin: Mapping[str, float] | None = None,
+    h6_stress_biases: Mapping[str, float] | None = None,
     btc_dvol: float | None = None,
     btc_dvol_24h_ratio: float | None = None,
     btc_dvol_refresher: Callable[[], tuple[float | None, float | None]] | None = None,
@@ -7551,10 +7654,15 @@ async def run_mm_paper_ws_loop(
         coin_hip3_growth = bool(
             eff_params.hip3_growth_mode and is_hip3_growth_market(coin, growth_mode=coin_live_gm_ws)
         )
+        coin_dfs_ws = (
+            float(deployer_fee_scale_by_coin[coin])
+            if (deployer_fee_scale_by_coin is not None and coin in deployer_fee_scale_by_coin)
+            else eff_params.deployer_fee_scale
+        )
         coin_params = (
             eff_params
-            if coin_hip3_growth == eff_params.hip3_growth_mode
-            else replace(eff_params, hip3_growth_mode=coin_hip3_growth)
+            if (coin_hip3_growth == eff_params.hip3_growth_mode and coin_dfs_ws == eff_params.deployer_fee_scale)
+            else replace(eff_params, hip3_growth_mode=coin_hip3_growth, deployer_fee_scale=coin_dfs_ws)
         )
         eff_maker_fee = coin_params.effective_maker_fee_bps()
         eff_fee_floor = eff_maker_fee + coin_params.min_edge_bps
@@ -7687,6 +7795,7 @@ async def run_mm_paper_ws_loop(
             session_vol_mult=sess_vol_mult_ws,
             btc_dvol=cur_btc_dvol,
             btc_dvol_24h_ratio=cur_btc_dvol_ratio,
+            h6_stress_bias=float((h6_stress_biases or {}).get(coin) or 0.0),
         )
         ws_quoted_half_sp_bps = 0.0
         if dec.bid_px is not None and dec.ask_px is not None and mid > 0.0:
@@ -8019,6 +8128,7 @@ async def run_mm_paper_ws_loop(
                 session_vol_mult=sess_vol_mult_ws,
                 btc_dvol=cur_btc_dvol,
                 btc_dvol_24h_ratio=cur_btc_dvol_ratio,
+                h6_stress_bias=float((h6_stress_biases or {}).get(coin) or 0.0),
             )
             if dec.halt_reason is not None:
                 pause_reason = dec.halt_reason

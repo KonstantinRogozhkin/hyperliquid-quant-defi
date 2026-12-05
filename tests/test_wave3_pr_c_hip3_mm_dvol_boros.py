@@ -211,9 +211,9 @@ def test_mm_deribit_btc_dvol_guard_and_hip3_growth_fee_floor(tmp_path: Path) -> 
         dvol_err, ratio_err = mm.fetch_deribit_btc_dvol(c_err, now_ms=t_now, cache_ttl_s=0.0)
     assert dvol_err is None and ratio_err is None
 
-    # 2. compute_as_quotes DVOL regimes
+    # 2. compute_as_quotes DVOL regimes (crypto-proxy xyz:MSTR is BTC DVOL-sensitive; TradFi xyz:SILVER is decoupled)
     book = mm.L2BookSnapshot(
-        coin="xyz:SILVER",
+        coin="xyz:MSTR",
         observed_ms=t_now,
         best_bid=29.99,
         best_ask=30.01,
@@ -224,7 +224,7 @@ def test_mm_deribit_btc_dvol_guard_and_hip3_growth_fee_floor(tmp_path: Path) -> 
         microprice=30.0,
         book_spread_bps=6.67,
     )
-    spec = mm.AssetSpec(coin="xyz:SILVER", sz_decimals=2, max_leverage=10, growth_mode=True)
+    spec = mm.AssetSpec(coin="xyz:MSTR", sz_decimals=2, max_leverage=10, growth_mode=True)
     params = mm.ASParams.mm_v31_hip3_growth(
         require_book_half_spread_ge_calibrated=False,
         max_inventory_usd=1_000.0,
@@ -243,10 +243,25 @@ def test_mm_deribit_btc_dvol_guard_and_hip3_growth_fee_floor(tmp_path: Path) -> 
     q_norm_flat = mm.compute_as_quotes(book, spec, inventory_sz=0.0, sigma_tau_bps=4.0, params=params, btc_dvol=45.0)
     assert q_warn_flat.half_spread_bps == pytest.approx(2.0 * q_norm_flat.half_spread_bps, rel=0.05)
 
-    # At dvol=78 (>75): full MM halt
+    # At dvol=78 (>75): full MM halt on crypto-proxy xyz:MSTR, while TradFi commodity xyz:SILVER keeps quoting cleanly
     q_halt = mm.compute_as_quotes(book, spec, inventory_sz=0.0, sigma_tau_bps=4.0, params=params, btc_dvol=78.0)
     assert q_halt.halt_reason is not None and q_halt.halt_reason.startswith("btc_dvol_halt:")
     assert q_halt.bid_px is None and q_halt.ask_px is None
+    silver_book = mm.L2BookSnapshot(
+        coin="xyz:SILVER",
+        observed_ms=t_now,
+        best_bid=29.99,
+        best_ask=30.01,
+        bid_sz1=500.0,
+        ask_sz1=500.0,
+        imbalance5=0.0,
+        mid_px=30.0,
+        microprice=30.0,
+        book_spread_bps=6.67,
+    )
+    silver_spec = mm.AssetSpec(coin="xyz:SILVER", sz_decimals=2, max_leverage=10, growth_mode=True)
+    q_silver = mm.compute_as_quotes(silver_book, silver_spec, inventory_sz=0.0, sigma_tau_bps=4.0, params=params, btc_dvol=78.0)
+    assert q_silver.halt_reason is None and q_silver.bid_px is not None and q_silver.ask_px is not None
 
     # 3. HIP-3 Growth calibration floor avoids double fee subtraction when cal_coin["maker_fee_bps"] == 0.30
     cal_dir = tmp_path / "hl_mm_calibration"
@@ -582,8 +597,8 @@ def test_pr138_codex_regressions_nav_guard_settle_fee_cex_retention_and_ws_dvol_
     (cal_dir / "calibration.json").write_text(
         json.dumps(
             {
-                "xyz:SILVER": {
-                    "coin": "xyz:SILVER",
+                "xyz:MSTR": {
+                    "coin": "xyz:MSTR",
                     "calibration_ok": True,
                     "observed_at_ms": t0 - 60_000,
                     "implied_min_half_spread_bps": 2.0,
@@ -605,22 +620,22 @@ def test_pr138_codex_regressions_nav_guard_settle_fee_cex_retention_and_ws_dvol_
     def _msg_stream():
         yield {
             "channel": "l2Book",
-            "data": {"coin": "xyz:SILVER", "time": t0, "levels": [[{"px": "29.99", "sz": "500"}], [{"px": "30.01", "sz": "500"}]]},
+            "data": {"coin": "xyz:MSTR", "time": t0, "levels": [[{"px": "29.99", "sz": "500"}], [{"px": "30.01", "sz": "500"}]]},
         }
         time.sleep(0.08)
         yield {
             "channel": "l2Book",
-            "data": {"coin": "xyz:SILVER", "time": t0 + 500, "levels": [[{"px": "29.99", "sz": "500"}], [{"px": "30.01", "sz": "500"}]]},
+            "data": {"coin": "xyz:MSTR", "time": t0 + 500, "levels": [[{"px": "29.99", "sz": "500"}], [{"px": "30.01", "sz": "500"}]]},
         }
 
     ws_params = mm.ASParams.mm_v31_hip3_growth(require_book_half_spread_ge_calibrated=False)
     res_ws = asyncio.run(
         mm.run_mm_paper_ws_loop(
             ws_root,
-            coins=("xyz:SILVER",),
+            coins=("xyz:MSTR",),
             params=ws_params,
             ws_messages=_msg_stream(),
-            growth_mode_by_coin={"xyz:SILVER": True},
+            growth_mode_by_coin={"xyz:MSTR": True},
             btc_dvol=45.0,
             btc_dvol_24h_ratio=1.0,
             btc_dvol_refresher=_dvol_refresher,
@@ -629,7 +644,7 @@ def test_pr138_codex_regressions_nav_guard_settle_fee_cex_retention_and_ws_dvol_
     )
     assert refresh_calls["n"] >= 1
     assert res_ws["btc_dvol"] == pytest.approx(80.0)
-    assert str(res_ws["summaries"]["xyz:SILVER"]["halt_reason"]).startswith("btc_dvol_halt:")
+    assert str(res_ws["summaries"]["xyz:MSTR"]["halt_reason"]).startswith("btc_dvol_halt:")
 
 
 def test_pr138_round2_ewma14_open_pos_dvol_queue_cap_and_boros_settle_fee_telemetry(tmp_path: Path) -> None:
@@ -781,7 +796,8 @@ def test_pr138_round3_cex_short_interval_14d_ewma_full_window_and_okx_pagination
 
     with httpx.Client(transport=httpx.MockTransport(gate_handler)) as c_gate:
         ew72, ew7d, ew14d = bff.fetch_cex_funding_ewma_14d_apr_pct(c_gate, "gate", "ETH")
-    assert seen_gate_limits == [360]
+    # Wave-4 PR 4 extends lookback to 3*tau (1008h), capped at Gate's 1000-row API limit
+    assert seen_gate_limits == [1000]
     assert ew72 is not None and ew7d is not None and ew14d is not None
     # With full 360h history, the single 1h spike does NOT dominate the 14d EWMA (~9%, NOT ~77%!)
     assert 8.0 <= ew14d <= 10.5

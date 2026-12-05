@@ -118,10 +118,14 @@ class BorosPaperConfig:
         return asdict(self)
 
 
+_BOROS_SOLO_CEX_VENUES: frozenset[str] = frozenset({"gate", "binance", "okx", "bybit", "kucoin"})
+_BOROS_STABLE_COLLATERALS: frozenset[str] = frozenset({"USDT0", "USDT", "USDC", "USD"})
+
+
 def _resolve_boros_venue(mkt_or_pos: dict[str, Any]) -> str:
-    """Resolve canonical Boros market venue (``hyperliquid``, ``gate``, ``binance``, ``okx``, ``spread``, or ``""``)."""
+    """Resolve canonical Boros market venue (``hyperliquid``, ``lighter``, ``gate``, ``binance``, ``okx``, ``bybit``, ``kucoin``, ``spread``, or ``""``)."""
     explicit = str(mkt_or_pos.get("venue") or "").strip().lower()
-    if explicit in {"hyperliquid", "gate", "binance", "okx", "spread"}:
+    if explicit in {"hyperliquid", "lighter", "gate", "binance", "okx", "bybit", "kucoin", "spread"}:
         return explicit
     is_spread = _is_spread_market_row(mkt_or_pos)
     is_hl = bool(mkt_or_pos.get("is_hyperliquid", False))
@@ -191,6 +195,7 @@ def _effective_boros_cost_bps(
     cfg: BorosPaperConfig,
     *,
     mkt: dict[str, Any] | None = None,
+    used_l2_vwap_entry: bool | None = None,
 ) -> tuple[float, float, float, float, float]:
     """Return ``(rt_cost_bps, entry_cost_bps, exit_cost_bps, eff_perp_rt_bps, eff_boros_rt_bps)``."""
     eff_perp_rt = max(0.0, float(cfg.perp_round_trip_cost_bps)) if cfg.include_perp_hedge_cost else 0.0
@@ -207,7 +212,12 @@ def _effective_boros_cost_bps(
             l2_half_bps = l2_half_apr * ttm_yr * 100.0
         else:
             l2_half_bps = 0.5
-        entry_book_bps = 0.0 if cfg.use_maker_entry_order else l2_half_bps
+        vwap_entry_used = (
+            bool(used_l2_vwap_entry)
+            if used_l2_vwap_entry is not None
+            else bool(mkt.get("used_l2_vwap_entry"))
+        )
+        entry_book_bps = 0.0 if (cfg.use_maker_entry_order or vwap_entry_used) else l2_half_bps
         exit_book_bps = (0.5 if cfg.use_limit_exit_order else 1.0) * l2_half_bps
         coin_hedge_leg_bps = _coin_margin_hedge_leg_bps(mkt, cfg)
         entry_bps = 0.5 * eff_perp_rt + entry_fee_bps + entry_book_bps + coin_hedge_leg_bps
@@ -512,6 +522,9 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
         "return_pct": round(ret_pct, 4),
         "net_pnl_usd": round(net_pnl, 4),
         "funding_pnl_usd": round(_f(state.get("cum_funding_usd")), 4),
+        "basis_pnl_usd": round(_f(state.get("cum_mtm_usd")), 4),
+        "mtm_pnl_usd": round(_f(state.get("cum_mtm_usd")), 4),
+        "open_mtm_value_usd": round(sum(_f(p.get("mtm_value_usd")) for p in positions.values()), 4),
         "reserve_yield_usd": round(reserve_yield, 4),
         "idle_cash_usd": round(max(0.0, _f(state.get("idle_cash_usd"), _f(state.get("swept_treasury_usd"), 0.0))), 4),
         "reserve_apr_pct": round(max(0.0, _f(state.get("reserve_apr_pct"), _f(state.get("treasury_lending_apr_pct"), 0.0))), 4),
@@ -599,7 +612,7 @@ def _evaluate_candidate_full(
     venue = _resolve_boros_venue(mkt)
     if is_spread_mkt and not cfg.allow_spread_markets:
         return None, "spread_market_disabled", "is_spread_market=True", ["spread_market_disabled"]
-    if (not is_spread_mkt) and venue in {"gate", "binance", "okx"}:
+    if (not is_spread_mkt) and venue in _BOROS_SOLO_CEX_VENUES:
         oi_opt = _opt_f(mkt.get("notional_oi"))
         vol_opt = _opt_f(mkt.get("volume_24h"))
         if (oi_opt is not None and oi_opt < SOLO_CEX_MIN_OI_USD) or (
@@ -618,14 +631,6 @@ def _evaluate_candidate_full(
         return None, "ttm_above_max_days", f"days={days:.2f}>{cfg.max_days_to_maturity:.2f}", ["ttm_above_max_days"]
     hours_to_maturity = days * 24.0
 
-    rt_cost_bps, _entry_bps_c, _exit_bps_c, eff_perp_rt_c, eff_boros_rt_c = _effective_boros_cost_bps(days, cfg, mkt=mkt)
-    hurdle = compute_boros_ttm_lock_hurdle_apr(
-        days,
-        base_edge_apr_pct=cfg.base_edge_apr_pct,
-        perp_rt_cost_bps=eff_perp_rt_c,
-        boros_fee_bps=eff_boros_rt_c,
-        jump_buffer_apr_pct=cfg.jump_buffer_apr_pct,
-    )
     ref_source = str(mkt.get("floating_reference_source") or "boros_api")
     floating_apr = _resolve_live_floating_apr(mkt, is_spread_mkt=is_spread_mkt)
     if floating_apr is None:
@@ -641,10 +646,34 @@ def _evaluate_candidate_full(
         if (cfg.use_term_ewma_exit_reference and ewma_floating_apr_pct is not None)
         else floating_apr
     )
-    bid_apr = _opt_f(mkt.get("best_bid_apr_pct"))
-    ask_apr = _opt_f(mkt.get("best_ask_apr_pct"))
+    raw_bid_apr = _opt_f(mkt.get("best_bid_apr_pct"))
+    raw_ask_apr = _opt_f(mkt.get("best_ask_apr_pct"))
+    vwap_bid_apr = _opt_f(mkt.get("bid_vwap_25k_apr_pct"))
+    vwap_ask_apr = _opt_f(mkt.get("ask_vwap_25k_apr_pct"))
+    raw_mid_apr = _opt_f(mkt.get("mid_apr_pct"))
 
-    # When use_term_ewma_exit_reference=True, price entry edges purely against 72h-7d EWMA funding
+    # Align entry pricing with execution mode:
+    # - Taker entry (use_maker_entry_order=False): price against $25k L2 VWAP (fallback BBO) so book impact is exact.
+    # - Passive maker entry (use_maker_entry_order=True): evaluate edge conservatively against BBO, then price
+    #   resting fill at clamped mid (consistent with 0.0 bps maker crossing cost in _effective_boros_cost_bps).
+    used_l2_vwap_bid = False
+    used_l2_vwap_ask = False
+    if cfg.use_maker_entry_order:
+        bid_apr = raw_bid_apr
+        ask_apr = raw_ask_apr
+    else:
+        if vwap_bid_apr is not None:
+            bid_apr = vwap_bid_apr
+            used_l2_vwap_bid = True
+        else:
+            bid_apr = raw_bid_apr
+        if vwap_ask_apr is not None:
+            ask_apr = vwap_ask_apr
+            used_l2_vwap_ask = True
+        else:
+            ask_apr = raw_ask_apr
+
+    # When use_term_ewma_exit_reference=True, price entry edges purely against 72h-14d EWMA funding
     # so a transient 1h dip below HL's 10.95% shelf can NEVER trigger a doomed short_yu entry.
     long_edge = (ref_float - ask_apr) if ask_apr is not None else None
     short_edge = (bid_apr - ref_float) if bid_apr is not None else None
@@ -652,18 +681,23 @@ def _evaluate_candidate_full(
         long_edge = None
     if short_edge is not None and short_edge <= 0.0:
         short_edge = None
-    is_cex_solo = (not is_spread_mkt) and venue in {"gate", "binance", "okx"}
+    is_cex_solo = (not is_spread_mkt) and venue in _BOROS_SOLO_CEX_VENUES
     if cfg.block_cex_long_yu and is_cex_solo:
         long_edge = None
-    if (
-        cfg.block_short_yu_below_hl_baseline
-        and (not is_spread_mkt)
-        and (venue == "hyperliquid" or (venue == "" and bool(mkt.get("is_hyperliquid", True))))
-        and bid_apr is not None
-        and bid_apr < cfg.hl_baseline_floor_apr_pct
-        and ref_float >= cfg.short_yu_bear_float_max_apr_pct
-    ):
-        short_edge = None
+    is_hl_floor_venue = (not is_spread_mkt) and (
+        venue == "hyperliquid" or (venue == "" and bool(mkt.get("is_hyperliquid", True)))
+    )
+    is_lighter_floor_venue = (not is_spread_mkt) and venue == "lighter"
+    if cfg.block_short_yu_below_hl_baseline and (is_hl_floor_venue or is_lighter_floor_venue) and bid_apr is not None:
+        eff_floor_apr = 10.0 if is_lighter_floor_venue else float(cfg.hl_baseline_floor_apr_pct)
+        if bid_apr < eff_floor_apr:
+            ew14_chk = _opt_f(mkt.get("ewma_14d_floating_apr_pct"))
+            ew72_chk = _opt_f(mkt.get("ewma_72h_floating_apr_pct"))
+            bear_14d_ok = (ew14_chk if ew14_chk is not None else ref_float) < float(cfg.short_yu_bear_float_max_apr_pct)
+            bear_72h_ok = (ew72_chk if ew72_chk is not None else ref_float) < 6.0
+            bear_live_ok = floating_apr < 8.0
+            if not (bear_14d_ok and bear_72h_ok and bear_live_ok):
+                short_edge = None
 
     best_side: str | None = None
     best_edge = -math.inf
@@ -676,6 +710,28 @@ def _evaluate_candidate_full(
         best_side = "short_yu"
         best_edge = short_edge
         entry_fixed_apr = bid_apr  # type: ignore[assignment]
+    used_l2_vwap_entry = (
+        used_l2_vwap_ask
+        if best_side == "long_yu"
+        else (used_l2_vwap_bid if best_side == "short_yu" else False)
+    )
+    rt_cost_bps, _entry_bps_c, _exit_bps_c, eff_perp_rt_c, eff_boros_rt_c = _effective_boros_cost_bps(
+        days, cfg, mkt=mkt, used_l2_vwap_entry=used_l2_vwap_entry
+    )
+    hurdle = compute_boros_ttm_lock_hurdle_apr(
+        days,
+        base_edge_apr_pct=cfg.base_edge_apr_pct,
+        perp_rt_cost_bps=eff_perp_rt_c,
+        boros_fee_bps=eff_boros_rt_c,
+        jump_buffer_apr_pct=cfg.jump_buffer_apr_pct,
+    )
+    if best_side is not None and cfg.use_maker_entry_order and raw_bid_apr is not None and raw_ask_apr is not None and raw_ask_apr >= raw_bid_apr:
+        passive_mid = (
+            min(raw_ask_apr, max(raw_bid_apr, raw_mid_apr))
+            if raw_mid_apr is not None
+            else (0.5 * (raw_bid_apr + raw_ask_apr))
+        )
+        entry_fixed_apr = round(passive_mid, 4)
 
     min_edge_for_venue = (
         float(cfg.cex_min_entry_edge_apr_pct)
@@ -773,6 +829,9 @@ def _evaluate_candidate_full(
             "venue": venue or ("hyperliquid" if bool(mkt.get("is_hyperliquid", False)) else ""),
             "is_spread_market": is_spread_mkt,
             "floating_reference_source": ref_source,
+            "maturity_ts": _int_safe(mkt.get("maturity_ts"), 0),
+            "ewma_7d_floating_apr_pct": _opt_f(mkt.get("ewma_7d_floating_apr_pct")),
+            "used_l2_vwap_entry": used_l2_vwap_entry,
         },
         None,
         "",
@@ -1389,7 +1448,42 @@ def run_boros_paper_tick(
                     detail=rej_detail,
                     failed_gates=failed_gates,
                 )
-        cands.sort(key=lambda c: -c["edge_apr_pct"])
+        # Deduplicate duplicate (venue, underlying, maturity) markets across coin-margined vs USDT0 pools,
+        # preferring stable-margined (USDT0) collateral to avoid 4.5 bps collateral delta-hedge drag.
+        def _vum_key(item: dict[str, Any]) -> tuple[str, str, int] | None:
+            v_k = _resolve_boros_venue(item)
+            u_k = str(item.get("underlying") or "").strip().upper()
+            m_ts = _int_safe(item.get("maturity_ts"), 0)
+            if v_k and u_k and m_ts > 0:
+                m_ts_s = (m_ts // 1_000) if m_ts > 10_000_000_000 else m_ts
+                return (v_k, u_k, m_ts_s // 86_400)
+            return None
+
+        cands.sort(
+            key=lambda c: (
+                -c["edge_apr_pct"],
+                0 if str(c.get("collateral_symbol") or "").strip().upper() in _BOROS_STABLE_COLLATERALS else 1,
+            )
+        )
+        dedup_cands: list[dict[str, Any]] = []
+        best_by_vum: dict[tuple[str, str, int], dict[str, Any]] = {}
+        for cand_i in cands:
+            vk = _vum_key(cand_i)
+            if vk is None:
+                dedup_cands.append(cand_i)
+                continue
+            prev_c = best_by_vum.get(vk)
+            if prev_c is None:
+                best_by_vum[vk] = cand_i
+            else:
+                prev_st = str(prev_c.get("collateral_symbol") or "").strip().upper() in _BOROS_STABLE_COLLATERALS
+                cur_st = str(cand_i.get("collateral_symbol") or "").strip().upper() in _BOROS_STABLE_COLLATERALS
+                # Prefer USDT0 when within 0.25% APR of coin-margined pool (saves 4.5 bps hedge drag)
+                if cur_st and not prev_st and cand_i["edge_apr_pct"] >= prev_c["edge_apr_pct"] - 0.25:
+                    best_by_vum[vk] = cand_i
+        dedup_cands.extend(best_by_vum.values())
+        dedup_cands.sort(key=lambda c: -c["edge_apr_pct"])
+        cands = dedup_cands
 
         cur_equity_pre_open = (
             prev_equity
@@ -1401,13 +1495,17 @@ def run_boros_paper_tick(
         collateral_used = sum(max(0.0, _f(p.get("collateral_posted_usd"))) for p in positions.values())
         free_collateral = max(0.0, cur_equity_pre_open - collateral_used)
         open_symbols = {str(p.get("symbol") or "").strip().upper() for p in positions.values() if p.get("symbol")}
+        open_vum_keys = {vk for p in positions.values() if (vk := _vum_key(p)) is not None}
         open_hl_slots = sum(1 for p in positions.values() if _resolve_boros_venue(p) == "hyperliquid")
-        open_cex_slots = sum(1 for p in positions.values() if _resolve_boros_venue(p) in {"gate", "binance", "okx"})
+        open_cex_slots = sum(1 for p in positions.values() if _resolve_boros_venue(p) in _BOROS_SOLO_CEX_VENUES)
 
         for cand in cands:
             if len(positions) >= cfg.max_slots:
                 break
             cand_venue = str(cand.get("venue") or "").strip().lower()
+            cand_vk = _vum_key(cand)
+            if cand_vk is not None and cand_vk in open_vum_keys:
+                continue
             if cfg.max_hl_slots > 0 and cand_venue == "hyperliquid" and open_hl_slots >= cfg.max_hl_slots:
                 record_gate_rejection(
                     state,
@@ -1420,7 +1518,7 @@ def run_boros_paper_tick(
                     direction=str(cand.get("side") or ""),
                 )
                 continue
-            if cfg.max_cex_slots > 0 and cand_venue in {"gate", "binance", "okx"} and open_cex_slots >= cfg.max_cex_slots:
+            if cfg.max_cex_slots > 0 and cand_venue in _BOROS_SOLO_CEX_VENUES and open_cex_slots >= cfg.max_cex_slots:
                 record_gate_rejection(
                     state,
                     ts_ms=ts_ms,
@@ -1509,9 +1607,11 @@ def run_boros_paper_tick(
                 "breakeven_days": cand["breakeven_days"],
                 "spread_abs_apr_pct": cand["spread_abs_apr_pct"],
                 "spread_apr_pct": cand["edge_apr_pct"],
+                "entry_spread_apr_pct": cand["edge_apr_pct"],
                 "live_spread_apr_pct": cand["edge_apr_pct"],
                 "hurdle_apr_pct": cand["hurdle_apr_pct"],
                 "entry_edge_apr_pct": cand["edge_apr_pct"],
+                "maturity_ts": _int_safe(cand.get("maturity_ts"), 0),
                 "low_edge_streak": 0,
                 "edge_inverted_since_ms": None,
                 "edge_inverted_hours": 0.0,
@@ -1532,6 +1632,10 @@ def run_boros_paper_tick(
                 ),
                 "spot_apr_at_entry": round(cand["floating_apr_pct"], 2),
                 "ewma_24h_apr_at_entry": round(cand.get("ewma_floating_apr_pct", cand["floating_apr_pct"]), 2),
+                "ewma_7d_apr_at_entry": round(
+                    _f(cand.get("ewma_7d_floating_apr_pct"), cand.get("ewma_floating_apr_pct", cand["floating_apr_pct"])),
+                    2,
+                ),
                 "capital_lock_multiplier": round(cand_mr, 4),
                 "locked_roe_at_entry_pct": round(cand["gross_locked_roe_apr_pct"], 2),
                 "benchmark_tier0_apr_at_entry": round(float(tier0_hurdle_apr_pct), 2),
@@ -1540,8 +1644,10 @@ def run_boros_paper_tick(
             opened_count += 1
             if cand_venue == "hyperliquid":
                 open_hl_slots += 1
-            elif cand_venue in {"gate", "binance", "okx"}:
+            elif cand_venue in _BOROS_SOLO_CEX_VENUES:
                 open_cex_slots += 1
+            if cand_vk is not None:
+                open_vum_keys.add(cand_vk)
             if sym_u:
                 open_symbols.add(sym_u)
             trade_rows.append(
@@ -1573,6 +1679,10 @@ def run_boros_paper_tick(
                     ),
                     "spot_apr_at_entry": round(cand["floating_apr_pct"], 2),
                     "ewma_24h_apr_at_entry": round(cand.get("ewma_floating_apr_pct", cand["floating_apr_pct"]), 2),
+                    "ewma_7d_apr_at_entry": round(
+                        _f(cand.get("ewma_7d_floating_apr_pct"), cand.get("ewma_floating_apr_pct", cand["floating_apr_pct"])),
+                        2,
+                    ),
                     "funding_pnl_usd": 0.0,
                     "basis_pnl_usd": round(init_mtm, 4),
                     "settle_fee_usd": 0.0,

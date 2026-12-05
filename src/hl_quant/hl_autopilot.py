@@ -239,7 +239,7 @@ class AutopilotConfig:
     sweep_all_idle_cash: bool = False  # When True, sweeps all (1 - deployed_frac) child-sleeve idle cash
     max_idle_reserve_weight: float = 0.65
     enforce_readiness_caps: bool = False
-    max_mm_sleeve_weight: float = 0.15
+    max_mm_sleeve_weight: float = 0.10
     min_mm_fills_for_alloc: int = 10
     enable_cta_hip3_equities: bool = True
     cta_hip3_equity_symbols: tuple[str, ...] = ("NVDA", "MU")
@@ -1571,14 +1571,28 @@ def collect_desk_sleeve_metrics(
     mm_as_rets, mm_as_rets_dt = _read_sleeve_tick_returns_with_dt(mm_as_dir / "ticks.parquet")
     if isinstance(mm_as_doc, dict) and isinstance(mm_as_doc.get("summaries"), dict):
         summaries = mm_as_doc["summaries"]
+        raw_active_univ = mm_as_doc.get("active_universe")
+        active_univ_set = (
+            {str(c).strip() for c in raw_active_univ if str(c).strip()}
+            if isinstance(raw_active_univ, list) and raw_active_univ
+            else None
+        )
+        scoped_summaries = {
+            k: v
+            for k, v in summaries.items()
+            if isinstance(v, dict)
+            and (
+                active_univ_set is None
+                or str(v.get("coin") or k) in active_univ_set
+                or abs(_f(v.get("inventory_usd"), 0.0)) > 1e-6
+            )
+        }
         tot_fills = 0
         w_markout = 0.0
         w_markout_60s = 0.0
         fills_60s = 0
         tot_pnl = 0.0
-        for s_val in summaries.values():
-            if not isinstance(s_val, dict):
-                continue
+        for s_val in scoped_summaries.values():
             f_cnt = int(_f(s_val.get("fills_count")))
             tot_fills += f_cnt
             markout_val = _f(
@@ -1601,7 +1615,7 @@ def collect_desk_sleeve_metrics(
             "starting_capital_usd": mm_base_cap,
             "leverage": 1.0,
             "net_exposure_frac": 0.0,
-            "positions_count": len(summaries),
+            "positions_count": len(scoped_summaries),
             "fills_count": tot_fills,
             "avg_markout_bps": round(avg_markout, 3),
             "avg_markout_60s_bps": round(avg_markout_60s, 3) if avg_markout_60s is not None else None,

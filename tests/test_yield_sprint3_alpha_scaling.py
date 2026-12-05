@@ -265,7 +265,7 @@ def test_testnet_executor_blocks_crowd_squeeze_above_50pct_apr_and_enforces_5k_d
     assert isinstance(lim, ex.RiskLimits)
     assert lim.max_abs_funding_apr_pct == pytest.approx(50.0)
     assert lim.min_entry_top5_depth_usd == pytest.approx(5_000.0)
-    assert lim.blocked_coins == ("WLFI", "SKY", "PONS", "VVV")
+    assert lim.blocked_coins == ex.DEFAULT_TESTNET_BLOCKED_COINS
 
 
 def test_review_fixes_mm_tkan_clock_micro_alpha_hedge_funding_freshness_and_hip3_subhourly(tmp_path: Path) -> None:

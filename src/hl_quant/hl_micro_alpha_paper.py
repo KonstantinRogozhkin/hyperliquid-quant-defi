@@ -78,6 +78,8 @@ class MicroAlphaPaperConfig:
     settlement_entry_window_end_sec: int = 59 * 60 + 45
     settlement_min_abs_apr_pct: float = 0.0
     settlement_min_pos_apr_pct: float = 0.0  # > 0 sets an asymmetric lower floor for positive funding (short-perp) entries
+    settlement_short_positive_funding_only: bool = False  # True blocks negative-expectancy LONG-negative-funding :00 trades
+    h2_bounce_enabled: bool = True  # False disables placing new H2 bounce resting orders while still managing legacy orders
     settlement_use_maker_alo: bool = True
     settlement_beta_hedge: bool = False
     settlement_hedge_coin: str = "BTC"
@@ -1546,6 +1548,17 @@ def run_micro_alpha_paper_tick(
                 eff_side = snap_side
                 live_fund_delta_bps = 0.0
             eff_fund_apr_pct = eff_fund_bps * 87.6
+            if cfg.settlement_short_positive_funding_only and eff_fund_apr_pct <= 0.0:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(eff_fund_apr_pct),
+                    reason="neg_funding_blocked",
+                    detail=f"apr={eff_fund_apr_pct:+.1f}%<=0 (short_positive_funding_only)",
+                )
+                continue
             if eff_fund_apr_pct > 0.0 and cfg.settlement_min_pos_apr_pct > 0.0:
                 eff_min_apr_req = (
                     min(cfg.settlement_min_abs_apr_pct, cfg.settlement_min_pos_apr_pct)
@@ -1972,7 +1985,7 @@ def run_micro_alpha_paper_tick(
                 closed_this_tick.add(coin)
 
     # 5. Place new H2 Liquidation-Wall Bounce passive ALO orders
-    if not exit_only and not nav_guard_triggered and len(positions) < cfg.max_slots:
+    if cfg.h2_bounce_enabled and not exit_only and not nav_guard_triggered and len(positions) < cfg.max_slots:
         bounce_cands: list[dict[str, Any]] = []
         for c in clusters:
             setup = detect_h2_bounce_setup(c, cfg)

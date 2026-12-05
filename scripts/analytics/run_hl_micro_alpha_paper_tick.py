@@ -479,6 +479,16 @@ def main(
         "--losing-coin-cooldown-hours",
         help="Per-coin cooldown (hours) after a losing :00 settlement close",
     ),
+    settlement_short_positive_funding_only: bool = typer.Option(
+        False,
+        "--settlement-short-positive-funding-only/--allow-negative-funding-settlement",
+        help="Restrict :00 settlement entries strictly to SHORT on positive funding (eliminates negative-expectancy LONG drag)",
+    ),
+    h2_bounce_enabled: bool = typer.Option(
+        True,
+        "--h2-bounce-enabled/--no-h2-bounce-enabled",
+        help="Enable placing new H2 liquidation-wall passive bounce limit orders (disable to keep H2 strictly as MM shield)",
+    ),
     exit_only: bool = typer.Option(False, "--exit-only", help="Manage open orders/positions without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -526,6 +536,8 @@ def main(
         settlement_min_net_funding_bps=settlement_min_net_funding_bps,
         settlement_stop_loss_rvol_mult=settlement_stop_loss_rvol_mult,
         losing_coin_cooldown_hours=losing_coin_cooldown_hours,
+        settlement_short_positive_funding_only=settlement_short_positive_funding_only,
+        h2_bounce_enabled=h2_bounce_enabled,
     )
     now_ms = int(time.time() * 1000)
     live_marks, live_funding_bps, live_oi_usd, live_bbo_spread_bps = _fetch_live_hl_market_context()

@@ -212,8 +212,13 @@ def fetch_hip3_lead_reference_mids(
     hip3_markets: Sequence[Any] | None = None,
     dex_names: Sequence[str] | None = None,
     deadline_mono: float | None = None,
+    min_sibling_day_vol_usd: float = 1_000_000.0,
 ) -> dict[str, float]:
-    """Resolve cross-builder / oracle lead-lag reference mids for HIP-3 markets (``xyz:*``, ``km:*``)."""
+    """Resolve live liquid cross-builder lead-lag reference mids for HIP-3 markets (``xyz:*``, ``km:*``).
+
+    Never substitutes frozen ``oracle_px`` as a synthetic lead-lag reference (frozen cash-close
+    oracles produce spurious basis drift inside ``LeadLagEstimator``).
+    """
     hip3_coins = [c for c in coins if ":" in c]
     if not hip3_coins:
         return {}
@@ -229,20 +234,24 @@ def fetch_hip3_lead_reference_mids(
         if fetched is None:
             return {}
         markets = fetched
-    by_full = {m.full_symbol: m for m in markets}
     by_base: dict[str, list] = {}
     for m in markets:
         by_base.setdefault(m.base_symbol.upper(), []).append(m)
+    min_sib_vol = max(0.0, float(min_sibling_day_vol_usd))
     out: dict[str, float] = {}
     for coin in hip3_coins:
-        mkt = by_full.get(coin)
         base = coin.split(":", 1)[-1].upper()
-        siblings = [s for s in by_base.get(base, []) if s.full_symbol != coin and s.mark_px > 0 and math.isfinite(s.mark_px)]
+        siblings = [
+            s
+            for s in by_base.get(base, [])
+            if s.full_symbol != coin
+            and s.mark_px > 0
+            and math.isfinite(s.mark_px)
+            and float(getattr(s, "day_vol_usd", 0.0) or 0.0) >= min_sib_vol
+        ]
         if siblings:
             siblings.sort(key=lambda s: s.day_vol_usd, reverse=True)
             out[coin] = float(siblings[0].mark_px)
-        elif mkt is not None and mkt.oracle_px > 0 and math.isfinite(mkt.oracle_px):
-            out[coin] = float(mkt.oracle_px)
     return out
 
 
@@ -512,26 +521,8 @@ def _prioritize_calibrated_coins(
         fresh_calibrated.append(c_str)
     if not fresh_calibrated:
         return tuple(discovered)
-    fresh_set = set(fresh_calibrated)
-    ordered: list[str] = []
-    seen: set[str] = set()
-    # 1. Discovered coins that already have fresh calibration (highest priority)
-    for c in discovered:
-        if c in fresh_set and c not in seen:
-            seen.add(c)
-            ordered.append(c)
-    # 2. Remaining freshly calibrated coins (keeps calibrated HIP-3 universe quoting without churn)
-    for c in fresh_calibrated:
-        if c not in seen and len(ordered) < len(discovered):
-            seen.add(c)
-            ordered.append(c)
-    # 3. Remaining newly discovered coins (paused until next calibration cycle via require_fresh_calibration)
-    for c in discovered:
-        if c not in seen and len(ordered) < max(len(discovered), len(ordered)):
-            seen.add(c)
-            ordered.append(c)
-    result = ordered[: len(discovered)]
-    # 4. T-KAN IC tie-break: favor coins with positive rolling IC (>= +0.05) and demote negative IC (<= -0.08)
+    # Load T-KAN IC & calibration spread/vol metrics BEFORE slicing [:len(discovered)]
+    # so compressed or negative-IC coins (<-0.02) are demoted/evicted ahead of the cutoff.
     ic_by_coin: dict[str, float] = {}
     sum_path = data_root / "hl_mm_paper_queue" / "summary.json"
     if sum_path.is_file():
@@ -548,19 +539,56 @@ def _prioritize_calibrated_coins(
                             ic_by_coin[str(k_c)] = float(ic_raw)
         except Exception:
             ic_by_coin = {}
-    if ic_by_coin:
-        def _ic_tier(coin_name: str) -> int:
-            ic_v = ic_by_coin.get(coin_name)
-            if ic_v is None:
-                return 1
-            if ic_v >= 0.05:
-                return 0
-            if ic_v <= -0.08:
-                return 2
-            return 1
 
-        result = sorted(result, key=_ic_tier)
-    return tuple(result)
+    def _is_toxic_or_compressed(coin_name: str) -> bool:
+        ic_v = ic_by_coin.get(coin_name)
+        if ic_v is not None and math.isfinite(ic_v) and ic_v < -0.02:
+            return True
+        c_row = cal_doc.get(coin_name)
+        if isinstance(c_row, dict):
+            sp_bps = float(c_row.get("median_book_spread_bps") or 0.0)
+            sig_1s = float(c_row.get("empirical_sigma_1s_bps") or 0.0)
+            fee_bps = float(c_row.get("maker_fee_bps") or (mm.HIP3_GROWTH_MAKER_FEE_BPS if ":" in coin_name else 1.5))
+            if sp_bps > 0.0 and sig_1s > 0.0:
+                stv = (0.5 * sp_bps - fee_bps) / max(sig_1s, 0.10)
+                if stv < 1.5:
+                    return True
+        return False
+
+    fresh_set = set(fresh_calibrated)
+    pool: list[str] = []
+    seen: set[str] = set()
+    # 1. Discovered coins that already have fresh calibration (highest priority)
+    for c in discovered:
+        if c in fresh_set and c not in seen:
+            seen.add(c)
+            pool.append(c)
+    # 2. Remaining freshly calibrated coins
+    for c in fresh_calibrated:
+        if c not in seen:
+            seen.add(c)
+            pool.append(c)
+    # 3. Remaining newly discovered coins
+    for c in discovered:
+        if c not in seen:
+            seen.add(c)
+            pool.append(c)
+
+    def _ic_and_quality_key(coin_name: str) -> tuple[int, int]:
+        bad_tier = 1 if _is_toxic_or_compressed(coin_name) else 0
+        ic_v = ic_by_coin.get(coin_name)
+        if ic_v is None:
+            ic_tier = 1
+        elif ic_v >= 0.05:
+            ic_tier = 0
+        elif ic_v < -0.02:
+            ic_tier = 2
+        else:
+            ic_tier = 1
+        return (bad_tier, ic_tier)
+
+    ordered = sorted(pool, key=_ic_and_quality_key)
+    return tuple(ordered[: len(discovered)])
 
 
 @app.command()
@@ -757,6 +785,7 @@ def main(
         prev_bias = liq_biases.get(h2_coin)
         if prev_bias is None or abs(h2_bias) > abs(prev_bias):
             liq_biases[h2_coin] = h2_bias
+    h6_biases = onchain.load_h6_mark_oracle_biases(data_root)
     with httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0)) as client:
         hip3_markets: list[Any] | None = None
         hip3_snapshot_mono: float | None = None
@@ -766,6 +795,40 @@ def main(
             hip3_markets = _fetch_hip3_markets_safe(client)
             hip3_fetch_attempted = True
             shared_hip3_markets: Sequence[Any] = hip3_markets if hip3_markets is not None else ()
+            cal_ic_map: dict[str, float] = {}
+            cal_min_half_map: dict[str, float] = {}
+            cal_sig1s_map: dict[str, float] = {}
+            cal_fee_map: dict[str, float] = {
+                str(getattr(m, "full_symbol", "")): float(getattr(m, "est_maker_fee_bps", mm.HIP3_GROWTH_MAKER_FEE_BPS))
+                for m in shared_hip3_markets
+                if str(getattr(m, "full_symbol", ""))
+            }
+            cal_p = data_root / "hl_mm_calibration" / "calibration.json"
+            if cal_p.is_file():
+                try:
+                    c_doc = json.loads(cal_p.read_text(encoding="utf-8"))
+                    if isinstance(c_doc, dict):
+                        for ck, cv in c_doc.items():
+                            if not isinstance(cv, dict):
+                                continue
+                            if cv.get("implied_min_half_spread_bps") is not None:
+                                cal_min_half_map[str(ck)] = float(cv["implied_min_half_spread_bps"])
+                            if cv.get("empirical_sigma_1s_bps") is not None:
+                                cal_sig1s_map[str(ck)] = float(cv["empirical_sigma_1s_bps"])
+                except Exception:
+                    pass
+            sum_p = data_root / out_subdir / "summary.json"
+            if sum_p.is_file():
+                try:
+                    s_doc = json.loads(sum_p.read_text(encoding="utf-8"))
+                    if isinstance(s_doc, dict) and isinstance(s_doc.get("summaries"), dict):
+                        for sk, sv in s_doc["summaries"].items():
+                            if isinstance(sv, dict):
+                                raw_ic = sv.get("tkan_alpha_ic") if sv.get("tkan_alpha_ic") is not None else sv.get("tkan_ic_5s")
+                                if raw_ic is not None:
+                                    cal_ic_map[str(sk)] = float(raw_ic)
+                except Exception:
+                    pass
             if hip3_growth_mode and eff_maker_fee > 0.0:
                 coin_tuple = mm.discover_mm_target_coins(
                     client,
@@ -774,12 +837,24 @@ def main(
                     min_book_spread_bps=eff_min_spread,
                     hip3_min_book_spread_bps=eff_min_spread,
                     hip3_markets=shared_hip3_markets,
+                    tkan_ic_by_coin=cal_ic_map or None,
+                    as_min_half_spread_by_coin=cal_min_half_map or None,
+                    sigma_1s_by_coin=cal_sig1s_map or None,
+                    maker_fee_by_coin=cal_fee_map or None,
+                    min_spread_to_vol_ratio=1.5 if cal_sig1s_map else None,
+                    min_tkan_ic=-0.02 if cal_ic_map else None,
                 )
             else:
                 coin_tuple = mm.discover_mm_target_coins(
                     client,
                     min_book_spread_bps=eff_min_spread,
                     hip3_markets=shared_hip3_markets,
+                    tkan_ic_by_coin=cal_ic_map or None,
+                    as_min_half_spread_by_coin=cal_min_half_map or None,
+                    sigma_1s_by_coin=cal_sig1s_map or None,
+                    maker_fee_by_coin=cal_fee_map or None,
+                    min_spread_to_vol_ratio=1.5 if cal_sig1s_map else None,
+                    min_tkan_ic=-0.02 if cal_ic_map else None,
                 )
             coin_tuple = _prioritize_calibrated_coins(
                 data_root,
@@ -831,6 +906,11 @@ def main(
             for m in (hip3_markets or ())
             if str(getattr(m, "full_symbol", ""))
         }
+        live_fee_scale_map: dict[str, float] = {
+            str(getattr(m, "full_symbol", "")): float(getattr(m, "deployer_fee_scale", 1.0))
+            for m in (hip3_markets or ())
+            if str(getattr(m, "full_symbol", "")) and getattr(m, "deployer_fee_scale", None) is not None
+        }
         if persistent_ws:
             guard = mm.CrossVenueLeadLagGuard(pull_threshold_bps=params.lead_pull_bps)
             now_ms = int(time.time() * 1000)
@@ -873,10 +953,12 @@ def main(
                     cex_mids_refresher=_refresh_lead_mids,
                     lead_lag_guard=guard,
                     liq_cascade_biases=liq_biases or None,
+                    h6_stress_biases=h6_biases or None,
                     funding_apr_by_coin=funding_aprs or None,
                     funding_apr_refresher=_refresh_funding_aprs,
                     max_calibration_age_hours=max_calibration_age_hours,
                     growth_mode_by_coin=live_growth_mode_map or None,
+                    deployer_fee_scale_by_coin=live_fee_scale_map or None,
                     btc_dvol=btc_dvol,
                     btc_dvol_24h_ratio=btc_dvol_24h_ratio,
                     btc_dvol_refresher=(_refresh_btc_dvol if enable_btc_dvol_guard else None),
@@ -1002,6 +1084,8 @@ def main(
                     max_calibration_age_hours=max_calibration_age_hours,
                     quote_refresh_ms=burst_refresh_ms,
                     growth_mode_by_coin=live_growth_mode_map or None,
+                    deployer_fee_scale_by_coin=live_fee_scale_map or None,
+                    h6_stress_biases=h6_biases or None,
                     btc_dvol=btc_dvol,
                     btc_dvol_24h_ratio=btc_dvol_24h_ratio,
                 )

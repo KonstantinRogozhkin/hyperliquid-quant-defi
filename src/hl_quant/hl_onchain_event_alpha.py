@@ -886,7 +886,7 @@ def load_h2_liq_wall_biases(
         return {}
     if max_age_ms > 0:
         try:
-            snap_ts_ms = int(doc.get("ts_ms") or 0)
+            snap_ts_ms = int(doc.get("ts_ms") or doc.get("observed_at_ms") or 0)
         except (TypeError, ValueError):
             snap_ts_ms = 0
         ref_now_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
@@ -930,4 +930,75 @@ def load_h2_liq_wall_biases(
         prev = out.get(coin)
         if prev is None or abs(signed) > abs(prev):
             out[coin] = round(signed, 4)
+    return out
+
+
+def load_h6_mark_oracle_biases(
+    data_dir: Path,
+    *,
+    mark_oracle_threshold_bps: float = 40.0,
+    mid_mark_threshold_bps: float = 25.0,
+    max_age_ms: int = 30 * 60_000,
+    now_ms: int | None = None,
+) -> dict[str, float]:
+    """Read H6 mark-vs-oracle / mid-vs-mark dislocation biases from ``hl_onchain_events/latest_snapshot.json``.
+
+    Empirical OOS analysis shows large dislocations continue in the dislocation direction
+    (``sgn(mark - oracle) * fwd_ret > 0``): returns signed bias in ``[-1.0, 1.0]`` where
+    ``<= -0.5`` (mark << oracle) blocks passive MM bids and ``>= +0.5`` blocks passive MM asks.
+    """
+    candidates = [
+        data_dir / "hl_onchain_events" / "latest_snapshot.json",
+        data_dir / "latest_snapshot.json",
+    ]
+    doc: dict[str, Any] | None = None
+    for path in candidates:
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    doc = loaded
+                    break
+            except Exception:
+                continue
+    if not doc:
+        return {}
+    if max_age_ms > 0:
+        try:
+            snap_ts_ms = int(doc.get("ts_ms") or doc.get("observed_at_ms") or 0)
+        except (TypeError, ValueError):
+            snap_ts_ms = 0
+        ref_now_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+        if snap_ts_ms <= 0 or (ref_now_ms - snap_ts_ms) > int(max_age_ms):
+            return {}
+    events = doc.get("h6_events") or []
+    if not isinstance(events, list):
+        return {}
+    mo_thr = max(1.0, float(mark_oracle_threshold_bps))
+    mm_thr = max(1.0, float(mid_mark_threshold_bps))
+    out: dict[str, float] = {}
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        coin = str(ev.get("coin") or "").strip()
+        if not coin:
+            continue
+        try:
+            mo_bps = float(ev.get("mark_vs_oracle_bps") or 0.0)
+            mm_bps = float(ev.get("mid_vs_mark_bps") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(mo_bps) and math.isfinite(mm_bps)):
+            continue
+        bias = 0.0
+        if abs(mo_bps) >= mo_thr:
+            mag = min(1.0, max(0.5, abs(mo_bps) / (2.0 * mo_thr)))
+            bias = mag if mo_bps > 0.0 else -mag
+        elif abs(mm_bps) >= mm_thr:
+            mag = min(1.0, max(0.5, abs(mm_bps) / (2.0 * mm_thr)))
+            bias = mag if mm_bps > 0.0 else -mag
+        if bias != 0.0:
+            prev = out.get(coin)
+            if prev is None or abs(bias) > abs(prev):
+                out[coin] = round(bias, 4)
     return out

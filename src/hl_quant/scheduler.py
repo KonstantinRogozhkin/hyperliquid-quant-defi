@@ -208,6 +208,8 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_stat_arb_paper/state.json"),
             "--spot-perp-state-json",
             str(data_dir / "paper/hl_spot_perp_paper/state.json"),
+            "--xs-funding-shock-state-json",
+            str(data_dir / "paper/hl_xs_funding_shock_paper/state.json"),
             "--audit-log",
             str(data_dir / "paper/hl_testnet_audit.jsonl"),
             "--hwm-state",
@@ -219,6 +221,10 @@ def build_job_specs() -> list[JobSpec]:
             "--execute-testnet",
             "--max-child-usd",
             os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
+            "--max-entry-spread-bps",
+            os.environ.get("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", "15.0"),
+            "--max-major-oracle-dev-pct",
+            os.environ.get("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", "0.35"),
             "--leg-chase-timeout-s",
             "20.0",
             "--neutralize-net",
@@ -247,6 +253,8 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_stat_arb_paper/state.json"),
             "--spot-perp-state-json",
             str(data_dir / "paper/hl_spot_perp_paper/state.json"),
+            "--xs-funding-shock-state-json",
+            str(data_dir / "paper/hl_xs_funding_shock_paper/state.json"),
             "--audit-log",
             str(data_dir / "paper/hl_testnet_audit.jsonl"),
             "--hwm-state",
@@ -704,7 +712,12 @@ def build_job_specs() -> list[JobSpec]:
 
     def _attribution_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
         signal_source = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "stat_arb").strip().lower() or "stat_arb"
-        paper_subdir = "paper/hl_stat_arb_paper" if signal_source == "stat_arb" else "paper/hl_metamodel"
+        if signal_source == "xs_funding_shock":
+            paper_subdir = "paper/hl_xs_funding_shock_paper"
+        elif signal_source in {"stat_arb", "stat_arb+xs_funding_shock", "xs_funding_shock+stat_arb"}:
+            paper_subdir = "paper/hl_stat_arb_paper"
+        else:
+            paper_subdir = "paper/hl_metamodel"
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_testnet_attribution.py"),
@@ -822,6 +835,8 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_hl_mm_paper_tick.py"),
             "--data-root",
             str(data_dir / "paper"),
+            "--min-book-spread-bps",
+            os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "4.0"),
         ]
         mm_coins = os.environ.get("HL_MM_COINS", "").strip()
         if mm_coins:
@@ -888,7 +903,7 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _micro_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_micro_alpha_paper_tick.py"),
             "--state-dir",
@@ -904,7 +919,7 @@ def build_job_specs() -> list[JobSpec]:
             "--settlement-alo-rt-cost-bps",
             os.environ.get("HL_MICRO_ALPHA_ALO_RT_COST_BPS", "3.0"),
             "--settlement-min-pos-apr-pct",
-            os.environ.get("HL_MICRO_ALPHA_MIN_POS_APR_PCT", "25.0"),
+            os.environ.get("HL_MICRO_ALPHA_MIN_POS_APR_PCT", "50.0"),
             "--settlement-min-net-funding-bps",
             os.environ.get("HL_MICRO_ALPHA_MIN_NET_FUNDING_BPS", "0.5"),
             "--settlement-stop-loss-rvol-mult",
@@ -918,6 +933,15 @@ def build_job_specs() -> list[JobSpec]:
             "--onchain-snapshot-path",
             str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
         ]
+        if _env_flag("HL_MICRO_ALPHA_POSITIVE_ONLY", True):
+            cmd.append("--settlement-short-positive-funding-only")
+        else:
+            cmd.append("--allow-negative-funding-settlement")
+        if _env_flag("HL_MICRO_ALPHA_H2_BOUNCE_ENABLED", False):
+            cmd.append("--h2-bounce-enabled")
+        else:
+            cmd.append("--no-h2-bounce-enabled")
+        return cmd
 
     def _xsec_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
