@@ -1307,15 +1307,24 @@ def create_app(
 
         _no_store(response)
         eff_lim = min(max(int(limit), 1), MAX_LIMIT)
-        return _cached_subroute(
-            f"activity:{eff_lim}",
-            lambda: build_activity_log_payload(
+        expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+        def _build_activity() -> dict[str, Any]:
+            payload = build_activity_log_payload(
                 resolved_data_root,
                 tail_fn=lambda path, n: _tail_jsonl_lines(path, max_lines=n),
                 limit=eff_lim,
                 build_info=dict(build_payload),
-            ),
-        )
+            )
+            # Titles/details may quote raw exchange or job errors: apply the same error-text redaction
+            # (bot tokens, 64-hex keys, EVM addresses) that ``sanitize_json`` applies to error keys.
+            for ev in payload["events"]:
+                for key in ("title_en", "title_ru", "detail_en", "detail_ru"):
+                    if isinstance(ev.get(key), str):
+                        ev[key] = _redact_error_text(ev[key], expose_addr=expose_addr)
+            return payload
+
+        return _cached_subroute(f"activity:{eff_lim}", _build_activity)
 
     @app.get("/api/v1/auth/nonce")
     def auth_nonce(request: Request, response: Response, chain_id: int = 1) -> dict[str, Any]:

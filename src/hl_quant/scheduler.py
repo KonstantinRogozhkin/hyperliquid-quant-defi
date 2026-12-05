@@ -1147,6 +1147,7 @@ class WorkerScheduler:
         self.status_lock_path = self.paper_dir / "hl_worker_status.lock"
         # Append-only per-run ledger feeding the Live Desk "Activity Log" (`/api/v1/activity`).
         self.runs_log_path = self.paper_dir / "hl_worker_runs.jsonl"
+        self.runs_log_lock_path = self.paper_dir / "hl_worker_runs.lock"
         self.jobs = jobs if jobs is not None else build_job_specs()
         self.max_workers = max(1, int(max_workers))
         self.readonly_retries = max(0, int(readonly_retries))
@@ -1417,12 +1418,16 @@ class WorkerScheduler:
 
         The ledger is size-bounded: past ``RUNS_LOG_MAX_BYTES`` it is atomically rewritten to its newest
         ``RUNS_LOG_KEEP_LINES`` lines so the read-only API tail stays O(1) and disk use stays flat.
+        The whole append/read/replace runs under an exclusive ``flock`` on ``hl_worker_runs.lock`` so a
+        concurrent ``--run-once`` process can never append between another process's rotation snapshot
+        and its ``os.replace`` (which would silently drop that run record).
         """
         try:
             line = json.dumps(record, ensure_ascii=False, default=str)
         except (TypeError, ValueError):
             return
         with self._runs_log_lock:
+            lock_fd = self._acquire_runs_log_file_lock()
             try:
                 self.runs_log_path.parent.mkdir(parents=True, exist_ok=True)
                 with self.runs_log_path.open("a", encoding="utf-8") as fh:
@@ -1442,6 +1447,24 @@ class WorkerScheduler:
                             pass
             except OSError as exc:
                 print(f"[hl-worker] could not append run record for {record.get('job')}: {exc}", flush=True)
+            finally:
+                self._release_process_lock(lock_fd)
+
+    def _acquire_runs_log_file_lock(self) -> int:
+        """Blocking cross-process ``flock`` guarding the runs ledger (``-1`` where flock is unavailable)."""
+        try:
+            import fcntl
+
+            self.runs_log_lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.runs_log_lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+        except (ImportError, OSError):
+            return -1
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return fd
+        except OSError:
+            os.close(fd)
+            return -1
 
     def publish_status(
         self,

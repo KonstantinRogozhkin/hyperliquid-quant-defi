@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -113,16 +114,21 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def _tail_records(tail_fn: TailFn, path: Path, limit: int) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
+def _tail_records(tail_fn: TailFn, path: Path, limit: int) -> list[tuple[str, dict[str, Any]]]:
+    """Return ``(raw_line, record)`` pairs; the raw line is the record's stable identity key."""
+    out: list[tuple[str, dict[str, Any]]] = []
     for line in tail_fn(path, limit):
         try:
             rec = json.loads(line)
         except ValueError:
             continue
         if isinstance(rec, dict):
-            out.append(rec)
+            out.append((line, rec))
     return out
+
+
+def _row_key(row: dict[str, Any]) -> str:
+    return json.dumps(row, sort_keys=True, default=str)
 
 
 def _codes(items: Any) -> list[str]:
@@ -149,7 +155,7 @@ def _str_list(items: Any) -> list[str]:
 def _event(
     *,
     source: str,
-    seq: int,
+    key: str,
     ts_ms: int,
     level: str,
     category: str,
@@ -162,7 +168,8 @@ def _event(
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
-        "id": f"{source}:{ts_ms}:{seq}",
+        # Content-derived identity: stable across refreshes even as tail windows slide (inspector keeps selection).
+        "id": f"{source}:{ts_ms}:{hashlib.sha1(key.encode('utf-8', 'replace')).hexdigest()[:12]}",
         "ts_ms": int(ts_ms),
         "observed_at_utc": _fmt_utc(int(ts_ms)),
         "level": level if level in LEVELS else "info",
@@ -183,7 +190,7 @@ def _event(
 
 def _testnet_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for seq, rec in enumerate(_tail_records(tail_fn, data_root / TESTNET_AUDIT_FILE, _PER_SOURCE_TAIL)):
+    for raw, rec in _tail_records(tail_fn, data_root / TESTNET_AUDIT_FILE, _PER_SOURCE_TAIL):
         ts_ms = _i(rec.get("ts_ms"))
         if ts_ms <= 0:
             continue
@@ -222,6 +229,10 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, An
                     coins = ", ".join(blocked[key][:4])
                     issues_en.append(f"{en}: {coins}")
                     issues_ru.append(f"{ru}: {coins}")
+            if rejected:
+                # Partial rejection: the executor only reports ``order_rejected`` when *every* order fails.
+                issues_en.append(f"rejected {rejected}")
+                issues_ru.append(f"отклонено {rejected}")
             if orphans:
                 issues_en.append(f"orphan unwinds {orphans}")
                 issues_ru.append(f"закрытие сирот {orphans}")
@@ -230,7 +241,11 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, An
                 issues_ru.append("нарушения " + ", ".join(violations[:4]))
             if issues_en:
                 level = "warn"
-                title_en, title_ru = "Executor cycle with blocks", "Цикл исполнителя с блокировками"
+                title_en, title_ru = (
+                    ("Executor cycle with rejections", "Цикл исполнителя с отказами")
+                    if rejected
+                    else ("Executor cycle with blocks", "Цикл исполнителя с блокировками")
+                )
                 detail_en = " · ".join(issues_en) + f" · {counts_en}"
                 detail_ru = " · ".join(issues_ru) + f" · {counts_ru}"
             elif placed or cancelled:
@@ -270,7 +285,7 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, An
         events.append(
             _event(
                 source=TESTNET_AUDIT_FILE,
-                seq=seq,
+                key=raw,
                 ts_ms=ts_ms,
                 level=level,
                 category="execution",
@@ -288,7 +303,7 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, An
 
 def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for seq, rec in enumerate(_tail_records(tail_fn, data_root / MM_AUDIT_FILE, _PER_SOURCE_TAIL)):
+    for raw, rec in _tail_records(tail_fn, data_root / MM_AUDIT_FILE, _PER_SOURCE_TAIL):
         ts_ms = _i(rec.get("ts_ms"))
         if ts_ms <= 0:
             continue
@@ -300,7 +315,9 @@ def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
         status, _, err_msg = raw_status.partition(":")
         status = status.strip()[:32] or "order"
         err_msg = err_msg.strip()[:200]
-        coin = str(rec.get("coin") or "?")[:24]
+        # MM writers persist order attributes under ``rec["order"]`` (PlannedOrder.to_dict); keep flat fallback.
+        order = rec.get("order") if isinstance(rec.get("order"), dict) else {}
+        coin = str(rec.get("coin") or order.get("coin") or "?")[:24]
         low = status.lower()
         if "err" in low or "reject" in low or "fail" in low:
             level = "error"
@@ -308,14 +325,16 @@ def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
             level = "warn"
         else:
             level = "success"
-        side = rec.get("side")
-        px, sz = rec.get("px"), rec.get("sz")
+        side = order.get("side", rec.get("side"))
+        px = next((v for v in (order.get("limit_px"), order.get("px"), rec.get("limit_px"), rec.get("px")) if v is not None), None)
+        sz = next((v for v in (order.get("sz"), rec.get("sz")) if v is not None), None)
+        reduce_only = order.get("reduce_only", rec.get("reduce_only"))
         parts = [p for p in (str(side) if side is not None else "", f"px {px}" if px is not None else "", f"sz {sz}" if sz is not None else "") if p]
         detail = " · ".join(([err_msg[:120]] if err_msg else []) + parts)
         events.append(
             _event(
                 source=MM_AUDIT_FILE,
-                seq=seq,
+                key=raw,
                 ts_ms=ts_ms,
                 level=level,
                 category="mm",
@@ -325,7 +344,17 @@ def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
                 title_ru=f"Ордер MM {status}: {coin}",
                 detail_en=detail,
                 detail_ru=detail,
-                context={"status": status, "error": err_msg or None, "coin": coin, "raw_mode": raw_mode, "oid": rec.get("oid")},
+                context={
+                    "status": status,
+                    "error": err_msg or None,
+                    "coin": coin,
+                    "side": side,
+                    "limit_px": px,
+                    "sz": sz,
+                    "reduce_only": reduce_only,
+                    "raw_mode": raw_mode,
+                    "oid": rec.get("oid"),
+                },
             )
         )
     return events
@@ -347,7 +376,7 @@ def _risk_events(data_root: Path) -> list[dict[str, Any]]:
             events.append(
                 _event(
                     source="circuit_breaker.json",
-                    seq=0,
+                    key=f"tripped:{ts_ms}:{severity}:{','.join(reasons)}",
                     ts_ms=ts_ms,
                     level="error",
                     category="risk",
@@ -364,7 +393,7 @@ def _risk_events(data_root: Path) -> list[dict[str, Any]]:
             events.append(
                 _event(
                     source="circuit_breaker.json",
-                    seq=0,
+                    key=f"clear:{_i(cb.get('evaluated_at_ms'))}",
                     ts_ms=_i(cb.get("evaluated_at_ms")),
                     level="success",
                     category="risk",
@@ -384,7 +413,7 @@ def _risk_events(data_root: Path) -> list[dict[str, Any]]:
         events.append(
             _event(
                 source="hl_testnet_risk/latest.json",
-                seq=0,
+                key=f"probe:{_i(risk.get('observed_at_ms'))}",
                 ts_ms=_i(risk.get("observed_at_ms")),
                 level="warn" if dd >= 3.0 else "info",
                 category="risk",
@@ -422,7 +451,7 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     runs = _tail_records(tail_fn, data_root / WORKER_RUNS_FILE, _PER_SOURCE_TAIL)
     if runs:
-        for seq, rec in enumerate(runs):
+        for raw, rec in runs:
             ts_ms = _i(rec.get("ts_ms"))
             if ts_ms <= 0:
                 continue
@@ -434,7 +463,7 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
             events.append(
                 _event(
                     source=WORKER_RUNS_FILE,
-                    seq=seq,
+                    key=raw,
                     ts_ms=ts_ms,
                     level=_job_level(state),
                     category="scheduler",
@@ -461,7 +490,7 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
     jobs = status.get("jobs") if isinstance(status, dict) else None
     if not isinstance(jobs, list):
         return events
-    for seq, job in enumerate(jobs):
+    for job in jobs:
         if not isinstance(job, dict):
             continue
         ts_ms = _parse_utc_ms(job.get("last_finished_at_utc"))
@@ -472,7 +501,7 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
         events.append(
             _event(
                 source="hl_worker_status.json",
-                seq=seq,
+                key=f"{job.get('name')}:{job.get('last_finished_at_utc')}",
                 ts_ms=ts_ms,
                 level=_job_level(state),
                 category="scheduler",
@@ -517,7 +546,7 @@ def _rebalance_events(data_root: Path) -> list[dict[str, Any]]:
     if df is None or df.empty:
         return []
     events: list[dict[str, Any]] = []
-    for seq, row in enumerate(df.tail(_TRADES_TAIL).to_dict("records")):
+    for row in df.tail(_TRADES_TAIL).to_dict("records"):
         ts_ms = _row_ts(row)
         if ts_ms <= 0:
             continue
@@ -526,7 +555,7 @@ def _rebalance_events(data_root: Path) -> list[dict[str, Any]]:
         events.append(
             _event(
                 source="hl_autopilot/rebalances.parquet",
-                seq=seq,
+                key=_row_key(row),
                 ts_ms=ts_ms,
                 level="success",
                 category="rebalance",
@@ -548,7 +577,7 @@ def _trade_events(data_root: Path) -> list[dict[str, Any]]:
         df = _read_parquet_cached(data_root / rel)
         if df is None or df.empty:
             continue
-        for seq, row in enumerate(df.tail(_TRADES_TAIL).to_dict("records")):
+        for row in df.tail(_TRADES_TAIL).to_dict("records"):
             ts_ms = _row_ts(row)
             if ts_ms <= 0:
                 continue
@@ -574,7 +603,7 @@ def _trade_events(data_root: Path) -> list[dict[str, Any]]:
             events.append(
                 _event(
                     source=rel,
-                    seq=seq,
+                    key=_row_key(row),
                     ts_ms=ts_ms,
                     level="success" if is_close else "info",
                     category="trade",
@@ -604,7 +633,7 @@ def _deploy_events(build_info: dict[str, Any] | None) -> list[dict[str, Any]]:
     return [
         _event(
             source="build-info.json",
-            seq=0,
+            key=sha,
             ts_ms=ts_ms,
             level="info",
             category="deploy",
@@ -652,6 +681,11 @@ def build_activity_log_payload(
         sources.append({"source": name, "category": category, "ok": ok, "events": len(got)})
 
     events.sort(key=lambda e: (-int(e["ts_ms"]), e["id"]))
+    seen: Counter[str] = Counter()
+    for e in events:  # byte-identical duplicate records still get distinct, deterministic ids
+        seen[e["id"]] += 1
+        if seen[e["id"]] > 1:
+            e["id"] = f"{e['id']}#{seen[e['id']]}"
     total = len(events)
     events = events[:eff_limit]
     return {

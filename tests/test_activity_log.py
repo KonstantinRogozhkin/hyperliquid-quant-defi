@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 from pathlib import Path
+import threading
+import time
 
 from fastapi.testclient import TestClient
 import pandas as pd
@@ -34,14 +38,17 @@ def _seed(root: Path) -> None:
             {"ts_ms": T0 + 4_000, "mode": "testnet_live", "status": "order_rejected", "rejected_count": 3, "rejection_reasons": {"insufficient_margin": 3}},
             {"ts_ms": T0 + 5_000, "mode": "testnet_live", "status": "kill_switch_triggered", "derisk_mode": "flatten", "violations": [{"code": "max_drawdown"}], "cancelled_count": 6},
             {"ts_ms": T0 + 6_000, "mode": "dry_run", "status": "ok", "placed_count": 2},
+            {"ts_ms": T0 + 6_500, "mode": "testnet_live", "status": "ok", "placed_count": 1, "rejected_count": 1},
             "{not json",
         ],
     )
     _write_jsonl(
         root / "hl_mm_testnet" / "mm_audit.jsonl",
         [
-            {"ts_ms": T0 + 1_500, "mode": "rest_live", "coin": "ETH", "status": "resting", "side": "B", "px": 3700.5, "sz": 0.01},
-            {"ts_ms": T0 + 1_600, "mode": "rest_live", "coin": "ETH", "status": "error:Cannot modify canceled or filled order"},
+            {"ts_ms": T0 + 1_500, "mode": "rest_live", "coin": "ETH", "status": "resting",
+             "order": {"coin": "ETH", "side": "buy", "limit_px": 3700.5, "sz": 0.01, "reduce_only": False}},
+            {"ts_ms": T0 + 1_600, "mode": "rest_live", "coin": "ETH",
+             "status": "error:Cannot modify order for 0x1234567890abcdef1234567890abcdef12345678"},
         ],
     )
     (root / "circuit_breaker.json").write_text(
@@ -96,16 +103,23 @@ def test_activity_log_merges_sources_newest_first_with_levels(tmp_path: Path) ->
     assert ev[T0 + 8_000]["strategy_id"] == "autopilot"
     assert ev[T0 + 8_500]["level"] == "error"
 
-    assert (ev[T0 + 1_500]["category"], ev[T0 + 1_500]["level"]) == ("mm", "success")
+    mm_ok = ev[T0 + 1_500]
+    assert (mm_ok["category"], mm_ok["level"]) == ("mm", "success")
+    assert "px 3700.5" in mm_ok["detail_en"] and "sz 0.01" in mm_ok["detail_en"]
+    assert (mm_ok["context"]["side"], mm_ok["context"]["limit_px"], mm_ok["context"]["sz"]) == ("buy", 3700.5, 0.01)
     mm_err = ev[T0 + 1_600]
     assert mm_err["level"] == "error" and mm_err["title_en"] == "MM order error: ETH"
-    assert mm_err["context"]["error"] == "Cannot modify canceled or filled order"
+    assert mm_err["context"]["error"].startswith("Cannot modify order for 0x")
+
+    partial = ev[T0 + 6_500]
+    assert partial["level"] == "warn" and partial["title_en"] == "Executor cycle with rejections"
 
     assert ev[T0 + 10_000]["category"] == "trade" and ev[T0 + 10_000]["level"] == "success"
     assert ev[T0 + 500]["level"] == "info"
     assert any(e["category"] == "deploy" for e in payload["events"])
 
     assert payload["counts"]["level"]["error"] == 5
+    assert payload["counts"]["level"]["warn"] == 2
     assert {s["category"] for s in payload["sources"]} >= {"execution", "risk", "scheduler", "trade", "deploy"}
     assert all(s["ok"] for s in payload["sources"])
     for e in payload["events"]:
@@ -121,6 +135,22 @@ def test_activity_log_limit_truncates_and_ids_are_unique(tmp_path: Path) -> None
     assert full["limit"] == MAX_LIMIT
     ids = [e["id"] for e in full["events"]]
     assert len(ids) == len(set(ids))
+
+
+def test_activity_log_ids_stay_stable_when_the_tail_window_slides(tmp_path: Path) -> None:
+    audit = tmp_path / "hl_testnet_audit.jsonl"
+    _write_jsonl(audit, [{"ts_ms": T0 + i, "status": "ok", "placed_count": i} for i in range(1, 5)])
+
+    def short_tail(path: Path, n: int) -> list[str]:
+        return _tail(path, 3)
+
+    before = {e["ts_ms"]: e["id"] for e in build_activity_log_payload(tmp_path, tail_fn=short_tail)["events"]}
+    with audit.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts_ms": T0 + 5, "status": "ok", "placed_count": 5}) + "\n")
+    after = {e["ts_ms"]: e["id"] for e in build_activity_log_payload(tmp_path, tail_fn=short_tail)["events"]}
+    shared = set(before) & set(after)
+    assert shared == {T0 + 3, T0 + 4}
+    assert all(before[ts] == after[ts] for ts in shared)
 
 
 def test_activity_log_isolates_a_broken_source(tmp_path: Path) -> None:
@@ -164,6 +194,10 @@ def test_activity_api_returns_sanitized_feed_and_clamps_limit(tmp_path: Path) ->
     assert big["limit"] == MAX_LIMIT
     failed = next(e for e in big["events"] if e["context"].get("job") == "onchain_events")
     assert "ab" * 32 not in json.dumps(failed)  # 64-hex secrets in error text are redacted
+    mm_err = next(e for e in big["events"] if e["category"] == "mm" and e["level"] == "error")
+    addr = "0x1234567890abcdef1234567890abcdef12345678"
+    assert addr not in json.dumps(mm_err)  # EVM address masked in title/detail *and* context.error
+    assert "Cannot modify order for 0x" in mm_err["detail_en"]
 
     empty = TestClient(create_app(data_root=tmp_path / "missing")).get("/api/v1/activity")
     assert empty.status_code == 200
@@ -200,3 +234,21 @@ def test_worker_runs_ledger_is_size_bounded(tmp_path: Path, monkeypatch) -> None
     assert sched.runs_log_path.stat().st_size <= 2_000 + 100  # never far past the cap
     assert json.loads(lines[-1])["job"] == "job_59"
     assert not list(sched.runs_log_path.parent.glob(".hl_worker_runs.*.tmp"))
+
+
+def test_worker_runs_ledger_is_serialized_by_a_cross_process_file_lock(tmp_path: Path) -> None:
+    sched = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False, runner=lambda *_a: 0)
+    sched.runs_log_lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(sched.runs_log_lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # another process mid-rotation
+    try:
+        t = threading.Thread(target=sched._append_run_record, args=({"ts_ms": T0, "job": "blocked", "state": "ok"},))
+        t.start()
+        time.sleep(0.3)
+        assert t.is_alive(), "append must wait for the shared ledger lock"
+        assert not sched.runs_log_path.exists()
+    finally:
+        os.close(fd)
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert json.loads(sched.runs_log_path.read_text(encoding="utf-8").strip())["job"] == "blocked"
