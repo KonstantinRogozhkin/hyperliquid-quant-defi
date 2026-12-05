@@ -235,10 +235,11 @@ def test_build_autopilot_netting_snapshot_pretrade_and_standing_margin_recycle(t
     assert snap["netting_efficiency_pct"] > 50.0
     assert snap["pretrade_netting_efficiency_pct"] > 50.0
     assert snap["pretrade_estimated_fee_savings_usd"] > 0.0
+    # Separate isolated margin = (A + B)/L, unified cross-margin = |A - B|/L => freed = 2*min(A,B)/L = netted_offset/L
     assert snap["matched_internal_volume_usd"] == pytest.approx(60_000.0)
-    assert snap["standing_freed_margin_usd"] == pytest.approx(24_000.0)
-    assert snap["standing_margin_recycle_apr_usd_yr"] == pytest.approx(1_440.0)
-    assert snap["standing_margin_recycle_apr_pct"] == pytest.approx(0.576, abs=1e-3)
+    assert snap["standing_freed_margin_usd"] == pytest.approx(48_000.0)
+    assert snap["standing_margin_recycle_apr_usd_yr"] == pytest.approx(2_880.0)
+    assert snap["standing_margin_recycle_apr_pct"] == pytest.approx(1.152, abs=1e-3)
 
     # Repeating snapshot with UNCHANGED holdings must report $0 pretrade fee savings (no phantom flow netting!)
     snap_unchanged = pn.build_autopilot_netting_snapshot(
@@ -253,7 +254,7 @@ def test_build_autopilot_netting_snapshot_pretrade_and_standing_margin_recycle(t
     assert snap_unchanged["pretrade_estimated_fee_savings_usd"] == 0.0
     assert snap_unchanged["pretrade_net_deltas"]["total_net_order_usd"] == 0.0
     # Standing margin netting remains intact on held offsetting exposures
-    assert snap_unchanged["standing_freed_margin_usd"] == pytest.approx(24_000.0)
+    assert snap_unchanged["standing_freed_margin_usd"] == pytest.approx(48_000.0)
 
     # Actual opposing order deltas (Stat-Arb adds +10k ETH, XSec sells -6k ETH) produce exact flow savings
     (sa_dir / "state.json").write_text(

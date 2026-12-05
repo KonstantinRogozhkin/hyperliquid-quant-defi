@@ -746,9 +746,11 @@ def build_autopilot_netting_snapshot(
     report["pretrade_net_deltas"] = pretrade_plan
     report["pretrade_netting_efficiency_pct"] = pretrade_plan["netting_efficiency_pct"]
     report["pretrade_estimated_fee_savings_usd"] = pretrade_plan["estimated_fee_savings_usd"]
-    # Standing cross-sleeve margin netting economics on unified HyperCore cross-margin
+    # Standing cross-sleeve margin netting economics on unified HyperCore cross-margin:
+    # Separate accounts lock (A + B) / L while unified cross-margin locks |A - B| / L,
+    # releasing 2 * min(A, B) / L == netted_offset_usd / L (both offsetting legs' margin!).
     eff_lev = max(1.0, _f(avg_perp_leverage, 2.5))
-    standing_freed_margin_usd = round(_f(report.get("matched_internal_volume_usd")) / eff_lev, 2)
+    standing_freed_margin_usd = round(_f(report.get("netted_offset_usd")) / eff_lev, 2)
     nav_base = max(
         _f(autopilot_state.get("gross_equity_usd"), _f(autopilot_state.get("equity_usd"), 0.0)),
         sum(max(0.0, _f(v)) for v in alloc.values()),

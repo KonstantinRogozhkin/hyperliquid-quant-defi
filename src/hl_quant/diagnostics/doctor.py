@@ -525,6 +525,11 @@ def build_testnet_alo_diagnostics(
         if total_loss > 0.0:
             worst_share_pct = round((abs(worst_pnl) / total_loss) * 100.0, 2)
 
+    tn_dd_hwm = _opt_f(tn_risk.get("drawdown_pct"))
+    tn_dd_peak = _opt_f(tn_risk.get("drawdown_from_peak_pct"))
+    tn_max_dd = _opt_f(tn_risk.get("max_drawdown_pct"))
+    tn_cap_loss = _opt_f(tn_risk.get("capital_loss_pct"))
+
     return {
         "idle_reason": idle_reason,
         "perps_available_margin_usd": perps_avail,
@@ -539,6 +544,10 @@ def build_testnet_alo_diagnostics(
         "zero_orders_benign": zero_orders_benign,
         "testnet_execution_enabled": testnet_enabled,
         "explicitly_disabled": explicitly_disabled,
+        "drawdown_pct": round(tn_dd_hwm, 4) if tn_dd_hwm is not None else None,
+        "drawdown_from_peak_pct": round(tn_dd_peak, 4) if tn_dd_peak is not None else None,
+        "max_drawdown_pct": round(tn_max_dd, 4) if tn_max_dd is not None else None,
+        "capital_loss_pct": round(tn_cap_loss, 4) if tn_cap_loss is not None else None,
         "worst_contributor_coin": worst_coin,
         "worst_contributor_share_of_loss_pct": worst_share_pct,
         "illiquid_fills_gt_100bps_drift_count": illiquid_gt100,
@@ -842,17 +851,23 @@ def evaluate_system_invariants(
     rebal_cost_24h = round(sum(abs(_f(r.get("cost_usd"))) for r in rebal_24h), 2)
     ping_pong_events = [r for r in rebal_24h if r.get("reverses_previous_rebalance_within_6h") is True]
     inv02_thresh = round(0.5 * ap_nav, 2)
-    # Single one-way zero/near-zero-cost reserve deployment (e.g. deploying idle Tier-0 cash into HLP/alpha
-    # with 0 reversals and <5 bps total fee impact) is policy deployment, not ping-pong churn.
+    # One-way low-cost policy/onboarding rebalances with 0 reversals and <=5 bps total fee impact
+    # are structural allocation shifts rather than ping-pong churn (warn when >1 shift, fail on reversals or high burn).
     single_low_cost_deploy = (
         len(rebal_24h) == 1
         and not ping_pong_events
         and rebal_cost_24h <= max(25.0, 0.0005 * ap_nav)
     )
+    multi_low_cost_policy_shift = (
+        len(rebal_24h) >= 2
+        and not ping_pong_events
+        and rebal_cost_24h <= max(25.0, 0.0005 * ap_nav)
+    )
     inv02_fail = has_ap and (
         bool(ping_pong_events)
-        or (turnover_24h_usd >= inv02_thresh and not single_low_cost_deploy)
+        or (turnover_24h_usd >= inv02_thresh and not single_low_cost_deploy and not multi_low_cost_policy_shift)
     )
+    inv02_warn = has_ap and (not inv02_fail) and (turnover_24h_usd >= inv02_thresh and multi_low_cost_policy_shift)
     span_min = 0.0
     if len(rebal_24h) >= 2:
         ts_sorted = sorted(int(_f(r.get("ts_ms"))) for r in rebal_24h if int(_f(r.get("ts_ms"))) > 0)
@@ -862,15 +877,15 @@ def evaluate_system_invariants(
         _make_invariant(
             "INV-02",
             code="AUTOPILOT_PING_PONG_CHURN",
-            status="FAIL" if inv02_fail else "PASS",
-            severity="critical" if inv02_fail else "ok",
+            status="FAIL" if inv02_fail else ("WARN" if inv02_warn else "PASS"),
+            severity="critical" if inv02_fail else ("warning" if inv02_warn else "ok"),
             component="autopilot",
             formula="rebalance_turnover_24h < 0.5 * NAV and no reversal within 6h",
             message=(
                 f"{len(rebal_24h)} rebalances in {span_min:.0f}m (${turnover_24h_usd / 1000.0:.1f}k turnover); "
                 f"rebalance cost (${rebal_cost_24h:.2f}) vs gross sleeve PnL (${sum_sleeve_pnl:.2f}); "
                 f"{len(ping_pong_events)} ping-pong reversal(s) <6h"
-                if inv02_fail
+                if (inv02_fail or inv02_warn)
                 else f"Autopilot 24h rebalance turnover ${turnover_24h_usd:,.2f} < ${inv02_thresh:,.2f} with zero <6h reversals"
             ),
             metric_value=turnover_24h_usd,
@@ -1088,8 +1103,15 @@ def evaluate_system_invariants(
     for sid, rows_itd in closed_by_strat_itd.items():
         if inv06_use_window_only:
             rows = closed_by_strat.get(sid) or []
+            row_scope = norm_window
         else:
-            rows = closed_by_strat.get(sid) if len(closed_by_strat.get(sid) or []) >= 5 else rows_itd
+            win_rows = closed_by_strat.get(sid) or []
+            if len(win_rows) >= 5:
+                rows = win_rows
+                row_scope = norm_window
+            else:
+                rows = rows_itd
+                row_scope = "itd_fallback" if norm_window != "itd" else "itd"
         if len(rows) < 5:
             continue
         prem_cnt = sum(1 for r in rows if (r.get("exit_diagnostics") or {}).get("premature_exit_flag") is True)
@@ -1111,11 +1133,26 @@ def evaluate_system_invariants(
                     "closed_count": len(rows),
                     "premature_exit_rate_pct": prem_rate,
                     "cost_to_gross_alpha_ratio": cost_ratio,
-                    "window": norm_window,
+                    "window": row_scope,
                 }
             )
     inv06_fail = bool(inv06_offenders)
+    inv06_legacy_only = bool(
+        inv06_offenders
+        and norm_window in ("24h", "7d")
+        and all(o.get("window") == "itd_fallback" for o in inv06_offenders)
+    )
     worst_inv06 = max(inv06_offenders, key=lambda x: x["premature_exit_rate_pct"]) if inv06_offenders else None
+    inv06_details_str = ", ".join(
+        f"{o['strategy_id']} [{o['window']}] (premature {o['premature_exit_rate_pct']}%, cost/alpha "
+        + (
+            f"{o['cost_to_gross_alpha_ratio']}x"
+            if o["cost_to_gross_alpha_ratio"] is not None
+            else "∞ (gross<=0)"
+        )
+        + ")"
+        for o in inv06_offenders[:4]
+    )
     invariants.append(
         _make_invariant(
             "INV-06",
@@ -1125,17 +1162,23 @@ def evaluate_system_invariants(
             component=worst_inv06["strategy_id"] if worst_inv06 else "execution",
             formula="closed >= 5 => premature_exit_rate < 40% and costs / gross_carry < 0.8",
             message=(
-                f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps: "
-                + ", ".join(
-                    f"{o['strategy_id']} (premature {o['premature_exit_rate_pct']}%, cost/alpha {o['cost_to_gross_alpha_ratio']}x)"
-                    for o in inv06_offenders[:4]
+                f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (legacy ITD fallback; 0 active breaches in {norm_window} window): "
+                + inv06_details_str
+                if inv06_legacy_only
+                else (
+                    f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (window={norm_window}): "
+                    + inv06_details_str
+                    if inv06_fail
+                    else f"All sleeves with >=5 closed trades keep premature exits <40% and cost/alpha <0.8x (window={norm_window})"
                 )
-                if inv06_fail
-                else "All sleeves with >=5 closed trades keep premature exits <40% and cost/alpha <0.8x"
             ),
             metric_value=worst_inv06["premature_exit_rate_pct"] if worst_inv06 else 0.0,
             threshold=40.0,
-            evidence={"offenders": inv06_offenders},
+            evidence={
+                "requested_window": norm_window,
+                "legacy_itd_fallback_only": inv06_legacy_only,
+                "offenders": inv06_offenders,
+            },
         )
     )
 
@@ -1435,31 +1478,42 @@ def evaluate_system_invariants(
         tn_diag["perps_equity_usd"] <= 50.0
         or (tn_diag["orders_24h"] <= 0 and not tn_benign_idle and not tn_book_only_warn)
     )
+    dd_peak_12 = tn_diag.get("drawdown_from_peak_pct")
+    dd_hwm_12 = tn_diag.get("drawdown_pct")
+    cap_loss_12 = tn_diag.get("capital_loss_pct")
+    dd_suffix_12 = ""
+    if dd_peak_12 is not None and float(dd_peak_12) > 0.0:
+        dd_parts = [f"all_time_dd={float(dd_peak_12):.2f}%"]
+        if dd_hwm_12 is not None:
+            dd_parts.append(f"hwm_dd={float(dd_hwm_12):.2f}%")
+        if cap_loss_12 is not None:
+            dd_parts.append(f"cap_loss={float(cap_loss_12):.2f}%")
+        dd_suffix_12 = "; " + ", ".join(dd_parts)
     if inv12_fail:
         inv12_status = "FAIL"
         inv12_severity = "critical"
         inv12_msg = (
             f"Testnet ALO blocked ({tn_diag['idle_reason']}): perps_equity=${tn_diag['perps_equity_usd']:.2f}, "
-            f"spot_usdc_trapped=${tn_diag['spot_usdc_trapped_usd']:.2f}, orders_24h={tn_diag['orders_24h']}"
+            f"spot_usdc_trapped=${tn_diag['spot_usdc_trapped_usd']:.2f}, orders_24h={tn_diag['orders_24h']}{dd_suffix_12}"
         )
     elif tn_book_only_warn:
         inv12_status = "WARN"
         inv12_severity = "warning"
         inv12_msg = (
             f"Testnet ALO funded (${tn_diag['perps_equity_usd']:.2f}), entries gated by Testnet L2/oracle guards "
-            f"({', '.join(tn_diag.get('book_blocked_coins_24h') or []) or 'thin_book'})"
+            f"({', '.join(tn_diag.get('book_blocked_coins_24h') or []) or 'thin_book'}){dd_suffix_12}"
         )
     elif tn_benign_idle:
         inv12_status = "PASS"
         inv12_severity = "ok"
         inv12_msg = (
             f"Testnet ALO funded and healthy (perps_equity=${tn_diag['perps_equity_usd']:.2f}, "
-            f"{tn_diag['idle_reason']}, live_cycles_24h={tn_diag.get('live_cycles_24h', 0)})"
+            f"{tn_diag['idle_reason']}, live_cycles_24h={tn_diag.get('live_cycles_24h', 0)}{dd_suffix_12})"
         )
     elif tn_enforced:
         inv12_status = "PASS"
         inv12_severity = "ok"
-        inv12_msg = f"Testnet ALO funded (perps_equity=${tn_diag['perps_equity_usd']:.2f}, orders_24h={tn_diag['orders_24h']})"
+        inv12_msg = f"Testnet ALO funded (perps_equity=${tn_diag['perps_equity_usd']:.2f}, orders_24h={tn_diag['orders_24h']}{dd_suffix_12})"
     else:
         inv12_status = "PASS"
         inv12_severity = "ok"

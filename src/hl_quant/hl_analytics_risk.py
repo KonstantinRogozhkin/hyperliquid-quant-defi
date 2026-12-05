@@ -2709,6 +2709,11 @@ def compute_strategy_readiness_and_capacity(
                 if isinstance(p, dict)
             )
             raw_nd = abs(net_ntl) / eq_usd * 100.0
+        elif raw_nd is None and sid == "micro_alpha_paper" and isinstance(st, dict):
+            eq_usd = max(_f(st.get("equity_usd")), 1.0)
+            unhedged_beta = st.get("open_unhedged_beta_usd")
+            if unhedged_beta is not None:
+                raw_nd = abs(_f(unhedged_beta)) / eq_usd * 100.0
         if raw_nd is not None and math.isfinite(_f(raw_nd, float("nan"))):
             live_net_delta_pct = round(float(raw_nd), 2)
             delta_pts = max(0.0, min(100.0, 100.0 - abs(float(raw_nd)) * 2.0))
@@ -2858,13 +2863,20 @@ def compute_strategy_readiness_and_capacity(
                 carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_mtm_usd"))
                 total_gross = carry
             elif sid == "micro_alpha_paper":
-                carry = _f(st.get("cum_funding_usd")) + _f(st.get("cum_bounce_pnl_usd"))
+                carry = (
+                    _f(st.get("cum_funding_usd"))
+                    + _f(st.get("cum_bounce_pnl_usd"))
+                    + _f(st.get("cum_settlement_price_pnl_usd"))
+                    + _f(st.get("cum_idle_yield_usd"), _f(st.get("cum_tier0_lending_yield_usd")))
+                )
                 total_gross = carry
             else:
                 carry = (
                     _f(st.get("cum_funding_usd"))
                     + _f(st.get("cum_hlp_yield_usd"))
                     + _f(st.get("cum_collateral_yield_usd"))
+                    + _f(st.get("cum_idle_yield_usd"), _f(st.get("cum_tier0_lending_yield_usd")))
+                    + _f(st.get("cum_basis_mtm_usd"))
                 )
                 total_gross = (
                     carry
