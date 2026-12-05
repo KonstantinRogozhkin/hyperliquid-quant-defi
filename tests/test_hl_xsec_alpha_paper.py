@@ -692,3 +692,83 @@ def test_stale_endpoint_rejected_oi_neutral_projection_detail_loader_and_metrics
     # 4. OpenMetrics emits Grafana core-compatible category="Market Neutral"
     text = m_mod.render_prometheus_metrics({"xsec_alpha_paper": res["state"]}, analytics={})
     assert 'strategy="xsec_alpha_paper",category="Market Neutral"' in text
+
+
+def test_nav_guard_rejects_opposite_direction_outlier_and_restarts_confirmation(tmp_path: Path) -> None:
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    t0 = 1_796_500_000_000
+    (s_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 50_000.0,
+                "equity_usd": 50_000.0,
+                "hwm_equity_usd": 50_000.0,
+                "last_tick_ms": t0,
+                "last_rebalance_ms": t0,
+                "positions": {
+                    "ETH": {
+                        "coin": "ETH",
+                        "side": "long",
+                        "qty": 500.0,
+                        "entry_px": 100.0,
+                        "last_mark_px": 100.0,
+                        "notional_usd": 50_000.0,
+                        "signed_notional_usd": 50_000.0,
+                        "margin_locked_usd": 16_666.67,
+                        "opened_ms": t0,
+                        "last_accrual_ms": t0,
+                        "hours_held": 0.0,
+                        "cum_cost_usd": 0.0,
+                        "cum_funding_usd": 0.0,
+                        "cum_price_pnl_usd": 0.0,
+                        "net_pnl_usd": 0.0,
+                        "btc_beta": 1.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = xsec.XSecAlphaConfig(
+        max_tick_nav_jump_pct=8.0,
+        rebalance_interval_hours=24,
+        idle_cash_lending_apr_pct=0.0,
+    )
+
+    def _ctx(px: float) -> dict[str, dict]:
+        return {
+            "ETH": {
+                "mark_px": px,
+                "oracle_px": px,
+                "oi_usd": 50_000_000.0,
+                "day_vol_usd": 50_000_000.0,
+                "funding_hourly": 0.0,
+                "impact_spread_bps": 2.0,
+            }
+        }
+
+    # Tick 1: +10% jump (100 -> 110) triggers NAV guard and sets pending_ret_pct = +10%
+    r1 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir, cfg=cfg, now_ms=t0 + 3_600_000, live_ctxs=_ctx(110.0), candles_by_coin={}
+    )
+    assert r1["tick"]["nav_guard_triggered"] is True
+    assert r1["state"]["equity_usd"] == pytest.approx(50_000.0)
+    assert r1["state"]["nav_guard_pending_ret_pct"] == pytest.approx(10.0, abs=0.01)
+
+    # Tick 2 (1h later): opposite -10% outlier (100 -> 90) MUST NOT be accepted; restarts confirmation!
+    r2 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir, cfg=cfg, now_ms=t0 + 2 * 3_600_000, live_ctxs=_ctx(90.0), candles_by_coin={}
+    )
+    assert r2["tick"]["nav_guard_triggered"] is True
+    assert r2["state"]["equity_usd"] == pytest.approx(50_000.0)
+    assert r2["state"]["nav_guard_pending_ret_pct"] == pytest.approx(-10.0, abs=0.01)
+    assert r2["state"]["nav_guard_pending_ms"] == t0 + 2 * 3_600_000
+
+    # Tick 3 (1h later): consistent -10% jump (100 -> 90) confirms and applies cleanly!
+    r3 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir, cfg=cfg, now_ms=t0 + 3 * 3_600_000, live_ctxs=_ctx(90.0), candles_by_coin={}
+    )
+    assert r3["tick"]["nav_guard_triggered"] is False
+    assert r3["state"]["equity_usd"] == pytest.approx(45_000.0, abs=1.0)
+    assert "nav_guard_pending_ms" not in r3["state"]

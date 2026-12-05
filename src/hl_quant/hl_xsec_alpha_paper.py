@@ -931,23 +931,42 @@ def run_xsec_alpha_paper_tick(
     nav_guard_triggered = False
     pending_ms_f = _opt_f(state.get("nav_guard_pending_ms"))
     nav_guard_pending = int(pending_ms_f) if (pending_ms_f is not None and pending_ms_f > 0.0) else None
-    if cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct:
-        if nav_guard_pending is None or (ts_ms - nav_guard_pending) < NAV_GUARD_CONFIRM_MS:
-            nav_guard_triggered = True
-            state["nav_guard_triggers"] = int(state.get("nav_guard_triggers") or 0) + 1
-            if nav_guard_pending is None:
-                state["nav_guard_pending_ms"] = ts_ms
-                state["nav_guard_pending_ret_pct"] = round(raw_ret_pct, 4)
-            positions = positions_backup
-            tick_price_pnl = 0.0
-            tick_funding_pnl = 0.0
-            tick_idle_yield_usd = 0.0
-        else:
+    nav_guard_pending_ret = _opt_f(state.get("nav_guard_pending_ret_pct"))
+    jump_exceeded = prev_equity > 0.0 and (
+        (not math.isfinite(raw_ret_pct))
+        or (cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct)
+    )
+    if jump_exceeded and nav_guard_pending is not None and (ts_ms - nav_guard_pending) >= NAV_GUARD_CONFIRM_MS:
+        confirmed = math.isfinite(raw_ret_pct) and (
+            nav_guard_pending_ret is None
+            or (
+                (raw_ret_pct * nav_guard_pending_ret) > 0.0
+                and abs(raw_ret_pct - nav_guard_pending_ret)
+                <= max(cfg.max_tick_nav_jump_pct, 0.5 * abs(nav_guard_pending_ret))
+            )
+        )
+        if confirmed:
+            jump_exceeded = False
             state.pop("nav_guard_pending_ms", None)
             state.pop("nav_guard_pending_ret_pct", None)
-    else:
+        else:
+            # Opposite direction or inconsistent magnitude -> restart confirmation window
+            state["nav_guard_pending_ms"] = ts_ms
+            state["nav_guard_pending_ret_pct"] = round(raw_ret_pct, 6) if math.isfinite(raw_ret_pct) else None
+    elif not jump_exceeded:
         state.pop("nav_guard_pending_ms", None)
         state.pop("nav_guard_pending_ret_pct", None)
+
+    if jump_exceeded:
+        nav_guard_triggered = True
+        state["nav_guard_triggers"] = int(state.get("nav_guard_triggers") or 0) + 1
+        if nav_guard_pending is None:
+            state["nav_guard_pending_ms"] = ts_ms
+            state["nav_guard_pending_ret_pct"] = round(raw_ret_pct, 6) if math.isfinite(raw_ret_pct) else None
+        positions = positions_backup
+        tick_price_pnl = 0.0
+        tick_funding_pnl = 0.0
+        tick_idle_yield_usd = 0.0
 
     mid_equity = max(1.0, prev_equity + tick_price_pnl + tick_funding_pnl + tick_idle_yield_usd)
     hwm_cur = max(_f(state.get("hwm_equity_usd"), cfg.starting_capital_usd), mid_equity)
