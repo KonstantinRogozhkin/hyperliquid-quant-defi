@@ -3396,6 +3396,7 @@ def _compute_row_idle_cash_and_capital_eff(
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
+        "listing_short_paper": "hl_listing_short_paper",
     }
     folder = folder_map.get(rid)
     if not folder:
@@ -3510,6 +3511,7 @@ def _compute_row_pnl_bridge(
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
+        "listing_short_paper": "hl_listing_short_paper",
         "metamodel": "hl_metamodel",
     }
     gross_funding = 0.0
@@ -3564,7 +3566,19 @@ def _compute_row_pnl_bridge(
         cash_info = extract_sleeve_cash_and_sweep(st, eq=eq, locked=locked, tier0_apr=tier0_apr)
 
         gross_funding = _f(st.get("cum_funding_usd"))
-        if rid == "micro_alpha_paper":
+        if rid == "listing_short_paper":
+            summary = st.get("summary") if isinstance(st.get("summary"), dict) else {}
+            gross_funding = _f(st.get("funding_pnl_usd"), _f(summary.get("funding_pnl_usd")))
+            realized_price = _f(st.get("realized_pnl_usd"), _f(summary.get("realized_pnl_usd")))
+            if summary.get("unrealized_pnl_usd") is not None:
+                unrealized_price = _f(summary.get("unrealized_pnl_usd"))
+            elif sc > 0.0:
+                ls_costs = abs(_f(st.get("costs_usd"), _f(summary.get("costs_usd"))))
+                unrealized_price = (eq - sc) + ls_costs - realized_price - gross_funding
+            else:
+                unrealized_price = 0.0
+            gross_basis_mtm = realized_price + unrealized_price
+        elif rid == "micro_alpha_paper":
             settle_cap = _f(st.get("cum_settlement_capture_usd"))
             settle_price_pnl = _f(st.get("cum_settlement_price_pnl_usd"))
             hedge_pnl = _f(st.get("cum_hedge_pnl_usd"))
@@ -3605,6 +3619,9 @@ def _compute_row_pnl_bridge(
         )
 
         total_costs_abs = abs(_f(st.get("cum_costs_usd"), _f(st.get("cum_cost_usd")))) + abs(_f(st.get("cum_rebalance_cost_usd")))
+        if rid == "listing_short_paper" and total_costs_abs == 0.0:
+            summary = st.get("summary") if isinstance(st.get("summary"), dict) else {}
+            total_costs_abs = abs(_f(st.get("costs_usd"), _f(summary.get("costs_usd"))))
         if rid == "metamodel" and total_costs_abs == 0.0:
             ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if ticks_df is not None and not ticks_df.empty and "cost_pnl_usd" in ticks_df.columns:
@@ -3693,6 +3710,7 @@ def _compute_row_neutrality_audit(
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
+        "listing_short_paper": "hl_listing_short_paper",
         "metamodel": "hl_metamodel",
         "autopilot": "hl_autopilot",
     }

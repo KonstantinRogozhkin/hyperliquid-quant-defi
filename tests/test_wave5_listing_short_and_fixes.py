@@ -445,19 +445,21 @@ def test_funding_watermark_does_not_drop_delayed_settlement_or_truncate_over_500
 
 
 def test_listing_short_full_desk_observability_wiring(tmp_path: Path) -> None:
-    """Doctor, canonical IDs, Strategy Detail, Analytics (experimental while 0% AP), and Activity Log."""
+    """Doctor, canonical IDs, Strategy Detail, Analytics P&L bridge, /api/v1/trades, and Activity Log."""
     from hl_quant import hl_activity_log as act
     from hl_quant import hl_analytics_risk as ar
     from hl_quant import hl_diagnostics_doctor as dd
     from hl_quant import hl_strategy_updates as su
+    from hl_quant import hl_telemetry_diagnostics as td
     from hl_quant.diagnostics import doctor as diag_doc
 
     assert diag_doc._JOB_ARTIFACT_KEY["listing_short_paper"] == "listing_short_paper"
     assert dd.canonical_strategy_id("listing_short") == "listing_short_paper"
     assert "listing_short_paper" in su.STRATEGY_MANDATES
     assert ("listing_short_paper", "hl_listing_short_paper/trades.parquet") in act.TRADE_LEDGERS
+    assert td._STRATEGY_FOLDERS["listing_short_paper"] == "hl_listing_short_paper"
 
-    # Run a full open+close lifecycle under data_root/hl_listing_short_paper and verify downstream loaders.
+    # Run a full open+funding+close lifecycle under data_root/hl_listing_short_paper and verify downstream loaders.
     sleeve_dir = tmp_path / "hl_listing_short_paper"
     hl = _FakeHL()
     cfg = lsp.ListingShortConfig(starting_capital_usd=50_000.0)
@@ -475,16 +477,55 @@ def test_listing_short_full_desk_observability_wiring(tmp_path: Path) -> None:
         entry_ms = T0 + 2 * DAY + HOUR
         lsp.run_listing_short_paper_tick(client, state_dir=sleeve_dir, cfg=cfg, now_ms=entry_ms)
 
-        # Open position visible in Strategy Detail & marked experimental in Analytics (0% Autopilot).
+        # Accrue funding + unrealized price gain while position is open.
+        hl.funding["NEW"] = [{"time": entry_ms + HOUR, "fundingRate": "0.002"}]
+        hl.marks["NEW"] = 0.85
+        r_open = lsp.run_listing_short_paper_tick(client, state_dir=sleeve_dir, cfg=cfg, now_ms=entry_ms + 2 * HOUR)
+
+        # Open position visible in Strategy Detail, Analytics P&L bridge (non-zero waterfall), and /api/v1/trades.
         detail = su.build_strategy_detail_payload(tmp_path, "listing_short_paper")
         assert detail is not None and detail["mandate"] and len(detail["positions"]) == 1
-        an = ar.build_desk_analytics_payload(tmp_path)
-        lb_row = next(r for r in an["leaderboard"] if r["id"] == "listing_short_paper")
-        assert lb_row["is_experimental"] is True
+        an_open = ar.build_desk_analytics_payload(tmp_path)
+        lb_open = next(r for r in an_open["leaderboard"] if r["id"] == "listing_short_paper")
+        assert lb_open["is_experimental"] is True
+        bridge_open = lb_open["pnl_bridge"]
+        assert bridge_open["gross_funding_usd"] == pytest.approx(r_open["summary"]["funding_pnl_usd"], abs=0.05)
+        assert bridge_open["gross_basis_or_pair_mtm_usd"] == pytest.approx(r_open["summary"]["unrealized_pnl_usd"], abs=0.05)
+        assert bridge_open["total_execution_costs_usd"] == pytest.approx(-r_open["summary"]["costs_usd"], abs=0.05)
+        assert bridge_open["net_total_pnl_usd"] == pytest.approx(r_open["summary"]["net_pnl_usd"], abs=0.05)
 
-        # Close position -> visible in Activity Log with final_net_pnl_usd.
+        tr_open = td.build_trades_payload(tmp_path, strategy="listing_short_paper", status="open")
+        assert tr_open["count"] == 1
+        o_row = tr_open["trades"][0]
+        assert o_row["status"] == "open" and o_row["pair"] == "NEW"
+        assert o_row["direction"] == "short_listing/long_btc"
+        assert o_row["funding_pnl_usd"] == pytest.approx(r_open["summary"]["funding_pnl_usd"], abs=0.05)
+        assert o_row["basis_pnl_usd"] == pytest.approx(r_open["summary"]["unrealized_pnl_usd"], abs=0.05)
+        assert o_row["net_pnl_usd"] == pytest.approx(r_open["summary"]["net_pnl_usd"], abs=0.05)
+        assert o_row["hold_hours"] == pytest.approx(2.0, abs=0.05)
+
+        # Close position -> visible in Activity Log, Analytics P&L bridge, and filtered/unfiltered /api/v1/trades.
         hl.marks["NEW"] = 0.7
-        lsp.run_listing_short_paper_tick(client, state_dir=sleeve_dir, cfg=cfg, now_ms=entry_ms + 31 * DAY)
+        r_close = lsp.run_listing_short_paper_tick(client, state_dir=sleeve_dir, cfg=cfg, now_ms=entry_ms + 31 * DAY)
+
+    an_closed = ar.build_desk_analytics_payload(tmp_path)
+    lb_closed = next(r for r in an_closed["leaderboard"] if r["id"] == "listing_short_paper")
+    bridge_closed = lb_closed["pnl_bridge"]
+    assert bridge_closed["gross_basis_or_pair_mtm_usd"] == pytest.approx(r_close["summary"]["realized_pnl_usd"], abs=0.05)
+    assert bridge_closed["total_execution_costs_usd"] == pytest.approx(-r_close["summary"]["costs_usd"], abs=0.05)
+    assert bridge_closed["net_total_pnl_usd"] == pytest.approx(r_close["summary"]["net_pnl_usd"], abs=0.05)
+
+    tr_filt = td.build_trades_payload(tmp_path, strategy="listing_short_paper", status="all")
+    tr_all = td.build_trades_payload(tmp_path, status="all")
+    assert tr_filt["count"] == 1 and tr_all["count"] == 1
+    c_row = tr_filt["trades"][0]
+    assert c_row["status"] == "closed" and c_row["pair"] == "NEW"
+    assert c_row["exit_reason"] == "max_hold" and c_row["exit_reason_raw"] == "hold_expiry"
+    assert c_row["basis_pnl_usd"] == pytest.approx(r_close["summary"]["realized_pnl_usd"], abs=0.05)
+    assert c_row["funding_pnl_usd"] == pytest.approx(r_close["summary"]["funding_pnl_usd"], abs=0.05)
+    assert c_row["round_trip_cost_usd"] == pytest.approx(r_close["summary"]["costs_usd"], abs=0.05)
+    assert c_row["net_pnl_usd"] == pytest.approx(r_close["summary"]["net_pnl_usd"], abs=0.05)
+    assert c_row["hold_hours"] == pytest.approx(31.0 * 24.0, abs=0.1)
 
     log_payload = act.build_activity_log_payload(tmp_path, tail_fn=lambda _p, _n: [])
     trade_evts = [e for e in log_payload["events"] if e["strategy_id"] == "listing_short_paper" and e["category"] == "trade"]
