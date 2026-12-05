@@ -4044,6 +4044,12 @@ def run_autopilot_tick(
         if isinstance(raw_last_sources, dict)
         else {}
     )
+    raw_last_dep = state.get("last_sleeve_deployed_fracs")
+    last_sleeve_deployed_fracs: dict[str, float] = (
+        {str(k): max(0.0, min(1.0, _f(v))) for k, v in raw_last_dep.items()}
+        if isinstance(raw_last_dep, dict)
+        else {}
+    )
     is_initial = prev_ms == 0 or not alloc_usd
 
     sleeve_tick_pnl: dict[str, float] = {}
@@ -4052,7 +4058,11 @@ def run_autopilot_tick(
     tick_yield_collateral_usd = 0.0
     tick_margin_netting_recycle_usd = 0.0
 
-    from hl_quant.hl_capital_efficiency import YieldCollateralConfig, compute_yield_collateral_layer
+    from hl_quant.hl_capital_efficiency import (
+        HARD_MAX_SUSDE_NAV_SHARE,
+        YieldCollateralConfig,
+        compute_yield_collateral_layer,
+    )
 
     cta_gross_lev_for_collat = sum(abs(sw) for sw in signed_prev_w.values())
     cta_locked_share_for_collat = min(1.0, cta_gross_lev_for_collat * max(0.05, cfg.cta_margin_requirement_ratio))
@@ -4061,14 +4071,29 @@ def run_autopilot_tick(
         usdh_tbill_apr_pct=cfg.yield_collateral_usdh_apr_pct,
         susde_apr_pct=cfg.yield_collateral_susde_apr_pct,
         cex_yield_margin_apr_pct=cfg.yield_collateral_cex_margin_apr_pct,
-        max_susde_nav_share=cfg.yield_collateral_max_susde_nav_share,
+        max_susde_nav_share=min(HARD_MAX_SUSDE_NAV_SHARE, max(0.0, float(cfg.yield_collateral_max_susde_nav_share))),
+    )
+    # Use strictly causal prior-interval deployed_frac (persisted at tick t-1) for elapsed interval accrual
+    # so mid-interval opens/closes never retroactively earn or erase collateral yield over accrual_hours.
+    prior_sleeves_for_collat: dict[str, dict[str, Any]] = {}
+    for s_k, s_info in sleeves.items():
+        if not isinstance(s_info, dict):
+            continue
+        prior_dep = last_sleeve_deployed_fracs.get(s_k, 0.0)
+        prior_sleeves_for_collat[s_k] = {**s_info, "deployed_frac": prior_dep}
+    prev_rt_net = state.get("risk_telemetry") if isinstance(state.get("risk_telemetry"), dict) else {}
+    prev_freed_margin_causal = (
+        max(0.0, _f(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
+        if cfg.enable_standing_margin_netting_recycle
+        else 0.0
     )
     cap_eff_pre = compute_yield_collateral_layer(
         alloc_usd,
-        sleeves,
+        prior_sleeves_for_collat,
         portfolio_nav_usd=prev_gross,
         cta_idle_collateral_share=eff_cta_idle_for_collat,
         cta_gross_leverage=cta_gross_lev_for_collat,
+        freed_hc_margin_usd=prev_freed_margin_causal,
         cfg=yield_collat_cfg,
     )
 
@@ -4092,6 +4117,8 @@ def run_autopilot_tick(
                 last_eq_map[name] = _f(info_s.get("equity_usd"), 0.0)
                 if info_s.get("ledger_source"):
                     last_sleeve_sources[name] = str(info_s["ledger_source"])
+            if isinstance(info_s, dict) and "deployed_frac" in info_s:
+                last_sleeve_deployed_fracs[name] = max(0.0, min(1.0, _f(info_s.get("deployed_frac"), 0.0)))
     else:
         # Accrue sleeve-level returns onto existing allocations
         raw_pnl_total = 0.0
@@ -4151,13 +4178,12 @@ def run_autopilot_tick(
             provisional_alloc[name] = max(0.0, cur_alloc + pnl) if math.isfinite(pnl) else cur_alloc
             raw_pnl_total += pnl
 
-        # Causal standing cross-sleeve margin netting recycle: accrue Tier-0 yield on prior-tick verified freed margin
+        # Causal standing cross-sleeve margin netting recycle: accrue Tier-0 yield ONLY on the exact
+        # recycled_hc_margin_usd already deducted from cap_eff_pre so no dollar earns both yields.
         if cfg.enable_standing_margin_netting_recycle and accrual_hours > 0.0 and tier0_apr_cta > 0.0:
-            prev_rt_net = state.get("risk_telemetry") if isinstance(state.get("risk_telemetry"), dict) else {}
-            prev_freed_margin = max(0.0, _f(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
-            capped_freed_margin = min(prev_freed_margin, 0.50 * max(0.0, cap_eff_pre.total_locked_margin_usd))
-            if capped_freed_margin > 1e-2:
-                netting_recycle_usd = capped_freed_margin * (tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * accrual_hours
+            recycled_principal = max(0.0, _f(cap_eff_pre.recycled_hc_margin_usd, 0.0))
+            if recycled_principal > 1e-2:
+                netting_recycle_usd = recycled_principal * (tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * accrual_hours
                 if math.isfinite(netting_recycle_usd) and netting_recycle_usd > 0.0:
                     tick_margin_netting_recycle_usd = netting_recycle_usd
                     sleeve_tick_pnl["tier0_lending_reserve"] = round(
@@ -4245,6 +4271,11 @@ def run_autopilot_tick(
             alloc_usd = provisional_alloc
             last_eq_map = provisional_last_eq_map
             last_sleeve_sources = provisional_last_sources
+            last_sleeve_deployed_fracs = {
+                str(sn): max(0.0, min(1.0, _f(si.get("deployed_frac"), 0.0)))
+                for sn, si in sleeves.items()
+                if isinstance(si, dict) and "deployed_frac" in si
+            }
             cta_state["cum_pnl_usd"] = round(_f(cta_state.get("cum_pnl_usd"), 0.0) + cta_alloc_prev * cta_tick_ret, 4)
             cta_state["cum_cost_usd"] = round(_f(cta_state.get("cum_cost_usd"), 0.0) + cta_alloc_prev * cta_cost_ret, 4)
             if accrual_hours > 0.0 and math.isfinite(cta_net_ret):
@@ -5708,6 +5739,7 @@ def run_autopilot_tick(
             "sleeve_allocations_usd": alloc_usd,
             "last_sleeve_equities": last_eq_map,
             "last_sleeve_sources": last_sleeve_sources,
+            "last_sleeve_deployed_fracs": last_sleeve_deployed_fracs,
             "sleeve_cum_pnl_usd": {
                 k: round(_f((state.get("sleeve_cum_pnl_usd") or {}).get(k)) + _f(sleeve_tick_pnl.get(k)), 4)
                 for k in (set(state.get("sleeve_cum_pnl_usd") or {}) | set(sleeve_tick_pnl) | set(alloc_usd))
@@ -5797,6 +5829,11 @@ def run_autopilot_tick(
     except AttributeError:
         # Defense-in-depth when a sleeve state.json on disk has malformed non-dict positions
         netting_report = {}
+    post_freed_margin = (
+        max(0.0, _f(netting_report.get("standing_freed_margin_usd"), 0.0))
+        if cfg.enable_standing_margin_netting_recycle
+        else 0.0
+    )
     cap_eff_post = compute_yield_collateral_layer(
         alloc_usd,
         sleeves,
@@ -5806,6 +5843,7 @@ def run_autopilot_tick(
             1.0 - min(1.0, live_cta_gross_lev * max(0.05, cfg.cta_margin_requirement_ratio)),
         ),
         cta_gross_leverage=live_cta_gross_lev,
+        freed_hc_margin_usd=post_freed_margin,
         cfg=yield_collat_cfg,
     )
     state["risk_telemetry"]["capital_efficiency"] = {

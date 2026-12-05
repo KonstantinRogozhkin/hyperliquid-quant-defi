@@ -58,6 +58,31 @@ def test_yield_collateral_layer_caps_susde_never_double_counts_reserves_or_flat_
     assert res.liquidation_guard_active is False
     assert res.stressed_mmr_coverage_x >= 4.0
 
+    # Hard 15% ceiling cannot be bypassed by setting max_susde_nav_share > 0.15
+    res_override = ce.compute_yield_collateral_layer(
+        {"stat_arb_paper": 100_000.0},
+        {"stat_arb_paper": {"deployed_frac": 0.50, "leverage": 1.5}},
+        portfolio_nav_usd=100_000.0,
+        cfg=ce.YieldCollateralConfig(max_susde_nav_share=0.80),
+    )
+    assert res_override.susde_usd == pytest.approx(15_000.0, abs=1e-2)
+    assert res_override.usdh_tbill_usd == pytest.approx(35_000.0, abs=1e-2)
+
+    # Recycled HyperCore margin is strictly deducted from yield-bearing collateral principal (zero double-counting)
+    res_recycled = ce.compute_yield_collateral_layer(
+        alloc,
+        sleeves,
+        portfolio_nav_usd=250_000.0,
+        cta_idle_collateral_share=1.0,
+        cta_gross_leverage=0.0,
+        freed_hc_margin_usd=20_000.0,
+        cfg=ce.YieldCollateralConfig(max_susde_nav_share=0.15),
+    )
+    assert res_recycled.recycled_hc_margin_usd == pytest.approx(20_000.0, abs=1e-2)
+    assert res_recycled.net_hc_collateral_margin_usd == pytest.approx(res_recycled.hc_locked_margin_usd - 20_000.0, abs=1e-2)
+    assert res_recycled.usdh_tbill_usd + res_recycled.susde_usd == pytest.approx(res_recycled.net_hc_collateral_margin_usd, abs=1e-2)
+    assert res_recycled.per_sleeve_incremental_apr_pct["stat_arb_paper"] < res.per_sleeve_incremental_apr_pct["stat_arb_paper"]
+
 
 def test_yield_collateral_liquidation_stress_guard_derisks_susde_when_over_utilized() -> None:
     # Over 55% margin utilization triggers automatic sUSDe -> USDH de-risking
@@ -215,6 +240,64 @@ def test_build_autopilot_netting_snapshot_pretrade_and_standing_margin_recycle(t
     assert snap["standing_margin_recycle_apr_usd_yr"] == pytest.approx(1_440.0)
     assert snap["standing_margin_recycle_apr_pct"] == pytest.approx(0.576, abs=1e-3)
 
+    # Repeating snapshot with UNCHANGED holdings must report $0 pretrade fee savings (no phantom flow netting!)
+    snap_unchanged = pn.build_autopilot_netting_snapshot(
+        tmp_path,
+        ap_state,
+        now_ms=1_796_003_600_000,
+        est_fee_bps=2.5,
+        tier0_apr_pct=6.0,
+        avg_perp_leverage=2.5,
+    )
+    assert snap_unchanged["pretrade_netting_efficiency_pct"] == 0.0
+    assert snap_unchanged["pretrade_estimated_fee_savings_usd"] == 0.0
+    assert snap_unchanged["pretrade_net_deltas"]["total_net_order_usd"] == 0.0
+    # Standing margin netting remains intact on held offsetting exposures
+    assert snap_unchanged["standing_freed_margin_usd"] == pytest.approx(24_000.0)
+
+    # Actual opposing order deltas (Stat-Arb adds +10k ETH, XSec sells -6k ETH) produce exact flow savings
+    (sa_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 100_000.0,
+                "positions": {
+                    "ETH/SOL": {
+                        "coin_a": "ETH",
+                        "coin_b": "SOL",
+                        "sign_a": 1.0,
+                        "notional_a_usd": 50_000.0,
+                        "notional_b_usd": 40_000.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (xs_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 100_000.0,
+                "positions": {
+                    "ETH": {"coin": "ETH", "signed_notional_usd": -36_000.0},
+                    "SOL": {"coin": "SOL", "signed_notional_usd": 30_000.0},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    snap_delta = pn.build_autopilot_netting_snapshot(
+        tmp_path,
+        ap_state,
+        now_ms=1_796_007_200_000,
+        est_fee_bps=2.5,
+        tier0_apr_pct=6.0,
+        avg_perp_leverage=2.5,
+    )
+    assert snap_delta["pretrade_net_deltas"]["gross_target_notional_usd"] == pytest.approx(16_000.0)
+    assert snap_delta["pretrade_net_deltas"]["net_target_notional_usd"] == pytest.approx(4_000.0)
+    assert snap_delta["pretrade_netting_efficiency_pct"] == pytest.approx(75.0)
+    assert snap_delta["pretrade_estimated_fee_savings_usd"] == pytest.approx(12_000.0 * 2.5e-4, abs=1e-4)
+
 
 # ---------------------------------------------------------------------------
 # 3. End-to-End Autopilot Integration, Exact Reconciliation & Scheduler Wiring
@@ -311,9 +394,67 @@ def test_autopilot_yield_collateral_and_margin_netting_reconcile_to_zero_residua
     assert abs(audit["unattributed_pnl_breakdown_usd"]["unexplained_residual_usd"]) <= 0.05
     nd = audit["netting_diagnostics"]
     assert nd["netting_efficiency_pct"] > 0.0
-    assert nd["pretrade_netting_efficiency_pct"] > 0.0
+    # Holdings did not change between tick 1 and tick 2 -> zero phantom pretrade flow savings on tick 2!
+    assert nd["pretrade_netting_efficiency_pct"] == 0.0
+    assert nd["pretrade_estimated_fee_savings_usd"] == 0.0
     assert nd["standing_freed_margin_usd"] > 0.0
     assert nd["standing_margin_recycle_apr_pct"] > 0.0
+
+
+def test_autopilot_collateral_yield_is_strictly_causal_on_prior_interval_deployment(tmp_path: Path) -> None:
+    """A sleeve that was flat at tick 1 and opens right before tick 2 earns $0 retroactive collateral yield."""
+    data_root = tmp_path / "paper"
+    t0 = 1_796_000_000_000
+    _write_json(
+        data_root / "hl_stat_arb_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "gross_notional_usd": 0.0,
+            "margin_locked_usd": 0.0,
+            "positions": {},
+        },
+    )
+    _write_json(
+        data_root / "hl_hyperevm_defi" / "snapshot.json",
+        {
+            "observed_at_ms": t0,
+            "tier0_best_lending_apr_pct": 6.0,
+            "lending_pools": [{"protocol": "Morpho", "symbol": "USDC", "apy_pct": 6.0, "tvl_usd": 10_000_000.0}],
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        starting_capital_usd=250_000.0,
+        min_stat_arb_weight=0.30,
+        enable_yield_bearing_margin_collateral=True,
+        enable_standing_margin_netting_recycle=False,
+    )
+    ap_dir = data_root / "hl_autopilot"
+    ap.run_autopilot_tick(None, data_root=data_root, state_dir=ap_dir, cfg=cfg, now_ms=t0, daily_closes={})
+
+    # Open a large Stat-Arb position immediately BEFORE tick 2
+    _write_json(
+        data_root / "hl_stat_arb_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "gross_notional_usd": 80_000.0,
+            "margin_locked_usd": 40_000.0,
+            "positions": {"ETH/SOL": {"coin_a": "ETH", "coin_b": "SOL", "sign_a": 1.0, "notional_a_usd": 40_000.0, "notional_b_usd": 40_000.0}},
+        },
+    )
+    r2 = ap.run_autopilot_tick(
+        None, data_root=data_root, state_dir=ap_dir, cfg=cfg, now_ms=t0 + 24 * 3_600_000, daily_closes={}
+    )
+    # Tick 1->2 interval had 0% prior deployment -> $0 retroactive collateral yield!
+    assert r2["state"]["cum_yield_collateral_usd"] == pytest.approx(0.0)
+    assert r2["state"]["last_sleeve_deployed_fracs"]["stat_arb_paper"] > 0.0
+
+    # Tick 2->3 interval NOW has prior deployment > 0% -> earns collateral yield cleanly!
+    r3 = ap.run_autopilot_tick(
+        None, data_root=data_root, state_dir=ap_dir, cfg=cfg, now_ms=t0 + 48 * 3_600_000, daily_closes={}
+    )
+    assert r3["state"]["cum_yield_collateral_usd"] > 0.0
 
 
 def test_scheduler_wires_capital_efficiency_and_netting_flags(tmp_path: Path) -> None:

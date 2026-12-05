@@ -25,6 +25,7 @@ import math
 from typing import Any
 
 HOURS_PER_YEAR = 8_760.0
+HARD_MAX_SUSDE_NAV_SHARE = 0.15  # Hard institutional ceiling on portfolio-wide sUSDe exposure (<= 15% NAV)
 
 HYPERCORE_MARGIN_SLEEVES = frozenset(
     {
@@ -79,6 +80,8 @@ class YieldCollateralLayerResult:
     total_locked_margin_usd: float
     margin_utilization_pct: float
     hc_locked_margin_usd: float
+    recycled_hc_margin_usd: float
+    net_hc_collateral_margin_usd: float
     cex_locked_margin_usd: float
     usdh_tbill_usd: float
     susde_usd: float
@@ -108,13 +111,15 @@ def compute_yield_collateral_layer(
     portfolio_nav_usd: float | None = None,
     cta_idle_collateral_share: float = 0.0,
     cta_gross_leverage: float = 0.0,
+    freed_hc_margin_usd: float = 0.0,
     cfg: YieldCollateralConfig = YieldCollateralConfig(),
 ) -> YieldCollateralLayerResult:
     """Compute haircutted yield-bearing margin allocation and liquidation stress guard.
 
     Strictly operates ONLY on actively locked perp margin (``alloc_usd[s] * deployed_frac``
     for perp sleeves, and ``alloc_usd["crisis_cta"] * (1 - cta_idle_collateral_share)``
-    for CTA) so idle Tier-0 swept cash, HLP, and Spot+Perp are NEVER double-counted.
+    for CTA), minus any ``freed_hc_margin_usd`` recycled into Tier-0 lending via cross-sleeve
+    margin netting, so NO dollar ever earns both collateral yield and Tier-0 lending yield.
     """
     nav = max(
         _f(portfolio_nav_usd, 0.0) if portfolio_nav_usd is not None else sum(max(0.0, _f(v)) for v in alloc_usd.values()),
@@ -164,14 +169,22 @@ def compute_yield_collateral_layer(
     hc_locked = sum(hc_locked_by_sleeve.values())
     cex_locked = sum(cex_locked_by_sleeve.values())
     total_locked = sum(all_locked_by_sleeve.values())
-    margin_util = total_locked / nav
+    # Deduct standing cross-sleeve freed margin recycled into Tier-0 so no dollar earns both
+    # perp-margin collateral yield AND Tier-0 lending yield.
+    recycled_hc = min(max(0.0, _f(freed_hc_margin_usd, 0.0)), 0.50 * hc_locked)
+    net_hc_locked = max(0.0, hc_locked - recycled_hc)
+    hc_retain_mult = (net_hc_locked / hc_locked) if hc_locked > 1e-9 else 0.0
+    net_hc_locked_by_sleeve = {k: v * hc_retain_mult for k, v in hc_locked_by_sleeve.items()}
+
+    eff_total_locked = max(0.0, total_locked - recycled_hc)
+    margin_util = eff_total_locked / nav
     hard_cap_breached = margin_util > max(0.05, float(cfg.hard_margin_util_cap))
 
-    # 1. Proposed collateral split before stress check
-    susde_cap_usd = max(0.0, min(1.0, float(cfg.max_susde_nav_share))) * nav
+    # 1. Proposed collateral split before stress check (hard ceiling HARD_MAX_SUSDE_NAV_SHARE = 15% NAV)
+    susde_cap_usd = max(0.0, min(HARD_MAX_SUSDE_NAV_SHARE, float(cfg.max_susde_nav_share))) * nav
     susde_target_sh = max(0.0, min(1.0, float(cfg.susde_target_hc_share)))
-    susde_usd = min(hc_locked * susde_target_sh, susde_cap_usd)
-    usdh_usd = max(0.0, hc_locked - susde_usd)
+    susde_usd = min(net_hc_locked * susde_target_sh, susde_cap_usd)
+    usdh_usd = max(0.0, net_hc_locked - susde_usd)
     cex_leg_sh = max(0.0, min(1.0, float(cfg.cex_leg_margin_share)))
     cex_yield_usd = cex_locked * cex_leg_sh
     cex_hl_side_usd = max(0.0, cex_locked - cex_yield_usd)
@@ -186,7 +199,7 @@ def compute_yield_collateral_layer(
     def _eval_stress(s_usd: float, u_usd: float) -> tuple[float, float, float]:
         # Pool backing perp margin = locked yield-collateral + unencumbered reserve cash on HyperCore
         # For conservative single-pool stress, measure post-haircut credit of perp margin pool + reserve buffer
-        unencumbered_buf = max(0.0, nav - total_locked) * 0.25
+        unencumbered_buf = max(0.0, nav - eff_total_locked) * 0.25
         credit = (
             u_usd * (1.0 - usdh_h)
             + s_usd * (1.0 - susde_h)
@@ -194,7 +207,7 @@ def compute_yield_collateral_layer(
             + cex_hl_side_usd
             + unencumbered_buf
         )
-        stress_loss = s_usd * max(0.0, float(cfg.stress_susde_depeg_pct)) + total_locked * max(
+        stress_loss = s_usd * max(0.0, float(cfg.stress_susde_depeg_pct)) + eff_total_locked * max(
             0.0, float(cfg.stress_active_dd_pct)
         )
         stressed_credit = max(0.0, credit - stress_loss)
@@ -208,15 +221,15 @@ def compute_yield_collateral_layer(
     )
     if liquidation_guard_active and susde_usd > 0.0:
         # Automatically de-risk sUSDe into lower-haircut USDH/T-Bills when stress buffer tightens
-        usdh_usd = hc_locked
+        usdh_usd = net_hc_locked
         susde_usd = 0.0
         credit_usd, stressed_credit_usd, stressed_cov = _eval_stress(susde_usd, usdh_usd)
 
     raw_yield_collat = usdh_usd + susde_usd + cex_yield_usd
     hc_yield_apr = (
         (usdh_usd * max(0.0, float(cfg.usdh_tbill_apr_pct)) + susde_usd * max(0.0, float(cfg.susde_apr_pct)))
-        / hc_locked
-        if hc_locked > 1e-6
+        / net_hc_locked
+        if net_hc_locked > 1e-6
         else 0.0
     )
     # Only the CEX half of CEXxDEX locked margin earns BFUSD/USDe; the HL half earns USDH/T-Bill rate
@@ -229,7 +242,7 @@ def compute_yield_collateral_layer(
 
     per_sleeve_inc_apr: dict[str, float] = {}
     total_annual_yield_usd = 0.0
-    for s_name, locked_u in hc_locked_by_sleeve.items():
+    for s_name, locked_u in net_hc_locked_by_sleeve.items():
         s_alloc = max(1e-6, _f(alloc_usd.get(s_name)))
         annual_u = locked_u * (hc_yield_apr / 100.0)
         total_annual_yield_usd += annual_u
@@ -240,7 +253,7 @@ def compute_yield_collateral_layer(
         total_annual_yield_usd += annual_u
         per_sleeve_inc_apr[s_name] = round((annual_u / s_alloc) * 100.0, 4)
 
-    eligible_locked_tot = hc_locked + cex_locked
+    eligible_locked_tot = net_hc_locked + cex_locked
     blended_margin_apr = (total_annual_yield_usd / eligible_locked_tot * 100.0) if eligible_locked_tot > 1e-6 else 0.0
     portfolio_inc_apr = (total_annual_yield_usd / nav) * 100.0
     eff_haircut_pct = (
@@ -251,9 +264,11 @@ def compute_yield_collateral_layer(
 
     return YieldCollateralLayerResult(
         portfolio_nav_usd=round(nav, 2),
-        total_locked_margin_usd=round(total_locked, 2),
+        total_locked_margin_usd=round(eff_total_locked, 2),
         margin_utilization_pct=round(margin_util * 100.0, 2),
         hc_locked_margin_usd=round(hc_locked, 2),
+        recycled_hc_margin_usd=round(recycled_hc, 2),
+        net_hc_collateral_margin_usd=round(net_hc_locked, 2),
         cex_locked_margin_usd=round(cex_locked, 2),
         usdh_tbill_usd=round(usdh_usd, 2),
         susde_usd=round(susde_usd, 2),
@@ -304,7 +319,7 @@ def run_portfolio_regime_and_stress_audit(
     """
     nav = max(1.0, _f(nav_usd, 250_000.0))
     hc = max(0.1, min(1.0, _f(live_alpha_haircut, 0.72)))
-    eff_susde_w = min(0.15, max(0.0, _f(susde_nav_share)))
+    eff_susde_w = min(HARD_MAX_SUSDE_NAV_SHARE, max(0.0, _f(susde_nav_share)))
     eff_usdh_w = max(0.0, _f(usdh_nav_share)) + max(0.0, _f(susde_nav_share) - eff_susde_w)
 
     # Regime assumptions: (base_rates, sleeve_gross_apr_before_haircut)

@@ -172,7 +172,7 @@ def main(
         micro_alpha_unproven_cap_weight=micro_alpha_unproven_cap_weight,
         boros_min_closed_trades=boros_min_closed_trades,
         enable_yield_bearing_margin_collateral=enable_yield_bearing_margin_collateral,
-        yield_collateral_max_susde_nav_share=yield_collateral_max_susde_nav_share,
+        yield_collateral_max_susde_nav_share=min(0.15, max(0.0, float(yield_collateral_max_susde_nav_share))),
         enable_standing_margin_netting_recycle=enable_standing_margin_netting_recycle,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")

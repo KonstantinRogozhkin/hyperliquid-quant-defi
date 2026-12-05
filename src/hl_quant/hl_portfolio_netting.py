@@ -657,8 +657,16 @@ def build_autopilot_netting_snapshot(
     """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
     snap_path = data_root / "hl_autopilot" / "netting_snapshot.json"
     prev_snap = _read_json(snap_path) or {}
-    prev_net_vec_raw = prev_snap.get("net_delta_vector") if isinstance(prev_snap.get("net_delta_vector"), dict) else {}
-    prev_net_positions = {str(k): _f(v) for k, v in prev_net_vec_raw.items() if abs(_f(v)) > 1e-6}
+    prev_sleeve_targets_raw = (
+        prev_snap.get("sleeve_targets_usd") if isinstance(prev_snap.get("sleeve_targets_usd"), dict) else {}
+    )
+    prev_sleeve_targets: dict[str, dict[str, float]] = {}
+    for ps_name, ps_map in prev_sleeve_targets_raw.items():
+        if not isinstance(ps_map, dict):
+            continue
+        cleaned_ps = {_canon_hl_coin(k): _f(v) for k, v in ps_map.items() if _canon_hl_coin(k) and abs(_f(v)) > 1e-6}
+        if cleaned_ps:
+            prev_sleeve_targets[str(ps_name)] = cleaned_ps
 
     alloc = autopilot_state.get("sleeve_allocations_usd") or {}
     cta_state = autopilot_state.get("cta_state") if isinstance(autopilot_state.get("cta_state"), dict) else {}
@@ -710,12 +718,26 @@ def build_autopilot_netting_snapshot(
         for r in (report.get("per_coin") or [])
         if abs(_f(r.get("net_notional_usd"))) > 1e-6
     }
-    # Pre-trade master order netting plan relative to prior persisted portfolio net vector
+    # Pre-trade master order netting strictly on executable per-sleeve order deltas (cur - prev holdings)
+    # above HyperCore's $10 minimum order notional so passive MTM drift never reports phantom trade savings.
+    order_deltas_by_sleeve: dict[str, dict[str, float]] = {}
+    all_target_sleeves = sorted(set(prev_sleeve_targets) | set(sleeve_targets))
+    for sname in all_target_sleeves:
+        p_map = prev_sleeve_targets.get(sname) or {}
+        c_map = sleeve_targets.get(sname) or {}
+        s_deltas: dict[str, float] = {}
+        for cn in sorted(set(p_map) | set(c_map)):
+            d_usd = round(_f(c_map.get(cn)) - _f(p_map.get(cn)), 2)
+            if abs(d_usd) >= 10.0:
+                s_deltas[cn] = d_usd
+        if s_deltas:
+            order_deltas_by_sleeve[sname] = s_deltas
     pretrade_plan = compute_pretrade_net_deltas(
-        sleeve_targets,
-        prev_net_positions,
+        order_deltas_by_sleeve,
+        current_positions_by_coin=None,
         est_fee_bps=est_fee_bps,
     )
+    report["sleeve_targets_usd"] = sleeve_targets
     report["pretrade_net_deltas"] = pretrade_plan
     report["pretrade_netting_efficiency_pct"] = pretrade_plan["netting_efficiency_pct"]
     report["pretrade_estimated_fee_savings_usd"] = pretrade_plan["estimated_fee_savings_usd"]
