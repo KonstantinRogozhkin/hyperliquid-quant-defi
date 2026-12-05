@@ -323,6 +323,7 @@ class SpotPerpPaperConfig:
     min_ewma_entry_samples: int = 2
     # F11: Post-Only Maker (ALO) passive leg execution
     use_alo_maker_execution: bool = True
+    enforce_alo_maker_fee_floor: bool = False  # Prod CLI/scheduler enables True so ALO never understates exchange maker fees
     require_alo_post_only_safe: bool = True
     alo_urgency: float = 1.0  # Join BBO touch via ALO to minimize Carry leg-execution risk
     # F14: Capital-adjusted hurdle rate vs max(tier0_apr, yield_stack_apr) + amortized_rt_cost
@@ -800,10 +801,16 @@ def _quote_spot_perp_alo_legs(
     )
     halt_reasons = list(dict.fromkeys(r for r in (spot_q.halt_reason, perp_q.halt_reason) if r))
     halt_reason = ";".join(halt_reasons) if halt_reasons else None
+    if cfg.enforce_alo_maker_fee_floor:
+        spot_eff_bps = max(float(spot_q.effective_cost_bps), max(0.0, float(cfg.spot_maker_fee_bps)))
+        perp_eff_bps = max(float(perp_q.effective_cost_bps), max(0.0, float(cfg.perp_maker_fee_bps)))
+    else:
+        spot_eff_bps = float(spot_q.effective_cost_bps)
+        perp_eff_bps = float(perp_q.effective_cost_bps)
     return {
         "spot_quote": spot_q,
         "perp_quote": perp_q,
-        "effective_cost_bps": round(spot_q.effective_cost_bps + perp_q.effective_cost_bps, 4),
+        "effective_cost_bps": round(spot_eff_bps + perp_eff_bps, 4),
         "spot_limit_px": spot_q.limit_px,
         "perp_limit_px": perp_q.limit_px,
         "post_only_safe": bool(spot_q.post_only_safe and perp_q.post_only_safe and not halt_reasons),
@@ -3094,6 +3101,7 @@ def run_spot_perp_paper_tick(
                                 and cfg.require_capital_adjusted_hurdle
                                 and cfg.include_hlp_in_capital_hurdle
                                 and cfg.enable_treasury_auto_sweep
+                                and bool(pos.get("payback_achieved"))
                                 and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
                                 and live_roe_exit
                                 < compute_spot_perp_exit_roe_hurdle_apr(

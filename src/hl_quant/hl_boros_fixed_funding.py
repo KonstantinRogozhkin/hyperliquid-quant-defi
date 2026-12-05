@@ -79,9 +79,61 @@ class BorosActiveMarket:
     ewma_7d_floating_apr_pct: float | None = None
     hl_ewma_72h_floating_apr_pct: float | None = None
     gate_ewma_72h_floating_apr_pct: float | None = None
+    max_leverage: float | None = None
+    est_margin_ratio: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def is_boros_spread_market_meta(
+    *,
+    explicit_flag: object = None,
+    name: object = "",
+    symbol: object = "",
+) -> bool:
+    """Return True iff a Pendle Boros market is a cross-venue spread market.
+
+    Trusts an explicit boolean ``isSpreadMarket`` / ``is_spread_market`` field whenever present
+    so solo Gate markets (e.g. ``GATE-BTCUSDT-25DEC2026`` with ``isSpreadMarket=False``) are
+    never misclassified as HL-Gate spread markets. Only falls back to name/symbol heuristics
+    when the flag is absent (``None``).
+    """
+    if explicit_flag is not None:
+        return bool(explicit_flag)
+    name_u = str(name or "").upper()
+    sym_u = str(symbol or "").upper()
+    if "SPREAD" in name_u or "SPREAD" in sym_u or sym_u.startswith("SPR-"):
+        return True
+    has_gate = "GATE" in name_u or "GATE" in sym_u
+    has_hl = (
+        "HYPERLIQUID" in name_u
+        or "HYPERLIQUID" in sym_u
+        or "HL-" in sym_u
+        or "-HL" in sym_u
+        or "HL " in name_u
+        or name_u.startswith("HL-")
+    )
+    return has_gate and has_hl
+
+
+def _extract_boros_margin_params(raw: dict[str, Any]) -> tuple[float | None, float | None]:
+    """Extract ``(max_leverage, est_margin_ratio)`` from raw Boros ``metadata`` / ``config``."""
+    md = raw.get("metadata") or {}
+    cfg_raw = raw.get("config") or {}
+    max_lev_val = _f(md.get("maxLeverage"), 0.0)
+    max_lev = round(max_lev_val, 4) if max_lev_val > 0.0 else None
+
+    k_im_raw = _f(cfg_raw.get("kIM"), 0.0)
+    k_im_ratio = (k_im_raw / 1e18) if k_im_raw > 10.0 else k_im_raw
+    k_im_opt = k_im_ratio if 0.01 <= k_im_ratio <= 1.0 else None
+
+    lev_ratio = (1.0 / max_lev_val) if max_lev_val > 0.0 else None
+    candidates = [x for x in (k_im_opt, lev_ratio) if x is not None and math.isfinite(x) and x > 0.0]
+    if not candidates:
+        return max_lev, None
+    est_ratio = round(min(1.0, max(0.05, max(candidates))), 4)
+    return max_lev, est_ratio
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,9 +495,14 @@ def parse_boros_market(
     under = str(md.get("underlyingSymbol") or "").upper()
     name_u = name.upper()
     sym_u = sym.upper()
-    is_gate_spread = "GATE" in name_u or "GATE" in sym_u
-    is_spread = bool(md.get("isSpreadMarket")) or is_gate_spread
+    is_spread = is_boros_spread_market_meta(
+        explicit_flag=md.get("isSpreadMarket"),
+        name=name,
+        symbol=sym,
+    )
+    is_gate_spread = is_spread and ("GATE" in name_u or "GATE" in sym_u)
     is_hl = "hyperliquid" in name.lower() or "hyperliquid" in str(md.get("fundingRateSymbol") or "").lower()
+    max_lev_boros, est_margin_ratio_boros = _extract_boros_margin_params(raw)
 
     days = ttm_sec / 86_400.0
     mark_opt = _opt_pct(d.get("markApr"))
@@ -572,6 +629,8 @@ def parse_boros_market(
         ewma_7d_floating_apr_pct=ewma_7d_float,
         hl_ewma_72h_floating_apr_pct=round(float(hl_ew72), 4) if hl_ew72 is not None else None,
         gate_ewma_72h_floating_apr_pct=round(float(gate_ew72), 4) if gate_ew72 is not None else None,
+        max_leverage=max_lev_boros,
+        est_margin_ratio=est_margin_ratio_boros,
     )
 
 
@@ -690,7 +749,7 @@ def run_boros_fixed_funding_scan(
                 {
                     m.underlying
                     for m in hl_and_spread
-                    if m.underlying and (m.is_spread_market or "GATE" in m.name.upper() or "GATE" in m.symbol.upper())
+                    if m.underlying and m.is_spread_market and ("GATE" in m.name.upper() or "GATE" in m.symbol.upper())
                 }
             )
             for coin in hl_coins:

@@ -1831,11 +1831,13 @@ def _extract_boros_gate_state(data_root: Path, st: dict[str, Any] | None) -> dic
         if mid in open_ids or (sym_u and sym_u in open_syms):
             continue
 
+        from hl_quant.hl_boros_fixed_funding import is_boros_spread_market_meta
+
         days = _f(mkt.get("days_to_maturity"), 0.0)
-        is_spread = (
-            bool(mkt.get("is_spread_market", False))
-            or "GATE" in str(mkt.get("name") or "").upper()
-            or "GATE" in sym_u
+        is_spread = is_boros_spread_market_meta(
+            explicit_flag=mkt.get("is_spread_market"),
+            name=mkt.get("name"),
+            symbol=sym_u,
         )
         ref_source = str(mkt.get("floating_reference_source") or "boros_api")
         spread_flt = _opt_f(mkt.get("spread_floating_apr_pct"))

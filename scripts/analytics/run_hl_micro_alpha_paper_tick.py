@@ -125,6 +125,7 @@ def _fetch_live_settlement_micro_rows(
     now_ms: int,
     min_abs_apr_pct: float,
     min_oi_usd: float,
+    min_pos_apr_pct: float = 0.0,
     round_trip_maker_bps: float = 3.0,
     max_coins: int = 8,
     lookback_hours: int = 36,
@@ -135,11 +136,18 @@ def _fetch_live_settlement_micro_rows(
         return []
     ranked: list[tuple[float, str, float, float, float]] = []
     eff_min_apr = max(25.0, float(min_abs_apr_pct))
+    eff_min_pos_apr = (
+        max(15.0, min(eff_min_apr, float(min_pos_apr_pct)))
+        if float(min_pos_apr_pct) > 0.0
+        else eff_min_apr
+    )
     for coin, f_bps in live_funding_bps.items():
-        apr_abs = abs(float(f_bps) * 87.6)
+        apr_signed = float(f_bps) * 87.6
+        apr_abs = abs(apr_signed)
+        req_apr = eff_min_pos_apr if apr_signed > 0.0 else eff_min_apr
         oi = float(live_oi_usd.get(coin, 0.0))
         mk = float(live_marks.get(coin, 0.0))
-        if apr_abs >= eff_min_apr and oi >= max(0.0, float(min_oi_usd)) and mk > 0.0:
+        if apr_abs >= req_apr and oi >= max(0.0, float(min_oi_usd)) and mk > 0.0:
             ranked.append((apr_abs, coin, float(f_bps) / 1e4, mk, oi))
     if not ranked:
         return []
@@ -424,6 +432,7 @@ def main(
     settlement_min_capture_1m_bps: float = typer.Option(5.0, help="Min 1m net capture (bps) for :00 settlement"),
     settlement_min_capture_5m_bps: float = typer.Option(5.0, help="Min 5m net capture (bps) for :00 settlement"),
     settlement_min_abs_apr_pct: float = typer.Option(50.0, help="Min |funding APR| (%) for Maker ALO pre-settlement capture"),
+    settlement_min_pos_apr_pct: float = typer.Option(0.0, help="Asymmetric lower min positive funding APR (%) for short-perp :00 capture (0 = use settlement_min_abs_apr_pct)"),
     settlement_use_maker_alo: bool = typer.Option(True, "--maker-alo/--taker", help="Use Maker ALO limit entry assumption for :00 settlement"),
     h2_min_wall_usd: float = typer.Option(25_000_000.0, help="Min liquidation wall ($) within max distance of mark"),
     h2_max_wall_dist_pct: float = typer.Option(5.0, help="Max liquidation wall distance (% of mark) for H2 bounce"),
@@ -489,6 +498,7 @@ def main(
         settlement_min_capture_1m_bps=settlement_min_capture_1m_bps,
         settlement_min_capture_5m_bps=settlement_min_capture_5m_bps,
         settlement_min_abs_apr_pct=settlement_min_abs_apr_pct,
+        settlement_min_pos_apr_pct=settlement_min_pos_apr_pct,
         settlement_use_maker_alo=settlement_use_maker_alo,
         settlement_max_hold_minutes=eff_max_hold_min,
         settlement_post_hour_max_minutes=eff_post_hour_max_min,
@@ -542,6 +552,7 @@ def main(
             live_oi_usd,
             now_ms=now_ms,
             min_abs_apr_pct=cfg.settlement_min_abs_apr_pct,
+            min_pos_apr_pct=cfg.settlement_min_pos_apr_pct,
             min_oi_usd=eff_min_oi_scan,
             round_trip_maker_bps=cfg.effective_settlement_rt_cost_bps,
         )

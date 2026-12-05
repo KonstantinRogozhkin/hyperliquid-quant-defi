@@ -270,6 +270,7 @@ class AutopilotConfig:
     micro_alpha_min_closed_trades: int = 100
     micro_alpha_min_ex_outlier_sharpe: float = 0.50
     micro_alpha_unproven_cap_weight: float = 1.0  # <= 0.05 caps unproven micro_alpha_paper in prod
+    boros_min_closed_trades: int = 0  # > 0 keeps standalone boros_paper at 0% until >= N closed trades AND equity > starting capital
     max_xsec_alpha_weight: float = 0.25  # Ultra-liquid HyperCore cross-sectional 24h reversal cap
     # Crisis-CTA v2 (expanded liquid crypto + PAXG, cov vol-targeting, Donchian blend, ATR Chandelier)
     cta_universe: tuple[str, ...] = CTA_UNIVERSE
@@ -2362,6 +2363,12 @@ def compute_autopilot_target_weights(
             s_eq_v = _f(info.get("equity_usd"), 0.0)
             s_start_v = _f(info.get("starting_capital_usd"), 0.0)
             if closed_cnt >= 5 and paid_cnt is not None and paid_cnt == 0 and s_start_v > 0.0 and s_eq_v < s_start_v:
+                continue
+        if name == "boros_paper" and cfg.boros_min_closed_trades > 0:
+            b_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
+            b_eq_v = _f(info.get("equity_usd"), 0.0)
+            b_start_v = _f(info.get("starting_capital_usd"), 0.0)
+            if b_closed < cfg.boros_min_closed_trades or (b_start_v > 0.0 and b_eq_v <= b_start_v):
                 continue
         if cfg.enforce_readiness_caps:
             pos_cnt = int(_f(info.get("positions_count"), 0.0))

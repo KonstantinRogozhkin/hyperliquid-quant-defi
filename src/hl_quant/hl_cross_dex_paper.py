@@ -80,11 +80,17 @@ class CrossDexPaperConfig:
     lighter_fee_bps: float = 0.0  # Lighter standard 0% fee
     extended_fee_bps: float = 2.0  # Extended conservative taker fee
     extended_maker_fee_bps: float | None = None  # Extended passive maker fee (CLI sets 0.0 bps; None falls back to extended_fee_bps)
+    paradex_fee_bps: float = 0.0  # Paradex 0% perp fee
+    paradex_maker_fee_bps: float | None = 0.0  # Paradex passive maker fee (0.0 bps)
+    dydx_fee_bps: float = 1.0  # dYdX v4 conservative taker fee
+    dydx_maker_fee_bps: float | None = 0.0  # dYdX v4 passive maker fee (0.0 bps)
     bridge_drag_bps: float = 1.5  # amortized cross-DEX margin rebalance cost per entry
     min_other_oi_usd: float = 0.0  # Optional OI floor on other DEX leg (CLI sets 2_000_000.0)
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
     max_missing_ticks: int = 3  # tolerate transient missing quotes before assuming delisting
     enable_extended: bool = True  # scan Extended alongside Lighter
+    enable_paradex: bool = False  # Prod CLI/scheduler enables True to scan Paradex (0 bps fee) alongside Lighter/Extended
+    enable_dydx: bool = False  # Prod CLI/scheduler enables True to scan dYdX v4 alongside Lighter/Extended
     enable_basis_carry_combo: bool = True  # H1: immediate entry on favorable basis + positive carry
     combo_min_exec_basis_bps: float = 8.0
     combo_min_apr_pct: float = 22.0  # F9: enforce >= 22% APR floor by default
@@ -177,8 +183,17 @@ class CrossDexPaperConfig:
         )
 
     def other_fee_bps(self, dex: str, *, is_maker: bool = False) -> float:
-        if dex == "lighter":
+        d_low = str(dex or "").strip().lower()
+        if d_low == "lighter":
             return self.lighter_fee_bps
+        if d_low == "paradex":
+            if is_maker and self.paradex_maker_fee_bps is not None:
+                return float(self.paradex_maker_fee_bps)
+            return self.paradex_fee_bps
+        if d_low == "dydx":
+            if is_maker and self.dydx_maker_fee_bps is not None:
+                return float(self.dydx_maker_fee_bps)
+            return self.dydx_fee_bps
         if is_maker and self.extended_maker_fee_bps is not None:
             return float(self.extended_maker_fee_bps)
         return self.extended_fee_bps
@@ -569,6 +584,8 @@ def run_cross_dex_paper_tick(
     hl_quotes: dict[str, cds.DexMarketQuote] | None = None,
     lighter_quotes: dict[str, cds.DexMarketQuote] | None = None,
     extended_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    paradex_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    dydx_quotes: dict[str, cds.DexMarketQuote] | None = None,
     book_fetcher: Any = None,
     exit_only: bool = False,
     info_url: str = cds.HL_INFO_URL,
@@ -645,10 +662,32 @@ def run_cross_dex_paper_tick(
             ext_q = {}
     else:
         ext_q = {}
+    if paradex_quotes is not None:
+        pdx_q = paradex_quotes
+    elif cfg.enable_paradex and lighter_quotes is None:
+        try:
+            pdx_q = cds.fetch_paradex_quotes(client)
+        except Exception:
+            pdx_q = {}
+    else:
+        pdx_q = {}
+    if dydx_quotes is not None:
+        dydx_q = dydx_quotes
+    elif cfg.enable_dydx and lighter_quotes is None:
+        try:
+            dydx_q = cds.fetch_dydx_quotes(client)
+        except Exception:
+            dydx_q = {}
+    else:
+        dydx_q = {}
 
     venue_quotes: dict[str, dict[str, cds.DexMarketQuote]] = {"lighter": lt_q}
     if ext_q:
         venue_quotes["extended"] = ext_q
+    if pdx_q:
+        venue_quotes["paradex"] = pdx_q
+    if dydx_q:
+        venue_quotes["dydx"] = dydx_q
 
     get_book = book_fetcher or (lambda dex, sym: cds.fetch_dex_l2_book(client, dex, sym, info_url=info_url))
 
@@ -2594,7 +2633,13 @@ def run_cross_dex_paper_tick(
         "state": state,
         "trades": trade_rows,
         "gated_stats": gated_stats,
-        "markets_scanned": {"hyperliquid": len(hl_q), "lighter": len(lt_q), "extended": len(ext_q)},
+        "markets_scanned": {
+            "hyperliquid": len(hl_q),
+            "lighter": len(lt_q),
+            "extended": len(ext_q),
+            "paradex": len(pdx_q),
+            "dydx": len(dydx_q),
+        },
     }
 
 
@@ -2663,7 +2708,12 @@ def format_cross_dex_paper_telegram_rich_html(result: dict[str, Any]) -> str:
             "</tr>"
         ]
         for p in sorted(st["positions"].values(), key=lambda x: -float(x["live_spread_apr_pct"])):
-            dex_s = "EXT" if p.get("other_dex") == "extended" else "LT"
+            dex_s = {
+                "extended": "EXT",
+                "paradex": "PDX",
+                "dydx": "DYDX",
+                "lighter": "LT",
+            }.get(str(p.get("other_dex") or "lighter").lower(), str(p.get("other_dex") or "LT").upper()[:4])
             short_dir = f"Шорт HL / Лонг {dex_s}" if float(p["hl_sign"]) < 0 else f"Лонг HL / Шорт {dex_s}"
             if p.get("entry_type") == "basis_carry_combo":
                 short_dir += " (H1)"

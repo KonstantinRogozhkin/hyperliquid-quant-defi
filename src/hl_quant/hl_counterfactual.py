@@ -293,10 +293,12 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
                 continue
             sym = _clean_str(mkt.get("symbol"), mkt.get("market_id"))
             mid = _clean_str(mkt.get("market_id"))
-            is_spread_mkt = (
-                bool(mkt.get("is_spread_market", False))
-                or "GATE" in str(mkt.get("name") or "").upper()
-                or "GATE" in str(mkt.get("symbol") or "").upper()
+            from hl_quant.hl_boros_fixed_funding import is_boros_spread_market_meta
+
+            is_spread_mkt = is_boros_spread_market_meta(
+                explicit_flag=mkt.get("is_spread_market"),
+                name=mkt.get("name"),
+                symbol=mkt.get("symbol"),
             )
             spread_flt = _opt_f(mkt.get("spread_floating_apr_pct"))
             floating_apr = (
