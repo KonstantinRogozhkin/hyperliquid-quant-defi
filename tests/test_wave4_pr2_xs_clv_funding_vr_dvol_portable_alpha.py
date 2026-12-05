@@ -860,3 +860,234 @@ def test_portable_alpha_overlay_charges_entry_and_exit_trading_costs(tmp_path: P
     assert pa2["tick_overlay_rebal_cost_usd"] > 5.0
     assert st2["cum_rebalance_cost_usd"] >= cum_cost_1 + pa2["tick_overlay_rebal_cost_usd"] - 1e-3
     assert abs(st2["unattributed_pnl_breakdown_usd"]["fee_accrual_rounding_usd"]) < 0.05
+
+
+def test_dvol_spike_guard_bypasses_deadband_on_already_open_book(tmp_path: Path) -> None:
+    """P2 (Round 2): DVOL spike on an already-open book MUST cut gross exposure despite 3% turnover deadband."""
+    t0 = 1_796_480_000_000
+    t1 = t0 + 3_600_000
+    ctxs, candles, funding = _make_liq_universe_and_series(now_ms=t0, n_hours=420, n_coins=20)
+    sv_cfg = xs_sv.default_xs_session_vol_config(
+        target_gross_leverage=1.5,
+        rebalance_deadband_frac=0.03,
+        weight_ema_alpha=0.04,
+        enable_dvol_spike_guard=True,
+        dvol_spike_level=65.0,
+        dvol_spike_gross_scale=0.40,
+    )
+    st_dir = tmp_path / "sv_open_book"
+
+    # Tick 0: calm DVOL=35 -> opens full ~1.5x gross book (~$75k across 20 legs)
+    r0 = xs_sv.run_xs_session_vol_paper_tick(
+        state_dir=st_dir,
+        cfg=sv_cfg,
+        now_ms=t0,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        btc_dvol_snap={"ok": True, "btc_dvol": 35.0, "btc_dvol_24h_ratio": 1.01},
+    )
+    gross0 = r0["state"]["gross_leverage"]
+    assert gross0 >= 1.2
+
+    # Tick 1: DVOL spikes to 82.5 on the already-open book (each leg cut < $1,500 3% deadband!)
+    # Guard MUST bypass deadband and reduce executed gross to ~0.60x while preserving neutrality.
+    r1 = xs_sv.run_xs_session_vol_paper_tick(
+        state_dir=st_dir,
+        cfg=sv_cfg,
+        now_ms=t1,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        btc_dvol_snap={"ok": True, "btc_dvol": 82.5, "btc_dvol_24h_ratio": 1.05},
+    )
+    st1 = r1["state"]
+    assert st1["dvol_guard"]["active"] is True
+    assert st1["gross_leverage"] <= 0.65
+    assert st1["gross_leverage"] < gross0 * 0.50
+    assert abs(st1["net_dollar_exposure_usd"]) / max(st1["equity_usd"], 1.0) <= 0.025 + 1e-6
+
+
+def test_portable_alpha_realized_vol_cap_shuts_down_overlay_end_to_end(tmp_path: Path) -> None:
+    """P2 (Round 2): Causal realized vol > 4.5% from ticks.parquet (even with NaN legacy nav_guard) MUST zero overlay."""
+    t_now = 1_796_500_000_000
+    xs_dir = tmp_path / "hl_xs_funding_shock_paper"
+    sa_dir = tmp_path / "hl_stat_arb_paper"
+    _write_json(
+        xs_dir / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": 50_000.0,
+            "margin_locked_usd": 25_000.0,
+            "gross_notional_usd": 75_000.0,
+            "gross_leverage": 1.5,
+            "swept_treasury_usd": 22_500.0,
+            "cum_idle_yield_usd": 0.0,
+            "reserve_apr_pct": 6.55,
+            "positions": {"SOL": {"coin": "SOL", "signed_notional_usd": 37_500.0}, "DOGE": {"coin": "DOGE", "signed_notional_usd": -37_500.0}},
+        },
+    )
+    _write_json(
+        sa_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "margin_locked_usd": 45_000.0,
+            "swept_treasury_usd": 50_000.0,
+            "cum_idle_yield_usd": 0.0,
+            "reserve_apr_pct": 6.55,
+            "positions": {"BTC/ETH": {"coin_a": "BTC", "coin_b": "ETH", "sign_a": 1.0, "notional_a_usd": 45_000.0, "notional_b_usd": 45_000.0, "margin_locked_usd": 45_000.0}},
+        },
+    )
+    _write_json(
+        tmp_path / "hl_hyperevm_yield_stack" / "snapshot.json",
+        {"inputs": {"morpho_feusd_apy_pct": 6.55, "morpho_feusd_tvl_usd": 10_000_000.0, "hlp_apr_pct": 9.0}},
+    )
+    # Seed 10 daily ticks with +-1.0% daily swings (~19% annualized realized vol >> 4.5% cap)
+    # Include NaN nav_guard_triggered on legacy rows to verify legacy rows are NOT dropped!
+    ap_dir = tmp_path / "hl_autopilot"
+    ap_dir.mkdir(parents=True, exist_ok=True)
+    tick_rows = []
+    for d in range(10, 0, -1):
+        eq_v = 250_000.0 * (1.01 if d % 2 == 0 else 0.99)
+        tick_rows.append(
+            {
+                "tick_ms": t_now - d * 86_400_000,
+                "equity_usd": eq_v,
+                "nav_guard_triggered": float("nan") if d > 5 else False,
+            }
+        )
+    pd.DataFrame(tick_rows).to_parquet(ap_dir / "ticks.parquet", index=False)
+
+    closes = {c: [100.0] * 60 for c in ap.CTA_UNIVERSE}
+    cfg_ap = ap.AutopilotConfig(
+        max_single_sleeve_weight=0.20,
+        min_stat_arb_weight=0.20,
+        min_xs_funding_shock_weight=0.15,
+        enable_go_live_gate_scaling=False,
+        enable_portable_alpha_overlay=True,
+        max_portable_alpha_overlay_weight=0.15,
+        portable_alpha_target_port_vol_pct=4.5,
+        enable_yield_bearing_margin_collateral=False,
+        enable_standing_margin_netting_recycle=False,
+    )
+    res = ap.run_autopilot_tick(data_root=tmp_path, now_ms=t_now, cfg=cfg_ap, daily_closes=closes)
+    pa = res["state"]["risk_telemetry"]["portable_alpha"]
+    assert pa["realized_port_vol_pct"] is not None
+    assert pa["realized_port_vol_pct"] > 10.0
+    assert pa["vol_governor_mult"] == 0.0
+    assert pa["overlay_total_usd"] == 0.0
+    assert pa["active"] is False
+
+
+def test_dvol_guard_bypasses_turnover_deadband_on_existing_open_book(tmp_path: Path) -> None:
+    """P2 Round-2: DVOL spike on an ALREADY-OPEN book must bypass the 3% per-coin deadband and cut gross to ~0.60x."""
+    t0 = 1_796_480_000_000
+    t1 = t0 + 3_600_000
+    ctxs, candles, funding = _make_liq_universe_and_series(now_ms=t0, n_hours=420, n_coins=24)
+    sv_cfg = xs_sv.default_xs_session_vol_config(
+        target_gross_leverage=1.5,
+        rebalance_deadband_frac=0.03,
+        weight_ema_alpha=0.04,
+        enable_dvol_spike_guard=True,
+        dvol_spike_level=65.0,
+        dvol_spike_gross_scale=0.40,
+    )
+    st_dir = tmp_path / "sv_open_book"
+
+    # Tick 0: calm DVOL -> open full ~1.5x balanced book across 24 coins (~$3k/coin, so 60% trim is ~<$1,800)
+    r0 = xs_sv.run_xs_session_vol_paper_tick(
+        state_dir=st_dir,
+        cfg=sv_cfg,
+        now_ms=t0,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        btc_dvol_snap={"ok": True, "btc_dvol": 35.0, "btc_dvol_24h_ratio": 1.01},
+    )
+    gross_0 = r0["state"]["gross_leverage"]
+    assert gross_0 > 1.2
+
+    # Tick 1 (1h later): DVOL spikes to 82.0 on the EXISTING open book -> MUST bypass deadband and cut gross <= 0.65x!
+    r1 = xs_sv.run_xs_session_vol_paper_tick(
+        state_dir=st_dir,
+        cfg=sv_cfg,
+        now_ms=t1,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        btc_dvol_snap={"ok": True, "btc_dvol": 82.0, "btc_dvol_24h_ratio": 1.05},
+    )
+    assert r1["state"]["dvol_guard"]["active"] is True
+    assert r1["state"]["gross_leverage"] <= 0.65
+    assert r1["state"]["gross_leverage"] < gross_0 * 0.55
+    assert abs(r1["state"]["net_dollar_exposure_usd"]) / r1["state"]["equity_usd"] <= 0.025 + 1e-4
+
+
+def test_portable_alpha_realized_vol_cap_shuts_down_overlay_end_to_end(tmp_path: Path) -> None:
+    """P2 Round-2: Realized portfolio volatility > 4.5% from ticks.parquet shuts down overlay in run_autopilot_tick."""
+    t0 = 1_796_400_000_000
+    day_ms = 86_400_000
+    xs_dir = tmp_path / "hl_xs_funding_shock_paper"
+    sa_dir = tmp_path / "hl_stat_arb_paper"
+    _write_json(
+        xs_dir / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": 50_200.0,
+            "margin_locked_usd": 25_000.0,
+            "gross_notional_usd": 75_000.0,
+            "gross_leverage": 1.5,
+            "swept_treasury_usd": 22_500.0,
+            "cum_idle_yield_usd": 5.0,
+            "reserve_apr_pct": 6.55,
+            "positions": {"BTC": {"coin": "BTC", "signed_notional_usd": 25_000.0}, "ETH": {"coin": "ETH", "signed_notional_usd": -25_000.0}},
+        },
+    )
+    _write_json(
+        sa_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_400.0,
+            "margin_locked_usd": 45_000.0,
+            "swept_treasury_usd": 50_000.0,
+            "cum_idle_yield_usd": 10.0,
+            "reserve_apr_pct": 6.55,
+            "positions": {"BTC/ETH": {"coin_a": "BTC", "coin_b": "ETH", "sign_a": 1.0, "notional_a_usd": 45_000.0, "notional_b_usd": 45_000.0, "margin_locked_usd": 45_000.0}},
+        },
+    )
+    _write_json(
+        tmp_path / "hl_hyperevm_yield_stack" / "snapshot.json",
+        {"inputs": {"morpho_feusd_apy_pct": 6.55, "morpho_feusd_tvl_usd": 10_000_000.0, "hlp_apr_pct": 9.0}},
+    )
+    # Seed 8 daily ticks with alternating +/-0.45% daily swings (~8.5% annualized realized vol > 4.5% cap!)
+    # while keeping final equity at HWM (DD == 0%) so ONLY the realized-volatility governor shuts down the overlay.
+    eq_series = [250_000.0, 251_125.0, 250_000.0, 251_250.0, 250_100.0, 251_350.0, 250_200.0, 251_500.0]
+    ap_dir = tmp_path / "hl_autopilot"
+    ap_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {"tick_ms": t0 - (len(eq_series) - i) * day_ms, "equity_usd": eq, "nav_guard_triggered": False}
+            for i, eq in enumerate(eq_series)
+        ]
+    ).to_parquet(ap_dir / "ticks.parquet", index=False)
+
+    closes = {c: [100.0] * 60 for c in ap.CTA_UNIVERSE}
+    cfg_ap = ap.AutopilotConfig(
+        max_single_sleeve_weight=0.20,
+        min_stat_arb_weight=0.20,
+        min_xs_funding_shock_weight=0.15,
+        enable_go_live_gate_scaling=False,
+        enable_portable_alpha_overlay=True,
+        max_portable_alpha_overlay_weight=0.15,
+        portable_alpha_target_port_vol_pct=4.5,
+        enable_yield_bearing_margin_collateral=False,
+        enable_standing_margin_netting_recycle=False,
+    )
+    res = ap.run_autopilot_tick(data_root=tmp_path, now_ms=t0, cfg=cfg_ap, daily_closes=closes)
+    pa = res["state"]["risk_telemetry"]["portable_alpha"]
+    assert pa["realized_port_vol_pct"] is not None
+    assert pa["realized_port_vol_pct"] > 4.5
+    assert pa["vol_governor_mult"] == 0.0
+    assert pa["overlay_total_usd"] == 0.0
+    assert pa["active"] is False

@@ -2622,6 +2622,95 @@ _PORTABLE_ALPHA_VOL_FLOOR_PCT: dict[str, float] = {
 }
 
 
+def _compute_realized_portfolio_ann_vol_pct(
+    ticks_path: Path,
+    cur_equity_usd: float,
+    now_ms: int,
+    *,
+    lookback_days: int = 30,
+) -> float | None:
+    """Compute causal annualized realized portfolio volatility (%) from ``ticks.parquet`` + current tick.
+
+    Prefers daily close-to-close returns once >= 5 UTC calendar days are present (preventing
+    intraday noise bias), and falls back to cadence-normalized tick returns once >= 12 ticks span
+    at least 12 hours. Returns ``None`` during cold start so callers rely on ex-ante estimates.
+    """
+    if not ticks_path.is_file() or not math.isfinite(cur_equity_usd) or cur_equity_usd <= 0.0:
+        return None
+    try:
+        df = pd.read_parquet(ticks_path)
+    except Exception:
+        return None
+    if df.empty or "tick_ms" not in df.columns or "equity_usd" not in df.columns:
+        return None
+    cutoff_ms = int(now_ms) - max(7, int(lookback_days)) * 86_400_000
+    rows: list[tuple[int, float]] = []
+    has_ng = "nav_guard_triggered" in df.columns
+    for rec in df.to_dict(orient="records"):
+        if has_ng:
+            ng_v = rec.get("nav_guard_triggered")
+            if pd.notna(ng_v) and bool(ng_v):
+                continue
+        t_ms = _int_safe(rec.get("tick_ms"), 0)
+        eq_v = _f(rec.get("equity_usd"), 0.0)
+        if cutoff_ms <= t_ms < int(now_ms) and eq_v > 0.0 and math.isfinite(eq_v):
+            rows.append((t_ms, eq_v))
+    rows.append((int(now_ms), float(cur_equity_usd)))
+    rows.sort(key=lambda kv: kv[0])
+    if len(rows) < 5:
+        return None
+
+    # Deduplicate identical timestamps keeping latest equity
+    dedup: list[tuple[int, float]] = []
+    for t_ms, eq_v in rows:
+        if dedup and dedup[-1][0] == t_ms:
+            dedup[-1] = (t_ms, eq_v)
+        else:
+            dedup.append((t_ms, eq_v))
+
+    # 1. Daily UTC close-to-close volatility once >= 5 distinct calendar days exist
+    daily_closes: dict[int, float] = {}
+    for t_ms, eq_v in dedup:
+        daily_closes[int(t_ms // 86_400_000)] = eq_v
+    if len(daily_closes) >= 5:
+        day_keys = sorted(daily_closes.keys())
+        day_rets: list[float] = []
+        for idx in range(1, len(day_keys)):
+            prev_eq = daily_closes[day_keys[idx - 1]]
+            cur_eq = daily_closes[day_keys[idx]]
+            gap_d = max(1, day_keys[idx] - day_keys[idx - 1])
+            if prev_eq > 0.0:
+                r = (cur_eq / prev_eq) - 1.0
+                if math.isfinite(r):
+                    day_rets.append(r / math.sqrt(float(gap_d)))
+        if len(day_rets) >= 4:
+            mean_r = sum(day_rets) / len(day_rets)
+            var_r = sum((r - mean_r) ** 2 for r in day_rets) / (len(day_rets) - 1)
+            vol_pct = math.sqrt(max(0.0, var_r)) * math.sqrt(365.0) * 100.0
+            if math.isfinite(vol_pct):
+                return round(min(200.0, max(0.0, vol_pct)), 3)
+
+    # 2. Sub-daily fallback once >= 12 ticks span >= 12 hours
+    span_h = (dedup[-1][0] - dedup[0][0]) / 3_600_000.0
+    if len(dedup) >= 12 and span_h >= 12.0:
+        norm_rets: list[float] = []
+        for idx in range(1, len(dedup)):
+            dt_h = (dedup[idx][0] - dedup[idx - 1][0]) / 3_600_000.0
+            prev_eq = dedup[idx - 1][1]
+            cur_eq = dedup[idx][1]
+            if dt_h >= 0.25 and prev_eq > 0.0:
+                r = (cur_eq / prev_eq) - 1.0
+                if math.isfinite(r):
+                    norm_rets.append(r / math.sqrt(dt_h))
+        if len(norm_rets) >= 8:
+            mean_r = sum(norm_rets) / len(norm_rets)
+            var_r = sum((r - mean_r) ** 2 for r in norm_rets) / (len(norm_rets) - 1)
+            vol_pct = math.sqrt(max(0.0, var_r)) * math.sqrt(HOURS_PER_YEAR) * 100.0
+            if math.isfinite(vol_pct):
+                return round(min(200.0, max(0.0, vol_pct)), 3)
+    return None
+
+
 def compute_portable_alpha_overlay(
     alloc_usd: dict[str, float],
     sleeves: dict[str, dict[str, Any]],
@@ -6462,6 +6551,7 @@ def run_autopilot_tick(
         (hwm_net_share_pa - est_net_share_pa) / max(hwm_net_share_pa, 1e-6) * 100.0,
         (hwm_gross_share_pa - pre_ov_gross_share) / max(hwm_gross_share_pa, 1e-6) * 100.0,
     )
+    realized_port_vol_pct = _compute_realized_portfolio_ann_vol_pct(ticks_path, pre_ov_gross, ts_ms)
     if nav_guard_triggered:
         pa_post_overlay_usd = dict(prev_overlay_usd)
         pa_telemetry = compute_portable_alpha_overlay(
@@ -6469,6 +6559,7 @@ def run_autopilot_tick(
             sleeves,
             portfolio_nav_usd=pre_ov_gross,
             portfolio_dd_pct=port_dd_for_pa,
+            portfolio_ann_vol_pct=realized_port_vol_pct,
             cfg=eff_cfg,
             yield_collat_cfg=yield_collat_cfg,
             cta_idle_collateral_share=pa_cta_idle_share,
@@ -6488,6 +6579,7 @@ def run_autopilot_tick(
             sleeves,
             portfolio_nav_usd=pre_ov_gross,
             portfolio_dd_pct=port_dd_for_pa,
+            portfolio_ann_vol_pct=realized_port_vol_pct,
             cfg=eff_cfg,
             yield_collat_cfg=yield_collat_cfg,
             cta_idle_collateral_share=pa_cta_idle_share,
@@ -6496,6 +6588,7 @@ def run_autopilot_tick(
             cb_halted=cb_halted,
         )
         pa_post_overlay_usd = dict(pa_telemetry.get("overlay_usd") or {})
+    pa_telemetry["realized_port_vol_pct"] = realized_port_vol_pct
 
     overlay_rebal_cost_usd = 0.0
     overlay_turnover_usd = 0.0

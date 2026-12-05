@@ -1519,6 +1519,8 @@ def run_xsec_alpha_paper_tick(
 
     if rebal_due:
         # Drawdown brake: halve leverage above dd_half_leverage_pct, flatten above dd_halt_entries_pct
+        eff_gross = 0.0
+        dvol_guard_active = False
         if dd_cur >= cfg.dd_halt_entries_pct:
             target_weights: dict[str, float] = {}
             sig_meta = {"reason": f"dd_halt({dd_cur:.2f}%)", "gross_leverage": 0.0, "intentional_flatten": True}
@@ -1555,6 +1557,7 @@ def run_xsec_alpha_paper_tick(
                     if is_dv_spike:
                         dv_scale = max(0.05, min(1.0, float(cfg.dvol_spike_gross_scale)))
                         eff_gross *= dv_scale
+                        dvol_guard_active = True
                         dvol_guard_info["active"] = True
                         dvol_guard_info["gross_scale"] = round(dv_scale, 4)
             state["dvol_guard"] = dvol_guard_info
@@ -1636,6 +1639,7 @@ def run_xsec_alpha_paper_tick(
                     if abs(float(w) * oi_scale) > 1e-8
                 }
             all_coins = sorted(set(positions.keys()) | set(target_weights.keys()))
+            defensive_gross_cut = bool(dvol_guard_active or dd_cur >= cfg.dd_half_leverage_pct)
             # Phase A: compute initial post-dust & post-deadband planned target notionals
             raw_targets_map: dict[str, float] = {}
             planned_targets_map: dict[str, float] = {}
@@ -1656,11 +1660,35 @@ def run_xsec_alpha_paper_tick(
                 is_closing = raw_t == 0.0 and cur_pos is not None
                 is_opening = raw_t != 0.0 and cur_pos is None
                 is_flip = (cur_signed_ntl * raw_t) < -1e-6
-                if (not is_closing) and (not is_opening) and (not is_flip) and abs(delta_ntl) < deadband_usd:
+                # Never let turnover deadband suppress defensive DVOL / DD risk reductions on open books
+                is_defensive_trim = bool(defensive_gross_cut and abs(raw_t) < abs(cur_signed_ntl) - 1e-6)
+                if (
+                    (not is_closing)
+                    and (not is_opening)
+                    and (not is_flip)
+                    and (not is_defensive_trim)
+                    and abs(delta_ntl) < deadband_usd
+                ):
                     planned_targets_map[coin] = cur_signed_ntl
                     skipped_deadband_coins.append(coin)
                 else:
                     planned_targets_map[coin] = raw_t
+
+            # Enforce guarded gross leverage ceiling when defensive DVOL / DD cut is active
+            if defensive_gross_cut and eff_gross > 0.0:
+                max_guarded_gross_usd = eff_gross * oi_scale * mid_equity
+                planned_gross_usd = sum(abs(v) for v in planned_targets_map.values())
+                if planned_gross_usd > max_guarded_gross_usd * 1.02 and planned_gross_usd > 1e-6:
+                    # First apply exact raw targets on any remaining skipped legs before proportional cap
+                    for c_sk in list(skipped_deadband_coins):
+                        planned_targets_map[c_sk] = raw_targets_map.get(c_sk, 0.0)
+                    skipped_deadband_coins.clear()
+                    planned_gross_usd = sum(abs(v) for v in planned_targets_map.values())
+                    if planned_gross_usd > max_guarded_gross_usd * 1.02 and planned_gross_usd > 1e-6:
+                        g_scale = max_guarded_gross_usd / planned_gross_usd
+                        for c_k, v_k in list(planned_targets_map.items()):
+                            nv = v_k * g_scale
+                            planned_targets_map[c_k] = nv if abs(nv) >= cfg.min_position_notional_usd else 0.0
 
             # Phase B: Post-deadband neutrality guard (prevents asymmetric deadband skips / dust drops from accumulating >2.5% net directional bias)
             if (not intentional_flatten) and cfg.max_post_deadband_net_delta_frac > 0.0:
