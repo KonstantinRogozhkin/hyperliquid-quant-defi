@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PortfolioWorkspace } from "../components/PortfolioWorkspace";
-import { PositionSpreadModal, fmtPx, isReserveDeal, parseLegs } from "../components/PositionSpreadModal";
+import { PositionSpreadModal, SPREAD_POLL_MS, fmtPx, isReserveDeal, parseLegs } from "../components/PositionSpreadModal";
 import type { OverviewPayload, PaybackOpenPositionRow, PositionSpreadPayload } from "../types";
 
 const H = 3_600_000;
@@ -69,6 +69,7 @@ function mockFetch(impl: (url: string) => Response | Promise<Response>) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -212,5 +213,73 @@ describe("Portfolio active deals table", () => {
     expect(await screen.findByRole("heading", { name: "NATGAS" })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+describe("PositionSpreadModal review fixes", () => {
+  it("re-polls spread history while the modal stays open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const fetchFn = mockFetch(() => new Response(JSON.stringify(payload()), { status: 200 }));
+    render(<PositionSpreadModal deal={row()} onClose={() => undefined} />);
+    await screen.findByRole("img", { name: "Leg prices and spread over time" });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(SPREAD_POLL_MS);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    // still rendered (no flash back to the loading skeleton on refresh)
+    expect(screen.getByRole("img", { name: "Leg prices and spread over time" })).toBeInTheDocument();
+  });
+
+  it("explains instead of charting a pair whose entry is outside candle history", async () => {
+    mockFetch(
+      () =>
+        new Response(
+          JSON.stringify(
+            payload({
+              kind: "pair",
+              legs: [
+                { side: "long", venue: "hl", symbol: "xyz:NVDA", entry_px: null, last_px: 133, has_history: true },
+                { side: "short", venue: "hl", symbol: "xyz:AVGO", entry_px: null, last_px: 314, has_history: true },
+              ],
+              entry_spread_bps: null,
+              current_spread_bps: null,
+              spread_change_bps: null,
+            }),
+          ),
+          { status: 200 },
+        ),
+    );
+    render(<PositionSpreadModal deal={row({ strategy_id: "stat_arb_paper", symbol: "xyz:NVDA/xyz:AVGO" })} onClose={() => undefined} />);
+    expect(await screen.findByText(/older than the available candle history/)).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Leg prices and spread over time" })).toBeNull();
+  });
+
+  it("keeps the selected deal by identity across overview refreshes and closes it when it disappears", async () => {
+    mockFetch(() => new Response(JSON.stringify(payload()), { status: 200 }));
+    const a = row({ symbol: "AAA", strategy_id: "cex_dex_paper", direction: "Long BYBIT / Short HL" });
+    const b = row();
+    const mk = (rows: PaybackOpenPositionRow[]) =>
+      ({ payback: { strategies: [], open_positions: rows } }) as unknown as OverviewPayload;
+    const props = {
+      proMode: false,
+      accountScope: "demo" as const,
+      onAccountScopeChange: () => undefined,
+      onNavigateRadar: () => undefined,
+      onNavigateStrategies: () => undefined,
+    };
+    const { rerender } = render(<PortfolioWorkspace data={mk([a, b])} {...props} />);
+    fireEvent.click(document.querySelectorAll("tr.deal-row")[1]);
+    expect(await screen.findByRole("heading", { name: "NATGAS" })).toBeInTheDocument();
+
+    // AAA closes and drops out of the list: the modal must stay on NATGAS, now as 1 / 1
+    rerender(<PortfolioWorkspace data={mk([b])} {...props} />);
+    expect(screen.getByRole("heading", { name: "NATGAS" })).toBeInTheDocument();
+    expect(screen.queryByText("2 / 2")).toBeNull();
+
+    // NATGAS itself closes: the modal closes instead of jumping to another deal
+    rerender(<PortfolioWorkspace data={mk([a])} {...props} />);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // and it does not reopen when NATGAS later comes back
+    rerender(<PortfolioWorkspace data={mk([a, b])} {...props} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

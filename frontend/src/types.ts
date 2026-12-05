@@ -1565,6 +1565,10 @@ export interface PositionSpreadPayload {
   current_spread_bps: number | null;
   spread_change_bps: number | null;
   entry_z: number | null;
+  /** Pair only: long/short weights relative to the average leg notional (beta-neutral sizing). */
+  leg_weights?: number[] | null;
+  /** True when an entry price was taken from the opening-hour candle (engine stored none). */
+  entry_px_estimated?: boolean;
   sources: string[];
   warnings: string[];
 }

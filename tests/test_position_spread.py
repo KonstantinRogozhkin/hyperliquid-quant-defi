@@ -259,3 +259,50 @@ def test_api_spread_history_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyP
         == 422
     )
     assert client.get("/api/v1/positions/spread-history", params={"strategy_id": "hip3_paper", "symbol": "BTC"}).status_code == 404
+
+
+def test_reverse_spot_perp_flips_leg_sides() -> None:
+    pos = {"direction": "reverse", "entry_spot_px": 10.0, "entry_perp_px": 10.05, "last_spot_px": 10.2, "last_perp_px": 10.21}
+    info = ps.resolve_position({"positions": {"HYPE": pos}}, "spot_perp_paper", "HYPE")
+    assert info is not None
+    legs = {lg["side"]: lg for lg in info["legs"]}
+    assert legs["long"]["venue"] == "hl" and legs["long"]["last_px"] == 10.21
+    assert legs["short"]["venue"] == "hl_spot" and legs["short"]["last_px"] == 10.2
+    assert ps.extract_leg_marks(pos) == {"px_long": 10.21, "px_short": 10.2}
+    forward = ps.resolve_position({"positions": {"HYPE": {**pos, "direction": "forward"}}}, "spot_perp_paper", "HYPE")
+    assert forward is not None and {lg["side"]: lg["venue"] for lg in forward["legs"]} == {"long": "hl_spot", "short": "hl"}
+
+
+def test_entry_not_inferred_when_opening_hour_is_outside_candle_history(tmp_path: Path) -> None:
+    old_open = NOW - 30 * 24 * H  # older than the 14-day lookback
+    _write(
+        tmp_path,
+        "hl_stat_arb_paper/state.json",
+        {"positions": {"A/B": {"coin_a": "A", "coin_b": "B", "sign_a": 1.0, "opened_ms": old_open,
+                               "last_px_a": 11.0, "last_px_b": 20.0}}},
+    )
+    out = ps.build_position_spread_payload(
+        tmp_path, "stat_arb_paper", "A/B", now_ms=NOW, fetch_closes=lambda v, s, a, b: _hourly(10.0, 0.1)
+    )
+    assert out is not None
+    assert all(lg["entry_px"] is None for lg in out["legs"])
+    assert out["entry_spread_bps"] is None and out["current_spread_bps"] is None
+    assert out["entry_px_estimated"] is False
+    assert any("entry price unknown" in w for w in out["warnings"])
+
+
+def test_stat_arb_pair_result_is_weighted_by_leg_notionals(tmp_path: Path) -> None:
+    # $1,000 long rising 10% vs $2,000 short rising 8% loses $60 -> -400 bps on the $1,500 average notional
+    _write(
+        tmp_path,
+        "hl_stat_arb_paper/state.json",
+        {"positions": {"A/B": {"coin_a": "A", "coin_b": "B", "sign_a": 1.0, "opened_ms": OPENED,
+                               "notional_a_usd": 1000.0, "notional_b_usd": 2000.0,
+                               "entry_px_a": 100.0, "entry_px_b": 50.0, "last_px_a": 110.0, "last_px_b": 54.0}}},
+    )
+    out = ps.build_position_spread_payload(tmp_path, "stat_arb_paper", "A/B", now_ms=NOW, fetch_closes=lambda *a: {})
+    assert out is not None
+    assert out["leg_weights"] == pytest.approx([2 / 3, 4 / 3])
+    assert out["current_spread_bps"] == pytest.approx(-400.0, abs=1e-6)
+    assert out["current_spread_bps"] * 1500.0 / 1e4 == pytest.approx(-60.0, abs=1e-6)
+    assert out["entry_px_estimated"] is False

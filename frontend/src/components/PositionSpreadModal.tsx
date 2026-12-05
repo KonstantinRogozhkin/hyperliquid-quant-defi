@@ -6,6 +6,7 @@ import type { PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint
 import { InfoTip, Tip } from "./Tooltip";
 
 type RangeKey = "24h" | "3d" | "7d" | "all";
+export const SPREAD_POLL_MS = 60_000;
 const RANGE_MS: Record<RangeKey, number> = { "24h": 86_400_000, "3d": 3 * 86_400_000, "7d": 7 * 86_400_000, all: Infinity };
 
 const C_LONG = "#10b981";
@@ -508,26 +509,34 @@ export function PositionSpreadModal({
   const [range, setRange] = useState<RangeKey>("all");
   const closeRef = useRef<HTMLButtonElement>(null);
 
+  // Load on open and re-poll while open, so leg marks / spread KPIs keep pace with the overview refresh
+  // (and a position closed and reopened under the same symbol picks up its new history).
   useEffect(() => {
     setData(null);
     setErr(null);
     if (reserve) return;
     let alive = true;
     const qs = new URLSearchParams({ strategy_id: deal.strategy_id, symbol: deal.symbol });
-    fetch(`/api/v1/positions/spread-history?${qs.toString()}`)
-      .then((r) => {
-        if (r.status === 404) throw new Error("not_found");
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json() as Promise<PositionSpreadPayload>;
-      })
-      .then((d) => {
-        if (alive) setData(d);
-      })
-      .catch((e: unknown) => {
-        if (alive) setErr(e instanceof Error ? e.message : String(e));
-      });
+    const load = () =>
+      fetch(`/api/v1/positions/spread-history?${qs.toString()}`)
+        .then((r) => {
+          if (r.status === 404) throw new Error("not_found");
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json() as Promise<PositionSpreadPayload>;
+        })
+        .then((d) => {
+          if (!alive) return;
+          setData(d);
+          setErr(null);
+        })
+        .catch((e: unknown) => {
+          if (alive) setErr(e instanceof Error ? e.message : String(e));
+        });
+    void load();
+    const timer = window.setInterval(() => void load(), SPREAD_POLL_MS);
     return () => {
       alive = false;
+      window.clearInterval(timer);
     };
   }, [deal.strategy_id, deal.symbol, reserve]);
 
@@ -545,9 +554,10 @@ export function PositionSpreadModal({
     closeRef.current?.focus();
   }, []);
 
+  const entryUnknown = data?.kind === "pair" && data.legs.some((l) => l.entry_px === null);
   const model = useMemo(
-    () => (data && data.points.length >= 2 ? buildModel(data, RANGE_MS[range]) : null),
-    [data, range],
+    () => (data && data.points.length >= 2 && !entryUnknown ? buildModel(data, RANGE_MS[range]) : null),
+    [data, range, entryUnknown],
   );
 
   const legsFromRow = parseLegs(deal.direction);
@@ -705,7 +715,15 @@ export function PositionSpreadModal({
             {err && err !== "not_found" && <div className="error-box">{err}</div>}
             {!data && !err && <div className="dm-skeleton">{t("Loading leg history…", "Загружаем историю ног…")}</div>}
             {data && model && <SpreadChart data={data} model={model} />}
-            {data && !model && (
+            {data && entryUnknown && (
+              <div className="dm-note">
+                {t(
+                  "The entry price of this pair is older than the available candle history, so its result since entry can't be shown honestly. Leg prices below are the latest engine marks.",
+                  "Цена входа этой пары старше доступной истории свечей, поэтому честно показать результат с момента входа нельзя. Ниже — последние цены движка по ногам.",
+                )}
+              </div>
+            )}
+            {data && !model && !entryUnknown && (
               <div className="dm-note">
                 {t("Not enough price points yet — the chart appears after the next hourly tick.", "Пока мало точек — график появится после следующего часового тика.")}
               </div>
@@ -739,6 +757,15 @@ export function PositionSpreadModal({
                   <InfoTip text={g("dmSources").tip} />:{" "}
                   {data.sources.length ? data.sources.join(" · ") : "—"}
                 </span>
+                {data.entry_px_estimated && (
+                  <span className="dm-warn">
+                    ⓘ{" "}
+                    {t(
+                      "Entry price estimated from the opening-hour candle (the engine stores no entry mark for this leg).",
+                      "Цена входа оценена по свече часа открытия (движок не хранит цену входа для этой ноги).",
+                    )}
+                  </span>
+                )}
                 {data.warnings.map((w) => (
                   <span key={w} className="dm-warn">
                     ⚠ {w}

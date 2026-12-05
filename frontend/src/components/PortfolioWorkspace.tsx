@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
@@ -11,6 +11,10 @@ export type AccountScope = "real" | "demo";
 type DemoSubTab = "summary" | "payback";
 
 const EXPERIMENTAL_DEAL_STRATEGIES = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
+
+function dealKey(d: PaybackOpenPositionRow): string {
+  return `${d.strategy_id}|${d.symbol}`;
+}
 
 function isExpDeal(d: PaybackOpenPositionRow, data?: OverviewPayload | null): boolean {
   if (data?.autopilot?.sleeves) {
@@ -54,7 +58,7 @@ export function PortfolioWorkspace({
   const { lang, t } = useLang();
   const [demoSubTab, setDemoSubTab] = useState<DemoSubTab>("summary");
   const [showExpSummaryDeals, setShowExpSummaryDeals] = useState<boolean>(false);
-  const [openDealIdx, setOpenDealIdx] = useState<number | null>(null);
+  const [openDealKey, setOpenDealKey] = useState<string | null>(null);
 
   const primaryPayback = useMemo(() => {
     const pb = data?.payback;
@@ -76,7 +80,18 @@ export function PortfolioWorkspace({
   const openDeals = allOpenDeals.filter((d) => !isExpDeal(d, data));
   const expOpenDeals = allOpenDeals.filter((d) => isExpDeal(d, data));
   const visibleDeals = openDeals.slice(0, 20);
-  const activeDeal = openDealIdx !== null ? (visibleDeals[openDealIdx] ?? null) : null;
+  // Track the selected deal by identity, not row index: an overview refresh can drop / reorder positions.
+  const openDealIdx = openDealKey !== null ? visibleDeals.findIndex((d) => dealKey(d) === openDealKey) : -1;
+  const activeDeal = openDealIdx >= 0 ? visibleDeals[openDealIdx] : null;
+  const dealsLoaded = data !== null;
+  useEffect(() => {
+    if (openDealKey !== null && dealsLoaded && openDealIdx < 0) setOpenDealKey(null);
+  }, [openDealKey, openDealIdx, dealsLoaded]);
+  const stepDeal = (delta: number) => {
+    if (openDealIdx < 0 || visibleDeals.length === 0) return;
+    const next = visibleDeals[(openDealIdx + delta + visibleDeals.length) % visibleDeals.length];
+    setOpenDealKey(dealKey(next));
+  };
   const demoEquity = data ? (primaryPayback?.current_equity_usd ?? data.autopilot?.net_equity_usd ?? 250_000) : null;
   const demoStart = data ? (primaryPayback?.starting_capital_usd ?? data.autopilot?.starting_capital_usd ?? 250_000) : null;
   const demoDelta = demoEquity !== null && demoStart !== null ? demoEquity - demoStart : null;
@@ -336,11 +351,11 @@ export function PortfolioWorkspace({
                           data-cat={cat}
                           tabIndex={0}
                           aria-label={t(`Open chart for ${d.symbol}`, `Открыть график ${d.symbol}`)}
-                          onClick={() => setOpenDealIdx(idx)}
+                          onClick={() => setOpenDealKey(dealKey(d))}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") {
                               e.preventDefault();
-                              setOpenDealIdx(idx);
+                              setOpenDealKey(dealKey(d));
                             }
                           }}
                         >
@@ -469,12 +484,12 @@ export function PortfolioWorkspace({
           )}
         </div>
       )}
-      {activeDeal && openDealIdx !== null && (
+      {activeDeal && (
         <PositionSpreadModal
           deal={activeDeal}
-          onClose={() => setOpenDealIdx(null)}
-          onPrev={() => setOpenDealIdx((i) => (i === null ? i : (i - 1 + visibleDeals.length) % visibleDeals.length))}
-          onNext={() => setOpenDealIdx((i) => (i === null ? i : (i + 1) % visibleDeals.length))}
+          onClose={() => setOpenDealKey(null)}
+          onPrev={() => stepDeal(-1)}
+          onNext={() => stepDeal(1)}
           position={{ index: openDealIdx, total: visibleDeals.length }}
         />
       )}

@@ -92,7 +92,9 @@ def extract_leg_marks(pos: dict[str, Any]) -> dict[str, float] | None:
         long_a = (_f(pos.get("sign_a"), 1.0) or 1.0) >= 0.0
         long_px, short_px = (a_px, b_px) if long_a else (b_px, a_px)
     elif pos.get("last_spot_px") is not None and pos.get("last_perp_px") is not None:
-        long_px, short_px = _pos_px(pos.get("last_spot_px")), _pos_px(pos.get("last_perp_px"))
+        spot_px, perp_px = _pos_px(pos.get("last_spot_px")), _pos_px(pos.get("last_perp_px"))
+        # forward = long spot / short perp; reverse = short (borrowed) spot / long perp
+        long_px, short_px = (perp_px, spot_px) if pos.get("direction") == "reverse" else (spot_px, perp_px)
     if long_px is None or short_px is None:
         return None
     return {"px_long": long_px, "px_short": short_px}
@@ -231,21 +233,31 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
         leg_b = {"symbol": coin_b, "fetch_symbol": coin_b, "last_px": pos.get("last_px_b"), "entry_px": pos.get("entry_px_b")}
         long_a = (_f(pos.get("sign_a"), 1.0) or 1.0) >= 0.0
         lg, sh = (leg_a, leg_b) if long_a else (leg_b, leg_a)
+        # Beta-neutral sizing: notional_b = beta * notional_a. Weights are relative to the average leg notional,
+        # which is what the payback row reports as ``notional_usd``, so ``bps * notional_usd / 1e4`` is dollars.
+        ntl_a, ntl_b = abs(_f(pos.get("notional_a_usd"), 0.0) or 0.0), abs(_f(pos.get("notional_b_usd"), 0.0) or 0.0)
+        if ntl_a > 0.0 and ntl_b > 0.0:
+            avg = 0.5 * (ntl_a + ntl_b)
+            w_a, w_b = ntl_a / avg, ntl_b / avg
+        else:
+            w_a = w_b = 1.0
+        weights = (w_a, w_b) if long_a else (w_b, w_a)
         legs = [
             _leg("long", "hl", lg["symbol"], fetch_venue="hl", fetch_symbol=lg["fetch_symbol"],
                  entry_px=lg["entry_px"], last_px=lg["last_px"]),
             _leg("short", "hl", sh["symbol"], fetch_venue="hl", fetch_symbol=sh["fetch_symbol"],
                  entry_px=sh["entry_px"], last_px=sh["last_px"]),
         ]
-        return {**base, "kind": "pair", "legs": legs, "entry_z": _f(pos.get("entry_z"))}
+        return {**base, "kind": "pair", "legs": legs, "entry_z": _f(pos.get("entry_z")), "leg_weights": weights}
 
     if strategy_id == "spot_perp_paper":
-        legs = [
-            _leg("long", "hl_spot", symbol, fetch_venue=None, fetch_symbol=None,
-                 entry_px=pos.get("entry_spot_px"), last_px=pos.get("last_spot_px")),
-            _leg("short", "hl", symbol, fetch_venue="hl", fetch_symbol=symbol,
-                 entry_px=pos.get("entry_perp_px"), last_px=pos.get("last_perp_px")),
-        ]
+        reverse = pos.get("direction") == "reverse"
+        spot_side, perp_side = ("short", "long") if reverse else ("long", "short")
+        spot_leg = _leg(spot_side, "hl_spot", symbol, fetch_venue=None, fetch_symbol=None,
+                        entry_px=pos.get("entry_spot_px"), last_px=pos.get("last_spot_px"))
+        perp_leg = _leg(perp_side, "hl", symbol, fetch_venue="hl", fetch_symbol=symbol,
+                        entry_px=pos.get("entry_perp_px"), last_px=pos.get("last_perp_px"))
+        legs = [perp_leg, spot_leg] if reverse else [spot_leg, perp_leg]
         return {**base, "kind": "same_asset", "legs": legs}
 
     return None
@@ -361,11 +373,19 @@ def _rescale_to_reference(closes: dict[int, float], reference_px: float | None) 
 # --------------------------------------------------------------------------- payload
 
 
-def _spread_bps(kind: str, long_px: float, short_px: float, entry_long: float | None, entry_short: float | None) -> float | None:
+def _spread_bps(
+    kind: str,
+    long_px: float,
+    short_px: float,
+    entry_long: float | None,
+    entry_short: float | None,
+    weights: tuple[float, float] = (1.0, 1.0),
+) -> float | None:
     if kind == "pair":
         if not entry_long or not entry_short:
             return None
-        return ((long_px / entry_long - 1.0) - (short_px / entry_short - 1.0)) * 1e4
+        w_long, w_short = weights
+        return (w_long * (long_px / entry_long - 1.0) - w_short * (short_px / entry_short - 1.0)) * 1e4
     return (short_px - long_px) / long_px * 1e4
 
 
@@ -396,6 +416,7 @@ def build_position_spread_payload(
     legs: list[dict[str, Any]] = info["legs"]
     opened_ms = info.get("opened_ms")
     pos: dict[str, Any] = info.get("pos") or {}
+    weights: tuple[float, float] = info.get("leg_weights") or (1.0, 1.0)
     warnings: list[str] = []
 
     payload: dict[str, Any] = {
@@ -412,6 +433,8 @@ def build_position_spread_payload(
         "current_spread_bps": None,
         "spread_change_bps": None,
         "entry_z": info.get("entry_z"),
+        "leg_weights": list(weights) if kind == "pair" else None,
+        "entry_px_estimated": False,
         "sources": [],
         "warnings": warnings,
     }
@@ -441,12 +464,16 @@ def build_position_spread_payload(
             elif not legs[idx]["fetch_venue"]:
                 warnings.append(f"{legs[idx]['venue']}: no public candle history, engine marks only")
 
-    # Entry marks: stored, else the first candle at/after the opening hour (stat-arb stores no entry mark).
+    # Entry marks: stored, else the candle of the opening hour (stat-arb / CTA store no entry mark). Never borrow a
+    # later candle: if the window does not cover the opening hour the entry stays unknown instead of being faked.
     for idx, leg in enumerate(legs):
-        if leg["entry_px"] is None and opened_ms and leg_closes[idx]:
-            after = [t for t in leg_closes[idx] if t >= _hour(opened_ms)]
-            if after:
-                leg["entry_px"] = leg_closes[idx][min(after)]
+        if leg["entry_px"] is None and opened_ms:
+            open_bar = leg_closes[idx].get(_hour(opened_ms))
+            if open_bar is not None:
+                leg["entry_px"] = open_bar
+                payload["entry_px_estimated"] = True
+            else:
+                warnings.append(f"{leg['symbol']}: entry price unknown (opening hour outside candle history)")
 
     if kind == "single":
         long_i, short_i = 0, None
@@ -499,16 +526,16 @@ def build_position_spread_payload(
             "spread_bps": None,
         }
         if lp and sp:
-            sb = _spread_bps(kind, lp, sp, entry_long, entry_short)
+            sb = _spread_bps(kind, lp, sp, entry_long, entry_short, weights)
             pt["spread_bps"] = round(sb, 3) if sb is not None else None
         points.append(pt)
 
     payload["points"] = points
     if kind != "single" and entry_long and entry_short:
-        e_sb = _spread_bps(kind, entry_long, entry_short, entry_long, entry_short)
+        e_sb = _spread_bps(kind, entry_long, entry_short, entry_long, entry_short, weights)
         payload["entry_spread_bps"] = round(e_sb, 3) if e_sb is not None else None
     if kind != "single" and last_long and last_short:
-        c_sb = _spread_bps(kind, last_long, last_short, entry_long, entry_short)
+        c_sb = _spread_bps(kind, last_long, last_short, entry_long, entry_short, weights)
         payload["current_spread_bps"] = round(c_sb, 3) if c_sb is not None else None
     if payload["entry_spread_bps"] is not None and payload["current_spread_bps"] is not None:
         payload["spread_change_bps"] = round(payload["current_spread_bps"] - payload["entry_spread_bps"], 3)
