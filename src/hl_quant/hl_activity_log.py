@@ -64,6 +64,8 @@ _BLOCK_LISTS: tuple[tuple[str, str, str], ...] = (
 
 TailFn = Callable[[Path, int], list[str]]
 
+_MM_DEFINITE_OK: frozenset[str] = frozenset({"resting", "filled", "ok", "success"})
+
 
 def _f(value: Any, default: float = 0.0) -> float:
     if value is None or isinstance(value, bool):
@@ -174,7 +176,9 @@ def _event(
         "observed_at_utc": _fmt_utc(int(ts_ms)),
         "level": level if level in LEVELS else "info",
         "category": category,
-        "strategy_id": strategy_id or None,
+        # One id per sleeve across sources (e.g. trades ``spot_perp`` and job ``spot_perp`` -> ``spot_perp_paper``)
+        # so the strategy facet returns a sleeve's complete activity.
+        "strategy_id": canonical_strategy_id(strategy_id) or None,
         "mode": mode if mode in MODES else "system",
         "title_en": title_en,
         "title_ru": title_ru,
@@ -319,12 +323,14 @@ def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
         order = rec.get("order") if isinstance(rec.get("order"), dict) else {}
         coin = str(rec.get("coin") or order.get("coin") or "?")[:24]
         low = status.lower()
-        if "err" in low or "reject" in low or "fail" in low:
-            level = "error"
-        elif "flatten" in low or "halt" in low or "cancel" in low:
-            level = "warn"
-        else:
+        # Success only for definite acceptance / simulation (mirrors MM ``_is_ambiguous_order_status``):
+        # ambiguous_exception:*, invalid_response, unknown etc. mean acceptance is unknown -> warn.
+        if low in _MM_DEFINITE_OK or low.startswith("simulated"):
             level = "success"
+        elif "err" in low or "reject" in low or "fail" in low:
+            level = "error"
+        else:
+            level = "warn"
         side = order.get("side", rec.get("side"))
         px = next((v for v in (order.get("limit_px"), order.get("px"), rec.get("limit_px"), rec.get("px")) if v is not None), None)
         sz = next((v for v in (order.get("sz"), rec.get("sz")) if v is not None), None)
@@ -681,6 +687,10 @@ def build_activity_log_payload(
         sources.append({"source": name, "category": category, "ok": ok, "events": len(got)})
 
     events.sort(key=lambda e: (-int(e["ts_ms"]), e["id"]))
+    try:
+        breaker = _circuit_breaker_state(data_root)
+    except Exception:
+        breaker = None
     seen: Counter[str] = Counter()
     for e in events:  # byte-identical duplicate records still get distinct, deterministic ids
         seen[e["id"]] += 1
@@ -700,4 +710,20 @@ def build_activity_log_payload(
             "mode": dict(Counter(e["mode"] for e in events)),
         },
         "sources": sources,
+        # Current breaker state, independent of the bounded/truncated history above.
+        "circuit_breaker": breaker,
+    }
+
+
+def _circuit_breaker_state(data_root: Path) -> dict[str, Any] | None:
+    cb = _read_json(data_root / "circuit_breaker.json")
+    if cb is None:
+        return None
+    return {
+        "tripped": bool(cb.get("tripped")),
+        "severity": str(cb.get("severity") or ("halted" if cb.get("tripped") else "ok")),
+        "manual_ack_required": bool(cb.get("manual_ack_required")),
+        "reasons": _codes(cb.get("reasons")),
+        "tripped_at_ms": _i(cb.get("tripped_at_ms")) or None,
+        "evaluated_at_ms": _i(cb.get("evaluated_at_ms")) or None,
     }

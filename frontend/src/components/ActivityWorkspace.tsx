@@ -48,7 +48,9 @@ const MODES: Array<{ id: string; en: string; ru: string }> = [
 const STRATEGY_LABELS: Record<string, string> = {
   autopilot: "Autopilot",
   spot_perp: "Spot-Perp",
+  spot_perp_paper: "Spot-Perp",
   cross_dex: "Cross-DEX",
+  cross_dex_paper: "Cross-DEX",
   cex_dex_paper: "CEX×DEX",
   stat_arb_paper: "Stat-Arb",
   hip3_paper: "HIP-3",
@@ -87,6 +89,16 @@ function facetValue(e: ActivityEvent, key: FacetKey): string {
   return String(e[key] ?? "");
 }
 
+function contextText(ctx: Record<string, unknown> | null | undefined): string {
+  if (!ctx) return "";
+  const parts: string[] = [];
+  for (const v of Object.values(ctx)) {
+    if (typeof v === "string" || typeof v === "number") parts.push(String(v));
+    else if (Array.isArray(v)) parts.push(v.filter((x) => typeof x === "string" || typeof x === "number").join(" "));
+  }
+  return parts.join(" ");
+}
+
 function levelTag(level: string): string {
   return LEVELS.find((l) => l.id === level)?.tag ?? level.toUpperCase();
 }
@@ -114,7 +126,9 @@ export function matchesFilters(
   if (sinceMs !== null && e.ts_ms < sinceMs) return false;
   const q = query.trim().toLowerCase();
   if (q) {
-    const hay = `${e.title_en} ${e.title_ru} ${e.detail_en} ${e.detail_ru} ${e.source} ${e.strategy_id ?? ""}`.toLowerCase();
+    // Context carries the (already redacted) diagnostics, e.g. a failed job's ``last_error``.
+    const hay =
+      `${e.title_en} ${e.title_ru} ${e.detail_en} ${e.detail_ru} ${e.source} ${e.strategy_id ?? ""} ${contextText(e.context)}`.toLowerCase();
     if (!hay.includes(q)) return false;
   }
   return true;
@@ -217,7 +231,11 @@ export function ActivityWorkspace() {
     setFilters({ ...EMPTY_FILTERS, ...v.filters });
   };
 
+  // Prefer the backend's current breaker state: a long-tripped breaker can fall out of the truncated history.
+  const breaker = payload?.circuit_breaker ?? null;
   const latestRisk = events.find((e) => e.category === "risk" && e.source === "circuit_breaker.json");
+  const breakerTripped = breaker ? breaker.tripped : latestRisk ? latestRisk.level === "error" : null;
+  const breakerTs = breaker ? (breaker.tripped ? breaker.tripped_at_ms : breaker.evaluated_at_ms) : latestRisk?.ts_ms ?? null;
   const errCount = events.filter((e) => e.level === "error").length;
   const testnetCount = events.filter((e) => e.mode === "testnet").length;
   const lastEvent = events[0];
@@ -298,10 +316,10 @@ export function ActivityWorkspace() {
       <section className="activity-strip" aria-label={t("Activity summary", "Сводка активности")}>
         <div className="activity-strip-cell">
           <div className="kpi-label">{t("Circuit breaker", "Стоп-кран")}</div>
-          <div className={`activity-strip-value ${latestRisk?.level === "error" ? "neg" : latestRisk ? "pos" : "muted"}`}>
-            {latestRisk
-              ? `${latestRisk.level === "error" ? t("Tripped", "Сработал") : t("Clear", "Чисто")} · ${fmtTime(latestRisk.ts_ms, nowMs)}`
-              : t("No data", "Нет данных")}
+          <div className={`activity-strip-value ${breakerTripped ? "neg" : breakerTripped === false ? "pos" : "muted"}`}>
+            {breakerTripped === null
+              ? t("No data", "Нет данных")
+              : `${breakerTripped ? t("Tripped", "Сработал") : t("Clear", "Чисто")}${breakerTs ? ` · ${fmtTime(breakerTs, nowMs)}` : ""}`}
           </div>
         </div>
         <div className="activity-strip-cell">

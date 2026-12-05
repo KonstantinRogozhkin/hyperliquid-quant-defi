@@ -49,8 +49,9 @@ const EVENTS: ActivityEvent[] = [
     ts_ms: NOW - 2 * 3_600_000,
     level: "success",
     category: "scheduler",
-    title_en: "Job frontier_persistence: ok",
-    detail_en: "1.8 s · exit 0",
+    title_en: "Job frontier_persistence: failed",
+    detail_en: "30.0 s · exit 1",
+    context: { job: "frontier_persistence", last_error: "upstream Paradex orderbook timeout" },
   }),
   ev({
     id: "trade",
@@ -161,6 +162,33 @@ describe("ActivityWorkspace", () => {
     await waitFor(() => expect(within(inspector).getByRole("heading", { name: "Executor cycle with blocks" })).toBeInTheDocument());
     expect(within(inspector).getByText("Testnet ALO")).toBeInTheDocument();
     expect(within(inspector).getByText("Nearby chain · ±30 min")).toBeInTheDocument();
+  });
+
+  it("finds scheduler failures by their context error text", async () => {
+    mockActivity(payload());
+    const user = userEvent.setup();
+    renderWs();
+    await screen.findAllByText("Circuit breaker tripped");
+    await user.type(screen.getByRole("searchbox", { name: "Search events" }), "paradex");
+    expect(screen.getByText("1 of 4")).toBeInTheDocument();
+    expect(feedTitles()[0]).toContain("frontier_persistence");
+  });
+
+  it("uses the backend breaker state even when the trip fell out of the feed", async () => {
+    const tripAt = NOW - 5 * 3_600_000;
+    mockActivity({
+      ...payload(EVENTS.slice(1)),
+      circuit_breaker: {
+        tripped: true,
+        severity: "halted",
+        manual_ack_required: true,
+        reasons: ["dd_breach"],
+        tripped_at_ms: tripAt,
+        evaluated_at_ms: NOW,
+      },
+    });
+    renderWs();
+    expect(await screen.findByText(/Tripped · 09:33:00/)).toBeInTheDocument();
   });
 
   it("surfaces backend errors and empty feeds", async () => {

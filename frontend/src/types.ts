@@ -1570,6 +1570,15 @@ export interface ActivityLogPayload {
     mode: Record<string, number>;
   };
   sources: Array<{ source: string; category: string; ok: boolean; events: number }>;
+  /** Current breaker state, independent of the bounded event history (absent on older backends). */
+  circuit_breaker?: {
+    tripped: boolean;
+    severity: string;
+    manual_ack_required: boolean;
+    reasons: string[];
+    tripped_at_ms: number | null;
+    evaluated_at_ms: number | null;
+  } | null;
 }
 
 export interface PositionSpreadLeg {

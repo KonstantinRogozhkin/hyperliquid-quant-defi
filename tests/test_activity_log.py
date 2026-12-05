@@ -49,6 +49,8 @@ def _seed(root: Path) -> None:
              "order": {"coin": "ETH", "side": "buy", "limit_px": 3700.5, "sz": 0.01, "reduce_only": False}},
             {"ts_ms": T0 + 1_600, "mode": "rest_live", "coin": "ETH",
              "status": "error:Cannot modify order for 0x1234567890abcdef1234567890abcdef12345678"},
+            {"ts_ms": T0 + 1_700, "mode": "rest_live", "coin": "BTC", "status": "ambiguous_exception:TimeoutError"},
+            {"ts_ms": T0 + 1_800, "mode": "rest_live", "coin": "BTC", "status": "invalid_response"},
         ],
     )
     (root / "circuit_breaker.json").write_text(
@@ -111,6 +113,9 @@ def test_activity_log_merges_sources_newest_first_with_levels(tmp_path: Path) ->
     assert mm_err["level"] == "error" and mm_err["title_en"] == "MM order error: ETH"
     assert mm_err["context"]["error"].startswith("Cannot modify order for 0x")
 
+    assert ev[T0 + 1_700]["level"] == "warn" and ev[T0 + 1_700]["title_en"] == "MM order ambiguous_exception: BTC"
+    assert ev[T0 + 1_800]["level"] == "warn"
+
     partial = ev[T0 + 6_500]
     assert partial["level"] == "warn" and partial["title_en"] == "Executor cycle with rejections"
 
@@ -119,7 +124,13 @@ def test_activity_log_merges_sources_newest_first_with_levels(tmp_path: Path) ->
     assert any(e["category"] == "deploy" for e in payload["events"])
 
     assert payload["counts"]["level"]["error"] == 5
-    assert payload["counts"]["level"]["warn"] == 2
+    assert payload["counts"]["level"]["warn"] == 4
+    # Trades (ledger id ``cross_dex``) and jobs share one canonical sleeve id.
+    assert ev[T0 + 10_000]["strategy_id"] == "cross_dex_paper"
+    assert payload["circuit_breaker"] == {
+        "tripped": True, "severity": "halted", "manual_ack_required": True, "reasons": ["dd_breach"],
+        "tripped_at_ms": T0 + 7_000, "evaluated_at_ms": T0 + 9_000,
+    }
     assert {s["category"] for s in payload["sources"]} >= {"execution", "risk", "scheduler", "trade", "deploy"}
     assert all(s["ok"] for s in payload["sources"])
     for e in payload["events"]:
@@ -151,6 +162,13 @@ def test_activity_log_ids_stay_stable_when_the_tail_window_slides(tmp_path: Path
     shared = set(before) & set(after)
     assert shared == {T0 + 3, T0 + 4}
     assert all(before[ts] == after[ts] for ts in shared)
+
+
+def test_activity_log_breaker_state_survives_history_truncation(tmp_path: Path) -> None:
+    _seed(tmp_path)
+    payload = build_activity_log_payload(tmp_path, tail_fn=_tail, limit=1)
+    assert all(e["source"] != "circuit_breaker.json" for e in payload["events"])
+    assert payload["circuit_breaker"]["tripped"] is True
 
 
 def test_activity_log_isolates_a_broken_source(tmp_path: Path) -> None:
