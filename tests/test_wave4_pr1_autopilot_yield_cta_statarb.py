@@ -819,6 +819,44 @@ def test_pendle_khype_pt_deducts_bridge_roll_drag() -> None:
     assert pt_row.net_deposit_apr_pct == pytest.approx(7.73, abs=0.01)
 
 
+def test_hype_30d_funding_smoothing_applies_to_negative_and_zero_history() -> None:
+    """Valid negative or zero 30d HYPE funding must not be bypassed by a positive instantaneous funding spike."""
+    for hist_val in (-5.0, 0.0):
+        inp = hys.HyperEvmYieldInputs(
+            observed_at_ms=1_796_490_000_000,
+            hype_mark_px=57.5,
+            hype_funding_apr_pct=10.0,
+            hype_funding_30d_apr_pct=hist_val,
+            hype_funding_30d_available=True,
+            boros_hype_market_name="NONE",
+            boros_hype_fixed_bid_apr_pct=None,
+            boros_hype_days_to_maturity=0.0,
+            khype_apy_pct=2.0,
+            khype_tvl_usd=500_000_000.0,
+            sthype_apy_pct=2.0,
+            sthype_tvl_usd=50_000_000.0,
+            morpho_feusd_apy_pct=0.0,
+            morpho_feusd_tvl_usd=12_000_000.0,
+            hyperlend_khype_tvl_usd=50_000_000.0,
+            felix_whype_tvl_usd=12_000_000.0,
+            liminal_xhype_apy_pct=10.0,
+            hlp_apr_pct=9.0,
+            hlp_tvl_usd=150_000_000.0,
+        )
+        rows = hys.build_hyperevm_yield_strategies(inp, perp_leverage=2.0)
+        flt_row = next(r for r in rows if r.name == "kHYPE + Short HYPE Perp (Floating)")
+        loop_row = next(r for r in rows if r.name.startswith("Composable Loop:"))
+        if hist_val < 0.0:
+            # (2.0 + (-5.0 - 0.40)) * (2/3) = -2.27%, NOT +8.00%
+            assert flt_row.net_deposit_apr_pct < 0.0
+            assert loop_row.allocatable is False
+            assert loop_row.net_deposit_apr_pct < 0.0
+        else:
+            # (2.0 + (0.0 - 0.40)) * (2/3) = +1.07%, NOT +8.00%
+            assert flt_row.net_deposit_apr_pct == pytest.approx(1.07, abs=0.02)
+            assert loop_row.allocatable is False
+
+
 def test_inv06_legacy_itd_vs_24h_clarity_inv12_all_time_dd_and_api_etag_304(tmp_path: Path) -> None:
     """INV-06 marks legacy-only 24h fallback as WARN with [itd_fallback], INV-12 surfaces all-time DD, and heavy routes support ETag/304."""
     from fastapi.testclient import TestClient

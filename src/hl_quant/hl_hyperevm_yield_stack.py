@@ -116,6 +116,9 @@ class HyperEvmYieldInputs:
     # Wave-4 smoothed HYPE funding + cross-chain vetted Tier-0/Yield-Stack & Pendle v2 PT inputs
     hype_funding_7d_apr_pct: float = 0.0
     hype_funding_30d_apr_pct: float = 0.0
+    # 0.0 is ambiguous (valid zero/negative history vs. no fetch), so availability is tracked explicitly.
+    hype_funding_30d_observed: bool = False
+    hype_funding_30d_available: bool = False
     susde_live_apr_pct: float = 0.0
     arb_morpho_gtusdgp_apy_pct: float = 0.0
     arb_morpho_gtusdgp_tvl_usd: float = 0.0
@@ -233,10 +236,12 @@ def build_hyperevm_yield_strategies(
     lev = max(1.0, float(perp_leverage))
     cap_eff = lev / (lev + 1.0)
     liq_buf_pct = _perp_liq_buffer_pct(lev, perp_mmr)
-    # Wave-4: when 30d-smoothed HYPE funding is populated, avoid letting 1h funding spikes inflate LST-Perp carry
+    # Wave-4: when 30d-smoothed HYPE funding is available (including zero or negative regimes),
+    # apply the conservative minimum so brief 1h funding spikes cannot inflate LST-Perp carry.
+    has_hype_30d_hist = bool(inp.hype_funding_30d_available) or (inp.hype_funding_30d_apr_pct != 0.0)
     eff_hype_funding_apr = (
         (min(inp.hype_funding_apr_pct, inp.hype_funding_30d_apr_pct) - 0.40)
-        if inp.hype_funding_30d_apr_pct > 0.0
+        if has_hype_30d_hist
         else inp.hype_funding_apr_pct
     )
 
@@ -319,7 +324,8 @@ def build_hyperevm_yield_strategies(
         max(0.0, min(_perp_liq_buffer_pct(loop_lev, perp_mmr), (1.0 - loop_ltv / 0.78) * 100.0)), 1
     )
     negative_carry_loop = bool(
-        live_borrow_apr > 0.0 and live_borrow_apr >= (inp.khype_apy_pct + max(0.0, eff_hype_funding_apr))
+        (live_borrow_apr > 0.0 and live_borrow_apr >= (inp.khype_apy_pct + eff_hype_funding_apr))
+        or (borrow_apr > 0.0 and net_loop <= 0.0)
     )
     borrow_pool_unavailable = bool(inp.khype_borrow_pool_unavailable)
     loop_blocked = bool(negative_carry_loop or borrow_pool_unavailable)
@@ -575,7 +581,7 @@ def fetch_hype_funding_30d_apr(
     *,
     info_url: str = evm.HYPERCORE_INFO_URL,
     now_ms: int | None = None,
-) -> tuple[float, float]:
+) -> tuple[float | None, float | None]:
     """Fetch trailing 7d & 30d mean annualized HYPE funding APR (%) using two <=500h chunks."""
     ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     day_ms = 86_400_000
@@ -605,7 +611,7 @@ def fetch_hype_funding_30d_apr(
         except Exception:
             continue
     if len(rows_by_ts) < 24:
-        return 0.0, 0.0
+        return None, None
     cutoff_7d = ref_ms - 7 * day_ms
     vals_30d = list(rows_by_ts.values())
     vals_7d = [v for t, v in rows_by_ts.items() if t >= cutoff_7d]
@@ -733,7 +739,10 @@ def fetch_hyperevm_yield_inputs(
     hype = perps.get("HYPE") or {}
     hype_px = _f(hype.get("mark_px"))
     hype_apr = _f(hype.get("funding_hourly")) * 8760.0 * 100.0
-    hype_apr_7d, hype_apr_30d = fetch_hype_funding_30d_apr(client, info_url=info_url, now_ms=now_ms)
+    hype_apr_7d_opt, hype_apr_30d_opt = fetch_hype_funding_30d_apr(client, info_url=info_url, now_ms=now_ms)
+    hype_30d_available = hype_apr_30d_opt is not None
+    hype_apr_7d = float(hype_apr_7d_opt) if hype_apr_7d_opt is not None else 0.0
+    hype_apr_30d = float(hype_apr_30d_opt) if hype_apr_30d_opt is not None else 0.0
 
     # Live Pendle Boros HYPE fixed market (longest active >= 7 days with highest OI)
     boros_name = "—"
@@ -992,6 +1001,7 @@ def fetch_hyperevm_yield_inputs(
         morpho_feusdt0_tvl_usd=round(morpho_feusdt0_tvl, 2),
         hype_funding_7d_apr_pct=round(hype_apr_7d, 2),
         hype_funding_30d_apr_pct=round(hype_apr_30d, 2),
+        hype_funding_30d_available=hype_30d_available,
         susde_live_apr_pct=round(susde_live_apr, 2),
         arb_morpho_gtusdgp_apy_pct=round(arb_morpho_gtusdgp_apy, 2),
         arb_morpho_gtusdgp_tvl_usd=round(arb_morpho_gtusdgp_tvl, 2),
