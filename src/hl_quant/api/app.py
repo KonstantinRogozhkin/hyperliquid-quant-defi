@@ -112,6 +112,7 @@ ARTIFACT_FILES: dict[str, str] = {
     "micro_alpha_paper": "hl_micro_alpha_paper/state.json",
     "xsec_alpha_paper": "hl_xsec_alpha_paper/state.json",
     "xs_funding_shock_paper": "hl_xs_funding_shock_paper/state.json",
+    "xs_session_vol_paper": "hl_xs_session_vol_paper/state.json",
 }
 
 
@@ -257,6 +258,7 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_micro_alpha_paper/trade_timelines.json",
     "hl_xsec_alpha_paper/trade_timelines.json",
     "hl_xs_funding_shock_paper/trade_timelines.json",
+    "hl_xs_session_vol_paper/trade_timelines.json",
     "hl_boros_paper/ticks.parquet",
     "hl_boros_paper/trades.parquet",
     "hl_micro_alpha_paper/ticks.parquet",
@@ -265,6 +267,8 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_xsec_alpha_paper/trades.parquet",
     "hl_xs_funding_shock_paper/ticks.parquet",
     "hl_xs_funding_shock_paper/trades.parquet",
+    "hl_xs_session_vol_paper/ticks.parquet",
+    "hl_xs_session_vol_paper/trades.parquet",
     "hl_mm_calibration/tkan_models.json",
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",
@@ -475,6 +479,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "micro_alpha_paper": 120,
     "xsec_alpha_paper": 180,
     "xs_funding_shock_paper": 180,
+    "xs_session_vol_paper": 180,
 }
 
 
@@ -644,6 +649,7 @@ def create_app(
         payload["micro_alpha_paper"] = _read_json(resolved_data_root / "hl_micro_alpha_paper" / "state.json")
         payload["xsec_alpha_paper"] = _read_json(resolved_data_root / "hl_xsec_alpha_paper" / "state.json")
         payload["xs_funding_shock_paper"] = _read_json(resolved_data_root / "hl_xs_funding_shock_paper" / "state.json")
+        payload["xs_session_vol_paper"] = _read_json(resolved_data_root / "hl_xs_session_vol_paper" / "state.json")
         if payload.get("yield_stack") is None:
             payload["yield_stack"] = _read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if payload.get("hlp_hedge") is None:
@@ -873,6 +879,7 @@ def create_app(
                 "micro_alpha_paper",
                 "xsec_alpha_paper",
                 "xs_funding_shock_paper",
+                "xs_session_vol_paper",
                 "paper",
             ):
                 if k in full:
@@ -1635,7 +1642,22 @@ def create_app(
         return _sanitize_json_inner(payload, expose_addr=False)
 
     _ARB_DEPTH_COIN_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
-    _ARB_DEPTH_VENUES = frozenset({"binance", "bybit", "okx", "lighter", "extended", "dydx", "paradex"})
+    _ARB_DEPTH_VENUES = frozenset(
+        {
+            "binance",
+            "bybit",
+            "okx",
+            "gate",
+            "bitget",
+            "mexc",
+            "kraken_futures",
+            "lighter",
+            "extended",
+            "dydx",
+            "paradex",
+            "aster",
+        }
+    )
 
     @app.get("/api/v1/live/arb-depth")
     def live_arb_depth(

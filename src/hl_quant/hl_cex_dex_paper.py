@@ -42,7 +42,7 @@ from hl_quant.persistence_clock import advance_streak, streak_count, update_stre
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
 CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance")
-ALL_CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance", "gate", "bitget")
+ALL_CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance", "gate", "bitget", "mexc", "kraken_futures")
 VENUE_DISPLAY: dict[str, str] = {
     "hyperliquid": "Hyperliquid",
     "okx": "OKX",
@@ -50,6 +50,8 @@ VENUE_DISPLAY: dict[str, str] = {
     "binance": "Binance",
     "gate": "Gate.io",
     "bitget": "Bitget",
+    "mexc": "MEXC",
+    "kraken_futures": "Kraken Futures",
 }
 
 
@@ -218,9 +220,17 @@ class CexDexPaperConfig:
     underwater_roe_exit_cost_mult: float = 1.5
     use_discrete_settlement_accrual: bool = False  # When True, accrue HL 1h (:00) and CEX 4h/8h funding only on discrete settlement crossings
     guard_positive_funding_squeeze: bool = False  # Guard >= +|squeeze_funding_apr_threshold| symmetrically (auto-active when allow_calendar_normalized_squeeze=True)
-    enabled_cex_venues: tuple[str, ...] = ("okx", "bybit", "binance")  # Prod CLI/scheduler adds gate,bitget (5 CEXs)
+    enabled_cex_venues: tuple[str, ...] = ("okx", "bybit", "binance")  # Prod CLI/scheduler enables 7 CEXs incl. gate,bitget,mexc,kraken_futures
     gate_taker_fee_bps: float = 5.0
     bitget_taker_fee_bps: float = 6.0
+    mexc_maker_fee_bps: float = 0.0
+    mexc_taker_fee_bps: float = 2.0
+    kraken_futures_maker_fee_bps: float = 2.0
+    kraken_futures_taker_fee_bps: float = 5.0
+    max_mexc_venue_share: float = 0.15  # Counterparty cap: <= 15% equity on MEXC
+    max_kraken_futures_venue_share: float = 0.15  # Counterparty cap: <= 15% equity on Kraken Futures
+    kraken_futures_entry_apr_pct: float = 30.0  # Calibrated hurdle for Kraken 1h funding dispersion
+    kraken_futures_min_persistence_ticks: int = 3  # 12h persistence on 4h spacing to filter 1h noise
     cex_entry_blackout_min: float = 0.0  # Prod sets 15.0: block new CEXxDEX entry within [T-15m, T-0m] pre-settlement
     cex_soft_exit_blackout_min: float = 0.0  # Prod sets 25.0: defer non-protective soft exits within [T-0m, T+25m] post-settlement
 
@@ -268,10 +278,43 @@ class CexDexPaperConfig:
             return float(self.bitget_taker_fee_bps)
         if v_low == "gate":
             return float(self.gate_taker_fee_bps)
+        if v_low == "mexc":
+            return float(self.mexc_taker_fee_bps)
+        if v_low == "kraken_futures":
+            return float(self.kraken_futures_taker_fee_bps)
         return float(self.cex_taker_fee_bps)
 
+    def cex_maker_fee_bps_for(self, venue: str) -> float:
+        v_low = str(venue or "").strip().lower()
+        if v_low == "mexc":
+            return float(self.mexc_maker_fee_bps)
+        if v_low == "kraken_futures":
+            return float(self.kraken_futures_maker_fee_bps)
+        return float(self.cex_maker_fee_bps)
+
     def one_way_cex_bps_for(self, venue: str) -> float:
-        return float(self.cex_maker_fee_bps) if self.cex_alo_active else self.cex_taker_fee_bps_for(venue)
+        return self.cex_maker_fee_bps_for(venue) if self.cex_alo_active else self.cex_taker_fee_bps_for(venue)
+
+    def max_venue_share_for(self, venue: str) -> float:
+        v_low = str(venue or "").strip().lower()
+        base = float(self.max_single_cex_venue_share)
+        if v_low == "mexc":
+            return min(base, float(self.max_mexc_venue_share))
+        if v_low == "kraken_futures":
+            return min(base, float(self.max_kraken_futures_venue_share))
+        return base
+
+    def entry_apr_pct_for(self, venue: str) -> float:
+        v_low = str(venue or "").strip().lower()
+        if v_low == "kraken_futures":
+            return max(float(self.entry_apr_pct), float(self.kraken_futures_entry_apr_pct))
+        return float(self.entry_apr_pct)
+
+    def min_persistence_ticks_for(self, venue: str) -> int:
+        v_low = str(venue or "").strip().lower()
+        if v_low == "kraken_futures":
+            return max(int(self.min_persistence_ticks), int(self.kraken_futures_min_persistence_ticks))
+        return int(self.min_persistence_ticks)
 
     def one_way_total_bps_for(self, venue: str) -> float:
         return self.one_way_hl_bps + self.one_way_cex_bps_for(venue) + self.rebalance_drag_bps
@@ -727,6 +770,59 @@ def _fetch_cex_settled_funding_events(
             return out_b if out_b else None
         except Exception:
             return None
+    if v_low == "mexc":
+        try:
+            resp = client.get(
+                f"{cex.MEXC_API}/funding_rate/history",
+                params={"symbol": raw_symbol, "page_num": 1, "page_size": 100},
+            )
+            if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                return None
+            rlist = (resp.json().get("data") or {}).get("resultList")
+            if not isinstance(rlist, list):
+                return None
+            out_m: list[tuple[int, float]] = []
+            for item in rlist:
+                if not isinstance(item, dict):
+                    continue
+                t_ms_v = _int_safe(item.get("settleTime"), -1)
+                r_val = _opt_f(item.get("fundingRate"))
+                if r_val is not None and start_ms <= t_ms_v <= end_ms:
+                    out_m.append((t_ms_v, r_val))
+            out_m.sort(key=lambda kv: kv[0])
+            return out_m if out_m else None
+        except Exception:
+            return None
+    if v_low == "kraken_futures":
+        try:
+            resp = client.get(
+                f"{cex.KRAKEN_FUTURES_API}/v4/historicalfundingrates",
+                params={"symbol": raw_symbol},
+            )
+            if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                return None
+            rates_k = resp.json().get("rates")
+            if not isinstance(rates_k, list):
+                return None
+            out_k: list[tuple[int, float]] = []
+            for item in rates_k:
+                if not isinstance(item, dict):
+                    continue
+                ts_raw = str(item.get("timestamp") or "").strip()
+                if not ts_raw:
+                    continue
+                try:
+                    dt_k = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                    t_ms_v = int(dt_k.timestamp() * 1000)
+                except Exception:
+                    continue
+                r_val = _opt_f(item.get("relativeFundingRate"))
+                if r_val is not None and start_ms <= t_ms_v <= end_ms:
+                    out_k.append((t_ms_v, r_val))
+            out_k.sort(key=lambda kv: kv[0])
+            return out_k if out_k else None
+        except Exception:
+            return None
     base_urls = {
         "binance": cex.BINANCE_FAPI,
         "bybit": cex.BYBIT_API,
@@ -875,6 +971,16 @@ def run_cex_dex_paper_tick(
                 for c, p in (state.get("positions") or {}).items()
                 if isinstance(p, dict) and str(p.get("cex_venue") or "") == "bitget"
             ]
+            held_mexc_coins = [
+                c
+                for c, p in (state.get("positions") or {}).items()
+                if isinstance(p, dict) and str(p.get("cex_venue") or "") == "mexc"
+            ]
+            held_kraken_coins = [
+                c
+                for c, p in (state.get("positions") or {}).items()
+                if isinstance(p, dict) and str(p.get("cex_venue") or "") == "kraken_futures"
+            ]
             hl_prio_oi_coins = [
                 c
                 for c, hq in sorted(
@@ -896,6 +1002,8 @@ def run_cex_dex_paper_tick(
                 "okx": lambda c: cex.fetch_okx_live_quotes(c, coins=hl_map.keys(), held_coins=held_okx_coins),
                 "gate": lambda c: cex.fetch_gate_live_quotes(c, coins=hl_map.keys(), held_coins=held_gate_coins),
                 "bitget": lambda c: cex.fetch_bitget_live_quotes(c, coins=hl_map.keys(), held_coins=held_bitget_coins),
+                "mexc": lambda c: cex.fetch_mexc_live_quotes(c, coins=hl_map.keys(), held_coins=held_mexc_coins),
+                "kraken_futures": lambda c: cex.fetch_kraken_futures_live_quotes(c, coins=hl_map.keys(), held_coins=held_kraken_coins),
             }
             cex_maps: dict[str, dict[str, cds.DexMarketQuote]] = {}
             for v in fetch_venues:
@@ -1679,15 +1787,15 @@ def run_cex_dex_paper_tick(
             )
             while True:
                 cur_eq_cap = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
-                cap_limit = cur_eq_cap * cfg.max_single_cex_venue_share
                 breached_venue = ""
                 for v_chk in all_tracked_venues:
+                    cap_limit_v = cur_eq_cap * cfg.max_venue_share_for(v_chk)
                     v_locked = sum(
                         _f(p.get("cex_margin_usd"))
                         for p in positions.values()
                         if str(p.get("cex_venue") or "") == v_chk
                     )
-                    if v_locked > cap_limit + 1e-6:
+                    if v_locked > cap_limit_v + 1e-6:
                         breached_venue = v_chk
                         break
                 if not breached_venue:
@@ -1760,9 +1868,9 @@ def run_cex_dex_paper_tick(
                     if len(s_hist) > hist_win:
                         del s_hist[:-hist_win]
 
-                # Advance persistence streaks on live spread >= entry_apr_pct so EWMA warm-up and persistence
-                # progress in parallel instead of double-locking each other on 20m/1h cadences.
-                if live_r_apr >= cfg.entry_apr_pct:
+                # Advance persistence streaks on live spread >= per-venue entry hurdle so EWMA warm-up and
+                # persistence progress in parallel instead of double-locking each other on 20m/1h cadences.
+                if live_r_apr >= cfg.entry_apr_pct_for(r["cex_venue"]):
                     qual_keys.add(s_key)
             spread_streaks = update_streak_map(
                 spread_streaks,
@@ -1807,7 +1915,8 @@ def run_cex_dex_paper_tick(
                 cand_dir = "short_hl" if cand_short_hl else "long_hl"
                 s_key = f"{coin}@{v}:{cand_dir}"
                 apr_cand = float(r["spread_apr_pct"])
-                if apr_cand < cfg.entry_apr_pct:
+                venue_entry_apr = cfg.entry_apr_pct_for(v)
+                if apr_cand < venue_entry_apr:
                     continue
                 ewma_apr = float(ewma_apr_by_key.get(s_key, apr_cand))
                 hl_cand_q = hl_map.get(coin)
@@ -1910,8 +2019,9 @@ def run_cex_dex_paper_tick(
                                 continue
                 if (not cand_cex_open_window_ok) and (not calendar_squeeze_used):
                     continue
-                eff_ewma_floor = cfg.entry_apr_pct * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
-                req_streak = 1 if fast_track_ok else cfg.min_persistence_ticks
+                eff_ewma_floor = venue_entry_apr * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
+                venue_min_persist = cfg.min_persistence_ticks_for(v)
+                req_streak = 1 if (fast_track_ok and v != "kraken_futures") else venue_min_persist
                 ewma_failed = bool(cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok)
                 persist_failed = streak_count(spread_streaks.get(s_key)) < req_streak
                 basis_prem_failed = False
@@ -2450,7 +2560,7 @@ def run_cex_dex_paper_tick(
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail="free_cash_low", direction=cand_dir, short_hl=cand_short_hl)
                         continue
                     cur_eq_live = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
-                    if per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_single_cex_venue_share * 0.995:
+                    if per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_venue_share_for(v) * 0.995:
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="margin_cap", detail=f"venue_cap:{v}", direction=cand_dir, short_hl=cand_short_hl)
                         continue
 
@@ -2639,7 +2749,10 @@ def run_cex_dex_paper_tick(
                 if cfg.require_7d_hl_funding_stability:
                     short_hl_flag = bool(r["short_hl"])
                     hl_apr_cur = float(r.get("hl_apr_pct", 0.0))
-                    if (short_hl_flag and hl_apr_cur < -5.0) or ((not short_hl_flag) and hl_apr_cur > 5.0):
+                    cex_apr_cur = float(r.get("cex_apr_pct", 0.0))
+                    other_driven_long_hl = (not short_hl_flag) and cex_apr_cur > 0.0
+                    hl_long_tol = max(20.0, 0.35 * cex_apr_cur) if other_driven_long_hl else 5.0
+                    if (short_hl_flag and hl_apr_cur < -5.0) or ((not short_hl_flag) and hl_apr_cur > hl_long_tol):
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_cur", direction=cand_dir, short_hl=cand_short_hl)
                         continue
                     can_query_hist = http_client is not None and (
@@ -2656,8 +2769,9 @@ def run_cex_dex_paper_tick(
                         if stab is not None:
                             med_7d, pos_7d = stab
                             same_sign_pct = pos_7d if short_hl_flag else (100.0 - pos_7d)
-                            adverse_med_7d = (short_hl_flag and med_7d < -5.0) or ((not short_hl_flag) and med_7d > 5.0)
-                            if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
+                            adverse_med_7d = (short_hl_flag and med_7d < -5.0) or ((not short_hl_flag) and med_7d > hl_long_tol)
+                            sign_check_fails = (not other_driven_long_hl) and (same_sign_pct < cfg.min_7d_hl_same_sign_share_pct)
+                            if sign_check_fails or adverse_med_7d:
                                 record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_hist", direction=cand_dir, short_hl=cand_short_hl)
                                 continue
 
@@ -2725,7 +2839,7 @@ def run_cex_dex_paper_tick(
                     )
                     if (
                         proj_free_cash - pair_margin < min_free_cash
-                        or proj_cex_locked_v + leg_margin > proj_eq_live * cfg.max_single_cex_venue_share * 0.995
+                        or proj_cex_locked_v + leg_margin > proj_eq_live * cfg.max_venue_share_for(v) * 0.995
                     ):
                         record_gate_rejection(
                             state,
@@ -2746,7 +2860,7 @@ def run_cex_dex_paper_tick(
                     cur_eq_live = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
                     if (
                         free_cash - pair_margin < min_free_cash
-                        or per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_single_cex_venue_share * 0.995
+                        or per_cex_locked.get(v, 0.0) + leg_margin > cur_eq_live * cfg.max_venue_share_for(v) * 0.995
                     ):
                         continue
                     has_paid_back_slot = (not defer_soft_cex_exit) and any(

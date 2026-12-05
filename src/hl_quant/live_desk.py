@@ -69,8 +69,13 @@ VENUE_LABELS: dict[str, str] = {
     "binance": "Binance",
     "bybit": "Bybit",
     "okx": "OKX",
+    "gate": "Gate.io",
+    "bitget": "Bitget",
+    "mexc": "MEXC",
+    "kraken_futures": "Kraken Futures",
     "lighter": "Lighter",
     "extended": "Extended",
+    "aster": "Aster",
     "dydx": "dYdX v4",
     "paradex": "Paradex",
 }
@@ -79,8 +84,13 @@ VENUE_TYPES: dict[str, str] = {
     "binance": "CEX",
     "bybit": "CEX",
     "okx": "CEX",
+    "gate": "CEX",
+    "bitget": "CEX",
+    "mexc": "CEX",
+    "kraken_futures": "CEX",
     "lighter": "DEX",
     "extended": "DEX",
+    "aster": "DEX",
     "dydx": "DEX",
     "paradex": "DEX",
 }
@@ -90,8 +100,13 @@ LIVE_ARB_RT_COST_BPS: dict[str, float] = {
     "binance": 15.0,
     "bybit": 15.0,
     "okx": 15.0,
+    "gate": 15.0,
+    "bitget": 17.0,
+    "mexc": 9.0,
+    "kraken_futures": 15.0,
     "lighter": 11.0,
     "extended": 15.0,
+    "aster": 11.0,
     "paradex": 17.0,
     "dydx": 17.0,
 }
@@ -1397,8 +1412,13 @@ class LiveDeskService:
             "binance": cex.fetch_binance_live_quotes,
             "bybit": cex.fetch_bybit_live_quotes,
             "okx": cex.fetch_okx_live_quotes,
+            "gate": cex.fetch_gate_live_quotes,
+            "bitget": cex.fetch_bitget_live_quotes,
+            "mexc": cex.fetch_mexc_live_quotes,
+            "kraken_futures": cex.fetch_kraken_futures_live_quotes,
             "lighter": cds.fetch_lighter_quotes,
             "extended": cds.fetch_extended_quotes,
+            "aster": cds.fetch_aster_quotes,
             "dydx": cds.fetch_dydx_quotes,
             "paradex": cds.fetch_paradex_quotes,
         }
@@ -1462,7 +1482,20 @@ class LiveDeskService:
 
         hl_quotes = quotes_by_venue.get("hyperliquid") or {}
         all_rows: list[dict[str, Any]] = []
-        venue_order = ("binance", "bybit", "okx", "lighter", "extended", "dydx", "paradex")
+        venue_order = (
+            "binance",
+            "bybit",
+            "okx",
+            "gate",
+            "bitget",
+            "mexc",
+            "kraken_futures",
+            "lighter",
+            "extended",
+            "aster",
+            "dydx",
+            "paradex",
+        )
 
         for venue in venue_order:
             other_quotes = quotes_by_venue.get(venue) or {}
@@ -1592,8 +1625,13 @@ class LiveDeskService:
             "binance": cex.fetch_binance_live_quotes,
             "bybit": cex.fetch_bybit_live_quotes,
             "okx": cex.fetch_okx_live_quotes,
+            "gate": cex.fetch_gate_live_quotes,
+            "bitget": cex.fetch_bitget_live_quotes,
+            "mexc": cex.fetch_mexc_live_quotes,
+            "kraken_futures": cex.fetch_kraken_futures_live_quotes,
             "lighter": cds.fetch_lighter_quotes,
             "extended": cds.fetch_extended_quotes,
+            "aster": cds.fetch_aster_quotes,
             "dydx": cds.fetch_dydx_quotes,
             "paradex": cds.fetch_paradex_quotes,
         }
@@ -1619,7 +1657,7 @@ class LiveDeskService:
             raise ValueError(f"Market {clean_coin} not found on hyperliquid and {clean_venue}")
 
         def _fetch_oth_book() -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-            if clean_venue in ("binance", "bybit", "okx"):
+            if clean_venue in cex.ALL_CEX_VENUES:
                 return cex.fetch_cex_l2_book(client, clean_venue, oth_q.raw_symbol, hl_coin=clean_coin)
             return cds.fetch_dex_l2_book(client, clean_venue, oth_q.raw_symbol)
 

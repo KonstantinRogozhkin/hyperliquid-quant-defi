@@ -2145,6 +2145,7 @@ def build_payback_payload(
     _extra_sleeve_specs = (
         ("xsec_alpha_paper", "hl_xsec_alpha_paper", 50_000.0, 0.00025),
         ("xs_funding_shock_paper", "hl_xs_funding_shock_paper", 50_000.0, 0.00025),
+        ("xs_session_vol_paper", "hl_xs_session_vol_paper", 50_000.0, 0.00025),
         ("micro_alpha_paper", "hl_micro_alpha_paper", 25_000.0, 0.00035),
         ("boros_paper", "hl_boros_paper", 50_000.0, 0.0005),
     )

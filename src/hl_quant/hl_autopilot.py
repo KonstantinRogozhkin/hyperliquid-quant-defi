@@ -76,6 +76,7 @@ SLEEVE_REBALANCE_COST_BPS: dict[str, float] = {
     "stat_arb_paper": 2.0,
     "xsec_alpha_paper": 2.5,
     "xs_funding_shock_paper": 2.5,
+    "xs_session_vol_paper": 2.5,
     "hip3_paper": 0.5,
     "cex_dex_paper": 2.5,
     "cross_dex_paper": 2.0,
@@ -94,6 +95,7 @@ DEFAULT_BASE_WEIGHTS: dict[str, float] = {
     "micro_alpha_paper": 0.04,
     "xsec_alpha_paper": 0.25,
     "xs_funding_shock_paper": 0.20,
+    "xs_session_vol_paper": 0.20,
     "tier0_lending_reserve": 0.10,
     "hlp_savings_reserve": 0.09,
     "crisis_cta": 0.05,
@@ -110,6 +112,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "micro_alpha_paper": "ED",
     "xsec_alpha_paper": "Market Neutral (XSec)",
     "xs_funding_shock_paper": "Market Neutral (XS-FS)",
+    "xs_session_vol_paper": "Market Neutral (XS-SV)",
     "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
@@ -268,6 +271,7 @@ class AutopilotConfig:
     min_healthy_cex_dex_weight: float = 0.0
     min_xsec_alpha_weight: float = 0.0
     min_xs_funding_shock_weight: float = 0.0
+    min_xs_session_vol_weight: float = 0.0
     max_single_protocol_yield_stack_weight: float = 1.0  # <= 0.15 caps single-protocol Yield Stack (e.g. Liminal)
     enable_yield_stack_priority_sweep: bool = False  # Route reserves/swept cash to Yield Stack before HLP when ys_apr > hlp_apr
     enable_policy_floor_fast_path: bool = False  # Safe >=6h non-reversing high-payback fast-path for under-floor CTA / newly launched sleeves
@@ -300,6 +304,7 @@ class AutopilotConfig:
     max_hip3_weight: float = 1.0  # <= 0.02 caps low-capacity io cross-builder carry sleeve to <= $5k on $250k NAV
     max_xsec_alpha_weight: float = 0.25  # Ultra-liquid HyperCore cross-sectional 24h reversal cap
     max_xs_funding_shock_weight: float = 0.25  # HyperCore LIQ30 cross-sectional funding-shock dispersion cap
+    max_xs_session_vol_weight: float = 0.25  # HyperCore LIQ30 US-Session + Vol-Surge dispersion cap
     # Crisis-CTA v2/v3 (expanded liquid crypto + PAXG + HIP-3 GrowthMacro9, cov vol-targeting, Donchian blend, ATR Chandelier)
     cta_universe: tuple[str, ...] = CTA_UNIVERSE
     cta_tsmom_horizons: tuple[int, ...] = (10, 20, 40)
@@ -1646,14 +1651,17 @@ def collect_desk_sleeve_metrics(
             "venue": "HyperCore Micro-Alpha",
         }
 
-    # 4e. Ultra-Liquid Cross-Sectional Alpha & Funding-Shock Dispersion Paper Sleeves
+    # 4e. Ultra-Liquid Cross-Sectional Alpha, Funding-Shock & US-Session/Vol-Surge Paper Sleeves
     xs_st = _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
     xs_rets, xs_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xsec_alpha_paper" / "ticks.parquet")
     xsfs_st = _read_json(data_root / "hl_xs_funding_shock_paper" / "state.json")
     xsfs_rets, xsfs_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_funding_shock_paper" / "ticks.parquet")
+    xssv_st = _read_json(data_root / "hl_xs_session_vol_paper" / "state.json")
+    xssv_rets, xssv_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_session_vol_paper" / "ticks.parquet")
     for xs_name, s_doc, s_rets, s_dts, venue_lbl in (
         ("xsec_alpha_paper", xs_st, xs_rets, xs_rets_dt, "HyperCore Cross-Sectional Alpha"),
         ("xs_funding_shock_paper", xsfs_st, xsfs_rets, xsfs_rets_dt, "HyperCore XS Funding-Shock"),
+        ("xs_session_vol_paper", xssv_st, xssv_rets, xssv_rets_dt, "HyperCore XS Session/Vol"),
     ):
         if s_doc:
             xs_pos = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
@@ -1810,6 +1818,7 @@ def collect_desk_sleeve_metrics(
         "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
         "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "ticks.parquet",
         "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "ticks.parquet",
+        "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "ticks.parquet",
         "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
         "mm_as_sleeve": mm_as_dir / "ticks.parquet",
     }
@@ -1823,6 +1832,7 @@ def collect_desk_sleeve_metrics(
         "micro_alpha_paper": ma_st,
         "xsec_alpha_paper": xs_st,
         "xs_funding_shock_paper": xsfs_st,
+        "xs_session_vol_paper": xssv_st,
         "metamodel_paper": mm_st,
         "mm_as_sleeve": mm_as_doc,
     }
@@ -1989,6 +1999,8 @@ def _compute_sleeve_hard_cap(
         base_cap = min(base_cap, cfg.max_xsec_alpha_weight)
     elif name == "xs_funding_shock_paper":
         base_cap = min(base_cap, cfg.max_xs_funding_shock_weight)
+    elif name == "xs_session_vol_paper":
+        base_cap = min(base_cap, cfg.max_xs_session_vol_weight)
     elif name == "hip3_paper":
         base_cap = min(base_cap, cfg.max_hip3_weight)
     if name == "spot_perp_paper" and internal_hlp_share > 1e-6:
@@ -2070,6 +2082,17 @@ def _compute_sleeve_hard_cap(
                 )
                 if eff_rc < target_fs_cap:
                     eff_rc = target_fs_cap
+            elif (
+                name == "xs_session_vol_paper"
+                and cfg.min_xs_session_vol_weight > 0.0
+                and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.98
+            ):
+                target_sv_cap = min(
+                    cfg.min_xs_session_vol_weight, cfg.max_xs_session_vol_weight, cfg.max_single_sleeve_weight
+                )
+                if eff_rc < target_sv_cap:
+                    eff_rc = target_sv_cap
             readiness_cap_applied = eff_rc
             base_cap = min(base_cap, eff_rc)
     if name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
@@ -2420,7 +2443,7 @@ def _sleeve_sharpe_and_vol(
 
 
 _EVENT_ALPHA_SLEEVES: frozenset[str] = frozenset(
-    {"stat_arb_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper"}
+    {"stat_arb_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper"}
 )
 
 
@@ -2549,6 +2572,7 @@ def compute_autopilot_target_weights(
         "micro_alpha_paper",
         "xsec_alpha_paper",
         "xs_funding_shock_paper",
+        "xs_session_vol_paper",
         "mm_as_sleeve",
         "metamodel_paper",
     ]
@@ -2721,6 +2745,7 @@ def compute_autopilot_target_weights(
             "micro_alpha_paper": 0.0,
             "xsec_alpha_paper": 0.0,
             "xs_funding_shock_paper": 0.0,
+            "xs_session_vol_paper": 0.0,
             "mm_as_sleeve": 0.0,
             "metamodel_paper": 0.0,
             "tier0_lending_reserve": round(tier0_w, 4),
@@ -2880,6 +2905,7 @@ def compute_autopilot_target_weights(
         "micro_alpha_paper": 0.0,
         "xsec_alpha_paper": 0.0,
         "xs_funding_shock_paper": 0.0,
+        "xs_session_vol_paper": 0.0,
         "mm_as_sleeve": 0.0,
         "metamodel_paper": 0.0,
         "tier0_lending_reserve": tier0_w,
@@ -2949,12 +2975,20 @@ def compute_autopilot_target_weights(
                 )
                 if cx_healthy:
                     min_retained = max(min_retained, min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper")))
-            elif n in ("xsec_alpha_paper", "xs_funding_shock_paper"):
+            elif n in ("xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper"):
                 xs_info = sleeves.get(n) or {}
                 xs_healthy = _f(xs_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
                     _f(xs_info.get("equity_usd"), 1.0) >= _f(xs_info.get("starting_capital_usd"), 1.0) * 0.98
                 )
-                xs_floor_cfg = cfg.min_xsec_alpha_weight if n == "xsec_alpha_paper" else cfg.min_xs_funding_shock_weight
+                xs_floor_cfg = (
+                    cfg.min_xsec_alpha_weight
+                    if n == "xsec_alpha_paper"
+                    else (
+                        cfg.min_xs_funding_shock_weight
+                        if n == "xs_funding_shock_paper"
+                        else cfg.min_xs_session_vol_weight
+                    )
+                )
                 if xs_healthy:
                     if xs_floor_cfg > 0.0:
                         min_retained = max(min_retained, min(xs_floor_cfg, _sleeve_cap(n)))
@@ -3031,6 +3065,8 @@ def compute_autopilot_target_weights(
         floor_specs.append(("cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper")), 0.99))
     if cfg.min_xs_funding_shock_weight > 0.0 and "xs_funding_shock_paper" in eligible_mn:
         floor_specs.append(("xs_funding_shock_paper", min(cfg.min_xs_funding_shock_weight, _sleeve_cap("xs_funding_shock_paper")), 0.98))
+    if cfg.min_xs_session_vol_weight > 0.0 and "xs_session_vol_paper" in eligible_mn:
+        floor_specs.append(("xs_session_vol_paper", min(cfg.min_xs_session_vol_weight, _sleeve_cap("xs_session_vol_paper")), 0.98))
     if cfg.min_xsec_alpha_weight > 0.0 and "xsec_alpha_paper" in eligible_mn:
         floor_specs.append(("xsec_alpha_paper", min(cfg.min_xsec_alpha_weight, _sleeve_cap("xsec_alpha_paper")), 0.98))
 
@@ -3040,6 +3076,7 @@ def compute_autopilot_target_weights(
     allow_hlp_floor_fallback = bool(
         cfg.enable_yield_stack_priority_sweep
         or cfg.min_xs_funding_shock_weight > 0.0
+        or cfg.min_xs_session_vol_weight > 0.0
         or cfg.min_xsec_alpha_weight > 0.0
     )
     for s_name, s_floor, eq_m in floor_specs:
@@ -3930,6 +3967,7 @@ def run_autopilot_tick(
                 "micro_alpha_paper": "micro_alpha_paper",
                 "xsec_alpha_paper": "xsec_alpha_paper",
                 "xs_funding_shock_paper": "xs_funding_shock_paper",
+                "xs_session_vol_paper": "xs_session_vol_paper",
                 "metamodel": "metamodel_paper",
             }
             for s_row in (
@@ -4695,6 +4733,7 @@ def run_autopilot_tick(
         "micro_alpha_paper",
         "xsec_alpha_paper",
         "xs_funding_shock_paper",
+        "xs_session_vol_paper",
         "mm_as_sleeve",
         "metamodel_paper",
         "crisis_cta",
@@ -4776,7 +4815,15 @@ def run_autopilot_tick(
                 eff_alpha = max(alpha, 0.75)
                 accel_want[k] = max(0.0, (eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v) - base_v)
             elif (
-                k in ("stat_arb_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "cross_dex_paper")
+                k
+                in (
+                    "stat_arb_paper",
+                    "micro_alpha_paper",
+                    "xsec_alpha_paper",
+                    "xs_funding_shock_paper",
+                    "xs_session_vol_paper",
+                    "cross_dex_paper",
+                )
                 or (k == "cex_dex_paper" and cfg.min_healthy_cex_dex_weight > 0.0)
             ) and tgt_v > prev_v + 1e-6:
                 s_info_ew = sleeves.get(k) or {}
@@ -4912,6 +4959,7 @@ def run_autopilot_tick(
         "micro_alpha_paper",
         "xsec_alpha_paper",
         "xs_funding_shock_paper",
+        "xs_session_vol_paper",
         "mm_as_sleeve",
         "metamodel_paper",
     )
