@@ -74,10 +74,61 @@ HIP3_GROWTH_PAIRS: tuple[tuple[str, str], ...] = (
     ("xyz:GOLD", "xyz:SILVER"),
 )
 
+# Wave-2 Stat-Arb V3: strictly IS-selected ultra-liquid HyperCore sector pairs (A5_UltraLiq27 ex-bleeders
+# HYPE/SOL, HYPE/ETH, SOL/SUI + 5 OOS-verified liquid sector diversifiers; all OI >= $3.9M, tight impact spread).
+STAT_ARB_V3_ULTRA_LIQ_PAIRS: tuple[tuple[str, str], ...] = (
+    ("ADA", "AVAX"),
+    ("BNB", "SOL"),
+    ("ONDO", "LINK"),
+    ("ETH", "LINK"),
+    ("ETH", "AAVE"),
+    ("AVAX", "SUI"),
+    ("BTC", "BNB"),
+    ("SUI", "NEAR"),
+    ("ETH", "SOL"),
+    ("AVAX", "LINK"),
+    ("ADA", "SUI"),
+    ("AAVE", "ONDO"),
+    ("SOL", "LINK"),
+    ("ETH", "BTC"),
+    ("BTC", "HYPE"),
+    ("SOL", "AVAX"),
+    ("ETH", "BNB"),
+    ("BTC", "SOL"),
+    ("ADA", "LTC"),
+    ("AVAX", "NEAR"),
+    ("ADA", "SOL"),
+    ("TAO", "NEAR"),
+    ("LTC", "XRP"),
+    ("XRP", "ADA"),
+    # Liquid sector diversifiers (OOS PF >= 1.69, OI >= $3.9M)
+    ("DOGE", "kPEPE"),
+    ("ONDO", "ENA"),
+    ("ADA", "XLM"),
+    ("LINK", "UNI"),
+    ("AVAX", "DOT"),
+)
+
+STAT_ARB_V3_BLACKLISTED_PAIRS: tuple[str, ...] = (
+    "TON/SUI",
+    "AAVE/MKR",
+    "DYDX/ARB",
+    "PENDLE/ENA",
+    "HYPE/SOL",
+    "HYPE/ETH",
+    "SOL/SUI",
+    "AAVE/CRV",
+    "LTC/BCH",
+    "INJ/TIA",
+    "WLD/FET",
+)
+
 COIN_CLUSTERS: dict[str, str] = {
     "BTC": "majors_l1",
     "ETH": "majors_l1",
     "SOL": "majors_l1",
+    "BNB": "majors_l1",
+    "HYPE": "majors_l1",
     "ARB": "l2_perp",
     "OP": "l2_perp",
     "DYDX": "l2_perp",
@@ -95,6 +146,7 @@ COIN_CLUSTERS: dict[str, str] = {
     "AAVE": "defi",
     "UNI": "defi",
     "LINK": "defi",
+    "ONDO": "defi",
     "PENDLE": "defi",
     "ENA": "synthetic_usd",
     "MKR": "defi",
@@ -107,8 +159,12 @@ COIN_CLUSTERS: dict[str, str] = {
     "WIF": "memes",
     "kPEPE": "memes",
     "kBONK": "memes",
+    "FARTCOIN": "memes",
     "LTC": "pow_legacy",
     "BCH": "pow_legacy",
+    "ADA": "payments_pow",
+    "XRP": "payments_pow",
+    "XLM": "payments_pow",
     # HIP-3 Growth Mode sectors (semiconductors, indices, commodities)
     "NVDA": "hip3_semis",
     "AVGO": "hip3_semis",
@@ -217,9 +273,129 @@ class StatArbPaperConfig:
     respect_hip3_off_hours: bool = True
     enable_realistic_alo_slippage: bool = False  # Enforce 4.0 bps RT HL ALO floor + L2 depth slippage
     realistic_hl_min_alo_cost_bps: float = 1.0  # 1.0 bps/leg/side (= 4.0 bps RT) for standard HL pairs
+    # Wave-2 Stat-Arb V3: Ultra-liquid universe, MeanReversionProbabilityModel overlay + confidence sizer,
+    # positive-carry asymmetric exit, and live pre-trade liquidity floor (opt-in defaults for backward test compat)
+    use_v3_ultra_liq_universe: bool = False  # Use STAT_ARB_V3_ULTRA_LIQ_PAIRS when default pairs passed
+    enable_reversion_prob_model: bool = False  # Pure-NumPy B2 L2-LogReg overlay gate + 0.65x-1.35x confidence sizer
+    reversion_prob_min_threshold: float = 0.4784  # IS-calibrated q30 trap filter threshold
+    reversion_prob_hi_threshold: float = 0.5588  # IS-calibrated q85 full confidence threshold
+    reversion_prob_min_scale: float = 0.65  # Confidence sizer lower bound at q30
+    reversion_prob_max_scale: float = 1.35  # Confidence sizer upper bound at q85
+    pos_funding_apr_thresh: float = 0.0  # > 0 (e.g. 15.0) shifts exit_z to pos_funding_exit_z when carrying rich positive funding
+    pos_funding_exit_z: float = -0.15  # Let positive-carry spreads overshoot past 0 before voluntary TP
+    min_pair_oi_usd: float = 0.0  # > 0 (e.g. 3_500_000) rejects entries if min(OI_A, OI_B) < floor (when live quotes present)
+    max_pair_impact_spread_bps: float = 0.0  # > 0 (e.g. 15.0) rejects entries if max(spread_A, spread_B) > cap
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class MeanReversionProbabilityModel:
+    """Strictly causal pure-NumPy L2-regularized Logistic Regression (B2 11-feature overlay).
+
+    Calibrated on purged 101d in-sample events (balanced class weights, lambda=400.0) and verified
+    out-of-sample as a bottom-30% trap filter (``P >= q30``) + confidence-proportional notional
+    multiplier (``0.65x`` at ``q30`` -> ``1.35x`` at ``q85``) on top of existing static safety gates.
+    """
+
+    feature_names: tuple[str, ...] = (
+        "z_score",
+        "ou_half_life",
+        "half_life_change_24h",
+        "adf_tstat",
+        "hurst",
+        "spread_vol_ratio",
+        "net_funding_apr",
+        "btc_vol_regime",
+        "leg_breakout_z",
+        "z_accel",
+        "drift_z",
+    )
+    means: tuple[float, ...] = (
+        2.4086,
+        30.0319,
+        0.4300,
+        -1.1674,
+        0.2985,
+        1.2357,
+        3.8889,
+        0.9351,
+        1.5293,
+        0.6446,
+        0.6820,
+    )
+    stds: tuple[float, ...] = (
+        0.3380,
+        53.1202,
+        1.1861,
+        1.0537,
+        0.1561,
+        0.6763,
+        17.2845,
+        0.4975,
+        1.0587,
+        0.6680,
+        0.4889,
+    )
+    weights: tuple[float, ...] = (
+        -0.0817,
+        -0.0032,
+        0.0406,
+        -0.0545,
+        0.0100,
+        -0.0199,
+        -0.0024,
+        -0.1968,
+        -0.0516,
+        0.0364,
+        0.0761,
+    )
+    bias: float = -0.0080
+
+    def predict_probability(self, features: dict[str, float]) -> float:
+        """Return calibrated mean-reversion probability ``P(revert | x)`` in ``(0, 1)``."""
+        logit = float(self.bias)
+        for name, mu, sd, w in zip(self.feature_names, self.means, self.stds, self.weights):
+            raw = _f(features.get(name), mu)
+            std_val = (raw - mu) / max(sd, 1e-8)
+            logit += w * std_val
+        logit = max(-20.0, min(20.0, logit))
+        return round(1.0 / (1.0 + math.exp(-logit)), 6)
+
+    @staticmethod
+    def confidence_size_multiplier(
+        prob: float,
+        *,
+        q_lo: float = 0.4784,
+        q_hi: float = 0.5588,
+        min_scale: float = 0.65,
+        max_scale: float = 1.35,
+    ) -> float:
+        """Linearly map probability ``[q_lo, q_hi]`` onto ``[min_scale, max_scale]``."""
+        lo = min(float(min_scale), float(max_scale))
+        hi = max(float(min_scale), float(max_scale))
+        span = max(float(q_hi) - float(q_lo), 1e-6)
+        frac = max(0.0, min(1.0, (float(prob) - float(q_lo)) / span))
+        return round(lo + frac * (hi - lo), 4)
+
+
+DEFAULT_REVERSION_PROB_MODEL = MeanReversionProbabilityModel()
+
+
+def compute_btc_vol_regime(btc_closes: list[float] | np.ndarray) -> float:
+    """Compute strictly causal BTC 24h realized vol / 14d realized vol ratio clamped to ``[0.25, 4.0]``."""
+    arr = np.asarray([c for c in btc_closes if math.isfinite(c) and c > 0.0], dtype=float)
+    if len(arr) < 49:
+        return 1.0
+    lr = np.diff(np.log(arr))
+    if len(lr) < 48:
+        return 1.0
+    rv24 = float(np.std(lr[-24:], ddof=1))
+    rv336 = float(np.std(lr[-min(336, len(lr)) :], ddof=1))
+    if not (math.isfinite(rv24) and math.isfinite(rv336)) or rv336 <= 1e-8:
+        return 1.0
+    return round(max(0.25, min(4.0, rv24 / rv336)), 4)
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -1192,6 +1368,8 @@ def _run_stat_arb_paper_tick_locked(
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Locked implementation of :func:`run_stat_arb_paper_tick`."""
+    if cfg.use_v3_ultra_liq_universe and pairs == DEFAULT_PAIRS:
+        pairs = STAT_ARB_V3_ULTRA_LIQ_PAIRS
     if cfg.enable_hip3_growth_pairs:
         seen_p = {tuple(p) for p in pairs}
         pairs = tuple(pairs) + tuple(p for p in HIP3_GROWTH_PAIRS if tuple(p) not in seen_p)
@@ -1285,10 +1463,11 @@ def _run_stat_arb_paper_tick_locked(
                 need_drift_fetch = (not exit_only) and (
                     cfg.max_drift_divergence_ann_pct > 0.0
                     or (cfg.enable_vol_normalized_drift_filter and cfg.max_drift_divergence_z > 0.0)
+                    or cfg.enable_reversion_prob_model
                 )
                 eff_fetch_bars = max(
                     cfg.lookback_bars,
-                    cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars,
+                    cfg.vol_parity_lookback_bars if (cfg.enable_vol_parity_sizing or cfg.enable_reversion_prob_model) else cfg.lookback_bars,
                     1440 if need_drift_fetch else cfg.lookback_bars,
                 )
                 closes_by_ts = _fetch_hourly_closes_by_ts(
@@ -1343,6 +1522,15 @@ def _run_stat_arb_paper_tick_locked(
                 last_c = _f(vals[-1], 0.0)
                 if last_c > 0.0:
                     marks[c] = last_c
+
+        # Compute causal BTC volatility regime ratio (24h RV / 14d RV) for MeanReversionProbabilityModel
+        btc_series = list(closes_map.get("BTC") or [])
+        if marks.get("BTC", 0.0) > 0.0 and btc_series:
+            if closes_by_ts is not None:
+                btc_series = btc_series + [marks["BTC"]]
+            else:
+                btc_series = btc_series[:-1] + [marks["BTC"]]
+        btc_vol_regime = compute_btc_vol_regime(btc_series)
 
         # Build z-score, OU half-life, stationarity, and rolling spread-vol signals for all pairs
         signals: list[dict[str, Any]] = []
@@ -1423,6 +1611,19 @@ def _run_stat_arb_paper_tick_locked(
                 else (0.0, 0.0)
             )
             hl_h = compute_pair_half_life_hours(sa, sb, lookback=cfg.lookback_bars, hedge_beta=hedge_beta)
+            hl_change_24h = 0.5
+            if len(sa_14d) >= cfg.lookback_bars + 24 and len(sb_14d) >= cfg.lookback_bars + 24:
+                hl_prev24 = compute_pair_half_life_hours(
+                    sa_14d[:-24], sb_14d[:-24], lookback=cfg.lookback_bars, hedge_beta=hedge_beta
+                )
+                if hl_h is not None and hl_prev24 is not None:
+                    hl_change_24h = max(-2.0, min(3.0, (hl_h - hl_prev24) / max(hl_prev24, 6.0)))
+                elif hl_h is None and hl_prev24 is not None:
+                    hl_change_24h = 2.0
+                elif hl_h is not None and hl_prev24 is None:
+                    hl_change_24h = -0.5
+                else:
+                    hl_change_24h = 1.0
             n_sp = min(len(sa), len(sb), cfg.lookback_bars)
             adf_tstat: float | None = None
             hurst_val: float | None = None
@@ -1481,6 +1682,8 @@ def _run_stat_arb_paper_tick_locked(
                 "prev_zscore": round(prev_z, 3) if prev_z is not None else None,
                 "z_delta_abs": z_delta_abs,
                 "half_life_hours": round(hl_h, 2) if hl_h is not None else None,
+                "half_life_change_24h": round(hl_change_24h, 4),
+                "btc_vol_regime": btc_vol_regime,
                 "hedge_beta": round(hedge_beta, 4),
                 "adf_tstat": round(adf_tstat, 3) if adf_tstat is not None else None,
                 "hurst": round(hurst_val, 3) if hurst_val is not None else None,
@@ -1750,8 +1953,25 @@ def _run_stat_arb_paper_tick_locked(
                     exit_reason = f"mfe_breakeven_stop({net_pnl_bps:+.1f}bps<={be_bps:+.1f}bps)"
                     is_voluntary_tp = net_pnl_bps > 0.0
                 elif z is not None:
-                    crossed_zero = (sign_a > 0 and float(z) >= 0.0) or (sign_a < 0 and float(z) <= 0.0)
-                    in_tp_band = (sign_a > 0 and float(z) >= -cfg.exit_z) or (sign_a < 0 and float(z) <= cfg.exit_z)
+                    pos_net_fund_apr_pct = 0.0
+                    if rates_h and cfg.pos_funding_apr_thresh > 0.0:
+                        r_a_pos = float(rates_h.get(ca, 0.0))
+                        r_b_pos = float(rates_h.get(cb_coin, 0.0))
+                        net_f_h = ((-sign_a) * ntl_a * r_a_pos + sign_a * ntl_b * r_b_pos) / avg_leg_ntl_chk
+                        pos_net_fund_apr_pct = net_f_h * 8760.0 * 100.0
+                    eff_exit_z = (
+                        float(cfg.pos_funding_exit_z)
+                        if (cfg.pos_funding_apr_thresh > 0.0 and pos_net_fund_apr_pct >= float(cfg.pos_funding_apr_thresh))
+                        else float(cfg.exit_z)
+                    )
+                    # When positive-carry asymmetric exit holds past zero (eff_exit_z < 0), require spread
+                    # to reach -eff_exit_z (for sign_a > 0) or +eff_exit_z (for sign_a < 0) before TP.
+                    if eff_exit_z < 0.0:
+                        crossed_zero = (sign_a > 0 and float(z) >= -eff_exit_z) or (sign_a < 0 and float(z) <= eff_exit_z)
+                        in_tp_band = crossed_zero
+                    else:
+                        crossed_zero = (sign_a > 0 and float(z) >= 0.0) or (sign_a < 0 and float(z) <= 0.0)
+                        in_tp_band = (sign_a > 0 and float(z) >= -eff_exit_z) or (sign_a < 0 and float(z) <= eff_exit_z)
                     roe_ok = cfg.min_take_profit_roe_bps <= 0.0 or gross_pnl_bps >= cfg.min_take_profit_roe_bps or abs(float(z)) <= 0.1
                     if crossed_zero:
                         if not (cfg.use_alo_maker and not alo_exit_safe):
@@ -1974,6 +2194,36 @@ def _run_stat_arb_paper_tick_locked(
                 if pair_id.strip().upper() in blacklisted_set:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="other", detail="blacklisted_pair")
                     continue
+                if hl_q and (cfg.min_pair_oi_usd > 0.0 or cfg.max_pair_impact_spread_bps > 0.0):
+                    qa_liq = hl_q.get(s["coin_a"])
+                    qb_liq = hl_q.get(s["coin_b"])
+                    if qa_liq is not None and qb_liq is not None:
+                        min_oi = min(_f(getattr(qa_liq, "oi_usd", 0.0)), _f(getattr(qb_liq, "oi_usd", 0.0)))
+                        sp_a = _opt_f(getattr(qa_liq, "spread_bps", None))
+                        sp_b = _opt_f(getattr(qb_liq, "spread_bps", None))
+                        max_sp = max(sp_a or 0.0, sp_b or 0.0) if (sp_a is not None or sp_b is not None) else 0.0
+                        if cfg.min_pair_oi_usd > 0.0 and min_oi < cfg.min_pair_oi_usd:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=pair_id,
+                                venue="hyperliquid",
+                                apr_pct=0.0,
+                                reason="min_oi",
+                                detail=f"min_oi=${min_oi/1e6:.2f}M<${cfg.min_pair_oi_usd/1e6:.2f}M",
+                            )
+                            continue
+                        if cfg.max_pair_impact_spread_bps > 0.0 and max_sp > cfg.max_pair_impact_spread_bps:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=pair_id,
+                                venue="hyperliquid",
+                                apr_pct=0.0,
+                                reason="l2_slippage",
+                                detail=f"impact_sp={max_sp:.1f}bps>{cfg.max_pair_impact_spread_bps:.1f}bps",
+                            )
+                            continue
                 if cfg.respect_hip3_off_hours and (
                     (is_hip3_growth_market(s["coin_a"]) and is_hip3_underlying_off_hours(s["coin_a"].split(":", 1)[-1], ts_ms))
                     or (is_hip3_growth_market(s["coin_b"]) and is_hip3_underlying_off_hours(s["coin_b"].split(":", 1)[-1], ts_ms))
@@ -2206,25 +2456,20 @@ def _run_stat_arb_paper_tick_locked(
                 if hook_extended_entry:
                     eff_slot_ntl = round(eff_slot_ntl * max(0.1, min(1.0, float(cfg.hook_extended_slot_scale))), 4)
                 hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
-                notional_a = round((2.0 * eff_slot_ntl) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
-                notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
-                pair_margin = (notional_a + notional_b) / max(cfg.per_leg_leverage, 1.0)
-                if free_cash - pair_margin < min_free:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="margin_cap", detail="free_cash_low")
-                    continue
                 # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
                 sign_a = 1.0 if z < 0.0 else -1.0
+                # Compute scale-invariant net funding APR before sizing/margin check so prob overlay can use it causally
+                w_a_beta = (2.0 / (1.0 + hedge_beta)) if cfg.use_beta_neutral_sizing else 1.0
+                w_b_beta = ((2.0 * hedge_beta) / (1.0 + hedge_beta)) if cfg.use_beta_neutral_sizing else 1.0
+                rate_a_ent = float(rates_h.get(s["coin_a"], 0.0)) if rates_h else 0.0
+                rate_b_ent = float(rates_h.get(s["coin_b"], 0.0)) if rates_h else 0.0
+                net_rate_h = (-sign_a) * w_a_beta * rate_a_ent + sign_a * w_b_beta * rate_b_ent
+                net_fund_apr_pct = net_rate_h * 8760.0 * 100.0
                 if rates_h and (
                     cfg.require_non_negative_funding
                     or cfg.max_funding_drag_share > 0.0
                     or cfg.max_adverse_funding_apr_pct > 0.0
                 ):
-                    rate_a = float(rates_h.get(s["coin_a"], 0.0))
-                    rate_b = float(rates_h.get(s["coin_b"], 0.0))
-                    net_fund_usd_h = (-sign_a) * notional_a * rate_a + sign_a * notional_b * rate_b
-                    avg_leg_ntl = max(0.5 * (notional_a + notional_b), 1.0)
-                    net_rate_h = net_fund_usd_h / avg_leg_ntl
-                    net_fund_apr_pct = net_rate_h * 8760.0 * 100.0
                     if cfg.require_non_negative_funding and net_fund_apr_pct < 0.0:
                         record_gate_rejection(
                             state,
@@ -2245,6 +2490,56 @@ def _run_stat_arb_paper_tick_locked(
                         if abs(net_rate_h) * horizon_h * 1e4 > cfg.max_funding_drag_share * est_conv_bps:
                             record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=net_fund_apr_pct, reason="roe_hurdle", detail="funding_drag_share")
                             continue
+
+                # Wave-2 Pure-NumPy MeanReversionProbabilityModel overlay gate + confidence-proportional sizer
+                entry_reversion_prob: float | None = None
+                entry_conf_scale = 1.0
+                if cfg.enable_reversion_prob_model:
+                    prev_z_m = _opt_f(s.get("prev_zscore"))
+                    z_acc_m = max(-3.0, min(3.0, abs(z) - abs(prev_z_m))) if prev_z_m is not None else 0.0
+                    bza_m = float(s.get("breakout_z_a") or 0.0)
+                    bzb_m = float(s.get("breakout_z_b") or 0.0)
+                    adv_brk_m = max(-4.0, min(6.0, max(bza_m, -bzb_m) if z > 0.0 else max(-bza_m, bzb_m)))
+                    feat_dict = {
+                        "z_score": min(5.0, abs(z)),
+                        "ou_half_life": min(168.0, max(2.0, float(hl_val))) if hl_val is not None else 168.0,
+                        "half_life_change_24h": float(s.get("half_life_change_24h", 0.5)),
+                        "adf_tstat": max(-8.0, min(2.0, float(adf_val))) if adf_val is not None else 0.0,
+                        "hurst": max(0.0, min(1.0, float(hurst_v))) if hurst_v is not None else 0.55,
+                        "spread_vol_ratio": max(0.2, min(5.0, float(s.get("vol_jump_ratio") or 1.0))),
+                        "net_funding_apr": max(-100.0, min(100.0, net_fund_apr_pct)),
+                        "btc_vol_regime": max(0.25, min(4.0, float(s.get("btc_vol_regime") or 1.0))),
+                        "leg_breakout_z": adv_brk_m,
+                        "z_accel": z_acc_m,
+                        "drift_z": max(0.0, min(6.0, float(s["drift_divergence_z"]))) if s.get("drift_divergence_z") is not None else 1.0,
+                    }
+                    entry_reversion_prob = DEFAULT_REVERSION_PROB_MODEL.predict_probability(feat_dict)
+                    if entry_reversion_prob < float(cfg.reversion_prob_min_threshold):
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=net_fund_apr_pct,
+                            reason="persistence",
+                            detail=f"reversion_prob={entry_reversion_prob:.3f}<{cfg.reversion_prob_min_threshold:.3f}",
+                        )
+                        continue
+                    entry_conf_scale = DEFAULT_REVERSION_PROB_MODEL.confidence_size_multiplier(
+                        entry_reversion_prob,
+                        q_lo=cfg.reversion_prob_min_threshold,
+                        q_hi=cfg.reversion_prob_hi_threshold,
+                        min_scale=cfg.reversion_prob_min_scale,
+                        max_scale=cfg.reversion_prob_max_scale,
+                    )
+                    eff_slot_ntl = round(eff_slot_ntl * entry_conf_scale, 4)
+
+                notional_a = round((2.0 * eff_slot_ntl) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
+                notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
+                pair_margin = (notional_a + notional_b) / max(cfg.per_leg_leverage, 1.0)
+                if free_cash - pair_margin < min_free:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="margin_cap", detail="free_cash_low")
+                    continue
 
                 q_ent_a = q_ent_b = None
                 eff_bps_a = eff_bps_b = cfg.one_way_cost_bps
@@ -2340,6 +2635,8 @@ def _run_stat_arb_paper_tick_locked(
                     "last_px_a": s["px_a"],
                     "last_px_b": s["px_b"],
                     "entry_z": round(z, 3),
+                    "entry_reversion_prob": entry_reversion_prob,
+                    "entry_conf_scale": entry_conf_scale,
                     "effective_stop_z": max(cfg.stop_z, round(abs(z) + 0.85, 3)) if hook_extended_entry else cfg.stop_z,
                     "hook_extended_entry": hook_extended_entry,
                     "cum_cost_usd": round(entry_cost, 4),

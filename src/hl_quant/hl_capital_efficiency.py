@@ -52,9 +52,9 @@ def _f(v: object, default: float = 0.0) -> float:
 class YieldCollateralConfig:
     """Configuration for haircutted yield-bearing perp margin collateral."""
 
-    usdh_tbill_apr_pct: float = 4.2
+    usdh_tbill_apr_pct: float = 2.55  # Honest live HyperCore native USDC earn / T-Bill benchmark
     usdh_tbill_haircut: float = 0.04
-    susde_apr_pct: float = 8.5
+    susde_apr_pct: float = 5.14  # Honest live Ethena sUSDe benchmark (hard-capped <= 15% NAV)
     susde_haircut: float = 0.15
     susde_target_hc_share: float = 0.50  # Up to 50% of HyperCore locked margin before NAV cap
     max_susde_nav_share: float = 0.15  # Hard portfolio-wide cap on sUSDe exposure (<= 15% NAV)
@@ -304,18 +304,19 @@ def run_portfolio_regime_and_stress_audit(
     hip3_gross_x: float = 0.20,
     cross_dex_gross_x: float = 0.15,
     micro_alpha_gross_x: float = 0.10,
-    cta_gross_x: float = 0.075,  # Policy-compliant <= 5% NAV cap @ 1.5x internal lev
+    cta_gross_x: float = 0.15,  # User-authorized 10% NAV directional cap @ 1.5x internal lev
     live_alpha_haircut: float = 0.72,
     netting_uplift_apr_pct: float = 1.10,
     mgmt_fee_active_pct: float = 1.0,
     perf_fee_excess_pct: float = 10.0,
     rebal_drag_apr_pct: float = 0.25,
 ) -> dict[str, Any]:
-    """Deterministic 3-regime (Bear/Base/Bull) & 4-stress portfolio verification audit.
+    """Deterministic 3-regime (Bear/Base/Bull) & adversarial stress portfolio verification audit.
 
-    Uses live-haircutted empirically backtested sleeve yields and enforces the exact
-    ``<= 5%`` Crisis-CTA directional cap by default, ``<= 15%`` ``sUSDe`` cap, and
-    Tier-0 alpha-only performance fee hurdle.
+    Uses live-haircutted empirically backtested sleeve yields, honest live collateral rates
+    (HyperCore native earn 2.55%, sUSDe 5.14%), the user-authorized ``<= 10%`` Crisis-CTA v3
+    directional cap (``0.15x`` gross), ``<= 15%`` ``sUSDe`` cap, and Tier-0 alpha-only
+    performance fee hurdle.
     """
     nav = max(1.0, _f(nav_usd, 250_000.0))
     hc = max(0.1, min(1.0, _f(live_alpha_haircut, 0.72)))
@@ -327,49 +328,49 @@ def run_portfolio_regime_and_stress_audit(
         "bear": {
             "tier0": 4.8,
             "hlp_net": 9.2,
-            "usdh": 3.8,
-            "susde": 5.0,
+            "usdh": 2.55,
+            "susde": 5.14,
             "cex_margin": 4.5,
             "ext_split": 2.4,
-            "stat_arb": 7.2,
+            "stat_arb": 9.5,
             "xsec_alpha": 10.0,
             "cex_dex": 4.8,
             "hip3": 7.5,
             "cross_dex": 5.5,
             "micro_alpha": 10.0,
-            "cta": 16.5,
+            "cta": 22.0,
             "netting_scale": 0.80,
         },
         "base": {
             "tier0": 5.8,
             "hlp_net": 13.5,
-            "usdh": 4.2,
-            "susde": 8.5,
+            "usdh": 2.55,
+            "susde": 5.14,
             "cex_margin": 7.0,
             "ext_split": 2.9,
-            "stat_arb": 10.2,
+            "stat_arb": 13.5,
             "xsec_alpha": 13.5,
             "cex_dex": 9.8,
             "hip3": 10.8,
             "cross_dex": 8.8,
             "micro_alpha": 14.0,
-            "cta": 11.8,
+            "cta": 16.5,
             "netting_scale": 1.00,
         },
         "bull": {
             "tier0": 8.5,
             "hlp_net": 17.3,
-            "usdh": 4.5,
-            "susde": 15.0,
+            "usdh": 3.5,
+            "susde": 11.0,
             "cex_margin": 11.5,
             "ext_split": 4.25,
-            "stat_arb": 13.5,
+            "stat_arb": 16.5,
             "xsec_alpha": 17.0,
             "cex_dex": 17.5,
             "hip3": 13.0,
             "cross_dex": 14.5,
             "micro_alpha": 20.0,
-            "cta": 13.5,
+            "cta": 16.0,
             "netting_scale": 1.15,
         },
     }
@@ -431,9 +432,16 @@ def run_portfolio_regime_and_stress_audit(
         - (cex_dex_gross_x + cross_dex_gross_x + hip3_gross_x) * 1.1
         + cta_gross_x * 12.0  # Crisis-CTA short convexity offset
     )
+    s1_wrongfoot_crash_pct = (
+        -hlp_weight * 6.0
+        - (stat_arb_gross_x + xsec_alpha_gross_x) * 1.5
+        - (cex_dex_gross_x + cross_dex_gross_x + hip3_gross_x) * 1.1
+        - cta_gross_x * 8.0  # Worst-case wrong-footed CTA stopped at 3*ATR (~-12% of sleeve = -8% of gross)
+    )
     s2_hlp_toxic_pct = -hlp_weight * 5.0 - 0.50
     s3_susde_depeg_pct = -eff_susde_w * 5.0 - cex_dex_gross_x * 2.0 - 0.80
     s4_quant_quake_pct = -(stat_arb_gross_x + xsec_alpha_gross_x) * 4.0
+    s5_sideways_chop_cta_pct = -(cta_gross_x / 1.5) * 15.0  # Full-year -15% CTA whipsaw drawdown
 
     # Stressed MMR coverage under S3 (sUSDe -5% depeg + -4.5% active DD)
     hc_gross_notional = nav * (stat_arb_gross_x + xsec_alpha_gross_x + micro_alpha_gross_x + cta_gross_x)
@@ -447,6 +455,11 @@ def run_portfolio_regime_and_stress_audit(
             "nav_impact_pct": round(s1_flash_crash_pct, 2),
             "nav_impact_usd": round(nav * s1_flash_crash_pct / 100.0, 2),
             "survives_10pct_limit": abs(s1_flash_crash_pct) < 10.0,
+        },
+        "S1b_wrongfoot_crash_35pct": {
+            "nav_impact_pct": round(s1_wrongfoot_crash_pct, 2),
+            "nav_impact_usd": round(nav * s1_wrongfoot_crash_pct / 100.0, 2),
+            "survives_10pct_limit": abs(s1_wrongfoot_crash_pct) < 10.0,
         },
         "S2_hlp_toxic_flow_5pct": {
             "nav_impact_pct": round(s2_hlp_toxic_pct, 2),
@@ -463,6 +476,11 @@ def run_portfolio_regime_and_stress_audit(
             "nav_impact_pct": round(s4_quant_quake_pct, 2),
             "nav_impact_usd": round(nav * s4_quant_quake_pct / 100.0, 2),
             "survives_10pct_limit": abs(s4_quant_quake_pct) < 10.0,
+        },
+        "S5_sideways_chop_cta_15pct": {
+            "nav_impact_pct": round(s5_sideways_chop_cta_pct, 2),
+            "nav_impact_usd": round(nav * s5_sideways_chop_cta_pct / 100.0, 2),
+            "survives_10pct_limit": abs(s5_sideways_chop_cta_pct) < 10.0,
         },
     }
 

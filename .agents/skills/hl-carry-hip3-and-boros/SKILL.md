@@ -27,7 +27,7 @@ description: >-
    - Use `compute_boros_ttm_lock_hurdle_apr` (`use_dynamic_boros_ttm_hurdle`) to account for variance compression $\sqrt{\text{days}/28}$ and amortized fee/jump drag near maturity.
    - For bounded binary/prediction contracts `(0, 1)`, quote in logit space via `compute_logit_outcome_quotes` (`hl_mm_avellaneda_stoikov.py`) so Jacobian $p(1-p)$ spread compression and expiry jump skew prevent boundary violations.
 5. **Autopilot, `CEX × DEX` & Universe Selection:**
-   - Keep `crisis_cta` hard-capped at `<= 5.0%` of Autopilot NAV, and apply the `CTA -3.0σ` `enable_cta_squeeze_guard` haircut **after** `cta_max_asset_weight` clamping when `tsmom_zscore <= -3.0` and `funding_apr <= -25%`.
+   - Keep `crisis_cta` hard-capped at `<= 10.0%` of Autopilot NAV (user-authorized Wave-2 calibration via `HL_AP_MAX_DIRECTIONAL_WEIGHT=0.10`), and apply the `CTA -3.0σ` `enable_cta_squeeze_guard` haircut **after** `cta_max_asset_weight` clamping when `tsmom_zscore <= -3.0` and `funding_apr <= -25%`.
    - Keep `metamodel_paper` isolated in the **Sandbox** (`0%` Autopilot allocation while Sharpe `< 0.50` at measured `5.0 bps` HL cost).
    - In `CEX × DEX` (`hl_cex_dex_paper.py`), enforce `max_single_cex_venue_share <= 0.25` and model passive HyperCore pick-off drag via `maker_subslot_lvr_bps` (`estimate_subslot_maker_lvr_bps` in `execution_stress.py`).
    - In `universe_selection.py`, compute `compute_volume_decay_ratio` strictly on `hour_ms < split_hour_ms` (zero test leakage).

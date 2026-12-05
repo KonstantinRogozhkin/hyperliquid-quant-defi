@@ -315,12 +315,15 @@ def test_cta_valuation_payback_and_six_fee_leak_fixes(tmp_path: Path, monkeypatc
     )
     assert r_boot["state"]["cum_rebalance_cost_usd"] == pytest.approx(0.0, abs=1e-6)
 
-    # 5. Scheduler preserves documented <=5% directional cap by default and wires CTA v2 + fee-leak flags
+    # 5. Scheduler wires user-authorized <=10% directional cap, CTA v3 (13 Crypto + 9 HIP-3 GrowthMacro9) & fee-leak flags
     jobs = {j.name: j for j in build_job_specs()}
     ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
-    assert "--max-directional-weight" in ap_cmd and "0.05" in ap_cmd
+    assert "--max-directional-weight" in ap_cmd and "0.10" in ap_cmd
+    assert "--min-crisis-cta-floor-weight" in ap_cmd and "0.07" in ap_cmd
     assert "--enable-cta-cov-vol-target" in ap_cmd
     assert "--enable-cta-donchian-blend" in ap_cmd
+    assert "--enable-cta-funding-carry-tilt" in ap_cmd
+    assert "--no-cta-hip3-equities" in ap_cmd
     assert "--cta-chandelier-atr-mult" in ap_cmd and "3.0" in ap_cmd
     assert "--scale-bootstrap-by-deployed-frac" in ap_cmd
     assert "--use-sleeve-maker-rebalance-costs" in ap_cmd
@@ -337,8 +340,15 @@ def test_cta_valuation_payback_and_six_fee_leak_fixes(tmp_path: Path, monkeypatc
     cli_res = runner.invoke(ap_cli.app, cli_args)
     assert cli_res.exit_code == 0, cli_res.output
     parsed_cfg: ap.AutopilotConfig = captured["cfg"]
-    assert parsed_cfg.max_directional_weight == pytest.approx(0.05)
-    assert len(parsed_cfg.cta_universe) == 13
+    assert parsed_cfg.max_directional_weight == pytest.approx(0.10)
+    assert parsed_cfg.min_crisis_cta_floor_weight == pytest.approx(0.07)
+    assert len(parsed_cfg.cta_universe) == 22
+    assert parsed_cfg.cta_tsmom_horizons == (5, 10, 20, 40)
+    assert parsed_cfg.cta_hip3_tsmom_horizons == (10, 20, 40, 60)
+    assert parsed_cfg.cta_hip3_macro_bucket_share == pytest.approx(0.30)
+    assert parsed_cfg.enable_cta_funding_carry_tilt is True
+    assert parsed_cfg.enable_cta_hip3_equities is False
+    assert parsed_cfg.cta_turnover_cost_bps == pytest.approx(1.5)
     assert parsed_cfg.enable_cta_cov_vol_target is True
     assert parsed_cfg.enable_cta_donchian_blend is True
     assert parsed_cfg.cta_chandelier_atr_mult == pytest.approx(3.0)

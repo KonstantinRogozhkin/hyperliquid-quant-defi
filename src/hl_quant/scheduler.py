@@ -407,14 +407,23 @@ def build_job_specs() -> list[JobSpec]:
             "--reserve-to-alpha-cooldown-hours",
             os.environ.get("HL_AP_RESERVE_TO_ALPHA_COOLDOWN_HOURS", "4.0"),
             "--min-crisis-cta-floor-weight",
-            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.04"),
+            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.07"),
             "--max-directional-weight",
-            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.05"),
+            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.10"),
             "--cta-universe",
             os.environ.get(
                 "HL_AP_CTA_UNIVERSE",
-                "BTC,ETH,SOL,HYPE,PAXG,DOGE,LINK,AAVE,SUI,AVAX,TAO,BNB,XRP",
+                "BTC,ETH,SOL,HYPE,PAXG,DOGE,LINK,AAVE,SUI,AVAX,TAO,BNB,XRP,"
+                "xyz:SILVER,xyz:CL,xyz:BRENTOIL,xyz:PLATINUM,xyz:COPPER,xyz:EUR,xyz:JPY,xyz:SP500,xyz:XYZ100",
             ),
+            "--cta-tsmom-horizons",
+            os.environ.get("HL_AP_CTA_TSMOM_HORIZONS", "5,10,20,40"),
+            "--cta-hip3-tsmom-horizons",
+            os.environ.get("HL_AP_CTA_HIP3_TSMOM_HORIZONS", "10,20,40,60"),
+            "--cta-hip3-macro-bucket-share",
+            os.environ.get("HL_AP_CTA_HIP3_MACRO_BUCKET_SHARE", "0.30"),
+            "--cta-turnover-cost-bps",
+            os.environ.get("HL_AP_CTA_TURNOVER_COST_BPS", "1.5"),
             "--cta-target-ann-vol",
             os.environ.get("HL_AP_CTA_TARGET_ANN_VOL", "0.15"),
             "--cta-chandelier-atr-mult",
@@ -425,9 +434,21 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.05"),
             "--boros-min-closed-trades",
             os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "10"),
+            "--yield-collateral-usdh-apr-pct",
+            os.environ.get("HL_AP_YIELD_COLLATERAL_USDH_APR_PCT", "2.55"),
+            "--yield-collateral-susde-apr-pct",
+            os.environ.get("HL_AP_YIELD_COLLATERAL_SUSDE_APR_PCT", "5.14"),
             "--yield-collateral-max-susde-nav-share",
             os.environ.get("HL_AP_MAX_SUSDE_NAV_SHARE", "0.15"),
         ]
+        if _env_flag("HL_AP_CTA_FUNDING_CARRY_TILT", True):
+            cmd.append("--enable-cta-funding-carry-tilt")
+        else:
+            cmd.append("--no-cta-funding-carry-tilt")
+        if _env_flag("HL_AP_CTA_HIP3_EQUITIES", False):
+            cmd.append("--enable-cta-hip3-equities")
+        else:
+            cmd.append("--no-cta-hip3-equities")
         if _env_flag("HL_AP_ENABLE_YIELD_COLLATERAL", True):
             cmd.append("--enable-yield-bearing-margin-collateral")
         else:
@@ -558,24 +579,53 @@ def build_job_specs() -> list[JobSpec]:
             "--entry-z",
             os.environ.get("HL_STAT_ARB_ENTRY_Z", "2.2"),
             "--max-slots",
-            os.environ.get("HL_STAT_ARB_MAX_SLOTS", "8"),
+            os.environ.get("HL_STAT_ARB_MAX_SLOTS", "12"),
+            "--max-pairs-per-cluster",
+            os.environ.get("HL_STAT_ARB_MAX_PAIRS_PER_CLUSTER", "3"),
+            "--max-pairs-per-coin",
+            os.environ.get("HL_STAT_ARB_MAX_PAIRS_PER_COIN", "3"),
             "--per-leg-leverage",
             os.environ.get("HL_STAT_ARB_PER_LEG_LEVERAGE", "3.0"),
             "--slot-equity-frac",
             os.environ.get("HL_STAT_ARB_SLOT_EQUITY_FRAC", "0.15"),
             "--max-vol-scale",
-            os.environ.get("HL_STAT_ARB_MAX_VOL_SCALE", "1.35"),
+            os.environ.get("HL_STAT_ARB_MAX_VOL_SCALE", "1.60"),
+            "--blacklisted-pairs",
+            os.environ.get(
+                "HL_STAT_ARB_BLACKLISTED_PAIRS",
+                "TON/SUI,AAVE/MKR,DYDX/ARB,PENDLE/ENA,HYPE/SOL,HYPE/ETH,SOL/SUI,AAVE/CRV,LTC/BCH,INJ/TIA,WLD/FET",
+            ),
             "--extra-pairs",
-            os.environ.get("HL_STAT_ARB_EXTRA_PAIRS", "AVAX/NEAR,AAVE/CRV,LTC/BCH"),
+            os.environ.get("HL_STAT_ARB_EXTRA_PAIRS", ""),
             "--enable-vol-normalized-drift-filter",
             "--max-drift-divergence-z",
             os.environ.get("HL_STAT_ARB_MAX_DRIFT_Z", "1.5"),
             "--mfe-trailing-stop-vol-mult",
-            os.environ.get("HL_STAT_ARB_MFE_TRAIL_VOL_MULT", "0.50"),
+            os.environ.get("HL_STAT_ARB_MFE_TRAIL_VOL_MULT", "0.0"),
+            "--pos-funding-apr-thresh",
+            os.environ.get("HL_STAT_ARB_POS_FUNDING_APR_THRESH", "15.0"),
+            "--pos-funding-exit-z",
+            os.environ.get("HL_STAT_ARB_POS_FUNDING_EXIT_Z", "-0.15"),
+            "--min-pair-oi-usd",
+            os.environ.get("HL_STAT_ARB_MIN_PAIR_OI_USD", "3500000"),
+            "--max-pair-impact-spread-bps",
+            os.environ.get("HL_STAT_ARB_MAX_PAIR_IMPACT_SPREAD_BPS", "15.0"),
             "--enable-realistic-alo-slippage",
             "--target-risk-usd",
-            os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "900"),
+            os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "1200"),
         ]
+        if _env_flag("HL_STAT_ARB_USE_V3_UNIVERSE", True):
+            cmd.append("--use-v3-ultra-liq-universe")
+        else:
+            cmd.append("--no-use-v3-ultra-liq-universe")
+        if _env_flag("HL_STAT_ARB_ENABLE_MFE_PARTIAL_TP", False):
+            cmd.append("--enable-mfe-partial-tp")
+        else:
+            cmd.append("--no-enable-mfe-partial-tp")
+        if _env_flag("HL_STAT_ARB_ENABLE_PROB_MODEL", True):
+            cmd.append("--enable-reversion-prob-model")
+        else:
+            cmd.append("--no-enable-reversion-prob-model")
         if _env_flag("HL_STAT_ARB_ENABLE_HIP3_GROWTH", False):
             cmd.append("--enable-hip3-growth-pairs")
         else:
