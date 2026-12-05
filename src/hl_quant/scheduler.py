@@ -272,8 +272,19 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_hl_cross_dex_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_cross_dex_paper"),
+            "--entry-apr-pct",
+            os.environ.get("HL_CROSS_DEX_ENTRY_APR_PCT", "22.0"),
+            "--min-other-oi-usd",
+            os.environ.get("HL_CROSS_DEX_MIN_OTHER_OI_USD", "1000000"),
+            "--max-book-mark-divergence-bps",
+            os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
+            "--adaptive-book-mark-div",
         ]
-        if _env_flag("HL_CROSS_DEX_ENABLE_PARADEX", True):
+        if _env_flag("HL_CROSS_DEX_REQUIRE_7D_STABILITY", False):
+            cmd.append("--require-7d-hl-funding-stability")
+        else:
+            cmd.append("--no-require-7d-hl-funding-stability")
+        if _env_flag("HL_CROSS_DEX_ENABLE_PARADEX", False):
             cmd.append("--enable-paradex")
         else:
             cmd.append("--no-enable-paradex")
@@ -303,7 +314,7 @@ def build_job_specs() -> list[JobSpec]:
             "--entry-mode",
             os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
             "--enabled-cex-venues",
-            os.environ.get("HL_CEX_DEX_VENUES", "okx,bybit,binance,gate,bitget"),
+            os.environ.get("HL_CEX_DEX_VENUES", "okx,bybit,binance,gate,bitget,mexc,kraken_futures"),
             "--cex-entry-blackout-min",
             os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
             "--cex-soft-exit-blackout-min",
@@ -422,14 +433,16 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_MIN_CEX_DEX_WEIGHT", "0.10"),
             "--min-xs-funding-shock-weight",
             os.environ.get("HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT", "0.12"),
+            "--min-xs-session-vol-weight",
+            os.environ.get("HL_AP_MIN_XS_SESSION_VOL_WEIGHT", "0.10"),
             "--min-xsec-alpha-weight",
             os.environ.get("HL_AP_MIN_XSEC_ALPHA_WEIGHT", "0.08"),
             "--max-tier0-reserve-weight",
-            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.18"),
+            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.16"),
             "--carry-tilt-strength",
             os.environ.get("HL_AP_CARRY_TILT", "1.0"),
             "--target-hlp-reserve-weight",
-            os.environ.get("HL_AP_TARGET_HLP_WEIGHT", "0.18"),
+            os.environ.get("HL_AP_TARGET_HLP_WEIGHT", "0.14"),
             "--max-hlp-reserve-weight",
             os.environ.get("HL_AP_MAX_HLP_WEIGHT", "0.25"),
             "--unhedged-hlp-reserve-cap",
@@ -846,6 +859,33 @@ def build_job_specs() -> list[JobSpec]:
             "--maker-alo",
         ]
 
+    def _xs_session_vol_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_xs_session_vol_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_xs_session_vol_paper"),
+            "--report-path",
+            str(data_dir / "paper/hl_xs_session_vol_paper/report.md"),
+            "--target-gross-leverage",
+            os.environ.get("HL_XS_SVOL_GROSS_LEV", "1.5"),
+            "--per-leg-margin-leverage",
+            os.environ.get("HL_XS_SVOL_MARGIN_LEV", "3.0"),
+            "--min-oi-usd",
+            os.environ.get("HL_XS_SVOL_MIN_OI_USD", "6000000"),
+            "--min-day-vol-usd",
+            os.environ.get("HL_XS_SVOL_MIN_VOL_USD", "5000000"),
+            "--max-impact-spread-bps",
+            os.environ.get("HL_XS_SVOL_MAX_IMPACT_BPS", "20.0"),
+            "--rebalance-interval-hours",
+            os.environ.get("HL_XS_SVOL_REBAL_HOURS", "1.0"),
+            "--weight-ema-alpha",
+            os.environ.get("HL_XS_SVOL_EMA_ALPHA", "0.04"),
+            "--rebalance-deadband-frac",
+            os.environ.get("HL_XS_SVOL_DEADBAND_FRAC", "0.03"),
+            "--maker-alo",
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd = [
             py,
@@ -1190,6 +1230,20 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
             ledger_lock_name="xs_funding_shock_paper",
+        ),
+        JobSpec(
+            name="xs_session_vol_paper",
+            description="HyperCore LIQ30 US-Session Momentum + Vol-Surge Dispersion Paper Sleeve (hourly :11, EMA 0.04)",
+            cron_expr="11 * * * *",
+            minutes=(11,),
+            hours=None,
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_xs_session_vol_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+            ledger_lock_name="xs_session_vol_paper",
         ),
         JobSpec(
             name="settlement_study",
@@ -2250,6 +2304,7 @@ class WorkerScheduler:
             "micro_alpha_paper": self.paper_dir / "hl_micro_alpha_paper" / "state.json",
             "xsec_alpha_paper": self.paper_dir / "hl_xsec_alpha_paper" / "state.json",
             "xs_funding_shock_paper": self.paper_dir / "hl_xs_funding_shock_paper" / "state.json",
+            "xs_session_vol_paper": self.paper_dir / "hl_xs_session_vol_paper" / "state.json",
         }
         return sentinels.get(job_name)
 

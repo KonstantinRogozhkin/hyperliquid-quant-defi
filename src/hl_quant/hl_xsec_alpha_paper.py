@@ -99,6 +99,14 @@ class XSecAlphaConfig:
     rev_weight: float = 0.80
     funding_shock_weight: float = 0.10
     premium_disloc_weight: float = 0.10
+    us_session_weight: float = 0.0  # > 0 adds 14d US-session (13-21 UTC) BTC-residual momentum
+    vol_surge_weight: float = 0.0  # > 0 adds log(MA_short(vol_usd) / MA_long(vol_usd)) high-volume premium
+    us_session_lookback_hours: int = 336
+    us_session_start_utc: int = 13
+    us_session_end_utc: int = 21
+    vol_surge_short_hours: int = 12
+    vol_surge_long_hours: int = 168
+    use_rank_normalization: bool = False  # Optional [-1, +1] cross-sectional rank normalization for outlier resilience
     weight_ema_alpha: float = 0.45
     rebalance_deadband_frac: float = 0.025  # skip coin delta < 2.5% of equity unless exiting
     min_position_notional_usd: float = 250.0
@@ -185,6 +193,53 @@ def _extract_closed_hourly_closes(
             continue
         pts[t_open] = px
     return sorted(pts.items(), key=lambda x: x[0])
+
+
+def _extract_closed_hourly_volumes(
+    candles: list[dict[str, Any]],
+    *,
+    now_ms: int,
+) -> list[tuple[int, float]]:
+    """Return sorted ``(open_ms, notional_vol_usd)`` strictly for closed hourly bars <= ``now_ms``."""
+    cur_hour_floor = (int(now_ms) // MS_PER_HOUR) * MS_PER_HOUR
+    pts: dict[int, float] = {}
+    for bar in candles:
+        if not isinstance(bar, dict):
+            continue
+        t_open = _int_safe(bar.get("t") if "t" in bar else bar.get("ts_ms"), 0)
+        t_close = _int_safe(bar.get("T"), t_open + MS_PER_HOUR - 1)
+        px = _f(bar.get("c") if "c" in bar else bar.get("close"), 0.0)
+        if t_open <= 0 or px <= 0.0:
+            continue
+        if t_open >= cur_hour_floor and t_close > now_ms:
+            continue
+        if "vol_usd" in bar or "quote_vol" in bar:
+            vol_u = max(0.0, _f(bar.get("vol_usd") if "vol_usd" in bar else bar.get("quote_vol"), 0.0))
+        else:
+            raw_v = max(0.0, _f(bar.get("v") if "v" in bar else bar.get("volume"), 0.0))
+            vol_u = raw_v * px
+        pts[t_open] = vol_u
+    return sorted(pts.items(), key=lambda x: x[0])
+
+
+def _cross_sectional_rank_scores(raw: dict[str, float]) -> dict[str, float]:
+    """Map cross-sectional factor values deterministically to centered ranks in ``[-1.0, +1.0]``."""
+    if len(raw) < 2:
+        return {k: 0.0 for k in raw}
+    ordered = sorted(raw.items(), key=lambda kv: (float(kv[1]), kv[0]))
+    n = len(ordered)
+    out: dict[str, float] = {}
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and abs(ordered[j + 1][1] - ordered[i][1]) <= 1e-12:
+            j += 1
+        avg_rank = 0.5 * (i + j)
+        score = (2.0 * avg_rank / max(1, n - 1)) - 1.0
+        for idx in range(i, j + 1):
+            out[ordered[idx][0]] = float(score)
+        i = j + 1
+    return out
 
 
 def _extract_funding_series(
@@ -386,6 +441,8 @@ def compute_xsec_target_weights(
     resid_rev_raw: dict[str, float] = {}
     f_shock_raw: dict[str, float] = {}
     p_disloc_raw: dict[str, float] = {}
+    us_session_raw: dict[str, float] = {}
+    vol_surge_raw: dict[str, float] = {}
     betas: dict[str, float] = {"BTC": 1.0}
     vols: dict[str, float] = {}
     impact_by_coin: dict[str, float] = {}
@@ -505,6 +562,38 @@ def compute_xsec_target_weights(
             long_p = float(np.mean(p_vals[-min(len(p_vals), 72) :]))
             p_disloc_raw[coin] = -(short_p - long_p)
 
+        # Optional US Institutional Session Momentum (14d 13:00-21:00 UTC BTC-residual returns / vol_72h)
+        if cfg.us_session_weight > 0.0 and coin != "BTC":
+            us_lb_h = max(48, int(cfg.us_session_lookback_hours))
+            us_min_ts = common_end_ts - us_lb_h * MS_PER_HOUR
+            us_start_h = max(0, min(23, int(cfg.us_session_start_utc)))
+            us_end_h = max(us_start_h + 1, min(24, int(cfg.us_session_end_utc)))
+            us_resids: list[float] = []
+            for t_c, r_c in coin_rets:
+                if t_c <= us_min_ts or t_c > common_end_ts:
+                    continue
+                h_utc = datetime.fromtimestamp(t_c / 1000.0, tz=timezone.utc).hour
+                if us_start_h <= h_utc < us_end_h:
+                    r_b = btc_ret_by_ts.get(t_c, 0.0)
+                    us_resids.append(r_c - beta_i * r_b)
+            min_us_bars = max(16, int((us_lb_h * (us_end_h - us_start_h) / 24.0) * 0.5))
+            if len(us_resids) >= min_us_bars:
+                us_session_raw[coin] = float(sum(us_resids)) / max(vol_h, 0.002)
+
+        # Optional High-Volume Return Premium (VolSurge: log(MA_short(vol_usd) / MA_long(vol_usd)))
+        if cfg.vol_surge_weight > 0.0 and coin != "BTC":
+            vol_series = _extract_closed_hourly_volumes(candles_by_coin.get(coin) or [], now_ms=now_ms)
+            vs_short_h = max(2, int(cfg.vol_surge_short_hours))
+            vs_long_h = max(vs_short_h * 2, int(cfg.vol_surge_long_hours))
+            vs_short_min = common_end_ts - vs_short_h * MS_PER_HOUR
+            vs_long_min = common_end_ts - vs_long_h * MS_PER_HOUR
+            v_short = [v for t_v, v in vol_series if vs_short_min < t_v <= common_end_ts]
+            v_long = [v for t_v, v in vol_series if vs_long_min < t_v <= common_end_ts]
+            if len(v_short) >= max(3, vs_short_h // 2) and len(v_long) >= max(24, vs_long_h // 2):
+                mean_long = float(np.mean(v_long))
+                if mean_long > 0.0:
+                    vol_surge_raw[coin] = math.log((float(np.mean(v_short)) + 1.0) / max(1.0, mean_long))
+
     # Exclude BTC from alpha-signal ranking when BTC acts as dedicated beta hedge (keep if < min_active_coins)
     alpha_coins = [c for c in eligible_coins if c != "BTC"]
     btc_eligible = "BTC" in eligible_coins
@@ -517,9 +606,12 @@ def compute_xsec_target_weights(
             "reason": "insufficient_liquid_universe",
         }
 
-    z_rev = _winsorized_zscores({c: resid_rev_raw[c] for c in alpha_coins}) if cfg.rev_weight > 0.0 else {}
+    _norm_fn = _cross_sectional_rank_scores if cfg.use_rank_normalization else _winsorized_zscores
+    z_rev = _norm_fn({c: resid_rev_raw[c] for c in alpha_coins}) if cfg.rev_weight > 0.0 else {}
     use_fshock = cfg.funding_shock_weight > 0.0 and len([c for c in alpha_coins if c in f_shock_raw]) >= cfg.min_active_coins
     use_pdisloc = cfg.premium_disloc_weight > 0.0 and len([c for c in alpha_coins if c in p_disloc_raw]) >= cfg.min_active_coins
+    use_us_session = cfg.us_session_weight > 0.0 and len([c for c in alpha_coins if c in us_session_raw]) >= cfg.min_active_coins
+    use_vol_surge = cfg.vol_surge_weight > 0.0 and len([c for c in alpha_coins if c in vol_surge_raw]) >= cfg.min_active_coins
     if cfg.rev_weight <= 0.0 and cfg.funding_shock_weight > 0.0 and not use_fshock:
         return {}, {
             "eligible_count": len(eligible_coins),
@@ -529,8 +621,25 @@ def compute_xsec_target_weights(
             "rejected": rejected,
             "reason": "insufficient_funding_history",
         }
-    z_fshock = _winsorized_zscores({c: f_shock_raw[c] for c in alpha_coins if c in f_shock_raw}) if use_fshock else {}
-    z_pdisloc = _winsorized_zscores({c: p_disloc_raw[c] for c in alpha_coins if c in p_disloc_raw}) if use_pdisloc else {}
+    if (
+        cfg.rev_weight <= 0.0
+        and cfg.funding_shock_weight <= 0.0
+        and (cfg.us_session_weight > 0.0 or cfg.vol_surge_weight > 0.0)
+        and not (use_us_session or use_vol_surge)
+    ):
+        return {}, {
+            "eligible_count": len(eligible_coins),
+            "alpha_count": len(alpha_coins),
+            "us_session_count": len([c for c in alpha_coins if c in us_session_raw]),
+            "vol_surge_count": len([c for c in alpha_coins if c in vol_surge_raw]),
+            "min_active_coins": cfg.min_active_coins,
+            "rejected": rejected,
+            "reason": "insufficient_session_vol_history",
+        }
+    z_fshock = _norm_fn({c: f_shock_raw[c] for c in alpha_coins if c in f_shock_raw}) if use_fshock else {}
+    z_pdisloc = _norm_fn({c: p_disloc_raw[c] for c in alpha_coins if c in p_disloc_raw}) if use_pdisloc else {}
+    z_us_session = _norm_fn({c: us_session_raw[c] for c in alpha_coins if c in us_session_raw}) if use_us_session else {}
+    z_vol_surge = _norm_fn({c: vol_surge_raw[c] for c in alpha_coins if c in vol_surge_raw}) if use_vol_surge else {}
 
     raw_w: dict[str, float] = {}
     for c in alpha_coins:
@@ -545,6 +654,12 @@ def compute_xsec_target_weights(
         if use_pdisloc and c in z_pdisloc:
             comp += cfg.premium_disloc_weight * z_pdisloc[c]
             w_sum += cfg.premium_disloc_weight
+        if use_us_session and c in z_us_session:
+            comp += cfg.us_session_weight * z_us_session[c]
+            w_sum += cfg.us_session_weight
+        if use_vol_surge and c in z_vol_surge:
+            comp += cfg.vol_surge_weight * z_vol_surge[c]
+            w_sum += cfg.vol_surge_weight
         if w_sum <= 1e-9:
             continue
         score = comp / w_sum
@@ -575,8 +690,8 @@ def compute_xsec_target_weights(
             "reason": "degenerate_signal",
         }
 
-    # EMA smoothing against prior drifted weights to control rebalance turnover
-    alpha = max(0.05, min(1.0, float(cfg.weight_ema_alpha)))
+    # EMA smoothing against prior drifted weights to control rebalance turnover (floor 0.01 allows slow hourly 0.03-0.04 smoothing)
+    alpha = max(0.01, min(1.0, float(cfg.weight_ema_alpha)))
     prev_w = dict(prev_weights or {})
     if prev_w and alpha < 1.0:
         blended: dict[str, float] = {}
@@ -606,6 +721,8 @@ def compute_xsec_target_weights(
         "active_weights_count": len(target_weights),
         "used_funding_shock": use_fshock,
         "used_premium_disloc": use_pdisloc,
+        "used_us_session_mom": use_us_session,
+        "used_vol_surge": use_vol_surge,
         "gross_leverage": round(gross_lev, 4),
         "net_dollar_exposure": round(net_dollar, 6),
         "net_btc_beta": round(net_beta, 6),
@@ -844,14 +961,29 @@ def run_xsec_alpha_paper_tick(
 
     if live_ctxs is None or candles_by_coin is None:
         open_pos_coins = list((state.get("positions") or {}).keys())
+        req_lookback_h = (
+            max(192, int(cfg.us_session_lookback_hours) + 48)
+            if cfg.us_session_weight > 0.0
+            else 192
+        )
         if client is None:
             with httpx.Client(timeout=10.0) as own_client:
                 f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
-                    own_client, now_ms=ts_ms, cfg=cfg, info_url=info_url, extra_coins=open_pos_coins
+                    own_client,
+                    now_ms=ts_ms,
+                    cfg=cfg,
+                    info_url=info_url,
+                    lookback_hours=req_lookback_h,
+                    extra_coins=open_pos_coins,
                 )
         else:
             f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
-                client, now_ms=ts_ms, cfg=cfg, info_url=info_url, extra_coins=open_pos_coins
+                client,
+                now_ms=ts_ms,
+                cfg=cfg,
+                info_url=info_url,
+                lookback_hours=req_lookback_h,
+                extra_coins=open_pos_coins,
             )
         ctxs = live_ctxs if live_ctxs is not None else f_ctxs
         candles = candles_by_coin if candles_by_coin is not None else f_candles

@@ -13,6 +13,7 @@ for ``$10k`` and ``$50k`` clip sizes plus bridge/rebalancing drag.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 import math
 import threading
@@ -331,9 +332,9 @@ def fetch_extended_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
 def fetch_aster_quotes(
     client: httpx.Client,
     *,
-    fetch_oi_limit: int = 15,
+    fetch_oi_limit: int = 35,
     oi_min_abs_apr_pct: float = 18.0,
-    oi_budget_sec: float = 2.5,
+    oi_budget_sec: float = 5.0,
     oi_priority_coins: Iterable[str] | None = None,
 ) -> dict[str, DexMarketQuote]:
     """Fetch zero-key live USDT-M perpetual quotes & 1h-normalized funding from Aster DEX (0.0 bps maker)."""
@@ -446,48 +447,80 @@ def fetch_aster_quotes(
         with _ASTER_OI_LOCK:
             cached_oi = dict(_ASTER_OI_CACHE.get(cache_key) or {})
         updated_oi: dict[str, tuple[float, float]] = {}
+        resolved_oi: dict[str, tuple[DexMarketQuote, float]] = {}
+        to_fetch: list[DexMarketQuote] = []
         for q in cands[: int(fetch_oi_limit)]:
             c_entry = cached_oi.get(q.raw_symbol)
             if c_entry is not None and (now_mono - c_entry[0]) < _ASTER_OI_TTL_S:
-                oi_val = c_entry[1]
+                if c_entry[1] > 0.0:
+                    resolved_oi[q.coin] = (q, c_entry[1])
             else:
-                rem_sec = oi_deadline - time.monotonic()
-                if rem_sec <= 0.05:
-                    break
-                req_timeout = min(1.5, rem_sec)
-                oi_val = 0.0
+                to_fetch.append(q)
+
+        def _fetch_one_oi(q_item: DexMarketQuote) -> tuple[DexMarketQuote, float]:
+            rem_sec = oi_deadline - time.monotonic()
+            if rem_sec <= 0.05:
+                return q_item, 0.0
+            req_timeout = min(1.8, rem_sec)
+            try:
                 try:
+                    oi_r = client.get(
+                        f"{ASTER_FAPI}/fapi/v1/openInterest",
+                        params={"symbol": q_item.raw_symbol},
+                        timeout=req_timeout,
+                    )
+                except TypeError:
+                    oi_r = client.get(f"{ASTER_FAPI}/fapi/v1/openInterest", params={"symbol": q_item.raw_symbol})
+                if oi_r.status_code == 200 and isinstance(oi_r.json(), dict):
+                    oi_qty = max(0.0, _f(oi_r.json().get("openInterest"), 0.0))
+                    if oi_qty > 0.0 and q_item.mark_px > 0.0:
+                        return q_item, round(oi_qty * q_item.mark_px, 2)
+            except Exception:
+                return q_item, 0.0
+            return q_item, 0.0
+
+        if to_fetch:
+            workers = min(6, len(to_fetch))
+            if workers <= 1:
+                q_item, oi_val = _fetch_one_oi(to_fetch[0])
+                if oi_val > 0.0:
+                    resolved_oi[q_item.coin] = (q_item, oi_val)
+                    updated_oi[q_item.raw_symbol] = (now_mono, oi_val)
+            else:
+                pool = ThreadPoolExecutor(max_workers=workers)
+                try:
+                    fut_map = {pool.submit(_fetch_one_oi, q_item): q_item for q_item in to_fetch}
+                    rem_total = max(0.1, oi_deadline - time.monotonic())
                     try:
-                        oi_r = client.get(
-                            f"{ASTER_FAPI}/fapi/v1/openInterest",
-                            params={"symbol": q.raw_symbol},
-                            timeout=req_timeout,
-                        )
-                    except TypeError:
-                        oi_r = client.get(f"{ASTER_FAPI}/fapi/v1/openInterest", params={"symbol": q.raw_symbol})
-                    if oi_r.status_code == 200 and isinstance(oi_r.json(), dict):
-                        oi_qty = max(0.0, _f(oi_r.json().get("openInterest"), 0.0))
-                        if oi_qty > 0.0 and q.mark_px > 0.0:
-                            oi_val = round(oi_qty * q.mark_px, 2)
-                            updated_oi[q.raw_symbol] = (now_mono, oi_val)
-                except Exception:
-                    oi_val = 0.0
-            if oi_val > 0.0:
-                out[q.coin] = DexMarketQuote(
-                    dex=q.dex,
-                    coin=q.coin,
-                    raw_symbol=q.raw_symbol,
-                    mark_px=q.mark_px,
-                    funding_rate_h=q.funding_rate_h,
-                    funding_apr_pct=q.funding_apr_pct,
-                    day_vol_usd=q.day_vol_usd,
-                    oi_usd=oi_val,
-                    spread_bps=q.spread_bps,
-                    oracle_px=q.oracle_px,
-                    funding_interval_h=q.funding_interval_h,
-                    next_funding_ms=q.next_funding_ms,
-                    vol_missing=q.vol_missing,
-                )
+                        for fut in as_completed(fut_map, timeout=rem_total):
+                            try:
+                                q_item, oi_val = fut.result()
+                                if oi_val > 0.0:
+                                    resolved_oi[q_item.coin] = (q_item, oi_val)
+                                    updated_oi[q_item.raw_symbol] = (now_mono, oi_val)
+                            except Exception:
+                                continue
+                    except TimeoutError:
+                        pass
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+
+        for coin_k, (q, oi_val) in resolved_oi.items():
+            out[coin_k] = DexMarketQuote(
+                dex=q.dex,
+                coin=q.coin,
+                raw_symbol=q.raw_symbol,
+                mark_px=q.mark_px,
+                funding_rate_h=q.funding_rate_h,
+                funding_apr_pct=q.funding_apr_pct,
+                day_vol_usd=q.day_vol_usd,
+                oi_usd=oi_val,
+                spread_bps=q.spread_bps,
+                oracle_px=q.oracle_px,
+                funding_interval_h=q.funding_interval_h,
+                next_funding_ms=q.next_funding_ms,
+                vol_missing=q.vol_missing,
+            )
         if updated_oi:
             with _ASTER_OI_LOCK:
                 if len(_ASTER_OI_CACHE) > 64 and cache_key not in _ASTER_OI_CACHE:

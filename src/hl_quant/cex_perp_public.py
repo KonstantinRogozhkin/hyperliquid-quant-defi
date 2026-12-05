@@ -13,6 +13,7 @@ panel can join them:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import threading
 import time
 from typing import Any, Callable, Iterable
@@ -37,12 +38,16 @@ BYBIT_API = "https://api.bybit.com"
 OKX_API = "https://www.okx.com"
 GATE_API = "https://api.gateio.ws/api/v4/futures/usdt"
 BITGET_API = "https://api.bitget.com/api/v2/mix/market"
+MEXC_API = "https://contract.mexc.com/api/v1/contract"
+KRAKEN_FUTURES_API = "https://futures.kraken.com/derivatives/api"
 HOUR_MS = 3_600_000
 VENUES = ("binance", "bybit", "okx")
-ALL_CEX_VENUES = ("binance", "bybit", "okx", "gate", "bitget")
+ALL_CEX_VENUES = ("binance", "bybit", "okx", "gate", "bitget", "mexc", "kraken_futures")
 
 _GATE_QUANTO_LOCK = threading.Lock()
 _GATE_QUANTO_CACHE: dict[Any, dict[str, float]] = {}
+_MEXC_CSZ_LOCK = threading.Lock()
+_MEXC_CSZ_CACHE: dict[Any, dict[str, float]] = {}
 
 BINANCE_FUNDING_LIMIT = 1000
 BINANCE_KLINE_LIMIT = 1500
@@ -1288,6 +1293,245 @@ def fetch_bitget_l2_book(
     return bids, asks
 
 
+def fetch_mexc_live_quotes(
+    client: httpx.Client,
+    *,
+    coins: Iterable[str] | None = None,
+    held_coins: Iterable[str] | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live USDT linear perpetual quotes & 1h-normalized funding from MEXC Futures (0.0 bps maker / 2.0 bps taker)."""
+    det_map: dict[str, dict[str, Any]] = {}
+    try:
+        r_dt = client.get(f"{MEXC_API}/detail")
+        if r_dt.status_code == 200 and isinstance(r_dt.json(), dict):
+            for drow in r_dt.json().get("data") or []:
+                if isinstance(drow, dict) and drow.get("symbol"):
+                    det_map[str(drow["symbol"]).strip()] = drow
+    except Exception:
+        pass
+
+    r_tk = client.get(f"{MEXC_API}/ticker")
+    r_tk.raise_for_status()
+    t_body = r_tk.json() or {}
+    t_rows = t_body.get("data") if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []
+
+    fr_map: dict[str, dict[str, Any]] = {}
+    try:
+        r_fr = client.get(f"{MEXC_API}/funding_rate")
+        if r_fr.status_code == 200 and isinstance(r_fr.json(), dict):
+            for frow in r_fr.json().get("data") or []:
+                if isinstance(frow, dict) and frow.get("symbol"):
+                    fr_map[str(frow["symbol"]).strip()] = frow
+    except Exception:
+        pass
+
+    want = {str(c) for c in coins} if coins is not None else None
+    held = {str(c) for c in (held_coins or ())}
+    transport = getattr(client, "_transport", None)
+    cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+    csz_updates: dict[str, float] = {}
+
+    out: dict[str, cds.DexMarketQuote] = {}
+    for item in t_rows:
+        if not isinstance(item, dict):
+            continue
+        raw_sym = str(item.get("symbol") or "").strip()
+        if not raw_sym.endswith("_USDT"):
+            continue
+        det = det_map.get(raw_sym) or {}
+        if det.get("state") not in (None, 0):
+            continue
+        base_raw = raw_sym[:-5]
+        coin, px_scale = _resolve_kilo_coin_and_scale(base_raw, want=want, held=held)
+        if not coin:
+            continue
+        if want is not None and coin not in want and coin not in held:
+            continue
+        raw_mark = _pos_float(item.get("fairPrice")) or _pos_float(item.get("lastPrice"))
+        if raw_mark <= 0.0:
+            continue
+        mark = raw_mark * px_scale
+        csz = _pos_float(det.get("contractSize")) or 1.0
+        csz_updates[raw_sym] = csz
+        f_row = fr_map.get(raw_sym) or {}
+        interval_h = max(1.0, _pos_float(f_row.get("collectCycle")) or 8.0)
+        try:
+            raw_fr_src = f_row.get("fundingRate") if f_row.get("fundingRate") is not None else item.get("fundingRate")
+            rate_raw = float(raw_fr_src or 0.0)
+        except (TypeError, ValueError):
+            rate_raw = 0.0
+        if not math.isfinite(rate_raw):
+            rate_raw = 0.0
+        rate_h = rate_raw / interval_h
+        next_ms = int(_pos_float(f_row.get("nextSettleTime"))) or None
+        bid = _pos_float(item.get("bid1")) * px_scale
+        ask = _pos_float(item.get("ask1")) * px_scale
+        sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+        hold_vol = _pos_float(item.get("holdVol"))
+        oi_usd = round(hold_vol * csz * raw_mark, 2) if hold_vol > 0.0 else 0.0
+        vol_usd = _pos_float(item.get("amount24"))
+        out[coin] = cds.DexMarketQuote(
+            dex="mexc",
+            coin=coin,
+            raw_symbol=raw_sym,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+            day_vol_usd=vol_usd,
+            oi_usd=oi_usd,
+            spread_bps=sp_bps,
+            funding_interval_h=interval_h,
+            next_funding_ms=next_ms,
+        )
+
+    if csz_updates:
+        with _MEXC_CSZ_LOCK:
+            if len(_MEXC_CSZ_CACHE) > 64 and cache_key not in _MEXC_CSZ_CACHE:
+                _MEXC_CSZ_CACHE.clear()
+            bucket = _MEXC_CSZ_CACHE.setdefault(cache_key, {})
+            bucket.update(csz_updates)
+    return out
+
+
+def fetch_mexc_l2_book(
+    client: httpx.Client,
+    raw_symbol: str,
+    *,
+    hl_coin: str | None = None,
+    limit: int = 20,
+    contract_size: float | None = None,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Fetch MEXC Futures L2 depth, scaling contract counts via ``contractSize``."""
+    resp = client.get(f"{MEXC_API}/depth/{raw_symbol}", params={"limit": int(limit)})
+    resp.raise_for_status()
+    body = resp.json() or {}
+    data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
+    eff_csz = _pos_float(contract_size) if contract_size is not None else 0.0
+    transport = getattr(client, "_transport", None)
+    cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+    if eff_csz <= 0.0:
+        with _MEXC_CSZ_LOCK:
+            eff_csz = float((_MEXC_CSZ_CACHE.get(cache_key) or {}).get(raw_symbol, 0.0))
+    if eff_csz <= 0.0:
+        try:
+            d_r = client.get(f"{MEXC_API}/detail", params={"symbol": raw_symbol})
+            if d_r.status_code == 200 and isinstance(d_r.json(), dict):
+                d_data = d_r.json().get("data")
+                if isinstance(d_data, dict):
+                    eff_csz = _pos_float(d_data.get("contractSize"))
+                elif isinstance(d_data, list):
+                    for d_item in d_data:
+                        if isinstance(d_item, dict) and str(d_item.get("symbol") or "") == raw_symbol:
+                            eff_csz = _pos_float(d_item.get("contractSize"))
+                            break
+                if eff_csz > 0.0:
+                    with _MEXC_CSZ_LOCK:
+                        _MEXC_CSZ_CACHE.setdefault(cache_key, {})[raw_symbol] = eff_csz
+        except Exception:
+            eff_csz = 0.0
+    if eff_csz <= 0.0:
+        eff_csz = 1.0
+    base_raw = raw_symbol[:-5] if raw_symbol.endswith("_USDT") else raw_symbol
+    is_1000_sym = base_raw.upper().startswith("1000")
+    px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
+    bids = sorted(_parse_book_levels(data.get("bids"), px_scale=px_scale, sz_scale=eff_csz), key=lambda t: -t[0])
+    asks = sorted(_parse_book_levels(data.get("asks"), px_scale=px_scale, sz_scale=eff_csz), key=lambda t: t[0])
+    return bids, asks
+
+
+def fetch_kraken_futures_live_quotes(
+    client: httpx.Client,
+    *,
+    coins: Iterable[str] | None = None,
+    held_coins: Iterable[str] | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live linear USD perpetual quotes & 1h funding from Kraken Futures (``PF_*USD``)."""
+    resp = client.get(f"{KRAKEN_FUTURES_API}/v3/tickers")
+    resp.raise_for_status()
+    body = resp.json() or {}
+    tickers = body.get("tickers") if isinstance(body, dict) and isinstance(body.get("tickers"), list) else []
+
+    want = {str(c) for c in coins} if coins is not None else None
+    held = {str(c) for c in (held_coins or ())}
+    out: dict[str, cds.DexMarketQuote] = {}
+    for item in tickers:
+        if not isinstance(item, dict):
+            continue
+        raw_sym = str(item.get("symbol") or "").strip()
+        if not raw_sym.startswith("PF_") or not raw_sym.endswith("USD"):
+            continue
+        if item.get("suspended") is True:
+            continue
+        base_raw = raw_sym[3:-3]
+        if base_raw.upper() == "XBT":
+            base_raw = "BTC"
+        coin, px_scale = _resolve_kilo_coin_and_scale(base_raw, want=want, held=held)
+        if not coin:
+            continue
+        if want is not None and coin not in want and coin not in held:
+            continue
+        raw_mark = _pos_float(item.get("markPrice")) or _pos_float(item.get("last"))
+        if raw_mark <= 0.0:
+            continue
+        mark = raw_mark * px_scale
+        rel_fr = item.get("relativeFundingRate")
+        rate_h = 0.0
+        if rel_fr is not None:
+            try:
+                rv = float(rel_fr)
+                if math.isfinite(rv):
+                    rate_h = rv
+            except (TypeError, ValueError):
+                rate_h = 0.0
+        else:
+            # Kraken Futures v3 ticker.fundingRate on PF_* linear perps is absolute USD per 1h -> divide by markPrice.
+            try:
+                abs_fr = float(item.get("fundingRate") or 0.0)
+                if math.isfinite(abs_fr) and raw_mark > 0.0:
+                    rate_h = abs_fr / raw_mark
+            except (TypeError, ValueError):
+                rate_h = 0.0
+        bid = _pos_float(item.get("bid")) * px_scale
+        ask = _pos_float(item.get("ask")) * px_scale
+        sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+        oi_base = _pos_float(item.get("openInterest"))
+        oi_usd = round(oi_base * raw_mark, 2) if oi_base > 0.0 else 0.0
+        vol_usd = _pos_float(item.get("volumeQuote")) or (_pos_float(item.get("vol24h")) * raw_mark)
+        out[coin] = cds.DexMarketQuote(
+            dex="kraken_futures",
+            coin=coin,
+            raw_symbol=raw_sym,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+            day_vol_usd=vol_usd,
+            oi_usd=oi_usd,
+            spread_bps=sp_bps,
+            funding_interval_h=1.0,
+            next_funding_ms=None,
+        )
+    return out
+
+
+def fetch_kraken_futures_l2_book(
+    client: httpx.Client,
+    raw_symbol: str,
+    *,
+    hl_coin: str | None = None,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Fetch Kraken Futures L2 orderbook for linear ``PF_*USD`` perpetuals."""
+    resp = client.get(f"{KRAKEN_FUTURES_API}/v3/orderbook", params={"symbol": raw_symbol})
+    resp.raise_for_status()
+    body = resp.json() or {}
+    ob = body.get("orderBook") if isinstance(body, dict) and isinstance(body.get("orderBook"), dict) else {}
+    base_raw = raw_symbol[3:-3] if (raw_symbol.startswith("PF_") and raw_symbol.endswith("USD")) else raw_symbol
+    is_1000_sym = base_raw.upper().startswith("1000")
+    px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
+    bids = sorted(_parse_book_levels(ob.get("bids"), px_scale=px_scale), key=lambda t: -t[0])
+    asks = sorted(_parse_book_levels(ob.get("asks"), px_scale=px_scale), key=lambda t: t[0])
+    return bids, asks
+
+
 def fetch_cex_l2_book(
     client: httpx.Client,
     venue: str,
@@ -1307,4 +1551,8 @@ def fetch_cex_l2_book(
         return fetch_gate_l2_book(client, raw_symbol, hl_coin=hl_coin)
     if v == "bitget":
         return fetch_bitget_l2_book(client, raw_symbol, hl_coin=hl_coin)
+    if v == "mexc":
+        return fetch_mexc_l2_book(client, raw_symbol, hl_coin=hl_coin)
+    if v == "kraken_futures":
+        return fetch_kraken_futures_l2_book(client, raw_symbol, hl_coin=hl_coin)
     raise ValueError(f"unsupported CEX venue: {venue}")

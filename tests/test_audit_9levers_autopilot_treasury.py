@@ -474,7 +474,7 @@ def test_scheduler_wires_all_9_lever_production_flags(tmp_path: Path) -> None:
     sa_cmd = jobs["stat_arb_paper"].build_command(Path("/app"), tmp_path, False)
     ma_cmd = jobs["micro_alpha_paper"].build_command(Path("/app"), tmp_path, False)
 
-    assert "--target-hlp-reserve-weight" in ap_cmd and "0.18" in ap_cmd
+    assert "--target-hlp-reserve-weight" in ap_cmd and "0.14" in ap_cmd
     assert "--max-hlp-reserve-weight" in ap_cmd and "0.25" in ap_cmd
     assert "--max-yield-stack-weight" in ap_cmd and "0.20" in ap_cmd
     assert "--reserve-to-alpha-cooldown-hours" in ap_cmd and "4.0" in ap_cmd

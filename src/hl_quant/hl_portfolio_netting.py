@@ -537,6 +537,7 @@ def extract_sleeve_exposures_per_usd(
     for xs_sid, xs_folder in (
         ("xsec_alpha_paper", "hl_xsec_alpha_paper"),
         ("xs_funding_shock_paper", "hl_xs_funding_shock_paper"),
+        ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
     ):
         xs_st = _read_json(data_root / xs_folder / "state.json")
         if isinstance(xs_st, dict) and _f(xs_st.get("equity_usd")) > 0.0:

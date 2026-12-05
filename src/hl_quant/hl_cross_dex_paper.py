@@ -116,6 +116,8 @@ class CrossDexPaperConfig:
     # Reject entries where the L2 book mid basis and the mark basis disagree by more than this:
     # the ledger marks on mark_px, so a book-only edge (stale/async snapshot) never realizes.
     max_book_mark_divergence_bps: float = 6.0
+    enable_adaptive_book_mark_div: bool = False  # Scale book_mark_div cap by 25% of expected 24h carry up to cap
+    max_adaptive_book_mark_div_bps: float = 22.0
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
     require_7d_hl_funding_stability: bool = False  # Reject 1-day HL altcoin spikes like XMR
     min_7d_hl_same_sign_share_pct: float = 55.0
@@ -694,7 +696,7 @@ def run_cross_dex_paper_tick(
         aster_q = aster_quotes
     elif cfg.enable_aster and lighter_quotes is None:
         try:
-            hl_prio = [
+            hl_apr_prio = [
                 c
                 for c, hq in sorted(
                     hl_q.items(),
@@ -702,7 +704,23 @@ def run_cross_dex_paper_tick(
                 )[:15]
                 if abs(float(getattr(hq, "funding_apr_pct", 0.0) or 0.0)) >= 18.0
             ]
-            aster_q = cds.fetch_aster_quotes(client, oi_priority_coins=hl_prio)
+            hl_vol_prio = [
+                c
+                for c, _ in sorted(
+                    hl_q.items(),
+                    key=lambda kv: -float(getattr(kv[1], "day_vol_usd", 0.0) or 0.0),
+                )[:20]
+            ]
+            hl_prio = list(dict.fromkeys([*hl_apr_prio, *hl_vol_prio]))
+            try:
+                aster_q = cds.fetch_aster_quotes(
+                    client,
+                    fetch_oi_limit=35,
+                    oi_budget_sec=6.0,
+                    oi_priority_coins=hl_prio,
+                )
+            except TypeError:
+                aster_q = cds.fetch_aster_quotes(client, oi_priority_coins=hl_prio)
         except Exception:
             aster_q = {}
     else:
@@ -1527,8 +1545,9 @@ def run_cross_dex_paper_tick(
                         del s_hist[:-hist_win]
             else:
                 ewma_val = float(ewma_apr_by_key.get(key, live_r_apr))
-            eff_gate_apr = ewma_val if cfg.use_ewma_entry_gate else live_r_apr
-            if live_r_apr >= cfg.entry_apr_pct and eff_gate_apr >= cfg.entry_apr_pct:
+            # Advance persistence streaks on live spread >= entry_apr_pct so EWMA warm-up and
+            # persistence progress in parallel (matching CEXxDEX), while EWMA remains gated at entry.
+            if live_r_apr >= cfg.entry_apr_pct:
                 qualifying_keys.append(key)
     state["ewma_apr_by_key"] = ewma_apr_by_key
     state["spread_history_by_key"] = spread_hist_by_key
@@ -1624,6 +1643,17 @@ def run_cross_dex_paper_tick(
                 oth_oi = float(getattr(oth, "oi_usd", 0.0) or 0.0)
                 if oth_oi > 0.0 and oth_oi < cfg.min_other_oi_usd:
                     gated_stats["skipped_oi"] += 1
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=spread_apr,
+                        reason="other",
+                        detail=f"min_other_oi_usd:{oth_oi:.0f}<{cfg.min_other_oi_usd:.0f}",
+                        direction=direction,
+                        short_hl=short_hl,
+                    )
                     continue
             streak_key = f"{coin}@{other_dex}:{direction}"
             ewma_apr = float(ewma_apr_by_key.get(streak_key, spread_apr))
@@ -2111,10 +2141,22 @@ def run_cross_dex_paper_tick(
                 continue
 
             book_mid_basis = cds.compute_book_mid_basis_bps(hb, ha, ob, oa, short_hl=short_hl)
+            bm_div_bps = (
+                abs(book_mid_basis - mark_basis_dir)
+                if (book_mid_basis is not None and math.isfinite(book_mid_basis))
+                else float("inf")
+            )
+            eff_max_bm_div = float(cfg.max_book_mark_divergence_bps)
+            if cfg.enable_adaptive_book_mark_div:
+                exp_24h_carry_bps = max(0.0, float(spread_apr)) / 365.0 * 100.0
+                eff_max_bm_div = min(
+                    max(eff_max_bm_div, float(cfg.max_adaptive_book_mark_div_bps)),
+                    max(eff_max_bm_div, 0.25 * exp_24h_carry_bps),
+                )
             if (
                 book_mid_basis is None
                 or (not math.isfinite(book_mid_basis))
-                or abs(book_mid_basis - mark_basis_dir) > cfg.max_book_mark_divergence_bps
+                or bm_div_bps > eff_max_bm_div
             ):
                 gated_stats["skipped_basis_source"] += 1
                 _bm_fg = ["book_mark_div"]
@@ -2129,12 +2171,17 @@ def run_cross_dex_paper_tick(
                     venue=other_dex,
                     apr_pct=spread_apr,
                     reason="book_mark_div",
-                    detail="book_mark_div",
+                    detail=f"div={bm_div_bps:.1f}bps>{eff_max_bm_div:.1f}bps" if math.isfinite(bm_div_bps) else "book_mark_div",
                     direction=direction,
                     short_hl=short_hl,
                     failed_gates=_bm_fg,
                 )
                 continue
+            extra_bm_div_cost_bps = (
+                max(0.0, bm_div_bps - float(cfg.max_book_mark_divergence_bps))
+                if cfg.enable_adaptive_book_mark_div
+                else 0.0
+            )
             credited_basis = cds.credited_entry_basis_bps(exec_basis, mark_basis_dir)
             if not math.isfinite(credited_basis):
                 gated_stats["skipped_basis"] += 1
@@ -2341,10 +2388,10 @@ def run_cross_dex_paper_tick(
             if cfg.credit_entry_basis_in_breakeven:
                 eff_exec_basis = (0.5 * credited_basis) if credited_basis > 0 else credited_basis
                 basis_credit_bps = min(max(float(eff_exec_basis), -50.0), one_way_fee)
-                est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 1.0 * exec_slip_bps - basis_credit_bps)
+                est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 1.0 * exec_slip_bps + extra_bm_div_cost_bps - basis_credit_bps)
             else:
                 adverse_basis_bps = min(0.0, float(credited_basis))
-                est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 2.0 * exec_slip_bps - max(-50.0, adverse_basis_bps))
+                est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 2.0 * exec_slip_bps + extra_bm_div_cost_bps - max(-50.0, adverse_basis_bps))
             disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
             eff_spread_apr = max(0.0, spread_apr * (1.0 - disc))
             hourly_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
@@ -2354,7 +2401,7 @@ def run_cross_dex_paper_tick(
                 if cfg.max_breakeven_hours is not None
                 else (
                     float(cfg.max_breakeven_hours_taker)
-                    if maker_first_leg == other_dex
+                    if maker_first_leg in (other_dex, "hyperliquid")
                     else cfg.eff_max_breakeven_hours
                 )
             )
@@ -2423,8 +2470,11 @@ def run_cross_dex_paper_tick(
                 continue
 
             if cfg.require_7d_hl_funding_stability:
+                other_apr_cur = float(getattr(oth, "funding_apr_pct", 0.0) or 0.0)
+                other_driven_long_hl = (not short_hl) and other_apr_cur > 0.0
+                hl_long_tol = max(20.0, 0.35 * other_apr_cur) if other_driven_long_hl else 5.0
                 adverse_hl_leg = (short_hl and h.funding_apr_pct < -5.0) or (
-                    (not short_hl) and h.funding_apr_pct > 5.0
+                    (not short_hl) and h.funding_apr_pct > hl_long_tol
                 )
                 if adverse_hl_leg:
                     gated_stats["skipped_7d_stability"] += 1
@@ -2439,8 +2489,9 @@ def run_cross_dex_paper_tick(
                     if stab is not None:
                         med_7d, pos_7d = stab
                         same_sign_pct = pos_7d if short_hl else (100.0 - pos_7d)
-                        adverse_med_7d = (short_hl and med_7d < -5.0) or ((not short_hl) and med_7d > 5.0)
-                        if same_sign_pct < cfg.min_7d_hl_same_sign_share_pct or adverse_med_7d:
+                        adverse_med_7d = (short_hl and med_7d < -5.0) or ((not short_hl) and med_7d > hl_long_tol)
+                        sign_check_fails = (not other_driven_long_hl) and (same_sign_pct < cfg.min_7d_hl_same_sign_share_pct)
+                        if sign_check_fails or adverse_med_7d:
                             gated_stats["skipped_7d_stability"] += 1
                             record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="persistence", detail="7d_stability_hist", direction=direction, short_hl=short_hl)
                             continue
