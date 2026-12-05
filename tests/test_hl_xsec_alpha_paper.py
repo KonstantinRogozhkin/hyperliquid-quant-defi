@@ -411,3 +411,80 @@ def test_xsec_margin_headroom_and_neutrality_audit(tmp_path: Path) -> None:
     assert audit["max_net_directional_pct_nav"] == pytest.approx(8.0, abs=0.01)
     assert audit["max_net_directional_usd_24h"] == pytest.approx(4_000.0, abs=1.0)
     assert audit["realized_beta_btc"] == pytest.approx(0.04, abs=1e-4)
+
+
+def test_missing_impact_spread_is_rejected_not_zero() -> None:
+    import httpx
+
+    now_ms = 1_796_500_000_000
+    ctxs, candles, funding = _make_synthetic_market(now_ms=now_ms, n_hours=190)
+    # Remove impact_spread_bps on SOL -> must be rejected rather than treated as 0.0 bps
+    ctxs["SOL"]["impact_spread_bps"] = None
+    cfg = xsec.XSecAlphaConfig(min_active_coins=8)
+    weights, meta = xsec.compute_xsec_target_weights(
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        now_ms=now_ms,
+        cfg=cfg,
+    )
+    assert "SOL" not in weights
+    assert meta["rejected"].get("SOL") == "missing_impact_spread"
+
+    # Verify live parser preserves None sentinel when impactPxs is null/absent
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        if body.get("type") == "metaAndAssetCtxs":
+            return httpx.Response(
+                200,
+                json=[
+                    {"universe": [{"name": "BTC"}, {"name": "NOIMP"}]},
+                    [
+                        {"markPx": "100000", "oraclePx": "100000", "openInterest": "1000", "dayNtlVlm": "50000000", "funding": "0.0001", "impactPxs": ["99990", "100010"]},
+                        {"markPx": "10", "oraclePx": "10", "openInterest": "2000000", "dayNtlVlm": "20000000", "funding": "0.0", "impactPxs": None},
+                    ],
+                ],
+            )
+        return httpx.Response(200, json=[])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        parsed_ctxs, _, _ = xsec.fetch_xsec_live_inputs(client, now_ms=now_ms, cfg=cfg)
+    assert parsed_ctxs["BTC"]["impact_spread_bps"] == pytest.approx(2.0, abs=0.01)
+    assert parsed_ctxs["NOIMP"]["impact_spread_bps"] is None
+
+
+def test_xsec_readiness_includes_price_pnl(tmp_path: Path) -> None:
+    from hl_quant import hl_analytics_risk as ar
+
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    (s_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 51_000.0,
+                "starting_capital_usd": 50_000.0,
+                "cum_price_pnl_usd": 1_200.0,
+                "cum_funding_usd": 0.0,
+                "cum_costs_usd": 200.0,
+                "net_delta_pct": 0.5,
+                "ex_ante_beta_btc": 0.01,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rd, _cap = ar.compute_strategy_readiness_and_capacity(
+        tmp_path,
+        {
+            "id": "xsec_alpha_paper",
+            "days_tracked": 20,
+            "sharpe_net": 2.2,
+            "max_dd_net_pct": 3.0,
+            "share_price_net": 1.02,
+            "net_returns": {"all_time": 2.0},
+        },
+        btc_exposure={"beta": 0.02, "r2_pct": 1.0},
+    )
+    assert rd["axes_explain"]["payback"]["formula"] == "xsec_alpha_gross_gain_over_costs"
+    assert rd["axes_explain"]["payback"]["gross_over_cost_ratio"] == pytest.approx(6.0, abs=0.01)
+    assert rd["axes_explain"]["payback"]["score"] == pytest.approx(100.0, abs=0.01)
+    assert rd["axes_explain"]["execution"]["score"] == pytest.approx(100.0, abs=0.01)

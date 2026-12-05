@@ -2751,6 +2751,24 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = 75.0
                 payback_is_fallback = True
                 payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
+        elif sid == "xsec_alpha_paper":
+            payback_formula = "xsec_alpha_gross_gain_over_costs"
+            gross_gain = (
+                _f(st.get("cum_price_pnl_usd"))
+                + _f(st.get("cum_funding_usd"))
+                + _f(st.get("cum_idle_yield_usd"), _f(st.get("cum_tier0_lending_yield_usd")))
+            )
+            costs = abs(_f(st.get("cum_costs_usd")) + _f(st.get("cum_rebalance_cost_usd")))
+            if cost_yield_ratio is None and costs > 0.0:
+                cost_yield_ratio = costs / gross_gain if gross_gain > 0.0 else 2.0
+            if costs > 0.0:
+                gross_over_cost_ratio = round(max(0.0, gross_gain) / costs, 2)
+                payback_raw_value = gross_over_cost_ratio
+                payback_score = _clamp_0_100((max(0.0, gross_gain) / max(1.0, costs)) * 50.0)
+            elif _f(row.get("share_price_net"), 1.0) >= 1.0:
+                payback_score = 75.0
+                payback_is_fallback = True
+                payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
         elif sid in ("cex_dex_paper", "hip3_paper"):
             payback_formula = "funding_plus_basis_mtm_over_costs"
             realized_basis_mtm = _f(

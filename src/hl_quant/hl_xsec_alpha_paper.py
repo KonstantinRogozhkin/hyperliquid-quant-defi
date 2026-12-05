@@ -363,7 +363,7 @@ def compute_xsec_target_weights(
         mark_px = _f(ctx.get("mark_px"), 0.0)
         oi_usd = _f(ctx.get("oi_usd"), 0.0)
         day_vol = _f(ctx.get("day_vol_usd"), 0.0)
-        imp_bps = _f(ctx.get("impact_spread_bps"), 0.0)
+        imp_bps = _opt_f(ctx.get("impact_spread_bps"))
         if mark_px <= 0.0:
             rejected[coin] = "invalid_mark"
             continue
@@ -372,6 +372,9 @@ def compute_xsec_target_weights(
             continue
         if day_vol < cfg.min_day_vol_usd:
             rejected[coin] = f"vol<{cfg.min_day_vol_usd/1e6:.0f}M"
+            continue
+        if imp_bps is None or imp_bps < 0.0:
+            rejected[coin] = "missing_impact_spread"
             continue
         if imp_bps > cfg.max_impact_spread_bps:
             rejected[coin] = f"impact>{cfg.max_impact_spread_bps:.1f}bp"
@@ -682,12 +685,12 @@ def fetch_xsec_live_inputs(
         day_vol = _f(ctx.get("dayNtlVlm"), 0.0)
         fund_h = _f(ctx.get("funding"), 0.0)
         imp_pxs = ctx.get("impactPxs")
-        imp_bps = 0.0
+        imp_bps: float | None = None
         if isinstance(imp_pxs, list) and len(imp_pxs) >= 2:
             ib = _f(imp_pxs[0], 0.0)
             ia = _f(imp_pxs[1], 0.0)
             if ib > 0.0 and ia >= ib and mark_px > 0.0:
-                imp_bps = ((ia - ib) / mark_px) * 1e4
+                imp_bps = round(((ia - ib) / mark_px) * 1e4, 3)
         if mark_px > 0.0:
             live_ctxs[coin] = {
                 "mark_px": mark_px,
@@ -696,7 +699,7 @@ def fetch_xsec_live_inputs(
                 "day_vol_usd": day_vol,
                 "funding_hourly": fund_h,
                 "funding_apr_pct": fund_h * 8760.0 * 100.0,
-                "impact_spread_bps": round(imp_bps, 3),
+                "impact_spread_bps": imp_bps,
             }
 
     # Fetch 1h candles & funding history ONLY for BTC + top liquid coins (+ any currently open positions)
@@ -967,7 +970,8 @@ def run_xsec_alpha_paper_tick(
                 if cur_px <= 0.0:
                     continue
                 oi_usd = _f(c_ctx.get("oi_usd"), 0.0)
-                imp_bps = _f(c_ctx.get("impact_spread_bps"), 0.0)
+                imp_bps_opt = _opt_f(c_ctx.get("impact_spread_bps"))
+                imp_bps = imp_bps_opt if (imp_bps_opt is not None and imp_bps_opt >= 0.0) else cfg.max_impact_spread_bps
                 one_way_bps = cfg.base_fee_bps + max(cfg.min_slippage_bps, 0.5 * imp_bps)
 
                 raw_target_ntl = target_weights.get(coin, 0.0) * mid_equity
