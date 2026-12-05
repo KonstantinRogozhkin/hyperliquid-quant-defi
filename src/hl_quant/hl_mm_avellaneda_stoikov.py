@@ -2113,11 +2113,12 @@ def compute_as_quotes(
             bid_sz = 0.0
 
     # 5. Liquidation cascade & H6 mark-oracle dislocation one-sided block
-    # (never catch a falling knife or sell into an upside squeeze / mark-oracle dislocation)
+    # (never catch a falling knife or sell into an upside squeeze / mark-oracle dislocation;
+    # apply bid & ask vetoes independently so conflicting signals suppress both sides!)
     if liq_bias <= -0.5 or (h6_stress_bias <= -0.5 and (h6_stress_bias - h6_stress_bias == 0.0)):
         bid_px = None
         bid_sz = 0.0
-    elif liq_bias >= 0.5 or (h6_stress_bias >= 0.5 and (h6_stress_bias - h6_stress_bias == 0.0)):
+    if liq_bias >= 0.5 or (h6_stress_bias >= 0.5 and (h6_stress_bias - h6_stress_bias == 0.0)):
         ask_px = None
         ask_sz = 0.0
 

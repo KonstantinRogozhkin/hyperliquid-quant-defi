@@ -658,19 +658,20 @@ def _evaluate_candidate_full(
     # - Taker entry (use_maker_entry_order=False): price against $25k L2 VWAP (fallback BBO) so book impact is exact.
     # - Passive maker entry (use_maker_entry_order=True): evaluate edge conservatively against BBO, then price
     #   resting fill at clamped mid (consistent with 0.0 bps maker crossing cost in _effective_boros_cost_bps).
-    used_l2_vwap_entry = False
+    used_l2_vwap_bid = False
+    used_l2_vwap_ask = False
     if cfg.use_maker_entry_order:
         bid_apr = raw_bid_apr
         ask_apr = raw_ask_apr
     else:
         if vwap_bid_apr is not None:
             bid_apr = vwap_bid_apr
-            used_l2_vwap_entry = True
+            used_l2_vwap_bid = True
         else:
             bid_apr = raw_bid_apr
         if vwap_ask_apr is not None:
             ask_apr = vwap_ask_apr
-            used_l2_vwap_entry = True
+            used_l2_vwap_ask = True
         else:
             ask_apr = raw_ask_apr
 
@@ -711,6 +712,11 @@ def _evaluate_candidate_full(
         best_side = "short_yu"
         best_edge = short_edge
         entry_fixed_apr = bid_apr  # type: ignore[assignment]
+    used_l2_vwap_entry = (
+        used_l2_vwap_ask
+        if best_side == "long_yu"
+        else (used_l2_vwap_bid if best_side == "short_yu" else False)
+    )
     if best_side is not None and cfg.use_maker_entry_order and raw_bid_apr is not None and raw_ask_apr is not None and raw_ask_apr >= raw_bid_apr:
         passive_mid = (
             min(raw_ask_apr, max(raw_bid_apr, raw_mid_apr))

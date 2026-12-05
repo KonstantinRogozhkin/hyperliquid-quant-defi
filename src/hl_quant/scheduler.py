@@ -936,7 +936,7 @@ def build_job_specs() -> list[JobSpec]:
         if _env_flag("HL_MICRO_ALPHA_POSITIVE_ONLY", True):
             cmd.append("--settlement-short-positive-funding-only")
         else:
-            cmd.append("--no-settlement-short-positive-funding-only")
+            cmd.append("--allow-negative-funding-settlement")
         if _env_flag("HL_MICRO_ALPHA_H2_BOUNCE_ENABLED", False):
             cmd.append("--h2-bounce-enabled")
         else:

@@ -588,7 +588,9 @@ def fetch_hl_funding_ewma_14d_apr_pct(
     eff_lb = max(336, int(lookback_hours))
     cur_start = max(0, end_ms - eff_lb * 3_600_000)
     by_ts: dict[int, dict[str, Any]] = {}
-    for _ in range(3):
+    pagination_failed = False
+    max_pages = max(3, int(math.ceil(eff_lb / 450.0)) + 1)
+    for _ in range(max_pages):
         if cur_start >= end_ms:
             break
         try:
@@ -606,6 +608,7 @@ def fetch_hl_funding_ewma_14d_apr_pct(
             resp.raise_for_status()
             payload = resp.json()
         except Exception:
+            pagination_failed = True
             break
         if not isinstance(payload, list) or not payload:
             break
@@ -624,7 +627,10 @@ def fetch_hl_funding_ewma_14d_apr_pct(
         if len(payload) < 500 or added == 0 or max_ts_page <= cur_start:
             break
         cur_start = max_ts_page + 1
-    if not by_ts:
+    if pagination_failed or not by_ts:
+        return None, None, None
+    max_ts_all = max(by_ts.keys())
+    if (end_ms - max_ts_all) > 6 * 3_600_000:
         return None, None, None
     rows = [by_ts[k] for k in sorted(by_ts.keys())]
     aprs = [fr * 8_760.0 for row in rows if (fr := _opt_pct(row.get("fundingRate"))) is not None]

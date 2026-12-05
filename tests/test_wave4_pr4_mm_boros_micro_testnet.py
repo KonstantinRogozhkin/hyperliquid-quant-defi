@@ -594,3 +594,94 @@ def test_testnet_v4_blocked_coins_tiered_oracle_xs_source_and_alo_one_tick_retry
     assert "--xs-funding-shock-state-json" in tn_cmd
     assert "--max-entry-spread-bps" in tn_cmd and "15.0" in tn_cmd
     assert "--max-major-oracle-dev-pct" in tn_cmd and "0.35" in tn_cmd
+
+
+
+def test_pr145_codex_fixes_veto_independence_vwap_side_flag_and_hl_pagination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #145 Codex fixes: independent bid/ask vetoes, per-side VWAP cost flag, scheduler negative flag, incomplete HL pagination."""
+    t0 = 1_796_400_000_000
+
+    # 1. Conflicting liq_cascade_bias (+1.0 -> block ask) and h6_stress_bias (-1.0 -> block bid) suppress BOTH sides!
+    book = mm.L2BookSnapshot("SOL", t0, 99.95, 100.05, 100.0, 100.0, 0.0, 100.0, 100.0, 10.0)
+    spec = mm.AssetSpec("SOL", sz_decimals=2, max_leverage=10)
+    p = mm.ASParams(min_book_spread_bps=0.0, require_book_half_spread_ge_calibrated=False, clamp_to_bbo=False)
+    q_both = mm.compute_as_quotes(
+        book,
+        spec,
+        inventory_sz=0.0,
+        sigma_tau_bps=3.0,
+        params=p,
+        liq_cascade_bias=1.0,
+        h6_stress_bias=-1.0,
+    )
+    assert q_both.bid_px is None and q_both.bid_sz == 0.0
+    assert q_both.ask_px is None and q_both.ask_sz == 0.0
+
+    # 2. Boros used_l2_vwap_entry tracks ONLY the selected entry side (bid VWAP present, ask VWAP missing -> long_yu keeps book cost!)
+    cfg_b = bp.BorosPaperConfig(
+        starting_capital_usd=25_000.0,
+        max_slots=2,
+        slot_notional_usd=25_000.0,
+        min_days_to_maturity=10.0,
+        max_days_to_maturity=60.0,
+        min_entry_edge_apr_pct=1.0,
+        min_spread_apr_pct=1.0,
+        base_edge_apr_pct=0.5,
+        jump_buffer_apr_pct=0.25,
+        min_locked_roe_excess_over_tier0_pct=0.0,
+        use_maker_entry_order=False,
+        use_market_cost_model=True,
+        scale_boros_fee_by_ttm=True,
+        include_perp_hedge_cost=False,
+    )
+    mkt_partial_vwap = {
+        "market_id": 301,
+        "symbol": "HL-ETH-USDT0-26JUN",
+        "name": "Hyperliquid ETH",
+        "underlying": "ETH",
+        "venue": "hyperliquid",
+        "is_hyperliquid": True,
+        "is_spread_market": False,
+        "is_actionable": True,
+        "collateral_symbol": "USDT0",
+        "days_to_maturity": 30.0,
+        "maturity_ts": int(t0 // 1000) + 30 * 86_400,
+        "mark_apr_pct": 6.0,
+        "best_bid_apr_pct": 5.8,
+        "best_ask_apr_pct": 6.2,
+        "bid_vwap_25k_apr_pct": 5.5,
+        "ask_vwap_25k_apr_pct": None,  # Ask VWAP missing -> long_yu falls back to BBO raw_ask_apr!
+        "floating_apr_pct": 14.0,
+        "ewma_72h_floating_apr_pct": 14.0,
+        "ewma_14d_floating_apr_pct": 14.0,
+        "l2_half_spread_apr_pct": 0.40,
+        "safe_margin_ratio": 0.03,
+    }
+    cand, rej, _, _ = bp._evaluate_candidate_full(mkt_partial_vwap, cfg_b, ewma_floating_apr_pct=14.0)
+    assert rej is None and cand is not None
+    assert cand["side"] == "long_yu"
+    assert cand["used_l2_vwap_entry"] is False
+
+    # 3. Scheduler emits declared Click flag --allow-negative-funding-settlement when HL_MICRO_ALPHA_POSITIVE_ONLY=false
+    monkeypatch.setenv("HL_MICRO_ALPHA_POSITIVE_ONLY", "false")
+    jobs = {j.name: j for j in build_job_specs()}
+    ma_cmd = jobs["micro_alpha_paper"].build_command(Path("/app"), tmp_path, False)
+    assert "--allow-negative-funding-settlement" in ma_cmd
+    assert "--no-settlement-short-positive-funding-only" not in ma_cmd
+
+    # 4. Incomplete HL fundingHistory pagination (page 1 succeeds 500 rows old, page 2 fails 500) returns (None, None, None)
+    call_idx = {"n": 0}
+    start_ms = t0 - 1_008 * 3_600_000
+
+    def _hl_fail_page2(_req: httpx.Request) -> httpx.Response:
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            rows = [{"time": start_ms + h * 3_600_000, "fundingRate": "0.00001"} for h in range(500)]
+            return httpx.Response(200, json=rows)
+        return httpx.Response(500, json={"error": "upstream timeout"})
+
+    with httpx.Client(transport=httpx.MockTransport(_hl_fail_page2)) as c:
+        ew72, ew7d, ew14d = bff.fetch_hl_funding_ewma_14d_apr_pct(c, "ETH", now_ms=t0)
+    assert (ew72, ew7d, ew14d) == (None, None, None)
