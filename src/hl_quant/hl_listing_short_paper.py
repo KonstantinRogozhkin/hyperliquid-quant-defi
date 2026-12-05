@@ -11,10 +11,16 @@ between 2024-10 and 2026-10 (78 listings, delisted included, daily bars + real f
   carry ~1.4 BTC beta, so beta-1 hedging leaves a hidden market short).
 - **Exit:** ``hold_days=30`` time stop, catastrophe stop when mark >= entry x (1 + 100%),
   or delisting. No new entries while sleeve drawdown >= ``max_dd_halt_pct``.
-- **Research evidence (2026-12-05):** >= $20M filter, 30d hold, beta-1.5 hedge: 44 events,
-  +20.5% mean net per trade (hit 82%, t=2.5), both halves positive, every calendar year
-  positive; without the top-5 winners +13%/trade; bootstrap P(mean<0) ~ 1%. Tails remain
-  heavy (single trades down to -224% of notional), hence small slots and the hard stop.
+- **Research evidence (2026-12-05, independently re-verified on live HL data):**
+  - *No-stop baseline (`>= $20M`, 30d, beta-1.5):* 44 events, +19.0% mean (+30.7% median),
+    hit 79.5%, t=2.24 (bootstrap P(mean<=0)=2.0%), all 3 years positive; single-trade tails
+    down to -237.7% of notional.
+  - *With implemented +100% catastrophe stop (`daily_high` trigger):* +10.8% mean (+26.5%
+    median), hit 70.5%, t=1.30 (P(mean<=0)=9.6%), residual BTC beta -0.15. Stopping squeezes
+    that later reversed turns 2024 (n=8) and 2026 (n=6) flat/negative on single-trade mean,
+    while sequential $50k portfolio simulation (10% slot, max 6 slots, 25% DD halt) still
+    produces +34.9% CAGR, Sharpe 1.25, MaxDD 20.8% (+29.8% CAGR / 1.09 Sharpe / 23.8% MaxDD
+    with +5% extra stop slippage). Kept at 0% Autopilot allocation until 6+ live paper trades.
 
 Accounting: equity = start + realized + unrealized (listing short + BTC hedge MTM) +
 funding (short receives, hedge pays) - costs (taker + slippage both legs, both sides).
@@ -42,6 +48,7 @@ DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
 MAX_SKIP_LOG = 50
 LISTING_LOOKBACK_DAYS = 60  # candle window used to locate the true listing day
+_MAX_FUNDING_PAGES = 10  # up to 5,000 hourly settlements (~208d) per catch-up tick
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +87,8 @@ class ListingPosition:
     costs_usd: float = 0.0
     last_mark_px: float = 0.0
     last_btc_px: float = 0.0
+    last_coin_funding_ms: int = 0
+    last_btc_funding_ms: int = 0
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -133,7 +142,14 @@ def evaluate_listing_entry(
         return {"action": "wait", "reason": "before_entry_window", "day0_ms": day0_ms, "entry_open_ms": entry_open_ms}
     if now_ms > entry_open_ms + int(cfg.max_entry_lag_hours * HOUR_MS):
         return {"action": "skip", "reason": "stale_listing", "day0_ms": day0_ms}
-    first = bars[: cfg.entry_after_days + 1]
+    # Strictly causal day 0..entry_after_days slice (< entry_open_ms) so a missing day-1 bar
+    # can never pull day-2 volume into the entry filter (zero look-ahead).
+    by_t: dict[int, dict[str, Any]] = {}
+    for c in bars:
+        t_c = int(c.get("t", 0))
+        if day0_ms <= t_c < entry_open_ms:
+            by_t[t_c] = c
+    first = [by_t[t] for t in sorted(by_t)]
     if len(first) < cfg.entry_after_days + 1:
         return {"action": "wait", "reason": "incomplete_first_days", "day0_ms": day0_ms}
     vol_usd = sum(_f(c.get("v")) * _f(c.get("c")) for c in first)
@@ -207,27 +223,49 @@ def funding_usd_per_unit(events: list[tuple[int, float]], hourly_opens: dict[int
 
 def _fetch_funding_usd_per_unit(
     client: httpx.Client, coin: str, start_ms: int, end_ms: int, fallback_px: float, info_url: str
-) -> float:
+) -> tuple[float, int]:
+    """Fetch paginated hourly funding in ``(start_ms, end_ms]`` and return ``(usd_per_unit, max_event_ms)``."""
     if end_ms <= start_ms:
-        return 0.0
-    rows = _info(client, {"type": "fundingHistory", "coin": coin, "startTime": int(start_ms), "endTime": int(end_ms)}, info_url)
-    events = [
-        (int(r.get("time", 0)), _f(r.get("fundingRate")))
-        for r in (rows or [])
-        if isinstance(r, dict) and start_ms < int(r.get("time", 0)) <= end_ms
-    ]
-    if not events:
-        return 0.0
+        return 0.0, 0
+    dedup: dict[int, float] = {}
+    cur = int(start_ms) + 1
+    for _ in range(_MAX_FUNDING_PAGES):
+        if cur > end_ms:
+            break
+        rows = _info(client, {"type": "fundingHistory", "coin": coin, "startTime": cur, "endTime": int(end_ms)}, info_url)
+        if not isinstance(rows, list) or not rows:
+            break
+        max_page_t = 0
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            t_r = int(r.get("time", 0))
+            if t_r > max_page_t:
+                max_page_t = t_r
+            if start_ms < t_r <= end_ms:
+                dedup[t_r] = _f(r.get("fundingRate"))
+        if len(rows) < 500 or max_page_t < cur:
+            break
+        cur = max_page_t + 1
+    if not dedup:
+        return 0.0, 0
+    events = sorted(dedup.items())
+    min_ev_t, max_ev_t = events[0][0], events[-1][0]
     body = {
         "type": "candleSnapshot",
-        "req": {"coin": coin, "interval": "1h", "startTime": int(start_ms) - HOUR_MS, "endTime": int(end_ms)},
+        "req": {
+            "coin": coin,
+            "interval": "1h",
+            "startTime": (min_ev_t // HOUR_MS) * HOUR_MS,
+            "endTime": ((max_ev_t // HOUR_MS) + 1) * HOUR_MS,
+        },
     }
     try:
         bars = _info(client, body, info_url)
     except Exception:
         bars = []
     opens = {int(b.get("t", 0)): _f(b.get("o")) for b in (bars or []) if isinstance(b, dict)}
-    return funding_usd_per_unit(events, opens, fallback_px)
+    return funding_usd_per_unit(events, opens, fallback_px), max_ev_t
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -325,26 +363,41 @@ def run_listing_short_paper_tick(
             known[coin] = ts
             pending[coin] = {"first_seen_ms": ts, "status": "pending"}
     for coin in seed_coins or []:
-        if coin in live_names and coin not in positions and coin not in pending:
+        if coin in live_names and coin not in delisted and coin not in positions and coin not in pending:
             pending[coin] = {"first_seen_ms": ts, "status": "pending", "seeded": True}
 
-    # 2) Funding accrual since the last tick (short receives +rate, BTC hedge long pays +rate).
+    # 2) Funding accrual since each position's last settled timestamp (short receives +rate, BTC hedge long pays +rate).
+    # Per-position watermarks only advance to actual settled timestamps so a tick right after :00 (before HL indexes
+    # the settlement) never permanently drops that hour's funding.
     last_funding_ms = int(st.get("last_funding_ms") or 0)
-    btc_usd_per_unit: dict[int, float] = {}
+    btc_cache: dict[int, tuple[float, int]] = {}
+    max_settled_ms = last_funding_ms
     for coin, pos in positions.items():
-        start = max(last_funding_ms, pos.entry_ms)
+        coin_start = pos.last_coin_funding_ms or max(last_funding_ms, pos.entry_ms)
+        btc_start = pos.last_btc_funding_ms or max(last_funding_ms, pos.entry_ms)
+        pos.last_coin_funding_ms = coin_start
+        pos.last_btc_funding_ms = btc_start
         fallback = pos.last_mark_px or pos.entry_px
-        coin_usd = (
-            _fetch_funding_usd_per_unit(client, coin, start, ts, fallback, info_url) if coin in live_names else 0.0
+        coin_usd, coin_max_t = (
+            _fetch_funding_usd_per_unit(client, coin, coin_start, ts, fallback, info_url)
+            if coin in live_names
+            else (0.0, 0)
         )
-        if start not in btc_usd_per_unit:
-            btc_usd_per_unit[start] = _fetch_funding_usd_per_unit(
-                client, "BTC", start, ts, pos.last_btc_px or pos.btc_entry_px, info_url
+        if btc_start not in btc_cache:
+            btc_cache[btc_start] = _fetch_funding_usd_per_unit(
+                client, "BTC", btc_start, ts, pos.last_btc_px or pos.btc_entry_px, info_url
             )
-        accrued = coin_usd * pos.size - btc_usd_per_unit[start] * pos.btc_size
+        btc_usd, btc_max_t = btc_cache[btc_start]
+        if coin_max_t > coin_start:
+            pos.last_coin_funding_ms = coin_max_t
+            max_settled_ms = max(max_settled_ms, coin_max_t)
+        if btc_max_t > btc_start:
+            pos.last_btc_funding_ms = btc_max_t
+            max_settled_ms = max(max_settled_ms, btc_max_t)
+        accrued = coin_usd * pos.size - btc_usd * pos.btc_size
         pos.funding_usd += accrued
         st["funding_pnl_usd"] = _f(st.get("funding_pnl_usd")) + accrued
-    st["last_funding_ms"] = ts
+    st["last_funding_ms"] = max_settled_ms if positions else ts
 
     # 3) Exits.
     for coin in list(positions):
@@ -362,6 +415,8 @@ def run_listing_short_paper_tick(
         st["winning_trades_count"] = int(st.get("winning_trades_count") or 0) + (1 if net > 0 else 0)
         trades_out.append(
             {
+                "ts_ms": ts,
+                "action": "CLOSE_SHORT",
                 "coin": coin,
                 "entry_ms": pos.entry_ms,
                 "exit_ms": ts,
@@ -375,6 +430,7 @@ def run_listing_short_paper_tick(
                 "funding_usd": round(pos.funding_usd, 2),
                 "costs_usd": round(pos.costs_usd + exit_cost, 2),
                 "net_pnl_usd": round(net, 2),
+                "final_net_pnl_usd": round(net, 2),
                 "return_on_notional_pct": round(net / pos.notional_usd * 100.0, 3) if pos.notional_usd > 0 else 0.0,
                 "first_days_volume_usd": pos.first_days_volume_usd,
             }
@@ -425,6 +481,10 @@ def run_listing_short_paper_tick(
             info["status"] = "no_mark"
             continue
         notional = max(0.0, equity) * cfg.slot_notional_frac
+        if notional <= 0.0:
+            skipped.append({"coin": coin, "ts_ms": ts, "reason": "non_positive_equity"})
+            pending.pop(coin, None)
+            continue
         size = notional / mark
         btc_size = cfg.btc_hedge_beta * notional / btc_px
         entry_cost = leg_costs_usd(notional, btc_size * btc_px, cfg)
@@ -439,6 +499,8 @@ def run_listing_short_paper_tick(
             day0_ms=int(decision.get("day0_ms", 0)),
             first_days_volume_usd=float(decision.get("first_days_volume_usd", 0.0)),
             costs_usd=entry_cost,
+            last_coin_funding_ms=ts,
+            last_btc_funding_ms=ts,
         )
         st["costs_usd"] = _f(st.get("costs_usd")) + entry_cost
         pending.pop(coin, None)

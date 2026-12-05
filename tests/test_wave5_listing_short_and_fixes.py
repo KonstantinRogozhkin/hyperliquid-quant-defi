@@ -343,3 +343,151 @@ def test_spot_perp_cli_reverse_carry_default_off() -> None:
 
     param = inspect.signature(mod.main).parameters["enable_reverse_carry"]
     assert param.default.default is False
+
+
+# --------------------------------------------------------------------------------------------
+# 6. Audit hardening regressions (causal window, zero-equity guard, funding pagination/watermark,
+#    Live Desk / Doctor / Activity Log / Analytics registration)
+# --------------------------------------------------------------------------------------------
+
+
+def test_entry_gate_never_leaks_day2_volume_when_day1_candle_missing() -> None:
+    """Missing day-1 bar must stay in wait instead of slicing day-2 volume into the causal filter."""
+    cfg = lsp.ListingShortConfig()
+    # Day 0 ($10M) + Day 2 ($50M), Day 1 missing: bars[:2] would wrongly sum $60M and enter.
+    bars = [_candle(T0, 1.0, 10_000_000), _candle(T0 + 2 * DAY, 1.0, 50_000_000)]
+    res = lsp.evaluate_listing_entry(bars, now_ms=T0 + 2 * DAY + HOUR, cfg=cfg)
+    assert res["action"] == "wait" and res["reason"] == "incomplete_first_days"
+
+
+def test_zero_or_negative_equity_never_opens_ghost_position(tmp_path: Path) -> None:
+    hl = _FakeHL()
+    cfg = lsp.ListingShortConfig(starting_capital_usd=10_000.0, max_dd_halt_pct=200.0)
+    # Seed a ledger whose realized losses pushed equity to <= 0 while DD halt is disabled.
+    (tmp_path / "state.json").write_text(
+        json.dumps(
+            {
+                "strategy_id": lsp.STRATEGY_ID,
+                "starting_capital_usd": 10_000.0,
+                "realized_pnl_usd": -12_000.0,
+                "funding_pnl_usd": 0.0,
+                "costs_usd": 0.0,
+                "hwm_equity_usd": 10_000.0,
+                "max_dd_pct": 100.0,
+                "last_tick_ms": T0,
+                "last_funding_ms": T0,
+                "bootstrapped": True,
+                "known_coins": {"BTC": T0, "ETH": T0, "NEW": T0},
+                "pending": {"NEW": {"first_seen_ms": T0, "status": "pending"}},
+                "positions": {},
+                "skipped": [],
+                "closed_trades_count": 0,
+                "winning_trades_count": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    hl.universe.append({"name": "NEW"})
+    hl.marks["NEW"] = 1.0
+    hl.candles["NEW"] = [_candle(T0, 1.0, 15_000_000), _candle(T0 + DAY, 1.0, 15_000_000)]
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        res = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 + 2 * DAY + HOUR)
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert res["summary"]["open_positions"] == 0 and st["positions"] == {}
+    assert st["skipped"][-1]["reason"] == "non_positive_equity"
+
+
+def test_funding_watermark_does_not_drop_delayed_settlement_or_truncate_over_500_rows(tmp_path: Path) -> None:
+    """An empty response right after :00 must not skip that hour, and >500 rows must paginate."""
+    hl = _FakeHL()
+    cfg = lsp.ListingShortConfig(starting_capital_usd=100_000.0)
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 - DAY)
+        hl.universe.append({"name": "NEW"})
+        hl.marks["NEW"] = 1.0
+        hl.candles["NEW"] = [_candle(T0, 1.0, 15_000_000), _candle(T0 + DAY, 1.0, 15_000_000)]
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 + HOUR)
+        entry_ms = T0 + 2 * DAY + HOUR
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=entry_ms)
+
+        # Tick at entry_ms + HOUR + 2s BEFORE the settlement at entry_ms + HOUR is published -> []
+        settle = entry_ms + HOUR
+        r_early = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=settle + 2_000)
+        assert r_early["summary"]["funding_pnl_usd"] == pytest.approx(0.0)
+
+        # Now HL publishes that delayed settlement; next tick must capture it (and not double-count on a third tick).
+        hl.funding["NEW"] = [{"time": settle, "fundingRate": "0.001"}]
+        r_catch = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=settle + 30 * 60_000)
+        size = json.loads((tmp_path / "state.json").read_text())["positions"]["NEW"]["size"]
+        expected = 0.001 * size * 1.0
+        assert r_catch["summary"]["funding_pnl_usd"] == pytest.approx(expected, rel=1e-6)
+        r_repeat = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=settle + 50 * 60_000)
+        assert r_repeat["summary"]["funding_pnl_usd"] == pytest.approx(expected, rel=1e-6)
+
+    # Pagination test: 520 hourly settlements served in pages of 500 must all be summed.
+    all_rows = [{"time": T0 + (i + 1) * HOUR, "fundingRate": "0.0001"} for i in range(520)]
+
+    def paged_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        if body["type"] == "fundingHistory":
+            rows = [r for r in all_rows if body["startTime"] <= r["time"] <= body["endTime"]]
+            return httpx.Response(200, json=rows[:500])
+        if body["type"] == "candleSnapshot":
+            return httpx.Response(200, json=[])
+        return httpx.Response(400)
+
+    with httpx.Client(transport=httpx.MockTransport(paged_handler)) as client:
+        usd_per_unit, max_t = lsp._fetch_funding_usd_per_unit(
+            client, "NEW", T0, T0 + 525 * HOUR, fallback_px=2.0, info_url=lsp.HL_INFO_URL
+        )
+    assert max_t == T0 + 520 * HOUR
+    assert usd_per_unit == pytest.approx(520 * 0.0001 * 2.0, rel=1e-6)
+
+
+def test_listing_short_full_desk_observability_wiring(tmp_path: Path) -> None:
+    """Doctor, canonical IDs, Strategy Detail, Analytics (experimental while 0% AP), and Activity Log."""
+    from hl_quant import hl_activity_log as act
+    from hl_quant import hl_analytics_risk as ar
+    from hl_quant import hl_diagnostics_doctor as dd
+    from hl_quant import hl_strategy_updates as su
+    from hl_quant.diagnostics import doctor as diag_doc
+
+    assert diag_doc._JOB_ARTIFACT_KEY["listing_short_paper"] == "listing_short_paper"
+    assert dd.canonical_strategy_id("listing_short") == "listing_short_paper"
+    assert "listing_short_paper" in su.STRATEGY_MANDATES
+    assert ("listing_short_paper", "hl_listing_short_paper/trades.parquet") in act.TRADE_LEDGERS
+
+    # Run a full open+close lifecycle under data_root/hl_listing_short_paper and verify downstream loaders.
+    sleeve_dir = tmp_path / "hl_listing_short_paper"
+    hl = _FakeHL()
+    cfg = lsp.ListingShortConfig(starting_capital_usd=50_000.0)
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        # Delisted coin in seed_coins must be ignored cleanly.
+        hl.universe.append({"name": "DEAD", "isDelisted": True})
+        lsp.run_listing_short_paper_tick(client, state_dir=sleeve_dir, cfg=cfg, now_ms=T0 - DAY, seed_coins=["DEAD"])
+        st0 = json.loads((sleeve_dir / "state.json").read_text())
+        assert "DEAD" not in st0["pending"]
+
+        hl.universe.append({"name": "NEW"})
+        hl.marks["NEW"] = 1.0
+        hl.candles["NEW"] = [_candle(T0, 1.0, 15_000_000), _candle(T0 + DAY, 1.0, 15_000_000)]
+        lsp.run_listing_short_paper_tick(client, state_dir=sleeve_dir, cfg=cfg, now_ms=T0 + HOUR)
+        entry_ms = T0 + 2 * DAY + HOUR
+        lsp.run_listing_short_paper_tick(client, state_dir=sleeve_dir, cfg=cfg, now_ms=entry_ms)
+
+        # Open position visible in Strategy Detail & marked experimental in Analytics (0% Autopilot).
+        detail = su.build_strategy_detail_payload(tmp_path, "listing_short_paper")
+        assert detail is not None and detail["mandate"] and len(detail["positions"]) == 1
+        an = ar.build_desk_analytics_payload(tmp_path)
+        lb_row = next(r for r in an["leaderboard"] if r["id"] == "listing_short_paper")
+        assert lb_row["is_experimental"] is True
+
+        # Close position -> visible in Activity Log with final_net_pnl_usd.
+        hl.marks["NEW"] = 0.7
+        lsp.run_listing_short_paper_tick(client, state_dir=sleeve_dir, cfg=cfg, now_ms=entry_ms + 31 * DAY)
+
+    log_payload = act.build_activity_log_payload(tmp_path, tail_fn=lambda _p, _n: [])
+    trade_evts = [e for e in log_payload["events"] if e["strategy_id"] == "listing_short_paper" and e["category"] == "trade"]
+    assert len(trade_evts) == 1
+    assert trade_evts[0]["context"]["action"] == "CLOSE_SHORT"
+    assert trade_evts[0]["context"]["final_net_pnl_usd"] > 0.0

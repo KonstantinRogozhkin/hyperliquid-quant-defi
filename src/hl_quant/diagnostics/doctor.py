@@ -79,6 +79,7 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     "xs_session_vol_paper": "xs_session_vol_paper",
     "xs_clv_pressure_paper": "xs_clv_pressure_paper",
     "xs_funding_vr_paper": "xs_funding_vr_paper",
+    "listing_short_paper": "listing_short_paper",
     "settlement_study": "settlement_study",
     "testnet_attribution": "testnet_attribution",
     "testnet_risk_probe": "testnet_risk",

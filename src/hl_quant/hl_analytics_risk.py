@@ -68,7 +68,7 @@ STRATEGY_NAMES: dict[str, str] = {
 }
 
 EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = frozenset(
-    {"metamodel", "testnet_alo_live", "mm_paper_queue"}
+    {"metamodel", "testnet_alo_live", "mm_paper_queue", "listing_short_paper"}
 )
 
 
@@ -3275,6 +3275,8 @@ def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:
         eff.discard("metamodel")
     if "mm_as_sleeve" in allocated or "mm_paper_queue" in allocated:
         eff.discard("mm_paper_queue")
+    if "listing_short_paper" in allocated:
+        eff.discard("listing_short_paper")
     return eff
 
 
@@ -4092,6 +4094,16 @@ def build_desk_analytics_payload(
             "category": "Market Neutral",
             "ticks": data_root / "hl_xs_funding_vr_paper" / "ticks.parquet",
             "state": data_root / "hl_xs_funding_vr_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "listing_short_paper",
+            "name": STRATEGY_NAMES["listing_short_paper"],
+            "category": "Event Driven",
+            "ticks": data_root / "hl_listing_short_paper" / "ticks.parquet",
+            "state": data_root / "hl_listing_short_paper" / "state.json",
             "net_col": None,
             "mgmt": 1.0,
             "perf": 20.0,
