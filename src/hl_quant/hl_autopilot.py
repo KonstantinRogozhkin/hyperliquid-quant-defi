@@ -849,36 +849,43 @@ def compute_crisis_cta_weights(
 
     # Optional two-bucket Crypto / HIP-3 Macro risk-budget split (e.g. 70% Crypto-13 / 30% HIP-3 GrowthMacro9)
     hip3_bucket_share = float(cfg.cta_hip3_macro_bucket_share)
-    if 0.0 < hip3_bucket_share < 1.0:
-        crypto_coins_act = [c for c, w_val in target_w.items() if ":" not in c and abs(w_val) > 1e-9]
-        hip3_coins_act = [c for c, w_val in target_w.items() if ":" in c and abs(w_val) > 1e-9]
-        if crypto_coins_act and hip3_coins_act:
-            crypto_gross = sum(abs(target_w[c]) for c in crypto_coins_act)
-            hip3_gross = sum(abs(target_w[c]) for c in hip3_coins_act)
-            tot_bucket_gross = crypto_gross + hip3_gross
-            if crypto_gross > 1e-9 and hip3_gross > 1e-9 and tot_bucket_gross > 1e-9:
-                c_mult = (tot_bucket_gross * (1.0 - hip3_bucket_share)) / crypto_gross
-                h_mult = (tot_bucket_gross * hip3_bucket_share) / hip3_gross
-                for c in crypto_coins_act:
-                    cap_c = max_allowed_abs_by_coin.get(c, cfg.cta_max_asset_weight)
-                    target_w[c] = max(-cap_c, min(cap_c, target_w[c] * c_mult))
+
+    def _enforce_cta_bucket_split(weights_map: dict[str, float]) -> None:
+        if not (0.0 < hip3_bucket_share < 1.0):
+            return
+        crypto_coins_act = [c for c, w_val in weights_map.items() if ":" not in c and abs(w_val) > 1e-9]
+        hip3_coins_act = [c for c, w_val in weights_map.items() if ":" in c and abs(w_val) > 1e-9]
+        if not (crypto_coins_act and hip3_coins_act):
+            return
+        crypto_gross = sum(abs(weights_map[c]) for c in crypto_coins_act)
+        hip3_gross = sum(abs(weights_map[c]) for c in hip3_coins_act)
+        tot_bucket_gross = crypto_gross + hip3_gross
+        if not (crypto_gross > 1e-9 and hip3_gross > 1e-9 and tot_bucket_gross > 1e-9):
+            return
+        c_mult = (tot_bucket_gross * (1.0 - hip3_bucket_share)) / crypto_gross
+        h_mult = (tot_bucket_gross * hip3_bucket_share) / hip3_gross
+        for c in crypto_coins_act:
+            cap_c = max_allowed_abs_by_coin.get(c, cfg.cta_max_asset_weight)
+            weights_map[c] = max(-cap_c, min(cap_c, weights_map[c] * c_mult))
+        for c in hip3_coins_act:
+            cap_c = max_allowed_abs_by_coin.get(c, cfg.cta_max_asset_weight)
+            weights_map[c] = max(-cap_c, min(cap_c, weights_map[c] * h_mult))
+        # If per-asset capping constrained one bucket, scale down the other bucket to preserve the exact split
+        post_c = sum(abs(weights_map[c]) for c in crypto_coins_act)
+        post_h = sum(abs(weights_map[c]) for c in hip3_coins_act)
+        if post_c > 1e-9 and post_h > 1e-9:
+            max_h_for_c = post_c * (hip3_bucket_share / (1.0 - hip3_bucket_share))
+            max_c_for_h = post_h * ((1.0 - hip3_bucket_share) / hip3_bucket_share)
+            if post_h > max_h_for_c + 1e-9:
+                trim_h = max_h_for_c / post_h
                 for c in hip3_coins_act:
-                    cap_c = max_allowed_abs_by_coin.get(c, cfg.cta_max_asset_weight)
-                    target_w[c] = max(-cap_c, min(cap_c, target_w[c] * h_mult))
-                # If per-asset capping constrained one bucket, scale down the other bucket to preserve the exact split
-                post_c = sum(abs(target_w[c]) for c in crypto_coins_act)
-                post_h = sum(abs(target_w[c]) for c in hip3_coins_act)
-                if post_c > 1e-9 and post_h > 1e-9:
-                    max_h_for_c = post_c * (hip3_bucket_share / (1.0 - hip3_bucket_share))
-                    max_c_for_h = post_h * ((1.0 - hip3_bucket_share) / hip3_bucket_share)
-                    if post_h > max_h_for_c + 1e-9:
-                        trim_h = max_h_for_c / post_h
-                        for c in hip3_coins_act:
-                            target_w[c] *= trim_h
-                    elif post_c > max_c_for_h + 1e-9:
-                        trim_c = max_c_for_h / post_c
-                        for c in crypto_coins_act:
-                            target_w[c] *= trim_c
+                    weights_map[c] *= trim_h
+            elif post_c > max_c_for_h + 1e-9:
+                trim_c = max_c_for_h / post_c
+                for c in crypto_coins_act:
+                    weights_map[c] *= trim_c
+
+    _enforce_cta_bucket_split(target_w)
 
     # Optional covariance-adjusted portfolio vol-targeting (replaces 1/sqrt(N) under-leverage cleanly)
     cov_vol_target_applied = False
@@ -905,6 +912,8 @@ def compute_crisis_cta_weights(
                         for c in active_cov_coins:
                             cap_c = max_allowed_abs_by_coin.get(c, cfg.cta_max_asset_weight)
                             target_w[c] = max(-cap_c, min(cap_c, target_w[c] * vt_mult))
+                        # Reapply Crypto / HIP-3 Macro bucket split after covariance scaling & per-asset clipping
+                        _enforce_cta_bucket_split(target_w)
                         w_post = np.array([target_w[c] for c in active_cov_coins], dtype=float)
                         post_vol = math.sqrt(max(0.0, float(w_post @ shrunk_cov @ w_post))) * math.sqrt(365.0)
                         ex_ante_port_ann_vol_pct = round(post_vol * 100.0, 2)

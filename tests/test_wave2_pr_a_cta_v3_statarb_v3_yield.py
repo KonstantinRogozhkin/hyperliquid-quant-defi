@@ -569,3 +569,63 @@ def test_codex_regression_statarb_half_life_change_history_and_max_slot_notional
     # Explicit max_slot_notional_usd cap MUST still hold after confidence scaling!
     assert pos["notional_a_usd"] <= 10_500.0 + 1e-6
     assert pos["notional_b_usd"] <= 10_500.0 + 1e-6
+
+
+def test_codex_regression_stablecoin_loop_borrow_and_cov_vt_bucket_split() -> None:
+    """Codex P2 regressions: ignore HyperLend kHYPE token borrow APR, and preserve 70/30 CTA split after cov-VT."""
+    # 1. HyperLend pooled KHYPE borrow APR (40%) must NOT contaminate stablecoin debt cost;
+    #    HyperLend pooled USDC borrow APR (11.5%) IS the borrowed stablecoin rate.
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "info" in url:
+            return httpx.Response(200, json=[{"universe": [{"name": "HYPE"}]}, [{"markPx": "30.0", "funding": "0.00001"}]])
+        if "yields.llama.fi/pools" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"pool": "p-hlend-khype", "chain": "Hyperliquid L1", "project": "hyperlend-pooled", "symbol": "KHYPE", "tvlUsd": 25_000_000, "apy": 0.5},
+                        {"pool": "p-hlend-usdc", "chain": "Hyperliquid L1", "project": "hyperlend-pooled", "symbol": "USDC", "tvlUsd": 12_000_000, "apy": 5.0},
+                        {"pool": "p-khype", "chain": "Hyperliquid L1", "project": "kinetiq-khype", "symbol": "KHYPE", "tvlUsd": 300_000_000, "apy": 2.1},
+                        {"pool": "p-hlp", "chain": "Hyperliquid L1", "project": "hyperliquid-hlp", "symbol": "HLP", "tvlUsd": 150_000_000, "apy": 12.0},
+                    ]
+                },
+            )
+        if "lendBorrow" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {"pool": "p-hlend-khype", "apyBaseBorrow": 40.0, "apyRewardBorrow": 0.0},
+                    {"pool": "p-hlend-usdc", "apyBaseBorrow": 11.5, "apyRewardBorrow": 0.0, "totalSupplyUsd": 12e6, "totalBorrowUsd": 8e6},
+                ],
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        inp = hys.fetch_hyperevm_yield_inputs(client)
+    assert inp.khype_borrow_apr_pct == pytest.approx(11.5)
+
+    # 2. CTA 70/30 Crypto/Macro split must remain 70/30 AFTER covariance vol-targeting scales up & clips at 0.45!
+    # Low-vol trends force vt_mult=3.0 so single crypto coin clips at 0.45 while macro coin would clip at 0.45 (50/50) without re-enforcement.
+    rng = np.random.default_rng(11)
+    closes_cov = {
+        "BTC": [100.0 * math.exp(0.0020 * i + 0.0015 * float(rng.standard_normal())) for i in range(45)],
+        "xyz:NVDA": [100.0 * math.exp(0.0020 * i + 0.0015 * float(rng.standard_normal())) for i in range(45)],
+    }
+    cfg_cov = ap.AutopilotConfig(
+        cta_universe=("BTC", "xyz:NVDA"),
+        cta_hip3_macro_bucket_share=0.30,
+        enable_cta_cov_vol_target=True,
+        cta_target_ann_vol=0.40,  # drives vt_mult -> 3.0x
+        cta_max_asset_weight=0.45,
+        cta_max_leverage=2.0,
+        cta_min_open_weight=0.01,
+        cta_weight_deadband=0.0,
+    )
+    res_cov = ap.compute_crisis_cta_weights(closes_cov, cfg=cfg_cov)
+    w_btc = abs(res_cov["weights"]["BTC"])
+    w_nvda = abs(res_cov["weights"]["xyz:NVDA"])
+    assert res_cov["cov_vol_target_applied"] is True
+    assert w_btc > 0.0 and w_nvda > 0.0
+    assert w_nvda / (w_btc + w_nvda) == pytest.approx(0.30, abs=0.01)
+    assert w_btc / (w_btc + w_nvda) == pytest.approx(0.70, abs=0.01)

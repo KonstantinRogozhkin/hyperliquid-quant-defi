@@ -416,7 +416,7 @@ def fetch_hyperevm_yield_inputs(
     morpho_feusdt0_apy = morpho_feusdt0_tvl = 0.0
     hlp_apr = hlp_tvl = 0.0
     hyperlend_usdc_pool_id = ""
-    khype_borrow_pool_ids: set[str] = set()
+    loop_stable_borrow_pool_ids: set[str] = set()
     limusd_borrow_pool_ids: set[str] = set()
 
     rl = client.get(defillama_url, timeout=25.0)
@@ -453,28 +453,36 @@ def fetch_hyperevm_yield_inputs(
             morpho_feusdt0_apy, morpho_feusdt0_tvl = apy, tvl
         elif proj == "morpho-blue" and "FEUSD" in sym and tvl > morpho_feusd_tvl:
             morpho_feusd_apy, morpho_feusd_tvl = apy, tvl
+            if pool_id:
+                loop_stable_borrow_pool_ids.add(pool_id)
         elif proj == "morpho-blue" and "KHYPE" in sym and pool_id:
-            khype_borrow_pool_ids.add(pool_id)
+            # Morpho Blue kHYPE-collateralized stablecoin debt market
+            loop_stable_borrow_pool_ids.add(pool_id)
         elif proj == "morpho-blue" and "LIMUSD" in sym and pool_id:
             limusd_borrow_pool_ids.add(pool_id)
         elif proj == "hyperlend-pooled" and sym == "KHYPE":
+            # Collateral supply TVL only: do NOT treat kHYPE token borrow APR as stablecoin debt cost
             hyperlend_khype_tvl = max(hyperlend_khype_tvl, tvl)
-            if pool_id:
-                khype_borrow_pool_ids.add(pool_id)
         elif proj == "hyperlend-pooled" and any(s in sym for s in ("USDC", "USDT", "USDXL", "FEUSD")) and tvl > hyperlend_usdc_tvl:
             hyperlend_usdc_apy, hyperlend_usdc_tvl = apy, tvl
             hyperlend_usdc_pool_id = pool_id
+            if pool_id:
+                loop_stable_borrow_pool_ids.add(pool_id)
         elif proj == "felix-cdp" and sym == "WHYPE":
             felix_whype_tvl = max(felix_whype_tvl, tvl)
             if pool_id:
-                khype_borrow_pool_ids.add(pool_id)
+                loop_stable_borrow_pool_ids.add(pool_id)
         elif proj == "felix-cdp" and "KHYPE" in sym and pool_id:
-            khype_borrow_pool_ids.add(pool_id)
+            loop_stable_borrow_pool_ids.add(pool_id)
         elif proj in ("felix-cdp", "felix") and sym == "FEUSD" and tvl > felix_stab_tvl:
             # Separate Felix CDP FEUSD Stability Pool from pure USDC lending while preserving fallback
             felix_stab_apy, felix_stab_tvl = apy, tvl
+            if pool_id:
+                loop_stable_borrow_pool_ids.add(pool_id)
         elif proj in ("felix-cdp", "felix") and any(s in sym for s in ("USDC", "USDXL", "USDT")) and tvl > felix_usdc_tvl:
             felix_usdc_apy, felix_usdc_tvl = apy, tvl
+            if pool_id:
+                loop_stable_borrow_pool_ids.add(pool_id)
         elif proj == "liminal-basis" and "LIMUSD" in sym and tvl >= liminal_limusd_tvl:
             liminal_limusd_apy, liminal_limusd_tvl = apy, tvl
         elif proj == "liminal-basis" and "HYPE" in sym:
@@ -506,7 +514,7 @@ def fetch_hyperevm_yield_inputs(
                     b_base = _f(row.get("apyBaseBorrow"), 0.0)
                     b_rew = _f(row.get("apyRewardBorrow"), 0.0)
                     net_b = max(0.0, b_base - b_rew) if b_base > 0.0 else 0.0
-                    if pid in khype_borrow_pool_ids and net_b > 0.0:
+                    if pid in loop_stable_borrow_pool_ids and net_b > 0.0:
                         khype_borrow_apr = max(khype_borrow_apr, net_b)
                     if pid in limusd_borrow_pool_ids and net_b > 0.0:
                         limusd_borrow_apr = max(limusd_borrow_apr, net_b)
