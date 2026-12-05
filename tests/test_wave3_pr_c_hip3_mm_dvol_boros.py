@@ -758,3 +758,57 @@ def test_pr138_round2_ewma14_open_pos_dvol_queue_cap_and_boros_settle_fee_teleme
         btc_dvol=65.0,
     )
     assert res_b["summaries"]["xyz:SILVER"]["inventory_usd"] <= 250.0 + 1e-6
+
+
+def test_pr138_round3_cex_short_interval_14d_ewma_full_window_and_okx_pagination() -> None:
+    """PR #138 round-3 Codex regression: 1h-interval CEX funding fetches full 336h window (Gate single call + OKX pagination) and suppresses truncated 14d EWMAs."""
+    t_end = 1_796_400_000  # seconds
+    # Build 360 hourly records: steady 8.76% APR (0.00001/h) except a 1-bar spike (100% APR) at T-47h
+    # (which would seed a truncated 48-row window at ~77% APR instead of ~9% APR!)
+    gate_360 = []
+    for h in range(360):
+        ts_s = t_end - (359 - h) * 3_600
+        rate = 0.000114 if h == (360 - 48) else 0.000010  # ~100% APR spike vs 8.76% APR baseline
+        gate_360.append({"t": ts_s, "r": str(rate)})
+
+    seen_gate_limits: list[int] = []
+
+    def gate_handler(req: httpx.Request) -> httpx.Response:
+        lim = int(req.url.params.get("limit") or 48)
+        seen_gate_limits.append(lim)
+        # Return most recent `lim` rows (like Gate API)
+        return httpx.Response(200, json=list(reversed(gate_360[-lim:])))
+
+    with httpx.Client(transport=httpx.MockTransport(gate_handler)) as c_gate:
+        ew72, ew7d, ew14d = bff.fetch_cex_funding_ewma_14d_apr_pct(c_gate, "gate", "ETH")
+    assert seen_gate_limits == [360]
+    assert ew72 is not None and ew7d is not None and ew14d is not None
+    # With full 360h history, the single 1h spike does NOT dominate the 14d EWMA (~9%, NOT ~77%!)
+    assert 8.0 <= ew14d <= 10.5
+
+    # OKX pagination (max 100/page) paginates across 4 pages via `after` to cover 336h on 1h contracts
+    okx_360_desc = [
+        {"fundingTime": str((t_end - h * 3_600) * 1_000), "fundingRate": str(0.000114 if h == 47 else 0.000010)}
+        for h in range(360)
+    ]
+    okx_pages = {"n": 0}
+
+    def okx_handler(req: httpx.Request) -> httpx.Response:
+        okx_pages["n"] += 1
+        lim = int(req.url.params.get("limit") or 100)
+        after = req.url.params.get("after")
+        pool = okx_360_desc if after is None else [r for r in okx_360_desc if int(r["fundingTime"]) < int(after)]
+        return httpx.Response(200, json={"code": "0", "data": pool[:lim]})
+
+    with httpx.Client(transport=httpx.MockTransport(okx_handler)) as c_okx:
+        o72, o7d, o14d = bff.fetch_cex_funding_ewma_14d_apr_pct(c_okx, "okx", "ETH")
+    assert okx_pages["n"] == 4
+    assert o72 is not None and o7d is not None and o14d is not None
+    assert 8.0 <= o14d <= 10.5
+
+    # Truncated 48h history (e.g. brand-new 1h listing) MUST NOT publish a misleading 14d EWMA!
+    short_48 = gate_360[-48:]
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=short_48))) as c_short:
+        s72, s7d, s14d = bff.fetch_cex_funding_ewma_14d_apr_pct(c_short, "gate", "NEWCOIN")
+    assert s72 is not None
+    assert s7d is None and s14d is None

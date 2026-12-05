@@ -600,19 +600,35 @@ def fetch_hl_funding_ewma_14d_apr_pct(
     )
 
 
+def _row_ts_sec(row: dict[str, Any], ts_key: str) -> float:
+    raw = _f(row.get(ts_key), 0.0)
+    if raw <= 0.0:
+        return 0.0
+    return (raw / 1_000.0) if raw > 1e11 else raw
+
+
 def fetch_cex_funding_ewma_14d_apr_pct(
     client: httpx.Client,
     venue: str,
     coin: str,
     *,
-    limit: int = 48,
+    limit: int = 360,
+    lookback_hours: float = 336.0,
     timeout_s: float = 8.0,
 ) -> tuple[float | None, float | None, float | None]:
-    """Fetch Gate.io / Binance / OKX funding history and return ``(ewma_72h, ewma_7d, ewma_14d)``."""
+    """Fetch Gate.io / Binance / OKX funding history covering ``lookback_hours`` (336h) and return ``(ewma_72h, ewma_7d, ewma_14d)``.
+
+    Uses a 360-record window for Gate/Binance (covering >=14d even for 1h contracts) and paginates
+    OKX ``funding-rate-history`` via ``after`` (max 100/page, up to 4 pages) until the full 336h
+    window is covered. Suppresses 7d / 14d outputs when the returned history spans less than 75%
+    of the requested horizon so truncated boundary spikes cannot masquerade as long-term EWMAs.
+    """
     v = str(venue or "").strip().lower()
     sym_u = str(coin or "").strip().upper()
     if not sym_u:
         return None, None, None
+    eff_limit = max(6, int(limit))
+    target_span_sec = max(24.0, float(lookback_hours)) * 3_600.0
     rows: list[dict[str, Any]] = []
     ts_key = "t"
     rate_key = "r"
@@ -620,7 +636,7 @@ def fetch_cex_funding_ewma_14d_apr_pct(
         if v == "gate":
             resp = client.get(
                 GATE_FUNDING_HISTORY_URL,
-                params={"contract": f"{sym_u}_USDT", "limit": max(6, int(limit))},
+                params={"contract": f"{sym_u}_USDT", "limit": min(1000, eff_limit)},
                 timeout=timeout_s,
             )
             resp.raise_for_status()
@@ -630,7 +646,7 @@ def fetch_cex_funding_ewma_14d_apr_pct(
         elif v == "binance":
             resp = client.get(
                 BINANCE_FUNDING_HISTORY_URL,
-                params={"symbol": f"{sym_u}USDT", "limit": max(6, int(limit))},
+                params={"symbol": f"{sym_u}USDT", "limit": min(1000, eff_limit)},
                 timeout=timeout_s,
             )
             resp.raise_for_status()
@@ -639,36 +655,73 @@ def fetch_cex_funding_ewma_14d_apr_pct(
                 rows = [r for r in payload if isinstance(r, dict)]
             ts_key, rate_key = "fundingTime", "fundingRate"
         elif v == "okx":
-            resp = client.get(
-                OKX_FUNDING_HISTORY_URL,
-                params={"instId": f"{sym_u}-USDT-SWAP", "limit": max(6, int(limit))},
-                timeout=timeout_s,
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            data = payload.get("data") if isinstance(payload, dict) else None
-            if isinstance(data, list):
-                rows = [r for r in data if isinstance(r, dict)]
             ts_key, rate_key = "fundingTime", "fundingRate"
+            page_limit = min(100, eff_limit)
+            seen_ts: set[int] = set()
+            after_cursor: str | None = None
+            max_pages = max(1, min(6, (eff_limit + page_limit - 1) // page_limit))
+            for _ in range(max_pages):
+                params: dict[str, Any] = {"instId": f"{sym_u}-USDT-SWAP", "limit": page_limit}
+                if after_cursor is not None:
+                    params["after"] = after_cursor
+                resp = client.get(OKX_FUNDING_HISTORY_URL, params=params, timeout=timeout_s)
+                resp.raise_for_status()
+                payload = resp.json()
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(data, list) or not data:
+                    break
+                page_rows = [r for r in data if isinstance(r, dict)]
+                oldest_raw: int | None = None
+                added = 0
+                for r in page_rows:
+                    ts_raw = int(_f(r.get(ts_key), 0.0))
+                    if ts_raw > 0:
+                        if oldest_raw is None or ts_raw < oldest_raw:
+                            oldest_raw = ts_raw
+                        if ts_raw in seen_ts:
+                            continue
+                        seen_ts.add(ts_raw)
+                    rows.append(r)
+                    added += 1
+                if added == 0 or len(page_rows) < page_limit or oldest_raw is None:
+                    break
+                cur_ts_secs = [_row_ts_sec(r, ts_key) for r in rows if _row_ts_sec(r, ts_key) > 0.0]
+                if cur_ts_secs and (max(cur_ts_secs) - min(cur_ts_secs)) >= target_span_sec:
+                    break
+                after_cursor = str(oldest_raw)
         else:
             return None, None, None
     except Exception:
         return None, None, None
     if not rows:
         return None, None, None
-    rows.sort(key=lambda r: _f(r.get(ts_key), 0.0))
+    # Deduplicate by normalized timestamp and sort chronologically
+    dedup_by_ts: dict[float, dict[str, Any]] = {}
+    for r in rows:
+        ts_s = _row_ts_sec(r, ts_key)
+        if ts_s > 0.0:
+            dedup_by_ts[ts_s] = r
+    if dedup_by_ts:
+        rows = [dedup_by_ts[k] for k in sorted(dedup_by_ts.keys())]
+    else:
+        rows.sort(key=lambda r: _f(r.get(ts_key), 0.0))
     ts_list = [_f(r.get(ts_key), 0.0) for r in rows if _f(r.get(ts_key), 0.0) > 0.0]
     row_iv_s = next((_f(r.get("funding_interval"), 0.0) for r in rows if _f(r.get("funding_interval"), 0.0) > 0.0), 0.0)
     step_hours = max(0.5, min(24.0, row_iv_s / 3_600.0)) if row_iv_s > 0.0 else _infer_step_hours(ts_list, 8.0)
+    ts_secs = [_row_ts_sec(r, ts_key) for r in rows if _row_ts_sec(r, ts_key) > 0.0]
+    span_hours = ((max(ts_secs) - min(ts_secs)) / 3_600.0) if len(ts_secs) >= 2 else 0.0
     periods_per_day = 24.0 / step_hours
     aprs = [fr * periods_per_day * 365.0 for row in rows if (fr := _opt_pct(row.get(rate_key))) is not None]
     if not aprs:
         return None, None, None
-    return (
-        compute_funding_ewma_apr_pct(aprs, tau_hours=72.0, step_hours=step_hours),
-        compute_funding_ewma_apr_pct(aprs, tau_hours=168.0, step_hours=step_hours),
-        compute_funding_ewma_apr_pct(aprs, tau_hours=336.0, step_hours=step_hours),
+    ew72 = compute_funding_ewma_apr_pct(aprs, tau_hours=72.0, step_hours=step_hours) if (span_hours >= 24.0 or len(ts_secs) < 2) else None
+    ew7d = compute_funding_ewma_apr_pct(aprs, tau_hours=168.0, step_hours=step_hours) if (span_hours >= 126.0 or len(ts_secs) < 2) else None
+    ew14d = (
+        compute_funding_ewma_apr_pct(aprs, tau_hours=336.0, step_hours=step_hours)
+        if (span_hours >= 0.75 * float(lookback_hours) or len(ts_secs) < 2)
+        else None
     )
+    return ew72, ew7d, ew14d
 
 
 def _walk_boros_l2_side(
