@@ -1502,6 +1502,13 @@ export function MarketRadarWorkspace({
           base={scanRow.base}
           legs={scanRow.short && scanRow.long ? { short: scanRow.short, long: scanRow.long } : null}
           source={scanSel.list === "live" ? "live" : scanSel.list === "persist" ? "persistence" : undefined}
+          liveApr={
+            scanSel.list === "live"
+              ? (hip3LiveOppsFiltered.find(
+                  (o) => o.base_symbol === scanRow.base && o.short_symbol === scanRow.short && o.long_symbol === scanRow.long,
+                )?.spread_apr_pct ?? null)
+              : null
+          }
           persist={
             (data?.frontier_history?.hip3_persistence ?? []).find(
               (r) => r.base_symbol === scanRow.base && r.short_symbol === scanRow.short && r.long_symbol === scanRow.long,

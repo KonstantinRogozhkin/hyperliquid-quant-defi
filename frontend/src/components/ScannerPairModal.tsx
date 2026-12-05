@@ -229,6 +229,7 @@ export function ScannerPairModal({
   spot,
   legs: selectedLegs,
   source,
+  liveApr,
   onClose,
   onPrev,
   onNext,
@@ -241,6 +242,8 @@ export function ScannerPairModal({
   /** Exact HIP-3 pair of the clicked row, so a live row never resolves to an older persistence pair. */
   legs?: { short: string; long: string } | null;
   source?: "persistence" | "live";
+  /** Current spread APR of the clicked live-scan row (shown before history loads). */
+  liveApr?: number | null;
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;
@@ -320,7 +323,14 @@ export function ScannerPairModal({
           : "");
   const legs = parseLegs(direction);
   const stats = data?.stats;
-  const scannerApr = kind === "hip3" ? num(persist?.latest_apr_pct ?? data?.snapshot.latest_apr_pct) : num(spot?.funding_apr_pct);
+  // The "current APR" must come from the artifact the row was opened from: a live-scan row reports
+  // ``spread_apr_pct`` of its own snapshot, a persistence row its ``latest_apr_pct``.
+  const scannerApr =
+    kind !== "hip3"
+      ? num(spot?.funding_apr_pct)
+      : source === "live"
+        ? num(data?.snapshot.spread_apr_pct ?? liveApr ?? null)
+        : num(persist?.latest_apr_pct ?? data?.snapshot.latest_apr_pct ?? null);
   const realized7d = stats?.realized_net_apr_7d_pct ?? null;
   const posShare = stats?.funding_positive_share_pct ?? null;
 

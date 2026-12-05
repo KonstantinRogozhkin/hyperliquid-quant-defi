@@ -244,3 +244,24 @@ describe("ScannerPairModal review fixes", () => {
     expect(await within(screen.getByRole("dialog")).findByText("2 / 2")).toBeInTheDocument();
   });
 });
+
+describe("ScannerPairModal live APR", () => {
+  it("uses the live snapshot's spread_apr_pct (not a stale persistence APR) for live rows and builds the verdict", async () => {
+    mockFetch(payload({ snapshot: { spread_apr_pct: 12 }, stats: { ...payload().stats, realized_net_apr_7d_pct: 11, funding_positive_share_pct: 80 } }));
+    render(
+      <ScannerPairModal
+        kind="hip3"
+        base="GOOGL"
+        legs={{ short: "io:GOOGL", long: "xyz:GOOGL" }}
+        source="live"
+        liveApr={12}
+        persist={persistRow({ base_symbol: "GOOGL", latest_apr_pct: 99 })}
+        onClose={() => undefined}
+      />,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("+12.0%", { selector: ".dm-kpi > .dm-kpi-value" })).toBeInTheDocument();
+    expect(await within(dialog).findByText(/The scanner sees \+12\.0% now/)).toBeInTheDocument();
+    expect(within(dialog).queryByText("+99.0%")).toBeNull();
+  });
+});
