@@ -2143,6 +2143,8 @@ def build_payback_payload(
     cta_st = (autopilot or {}).get("cta_state") if isinstance((autopilot or {}).get("cta_state"), dict) else {}
     cta_cum_cost = abs(_sf(cta_st.get("cum_cost_usd"), 0.0))
     ap_sunk_fees = ap_mgmt + ap_perf + ap_reb_cost + cta_cum_cost
+    ap_rt_pb_top = (autopilot.get("risk_telemetry") or {}) if isinstance(autopilot, dict) else {}
+    eff_tier0_apr_ap = max(0.0, _sf(ap_rt_pb_top.get("tier0_lending_apr_pct"), 5.0))
     if ap_sleeves:
         for sl in ap_sleeves:
             if not isinstance(sl, dict):
@@ -2252,19 +2254,44 @@ def build_payback_payload(
                 ap_gross_daily += ys_dir_daily
                 ap_reserve_ntl += alloc_usd
             elif s_name == "crisis_cta":
+                from hl_quant.hl_autopilot import _load_local_funding_apr_map
+
                 cta_lev = abs(_sf(cta_st.get("gross_leverage"), 0.0))
                 cta_ntl = alloc_usd * cta_lev
                 cta_exit = cta_ntl * 0.00045
-                cta_drag = -cta_ntl * 0.02 / 365.0
+                cta_collat_enabled = bool(cta_st.get("collateral_yield_enabled", True))
+                cta_idle_sh = (
+                    max(0.0, min(0.90, _sf(cta_st.get("idle_collateral_swept_share"), max(0.0, 1.0 - cta_lev * 0.20))))
+                    if cta_collat_enabled
+                    else 0.0
+                )
+                cta_collat_daily = alloc_usd * cta_idle_sh * (eff_tier0_apr_ap / 100.0) / 365.0
+                persisted_cta_fund = (
+                    cta_st.get("funding_apr_by_coin") if isinstance(cta_st.get("funding_apr_by_coin"), dict) else {}
+                )
+                cta_fund_map = {**_load_local_funding_apr_map(data_root), **persisted_cta_fund}
+                cta_fallback_cost_apr = abs(_sf(cta_st.get("funding_cost_fallback_apr_pct"), 10.0))
                 cta_weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
                 cta_opened_map = cta_st.get("leg_opened_ms") if isinstance(cta_st.get("leg_opened_ms"), dict) else {}
                 cta_active = [(str(k), _sf(w, 0.0)) for k, w in cta_weights.items() if abs(_sf(w, 0.0)) >= 1e-4]
-                ap_gross_daily += cta_drag
+                cta_funding_daily = 0.0
                 ap_exit_cost += cta_exit
                 ap_active_ntl += cta_ntl
+                ap_reserve_ntl += alloc_usd * cta_idle_sh
                 ap_open_cnt += len(cta_active)
                 for k_sym, w_val in cta_active:
                     leg_u = abs(w_val) * alloc_usd
+                    base_k = k_sym.split(":", 1)[-1].upper()
+                    f_apr_raw = cta_fund_map.get(k_sym, cta_fund_map.get(base_k))
+                    # Longs (w > 0) pay positive funding; shorts (w < 0) receive positive funding.
+                    # When no live/local funding rate exists for a coin, retain Autopilot's conservative cost fallback.
+                    leg_carry_apr = (
+                        (-_sf(f_apr_raw, 0.0) if w_val > 0.0 else _sf(f_apr_raw, 0.0))
+                        if f_apr_raw is not None
+                        else -cta_fallback_cost_apr
+                    )
+                    leg_daily = leg_u * (leg_carry_apr / 100.0) / 365.0
+                    cta_funding_daily += leg_daily
                     opened_ms_raw = cta_opened_map.get(k_sym)
                     cta_held_h = (
                         round(max(0.0, (now_ms - int(opened_ms_raw)) / 3_600_000.0), 1)
@@ -2285,14 +2312,15 @@ def build_payback_payload(
                             "basis_mtm_usd": 0.0,
                             "net_pnl_usd": 0.0,
                             "payback_pct": 0.0,
-                            "carry_per_day_usd": round(-leg_u * 0.02 / 365.0, 2),
-                            "live_apr_pct": -2.0,
+                            "carry_per_day_usd": round(leg_daily, 2),
+                            "live_apr_pct": round(leg_carry_apr, 2),
                             "eta_breakeven_hours": None,
-                            "status_code": "recovering",
+                            "status_code": "in_profit" if leg_carry_apr >= 0.0 else "recovering",
                             "status_en": "Crisis tail hedge",
                             "status_ru": "Защитный CTA-рукав",
                         }
                     )
+                ap_gross_daily += cta_collat_daily + cta_funding_daily
     else:
         ap_gross_daily = (
             sp_gross_daily * (85_000.0 / max(sp_eq, 1.0))

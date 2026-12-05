@@ -51,10 +51,19 @@ def analyze_hlp_vault_delta(
     autopilot_hlp_alloc_usd: float = 0.0,
     top_n: int = 10,
     min_hedge_notional_usd: float = 10.0,
+    vault_tvl_usd: float | None = None,
 ) -> dict[str, Any]:
-    """Compute HLP vault net directional exposure and scaled hedge notionals."""
+    """Compute HLP vault net directional exposure and scaled hedge notionals.
+
+    When ``vault_tvl_usd`` (from ``vaultDetails.portfolio``) is provided and exceeds the raw
+    perp clearinghouse ``accountValue`` (which omits spot/parent vault collateral), uses the
+    true HLP vault TVL as the denominator so ``hlp_net_directional_pct`` and hedge scaling
+    are not overstated by ~3x.
+    """
     margin_sum = clearinghouse_state.get("marginSummary") or clearinghouse_state.get("crossMarginSummary") or {}
-    hlp_equity = max(_f(margin_sum.get("accountValue")), 0.0)
+    ch_equity = max(_f(margin_sum.get("accountValue")), 0.0)
+    tvl_val = max(_f(vault_tvl_usd), 0.0) if vault_tvl_usd is not None else 0.0
+    hlp_equity = max(ch_equity, tvl_val)
     asset_positions = clearinghouse_state.get("assetPositions") or []
 
     rows: list[dict[str, Any]] = []
@@ -106,6 +115,8 @@ def analyze_hlp_vault_delta(
     return {
         "hlp_vault_address": HLP_VAULT_ADDRESS,
         "hlp_equity_usd": round(hlp_equity, 2),
+        "hlp_clearinghouse_equity_usd": round(ch_equity, 2),
+        "hlp_vault_tvl_usd": round(tvl_val, 2),
         "hlp_gross_notional_usd": round(gross_ntl_usd, 2),
         "hlp_net_delta_usd": round(net_delta_usd, 2),
         "hlp_net_directional_pct": round(net_dir_pct, 3),
@@ -117,8 +128,34 @@ def analyze_hlp_vault_delta(
     }
 
 
-def fetch_hlp_child_addresses(client: httpx.Client, *, info_url: str = HL_INFO_URL) -> list[str]:
-    """Fetch HLP child strategy vault addresses via ``vaultDetails`` (raises on transport/HTTP error)."""
+def _extract_vault_tvl_usd(payload: dict[str, Any]) -> float:
+    """Extract total HLP vault TVL (USD) from ``vaultDetails`` portfolio history."""
+    portfolio = payload.get("portfolio")
+    if isinstance(portfolio, list):
+        # Prefer allTime or day full-vault accountValueHistory (excludes perp-only perpDay/perpAllTime)
+        by_name: dict[str, Any] = {}
+        for item in portfolio:
+            if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[0], str):
+                by_name[item[0]] = item[1]
+        for key in ("day", "allTime", "week", "month"):
+            p_data = by_name.get(key)
+            if isinstance(p_data, dict):
+                hist = p_data.get("accountValueHistory") or []
+                if isinstance(hist, list) and hist:
+                    last_pt = hist[-1]
+                    if isinstance(last_pt, (list, tuple)) and len(last_pt) >= 2:
+                        val = _f(last_pt[1], 0.0)
+                        if val > 0.0:
+                            return val
+    for direct_k in ("tvl", "tvlUsd", "accountValue"):
+        val = _f(payload.get(direct_k), 0.0)
+        if val > 0.0:
+            return val
+    return 0.0
+
+
+def fetch_hlp_vault_details(client: httpx.Client, *, info_url: str = HL_INFO_URL) -> tuple[list[str], float]:
+    """Fetch HLP child strategy vault addresses and total vault TVL (USD) via ``vaultDetails``."""
     resp = client.post(info_url, json={"type": "vaultDetails", "vaultAddress": HLP_VAULT_ADDRESS})
     resp.raise_for_status()
     payload = resp.json()
@@ -127,7 +164,15 @@ def fetch_hlp_child_addresses(client: httpx.Client, *, info_url: str = HL_INFO_U
     rel = payload.get("relationship") or {}
     data = rel.get("data") if isinstance(rel, dict) else {}
     children = data.get("childAddresses") if isinstance(data, dict) else []
-    return [str(a).strip() for a in (children or []) if str(a).strip()]
+    child_addrs = [str(a).strip() for a in (children or []) if str(a).strip()]
+    vault_tvl_usd = _extract_vault_tvl_usd(payload)
+    return child_addrs, vault_tvl_usd
+
+
+def fetch_hlp_child_addresses(client: httpx.Client, *, info_url: str = HL_INFO_URL) -> list[str]:
+    """Fetch HLP child strategy vault addresses via ``vaultDetails`` (raises on transport/HTTP error)."""
+    child_addrs, _ = fetch_hlp_vault_details(client, info_url=info_url)
+    return child_addrs
 
 
 def merge_clearinghouse_states(states: list[dict[str, Any]]) -> dict[str, Any]:
@@ -184,11 +229,12 @@ def run_hlp_delta_hedge_tick(
     hlp_alloc = max(direct_hlp_alloc, consolidated_hlp_alloc)
 
     child_addrs: list[str] = []
+    vault_tvl_usd = 0.0
     if clearinghouse_state is None:
         own_client = client is None
         http_client = client or httpx.Client(timeout=20.0)
         try:
-            child_addrs = fetch_hlp_child_addresses(http_client, info_url=info_url)
+            child_addrs, vault_tvl_usd = fetch_hlp_vault_details(http_client, info_url=info_url)
             states: list[dict[str, Any]] = []
             for addr in [HLP_VAULT_ADDRESS, *child_addrs]:
                 resp = http_client.post(info_url, json={"type": "clearinghouseState", "user": addr})
@@ -204,7 +250,11 @@ def run_hlp_delta_hedge_tick(
     else:
         ch = clearinghouse_state
 
-    report = analyze_hlp_vault_delta(ch, autopilot_hlp_alloc_usd=hlp_alloc)
+    report = analyze_hlp_vault_delta(
+        ch,
+        autopilot_hlp_alloc_usd=hlp_alloc,
+        vault_tvl_usd=vault_tvl_usd if vault_tvl_usd > 0.0 else None,
+    )
     report["child_vaults_count"] = len(child_addrs)
     report["observed_at_ms"] = ts_ms
     report["observed_at_utc"] = obs_utc
