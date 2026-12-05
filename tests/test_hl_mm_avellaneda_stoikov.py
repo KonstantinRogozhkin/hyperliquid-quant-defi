@@ -133,7 +133,11 @@ def test_l2_replay_simulation_captures_spread_and_controls_inventory():
     assert '<table bordered striped>' in rich
 
 
-def test_live_mm_session_refuses_only_isolated_and_cleans_up_orders_on_exit():
+def test_live_mm_session_refuses_only_isolated_and_cleans_up_orders_on_exit(monkeypatch: pytest.MonkeyPatch):
+    vclock = [mm.time.monotonic()]
+    monkeypatch.setattr(mm.time, "monotonic", lambda: vclock[0])
+    monkeypatch.setattr(mm.time, "sleep", lambda s: vclock.__setitem__(0, vclock[0] + max(0.0, float(s))))
+
     def handler(req: httpx.Request) -> httpx.Response:
         body = json.loads(req.content)
         t = body["type"]

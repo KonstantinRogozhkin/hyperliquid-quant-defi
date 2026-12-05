@@ -927,12 +927,14 @@ def make_hyperevm_rpc_client(
 
     def _handler(request: httpx.Request) -> httpx.Response:
         url_str = str(request.url)
+        body = json.loads(request.content.decode("utf-8")) if request.content else {}
         if url_str in lat_map and lat_map[url_str] > 0:
-            time.sleep(lat_map[url_str] / 1000.0)
+            # RPC latency is only measured on eth_blockNumber probes/health checks;
+            # avoid multiplying sleep across dozens of eth_call pool reads.
+            if not isinstance(body, dict) or body.get("method") in (None, "eth_blockNumber"):
+                time.sleep(lat_map[url_str] / 1000.0)
         if url_str in fail_set:
             return httpx.Response(503, json={"error": "simulated_rpc_unavailable"})
-
-        body = json.loads(request.content.decode("utf-8")) if request.content else {}
 
         # HyperCore Info API POSTs
         if isinstance(body, dict) and "type" in body:

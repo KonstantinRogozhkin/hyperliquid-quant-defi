@@ -286,12 +286,16 @@ def test_paper_tick_cli_defaults_and_refresh_cycles(tmp_path: Path, monkeypatch:
         return {"equity_usd": 10_000.0, "summaries": {"xyz:NVDA": {}}}
 
     runner = CliRunner()
-    with patch.object(paper_cli.mm, "discover_mm_target_coins", return_value=("xyz:NVDA",)) as mock_disc, patch.object(
-        paper_cli, "fetch_cex_bbo_mids", return_value={}
-    ), patch.object(paper_cli, "fetch_hip3_lead_reference_mids", return_value={}), patch.object(
-        paper_cli, "warm_up_tkan_micro_burst", return_value=0
-    ), patch.object(
-        paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick
+    with (
+        patch.object(paper_cli, "_fetch_hip3_markets_safe", return_value=[]),
+        patch.object(paper_cli.mm, "discover_mm_target_coins", return_value=("xyz:NVDA",)) as mock_disc,
+        patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}),
+        patch.object(paper_cli, "fetch_hip3_lead_reference_mids", return_value={}),
+        patch.object(paper_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(paper_cli, "warm_up_tkan_micro_burst", return_value=0),
+        patch.object(paper_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
+        patch.object(paper_cli.time, "sleep", return_value=None),
+        patch.object(paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
     ):
         res = runner.invoke(
             paper_cli.app,

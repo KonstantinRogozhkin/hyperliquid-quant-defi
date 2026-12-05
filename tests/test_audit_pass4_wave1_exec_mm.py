@@ -545,7 +545,9 @@ def test_exec03_and_exec04_spot_base_fee_grossup_expires_after_reset_and_exit_bo
 
     # 3. Exception during exit leg passes fresh exit_books (not stale entry books) to _safe_unwind
     cfg = micro.build_contract(ROOT / "config/cross_usdc_micro_execution.yml", run_id="pass4-micro-exit")
-    monkeypatch.setattr(micro.time, "sleep", lambda _s: None)
+    vclock = [micro.time.monotonic()]
+    monkeypatch.setattr(micro.time, "monotonic", lambda: vclock[0])
+    monkeypatch.setattr(micro.time, "sleep", lambda s: vclock.__setitem__(0, vclock[0] + max(0.0, float(s))))
     seen_unwind_books: list[dict[str, Any]] = []
 
     class _ExitFailRunner(micro.MicroExecutionRunner):

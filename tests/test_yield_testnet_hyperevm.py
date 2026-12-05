@@ -58,6 +58,7 @@ def test_run_hl_testnet_executor_defaults_vol_50m_and_blocked_wlfi(monkeypatch: 
         lambda _c, _coins, open_orders=None: ({"BTC": (60000.0, 60001.0, 1000)}, {"BTC": (50_000.0, 50_000.0)}),
     )
     monkeypatch.setattr(mod.risk, "fetch_testnet_asset_ctxs", lambda _c: {})
+    monkeypatch.setattr(ex, "fetch_testnet_funding_apr", lambda _c: {})
 
     def fake_execute_rebalance_cycle(*args, **kwargs):
         captured["limits"] = kwargs["limits"]
@@ -112,6 +113,7 @@ def test_run_hl_testnet_executor_blocked_coins_env_and_cli_override(monkeypatch:
         lambda _c, _coins, open_orders=None: ({"BTC": (60000.0, 60001.0, 1000)}, {"BTC": (50_000.0, 50_000.0)}),
     )
     monkeypatch.setattr(mod.risk, "fetch_testnet_asset_ctxs", lambda _c: {})
+    monkeypatch.setattr(ex, "fetch_testnet_funding_apr", lambda _c: {})
     monkeypatch.setattr(
         ex,
         "execute_rebalance_cycle",

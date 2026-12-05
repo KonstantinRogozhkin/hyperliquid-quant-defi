@@ -233,6 +233,7 @@ def test_testnet_executor_blocks_crowd_squeeze_above_50pct_apr_and_enforces_5k_d
         lambda _c, _coins, open_orders=None: ({"BTC": (90_000.0, 90_005.0, 1000)}, {"BTC": (50_000.0, 50_000.0)}),
     )
     monkeypatch.setattr(mod.risk, "fetch_testnet_asset_ctxs", lambda _c: {})
+    monkeypatch.setattr(ex, "fetch_testnet_funding_apr", lambda _c: {})
 
     def _capture_cycle(*_args, **kwargs):
         captured["limits"] = kwargs["limits"]

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from decimal import Decimal
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -55,24 +57,74 @@ def test_deploy_dokploy_cli_help_and_arg_validation(monkeypatch, capsys) -> None
     assert "DOKPLOY_DEPLOY_TIMEOUT_S" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("script_path", PY_CLI_SCRIPTS, ids=lambda p: f"{p.parent.name}/{p.name}")
-def test_all_python_cli_scripts_support_help_without_secrets(script_path: Path) -> None:
+_BATCH_HELP_RUNNER = r"""
+import contextlib, io, json, os, runpy, sys, traceback
+
+results = {}
+base_path = list(sys.path)
+base_env = dict(os.environ)
+base_cwd = os.getcwd()
+
+for script in sys.argv[1:]:
+    buf_out = io.StringIO()
+    buf_err = io.StringIO()
+    rc = 0
+    sys.path[:] = base_path
+    os.environ.clear()
+    os.environ.update(base_env)
+    os.chdir(base_cwd)
+    sys.argv = [script, "--help"]
+    with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+        try:
+            runpy.run_path(script, run_name="__main__")
+        except SystemExit as exc:
+            if exc.code is None:
+                rc = 0
+            elif isinstance(exc.code, int):
+                rc = exc.code
+            else:
+                buf_err.write(str(exc.code))
+                rc = 1
+        except Exception:
+            traceback.print_exc(file=buf_err)
+            rc = 1
+    results[script] = {"rc": rc, "stdout": buf_out.getvalue(), "stderr": buf_err.getvalue()}
+
+sys.stdout.write(json.dumps(results))
+"""
+
+
+@pytest.fixture(scope="module")
+def python_cli_help_results() -> dict[str, dict[str, object]]:
+    """Run all Python CLI --help checks in a single secret-stripped subprocess to avoid 50x cold-import cost."""
     env = {
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("DOKPLOY_", "HL_TESTNET_", "TELEGRAM_"))
     }
+    env["COLUMNS"] = "120"
+    env["NO_COLOR"] = "1"
+    env["TERM"] = "dumb"
     proc = subprocess.run(
-        [sys.executable, str(script_path), "--help"],
+        [sys.executable, "-c", _BATCH_HELP_RUNNER, *(str(p) for p in PY_CLI_SCRIPTS)],
         cwd=REPO_ROOT,
         env=env,
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=60,
         check=False,
     )
-    assert proc.returncode == 0, f"{script_path} --help failed ({proc.returncode}): {proc.stderr}"
-    assert proc.stdout.strip(), f"{script_path} --help produced empty stdout"
+    assert proc.returncode == 0, f"Batch CLI --help runner crashed ({proc.returncode}): {proc.stderr}"
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.parametrize("script_path", PY_CLI_SCRIPTS, ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_all_python_cli_scripts_support_help_without_secrets(
+    script_path: Path, python_cli_help_results: dict[str, dict[str, object]]
+) -> None:
+    res = python_cli_help_results[str(script_path)]
+    assert res["rc"] == 0, f"{script_path} --help failed ({res['rc']}): {res['stderr']}"
+    assert str(res["stdout"]).strip(), f"{script_path} --help produced empty stdout"
 
 
 def test_colab_shard_bootstraps_hl_quant_path_without_editable_install() -> None:
@@ -81,32 +133,47 @@ def test_colab_shard_bootstraps_hl_quant_path_without_editable_install() -> None
     assert "overnight" not in src
 
 
+@pytest.fixture(scope="module")
+def zsh_ops_help_results() -> dict[str, tuple[int, str, int, str, str]]:
+    """Validate zsh syntax and --help across all ops scripts concurrently."""
+    if shutil.which("zsh") is None:
+        return {}
+
+    def _check(path: Path) -> tuple[str, tuple[int, str, int, str, str]]:
+        syntax = subprocess.run(
+            ["zsh", "-n", str(path)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        help_proc = subprocess.run(
+            ["zsh", str(path), "--help"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return str(path), (syntax.returncode, syntax.stderr, help_proc.returncode, help_proc.stdout, help_proc.stderr)
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(ZSH_OPS_SCRIPTS)))) as pool:
+        return dict(pool.map(_check, ZSH_OPS_SCRIPTS))
+
+
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed on this runner")
 @pytest.mark.parametrize("script_path", ZSH_OPS_SCRIPTS, ids=lambda p: p.name)
-def test_all_zsh_ops_scripts_syntax_realpath_and_help(script_path: Path) -> None:
+def test_all_zsh_ops_scripts_syntax_realpath_and_help(
+    script_path: Path, zsh_ops_help_results: dict[str, tuple[int, str, int, str, str]]
+) -> None:
     content = script_path.read_text(encoding="utf-8")
     assert "${0:A}" in content, f"{script_path.name} must resolve symlinks via ${{0:A}}"
 
-    syntax = subprocess.run(
-        ["zsh", "-n", str(script_path)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert syntax.returncode == 0, f"zsh -n {script_path.name} failed: {syntax.stderr}"
-
-    help_proc = subprocess.run(
-        ["zsh", str(script_path), "--help"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert help_proc.returncode == 0, f"zsh {script_path.name} --help failed: {help_proc.stderr}"
-    assert "Usage:" in help_proc.stdout
+    syn_rc, syn_err, help_rc, help_out, help_err = zsh_ops_help_results[str(script_path)]
+    assert syn_rc == 0, f"zsh -n {script_path.name} failed: {syn_err}"
+    assert help_rc == 0, f"zsh {script_path.name} --help failed: {help_err}"
+    assert "Usage:" in help_out
 
 
 def _sample_contract(run_id: str = "run-atomic-01") -> cme.MicroExecutionContract:
@@ -163,3 +230,27 @@ def test_build_hl_portfolio_dashboard_writes_atomically(tmp_path: Path) -> None:
     assert (data_root / "hl_desk_dashboard.html").exists()
     assert not list(out_html.parent.glob(".*.tmp"))
     assert not list(data_root.glob(".*.tmp"))
+
+
+def test_offline_network_guard_blocks_external_hosts_and_allows_loopback() -> None:
+    import socket
+
+    root_conftest = sys.modules.get("conftest") or sys.modules.get("tests.conftest")
+    assert root_conftest is not None
+
+    assert root_conftest._is_local_host("127.0.0.1") is True
+    assert root_conftest._is_local_host("localhost") is True
+    assert root_conftest._is_local_host("::1") is True
+    assert root_conftest._is_local_host("api.hyperliquid.xyz") is False
+
+    # Loopback DNS resolution succeeds
+    assert socket.getaddrinfo("127.0.0.1", 80)
+
+    if os.environ.get("HL_ALLOW_LIVE_TEST_NETWORK", "").strip().lower() in {"1", "true", "yes"}:
+        pytest.skip("offline network guard disabled via HL_ALLOW_LIVE_TEST_NETWORK")
+
+    # External host resolution is blocked immediately and recorded
+    with pytest.raises(root_conftest.ExternalNetworkBlockedError, match="api\\.hyperliquid\\.xyz"):
+        socket.getaddrinfo("api.hyperliquid.xyz", 443)
+    assert any("api.hyperliquid.xyz" in c for c in root_conftest._blocked_network_calls)
+    root_conftest._blocked_network_calls.clear()

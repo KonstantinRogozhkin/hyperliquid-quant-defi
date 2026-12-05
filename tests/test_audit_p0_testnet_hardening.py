@@ -108,6 +108,7 @@ def test_cli_defaults_strict_allowlist_and_tight_gates(monkeypatch: pytest.Monke
     monkeypatch.delenv("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", raising=False)
     monkeypatch.delenv("HL_TESTNET_ACCOUNT_ADDRESS", raising=False)
     monkeypatch.delenv("HL_TESTNET_PRIVATE_KEY", raising=False)
+    monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
 
     monkeypatch.setattr(mod.ex, "fetch_testnet_meta", lambda client: _meta())
     monkeypatch.setattr(
@@ -256,7 +257,8 @@ def test_leg_reconcile_unwinds_filled_leg_when_opposing_spread_wide() -> None:
     )
 
 
-def test_fetch_markout_series_retries_429_and_covers_all_perp_coins() -> None:
+def test_fetch_markout_series_retries_429_and_covers_all_perp_coins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda *_a: None)
     end_ms = 1_795_708_000_000
     fill_t = end_ms - 180_000
     fills = [

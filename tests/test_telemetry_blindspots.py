@@ -907,6 +907,7 @@ def test_codex_review_closing_weights_net_deposit_apr_backfill_and_overlap(tmp_p
             default_tier0_lending_apr_pct=0.0,
         ),
         now_ms=ts2,
+        daily_closes={},
     )
     assert res_tick["state"]["sleeve_pnl_backfill_v1"] is True
     assert res_tick["state"]["sleeve_cum_pnl_usd"]["stat_arb_paper"] >= 50.0

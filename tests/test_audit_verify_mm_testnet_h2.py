@@ -140,6 +140,7 @@ def test_mm_runner_wires_v31_preset_and_h2_biases(tmp_path: Path) -> None:
         patch.object(mm_cli, "_fetch_hip3_markets_safe", return_value=[]),
         patch.object(mm_cli, "fetch_hip3_lead_reference_mids", return_value={}),
         patch.object(mm_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(mm_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
         patch.object(mm_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
     ):
         res = runner.invoke(
@@ -279,6 +280,7 @@ def test_testnet_runner_defaults_and_scheduler_flags(tmp_path: Path) -> None:
     )
     bbo = {"ETH": (2999.0, 3001.0, 1_000_000), "BTC": (99990.0, 100010.0, 1_000_000)}
     with (
+        patch.object(exec_cli, "_load_dotenv", return_value=None),
         patch.object(exec_cli, "_load_targets", return_value={"ETH": 0.2, "BTC": -0.2}),
         patch.object(exec_cli.ex, "fetch_testnet_meta", return_value=meta),
         patch.object(
@@ -290,8 +292,10 @@ def test_testnet_runner_defaults_and_scheduler_flags(tmp_path: Path) -> None:
             ),
         ),
         patch.object(exec_cli.ex, "two_sided_bbo", return_value=bbo),
+        patch.object(exec_cli.ex, "fetch_testnet_funding_apr", return_value={}),
         patch.object(exec_cli.risk, "fetch_testnet_asset_ctxs", return_value={}),
         patch.object(exec_cli.ex, "fetch_testnet_account", return_value=acct),
+        patch.object(exec_cli.pta, "fetch_all_user_ledger_updates", return_value=[]),
         patch.object(exec_cli.ex, "execute_rebalance_cycle", side_effect=_fake_exec),
     ):
         res = runner.invoke(

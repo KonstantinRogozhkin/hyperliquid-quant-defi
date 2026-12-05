@@ -53,8 +53,15 @@ def test_cli_uses_tightened_lead_pull_bps_while_default_preserved(tmp_path: Path
         return {"equity_usd": 10000.0, "summaries": {"ETH": {}}}
 
     runner = CliRunner()
-    with patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}), patch.object(
-        paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick
+    with (
+        patch.object(paper_cli, "_fetch_hip3_markets_safe", return_value=[]),
+        patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}),
+        patch.object(paper_cli, "fetch_hip3_lead_reference_mids", return_value={}),
+        patch.object(paper_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(paper_cli, "warm_up_tkan_micro_burst", return_value=0),
+        patch.object(paper_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
+        patch.object(paper_cli.time, "sleep", return_value=None),
+        patch.object(paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
     ):
         result = runner.invoke(paper_cli.app, ["--data-root", str(tmp_path), "--coins", "ETH"])
     assert result.exit_code == 0, result.output

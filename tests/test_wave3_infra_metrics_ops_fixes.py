@@ -382,9 +382,6 @@ def test_h12_run_tick_scripts_use_atomic_ops_lock():
         assert "hl_quant.ops_lock" in text, name
         assert 'mkdir "${LOCK_DIR}"' not in text, name
         assert 'rm -rf "${LOCK_DIR}"' not in text, name
-        if shutil.which("zsh"):
-            proc = subprocess.run(["zsh", str(path), "--help"], capture_output=True, text=True, check=True)
-            assert "Usage:" in proc.stdout
 
 
 # --------------------------------------------------------------------------- 4. Dokploy Deploy Hardening (H-13)

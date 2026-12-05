@@ -469,7 +469,8 @@ def test_api_non_ascii_headers_stateless_siwe_flood_arb_cache_and_sentinels(
     hdrs = {"X-Forwarded-Proto": "https", "Host": "hl.example.com", "Origin": "https://hl.example.com"}
     legit_nonce = client.get("/api/v1/auth/nonce", headers=hdrs).json()
     for _ in range(600):
-        _ = client.get("/api/v1/auth/nonce", headers=hdrs)
+        _ = auth_mgr.issue_nonce(domain=legit_nonce["domain"], uri=legit_nonce["uri"])
+    assert client.get("/api/v1/auth/nonce", headers=hdrs).status_code == 200
     siwe_msg = "\n".join(
         [
             f"{legit_nonce['domain']} wants you to sign in with your Ethereum account:",
@@ -852,6 +853,7 @@ def test_codex_pr81_review_regressions(tmp_path: Path, monkeypatch: pytest.Monke
         cfg=sap.StatArbPaperConfig(max_tick_nav_jump_pct=0.0),
         now_ms=1_796_000_000_000 + 3_600_000,
         pairs=(),
+        candle_closes={},
         live_marks={"SOL": 150.0, "SUI": 2.0, "HYPE": 50.0},
         funding_rates_h={},
     )

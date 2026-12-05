@@ -33,7 +33,8 @@ def _meta(*coins: str, sz_decimals: int = 2) -> dict[str, ex.AssetSpec]:
 # --------------------------------------------------------------------------- 1. Testnet Executor & Risk Probe
 
 
-def test_c1_spot_clearinghouse_retries_429_and_raises_on_persistent_5xx():
+def test_c1_spot_clearinghouse_retries_429_and_raises_on_persistent_5xx(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ex.time, "sleep", lambda *_a: None)
     calls = {"spot": 0, "ua": 0}
 
     def recovering_handler(req: httpx.Request) -> httpx.Response:
@@ -529,18 +530,24 @@ def test_m7_mm_maker_rebate_sub10_flatten_leadlag_sub50ms_dms_warning_and_ws_rec
                 return json.dumps(
                     {"channel": "bbo", "data": {"coin": "ETH", "time": NOW, "bbo": [{"px": "2500.0", "sz": "5"}, {"px": "2500.5", "sz": "5"}]}}
                 )
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.03)
             return json.dumps({"channel": "pong"})
 
     def fake_connect(*_a, **_kw):
         conn_attempts["n"] += 1
         return _FakeWS(conn_attempts["n"])
 
+    real_asleep = asyncio.sleep
+
+    async def _fast_asleep(delay: float, *a, **kw):
+        await real_asleep(min(float(delay), 0.01), *a, **kw)
+
+    monkeypatch.setattr(mm.asyncio, "sleep", _fast_asleep)
     monkeypatch.setattr(websockets, "connect", fake_connect)
     with httpx.Client(transport=httpx.MockTransport(meta_handler)) as client:
         rc_summ, _, _ = asyncio.run(
             mm.run_live_mm_ws_session(
-                "ETH", ex.DryRunAdapter(), execute_live=False, duration_sec=1.0, enable_lead_lag=False, client=client
+                "ETH", ex.DryRunAdapter(), execute_live=False, duration_sec=0.15, enable_lead_lag=False, client=client
             )
         )
     assert conn_attempts["n"] >= 2
@@ -834,7 +841,12 @@ class _MockHL:
         return [{"coin": "BTC", "side": "A", "sz": "0.001", "px": "50000", "fee": "0.02", "oid": 8801, "crossed": True}]
 
 
-def test_c4_h52_m8_micro_execution_preflight_gate_modes_order_id_filter_and_bounded_unwind():
+def test_c4_h52_m8_micro_execution_preflight_gate_modes_order_id_filter_and_bounded_unwind(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    vclock = [micro.time.monotonic()]
+    monkeypatch.setattr(micro.time, "monotonic", lambda: vclock[0])
+    monkeypatch.setattr(micro.time, "sleep", lambda s: vclock.__setitem__(0, vclock[0] + max(0.0, float(s))))
     cfg = micro.build_contract(ROOT / "config/cross_usdc_micro_execution.yml", run_id="wave1-micro-run")
 
     # 1. Preflight accepts HL "disabled" & "portfolioMargin", hoists state() to 1 call, and uses _safe_error_code

@@ -278,8 +278,15 @@ def test_hip3_binance_symbol_none_and_cli_params(tmp_path: Path) -> None:
         return {"equity_usd": 10000.0, "summaries": {"xyz:TSLA": {}}}
 
     runner = CliRunner()
-    with patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}), patch.object(
-        paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick
+    with (
+        patch.object(paper_cli, "_fetch_hip3_markets_safe", return_value=[]),
+        patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}),
+        patch.object(paper_cli, "fetch_hip3_lead_reference_mids", return_value={}),
+        patch.object(paper_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(paper_cli, "warm_up_tkan_micro_burst", return_value=0),
+        patch.object(paper_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
+        patch.object(paper_cli.time, "sleep", return_value=None),
+        patch.object(paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
     ):
         result = runner.invoke(
             paper_cli.app,

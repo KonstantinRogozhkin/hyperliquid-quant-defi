@@ -420,7 +420,7 @@ def test_statarb_fetches_hip3_builder_contexts_and_payback_aggregates_partial_cl
     }
     import httpx
     res = sa.run_stat_arb_paper_tick(
-        httpx.Client(),
+        httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={}))),
         state_dir=sa_dir,
         cfg=cfg,
         now_ms=t_ny,
@@ -428,6 +428,10 @@ def test_statarb_fetches_hip3_builder_contexts_and_payback_aggregates_partial_cl
         candle_closes=closes,
         live_marks=None,
         funding_rates_h=None,
+        l2_books={
+            "xyz:NVDA": ([(149.98, 1000.0)], [(150.02, 1000.0)]),
+            "xyz:AVGO": ([(199.98, 1000.0)], [(200.02, 1000.0)]),
+        },
     )
     assert res["status"] == "ok"
     assert "xyz:NVDA/xyz:AVGO" in res["state"]["positions"]

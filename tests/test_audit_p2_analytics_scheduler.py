@@ -178,6 +178,7 @@ def test_hyperevm_skips_spot_arb_on_high_rpc_latency(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(defi, "compute_spot_perp_basis", lambda *_a, **_kw: [])
     monkeypatch.setattr(defi, "fetch_hl_vault_intelligence", lambda *_a, **_kw: [])
     monkeypatch.setattr(defi, "extract_extreme_funding_markets", lambda *_a, **_kw: [])
+    monkeypatch.setattr(defi, "scan_stable_peg_sweep_opportunities", lambda *_a, **_kw: [])
 
     snap = defi.run_hyperevm_defi_scan(max_spot_arb_rpc_latency_ms=300.0)
     assert snap.spot_arb_skipped_reason == "high_rpc_latency"

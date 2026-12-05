@@ -247,7 +247,9 @@ def test_w4_micro_execution_partial_exit_does_not_double_sell_spot_and_liq_fails
     # _safe_unwind MUST NOT sell another 0.002 BTC from pre-existing 0.50 BTC!
     from dataclasses import replace
 
-    monkeypatch.setattr(micro.time, "sleep", lambda *_a: None)
+    vclock = [micro.time.monotonic()]
+    monkeypatch.setattr(micro.time, "monotonic", lambda: vclock[0])
+    monkeypatch.setattr(micro.time, "sleep", lambda s: vclock.__setitem__(0, vclock[0] + max(0.0, float(s))))
     base_contract = micro.build_contract(ROOT / "config/cross_usdc_micro_execution.yml", run_id="w4-partial-exit")
     contract = replace(
         base_contract,

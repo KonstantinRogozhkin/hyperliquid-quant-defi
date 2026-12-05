@@ -249,6 +249,8 @@ def test_stat_arb_expanded_pairs_and_equity_proportional_sizing(tmp_path: Path) 
         pairs=pairs,
         now_ms=t_start + 60 * 3_600_000,
         candle_closes=candle_closes,
+        live_marks={c: vals[-1] for c, vals in candle_closes.items()},
+        funding_rates_h={},
     )
     st = res["state"]
     assert len(st["positions"]) == 6

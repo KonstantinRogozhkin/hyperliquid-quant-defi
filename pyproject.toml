@@ -31,6 +31,7 @@ testnet = [
 ]
 dev = [
   "pytest>=8.4.0",
+  "pytest-xdist>=3.8.0",
   "ruff>=0.14.0",
 ]
 
@@ -40,6 +41,10 @@ packages = ["src/hl_quant"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "src"]
+addopts = "-n auto --dist loadfile --tb=short -p no:pastebin -p no:doctest -p no:anyio"
+markers = [
+  "live_network: opt out of the offline network guard in tests/conftest.py",
+]
 filterwarnings = [
   "ignore:.*starlette\\.testclient.*:Warning",
 ]
@@ -47,6 +52,7 @@ filterwarnings = [
 [tool.ruff]
 target-version = "py311"
 line-length = 120
+extend-exclude = [".neira", "data", "frontend", "docs"]
 
 [tool.ruff.lint]
 select = ["E9", "E402", "F401", "F811", "F821", "F841"]
