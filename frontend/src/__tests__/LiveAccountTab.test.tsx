@@ -546,7 +546,9 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     expect(requestedStrategyUrls).toContain("/api/v1/strategies/spot_perp");
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("HyperCore Spot+Perp (+10% HLP)")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Performance" })).toHaveClass("tab-active");
+    const perfTab = within(dialog).getByRole("tab", { name: "Performance" });
+    expect(perfTab).toHaveClass("tab-active");
+    expect(perfTab).toHaveAttribute("aria-selected", "true");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -952,7 +954,9 @@ describe("Upgraded Market Scanner & MarketRadarWorkspace", () => {
     expect(screen.getByText("NY_OPEN")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Live L2 Opps" }));
     expect(screen.getByText("NVDA")).toBeInTheDocument();
-    expect(screen.getByText("xyz:NVDA / flx:NVDA")).toBeInTheDocument();
+    // legs render as Short / Long chips
+    expect(screen.getByText("xyz:NVDA").closest(".leg-chip")?.className).toContain("leg-short");
+    expect(screen.getByText("flx:NVDA").closest(".leg-chip")?.className).toContain("leg-long");
     expect(screen.getByText("Oracle Risk")).toBeInTheDocument();
 
     // Spot + Perp Carry Scanner card

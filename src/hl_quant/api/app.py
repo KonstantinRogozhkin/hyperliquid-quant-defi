@@ -48,6 +48,7 @@ from hl_quant.hl_diagnostics_doctor import (
 from hl_quant.hl_payback import build_payback_payload
 from hl_quant.hl_position_spread import STRATEGY_STATE_FILES as _SPREAD_STRATEGY_FILES
 from hl_quant.hl_position_spread import build_position_spread_payload
+from hl_quant.hl_scanner_pair_history import build_scanner_pair_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.hl_telemetry_diagnostics import (
     build_autopilot_attribution_payload,
@@ -1130,6 +1131,26 @@ def create_app(
             raise HTTPException(status_code=502, detail="Spread history temporarily unavailable") from exc
         if payload is None:
             raise HTTPException(status_code=404, detail="Open position not found")
+        return _sanitize_json_inner(payload, expose_addr=False)
+
+    _SCANNER_BASE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,32}$")
+
+    @app.get("/api/v1/scanner/pair-history")
+    def scanner_pair_history(response: Response, kind: str, base: str) -> dict[str, Any]:
+        _no_store(response)
+        k = str(kind or "").strip()
+        b = str(base or "").strip()
+        if k not in {"hip3", "spot_perp"}:
+            raise HTTPException(status_code=422, detail="kind must be hip3 or spot_perp")
+        if not _SCANNER_BASE_RE.match(b):
+            raise HTTPException(status_code=422, detail="Invalid base parameter")
+        try:
+            payload = build_scanner_pair_payload(resolved_data_root, k, b)
+        except Exception as exc:
+            logger.warning("scanner_pair_history failed (%s): %s", k, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Scanner history temporarily unavailable") from exc
+        if payload is None:
+            raise HTTPException(status_code=404, detail="Scanner row not found")
         return _sanitize_json_inner(payload, expose_addr=False)
 
     @app.get("/api/v1/trades")
