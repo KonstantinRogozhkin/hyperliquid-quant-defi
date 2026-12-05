@@ -273,6 +273,14 @@ def build_job_specs() -> list[JobSpec]:
             "--state-dir",
             str(data_dir / "paper/hl_cross_dex_paper"),
         ]
+        if _env_flag("HL_CROSS_DEX_ENABLE_PARADEX", True):
+            cmd.append("--enable-paradex")
+        else:
+            cmd.append("--no-enable-paradex")
+        if _env_flag("HL_CROSS_DEX_ENABLE_DYDX", True):
+            cmd.append("--enable-dydx")
+        else:
+            cmd.append("--no-enable-dydx")
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -330,6 +338,9 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_hl_spot_perp_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_spot_perp_paper"),
+            "--min-streak-spacing-hours",
+            os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "3.0"),
+            "--enforce-alo-maker-fee-floor",
         ]
         if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
             cmd.append("--enable-portfolio-margin")
@@ -412,6 +423,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_CTA_SHORT_TRAILING_STOP_PCT", "0.0"),
             "--micro-alpha-unproven-cap-weight",
             os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.05"),
+            "--boros-min-closed-trades",
+            os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "10"),
         ]
         if _env_flag("HL_AP_CTA_COV_VOL_TARGET", True):
             cmd.append("--enable-cta-cov-vol-target")
@@ -527,11 +540,13 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _stat_arb_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_stat_arb_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_stat_arb_paper"),
+            "--entry-z",
+            os.environ.get("HL_STAT_ARB_ENTRY_Z", "2.2"),
             "--max-slots",
             os.environ.get("HL_STAT_ARB_MAX_SLOTS", "8"),
             "--per-leg-leverage",
@@ -547,11 +562,19 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_STAT_ARB_MAX_DRIFT_Z", "1.5"),
             "--mfe-trailing-stop-vol-mult",
             os.environ.get("HL_STAT_ARB_MFE_TRAIL_VOL_MULT", "0.50"),
-            "--enable-hip3-growth-pairs",
             "--enable-realistic-alo-slippage",
             "--target-risk-usd",
-            os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "600"),
+            os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "900"),
         ]
+        if _env_flag("HL_STAT_ARB_ENABLE_HIP3_GROWTH", False):
+            cmd.append("--enable-hip3-growth-pairs")
+        else:
+            cmd.append("--no-enable-hip3-growth-pairs")
+        if _env_flag("HL_STAT_ARB_REQUIRE_NON_NEG_FUNDING", True):
+            cmd.append("--require-non-negative-funding")
+        else:
+            cmd.append("--allow-negative-funding")
+        return cmd
 
     def _stat_arb_exit_monitor_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
         return _stat_arb_paper_cmd(root, data_dir, tg) + ["--exit-only"]
@@ -603,6 +626,8 @@ def build_job_specs() -> list[JobSpec]:
             "--max-payback-ttm-share",
             os.environ.get("HL_BOROS_MAX_PAYBACK_TTM_SHARE", "0.35"),
             "--use-maker-entry-order",
+            "--underwater-require-nonpositive-edge",
+            "--use-market-margin-ratio",
         ]
 
     def _micro_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -621,6 +646,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_MICRO_ALPHA_TIER2_SCALE", "0.60"),
             "--settlement-alo-rt-cost-bps",
             os.environ.get("HL_MICRO_ALPHA_ALO_RT_COST_BPS", "3.0"),
+            "--settlement-min-pos-apr-pct",
+            os.environ.get("HL_MICRO_ALPHA_MIN_POS_APR_PCT", "25.0"),
             "--settlement-min-net-funding-bps",
             os.environ.get("HL_MICRO_ALPHA_MIN_NET_FUNDING_BPS", "0.5"),
             "--settlement-stop-loss-rvol-mult",

@@ -77,6 +77,7 @@ class MicroAlphaPaperConfig:
     settlement_entry_window_start_sec: int = 54 * 60
     settlement_entry_window_end_sec: int = 59 * 60 + 45
     settlement_min_abs_apr_pct: float = 0.0
+    settlement_min_pos_apr_pct: float = 0.0  # > 0 sets an asymmetric lower floor for positive funding (short-perp) entries
     settlement_use_maker_alo: bool = True
     settlement_beta_hedge: bool = False
     settlement_hedge_coin: str = "BTC"
@@ -1545,7 +1546,15 @@ def run_micro_alpha_paper_tick(
                 eff_side = snap_side
                 live_fund_delta_bps = 0.0
             eff_fund_apr_pct = eff_fund_bps * 87.6
-            if cfg.settlement_min_abs_apr_pct > 0.0 and abs(eff_fund_apr_pct) < cfg.settlement_min_abs_apr_pct:
+            if eff_fund_apr_pct > 0.0 and cfg.settlement_min_pos_apr_pct > 0.0:
+                eff_min_apr_req = (
+                    min(cfg.settlement_min_abs_apr_pct, cfg.settlement_min_pos_apr_pct)
+                    if cfg.settlement_min_abs_apr_pct > 0.0
+                    else cfg.settlement_min_pos_apr_pct
+                )
+            else:
+                eff_min_apr_req = cfg.settlement_min_abs_apr_pct
+            if eff_min_apr_req > 0.0 and abs(eff_fund_apr_pct) < eff_min_apr_req:
                 record_gate_rejection(
                     state,
                     ts_ms=ts_ms,
@@ -1553,7 +1562,7 @@ def run_micro_alpha_paper_tick(
                     venue="hyperliquid",
                     apr_pct=abs(eff_fund_apr_pct),
                     reason="min_apr",
-                    detail=f"|apr|={abs(eff_fund_apr_pct):.1f}% < {cfg.settlement_min_abs_apr_pct:.1f}%",
+                    detail=f"|apr|={abs(eff_fund_apr_pct):.1f}% < {eff_min_apr_req:.1f}%",
                 )
                 continue
             eff_rt_cost_bps = cfg.effective_settlement_rt_cost_bps

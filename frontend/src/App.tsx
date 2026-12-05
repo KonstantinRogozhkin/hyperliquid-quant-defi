@@ -95,6 +95,23 @@ function Desk() {
     }
   }, []);
 
+  // Restore the MetaMask SIWE session (HttpOnly cookie, 14d TTL) on page load so the header wallet
+  // pill and all workspaces see the signed-in wallet without re-signing.
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/v1/auth/session", { cache: "no-store", credentials: "same-origin" })
+      .then((res) => (res.ok ? (res.json() as Promise<AuthSessionPayload>) : null))
+      .then((doc) => {
+        if (active && doc) setWalletSession((prev) => prev ?? doc);
+      })
+      .catch(() => {
+        // Stay signed-out on network errors
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const loadAll = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();

@@ -10,7 +10,7 @@ describe("ApiWorkspace", () => {
     vi.restoreAllMocks();
   });
 
-  it("authenticates via MetaMask SIWE, mints & verifies a read-only token in memory only, and copies MD docs", async () => {
+  it("authenticates via MetaMask SIWE, mints & verifies a read-only token without browser storage, and copies MD docs", async () => {
     const addr = "0x1111111111111111111111111111111111111111";
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -69,6 +69,9 @@ describe("ApiWorkspace", () => {
           }),
           { status: 200 },
         );
+      }
+      if (url.includes("/api/v1/auth/api-token/current")) {
+        return new Response(JSON.stringify({ present: false }), { status: 200 });
       }
       if (url.includes("/api/v1/auth/api-token/verify")) {
         return new Response(
@@ -145,6 +148,63 @@ describe("ApiWorkspace", () => {
     const previewEl = screen.getByTestId("api-docs-markdown-preview");
     expect(previewEl.textContent).not.toContain("hlro_testpayload.testsig");
     expect(previewEl.textContent).toContain("hlro_testpay...estsig");
+  });
+
+  it("restores the signed-in wallet's last token from the HttpOnly cookie endpoint after a reload", async () => {
+    const addr = "0x2222222222222222222222222222222222222222";
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/auth/api-token/current")) {
+        return new Response(
+          JSON.stringify({
+            present: true,
+            token: "hlro_restoredpayload.restoredsig",
+            token_preview: "hlro_restore...redsig",
+            scope: "stats:read",
+            address: addr,
+            is_admin: false,
+            ttl_days: 30,
+            issued_at_utc: "2026-12-01 15:00 UTC",
+            expires_at_utc: "2026-12-31 15:00 UTC",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const session = {
+      authenticated: true,
+      address: addr,
+      is_admin: false,
+      admin_lock_enabled: false,
+      expires_at_utc: "2026-12-15 15:00 UTC",
+      available_accounts: [],
+    };
+    const { rerender } = render(
+      <LangProvider>
+        <ApiWorkspace walletSession={session} />
+      </LangProvider>,
+    );
+
+    // Restored token is masked by default and can be revealed
+    const tokEl = await screen.findByTestId("api-token-value");
+    expect(tokEl.textContent).toBe("hlro_restore...redsig");
+    fireEvent.click(screen.getByRole("button", { name: /^Show$/i }));
+    expect(screen.getByTestId("api-token-value").textContent).toBe("hlro_restoredpayload.restoredsig");
+    expect(screen.getByRole("button", { name: /Regenerate Read-Only Token/i })).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/api/v1/auth/api-token/current"))).toBe(true);
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+
+    // Signing out elsewhere (session prop flips to unauthenticated) hides the token
+    rerender(
+      <LangProvider>
+        <ApiWorkspace walletSession={{ ...session, authenticated: false, address: null }} />
+      </LangProvider>,
+    );
+    await waitFor(() => expect(screen.queryByTestId("api-token-value")).toBeNull());
   });
 
   it("escapes pipe separators in Markdown endpoint table cells so every row preserves 5 columns", () => {

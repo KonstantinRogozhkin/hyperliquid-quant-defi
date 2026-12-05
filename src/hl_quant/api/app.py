@@ -46,6 +46,8 @@ from hl_quant.hl_diagnostics_doctor import (
     strategy_mode,
 )
 from hl_quant.hl_payback import build_payback_payload
+from hl_quant.hl_position_spread import STRATEGY_STATE_FILES as _SPREAD_STRATEGY_FILES
+from hl_quant.hl_position_spread import build_position_spread_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.hl_telemetry_diagnostics import (
     build_autopilot_attribution_payload,
@@ -56,9 +58,12 @@ from hl_quant.hl_telemetry_diagnostics import (
     build_trades_payload,
 )
 from hl_quant.live_desk import (
+    API_TOKEN_COOKIE_NAME,
+    API_TOKEN_COOKIE_PATH,
     DEFAULT_API_TOKEN_TTL_DAYS,
     MAX_API_TOKEN_TTL_DAYS,
     SESSION_COOKIE_NAME,
+    ApiTokenClaims,
     AuthError,
     LiveDeskService,
     SessionClaims,
@@ -1107,6 +1112,26 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Trade timeline not found: {tid}")
         return payload
 
+    _SPREAD_SYMBOL_RE = re.compile(r"^[A-Za-z0-9_:./ ()%+\-]{1,80}$")
+
+    @app.get("/api/v1/positions/spread-history")
+    def position_spread_history(response: Response, strategy_id: str, symbol: str) -> dict[str, Any]:
+        _no_store(response)
+        sid = str(strategy_id or "").strip()
+        sym = str(symbol or "").strip()
+        if sid not in _SPREAD_STRATEGY_FILES:
+            raise HTTPException(status_code=404, detail="Unknown strategy_id")
+        if not _SPREAD_SYMBOL_RE.match(sym) or ".." in sym:
+            raise HTTPException(status_code=422, detail="Invalid symbol parameter")
+        try:
+            payload = build_position_spread_payload(resolved_data_root, sid, sym)
+        except Exception as exc:
+            logger.warning("position_spread_history failed (%s): %s", sid, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Spread history temporarily unavailable") from exc
+        if payload is None:
+            raise HTTPException(status_code=404, detail="Open position not found")
+        return _sanitize_json_inner(payload, expose_addr=False)
+
     @app.get("/api/v1/trades")
     def trades_journal(
         response: Response,
@@ -1417,7 +1442,7 @@ def create_app(
         body: ApiTokenCreateBody | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        host, _, _ = _request_origin_context(request)
+        host, _, is_https = _request_origin_context(request)
         _enforce_same_origin(request, host, allowed_cors_set)
         cookie_tok = request.cookies.get(SESSION_COOKIE_NAME)
         claims = siwe_auth.verify_session_token(cookie_tok)
@@ -1426,13 +1451,28 @@ def create_app(
         req_days = body.ttl_days if body is not None else DEFAULT_API_TOKEN_TTL_DAYS
         clamped_days = max(1, min(int(req_days), MAX_API_TOKEN_TTL_DAYS))
         api_claims, raw_token = siwe_auth.mint_api_token(claims, ttl_days=clamped_days)
+        # Keep the token in an HttpOnly cookie (never JS-readable storage) so the same signed-in wallet
+        # can view it again after a reload via GET /api/v1/auth/api-token/current.
+        response.set_cookie(
+            key=API_TOKEN_COOKIE_NAME,
+            value=raw_token,
+            max_age=max(60, int(api_claims.expires_at_s - api_claims.issued_at_s)),
+            path=API_TOKEN_COOKIE_PATH,
+            secure=is_https,
+            httponly=True,
+            samesite="strict",
+        )
+        return _api_token_payload(raw_token, api_claims)
+
+    def _api_token_payload(raw_token: str, api_claims: ApiTokenClaims) -> dict[str, Any]:
+        ttl_days = max(1, round((api_claims.expires_at_s - api_claims.issued_at_s) / 86_400))
         return {
             "token": raw_token,
             "token_preview": f"{raw_token[:12]}...{raw_token[-6:]}",
             "scope": api_claims.scope,
             "address": api_claims.address,
             "is_admin": api_claims.is_admin,
-            "ttl_days": clamped_days,
+            "ttl_days": ttl_days,
             "issued_at_utc": datetime.fromtimestamp(api_claims.issued_at_s, tz=timezone.utc).strftime(
                 "%Y-%m-%d %H:%M UTC"
             ),
@@ -1440,6 +1480,19 @@ def create_app(
                 "%Y-%m-%d %H:%M UTC"
             ),
         }
+
+    @app.get("/api/v1/auth/api-token/current")
+    def auth_current_api_token(request: Request, response: Response) -> dict[str, Any]:
+        """Return the last minted token from its HttpOnly cookie, only to a SIWE session of the same wallet."""
+        _no_store(response)
+        claims = siwe_auth.verify_session_token(request.cookies.get(SESSION_COOKIE_NAME))
+        if claims is None:
+            raise HTTPException(status_code=401, detail="Wallet SIWE authentication required")
+        raw_token = request.cookies.get(API_TOKEN_COOKIE_NAME)
+        api_claims = siwe_auth.verify_api_token(raw_token)
+        if raw_token is None or api_claims is None or api_claims.address.lower() != claims.address.lower():
+            return {"present": False}
+        return {"present": True, **_api_token_payload(raw_token, api_claims)}
 
     @app.get("/api/v1/auth/api-token/verify")
     def auth_verify_api_token(request: Request, response: Response) -> dict[str, Any]:
@@ -1466,6 +1519,13 @@ def create_app(
         response.delete_cookie(
             key=SESSION_COOKIE_NAME,
             path="/api/v1",
+            secure=is_https,
+            httponly=True,
+            samesite="strict",
+        )
+        response.delete_cookie(
+            key=API_TOKEN_COOKIE_NAME,
+            path=API_TOKEN_COOKIE_PATH,
             secure=is_https,
             httponly=True,
             samesite="strict",

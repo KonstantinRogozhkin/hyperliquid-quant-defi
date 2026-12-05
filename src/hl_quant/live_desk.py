@@ -50,6 +50,10 @@ HL_TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
 HLP_VAULT_ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
 
 SESSION_COOKIE_NAME = "hl_desk_session"
+# HttpOnly cookie that keeps the last minted read-only API token so the signed-in wallet can view it again
+# after a page reload without persisting it in JS-readable browser storage (SECURITY.md: no localStorage).
+API_TOKEN_COOKIE_NAME = "hl_desk_api_token"
+API_TOKEN_COOKIE_PATH = "/api/v1/auth"
 DEFAULT_SESSION_TTL_S = 14 * 86_400  # 14 days
 API_TOKEN_PREFIX = "hlro_"
 DEFAULT_API_TOKEN_TTL_DAYS = 30
@@ -278,6 +282,7 @@ class SiweAuthManager:
         self._lock = threading.Lock()
         self._nonces: dict[str, NonceRecord] = {}
         self._used_nonces: dict[str, float] = {}
+        self._warned_ephemeral = False
 
     def _signing_key(self) -> bytes:
         if self._explicit_secret:
@@ -285,6 +290,13 @@ class SiweAuthManager:
         env_sec = os.environ.get("HL_AUTH_SECRET", "").strip()
         if env_sec:
             return env_sec.encode("utf-8")
+        if not self._warned_ephemeral:
+            self._warned_ephemeral = True
+            logger.warning(
+                "HL_AUTH_SECRET is unset: using an ephemeral per-process SIWE key, so wallet sessions and "
+                "read-only API tokens are invalidated on every backend restart/redeploy. "
+                "Set HL_AUTH_SECRET (openssl rand -hex 32) to keep them across restarts."
+            )
         return self._ephemeral_secret
 
     def _sign_stateless_nonce(self, rand_hex: str, exp_hex: str, clean_domain: str) -> str:

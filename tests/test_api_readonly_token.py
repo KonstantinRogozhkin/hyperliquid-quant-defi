@@ -158,3 +158,85 @@ def test_api_token_domain_separation_and_expiry(monkeypatch) -> None:
     assert mgr.verify_session_token(api_tok, now_s=now) is None
     assert mgr.verify_api_token(api_tok, now_s=now + 60) is not None
     assert mgr.verify_api_token(api_tok, now_s=now + 86_400 + 5) is None
+
+
+def test_api_token_persisted_in_httponly_cookie_and_bound_to_wallet(tmp_path: Path, monkeypatch) -> None:
+    """Minted token is re-viewable after reload only via HttpOnly cookie + same-wallet SIWE session."""
+    from hl_quant.live_desk import API_TOKEN_COOKIE_NAME, API_TOKEN_COOKIE_PATH
+
+    monkeypatch.setenv("HL_AUTH_SECRET", "test-secret-for-ro-api-tokens-0123456789")
+    monkeypatch.delenv("HL_ADMIN_WALLETS", raising=False)
+    acct = Account.create()
+    other_acct = Account.create()
+    same_origin = {"host": "testserver", "origin": "http://testserver"}
+
+    app = create_app(data_root=tmp_path)
+    client = TestClient(app)
+
+    # Without a SIWE session the stored-token endpoint is closed
+    assert client.get("/api/v1/auth/api-token/current").status_code == 401
+
+    _sign_siwe(client, acct)
+    empty = client.get("/api/v1/auth/api-token/current")
+    assert empty.status_code == 200
+    assert empty.headers.get("cache-control") == "no-store"
+    assert empty.json() == {"present": False}
+
+    minted = client.post("/api/v1/auth/api-token", json={"ttl_days": 7}, headers=same_origin)
+    assert minted.status_code == 200
+    raw_tok = minted.json()["token"]
+    set_cookie = ";".join(minted.headers.get_list("set-cookie")).lower()
+    assert f"{API_TOKEN_COOKIE_NAME}=" in set_cookie
+    assert "httponly" in set_cookie
+    assert "samesite=strict" in set_cookie
+    assert f"path={API_TOKEN_COOKIE_PATH}" in set_cookie
+    assert "max-age=604800" in set_cookie
+
+    # "Reload": the same browser (cookie jar) can view the full token again
+    cur = client.get("/api/v1/auth/api-token/current")
+    assert cur.status_code == 200
+    doc = cur.json()
+    assert doc["present"] is True
+    assert doc["token"] == raw_tok
+    assert doc["address"] == acct.address
+    assert doc["ttl_days"] == 7
+    assert doc["token_preview"] == minted.json()["token_preview"]
+
+    # A session of a different wallet cannot read another wallet's stored token (IDOR)
+    _sign_siwe(client, other_acct)
+    assert client.get("/api/v1/auth/api-token/current").json() == {"present": False}
+
+    # Bearer token alone cannot read the stored token (session-cookie only)
+    bearer_only = TestClient(app)
+    assert (
+        bearer_only.get(
+            "/api/v1/auth/api-token/current", headers={"Authorization": f"Bearer {raw_tok}"}
+        ).status_code
+        == 401
+    )
+
+    # Logout clears both the session and the stored token cookie
+    out = client.post("/api/v1/auth/logout", headers=same_origin)
+    assert out.status_code == 200
+    out_cookies = ";".join(out.headers.get_list("set-cookie"))
+    assert f"{API_TOKEN_COOKIE_NAME}=" in out_cookies
+    assert API_TOKEN_COOKIE_NAME not in client.cookies
+    assert client.get("/api/v1/auth/api-token/current").status_code == 401
+
+    # A forged / tampered token cookie is never echoed back, even to a valid session
+    forger = TestClient(app)
+    _sign_siwe(forger, acct)
+    forger.cookies.set(API_TOKEN_COOKIE_NAME, raw_tok + "x")
+    assert forger.get("/api/v1/auth/api-token/current").json() == {"present": False}
+
+
+def test_ephemeral_auth_secret_warns_once(monkeypatch, caplog) -> None:
+    import logging
+
+    monkeypatch.delenv("HL_AUTH_SECRET", raising=False)
+    mgr = SiweAuthManager()
+    with caplog.at_level(logging.WARNING, logger="hl_quant.live_desk"):
+        mgr._signing_key()
+        mgr._signing_key()
+    hits = [r for r in caplog.records if "HL_AUTH_SECRET is unset" in r.getMessage()]
+    assert len(hits) == 1

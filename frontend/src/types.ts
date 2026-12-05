@@ -1039,6 +1039,9 @@ export interface ApiTokenIssueResponse {
   expires_at_utc: string;
 }
 
+/** GET /api/v1/auth/api-token/current — last minted token, read back from its HttpOnly cookie. */
+export type ApiTokenCurrentResponse = { present: false } | ({ present: true } & ApiTokenIssueResponse);
+
 export interface ApiTokenVerifyResponse {
   valid: boolean;
   scope: string;
@@ -1567,4 +1570,43 @@ export interface ActivityLogPayload {
     mode: Record<string, number>;
   };
   sources: Array<{ source: string; category: string; ok: boolean; events: number }>;
+}
+
+export interface PositionSpreadLeg {
+  side: "long" | "short";
+  venue: string;
+  symbol: string;
+  entry_px: number | null;
+  last_px: number | null;
+  has_history: boolean;
+}
+
+export interface PositionSpreadPoint {
+  ts_ms: number;
+  long_px: number | null;
+  short_px: number | null;
+  spread_bps: number | null;
+}
+
+export interface PositionSpreadPayload {
+  strategy_id: string;
+  symbol: string;
+  /** same_asset = one asset on two venues; pair = stat-arb of two assets; single = one directional leg; reserve = no legs */
+  kind: "same_asset" | "pair" | "single" | "reserve";
+  direction: string;
+  opened_ms: number | null;
+  observed_at_ms: number;
+  interval: string;
+  legs: PositionSpreadLeg[];
+  points: PositionSpreadPoint[];
+  entry_spread_bps: number | null;
+  current_spread_bps: number | null;
+  spread_change_bps: number | null;
+  entry_z: number | null;
+  /** Pair only: long/short weights relative to the average leg notional (beta-neutral sizing). */
+  leg_weights?: number[] | null;
+  /** True when an entry price was taken from the opening-hour candle (engine stored none). */
+  entry_px_estimated?: boolean;
+  sources: string[];
+  warnings: string[];
 }

@@ -159,6 +159,7 @@ class StatArbPaperConfig:
     accrue_funding: bool = True  # Accrue hourly HL perp funding on both pair legs when quotes are available
     max_funding_drag_share: float = 0.0  # > 0 skips entries if negative net funding over half-life eats > share of expected edge
     max_adverse_funding_apr_pct: float = 0.0  # > 0 skips entries if annualized net funding drag > N% APR
+    require_non_negative_funding: bool = False  # Reject entries whose expected net perp funding APR is < 0%
     time_stop_half_life_mult: float = 0.0  # > 0 exits when hours_held > mult * entry_half_life_hours
     max_hold_hours: float = 168.0
     one_way_cost_bps: float = 1.5
@@ -2213,13 +2214,28 @@ def _run_stat_arb_paper_tick_locked(
                     continue
                 # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
                 sign_a = 1.0 if z < 0.0 else -1.0
-                if rates_h and (cfg.max_funding_drag_share > 0.0 or cfg.max_adverse_funding_apr_pct > 0.0):
+                if rates_h and (
+                    cfg.require_non_negative_funding
+                    or cfg.max_funding_drag_share > 0.0
+                    or cfg.max_adverse_funding_apr_pct > 0.0
+                ):
                     rate_a = float(rates_h.get(s["coin_a"], 0.0))
                     rate_b = float(rates_h.get(s["coin_b"], 0.0))
                     net_fund_usd_h = (-sign_a) * notional_a * rate_a + sign_a * notional_b * rate_b
                     avg_leg_ntl = max(0.5 * (notional_a + notional_b), 1.0)
                     net_rate_h = net_fund_usd_h / avg_leg_ntl
                     net_fund_apr_pct = net_rate_h * 8760.0 * 100.0
+                    if cfg.require_non_negative_funding and net_fund_apr_pct < 0.0:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=net_fund_apr_pct,
+                            reason="roe_hurdle",
+                            detail=f"neg_fund_apr={net_fund_apr_pct:.1f}%",
+                        )
+                        continue
                     if cfg.max_adverse_funding_apr_pct > 0.0 and net_fund_apr_pct < -cfg.max_adverse_funding_apr_pct:
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=net_fund_apr_pct, reason="roe_hurdle", detail=f"fund_apr={net_fund_apr_pct:.1f}%")
                         continue

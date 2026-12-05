@@ -1453,6 +1453,148 @@ export const GLOSSARY = {
     "Estimated days to breakeven at current pace, or honest status when waiting in cash or throttled by fee churn.",
     "Расчётное число дней до выхода в плюс при текущем темпе либо честный статус («в кэше», «комиссии выше кэри»).",
   ),
+
+  /* ───────────────────────────── Portfolio: active market-neutral deals ───────────────────────────── */
+  secActiveDeals: e(
+    "Active Delta-Neutral Deals",
+    "Активные рыночно-нейтральные сделки",
+    "Positions that earn money without betting on price direction: we hold the same asset long in one place and short in another, so price moves cancel out and we keep the funding difference or the spread convergence. Click any row to open its chart.",
+    "Позиции, которые зарабатывают, не ставя на направление цены: один и тот же актив в лонге на одной площадке и в шорте на другой, поэтому движения цены взаимно гасятся, а мы забираем разницу фандинга или схождение спреда. Нажмите на строку, чтобы открыть график.",
+  ),
+  colDealAsset: e(
+    "Asset",
+    "Актив",
+    "The instrument the deal is built on. For reserves (HLP, lending) it is where idle cash is parked; the % in brackets is its share of the portfolio.",
+    "Инструмент, на котором построена сделка. Для резервов (HLP, лендинг) — куда положен свободный кэш; % в скобках — его доля в портфеле.",
+  ),
+  colDealStrategy: e(
+    "Strategy",
+    "Стратегия",
+    "Which money-making mechanism opened this position: funding carry between venues, pair statistical arbitrage, a yield reserve or a protective trend (CTA) hedge.",
+    "Какой механизм заработка открыл позицию: кэри фандинга между площадками, статистический арбитраж пары, доходный резерв или защитный трендовый (CTA) хедж.",
+  ),
+  colDealStructure: e(
+    "Position Structure",
+    "Структура сделки",
+    "The two legs of the deal: what we bought (Long) and what we sold (Short) and on which venue. If the price of the asset rises, one leg earns and the other loses about the same amount — that is what makes the deal market-neutral.",
+    "Две ноги сделки: что купили (Long) и что продали (Short) и на какой площадке. Если цена актива растёт, одна нога зарабатывает, а другая теряет почти столько же — поэтому сделка рыночно-нейтральна.",
+  ),
+  colDealNotional: e(
+    "Notional",
+    "Объём",
+    "Dollar size of the position (one leg). Bigger size means proportionally bigger daily income — and bigger entry/exit fees.",
+    "Размер позиции в долларах (одна нога). Больше объём — пропорционально больше доход в день, но и больше комиссии входа/выхода.",
+  ),
+  colDealCarryDay: e(
+    "Daily Carry",
+    "Доход / день",
+    "What the position earns per day at the current funding rates (what we receive minus what we pay). Rates change every hour, so this number moves; negative means we are currently paying.",
+    "Сколько позиция приносит в сутки при текущих ставках фандинга (что получаем минус что платим). Ставки меняются каждый час, поэтому цифра плавает; минус — сейчас мы платим.",
+  ),
+  colDealLiveApr: e(
+    "Live APR",
+    "Текущий APR",
+    "Daily carry converted to a yearly % of the notional. It is a snapshot, not a promise: +700% usually means a short funding spike that will fade, −30% means a temporary unfavourable hour.",
+    "Доход в день, пересчитанный в годовые % от объёма. Это снимок, а не обещание: +700% обычно — короткий всплеск фандинга, который угаснет; −30% — временно неудачный час.",
+  ),
+  colDealNetPnl: e(
+    "Net PnL",
+    "Чистый PnL",
+    "Total result since the deal was opened: collected funding + change of the spread between the legs − entry fees − estimated exit fees. This is what you would keep if you closed it now.",
+    "Итог с момента открытия: собранный фандинг + изменение спреда между ногами − комиссии входа − оценка комиссий выхода. Именно столько останется, если закрыть сделку прямо сейчас.",
+  ),
+  colDealPayback: e(
+    "Payback Status",
+    "Статус окупаемости",
+    "How much of the round-trip fees (entry + exit) the deal has already earned back. 100% means it stays profitable even after closing. Reserves have no trading fees, so they are 100% from day one; CTA hedges are protection and are not expected to pay back on their own.",
+    "Какую часть комиссий туда-обратно (вход + выход) сделка уже отбила. 100% — она останется в плюсе даже после закрытия. У резервов торговых комиссий нет, поэтому у них 100% с первого дня; CTA-хеджи — это защита, они не обязаны окупаться сами по себе.",
+  ),
+
+  /* ───────────────────────────── Deal modal (spread chart) ───────────────────────────── */
+  dmLegLong: e(
+    "Long leg",
+    "Нога Long (купили)",
+    "The side we bought. It earns when the price goes up. On the chart it is the solid green line.",
+    "Сторона, которую мы купили. Зарабатывает, когда цена растёт. На графике — сплошная зелёная линия.",
+  ),
+  dmLegShort: e(
+    "Short leg",
+    "Нога Short (продали)",
+    "The side we sold. It earns when the price goes down. Together with the long leg it cancels the market move, so only the difference between the two venues matters. On the chart it is the dashed red line.",
+    "Сторона, которую мы продали. Зарабатывает, когда цена падает. Вместе с лонгом гасит движение рынка, поэтому важна только разница между площадками. На графике — красная пунктирная линия.",
+  ),
+  dmChartPrices: e(
+    "Leg prices",
+    "Цены ног",
+    "Hourly price of each leg. The two lines should move together; the gap between them is the spread. The vertical marker shows when the deal was opened. Hover to see exact values.",
+    "Почасовая цена каждой ноги. Линии должны идти вместе; зазор между ними — это спред. Вертикальная отметка — момент открытия сделки. Наведите курсор, чтобы увидеть точные значения.",
+  ),
+  dmChartPricesPair: e(
+    "Leg returns since entry",
+    "Изменение ног с момента входа",
+    "The two assets have different prices, so both legs are shown as % change from the entry point. If the long line goes above the short line, the pair is making money.",
+    "У двух активов разные цены, поэтому обе ноги показаны как % изменения от точки входа. Если линия лонга выше линии шорта — пара зарабатывает.",
+  ),
+  dmChartSpread: e(
+    "Spread, bps",
+    "Спред, б.п.",
+    "Price gap between the short and the long leg in basis points (1 bp = 0.01%). We open when the gap is favourable and profit as it closes. Green area = the spread moved in our favour since entry, red = against us (a temporary paper loss that usually comes back). The thin line is raw hourly data (noisy, because the two venues close their candles at slightly different moments); the bold line is a 3-hour average.",
+    "Разница цен между шорт- и лонг-ногой в базисных пунктах (1 б.п. = 0,01%). Мы входим, когда зазор выгоден, и зарабатываем, когда он схлопывается. Зелёная зона — спред сдвинулся в нашу пользу с момента входа, красная — против нас (временный бумажный минус, который обычно возвращается). Тонкая линия — сырые часовые значения (шумят, потому что свечи двух площадок закрываются в чуть разные моменты), жирная — среднее за ~3 часа.",
+  ),
+  dmChartSpreadPair: e(
+    "Pair result, bps",
+    "Результат пары, б.п.",
+    "Long-leg return minus short-leg return since entry, in basis points (100 bp = 1%). Above zero the pair is in profit on price, below zero it is waiting for the two assets to converge again.",
+    "Доходность лонг-ноги минус доходность шорт-ноги с момента входа, в базисных пунктах (100 б.п. = 1%). Выше нуля пара в плюсе по цене, ниже — ждёт, пока активы снова сойдутся.",
+  ),
+  dmSpreadNow: e(
+    "Spread now",
+    "Спред сейчас",
+    "Current gap between the two legs, from the latest engine marks.",
+    "Текущий зазор между ногами по последним ценам движка.",
+  ),
+  dmSpreadEntry: e(
+    "Spread at entry",
+    "Спред на входе",
+    "The gap we locked in when the deal was opened. It is the reference line on the spread chart.",
+    "Зазор, который мы зафиксировали при открытии сделки. Это опорная линия на графике спреда.",
+  ),
+  dmSpreadMove: e(
+    "Spread move",
+    "Сдвиг спреда",
+    "How far the spread has moved since entry. Green means the move adds to the deal's profit (basis MTM), red means it currently subtracts. Multiply by notional / 10,000 to get dollars.",
+    "Насколько спред сдвинулся с момента входа. Зелёный — сдвиг добавляет прибыль сделке (basis MTM), красный — пока вычитает. Умножьте на объём / 10 000, чтобы получить доллары.",
+  ),
+  dmHeld: e(
+    "Held",
+    "В сделке",
+    "How long the position has been open. Funding is paid every hour, so longer holds collect more carry.",
+    "Сколько позиция уже открыта. Фандинг платится каждый час, поэтому чем дольше держим, тем больше собираем.",
+  ),
+  dmEntryZ: e(
+    "Entry z-score",
+    "z-score на входе",
+    "How unusual the price ratio of the two assets was when we entered, in standard deviations. ±2 means a rare stretch that historically tends to snap back.",
+    "Насколько необычным было соотношение цен двух активов на входе, в стандартных отклонениях. ±2 — редкое растяжение, которое исторически склонно возвращаться.",
+  ),
+  dmSources: e(
+    "Data sources",
+    "Источники данных",
+    "Where the history comes from: public hourly candles of each venue, the engine's own hourly snapshots and its latest mark. If a venue has no public history, only the engine marks are shown.",
+    "Откуда взята история: публичные часовые свечи каждой площадки, собственные почасовые снимки движка и его последняя отметка. Если у площадки нет публичной истории, показываются только отметки движка.",
+  ),
+  dmSingleLeg: e(
+    "Price vs entry",
+    "Цена против входа",
+    "A protective trend (CTA) leg has only one side, so there is no spread. The chart shows the asset price and the entry level: for a short, the price falling below the line is profit.",
+    "У защитной трендовой (CTA) ноги только одна сторона, поэтому спреда нет. График показывает цену актива и уровень входа: для шорта цена ниже линии — это прибыль.",
+  ),
+  dmReserve: e(
+    "Yield reserve",
+    "Доходный резерв",
+    "Idle cash parked in the HLP vault or a stablecoin lending market. It has no legs and no spread: it simply earns interest, with no trading fees, while waiting for a better trade.",
+    "Свободный кэш, размещённый в хранилище HLP или в лендинге стейблкоинов. У него нет ног и спреда: он просто приносит процент без торговых комиссий, пока ждёт сделку получше.",
+  ),
 } satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;
