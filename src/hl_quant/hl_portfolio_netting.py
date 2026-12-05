@@ -533,29 +533,33 @@ def extract_sleeve_exposures_per_usd(
         if h3_clean:
             net_per_usd["hip3_paper"] = h3_clean
 
-    # 8. Ultra-Liquid Cross-Sectional Alpha Paper (signed HyperCore perp basket)
-    xs_st = _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
-    if isinstance(xs_st, dict) and _f(xs_st.get("equity_usd")) > 0.0:
-        inv_eq = 1.0 / _f(xs_st.get("equity_usd"))
-        xs_raw: dict[str, float] = {}
-        for key, p in (xs_st.get("positions") or {}).items():
-            if not isinstance(p, dict):
-                continue
-            cn = _canon_hl_coin(p.get("coin") or key)
-            if not cn:
-                continue
-            if p.get("signed_notional_usd") is not None:
-                signed_ntl = _f(p.get("signed_notional_usd"))
-            else:
-                side = str(p.get("side") or "").strip().lower()
-                sgn = -1.0 if side in {"short", "sell", "s"} else 1.0
-                signed_ntl = sgn * abs(_f(p.get("notional_usd")))
-            exp_u = signed_ntl * inv_eq
-            if abs(exp_u) > 1e-9:
-                xs_raw[cn] = xs_raw.get(cn, 0.0) + exp_u
-        xs_clean = {c: v for c, v in xs_raw.items() if abs(v) > 1e-9}
-        if xs_clean:
-            net_per_usd["xsec_alpha_paper"] = xs_clean
+    # 8. Ultra-Liquid Cross-Sectional Alpha & Funding-Shock Paper sleeves (signed HyperCore perp baskets)
+    for xs_sid, xs_folder in (
+        ("xsec_alpha_paper", "hl_xsec_alpha_paper"),
+        ("xs_funding_shock_paper", "hl_xs_funding_shock_paper"),
+    ):
+        xs_st = _read_json(data_root / xs_folder / "state.json")
+        if isinstance(xs_st, dict) and _f(xs_st.get("equity_usd")) > 0.0:
+            inv_eq = 1.0 / _f(xs_st.get("equity_usd"))
+            xs_raw: dict[str, float] = {}
+            for key, p in (xs_st.get("positions") or {}).items():
+                if not isinstance(p, dict):
+                    continue
+                cn = _canon_hl_coin(p.get("coin") or key)
+                if not cn:
+                    continue
+                if p.get("signed_notional_usd") is not None:
+                    signed_ntl = _f(p.get("signed_notional_usd"))
+                else:
+                    side = str(p.get("side") or "").strip().lower()
+                    sgn = -1.0 if side in {"short", "sell", "s"} else 1.0
+                    signed_ntl = sgn * abs(_f(p.get("notional_usd")))
+                exp_u = signed_ntl * inv_eq
+                if abs(exp_u) > 1e-9:
+                    xs_raw[cn] = xs_raw.get(cn, 0.0) + exp_u
+            xs_clean = {c: v for c, v in xs_raw.items() if abs(v) > 1e-9}
+            if xs_clean:
+                net_per_usd[xs_sid] = xs_clean
 
     return net_per_usd, intra_per_usd
 

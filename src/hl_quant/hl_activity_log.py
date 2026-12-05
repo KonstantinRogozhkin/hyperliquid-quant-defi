@@ -49,6 +49,7 @@ TRADE_LEDGERS: tuple[tuple[str, str], ...] = (
     ("hip3_paper", "hl_hip3_paper/trades.parquet"),
     ("micro_alpha_paper", "hl_micro_alpha_paper/trades.parquet"),
     ("xsec_alpha_paper", "hl_xsec_alpha_paper/trades.parquet"),
+    ("xs_funding_shock_paper", "hl_xs_funding_shock_paper/trades.parquet"),
     ("boros_paper", "hl_boros_paper/trades.parquet"),
 )
 
