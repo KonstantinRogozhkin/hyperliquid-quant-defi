@@ -246,6 +246,9 @@ def test_offline_network_guard_blocks_external_hosts_and_allows_loopback() -> No
     # Loopback DNS resolution succeeds
     assert socket.getaddrinfo("127.0.0.1", 80)
 
+    if os.environ.get("HL_ALLOW_LIVE_TEST_NETWORK", "").strip().lower() in {"1", "true", "yes"}:
+        pytest.skip("offline network guard disabled via HL_ALLOW_LIVE_TEST_NETWORK")
+
     # External host resolution is blocked immediately and recorded
     with pytest.raises(root_conftest.ExternalNetworkBlockedError, match="api\\.hyperliquid\\.xyz"):
         socket.getaddrinfo("api.hyperliquid.xyz", 443)
