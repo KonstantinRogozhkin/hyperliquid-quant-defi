@@ -2060,8 +2060,13 @@ def run_hip3_paper_tick(
                 if (s_q > 0 and l_q > 0 and s_px > 0 and l_px > 0)
                 else _f(p.get("leg_notional_usd"), 0.0)
             )
+            alo_exit_adv_final = (
+                _f(p.get("entry_alo_adverse_bps"), 0.0)
+                if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                else 0.0
+            )
             est_exit_bps = (
-                _f(p.get("entry_fee_bps"), 0.6)
+                (_f(p.get("entry_fee_bps"), 0.6) + alo_exit_adv_final)
                 if cfg.use_alo_maker_active
                 else (
                     max(

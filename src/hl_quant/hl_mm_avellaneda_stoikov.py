@@ -6585,14 +6585,13 @@ def run_mm_paper_queue_tick(
             prev_mid_vol = float(prev_s.get("last_mid_px") or mid)
             raw_dt_ms_vol = (ts_ms - coin_prev_obs_ms) if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms) else 0
             prev_ewma_sig_1s = float(prev_s.get("ewma_sigma_1s_bps") or (cal_sigma_tau / math.sqrt(horizon_s)))
-            if raw_dt_ms_vol > 0 and prev_mid_vol > 0.0 and mid != prev_mid_vol:
+            if raw_dt_ms_vol > 0 and prev_mid_vol > 0.0:
                 vol_dt_s = max(0.25, min(3600.0, raw_dt_ms_vol / 1000.0))
                 inst_sig_1s = abs((mid - prev_mid_vol) / prev_mid_vol * 1e4) / math.sqrt(vol_dt_s)
                 new_ewma_sig_1s = 0.75 * prev_ewma_sig_1s + 0.25 * min(50.0, inst_sig_1s)
-                coin_sigma_tau = max(cal_sigma_tau, new_ewma_sig_1s * math.sqrt(horizon_s))
             else:
                 new_ewma_sig_1s = prev_ewma_sig_1s
-                coin_sigma_tau = cal_sigma_tau
+            coin_sigma_tau = max(cal_sigma_tau, new_ewma_sig_1s * math.sqrt(horizon_s))
             sess_vol_mult, sess_vol_pause = _resolve_session_vol_throttle(
                 ts_ms,
                 coin_sigma_tau,
@@ -8071,7 +8070,7 @@ async def run_mm_paper_ws_loop(
                     tr_side_raw = str(tr.get("side") or "")
                     vpins[c_name].update(t_ms, tr_side_raw, t_px * t_sz)
                     rq_t = resting_quotes.get(c_name)
-                    if rq_t is not None:
+                    if rq_t is not None and t_ms >= int(rq_t.get("placed_ms") or 0):
                         tr_side_u = tr_side_raw.upper()
                         r_bid_t = rq_t.get("bid_px")
                         r_ask_t = rq_t.get("ask_px")

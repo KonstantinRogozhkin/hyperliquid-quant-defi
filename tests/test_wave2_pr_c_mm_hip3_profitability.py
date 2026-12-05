@@ -241,6 +241,23 @@ def test_mm_queue_tick_and_ws_loop_accrue_hourly_funding_and_ws_queue_touch_fill
     )
     assert res_no_fill["summaries"]["xyz:NVDA"]["fills_count"] == 0
 
+    # Delayed trade whose timestamp predates resting quote placed_ms must be excluded (0 fills!)
+    msgs_predated = [
+        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_before, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
+        {"channel": "trades", "data": [{"coin": "xyz:NVDA", "side": "A", "px": "99.92", "sz": "25.0", "time": t_before - 50}]},
+        {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_before + 100, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
+    ]
+    res_predated = asyncio.run(
+        mm.run_mm_paper_ws_loop(
+            d_ws / "predated_trade",
+            coins=("xyz:NVDA",),
+            params=ws_params,
+            funding_apr_by_coin={"xyz:NVDA": 87.6},
+            ws_messages=msgs_predated,
+        )
+    )
+    assert res_predated["summaries"]["xyz:NVDA"]["fills_count"] == 0
+
     msgs_fill = msgs + [
         {"channel": "trades", "data": [{"coin": "xyz:NVDA", "side": "A", "px": "99.92", "sz": "1.5", "time": t_before + 150}]},
         {"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": t_before + 200, "levels": [[{"px": "99.92", "sz": "5.0"}], [{"px": "100.08", "sz": "5.0"}]]}},
@@ -359,6 +376,13 @@ def test_hip3_allowed_dexes_bans_para_alo_adverse_floor_and_funding_only_payback
     # Realistic ALO adverse-selection floor charged: 0.5 * (2.0 + 2.0) = 2.0 bps > 0!
     assert pos["entry_alo_adverse_bps"] == pytest.approx(2.0, abs=0.05)
     assert pos["entry_cost_usd"] > pos["leg_notional_usd"] * (0.60 * 1e-4)
+    # Finalized liquidation exit reserve MUST preserve the ALO adverse-selection component!
+    expected_exit_cost = pos["leg_notional_usd"] * ((pos["entry_fee_bps"] + pos["entry_alo_adverse_bps"]) * 1e-4)
+    assert pos["est_exit_cost_usd"] == pytest.approx(expected_exit_cost, abs=0.02)
+    assert res1["state"]["est_exit_costs_usd"] == pytest.approx(expected_exit_cost, abs=0.02)
+    assert res1["state"]["liquidation_equity_usd"] == pytest.approx(
+        res1["state"]["equity_usd"] - expected_exit_cost, abs=0.02
+    )
 
     # Tick 2 (+30m, NO hour boundary -> cum_funding=0, BUT favorable basis MTM +$15 >> 2 * entry_cost):
     # With payback_funding_only=True, payback_achieved MUST remain False despite positive basis MTM!
@@ -442,3 +466,51 @@ def test_scheduler_wires_wave2_pr_c_mm_and_hip3_flags(tmp_path: Path) -> None:
 
     mm_cmd = jobs["mm_paper_queue"].build_command(Path("/app"), tmp_path, False)
     assert "--pause-on-us-open-equities" in mm_cmd
+
+
+def test_mm_queue_tick_preserves_elevated_ewma_vol_on_unchanged_mid(tmp_path: Path) -> None:
+    """After a price shock triggers high-vol pause, an unchanged mid must decay EWMA smoothly, not reset to baseline."""
+    import json
+
+    t0 = int(datetime(2026, 12, 3, 22, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    cal_dir = tmp_path / "hl_mm_calibration"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    (cal_dir / "calibration.json").write_text(
+        json.dumps(
+            {
+                "xyz:NVDA": {
+                    "coin": "xyz:NVDA",
+                    "calibration_ok": True,
+                    "observed_at_ms": t0 - 60_000,
+                    "adverse_term_bps": 1.0,
+                    "maker_fee_bps": 0.3,
+                    "implied_min_half_spread_bps": 1.3,
+                    "empirical_sigma_tau_bps": 2.0,
+                    "kappa_per_bp": 0.5,
+                    "is_growth_mode": True,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    params = mm.ASParams.mm_v31_hip3_growth(
+        hip3_growth_only=True,
+        require_book_half_spread_ge_calibrated=False,
+        max_quoting_half_spread_bps=25.0,
+    )
+    mm.run_mm_paper_queue_tick(
+        tmp_path, coins=("xyz:NVDA",), snapshots={"xyz:NVDA": ([(99.95, 50.0)], [(100.05, 50.0)])}, params=params, now_ms=t0
+    )
+    # Shock tick (+10 bps over 250ms) -> spikes EWMA sigma_tau well above 2.5x * 2.0 = 5.0 bps and pauses
+    r_shock = mm.run_mm_paper_queue_tick(
+        tmp_path, coins=("xyz:NVDA",), snapshots={"xyz:NVDA": ([(100.05, 50.0)], [(100.15, 50.0)])}, params=params, now_ms=t0 + 250
+    )
+    assert r_shock["summaries"]["xyz:NVDA"]["paused"] is True
+    assert "high_vol_regime_pause" in str(r_shock["summaries"]["xyz:NVDA"]["halt_reason"])
+
+    # Next tick 250ms later has UNCHANGED mid (100.10): EWMA decays 0.75x (still > 5.0 bps) -> MUST stay paused!
+    r_flat = mm.run_mm_paper_queue_tick(
+        tmp_path, coins=("xyz:NVDA",), snapshots={"xyz:NVDA": ([(100.05, 50.0)], [(100.15, 50.0)])}, params=params, now_ms=t0 + 500
+    )
+    assert r_flat["summaries"]["xyz:NVDA"]["paused"] is True
+    assert "high_vol_regime_pause" in str(r_flat["summaries"]["xyz:NVDA"]["halt_reason"])
