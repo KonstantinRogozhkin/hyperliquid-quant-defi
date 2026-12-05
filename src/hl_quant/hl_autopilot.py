@@ -5109,7 +5109,7 @@ def run_autopilot_tick(
             for k, v in raw_prev_overlay.items()
             if str(k) in PORTABLE_ALPHA_ELIGIBLE_SLEEVES and _f(v) > 1e-2
         }
-        if (cfg.enable_portable_alpha_overlay and isinstance(raw_prev_overlay, dict))
+        if isinstance(raw_prev_overlay, dict)
         else {}
     )
     is_initial = prev_ms == 0 or not alloc_usd
@@ -6441,9 +6441,143 @@ def run_autopilot_tick(
             tail_sweep_usd = round(swept_total_usd, 2)
             rebal_reason = "zero_target_tail_sweep"
 
+    # Compute post-tick Portable Alpha Overlay BEFORE finalizing NAV & fee accounting so
+    # entry, governor-driven resizing, and exit costs are priced and deducted from NAV and churn.
+    pre_ov_gross = max(sum(alloc_usd.values()), 1.0)
+    pa_cta_gross_lev = float(cta_snap["gross_leverage"])
+    pa_cta_idle_share = max(
+        _f(cta_state.get("idle_collateral_swept_share"), 0.0),
+        1.0 - min(1.0, pa_cta_gross_lev * max(0.05, cfg.cta_margin_requirement_ratio)),
+    )
+    pre_ov_gross_share = (pre_ov_gross / start_cap) if start_cap > 0 else 1.0
+    hwm_gross_share_pa = max(_f(state.get("hwm_gross_share_price"), 1.0), pre_ov_gross_share)
+    hwm_net_share_pa = _f(state.get("hwm_net_share_price"), 1.0)
+    est_net_share_pa = (
+        (prev_net * (pre_ov_gross / prev_gross) / start_cap)
+        if (prev_gross > 0 and start_cap > 0)
+        else pre_ov_gross_share
+    )
+    port_dd_for_pa = max(
+        0.0,
+        (hwm_net_share_pa - est_net_share_pa) / max(hwm_net_share_pa, 1e-6) * 100.0,
+        (hwm_gross_share_pa - pre_ov_gross_share) / max(hwm_gross_share_pa, 1e-6) * 100.0,
+    )
+    if nav_guard_triggered:
+        pa_post_overlay_usd = dict(prev_overlay_usd)
+        pa_telemetry = compute_portable_alpha_overlay(
+            alloc_usd,
+            sleeves,
+            portfolio_nav_usd=pre_ov_gross,
+            portfolio_dd_pct=port_dd_for_pa,
+            cfg=eff_cfg,
+            yield_collat_cfg=yield_collat_cfg,
+            cta_idle_collateral_share=pa_cta_idle_share,
+            cta_gross_leverage=pa_cta_gross_lev,
+            freed_hc_margin_usd=prev_freed_margin_causal,
+            cb_halted=cb_halted,
+        )
+        pa_telemetry["overlay_usd"] = pa_post_overlay_usd
+        pa_telemetry["overlay_total_usd"] = round(sum(pa_post_overlay_usd.values()), 2)
+        pa_telemetry["overlay_total_weight_pct"] = round(
+            sum(pa_post_overlay_usd.values()) / max(pre_ov_gross, 1.0) * 100.0, 2
+        )
+        pa_telemetry["reason"] = "nav_guard_preserved"
+    else:
+        pa_telemetry = compute_portable_alpha_overlay(
+            alloc_usd,
+            sleeves,
+            portfolio_nav_usd=pre_ov_gross,
+            portfolio_dd_pct=port_dd_for_pa,
+            cfg=eff_cfg,
+            yield_collat_cfg=yield_collat_cfg,
+            cta_idle_collateral_share=pa_cta_idle_share,
+            cta_gross_leverage=pa_cta_gross_lev,
+            freed_hc_margin_usd=0.0,
+            cb_halted=cb_halted,
+        )
+        pa_post_overlay_usd = dict(pa_telemetry.get("overlay_usd") or {})
+
+    overlay_rebal_cost_usd = 0.0
+    overlay_turnover_usd = 0.0
+    overlay_exec_notional_usd = 0.0
+    if not nav_guard_triggered and (pa_post_overlay_usd or prev_overlay_usd):
+        ov_keys = sorted(set(pa_post_overlay_usd) | set(prev_overlay_usd))
+        ov_deltas = {k: pa_post_overlay_usd.get(k, 0.0) - prev_overlay_usd.get(k, 0.0) for k in ov_keys}
+        overlay_turnover_usd = round(sum(abs(d) for d in ov_deltas.values()), 2)
+        if overlay_turnover_usd > 1e-2:
+            naive_ov_notional = 0.0
+            naive_ov_cost = 0.0
+            for k_ov, d_ov in ov_deltas.items():
+                if abs(d_ov) <= 1e-2:
+                    continue
+                s_info_ov = sleeves.get(k_ov) if isinstance(sleeves.get(k_ov), dict) else {}
+                dep_ov = max(0.0, min(1.0, _f(s_info_ov.get("deployed_frac"), 0.0)))
+                lev_ov = max(dep_ov, _f(s_info_ov.get("leverage"), dep_ov)) if dep_ov > 0.0 else 0.0
+                exec_n_ov = abs(d_ov) * lev_ov
+                naive_ov_notional += exec_n_ov
+                naive_ov_cost += exec_n_ov * (_sleeve_rebal_bps(k_ov) / 1e4)
+            ov_flow_net: dict[str, Any] = {}
+            try:
+                ov_flow_net = compute_rebalance_flow_netting(
+                    data_root,
+                    prev_alloc_usd=prev_overlay_usd,
+                    target_alloc_usd=pa_post_overlay_usd,
+                    est_fee_bps=cfg.rebalance_cost_bps,
+                )
+            except Exception:
+                ov_flow_net = {}
+            gross_ov_flow = max(0.0, _f(ov_flow_net.get("gross_flow_notional_usd"), 0.0))
+            net_ov_flow = max(0.0, _f(ov_flow_net.get("net_flow_notional_usd"), 0.0))
+            if gross_ov_flow > 1e-2:
+                part_ov = [k_ov for k_ov, d_ov in ov_deltas.items() if abs(d_ov) > 1e-2]
+                wt_bps_num = sum(abs(ov_deltas[k_ov]) * _sleeve_rebal_bps(k_ov) for k_ov in part_ov)
+                wt_bps_den = sum(abs(ov_deltas[k_ov]) for k_ov in part_ov)
+                eff_ov_bps = (wt_bps_num / wt_bps_den) if wt_bps_den > 1e-9 else cfg.rebalance_cost_bps
+                overlay_exec_notional_usd = round(net_ov_flow, 2)
+                overlay_rebal_cost_usd = round(net_ov_flow * (eff_ov_bps / 1e4), 4)
+            else:
+                overlay_exec_notional_usd = round(naive_ov_notional, 2)
+                overlay_rebal_cost_usd = round(naive_ov_cost, 4)
+
+    if overlay_rebal_cost_usd > 0.0:
+        rebal_cost_usd = round(rebal_cost_usd + overlay_rebal_cost_usd, 4)
+        state["cum_turnover_usd"] = round(_f(state.get("cum_turnover_usd")) + overlay_turnover_usd, 2)
+        lock_hlp_floor = locked_hlp_usd if hlp_lockup_active else 0.0
+        headroom_map = {
+            k_a: (
+                max(0.0, _f(v_a) - lock_hlp_floor)
+                if k_a == "hlp_savings_reserve"
+                else max(0.0, _f(v_a))
+            )
+            for k_a, v_a in alloc_usd.items()
+        }
+        tot_headroom = sum(headroom_map.values())
+        if tot_headroom > overlay_rebal_cost_usd + 1.0:
+            ded_rem = overlay_rebal_cost_usd
+            top_k = max(headroom_map, key=lambda k_h: headroom_map[k_h])
+            for k_a, hr_a in headroom_map.items():
+                if hr_a <= 0.0 or k_a == top_k:
+                    continue
+                cut_a = round(overlay_rebal_cost_usd * (hr_a / tot_headroom), 4)
+                alloc_usd[k_a] = round(max(0.0, _f(alloc_usd.get(k_a)) - cut_a), 4)
+                ded_rem -= cut_a
+            alloc_usd[top_k] = round(max(0.0, _f(alloc_usd.get(top_k)) - ded_rem), 4)
+        else:
+            tot_pos = sum(max(0.0, _f(v_a)) for v_a in alloc_usd.values())
+            if tot_pos > 1.0:
+                scale_ov = max(1.0, tot_pos - overlay_rebal_cost_usd) / tot_pos
+                alloc_usd = {k_a: round(max(0.0, _f(v_a)) * scale_ov, 4) for k_a, v_a in alloc_usd.items()}
+        tot_after_ov = sum(max(0.0, _f(v_a)) for v_a in alloc_usd.values())
+        if tot_after_ov > 0.0:
+            actual_weights = {k_a: round(max(0.0, _f(v_a)) / tot_after_ov, 4) for k_a, v_a in alloc_usd.items()}
+
     gross_equity = round(sum(alloc_usd.values()), 2)
     gross_share = round(gross_equity / start_cap, 6) if start_cap > 0 else 1.0
     gross_ret_pct = round((gross_share - 1.0) * 100.0, 4)
+    if pa_post_overlay_usd:
+        pa_telemetry["overlay_total_weight_pct"] = round(
+            sum(pa_post_overlay_usd.values()) / max(gross_equity, 1.0) * 100.0, 2
+        )
     # ``max_drift_pct`` above is the PRE-rebalance drift that drove the decision; telemetry and the
     # HLAutopilotRiskLimitBreach alert must see the drift that remains AFTER this tick's rebalance.
     pre_rebalance_drift_pct = max_drift_pct
@@ -6984,6 +7118,11 @@ def run_autopilot_tick(
                 + (0.0 if nav_guard_triggered else tick_portable_alpha_opp_cost_usd),
                 4,
             ),
+            "cum_portable_alpha_rebal_cost_usd": round(
+                _f(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0)
+                + (0.0 if nav_guard_triggered else overlay_rebal_cost_usd),
+                4,
+            ),
             "cum_fee_accrual_rounding_usd": cum_fee_accrual_rounding,
             "unattributed_pnl_breakdown_usd": {
                 "fee_accrual_rounding_usd": round(cum_fee_accrual_rounding, 2),
@@ -7085,50 +7224,13 @@ def run_autopilot_tick(
         }
     )
 
-    # Compute post-tick Portable Alpha Overlay (gated by enable_portable_alpha_overlay; off by default)
+    # Persist post-tick Portable Alpha Overlay (computed & cost-deducted above before NAV/fees)
     cta_idle_post_for_pa = max(
         _f(cta_state.get("idle_collateral_swept_share"), 0.0),
         1.0 - min(1.0, live_cta_gross_lev * max(0.05, cfg.cta_margin_requirement_ratio)),
     )
     hwm_gross_share_pa = max(_f(state.get("hwm_gross_share_price"), 1.0), gross_share)
     state["hwm_gross_share_price"] = round(hwm_gross_share_pa, 6)
-    port_dd_net_pct = max(0.0, (hwm_share - net_share) / max(hwm_share, 1e-6) * 100.0)
-    port_dd_gross_pct = max(0.0, (hwm_gross_share_pa - gross_share) / max(hwm_gross_share_pa, 1e-6) * 100.0)
-    port_dd_for_pa = max(port_dd_net_pct, port_dd_gross_pct)
-    if nav_guard_triggered:
-        pa_post_overlay_usd = dict(prev_overlay_usd)
-        pa_telemetry = compute_portable_alpha_overlay(
-            alloc_usd,
-            sleeves,
-            portfolio_nav_usd=gross_equity,
-            portfolio_dd_pct=port_dd_for_pa,
-            cfg=eff_cfg,
-            yield_collat_cfg=yield_collat_cfg,
-            cta_idle_collateral_share=cta_idle_post_for_pa,
-            cta_gross_leverage=live_cta_gross_lev,
-            freed_hc_margin_usd=prev_freed_margin_causal,
-            cb_halted=cb_halted,
-        )
-        pa_telemetry["overlay_usd"] = pa_post_overlay_usd
-        pa_telemetry["overlay_total_usd"] = round(sum(pa_post_overlay_usd.values()), 2)
-        pa_telemetry["overlay_total_weight_pct"] = round(
-            sum(pa_post_overlay_usd.values()) / max(gross_equity, 1.0) * 100.0, 2
-        )
-        pa_telemetry["reason"] = "nav_guard_preserved"
-    else:
-        pa_telemetry = compute_portable_alpha_overlay(
-            alloc_usd,
-            sleeves,
-            portfolio_nav_usd=gross_equity,
-            portfolio_dd_pct=port_dd_for_pa,
-            cfg=eff_cfg,
-            yield_collat_cfg=yield_collat_cfg,
-            cta_idle_collateral_share=cta_idle_post_for_pa,
-            cta_gross_leverage=live_cta_gross_lev,
-            freed_hc_margin_usd=0.0,
-            cb_halted=cb_halted,
-        )
-        pa_post_overlay_usd = dict(pa_telemetry.get("overlay_usd") or {})
     state["portable_alpha_overlay_usd"] = pa_post_overlay_usd
     if pa_post_overlay_usd and not nav_guard_triggered:
         ov_extra_lev = sum(
@@ -7176,8 +7278,12 @@ def run_autopilot_tick(
         pa_telemetry["net_stressed_mmr_x"] = round(cap_eff_post.stressed_mmr_coverage_x, 2)
     pa_telemetry["tick_overlay_net_pnl_usd"] = round(0.0 if nav_guard_triggered else tick_portable_alpha_net_pnl_usd, 4)
     pa_telemetry["tick_overlay_opp_cost_usd"] = round(0.0 if nav_guard_triggered else tick_portable_alpha_opp_cost_usd, 4)
+    pa_telemetry["tick_overlay_rebal_cost_usd"] = round(0.0 if nav_guard_triggered else overlay_rebal_cost_usd, 4)
+    pa_telemetry["tick_overlay_turnover_usd"] = round(0.0 if nav_guard_triggered else overlay_turnover_usd, 2)
+    pa_telemetry["tick_overlay_exec_notional_usd"] = round(0.0 if nav_guard_triggered else overlay_exec_notional_usd, 2)
     pa_telemetry["cum_overlay_net_pnl_usd"] = round(_f(state.get("cum_portable_alpha_net_pnl_usd"), 0.0), 4)
     pa_telemetry["cum_overlay_opp_cost_usd"] = round(_f(state.get("cum_portable_alpha_opp_cost_usd"), 0.0), 4)
+    pa_telemetry["cum_overlay_rebal_cost_usd"] = round(_f(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0), 4)
     state["risk_telemetry"]["portable_alpha"] = pa_telemetry
     state["risk_telemetry"]["capital_efficiency"] = {
         **cap_eff_post.to_dict(),

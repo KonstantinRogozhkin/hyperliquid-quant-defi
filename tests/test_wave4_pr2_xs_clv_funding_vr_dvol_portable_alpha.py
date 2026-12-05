@@ -628,3 +628,235 @@ def test_wave4_pr2_full_registration_scheduler_autopilot_metrics_analytics(tmp_p
     )
     assert 'strategy="xs_clv_pressure_paper"' in prom
     assert 'strategy="xs_funding_vr_paper"' in prom
+
+
+# --------------------------------------------------------------------------- 5. Codex Review Regression Tests
+
+
+def test_dvol_guard_unpacks_fetch_deribit_btc_dvol_tuple(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1: live fetch_deribit_btc_dvol() returns (dvol, ratio_24h) tuple and MUST activate the 0.40x guard."""
+    from hl_quant import hl_mm_avellaneda_stoikov as mm_as
+
+    now_ms = 1_796_480_000_000
+    ctxs, candles, funding = _make_liq_universe_and_series(now_ms=now_ms, n_hours=420)
+    sv_cfg = xs_sv.default_xs_session_vol_config(
+        enable_dvol_spike_guard=True,
+        dvol_spike_level=65.0,
+        dvol_spike_24h_ratio=1.12,
+        dvol_spike_ratio_min_level=48.0,
+        dvol_spike_gross_scale=0.40,
+        weight_ema_alpha=1.0,
+    )
+
+    class _DummyClient:
+        pass
+
+    # Baseline calm tuple (35.0, 1.02)
+    monkeypatch.setattr(mm_as, "fetch_deribit_btc_dvol", lambda _client, **_kw: (35.0, 1.02))
+    res_calm = xs_sv.run_xs_session_vol_paper_tick(
+        _DummyClient(),  # type: ignore[arg-type]
+        state_dir=tmp_path / "sv_tuple_calm",
+        cfg=sv_cfg,
+        now_ms=now_ms,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+    )
+    assert res_calm["state"]["dvol_guard"]["active"] is False
+    assert res_calm["state"]["dvol_guard"]["btc_dvol"] == pytest.approx(35.0)
+    calm_gross = res_calm["state"]["gross_leverage"]
+    assert calm_gross > 0.5
+
+    # Spike tuple (82.5, 1.05) -> MUST unpack and cut gross exposure to 0.40x!
+    monkeypatch.setattr(mm_as, "fetch_deribit_btc_dvol", lambda _client, **_kw: (82.5, 1.05))
+    res_spike = xs_sv.run_xs_session_vol_paper_tick(
+        _DummyClient(),  # type: ignore[arg-type]
+        state_dir=tmp_path / "sv_tuple_spike",
+        cfg=sv_cfg,
+        now_ms=now_ms,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+    )
+    assert res_spike["state"]["dvol_guard"]["active"] is True
+    assert res_spike["state"]["dvol_guard"]["btc_dvol"] == pytest.approx(82.5)
+    assert res_spike["state"]["dvol_guard"]["gross_scale"] == pytest.approx(0.40)
+    assert res_spike["state"]["gross_leverage"] < calm_gross * 0.55
+
+
+def test_post_deadband_neutrality_guard_discrete_dust_removal_no_overshoot() -> None:
+    """P2: 12 x $250 longs + 1 x -$1,500 short (+$1,500 net) must NOT overshoot to -$1,500."""
+    eq_u = 50_000.0
+    max_bound = 0.025 * eq_u  # $1,250
+    planned = {f"L{i}": 250.0 for i in range(12)}
+    planned["S0"] = -1_500.0
+    proj = xsec._project_post_deadband_targets(
+        planned,
+        raw_targets=planned,
+        skipped_coins=[],
+        equity_usd=eq_u,
+        max_net_delta_frac=0.025,
+        min_position_notional_usd=250.0,
+    )
+    net_after = sum(proj.values())
+    assert abs(net_after) <= max_bound + 1e-6
+    # Kept most long legs rather than dropping all 12
+    nonzero_longs = [v for k, v in proj.items() if k.startswith("L") and abs(v) > 1e-6]
+    assert len(nonzero_longs) >= 10
+    assert all(abs(v) >= 250.0 - 1e-6 for v in proj.values() if abs(v) > 1e-6)
+
+    # Also test extreme opposite-side flip when min_notional > 2 * max_bound
+    extreme = {"L0": 3_000.0, "S0": -4_500.0}  # -$1,500 net, S0 trims to -$3,000 -> $0 net
+    proj_ext = xsec._project_post_deadband_targets(
+        extreme,
+        raw_targets=extreme,
+        skipped_coins=[],
+        equity_usd=50_000.0,
+        max_net_delta_frac=0.025,
+        min_position_notional_usd=3_000.0,
+    )
+    assert abs(sum(proj_ext.values())) <= 1_250.0 + 1e-6
+
+
+def test_overview_etag_revalidates_on_sla_expiry_and_bounded_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2: /api/v1/overview returns 304 within window, but returns 200 immediately when artifact SLA expires."""
+    import os
+
+    ap_path = tmp_path / "hl_autopilot" / "state.json"
+    ws_path = tmp_path / "hl_worker_status.json"
+    _write_json(ap_path, {"equity_usd": 250_500.0, "starting_capital_usd": 250_000.0})
+    _write_json(ws_path, {"heartbeat_utc": "2026-12-05 19:00:00 UTC", "jobs": []})
+
+    base_wall = 1_796_500_000.0
+    os.utime(ap_path, (base_wall, base_wall))
+    os.utime(ws_path, (base_wall, base_wall))
+
+    fake_wall = [base_wall + 10.0]
+    monkeypatch.setattr(api_app.time, "time", lambda: fake_wall[0])
+
+    app = api_app.create_app(data_root=tmp_path, build_sha="testsha")
+    client = TestClient(app)
+
+    r1 = client.get("/api/v1/overview")
+    assert r1.status_code == 200
+    assert r1.json()["artifact_freshness"]["autopilot"]["is_stale"] is False
+    etag1 = r1.headers["etag"]
+
+    # Within same 120s revalidation bucket & SLA still fresh -> 304 Not Modified
+    fake_wall[0] = base_wall + 30.0
+    r2 = client.get("/api/v1/overview", headers={"If-None-Match": etag1})
+    assert r2.status_code == 304
+
+    # Worker stops writing files; wall clock advances past autopilot 300-min SLA -> MUST return 200 & is_stale=True!
+    fake_wall[0] = base_wall + 310.0 * 60.0
+    r3 = client.get("/api/v1/overview", headers={"If-None-Match": etag1})
+    assert r3.status_code == 200
+    assert r3.headers["etag"] != etag1
+    assert r3.json()["artifact_freshness"]["autopilot"]["is_stale"] is True
+
+
+def test_portable_alpha_overlay_charges_entry_and_exit_trading_costs(tmp_path: Path) -> None:
+    """P2: Enabling, resizing, or unwinding Portable Alpha overlay deducts executable trading costs from NAV & churn."""
+    t0 = 1_796_400_000_000
+    t1 = t0 + 3_600_000
+    t2 = t1 + 3_600_000
+    xs_dir = tmp_path / "hl_xs_funding_shock_paper"
+    sa_dir = tmp_path / "hl_stat_arb_paper"
+    _write_json(
+        xs_dir / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": 50_000.0,
+            "margin_locked_usd": 25_000.0,
+            "gross_notional_usd": 75_000.0,
+            "gross_leverage": 1.5,
+            "swept_treasury_usd": 22_500.0,
+            "cum_idle_yield_usd": 0.0,
+            "reserve_apr_pct": 6.55,
+            "positions": {
+                "SOL": {"coin": "SOL", "signed_notional_usd": 37_500.0},
+                "DOGE": {"coin": "DOGE", "signed_notional_usd": -37_500.0},
+            },
+        },
+    )
+    _write_json(
+        sa_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "margin_locked_usd": 45_000.0,
+            "swept_treasury_usd": 50_000.0,
+            "cum_idle_yield_usd": 0.0,
+            "reserve_apr_pct": 6.55,
+            "positions": {
+                "BTC/ETH": {
+                    "coin_a": "BTC",
+                    "coin_b": "ETH",
+                    "sign_a": 1.0,
+                    "notional_a_usd": 45_000.0,
+                    "notional_b_usd": 45_000.0,
+                    "margin_locked_usd": 45_000.0,
+                }
+            },
+        },
+    )
+    _write_json(
+        tmp_path / "hl_hyperevm_yield_stack" / "snapshot.json",
+        {"inputs": {"morpho_feusd_apy_pct": 6.55, "morpho_feusd_tvl_usd": 10_000_000.0, "hlp_apr_pct": 9.0}},
+    )
+    closes = {c: [100.0] * 60 for c in ap.CTA_UNIVERSE}
+    base_kwargs = dict(
+        max_single_sleeve_weight=0.20,
+        min_stat_arb_weight=0.20,
+        min_xs_funding_shock_weight=0.15,
+        enable_go_live_gate_scaling=False,
+        max_portable_alpha_overlay_weight=0.15,
+        portable_alpha_target_port_vol_pct=4.5,
+        enable_yield_bearing_margin_collateral=False,
+        enable_standing_margin_netting_recycle=False,
+        min_rebalance_interval_hours=24.0,
+    )
+
+    # Tick 0: overlay OFF on initial deploy
+    r0 = ap.run_autopilot_tick(
+        data_root=tmp_path,
+        now_ms=t0,
+        cfg=ap.AutopilotConfig(**base_kwargs, enable_portable_alpha_overlay=False),
+        daily_closes=closes,
+    )
+    st0 = r0["state"]
+    assert st0["risk_telemetry"]["portable_alpha"]["overlay_total_usd"] == 0.0
+    assert st0["risk_telemetry"]["portable_alpha"]["tick_overlay_rebal_cost_usd"] == 0.0
+    cum_cost_0 = st0["cum_rebalance_cost_usd"]
+
+    # Tick 1: enable overlay ON existing deployed sleeves (no physical rebalance because cooldown=24h)
+    r1 = ap.run_autopilot_tick(
+        data_root=tmp_path,
+        now_ms=t1,
+        cfg=ap.AutopilotConfig(**base_kwargs, enable_portable_alpha_overlay=True),
+        daily_closes=closes,
+    )
+    st1 = r1["state"]
+    pa1 = st1["risk_telemetry"]["portable_alpha"]
+    assert st1["risk_telemetry"]["rebalanced_this_tick"] is False
+    assert pa1["overlay_total_usd"] > 10_000.0
+    assert pa1["tick_overlay_rebal_cost_usd"] > 5.0
+    assert st1["cum_rebalance_cost_usd"] == pytest.approx(cum_cost_0 + pa1["tick_overlay_rebal_cost_usd"], abs=1e-3)
+    assert abs(st1["unattributed_pnl_breakdown_usd"]["fee_accrual_rounding_usd"]) < 0.05
+
+    # Tick 2: unwind overlay to $0 (e.g. disabling overlay / governor halt) -> MUST charge exit cost too!
+    cum_cost_1 = st1["cum_rebalance_cost_usd"]
+    r2 = ap.run_autopilot_tick(
+        data_root=tmp_path,
+        now_ms=t2,
+        cfg=ap.AutopilotConfig(**base_kwargs, enable_portable_alpha_overlay=False),
+        daily_closes=closes,
+    )
+    st2 = r2["state"]
+    pa2 = st2["risk_telemetry"]["portable_alpha"]
+    assert pa2["overlay_total_usd"] == 0.0
+    assert pa2["tick_overlay_rebal_cost_usd"] > 5.0
+    assert st2["cum_rebalance_cost_usd"] >= cum_cost_1 + pa2["tick_overlay_rebal_cost_usd"] - 1e-3
+    assert abs(st2["unattributed_pnl_breakdown_usd"]["fee_accrual_rounding_usd"]) < 0.05

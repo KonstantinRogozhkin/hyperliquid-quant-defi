@@ -1212,6 +1212,20 @@ def fetch_xsec_live_inputs(
     return live_ctxs, candles_by_coin, funding_by_coin
 
 
+def _normalize_dvol_snapshot(raw: Any) -> dict[str, Any]:
+    """Normalize a Deribit BTC DVOL reading from either ``(dvol, ratio_24h)`` tuple or dict."""
+    if isinstance(raw, dict):
+        dv = _opt_f(raw.get("btc_dvol"))
+        rat = _opt_f(raw.get("btc_dvol_24h_ratio"))
+        ok = bool(raw.get("ok")) if "ok" in raw else (dv is not None or rat is not None)
+        return {"ok": ok, "btc_dvol": dv, "btc_dvol_24h_ratio": rat}
+    if isinstance(raw, (tuple, list)) and len(raw) >= 2:
+        dv = _opt_f(raw[0])
+        rat = _opt_f(raw[1])
+        return {"ok": (dv is not None or rat is not None), "btc_dvol": dv, "btc_dvol_24h_ratio": rat}
+    return {"ok": False, "btc_dvol": None, "btc_dvol_24h_ratio": None}
+
+
 def _project_post_deadband_targets(
     planned: dict[str, float],
     raw_targets: dict[str, float],
@@ -1224,11 +1238,15 @@ def _project_post_deadband_targets(
     """Ensure post-deadband/post-dust target notionals stay strictly dollar-neutral within ``max_net_delta_frac``.
 
     Step 1 un-skips deadband-held coins whose neutral target moves portfolio net delta toward zero.
-    Step 2 proportionally trims the overweight side if dust drops still leave excess directional drift.
+    Step 2 iteratively trims overweight slack above ``min_position_notional_usd`` and, when all
+    overweight legs sit at the minimum notional, discretely removes one leg at a time and rechecks
+    residual net exposure so dust drops can never overshoot past ``max_net_delta_frac`` on the
+    opposite side.
     """
     if max_net_delta_frac <= 0.0 or equity_usd <= 0.0 or not planned:
         return planned
     out = dict(planned)
+    min_ntl = max(0.0, float(min_position_notional_usd))
     max_allowed = float(max_net_delta_frac) * float(equity_usd)
     tol_usd = 0.80 * max_allowed
     net_p = sum(out.values())
@@ -1249,32 +1267,37 @@ def _project_post_deadband_targets(
             out[c] = raw_targets.get(c, 0.0)
             net_p += d_c
 
-    # Step 2: if still above tolerance, proportionally trim overweight legs while respecting min notional
-    if abs(net_p) > tol_usd:
+    # Step 2: iteratively trim slack above min_ntl, then discretely drop single overweight legs
+    # while rechecking neutrality after each removal until |net_p| <= max_allowed.
+    max_iters = 2 * len(out) + 4
+    for _ in range(max_iters):
+        net_p = sum(out.values())
+        if abs(net_p) <= max_allowed + 1e-9:
+            break
         ow_sign = 1.0 if net_p > 0.0 else -1.0
-        excess = abs(net_p) - tol_usd
         slack_map = {
-            c: max(0.0, abs(v) - float(min_position_notional_usd))
+            c: max(0.0, abs(v) - min_ntl)
             for c, v in out.items()
             if v * ow_sign > 1e-6
         }
         tot_slack = sum(slack_map.values())
         if tot_slack > 1e-6:
-            take = min(excess, tot_slack)
+            take = min(abs(net_p) - tol_usd, tot_slack)
             for c, sl in slack_map.items():
                 if sl > 1e-6:
                     cut = take * (sl / tot_slack)
                     out[c] -= ow_sign * cut
-            net_p = sum(out.values())
-        # Final fallback if all overweight legs are near min_position_notional_usd
-        if abs(net_p) > max_allowed:
-            ow_legs = {c: abs(v) for c, v in out.items() if v * ow_sign > 1e-6}
-            tot_ow = sum(ow_legs.values())
-            if tot_ow > 1e-6:
-                take2 = min(abs(net_p) - tol_usd, tot_ow)
-                for c, mag in ow_legs.items():
-                    new_mag = mag - take2 * (mag / tot_ow)
-                    out[c] = (ow_sign * new_mag) if new_mag >= float(min_position_notional_usd) else 0.0
+            continue
+        # All remaining overweight legs sit at or below min_ntl: drop one leg discretely
+        # choosing the removal that minimizes residual |net_p| (tie-break: smallest notional, then name).
+        ow_legs = [(c, abs(v)) for c, v in out.items() if v * ow_sign > 1e-6]
+        if not ow_legs:
+            break
+        best_c, _ = min(
+            ow_legs,
+            key=lambda kv: (abs(net_p - ow_sign * kv[1]), kv[1], kv[0]),
+        )
+        out[best_c] = 0.0
     return out
 
 
@@ -1503,15 +1526,20 @@ def run_xsec_alpha_paper_tick(
             eff_gross = cfg.target_gross_leverage * (0.5 if dd_cur >= cfg.dd_half_leverage_pct else 1.0)
             dvol_guard_info: dict[str, Any] = {"enabled": bool(cfg.enable_dvol_spike_guard), "active": False, "gross_scale": 1.0}
             if cfg.enable_dvol_spike_guard:
-                dvol_doc = btc_dvol_snap
-                if dvol_doc is None and (client is not None or live_ctxs is None):
+                dvol_raw: Any = btc_dvol_snap
+                if dvol_raw is None and (client is not None or live_ctxs is None):
                     try:
                         from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
 
-                        dvol_doc = fetch_deribit_btc_dvol(client)
+                        if client is not None:
+                            dvol_raw = fetch_deribit_btc_dvol(client, now_ms=ts_ms)
+                        else:
+                            with httpx.Client(timeout=5.0) as dvol_client:
+                                dvol_raw = fetch_deribit_btc_dvol(dvol_client, now_ms=ts_ms)
                     except Exception:
-                        dvol_doc = {"ok": False}
-                if isinstance(dvol_doc, dict) and bool(dvol_doc.get("ok")):
+                        dvol_raw = {"ok": False}
+                dvol_doc = _normalize_dvol_snapshot(dvol_raw)
+                if bool(dvol_doc.get("ok")):
                     cur_dv = _opt_f(dvol_doc.get("btc_dvol"))
                     cur_dv_ratio = _opt_f(dvol_doc.get("btc_dvol_24h_ratio"))
                     dvol_guard_info["btc_dvol"] = round(cur_dv, 2) if cur_dv is not None else None
