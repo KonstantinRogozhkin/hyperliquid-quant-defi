@@ -147,9 +147,14 @@ def test_wave3_autopilot_unstarves_xs_sleeves_yield_stack_priority_and_micro_alp
     w2 = ap.compute_autopilot_target_weights(sleeves, cta_active=True, cfg=cfg)
     assert w2.get("hyperevm_yield_stack", 0.0) <= 0.20 + 1e-4
     assert w2.get("hyperevm_yield_stack", 0.0) >= w.get("hyperevm_yield_stack", 0.0)
+    # Excess-APR-weighted allocation spreads across both qualifying issuers while respecting single_cap <= 0.15
     blended_20, proto_w = ap._compute_yield_stack_blended_apr(cfg, sleeves["tier0_lending_reserve"], 0.20)
-    assert proto_w == {"liminal": 0.15, "valantis": 0.05}
-    assert blended_20 == pytest.approx((0.15 * 10.51 + 0.05 * 8.50) / 0.20, abs=1e-3)
+    assert set(proto_w.keys()) == {"liminal", "valantis"}
+    assert sum(proto_w.values()) == pytest.approx(0.20, abs=1e-4)
+    assert proto_w["liminal"] > proto_w["valantis"] > 0.0
+    assert proto_w["liminal"] <= 0.15 + 1e-6
+    expected_blended = (proto_w["liminal"] * 10.51 + proto_w["valantis"] * 8.50) / 0.20
+    assert blended_20 == pytest.approx(expected_blended, abs=1e-3)
 
     # Without explicit per-protocol APRs, retain strict 0.15 single-issuer cap even if protocol_count >= 2
     sleeves_no_map = dict(sleeves["tier0_lending_reserve"])
@@ -648,7 +653,7 @@ def test_wave3_scheduler_wave3_pra_flags_and_testnet_audit_target_weights(tmp_pa
     sa_cmd = jobs["stat_arb_paper"].build_command(Path("."), tmp_path, False)
     assert "--max-entry-z-accel" in sa_cmd
     assert "--max-adverse-funding-apr-pct" in sa_cmd
-    assert "--allow-negative-funding" in sa_cmd
+    assert "--require-non-negative-funding" in sa_cmd
 
     sp_cmd = jobs["spot_perp_paper"].build_command(Path("."), tmp_path, False)
     assert "--hurdle-amortization-days" in sp_cmd

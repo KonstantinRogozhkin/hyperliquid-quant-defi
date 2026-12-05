@@ -154,13 +154,13 @@ def _seed_diagnostic_fixture(root: Path) -> None:
         )
     pd.DataFrame(boros_rows).to_parquet(root / "hl_boros_paper" / "trades.parquet", index=False)
 
-    # Stat-arb: >5 profitable trades, but cum_funding=0 and <14d -> readiness fallback lock
+    # Stat-arb: >5 profitable trades in trades.parquet, but cum_funding=0 & cum_pair_pnl=0 in state -> genuine payback fallback lock
     _write_json(
         root / "hl_stat_arb_paper" / "state.json",
         {
             "equity_usd": 50_446.0,
             "cum_funding_usd": 0.0,
-            "cum_pair_pnl_usd": 500.0,
+            "cum_pair_pnl_usd": 0.0,
             "cum_costs_usd": 54.0,
             "closed_pairs_count": 6,
             "payback_achieved_count": 5,

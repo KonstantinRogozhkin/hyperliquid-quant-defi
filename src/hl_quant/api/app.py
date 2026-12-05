@@ -486,30 +486,54 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
 def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None) -> dict[str, dict[str, Any]]:
     """Return existence, UTC mtime, age in minutes, and SLA staleness for each expected artifact."""
     now = now_utc or datetime.now(tz=timezone.utc)
+    disabled_jobs: set[str] = set()
+    ws_rel = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
+    ws_doc = _read_json(data_root / ws_rel)
+    if isinstance(ws_doc, dict):
+        raw_jobs = ws_doc.get("jobs")
+        job_iter: list[tuple[str, dict[str, Any]]] = []
+        if isinstance(raw_jobs, list):
+            for job in raw_jobs:
+                if isinstance(job, dict):
+                    job_iter.append((str(job.get("name") or "").strip(), job))
+        elif isinstance(raw_jobs, dict):
+            for jname_k, job in raw_jobs.items():
+                if isinstance(job, dict):
+                    job_iter.append((str(job.get("name") or jname_k).strip(), job))
+        for jname, job in job_iter:
+            if jname and (job.get("enabled") is False or str(job.get("state") or "").lower() == "disabled"):
+                disabled_jobs.add(jname)
     out: dict[str, dict[str, Any]] = {}
     for key, rel in ARTIFACT_FILES.items():
         target = data_root / rel
         sla_min = ARTIFACT_SLA_MINUTES.get(key, 300)
+        is_disabled = key in disabled_jobs
         if target.is_file():
             mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
             age_min = round(max((now - mtime).total_seconds() / 60.0, 0.0), 1)
-            out[key] = {
+            row: dict[str, Any] = {
                 "exists": True,
                 "path": rel,
                 "updated_at_utc": mtime.strftime("%Y-%m-%d %H:%M UTC"),
                 "age_minutes": age_min,
                 "expected_sla_minutes": sla_min,
-                "is_stale": age_min > float(sla_min),
+                "is_stale": False if is_disabled else (age_min > float(sla_min)),
             }
+            if is_disabled:
+                row["disabled"] = True
+            out[key] = row
         else:
-            out[key] = {
+            row = {
                 "exists": False,
                 "path": rel,
                 "updated_at_utc": None,
                 "age_minutes": None,
                 "expected_sla_minutes": sla_min,
-                "is_stale": True,
+                "is_stale": not is_disabled,
             }
+            if is_disabled:
+                row["disabled"] = True
+            out[key] = row
     return out
 
 
@@ -844,6 +868,7 @@ def create_app(
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
                 overview=full,
+                analytics=_build_analytics_cached(sanitized=False),
             ),
         )
         health_flags = {
@@ -987,8 +1012,11 @@ def create_app(
         _no_store(response)
         w_clean = str(window or "itd").strip()[:24]
         e_clean = (epoch_id or "").strip()[:64] or None
-        if w_clean == "itd" and e_clean is None:
-            return _build_analytics_cached(sanitized=True)
+        if w_clean in {"itd", "7d", "24h"} and e_clean is None:
+            base_an = _build_analytics_cached(sanitized=True)
+            if w_clean == "itd":
+                return base_an
+            return {**base_an, "window": w_clean}
         return _cached_subroute(
             f"analytics:{w_clean}:{e_clean or ''}",
             lambda: build_desk_analytics_payload(

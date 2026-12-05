@@ -1336,20 +1336,36 @@ def build_doctor_diagnostics_payload(
     # 10. READINESS_FALLBACK_LOCK
     locked_strats: list[str] = []
     if isinstance(analytics, dict):
+        lb_net_by_sid = {
+            canonical_strategy_id(row.get("strategy_id") or row.get("id")): _f(row.get("share_price_net"), 1.0)
+            for row in (analytics.get("leaderboard") or [])
+            if isinstance(row, dict)
+        }
         for r in analytics.get("strategy_readiness") or []:
             if not isinstance(r, dict):
                 continue
             sid = canonical_strategy_id(r.get("strategy_id") or r.get("id"))
             axes_ex = r.get("axes_explain") if isinstance(r.get("axes_explain"), dict) else {}
-            has_fallback_or_zero = any(
-                isinstance(ax, dict) and (ax.get("is_fallback") is True or _f(ax.get("score")) == 0.0)
-                for ax in axes_ex.values()
-            )
-            if has_fallback_or_zero:
+            # Ignore expected <14d calendar warmup fallbacks on sharpe/neutrality; flag genuine structural/formula locks
+            has_structural_lock = False
+            for ax_name, ax in axes_ex.items():
+                if not isinstance(ax, dict):
+                    continue
+                fb_reason = str(ax.get("fallback_reason") or "").strip()
+                is_expected_warmup = ax_name in {"sharpe", "neutrality"} and (
+                    fb_reason.startswith("days_tracked(") or fb_reason.startswith("daily_bars_count(")
+                )
+                if is_expected_warmup:
+                    continue
+                if ax.get("is_fallback") is True or _f(ax.get("score")) == 0.0:
+                    has_structural_lock = True
+                    break
+            stuck_observation = str(r.get("tier") or "").strip().lower() == "observation"
+            if has_structural_lock or stuck_observation:
                 # Check if strategy actually has positive net PnL and >5 trades
                 st_tr = [t for t in tr_list if canonical_strategy_id(t.get("strategy_id") or t.get("strategy")) == sid]
                 net_sum = sum(_f(t.get("net_pnl_usd")) for t in st_tr)
-                if len(st_tr) > 5 and net_sum > 0.0:
+                if len(st_tr) > 5 and (net_sum > 0.0 or lb_net_by_sid.get(sid, 1.0) > 1.0):
                     locked_strats.append(sid)
     checks.append(
         _make_check(
