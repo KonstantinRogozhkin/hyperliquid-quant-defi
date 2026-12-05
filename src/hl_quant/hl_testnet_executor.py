@@ -4491,6 +4491,11 @@ def execute_rebalance_cycle(
         ).encode("utf-8")
     ).hexdigest()[:16]
     stp_list = summary.get("stp_conflicts") if isinstance(summary.get("stp_conflicts"), list) else []
+    summary["target_weights"] = {
+        str(c): round(float(w), 6)
+        for c, w in (eff_target_weights or {}).items()
+        if isinstance(w, (int, float)) and math.isfinite(float(w)) and abs(float(w)) > 1e-9
+    }
     summary["surveillance_meta"] = {
         "algo_id": sleeve_id or "hl_testnet_alo_executor",
         "code_version": os.environ.get("APP_GIT_SHA", "local"),

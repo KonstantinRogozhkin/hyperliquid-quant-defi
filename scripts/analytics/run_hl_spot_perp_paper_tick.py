@@ -136,6 +136,9 @@ def main(
     liquid_pair_min_liq_distance_pct: float = typer.Option(18.0, help="Safe liquidation-distance floor (%) for 3.5x-4.0x liquid pairs"),
     auto_top_up_margin: bool = typer.Option(True, help="Automatically top up perp margin from free/Treasury cash before deleveraging"),
     enable_portfolio_margin: bool = typer.Option(False, "--enable-portfolio-margin/--no-enable-portfolio-margin", help="Enable Portfolio Margin cross-collateral accounting"),
+    default_ueth_collateral_apr_pct: float = typer.Option(0.0, help="Fallback UETH spot collateral APR (%) when no live yield exists (0.0 for Unit-bridged UETH)"),
+    default_ubtc_collateral_apr_pct: float = typer.Option(0.0, help="Fallback UBTC spot collateral APR (%) when no live yield exists (0.0 for Unit-bridged UBTC)"),
+    min_hold_hours_before_passive_uw_exit: float = typer.Option(24.0, help="Minimum hours held before passive underwater ROE exit triggers"),
     min_streak_spacing_hours: float = typer.Option(3.0, help="Minimum spacing (hours) between clean-streak increments"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, liq protection, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -215,6 +218,9 @@ def main(
         liquid_pair_min_liq_distance_pct=liquid_pair_min_liq_distance_pct,
         auto_top_up_margin=auto_top_up_margin,
         enable_portfolio_margin=enable_portfolio_margin,
+        default_ueth_collateral_apr_pct=max(0.0, float(default_ueth_collateral_apr_pct)),
+        default_ubtc_collateral_apr_pct=max(0.0, float(default_ubtc_collateral_apr_pct)),
+        min_hold_hours_before_passive_uw_exit=max(0.0, float(min_hold_hours_before_passive_uw_exit)),
     )
     liq_signals = _load_json_safe(ROOT / "data/paper/hl_liq_funding/latest.json")
     boros_rates = _load_boros_rates(ROOT)

@@ -380,9 +380,16 @@ def resolve_tier0_benchmark_apr(data_root: Path, overview: dict[str, Any] | None
     return 5.0
 
 
-def extract_position_nominal_apr(pos: dict[str, Any]) -> float:
-    """Normalize strategy-specific nominal APR fields (Spot+Perp, Cross-DEX, HIP-3, Boros)."""
+def extract_position_nominal_apr(pos: dict[str, Any], *, prefer_ewma: bool = False) -> float:
+    """Normalize strategy-specific nominal APR fields (Spot+Perp, Cross-DEX, HIP-3, Boros).
+
+    When ``prefer_ewma=True`` (used by ``INV-04`` for positions held >= 6h), prioritize smoothed
+    ``ewma_spread_apr_pct`` over volatile 1-tick ``live_spread_apr_pct`` so Doctor aligns with
+    the carry engines' own EWMA hysteresis exits.
+    """
     ewma_fallback = _opt_f(pos.get("ewma_spread_apr_pct"))
+    if prefer_ewma and ewma_fallback is not None:
+        return ewma_fallback
     for key in (
         "live_spread_apr_pct",
         "live_funding_apr_pct",

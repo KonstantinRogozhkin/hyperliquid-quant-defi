@@ -3435,10 +3435,11 @@ def _compute_row_pnl_bridge(
         gross_funding = _f(st.get("cum_funding_usd"))
         if rid == "micro_alpha_paper":
             settle_cap = _f(st.get("cum_settlement_capture_usd"))
+            settle_price_pnl = _f(st.get("cum_settlement_price_pnl_usd"))
             hedge_pnl = _f(st.get("cum_hedge_pnl_usd"))
             bounce_pnl = _f(st.get("cum_bounce_pnl_usd"))
-            if settle_cap != 0.0 or hedge_pnl != 0.0:
-                gross_basis_mtm = (gross_funding - settle_cap) + bounce_pnl
+            if settle_cap != 0.0 or hedge_pnl != 0.0 or settle_price_pnl != 0.0:
+                gross_basis_mtm = (gross_funding - settle_cap) + bounce_pnl + settle_price_pnl
                 gross_funding = settle_cap
             else:
                 gross_basis_mtm = bounce_pnl

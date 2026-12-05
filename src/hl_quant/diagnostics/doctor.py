@@ -576,16 +576,26 @@ def compute_job_phase_sla(
 
     if jname == "micro_alpha_paper":
         expected_window = "HH:56:00..HH:58:30 UTC"
+        cron_raw_ma = str(job.get("cron_expr") or (spec.cron_expr if spec is not None else "")).strip()
+        ma_min_part = cron_raw_ma.split()[0] if cron_raw_ma else ""
+        ma_mins = {int(tok) for tok in ma_min_part.split(",") if tok.strip().isdigit()}
+        if not ma_mins and spec is not None and spec.minutes:
+            ma_mins = set(spec.minutes)
         if ref_dt is not None:
             sec_in_hour = ref_dt.minute * 60.0 + ref_dt.second + (ref_dt.microsecond / 1e6)
             # Valid pre-settlement entry window: HH:56:00..HH:58:30 (3360..3510s)
-            # Valid post-settlement close window: HH:15:00..HH:16:30 (900..990s)
+            # Valid intrahour SL/close windows when scheduled: HH:01:00..HH:02:30 (60..150s),
+            # HH:05:00..HH:06:30 (300..390s), and HH:15:00..HH:16:30 (900..990s).
             if 3360.0 <= sec_in_hour <= 3510.0:
                 phase_lag_sec = 0.0
             elif 900.0 <= sec_in_hour <= 990.0:
                 phase_lag_sec = 0.0
+            elif 1 in ma_mins and 60.0 <= sec_in_hour <= 150.0:
+                phase_lag_sec = 0.0
+            elif 5 in ma_mins and 300.0 <= sec_in_hour <= 390.0:
+                phase_lag_sec = 0.0
             elif sec_in_hour < 900.0:
-                # Ran AFTER :00 settlement boundary (missed pre-settlement entry!)
+                # Ran AFTER :00 settlement boundary outside scheduled intrahour SL/close windows
                 phase_lag_sec = round(sec_in_hour, 1)
                 domain_violated = True
             elif 3510.0 < sec_in_hour < 3600.0:
@@ -832,7 +842,17 @@ def evaluate_system_invariants(
     rebal_cost_24h = round(sum(abs(_f(r.get("cost_usd"))) for r in rebal_24h), 2)
     ping_pong_events = [r for r in rebal_24h if r.get("reverses_previous_rebalance_within_6h") is True]
     inv02_thresh = round(0.5 * ap_nav, 2)
-    inv02_fail = has_ap and (turnover_24h_usd >= inv02_thresh or bool(ping_pong_events))
+    # Single one-way zero/near-zero-cost reserve deployment (e.g. deploying idle Tier-0 cash into HLP/alpha
+    # with 0 reversals and <5 bps total fee impact) is policy deployment, not ping-pong churn.
+    single_low_cost_deploy = (
+        len(rebal_24h) == 1
+        and not ping_pong_events
+        and rebal_cost_24h <= max(25.0, 0.0005 * ap_nav)
+    )
+    inv02_fail = has_ap and (
+        bool(ping_pong_events)
+        or (turnover_24h_usd >= inv02_thresh and not single_low_cost_deploy)
+    )
     span_min = 0.0
     if len(rebal_24h) >= 2:
         ts_sorted = sorted(int(_f(r.get("ts_ms"))) for r in rebal_24h if int(_f(r.get("ts_ms"))) > 0)
@@ -930,7 +950,8 @@ def evaluate_system_invariants(
             )
             if ntl <= 0.0:
                 continue
-            nom_apr = extract_position_nominal_apr(pos)
+            pos_hours_held = max(0.0, _f(pos.get("hours_held"), 0.0))
+            nom_apr = extract_position_nominal_apr(pos, prefer_ewma=(pos_hours_held >= 6.0))
             spot_l = max(0.0, _f(pos.get("spot_notional_usd")))
             marg_l = max(
                 0.0,

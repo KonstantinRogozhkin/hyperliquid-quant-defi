@@ -2140,6 +2140,76 @@ def build_payback_payload(
         sleeve_by_name["cex_dex_paper"] = (cx_eq, cx_days, cx_total_daily, cx_fund + cx_idle_yield, cx_costs, cx_open_entry_costs, cx_exit_cost, cx_active_ntl, cx_swept, len(cx_pos_list))
     if sa_row is not None:
         sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily + sa_res_daily, max(0.0, sa_pair_pnl) + sa_idle_yield, sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, sa_swept, len(sa_pos_list))
+
+    # Additional active paper sleeves (xsec_alpha, xs_funding_shock, micro_alpha, boros) for complete Autopilot payback tracking
+    _extra_sleeve_specs = (
+        ("xsec_alpha_paper", "hl_xsec_alpha_paper", 50_000.0, 0.00025),
+        ("xs_funding_shock_paper", "hl_xs_funding_shock_paper", 50_000.0, 0.00025),
+        ("micro_alpha_paper", "hl_micro_alpha_paper", 25_000.0, 0.00035),
+        ("boros_paper", "hl_boros_paper", 50_000.0, 0.0005),
+    )
+    _fallback_t0_apr_pb = resolve_live_reserve_benchmark_apr(data_root)[0]
+    for _es_id, _es_folder, _es_default_start, _es_exit_rate in _extra_sleeve_specs:
+        _es_state = _read_json(data_root / _es_folder / "state.json")
+        if not isinstance(_es_state, dict) or not _es_state:
+            continue
+        _es_ticks_df = _read_parquet_cached(data_root / _es_folder / "ticks.parquet")
+        _es_start = max(1.0, _sf(_es_state.get("starting_capital_usd"), _es_default_start))
+        _es_eq = max(1.0, _sf(_es_state.get("equity_usd"), _es_start))
+        _es_days = max(1.0 / 24.0, _ticks_observed_days(_es_ticks_df))
+        _es_costs = abs(_sf(_es_state.get("cum_costs_usd"), _sf(_es_state.get("cum_cost_usd"), 0.0)))
+        _es_swept = max(0.0, _sf(_es_state.get("swept_treasury_usd"), 0.0))
+        _es_idle_yield = max(
+            0.0,
+            _sf(_es_state.get("cum_idle_yield_usd"), _sf(_es_state.get("cum_idle_reserve_yield_usd"), 0.0)),
+        )
+        _es_t0_apr = _sf(_es_state.get("reserve_apr_pct"), _sf(_es_state.get("idle_reserve_apr_pct"), _fallback_t0_apr_pb))
+        _es_res_daily = _es_swept * (max(0.0, _es_t0_apr) / 100.0) / 365.0
+        _es_pos_list = _extract_positions_list(_es_state.get("positions"))
+        if _es_id == "micro_alpha_paper":
+            _es_pos_list.extend(_extract_positions_list(_es_state.get("settlement_positions")))
+        _es_active_ntl = 0.0
+        _es_open_entry_c = 0.0
+        _es_carry_daily = 0.0
+        for _sym_e, _pe in _es_pos_list:
+            _ntl_e = abs(_sf(_pe.get("notional_usd"), _sf(_pe.get("leg_notional_usd"), 0.0)))
+            _es_active_ntl += _ntl_e
+            _es_open_entry_c += abs(_sf(_pe.get("cum_cost_usd"), _sf(_pe.get("entry_cost_usd"), 0.0)))
+            if _es_id == "boros_paper" and _ntl_e > 0.0:
+                _b_apr = _sf(_pe.get("live_spread_apr_pct"), _sf(_pe.get("entry_spread_apr_pct"), 0.0))
+                _es_carry_daily += _ntl_e * (_b_apr / 100.0) / 365.0
+        _es_exit_cost = _es_active_ntl * _es_exit_rate
+        if _es_id == "boros_paper":
+            _es_earned = _sf(_es_state.get("cum_funding_usd"), 0.0) + _es_idle_yield
+            _es_daily_tot = _es_carry_daily + _es_res_daily
+        else:
+            _es_alpha_gross = (
+                _sf(_es_state.get("cum_price_pnl_usd"), 0.0)
+                + _sf(_es_state.get("cum_funding_usd"), 0.0)
+                + _sf(_es_state.get("cum_settlement_price_pnl_usd"), 0.0)
+                + _sf(_es_state.get("cum_bounce_pnl_usd"), 0.0)
+            )
+            if _es_alpha_gross > 0.0:
+                _es_h_days = max(_es_days, 7.0)
+                _es_alpha_daily = _es_alpha_gross / _es_h_days
+                if _es_days < 7.0:
+                    _es_alpha_daily = min(_es_alpha_daily, _es_start * (25.0 / 100.0) / 365.0)
+            else:
+                _es_alpha_daily = 0.0
+            _es_earned = max(0.0, _es_alpha_gross) + _es_idle_yield
+            _es_daily_tot = _es_alpha_daily + _es_res_daily
+        sleeve_by_name[_es_id] = (
+            _es_eq,
+            _es_days,
+            _es_daily_tot,
+            _es_earned,
+            _es_costs,
+            _es_open_entry_c,
+            _es_exit_cost,
+            _es_active_ntl,
+            _es_swept,
+            len(_es_pos_list),
+        )
     ap_gross_daily = 0.0
     ap_earned_carry = 0.0
     ap_exit_cost = 0.0

@@ -340,8 +340,9 @@ class SpotPerpPaperConfig:
     enable_portfolio_margin: bool = False
     portfolio_margin_collateral_haircut: float = 0.15
     portfolio_margin_buffer_share: float = 0.10
-    default_ueth_collateral_apr_pct: float = 3.0
-    default_ubtc_collateral_apr_pct: float = 1.0
+    default_ueth_collateral_apr_pct: float = 3.0  # Legacy dataclass default; prod CLI/scheduler passes 0.0 (Unit-bridged UETH earns 0%)
+    default_ubtc_collateral_apr_pct: float = 1.0  # Legacy dataclass default; prod CLI/scheduler passes 0.0 (Unit-bridged UBTC earns 0%)
+    min_hold_hours_before_passive_uw_exit: float = 24.0  # Opt-in longer hold floor (48h in prod) before passive underwater ROE exits
     max_spot_leg_rt_slip_bps: float = 0.0
     positive_basis_fast_track_cover_ratio: float = 0.0
     hysteresis_min_cum_bleed_bps: float = 0.0
@@ -2982,7 +2983,7 @@ def run_spot_perp_paper_tick(
                     uw_min_hold_h = (
                         min(6.0, max(1.0, cfg.min_hold_hours_before_soft_exit))
                         if is_paid_back_neg_roe
-                        else max(24.0, cfg.min_hold_hours_before_soft_exit)
+                        else max(24.0, cfg.min_hold_hours_before_soft_exit, cfg.min_hold_hours_before_passive_uw_exit)
                     )
                     uw_passive_ok = (
                         not pos_boros_locked
@@ -2991,6 +2992,9 @@ def run_spot_perp_paper_tick(
                         and cfg.enable_treasury_auto_sweep
                         and held_h >= uw_min_hold_h
                         and live_roe_exit < uw_exit_hurdle
+                        # Never whipsaw-close a position whose live funding currently beats Tier-0 by > 2%
+                        # just because a lagging 24h EWMA dipped below a transient reserve spike.
+                        and live_dir_apr <= float(tier0_apr_eff) + 2.0
                     )
 
                     if not pos_boros_locked and live_dir_apr <= cfg.emergency_flip_apr_pct:
@@ -3110,6 +3114,7 @@ def run_spot_perp_paper_tick(
                                 and cfg.enable_treasury_auto_sweep
                                 and bool(pos.get("payback_achieved"))
                                 and held_h >= max(24.0, cfg.min_hold_hours_before_soft_exit)
+                                and live_dir_apr <= float(tier0_apr_eff) + 2.0
                                 and live_roe_exit
                                 < compute_spot_perp_exit_roe_hurdle_apr(
                                     exit_benchmark_apr_pct=max(
@@ -3659,9 +3664,17 @@ def run_spot_perp_paper_tick(
                     and cred_basis_open >= cfg.positive_basis_fast_track_cover_ratio * max(rt_cost_bps_hurdle, 1.0)
                 )
                 if cfg.use_24h_ewma_roe_hurdle and cfg.require_capital_adjusted_hurdle:
+                    hlp_cap_saturated = (
+                        cfg.max_hlp_reserve_share > 0.0
+                        and cur_equity > 0.0
+                        and hlp_usd >= cur_equity * float(cfg.max_hlp_reserve_share) * 0.98
+                    )
+                    eff_hlp_hurdle_apr = (
+                        float(hlp_apr) if (cfg.require_hlp_hurdle and not hlp_cap_saturated) else 0.0
+                    )
                     req_locked_roe, req_nominal_funding = compute_spot_perp_locked_roe_hurdle_apr(
                         tier0_apr_pct=float(tier0_apr_eff),
-                        hlp_apr_pct=float(hlp_apr) if cfg.require_hlp_hurdle else 0.0,
+                        hlp_apr_pct=eff_hlp_hurdle_apr,
                         rt_cost_bps=rt_cost_bps_hurdle,
                         capital_lock_multiplier=cap_lock_mult_open,
                         amort_days=float(cfg.hurdle_amortization_days),

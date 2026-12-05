@@ -1086,11 +1086,52 @@ def _extract_strategy_trades(
             if cf_24h is None and isinstance(cf_tr, dict):
                 cf_24h = _opt_f(cf_tr.get("would_have_earned_24h_usd"))
 
-            trade_dir = _clean_str(rec.get("direction"), rec.get("side"), prev_open.get("direction"), default="") or None
+            trade_dir = _clean_str(rec.get("direction"), rec.get("side"), prev_open.get("direction"), prev_open.get("side"), default="") or None
             trade_short_hl = (
                 rec.get("short_hl")
                 if isinstance(rec.get("short_hl"), bool)
                 else (prev_open.get("short_hl") if isinstance(prev_open.get("short_hl"), bool) else None)
+            )
+            if trade_dir is None:
+                if trade_short_hl is not None:
+                    trade_dir = "short_hl" if trade_short_hl else "long_hl"
+                elif strategy == "stat_arb_paper":
+                    _sgn_a = _opt_f(rec.get("sign_a") if rec.get("sign_a") is not None else prev_open.get("sign_a"))
+                    if _sgn_a is not None and abs(_sgn_a) > 0.0:
+                        trade_dir = "long_a_short_b" if _sgn_a > 0.0 else "short_a_long_b"
+                elif strategy == "hip3_paper":
+                    _ss = _clean_str(rec.get("short_symbol"), prev_open.get("short_symbol"), default="")
+                    _ls = _clean_str(rec.get("long_symbol"), prev_open.get("long_symbol"), default="")
+                    if _ss and _ls:
+                        trade_dir = f"short_{_ss}/long_{_ls}"
+            trade_symbol = (
+                _clean_str(
+                    rec.get("symbol"),
+                    rec.get("coin"),
+                    rec.get("base_symbol"),
+                    rec.get("pair_id"),
+                    prev_open.get("symbol"),
+                    prev_open.get("coin"),
+                    prev_open.get("base_symbol"),
+                    pair,
+                    default="",
+                )
+                or pair
+            )
+            _s_dex_c = _clean_str(rec.get("short_dex"), prev_open.get("short_dex"), default="")
+            _l_dex_c = _clean_str(rec.get("long_dex"), prev_open.get("long_dex"), default="")
+            trade_venue = (
+                _clean_str(
+                    rec.get("venue"),
+                    rec.get("cex_venue"),
+                    rec.get("other_dex"),
+                    prev_open.get("venue"),
+                    prev_open.get("cex_venue"),
+                    prev_open.get("other_dex"),
+                    f"{_s_dex_c}/{_l_dex_c}" if (_s_dex_c and _l_dex_c) else "",
+                    default="",
+                )
+                or ("boros" if strategy == "boros_paper" else "hyperliquid")
             )
             trade_market_id = _clean_str(rec.get("market_id"), prev_open.get("market_id"), default="") or None
             trade_rem_days = _opt_f(rec.get("days_to_maturity"))
@@ -1189,6 +1230,8 @@ def _extract_strategy_trades(
                     "config_hash": _clean_str(rec.get("config_hash"), prev_open.get("config_hash"), st_cfg_hash, default="") or None,
                     "status": "closed",
                     "pair": pair,
+                    "symbol": trade_symbol,
+                    "venue": trade_venue,
                     "legs": legs,
                     **({"direction": trade_dir} if trade_dir is not None else {}),
                     **({"short_hl": trade_short_hl} if trade_short_hl is not None else {}),
@@ -1450,6 +1493,36 @@ def _extract_strategy_trades(
             else:
                 dist_exit_apr = None
                 nearest_rule_out = None
+            o_dir = _clean_str(pos.get("direction"), pos.get("side"), default="") or None
+            if o_dir is None:
+                o_short_hl = pos.get("short_hl") if isinstance(pos.get("short_hl"), bool) else None
+                if o_short_hl is not None:
+                    o_dir = "short_hl" if o_short_hl else "long_hl"
+                elif strategy == "stat_arb_paper":
+                    _o_sgn = _opt_f(pos.get("sign_a"))
+                    if _o_sgn is not None and abs(_o_sgn) > 0.0:
+                        o_dir = "long_a_short_b" if _o_sgn > 0.0 else "short_a_long_b"
+                elif strategy == "hip3_paper":
+                    _o_ss = _clean_str(pos.get("short_symbol"), default="")
+                    _o_ls = _clean_str(pos.get("long_symbol"), default="")
+                    if _o_ss and _o_ls:
+                        o_dir = f"short_{_o_ss}/long_{_o_ls}"
+            o_symbol = (
+                _clean_str(pos.get("symbol"), pos.get("coin"), pos.get("base_symbol"), pos.get("pair_id"), pair, default="")
+                or pair
+            )
+            _o_sd = _clean_str(pos.get("short_dex"), default="")
+            _o_ld = _clean_str(pos.get("long_dex"), default="")
+            o_venue = (
+                _clean_str(
+                    pos.get("venue"),
+                    pos.get("cex_venue"),
+                    pos.get("other_dex"),
+                    f"{_o_sd}/{_o_ld}" if (_o_sd and _o_ld) else "",
+                    default="",
+                )
+                or ("boros" if strategy == "boros_paper" else "hyperliquid")
+            )
             open_row: dict[str, Any] = {
                 "trade_id": open_trade_id,
                 "strategy": strategy,
@@ -1459,7 +1532,10 @@ def _extract_strategy_trades(
                 "config_hash": _clean_str(pos.get("config_hash"), st_cfg_hash, default="") or None,
                 "status": "open",
                 "pair": pair,
+                "symbol": o_symbol,
+                "venue": o_venue,
                 "legs": legs,
+                **({"direction": o_dir} if o_dir is not None else {}),
                 "opened_at": str(pos.get("opened_at_utc") or _fmt_utc(open_ms) or ""),
                 "opened_at_ms": open_ms if open_ms > 0 else None,
                 "closed_at": None,

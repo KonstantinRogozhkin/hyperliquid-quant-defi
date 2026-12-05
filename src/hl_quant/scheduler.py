@@ -372,6 +372,14 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_spot_perp_paper"),
             "--min-streak-spacing-hours",
             os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "3.0"),
+            "--hurdle-amortization-days",
+            os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "14.0"),
+            "--default-ueth-collateral-apr-pct",
+            os.environ.get("HL_SPOT_PERP_UETH_COLLAT_APR", "0.0"),
+            "--default-ubtc-collateral-apr-pct",
+            os.environ.get("HL_SPOT_PERP_UBTC_COLLAT_APR", "0.0"),
+            "--min-hold-hours-before-passive-uw-exit",
+            os.environ.get("HL_SPOT_PERP_MIN_HOLD_PASSIVE_UW_H", "48.0"),
             "--enforce-alo-maker-fee-floor",
         ]
         if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
@@ -395,35 +403,43 @@ def build_job_specs() -> list[JobSpec]:
             "--data-root",
             str(data_dir / "paper"),
             "--min-stat-arb-weight",
-            os.environ.get("HL_AP_MIN_STAT_ARB_WEIGHT", "0.34"),
+            os.environ.get("HL_AP_MIN_STAT_ARB_WEIGHT", "0.22"),
             "--stat-arb-pre-gate-cap-weight",
-            os.environ.get("HL_AP_STAT_ARB_PRE_CAP", "0.38"),
+            os.environ.get("HL_AP_STAT_ARB_PRE_CAP", "0.28"),
             "--stat-arb-post-gate-target-weight",
-            os.environ.get("HL_AP_STAT_ARB_POST_TARGET", "0.38"),
+            os.environ.get("HL_AP_STAT_ARB_POST_TARGET", "0.28"),
             "--stat-arb-post-gate-cap-weight",
-            os.environ.get("HL_AP_STAT_ARB_POST_CAP", "0.40"),
+            os.environ.get("HL_AP_STAT_ARB_POST_CAP", "0.30"),
             "--min-micro-alpha-weight",
-            os.environ.get("HL_AP_MIN_MICRO_ALPHA_WEIGHT", "0.03"),
+            os.environ.get("HL_AP_MIN_MICRO_ALPHA_WEIGHT", "0.0"),
             "--micro-alpha-pre-gate-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_PRE_CAP", "0.03"),
+            os.environ.get("HL_AP_MICRO_ALPHA_PRE_CAP", "0.0"),
             "--micro-alpha-post-gate-target-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_POST_TARGET", "0.04"),
+            os.environ.get("HL_AP_MICRO_ALPHA_POST_TARGET", "0.0"),
             "--micro-alpha-post-gate-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_POST_CAP", "0.05"),
+            os.environ.get("HL_AP_MICRO_ALPHA_POST_CAP", "0.0"),
             "--min-healthy-cex-dex-weight",
-            os.environ.get("HL_AP_MIN_CEX_DEX_WEIGHT", "0.08"),
+            os.environ.get("HL_AP_MIN_CEX_DEX_WEIGHT", "0.10"),
+            "--min-xs-funding-shock-weight",
+            os.environ.get("HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT", "0.12"),
+            "--min-xsec-alpha-weight",
+            os.environ.get("HL_AP_MIN_XSEC_ALPHA_WEIGHT", "0.08"),
             "--max-tier0-reserve-weight",
-            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.30"),
+            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.18"),
             "--carry-tilt-strength",
             os.environ.get("HL_AP_CARRY_TILT", "1.0"),
             "--target-hlp-reserve-weight",
-            os.environ.get("HL_AP_TARGET_HLP_WEIGHT", "0.35"),
+            os.environ.get("HL_AP_TARGET_HLP_WEIGHT", "0.18"),
             "--max-hlp-reserve-weight",
-            os.environ.get("HL_AP_MAX_HLP_WEIGHT", "0.40"),
+            os.environ.get("HL_AP_MAX_HLP_WEIGHT", "0.25"),
             "--unhedged-hlp-reserve-cap",
             os.environ.get("HL_AP_UNHEDGED_HLP_CAP", "0.20"),
             "--max-yield-stack-weight",
             os.environ.get("HL_AP_MAX_YIELD_STACK_WEIGHT", "0.20"),
+            "--max-single-protocol-yield-stack-weight",
+            os.environ.get("HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT", "0.15"),
+            "--idle-sleeve-max-deployed-frac",
+            os.environ.get("HL_AP_IDLE_SLEEVE_MAX_DEPLOYED_FRAC", "0.30"),
             "--rebalance-deadband-pct",
             os.environ.get("HL_AP_REBALANCE_DEADBAND_PCT", "8.0"),
             "--rebalance-l1-deadband-pct",
@@ -439,7 +455,7 @@ def build_job_specs() -> list[JobSpec]:
             "--reserve-to-alpha-cooldown-hours",
             os.environ.get("HL_AP_RESERVE_TO_ALPHA_COOLDOWN_HOURS", "4.0"),
             "--min-crisis-cta-floor-weight",
-            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.07"),
+            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.08"),
             "--max-directional-weight",
             os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.10"),
             "--cta-universe",
@@ -463,7 +479,7 @@ def build_job_specs() -> list[JobSpec]:
             "--cta-short-trailing-stop-pct",
             os.environ.get("HL_AP_CTA_SHORT_TRAILING_STOP_PCT", "0.0"),
             "--micro-alpha-unproven-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.05"),
+            os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.0"),
             "--boros-min-closed-trades",
             os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "10"),
             "--hip3-min-closed-trades",
@@ -477,6 +493,18 @@ def build_job_specs() -> list[JobSpec]:
             "--yield-collateral-max-susde-nav-share",
             os.environ.get("HL_AP_MAX_SUSDE_NAV_SHARE", "0.15"),
         ]
+        if _env_flag("HL_AP_SWEEP_ALL_IDLE_CASH", False):
+            cmd.append("--sweep-all-idle-cash")
+        else:
+            cmd.append("--no-sweep-all-idle-cash")
+        if _env_flag("HL_AP_ENABLE_YIELD_STACK_PRIORITY_SWEEP", True):
+            cmd.append("--enable-yield-stack-priority-sweep")
+        else:
+            cmd.append("--no-yield-stack-priority-sweep")
+        if _env_flag("HL_AP_ENABLE_POLICY_FLOOR_FAST_PATH", True):
+            cmd.append("--enable-policy-floor-fast-path")
+        else:
+            cmd.append("--no-policy-floor-fast-path")
         if _env_flag("HL_AP_CTA_FUNDING_CARRY_TILT", True):
             cmd.append("--enable-cta-funding-carry-tilt")
         else:
@@ -647,6 +675,10 @@ def build_job_specs() -> list[JobSpec]:
             "--max-pair-impact-spread-bps",
             os.environ.get("HL_STAT_ARB_MAX_PAIR_IMPACT_SPREAD_BPS", "15.0"),
             "--enable-realistic-alo-slippage",
+            "--max-entry-z-accel",
+            os.environ.get("HL_STAT_ARB_MAX_ENTRY_Z_ACCEL", "0.08"),
+            "--max-adverse-funding-apr-pct",
+            os.environ.get("HL_STAT_ARB_MAX_ADVERSE_FUNDING_APR_PCT", "5.0"),
             "--target-risk-usd",
             os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "1200"),
         ]
@@ -666,7 +698,7 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--enable-hip3-growth-pairs")
         else:
             cmd.append("--no-enable-hip3-growth-pairs")
-        if _env_flag("HL_STAT_ARB_REQUIRE_NON_NEG_FUNDING", True):
+        if _env_flag("HL_STAT_ARB_REQUIRE_NON_NEG_FUNDING", False):
             cmd.append("--require-non-negative-funding")
         else:
             cmd.append("--allow-negative-funding")
