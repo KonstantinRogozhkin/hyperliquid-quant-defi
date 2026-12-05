@@ -4,6 +4,8 @@ import { useLang } from "../i18n";
 import type { AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
 import { CapitalPaybackTab } from "./CapitalPaybackTab";
 import { LiveAccountTab } from "./LiveAccountTab";
+import { isCtaDeal, isReserveDeal, LegChip, parseLegs, PositionSpreadModal } from "./PositionSpreadModal";
+import { SectionTitle, Th, Tip } from "./Tooltip";
 
 export type AccountScope = "real" | "demo";
 type DemoSubTab = "summary" | "payback";
@@ -52,6 +54,7 @@ export function PortfolioWorkspace({
   const { lang, t } = useLang();
   const [demoSubTab, setDemoSubTab] = useState<DemoSubTab>("summary");
   const [showExpSummaryDeals, setShowExpSummaryDeals] = useState<boolean>(false);
+  const [openDealIdx, setOpenDealIdx] = useState<number | null>(null);
 
   const primaryPayback = useMemo(() => {
     const pb = data?.payback;
@@ -72,6 +75,8 @@ export function PortfolioWorkspace({
   const allOpenDeals = data?.payback?.open_positions ?? [];
   const openDeals = allOpenDeals.filter((d) => !isExpDeal(d, data));
   const expOpenDeals = allOpenDeals.filter((d) => isExpDeal(d, data));
+  const visibleDeals = openDeals.slice(0, 20);
+  const activeDeal = openDealIdx !== null ? (visibleDeals[openDealIdx] ?? null) : null;
   const demoEquity = data ? (primaryPayback?.current_equity_usd ?? data.autopilot?.net_equity_usd ?? 250_000) : null;
   const demoStart = data ? (primaryPayback?.starting_capital_usd ?? data.autopilot?.starting_capital_usd ?? 250_000) : null;
   const demoDelta = demoEquity !== null && demoStart !== null ? demoEquity - demoStart : null;
@@ -273,13 +278,11 @@ export function PortfolioWorkspace({
             <section className="card">
               <div className="section-header">
                 <div>
-                  <h2 className="section-title">
-                    {t("Active Delta-Neutral Deals", "Активные рыночно-нейтральные сделки")} ({openDeals.length})
-                  </h2>
+                  <SectionTitle k="secActiveDeals" suffix={` (${openDeals.length})`} />
                   <div className="section-sub">
                     {t(
-                      "Positions currently earning funding or spread across sandbox strategies",
-                      "Позиции, которые прямо сейчас зарабатывают фандинг или межбиржевой спред",
+                      "Positions currently earning funding or spread across sandbox strategies · click a row for the leg & spread chart",
+                      "Позиции, которые прямо сейчас зарабатывают фандинг или межбиржевой спред · нажмите на строку, чтобы открыть график ног и спреда",
                     )}
                   </div>
                 </div>
@@ -310,30 +313,72 @@ export function PortfolioWorkspace({
                   <table>
                     <thead>
                       <tr>
-                        <th>{t("Asset", "Актив")}</th>
-                        <th>{t("Strategy", "Стратегия")}</th>
-                        <th>{t("Position Structure", "Структура сделки")}</th>
-                        <th className="num">{t("Notional", "Объём")}</th>
-                        <th className="num">{t("Daily Carry", "Доход / день")}</th>
-                        <th className="num">{t("Live APR", "Текущий APR")}</th>
-                        <th className="num">{t("Net PnL", "Чистый PnL")}</th>
-                        <th>{t("Payback Status", "Статус окупаемости")}</th>
+                        <Th k="colDealAsset" />
+                        <Th k="colDealStrategy" />
+                        <Th k="colDealStructure" />
+                        <Th k="colDealNotional" num />
+                        <Th k="colDealCarryDay" num />
+                        <Th k="colDealLiveApr" num />
+                        <Th k="colDealNetPnl" num />
+                        <Th k="colDealPayback" />
+                        <th aria-hidden="true" />
                       </tr>
                     </thead>
                     <tbody>
-                      {openDeals.slice(0, 20).map((d, idx) => (
-                        <tr key={`${d.strategy_id}-${d.symbol}-${idx}`}>
+                      {visibleDeals.map((d, idx) => {
+                        const legs = parseLegs(d.direction);
+                        const cat = isReserveDeal(d) ? "reserve" : isCtaDeal(d) ? "cta" : "spread";
+                        const aprSpike = Math.abs(num(d.live_apr_pct) ?? 0) >= 200;
+                        return (
+                        <tr
+                          key={`${d.strategy_id}-${d.symbol}-${idx}`}
+                          className="deal-row"
+                          data-cat={cat}
+                          tabIndex={0}
+                          aria-label={t(`Open chart for ${d.symbol}`, `Открыть график ${d.symbol}`)}
+                          onClick={() => setOpenDealIdx(idx)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setOpenDealIdx(idx);
+                            }
+                          }}
+                        >
                           <td className="mono">
                             <strong>{d.symbol}</strong>
                           </td>
                           <td>{lang === "ru" ? d.strategy_label_ru : d.strategy_label_en}</td>
-                          <td className="mono muted">{d.direction}</td>
+                          <td>
+                            {legs ? (
+                              <span className="deal-legs">
+                                {legs.map((l) => (
+                                  <LegChip key={`${l.side}-${l.label}`} side={l.side} label={l.label} />
+                                ))}
+                              </span>
+                            ) : (
+                              <span className="mono muted">{d.direction}</span>
+                            )}
+                          </td>
                           <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
                           <td className={`num ${signCls(d.carry_per_day_usd)}`}>
                             {(num(d.carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
                             {fmtUsd(d.carry_per_day_usd)}
                           </td>
-                          <td className={`num ${signCls(d.live_apr_pct, 1)}`}>{fmtPct(d.live_apr_pct, 1)}</td>
+                          <td className={`num ${signCls(d.live_apr_pct, 1)}`}>
+                            {fmtPct(d.live_apr_pct, 1)}
+                            {aprSpike && (
+                              <Tip
+                                className="apr-spike"
+                                focusable={false}
+                                text={t(
+                                  "Funding spike: this APR is from the last hour only and usually fades within hours. Judge the deal by Net PnL and Daily Carry over several days.",
+                                  "Всплеск фандинга: этот APR посчитан по последнему часу и обычно угасает за несколько часов. Оценивайте сделку по чистому PnL и доходу за несколько дней.",
+                                )}
+                              >
+                                ⚡
+                              </Tip>
+                            )}
+                          </td>
                           <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
                           <td>
                             <span
@@ -348,8 +393,12 @@ export function PortfolioWorkspace({
                               {lang === "ru" ? d.status_ru : d.status_en} ({fx(d.payback_pct, 0, "%")})
                             </span>
                           </td>
+                          <td className="deal-chevron" aria-hidden="true">
+                            ›
+                          </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -419,6 +468,15 @@ export function PortfolioWorkspace({
             </section>
           )}
         </div>
+      )}
+      {activeDeal && openDealIdx !== null && (
+        <PositionSpreadModal
+          deal={activeDeal}
+          onClose={() => setOpenDealIdx(null)}
+          onPrev={() => setOpenDealIdx((i) => (i === null ? i : (i - 1 + visibleDeals.length) % visibleDeals.length))}
+          onNext={() => setOpenDealIdx((i) => (i === null ? i : (i + 1) % visibleDeals.length))}
+          position={{ index: openDealIdx, total: visibleDeals.length }}
+        />
       )}
     </div>
   );

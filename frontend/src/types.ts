@@ -1533,3 +1533,38 @@ export interface MmDiagnosticsPayload {
     by_btc_vol_regime: Record<string, { fills: number; vw_markout_5s_bps: number; vw_markout_30s_bps: number }>;
   };
 }
+
+export interface PositionSpreadLeg {
+  side: "long" | "short";
+  venue: string;
+  symbol: string;
+  entry_px: number | null;
+  last_px: number | null;
+  has_history: boolean;
+}
+
+export interface PositionSpreadPoint {
+  ts_ms: number;
+  long_px: number | null;
+  short_px: number | null;
+  spread_bps: number | null;
+}
+
+export interface PositionSpreadPayload {
+  strategy_id: string;
+  symbol: string;
+  /** same_asset = one asset on two venues; pair = stat-arb of two assets; single = one directional leg; reserve = no legs */
+  kind: "same_asset" | "pair" | "single" | "reserve";
+  direction: string;
+  opened_ms: number | null;
+  observed_at_ms: number;
+  interval: string;
+  legs: PositionSpreadLeg[];
+  points: PositionSpreadPoint[];
+  entry_spread_bps: number | null;
+  current_spread_bps: number | null;
+  spread_change_bps: number | null;
+  entry_z: number | null;
+  sources: string[];
+  warnings: string[];
+}

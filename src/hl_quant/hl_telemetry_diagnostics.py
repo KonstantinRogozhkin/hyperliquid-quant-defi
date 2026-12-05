@@ -480,8 +480,14 @@ def append_trade_timeline_snapshot(
     net_pnl_usd: float = 0.0,
     event: str | None = None,
     max_points: int = 168,
+    px_long: float | None = None,
+    px_short: float | None = None,
 ) -> dict[str, Any]:
-    """Append an hourly black-box snapshot onto an open position's bounded ring buffer."""
+    """Append an hourly black-box snapshot onto an open position's bounded ring buffer.
+
+    ``px_long`` / ``px_short`` (optional) are the engine's leg marks; the deal modal's spread chart prefers
+    them over public candles for the same hour.
+    """
     opened_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms"), ts_ms))
     if opened_ms <= 0:
         opened_ms = int(ts_ms)
@@ -497,6 +503,9 @@ def append_trade_timeline_snapshot(
         "cum_fees_usd": round(-abs(_f(cum_fees_usd)), 4),
         "net_pnl_usd": round(_f(net_pnl_usd), 4),
     }
+    for key, px in (("px_long", px_long), ("px_short", px_short)):
+        if px is not None and math.isfinite(float(px)) and float(px) > 0.0:
+            snap[key] = round(float(px), 8)
     if event:
         snap["event"] = str(event)
 
@@ -618,6 +627,7 @@ def stamp_strategy_tick_artifacts(
 ) -> None:
     """Stamp ``build_sha`` & ``config_hash`` onto strategy state, positions, and trades, log OPEN passes, and append hourly timelines."""
     from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.hl_position_spread import extract_leg_marks
 
     sha = str(build_sha or current_build_sha()).strip() or "dev"
     cfg_h = compute_config_hash(cfg)
@@ -646,6 +656,7 @@ def stamp_strategy_tick_artifacts(
                         )
                         fixed_apr = _opt_f(pos.get("entry_fixed_apr_pct"))
                         is_new_open = not pos.get("timeline_snapshots")
+                        leg_marks = extract_leg_marks(pos) or {}
                         append_trade_timeline_snapshot(
                             pos,
                             ts_ms=eff_ts,
@@ -656,6 +667,8 @@ def stamp_strategy_tick_artifacts(
                             cum_fees_usd=abs(_f(pos.get("cum_cost_usd"))),
                             net_pnl_usd=_f(pos.get("net_pnl_usd")),
                             event="open" if is_new_open else None,
+                            px_long=leg_marks.get("px_long"),
+                            px_short=leg_marks.get("px_short"),
                         )
     for row in trade_rows:
         if not isinstance(row, dict):

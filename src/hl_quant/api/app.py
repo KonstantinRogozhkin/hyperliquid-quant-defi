@@ -46,6 +46,8 @@ from hl_quant.hl_diagnostics_doctor import (
     strategy_mode,
 )
 from hl_quant.hl_payback import build_payback_payload
+from hl_quant.hl_position_spread import STRATEGY_STATE_FILES as _SPREAD_STRATEGY_FILES
+from hl_quant.hl_position_spread import build_position_spread_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.hl_telemetry_diagnostics import (
     build_autopilot_attribution_payload,
@@ -1106,6 +1108,26 @@ def create_app(
         if payload is None:
             raise HTTPException(status_code=404, detail=f"Trade timeline not found: {tid}")
         return payload
+
+    _SPREAD_SYMBOL_RE = re.compile(r"^[A-Za-z0-9_:./ ()%+\-]{1,80}$")
+
+    @app.get("/api/v1/positions/spread-history")
+    def position_spread_history(response: Response, strategy_id: str, symbol: str) -> dict[str, Any]:
+        _no_store(response)
+        sid = str(strategy_id or "").strip()
+        sym = str(symbol or "").strip()
+        if sid not in _SPREAD_STRATEGY_FILES:
+            raise HTTPException(status_code=404, detail="Unknown strategy_id")
+        if not _SPREAD_SYMBOL_RE.match(sym) or ".." in sym:
+            raise HTTPException(status_code=422, detail="Invalid symbol parameter")
+        try:
+            payload = build_position_spread_payload(resolved_data_root, sid, sym)
+        except Exception as exc:
+            logger.warning("position_spread_history failed (%s): %s", sid, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Spread history temporarily unavailable") from exc
+        if payload is None:
+            raise HTTPException(status_code=404, detail="Open position not found")
+        return _sanitize_json_inner(payload, expose_addr=False)
 
     @app.get("/api/v1/trades")
     def trades_journal(
