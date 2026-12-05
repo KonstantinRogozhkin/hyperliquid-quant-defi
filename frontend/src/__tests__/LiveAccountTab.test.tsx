@@ -259,8 +259,8 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
 
     await screen.findByText(/Updated:/i);
 
-    // Exactly 5 top-level human workspaces (Portfolio, Market Radar, Strategies, API, System)
-    expect(screen.getAllByRole("tab")).toHaveLength(5);
+    // Exactly 6 top-level human workspaces (Portfolio, Market Radar, Strategies, Activity Log, API, System)
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
 
     // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Demo Portfolio
     const liveCallsBefore = fetchSpy.mock.calls.filter(([u]) => {

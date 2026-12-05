@@ -1145,6 +1145,8 @@ class WorkerScheduler:
         self.paper_dir = self.data_dir / "paper"
         self.status_path = self.paper_dir / "hl_worker_status.json"
         self.status_lock_path = self.paper_dir / "hl_worker_status.lock"
+        # Append-only per-run ledger feeding the Live Desk "Activity Log" (`/api/v1/activity`).
+        self.runs_log_path = self.paper_dir / "hl_worker_runs.jsonl"
         self.jobs = jobs if jobs is not None else build_job_specs()
         self.max_workers = max(1, int(max_workers))
         self.readonly_retries = max(0, int(readonly_retries))
@@ -1189,6 +1191,7 @@ class WorkerScheduler:
         self.started_at_utc = datetime.now(tz=timezone.utc)
         self._stop_event = threading.Event()
         self._status_lock = threading.Lock()
+        self._runs_log_lock = threading.Lock()
         self._procs_lock = threading.Lock()
         self._active_procs: set[subprocess.Popen[Any]] = set()
         self._job_locks: dict[str, threading.Lock] = {j.name: threading.Lock() for j in self.jobs}
@@ -1405,6 +1408,40 @@ class WorkerScheduler:
         except OSError:
             os.close(fd)
             return -1
+
+    RUNS_LOG_MAX_BYTES = 2_000_000
+    RUNS_LOG_KEEP_LINES = 5_000
+
+    def _append_run_record(self, record: dict[str, Any]) -> None:
+        """Append one finished-run record to ``hl_worker_runs.jsonl``; never raises into the job runner.
+
+        The ledger is size-bounded: past ``RUNS_LOG_MAX_BYTES`` it is atomically rewritten to its newest
+        ``RUNS_LOG_KEEP_LINES`` lines so the read-only API tail stays O(1) and disk use stays flat.
+        """
+        try:
+            line = json.dumps(record, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            return
+        with self._runs_log_lock:
+            try:
+                self.runs_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.runs_log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+                if self.runs_log_path.stat().st_size > self.RUNS_LOG_MAX_BYTES:
+                    lines = self.runs_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    keep = [ln for ln in lines if ln.strip()][-self.RUNS_LOG_KEEP_LINES :]
+                    fd, tmp = tempfile.mkstemp(dir=str(self.runs_log_path.parent), prefix=".hl_worker_runs.", suffix=".tmp")
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as out:
+                            out.write("\n".join(keep) + "\n")
+                        os.replace(tmp, self.runs_log_path)
+                    except OSError:
+                        try:
+                            os.unlink(tmp)
+                        except OSError:
+                            pass
+            except OSError as exc:
+                print(f"[hl-worker] could not append run record for {record.get('job')}: {exc}", flush=True)
 
     def publish_status(
         self,
@@ -1768,6 +1805,18 @@ class WorkerScheduler:
                     entry["alerted_failed"] = job.name in self._alerted_failed_jobs
                 final_err = entry["last_error"]
             print(f"[hl-worker] finished {job.name} rc={exit_code} in {duration:.1f}s", flush=True)
+            self._append_run_record(
+                {
+                    "ts_ms": int(end_dt.timestamp() * 1000),
+                    "finished_at_utc": end_utc_str,
+                    "job": job.name,
+                    "state": "degraded" if degraded_retained else ("ok" if exit_code == 0 else ("interrupted" if interrupted else "failed")),
+                    "exit_code": exit_code,
+                    "duration_s": duration,
+                    "attempts": attempts_used,
+                    "last_error": final_err,
+                }
+            )
             if not interrupted:
                 self._maybe_send_job_alert(
                     job=job,

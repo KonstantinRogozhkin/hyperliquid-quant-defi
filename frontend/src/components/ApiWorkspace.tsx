@@ -181,6 +181,16 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/activity",
+    auth: "public",
+    params: "limit=500 (max 2000)",
+    summaryEn:
+      "Unified Activity Log: every recorded system action (testnet executor cycles, MM orders, circuit breaker, scheduler job runs, rebalances, paper trades, deploys) newest first, with level/category/mode counts.",
+    summaryRu:
+      "Единый лог работы: все записанные действия системы (циклы testnet-исполнителя, ордера MM, стоп-кран, запуски job планировщика, ребалансы, paper-сделки, деплой) от новых к старым, со счётчиками по уровню/категории/режиму.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/live/arb-spreads",
     auth: "public",
     params: "min_day_vol_usd=250000, min_oi_usd=0, limit=80, include_cross_venue=false, force=false",

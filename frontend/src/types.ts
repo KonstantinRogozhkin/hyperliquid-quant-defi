@@ -1,4 +1,4 @@
-export type WorkspaceId = "portfolio" | "radar" | "strategies" | "api" | "system";
+export type WorkspaceId = "portfolio" | "radar" | "strategies" | "activity" | "api" | "system";
 
 export interface CircuitBreakerReason {
   source?: string;
@@ -1532,4 +1532,39 @@ export interface MmDiagnosticsPayload {
     by_session: Record<string, { fills: number; vw_markout_5s_bps: number; vw_markout_30s_bps: number }>;
     by_btc_vol_regime: Record<string, { fills: number; vw_markout_5s_bps: number; vw_markout_30s_bps: number }>;
   };
+}
+
+/** `/api/v1/activity` — unified chronological feed of every recorded system action. */
+export type ActivityLevel = "error" | "warn" | "success" | "info";
+export type ActivityCategory = "execution" | "mm" | "risk" | "scheduler" | "trade" | "rebalance" | "deploy";
+export type ActivityMode = "testnet" | "paper" | "dry_run" | "system";
+
+export interface ActivityEvent {
+  id: string;
+  ts_ms: number;
+  observed_at_utc: string;
+  level: ActivityLevel | string;
+  category: ActivityCategory | string;
+  strategy_id: string | null;
+  mode: ActivityMode | string;
+  title_en: string;
+  title_ru: string;
+  detail_en: string;
+  detail_ru: string;
+  source: string;
+  context: Record<string, unknown>;
+}
+
+export interface ActivityLogPayload {
+  generated_at_ms: number;
+  limit: number;
+  total_available: number;
+  truncated: boolean;
+  events: ActivityEvent[];
+  counts: {
+    level: Record<string, number>;
+    category: Record<string, number>;
+    mode: Record<string, number>;
+  };
+  sources: Array<{ source: string; category: string; ok: boolean; events: number }>;
 }

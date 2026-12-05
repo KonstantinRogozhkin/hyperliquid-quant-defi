@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityWorkspace } from "./components/ActivityWorkspace";
 import { ApiWorkspace } from "./components/ApiWorkspace";
 import { MarketRadarWorkspace } from "./components/MarketRadarWorkspace";
 import {
@@ -37,6 +38,7 @@ const WORKSPACES: Array<{ id: WorkspaceId; en: string; ru: string }> = [
   { id: "portfolio", en: "💼 Portfolio", ru: "💼 Портфель" },
   { id: "radar", en: "⚡ Market Radar", ru: "⚡ Сканер рынка" },
   { id: "strategies", en: "🤖 Strategies", ru: "🤖 Стратегии" },
+  { id: "activity", en: "📜 Activity Log", ru: "📜 Лог работы" },
   { id: "api", en: "🔌 API", ru: "🔌 API" },
   { id: "system", en: "⚙️ System", ru: "⚙️ Система" },
 ];
@@ -348,7 +350,7 @@ function Desk() {
         ))}
       </div>
 
-      {loading && !data && !(workspace === "portfolio" && accountScope === "real") && workspace !== "radar" && workspace !== "api" ? (
+      {loading && !data && !(workspace === "portfolio" && accountScope === "real") && workspace !== "radar" && workspace !== "api" && workspace !== "activity" ? (
         <div className="card muted">
           {t("Loading Hyperliquid live desk telemetry...", "Загрузка телеметрии Hyperliquid live desk...")}
         </div>
@@ -376,6 +378,8 @@ function Desk() {
               proMode={proMode}
             />
           )}
+
+          {workspace === "activity" && <ActivityWorkspace />}
 
           {workspace === "api" && (
             <ApiWorkspace walletSession={walletSession} onSessionChange={setWalletSession} />
