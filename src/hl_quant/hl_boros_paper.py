@@ -195,6 +195,7 @@ def _effective_boros_cost_bps(
     cfg: BorosPaperConfig,
     *,
     mkt: dict[str, Any] | None = None,
+    used_l2_vwap_entry: bool | None = None,
 ) -> tuple[float, float, float, float, float]:
     """Return ``(rt_cost_bps, entry_cost_bps, exit_cost_bps, eff_perp_rt_bps, eff_boros_rt_bps)``."""
     eff_perp_rt = max(0.0, float(cfg.perp_round_trip_cost_bps)) if cfg.include_perp_hedge_cost else 0.0
@@ -211,7 +212,12 @@ def _effective_boros_cost_bps(
             l2_half_bps = l2_half_apr * ttm_yr * 100.0
         else:
             l2_half_bps = 0.5
-        entry_book_bps = 0.0 if (cfg.use_maker_entry_order or bool(mkt.get("used_l2_vwap_entry"))) else l2_half_bps
+        vwap_entry_used = (
+            bool(used_l2_vwap_entry)
+            if used_l2_vwap_entry is not None
+            else bool(mkt.get("used_l2_vwap_entry"))
+        )
+        entry_book_bps = 0.0 if (cfg.use_maker_entry_order or vwap_entry_used) else l2_half_bps
         exit_book_bps = (0.5 if cfg.use_limit_exit_order else 1.0) * l2_half_bps
         coin_hedge_leg_bps = _coin_margin_hedge_leg_bps(mkt, cfg)
         entry_bps = 0.5 * eff_perp_rt + entry_fee_bps + entry_book_bps + coin_hedge_leg_bps
@@ -625,14 +631,6 @@ def _evaluate_candidate_full(
         return None, "ttm_above_max_days", f"days={days:.2f}>{cfg.max_days_to_maturity:.2f}", ["ttm_above_max_days"]
     hours_to_maturity = days * 24.0
 
-    rt_cost_bps, _entry_bps_c, _exit_bps_c, eff_perp_rt_c, eff_boros_rt_c = _effective_boros_cost_bps(days, cfg, mkt=mkt)
-    hurdle = compute_boros_ttm_lock_hurdle_apr(
-        days,
-        base_edge_apr_pct=cfg.base_edge_apr_pct,
-        perp_rt_cost_bps=eff_perp_rt_c,
-        boros_fee_bps=eff_boros_rt_c,
-        jump_buffer_apr_pct=cfg.jump_buffer_apr_pct,
-    )
     ref_source = str(mkt.get("floating_reference_source") or "boros_api")
     floating_apr = _resolve_live_floating_apr(mkt, is_spread_mkt=is_spread_mkt)
     if floating_apr is None:
@@ -716,6 +714,16 @@ def _evaluate_candidate_full(
         used_l2_vwap_ask
         if best_side == "long_yu"
         else (used_l2_vwap_bid if best_side == "short_yu" else False)
+    )
+    rt_cost_bps, _entry_bps_c, _exit_bps_c, eff_perp_rt_c, eff_boros_rt_c = _effective_boros_cost_bps(
+        days, cfg, mkt=mkt, used_l2_vwap_entry=used_l2_vwap_entry
+    )
+    hurdle = compute_boros_ttm_lock_hurdle_apr(
+        days,
+        base_edge_apr_pct=cfg.base_edge_apr_pct,
+        perp_rt_cost_bps=eff_perp_rt_c,
+        boros_fee_bps=eff_boros_rt_c,
+        jump_buffer_apr_pct=cfg.jump_buffer_apr_pct,
     )
     if best_side is not None and cfg.use_maker_entry_order and raw_bid_apr is not None and raw_ask_apr is not None and raw_ask_apr >= raw_bid_apr:
         passive_mid = (

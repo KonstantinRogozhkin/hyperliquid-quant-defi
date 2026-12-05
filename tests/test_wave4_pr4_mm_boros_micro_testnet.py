@@ -685,3 +685,58 @@ def test_pr145_codex_fixes_veto_independence_vwap_side_flag_and_hl_pagination(
     with httpx.Client(transport=httpx.MockTransport(_hl_fail_page2)) as c:
         ew72, ew7d, ew14d = bff.fetch_hl_funding_ewma_14d_apr_pct(c, "ETH", now_ms=t0)
     assert (ew72, ew7d, ew14d) == (None, None, None)
+
+
+    # 5. Selected-side VWAP flag must ALSO apply to entry hurdle & payback calculation (no double-charged entry_book_bps!)
+    # With 30d TTM, l2_half_spread_apr_pct=4.0% (entry book = 32.9 bps), use_limit_exit_order=True (exit book = 16.4 bps),
+    # and edge=2.2% APR: with VWAP removing entry_book_bps -> hurdle ~ 2.0%, ELIGIBLE; if entry_book_bps were double-charged
+    # -> hurdle ~ 6.0%, falsely rejected!
+    cfg_vwap_hurdle = bp.BorosPaperConfig(
+        starting_capital_usd=25_000.0,
+        max_slots=2,
+        slot_notional_usd=25_000.0,
+        min_days_to_maturity=10.0,
+        max_days_to_maturity=60.0,
+        min_entry_edge_apr_pct=1.0,
+        min_spread_apr_pct=1.0,
+        base_edge_apr_pct=0.5,
+        jump_buffer_apr_pct=0.25,
+        max_payback_ttm_share=0.50,
+        min_locked_roe_excess_over_tier0_pct=0.0,
+        use_maker_entry_order=False,
+        use_limit_exit_order=True,
+        use_market_cost_model=True,
+        scale_boros_fee_by_ttm=True,
+        include_perp_hedge_cost=False,
+    )
+    mkt_vwap_borderline = {
+        "market_id": 302,
+        "symbol": "HL-ETH-USDT0-26JUN",
+        "name": "Hyperliquid ETH",
+        "underlying": "ETH",
+        "venue": "hyperliquid",
+        "is_hyperliquid": True,
+        "is_spread_market": False,
+        "is_actionable": True,
+        "collateral_symbol": "USDT0",
+        "days_to_maturity": 30.0,
+        "maturity_ts": int(t0 // 1000) + 30 * 86_400,
+        "mark_apr_pct": 12.0,
+        "best_bid_apr_pct": 11.5,
+        "best_ask_apr_pct": 12.5,
+        "bid_vwap_25k_apr_pct": 11.2,
+        "ask_vwap_25k_apr_pct": 12.8,
+        "floating_apr_pct": 22.0,
+        "ewma_72h_floating_apr_pct": 22.0,
+        "ewma_14d_floating_apr_pct": 22.0,
+        "l2_half_spread_apr_pct": 4.0,  # Large book spread: double-charging would add +4.0% APR to hurdle!
+        "taker_fee_bps": 5.0,
+        "safe_margin_ratio": 0.03,
+    }
+    cand_vwap, rej_vwap, _, _ = bp._evaluate_candidate_full(mkt_vwap_borderline, cfg_vwap_hurdle, ewma_floating_apr_pct=22.0)
+    assert rej_vwap is None and cand_vwap is not None
+    assert cand_vwap["used_l2_vwap_entry"] is True
+    # Confirm hurdle/payback without VWAP (ask_vwap=None -> BBO fallback charges entry_book_bps) rejects the same 9.2% edge
+    mkt_no_vwap = {**mkt_vwap_borderline, "ask_vwap_25k_apr_pct": None, "best_ask_apr_pct": 12.8}
+    cand_no_vwap, rej_no_vwap, _, _ = bp._evaluate_candidate_full(mkt_no_vwap, cfg_vwap_hurdle, ewma_floating_apr_pct=22.0)
+    assert cand_no_vwap is None and rej_no_vwap is not None
