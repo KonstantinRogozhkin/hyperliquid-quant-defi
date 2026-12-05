@@ -44,6 +44,7 @@ _STRATEGY_FOLDERS: dict[str, str] = {
     "stat_arb_paper": "hl_stat_arb_paper",
     "boros_paper": "hl_boros_paper",
     "micro_alpha_paper": "hl_micro_alpha_paper",
+    "xsec_alpha_paper": "hl_xsec_alpha_paper",
 }
 
 _STRATEGY_ALIASES: dict[str, str] = {
@@ -62,6 +63,8 @@ _STRATEGY_ALIASES: dict[str, str] = {
     "boros_paper": "boros_paper",
     "micro_alpha": "micro_alpha_paper",
     "micro_alpha_paper": "micro_alpha_paper",
+    "xsec_alpha": "xsec_alpha_paper",
+    "xsec_alpha_paper": "xsec_alpha_paper",
 }
 
 CANONICAL_GATE_REASONS = frozenset(
@@ -1350,6 +1353,8 @@ def _extract_strategy_trades(
                     o_sig_src = "zscore_pairs"
                 elif strategy == "micro_alpha_paper":
                     o_sig_src = "settlement_00" if sleeve_tag.startswith("settlement") else "h2_liq_wall"
+                elif strategy == "xsec_alpha_paper":
+                    o_sig_src = "xsec_24h_btc_resid_rev"
                 else:
                     o_sig_src = "ewma_funding_spread" if o_ewma24_entry is not None else "spot_1h_funding"
             o_locked_roe_entry = _opt_f(pos.get("locked_roe_at_entry_pct") or pos.get("gross_locked_roe_apr_pct"))
@@ -1385,11 +1390,19 @@ def _extract_strategy_trades(
             live_locked_roe = cap_eff["gross_roe_on_locked_pct"] if isinstance(cap_eff, dict) else None
             live_excess_t0 = cap_eff["excess_roe_vs_tier0_pct"] if isinstance(cap_eff, dict) else None
 
+            o_funding_usd = _f(pos.get("cum_funding_usd"))
+            if strategy == "stat_arb_paper" and pos.get("cum_pair_pnl_usd") is not None:
+                o_basis_usd = _f(pos.get("cum_pair_pnl_usd")) - o_funding_usd
+            elif strategy == "xsec_alpha_paper" and pos.get("cum_price_pnl_usd") is not None:
+                o_basis_usd = _f(pos.get("cum_price_pnl_usd"))
+            else:
+                o_basis_usd = _f(pos.get("cum_basis_mtm_usd"))
+
             cum_cost_o = abs(_f(pos.get("cum_cost_usd")))
             est_rt_cost_o = _opt_f(pos.get("est_rt_cost_usd"))
             if est_rt_cost_o is None or est_rt_cost_o <= 0.0:
                 est_rt_cost_o = cum_cost_o * 2.0 if cum_cost_o > 0.0 else 0.0
-            earned_o = _f(pos.get("cum_funding_usd")) + _f(pos.get("cum_basis_mtm_usd")) + _f(pos.get("mtm_value_usd"))
+            earned_o = o_funding_usd + o_basis_usd + _f(pos.get("mtm_value_usd"))
             if pos.get("payback_achieved"):
                 pb_prog_pct = 100.0
             elif est_rt_cost_o > 1e-6:
@@ -1419,13 +1432,6 @@ def _extract_strategy_trades(
             else:
                 dist_exit_apr = None
                 nearest_rule_out = None
-
-            o_funding_usd = _f(pos.get("cum_funding_usd"))
-            o_basis_usd = (
-                (_f(pos.get("cum_pair_pnl_usd")) - o_funding_usd)
-                if (strategy == "stat_arb_paper" and pos.get("cum_pair_pnl_usd") is not None)
-                else _f(pos.get("cum_basis_mtm_usd"))
-            )
             open_row: dict[str, Any] = {
                 "trade_id": open_trade_id,
                 "strategy": strategy,
@@ -2546,6 +2552,7 @@ def _compute_lookthrough_metrics(
     sa_st = ov.get("stat_arb_paper") if isinstance(ov.get("stat_arb_paper"), dict) else _read_json(data_root / "hl_stat_arb_paper" / "state.json")
     bo_st = ov.get("boros_paper") if isinstance(ov.get("boros_paper"), dict) else _read_json(data_root / "hl_boros_paper" / "state.json")
     ma_st = ov.get("micro_alpha_paper") if isinstance(ov.get("micro_alpha_paper"), dict) else _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+    xs_st = ov.get("xsec_alpha_paper") if isinstance(ov.get("xsec_alpha_paper"), dict) else _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
     ys_snap = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     hlp_apr = _f((ov.get("hlp_metrics") or {}).get("apr_pct"), _f((sp_st or {}).get("hlp_apr_pct"), 0.0))
     tier0_apr = _f((ap.get("risk_telemetry") or {}).get("tier0_lending_apr_pct"), 5.0)
@@ -2564,6 +2571,7 @@ def _compute_lookthrough_metrics(
         "stat_arb_paper": sa_st,
         "boros_paper": bo_st,
         "micro_alpha_paper": ma_st,
+        "xsec_alpha_paper": xs_st,
     }
 
     idle_cash_usd = 0.0
@@ -2597,6 +2605,7 @@ def _compute_lookthrough_metrics(
         "stat_arb_paper": lb_beta.get("stat_arb_paper", 0.0),
         "boros_paper": lb_beta.get("boros_paper", 0.0),
         "micro_alpha_paper": lb_beta.get("micro_alpha_paper", 0.0),
+        "xsec_alpha_paper": lb_beta.get("xsec_alpha_paper", 0.0),
     }
 
     def _estimate_lookthrough_sleeve_apr_pct(
@@ -2608,7 +2617,7 @@ def _compute_lookthrough_metrics(
         s_hlp: float,
     ) -> float:
         swept_reserve_apr = (s_swept_t0 / s_eq) * tier0_apr + (s_hlp / s_eq) * hlp_apr
-        if sname in ("stat_arb_paper", "micro_alpha_paper"):
+        if sname in ("stat_arb_paper", "micro_alpha_paper", "xsec_alpha_paper"):
             cum_ret: float | None = None
             tot_h = 0.0
             folder = _STRATEGY_FOLDERS.get(sname)
@@ -3705,12 +3714,14 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
         if eq <= 0.0:
             continue
         positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
-        if strat in {"spot_perp_paper", "hip3_paper", "stat_arb_paper", "boros_paper", "micro_alpha_paper"}:
-            locked = sum(
+        if strat in {"spot_perp_paper", "hip3_paper", "stat_arb_paper", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper"}:
+            pos_locked = sum(
                 max(0.0, _f(p.get("margin_locked_usd"), _f(p.get("perp_margin_usd"))))
                 for p in positions.values()
                 if isinstance(p, dict)
             )
+            agg_locked = max(0.0, _f(st.get("margin_locked_usd")))
+            locked = pos_locked if pos_locked > 0.0 else agg_locked
             venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + locked
             venue_equity["hyperliquid"] = venue_equity.get("hyperliquid", 0.0) + eq
         elif strat in {"cross_dex_paper", "cex_dex_paper"}:
@@ -3948,6 +3959,7 @@ def build_metrics_diagnostics_bundle(
                     + _f(st.get("cum_collateral_yield_usd"))
                     + _f(st.get("cum_bounce_pnl_usd"))
                     + _f(st.get("cum_settlement_price_pnl_usd"))
+                    + _f(st.get("cum_price_pnl_usd"))
                     + _f(st.get("cum_mtm_usd"))
                     + reserve_yield
                 )

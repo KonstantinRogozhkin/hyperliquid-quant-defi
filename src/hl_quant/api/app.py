@@ -104,6 +104,7 @@ ARTIFACT_FILES: dict[str, str] = {
     "worker_status": "hl_worker_status.json",
     "boros_paper": "hl_boros_paper/state.json",
     "micro_alpha_paper": "hl_micro_alpha_paper/state.json",
+    "xsec_alpha_paper": "hl_xsec_alpha_paper/state.json",
 }
 
 
@@ -247,10 +248,13 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_stat_arb_paper/trade_timelines.json",
     "hl_boros_paper/trade_timelines.json",
     "hl_micro_alpha_paper/trade_timelines.json",
+    "hl_xsec_alpha_paper/trade_timelines.json",
     "hl_boros_paper/ticks.parquet",
     "hl_boros_paper/trades.parquet",
     "hl_micro_alpha_paper/ticks.parquet",
     "hl_micro_alpha_paper/trades.parquet",
+    "hl_xsec_alpha_paper/ticks.parquet",
+    "hl_xsec_alpha_paper/trades.parquet",
     "hl_mm_calibration/tkan_models.json",
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",
@@ -459,6 +463,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "settlement_study": 1500,
     "boros_paper": 120,
     "micro_alpha_paper": 120,
+    "xsec_alpha_paper": 180,
 }
 
 
@@ -626,6 +631,7 @@ def create_app(
         payload["mm_paper_queue"] = _read_json(resolved_data_root / "hl_mm_paper_queue" / "summary.json")
         payload["boros_paper"] = _read_json(resolved_data_root / "hl_boros_paper" / "state.json")
         payload["micro_alpha_paper"] = _read_json(resolved_data_root / "hl_micro_alpha_paper" / "state.json")
+        payload["xsec_alpha_paper"] = _read_json(resolved_data_root / "hl_xsec_alpha_paper" / "state.json")
         if payload.get("yield_stack") is None:
             payload["yield_stack"] = _read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if payload.get("hlp_hedge") is None:
@@ -853,6 +859,7 @@ def create_app(
                 "stat_arb_paper",
                 "boros_paper",
                 "micro_alpha_paper",
+                "xsec_alpha_paper",
                 "paper",
             ):
                 if k in full:
