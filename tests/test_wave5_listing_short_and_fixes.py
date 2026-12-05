@@ -91,6 +91,7 @@ class _FakeHL:
         self.universe = [{"name": "BTC"}, {"name": "ETH"}]
         self.marks = {"BTC": 50_000.0, "ETH": 2_000.0}
         self.candles: dict[str, list[dict]] = {}
+        self.hourly: dict[str, list[dict]] = {}
         self.funding: dict[str, list[dict]] = {}
 
     def handler(self, req: httpx.Request) -> httpx.Response:
@@ -100,7 +101,8 @@ class _FakeHL:
             ctxs = [{"markPx": str(self.marks.get(a["name"], 0.0)), "funding": "0.0000125"} for a in self.universe]
             return httpx.Response(200, json=[{"universe": self.universe}, ctxs])
         if t == "candleSnapshot":
-            return httpx.Response(200, json=self.candles.get(body["req"]["coin"], []))
+            src = self.hourly if body["req"]["interval"] == "1h" else self.candles
+            return httpx.Response(200, json=src.get(body["req"]["coin"], []))
         if t == "fundingHistory":
             rows = [r for r in self.funding.get(body["coin"], []) if body["startTime"] <= r["time"] <= body["endTime"]]
             return httpx.Response(200, json=rows)
@@ -184,6 +186,43 @@ def test_listing_short_registered_in_scheduler_api_and_metrics() -> None:
     assert "listing_short_paper" in Path(ROOT / "src/hl_quant/metrics.py").read_text()
 
 
+def test_funding_is_valued_at_settlement_price_not_tick_mark(tmp_path: Path) -> None:
+    """Codex P2: a 1% settlement at $1 must book $1/unit even if the mark is $2.10 at the next tick."""
+    assert lsp.funding_usd_per_unit([(T0 + 5 * HOUR, 0.01)], {T0 + 5 * HOUR: 1.0}, fallback_px=2.1) == pytest.approx(0.01)
+    assert lsp.funding_usd_per_unit([(T0 + 5 * HOUR, 0.01)], {}, fallback_px=2.0) == pytest.approx(0.02)
+
+    hl = _FakeHL()
+    cfg = lsp.ListingShortConfig(starting_capital_usd=100_000.0)
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 - DAY)
+        hl.universe.append({"name": "NEW"})
+        hl.marks["NEW"] = 1.0
+        hl.candles["NEW"] = [_candle(T0, 1.0, 12_000_000), _candle(T0 + DAY, 1.0, 12_000_000)]
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 + HOUR)
+        entry_ms = T0 + 2 * DAY + HOUR
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=entry_ms)
+        settle = entry_ms - (entry_ms % HOUR) + HOUR
+        hl.funding["NEW"] = [{"time": settle, "fundingRate": "0.01"}]
+        hl.hourly["NEW"] = [{"t": settle, "o": "1.0", "c": "1.0"}]
+        hl.hourly["BTC"] = [{"t": settle, "o": "50000", "c": "50000"}]
+        hl.marks["NEW"] = 1.5  # moved after settlement, below the catastrophe stop
+        res = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=settle + 3 * HOUR)
+    size = json.loads((tmp_path / "state.json").read_text())["positions"]["NEW"]["size"]
+    assert res["summary"]["funding_pnl_usd"] == pytest.approx(0.01 * size * 1.0, rel=1e-6)
+
+
+def test_resume_keeps_ledger_starting_capital(tmp_path: Path) -> None:
+    """Codex P2: resuming a $100k ledger with the $50k default must not fabricate a 50% drawdown."""
+    hl = _FakeHL()
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=lsp.ListingShortConfig(starting_capital_usd=100_000.0), now_ms=T0)
+        res = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=lsp.ListingShortConfig(), now_ms=T0 + HOUR)
+    s = res["summary"]
+    assert s["equity_usd"] == pytest.approx(100_000.0)
+    assert s["starting_capital_usd"] == pytest.approx(100_000.0)
+    assert s["current_dd_pct"] == pytest.approx(0.0) and s["entries_halted"] is False
+
+
 # --------------------------------------------------------------------------------------------
 # 3. HLP hedge funding drag is side-aware
 # --------------------------------------------------------------------------------------------
@@ -253,6 +292,40 @@ def test_apply_usdt0_equilibrium_removes_false_dislocation() -> None:
     assert out.usdt0_dislocation_bps == pytest.approx(-3.0)
     assert out.usdt0_dislocation_actionable is False
     assert out.usdt0_equilibrium_source == "binance_usdcusdt"
+
+
+def test_stable_peg_equilibrium_direction_follows_live_dislocation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex P2: pool at -5 bps vs CEX equilibrium -25 bps is a +20 bps dislocation -> buy USDT0 with USDC."""
+    import math
+
+    usdc_addr = evm.HYPEREVM_TOKENS["USDC"][0].lower()
+    usdt0_addr = evm.HYPEREVM_TOKENS["USDT0"][0].lower()
+    sq = "0x" + hex(int(math.sqrt(0.9995) * (2**96)))[2:].rjust(64, "0")
+    liq = "0x" + hex(int(1e16))[2:].rjust(64, "0")
+    big_bal = "0x" + hex(int(5e5 * 1e6))[2:].rjust(64, "0")
+
+    def fake_eth_call(_client: httpx.Client, to: str, data: str, rpc_url: str = "") -> str:
+        if data == evm.SEL_TOKEN0:
+            return "0x" + usdc_addr.replace("0x", "").rjust(64, "0")
+        if data == evm.SEL_TOKEN1:
+            return "0x" + usdt0_addr.replace("0x", "").rjust(64, "0")
+        if data == evm.SEL_SLOT0:
+            return sq
+        if data == evm.SEL_LIQUIDITY:
+            return liq
+        if data.startswith(evm.SEL_BALANCE_OF):
+            return big_bal
+        return "0x0"
+
+    monkeypatch.setattr(evm, "eth_call", fake_eth_call)
+    with httpx.Client() as client:
+        opps = evm.scan_stable_peg_sweep_opportunities(client, equilibrium_offset_bps=-25.0)
+    o = opps[0]
+    assert o.peg_discount_bps == pytest.approx(-5.0, abs=0.1)
+    assert o.direction == "USDT0 -> USDC"  # absolute-peg field unchanged
+    assert o.equilibrium_dislocation_bps == pytest.approx(20.0, abs=0.1)
+    assert o.equilibrium_direction == "USDC -> USDT0"
+    assert o.equilibrium_slippage_25k_bps >= 0.0
 
 
 # --------------------------------------------------------------------------------------------

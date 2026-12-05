@@ -192,11 +192,42 @@ def _fetch_daily_candles(client: httpx.Client, coin: str, start_ms: int, end_ms:
     return rows if isinstance(rows, list) else []
 
 
-def _fetch_funding_sum(client: httpx.Client, coin: str, start_ms: int, end_ms: int, info_url: str) -> float:
+def funding_usd_per_unit(events: list[tuple[int, float]], hourly_opens: dict[int, float], fallback_px: float) -> float:
+    """Sum ``rate x price at settlement`` over funding events (USD per 1 base unit, longs pay +rate).
+
+    Each settlement is valued at the open of the hourly bar it settles into (HL funding settles on
+    the hour), so booked funding does not depend on when the worker happens to tick.
+    """
+    total = 0.0
+    for t_ms, rate in events:
+        px = hourly_opens.get((int(t_ms) // HOUR_MS) * HOUR_MS, 0.0)
+        total += rate * (px if px > 0.0 else fallback_px)
+    return total
+
+
+def _fetch_funding_usd_per_unit(
+    client: httpx.Client, coin: str, start_ms: int, end_ms: int, fallback_px: float, info_url: str
+) -> float:
     if end_ms <= start_ms:
         return 0.0
     rows = _info(client, {"type": "fundingHistory", "coin": coin, "startTime": int(start_ms), "endTime": int(end_ms)}, info_url)
-    return sum(_f(r.get("fundingRate")) for r in (rows or []) if isinstance(r, dict) and start_ms < int(r.get("time", 0)) <= end_ms)
+    events = [
+        (int(r.get("time", 0)), _f(r.get("fundingRate")))
+        for r in (rows or [])
+        if isinstance(r, dict) and start_ms < int(r.get("time", 0)) <= end_ms
+    ]
+    if not events:
+        return 0.0
+    body = {
+        "type": "candleSnapshot",
+        "req": {"coin": coin, "interval": "1h", "startTime": int(start_ms) - HOUR_MS, "endTime": int(end_ms)},
+    }
+    try:
+        bars = _info(client, body, info_url)
+    except Exception:
+        bars = []
+    opens = {int(b.get("t", 0)): _f(b.get("o")) for b in (bars or []) if isinstance(b, dict)}
+    return funding_usd_per_unit(events, opens, fallback_px)
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -274,6 +305,8 @@ def run_listing_short_paper_tick(
     if btc_px <= 0.0:
         raise RuntimeError("BTC mark unavailable; refusing to tick without a hedge price")
 
+    # The ledger's own initial capital wins over a (possibly different) CLI/scheduler default.
+    start_cap = _f(st.get("starting_capital_usd"), cfg.starting_capital_usd) or cfg.starting_capital_usd
     known: dict[str, int] = {str(k): int(v) for k, v in (st.get("known_coins") or {}).items()}
     pending: dict[str, dict[str, Any]] = dict(st.get("pending") or {})
     positions: dict[str, ListingPosition] = {
@@ -297,14 +330,18 @@ def run_listing_short_paper_tick(
 
     # 2) Funding accrual since the last tick (short receives +rate, BTC hedge long pays +rate).
     last_funding_ms = int(st.get("last_funding_ms") or 0)
-    btc_rate_sums: dict[int, float] = {}
+    btc_usd_per_unit: dict[int, float] = {}
     for coin, pos in positions.items():
         start = max(last_funding_ms, pos.entry_ms)
-        mark = marks.get(coin, pos.last_mark_px or pos.entry_px)
-        coin_rate_sum = _fetch_funding_sum(client, coin, start, ts, info_url) if coin in live_names else 0.0
-        if start not in btc_rate_sums:
-            btc_rate_sums[start] = _fetch_funding_sum(client, "BTC", start, ts, info_url)
-        accrued = coin_rate_sum * pos.size * mark - btc_rate_sums[start] * pos.btc_size * btc_px
+        fallback = pos.last_mark_px or pos.entry_px
+        coin_usd = (
+            _fetch_funding_usd_per_unit(client, coin, start, ts, fallback, info_url) if coin in live_names else 0.0
+        )
+        if start not in btc_usd_per_unit:
+            btc_usd_per_unit[start] = _fetch_funding_usd_per_unit(
+                client, "BTC", start, ts, pos.last_btc_px or pos.btc_entry_px, info_url
+            )
+        accrued = coin_usd * pos.size - btc_usd_per_unit[start] * pos.btc_size
         pos.funding_usd += accrued
         st["funding_pnl_usd"] = _f(st.get("funding_pnl_usd")) + accrued
     st["last_funding_ms"] = ts
@@ -347,11 +384,11 @@ def run_listing_short_paper_tick(
     # Equity / drawdown before entries (entries are sized off current equity).
     def _equity() -> tuple[float, float]:
         unreal = sum(position_mtm(p, marks.get(c, p.last_mark_px or p.entry_px), btc_px) for c, p in positions.items())
-        eq = cfg.starting_capital_usd + _f(st.get("realized_pnl_usd")) + unreal + _f(st.get("funding_pnl_usd")) - _f(st.get("costs_usd"))
+        eq = start_cap + _f(st.get("realized_pnl_usd")) + unreal + _f(st.get("funding_pnl_usd")) - _f(st.get("costs_usd"))
         return eq, unreal
 
     equity, _ = _equity()
-    hwm = max(_f(st.get("hwm_equity_usd"), cfg.starting_capital_usd), equity)
+    hwm = max(_f(st.get("hwm_equity_usd"), start_cap), equity)
     cur_dd = (hwm - equity) / hwm * 100.0 if hwm > 0 else 0.0
     halted = cur_dd >= cfg.max_dd_halt_pct
 
@@ -415,7 +452,6 @@ def run_listing_short_paper_tick(
     cur_dd = (hwm - equity) / hwm * 100.0 if hwm > 0 else 0.0
     max_dd = max(_f(st.get("max_dd_pct")), cur_dd)
     gross = sum(p.size * p.last_mark_px + p.btc_size * btc_px for p in positions.values())
-    start_cap = cfg.starting_capital_usd
     closed = int(st.get("closed_trades_count") or 0)
     summary = {
         "equity_usd": round(equity, 2),
