@@ -2,13 +2,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GlossaryKey } from "../glossary";
 import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
+import { getStrategyGuide } from "../strategyGuides";
 import type { HorizonMetrics, LeaderboardRow, MonthlyReturnRow, PnlBridge, StrategyDetailPayload } from "../types";
 import { MultiSeriesChart } from "./Charts";
 import { KpiCell } from "./PositionSpreadModal";
+import { StrategyGuideBody } from "./StrategyGuidePanel";
 import { InfoTip, Tip } from "./Tooltip";
 
-type ModalTab = "performance" | "risk" | "pnl" | "positions" | "terms";
+export type ModalTab = "performance" | "about" | "risk" | "pnl" | "positions" | "terms";
 type FeeMode = "net" | "gross";
+const MODAL_TAB_ORDER: readonly ModalTab[] = ["performance", "about", "risk", "pnl", "positions", "terms"];
 
 const C_NET = "#10b981";
 const C_GROSS = "#38bdf8";
@@ -293,13 +296,26 @@ function tierLabel(tier: string, t: (en: string, ru: string) => string): string 
   return tier === "Curated Core" ? t("Curated Core", "Ядро") : tier === "Sandbox" ? t("Sandbox", "Песочница") : t("Observation", "Наблюдение");
 }
 
-export function StrategyDetailModal({ strategyId, onClose }: { strategyId: string; onClose: () => void }) {
+export function StrategyDetailModal({
+  strategyId,
+  initialTab = "performance",
+  onClose,
+}: {
+  strategyId: string;
+  initialTab?: ModalTab;
+  onClose: () => void;
+}) {
   const { lang, t, g } = useLang();
-  const [tab, setTab] = useState<ModalTab>("performance");
+  const [tab, setTab] = useState<ModalTab>(initialTab);
   const [feeMode, setFeeMode] = useState<FeeMode>("net");
   const [data, setData] = useState<StrategyDetailPayload | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const guide = getStrategyGuide(strategyId);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [strategyId, initialTab]);
 
   useEffect(() => {
     let alive = true;
@@ -323,6 +339,7 @@ export function StrategyDetailModal({ strategyId, onClose }: { strategyId: strin
 
   const tabs: Array<[ModalTab, string]> = [
     ["performance", t("Performance", "Доходность")],
+    ["about", t("How it works", "Описание")],
     ["risk", t("Risk", "Риски")],
     ["pnl", t("PnL breakdown", "Структура PnL")],
     ["positions", t("Positions", "Позиции")],
@@ -336,15 +353,13 @@ export function StrategyDetailModal({ strategyId, onClose }: { strategyId: strin
         const target = ev.target as HTMLElement | null;
         if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
         setTab((cur) => {
-          const ids = tabs.map(([id]) => id);
-          const i = ids.indexOf(cur);
-          return ids[(i + (ev.key === "ArrowRight" ? 1 : -1) + ids.length) % ids.length];
+          const i = MODAL_TAB_ORDER.indexOf(cur);
+          return MODAL_TAB_ORDER[(i + (ev.key === "ArrowRight" ? 1 : -1) + MODAL_TAB_ORDER.length) % MODAL_TAB_ORDER.length];
         });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onClose]);
 
   useEffect(() => {
@@ -421,6 +436,7 @@ export function StrategyDetailModal({ strategyId, onClose }: { strategyId: strin
                 </span>
               )}
             </div>
+            {guide && <p className="sd-tagline">{lang === "ru" ? guide.tagline.ru : guide.tagline.en}</p>}
           </div>
           <div className="dm-head-actions">
             <Tip text={g("sdFeeMode").tip} focusable={false} className="sd-feemode">
@@ -520,6 +536,21 @@ export function StrategyDetailModal({ strategyId, onClose }: { strategyId: strin
                     <SectionHead k="sdMonthly" />
                     <MonthlyGrid rows={monthly} />
                   </>
+                )}
+              </div>
+            )}
+
+            {tab === "about" && (
+              <div className="sd-pane" data-testid="sd-about-pane">
+                {guide ? (
+                  <StrategyGuideBody guide={guide} />
+                ) : (
+                  <div className="dm-note">
+                    {t(
+                      "Plain-language description for this strategy is not yet available.",
+                      "Подробное описание для этой стратегии пока не добавлено.",
+                    )}
+                  </div>
                 )}
               </div>
             )}

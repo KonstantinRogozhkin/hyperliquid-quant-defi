@@ -108,12 +108,18 @@ describe("StrategyDetailModal", () => {
     expect(within(dialog).getByText("3.10")).toBeInTheDocument();
   });
 
-  it("navigates tabs with arrows and renders risk, PnL waterfall, positions and terms", async () => {
+  it("navigates tabs with arrows and renders about, risk, PnL waterfall, positions and terms", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify(detail()), { status: 200 }))));
     const onClose = vi.fn();
     render(<StrategyDetailModal strategyId="stat_arb_paper" onClose={onClose} />);
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("Capital");
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(within(dialog).getByRole("tab", { name: "How it works" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByText("How it works (in plain words)")).toBeInTheDocument();
+    expect(within(dialog).getByText("Where the profit comes from")).toBeInTheDocument();
+    expect(within(dialog).getByText("Simple trade example")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(within(dialog).getByRole("tab", { name: "Risk" })).toHaveAttribute("aria-selected", "true");
@@ -140,6 +146,15 @@ describe("StrategyDetailModal", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("opens directly on the How it works tab when initialTab='about'", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify(detail()), { status: 200 }))));
+    render(<StrategyDetailModal strategyId="stat_arb_paper" initialTab="about" onClose={() => undefined} />);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByTestId("sd-about-pane");
+    expect(within(dialog).getByRole("tab", { name: "How it works" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByText("Main risks & safeguards")).toBeInTheDocument();
+  });
+
   it("degrades gracefully when the summary is minimal", async () => {
     const d = detail();
     d.summary = { id: "x", name: "X", category: "Strategy" } as unknown as LeaderboardRow;
@@ -149,6 +164,8 @@ describe("StrategyDetailModal", () => {
     render(<StrategyDetailModal strategyId="x" onClose={() => undefined} />);
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("No curve history yet.")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("tab", { name: "How it works" }));
+    expect(within(dialog).getByText("Plain-language description for this strategy is not yet available.")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("tab", { name: "PnL breakdown" }));
     expect(within(dialog).getByText("No PnL breakdown for this strategy yet.")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("tab", { name: "Positions" }));

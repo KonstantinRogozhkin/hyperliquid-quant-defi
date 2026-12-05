@@ -12,64 +12,15 @@ import {
   signCls,
 } from "../helpers";
 import { useLang } from "../i18n";
+import { getStrategyGuide } from "../strategyGuides";
 import type { AnalyticsPayload, CoinAttributionRow, OverviewPayload, SettlementStat } from "../types";
 import { AnalyticsRiskTab } from "./AnalyticsRiskTab";
 import { EquityCurveChart, KappaCalibrationChart } from "./Charts";
-import { StrategyDetailModal } from "./StrategyDetailModal";
+import { StrategyDetailModal, type ModalTab } from "./StrategyDetailModal";
+import { StrategyGuideSection } from "./StrategyGuidePanel";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 
-export type StrategiesSubView = "showcase" | "analytics" | "execution" | "lab";
-
-const STRATEGY_DESCRIPTIONS: Record<string, { en: string; ru: string }> = {
-  autopilot: {
-    en: "Dynamic allocator balancing capital across delta-neutral sleeves, HLP Vault, and Tier-0 lending.",
-    ru: "Автопилот капитала: распределяет средства между дельта-нейтральными стратегиями, HLP и лендингом.",
-  },
-  spot_perp: {
-    en: "Buys Spot and shorts Perpetual on the same Hyperliquid account — zero cross-chain bridge risk.",
-    ru: "Покупка спота + шорт фьючерса на едином счёте Hyperliquid без риска кроссчейн-мостов.",
-  },
-  spot_perp_paper: {
-    en: "Buys Spot and shorts Perpetual on the same Hyperliquid account — zero cross-chain bridge risk.",
-    ru: "Покупка спота + шорт фьючерса на едином счёте Hyperliquid без риска кроссчейн-мостов.",
-  },
-  hip3_paper: {
-    en: "Captures funding rate spreads on equities (NVDA, MU) between builders inside HyperCore L1.",
-    ru: "Зарабатывает разницу фандинга на акциях (NVDA, MU) между площадками внутри Hyperliquid.",
-  },
-  cross_dex: {
-    en: "Delta-neutral funding carry between Hyperliquid, Lighter, and Extended with L2 slippage checks.",
-    ru: "Арбитраж ставок финансирования между Hyperliquid, Lighter и Extended с контролем стакана L2.",
-  },
-  cross_dex_paper: {
-    en: "Delta-neutral funding carry between Hyperliquid, Lighter, and Extended with L2 slippage checks.",
-    ru: "Арбитраж ставок финансирования между Hyperliquid, Lighter и Extended с контролем стакана L2.",
-  },
-  cex_dex_paper: {
-    en: "Pairs Hyperliquid passive maker quotes against Binance, Bybit, and OKX perpetual hedges.",
-    ru: "Связка лимитных заявок на Hyperliquid с хеджем на крупнейших CEX (Binance, Bybit, OKX).",
-  },
-  stat_arb_paper: {
-    en: "Market-neutral mean-reversion pairs trading on liquid Hyperliquid tokens with beta neutralization.",
-    ru: "Рыночно-нейтральная парная торговля (возврат к среднему) внутри Hyperliquid с нулевой бетой.",
-  },
-  metamodel: {
-    en: "Observation-only 6-family HL × CEX quantitative ensemble audited with real 5 bps BBO execution drag.",
-    ru: "Наблюдательный ансамбль из 6 семейств сигналов HL × CEX с реальным учётом 5 bps издержек стакана.",
-  },
-  metamodel_paper: {
-    en: "Observation-only 6-family HL × CEX quantitative ensemble audited with real 5 bps BBO execution drag.",
-    ru: "Наблюдательный ансамбль из 6 семейств сигналов HL × CEX с реальным учётом 5 bps издержек стакана.",
-  },
-  testnet_alo_live: {
-    en: "Live order execution testbed on Hyperliquid Testnet verifying pure post-only ALO maker fills.",
-    ru: "Боевой полигон исполнения лимитных мейкер-заявок (ALO) и риск-лимитов на Hyperliquid Testnet.",
-  },
-  mm_paper_queue: {
-    en: "Avellaneda–Stoikov limit-order queue simulator measuring 5s adverse selection and fill probability.",
-    ru: "Симулятор очереди лимитных заявок Avellaneda–Stoikov (оценка 5с маркаута и вероятности исполнения).",
-  },
-};
+export type StrategiesSubView = "showcase" | "guide" | "analytics" | "execution" | "lab";
 
 const EXPERIMENTAL_SHOWCASE_IDS = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
 
@@ -116,6 +67,12 @@ export function StrategiesWorkspace({
   const { lang, t, p } = useLang();
   const [subView, setSubView] = useState<StrategiesSubView>("showcase");
   const [modalStrategyId, setModalStrategyId] = useState<string | null>(null);
+  const [modalInitialTab, setModalInitialTab] = useState<ModalTab>("performance");
+
+  const openStrategyModal = (rawId: string, tab: ModalTab = "performance") => {
+    setModalInitialTab(tab);
+    setModalStrategyId(toDetailStrategyId(rawId));
+  };
 
   // R&D Lab filters
   const [posQuery, setPosQuery] = useState<string>("");
@@ -266,6 +223,13 @@ export function StrategiesWorkspace({
         </button>
         <button
           type="button"
+          className={`subtab ${subView === "guide" ? "subtab-active" : ""}`}
+          onClick={() => setSubView("guide")}
+        >
+          {t("Strategy Guide", "Описание стратегий")}
+        </button>
+        <button
+          type="button"
           className={`subtab ${subView === "analytics" ? "subtab-active" : ""}`}
           onClick={() => setSubView("analytics")}
         >
@@ -293,7 +257,8 @@ export function StrategiesWorkspace({
         const expRows = paybackRows.filter((r) => isExpShowcase(r.strategy_id, r.is_experimental, data));
         const coreRows = coreRowsRaw.length > 0 ? coreRowsRaw : paybackRows;
         const renderShowcaseCard = (row: (typeof paybackRows)[number], isExp = false) => {
-          const desc = STRATEGY_DESCRIPTIONS[row.strategy_id];
+          const guide = getStrategyGuide(row.strategy_id);
+          const primaryEarn = guide ? (lang === "ru" ? guide.howItEarns.ru[0] : guide.howItEarns.en[0]) : null;
           const badgeCls =
             row.status_code === "in_profit"
               ? "badge-ok"
@@ -312,9 +277,20 @@ export function StrategiesWorkspace({
                     {row.is_live ? "⚡ Testnet Live" : lang === "ru" ? row.status_ru : row.status_en}
                   </span>
                 </div>
-                <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>
-                  {desc ? (lang === "ru" ? desc.ru : desc.en) : lang === "ru" ? row.status_ru : row.status_en}
+                <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0", lineHeight: 1.45 }}>
+                  {guide
+                    ? lang === "ru"
+                      ? guide.tagline.ru
+                      : guide.tagline.en
+                    : lang === "ru"
+                      ? row.status_ru
+                      : row.status_en}
                 </p>
+                {primaryEarn && (
+                  <div className="sg-card-earn">
+                    <strong>{t("Earns from:", "На чём зарабатывает:")}</strong> {primaryEarn}
+                  </div>
+                )}
               </div>
 
               <div className="grid-2" style={{ gap: 8, marginBottom: 0, gridTemplateColumns: "1fr 1fr" }}>
@@ -335,18 +311,29 @@ export function StrategiesWorkspace({
                 </div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <span className="muted mono" style={{ fontSize: 12 }}>
                   {t("Positions", "Позиций")}: {row.open_positions_count} ·{" "}
                   {t("Payback", "Окупаемость")}: {fx(row.fees_recovered_pct, 0, "%")}
                 </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setModalStrategyId(toDetailStrategyId(row.strategy_id))}
-                >
-                  {t("Details →", "Подробнее →")}
-                </button>
+                <div className="sg-card-actions">
+                  {guide && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => openStrategyModal(row.strategy_id, "about")}
+                    >
+                      {t("How it works", "Как работает")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => openStrategyModal(row.strategy_id, "performance")}
+                  >
+                    {t("Details →", "Подробнее →")}
+                  </button>
+                </div>
               </div>
             </article>
           );
@@ -387,10 +374,11 @@ export function StrategiesWorkspace({
                           <strong style={{ fontSize: 15 }}>🧪 Testnet ALO & Market Making</strong>
                           <span className="badge badge-warn">⚡ Testnet Live</span>
                         </div>
-                        <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>
-                          {lang === "ru"
-                            ? STRATEGY_DESCRIPTIONS.testnet_alo_live.ru
-                            : STRATEGY_DESCRIPTIONS.testnet_alo_live.en}
+                        <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0", lineHeight: 1.45 }}>
+                          {(() => {
+                            const tnGuide = getStrategyGuide("testnet_alo_live");
+                            return tnGuide ? (lang === "ru" ? tnGuide.tagline.ru : tnGuide.tagline.en) : "";
+                          })()}
                         </p>
                       </div>
                       <div className="grid-2" style={{ gap: 8, marginBottom: 0, gridTemplateColumns: "1fr 1fr" }}>
@@ -423,6 +411,15 @@ export function StrategiesWorkspace({
           </div>
         );
       })()}
+
+      {/* 1b. Plain-Language Strategy Guide */}
+      {subView === "guide" && (
+        <StrategyGuideSection
+          data={data}
+          analytics={analytics}
+          onOpenDetail={(id) => openStrategyModal(id, "performance")}
+        />
+      )}
 
       {/* 2. Analytics & Risk */}
       {subView === "analytics" && (
@@ -954,7 +951,11 @@ export function StrategiesWorkspace({
       )}
 
       {modalStrategyId && (
-        <StrategyDetailModal strategyId={modalStrategyId} onClose={() => setModalStrategyId(null)} />
+        <StrategyDetailModal
+          strategyId={modalStrategyId}
+          initialTab={modalInitialTab}
+          onClose={() => setModalStrategyId(null)}
+        />
       )}
     </div>
   );
