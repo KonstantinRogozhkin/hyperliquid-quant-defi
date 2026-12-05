@@ -6013,17 +6013,18 @@ def _update_model_challengers(
     move_bps: float,
     adverse_cost_bps: float,
     order_usd: float,
-    fills_delta: int,
+    non_adverse_fills_delta: int,
     active_quoting: bool,
     had_resting_quote: bool | None = None,
-    resting_half_sp_bps: float | None = None,
+    quote_replaced: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """Track lightweight O(1) causal champion/challenger net-PnL for zero-ML vs linear-microprice vs T-KAN.
 
-    Evaluates fills against the pre-observation resting quote state (``had_resting_quote`` / prior
-    ``was_quoting``, prior ``last_half_sp_bps``, prior ``last_tilt_bps``) BEFORE installing the next
-    quote's spread, tilt, and pause status. Sweep markout uses exact fill-to-current-mid bps
-    (``-(|move_bps| - quote_dist_bps) - maker_fee``), without double-crediting the resting spread.
+    Persists each challenger's resting limit prices (``resting_bid_px``, ``resting_ask_px``) from quote
+    placement until replacement/fill/cancel so cumulative multi-tick drifts inside a WS deadband are
+    evaluated accurately. Evaluates resting fills BEFORE installing or pausing the next quote, uses
+    exact fill-to-current-mid sweep markout without double-crediting the spread, and accounts for
+    explicit ``non_adverse_fills_delta`` net of bounded ``adverse_cost_bps``.
     """
     prev_ch = prev_s.get("model_challengers") if isinstance(prev_s.get("model_challengers"), dict) else {}
     linear_tilt = (
@@ -6033,6 +6034,9 @@ def _update_model_challengers(
     )
     tkan_tilt_c = max(-15.0, min(15.0, float(tkan_tilt_bps))) if math.isfinite(float(tkan_tilt_bps)) else 0.0
     cur_half_sp = float(half_sp_bps) if math.isfinite(float(half_sp_bps)) and float(half_sp_bps) > 0.0 else 0.0
+    bounded_non_adv_cost = (
+        max(0.0, min(50.0, float(adverse_cost_bps))) if math.isfinite(float(adverse_cost_bps)) else 0.0
+    )
     variants = (
         ("zero_ml", 0.0),
         ("linear_microprice", linear_tilt),
@@ -6044,44 +6048,80 @@ def _update_model_challengers(
         p_fills = max(0, int(cur.get("fills") or 0))
         p_pnl = float(cur.get("net_pnl_usd") or 0.0)
         p_mk = float(cur.get("avg_markout_bps") or 0.0)
-        # Strictly causal: evaluate tick t's move_bps against tick t-1's resting spread, tilt & active state.
-        v_tilt = 0.0 if name == "zero_ml" else float(cur.get("last_tilt_bps") or 0.0)
+        prev_tilt = 0.0 if name == "zero_ml" else float(cur.get("last_tilt_bps") or 0.0)
+        prev_half_sp = float(cur.get("last_half_sp_bps") or cur_half_sp)
+        eval_half_sp = prev_half_sp if (math.isfinite(prev_half_sp) and prev_half_sp > 0.0) else cur_half_sp
+        r_bid_raw = cur.get("resting_bid_px")
+        r_ask_raw = cur.get("resting_ask_px")
+        r_bid = float(r_bid_raw) if isinstance(r_bid_raw, (int, float)) and math.isfinite(float(r_bid_raw)) and float(r_bid_raw) > 0.0 else None
+        r_ask = float(r_ask_raw) if isinstance(r_ask_raw, (int, float)) and math.isfinite(float(r_ask_raw)) and float(r_ask_raw) > 0.0 else None
         had_quote = (
             bool(had_resting_quote)
             if had_resting_quote is not None
-            else bool(cur.get("was_quoting", active_quoting))
+            else bool(cur.get("was_quoting", False))
         )
-        prev_sp_raw = (
-            float(resting_half_sp_bps)
-            if (resting_half_sp_bps is not None and math.isfinite(float(resting_half_sp_bps)) and float(resting_half_sp_bps) > 0.0)
-            else float(cur.get("last_half_sp_bps") or cur_half_sp)
-        )
-        eval_half_sp = prev_sp_raw if (math.isfinite(prev_sp_raw) and prev_sp_raw > 0.0) else cur_half_sp
         v_fills_d = 0
         v_mk = 0.0
-        if had_quote and order_usd > 0.0 and eval_half_sp > 0.0:
-            bid_dist = max(0.25, eval_half_sp - v_tilt)
-            ask_dist = max(0.25, eval_half_sp + v_tilt)
-            if move_bps < -1e-9 and abs(move_bps) >= bid_dist:
+        challenger_crossed = False
+        if had_quote and order_usd > 0.0 and mid_px > 0.0 and math.isfinite(mid_px):
+            if r_bid is not None and mid_px <= r_bid + 1e-12:
                 v_fills_d = 1
-                adv_overrun = max(abs(move_bps) - bid_dist, 0.0)
-                v_mk = -min(50.0, adv_overrun) - eff_maker_fee
-            elif move_bps > 1e-9 and abs(move_bps) >= ask_dist:
+                raw_mk = ((mid_px - r_bid) / r_bid) * 1e4
+                v_mk = max(-50.0, min(0.0, raw_mk)) - eff_maker_fee
+                challenger_crossed = True
+            elif r_ask is not None and mid_px >= r_ask - 1e-12:
                 v_fills_d = 1
-                adv_overrun = max(abs(move_bps) - ask_dist, 0.0)
-                v_mk = -min(50.0, adv_overrun) - eff_maker_fee
-            elif fills_delta > 0 and adverse_cost_bps <= 1e-9:
-                v_fills_d = int(fills_delta)
-                v_mk = eval_half_sp - eff_maker_fee
+                raw_mk = ((r_ask - mid_px) / r_ask) * 1e4
+                v_mk = max(-50.0, min(0.0, raw_mk)) - eff_maker_fee
+                challenger_crossed = True
+            elif r_bid is None and r_ask is None and eval_half_sp > 0.0:
+                # Legacy state fallback when resting limit prices were not yet stored.
+                bid_dist = max(0.25, eval_half_sp - prev_tilt)
+                ask_dist = max(0.25, eval_half_sp + prev_tilt)
+                if move_bps < -1e-9 and abs(move_bps) >= bid_dist:
+                    v_fills_d = 1
+                    v_mk = -min(50.0, max(abs(move_bps) - bid_dist, 0.0)) - eff_maker_fee
+                    challenger_crossed = True
+                elif move_bps > 1e-9 and abs(move_bps) >= ask_dist:
+                    v_fills_d = 1
+                    v_mk = -min(50.0, max(abs(move_bps) - ask_dist, 0.0)) - eff_maker_fee
+                    challenger_crossed = True
+            if not challenger_crossed and non_adverse_fills_delta > 0 and eval_half_sp > 0.0:
+                v_fills_d = int(non_adverse_fills_delta)
+                v_mk = eval_half_sp - eff_maker_fee - bounded_non_adv_cost
+
         n_fills = p_fills + v_fills_d
         pnl_d = (order_usd * v_fills_d * (v_mk / 1e4)) if v_fills_d > 0 else 0.0
         avg_mk = ((p_mk * p_fills) + (v_mk * v_fills_d)) / n_fills if (v_fills_d > 0 and n_fills > 0) else p_mk
+
+        # Update resting quote for next observation: keep resting limits untouched while inside deadband.
+        if active_quoting and mid_px > 0.0 and math.isfinite(mid_px) and cur_half_sp > 0.0:
+            if quote_replaced or challenger_crossed or (r_bid is None and r_ask is None):
+                n_bid_dist = max(0.25, cur_half_sp - cur_tilt)
+                n_ask_dist = max(0.25, cur_half_sp + cur_tilt)
+                next_bid_px: float | None = round(mid_px * (1.0 - n_bid_dist / 1e4), 6)
+                next_ask_px: float | None = round(mid_px * (1.0 + n_ask_dist / 1e4), 6)
+                next_tilt = round(cur_tilt, 4)
+                next_half_sp = round(cur_half_sp, 4)
+            else:
+                next_bid_px = r_bid
+                next_ask_px = r_ask
+                next_tilt = round(prev_tilt, 4)
+                next_half_sp = round(eval_half_sp, 4)
+        else:
+            next_bid_px = None
+            next_ask_px = None
+            next_tilt = round(cur_tilt, 4)
+            next_half_sp = round(cur_half_sp, 4)
+
         out[name] = {
             "fills": n_fills,
             "net_pnl_usd": round(p_pnl + pnl_d, 4),
             "avg_markout_bps": round(avg_mk, 3),
-            "last_tilt_bps": round(cur_tilt, 4),
-            "last_half_sp_bps": round(cur_half_sp, 4),
+            "last_tilt_bps": next_tilt,
+            "last_half_sp_bps": next_half_sp,
+            "resting_bid_px": next_bid_px,
+            "resting_ask_px": next_ask_px,
             "was_quoting": bool(active_quoting),
         }
     return out
@@ -6741,9 +6781,10 @@ def run_mm_paper_queue_tick(
                 move_bps=move_bps,
                 adverse_cost_bps=adverse_cost_bps,
                 order_usd=coin_params.base_order_usd,
-                fills_delta=fills_delta,
+                non_adverse_fills_delta=non_adverse_fills_delta,
                 active_quoting=(pause_reason is None and not is_dropped),
                 had_resting_quote=False if is_dropped else None,
+                quote_replaced=True,
             )
 
             summaries[coin] = {
@@ -7578,10 +7619,10 @@ async def run_mm_paper_ws_loop(
             move_bps=move_bps,
             adverse_cost_bps=adverse_cost_bps,
             order_usd=(fill_notional / max(1, fills_delta)) if (fill_notional > 0.0 and fills_delta > 0) else coin_params.base_order_usd,
-            fills_delta=fills_delta,
+            non_adverse_fills_delta=non_adverse_fills_delta,
             active_quoting=(pause_reason is None and not is_dropped),
             had_resting_quote=(cur_q is not None and not is_dropped),
-            resting_half_sp_bps=float((cur_q or {}).get("half_sp_bps") or 0.0) or None,
+            quote_replaced=placed_replacement,
         )
 
         summaries[coin] = {

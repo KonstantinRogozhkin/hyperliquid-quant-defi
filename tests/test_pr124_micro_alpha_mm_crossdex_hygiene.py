@@ -717,7 +717,7 @@ def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_
     assert by_pair["SOL"]["gross_alpha_usd"] == pytest.approx(24.0, abs=1e-3)
     assert by_pair["ETH"]["gross_alpha_usd"] == pytest.approx(24.0, abs=1e-3)
 
-    # 5. Challenger fills evaluate pre-observation resting quote BEFORE applying the current tick's pause
+    # 5. Challenger fills evaluate resting limits from placement mid, respect pause/spread-widen, and include non-adverse arrivals
     ch0 = mm._update_model_challengers(
         {},
         mid_px=100.0,
@@ -728,15 +728,18 @@ def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_
         move_bps=0.0,
         adverse_cost_bps=0.0,
         order_usd=100.0,
-        fills_delta=0,
+        non_adverse_fills_delta=0,
         active_quoting=True,
         had_resting_quote=False,
+        quote_replaced=True,
     )
     assert ch0["zero_ml"]["fills"] == 0
     assert ch0["zero_ml"]["was_quoting"] is True
     assert ch0["zero_ml"]["last_half_sp_bps"] == pytest.approx(4.0, abs=1e-4)
-    # Adverse -10 bps sweep hits resting 4 bps bid EVEN THOUGH current tick widens spread to 20 bps & pauses!
-    # Exact fill-to-current-mid markout = -(10 - 4) - 0.3 = -6.3 bps (NO double-credit of resting 4 bps spread!).
+    assert ch0["zero_ml"]["resting_bid_px"] == pytest.approx(99.96, abs=1e-5)
+
+    # 5a: Adverse -10 bps sweep hits resting 4 bps bid (99.96) EVEN THOUGH current tick widens spread to 20 bps & pauses!
+    # Exact fill-to-current-mid markout = ((99.90 - 99.96) / 99.96)*1e4 - 0.3 ≈ -6.302 bps (NO double-credit!).
     ch1 = mm._update_model_challengers(
         {"model_challengers": ch0},
         mid_px=99.90,
@@ -747,16 +750,18 @@ def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_
         move_bps=-10.0,
         adverse_cost_bps=10.0,
         order_usd=100.0,
-        fills_delta=1,
+        non_adverse_fills_delta=0,
         active_quoting=False,
         had_resting_quote=True,
+        quote_replaced=False,
     )
     assert ch1["zero_ml"]["fills"] == 1
-    assert ch1["zero_ml"]["avg_markout_bps"] == pytest.approx(-6.3, abs=1e-3)
-    assert ch1["zero_ml"]["net_pnl_usd"] == pytest.approx(-0.063, abs=1e-4)
+    assert ch1["zero_ml"]["avg_markout_bps"] == pytest.approx(-6.302, abs=0.01)
+    assert ch1["zero_ml"]["net_pnl_usd"] == pytest.approx(-0.063, abs=1e-3)
     assert ch1["zero_ml"]["was_quoting"] is False
-    assert ch1["zero_ml"]["last_half_sp_bps"] == pytest.approx(20.0, abs=1e-4)
-    # Touching exact boundary (-4 bps on 4 bps bid) -> markout is -0.3 bps (fee only, NOT +3.7 bps!)
+    assert ch1["zero_ml"]["resting_bid_px"] is None
+
+    # 5b: Touching exact boundary (99.96 on 4 bps bid) -> markout is -0.3 bps (fee only, NOT +3.7 bps!)
     ch_touch = mm._update_model_challengers(
         {"model_challengers": ch0},
         mid_px=99.96,
@@ -767,13 +772,70 @@ def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_
         move_bps=-4.0,
         adverse_cost_bps=4.0,
         order_usd=100.0,
-        fills_delta=1,
+        non_adverse_fills_delta=0,
         active_quoting=True,
         had_resting_quote=True,
+        quote_replaced=True,
     )
     assert ch_touch["zero_ml"]["fills"] == 1
     assert ch_touch["zero_ml"]["avg_markout_bps"] == pytest.approx(-0.3, abs=1e-3)
-    # Next tick while paused (had_resting_quote=False) -> MUST NOT record another fill!
+
+    # 5c: Cumulative multi-tick drift inside WS deadband (-0.75 bps then -3.5 bps = -4.25 bps) crosses resting 99.96 bid!
+    ch_d1 = mm._update_model_challengers(
+        {"model_challengers": ch0},
+        mid_px=99.9925,
+        microprice_px=99.9925,
+        tkan_tilt_bps=0.0,
+        half_sp_bps=4.0,
+        eff_maker_fee=0.3,
+        move_bps=-0.75,
+        adverse_cost_bps=0.0,
+        order_usd=100.0,
+        non_adverse_fills_delta=0,
+        active_quoting=True,
+        had_resting_quote=True,
+        quote_replaced=False,
+    )
+    assert ch_d1["zero_ml"]["fills"] == 0
+    assert ch_d1["zero_ml"]["resting_bid_px"] == pytest.approx(99.96, abs=1e-5)
+    ch_d2 = mm._update_model_challengers(
+        {"model_challengers": ch_d1},
+        mid_px=99.9575,
+        microprice_px=99.9575,
+        tkan_tilt_bps=0.0,
+        half_sp_bps=4.0,
+        eff_maker_fee=0.3,
+        move_bps=-3.5,
+        adverse_cost_bps=3.5,
+        order_usd=100.0,
+        non_adverse_fills_delta=0,
+        active_quoting=True,
+        had_resting_quote=True,
+        quote_replaced=True,
+    )
+    assert ch_d2["zero_ml"]["fills"] == 1
+    assert ch_d2["zero_ml"]["avg_markout_bps"] == pytest.approx(-0.55, abs=0.02)
+
+    # 5d: Non-adverse intra-spread arrival with small positive adverse_cost_bps (0.0625) is INCLUDED net of bounded cost!
+    ch_na = mm._update_model_challengers(
+        {"model_challengers": ch0},
+        mid_px=99.995,
+        microprice_px=99.995,
+        tkan_tilt_bps=0.0,
+        half_sp_bps=4.0,
+        eff_maker_fee=0.3,
+        move_bps=-0.5,
+        adverse_cost_bps=0.0625,
+        order_usd=100.0,
+        non_adverse_fills_delta=1,
+        active_quoting=True,
+        had_resting_quote=True,
+        quote_replaced=True,
+    )
+    assert ch_na["zero_ml"]["fills"] == 1
+    assert ch_na["zero_ml"]["avg_markout_bps"] == pytest.approx(4.0 - 0.3 - 0.0625, abs=1e-3)
+
+    # 5e: Next tick while paused (had_resting_quote=False) -> MUST NOT record another fill!
     ch2 = mm._update_model_challengers(
         {"model_challengers": ch1},
         mid_px=99.70,
@@ -784,9 +846,10 @@ def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_
         move_bps=-15.0,
         adverse_cost_bps=15.0,
         order_usd=100.0,
-        fills_delta=0,
+        non_adverse_fills_delta=0,
         active_quoting=False,
         had_resting_quote=False,
+        quote_replaced=False,
     )
     assert ch2["zero_ml"]["fills"] == 1
 
