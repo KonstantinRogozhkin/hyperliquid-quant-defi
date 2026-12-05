@@ -480,7 +480,7 @@ def test_scheduler_wires_all_9_lever_production_flags(tmp_path: Path) -> None:
     assert "--reserve-to-alpha-cooldown-hours" in ap_cmd and "4.0" in ap_cmd
     assert "--min-crisis-cta-floor-weight" in ap_cmd and "0.08" in ap_cmd
     assert "--micro-alpha-unproven-cap-weight" in ap_cmd and "0.0" in ap_cmd
-    assert "--child-clip-usd" in cx_cmd and "2000" in cx_cmd
+    assert "--child-clip-usd" in cx_cmd and "2500" in cx_cmd
     assert "--allow-calendar-normalized-squeeze" in cx_cmd
     assert "--margin-buffer-share" in cx_cmd and "0.0075" in cx_cmd
     assert "--min-leg-oi-usd" in hp_cmd and "0" in hp_cmd

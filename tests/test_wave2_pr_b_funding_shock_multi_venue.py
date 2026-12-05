@@ -565,13 +565,13 @@ def test_cex_dex_5venue_gate_bitget_and_settlement_blackout_guards(tmp_path: Pat
     )
     assert "ETH" not in r_post30["state"]["positions"]
 
-    # 4. Scheduler + CLI roundtrip for 7-CEX + blackouts + 4h streak spacing
+    # 4. Scheduler + CLI roundtrip for 9-CEX + blackouts + 1.5h streak spacing
     jobs = {j.name: j for j in scheduler.build_job_specs()}
     cxd_cmd = jobs["cex_dex_paper"].build_command(Path("/app"), tmp_path, False)
-    assert "--enabled-cex-venues" in cxd_cmd and "okx,bybit,binance,gate,bitget,mexc,kraken_futures" in cxd_cmd
+    assert "--enabled-cex-venues" in cxd_cmd and "okx,bybit,binance,gate,bitget,mexc,kraken_futures,deribit_usdc,phemex" in cxd_cmd
     assert "--cex-entry-blackout-min" in cxd_cmd and "15.0" in cxd_cmd
     assert "--cex-soft-exit-blackout-min" in cxd_cmd and "25.0" in cxd_cmd
-    assert "--min-streak-spacing-hours" in cxd_cmd and "4.0" in cxd_cmd
+    assert "--min-streak-spacing-hours" in cxd_cmd and "1.5" in cxd_cmd
 
     cap_cxd: dict[str, Any] = {}
 
@@ -582,9 +582,9 @@ def test_cex_dex_5venue_gate_bitget_and_settlement_blackout_guards(tmp_path: Pat
     monkeypatch.setattr(cxd, "run_cex_dex_paper_tick", fake_cxd)
     res_cxd_cli = CliRunner().invoke(cex_cli.app, cxd_cmd[2:])
     assert res_cxd_cli.exit_code == 0, res_cxd_cli.output
-    assert cap_cxd["cfg"].enabled_cex_venues == ("okx", "bybit", "binance", "gate", "bitget", "mexc", "kraken_futures")
+    assert cap_cxd["cfg"].enabled_cex_venues == ("okx", "bybit", "binance", "gate", "bitget", "mexc", "kraken_futures", "deribit_usdc", "phemex")
     assert cap_cxd["cfg"].cex_entry_blackout_min == pytest.approx(15.0)
     assert cap_cxd["cfg"].cex_soft_exit_blackout_min == pytest.approx(25.0)
-    assert cap_cxd["cfg"].min_streak_spacing_hours == pytest.approx(4.0)
+    assert cap_cxd["cfg"].min_streak_spacing_hours == pytest.approx(1.5)
     assert cap_cxd["cfg"].cex_taker_fee_bps_for("bitget") == pytest.approx(6.0)
     assert cap_cxd["cfg"].cex_taker_fee_bps_for("gate") == pytest.approx(5.0)

@@ -142,7 +142,8 @@ class Hip3PaperConfig:
     replenishment_half_life_sec: float = 15.0
     max_slice_exec_sec: float = 180.0
     enable_lighter_rwa: bool = False  # Cross-venue HIP-3 Growth Mode x Lighter RWA (0.00 bps Standard fee)
-    allowed_dexes: tuple[str, ...] = ()  # Non-empty restricts candidate scan to allowed builder DEXes (e.g. ("xyz", "io"))
+    enable_variational_rwa: bool = False  # Cross-venue HIP-3 Growth Mode x Variational Omni RWA (0.00 bps RFQ)
+    allowed_dexes: tuple[str, ...] = ()  # Non-empty restricts candidate scan to allowed builder DEXes (e.g. ("xyz", "io", "para"))
     alo_adverse_selection_half_spread_mult: float = 0.0  # > 0 (e.g. 0.5) charges mult * (s_half_sp + l_half_sp) on ALO entries/exits
     payback_funding_only: bool = False  # True requires pure cum_funding_usd (excluding noisy basis MTM) for payback_achieved
 
@@ -191,6 +192,64 @@ def _book_half_spread_bps(raw_book: Any) -> float:
         return 0.0
     mid = 0.5 * (bb + ba)
     return max(0.0, ((ba - bb) / (2.0 * mid)) * 1e4)
+
+
+def _is_rfq_venue_market(mkt: hip3.Hip3BuilderMarket | None) -> bool:
+    if mkt is None:
+        return False
+    return str(getattr(mkt, "dex", "") or "").strip().lower() == "variational" or str(
+        getattr(mkt, "full_symbol", "") or ""
+    ).startswith("variational:")
+
+
+def _pos_has_rfq_leg(pos: dict[str, Any]) -> bool:
+    return (
+        str(pos.get("short_symbol") or "").startswith("variational:")
+        or str(pos.get("long_symbol") or "").startswith("variational:")
+        or str(pos.get("short_dex") or "").strip().lower() == "variational"
+        or str(pos.get("long_dex") or "").strip().lower() == "variational"
+    )
+
+
+def _leg_rfq_vwap_slip_bps(raw_book: Any, *, side: str, clip_usd: float) -> float:
+    """Measure one-way crossing slip (bps vs book mid) for an OLP RFQ venue like Variational."""
+    if not (isinstance(raw_book, (tuple, list)) and len(raw_book) == 2):
+        return 4.5
+    bids_raw, asks_raw = raw_book[0], raw_book[1]
+    if not (isinstance(bids_raw, (list, tuple)) and isinstance(asks_raw, (list, tuple)) and bids_raw and asks_raw):
+        return 4.5
+    bids: list[tuple[float, float]] = []
+    asks: list[tuple[float, float]] = []
+    for row in bids_raw:
+        try:
+            px = float(row["px"] if isinstance(row, dict) else row[0])
+            sz = float(row["sz"] if isinstance(row, dict) else row[1])
+            if math.isfinite(px) and math.isfinite(sz) and px > 0.0 and sz > 0.0:
+                bids.append((px, sz))
+        except (TypeError, ValueError, KeyError, IndexError):
+            continue
+    for row in asks_raw:
+        try:
+            px = float(row["px"] if isinstance(row, dict) else row[0])
+            sz = float(row["sz"] if isinstance(row, dict) else row[1])
+            if math.isfinite(px) and math.isfinite(sz) and px > 0.0 and sz > 0.0:
+                asks.append((px, sz))
+        except (TypeError, ValueError, KeyError, IndexError):
+            continue
+    if not bids or not asks:
+        return 4.5
+    bids.sort(key=lambda t: -t[0])
+    asks.sort(key=lambda t: t[0])
+    bb, ba = bids[0][0], asks[0][0]
+    if ba < bb or bb <= 0.0:
+        return 4.5
+    mid = 0.5 * (bb + ba)
+    levels = bids if side == "sell" else asks
+    vwap, filled = cds.compute_book_vwap(levels, max(1.0, float(clip_usd)))
+    if vwap is not None and filled > 0.0:
+        slip = ((mid - vwap) / mid * 1e4) if side == "sell" else ((vwap - mid) / mid * 1e4)
+        return round(max(0.0, slip), 4)
+    return round(max(0.0, _book_half_spread_bps(raw_book)), 4)
 
 
 def _int_safe(v: object, default: int = 0) -> int:
@@ -448,8 +507,9 @@ def estimate_carry_half_life_hours(
     min_samples: int = 6,
     explicit_half_life_hours: float | None = None,
     shrink_short_samples: bool = False,
+    entry_apr_pct: float | None = None,
 ) -> float:
-    """Estimate expected carry spread half-life in hours via AR(1) or cold-start EWMA prior."""
+    """Estimate expected carry spread half-life in hours via uncentered zero-origin AR(1) + shelf guard."""
     if explicit_half_life_hours is not None and math.isfinite(float(explicit_half_life_hours)) and float(explicit_half_life_hours) > 0.0:
         return float(explicit_half_life_hours)
     prior = max(1.0, float(default_half_life_hours))
@@ -483,17 +543,30 @@ def estimate_carry_half_life_hours(
     if var <= 1e-6 or (abs(mu) > 1e-6 and std <= 0.10 * abs(mu) and vals[-1] >= 0.85 * abs(mu)):
         return round(prior, 3)
 
-    num = sum((vals[i - 1] - mu) * (vals[i] - mu) for i in range(1, len(vals)))
-    den = sum((vals[i - 1] - mu) ** 2 for i in range(1, len(vals)))
-    if den <= 1e-9:
-        return round(prior, 3)
-    phi = num / den
-    if phi >= 0.995:
-        emp_hl = min(240.0, max(prior, dt_h * len(vals)))
-    elif phi <= 0.0:
+    y_pos = [max(0.0, v) for v in vals]
+    if y_pos[-1] <= 1e-9:
         emp_hl = max(0.5, dt_h)
     else:
-        emp_hl = max(0.5, min(240.0, -dt_h * math.log(2.0) / math.log(phi)))
+        num = sum(y_pos[i - 1] * y_pos[i] for i in range(1, len(y_pos)))
+        den = sum(y_pos[i - 1] ** 2 for i in range(1, len(y_pos)))
+        if den <= 1e-9:
+            emp_hl = max(0.5, dt_h)
+        else:
+            phi = num / den
+            if phi >= 0.995:
+                emp_hl = min(240.0, max(prior, dt_h * len(vals)))
+            elif phi <= 0.0:
+                emp_hl = max(0.5, dt_h)
+            else:
+                emp_hl = max(0.5, min(240.0, -dt_h * math.log(2.0) / math.log(phi)))
+
+    span_h = max(dt_h * len(vals), (clean[-1][0] - clean[0][0]) / 3_600_000.0)
+    eff_entry = float(entry_apr_pct) if (entry_apr_pct is not None and float(entry_apr_pct) > 0.0) else 0.0
+    if eff_entry > 0.0 and len(vals) >= 12:
+        frac_above = sum(1 for v in vals if v >= eff_entry) / float(len(vals))
+        if mu >= 1.5 * eff_entry and frac_above >= 0.75 and vals[-1] >= eff_entry:
+            emp_hl = max(emp_hl, min(240.0, max(24.0, span_h)))
+
     if shrink_short_samples and len(vals) < 24:
         # Reduce finite-sample Kendall negative bias in short AR(1) windows by shrinking smoothly toward prior.
         w_emp = max(0.0, min(1.0, len(vals) / 24.0))
@@ -700,6 +773,14 @@ def run_hip3_paper_tick(
                 )
                 for p in (state.get("positions") or {}).values()
             )
+            has_legacy_variational_pos = any(
+                isinstance(p, dict)
+                and (
+                    str(p.get("short_symbol") or "").startswith("variational:")
+                    or str(p.get("long_symbol") or "").startswith("variational:")
+                )
+                for p in (state.get("positions") or {}).values()
+            )
             if (cfg.enable_lighter_rwa or has_legacy_lighter_pos) and live_markets:
                 hip3_bases = {m.base_symbol for m in live_markets}
                 try:
@@ -710,6 +791,15 @@ def run_hip3_paper_tick(
                 except Exception:
                     if cfg.enable_lighter_rwa:
                         raise
+            if (cfg.enable_variational_rwa or has_legacy_variational_pos) and live_markets:
+                hip3_bases = {m.base_symbol for m in live_markets if m.dex not in ("lighter", "variational")}
+                try:
+                    var_rwa_mkts = hip3.fetch_variational_rwa_as_hip3_markets(
+                        http_client, hip3_bases=hip3_bases, min_day_vol_usd=0.0
+                    )
+                    live_markets = [*live_markets, *var_rwa_mkts]
+                except Exception:
+                    pass
         else:
             live_markets = list(markets)
 
@@ -717,6 +807,8 @@ def run_hip3_paper_tick(
             assert http_client is not None
             if sym.startswith("lighter:"):
                 return cds.fetch_dex_l2_book(http_client, "lighter", sym.split(":", 1)[1], info_url=info_url)
+            if sym.startswith("variational:"):
+                return cds.fetch_dex_l2_book(http_client, "variational", sym.split(":", 1)[1], info_url=info_url)
             return cds.fetch_dex_l2_book(http_client, "hyperliquid", sym, info_url=info_url)
 
         get_book = book_fetcher or _default_book
@@ -764,7 +856,7 @@ def run_hip3_paper_tick(
                 positions,
                 lambda p: [
                     s for s in (p.get("short_symbol"), p.get("long_symbol"))
-                    if s and not str(s).startswith("lighter:")
+                    if s and not str(s).startswith(("lighter:", "variational:"))
                 ],
                 prev_ms,
                 ts_ms,
@@ -883,7 +975,7 @@ def run_hip3_paper_tick(
             use_alo_now = cfg.use_alo_maker_active
             alo_exit_adv_now = (
                 _f(pos.get("entry_alo_adverse_bps"), 0.0)
-                if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                if (cfg.alo_adverse_selection_half_spread_mult > 0.0 or _pos_has_rfq_leg(pos))
                 else 0.0
             )
             est_exit_bps_now = (
@@ -1018,40 +1110,51 @@ def run_hip3_paper_tick(
                 if cs_mkt and cl_mkt:
                     raw_s_book = get_book(cs_mkt.full_symbol)
                     raw_l_book = get_book(cl_mkt.full_symbol)
-                    cs_q = compute_passive_execution_quote(
-                        cs_mkt.full_symbol,
-                        "buy",
-                        l2_book=raw_s_book,
-                        mid_px=cs_mkt.mark_px,
-                        notional_usd=exit_notional,
-                        growth_mode=cs_mkt.growth_mode,
-                        maker_fee_bps=_leg_fee_bps(cs_mkt, use_taker=False),
-                        urgency=cfg.passive_urgency,
-                        horizon_sec=cfg.passive_horizon_sec,
-                        reduce_only=True,
-                        now_ms=ts_ms,
+                    cs_is_rfq = _is_rfq_venue_market(cs_mkt)
+                    cl_is_rfq = _is_rfq_venue_market(cl_mkt)
+                    cs_q = (
+                        None
+                        if cs_is_rfq
+                        else compute_passive_execution_quote(
+                            cs_mkt.full_symbol,
+                            "buy",
+                            l2_book=raw_s_book,
+                            mid_px=cs_mkt.mark_px,
+                            notional_usd=exit_notional,
+                            growth_mode=cs_mkt.growth_mode,
+                            maker_fee_bps=_leg_fee_bps(cs_mkt, use_taker=False),
+                            urgency=cfg.passive_urgency,
+                            horizon_sec=cfg.passive_horizon_sec,
+                            reduce_only=True,
+                            now_ms=ts_ms,
+                        )
                     )
-                    cl_q = compute_passive_execution_quote(
-                        cl_mkt.full_symbol,
-                        "sell",
-                        l2_book=raw_l_book,
-                        mid_px=cl_mkt.mark_px,
-                        notional_usd=exit_notional,
-                        growth_mode=cl_mkt.growth_mode,
-                        maker_fee_bps=_leg_fee_bps(cl_mkt, use_taker=False),
-                        urgency=cfg.passive_urgency,
-                        horizon_sec=cfg.passive_horizon_sec,
-                        reduce_only=True,
-                        now_ms=ts_ms,
+                    cl_q = (
+                        None
+                        if cl_is_rfq
+                        else compute_passive_execution_quote(
+                            cl_mkt.full_symbol,
+                            "sell",
+                            l2_book=raw_l_book,
+                            mid_px=cl_mkt.mark_px,
+                            notional_usd=exit_notional,
+                            growth_mode=cl_mkt.growth_mode,
+                            maker_fee_bps=_leg_fee_bps(cl_mkt, use_taker=False),
+                            urgency=cfg.passive_urgency,
+                            horizon_sec=cfg.passive_horizon_sec,
+                            reduce_only=True,
+                            now_ms=ts_ms,
+                        )
                     )
-                    exit_fee_bps = float(cs_q.maker_fee_bps) + float(cl_q.maker_fee_bps)
-                    exit_short_limit_px = cs_q.limit_px
-                    exit_long_limit_px = cl_q.limit_px
+                    exit_fee_bps = (
+                        (_leg_fee_bps(cs_mkt, use_taker=True) if cs_is_rfq else float(cs_q.maker_fee_bps))
+                        + (_leg_fee_bps(cl_mkt, use_taker=True) if cl_is_rfq else float(cl_q.maker_fee_bps))
+                    )
+                    exit_short_limit_px = None if cs_is_rfq else cs_q.limit_px
+                    exit_long_limit_px = None if cl_is_rfq else cl_q.limit_px
                     exit_post_only_safe = bool(
-                        cs_q.post_only_safe
-                        and cl_q.post_only_safe
-                        and cs_q.halt_reason is None
-                        and cl_q.halt_reason is None
+                        (cs_is_rfq or (cs_q.post_only_safe and cs_q.halt_reason is None))
+                        and (cl_is_rfq or (cl_q.post_only_safe and cl_q.halt_reason is None))
                     )
                     if not exit_post_only_safe:
                         if not is_protective_exit:
@@ -1070,21 +1173,32 @@ def run_hip3_paper_tick(
                             cl_mkt, use_taker=True
                         )
                     else:
-                        if cfg.alo_adverse_selection_half_spread_mult > 0.0:
-                            exec_slip = round(
-                                cfg.alo_adverse_selection_half_spread_mult
-                                * (_book_half_spread_bps(raw_s_book) + _book_half_spread_bps(raw_l_book)),
-                                4,
+                        s_exit_slip = (
+                            _leg_rfq_vwap_slip_bps(raw_s_book, side="buy", clip_usd=exit_notional)
+                            if cs_is_rfq
+                            else (
+                                cfg.alo_adverse_selection_half_spread_mult * _book_half_spread_bps(raw_s_book)
+                                if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                                else 0.0
                             )
-                        else:
-                            exec_slip = 0.0
+                        )
+                        l_exit_slip = (
+                            _leg_rfq_vwap_slip_bps(raw_l_book, side="sell", clip_usd=exit_notional)
+                            if cl_is_rfq
+                            else (
+                                cfg.alo_adverse_selection_half_spread_mult * _book_half_spread_bps(raw_l_book)
+                                if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                                else 0.0
+                            )
+                        )
+                        exec_slip = round(s_exit_slip + l_exit_slip, 4)
                 else:
                     exit_fee_bps = float(c_pos.get("entry_fee_bps", 0.6))
                     exit_short_limit_px = float(c_pos.get("last_short_px") or 0.0) or None
                     exit_long_limit_px = float(c_pos.get("last_long_px") or 0.0) or None
                     exec_slip = (
                         _f(c_pos.get("entry_alo_adverse_bps"), 0.0)
-                        if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                        if (cfg.alo_adverse_selection_half_spread_mult > 0.0 or _pos_has_rfq_leg(c_pos))
                         else 0.0
                     )
             elif cs_mkt and cl_mkt:
@@ -1424,10 +1538,16 @@ def run_hip3_paper_tick(
 
         # 3. Scan cross-builder candidates (restricted to allowed_dexes if configured) and update local clean streaks
         allowed_dex_set = {str(d).strip().lower() for d in cfg.allowed_dexes if str(d).strip()}
+        if allowed_dex_set:
+            if cfg.enable_lighter_rwa:
+                allowed_dex_set.add("lighter")
+            if cfg.enable_variational_rwa:
+                allowed_dex_set.add("variational")
         scan_markets = [
             m
             for m in live_markets
             if (cfg.enable_lighter_rwa or (str(getattr(m, "dex", "") or "").strip().lower() != "lighter" and not str(getattr(m, "full_symbol", "") or "").startswith("lighter:")))
+            and (cfg.enable_variational_rwa or (str(getattr(m, "dex", "") or "").strip().lower() != "variational" and not str(getattr(m, "full_symbol", "") or "").startswith("variational:")))
             and (not allowed_dex_set or str(getattr(m, "dex", "") or "").strip().lower() in allowed_dex_set)
         ]
         opps = hip3.scan_hip3_cross_builder_arb(
@@ -1725,6 +1845,8 @@ def run_hip3_paper_tick(
             if concave_impact_bps > 0.0 and l2_slip is not None and math.isfinite(l2_slip):
                 l2_slip = round(max(float(l2_slip), concave_impact_bps), 4)
             use_alo_entry = cfg.use_alo_maker_active
+            s_is_rfq = _is_rfq_venue_market(s_mkt)
+            l_is_rfq = _is_rfq_venue_market(l_mkt)
             s_q_pre: Any = None
             l_q_pre: Any = None
             if use_alo_entry and (
@@ -1734,39 +1856,46 @@ def run_hip3_paper_tick(
                 or not math.isfinite(l2_slip)
                 or not math.isfinite(exec_basis)
             ):
-                s_q_pre = compute_passive_execution_quote(
-                    opp.short_symbol,
-                    "sell",
-                    l2_book=raw_s_book,
-                    mid_px=s_mkt.mark_px,
-                    notional_usd=l2_eval_clip,
-                    growth_mode=s_mkt.growth_mode,
-                    maker_fee_bps=_leg_fee_bps(s_mkt, use_taker=False),
-                    urgency=cfg.passive_urgency,
-                    horizon_sec=cfg.passive_horizon_sec,
-                    reduce_only=False,
-                    now_ms=ts_ms,
+                s_q_pre = (
+                    None
+                    if s_is_rfq
+                    else compute_passive_execution_quote(
+                        opp.short_symbol,
+                        "sell",
+                        l2_book=raw_s_book,
+                        mid_px=s_mkt.mark_px,
+                        notional_usd=l2_eval_clip,
+                        growth_mode=s_mkt.growth_mode,
+                        maker_fee_bps=_leg_fee_bps(s_mkt, use_taker=False),
+                        urgency=cfg.passive_urgency,
+                        horizon_sec=cfg.passive_horizon_sec,
+                        reduce_only=False,
+                        now_ms=ts_ms,
+                    )
                 )
-                l_q_pre = compute_passive_execution_quote(
-                    opp.long_symbol,
-                    "buy",
-                    l2_book=raw_l_book,
-                    mid_px=l_mkt.mark_px,
-                    notional_usd=l2_eval_clip,
-                    growth_mode=l_mkt.growth_mode,
-                    maker_fee_bps=_leg_fee_bps(l_mkt, use_taker=False),
-                    urgency=cfg.passive_urgency,
-                    horizon_sec=cfg.passive_horizon_sec,
-                    reduce_only=False,
-                    now_ms=ts_ms,
+                l_q_pre = (
+                    None
+                    if l_is_rfq
+                    else compute_passive_execution_quote(
+                        opp.long_symbol,
+                        "buy",
+                        l2_book=raw_l_book,
+                        mid_px=l_mkt.mark_px,
+                        notional_usd=l2_eval_clip,
+                        growth_mode=l_mkt.growth_mode,
+                        maker_fee_bps=_leg_fee_bps(l_mkt, use_taker=False),
+                        urgency=cfg.passive_urgency,
+                        horizon_sec=cfg.passive_horizon_sec,
+                        reduce_only=False,
+                        now_ms=ts_ms,
+                    )
                 )
-                if (
-                    (not s_q_pre.post_only_safe)
-                    or (not l_q_pre.post_only_safe)
-                    or s_q_pre.halt_reason is not None
-                    or l_q_pre.halt_reason is not None
-                ):
+                s_pre_ok = s_is_rfq or (s_q_pre.post_only_safe and s_q_pre.halt_reason is None)
+                l_pre_ok = l_is_rfq or (l_q_pre.post_only_safe and l_q_pre.halt_reason is None)
+                if (not s_pre_ok) or (not l_pre_ok):
                     gated_stats["skipped_alo_safety"] += 1
+                    s_det = "rfq" if s_is_rfq else f"{s_q_pre.post_only_safe}/{s_q_pre.halt_reason}"
+                    l_det = "rfq" if l_is_rfq else f"{l_q_pre.post_only_safe}/{l_q_pre.halt_reason}"
                     record_gate_rejection(
                         state,
                         ts_ms=ts_ms,
@@ -1774,7 +1903,7 @@ def run_hip3_paper_tick(
                         venue="hip3",
                         apr_pct=opp.spread_apr_pct,
                         reason="alo_safety",
-                        detail=f"s={s_q_pre.post_only_safe}/{s_q_pre.halt_reason},l={l_q_pre.post_only_safe}/{l_q_pre.halt_reason}",
+                        detail=f"s={s_det},l={l_det}",
                         direction=opp_dir,
                     )
                     continue
@@ -1815,34 +1944,52 @@ def run_hip3_paper_tick(
             entry_alo_post_only_safe = True
             entry_alo_fill_prob: float | None = None
             if use_alo_entry:
-                s_q = s_q_pre or compute_passive_execution_quote(
-                    opp.short_symbol,
-                    "sell",
-                    l2_book=raw_s_book,
-                    mid_px=s_mkt.mark_px,
-                    notional_usd=l2_eval_clip,
-                    growth_mode=s_mkt.growth_mode,
-                    maker_fee_bps=_leg_fee_bps(s_mkt, use_taker=False),
-                    urgency=cfg.passive_urgency,
-                    horizon_sec=cfg.passive_horizon_sec,
-                    reduce_only=False,
-                    now_ms=ts_ms,
+                s_q = (
+                    None
+                    if s_is_rfq
+                    else (
+                        s_q_pre
+                        or compute_passive_execution_quote(
+                            opp.short_symbol,
+                            "sell",
+                            l2_book=raw_s_book,
+                            mid_px=s_mkt.mark_px,
+                            notional_usd=l2_eval_clip,
+                            growth_mode=s_mkt.growth_mode,
+                            maker_fee_bps=_leg_fee_bps(s_mkt, use_taker=False),
+                            urgency=cfg.passive_urgency,
+                            horizon_sec=cfg.passive_horizon_sec,
+                            reduce_only=False,
+                            now_ms=ts_ms,
+                        )
+                    )
                 )
-                l_q = l_q_pre or compute_passive_execution_quote(
-                    opp.long_symbol,
-                    "buy",
-                    l2_book=raw_l_book,
-                    mid_px=l_mkt.mark_px,
-                    notional_usd=l2_eval_clip,
-                    growth_mode=l_mkt.growth_mode,
-                    maker_fee_bps=_leg_fee_bps(l_mkt, use_taker=False),
-                    urgency=cfg.passive_urgency,
-                    horizon_sec=cfg.passive_horizon_sec,
-                    reduce_only=False,
-                    now_ms=ts_ms,
+                l_q = (
+                    None
+                    if l_is_rfq
+                    else (
+                        l_q_pre
+                        or compute_passive_execution_quote(
+                            opp.long_symbol,
+                            "buy",
+                            l2_book=raw_l_book,
+                            mid_px=l_mkt.mark_px,
+                            notional_usd=l2_eval_clip,
+                            growth_mode=l_mkt.growth_mode,
+                            maker_fee_bps=_leg_fee_bps(l_mkt, use_taker=False),
+                            urgency=cfg.passive_urgency,
+                            horizon_sec=cfg.passive_horizon_sec,
+                            reduce_only=False,
+                            now_ms=ts_ms,
+                        )
+                    )
                 )
-                if (not s_q.post_only_safe) or (not l_q.post_only_safe) or s_q.halt_reason is not None or l_q.halt_reason is not None:
+                s_ok = s_is_rfq or (s_q.post_only_safe and s_q.halt_reason is None)
+                l_ok = l_is_rfq or (l_q.post_only_safe and l_q.halt_reason is None)
+                if (not s_ok) or (not l_ok):
                     gated_stats["skipped_alo_safety"] += 1
+                    s_det = "rfq" if s_is_rfq else f"{s_q.post_only_safe}/{s_q.halt_reason}"
+                    l_det = "rfq" if l_is_rfq else f"{l_q.post_only_safe}/{l_q.halt_reason}"
                     record_gate_rejection(
                         state,
                         ts_ms=ts_ms,
@@ -1850,23 +1997,40 @@ def run_hip3_paper_tick(
                         venue="hip3",
                         apr_pct=opp.spread_apr_pct,
                         reason="alo_safety",
-                        detail=f"s={s_q.post_only_safe}/{s_q.halt_reason},l={l_q.post_only_safe}/{l_q.halt_reason}",
+                        detail=f"s={s_det},l={l_det}",
                         direction=opp_dir,
                     )
                     continue
-                entry_fee_bps = float(s_q.maker_fee_bps) + float(l_q.maker_fee_bps)
-                if cfg.alo_adverse_selection_half_spread_mult > 0.0:
-                    exec_slip_bps = round(
-                        cfg.alo_adverse_selection_half_spread_mult
-                        * (_book_half_spread_bps(raw_s_book) + _book_half_spread_bps(raw_l_book)),
-                        4,
+                entry_fee_bps = (
+                    (_leg_fee_bps(s_mkt, use_taker=True) if s_is_rfq else float(s_q.maker_fee_bps))
+                    + (_leg_fee_bps(l_mkt, use_taker=True) if l_is_rfq else float(l_q.maker_fee_bps))
+                )
+                s_entry_slip = (
+                    _leg_rfq_vwap_slip_bps(raw_s_book, side="sell", clip_usd=l2_eval_clip)
+                    if s_is_rfq
+                    else (
+                        cfg.alo_adverse_selection_half_spread_mult * _book_half_spread_bps(raw_s_book)
+                        if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                        else 0.0
                     )
-                else:
-                    exec_slip_bps = 0.0
+                )
+                l_entry_slip = (
+                    _leg_rfq_vwap_slip_bps(raw_l_book, side="buy", clip_usd=l2_eval_clip)
+                    if l_is_rfq
+                    else (
+                        cfg.alo_adverse_selection_half_spread_mult * _book_half_spread_bps(raw_l_book)
+                        if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                        else 0.0
+                    )
+                )
+                exec_slip_bps = round(s_entry_slip + l_entry_slip, 4)
                 entry_tif = "Alo"
-                entry_short_limit_px = s_q.limit_px
-                entry_long_limit_px = l_q.limit_px
-                entry_alo_fill_prob = round(min(float(s_q.fill_prob_est), float(l_q.fill_prob_est)), 4)
+                entry_short_limit_px = None if s_is_rfq else s_q.limit_px
+                entry_long_limit_px = None if l_is_rfq else l_q.limit_px
+                fill_probs = [
+                    float(q.fill_prob_est) for q in (s_q, l_q) if q is not None
+                ]
+                entry_alo_fill_prob = round(min(fill_probs), 4) if fill_probs else 1.0
             else:
                 entry_fee_bps = _leg_fee_bps(s_mkt, use_taker=True) + _leg_fee_bps(
                     l_mkt, use_taker=True
@@ -1935,6 +2099,7 @@ def run_hip3_paper_tick(
                 min_samples=cfg.half_life_min_samples,
                 explicit_half_life_hours=getattr(opp, "expected_half_life_hours", None),
                 shrink_short_samples=cfg.shrink_short_half_life,
+                entry_apr_pct=cfg.entry_apr_pct,
             )
             hl_to_be_ratio = expected_hl_h / max(be_hours, 1e-6)
             if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio:
@@ -2086,7 +2251,7 @@ def run_hip3_paper_tick(
             )
             alo_exit_adv_final = (
                 _f(p.get("entry_alo_adverse_bps"), 0.0)
-                if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                if (cfg.alo_adverse_selection_half_spread_mult > 0.0 or _pos_has_rfq_leg(p))
                 else 0.0
             )
             est_exit_bps = (

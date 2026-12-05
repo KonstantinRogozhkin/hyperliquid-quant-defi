@@ -261,16 +261,16 @@ def test_mexc_and_kraken_futures_collectors_and_cex_dex_guardrails(tmp_path: Pat
     assert cfg.max_venue_share_for("mexc") == pytest.approx(0.15)
     assert cfg.max_venue_share_for("kraken_futures") == pytest.approx(0.15)
     assert cfg.max_venue_share_for("okx") == pytest.approx(0.25)
-    assert cfg.entry_apr_pct_for("kraken_futures") == pytest.approx(30.0)
-    assert cfg.min_persistence_ticks_for("kraken_futures") == 3
+    assert cfg.entry_apr_pct_for("kraken_futures") == pytest.approx(22.0)
+    assert cfg.min_persistence_ticks_for("kraken_futures") == 2
 
-    # Verify Kraken 26% spread (<30% Kraken hurdle) is rejected while 100% needs 3 ticks (blocked at 2, opens at 3)
+    # Verify Kraken 18% spread (<22% Kraken hurdle) is rejected while 100% opens at calibrated 2-tick persistence
     hl_map = {
         "LOWK": _dex_q("hyperliquid", "LOWK", "LOWK", 100.0, 10.95, vol=20_000_000.0),
         "HIGHK": _dex_q("hyperliquid", "HIGHK", "HIGHK", 100.0, 10.95, vol=20_000_000.0),
     }
     kr_map = {
-        "LOWK": _dex_q("kraken_futures", "LOWK", "PF_LOWKUSD", 100.0, 36.95, vol=20_000_000.0, iv_h=1.0),  # 26% spread
+        "LOWK": _dex_q("kraken_futures", "LOWK", "PF_LOWKUSD", 100.0, 28.95, vol=20_000_000.0, iv_h=1.0),  # 18% spread
         "HIGHK": _dex_q("kraken_futures", "HIGHK", "PF_HIGHKUSD", 100.0, 110.95, vol=20_000_000.0, iv_h=1.0),  # 100% spread (Long HL / Short Kraken!)
     }
 
@@ -289,11 +289,10 @@ def test_mexc_and_kraken_futures_collectors_and_cex_dex_guardrails(tmp_path: Pat
     )
     st_dir = tmp_path / "hl_cex_dex_kraken"
     r1 = cxd.run_cex_dex_paper_tick(state_dir=st_dir, cfg=k_cfg, now_ms=t_now, hl_quotes=hl_map, cex_quotes_by_venue={"kraken_futures": kr_map}, book_fetcher=flat_book)
+    assert "HIGHK" not in r1["state"]["positions"]  # blocked at streak=1 (<2 Kraken persistence)
     r2 = cxd.run_cex_dex_paper_tick(state_dir=st_dir, cfg=k_cfg, now_ms=t_now + 3_600_000, hl_quotes=hl_map, cex_quotes_by_venue={"kraken_futures": kr_map}, book_fetcher=flat_book)
-    assert "HIGHK" not in r2["state"]["positions"]  # blocked at streak=2 (<3 Kraken persistence)
-    r3 = cxd.run_cex_dex_paper_tick(state_dir=st_dir, cfg=k_cfg, now_ms=t_now + 7_200_000, hl_quotes=hl_map, cex_quotes_by_venue={"kraken_futures": kr_map}, book_fetcher=flat_book)
-    assert "HIGHK" in r3["state"]["positions"]  # opens on streak=3 AND passes HL-baseline-aware adverse_hl_leg!
-    assert "LOWK" not in r3["state"]["positions"]  # blocked by Kraken 30% APR hurdle
+    assert "HIGHK" in r2["state"]["positions"]  # opens on streak=2 AND passes HL-baseline-aware adverse_hl_leg!
+    assert "LOWK" not in r2["state"]["positions"]  # blocked by Kraken 22% APR hurdle
     assert r1["status"] == "ok"
 
 
@@ -313,7 +312,7 @@ def test_live_desk_venue_parity_and_scheduler_pr_b_cli_parsing(tmp_path: Path) -
 
     cd_cmd = jobs["cross_dex_paper"].build_command(ROOT, tmp_path, False)
     assert "--entry-apr-pct" in cd_cmd and "22.0" in cd_cmd
-    assert "--min-other-oi-usd" in cd_cmd and "1000000" in cd_cmd
+    assert "--min-other-oi-usd" in cd_cmd and "200000" in cd_cmd
     assert "--no-require-7d-hl-funding-stability" in cd_cmd
     assert "--no-enable-paradex" in cd_cmd
 

@@ -73,11 +73,15 @@ VENUE_LABELS: dict[str, str] = {
     "bitget": "Bitget",
     "mexc": "MEXC",
     "kraken_futures": "Kraken Futures",
+    "deribit_usdc": "Deribit USDC",
+    "phemex": "Phemex",
     "lighter": "Lighter",
     "extended": "Extended",
     "aster": "Aster",
     "dydx": "dYdX v4",
     "paradex": "Paradex",
+    "variational": "Variational",
+    "grvt": "GRVT",
 }
 
 VENUE_TYPES: dict[str, str] = {
@@ -88,11 +92,15 @@ VENUE_TYPES: dict[str, str] = {
     "bitget": "CEX",
     "mexc": "CEX",
     "kraken_futures": "CEX",
+    "deribit_usdc": "CEX",
+    "phemex": "CEX",
     "lighter": "DEX",
     "extended": "DEX",
     "aster": "DEX",
     "dydx": "DEX",
     "paradex": "DEX",
+    "variational": "DEX",
+    "grvt": "DEX",
 }
 
 # Round-trip two-leg cost assumption (bps): HL passive ALO (1.5 bps) + counter-venue taker + rebalance drag
@@ -104,11 +112,15 @@ LIVE_ARB_RT_COST_BPS: dict[str, float] = {
     "bitget": 17.0,
     "mexc": 9.0,
     "kraken_futures": 15.0,
+    "deribit_usdc": 13.0,
+    "phemex": 15.0,
     "lighter": 11.0,
     "extended": 15.0,
     "aster": 11.0,
     "paradex": 17.0,
     "dydx": 17.0,
+    "variational": 9.0,
+    "grvt": 12.0,
 }
 
 
@@ -1414,13 +1426,17 @@ class LiveDeskService:
             "okx": cex.fetch_okx_live_quotes,
             "gate": cex.fetch_gate_live_quotes,
             "bitget": cex.fetch_bitget_live_quotes,
-            "mexc": cex.fetch_mexc_live_quotes,
+            "mexc": lambda c: cex.fetch_mexc_live_quotes(c, require_verified_interval=True),
             "kraken_futures": cex.fetch_kraken_futures_live_quotes,
+            "deribit_usdc": cex.fetch_deribit_usdc_live_quotes,
+            "phemex": cex.fetch_phemex_live_quotes,
             "lighter": cds.fetch_lighter_quotes,
             "extended": cds.fetch_extended_quotes,
             "aster": cds.fetch_aster_quotes,
             "dydx": cds.fetch_dydx_quotes,
             "paradex": cds.fetch_paradex_quotes,
+            "variational": cds.fetch_variational_quotes,
+            "grvt": cds.fetch_grvt_quotes,
         }
 
         quotes_by_venue: dict[str, dict[str, cds.DexMarketQuote]] = {}
@@ -1490,11 +1506,15 @@ class LiveDeskService:
             "bitget",
             "mexc",
             "kraken_futures",
+            "deribit_usdc",
+            "phemex",
             "lighter",
             "extended",
             "aster",
             "dydx",
             "paradex",
+            "variational",
+            "grvt",
         )
 
         for venue in venue_order:
@@ -1508,6 +1528,8 @@ class LiveDeskService:
             for coin in set(hl_quotes.keys()) & set(other_quotes.keys()):
                 h = hl_quotes[coin]
                 o = other_quotes[coin]
+                if not getattr(o, "interval_verified", True):
+                    continue
                 if h.mark_px <= 0 or o.mark_px <= 0:
                     continue
                 # Guard against symbol collisions (e.g. different tokens sharing a ticker)
@@ -1548,6 +1570,8 @@ class LiveDeskService:
                     for coin in set(q1_map.keys()) & set(q2_map.keys()):
                         q1 = q1_map[coin]
                         q2 = q2_map[coin]
+                        if (not getattr(q1, "interval_verified", True)) or (not getattr(q2, "interval_verified", True)):
+                            continue
                         if q1.mark_px <= 0 or q2.mark_px <= 0:
                             continue
                         if abs(math.log(q1.mark_px / q2.mark_px)) > 0.05:
@@ -1627,13 +1651,17 @@ class LiveDeskService:
             "okx": cex.fetch_okx_live_quotes,
             "gate": cex.fetch_gate_live_quotes,
             "bitget": cex.fetch_bitget_live_quotes,
-            "mexc": cex.fetch_mexc_live_quotes,
+            "mexc": lambda c: cex.fetch_mexc_live_quotes(c, require_verified_interval=True),
             "kraken_futures": cex.fetch_kraken_futures_live_quotes,
+            "deribit_usdc": cex.fetch_deribit_usdc_live_quotes,
+            "phemex": cex.fetch_phemex_live_quotes,
             "lighter": cds.fetch_lighter_quotes,
             "extended": cds.fetch_extended_quotes,
             "aster": cds.fetch_aster_quotes,
             "dydx": cds.fetch_dydx_quotes,
             "paradex": cds.fetch_paradex_quotes,
+            "variational": cds.fetch_variational_quotes,
+            "grvt": cds.fetch_grvt_quotes,
         }
         if clean_venue not in venue_fetchers or clean_venue == "hyperliquid":
             raise ValueError(f"Unsupported venue for depth check: {clean_venue}")

@@ -86,14 +86,21 @@ class CrossDexPaperConfig:
     dydx_maker_fee_bps: float | None = 0.0  # dYdX v4 passive maker fee (0.0 bps)
     aster_fee_bps: float = 4.0  # Aster DEX taker fee (bps)
     aster_maker_fee_bps: float | None = 0.0  # Aster DEX passive maker fee (verified 0.0 bps)
+    variational_fee_bps: float = 0.0  # Variational Omni RFQ fee (verified 0.0 bps; spread modeled via RFQ ladder)
+    variational_maker_fee_bps: float | None = 0.0
+    grvt_fee_bps: float = 4.5  # GRVT zkSync CLOB taker fee (bps)
+    grvt_maker_fee_bps: float | None = -0.1  # GRVT verified -0.1 bps maker rebate
     bridge_drag_bps: float = 1.5  # amortized cross-DEX margin rebalance cost per entry
-    min_other_oi_usd: float = 0.0  # Optional OI floor on other DEX leg (CLI sets 2_000_000.0)
+    min_other_oi_usd: float = 0.0  # Optional OI floor on other DEX leg (CLI sets 200_000.0 + 2.5% dynamic OI cap)
+    max_leg_oi_share: float = 0.025  # Dynamic cap: leg_notional <= 2.5% of min(HL, other) OI when OI > 0
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
     max_missing_ticks: int = 3  # tolerate transient missing quotes before assuming delisting
     enable_extended: bool = True  # scan Extended alongside Lighter
-    enable_paradex: bool = False  # Prod CLI/scheduler enables True to scan Paradex (0 bps fee) alongside Lighter/Extended
-    enable_dydx: bool = False  # Prod CLI/scheduler enables True to scan dYdX v4 alongside Lighter/Extended
-    enable_aster: bool = False  # Prod CLI/scheduler enables True to scan Aster DEX (0.0 bps maker, $615M OI)
+    enable_paradex: bool = False  # Prod CLI/scheduler disables Paradex (liquidity-dead)
+    enable_dydx: bool = False  # Prod CLI/scheduler disables dYdX v4 (liquidity-dead)
+    enable_aster: bool = False  # Prod CLI/scheduler enables True to scan Aster DEX (0.0 bps maker)
+    enable_variational: bool = False  # Prod CLI/scheduler enables True to scan Variational Omni (0.0 bps RFQ)
+    enable_grvt: bool = False  # Prod CLI/scheduler enables True to scan GRVT (-0.1 bps maker CLOB)
     enable_basis_carry_combo: bool = True  # H1: immediate entry on favorable basis + positive carry
     combo_min_exec_basis_bps: float = 8.0
     combo_min_apr_pct: float = 22.0  # F9: enforce >= 22% APR floor by default
@@ -203,6 +210,14 @@ class CrossDexPaperConfig:
             if is_maker and self.aster_maker_fee_bps is not None:
                 return float(self.aster_maker_fee_bps)
             return self.aster_fee_bps
+        if d_low == "variational":
+            if is_maker and self.variational_maker_fee_bps is not None:
+                return float(self.variational_maker_fee_bps)
+            return self.variational_fee_bps
+        if d_low == "grvt":
+            if is_maker and self.grvt_maker_fee_bps is not None:
+                return float(self.grvt_maker_fee_bps)
+            return self.grvt_fee_bps
         if is_maker and self.extended_maker_fee_bps is not None:
             return float(self.extended_maker_fee_bps)
         return self.extended_fee_bps
@@ -449,8 +464,9 @@ def estimate_carry_half_life_hours(
     default_half_life_hours: float = 72.0,
     min_samples: int = 6,
     explicit_half_life_hours: float | None = None,
+    entry_apr_pct: float | None = None,
 ) -> float:
-    """Estimate expected carry spread half-life in hours via AR(1) or cold-start EWMA prior."""
+    """Estimate expected carry spread half-life in hours via uncentered zero-origin AR(1) + shelf guard."""
     if explicit_half_life_hours is not None and math.isfinite(float(explicit_half_life_hours)) and float(explicit_half_life_hours) > 0.0:
         return float(explicit_half_life_hours)
     prior = max(1.0, float(default_half_life_hours))
@@ -484,17 +500,29 @@ def estimate_carry_half_life_hours(
     if var <= 1e-6 or (abs(mu) > 1e-6 and std <= 0.10 * abs(mu) and vals[-1] >= 0.85 * abs(mu)):
         return round(prior, 3)
 
-    num = sum((vals[i - 1] - mu) * (vals[i] - mu) for i in range(1, len(vals)))
-    den = sum((vals[i - 1] - mu) ** 2 for i in range(1, len(vals)))
-    if den <= 1e-9:
-        return round(prior, 3)
-    phi = num / den
-    if phi >= 0.995:
-        return round(min(240.0, max(prior, dt_h * len(vals))), 3)
-    if phi <= 0.0:
+    y_pos = [max(0.0, v) for v in vals]
+    if y_pos[-1] <= 1e-9:
         return round(max(0.5, dt_h), 3)
-    hl_h = -dt_h * math.log(2.0) / math.log(phi)
-    return round(max(0.5, min(240.0, hl_h)), 3)
+    num = sum(y_pos[i - 1] * y_pos[i] for i in range(1, len(y_pos)))
+    den = sum(y_pos[i - 1] ** 2 for i in range(1, len(y_pos)))
+    if den <= 1e-9:
+        emp_hl = max(0.5, dt_h)
+    else:
+        phi = num / den
+        if phi >= 0.995:
+            emp_hl = min(240.0, max(prior, dt_h * len(vals)))
+        elif phi <= 0.0:
+            emp_hl = max(0.5, dt_h)
+        else:
+            emp_hl = max(0.5, min(240.0, -dt_h * math.log(2.0) / math.log(phi)))
+
+    span_h = max(dt_h * len(vals), (clean[-1][0] - clean[0][0]) / 3_600_000.0)
+    eff_entry = float(entry_apr_pct) if (entry_apr_pct is not None and float(entry_apr_pct) > 0.0) else 0.0
+    if eff_entry > 0.0 and len(vals) >= 12:
+        frac_above = sum(1 for v in vals if v >= eff_entry) / float(len(vals))
+        if mu >= 1.5 * eff_entry and frac_above >= 0.75 and vals[-1] >= eff_entry:
+            emp_hl = max(emp_hl, min(240.0, max(24.0, span_h)))
+    return round(max(0.5, min(240.0, emp_hl)), 3)
 
 
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -511,6 +539,40 @@ def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
+def _other_supports_maker_alo(dex: str) -> bool:
+    """Return True when the counterparty DEX supports passive post-only ALO maker orders.
+
+    Variational Omni is an OLP RFQ venue (0 bps explicit fee, firm bid/ask quotes);
+    fills always cross the RFQ spread and must never be zero-slippage ALO modeled.
+    """
+    return str(dex or "").strip().lower() != "variational"
+
+
+def _compute_one_leg_slip_bps(
+    bids: Any,
+    asks: Any,
+    *,
+    is_sell: bool,
+    clip_usd: float,
+) -> float | None:
+    """Compute one-way L2/RFQ slippage (bps vs mid) for a single venue leg."""
+    if not isinstance(bids, (list, tuple)) or not isinstance(asks, (list, tuple)) or not bids or not asks:
+        return None
+    b0, a0 = bids[0], asks[0]
+    if not isinstance(b0, (list, tuple)) or not isinstance(a0, (list, tuple)) or len(b0) < 2 or len(a0) < 2:
+        return None
+    bp, ap = _opt_f(b0[0]), _opt_f(a0[0])
+    if bp is None or ap is None or bp <= 0.0 or ap <= 0.0 or bp > ap:
+        return None
+    mid = 0.5 * (bp + ap)
+    levels = bids if is_sell else asks
+    vwap, filled = cds.compute_book_vwap(levels, clip_usd)
+    if vwap is None or filled < clip_usd * 0.98 or mid <= 0.0:
+        return None
+    raw = ((mid - vwap) / mid * 1e4) if is_sell else ((vwap - mid) / mid * 1e4)
+    return round(max(0.0, float(raw)), 4)
+
+
 def _estimate_exit_cost_usd(
     cfg: CrossDexPaperConfig,
     other_dex: str,
@@ -524,15 +586,19 @@ def _estimate_exit_cost_usd(
     half of the round trip so the liquidation view of an open pair is not overstated.
     """
     use_alo = cfg.use_alo_maker_active
+    other_alo = bool(use_alo and cfg.use_other_maker_alo and _other_supports_maker_alo(other_dex))
     raw_slip = _f(pos.get("entry_l2_slip_bps"), 0.0)
-    if use_alo and cfg.use_other_maker_alo:
+    if other_alo:
         slip_bps = 0.0
+    elif use_alo and not _other_supports_maker_alo(other_dex):
+        saved_exec_slip = _opt_f(pos.get("entry_exec_slip_bps"))
+        slip_bps = saved_exec_slip if (saved_exec_slip is not None and saved_exec_slip > 0.0) else raw_slip
     elif use_alo:
         slip_bps = 0.5 * raw_slip
     else:
         slip_bps = raw_slip
     exit_notional = 0.5 * (max(0.0, hl_notional_usd) + max(0.0, other_notional_usd))
-    oth_exit_fee = cfg.other_fee_bps(other_dex, is_maker=bool(use_alo and cfg.use_other_maker_alo))
+    oth_exit_fee = cfg.other_fee_bps(other_dex, is_maker=other_alo)
     return exit_notional * (cfg.eff_hl_fee_bps + oth_exit_fee + slip_bps) * 1e-4
 
 
@@ -598,6 +664,8 @@ def run_cross_dex_paper_tick(
     paradex_quotes: dict[str, cds.DexMarketQuote] | None = None,
     dydx_quotes: dict[str, cds.DexMarketQuote] | None = None,
     aster_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    variational_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    grvt_quotes: dict[str, cds.DexMarketQuote] | None = None,
     book_fetcher: Any = None,
     exit_only: bool = False,
     info_url: str = cds.HL_INFO_URL,
@@ -718,6 +786,8 @@ def run_cross_dex_paper_tick(
                     fetch_oi_limit=35,
                     oi_budget_sec=6.0,
                     oi_priority_coins=hl_prio,
+                    hl_coins=hl_q.keys(),
+                    hl_quotes=hl_q,
                 )
             except TypeError:
                 aster_q = cds.fetch_aster_quotes(client, oi_priority_coins=hl_prio)
@@ -725,6 +795,24 @@ def run_cross_dex_paper_tick(
             aster_q = {}
     else:
         aster_q = {}
+    if variational_quotes is not None:
+        var_q = variational_quotes
+    elif cfg.enable_variational and lighter_quotes is None:
+        try:
+            var_q = cds.fetch_variational_quotes(client)
+        except Exception:
+            var_q = {}
+    else:
+        var_q = {}
+    if grvt_quotes is not None:
+        grvt_q = grvt_quotes
+    elif cfg.enable_grvt and lighter_quotes is None:
+        try:
+            grvt_q = cds.fetch_grvt_quotes(client, hl_coins=hl_q.keys())
+        except Exception:
+            grvt_q = {}
+    else:
+        grvt_q = {}
 
     venue_quotes: dict[str, dict[str, cds.DexMarketQuote]] = {"lighter": lt_q}
     if ext_q:
@@ -735,6 +823,10 @@ def run_cross_dex_paper_tick(
         venue_quotes["dydx"] = dydx_q
     if aster_q:
         venue_quotes["aster"] = aster_q
+    if var_q:
+        venue_quotes["variational"] = var_q
+    if grvt_q:
+        venue_quotes["grvt"] = grvt_q
 
     get_book = book_fetcher or (lambda dex, sym: cds.fetch_dex_l2_book(client, dex, sym, info_url=info_url))
 
@@ -846,14 +938,17 @@ def run_cross_dex_paper_tick(
         oth_iv_h = float(
             getattr(oth, "funding_interval_h", None)
             or pos.get("other_funding_interval_hours")
-            or (8.0 if other_dex == "aster" else 1.0)
+            or (8.0 if other_dex in {"aster", "grvt"} else 1.0)
         )
         oth_next_ms = int(getattr(oth, "next_funding_ms", 0) or 0)
         pos["other_funding_interval_hours"] = oth_iv_h
         if oth_next_ms > 0:
             pos["other_next_funding_ms"] = oth_next_ms
         pre_settle_oth_rate_h = _f(pos.get("last_other_funding_rate_h"), oth_rate_h)
-        use_discrete_other = bool(pos.get("discrete_other_settlement", other_dex == "aster")) and oth_iv_h > 1.0
+        use_discrete_other = (
+            bool(pos.get("discrete_other_settlement", other_dex in {"aster", "grvt", "variational"}))
+            and oth_iv_h > 1.0
+        )
         if use_discrete_other and pos_prev_ms > 0:
             from hl_quant.hl_cex_dex_paper import _count_discrete_settlements
 
@@ -1147,7 +1242,8 @@ def run_cross_dex_paper_tick(
             )
             exit_hl_limit_px = hl_q_exit.limit_px
             exit_post_only_safe = bool(hl_q_exit.post_only_safe and hl_q_exit.halt_reason is None)
-            if cfg.use_other_maker_alo:
+            other_alo_exit = bool(cfg.use_other_maker_alo and _other_supports_maker_alo(c_dex))
+            if other_alo_exit:
                 oth_mid_exit = c_oth.mark_px if c_oth else float(c_pos.get("last_other_px") or c_pos.get("last_lt_px") or 0.0)
                 oth_q_exit = compute_passive_execution_quote(
                     close_coin,
@@ -1167,6 +1263,19 @@ def run_cross_dex_paper_tick(
                     oth_q_exit.post_only_safe and oth_q_exit.halt_reason is None
                 )
                 exec_slip = 0.0
+            elif not _other_supports_maker_alo(c_dex):
+                ob_ex, oa_ex = _split_raw_l2_book(raw_oth_book)
+                rfq_exit_slip = _compute_one_leg_slip_bps(
+                    ob_ex,
+                    oa_ex,
+                    is_sell=(float(c_pos["hl_sign"]) < 0),
+                    clip_usd=exit_notional,
+                )
+                exec_slip = (
+                    rfq_exit_slip
+                    if rfq_exit_slip is not None
+                    else (_opt_f(c_pos.get("entry_exec_slip_bps")) or l2_slip)
+                )
             else:
                 exec_slip = 0.5 * l2_slip
             if not exit_post_only_safe:
@@ -1177,7 +1286,7 @@ def run_cross_dex_paper_tick(
                 exit_other_limit_px = None
                 exit_cost_bps = cfg.hl_fee_bps + cfg.other_fee_bps(c_dex, is_maker=False) + l2_slip
             else:
-                exit_cost_bps = cfg.eff_hl_fee_bps + cfg.other_fee_bps(c_dex, is_maker=bool(cfg.use_other_maker_alo)) + exec_slip
+                exit_cost_bps = cfg.eff_hl_fee_bps + cfg.other_fee_bps(c_dex, is_maker=other_alo_exit) + exec_slip
         else:
             exit_hl_fee = cfg.hl_fee_bps if is_forced_liq else cfg.eff_hl_fee_bps
             exit_cost_bps = exit_hl_fee + cfg.other_fee_bps(c_dex, is_maker=False) + l2_slip
@@ -1511,7 +1620,17 @@ def run_cross_dex_paper_tick(
             v_q,
             min_day_vol_usd=cfg.min_day_vol_usd,
             round_trip_fee_bps=2.0
-            * (cfg.eff_hl_fee_bps + cfg.other_fee_bps(dex_name, is_maker=bool(cfg.use_alo_maker_active and cfg.use_other_maker_alo))),
+            * (
+                cfg.eff_hl_fee_bps
+                + cfg.other_fee_bps(
+                    dex_name,
+                    is_maker=bool(
+                        cfg.use_alo_maker_active
+                        and cfg.use_other_maker_alo
+                        and _other_supports_maker_alo(dex_name)
+                    ),
+                )
+            ),
             bridge_rebalance_drag_bps=cfg.bridge_drag_bps,
         )
         if not df_v.empty:
@@ -1644,6 +1763,8 @@ def run_cross_dex_paper_tick(
                 and math.isfinite(spread_apr)
             ):
                 continue
+            if not cds.is_mark_price_parity_ok(h.mark_px, oth.mark_px):
+                continue
             if cfg.min_other_oi_usd > 0.0:
                 oth_oi = float(getattr(oth, "oi_usd", 0.0) or 0.0)
                 if oth_oi > 0.0 and oth_oi < cfg.min_other_oi_usd:
@@ -1732,6 +1853,27 @@ def run_cross_dex_paper_tick(
                     else cfg.slot_notional_usd
                 )
             )
+            if cfg.max_leg_oi_share > 0.0:
+                hl_oi_c = float(getattr(h, "oi_usd", 0.0) or 0.0)
+                oth_oi_c = float(getattr(oth, "oi_usd", 0.0) or 0.0)
+                pos_ois = [x for x in (hl_oi_c, oth_oi_c) if x > 0.0]
+                if pos_ois:
+                    oi_cap_usd = round(min(pos_ois) * float(cfg.max_leg_oi_share), 2)
+                    if oi_cap_usd < min(cfg.min_adaptive_clip_usd, 500.0):
+                        gated_stats["skipped_oi"] += 1
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue=other_dex,
+                            apr_pct=spread_apr,
+                            reason="other",
+                            detail=f"max_leg_oi_cap:{oi_cap_usd:.0f}<500",
+                            direction=direction,
+                            short_hl=short_hl,
+                        )
+                        continue
+                    max_entry_clip_usd = min(max_entry_clip_usd, oi_cap_usd)
             eff_clip_usd = max_entry_clip_usd
             alo_order_clip_usd = eff_clip_usd
             maker_first_leg = ""
@@ -1915,6 +2057,7 @@ def run_cross_dex_paper_tick(
                         exec_basis, l2_slip, full_ok = c_exec, c_slip, c_ok
                         break
             use_alo_entry = cfg.use_alo_maker_active
+            other_alo_allowed = bool(cfg.use_other_maker_alo and _other_supports_maker_alo(other_dex))
             oth_fee = cfg.other_fee_bps(other_dex, is_maker=False)
             oth_maker_fee = cfg.other_fee_bps(other_dex, is_maker=True)
             lvr_v = max(0.0, float(cfg.maker_subslot_lvr_bps))
@@ -1932,7 +2075,7 @@ def run_cross_dex_paper_tick(
                 and ha
                 and ob
                 and oa
-                and (dual_l2_failed or not (use_alo_entry and cfg.use_other_maker_alo))
+                and (dual_l2_failed or not (use_alo_entry and other_alo_allowed))
             ):
                 def _safe_bbo_xd(bids_l: Any, asks_l: Any) -> tuple[float, float] | None:
                     if not isinstance(bids_l, (list, tuple)) or not isinstance(asks_l, (list, tuple)) or not bids_l or not asks_l:
@@ -1961,7 +2104,7 @@ def run_cross_dex_paper_tick(
                         best_mf: tuple[float, float, float, str] | None = None  # (total_one_way_cost, slip, basis, maker_leg)
                         # Option A: Passive Maker ALO first leg on Lighter/Extended (+ LVR) + immediate HL TAKER market hedge.
                         # On Lighter Standard, passive-first maker also avoids the 300ms taker last-look latency window.
-                        if hl_mid > 0.0:
+                        if hl_mid > 0.0 and _other_supports_maker_alo(other_dex):
                             if short_hl:
                                 hl_exec, hl_filled = cds.compute_book_vwap(hb, mf_clip)
                                 oth_passive = oth_bbo_xd[0]
@@ -2028,7 +2171,7 @@ def run_cross_dex_paper_tick(
                 hourly_bps_dyn = max(0.0, ref_apr_dyn * (1.0 - disc_dyn)) / (cds.HOURS_PER_YEAR * 100.0) * 1e4
                 clip_scales = (1.0, 0.75, 0.50, 0.35, 0.25) if cfg.enable_adaptive_clip_sizing else (1.0,)
                 if hourly_bps_dyn > 1e-9:
-                    oth_eff_dyn = oth_maker_fee if (use_alo_entry and cfg.use_other_maker_alo) else oth_fee
+                    oth_eff_dyn = oth_maker_fee if (use_alo_entry and other_alo_allowed) else oth_fee
                     one_way_dyn = cfg.eff_hl_fee_bps + oth_eff_dyn
                     for sc in clip_scales:
                         dyn_min = min(cfg.min_adaptive_clip_usd, single_clip_cap)
@@ -2051,11 +2194,17 @@ def run_cross_dex_paper_tick(
                             or c_slip > cfg.max_dynamic_l2_slip_bps
                         ):
                             continue
-                        eff_slip_dyn = (
-                            0.0
-                            if (use_alo_entry and cfg.use_other_maker_alo)
-                            else (0.5 * float(c_slip) if use_alo_entry else float(c_slip))
-                        )
+                        if use_alo_entry and other_alo_allowed:
+                            eff_slip_dyn = 0.0
+                        elif use_alo_entry and not _other_supports_maker_alo(other_dex):
+                            rfq_dyn = _compute_one_leg_slip_bps(
+                                ob, oa, is_sell=(not short_hl), clip_usd=cand_clip
+                            )
+                            eff_slip_dyn = rfq_dyn if rfq_dyn is not None else float(c_slip)
+                        elif use_alo_entry:
+                            eff_slip_dyn = 0.5 * float(c_slip)
+                        else:
+                            eff_slip_dyn = float(c_slip)
                         adv_basis_dyn = min(0.0, float(mark_basis_dir))
                         rt_bps_dyn = max(
                             1.0,
@@ -2099,7 +2248,7 @@ def run_cross_dex_paper_tick(
                         gated_stats["skipped_alo_safety"] += 1
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="alo_safety", detail=f"hl={hl_q_alo_pre.post_only_safe}/{hl_q_alo_pre.halt_reason}", direction=direction, short_hl=short_hl)
                         continue
-                if cfg.use_other_maker_alo and maker_first_leg != "hyperliquid":
+                if other_alo_allowed and maker_first_leg != "hyperliquid":
                     oth_q_alo_pre = compute_passive_execution_quote(
                         coin,
                         "buy" if short_hl else "sell",
@@ -2199,7 +2348,7 @@ def run_cross_dex_paper_tick(
             elif maker_first_leg == other_dex:
                 one_way_fee = cfg.hl_fee_bps + oth_maker_fee + lvr_v
             else:
-                one_way_fee = cfg.eff_hl_fee_bps + (oth_maker_fee if (use_alo_entry and cfg.use_other_maker_alo) else oth_fee)
+                one_way_fee = cfg.eff_hl_fee_bps + (oth_maker_fee if (use_alo_entry and other_alo_allowed) else oth_fee)
             venue_rt_fee_bps = 2.0 * one_way_fee + cfg.bridge_drag_bps
             combo_basis_floor = max(cfg.combo_min_exec_basis_bps, venue_rt_fee_bps)
             combo_ewma_ok = (
@@ -2363,7 +2512,7 @@ def run_cross_dex_paper_tick(
                 entry_hl_limit_px = hl_q_alo.limit_px
                 entry_alo_post_only_safe = bool(hl_q_alo.post_only_safe)
                 entry_alo_fill_prob = float(hl_q_alo.fill_prob_est)
-                if cfg.use_other_maker_alo:
+                if other_alo_allowed:
                     oth_q_alo = oth_q_alo_pre or compute_passive_execution_quote(
                         coin,
                         "buy" if short_hl else "sell",
@@ -2384,6 +2533,11 @@ def run_cross_dex_paper_tick(
                     entry_other_limit_px = oth_q_alo.limit_px
                     entry_alo_fill_prob = round(min(entry_alo_fill_prob, float(oth_q_alo.fill_prob_est)), 4)
                     exec_slip_bps = 0.0
+                elif not _other_supports_maker_alo(other_dex):
+                    rfq_entry_slip = _compute_one_leg_slip_bps(
+                        ob, oa, is_sell=(not short_hl), clip_usd=eff_clip_usd
+                    )
+                    exec_slip_bps = rfq_entry_slip if rfq_entry_slip is not None else float(l2_slip)
                 else:
                     exec_slip_bps = 0.5 * float(l2_slip)
             else:
@@ -2457,6 +2611,7 @@ def run_cross_dex_paper_tick(
                 ewma_apr=ewma_apr,
                 default_half_life_hours=cfg.default_expected_half_life_hours,
                 explicit_half_life_hours=getattr(r, "expected_half_life_hours", None),
+                entry_apr_pct=cfg.entry_apr_pct,
             )
             hl_to_be_ratio = expected_hl_h / max(be_hours, 1e-6)
             if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio:
@@ -2541,13 +2696,18 @@ def run_cross_dex_paper_tick(
                     eff_clip_usd * (spread_apr * (1.0 - disc) / 100.0) + margin_delta * idle_apr_frac
                 )
                 net_annual_uplift_usd = new_annual_carry_usd - old_annual_carry_usd
-                min_exit_slip_bps = 0.0 if (cfg.use_alo_maker_active and cfg.use_other_maker_alo) else 2.0
+                worst_other_alo = bool(
+                    cfg.use_alo_maker_active
+                    and cfg.use_other_maker_alo
+                    and _other_supports_maker_alo(worst_dex)
+                )
+                min_exit_slip_bps = 0.0 if worst_other_alo else 2.0
                 old_exit_cost_usd = max(
                     _estimate_exit_cost_usd(cfg, worst_dex, old_leg_ntl, old_leg_ntl, worst_pos),
                     old_leg_ntl
                     * (
                         cfg.eff_hl_fee_bps
-                        + cfg.other_fee_bps(worst_dex, is_maker=bool(cfg.use_alo_maker_active and cfg.use_other_maker_alo))
+                        + cfg.other_fee_bps(worst_dex, is_maker=worst_other_alo)
                         + min_exit_slip_bps
                     )
                     * 1e-4,
@@ -2626,10 +2786,21 @@ def run_cross_dex_paper_tick(
                 "persistence_streak": streak,
                 "combo_persistence_streak": combo_streak,
                 "other_funding_interval_hours": round(
-                    float(getattr(oth, "funding_interval_h", None) or (8.0 if other_dex == "aster" else 1.0)), 2
+                    float(
+                        getattr(oth, "funding_interval_h", None)
+                        or (8.0 if other_dex in {"aster", "grvt"} else 1.0)
+                    ),
+                    2,
                 ),
                 "other_next_funding_ms": int(getattr(oth, "next_funding_ms", 0) or 0),
-                "discrete_other_settlement": bool(other_dex == "aster"),
+                "discrete_other_settlement": bool(
+                    other_dex in {"aster", "grvt", "variational"}
+                    and float(
+                        getattr(oth, "funding_interval_h", None)
+                        or (8.0 if other_dex in {"aster", "grvt"} else 1.0)
+                    )
+                    > 1.0
+                ),
                 "last_other_funding_rate_h": _f(oth.funding_rate_h, 0.0),
             }
             if other_dex == "lighter":
@@ -2756,6 +2927,8 @@ def run_cross_dex_paper_tick(
             "paradex": len(pdx_q),
             "dydx": len(dydx_q),
             "aster": len(aster_q),
+            "variational": len(var_q),
+            "grvt": len(grvt_q),
         },
     }
 
@@ -2830,6 +3003,8 @@ def format_cross_dex_paper_telegram_rich_html(result: dict[str, Any]) -> str:
                 "paradex": "PDX",
                 "dydx": "DYDX",
                 "aster": "AST",
+                "variational": "VAR",
+                "grvt": "GRVT",
                 "lighter": "LT",
             }.get(str(p.get("other_dex") or "lighter").lower(), str(p.get("other_dex") or "LT").upper()[:4])
             short_dir = f"Шорт HL / Лонг {dex_s}" if float(p["hl_sign"]) < 0 else f"Лонг HL / Шорт {dex_s}"

@@ -1815,11 +1815,15 @@ def create_app(
             "bitget",
             "mexc",
             "kraken_futures",
+            "deribit_usdc",
+            "phemex",
             "lighter",
             "extended",
             "dydx",
             "paradex",
             "aster",
+            "variational",
+            "grvt",
         }
     )
 

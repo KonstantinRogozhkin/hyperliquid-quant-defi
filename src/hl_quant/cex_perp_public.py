@@ -14,7 +14,9 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+import json
 import math
+from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Iterable
@@ -41,9 +43,21 @@ GATE_API = "https://api.gateio.ws/api/v4/futures/usdt"
 BITGET_API = "https://api.bitget.com/api/v2/mix/market"
 MEXC_API = "https://contract.mexc.com/api/v1/contract"
 KRAKEN_FUTURES_API = "https://futures.kraken.com/derivatives/api"
+DERIBIT_API = "https://www.deribit.com/api/v2/public"
+PHEMEX_API = "https://api.phemex.com"
 HOUR_MS = 3_600_000
 VENUES = ("binance", "bybit", "okx")
-ALL_CEX_VENUES = ("binance", "bybit", "okx", "gate", "bitget", "mexc", "kraken_futures")
+ALL_CEX_VENUES = (
+    "binance",
+    "bybit",
+    "okx",
+    "gate",
+    "bitget",
+    "mexc",
+    "kraken_futures",
+    "deribit_usdc",
+    "phemex",
+)
 
 _GATE_QUANTO_LOCK = threading.Lock()
 _GATE_QUANTO_CACHE: dict[Any, dict[str, float]] = {}
@@ -1349,13 +1363,70 @@ def _fetch_mexc_symbol_funding_meta(
     return (max(1.0, cycle), next_ms, fr_val)
 
 
+_MEXC_DISK_CACHE_TTL_SEC = 86_400.0
+
+
+def _load_mexc_disk_cycle_cache(cache_path: Path | None, now_wall_s: float) -> dict[str, tuple[float, int | None]]:
+    if cache_path is None or not cache_path.is_file():
+        return {}
+    try:
+        doc = json.loads(cache_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    out: dict[str, tuple[float, int | None]] = {}
+    for sym, ent in doc.items():
+        if not isinstance(ent, dict):
+            continue
+        ts_s = _pos_float(ent.get("saved_at_s"))
+        cyc = _pos_float(ent.get("collect_cycle_h"))
+        if ts_s > 0.0 and (now_wall_s - ts_s) < _MEXC_DISK_CACHE_TTL_SEC and cyc > 0.0:
+            nxt_v = int(_pos_float(ent.get("next_settle_ms")))
+            out[str(sym)] = (max(1.0, cyc), nxt_v if nxt_v > 0 else None)
+    return out
+
+
+def _save_mexc_disk_cycle_cache(
+    cache_path: Path | None,
+    existing: dict[str, tuple[float, int | None]],
+    updates: dict[str, tuple[float, int | None, float | None, float]],
+    now_wall_s: float,
+) -> None:
+    if cache_path is None or not updates:
+        return
+    try:
+        doc: dict[str, dict[str, Any]] = {}
+        if cache_path.is_file():
+            raw = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, dict) and (now_wall_s - _pos_float(v.get("saved_at_s"))) < _MEXC_DISK_CACHE_TTL_SEC:
+                        doc[str(k)] = v
+        for sym, (cyc, nxt_ms, _fr, _mono) in updates.items():
+            doc[sym] = {
+                "collect_cycle_h": float(cyc),
+                "next_settle_ms": int(nxt_ms) if nxt_ms else None,
+                "saved_at_s": round(now_wall_s, 1),
+            }
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix(".tmp.json")
+        tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        tmp.replace(cache_path)
+    except Exception:
+        pass
+
+
 def fetch_mexc_live_quotes(
     client: httpx.Client,
     *,
     coins: Iterable[str] | None = None,
     held_coins: Iterable[str] | None = None,
+    hl_coins: Iterable[str] | None = None,
     funding_meta_limit: int = 60,
     funding_meta_budget_sec: float = 4.0,
+    cache_path: Path | None = None,
+    require_verified_interval: bool = False,
 ) -> dict[str, cds.DexMarketQuote]:
     """Fetch zero-key live USDT linear perpetual quotes & exact per-symbol normalized funding from MEXC Futures."""
     det_map: dict[str, dict[str, Any]] = {}
@@ -1412,12 +1483,20 @@ def fetch_mexc_live_quotes(
         parsed_rows.append((raw_sym, coin, px_scale, item, raw_mark, csz, tk_fr, oi_usd, vol_usd))
 
     # Fetch exact per-symbol collectCycle & nextSettleTime via documented /funding_rate/{symbol}.
+    # Prioritize held coins and HL-overlap coins sorted by |raw_rate| + persist 24h on-disk collectCycle cache.
     now_mono = time.monotonic()
-    now_wall_ms = int(time.time() * 1000)
+    now_wall_s = time.time()
+    now_wall_ms = int(now_wall_s * 1000)
+    hl_overlap_set = (
+        {str(c).strip().upper() for c in hl_coins if str(c).strip()}
+        if hl_coins is not None
+        else ({c.upper() for c in want} if want is not None else None)
+    )
+    disk_cache = _load_mexc_disk_cycle_cache(cache_path, now_wall_s) if cache_key == "live" else {}
     with _MEXC_FUNDING_META_LOCK:
         cached_bucket = dict(_MEXC_FUNDING_META_CACHE.get(cache_key) or {})
     meta_by_sym: dict[str, tuple[float, int | None, float | None]] = {}
-    need_meta: list[tuple[int, int, float, str]] = []
+    need_meta: list[tuple[int, int, int, float, str]] = []
     for raw_sym, coin, _px_s, _it, _rm, _csz, tk_fr, oi_usd, _vol in parsed_rows:
         ent = cached_bucket.get(raw_sym)
         if ent is not None:
@@ -1428,13 +1507,19 @@ def fetch_mexc_live_quotes(
             if fresh:
                 meta_by_sym[raw_sym] = (c_cyc, c_next, c_fr)
                 continue
+        d_ent = disk_cache.get(raw_sym)
+        if d_ent is not None:
+            # Verified collectCycle from 24h disk cache combined with live ticker fundingRate
+            meta_by_sym[raw_sym] = (d_ent[0], d_ent[1], None)
+            continue
         is_held = 0 if coin in held else 1
+        is_hl = 0 if (hl_overlap_set is None or coin.upper() in hl_overlap_set) else 1
         liq_bucket = 0 if oi_usd >= 500_000.0 else 1
-        need_meta.append((is_held, liq_bucket, -abs(tk_fr), raw_sym))
+        need_meta.append((is_held, is_hl, liq_bucket, -abs(tk_fr), raw_sym))
 
     if need_meta and funding_meta_limit > 0 and funding_meta_budget_sec > 0.0:
         need_meta.sort()
-        batch_syms = [row[3] for row in need_meta[: int(funding_meta_limit)]]
+        batch_syms = [row[4] for row in need_meta[: int(funding_meta_limit)]]
         deadline = time.monotonic() + float(funding_meta_budget_sec)
         fetched_updates: dict[str, tuple[float, int | None, float | None, float]] = {}
         if len(batch_syms) == 1:
@@ -1483,11 +1568,16 @@ def fetch_mexc_live_quotes(
                     _MEXC_FUNDING_META_CACHE.clear()
                 bkt = _MEXC_FUNDING_META_CACHE.setdefault(cache_key, {})
                 bkt.update(fetched_updates)
+            if cache_key == "live":
+                _save_mexc_disk_cycle_cache(cache_path, disk_cache, fetched_updates, now_wall_s)
 
     out: dict[str, cds.DexMarketQuote] = {}
     for raw_sym, coin, px_scale, item, raw_mark, _csz, tk_fr, oi_usd, vol_usd in parsed_rows:
         mark = raw_mark * px_scale
         f_meta = meta_by_sym.get(raw_sym)
+        interval_verified = f_meta is not None
+        if not interval_verified and require_verified_interval and coin not in held:
+            continue
         if f_meta is not None:
             interval_h, next_ms, meta_fr = f_meta
             rate_raw = meta_fr if meta_fr is not None else tk_fr
@@ -1511,6 +1601,7 @@ def fetch_mexc_live_quotes(
             spread_bps=sp_bps,
             funding_interval_h=interval_h,
             next_funding_ms=next_ms,
+            interval_verified=interval_verified,
         )
 
     if csz_updates:
@@ -1649,11 +1740,204 @@ def fetch_kraken_futures_l2_book(
     hl_coin: str | None = None,
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
     """Fetch Kraken Futures L2 orderbook for linear ``PF_*USD`` perpetuals."""
-    resp = client.get(f"{KRAKEN_FUTURES_API}/v3/orderbook", params={"symbol": raw_symbol})
+    sym_u = str(raw_symbol or "").strip().upper()
+    resp = client.get(f"{KRAKEN_FUTURES_API}/v3/orderbook", params={"symbol": sym_u})
     resp.raise_for_status()
     body = resp.json() or {}
     ob = body.get("orderBook") if isinstance(body, dict) and isinstance(body.get("orderBook"), dict) else {}
-    base_raw = raw_symbol[3:-3] if (raw_symbol.startswith("PF_") and raw_symbol.endswith("USD")) else raw_symbol
+    base_raw = sym_u[3:-3] if (sym_u.startswith("PF_") and sym_u.endswith("USD")) else sym_u
+    is_1000_sym = base_raw.startswith("1000")
+    px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
+    bids = sorted(_parse_book_levels(ob.get("bids"), px_scale=px_scale), key=lambda t: -t[0])
+    asks = sorted(_parse_book_levels(ob.get("asks"), px_scale=px_scale), key=lambda t: t[0])
+    return bids, asks
+
+
+def fetch_deribit_usdc_live_quotes(
+    client: httpx.Client,
+    *,
+    coins: Iterable[str] | None = None,
+    held_coins: Iterable[str] | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live USDC linear perpetual quotes from Deribit (0.0 bps maker / 5.0 bps taker).
+
+    Filters strictly to ``*_USDC-PERPETUAL`` linear contracts (skipping dated futures and inverse
+    coin-margined contracts). Uses ``funding_8h`` (8h decimal rate, ``* 109500`` APR) for persistence
+    stability, while cross-checking ``current_funding`` (live 8h-equivalent rate) so a live sign
+    reversal immediately reflects the reversed funding direction instead of lagging on 8h history.
+    Continuous streaming settlement is tagged ``funding_interval_h=1.0`` (exempt from 8h CEX clock).
+    """
+    resp = client.get(
+        f"{DERIBIT_API}/get_book_summary_by_currency",
+        params={"currency": "USDC", "kind": "future"},
+    )
+    resp.raise_for_status()
+    body = resp.json() or {}
+    rows = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), list) else []
+
+    want = {str(c) for c in coins} if coins is not None else None
+    held = {str(c) for c in (held_coins or ())}
+    out: dict[str, cds.DexMarketQuote] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        raw_sym = str(item.get("instrument_name") or "").strip()
+        if not raw_sym.endswith("_USDC-PERPETUAL"):
+            continue
+        base_raw = str(item.get("base_currency") or raw_sym[:-15]).strip()
+        coin, px_scale = _resolve_kilo_coin_and_scale(base_raw, want=want, held=held)
+        if not coin:
+            continue
+        if want is not None and coin not in want and coin not in held:
+            continue
+        raw_mark = _pos_float(item.get("mark_price")) or _pos_float(item.get("mid_price")) or _pos_float(item.get("last"))
+        if raw_mark <= 0.0:
+            continue
+        mark = raw_mark * px_scale
+        f8_raw = item.get("funding_8h")
+        cur_f_raw = item.get("current_funding")
+        try:
+            f8 = float(f8_raw) if f8_raw is not None else 0.0
+            if not math.isfinite(f8):
+                f8 = 0.0
+        except (TypeError, ValueError):
+            f8 = 0.0
+        cur_f: float | None = None
+        if cur_f_raw is not None:
+            try:
+                cf_v = float(cur_f_raw)
+                if math.isfinite(cf_v):
+                    cur_f = cf_v
+            except (TypeError, ValueError):
+                cur_f = None
+        # Both funding_8h and current_funding on get_book_summary_by_currency are 8-hour decimal rates.
+        # If current_funding flipped sign vs trailing funding_8h, reflect the live reversal immediately.
+        eff_8h = cur_f if (cur_f is not None and f8 != 0.0 and (f8 * cur_f) < 0.0) else f8
+        rate_h = eff_8h / 8.0
+        apr_pct = eff_8h * 109_500.0
+        bid = _pos_float(item.get("bid_price")) * px_scale
+        ask = _pos_float(item.get("ask_price")) * px_scale
+        sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+        oi_base = _pos_float(item.get("open_interest"))
+        oi_usd = round(oi_base * raw_mark, 2) if oi_base > 0.0 else 0.0
+        vol_usd = _pos_float(item.get("volume_usd")) or (_pos_float(item.get("volume")) * raw_mark)
+        oracle_raw = _pos_float(item.get("estimated_delivery_price"))
+        out[coin] = cds.DexMarketQuote(
+            dex="deribit_usdc",
+            coin=coin,
+            raw_symbol=raw_sym,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=apr_pct,
+            day_vol_usd=round(vol_usd, 2),
+            oi_usd=oi_usd,
+            spread_bps=sp_bps,
+            oracle_px=(oracle_raw * px_scale) if oracle_raw > 0.0 else None,
+            funding_interval_h=1.0,  # Continuous streaming settlement (exempt from 8h CEX clock)
+            next_funding_ms=None,
+        )
+    return out
+
+
+def fetch_deribit_usdc_l2_book(
+    client: httpx.Client,
+    raw_symbol: str,
+    *,
+    hl_coin: str | None = None,
+    depth: int = 20,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Fetch Deribit USDC linear perpetual L2 orderbook."""
+    resp = client.get(
+        f"{DERIBIT_API}/get_order_book",
+        params={"instrument_name": raw_symbol, "depth": int(depth)},
+    )
+    resp.raise_for_status()
+    body = resp.json() or {}
+    res = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), dict) else {}
+    base_raw = raw_symbol[:-15] if raw_symbol.endswith("_USDC-PERPETUAL") else raw_symbol
+    is_1000_sym = base_raw.upper().startswith("1000")
+    px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
+    bids = sorted(_parse_book_levels(res.get("bids"), px_scale=px_scale), key=lambda t: -t[0])
+    asks = sorted(_parse_book_levels(res.get("asks"), px_scale=px_scale), key=lambda t: t[0])
+    return bids, asks
+
+
+def fetch_phemex_live_quotes(
+    client: httpx.Client,
+    *,
+    coins: Iterable[str] | None = None,
+    held_coins: Iterable[str] | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live USDT linear perpetual quotes from Phemex (1.0 bps maker / 6.0 bps taker)."""
+    resp = client.get(f"{PHEMEX_API}/md/v3/ticker/24hr/all")
+    resp.raise_for_status()
+    body = resp.json() or {}
+    rows = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), list) else []
+
+    want = {str(c) for c in coins} if coins is not None else None
+    held = {str(c) for c in (held_coins or ())}
+    out: dict[str, cds.DexMarketQuote] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        raw_sym = str(item.get("symbol") or "").strip()
+        if not raw_sym.endswith("USDT"):
+            continue
+        base_raw = raw_sym[:-4]
+        coin, px_scale = _resolve_kilo_coin_and_scale(base_raw, want=want, held=held)
+        if not coin:
+            continue
+        if want is not None and coin not in want and coin not in held:
+            continue
+        raw_mark = _pos_float(item.get("markRp")) or _pos_float(item.get("lastRp"))
+        if raw_mark <= 0.0:
+            continue
+        mark = raw_mark * px_scale
+        try:
+            fr_8h = float(item.get("fundingRateRr") or 0.0)
+            if not math.isfinite(fr_8h):
+                fr_8h = 0.0
+        except (TypeError, ValueError):
+            fr_8h = 0.0
+        rate_h = fr_8h / 8.0
+        apr_pct = fr_8h * 109_500.0
+        bid = _pos_float(item.get("bidRp")) * px_scale
+        ask = _pos_float(item.get("askRp")) * px_scale
+        sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+        oi_base = _pos_float(item.get("openInterestRv"))
+        oi_usd = round(oi_base * raw_mark, 2) if oi_base > 0.0 else 0.0
+        vol_usd = _pos_float(item.get("turnoverRv"))
+        idx_raw = _pos_float(item.get("indexRp"))
+        out[coin] = cds.DexMarketQuote(
+            dex="phemex",
+            coin=coin,
+            raw_symbol=raw_sym,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=apr_pct,
+            day_vol_usd=round(vol_usd, 2),
+            oi_usd=oi_usd,
+            spread_bps=sp_bps,
+            oracle_px=(idx_raw * px_scale) if idx_raw > 0.0 else None,
+            funding_interval_h=8.0,
+            next_funding_ms=None,
+        )
+    return out
+
+
+def fetch_phemex_l2_book(
+    client: httpx.Client,
+    raw_symbol: str,
+    *,
+    hl_coin: str | None = None,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Fetch Phemex USDT linear perpetual L2 orderbook (``result.orderbook_p``)."""
+    resp = client.get(f"{PHEMEX_API}/md/v2/orderbook", params={"symbol": raw_symbol})
+    resp.raise_for_status()
+    body = resp.json() or {}
+    res = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), dict) else {}
+    ob = res.get("orderbook_p") if isinstance(res.get("orderbook_p"), dict) else (res.get("book") if isinstance(res.get("book"), dict) else {})
+    base_raw = raw_symbol[:-4] if raw_symbol.endswith("USDT") else raw_symbol
     is_1000_sym = base_raw.upper().startswith("1000")
     px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
     bids = sorted(_parse_book_levels(ob.get("bids"), px_scale=px_scale), key=lambda t: -t[0])
@@ -1684,4 +1968,8 @@ def fetch_cex_l2_book(
         return fetch_mexc_l2_book(client, raw_symbol, hl_coin=hl_coin)
     if v == "kraken_futures":
         return fetch_kraken_futures_l2_book(client, raw_symbol, hl_coin=hl_coin)
+    if v == "deribit_usdc":
+        return fetch_deribit_usdc_l2_book(client, raw_symbol, hl_coin=hl_coin)
+    if v == "phemex":
+        return fetch_phemex_l2_book(client, raw_symbol, hl_coin=hl_coin)
     raise ValueError(f"unsupported CEX venue: {venue}")

@@ -31,6 +31,8 @@ PARADEX_BOOK_URL = "https://api.prod.paradex.trade/v1/orderbook"
 LIGHTER_BASE_URL = "https://mainnet.zklighter.elliot.ai/api/v1"
 EXTENDED_MARKETS_URL = "https://api.starknet.extended.exchange/api/v1/info/markets"
 ASTER_FAPI = "https://fapi.asterdex.com"
+VARIATIONAL_STATS_URL = "https://omni-client-api.prod.ap-northeast-1.variational.io/metadata/v2/stats"
+GRVT_MARKET_DATA_URL = "https://market-data.grvt.io/full/v1"
 HOURS_PER_YEAR = 8760.0
 
 _ASTER_FUNDING_INFO_LOCK = threading.Lock()
@@ -39,6 +41,12 @@ _ASTER_FUNDING_INFO_TTL_S = 1800.0
 _ASTER_OI_LOCK = threading.Lock()
 _ASTER_OI_CACHE: dict[Any, dict[str, tuple[float, float]]] = {}
 _ASTER_OI_TTL_S = 300.0
+_VARIATIONAL_BOOK_LOCK = threading.Lock()
+_VARIATIONAL_BOOK_CACHE: dict[Any, tuple[float, dict[str, tuple[list[tuple[float, float]], list[tuple[float, float]]]]]] = {}
+_VARIATIONAL_BOOK_TTL_S = 120.0
+_GRVT_INST_LOCK = threading.Lock()
+_GRVT_INST_CACHE: dict[Any, tuple[float, dict[str, tuple[str, float]]]] = {}
+_GRVT_INST_TTL_S = 1800.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,9 +64,27 @@ class DexMarketQuote:
     funding_interval_h: float | None = None
     next_funding_ms: int | None = None
     vol_missing: bool = False
+    interval_verified: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def is_mark_price_parity_ok(
+    px_a: float,
+    px_b: float,
+    *,
+    min_ratio: float = 0.85,
+    max_ratio: float = 1.15,
+) -> bool:
+    """Return True iff two cross-venue mark prices are finite, positive, and within ``[min_ratio, max_ratio]``.
+
+    Blocks cross-venue ticker collisions (e.g. Bybit ``PURRUSDT`` vs Hyperliquid ``PURR`` at 120x ratio).
+    """
+    if not (math.isfinite(px_a) and math.isfinite(px_b) and px_a > 0.0 and px_b > 0.0):
+        return False
+    ratio = px_a / px_b
+    return float(min_ratio) <= ratio <= float(max_ratio)
 
 
 def _f(val: object, default: float = 0.0) -> float:
@@ -76,6 +102,8 @@ K_PREFIX_BASES: frozenset[str] = frozenset({"PEPE", "BONK", "SHIB", "FLOKI", "DO
 DEFAULT_VENUE_RT_FEE_BPS: dict[str, float] = {
     "lighter": 9.0,  # 2 * (4.5 HL + 0.0 Lighter)
     "aster": 9.0,  # 2 * (4.5 HL + 0.0 Aster maker)
+    "variational": 9.0,  # 2 * (4.5 HL + 0.0 Variational RFQ fee; RFQ spread modeled via L2 tiers)
+    "grvt": 18.0,  # 2 * (4.5 HL + 4.5 GRVT taker; GRVT maker is -0.1 bps rebate)
     "extended": 13.0,  # 2 * (4.5 HL + 2.0 Extended)
     "paradex": 15.0,  # 2 * (4.5 HL + 3.0 Paradex)
     "dydx": 15.0,  # 2 * (4.5 HL + 3.0 dYdX)
@@ -336,6 +364,8 @@ def fetch_aster_quotes(
     oi_min_abs_apr_pct: float = 18.0,
     oi_budget_sec: float = 5.0,
     oi_priority_coins: Iterable[str] | None = None,
+    hl_coins: Iterable[str] | None = None,
+    hl_quotes: dict[str, DexMarketQuote] | None = None,
 ) -> dict[str, DexMarketQuote]:
     """Fetch zero-key live USDT-M perpetual quotes & 1h-normalized funding from Aster DEX (0.0 bps maker)."""
     prem_r = client.get(f"{ASTER_FAPI}/fapi/v1/premiumIndex")
@@ -433,16 +463,39 @@ def fetch_aster_quotes(
 
     if fetch_oi_limit > 0 and out:
         prio_set = {str(c).strip().upper() for c in (oi_priority_coins or ()) if str(c).strip()}
+        hl_apr_by_upper: dict[str, float] = {}
+        if hl_quotes:
+            for hc, hq in hl_quotes.items():
+                hl_apr_by_upper[str(hc).strip().upper()] = _f(getattr(hq, "funding_apr_pct", 0.0), 0.0)
+        hl_coin_set: set[str] | None = None
+        if hl_coins is not None:
+            hl_coin_set = {str(c).strip().upper() for c in hl_coins if str(c).strip()}
+        elif hl_apr_by_upper:
+            hl_coin_set = set(hl_apr_by_upper.keys())
+
+        def _aster_spread_score(q_item: DexMarketQuote) -> float:
+            cu = q_item.coin.upper()
+            if cu in hl_apr_by_upper:
+                return abs(hl_apr_by_upper[cu] - q_item.funding_apr_pct)
+            return abs(q_item.funding_apr_pct)
+
         cands = [
             q
             for q in out.values()
             if (q.coin.upper() in prio_set)
             or (
-                abs(q.funding_apr_pct) >= max(0.0, float(oi_min_abs_apr_pct))
+                (hl_coin_set is None or q.coin.upper() in hl_coin_set)
+                and _aster_spread_score(q) >= max(0.0, float(oi_min_abs_apr_pct))
                 and (not vol_ok or q.day_vol_usd >= 250_000.0)
             )
         ]
-        cands.sort(key=lambda q: (0 if q.coin.upper() in prio_set else 1, -abs(q.funding_apr_pct), -q.day_vol_usd))
+        cands.sort(
+            key=lambda q: (
+                0 if q.coin.upper() in prio_set else (1 if (hl_coin_set and q.coin.upper() in hl_coin_set) else 2),
+                -_aster_spread_score(q),
+                -q.day_vol_usd,
+            )
+        )
         oi_deadline = time.monotonic() + max(0.25, float(oi_budget_sec))
         with _ASTER_OI_LOCK:
             cached_oi = dict(_ASTER_OI_CACHE.get(cache_key) or {})
@@ -527,6 +580,376 @@ def fetch_aster_quotes(
                     _ASTER_OI_CACHE.clear()
                 bucket = _ASTER_OI_CACHE.setdefault(cache_key, {})
                 bucket.update(updated_oi)
+    return out
+
+
+def estimate_variational_rfq_spread_bps(
+    quotes_obj: dict[str, Any] | None,
+    *,
+    clip_usd: float = 10_000.0,
+    fallback_base_spread_bps: float | None = None,
+) -> float | None:
+    """Linear-in-size Variational Omni RFQ full spread (bps) interpolated between ``size_1k`` and ``size_100k``."""
+    if not isinstance(quotes_obj, dict):
+        return fallback_base_spread_bps
+
+    def _sp_bps(tier_key: str) -> float | None:
+        t_obj = quotes_obj.get(tier_key)
+        if not isinstance(t_obj, dict):
+            return None
+        b = _f(t_obj.get("bid"), 0.0)
+        a = _f(t_obj.get("ask"), 0.0)
+        if b > 0.0 and a >= b:
+            return (a - b) / (0.5 * (a + b)) * 1e4
+        return None
+
+    sp_base = _sp_bps("base")
+    sp_1k = _sp_bps("size_1k")
+    sp_100k = _sp_bps("size_100k")
+    c_u = max(0.0, float(clip_usd))
+    if sp_1k is not None and sp_100k is not None:
+        if c_u <= 1_000.0:
+            if sp_base is not None and c_u < 1_000.0:
+                frac = c_u / 1_000.0
+                return round(sp_base + frac * (sp_1k - sp_base), 3)
+            return round(sp_1k, 3)
+        frac = min(1.0, (c_u - 1_000.0) / 99_000.0)
+        return round(sp_1k + frac * (sp_100k - sp_1k), 3)
+    if sp_1k is not None:
+        return round(sp_1k, 3)
+    if sp_base is not None:
+        return round(sp_base, 3)
+    return round(float(fallback_base_spread_bps), 3) if fallback_base_spread_bps is not None else None
+
+
+def _build_variational_rfq_book(
+    quotes_obj: dict[str, Any] | None,
+    mark_px: float,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Build a synthetic multi-tier L2 ladder from Variational RFQ quotes (``base``, ``size_1k``, ``size_100k``).
+
+    Constructs incremental dollar tranches so ``compute_book_vwap(book, clip_usd)`` reproduces the
+    linear-in-size RFQ execution price accurately across ``$1k–$100k`` clips.
+    """
+    if not isinstance(quotes_obj, dict) or not (math.isfinite(mark_px) and mark_px > 0.0):
+        return [], []
+
+    def _pair(tier_key: str) -> tuple[float, float] | None:
+        t_obj = quotes_obj.get(tier_key)
+        if not isinstance(t_obj, dict):
+            return None
+        b = _f(t_obj.get("bid"), 0.0)
+        a = _f(t_obj.get("ask"), 0.0)
+        if b > 0.0 and a >= b:
+            return b, a
+        return None
+
+    p_base = _pair("base")
+    p_1k = _pair("size_1k") or p_base
+    p_100k = _pair("size_100k") or p_1k
+    if p_1k is None or p_100k is None:
+        return [], []
+    if p_base is None:
+        p_base = p_1k
+
+    # Marginal pricing tiers: $1k at size_1k, then smooth linear increments from $1k -> $100k
+    # so VWAP across [1k, 100k] matches linear RFQ spread interpolation.
+    bids: list[tuple[float, float]] = []
+    asks: list[tuple[float, float]] = []
+    b1, a1 = min(p_base[0], p_1k[0]), max(p_base[1], p_1k[1])
+    b100, a100 = min(b1, p_100k[0]), max(a1, p_100k[1])
+    # Top-of-book $1,000 tranche
+    bids.append((b1, 1_000.0 / b1))
+    asks.append((a1, 1_000.0 / a1))
+    # 5 marginal tranches covering ($1k..$100k]
+    knots = (5_000.0, 10_000.0, 25_000.0, 50_000.0, 100_000.0)
+    prev_k = 1_000.0
+    for k_usd in knots:
+        mid_k = 0.5 * (prev_k + k_usd)
+        frac = min(1.0, max(0.0, (mid_k - 1_000.0) / 99_000.0))
+        bk = b1 + frac * (b100 - b1)
+        ak = a1 + frac * (a100 - a1)
+        tranche_usd = k_usd - prev_k
+        if bk > 0.0 and ak >= bk and tranche_usd > 0.0:
+            bids.append((bk, tranche_usd / bk))
+            asks.append((ak, tranche_usd / ak))
+        prev_k = k_usd
+    bids.sort(key=lambda t: -t[0])
+    asks.sort(key=lambda t: t[0])
+    return bids, asks
+
+
+def fetch_variational_quotes(
+    client: httpx.Client,
+    *,
+    stats_url: str = VARIATIONAL_STATS_URL,
+) -> dict[str, DexMarketQuote]:
+    """Fetch zero-key live perpetual quotes & RFQ spread tiers from Variational Omni (0.0 bps fee)."""
+    resp = client.get(stats_url)
+    resp.raise_for_status()
+    body = resp.json() or {}
+    listings = body.get("listings") if isinstance(body, dict) and isinstance(body.get("listings"), list) else []
+
+    transport = getattr(client, "_transport", None)
+    cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+    book_updates: dict[str, tuple[list[tuple[float, float]], list[tuple[float, float]]]] = {}
+    out: dict[str, DexMarketQuote] = {}
+
+    for item in listings:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("contract_type") or "perpetual").strip().lower() != "perpetual":
+            continue
+        raw_ticker = str(item.get("ticker") or "").strip()
+        if not raw_ticker:
+            continue
+        base_raw = raw_ticker[:-5] if raw_ticker.upper().endswith("-PERP") else raw_ticker
+        coin = _normalize_coin(base_raw)
+        if not coin:
+            continue
+        mark = _f(item.get("mark_price"), 0.0)
+        if mark <= 0.0:
+            continue
+        vol_usd = max(0.0, _f(item.get("volume_24h"), 0.0))
+        oi_obj = item.get("open_interest")
+        if isinstance(oi_obj, dict):
+            long_oi = max(0.0, _f(oi_obj.get("long_open_interest"), 0.0))
+            short_oi = max(0.0, _f(oi_obj.get("short_open_interest"), 0.0))
+            oi_usd = round(0.5 * (long_oi + short_oi), 2) if (long_oi > 0.0 and short_oi > 0.0) else round(max(long_oi, short_oi), 2)
+        else:
+            oi_usd = round(max(0.0, _f(oi_obj, 0.0)), 2)
+
+        f_obj = item.get("funding") if isinstance(item.get("funding"), dict) else {}
+        iv_sec = _f(f_obj.get("interval_seconds"), 28_800.0)
+        interval_h = max(1.0, iv_sec / 3600.0) if iv_sec > 0.0 else 8.0
+        next_ts_s = _f(f_obj.get("next_timestamp"), 0.0)
+        next_ms = int(next_ts_s * 1000.0) if next_ts_s > 1e9 else (int(next_ts_s) if next_ts_s > 0.0 else None)
+        next_f = f_obj.get("next") if isinstance(f_obj.get("next"), dict) else {}
+        last_f = f_obj.get("last") if isinstance(f_obj.get("last"), dict) else {}
+        ann_dec = next_f.get("annualized_rate")
+        if ann_dec is None:
+            ann_dec = last_f.get("annualized_rate")
+        if ann_dec is not None:
+            ann_rate_pct = _f(ann_dec, 0.0) * 100.0
+            rate_h = (ann_rate_pct / 100.0) / HOURS_PER_YEAR
+        else:
+            iv_rate = _f(next_f.get("interval_rate"), _f(last_f.get("interval_rate"), 0.0))
+            rate_h = iv_rate / interval_h
+            ann_rate_pct = rate_h * HOURS_PER_YEAR * 100.0
+
+        quotes_obj = item.get("quotes") if isinstance(item.get("quotes"), dict) else None
+        base_sp_fallback = _f(item.get("base_spread_bps"), 0.0) or None
+        sp_10k = estimate_variational_rfq_spread_bps(
+            quotes_obj, clip_usd=10_000.0, fallback_base_spread_bps=base_sp_fallback
+        )
+        rfq_b, rfq_a = _build_variational_rfq_book(quotes_obj, mark)
+        if rfq_b and rfq_a:
+            book_updates[raw_ticker] = (rfq_b, rfq_a)
+
+        out[coin] = DexMarketQuote(
+            dex="variational",
+            coin=coin,
+            raw_symbol=raw_ticker,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=ann_rate_pct,
+            day_vol_usd=vol_usd,
+            oi_usd=oi_usd,
+            spread_bps=sp_10k,
+            oracle_px=mark,
+            funding_interval_h=interval_h,
+            next_funding_ms=next_ms,
+        )
+
+    if book_updates:
+        with _VARIATIONAL_BOOK_LOCK:
+            if len(_VARIATIONAL_BOOK_CACHE) > 64 and cache_key not in _VARIATIONAL_BOOK_CACHE:
+                _VARIATIONAL_BOOK_CACHE.clear()
+            _VARIATIONAL_BOOK_CACHE[cache_key] = (time.monotonic(), book_updates)
+    return out
+
+
+def fetch_grvt_l2_book(
+    client: httpx.Client,
+    raw_symbol: str,
+    *,
+    depth: int = 10,
+    base_url: str = GRVT_MARKET_DATA_URL,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Fetch GRVT L2 CLOB book (``POST /full/v1/book`` with allowed depth ``10`` or ``50``)."""
+    eff_depth = 50 if int(depth) >= 50 else 10
+    r = client.post(f"{base_url}/book", json={"instrument": raw_symbol, "depth": eff_depth})
+    r.raise_for_status()
+    res = (r.json() or {}).get("result") or {}
+    bids: list[tuple[float, float]] = []
+    asks: list[tuple[float, float]] = []
+    for row in res.get("bids") or []:
+        if isinstance(row, dict):
+            px, sz = _f(row.get("price"), 0.0), _f(row.get("size"), 0.0)
+            if px > 0.0 and sz > 0.0:
+                bids.append((px, sz))
+    for row in res.get("asks") or []:
+        if isinstance(row, dict):
+            px, sz = _f(row.get("price"), 0.0), _f(row.get("size"), 0.0)
+            if px > 0.0 and sz > 0.0:
+                asks.append((px, sz))
+    bids.sort(key=lambda t: -t[0])
+    asks.sort(key=lambda t: t[0])
+    return bids, asks
+
+
+def fetch_grvt_quotes(
+    client: httpx.Client,
+    *,
+    hl_coins: Iterable[str] | None = None,
+    max_tickers: int = 75,
+    budget_sec: float = 4.0,
+    base_url: str = GRVT_MARKET_DATA_URL,
+) -> dict[str, DexMarketQuote]:
+    """Fetch zero-key live USDT perpetual quotes from GRVT (-0.1 bps maker / 4.5 bps taker).
+
+    CRITICAL UNIT NOTE: GRVT ``funding_rate_8h_curr`` is in **percentage points per 8h**
+    (e.g. ``0.01`` = ``0.01%`` per 8h = ``0.0001 / 8`` hourly = ``10.95%`` APR, i.e. ``* 1095.0``).
+    ``next_funding_time`` is in nanoseconds (divided by ``1_000_000`` for milliseconds).
+    """
+    transport = getattr(client, "_transport", None)
+    cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+    now_mono = time.monotonic()
+
+    with _GRVT_INST_LOCK:
+        c_ts, c_map = _GRVT_INST_CACHE.get(cache_key, (0.0, {}))
+        inst_fresh = bool(c_map) and (now_mono - c_ts) < _GRVT_INST_TTL_S
+        inst_meta: dict[str, tuple[str, float]] = dict(c_map)
+
+    if not inst_fresh:
+        ri = client.post(f"{base_url}/all_instruments", json={"is_active": True})
+        ri.raise_for_status()
+        inst_rows = (ri.json() or {}).get("result") or []
+        fresh_inst: dict[str, tuple[str, float]] = {}
+        for item in inst_rows:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("kind") or "").upper() != "PERPETUAL":
+                continue
+            if str(item.get("quote") or "").upper() != "USDT":
+                continue
+            inst_name = str(item.get("instrument") or "").strip()
+            base_raw = str(item.get("base") or "").strip()
+            if not inst_name or not base_raw:
+                continue
+            coin = _normalize_coin(base_raw)
+            if not coin:
+                continue
+            iv_h = max(1.0, _f(item.get("funding_interval_hours"), 8.0))
+            fresh_inst[inst_name] = (coin, iv_h)
+        if fresh_inst:
+            inst_meta = fresh_inst
+            with _GRVT_INST_LOCK:
+                if len(_GRVT_INST_CACHE) > 64 and cache_key not in _GRVT_INST_CACHE:
+                    _GRVT_INST_CACHE.clear()
+                _GRVT_INST_CACHE[cache_key] = (now_mono, dict(fresh_inst))
+
+    if not inst_meta:
+        return {}
+
+    hl_set = {str(c).strip().upper() for c in (hl_coins or ()) if str(c).strip()} if hl_coins is not None else None
+    targets = [
+        (inst_name, coin, iv_h)
+        for inst_name, (coin, iv_h) in inst_meta.items()
+        if hl_set is None or coin.upper() in hl_set
+    ]
+    targets.sort(key=lambda t: t[1])
+    if max_tickers > 0:
+        targets = targets[: int(max_tickers)]
+    if not targets:
+        return {}
+
+    deadline = time.monotonic() + max(0.25, float(budget_sec))
+
+    def _fetch_one_ticker(spec: tuple[str, str, float]) -> DexMarketQuote | None:
+        inst_name, coin, iv_h = spec
+        rem = deadline - time.monotonic()
+        if rem <= 0.05:
+            return None
+        try:
+            try:
+                rt = client.post(f"{base_url}/ticker", json={"instrument": inst_name}, timeout=min(2.0, rem))
+            except TypeError:
+                rt = client.post(f"{base_url}/ticker", json={"instrument": inst_name})
+            if rt.status_code != 200:
+                return None
+            res = (rt.json() or {}).get("result")
+            if not isinstance(res, dict):
+                return None
+            mark = _f(res.get("mark_price"), 0.0) or _f(res.get("mid_price"), 0.0) or _f(res.get("last_price"), 0.0)
+            if mark <= 0.0:
+                return None
+            oracle_px = _f(res.get("index_price"), 0.0) or None
+            # funding_rate_8h_curr is in percentage points per 8h: 0.01 -> 0.01% per 8h = 10.95% APR
+            raw_pct_8h = res.get("funding_rate_8h_curr")
+            if raw_pct_8h is None:
+                raw_pct_8h = res.get("funding_rate")
+            pct_8h = _f(raw_pct_8h, 0.0)
+            rate_h = (pct_8h / 100.0) / 8.0
+            apr_pct = pct_8h * 1095.0
+            vol_q = max(0.0, _f(res.get("buy_volume_24h_q"), 0.0)) + max(0.0, _f(res.get("sell_volume_24h_q"), 0.0))
+            if vol_q <= 0.0:
+                vol_b = max(0.0, _f(res.get("buy_volume_24h_b"), 0.0)) + max(0.0, _f(res.get("sell_volume_24h_b"), 0.0))
+                vol_q = vol_b * mark
+            oi_base = max(0.0, _f(res.get("open_interest"), 0.0))
+            oi_usd = round(oi_base * mark, 2)
+            bid = _f(res.get("best_bid_price"), 0.0)
+            ask = _f(res.get("best_ask_price"), 0.0)
+            sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+            nxt_raw = _f(res.get("next_funding_time"), 0.0)
+            next_ms: int | None = None
+            if nxt_raw > 1e15:
+                next_ms = int(nxt_raw / 1_000_000.0)
+            elif nxt_raw > 1e12:
+                next_ms = int(nxt_raw)
+            elif nxt_raw > 1e9:
+                next_ms = int(nxt_raw * 1000.0)
+            return DexMarketQuote(
+                dex="grvt",
+                coin=coin,
+                raw_symbol=inst_name,
+                mark_px=mark,
+                funding_rate_h=rate_h,
+                funding_apr_pct=apr_pct,
+                day_vol_usd=round(vol_q, 2),
+                oi_usd=oi_usd,
+                spread_bps=sp_bps,
+                oracle_px=oracle_px,
+                funding_interval_h=iv_h,
+                next_funding_ms=next_ms,
+            )
+        except Exception:
+            return None
+
+    out: dict[str, DexMarketQuote] = {}
+    if len(targets) == 1:
+        q_one = _fetch_one_ticker(targets[0])
+        if q_one is not None:
+            out[q_one.coin] = q_one
+        return out
+
+    workers = min(8, len(targets))
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        futs = [pool.submit(_fetch_one_ticker, spec) for spec in targets]
+        rem_all = max(0.1, deadline - time.monotonic())
+        try:
+            for fut in as_completed(futs, timeout=rem_all):
+                try:
+                    q_res = fut.result()
+                    if q_res is not None:
+                        out[q_res.coin] = q_res
+                except Exception:
+                    continue
+        except TimeoutError:
+            pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return out
 
 
@@ -640,6 +1063,21 @@ def fetch_dex_l2_book(
                 key=lambda t: t[0],
             )
             return bids, asks
+        if dex == "grvt":
+            return fetch_grvt_l2_book(client, raw_symbol, depth=10)
+        if dex == "variational":
+            transport = getattr(client, "_transport", None)
+            c_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+            with _VARIATIONAL_BOOK_LOCK:
+                c_ts, c_books = _VARIATIONAL_BOOK_CACHE.get(c_key, (0.0, {}))
+                if c_books and (time.monotonic() - c_ts) < _VARIATIONAL_BOOK_TTL_S and raw_symbol in c_books:
+                    return c_books[raw_symbol]
+            fetch_variational_quotes(client)
+            with _VARIATIONAL_BOOK_LOCK:
+                _, c_books2 = _VARIATIONAL_BOOK_CACHE.get(c_key, (0.0, {}))
+                if raw_symbol in c_books2:
+                    return c_books2[raw_symbol]
+            return [], []
     except Exception:
         return [], []
     return [], []

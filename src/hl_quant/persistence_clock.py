@@ -86,14 +86,30 @@ def update_streak_map(
     now_ms: int,
     min_spacing_hours: float = DEFAULT_MIN_SPACING_HOURS,
     keep_non_qualifying: bool = False,
+    decay_step: int | None = None,
 ) -> dict[str, dict[str, int]]:
-    """Return a new streak map: qualifying keys advance, all others reset (dropped by default)."""
+    """Return a new streak map: qualifying keys advance, all others reset (or decay by ``decay_step``)."""
     prev_map = dict(prev or {})
     q = set(qualifying_keys)
     out: dict[str, dict[str, int]] = {}
     for key in q:
         out[key] = advance_streak(prev_map.get(key), qualifies=True, now_ms=now_ms, min_spacing_hours=min_spacing_hours)
-    if keep_non_qualifying:
+    step = int(decay_step) if (decay_step is not None and int(decay_step) > 0) else 0
+    if step > 0:
+        for key, raw_val in prev_map.items():
+            if key in q:
+                continue
+            cur = _normalize(raw_val)
+            next_n = cur["n"] - step
+            if next_n > 0:
+                out[key] = {
+                    "n": next_n,
+                    "first_ms": cur["first_ms"],
+                    "last_inc_ms": cur["last_inc_ms"],
+                }
+            elif keep_non_qualifying:
+                out[key] = {"n": 0, "first_ms": 0, "last_inc_ms": 0}
+    elif keep_non_qualifying:
         for key in prev_map:
             if key not in q:
                 out[key] = {"n": 0, "first_ms": 0, "last_inc_ms": 0}
