@@ -54,6 +54,23 @@ CTA_UNIVERSE_V2: tuple[str, ...] = (
     "BNB",
     "XRP",
 )
+# 100% HIP-3 Growth Mode (0.30/0.90 bps) TradFi Macro commodities, FX & equity indices
+# (excludes standard-fee xyz:GOLD since PAXG covers Gold, and excludes single-name tech equities).
+CTA_HIP3_GROWTH_MACRO_UNIVERSE: tuple[str, ...] = (
+    "xyz:SILVER",
+    "xyz:CL",
+    "xyz:BRENTOIL",
+    "xyz:PLATINUM",
+    "xyz:COPPER",
+    "xyz:EUR",
+    "xyz:JPY",
+    "xyz:SP500",
+    "xyz:XYZ100",
+)
+CTA_UNIVERSE_V3: tuple[str, ...] = CTA_UNIVERSE_V2 + CTA_HIP3_GROWTH_MACRO_UNIVERSE
+CTA_HIP3_STANDARD_FEE_COINS: frozenset[str] = frozenset(
+    {"xyz:GOLD", "xyz:MSTR", "xyz:STRC", "xyz:PURRDAT", "mkts:BVIV"}
+)
 SLEEVE_REBALANCE_COST_BPS: dict[str, float] = {
     "spot_perp_paper": 2.0,
     "stat_arb_paper": 2.0,
@@ -272,8 +289,13 @@ class AutopilotConfig:
     micro_alpha_unproven_cap_weight: float = 1.0  # <= 0.05 caps unproven micro_alpha_paper in prod
     boros_min_closed_trades: int = 0  # > 0 keeps standalone boros_paper at 0% until >= N closed trades AND equity > starting capital
     max_xsec_alpha_weight: float = 0.25  # Ultra-liquid HyperCore cross-sectional 24h reversal cap
-    # Crisis-CTA v2 (expanded liquid crypto + PAXG, cov vol-targeting, Donchian blend, ATR Chandelier)
+    # Crisis-CTA v2/v3 (expanded liquid crypto + PAXG + HIP-3 GrowthMacro9, cov vol-targeting, Donchian blend, ATR Chandelier)
     cta_universe: tuple[str, ...] = CTA_UNIVERSE
+    cta_tsmom_horizons: tuple[int, ...] = (10, 20, 40)
+    cta_hip3_tsmom_horizons: tuple[int, ...] = (10, 20, 40, 60)
+    cta_hip3_macro_bucket_share: float = 0.0  # > 0 (e.g. 0.30) enforces Crypto/HIP-3 Macro bucket risk split
+    enable_cta_funding_carry_tilt: bool = False  # Causal carry tilt: short *1.25 (f>15%), long *0.50 (f>40%)
+    cta_hip3_growth_turnover_cost_bps: float = 0.3  # HIP-3 Growth Mode maker ALO bps (0.30 bps vs HyperCore 1.5 bps)
     enable_cta_cov_vol_target: bool = False
     enable_cta_donchian_blend: bool = False
     cta_donchian_entry_days: int = 7
@@ -285,8 +307,8 @@ class AutopilotConfig:
     use_sleeve_maker_rebalance_costs: bool = False
     # Capital efficiency: yield-bearing perp margin collateral + standing cross-sleeve margin netting recycle
     enable_yield_bearing_margin_collateral: bool = False
-    yield_collateral_usdh_apr_pct: float = 4.2
-    yield_collateral_susde_apr_pct: float = 8.5
+    yield_collateral_usdh_apr_pct: float = 2.55  # Live HyperCore native USDC earn benchmark
+    yield_collateral_susde_apr_pct: float = 5.14  # Live Ethena sUSDe benchmark (hard-capped <= 15% NAV)
     yield_collateral_cex_margin_apr_pct: float = 7.0
     yield_collateral_max_susde_nav_share: float = 0.15
     enable_standing_margin_netting_recycle: bool = False
@@ -532,8 +554,12 @@ def fetch_hypercore_daily_closes(
     return {c: [float(p["close"]) for p in pts] for c, pts in dated.items() if pts}
 
 
-def compute_tsmom_signal_with_zscore(closes: list[float]) -> tuple[float, float, float]:
-    """Return ``(signal_in_minus1_plus1, ann_realized_vol, mean_zscore)`` from causal 10d/20d/40d TSMOM."""
+def compute_tsmom_signal_with_zscore(
+    closes: list[float],
+    *,
+    horizons: tuple[int, ...] = (10, 20, 40),
+) -> tuple[float, float, float]:
+    """Return ``(signal_in_minus1_plus1, ann_realized_vol, mean_zscore)`` from causal multi-horizon TSMOM."""
     arr = np.asarray([c for c in closes if math.isfinite(c) and c > 0], dtype=float)
     if len(arr) < 12:
         return 0.0, 0.50, 0.0
@@ -543,10 +569,10 @@ def compute_tsmom_signal_with_zscore(closes: list[float]) -> tuple[float, float,
     daily_vol = max(daily_vol, 0.005)
     ann_vol = daily_vol * math.sqrt(365.0)
 
-    horizons = [h for h in (10, 20, 40) if len(arr) > h]
+    eff_horizons = [int(h) for h in (horizons or (10, 20, 40)) if int(h) >= 2 and len(arr) > int(h)]
     scores: list[float] = []
     z_vals: list[float] = []
-    for h in horizons:
+    for h in eff_horizons:
         log_r = math.log(arr[-1] / arr[-1 - h])
         # Risk-adjusted momentum z-score mapped smoothly via tanh to [-1, +1]
         z = log_r / (daily_vol * math.sqrt(float(h)))
@@ -663,7 +689,12 @@ def compute_crisis_cta_weights(
             continue
         if len(arr) >= 2:
             daily_rets_by_coin[coin] = np.diff(np.log(arr))
-        tsmom_sig, ann_vol, mean_z = compute_tsmom_signal_with_zscore(closes)
+        coin_horizons = (
+            cfg.cta_hip3_tsmom_horizons
+            if (":" in coin and cfg.cta_hip3_tsmom_horizons)
+            else cfg.cta_tsmom_horizons
+        )
+        tsmom_sig, ann_vol, mean_z = compute_tsmom_signal_with_zscore(closes, horizons=coin_horizons)
         prev_w_c = _f(prev.get(coin), 0.0)
         donch_sig = (
             _compute_donchian_signal(
@@ -700,8 +731,20 @@ def compute_crisis_cta_weights(
                 short_unconfirmed = True
             if short_unconfirmed:
                 raw_w = 0.0
-        f_apr_raw = fund_map.get(coin, fund_map.get(base_coin))
+        if ":" in coin:
+            dex_pref = coin.split(":", 1)[0].lower()
+            f_apr_raw = fund_map.get(coin, fund_map.get(f"{dex_pref}:{base_coin}"))
+        else:
+            f_apr_raw = fund_map.get(coin, fund_map.get(base_coin))
         f_apr_val = _f(f_apr_raw, float("nan"))
+        carry_tilt_mult = 1.0
+        if cfg.enable_cta_funding_carry_tilt and f_apr_raw is not None and math.isfinite(f_apr_val):
+            if raw_w < 0.0 and f_apr_val > 15.0:
+                carry_tilt_mult = 1.25
+                raw_w *= carry_tilt_mult
+            elif raw_w > 0.0 and f_apr_val > 40.0:
+                carry_tilt_mult = 0.50
+                raw_w *= carry_tilt_mult
         squeeze_active = bool(
             cfg.enable_cta_squeeze_guard
             and raw_w < 0.0
@@ -758,6 +801,8 @@ def compute_crisis_cta_weights(
             "rebound_guard_active": rebound_active,
             "trailing_stop_guard_active": trailing_stop_active,
             "chandelier_stop_guard_active": chandelier_stop_active,
+            "carry_tilt_mult": carry_tilt_mult,
+            "funding_apr_pct": round(f_apr_val, 2) if (f_apr_raw is not None and math.isfinite(f_apr_val)) else None,
         }
         n_valid += 1
 
@@ -802,6 +847,46 @@ def compute_crisis_cta_weights(
         target_w[coin] = w
         max_allowed_abs_by_coin[coin] = cap_c
 
+    # Optional two-bucket Crypto / HIP-3 Macro risk-budget split (e.g. 70% Crypto-13 / 30% HIP-3 GrowthMacro9)
+    hip3_bucket_share = float(cfg.cta_hip3_macro_bucket_share)
+
+    def _enforce_cta_bucket_split(weights_map: dict[str, float]) -> None:
+        if not (0.0 < hip3_bucket_share < 1.0):
+            return
+        crypto_coins_act = [c for c, w_val in weights_map.items() if ":" not in c and abs(w_val) > 1e-9]
+        hip3_coins_act = [c for c, w_val in weights_map.items() if ":" in c and abs(w_val) > 1e-9]
+        if not (crypto_coins_act and hip3_coins_act):
+            return
+        crypto_gross = sum(abs(weights_map[c]) for c in crypto_coins_act)
+        hip3_gross = sum(abs(weights_map[c]) for c in hip3_coins_act)
+        tot_bucket_gross = crypto_gross + hip3_gross
+        if not (crypto_gross > 1e-9 and hip3_gross > 1e-9 and tot_bucket_gross > 1e-9):
+            return
+        c_mult = (tot_bucket_gross * (1.0 - hip3_bucket_share)) / crypto_gross
+        h_mult = (tot_bucket_gross * hip3_bucket_share) / hip3_gross
+        for c in crypto_coins_act:
+            cap_c = max_allowed_abs_by_coin.get(c, cfg.cta_max_asset_weight)
+            weights_map[c] = max(-cap_c, min(cap_c, weights_map[c] * c_mult))
+        for c in hip3_coins_act:
+            cap_c = max_allowed_abs_by_coin.get(c, cfg.cta_max_asset_weight)
+            weights_map[c] = max(-cap_c, min(cap_c, weights_map[c] * h_mult))
+        # If per-asset capping constrained one bucket, scale down the other bucket to preserve the exact split
+        post_c = sum(abs(weights_map[c]) for c in crypto_coins_act)
+        post_h = sum(abs(weights_map[c]) for c in hip3_coins_act)
+        if post_c > 1e-9 and post_h > 1e-9:
+            max_h_for_c = post_c * (hip3_bucket_share / (1.0 - hip3_bucket_share))
+            max_c_for_h = post_h * ((1.0 - hip3_bucket_share) / hip3_bucket_share)
+            if post_h > max_h_for_c + 1e-9:
+                trim_h = max_h_for_c / post_h
+                for c in hip3_coins_act:
+                    weights_map[c] *= trim_h
+            elif post_c > max_c_for_h + 1e-9:
+                trim_c = max_c_for_h / post_c
+                for c in crypto_coins_act:
+                    weights_map[c] *= trim_c
+
+    _enforce_cta_bucket_split(target_w)
+
     # Optional covariance-adjusted portfolio vol-targeting (replaces 1/sqrt(N) under-leverage cleanly)
     cov_vol_target_applied = False
     ex_ante_port_ann_vol_pct: float | None = None
@@ -827,6 +912,8 @@ def compute_crisis_cta_weights(
                         for c in active_cov_coins:
                             cap_c = max_allowed_abs_by_coin.get(c, cfg.cta_max_asset_weight)
                             target_w[c] = max(-cap_c, min(cap_c, target_w[c] * vt_mult))
+                        # Reapply Crypto / HIP-3 Macro bucket split after covariance scaling & per-asset clipping
+                        _enforce_cta_bucket_split(target_w)
                         w_post = np.array([target_w[c] for c in active_cov_coins], dtype=float)
                         post_vol = math.sqrt(max(0.0, float(w_post @ shrunk_cov @ w_post))) * math.sqrt(365.0)
                         ex_ante_port_ann_vol_pct = round(post_vol * 100.0, 2)
@@ -876,10 +963,14 @@ def compute_crisis_cta_weights(
         final_w = {c: round(w * f, 4) for c, w in final_w.items()}
         unchanged_coins.clear()
 
+    per_coin_turnover: dict[str, float] = {}
     for coin, fw in final_w.items():
         pw = _f(prev.get(coin), 0.0)
         if coin not in unchanged_coins:
-            turnover += abs(fw - pw)
+            dw = abs(fw - pw)
+            turnover += dw
+            if dw > 1e-9:
+                per_coin_turnover[coin] = round(dw, 6)
         asset_details[coin]["weight"] = round(fw, 4)
         asset_details[coin]["target_weight"] = round(target_w[coin], 4)
 
@@ -917,6 +1008,7 @@ def compute_crisis_cta_weights(
         "gross_leverage": gross_final,
         "net_exposure": net_final,
         "turnover": round(turnover, 4),
+        "per_coin_turnover": per_coin_turnover,
         "assets": asset_details,
     }
 
@@ -1591,6 +1683,11 @@ def collect_desk_sleeve_metrics(
             if oc and _f(oc.get("hlp_apr_pct")) != 0.0:
                 hlp_apr = _f(oc.get("hlp_apr_pct"))
 
+    from hl_quant.hl_hyperevm_yield_stack import (
+        is_allocatable_yield_stack_strategy,
+        is_tier0_lending_pool_eligible,
+    )
+
     tier0_candidates: list[float] = []
     morpho_apy = _f(ys_inputs.get("morpho_feusd_apy_pct"))
     morpho_tvl = ys_inputs.get("morpho_feusd_tvl_usd")
@@ -1600,6 +1697,8 @@ def collect_desk_sleeve_metrics(
         ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
         ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
     ):
+        if not is_tier0_lending_pool_eligible(ys_inputs, apy_key):
+            continue
         cand_apy = _f(ys_inputs.get(apy_key))
         cand_tvl = ys_inputs.get(tvl_key)
         if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
@@ -1619,6 +1718,8 @@ def collect_desk_sleeve_metrics(
             ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
             ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
         ):
+            if not is_tier0_lending_pool_eligible(evm_inputs, apy_key):
+                continue
             cand_apy = _f(evm_inputs.get(apy_key))
             cand_tvl = evm_inputs.get(tvl_key)
             if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
@@ -1633,7 +1734,7 @@ def collect_desk_sleeve_metrics(
     ys_strategies = [
         s for s in ((ys.get("strategies") or []) if isinstance(ys, dict) else [])
         if isinstance(s, dict)
-        and str(s.get("rate_type") or "").lower() != "benchmark"
+        and is_allocatable_yield_stack_strategy(s)
         and _f(s.get("net_deposit_apr_pct"), 0.0) > 0.0
         and (s.get("liq_buffer_pct") is None or _f(s.get("liq_buffer_pct"), 0.0) >= 20.0)
     ]
@@ -3740,7 +3841,8 @@ def run_autopilot_tick(
                     bench_path,
                     {"updated_at_utc": obs_utc, "benchmarks": merged_benchmarks},
                 )
-            closes_map = {c: [float(p["close"]) for p in pts[-60:]] for c, pts in dated_bars.items() if pts}
+            closes_map = {c: [float(p["close"]) for p in pts[-75:]] for c, pts in dated_bars.items() if pts}
+            builder_dexes = sorted({c.split(":", 1)[0] for c in cta_coins if ":" in c})
             try:
                 m_resp = _post_info_with_retry(http_client, info_url, {"type": "allMids"})
                 if m_resp is not None and m_resp.status_code == 200 and isinstance(m_resp.json(), dict):
@@ -3748,7 +3850,6 @@ def run_autopilot_tick(
                         px = _f(v)
                         if px > 0:
                             live_marks[str(k)] = px
-                builder_dexes = sorted({c.split(":", 1)[0] for c in cta_coins if ":" in c})
                 for bdex in builder_dexes:
                     b_resp = _post_info_with_retry(http_client, info_url, {"type": "allMids", "dex": bdex})
                     if b_resp is not None and b_resp.status_code == 200 and isinstance(b_resp.json(), dict):
@@ -3758,7 +3859,7 @@ def run_autopilot_tick(
                                 live_marks[str(k)] = px
             except Exception:
                 pass
-            # Fetch live HyperCore perp funding rates so CTA shorts/longs accrue exact signed funding
+            # Fetch live HyperCore + HIP-3 builder perp funding rates so CTA shorts/longs accrue exact signed funding
             live_funding_map: dict[str, float] = {}
             try:
                 mc_resp = _post_info_with_retry(http_client, info_url, {"type": "metaAndAssetCtxs"})
@@ -3771,6 +3872,21 @@ def run_autopilot_tick(
                                 f_hr = _f(ctx_item.get("funding"), float("nan"))
                                 if cname and math.isfinite(f_hr):
                                     live_funding_map[cname] = f_hr * HOURS_PER_YEAR * 100.0
+                for bdex in builder_dexes:
+                    bmc_resp = _post_info_with_retry(http_client, info_url, {"type": "metaAndAssetCtxs", "dex": bdex})
+                    if bmc_resp is not None and bmc_resp.status_code == 200:
+                        bmc_body = bmc_resp.json()
+                        if isinstance(bmc_body, list) and len(bmc_body) >= 2 and isinstance(bmc_body[0], dict) and isinstance(bmc_body[1], list):
+                            for u_item, ctx_item in zip(bmc_body[0].get("universe") or [], bmc_body[1]):
+                                if isinstance(u_item, dict) and isinstance(ctx_item, dict):
+                                    raw_cname = str(u_item.get("name") or "").strip()
+                                    f_hr = _f(ctx_item.get("funding"), float("nan"))
+                                    if raw_cname and math.isfinite(f_hr):
+                                        f_apr = f_hr * HOURS_PER_YEAR * 100.0
+                                        full_cname = raw_cname if ":" in raw_cname else f"{bdex}:{raw_cname}"
+                                        live_funding_map[full_cname] = f_apr
+                                        base_part = full_cname.split(":", 1)[-1].upper()
+                                        live_funding_map[f"{bdex.lower()}:{base_part}"] = f_apr
             except Exception:
                 pass
         else:
@@ -3932,14 +4048,25 @@ def run_autopilot_tick(
             if abs(nw) > 1e-12:
                 clamped_w[coin] = round(nw, 6)
         cta_snap["weights"] = clamped_w
-        cta_snap["turnover"] = round(
-            sum(abs(clamped_w.get(c, 0.0) - _f(cta_prev_ref.get(c), 0.0)) for c in set(clamped_w) | set(cta_prev_ref)),
-            6,
-        )
+        cb_per_coin_turn = {
+            c: round(abs(clamped_w.get(c, 0.0) - _f(cta_prev_ref.get(c), 0.0)), 6)
+            for c in set(clamped_w) | set(cta_prev_ref)
+            if abs(clamped_w.get(c, 0.0) - _f(cta_prev_ref.get(c), 0.0)) > 1e-9
+        }
+        cta_snap["per_coin_turnover"] = cb_per_coin_turn
+        cta_snap["turnover"] = round(sum(cb_per_coin_turn.values()), 6)
         cta_snap["gross_leverage"] = round(sum(abs(v) for v in clamped_w.values()), 6)
         cta_snap["net_exposure"] = round(sum(clamped_w.values()), 6)
         cta_snap["unchanged_coins"] = sorted(unchanged_cb)
-    cta_turnover_cost_ret = cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
+    per_coin_turn_map = cta_snap.get("per_coin_turnover")
+    if cfg.use_sleeve_maker_rebalance_costs and isinstance(per_coin_turn_map, dict) and per_coin_turn_map:
+        cta_turnover_cost_ret = 0.0
+        for c_turn, dw_turn in per_coin_turn_map.items():
+            is_gm = ":" in str(c_turn) and str(c_turn) not in CTA_HIP3_STANDARD_FEE_COINS
+            bps_c = float(cfg.cta_hip3_growth_turnover_cost_bps) if is_gm else float(cfg.cta_turnover_cost_bps)
+            cta_turnover_cost_ret += max(0.0, _f(dw_turn)) * (bps_c / 1e4)
+    else:
+        cta_turnover_cost_ret = cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
     # Signed perp carry on the exposure held over the elapsed interval:
     # on Hyperliquid, a long (w > 0) pays positive funding (+w * apr), while a short (w < 0) receives
     # positive funding (+w * apr < 0 cost = positive carry). Fall back to conservative gross cost only
@@ -3956,7 +4083,11 @@ def run_autopilot_tick(
         if abs(sw) <= 1e-12:
             continue
         base_c = c.split(":", 1)[-1].upper()
-        f_apr_found = cta_funding_map.get(c, cta_funding_map.get(base_c))
+        if ":" in c:
+            dex_pref = c.split(":", 1)[0].lower()
+            f_apr_found = cta_funding_map.get(c, cta_funding_map.get(f"{dex_pref}:{base_c}"))
+        else:
+            f_apr_found = cta_funding_map.get(c, cta_funding_map.get(base_c))
         if f_apr_found is not None:
             cta_funding_ret += sw * (_f(f_apr_found, 0.0) / 100.0 / HOURS_PER_YEAR) * accrual_hours
         else:

@@ -349,7 +349,7 @@ PANEL_RU_DESCRIPTIONS: dict[str, str] = {
     "Autopilot Net (HWM)": "Чистый капитал мастер-портфеля после вычета комиссий (с учётом High-Water Mark — комиссия за успех берётся только выше исторического пика).",
     "Autopilot Leverage": "Суммарное валовое плечо мастер-портфеля с учётом всех вложенных стратегий.",
     "Max Drift (Deadband 3%)": "Максимальное отклонение фактического веса стратегии от целевого. Ребаланс запускается, когда отклонение превышает порог 3%.",
-    "CTA Sleeve % (Cap <=5%)": "Фактическая доля направленного трендового слива Crisis-Alpha CTA в мастер-портфеле (жёсткий лимит — не выше 5%).",
+    "CTA Sleeve % (Cap <=10%)": "Фактическая доля направленного трендового слива Crisis-Alpha CTA в мастер-портфеле (жёсткий лимит — не выше 10%).",
     "Net Directional Exposure": "Чистая направленная позиция портфеля (лонг минус шорт) в % от капитала. Для рыночно-нейтрального портфеля должна быть близка к 0%.",
     "Autopilot Sleeve Allocations — Target vs Actual vs Deadband Drift": "Сравнение целевых и фактических весов каждого слива в Autopilot, их отклонений (Drift %) и суммы в долларах.",
     "Crisis-Alpha CTA Sleeve — Multi-Horizon TSMOM Signals & Weights": "Текущие трендовые сигналы (TSMOM) и веса в долларах/процентах по активам внутри защитного слива Crisis-Alpha CTA.",
@@ -624,13 +624,13 @@ def build_dashboard() -> dict[str, Any]:
     panels.append(
         _stat(
             next_id(),
-            "CTA Sleeve % (Cap <=5%)",
+            "CTA Sleeve % (Cap <=10%)",
             "hl_autopilot_directional_sleeve_pct",
             16,
             24,
             4,
             unit="percent",
-            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 5.1}, {"color": "red", "value": 6.0}],
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 10.1}, {"color": "red", "value": 11.0}],
         )
     )
     panels.append(

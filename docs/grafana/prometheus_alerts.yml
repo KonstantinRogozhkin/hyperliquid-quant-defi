@@ -89,14 +89,14 @@ groups:
           description: "Spot+Perp net delta exceeded +-2.0% or short-perp liquidation buffer dropped below 15%."
 
       - alert: HLAutopilotRiskLimitBreach
-        expr: hl_autopilot_directional_sleeve_pct > 6.0 or hl_autopilot_max_drift_pct > 6.0 or hl_autopilot_hlp_reserve_pct > 11.0
+        expr: hl_autopilot_directional_sleeve_pct > 11.0 or hl_autopilot_max_drift_pct > 6.0 or hl_autopilot_hlp_reserve_pct > 11.0
         for: 5m
         labels:
           severity: critical
           service: hyperliquid-quant-defi
         annotations:
           summary: "CRITICAL: Neutral Autopilot risk cap or drift limit breached"
-          description: "Crisis-CTA directional sleeve exceeded 6% (hard cap 5%) or sleeve weight drift exceeded 6% (deadband 3%)."
+          description: "Crisis-CTA directional sleeve exceeded 11% (hard cap 10%) or sleeve weight drift exceeded 6% (deadband 3%)."
 
       - alert: HLStrategyDrawdownOrApiQuotaCritical
         expr: >-

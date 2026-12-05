@@ -368,10 +368,12 @@ def resolve_tier0_benchmark_apr(data_root: Path, overview: dict[str, Any] | None
             return round(t0, 2)
     ys = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     if isinstance(ys, dict):
+        from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
+
         rates = [
             _f(r.get("net_deposit_apr_pct"))
             for r in (ys.get("strategies") or [])
-            if isinstance(r, dict) and r.get("rate_type") != "Benchmark"
+            if isinstance(r, dict) and is_allocatable_yield_stack_strategy(r)
         ]
         if rates:
             return round(max(rates), 2)

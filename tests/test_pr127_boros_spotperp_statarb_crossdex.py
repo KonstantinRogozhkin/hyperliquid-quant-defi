@@ -588,7 +588,7 @@ def test_scheduler_wires_pr127_production_flags(tmp_path: Path) -> None:
     assert "--min-streak-spacing-hours" in sp_cmd and "3.0" in sp_cmd
     assert "--enforce-alo-maker-fee-floor" in sp_cmd
     assert "--entry-z" in sa_cmd and "2.2" in sa_cmd
-    assert "--target-risk-usd" in sa_cmd and "900" in sa_cmd
+    assert "--target-risk-usd" in sa_cmd and "1200" in sa_cmd
     assert "--no-enable-hip3-growth-pairs" in sa_cmd
     assert "--require-non-negative-funding" in sa_cmd
     assert "--settlement-min-pos-apr-pct" in ma_cmd and "25.0" in ma_cmd

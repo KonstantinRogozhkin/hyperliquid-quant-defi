@@ -2574,7 +2574,9 @@ def _compute_lookthrough_metrics(
 
     ys_best_apr = 0.0
     if isinstance(ys_snap, dict):
-        strats = [r for r in (ys_snap.get("strategies") or []) if isinstance(r, dict) and r.get("rate_type") != "Benchmark"]
+        from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
+
+        strats = [r for r in (ys_snap.get("strategies") or []) if isinstance(r, dict) and is_allocatable_yield_stack_strategy(r)]
         if strats:
             ys_best_apr = max(_f(r.get("net_deposit_apr_pct")) for r in strats)
 
@@ -3013,11 +3015,13 @@ def _reconstruct_historical_sleeve_pnl(
     if ys_apr <= 0.0:
         ys_snap = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if isinstance(ys_snap, dict):
+            from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
+
             ys_apr = max(
                 (
                     _f(r.get("net_deposit_apr_pct"), _f(r.get("net_apr_pct")))
                     for r in (ys_snap.get("strategies") or [])
-                    if isinstance(r, dict) and r.get("rate_type") != "Benchmark"
+                    if isinstance(r, dict) and is_allocatable_yield_stack_strategy(r)
                 ),
                 default=0.0,
             )

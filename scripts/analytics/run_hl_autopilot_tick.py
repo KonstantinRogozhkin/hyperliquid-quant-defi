@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one read-only Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA tick."""
+"""Run one read-only Neutral Autopilot Multi-Strategy Allocator + Crisis-CTA tick."""
 
 from __future__ import annotations
 
@@ -73,14 +73,20 @@ def main(
     charge_mgmt_fee_on_passive_reserves: bool = typer.Option(False, help="Charge 1% mgmt fee on passive Tier-0/HLP reserves (False = active risk capital only)"),
     perf_fee_hurdle_tier0: bool = typer.Option(True, "--perf-fee-hurdle-tier0/--no-perf-fee-hurdle-tier0", help="Compound HWM hurdle at live Tier-0 lending APR so performance fee is charged only on excess alpha"),
     enable_cta_collateral_yield: bool = typer.Option(True, help="Credit Tier-0 lending yield on Crisis-CTA idle USDC collateral"),
-    max_directional_weight: float = typer.Option(0.05, help="Hard directional allocation cap for Crisis-CTA sleeve (0.05 default; 0.15 with CTA v2)"),
-    cta_universe: str = typer.Option(",".join(ap.CTA_UNIVERSE), help="Comma-separated HyperCore perp universe for Crisis-CTA"),
+    max_directional_weight: float = typer.Option(0.05, help="Hard directional allocation cap for Crisis-CTA sleeve (0.05 default; 0.10 in prod CTA v3)"),
+    cta_universe: str = typer.Option(",".join(ap.CTA_UNIVERSE), help="Comma-separated HyperCore + HIP-3 perp universe for Crisis-CTA"),
+    cta_tsmom_horizons: str = typer.Option("10,20,40", help="Comma-separated TSMOM lookback days for Crypto CTA legs"),
+    cta_hip3_tsmom_horizons: str = typer.Option("10,20,40,60", help="Comma-separated TSMOM lookback days for HIP-3 Macro CTA legs"),
+    cta_hip3_macro_bucket_share: float = typer.Option(0.0, help="Target risk-budget share for HIP-3 Macro bucket when both Crypto & HIP-3 CTA legs are active (0.30 in CTA v3)"),
+    enable_cta_funding_carry_tilt: bool = typer.Option(False, "--enable-cta-funding-carry-tilt/--no-cta-funding-carry-tilt", help="Apply causal funding carry tilt to Crisis-CTA (short *1.25 when funding>15%, long *0.50 when funding>40%)"),
+    enable_cta_hip3_equities: bool = typer.Option(True, "--enable-cta-hip3-equities/--no-cta-hip3-equities", help="Auto-append single-name HIP-3 equity tickers (NVDA/MU) into CTA universe"),
+    cta_turnover_cost_bps: float = typer.Option(5.0, help="One-way CTA turnover cost bps for HyperCore legs (1.5 bps ALO maker in prod)"),
     enable_cta_cov_vol_target: bool = typer.Option(False, "--enable-cta-cov-vol-target/--no-cta-cov-vol-target", help="Use shrinkage covariance-adjusted portfolio volatility targeting for Crisis-CTA"),
     enable_cta_donchian_blend: bool = typer.Option(False, "--enable-cta-donchian-blend/--no-cta-donchian-blend", help="Blend 50/50 causal Donchian(7d,3d) breakout overlay into Crisis-CTA TSMOM"),
     cta_chandelier_atr_mult: float = typer.Option(0.0, help="Symmetric N*ATR Chandelier stop multiplier for Crisis-CTA longs & shorts (0 = disabled)"),
     scale_bootstrap_by_deployed_frac: bool = typer.Option(False, "--scale-bootstrap-by-deployed-frac/--no-scale-bootstrap-by-deployed-frac", help="Scale initial bootstrap rebalance cost by sleeve deployed_frac"),
     use_sleeve_maker_rebalance_costs: bool = typer.Option(False, "--use-sleeve-maker-rebalance-costs/--no-use-sleeve-maker-rebalance-costs", help="Use per-sleeve ALO maker / HIP-3 Growth rebalance costs instead of flat taker bps"),
-    cta_target_ann_vol: float = typer.Option(0.25, help="Target annualized vol for Crisis-CTA sleeve (scales hedge notional within <=5% cap)"),
+    cta_target_ann_vol: float = typer.Option(0.25, help="Target annualized vol for Crisis-CTA sleeve"),
     cta_oversold_30d_ret_threshold: float = typer.Option(-0.30, help="30d return threshold triggering mild oversold short haircut in Crisis-CTA"),
     cta_oversold_short_scale: float = typer.Option(0.70, help="Short size multiplier when 30d return breaches oversold threshold"),
     cta_short_min_ann_vol: float = typer.Option(0.35, help="Minimum annualized vol required to confirm Crisis-CTA short entries"),
@@ -96,6 +102,8 @@ def main(
         "--enable-yield-bearing-margin-collateral/--no-yield-bearing-margin-collateral",
         help="Accrue haircutted yield-bearing margin collateral (USDH/USTB, capped sUSDe<=15%, CEX BFUSD/USDe) on actively locked perp margin",
     ),
+    yield_collateral_usdh_apr_pct: float = typer.Option(2.55, help="Live HyperCore native USDC earn / T-Bill collateral APR (%)"),
+    yield_collateral_susde_apr_pct: float = typer.Option(5.14, help="Live sUSDe yield-bearing collateral APR (%)"),
     yield_collateral_max_susde_nav_share: float = typer.Option(0.15, help="Hard portfolio NAV cap for sUSDe yield-bearing margin collateral (<=0.15)"),
     enable_standing_margin_netting_recycle: bool = typer.Option(
         False,
@@ -107,9 +115,21 @@ def main(
     parsed_cta_universe = tuple(
         c.strip() for c in str(cta_universe or "").split(",") if c.strip()
     ) or ap.CTA_UNIVERSE
+    parsed_cta_horizons = tuple(
+        int(x.strip()) for x in str(cta_tsmom_horizons or "").split(",") if x.strip().isdigit() and int(x.strip()) >= 2
+    ) or (10, 20, 40)
+    parsed_hip3_horizons = tuple(
+        int(x.strip()) for x in str(cta_hip3_tsmom_horizons or "").split(",") if x.strip().isdigit() and int(x.strip()) >= 2
+    ) or (10, 20, 40, 60)
     cfg = ap.AutopilotConfig(
         max_directional_weight=max_directional_weight,
         cta_universe=parsed_cta_universe,
+        cta_tsmom_horizons=parsed_cta_horizons,
+        cta_hip3_tsmom_horizons=parsed_hip3_horizons,
+        cta_hip3_macro_bucket_share=max(0.0, min(0.80, float(cta_hip3_macro_bucket_share))),
+        enable_cta_funding_carry_tilt=enable_cta_funding_carry_tilt,
+        enable_cta_hip3_equities=enable_cta_hip3_equities,
+        cta_turnover_cost_bps=max(0.0, float(cta_turnover_cost_bps)),
         enable_cta_cov_vol_target=enable_cta_cov_vol_target,
         enable_cta_donchian_blend=enable_cta_donchian_blend,
         cta_chandelier_atr_mult=cta_chandelier_atr_mult,
@@ -172,6 +192,8 @@ def main(
         micro_alpha_unproven_cap_weight=micro_alpha_unproven_cap_weight,
         boros_min_closed_trades=boros_min_closed_trades,
         enable_yield_bearing_margin_collateral=enable_yield_bearing_margin_collateral,
+        yield_collateral_usdh_apr_pct=max(0.0, float(yield_collateral_usdh_apr_pct)),
+        yield_collateral_susde_apr_pct=max(0.0, float(yield_collateral_susde_apr_pct)),
         yield_collateral_max_susde_nav_share=min(0.15, max(0.0, float(yield_collateral_max_susde_nav_share))),
         enable_standing_margin_netting_recycle=enable_standing_margin_netting_recycle,
     )
