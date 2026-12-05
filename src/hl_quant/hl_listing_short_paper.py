@@ -514,6 +514,9 @@ def run_listing_short_paper_tick(
     cur_dd = (hwm - equity) / hwm * 100.0 if hwm > 0 else 0.0
     max_dd = max(_f(st.get("max_dd_pct")), cur_dd)
     gross = sum(p.size * p.last_mark_px + p.btc_size * btc_px for p in positions.values())
+    # Signed net dollar exposure of the whole book: short listing legs (-) plus long BTC hedges (+).
+    net_dollar = sum(p.btc_size * btc_px - p.size * p.last_mark_px for p in positions.values())
+    net_delta_pct = net_dollar / equity * 100.0 if equity > 0 else 0.0
     closed = int(st.get("closed_trades_count") or 0)
     summary = {
         "equity_usd": round(equity, 2),
@@ -528,6 +531,8 @@ def run_listing_short_paper_tick(
         "pending_listings": len(pending),
         "gross_notional_usd": round(gross, 2),
         "leverage": round(gross / equity, 4) if equity > 0 else 0.0,
+        "net_dollar_exposure_usd": round(net_dollar, 2),
+        "net_delta_pct": round(net_delta_pct, 4),
         "max_dd_pct": round(max_dd, 4),
         "current_dd_pct": round(cur_dd, 4),
         "share_price": round(equity / start_cap, 6) if start_cap > 0 else 1.0,
@@ -543,6 +548,8 @@ def run_listing_short_paper_tick(
             "equity_usd": summary["equity_usd"],
             "starting_capital_usd": start_cap,
             "gross_notional_usd": summary["gross_notional_usd"],
+            "net_dollar_exposure_usd": summary["net_dollar_exposure_usd"],
+            "net_delta_pct": summary["net_delta_pct"],
             "hwm_equity_usd": round(hwm, 2),
             "max_dd_pct": summary["max_dd_pct"],
             "last_tick_ms": ts,
@@ -565,6 +572,8 @@ def run_listing_short_paper_tick(
                 "return_pct": summary["return_pct"],
                 "open_positions": summary["open_positions"],
                 "gross_notional_usd": summary["gross_notional_usd"],
+                "net_dollar_exposure_usd": summary["net_dollar_exposure_usd"],
+                "net_delta_pct": summary["net_delta_pct"],
                 "funding_pnl_usd": summary["funding_pnl_usd"],
                 "costs_usd": summary["costs_usd"],
                 "current_dd_pct": summary["current_dd_pct"],

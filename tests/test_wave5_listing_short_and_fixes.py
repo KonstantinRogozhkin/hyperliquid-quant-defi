@@ -293,6 +293,16 @@ def test_apply_usdt0_equilibrium_removes_false_dislocation() -> None:
     assert out.usdt0_dislocation_actionable is False
     assert out.usdt0_equilibrium_source == "binance_usdcusdt"
 
+    # Codex P2: fallback_1.0 on-chain peg placeholder must never trigger actionable dislocation.
+    fallback_chain = evm.HyperEVMChainHealth(
+        chain_id=999, block_number=1, gas_price_gwei=0.1, rpc_latency_ms=10.0,
+        usdt0_per_usdc=1.0, usdt0_peg_discount_bps=0.0, stable_peg_source="fallback_1.0",
+    )
+    out_fb = evm.apply_usdt0_equilibrium(fallback_chain, -25.0, "binance_usdcusdt")
+    assert out_fb.usdt0_dislocation_bps == pytest.approx(0.0)
+    assert out_fb.usdt0_dislocation_actionable is False
+    assert out_fb.usdt0_equilibrium_source == "binance_usdcusdt"
+
 
 def test_stable_peg_equilibrium_direction_follows_live_dislocation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Codex P2: pool at -5 bps vs CEX equilibrium -25 bps is a +20 bps dislocation -> buy USDT0 with USDC."""
@@ -493,6 +503,13 @@ def test_listing_short_full_desk_observability_wiring(tmp_path: Path) -> None:
         assert bridge_open["gross_basis_or_pair_mtm_usd"] == pytest.approx(r_open["summary"]["unrealized_pnl_usd"], abs=0.05)
         assert bridge_open["total_execution_costs_usd"] == pytest.approx(-r_open["summary"]["costs_usd"], abs=0.05)
         assert bridge_open["net_total_pnl_usd"] == pytest.approx(r_open["summary"]["net_pnl_usd"], abs=0.05)
+        # Codex P2: directional exposure reflects actual $7.5k long BTC - $4.25k short NEW = +$3.25k net exposure.
+        audit_open = lb_open["neutrality_audit"]
+        assert r_open["summary"]["net_dollar_exposure_usd"] > 2_500.0
+        assert audit_open["max_net_directional_usd_24h"] == pytest.approx(
+            abs(r_open["summary"]["net_dollar_exposure_usd"]), abs=5.0
+        )
+        assert audit_open["max_net_directional_pct_nav"] > 4.5
 
         tr_open = td.build_trades_payload(tmp_path, strategy="listing_short_paper", status="open")
         assert tr_open["count"] == 1
@@ -532,3 +549,52 @@ def test_listing_short_full_desk_observability_wiring(tmp_path: Path) -> None:
     assert len(trade_evts) == 1
     assert trade_evts[0]["context"]["action"] == "CLOSE_SHORT"
     assert trade_evts[0]["context"]["final_net_pnl_usd"] > 0.0
+
+
+def test_listing_short_persists_net_exposure_for_neutrality_audit(tmp_path: Path) -> None:
+    """Codex P2: a $10k listing short with its $15k BTC hedge is +$5k net, not $0 in the risk audit."""
+    from hl_quant import hl_analytics_risk as ar
+
+    hl = _FakeHL()
+    cfg = lsp.ListingShortConfig(starting_capital_usd=100_000.0)
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 - DAY)
+        hl.universe.append({"name": "NEW"})
+        hl.marks["NEW"] = 1.0
+        hl.candles["NEW"] = [_candle(T0, 1.0, 12_000_000), _candle(T0 + DAY, 1.0, 12_000_000)]
+        lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 + HOUR)
+        res = lsp.run_listing_short_paper_tick(client, state_dir=tmp_path, cfg=cfg, now_ms=T0 + 2 * DAY + HOUR)
+    s = res["summary"]
+    assert s["net_dollar_exposure_usd"] == pytest.approx(0.5 * 10_000.0, rel=1e-3)
+    assert s["net_delta_pct"] == pytest.approx(s["net_dollar_exposure_usd"] / s["equity_usd"] * 100.0, abs=1e-3)
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert st["net_dollar_exposure_usd"] == s["net_dollar_exposure_usd"]
+    assert "net_delta_pct" in pd.read_parquet(tmp_path / "ticks.parquet").columns
+
+    data_root = tmp_path.parent / "audit_root"
+    (data_root / "hl_listing_short_paper").mkdir(parents=True, exist_ok=True)
+    for f in ("state.json", "ticks.parquet"):
+        (data_root / "hl_listing_short_paper" / f).write_bytes((tmp_path / f).read_bytes())
+    audit = ar._compute_row_neutrality_audit(data_root, "listing_short_paper", {"equity_usd": s["equity_usd"]})
+    assert audit["max_net_directional_usd_24h"] == pytest.approx(5_000.0, rel=1e-2)
+    assert audit["max_net_directional_pct_nav"] > 0.0
+
+
+def test_usdt0_dislocation_not_actionable_without_onchain_peg() -> None:
+    """Codex P2: the fallback 1.0 placeholder peg vs a -25 bps CEX equilibrium must not be actionable."""
+    chain = evm.HyperEVMChainHealth(
+        chain_id=999, block_number=1, gas_price_gwei=0.1, rpc_latency_ms=10.0,
+        usdt0_per_usdc=1.0, usdt0_peg_discount_bps=0.0, stable_peg_source="fallback_1.0",
+    )
+    out = evm.apply_usdt0_equilibrium(chain, -25.0, "binance_usdcusdt")
+    assert out.usdt0_dislocation_bps == pytest.approx(25.0)
+    assert out.usdt0_dislocation_actionable is False
+    observed = evm.apply_usdt0_equilibrium(
+        evm.HyperEVMChainHealth(
+            chain_id=999, block_number=1, gas_price_gwei=0.1, rpc_latency_ms=10.0,
+            usdt0_per_usdc=1.0, usdt0_peg_discount_bps=0.0, stable_peg_source="prjx_usdc_usdt0_1bp",
+        ),
+        -25.0,
+        "binance_usdcusdt",
+    )
+    assert observed.usdt0_dislocation_actionable is True

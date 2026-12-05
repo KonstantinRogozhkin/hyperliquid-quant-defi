@@ -173,14 +173,20 @@ def fetch_cex_usdc_usdt_equilibrium_bps(
 
 
 def apply_usdt0_equilibrium(chain: "HyperEVMChainHealth", equilibrium_bps: float, source: str) -> "HyperEVMChainHealth":
-    """Re-derive USDT0 dislocation vs a live USDC/USDT equilibrium instead of the static constant."""
+    """Re-derive USDT0 dislocation vs a live USDC/USDT equilibrium instead of the static constant.
+
+    When the on-chain peg itself is a placeholder (``stable_peg_source`` starting with ``fallback``,
+    i.e. every stable-pool read failed) there is no observed price, so the dislocation is never
+    marked actionable no matter how far the CEX equilibrium sits from 1.0.
+    """
     disloc = round(chain.usdt0_peg_discount_bps - float(equilibrium_bps), 2)
+    peg_observed = not str(chain.stable_peg_source or "").startswith("fallback")
     return replace(
         chain,
         usdt0_equilibrium_discount_bps=round(float(equilibrium_bps), 3),
         usdt0_equilibrium_source=source,
         usdt0_dislocation_bps=disloc,
-        usdt0_dislocation_actionable=bool(abs(disloc) >= 15.0),
+        usdt0_dislocation_actionable=bool(peg_observed and abs(disloc) >= 15.0),
     )
 
 
