@@ -67,6 +67,10 @@ def main(
     entry_mode: str = typer.Option("maker_alo", help="Entry execution mode: maker_alo | taker"),
     enable_underwater_roe_exit: bool = typer.Option(True, "--underwater-roe-exit/--no-underwater-roe-exit", help="Exit positions held >=12h whose locked ROE trails Tier-0 by >=3% and 14d shortfall > 1.5x exit cost"),
     use_discrete_settlement_accrual: bool = typer.Option(False, "--use-discrete-settlement-accrual/--no-use-discrete-settlement-accrual", help="Accrue HL 1h (:00) and CEX 4h/8h funding only on discrete settlement crossings"),
+    enabled_cex_venues: str = typer.Option("okx,bybit,binance", help="Comma-separated enabled CEX venues (e.g. okx,bybit,binance,gate,bitget)"),
+    cex_entry_blackout_min: float = typer.Option(0.0, help="Block new CEXxDEX entries within N minutes before CEX settlement (e.g. 15.0)"),
+    cex_soft_exit_blackout_min: float = typer.Option(0.0, help="Defer non-protective soft exits within N minutes after CEX settlement (e.g. 25.0)"),
+    min_streak_spacing_hours: float = typer.Option(0.40, help="Minimum hours between persistence streak increments (4.0h recommended for 5-CEX anti-churn)"),
     idle_cash_lending_apr_pct: float = typer.Option(10.42, help="Tier-0 USDC lending sweep APR (%) on idle free cash"),
     margin_buffer_share: float = typer.Option(0.04, help="Max operational free-cash margin buffer share when positions open"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
@@ -123,6 +127,12 @@ def main(
         entry_mode=entry_mode,
         enable_underwater_roe_exit=enable_underwater_roe_exit,
         use_discrete_settlement_accrual=use_discrete_settlement_accrual,
+        enabled_cex_venues=tuple(
+            v.strip().lower() for v in enabled_cex_venues.split(",") if v.strip()
+        )
+        or cdp.CEX_VENUES,
+        cex_entry_blackout_min=cex_entry_blackout_min,
+        cex_soft_exit_blackout_min=cex_soft_exit_blackout_min,
         max_dynamic_l2_slip_bps=24.0,
         max_dynamic_slip_payback_hours=24.0,
         ewma_alpha=0.45,
@@ -136,7 +146,7 @@ def main(
         min_roe_excess_over_reserve_apr_pct=min_roe_excess_over_reserve_apr_pct,
         reserve_benchmark_apr_pct=live_reserve_bench,
         idle_cash_lending_apr_pct=live_tier0_apr,
-        min_streak_spacing_hours=0.40,
+        min_streak_spacing_hours=min_streak_spacing_hours,
         min_tick_interval_ms=1_200_000,
     )
     with httpx.Client(timeout=20.0) as client:

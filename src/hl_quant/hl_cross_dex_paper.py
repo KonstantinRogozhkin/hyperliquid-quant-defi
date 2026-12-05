@@ -84,6 +84,8 @@ class CrossDexPaperConfig:
     paradex_maker_fee_bps: float | None = 0.0  # Paradex passive maker fee (0.0 bps)
     dydx_fee_bps: float = 1.0  # dYdX v4 conservative taker fee
     dydx_maker_fee_bps: float | None = 0.0  # dYdX v4 passive maker fee (0.0 bps)
+    aster_fee_bps: float = 4.0  # Aster DEX taker fee (bps)
+    aster_maker_fee_bps: float | None = 0.0  # Aster DEX passive maker fee (verified 0.0 bps)
     bridge_drag_bps: float = 1.5  # amortized cross-DEX margin rebalance cost per entry
     min_other_oi_usd: float = 0.0  # Optional OI floor on other DEX leg (CLI sets 2_000_000.0)
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
@@ -91,6 +93,7 @@ class CrossDexPaperConfig:
     enable_extended: bool = True  # scan Extended alongside Lighter
     enable_paradex: bool = False  # Prod CLI/scheduler enables True to scan Paradex (0 bps fee) alongside Lighter/Extended
     enable_dydx: bool = False  # Prod CLI/scheduler enables True to scan dYdX v4 alongside Lighter/Extended
+    enable_aster: bool = False  # Prod CLI/scheduler enables True to scan Aster DEX (0.0 bps maker, $615M OI)
     enable_basis_carry_combo: bool = True  # H1: immediate entry on favorable basis + positive carry
     combo_min_exec_basis_bps: float = 8.0
     combo_min_apr_pct: float = 22.0  # F9: enforce >= 22% APR floor by default
@@ -194,6 +197,10 @@ class CrossDexPaperConfig:
             if is_maker and self.dydx_maker_fee_bps is not None:
                 return float(self.dydx_maker_fee_bps)
             return self.dydx_fee_bps
+        if d_low == "aster":
+            if is_maker and self.aster_maker_fee_bps is not None:
+                return float(self.aster_maker_fee_bps)
+            return self.aster_fee_bps
         if is_maker and self.extended_maker_fee_bps is not None:
             return float(self.extended_maker_fee_bps)
         return self.extended_fee_bps
@@ -251,6 +258,8 @@ def _sanitize_cross_dex_position(raw_pos: dict[str, Any], cfg: CrossDexPaperConf
     pos = dict(raw_pos)
     pos["opened_ms"] = max(0, _int_safe(pos.get("opened_ms"), 0))
     pos["last_accrual_ms"] = max(0, _int_safe(pos.get("last_accrual_ms"), 0))
+    if "other_next_funding_ms" in pos:
+        pos["other_next_funding_ms"] = max(0, _int_safe(pos.get("other_next_funding_ms"), 0))
     pos["persistence_streak"] = max(0, _int_safe(pos.get("persistence_streak"), 0))
     pos["combo_persistence_streak"] = max(0, _int_safe(pos.get("combo_persistence_streak"), 0))
     pos["missing_quote_ticks"] = max(0, _int_safe(pos.get("missing_quote_ticks"), 0))
@@ -586,6 +595,7 @@ def run_cross_dex_paper_tick(
     extended_quotes: dict[str, cds.DexMarketQuote] | None = None,
     paradex_quotes: dict[str, cds.DexMarketQuote] | None = None,
     dydx_quotes: dict[str, cds.DexMarketQuote] | None = None,
+    aster_quotes: dict[str, cds.DexMarketQuote] | None = None,
     book_fetcher: Any = None,
     exit_only: bool = False,
     info_url: str = cds.HL_INFO_URL,
@@ -680,6 +690,23 @@ def run_cross_dex_paper_tick(
             dydx_q = {}
     else:
         dydx_q = {}
+    if aster_quotes is not None:
+        aster_q = aster_quotes
+    elif cfg.enable_aster and lighter_quotes is None:
+        try:
+            hl_prio = [
+                c
+                for c, hq in sorted(
+                    hl_q.items(),
+                    key=lambda kv: -abs(float(getattr(kv[1], "funding_apr_pct", 0.0) or 0.0)),
+                )[:15]
+                if abs(float(getattr(hq, "funding_apr_pct", 0.0) or 0.0)) >= 18.0
+            ]
+            aster_q = cds.fetch_aster_quotes(client, oi_priority_coins=hl_prio)
+        except Exception:
+            aster_q = {}
+    else:
+        aster_q = {}
 
     venue_quotes: dict[str, dict[str, cds.DexMarketQuote]] = {"lighter": lt_q}
     if ext_q:
@@ -688,6 +715,8 @@ def run_cross_dex_paper_tick(
         venue_quotes["paradex"] = pdx_q
     if dydx_q:
         venue_quotes["dydx"] = dydx_q
+    if aster_q:
+        venue_quotes["aster"] = aster_q
 
     get_book = book_fetcher or (lambda dex, sym: cds.fetch_dex_l2_book(client, dex, sym, info_url=info_url))
 
@@ -796,7 +825,32 @@ def run_cross_dex_paper_tick(
             if settled_val is not None
             else hl_notional * (-hl_sgn) * hl_rate_h * pos_settled_hours
         )
-        oth_fund_pnl = oth_notional * (-oth_sgn) * oth_rate_h * pos_settled_hours
+        oth_iv_h = float(
+            getattr(oth, "funding_interval_h", None)
+            or pos.get("other_funding_interval_hours")
+            or (8.0 if other_dex == "aster" else 1.0)
+        )
+        oth_next_ms = int(getattr(oth, "next_funding_ms", 0) or 0)
+        pos["other_funding_interval_hours"] = oth_iv_h
+        if oth_next_ms > 0:
+            pos["other_next_funding_ms"] = oth_next_ms
+        pre_settle_oth_rate_h = _f(pos.get("last_other_funding_rate_h"), oth_rate_h)
+        use_discrete_other = bool(pos.get("discrete_other_settlement", other_dex == "aster")) and oth_iv_h > 1.0
+        if use_discrete_other and pos_prev_ms > 0:
+            from hl_quant.hl_cex_dex_paper import _count_discrete_settlements
+
+            oth_anchor_ms = oth_next_ms or _int_safe(pos.get("other_next_funding_ms"), 0)
+            oth_crossings = _count_discrete_settlements(
+                eff_start,
+                ts_ms,
+                interval_hours=oth_iv_h,
+                anchor_ms=oth_anchor_ms,
+                max_count=max(1, int(math.ceil(dt_cap_h / max(1.0, oth_iv_h)))),
+            )
+            oth_fund_pnl = oth_notional * (-oth_sgn) * (pre_settle_oth_rate_h * oth_iv_h) * float(oth_crossings)
+        else:
+            oth_fund_pnl = oth_notional * (-oth_sgn) * oth_rate_h * pos_settled_hours
+        pos["last_other_funding_rate_h"] = oth_rate_h
         fund_pnl = hl_fund_pnl + oth_fund_pnl
         if not (math.isfinite(basis_pnl) and math.isfinite(fund_pnl)):
             continue
@@ -2515,6 +2569,12 @@ def run_cross_dex_paper_tick(
                 "payback_achieved": False,
                 "persistence_streak": streak,
                 "combo_persistence_streak": combo_streak,
+                "other_funding_interval_hours": round(
+                    float(getattr(oth, "funding_interval_h", None) or (8.0 if other_dex == "aster" else 1.0)), 2
+                ),
+                "other_next_funding_ms": int(getattr(oth, "next_funding_ms", 0) or 0),
+                "discrete_other_settlement": bool(other_dex == "aster"),
+                "last_other_funding_rate_h": _f(oth.funding_rate_h, 0.0),
             }
             if other_dex == "lighter":
                 positions[coin]["entry_lt_px"] = oth.mark_px  # legacy alias (Lighter only)
@@ -2639,6 +2699,7 @@ def run_cross_dex_paper_tick(
             "extended": len(ext_q),
             "paradex": len(pdx_q),
             "dydx": len(dydx_q),
+            "aster": len(aster_q),
         },
     }
 
@@ -2712,6 +2773,7 @@ def format_cross_dex_paper_telegram_rich_html(result: dict[str, Any]) -> str:
                 "extended": "EXT",
                 "paradex": "PDX",
                 "dydx": "DYDX",
+                "aster": "AST",
                 "lighter": "LT",
             }.get(str(p.get("other_dex") or "lighter").lower(), str(p.get("other_dex") or "LT").upper()[:4])
             short_dir = f"Шорт HL / Лонг {dex_s}" if float(p["hl_sign"]) < 0 else f"Лонг HL / Шорт {dex_s}"

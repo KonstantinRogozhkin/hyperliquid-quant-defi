@@ -15,8 +15,9 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import math
+import threading
 import time
-from typing import Any
+from typing import Any, Iterable
 
 import httpx
 import pandas as pd
@@ -28,7 +29,15 @@ PARADEX_SUMMARY_URL = "https://api.prod.paradex.trade/v1/markets/summary"
 PARADEX_BOOK_URL = "https://api.prod.paradex.trade/v1/orderbook"
 LIGHTER_BASE_URL = "https://mainnet.zklighter.elliot.ai/api/v1"
 EXTENDED_MARKETS_URL = "https://api.starknet.extended.exchange/api/v1/info/markets"
+ASTER_FAPI = "https://fapi.asterdex.com"
 HOURS_PER_YEAR = 8760.0
+
+_ASTER_FUNDING_INFO_LOCK = threading.Lock()
+_ASTER_FUNDING_INFO_CACHE: dict[Any, tuple[float, dict[str, float]]] = {}
+_ASTER_FUNDING_INFO_TTL_S = 1800.0
+_ASTER_OI_LOCK = threading.Lock()
+_ASTER_OI_CACHE: dict[Any, dict[str, tuple[float, float]]] = {}
+_ASTER_OI_TTL_S = 300.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +74,7 @@ K_PREFIX_BASES: frozenset[str] = frozenset({"PEPE", "BONK", "SHIB", "FLOKI", "DO
 
 DEFAULT_VENUE_RT_FEE_BPS: dict[str, float] = {
     "lighter": 9.0,  # 2 * (4.5 HL + 0.0 Lighter)
+    "aster": 9.0,  # 2 * (4.5 HL + 0.0 Aster maker)
     "extended": 13.0,  # 2 * (4.5 HL + 2.0 Extended)
     "paradex": 15.0,  # 2 * (4.5 HL + 3.0 Paradex)
     "dydx": 15.0,  # 2 * (4.5 HL + 3.0 dYdX)
@@ -318,6 +328,175 @@ def fetch_extended_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
     return out
 
 
+def fetch_aster_quotes(
+    client: httpx.Client,
+    *,
+    fetch_oi_limit: int = 15,
+    oi_min_abs_apr_pct: float = 18.0,
+    oi_budget_sec: float = 2.5,
+    oi_priority_coins: Iterable[str] | None = None,
+) -> dict[str, DexMarketQuote]:
+    """Fetch zero-key live USDT-M perpetual quotes & 1h-normalized funding from Aster DEX (0.0 bps maker)."""
+    prem_r = client.get(f"{ASTER_FAPI}/fapi/v1/premiumIndex")
+    prem_r.raise_for_status()
+    prem_body = prem_r.json()
+    prem_rows = prem_body if isinstance(prem_body, list) else []
+
+    transport = getattr(client, "_transport", None)
+    cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+    now_mono = time.monotonic()
+    with _ASTER_FUNDING_INFO_LOCK:
+        cached_ts, cached_map = _ASTER_FUNDING_INFO_CACHE.get(cache_key, (0.0, {}))
+        cache_fresh = bool(cached_map) and (now_mono - cached_ts) < _ASTER_FUNDING_INFO_TTL_S
+        interval_map: dict[str, float] = dict(cached_map)
+    if not cache_fresh:
+        try:
+            fi_r = client.get(f"{ASTER_FAPI}/fapi/v1/fundingInfo")
+            if fi_r.status_code == 200 and isinstance(fi_r.json(), list):
+                fresh_map: dict[str, float] = {}
+                for row in fi_r.json():
+                    if isinstance(row, dict) and row.get("symbol"):
+                        iv = _f(row.get("fundingIntervalHours"), 0.0)
+                        if iv > 0.0:
+                            fresh_map[str(row["symbol"])] = iv
+                if fresh_map:
+                    interval_map = fresh_map
+                    with _ASTER_FUNDING_INFO_LOCK:
+                        if len(_ASTER_FUNDING_INFO_CACHE) > 64 and cache_key not in _ASTER_FUNDING_INFO_CACHE:
+                            _ASTER_FUNDING_INFO_CACHE.clear()
+                        _ASTER_FUNDING_INFO_CACHE[cache_key] = (now_mono, dict(fresh_map))
+        except Exception:
+            pass
+
+    vol_map: dict[str, float] = {}
+    vol_ok = False
+    try:
+        t24_r = client.get(f"{ASTER_FAPI}/fapi/v1/ticker/24hr")
+        if t24_r.status_code == 200 and isinstance(t24_r.json(), list):
+            vol_ok = True
+            for row in t24_r.json():
+                if isinstance(row, dict) and row.get("symbol"):
+                    vol_map[str(row["symbol"])] = max(0.0, _f(row.get("quoteVolume"), 0.0))
+    except Exception:
+        pass
+
+    bbo_map: dict[str, float] = {}
+    try:
+        bt_r = client.get(f"{ASTER_FAPI}/fapi/v1/ticker/bookTicker")
+        if bt_r.status_code == 200 and isinstance(bt_r.json(), list):
+            for row in bt_r.json():
+                if isinstance(row, dict) and row.get("symbol"):
+                    bid = _f(row.get("bidPrice"), 0.0)
+                    ask = _f(row.get("askPrice"), 0.0)
+                    if bid > 0.0 and ask >= bid:
+                        bbo_map[str(row["symbol"])] = (ask - bid) / (0.5 * (ask + bid)) * 1e4
+    except Exception:
+        pass
+
+    out: dict[str, DexMarketQuote] = {}
+    for item in prem_rows:
+        if not isinstance(item, dict):
+            continue
+        raw_sym = str(item.get("symbol") or "").strip()
+        if not raw_sym.endswith("USDT"):
+            continue
+        coin = _normalize_coin(raw_sym[:-4])
+        if not coin:
+            continue
+        mark = _f(item.get("markPrice"), 0.0)
+        if mark <= 0.0:
+            continue
+        interval_h = max(
+            1.0,
+            interval_map.get(raw_sym) or _f(item.get("fundingIntervalHours"), 0.0) or 8.0,
+        )
+        rate_raw = _f(item.get("lastFundingRate"), 0.0)
+        rate_h = rate_raw / interval_h
+        next_ms = int(_f(item.get("nextFundingTime"), 0.0)) or None
+        oracle_px = _f(item.get("indexPrice"), 0.0) or None
+        out[coin] = DexMarketQuote(
+            dex="aster",
+            coin=coin,
+            raw_symbol=raw_sym,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * HOURS_PER_YEAR * 100.0,
+            day_vol_usd=vol_map.get(raw_sym, 0.0),
+            oi_usd=0.0,
+            spread_bps=bbo_map.get(raw_sym),
+            oracle_px=oracle_px,
+            funding_interval_h=interval_h,
+            next_funding_ms=next_ms,
+            vol_missing=not vol_ok,
+        )
+
+    if fetch_oi_limit > 0 and out:
+        prio_set = {str(c).strip().upper() for c in (oi_priority_coins or ()) if str(c).strip()}
+        cands = [
+            q
+            for q in out.values()
+            if (q.coin.upper() in prio_set)
+            or (
+                abs(q.funding_apr_pct) >= max(0.0, float(oi_min_abs_apr_pct))
+                and (not vol_ok or q.day_vol_usd >= 250_000.0)
+            )
+        ]
+        cands.sort(key=lambda q: (0 if q.coin.upper() in prio_set else 1, -abs(q.funding_apr_pct), -q.day_vol_usd))
+        oi_deadline = time.monotonic() + max(0.25, float(oi_budget_sec))
+        with _ASTER_OI_LOCK:
+            cached_oi = dict(_ASTER_OI_CACHE.get(cache_key) or {})
+        updated_oi: dict[str, tuple[float, float]] = {}
+        for q in cands[: int(fetch_oi_limit)]:
+            c_entry = cached_oi.get(q.raw_symbol)
+            if c_entry is not None and (now_mono - c_entry[0]) < _ASTER_OI_TTL_S:
+                oi_val = c_entry[1]
+            else:
+                rem_sec = oi_deadline - time.monotonic()
+                if rem_sec <= 0.05:
+                    break
+                req_timeout = min(1.5, rem_sec)
+                oi_val = 0.0
+                try:
+                    try:
+                        oi_r = client.get(
+                            f"{ASTER_FAPI}/fapi/v1/openInterest",
+                            params={"symbol": q.raw_symbol},
+                            timeout=req_timeout,
+                        )
+                    except TypeError:
+                        oi_r = client.get(f"{ASTER_FAPI}/fapi/v1/openInterest", params={"symbol": q.raw_symbol})
+                    if oi_r.status_code == 200 and isinstance(oi_r.json(), dict):
+                        oi_qty = max(0.0, _f(oi_r.json().get("openInterest"), 0.0))
+                        if oi_qty > 0.0 and q.mark_px > 0.0:
+                            oi_val = round(oi_qty * q.mark_px, 2)
+                            updated_oi[q.raw_symbol] = (now_mono, oi_val)
+                except Exception:
+                    oi_val = 0.0
+            if oi_val > 0.0:
+                out[q.coin] = DexMarketQuote(
+                    dex=q.dex,
+                    coin=q.coin,
+                    raw_symbol=q.raw_symbol,
+                    mark_px=q.mark_px,
+                    funding_rate_h=q.funding_rate_h,
+                    funding_apr_pct=q.funding_apr_pct,
+                    day_vol_usd=q.day_vol_usd,
+                    oi_usd=oi_val,
+                    spread_bps=q.spread_bps,
+                    oracle_px=q.oracle_px,
+                    funding_interval_h=q.funding_interval_h,
+                    next_funding_ms=q.next_funding_ms,
+                    vol_missing=q.vol_missing,
+                )
+        if updated_oi:
+            with _ASTER_OI_LOCK:
+                if len(_ASTER_OI_CACHE) > 64 and cache_key not in _ASTER_OI_CACHE:
+                    _ASTER_OI_CACHE.clear()
+                bucket = _ASTER_OI_CACHE.setdefault(cache_key, {})
+                bucket.update(updated_oi)
+    return out
+
+
 # --------------------------------------------------------------------------- L2 Depth VWAP Engine
 
 
@@ -414,6 +593,19 @@ def fetch_dex_l2_book(
             body = r.json() or {}
             bids = sorted([(_f(x[0]), _f(x[1])) for x in (body.get("bids") or []) if len(x) >= 2], key=lambda t: -t[0])
             asks = sorted([(_f(x[0]), _f(x[1])) for x in (body.get("asks") or []) if len(x) >= 2], key=lambda t: t[0])
+            return bids, asks
+        if dex == "aster":
+            r = client.get(f"{ASTER_FAPI}/fapi/v1/depth", params={"symbol": raw_symbol, "limit": 20})
+            r.raise_for_status()
+            body = r.json() or {}
+            bids = sorted(
+                [(_f(x[0]), _f(x[1])) for x in (body.get("bids") or []) if len(x) >= 2 and _f(x[0]) > 0 and _f(x[1]) > 0],
+                key=lambda t: -t[0],
+            )
+            asks = sorted(
+                [(_f(x[0]), _f(x[1])) for x in (body.get("asks") or []) if len(x) >= 2 and _f(x[0]) > 0 and _f(x[1]) > 0],
+                key=lambda t: t[0],
+            )
             return bids, asks
     except Exception:
         return [], []

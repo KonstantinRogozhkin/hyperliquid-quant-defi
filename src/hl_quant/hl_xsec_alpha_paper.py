@@ -114,6 +114,7 @@ class XSecAlphaConfig:
     idle_cash_lending_apr_pct: float | None = None
     margin_buffer_share: float = 0.15
     blacklisted_coins: tuple[str, ...] = ()
+    strategy_id: str = "xsec_alpha_paper"
 
     @property
     def base_fee_bps(self) -> float:
@@ -516,23 +517,37 @@ def compute_xsec_target_weights(
             "reason": "insufficient_liquid_universe",
         }
 
-    z_rev = _winsorized_zscores({c: resid_rev_raw[c] for c in alpha_coins})
+    z_rev = _winsorized_zscores({c: resid_rev_raw[c] for c in alpha_coins}) if cfg.rev_weight > 0.0 else {}
     use_fshock = cfg.funding_shock_weight > 0.0 and len([c for c in alpha_coins if c in f_shock_raw]) >= cfg.min_active_coins
     use_pdisloc = cfg.premium_disloc_weight > 0.0 and len([c for c in alpha_coins if c in p_disloc_raw]) >= cfg.min_active_coins
+    if cfg.rev_weight <= 0.0 and cfg.funding_shock_weight > 0.0 and not use_fshock:
+        return {}, {
+            "eligible_count": len(eligible_coins),
+            "alpha_count": len(alpha_coins),
+            "funding_count": len([c for c in alpha_coins if c in f_shock_raw]),
+            "min_active_coins": cfg.min_active_coins,
+            "rejected": rejected,
+            "reason": "insufficient_funding_history",
+        }
     z_fshock = _winsorized_zscores({c: f_shock_raw[c] for c in alpha_coins if c in f_shock_raw}) if use_fshock else {}
     z_pdisloc = _winsorized_zscores({c: p_disloc_raw[c] for c in alpha_coins if c in p_disloc_raw}) if use_pdisloc else {}
 
     raw_w: dict[str, float] = {}
     for c in alpha_coins:
-        w_sum = cfg.rev_weight
-        comp = cfg.rev_weight * z_rev.get(c, 0.0)
+        w_sum = 0.0
+        comp = 0.0
+        if cfg.rev_weight > 0.0 and c in z_rev:
+            comp += cfg.rev_weight * z_rev[c]
+            w_sum += cfg.rev_weight
         if use_fshock and c in z_fshock:
             comp += cfg.funding_shock_weight * z_fshock[c]
             w_sum += cfg.funding_shock_weight
         if use_pdisloc and c in z_pdisloc:
             comp += cfg.premium_disloc_weight * z_pdisloc[c]
             w_sum += cfg.premium_disloc_weight
-        score = comp / max(w_sum, 1e-9)
+        if w_sum <= 1e-9:
+            continue
+        score = comp / w_sum
         raw_w[c] = score / max(vols.get(c, 0.01), 0.002)
 
     per_coin_caps: dict[str, float] | None = None
@@ -632,7 +647,7 @@ def _load_or_init_state(state_path: Path, cfg: XSecAlphaConfig) -> dict[str, Any
             return st
     return {
         "schema_version": 1,
-        "strategy": "xsec_alpha_paper",
+        "strategy": cfg.strategy_id,
         "starting_capital_usd": cfg.starting_capital_usd,
         "equity_usd": cfg.starting_capital_usd,
         "hwm_equity_usd": cfg.starting_capital_usd,
@@ -678,7 +693,7 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     ]
     win_rate = (sum(1 for x in closed_bps if x > 0.0) / len(closed_bps) * 100.0) if closed_bps else 0.0
     return {
-        "strategy": "xsec_alpha_paper",
+        "strategy": str(state.get("strategy") or "xsec_alpha_paper"),
         "equity_usd": round(equity, 4),
         "starting_capital_usd": round(start_cap, 4),
         "return_pct": round(ret_pct, 4),
@@ -709,7 +724,7 @@ def fetch_xsec_live_inputs(
     now_ms: int,
     cfg: XSecAlphaConfig,
     info_url: str = HL_INFO_URL,
-    max_fetch_coins: int = 36,
+    max_fetch_coins: int = 45,
     lookback_hours: int = 192,
     extra_coins: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
@@ -1010,7 +1025,11 @@ def run_xsec_alpha_paper_tick(
                 effective_gross_leverage=eff_gross,
                 equity_usd=mid_equity,
             )
-            if not target_weights and sig_meta.get("reason") in ("insufficient_liquid_universe", "btc_history_unavailable"):
+            if not target_weights and sig_meta.get("reason") in (
+                "insufficient_liquid_universe",
+                "btc_history_unavailable",
+                "insufficient_funding_history",
+            ):
                 rsn_str = str(sig_meta.get("reason") or "other")
                 record_gate_rejection(
                     state,
@@ -1099,7 +1118,7 @@ def run_xsec_alpha_paper_tick(
                         closed_returns_bps.append(round((final_net / close_ntl) * 1e4, 4))
                     finalize_closed_position_timeline(
                         state_dir,
-                        strategy_id="xsec_alpha_paper",
+                        strategy_id=cfg.strategy_id,
                         pair=coin,
                         pos=cur_pos,
                         ts_ms=ts_ms,

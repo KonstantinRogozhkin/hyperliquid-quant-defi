@@ -35,8 +35,14 @@ from hl_quant.hyperliquid import (
 BINANCE_FAPI = "https://fapi.binance.com"
 BYBIT_API = "https://api.bybit.com"
 OKX_API = "https://www.okx.com"
+GATE_API = "https://api.gateio.ws/api/v4/futures/usdt"
+BITGET_API = "https://api.bitget.com/api/v2/mix/market"
 HOUR_MS = 3_600_000
 VENUES = ("binance", "bybit", "okx")
+ALL_CEX_VENUES = ("binance", "bybit", "okx", "gate", "bitget")
+
+_GATE_QUANTO_LOCK = threading.Lock()
+_GATE_QUANTO_CACHE: dict[Any, dict[str, float]] = {}
 
 BINANCE_FUNDING_LIMIT = 1000
 BINANCE_KLINE_LIMIT = 1500
@@ -1014,6 +1020,274 @@ def fetch_okx_l2_book(
     )
 
 
+def _resolve_kilo_coin_and_scale(
+    raw_base: str,
+    *,
+    want: set[str] | None,
+    held: set[str],
+) -> tuple[str, float]:
+    """Map a 1-token CEX base symbol (e.g. ``PEPE``) to HL ``kPEPE`` (scale=1000) when appropriate."""
+    norm = cds._normalize_coin(raw_base)
+    if not norm:
+        return "", 1.0
+    if norm.startswith("k"):
+        return norm, 1.0
+    k_coin = f"k{norm}"
+    if (
+        (want is not None and k_coin in want and norm not in want)
+        or (k_coin in held and norm not in held)
+        or (want is None and norm in cds.K_PREFIX_BASES and norm not in held)
+    ):
+        return k_coin, 1_000.0
+    return norm, 1.0
+
+
+def fetch_gate_live_quotes(
+    client: httpx.Client,
+    *,
+    coins: Iterable[str] | None = None,
+    held_coins: Iterable[str] | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live USDT linear perpetual quotes & 1h-normalized funding from Gate.io v4."""
+    c_resp = client.get(f"{GATE_API}/contracts")
+    c_resp.raise_for_status()
+    contracts = c_resp.json() if isinstance(c_resp.json(), list) else []
+
+    vol_map: dict[str, float] = {}
+    bbo_map: dict[str, float] = {}
+    try:
+        t_resp = client.get(f"{GATE_API}/tickers")
+        if t_resp.status_code == 200 and isinstance(t_resp.json(), list):
+            for trow in t_resp.json():
+                if not isinstance(trow, dict):
+                    continue
+                cname = str(trow.get("contract") or "").strip()
+                if not cname:
+                    continue
+                vol_map[cname] = _pos_float(trow.get("volume_24h_settle")) or _pos_float(trow.get("volume_24h_quote"))
+                bid = _pos_float(trow.get("highest_bid"))
+                ask = _pos_float(trow.get("lowest_ask"))
+                if bid > 0.0 and ask >= bid:
+                    bbo_map[cname] = (ask - bid) / (0.5 * (ask + bid)) * 1e4
+    except Exception:
+        pass
+
+    want = {str(c) for c in coins} if coins is not None else None
+    held = {str(c) for c in (held_coins or ())}
+    transport = getattr(client, "_transport", None)
+    cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+    quanto_updates: dict[str, float] = {}
+
+    out: dict[str, cds.DexMarketQuote] = {}
+    for item in contracts:
+        if not isinstance(item, dict):
+            continue
+        if item.get("in_delisting") is True:
+            continue
+        status_raw = str(item.get("status") or "").strip().lower()
+        if status_raw and status_raw != "trading":
+            continue
+        cname = str(item.get("name") or "").strip()
+        if not cname.endswith("_USDT"):
+            continue
+        base_raw = cname[:-5]
+        coin, px_scale = _resolve_kilo_coin_and_scale(base_raw, want=want, held=held)
+        if not coin:
+            continue
+        if want is not None and coin not in want and coin not in held:
+            continue
+        raw_mark = _pos_float(item.get("mark_price")) or _pos_float(item.get("last_price"))
+        if raw_mark <= 0.0:
+            continue
+        mark = raw_mark * px_scale
+        quanto = _pos_float(item.get("quanto_multiplier")) or 1.0
+        quanto_updates[cname] = quanto
+        iv_sec = _pos_float(item.get("funding_interval"))
+        interval_h = max(1.0, iv_sec / 3600.0) if iv_sec > 0.0 else 8.0
+        try:
+            rate_raw = float(item.get("funding_rate") or 0.0)
+        except (TypeError, ValueError):
+            rate_raw = 0.0
+        rate_h = rate_raw / interval_h
+        next_sec = _pos_float(item.get("funding_next_apply"))
+        next_ms = int(next_sec * 1000.0) if next_sec > 0.0 else None
+        pos_sz = abs(float(item.get("position_size") or 0.0))
+        oi_usd = round(pos_sz * quanto * raw_mark, 2) if pos_sz > 0.0 else 0.0
+        out[coin] = cds.DexMarketQuote(
+            dex="gate",
+            coin=coin,
+            raw_symbol=cname,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+            day_vol_usd=vol_map.get(cname, 0.0),
+            oi_usd=oi_usd,
+            spread_bps=bbo_map.get(cname),
+            funding_interval_h=interval_h,
+            next_funding_ms=next_ms,
+        )
+
+    if quanto_updates:
+        with _GATE_QUANTO_LOCK:
+            if len(_GATE_QUANTO_CACHE) > 64 and cache_key not in _GATE_QUANTO_CACHE:
+                _GATE_QUANTO_CACHE.clear()
+            bucket = _GATE_QUANTO_CACHE.setdefault(cache_key, {})
+            bucket.update(quanto_updates)
+    return out
+
+
+def fetch_gate_l2_book(
+    client: httpx.Client,
+    contract: str,
+    *,
+    hl_coin: str | None = None,
+    limit: int = 25,
+    quanto_multiplier: float | None = None,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Fetch Gate.io USDT perp L2 book, converting contract counts ``s`` via ``quanto_multiplier``."""
+    resp = client.get(f"{GATE_API}/order_book", params={"contract": contract, "limit": int(limit)})
+    resp.raise_for_status()
+    body = resp.json() or {}
+    eff_quanto = _pos_float(quanto_multiplier) if quanto_multiplier is not None else 0.0
+    transport = getattr(client, "_transport", None)
+    cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
+    if eff_quanto <= 0.0:
+        with _GATE_QUANTO_LOCK:
+            eff_quanto = float((_GATE_QUANTO_CACHE.get(cache_key) or {}).get(contract, 0.0))
+    if eff_quanto <= 0.0:
+        try:
+            c_r = client.get(f"{GATE_API}/contracts/{contract}")
+            if c_r.status_code == 200 and isinstance(c_r.json(), dict):
+                eff_quanto = _pos_float(c_r.json().get("quanto_multiplier"))
+                if eff_quanto > 0.0:
+                    with _GATE_QUANTO_LOCK:
+                        _GATE_QUANTO_CACHE.setdefault(cache_key, {})[contract] = eff_quanto
+        except Exception:
+            eff_quanto = 0.0
+    if eff_quanto <= 0.0:
+        eff_quanto = 1.0
+    base_raw = contract[:-5] if contract.endswith("_USDT") else contract
+    is_1000_contract = base_raw.upper().startswith("1000")
+    px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_contract) else 1.0
+
+    def _parse_gate_side(raw_side: Any, *, reverse: bool) -> list[tuple[float, float]]:
+        levels: list[tuple[float, float]] = []
+        if not isinstance(raw_side, list):
+            return levels
+        for item in raw_side:
+            if isinstance(item, dict):
+                raw_p, raw_s = item.get("p"), item.get("s")
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                raw_p, raw_s = item[0], item[1]
+            else:
+                continue
+            px = _pos_float(raw_p) * px_scale
+            sz = _pos_float(raw_s) * eff_quanto / px_scale
+            if px > 0.0 and sz > 0.0:
+                levels.append((px, sz))
+        levels.sort(key=lambda t: t[0], reverse=reverse)
+        return levels
+
+    return (
+        _parse_gate_side(body.get("bids"), reverse=True),
+        _parse_gate_side(body.get("asks"), reverse=False),
+    )
+
+
+def fetch_bitget_live_quotes(
+    client: httpx.Client,
+    *,
+    coins: Iterable[str] | None = None,
+    held_coins: Iterable[str] | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Fetch zero-key live USDT-FUTURES quotes & 1h-normalized funding from Bitget v2."""
+    t_resp = client.get(f"{BITGET_API}/tickers", params={"productType": "USDT-FUTURES"})
+    t_resp.raise_for_status()
+    t_body = t_resp.json() or {}
+    t_rows = t_body.get("data") if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []
+
+    fund_map: dict[str, dict[str, Any]] = {}
+    try:
+        f_resp = client.get(f"{BITGET_API}/current-fund-rate", params={"productType": "USDT-FUTURES"})
+        if f_resp.status_code == 200 and isinstance(f_resp.json(), dict):
+            for frow in f_resp.json().get("data") or []:
+                if isinstance(frow, dict) and frow.get("symbol"):
+                    fund_map[str(frow["symbol"]).strip()] = frow
+    except Exception:
+        pass
+
+    want = {str(c) for c in coins} if coins is not None else None
+    held = {str(c) for c in (held_coins or ())}
+    out: dict[str, cds.DexMarketQuote] = {}
+    for item in t_rows:
+        if not isinstance(item, dict):
+            continue
+        raw_sym = str(item.get("symbol") or "").strip()
+        if not raw_sym.endswith("USDT"):
+            continue
+        base_raw = raw_sym[:-4]
+        coin, px_scale = _resolve_kilo_coin_and_scale(base_raw, want=want, held=held)
+        if not coin:
+            continue
+        if want is not None and coin not in want and coin not in held:
+            continue
+        raw_mark = _pos_float(item.get("markPrice")) or _pos_float(item.get("lastPr"))
+        if raw_mark <= 0.0:
+            continue
+        mark = raw_mark * px_scale
+        f_row = fund_map.get(raw_sym) or {}
+        interval_h = max(1.0, _pos_float(f_row.get("fundingRateInterval")) or 8.0)
+        try:
+            rate_raw = float(f_row.get("fundingRate") if f_row.get("fundingRate") is not None else (item.get("fundingRate") or 0.0))
+        except (TypeError, ValueError):
+            rate_raw = 0.0
+        rate_h = rate_raw / interval_h
+        next_ms = int(_pos_float(f_row.get("nextUpdate"))) or None
+        bid = _pos_float(item.get("bidPr")) * px_scale
+        ask = _pos_float(item.get("askPr")) * px_scale
+        sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
+        oi_base = _pos_float(item.get("holdingAmount"))
+        oi_usd = round(oi_base * raw_mark, 2) if oi_base > 0.0 else 0.0
+        vol_usd = _pos_float(item.get("usdtVolume")) or _pos_float(item.get("quoteVolume"))
+        out[coin] = cds.DexMarketQuote(
+            dex="bitget",
+            coin=coin,
+            raw_symbol=raw_sym,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+            day_vol_usd=vol_usd,
+            oi_usd=oi_usd,
+            spread_bps=sp_bps,
+            funding_interval_h=interval_h,
+            next_funding_ms=next_ms,
+        )
+    return out
+
+
+def fetch_bitget_l2_book(
+    client: httpx.Client,
+    raw_symbol: str,
+    *,
+    hl_coin: str | None = None,
+    limit: int = 20,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Fetch Bitget USDT-FUTURES L2 orderbook levels."""
+    resp = client.get(
+        f"{BITGET_API}/merge-depth",
+        params={"productType": "USDT-FUTURES", "symbol": raw_symbol, "limit": int(limit)},
+    )
+    resp.raise_for_status()
+    body = resp.json() or {}
+    data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
+    base_raw = raw_symbol[:-4] if raw_symbol.endswith("USDT") else raw_symbol
+    is_1000_sym = base_raw.upper().startswith("1000")
+    px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
+    bids = sorted(_parse_book_levels(data.get("bids"), px_scale=px_scale), key=lambda t: -t[0])
+    asks = sorted(_parse_book_levels(data.get("asks"), px_scale=px_scale), key=lambda t: t[0])
+    return bids, asks
+
+
 def fetch_cex_l2_book(
     client: httpx.Client,
     venue: str,
@@ -1029,4 +1303,8 @@ def fetch_cex_l2_book(
         return fetch_bybit_l2_book(client, raw_symbol)
     if v == "okx":
         return fetch_okx_l2_book(client, raw_symbol, hl_coin=hl_coin, ct_val=ct_val)
+    if v == "gate":
+        return fetch_gate_l2_book(client, raw_symbol, hl_coin=hl_coin)
+    if v == "bitget":
+        return fetch_bitget_l2_book(client, raw_symbol, hl_coin=hl_coin)
     raise ValueError(f"unsupported CEX venue: {venue}")

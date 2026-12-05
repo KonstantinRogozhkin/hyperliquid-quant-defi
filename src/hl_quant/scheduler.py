@@ -281,6 +281,10 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--enable-dydx")
         else:
             cmd.append("--no-enable-dydx")
+        if _env_flag("HL_CROSS_DEX_ENABLE_ASTER", True):
+            cmd.append("--enable-aster")
+        else:
+            cmd.append("--no-enable-aster")
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -298,6 +302,14 @@ def build_job_specs() -> list[JobSpec]:
             "--allow-calendar-normalized-squeeze",
             "--entry-mode",
             os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
+            "--enabled-cex-venues",
+            os.environ.get("HL_CEX_DEX_VENUES", "okx,bybit,binance,gate,bitget"),
+            "--cex-entry-blackout-min",
+            os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
+            "--cex-soft-exit-blackout-min",
+            os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
+            "--min-streak-spacing-hours",
+            os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "4.0"),
         ]
         if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True):
             cmd.append("--use-discrete-settlement-accrual")
@@ -740,6 +752,37 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_XSEC_ALPHA_MIN_VOL_USD", "10000000"),
             "--rebalance-interval-hours",
             os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "12.0"),
+            "--funding-shock-weight",
+            os.environ.get("HL_XSEC_ALPHA_FSHOCK_WEIGHT", "0.20"),
+            "--premium-disloc-weight",
+            os.environ.get("HL_XSEC_ALPHA_PDISLOC_WEIGHT", "0.0"),
+            "--maker-alo",
+        ]
+
+    def _xs_funding_shock_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_xs_funding_shock_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_xs_funding_shock_paper"),
+            "--report-path",
+            str(data_dir / "paper/hl_xs_funding_shock_paper/report.md"),
+            "--target-gross-leverage",
+            os.environ.get("HL_XS_FSHOCK_GROSS_LEV", "1.5"),
+            "--per-leg-margin-leverage",
+            os.environ.get("HL_XS_FSHOCK_MARGIN_LEV", "3.0"),
+            "--min-oi-usd",
+            os.environ.get("HL_XS_FSHOCK_MIN_OI_USD", "6000000"),
+            "--min-day-vol-usd",
+            os.environ.get("HL_XS_FSHOCK_MIN_VOL_USD", "5000000"),
+            "--max-impact-spread-bps",
+            os.environ.get("HL_XS_FSHOCK_MAX_IMPACT_BPS", "16.0"),
+            "--rebalance-interval-hours",
+            os.environ.get("HL_XS_FSHOCK_REBAL_HOURS", "1.0"),
+            "--weight-ema-alpha",
+            os.environ.get("HL_XS_FSHOCK_EMA_ALPHA", "0.08"),
+            "--rebalance-deadband-frac",
+            os.environ.get("HL_XS_FSHOCK_DEADBAND_FRAC", "0.03"),
             "--maker-alo",
         ]
 
@@ -1073,6 +1116,20 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
             ledger_lock_name="xsec_alpha_paper",
+        ),
+        JobSpec(
+            name="xs_funding_shock_paper",
+            description="HyperCore LIQ30 Cross-Sectional Funding-Shock Dispersion Paper Sleeve (hourly :03, zero-phase EMA)",
+            cron_expr="3 * * * *",
+            minutes=(3,),
+            hours=None,
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_xs_funding_shock_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+            ledger_lock_name="xs_funding_shock_paper",
         ),
         JobSpec(
             name="settlement_study",
@@ -2132,6 +2189,7 @@ class WorkerScheduler:
             "boros_paper": self.paper_dir / "hl_boros_paper" / "state.json",
             "micro_alpha_paper": self.paper_dir / "hl_micro_alpha_paper" / "state.json",
             "xsec_alpha_paper": self.paper_dir / "hl_xsec_alpha_paper" / "state.json",
+            "xs_funding_shock_paper": self.paper_dir / "hl_xs_funding_shock_paper" / "state.json",
         }
         return sentinels.get(job_name)
 

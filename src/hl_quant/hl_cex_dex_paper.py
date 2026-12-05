@@ -42,11 +42,14 @@ from hl_quant.persistence_clock import advance_streak, streak_count, update_stre
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
 CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance")
+ALL_CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance", "gate", "bitget")
 VENUE_DISPLAY: dict[str, str] = {
     "hyperliquid": "Hyperliquid",
     "okx": "OKX",
     "bybit": "Bybit",
     "binance": "Binance",
+    "gate": "Gate.io",
+    "bitget": "Bitget",
 }
 
 
@@ -215,6 +218,11 @@ class CexDexPaperConfig:
     underwater_roe_exit_cost_mult: float = 1.5
     use_discrete_settlement_accrual: bool = False  # When True, accrue HL 1h (:00) and CEX 4h/8h funding only on discrete settlement crossings
     guard_positive_funding_squeeze: bool = False  # Guard >= +|squeeze_funding_apr_threshold| symmetrically (auto-active when allow_calendar_normalized_squeeze=True)
+    enabled_cex_venues: tuple[str, ...] = ("okx", "bybit", "binance")  # Prod CLI/scheduler adds gate,bitget (5 CEXs)
+    gate_taker_fee_bps: float = 5.0
+    bitget_taker_fee_bps: float = 6.0
+    cex_entry_blackout_min: float = 0.0  # Prod sets 15.0: block new CEXxDEX entry within [T-15m, T-0m] pre-settlement
+    cex_soft_exit_blackout_min: float = 0.0  # Prod sets 25.0: defer non-protective soft exits within [T-0m, T+25m] post-settlement
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -253,6 +261,20 @@ class CexDexPaperConfig:
     @property
     def one_way_cex_bps(self) -> float:
         return self.cex_maker_fee_bps if self.cex_alo_active else self.cex_taker_fee_bps
+
+    def cex_taker_fee_bps_for(self, venue: str) -> float:
+        v_low = str(venue or "").strip().lower()
+        if v_low == "bitget":
+            return float(self.bitget_taker_fee_bps)
+        if v_low == "gate":
+            return float(self.gate_taker_fee_bps)
+        return float(self.cex_taker_fee_bps)
+
+    def one_way_cex_bps_for(self, venue: str) -> float:
+        return float(self.cex_maker_fee_bps) if self.cex_alo_active else self.cex_taker_fee_bps_for(venue)
+
+    def one_way_total_bps_for(self, venue: str) -> float:
+        return self.one_way_hl_bps + self.one_way_cex_bps_for(venue) + self.rebalance_drag_bps
 
     @property
     def one_way_total_bps(self) -> float:
@@ -650,12 +672,67 @@ def _fetch_cex_settled_funding_events(
     """Fetch realized historical CEX settlement coupons in ``[start_ms, end_ms]``."""
     if end_ms < start_ms or not raw_symbol:
         return None
+    v_low = str(venue or "").strip().lower()
+    if v_low == "gate":
+        try:
+            resp = client.get(
+                f"{cex.GATE_API}/funding_rate",
+                params={
+                    "contract": raw_symbol,
+                    "from": int(start_ms // 1000),
+                    "to": int(end_ms // 1000),
+                    "limit": 500,
+                },
+            )
+            if resp.status_code != 200 or not isinstance(resp.json(), list):
+                return None
+            out_g: list[tuple[int, float]] = []
+            for item in resp.json():
+                if not isinstance(item, dict):
+                    continue
+                t_sec = _int_safe(item.get("t"), -1)
+                r_val = _opt_f(item.get("r"))
+                t_ms_v = t_sec * 1000 if t_sec > 0 else -1
+                if r_val is not None and start_ms <= t_ms_v <= end_ms:
+                    out_g.append((t_ms_v, r_val))
+            out_g.sort(key=lambda kv: kv[0])
+            return out_g if out_g else None
+        except Exception:
+            return None
+    if v_low == "bitget":
+        try:
+            resp = client.get(
+                f"{cex.BITGET_API}/history-fund-rate",
+                params={
+                    "productType": "USDT-FUTURES",
+                    "symbol": raw_symbol,
+                    "pageSize": 100,
+                    "pageNo": 1,
+                },
+            )
+            if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                return None
+            rows_bg = resp.json().get("data")
+            if not isinstance(rows_bg, list):
+                return None
+            out_b: list[tuple[int, float]] = []
+            for item in rows_bg:
+                if not isinstance(item, dict):
+                    continue
+                t_ms_v = _int_safe(item.get("fundingTime"), -1)
+                r_val = _opt_f(item.get("fundingRate"))
+                if r_val is not None and start_ms <= t_ms_v <= end_ms:
+                    out_b.append((t_ms_v, r_val))
+            out_b.sort(key=lambda kv: kv[0])
+            return out_b if out_b else None
+        except Exception:
+            return None
     base_urls = {
         "binance": cex.BINANCE_FAPI,
         "bybit": cex.BYBIT_API,
         "okx": cex.OKX_API,
     }
-    base_url = base_urls.get(str(venue).lower())
+    base_url = base_urls.get(v_low)
     if not base_url:
         return None
     try:
@@ -771,12 +848,32 @@ def run_cex_dex_paper_tick(
         else:
             hl_map = dict(hl_quotes)
 
+        active_cex_venues: tuple[str, ...] = tuple(
+            dict.fromkeys(str(v).strip().lower() for v in cfg.enabled_cex_venues if str(v).strip())
+        ) or CEX_VENUES
+        held_venues: set[str] = {
+            str(p.get("cex_venue") or "").strip().lower()
+            for p in (state.get("positions") or {}).values()
+            if isinstance(p, dict) and str(p.get("cex_venue") or "").strip()
+        }
+        fetch_venues = tuple(dict.fromkeys((*active_cex_venues, *sorted(held_venues))))
+
         if cex_quotes_by_venue is None:
             assert http_client is not None
             held_okx_coins = [
                 c
                 for c, p in (state.get("positions") or {}).items()
                 if isinstance(p, dict) and str(p.get("cex_venue") or "") == "okx"
+            ]
+            held_gate_coins = [
+                c
+                for c, p in (state.get("positions") or {}).items()
+                if isinstance(p, dict) and str(p.get("cex_venue") or "") == "gate"
+            ]
+            held_bitget_coins = [
+                c
+                for c, p in (state.get("positions") or {}).items()
+                if isinstance(p, dict) and str(p.get("cex_venue") or "") == "bitget"
             ]
             hl_prio_oi_coins = [
                 c
@@ -793,12 +890,18 @@ def run_cex_dex_paper_tick(
                 except TypeError:
                     return cex.fetch_binance_live_quotes(c)
 
+            venue_fetchers: dict[str, Any] = {
+                "binance": _fetch_binance_quotes,
+                "bybit": cex.fetch_bybit_live_quotes,
+                "okx": lambda c: cex.fetch_okx_live_quotes(c, coins=hl_map.keys(), held_coins=held_okx_coins),
+                "gate": lambda c: cex.fetch_gate_live_quotes(c, coins=hl_map.keys(), held_coins=held_gate_coins),
+                "bitget": lambda c: cex.fetch_bitget_live_quotes(c, coins=hl_map.keys(), held_coins=held_bitget_coins),
+            }
             cex_maps: dict[str, dict[str, cds.DexMarketQuote]] = {}
-            for v, fn in (
-                ("binance", _fetch_binance_quotes),
-                ("bybit", cex.fetch_bybit_live_quotes),
-                ("okx", lambda c: cex.fetch_okx_live_quotes(c, coins=hl_map.keys(), held_coins=held_okx_coins)),
-            ):
+            for v in fetch_venues:
+                fn = venue_fetchers.get(v)
+                if fn is None:
+                    continue
                 try:
                     cex_maps[v] = fn(http_client)
                 except Exception:
@@ -833,7 +936,7 @@ def run_cex_dex_paper_tick(
         for coin, hl_q in hl_map.items():
             if hl_q.day_vol_usd < cfg.min_day_vol_usd:
                 continue
-            for v in CEX_VENUES:
+            for v in active_cex_venues:
                 cq = (cex_maps.get(v) or {}).get(coin)
                 if cq is None or cq.day_vol_usd < cfg.min_day_vol_usd:
                     continue
@@ -1081,7 +1184,7 @@ def run_cex_dex_paper_tick(
             update_position_excursion(pos, notional_usd=leg_ntl_cur, pnl_usd=pos["net_pnl_usd"])
             use_alo_now = cfg.use_alo_maker_active
             est_exit_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else (1.0 if use_alo_now else 2.0)
-            est_exit_c = leg_ntl_cur * (cfg.one_way_total_bps + est_exit_slip_bps) / 1e4
+            est_exit_c = leg_ntl_cur * (cfg.one_way_total_bps_for(v) + est_exit_slip_bps) / 1e4
             pos["est_exit_cost_usd"] = round(est_exit_c, 4)
             pos["payback_achieved"] = bool(
                 (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= (_f(pos.get("cum_cost_usd")) + est_exit_c)
@@ -1244,16 +1347,16 @@ def run_cex_dex_paper_tick(
                     exit_tif = "Ioc"
                     exit_hl_limit_px = None
                     exit_cex_limit_px = None
-                    exit_fee_bps = cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps + cfg.rebalance_drag_bps
+                    exit_fee_bps = cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps_for(cv) + cfg.rebalance_drag_bps
                     exit_cost = leg_ntl * (exit_fee_bps + 2.0) / 1e4
                 else:
                     exit_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else 1.0
-                    exit_cost = leg_ntl * (cfg.one_way_total_bps + exit_slip_bps) / 1e4
+                    exit_cost = leg_ntl * (cfg.one_way_total_bps_for(cv) + exit_slip_bps) / 1e4
             else:
                 exit_fee_bps = (
-                    (cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps + cfg.rebalance_drag_bps)
+                    (cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps_for(cv) + cfg.rebalance_drag_bps)
                     if is_forced_liq
-                    else cfg.one_way_total_bps
+                    else cfg.one_way_total_bps_for(cv)
                 )
                 exit_cost = leg_ntl * (exit_fee_bps + 2.0) / 1e4
             if reason == "split_margin_leg_liquidation":
@@ -1359,8 +1462,21 @@ def run_cex_dex_paper_tick(
                             exit_reason = "basis_stop_guard"
                     pos_ewma = _f(pos.get("ewma_spread_apr_pct"), live_apr)
                     hours_held = _f(pos.get("hours_held"))
+                    pos_cex_iv_h = _f(pos.get("cex_funding_interval_hours"), 8.0)
+                    pos_cex_next_ms = _int_safe(pos.get("cex_next_funding_ms"), 0)
+                    hrs_to_pos_settle = _hours_to_upcoming_cex_settlement(
+                        ts_ms, next_funding_ms=pos_cex_next_ms, interval_hours=pos_cex_iv_h
+                    )
+                    mins_since_pos_settle = (pos_cex_iv_h - hrs_to_pos_settle) * 60.0
+                    if mins_since_pos_settle >= pos_cex_iv_h * 60.0 - 1e-6:
+                        mins_since_pos_settle = 0.0
+                    pos_in_post_settle_blackout = (
+                        cfg.cex_soft_exit_blackout_min > 0.0
+                        and 0.0 <= mins_since_pos_settle < float(cfg.cex_soft_exit_blackout_min)
+                    )
+                    eff_defer_soft_cex_exit = bool(defer_soft_cex_exit or pos_in_post_settle_blackout)
                     leg_ntl_chk = 0.5 * (_f(pos.get("hl_notional_usd")) + _f(pos.get("cex_notional_usd")))
-                    est_exit_chk = _f(pos.get("est_exit_cost_usd")) or (leg_ntl_chk * (cfg.one_way_total_bps + 1.0) / 1e4)
+                    est_exit_chk = _f(pos.get("est_exit_cost_usd")) or (leg_ntl_chk * (cfg.one_way_total_bps_for(v) + 1.0) / 1e4)
                     paid_back_now = bool(pos.get("payback_achieved"))
                     bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_apr)) / 100.0) * (8.0 / cds.HOURS_PER_YEAR)
                     expected_holding_loss_usd = (
@@ -1453,7 +1569,7 @@ def run_cex_dex_paper_tick(
 
                         if not exit_reason:
                             if pos_ewma <= cfg.ewma_exit_apr_pct:
-                                if not defer_soft_cex_exit:
+                                if not eff_defer_soft_cex_exit:
                                     pos["ewma_exit_streak"] = advance_streak(
                                         pos.get("ewma_exit_streak"),
                                         qualifies=True,
@@ -1467,7 +1583,7 @@ def run_cex_dex_paper_tick(
                                         exit_reason = f"carry_decay({live_apr:+.1f}%)"
                             elif live_apr < cfg.exit_apr_pct:
                                 pos.pop("ewma_exit_streak", None)
-                                if not defer_soft_cex_exit:
+                                if not eff_defer_soft_cex_exit:
                                     pos["low_apr_streak"] = advance_streak(
                                         pos.get("low_apr_streak"),
                                         qualifies=True,
@@ -1521,7 +1637,7 @@ def run_cex_dex_paper_tick(
                             and shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
                         )
                         if uw_base_qualifies:
-                            if not defer_soft_cex_exit:
+                            if not eff_defer_soft_cex_exit:
                                 pos["underwater_roe_streak"] = advance_streak(
                                     pos.get("underwater_roe_streak"),
                                     qualifies=True,
@@ -1553,11 +1669,19 @@ def run_cex_dex_paper_tick(
                     _close_cex_position(coin, exit_reason)
 
             # 3b. Dynamic post-MTM <= max_single_cex_venue_share rebalance
+            all_tracked_venues = tuple(
+                dict.fromkeys(
+                    (
+                        *active_cex_venues,
+                        *(str(p.get("cex_venue") or "").strip().lower() for p in positions.values() if p.get("cex_venue")),
+                    )
+                )
+            )
             while True:
                 cur_eq_cap = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
                 cap_limit = cur_eq_cap * cfg.max_single_cex_venue_share
                 breached_venue = ""
-                for v_chk in CEX_VENUES:
+                for v_chk in all_tracked_venues:
                     v_locked = sum(
                         _f(p.get("cex_margin_usd"))
                         for p in positions.values()
@@ -1580,7 +1704,7 @@ def run_cex_dex_paper_tick(
                     key=lambda item: (_f(item[1].get("live_spread_apr_pct")), item[0]),
                 )
                 leg_ntl = 0.5 * (_f(trim_pos.get("hl_notional_usd")) + _f(trim_pos.get("cex_notional_usd")))
-                exit_cost = leg_ntl * (cfg.one_way_total_bps + 2.0) / 1e4
+                exit_cost = leg_ntl * (cfg.one_way_total_bps_for(breached_venue) + 2.0) / 1e4
                 tick_costs_usd += exit_cost
                 released = _f(trim_pos.get("margin_locked_usd")) - exit_cost
                 free_cash = round(free_cash + released, 4)
@@ -1652,11 +1776,11 @@ def run_cex_dex_paper_tick(
                 2,
             )
             min_free_cash = cur_eq_pre * cfg.min_cash_buffer_share
-            per_cex_locked: dict[str, float] = {v: 0.0 for v in CEX_VENUES}
+            per_cex_locked: dict[str, float] = {v: 0.0 for v in active_cex_venues}
             for p in positions.values():
-                pv = str(p.get("cex_venue") or "")
-                if pv in per_cex_locked:
-                    per_cex_locked[pv] += _f(p.get("cex_margin_usd"))
+                pv = str(p.get("cex_venue") or "").strip().lower()
+                if pv:
+                    per_cex_locked[pv] = per_cex_locked.get(pv, 0.0) + _f(p.get("cex_margin_usd"))
             stability_cache: dict[str, tuple[float, float] | None] = {}
             cex_open_window_ok = (not cfg.enforce_cex_settlement_clock) or (hrs_to_cex_settle <= 3.75)
             has_paid_back_slot = (not defer_soft_cex_exit) and any(
@@ -1800,7 +1924,11 @@ def run_cex_dex_paper_tick(
                         basis_prem_failed = True
                 defer_en = False
                 defer_en_rsn = ""
-                if cfg.enable_settlement_timing_overlay and hl_cand_q is not None:
+                mins_to_cex_cand = hrs_to_cex_cand * 60.0
+                if cfg.cex_entry_blackout_min > 0.0 and 0.0 < mins_to_cex_cand <= float(cfg.cex_entry_blackout_min):
+                    defer_en = True
+                    defer_en_rsn = f"cex_pre_settle_blackout({mins_to_cex_cand:.1f}m<={cfg.cex_entry_blackout_min:.0f}m)"
+                elif cfg.enable_settlement_timing_overlay and hl_cand_q is not None:
                     defer_en, defer_en_rsn = evaluate_settlement_timing_overlay(
                         ts_ms,
                         hl_funding_apr_pct=float(hl_cand_q.funding_apr_pct),
@@ -2242,11 +2370,11 @@ def run_cex_dex_paper_tick(
                         (
                             cfg.hl_maker_fee_bps
                             + max(0.0, float(cfg.maker_subslot_lvr_bps))
-                            + cfg.cex_taker_fee_bps
+                            + cfg.cex_taker_fee_bps_for(v)
                             + cfg.rebalance_drag_bps
                         )
                         if maker_first_leg == "hyperliquid"
-                        else cfg.one_way_total_bps
+                        else cfg.one_way_total_bps_for(v)
                     )
                     rt_fee_bps_bg = 2.0 * eff_one_way_fee_bps_bg
                     eff_max_pb_bg = (
@@ -2398,11 +2526,11 @@ def run_cex_dex_paper_tick(
                     (
                         cfg.hl_maker_fee_bps
                         + max(0.0, float(cfg.maker_subslot_lvr_bps))
-                        + cfg.cex_taker_fee_bps
+                        + cfg.cex_taker_fee_bps_for(v)
                         + cfg.rebalance_drag_bps
                     )
                     if maker_first_leg == "hyperliquid"
-                    else cfg.one_way_total_bps
+                    else cfg.one_way_total_bps_for(v)
                 )
                 both_legs_alo_entry = (cfg.hl_alo_active and cfg.cex_alo_active) and (maker_first_leg != "hyperliquid")
 
@@ -2534,16 +2662,32 @@ def run_cex_dex_paper_tick(
                                 continue
 
                 if need_switch:
+                    def _in_post_settle_blackout_pos(c_p: dict[str, Any]) -> bool:
+                        if cfg.cex_soft_exit_blackout_min <= 0.0:
+                            return False
+                        iv_h_p = _f(c_p.get("cex_funding_interval_hours"), 8.0)
+                        nxt_ms_p = _int_safe(c_p.get("cex_next_funding_ms"), 0)
+                        h_to_p = _hours_to_upcoming_cex_settlement(
+                            ts_ms, next_funding_ms=nxt_ms_p, interval_hours=iv_h_p
+                        )
+                        m_since_p = (iv_h_p - h_to_p) * 60.0
+                        if m_since_p >= iv_h_p * 60.0 - 1e-6:
+                            m_since_p = 0.0
+                        return 0.0 <= m_since_p < float(cfg.cex_soft_exit_blackout_min)
+
                     paid_back_cands = [
                         (c_k, c_p)
                         for c_k, c_p in positions.items()
-                        if bool(c_p.get("payback_achieved")) and not c_p.get("split_margin_leg_liquidated")
+                        if bool(c_p.get("payback_achieved"))
+                        and not c_p.get("split_margin_leg_liquidated")
+                        and not _in_post_settle_blackout_pos(c_p)
                     ]
                     if not paid_back_cands:
                         break
                     worst_coin, worst_pos = min(
                         paid_back_cands, key=lambda kv: _f(kv[1].get("live_spread_apr_pct"))
                     )
+                    worst_v = str(worst_pos.get("cex_venue") or "")
                     old_leg_ntl = max(1.0, _f(worst_pos.get("leg_notional_usd"), cfg.slot_notional_usd))
                     old_apr = _f(worst_pos.get("live_spread_apr_pct"))
                     new_apr = float(r["spread_apr_pct"])
@@ -2554,7 +2698,7 @@ def run_cex_dex_paper_tick(
                         max(0.0, eff_idle_apr_pct) / 100.0
                     )
                     net_annual_uplift_usd = new_annual_carry_usd - old_annual_carry_usd
-                    switch_cost_usd = old_leg_ntl * (cfg.one_way_total_bps / 1e4) + eff_clip_usd * (
+                    switch_cost_usd = old_leg_ntl * (cfg.one_way_total_bps_for(worst_v) / 1e4) + eff_clip_usd * (
                         (eff_one_way_fee_bps + exec_slip_bps + 2.0) / 1e4
                     )
                     switch_be_h = (
@@ -2568,10 +2712,9 @@ def run_cex_dex_paper_tick(
                         or switch_be_h > cfg.switch_max_payback_hours
                     ):
                         continue
-                    worst_v = str(worst_pos.get("cex_venue") or "")
                     worst_cex_m = _f(worst_pos.get("cex_margin_usd"))
                     worst_locked_m = _f(worst_pos.get("margin_locked_usd"))
-                    est_worst_close_cost = old_leg_ntl * (cfg.one_way_total_bps + 2.0) / 1e4
+                    est_worst_close_cost = old_leg_ntl * (cfg.one_way_total_bps_for(worst_v) + 2.0) / 1e4
                     proj_free_cash = free_cash + worst_locked_m - est_worst_close_cost
                     proj_eq_live = proj_free_cash + sum(
                         _f(p.get("margin_locked_usd")) for k_p, p in positions.items() if k_p != worst_coin
@@ -2755,10 +2898,18 @@ def run_cex_dex_paper_tick(
         hl_margin_sum = sum(_f(p.get("hl_margin_usd")) for p in positions.values())
         if hl_margin_sum > 0:
             venue_breakdown["Hyperliquid"] = round(hl_margin_sum, 2)
-        for v in CEX_VENUES:
-            vm = sum(_f(p.get("cex_margin_usd")) for p in positions.values() if p.get("cex_venue") == v)
+        breakdown_venues = tuple(
+            dict.fromkeys(
+                (
+                    *active_cex_venues,
+                    *(str(p.get("cex_venue") or "").strip().lower() for p in positions.values() if p.get("cex_venue")),
+                )
+            )
+        )
+        for v in breakdown_venues:
+            vm = sum(_f(p.get("cex_margin_usd")) for p in positions.values() if str(p.get("cex_venue") or "").lower() == v)
             if vm > 0:
-                venue_breakdown[VENUE_DISPLAY[v]] = round(vm, 2)
+                venue_breakdown[VENUE_DISPLAY.get(v, v.upper())] = round(vm, 2)
         if post_sweep_out["free_cash_usd"] > 0:
             venue_breakdown["Cash / USDC"] = round(post_sweep_out["free_cash_usd"], 2)
         if post_sweep_out["swept_treasury_usd"] > 0:
