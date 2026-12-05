@@ -906,8 +906,46 @@ def run_hip3_paper_tick(
             s_sym, l_sym = str(pos["short_symbol"]), str(pos["long_symbol"])
             s_rate_h = _f(s_mkt.funding_rate_h, 0.0)
             l_rate_h = _f(l_mkt.funding_rate_h, 0.0)
-            s_rate_sum = _f(settled.get((eff_start, s_sym), settled.get(s_sym, s_rate_h * pos_settled_hours)), 0.0)
-            l_rate_sum = _f(settled.get((eff_start, l_sym), settled.get(l_sym, l_rate_h * pos_settled_hours)), 0.0)
+
+            def _leg_funding_rate_sum(
+                leg_sym: str,
+                leg_mkt: hip3.Hip3BuilderMarket,
+                leg_rate_h: float,
+                prefix: str,
+            ) -> float:
+                settled_val = settled.get((eff_start, leg_sym), settled.get(leg_sym))
+                if settled_val is not None:
+                    pos[f"last_{prefix}_funding_rate_h"] = leg_rate_h
+                    return _f(settled_val, 0.0)
+                is_var_leg = _is_rfq_venue_market(leg_mkt) or leg_sym.startswith("variational:")
+                iv_h = float(
+                    getattr(leg_mkt, "funding_interval_h", None)
+                    or pos.get(f"{prefix}_funding_interval_hours")
+                    or (8.0 if is_var_leg else 1.0)
+                )
+                next_ms = int(getattr(leg_mkt, "next_funding_ms", 0) or 0)
+                pos[f"{prefix}_funding_interval_hours"] = iv_h
+                if next_ms > 0:
+                    pos[f"{prefix}_next_funding_ms"] = next_ms
+                pre_rate_h = _f(pos.get(f"last_{prefix}_funding_rate_h"), leg_rate_h)
+                pos[f"last_{prefix}_funding_rate_h"] = leg_rate_h
+                use_discrete = bool(pos.get(f"discrete_{prefix}_settlement", is_var_leg or iv_h > 1.0)) and iv_h > 1.0
+                if use_discrete and pos_prev_ms > 0:
+                    from hl_quant.hl_cex_dex_paper import _count_discrete_settlements
+
+                    anchor_ms = next_ms or _int_safe(pos.get(f"{prefix}_next_funding_ms"), 0)
+                    crossings = _count_discrete_settlements(
+                        eff_start,
+                        ts_ms,
+                        interval_hours=iv_h,
+                        anchor_ms=anchor_ms,
+                        max_count=max(1, int(math.ceil(dt_cap_h / max(1.0, iv_h)))),
+                    )
+                    return (pre_rate_h * iv_h) * float(crossings)
+                return leg_rate_h * pos_settled_hours
+
+            s_rate_sum = _leg_funding_rate_sum(s_sym, s_mkt, s_rate_h, "short")
+            l_rate_sum = _leg_funding_rate_sum(l_sym, l_mkt, l_rate_h, "long")
             short_fund_pnl = s_notional * s_rate_sum
             long_fund_pnl = -l_notional * l_rate_sum
             fund_pnl = short_fund_pnl + long_fund_pnl
@@ -2159,6 +2197,18 @@ def run_hip3_paper_tick(
                 "direction": f"Short {opp.short_symbol} / Long {opp.long_symbol}",
                 "short_dex": opp.short_dex,
                 "long_dex": opp.long_dex,
+                "short_funding_interval_hours": float(getattr(s_mkt, "funding_interval_h", 1.0) or 1.0),
+                "long_funding_interval_hours": float(getattr(l_mkt, "funding_interval_h", 1.0) or 1.0),
+                "short_next_funding_ms": getattr(s_mkt, "next_funding_ms", None),
+                "long_next_funding_ms": getattr(l_mkt, "next_funding_ms", None),
+                "discrete_short_settlement": bool(
+                    _is_rfq_venue_market(s_mkt) or float(getattr(s_mkt, "funding_interval_h", 1.0) or 1.0) > 1.0
+                ),
+                "discrete_long_settlement": bool(
+                    _is_rfq_venue_market(l_mkt) or float(getattr(l_mkt, "funding_interval_h", 1.0) or 1.0) > 1.0
+                ),
+                "last_short_funding_rate_h": _f(s_mkt.funding_rate_h, 0.0),
+                "last_long_funding_rate_h": _f(l_mkt.funding_rate_h, 0.0),
                 "both_growth_mode": bool(opp.both_growth_mode),
                 "any_only_isolated": bool(opp.any_only_isolated),
                 "margin_mode": "isolated" if opp.any_only_isolated else "cross",

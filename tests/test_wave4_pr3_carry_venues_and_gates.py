@@ -441,61 +441,66 @@ def test_spot_perp_alo_decouples_xmr_taker_slip_and_fast_tracks_high_funding(tmp
         min_clean_streak=2,
         slot_equity_usd=25_000.0,
     )
-    snap_alo = spa.scan_spot_perp_opportunities(
-        markets=[mkt_xmr],
-        cfg=cfg_alo,
-        book_fetcher=lambda _s: shallow_l1_book,
-        now_ms=ts_ms,
-    )
-    assert snap_alo.opportunities and snap_alo.opportunities[0].eligible is True, snap_alo.opportunities[0].reject_reason
+    mock_hl_client = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=[])))
+    with mock_hl_client:
+        snap_alo = spa.scan_spot_perp_opportunities(
+            mock_hl_client,
+            markets=[mkt_xmr],
+            cfg=cfg_alo,
+            book_fetcher=lambda _s: shallow_l1_book,
+            now_ms=ts_ms,
+        )
+        assert snap_alo.opportunities and snap_alo.opportunities[0].eligible is True, snap_alo.opportunities[0].reject_reason
 
-    cfg_taker = spa.SpotPerpPaperConfig(
-        entry_apr_pct=15.0,
-        max_l2_slip_bps=4.0,
-        use_maker_fees=False,
-        use_alo_maker_execution=True,
-        enforce_settlement_window=False,
-        require_hlp_hurdle=False,
-        require_capital_adjusted_hurdle=False,
-        slot_equity_usd=25_000.0,
-    )
-    snap_taker = spa.scan_spot_perp_opportunities(
-        markets=[mkt_xmr],
-        cfg=cfg_taker,
-        book_fetcher=lambda _s: shallow_l1_book,
-        now_ms=ts_ms,
-    )
-    assert snap_taker.opportunities and snap_taker.opportunities[0].eligible is False
-
-    # High-funding fast-track (live >= 25%, 6h EWMA >= 20%, basis >= 0) opens at streak=1 even when min_clean_streak=3
-    deep_hype = _book(30.0, half_spread_bps=0.5, depth_usd=500_000.0)
-    mkt_hype = {
-        **mkt_xmr,
-        "base_symbol": "HYPE",
-        "spot_pair": "@107",
-        "spot_token": "HYPE",
-        "spot_mid_px": 30.0,
-        "perp_mark_px": 30.01,
-        "perp_oracle_px": 30.0,
-        "funding_rate_h": (32.0 / 100.0) / 8760.0,
-        "funding_apr_pct": 32.0,
-    }
-    res_ft = spa.run_spot_perp_paper_tick(
-        state_dir=tmp_path / "sp_ft",
-        cfg=spa.SpotPerpPaperConfig(
-            min_clean_streak=3,
+        cfg_taker = spa.SpotPerpPaperConfig(
+            entry_apr_pct=15.0,
+            max_l2_slip_bps=4.0,
+            use_maker_fees=False,
+            use_alo_maker_execution=True,
             enforce_settlement_window=False,
             require_hlp_hurdle=False,
             require_capital_adjusted_hurdle=False,
-            use_24h_ewma_roe_hurdle=False,
-            use_maker_fees=True,
-            use_alo_maker_execution=True,
-        ),
-        now_ms=ts_ms,
-        markets=[mkt_hype],
-        book_fetcher=lambda _s: deep_hype,
-        hlp_summary=(6.0, 1e8),
-    )
+            slot_equity_usd=25_000.0,
+        )
+        snap_taker = spa.scan_spot_perp_opportunities(
+            mock_hl_client,
+            markets=[mkt_xmr],
+            cfg=cfg_taker,
+            book_fetcher=lambda _s: shallow_l1_book,
+            now_ms=ts_ms,
+        )
+        assert snap_taker.opportunities and snap_taker.opportunities[0].eligible is False
+
+        # High-funding fast-track (live >= 25%, 6h EWMA >= 20%, basis >= 0) opens at streak=1 even when min_clean_streak=3
+        deep_hype = _book(30.0, half_spread_bps=0.5, depth_usd=500_000.0)
+        mkt_hype = {
+            **mkt_xmr,
+            "base_symbol": "HYPE",
+            "spot_pair": "@107",
+            "spot_token": "HYPE",
+            "spot_mid_px": 30.0,
+            "perp_mark_px": 30.01,
+            "perp_oracle_px": 30.0,
+            "funding_rate_h": (32.0 / 100.0) / 8760.0,
+            "funding_apr_pct": 32.0,
+        }
+        res_ft = spa.run_spot_perp_paper_tick(
+            mock_hl_client,
+            state_dir=tmp_path / "sp_ft",
+            cfg=spa.SpotPerpPaperConfig(
+                min_clean_streak=3,
+                enforce_settlement_window=False,
+                require_hlp_hurdle=False,
+                require_capital_adjusted_hurdle=False,
+                use_24h_ewma_roe_hurdle=False,
+                use_maker_fees=True,
+                use_alo_maker_execution=True,
+            ),
+            now_ms=ts_ms,
+            markets=[mkt_hype],
+            book_fetcher=lambda _s: deep_hype,
+            hlp_summary=(6.0, 1e8),
+        )
     assert "HYPE" in res_ft["state"]["positions"]
 
 
@@ -806,3 +811,306 @@ def test_live_desk_api_and_scheduler_wave4_pr3_parity(tmp_path: Path, monkeypatc
     ):
         res = runner.invoke(_load_cli_app(rel), cmd[2:])
         assert res.exit_code == 0, f"{rel} failed: {res.output}"
+
+
+
+def test_pr143_codex_variational_rfq_vwap_exact_and_cache_invalidation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex #1 & #5: RFQ marginal tranches reproduce exact $100k spread; expired cache is invalidated on empty refresh."""
+    quotes_obj = {
+        "base": {"bid": "99.99", "ask": "100.01"},
+        "size_1k": {"bid": "99.99", "ask": "100.01"},
+        "size_100k": {"bid": "99.95", "ask": "100.05"},
+    }
+    bids, asks = cds._build_variational_rfq_book(quotes_obj, mark_px=100.0)
+    b_1k, f_b1 = cds.compute_book_vwap(bids, 1_000.0)
+    a_1k, f_a1 = cds.compute_book_vwap(asks, 1_000.0)
+    assert f_b1 == pytest.approx(1_000.0, abs=0.1) and f_a1 == pytest.approx(1_000.0, abs=0.1)
+    assert (a_1k - b_1k) / 100.0 * 1e4 == pytest.approx(2.0, abs=0.05)
+
+    b_100k, f_b100 = cds.compute_book_vwap(bids, 100_000.0)
+    a_100k, f_a100 = cds.compute_book_vwap(asks, 100_000.0)
+    assert f_b100 == pytest.approx(100_000.0, abs=1.0) and f_a100 == pytest.approx(100_000.0, abs=1.0)
+    assert b_100k == pytest.approx(99.95, abs=1e-4)
+    assert a_100k == pytest.approx(100.05, abs=1e-4)
+    assert (a_100k - b_100k) / 100.0 * 1e4 == pytest.approx(10.0, abs=0.05)
+
+    # Expired RFQ cache must NOT survive a refresh that returns stats without usable RFQ quotes
+    call_n = {"n": 0}
+
+    def _var_handler(_req: httpx.Request) -> httpx.Response:
+        call_n["n"] += 1
+        if call_n["n"] == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "listings": [
+                        {
+                            "ticker": "ETH-PERP",
+                            "contract_type": "perpetual",
+                            "mark_price": "100.0",
+                            "volume_24h": "5000000",
+                            "open_interest": {"long_open_interest": "1000000", "short_open_interest": "1000000"},
+                            "funding": {"interval_seconds": 28800, "next": {"annualized_rate": "0.10"}},
+                            "quotes": quotes_obj,
+                        }
+                    ]
+                },
+            )
+        # Second response has mark & funding, NO RFQ quotes
+        return httpx.Response(
+            200,
+            json={
+                "listings": [
+                    {
+                        "ticker": "ETH-PERP",
+                        "contract_type": "perpetual",
+                        "mark_price": "105.0",
+                        "volume_24h": "5000000",
+                        "open_interest": {"long_open_interest": "1000000", "short_open_interest": "1000000"},
+                        "funding": {"interval_seconds": 28800, "next": {"annualized_rate": "0.10"}},
+                    }
+                ]
+            },
+        )
+
+    fake_now = {"t": 1_000.0}
+    monkeypatch.setattr(cds.time, "monotonic", lambda: fake_now["t"])
+    with httpx.Client(transport=httpx.MockTransport(_var_handler)) as c:
+        b1, a1 = cds.fetch_dex_l2_book(c, "variational", "ETH-PERP")
+        assert b1 and a1
+        # Advance past 120s TTL -> refresh returns no quotes -> must return empty book, NOT expired cache!
+        fake_now["t"] = 1_200.0
+        b2, a2 = cds.fetch_dex_l2_book(c, "variational", "ETH-PERP")
+        assert b2 == [] and a2 == []
+
+
+def test_pr143_codex_cex_dex_dual_maker_cap_retained_and_oi_cap_enforced_all_paths(tmp_path: Path) -> None:
+    """Codex #2 & #3: Dual-Maker ALO retains relaxed eff_l2_slip_cap; max_leg_oi_share caps normal L2 path & rejects below min clip."""
+    t0 = 1_796_000_000_000
+
+    # Part A: Dual-Maker ALO gate with 10 bps ToB spread (l2_slip = 5.0 bps > 4.0 bps max_l2_slip_bps)
+    # and dynamic payback disabled -> MUST STILL OPEN because eff_l2_slip_cap retains 5.0 bps!
+    cfg_dm = cxd.CexDexPaperConfig(
+        starting_capital_usd=50_000.0,
+        max_slots=2,
+        slot_notional_usd=4_000.0,
+        child_clip_usd=2_000.0,
+        min_adaptive_clip_usd=2_000.0,
+        entry_apr_pct=15.0,
+        min_persistence_ticks=1,
+        min_streak_spacing_hours=0.0,
+        min_tick_interval_ms=0,
+        max_l2_slip_bps=4.0,
+        entry_mode="maker_alo",
+        use_maker_fees=True,
+        enable_dynamic_slip_payback_gate=False,
+        enable_maker_first_legging=False,
+        enable_concave_child_slicing=False,
+        enable_adaptive_clip_sizing=False,
+        maker_alo_max_tob_spread_bps=12.0,
+        maker_alo_min_depth_25bps_mult=3.0,
+        max_leg_oi_share=0.025,
+        use_ewma_entry_gate=False,
+        require_7d_hl_funding_stability=False,
+        enforce_cex_settlement_clock=False,
+        cex_entry_blackout_min=0.0,
+        enabled_cex_venues=("okx",),
+    )
+    hl_q = {"ETH": cds.DexMarketQuote("hyperliquid", "ETH", "ETH", 100.0, 0.0005, 438.0, 50_000_000.0, 50_000_000.0, 10.0, 100.0)}
+    okx_q = {"ETH": cds.DexMarketQuote("okx", "ETH", "ETH-USDT-SWAP", 100.0, 0.00005, 43.8, 50_000_000.0, 50_000_000.0, 10.0, 100.0, 8.0, t0 + 4 * 3_600_000)}
+    # 10 bps ToB spread (99.95 / 100.05) with deep liquidity within 25 bps (> $20k >> 3x $2k)
+    wide_book = ([(99.95, 200.0), (99.85, 200.0)], [(100.05, 200.0), (100.15, 200.0)])
+
+    r_dm = cxd.run_cex_dex_paper_tick(
+        state_dir=tmp_path / "dm",
+        cfg=cfg_dm,
+        now_ms=t0,
+        hl_quotes=hl_q,
+        cex_quotes_by_venue={"okx": okx_q},
+        book_fetcher=lambda _v, _sym, _c=None: wide_book,
+    )
+    assert "ETH" in r_dm["state"]["positions"]
+
+    # Part B: OI sizing cap enforced on NORMAL L2 path (not bypassed) AND rejects when oi_cap < min_adaptive_clip_usd
+    cfg_oi = cxd.CexDexPaperConfig(
+        starting_capital_usd=50_000.0,
+        max_slots=2,
+        slot_notional_usd=10_000.0,
+        child_clip_usd=0.0,
+        min_adaptive_clip_usd=2_000.0,
+        entry_apr_pct=15.0,
+        min_persistence_ticks=1,
+        min_streak_spacing_hours=0.0,
+        min_tick_interval_ms=0,
+        min_other_oi_usd=10_000.0,
+        max_l2_slip_bps=10.0,
+        max_leg_oi_share=0.025,
+        use_ewma_entry_gate=False,
+        require_7d_hl_funding_stability=False,
+        enforce_cex_settlement_clock=False,
+        cex_entry_blackout_min=0.0,
+        enabled_cex_venues=("okx",),
+    )
+    tight_book = ([(99.99, 500.0)], [(100.01, 500.0)])
+    # CEX OI = $200k -> 2.5% cap = $5,000 (<= $10k slot, >= $2k min) -> MUST cap leg notional to $5,000!
+    okx_oi_200k = {"ETH": cds.DexMarketQuote("okx", "ETH", "ETH-USDT-SWAP", 100.0, 0.00005, 43.8, 50_000_000.0, 200_000.0, 2.0, 100.0, 8.0, t0 + 4 * 3_600_000)}
+    r_cap = cxd.run_cex_dex_paper_tick(
+        state_dir=tmp_path / "oi_cap",
+        cfg=cfg_oi,
+        now_ms=t0,
+        hl_quotes=hl_q,
+        cex_quotes_by_venue={"okx": okx_oi_200k},
+        book_fetcher=lambda _v, _sym, _c=None: tight_book,
+    )
+    assert "ETH" in r_cap["state"]["positions"]
+    assert r_cap["state"]["positions"]["ETH"]["leg_notional_usd"] == pytest.approx(5_000.0, abs=1.0)
+
+    # CEX OI = $50k -> 2.5% cap = $1,250 < $2,000 min_adaptive_clip_usd -> MUST REJECT (never raise cap back to $2,000)!
+    okx_oi_50k = {"ETH": cds.DexMarketQuote("okx", "ETH", "ETH-USDT-SWAP", 100.0, 0.00005, 43.8, 50_000_000.0, 50_000.0, 2.0, 100.0, 8.0, t0 + 4 * 3_600_000)}
+    r_rej = cxd.run_cex_dex_paper_tick(
+        state_dir=tmp_path / "oi_rej",
+        cfg=cfg_oi,
+        now_ms=t0,
+        hl_quotes=hl_q,
+        cex_quotes_by_venue={"okx": okx_oi_50k},
+        book_fetcher=lambda _v, _sym, _c=None: tight_book,
+    )
+    assert "ETH" not in r_rej["state"]["positions"]
+
+
+def test_pr143_codex_hip3_variational_discrete_8h_settlement_timing(tmp_path: Path) -> None:
+    """Codex #4: Variational RWA in HIP-3 preserves 8h settlement timing (09:00->10:00 books 0; 15:00->16:00 books full 8h coupon)."""
+    # Anchor at 16:00 UTC (8h period -> settlements at 00:00, 08:00, 16:00 UTC)
+    t_0900 = 1_796_461_200_000  # 2026-12-05 09:00:00 UTC
+    t_1000 = t_0900 + 3_600_000
+    t_1500 = t_0900 + 6 * 3_600_000
+    t_1600 = t_0900 + 7 * 3_600_000
+
+    # Verify fetch_variational_rwa_as_hip3_markets preserves funding_interval_h=8.0 and next_funding_ms
+    def _var_rwa_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "listings": [
+                    {
+                        "ticker": "NVDA-PERP",
+                        "contract_type": "perpetual",
+                        "mark_price": "100.0",
+                        "volume_24h": "2000000",
+                        "open_interest": {"long_open_interest": "1000000", "short_open_interest": "1000000"},
+                        "funding": {
+                            "interval_seconds": 28800,
+                            "next_timestamp": t_1600 / 1000.0,
+                            "next": {"annualized_rate": "-0.1752"},
+                        },
+                    }
+                ]
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(_var_rwa_handler)) as c:
+        var_mkts = hip3.fetch_variational_rwa_as_hip3_markets(c, hip3_bases={"NVDA"})
+    assert len(var_mkts) == 1
+    assert var_mkts[0].funding_interval_h == pytest.approx(8.0)
+    assert var_mkts[0].next_funding_ms == t_1600
+
+    # Verify HIP-3 paper discrete coupon accrual on Variational leg (short HL 1h + long Variational 8h)
+    hl_m = hip3.Hip3BuilderMarket(
+        dex="xyz",
+        dex_full_name="XYZ",
+        full_symbol="xyz:NVDA",
+        base_symbol="NVDA",
+        mark_px=100.0,
+        oracle_px=100.0,
+        basis_vs_oracle_bps=0.0,
+        funding_rate_h=0.0001,  # 1 bps/h on HL (1h settlement)
+        funding_apr_pct=87.6,
+        day_vol_usd=10_000_000.0,
+        oi_usd=10_000_000.0,
+        only_isolated=False,
+        max_leverage=10,
+        growth_mode=True,
+        est_maker_fee_bps=0.30,
+        funding_interval_h=1.0,
+    )
+    var_m = hip3.Hip3BuilderMarket(
+        dex="variational",
+        dex_full_name="Variational Omni RWA",
+        full_symbol="variational:NVDA-PERP",
+        base_symbol="NVDA",
+        mark_px=100.0,
+        oracle_px=100.0,
+        basis_vs_oracle_bps=0.0,
+        funding_rate_h=-0.0002,  # -2 bps/h -> long receives +2 bps/h * 8h = +16 bps coupon at 16:00 UTC!
+        funding_apr_pct=-175.2,
+        day_vol_usd=10_000_000.0,
+        oi_usd=10_000_000.0,
+        only_isolated=False,
+        max_leverage=10,
+        growth_mode=True,
+        est_maker_fee_bps=0.0,
+        funding_interval_h=8.0,
+        next_funding_ms=t_1600,
+    )
+    cfg_h3 = hp.Hip3PaperConfig(
+        starting_capital_usd=20_000.0,
+        max_slots=2,
+        slot_notional_usd=5_000.0,
+        min_clean_streak=1,
+        min_streak_spacing_hours=0.0,
+        min_tick_interval_ms=0,
+        entry_apr_pct=10.0,
+        enable_variational_rwa=True,
+        allowed_dexes=("xyz",),
+        block_off_hours_entries=False,
+        use_passive_alo=True,
+        use_taker_fees=False,
+    )
+    book = ([(99.99, 500.0)], [(100.01, 500.0)])
+    h3_dir = tmp_path / "hip3_var_discrete"
+    mock_h3_client = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=[])))
+    with mock_h3_client:
+        # Open at 09:00 UTC
+        r0 = hp.run_hip3_paper_tick(
+            mock_h3_client,
+            state_dir=h3_dir,
+            cfg=cfg_h3,
+            now_ms=t_0900,
+            markets=[hl_m, var_m],
+            book_fetcher=lambda _sym: book,
+        )
+        assert "NVDA" in r0["state"]["positions"]
+        # Tick 09:00 -> 10:00 UTC: HL settles 1h (+$0.50), Variational crosses NO 8h boundary ($0.00!)
+        r1 = hp.run_hip3_paper_tick(
+            mock_h3_client,
+            state_dir=h3_dir,
+            cfg=cfg_h3,
+            now_ms=t_1000,
+            markets=[hl_m, var_m],
+            book_fetcher=lambda _sym: book,
+        )
+        pos1 = r1["state"]["positions"]["NVDA"]
+        assert pos1["cum_short_funding_usd"] == pytest.approx(5_000.0 * 0.0001, abs=0.02)
+        assert pos1["cum_long_funding_usd"] == pytest.approx(0.0, abs=1e-4)
+
+        # Advance 10:00 -> 15:00 UTC (still no 16:00 boundary -> Variational STILL $0.00)
+        r2 = hp.run_hip3_paper_tick(
+            mock_h3_client,
+            state_dir=h3_dir,
+            cfg=cfg_h3,
+            now_ms=t_1500,
+            markets=[hl_m, var_m],
+            book_fetcher=lambda _sym: book,
+        )
+        assert r2["state"]["positions"]["NVDA"]["cum_long_funding_usd"] == pytest.approx(0.0, abs=1e-4)
+
+        # Tick 15:00 -> 16:00 UTC: crosses 16:00 UTC boundary -> Variational books FULL 8h coupon ($5k * 0.0002 * 8 = +$8.00)!
+        r3 = hp.run_hip3_paper_tick(
+            mock_h3_client,
+            state_dir=h3_dir,
+            cfg=cfg_h3,
+            now_ms=t_1600,
+            markets=[hl_m, var_m],
+            book_fetcher=lambda _sym: book,
+        )
+        assert r3["state"]["positions"]["NVDA"]["cum_long_funding_usd"] == pytest.approx(5_000.0 * 0.0002 * 8.0, abs=0.05)

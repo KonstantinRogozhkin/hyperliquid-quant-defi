@@ -2289,6 +2289,31 @@ def run_cex_dex_paper_tick(
                     )
                 if calendar_squeeze_used and cfg.squeeze_mismatch_clip_usd > 0.0:
                     max_entry_clip_usd = min(max_entry_clip_usd, float(cfg.squeeze_mismatch_clip_usd))
+                # Enforce per-leg OI sizing cap across ALL execution paths (normal L2, concave, adaptive, maker-first, dual-maker, dynamic).
+                if cfg.max_leg_oi_share > 0.0:
+                    oi_caps = [
+                        x * float(cfg.max_leg_oi_share)
+                        for x in (hl_oi_usd, oth_oi_usd)
+                        if math.isfinite(x) and x > 0.0
+                    ]
+                    if oi_caps:
+                        oi_cap_usd = round(min(oi_caps), 2)
+                        min_oi_clip = min(cfg.min_adaptive_clip_usd, max_entry_clip_usd)
+                        if oi_cap_usd < min_oi_clip or oi_cap_usd <= 0.0:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=coin,
+                                venue=v,
+                                apr_pct=apr_cand,
+                                reason="l2_gate",
+                                detail=f"oi_cap=${oi_cap_usd:.0f}<min=${min_oi_clip:.0f}",
+                                direction=cand_dir,
+                                short_hl=cand_short_hl,
+                                failed_gates=["l2_gate"],
+                            )
+                            continue
+                        max_entry_clip_usd = min(max_entry_clip_usd, oi_cap_usd)
                 eff_clip_usd = max_entry_clip_usd
                 concave_slice_count = 1
                 concave_child_clip_usd = (
@@ -2457,16 +2482,8 @@ def run_cex_dex_paper_tick(
                                 if cex_exec is not None and cex_filled >= mf_clip * 0.98:
                                     cex_slip = max(0.0, (cex_exec - cex_mid) / cex_mid * 1e4)
                                     if cex_slip + max(0.0, float(cfg.maker_subslot_lvr_bps)) <= cfg.max_l2_slip_bps:
-                                        # Scale maker-first child clips up to maker_first_max_slices (bounded by OI & slot cap)
-                                        oi_cap_mf = (
-                                            min(
-                                                (hl_oi_usd * cfg.max_leg_oi_share) if hl_oi_usd > 0.0 else max_entry_clip_usd,
-                                                (oth_oi_usd * cfg.max_leg_oi_share) if oth_oi_usd > 0.0 else max_entry_clip_usd,
-                                            )
-                                            if cfg.max_leg_oi_share > 0.0
-                                            else max_entry_clip_usd
-                                        )
-                                        cap_total_mf = min(max_entry_clip_usd, max(mf_clip, oi_cap_mf))
+                                        # Scale maker-first child clips up to maker_first_max_slices (bounded by OI-capped max_entry_clip_usd)
+                                        cap_total_mf = max_entry_clip_usd
                                         n_mf = max(1, min(int(cfg.maker_first_max_slices), int(math.floor(cap_total_mf / max(mf_clip, 1.0)))))
                                         eff_clip_usd = round(min(cap_total_mf, mf_clip * n_mf), 2)
                                         concave_slice_count = n_mf
@@ -2481,15 +2498,7 @@ def run_cex_dex_paper_tick(
                                 if cex_exec is not None and cex_filled >= mf_clip * 0.98:
                                     cex_slip = max(0.0, (cex_mid - cex_exec) / cex_mid * 1e4)
                                     if cex_slip + max(0.0, float(cfg.maker_subslot_lvr_bps)) <= cfg.max_l2_slip_bps:
-                                        oi_cap_mf = (
-                                            min(
-                                                (hl_oi_usd * cfg.max_leg_oi_share) if hl_oi_usd > 0.0 else max_entry_clip_usd,
-                                                (oth_oi_usd * cfg.max_leg_oi_share) if oth_oi_usd > 0.0 else max_entry_clip_usd,
-                                            )
-                                            if cfg.max_leg_oi_share > 0.0
-                                            else max_entry_clip_usd
-                                        )
-                                        cap_total_mf = min(max_entry_clip_usd, max(mf_clip, oi_cap_mf))
+                                        cap_total_mf = max_entry_clip_usd
                                         n_mf = max(1, min(int(cfg.maker_first_max_slices), int(math.floor(cap_total_mf / max(mf_clip, 1.0)))))
                                         eff_clip_usd = round(min(cap_total_mf, mf_clip * n_mf), 2)
                                         concave_slice_count = n_mf
@@ -2499,6 +2508,9 @@ def run_cex_dex_paper_tick(
                                         full_ok = True
                                         maker_first_leg = "hyperliquid"
                                         break
+
+                # Initialize effective slippage cap BEFORE the Dual-Maker ALO gate so passing it retains the relaxed cap.
+                eff_l2_slip_cap = cfg.max_l2_slip_bps
 
                 # Separate Dual-Maker ALO L2 gate (decoupled from 4 bps taker sweep cap):
                 # When both legs execute passively via ALO, verify ToB spread <= 12 bps and 25 bps depth >= 3x child clip.
@@ -2560,7 +2572,6 @@ def run_cex_dex_paper_tick(
                         full_ok = True
                         eff_l2_slip_cap = max(cfg.max_l2_slip_bps, l2_slip)
 
-                eff_l2_slip_cap = cfg.max_l2_slip_bps
                 if (
                     cfg.enable_dynamic_slip_payback_gate
                     and (
@@ -2569,7 +2580,7 @@ def run_cex_dex_paper_tick(
                         or (not full_ok)
                         or (not math.isfinite(l2_slip))
                         or (not math.isfinite(exec_basis))
-                        or l2_slip > cfg.max_l2_slip_bps
+                        or l2_slip > eff_l2_slip_cap
                     )
                 ):
                     disc_dyn = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))

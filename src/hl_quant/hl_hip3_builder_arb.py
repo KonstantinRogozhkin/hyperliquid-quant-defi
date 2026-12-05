@@ -82,6 +82,8 @@ class Hip3BuilderMarket:
     est_maker_fee_bps: float = 1.5
     last_growth_change_time: str | None = None
     growth_mode_lock_days_left: float | None = None
+    funding_interval_h: float = 1.0
+    next_funding_ms: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -427,6 +429,8 @@ def fetch_variational_rwa_as_hip3_markets(
                 est_maker_fee_bps=0.0,
                 last_growth_change_time=None,
                 growth_mode_lock_days_left=None,
+                funding_interval_h=float(q.funding_interval_h or 8.0),
+                next_funding_ms=q.next_funding_ms,
             )
         )
     return out
@@ -501,6 +505,8 @@ def fetch_lighter_rwa_as_hip3_markets(
                 est_maker_fee_bps=0.0,
                 last_growth_change_time=None,
                 growth_mode_lock_days_left=None,
+                funding_interval_h=float(q.funding_interval_h or 8.0),
+                next_funding_ms=q.next_funding_ms,
             )
         )
     return out

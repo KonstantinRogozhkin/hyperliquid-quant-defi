@@ -652,27 +652,45 @@ def _build_variational_rfq_book(
     if p_base is None:
         p_base = p_1k
 
-    # Marginal pricing tiers: $1k at size_1k, then smooth linear increments from $1k -> $100k
-    # so VWAP across [1k, 100k] matches linear RFQ spread interpolation.
+    # Marginal pricing tiers derived from cumulative RFQ execution costs:
+    # At cumulative notional k in [$1k, $100k], linear RFQ execution price is P_cum(k) = P_1 + ((k - 1k)/99k) * (P_100 - P_1),
+    # requiring cumulative base quantity U(k) = k / P_cum(k). Setting each marginal tranche's base size to
+    # dU = U(k_i) - U(k_{i-1}) and price to (k_i - k_{i-1}) / dU ensures compute_book_vwap(book, k_i) reproduces P_cum(k_i) exactly!
     bids: list[tuple[float, float]] = []
     asks: list[tuple[float, float]] = []
     b1, a1 = min(p_base[0], p_1k[0]), max(p_base[1], p_1k[1])
     b100, a100 = min(b1, p_100k[0]), max(a1, p_100k[1])
     # Top-of-book $1,000 tranche
-    bids.append((b1, 1_000.0 / b1))
-    asks.append((a1, 1_000.0 / a1))
+    u_bid_prev = 1_000.0 / b1
+    u_ask_prev = 1_000.0 / a1
+    bids.append((b1, u_bid_prev))
+    asks.append((a1, u_ask_prev))
     # 5 marginal tranches covering ($1k..$100k]
     knots = (5_000.0, 10_000.0, 25_000.0, 50_000.0, 100_000.0)
     prev_k = 1_000.0
     for k_usd in knots:
-        mid_k = 0.5 * (prev_k + k_usd)
-        frac = min(1.0, max(0.0, (mid_k - 1_000.0) / 99_000.0))
-        bk = b1 + frac * (b100 - b1)
-        ak = a1 + frac * (a100 - a1)
+        frac = min(1.0, max(0.0, (k_usd - 1_000.0) / 99_000.0))
+        b_cum = b1 + frac * (b100 - b1)
+        a_cum = a1 + frac * (a100 - a1)
         tranche_usd = k_usd - prev_k
-        if bk > 0.0 and ak >= bk and tranche_usd > 0.0:
-            bids.append((bk, tranche_usd / bk))
-            asks.append((ak, tranche_usd / ak))
+        if b_cum > 0.0 and a_cum >= b_cum and tranche_usd > 0.0:
+            u_bid_cur = k_usd / b_cum
+            u_ask_cur = k_usd / a_cum
+            du_bid = u_bid_cur - u_bid_prev
+            du_ask = u_ask_cur - u_ask_prev
+            if du_bid > 0.0 and du_ask > 0.0:
+                bk = tranche_usd / du_bid
+                ak = tranche_usd / du_ask
+                if bk > 0.0 and ak >= bk:
+                    bids.append((bk, du_bid))
+                    asks.append((ak, du_ask))
+                    u_bid_prev = u_bid_cur
+                    u_ask_prev = u_ask_cur
+            else:
+                bids.append((b_cum, tranche_usd / b_cum))
+                asks.append((a_cum, tranche_usd / a_cum))
+                u_bid_prev += tranche_usd / b_cum
+                u_ask_prev += tranche_usd / a_cum
         prev_k = k_usd
     bids.sort(key=lambda t: -t[0])
     asks.sort(key=lambda t: t[0])
@@ -761,11 +779,11 @@ def fetch_variational_quotes(
             next_funding_ms=next_ms,
         )
 
-    if book_updates:
-        with _VARIATIONAL_BOOK_LOCK:
-            if len(_VARIATIONAL_BOOK_CACHE) > 64 and cache_key not in _VARIATIONAL_BOOK_CACHE:
-                _VARIATIONAL_BOOK_CACHE.clear()
-            _VARIATIONAL_BOOK_CACHE[cache_key] = (time.monotonic(), book_updates)
+    with _VARIATIONAL_BOOK_LOCK:
+        if len(_VARIATIONAL_BOOK_CACHE) > 64 and cache_key not in _VARIATIONAL_BOOK_CACHE:
+            _VARIATIONAL_BOOK_CACHE.clear()
+        # Always replace cache entry (even when empty) so expired RFQ books never survive an empty refresh.
+        _VARIATIONAL_BOOK_CACHE[cache_key] = (time.monotonic(), book_updates)
     return out
 
 
@@ -1074,8 +1092,8 @@ def fetch_dex_l2_book(
                     return c_books[raw_symbol]
             fetch_variational_quotes(client)
             with _VARIATIONAL_BOOK_LOCK:
-                _, c_books2 = _VARIATIONAL_BOOK_CACHE.get(c_key, (0.0, {}))
-                if raw_symbol in c_books2:
+                c_ts2, c_books2 = _VARIATIONAL_BOOK_CACHE.get(c_key, (0.0, {}))
+                if c_books2 and (time.monotonic() - c_ts2) < _VARIATIONAL_BOOK_TTL_S and raw_symbol in c_books2:
                     return c_books2[raw_symbol]
             return [], []
     except Exception:
