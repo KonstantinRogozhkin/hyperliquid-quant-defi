@@ -911,13 +911,14 @@ def _extract_strategy_trades(
                 notional = notional + partial_acc["notional"]
             exit_cost_usd = abs(_f(rec.get("cost_usd"))) + _f(partial_acc.get("exit_cost"))
             entry_cost_usd = abs(_f(prev_open.get("entry_cost_usd")))
+            settle_fee_usd = max(0.0, _f(rec.get("settle_fee_usd")))
             raw_rt_cost = _opt_f(rec.get("round_trip_cost_usd"))
             if raw_rt_cost is not None:
                 rt_cost_usd = raw_rt_cost + _f(partial_acc.get("rt_cost"))
             else:
-                rt_cost_usd = entry_cost_usd + exit_cost_usd
-            if entry_cost_usd <= 0.0 and rt_cost_usd > exit_cost_usd:
-                entry_cost_usd = rt_cost_usd - exit_cost_usd
+                rt_cost_usd = entry_cost_usd + exit_cost_usd + settle_fee_usd
+            if entry_cost_usd <= 0.0 and rt_cost_usd > (exit_cost_usd + settle_fee_usd):
+                entry_cost_usd = rt_cost_usd - exit_cost_usd - settle_fee_usd
             entry_cost_bps = round((entry_cost_usd / notional) * 1e4, 2) if notional > 0 else None
             exit_cost_bps = round((exit_cost_usd / notional) * 1e4, 2) if notional > 0 else None
 
@@ -1263,6 +1264,7 @@ def _extract_strategy_trades(
                         "exit_fee": round(exit_fee, 4),
                         "entry_slippage": round(entry_slip, 4),
                         "exit_slippage": round(exit_slip, 4),
+                        **({"settle_fee": round(settle_fee_usd, 4)} if settle_fee_usd > 0.0 else {}),
                     },
                     "slippage_audit_bps": {
                         "modeled_rt_bps": modeled_rt_bps,

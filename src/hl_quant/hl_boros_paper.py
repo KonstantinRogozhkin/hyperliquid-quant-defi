@@ -893,7 +893,11 @@ def run_boros_paper_tick(
     for mk_id, mkt_row in mkt_by_id.items():
         is_spread_row = _is_spread_market_row(mkt_row)
         flt_opt = _resolve_live_floating_apr(mkt_row, is_spread_mkt=is_spread_row)
-        ext_ewma = _extract_external_ewma_float(mkt_row, is_spread_row=is_spread_row)
+        ext_ewma = _extract_external_ewma_float(
+            mkt_row,
+            is_spread_row=is_spread_row,
+            prefer_14d=cfg.prefer_ewma_14d,
+        )
         if flt_opt is None and ext_ewma is None:
             continue
         prev_ew = ewma_map.get(mk_id)
@@ -1301,6 +1305,7 @@ def run_boros_paper_tick(
                         "basis_pnl_usd": round(_f(pos.get("mtm_value_usd")), 4),
                         "settle_fee_usd": round(_f(pos.get("cum_settle_fee_usd")), 4),
                         "cost_usd": round(exit_cost, 4),
+                        "round_trip_cost_usd": round(_f(pos.get("cum_cost_usd")) + exit_cost, 4),
                         "hours_held": _f(pos.get("hours_held"), 0.0),
                         "final_net_pnl_usd": round(final_net, 4),
                         "reason": reason,

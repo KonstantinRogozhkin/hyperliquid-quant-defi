@@ -6879,7 +6879,11 @@ def run_mm_paper_queue_tick(
                     if abs(move_bps) > 0.0
                     else 0.0
                 )
-            if (move_bps < 0.0 and dec.bid_px is None) or (move_bps > 0.0 and dec.ask_px is None):
+            if (
+                (dec.bid_px is None and dec.ask_px is None)
+                or (move_bps < 0.0 and dec.bid_px is None)
+                or (move_bps > 0.0 and dec.ask_px is None)
+            ):
                 fills_delta = 0
                 adverse_fills_delta = 0
                 non_adverse_fills_delta = 0
@@ -6910,23 +6914,62 @@ def run_mm_paper_queue_tick(
                 new_inv_usd = 0.0
                 tick_coin_pnl = inv_mtm_pnl + spread_cap_delta + maker_fee_delta + funding_pnl
             else:
-                spread_cap_delta = coin_params.base_order_usd * fills_delta * (fill_half_sp_bps / 1e4)
-                adv_sel_delta = -coin_params.base_order_usd * fills_delta * (adverse_cost_bps / 1e4)
-                maker_fee_delta = -coin_params.base_order_usd * fills_delta * (eff_maker_fee / 1e4)
-                if fills_delta == 0 or (fills_delta == 2 and adverse_fills_delta == 0):
-                    inv_delta = 0.0
-                elif move_bps > 0.0:
-                    inv_delta = -coin_params.base_order_usd
-                elif move_bps < 0.0:
-                    inv_delta = coin_params.base_order_usd
-                else:
-                    inv_delta = -0.25 * prev_inv_usd
-                new_inv_usd = max(
-                    -coin_params.max_inventory_usd,
-                    min(coin_params.max_inventory_usd, prev_inv_usd + inv_delta),
+                _, _, dvol_inv_scale_q, _ = evaluate_dvol_mm_guard(btc_dvol, btc_dvol_24h_ratio)
+                eff_max_inv_q = coin_params.max_inventory_usd * dvol_inv_scale_q
+                bid_q_usd = (
+                    (float(dec.bid_sz) * float(dec.bid_px))
+                    if (dec.bid_px is not None and dec.bid_sz > 0.0)
+                    else 0.0
                 )
+                ask_q_usd = (
+                    (float(dec.ask_sz) * float(dec.ask_px))
+                    if (dec.ask_px is not None and dec.ask_sz > 0.0)
+                    else 0.0
+                )
+                if fills_delta == 0:
+                    fill_ntl_total = 0.0
+                    inv_delta = 0.0
+                elif fills_delta == 2 and adverse_fills_delta == 0:
+                    fill_ntl_total = (
+                        (bid_q_usd + ask_q_usd)
+                        if (bid_q_usd > 0.0 and ask_q_usd > 0.0)
+                        else (2.0 * coin_params.base_order_usd)
+                    )
+                    inv_delta = (bid_q_usd - ask_q_usd) if (bid_q_usd > 0.0 and ask_q_usd > 0.0) else 0.0
+                elif move_bps > 0.0:
+                    fill_ntl_total = ask_q_usd if ask_q_usd > 0.0 else coin_params.base_order_usd
+                    inv_delta = -fill_ntl_total
+                elif move_bps < 0.0:
+                    fill_ntl_total = bid_q_usd if bid_q_usd > 0.0 else coin_params.base_order_usd
+                    inv_delta = fill_ntl_total
+                else:
+                    if prev_inv_usd > 0.0 and ask_q_usd > 0.0:
+                        inv_delta = -min(ask_q_usd, max(0.25 * prev_inv_usd, coin_params.min_order_usd), prev_inv_usd)
+                        fill_ntl_total = abs(inv_delta)
+                    elif prev_inv_usd < 0.0 and bid_q_usd > 0.0:
+                        inv_delta = min(bid_q_usd, max(0.25 * (-prev_inv_usd), coin_params.min_order_usd), -prev_inv_usd)
+                        fill_ntl_total = abs(inv_delta)
+                    elif dec.bid_px is not None and dec.ask_px is not None:
+                        fill_ntl_total = min(bid_q_usd, ask_q_usd) if (bid_q_usd > 0.0 and ask_q_usd > 0.0) else coin_params.base_order_usd
+                        inv_delta = 0.0
+                    else:
+                        fill_ntl_total = 0.0
+                        inv_delta = 0.0
+                        fills_delta = 0
+                        non_adverse_fills_delta = 0
+                spread_cap_delta = fill_ntl_total * (fill_half_sp_bps / 1e4)
+                adv_sel_delta = -fill_ntl_total * (adverse_cost_bps / 1e4)
+                maker_fee_delta = -fill_ntl_total * (eff_maker_fee / 1e4)
+                cand_inv_usd = prev_inv_usd + inv_delta
+                if eff_max_inv_q > 0.0:
+                    # Respect reduced DVOL inventory cap without silently teleporting pre-existing excess inventory.
+                    cap_pos = max(eff_max_inv_q, prev_inv_usd) if prev_inv_usd > eff_max_inv_q else eff_max_inv_q
+                    cap_neg = min(-eff_max_inv_q, prev_inv_usd) if prev_inv_usd < -eff_max_inv_q else -eff_max_inv_q
+                    new_inv_usd = max(cap_neg, min(cap_pos, cand_inv_usd))
+                else:
+                    new_inv_usd = prev_inv_usd
                 tick_coin_pnl = (
-                    coin_params.base_order_usd * fills_delta * (realized_markout_bps / 1e4)
+                    fill_ntl_total * (realized_markout_bps / 1e4)
                     + inv_mtm_pnl
                     + funding_pnl
                 )

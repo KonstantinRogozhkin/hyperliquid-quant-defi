@@ -630,3 +630,131 @@ def test_pr138_codex_regressions_nav_guard_settle_fee_cex_retention_and_ws_dvol_
     assert refresh_calls["n"] >= 1
     assert res_ws["btc_dvol"] == pytest.approx(80.0)
     assert str(res_ws["summaries"]["xyz:SILVER"]["halt_reason"]).startswith("btc_dvol_halt:")
+
+
+def test_pr138_round2_ewma14_open_pos_dvol_queue_cap_and_boros_settle_fee_telemetry(tmp_path: Path) -> None:
+    """PR #138 round-2 Codex regressions: prefer_ewma_14d persists for open Boros positions, queue sim honors reduced DVOL inv cap, and closed Boros telemetry reconciles settle_fee_usd."""
+    t0 = 1_796_000_000_000
+
+    # 1 & 3. Open Boros position with BOTH ewma_72h (2.0%) and ewma_14d (11.5%) + continuous settle_fee:
+    # next tick must keep ewma_14d (11.5%) on the open position, AND maturity close must report
+    # round_trip_cost_usd including settle_fee_usd so gross_alpha - round_trip_cost_usd == net_pnl_usd!
+    cfg_b = bp.BorosPaperConfig(
+        starting_capital_usd=25_000.0,
+        max_slots=2,
+        slot_notional_usd=25_000.0,
+        min_days_to_maturity=10.0,
+        max_days_to_maturity=60.0,
+        min_entry_edge_apr_pct=1.5,
+        min_spread_apr_pct=1.0,
+        base_edge_apr_pct=1.0,
+        jump_buffer_apr_pct=0.25,
+        max_payback_ttm_share=0.35,
+        min_locked_roe_excess_over_tier0_pct=3.0,
+        reserve_tier0_apr_pct=7.0,
+        hold_to_maturity=True,
+        enable_roll_down_exit=False,
+        enable_underwater_legacy_exit=False,
+        prefer_ewma_14d=True,
+        use_term_ewma_exit_reference=True,
+        use_market_margin_ratio=True,
+        use_market_cost_model=True,
+        enable_settle_fee_accrual=True,
+        use_maker_entry_order=True,
+        use_limit_exit_order=True,
+        scale_boros_fee_by_ttm=True,
+        include_perp_hedge_cost=False,
+    )
+    mkt_both = {
+        "market_id": 241, "venue": "hyperliquid", "symbol": "HL-BTC-DEC", "name": "Hyperliquid BTC", "underlying": "BTC",
+        "is_spread_market": False, "is_hyperliquid": True, "days_to_maturity": 30.0, "is_actionable": True,
+        "mark_apr_pct": 6.0, "best_bid_apr_pct": 5.9, "best_ask_apr_pct": 6.0, "floating_apr_pct": 11.5,
+        "ewma_72h_floating_apr_pct": 2.0, "ewma_14d_floating_apr_pct": 11.5,
+        "safe_margin_ratio": 0.03, "collateral_symbol": "USDT0",
+        "taker_fee_bps": 5.0, "settle_fee_apr_pct": 0.10, "l2_half_spread_apr_pct": 0.05,
+    }
+    b_dir = tmp_path / "hl_boros_paper"
+    r_open = bp.run_boros_paper_tick(state_dir=b_dir, cfg=cfg_b, now_ms=t0, snapshot={"observed_at_ms": t0, "markets": [mkt_both]})
+    assert "241" in r_open["state"]["positions"]
+    # Advance 10 days: open position MUST still track 14d EWMA (11.5%), NOT revert to 72h (2.0%)!
+    t1 = t0 + 10 * 86_400_000
+    r_mid = bp.run_boros_paper_tick(state_dir=b_dir, cfg=cfg_b, now_ms=t1, snapshot={"observed_at_ms": t1, "markets": [{**mkt_both, "days_to_maturity": 20.0}]})
+    assert r_mid["state"]["positions"]["241"]["ewma_floating_apr_pct"] == pytest.approx(11.5)
+    # Close at maturity (entry_cost=0 on USDT0 maker, exit_cost=0 at maturity, ONLY settle_fee_usd > 0!)
+    t2 = t0 + 30 * 86_400_000
+    r_cls = bp.run_boros_paper_tick(state_dir=b_dir, cfg=cfg_b, now_ms=t2, snapshot={"observed_at_ms": t2, "markets": [{**mkt_both, "days_to_maturity": 0.0}]})
+    cls_row = next(tr for tr in r_cls["trades"] if tr["action"] == "CLOSE")
+    assert cls_row["settle_fee_usd"] > 0.0
+    assert cls_row["round_trip_cost_usd"] == pytest.approx(cls_row["settle_fee_usd"], abs=1e-4)
+
+    tr_tel = build_trades_payload(tmp_path, strategy="boros_paper", status="closed")["trades"][0]
+    assert tr_tel["round_trip_cost_usd"] == pytest.approx(cls_row["settle_fee_usd"], abs=1e-3)
+    assert tr_tel["costs_breakdown_usd"]["settle_fee"] == pytest.approx(cls_row["settle_fee_usd"], abs=1e-3)
+    assert tr_tel["gross_alpha_usd"] - tr_tel["round_trip_cost_usd"] == pytest.approx(tr_tel["net_pnl_usd"], abs=1e-2)
+
+    # 2. Queue simulator enforces DVOL 0.25x inventory reduction on fills:
+    # max_inventory_usd=$1,000, DVOL=65 -> reduced cap=$250.
+    # (a) Starting at $300 long: downward sweep must NOT buy more (dec.bid_px is None)!
+    # (b) Starting at $200 long: downward sweep buys at most $50 (capped at reduced $250, not $300)!
+    mm_root = tmp_path / "mm_dvol_queue"
+    cal_dir = mm_root / "hl_mm_calibration"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    (cal_dir / "calibration.json").write_text(
+        json.dumps(
+            {
+                "xyz:SILVER": {
+                    "coin": "xyz:SILVER",
+                    "calibration_ok": True,
+                    "observed_at_ms": t0 - 60_000,
+                    "implied_min_half_spread_bps": 2.0,
+                    "maker_fee_bps": 0.30,
+                    "adverse_term_bps": 1.70,
+                    "empirical_sigma_tau_bps": 3.0,
+                    "kappa": 0.5,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    q_dir = mm_root / "hl_mm_paper_queue"
+    q_dir.mkdir(parents=True, exist_ok=True)
+    q_params = mm.ASParams.mm_v31_hip3_growth(
+        require_book_half_spread_ge_calibrated=False,
+        max_inventory_usd=1_000.0,
+        base_order_usd=100.0,
+        clamp_to_bbo=False,
+    )
+    # Case (a): pre-existing $300 long > $250 DVOL cap -> downward sweep (-15 bps) MUST NOT fill bid!
+    (q_dir / "summary.json").write_text(
+        json.dumps({"observed_at_ms": t0, "summaries": {"xyz:SILVER": {"inventory_usd": 300.0, "last_mid_px": 30.0, "observed_at_ms": t0}}}),
+        encoding="utf-8",
+    )
+    res_a = mm.run_mm_paper_queue_tick(
+        mm_root,
+        coins=("xyz:SILVER",),
+        snapshots={"xyz:SILVER": ([(29.945, 500.0)], [(29.965, 500.0)])},  # -15 bps downward sweep
+        params=q_params,
+        out_subdir="hl_mm_paper_queue",
+        now_ms=t0 + 5_000,
+        growth_mode_by_coin={"xyz:SILVER": True},
+        btc_dvol=65.0,
+    )
+    assert res_a["summaries"]["xyz:SILVER"]["inventory_usd"] == pytest.approx(300.0)
+    assert res_a["summaries"]["xyz:SILVER"]["fills_count"] == 0
+
+    # Case (b): pre-existing $200 long < $250 DVOL cap -> downward sweep (-15 bps) fills at most $50 -> capped at $250!
+    (q_dir / "summary.json").write_text(
+        json.dumps({"observed_at_ms": t0, "summaries": {"xyz:SILVER": {"inventory_usd": 200.0, "last_mid_px": 30.0, "observed_at_ms": t0}}}),
+        encoding="utf-8",
+    )
+    res_b = mm.run_mm_paper_queue_tick(
+        mm_root,
+        coins=("xyz:SILVER",),
+        snapshots={"xyz:SILVER": ([(29.945, 500.0)], [(29.965, 500.0)])},
+        params=q_params,
+        out_subdir="hl_mm_paper_queue",
+        now_ms=t0 + 5_000,
+        growth_mode_by_coin={"xyz:SILVER": True},
+        btc_dvol=65.0,
+    )
+    assert res_b["summaries"]["xyz:SILVER"]["inventory_usd"] <= 250.0 + 1e-6
