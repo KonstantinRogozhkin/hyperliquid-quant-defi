@@ -1039,6 +1039,9 @@ export interface ApiTokenIssueResponse {
   expires_at_utc: string;
 }
 
+/** GET /api/v1/auth/api-token/current — last minted token, read back from its HttpOnly cookie. */
+export type ApiTokenCurrentResponse = { present: false } | ({ present: true } & ApiTokenIssueResponse);
+
 export interface ApiTokenVerifyResponse {
   valid: boolean;
   scope: string;

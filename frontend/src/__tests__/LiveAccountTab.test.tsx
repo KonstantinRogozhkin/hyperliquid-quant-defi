@@ -262,12 +262,15 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     // Exactly 5 top-level human workspaces (Portfolio, Market Radar, Strategies, API, System)
     expect(screen.getAllByRole("tab")).toHaveLength(5);
 
-    // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Demo Portfolio
+    // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Demo Portfolio — except the single
+    // local cookie check /api/v1/auth/session that restores a persisted MetaMask SIWE session.
     const liveCallsBefore = fetchSpy.mock.calls.filter(([u]) => {
       const s = String(u);
-      return s.includes("/api/v1/live/") || s.includes("/api/v1/auth/");
+      return (s.includes("/api/v1/live/") || s.includes("/api/v1/auth/")) && !s.endsWith("/api/v1/auth/session");
     });
     expect(liveCallsBefore).toHaveLength(0);
+    const sessionChecks = fetchSpy.mock.calls.filter(([u]) => String(u).endsWith("/api/v1/auth/session"));
+    expect(sessionChecks).toHaveLength(1);
 
     // Open Market Radar -> Live Cross-Exchange Spreads load immediately; Simple mode hides PRO columns
     await user.click(screen.getByRole("tab", { name: /Market Radar/i }));

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLang, type Lang } from "../i18n";
-import type { ApiTokenIssueResponse, ApiTokenVerifyResponse, AuthSessionPayload } from "../types";
+import type {
+  ApiTokenCurrentResponse,
+  ApiTokenIssueResponse,
+  ApiTokenVerifyResponse,
+  AuthSessionPayload,
+} from "../types";
 
 interface Eip1193Provider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -22,6 +27,13 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     auth: "bearer",
     summaryEn: "Verify your read-only API token, scope (stats:read), wallet address, and expiration.",
     summaryRu: "Проверить валидность read-only токена, scope (stats:read), адрес кошелька и срок действия.",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/auth/api-token/current",
+    auth: "siwe_cookie",
+    summaryEn: "Show the last minted read-only token again (HttpOnly cookie, same signed-in wallet only).",
+    summaryRu: "Повторно показать последний выпущенный read-only токен (HttpOnly-cookie, только тому же кошельку).",
   },
   {
     method: "GET",
@@ -447,6 +459,36 @@ export function ApiWorkspace({
     };
   }, [walletSession, onSessionChange]);
 
+  // Restore the last minted token after a reload. The backend keeps it in an HttpOnly cookie and
+  // returns it only to a SIWE session of the same wallet — nothing is written to localStorage.
+  const sessionAddress = session?.authenticated ? (session.address ?? null) : null;
+  useEffect(() => {
+    if (!sessionAddress) {
+      setIssuedToken(null);
+      setVerifyResult(null);
+      setShowToken(false);
+      return;
+    }
+    let active = true;
+    void fetch("/api/v1/auth/api-token/current", { cache: "no-store", credentials: "same-origin" })
+      .then((res) => (res.ok ? (res.json() as Promise<ApiTokenCurrentResponse>) : null))
+      .then((doc) => {
+        if (!active) return;
+        setIssuedToken((prev) => {
+          if (prev && prev.address.toLowerCase() === sessionAddress.toLowerCase()) return prev;
+          if (!doc || !doc.present) return null;
+          const { present: _present, ...tok } = doc;
+          return tok;
+        });
+      })
+      .catch(() => {
+        // Keep whatever is already shown
+      });
+    return () => {
+      active = false;
+    };
+  }, [sessionAddress]);
+
   const docsMarkdown = useMemo(
     () => buildApiDocsMarkdown(originUrl, lang, issuedToken?.token ?? null),
     [originUrl, lang, issuedToken?.token],
@@ -759,8 +801,8 @@ export function ApiWorkspace({
                 </div>
                 <div className="muted" style={{ marginTop: 6, fontSize: "0.8rem" }}>
                   {t(
-                    "Stored in memory only (never saved to localStorage). Copy it now — refreshing the page clears it.",
-                    "Хранится только в оперативной памяти (не сохраняется в localStorage). Скопируйте сейчас — при обновлении страницы он исчезнет.",
+                    "Kept in a secure HttpOnly cookie (never in localStorage) until it expires or you sign out — it is shown again after a page reload while you are signed in with this wallet.",
+                    "Хранится в защищённой HttpOnly-cookie (не в localStorage) до истечения срока или выхода — после обновления страницы токен снова виден, пока вы вошли этим кошельком.",
                   )}
                 </div>
                 {verifyResult && (
