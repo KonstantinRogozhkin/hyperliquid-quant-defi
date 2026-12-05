@@ -525,6 +525,11 @@ def build_testnet_alo_diagnostics(
         if total_loss > 0.0:
             worst_share_pct = round((abs(worst_pnl) / total_loss) * 100.0, 2)
 
+    tn_dd_hwm = _opt_f(tn_risk.get("drawdown_pct"))
+    tn_dd_peak = _opt_f(tn_risk.get("drawdown_from_peak_pct"))
+    tn_max_dd = _opt_f(tn_risk.get("max_drawdown_pct"))
+    tn_cap_loss = _opt_f(tn_risk.get("capital_loss_pct"))
+
     return {
         "idle_reason": idle_reason,
         "perps_available_margin_usd": perps_avail,
@@ -539,6 +544,10 @@ def build_testnet_alo_diagnostics(
         "zero_orders_benign": zero_orders_benign,
         "testnet_execution_enabled": testnet_enabled,
         "explicitly_disabled": explicitly_disabled,
+        "drawdown_pct": round(tn_dd_hwm, 4) if tn_dd_hwm is not None else None,
+        "drawdown_from_peak_pct": round(tn_dd_peak, 4) if tn_dd_peak is not None else None,
+        "max_drawdown_pct": round(tn_max_dd, 4) if tn_max_dd is not None else None,
+        "capital_loss_pct": round(tn_cap_loss, 4) if tn_cap_loss is not None else None,
         "worst_contributor_coin": worst_coin,
         "worst_contributor_share_of_loss_pct": worst_share_pct,
         "illiquid_fills_gt_100bps_drift_count": illiquid_gt100,
@@ -1128,7 +1137,22 @@ def evaluate_system_invariants(
                 }
             )
     inv06_fail = bool(inv06_offenders)
+    inv06_legacy_only = bool(
+        inv06_offenders
+        and norm_window in ("24h", "7d")
+        and all(o.get("window") == "itd_fallback" for o in inv06_offenders)
+    )
     worst_inv06 = max(inv06_offenders, key=lambda x: x["premature_exit_rate_pct"]) if inv06_offenders else None
+    inv06_details_str = ", ".join(
+        f"{o['strategy_id']} [{o['window']}] (premature {o['premature_exit_rate_pct']}%, cost/alpha "
+        + (
+            f"{o['cost_to_gross_alpha_ratio']}x"
+            if o["cost_to_gross_alpha_ratio"] is not None
+            else "∞ (gross<=0)"
+        )
+        + ")"
+        for o in inv06_offenders[:4]
+    )
     invariants.append(
         _make_invariant(
             "INV-06",
@@ -1138,23 +1162,23 @@ def evaluate_system_invariants(
             component=worst_inv06["strategy_id"] if worst_inv06 else "execution",
             formula="closed >= 5 => premature_exit_rate < 40% and costs / gross_carry < 0.8",
             message=(
-                f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps: "
-                + ", ".join(
-                    f"{o['strategy_id']} (premature {o['premature_exit_rate_pct']}%, cost/alpha "
-                    + (
-                        f"{o['cost_to_gross_alpha_ratio']}x"
-                        if o["cost_to_gross_alpha_ratio"] is not None
-                        else "∞ (gross<=0)"
-                    )
-                    + ")"
-                    for o in inv06_offenders[:4]
+                f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (legacy ITD fallback; 0 active breaches in {norm_window} window): "
+                + inv06_details_str
+                if inv06_legacy_only
+                else (
+                    f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (window={norm_window}): "
+                    + inv06_details_str
+                    if inv06_fail
+                    else f"All sleeves with >=5 closed trades keep premature exits <40% and cost/alpha <0.8x (window={norm_window})"
                 )
-                if inv06_fail
-                else "All sleeves with >=5 closed trades keep premature exits <40% and cost/alpha <0.8x"
             ),
             metric_value=worst_inv06["premature_exit_rate_pct"] if worst_inv06 else 0.0,
             threshold=40.0,
-            evidence={"offenders": inv06_offenders},
+            evidence={
+                "requested_window": norm_window,
+                "legacy_itd_fallback_only": inv06_legacy_only,
+                "offenders": inv06_offenders,
+            },
         )
     )
 
@@ -1454,31 +1478,42 @@ def evaluate_system_invariants(
         tn_diag["perps_equity_usd"] <= 50.0
         or (tn_diag["orders_24h"] <= 0 and not tn_benign_idle and not tn_book_only_warn)
     )
+    dd_peak_12 = tn_diag.get("drawdown_from_peak_pct")
+    dd_hwm_12 = tn_diag.get("drawdown_pct")
+    cap_loss_12 = tn_diag.get("capital_loss_pct")
+    dd_suffix_12 = ""
+    if dd_peak_12 is not None and float(dd_peak_12) > 0.0:
+        dd_parts = [f"all_time_dd={float(dd_peak_12):.2f}%"]
+        if dd_hwm_12 is not None:
+            dd_parts.append(f"hwm_dd={float(dd_hwm_12):.2f}%")
+        if cap_loss_12 is not None:
+            dd_parts.append(f"cap_loss={float(cap_loss_12):.2f}%")
+        dd_suffix_12 = "; " + ", ".join(dd_parts)
     if inv12_fail:
         inv12_status = "FAIL"
         inv12_severity = "critical"
         inv12_msg = (
             f"Testnet ALO blocked ({tn_diag['idle_reason']}): perps_equity=${tn_diag['perps_equity_usd']:.2f}, "
-            f"spot_usdc_trapped=${tn_diag['spot_usdc_trapped_usd']:.2f}, orders_24h={tn_diag['orders_24h']}"
+            f"spot_usdc_trapped=${tn_diag['spot_usdc_trapped_usd']:.2f}, orders_24h={tn_diag['orders_24h']}{dd_suffix_12}"
         )
     elif tn_book_only_warn:
         inv12_status = "WARN"
         inv12_severity = "warning"
         inv12_msg = (
             f"Testnet ALO funded (${tn_diag['perps_equity_usd']:.2f}), entries gated by Testnet L2/oracle guards "
-            f"({', '.join(tn_diag.get('book_blocked_coins_24h') or []) or 'thin_book'})"
+            f"({', '.join(tn_diag.get('book_blocked_coins_24h') or []) or 'thin_book'}){dd_suffix_12}"
         )
     elif tn_benign_idle:
         inv12_status = "PASS"
         inv12_severity = "ok"
         inv12_msg = (
             f"Testnet ALO funded and healthy (perps_equity=${tn_diag['perps_equity_usd']:.2f}, "
-            f"{tn_diag['idle_reason']}, live_cycles_24h={tn_diag.get('live_cycles_24h', 0)})"
+            f"{tn_diag['idle_reason']}, live_cycles_24h={tn_diag.get('live_cycles_24h', 0)}{dd_suffix_12})"
         )
     elif tn_enforced:
         inv12_status = "PASS"
         inv12_severity = "ok"
-        inv12_msg = f"Testnet ALO funded (perps_equity=${tn_diag['perps_equity_usd']:.2f}, orders_24h={tn_diag['orders_24h']})"
+        inv12_msg = f"Testnet ALO funded (perps_equity=${tn_diag['perps_equity_usd']:.2f}, orders_24h={tn_diag['orders_24h']}{dd_suffix_12})"
     else:
         inv12_status = "PASS"
         inv12_severity = "ok"

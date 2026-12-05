@@ -495,8 +495,8 @@ def build_hyperevm_yield_strategies(
         pt_drag = max(0.0, _f(pt_m.get("bridge_roll_drag_pct"), 0.40))
         pt_sym = str(pt_m.get("symbol") or pt_m.get("name") or "PT")
         if bool(pt_m.get("is_hype_lst")):
-            pt_gross = pt_implied + eff_hype_funding_apr
-            pt_net = round(pt_gross * cap_eff, 2)
+            pt_gross = max(0.0, pt_implied - pt_drag) + eff_hype_funding_apr
+            pt_net = round(max(0.0, pt_gross) * cap_eff, 2)
             rows.append(
                 YieldStackStrategyRow(
                     name=f"Pendle {pt_sym} ({pt_days:.0f}d) + Short HYPE Perp",

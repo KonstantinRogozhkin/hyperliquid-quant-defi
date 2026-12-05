@@ -1138,9 +1138,9 @@ def build_doctor_diagnostics_payload(
             category="execution_hygiene",
             status="CRIT" if len(premature_trades) >= 5 else ("WARN" if len(premature_trades) >= 3 else "OK"),
             summary=(
-                f"{len(premature_trades)} closed trade(s) exited before 25% of fee-payback horizon without stop-loss"
+                f"{len(premature_trades)} closed trade(s) exited before 25% of fee-payback horizon without stop-loss (window={norm_window})"
                 if len(premature_trades) >= 3
-                else "No premature exit churn detected"
+                else f"No premature exit churn detected (window={norm_window})"
             ),
             metric_value=len(premature_trades),
             threshold=3,

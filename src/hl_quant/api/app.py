@@ -8,6 +8,7 @@ plus immutable ``/build-info.json`` and ``/healthz`` probes for Dokploy CI/CD ve
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import hmac
 import json
 import logging
@@ -646,11 +647,19 @@ def create_app(
     analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
     subroute_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
 
-    def _artifact_fingerprint(extra_id: int) -> tuple[Any, ...]:
+    def _artifact_fingerprint(
+        extra_id: int,
+        *,
+        ttl_seconds: int = 30,
+        include_worker_status: bool = True,
+    ) -> tuple[Any, ...]:
         dir_exists = resolved_data_root.is_dir()
         stats: list[tuple[str, int, int]] = []
+        ws_rel_fp = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
         if dir_exists:
             for rel in (*ARTIFACT_FILES.values(), *_EXTRA_CACHE_PATHS):
+                if (not include_worker_status) and rel == ws_rel_fp:
+                    continue
                 target = resolved_data_root / rel
                 try:
                     st = target.stat()
@@ -658,7 +667,27 @@ def create_app(
                 except OSError:
                     stats.append((rel, -1, -1))
         expose_flag = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
-        return (dir_exists, int(time.monotonic() // 2), extra_id, expose_flag, tuple(stats))
+        bucket = int(time.monotonic() // max(1, int(ttl_seconds)))
+        return (dir_exists, bucket, extra_id, expose_flag, tuple(stats))
+
+    def _weak_etag(route_key: str, fp: tuple[Any, ...]) -> str:
+        raw = f"{resolved_sha}:{route_key}:{fp!r}".encode("utf-8")
+        return f'W/"{hashlib.sha256(raw).hexdigest()[:16]}"'
+
+    def _maybe_not_modified(request: Request, response: Response, etag: str) -> Response | None:
+        response.headers["ETag"] = etag
+        inm = request.headers.get("if-none-match")
+        if not inm:
+            return None
+        cand_norm = etag.removeprefix("W/").strip()
+        for part in inm.split(","):
+            tok = part.strip()
+            if tok == "*" or tok == etag or tok.removeprefix("W/").strip() == cand_norm:
+                return Response(
+                    status_code=304,
+                    headers={"ETag": etag, "Cache-Control": "no-store"},
+                )
+        return None
 
     def _build_overview_uncached() -> dict[str, Any]:
         payload = collect_dashboard_payload(resolved_data_root)
@@ -761,7 +790,12 @@ def create_app(
         return clean if sanitized and clean is not None else built
 
     def _build_analytics_cached(*, sanitized: bool = False) -> dict[str, Any]:
-        fp = _artifact_fingerprint(id(build_desk_analytics_payload))
+        has_deploy_epoch = (resolved_data_root / "deploy_epoch.json").is_file()
+        fp = _artifact_fingerprint(
+            id(build_desk_analytics_payload),
+            ttl_seconds=60,
+            include_worker_status=not has_deploy_epoch,
+        )
         cached_raw: dict[str, Any] | None = None
         with cache_lock:
             if analytics_cache["fp"] == fp and analytics_cache["raw"] is not None:
@@ -858,8 +892,16 @@ def create_app(
         )
 
     @app.get("/api/v1/overview")
-    def overview(response: Response, include: str | None = None) -> dict[str, Any]:
+    def overview(request: Request, response: Response, include: str | None = None) -> Any:
         _no_store(response)
+        inc_raw = str(include or "").strip().lower()
+        ov_etag = _weak_etag(
+            f"overview:{inc_raw or 'all'}",
+            _artifact_fingerprint(id(collect_dashboard_payload), ttl_seconds=30),
+        )
+        not_mod = _maybe_not_modified(request, response, ov_etag)
+        if not_mod is not None:
+            return not_mod
         full = _build_overview_payload(sanitized=True)
         doc_flags = _cached_subroute(
             "overview_health_flags",
@@ -882,7 +924,6 @@ def create_app(
             ],
         }
         active_anomalies = list((doc_flags or {}).get("active_anomalies") or [])
-        inc_raw = str(include or "").strip().lower()
         if not inc_raw or inc_raw == "all":
             return {**full, "system_health_flags": health_flags, "active_anomalies": active_anomalies}
         requested = {part.strip() for part in inc_raw.split(",") if part.strip()}
@@ -1005,14 +1046,28 @@ def create_app(
 
     @app.get("/api/v1/analytics")
     def analytics_risk(
+        request: Request,
         response: Response,
         window: str = "itd",
         epoch_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> Any:
         _no_store(response)
         w_clean = str(window or "itd").strip()[:24]
         e_clean = (epoch_id or "").strip()[:64] or None
-        if w_clean in {"itd", "7d", "24h"} and e_clean is None:
+        use_base_an = w_clean in {"itd", "7d", "24h"} and e_clean is None
+        has_deploy_epoch = (resolved_data_root / "deploy_epoch.json").is_file()
+        an_etag = _weak_etag(
+            f"analytics:{w_clean}:{e_clean or ''}",
+            _artifact_fingerprint(
+                id(build_desk_analytics_payload),
+                ttl_seconds=60 if use_base_an else 30,
+                include_worker_status=(not use_base_an) or (not has_deploy_epoch),
+            ),
+        )
+        not_mod = _maybe_not_modified(request, response, an_etag)
+        if not_mod is not None:
+            return not_mod
+        if use_base_an:
             base_an = _build_analytics_cached(sanitized=True)
             if w_clean == "itd":
                 return base_an
@@ -1266,13 +1321,21 @@ def create_app(
 
     @app.get("/api/v1/autopilot/attribution")
     def autopilot_attribution(
+        request: Request,
         response: Response,
         window: str = "itd",
         epoch_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> Any:
         _no_store(response)
         w_clean = str(window or "itd").strip()[:24]
         e_clean = (epoch_id or "").strip()[:64] or None
+        attr_etag = _weak_etag(
+            f"autopilot_attribution:{w_clean}:{e_clean or ''}",
+            _artifact_fingerprint(id(build_autopilot_attribution_payload), ttl_seconds=30),
+        )
+        not_mod = _maybe_not_modified(request, response, attr_etag)
+        if not_mod is not None:
+            return not_mod
 
         def _build() -> dict[str, Any]:
             ov = _build_overview_payload(sanitized=True)
@@ -1291,13 +1354,21 @@ def create_app(
 
     @app.get("/api/v1/diagnostics/doctor", response_model=DoctorDiagnosticsResponse)
     def diagnostics_doctor(
+        request: Request,
         response: Response,
         window: str = "24h",
         epoch_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> Any:
         _no_store(response)
         w_clean = str(window or "24h").strip()[:24]
         e_clean = (epoch_id or "").strip()[:64] or None
+        doc_etag = _weak_etag(
+            f"doctor:{w_clean}:{e_clean or ''}",
+            _artifact_fingerprint(id(build_doctor_diagnostics_payload), ttl_seconds=30),
+        )
+        not_mod = _maybe_not_modified(request, response, doc_etag)
+        if not_mod is not None:
+            return not_mod
 
         def _build() -> dict[str, Any]:
             ov = _build_overview_payload(sanitized=True)

@@ -776,3 +776,135 @@ def test_lookthrough_tier0_floor_recomputed_after_floor_specs_trims_swept_child(
     assert w["tier0_lending_reserve"] >= 0.09
     assert w["stat_arb_paper"] >= 0.40 - 1e-4
     assert w["cex_dex_paper"] >= 0.40 - 1e-4
+
+
+def test_pendle_khype_pt_deducts_bridge_roll_drag() -> None:
+    """Hedged Pendle kHYPE PT must deduct configured bridge_roll_drag_pct before scaling by cap_eff."""
+    inp = hys.HyperEvmYieldInputs(
+        observed_at_ms=1_796_490_000_000,
+        hype_mark_px=57.5,
+        hype_funding_apr_pct=0.0,
+        boros_hype_market_name="NONE",
+        boros_hype_fixed_bid_apr_pct=None,
+        boros_hype_days_to_maturity=0.0,
+        khype_apy_pct=2.0,
+        khype_tvl_usd=500_000_000.0,
+        sthype_apy_pct=2.0,
+        sthype_tvl_usd=50_000_000.0,
+        morpho_feusd_apy_pct=6.55,
+        morpho_feusd_tvl_usd=12_000_000.0,
+        hyperlend_khype_tvl_usd=50_000_000.0,
+        felix_whype_tvl_usd=12_000_000.0,
+        liminal_xhype_apy_pct=10.0,
+        hlp_apr_pct=9.0,
+        hlp_tvl_usd=150_000_000.0,
+        pendle_feed_ok=True,
+        pendle_pt_markets=(
+            {
+                "symbol": "PT-kHYPE",
+                "name": "kHYPE",
+                "chain": "HyperEVM",
+                "issuer_group": "kinetiq",
+                "implied_apy_pct": 12.0,
+                "bridge_roll_drag_pct": 0.40,
+                "days_to_maturity": 90.0,
+                "liquidity_usd": 1_000_000.0,
+                "is_hype_lst": True,
+            },
+        ),
+    )
+    rows = hys.build_hyperevm_yield_strategies(inp, perp_leverage=2.0)
+    pt_row = next(r for r in rows if r.name.startswith("Pendle PT-kHYPE"))
+    # (12.0 - 0.40 + 0.0) * (2 / 3) = 7.7333 -> 7.73 (NOT 8.00)
+    assert pt_row.net_deposit_apr_pct == pytest.approx(7.73, abs=0.01)
+
+
+def test_inv06_legacy_itd_vs_24h_clarity_inv12_all_time_dd_and_api_etag_304(tmp_path: Path) -> None:
+    """INV-06 marks legacy-only 24h fallback as WARN with [itd_fallback], INV-12 surfaces all-time DD, and heavy routes support ETag/304."""
+    from fastapi.testclient import TestClient
+
+    now_ms = 1_796_498_000_000
+    old_ms = now_ms - 48 * 3_600_000  # 48h ago (outside 24h window!)
+    (tmp_path / "hl_boros_paper").mkdir(parents=True, exist_ok=True)
+    b_rows = [
+        {
+            "action": "CLOSE",
+            "ts_ms": old_ms - i * 60_000,
+            "market_id": f"m{i}",
+            "symbol": f"B{i}",
+            "notional_usd": 5000.0,
+            "hours_held": 0.5,
+            "round_trip_cost_usd": 5.0,
+            "funding_pnl_usd": -2.0,
+            "final_net_pnl_usd": -7.0,
+            "exit_reason": "below_exit_threshold",
+        }
+        for i in range(6)
+    ]
+    pd.DataFrame(b_rows).to_parquet(tmp_path / "hl_boros_paper" / "trades.parquet", index=False)
+    _write_json(
+        tmp_path / "hl_testnet_risk" / "latest.json",
+        {
+            "equity_usd": 937.56,
+            "perps_equity_usd": 937.55,
+            "spot_usdc_usd": 0.01,
+            "free_margin_usd": 937.55,
+            "drawdown_pct": 1.40,
+            "drawdown_from_peak_pct": 6.85,
+            "max_drawdown_pct": 7.00,
+            "capital_loss_pct": 6.24,
+        },
+    )
+    _write_json(
+        tmp_path / "hl_worker_status.json",
+        {"testnet_execution_enabled": True, "jobs": [{"name": "testnet_executor", "enabled": True, "state": "ok"}]},
+    )
+    (tmp_path / "hl_testnet_audit.jsonl").write_text(
+        json.dumps(
+            {
+                "ts_ms": now_ms - 3_600_000,
+                "mode": "testnet_live",
+                "status": "ok",
+                "placed_count": 0,
+                "oracle_band_blocked_coins": ["AVAX"],
+                "thin_book_blocked_coins": [],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    invs_24h, _, _ = inv_doc.evaluate_system_invariants(tmp_path, window="24h", now_ms=now_ms)
+    inv06 = next(x for x in invs_24h if x["id"] == "INV-06")
+    assert inv06["status"] == "FAIL"
+    assert "[itd_fallback]" in inv06["message"]
+    assert "0 active breaches in 24h window" in inv06["message"]
+    assert inv06["evidence"]["legacy_itd_fallback_only"] is True
+
+    inv12 = next(x for x in invs_24h if x["id"] == "INV-12")
+    assert "all_time_dd=6.85%" in inv12["message"]
+    assert "hwm_dd=1.40%" in inv12["message"]
+    assert "cap_loss=6.24%" in inv12["message"]
+    assert inv12["evidence"]["drawdown_from_peak_pct"] == pytest.approx(6.85)
+
+    # ETag + If-None-Match -> 304 Not Modified while preserving Cache-Control: no-store
+    app = api_app.create_app(data_root=tmp_path, build_sha="testsha")
+    client = TestClient(app)
+    for ep in ("/api/v1/overview", "/api/v1/analytics", "/api/v1/diagnostics/doctor", "/api/v1/autopilot/attribution"):
+        r1 = client.get(ep)
+        assert r1.status_code == 200
+        assert r1.headers.get("cache-control") == "no-store"
+        etag = r1.headers.get("etag")
+        assert etag and etag.startswith('W/"')
+        r2 = client.get(ep, headers={"If-None-Match": etag})
+        assert r2.status_code == 304
+        assert r2.headers.get("etag") == etag
+        assert r2.headers.get("cache-control") == "no-store"
+
+    # Mutating a backing file immediately invalidates ETag -> 200 with a fresh ETag
+    r_ov_before = client.get("/api/v1/overview")
+    old_etag = r_ov_before.headers["etag"]
+    _write_json(tmp_path / "hl_autopilot" / "state.json", {"equity_usd": 251_000.0, "starting_capital_usd": 250_000.0})
+    r_ov_after = client.get("/api/v1/overview", headers={"If-None-Match": old_etag})
+    assert r_ov_after.status_code == 200
+    assert r_ov_after.headers["etag"] != old_etag
