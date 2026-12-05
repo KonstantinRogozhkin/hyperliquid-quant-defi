@@ -9,6 +9,7 @@ import { ScannerPairModal } from "./ScannerPairModal";
 import { KpiLabel, SectionTitle, Th, Tip } from "./Tooltip";
 
 type ScanList = "persist" | "live" | "spot";
+type ScanRow = { key: string; base: string; short?: string; long?: string };
 
 /** Make a table row open the scanner modal by mouse or keyboard. */
 function rowProps(label: string, open: () => void) {
@@ -44,7 +45,7 @@ export function MarketRadarWorkspace({
   const [activeOnly, setActiveOnly] = useState<boolean>(true);
   const [hip3Query, setHip3Query] = useState<string>("");
   const [hip3Tab, setHip3Tab] = useState<"persistence" | "live">("persistence");
-  const [scanSel, setScanSel] = useState<{ list: ScanList; base: string } | null>(null);
+  const [scanSel, setScanSel] = useState<{ list: ScanList; key: string } | null>(null);
 
   const crossDexFiltered = useMemo(() => {
     const rows = data?.cross_dex_all ?? [];
@@ -75,22 +76,34 @@ export function MarketRadarWorkspace({
   }, [data, hip3Query]);
 
   const spotScanRows = useMemo(() => (data?.spot_perp_scan?.opportunities ?? []).slice(0, 10), [data]);
-  // Selection is tracked by (list, base) so overview refreshes never silently swap the open row.
-  const scanBases = useMemo(() => {
-    if (!scanSel) return [] as string[];
-    const rows =
-      scanSel.list === "persist" ? hip3PersistenceFiltered : scanSel.list === "live" ? hip3LiveOppsFiltered : spotScanRows;
-    return Array.from(new Set(rows.map((r) => r.base_symbol)));
+  // Selection is tracked by a stable row key so overview refreshes never silently swap the open row. Live HIP-3
+  // rows are keyed by their exact pair (one base can appear with several builder combinations / directions).
+  const scanRows = useMemo((): ScanRow[] => {
+    if (!scanSel) return [];
+    const rows: ScanRow[] =
+      scanSel.list === "persist"
+        ? hip3PersistenceFiltered.map((r) => ({ key: r.base_symbol, base: r.base_symbol, short: r.short_symbol, long: r.long_symbol }))
+        : scanSel.list === "live"
+          ? hip3LiveOppsFiltered.map((o) => ({
+              key: `${o.base_symbol}|${o.short_symbol}|${o.long_symbol}`,
+              base: o.base_symbol,
+              short: o.short_symbol,
+              long: o.long_symbol,
+            }))
+          : spotScanRows.map((o) => ({ key: o.base_symbol, base: o.base_symbol }));
+    const seen = new Set<string>();
+    return rows.filter((r) => (seen.has(r.key) ? false : (seen.add(r.key), true)));
   }, [scanSel, hip3PersistenceFiltered, hip3LiveOppsFiltered, spotScanRows]);
-  const scanIdx = scanSel ? scanBases.indexOf(scanSel.base) : -1;
+  const scanIdx = scanSel ? scanRows.findIndex((r) => r.key === scanSel.key) : -1;
+  const scanRow = scanIdx >= 0 ? scanRows[scanIdx] : null;
   useEffect(() => {
     if (scanSel && data && scanIdx < 0) setScanSel(null);
   }, [scanSel, scanIdx, data]);
   const stepScan = (delta: number) => {
-    if (!scanSel || scanIdx < 0 || scanBases.length === 0) return;
-    setScanSel({ list: scanSel.list, base: scanBases[(scanIdx + delta + scanBases.length) % scanBases.length] });
+    if (!scanSel || scanIdx < 0 || scanRows.length === 0) return;
+    setScanSel({ list: scanSel.list, key: scanRows[(scanIdx + delta + scanRows.length) % scanRows.length].key });
   };
-  const openScan = (list: ScanList, base: string) => setScanSel({ list, base });
+  const openScan = (list: ScanList, key: string) => setScanSel({ list, key });
 
   const topHip3 = useMemo(() => {
     const list = (data?.frontier_history?.hip3_persistence ?? []).filter(
@@ -1022,7 +1035,7 @@ export function MarketRadarWorkspace({
                       <tr
                         key={`${o.base_symbol}-${o.short_symbol}-${o.long_symbol}`}
                         {...rowProps(t(`Open history for ${o.base_symbol}`, `Открыть историю ${o.base_symbol}`), () =>
-                          openScan("live", o.base_symbol),
+                          openScan("live", `${o.base_symbol}|${o.short_symbol}|${o.long_symbol}`),
                         )}
                       >
                         <td>
@@ -1483,16 +1496,22 @@ export function MarketRadarWorkspace({
           )}
         </div>
       )}
-      {scanSel && scanIdx >= 0 && (
+      {scanSel && scanRow && (
         <ScannerPairModal
           kind={scanSel.list === "spot" ? "spot_perp" : "hip3"}
-          base={scanSel.base}
-          persist={(data?.frontier_history?.hip3_persistence ?? []).find((r) => r.base_symbol === scanSel.base) ?? null}
-          spot={spotScanRows.find((r) => r.base_symbol === scanSel.base) ?? null}
+          base={scanRow.base}
+          legs={scanRow.short && scanRow.long ? { short: scanRow.short, long: scanRow.long } : null}
+          source={scanSel.list === "live" ? "live" : scanSel.list === "persist" ? "persistence" : undefined}
+          persist={
+            (data?.frontier_history?.hip3_persistence ?? []).find(
+              (r) => r.base_symbol === scanRow.base && r.short_symbol === scanRow.short && r.long_symbol === scanRow.long,
+            ) ?? null
+          }
+          spot={scanSel.list === "spot" ? (spotScanRows.find((r) => r.base_symbol === scanRow.base) ?? null) : null}
           onClose={() => setScanSel(null)}
           onPrev={() => stepScan(-1)}
           onNext={() => stepScan(1)}
-          position={{ index: scanIdx, total: scanBases.length }}
+          position={{ index: scanIdx, total: scanRows.length }}
         />
       )}
     </div>

@@ -1134,9 +1134,17 @@ def create_app(
         return _sanitize_json_inner(payload, expose_addr=False)
 
     _SCANNER_BASE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,32}$")
+    _SCANNER_LEG_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,16}:?[A-Za-z0-9_.\-]{1,32}$")
 
     @app.get("/api/v1/scanner/pair-history")
-    def scanner_pair_history(response: Response, kind: str, base: str) -> dict[str, Any]:
+    def scanner_pair_history(
+        response: Response,
+        kind: str,
+        base: str,
+        short: str | None = None,
+        long: str | None = None,
+        source: str | None = None,
+    ) -> dict[str, Any]:
         _no_store(response)
         k = str(kind or "").strip()
         b = str(base or "").strip()
@@ -1144,8 +1152,18 @@ def create_app(
             raise HTTPException(status_code=422, detail="kind must be hip3 or spot_perp")
         if not _SCANNER_BASE_RE.match(b):
             raise HTTPException(status_code=422, detail="Invalid base parameter")
+        legs = [str(x).strip() for x in (short, long) if x is not None]
+        if len(legs) == 1 or any(not _SCANNER_LEG_RE.match(x) for x in legs):
+            raise HTTPException(status_code=422, detail="short and long must be given together as builder:SYMBOL")
+        src = str(source or "").strip() or None
+        if src not in {None, "persistence", "live"}:
+            raise HTTPException(status_code=422, detail="source must be persistence or live")
         try:
-            payload = build_scanner_pair_payload(resolved_data_root, k, b)
+            # Legs only select among pairs present in the scanner's own artifacts; they never reach the network
+            # unless such a pair exists.
+            payload = build_scanner_pair_payload(
+                resolved_data_root, k, b, short=legs[0] if legs else None, long=legs[1] if legs else None, source=src
+            )
         except Exception as exc:
             logger.warning("scanner_pair_history failed (%s): %s", k, type(exc).__name__)
             raise HTTPException(status_code=502, detail="Scanner history temporarily unavailable") from exc

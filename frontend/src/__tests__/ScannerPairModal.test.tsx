@@ -197,3 +197,50 @@ describe("Market Radar scanner rows", () => {
     expect(within(spotDialog).getByText("SKIP")).toBeInTheDocument();
   });
 });
+
+describe("ScannerPairModal review fixes", () => {
+  it("requests the exact clicked pair and source, and shows reverse spot+perp legs", async () => {
+    const fetchFn = mockFetch({}, 404);
+    const { unmount } = render(
+      <ScannerPairModal kind="hip3" base="GOOGL" legs={{ short: "io:GOOGL", long: "xyz:GOOGL" }} source="live" onClose={() => undefined} />,
+    );
+    expect(fetchFn).toHaveBeenCalledWith(
+      "/api/v1/scanner/pair-history?kind=hip3&base=GOOGL&short=io%3AGOOGL&long=xyz%3AGOOGL&source=live",
+    );
+    // fallback legs come from the clicked row, not from a stale persistence pair
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("io:GOOGL").closest(".leg-chip")?.className).toContain("leg-short");
+    unmount();
+
+    render(<ScannerPairModal kind="spot_perp" base="FARTCOIN" spot={spotRow({ base_symbol: "FARTCOIN", spot_pair: "@162", direction: "reverse" })} onClose={() => undefined} />);
+    const d2 = screen.getByRole("dialog");
+    expect(within(d2).getByText("@162").closest(".leg-chip")?.className).toContain("leg-short");
+    expect(within(d2).getByText("FARTCOIN", { selector: ".leg-chip-sym" }).closest(".leg-chip")?.className).toContain("leg-long");
+  });
+
+  it("opens live L2 rows with their own legs even when the base also has a persistence row", async () => {
+    const fetchFn = mockFetch(payload());
+    const data = {
+      frontier_history: { hip3_persistence: [persistRow({ base_symbol: "GOOGL", short_symbol: "xyz:GOOGL", long_symbol: "io:GOOGL" })] },
+      hip3: {
+        cross_builder_opps: [
+          { base_symbol: "GOOGL", short_symbol: "io:GOOGL", long_symbol: "xyz:GOOGL", spread_apr_pct: 12, net_apr_split_margin_pct: 8, oracle_divergence_bps: 1, oracle_risk_warning: false, l2_slip_5k_bps: 2, payback_hours_5k: 20, min_growth_lock_days_left: 10 },
+          { base_symbol: "GOOGL", short_symbol: "para:GOOGL", long_symbol: "xyz:GOOGL", spread_apr_pct: 9, net_apr_split_margin_pct: 5, oracle_divergence_bps: 1, oracle_risk_warning: false, l2_slip_5k_bps: 2, payback_hours_5k: 20, min_growth_lock_days_left: 10 },
+        ],
+      },
+    } as unknown as OverviewPayload;
+    render(
+      <LangProvider>
+        <MarketRadarWorkspace data={data} proMode={false} />
+      </LangProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Equities & Fixed Yield/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Live L2 Opps/i }));
+    const rows = document.querySelectorAll("tr.deal-row");
+    fireEvent.click(rows[1]);
+    expect(fetchFn).toHaveBeenLastCalledWith(
+      "/api/v1/scanner/pair-history?kind=hip3&base=GOOGL&short=para%3AGOOGL&long=xyz%3AGOOGL&source=live",
+    );
+    expect(await within(screen.getByRole("dialog")).findByText("2 / 2")).toBeInTheDocument();
+  });
+});

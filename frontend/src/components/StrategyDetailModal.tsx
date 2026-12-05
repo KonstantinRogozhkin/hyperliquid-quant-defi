@@ -195,7 +195,8 @@ function PnlWaterfall({ b }: { b: PnlBridge }) {
   ];
   const maxAbs = Math.max(1e-9, ...rows.map((r) => Math.abs(r.v)));
   const ratio = num(b.cost_to_gross_alpha_ratio);
-  const ratioPct = ratio === null ? null : ratio * (ratio <= 5 ? 100 : 1);
+  // Backend returns a plain ratio (total costs / gross alpha): 6.0 means costs are 600% of gross income.
+  const ratioPct = ratio === null ? null : ratio * 100;
   return (
     <div className="sd-waterfall">
       {rows.map((r) => (

@@ -181,3 +181,65 @@ def test_api_scanner_pair_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert client.get(url, params={"kind": "boros", "base": "GOOGL"}).status_code == 422
     assert client.get(url, params={"kind": "hip3", "base": "xyz:GOOGL/../x"}).status_code == 422
     assert client.get(url, params={"kind": "hip3", "base": "TSLA"}).status_code == 404
+
+
+def test_hip3_resolves_the_exact_clicked_pair_not_the_stale_persistence_pair(tmp_path: Path) -> None:
+    _seed_hip3(tmp_path)
+    # the live scan has since reversed direction for GOOGL (short io / long xyz)
+    _write(tmp_path, "hl_hip3_arb/snapshot.json",
+           {"cross_builder_opps": [{"base_symbol": "GOOGL", "short_symbol": "io:GOOGL", "long_symbol": "xyz:GOOGL",
+                                    "spread_apr_pct": 12.0}]})
+    closes = lambda v, c, a, b: {t: 1.0 for t in _hours(4)}  # noqa: E731
+    funding = lambda c, a, b: {}  # noqa: E731
+    live = sp.build_scanner_pair_payload(tmp_path, "hip3", "GOOGL", short="io:GOOGL", long="xyz:GOOGL", source="live",
+                                         now_ms=NOW, fetch_closes=closes, fetch_funding=funding)
+    assert live is not None and live["direction"] == "Short io:GOOGL / Long xyz:GOOGL"
+    assert live["snapshot"]["spread_apr_pct"] == 12.0
+    # without explicit legs the live source is preferred when asked, persistence otherwise
+    assert sp.build_scanner_pair_payload(tmp_path, "hip3", "GOOGL", source="live", now_ms=NOW, fetch_closes=closes,
+                                         fetch_funding=funding)["direction"] == "Short io:GOOGL / Long xyz:GOOGL"
+    assert sp.build_scanner_pair_payload(tmp_path, "hip3", "GOOGL", now_ms=NOW, fetch_closes=closes,
+                                         fetch_funding=funding)["direction"] == "Short xyz:GOOGL / Long io:GOOGL"
+    # a pair the scanner never saw is not resolved (and therefore never fetched)
+    assert sp.build_scanner_pair_payload(tmp_path, "hip3", "GOOGL", short="para:GOOGL", long="xyz:GOOGL",
+                                         now_ms=NOW, fetch_closes=closes, fetch_funding=funding) is None
+
+
+def test_reverse_spot_perp_is_long_perp_short_spot_and_earns_negative_funding(tmp_path: Path) -> None:
+    _write(tmp_path, "hl_spot_perp_paper/snapshot.json",
+           {"opportunities": [{"base_symbol": "FARTCOIN", "spot_pair": "@162", "direction": "reverse",
+                               "funding_apr_pct": -54.5, "eligible": False, "reject_reason": "payback>168h"}]})
+    out = sp.build_scanner_pair_payload(
+        tmp_path, "spot_perp", "FARTCOIN", now_ms=NOW,
+        fetch_closes=lambda v, c, a, b: {t: 1.0 for t in _hours(4)},
+        fetch_funding=lambda c, a, b: {t: -0.00002 for t in _hours(4)},
+    )
+    assert out is not None
+    assert out["direction"] == "Short @162 / Long FARTCOIN"
+    assert {lg["side"]: lg["venue"] for lg in out["legs"]} == {"long": "hl", "short": "hl_spot"}
+    # a long perp *receives* negative funding -> positive net carry
+    assert all(p["net_apr_pct"] > 0 and p["short_apr_pct"] is None for p in out["funding"])
+    assert out["stats"]["funding_positive_share_pct"] == 100.0
+
+
+def test_spot_perp_falls_back_to_standalone_scanner_snapshot(tmp_path: Path) -> None:
+    _write(tmp_path, "hl_spot_perp_arb/snapshot.json",
+           {"opportunities": [{"base_symbol": "BTC", "spot_pair": "@142", "funding_apr_pct": 10.9, "eligible": True,
+                               "reject_reason": ""}]})
+    out = sp.build_scanner_pair_payload(tmp_path, "spot_perp", "BTC", now_ms=NOW,
+                                        fetch_closes=lambda *a: {}, fetch_funding=lambda *a: {})
+    assert out is not None and out["direction"] == "Long @142 / Short BTC"
+
+
+def test_api_scanner_pair_history_leg_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_hip3(tmp_path)
+    monkeypatch.setattr(sp, "fetch_hourly_closes", lambda v, c, a, b: {})
+    monkeypatch.setattr(sp, "fetch_hourly_funding", lambda c, a, b: {})
+    client = TestClient(create_app(data_root=tmp_path, build_sha="deadbeef"))
+    url = "/api/v1/scanner/pair-history"
+    ok = client.get(url, params={"kind": "hip3", "base": "GOOGL", "short": "xyz:GOOGL", "long": "io:GOOGL", "source": "persistence"})
+    assert ok.status_code == 200
+    assert client.get(url, params={"kind": "hip3", "base": "GOOGL", "short": "xyz:GOOGL"}).status_code == 422
+    assert client.get(url, params={"kind": "hip3", "base": "GOOGL", "short": "x/../y", "long": "io:GOOGL"}).status_code == 422
+    assert client.get(url, params={"kind": "hip3", "base": "GOOGL", "source": "boros"}).status_code == 422
+    assert client.get(url, params={"kind": "hip3", "base": "GOOGL", "short": "flx:GOOGL", "long": "io:GOOGL"}).status_code == 404

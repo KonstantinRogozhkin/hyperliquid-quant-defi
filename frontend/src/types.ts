@@ -747,6 +747,8 @@ export interface SpotPerpOpportunity {
   entry_l2_slip_bps: number | null;
   payback_hours: number | null;
   boros_fixed_apr_pct: number | null;
+  /** "forward" = long spot / short perp; "reverse" = short (borrowed) spot / long perp. */
+  direction?: "forward" | "reverse" | string;
   eligible: boolean;
   reject_reason: string;
 }

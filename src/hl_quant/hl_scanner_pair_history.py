@@ -104,19 +104,42 @@ def clear_funding_cache() -> None:
 # --------------------------------------------------------------------------- leg resolution
 
 
-def _latest_hip3_legs(data_root: Path, base: str) -> dict[str, Any] | None:
-    """Most recent short/long legs the HIP-3 scanner saw for ``base`` (persistence summary, then history)."""
+def _latest_hip3_legs(
+    data_root: Path,
+    base: str,
+    *,
+    short: str | None = None,
+    long: str | None = None,
+    prefer_live: bool = False,
+) -> dict[str, Any] | None:
+    """Short/long legs the HIP-3 scanner saw for ``base``.
+
+    When the clicked row names its legs (``short``/``long``), only an artifact row with exactly that pair is
+    accepted, so a live-scan row whose builders or direction changed never resolves to the older persistence pair.
+    Without explicit legs the preferred artifact (persistence, or live scan with ``prefer_live``) wins.
+    """
     summary = _read_json(data_root / "hl_frontier_history" / "latest_summary.json") or {}
-    for row in summary.get("hip3_persistence") or []:
-        if isinstance(row, dict) and row.get("base_symbol") == base and row.get("short_symbol") and row.get("long_symbol"):
-            return {"short": str(row["short_symbol"]), "long": str(row["long_symbol"]), "row": row}
+    persistence = [r for r in summary.get("hip3_persistence") or [] if isinstance(r, dict)]
     snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json") or {}
-    for opp in snap.get("cross_builder_opps") or []:
-        if isinstance(opp, dict) and opp.get("base_symbol") == base and opp.get("short_symbol") and opp.get("long_symbol"):
-            return {"short": str(opp["short_symbol"]), "long": str(opp["long_symbol"]), "row": opp}
+    live = [r for r in snap.get("cross_builder_opps") or [] if isinstance(r, dict)]
+    sources = [live, persistence] if prefer_live else [persistence, live]
+
+    def _match(row: dict[str, Any]) -> bool:
+        if row.get("base_symbol") != base or not row.get("short_symbol") or not row.get("long_symbol"):
+            return False
+        if short is not None and long is not None:
+            return row["short_symbol"] == short and row["long_symbol"] == long
+        return True
+
+    for rows in sources:
+        for row in rows:
+            if _match(row):
+                return {"short": str(row["short_symbol"]), "long": str(row["long_symbol"]), "row": row}
     hist = _hip3_history_frame(data_root)
     if hist is not None and not hist.empty:
         sub = hist[hist["base_symbol"] == base]
+        if short is not None and long is not None and "short_symbol" in sub.columns and "long_symbol" in sub.columns:
+            sub = sub[(sub["short_symbol"] == short) & (sub["long_symbol"] == long)]
         if not sub.empty:
             last = sub.sort_values("ts_ms").iloc[-1]
             return {"short": str(last["short_symbol"]), "long": str(last["long_symbol"]), "row": {}}
@@ -153,10 +176,14 @@ def _scanner_history(data_root: Path, base: str, short: str, long: str, start_ms
 
 
 def _spot_perp_opportunity(data_root: Path, base: str) -> dict[str, Any] | None:
-    snap = _read_json(data_root / "hl_spot_perp_paper" / "snapshot.json") or {}
-    for opp in snap.get("opportunities") or []:
-        if isinstance(opp, dict) and opp.get("base_symbol") == base:
-            return opp
+    """Same artifact fallback as the overview: paper engine snapshot, else the standalone scanner's snapshot."""
+    for rel in ("hl_spot_perp_paper/snapshot.json", "hl_spot_perp_arb/snapshot.json"):
+        snap = _read_json(data_root / rel)
+        if not snap:
+            continue
+        for opp in snap.get("opportunities") or []:
+            if isinstance(opp, dict) and opp.get("base_symbol") == base:
+                return opp
     return None
 
 
@@ -176,6 +203,9 @@ def build_scanner_pair_payload(
     kind: str,
     base: str,
     *,
+    short: str | None = None,
+    long: str | None = None,
+    source: str | None = None,
     now_ms: int | None = None,
     fetch_closes: FetchCloses | None = None,
     fetch_funding: FetchFunding | None = None,
@@ -188,7 +218,7 @@ def build_scanner_pair_payload(
     funding_fn = fetch_funding or fetch_hourly_funding
 
     if kind == "hip3":
-        found = _latest_hip3_legs(data_root, base)
+        found = _latest_hip3_legs(data_root, base, short=short, long=long, prefer_live=source == "live")
         if found is None:
             return None
         legs = [
@@ -205,13 +235,22 @@ def build_scanner_pair_payload(
         if opp is None or not opp.get("spot_pair"):
             return None
         spot_coin = str(opp["spot_pair"])
-        legs = [
-            {"side": "long", "venue": "hl_spot", "symbol": spot_coin, "coin": spot_coin, "perp": False},
-            {"side": "short", "venue": "hl", "symbol": base, "coin": base, "perp": True},
-        ]
+        # forward = long spot / short perp (earns positive funding); reverse = short (borrowed) spot / long perp
+        # (earns negative funding).
+        if str(opp.get("direction") or "forward") == "reverse":
+            legs = [
+                {"side": "long", "venue": "hl", "symbol": base, "coin": base, "perp": True},
+                {"side": "short", "venue": "hl_spot", "symbol": spot_coin, "coin": spot_coin, "perp": False},
+            ]
+            direction = f"Short {spot_coin} / Long {base}"
+        else:
+            legs = [
+                {"side": "long", "venue": "hl_spot", "symbol": spot_coin, "coin": spot_coin, "perp": False},
+                {"side": "short", "venue": "hl", "symbol": base, "coin": base, "perp": True},
+            ]
+            direction = f"Long {spot_coin} / Short {base}"
         snapshot = {k: v for k, v in opp.items() if not isinstance(v, (dict, list))}
         scanner = []
-        direction = f"Long {spot_coin} / Short {base}"
     else:
         return None
 
@@ -248,20 +287,22 @@ def build_scanner_pair_payload(
         points.append({"ts_ms": t, "long_px": round(lp, 8), "short_px": round(sp, 8),
                        "spread_bps": round(basis, 3) if basis is not None else None})
 
-    # Net carry per hour: the short leg receives positive funding, the long leg pays it.
+    # Net carry per hour: a short perp leg receives positive funding, a long perp leg pays it. A spot leg has
+    # no funding, so only the perp side(s) count (reverse spot+perp earns when funding is negative).
     long_f, short_f = funding_maps
+    long_perp, short_perp = bool(legs[0]["perp"]), bool(legs[1]["perp"])
     funding: list[dict[str, Any]] = []
     hours = sorted(set(long_f) | set(short_f))
     for t in hours:
-        s_rate = short_f.get(t)
-        l_rate = long_f.get(t) if legs[0]["perp"] else 0.0
+        s_rate = short_f.get(t) if short_perp else 0.0
+        l_rate = long_f.get(t) if long_perp else 0.0
         if s_rate is None or l_rate is None:
             continue
         net = s_rate - l_rate
         funding.append({
             "ts_ms": t,
-            "short_apr_pct": round(s_rate * HOURS_PER_YEAR * 100, 3),
-            "long_apr_pct": round(l_rate * HOURS_PER_YEAR * 100, 3) if legs[0]["perp"] else None,
+            "short_apr_pct": round(s_rate * HOURS_PER_YEAR * 100, 3) if short_perp else None,
+            "long_apr_pct": round(l_rate * HOURS_PER_YEAR * 100, 3) if long_perp else None,
             "net_apr_pct": round(net * HOURS_PER_YEAR * 100, 3),
         })
 

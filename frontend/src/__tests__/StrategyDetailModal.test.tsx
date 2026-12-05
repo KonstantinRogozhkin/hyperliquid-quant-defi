@@ -155,3 +155,17 @@ describe("StrategyDetailModal", () => {
     expect(within(dialog).getByText("No open positions right now.")).toBeInTheDocument();
   });
 });
+
+describe("StrategyDetailModal cost ratio", () => {
+  it("always converts the plain cost/gross ratio to percent (6 -> 600%, red)", async () => {
+    const d = detail();
+    d.summary.pnl_bridge = { ...(d.summary.pnl_bridge as NonNullable<LeaderboardRow["pnl_bridge"]>), cost_to_gross_alpha_ratio: 6 };
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify(d), { status: 200 }))));
+    render(<StrategyDetailModal strategyId="stat_arb_paper" onClose={() => undefined} />);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Capital");
+    fireEvent.click(within(dialog).getByRole("tab", { name: "PnL breakdown" }));
+    const v = within(dialog).getByText("600%");
+    expect(v.className).toContain("neg");
+  });
+});

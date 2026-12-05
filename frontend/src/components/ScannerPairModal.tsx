@@ -227,6 +227,8 @@ export function ScannerPairModal({
   base,
   persist,
   spot,
+  legs: selectedLegs,
+  source,
   onClose,
   onPrev,
   onNext,
@@ -236,6 +238,9 @@ export function ScannerPairModal({
   base: string;
   persist?: Hip3PersistenceRow | null;
   spot?: SpotPerpOpportunity | null;
+  /** Exact HIP-3 pair of the clicked row, so a live row never resolves to an older persistence pair. */
+  legs?: { short: string; long: string } | null;
+  source?: "persistence" | "live";
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;
@@ -252,6 +257,11 @@ export function ScannerPairModal({
     setErr(null);
     let alive = true;
     const qs = new URLSearchParams({ kind, base });
+    if (selectedLegs) {
+      qs.set("short", selectedLegs.short);
+      qs.set("long", selectedLegs.long);
+    }
+    if (source) qs.set("source", source);
     const load = () =>
       fetch(`/api/v1/scanner/pair-history?${qs.toString()}`)
         .then((r) => {
@@ -273,7 +283,7 @@ export function ScannerPairModal({
       alive = false;
       window.clearInterval(timer);
     };
-  }, [kind, base]);
+  }, [kind, base, selectedLegs?.short, selectedLegs?.long, source]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -297,7 +307,17 @@ export function ScannerPairModal({
     return data.funding.filter((p) => p.ts_ms >= cutoff);
   }, [data, range]);
 
-  const direction = data?.direction ?? (persist ? `Short ${persist.short_symbol} / Long ${persist.long_symbol}` : spot ? `Long ${spot.spot_pair} / Short ${base}` : "");
+  const direction =
+    data?.direction ??
+    (selectedLegs
+      ? `Short ${selectedLegs.short} / Long ${selectedLegs.long}`
+      : persist
+        ? `Short ${persist.short_symbol} / Long ${persist.long_symbol}`
+        : spot
+          ? spot.direction === "reverse"
+            ? `Short ${spot.spot_pair} / Long ${base}`
+            : `Long ${spot.spot_pair} / Short ${base}`
+          : "");
   const legs = parseLegs(direction);
   const stats = data?.stats;
   const scannerApr = kind === "hip3" ? num(persist?.latest_apr_pct ?? data?.snapshot.latest_apr_pct) : num(spot?.funding_apr_pct);
