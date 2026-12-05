@@ -283,6 +283,13 @@ class AutopilotConfig:
     # Fee & turnover hygiene (opt-in defaults for backward test compatibility; enabled in prod scheduler)
     scale_bootstrap_by_deployed_frac: bool = False
     use_sleeve_maker_rebalance_costs: bool = False
+    # Capital efficiency: yield-bearing perp margin collateral + standing cross-sleeve margin netting recycle
+    enable_yield_bearing_margin_collateral: bool = False
+    yield_collateral_usdh_apr_pct: float = 4.2
+    yield_collateral_susde_apr_pct: float = 8.5
+    yield_collateral_cex_margin_apr_pct: float = 7.0
+    yield_collateral_max_susde_nav_share: float = 0.15
+    enable_standing_margin_netting_recycle: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -4042,6 +4049,28 @@ def run_autopilot_tick(
     sleeve_tick_pnl: dict[str, float] = {}
     nav_guard_triggered = False
     nav_guard_reason = ""
+    tick_yield_collateral_usd = 0.0
+    tick_margin_netting_recycle_usd = 0.0
+
+    from hl_quant.hl_capital_efficiency import YieldCollateralConfig, compute_yield_collateral_layer
+
+    cta_gross_lev_for_collat = sum(abs(sw) for sw in signed_prev_w.values())
+    cta_locked_share_for_collat = min(1.0, cta_gross_lev_for_collat * max(0.05, cfg.cta_margin_requirement_ratio))
+    eff_cta_idle_for_collat = max(cta_idle_share_live, 1.0 - cta_locked_share_for_collat)
+    yield_collat_cfg = YieldCollateralConfig(
+        usdh_tbill_apr_pct=cfg.yield_collateral_usdh_apr_pct,
+        susde_apr_pct=cfg.yield_collateral_susde_apr_pct,
+        cex_yield_margin_apr_pct=cfg.yield_collateral_cex_margin_apr_pct,
+        max_susde_nav_share=cfg.yield_collateral_max_susde_nav_share,
+    )
+    cap_eff_pre = compute_yield_collateral_layer(
+        alloc_usd,
+        sleeves,
+        portfolio_nav_usd=prev_gross,
+        cta_idle_collateral_share=eff_cta_idle_for_collat,
+        cta_gross_leverage=cta_gross_lev_for_collat,
+        cfg=yield_collat_cfg,
+    )
 
     cta_entry_cost = 0.0
     if is_initial:
@@ -4111,9 +4140,33 @@ def run_autopilot_tick(
                 if cur_src:
                     provisional_last_sources[name] = cur_src
             pnl = cur_alloc * r
+            if cfg.enable_yield_bearing_margin_collateral and accrual_hours > 0.0:
+                inc_collat_apr = _f(cap_eff_pre.per_sleeve_incremental_apr_pct.get(name), 0.0)
+                if inc_collat_apr > 0.0:
+                    collat_step_usd = cur_alloc * (inc_collat_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
+                    if math.isfinite(collat_step_usd) and collat_step_usd > 0.0:
+                        pnl += collat_step_usd
+                        tick_yield_collateral_usd += collat_step_usd
             sleeve_tick_pnl[name] = round(pnl, 4) if math.isfinite(pnl) else 0.0
             provisional_alloc[name] = max(0.0, cur_alloc + pnl) if math.isfinite(pnl) else cur_alloc
             raw_pnl_total += pnl
+
+        # Causal standing cross-sleeve margin netting recycle: accrue Tier-0 yield on prior-tick verified freed margin
+        if cfg.enable_standing_margin_netting_recycle and accrual_hours > 0.0 and tier0_apr_cta > 0.0:
+            prev_rt_net = state.get("risk_telemetry") if isinstance(state.get("risk_telemetry"), dict) else {}
+            prev_freed_margin = max(0.0, _f(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
+            capped_freed_margin = min(prev_freed_margin, 0.50 * max(0.0, cap_eff_pre.total_locked_margin_usd))
+            if capped_freed_margin > 1e-2:
+                netting_recycle_usd = capped_freed_margin * (tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * accrual_hours
+                if math.isfinite(netting_recycle_usd) and netting_recycle_usd > 0.0:
+                    tick_margin_netting_recycle_usd = netting_recycle_usd
+                    sleeve_tick_pnl["tier0_lending_reserve"] = round(
+                        _f(sleeve_tick_pnl.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd, 4
+                    )
+                    provisional_alloc["tier0_lending_reserve"] = (
+                        _f(provisional_alloc.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd
+                    )
+                    raw_pnl_total += netting_recycle_usd
 
         # Keep equity baselines fresh for zero-allocated sleeves too, so a later allocation
         # into them does not credit Autopilot with returns earned before it held the sleeve.
@@ -5624,6 +5677,16 @@ def run_autopilot_tick(
             "bootstrap_cost_usd": round(hist_bootstrap_cost, 4),
             "cum_tier0_lending_yield_usd": cum_tier0_yield,
             "cum_hlp_savings_yield_usd": cum_hlp_yield,
+            "cum_yield_collateral_usd": round(
+                _f(state.get("cum_yield_collateral_usd"), 0.0)
+                + (0.0 if nav_guard_triggered else tick_yield_collateral_usd),
+                4,
+            ),
+            "cum_margin_netting_recycle_usd": round(
+                _f(state.get("cum_margin_netting_recycle_usd"), 0.0)
+                + (0.0 if nav_guard_triggered else tick_margin_netting_recycle_usd),
+                4,
+            ),
             "cum_fee_accrual_rounding_usd": cum_fee_accrual_rounding,
             "unattributed_pnl_breakdown_usd": {
                 "fee_accrual_rounding_usd": round(cum_fee_accrual_rounding, 2),
@@ -5729,15 +5792,38 @@ def run_autopilot_tick(
             now_ms=ts_ms,
             est_fee_bps=cfg.rebalance_cost_bps,
             rebalance_flow_netting=active_flow_netting,
+            tier0_apr_pct=tier0_apr_cta,
         )
     except AttributeError:
         # Defense-in-depth when a sleeve state.json on disk has malformed non-dict positions
         netting_report = {}
+    cap_eff_post = compute_yield_collateral_layer(
+        alloc_usd,
+        sleeves,
+        portfolio_nav_usd=gross_equity,
+        cta_idle_collateral_share=max(
+            _f(cta_state.get("idle_collateral_swept_share"), 0.0),
+            1.0 - min(1.0, live_cta_gross_lev * max(0.05, cfg.cta_margin_requirement_ratio)),
+        ),
+        cta_gross_leverage=live_cta_gross_lev,
+        cfg=yield_collat_cfg,
+    )
+    state["risk_telemetry"]["capital_efficiency"] = {
+        **cap_eff_post.to_dict(),
+        "yield_bearing_margin_enabled": bool(cfg.enable_yield_bearing_margin_collateral),
+        "standing_margin_netting_recycle_enabled": bool(cfg.enable_standing_margin_netting_recycle),
+        "tick_yield_collateral_usd": round(0.0 if nav_guard_triggered else tick_yield_collateral_usd, 4),
+        "tick_margin_netting_recycle_usd": round(0.0 if nav_guard_triggered else tick_margin_netting_recycle_usd, 4),
+    }
     state["risk_telemetry"]["netting_efficiency_pct"] = netting_report.get("netting_efficiency_pct", 0.0)
     state["risk_telemetry"]["netted_notional_usd"] = netting_report.get("netted_notional_usd", 0.0)
     state["risk_telemetry"]["matched_internal_volume_usd"] = netting_report.get("matched_internal_volume_usd", 0.0)
     state["risk_telemetry"]["net_delta_vector"] = netting_report.get("net_delta_vector", {})
     state["risk_telemetry"]["netting_fee_savings_usd"] = netting_report.get("estimated_fee_savings_usd", 0.0)
+    state["risk_telemetry"]["pretrade_netting_efficiency_pct"] = netting_report.get("pretrade_netting_efficiency_pct", 0.0)
+    state["risk_telemetry"]["pretrade_estimated_fee_savings_usd"] = netting_report.get("pretrade_estimated_fee_savings_usd", 0.0)
+    state["risk_telemetry"]["standing_freed_margin_usd"] = netting_report.get("standing_freed_margin_usd", 0.0)
+    state["risk_telemetry"]["standing_margin_recycle_apr_pct"] = netting_report.get("standing_margin_recycle_apr_pct", 0.0)
     state["risk_telemetry"]["rebalance_flow_netting_efficiency_pct"] = round(
         _f(active_flow_netting.get("netting_efficiency_pct")), 2
     )

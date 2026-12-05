@@ -91,6 +91,17 @@ def main(
     min_crisis_cta_floor_weight: float = typer.Option(0.0, help="Minimum Crisis-CTA floor weight when TSMOM convexity is active"),
     micro_alpha_unproven_cap_weight: float = typer.Option(1.0, help="Cap for micro_alpha_paper while closed_trades < 100 or ex-outlier Sharpe < 0.5"),
     boros_min_closed_trades: int = typer.Option(0, help="Minimum closed trades (with equity > starting capital) required before Autopilot allocates to boros_paper (0 = disabled)"),
+    enable_yield_bearing_margin_collateral: bool = typer.Option(
+        False,
+        "--enable-yield-bearing-margin-collateral/--no-yield-bearing-margin-collateral",
+        help="Accrue haircutted yield-bearing margin collateral (USDH/USTB, capped sUSDe<=15%, CEX BFUSD/USDe) on actively locked perp margin",
+    ),
+    yield_collateral_max_susde_nav_share: float = typer.Option(0.15, help="Hard portfolio NAV cap for sUSDe yield-bearing margin collateral (<=0.15)"),
+    enable_standing_margin_netting_recycle: bool = typer.Option(
+        False,
+        "--enable-standing-margin-netting-recycle/--no-standing-margin-netting-recycle",
+        help="Recycle HyperCore standing cross-sleeve netted margin into Tier-0 reserve yield",
+    ),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     parsed_cta_universe = tuple(
@@ -160,6 +171,9 @@ def main(
         min_crisis_cta_floor_weight=min_crisis_cta_floor_weight,
         micro_alpha_unproven_cap_weight=micro_alpha_unproven_cap_weight,
         boros_min_closed_trades=boros_min_closed_trades,
+        enable_yield_bearing_margin_collateral=enable_yield_bearing_margin_collateral,
+        yield_collateral_max_susde_nav_share=yield_collateral_max_susde_nav_share,
+        enable_standing_margin_netting_recycle=enable_standing_margin_netting_recycle,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:

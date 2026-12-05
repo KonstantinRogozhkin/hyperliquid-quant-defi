@@ -8,11 +8,162 @@ and taker/maker fees on offsetting legs.
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
 from typing import Any
+
+EXTERNAL_NON_HL_PREFIXES = ("lighter:", "extended:", "paradex:", "dydx:")
+
+
+@dataclass(frozen=True, slots=True)
+class SleeveOrderIntent:
+    """Single sleeve pre-trade order intent submitted to the master netting batch."""
+
+    intent_id: str
+    sleeve_id: str
+    venue: str
+    coin: str
+    target_signed_notional_usd: float
+    current_signed_notional_usd: float
+    delta_usd: float
+    urgency: str = "batch_hourly"  # "batch_hourly" | "immediate"
+    max_slip_bps: float = 8.0
+    tif: str = "Alo"
+    ts_ms: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class NettedFillAllocation:
+    """Internal-cross + external-residual allocation for one ``(venue, coin)`` batch."""
+
+    batch_id: str
+    venue: str
+    coin: str
+    gross_buy_usd: float
+    gross_sell_usd: float
+    internal_matched_usd: float
+    external_net_delta_usd: float
+    exec_px: float
+    external_fee_usd: float
+    per_sleeve_fills: dict[str, dict[str, float]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def execute_pretrade_netted_batch(
+    intents: list[SleeveOrderIntent],
+    *,
+    mid_prices: dict[str, float] | None = None,
+    external_fee_bps: float = 2.5,
+    batch_id: str = "",
+) -> dict[str, Any]:
+    """Cross opposite-side sleeve intents internally at ``mid_px`` (0 bps) and route only net delta externally.
+
+    Accounting invariants (zero double-counting, zero arbitrage gaming):
+    - Only intents on the same canonical ``(venue, coin)`` are netted.
+    - Internal matched volume ``M = min(gross_buy, gross_sell)`` executes at ``mid_px`` with
+      ``0.0`` fee and ``0.0`` slippage.
+    - External residual ``|gross_buy - gross_sell|`` incurs ``external_fee_bps``, allocated
+      strictly pro-rata to the net-direction (liquidity-demanding) side; offsetting sleeves pay
+      ``0.0`` fee and receive their avoided fee as ``netted_saved_usd``.
+    """
+    fee_rate = max(0.0, _f(external_fee_bps)) / 1e4
+    px_map: dict[str, float] = {}
+    for k, v in (mid_prices or {}).items():
+        cn = _canon_hl_coin(k)
+        px_v = _f(v)
+        if cn and px_v > 0.0:
+            px_map[cn] = px_v
+
+    # Aggregate signed delta per (venue, coin, sleeve)
+    grouped: dict[tuple[str, str], dict[str, float]] = {}
+    for it in intents:
+        venue = str(it.venue or "hypercore").strip().lower() or "hypercore"
+        coin = _canon_hl_coin(it.coin)
+        sleeve = str(it.sleeve_id or "").strip()
+        delta = _f(it.delta_usd)
+        if not coin or not sleeve or abs(delta) <= 1e-6:
+            continue
+        bucket = grouped.setdefault((venue, coin), {})
+        bucket[sleeve] = bucket.get(sleeve, 0.0) + delta
+
+    allocations: list[NettedFillAllocation] = []
+    tot_gross_vol = 0.0
+    tot_internal_matched = 0.0
+    tot_external_abs = 0.0
+    tot_external_fee = 0.0
+    tot_fee_saved = 0.0
+
+    for (venue, coin), s_deltas in sorted(grouped.items()):
+        clean = {s: d for s, d in s_deltas.items() if abs(d) > 1e-6}
+        if not clean:
+            continue
+        gross_buy = sum(d for d in clean.values() if d > 0.0)
+        gross_sell = sum(-d for d in clean.values() if d < 0.0)
+        matched = min(gross_buy, gross_sell)
+        net_delta = gross_buy - gross_sell
+        ext_abs = abs(net_delta)
+        ext_fee = ext_abs * fee_rate
+        exec_px = px_map.get(coin, 0.0)
+
+        per_sleeve: dict[str, dict[str, float]] = {}
+        for s_id, d in sorted(clean.items()):
+            abs_d = abs(d)
+            naive_fee = abs_d * fee_rate
+            is_dominant = (net_delta > 0.0 and d > 0.0) or (net_delta < 0.0 and d < 0.0)
+            if is_dominant and ext_abs > 1e-9:
+                dom_total = gross_buy if net_delta > 0.0 else gross_sell
+                share = abs_d / max(dom_total, 1e-9)
+                s_fee = ext_fee * share
+            else:
+                s_fee = 0.0
+            s_saved = max(0.0, naive_fee - s_fee)
+            per_sleeve[s_id] = {
+                "filled_usd": round(d, 4),
+                "avg_px": round(exec_px, 6),
+                "fee_usd": round(s_fee, 6),
+                "netted_saved_usd": round(s_saved, 6),
+            }
+
+        alloc = NettedFillAllocation(
+            batch_id=str(batch_id or f"batch:{venue}:{coin}"),
+            venue=venue,
+            coin=coin,
+            gross_buy_usd=round(gross_buy, 4),
+            gross_sell_usd=round(gross_sell, 4),
+            internal_matched_usd=round(matched, 4),
+            external_net_delta_usd=round(net_delta, 4),
+            exec_px=round(exec_px, 6),
+            external_fee_usd=round(ext_fee, 6),
+            per_sleeve_fills=per_sleeve,
+        )
+        allocations.append(alloc)
+        tot_gross_vol += gross_buy + gross_sell
+        tot_internal_matched += matched
+        tot_external_abs += ext_abs
+        tot_external_fee += ext_fee
+        tot_fee_saved += max(0.0, (gross_buy + gross_sell) * fee_rate - ext_fee)
+
+    # 2 * matched is the total bilateral gross volume cancelled (buy + sell legs)
+    eff_pct = round(((2.0 * tot_internal_matched) / tot_gross_vol * 100.0), 2) if tot_gross_vol > 1e-9 else 0.0
+    return {
+        "batch_id": str(batch_id or "batch"),
+        "gross_intent_volume_usd": round(tot_gross_vol, 2),
+        "internal_matched_one_way_usd": round(tot_internal_matched, 2),
+        "internal_cancelled_volume_usd": round(2.0 * tot_internal_matched, 2),
+        "external_net_volume_usd": round(tot_external_abs, 2),
+        "netting_efficiency_pct": eff_pct,
+        "external_fee_usd": round(tot_external_fee, 4),
+        "total_fee_saved_usd": round(tot_fee_saved, 4),
+        "allocations": [a.to_dict() for a in allocations],
+    }
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -369,9 +520,9 @@ def extract_sleeve_exposures_per_usd(
                 continue
             raw_s_sym = str(p.get("short_symbol") or "").strip()
             raw_l_sym = str(p.get("long_symbol") or "").strip()
-            # Exclude external Lighter RWA legs from HyperCore internal netting exposure
-            s_sym = "" if raw_s_sym.lower().startswith("lighter:") else _canon_hl_coin(raw_s_sym)
-            l_sym = "" if raw_l_sym.lower().startswith("lighter:") else _canon_hl_coin(raw_l_sym)
+            # Exclude external non-HyperCore DEX legs from HyperCore internal netting exposure
+            s_sym = "" if raw_s_sym.lower().startswith(EXTERNAL_NON_HL_PREFIXES) else _canon_hl_coin(raw_s_sym)
+            l_sym = "" if raw_l_sym.lower().startswith(EXTERNAL_NON_HL_PREFIXES) else _canon_hl_coin(raw_l_sym)
             s_ntl = abs(_f(p.get("short_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
             l_ntl = abs(_f(p.get("long_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
             if s_sym and s_ntl > 1e-9:
@@ -500,8 +651,15 @@ def build_autopilot_netting_snapshot(
     now_ms: int | None = None,
     est_fee_bps: float = 5.0,
     rebalance_flow_netting: dict[str, Any] | None = None,
+    tier0_apr_pct: float = 5.5,
+    avg_perp_leverage: float = 2.5,
 ) -> dict[str, Any]:
     """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
+    snap_path = data_root / "hl_autopilot" / "netting_snapshot.json"
+    prev_snap = _read_json(snap_path) or {}
+    prev_net_vec_raw = prev_snap.get("net_delta_vector") if isinstance(prev_snap.get("net_delta_vector"), dict) else {}
+    prev_net_positions = {str(k): _f(v) for k, v in prev_net_vec_raw.items() if abs(_f(v)) > 1e-6}
+
     alloc = autopilot_state.get("sleeve_allocations_usd") or {}
     cta_state = autopilot_state.get("cta_state") if isinstance(autopilot_state.get("cta_state"), dict) else {}
     net_per_usd, intra_per_usd = extract_sleeve_exposures_per_usd(data_root, cta_state=cta_state)
@@ -552,6 +710,28 @@ def build_autopilot_netting_snapshot(
         for r in (report.get("per_coin") or [])
         if abs(_f(r.get("net_notional_usd"))) > 1e-6
     }
+    # Pre-trade master order netting plan relative to prior persisted portfolio net vector
+    pretrade_plan = compute_pretrade_net_deltas(
+        sleeve_targets,
+        prev_net_positions,
+        est_fee_bps=est_fee_bps,
+    )
+    report["pretrade_net_deltas"] = pretrade_plan
+    report["pretrade_netting_efficiency_pct"] = pretrade_plan["netting_efficiency_pct"]
+    report["pretrade_estimated_fee_savings_usd"] = pretrade_plan["estimated_fee_savings_usd"]
+    # Standing cross-sleeve margin netting economics on unified HyperCore cross-margin
+    eff_lev = max(1.0, _f(avg_perp_leverage, 2.5))
+    standing_freed_margin_usd = round(_f(report.get("matched_internal_volume_usd")) / eff_lev, 2)
+    nav_base = max(
+        _f(autopilot_state.get("gross_equity_usd"), _f(autopilot_state.get("equity_usd"), 0.0)),
+        sum(max(0.0, _f(v)) for v in alloc.values()),
+        1.0,
+    )
+    t0_rate = max(0.0, _f(tier0_apr_pct, 5.5))
+    standing_recycle_yr_usd = round(standing_freed_margin_usd * (t0_rate / 100.0), 2)
+    report["standing_freed_margin_usd"] = standing_freed_margin_usd
+    report["standing_margin_recycle_apr_usd_yr"] = standing_recycle_yr_usd
+    report["standing_margin_recycle_apr_pct"] = round((standing_recycle_yr_usd / nav_base) * 100.0, 4)
     if isinstance(rebalance_flow_netting, dict):
         report["rebalance_flow_netting"] = rebalance_flow_netting
         report["rebalance_flow_matched_internal_volume_usd"] = round(
