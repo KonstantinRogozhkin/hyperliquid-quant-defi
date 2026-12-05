@@ -97,6 +97,7 @@ class HyperEvmYieldInputs:
     felix_usdc_tvl_usd: float = 0.0
     # Wave-2 honest lendBorrow + expanded HyperEVM venues
     khype_borrow_apr_pct: float = 0.0
+    khype_borrow_pool_unavailable: bool = False
     limusd_borrow_apr_pct: float = 0.0
     hyperlend_usdc_utilization_pct: float = 0.0
     hyperlend_usdc_utilization_gated: bool = False
@@ -320,15 +321,24 @@ def build_hyperevm_yield_strategies(
     negative_carry_loop = bool(
         live_borrow_apr > 0.0 and live_borrow_apr >= (inp.khype_apy_pct + max(0.0, eff_hype_funding_apr))
     )
-    loop_risks = (
-        f"NEGATIVE-CARRY LOOP BLOCKED (live borrow {live_borrow_apr:.2f}% >= gross carry); не лупить!"
-        if negative_carry_loop
-        else "Двусторонний риск ликвидации (обвал HYPE на CDP + ралли HYPE на перпе), рост borrow rate"
-    )
+    borrow_pool_unavailable = bool(inp.khype_borrow_pool_unavailable)
+    loop_blocked = bool(negative_carry_loop or borrow_pool_unavailable)
+    if negative_carry_loop:
+        loop_rate_type = "Blocked (Neg-Carry)"
+        loop_risks = f"NEGATIVE-CARRY LOOP BLOCKED (live borrow {live_borrow_apr:.2f}% >= gross carry); не лупить!"
+    elif borrow_pool_unavailable:
+        loop_rate_type = "Blocked (Borrow Unavailable)"
+        loop_risks = (
+            f"BORROW POOL UNAVAILABLE (все найденные пулы отклонены по TVL/utilization > "
+            f"{BORROW_POOL_MAX_UTILIZATION_PCT:.0f}%, live borrow {live_borrow_apr:.2f}%); не лупить!"
+        )
+    else:
+        loop_rate_type = "Fixed (Boros)" if use_boros_loop else "Floating"
+        loop_risks = "Двусторонний риск ликвидации (обвал HYPE на CDP + ралли HYPE на перпе), рост borrow rate"
     rows.append(
         YieldStackStrategyRow(
             name=f"Composable Loop: kHYPE -> Felix/HyperLend ({int(loop_ltv*100)}% LTV) -> Short HYPE",
-            rate_type="Blocked (Neg-Carry)" if negative_carry_loop else ("Fixed (Boros)" if use_boros_loop else "Floating"),
+            rate_type=loop_rate_type,
             gross_stacked_apr_pct=round(gross_loop, 2),
             capital_efficiency_pct=loop_cap_eff,
             net_deposit_apr_pct=round(net_loop, 2),
@@ -336,7 +346,7 @@ def build_hyperevm_yield_strategies(
             perp_leverage=loop_lev,
             liq_buffer_pct=loop_liq_buf,
             key_risks=loop_risks,
-            allocatable=not negative_carry_loop,
+            allocatable=not loop_blocked,
             issuer_group="kinetiq",
             liquidity_usd=round(inp.khype_tvl_usd, 2),
         )
@@ -876,6 +886,7 @@ def fetch_hyperevm_yield_inputs(
 
     # Optional live DeFiLlama /lendBorrow lookup for real liquid borrow APRs & pool utilization guards
     liquid_khype_borrow_aprs: list[float] = []
+    rejected_khype_borrow_aprs: list[float] = []
     limusd_borrow_apr = 0.0
     hyperlend_usdc_util_pct = 0.0
     try:
@@ -906,13 +917,21 @@ def fetch_hyperevm_yield_inputs(
                         util_ok = util_pct <= BORROW_POOL_MAX_UTILIZATION_PCT
                         if sup_ok and util_ok:
                             liquid_khype_borrow_aprs.append(net_b)
+                        else:
+                            rejected_khype_borrow_aprs.append(net_b)
                     if pid in limusd_borrow_pool_ids and net_b > 0.0:
                         limusd_borrow_apr = max(limusd_borrow_apr, net_b)
                     if pid == hyperlend_usdc_pool_id and tot_sup > 0.0 and tot_bor >= 0.0:
                         hyperlend_usdc_util_pct = util_pct
     except Exception:
         pass
-    khype_borrow_apr = min(liquid_khype_borrow_aprs) if liquid_khype_borrow_aprs else 0.0
+    khype_borrow_pool_unavailable = bool((not liquid_khype_borrow_aprs) and rejected_khype_borrow_aprs)
+    if liquid_khype_borrow_aprs:
+        khype_borrow_apr = min(liquid_khype_borrow_aprs)
+    elif rejected_khype_borrow_aprs:
+        khype_borrow_apr = min(rejected_khype_borrow_aprs)
+    else:
+        khype_borrow_apr = 0.0
     hyperlend_util_gated = hyperlend_usdc_util_pct > HYPERLEND_MAX_SAFE_UTILIZATION_PCT
 
     # Optional live Ethena sUSDe 30d yield lookup (falls back to DefiLlama SUSDE)
@@ -955,6 +974,7 @@ def fetch_hyperevm_yield_inputs(
         felix_usdc_apy_pct=round(felix_usdc_apy, 2),
         felix_usdc_tvl_usd=round(felix_usdc_tvl, 2),
         khype_borrow_apr_pct=round(khype_borrow_apr, 2),
+        khype_borrow_pool_unavailable=khype_borrow_pool_unavailable,
         limusd_borrow_apr_pct=round(limusd_borrow_apr, 2),
         hyperlend_usdc_utilization_pct=round(hyperlend_usdc_util_pct, 2),
         hyperlend_usdc_utilization_gated=hyperlend_util_gated,

@@ -629,11 +629,150 @@ def test_micro_alpha_payback_neutrality_doctor_check10_inv06_and_disabled_freshn
     inv06 = next(x for x in invs if x["id"] == "INV-06")
     assert "Nonex" not in inv06["message"]
 
-    # 5. Disabled job (metamodel_paper) is not flagged is_stale=True in collect_artifact_freshness
+    # 5. Disabled job (metamodel_paper) is not flagged is_stale=True when reading ARTIFACT_FILES["worker_status"] (hl_worker_status.json)
     _write_json(
-        tmp_path / "worker_status.json",
+        tmp_path / api_app.ARTIFACT_FILES["worker_status"],
         {"jobs": [{"name": "metamodel_paper", "enabled": False, "state": "disabled"}]},
     )
     fresh = api_app.collect_artifact_freshness(tmp_path)
     assert fresh["metamodel_paper"]["is_stale"] is False
     assert fresh["metamodel_paper"].get("disabled") is True
+
+
+def test_khype_borrow_loop_blocked_when_all_debt_pools_rejected() -> None:
+    """When every discovered kHYPE debt pool fails utilization/TVL gates, loop stays blocked and preserves live borrow APR."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "info" in url:
+            body = json.loads(req.content.decode()) if req.content else {}
+            if body.get("type") == "fundingHistory":
+                return httpx.Response(200, json=[])
+            return httpx.Response(
+                200,
+                json=[{"universe": [{"name": "HYPE"}]}, [{"markPx": "57.5", "funding": "0.00001"}]],
+            )
+        if "yields.llama.fi/pools" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"pool": "p-khype", "chain": "Hyperliquid L1", "project": "kinetiq-khype", "symbol": "KHYPE", "tvlUsd": 500_000_000, "apy": 2.0},
+                        {"pool": "p-stressed", "chain": "Hyperliquid L1", "project": "morpho-blue", "symbol": "KHYPE-USDT0", "tvlUsd": 5_000_000, "apy": 5.0},
+                        {"pool": "p-hlp", "chain": "Hyperliquid L1", "project": "hyperliquid-hlp", "symbol": "HLP", "tvlUsd": 148_000_000, "apy": 9.0},
+                    ]
+                },
+            )
+        if "lendBorrow" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {"pool": "p-stressed", "apyBaseBorrow": 30.0, "apyRewardBorrow": 0.0, "totalSupplyUsd": 5_000_000, "totalBorrowUsd": 4_750_000},
+                ],
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        inp = hys.fetch_hyperevm_yield_inputs(client)
+
+    assert inp.khype_borrow_pool_unavailable is True
+    assert inp.khype_borrow_apr_pct == pytest.approx(30.0)
+    rows = hys.build_hyperevm_yield_strategies(inp)
+    loop_row = next(r for r in rows if r.name.startswith("Composable Loop:"))
+    assert loop_row.allocatable is False
+    assert hys.is_allocatable_yield_stack_strategy(loop_row) is False
+    assert loop_row.net_deposit_apr_pct == pytest.approx(-4.24, abs=0.05)
+
+
+def test_payback_and_lookthrough_cap_recycle_income_to_recycled_hc_margin_usd(tmp_path: Path) -> None:
+    """Projected recycle APR uses capped recycled_hc_margin_usd (50% of locked), never uncapped standing_margin_recycle_apr_pct."""
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "sleeve_allocations_usd": {"tier0_lending_reserve": 100_000.0},
+            "sleeves": [{"name": "tier0_lending_reserve", "allocation_usd": 100_000.0, "actual_weight_pct": 100.0}],
+            "risk_telemetry": {
+                "tier0_lending_apr_pct": 5.5,
+                "mgmt_fee_base_mult": 0.0,
+                # Uncapped APR would imply $100k * 5.5% = +5.50% (+11.0% total); capped principal is $50k => +2.75% (+8.25% total)
+                "standing_margin_recycle_apr_pct": 5.5,
+                "capital_efficiency": {
+                    "yield_bearing_margin_enabled": False,
+                    "standing_margin_netting_recycle_enabled": True,
+                    "hc_locked_margin_usd": 100_000.0,
+                    "recycled_hc_margin_usd": 50_000.0,
+                },
+            },
+        },
+    )
+    pb_doc = pb.build_payback_payload(tmp_path)
+    ap_pb = next(s for s in pb_doc["strategies"] if s["strategy_id"] == "autopilot")
+    assert ap_pb["current_net_apr_pct"] == pytest.approx(8.25, abs=0.05)
+
+    lt = td.build_autopilot_attribution_payload(tmp_path)["lookthrough"]
+    assert lt["expected_blended_net_apr_pct"] == pytest.approx(8.25, abs=0.05)
+
+
+def test_lookthrough_tier0_floor_recomputed_after_floor_specs_trims_swept_child() -> None:
+    """If protected floors trim a child sleeve that contributed swept Tier-0 cash, master Tier-0 floor is restored."""
+    sleeves = {
+        "tier0_lending_reserve": {
+            "active": True,
+            "apr_pct": 6.55,
+            "yield_stack_apr_pct": 11.5,
+            "yield_stack_healthy": True,
+            "yield_stack_protocol_count": 4,
+            "yield_stack_protocol_aprs": {"usdai": 13.7, "axis": 12.6, "liminal": 10.5, "tori": 10.2},
+            "deployed_frac": 1.0,
+        },
+        "hlp_savings_reserve": {"active": True, "apr_pct": 9.0, "deployed_frac": 1.0},
+        "spot_perp_paper": {
+            "active": True,
+            "equity_usd": 100_000.0,
+            "starting_capital_usd": 100_000.0,
+            "trailing_dd_pct": 0.0,
+            "deployed_frac": 0.20,
+            "swept_share": 0.80,
+            "positions_count": 2,
+        },
+        "stat_arb_paper": {
+            "active": True,
+            "equity_usd": 100_500.0,
+            "starting_capital_usd": 100_000.0,
+            "trailing_dd_pct": 0.1,
+            "deployed_frac": 1.0,
+            "swept_share": 0.0,
+            "positions_count": 3,
+        },
+        "cex_dex_paper": {
+            "active": True,
+            "equity_usd": 100_500.0,
+            "starting_capital_usd": 100_000.0,
+            "trailing_dd_pct": 0.1,
+            "deployed_frac": 1.0,
+            "swept_share": 0.0,
+            "positions_count": 3,
+        },
+    }
+    cfg = ap.AutopilotConfig(
+        min_tier0_reserve_weight=0.10,
+        min_lookthrough_tier0_weight=0.25,
+        min_stat_arb_weight=0.40,
+        min_healthy_cex_dex_weight=0.40,
+        max_yield_stack_weight=0.20,
+        max_single_protocol_yield_stack_weight=0.05,
+        enable_yield_stack_priority_sweep=True,
+        enable_idle_sleeve_lending_sweep=True,
+        max_single_sleeve_weight=0.45,
+    )
+    w = ap.compute_autopilot_target_weights(sleeves, cta_active=False, cfg=cfg)
+    assert sum(w.values()) == pytest.approx(1.0, abs=1e-4)
+    child_swept = w["spot_perp_paper"] * 0.80
+    expected_min_master = max(0.0, min(0.10, 0.25 - child_swept))
+    assert w["tier0_lending_reserve"] >= expected_min_master - 1e-4
+    assert w["tier0_lending_reserve"] >= 0.09
+    assert w["stat_arb_paper"] >= 0.40 - 1e-4
+    assert w["cex_dex_paper"] >= 0.40 - 1e-4

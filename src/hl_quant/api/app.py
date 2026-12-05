@@ -487,13 +487,22 @@ def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None)
     """Return existence, UTC mtime, age in minutes, and SLA staleness for each expected artifact."""
     now = now_utc or datetime.now(tz=timezone.utc)
     disabled_jobs: set[str] = set()
-    ws_doc = _read_json(data_root / "worker_status.json")
-    if isinstance(ws_doc, dict) and isinstance(ws_doc.get("jobs"), list):
-        for job in ws_doc["jobs"]:
-            if isinstance(job, dict) and (job.get("enabled") is False or str(job.get("state") or "").lower() == "disabled"):
-                jname = str(job.get("name") or "").strip()
-                if jname:
-                    disabled_jobs.add(jname)
+    ws_rel = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
+    ws_doc = _read_json(data_root / ws_rel)
+    if isinstance(ws_doc, dict):
+        raw_jobs = ws_doc.get("jobs")
+        job_iter: list[tuple[str, dict[str, Any]]] = []
+        if isinstance(raw_jobs, list):
+            for job in raw_jobs:
+                if isinstance(job, dict):
+                    job_iter.append((str(job.get("name") or "").strip(), job))
+        elif isinstance(raw_jobs, dict):
+            for jname_k, job in raw_jobs.items():
+                if isinstance(job, dict):
+                    job_iter.append((str(job.get("name") or jname_k).strip(), job))
+        for jname, job in job_iter:
+            if jname and (job.get("enabled") is False or str(job.get("state") or "").lower() == "disabled"):
+                disabled_jobs.add(jname)
     out: dict[str, dict[str, Any]] = {}
     for key, rel in ARTIFACT_FILES.items():
         target = data_root / rel

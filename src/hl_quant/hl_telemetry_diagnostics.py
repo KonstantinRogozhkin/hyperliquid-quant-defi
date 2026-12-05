@@ -2879,7 +2879,16 @@ def _compute_lookthrough_metrics(
     if cap_eff_lt.get("yield_bearing_margin_enabled"):
         weighted_apr_sum += max(0.0, _f(cap_eff_lt.get("portfolio_incremental_apr_pct"), 0.0))
     if cap_eff_lt.get("standing_margin_netting_recycle_enabled"):
-        weighted_apr_sum += max(0.0, _f(ap_rt_lt.get("standing_margin_recycle_apr_pct"), 0.0))
+        raw_recycled_lt = cap_eff_lt.get("recycled_hc_margin_usd")
+        if raw_recycled_lt is not None and master_eq > 0.0:
+            recycled_principal_lt = max(0.0, _f(raw_recycled_lt, 0.0))
+            weighted_apr_sum += (recycled_principal_lt / master_eq) * max(0.0, tier0_apr)
+        else:
+            recycle_apr_lt = max(0.0, _f(ap_rt_lt.get("standing_margin_recycle_apr_pct"), 0.0))
+            hc_locked_lt = _f(cap_eff_lt.get("hc_locked_margin_usd"), -1.0)
+            if hc_locked_lt >= 0.0 and master_eq > 0.0:
+                recycle_apr_lt = min(recycle_apr_lt, (0.50 * hc_locked_lt / master_eq) * max(0.0, tier0_apr))
+            weighted_apr_sum += recycle_apr_lt
 
     if active_risk_weight > 0.0 and master_eq > 0.0:
         # Match hl_autopilot.py:5696: passive Tier-0, HLP, and Yield Stack reserves are exempt from 1% active mgmt fee

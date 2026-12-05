@@ -2453,9 +2453,19 @@ def build_payback_payload(
                 ap_gross_daily += ap_eq * (collat_inc_apr / 100.0) / 365.0
             ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_yield_collateral_usd"), 0.0))
         if ap_cap_eff_pb.get("standing_margin_netting_recycle_enabled"):
-            recycle_inc_apr = max(0.0, _sf(ap_rt_pb_top.get("standing_margin_recycle_apr_pct"), 0.0))
-            if recycle_inc_apr > 0.0:
-                ap_gross_daily += ap_eq * (recycle_inc_apr / 100.0) / 365.0
+            raw_recycled_u = ap_cap_eff_pb.get("recycled_hc_margin_usd")
+            if raw_recycled_u is not None:
+                recycled_principal_u = max(0.0, _sf(raw_recycled_u, 0.0))
+                if recycled_principal_u > 0.0 and eff_tier0_apr_ap > 0.0:
+                    ap_gross_daily += recycled_principal_u * (eff_tier0_apr_ap / 100.0) / 365.0
+            else:
+                recycle_inc_apr = max(0.0, _sf(ap_rt_pb_top.get("standing_margin_recycle_apr_pct"), 0.0))
+                hc_locked_pb = _sf(ap_cap_eff_pb.get("hc_locked_margin_usd"), -1.0)
+                if hc_locked_pb >= 0.0 and ap_eq > 0.0:
+                    max_recycle_apr = (0.50 * hc_locked_pb / ap_eq) * max(0.0, eff_tier0_apr_ap)
+                    recycle_inc_apr = min(recycle_inc_apr, max_recycle_apr)
+                if recycle_inc_apr > 0.0:
+                    ap_gross_daily += ap_eq * (recycle_inc_apr / 100.0) / 365.0
             ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_margin_netting_recycle_usd"), 0.0))
     else:
         ap_gross_daily = (

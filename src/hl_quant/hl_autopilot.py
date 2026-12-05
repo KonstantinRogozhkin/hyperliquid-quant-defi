@@ -3231,6 +3231,65 @@ def compute_autopilot_target_weights(
                 final[s_name] = final.get(s_name, 0.0) + take_ys
                 need_s -= take_ys
 
+    # Recompute look-through master Tier-0 floor AFTER donor reallocations so trimming a child
+    # sleeve that held swept Tier-0 cash cannot leave look-through Tier-0 below the floor.
+    if cfg.min_lookthrough_tier0_weight > 0.0:
+        for _ in range(3):
+            child_swept_t0_post = sum(
+                max(0.0, final.get(sk, 0.0)) * max(0.0, min(1.0, _f((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
+                for sk in eligible_mn
+            )
+            eff_min_master_tier0 = max(
+                0.0,
+                min(cfg.min_tier0_reserve_weight, cfg.min_lookthrough_tier0_weight - child_swept_t0_post),
+            )
+            shortfall_t0 = eff_min_master_tier0 - final.get("tier0_lending_reserve", 0.0)
+            if shortfall_t0 <= 1e-6:
+                break
+            pulled_t0 = 0.0
+            for passive_k in ("hyperevm_yield_stack", "hlp_savings_reserve"):
+                if shortfall_t0 <= 1e-6:
+                    break
+                avail_p = max(0.0, final.get(passive_k, 0.0))
+                if avail_p > 1e-6:
+                    take_p = min(shortfall_t0, avail_p)
+                    final[passive_k] = avail_p - take_p
+                    final["tier0_lending_reserve"] += take_p
+                    shortfall_t0 -= take_p
+                    pulled_t0 += take_p
+            if shortfall_t0 > 1e-6 and eligible_mn:
+                # Prefer trimming excess unprotected MN sleeves (lowest swept_share first so each unit maximizes look-through lift)
+                mn_excess = [
+                    (
+                        n,
+                        max(0.0, final.get(n, 0.0) - protected_floors.get(n, 0.0)),
+                        max(0.0, min(1.0, _f((sleeves.get(n) or {}).get("swept_share"), 0.0))),
+                    )
+                    for n in eligible_mn
+                ]
+                for n, avail_n, _sw in sorted(mn_excess, key=lambda x: x[2]):
+                    if shortfall_t0 <= 1e-6:
+                        break
+                    if avail_n > 1e-6:
+                        take_n = min(shortfall_t0, avail_n)
+                        final[n] -= take_n
+                        final["tier0_lending_reserve"] += take_n
+                        shortfall_t0 -= take_n
+                        pulled_t0 += take_n
+            if shortfall_t0 > 1e-6 and protected_floors:
+                prot_tot = sum(max(0.0, final.get(n, 0.0)) for n in protected_floors)
+                if prot_tot > 1e-6:
+                    take_pr = min(shortfall_t0, prot_tot)
+                    for n in protected_floors:
+                        cur_n = max(0.0, final.get(n, 0.0))
+                        cut_n = min(cur_n, take_pr * (cur_n / prot_tot))
+                        final[n] = cur_n - cut_n
+                        final["tier0_lending_reserve"] += cut_n
+                        shortfall_t0 -= cut_n
+                        pulled_t0 += cut_n
+            if pulled_t0 <= 1e-9:
+                break
+
     # Enforce Tier-0 reserve ceiling (JIT Margin Sweep) when max_tier0_reserve_weight < 1.0
     eff_tier0_cap = max(eff_min_master_tier0, cfg.max_tier0_reserve_weight)
     if cfg.max_tier0_reserve_weight < 1.0 and final["tier0_lending_reserve"] > eff_tier0_cap + 1e-6:
