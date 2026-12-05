@@ -88,12 +88,31 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
     ts = ts_raw[valid_ts][order].astype(np.int64)
     bb = pd.to_numeric(df["best_bid"], errors="coerce").to_numpy(dtype=np.float64)
     ba = pd.to_numeric(df["best_ask"], errors="coerce").to_numpy(dtype=np.float64)
-    bb = np.where(np.isfinite(bb) & (bb > 0.0), bb, np.nan)
-    ba = np.where(np.isfinite(ba) & (ba > 0.0), ba, np.nan)
-    mid = 0.5 * (bb + ba)
     bsz1 = pd.to_numeric(df.get("bid_sz1", pd.Series(np.ones(len(df)))), errors="coerce").fillna(1.0).to_numpy(dtype=np.float64)
     asz1 = pd.to_numeric(df.get("ask_sz1", pd.Series(np.ones(len(df)))), errors="coerce").fillna(1.0).to_numpy(dtype=np.float64)
     imb5 = pd.to_numeric(df.get("imbalance5", pd.Series(np.zeros(len(df)))), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+
+    # Resample variable-rate ticks onto a uniform 1s grid when the capture spans >= 30 distinct seconds
+    # so lags=(0, 1, 4) matches exact 0s/1s/4s online inference cadence instead of irregular tick counts.
+    sec_buckets = ts // 1_000
+    unique_secs = np.unique(sec_buckets)
+    resampled_1s = bool(len(unique_secs) >= 30 and int(unique_secs[-1] - unique_secs[0]) <= 86_400)
+    if resampled_1s:
+        res_df = pd.DataFrame(
+            {"sec": sec_buckets, "bb": bb, "ba": ba, "bsz1": bsz1, "asz1": asz1, "imb5": imb5}
+        ).groupby("sec", sort=True).last()
+        full_grid = pd.Index(np.arange(int(unique_secs[0]), int(unique_secs[-1]) + 1, dtype=np.int64), name="sec")
+        res_df = res_df.reindex(full_grid).ffill(limit=3)
+        ts = res_df.index.to_numpy(dtype=np.int64) * 1_000
+        bb = res_df["bb"].to_numpy(dtype=np.float64)
+        ba = res_df["ba"].to_numpy(dtype=np.float64)
+        bsz1 = res_df["bsz1"].to_numpy(dtype=np.float64)
+        asz1 = res_df["asz1"].to_numpy(dtype=np.float64)
+        imb5 = res_df["imb5"].to_numpy(dtype=np.float64)
+
+    bb = np.where(np.isfinite(bb) & (bb > 0.0), bb, np.nan)
+    ba = np.where(np.isfinite(ba) & (ba > 0.0), ba, np.nan)
+    mid = 0.5 * (bb + ba)
     bsz1 = np.where(np.isfinite(bsz1) & (bsz1 >= 0.0), bsz1, np.nan)
     asz1 = np.where(np.isfinite(asz1) & (asz1 >= 0.0), asz1, np.nan)
     imb5 = np.where(np.isfinite(imb5), imb5, 0.0)
@@ -119,7 +138,10 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
             "spread_bps": spread_bps,
         }
     )
-    fc = tkan.TemporalKANSplineForecaster(n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0)
+    eff_lag_grid_sec = 1.0 if resampled_1s else 0.0
+    fc = tkan.TemporalKANSplineForecaster(
+        n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0, lag_grid_sec=eff_lag_grid_sec
+    )
     X, names = fc.build_lagged_matrix(feat_df)
     valid_mask = np.isfinite(y_fwd) & np.all(np.isfinite(X), axis=1)
     valid_idx = np.flatnonzero(valid_mask)
@@ -134,7 +156,9 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
         ho_count = max(1, min(50, int(np.ceil(0.20 * n_valid))))
     split = n_valid - ho_count
     if split >= 10:
-        fc_ho = tkan.TemporalKANSplineForecaster(n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0)
+        fc_ho = tkan.TemporalKANSplineForecaster(
+            n_knots=7, lags=(0, 1, 4), ridge_alpha=5.0, max_pred_bps=10.0, lag_grid_sec=eff_lag_grid_sec
+        )
         fc_ho.fit(X[valid_idx[:split]], y_fwd[valid_idx[:split]], feature_names=names)
         ho_preds = fc_ho.predict_batch(X[valid_idx[split:]])
         ho_real = y_fwd[valid_idx[split:]]

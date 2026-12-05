@@ -97,6 +97,8 @@ def main(
     min_crisis_cta_floor_weight: float = typer.Option(0.0, help="Minimum Crisis-CTA floor weight when TSMOM convexity is active"),
     micro_alpha_unproven_cap_weight: float = typer.Option(1.0, help="Cap for micro_alpha_paper while closed_trades < 100 or ex-outlier Sharpe < 0.5"),
     boros_min_closed_trades: int = typer.Option(0, help="Minimum closed trades (with equity > starting capital) required before Autopilot allocates to boros_paper (0 = disabled)"),
+    hip3_min_closed_trades: int = typer.Option(0, help="Minimum closed trades (with equity > starting capital) required before Autopilot allocates to hip3_paper (0 = disabled)"),
+    max_hip3_weight: float = typer.Option(1.0, help="Hard weight cap for hip3_paper cross-builder carry sleeve (e.g. 0.02 = $5k cap on $250k NAV)"),
     enable_yield_bearing_margin_collateral: bool = typer.Option(
         False,
         "--enable-yield-bearing-margin-collateral/--no-yield-bearing-margin-collateral",
@@ -191,6 +193,8 @@ def main(
         min_crisis_cta_floor_weight=min_crisis_cta_floor_weight,
         micro_alpha_unproven_cap_weight=micro_alpha_unproven_cap_weight,
         boros_min_closed_trades=boros_min_closed_trades,
+        hip3_min_closed_trades=max(0, int(hip3_min_closed_trades)),
+        max_hip3_weight=min(1.0, max(0.0, float(max_hip3_weight))),
         enable_yield_bearing_margin_collateral=enable_yield_bearing_margin_collateral,
         yield_collateral_usdh_apr_pct=max(0.0, float(yield_collateral_usdh_apr_pct)),
         yield_collateral_susde_apr_pct=max(0.0, float(yield_collateral_susde_apr_pct)),

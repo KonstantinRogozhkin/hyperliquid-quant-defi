@@ -689,6 +689,11 @@ def main(
         envvar="HL_MM_V31_HIP3_GROWTH",
         help="Use ASParams.mm_v31_hip3_growth() preset (5s horizon, gamma=0.08, 1.8x vol/US-open throttle, book half-spread >= calibrated floor)",
     ),
+    pause_on_us_open_equities: bool = typer.Option(
+        True,
+        "--pause-on-us-open-equities/--no-pause-on-us-open-equities",
+        help="Pause US equity HIP-3 tickers during 09:30-10:30 America/New_York cash open adverse-selection window",
+    ),
 ) -> None:
     raw_coins = coins.strip()
     if not raw_coins:
@@ -722,6 +727,7 @@ def main(
         "paper_adverse_pause_bps": -5.0,
         "paper_adverse_pause_cooldown_min": max(0.0, float(adverse_pause_cooldown_min)),
         "us_open_toxicity_mult": eff_us_open_mult,
+        "pause_on_us_open_equities": bool(pause_on_us_open_equities),
         "lead_pull_bps": 1.0,
         "fee_scale_min_book_spread": True,
         "tighten_unloading_quote_on_inventory": True,
@@ -804,6 +810,11 @@ def main(
             coins=coin_tuple,
             hip3_markets=shared_hip3_for_helpers,
         )
+        live_growth_mode_map: dict[str, bool] = {
+            str(getattr(m, "full_symbol", "")): bool(getattr(m, "growth_mode", False))
+            for m in (hip3_markets or ())
+            if str(getattr(m, "full_symbol", ""))
+        }
         if persistent_ws:
             guard = mm.CrossVenueLeadLagGuard(pull_threshold_bps=params.lead_pull_bps)
             now_ms = int(time.time() * 1000)
@@ -845,6 +856,7 @@ def main(
                     funding_apr_by_coin=funding_aprs or None,
                     funding_apr_refresher=_refresh_funding_aprs,
                     max_calibration_age_hours=max_calibration_age_hours,
+                    growth_mode_by_coin=live_growth_mode_map or None,
                 )
             )
         else:
@@ -966,6 +978,7 @@ def main(
                     funding_apr_by_coin=funding_aprs or None,
                     max_calibration_age_hours=max_calibration_age_hours,
                     quote_refresh_ms=burst_refresh_ms,
+                    growth_mode_by_coin=live_growth_mode_map or None,
                 )
     typer.echo(json.dumps({"equity_usd": res.get("equity_usd"), "coins": len(res.get("summaries") or {})}))
 

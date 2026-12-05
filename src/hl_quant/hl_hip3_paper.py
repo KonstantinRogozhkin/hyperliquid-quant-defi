@@ -142,6 +142,9 @@ class Hip3PaperConfig:
     replenishment_half_life_sec: float = 15.0
     max_slice_exec_sec: float = 180.0
     enable_lighter_rwa: bool = False  # Cross-venue HIP-3 Growth Mode x Lighter RWA (0.00 bps Standard fee)
+    allowed_dexes: tuple[str, ...] = ()  # Non-empty restricts candidate scan to allowed builder DEXes (e.g. ("xyz", "io"))
+    alo_adverse_selection_half_spread_mult: float = 0.0  # > 0 (e.g. 0.5) charges mult * (s_half_sp + l_half_sp) on ALO entries/exits
+    payback_funding_only: bool = False  # True requires pure cum_funding_usd (excluding noisy basis MTM) for payback_achieved
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -169,6 +172,25 @@ def _opt_f(v: object) -> float | None:
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+def _book_half_spread_bps(raw_book: Any) -> float:
+    """Extract BBO half-spread (bps) from raw ``(bids, asks)`` L2 book; returns ``0.0`` if unavailable."""
+    if not (isinstance(raw_book, (tuple, list)) and len(raw_book) == 2):
+        return 0.0
+    bids, asks = raw_book[0], raw_book[1]
+    if not (isinstance(bids, (list, tuple)) and isinstance(asks, (list, tuple)) and bids and asks):
+        return 0.0
+    try:
+        b0, a0 = bids[0], asks[0]
+        bb = float(b0["px"] if isinstance(b0, dict) else b0[0])
+        ba = float(a0["px"] if isinstance(a0, dict) else a0[0])
+    except (TypeError, ValueError, KeyError, IndexError):
+        return 0.0
+    if not (math.isfinite(bb) and math.isfinite(ba) and bb > 0.0 and ba > bb):
+        return 0.0
+    mid = 0.5 * (bb + ba)
+    return max(0.0, ((ba - bb) / (2.0 * mid)) * 1e4)
 
 
 def _int_safe(v: object, default: int = 0) -> int:
@@ -229,6 +251,7 @@ def _sanitize_hip3_position(raw_pos: dict[str, Any], cfg: Hip3PaperConfig) -> di
         "entry_oracle_div_bps": 0.0,
         "live_oracle_div_bps": 0.0,
         "entry_fee_bps": 0.6,
+        "entry_alo_adverse_bps": 0.0,
         "entry_l2_slip_bps": 2.0,
         "entry_exec_basis_bps": 0.0,
         "entry_credited_basis_bps": 0.0,
@@ -846,8 +869,13 @@ def run_hip3_paper_tick(
             )
             cur_leg_ntl = 0.5 * (s_notional + l_notional)
             use_alo_now = cfg.use_alo_maker_active
+            alo_exit_adv_now = (
+                _f(pos.get("entry_alo_adverse_bps"), 0.0)
+                if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                else 0.0
+            )
             est_exit_bps_now = (
-                (_leg_fee_bps(s_mkt, use_taker=False) + _leg_fee_bps(l_mkt, use_taker=False))
+                (_leg_fee_bps(s_mkt, use_taker=False) + _leg_fee_bps(l_mkt, use_taker=False) + alo_exit_adv_now)
                 if use_alo_now
                 else (
                     _leg_fee_bps(s_mkt, use_taker=True)
@@ -857,9 +885,12 @@ def run_hip3_paper_tick(
             )
             pos["est_exit_cost_usd"] = round(cur_leg_ntl * est_exit_bps_now * 1e-4, 4)
             update_position_excursion(pos, notional_usd=cur_leg_ntl, pnl_usd=pos["net_pnl_usd"])
-            pos["payback_achieved"] = bool(
-                (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= _f(pos.get("entry_cost_usd"), 0.0) * 2.0
+            payback_basis_usd = (
+                pos["cum_funding_usd"]
+                if cfg.payback_funding_only
+                else (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"])
             )
+            pos["payback_achieved"] = bool(payback_basis_usd >= _f(pos.get("entry_cost_usd"), 0.0) * 2.0)
 
             tick_funding_usd += fund_pnl
             tick_basis_mtm_usd += basis_pnl
@@ -1027,12 +1058,23 @@ def run_hip3_paper_tick(
                             cl_mkt, use_taker=True
                         )
                     else:
-                        exec_slip = 0.0
+                        if cfg.alo_adverse_selection_half_spread_mult > 0.0:
+                            exec_slip = round(
+                                cfg.alo_adverse_selection_half_spread_mult
+                                * (_book_half_spread_bps(raw_s_book) + _book_half_spread_bps(raw_l_book)),
+                                4,
+                            )
+                        else:
+                            exec_slip = 0.0
                 else:
                     exit_fee_bps = float(c_pos.get("entry_fee_bps", 0.6))
                     exit_short_limit_px = float(c_pos.get("last_short_px") or 0.0) or None
                     exit_long_limit_px = float(c_pos.get("last_long_px") or 0.0) or None
-                    exec_slip = 0.0
+                    exec_slip = (
+                        _f(c_pos.get("entry_alo_adverse_bps"), 0.0)
+                        if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                        else 0.0
+                    )
             elif cs_mkt and cl_mkt:
                 sb, sa = _split_raw_l2_book(get_book(cs_mkt.full_symbol))
                 lb, la = _split_raw_l2_book(get_book(cl_mkt.full_symbol))
@@ -1069,7 +1111,12 @@ def run_hip3_paper_tick(
             c_pos["cum_cost_usd"] = round(float(c_pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
             final_net = round(c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"] - c_pos["cum_cost_usd"], 4)
             state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
-            if (c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"]) >= c_pos["cum_cost_usd"]:
+            closed_payback_metric = (
+                c_pos["cum_funding_usd"]
+                if cfg.payback_funding_only
+                else (c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"])
+            )
+            if closed_payback_metric >= c_pos["cum_cost_usd"]:
                 state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
             trade_rows.append(
                 {
@@ -1352,9 +1399,15 @@ def run_hip3_paper_tick(
             if exit_reason:
                 _close_hip3_position(base, exit_reason)
 
-        # 3. Scan cross-builder candidates and update local clean streaks
+        # 3. Scan cross-builder candidates (restricted to allowed_dexes if configured) and update local clean streaks
+        allowed_dex_set = {str(d).strip().lower() for d in cfg.allowed_dexes if str(d).strip()}
+        scan_markets = (
+            [m for m in live_markets if str(getattr(m, "dex", "") or "").strip().lower() in allowed_dex_set]
+            if allowed_dex_set
+            else live_markets
+        )
         opps = hip3.scan_hip3_cross_builder_arb(
-            live_markets,
+            scan_markets,
             min_leg_vol_usd=cfg.min_leg_vol_usd,
             min_spread_apr_pct=cfg.entry_apr_pct,
             book_fetcher=None,  # L2 books fetched below only for streak-qualified candidates
@@ -1778,7 +1831,14 @@ def run_hip3_paper_tick(
                     )
                     continue
                 entry_fee_bps = float(s_q.maker_fee_bps) + float(l_q.maker_fee_bps)
-                exec_slip_bps = 0.0
+                if cfg.alo_adverse_selection_half_spread_mult > 0.0:
+                    exec_slip_bps = round(
+                        cfg.alo_adverse_selection_half_spread_mult
+                        * (_book_half_spread_bps(raw_s_book) + _book_half_spread_bps(raw_l_book)),
+                        4,
+                    )
+                else:
+                    exec_slip_bps = 0.0
                 entry_tif = "Alo"
                 entry_short_limit_px = s_q.limit_px
                 entry_long_limit_px = l_q.limit_px
@@ -1943,6 +2003,7 @@ def run_hip3_paper_tick(
                 "entry_oracle_div_bps": opp.oracle_divergence_bps,
                 "live_oracle_div_bps": opp.oracle_divergence_bps,
                 "entry_fee_bps": round(entry_fee_bps, 2),
+                "entry_alo_adverse_bps": round(exec_slip_bps, 4) if use_alo_entry else 0.0,
                 "entry_l2_slip_bps": round(l2_slip, 2),
                 "entry_exec_basis_bps": round(exec_basis, 2),
                 "entry_credited_basis_bps": round(credited_basis, 2),
@@ -1999,8 +2060,13 @@ def run_hip3_paper_tick(
                 if (s_q > 0 and l_q > 0 and s_px > 0 and l_px > 0)
                 else _f(p.get("leg_notional_usd"), 0.0)
             )
+            alo_exit_adv_final = (
+                _f(p.get("entry_alo_adverse_bps"), 0.0)
+                if cfg.alo_adverse_selection_half_spread_mult > 0.0
+                else 0.0
+            )
             est_exit_bps = (
-                _f(p.get("entry_fee_bps"), 0.6)
+                (_f(p.get("entry_fee_bps"), 0.6) + alo_exit_adv_final)
                 if cfg.use_alo_maker_active
                 else (
                     max(
