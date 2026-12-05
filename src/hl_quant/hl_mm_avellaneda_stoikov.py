@@ -5917,19 +5917,41 @@ def _resolve_and_record_pending_60s_markouts(
     synthetic_vw_60s_bps: float,
     horizon_ms: int = 60_000,
     max_age_ms: int = 75_000,
-    max_pending: int = 64,
+    max_pending: int = 200,
 ) -> dict[str, Any]:
     """Resolve matured real ``+60s`` post-fill markouts against live ``mid_px`` and queue new fills.
 
-    Eliminates synthetic ``sqrt(60/5) = 3.464x`` 60s distortion once real ``+60s`` observations mature
-    inside a bounded ``[horizon_ms, max_age_ms]`` tolerance window (default ``60s..75s``), while expiring
-    stale/sparse observations so late ticks never contaminate the ``+60s`` horizon metric.
+    Aggregates pending fills into exact 1-second ``(bucket_sec, side)`` harmonic-mean buckets so
+    high-frequency WebSocket bursts (>1 fill/s) NEVER evict older fills before they mature at ``+60s``,
+    while keeping state strictly bounded (<= ``2 * (max_age_ms/1000 + 2)`` buckets). Enforces a bounded
+    ``[horizon_ms, max_age_ms]`` tolerance window (default ``60s..75s``) so stale/sparse observations
+    expire cleanly instead of contaminating the ``+60s`` horizon metric.
     """
     real_vol = max(0.0, float(prev_s.get("realized_60s_fill_notional_usd") or 0.0))
     real_cnt = max(0, int(prev_s.get("realized_60s_fills_count") or 0))
     real_vw = float(prev_s.get("realized_vw_markout_60s_bps") or 0.0) if real_cnt > 0 else 0.0
     raw_pending = prev_s.get("pending_60s_markouts")
-    still_pending: list[dict[str, Any]] = []
+    # Exact 1-second (bucket_sec, side) aggregation: harmonic-mean fill_px makes mid_px/fill_px linear!
+    buckets: dict[tuple[int, str], dict[str, Any]] = {}
+
+    def _add_bucket(ts_v: int, side_v: str, px_v: float, ntl_v: float, fee_v: float, cnt_v: int) -> None:
+        key = (int(ts_v) // 1_000, side_v)
+        cur = buckets.get(key)
+        if cur is None:
+            buckets[key] = {
+                "ts_ms": int(ts_v),
+                "side": side_v,
+                "notional_usd": float(ntl_v),
+                "inv_px_sum": float(ntl_v) / float(px_v),
+                "fee_ntl_sum": float(fee_v) * float(ntl_v),
+                "count": int(cnt_v),
+            }
+        else:
+            cur["ts_ms"] = min(int(cur["ts_ms"]), int(ts_v))
+            cur["notional_usd"] += float(ntl_v)
+            cur["inv_px_sum"] += float(ntl_v) / float(px_v)
+            cur["fee_ntl_sum"] += float(fee_v) * float(ntl_v)
+            cur["count"] += int(cnt_v)
 
     if isinstance(raw_pending, list):
         for item in raw_pending:
@@ -5958,31 +5980,31 @@ def _resolve_and_record_pending_60s_markouts(
                     real_vol = new_vol
                     real_cnt += f_cnt
             else:
-                still_pending.append(
-                    {
-                        "ts_ms": f_ts,
-                        "side": f_side,
-                        "fill_px": round(f_px, 6),
-                        "notional_usd": round(f_ntl, 4),
-                        "fee_bps": round(f_fee, 4),
-                        "count": f_cnt,
-                    }
-                )
+                _add_bucket(f_ts, f_side, f_px, f_ntl, f_fee, f_cnt)
 
     for f_side, f_px, f_ntl, f_fee, f_cnt in new_fills:
         if f_side in {"bid", "ask"} and f_px > 0.0 and f_ntl > 0.0 and f_cnt > 0 and math.isfinite(f_px) and math.isfinite(f_ntl):
-            still_pending.append(
-                {
-                    "ts_ms": int(now_ms),
-                    "side": f_side,
-                    "fill_px": round(float(f_px), 6),
-                    "notional_usd": round(float(f_ntl), 4),
-                    "fee_bps": round(float(f_fee), 4),
-                    "count": int(f_cnt),
-                }
-            )
+            _add_bucket(int(now_ms), f_side, float(f_px), float(f_ntl), float(f_fee), int(f_cnt))
+
+    still_pending: list[dict[str, Any]] = []
+    for _, b in sorted(buckets.items(), key=lambda kv: (kv[1]["ts_ms"], kv[0][1])):
+        b_ntl = float(b["notional_usd"])
+        b_inv = float(b["inv_px_sum"])
+        if b_ntl <= 0.0 or b_inv <= 0.0:
+            continue
+        still_pending.append(
+            {
+                "ts_ms": int(b["ts_ms"]),
+                "side": str(b["side"]),
+                "fill_px": round(b_ntl / b_inv, 6),
+                "notional_usd": round(b_ntl, 4),
+                "fee_bps": round(float(b["fee_ntl_sum"]) / b_ntl, 4),
+                "count": int(b["count"]),
+            }
+        )
     if len(still_pending) > max_pending:
-        still_pending = still_pending[-max_pending:]
+        # Retain the oldest maturing buckets first so pending fills always reach their +60s deadline.
+        still_pending = still_pending[:max_pending]
 
     if real_cnt > 0:
         eff_60s = round(real_vw, 3)

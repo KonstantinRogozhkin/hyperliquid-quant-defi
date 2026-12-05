@@ -896,3 +896,48 @@ def test_pr124_codex_p2_h2_side_distances_no_funding_double_count_60s_bound_and_
         )
     # EWMA updates to 0.35*110 + 0.65*40 = 64.5% (< 100% combo threshold, >= 20% ordinary carry threshold) -> OPENS!
     assert "SOL" in r_ord["state"]["positions"]
+
+    # 7. High-frequency WS fills (1 fill / 500ms for 120s = 240 fills) MUST mature via 1s buckets, never evicted at 32s!
+    st_hf: dict = {}
+    for idx in range(240):
+        step_ms = t0 + idx * 500
+        # Price starts at 100.00, drifts up to 100.10 after 60s -> positive realized +60s bid markout!
+        px_cur = 100.0 + (0.10 if idx >= 120 else 0.0)
+        st_hf = mm._resolve_and_record_pending_60s_markouts(
+            st_hf,
+            now_ms=step_ms,
+            mid_px=px_cur,
+            new_fills=[("bid", 100.0, 100.0, 0.3, 1)],
+            synthetic_vw_60s_bps=-5.0,
+        )
+    assert st_hf["markout_60s_source"] == "realized_60s"
+    assert st_hf["realized_60s_fills_count"] >= 100
+    assert st_hf["realized_vw_markout_60s_bps"] > 0.0
+    assert len(st_hf["pending_60s_markouts"]) <= 160
+
+    # 8. Legacy Micro-Alpha state.json migration idempotently splits cum_funding_usd ($24) -> $4 funding + $20 price PnL
+    mig_dir = tmp_path / "hl_micro_alpha_legacy_mig"
+    mig_dir.mkdir(parents=True, exist_ok=True)
+    mig_state_path = mig_dir / "state.json"
+    mig_state_path.write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 50_000.0,
+                "equity_usd": 50_024.0,
+                "cum_funding_usd": 24.0,
+                "cum_settlement_capture_usd": 4.0,
+                "positions": {},
+                "settlement_positions": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    migrated = ma._load_or_init_state(mig_state_path, ma.MicroAlphaPaperConfig())
+    assert migrated["cum_funding_usd"] == pytest.approx(4.0, abs=1e-4)
+    assert migrated["cum_settlement_price_pnl_usd"] == pytest.approx(20.0, abs=1e-4)
+    assert migrated["cum_settlement_capture_usd"] == pytest.approx(4.0, abs=1e-4)
+    # Persist & reload: second load must be idempotent (no double migration!)
+    mig_state_path.write_text(json.dumps(migrated), encoding="utf-8")
+    reloaded = ma._load_or_init_state(mig_state_path, ma.MicroAlphaPaperConfig())
+    assert reloaded["cum_funding_usd"] == pytest.approx(4.0, abs=1e-4)
+    assert reloaded["cum_settlement_price_pnl_usd"] == pytest.approx(20.0, abs=1e-4)

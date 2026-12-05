@@ -261,9 +261,17 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
             st["hwm_equity_usd"] = max(start_cap, _f(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
             st["max_dd_pct"] = max(0.0, _f(st.get("max_dd_pct"), 0.0))
             st["current_dd_pct"] = max(0.0, _f(st.get("current_dd_pct"), 0.0))
-            st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
-            st["cum_settlement_price_pnl_usd"] = _f(st.get("cum_settlement_price_pnl_usd"), 0.0)
-            st["cum_settlement_capture_usd"] = _f(st.get("cum_settlement_capture_usd"), 0.0)
+            raw_cum_funding = _f(st.get("cum_funding_usd"), 0.0)
+            raw_cum_capture = _f(st.get("cum_settlement_capture_usd"), 0.0)
+            if "cum_settlement_price_pnl_usd" not in st and "cum_settlement_capture_usd" in st:
+                # Idempotent one-time migration of legacy ledgers where cum_funding_usd stored
+                # funding + settlement price/hedge PnL while cum_settlement_capture_usd stored pure funding.
+                st["cum_funding_usd"] = round(raw_cum_capture, 4)
+                st["cum_settlement_price_pnl_usd"] = round(raw_cum_funding - raw_cum_capture, 4)
+            else:
+                st["cum_funding_usd"] = raw_cum_funding
+                st["cum_settlement_price_pnl_usd"] = _f(st.get("cum_settlement_price_pnl_usd"), 0.0)
+            st["cum_settlement_capture_usd"] = raw_cum_capture
             st["cum_hedge_pnl_usd"] = _f(st.get("cum_hedge_pnl_usd"), 0.0)
             st["cum_bounce_pnl_usd"] = _f(st.get("cum_bounce_pnl_usd"), 0.0)
             st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
