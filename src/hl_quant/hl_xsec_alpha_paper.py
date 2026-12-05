@@ -574,7 +574,9 @@ def compute_xsec_target_weights(
                     continue
                 h_utc = datetime.fromtimestamp(t_c / 1000.0, tz=timezone.utc).hour
                 if us_start_h <= h_utc < us_end_h:
-                    r_b = btc_ret_by_ts.get(t_c, 0.0)
+                    r_b = btc_ret_by_ts.get(t_c)
+                    if r_b is None:
+                        continue
                     us_resids.append(r_c - beta_i * r_b)
             min_us_bars = max(16, int((us_lb_h * (us_end_h - us_start_h) / 24.0) * 0.5))
             if len(us_resids) >= min_us_bars:

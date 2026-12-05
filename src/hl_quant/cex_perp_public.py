@@ -1302,10 +1302,21 @@ _MEXC_FUNDING_META_TTL_SEC = 600.0
 def _fetch_mexc_symbol_funding_meta(
     client: httpx.Client,
     raw_sym: str,
+    *,
+    deadline_mono: float | None = None,
 ) -> tuple[float, int | None, float | None] | None:
     """Fetch per-symbol MEXC ``/funding_rate/{symbol}`` returning ``(collect_cycle_h, next_settle_ms, funding_rate)``."""
+    req_timeout = 2.0
+    if deadline_mono is not None:
+        rem = deadline_mono - time.monotonic()
+        if rem <= 0.02:
+            return None
+        req_timeout = min(2.0, rem)
     try:
-        r_fr = client.get(f"{MEXC_API}/funding_rate/{raw_sym}")
+        try:
+            r_fr = client.get(f"{MEXC_API}/funding_rate/{raw_sym}", timeout=req_timeout)
+        except TypeError:
+            r_fr = client.get(f"{MEXC_API}/funding_rate/{raw_sym}")
         if r_fr.status_code != 200:
             return None
         body = r_fr.json() or {}
@@ -1427,16 +1438,21 @@ def fetch_mexc_live_quotes(
         deadline = time.monotonic() + float(funding_meta_budget_sec)
         fetched_updates: dict[str, tuple[float, int | None, float | None, float]] = {}
         if len(batch_syms) == 1:
-            res_one = _fetch_mexc_symbol_funding_meta(client, batch_syms[0])
+            res_one = _fetch_mexc_symbol_funding_meta(client, batch_syms[0], deadline_mono=deadline)
             if res_one is not None:
                 meta_by_sym[batch_syms[0]] = res_one
                 fetched_updates[batch_syms[0]] = (*res_one, time.monotonic())
         else:
             max_workers = min(6, len(batch_syms))
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                futs = {pool.submit(_fetch_mexc_symbol_funding_meta, client, s): s for s in batch_syms}
+            pool = ThreadPoolExecutor(max_workers=max_workers)
+            futs: dict[Any, str] = {}
+            try:
+                futs = {
+                    pool.submit(_fetch_mexc_symbol_funding_meta, client, s, deadline_mono=deadline): s
+                    for s in batch_syms
+                }
+                rem = max(0.01, deadline - time.monotonic())
                 try:
-                    rem = max(0.1, deadline - time.monotonic())
                     for fut in as_completed(futs, timeout=rem):
                         sym_k = futs[fut]
                         try:
@@ -1448,10 +1464,19 @@ def fetch_mexc_live_quotes(
                             fetched_updates[sym_k] = (*res_m, time.monotonic())
                 except Exception:
                     pass
-                finally:
-                    for fut in futs:
-                        if not fut.done():
-                            fut.cancel()
+                # Harvest any futures that completed right at the deadline without waiting on stragglers.
+                for fut, sym_k in futs.items():
+                    if sym_k in meta_by_sym or not fut.done() or fut.cancelled():
+                        continue
+                    try:
+                        res_m = fut.result()
+                    except Exception:
+                        res_m = None
+                    if res_m is not None:
+                        meta_by_sym[sym_k] = res_m
+                        fetched_updates[sym_k] = (*res_m, time.monotonic())
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
         if fetched_updates:
             with _MEXC_FUNDING_META_LOCK:
                 if len(_MEXC_FUNDING_META_CACHE) > 64 and cache_key not in _MEXC_FUNDING_META_CACHE:

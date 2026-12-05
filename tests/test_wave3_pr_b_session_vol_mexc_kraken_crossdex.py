@@ -421,3 +421,75 @@ def test_arb_depth_http_route_allows_new_venues_and_ema_accumulates_across_deadb
     assert resized_or_flipped, "Latent EMA weights must accumulate across hourly ticks and cross the 3% deadband"
     final_pos = {c: p["signed_notional_usd"] for c, p in rs["state"]["positions"].items()}
     assert final_pos != init_pos
+
+
+def test_pr137_round2_mexc_deadline_nonblocking_and_btc_gap_excluded() -> None:
+    """PR #137 round-2 Codex regressions: MEXC funding metadata honors deadline without blocking shutdown, and missing BTC candles are excluded from US session residual momentum."""
+    import time
+
+    from hl_quant import hl_xsec_alpha_paper as xsec
+
+    # 1. MEXC metadata deadline: slow stragglers must NOT block executor exit past budget; fast 4h responses are preserved!
+    def slow_mexc_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url.endswith("/detail"):
+            return httpx.Response(200, json={"data": [{"symbol": f"C{i}_USDT", "contractSize": 1.0, "state": 0} for i in range(6)]})
+        if url.endswith("/ticker"):
+            return httpx.Response(200, json={"data": [
+                {"symbol": f"C{i}_USDT", "fairPrice": 10.0, "lastPrice": 10.0, "bid1": 9.99, "ask1": 10.01, "holdVol": 100_000.0, "amount24": 1_000_000.0, "fundingRate": 0.0005}
+                for i in range(6)
+            ]})
+        if "/funding_rate/C0_USDT" in url:
+            return httpx.Response(200, json={"data": {"symbol": "C0_USDT", "fundingRate": 0.0005, "collectCycle": 4, "nextSettleTime": 1_796_500_000_000}})
+        if "/funding_rate/" in url:
+            time.sleep(0.25)
+            return httpx.Response(200, json={"data": {"symbol": url.rsplit("/", 1)[-1], "fundingRate": 0.0005, "collectCycle": 4}})
+        return httpx.Response(404)
+
+    t0_m = time.monotonic()
+    with httpx.Client(transport=httpx.MockTransport(slow_mexc_handler)) as c_slow:
+        mq_slow = cex.fetch_mexc_live_quotes(c_slow, funding_meta_budget_sec=0.06)
+    elapsed_s = time.monotonic() - t0_m
+    assert elapsed_s < 0.20, f"fetch_mexc_live_quotes blocked on executor shutdown ({elapsed_s:.3f}s)"
+    assert mq_slow["C0"].funding_interval_h == pytest.approx(4.0)
+
+    # 2. BTC candle gap in 14d window: identical coin & BTC returns must yield zero session residual even when a BTC bar is missing!
+    t_end_ms = 1_796_400_000_000
+    t_start_ms = t_end_ms - 380 * 3_600_000
+    coins = ["BTC", "ETH", "SOL", "SUI", "AVAX", "LINK"]
+    btc_rows = []
+    px = 100.0
+    for h in range(380):
+        ts_o = t_start_ms + h * 3_600_000
+        ts_c = ts_o + 3_599_999
+        utc_hr = (ts_o // 3_600_000) % 24
+        step = 0.01 if (13 <= utc_hr < 21) else -0.002
+        px_next = px * (1.0 + step)
+        btc_rows.append({"t": ts_o, "T": ts_c, "o": f"{px:.4f}", "h": f"{max(px, px_next):.4f}", "l": f"{min(px, px_next):.4f}", "c": f"{px_next:.4f}", "v": "10000.0"})
+        px = px_next
+
+    # Drop one mid-window US-session candle from BTC while keeping alts complete with identical returns to BTC
+    gap_idx = next(i for i in range(100, 260) if 13 <= ((btc_rows[i]["t"] // 3_600_000) % 24) < 21)
+    btc_with_gap = [row for i, row in enumerate(btc_rows) if i != gap_idx]
+    candles_gap = {"BTC": btc_with_gap}
+    ctxs_gap = {
+        "BTC": {"mark_px": px, "oracle_px": px, "mid_px": px, "impact_spread_bps": 4.0, "funding_rate_h": 0.0, "oi_usd": 5e7, "day_vol_usd": 5e7}
+    }
+    for coin in coins[1:]:
+        candles_gap[coin] = list(btc_rows)  # identical to BTC (zero true alpha)
+        ctxs_gap[coin] = dict(ctxs_gap["BTC"])
+
+    cfg_us_only = xssv.default_xs_session_vol_config(
+        min_active_coins=4,
+        us_session_weight=1.0,
+        vol_surge_weight=0.0,
+    )
+    weights, _meta = xsec.compute_xsec_target_weights(
+        live_ctxs=ctxs_gap,
+        candles_by_coin=candles_gap,
+        funding_by_coin=None,
+        now_ms=t_end_ms,
+        cfg=cfg_us_only,
+    )
+    # Since every alt matches BTC identically on all matched bars, zero residual dispersion -> no spurious weights!
+    assert all(abs(w) < 1e-6 for w in weights.values())
