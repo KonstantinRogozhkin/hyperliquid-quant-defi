@@ -261,8 +261,17 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
             st["hwm_equity_usd"] = max(start_cap, _f(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
             st["max_dd_pct"] = max(0.0, _f(st.get("max_dd_pct"), 0.0))
             st["current_dd_pct"] = max(0.0, _f(st.get("current_dd_pct"), 0.0))
-            st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
-            st["cum_settlement_capture_usd"] = _f(st.get("cum_settlement_capture_usd"), 0.0)
+            raw_cum_funding = _f(st.get("cum_funding_usd"), 0.0)
+            raw_cum_capture = _f(st.get("cum_settlement_capture_usd"), 0.0)
+            if "cum_settlement_price_pnl_usd" not in st and "cum_settlement_capture_usd" in st:
+                # Idempotent one-time migration of legacy ledgers where cum_funding_usd stored
+                # funding + settlement price/hedge PnL while cum_settlement_capture_usd stored pure funding.
+                st["cum_funding_usd"] = round(raw_cum_capture, 4)
+                st["cum_settlement_price_pnl_usd"] = round(raw_cum_funding - raw_cum_capture, 4)
+            else:
+                st["cum_funding_usd"] = raw_cum_funding
+                st["cum_settlement_price_pnl_usd"] = _f(st.get("cum_settlement_price_pnl_usd"), 0.0)
+            st["cum_settlement_capture_usd"] = raw_cum_capture
             st["cum_hedge_pnl_usd"] = _f(st.get("cum_hedge_pnl_usd"), 0.0)
             st["cum_bounce_pnl_usd"] = _f(st.get("cum_bounce_pnl_usd"), 0.0)
             st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
@@ -373,6 +382,7 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
         "max_dd_pct": 0.0,
         "current_dd_pct": 0.0,
         "cum_funding_usd": 0.0,
+        "cum_settlement_price_pnl_usd": 0.0,
         "cum_settlement_capture_usd": 0.0,
         "cum_hedge_pnl_usd": 0.0,
         "cum_bounce_pnl_usd": 0.0,
@@ -457,6 +467,81 @@ def _load_snapshot(
             except Exception:
                 continue
     return 0, [], []
+
+
+def _load_onchain_h2_clusters(
+    state_dir: Path,
+    onchain_snapshot_path: Path | None = None,
+    *,
+    now_ms: int = 0,
+    max_age_hours: float = 2.0,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Load fresh 15m H2 whale liquidation walls from ``hl_onchain_events/latest_snapshot.json``."""
+    path = (
+        onchain_snapshot_path
+        if onchain_snapshot_path is not None
+        else (state_dir.parent / "hl_onchain_events" / "latest_snapshot.json")
+    )
+    if not path.is_file():
+        return 0, []
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return 0, []
+    if not isinstance(doc, dict):
+        return 0, []
+    obs_ms = max(0, _int_safe(doc.get("observed_at_ms") or doc.get("ts_ms"), 0))
+    if now_ms > 0 and obs_ms > 0 and max_age_hours > 0.0:
+        age_h = (now_ms - obs_ms) / 3_600_000.0
+        if age_h > max_age_hours or age_h < -0.5:
+            return 0, []
+    raw_events = doc.get("h2_events")
+    if not isinstance(raw_events, list) or not raw_events:
+        return obs_ms, []
+    out: list[dict[str, Any]] = []
+    for ev in raw_events:
+        if not isinstance(ev, dict):
+            continue
+        coin = str(ev.get("coin") or "").strip().upper()
+        mark_px = _f(ev.get("mark_px"), 0.0)
+        if not coin or mark_px <= 0.0:
+            continue
+        long_0_5 = max(0.0, _f(ev.get("long_0_5_usd"), 0.0))
+        short_0_5 = max(0.0, _f(ev.get("short_0_5_usd"), 0.0))
+        if long_0_5 <= 0.0 and short_0_5 <= 0.0:
+            continue
+        long_0_2_opt = _opt_f(ev.get("long_liq_0_2_usd"))
+        long_2_5_opt = _opt_f(ev.get("long_liq_2_5_usd"))
+        short_0_2_opt = _opt_f(ev.get("short_liq_0_2_usd"))
+        short_2_5_opt = _opt_f(ev.get("short_liq_2_5_usd"))
+        has_side_dist = ("nearest_long_dist_pct" in ev) or ("nearest_short_dist_pct" in ev)
+        near_l = _opt_f(ev.get("nearest_long_dist_pct"))
+        near_s = _opt_f(ev.get("nearest_short_dist_pct"))
+        if not has_side_dist:
+            # Legacy snapshot without side-specific distances: only map nearest_wall_pct when a single side has walls;
+            # never guess the side from notional when both long and short walls are present.
+            wall_pct = _opt_f(ev.get("nearest_wall_pct"))
+            if long_0_5 > 0.0 and short_0_5 <= 0.0:
+                near_l = wall_pct
+            elif short_0_5 > 0.0 and long_0_5 <= 0.0:
+                near_s = wall_pct
+        row_ts = max(obs_ms, _int_safe(ev.get("ts_ms"), 0))
+        out.append(
+            {
+                "coin": coin,
+                "mark_px": mark_px,
+                "long_liq_0_2_usd": max(0.0, long_0_2_opt) if long_0_2_opt is not None else long_0_5,
+                "long_liq_2_5_usd": max(0.0, long_2_5_opt) if long_2_5_opt is not None else 0.0,
+                "short_liq_0_2_usd": max(0.0, short_0_2_opt) if short_0_2_opt is not None else short_0_5,
+                "short_liq_2_5_usd": max(0.0, short_2_5_opt) if short_2_5_opt is not None else 0.0,
+                "nearest_long_dist_pct": near_l,
+                "nearest_short_dist_pct": near_s,
+                "cascade_bias": _f(ev.get("cascade_bias"), 0.0),
+                "source": "hl_onchain_events",
+                "observed_at_ms": row_ts,
+            }
+        )
+    return obs_ms, out
 
 
 def _resolve_reserve_sweep_config(state_dir: Path, cfg: MicroAlphaPaperConfig) -> tuple[bool, float]:
@@ -560,6 +645,8 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
         "return_pct": round(ret_pct, 4),
         "net_pnl_usd": round(net_pnl, 4),
         "funding_pnl_usd": round(_f(state.get("cum_funding_usd")), 4),
+        "settlement_price_pnl_usd": round(_f(state.get("cum_settlement_price_pnl_usd")), 4),
+        "bounce_pnl_usd": round(_f(state.get("cum_bounce_pnl_usd")), 4),
         "settlement_capture_usd": round(_f(state.get("cum_settlement_capture_usd")), 4),
         "hedge_pnl_usd": round(_f(state.get("cum_hedge_pnl_usd")), 4),
         "avg_unhedged_beta_usd": round(max(0.0, _f(state.get("avg_unhedged_beta_usd"), 0.0)), 4),
@@ -752,6 +839,8 @@ def run_micro_alpha_paper_tick(
     live_funding_micro_rows: list[dict[str, Any]] | None = None,
     live_oi_usd: dict[str, float] | None = None,
     live_bbo_spread_bps: dict[str, float] | None = None,
+    onchain_snapshot_path: Path | None = None,
+    live_candle_ranges: dict[str, tuple[float, float]] | None = None,
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent :00 Settlement + H2 Liquidation-Wall Bounce paper tick."""
@@ -796,6 +885,34 @@ def run_micro_alpha_paper_tick(
         }
 
     snap_obs_ms, clusters, funding_micro = _load_snapshot(snapshot, snapshot_path, state_dir)
+    if snapshot is None or onchain_snapshot_path is not None:
+        oc_obs_ms, oc_clusters = _load_onchain_h2_clusters(
+            state_dir,
+            onchain_snapshot_path=onchain_snapshot_path,
+            now_ms=ts_ms,
+        )
+        if oc_clusters:
+            merged_clusters: dict[str, dict[str, Any]] = {}
+            for c_row in clusters:
+                c_u = str(c_row.get("coin") or "").strip().upper()
+                if c_u:
+                    merged_clusters[c_u] = dict(c_row)
+            for oc_row in oc_clusters:
+                c_u = str(oc_row.get("coin") or "").strip().upper()
+                if not c_u:
+                    continue
+                if c_u not in merged_clusters or oc_obs_ms >= snap_obs_ms:
+                    merged_clusters[c_u] = dict(oc_row)
+            clusters = list(merged_clusters.values())
+    candle_range_by_coin: dict[str, tuple[float, float]] = {}
+    if isinstance(live_candle_ranges, dict):
+        for cr_coin, cr_val in live_candle_ranges.items():
+            c_u = str(cr_coin or "").strip().upper()
+            if c_u and isinstance(cr_val, (tuple, list)) and len(cr_val) >= 2:
+                lo_v = _opt_f(cr_val[0])
+                hi_v = _opt_f(cr_val[1])
+                if lo_v is not None and hi_v is not None and lo_v > 0.0 and hi_v >= lo_v:
+                    candle_range_by_coin[c_u] = (lo_v, hi_v)
     live_micro_coins: set[str] = set()
     if isinstance(live_funding_micro_rows, list) and live_funding_micro_rows:
         merged_micro: dict[str, dict[str, Any]] = {}
@@ -931,6 +1048,7 @@ def run_micro_alpha_paper_tick(
     tick_reserve_yield_usd = pre_sweep.tick_idle_yield_usd if reserve_sweep_enabled else 0.0
 
     tick_funding_usd = 0.0
+    tick_settlement_price_pnl_usd = 0.0
     tick_settlement_capture_usd = 0.0
     tick_hedge_pnl_usd = 0.0
     tick_bounce_pnl_usd = 0.0
@@ -969,7 +1087,10 @@ def run_micro_alpha_paper_tick(
         notional = _f(pos.get("notional_usd"), cfg.bounce_slot_notional_usd)
 
         if pos.get("status") == "resting_alo":
-            filled = (side == "long" and mark_px <= limit_px) or (side == "short" and mark_px >= limit_px)
+            c_range = candle_range_by_coin.get(coin)
+            eff_low = min(mark_px, c_range[0]) if c_range is not None else mark_px
+            eff_high = max(mark_px, c_range[1]) if c_range is not None else mark_px
+            filled = (side == "long" and eff_low <= limit_px) or (side == "short" and eff_high >= limit_px)
             if filled:
                 entry_fee = notional * cfg.maker_fee_bps * 1e-4
                 tick_costs_usd += entry_fee
@@ -994,7 +1115,7 @@ def run_micro_alpha_paper_tick(
                         "price": limit_px,
                         "cost_usd": round(entry_fee, 4),
                         "net_pnl_usd": round(mtm - entry_fee, 4),
-                        "reason": "alo_wall_bounce_fill",
+                        "reason": "alo_wall_bounce_wick_fill" if (c_range is not None and not ((side == "long" and mark_px <= limit_px) or (side == "short" and mark_px >= limit_px))) else "alo_wall_bounce_fill",
                     }
                 )
         elif pos.get("status") == "open":
@@ -1211,7 +1332,10 @@ def run_micro_alpha_paper_tick(
         if opened_lag is None and opened_ms > 0 and s_hour_ms > 0:
             opened_lag = round((opened_ms - s_hour_ms) / 1000.0, 1)
 
-        tick_funding_usd += funding_usd + price_pnl + hedge_pnl
+        # Separate pure funding coupons from directional settlement price + hedge PnL so
+        # cum_funding_usd / funding_pnl_usd strictly reflects settled funding cashflows.
+        tick_funding_usd += funding_usd
+        tick_settlement_price_pnl_usd += price_pnl + hedge_pnl
         tick_settlement_capture_usd += settlement_capture_usd
         tick_hedge_pnl_usd += hedge_pnl
         tick_costs_usd += exit_fee
@@ -1246,7 +1370,7 @@ def run_micro_alpha_paper_tick(
                 "price": exit_px,
                 "cost_usd": round(exit_fee, 4),
                 "round_trip_cost_usd": rt_cost_usd,
-                "funding_pnl_usd": 0.0,
+                "funding_pnl_usd": round(funding_usd, 4),
                 "settlement_capture_usd": settlement_capture_usd,
                 "primary_funding_usd": round(primary_funding_usd, 4),
                 "hedge_funding_usd": round(hedge_funding_usd, 4),
@@ -1687,7 +1811,7 @@ def run_micro_alpha_paper_tick(
 
     # 3. Bounded NAV Sanity Guard
     prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
-    raw_tick_pnl = tick_funding_usd + tick_bounce_pnl_usd + tick_reserve_yield_usd
+    raw_tick_pnl = tick_funding_usd + tick_settlement_price_pnl_usd + tick_bounce_pnl_usd + tick_reserve_yield_usd
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_ms_f = _opt_f(state.get("nav_guard_pending_ms"))
     nav_guard_pending: int | None = int(pending_ms_f) if (pending_ms_f is not None and pending_ms_f > 0.0) else None
@@ -1743,6 +1867,7 @@ def run_micro_alpha_paper_tick(
         settlement_positions = settlement_backup
         coin_loss_cooldowns = coin_loss_cooldowns_backup
         tick_funding_usd = 0.0
+        tick_settlement_price_pnl_usd = 0.0
         tick_settlement_capture_usd = 0.0
         tick_hedge_pnl_usd = 0.0
         tick_bounce_pnl_usd = 0.0
@@ -1782,13 +1907,25 @@ def run_micro_alpha_paper_tick(
             if mark_px is None or mark_px <= 0.0:
                 continue
             side = str(pos.get("side") or "long")
+            side_sign = 1.0 if side == "long" else -1.0
             tp_px = _f(pos.get("tp_px"))
             sl_px = _f(pos.get("sl_px"))
+            c_range = candle_range_by_coin.get(coin)
+            eff_low = min(mark_px, c_range[0]) if c_range is not None else mark_px
+            eff_high = max(mark_px, c_range[1]) if c_range is not None else mark_px
             hit_tp = (side == "long" and mark_px >= tp_px) or (side == "short" and mark_px <= tp_px)
-            hit_sl = (side == "long" and mark_px <= sl_px) or (side == "short" and mark_px >= sl_px)
+            hit_sl = (side == "long" and eff_low <= sl_px) or (side == "short" and eff_high >= sl_px)
             hit_time = hours_held >= cfg.h2_max_hold_hours
             if hit_tp or hit_sl or hit_time:
                 notional = _f(pos.get("notional_usd"), cfg.bounce_slot_notional_usd)
+                # Conservative priority: stop-loss precedes take-profit on ambiguous intra-interval wicks.
+                reason = "stop_loss" if hit_sl else ("take_profit" if hit_tp else "max_hold_exit")
+                close_px = sl_px if (hit_sl and sl_px > 0.0 and ((side == "long" and mark_px > sl_px) or (side == "short" and mark_px < sl_px))) else mark_px
+                if abs(close_px - mark_px) > 1e-12:
+                    qty_c = _f(pos.get("qty"), notional / mark_px if mark_px > 0 else 0.0)
+                    adj_mtm = side_sign * qty_c * (close_px - mark_px)
+                    tick_bounce_pnl_usd += adj_mtm
+                    pos["cum_pnl_usd"] = round(_f(pos.get("cum_pnl_usd")) + adj_mtm, 4)
                 exit_fee = notional * cfg.maker_fee_bps * 1e-4
                 tick_costs_usd += exit_fee
                 final_net = _f(pos.get("cum_pnl_usd")) - _f(pos.get("cum_cost_usd")) - exit_fee
@@ -1796,7 +1933,6 @@ def run_micro_alpha_paper_tick(
                 state["bounce_trades_count"] = max(0, _int_safe(state.get("bounce_trades_count"), 0)) + 1
                 if notional > 0.0:
                     closed_returns_bps.append(round((final_net / notional) * 1e4, 4))
-                reason = "take_profit" if hit_tp else ("stop_loss" if hit_sl else "max_hold_exit")
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
@@ -1805,7 +1941,7 @@ def run_micro_alpha_paper_tick(
                         "coin": coin,
                         "side": side,
                         "notional_usd": notional,
-                        "price": mark_px,
+                        "price": close_px,
                         "cost_usd": round(exit_fee, 4),
                         "net_pnl_usd": round(final_net, 4),
                         "reason": reason,
@@ -1874,10 +2010,15 @@ def run_micro_alpha_paper_tick(
             )
 
     # 6. Finalize equity, Tier-0 idle-cash sweep, drawdown, and persist atomically
-    tick_net_pnl = tick_funding_usd + tick_bounce_pnl_usd + tick_reserve_yield_usd - tick_costs_usd
+    tick_net_pnl = (
+        tick_funding_usd + tick_settlement_price_pnl_usd + tick_bounce_pnl_usd + tick_reserve_yield_usd - tick_costs_usd
+    )
     final_equity = round(_f(state.get("equity_usd"), cfg.starting_capital_usd) + tick_net_pnl, 4)
     state["equity_usd"] = final_equity
     state["cum_funding_usd"] = round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4)
+    state["cum_settlement_price_pnl_usd"] = round(
+        _f(state.get("cum_settlement_price_pnl_usd")) + tick_settlement_price_pnl_usd, 4
+    )
     state["cum_settlement_capture_usd"] = round(
         _f(state.get("cum_settlement_capture_usd")) + tick_settlement_capture_usd, 4
     )
@@ -1967,6 +2108,7 @@ def run_micro_alpha_paper_tick(
         "open_positions": len(positions),
         "gross_notional_usd": state["gross_notional_usd"],
         "tick_funding_usd": round(tick_funding_usd, 4),
+        "tick_settlement_price_pnl_usd": round(tick_settlement_price_pnl_usd, 4),
         "tick_settlement_capture_usd": round(tick_settlement_capture_usd, 4),
         "tick_hedge_pnl_usd": round(tick_hedge_pnl_usd, 4),
         "tick_bounce_pnl_usd": round(tick_bounce_pnl_usd, 4),

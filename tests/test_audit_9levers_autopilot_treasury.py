@@ -493,7 +493,7 @@ def test_scheduler_wires_all_9_lever_production_flags(tmp_path: Path) -> None:
     assert "--no-enforce-readiness-caps" in ap_cmd
     assert "--perf-fee-hurdle-tier0" in ap_cmd
     assert "--reserve-to-alpha-gain-horizon-days" in ap_cmd and "14.0" in ap_cmd
-    assert "--settlement-alo-rt-cost-bps" in ma_cmd and "1.75" in ma_cmd
+    assert "--settlement-alo-rt-cost-bps" in ma_cmd and "3.0" in ma_cmd
 
 
 def test_lever8_collect_desk_sleeve_metrics_propagates_sharpe_ex_outliers(tmp_path: Path) -> None:

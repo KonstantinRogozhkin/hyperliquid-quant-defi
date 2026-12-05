@@ -303,17 +303,16 @@ def warm_up_tkan_micro_burst(
     *,
     coins: tuple[str, ...],
     out_subdir: str = "hl_mm_paper_queue",
-    steps: int = 6,
+    steps: int = 10,
     step_sleep_s: float = 1.0,
     info_url: str = HL_INFO_URL,
 ) -> int:
-    """Warm up ``OnlineTKANEngine`` lag buffer & ``+5s`` IC monitor via a short sub-second/1s L2 burst.
+    """Warm up ``OnlineTKANEngine`` lag buffer & ``+5s`` IC monitor via a uniform 1s L2 burst.
 
     ``mm_paper_queue`` executes on a 15m scheduler cadence, whereas T-KAN predicts ``+5s`` microprice
-    returns over ``lags=(0, 1, 4)``. Without a local micro-burst, ``tkan_gap_ms = 900_000 > 20_000``
-    clears the lag buffer on every 15m tick. When fitted ``tkan_models.json`` exists on disk, sampling
-    6 consecutive 1s snapshots populates all lag slots and resolves at least one ``+5s`` IC pair right
-    before ``run_mm_paper_queue_tick`` evaluates live quotes.
+    returns over ``lags=(0, 1, 4)``. Sampling uniformly spaced 1s snapshots populates all lag slots
+    without any uneven step-5 jump discontinuity and resolves ``+5s`` IC pairs right before
+    ``run_mm_paper_queue_tick`` evaluates live quotes.
     """
     out_dir = data_root / out_subdir
     tkan_map, tkan_warmup_map = tkan.load_tkan_models(
@@ -357,17 +356,19 @@ def warm_up_tkan_micro_burst(
         engines[coin] = eng
 
     updated = 0
-    # 5 rapid 250ms lag-priming samples + 1 post-5s sample resolves +5s IC in ~6s wall-clock
-    sim_offsets_ms = [i * 250 for i in range(max(1, steps - 1))] + [max(1, steps - 2) * 250 + 5_100]
+    # Uniform time-bucketed lag sampling matching calibration (no 5.05s step-5 discontinuity):
+    # default steps=10 gives uniform 1,000 ms steps (0..9s), resolving +5s IC on lag-primed step 4->9.
+    step_ms = 1_000 if steps >= 10 else max(1_000, int(math.ceil(5_000.0 / max(1, steps - 5))))
+    sim_offsets_ms = [i * step_ms for i in range(steps)]
     base_ms = int(time.time() * 1000) - sim_offsets_ms[-1]
     for step_idx in range(steps):
         if step_idx > 0 and step_sleep_s > 0.0:
-            wait_s = (5.05 if step_idx == steps - 1 else min(0.25, step_sleep_s))
+            wait_s = min(step_ms / 1000.0, float(step_sleep_s))
             time.sleep(wait_s)
         sample_ms = (
             int(time.time() * 1000)
             if step_sleep_s >= 0.9
-            else (base_ms + sim_offsets_ms[min(step_idx, len(sim_offsets_ms) - 1)])
+            else (base_ms + sim_offsets_ms[step_idx])
         )
         for coin, eng in engines.items():
             try:
@@ -379,7 +380,7 @@ def warm_up_tkan_micro_burst(
                     continue
                 target_ms = max(sample_ms, snap.observed_ms)
                 if eng._last_tick_ms >= target_ms:
-                    target_ms = eng._last_tick_ms + (5_100 if step_idx == steps - 1 else 250)
+                    target_ms = eng._last_tick_ms + step_ms
                 if target_ms != snap.observed_ms:
                     snap = mm.L2BookSnapshot(
                         coin=snap.coin,

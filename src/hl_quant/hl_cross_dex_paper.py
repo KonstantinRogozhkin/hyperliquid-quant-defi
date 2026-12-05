@@ -102,6 +102,7 @@ class CrossDexPaperConfig:
     # Spaced ticks (>= combo_min_apr_pct) required before an H1 combo entry. The combo must not
     # bypass persistence: a one-tick basis/funding spike is exactly what the gate exists to filter.
     combo_min_persistence_ticks: int = 2
+    combo_require_ewma_gate: bool = False  # CLI sets True: require EWMA spread >= combo_min_apr_pct on H1 combo entries
     min_streak_spacing_hours: float = 3.5  # streaks advance at most once per ~4h cron window
     # Reject entries where the L2 book mid basis and the mark basis disagree by more than this:
     # the ledger marks on mark_px, so a book-only edge (stale/async snapshot) never realizes.
@@ -147,6 +148,11 @@ class CrossDexPaperConfig:
     max_slice_exec_sec: float = 180.0
     enable_settlement_timing_overlay: bool = False  # Free :00 UTC entry/soft-exit timing overlay when |HL funding| >= 40%
     settlement_overlay_min_apr_pct: float = 40.0
+    # Passive underwater ROE exit parity with CEXxDEX/HIP-3 (CLI enables True)
+    enable_underwater_roe_exit: bool = False
+    underwater_roe_exit_min_hold_hours: float = 12.0
+    underwater_roe_exit_gap_apr_pct: float = 3.0
+    underwater_roe_exit_cost_mult: float = 1.5
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -233,7 +239,7 @@ def _sanitize_cross_dex_position(raw_pos: dict[str, Any], cfg: CrossDexPaperConf
     pos["persistence_streak"] = max(0, _int_safe(pos.get("persistence_streak"), 0))
     pos["combo_persistence_streak"] = max(0, _int_safe(pos.get("combo_persistence_streak"), 0))
     pos["missing_quote_ticks"] = max(0, _int_safe(pos.get("missing_quote_ticks"), 0))
-    for streak_k in ("missing_streak", "hard_flip_streak", "ewma_exit_streak", "low_apr_streak"):
+    for streak_k in ("missing_streak", "hard_flip_streak", "ewma_exit_streak", "low_apr_streak", "underwater_roe_streak"):
         if streak_k in pos:
             pos[streak_k] = _sanitize_streak_val(pos.get(streak_k))
     for opt_k in ("limit_px", "entry_hl_limit_px", "entry_other_limit_px", "entry_alo_fill_prob", "mae_bps", "mfe_bps"):
@@ -1324,6 +1330,44 @@ def run_cross_dex_paper_tick(
                         pos.pop("ewma_exit_streak", None)
                         pos.pop("low_apr_streak", None)
                         should_exit = False
+
+            # Passive underwater ROE exit (evaluated uniformly across live_dir_apr regimes; resets on non-qualifying ticks)
+            if not should_exit and cfg.enable_underwater_roe_exit:
+                locked_cap_uw = max(
+                    1.0,
+                    _f(pos.get("margin_locked_usd"), 2.0 * leg_ntl_chk / max(cfg.per_leg_leverage, 1.0)),
+                )
+                live_roe_uw = (pos_ewma * leg_ntl_chk) / locked_cap_uw
+                t0_bench_uw = (
+                    float(cfg.reserve_benchmark_apr_pct)
+                    if cfg.reserve_benchmark_apr_pct > 0.0
+                    else (eff_idle_apr_pct if eff_idle_apr_pct > 0.0 else 10.42)
+                )
+                shortfall_14d_uw = (
+                    max(0.0, t0_bench_uw - live_roe_uw)
+                    / 100.0
+                    * (14.0 / 365.0)
+                    * locked_cap_uw
+                )
+                uw_qualifies = (
+                    hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours))
+                    and live_roe_uw < (t0_bench_uw - float(cfg.underwater_roe_exit_gap_apr_pct))
+                    and shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
+                )
+                if uw_qualifies:
+                    pos["underwater_roe_streak"] = pc.advance_streak(
+                        pos.get("underwater_roe_streak"),
+                        qualifies=True,
+                        now_ms=ts_ms,
+                        min_spacing_hours=cfg.min_streak_spacing_hours,
+                    )
+                    if streak_count(pos["underwater_roe_streak"]) >= max(1, cfg.exit_confirm_ticks):
+                        should_exit = True
+                        exit_reason = f"underwater_roe_exit({live_roe_uw:+.1f}%<{t0_bench_uw:.1f}%)"
+                else:
+                    pos.pop("underwater_roe_streak", None)
+            elif should_exit:
+                pos.pop("underwater_roe_streak", None)
         if should_exit:
             if (
                 cfg.enable_settlement_timing_overlay
@@ -1549,10 +1593,16 @@ def run_cross_dex_paper_tick(
             raw_oth_book = get_book(other_dex, oth.raw_symbol)
             hb, ha = _split_raw_l2_book(raw_hl_book)
             ob, oa = _split_raw_l2_book(raw_oth_book)
+            # When concave child slicing is active, child_clip_usd bounds individual child slices,
+            # NOT the parent slot notional (prevents throttling a $5k slot down to $1.75k).
             max_entry_clip_usd = (
-                min(cfg.slot_notional_usd, cfg.child_clip_usd)
-                if cfg.child_clip_usd > 0.0
-                else cfg.slot_notional_usd
+                cfg.slot_notional_usd
+                if cfg.enable_concave_child_slicing
+                else (
+                    min(cfg.slot_notional_usd, cfg.child_clip_usd)
+                    if cfg.child_clip_usd > 0.0
+                    else cfg.slot_notional_usd
+                )
             )
             eff_clip_usd = max_entry_clip_usd
             alo_order_clip_usd = eff_clip_usd
@@ -1563,6 +1613,142 @@ def run_cross_dex_paper_tick(
             exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                 hb, ha, ob, oa, short_hl=short_hl, clip_usd=eff_clip_usd
             )
+
+            single_clip_cap = (
+                min(max_entry_clip_usd, cfg.child_clip_usd)
+                if cfg.child_clip_usd > 0.0
+                else max_entry_clip_usd
+            )
+            # Try full-capacity concave child slicing BEFORE adaptive downsizing so a $5k slot is
+            # sliced into N child clips spaced by 2*tau_replenish instead of permanently downsized.
+            concave_selected = False
+            if (
+                cfg.enable_concave_child_slicing
+                and (
+                    not full_ok
+                    or l2_slip is None
+                    or exec_basis is None
+                    or (not math.isfinite(l2_slip))
+                    or (not math.isfinite(exec_basis))
+                    or l2_slip > cfg.max_l2_slip_bps
+                    or (cfg.child_clip_usd > 0.0 and eff_clip_usd > cfg.child_clip_usd + 1e-6)
+                )
+            ):
+                hl_depth_5 = compute_top5_book_depth_usd(hb if short_hl else ha)
+                oth_depth_5 = compute_top5_book_depth_usd(oa if short_hl else ob)
+                min_top5 = min(hl_depth_5, oth_depth_5)
+                if min_top5 > 0.0:
+                    min_slice_floor = (
+                        min(cfg.min_adaptive_clip_usd, 500.0, cfg.child_clip_usd)
+                        if cfg.child_clip_usd > 0.0
+                        else min(cfg.min_adaptive_clip_usd, 500.0)
+                    )
+                    slice_plan = plan_concave_child_slices(
+                        max_entry_clip_usd,
+                        min_top5,
+                        eta=cfg.concave_impact_eta,
+                        replenishment_half_life_sec=cfg.replenishment_half_life_sec,
+                        max_exec_sec=cfg.max_slice_exec_sec,
+                        min_slice_usd=min_slice_floor,
+                        max_slice_impact_bps=cfg.max_l2_slip_bps,
+                    )
+                    interval_s = max(
+                        1.0,
+                        float(slice_plan.interval_sec) or (2.0 * max(1.0, float(cfg.replenishment_half_life_sec))),
+                    )
+                    max_n_time = max(1, int(math.floor(max(0.0, float(cfg.max_slice_exec_sec)) / interval_s)) + 1)
+                    max_n_size = max(
+                        1,
+                        int(math.floor(max_entry_clip_usd / max(1.0, min_slice_floor))),
+                    )
+                    cap_n = min(8, max_n_time, max_n_size)
+                    eta_c = max(0.35, min(0.85, float(cfg.concave_impact_eta)))
+                    if (
+                        slice_plan.feasible
+                        and slice_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
+                    ):
+                        start_n = max(2, int(slice_plan.num_slices))
+                        if cfg.child_clip_usd > 0.0 and max_entry_clip_usd > cfg.child_clip_usd + 1e-6:
+                            start_n = max(start_n, int(math.ceil(max_entry_clip_usd / cfg.child_clip_usd)))
+                        for cand_n in range(start_n, cap_n + 1):
+                            cand_child_clip = round(max_entry_clip_usd / cand_n, 2)
+                            cand_exec_sec = round((cand_n - 1) * interval_s, 1)
+                            if cand_exec_sec > cfg.max_slice_exec_sec + 1e-6:
+                                break
+                            cand_concave_bps = round(15.0 * ((cand_child_clip / min_top5) ** eta_c), 4)
+                            if cand_concave_bps > cfg.max_l2_slip_bps:
+                                continue
+                            s_exec, s_slip, s_ok = cds.compute_executable_cross_dex_entry_bps(
+                                hb, ha, ob, oa, short_hl=short_hl, clip_usd=cand_child_clip
+                            )
+                            if (
+                                s_ok
+                                and s_slip is not None
+                                and s_exec is not None
+                                and math.isfinite(s_slip)
+                                and math.isfinite(s_exec)
+                                and s_slip <= cfg.max_l2_slip_bps
+                            ):
+                                eff_clip_usd = round(slice_plan.target_notional_usd, 2)
+                                alo_order_clip_usd = round(cand_child_clip, 2)
+                                exec_basis = s_exec
+                                l2_slip = round(max(float(s_slip), float(cand_concave_bps)), 4)
+                                full_ok = True
+                                concave_slice_count = cand_n
+                                concave_child_clip_usd = round(cand_child_clip, 2)
+                                concave_exec_sec = cand_exec_sec
+                                concave_selected = True
+                                break
+                    # If full parent notional requires > cap_n child slices within max_slice_exec_sec,
+                    # scale parent down to the largest feasible capped schedule (cap_n * child_clip_usd)
+                    # rather than ever leaking an uncapped parent order > child_clip_usd.
+                    if (
+                        not concave_selected
+                        and cfg.child_clip_usd > 0.0
+                        and cap_n >= 2
+                        and (cap_n * cfg.child_clip_usd) < max_entry_clip_usd
+                    ):
+                        capped_child = round(float(cfg.child_clip_usd), 2)
+                        capped_parent = round(min(max_entry_clip_usd, cap_n * capped_child), 2)
+                        capped_exec_sec = round((cap_n - 1) * interval_s, 1)
+                        capped_concave_bps = round(15.0 * ((capped_child / min_top5) ** eta_c), 4)
+                        if (
+                            capped_exec_sec <= cfg.max_slice_exec_sec + 1e-6
+                            and capped_concave_bps <= cfg.max_l2_slip_bps
+                        ):
+                            s_exec, s_slip, s_ok = cds.compute_executable_cross_dex_entry_bps(
+                                hb, ha, ob, oa, short_hl=short_hl, clip_usd=capped_child
+                            )
+                            if (
+                                s_ok
+                                and s_slip is not None
+                                and s_exec is not None
+                                and math.isfinite(s_slip)
+                                and math.isfinite(s_exec)
+                                and s_slip <= cfg.max_l2_slip_bps
+                            ):
+                                eff_clip_usd = capped_parent
+                                alo_order_clip_usd = capped_child
+                                exec_basis = s_exec
+                                l2_slip = round(max(float(s_slip), float(capped_concave_bps)), 4)
+                                full_ok = True
+                                concave_slice_count = cap_n
+                                concave_child_clip_usd = capped_child
+                                concave_exec_sec = capped_exec_sec
+                                concave_selected = True
+
+            # Hard invariant: when child_clip_usd > 0 and no multi-slice schedule was selected,
+            # downsize strictly to single_clip_cap and re-verify L2 (never keep an uncapped parent order).
+            if cfg.child_clip_usd > 0.0 and not concave_selected and alo_order_clip_usd > single_clip_cap + 1e-6:
+                eff_clip_usd = single_clip_cap
+                alo_order_clip_usd = single_clip_cap
+                concave_child_clip_usd = single_clip_cap
+                concave_slice_count = 1
+                concave_exec_sec = 0.0
+                exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
+                    hb, ha, ob, oa, short_hl=short_hl, clip_usd=eff_clip_usd
+                )
+
             if (
                 not full_ok
                 or l2_slip is None
@@ -1572,13 +1758,14 @@ def run_cross_dex_paper_tick(
                 or l2_slip > cfg.max_l2_slip_bps
             ) and cfg.enable_adaptive_clip_sizing:
                 seen_clips: set[float] = set()
+                adaptive_min_clip = min(cfg.min_adaptive_clip_usd, single_clip_cap)
                 adaptive_cands = [
-                    max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
-                    for sc in (0.75, 0.50, 0.35, 0.25)
+                    max(adaptive_min_clip, round(single_clip_cap * sc, 2))
+                    for sc in (1.0, 0.75, 0.50, 0.35, 0.25)
                 ] + [2_500.0, 2_000.0, 1_500.0]
                 for cand_clip in adaptive_cands:
-                    cand_clip = max(cfg.min_adaptive_clip_usd, min(max_entry_clip_usd, cand_clip))
-                    if cand_clip > max_entry_clip_usd or cand_clip in seen_clips:
+                    cand_clip = max(adaptive_min_clip, min(single_clip_cap, cand_clip))
+                    if cand_clip > single_clip_cap or cand_clip in seen_clips:
                         continue
                     seen_clips.add(cand_clip)
                     c_exec, c_slip, c_ok = cds.compute_executable_cross_dex_entry_bps(
@@ -1595,6 +1782,8 @@ def run_cross_dex_paper_tick(
                         eff_clip_usd = cand_clip
                         alo_order_clip_usd = cand_clip
                         concave_child_clip_usd = cand_clip
+                        concave_slice_count = 1
+                        concave_exec_sec = 0.0
                         exec_basis, l2_slip, full_ok = c_exec, c_slip, c_ok
                         break
             use_alo_entry = cfg.use_alo_maker_active
@@ -1633,11 +1822,12 @@ def run_cross_dex_paper_tick(
                 if hl_bbo_xd is not None and oth_bbo_xd is not None:
                     hl_mid = 0.5 * (hl_bbo_xd[0] + hl_bbo_xd[1])
                     oth_mid = 0.5 * (oth_bbo_xd[0] + oth_bbo_xd[1])
-                    mf_clips = [eff_clip_usd]
+                    mf_clips = [min(eff_clip_usd, single_clip_cap)]
                     if cfg.enable_adaptive_clip_sizing:
+                        mf_min = min(cfg.min_adaptive_clip_usd, single_clip_cap)
                         for sc in (0.75, 0.50, 0.35, 0.25):
-                            c_cl = max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
-                            if c_cl <= max_entry_clip_usd and c_cl not in mf_clips:
+                            c_cl = max(mf_min, round(single_clip_cap * sc, 2))
+                            if c_cl <= single_clip_cap and c_cl not in mf_clips:
                                 mf_clips.append(c_cl)
                     for mf_clip in mf_clips:
                         best_mf: tuple[float, float, float, str] | None = None  # (total_one_way_cost, slip, basis, maker_leg)
@@ -1687,62 +1877,11 @@ def run_cross_dex_paper_tick(
                             eff_clip_usd = mf_clip
                             alo_order_clip_usd = mf_clip
                             concave_child_clip_usd = mf_clip
+                            concave_slice_count = 1
+                            concave_exec_sec = 0.0
                             _, l2_slip, exec_basis, maker_first_leg = best_mf
                             full_ok = True
                             break
-
-            # Concave-impact child slicing fallback when single clip exceeds max_l2_slip_bps.
-            # Plans N child slices spaced by 2*tau_replenish (<= max_slice_exec_sec, inside one tick)
-            # and accounts for the FULL N-slice schedule notional (target_notional_usd) in margin,
-            # cost, and position sizing while quoting each resting child order at child_clip_usd.
-            if (
-                cfg.enable_concave_child_slicing
-                and (
-                    not full_ok
-                    or l2_slip is None
-                    or exec_basis is None
-                    or (not math.isfinite(l2_slip))
-                    or (not math.isfinite(exec_basis))
-                    or l2_slip > cfg.max_l2_slip_bps
-                )
-            ):
-                hl_depth_5 = compute_top5_book_depth_usd(hb if short_hl else ha)
-                oth_depth_5 = compute_top5_book_depth_usd(oa if short_hl else ob)
-                min_top5 = min(hl_depth_5, oth_depth_5)
-                if min_top5 > 0.0:
-                    slice_plan = plan_concave_child_slices(
-                        max_entry_clip_usd,
-                        min_top5,
-                        eta=cfg.concave_impact_eta,
-                        replenishment_half_life_sec=cfg.replenishment_half_life_sec,
-                        max_exec_sec=cfg.max_slice_exec_sec,
-                        min_slice_usd=min(cfg.min_adaptive_clip_usd, 500.0),
-                        max_slice_impact_bps=cfg.max_l2_slip_bps,
-                    )
-                    if (
-                        slice_plan.feasible
-                        and slice_plan.num_slices > 1
-                        and slice_plan.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
-                    ):
-                        s_exec, s_slip, s_ok = cds.compute_executable_cross_dex_entry_bps(
-                            hb, ha, ob, oa, short_hl=short_hl, clip_usd=slice_plan.child_clip_usd
-                        )
-                        if (
-                            s_ok
-                            and s_slip is not None
-                            and s_exec is not None
-                            and math.isfinite(s_slip)
-                            and math.isfinite(s_exec)
-                            and s_slip <= cfg.max_l2_slip_bps
-                        ):
-                            eff_clip_usd = round(slice_plan.target_notional_usd, 2)
-                            alo_order_clip_usd = round(slice_plan.child_clip_usd, 2)
-                            exec_basis = s_exec
-                            l2_slip = round(max(float(s_slip), float(slice_plan.concave_impact_bps)), 4)
-                            full_ok = True
-                            concave_slice_count = int(slice_plan.num_slices)
-                            concave_child_clip_usd = round(slice_plan.child_clip_usd, 2)
-                            concave_exec_sec = round(float(slice_plan.total_exec_sec), 1)
 
             eff_l2_slip_cap = cfg.max_l2_slip_bps
             if (
@@ -1764,12 +1903,13 @@ def run_cross_dex_paper_tick(
                     oth_eff_dyn = oth_maker_fee if (use_alo_entry and cfg.use_other_maker_alo) else oth_fee
                     one_way_dyn = cfg.eff_hl_fee_bps + oth_eff_dyn
                     for sc in clip_scales:
+                        dyn_min = min(cfg.min_adaptive_clip_usd, single_clip_cap)
                         cand_clip = (
-                            max_entry_clip_usd
+                            single_clip_cap
                             if sc >= 1.0
-                            else max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
+                            else max(dyn_min, round(single_clip_cap * sc, 2))
                         )
-                        if cand_clip > max_entry_clip_usd:
+                        if cand_clip > single_clip_cap:
                             continue
                         c_exec, c_slip, c_ok = cds.compute_executable_cross_dex_entry_bps(
                             hb, ha, ob, oa, short_hl=short_hl, clip_usd=cand_clip
@@ -1798,6 +1938,8 @@ def run_cross_dex_paper_tick(
                             eff_clip_usd = cand_clip
                             alo_order_clip_usd = cand_clip
                             concave_child_clip_usd = cand_clip
+                            concave_slice_count = 1
+                            concave_exec_sec = 0.0
                             exec_basis, l2_slip, full_ok = c_exec, c_slip, c_ok
                             eff_l2_slip_cap = max(cfg.max_l2_slip_bps, float(c_slip))
                             break
@@ -1915,11 +2057,17 @@ def run_cross_dex_paper_tick(
                 one_way_fee = cfg.eff_hl_fee_bps + (oth_maker_fee if (use_alo_entry and cfg.use_other_maker_alo) else oth_fee)
             venue_rt_fee_bps = 2.0 * one_way_fee + cfg.bridge_drag_bps
             combo_basis_floor = max(cfg.combo_min_exec_basis_bps, venue_rt_fee_bps)
+            combo_ewma_ok = (
+                (not cfg.combo_require_ewma_gate)
+                or (not cfg.use_ewma_entry_gate)
+                or (ewma_apr >= cfg.combo_min_apr_pct)
+            )
             is_h1_combo = (
                 cfg.enable_basis_carry_combo
                 and spread_apr >= cfg.combo_min_apr_pct
                 and combo_persist_ok
                 and credited_basis >= combo_basis_floor
+                and combo_ewma_ok
             )
             if not is_h1_combo:
                 _post_fg: list[str] = []
@@ -1927,8 +2075,30 @@ def run_cross_dex_paper_tick(
                     _post_fg.append("persistence")
                 if credited_basis < cfg.min_exec_basis_bps:
                     _post_fg.append("basis_gate")
-                if cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct:
+                if (cfg.use_ewma_entry_gate and ewma_apr < cfg.entry_apr_pct) or (not combo_ewma_ok):
                     _post_fg.append("ewma_gate")
+                if (
+                    not passes_persist
+                    and not combo_ewma_ok
+                    and cfg.enable_basis_carry_combo
+                    and spread_apr >= cfg.combo_min_apr_pct
+                    and combo_persist_ok
+                    and credited_basis >= combo_basis_floor
+                ):
+                    gated_stats["skipped_ewma"] += 1
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=spread_apr,
+                        reason="ewma_gate",
+                        detail=f"combo_ewma={ewma_apr:.1f}%",
+                        direction=direction,
+                        short_hl=short_hl,
+                        failed_gates=_post_fg,
+                    )
+                    continue
                 if not passes_persist:
                     gated_stats["skipped_persistence"] += 1
                     record_gate_rejection(

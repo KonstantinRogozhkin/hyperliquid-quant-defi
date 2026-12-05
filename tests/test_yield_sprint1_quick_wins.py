@@ -101,7 +101,7 @@ def test_boros_7d_ewma_48h_lock_bleed_gate_and_min_abs_fixed_filter(tmp_path: Pa
 
 def test_micro_alpha_58_to_03_window_positive_1m_capture_and_beta_hedge(tmp_path: Path) -> None:
     jobs = {j.name: j for j in build_job_specs()}
-    assert jobs["micro_alpha_paper"].minutes == (15, 56)
+    assert jobs["micro_alpha_paper"].minutes == (1, 5, 15, 56)
     assert jobs["micro_alpha_paper"].second_for_minute(56) == 30
 
     cfg = mapaper.MicroAlphaPaperConfig(
