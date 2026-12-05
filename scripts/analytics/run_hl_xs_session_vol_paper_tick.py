@@ -40,6 +40,10 @@ def main(
     weight_ema_alpha: float = typer.Option(0.04, help="Hourly EMA smoothing alpha (controls turnover)"),
     rebalance_deadband_frac: float = typer.Option(0.03, help="Deadband weight delta fraction before resizing"),
     use_maker_alo: bool = typer.Option(True, "--maker-alo/--taker", help="Use Maker ALO + half-impact spread cost model"),
+    enable_dvol_spike_guard: bool = typer.Option(True, "--dvol-spike-guard/--no-dvol-spike-guard", help="Defensive Deribit BTC DVOL spike cut (0.40x when DVOL>65 or 24h ratio>1.12)"),
+    dvol_spike_level: float = typer.Option(65.0, help="Deribit BTC DVOL spike cut threshold"),
+    dvol_spike_24h_ratio: float = typer.Option(1.12, help="Deribit BTC DVOL 24h ratio spike cut threshold"),
+    dvol_spike_gross_scale: float = typer.Option(0.40, help="Target gross multiplier during BTC DVOL spikes"),
     force_rebalance: bool = typer.Option(False, help="Force an immediate rebalance regardless of interval"),
     exit_only: bool = typer.Option(False, help="Only accrue MTM & funding without new rebalance trades"),
     report_path: Path | None = typer.Option(None, help="Optional Markdown summary report output path"),
@@ -59,6 +63,10 @@ def main(
         weight_ema_alpha=weight_ema_alpha,
         rebalance_deadband_frac=rebalance_deadband_frac,
         use_maker_alo=use_maker_alo,
+        enable_dvol_spike_guard=enable_dvol_spike_guard,
+        dvol_spike_level=dvol_spike_level,
+        dvol_spike_24h_ratio=dvol_spike_24h_ratio,
+        dvol_spike_gross_scale=dvol_spike_gross_scale,
     )
     with httpx.Client(timeout=12.0) as client:
         res = xsv.run_xs_session_vol_paper_tick(

@@ -106,21 +106,35 @@ class XSecAlphaConfig:
     us_session_end_utc: int = 21
     vol_surge_short_hours: int = 12
     vol_surge_long_hours: int = 168
+    clv_pressure_weight: float = 0.0  # > 0 adds 14d unweighted mean Close Location Value ((2C-H-L)/(H-L))
+    clv_lookback_hours: int = 336
+    nfrc_weight: float = 0.0  # > 0 adds 30d Spot-vs-Perp Funding Decoupling -corr(r_resid_8h, fund_8h)
+    nfrc_horizon_hours: int = 8
+    nfrc_lookback_hours: int = 720
+    var_ratio_weight: float = 0.0  # > 0 adds 14d multi-horizon Lo-MacKinlay variance ratio on BTC-residual returns
+    var_ratio_lookback_hours: int = 336
+    var_ratio_horizons: tuple[int, ...] = (4, 8)
     use_rank_normalization: bool = False  # Optional [-1, +1] cross-sectional rank normalization for outlier resilience
     weight_ema_alpha: float = 0.45
     rebalance_deadband_frac: float = 0.025  # skip coin delta < 2.5% of equity unless exiting
+    max_post_deadband_net_delta_frac: float = 0.025  # re-center skipped/overweight legs if |net_delta|/eq > 2.5%
     min_position_notional_usd: float = 250.0
     maker_fee_bps: float = 1.5
     taker_fee_bps: float = 4.5
     min_slippage_bps: float = 1.5
     use_maker_alo: bool = True
     btc_beta_neutralize: bool = True
+    enable_dvol_spike_guard: bool = False  # Opt-in defensive Deribit BTC DVOL spike cut (validated for xs_session_vol)
+    dvol_spike_level: float = 65.0
+    dvol_spike_24h_ratio: float = 1.12
+    dvol_spike_ratio_min_level: float = 48.0  # Absolute DVOL floor for 24h ratio trigger (avoids calm 30->34 false cuts)
+    dvol_spike_gross_scale: float = 0.40
     min_tick_interval_ms: int = 600_000  # 10m idempotency guard
     max_tick_nav_jump_pct: float = 8.0
     dd_half_leverage_pct: float = 8.0
     dd_halt_entries_pct: float = 12.0
     idle_cash_lending_apr_pct: float | None = None
-    margin_buffer_share: float = 0.15
+    margin_buffer_share: float = 0.05
     blacklisted_coins: tuple[str, ...] = ()
     strategy_id: str = "xsec_alpha_paper"
 
@@ -193,6 +207,52 @@ def _extract_closed_hourly_closes(
             continue
         pts[t_open] = px
     return sorted(pts.items(), key=lambda x: x[0])
+
+
+def _extract_closed_hourly_ohlc(
+    candles: list[dict[str, Any]],
+    *,
+    now_ms: int,
+) -> list[tuple[int, float, float, float]]:
+    """Return sorted ``(open_ms, high, low, close)`` strictly for closed hourly bars <= ``now_ms``."""
+    cur_hour_floor = (int(now_ms) // MS_PER_HOUR) * MS_PER_HOUR
+    pts: dict[int, tuple[float, float, float]] = {}
+    for bar in candles:
+        if not isinstance(bar, dict):
+            continue
+        t_open = _int_safe(bar.get("t") if "t" in bar else bar.get("ts_ms"), 0)
+        t_close = _int_safe(bar.get("T"), t_open + MS_PER_HOUR - 1)
+        c_px = _f(bar.get("c") if "c" in bar else bar.get("close"), 0.0)
+        h_px = _f(bar.get("h") if "h" in bar else bar.get("high"), c_px)
+        l_px = _f(bar.get("l") if "l" in bar else bar.get("low"), c_px)
+        if t_open <= 0 or c_px <= 0.0 or h_px <= 0.0 or l_px <= 0.0 or h_px < l_px:
+            continue
+        if t_open >= cur_hour_floor and t_close > now_ms:
+            continue
+        pts[t_open] = (h_px, l_px, c_px)
+    return [(t, v[0], v[1], v[2]) for t, v in sorted(pts.items(), key=lambda x: x[0])]
+
+
+def _extract_funding_by_hour(
+    rows: list[dict[str, Any]],
+    *,
+    now_ms: int,
+) -> dict[int, float]:
+    """Map UTC hour-boundary timestamp ``ms`` -> settled hourly funding rate strictly <= ``now_ms``."""
+    by_hour: dict[int, float] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ts = _int_safe(row.get("time") if "time" in row else row.get("ts_ms"), 0)
+        if ts <= 0 or ts > now_ms:
+            continue
+        fr = _opt_f(row.get("fundingRate") if "fundingRate" in row else row.get("funding_rate"))
+        if fr is None:
+            continue
+        nearest_h = int(round(ts / MS_PER_HOUR)) * MS_PER_HOUR
+        bucket_ms = nearest_h if abs(ts - nearest_h) <= 300_000 else (ts // MS_PER_HOUR) * MS_PER_HOUR
+        by_hour[bucket_ms] = fr
+    return by_hour
 
 
 def _extract_closed_hourly_volumes(
@@ -443,6 +503,9 @@ def compute_xsec_target_weights(
     p_disloc_raw: dict[str, float] = {}
     us_session_raw: dict[str, float] = {}
     vol_surge_raw: dict[str, float] = {}
+    clv_pressure_raw: dict[str, float] = {}
+    nfrc_raw: dict[str, float] = {}
+    var_ratio_raw: dict[str, float] = {}
     betas: dict[str, float] = {"BTC": 1.0}
     vols: dict[str, float] = {}
     impact_by_coin: dict[str, float] = {}
@@ -596,6 +659,101 @@ def compute_xsec_target_weights(
                 if mean_long > 0.0:
                     vol_surge_raw[coin] = math.log((float(np.mean(v_short)) + 1.0) / max(1.0, mean_long))
 
+        # Optional Close Location Value Pressure (Wave-4 Winner #1: unweighted mean_336h((2C-H-L)/(H-L)))
+        if cfg.clv_pressure_weight > 0.0 and coin != "BTC":
+            clv_lb_h = max(48, int(cfg.clv_lookback_hours))
+            clv_min_ts = common_end_ts - clv_lb_h * MS_PER_HOUR
+            ohlc_series = _extract_closed_hourly_ohlc(candles_by_coin.get(coin) or [], now_ms=now_ms)
+            clv_vals: list[float] = []
+            for t_b, h_px, l_px, c_px in ohlc_series:
+                if t_b <= clv_min_ts or t_b > common_end_ts:
+                    continue
+                rng_b = h_px - l_px
+                if rng_b > 1e-12:
+                    clv_b = (2.0 * c_px - h_px - l_px) / rng_b
+                    if math.isfinite(clv_b):
+                        clv_vals.append(max(-1.0, min(1.0, clv_b)))
+            min_clv_bars = max(48, clv_lb_h // 3)
+            if len(clv_vals) >= min_clv_bars:
+                clv_pressure_raw[coin] = float(np.mean(clv_vals))
+
+        # Optional Spot-vs-Perp Funding Decoupling NFRC (Wave-4 Winner #2a: -corr_30d(resid_8h, fund_8h))
+        if cfg.nfrc_weight > 0.0 and coin != "BTC":
+            nfrc_lb_h = max(120, int(cfg.nfrc_lookback_hours))
+            nfrc_h = max(2, int(cfg.nfrc_horizon_hours))
+            nfrc_min_ts = common_end_ts - nfrc_lb_h * MS_PER_HOUR
+            f_by_hour = _extract_funding_by_hour(f_rows, now_ms=now_ms)
+            resid_by_ts: dict[int, float] = {}
+            for t_c, r_c in coin_rets:
+                if t_c <= nfrc_min_ts or t_c > common_end_ts:
+                    continue
+                r_b = btc_ret_by_ts.get(t_c)
+                if r_b is not None:
+                    resid_by_ts[t_c] = r_c - beta_i * r_b
+            # Align each closed candle [t_c, t_c+1h) with its closing :00 funding settlement (t_c + 1h),
+            # falling back to same-timestamp alignment if an external feed labels funding by candle open.
+            cnt_close_align = sum(1 for t_c in resid_by_ts if (t_c + MS_PER_HOUR) in f_by_hour)
+            cnt_open_align = sum(1 for t_c in resid_by_ts if t_c in f_by_hour)
+            f_offset = MS_PER_HOUR if cnt_close_align >= cnt_open_align else 0
+            aligned_ts = sorted(t_c for t_c in resid_by_ts if (t_c + f_offset) in f_by_hour)
+            r_win_list: list[float] = []
+            f_win_list: list[float] = []
+            for idx_a in range(nfrc_h - 1, len(aligned_ts)):
+                t_start_w = aligned_ts[idx_a - (nfrc_h - 1)]
+                t_end_w = aligned_ts[idx_a]
+                if t_end_w - t_start_w != (nfrc_h - 1) * MS_PER_HOUR:
+                    continue
+                r_sum_w = 0.0
+                f_sum_w = 0.0
+                for j_w in range(idx_a - nfrc_h + 1, idx_a + 1):
+                    tj = aligned_ts[j_w]
+                    r_sum_w += resid_by_ts[tj]
+                    f_sum_w += f_by_hour[tj + f_offset]
+                r_win_list.append(r_sum_w)
+                f_win_list.append(f_sum_w)
+            min_nfrc_pairs = max(120, nfrc_lb_h // 3)
+            if len(r_win_list) >= min_nfrc_pairs:
+                r_arr_n = np.array(r_win_list, dtype=np.float64)
+                f_arr_n = np.array(f_win_list, dtype=np.float64)
+                sd_r = float(np.std(r_arr_n))
+                sd_f = float(np.std(f_arr_n))
+                if sd_r > 1e-10 and sd_f > 1e-10:
+                    corr_rf = float(np.mean((r_arr_n - np.mean(r_arr_n)) * (f_arr_n - np.mean(f_arr_n)))) / (sd_r * sd_f)
+                    if math.isfinite(corr_rf):
+                        nfrc_raw[coin] = -max(-1.0, min(1.0, corr_rf))
+
+        # Optional Multi-Horizon Variance Ratio (Wave-4 Winner #2b: mean_k(log(Var(r_k)/(k*Var(r_1h)))) over 14d)
+        if cfg.var_ratio_weight > 0.0 and coin != "BTC":
+            vr_lb_h = max(48, int(cfg.var_ratio_lookback_hours))
+            vr_min_ts = common_end_ts - vr_lb_h * MS_PER_HOUR
+            vr_pts: list[tuple[int, float]] = []
+            for t_c, r_c in coin_rets:
+                if t_c <= vr_min_ts or t_c > common_end_ts:
+                    continue
+                r_b = btc_ret_by_ts.get(t_c)
+                if r_b is not None:
+                    vr_pts.append((t_c, r_c - beta_i * r_b))
+            min_vr_bars = max(48, vr_lb_h // 3)
+            if len(vr_pts) >= min_vr_bars:
+                r1_arr = np.array([v for _, v in vr_pts], dtype=np.float64)
+                var_1h = float(np.var(r1_arr))
+                if math.isfinite(var_1h) and var_1h > 1e-12:
+                    horizons = tuple(int(k) for k in cfg.var_ratio_horizons if int(k) >= 2) or (4, 8)
+                    vr_terms: list[float] = []
+                    for k_h in horizons:
+                        rk_vals: list[float] = []
+                        for idx_v in range(k_h - 1, len(vr_pts)):
+                            if vr_pts[idx_v][0] - vr_pts[idx_v - (k_h - 1)][0] != (k_h - 1) * MS_PER_HOUR:
+                                continue
+                            rk_vals.append(sum(vr_pts[j_v][1] for j_v in range(idx_v - k_h + 1, idx_v + 1)))
+                        if len(rk_vals) >= 32:
+                            var_kh = float(np.var(np.array(rk_vals, dtype=np.float64)))
+                            ratio_k = var_kh / (float(k_h) * var_1h)
+                            if math.isfinite(ratio_k) and ratio_k > 0.0:
+                                vr_terms.append(math.log(max(0.1, min(4.0, ratio_k))))
+                    if vr_terms:
+                        var_ratio_raw[coin] = float(np.mean(vr_terms))
+
     # Exclude BTC from alpha-signal ranking when BTC acts as dedicated beta hedge (keep if < min_active_coins)
     alpha_coins = [c for c in eligible_coins if c != "BTC"]
     btc_eligible = "BTC" in eligible_coins
@@ -614,6 +772,9 @@ def compute_xsec_target_weights(
     use_pdisloc = cfg.premium_disloc_weight > 0.0 and len([c for c in alpha_coins if c in p_disloc_raw]) >= cfg.min_active_coins
     use_us_session = cfg.us_session_weight > 0.0 and len([c for c in alpha_coins if c in us_session_raw]) >= cfg.min_active_coins
     use_vol_surge = cfg.vol_surge_weight > 0.0 and len([c for c in alpha_coins if c in vol_surge_raw]) >= cfg.min_active_coins
+    use_clv_pressure = cfg.clv_pressure_weight > 0.0 and len([c for c in alpha_coins if c in clv_pressure_raw]) >= cfg.min_active_coins
+    use_nfrc = cfg.nfrc_weight > 0.0 and len([c for c in alpha_coins if c in nfrc_raw]) >= cfg.min_active_coins
+    use_var_ratio = cfg.var_ratio_weight > 0.0 and len([c for c in alpha_coins if c in var_ratio_raw]) >= cfg.min_active_coins
     if cfg.rev_weight <= 0.0 and cfg.funding_shock_weight > 0.0 and not use_fshock:
         return {}, {
             "eligible_count": len(eligible_coins),
@@ -638,10 +799,31 @@ def compute_xsec_target_weights(
             "rejected": rejected,
             "reason": "insufficient_session_vol_history",
         }
+    if (
+        cfg.rev_weight <= 0.0
+        and cfg.funding_shock_weight <= 0.0
+        and cfg.us_session_weight <= 0.0
+        and cfg.vol_surge_weight <= 0.0
+        and (cfg.clv_pressure_weight > 0.0 or cfg.nfrc_weight > 0.0 or cfg.var_ratio_weight > 0.0)
+        and not (use_clv_pressure or use_nfrc or use_var_ratio)
+    ):
+        return {}, {
+            "eligible_count": len(eligible_coins),
+            "alpha_count": len(alpha_coins),
+            "clv_pressure_count": len([c for c in alpha_coins if c in clv_pressure_raw]),
+            "nfrc_count": len([c for c in alpha_coins if c in nfrc_raw]),
+            "var_ratio_count": len([c for c in alpha_coins if c in var_ratio_raw]),
+            "min_active_coins": cfg.min_active_coins,
+            "rejected": rejected,
+            "reason": "insufficient_wave4_factor_history",
+        }
     z_fshock = _norm_fn({c: f_shock_raw[c] for c in alpha_coins if c in f_shock_raw}) if use_fshock else {}
     z_pdisloc = _norm_fn({c: p_disloc_raw[c] for c in alpha_coins if c in p_disloc_raw}) if use_pdisloc else {}
     z_us_session = _norm_fn({c: us_session_raw[c] for c in alpha_coins if c in us_session_raw}) if use_us_session else {}
     z_vol_surge = _norm_fn({c: vol_surge_raw[c] for c in alpha_coins if c in vol_surge_raw}) if use_vol_surge else {}
+    z_clv_pressure = _norm_fn({c: clv_pressure_raw[c] for c in alpha_coins if c in clv_pressure_raw}) if use_clv_pressure else {}
+    z_nfrc = _norm_fn({c: nfrc_raw[c] for c in alpha_coins if c in nfrc_raw}) if use_nfrc else {}
+    z_var_ratio = _norm_fn({c: var_ratio_raw[c] for c in alpha_coins if c in var_ratio_raw}) if use_var_ratio else {}
 
     raw_w: dict[str, float] = {}
     for c in alpha_coins:
@@ -662,6 +844,15 @@ def compute_xsec_target_weights(
         if use_vol_surge and c in z_vol_surge:
             comp += cfg.vol_surge_weight * z_vol_surge[c]
             w_sum += cfg.vol_surge_weight
+        if use_clv_pressure and c in z_clv_pressure:
+            comp += cfg.clv_pressure_weight * z_clv_pressure[c]
+            w_sum += cfg.clv_pressure_weight
+        if use_nfrc and c in z_nfrc:
+            comp += cfg.nfrc_weight * z_nfrc[c]
+            w_sum += cfg.nfrc_weight
+        if use_var_ratio and c in z_var_ratio:
+            comp += cfg.var_ratio_weight * z_var_ratio[c]
+            w_sum += cfg.var_ratio_weight
         if w_sum <= 1e-9:
             continue
         score = comp / w_sum
@@ -725,6 +916,9 @@ def compute_xsec_target_weights(
         "used_premium_disloc": use_pdisloc,
         "used_us_session_mom": use_us_session,
         "used_vol_surge": use_vol_surge,
+        "used_clv_pressure": use_clv_pressure,
+        "used_nfrc": use_nfrc,
+        "used_var_ratio": use_var_ratio,
         "gross_leverage": round(gross_lev, 4),
         "net_dollar_exposure": round(net_dollar, 6),
         "net_btc_beta": round(net_beta, 6),
@@ -837,6 +1031,82 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fetch_paginated_funding_history(
+    client: httpx.Client,
+    *,
+    coin: str,
+    start_ms: int,
+    end_ms: int,
+    info_url: str,
+    cache_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch HyperCore hourly fundingHistory across >500h windows using <=3 paginated chunks + optional 35d disk cache."""
+    by_ts: dict[int, dict[str, Any]] = {}
+    keep_min_ms = max(0, int(end_ms) - 35 * 24 * MS_PER_HOUR)
+    cache_path: Path | None = None
+    if cache_dir is not None:
+        safe_coin = "".join(ch for ch in coin if ch.isalnum() or ch in ("_", "-")) or "coin"
+        cache_path = cache_dir / f"{safe_coin}.json"
+        if cache_path.is_file():
+            try:
+                cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(cached, list):
+                    for row in cached:
+                        if isinstance(row, dict):
+                            ts = _int_safe(row.get("time"), 0)
+                            if keep_min_ms <= ts <= end_ms:
+                                by_ts[ts] = row
+            except Exception:
+                pass
+
+    # If cache already spans start_ms (within 6h tolerance), only fetch incremental last 48h!
+    fetch_cursor = int(start_ms)
+    if by_ts:
+        min_cached = min(by_ts.keys())
+        max_cached = max(by_ts.keys())
+        if min_cached <= int(start_ms) + 6 * MS_PER_HOUR and max_cached >= int(end_ms) - 48 * MS_PER_HOUR:
+            fetch_cursor = max(int(start_ms), max_cached - 2 * MS_PER_HOUR)
+
+    for _ in range(3):
+        if fetch_cursor >= int(end_ms):
+            break
+        try:
+            f_resp = client.post(
+                info_url,
+                json={"type": "fundingHistory", "coin": coin, "startTime": fetch_cursor, "endTime": int(end_ms)},
+                timeout=8.0,
+            )
+            if f_resp.status_code != 200:
+                break
+            chunk = f_resp.json()
+            if not isinstance(chunk, list) or not chunk:
+                break
+            max_ts_chunk = 0
+            for row in chunk:
+                if isinstance(row, dict):
+                    ts = _int_safe(row.get("time"), 0)
+                    if keep_min_ms <= ts <= int(end_ms):
+                        by_ts[ts] = row
+                    if ts > max_ts_chunk:
+                        max_ts_chunk = ts
+            if len(chunk) < 450 or max_ts_chunk <= fetch_cursor:
+                break
+            fetch_cursor = max_ts_chunk + 1
+        except Exception:
+            break
+
+    merged = [by_ts[t] for t in sorted(by_ts.keys())]
+    if cache_path is not None and merged:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(merged), encoding="utf-8")
+            tmp.replace(cache_path)
+        except Exception:
+            pass
+    return [row for row in merged if _int_safe(row.get("time"), 0) >= int(start_ms)]
+
+
 def fetch_xsec_live_inputs(
     client: httpx.Client,
     *,
@@ -846,6 +1116,7 @@ def fetch_xsec_live_inputs(
     max_fetch_coins: int = 45,
     lookback_hours: int = 192,
     extra_coins: list[str] | tuple[str, ...] | set[str] | None = None,
+    funding_cache_dir: Path | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
     """Fetch public read-only HyperCore meta, 1h candles, and 1h funding history."""
     resp = client.post(info_url, json={"type": "metaAndAssetCtxs"}, timeout=10.0)
@@ -916,17 +1187,95 @@ def fetch_xsec_live_inputs(
                 candles_by_coin[coin] = c_resp.json()
         except Exception:
             pass
-        try:
-            f_resp = client.post(
-                info_url,
-                json={"type": "fundingHistory", "coin": coin, "startTime": start_ms, "endTime": now_ms},
-                timeout=8.0,
+        if int(lookback_hours) > 480:
+            rows_f = _fetch_paginated_funding_history(
+                client,
+                coin=coin,
+                start_ms=start_ms,
+                end_ms=now_ms,
+                info_url=info_url,
+                cache_dir=funding_cache_dir,
             )
-            if f_resp.status_code == 200 and isinstance(f_resp.json(), list):
-                funding_by_coin[coin] = f_resp.json()
-        except Exception:
-            pass
+            if rows_f:
+                funding_by_coin[coin] = rows_f
+        else:
+            try:
+                f_resp = client.post(
+                    info_url,
+                    json={"type": "fundingHistory", "coin": coin, "startTime": start_ms, "endTime": now_ms},
+                    timeout=8.0,
+                )
+                if f_resp.status_code == 200 and isinstance(f_resp.json(), list):
+                    funding_by_coin[coin] = f_resp.json()
+            except Exception:
+                pass
     return live_ctxs, candles_by_coin, funding_by_coin
+
+
+def _project_post_deadband_targets(
+    planned: dict[str, float],
+    raw_targets: dict[str, float],
+    skipped_coins: list[str],
+    *,
+    equity_usd: float,
+    max_net_delta_frac: float,
+    min_position_notional_usd: float,
+) -> dict[str, float]:
+    """Ensure post-deadband/post-dust target notionals stay strictly dollar-neutral within ``max_net_delta_frac``.
+
+    Step 1 un-skips deadband-held coins whose neutral target moves portfolio net delta toward zero.
+    Step 2 proportionally trims the overweight side if dust drops still leave excess directional drift.
+    """
+    if max_net_delta_frac <= 0.0 or equity_usd <= 0.0 or not planned:
+        return planned
+    out = dict(planned)
+    max_allowed = float(max_net_delta_frac) * float(equity_usd)
+    tol_usd = 0.80 * max_allowed
+    net_p = sum(out.values())
+    if abs(net_p) <= max_allowed:
+        return out
+
+    # Step 1: selectively un-skip deadband coins whose target delta reduces |net_p|
+    aligned = [
+        (c, raw_targets.get(c, 0.0) - out.get(c, 0.0))
+        for c in skipped_coins
+        if (raw_targets.get(c, 0.0) - out.get(c, 0.0)) * net_p < -1e-6
+    ]
+    aligned.sort(key=lambda kv: abs(kv[1]), reverse=True)
+    for c, d_c in aligned:
+        if abs(net_p) <= tol_usd:
+            break
+        if abs(net_p + d_c) < abs(net_p):
+            out[c] = raw_targets.get(c, 0.0)
+            net_p += d_c
+
+    # Step 2: if still above tolerance, proportionally trim overweight legs while respecting min notional
+    if abs(net_p) > tol_usd:
+        ow_sign = 1.0 if net_p > 0.0 else -1.0
+        excess = abs(net_p) - tol_usd
+        slack_map = {
+            c: max(0.0, abs(v) - float(min_position_notional_usd))
+            for c, v in out.items()
+            if v * ow_sign > 1e-6
+        }
+        tot_slack = sum(slack_map.values())
+        if tot_slack > 1e-6:
+            take = min(excess, tot_slack)
+            for c, sl in slack_map.items():
+                if sl > 1e-6:
+                    cut = take * (sl / tot_slack)
+                    out[c] -= ow_sign * cut
+            net_p = sum(out.values())
+        # Final fallback if all overweight legs are near min_position_notional_usd
+        if abs(net_p) > max_allowed:
+            ow_legs = {c: abs(v) for c, v in out.items() if v * ow_sign > 1e-6}
+            tot_ow = sum(ow_legs.values())
+            if tot_ow > 1e-6:
+                take2 = min(abs(net_p) - tol_usd, tot_ow)
+                for c, mag in ow_legs.items():
+                    new_mag = mag - take2 * (mag / tot_ow)
+                    out[c] = (ow_sign * new_mag) if new_mag >= float(min_position_notional_usd) else 0.0
+    return out
 
 
 def run_xsec_alpha_paper_tick(
@@ -938,6 +1287,7 @@ def run_xsec_alpha_paper_tick(
     live_ctxs: dict[str, dict[str, Any]] | None = None,
     candles_by_coin: dict[str, list[dict[str, Any]]] | None = None,
     funding_by_coin: dict[str, list[dict[str, Any]]] | None = None,
+    btc_dvol_snap: dict[str, Any] | None = None,
     force_rebalance: bool = False,
     exit_only: bool = False,
     info_url: str = HL_INFO_URL,
@@ -963,11 +1313,16 @@ def run_xsec_alpha_paper_tick(
 
     if live_ctxs is None or candles_by_coin is None:
         open_pos_coins = list((state.get("positions") or {}).keys())
-        req_lookback_h = (
-            max(192, int(cfg.us_session_lookback_hours) + 48)
-            if cfg.us_session_weight > 0.0
-            else 192
-        )
+        req_lookback_h = 192
+        if cfg.us_session_weight > 0.0:
+            req_lookback_h = max(req_lookback_h, int(cfg.us_session_lookback_hours) + 48)
+        if cfg.clv_pressure_weight > 0.0:
+            req_lookback_h = max(req_lookback_h, int(cfg.clv_lookback_hours) + 48)
+        if cfg.var_ratio_weight > 0.0:
+            req_lookback_h = max(req_lookback_h, int(cfg.var_ratio_lookback_hours) + 48)
+        if cfg.nfrc_weight > 0.0:
+            req_lookback_h = max(req_lookback_h, int(cfg.nfrc_lookback_hours) + 48)
+        f_cache_dir = state_dir.parent / "xsec_funding_cache" if req_lookback_h > 480 else None
         if client is None:
             with httpx.Client(timeout=10.0) as own_client:
                 f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
@@ -977,6 +1332,7 @@ def run_xsec_alpha_paper_tick(
                     info_url=info_url,
                     lookback_hours=req_lookback_h,
                     extra_coins=open_pos_coins,
+                    funding_cache_dir=f_cache_dir,
                 )
         else:
             f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
@@ -986,6 +1342,7 @@ def run_xsec_alpha_paper_tick(
                 info_url=info_url,
                 lookback_hours=req_lookback_h,
                 extra_coins=open_pos_coins,
+                funding_cache_dir=f_cache_dir,
             )
         ctxs = live_ctxs if live_ctxs is not None else f_ctxs
         candles = candles_by_coin if candles_by_coin is not None else f_candles
@@ -1144,6 +1501,35 @@ def run_xsec_alpha_paper_tick(
             sig_meta = {"reason": f"dd_halt({dd_cur:.2f}%)", "gross_leverage": 0.0, "intentional_flatten": True}
         else:
             eff_gross = cfg.target_gross_leverage * (0.5 if dd_cur >= cfg.dd_half_leverage_pct else 1.0)
+            dvol_guard_info: dict[str, Any] = {"enabled": bool(cfg.enable_dvol_spike_guard), "active": False, "gross_scale": 1.0}
+            if cfg.enable_dvol_spike_guard:
+                dvol_doc = btc_dvol_snap
+                if dvol_doc is None and (client is not None or live_ctxs is None):
+                    try:
+                        from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
+
+                        dvol_doc = fetch_deribit_btc_dvol(client)
+                    except Exception:
+                        dvol_doc = {"ok": False}
+                if isinstance(dvol_doc, dict) and bool(dvol_doc.get("ok")):
+                    cur_dv = _opt_f(dvol_doc.get("btc_dvol"))
+                    cur_dv_ratio = _opt_f(dvol_doc.get("btc_dvol_24h_ratio"))
+                    dvol_guard_info["btc_dvol"] = round(cur_dv, 2) if cur_dv is not None else None
+                    dvol_guard_info["btc_dvol_24h_ratio"] = round(cur_dv_ratio, 4) if cur_dv_ratio is not None else None
+                    is_dv_spike = bool(
+                        (cur_dv is not None and cur_dv > float(cfg.dvol_spike_level))
+                        or (
+                            cur_dv_ratio is not None
+                            and cur_dv_ratio > float(cfg.dvol_spike_24h_ratio)
+                            and (cur_dv is None or cur_dv >= float(cfg.dvol_spike_ratio_min_level))
+                        )
+                    )
+                    if is_dv_spike:
+                        dv_scale = max(0.05, min(1.0, float(cfg.dvol_spike_gross_scale)))
+                        eff_gross *= dv_scale
+                        dvol_guard_info["active"] = True
+                        dvol_guard_info["gross_scale"] = round(dv_scale, 4)
+            state["dvol_guard"] = dvol_guard_info
             cur_weights = {
                 c: _f(p.get("signed_notional_usd")) / mid_equity
                 for c, p in positions.items()
@@ -1173,10 +1559,14 @@ def run_xsec_alpha_paper_tick(
                 effective_gross_leverage=eff_gross,
                 equity_usd=mid_equity,
             )
+            if cfg.enable_dvol_spike_guard:
+                sig_meta = {**sig_meta, "dvol_guard": dvol_guard_info}
             if not target_weights and sig_meta.get("reason") in (
                 "insufficient_liquid_universe",
                 "btc_history_unavailable",
                 "insufficient_funding_history",
+                "insufficient_session_vol_history",
+                "insufficient_wave4_factor_history",
             ):
                 rsn_str = str(sig_meta.get("reason") or "other")
                 record_gate_rejection(
@@ -1218,30 +1608,57 @@ def run_xsec_alpha_paper_tick(
                     if abs(float(w) * oi_scale) > 1e-8
                 }
             all_coins = sorted(set(positions.keys()) | set(target_weights.keys()))
+            # Phase A: compute initial post-dust & post-deadband planned target notionals
+            raw_targets_map: dict[str, float] = {}
+            planned_targets_map: dict[str, float] = {}
+            skipped_deadband_coins: list[str] = []
+            valid_exec_coins: list[str] = []
             for coin in all_coins:
                 c_ctx = ctxs.get(coin)
-                if not isinstance(c_ctx, dict):
+                if not isinstance(c_ctx, dict) or _f(c_ctx.get("mark_px"), 0.0) <= 0.0:
                     continue
+                valid_exec_coins.append(coin)
+                raw_t = target_weights.get(coin, 0.0) * oi_scale * mid_equity
+                if abs(raw_t) < cfg.min_position_notional_usd:
+                    raw_t = 0.0
+                raw_targets_map[coin] = raw_t
+                cur_pos = positions.get(coin)
+                cur_signed_ntl = _f(cur_pos.get("signed_notional_usd"), 0.0) if cur_pos else 0.0
+                delta_ntl = raw_t - cur_signed_ntl
+                is_closing = raw_t == 0.0 and cur_pos is not None
+                is_opening = raw_t != 0.0 and cur_pos is None
+                is_flip = (cur_signed_ntl * raw_t) < -1e-6
+                if (not is_closing) and (not is_opening) and (not is_flip) and abs(delta_ntl) < deadband_usd:
+                    planned_targets_map[coin] = cur_signed_ntl
+                    skipped_deadband_coins.append(coin)
+                else:
+                    planned_targets_map[coin] = raw_t
+
+            # Phase B: Post-deadband neutrality guard (prevents asymmetric deadband skips / dust drops from accumulating >2.5% net directional bias)
+            if (not intentional_flatten) and cfg.max_post_deadband_net_delta_frac > 0.0:
+                planned_targets_map = _project_post_deadband_targets(
+                    planned_targets_map,
+                    raw_targets_map,
+                    skipped_deadband_coins,
+                    equity_usd=mid_equity,
+                    max_net_delta_frac=cfg.max_post_deadband_net_delta_frac,
+                    min_position_notional_usd=cfg.min_position_notional_usd,
+                )
+
+            # Phase C: execute finalized planned orders with exact fee & ledger accounting
+            for coin in valid_exec_coins:
+                c_ctx = ctxs[coin]
                 cur_px = _f(c_ctx.get("mark_px"), 0.0)
-                if cur_px <= 0.0:
-                    continue
                 imp_bps_opt = _opt_f(c_ctx.get("impact_spread_bps"))
                 imp_bps = imp_bps_opt if (imp_bps_opt is not None and imp_bps_opt >= 0.0) else cfg.max_impact_spread_bps
                 one_way_bps = cfg.base_fee_bps + max(cfg.min_slippage_bps, 0.5 * imp_bps)
 
-                raw_target_ntl = target_weights.get(coin, 0.0) * oi_scale * mid_equity
-                if abs(raw_target_ntl) < cfg.min_position_notional_usd:
-                    raw_target_ntl = 0.0
-
+                raw_target_ntl = planned_targets_map.get(coin, 0.0)
                 cur_pos = positions.get(coin)
                 cur_signed_ntl = _f(cur_pos.get("signed_notional_usd"), 0.0) if cur_pos else 0.0
                 delta_ntl = raw_target_ntl - cur_signed_ntl
                 is_closing = raw_target_ntl == 0.0 and cur_pos is not None
-                is_opening = raw_target_ntl != 0.0 and cur_pos is None
                 is_flip = (cur_signed_ntl * raw_target_ntl) < -1e-6
-
-                if (not is_closing) and (not is_opening) and (not is_flip) and abs(delta_ntl) < deadband_usd:
-                    continue
 
                 trade_ntl = abs(delta_ntl)
                 if trade_ntl <= 1e-6:

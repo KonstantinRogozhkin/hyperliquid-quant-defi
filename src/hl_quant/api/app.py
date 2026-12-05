@@ -114,6 +114,8 @@ ARTIFACT_FILES: dict[str, str] = {
     "xsec_alpha_paper": "hl_xsec_alpha_paper/state.json",
     "xs_funding_shock_paper": "hl_xs_funding_shock_paper/state.json",
     "xs_session_vol_paper": "hl_xs_session_vol_paper/state.json",
+    "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper/state.json",
+    "xs_funding_vr_paper": "hl_xs_funding_vr_paper/state.json",
 }
 
 
@@ -260,6 +262,8 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_xsec_alpha_paper/trade_timelines.json",
     "hl_xs_funding_shock_paper/trade_timelines.json",
     "hl_xs_session_vol_paper/trade_timelines.json",
+    "hl_xs_clv_pressure_paper/trade_timelines.json",
+    "hl_xs_funding_vr_paper/trade_timelines.json",
     "hl_boros_paper/ticks.parquet",
     "hl_boros_paper/trades.parquet",
     "hl_micro_alpha_paper/ticks.parquet",
@@ -270,6 +274,10 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_xs_funding_shock_paper/trades.parquet",
     "hl_xs_session_vol_paper/ticks.parquet",
     "hl_xs_session_vol_paper/trades.parquet",
+    "hl_xs_clv_pressure_paper/ticks.parquet",
+    "hl_xs_clv_pressure_paper/trades.parquet",
+    "hl_xs_funding_vr_paper/ticks.parquet",
+    "hl_xs_funding_vr_paper/trades.parquet",
     "hl_mm_calibration/tkan_models.json",
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",
@@ -481,6 +489,8 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "xsec_alpha_paper": 180,
     "xs_funding_shock_paper": 180,
     "xs_session_vol_paper": 180,
+    "xs_clv_pressure_paper": 180,
+    "xs_funding_vr_paper": 180,
 }
 
 
@@ -671,7 +681,10 @@ def create_app(
         return (dir_exists, bucket, extra_id, expose_flag, tuple(stats))
 
     def _weak_etag(route_key: str, fp: tuple[Any, ...]) -> str:
-        raw = f"{resolved_sha}:{route_key}:{fp!r}".encode("utf-8")
+        # Exclude monotonic TTL bucket (fp[1]) so ETag stays genuinely stable across 30s/60s
+        # boundaries whenever backing artifact mtimes/sizes have not changed.
+        content_fp = (fp[0], fp[2], fp[3], fp[4]) if len(fp) >= 5 else fp
+        raw = f"{resolved_sha}:{route_key}:{content_fp!r}".encode("utf-8")
         return f'W/"{hashlib.sha256(raw).hexdigest()[:16]}"'
 
     def _maybe_not_modified(request: Request, response: Response, etag: str) -> Response | None:
@@ -703,6 +716,8 @@ def create_app(
         payload["xsec_alpha_paper"] = _read_json(resolved_data_root / "hl_xsec_alpha_paper" / "state.json")
         payload["xs_funding_shock_paper"] = _read_json(resolved_data_root / "hl_xs_funding_shock_paper" / "state.json")
         payload["xs_session_vol_paper"] = _read_json(resolved_data_root / "hl_xs_session_vol_paper" / "state.json")
+        payload["xs_clv_pressure_paper"] = _read_json(resolved_data_root / "hl_xs_clv_pressure_paper" / "state.json")
+        payload["xs_funding_vr_paper"] = _read_json(resolved_data_root / "hl_xs_funding_vr_paper" / "state.json")
         if payload.get("yield_stack") is None:
             payload["yield_stack"] = _read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if payload.get("hlp_hedge") is None:
@@ -790,11 +805,10 @@ def create_app(
         return clean if sanitized and clean is not None else built
 
     def _build_analytics_cached(*, sanitized: bool = False) -> dict[str, Any]:
-        has_deploy_epoch = (resolved_data_root / "deploy_epoch.json").is_file()
         fp = _artifact_fingerprint(
             id(build_desk_analytics_payload),
             ttl_seconds=60,
-            include_worker_status=not has_deploy_epoch,
+            include_worker_status=False,
         )
         cached_raw: dict[str, Any] | None = None
         with cache_lock:
@@ -946,6 +960,8 @@ def create_app(
                 "xsec_alpha_paper",
                 "xs_funding_shock_paper",
                 "xs_session_vol_paper",
+                "xs_clv_pressure_paper",
+                "xs_funding_vr_paper",
                 "paper",
             ):
                 if k in full:
@@ -1061,7 +1077,7 @@ def create_app(
             _artifact_fingerprint(
                 id(build_desk_analytics_payload),
                 ttl_seconds=60 if use_base_an else 30,
-                include_worker_status=(not use_base_an) or (not has_deploy_epoch),
+                include_worker_status=(not use_base_an) and (not has_deploy_epoch),
             ),
         )
         not_mod = _maybe_not_modified(request, response, an_etag)
@@ -1331,7 +1347,11 @@ def create_app(
         e_clean = (epoch_id or "").strip()[:64] or None
         attr_etag = _weak_etag(
             f"autopilot_attribution:{w_clean}:{e_clean or ''}",
-            _artifact_fingerprint(id(build_autopilot_attribution_payload), ttl_seconds=30),
+            _artifact_fingerprint(
+                id(build_autopilot_attribution_payload),
+                ttl_seconds=60,
+                include_worker_status=False,
+            ),
         )
         not_mod = _maybe_not_modified(request, response, attr_etag)
         if not_mod is not None:

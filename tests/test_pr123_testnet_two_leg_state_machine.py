@@ -491,6 +491,7 @@ def test_pr123_go_live_gate_fails_on_testnet_drawdown_or_orphans_preserving_9_ga
         "worker_status": {"jobs": [{"name": "spot_perp_paper", "state": "ok"}]},
         "testnet_audit": [{"mode": "testnet_live", "is_agent_wallet": True}],
         "circuit_breaker": {"tripped": False, "severity": "ok"},
+        "reconciliation": {"ok": True, "total_pos_drift_usd": 0.0},
     }
 
     # Testnet DD 6.24% -> Gate #5 fails, total_count stays 9!

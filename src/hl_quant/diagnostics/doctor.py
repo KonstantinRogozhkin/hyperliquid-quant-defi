@@ -33,6 +33,11 @@ _ALL_PAPER_SLEEVE_FOLDERS: tuple[tuple[str, str], ...] = (
     ("stat_arb_paper", "hl_stat_arb_paper"),
     ("boros_paper", "hl_boros_paper"),
     ("micro_alpha_paper", "hl_micro_alpha_paper"),
+    ("xsec_alpha_paper", "hl_xsec_alpha_paper"),
+    ("xs_funding_shock_paper", "hl_xs_funding_shock_paper"),
+    ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
+    ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
+    ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
 )
 
 _MARKET_NEUTRAL_SLEEVES: tuple[str, ...] = (
@@ -43,6 +48,11 @@ _MARKET_NEUTRAL_SLEEVES: tuple[str, ...] = (
     "stat_arb_paper",
     "boros_paper",
     "micro_alpha_paper",
+    "xsec_alpha_paper",
+    "xs_funding_shock_paper",
+    "xs_session_vol_paper",
+    "xs_clv_pressure_paper",
+    "xs_funding_vr_paper",
 )
 
 _JOB_ARTIFACT_KEY: dict[str, str] = {
@@ -64,6 +74,11 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     "mm_calibration": "mm_calibration",
     "boros_paper": "boros_paper",
     "micro_alpha_paper": "micro_alpha_paper",
+    "xsec_alpha_paper": "xsec_alpha_paper",
+    "xs_funding_shock_paper": "xs_funding_shock_paper",
+    "xs_session_vol_paper": "xs_session_vol_paper",
+    "xs_clv_pressure_paper": "xs_clv_pressure_paper",
+    "xs_funding_vr_paper": "xs_funding_vr_paper",
     "settlement_study": "settlement_study",
     "testnet_attribution": "testnet_attribution",
     "testnet_risk_probe": "testnet_risk",
@@ -1153,12 +1168,15 @@ def evaluate_system_invariants(
         + ")"
         for o in inv06_offenders[:4]
     )
+    inv06_status = "WARN" if inv06_legacy_only else ("FAIL" if inv06_fail else "PASS")
+    inv06_severity = "warning" if inv06_legacy_only else ("critical" if inv06_fail else "ok")
+    inv06_code = "LEGACY_ITD_CHURN_OR_COST_BURN" if inv06_legacy_only else "EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN"
     invariants.append(
         _make_invariant(
             "INV-06",
-            code="EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN",
-            status="FAIL" if inv06_fail else "PASS",
-            severity="critical" if inv06_fail else "ok",
+            code=inv06_code,
+            status=inv06_status,
+            severity=inv06_severity,
             component=worst_inv06["strategy_id"] if worst_inv06 else "execution",
             formula="closed >= 5 => premature_exit_rate < 40% and costs / gross_carry < 0.8",
             message=(

@@ -414,13 +414,13 @@ def build_job_specs() -> list[JobSpec]:
             "--data-root",
             str(data_dir / "paper"),
             "--min-stat-arb-weight",
-            os.environ.get("HL_AP_MIN_STAT_ARB_WEIGHT", "0.22"),
+            os.environ.get("HL_AP_MIN_STAT_ARB_WEIGHT", "0.18"),
             "--stat-arb-pre-gate-cap-weight",
-            os.environ.get("HL_AP_STAT_ARB_PRE_CAP", "0.28"),
+            os.environ.get("HL_AP_STAT_ARB_PRE_CAP", "0.24"),
             "--stat-arb-post-gate-target-weight",
-            os.environ.get("HL_AP_STAT_ARB_POST_TARGET", "0.28"),
+            os.environ.get("HL_AP_STAT_ARB_POST_TARGET", "0.24"),
             "--stat-arb-post-gate-cap-weight",
-            os.environ.get("HL_AP_STAT_ARB_POST_CAP", "0.30"),
+            os.environ.get("HL_AP_STAT_ARB_POST_CAP", "0.28"),
             "--min-micro-alpha-weight",
             os.environ.get("HL_AP_MIN_MICRO_ALPHA_WEIGHT", "0.0"),
             "--micro-alpha-pre-gate-cap-weight",
@@ -430,11 +430,15 @@ def build_job_specs() -> list[JobSpec]:
             "--micro-alpha-post-gate-cap-weight",
             os.environ.get("HL_AP_MICRO_ALPHA_POST_CAP", "0.0"),
             "--min-healthy-cex-dex-weight",
-            os.environ.get("HL_AP_MIN_CEX_DEX_WEIGHT", "0.10"),
+            os.environ.get("HL_AP_MIN_CEX_DEX_WEIGHT", "0.12"),
             "--min-xs-funding-shock-weight",
-            os.environ.get("HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT", "0.12"),
+            os.environ.get("HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT", "0.10"),
             "--min-xs-session-vol-weight",
             os.environ.get("HL_AP_MIN_XS_SESSION_VOL_WEIGHT", "0.10"),
+            "--min-xs-clv-pressure-weight",
+            os.environ.get("HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT", "0.08"),
+            "--min-xs-funding-vr-weight",
+            os.environ.get("HL_AP_MIN_XS_FUNDING_VR_WEIGHT", "0.08"),
             "--min-xsec-alpha-weight",
             os.environ.get("HL_AP_MIN_XSEC_ALPHA_WEIGHT", "0.08"),
             "--max-tier0-reserve-weight",
@@ -519,6 +523,18 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_YIELD_COLLATERAL_SUSDE_APR_PCT", "5.14"),
             "--yield-collateral-max-susde-nav-share",
             os.environ.get("HL_AP_MAX_SUSDE_NAV_SHARE", "0.15"),
+            "--max-portable-alpha-overlay-weight",
+            os.environ.get("HL_AP_MAX_PORTABLE_ALPHA_OVERLAY_WEIGHT", "0.22"),
+            "--portable-alpha-target-port-vol-pct",
+            os.environ.get("HL_AP_PORTABLE_ALPHA_TARGET_VOL_PCT", "4.5"),
+            "--portable-alpha-dd-brake-start-pct",
+            os.environ.get("HL_AP_PORTABLE_ALPHA_DD_START_PCT", "1.5"),
+            "--portable-alpha-dd-brake-zero-pct",
+            os.environ.get("HL_AP_PORTABLE_ALPHA_DD_ZERO_PCT", "2.5"),
+            "--portable-alpha-min-stressed-mmr-x",
+            os.environ.get("HL_AP_PORTABLE_ALPHA_MIN_MMR_X", "8.0"),
+            "--portable-alpha-zero-netting-margin-cap",
+            os.environ.get("HL_AP_PORTABLE_ALPHA_ZERO_NET_CAP", "0.45"),
         ]
         if _env_flag("HL_AP_SWEEP_ALL_IDLE_CASH", False):
             cmd.append("--sweep-all-idle-cash")
@@ -548,6 +564,10 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--enable-standing-margin-netting-recycle")
         else:
             cmd.append("--no-standing-margin-netting-recycle")
+        if _env_flag("HL_AP_ENABLE_PORTABLE_ALPHA_OVERLAY", True):
+            cmd.append("--enable-portable-alpha-overlay")
+        else:
+            cmd.append("--no-portable-alpha-overlay")
         if _env_flag("HL_AP_CTA_COV_VOL_TARGET", True):
             cmd.append("--enable-cta-cov-vol-target")
         if _env_flag("HL_AP_CTA_DONCHIAN_BLEND", False):
@@ -942,6 +962,61 @@ def build_job_specs() -> list[JobSpec]:
             "--rebalance-deadband-frac",
             os.environ.get("HL_XS_SVOL_DEADBAND_FRAC", "0.03"),
             "--maker-alo",
+            "--dvol-spike-guard",
+        ]
+
+    def _xs_clv_pressure_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_xs_clv_pressure_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_xs_clv_pressure_paper"),
+            "--report-path",
+            str(data_dir / "paper/hl_xs_clv_pressure_paper/report.md"),
+            "--target-gross-leverage",
+            os.environ.get("HL_XS_CLV_GROSS_LEV", "1.5"),
+            "--per-leg-margin-leverage",
+            os.environ.get("HL_XS_CLV_MARGIN_LEV", "3.0"),
+            "--min-oi-usd",
+            os.environ.get("HL_XS_CLV_MIN_OI_USD", "6000000"),
+            "--min-day-vol-usd",
+            os.environ.get("HL_XS_CLV_MIN_VOL_USD", "5000000"),
+            "--max-impact-spread-bps",
+            os.environ.get("HL_XS_CLV_MAX_IMPACT_BPS", "20.0"),
+            "--rebalance-interval-hours",
+            os.environ.get("HL_XS_CLV_REBAL_HOURS", "1.0"),
+            "--weight-ema-alpha",
+            os.environ.get("HL_XS_CLV_EMA_ALPHA", "0.06"),
+            "--rebalance-deadband-frac",
+            os.environ.get("HL_XS_CLV_DEADBAND_FRAC", "0.03"),
+            "--maker-alo",
+        ]
+
+    def _xs_funding_vr_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_xs_funding_vr_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_xs_funding_vr_paper"),
+            "--report-path",
+            str(data_dir / "paper/hl_xs_funding_vr_paper/report.md"),
+            "--target-gross-leverage",
+            os.environ.get("HL_XS_FVR_GROSS_LEV", "1.5"),
+            "--per-leg-margin-leverage",
+            os.environ.get("HL_XS_FVR_MARGIN_LEV", "3.0"),
+            "--min-oi-usd",
+            os.environ.get("HL_XS_FVR_MIN_OI_USD", "6000000"),
+            "--min-day-vol-usd",
+            os.environ.get("HL_XS_FVR_MIN_VOL_USD", "5000000"),
+            "--max-impact-spread-bps",
+            os.environ.get("HL_XS_FVR_MAX_IMPACT_BPS", "20.0"),
+            "--rebalance-interval-hours",
+            os.environ.get("HL_XS_FVR_REBAL_HOURS", "1.0"),
+            "--weight-ema-alpha",
+            os.environ.get("HL_XS_FVR_EMA_ALPHA", "0.04"),
+            "--rebalance-deadband-frac",
+            os.environ.get("HL_XS_FVR_DEADBAND_FRAC", "0.03"),
+            "--maker-alo",
         ]
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -1291,7 +1366,7 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="xs_session_vol_paper",
-            description="HyperCore LIQ30 US-Session Momentum + Vol-Surge Dispersion Paper Sleeve (hourly :11, EMA 0.04)",
+            description="HyperCore LIQ30 US-Session Momentum + Vol-Surge Dispersion Paper Sleeve (hourly :11, EMA 0.04, DVOL guard)",
             cron_expr="11 * * * *",
             minutes=(11,),
             hours=None,
@@ -1302,6 +1377,34 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
             ledger_lock_name="xs_session_vol_paper",
+        ),
+        JobSpec(
+            name="xs_clv_pressure_paper",
+            description="HyperCore LIQ30 14d CLV Bar-Pressure Dispersion Paper Sleeve (hourly :06, EMA 0.06)",
+            cron_expr="6 * * * *",
+            minutes=(6,),
+            hours=None,
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_xs_clv_pressure_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+            ledger_lock_name="xs_clv_pressure_paper",
+        ),
+        JobSpec(
+            name="xs_funding_vr_paper",
+            description="HyperCore LIQ30 30d Funding-Vol + 14d Variance-Ratio Paper Sleeve (hourly :16, EMA 0.04)",
+            cron_expr="16 * * * *",
+            minutes=(16,),
+            hours=None,
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_xs_funding_vr_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+            ledger_lock_name="xs_funding_vr_paper",
         ),
         JobSpec(
             name="settlement_study",
@@ -2363,6 +2466,8 @@ class WorkerScheduler:
             "xsec_alpha_paper": self.paper_dir / "hl_xsec_alpha_paper" / "state.json",
             "xs_funding_shock_paper": self.paper_dir / "hl_xs_funding_shock_paper" / "state.json",
             "xs_session_vol_paper": self.paper_dir / "hl_xs_session_vol_paper" / "state.json",
+            "xs_clv_pressure_paper": self.paper_dir / "hl_xs_clv_pressure_paper" / "state.json",
+            "xs_funding_vr_paper": self.paper_dir / "hl_xs_funding_vr_paper" / "state.json",
         }
         return sentinels.get(job_name)
 

@@ -914,7 +914,9 @@ def test_inv06_legacy_itd_vs_24h_clarity_inv12_all_time_dd_and_api_etag_304(tmp_
 
     invs_24h, _, _ = inv_doc.evaluate_system_invariants(tmp_path, window="24h", now_ms=now_ms)
     inv06 = next(x for x in invs_24h if x["id"] == "INV-06")
-    assert inv06["status"] == "FAIL"
+    assert inv06["status"] == "WARN"
+    assert inv06["severity"] == "warning"
+    assert inv06["code"] == "LEGACY_ITD_CHURN_OR_COST_BURN"
     assert "[itd_fallback]" in inv06["message"]
     assert "0 active breaches in 24h window" in inv06["message"]
     assert inv06["evidence"]["legacy_itd_fallback_only"] is True

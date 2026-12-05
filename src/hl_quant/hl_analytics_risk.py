@@ -58,6 +58,8 @@ STRATEGY_NAMES: dict[str, str] = {
     "xsec_alpha_paper": "Cross-Sectional 24h Reversal (HyperCore)",
     "xs_funding_shock_paper": "Cross-Sectional Funding-Shock (LIQ30)",
     "xs_session_vol_paper": "Cross-Sectional US-Session + Vol-Surge (LIQ30)",
+    "xs_clv_pressure_paper": "Cross-Sectional CLV-14 Bar-Pressure (LIQ30)",
+    "xs_funding_vr_paper": "Cross-Sectional Funding-Vol + VarRatio (LIQ30)",
     "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
@@ -1314,6 +1316,8 @@ _SLEEVE_TIER_LABEL = {
     "xsec_alpha_paper": "Crypto - Cross-Sectional Neutral",
     "xs_funding_shock_paper": "Crypto - Cross-Sectional Funding Shock",
     "xs_session_vol_paper": "Crypto - Cross-Sectional Session/Vol",
+    "xs_clv_pressure_paper": "Crypto - Cross-Sectional CLV Pressure",
+    "xs_funding_vr_paper": "Crypto - Cross-Sectional Funding-Vol/VR",
 }
 
 VENUE_HLP = "HyperCore HLP Vault"
@@ -1349,6 +1353,8 @@ _SLEEVE_VENUE_LABEL = {
     "xsec_alpha_paper": "HyperCore Perp (XSec Alpha)",
     "xs_funding_shock_paper": "HyperCore Perp (XS Funding-Shock)",
     "xs_session_vol_paper": "HyperCore Perp (XS Session/Vol)",
+    "xs_clv_pressure_paper": "HyperCore Perp (XS CLV-14)",
+    "xs_funding_vr_paper": "HyperCore Perp (XS Funding-VR)",
 }
 
 
@@ -1429,6 +1435,8 @@ def _autopilot_look_through_venues(
     xsec_alpha: dict[str, Any] | None = None,
     xs_funding_shock: dict[str, Any] | None = None,
     xs_session_vol: dict[str, Any] | None = None,
+    xs_clv_pressure: dict[str, Any] | None = None,
+    xs_funding_vr: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Venue USD breakdown of the Autopilot NAV with deployed-vs-idle sleeve look-through."""
     out: dict[str, float] = {}
@@ -1560,6 +1568,22 @@ def _autopilot_look_through_venues(
                 _add(_SLEEVE_VENUE_LABEL["xs_session_vol_paper"], alloc * frac)
                 _add_sleeve_unallocated(xs_session_vol, xssv_eq, locked_xssv, alloc * (1.0 - frac))
                 continue
+        if sleeve == "xs_clv_pressure_paper" and xs_clv_pressure:
+            xsclv_eq = _f(xs_clv_pressure.get("equity_usd"))
+            if xsclv_eq > 0:
+                locked_xsclv = max(0.0, _f(xs_clv_pressure.get("margin_locked_usd")))
+                frac = min(1.0, max(0.0, locked_xsclv / xsclv_eq))
+                _add(_SLEEVE_VENUE_LABEL["xs_clv_pressure_paper"], alloc * frac)
+                _add_sleeve_unallocated(xs_clv_pressure, xsclv_eq, locked_xsclv, alloc * (1.0 - frac))
+                continue
+        if sleeve == "xs_funding_vr_paper" and xs_funding_vr:
+            xsfvr_eq = _f(xs_funding_vr.get("equity_usd"))
+            if xsfvr_eq > 0:
+                locked_xsfvr = max(0.0, _f(xs_funding_vr.get("margin_locked_usd")))
+                frac = min(1.0, max(0.0, locked_xsfvr / xsfvr_eq))
+                _add(_SLEEVE_VENUE_LABEL["xs_funding_vr_paper"], alloc * frac)
+                _add_sleeve_unallocated(xs_funding_vr, xsfvr_eq, locked_xsfvr, alloc * (1.0 - frac))
+                continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
                 metamodel_position_gross(p)
@@ -1600,6 +1624,8 @@ def _autopilot_look_through_tiers(
     xsec_alpha: dict[str, Any] | None = None,
     xs_funding_shock: dict[str, Any] | None = None,
     xs_session_vol: dict[str, Any] | None = None,
+    xs_clv_pressure: dict[str, Any] | None = None,
+    xs_funding_vr: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Asset-tier USD breakdown of the Autopilot NAV (sums to its sleeve allocations)."""
     out: dict[str, float] = {}
@@ -1740,6 +1766,22 @@ def _autopilot_look_through_tiers(
                 frac = min(1.0, max(0.0, locked_xssv / xssv_eq))
                 _add(_SLEEVE_TIER_LABEL["xs_session_vol_paper"], alloc * frac)
                 _add_sleeve_unallocated_tier(xs_session_vol, xssv_eq, locked_xssv, alloc * (1.0 - frac), TIER_CASH)
+                continue
+        if sleeve == "xs_clv_pressure_paper" and xs_clv_pressure:
+            xsclv_eq = _f(xs_clv_pressure.get("equity_usd"))
+            if xsclv_eq > 0:
+                locked_xsclv = max(0.0, _f(xs_clv_pressure.get("margin_locked_usd")))
+                frac = min(1.0, max(0.0, locked_xsclv / xsclv_eq))
+                _add(_SLEEVE_TIER_LABEL["xs_clv_pressure_paper"], alloc * frac)
+                _add_sleeve_unallocated_tier(xs_clv_pressure, xsclv_eq, locked_xsclv, alloc * (1.0 - frac), TIER_CASH)
+                continue
+        if sleeve == "xs_funding_vr_paper" and xs_funding_vr:
+            xsfvr_eq = _f(xs_funding_vr.get("equity_usd"))
+            if xsfvr_eq > 0:
+                locked_xsfvr = max(0.0, _f(xs_funding_vr.get("margin_locked_usd")))
+                frac = min(1.0, max(0.0, locked_xsfvr / xsfvr_eq))
+                _add(_SLEEVE_TIER_LABEL["xs_funding_vr_paper"], alloc * frac)
+                _add_sleeve_unallocated_tier(xs_funding_vr, xsfvr_eq, locked_xsfvr, alloc * (1.0 - frac), TIER_CASH)
                 continue
         if sleeve == "metamodel_paper" and mm:
             mm_gross = sum(
@@ -2249,6 +2291,8 @@ def build_consolidated_risk_exposure(
         ("xsec_alpha_paper", "hl_xsec_alpha_paper"),
         ("xs_funding_shock_paper", "hl_xs_funding_shock_paper"),
         ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
+        ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
+        ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
     ):
         xs_st = _read_json(data_root / xs_folder / "state.json")
         if xs_st:
@@ -2298,11 +2342,39 @@ def build_consolidated_risk_exposure(
         xsec_alpha_st = _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
         xs_funding_shock_st = _read_json(data_root / "hl_xs_funding_shock_paper" / "state.json")
         xs_session_vol_st = _read_json(data_root / "hl_xs_session_vol_paper" / "state.json")
+        xs_clv_pressure_st = _read_json(data_root / "hl_xs_clv_pressure_paper" / "state.json")
+        xs_funding_vr_st = _read_json(data_root / "hl_xs_funding_vr_paper" / "state.json")
         tier_usd = _autopilot_look_through_tiers(
-            ap, sp, h3, cd, mm, sa=sa, cxd=cxd, boros=boros_st, micro_alpha=micro_alpha_st, xsec_alpha=xsec_alpha_st, xs_funding_shock=xs_funding_shock_st, xs_session_vol=xs_session_vol_st
+            ap,
+            sp,
+            h3,
+            cd,
+            mm,
+            sa=sa,
+            cxd=cxd,
+            boros=boros_st,
+            micro_alpha=micro_alpha_st,
+            xsec_alpha=xsec_alpha_st,
+            xs_funding_shock=xs_funding_shock_st,
+            xs_session_vol=xs_session_vol_st,
+            xs_clv_pressure=xs_clv_pressure_st,
+            xs_funding_vr=xs_funding_vr_st,
         )
         venue_usd = _autopilot_look_through_venues(
-            ap, sp, h3, cd, mm, cxd=cxd, sa=sa, boros=boros_st, micro_alpha=micro_alpha_st, xsec_alpha=xsec_alpha_st, xs_funding_shock=xs_funding_shock_st, xs_session_vol=xs_session_vol_st
+            ap,
+            sp,
+            h3,
+            cd,
+            mm,
+            cxd=cxd,
+            sa=sa,
+            boros=boros_st,
+            micro_alpha=micro_alpha_st,
+            xsec_alpha=xsec_alpha_st,
+            xs_funding_shock=xs_funding_shock_st,
+            xs_session_vol=xs_session_vol_st,
+            xs_clv_pressure=xs_clv_pressure_st,
+            xs_funding_vr=xs_funding_vr_st,
         )
 
     def _to_pct_rows(raw_map: dict[str, float]) -> list[dict[str, Any]]:
@@ -2665,6 +2737,8 @@ def compute_strategy_readiness_and_capacity(
         "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "state.json",
         "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "state.json",
         "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "state.json",
+        "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "state.json",
+        "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "state.json",
         "metamodel": data_root / "hl_metamodel" / "state.json",
     }
     st = _read_json(state_map[sid]) if sid in state_map else None
@@ -2807,16 +2881,21 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = 75.0
                 payback_is_fallback = True
                 payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
-        elif sid in ("xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper"):
-            payback_formula = (
-                "xsec_alpha_gross_gain_over_costs"
-                if sid == "xsec_alpha_paper"
-                else (
-                    "xs_funding_shock_gross_gain_over_costs"
-                    if sid == "xs_funding_shock_paper"
-                    else "xs_session_vol_gross_gain_over_costs"
-                )
-            )
+        elif sid in (
+            "xsec_alpha_paper",
+            "xs_funding_shock_paper",
+            "xs_session_vol_paper",
+            "xs_clv_pressure_paper",
+            "xs_funding_vr_paper",
+        ):
+            _xs_pb_formula_map = {
+                "xsec_alpha_paper": "xsec_alpha_gross_gain_over_costs",
+                "xs_funding_shock_paper": "xs_funding_shock_gross_gain_over_costs",
+                "xs_session_vol_paper": "xs_session_vol_gross_gain_over_costs",
+                "xs_clv_pressure_paper": "xs_clv_pressure_gross_gain_over_costs",
+                "xs_funding_vr_paper": "xs_funding_vr_gross_gain_over_costs",
+            }
+            payback_formula = _xs_pb_formula_map[sid]
             gross_gain = (
                 _f(st.get("cum_price_pnl_usd"))
                 + _f(st.get("cum_funding_usd"))
@@ -3150,6 +3229,8 @@ def compute_strategy_readiness_and_capacity(
         "xsec_alpha_paper": "xsec_alpha_paper",
         "xs_funding_shock_paper": "xs_funding_shock_paper",
         "xs_session_vol_paper": "xs_session_vol_paper",
+        "xs_clv_pressure_paper": "xs_clv_pressure_paper",
+        "xs_funding_vr_paper": "xs_funding_vr_paper",
     }
     ap_sleeve_key = _analytics_to_ap_sleeve.get(sid)
     if ap_sleeve_key:
@@ -3310,6 +3391,8 @@ def _compute_row_idle_cash_and_capital_eff(
         "xsec_alpha_paper": "hl_xsec_alpha_paper",
         "xs_funding_shock_paper": "hl_xs_funding_shock_paper",
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
+        "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
+        "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
     }
     folder = folder_map.get(rid)
     if not folder:
@@ -3422,6 +3505,8 @@ def _compute_row_pnl_bridge(
         "xsec_alpha_paper": "hl_xsec_alpha_paper",
         "xs_funding_shock_paper": "hl_xs_funding_shock_paper",
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
+        "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
+        "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
         "metamodel": "hl_metamodel",
     }
     gross_funding = 0.0
@@ -3490,7 +3575,13 @@ def _compute_row_pnl_bridge(
             gross_basis_mtm = _f(st.get("cum_mtm_usd"))
         elif rid == "stat_arb_paper":
             gross_basis_mtm = _f(st.get("cum_pair_pnl_usd")) - gross_funding
-        elif rid in ("xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper"):
+        elif rid in (
+            "xsec_alpha_paper",
+            "xs_funding_shock_paper",
+            "xs_session_vol_paper",
+            "xs_clv_pressure_paper",
+            "xs_funding_vr_paper",
+        ):
             gross_basis_mtm = _f(st.get("cum_price_pnl_usd"))
         elif rid == "metamodel":
             ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
@@ -3597,6 +3688,8 @@ def _compute_row_neutrality_audit(
         "xsec_alpha_paper": "hl_xsec_alpha_paper",
         "xs_funding_shock_paper": "hl_xs_funding_shock_paper",
         "xs_session_vol_paper": "hl_xs_session_vol_paper",
+        "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
+        "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
         "metamodel": "hl_metamodel",
         "autopilot": "hl_autopilot",
     }
@@ -3978,6 +4071,26 @@ def build_desk_analytics_payload(
             "category": "Market Neutral",
             "ticks": data_root / "hl_xs_session_vol_paper" / "ticks.parquet",
             "state": data_root / "hl_xs_session_vol_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "xs_clv_pressure_paper",
+            "name": STRATEGY_NAMES["xs_clv_pressure_paper"],
+            "category": "Market Neutral",
+            "ticks": data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet",
+            "state": data_root / "hl_xs_clv_pressure_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "xs_funding_vr_paper",
+            "name": STRATEGY_NAMES["xs_funding_vr_paper"],
+            "category": "Market Neutral",
+            "ticks": data_root / "hl_xs_funding_vr_paper" / "ticks.parquet",
+            "state": data_root / "hl_xs_funding_vr_paper" / "state.json",
             "net_col": None,
             "mgmt": 1.0,
             "perf": 20.0,

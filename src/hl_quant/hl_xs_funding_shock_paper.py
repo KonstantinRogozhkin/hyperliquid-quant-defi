@@ -76,7 +76,7 @@ def default_xs_funding_shock_config(
         dd_half_leverage_pct=8.0,
         dd_halt_entries_pct=12.0,
         idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
-        margin_buffer_share=0.15,
+        margin_buffer_share=0.05,
         blacklisted_coins=blacklisted_coins,
         strategy_id=STRATEGY_ID,
     )

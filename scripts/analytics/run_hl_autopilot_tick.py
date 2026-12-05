@@ -66,6 +66,8 @@ def main(
     min_xsec_alpha_weight: float = typer.Option(0.0, help="Minimum allocation floor for healthy xsec_alpha_paper sleeve (0 = disabled)"),
     min_xs_funding_shock_weight: float = typer.Option(0.0, help="Minimum allocation floor for healthy xs_funding_shock_paper sleeve (0 = disabled)"),
     min_xs_session_vol_weight: float = typer.Option(0.0, help="Minimum allocation floor for healthy xs_session_vol_paper sleeve (0 = disabled)"),
+    min_xs_clv_pressure_weight: float = typer.Option(0.0, help="Minimum allocation floor for healthy xs_clv_pressure_paper sleeve (0 = disabled)"),
+    min_xs_funding_vr_weight: float = typer.Option(0.0, help="Minimum allocation floor for healthy xs_funding_vr_paper sleeve (0 = disabled)"),
     use_ledoit_wolf_shrinkage: bool = typer.Option(True, help="Apply Ledoit-Wolf shrinkage to short-sample sleeve covariance"),
     carry_tilt_strength: float = typer.Option(0.60, help="Carry-tilted MVO multiplier strength on excess APR over Tier-0 (0 = pure risk-parity)"),
     enable_idle_sleeve_hlp_sweep: bool = typer.Option(True, help="Sweep undeployed sleeve cash into HLP (up to 20% cap) + Tier-0 Lending"),
@@ -133,6 +135,17 @@ def main(
         "--enable-standing-margin-netting-recycle/--no-standing-margin-netting-recycle",
         help="Recycle HyperCore standing cross-sleeve netted margin into Tier-0 reserve yield",
     ),
+    enable_portable_alpha_overlay: bool = typer.Option(
+        False,
+        "--enable-portable-alpha-overlay/--no-portable-alpha-overlay",
+        help="Enable gated vol-targeted Portable Alpha Overlay on unified HyperCore cross-margin sleeves",
+    ),
+    max_portable_alpha_overlay_weight: float = typer.Option(0.22, help="Maximum total Portable Alpha Overlay weight fraction of NAV (<=0.35)"),
+    portable_alpha_target_port_vol_pct: float = typer.Option(4.5, help="Ex-ante / realized annualized portfolio volatility cap (%) governing Portable Alpha Overlay"),
+    portable_alpha_dd_brake_start_pct: float = typer.Option(1.5, help="Trailing portfolio DD (%) where Portable Alpha Overlay starts ramping down"),
+    portable_alpha_dd_brake_zero_pct: float = typer.Option(2.5, help="Trailing portfolio DD (%) where Portable Alpha Overlay hits 0.0"),
+    portable_alpha_min_stressed_mmr_x: float = typer.Option(8.0, help="Minimum stressed MMR coverage (x) at 0% netting required for Portable Alpha Overlay"),
+    portable_alpha_zero_netting_margin_cap: float = typer.Option(0.45, help="Hard margin utilization ceiling at 0% cross-sleeve netting for Portable Alpha Overlay"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     parsed_cta_universe = tuple(
@@ -195,6 +208,8 @@ def main(
         min_xsec_alpha_weight=max(0.0, min(1.0, float(min_xsec_alpha_weight))),
         min_xs_funding_shock_weight=max(0.0, min(1.0, float(min_xs_funding_shock_weight))),
         min_xs_session_vol_weight=max(0.0, min(1.0, float(min_xs_session_vol_weight))),
+        min_xs_clv_pressure_weight=max(0.0, min(1.0, float(min_xs_clv_pressure_weight))),
+        min_xs_funding_vr_weight=max(0.0, min(1.0, float(min_xs_funding_vr_weight))),
         use_ledoit_wolf_shrinkage=use_ledoit_wolf_shrinkage,
         carry_tilt_strength=carry_tilt_strength,
         enable_idle_sleeve_hlp_sweep=enable_idle_sleeve_hlp_sweep,
@@ -234,6 +249,13 @@ def main(
         yield_collateral_susde_apr_pct=max(0.0, float(yield_collateral_susde_apr_pct)),
         yield_collateral_max_susde_nav_share=min(0.15, max(0.0, float(yield_collateral_max_susde_nav_share))),
         enable_standing_margin_netting_recycle=enable_standing_margin_netting_recycle,
+        enable_portable_alpha_overlay=enable_portable_alpha_overlay,
+        max_portable_alpha_overlay_weight=max(0.0, min(0.35, float(max_portable_alpha_overlay_weight))),
+        portable_alpha_target_port_vol_pct=max(0.5, float(portable_alpha_target_port_vol_pct)),
+        portable_alpha_dd_brake_start_pct=max(0.0, float(portable_alpha_dd_brake_start_pct)),
+        portable_alpha_dd_brake_zero_pct=max(0.1, float(portable_alpha_dd_brake_zero_pct)),
+        portable_alpha_min_stressed_mmr_x=max(4.0, float(portable_alpha_min_stressed_mmr_x)),
+        portable_alpha_zero_netting_margin_cap=max(0.05, min(0.65, float(portable_alpha_zero_netting_margin_cap))),
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:

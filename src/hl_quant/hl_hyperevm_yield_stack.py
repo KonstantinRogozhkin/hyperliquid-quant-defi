@@ -114,10 +114,10 @@ class HyperEvmYieldInputs:
     morpho_feusdt0_apy_pct: float = 0.0
     morpho_feusdt0_tvl_usd: float = 0.0
     # Wave-4 smoothed HYPE funding + cross-chain vetted Tier-0/Yield-Stack & Pendle v2 PT inputs
+    # hype_funding_7d_apr_pct is retained as diagnostic telemetry alongside the 30d basis anchor.
     hype_funding_7d_apr_pct: float = 0.0
     hype_funding_30d_apr_pct: float = 0.0
     # 0.0 is ambiguous (valid zero/negative history vs. no fetch), so availability is tracked explicitly.
-    hype_funding_30d_observed: bool = False
     hype_funding_30d_available: bool = False
     susde_live_apr_pct: float = 0.0
     arb_morpho_gtusdgp_apy_pct: float = 0.0

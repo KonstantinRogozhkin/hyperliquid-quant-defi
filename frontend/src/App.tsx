@@ -85,6 +85,12 @@ function Desk() {
   const abortRef = useRef<AbortController | null>(null);
   const langRef = useRef(lang);
   langRef.current = lang;
+  // In-memory ETag + body refs so polling sends If-None-Match and reuses cached JSON on HTTP 304
+  // without persisting API responses to browser HTTP cache (preserves Cache-Control: no-store).
+  const overviewEtagRef = useRef<string | null>(null);
+  const overviewBodyRef = useRef<OverviewPayload | null>(null);
+  const analyticsEtagRef = useRef<string | null>(null);
+  const analyticsBodyRef = useRef<AnalyticsPayload | null>(null);
 
   const setUiMode = useCallback((next: UiMode) => {
     setUiModeState(next);
@@ -125,11 +131,24 @@ function Desk() {
     }, FETCH_TIMEOUT_MS);
 
     try {
+      const ovFetchInit: RequestInit = { cache: "no-store", signal };
+      if (overviewEtagRef.current && overviewBodyRef.current) {
+        ovFetchInit.headers = { "If-None-Match": overviewEtagRef.current };
+      }
+      const anFetchInit: RequestInit = { cache: "no-store", signal };
+      if (analyticsEtagRef.current && analyticsBodyRef.current) {
+        anFetchInit.headers = { "If-None-Match": analyticsEtagRef.current };
+      }
       const [ovRes, feRes, anOutcome] = await Promise.all([
-        fetch("/api/v1/overview", { cache: "no-store", signal }),
+        fetch("/api/v1/overview", ovFetchInit),
         fetch("/build-info.json", { cache: "no-store", signal }).catch(() => null),
-        fetch("/api/v1/analytics", { cache: "no-store", signal })
+        fetch("/api/v1/analytics", anFetchInit)
           .then(async (res) => {
+            if (res.status === 304 && analyticsBodyRef.current) {
+              const nextTag = res.headers?.get?.("etag");
+              if (nextTag) analyticsEtagRef.current = nextTag;
+              return { ok: true as const, body: analyticsBodyRef.current };
+            }
             if (!res.ok) {
               return {
                 ok: false as const,
@@ -139,7 +158,13 @@ function Desk() {
                     : `Backend /api/v1/analytics returned HTTP ${res.status}`,
               };
             }
-            return { ok: true as const, body: (await res.json()) as AnalyticsPayload };
+            const parsedAn = (await res.json()) as AnalyticsPayload;
+            const nextTag = res.headers?.get?.("etag");
+            if (nextTag) {
+              analyticsEtagRef.current = nextTag;
+              analyticsBodyRef.current = parsedAn;
+            }
+            return { ok: true as const, body: parsedAn };
           })
           .catch((e: unknown) => {
             if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
@@ -152,14 +177,26 @@ function Desk() {
           }),
       ]);
       if (seq !== reqSeqRef.current || signal.aborted) return;
-      if (!ovRes.ok) {
-        throw new Error(
-          langRef.current === "ru"
-            ? `Бэкенд /api/v1/overview вернул HTTP ${ovRes.status}`
-            : `Backend /api/v1/overview returned HTTP ${ovRes.status}`,
-        );
+      let ovJson: OverviewPayload;
+      if (ovRes.status === 304 && overviewBodyRef.current) {
+        const nextTag = ovRes.headers?.get?.("etag");
+        if (nextTag) overviewEtagRef.current = nextTag;
+        ovJson = overviewBodyRef.current;
+      } else {
+        if (!ovRes.ok) {
+          throw new Error(
+            langRef.current === "ru"
+              ? `Бэкенд /api/v1/overview вернул HTTP ${ovRes.status}`
+              : `Backend /api/v1/overview returned HTTP ${ovRes.status}`,
+          );
+        }
+        ovJson = (await ovRes.json()) as OverviewPayload;
+        const nextTag = ovRes.headers?.get?.("etag");
+        if (nextTag) {
+          overviewEtagRef.current = nextTag;
+          overviewBodyRef.current = ovJson;
+        }
       }
-      const ovJson = (await ovRes.json()) as OverviewPayload;
       if (seq !== reqSeqRef.current || signal.aborted) return;
       setData(ovJson);
       if (feRes && feRes.ok) {

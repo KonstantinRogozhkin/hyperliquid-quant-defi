@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -26,7 +26,8 @@ def _write_json(path: Path, obj: dict) -> None:
 
 def _seed_anomaly_rich_workspace(tmp_path: Path) -> int:
     """Seed a deterministic workspace reproducing all 12 invariant violations + telemetry edge cases."""
-    now_ms = int(datetime(2026, 12, 2, 16, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    now_dt = datetime.now(tz=timezone.utc).replace(minute=0, second=0, microsecond=0)
+    now_ms = int(now_dt.timestamp() * 1000)
     t_start_ms = now_ms - 5 * 86_400_000
 
     # 1. Autopilot: unattributed PnL -$19.23 (INV-01), 3 ping-pong rebalances in 85m > 50% NAV (INV-02),
@@ -347,7 +348,7 @@ def _seed_anomaly_rich_workspace(tmp_path: Path) -> int:
     )
 
     # 4. Micro-Alpha: opened +193s after :00 (INV-07) + naked TRUMP/KPEPE positions $12,000 / $25,000 = 48% NAV (INV-08)
-    settle_h_ms = int(datetime(2026, 12, 2, 9, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    settle_h_ms = now_ms - 7 * 3_600_000
     _write_json(
         tmp_path / "hl_micro_alpha_paper" / "state.json",
         {
@@ -673,8 +674,9 @@ def _seed_anomaly_rich_workspace(tmp_path: Path) -> int:
 
 
 def test_doctor_12_invariants_and_overview_anomalies_and_diagnostics(tmp_path: Path) -> None:
-    _seed_anomaly_rich_workspace(tmp_path)
-    app = create_app(data_root=tmp_path, build_sha="test123", built_at="2026-12-02 15:00 UTC")
+    now_ms = _seed_anomaly_rich_workspace(tmp_path)
+    built_str = (datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M UTC")
+    app = create_app(data_root=tmp_path, build_sha="test123", built_at=built_str)
     client = TestClient(app)
 
     # 1. GET /api/v1/diagnostics/doctor — preserves 10 legacy checks AND evaluates all 12 INV-01..INV-12
