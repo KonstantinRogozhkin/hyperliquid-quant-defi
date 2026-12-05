@@ -67,10 +67,27 @@ def main(
     telegram: bool = typer.Option(False, help="Send Rich HTML DeFi scan summary to Telegram"),
 ) -> None:
     _load_dotenv(ROOT / ".env")
+    prev_lst_anchor: float | None = None
+    prev_snap_path = output_dir / "snapshot.json"
+    if prev_snap_path.is_file():
+        try:
+            prev_doc = json.loads(prev_snap_path.read_text(encoding="utf-8"))
+            if isinstance(prev_doc, dict) and isinstance(prev_doc.get("lst_depeg_arb"), list):
+                anchor_vals = [
+                    float(row.get("nav_anchor_price") or row.get("pool_price_in_quote") or 0.0)
+                    for row in prev_doc["lst_depeg_arb"]
+                    if isinstance(row, dict)
+                ]
+                anchor_vals = [v for v in anchor_vals if 0.80 <= v <= 1.50]
+                if anchor_vals:
+                    prev_lst_anchor = max(anchor_vals)
+        except Exception:
+            prev_lst_anchor = None
     scan_kwargs: dict[str, object] = {
         "rpc_url": rpc_url,
         "max_spot_arb_rpc_latency_ms": max_spot_arb_rpc_latency_ms,
         "candidate_urls": rpc_urls,
+        "lst_nav_anchor_ratio": prev_lst_anchor,
     }
     if rpc_url is None and rpc_urls is None and not os.getenv("HL_HYPEREVM_RPC_URL", "").strip():
         scan_kwargs["use_default_rpc_pool"] = True

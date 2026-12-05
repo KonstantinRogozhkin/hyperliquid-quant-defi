@@ -159,6 +159,7 @@ def build_hyperevm_yield_strategies(
     boros_margin_share: float = 0.10,
     boros_fee_drag_bps: float = 10.0,
     perp_mmr: float = 0.05,
+    valantis_min_cooldown_adj_edge_pct: float = 2.0,
 ) -> list[YieldStackStrategyRow]:
     """Compute realistic capital-adjusted net APRs and liquidation buffers for 5 HyperEVM stacks.
 
@@ -295,17 +296,28 @@ def build_hyperevm_yield_strategies(
     if inp.valantis_sthype_apy_pct > 0.0:
         val_gross = inp.valantis_sthype_apy_pct + inp.hype_funding_apr_pct
         val_net = val_gross * cap_eff
+        # 14-day unstake cooldown creates funding-flip trap risk: gate allocation unless net APR
+        # clears unlevered LIMUSD by >= valantis_min_cooldown_adj_edge_pct (default +2.0%).
+        val_cooldown_gated = (
+            inp.liminal_limusd_apy_pct > 0.0
+            and val_net < (inp.liminal_limusd_apy_pct + max(0.0, float(valantis_min_cooldown_adj_edge_pct)))
+        )
         rows.append(
             YieldStackStrategyRow(
                 name="Valantis stHYPE Restaking + Short HYPE Perp",
-                rate_type="Floating",
+                rate_type="Cooldown-Gated (14d)" if val_cooldown_gated else "Floating",
                 gross_stacked_apr_pct=round(val_gross, 2),
                 capital_efficiency_pct=round(cap_eff * 100.0, 1),
                 net_deposit_apr_pct=round(val_net, 2),
                 spread_vs_hlp_pct=round(val_net - inp.hlp_apr_pct, 2),
                 perp_leverage=lev,
                 liq_buffer_pct=liq_buf_pct,
-                key_risks="Смарт-контракт Valantis/stHYPE, плавающий фандинг HYPE (без лупинга)",
+                key_risks=(
+                    f"14d cooldown funding-flip risk gated (< LIMUSD {inp.liminal_limusd_apy_pct:.2f}% + {valantis_min_cooldown_adj_edge_pct:.1f}% edge)"
+                    if val_cooldown_gated
+                    else "Смарт-контракт Valantis/stHYPE, плавающий фандинг HYPE (без лупинга)"
+                ),
+                allocatable=not val_cooldown_gated,
             )
         )
 
@@ -371,6 +383,7 @@ def fetch_hyperevm_yield_inputs(
     defillama_url: str = DEFILLAMA_POOLS_URL,
     defillama_lend_borrow_url: str = DEFILLAMA_LEND_BORROW_URL,
     info_url: str = evm.HYPERCORE_INFO_URL,
+    min_yield_stack_tvl_usd: float = 2_000_000.0,
 ) -> HyperEvmYieldInputs:
     """Fetch live HyperEVM LST/lending yields, real lendBorrow rates, HYPE perp funding, and Boros fixed HYPE rate."""
     now_ms = int(time.time() * 1000)
@@ -436,14 +449,18 @@ def fetch_hyperevm_yield_inputs(
         chain = str(p.get("chain") or "").lower()
         pool_id = str(p.get("pool") or "")
         tvl = _f(p.get("tvlUsd"))
-        apy = _f(p.get("apy"))
+        raw_apy = _f(p.get("apy"))
+        mean30_apy = _f(p.get("apyMean30d"), 0.0)
+        # Conservative 30d-mean smoothing prevents 1-day utilization/reward spikes (e.g. HyperLend 9.3%,
+        # Morpho ROXLIM 11.5%, LHYPE 9.2%) from poisoning Tier-0 or Yield Stack hurdles.
+        apy = min(raw_apy, mean30_apy) if mean30_apy > 0.0 else raw_apy
         if "hyperliquid" not in chain and "hyperevm" not in chain:
             continue
         if proj == "kinetiq-khype" and sym == "KHYPE" and tvl >= khype_tvl:
             khype_apy, khype_tvl = apy, tvl
         elif proj == "sthype" and sym == "STHYPE" and tvl >= sthype_tvl:
             sthype_apy, sthype_tvl = apy, tvl
-        elif "valantis" in proj and "STHYPE" in sym and tvl >= valantis_sthype_tvl:
+        elif "valantis" in proj and "STHYPE" in sym and tvl >= min_yield_stack_tvl_usd and tvl >= valantis_sthype_tvl:
             valantis_sthype_apy, valantis_sthype_tvl = apy, tvl
         elif proj == "hyperliquid-earn" and "USDC" in sym and tvl >= hl_earn_usdc_tvl:
             hl_earn_usdc_apy, hl_earn_usdc_tvl = apy, tvl
@@ -451,7 +468,7 @@ def fetch_hyperevm_yield_inputs(
             hyperbeat_usdc_apy, hyperbeat_usdc_tvl = apy, tvl
         elif proj == "morpho-blue" and "FEUSDT0" in sym and tvl > morpho_feusdt0_tvl:
             morpho_feusdt0_apy, morpho_feusdt0_tvl = apy, tvl
-        elif proj == "morpho-blue" and "FEUSD" in sym and tvl > morpho_feusd_tvl:
+        elif proj == "morpho-blue" and "FEUSD" in sym and tvl >= min_yield_stack_tvl_usd and tvl > morpho_feusd_tvl:
             morpho_feusd_apy, morpho_feusd_tvl = apy, tvl
             if pool_id:
                 loop_stable_borrow_pool_ids.add(pool_id)
@@ -483,7 +500,7 @@ def fetch_hyperevm_yield_inputs(
             felix_usdc_apy, felix_usdc_tvl = apy, tvl
             if pool_id:
                 loop_stable_borrow_pool_ids.add(pool_id)
-        elif proj == "liminal-basis" and "LIMUSD" in sym and tvl >= liminal_limusd_tvl:
+        elif proj == "liminal-basis" and "LIMUSD" in sym and tvl >= min_yield_stack_tvl_usd and tvl >= liminal_limusd_tvl:
             liminal_limusd_apy, liminal_limusd_tvl = apy, tvl
         elif proj == "liminal-basis" and "HYPE" in sym:
             liminal_apy = max(liminal_apy, apy)

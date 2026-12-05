@@ -46,10 +46,13 @@ HLP_VAULT_ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
 
 # Standard EVM function selectors
 SEL_SLOT0 = "0x3850c7bd"
+SEL_GLOBAL_STATE = "0xe76c01e4"  # Algebra V3 (Nest) globalState() -> (sqrtPriceX96, ...)
 SEL_LIQUIDITY = "0x1a686502"
 SEL_TOKEN0 = "0x0dfe1681"
 SEL_TOKEN1 = "0xd21220a7"
 SEL_DECIMALS = "0x313ce567"
+SEL_BALANCE_OF = "0x70a08231"
+DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS = 10.0  # Structural Hyperliquid USDC margin premium (~10 bps)
 
 # HyperEVM native L1Read precompile addresses (Chain 999)
 PRECOMPILE_MARK_PX = "0x0000000000000000000000000000000000000806"
@@ -71,6 +74,13 @@ HYPEREVM_TOKENS: dict[str, tuple[str, int]] = {
 STABLE_PEG_POOLS: tuple[tuple[str, str, float], ...] = (
     ("PRJX V3 USDC/USDT0 1bp", "0x94291bea4c3ac9dbe81615083bb9a028722eebec", 1.0),
     ("HyperSwap V3 USDC/USDT0 1bp", "0x55443b2a8ee28dc35172d9e7d8982b4282415356", 1.0),
+)
+
+# Verified liquid HyperEVM LST/WHYPE pools for Zero-Silo Opportunistic Depeg Overlay (>= $500k real TVL)
+# Tuple: (label, pool_address, base_symbol, quote_symbol, fee_bps, is_algebra)
+LST_DEPEG_POOLS: tuple[tuple[str, str, str, str, float, bool], ...] = (
+    ("Nest Algebra kHYPE/WHYPE 1bp", "0xa83d60b1a9ca6dd1d0d2d9275c700114f2f3a8d6", "kHYPE", "WHYPE", 1.0, True),
+    ("PRJX V3 kHYPE/WHYPE 1bp", "0xbe352daf66af94ccf2012a154a67daef95facb91", "kHYPE", "WHYPE", 1.0, False),
 )
 
 # Canonical HyperCore spot token -> perp coin mapping (Unit-bridged U-prefix assets)
@@ -124,6 +134,9 @@ class HyperEVMChainHealth:
     usdt0_peg_discount_bps: float = 0.0
     stable_peg_source: str = ""
     usdt0_discount_actionable: bool = False
+    usdt0_equilibrium_discount_bps: float = DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS
+    usdt0_dislocation_bps: float = 0.0
+    usdt0_dislocation_actionable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +227,29 @@ class StablePegSweepOpportunity:
     slippage_100k_bps: float
     net_peg_arb_25k_bps: float
     executable: bool
+    onchain_tvl_usd: float | None = None
+    equilibrium_dislocation_bps: float = 0.0
+    dislocation_executable: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LstDepegOpportunity:
+    """Zero-Silo Opportunistic LST/WHYPE depeg overlay quote (Nest Algebra + PRJX V3)."""
+
+    pool_label: str
+    pool_address: str
+    base_symbol: str
+    quote_symbol: str
+    pool_price_in_quote: float
+    nav_anchor_price: float
+    nav_discount_bps: float  # positive => LST trading cheap vs NAV anchor
+    pool_fee_bps: float
+    onchain_tvl_usd: float
+    virtual_depth_usd: float
+    slippage_25k_bps: float
+    slippage_50k_bps: float
+    dex_reversion_actionable: bool  # >= 25 bps discount, TVL >= $500k, slip_25k <= 5 bps
+    unstake_hedge_actionable: bool  # >= 50 bps discount, TVL >= $500k, slip_25k <= 5 bps
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +263,7 @@ class HyperEVMDefiSnapshot:
     extreme_funding: list[FundingExtremumRow]
     spot_arb_skipped_reason: str | None = None
     stable_peg_arb: list[StablePegSweepOpportunity] = field(default_factory=list)
+    lst_depeg_arb: list[LstDepegOpportunity] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -239,6 +276,7 @@ class HyperEVMDefiSnapshot:
             "extreme_funding": [asdict(x) for x in self.extreme_funding],
             "spot_arb_skipped_reason": self.spot_arb_skipped_reason,
             "stable_peg_arb": [asdict(x) for x in self.stable_peg_arb],
+            "lst_depeg_arb": [asdict(x) for x in self.lst_depeg_arb],
         }
 
 
@@ -468,6 +506,8 @@ def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM
 
     usdt0_per_usdc, _, peg_src = fetch_stable_peg_usdt0_per_usdc(client, rpc_url=rpc_url)
     peg_disc_bps = round((usdt0_per_usdc - 1.0) * 1e4, 2)
+    eq_disc_bps = float(DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS)
+    disloc_bps = round(peg_disc_bps - eq_disc_bps, 2)
 
     return HyperEVMChainHealth(
         chain_id=int(str(chain_hex), 16),
@@ -479,6 +519,9 @@ def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM
         usdt0_peg_discount_bps=peg_disc_bps,
         stable_peg_source=peg_src,
         usdt0_discount_actionable=bool(peg_disc_bps >= 5.0),
+        usdt0_equilibrium_discount_bps=eq_disc_bps,
+        usdt0_dislocation_bps=disloc_bps,
+        usdt0_dislocation_actionable=bool(abs(disloc_bps) >= 15.0),
     )
 
 
@@ -922,19 +965,42 @@ def extract_extreme_funding_markets(perps: dict[str, dict[str, Any]], *, min_oi_
     return rows[:top_n]
 
 
+def read_erc20_balance(
+    client: httpx.Client,
+    token_address: str,
+    holder_address: str,
+    *,
+    decimals: int = 18,
+    rpc_url: str = HYPEREVM_RPC_URL,
+) -> float | None:
+    """Read real ERC-20 ``balanceOf(holder_address)`` token reserves to verify true pool TVL."""
+    try:
+        clean_holder = holder_address.lower().replace("0x", "").rjust(64, "0")
+        raw_hex = eth_call(client, token_address, SEL_BALANCE_OF + clean_holder, rpc_url=rpc_url)
+        if not raw_hex or raw_hex == "0x":
+            return None
+        val = int(raw_hex, 16)
+        return float(val) / (10.0 ** int(decimals))
+    except Exception:
+        return None
+
+
 def scan_stable_peg_sweep_opportunities(
     client: httpx.Client,
     *,
     rpc_url: str = HYPEREVM_RPC_URL,
     min_net_edge_bps: float = 1.5,
+    equilibrium_offset_bps: float = DEFAULT_USDT0_EQUILIBRIUM_DISCOUNT_BPS,
 ) -> list[StablePegSweepOpportunity]:
     """Scan HyperEVM 1bp ``USDC/USDT0`` pools for latency-insensitive stablecoin peg-sweep edge.
 
     Unlike volatile ``HyperCore <-> HyperEVM`` HFT spot arbitrage (which requires ``<= 100ms`` RPC
-    RTT), stablecoin peg dislocations (e.g. ``1 USDC = 1.001048 USDT0`` -> ``+10.48 bps``) persist
-    across minutes/hours and remain executable even when public JSON-RPC latency is ``120-450ms``.
+    RTT), stablecoin peg dislocations persist across minutes/hours and remain executable even when
+    public JSON-RPC latency is ``120-450ms``. Also reports structural-equilibrium-adjusted
+    dislocation (past Hyperliquid's ~10 bps native USDC margin premium) and real ERC-20 ``balanceOf`` TVL.
     """
     usdc_addr = HYPEREVM_TOKENS["USDC"][0].lower()
+    usdt0_addr = HYPEREVM_TOKENS["USDT0"][0].lower()
     out: list[StablePegSweepOpportunity] = []
     for name, pool_addr, fee_bps in STABLE_PEG_POOLS:
         try:
@@ -968,6 +1034,17 @@ def scan_stable_peg_sweep_opportunities(
             slip_100k = float(impacts.get(100_000.0, 9999.0))
             net_5k = round(net_0 - slip_5k, 2)
             net_25k = round(net_0 - slip_25k, 2)
+            bal_usdc = read_erc20_balance(client, usdc_addr, pool_addr, decimals=6, rpc_url=rpc_url)
+            bal_usdt0 = read_erc20_balance(client, usdt0_addr, pool_addr, decimals=6, rpc_url=rpc_url)
+            onchain_tvl = (
+                round(bal_usdc + bal_usdt0, 2)
+                if (bal_usdc is not None and bal_usdt0 is not None and (bal_usdc + bal_usdt0) > 0.0)
+                else None
+            )
+            eq_disloc_bps = round(peg_disc_bps - float(equilibrium_offset_bps), 2)
+            eq_net_edge = abs(eq_disloc_bps) - float(fee_bps) - min(slip_5k, slip_25k)
+            tvl_ok = onchain_tvl is None or onchain_tvl >= 50_000.0
+            disloc_exec = bool(abs(eq_disloc_bps) >= 15.0 and eq_net_edge >= float(min_net_edge_bps) and tvl_ok)
             out.append(
                 StablePegSweepOpportunity(
                     pool_label=name,
@@ -984,12 +1061,132 @@ def scan_stable_peg_sweep_opportunities(
                     slippage_100k_bps=slip_100k,
                     net_peg_arb_25k_bps=net_25k,
                     executable=bool(max(net_5k, net_25k) >= float(min_net_edge_bps)),
+                    onchain_tvl_usd=onchain_tvl,
+                    equilibrium_dislocation_bps=eq_disloc_bps,
+                    dislocation_executable=disloc_exec,
                 )
             )
         except Exception:
             continue
     out.sort(key=lambda r: -r.net_peg_arb_25k_bps)
     return out
+
+
+def scan_lst_depeg_opportunities(
+    client: httpx.Client,
+    *,
+    hype_usd: float,
+    nav_anchor_ratio: float | None = None,
+    rpc_url: str = HYPEREVM_RPC_URL,
+    min_onchain_tvl_usd: float = 500_000.0,
+    max_slip_25k_bps: float = 5.0,
+    dex_reversion_min_discount_bps: float = 25.0,
+    unstake_hedge_min_discount_bps: float = 50.0,
+) -> list[LstDepegOpportunity]:
+    """Scan liquid Nest (Algebra ``globalState()``) & PRJX V3 ``kHYPE/WHYPE`` pools for zero-silo depeg overlay.
+
+    Verifies real ERC-20 ``balanceOf`` reserves alongside virtual depth so illiquid DEX pools
+    (``feUSD``, ``USDXL``, ``stHYPE``, ``LHYPE``) can never spoof capacity via narrow active ticks.
+    """
+    if hype_usd <= 0.0:
+        return []
+    whype_addr = HYPEREVM_TOKENS["WHYPE"][0].lower()
+    raw_reads: list[dict[str, Any]] = []
+    for label, pool_addr, base_sym, quote_sym, fee_bps, is_algebra in LST_DEPEG_POOLS:
+        try:
+            t0_h = eth_call(client, pool_addr, SEL_TOKEN0, rpc_url=rpc_url)
+            t1_h = eth_call(client, pool_addr, SEL_TOKEN1, rpc_url=rpc_url)
+            if not t0_h or len(t0_h) < 42 or not t1_h or len(t1_h) < 42:
+                continue
+            t0 = ("0x" + t0_h[-40:]).lower()
+            t1 = ("0x" + t1_h[-40:]).lower()
+            if whype_addr not in (t0, t1):
+                continue
+            state_hex = ""
+            if is_algebra:
+                try:
+                    state_hex = eth_call(client, pool_addr, SEL_GLOBAL_STATE, rpc_url=rpc_url)
+                except Exception:
+                    state_hex = ""
+            if not state_hex or len(state_hex) < 66:
+                state_hex = eth_call(client, pool_addr, SEL_SLOT0, rpc_url=rpc_url)
+            liq_h = eth_call(client, pool_addr, SEL_LIQUIDITY, rpc_url=rpc_url)
+            liq_raw = int(liq_h or "0x0", 16)
+            if not state_hex or len(state_hex) < 66 or liq_raw <= 0:
+                continue
+            sq = int(state_hex[2:66], 16)
+            if sq <= 0:
+                continue
+            t0_is_whype = t0 == whype_addr
+            # Price of kHYPE in WHYPE: if token0 is WHYPE, 1 kHYPE = 1 / (token1/token0) = invert=True
+            px_khype_in_whype = decode_v3_price_from_sqrt_x96(sq, dec0=18, dec1=18, invert=t0_is_whype)
+            if not (0.80 <= px_khype_in_whype <= 1.50):
+                continue
+            b0 = read_erc20_balance(client, t0, pool_addr, decimals=18, rpc_url=rpc_url)
+            b1 = read_erc20_balance(client, t1, pool_addr, decimals=18, rpc_url=rpc_url)
+            if b0 is None or b1 is None:
+                continue
+            whype_bal = b0 if t0_is_whype else b1
+            khype_bal = b1 if t0_is_whype else b0
+            onchain_tvl = round((whype_bal + khype_bal * px_khype_in_whype) * hype_usd, 2)
+            token0_usd = hype_usd if t0_is_whype else hype_usd * px_khype_in_whype
+            v_depth_usd, impacts = compute_v3_virtual_depth_and_slippage(
+                liq_raw,
+                sq,
+                dec0=18,
+                token0_usd=token0_usd,
+                clips_usd=(5_000.0, 25_000.0, 50_000.0),
+                side="sell" if t0_is_whype else "buy",
+                tick_spacing_bps=1.0,
+            )
+            raw_reads.append(
+                {
+                    "label": label,
+                    "pool_addr": pool_addr,
+                    "base_sym": base_sym,
+                    "quote_sym": quote_sym,
+                    "fee_bps": float(fee_bps),
+                    "px": px_khype_in_whype,
+                    "tvl": onchain_tvl,
+                    "v_depth": v_depth_usd,
+                    "slip_25k": float(impacts.get(25_000.0, 9999.0)),
+                    "slip_50k": float(impacts.get(50_000.0, 9999.0)),
+                }
+            )
+        except Exception:
+            continue
+    if not raw_reads:
+        return []
+    max_pool_px = max(r["px"] for r in raw_reads)
+    anchor = (
+        max(float(nav_anchor_ratio), max_pool_px)
+        if (nav_anchor_ratio is not None and float(nav_anchor_ratio) > 0.0)
+        else max_pool_px
+    )
+    out_lst: list[LstDepegOpportunity] = []
+    for r in raw_reads:
+        disc_bps = round(((anchor - r["px"]) / max(anchor, 1e-12)) * 1e4, 2)
+        liq_ok = r["tvl"] >= float(min_onchain_tvl_usd) and r["slip_25k"] <= float(max_slip_25k_bps)
+        out_lst.append(
+            LstDepegOpportunity(
+                pool_label=r["label"],
+                pool_address=r["pool_addr"],
+                base_symbol=r["base_sym"],
+                quote_symbol=r["quote_sym"],
+                pool_price_in_quote=round(r["px"], 6),
+                nav_anchor_price=round(anchor, 6),
+                nav_discount_bps=disc_bps,
+                pool_fee_bps=round(r["fee_bps"], 2),
+                onchain_tvl_usd=r["tvl"],
+                virtual_depth_usd=r["v_depth"],
+                slippage_25k_bps=round(r["slip_25k"], 2),
+                slippage_50k_bps=round(r["slip_50k"], 2),
+                dex_reversion_actionable=bool(liq_ok and disc_bps >= float(dex_reversion_min_discount_bps)),
+                unstake_hedge_actionable=bool(liq_ok and disc_bps >= float(unstake_hedge_min_discount_bps)),
+            )
+        )
+    out_lst.sort(key=lambda x: -x.nav_discount_bps)
+    return out_lst
 
 
 def run_hyperevm_defi_scan(
@@ -1001,6 +1198,7 @@ def run_hyperevm_defi_scan(
     candidate_urls: Iterable[str] | str | None = None,
     probe_timeout_s: float | None = None,
     use_default_rpc_pool: bool = False,
+    lst_nav_anchor_ratio: float | None = None,
 ) -> HyperEVMDefiSnapshot:
     eff_primary = _validate_rpc_url((rpc_url or "").strip() or default_hyperevm_rpc_url())
     eff_probe_timeout = (
@@ -1051,6 +1249,17 @@ def run_hyperevm_defi_scan(
         basis = compute_spot_perp_basis(perps, spots)
         vaults = fetch_hl_vault_intelligence(http, info_url=info_url)
         ext = extract_extreme_funding_markets(perps)
+        hype_px_scan = float((perps.get("HYPE") or {}).get("mark_px") or 0.0)
+        lst_depeg_arb = (
+            scan_lst_depeg_opportunities(
+                http,
+                hype_usd=hype_px_scan,
+                nav_anchor_ratio=lst_nav_anchor_ratio,
+                rpc_url=selected_rpc_url,
+            )
+            if hype_px_scan > 0.0
+            else []
+        )
         return HyperEVMDefiSnapshot(
             observed_at_ms=int(datetime.now(tz=timezone.utc).timestamp() * 1000),
             chain=chain,
@@ -1061,6 +1270,7 @@ def run_hyperevm_defi_scan(
             extreme_funding=ext,
             spot_arb_skipped_reason=spot_arb_skipped_reason,
             stable_peg_arb=stable_peg_arb,
+            lst_depeg_arb=lst_depeg_arb,
         )
     finally:
         if owns:
