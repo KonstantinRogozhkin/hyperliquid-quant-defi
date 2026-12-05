@@ -139,6 +139,100 @@ def _is_hip3_us_equity_ticker(coin: str) -> bool:
     return bool(base) and base not in _HIP3_NON_US_EQUITY_BASES
 
 
+DERIBIT_BTC_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"
+_DVOL_CACHE_LOCK = threading.Lock()
+_DVOL_CACHE: dict[str, Any] = {"fetched_mono": 0.0, "dvol": None, "ratio_24h": None}
+
+
+def evaluate_dvol_mm_guard(
+    btc_dvol: float | None,
+    btc_dvol_24h_ratio: float | None = None,
+    *,
+    warn_level: float = 60.0,
+    halt_level: float = 75.0,
+    spike_ratio: float = 1.15,
+) -> tuple[bool, float, float, str | None]:
+    """Evaluate MM-only Deribit BTC DVOL regime guard (strictly fail-open on missing/invalid inputs).
+
+    Returns ``(should_halt, spread_mult, inv_cap_scale, halt_or_regime_tag)``:
+    - ``btc_dvol > 75`` -> halt quoting / flatten (`should_halt=True`, `inv_cap_scale=0.0`).
+    - ``btc_dvol > 60`` or ``btc_dvol_24h_ratio > 1.15`` -> widen spreads `2.0x`, cut max inventory to `0.25x`.
+    - Missing / non-finite / normal -> `(False, 1.0, 1.0, None)`.
+    """
+    dvol_ok = btc_dvol is not None and math.isfinite(btc_dvol) and btc_dvol > 0.0
+    ratio_ok = btc_dvol_24h_ratio is not None and math.isfinite(btc_dvol_24h_ratio) and btc_dvol_24h_ratio > 0.0
+    if not dvol_ok and not ratio_ok:
+        return False, 1.0, 1.0, None
+    if dvol_ok and float(btc_dvol) > halt_level:  # type: ignore[arg-type]
+        return True, 2.0, 0.0, f"btc_dvol_halt:{float(btc_dvol):.1f}>{halt_level:.0f}"  # type: ignore[arg-type]
+    if (dvol_ok and float(btc_dvol) > warn_level) or (ratio_ok and float(btc_dvol_24h_ratio) > spike_ratio):  # type: ignore[arg-type]
+        return False, 2.0, 0.25, "btc_dvol_elevated"
+    return False, 1.0, 1.0, None
+
+
+def fetch_deribit_btc_dvol(
+    client: Any,
+    *,
+    now_ms: int | None = None,
+    cache_ttl_s: float = 900.0,
+    url: str = DERIBIT_BTC_DVOL_URL,
+    timeout_s: float = 2.5,
+) -> tuple[float | None, float | None]:
+    """Fetch Deribit BTC DVOL level and 24h ratio (cached ``cache_ttl_s``, strictly fail-open)."""
+    now_mono = time.monotonic()
+    if cache_ttl_s > 0.0:
+        with _DVOL_CACHE_LOCK:
+            age = now_mono - float(_DVOL_CACHE.get("fetched_mono") or 0.0)
+            if _DVOL_CACHE.get("dvol") is not None and age < cache_ttl_s:
+                return _DVOL_CACHE.get("dvol"), _DVOL_CACHE.get("ratio_24h")
+    end_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    start_ms = end_ms - 30 * 3_600_000
+    try:
+        resp = client.get(
+            url,
+            params={
+                "currency": "BTC",
+                "resolution": "3600",
+                "start_timestamp": start_ms,
+                "end_timestamp": end_ms,
+            },
+            timeout=timeout_s,
+        )
+        if getattr(resp, "status_code", 0) != 200:
+            return None, None
+        doc = resp.json()
+    except Exception:
+        return None, None
+    rows = ((doc.get("result") or {}).get("data") or []) if isinstance(doc, dict) else []
+    parsed: list[tuple[int, float]] = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
+            continue
+        try:
+            r_ts = int(row[0])
+            r_close = float(row[4])
+        except (TypeError, ValueError):
+            continue
+        if r_ts > 0 and math.isfinite(r_close) and r_close > 0.0:
+            parsed.append((r_ts, r_close))
+    if not parsed:
+        return None, None
+    parsed.sort(key=lambda x: x[0])
+    latest_ts, latest_dvol = parsed[-1]
+    ratio_24h: float | None = None
+    target_ts = latest_ts - 24 * 3_600_000
+    ref_row = min(parsed, key=lambda x: abs(x[0] - target_ts))
+    if ref_row[0] <= latest_ts - 6 * 3_600_000 and ref_row[1] > 0.0:
+        ratio_24h = round(latest_dvol / ref_row[1], 4)
+    dvol_out = round(latest_dvol, 2)
+    if cache_ttl_s > 0.0:
+        with _DVOL_CACHE_LOCK:
+            _DVOL_CACHE["fetched_mono"] = time.monotonic()
+            _DVOL_CACHE["dvol"] = dvol_out
+            _DVOL_CACHE["ratio_24h"] = ratio_24h
+    return dvol_out, ratio_24h
+
+
 def _fetch_l2_bbo_spread_bps(client: Any, coin: str, *, info_url: str) -> float | None:
     """Fetch top-of-book L2 BBO spread in bps (returns None if unavailable/malformed)."""
     try:
@@ -1299,6 +1393,8 @@ def compute_as_quotes(
     calibrated_min_half_spread_bps: float = 0.0,
     rolling_median_half_spread_bps: float | None = None,
     session_vol_mult: float = 1.0,
+    btc_dvol: float | None = None,
+    btc_dvol_24h_ratio: float | None = None,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -1383,9 +1479,40 @@ def compute_as_quotes(
     raw_imb5 = book.imbalance5
     imb5 = raw_imb5 if (raw_imb5 - raw_imb5 == 0.0) else 0.0
 
+    dvol_spread_mult = 1.0
+    dvol_inv_scale = 1.0
+    if btc_dvol is not None or btc_dvol_24h_ratio is not None:
+        dvol_ok = btc_dvol is not None and btc_dvol > 0.0 and btc_dvol - btc_dvol == 0.0
+        ratio_ok = (
+            btc_dvol_24h_ratio is not None
+            and btc_dvol_24h_ratio > 0.0
+            and btc_dvol_24h_ratio - btc_dvol_24h_ratio == 0.0
+        )
+        if dvol_ok and btc_dvol > 75.0:  # type: ignore[operator]
+            inv_u_halt = inventory_sz * mid_px
+            max_i_halt = params.max_inventory_usd
+            return MMQuoteDecision(
+                coin=book_coin,
+                mid_px=mid_px,
+                fair_px=micro_px,
+                reservation_px=micro_px,
+                sigma_tau_bps=sigma_tau_bps,
+                q_norm=inv_u_halt / (max_i_halt if max_i_halt > 1.0 else 1.0),
+                skew_bps=0.0,
+                half_spread_bps=0.0,
+                bid_px=None,
+                bid_sz=0.0,
+                ask_px=None,
+                ask_sz=0.0,
+                halt_reason=f"btc_dvol_halt:{btc_dvol:.1f}>75",
+            )
+        if (dvol_ok and btc_dvol > 60.0) or (ratio_ok and btc_dvol_24h_ratio > 1.15):  # type: ignore[operator]
+            dvol_spread_mult = 2.0
+            dvol_inv_scale = 0.25
+
     inv_usd = inventory_sz * mid_px
     eff_inv_usd = inv_usd if other_inv == 0.0 else (inv_usd + params.portfolio_beta_coupling * other_inv)
-    max_inv_usd = params.max_inventory_usd
+    max_inv_usd = params.max_inventory_usd * dvol_inv_scale
     q_norm = eff_inv_usd / (max_inv_usd if max_inv_usd > 1.0 else 1.0)
     max_lead_shift = params.max_lead_shift_bps
     lead_shift = params.lead_beta * lead_imp
@@ -1618,7 +1745,7 @@ def compute_as_quotes(
     else:
         adverse_term = (2.0 / gamma) * math.log(1.0 + gamma / kappa)
     tox_mult = toxicity_mult if toxicity_mult > 1.0 else 1.0
-    sv_mult = session_vol_mult if session_vol_mult > 1.0 else 1.0
+    sv_mult = (session_vol_mult if session_vol_mult > 1.0 else 1.0) * dvol_spread_mult
     total_spread_bps = (gamma * eff_sigma2 + adverse_term) * tox_mult
 
     is_growth = params.hip3_growth_mode
@@ -6288,6 +6415,8 @@ def run_mm_paper_queue_tick(
     alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
     quote_refresh_ms: float | None = None,
     growth_mode_by_coin: Mapping[str, bool] | None = None,
+    btc_dvol: float | None = None,
+    btc_dvol_24h_ratio: float | None = None,
 ) -> dict[str, Any]:
     """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -6453,8 +6582,18 @@ def run_mm_paper_queue_tick(
                 if (prev_fills_for_widen >= 6 and prev_mk_for_widen < 0.0)
                 else 0.0
             )
-            eff_cal_min = max(0.0, cal_min_half - max(0.0, coin_params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
-            min_required_half = max(base_min_half, eff_cal_min + coin_params.min_edge_bps) if cal_ok else base_min_half
+            cal_recorded_fee = (
+                float(cal_coin.get("maker_fee_bps"))
+                if (cal_coin is not None and cal_coin.get("maker_fee_bps") is not None)
+                else float(coin_params.maker_fee_bps)
+            )
+            eff_cal_min = max(0.0, cal_min_half - max(0.0, cal_recorded_fee - eff_maker_fee)) if cal_ok else 0.0
+            eff_min_edge = (
+                min(float(coin_params.min_edge_bps), 0.25)
+                if (coin_hip3_growth and coin_params.fee_scale_min_book_spread)
+                else float(coin_params.min_edge_bps)
+            )
+            min_required_half = max(base_min_half, eff_cal_min + eff_min_edge) if cal_ok else base_min_half
             eff_cal_floor = min_required_half if cal_ok else 0.0
             depth_tox_bps = interpolate_depth_toxicity_bps(min_required_half, (cal_coin or {}).get("toxicity_by_depth_bps"))
             tox_floor_bps = (eff_maker_fee + depth_tox_bps) if depth_tox_bps > 0.0 else 0.0
@@ -6622,6 +6761,8 @@ def run_mm_paper_queue_tick(
                 calibrated_min_half_spread_bps=eff_cal_floor,
                 rolling_median_half_spread_bps=ref_med_half_bps,
                 session_vol_mult=sess_vol_mult,
+                btc_dvol=btc_dvol,
+                btc_dvol_24h_ratio=btc_dvol_24h_ratio,
             )
             bid_quote_dist_bps = (
                 max(0.0, (mid - dec.bid_px) / mid * 1e4) if (dec.bid_px is not None and mid > 0.0) else None
@@ -7105,6 +7246,8 @@ def run_mm_paper_queue_tick(
         "tkan_weights_loaded": any(bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)),
         "toxicity_by_session": tox_by_session,
         "toxicity_by_vol_regime": tox_by_vol,
+        "btc_dvol": btc_dvol,
+        "btc_dvol_24h_ratio": btc_dvol_24h_ratio,
         "summaries": summaries,
     }
     _flush_mm_paper_state_atomic(
@@ -7150,6 +7293,8 @@ async def run_mm_paper_ws_loop(
     ws_messages: Iterable[dict[str, Any]] | None = None,
     stop_event: asyncio.Event | None = None,
     growth_mode_by_coin: Mapping[str, bool] | None = None,
+    btc_dvol: float | None = None,
+    btc_dvol_24h_ratio: float | None = None,
 ) -> dict[str, Any]:
     """Persistent async sub-second WebSocket MM paper runner with T-KAN, lead-lag guard, and atomic flushes.
 
@@ -7405,8 +7550,18 @@ async def run_mm_paper_ws_loop(
             tkan_warmup_pct = round(min(100.0, len(eng.monitor._pairs) / max(1, eng.monitor.min_samples) * 100.0), 1)
             tkan_state_out = eng.to_dict()
 
-        eff_cal_min = max(0.0, cal_min_half - max(0.0, coin_params.maker_fee_bps - eff_maker_fee)) if cal_ok else 0.0
-        min_required_half = max(base_min_half, eff_cal_min + coin_params.min_edge_bps) if cal_ok else base_min_half
+        cal_recorded_fee = (
+            float(cal_coin.get("maker_fee_bps"))
+            if (cal_coin is not None and cal_coin.get("maker_fee_bps") is not None)
+            else float(coin_params.maker_fee_bps)
+        )
+        eff_cal_min = max(0.0, cal_min_half - max(0.0, cal_recorded_fee - eff_maker_fee)) if cal_ok else 0.0
+        eff_min_edge = (
+            min(float(coin_params.min_edge_bps), 0.25)
+            if (coin_hip3_growth and coin_params.fee_scale_min_book_spread)
+            else float(coin_params.min_edge_bps)
+        )
+        min_required_half = max(base_min_half, eff_cal_min + eff_min_edge) if cal_ok else base_min_half
         eff_cal_floor = min_required_half if cal_ok else 0.0
         depth_tox_bps = interpolate_depth_toxicity_bps(min_required_half, (cal_coin or {}).get("toxicity_by_depth_bps"))
         tox_floor_bps = (eff_maker_fee + depth_tox_bps) if depth_tox_bps > 0.0 else 0.0
@@ -7483,6 +7638,8 @@ async def run_mm_paper_ws_loop(
             calibrated_min_half_spread_bps=eff_cal_floor,
             rolling_median_half_spread_bps=ref_med_half_bps,
             session_vol_mult=sess_vol_mult_ws,
+            btc_dvol=btc_dvol,
+            btc_dvol_24h_ratio=btc_dvol_24h_ratio,
         )
         ws_quoted_half_sp_bps = 0.0
         if dec.bid_px is not None and dec.ask_px is not None and mid > 0.0:
@@ -7813,6 +7970,8 @@ async def run_mm_paper_ws_loop(
                 calibrated_min_half_spread_bps=eff_cal_floor,
                 rolling_median_half_spread_bps=ref_med_half_bps,
                 session_vol_mult=sess_vol_mult_ws,
+                btc_dvol=btc_dvol,
+                btc_dvol_24h_ratio=btc_dvol_24h_ratio,
             )
             if dec.halt_reason is not None:
                 pause_reason = dec.halt_reason
@@ -8121,6 +8280,8 @@ async def run_mm_paper_ws_loop(
                 "tkan_weights_loaded": any(
                     bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)
                 ),
+                "btc_dvol": btc_dvol,
+                "btc_dvol_24h_ratio": btc_dvol_24h_ratio,
                 "summaries": copy.deepcopy(summaries),
             }
             mons_snap = {c: eng.monitor.to_dict() for c, eng in engines.items()}

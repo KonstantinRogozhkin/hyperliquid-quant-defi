@@ -694,6 +694,18 @@ def main(
         "--pause-on-us-open-equities/--no-pause-on-us-open-equities",
         help="Pause US equity HIP-3 tickers during 09:30-10:30 America/New_York cash open adverse-selection window",
     ),
+    require_book_half_spread_ge_calibrated: bool = typer.Option(
+        True,
+        "--require-book-half-spread-ge-calibrated/--no-require-book-half-spread-ge-calibrated",
+        envvar="HL_MM_REQUIRE_BOOK_HALF_GE_CAL",
+        help="Halt when rolling median book half-spread is narrower than calibrated min half-spread (disable on HIP-3 Growth Mode to quote passive fee-viable floors without starving fills)",
+    ),
+    enable_btc_dvol_guard: bool = typer.Option(
+        True,
+        "--enable-btc-dvol-guard/--no-enable-btc-dvol-guard",
+        envvar="HL_MM_ENABLE_BTC_DVOL_GUARD",
+        help="Apply fail-open Deribit BTC DVOL regime guard (MM-only: widen 2x & 0.25x inv cap above 60, halt above 75)",
+    ),
 ) -> None:
     raw_coins = coins.strip()
     if not raw_coins:
@@ -732,6 +744,7 @@ def main(
         "fee_scale_min_book_spread": True,
         "tighten_unloading_quote_on_inventory": True,
         "continuous_funding_skew_beta": 0.50,
+        "require_book_half_spread_ge_calibrated": bool(require_book_half_spread_ge_calibrated),
     }
     params = (
         mm.ASParams.mm_v31_hip3_growth(**common_param_kwargs)
@@ -810,6 +823,9 @@ def main(
             coins=coin_tuple,
             hip3_markets=shared_hip3_for_helpers,
         )
+        btc_dvol, btc_dvol_24h_ratio = (
+            mm.fetch_deribit_btc_dvol(client) if enable_btc_dvol_guard else (None, None)
+        )
         live_growth_mode_map: dict[str, bool] = {
             str(getattr(m, "full_symbol", "")): bool(getattr(m, "growth_mode", False))
             for m in (hip3_markets or ())
@@ -857,6 +873,8 @@ def main(
                     funding_apr_refresher=_refresh_funding_aprs,
                     max_calibration_age_hours=max_calibration_age_hours,
                     growth_mode_by_coin=live_growth_mode_map or None,
+                    btc_dvol=btc_dvol,
+                    btc_dvol_24h_ratio=btc_dvol_24h_ratio,
                 )
             )
         else:
@@ -979,6 +997,8 @@ def main(
                     max_calibration_age_hours=max_calibration_age_hours,
                     quote_refresh_ms=burst_refresh_ms,
                     growth_mode_by_coin=live_growth_mode_map or None,
+                    btc_dvol=btc_dvol,
+                    btc_dvol_24h_ratio=btc_dvol_24h_ratio,
                 )
     typer.echo(json.dumps({"equity_usd": res.get("equity_usd"), "coins": len(res.get("summaries") or {})}))
 

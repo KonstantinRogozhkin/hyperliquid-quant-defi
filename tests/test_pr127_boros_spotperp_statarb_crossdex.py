@@ -70,7 +70,10 @@ def test_boros_solo_gate_market_is_not_misclassified_as_spread_and_parses_margin
     assert parsed.floating_reference_source == "boros_api"
     assert parsed.spread_floating_apr_pct is None
     assert parsed.max_leverage == pytest.approx(1.55)
-    assert parsed.est_margin_ratio == pytest.approx(0.6452, abs=1e-3)
+    # Wave-3 on-chain Boros IM formula: max(|markApr|, marginFloor) * max(TTM_yr, tThresh_yr) * kIM -> 3x floored at 2.5%
+    assert parsed.safe_margin_ratio == pytest.approx(0.025, abs=1e-4)
+    assert parsed.est_margin_ratio == pytest.approx(0.025, abs=1e-4)
+    assert parsed.venue == "gate"
     assert bp._is_spread_market_row(parsed.to_dict()) is False
 
     # True HL-Gate spread market MUST still classify as spread
@@ -595,7 +598,7 @@ def test_scheduler_wires_pr127_production_flags(tmp_path: Path) -> None:
     assert "--settlement-min-pos-apr-pct" in ma_cmd and "25.0" in ma_cmd
     assert "--no-enable-paradex" in cd_cmd
     assert "--enable-dydx" in cd_cmd
-    assert "--boros-min-closed-trades" in ap_cmd and "10" in ap_cmd
+    assert "--boros-min-closed-trades" in ap_cmd and "15" in ap_cmd
 
     # Cross-DEX CLI defaults
     sig = inspect.signature(cross_dex_cli.main)

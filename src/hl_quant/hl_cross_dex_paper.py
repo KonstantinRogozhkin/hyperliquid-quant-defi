@@ -1257,7 +1257,12 @@ def run_cross_dex_paper_tick(
                 continue
             # Count missing observations in wall-clock ticks (>= 3.5 h apart), not invocations: manual
             # re-runs during a partial outage must not force-close a pair on synthetic slippage.
-            pos["missing_streak"] = pc.advance_streak(pos.get("missing_streak"), qualifies=True, now_ms=ts_ms)
+            pos["missing_streak"] = pc.advance_streak(
+                pos.get("missing_streak"),
+                qualifies=True,
+                now_ms=ts_ms,
+                min_spacing_hours=cfg.min_streak_spacing_hours,
+            )
             missing_n = streak_count(pos["missing_streak"])
             pos["missing_quote_ticks"] = missing_n
             if missing_n < cfg.max_missing_ticks:

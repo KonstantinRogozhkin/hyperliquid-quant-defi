@@ -1001,14 +1001,13 @@ def _extract_strategy_trades(
                 if rec.get("entry_fixed_apr_pct") is not None
                 else prev_open.get("entry_fixed_apr_pct")
             )
-            entry_apr = _opt_f(
-                rec.get("entry_spread_apr_pct")
-                if rec.get("entry_spread_apr_pct") is not None
-                else (
-                    entry_fixed_apr
-                    if entry_fixed_apr is not None
-                    else prev_open.get("entry_spread_apr")
-                )
+            entry_apr = _first_opt_f(
+                rec.get("entry_spread_apr_pct"),
+                rec.get("entry_edge_apr_pct"),
+                prev_open.get("entry_spread_apr_pct"),
+                prev_open.get("entry_edge_apr_pct"),
+                prev_open.get("entry_spread_apr"),
+                None if strategy == "boros_paper" else entry_fixed_apr,
             )
             avg_apr = _opt_f(rec.get("avg_realized_spread_apr_pct"))
             if avg_apr is None and entry_apr is not None and exit_apr is not None:
