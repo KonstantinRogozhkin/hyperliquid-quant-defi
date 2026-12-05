@@ -145,7 +145,12 @@ def test_c02_attribution_excludes_fresh_resting_and_orphan_unwinds_and_counts_re
     assert res.fees_usd == pytest.approx(-0.02)
 
 
-def test_c03_h11_micro_execution_unindexed_fill_unwind_and_one_time_confirmation() -> None:
+def test_c03_h11_micro_execution_unindexed_fill_unwind_and_one_time_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vclock = [micro.time.monotonic()]
+    monkeypatch.setattr(micro.time, "monotonic", lambda: vclock[0])
+    monkeypatch.setattr(micro.time, "sleep", lambda s: vclock.__setitem__(0, vclock[0] + max(0.0, float(s))))
     root = Path(__file__).resolve().parents[1]
     cfg = micro.build_contract(root / "config/cross_usdc_micro_execution.yml", run_id="goal-wave1-micro")
 

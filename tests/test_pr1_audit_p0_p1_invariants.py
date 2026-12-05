@@ -374,7 +374,9 @@ def test_crisis_cta_collateral_yield_lookthrough_readiness_and_dust_unwind(tmp_p
     assert "crisis_cta" in dust
 
 
-def test_inv09_mm_calibration_hard_gate_relative_wide_spread_and_sync(tmp_path: Path) -> None:
+def test_inv09_mm_calibration_hard_gate_relative_wide_spread_and_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Uncalibrated/stale MM symbols are hard-gated; relative wide-spread cap unpauses wider HIP-3 synthetics."""
     now_ms = int(datetime(2026, 12, 3, 18, 30, tzinfo=timezone.utc).timestamp() * 1000)
 
@@ -509,6 +511,7 @@ def test_inv09_mm_calibration_hard_gate_relative_wide_spread_and_sync(tmp_path: 
             ]
         },
     )
+    monkeypatch.setattr(mm_cal_mod.mm, "discover_mm_target_coins", lambda *_a, **_kw: ())
     cal_coins = mm_cal_mod.resolve_calibration_coins(
         "AUTO",
         capture_dir=tmp_path / "hl_mm_calibration",
@@ -546,6 +549,7 @@ def test_inv12_testnet_small_equity_depth_scaling_and_honest_doctor_status(
         lambda _c, _coins, open_orders=None: ({"BTC": (90_000.0, 90_005.0, 1000)}, {"BTC": (2_500.0, 2_500.0)}),
     )
     monkeypatch.setattr(runner_mod.risk, "fetch_testnet_asset_ctxs", lambda _c: {})
+    monkeypatch.setattr(ex, "fetch_testnet_funding_apr", lambda _c: {})
     captured: dict[str, object] = {}
 
     def _cap_exec(*_a, **kwargs):

@@ -262,7 +262,7 @@ def test_worker_runs_ledger_is_serialized_by_a_cross_process_file_lock(tmp_path:
     try:
         t = threading.Thread(target=sched._append_run_record, args=({"ts_ms": T0, "job": "blocked", "state": "ok"},))
         t.start()
-        time.sleep(0.3)
+        time.sleep(0.06)
         assert t.is_alive(), "append must wait for the shared ledger lock"
         assert not sched.runs_log_path.exists()
     finally:

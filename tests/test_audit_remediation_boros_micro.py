@@ -349,6 +349,7 @@ def test_run_hl_micro_alpha_paper_tick_cli_defaults_and_scheduler(
 
     monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
     monkeypatch.setattr(mod, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}))
+    monkeypatch.setattr(mod, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}))
     monkeypatch.setattr(mod, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {})
     monkeypatch.setattr(mod, "_extract_snapshot_coins", lambda *_a, **_kw: [])
     monkeypatch.setattr(mod, "_fetch_live_betas", lambda *_a, **_kw: {})

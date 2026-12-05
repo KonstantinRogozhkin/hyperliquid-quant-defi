@@ -513,6 +513,7 @@ def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch:
     monkeypatch.setattr(ex, "two_sided_bbo", lambda _bt: bbo)
     monkeypatch.setattr(ex, "fetch_testnet_funding_apr", lambda _c: {"BTC": 5.0, "ETH": 5.0})
     monkeypatch.setattr(runner.risk, "fetch_testnet_asset_ctxs", lambda _c: {})
+    monkeypatch.setattr(runner.pta, "fetch_all_user_ledger_updates", lambda _c, _a: [])
     monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_kw: _RecordingAdapter())
     monkeypatch.setattr(
         ex,
@@ -551,7 +552,10 @@ def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch:
     assert payload["leg_reconciliation"] is None
 
 
-def test_runner_defaults_and_wiring(tmp_path: Path) -> None:
+def test_runner_defaults_and_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HL_TESTNET_ACCOUNT_ADDRESS", raising=False)
+    monkeypatch.delenv("HL_TESTNET_PRIVATE_KEY", raising=False)
+    monkeypatch.setattr(runner, "_load_dotenv", lambda _p: None)
     sig = inspect.signature(runner.main)
     assert sig.parameters["leg_chase_timeout_s"].default.default == 20.0
     assert sig.parameters["max_active_coins"].default.default is None

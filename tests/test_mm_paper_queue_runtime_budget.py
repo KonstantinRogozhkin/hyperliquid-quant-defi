@@ -292,6 +292,7 @@ def test_resolve_relevant_hip3_dexes_and_transient_refresh_preservation(tmp_path
         ),
         patch.object(cli_mod, "fetch_mm_funding_apr_by_coin", return_value={"xyz:NVDA": 12.0, "km:GOLD": 5.0}),
         patch.object(cli_mod, "warm_up_tkan_micro_burst", return_value=6),
+        patch.object(cli_mod.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
         patch.object(cli_mod.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
     ):
         res = runner.invoke(

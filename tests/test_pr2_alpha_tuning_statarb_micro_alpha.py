@@ -368,6 +368,7 @@ def test_micro_alpha_cli_pr2_defaults_and_single_pass_rvol_fetch(
     captured: dict[str, Any] = {}
     monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
     monkeypatch.setattr(mod, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}))
+    monkeypatch.setattr(mod, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}))
     monkeypatch.setattr(mod, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {})
     monkeypatch.setattr(mod, "_extract_snapshot_coins", lambda *_a, **_kw: ["XMR"])
 
@@ -504,6 +505,7 @@ def test_micro_alpha_unhedged_mode_measures_total_exposure_vol(
     captured_hedged: list[bool] = []
     monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
     monkeypatch.setattr(mod, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}))
+    monkeypatch.setattr(mod, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}))
     monkeypatch.setattr(mod, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {})
     monkeypatch.setattr(mod, "_extract_snapshot_coins", lambda *_a, **_kw: ["ETH"])
 

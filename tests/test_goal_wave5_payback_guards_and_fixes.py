@@ -346,6 +346,7 @@ def test_third_pass_fixes_funding_arb_bybit_leverage_mm_inv_clamp_and_scheduler_
         runner=lambda *_a, **_kw: rc_box[0],
         alert_sender=lambda html_msg: sent_alerts.append(html_msg),
         alert_cooldown_s=3600.0,
+        readonly_retry_delay_s=0.0,
     )
     job = next(j for j in sched.jobs if j.readonly and j.is_enabled()[0])
     # Simulate an earlier cooldown timestamp on this job WITHOUT an active failure alert

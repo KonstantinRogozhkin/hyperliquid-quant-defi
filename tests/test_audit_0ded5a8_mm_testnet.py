@@ -523,8 +523,11 @@ def test_quote_lifetime_sub_500ms_and_persistent_ws_loop_with_lead_lag_guard(tmp
 
     runner = CliRunner()
     with (
+        patch.object(paper_cli, "_fetch_hip3_markets_safe", return_value=[]),
         patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}),
         patch.object(paper_cli, "fetch_hip3_lead_reference_mids", return_value={coin: 50.0}),
+        patch.object(paper_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(paper_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
         patch.object(paper_cli.mm, "run_mm_paper_ws_loop", side_effect=_fake_ws_loop),
     ):
         cli_res = runner.invoke(

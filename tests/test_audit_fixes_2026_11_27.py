@@ -264,12 +264,31 @@ def test_ops_lock_survives_guard_death(tmp_path: Path) -> None:
     import time
 
     lock = tmp_path / "y.flock"
+    pid_file = tmp_path / "child.pid"
     src = str(Path(__file__).resolve().parents[1] / "src")
+    child_code = (
+        f"import os, pathlib, time; "
+        f"pathlib.Path({str(pid_file)!r}).write_text(f'{{os.getpid()}}\\n', encoding='utf-8'); "
+        f"time.sleep(3)"
+    )
     guard = subprocess.Popen(
-        [sys.executable, "-m", "hl_quant.ops_lock", str(lock), "--", sys.executable, "-c", "import time; time.sleep(3)"],
+        [sys.executable, "-m", "hl_quant.ops_lock", str(lock), "--", sys.executable, "-c", child_code],
         env={**os.environ, "PYTHONPATH": src},
     )
-    time.sleep(0.8)
+    deadline = time.monotonic() + 5.0
+    raw_pid = ""
+    while time.monotonic() < deadline:
+        if pid_file.exists():
+            txt = pid_file.read_text(encoding="utf-8")
+            if "\n" in txt and txt.strip().isdigit():
+                raw_pid = txt.strip()
+                break
+        time.sleep(0.01)
+    if not raw_pid:
+        guard.kill()
+        guard.wait()
+        pytest.fail("ops_lock child failed to start in time")
+    child_pid = int(raw_pid)
     guard.send_signal(signal.SIGKILL)
     guard.wait()
     fd = os.open(lock, os.O_RDWR)
@@ -278,6 +297,10 @@ def test_ops_lock_survives_guard_death(tmp_path: Path) -> None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # child still holds the lock
     finally:
         os.close(fd)
+        try:
+            os.kill(child_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def test_cross_dex_long_hl_book_and_mark_basis_share_denominator() -> None:
@@ -635,8 +658,10 @@ def test_ws_mm_live_partial_fill_adverse_halt_and_live_flatten_ledger() -> None:
     assert summary.end_inventory_sz == pytest.approx(0.0)
 
 
-def test_fetch_all_user_funding_paginates_and_retries_429() -> None:
+def test_fetch_all_user_funding_paginates_and_retries_429(monkeypatch: pytest.MonkeyPatch) -> None:
     from hl_quant import hl_post_trade_attribution as pta
+
+    monkeypatch.setattr("time.sleep", lambda *_a: None)
 
     calls = {"n": 0}
     all_events = [

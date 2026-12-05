@@ -295,7 +295,8 @@ def test_mainnet_contract_refuses_testnet_hyperliquid_hedge_leg() -> None:
             runner.execute_asset("BTC", confirmation="micro-test-run")
 
 
-def test_safe_unwind_rechecks_positions_after_reduce_only_order() -> None:
+def test_safe_unwind_rechecks_positions_after_reduce_only_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("hl_quant.cross_usdc_micro_execution.time.sleep", lambda *_a: None)
     class Binance:
         def account(self):
             return {"balances": []}
@@ -340,7 +341,8 @@ def test_safe_unwind_rechecks_positions_after_reduce_only_order() -> None:
     assert bybit.calls[0]["reduce_only"] is True
 
 
-def test_safe_unwind_sells_tradable_binance_balance_and_accepts_only_dust() -> None:
+def test_safe_unwind_sells_tradable_binance_balance_and_accepts_only_dust(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("hl_quant.cross_usdc_micro_execution.time.sleep", lambda *_a: None)
     class Binance:
         balance = Decimal("0.10005")
 

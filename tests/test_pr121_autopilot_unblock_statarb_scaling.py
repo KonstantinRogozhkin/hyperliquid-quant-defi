@@ -758,7 +758,7 @@ def test_stat_arb_scheduler_and_ledger_lock_serialize_concurrent_writers(tmp_pat
             active_count += 1
             max_overlap = max(max_overlap, active_count)
             events.append(("start", tag, time.monotonic()))
-        time.sleep(0.15)
+        time.sleep(0.04)
         with ev_lock:
             events.append(("end", tag, time.monotonic()))
             active_count -= 1

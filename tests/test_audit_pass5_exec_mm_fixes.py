@@ -39,7 +39,12 @@ def _meta(*coins: str, sz_decimals: int = 2) -> dict[str, ex.AssetSpec]:
 # --------------------------------------------------------------------------- Bug 1: Live MM Order-Stacking & 429/Timeout Guards
 
 
-def test_bug1_mm_modify_fallback_never_stacks_on_failed_cancel_and_guards_transport_429():
+def test_bug1_mm_modify_fallback_never_stacks_on_failed_cancel_and_guards_transport_429(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    vclock = [mm.time.monotonic()]
+    monkeypatch.setattr(mm.time, "monotonic", lambda: vclock[0])
+    monkeypatch.setattr(mm.time, "sleep", lambda s: vclock.__setitem__(0, vclock[0] + max(0.0, float(s))))
     spec = ex.AssetSpec("ETH", sz_decimals=4, max_leverage=25)
     params = mm.ASParams(requote_threshold_bps=0.5)
     bk1 = mm.L2BookSnapshot("ETH", NOW, 2505.0, 2505.5, 5.0, 5.0, 0.0, 2505.25, 2505.25, 2.0)

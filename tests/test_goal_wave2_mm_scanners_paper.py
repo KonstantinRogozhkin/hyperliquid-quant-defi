@@ -121,7 +121,9 @@ def test_h08_h09_m04_mm_order_updates_fill_sync_ewma_subsec_and_lead_disconnect(
     assert "ETH" in res["summaries"]
 
 
-def test_h05_h14_settlement_ex_top1_hip3_depth_boros_collateral_and_hlp_children() -> None:
+def test_h05_h14_settlement_ex_top1_hip3_depth_boros_collateral_and_hlp_children(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # 1. Ex-Top1 drops largest POSITIVE contributor (not biggest loser via abs().idxmax())
     rows = []
     for k in range(12):
@@ -177,6 +179,7 @@ def test_h05_h14_settlement_ex_top1_hip3_depth_boros_collateral_and_hlp_children
             return httpx.Response(200, json={"assetPositions": [{"position": {"coin": "BTC", "szi": "100.0"}}]})
         return httpx.Response(500, json={"error": "down"})
 
+    monkeypatch.setattr(oea.time, "sleep", lambda *_a: None)
     with httpx.Client(transport=httpx.MockTransport(partial_hlp)) as c_hlp:
         states, _, _ = oea.fetch_hlp_vault_telemetry(c_hlp, vault_address="0xhlp")
     assert states == []
