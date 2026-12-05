@@ -398,7 +398,7 @@ def build_job_specs() -> list[JobSpec]:
             "--min-crisis-cta-floor-weight",
             os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.04"),
             "--max-directional-weight",
-            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.15"),
+            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.05"),
             "--cta-universe",
             os.environ.get(
                 "HL_AP_CTA_UNIVERSE",

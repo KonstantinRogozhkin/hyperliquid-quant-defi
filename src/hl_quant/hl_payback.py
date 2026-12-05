@@ -2266,7 +2266,11 @@ def build_payback_payload(
                     else 0.0
                 )
                 cta_collat_daily = alloc_usd * cta_idle_sh * (eff_tier0_apr_ap / 100.0) / 365.0
-                cta_fund_map = _load_local_funding_apr_map(data_root)
+                persisted_cta_fund = (
+                    cta_st.get("funding_apr_by_coin") if isinstance(cta_st.get("funding_apr_by_coin"), dict) else {}
+                )
+                cta_fund_map = {**_load_local_funding_apr_map(data_root), **persisted_cta_fund}
+                cta_fallback_cost_apr = abs(_sf(cta_st.get("funding_cost_fallback_apr_pct"), 10.0))
                 cta_weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
                 cta_opened_map = cta_st.get("leg_opened_ms") if isinstance(cta_st.get("leg_opened_ms"), dict) else {}
                 cta_active = [(str(k), _sf(w, 0.0)) for k, w in cta_weights.items() if abs(_sf(w, 0.0)) >= 1e-4]
@@ -2280,10 +2284,11 @@ def build_payback_payload(
                     base_k = k_sym.split(":", 1)[-1].upper()
                     f_apr_raw = cta_fund_map.get(k_sym, cta_fund_map.get(base_k))
                     # Longs (w > 0) pay positive funding; shorts (w < 0) receive positive funding.
+                    # When no live/local funding rate exists for a coin, retain Autopilot's conservative cost fallback.
                     leg_carry_apr = (
                         (-_sf(f_apr_raw, 0.0) if w_val > 0.0 else _sf(f_apr_raw, 0.0))
                         if f_apr_raw is not None
-                        else 0.0
+                        else -cta_fallback_cost_apr
                     )
                     leg_daily = leg_u * (leg_carry_apr / 100.0) / 365.0
                     cta_funding_daily += leg_daily
