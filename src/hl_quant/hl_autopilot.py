@@ -1758,21 +1758,26 @@ def collect_desk_sleeve_metrics(
         and (s.get("liq_buffer_pct") is None or _f(s.get("liq_buffer_pct"), 0.0) >= 20.0)
     ]
     ys_apr = max((_f(s.get("net_deposit_apr_pct")) for s in ys_strategies), default=0.0)
-    ys_protocols: set[str] = set()
+    ys_protocol_aprs: dict[str, float] = {}
     for _ys_row in ys_strategies:
         _ys_name = str(_ys_row.get("name") or "").strip().lower()
+        _ys_row_apr = _f(_ys_row.get("net_deposit_apr_pct"), 0.0)
         if "liminal" in _ys_name or "limusd" in _ys_name or "xhype" in _ys_name:
-            ys_protocols.add("liminal")
+            _proto_key = "liminal"
         elif "valantis" in _ys_name:
-            ys_protocols.add("valantis")
+            _proto_key = "valantis"
         elif "kinetiq" in _ys_name or "khype" in _ys_name:
-            ys_protocols.add("kinetiq")
+            _proto_key = "kinetiq"
         elif "sthype" in _ys_name:
-            ys_protocols.add("sthype")
+            _proto_key = "sthype"
         elif "morpho" in _ys_name or "felix" in _ys_name:
-            ys_protocols.add("morpho_felix")
+            _proto_key = "morpho_felix"
         elif _ys_name:
-            ys_protocols.add(_ys_name.split()[0])
+            _proto_key = _ys_name.split()[0]
+        else:
+            continue
+        if _ys_row_apr > ys_protocol_aprs.get(_proto_key, 0.0):
+            ys_protocol_aprs[_proto_key] = _ys_row_apr
     ys_healthy = bool(peg_healthy and ys_strategies and ys_apr > 0.0)
 
     out["tier0_lending_reserve"] = {
@@ -1780,7 +1785,8 @@ def collect_desk_sleeve_metrics(
         "apr_pct": round(tier0_apr, 2),
         "yield_stack_apr_pct": round(ys_apr, 2),
         "yield_stack_healthy": ys_healthy,
-        "yield_stack_protocol_count": len(ys_protocols),
+        "yield_stack_protocol_count": len(ys_protocol_aprs),
+        "yield_stack_protocol_aprs": {k: round(v, 4) for k, v in ys_protocol_aprs.items()},
         "leverage": 1.0,
         "deployed_frac": 1.0,
         "returns": [],
@@ -2124,16 +2130,73 @@ def _compute_sleeve_hard_cap(
     return max(0.0, base_cap)
 
 
+def _yield_stack_qualifying_protocols(cfg: AutopilotConfig, t0_info: dict[str, Any]) -> list[tuple[str, float]]:
+    """Return distinct Yield Stack protocols beating ``max(yield_stack_min_apr_pct, tier0_apr)``."""
+    proto_aprs = t0_info.get("yield_stack_protocol_aprs")
+    if not isinstance(proto_aprs, dict) or not proto_aprs:
+        return []
+    t0_apr = _f(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+    min_apr = max(float(cfg.yield_stack_min_apr_pct), t0_apr)
+    qual = [
+        (str(proto), _f(apr_v, 0.0))
+        for proto, apr_v in proto_aprs.items()
+        if str(proto).strip() and _f(apr_v, 0.0) > min_apr
+    ]
+    qual.sort(key=lambda kv: (-kv[1], kv[0]))
+    return qual
+
+
 def _effective_yield_stack_cap(cfg: AutopilotConfig, t0_info: dict[str, Any]) -> float:
-    """Resolve effective Yield Stack weight cap honoring single-protocol issuer limits."""
+    """Resolve effective Yield Stack weight cap honoring single-protocol issuer limits.
+
+    Retains the single-protocol cap unless distinct qualifying protocols (each beating Tier-0
+    and ``yield_stack_min_apr_pct``) have explicit per-protocol APRs so issuer-capped blended
+    allocations and returns can be modeled accurately.
+    """
     base_cap = max(0.0, float(cfg.max_yield_stack_weight))
     single_cap = max(0.0, float(cfg.max_single_protocol_yield_stack_weight))
     if single_cap >= base_cap:
         return base_cap
-    proto_cnt_raw = t0_info.get("yield_stack_protocol_count")
-    if proto_cnt_raw is None or _int_safe(proto_cnt_raw, 0) < 2:
+    qual_protos = _yield_stack_qualifying_protocols(cfg, t0_info)
+    if not qual_protos:
         return min(base_cap, single_cap)
-    return base_cap
+    return min(base_cap, len(qual_protos) * single_cap)
+
+
+def _compute_yield_stack_blended_apr(
+    cfg: AutopilotConfig,
+    t0_info: dict[str, Any],
+    alloc_weight: float,
+) -> tuple[float, dict[str, float]]:
+    """Compute issuer-capped per-protocol Yield Stack weights and weighted average APR (%)."""
+    fallback_apr = _f(t0_info.get("yield_stack_apr_pct"), 0.0)
+    proto_aprs = t0_info.get("yield_stack_protocol_aprs")
+    w_tot = max(0.0, float(alloc_weight))
+    if not isinstance(proto_aprs, dict) or not proto_aprs or w_tot <= 1e-9:
+        return round(fallback_apr, 4), {}
+    single_cap = max(0.0, min(float(cfg.max_yield_stack_weight), float(cfg.max_single_protocol_yield_stack_weight)))
+    if single_cap <= 1e-9:
+        return 0.0, {}
+    ranked = sorted(
+        ((str(proto), _f(apr_v, 0.0)) for proto, apr_v in proto_aprs.items() if str(proto).strip() and _f(apr_v, 0.0) > 0.0),
+        key=lambda kv: (-kv[1], kv[0]),
+    )
+    if not ranked:
+        return round(fallback_apr, 4), {}
+    rem = w_tot
+    proto_weights: dict[str, float] = {}
+    weighted_sum = 0.0
+    for proto, apr_v in ranked:
+        if rem <= 1e-9:
+            break
+        take = min(rem, single_cap)
+        proto_weights[proto] = round(take, 6)
+        weighted_sum += take * apr_v
+        rem -= take
+    if rem > 1e-9:
+        t0_apr = _f(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        weighted_sum += rem * t0_apr
+    return round(weighted_sum / w_tot, 4), proto_weights
 
 
 def _enforce_post_ewma_hard_caps(
@@ -2229,8 +2292,10 @@ def _enforce_post_ewma_hard_caps(
                 rv = _floor4(cap_k)
         elif k == "crisis_cta" and rv > cfg.max_directional_weight + 1e-12:
             rv = _floor4(cfg.max_directional_weight)
-        elif k == "hyperevm_yield_stack" and rv > cfg.max_yield_stack_weight + 1e-12:
-            rv = _floor4(cfg.max_yield_stack_weight)
+        elif k == "hyperevm_yield_stack":
+            eff_ys_hard = _effective_yield_stack_cap(cfg, sleeves.get("tier0_lending_reserve") or {})
+            if rv > eff_ys_hard + 1e-12:
+                rv = _floor4(eff_ys_hard)
         rounded[k] = rv
 
     if "hlp_savings_reserve" in out:
@@ -2405,7 +2470,10 @@ def estimate_sleeve_expected_apr_pct(
                 return round(w_obs * ann_realized + (1.0 - w_obs) * prior_cta_apr, 2)
         return round(prior_cta_apr, 2)
     if k_name == "hyperevm_yield_stack":
-        return _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0)
+        t0_info_exp = sleeves.get("tier0_lending_reserve") or {}
+        ys_cap_exp = _effective_yield_stack_cap(cfg, t0_info_exp)
+        blended_ys, _ = _compute_yield_stack_blended_apr(cfg, t0_info_exp, ys_cap_exp)
+        return blended_ys
     s_info = sleeves.get(k_name) or {}
     if s_info.get("apr_pct") is not None:
         return max(-25.0, _f(s_info.get("apr_pct")))
@@ -2611,7 +2679,8 @@ def compute_autopilot_target_weights(
         avail = max(0.0, res - cfg.min_tier0_reserve_weight)
         if ys_eligible:
             ys_cap = _effective_yield_stack_cap(cfg, t0_info_s)
-            if cfg.enable_yield_stack_priority_sweep and ys_apr_s > hlp_apr_s:
+            ys_blended_s, _ = _compute_yield_stack_blended_apr(cfg, t0_info_s, ys_cap)
+            if cfg.enable_yield_stack_priority_sweep and ys_blended_s > hlp_apr_s:
                 ys_w = min(ys_cap, avail)
                 rem_after_ys = max(0.0, avail - ys_w)
                 hlp_w = min(direct_cap, rem_after_ys)
@@ -2836,14 +2905,14 @@ def compute_autopilot_target_weights(
             (sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"),
             cfg.default_hlp_apr_pct,
         )
-        ys_apr_sweep = _f(t0_info_sweep.get("yield_stack_apr_pct"), 0.0)
         ys_cap_sweep = _effective_yield_stack_cap(cfg, t0_info_sweep)
+        ys_blended_sweep, _ = _compute_yield_stack_blended_apr(cfg, t0_info_sweep, ys_cap_sweep)
         ys_sweep_eligible = (
             cfg.enable_yield_stack_priority_sweep
             and ys_cap_sweep > 0.0
             and bool(t0_info_sweep.get("yield_stack_healthy", False))
-            and ys_apr_sweep > max(cfg.yield_stack_min_apr_pct, t0_apr_sweep)
-            and ys_apr_sweep > hlp_apr_sweep
+            and ys_blended_sweep > max(cfg.yield_stack_min_apr_pct, t0_apr_sweep)
+            and ys_blended_sweep > hlp_apr_sweep
         )
         hlp_sweep_eligible = cfg.enable_idle_sleeve_hlp_sweep and not (
             cfg.enable_dynamic_reserve_yield_floor and t0_apr_sweep > hlp_apr_sweep + hlp_yield_floor_margin
@@ -4377,7 +4446,12 @@ def run_autopilot_tick(
                 hlp_apr = _f(sleeves["hlp_savings_reserve"].get("apr_pct"), cfg.default_hlp_apr_pct)
                 r = (hlp_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "hyperevm_yield_stack":
-                ys_apr = _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0)
+                ys_alloc_w = cur_alloc / max(prev_gross, 1.0)
+                ys_apr, _ = _compute_yield_stack_blended_apr(
+                    eff_cfg,
+                    sleeves.get("tier0_lending_reserve") or {},
+                    ys_alloc_w,
+                )
                 r = (ys_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "crisis_cta":
                 r = cta_net_ret
@@ -5889,7 +5963,10 @@ def run_autopilot_tick(
         2,
     )
     yield_stack_weight = round(actual_weights.get("hyperevm_yield_stack", 0.0), 4)
-    yield_stack_apr_pct = round(_f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0), 2)
+    _ys_t0_info = sleeves.get("tier0_lending_reserve") or {}
+    _ys_ref_w = yield_stack_weight if yield_stack_weight > 0.0 else _effective_yield_stack_cap(eff_cfg, _ys_t0_info)
+    _ys_blended_apr, _ys_proto_weights = _compute_yield_stack_blended_apr(eff_cfg, _ys_t0_info, _ys_ref_w)
+    yield_stack_apr_pct = round(_ys_blended_apr, 2)
     treasury_pool_summary = {
         "master_tier0_reserve_usd": round(_f(alloc_usd.get("tier0_lending_reserve")), 2),
         "sleeve_swept_treasury_usd": round(sum(_f(s.get("swept_treasury_usd")) for s in sleeves.values()), 2),
@@ -6044,6 +6121,7 @@ def run_autopilot_tick(
             "look_through_hlp_weight_pct": look_through_hlp_weight_pct,
             "yield_stack_weight": yield_stack_weight,
             "yield_stack_apr_pct": yield_stack_apr_pct,
+            "yield_stack_protocol_weights": _ys_proto_weights,
             "treasury_pool": treasury_pool_summary,
             "sleeve_allocations_usd": alloc_usd,
             "last_sleeve_equities": last_eq_map,

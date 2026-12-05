@@ -1037,8 +1037,8 @@ def scan_stable_peg_sweep_opportunities(
             bal_usdc = read_erc20_balance(client, usdc_addr, pool_addr, decimals=6, rpc_url=rpc_url)
             bal_usdt0 = read_erc20_balance(client, usdt0_addr, pool_addr, decimals=6, rpc_url=rpc_url)
             onchain_tvl = (
-                round(bal_usdc + bal_usdt0, 2)
-                if (bal_usdc is not None and bal_usdt0 is not None and (bal_usdc + bal_usdt0) > 0.0)
+                round(max(0.0, bal_usdc + bal_usdt0), 2)
+                if (bal_usdc is not None and bal_usdt0 is not None)
                 else None
             )
             eq_disloc_bps = round(peg_disc_bps - float(equilibrium_offset_bps), 2)
@@ -1077,6 +1077,7 @@ def scan_lst_depeg_opportunities(
     *,
     hype_usd: float,
     nav_anchor_ratio: float | None = None,
+    min_fallback_anchor_ratio: float | None = None,
     rpc_url: str = HYPEREVM_RPC_URL,
     min_onchain_tvl_usd: float = 500_000.0,
     max_slip_25k_bps: float = 5.0,
@@ -1157,16 +1158,30 @@ def scan_lst_depeg_opportunities(
             continue
     if not raw_reads:
         return []
-    max_pool_px = max(r["px"] for r in raw_reads)
-    anchor = (
-        max(float(nav_anchor_ratio), max_pool_px)
-        if (nav_anchor_ratio is not None and float(nav_anchor_ratio) > 0.0)
-        else max_pool_px
-    )
+    for r in raw_reads:
+        r["liq_ok"] = bool(r["tvl"] >= float(min_onchain_tvl_usd) and r["slip_25k"] <= float(max_slip_25k_bps))
+
+    # Never override an explicitly supplied authoritative redemption NAV with any DEX quote,
+    # and never let thin/unqualified pools inflate the fallback reference anchor.
+    if nav_anchor_ratio is not None and float(nav_anchor_ratio) > 0.0:
+        anchor_ref: float | None = float(nav_anchor_ratio)
+    else:
+        qualified_pxs = [r["px"] for r in raw_reads if r["liq_ok"]]
+        if qualified_pxs:
+            best_qual_px = max(qualified_pxs)
+            anchor_ref = (
+                max(best_qual_px, float(min_fallback_anchor_ratio))
+                if (min_fallback_anchor_ratio is not None and float(min_fallback_anchor_ratio) > 0.0)
+                else best_qual_px
+            )
+        else:
+            anchor_ref = None
+
     out_lst: list[LstDepegOpportunity] = []
     for r in raw_reads:
-        disc_bps = round(((anchor - r["px"]) / max(anchor, 1e-12)) * 1e4, 2)
-        liq_ok = r["tvl"] >= float(min_onchain_tvl_usd) and r["slip_25k"] <= float(max_slip_25k_bps)
+        liq_ok = bool(r["liq_ok"])
+        pool_anchor = anchor_ref if anchor_ref is not None else float(r["px"])
+        disc_bps = round(((pool_anchor - r["px"]) / max(pool_anchor, 1e-12)) * 1e4, 2) if anchor_ref is not None else 0.0
         out_lst.append(
             LstDepegOpportunity(
                 pool_label=r["label"],
@@ -1174,15 +1189,15 @@ def scan_lst_depeg_opportunities(
                 base_symbol=r["base_sym"],
                 quote_symbol=r["quote_sym"],
                 pool_price_in_quote=round(r["px"], 6),
-                nav_anchor_price=round(anchor, 6),
+                nav_anchor_price=round(pool_anchor, 6),
                 nav_discount_bps=disc_bps,
                 pool_fee_bps=round(r["fee_bps"], 2),
                 onchain_tvl_usd=r["tvl"],
                 virtual_depth_usd=r["v_depth"],
                 slippage_25k_bps=round(r["slip_25k"], 2),
                 slippage_50k_bps=round(r["slip_50k"], 2),
-                dex_reversion_actionable=bool(liq_ok and disc_bps >= float(dex_reversion_min_discount_bps)),
-                unstake_hedge_actionable=bool(liq_ok and disc_bps >= float(unstake_hedge_min_discount_bps)),
+                dex_reversion_actionable=bool(liq_ok and anchor_ref is not None and disc_bps >= float(dex_reversion_min_discount_bps)),
+                unstake_hedge_actionable=bool(liq_ok and anchor_ref is not None and disc_bps >= float(unstake_hedge_min_discount_bps)),
             )
         )
     out_lst.sort(key=lambda x: -x.nav_discount_bps)
@@ -1199,6 +1214,7 @@ def run_hyperevm_defi_scan(
     probe_timeout_s: float | None = None,
     use_default_rpc_pool: bool = False,
     lst_nav_anchor_ratio: float | None = None,
+    lst_min_fallback_anchor_ratio: float | None = None,
 ) -> HyperEVMDefiSnapshot:
     eff_primary = _validate_rpc_url((rpc_url or "").strip() or default_hyperevm_rpc_url())
     eff_probe_timeout = (
@@ -1255,6 +1271,7 @@ def run_hyperevm_defi_scan(
                 http,
                 hype_usd=hype_px_scan,
                 nav_anchor_ratio=lst_nav_anchor_ratio,
+                min_fallback_anchor_ratio=lst_min_fallback_anchor_ratio,
                 rpc_url=selected_rpc_url,
             )
             if hype_px_scan > 0.0

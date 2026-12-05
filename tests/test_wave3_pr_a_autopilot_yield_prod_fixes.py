@@ -90,6 +90,7 @@ def test_wave3_autopilot_unstarves_xs_sleeves_yield_stack_priority_and_micro_alp
             "yield_stack_apr_pct": 10.51,
             "yield_stack_healthy": True,
             "yield_stack_protocol_count": 1,  # single Liminal issuer -> must respect 0.15 cap
+            "yield_stack_protocol_aprs": {"liminal": 10.51},
         },
         "hlp_savings_reserve": {
             "active": True,
@@ -135,11 +136,25 @@ def test_wave3_autopilot_unstarves_xs_sleeves_yield_stack_priority_and_micro_alp
     assert 0.10 <= w.get("hyperevm_yield_stack", 0.0) <= 0.15 + 1e-4
     assert w["tier0_lending_reserve"] >= 0.10 - 1e-4
 
-    # When >= 2 independent protocols qualify, Yield Stack can scale up to max_yield_stack_weight (0.20)
+    # A second protocol below Tier-0 (e.g. 5.0% <= 5.94%) MUST NOT lift the 0.15 single-issuer cap
     sleeves["tier0_lending_reserve"]["yield_stack_protocol_count"] = 2
+    sleeves["tier0_lending_reserve"]["yield_stack_protocol_aprs"] = {"liminal": 10.51, "low_yield": 5.0}
+    w_low = ap.compute_autopilot_target_weights(sleeves, cta_active=True, cfg=cfg)
+    assert w_low.get("hyperevm_yield_stack", 0.0) <= 0.15 + 1e-4
+
+    # When >= 2 independent protocols qualify above Tier-0, Yield Stack can scale up to 0.20 with exact issuer-capped blended APR
+    sleeves["tier0_lending_reserve"]["yield_stack_protocol_aprs"] = {"liminal": 10.51, "valantis": 8.50}
     w2 = ap.compute_autopilot_target_weights(sleeves, cta_active=True, cfg=cfg)
     assert w2.get("hyperevm_yield_stack", 0.0) <= 0.20 + 1e-4
     assert w2.get("hyperevm_yield_stack", 0.0) >= w.get("hyperevm_yield_stack", 0.0)
+    blended_20, proto_w = ap._compute_yield_stack_blended_apr(cfg, sleeves["tier0_lending_reserve"], 0.20)
+    assert proto_w == {"liminal": 0.15, "valantis": 0.05}
+    assert blended_20 == pytest.approx((0.15 * 10.51 + 0.05 * 8.50) / 0.20, abs=1e-3)
+
+    # Without explicit per-protocol APRs, retain strict 0.15 single-issuer cap even if protocol_count >= 2
+    sleeves_no_map = dict(sleeves["tier0_lending_reserve"])
+    sleeves_no_map.pop("yield_stack_protocol_aprs", None)
+    assert ap._effective_yield_stack_cap(cfg, sleeves_no_map) == pytest.approx(0.15)
 
 
 def test_wave3_autopilot_policy_floor_fast_path_and_anti_ping_pong(tmp_path: Path) -> None:
@@ -558,6 +573,65 @@ def test_wave3_hyperevm_structural_usdt0_peg_and_khype_algebra_depeg(monkeypatch
     assert opps[0].nav_discount_bps == pytest.approx(40.85, abs=0.5)
     assert opps[0].dex_reversion_actionable is True
     assert opps[0].unstake_hedge_actionable is False
+
+    # Regression (Codex P2): thin $102 pool quoting 1.04 must NOT override explicit 1.0282 NAV anchor OR unqualified fallback
+    nest_addr = evm.LST_DEPEG_POOLS[0][1].lower()
+    sq_at_nav = "0x" + hex(int(math.sqrt(1.0 / 1.0282) * (2**96)))[2:].rjust(64, "0")
+    sq_thin_hi = "0x" + hex(int(math.sqrt(1.0 / 1.0400) * (2**96)))[2:].rjust(64, "0")
+    bal_healthy = "0x" + hex(int(40_000 * 1e18))[2:].rjust(64, "0")
+    bal_thin = "0x" + hex(int(1 * 1e18))[2:].rjust(64, "0")  # ~$102 TVL at $50 HYPE
+
+    def fake_eth_call_mixed(_client: httpx.Client, to: str, data: str, rpc_url: str = "") -> str:
+        if data == evm.SEL_TOKEN0:
+            return "0x" + whype_addr.replace("0x", "").rjust(64, "0")
+        if data == evm.SEL_TOKEN1:
+            return "0x" + khype_addr.replace("0x", "").rjust(64, "0")
+        if data in (evm.SEL_GLOBAL_STATE, evm.SEL_SLOT0):
+            return sq_at_nav if to.lower() == nest_addr else sq_thin_hi
+        if data == evm.SEL_LIQUIDITY:
+            return liq_hex
+        if data.startswith(evm.SEL_BALANCE_OF):
+            holder = "0x" + data[-40:].lower()
+            return bal_healthy if holder == nest_addr else bal_thin
+        return "0x0"
+
+    monkeypatch.setattr(evm, "eth_call", fake_eth_call_mixed)
+    with httpx.Client() as client:
+        opps_auth = evm.scan_lst_depeg_opportunities(client, hype_usd=50.0, nav_anchor_ratio=1.0282)
+        opps_fallback = evm.scan_lst_depeg_opportunities(client, hype_usd=50.0, nav_anchor_ratio=None)
+    nest_auth = next(o for o in opps_auth if o.pool_address.lower() == nest_addr)
+    assert nest_auth.nav_anchor_price == pytest.approx(1.0282, abs=1e-5)
+    assert abs(nest_auth.nav_discount_bps) < 0.5
+    assert nest_auth.unstake_hedge_actionable is False
+    nest_fb = next(o for o in opps_fallback if o.pool_address.lower() == nest_addr)
+    assert nest_fb.nav_anchor_price == pytest.approx(1.0282, abs=1e-4)
+    assert nest_fb.unstake_hedge_actionable is False
+
+    # Regression (Codex P2): verified zero ERC-20 balances must report onchain_tvl_usd=0.0 and FAIL the $50k TVL gate
+    usdc_addr = evm.HYPEREVM_TOKENS["USDC"][0].lower()
+    usdt0_addr = evm.HYPEREVM_TOKENS["USDT0"][0].lower()
+    sq_usdt0_1003 = "0x" + hex(int(math.sqrt(1.003) * (2**96)))[2:].rjust(64, "0")
+    liq_stable_hex = "0x" + hex(int(1e15))[2:].rjust(64, "0")
+
+    def fake_eth_call_zero_bal(_client: httpx.Client, to: str, data: str, rpc_url: str = "") -> str:
+        if data == evm.SEL_TOKEN0:
+            return "0x" + usdc_addr.replace("0x", "").rjust(64, "0")
+        if data == evm.SEL_TOKEN1:
+            return "0x" + usdt0_addr.replace("0x", "").rjust(64, "0")
+        if data == evm.SEL_SLOT0:
+            return sq_usdt0_1003
+        if data == evm.SEL_LIQUIDITY:
+            return liq_stable_hex
+        if data.startswith(evm.SEL_BALANCE_OF):
+            return "0x" + ("0" * 64)
+        return "0x0"
+
+    monkeypatch.setattr(evm, "eth_call", fake_eth_call_zero_bal)
+    with httpx.Client() as client:
+        stable_opps = evm.scan_stable_peg_sweep_opportunities(client)
+    assert stable_opps
+    assert stable_opps[0].onchain_tvl_usd == pytest.approx(0.0)
+    assert stable_opps[0].dislocation_executable is False
 
 
 def test_wave3_scheduler_wave3_pra_flags_and_testnet_audit_target_weights(tmp_path: Path) -> None:

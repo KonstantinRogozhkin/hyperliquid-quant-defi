@@ -77,6 +77,8 @@ def main(
                     float(row.get("nav_anchor_price") or row.get("pool_price_in_quote") or 0.0)
                     for row in prev_doc["lst_depeg_arb"]
                     if isinstance(row, dict)
+                    and float(row.get("onchain_tvl_usd") or 0.0) >= 500_000.0
+                    and float(row.get("slippage_25k_bps") or 9999.0) <= 5.0
                 ]
                 anchor_vals = [v for v in anchor_vals if 0.80 <= v <= 1.50]
                 if anchor_vals:
@@ -87,7 +89,7 @@ def main(
         "rpc_url": rpc_url,
         "max_spot_arb_rpc_latency_ms": max_spot_arb_rpc_latency_ms,
         "candidate_urls": rpc_urls,
-        "lst_nav_anchor_ratio": prev_lst_anchor,
+        "lst_min_fallback_anchor_ratio": prev_lst_anchor,
     }
     if rpc_url is None and rpc_urls is None and not os.getenv("HL_HYPEREVM_RPC_URL", "").strip():
         scan_kwargs["use_default_rpc_pool"] = True
