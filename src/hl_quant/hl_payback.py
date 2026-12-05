@@ -1543,6 +1543,19 @@ def build_payback_payload(
             }
         )
     sp_hlp_daily = sp_hlp_usd * (sp_hlp_apr / 100.0) / 365.0
+    sp_swept = max(0.0, _sf((sp_state or {}).get("swept_treasury_usd"), 0.0))
+    sp_t0_apr = _sf(
+        (sp_state or {}).get("treasury_lending_apr_pct"),
+        resolve_live_reserve_benchmark_apr(data_root)[0],
+    )
+    sp_idle_yield = max(
+        0.0,
+        _sf(
+            (sp_state or {}).get("cum_tier0_lending_yield_usd"),
+            _sf((sp_state or {}).get("cum_idle_yield_usd"), 0.0),
+        ),
+    )
+    sp_t0_daily = sp_swept * (max(0.0, sp_t0_apr) / 100.0) / 365.0
     if sp_hlp_usd > 1.0:
         open_positions_rows.append(
             {
@@ -1567,7 +1580,31 @@ def build_payback_payload(
                 "status_ru": "Доход хранилища без комиссий",
             }
         )
-    sp_gross_daily = sp_pair_daily + sp_hlp_daily
+    if sp_swept > 1.0:
+        open_positions_rows.append(
+            {
+                "strategy_id": "spot_perp_paper",
+                "strategy_label_en": "Spot + Perp + HLP",
+                "strategy_label_ru": "Спот + Перп + HLP",
+                "symbol": "Tier-0 Treasury Sweep",
+                "direction": "HyperEVM Lending Reserve",
+                "notional_usd": round(sp_swept, 2),
+                "hours_held": round(sp_days * 24.0, 1),
+                "entry_plus_exit_cost_usd": 0.0,
+                "earned_carry_usd": round(sp_idle_yield, 2),
+                "basis_mtm_usd": 0.0,
+                "net_pnl_usd": round(sp_idle_yield, 2),
+                "payback_pct": 100.0,
+                "carry_payback_pct": 100.0,
+                "carry_per_day_usd": round(sp_t0_daily, 2),
+                "live_apr_pct": round(sp_t0_apr, 2),
+                "eta_breakeven_hours": 0.0,
+                "status_code": "in_profit",
+                "status_en": "Zero-fee lending reserve",
+                "status_ru": "Резерв лендинга (0% комиссий)",
+            }
+        )
+    sp_gross_daily = sp_pair_daily + sp_hlp_daily + sp_t0_daily
     sp_tag = _fmt_cap_tag(sp_start)
     sp_row = _finalize_strategy_row(
         strategy_id="spot_perp_paper",
@@ -1579,13 +1616,13 @@ def build_payback_payload(
         current_equity_usd=sp_eq,
         sunk_entry_fees_usd=sp_costs,
         est_exit_cost_usd=sp_exit_cost,
-        earned_carry_usd=sp_fund + sp_hlp_yield + sp_col_yield,
+        earned_carry_usd=sp_fund + sp_hlp_yield + sp_col_yield + sp_idle_yield,
         basis_mtm_usd=sp_basis,
         gross_carry_per_day_usd=sp_gross_daily,
         mgmt_fee_per_day_usd=0.0,
         open_positions_count=len(sp_pos_list),
         active_notional_usd=sp_active_ntl,
-        reserve_notional_usd=sp_hlp_usd,
+        reserve_notional_usd=sp_hlp_usd + sp_swept,
         target_working_apr_pct=11.5,
         conservative_apr_pct=6.5,
         history=_build_usd_history_from_ticks(
@@ -2131,7 +2168,7 @@ def build_payback_payload(
     h3_total_daily = h3_daily + h3_res_daily
     cx_total_daily = cx_daily + cx_res_daily
     sleeve_by_name = {
-        "spot_perp_paper": (sp_eq, sp_days, sp_gross_daily, sp_fund + sp_hlp_yield, sp_costs, sp_open_entry_costs, sp_exit_cost, sp_active_ntl, sp_hlp_usd, len(sp_pos_list)),
+        "spot_perp_paper": (sp_eq, sp_days, sp_gross_daily, sp_fund + sp_hlp_yield + sp_col_yield + sp_idle_yield, sp_costs, sp_open_entry_costs, sp_exit_cost, sp_active_ntl, sp_hlp_usd + sp_swept, len(sp_pos_list)),
         "cross_dex_paper": (cd_eq, cd_days, cd_total_daily, cd_fund + cd_idle_yield, cd_costs, cd_open_entry_costs, cd_exit_cost, cd_active_ntl, cd_swept, len(cd_pos_list)),
         "hip3_paper": (h3_eq, h3_days, h3_total_daily, h3_fund + h3_idle_yield, h3_costs, h3_open_entry_costs, h3_exit_cost, h3_active_ntl, h3_swept, len(h3_pos_list)),
         "metamodel_paper": (mm_eq, mm_days, mm_daily_carry - mm_daily_fee_burn, mm_fund, mm_costs, 0.0, mm_exit_cost, mm_active_ntl, 0.0, mm_open_cnt),
@@ -2316,19 +2353,23 @@ def build_payback_payload(
             elif s_name == "hyperevm_yield_stack":
                 from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
 
-                ys_doc_pb = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else {}
-                ys_strats_pb = ys_doc_pb.get("strategies") if isinstance(ys_doc_pb.get("strategies"), list) else []
-                ys_best_apr = max(
-                    (
-                        _sf(s.get("net_deposit_apr_pct"), 0.0)
-                        for s in ys_strats_pb
-                        if isinstance(s, dict)
-                        and is_allocatable_yield_stack_strategy(s)
-                        and (s.get("liq_buffer_pct") is None or _sf(s.get("liq_buffer_pct"), 0.0) >= 20.0)
-                    ),
-                    default=0.0,
-                )
-                ys_dir_daily = alloc_usd * (max(0.0, ys_best_apr) / 100.0) / 365.0
+                ys_blended_ap = _sf((autopilot or {}).get("yield_stack_apr_pct"), 0.0)
+                if ys_blended_ap > 0.0:
+                    ys_eff_apr = ys_blended_ap
+                else:
+                    ys_doc_pb = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else {}
+                    ys_strats_pb = ys_doc_pb.get("strategies") if isinstance(ys_doc_pb.get("strategies"), list) else []
+                    ys_eff_apr = max(
+                        (
+                            _sf(s.get("net_deposit_apr_pct"), 0.0)
+                            for s in ys_strats_pb
+                            if isinstance(s, dict)
+                            and is_allocatable_yield_stack_strategy(s)
+                            and (s.get("liq_buffer_pct") is None or _sf(s.get("liq_buffer_pct"), 0.0) >= 20.0)
+                        ),
+                        default=0.0,
+                    )
+                ys_dir_daily = alloc_usd * (max(0.0, ys_eff_apr) / 100.0) / 365.0
                 ap_gross_daily += ys_dir_daily
                 ap_reserve_ntl += alloc_usd
             elif s_name == "crisis_cta":
@@ -2399,6 +2440,23 @@ def build_payback_payload(
                         }
                     )
                 ap_gross_daily += cta_collat_daily + cta_funding_daily
+        # Add disjoint yield-bearing perp margin collateral + standing cross-sleeve margin netting recycle
+        # (both strictly disjoint from Tier-0 idle sweep, as enforced in hl_capital_efficiency.py).
+        ap_cap_eff_pb = (
+            ap_rt_pb_top.get("capital_efficiency")
+            if isinstance(ap_rt_pb_top.get("capital_efficiency"), dict)
+            else {}
+        )
+        if ap_cap_eff_pb.get("yield_bearing_margin_enabled"):
+            collat_inc_apr = max(0.0, _sf(ap_cap_eff_pb.get("portfolio_incremental_apr_pct"), 0.0))
+            if collat_inc_apr > 0.0:
+                ap_gross_daily += ap_eq * (collat_inc_apr / 100.0) / 365.0
+            ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_yield_collateral_usd"), 0.0))
+        if ap_cap_eff_pb.get("standing_margin_netting_recycle_enabled"):
+            recycle_inc_apr = max(0.0, _sf(ap_rt_pb_top.get("standing_margin_recycle_apr_pct"), 0.0))
+            if recycle_inc_apr > 0.0:
+                ap_gross_daily += ap_eq * (recycle_inc_apr / 100.0) / 365.0
+            ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_margin_netting_recycle_usd"), 0.0))
     else:
         ap_gross_daily = (
             sp_gross_daily * (85_000.0 / max(sp_eq, 1.0))

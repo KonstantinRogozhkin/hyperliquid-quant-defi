@@ -89,6 +89,7 @@ CANONICAL_GATE_REASONS = frozenset(
         "slot_cap",
         "timing_gate",
         "hedge_gate",
+        "liquidity_gate",
         "other",
     }
 )
@@ -200,8 +201,10 @@ def normalize_gate_reason(raw: str | None) -> str:
         return "other"
     if s in CANONICAL_GATE_REASONS:
         return s
-    if "l2" in s or "slip" in s or "alo_" in s or "min_oi" in s:
+    if "l2" in s or "slip" in s or "alo_" in s:
         return "l2_slippage"
+    if "min_oi" in s or "min_other_oi" in s or "min_vol" in s or "liquidity" in s:
+        return "liquidity_gate"
     if "lvr" in s:
         return "lvr_gate"
     if "persist" in s or "streak" in s or "half_life" in s:
@@ -940,6 +943,9 @@ def _extract_strategy_trades(
                 settlement_pnl = _opt_f(rec.get("bounce_pnl_usd"))
             if net_pnl is None and funding_pnl is not None:
                 net_pnl = round(funding_pnl + _f(basis_pnl) - rt_cost_usd, 4)
+            elif net_pnl is None and rt_cost_usd > 0.0 and strategy == "spot_perp_paper":
+                # Recover net_pnl_usd for legacy spot_perp parquet rows that recorded costs without final_net_pnl_usd
+                net_pnl = round(_f(funding_pnl) + _f(basis_pnl) - rt_cost_usd, 4)
             if net_pnl is not None:
                 if funding_pnl is None and basis_pnl is None and settlement_pnl is None:
                     if strategy == "stat_arb_paper":
@@ -2661,8 +2667,8 @@ def _compute_lookthrough_metrics(
     hlp_apr = _f((ov.get("hlp_metrics") or {}).get("apr_pct"), _f((sp_st or {}).get("hlp_apr_pct"), 0.0))
     tier0_apr = _f((ap.get("risk_telemetry") or {}).get("tier0_lending_apr_pct"), 5.0)
 
-    ys_best_apr = 0.0
-    if isinstance(ys_snap, dict):
+    ys_best_apr = _f(ap.get("yield_stack_apr_pct"), 0.0) if isinstance(ap, dict) else 0.0
+    if ys_best_apr <= 0.0 and isinstance(ys_snap, dict):
         from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
 
         strats = [r for r in (ys_snap.get("strategies") or []) if isinstance(r, dict) and is_allocatable_yield_stack_strategy(r)]
@@ -2685,6 +2691,7 @@ def _compute_lookthrough_metrics(
     idle_cash_usd = 0.0
     hlp_usd = 0.0
     tier0_usd = 0.0
+    ys_usd = 0.0
     weighted_apr_sum = 0.0
     net_beta_sum = 0.0
 
@@ -2804,6 +2811,7 @@ def _compute_lookthrough_metrics(
             weighted_apr_sum += wt * hlp_apr
             continue
         if sname == "hyperevm_yield_stack":
+            ys_usd += alloc
             weighted_apr_sum += wt * ys_best_apr
             continue
         if sname == "crisis_cta":
@@ -2865,8 +2873,17 @@ def _compute_lookthrough_metrics(
             weighted_apr_sum += wt * s_apr
         net_beta_sum += wt * lb_beta_aliases.get(sname, 0.0)
 
+    # Add disjoint yield-bearing margin collateral & standing cross-sleeve margin netting recycle APR
+    ap_rt_lt = (ap.get("risk_telemetry") or {}) if isinstance(ap, dict) else {}
+    cap_eff_lt = ap_rt_lt.get("capital_efficiency") if isinstance(ap_rt_lt.get("capital_efficiency"), dict) else {}
+    if cap_eff_lt.get("yield_bearing_margin_enabled"):
+        weighted_apr_sum += max(0.0, _f(cap_eff_lt.get("portfolio_incremental_apr_pct"), 0.0))
+    if cap_eff_lt.get("standing_margin_netting_recycle_enabled"):
+        weighted_apr_sum += max(0.0, _f(ap_rt_lt.get("standing_margin_recycle_apr_pct"), 0.0))
+
     if active_risk_weight > 0.0 and master_eq > 0.0:
-        lookthrough_active_share = max(0.0, 1.0 - (tier0_usd + hlp_usd) / master_eq)
+        # Match hl_autopilot.py:5696: passive Tier-0, HLP, and Yield Stack reserves are exempt from 1% active mgmt fee
+        lookthrough_active_share = max(0.0, 1.0 - (tier0_usd + hlp_usd + ys_usd) / master_eq)
         weighted_apr_sum -= 1.0 * lookthrough_active_share
 
     if master_eq <= 0.0:
@@ -3728,8 +3745,9 @@ def build_autopilot_attribution_payload(
     # Netting diagnostics from hl_autopilot/netting_snapshot.json
     net_snap = _read_json(data_root / "hl_autopilot" / "netting_snapshot.json") or {}
     sum_abs_deltas = _f(net_snap.get("gross_order_notional_usd"))
-    matched_internal = _f(net_snap.get("netted_offset_usd"))
-    net_deltas = round(max(0.0, sum_abs_deltas - matched_internal), 2)
+    netted_offset_two_way = _f(net_snap.get("netted_offset_usd"))
+    matched_internal = _f(net_snap.get("matched_internal_volume_usd"), round(0.5 * netted_offset_two_way, 2))
+    net_deltas = round(max(0.0, sum_abs_deltas - netted_offset_two_way), 2)
     net_eff_pct = _f(net_snap.get("netting_efficiency_pct"))
     why_zero = None
     if matched_internal <= 0.0:

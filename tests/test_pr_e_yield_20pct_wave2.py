@@ -267,7 +267,7 @@ def test_scheduler_wires_wave2_production_flags(tmp_path: Path, monkeypatch: pyt
     ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
 
     assert "--enable-portfolio-margin" in sp_cmd
-    assert "--max-slots" in sa_cmd and "12" in sa_cmd
+    assert "--max-slots" in sa_cmd and "14" in sa_cmd
     assert "--settlement-slot-notional-usd" in ma_cmd and "6000" in ma_cmd
     assert "--data-root" not in ma_cmd
     assert "--min-stat-arb-weight" in ap_cmd and "0.22" in ap_cmd

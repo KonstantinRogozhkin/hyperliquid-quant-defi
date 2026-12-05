@@ -217,6 +217,9 @@ class StatArbPaperConfig:
     max_adverse_funding_apr_pct: float = 0.0  # > 0 skips entries if annualized net funding drag > N% APR
     require_non_negative_funding: bool = False  # Reject entries whose expected net perp funding APR is < 0%
     time_stop_half_life_mult: float = 0.0  # > 0 exits when hours_held > mult * entry_half_life_hours
+    enable_adaptive_hl_exit: bool = False  # Linearly widen exit_z after adaptive_hl_decay_start_mult * entry_hl
+    adaptive_hl_decay_start_mult: float = 1.5
+    adaptive_hl_max_exit_z: float = 0.40
     max_hold_hours: float = 168.0
     one_way_cost_bps: float = 1.5
     min_cash_buffer_share: float = 0.20
@@ -1968,6 +1971,19 @@ def _run_stat_arb_paper_tick_locked(
                         if (cfg.pos_funding_apr_thresh > 0.0 and pos_net_fund_apr_pct >= float(cfg.pos_funding_apr_thresh))
                         else float(cfg.exit_z)
                     )
+                    if (
+                        cfg.enable_adaptive_hl_exit
+                        and entry_hl > 0.0
+                        and hours_held >= cfg.adaptive_hl_decay_start_mult * entry_hl
+                    ):
+                        decay_frac = min(
+                            1.0,
+                            (hours_held - cfg.adaptive_hl_decay_start_mult * entry_hl) / max(entry_hl, 6.0),
+                        )
+                        eff_exit_z = max(
+                            eff_exit_z,
+                            float(cfg.exit_z) + decay_frac * (float(cfg.adaptive_hl_max_exit_z) - float(cfg.exit_z)),
+                        )
                     # When positive-carry asymmetric exit holds past zero (eff_exit_z < 0), require spread
                     # to reach -eff_exit_z (for sign_a > 0) or +eff_exit_z (for sign_a < 0) before TP.
                     if eff_exit_z < 0.0:
@@ -2398,7 +2414,8 @@ def _run_stat_arb_paper_tick_locked(
                 hl_val = s.get("half_life_hours")
                 if cfg.max_half_life_hours > 0.0:
                     if hl_val is None or float(hl_val) > cfg.max_half_life_hours or float(hl_val) < cfg.min_half_life_hours:
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="persistence", detail=f"hl={hl_val}")
+                        hl_detail = "hl=N/A (non-stationary)" if hl_val is None else f"hl={float(hl_val):.2f}h"
+                        record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="persistence", detail=hl_detail)
                         continue
                 adf_val = s.get("adf_tstat")
                 hurst_v = s.get("hurst")
