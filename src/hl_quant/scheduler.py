@@ -397,9 +397,30 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_RESERVE_TO_ALPHA_COOLDOWN_HOURS", "4.0"),
             "--min-crisis-cta-floor-weight",
             os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.04"),
+            "--max-directional-weight",
+            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.15"),
+            "--cta-universe",
+            os.environ.get(
+                "HL_AP_CTA_UNIVERSE",
+                "BTC,ETH,SOL,HYPE,PAXG,DOGE,LINK,AAVE,SUI,AVAX,TAO,BNB,XRP",
+            ),
+            "--cta-target-ann-vol",
+            os.environ.get("HL_AP_CTA_TARGET_ANN_VOL", "0.15"),
+            "--cta-chandelier-atr-mult",
+            os.environ.get("HL_AP_CTA_CHANDELIER_ATR_MULT", "3.0"),
+            "--cta-short-trailing-stop-pct",
+            os.environ.get("HL_AP_CTA_SHORT_TRAILING_STOP_PCT", "0.0"),
             "--micro-alpha-unproven-cap-weight",
             os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.05"),
         ]
+        if _env_flag("HL_AP_CTA_COV_VOL_TARGET", True):
+            cmd.append("--enable-cta-cov-vol-target")
+        if _env_flag("HL_AP_CTA_DONCHIAN_BLEND", True):
+            cmd.append("--enable-cta-donchian-blend")
+        if _env_flag("HL_AP_SCALE_BOOTSTRAP_BY_DEPLOYED", True):
+            cmd.append("--scale-bootstrap-by-deployed-frac")
+        if _env_flag("HL_AP_USE_MAKER_REBAL_COSTS", True):
+            cmd.append("--use-sleeve-maker-rebalance-costs")
         if _env_flag("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", False):
             cmd.append("--enforce-readiness-caps")
         else:

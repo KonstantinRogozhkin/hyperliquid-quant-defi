@@ -71,8 +71,15 @@ def main(
     micro_alpha_post_gate_target_weight: float = typer.Option(0.045, help="Target micro_alpha_paper weight after 14-day Go-Live Gate confirmation"),
     micro_alpha_post_gate_cap_weight: float = typer.Option(0.05, help="Max micro_alpha_paper weight after 14-day Go-Live Gate confirmation"),
     charge_mgmt_fee_on_passive_reserves: bool = typer.Option(False, help="Charge 1% mgmt fee on passive Tier-0/HLP reserves (False = active risk capital only)"),
-    perf_fee_hurdle_tier0: bool = typer.Option(False, "--perf-fee-hurdle-tier0/--no-perf-fee-hurdle-tier0", help="Compound HWM hurdle at live Tier-0 lending APR so performance fee is charged only on excess alpha"),
+    perf_fee_hurdle_tier0: bool = typer.Option(True, "--perf-fee-hurdle-tier0/--no-perf-fee-hurdle-tier0", help="Compound HWM hurdle at live Tier-0 lending APR so performance fee is charged only on excess alpha"),
     enable_cta_collateral_yield: bool = typer.Option(True, help="Credit Tier-0 lending yield on Crisis-CTA idle USDC collateral"),
+    max_directional_weight: float = typer.Option(0.05, help="Hard directional allocation cap for Crisis-CTA sleeve (0.05 default; 0.15 with CTA v2)"),
+    cta_universe: str = typer.Option(",".join(ap.CTA_UNIVERSE), help="Comma-separated HyperCore perp universe for Crisis-CTA"),
+    enable_cta_cov_vol_target: bool = typer.Option(False, "--enable-cta-cov-vol-target/--no-cta-cov-vol-target", help="Use shrinkage covariance-adjusted portfolio volatility targeting for Crisis-CTA"),
+    enable_cta_donchian_blend: bool = typer.Option(False, "--enable-cta-donchian-blend/--no-cta-donchian-blend", help="Blend 50/50 causal Donchian(7d,3d) breakout overlay into Crisis-CTA TSMOM"),
+    cta_chandelier_atr_mult: float = typer.Option(0.0, help="Symmetric N*ATR Chandelier stop multiplier for Crisis-CTA longs & shorts (0 = disabled)"),
+    scale_bootstrap_by_deployed_frac: bool = typer.Option(False, "--scale-bootstrap-by-deployed-frac/--no-scale-bootstrap-by-deployed-frac", help="Scale initial bootstrap rebalance cost by sleeve deployed_frac"),
+    use_sleeve_maker_rebalance_costs: bool = typer.Option(False, "--use-sleeve-maker-rebalance-costs/--no-use-sleeve-maker-rebalance-costs", help="Use per-sleeve ALO maker / HIP-3 Growth rebalance costs instead of flat taker bps"),
     cta_target_ann_vol: float = typer.Option(0.25, help="Target annualized vol for Crisis-CTA sleeve (scales hedge notional within <=5% cap)"),
     cta_oversold_30d_ret_threshold: float = typer.Option(-0.30, help="30d return threshold triggering mild oversold short haircut in Crisis-CTA"),
     cta_oversold_short_scale: float = typer.Option(0.70, help="Short size multiplier when 30d return breaches oversold threshold"),
@@ -85,7 +92,17 @@ def main(
     micro_alpha_unproven_cap_weight: float = typer.Option(1.0, help="Cap for micro_alpha_paper while closed_trades < 100 or ex-outlier Sharpe < 0.5"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
+    parsed_cta_universe = tuple(
+        c.strip() for c in str(cta_universe or "").split(",") if c.strip()
+    ) or ap.CTA_UNIVERSE
     cfg = ap.AutopilotConfig(
+        max_directional_weight=max_directional_weight,
+        cta_universe=parsed_cta_universe,
+        enable_cta_cov_vol_target=enable_cta_cov_vol_target,
+        enable_cta_donchian_blend=enable_cta_donchian_blend,
+        cta_chandelier_atr_mult=cta_chandelier_atr_mult,
+        scale_bootstrap_by_deployed_frac=scale_bootstrap_by_deployed_frac,
+        use_sleeve_maker_rebalance_costs=use_sleeve_maker_rebalance_costs,
         rebalance_deadband_pct=rebalance_deadband_pct,
         rebalance_l1_deadband_pct=rebalance_l1_deadband_pct,
         min_rebalance_interval_hours=min_rebalance_interval_hours,
