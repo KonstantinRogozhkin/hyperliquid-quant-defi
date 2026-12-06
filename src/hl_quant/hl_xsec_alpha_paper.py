@@ -140,6 +140,7 @@ class XSecAlphaConfig:
     idle_cash_lending_apr_pct: float | None = None
     margin_buffer_share: float = 0.05
     blacklisted_coins: tuple[str, ...] = ()
+    min_expected_edge_to_cost_ratio: float = 0.0
     strategy_id: str = "xsec_alpha_paper"
 
     @property
@@ -437,6 +438,42 @@ def _project_dollar_and_beta_neutral(
     if min_ratio < 1.0:
         w = w * max(0.0, min_ratio)
     return {c: float(w[i]) for i, c in enumerate(coins) if abs(float(w[i])) > 1e-6}
+
+
+def _clamp_directional_exposure_targets(
+    targets: dict[str, float],
+    *,
+    equity_usd: float,
+    max_net_frac: float = 0.02,
+    frozen_net_dollar_usd: float = 0.0,
+    min_position_notional_usd: float = 250.0,
+) -> dict[str, float]:
+    """Clamp post-sizing targets so |net_directional_exposure| <= max_net_frac * equity_usd."""
+    out = dict(targets)
+    eq = max(1.0, float(equity_usd))
+    max_net_usd = max(0.0, float(max_net_frac)) * eq
+    net_dollar = sum(out.values()) + float(frozen_net_dollar_usd)
+    if abs(net_dollar) <= max_net_usd + 1e-6:
+        return out
+    if net_dollar > max_net_usd:
+        excess = net_dollar - max_net_usd
+        long_sum = sum(v for v in out.values() if v > 0.0)
+        if long_sum > 1e-6:
+            scale = max(0.0, (long_sum - excess) / long_sum)
+            for c, v in list(out.items()):
+                if v > 0.0:
+                    nv = v * scale
+                    out[c] = nv if abs(nv) >= min_position_notional_usd else 0.0
+    elif net_dollar < -max_net_usd:
+        excess = -net_dollar - max_net_usd
+        short_sum = sum(-v for v in out.values() if v < 0.0)
+        if short_sum > 1e-6:
+            scale = max(0.0, (short_sum - excess) / short_sum)
+            for c, v in list(out.items()):
+                if v < 0.0:
+                    nv = v * scale
+                    out[c] = nv if abs(nv) >= min_position_notional_usd else 0.0
+    return out
 
 
 def compute_xsec_target_weights(
@@ -836,6 +873,7 @@ def compute_xsec_target_weights(
     z_var_ratio = _norm_fn({c: var_ratio_raw[c] for c in alpha_coins if c in var_ratio_raw}) if use_var_ratio else {}
 
     raw_w: dict[str, float] = {}
+    scores_by_coin: dict[str, float] = {}
     for c in alpha_coins:
         w_sum = 0.0
         comp = 0.0
@@ -866,6 +904,7 @@ def compute_xsec_target_weights(
         if w_sum <= 1e-9:
             continue
         score = comp / w_sum
+        scores_by_coin[c] = round(score, 6)
         raw_w[c] = score / max(vols.get(c, 0.01), 0.002)
 
     per_coin_caps: dict[str, float] | None = None
@@ -937,6 +976,8 @@ def compute_xsec_target_weights(
             for c in (set(target_weights.keys()) | (set(held_coins or ()) & set(betas.keys())))
         },
         "impact_bps": {c: round(float(impact_by_coin.get(c, 0.0)), 2) for c in target_weights},
+        "scores": {c: scores_by_coin[c] for c in target_weights if c in scores_by_coin},
+        "vols": {c: round(float(vols.get(c, 0.01)), 6) for c in target_weights},
         "rejected": rejected,
     }
     return target_weights, meta
@@ -1713,7 +1754,8 @@ def run_xsec_alpha_paper_tick(
         and (not exit_only)
         and len(positions) >= 2
         and (
-            (
+            (abs(pre_net_dollar) / mid_equity) > 0.035
+            or (
                 cfg.drift_recenter_net_delta_frac > 0.0
                 and (abs(pre_net_dollar) / mid_equity) >= cfg.drift_recenter_net_delta_frac
             )
@@ -1931,9 +1973,36 @@ def run_xsec_alpha_paper_tick(
                     planned_targets_map[coin] = cur_signed_ntl
                     skipped_deadband_coins.append(coin)
                 else:
-                    planned_targets_map[coin] = raw_t
-                    if in_spread_hysteresis:
-                        spread_capped_coins[coin] = abs(raw_t)
+                    edge_cost_blocked = False
+                    if (
+                        cfg.min_expected_edge_to_cost_ratio > 0.0
+                        and raw_t != 0.0
+                        and (not is_closing)
+                        and (not is_defensive_trim)
+                        and (is_opening or is_flip or abs(raw_t) > abs(cur_signed_ntl))
+                    ):
+                        score_c = abs(_f((sig_meta.get("scores") or {}).get(coin), 0.0))
+                        vol_c = max(1e-4, _f((sig_meta.get("vols") or {}).get(coin), 0.01))
+                        exp_edge_bps = score_c * vol_c * math.sqrt(max(1.0, float(cfg.rebalance_interval_hours))) * 1e4 * 0.05
+                        eff_imp_c = imp_bps_cur if (imp_bps_cur is not None and imp_bps_cur >= 0.0) else cfg.max_impact_spread_bps
+                        rt_cost_bps_c = 2.0 * (cfg.base_fee_bps + max(cfg.min_slippage_bps, 0.5 * eff_imp_c))
+                        if exp_edge_bps < float(cfg.min_expected_edge_to_cost_ratio) * max(rt_cost_bps_c, 1e-6):
+                            edge_cost_blocked = True
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=coin,
+                                venue="hyperliquid",
+                                apr_pct=exp_edge_bps,
+                                reason="edge_to_cost",
+                                detail=f"edge={exp_edge_bps:.1f}bps<{cfg.min_expected_edge_to_cost_ratio:.2f}x*{rt_cost_bps_c:.1f}bps",
+                            )
+                    if edge_cost_blocked:
+                        planned_targets_map[coin] = 0.0 if (is_opening or is_flip) else cur_signed_ntl
+                    else:
+                        planned_targets_map[coin] = raw_t
+                        if in_spread_hysteresis:
+                            spread_capped_coins[coin] = abs(raw_t)
 
             # Enforce guarded gross leverage ceiling when defensive DVOL / DD cut is active
             if defensive_gross_cut and eff_gross > 0.0:
@@ -1980,7 +2049,7 @@ def run_xsec_alpha_paper_tick(
                     raw_targets_map,
                     skipped_deadband_coins,
                     equity_usd=mid_equity,
-                    max_net_delta_frac=cfg.max_post_deadband_net_delta_frac,
+                    max_net_delta_frac=min(cfg.max_post_deadband_net_delta_frac, 0.02) if cfg.max_post_deadband_net_delta_frac > 0.0 else 0.02,
                     min_position_notional_usd=cfg.min_position_notional_usd,
                     frozen_net_dollar_usd=frozen_net_dollar_usd,
                     betas=proj_betas,
@@ -1988,6 +2057,14 @@ def run_xsec_alpha_paper_tick(
                     max_net_beta=(cfg.max_post_deadband_net_beta if cfg.btc_beta_neutralize else 0.0),
                     max_single_notional_usd=cfg.max_single_coin_weight * mid_equity,
                     max_notional_by_coin=proj_coin_caps,
+                )
+            if not intentional_flatten:
+                planned_targets_map = _clamp_directional_exposure_targets(
+                    planned_targets_map,
+                    equity_usd=mid_equity,
+                    max_net_frac=0.02,
+                    frozen_net_dollar_usd=frozen_net_dollar_usd,
+                    min_position_notional_usd=cfg.min_position_notional_usd,
                 )
             exec_planned_targets = planned_targets_map
             exec_valid_coins = valid_exec_coins
@@ -2036,6 +2113,13 @@ def run_xsec_alpha_paper_tick(
                 max_net_beta=(cfg.max_post_deadband_net_beta if cfg.btc_beta_neutralize else 0.0),
                 max_single_notional_usd=cfg.max_single_coin_weight * mid_equity,
                 max_notional_by_coin=rc_coin_caps,
+            )
+            recentered = _clamp_directional_exposure_targets(
+                recentered,
+                equity_usd=mid_equity,
+                max_net_frac=0.02,
+                frozen_net_dollar_usd=rc_frozen_dollar,
+                min_position_notional_usd=cfg.min_position_notional_usd,
             )
             if any(abs(recentered.get(c, 0.0) - rc_planned.get(c, 0.0)) > 1e-6 for c in rc_valid):
                 did_drift_recenter = True

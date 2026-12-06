@@ -248,6 +248,14 @@ def get_mainnet_watch_wallets() -> list[str]:
     return parse_wallet_env_list(os.environ.get("HL_MAINNET_WATCH_ADDRESSES"))
 
 
+def get_revoked_api_token_jtis() -> frozenset[str]:
+    """Parse comma-separated revoked API token ``jti`` values from ``HL_REVOKED_API_TOKEN_JTIS``."""
+    raw = os.environ.get("HL_REVOKED_API_TOKEN_JTIS", "")
+    if not raw.strip():
+        return frozenset()
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
 def live_cache_ttl_s() -> float:
     raw = os.environ.get("HL_LIVE_CACHE_TTL_S", "").strip()
     if not raw:
@@ -594,6 +602,8 @@ class SiweAuthManager:
         jti = str(payload.get("jti") or "")
         now = float(now_s if now_s is not None else time.time())
         if not addr or not jti or exp <= now:
+            return None
+        if jti in get_revoked_api_token_jtis():
             return None
 
         admin_wallets = get_admin_wallets()
@@ -1631,6 +1641,7 @@ class LiveDeskService:
         *,
         clip_usd: float = 10_000.0,
         short_hl: bool = True,
+        force: bool = False,
         now_s: float | None = None,
     ) -> dict[str, Any]:
         """Fetch L2 orderbooks for HL and target venue and evaluate multi-clip executable basis (2s TTL)."""
@@ -1639,7 +1650,8 @@ class LiveDeskService:
         clean_venue = str(venue).strip().lower()
         eff_clip = round(float(clip_usd), 2)
         cache_key = f"arb_depth:{clean_coin}:{clean_venue}:{eff_clip}:{int(bool(short_hl))}"
-        ok, cached, _ = self._cache_get(cache_key, 2.0, now_mono)
+        eff_ttl = 0.0 if force else 2.0
+        ok, cached, _ = self._cache_get(cache_key, eff_ttl, now_mono)
         if ok and isinstance(cached, dict):
             return cached
 

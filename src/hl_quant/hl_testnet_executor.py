@@ -187,6 +187,7 @@ class RiskLimits:
             "min_entry_top5_depth_usd": DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD,
             "min_entry_depth_order_mult": 5.0,
             "enforce_paper_universe_parity": True,
+            "blocked_coins": DEFAULT_TESTNET_BLOCKED_COINS,
         }
         defaults.update(overrides)
         return cls(**defaults)
@@ -3587,6 +3588,13 @@ def save_high_water_mark(
         except (OSError, ValueError, TypeError):
             pass
     payload["high_water_mark_usd"] = float(value)
+    if path.is_file():
+        try:
+            if prev_hwm > 0.0 and math.isfinite(prev_hwm):
+                cur_val = float(value)
+                payload["high_water_mark_usd"] = max(prev_hwm, cur_val) if (math.isfinite(cur_val) and cur_val > 0.0) else prev_hwm
+        except (NameError, ValueError, TypeError):
+            pass
     if net_external_flow_usd is not None and math.isfinite(net_external_flow_usd):
         payload["net_external_flow_usd"] = float(net_external_flow_usd)
     if last_equity_usd is not None and math.isfinite(last_equity_usd) and last_equity_usd > 0.0:
@@ -3901,7 +3909,7 @@ def evaluate_testnet_l2_liquidity_filters(
     for coin, (bid, ask, _) in bbo.items():
         coin_reasons: list[str] = []
         mid = 0.5 * (bid + ask)
-        if not math.isfinite(mid) or mid <= 0.0:
+        if not (math.isfinite(bid) and math.isfinite(ask) and bid > 0.0 and ask >= bid and math.isfinite(mid) and mid > 0.0):
             coin_reasons.append("testnet_l2_spread_exceeded")
             if book_depth_usd is not None:
                 coin_reasons.append("testnet_l2_depth_insufficient")
@@ -4732,6 +4740,17 @@ def _execute_two_leg_sequential(
                     )
                 )
 
+        expected_signed_sz_b: dict[str, float] = {}
+        for o in leg_b:
+            expected_signed_sz_b[o.coin] = expected_signed_sz_b.get(o.coin, 0.0) + (o.sz if o.side == "buy" else -o.sz)
+        entry_base_pos_b: dict[str, float] = {}
+        for c_b, exp_sz_b in expected_signed_sz_b.items():
+            raw_pos_b = float(cur_acct.positions_sz.get(c_b, 0.0) or 0.0)
+            if (raw_pos_b * exp_sz_b < 0.0) or (c_b in ro_coins and raw_pos_b * exp_sz_b <= 0.0):
+                entry_base_pos_b[c_b] = 0.0
+            else:
+                entry_base_pos_b[c_b] = raw_pos_b
+
         if scaled_b:
             resps_b = _submit_alo_orders(adapter, scaled_b, meta=meta)
             submitted.extend(scaled_b)
@@ -4758,6 +4777,162 @@ def _execute_two_leg_sequential(
                     "first_leg_cancel_unconfirmed": cancel_unconfirmed,
                 }
             )
+
+        # Bounded IOC hedge/completion fallback: if paired ALO partial fill leaves unhedged delta > 1.5%
+        # of slot notional, cancel any resting leg_b ALO orders and submit a separate canonical IOC
+        # hedge or reduce_only order (never mixing IOC into place_bulk_alo_orders).
+        def _leg_filled_ntl(
+            snap: AccountSnapshot,
+            exp_map: dict[str, float],
+            base_map: dict[str, float],
+            leg_orders: list[PlannedOrder],
+        ) -> float:
+            tot = 0.0
+            for c_l, exp_sz_l in exp_map.items():
+                if abs(exp_sz_l) <= 1e-12:
+                    continue
+                cur_sz_l = float(snap.positions_sz.get(c_l, 0.0) or 0.0)
+                delta_l = cur_sz_l - base_map.get(c_l, 0.0)
+                prog_l = max(0.0, min(abs(exp_sz_l), delta_l if exp_sz_l > 0 else -delta_l))
+                px_l = 0.5 * (cur_bbo[c_l][0] + cur_bbo[c_l][1]) if c_l in cur_bbo else next(
+                    (o.limit_px for o in leg_orders if o.coin == c_l), 0.0
+                )
+                tot += prog_l * px_l
+            return tot
+
+        slot_notional = max(planned_a_ntl, planned_b_ntl, 1e-9)
+        if hasattr(adapter, "place_ioc_order") and slot_notional > 1e-6:
+            if scaled_b:
+                cur_acct = fetch_account_fn()
+                resting_b = [
+                    o
+                    for o in cur_acct.open_orders
+                    if str(o.get("coin") or "") in leg_b_coins
+                    and safe_int(o.get("oid")) not in f_oids
+                    and not bool(o.get("reduceOnly"))
+                ]
+                if resting_b and poll_s > 0.0:
+                    sleep_fn(min(poll_s, max(0.05, timeout_s * 0.25)))
+                    cur_acct = fetch_account_fn()
+            leg_a_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz, entry_base_pos, leg_a)
+            leg_b_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz_b, entry_base_pos_b, leg_b)
+            unhedged_delta_usd = leg_a_filled_ntl - leg_b_filled_ntl
+            if abs(unhedged_delta_usd) > 0.015 * slot_notional:
+                resting_b = [
+                    o
+                    for o in cur_acct.open_orders
+                    if str(o.get("coin") or "") in leg_b_coins
+                    and safe_int(o.get("oid")) not in f_oids
+                    and not bool(o.get("reduceOnly"))
+                ]
+                if resting_b:
+                    try:
+                        adapter.cancel_all_open_orders(resting_b, fast=True)
+                    except Exception:
+                        pass
+                    cur_acct = fetch_account_fn()
+                    leg_a_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz, entry_base_pos, leg_a)
+                    leg_b_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz_b, entry_base_pos_b, leg_b)
+                    unhedged_delta_usd = leg_a_filled_ntl - leg_b_filled_ntl
+                if abs(unhedged_delta_usd) > 0.015 * slot_notional:
+                    ioc_submitted = False
+                    # Prefer completing the liquid leg_b hedge when unhedged_delta_usd > 0 and above min_order_usd
+                    if unhedged_delta_usd > 0.0 and unhedged_delta_usd >= float(limits.min_order_usd):
+                        for o_b in leg_b:
+                            if o_b.coin not in meta or o_b.coin not in cur_bbo:
+                                continue
+                            bid_b, ask_b, _ = cur_bbo[o_b.coin]
+                            mid_b = 0.5 * (bid_b + ask_b)
+                            if mid_b <= 0.0:
+                                continue
+                            spec_b = meta[o_b.coin]
+                            ioc_px = _ioc_cross_price(
+                                o_b.side,
+                                bid_b,
+                                ask_b,
+                                spec_b.sz_decimals,
+                                collar_bps=limits.ioc_chase_slippage_bps,
+                                ref_px=float(cur_ref_px.get(o_b.coin) or 0.0),
+                                max_oracle_dev_pct=_effective_entry_oracle_dev_cap(o_b.coin, limits),
+                            )
+                            ioc_sz = round_hl_size(unhedged_delta_usd / mid_b, spec_b.sz_decimals)
+                            if ioc_px > 0.0 and ioc_sz > 0.0 and ioc_sz * mid_b >= float(limits.min_order_usd):
+                                ioc_ord = PlannedOrder(
+                                    coin=o_b.coin,
+                                    side=o_b.side,
+                                    limit_px=ioc_px,
+                                    sz=ioc_sz,
+                                    notional_usd=round(ioc_sz * ioc_px, 2),
+                                    reduce_only=False,
+                                    tif="Ioc",
+                                )
+                                ioc_resp = adapter.place_ioc_order(ioc_ord)
+                                submitted.append(ioc_ord)
+                                placed.append(ioc_resp)
+                                ioc_submitted = True
+                                events.append(
+                                    {
+                                        "unit": unit_label,
+                                        "phase": "ioc_hedge_completion_fallback",
+                                        "coin": o_b.coin,
+                                        "side": o_b.side,
+                                        "reduce_only": False,
+                                        "unhedged_delta_usd": round(unhedged_delta_usd, 4),
+                                        "unhedged_pct_of_slot": round((unhedged_delta_usd / slot_notional) * 100.0, 4),
+                                    }
+                                )
+                                break
+                    # Otherwise (or if over-hedged), submit canonical reduce_only IOC unwind on the filled excess leg
+                    if not ioc_submitted:
+                        excess_orders = leg_a if unhedged_delta_usd > 0.0 else leg_b
+                        for o_ex in excess_orders:
+                            if o_ex.coin not in meta or o_ex.coin not in cur_bbo:
+                                continue
+                            cur_sz_ex = float(cur_acct.positions_sz.get(o_ex.coin, 0.0) or 0.0)
+                            if abs(cur_sz_ex) <= 1e-12:
+                                continue
+                            close_side = "sell" if cur_sz_ex > 0.0 else "buy"
+                            bid_ex, ask_ex, _ = cur_bbo[o_ex.coin]
+                            mid_ex = 0.5 * (bid_ex + ask_ex)
+                            if mid_ex <= 0.0:
+                                continue
+                            spec_ex = meta[o_ex.coin]
+                            ioc_px = _ioc_cross_price(
+                                close_side,
+                                bid_ex,
+                                ask_ex,
+                                spec_ex.sz_decimals,
+                                collar_bps=limits.ioc_chase_slippage_bps,
+                                ref_px=float(cur_ref_px.get(o_ex.coin) or 0.0),
+                                max_oracle_dev_pct=float(limits.max_exit_oracle_collar_pct),
+                            )
+                            target_close_sz = min(abs(cur_sz_ex), abs(unhedged_delta_usd) / mid_ex)
+                            ioc_sz = round_hl_size(target_close_sz, spec_ex.sz_decimals)
+                            if ioc_px > 0.0 and ioc_sz > 0.0:
+                                ioc_ord = PlannedOrder(
+                                    coin=o_ex.coin,
+                                    side=close_side,
+                                    limit_px=ioc_px,
+                                    sz=ioc_sz,
+                                    notional_usd=round(ioc_sz * ioc_px, 2),
+                                    reduce_only=True,
+                                    tif="Ioc",
+                                )
+                                ioc_resp = adapter.place_ioc_order(ioc_ord)
+                                submitted.append(ioc_ord)
+                                placed.append(ioc_resp)
+                                events.append(
+                                    {
+                                        "unit": unit_label,
+                                        "phase": "ioc_reduce_unhedged_fallback",
+                                        "coin": o_ex.coin,
+                                        "side": close_side,
+                                        "reduce_only": True,
+                                        "unhedged_delta_usd": round(unhedged_delta_usd, 4),
+                                        "unhedged_pct_of_slot": round((abs(unhedged_delta_usd) / slot_notional) * 100.0, 4),
+                                    }
+                                )
+                                break
 
     return submitted, placed, {"enabled": True, "units": len(units), "events": events}
 
@@ -4915,7 +5090,7 @@ def execute_rebalance_cycle(
         if oracle_equity_usd is not None and math.isfinite(oracle_equity_usd)
         else account.equity_usd
     )
-    hwm = max(float(high_water_mark_usd or 0.0), 0.0) or max(eff_dd_eq, 0.0)
+    hwm = max(float(high_water_mark_usd or 0.0), max(eff_dd_eq, 0.0))
     foreign_oids = {int(o) for o in (foreign_order_oids or set())}
     foreign_order_coins = {
         str(o.get("coin") or "")

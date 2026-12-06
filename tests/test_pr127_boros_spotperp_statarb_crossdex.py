@@ -596,7 +596,7 @@ def test_scheduler_wires_pr127_production_flags(tmp_path: Path) -> None:
     assert "--allow-negative-funding" in sa_cmd
     assert "--max-adverse-funding-apr-pct" in sa_cmd and "15.0" in sa_cmd
     assert "--settlement-min-pos-apr-pct" in ma_cmd and "50.0" in ma_cmd
-    assert "--settlement-short-positive-funding-only" in ma_cmd
+    assert "--allow-negative-funding-settlement" in ma_cmd
     assert "--no-h2-bounce-enabled" in ma_cmd
     assert "--no-enable-paradex" in cd_cmd
     assert "--no-enable-dydx" in cd_cmd

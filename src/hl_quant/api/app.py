@@ -642,6 +642,36 @@ def create_app(
     resolved_built_at = (built_at if built_at is not None else os.environ.get("HL_BUILT_AT", "")).strip()
     siwe_auth = auth_manager if auth_manager is not None else SiweAuthManager()
     live_desk = live_service if live_service is not None else LiveDeskService()
+    fanout_rl_lock = threading.Lock()
+    fanout_rl_hits: dict[str, list[float]] = {}
+
+    def _enforce_live_fanout_rate_limit(request: Request) -> None:
+        raw_lim = os.environ.get("HL_LIVE_FANOUT_RATE_LIMIT_PER_MIN", "").strip()
+        try:
+            limit_per_min = max(1, int(raw_lim)) if raw_lim else 30
+        except ValueError:
+            limit_per_min = 30
+        client_ip = (request.client.host if request.client and request.client.host else "unknown")[:64]
+        now_m = time.monotonic()
+        cutoff_m = now_m - 60.0
+        with fanout_rl_lock:
+            if len(fanout_rl_hits) >= 4096 and client_ip not in fanout_rl_hits:
+                stale_ips = [ip for ip, ts_list in fanout_rl_hits.items() if not ts_list or ts_list[-1] < cutoff_m]
+                for ip in stale_ips:
+                    fanout_rl_hits.pop(ip, None)
+                if len(fanout_rl_hits) >= 4096:
+                    oldest_ip = min(fanout_rl_hits, key=lambda ip: fanout_rl_hits[ip][-1] if fanout_rl_hits[ip] else 0.0)
+                    fanout_rl_hits.pop(oldest_ip, None)
+            recent = [t for t in fanout_rl_hits.get(client_ip, []) if t >= cutoff_m]
+            if len(recent) >= limit_per_min:
+                fanout_rl_hits[client_ip] = recent
+                raise HTTPException(
+                    status_code=429,
+                    detail="Rate limit exceeded for live market fan-out",
+                    headers={"Retry-After": "60"},
+                )
+            recent.append(now_m)
+            fanout_rl_hits[client_ip] = recent
 
     if warmup is None:
         should_warmup = (
@@ -873,6 +903,33 @@ def create_app(
         payload = dict(base_payload)
         payload["worker_status"] = worker_doc
         payload["artifact_freshness"] = collect_artifact_freshness(resolved_data_root)
+
+        mm_job = next(
+            (
+                j
+                for j in ((worker_doc or {}).get("jobs") or [])
+                if isinstance(j, dict) and str(j.get("name") or "") == "metamodel_paper"
+            ),
+            None,
+        )
+        paper_doc = payload.get("paper") if isinstance(payload.get("paper"), dict) else None
+        mm_disabled = bool(
+            (paper_doc is not None and paper_doc.get("disabled") is True)
+            or (
+                mm_job is not None
+                and (mm_job.get("enabled") is False or str(mm_job.get("state") or "").strip().lower() == "disabled")
+            )
+        )
+        if mm_disabled:
+            payload["paper_positions"] = []
+            if paper_doc is not None:
+                payload["paper"] = {
+                    **paper_doc,
+                    "disabled": True,
+                    "active_positions": 0,
+                    "positions": {},
+                    "nav_guard_triggered": False,
+                }
 
         # Enrich testnet_alo_live & attribution with execution_blockers / concentration_risk diagnostics
         tn_diag_bundle = build_testnet_alo_diagnostics(resolved_data_root, overview=payload)
@@ -1991,6 +2048,7 @@ def create_app(
 
     @app.get("/api/v1/live/arb-spreads")
     def live_arb_spreads(
+        request: Request,
         response: Response,
         min_day_vol_usd: float = 250_000.0,
         min_oi_usd: float = 0.0,
@@ -1999,6 +2057,9 @@ def create_app(
         force: bool = False,
     ) -> dict[str, Any]:
         _no_store(response)
+        _enforce_live_fanout_rate_limit(request)
+        claims = _resolve_read_auth_claims(request)
+        eff_force = bool(force) and (claims is not None)
         clamped_limit = min(max(int(limit), 1), 500)
         clamped_vol = min(max(float(min_day_vol_usd), 0.0), 100_000_000.0)
         clamped_oi = min(max(float(min_oi_usd), 0.0), 1_000_000_000.0)
@@ -2008,7 +2069,7 @@ def create_app(
                 min_oi_usd=clamped_oi,
                 limit=clamped_limit,
                 include_cross_venue=bool(include_cross_venue),
-                force=bool(force),
+                force=eff_force,
             )
         except Exception as exc:
             logger.warning("live_arb_spreads fetch failed: %s", type(exc).__name__)
@@ -2039,13 +2100,18 @@ def create_app(
 
     @app.get("/api/v1/live/arb-depth")
     def live_arb_depth(
+        request: Request,
         response: Response,
         coin: str,
         venue: str,
         clip_usd: float = 10_000.0,
         short_hl: bool = True,
+        force: bool = False,
     ) -> dict[str, Any]:
         _no_store(response)
+        _enforce_live_fanout_rate_limit(request)
+        claims = _resolve_read_auth_claims(request)
+        eff_force = bool(force) and (claims is not None)
         clean_coin = str(coin or "").strip()
         if not _ARB_DEPTH_COIN_RE.match(clean_coin):
             raise HTTPException(status_code=422, detail="Invalid coin parameter")
@@ -2054,11 +2120,16 @@ def create_app(
             raise HTTPException(status_code=422, detail="Unsupported venue parameter")
         clamped_clip = min(max(float(clip_usd), 100.0), 500_000.0)
         try:
+            depth_kwargs: dict[str, Any] = {
+                "clip_usd": clamped_clip,
+                "short_hl": bool(short_hl),
+            }
+            if eff_force:
+                depth_kwargs["force"] = True
             payload = live_desk.get_live_arb_depth(
                 clean_coin,
                 clean_venue,
-                clip_usd=clamped_clip,
-                short_hl=bool(short_hl),
+                **depth_kwargs,
             )
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

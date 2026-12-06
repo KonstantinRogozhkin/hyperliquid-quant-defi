@@ -703,10 +703,27 @@ def render_prometheus_metrics(
 
     # 6. Metamodel Observation Paper (5 bps)
     paper = overview.get("paper")
+    mm_job = next(
+        (j for j in ((ws.get("jobs") or []) if isinstance(ws, dict) else []) if isinstance(j, dict) and str(j.get("name") or "") == "metamodel_paper"),
+        None,
+    )
+    mm_fresh = freshness.get("metamodel_paper") if isinstance(freshness, dict) and isinstance(freshness.get("metamodel_paper"), dict) else {}
+    metamodel_disabled = bool(
+        (isinstance(paper, dict) and paper.get("disabled") is True)
+        or (mm_fresh.get("disabled") is True)
+        or (
+            isinstance(mm_job, dict)
+            and (mm_job.get("enabled") is False or str(mm_job.get("state") or "").strip().lower() == "disabled")
+        )
+    )
     if isinstance(paper, dict):
         b.emit("hl_metamodel_paper_equity_usd", paper.get("equity_usd"), help_text="Metamodel observation paper equity USD (5 bps)")
         b.emit("hl_metamodel_paper_return_pct", paper.get("return_pct"), help_text="Metamodel observation paper return %")
-        b.emit("hl_metamodel_paper_active_positions", paper.get("active_positions"), help_text="Active metamodel paper positions")
+        b.emit(
+            "hl_metamodel_paper_active_positions",
+            0 if metamodel_disabled else paper.get("active_positions"),
+            help_text="Active metamodel paper positions",
+        )
         b.emit("hl_metamodel_paper_ticks_total", paper.get("ticks"), metric_type="counter", help_text="Total metamodel paper ticks")
         if _num(paper.get("nav_guard_triggers")) is not None:
             b.emit(
@@ -1380,10 +1397,12 @@ def render_prometheus_metrics(
         sc = _num(paper.get("starting_capital_usd")) or 100_000.0
         ret = _num(paper.get("return_pct")) or 0.0
         net_r, max_dd, sh90, beta = _lb_fields("metamodel", ret)
-        pos_cnt = int(_num(paper.get("active_positions")) or 0)
-        paper_positions = overview.get("paper_positions")
-        raw_paper_pos = paper.get("positions")
-        if _num(paper.get("gross_hl")) is not None or _num(paper.get("gross_cex")) is not None:
+        pos_cnt = 0 if metamodel_disabled else int(_num(paper.get("active_positions")) or 0)
+        paper_positions = [] if metamodel_disabled else overview.get("paper_positions")
+        raw_paper_pos = {} if metamodel_disabled else paper.get("positions")
+        if metamodel_disabled:
+            mm_lev = 0.0
+        elif _num(paper.get("gross_hl")) is not None or _num(paper.get("gross_cex")) is not None:
             mm_lev = round((_num(paper.get("gross_hl")) or 0.0) + (_num(paper.get("gross_cex")) or 0.0), 4)
         elif isinstance(paper_positions, list) and paper_positions:
             mm_lev = round(sum(_metamodel_position_gross(p) for p in paper_positions if isinstance(p, dict)), 4)
@@ -1413,7 +1432,7 @@ def render_prometheus_metrics(
             strategy="metamodel_5bps",
             category="Observation",
             mode="paper",
-            status_ok=not bool(paper.get("nav_guard_triggered")),
+            status_ok=True if metamodel_disabled else (not bool(paper.get("nav_guard_triggered"))),
             equity_usd=eq,
             starting_capital_usd=sc,
             return_pct=ret,

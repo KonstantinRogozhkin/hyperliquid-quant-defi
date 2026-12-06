@@ -76,6 +76,7 @@ class MicroAlphaPaperConfig:
     enforce_settlement_entry_window: bool = False
     settlement_entry_window_start_sec: int = 54 * 60
     settlement_entry_window_end_sec: int = 59 * 60 + 45
+    allow_long_negative_funding: bool = False
     settlement_min_abs_apr_pct: float = 0.0
     settlement_min_pos_apr_pct: float = 0.0  # > 0 sets an asymmetric lower floor for positive funding (short-perp) entries
     settlement_short_positive_funding_only: bool = False  # True blocks negative-expectancy LONG-negative-funding :00 trades
@@ -554,19 +555,31 @@ def _load_onchain_h2_clusters(
     return obs_ms, out
 
 
-def _resolve_reserve_sweep_config(state_dir: Path, cfg: MicroAlphaPaperConfig) -> tuple[bool, float]:
+def _resolve_reserve_sweep_config(
+    state_dir: Path, cfg: MicroAlphaPaperConfig, *, has_open_positions: bool = True
+) -> tuple[bool, float]:
     """Resolve Tier-0 idle-cash reserve sweep toggle and live benchmark APR (%)."""
     enabled = (
         bool(cfg.reserve_sweep_enabled)
         if cfg.reserve_sweep_enabled is not None
-        else (cfg.idle_cash_lending_apr_pct > 0.0)
+        else ((cfg.idle_cash_lending_apr_pct > 0.0) or (not has_open_positions))
     )
     if not enabled:
         return False, 0.0
     fallback = cfg.idle_cash_lending_apr_pct if cfg.idle_cash_lending_apr_pct > 0.0 else 10.42
     if cfg.use_live_reserve_benchmark:
+        parent = state_dir.parent
+        eff_root = (
+            parent.parent
+            if (
+                parent.name == "paper"
+                and not (parent / "hl_hyperevm_defi").exists()
+                and not (parent / "hl_hyperevm_yield_stack").exists()
+            )
+            else parent
+        )
         tier0_apr, _hlp_apr, _bench = resolve_live_reserve_benchmark_apr(
-            state_dir.parent,
+            eff_root,
             default_tier0_apr_pct=fallback,
         )
         return True, round(max(0.0, float(tier0_apr)), 4)
@@ -1034,7 +1047,8 @@ def run_micro_alpha_paper_tick(
     fresh_snapshot = snap_obs_ms > prev_snap_obs_ms or prev_snap_obs_ms == 0
 
     # Tier-0 idle cash reserve sweep accrual (idempotent via last_idle_accrual_ms)
-    reserve_sweep_enabled, reserve_apr_pct = _resolve_reserve_sweep_config(state_dir, cfg)
+    has_open = bool((state.get("positions") or {}) or (state.get("settlement_positions") or {}))
+    reserve_sweep_enabled, reserve_apr_pct = _resolve_reserve_sweep_config(state_dir, cfg, has_open_positions=has_open)
     prev_equity_start = _f(state.get("equity_usd"), cfg.starting_capital_usd)
     prev_swept = max(0.0, _f(state.get("swept_treasury_usd"), _f(state.get("pooled_treasury_usd"), 0.0)))
     locked_start = _compute_locked_margin_usd(positions, settlement_positions, cfg)
@@ -1555,7 +1569,7 @@ def run_micro_alpha_paper_tick(
                 eff_side = snap_side
                 live_fund_delta_bps = 0.0
             eff_fund_apr_pct = eff_fund_bps * 87.6
-            if cfg.settlement_short_positive_funding_only and eff_fund_apr_pct <= 0.0:
+            if cfg.settlement_short_positive_funding_only and not cfg.allow_long_negative_funding and eff_fund_apr_pct <= 0.0:
                 record_gate_rejection(
                     state,
                     ts_ms=ts_ms,

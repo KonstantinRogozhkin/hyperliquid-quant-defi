@@ -341,7 +341,7 @@ def test_cta_valuation_payback_and_six_fee_leak_fixes(tmp_path: Path, monkeypatc
     assert cli_res.exit_code == 0, cli_res.output
     parsed_cfg: ap.AutopilotConfig = captured["cfg"]
     assert parsed_cfg.max_directional_weight == pytest.approx(0.10)
-    assert parsed_cfg.min_crisis_cta_floor_weight == pytest.approx(0.08)
+    assert parsed_cfg.min_crisis_cta_floor_weight == pytest.approx(0.0)
     assert len(parsed_cfg.cta_universe) == 22
     assert parsed_cfg.cta_tsmom_horizons == (10, 20, 40, 60)
     assert parsed_cfg.cta_hip3_tsmom_horizons == (10, 20, 40, 60)

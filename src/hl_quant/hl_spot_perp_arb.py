@@ -2462,7 +2462,7 @@ def run_spot_perp_paper_tick(
         swept_prev = max(0.0, _f(state.get("swept_treasury_usd"), _f(state.get("pooled_treasury_usd"), 0.0)))
         tick_idle_yield_usd = (
             accrue_treasury_yield(swept_prev, tier0_apr_eff, idle_dt_hours)
-            if (cfg.enable_treasury_auto_sweep and idle_dt_hours > 0.0 and swept_prev > 0.0)
+            if ((cfg.enable_treasury_auto_sweep or cfg.enable_idle_hlp_sweep) and idle_dt_hours > 0.0 and swept_prev > 0.0)
             else 0.0
         )
         free_cash = round(free_cash_prev + swept_prev + tick_idle_yield_usd, 4)
@@ -2824,7 +2824,7 @@ def run_spot_perp_paper_tick(
         elif not jump_exceeded:
             nav_guard_pending = None
             nav_guard_pending_ret = None
-        swept_usd = 0.0 if cfg.enable_treasury_auto_sweep else swept_prev
+        swept_usd = 0.0 if (cfg.enable_treasury_auto_sweep or cfg.enable_idle_hlp_sweep) else swept_prev
         if jump_exceeded:
             if nav_guard_pending is None:
                 nav_guard_pending = ts_ms
@@ -3370,8 +3370,17 @@ def run_spot_perp_paper_tick(
                         )
                         hyst_ewma_hit = (
                             ewma_12h < cfg.exit_ewma_apr_threshold
-                            and neg_streak_h >= float(cfg.hysteresis_min_neg_hours)
-                            and (held_h >= eff_soft_min_hold_h or bleed_allows_pre_payback_exit)
+                            and neg_streak_h >= max(2.0 if live_dir_apr > -20.0 else 0.0, float(cfg.hysteresis_min_neg_hours))
+                            and (
+                                held_h >= eff_soft_min_hold_h
+                                or (
+                                    bleed_allows_pre_payback_exit
+                                    and (
+                                        live_dir_apr <= -20.0
+                                        or cum_bleed_usd >= max(0.35, cfg.hysteresis_bleed_exit_cost_ratio) * max(est_exit_chk, 0.01)
+                                    )
+                                )
+                            )
                         )
                         if hyst_bleed_hit or hyst_ewma_hit:
                             exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
@@ -3396,9 +3405,20 @@ def run_spot_perp_paper_tick(
                                 now_ms=ts_ms,
                                 min_spacing_hours=cfg.min_streak_spacing_hours,
                             )
+                            early_zero_fund_moderate = (
+                                live_dir_apr > -20.0
+                                and held_h < eff_soft_min_hold_h
+                                and float(pos.get("cum_funding_usd", 0.0)) <= 0.0
+                            )
+                            req_flip_ticks = max(2 if early_zero_fund_moderate else 1, cfg.hard_flip_confirm_ticks)
+                            moderate_flip_bleed_ok = (
+                                (not early_zero_fund_moderate)
+                                or bleed_8h_usd >= max(0.35, cfg.payback_bleed_exit_cost_ratio) * max(est_exit_chk, 0.01)
+                            )
                             if (
-                                streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks)
+                                streak_count(pos["hard_flip_streak"]) >= req_flip_ticks
                                 and bleed_allows_pre_payback_exit
+                                and moderate_flip_bleed_ok
                             ):
                                 exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
                         else:
@@ -4605,7 +4625,7 @@ def run_spot_perp_paper_tick(
 
         # 5c. F4: Unified Treasury / Tier-0 Lending Auto-Sweep beyond <=10% margin buffer (100% when 0 positions)
         if not nav_guard_triggered:
-            if cfg.enable_treasury_auto_sweep:
+            if cfg.enable_treasury_auto_sweep or cfg.enable_idle_hlp_sweep:
                 if free_cash < 0.0:
                     swept_usd = 0.0
                     state["free_cash_usd"] = round(free_cash, 4)
@@ -4630,11 +4650,16 @@ def run_spot_perp_paper_tick(
                         for p in positions.values()
                     )
                     pre_sweep_eq = locked_capital_usd + hlp_usd + free_cash
+                    eff_sweep_buf_share = (
+                        min(0.10, cfg.min_cash_buffer_share, cfg.treasury_margin_buffer_share)
+                        if cfg.enable_idle_hlp_sweep
+                        else min(0.10, cfg.treasury_margin_buffer_share)
+                    )
                     sweep_res = compute_treasury_auto_sweep(
                         equity_usd=pre_sweep_eq,
                         locked_capital_usd=locked_capital_usd,
                         open_positions_count=len(positions),
-                        margin_buffer_share=min(0.10, cfg.treasury_margin_buffer_share),
+                        margin_buffer_share=eff_sweep_buf_share,
                         prev_swept_treasury_usd=swept_prev,
                         hlp_reserve_usd=hlp_usd,
                         lending_apr_pct=tier0_apr_eff,

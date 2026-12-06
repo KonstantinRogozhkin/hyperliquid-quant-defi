@@ -674,10 +674,22 @@ def _evaluate_candidate_full(
         else:
             ask_apr = raw_ask_apr
 
-    # When use_term_ewma_exit_reference=True, price entry edges purely against 72h-14d EWMA funding
-    # so a transient 1h dip below HL's 10.95% shelf can NEVER trigger a doomed short_yu entry.
-    long_edge = (ref_float - ask_apr) if ask_apr is not None else None
-    short_edge = (bid_apr - ref_float) if bid_apr is not None else None
+    # Verify entry edge against BOTH EWMA floating rate (ref_float) and live instantaneous
+    # floating rate (floating_apr) so a lagging EWMA never triggers an instant-negative-carry entry.
+    long_edge_ewma = (ref_float - ask_apr) if ask_apr is not None else None
+    long_edge_live = (floating_apr - ask_apr) if ask_apr is not None else None
+    long_edge = (
+        min(long_edge_ewma, long_edge_live)
+        if (long_edge_ewma is not None and long_edge_live is not None)
+        else None
+    )
+    short_edge_ewma = (bid_apr - ref_float) if bid_apr is not None else None
+    short_edge_live = (bid_apr - floating_apr) if bid_apr is not None else None
+    short_edge = (
+        min(short_edge_ewma, short_edge_live)
+        if (short_edge_ewma is not None and short_edge_live is not None)
+        else None
+    )
     if long_edge is not None and long_edge <= 0.0:
         long_edge = None
     if short_edge is not None and short_edge <= 0.0:
@@ -747,6 +759,12 @@ def _evaluate_candidate_full(
     if best_side is None or best_edge <= 0.0:
         return None, "ewma_edge_below_hurdle", f"edge={best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%", ["ewma_edge_below_hurdle"]
 
+    live_inst_edge = (
+        (float(floating_apr) - float(entry_fixed_apr))
+        if best_side == "long_yu"
+        else (float(entry_fixed_apr) - float(floating_apr))
+    )
+
     rt_cost_frac = rt_cost_bps / 1e4
     expected_net_spread_apr_frac = best_edge / 100.0
     min_payback_hours = (rt_cost_frac / expected_net_spread_apr_frac) * HOURS_PER_YEAR if expected_net_spread_apr_frac > 1e-9 else math.inf
@@ -754,17 +772,26 @@ def _evaluate_candidate_full(
     eff_mr = _effective_market_margin_ratio(mkt, cfg)
     gross_locked_roe_apr_pct = best_edge / max(eff_mr, 1e-6)
     spread_abs = (
-        abs(float(entry_fixed_apr) - ref_float)
-        if cfg.use_term_ewma_exit_reference
-        else min(abs(float(entry_fixed_apr) - floating_apr), abs(float(entry_fixed_apr) - ref_float))
+        min(abs(float(entry_fixed_apr) - floating_apr), abs(float(entry_fixed_apr) - ref_float))
     )
 
     # Evaluate all post-quote gates without early return to preserve exact first-hit AND full co-failure mask.
     failures: list[tuple[str, str]] = []
+    if live_inst_edge <= 0.0 or live_inst_edge < min_edge_for_venue:
+        failures.append(
+            (
+                "live_edge_below_hurdle",
+                f"live_edge={live_inst_edge:+.2f}%<min={min_edge_for_venue:.2f}%",
+            )
+        )
     if cfg.max_payback_ttm_share > 0.0:
         req_mult = 1.0 / float(cfg.max_payback_ttm_share)
         term_expected_carry_frac = expected_net_spread_apr_frac * (hours_to_maturity / HOURS_PER_YEAR)
-        if term_expected_carry_frac + 1e-12 < req_mult * rt_cost_frac or min_payback_hours > float(cfg.max_payback_ttm_share) * hours_to_maturity + 1e-6:
+        if (
+            term_expected_carry_frac < req_mult * rt_cost_frac
+            or min_payback_hours > float(cfg.max_payback_ttm_share) * hours_to_maturity
+            or round(min_payback_hours, 2) > float(cfg.max_payback_ttm_share) * round(hours_to_maturity, 2)
+        ):
             failures.append(
                 (
                     "ttm_payback_exceeds_maturity",

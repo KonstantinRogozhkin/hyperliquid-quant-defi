@@ -153,7 +153,6 @@ _CRYPTO_DVOL_SENSITIVE_HIP3_BASES: frozenset[str] = frozenset(
         "PAXG",
         "MSTR",
         "COIN",
-        "CRCL",
         "STRC",
     }
 )
@@ -163,8 +162,9 @@ def is_crypto_dvol_sensitive_coin(coin: str) -> bool:
     """Return True when ``coin`` is crypto or a crypto-proxy equity sensitive to BTC DVOL.
 
     Native HyperCore crypto perps (no ``:`` prefix) and HIP-3 crypto / crypto-proxy tickers
-    (``MSTR``, ``COIN``, ``CRCL``, ``STRC``, ``BTC``, ``ETH``, etc.) remain guarded by Deribit
-    BTC DVOL; non-crypto TradFi equities, commodities, FX, and indices are never halted by BTC DVOL.
+    (``MSTR``, ``COIN``, ``STRC``, ``BTC``, ``ETH``, etc.) remain guarded by Deribit
+    BTC DVOL; non-crypto TradFi equities, commodities, FX, and indices (including ``xyz:CRCL``,
+    ``io:*``, ``para:*``) are never halted by BTC DVOL.
     """
     c = str(coin or "").strip()
     if not c or ":" not in c:
@@ -356,6 +356,8 @@ def discover_mm_target_coins(
     maker_fee_by_coin: Mapping[str, float] | None = None,
     min_spread_to_vol_ratio: float | None = None,
     min_tkan_ic: float | None = None,
+    r2_fit_by_coin: Mapping[str, float] | None = None,
+    min_r2_ok: float = 0.5,
 ) -> tuple[str, ...]:
     """Discover HIP-3 Growth Mode (0.30 bps maker) + mid-liq alt MM targets excluding compressed majors."""
     limit = max(0, int(max_coins))
@@ -371,9 +373,18 @@ def discover_mm_target_coins(
         or sigma_1s_by_coin is not None
         or min_spread_to_vol_ratio is not None
         or min_tkan_ic is not None
+        or r2_fit_by_coin is not None
     )
 
     def _passes_v4_quality_gates(sym: str, eff_full_sp_bps: float | None) -> bool:
+        if r2_fit_by_coin is not None and sym in r2_fit_by_coin:
+            raw_r2 = r2_fit_by_coin[sym]
+            try:
+                r2_v = float(raw_r2) if raw_r2 is not None else float("nan")
+            except (TypeError, ValueError):
+                r2_v = float("nan")
+            if not math.isfinite(r2_v) or r2_v < float(min_r2_ok):
+                return False
         if min_tkan_ic is not None and tkan_ic_by_coin is not None and sym in tkan_ic_by_coin:
             ic_v = float(tkan_ic_by_coin[sym])
             if math.isfinite(ic_v) and ic_v < float(min_tkan_ic):
@@ -404,6 +415,8 @@ def discover_mm_target_coins(
             if is_hip3 and not include_hip3_growth:
                 continue
             if not is_hip3 and not include_mid_liq_alts:
+                continue
+            if not _passes_v4_quality_gates(c, (book_spread_by_coin or {}).get(c)):
                 continue
             fb.append(c)
         if fb:
@@ -6772,6 +6785,11 @@ def run_mm_paper_queue_tick(
                     for c, cm in cal_map.items()
                     if isinstance(cm, dict) and cm.get("calibration_ok")
                 }
+                r2_fit_map = {
+                    c: float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
+                    for c, cm in cal_map.items()
+                    if isinstance(cm, dict) and ("r2_fit" in cm or "calibration_ok" in cm)
+                }
                 eff_coins = discover_mm_target_coins(
                     http_client,
                     include_hip3_growth=True,
@@ -6780,9 +6798,20 @@ def run_mm_paper_queue_tick(
                     hip3_min_book_spread_bps=eff_sp_floor,
                     tkan_ic_by_coin=tkan_ic_map or None,
                     as_min_half_spread_by_coin=as_min_map or None,
+                    r2_fit_by_coin=r2_fit_map or None,
+                    min_r2_ok=0.5,
                 )
             else:
-                eff_coins = discover_mm_target_coins(http_client)
+                r2_fit_map = {
+                    c: float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
+                    for c, cm in cal_map.items()
+                    if isinstance(cm, dict) and ("r2_fit" in cm or "calibration_ok" in cm)
+                }
+                eff_coins = discover_mm_target_coins(
+                    http_client,
+                    r2_fit_by_coin=r2_fit_map or None,
+                    min_r2_ok=0.5,
+                )
         held_dropped = tuple(
             c
             for c, s in summaries.items()
@@ -6927,6 +6956,12 @@ def run_mm_paper_queue_tick(
             tkan_decayed = False
             tkan_warmup_pct = 0.0
             tkan_state_out: dict[str, Any] | None = None
+            raw_hist_inf = prev_s.get("tkan_inference_latencies_us")
+            hist_inf_us = [
+                float(x)
+                for x in (raw_hist_inf if isinstance(raw_hist_inf, list) else [])
+                if isinstance(x, (int, float)) and math.isfinite(float(x)) and float(x) > 0.0
+            ]
             if not is_dropped and tkan_fc is not None and tkan_fc.is_fitted:
                 eng = OnlineTKANEngine(tkan_fc, tkan_mon)
                 prev_tkan_state = prev_s.get("tkan_state")
@@ -6965,7 +7000,10 @@ def run_mm_paper_queue_tick(
                     tkan_warmup_pct = round(min(100.0, len(eng.monitor._pairs) / max(1, eng.monitor.min_samples) * 100.0), 1)
                     tkan_state_out = eng.to_dict()
                 else:
+                    t_inf0_ns = time.perf_counter_ns()
                     tkan_tilt_bps, d_snap = eng.on_tick(l2_snap, ts_ms=ts_ms, mid_px=mid)
+                    hist_inf_us.append(round(max(0.01, (time.perf_counter_ns() - t_inf0_ns) / 1_000.0), 3))
+                    hist_inf_us = hist_inf_us[-64:]
                     tkan_alpha_ic = float(d_snap.rolling_ic)
                     tkan_confidence_scale = float(d_snap.confidence_scale)
                     tkan_decayed = bool(d_snap.decayed)
@@ -7364,22 +7402,64 @@ def run_mm_paper_queue_tick(
                 obs_k = min(2.5, max(0.05, 1.0 / max(book_half_sp_bps * 2.0, 1.0)))
                 new_ewma_k = min(2.5, max(0.05, (1.0 - 0.05) * base_ewma_k + 0.05 * obs_k))
 
-            # Measured sub-second quote lifetime tracking (never hardcode 30,000 ms horizon_s * 1000!)
-            if quote_refresh_ms is not None and math.isfinite(quote_refresh_ms) and quote_refresh_ms > 0.0:
-                tick_life_ms = min(float(quote_refresh_ms), horizon_s * 1000.0)
-            elif 0 < raw_dt_ms <= 5_000:
-                tick_life_ms = float(raw_dt_ms)
-            else:
-                tick_life_ms = min(max(50.0, float(coin_params.quote_refresh_ms)), horizon_s * 1000.0)
+            # Measured quote lifetime tracking: elapsed ms between quote placement and cancel/fill/requote.
             raw_hist_lt = prev_s.get("quote_lifetimes_ms")
             hist_lifetimes = [
                 float(x)
                 for x in (raw_hist_lt if isinstance(raw_hist_lt, list) else [])
-                if isinstance(x, (int, float)) and math.isfinite(float(x)) and 0.0 < float(x) <= 5_000.0
+                if isinstance(x, (int, float)) and math.isfinite(float(x)) and 0.0 < float(x) <= 86_400_000.0
             ]
-            hist_lifetimes.append(round(tick_life_ms, 1))
+            prev_bid_px_lt = prev_s.get("last_bid_px")
+            prev_ask_px_lt = prev_s.get("last_ask_px")
+            had_resting_q = (prev_bid_px_lt is not None) or (prev_ask_px_lt is not None)
+            prev_placed_raw = prev_s.get("quote_placed_ms") if prev_s.get("quote_placed_ms") is not None else prev_s.get("observed_at_ms")
+            try:
+                prev_placed_ms = int(prev_placed_raw) if prev_placed_raw is not None else 0
+            except (TypeError, ValueError):
+                prev_placed_ms = 0
+            bid_requoted = (
+                (prev_bid_px_lt is None) != (dec.bid_px is None)
+                or (
+                    prev_bid_px_lt is not None
+                    and dec.bid_px is not None
+                    and mid > 0.0
+                    and (abs(float(dec.bid_px) - float(prev_bid_px_lt)) / mid) * 10_000.0 >= float(coin_params.requote_threshold_bps)
+                )
+            )
+            ask_requoted = (
+                (prev_ask_px_lt is None) != (dec.ask_px is None)
+                or (
+                    prev_ask_px_lt is not None
+                    and dec.ask_px is not None
+                    and mid > 0.0
+                    and (abs(float(dec.ask_px) - float(prev_ask_px_lt)) / mid) * 10_000.0 >= float(coin_params.requote_threshold_bps)
+                )
+            )
+            quote_lifecycle_event = bool(
+                had_resting_q
+                and (fills_delta > 0 or pause_reason is not None or lead_pulled or is_dropped or bid_requoted or ask_requoted)
+            )
+            if quote_refresh_ms is not None and math.isfinite(quote_refresh_ms) and quote_refresh_ms > 0.0:
+                if had_resting_q and prev_placed_ms > 0 and ts_ms > prev_placed_ms:
+                    tick_life_ms = min(float(ts_ms - prev_placed_ms), float(quote_refresh_ms), horizon_s * 1000.0)
+                else:
+                    tick_life_ms = min(float(quote_refresh_ms), horizon_s * 1000.0)
+                hist_lifetimes.append(round(tick_life_ms, 1))
+                next_quote_placed_ms: int | None = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
+            elif quote_lifecycle_event and prev_placed_ms > 0 and ts_ms > prev_placed_ms:
+                tick_life_ms = float(ts_ms - prev_placed_ms)
+                hist_lifetimes.append(round(tick_life_ms, 1))
+                next_quote_placed_ms = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
+            elif had_resting_q and pause_reason is None and not is_dropped and prev_placed_ms > 0:
+                next_quote_placed_ms = prev_placed_ms
+            else:
+                next_quote_placed_ms = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
             hist_lifetimes = hist_lifetimes[-32:]
-            quote_lifetime_p50_ms = round(float(np.median(hist_lifetimes)), 1)
+            quote_lifetime_p50_ms = (
+                round(float(np.median(hist_lifetimes)), 1)
+                if hist_lifetimes
+                else round(min(max(50.0, float(coin_params.quote_refresh_ms)), horizon_s * 1000.0), 1)
+            )
 
             ticks_total_c = int(prev_s.get("ticks_total") or 0) + 1
             ticks_active_c = int(prev_s.get("ticks_active") or 0) + (0 if pause_reason is not None else 1)
@@ -7476,6 +7556,7 @@ def run_mm_paper_queue_tick(
                 "fill_ratio_ask_pct": round((new_ask_fills / prev_ask_q) * 100.0, 2) if prev_ask_q > 0 else 0.0,
                 "quote_lifetime_p50_ms": quote_lifetime_p50_ms,
                 "quote_lifetimes_ms": hist_lifetimes,
+                "quote_placed_ms": next_quote_placed_ms,
                 "lead_pull_saved_bps": new_saved_bps,
                 "avg_half_spread_bps": round(half_sp_bps, 2),
                 "median_book_spread_bps": round(book_half_sp_bps * 2.0, 2),
@@ -7529,6 +7610,15 @@ def run_mm_paper_queue_tick(
                 "tkan_alpha_ic": round(tkan_alpha_ic, 4),
                 "tkan_confidence_scale": round(tkan_confidence_scale, 4),
                 "tkan_decayed": bool(tkan_decayed),
+                **(
+                    {
+                        "tkan_inference_p99_us": round(float(np.percentile(hist_inf_us, 99)), 2),
+                        "tkan_inference_p50_us": round(float(np.percentile(hist_inf_us, 50)), 2),
+                        "tkan_inference_latencies_us": hist_inf_us,
+                    }
+                    if hist_inf_us
+                    else {}
+                ),
                 **({"tkan_state": tkan_state_out} if tkan_state_out is not None else {}),
             }
     finally:
@@ -7744,6 +7834,7 @@ async def run_mm_paper_ws_loop(
     ws_touch_prog: dict[str, float] = {}
     ws_funding_watermarks: dict[str, int] = {}
     lifetimes_by_coin: dict[str, list[float]] = {}
+    tkan_latencies_by_coin: dict[str, list[float]] = {}
     last_ts_ms = int(prev_doc.get("observed_at_ms") or 0)
     pending_pnl_total = 0.0
     ticks_processed = 0
@@ -7914,7 +8005,12 @@ async def run_mm_paper_ws_loop(
         tkan_state_out: dict[str, Any] | None = None
         eng = engines.get(coin)
         if eng is not None:
+            t_inf0_ns = time.perf_counter_ns()
             tkan_tilt_bps, d_snap = eng.on_tick(book, ts_ms=obs_ms, mid_px=mid)
+            lat_list = tkan_latencies_by_coin.setdefault(coin, [])
+            lat_list.append(round(max(0.01, (time.perf_counter_ns() - t_inf0_ns) / 1_000.0), 3))
+            if len(lat_list) > 64:
+                del lat_list[:-64]
             tkan_alpha_ic = float(d_snap.rolling_ic)
             tkan_confidence_scale = float(d_snap.confidence_scale)
             tkan_decayed = bool(d_snap.decayed)
@@ -8556,6 +8652,15 @@ async def run_mm_paper_ws_loop(
             "tkan_alpha_ic": round(tkan_alpha_ic, 4),
             "tkan_confidence_scale": round(tkan_confidence_scale, 4),
             "tkan_decayed": bool(tkan_decayed),
+            **(
+                {
+                    "tkan_inference_p99_us": round(float(np.percentile(tkan_latencies_by_coin[coin], 99)), 2),
+                    "tkan_inference_p50_us": round(float(np.percentile(tkan_latencies_by_coin[coin], 50)), 2),
+                    "tkan_inference_latencies_us": list(tkan_latencies_by_coin[coin][-64:]),
+                }
+                if tkan_latencies_by_coin.get(coin)
+                else {}
+            ),
             **({"tkan_state": tkan_state_out} if tkan_state_out is not None else {}),
         }
 

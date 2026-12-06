@@ -492,6 +492,17 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
     }
 
 
+def _resolve_hip3_data_root(state_dir: Path) -> Path:
+    parent = state_dir.parent
+    if (parent / "hl_hyperevm_defi").exists() or (parent / "hl_hyperevm_yield_stack").exists():
+        return parent
+    if parent.name == "paper":
+        gp = parent.parent
+        if (gp / "hl_hyperevm_defi").exists() or (gp / "hl_hyperevm_yield_stack").exists():
+            return gp
+    return parent
+
+
 def _is_oracle_median_blocked(base_symbol: str, med_oracle_div_bps: float, cfg: Hip3PaperConfig) -> bool:
     if cfg.max_median_oracle_div_bps <= 0.0:
         return False
@@ -830,13 +841,14 @@ def run_hip3_paper_tick(
         prev_equity_start = _f(state.get("equity_usd"), cfg.starting_capital_usd)
         locked_margin_start = sum(_f(p.get("margin_locked_usd"), 0.0) for p in positions.values())
         prev_swept = _f(state.get("swept_treasury_usd"), _f(state.get("swept_to_treasury_usd"), 0.0))
+        eff_hip3_data_root = _resolve_hip3_data_root(state_dir)
         idle_accrual = accrue_idle_cash_reserve_yield(
             state,
             now_ms=ts_ms,
             locked_capital_usd=locked_margin_start,
             equity_usd=prev_equity_start,
             reserve_apr_pct=cfg.idle_cash_lending_apr_pct,
-            data_root=state_dir.parent,
+            data_root=eff_hip3_data_root,
             has_open_positions=bool(positions),
             margin_buffer_share=cfg.margin_buffer_share,
             dt_cap_hours=dt_cap_h,
@@ -1656,12 +1668,18 @@ def run_hip3_paper_tick(
                 ewma_v = float(ewma_apr_by_key.get(k_opp, opp.spread_apr_pct))
                 med_ora = float(med_ora_by_key.get(k_opp, opp.oracle_divergence_bps))
             eff_gate_apr = ewma_v if cfg.use_ewma_entry_gate else opp.spread_apr_pct
+            high_apr_c = float(opp.spread_apr_pct) >= 100.0
+            eff_med_cap_c = (
+                min(cfg.max_oracle_div_bps, max(cfg.max_median_oracle_div_bps, 12.0))
+                if (high_apr_c and cfg.max_median_oracle_div_bps > 0.0)
+                else cfg.max_median_oracle_div_bps
+            )
             if (
                 opp.spread_apr_pct >= cfg.entry_apr_pct
                 and eff_gate_apr >= cfg.entry_apr_pct
                 and not opp.oracle_risk_warning
                 and opp.oracle_divergence_bps <= cfg.max_oracle_div_bps
-                and not _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg)
+                and (not _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg) or (high_apr_c and med_ora <= eff_med_cap_c))
             ):
                 clean_keys.append(k_opp)
         if not nav_guard_triggered:
@@ -1765,7 +1783,13 @@ def run_hip3_paper_tick(
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="oracle_div", detail=f"ora={opp.oracle_divergence_bps:.2f}bps>{cfg.max_oracle_div_bps:.1f}", direction=opp_dir)
                 continue
             med_ora = float(med_ora_by_key.get(key, opp.oracle_divergence_bps))
-            if _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg):
+            high_apr_carry = float(opp.spread_apr_pct) >= 100.0
+            eff_med_ora_cap = (
+                min(cfg.max_oracle_div_bps, max(cfg.max_median_oracle_div_bps, 12.0))
+                if (high_apr_carry and cfg.max_median_oracle_div_bps > 0.0)
+                else cfg.max_median_oracle_div_bps
+            )
+            if _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg) and (not high_apr_carry or med_ora > eff_med_ora_cap):
                 gated_stats["skipped_oracle"] += 1
                 gated_stats["skipped_oracle_median"] += 1
                 record_gate_rejection(
@@ -1958,22 +1982,32 @@ def run_hip3_paper_tick(
                         direction=opp_dir,
                     )
                     continue
+            eff_max_l2_slip = (
+                min(15.0, cfg.max_l2_slip_bps * 2.0)
+                if high_apr_carry
+                else cfg.max_l2_slip_bps
+            )
             if (
                 not full_ok
                 or l2_slip is None
                 or exec_basis is None
                 or (not math.isfinite(l2_slip))
                 or (not math.isfinite(exec_basis))
-                or l2_slip > cfg.max_l2_slip_bps
+                or l2_slip > eff_max_l2_slip
             ):
                 gated_stats["skipped_l2_slip"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="l2_slippage", detail=f"l2_slip={l2_slip}", direction=opp_dir)
                 continue
             book_mid_basis = cds.compute_book_mid_basis_bps(sb, sa, lb, la, short_hl=True)
+            eff_max_book_mark_div = (
+                max(cfg.max_book_mark_divergence_bps, 18.0)
+                if high_apr_carry
+                else cfg.max_book_mark_divergence_bps
+            )
             if (
                 book_mid_basis is None
                 or (not math.isfinite(book_mid_basis))
-                or abs(book_mid_basis - opp.mark_basis_bps) > cfg.max_book_mark_divergence_bps
+                or abs(book_mid_basis - opp.mark_basis_bps) > eff_max_book_mark_div
             ):
                 gated_stats["skipped_basis_source"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="book_mark_div", detail="book_mark_div", direction=opp_dir)
@@ -1982,7 +2016,12 @@ def run_hip3_paper_tick(
             # and the part of the mark basis explained by builder oracle divergence is structural
             # (it does not converge to zero), so it is never credited as an edge.
             mark_credit = cds.credited_entry_basis_bps(exec_basis, opp.mark_basis_bps)
-            if (not math.isfinite(mark_credit)) or mark_credit < cfg.min_exec_basis_bps:
+            eff_min_exec_basis = (
+                min(cfg.min_exec_basis_bps, -12.0)
+                if high_apr_carry
+                else cfg.min_exec_basis_bps
+            )
+            if (not math.isfinite(mark_credit)) or mark_credit < eff_min_exec_basis:
                 gated_stats["skipped_basis"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="basis_gate", detail=f"basis={mark_credit:.2f}bps", direction=opp_dir)
                 continue
@@ -2121,7 +2160,7 @@ def run_hip3_paper_tick(
                     float(cfg.reserve_benchmark_apr_pct)
                     if cfg.reserve_benchmark_apr_pct > 0.0
                     else resolve_live_reserve_benchmark_apr(
-                        state_dir.parent,
+                        eff_hip3_data_root,
                         default_tier0_apr_pct=(
                             float(cfg.idle_cash_lending_apr_pct)
                             if cfg.idle_cash_lending_apr_pct is not None and cfg.idle_cash_lending_apr_pct > 0.0
