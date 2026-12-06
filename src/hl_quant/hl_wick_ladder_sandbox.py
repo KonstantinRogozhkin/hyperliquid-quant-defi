@@ -857,7 +857,10 @@ def evaluate_wick_ladder_sandbox(
     }
     if corr_report is None:
         blocking_reasons.append("missing_cross_coin_reversal_correlation")
-    elif (len(distinct_trade_coins) >= 2 and len(corr_report.coins) < 2) or corr_report.has_incomplete_evidence:
+    elif (
+        (len(distinct_trade_coins) >= 2 and not distinct_trade_coins.issubset(set(corr_report.coins)))
+        or corr_report.has_incomplete_evidence
+    ):
         blocking_reasons.append("insufficient_cross_coin_reversal_correlation")
     elif corr_report.high_corr_pairs:
         blocking_reasons.append("high_cross_coin_reversal_correlation")

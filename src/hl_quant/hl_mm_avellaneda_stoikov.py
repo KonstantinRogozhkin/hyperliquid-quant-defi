@@ -2043,13 +2043,15 @@ def compute_as_quotes(
                 alpha_tox=alpha_tox,
             )
         if ev_bid_allowed:
-            bid_half_spread_bps = ev_bid.optimal_half_spread_bps + bid_add_bps
+            ev_bid_stressed = ev_bid.optimal_half_spread_bps * tox_mult * sv_mult
+            bid_half_spread_bps = max(ev_bid_stressed, base_half_spread_bps) + bid_add_bps
             if bid_half_spread_bps < fee_floor:
                 bid_half_spread_bps = fee_floor
             if bid_half_spread_bps > eff_max_half_sp:
                 bid_half_spread_bps = eff_max_half_sp
         if ev_ask_allowed:
-            ask_half_spread_bps = ev_ask.optimal_half_spread_bps + ask_add_bps
+            ev_ask_stressed = ev_ask.optimal_half_spread_bps * tox_mult * sv_mult
+            ask_half_spread_bps = max(ev_ask_stressed, base_half_spread_bps) + ask_add_bps
             if ask_half_spread_bps < fee_floor:
                 ask_half_spread_bps = fee_floor
             if ask_half_spread_bps > eff_max_half_sp:

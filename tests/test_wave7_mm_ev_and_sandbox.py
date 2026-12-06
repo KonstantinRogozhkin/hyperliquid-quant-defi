@@ -1590,3 +1590,73 @@ def test_compare_mm_model_variants_filters_historical_trades_before_recording_st
         params=mm.ASParams(horizon_sec=5.0),
     )
     assert rep["variants"]["as_baseline"]["fills"] == 0
+
+
+def test_wick_ladder_sandbox_requires_correlation_coverage_for_every_traded_coin() -> None:
+    """Codex P2: BTC/ETH trades with SOL/AVAX correlation vectors must be rejected for missing traded-coin coverage."""
+    t_base = 1_760_000_000_000
+    clean_multi_coin = [
+        {
+            "event_id": f"ev_{i}",
+            "coin": "BTC" if i % 2 == 0 else "ETH",
+            "ts_ms": t_base + i * 48 * 3_600_000,
+            "rungs_filled": 2,
+            "net_pnl_usd": 50.0,
+            "stopped_out": False,
+        }
+        for i in range(12)
+    ]
+    eval_mismatch = wick.evaluate_wick_ladder_sandbox(
+        clean_multi_coin,
+        coin_returns_by_event={"SOL": [1.0, -1.0, 0.5, -0.5], "AVAX": [0.5, 0.5, -0.5, -0.5]},
+    )
+    assert eval_mismatch["oos_stress_gates_passed"] is False
+    assert "insufficient_cross_coin_reversal_correlation" in eval_mismatch["blocking_reasons"]
+
+
+def test_conditional_ev_preserves_stress_widening_overlays() -> None:
+    """Codex P1: session_vol_mult and toxicity_mult must widen conditional EV quotes just like baseline AS."""
+    params = mm.ASParams(horizon_sec=5.0, default_sigma_bps=10.0, max_half_spread_bps=50.0)
+    book = mm.L2BookSnapshot(
+        coin="ETH",
+        observed_ms=1_760_000_000_000,
+        best_bid=2_000.0,
+        best_ask=2_000.2,
+        bid_sz1=10.0,
+        ask_sz1=10.0,
+        imbalance5=0.0,
+        mid_px=2_000.1,
+        microprice=2_000.1,
+        book_spread_bps=1.0,
+    )
+    cal = evm.ConditionalMMCalibration(
+        global_prior=evm.ConditionalMMCellParams(
+            a_fill=0.4,
+            k_fill=0.10,
+            as_base_bps=2.5,
+            as_decay_per_bp=0.08,
+            sample_count=100,
+        ),
+    )
+    dec_base = mm.compute_as_quotes(
+        book=book,
+        spec=AssetSpec("ETH", sz_decimals=3, max_leverage=20),
+        params=params,
+        inventory_sz=0.0,
+        sigma_tau_bps=10.0,
+        conditional_ev_cal=cal,
+        conditional_ev_use_adverse=True,
+    )
+    dec_stress = mm.compute_as_quotes(
+        book=book,
+        spec=AssetSpec("ETH", sz_decimals=3, max_leverage=20),
+        params=params,
+        inventory_sz=0.0,
+        sigma_tau_bps=10.0,
+        session_vol_mult=2.0,
+        toxicity_mult=1.25,
+        conditional_ev_cal=cal,
+        conditional_ev_use_adverse=True,
+    )
+    assert dec_stress.bid_px is not None and dec_stress.ask_px is not None
+    assert dec_stress.half_spread_bps > dec_base.half_spread_bps * 2.0
