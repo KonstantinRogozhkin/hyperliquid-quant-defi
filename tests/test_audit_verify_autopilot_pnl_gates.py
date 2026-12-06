@@ -357,9 +357,13 @@ def test_est_traded_turn_excludes_fee_free_reserve_transfers(tmp_path: Path) -> 
         rebalance_deadband_pct=5.0,
         target_weight_ewma_alpha=1.0,
         rebalance_cost_bps=20.0,
+        default_tier0_lending_apr_pct=4.0,
+        default_hlp_apr_pct=14.0,
         target_hlp_reserve_weight=0.30,
         max_hlp_reserve_weight=0.30,
+        max_directional_weight=0.0,
         max_single_sleeve_weight=0.30,
+        enforce_readiness_caps=True,
         min_rebalance_gain_to_cost_ratio=3.0,
         min_tick_spacing_min=0.0,
     )

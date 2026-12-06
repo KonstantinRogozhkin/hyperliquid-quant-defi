@@ -117,7 +117,11 @@ class XSecAlphaConfig:
     use_rank_normalization: bool = False  # Optional [-1, +1] cross-sectional rank normalization for outlier resilience
     weight_ema_alpha: float = 0.45
     rebalance_deadband_frac: float = 0.025  # skip coin delta < 2.5% of equity unless exiting
-    max_post_deadband_net_delta_frac: float = 0.025  # re-center skipped/overweight legs if |net_delta|/eq > 2.5%
+    relative_no_trade_buffer_frac: float = 0.25  # skip same-side resize < 25% of leg size
+    max_post_deadband_net_delta_frac: float = 0.0075  # re-center skipped/overweight legs if |net_delta|/eq > 0.75%
+    max_post_deadband_net_beta: float = 0.05  # re-center BTC-beta residual if |net_beta| > 0.05
+    drift_recenter_net_delta_frac: float = 0.025  # inter-rebalance MTM drift trigger (well below 5% INV-08 limit)
+    exit_impact_spread_mult: float = 1.75  # entry/exit spread hysteresis so transient widening doesn't force-close open legs
     min_position_notional_usd: float = 250.0
     maker_fee_bps: float = 1.5
     taker_fee_bps: float = 4.5
@@ -445,6 +449,7 @@ def compute_xsec_target_weights(
     prev_weights: dict[str, float] | None = None,
     effective_gross_leverage: float | None = None,
     equity_usd: float | None = None,
+    held_coins: set[str] | frozenset[str] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Compute strictly causal cross-sectional target weights and diagnostic metadata."""
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
@@ -530,8 +535,13 @@ def compute_xsec_target_weights(
         if imp_bps is None or imp_bps < 0.0:
             rejected[coin] = "missing_impact_spread"
             continue
-        if imp_bps > cfg.max_impact_spread_bps:
-            rejected[coin] = f"impact>{cfg.max_impact_spread_bps:.1f}bp"
+        eff_max_impact = (
+            cfg.max_impact_spread_bps * max(1.0, float(cfg.exit_impact_spread_mult))
+            if (held_coins and coin in held_coins)
+            else cfg.max_impact_spread_bps
+        )
+        if imp_bps > eff_max_impact:
+            rejected[coin] = f"impact>{eff_max_impact:.1f}bp"
             continue
         series = _extract_closed_hourly_closes(candles_by_coin.get(coin) or [], now_ms=now_ms)
         if len(series) < max(lb_sig + 2, 48):
@@ -922,7 +932,10 @@ def compute_xsec_target_weights(
         "gross_leverage": round(gross_lev, 4),
         "net_dollar_exposure": round(net_dollar, 6),
         "net_btc_beta": round(net_beta, 6),
-        "betas": {c: round(float(betas.get(c, 1.0)), 4) for c in target_weights},
+        "betas": {
+            c: round(float(betas.get(c, 1.0)), 4)
+            for c in (set(target_weights.keys()) | (set(held_coins or ()) & set(betas.keys())))
+        },
         "impact_bps": {c: round(float(impact_by_coin.get(c, 0.0)), 2) for c in target_weights},
         "rejected": rejected,
     }
@@ -1234,70 +1247,218 @@ def _project_post_deadband_targets(
     equity_usd: float,
     max_net_delta_frac: float,
     min_position_notional_usd: float,
+    frozen_net_dollar_usd: float = 0.0,
+    betas: dict[str, float] | None = None,
+    frozen_net_beta_usd: float = 0.0,
+    max_net_beta: float = 0.0,
+    max_single_notional_usd: float | None = None,
 ) -> dict[str, float]:
-    """Ensure post-deadband/post-dust target notionals stay strictly dollar-neutral within ``max_net_delta_frac``.
+    """Ensure post-deadband/post-dust target notionals stay dollar- and BTC-beta-neutral.
 
+    Accounts for any unpriced/frozen open exposure (``frozen_net_dollar_usd``, ``frozen_net_beta_usd``)
+    so missing live contexts cannot leak directional bias past INV-08.
     Step 1 un-skips deadband-held coins whose neutral target moves portfolio net delta toward zero.
-    Step 2 iteratively trims overweight slack above ``min_position_notional_usd`` and, when all
-    overweight legs sit at the minimum notional, discretely removes one leg at a time and rechecks
-    residual net exposure so dust drops can never overshoot past ``max_net_delta_frac`` on the
-    opposite side.
+    Step 2 iteratively trims overweight slack above ``min_position_notional_usd`` (or drops one
+    overweight leg discretely, or offsets frozen exposure using opposite-side liquid legs).
+    Step 3 applies dollar-neutral pair beta transfers when ``max_net_beta > 0`` to bring
+    portfolio BTC-beta within ``[-max_net_beta, +max_net_beta]``.
     """
-    if max_net_delta_frac <= 0.0 or equity_usd <= 0.0 or not planned:
+    if (max_net_delta_frac <= 0.0 and max_net_beta <= 0.0) or equity_usd <= 0.0 or not planned:
         return planned
     out = dict(planned)
     min_ntl = max(0.0, float(min_position_notional_usd))
-    max_allowed = float(max_net_delta_frac) * float(equity_usd)
-    tol_usd = 0.80 * max_allowed
-    net_p = sum(out.values())
-    if abs(net_p) <= max_allowed:
-        return out
+    max_leg_cap = float(max_single_notional_usd) if (max_single_notional_usd is not None and max_single_notional_usd > 0.0) else 0.25 * float(equity_usd)
+    max_allowed = float(max_net_delta_frac) * float(equity_usd) if max_net_delta_frac > 0.0 else 0.0
+    tol_usd = 0.25 * max_allowed
+    remaining_skipped = list(skipped_coins)
 
-    # Step 1: selectively un-skip deadband coins whose target delta reduces |net_p|
-    aligned = [
-        (c, raw_targets.get(c, 0.0) - out.get(c, 0.0))
-        for c in skipped_coins
-        if (raw_targets.get(c, 0.0) - out.get(c, 0.0)) * net_p < -1e-6
-    ]
-    aligned.sort(key=lambda kv: abs(kv[1]), reverse=True)
-    for c, d_c in aligned:
-        if abs(net_p) <= tol_usd:
-            break
-        if abs(net_p + d_c) < abs(net_p):
-            out[c] = raw_targets.get(c, 0.0)
-            net_p += d_c
+    def _recenter_dollar() -> None:
+        if max_allowed <= 0.0:
+            return
+        net_p = float(frozen_net_dollar_usd) + sum(out.values())
+        if abs(net_p) <= max_allowed:
+            return
 
-    # Step 2: iteratively trim slack above min_ntl, then discretely drop single overweight legs
-    # while rechecking neutrality after each removal until |net_p| <= max_allowed.
-    max_iters = 2 * len(out) + 4
-    for _ in range(max_iters):
-        net_p = sum(out.values())
-        if abs(net_p) <= max_allowed + 1e-9:
+        # Step 1: selectively un-skip deadband coins whose target delta reduces |net_p|
+        aligned = [
+            (c, raw_targets.get(c, 0.0) - out.get(c, 0.0))
+            for c in list(remaining_skipped)
+            if (raw_targets.get(c, 0.0) - out.get(c, 0.0)) * net_p < -1e-6
+        ]
+        aligned.sort(key=lambda kv: abs(kv[1]), reverse=True)
+        for c, d_c in aligned:
+            if abs(net_p) <= tol_usd:
+                break
+            if abs(net_p + d_c) < abs(net_p):
+                out[c] = raw_targets.get(c, 0.0)
+                net_p += d_c
+                if c in remaining_skipped:
+                    remaining_skipped.remove(c)
+
+        # Step 2: iteratively trim slack above min_ntl, then discretely drop single overweight legs
+        # while rechecking neutrality after each removal until |net_p| <= max_allowed.
+        max_iters = 2 * len(out) + 4
+        for _ in range(max_iters):
+            net_p = float(frozen_net_dollar_usd) + sum(out.values())
+            if abs(net_p) <= max_allowed + 1e-9:
+                break
+            ow_sign = 1.0 if net_p > 0.0 else -1.0
+            slack_map = {
+                c: max(0.0, abs(v) - min_ntl)
+                for c, v in out.items()
+                if v * ow_sign > 1e-6
+            }
+            tot_slack = sum(slack_map.values())
+            if tot_slack > 1e-6:
+                take = min(abs(net_p) - tol_usd, tot_slack)
+                for c, sl in slack_map.items():
+                    if sl > 1e-6:
+                        cut = take * (sl / tot_slack)
+                        out[c] -= ow_sign * cut
+                continue
+            ow_legs = [(c, abs(v)) for c, v in out.items() if v * ow_sign > 1e-6]
+            if ow_legs:
+                best_c, _ = min(
+                    ow_legs,
+                    key=lambda kv: (abs(net_p - ow_sign * kv[1]), kv[1], kv[0]),
+                )
+                out[best_c] = 0.0
+                continue
+            # All priced overweight legs are 0 (only frozen/unpriced exposure remains): offset via opposite-side liquid legs
+            opp_sign = -ow_sign
+            opp_room = {
+                c: max(0.0, max_leg_cap - abs(v))
+                for c, v in out.items()
+                if v * opp_sign > 1e-6 or (abs(v) <= 1e-6 and c == "BTC")
+            }
+            tot_room = sum(opp_room.values())
+            if tot_room <= 1e-6:
+                break
+            add_tot = min(abs(net_p) - tol_usd, tot_room)
+            for c, rm in opp_room.items():
+                if rm > 1e-6:
+                    add_c = add_tot * (rm / tot_room)
+                    cand_v = out[c] + opp_sign * add_c
+                    if abs(cand_v) >= min_ntl:
+                        out[c] = cand_v
             break
-        ow_sign = 1.0 if net_p > 0.0 else -1.0
-        slack_map = {
-            c: max(0.0, abs(v) - min_ntl)
-            for c, v in out.items()
-            if v * ow_sign > 1e-6
-        }
-        tot_slack = sum(slack_map.values())
-        if tot_slack > 1e-6:
-            take = min(abs(net_p) - tol_usd, tot_slack)
-            for c, sl in slack_map.items():
-                if sl > 1e-6:
-                    cut = take * (sl / tot_slack)
-                    out[c] -= ow_sign * cut
-            continue
-        # All remaining overweight legs sit at or below min_ntl: drop one leg discretely
-        # choosing the removal that minimizes residual |net_p| (tie-break: smallest notional, then name).
-        ow_legs = [(c, abs(v)) for c, v in out.items() if v * ow_sign > 1e-6]
-        if not ow_legs:
-            break
-        best_c, _ = min(
-            ow_legs,
-            key=lambda kv: (abs(net_p - ow_sign * kv[1]), kv[1], kv[0]),
-        )
-        out[best_c] = 0.0
+
+    _recenter_dollar()
+
+    # Step 3: BTC-beta re-centering via dollar-neutral pair adjustments
+    if max_net_beta > 0.0 and betas:
+        max_beta_usd = float(max_net_beta) * float(equity_usd)
+        tol_beta_usd = 0.50 * max_beta_usd
+
+        def _cur_net_beta_usd() -> float:
+            return float(frozen_net_beta_usd) + sum(v * float(betas.get(c, 1.0)) for c, v in out.items())
+
+        nb_usd = _cur_net_beta_usd()
+        if abs(nb_usd) > max_beta_usd and remaining_skipped:
+            b_aligned = [
+                (c, (raw_targets.get(c, 0.0) - out.get(c, 0.0)) * float(betas.get(c, 1.0)))
+                for c in list(remaining_skipped)
+                if ((raw_targets.get(c, 0.0) - out.get(c, 0.0)) * float(betas.get(c, 1.0))) * nb_usd < -1e-6
+            ]
+            b_aligned.sort(key=lambda kv: abs(kv[1]), reverse=True)
+            for c, db_c in b_aligned:
+                if abs(nb_usd) <= tol_beta_usd:
+                    break
+                if abs(nb_usd + db_c) < abs(nb_usd):
+                    out[c] = raw_targets.get(c, 0.0)
+                    nb_usd += db_c
+                    if c in remaining_skipped:
+                        remaining_skipped.remove(c)
+            _recenter_dollar()
+
+        # Dollar-neutral pairs: decrease c_dec by d, increase c_inc by d -> delta_dollar = 0,
+        # delta_beta = -d * (beta[c_dec] - beta[c_inc]).
+        max_beta_iters = 2 * len(out) + 4
+        for _ in range(max_beta_iters):
+            nb_usd = _cur_net_beta_usd()
+            if abs(nb_usd) <= max_beta_usd + 1e-9:
+                break
+            b_sign = 1.0 if nb_usd > 0.0 else -1.0
+            # When b_sign > 0 (too long beta), want delta_beta < 0 => beta[c_dec] > beta[c_inc].
+            # When b_sign < 0 (too short beta), want delta_beta > 0 => beta[c_inc] > beta[c_dec].
+            # Prefer gross-reducing pairs first (trim long + trim short), then same-side beta swaps.
+            longs = [(c, v, float(betas.get(c, 1.0))) for c, v in out.items() if v > min_ntl + 1e-6]
+            shorts = [(c, v, float(betas.get(c, 1.0))) for c, v in out.items() if v < -(min_ntl + 1e-6)]
+            best_pair: tuple[str, str, float, float] | None = None  # (c_dec, c_inc, max_d, b_diff)
+
+            if b_sign > 0.0:
+                # 1) Gross-reducing: trim high-beta long (c_dec) & trim low-beta short (c_inc, adds +d toward 0)
+                if longs and shorts:
+                    hi_l = max(longs, key=lambda x: x[2])
+                    lo_s = min(shorts, key=lambda x: x[2])
+                    b_diff = hi_l[2] - lo_s[2]
+                    if b_diff > 0.05:
+                        max_d = min(hi_l[1] - min_ntl, abs(lo_s[1]) - min_ntl)
+                        if max_d > 1e-3:
+                            best_pair = (hi_l[0], lo_s[0], max_d, b_diff)
+                # 2) Same-side swap: shift long from high-beta to low-beta, or short from low-beta to high-beta
+                if best_pair is None:
+                    cands: list[tuple[str, str, float, float]] = []
+                    if len(longs) >= 2:
+                        hi_l = max(longs, key=lambda x: x[2])
+                        lo_l_opts = [x for x in longs if x[0] != hi_l[0] and (max_leg_cap - x[1]) > 1e-3]
+                        if lo_l_opts:
+                            lo_l = min(lo_l_opts, key=lambda x: x[2])
+                            if hi_l[2] - lo_l[2] > 0.05:
+                                cands.append((hi_l[0], lo_l[0], min(hi_l[1] - min_ntl, max_leg_cap - lo_l[1]), hi_l[2] - lo_l[2]))
+                    if len(shorts) >= 2:
+                        lo_s = min(shorts, key=lambda x: x[2])
+                        hi_s_opts = [x for x in shorts if x[0] != lo_s[0] and (max_leg_cap - abs(x[1])) > 1e-3]
+                        if hi_s_opts:
+                            hi_s = max(hi_s_opts, key=lambda x: x[2])
+                            if hi_s[2] - lo_s[2] > 0.05:
+                                # Making hi_s MORE negative (-d) and lo_s LESS negative (+d): c_dec=hi_s, c_inc=lo_s
+                                cands.append((hi_s[0], lo_s[0], min(abs(lo_s[1]) - min_ntl, max_leg_cap - abs(hi_s[1])), hi_s[2] - lo_s[2]))
+                    if cands:
+                        best_pair = max(cands, key=lambda t: t[3] * t[2])
+            else:
+                # 1) Gross-reducing: trim high-beta short (c_inc, adds +d toward 0) & trim low-beta long (c_dec, subtracts -d toward 0)
+                if longs and shorts:
+                    hi_s = max(shorts, key=lambda x: x[2])
+                    lo_l = min(longs, key=lambda x: x[2])
+                    b_diff = hi_s[2] - lo_l[2]
+                    if b_diff > 0.05:
+                        max_d = min(abs(hi_s[1]) - min_ntl, lo_l[1] - min_ntl)
+                        if max_d > 1e-3:
+                            best_pair = (lo_l[0], hi_s[0], max_d, b_diff)
+                # 2) Same-side swap: shift long from low-beta to high-beta, or short from high-beta to low-beta
+                if best_pair is None:
+                    cands = []
+                    if len(longs) >= 2:
+                        lo_l = min(longs, key=lambda x: x[2])
+                        hi_l_opts = [x for x in longs if x[0] != lo_l[0] and (max_leg_cap - x[1]) > 1e-3]
+                        if hi_l_opts:
+                            hi_l = max(hi_l_opts, key=lambda x: x[2])
+                            if hi_l[2] - lo_l[2] > 0.05:
+                                cands.append((lo_l[0], hi_l[0], min(lo_l[1] - min_ntl, max_leg_cap - hi_l[1]), hi_l[2] - lo_l[2]))
+                    if len(shorts) >= 2:
+                        hi_s = max(shorts, key=lambda x: x[2])
+                        lo_s_opts = [x for x in shorts if x[0] != hi_s[0] and (max_leg_cap - abs(x[1])) > 1e-3]
+                        if lo_s_opts:
+                            lo_s = min(lo_s_opts, key=lambda x: x[2])
+                            if hi_s[2] - lo_s[2] > 0.05:
+                                # Making lo_s MORE negative (-d) and hi_s LESS negative (+d): c_dec=lo_s, c_inc=hi_s
+                                cands.append((lo_s[0], hi_s[0], min(abs(hi_s[1]) - min_ntl, max_leg_cap - abs(lo_s[1])), hi_s[2] - lo_s[2]))
+                    if cands:
+                        best_pair = max(cands, key=lambda t: t[3] * t[2])
+
+            if best_pair is None:
+                break
+            c_dec, c_inc, max_d, b_diff = best_pair
+            need_d = max(0.0, (abs(nb_usd) - tol_beta_usd) / max(b_diff, 1e-6))
+            step_d = min(max_d, need_d)
+            if step_d <= 1e-3:
+                break
+            out[c_dec] -= step_d
+            out[c_inc] += step_d
+
+        _recenter_dollar()
+
     return out
 
 
@@ -1504,6 +1665,26 @@ def run_xsec_alpha_paper_tick(
     # 4. Scheduled Cross-Sectional Rebalance (every rebalance_interval_hours, initial open, or immediate DD halt)
     last_rebal_ms = int(state.get("last_rebalance_ms") or 0)
     dd_emergency_flatten = (not nav_guard_triggered) and (dd_cur >= cfg.dd_halt_entries_pct) and bool(positions)
+    pre_net_dollar = sum(_f(p.get("signed_notional_usd")) for p in positions.values())
+    pre_net_beta_usd = sum(
+        _f(p.get("signed_notional_usd")) * _f(p.get("btc_beta"), 1.0) for p in positions.values()
+    )
+    drift_recenter_needed = (
+        (not nav_guard_triggered)
+        and (not exit_only)
+        and len(positions) >= 2
+        and (
+            (
+                cfg.drift_recenter_net_delta_frac > 0.0
+                and (abs(pre_net_dollar) / mid_equity) >= cfg.drift_recenter_net_delta_frac
+            )
+            or (
+                cfg.btc_beta_neutralize
+                and cfg.max_post_deadband_net_beta > 0.0
+                and (abs(pre_net_beta_usd) / mid_equity) >= cfg.max_post_deadband_net_beta
+            )
+        )
+    )
     rebal_due = dd_emergency_flatten or (
         (not nav_guard_triggered)
         and (not exit_only)
@@ -1514,8 +1695,11 @@ def run_xsec_alpha_paper_tick(
         )
     )
     did_rebalance = False
+    did_drift_recenter = False
     rebal_turnover_usd = 0.0
     sig_meta: dict[str, Any] = dict(state.get("last_signal_meta") or {})
+    exec_planned_targets: dict[str, float] | None = None
+    exec_valid_coins: list[str] = []
 
     if rebal_due:
         # Drawdown brake: halve leverage above dd_half_leverage_pct, flatten above dd_halt_entries_pct
@@ -1589,6 +1773,7 @@ def run_xsec_alpha_paper_tick(
                 prev_weights=ema_prev_weights,
                 effective_gross_leverage=eff_gross,
                 equity_usd=mid_equity,
+                held_coins=frozenset(positions.keys()),
             )
             if cfg.enable_dvol_spike_guard:
                 sig_meta = {**sig_meta, "dvol_guard": dvol_guard_info}
@@ -1645,9 +1830,16 @@ def run_xsec_alpha_paper_tick(
             planned_targets_map: dict[str, float] = {}
             skipped_deadband_coins: list[str] = []
             valid_exec_coins: list[str] = []
+            frozen_net_dollar_usd = 0.0
+            frozen_net_beta_usd = 0.0
             for coin in all_coins:
                 c_ctx = ctxs.get(coin)
                 if not isinstance(c_ctx, dict) or _f(c_ctx.get("mark_px"), 0.0) <= 0.0:
+                    cur_unpriced = positions.get(coin)
+                    if cur_unpriced is not None:
+                        u_ntl = _f(cur_unpriced.get("signed_notional_usd"), 0.0)
+                        frozen_net_dollar_usd += u_ntl
+                        frozen_net_beta_usd += u_ntl * _f(cur_unpriced.get("btc_beta"), 1.0)
                     continue
                 valid_exec_coins.append(coin)
                 raw_t = target_weights.get(coin, 0.0) * oi_scale * mid_equity
@@ -1662,12 +1854,25 @@ def run_xsec_alpha_paper_tick(
                 is_flip = (cur_signed_ntl * raw_t) < -1e-6
                 # Never let turnover deadband suppress defensive DVOL / DD risk reductions on open books
                 is_defensive_trim = bool(defensive_gross_cut and abs(raw_t) < abs(cur_signed_ntl) - 1e-6)
+                rel_deadband_usd = (
+                    max(0.0, float(cfg.relative_no_trade_buffer_frac)) * max(abs(raw_t), abs(cur_signed_ntl))
+                    if cfg.relative_no_trade_buffer_frac > 0.0
+                    else 0.0
+                )
+                eff_coin_deadband_usd = max(deadband_usd, rel_deadband_usd)
+                imp_bps_cur = _opt_f(c_ctx.get("impact_spread_bps"))
+                in_spread_hysteresis_expand = bool(
+                    cur_pos is not None
+                    and imp_bps_cur is not None
+                    and imp_bps_cur > cfg.max_impact_spread_bps
+                    and abs(raw_t) > abs(cur_signed_ntl) + 1e-6
+                )
                 if (
                     (not is_closing)
                     and (not is_opening)
                     and (not is_flip)
                     and (not is_defensive_trim)
-                    and abs(delta_ntl) < deadband_usd
+                    and (abs(delta_ntl) < eff_coin_deadband_usd or in_spread_hysteresis_expand)
                 ):
                     planned_targets_map[coin] = cur_signed_ntl
                     skipped_deadband_coins.append(coin)
@@ -1690,8 +1895,16 @@ def run_xsec_alpha_paper_tick(
                             nv = v_k * g_scale
                             planned_targets_map[c_k] = nv if abs(nv) >= cfg.min_position_notional_usd else 0.0
 
-            # Phase B: Post-deadband neutrality guard (prevents asymmetric deadband skips / dust drops from accumulating >2.5% net directional bias)
-            if (not intentional_flatten) and cfg.max_post_deadband_net_delta_frac > 0.0:
+            # Phase B: Post-deadband dollar & BTC-beta neutrality guard (accounts for unpriced/frozen legs)
+            if (not intentional_flatten) and (
+                cfg.max_post_deadband_net_delta_frac > 0.0
+                or (cfg.btc_beta_neutralize and cfg.max_post_deadband_net_beta > 0.0)
+            ):
+                sig_betas = sig_meta.get("betas") if isinstance(sig_meta.get("betas"), dict) else {}
+                proj_betas = {
+                    c: _f(sig_betas.get(c), _f((positions.get(c) or {}).get("btc_beta"), 1.0))
+                    for c in planned_targets_map
+                }
                 planned_targets_map = _project_post_deadband_targets(
                     planned_targets_map,
                     raw_targets_map,
@@ -1699,41 +1912,90 @@ def run_xsec_alpha_paper_tick(
                     equity_usd=mid_equity,
                     max_net_delta_frac=cfg.max_post_deadband_net_delta_frac,
                     min_position_notional_usd=cfg.min_position_notional_usd,
+                    frozen_net_dollar_usd=frozen_net_dollar_usd,
+                    betas=proj_betas,
+                    frozen_net_beta_usd=frozen_net_beta_usd,
+                    max_net_beta=(cfg.max_post_deadband_net_beta if cfg.btc_beta_neutralize else 0.0),
+                    max_single_notional_usd=cfg.max_single_coin_weight * mid_equity,
                 )
+            exec_planned_targets = planned_targets_map
+            exec_valid_coins = valid_exec_coins
 
-            # Phase C: execute finalized planned orders with exact fee & ledger accounting
-            for coin in valid_exec_coins:
-                c_ctx = ctxs[coin]
-                cur_px = _f(c_ctx.get("mark_px"), 0.0)
-                imp_bps_opt = _opt_f(c_ctx.get("impact_spread_bps"))
-                imp_bps = imp_bps_opt if (imp_bps_opt is not None and imp_bps_opt >= 0.0) else cfg.max_impact_spread_bps
-                one_way_bps = cfg.base_fee_bps + max(cfg.min_slippage_bps, 0.5 * imp_bps)
+    # 4b. Inter-rebalance & failed-signal MTM drift neutrality re-centering (keeps INV-08 strictly green without churning alpha)
+    if (exec_planned_targets is None) and drift_recenter_needed:
+        rc_planned: dict[str, float] = {}
+        rc_valid: list[str] = []
+        rc_frozen_dollar = 0.0
+        rc_frozen_beta = 0.0
+        rc_betas: dict[str, float] = {}
+        for coin in sorted(positions.keys()):
+            cur_pos = positions[coin]
+            cur_signed_ntl = _f(cur_pos.get("signed_notional_usd"), 0.0)
+            cur_beta = _f(cur_pos.get("btc_beta"), 1.0)
+            c_ctx = ctxs.get(coin)
+            if not isinstance(c_ctx, dict) or _f(c_ctx.get("mark_px"), 0.0) <= 0.0:
+                rc_frozen_dollar += cur_signed_ntl
+                rc_frozen_beta += cur_signed_ntl * cur_beta
+                continue
+            rc_valid.append(coin)
+            rc_planned[coin] = cur_signed_ntl
+            rc_betas[coin] = cur_beta
+        if rc_planned:
+            recentered = _project_post_deadband_targets(
+                rc_planned,
+                rc_planned,
+                [],
+                equity_usd=mid_equity,
+                max_net_delta_frac=(cfg.max_post_deadband_net_delta_frac if cfg.max_post_deadband_net_delta_frac > 0.0 else 0.0075),
+                min_position_notional_usd=cfg.min_position_notional_usd,
+                frozen_net_dollar_usd=rc_frozen_dollar,
+                betas=rc_betas,
+                frozen_net_beta_usd=rc_frozen_beta,
+                max_net_beta=(cfg.max_post_deadband_net_beta if cfg.btc_beta_neutralize else 0.0),
+                max_single_notional_usd=cfg.max_single_coin_weight * mid_equity,
+            )
+            if any(abs(recentered.get(c, 0.0) - rc_planned.get(c, 0.0)) > 1e-6 for c in rc_valid):
+                did_drift_recenter = True
+                exec_planned_targets = recentered
+                exec_valid_coins = rc_valid
 
-                raw_target_ntl = planned_targets_map.get(coin, 0.0)
-                cur_pos = positions.get(coin)
-                cur_signed_ntl = _f(cur_pos.get("signed_notional_usd"), 0.0) if cur_pos else 0.0
-                delta_ntl = raw_target_ntl - cur_signed_ntl
-                is_closing = raw_target_ntl == 0.0 and cur_pos is not None
-                is_flip = (cur_signed_ntl * raw_target_ntl) < -1e-6
+    # Phase C: execute finalized planned orders (full rebalance OR neutrality-only drift re-center)
+    if exec_planned_targets is not None:
+        for coin in exec_valid_coins:
+            c_ctx = ctxs[coin]
+            cur_px = _f(c_ctx.get("mark_px"), 0.0)
+            imp_bps_opt = _opt_f(c_ctx.get("impact_spread_bps"))
+            imp_bps = imp_bps_opt if (imp_bps_opt is not None and imp_bps_opt >= 0.0) else cfg.max_impact_spread_bps
+            one_way_bps = cfg.base_fee_bps + max(cfg.min_slippage_bps, 0.5 * imp_bps)
 
-                trade_ntl = abs(delta_ntl)
-                if trade_ntl <= 1e-6:
-                    continue
-                fee_usd = trade_ntl * (one_way_bps * 1e-4)
-                tick_costs += fee_usd
-                rebal_turnover_usd += trade_ntl
+            raw_target_ntl = exec_planned_targets.get(coin, 0.0)
+            cur_pos = positions.get(coin)
+            cur_signed_ntl = _f(cur_pos.get("signed_notional_usd"), 0.0) if cur_pos else 0.0
+            delta_ntl = raw_target_ntl - cur_signed_ntl
+            is_closing = raw_target_ntl == 0.0 and cur_pos is not None
+            is_flip = (cur_signed_ntl * raw_target_ntl) < -1e-6
 
-                if is_closing or is_flip:
-                    assert cur_pos is not None
-                    # Split exit vs new-side open fee cleanly on sign flip
-                    close_ntl = abs(cur_signed_ntl)
-                    close_fee = close_ntl * (one_way_bps * 1e-4)
-                    open_fee = max(0.0, fee_usd - close_fee)
-                    tot_cost = _f(cur_pos.get("cum_cost_usd")) + close_fee
-                    tot_fund = _f(cur_pos.get("cum_funding_usd"))
-                    tot_price = _f(cur_pos.get("cum_price_pnl_usd"))
-                    final_net = round(tot_fund + tot_price - tot_cost, 4)
-                    exit_rsn = (
+            trade_ntl = abs(delta_ntl)
+            if trade_ntl <= 1e-6:
+                continue
+            fee_usd = trade_ntl * (one_way_bps * 1e-4)
+            tick_costs += fee_usd
+            rebal_turnover_usd += trade_ntl
+
+            if is_closing or is_flip:
+                assert cur_pos is not None
+                # Split exit vs new-side open fee cleanly on sign flip
+                close_ntl = abs(cur_signed_ntl)
+                close_fee = close_ntl * (one_way_bps * 1e-4)
+                open_fee = max(0.0, fee_usd - close_fee)
+                tot_cost = _f(cur_pos.get("cum_cost_usd")) + close_fee
+                tot_fund = _f(cur_pos.get("cum_funding_usd"))
+                tot_price = _f(cur_pos.get("cum_price_pnl_usd"))
+                final_net = round(tot_fund + tot_price - tot_cost, 4)
+                exit_rsn = (
+                    "neutrality_recenter"
+                    if did_drift_recenter and not did_rebalance
+                    else (
                         f"dd_halt({dd_cur:.1f}%)"
                         if dd_cur >= cfg.dd_halt_entries_pct
                         else (
@@ -1742,82 +2004,43 @@ def run_xsec_alpha_paper_tick(
                             else ("signal_flip" if is_flip else "rebalance_exit")
                         )
                     )
-                    state["closed_trades_count"] = int(state.get("closed_trades_count") or 0) + 1
-                    if close_ntl > 0.0:
-                        closed_returns_bps.append(round((final_net / close_ntl) * 1e4, 4))
-                    finalize_closed_position_timeline(
-                        state_dir,
-                        strategy_id=cfg.strategy_id,
-                        pair=coin,
-                        pos=cur_pos,
-                        ts_ms=ts_ms,
-                        exit_reason=exit_rsn,
-                        cum_funding_usd=round(tot_fund, 4),
-                        cum_fees_usd=round(tot_cost, 4),
-                        net_pnl_usd=final_net,
-                    )
-                    trade_rows.append(
-                        {
-                            "ts_ms": ts_ms,
-                            "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
-                            "action": "CLOSE",
-                            "coin": coin,
-                            "side": str(cur_pos.get("side") or ("long" if cur_signed_ntl > 0 else "short")),
-                            "notional_usd": round(close_ntl, 2),
-                            "price": cur_px,
-                            "cost_usd": round(close_fee, 4),
-                            "round_trip_cost_usd": round(tot_cost, 4),
-                            "funding_pnl_usd": round(tot_fund, 4),
-                            "basis_pnl_usd": round(tot_price, 4),
-                            "final_net_pnl_usd": final_net,
-                            "net_pnl_usd": final_net,
-                            "exit_reason": exit_rsn,
-                            "build_sha": cur_pos.get("build_sha") or build_sha,
-                            "config_hash": cur_pos.get("config_hash") or cfg_hash,
-                        }
-                    )
-                    positions.pop(coin, None)
-                    if is_flip and raw_target_ntl != 0.0:
-                        new_side = "long" if raw_target_ntl > 0.0 else "short"
-                        new_pos = {
-                            "coin": coin,
-                            "side": new_side,
-                            "qty": raw_target_ntl / cur_px,
-                            "entry_px": cur_px,
-                            "last_mark_px": cur_px,
-                            "notional_usd": round(abs(raw_target_ntl), 2),
-                            "signed_notional_usd": round(raw_target_ntl, 2),
-                            "margin_locked_usd": _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage),
-                            "opened_ms": ts_ms,
-                            "opened_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
-                            "last_accrual_ms": ts_ms,
-                            "hours_held": 0.0,
-                            "entry_cost_usd": round(open_fee, 4),
-                            "cum_cost_usd": round(open_fee, 4),
-                            "cum_funding_usd": 0.0,
-                            "cum_price_pnl_usd": 0.0,
-                            "net_pnl_usd": round(-open_fee, 4),
-                            "btc_beta": round(float((sig_meta.get("betas") or {}).get(coin, 1.0)), 4),
-                            "build_sha": build_sha,
-                            "config_hash": cfg_hash,
-                        }
-                        positions[coin] = new_pos
-                        trade_rows.append(
-                            {
-                                "ts_ms": ts_ms,
-                                "observed_at_utc": new_pos["opened_at_utc"],
-                                "action": "OPEN",
-                                "coin": coin,
-                                "side": new_side,
-                                "notional_usd": round(abs(raw_target_ntl), 2),
-                                "price": cur_px,
-                                "cost_usd": round(open_fee, 4),
-                                "exit_reason": "signal_flip_open",
-                                "build_sha": build_sha,
-                                "config_hash": cfg_hash,
-                            }
-                        )
-                elif cur_pos is None and raw_target_ntl != 0.0:
+                )
+                state["closed_trades_count"] = int(state.get("closed_trades_count") or 0) + 1
+                if close_ntl > 0.0:
+                    closed_returns_bps.append(round((final_net / close_ntl) * 1e4, 4))
+                finalize_closed_position_timeline(
+                    state_dir,
+                    strategy_id=cfg.strategy_id,
+                    pair=coin,
+                    pos=cur_pos,
+                    ts_ms=ts_ms,
+                    exit_reason=exit_rsn,
+                    cum_funding_usd=round(tot_fund, 4),
+                    cum_fees_usd=round(tot_cost, 4),
+                    net_pnl_usd=final_net,
+                )
+                trade_rows.append(
+                    {
+                        "ts_ms": ts_ms,
+                        "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
+                        "action": "CLOSE",
+                        "coin": coin,
+                        "side": str(cur_pos.get("side") or ("long" if cur_signed_ntl > 0 else "short")),
+                        "notional_usd": round(close_ntl, 2),
+                        "price": cur_px,
+                        "cost_usd": round(close_fee, 4),
+                        "round_trip_cost_usd": round(tot_cost, 4),
+                        "funding_pnl_usd": round(tot_fund, 4),
+                        "basis_pnl_usd": round(tot_price, 4),
+                        "final_net_pnl_usd": final_net,
+                        "net_pnl_usd": final_net,
+                        "exit_reason": exit_rsn,
+                        "build_sha": cur_pos.get("build_sha") or build_sha,
+                        "config_hash": cur_pos.get("config_hash") or cfg_hash,
+                    }
+                )
+                positions.pop(coin, None)
+                if is_flip and raw_target_ntl != 0.0:
                     new_side = "long" if raw_target_ntl > 0.0 else "short"
                     new_pos = {
                         "coin": coin,
@@ -1832,11 +2055,11 @@ def run_xsec_alpha_paper_tick(
                         "opened_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
                         "last_accrual_ms": ts_ms,
                         "hours_held": 0.0,
-                        "entry_cost_usd": round(fee_usd, 4),
-                        "cum_cost_usd": round(fee_usd, 4),
+                        "entry_cost_usd": round(open_fee, 4),
+                        "cum_cost_usd": round(open_fee, 4),
                         "cum_funding_usd": 0.0,
                         "cum_price_pnl_usd": 0.0,
-                        "net_pnl_usd": round(-fee_usd, 4),
+                        "net_pnl_usd": round(-open_fee, 4),
                         "btc_beta": round(float((sig_meta.get("betas") or {}).get(coin, 1.0)), 4),
                         "build_sha": build_sha,
                         "config_hash": cfg_hash,
@@ -1851,40 +2074,80 @@ def run_xsec_alpha_paper_tick(
                             "side": new_side,
                             "notional_usd": round(abs(raw_target_ntl), 2),
                             "price": cur_px,
-                            "cost_usd": round(fee_usd, 4),
-                            "exit_reason": "rebalance_open",
+                            "cost_usd": round(open_fee, 4),
+                            "exit_reason": "signal_flip_open",
                             "build_sha": build_sha,
                             "config_hash": cfg_hash,
                         }
                     )
-                elif cur_pos is not None:
-                    # Same-side resize
-                    cur_pos["qty"] = raw_target_ntl / cur_px
-                    cur_pos["last_mark_px"] = cur_px
-                    cur_pos["notional_usd"] = round(abs(raw_target_ntl), 2)
-                    cur_pos["signed_notional_usd"] = round(raw_target_ntl, 2)
-                    cur_pos["margin_locked_usd"] = _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage)
-                    cur_pos["cum_cost_usd"] = round(_f(cur_pos.get("cum_cost_usd")) + fee_usd, 4)
-                    cur_pos["net_pnl_usd"] = round(
-                        _f(cur_pos.get("cum_price_pnl_usd")) + _f(cur_pos.get("cum_funding_usd")) - cur_pos["cum_cost_usd"],
-                        4,
-                    )
-                    cur_pos["btc_beta"] = round(float((sig_meta.get("betas") or {}).get(coin, cur_pos.get("btc_beta", 1.0))), 4)
-                    trade_rows.append(
-                        {
-                            "ts_ms": ts_ms,
-                            "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
-                            "action": "REBALANCE",
-                            "coin": coin,
-                            "side": str(cur_pos.get("side") or ("long" if raw_target_ntl > 0 else "short")),
-                            "notional_usd": round(trade_ntl, 2),
-                            "price": cur_px,
-                            "cost_usd": round(fee_usd, 4),
-                            "exit_reason": "rebalance_resize",
-                            "build_sha": cur_pos.get("build_sha") or build_sha,
-                            "config_hash": cur_pos.get("config_hash") or cfg_hash,
-                        }
-                    )
+            elif cur_pos is None and raw_target_ntl != 0.0:
+                new_side = "long" if raw_target_ntl > 0.0 else "short"
+                new_pos = {
+                    "coin": coin,
+                    "side": new_side,
+                    "qty": raw_target_ntl / cur_px,
+                    "entry_px": cur_px,
+                    "last_mark_px": cur_px,
+                    "notional_usd": round(abs(raw_target_ntl), 2),
+                    "signed_notional_usd": round(raw_target_ntl, 2),
+                    "margin_locked_usd": _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage),
+                    "opened_ms": ts_ms,
+                    "opened_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
+                    "last_accrual_ms": ts_ms,
+                    "hours_held": 0.0,
+                    "entry_cost_usd": round(fee_usd, 4),
+                    "cum_cost_usd": round(fee_usd, 4),
+                    "cum_funding_usd": 0.0,
+                    "cum_price_pnl_usd": 0.0,
+                    "net_pnl_usd": round(-fee_usd, 4),
+                    "btc_beta": round(float((sig_meta.get("betas") or {}).get(coin, 1.0)), 4),
+                    "build_sha": build_sha,
+                    "config_hash": cfg_hash,
+                }
+                positions[coin] = new_pos
+                trade_rows.append(
+                    {
+                        "ts_ms": ts_ms,
+                        "observed_at_utc": new_pos["opened_at_utc"],
+                        "action": "OPEN",
+                        "coin": coin,
+                        "side": new_side,
+                        "notional_usd": round(abs(raw_target_ntl), 2),
+                        "price": cur_px,
+                        "cost_usd": round(fee_usd, 4),
+                        "exit_reason": "neutrality_recenter" if (did_drift_recenter and not did_rebalance) else "rebalance_open",
+                        "build_sha": build_sha,
+                        "config_hash": cfg_hash,
+                    }
+                )
+            elif cur_pos is not None:
+                # Same-side resize
+                cur_pos["qty"] = raw_target_ntl / cur_px
+                cur_pos["last_mark_px"] = cur_px
+                cur_pos["notional_usd"] = round(abs(raw_target_ntl), 2)
+                cur_pos["signed_notional_usd"] = round(raw_target_ntl, 2)
+                cur_pos["margin_locked_usd"] = _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage)
+                cur_pos["cum_cost_usd"] = round(_f(cur_pos.get("cum_cost_usd")) + fee_usd, 4)
+                cur_pos["net_pnl_usd"] = round(
+                    _f(cur_pos.get("cum_price_pnl_usd")) + _f(cur_pos.get("cum_funding_usd")) - cur_pos["cum_cost_usd"],
+                    4,
+                )
+                cur_pos["btc_beta"] = round(float((sig_meta.get("betas") or {}).get(coin, cur_pos.get("btc_beta", 1.0))), 4)
+                trade_rows.append(
+                    {
+                        "ts_ms": ts_ms,
+                        "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
+                        "action": "REBALANCE",
+                        "coin": coin,
+                        "side": str(cur_pos.get("side") or ("long" if raw_target_ntl > 0 else "short")),
+                        "notional_usd": round(trade_ntl, 2),
+                        "price": cur_px,
+                        "cost_usd": round(fee_usd, 4),
+                        "exit_reason": "neutrality_recenter" if (did_drift_recenter and not did_rebalance) else "rebalance_resize",
+                        "build_sha": cur_pos.get("build_sha") or build_sha,
+                        "config_hash": cur_pos.get("config_hash") or cfg_hash,
+                    }
+                )
 
     # 5. Finalize equity, margin/sweep state, drawdown, and persist atomically
     tick_net_pnl = tick_price_pnl + tick_funding_pnl + tick_idle_yield_usd - tick_costs
@@ -1948,6 +2211,7 @@ def run_xsec_alpha_paper_tick(
         "tick_costs_usd": round(tick_costs, 4),
         "tick_net_pnl_usd": round(tick_net_pnl, 4),
         "did_rebalance": bool(did_rebalance),
+        "did_drift_recenter": bool(did_drift_recenter),
         "rebalance_turnover_usd": round(rebal_turnover_usd, 2),
         "nav_guard_triggered": bool(nav_guard_triggered),
         "build_sha": build_sha,

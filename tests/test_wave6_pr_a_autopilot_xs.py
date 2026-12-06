@@ -1,0 +1,696 @@
+"""Wave-6 PR A regression tests: XS INV-08 neutrality & execution costs + Autopilot churn, HLP lockup & covariance."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from hl_quant import hl_autopilot as ap
+from hl_quant import hl_xsec_alpha_paper as xsec
+from hl_quant import scheduler
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _flat_closes() -> dict[str, list[float]]:
+    return {c: [100.0 + 0.02 * i for i in range(60)] for c in ("BTC", "ETH", "SOL", "HYPE", "PAXG")}
+
+
+def _make_candles(prices: list[float], *, end_ms: int) -> list[dict[str, Any]]:
+    h_ms = 3_600_000
+    n = len(prices)
+    start_ms = end_ms - n * h_ms
+    rows = []
+    for i, px in enumerate(prices):
+        t_open = start_ms + i * h_ms
+        rows.append(
+            {
+                "t": t_open,
+                "T": t_open + h_ms - 1,
+                "o": str(px),
+                "h": str(px * 1.005),
+                "l": str(px * 0.995),
+                "c": str(px),
+                "v": "1000000",
+            }
+        )
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# 1. XS INV-08 Neutrality (Dollar + BTC-Beta + Frozen Legs + MTM Drift Trigger)
+# ---------------------------------------------------------------------------
+
+
+def test_xs_project_post_deadband_accounts_for_frozen_unpriced_leg_and_btc_beta() -> None:
+    # Frozen unpriced leg holds +$3,000 (6% NAV) with beta=1.2 -> liquid legs must offset it!
+    planned = {
+        "ETH": 10_000.0,
+        "SOL": 8_000.0,
+        "AVAX": -9_000.0,
+        "LINK": -9_000.0,
+    }
+    betas = {"ETH": 1.6, "SOL": 1.4, "AVAX": 0.7, "LINK": 0.8}
+    projected = xsec._project_post_deadband_targets(
+        planned,
+        planned,
+        [],
+        equity_usd=50_000.0,
+        max_net_delta_frac=0.0075,
+        min_position_notional_usd=250.0,
+        frozen_net_dollar_usd=3_000.0,
+        betas=betas,
+        frozen_net_beta_usd=3_600.0,
+        max_net_beta=0.05,
+        max_single_notional_usd=12_500.0,
+    )
+    tot_dollar = 3_000.0 + sum(projected.values())
+    tot_beta = (3_600.0 + sum(v * betas[c] for c, v in projected.items())) / 50_000.0
+    assert abs(tot_dollar) / 50_000.0 <= 0.0075 + 1e-6
+    assert abs(tot_beta) <= 0.05 + 1e-6
+
+
+def test_xs_inter_rebalance_mtm_drift_and_failed_signal_recenter(tmp_path: Path) -> None:
+    s_dir = tmp_path / "hl_xsec_drift"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    h_ms = 3_600_000
+    t0 = 500_000 * h_ms
+    t1 = t0 + 2 * h_ms  # Inside 12h rebalance window (scheduled rebalance NOT due)
+    # Seed balanced book (+25k long ETH/SOL vs -25k short AVAX/LINK)
+    _write_json(
+        s_dir / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": 50_000.0,
+            "hwm_equity_usd": 50_000.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0,
+            "rebalance_count": 1,
+            "positions": {
+                "ETH": {"coin": "ETH", "side": "long", "qty": 12.5, "entry_px": 1000.0, "last_mark_px": 1000.0, "notional_usd": 12_500.0, "signed_notional_usd": 12_500.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "SOL": {"coin": "SOL", "side": "long", "qty": 125.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 12_500.0, "signed_notional_usd": 12_500.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "AVAX": {"coin": "AVAX", "side": "short", "qty": -125.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 12_500.0, "signed_notional_usd": -12_500.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "LINK": {"coin": "LINK", "side": "short", "qty": -125.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 12_500.0, "signed_notional_usd": -12_500.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+            },
+        },
+    )
+    # Longs rally +10%, shorts fall -2% -> MTM net delta jumps to +$2,000 (~4% NAV > 2.5% drift trigger)
+    live_ctxs = {
+        "ETH": {"mark_px": 1100.0, "oracle_px": 1100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 2.0},
+        "SOL": {"mark_px": 110.0, "oracle_px": 110.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 2.0},
+        "AVAX": {"mark_px": 102.0, "oracle_px": 102.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 2.0},
+        "LINK": {"mark_px": 102.0, "oracle_px": 102.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 2.0},
+    }
+    cfg = xsec.XSecAlphaConfig(rebalance_interval_hours=12.0, idle_cash_lending_apr_pct=0.0)
+    res = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t1,
+        live_ctxs=live_ctxs,
+        candles_by_coin={},
+    )
+    assert res["tick"]["did_rebalance"] is False
+    assert res["tick"]["did_drift_recenter"] is True
+    # Preserves 12h rebalance schedule while restoring INV-08 neutrality well below 1%!
+    assert res["state"]["last_rebalance_ms"] == t0
+    assert abs(res["state"]["net_delta_pct"]) <= 0.85
+    assert any(tr["exit_reason"] == "neutrality_recenter" for tr in res["trades"])
+
+    # Also test failed signal on a scheduled rebalance tick (candles_by_coin={} -> btc_history_unavailable)
+    t2 = t0 + 13 * h_ms
+    # Push longs up again by +12% while signal data is missing
+    live_ctxs_fail = {
+        "ETH": {"mark_px": 1232.0, "oracle_px": 1232.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 2.0},
+        "SOL": {"mark_px": 123.2, "oracle_px": 123.2, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 2.0},
+        "AVAX": {"mark_px": 102.0, "oracle_px": 102.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 2.0},
+        "LINK": {"mark_px": 102.0, "oracle_px": 102.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 2.0},
+    }
+    res2 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t2,
+        live_ctxs=live_ctxs_fail,
+        candles_by_coin={},
+    )
+    assert res2["tick"]["did_rebalance"] is False
+    assert res2["tick"]["did_drift_recenter"] is True
+    assert abs(res2["state"]["net_delta_pct"]) <= 0.85
+
+
+def test_xs_spread_hysteresis_retains_held_coin_and_rejects_new_entry() -> None:
+    h_ms = 3_600_000
+    now_ms = 500_000 * h_ms + 60_000
+    end_ms = 500_000 * h_ms
+    coins = ["BTC", "ETH", "SOL", "AVAX", "LINK", "DOGE", "SUI", "ARB", "OP", "HELD_WIDE", "NEW_WIDE"]
+    live_ctxs: dict[str, dict[str, Any]] = {}
+    candles: dict[str, list[dict[str, Any]]] = {}
+    for idx, c in enumerate(coins):
+        imp = 18.0 if c in ("HELD_WIDE", "NEW_WIDE") else 4.0
+        live_ctxs[c] = {
+            "mark_px": 100.0,
+            "oracle_px": 100.0,
+            "oi_usd": 20_000_000.0,
+            "day_vol_usd": 20_000_000.0,
+            "funding_hourly": 0.0,
+            "impact_spread_bps": imp,
+        }
+        drift = 1.0 + 0.001 * ((idx % 5) - 2)
+        series = [100.0 * (drift ** (i / 24.0)) for i in range(190)]
+        candles[c] = _make_candles(series, end_ms=end_ms)
+
+    cfg = xsec.XSecAlphaConfig(max_impact_spread_bps=12.0, exit_impact_spread_mult=1.75, min_active_coins=8)
+    weights, meta = xsec.compute_xsec_target_weights(
+        live_ctxs=live_ctxs,
+        candles_by_coin=candles,
+        funding_by_coin={},
+        now_ms=now_ms,
+        cfg=cfg,
+        held_coins=frozenset({"HELD_WIDE"}),
+    )
+    assert weights
+    assert "NEW_WIDE" in meta["rejected"]
+    assert "HELD_WIDE" not in meta["rejected"]
+
+
+# ---------------------------------------------------------------------------
+# 2. Autopilot Negative-Carry Loophole, Scoped Cap Breach, HLP Lockup & Step Clamp
+# ---------------------------------------------------------------------------
+
+
+def test_autopilot_blocks_zero_cost_negative_carry_and_floors_flat_cost(tmp_path: Path) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    # High-yield Yield Stack (13.7%) vs Tier-0 (7.3%) + flat 0%-APR sleeve
+    _write_json(
+        data_root / "hl_hyperevm_yield_stack" / "snapshot.json",
+        {
+            "peg_healthy": True,
+            "inputs": {"morpho_feusd_apy_pct": 7.3, "morpho_feusd_tvl_usd": 10e6, "hlp_apr_pct": 10.0},
+            "strategies": [
+                {"name": "Liminal", "rate_type": "Floating", "net_deposit_apr_pct": 13.7, "liq_buffer_pct": 100.0, "allocatable": True, "issuer_group": "liminal"}
+            ],
+        },
+    )
+    _write_json(
+        data_root / "hl_spot_perp_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "positions": {},
+            "apr_pct": 0.0,
+            "trailing_dd_pct": 0.0,
+        },
+    )
+    t0 = 1_796_200_000_000
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0,
+            "rebalances_count": 1,
+            "sleeve_allocations_usd": {
+                "tier0_lending_reserve": 80_000.0,
+                "hyperevm_yield_stack": 20_000.0,
+                "spot_perp_paper": 0.0,
+            },
+            "actual_weights": {
+                "tier0_lending_reserve": 0.80,
+                "hyperevm_yield_stack": 0.20,
+                "spot_perp_paper": 0.0,
+            },
+            "target_weights": {
+                "tier0_lending_reserve": 0.80,
+                "hyperevm_yield_stack": 0.20,
+                "spot_perp_paper": 0.0,
+            },
+            "cta_state": {},
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        min_rebalance_interval_hours=1.0,
+        rebalance_deadband_pct=5.0,
+        target_weight_ewma_alpha=1.0,
+        min_rebalance_gain_to_cost_ratio=3.0,
+        min_rebalance_cost_deployed_frac=0.25,
+        max_yield_stack_weight=0.20,
+        max_directional_weight=0.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t0 + 2 * 3_600_000,
+        daily_closes=_flat_closes(),
+    )
+    rt = res["state"]["risk_telemetry"]
+    assert rt["delta_expected_daily_net_carry_usd"] < 0.0
+    assert rt["est_rebalance_cost_usd"] > 0.0
+    assert rt["rebalanced_this_tick"] is False
+    assert rt["rebalance_skip_reason"] == "payback_hurdle_failed"
+
+
+def test_autopilot_scoped_cap_remediation_trims_only_breaching_sleeve(tmp_path: Path) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _write_json(
+        data_root / "hl_hyperevm_yield_stack" / "snapshot.json",
+        {
+            "peg_healthy": True,
+            "inputs": {"morpho_feusd_apy_pct": 7.0, "morpho_feusd_tvl_usd": 10e6, "hlp_apr_pct": 11.0},
+            "strategies": [
+                {"name": "Liminal", "rate_type": "Floating", "net_deposit_apr_pct": 13.7, "liq_buffer_pct": 100.0, "allocatable": True, "issuer_group": "liminal"}
+            ],
+        },
+    )
+    for folder in ("hl_stat_arb_paper", "hl_cex_dex_paper"):
+        _write_json(
+            data_root / folder / "state.json",
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 100_500.0,
+                "positions": {"A": {"notional_usd": 50_000.0}},
+                "apr_pct": 18.0,
+                "trailing_dd_pct": 0.2,
+            },
+        )
+    t0 = 1_796_200_000_000
+    # Seed crisis_cta at 12.0% (> 10.5% cap) inside 48h cooldown; unrelated stat_arb & cex_dex should NOT be churned!
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0,
+            "rebalances_count": 1,
+            "sleeve_allocations_usd": {
+                "crisis_cta": 12_000.0,
+                "stat_arb_paper": 35_000.0,
+                "cex_dex_paper": 33_000.0,
+                "tier0_lending_reserve": 20_000.0,
+            },
+            "actual_weights": {
+                "crisis_cta": 0.12,
+                "stat_arb_paper": 0.35,
+                "cex_dex_paper": 0.33,
+                "tier0_lending_reserve": 0.20,
+            },
+            "target_weights": {
+                "crisis_cta": 0.10,
+                "stat_arb_paper": 0.20,
+                "cex_dex_paper": 0.20,
+                "tier0_lending_reserve": 0.50,
+            },
+            "cta_state": {},
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        max_directional_weight=0.10,
+        min_rebalance_interval_hours=48.0,
+        rebalance_deadband_pct=10.0,
+        target_weight_ewma_alpha=0.3,
+        max_yield_stack_weight=0.20,
+        enable_scoped_cap_remediation=True,
+        enable_alpha_ewma_accelerator=False,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t0 + 2 * 3_600_000,
+        daily_closes=_flat_closes(),
+    )
+    st = res["state"]
+    assert st["risk_telemetry"]["rebalanced_this_tick"] is True
+    assert st["actual_weights"]["crisis_cta"] <= 0.1001
+    # Unrelated alpha sleeves were NOT snapped/churned!
+    assert st["actual_weights"]["stat_arb_paper"] == pytest.approx(0.35, abs=0.002)
+    assert st["actual_weights"]["cex_dex_paper"] == pytest.approx(0.33, abs=0.002)
+    # Freed 2% CTA routed to high-APR Yield Stack instead of causing $70k turnover
+    assert st["actual_weights"]["hyperevm_yield_stack"] == pytest.approx(0.02, abs=0.002)
+    assert st["cum_rebalance_cost_usd"] == pytest.approx(0.0, abs=1e-4)
+
+
+def test_hlp_lockup_waterfall_protects_yield_stack_ahead_of_zero_pos_and_low_apr() -> None:
+    target = {
+        "hlp_savings_reserve": 0.0,
+        "tier0_lending_reserve": 0.08,
+        "hyperevm_yield_stack": 0.15,
+        "spot_perp_paper": 0.15,
+        "cex_dex_paper": 0.12,
+        "stat_arb_paper": 0.50,
+    }
+    actual = {
+        "hlp_savings_reserve": 0.15,
+        "tier0_lending_reserve": 0.05,
+        "hyperevm_yield_stack": 0.15,
+        "spot_perp_paper": 0.05,
+        "cex_dex_paper": 0.05,
+        "stat_arb_paper": 0.55,
+    }
+    expected_apr = {
+        "tier0_lending_reserve": 7.3,
+        "hyperevm_yield_stack": 13.72,
+        "spot_perp_paper": 8.0,  # 0-position sleeve
+        "cex_dex_paper": 9.5,  # active but LOWER APR than Yield Stack (13.72%)
+        "stat_arb_paper": 24.0,
+    }
+    constrained, blocked = ap._apply_hlp_lockup_constraint(
+        target,
+        actual,
+        hlp_lockup_active=True,
+        locked_hlp_weight=0.15,
+        sleeve_expected_apr=expected_apr,
+        zero_position_sleeves={"spot_perp_paper"},
+        min_tier0_floor_under_lockup=0.05,
+    )
+    assert blocked == pytest.approx(0.15, abs=1e-4)
+    # 0.03 Tier-0 headroom + 0.10 zero-pos spot_perp increase + 0.02 lower-APR cex_dex increase absorb all 0.15;
+    # 13.72% Yield Stack remains completely untouched at 0.15!
+    assert constrained["hyperevm_yield_stack"] == pytest.approx(0.15, abs=1e-4)
+    assert constrained["spot_perp_paper"] == pytest.approx(0.05, abs=1e-4)
+    assert constrained["cex_dex_paper"] == pytest.approx(0.10, abs=1e-4)
+
+
+def test_hlp_partial_unlock_cap_breach_and_tail_sweep_to_yield_stack(tmp_path: Path) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _write_json(
+        data_root / "hl_hyperevm_yield_stack" / "snapshot.json",
+        {
+            "peg_healthy": True,
+            "inputs": {"morpho_feusd_apy_pct": 7.0, "morpho_feusd_tvl_usd": 10e6, "hlp_apr_pct": 11.0},
+            "strategies": [
+                {"name": "Liminal", "rate_type": "Floating", "net_deposit_apr_pct": 13.7, "liq_buffer_pct": 100.0, "allocatable": True, "issuer_group": "liminal"}
+            ],
+        },
+    )
+    t_now = 1_796_600_000_000
+    t_old = t_now - 120 * 3_600_000  # unlocked (> 96h)
+    t_new = t_now - 10 * 3_600_000  # locked (< 96h)
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 3_600_000,
+            "last_rebalance_ms": t_now - 3_600_000,
+            "rebalances_count": 1,
+            "hlp_tranches": [
+                {"ts_ms": t_old, "amount_usd": 20_000.0},
+                {"ts_ms": t_new, "amount_usd": 5_000.0},
+            ],
+            "hlp_last_deposit_ts_ms": t_new,
+            "sleeve_allocations_usd": {
+                "hlp_savings_reserve": 25_000.0,
+                "tier0_lending_reserve": 75_000.0,
+            },
+            "actual_weights": {
+                "hlp_savings_reserve": 0.25,
+                "tier0_lending_reserve": 0.75,
+            },
+            "target_weights": {
+                "hlp_savings_reserve": 0.15,
+                "tier0_lending_reserve": 0.85,
+            },
+            "cta_state": {},
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        max_hlp_reserve_weight=0.15,
+        unhedged_hlp_reserve_cap=0.15,
+        target_hlp_reserve_weight=0.08,
+        max_yield_stack_weight=0.20,
+        enable_yield_stack_priority_sweep=True,
+        enable_scoped_cap_remediation=True,
+        min_rebalance_interval_hours=48.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    st = res["state"]
+    # Unlocked 10% HLP excess is released down to 15% cap even while the 5% newer tranche is locked!
+    assert st["actual_weights"]["hlp_savings_reserve"] == pytest.approx(0.15, abs=0.005)
+    assert st["actual_weights"]["hyperevm_yield_stack"] == pytest.approx(0.10, abs=0.005)
+
+
+def test_ledoit_wolf_shrink_corr_standardized_pairwise_avoids_identity_collapse() -> None:
+    rng = np.random.default_rng(42)
+    dates = pd.date_range("2026-11-15", periods=20, freq="D", tz="UTC")
+    f = rng.normal(0.0, 0.01, size=20)
+    # Heterogeneous scales (100x vol difference) + newly launched 2-day sleeve with 18 NaNs!
+    df = pd.DataFrame(
+        {
+            "cta": 10.0 * f + rng.normal(0.0, 0.02, size=20),
+            "xs_a": 0.1 * f + rng.normal(0.0, 0.0003, size=20),
+            "new_sleeve": [np.nan] * 18 + [0.002, -0.001],
+        },
+        index=dates,
+    )
+    corr, delta = ap.ledoit_wolf_shrink_corr(df)
+    assert delta < 0.95
+    assert corr["cta"]["xs_a"] > 0.25
+    assert corr["cta"]["cta"] == 1.0
+
+
+def test_heal_legacy_perf_fee_respects_tier0_hurdle(tmp_path: Path) -> None:
+    cfg = ap.AutopilotConfig(starting_capital_usd=250_000.0, perf_fee_pct=10.0, perf_fee_hurdle_tier0=True)
+    state: dict[str, Any] = {
+        "starting_capital_usd": 250_000.0,
+        "gross_share_price": 0.999,
+        "hwm_net_share_price": 1.0,
+        "hwm_hurdle_share_price": 1.01,  # 1% Tier-0 hurdle = $252,500
+        "cum_perf_fee_usd": 50.0,
+        "accrued_perf_fee_usd": 0.0,
+        "pre_perf_net_equity_usd": 251_000.0,  # +$1,050 healed < $2,500 hurdle -> 0 perf fee!
+        "net_equity_usd": 251_000.0,
+    }
+    ap._heal_legacy_single_period_perf_fee(
+        state,
+        ticks_path=tmp_path / "ticks.parquet",
+        state_path=tmp_path / "state.json",
+        cfg=cfg,
+    )
+    assert state["accrued_perf_fee_usd"] == 0.0
+    assert state["hwm_hurdle_share_price"] == pytest.approx(1.01, abs=1e-6)
+
+
+def test_scheduler_wave6_pr_a_wiring(tmp_path: Path) -> None:
+    jobs = {j.name: j for j in scheduler.build_job_specs()}
+    ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
+    assert "--min-rebalance-interval-hours" in ap_cmd
+    assert ap_cmd[ap_cmd.index("--min-rebalance-interval-hours") + 1] == "48.0"
+    assert "--max-rebalance-step-weight" in ap_cmd
+    assert ap_cmd[ap_cmd.index("--max-rebalance-step-weight") + 1] == "0.06"
+    assert "--portable-alpha-rebal-deadband-pct" in ap_cmd
+    assert ap_cmd[ap_cmd.index("--portable-alpha-rebal-deadband-pct") + 1] == "1.5"
+    assert "--min-rebalance-cost-deployed-frac" in ap_cmd
+    assert ap_cmd[ap_cmd.index("--min-rebalance-cost-deployed-frac") + 1] == "0.25"
+    assert "--no-alpha-ewma-accelerator" in ap_cmd
+    assert "--enable-scoped-cap-remediation" in ap_cmd
+    assert ap_cmd[ap_cmd.index("--min-micro-alpha-weight") + 1] == "0.02"
+    assert ap_cmd[ap_cmd.index("--min-xs-funding-shock-weight") + 1] == "0.04"
+
+    for job_name in ("xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper"):
+        cmd = jobs[job_name].build_command(Path("/app"), tmp_path, False)
+        assert cmd[cmd.index("--max-impact-spread-bps") + 1] == "12.0"
+
+    clv_cmd = jobs["xs_clv_pressure_paper"].build_command(Path("/app"), tmp_path, False)
+    assert clv_cmd[clv_cmd.index("--target-gross-leverage") + 1] == "1.25"
+    assert clv_cmd[clv_cmd.index("--weight-ema-alpha") + 1] == "0.03"
+
+    fvr_cmd = jobs["xs_funding_vr_paper"].build_command(Path("/app"), tmp_path, False)
+    assert fvr_cmd[fvr_cmd.index("--weight-ema-alpha") + 1] == "0.025"
+
+
+def test_scheduler_autopilot_cli_flags_parse_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    from typer.testing import CliRunner
+
+    spec = importlib.util.spec_from_file_location(
+        "run_hl_autopilot_tick_mod",
+        Path(__file__).resolve().parents[1] / "scripts/analytics/run_hl_autopilot_tick.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    captured: dict[str, Any] = {}
+
+    def fake_run(_client: Any, *, data_root: Path, state_dir: Path, cfg: ap.AutopilotConfig) -> dict[str, Any]:
+        captured["cfg"] = cfg
+        return {"status": "duplicate_tick_skipped", "state": {"last_tick_ms": 1}}
+
+    monkeypatch.setattr(ap, "run_autopilot_tick", fake_run)
+    jobs = {j.name: j for j in scheduler.build_job_specs()}
+    ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
+    res = CliRunner().invoke(mod.app, ap_cmd[2:])
+    assert res.exit_code == 0, res.output
+    cfg = captured["cfg"]
+    assert cfg.min_rebalance_interval_hours == pytest.approx(48.0)
+    assert cfg.max_rebalance_step_weight == pytest.approx(0.06)
+    assert cfg.min_rebalance_cost_deployed_frac == pytest.approx(0.25)
+    assert cfg.portable_alpha_rebal_deadband_pct == pytest.approx(1.5)
+    assert cfg.enable_alpha_ewma_accelerator is False
+    assert cfg.enable_scoped_cap_remediation is True
+
+
+
+def test_autopilot_step_clamp_and_zero_target_tail_sweep_prefers_yield_stack(tmp_path: Path) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _write_json(
+        data_root / "hl_hyperevm_yield_stack" / "snapshot.json",
+        {
+            "peg_healthy": True,
+            "inputs": {"morpho_feusd_apy_pct": 7.0, "morpho_feusd_tvl_usd": 10e6, "hlp_apr_pct": 11.0},
+            "strategies": [
+                {"name": "Liminal", "rate_type": "Floating", "net_deposit_apr_pct": 13.7, "liq_buffer_pct": 100.0, "allocatable": True, "issuer_group": "liminal"}
+            ],
+        },
+    )
+    t_now = 1_796_650_000_000
+    # Seed 2.5% residual dust in boros_paper (zero target) while HLP has room AND Yield Stack yields 13.7% > 11.0% HLP
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 3_600_000,
+            "last_rebalance_ms": t_now - 3_600_000,
+            "rebalances_count": 1,
+            "hlp_tranches": [],
+            "sleeve_allocations_usd": {
+                "boros_paper": 2_500.0,
+                "tier0_lending_reserve": 97_500.0,
+            },
+            "actual_weights": {
+                "boros_paper": 0.025,
+                "tier0_lending_reserve": 0.975,
+            },
+            "target_weights": {
+                "boros_paper": 0.0,
+                "tier0_lending_reserve": 1.0,
+            },
+            "cta_state": {},
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        max_hlp_reserve_weight=0.15,
+        unhedged_hlp_reserve_cap=0.15,
+        max_yield_stack_weight=0.20,
+        enable_yield_stack_priority_sweep=True,
+        rebalance_deadband_pct=15.0,
+        rebalance_l1_deadband_pct=20.0,
+        min_rebalance_interval_hours=48.0,
+        boros_min_closed_trades=15,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    st = res["state"]
+    assert st["actual_weights"]["boros_paper"] == 0.0
+    # Swept dust must go to 13.7% Yield Stack, NOT HLP (which would trigger 96h lockup)!
+    assert st["actual_weights"]["hyperevm_yield_stack"] == pytest.approx(0.025, abs=0.002)
+    assert st["actual_weights"].get("hlp_savings_reserve", 0.0) == 0.0
+    assert st["hlp_tranches"] == []
+
+
+def test_autopilot_max_step_clamp_and_portable_alpha_deadband(tmp_path: Path) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _write_json(
+        data_root / "hl_stat_arb_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 101_000.0,
+            "positions": {"A/B": {"notional_a_usd": 40_000.0, "notional_b_usd": 40_000.0}},
+            "apr_pct": 25.0,
+            "trailing_dd_pct": 0.1,
+            "swept_treasury_usd": 20_000.0,
+        },
+    )
+    t_now = 1_796_700_000_000
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 72 * 3_600_000,
+            "last_rebalance_ms": t_now - 72 * 3_600_000,
+            "rebalances_count": 1,
+            "sleeve_allocations_usd": {
+                "stat_arb_paper": 5_000.0,
+                "tier0_lending_reserve": 95_000.0,
+            },
+            "actual_weights": {
+                "stat_arb_paper": 0.05,
+                "tier0_lending_reserve": 0.95,
+            },
+            "target_weights": {
+                "stat_arb_paper": 0.05,
+                "tier0_lending_reserve": 0.95,
+            },
+            "cta_state": {},
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        min_stat_arb_weight=0.25,
+        stat_arb_pre_gate_cap_weight=0.30,
+        max_rebalance_step_weight=0.06,
+        enable_alpha_ewma_accelerator=False,
+        target_weight_ewma_alpha=1.0,
+        rebalance_deadband_pct=5.0,
+        min_rebalance_interval_hours=24.0,
+        max_directional_weight=0.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    st = res["state"]
+    assert st["risk_telemetry"]["rebalanced_this_tick"] is True
+    # Clamped to 0.05 + 0.06 = 0.11 instead of jumping +20% in one tick!
+    assert st["actual_weights"]["stat_arb_paper"] <= 0.1105
+    assert st["actual_weights"]["stat_arb_paper"] >= 0.1095
