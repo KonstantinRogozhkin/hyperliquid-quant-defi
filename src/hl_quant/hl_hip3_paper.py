@@ -2411,7 +2411,7 @@ def run_hip3_paper_tick(
         }
         from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
-        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
         # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
         _append_parquet(state_dir / "ticks.parquet", [tick_row])
         _append_parquet(state_dir / "trades.parquet", trade_rows)

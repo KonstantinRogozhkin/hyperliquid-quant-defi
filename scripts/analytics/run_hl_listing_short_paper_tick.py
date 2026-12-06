@@ -29,7 +29,16 @@ def main(
     btc_hedge_beta: float = typer.Option(1.5, help="Long BTC hedge notional per $1 of listing short"),
     min_first_days_volume_usd: float = typer.Option(20_000_000.0, help="Minimum day-0..1 notional volume ($)"),
     hold_days: float = typer.Option(30.0, help="Time stop (days)"),
-    stop_loss_frac: float = typer.Option(1.0, help="Catastrophe stop: exit when mark >= entry x (1 + frac)"),
+    stop_loss_frac: float = typer.Option(1.0, help="Catastrophe stop: exit when mark/high >= entry x (1 + frac)"),
+    stop_slippage_bps: float = typer.Option(50.0, help="Conservative stop-execution slippage above trigger (bps)"),
+    use_intrahour_high_stop: bool = typer.Option(
+        True,
+        "--use-intrahour-high-stop/--no-intrahour-high-stop",
+        help="Inspect live 15m/1m candle highs since last_tick_ms for intra-hour catastrophe stop breaches",
+    ),
+    intrahour_candle_interval: str = typer.Option("15m", help="Hyperliquid candleSnapshot interval for stop checks (1m, 5m, 15m)"),
+    max_missing_ticks: int = typer.Option(3, help="Consecutive missing-market ticks before conservative stale_missing_exit"),
+    missing_market_adverse_haircut_pct: float = typer.Option(10.0, help="Adverse price haircut (%) on unconfirmed stale exit / unsettleable delisting"),
     max_dd_halt_pct: float = typer.Option(25.0, help="Halt new entries at this sleeve drawdown (%)"),
     seed_coin: list[str] = typer.Option([], help="Coins to evaluate as fresh listings (repeatable)"),
     force: bool = typer.Option(False, help="Ignore the minimum tick spacing"),
@@ -43,10 +52,31 @@ def main(
         min_first_days_volume_usd=min_first_days_volume_usd,
         hold_days=hold_days,
         stop_loss_frac=stop_loss_frac,
+        stop_slippage_bps=max(0.0, float(stop_slippage_bps)),
+        use_intrahour_high_stop=use_intrahour_high_stop,
+        intrahour_candle_interval=intrahour_candle_interval,
+        max_missing_ticks=max(1, int(max_missing_ticks)),
+        missing_market_adverse_haircut_pct=max(0.0, float(missing_market_adverse_haircut_pct)),
         max_dd_halt_pct=max_dd_halt_pct,
     )
     with httpx.Client(timeout=15.0) as client:
-        res = lsp.run_listing_short_paper_tick(client, state_dir=state_dir, cfg=cfg, force=force, seed_coins=list(seed_coin))
+        def _live_candle_fetcher(coin: str, start_ms: int, end_ms: int) -> list[dict]:
+            return lsp.fetch_intrahour_candles(
+                client,
+                coin,
+                start_ms,
+                end_ms,
+                interval=cfg.intrahour_candle_interval,
+            )
+
+        res = lsp.run_listing_short_paper_tick(
+            client,
+            state_dir=state_dir,
+            cfg=cfg,
+            force=force,
+            seed_coins=list(seed_coin),
+            candle_fetcher=_live_candle_fetcher if cfg.use_intrahour_high_stop else None,
+        )
     summary = res.get("summary") or {}
     if report_path is not None and not res.get("skipped"):
         report_path.parent.mkdir(parents=True, exist_ok=True)

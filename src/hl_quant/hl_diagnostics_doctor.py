@@ -1086,6 +1086,7 @@ def build_doctor_diagnostics_payload(
     trades_payload: dict[str, Any] | None = None,
     autopilot_attr: dict[str, Any] | None = None,
     mm_diag: dict[str, Any] | None = None,
+    min_epoch_hours: float = 1.0,
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/diagnostics/doctor`` automated invariant self-audit."""
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
@@ -1458,6 +1459,14 @@ def build_doctor_diagnostics_payload(
         mm_diag=mm_doc,
     )
 
+    from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
+
+    deploy_epochs = compute_deploy_epoch_comparison(
+        data_root,
+        min_epoch_hours=min_epoch_hours,
+        build_sha=build_sha,
+    )
+
     crit_cnt = sum(1 for c in checks if c["status"] == "CRIT")
     warn_cnt = sum(1 for c in checks if c["status"] == "WARN")
     ok_cnt = sum(1 for c in checks if c["status"] == "OK")
@@ -1467,6 +1476,7 @@ def build_doctor_diagnostics_payload(
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "window": norm_window,
         "deploy_epoch": deploy_epoch,
+        "deploy_epochs": deploy_epochs,
         "overall_status": overall,
         "summary": {
             "total_checks": len(checks),
@@ -1479,3 +1489,33 @@ def build_doctor_diagnostics_payload(
         "invariants": invariants,
         "active_anomalies": active_anomalies,
     }
+
+
+def run_diagnostics_doctor(
+    data_root: Path,
+    *,
+    window: str = "24h",
+    build_sha: str | None = None,
+    built_at: str | None = None,
+    epoch_id: str | None = None,
+    overview: dict[str, Any] | None = None,
+    analytics: dict[str, Any] | None = None,
+    trades_payload: dict[str, Any] | None = None,
+    autopilot_attr: dict[str, Any] | None = None,
+    mm_diag: dict[str, Any] | None = None,
+    min_epoch_hours: float = 1.0,
+) -> dict[str, Any]:
+    """Alias entrypoint for ``build_doctor_diagnostics_payload`` including post-deploy ``deploy_epochs``."""
+    return build_doctor_diagnostics_payload(
+        data_root,
+        window=window,
+        build_sha=build_sha,
+        built_at=built_at,
+        epoch_id=epoch_id,
+        overview=overview,
+        analytics=analytics,
+        trades_payload=trades_payload,
+        autopilot_attr=autopilot_attr,
+        mm_diag=mm_diag,
+        min_epoch_hours=min_epoch_hours,
+    )

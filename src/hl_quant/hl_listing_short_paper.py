@@ -31,7 +31,8 @@ run only bootstraps the known universe (optionally seeded with ``seed_coins``).
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 import json
 import math
@@ -46,9 +47,19 @@ STRATEGY_ID = "listing_short_paper"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
+MINUTE_MS = 60_000
 MAX_SKIP_LOG = 50
 LISTING_LOOKBACK_DAYS = 60  # candle window used to locate the true listing day
 _MAX_FUNDING_PAGES = 10  # up to 5,000 hourly settlements (~208d) per catch-up tick
+_INTRAHOUR_INTERVAL_MS: dict[str, int] = {
+    "1m": MINUTE_MS,
+    "3m": 3 * MINUTE_MS,
+    "5m": 5 * MINUTE_MS,
+    "15m": 15 * MINUTE_MS,
+    "30m": 30 * MINUTE_MS,
+    "1h": HOUR_MS,
+}
+_MAX_CANDLES_PER_SNAPSHOT = 4_500
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +72,12 @@ class ListingShortConfig:
     max_entry_lag_hours: float = 24.0  # skip if the entry window was missed by more than this
     min_first_days_volume_usd: float = 20_000_000.0
     hold_days: float = 30.0
-    stop_loss_frac: float = 1.0  # catastrophe stop: mark >= entry * (1 + stop_loss_frac)
+    stop_loss_frac: float = 1.0  # catastrophe stop: mark/high >= entry * (1 + stop_loss_frac)
+    stop_slippage_bps: float = 50.0  # conservative stop-execution slippage modeled above trigger (bps)
+    use_intrahour_high_stop: bool = True  # check 15m/1m candle highs between ticks for intra-hour stop breaches
+    intrahour_candle_interval: str = "15m"  # Hyperliquid candleSnapshot interval ("1m", "5m", "15m")
+    max_missing_ticks: int = 3  # consecutive missing-market ticks before conservative stale_missing_exit
+    missing_market_adverse_haircut_pct: float = 10.0  # adverse move (%) on unconfirmed stale exit / unsettleable delisting
     listing_cost_bps_per_side: float = 14.5  # 4.5 bps taker + ~10 bps slippage on a fresh book
     btc_cost_bps_per_side: float = 4.5
     max_dd_halt_pct: float = 25.0
@@ -89,7 +105,20 @@ class ListingPosition:
     last_btc_px: float = 0.0
     last_coin_funding_ms: int = 0
     last_btc_funding_ms: int = 0
+    market_status: str = "active"  # "active" | "missing_market" | "confirmed_delisting" | "stale_missing_exit"
+    missing_ticks: int = 0
+    stale_price: bool = False
+    last_active_tick_ms: int = 0
+    last_stop_checked_ms: int = 0
     meta: dict[str, Any] = field(default_factory=dict)
+
+
+_LISTING_POSITION_FIELDS: frozenset[str] = frozenset(f.name for f in fields(ListingPosition))
+
+
+def _position_from_dict(raw: dict[str, Any]) -> ListingPosition:
+    filtered = {k: v for k, v in raw.items() if k in _LISTING_POSITION_FIELDS}
+    return ListingPosition(**filtered)
 
 
 # --------------------------------------------------------------------------------------------
@@ -165,10 +194,348 @@ def position_mtm(pos: ListingPosition, mark_px: float, btc_px: float) -> float:
     return short_pnl + hedge_pnl
 
 
-def exit_reason(pos: ListingPosition, *, mark_px: float, now_ms: int, delisted: bool, cfg: ListingShortConfig) -> str | None:
+def conservative_missing_exit_price(pos: ListingPosition, cfg: ListingShortConfig) -> float:
+    """Conservative exit price when a market disappears unconfirmed or delists without settlement_px.
+
+    Uses ``max(last_mark_px, entry_px)`` scaled up by ``missing_market_adverse_haircut_pct`` so an
+    unconfirmed disappearance can never book phantom profit from a stale favourable mark and never
+    erase an already-accrued adverse squeeze move.
+    """
+    last_px = pos.last_mark_px if pos.last_mark_px > 0.0 else pos.entry_px
+    ref_px = max(last_px, pos.entry_px)
+    haircut_mult = 1.0 + max(0.0, float(cfg.missing_market_adverse_haircut_pct)) / 100.0
+    return ref_px * haircut_mult
+
+
+def resolve_position_market_status(
+    pos: ListingPosition,
+    *,
+    in_universe: bool,
+    mark_px: float,
+    is_confirmed_delisted: bool,
+    cfg: ListingShortConfig,
+) -> tuple[str, int, bool]:
+    """Advance the explicit market-status state machine for an open listing-short position.
+
+    Returns ``(market_status, missing_ticks, stale_price)``:
+    - ``"confirmed_delisting"``: explicitly flagged ``isDelisted`` in meta or passed in ``delisted_coins``.
+    - ``"active"``: present in live universe with positive mark; resets ``missing_ticks = 0``.
+    - ``"missing_market"``: ticks ``1..max_missing_ticks - 1`` missing; holds with ``stale_price=True``.
+    - ``"stale_missing_exit"``: ``missing_ticks >= max_missing_ticks``; forces conservative adverse exit.
+    """
+    if is_confirmed_delisted:
+        return "confirmed_delisting", int(pos.missing_ticks), False
+    if in_universe and mark_px > 0.0:
+        return "active", 0, False
+    next_missing = int(pos.missing_ticks) + 1
+    limit = max(1, int(cfg.max_missing_ticks))
+    if next_missing >= limit:
+        return "stale_missing_exit", next_missing, True
+    return "missing_market", next_missing, True
+
+
+def compute_stop_execution_price(
+    entry_px: float,
+    *,
+    cfg: ListingShortConfig,
+    mark_px: float = 0.0,
+    max_high_px: float = 0.0,
+    trigger_open_px: float = 0.0,
+) -> float:
+    """Compute conservative short stop-loss fill price modeling stop slippage and gap-through opens.
+
+    - Standard wick/cross breach: ``stop_trigger_px * (1 + stop_slippage_bps / 1e4)``.
+    - Gap-up open above ``stop_trigger_px``: ``trigger_open_px * (1 + stop_slippage_bps / 1e4)``
+      clamped up to ``max_high_px`` (never better than ``slipped_trigger_px``).
+    - Snapshot-only breach (no intra-hour candle): ``max(slipped_trigger_px, mark_px)``.
+    """
+    stop_trigger_px = entry_px * (1.0 + cfg.stop_loss_frac)
+    slip_mult = 1.0 + max(0.0, float(cfg.stop_slippage_bps)) / 1e4
+    slipped_trigger_px = stop_trigger_px * slip_mult
+    if trigger_open_px > stop_trigger_px:
+        gap_fill_px = trigger_open_px * slip_mult
+        if max_high_px > 0.0:
+            gap_fill_px = min(gap_fill_px, max(max_high_px, slipped_trigger_px))
+        return max(slipped_trigger_px, gap_fill_px)
+    if max_high_px <= 0.0 and mark_px > stop_trigger_px:
+        return max(slipped_trigger_px, mark_px)
+    if trigger_open_px <= 0.0 and mark_px > slipped_trigger_px:
+        return min(mark_px, max_high_px) if max_high_px > 0.0 else mark_px
+    return slipped_trigger_px
+
+
+def extract_intrahour_stop_signal(
+    candles: list[dict[str, Any]],
+    *,
+    entry_px: float,
+    entry_ms: int,
+    window_start_ms: int,
+    now_ms: int,
+    cfg: ListingShortConfig,
+) -> dict[str, Any]:
+    """Scan intra-hour (1m/5m/15m) candles in ``[window_start_ms, now_ms]`` for worst high & stop trigger."""
+    stop_trigger_px = entry_px * (1.0 + cfg.stop_loss_frac)
+    valid_bars: list[tuple[int, dict[str, Any]]] = []
+    for idx, c in enumerate(candles or []):
+        if not isinstance(c, dict):
+            continue
+        has_t = c.get("t") is not None
+        t_open = int(_f(c.get("t"), -1.0)) if has_t else -1
+        t_close = int(_f(c.get("T"), -1.0)) if c.get("T") is not None else -1
+        if has_t and t_open >= 0:
+            if t_open > now_ms:
+                continue
+            if t_open < entry_ms:
+                continue
+            if t_close >= 0:
+                if t_close <= window_start_ms:
+                    continue
+            elif t_open < window_start_ms:
+                continue
+        high_px = _f(c.get("h", c.get("high")))
+        if high_px <= 0.0:
+            continue
+        sort_key = t_open if t_open >= 0 else idx
+        valid_bars.append((sort_key, c))
+
+    valid_bars.sort(key=lambda item: item[0])
+    max_high_px = 0.0
+    triggered = False
+    trigger_ms: int | None = None
+    trigger_open_px = 0.0
+    trigger_high_px = 0.0
+    trigger_close_px = 0.0
+    latest_bar_end_ms = 0
+    for _sk, bar in valid_bars:
+        t_open_b = int(_f(bar.get("t"), -1.0)) if bar.get("t") is not None else -1
+        t_close_b = int(_f(bar.get("T"), -1.0)) if bar.get("T") is not None else -1
+        if t_close_b >= 0:
+            bar_end_ms = t_close_b + 1
+        elif t_open_b >= 0:
+            bar_end_ms = t_open_b
+        else:
+            bar_end_ms = now_ms
+        if bar_end_ms > latest_bar_end_ms:
+            latest_bar_end_ms = bar_end_ms
+        h_px = _f(bar.get("h", bar.get("high")))
+        if h_px > max_high_px:
+            max_high_px = h_px
+        if not triggered and h_px >= stop_trigger_px:
+            triggered = True
+            trigger_ms = int(_f(bar.get("t"), 0.0)) if bar.get("t") is not None else None
+            trigger_open_px = _f(bar.get("o", bar.get("open")))
+            trigger_high_px = h_px
+            trigger_close_px = _f(bar.get("c", bar.get("close")))
+
+    return {
+        "bars_checked": len(valid_bars),
+        "max_high_px": max_high_px,
+        "stop_trigger_px": stop_trigger_px,
+        "triggered": triggered,
+        "trigger_ms": trigger_ms,
+        "trigger_open_px": trigger_open_px,
+        "trigger_high_px": trigger_high_px,
+        "trigger_close_px": trigger_close_px,
+        "gap_through_stop": bool(triggered and trigger_open_px > stop_trigger_px),
+        "latest_bar_end_ms": min(now_ms, latest_bar_end_ms) if latest_bar_end_ms > 0 else 0,
+    }
+
+
+def simulate_listing_short_minute_stop_replay(
+    *,
+    entry_px: float,
+    entry_ms: int,
+    candles: list[dict[str, Any]],
+    cfg: ListingShortConfig | None = None,
+    notional_usd: float = 10_000.0,
+    btc_entry_px: float = 50_000.0,
+    btc_candles: list[dict[str, Any]] | None = None,
+    btc_exit_px: float | None = None,
+    slippage_bps_grid: tuple[float, ...] | list[float] | None = None,
+) -> dict[str, Any]:
+    """Deterministic 1m/15m candle stop-loss replay & slippage stress-test helper for a listing short.
+
+    Walks post-entry candles chronologically up to ``hold_days``, compares intra-bar high stop
+    detection against naive hourly-close-only monitoring, and optionally evaluates PnL sensitivity
+    across ``slippage_bps_grid``.
+    """
+    cfg = cfg or ListingShortConfig()
+    if entry_px <= 0.0 or notional_usd <= 0.0 or btc_entry_px <= 0.0:
+        raise ValueError("entry_px, notional_usd, and btc_entry_px must be strictly positive")
+
+    horizon_ms = int(entry_ms) + int(cfg.hold_days * DAY_MS)
+    bars = sorted(
+        (c for c in (candles or []) if isinstance(c, dict) and int(_f(c.get("t"), -1.0)) >= int(entry_ms)),
+        key=lambda c: int(_f(c.get("t"), 0.0)),
+    )
+    in_horizon = [c for c in bars if int(_f(c.get("t"), 0.0)) <= horizon_ms]
+    stop_trigger_px = entry_px * (1.0 + cfg.stop_loss_frac)
+
+    max_high_px = 0.0
+    hourly_close_breached = False
+    trigger_bar: dict[str, Any] | None = None
+    last_bar: dict[str, Any] | None = None
+    # Track exact hourly closing prices by UTC hour bucket (t // HOUR_MS) and explicit closing boundary (T + 1).
+    hourly_bucket_last: dict[int, tuple[float, bool]] = {}
+    for bar in in_horizon:
+        h_px = _f(bar.get("h", bar.get("high")))
+        c_px = _f(bar.get("c", bar.get("close")))
+        t_ms = int(_f(bar.get("t"), 0.0))
+        t_close_raw = bar.get("T")
+        t_close_ms = int(_f(t_close_raw, -1.0)) if t_close_raw is not None else -1
+        if h_px <= 0.0 and c_px <= 0.0:
+            continue
+        last_bar = bar
+        if h_px > max_high_px:
+            max_high_px = h_px
+        if c_px > 0.0:
+            h_bucket = t_ms // HOUR_MS
+            at_hour_boundary = (
+                ((t_close_ms + 1) % HOUR_MS == 0 or t_close_ms % HOUR_MS == 0)
+                if t_close_ms >= 0
+                else (t_ms % HOUR_MS == 0)
+            )
+            hourly_bucket_last[h_bucket] = (c_px, at_hour_boundary)
+        if trigger_bar is None and cfg.use_intrahour_high_stop and h_px >= stop_trigger_px:
+            trigger_bar = bar
+        elif trigger_bar is None and (not cfg.use_intrahour_high_stop) and c_px >= stop_trigger_px:
+            trigger_bar = bar
+
+    if hourly_bucket_last:
+        max_h_bucket = max(hourly_bucket_last)
+        for h_b, (close_v, at_boundary) in hourly_bucket_last.items():
+            # Every bucket strictly before the final hour is completed; the final bucket counts if it hits an hour boundary.
+            if (h_b < max_h_bucket or at_boundary) and close_v >= stop_trigger_px:
+                hourly_close_breached = True
+                break
+
+    if trigger_bar is not None:
+        reason = "catastrophe_stop"
+        exit_ms = int(_f(trigger_bar.get("t"), entry_ms))
+        trig_open = _f(trigger_bar.get("o", trigger_bar.get("open")))
+        trig_high = _f(trigger_bar.get("h", trigger_bar.get("high")))
+        trig_close = _f(trigger_bar.get("c", trigger_bar.get("close")))
+        exit_px = compute_stop_execution_price(
+            entry_px,
+            cfg=cfg,
+            mark_px=trig_close,
+            max_high_px=trig_high,
+            trigger_open_px=trig_open,
+        )
+        gap_through_stop = trig_open > stop_trigger_px
+    elif last_bar is not None:
+        last_t = int(_f(last_bar.get("t"), entry_ms))
+        reason = "hold_expiry" if last_t >= horizon_ms else "open_at_end"
+        exit_ms = last_t
+        trig_open = 0.0
+        trig_high = 0.0
+        trig_close = _f(last_bar.get("c", last_bar.get("close")), entry_px)
+        exit_px = trig_close if trig_close > 0.0 else entry_px
+        gap_through_stop = False
+    else:
+        reason = "no_bars"
+        exit_ms = int(entry_ms)
+        trig_open = 0.0
+        trig_high = 0.0
+        trig_close = entry_px
+        exit_px = entry_px
+        gap_through_stop = False
+
+    resolved_btc_exit = btc_exit_px if (btc_exit_px is not None and btc_exit_px > 0.0) else btc_entry_px
+    if btc_candles:
+        btc_candidates = sorted(
+            (b for b in btc_candles if isinstance(b, dict) and int(_f(b.get("t"), -1.0)) <= exit_ms),
+            key=lambda b: int(_f(b.get("t"), 0.0)),
+        )
+        if btc_candidates:
+            c_btc = _f(btc_candidates[-1].get("c", btc_candidates[-1].get("close")))
+            if c_btc > 0.0:
+                resolved_btc_exit = c_btc
+
+    size = notional_usd / entry_px
+    btc_size = cfg.btc_hedge_beta * notional_usd / btc_entry_px
+    entry_cost = leg_costs_usd(notional_usd, btc_size * btc_entry_px, cfg)
+
+    def _eval_exit(fill_px: float, eff_cfg: ListingShortConfig) -> dict[str, Any]:
+        exit_cost = leg_costs_usd(size * fill_px, btc_size * resolved_btc_exit, eff_cfg)
+        short_pnl = size * (entry_px - fill_px)
+        hedge_pnl = btc_size * (resolved_btc_exit - btc_entry_px)
+        price_pnl = short_pnl + hedge_pnl
+        total_costs = entry_cost + exit_cost
+        net_pnl = price_pnl - total_costs
+        return {
+            "exit_px": round(fill_px, 8),
+            "short_pnl_usd": round(short_pnl, 2),
+            "hedge_pnl_usd": round(hedge_pnl, 2),
+            "price_pnl_usd": round(price_pnl, 2),
+            "total_costs_usd": round(total_costs, 2),
+            "net_pnl_usd": round(net_pnl, 2),
+            "return_on_notional_pct": round(net_pnl / notional_usd * 100.0, 4),
+        }
+
+    base_eval = _eval_exit(exit_px, cfg)
+    stress_rows: list[dict[str, Any]] = []
+    if slippage_bps_grid:
+        for slip_bps in slippage_bps_grid:
+            s_cfg = ListingShortConfig(**{**asdict(cfg), "stop_slippage_bps": float(slip_bps)})
+            s_fill = (
+                compute_stop_execution_price(
+                    entry_px,
+                    cfg=s_cfg,
+                    mark_px=trig_close,
+                    max_high_px=trig_high,
+                    trigger_open_px=trig_open,
+                )
+                if reason == "catastrophe_stop"
+                else exit_px
+            )
+            stress_rows.append({"stop_slippage_bps": float(slip_bps), **_eval_exit(s_fill, s_cfg)})
+
+    final_close_px = _f(last_bar.get("c", last_bar.get("close")), entry_px) if last_bar is not None else entry_px
+    missed_by_hourly_close = bool(
+        reason == "catastrophe_stop" and (not hourly_close_breached) and final_close_px < stop_trigger_px
+    )
+    return {
+        "bars_replayed": len(in_horizon),
+        "entry_px": entry_px,
+        "entry_ms": int(entry_ms),
+        "stop_trigger_px": round(stop_trigger_px, 8),
+        "max_high_px": round(max_high_px, 8),
+        "max_adverse_excursion_pct": round(((max_high_px / entry_px) - 1.0) * 100.0, 4) if max_high_px > 0.0 else 0.0,
+        "exit_reason": reason,
+        "exit_ms": exit_ms,
+        "gap_through_stop": gap_through_stop,
+        "missed_by_hourly_close_check": missed_by_hourly_close,
+        "btc_entry_px": btc_entry_px,
+        "btc_exit_px": resolved_btc_exit,
+        "stop_slippage_bps": float(cfg.stop_slippage_bps),
+        **base_eval,
+        "slippage_stress": stress_rows,
+    }
+
+
+def exit_reason(
+    pos: ListingPosition,
+    *,
+    mark_px: float,
+    now_ms: int,
+    delisted: bool,
+    cfg: ListingShortConfig,
+    max_high_px: float | None = None,
+    market_status: str | None = None,
+) -> str | None:
+    if market_status == "confirmed_delisting":
+        return "confirmed_delisting"
+    if market_status == "stale_missing_exit":
+        return "stale_missing_exit"
+    if market_status == "missing_market":
+        return None
     if delisted:
         return "delisted"
-    if mark_px > 0.0 and mark_px >= pos.entry_px * (1.0 + cfg.stop_loss_frac):
+    stop_trigger_px = pos.entry_px * (1.0 + cfg.stop_loss_frac)
+    if cfg.use_intrahour_high_stop and max_high_px is not None and max_high_px > 0.0 and max_high_px >= stop_trigger_px:
+        return "catastrophe_stop"
+    if mark_px > 0.0 and mark_px >= stop_trigger_px:
         return "catastrophe_stop"
     if now_ms - pos.entry_ms >= int(cfg.hold_days * DAY_MS):
         return "hold_expiry"
@@ -206,6 +573,113 @@ def _fetch_daily_candles(client: httpx.Client, coin: str, start_ms: int, end_ms:
     body = {"type": "candleSnapshot", "req": {"coin": coin, "interval": "1d", "startTime": int(start_ms), "endTime": int(end_ms)}}
     rows = _info(client, body, info_url)
     return rows if isinstance(rows, list) else []
+
+
+def fetch_intrahour_candles(
+    client: httpx.Client,
+    coin: str,
+    start_ms: int,
+    end_ms: int,
+    *,
+    interval: str = "15m",
+    info_url: str = HL_INFO_URL,
+) -> list[dict[str, Any]]:
+    """Fetch intra-hour (``1m``/``5m``/``15m``) candles from Hyperliquid ``candleSnapshot`` for stop monitoring.
+
+    Automatically widens ``1m`` to ``15m`` if the span exceeds Hyperliquid's single-snapshot window
+    (~3.1 days at 1m) so long catch-up ticks never silently truncate the start of the window.
+    When ``start_ms`` is not aligned to a boundary of ``interval`` (e.g. a ``:38`` UTC entry inside
+    a ``15m`` candle), bridges ``[start_ms, next_boundary)`` with ``1m`` candles so post-entry price
+    action inside the overlapping coarse candle is checked without admitting pre-entry highs.
+    """
+    start_i = int(start_ms)
+    end_i = int(end_ms)
+    if end_i <= start_i:
+        return []
+    eff_interval = str(interval or "15m").strip()
+    if eff_interval not in _INTRAHOUR_INTERVAL_MS:
+        eff_interval = "15m"
+    step_ms = _INTRAHOUR_INTERVAL_MS[eff_interval]
+    span_ms = end_i - start_i
+    if eff_interval == "1m" and span_ms > _MAX_CANDLES_PER_SNAPSHOT * MINUTE_MS:
+        eff_interval = "15m"
+        step_ms = _INTRAHOUR_INTERVAL_MS[eff_interval]
+
+    combined: list[dict[str, Any]] = []
+    coarse_start = start_i
+    if eff_interval != "1m" and (start_i % step_ms) != 0:
+        next_boundary = ((start_i // step_ms) + 1) * step_ms
+        bridge_end = min(end_i, next_boundary)
+        bridge_req_end = bridge_end - 1 if (end_i > next_boundary and bridge_end - 1 >= start_i) else bridge_end
+        bridge_body = {
+            "type": "candleSnapshot",
+            "req": {"coin": coin, "interval": "1m", "startTime": start_i, "endTime": bridge_req_end},
+        }
+        bridge_rows = _info(client, bridge_body, info_url)
+        if isinstance(bridge_rows, list):
+            combined.extend(r for r in bridge_rows if isinstance(r, dict))
+        coarse_start = next_boundary
+
+    if end_i > coarse_start:
+        req_start = max(0, (coarse_start // step_ms) * step_ms)
+        body = {
+            "type": "candleSnapshot",
+            "req": {"coin": coin, "interval": eff_interval, "startTime": req_start, "endTime": end_i},
+        }
+        rows = _info(client, body, info_url)
+        if isinstance(rows, list):
+            combined.extend(r for r in rows if isinstance(r, dict))
+
+    if len(combined) <= 1:
+        return combined
+    dedup: dict[tuple[int, int], dict[str, Any]] = {}
+    for row in combined:
+        t_k = int(_f(row.get("t"), -1.0))
+        T_k = int(_f(row.get("T"), -1.0))
+        dedup[(t_k, T_k)] = row
+    return [dedup[k] for k in sorted(dedup)]
+
+
+def _resolve_btc_price_at_ms(
+    client: httpx.Client,
+    target_ms: int,
+    fallback_btc_px: float,
+    *,
+    interval: str = "15m",
+    info_url: str = HL_INFO_URL,
+    candle_highs_by_coin: dict[str, list[dict[str, Any]]] | None = None,
+) -> float:
+    """Resolve BTC perp price at a historical intrahour stop timestamp (falls back to ``fallback_btc_px``)."""
+    eff_iv = str(interval or "15m").strip()
+    step_ms = _INTRAHOUR_INTERVAL_MS.get(eff_iv, 15 * MINUTE_MS)
+    bars: list[dict[str, Any]] = []
+    if candle_highs_by_coin is not None and candle_highs_by_coin.get("BTC"):
+        bars = list(candle_highs_by_coin.get("BTC") or [])
+    else:
+        win_lo = max(0, int(target_ms) - step_ms)
+        win_hi = int(target_ms) + step_ms
+        try:
+            bars = fetch_intrahour_candles(client, "BTC", win_lo, win_hi, interval=eff_iv, info_url=info_url)
+        except Exception:
+            bars = []
+    best_px = 0.0
+    best_dist: int | None = None
+    for b in bars:
+        if not isinstance(b, dict):
+            continue
+        t_open = int(_f(b.get("t"), -1.0)) if b.get("t") is not None else -1
+        t_close = int(_f(b.get("T"), -1.0)) if b.get("T") is not None else -1
+        px = _f(b.get("o", b.get("open"))) or _f(b.get("c", b.get("close")))
+        if px <= 0.0 or t_open < 0:
+            continue
+        if t_close >= 0 and t_open <= target_ms <= t_close:
+            return px
+        if t_open <= target_ms:
+            dist = target_ms - t_open
+            if best_dist is None or dist < best_dist:
+                best_dist = dist
+                best_px = px
+    return best_px if best_px > 0.0 else fallback_btc_px
 
 
 def funding_usd_per_unit(events: list[tuple[int, float]], hourly_opens: dict[int, float], fallback_px: float) -> float:
@@ -327,17 +801,24 @@ def run_listing_short_paper_tick(
     force: bool = False,
     seed_coins: list[str] | None = None,
     info_url: str = HL_INFO_URL,
+    candle_highs_by_coin: dict[str, list[dict[str, Any]]] | None = None,
+    candle_fetcher: Callable[[str, int, int], list[dict[str, Any]]] | None = None,
+    delisted_coins: set[str] | None = None,
+    settlement_prices: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent paper tick and persist ``state.json`` / ``ticks.parquet`` / ``trades.parquet``."""
     cfg = cfg or ListingShortConfig()
     ts = int(now_ms if now_ms is not None else time.time() * 1000)
     state_path = state_dir / "state.json"
     st = _load_state(state_path, cfg)
-    if not force and ts - int(st.get("last_tick_ms") or 0) < int(cfg.min_tick_spacing_minutes * 60_000):
+    prev_tick_ms = int(st.get("last_tick_ms") or 0)
+    if not force and ts - prev_tick_ms < int(cfg.min_tick_spacing_minutes * 60_000):
         return {"skipped": True, "reason": "min_tick_spacing", "summary": st.get("summary") or {}}
 
     universe, marks = _fetch_universe_and_marks(client, info_url)
-    delisted = {str(a.get("name")) for a in universe if a.get("isDelisted")}
+    meta_delisted = {str(a.get("name")) for a in universe if a.get("isDelisted")}
+    confirmed_delisted = meta_delisted | ({str(c) for c in delisted_coins} if delisted_coins else set())
+    settlement_map = {str(k): _f(v) for k, v in (settlement_prices or {}).items() if _f(v) > 0.0}
     live_names = {str(a.get("name")) for a in universe}
     btc_px = marks.get("BTC", 0.0)
     if btc_px <= 0.0:
@@ -348,7 +829,7 @@ def run_listing_short_paper_tick(
     known: dict[str, int] = {str(k): int(v) for k, v in (st.get("known_coins") or {}).items()}
     pending: dict[str, dict[str, Any]] = dict(st.get("pending") or {})
     positions: dict[str, ListingPosition] = {
-        c: ListingPosition(**p) for c, p in (st.get("positions") or {}).items() if isinstance(p, dict)
+        c: _position_from_dict(p) for c, p in (st.get("positions") or {}).items() if isinstance(p, dict)
     }
     skipped: list[dict[str, Any]] = list(st.get("skipped") or [])
     trades_out: list[dict[str, Any]] = []
@@ -363,31 +844,136 @@ def run_listing_short_paper_tick(
             known[coin] = ts
             pending[coin] = {"first_seen_ms": ts, "status": "pending"}
     for coin in seed_coins or []:
-        if coin in live_names and coin not in delisted and coin not in positions and coin not in pending:
+        if coin in live_names and coin not in confirmed_delisted and coin not in positions and coin not in pending:
             pending[coin] = {"first_seen_ms": ts, "status": "pending", "seeded": True}
 
-    # 2) Funding accrual since each position's last settled timestamp (short receives +rate, BTC hedge long pays +rate).
-    # Per-position watermarks only advance to actual settled timestamps so a tick right after :00 (before HL indexes
-    # the settlement) never permanently drops that hour's funding.
+    # 2) Market-status evaluation, intrahour stop detection, and stop-time-aligned funding & exits.
+    # Resolve intrahour stop timestamps BEFORE accruing funding so a position stopped at e.g. 10:45
+    # and discovered at 11:38 neither accrues the 11:00 funding settlement nor values its BTC hedge
+    # at the later 11:38 BTC price.
     last_funding_ms = int(st.get("last_funding_ms") or 0)
-    btc_cache: dict[int, tuple[float, int]] = {}
+    btc_funding_cache: dict[tuple[int, int], tuple[float, int]] = {}
     max_settled_ms = last_funding_ms
-    for coin, pos in positions.items():
+
+    for coin in list(positions):
+        pos = positions[coin]
+        live_mark = marks.get(coin, 0.0)
+        m_status, next_missing, is_stale = resolve_position_market_status(
+            pos,
+            in_universe=(coin in live_names),
+            mark_px=live_mark,
+            is_confirmed_delisted=(coin in confirmed_delisted),
+            cfg=cfg,
+        )
+        pos.market_status = m_status
+        pos.missing_ticks = next_missing
+        pos.stale_price = is_stale
+
+        stop_sig: dict[str, Any] = {
+            "bars_checked": 0,
+            "max_high_px": 0.0,
+            "stop_trigger_px": pos.entry_px * (1.0 + cfg.stop_loss_frac),
+            "triggered": False,
+            "trigger_ms": None,
+            "trigger_open_px": 0.0,
+            "trigger_high_px": 0.0,
+            "trigger_close_px": 0.0,
+            "gap_through_stop": False,
+            "latest_bar_end_ms": 0,
+        }
+        if m_status == "active":
+            win_start = max(pos.entry_ms, pos.last_stop_checked_ms or pos.last_active_tick_ms or prev_tick_ms)
+            if pos.last_stop_checked_ms <= 0:
+                # Anchor legacy positions before last_active_tick_ms advances so failed candle fetches retain win_start.
+                pos.last_stop_checked_ms = win_start
+            if not cfg.use_intrahour_high_stop:
+                pos.last_stop_checked_ms = max(pos.last_stop_checked_ms, ts)
+            elif ts <= win_start:
+                pos.last_stop_checked_ms = max(pos.last_stop_checked_ms, ts)
+            else:
+                raw_candles: list[dict[str, Any]] = []
+                if candle_highs_by_coin is not None:
+                    raw_candles = list(candle_highs_by_coin.get(coin) or [])
+                elif candle_fetcher is not None:
+                    try:
+                        raw_candles = list(candle_fetcher(coin, win_start, ts) or [])
+                    except Exception:
+                        raw_candles = []
+                else:
+                    try:
+                        raw_candles = fetch_intrahour_candles(
+                            client,
+                            coin,
+                            win_start,
+                            ts,
+                            interval=cfg.intrahour_candle_interval,
+                            info_url=info_url,
+                        )
+                    except Exception:
+                        raw_candles = []
+                if raw_candles:
+                    stop_sig = extract_intrahour_stop_signal(
+                        raw_candles,
+                        entry_px=pos.entry_px,
+                        entry_ms=pos.entry_ms,
+                        window_start_ms=win_start,
+                        now_ms=ts,
+                        cfg=cfg,
+                    )
+                    if stop_sig["bars_checked"] > 0:
+                        covered_ms = int(stop_sig.get("latest_bar_end_ms") or 0)
+                        if covered_ms > pos.last_stop_checked_ms:
+                            pos.last_stop_checked_ms = min(ts, covered_ms)
+
+        max_high_opt = stop_sig["max_high_px"] if stop_sig["max_high_px"] > 0.0 else None
+        reason = exit_reason(
+            pos,
+            mark_px=live_mark,
+            now_ms=ts,
+            delisted=(coin in confirmed_delisted),
+            cfg=cfg,
+            max_high_px=max_high_opt,
+            market_status=m_status,
+        )
+
+        # Effective exit time & BTC hedge valuation price (aligned with intrahour stop time when triggered).
+        eff_exit_ms = ts
+        eff_btc_exit_px = btc_px
+        trig_ms_raw = stop_sig.get("trigger_ms")
+        if (
+            reason == "catastrophe_stop"
+            and stop_sig["triggered"]
+            and trig_ms_raw is not None
+            and pos.entry_ms <= int(trig_ms_raw) < ts
+        ):
+            eff_exit_ms = int(trig_ms_raw)
+            eff_btc_exit_px = _resolve_btc_price_at_ms(
+                client,
+                eff_exit_ms,
+                btc_px,
+                interval=cfg.intrahour_candle_interval,
+                info_url=info_url,
+                candle_highs_by_coin=candle_highs_by_coin,
+            )
+
+        # Accrue funding strictly through eff_exit_ms (never past an intrahour stop timestamp).
         coin_start = pos.last_coin_funding_ms or max(last_funding_ms, pos.entry_ms)
         btc_start = pos.last_btc_funding_ms or max(last_funding_ms, pos.entry_ms)
         pos.last_coin_funding_ms = coin_start
         pos.last_btc_funding_ms = btc_start
         fallback = pos.last_mark_px or pos.entry_px
+        coin_is_live = coin in live_names and coin not in confirmed_delisted and live_mark > 0.0
         coin_usd, coin_max_t = (
-            _fetch_funding_usd_per_unit(client, coin, coin_start, ts, fallback, info_url)
-            if coin in live_names
+            _fetch_funding_usd_per_unit(client, coin, coin_start, eff_exit_ms, fallback, info_url)
+            if coin_is_live
             else (0.0, 0)
         )
-        if btc_start not in btc_cache:
-            btc_cache[btc_start] = _fetch_funding_usd_per_unit(
-                client, "BTC", btc_start, ts, pos.last_btc_px or pos.btc_entry_px, info_url
+        btc_cache_key = (btc_start, eff_exit_ms)
+        if btc_cache_key not in btc_funding_cache:
+            btc_funding_cache[btc_cache_key] = _fetch_funding_usd_per_unit(
+                client, "BTC", btc_start, eff_exit_ms, pos.last_btc_px or pos.btc_entry_px, info_url
             )
-        btc_usd, btc_max_t = btc_cache[btc_start]
+        btc_usd, btc_max_t = btc_funding_cache[btc_cache_key]
         if coin_max_t > coin_start:
             pos.last_coin_funding_ms = coin_max_t
             max_settled_ms = max(max_settled_ms, coin_max_t)
@@ -397,17 +983,37 @@ def run_listing_short_paper_tick(
         accrued = coin_usd * pos.size - btc_usd * pos.btc_size
         pos.funding_usd += accrued
         st["funding_pnl_usd"] = _f(st.get("funding_pnl_usd")) + accrued
-    st["last_funding_ms"] = max_settled_ms if positions else ts
 
-    # 3) Exits.
-    for coin in list(positions):
-        pos = positions[coin]
-        mark = marks.get(coin, pos.last_mark_px or pos.entry_px)
-        reason = exit_reason(pos, mark_px=mark, now_ms=ts, delisted=(coin in delisted or coin not in live_names), cfg=cfg)
         if reason is None:
             continue
-        exit_cost = leg_costs_usd(pos.size * mark, pos.btc_size * btc_px, cfg)
-        price_pnl = position_mtm(pos, mark, btc_px)
+
+        stop_triggered_by: str | None = None
+        if reason == "catastrophe_stop":
+            stop_triggered_by = "intrahour_high" if stop_sig["triggered"] else "mark_snapshot"
+            exit_px = compute_stop_execution_price(
+                pos.entry_px,
+                cfg=cfg,
+                mark_px=live_mark,
+                max_high_px=stop_sig["trigger_high_px"] if stop_sig["triggered"] else 0.0,
+                trigger_open_px=stop_sig["trigger_open_px"] if stop_sig["triggered"] else 0.0,
+            )
+            exit_px_source = f"stop_{stop_triggered_by}"
+        elif reason == "confirmed_delisting":
+            if coin in settlement_map:
+                exit_px = settlement_map[coin]
+                exit_px_source = "settlement_px"
+            else:
+                exit_px = conservative_missing_exit_price(pos, cfg)
+                exit_px_source = "conservative_delisting_haircut"
+        elif reason == "stale_missing_exit":
+            exit_px = conservative_missing_exit_price(pos, cfg)
+            exit_px_source = "missing_market_adverse_haircut"
+        else:
+            exit_px = live_mark if live_mark > 0.0 else (pos.last_mark_px or pos.entry_px)
+            exit_px_source = "live_mark"
+
+        exit_cost = leg_costs_usd(pos.size * exit_px, pos.btc_size * eff_btc_exit_px, cfg)
+        price_pnl = position_mtm(pos, exit_px, eff_btc_exit_px)
         net = price_pnl + pos.funding_usd - pos.costs_usd - exit_cost
         st["realized_pnl_usd"] = _f(st.get("realized_pnl_usd")) + price_pnl
         st["costs_usd"] = _f(st.get("costs_usd")) + exit_cost
@@ -419,13 +1025,19 @@ def run_listing_short_paper_tick(
                 "action": "CLOSE_SHORT",
                 "coin": coin,
                 "entry_ms": pos.entry_ms,
-                "exit_ms": ts,
+                "exit_ms": eff_exit_ms,
                 "exit_reason": reason,
+                "market_status": m_status,
+                "missing_ticks": pos.missing_ticks,
+                "stale_price": pos.stale_price,
+                "exit_px_source": exit_px_source,
+                "stop_triggered_by": stop_triggered_by,
+                "max_intrahour_high_px": round(stop_sig["max_high_px"], 8) if stop_sig["max_high_px"] > 0.0 else None,
                 "entry_px": pos.entry_px,
-                "exit_px": mark,
+                "exit_px": round(exit_px, 8),
                 "notional_usd": round(pos.notional_usd, 2),
                 "btc_entry_px": pos.btc_entry_px,
-                "btc_exit_px": btc_px,
+                "btc_exit_px": eff_btc_exit_px,
                 "price_pnl_usd": round(price_pnl, 2),
                 "funding_usd": round(pos.funding_usd, 2),
                 "costs_usd": round(pos.costs_usd + exit_cost, 2),
@@ -436,10 +1048,18 @@ def run_listing_short_paper_tick(
             }
         )
         del positions[coin]
+    st["last_funding_ms"] = max_settled_ms if positions else ts
 
     # Equity / drawdown before entries (entries are sized off current equity).
+    def _valuation_mark(c: str, p: ListingPosition) -> float:
+        if p.market_status == "missing_market" or p.stale_price:
+            # Hold frozen at prior active mark (never fabricate phantom profit on a missing quote).
+            return p.last_mark_px if p.last_mark_px > 0.0 else p.entry_px
+        live_m = marks.get(c, 0.0)
+        return live_m if live_m > 0.0 else (p.last_mark_px or p.entry_px)
+
     def _equity() -> tuple[float, float]:
-        unreal = sum(position_mtm(p, marks.get(c, p.last_mark_px or p.entry_px), btc_px) for c, p in positions.items())
+        unreal = sum(position_mtm(p, _valuation_mark(c, p), btc_px) for c, p in positions.items())
         eq = start_cap + _f(st.get("realized_pnl_usd")) + unreal + _f(st.get("funding_pnl_usd")) - _f(st.get("costs_usd"))
         return eq, unreal
 
@@ -454,10 +1074,19 @@ def run_listing_short_paper_tick(
         if coin in positions:
             pending.pop(coin, None)
             continue
-        if coin in delisted or coin not in live_names:
+        if coin in confirmed_delisted:
             skipped.append({"coin": coin, "ts_ms": ts, "reason": "delisted_before_entry"})
             pending.pop(coin, None)
             continue
+        if coin not in live_names:
+            miss_n = int(info.get("missing_ticks") or 0) + 1
+            info["missing_ticks"] = miss_n
+            info["status"] = "missing_market"
+            if miss_n >= max(1, int(cfg.max_missing_ticks)):
+                skipped.append({"coin": coin, "ts_ms": ts, "reason": "delisted_before_entry"})
+                pending.pop(coin, None)
+            continue
+        info["missing_ticks"] = 0
         window_start = int(info.get("first_seen_ms", ts)) - LISTING_LOOKBACK_DAYS * DAY_MS
         candles = _fetch_daily_candles(client, coin, window_start, ts, info_url)
         decision = evaluate_listing_entry(candles, now_ms=ts, cfg=cfg, window_start_ms=window_start)
@@ -499,14 +1128,29 @@ def run_listing_short_paper_tick(
             day0_ms=int(decision.get("day0_ms", 0)),
             first_days_volume_usd=float(decision.get("first_days_volume_usd", 0.0)),
             costs_usd=entry_cost,
+            last_mark_px=mark,
+            last_btc_px=btc_px,
             last_coin_funding_ms=ts,
             last_btc_funding_ms=ts,
+            market_status="active",
+            missing_ticks=0,
+            stale_price=False,
+            last_active_tick_ms=ts,
+            last_stop_checked_ms=ts,
         )
         st["costs_usd"] = _f(st.get("costs_usd")) + entry_cost
         pending.pop(coin, None)
 
     for coin, pos in positions.items():
-        pos.last_mark_px = marks.get(coin, pos.last_mark_px or pos.entry_px)
+        if pos.market_status == "active" and not pos.stale_price:
+            live_m = marks.get(coin, 0.0)
+            if live_m > 0.0:
+                pos.last_mark_px = live_m
+            elif pos.last_mark_px <= 0.0:
+                pos.last_mark_px = pos.entry_px
+            pos.last_active_tick_ms = ts
+        elif pos.last_mark_px <= 0.0:
+            pos.last_mark_px = pos.entry_px
         pos.last_btc_px = btc_px
 
     equity, unreal = _equity()
@@ -518,6 +1162,7 @@ def run_listing_short_paper_tick(
     net_dollar = sum(p.btc_size * btc_px - p.size * p.last_mark_px for p in positions.values())
     net_delta_pct = net_dollar / equity * 100.0 if equity > 0 else 0.0
     closed = int(st.get("closed_trades_count") or 0)
+    stale_positions_count = sum(1 for p in positions.values() if p.stale_price or p.market_status == "missing_market")
     summary = {
         "equity_usd": round(equity, 2),
         "starting_capital_usd": start_cap,
@@ -528,6 +1173,7 @@ def run_listing_short_paper_tick(
         "funding_pnl_usd": round(_f(st.get("funding_pnl_usd")), 2),
         "costs_usd": round(_f(st.get("costs_usd")), 2),
         "open_positions": len(positions),
+        "stale_positions_count": stale_positions_count,
         "pending_listings": len(pending),
         "gross_notional_usd": round(gross, 2),
         "leverage": round(gross / equity, 4) if equity > 0 else 0.0,
@@ -561,24 +1207,31 @@ def run_listing_short_paper_tick(
             "summary": summary,
         }
     )
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    build_sha = current_build_sha()
+    cfg_hash = compute_config_hash(cfg)
+    st["build_sha"] = build_sha
+    st["config_hash"] = cfg_hash
+    for tr_row in trades_out:
+        tr_row["build_sha"] = build_sha
+        tr_row["config_hash"] = cfg_hash
+    tick_row = {
+        "ts_ms": ts,
+        "equity_usd": summary["equity_usd"],
+        "return_pct": summary["return_pct"],
+        "open_positions": summary["open_positions"],
+        "gross_notional_usd": summary["gross_notional_usd"],
+        "net_dollar_exposure_usd": summary["net_dollar_exposure_usd"],
+        "net_delta_pct": summary["net_delta_pct"],
+        "funding_pnl_usd": summary["funding_pnl_usd"],
+        "costs_usd": summary["costs_usd"],
+        "current_dd_pct": summary["current_dd_pct"],
+        "build_sha": build_sha,
+        "config_hash": cfg_hash,
+    }
     state_dir.mkdir(parents=True, exist_ok=True)
     _append_parquet(state_dir / "trades.parquet", trades_out)
-    _append_parquet(
-        state_dir / "ticks.parquet",
-        [
-            {
-                "ts_ms": ts,
-                "equity_usd": summary["equity_usd"],
-                "return_pct": summary["return_pct"],
-                "open_positions": summary["open_positions"],
-                "gross_notional_usd": summary["gross_notional_usd"],
-                "net_dollar_exposure_usd": summary["net_dollar_exposure_usd"],
-                "net_delta_pct": summary["net_delta_pct"],
-                "funding_pnl_usd": summary["funding_pnl_usd"],
-                "costs_usd": summary["costs_usd"],
-                "current_dd_pct": summary["current_dd_pct"],
-            }
-        ],
-    )
+    _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _write_json_atomic(state_path, st)
     return {"skipped": False, "summary": summary, "closed_trades": trades_out}

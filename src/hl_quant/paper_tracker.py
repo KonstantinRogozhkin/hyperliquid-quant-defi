@@ -544,6 +544,8 @@ def run_paper_tick(
     prune_legacy_positions: bool = False,
     max_tick_nav_jump_pct: float = 8.0,
     max_held_missing_ticks: int = 3,
+    config_sleeves: list[MetamodelSleeve] | None = None,
+    static_config_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute one idempotent paper-trading tick and persist updated ledger."""
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -1168,11 +1170,51 @@ def run_paper_tick(
     cum_price_pnl_usd = round(prev_cum_px + price_pnl_usd, 4)
     cum_costs_usd = round(prev_cum_costs + abs(cost_pnl_usd), 4)
 
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    build_sha = current_build_sha()
+    hash_sleeves = config_sleeves if config_sleeves is not None else active_sleeves
+    cfg_payload: dict[str, Any] = {
+        "sleeves": [
+            {
+                "name": s.spec.name,
+                "family": s.spec.family,
+                "venue_mode": s.spec.venue_mode,
+                "params": s.spec.params,
+                "weight": s.weight,
+            }
+            for s in hash_sleeves
+        ],
+        "starting_capital_usd": starting_capital_usd,
+        "hl_fee_bps": hl_fee_bps,
+        "cex_fee_bps": cex_fee_bps,
+        "l2_spread_fraction": l2_spread_fraction,
+        "hl_spread_fraction": hl_spread_fraction,
+        "rebalance_deadband_weight": rebalance_deadband_weight,
+        "min_position_weight": min_position_weight,
+        "max_entry_l2_spread_bps": max_entry_l2_spread_bps,
+        "max_adverse_xs_funding_apr_pct": max_adverse_xs_funding_apr_pct,
+        "prune_legacy_positions": prune_legacy_positions,
+        "max_tick_nav_jump_pct": max_tick_nav_jump_pct,
+        "max_held_missing_ticks": max_held_missing_ticks,
+    }
+    if static_config_overrides:
+        cfg_payload["static_config_overrides"] = dict(static_config_overrides)
+    cfg_hash = compute_config_hash(cfg_payload)
+    tick_row["build_sha"] = build_sha
+    tick_row["config_hash"] = cfg_hash
+    for tr_row in trade_rows:
+        if isinstance(tr_row, dict):
+            tr_row["build_sha"] = build_sha
+            tr_row["config_hash"] = cfg_hash
+
     _append_parquet(ticks_path, pd.DataFrame([tick_row]), dedup_subset=["tick_hour_ms"])
     if trade_rows:
         _append_parquet(trades_path, pd.DataFrame(trade_rows), dedup_subset=["tick_hour_ms", "coin"])
 
     state_out = {
+        "build_sha": build_sha,
+        "config_hash": cfg_hash,
         "starting_capital_usd": _f(state.get("starting_capital_usd"), starting_capital_usd),
         "equity_usd": new_equity,
         "cum_funding_usd": cum_funding_usd,
