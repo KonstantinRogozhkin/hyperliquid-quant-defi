@@ -2206,19 +2206,79 @@ def build_gates_diagnostics_payload(
     tn_attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
     tn_synth: dict[str, Any] | None = None
     if tn_risk or tn_attr:
+        tn_obs_ms = int(_f(tn_risk.get("observed_at_ms") or tn_attr.get("observed_at_ms") or latest_ts_ms, 0.0))
         tn_rej: dict[str, int] = {}
-        if isinstance(tn_attr.get("gate_rejections"), dict):
-            tn_rej = dict(tn_attr["gate_rejections"])
-        elif int(_f(tn_attr.get("alo_rejected_cross"))) > 0:
-            tn_rej["spread_gate"] = int(_f(tn_attr.get("alo_rejected_cross")))
-        passed_tn = _opt_f(tn_attr.get("total_fills"))
-        if passed_tn is None:
-            passed_tn = _opt_f(tn_attr.get("fills_count"))
+        tn_recent_rej: list[dict[str, Any]] = []
+        if norm_window in {"24h", "7d", "since_deploy"}:
+            if norm_window == "since_deploy":
+                tn_cut_ms = abs_cutoff_ms
+            else:
+                tn_cut_ms = (tn_obs_ms - window_ms) if tn_obs_ms > 0 else abs_cutoff_ms
+            tn_wins = tn_attr.get("windows") if isinstance(tn_attr.get("windows"), dict) else {}
+            tn_win = tn_wins.get(norm_window) if (norm_window in {"24h", "7d"} and isinstance(tn_wins.get(norm_window), dict)) else None
+            if tn_win is not None:
+                passed_tn: float | None = _opt_f(tn_win.get("fills_count"))
+                if passed_tn is None:
+                    passed_tn = 0.0
+            else:
+                passed_tn = _opt_f(tn_attr.get("total_fills"))
+                if passed_tn is None:
+                    passed_tn = _opt_f(tn_attr.get("fills_count"))
+            audit_path = data_root / "hl_testnet_audit.jsonl"
+            if audit_path.is_file():
+                try:
+                    for raw_line in audit_path.read_text(encoding="utf-8").splitlines():
+                        raw_line = raw_line.strip()
+                        if not raw_line:
+                            continue
+                        rec = json.loads(raw_line)
+                        if not isinstance(rec, dict):
+                            continue
+                        r_ts = int(_f(rec.get("ts_ms") or rec.get("observed_at_ms"), 0.0))
+                        if tn_cut_ms > 0 and r_ts > 0 and r_ts < tn_cut_ms:
+                            continue
+                        block_groups = (
+                            ("oracle_band_blocked_coins", "book_mark_div"),
+                            ("allowlist_blocked_coins", "liquidity_gate"),
+                            ("toxic_asset_blocked_coins", "other"),
+                            ("spread_blocked_coins", "spread_gate"),
+                            ("book_blocked_coins", "spread_gate"),
+                        )
+                        for fld, canon_r in block_groups:
+                            coins_b = rec.get(fld)
+                            if not isinstance(coins_b, list):
+                                continue
+                            for cb in coins_b:
+                                coin_s = str(cb or "").strip()
+                                if not coin_s:
+                                    continue
+                                tn_rej[canon_r] = tn_rej.get(canon_r, 0) + 1
+                                tn_recent_rej.append(
+                                    {
+                                        "ts_ms": r_ts or tn_obs_ms,
+                                        "symbol": coin_s,
+                                        "reason": canon_r,
+                                        "reason_raw": fld,
+                                    }
+                                )
+                except Exception:
+                    pass
+            if not tn_rej and isinstance(tn_attr.get("gate_rejections"), dict) and norm_window == "since_deploy":
+                tn_rej = dict(tn_attr["gate_rejections"])
+        else:
+            if isinstance(tn_attr.get("gate_rejections"), dict):
+                tn_rej = dict(tn_attr["gate_rejections"])
+            elif int(_f(tn_attr.get("alo_rejected_cross"))) > 0:
+                tn_rej["spread_gate"] = int(_f(tn_attr.get("alo_rejected_cross")))
+            passed_tn = _opt_f(tn_attr.get("total_fills"))
+            if passed_tn is None:
+                passed_tn = _opt_f(tn_attr.get("fills_count"))
+            tn_recent_rej = list(tn_attr.get("recent_gate_rejections") or [])
         tn_synth = {
             "last_tick_ms": tn_risk.get("observed_at_ms") or tn_attr.get("observed_at_ms"),
             "gate_rejections": tn_rej,
             **({"signals_passed_count": int(passed_tn)} if passed_tn is not None else {}),
-            "recent_gate_rejections": tn_attr.get("recent_gate_rejections") or [],
+            "recent_gate_rejections": tn_recent_rej[-100:],
         }
         _scan_latest(tn_synth)
     raw_sources.append(("testnet_executor", tn_synth, False))

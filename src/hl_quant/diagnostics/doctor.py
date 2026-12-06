@@ -1483,10 +1483,14 @@ def evaluate_system_invariants(
             component="mm_session",
             formula="All active mm_paper_queue coins have calibration_age_min < 300",
             message=(
-                f"{len(uncal_active)} active symbol(s) have calibration_age_min=null or >=300m; "
-                f"{len(cal_halted)} calibrated symbol(s) are halted"
-                if inv09_fail
-                else "All active MM symbols have fresh calibration (<300m)"
+                "0 active MM symbols: all universe symbols are paused without fresh calibration (0% calibrated active coverage)"
+                if (cal_starved and not uncal_active)
+                else (
+                    f"{len(uncal_active)} active symbol(s) have calibration_age_min=null or >=300m; "
+                    f"{len(cal_halted)} calibrated symbol(s) are halted"
+                    if inv09_fail
+                    else "All active MM symbols have fresh calibration (<300m)"
+                )
             ),
             metric_value=feat_health["calibrated_active_coverage_pct"],
             threshold=100.0,

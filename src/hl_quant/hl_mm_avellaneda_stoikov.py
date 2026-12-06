@@ -6810,6 +6810,31 @@ def run_mm_paper_queue_tick(
                     r2_fit_by_coin=r2_fit_map or None,
                     min_r2_ok=0.5,
                 )
+            if params.require_fresh_calibration and cal_map:
+                max_age_min = max(0.0, float(max_calibration_age_hours) * 60.0)
+                fresh_cal_candidates: list[tuple[float, float, str]] = []
+                for c_cal, cm in cal_map.items():
+                    if not isinstance(cm, dict) or cm.get("calibration_ok") is not True:
+                        continue
+                    if params.hip3_growth_only and params.maker_fee_bps > 0.0 and ":" not in c_cal:
+                        continue
+                    cal_obs_ms_c = int(cm.get("observed_at_ms") or cm.get("calibrated_at_ms") or 0)
+                    raw_age = cm.get("calibration_age_min")
+                    if raw_age is not None:
+                        age_min_c = float(raw_age)
+                    elif cal_obs_ms_c > 0 and ts_ms >= cal_obs_ms_c:
+                        age_min_c = (ts_ms - cal_obs_ms_c) / 60_000.0
+                    else:
+                        continue
+                    if age_min_c > max_age_min:
+                        continue
+                    r2_v = float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
+                    min_sp_v = float(cm.get("implied_min_half_spread_bps") or 0.0)
+                    fresh_cal_candidates.append((-r2_v, min_sp_v, str(c_cal)))
+                fresh_cal_candidates.sort()
+                fresh_cal_coins = [c for _, _, c in fresh_cal_candidates]
+                if fresh_cal_coins and not any(c in fresh_cal_coins for c in eff_coins):
+                    eff_coins = tuple(fresh_cal_coins[:4])
         held_dropped = tuple(
             c
             for c, s in summaries.items()
