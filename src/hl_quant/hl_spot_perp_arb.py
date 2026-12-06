@@ -247,6 +247,7 @@ class SpotPerpPaperConfig:
     # 4h cron window must not advance entry or exit gates (prevents minute-scale fee churn).
     min_streak_spacing_hours: float = 3.5
     min_hold_hours_before_soft_exit: float = 16.0  # soft funding-decay exits wait >= 16h after entry
+    min_payback_hold_mult: float = 0.0  # > 0 (1.5 in prod) floors soft/underwater exit hold at min(72h, mult * entry_payback_h)
     # Opportunity-cost hurdle: a slot must out-earn parking the same capital in HLP
     # (net_deposit_apr >= hlp_apr * hurdle_mult); otherwise skip the entry and its fees.
     require_hlp_hurdle: bool = True
@@ -2939,10 +2940,24 @@ def run_spot_perp_paper_tick(
                     else:
                         pos.pop("neg_carry_bleed_usd", None)
                     bleed_8h_usd = ntl_chk * (abs(min(0.0, live_dir_apr)) / 100.0) * (8.0 / HOURS_PER_YEAR)
+                    est_rt_cost_pb = max(0.0, _f(pos.get("entry_cost_usd"), 0.0) + est_exit_chk)
+                    entry_apr_pb = abs(_f(pos.get("entry_funding_apr_pct"), 0.0))
+                    exp_hr_carry_pb = ntl_chk * (entry_apr_pb / 100.0) / HOURS_PER_YEAR
+                    est_pb_h = (
+                        (est_rt_cost_pb / exp_hr_carry_pb)
+                        if (est_rt_cost_pb > 0.0 and exp_hr_carry_pb > 1e-9)
+                        else 0.0
+                    )
+                    payback_min_hold_h = (
+                        min(72.0, float(cfg.min_payback_hold_mult) * est_pb_h)
+                        if (cfg.min_payback_hold_mult > 0.0 and est_pb_h > 0.0)
+                        else 0.0
+                    )
+                    eff_soft_min_hold_h = max(float(cfg.min_hold_hours_before_soft_exit), payback_min_hold_h)
                     bleed_allows_pre_payback_exit = (
                         cfg.payback_bleed_exit_cost_ratio <= 0.0
                         or bool(pos.get("payback_achieved"))
-                        or held_h >= cfg.min_hold_hours_before_soft_exit
+                        or held_h >= eff_soft_min_hold_h
                         or bleed_8h_usd >= cfg.payback_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
                     )
                     opp_cap_eff_exit = (opp.capital_efficiency_pct / 100.0) if opp.capital_efficiency_pct > 0 else (
@@ -3024,7 +3039,7 @@ def run_spot_perp_paper_tick(
                     uw_min_hold_h = (
                         min(6.0, max(1.0, cfg.min_hold_hours_before_soft_exit))
                         if is_paid_back_neg_roe
-                        else max(24.0, cfg.min_hold_hours_before_soft_exit, cfg.min_hold_hours_before_passive_uw_exit)
+                        else max(24.0, eff_soft_min_hold_h, cfg.min_hold_hours_before_passive_uw_exit)
                     )
                     uw_passive_ok = (
                         not pos_boros_locked
@@ -3054,6 +3069,7 @@ def run_spot_perp_paper_tick(
                         hyst_ewma_hit = (
                             ewma_12h < cfg.exit_ewma_apr_threshold
                             and neg_streak_h >= float(cfg.hysteresis_min_neg_hours)
+                            and (held_h >= eff_soft_min_hold_h or bleed_allows_pre_payback_exit)
                         )
                         if hyst_bleed_hit or hyst_ewma_hit:
                             exit_reason = f"hard_funding_flip({live_dir_apr:+.1f}%)"
@@ -3090,7 +3106,7 @@ def run_spot_perp_paper_tick(
                             if (
                                 not pos_boros_locked
                                 and ewma_dir_apr <= cfg.ewma_exit_apr_pct
-                                and (ewma_8h_samples >= 2 or held_h >= cfg.min_hold_hours_before_soft_exit)
+                                and (ewma_8h_samples >= 2 and held_h >= eff_soft_min_hold_h)
                                 and bleed_allows_pre_payback_exit
                             ):
                                 exit_reason = f"ewma_funding_decay({ewma_dir_apr:+.1f}%)"
@@ -3107,7 +3123,7 @@ def run_spot_perp_paper_tick(
                                 )
                                 if (
                                     streak_count(low_apr_streaks[base]) >= cfg.exit_confirm_ticks
-                                    and held_h >= cfg.min_hold_hours_before_soft_exit
+                                    and held_h >= eff_soft_min_hold_h
                                 ):
                                     exit_reason = f"funding_decay({live_dir_apr:+.1f}%)"
                             elif uw_passive_ok:

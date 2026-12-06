@@ -267,6 +267,10 @@ def build_job_specs() -> list[JobSpec]:
             "--watchdog-only",
             "--max-child-usd",
             os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
+            "--max-entry-spread-bps",
+            os.environ.get("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", "15.0"),
+            "--max-major-oracle-dev-pct",
+            os.environ.get("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", "0.35"),
             "--neutralize-net",
         ]
         cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
@@ -290,6 +294,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_CROSS_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
             "--min-streak-spacing-hours",
             os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "1.0"),
+            "--min-payback-hold-mult",
+            os.environ.get("HL_CROSS_DEX_MIN_PAYBACK_HOLD_MULT", "1.5"),
             "--max-book-mark-divergence-bps",
             os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
             "--adaptive-book-mark-div",
@@ -352,6 +358,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_CEX_DEX_KRAKEN_MIN_OI_USD", "1000000"),
             "--min-streak-spacing-hours",
             os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
+            "--underwater-roe-exit-gap-apr-pct",
+            os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
         ]
         if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True):
             cmd.append("--streak-decay-hysteresis")
@@ -396,15 +404,25 @@ def build_job_specs() -> list[JobSpec]:
             "--max-leg-oi-share",
             os.environ.get("HL_HIP3_MAX_LEG_OI_SHARE", "0.025"),
             "--child-clip-usd",
-            os.environ.get("HL_HIP3_CHILD_CLIP_USD", "0"),
+            os.environ.get("HL_HIP3_CHILD_CLIP_USD", "2000"),
             "--alo-adverse-selection-half-spread-mult",
             os.environ.get("HL_HIP3_ALO_ADVERSE_HALF_SPREAD_MULT", "0.5"),
             "--margin-buffer-share",
             os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
-            "--no-underwater-roe-exit",
-            "--cap-to-child-clip",
             "--payback-funding-only",
         ]
+        if _env_flag("HL_HIP3_UNDERWATER_ROE_EXIT", True):
+            cmd.append("--underwater-roe-exit")
+        else:
+            cmd.append("--no-underwater-roe-exit")
+        if _env_flag("HL_HIP3_CONCAVE_CHILD_SLICING", True):
+            cmd.append("--concave-child-slicing")
+        else:
+            cmd.append("--cap-to-child-clip")
+        if _env_flag("HL_HIP3_ALLOW_US_OVERNIGHT", True):
+            cmd.append("--allow-liquid-us-overnight-entries")
+        else:
+            cmd.append("--no-allow-liquid-us-overnight-entries")
         if _env_flag("HL_HIP3_ENABLE_LIGHTER_RWA", True):
             cmd.append("--lighter-rwa")
         else:
@@ -425,6 +443,8 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_spot_perp_paper"),
             "--min-streak-spacing-hours",
             os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "1.0"),
+            "--min-payback-hold-mult",
+            os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
             "--hurdle-amortization-days",
             os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "14.0"),
             "--default-ueth-collateral-apr-pct",
@@ -698,6 +718,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC", "5.0"),
             "--ws-network",
             "mainnet",
+            "--min-book-spread-bps",
+            os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "4.0"),
             "--capture-dir",
             str(data_dir / "paper/hl_mm_calibration"),
         ]
@@ -794,12 +816,18 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_STAT_ARB_MAX_PAIR_IMPACT_SPREAD_BPS", "15.0"),
             "--enable-realistic-alo-slippage",
             "--max-entry-z-accel",
-            os.environ.get("HL_STAT_ARB_MAX_ENTRY_Z_ACCEL", "0.00"),
+            os.environ.get("HL_STAT_ARB_MAX_ENTRY_Z_ACCEL", "0.05"),
             "--max-adverse-funding-apr-pct",
-            os.environ.get("HL_STAT_ARB_MAX_ADVERSE_FUNDING_APR_PCT", "5.0"),
+            os.environ.get("HL_STAT_ARB_MAX_ADVERSE_FUNDING_APR_PCT", "15.0"),
+            "--stationarity-lookback-bars",
+            os.environ.get("HL_STAT_ARB_STATIONARITY_LOOKBACK_BARS", "168"),
             "--target-risk-usd",
             os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "1900"),
         ]
+        if _env_flag("HL_STAT_ARB_VOL_ADAPTIVE_ENTRY_Z", True):
+            cmd.append("--enable-vol-adaptive-entry-z")
+        else:
+            cmd.append("--no-enable-vol-adaptive-entry-z")
         if _env_flag("HL_STAT_ARB_ENABLE_ADAPTIVE_HL_EXIT", True):
             cmd.append("--enable-adaptive-hl-exit")
         else:
@@ -820,7 +848,7 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--enable-hip3-growth-pairs")
         else:
             cmd.append("--no-enable-hip3-growth-pairs")
-        if _env_flag("HL_STAT_ARB_REQUIRE_NON_NEG_FUNDING", True):
+        if _env_flag("HL_STAT_ARB_REQUIRE_NON_NEG_FUNDING", False):
             cmd.append("--require-non-negative-funding")
         else:
             cmd.append("--allow-negative-funding")
@@ -894,9 +922,11 @@ def build_job_specs() -> list[JobSpec]:
             "--hype-max-slot-notional-usd",
             os.environ.get("HL_BOROS_HYPE_MAX_SLOT_USD", "10000"),
             "--min-days-to-maturity",
-            os.environ.get("HL_BOROS_MIN_DAYS_TO_MATURITY", "10.0"),
+            os.environ.get("HL_BOROS_MIN_DAYS_TO_MATURITY", "28.0"),
             "--max-days-to-maturity",
             os.environ.get("HL_BOROS_MAX_DAYS_TO_MATURITY", "60.0"),
+            "--min-payback-hold-mult",
+            os.environ.get("HL_BOROS_MIN_PAYBACK_HOLD_MULT", "1.5"),
             "--min-entry-edge-apr-pct",
             os.environ.get("HL_BOROS_MIN_ENTRY_EDGE_APR_PCT", "1.5"),
             "--cex-min-entry-edge-apr-pct",
@@ -942,6 +972,10 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_MICRO_ALPHA_STOP_LOSS_RVOL_MULT", "2.0"),
             "--settlement-min-post-hour-close-minutes",
             os.environ.get("HL_MICRO_ALPHA_MIN_POST_HOUR_CLOSE_MIN", "5.0"),
+            "--settlement-max-spread-bps",
+            os.environ.get("HL_MICRO_ALPHA_MAX_SPREAD_BPS", "25.0"),
+            "--settlement-spread-ev-mult",
+            os.environ.get("HL_MICRO_ALPHA_SPREAD_EV_MULT", "2.0"),
             "--h2-min-wall-usd",
             os.environ.get("HL_MICRO_ALPHA_H2_MIN_WALL_USD", "3000000"),
             "--h2-max-wall-dist-pct",
@@ -949,6 +983,10 @@ def build_job_specs() -> list[JobSpec]:
             "--onchain-snapshot-path",
             str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
         ]
+        if _env_flag("HL_MICRO_ALPHA_ECONOMIC_SPREAD_GATE", True):
+            cmd.append("--economic-spread-gate")
+        else:
+            cmd.append("--no-economic-spread-gate")
         if _env_flag("HL_MICRO_ALPHA_POSITIVE_ONLY", True):
             cmd.append("--settlement-short-positive-funding-only")
         else:

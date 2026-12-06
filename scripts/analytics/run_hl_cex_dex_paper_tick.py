@@ -65,7 +65,8 @@ def main(
     allow_persistent_8h_squeeze: bool = typer.Option(True, "--allow-persistent-8h-squeeze/--block-8h-squeeze", help="Allow persistent (>=4 streak) >=100% APR 1h<->8h squeezes at 0.5x clip <=2.5h to CEX settlement"),
     allow_calendar_normalized_squeeze: bool = typer.Option(False, "--allow-calendar-normalized-squeeze/--no-allow-calendar-normalized-squeeze", help="Permit post-CEX-settlement aligned 4h/8h squeezes with net positive carry & $2k clip"),
     entry_mode: str = typer.Option("maker_alo", help="Entry execution mode: maker_alo | taker"),
-    enable_underwater_roe_exit: bool = typer.Option(True, "--underwater-roe-exit/--no-underwater-roe-exit", help="Exit positions held >=12h whose locked ROE trails Tier-0 by >=3% and 14d shortfall > 1.5x exit cost"),
+    enable_underwater_roe_exit: bool = typer.Option(True, "--underwater-roe-exit/--no-underwater-roe-exit", help="Exit positions held >=12h whose locked ROE trails Tier-0 by >= gap and 14d shortfall > 1.5x exit cost"),
+    underwater_roe_exit_gap_apr_pct: float = typer.Option(0.5, help="ROE shortfall gap below reserve benchmark (%) triggering underwater ROE exit"),
     use_discrete_settlement_accrual: bool = typer.Option(False, "--use-discrete-settlement-accrual/--no-use-discrete-settlement-accrual", help="Accrue HL 1h (:00) and CEX 4h/8h funding only on discrete settlement crossings"),
     enabled_cex_venues: str = typer.Option("okx,bybit,binance", help="Comma-separated enabled CEX venues (e.g. okx,bybit,binance,gate,bitget)"),
     cex_entry_blackout_min: float = typer.Option(0.0, help="Block new CEXxDEX entries within N minutes before CEX settlement (e.g. 15.0)"),
@@ -134,6 +135,7 @@ def main(
         allow_calendar_normalized_squeeze=allow_calendar_normalized_squeeze,
         entry_mode=entry_mode,
         enable_underwater_roe_exit=enable_underwater_roe_exit,
+        underwater_roe_exit_gap_apr_pct=max(0.0, float(underwater_roe_exit_gap_apr_pct)),
         use_discrete_settlement_accrual=use_discrete_settlement_accrual,
         enabled_cex_venues=tuple(
             v.strip().lower() for v in enabled_cex_venues.split(",") if v.strip()

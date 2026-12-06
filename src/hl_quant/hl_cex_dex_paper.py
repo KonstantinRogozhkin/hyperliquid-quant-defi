@@ -1866,7 +1866,13 @@ def run_cex_dex_paper_tick(
                     # Passive underwater ROE exit (evaluated uniformly across live_apr regimes; always resets streak on nonqualifying ticks)
                     if not exit_reason and cfg.enable_underwater_roe_exit:
                         locked_cap_uw = max(1.0, _f(pos.get("margin_locked_usd"), 2.0 * leg_ntl_chk / max(cfg.per_leg_leverage, 1.0)))
-                        live_roe_uw = (pos_ewma * leg_ntl_chk) / locked_cap_uw
+                        ewma_roe_uw = (pos_ewma * leg_ntl_chk) / locked_cap_uw
+                        inst_roe_uw = (live_apr * leg_ntl_chk) / locked_cap_uw
+                        live_roe_uw = (
+                            min(ewma_roe_uw, inst_roe_uw)
+                            if hours_held >= max(24.0, float(cfg.underwater_roe_exit_min_hold_hours))
+                            else ewma_roe_uw
+                        )
                         t0_bench_uw = (
                             float(cfg.reserve_benchmark_apr_pct)
                             if cfg.reserve_benchmark_apr_pct > 0.0

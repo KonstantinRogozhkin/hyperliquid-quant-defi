@@ -288,6 +288,10 @@ class StatArbPaperConfig:
     pos_funding_exit_z: float = -0.15  # Let positive-carry spreads overshoot past 0 before voluntary TP
     min_pair_oi_usd: float = 0.0  # > 0 (e.g. 3_500_000) rejects entries if min(OI_A, OI_B) < floor (when live quotes present)
     max_pair_impact_spread_bps: float = 0.0  # > 0 (e.g. 15.0) rejects entries if max(spread_A, spread_B) > cap
+    stationarity_lookback_bars: int = 0  # > 0 (168 = 7d in prod) computes ADF & Hurst on longer window than z-score lookback_bars
+    enable_vol_adaptive_entry_z: bool = False  # Scale entry_z by sqrt(btc_vol_regime) clamped to [vol_adaptive_entry_z_min, vol_adaptive_entry_z_max]
+    vol_adaptive_entry_z_min: float = 1.9
+    vol_adaptive_entry_z_max: float = 2.5
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1544,6 +1548,7 @@ def _run_stat_arb_paper_tick_locked(
                 cfg.lookback_bars,
                 cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars,
                 (cfg.lookback_bars + 24) if cfg.enable_reversion_prob_model else cfg.lookback_bars,
+                cfg.stationarity_lookback_bars if cfg.stationarity_lookback_bars > 0 else cfg.lookback_bars,
             )
             if closes_by_ts is not None:
                 ts_a = closes_by_ts.get(a) or {}
@@ -1643,8 +1648,16 @@ def _run_stat_arb_paper_tick_locked(
                 arr_b = np.asarray(sb[-n_sp:], dtype=float)
                 if np.all(arr_a > 0.0) and np.all(arr_b > 0.0):
                     spread_arr = np.log(arr_a) - hedge_beta * np.log(arr_b)
-                    adf_tstat = compute_adf_tstat(spread_arr)
-                    hurst_val = compute_hurst_exponent(spread_arr)
+                    st_arr = spread_arr
+                    if cfg.stationarity_lookback_bars > cfg.lookback_bars:
+                        n_st = min(len(sa_14d), len(sb_14d), cfg.stationarity_lookback_bars)
+                        if n_st >= 20:
+                            arr_st_a = np.asarray(sa_14d[-n_st:], dtype=float)
+                            arr_st_b = np.asarray(sb_14d[-n_st:], dtype=float)
+                            if np.all(arr_st_a > 0.0) and np.all(arr_st_b > 0.0):
+                                st_arr = np.log(arr_st_a) - hedge_beta * np.log(arr_st_b)
+                    adf_tstat = compute_adf_tstat(st_arr)
+                    hurst_val = compute_hurst_exponent(st_arr)
                     recent_dv, base_dv, vol_jump_ratio = compute_spread_vol_jump_ratio(
                         spread_arr,
                         short_window=cfg.vol_jump_short_window,
@@ -2204,12 +2217,20 @@ def _run_stat_arb_paper_tick_locked(
                     key=lambda r: -abs(float(r["zscore"])),
                 )
             )
+            eff_entry_z = float(cfg.entry_z)
+            if cfg.enable_vol_adaptive_entry_z:
+                lo_z = max(0.5, float(cfg.vol_adaptive_entry_z_min))
+                hi_z = max(lo_z, float(cfg.vol_adaptive_entry_z_max))
+                eff_entry_z = max(
+                    lo_z,
+                    min(hi_z, float(cfg.entry_z) * math.sqrt(max(0.25, float(btc_vol_regime)))),
+                )
             for s in ranked:
                 if len(positions) >= cfg.max_slots:
                     break
                 pair_id = s["pair"]
                 z = float(s["zscore"])
-                if pair_id in positions or pair_id in closed_this_tick or abs(z) < cfg.entry_z:
+                if pair_id in positions or pair_id in closed_this_tick or abs(z) < eff_entry_z:
                     continue
                 if pair_id.strip().upper() in blacklisted_set:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="other", detail="blacklisted_pair")
@@ -2428,6 +2449,8 @@ def _run_stat_arb_paper_tick_locked(
                 if s["px_a"] <= 0.0 or s["px_b"] <= 0.0:
                     continue
                 spread_vol = _f(s.get("std_log_ratio"))
+                est_rt_bps = 0.0
+                exp_gross_bps = max(0.0, abs(z) - cfg.exit_z) * spread_vol * 1e4 if spread_vol > 1e-8 else 0.0
                 if cfg.min_tp_cost_mult > 0.0 and spread_vol > 1e-8:
                     est_ow_a = (
                         _effective_leg_maker_fee_bps(s["coin_a"], cfg, maker_fee_bps_by_coin)
@@ -2441,7 +2464,6 @@ def _run_stat_arb_paper_tick_locked(
                     )
                     # 2 legs * (entry + exit) = 2 * (one_way_a + one_way_b) per 1-leg notional, matching exit est_rt_cost
                     est_rt_bps = 2.0 * (est_ow_a + est_ow_b)
-                    exp_gross_bps = max(0.0, abs(z) - cfg.exit_z) * spread_vol * 1e4
                     if exp_gross_bps <= cfg.min_tp_cost_mult * est_rt_bps:
                         record_gate_rejection(
                             state,
@@ -2511,6 +2533,25 @@ def _run_stat_arb_paper_tick_locked(
                         if abs(net_rate_h) * horizon_h * 1e4 > cfg.max_funding_drag_share * est_conv_bps:
                             record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=net_fund_apr_pct, reason="roe_hurdle", detail="funding_drag_share")
                             continue
+                if (
+                    rates_h
+                    and net_rate_h < 0.0
+                    and cfg.min_tp_cost_mult > 0.0
+                    and spread_vol > 1e-8
+                    and est_rt_bps > 0.0
+                ):
+                    est_fund_drag_bps = abs(net_rate_h) * min(cfg.max_hold_hours, float(hl_val or 24.0)) * 1e4
+                    if (exp_gross_bps - est_fund_drag_bps) <= cfg.min_tp_cost_mult * est_rt_bps:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=net_fund_apr_pct,
+                            reason="roe_hurdle",
+                            detail=f"net_edge_after_funding={exp_gross_bps - est_fund_drag_bps:.1f}bps<={cfg.min_tp_cost_mult:.1f}x_rt",
+                        )
+                        continue
 
                 # Wave-2 Pure-NumPy MeanReversionProbabilityModel overlay gate + confidence-proportional sizer
                 entry_reversion_prob: float | None = None

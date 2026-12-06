@@ -574,8 +574,9 @@ def _prioritize_calibrated_coins(
             seen.add(c)
             pool.append(c)
 
-    def _ic_and_quality_key(coin_name: str) -> tuple[int, int]:
+    def _ic_and_quality_key(coin_name: str) -> tuple[int, int, int]:
         bad_tier = 1 if _is_toxic_or_compressed(coin_name) else 0
+        uncal_tier = 0 if coin_name in fresh_set else 1
         ic_v = ic_by_coin.get(coin_name)
         if ic_v is None:
             ic_tier = 1
@@ -585,7 +586,7 @@ def _prioritize_calibrated_coins(
             ic_tier = 2
         else:
             ic_tier = 1
-        return (bad_tier, ic_tier)
+        return (bad_tier, uncal_tier, ic_tier)
 
     ordered = sorted(pool, key=_ic_and_quality_key)
     return tuple(ordered[: len(discovered)])

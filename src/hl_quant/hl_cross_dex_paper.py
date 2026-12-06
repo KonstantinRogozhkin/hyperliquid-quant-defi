@@ -106,6 +106,7 @@ class CrossDexPaperConfig:
     combo_min_apr_pct: float = 22.0  # F9: enforce >= 22% APR floor by default
     combo_max_hold_hours: float = 48.0  # time-stop if basis never converges once carry decays below exit_apr_pct
     min_hold_hours_before_soft_exit: float = 12.0  # avoid closing positive-carry slots prematurely before fee payback
+    min_payback_hold_mult: float = 0.0  # > 0 (e.g. 1.5 in prod) floors soft/underwater hold at min(72h, mult * entry_breakeven_hours)
     hard_flip_apr_pct: float = -20.0  # F7: confirmed negative funding flip threshold (%)
     emergency_flip_apr_pct: float = -50.0  # F7: 1-tick immediate exit on deep negative funding flip
     hard_flip_confirm_ticks: int = 2  # F7: consecutive negative-flip ticks when > emergency_flip_apr_pct
@@ -1434,6 +1435,19 @@ def run_cross_dex_paper_tick(
             else:
                 pos["neg_carry_streak_hours"] = 0.0
                 pos["neg_carry_cum_bleed_usd"] = 0.0
+            est_pb_h = _f(pos.get("entry_breakeven_hours"), 0.0)
+            if est_pb_h <= 0.0:
+                est_rt_pb_usd = max(0.0, _f(pos.get("entry_cost_usd"), 0.0) + max(est_exit_chk, 0.0))
+                entry_apr_pb = abs(_f(pos.get("entry_spread_apr_pct"), 0.0))
+                hourly_carry_pb = leg_ntl_chk * (entry_apr_pb / 100.0) / cds.HOURS_PER_YEAR
+                if est_rt_pb_usd > 0.0 and hourly_carry_pb > 1e-9:
+                    est_pb_h = est_rt_pb_usd / hourly_carry_pb
+            payback_min_hold_h = (
+                min(72.0, float(cfg.min_payback_hold_mult) * est_pb_h)
+                if (cfg.min_payback_hold_mult > 0.0 and est_pb_h > 0.0)
+                else 0.0
+            )
+            eff_soft_min_hold_h = max(float(cfg.min_hold_hours_before_soft_exit), payback_min_hold_h)
             if live_dir_apr <= cfg.emergency_flip_apr_pct:
                 should_exit = True
                 exit_reason = f"hard_flip({live_dir_apr:+.1f}%)"
@@ -1442,7 +1456,7 @@ def run_cross_dex_paper_tick(
                     cfg.min_hold_hours_before_soft_exit >= 24.0
                     or cfg.exit_ewma_half_life_hours >= 24.0
                 )
-                hold_window_ok = (not strict_24h_guard) or (hours_held >= cfg.min_hold_hours_before_soft_exit)
+                hold_window_ok = (not strict_24h_guard) or (hours_held >= eff_soft_min_hold_h)
                 ewma_inverted_ok = ewma_12h < cfg.exit_ewma_apr_threshold
                 hyst_payback_ok = (cfg.payback_bleed_exit_cost_ratio <= 0.0) or paid_back_now or bleed_override
                 hyst_bleed_hit = (
@@ -1505,7 +1519,7 @@ def run_cross_dex_paper_tick(
                         )
                         should_exit = (
                             streak_count(pos["ewma_exit_streak"]) >= max(1, cfg.exit_confirm_ticks)
-                            and hours_held >= cfg.min_hold_hours_before_soft_exit
+                            and hours_held >= eff_soft_min_hold_h
                             and (payback_lock_ok or bleed_override)
                         )
                         if should_exit:
@@ -1540,13 +1554,13 @@ def run_cross_dex_paper_tick(
                         else:
                             if cfg.require_cost_or_ewma_for_soft_exit:
                                 should_exit = confirm_ok and cost_justified and (
-                                    (payback_lock_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
+                                    (payback_lock_ok and hours_held >= eff_soft_min_hold_h)
                                     or bleed_override
                                 )
                             else:
                                 neg_unblocked = live_dir_apr < 0.0 and cfg.payback_bleed_exit_cost_ratio <= 0.0
                                 should_exit = confirm_ok and (
-                                    (payback_lock_ok and (hours_held >= cfg.min_hold_hours_before_soft_exit or neg_unblocked))
+                                    (payback_lock_ok and (hours_held >= eff_soft_min_hold_h or neg_unblocked))
                                     or bleed_override
                                 )
                             if should_exit:
@@ -1575,7 +1589,7 @@ def run_cross_dex_paper_tick(
                     * locked_cap_uw
                 )
                 uw_qualifies = (
-                    hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours))
+                    hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours), payback_min_hold_h)
                     and live_roe_uw < (t0_bench_uw - float(cfg.underwater_roe_exit_gap_apr_pct))
                     and shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
                 )

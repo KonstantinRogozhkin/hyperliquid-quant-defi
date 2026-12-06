@@ -102,6 +102,13 @@ class MicroAlphaPaperConfig:
     settlement_tier2_slot_scale: float = 0.45
     settlement_tier2_min_snr: float = 0.18
     settlement_tier2_max_spread_bps: float = 10.0
+    # Universal economic EV spread gate across BOTH Tier-1 & Tier-2 (enabled in prod CLI/scheduler)
+    enable_economic_spread_gate: bool = False
+    settlement_max_spread_bps: float = 25.0
+    settlement_spread_ev_mult: float = 2.0
+    settlement_wide_spread_scale_bps: float = 10.0
+    settlement_wide_spread_slot_scale: float = 0.50
+    fail_closed_missing_bbo_spread: bool = True
     # Lever 8: Maker ALO 1.5-2.0 bps RT cost model, net-positive funding hurdle, dynamic SL, ex-outlier Sharpe
     settlement_alo_rt_cost_bps: float = 0.0  # > 0 overrides 2*maker_fee_bps for :00 settlement ALO (e.g. 1.75 bps RT)
     settlement_min_net_funding_bps: float = 0.0  # > 0 requires |funding_hourly_bps| >= total_rt_cost_bps + hurdle
@@ -1510,7 +1517,7 @@ def run_micro_alpha_paper_tick(
                 if is_tier2_oi
                 else 1.0
             )
-            if is_tier2_oi and cfg.settlement_tier2_max_spread_bps > 0.0:
+            if (not cfg.enable_economic_spread_gate) and is_tier2_oi and cfg.settlement_tier2_max_spread_bps > 0.0:
                 coin_bbo_sp = live_bbo_map.get(coin)
                 if coin_bbo_sp is not None and coin_bbo_sp > cfg.settlement_tier2_max_spread_bps:
                     record_gate_rejection(
@@ -1579,6 +1586,49 @@ def run_micro_alpha_paper_tick(
                 )
                 continue
             eff_rt_cost_bps = cfg.effective_settlement_rt_cost_bps
+            if cfg.enable_economic_spread_gate:
+                coin_bbo_sp = live_bbo_map.get(coin)
+                if coin_bbo_sp is None or not math.isfinite(coin_bbo_sp) or coin_bbo_sp < 0.0:
+                    if cfg.fail_closed_missing_bbo_spread:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue="hyperliquid",
+                            apr_pct=abs(eff_fund_apr_pct),
+                            reason="missing_bbo_spread",
+                            detail=f"oi={eff_oi_usd:.0f} missing_live_bbo_spread",
+                        )
+                        continue
+                else:
+                    if cfg.settlement_max_spread_bps > 0.0 and coin_bbo_sp > cfg.settlement_max_spread_bps:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue="hyperliquid",
+                            apr_pct=abs(eff_fund_apr_pct),
+                            reason="wide_spread_hard_cap",
+                            detail=f"bbo_spread={coin_bbo_sp:.2f}bps>{cfg.settlement_max_spread_bps:.1f}bps",
+                        )
+                        continue
+                    req_ev_fund_bps = float(cfg.settlement_spread_ev_mult) * (coin_bbo_sp + eff_rt_cost_bps)
+                    if cfg.settlement_spread_ev_mult > 0.0 and abs(eff_fund_bps) < req_ev_fund_bps:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue="hyperliquid",
+                            apr_pct=abs(eff_fund_apr_pct),
+                            reason="spread_ev_insufficient",
+                            detail=f"|fund|={abs(eff_fund_bps):.2f}bps<{cfg.settlement_spread_ev_mult:.1f}x({coin_bbo_sp:.2f}+{eff_rt_cost_bps:.2f})",
+                        )
+                        continue
+                    if (
+                        cfg.settlement_wide_spread_scale_bps > 0.0
+                        and coin_bbo_sp > cfg.settlement_wide_spread_scale_bps
+                    ):
+                        tier_slot_scale *= max(0.10, min(1.0, float(cfg.settlement_wide_spread_slot_scale)))
             row_rt_bps = _f(r.get("round_trip_maker_bps"), 2.0 * float(cfg.maker_fee_bps))
             rt_cost_adj_bps = (
                 (row_rt_bps - eff_rt_cost_bps)

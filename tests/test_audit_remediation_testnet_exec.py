@@ -590,6 +590,7 @@ def test_runner_defaults_and_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         patch.object(ex, "fetch_testnet_book_tops_and_depth", return_value=(book_tops, depth)),
         patch.object(ex, "two_sided_bbo", return_value=bbo),
         patch.object(ex, "fetch_testnet_funding_apr", return_value={c: 5.0 for c in coins}),
+        patch.object(ex, "is_funding_settlement_blackout", return_value=False),
         patch.object(runner.risk, "fetch_testnet_asset_ctxs", return_value=ctxs),
     ):
         res = cli.invoke(
@@ -623,6 +624,7 @@ def test_runner_defaults_and_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         patch.object(ex, "fetch_testnet_book_tops_and_depth", return_value=(book_tops, depth)),
         patch.object(ex, "two_sided_bbo", return_value=bbo),
         patch.object(ex, "fetch_testnet_funding_apr", return_value={c: 5.0 for c in coins}),
+        patch.object(ex, "is_funding_settlement_blackout", return_value=False),
         patch.object(runner.risk, "fetch_testnet_asset_ctxs", return_value=ctxs),
     ):
         res_blk = cli.invoke(

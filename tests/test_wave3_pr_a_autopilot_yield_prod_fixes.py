@@ -653,7 +653,7 @@ def test_wave3_scheduler_wave3_pra_flags_and_testnet_audit_target_weights(tmp_pa
     sa_cmd = jobs["stat_arb_paper"].build_command(Path("."), tmp_path, False)
     assert "--max-entry-z-accel" in sa_cmd
     assert "--max-adverse-funding-apr-pct" in sa_cmd
-    assert "--require-non-negative-funding" in sa_cmd
+    assert "--allow-negative-funding" in sa_cmd
 
     sp_cmd = jobs["spot_perp_paper"].build_command(Path("."), tmp_path, False)
     assert "--hurdle-amortization-days" in sp_cmd
