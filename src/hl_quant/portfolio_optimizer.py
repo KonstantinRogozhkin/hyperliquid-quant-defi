@@ -623,57 +623,74 @@ class UnifiedPortfolioOptimizer:
 
         w = w_prev.copy()
         y = w.copy()
+        grad = np.empty(n, dtype=np.float64)
+        z_raw = np.empty(n, dtype=np.float64)
+        w_next = np.empty(n, dtype=np.float64)
+        step_vec = np.empty(n, dtype=np.float64)
+        y_minus_w = np.empty(n, dtype=np.float64)
         t_fista = 1.0
         mu_d = 0.0
         mu_b = 0.0
         dual_update_period = 8
         converged = False
         iters_used = 0
+        neg_box_cap = -box_cap
 
         for it in range(1, max_iters + 1):
             iters_used = it
-            grad = alpha - (h_mat @ y)
+            np.matmul(h_mat, y, out=grad)
+            np.subtract(alpha, grad, out=grad)
             if enforce_neutrality and rho > 0.0:
                 if use_2x2:
-                    ed = _slab_excess(float(np.sum(y)) + mu_d / rho, max_net_d)
+                    ed = _slab_excess(float(y.sum()) + mu_d / rho, max_net_d)
                     eb = _slab_excess(float(np.dot(betas, y)) + mu_b / rho, max_net_b)
                     if ed != 0.0 or eb != 0.0:
                         pd = ig11 * ed + ig12 * eb
                         pb = ig12 * ed + ig22 * eb
-                        grad = grad - (rho * pd) - (rho * pb) * betas
+                        grad -= rho * pd
+                        grad -= (rho * pb) * betas
                 else:
-                    ed = _slab_excess(float(np.sum(y)) + mu_d / rho, eff_collinear_d)
+                    ed = _slab_excess(float(y.sum()) + mu_d / rho, eff_collinear_d)
                     if ed != 0.0:
-                        grad = grad - (rho * ig11 * ed)
+                        grad -= rho * ig11 * ed
 
-            z_raw = (y - w_prev) + grad * inv_lip
-            w_next = w_prev + _soft_threshold(z_raw, thresh)
-            np.clip(w_next, -box_cap, box_cap, out=w_next)
+            np.subtract(y, w_prev, out=z_raw)
+            z_raw += grad * inv_lip
+            # In-place soft-threshold around w_prev
+            np.abs(z_raw, out=w_next)
+            w_next -= thresh
+            np.maximum(w_next, 0.0, out=w_next)
+            np.copysign(w_next, z_raw, out=w_next)
+            w_next += w_prev
+            np.clip(w_next, neg_box_cap, box_cap, out=w_next)
 
             if float(np.abs(w_next).sum()) > max_gross + 1e-12:
-                w_next = _project_l1_ball(w_next, max_gross)
-                np.clip(w_next, -box_cap, box_cap, out=w_next)
+                w_next[:] = _project_l1_ball(w_next, max_gross)
+                np.clip(w_next, neg_box_cap, box_cap, out=w_next)
 
-            step_vec = w_next - w
-            step_diff = float(np.max(np.abs(step_vec)))
+            np.subtract(w_next, w, out=step_vec)
+            step_diff = float(np.abs(step_vec).max())
 
             # Adaptive restart (O'Donoghue & Candes): reset momentum when momentum opposes step
-            if float(np.dot(y - w_next, step_vec)) > 0.0:
+            np.subtract(y, w_next, out=y_minus_w)
+            if float(np.dot(y_minus_w, step_vec)) > 0.0:
                 t_next = 1.0
-                y = w_next.copy()
+                np.copyto(y, w_next)
             else:
                 t_next = 0.5 * (1.0 + math.sqrt(1.0 + 4.0 * t_fista * t_fista))
-                y = w_next + ((t_fista - 1.0) / t_next) * step_vec
+                mom = (t_fista - 1.0) / t_next
+                np.multiply(step_vec, mom, out=y)
+                y += w_next
 
-            w = w_next
+            np.copyto(w, w_next)
             t_fista = t_next
 
             if enforce_neutrality and rho > 0.0 and (it % dual_update_period == 0 or step_diff <= tol):
                 if use_2x2:
-                    mu_d = rho * _slab_excess(float(np.sum(w)) + mu_d / rho, max_net_d)
+                    mu_d = rho * _slab_excess(float(w.sum()) + mu_d / rho, max_net_d)
                     mu_b = rho * _slab_excess(float(np.dot(betas, w)) + mu_b / rho, max_net_b)
                 else:
-                    mu_d = rho * _slab_excess(float(np.sum(w)) + mu_d / rho, eff_collinear_d)
+                    mu_d = rho * _slab_excess(float(w.sum()) + mu_d / rho, eff_collinear_d)
 
             if step_diff <= tol:
                 if not enforce_neutrality:
