@@ -1149,7 +1149,12 @@ def scan_spot_perp_opportunities(
     held_bases = set(include_bases or set())
     fh_cache = funding_history_cache if funding_history_cache is not None else {}
 
-    own_client = client is None and (markets is None or (fetch_l2 and book_fetcher is None) or hlp_summary is None)
+    own_client = client is None and (
+        markets is None
+        or hlp_summary is None
+        or fetch_boros
+        or (fetch_l2 and book_fetcher is None and bool(markets))
+    )
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     try:
         if markets is None:
@@ -2036,7 +2041,11 @@ def run_spot_perp_paper_tick(
             "trades_this_tick": [],
         }
 
-    own_client = client is None and (markets is None or book_fetcher is None or hlp_summary is None)
+    own_client = client is None and (
+        markets is None
+        or hlp_summary is None
+        or (book_fetcher is None and (bool(markets) or bool(state.get("positions"))))
+    )
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     try:
         held_bases = set((state.get("positions") or {}).keys())

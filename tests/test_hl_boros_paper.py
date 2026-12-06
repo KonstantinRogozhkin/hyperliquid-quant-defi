@@ -218,3 +218,38 @@ def test_metrics_emits_boros_and_micro_alpha_from_persisted_state() -> None:
     txt = render_prometheus_metrics(overview)
     assert 'hl_strategy_equity_usd{strategy="boros_paper",category="Rates",mode="paper"} 50125' in txt
     assert 'hl_strategy_equity_usd{strategy="micro_alpha_paper",category="MicroAlpha",mode="paper"} 50050' in txt
+
+
+def test_fetch_boros_collateral_assets_skips_retry_on_404_and_retries_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from hl_quant import hl_boros_fixed_funding as boros
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(boros.time, "sleep", lambda s: sleeps.append(float(s)))
+
+    calls_404 = 0
+
+    def handler_404(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls_404
+        calls_404 += 1
+        return httpx.Response(404, json={"error": "not found"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler_404)) as c404:
+        assert boros.fetch_boros_collateral_assets(c404) == {}
+    assert calls_404 == 1
+    assert sleeps == []
+
+    calls_503 = 0
+
+    def handler_503(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls_503
+        calls_503 += 1
+        if calls_503 == 1:
+            return httpx.Response(503, text="retryable")
+        return httpx.Response(200, json={"results": [{"tokenId": 3, "symbol": "USDT0", "usdPrice": 1.0}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler_503)) as c503:
+        assets = boros.fetch_boros_collateral_assets(c503)
+    assert calls_503 == 2
+    assert sleeps == [0.2]
+    assert assets[3] == ("USDT0", 1.0)

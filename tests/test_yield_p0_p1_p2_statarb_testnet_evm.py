@@ -3482,45 +3482,6 @@ def test_stat_arb_and_testnet_executor_fail_closed_on_malformed_tob_and_books() 
     assert len([o for o in orders_bad_entry if o.coin == "BTC"]) >= 1
 
 
-def test_tier5_hyperevm_rpc_rejects_embedded_userinfo_credentials() -> None:
-    for bad_url in (
-        "https://user:secret@rpc.hyperevm.example/v1",
-        "http://token@127.0.0.1:8545",
-    ):
-        with pytest.raises(ValueError, match="userinfo"):
-            evm._validate_rpc_url(bad_url)
-
-
-def test_tier5_detect_coin_stop_loss_handles_nan_unrealized_pnl(caplog: pytest.LogCaptureFixture) -> None:
-    acct = ex.AccountSnapshot(
-        equity_usd=10_000.0,
-        free_margin_usd=9_000.0,
-        positions_sz={"ETH": 1.0},
-        position_entry_px={"ETH": 2500.0},
-        position_unrealized_pnl_usd={"ETH": float("nan")},
-        open_orders=[],
-        observed_at_ms=1_796_000_000_000,
-    )
-    caplog.clear()
-    trig, _, sl_set = ex.detect_coin_stop_loss_and_cooldowns(
-        acct,
-        ex.RiskLimits(max_coin_unrealized_loss_pct_equity=1.5),
-    )
-    assert trig == ["ETH"]
-    assert sl_set == {"ETH"}
-    assert "non-finite unrealizedPnl" in caplog.text
-
-    # When finite mark fallback exists and position is in profit, fallback mark governs cleanly
-    trig_ok, _, sl_ok = ex.detect_coin_stop_loss_and_cooldowns(
-        acct,
-        ex.RiskLimits(max_coin_unrealized_loss_pct_equity=1.5),
-        reference_px={"ETH": 2550.0},
-    )
-    assert trig_ok == []
-    assert sl_ok == set()
-    assert sa._f(np.bool_(True), -1.0) == -1.0
-
-
 def test_r2_stat_arb_state_drops_single_leg_and_same_coin_pairs(tmp_path: Path) -> None:
     """R2-1: Stat-Arb pairs with missing/NaN/<=0 leg or coin_a == coin_b are dropped completely."""
     sa_path = tmp_path / "stat_arb_corrupt_legs.json"

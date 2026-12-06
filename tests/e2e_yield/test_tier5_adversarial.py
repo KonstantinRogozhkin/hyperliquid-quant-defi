@@ -658,7 +658,7 @@ def test_tier5_findings_5_to_8_adversarial_matrix(caplog: pytest.LogCaptureFixtu
         "http://token@127.0.0.1:8545",
         "https://apikey:@mainnet.hyperevm.invalid",
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="userinfo"):
             evm.rpc_call(None, "eth_blockNumber", [], rpc_url=bad_url)  # type: ignore[arg-type]
 
     # Finding 6: Passive execution quote side="sell" on sub-tick book halts safely without 1e10x tick jump
@@ -689,7 +689,8 @@ def test_tier5_findings_5_to_8_adversarial_matrix(caplog: pytest.LogCaptureFixtu
     s2 = pd.Series([0.01 * ((i + 1) % 3) for i in range(10)], index=idx2)
     with warnings.catch_warnings(record=True) as wrec:
         warnings.simplefilter("always")
-        har.compute_shrunk_correlation_matrix({"A": s1, "B": s2}, min_corr_days=5)
+        corr_res = har.compute_shrunk_correlation_matrix({"A": s1, "B": s2}, min_corr_days=5)
+        assert corr_res["global_overlap_days"] == 8
         assert not [w for w in wrec if "Pandas4Warning" in w.category.__name__ or "Sorting by default" in str(w.message)]
 
     # Finding 8: NaN unrealizedPnl in detect_coin_stop_loss_and_cooldowns logs warning & fails closed
@@ -709,6 +710,14 @@ def test_tier5_findings_5_to_8_adversarial_matrix(caplog: pytest.LogCaptureFixtu
     )
     assert trig == ["ETH"] and sl_set == {"ETH"}
     assert "non-finite unrealizedPnl" in caplog.text
+
+    # When finite mark fallback exists and position is in profit, fallback mark governs cleanly
+    trig_ok, _, sl_ok = te.detect_coin_stop_loss_and_cooldowns(
+        acct_nan,
+        te.RiskLimits(max_coin_unrealized_loss_pct_equity=1.5),
+        reference_px={"ETH": 2550.0},
+    )
+    assert trig_ok == [] and sl_ok == set()
 
 
 def test_tier5_spot_perp_non_pm_partial_deleverage_conserves_equity_when_raw_freed_negative(tmp_path: Path) -> None:
@@ -1024,6 +1033,8 @@ def test_tier5_inner_positions_nan_recovery_normal_and_nav_guard(tmp_path: Path)
     )
     sp_st = json.loads((sp_dir / "state.json").read_text(encoding="utf-8"))
     sp_st["positions"]["ETH"]["cum_funding_usd"] = float("nan")
+    sp_st["positions"]["ETH"]["cum_basis_mtm_usd"] = float("nan")
+    sp_st["positions"]["ETH"]["cum_cost_usd"] = "bad"
     (sp_dir / "state.json").write_text(json.dumps(sp_st), encoding="utf-8")
     r_sp_norm = spa.run_spot_perp_paper_tick(
         state_dir=sp_dir,
@@ -1048,6 +1059,8 @@ def test_tier5_inner_positions_nan_recovery_normal_and_nav_guard(tmp_path: Path)
     )
     sp_ng_st = json.loads((sp_ng_dir / "state.json").read_text(encoding="utf-8"))
     sp_ng_st["positions"]["ETH"]["cum_funding_usd"] = float("nan")
+    sp_ng_st["positions"]["ETH"]["cum_basis_mtm_usd"] = float("nan")
+    sp_ng_st["positions"]["ETH"]["cum_cost_usd"] = "bad"
     (sp_ng_dir / "state.json").write_text(json.dumps(sp_ng_st), encoding="utf-8")
     r_sp_ng = spa.run_spot_perp_paper_tick(
         state_dir=sp_ng_dir,

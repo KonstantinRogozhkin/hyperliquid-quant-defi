@@ -9,16 +9,22 @@ RUN --mount=type=cache,target=/root/.npm \
     npm ci --no-audit --no-fund
 
 COPY frontend ./
+RUN npm run build
+
+FROM node:22-alpine AS build-info
 
 ARG BUILD_SHA=dev
 ARG BUILT_AT=""
 ENV VITE_BUILD_SHA=$BUILD_SHA \
     VITE_BUILT_AT=$BUILT_AT
 
-RUN npm run build \
-    && node -e 'const fs=require("fs"); fs.writeFileSync("/frontend/dist/build-info.json", JSON.stringify({service:"hl-frontend", sha:process.env.VITE_BUILD_SHA||"dev", built_at:process.env.VITE_BUILT_AT||""}, null, 2)+"\n");'
+RUN node -e 'const fs=require("fs"); fs.writeFileSync("/build-info.json", JSON.stringify({service:"hl-frontend", sha:process.env.VITE_BUILD_SHA||"dev", built_at:process.env.VITE_BUILT_AT||""}, null, 2)+"\n");'
 
 FROM nginx:1.27-alpine AS frontend
+
+COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /frontend/dist /usr/share/nginx/html
+COPY --from=build-info /build-info.json /usr/share/nginx/html/build-info.json
 
 ARG BUILD_SHA=dev
 ARG BUILT_AT=""
@@ -26,9 +32,6 @@ ARG BUILT_AT=""
 LABEL org.opencontainers.image.revision=$BUILD_SHA \
       org.opencontainers.image.created=$BUILT_AT \
       org.opencontainers.image.title="hyperliquid-quant-defi-frontend"
-
-COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=builder /frontend/dist /usr/share/nginx/html
 
 EXPOSE 80
 

@@ -3276,7 +3276,7 @@ def test_f17_reverse_carry_long_hl_short_cex_cross_venue(
 
 def test_f18_hyperevm_rpc_races_and_selects_fastest_local_endpoint() -> None:
     with h.make_hyperevm_rpc_client(
-        rpc_latencies_ms={"https://slow-public.local/evm": 180.0, "http://127.0.0.1:8545": 2.0}
+        rpc_latencies_ms={"https://slow-public.local/evm": 35.0, "http://127.0.0.1:8545": 0.0}
     ) as client:
         best_url, lat_ms = evm.resolve_hyperevm_rpc_url(
             client,
@@ -3290,7 +3290,7 @@ def test_f18_hyperevm_rpc_races_and_selects_fastest_local_endpoint() -> None:
 def test_f18_hyperevm_rpc_env_var_hl_hyperevm_rpc_urls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HL_HYPEREVM_RPC_URLS", "https://slow.local/evm,http://127.0.0.1:8545")
     with h.make_hyperevm_rpc_client(
-        rpc_latencies_ms={"https://slow.local/evm": 160.0, "http://127.0.0.1:8545": 2.0}
+        rpc_latencies_ms={"https://slow.local/evm": 35.0, "http://127.0.0.1:8545": 0.0}
     ) as client:
         snap = evm.run_hyperevm_defi_scan(
             client=client,
@@ -3326,13 +3326,13 @@ def test_f18_hyperevm_rpc_cli_flags_and_latency_guard(monkeypatch: pytest.Monkey
     assert "--rpc-urls" in plain_help
     assert "--max-spot-arb-rpc-latency-ms" in plain_help
 
-    with h.make_hyperevm_rpc_client(rpc_latencies_ms={"https://slow.local/evm": 80.0}) as client:
+    with h.make_hyperevm_rpc_client(rpc_latencies_ms={"https://slow.local/evm": 35.0}) as client:
         snap = evm.run_hyperevm_defi_scan(
             client=client,
             rpc_url="https://slow.local/evm",
             info_url="https://mock-core.local/info",
             candidate_urls=("https://slow.local/evm",),
-            max_spot_arb_rpc_latency_ms=50.0,
+            max_spot_arb_rpc_latency_ms=20.0,
         )
     assert snap.spot_arb_skipped_reason == "high_rpc_latency"
     assert snap.evm_arb == []

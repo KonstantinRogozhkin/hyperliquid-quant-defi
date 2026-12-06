@@ -59,14 +59,14 @@ jobs:
           echo "namespace=$ns" >> "$GITHUB_OUTPUT"
           echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-  verify:
+  verify-python:
     needs: gate
     if: needs.gate.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
       UV_NO_PROGRESS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
+      UV_COMPILE_BYTECODE: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -81,10 +81,34 @@ jobs:
 
       - name: Run Python lint and unit tests
         run: |
-          command -v zsh >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh)
-          uv sync --locked --no-install-project --extra dev --extra testnet
+          set -euo pipefail
+          zsh_pid=""
+          if ! command -v zsh >/dev/null 2>&1; then
+            (
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends \
+                -o Dpkg::Options::="--force-unsafe-io" zsh
+            ) &
+            zsh_pid=$!
+          fi
+          uv sync --locked --no-install-project --extra dev --extra testnet --compile-bytecode
+          .venv/bin/python -m compileall -q -j 0 src scripts
+          if [ -n "$zsh_pid" ]; then
+            wait "$zsh_pid"
+          fi
           .venv/bin/ruff check src scripts tests
           .venv/bin/pytest -q --tb=short -p no:cacheprovider
+
+  verify-frontend:
+    needs: gate
+    if: needs.gate.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -92,15 +116,22 @@ jobs:
           cache: "npm"
           cache-dependency-path: "frontend/package-lock.json"
 
-      - name: Run frontend unit tests
+      - name: Run frontend typecheck and unit tests
         working-directory: frontend
         run: |
+          set -euo pipefail
           npm ci --no-audit --no-fund
-          npm run typecheck
-          npm test
+          npm run typecheck &
+          pid_tc=$!
+          npm test &
+          pid_test=$!
+          wait_status=0
+          wait "$pid_tc" || wait_status=$?
+          wait "$pid_test" || wait_status=$?
+          test "$wait_status" -eq 0
 
   build-and-push:
-    needs: [gate, verify]
+    needs: [gate, verify-python, verify-frontend]
     if: needs.gate.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -188,6 +219,10 @@ jobs:
             test "$rev" = "$SHA"
           done
 
+          # Start frontend nginx first so it boots while backend/worker Python smoke checks run in parallel
+          docker run -d --name fe-smoke -p 127.0.0.1:18080:80 "$fe_img"
+          trap 'docker rm -f fe-smoke >/dev/null 2>&1 || true' EXIT
+
           # 2. Verify backend /healthz and /api/v1/build-info.json
           docker run --rm -e "EXPECTED_SHA=$SHA" "$be_img" python -c '
           import os
@@ -201,7 +236,8 @@ jobs:
           o = client.get("/api/v1/overview")
           assert o.status_code == 200
           print("backend smoke OK:", b.json())
-          '
+          ' &
+          pid_be=$!
 
           # 3. Verify worker CLI and testnet SDK extra
           docker run --rm "$wk_img" python -c '
@@ -210,12 +246,19 @@ jobs:
           jobs = build_job_specs()
           assert len(jobs) >= 15 and any(j.name == "spot_perp_paper" for j in jobs) and any(j.name == "autopilot_allocator" for j in jobs), [j.name for j in jobs]
           print("worker smoke OK:", len(jobs), "jobs")
-          '
+          ' &
+          pid_wk=$!
+
+          wait_status=0
+          wait "$pid_be" || wait_status=$?
+          wait "$pid_wk" || wait_status=$?
+          test "$wait_status" -eq 0
 
           # 4. Verify frontend nginx serves /nginx-health, /index.html, and exact /build-info.json
-          docker run -d --name fe-smoke -p 127.0.0.1:18080:80 "$fe_img"
-          trap 'docker rm -f fe-smoke >/dev/null 2>&1 || true' EXIT
-          sleep 2
+          for _ in $(seq 1 40); do
+            curl -fsS http://127.0.0.1:18080/nginx-health >/dev/null 2>&1 && break
+            sleep 0.1
+          done
           test "$(curl -fsS http://127.0.0.1:18080/nginx-health)" = "ok"
           curl -fsS http://127.0.0.1:18080/index.html | grep -q "Hyperliquid Quant DeFi"
           curl -fsSI http://127.0.0.1:18080/index.html | grep -qi "x-content-type-options: nosniff"
@@ -229,12 +272,21 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/main" \
             | python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')"
+          push_pids=()
           for svc in hl-backend hl-worker hl-frontend; do
-            docker push "$REGISTRY/$NS/$svc:sha-$SHA"
-            if [ "$current_sha" = "$SHA" ]; then
-              docker push "$REGISTRY/$NS/$svc:latest"
-            fi
+            (
+              docker push "$REGISTRY/$NS/$svc:sha-$SHA"
+              if [ "$current_sha" = "$SHA" ]; then
+                docker push "$REGISTRY/$NS/$svc:latest"
+              fi
+            ) &
+            push_pids+=($!)
           done
+          push_status=0
+          for pid in "${push_pids[@]}"; do
+            wait "$pid" || push_status=$?
+          done
+          test "$push_status" -eq 0
           if [ "$current_sha" != "$SHA" ]; then
             echo "::notice title=Latest tag skipped::main moved to $current_sha; pushed immutable :sha-$SHA tags only"
           fi

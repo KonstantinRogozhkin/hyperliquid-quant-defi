@@ -30,16 +30,6 @@ BEGIN_MARKER="# BEGIN hyperliquid-quant-defi testnet attribution schedule"
 END_MARKER="# END hyperliquid-quant-defi testnet attribution schedule"
 TICK_PATH="${ROOT_DIR}/scripts/ops/run_hl_testnet_attribution_daily.sh"
 
-UTC_OFFSET_H="$("${PYTHON_HELPER}" -c 'import datetime as d; print(round((d.datetime.now().astimezone().utcoffset().total_seconds()) / 3600))')"
-HL_ATTR_HOUR="$("${PYTHON_HELPER}" -c 'import sys; off=int(sys.argv[1]); print((9 + off) % 24)' "${UTC_OFFSET_H}")"
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  CRON_TZ_HEADER="CRON_TZ=UTC"
-  HL_ATTR_HOUR="9"
-else
-  CRON_TZ_HEADER="# CRON_TZ=UTC (09:00 UTC mapped to local UTC offset ${UTC_OFFSET_H}h)"
-fi
-HL_ATTRIBUTION_CRON_SCHEDULE="${HL_ATTRIBUTION_CRON_SCHEDULE:-0 ${HL_ATTR_HOUR} * * *}"
-
 EXISTING_CRONTAB="$(crontab -l 2>/dev/null || true)"
 # Refuse to silently re-activate blocks that cutover_local_crons_to_dokploy.py disabled (double-runs vs hl-worker).
 if [[ "${HL_FORCE_LOCAL_CRONS:-0}" != "1" ]] && printf "%s\n" "${EXISTING_CRONTAB}" | grep -qF "(cutover to Dokploy worker)"; then
@@ -47,6 +37,15 @@ if [[ "${HL_FORCE_LOCAL_CRONS:-0}" != "1" ]] && printf "%s\n" "${EXISTING_CRONTA
   echo "Re-installing local crons would double-run jobs alongside the Dokploy hl-worker. Set HL_FORCE_LOCAL_CRONS=1 to override." >&2
   exit 3
 fi
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  CRON_TZ_HEADER="CRON_TZ=UTC"
+  HL_ATTR_HOUR="9"
+else
+  read -r UTC_OFFSET_H HL_ATTR_HOUR <<<"$("${PYTHON_HELPER}" -c 'import datetime as d; off=round(d.datetime.now().astimezone().utcoffset().total_seconds()/3600); print(off, (9+off)%24)')"
+  CRON_TZ_HEADER="# CRON_TZ=UTC (09:00 UTC mapped to local UTC offset ${UTC_OFFSET_H}h)"
+fi
+HL_ATTRIBUTION_CRON_SCHEDULE="${HL_ATTRIBUTION_CRON_SCHEDULE:-0 ${HL_ATTR_HOUR} * * *}"
 (umask 077 && printf "%s\n" "${EXISTING_CRONTAB}" > "${BACKUP_PATH}")
 chmod 600 "${BACKUP_PATH}"
 

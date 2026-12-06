@@ -30,16 +30,6 @@ BEGIN_MARKER="# BEGIN hyperliquid-quant-defi cross-dex paper schedule"
 END_MARKER="# END hyperliquid-quant-defi cross-dex paper schedule"
 TICK_PATH="${ROOT_DIR}/scripts/ops/run_hl_cross_dex_paper_tick.sh"
 
-UTC_OFFSET_H="$("${PYTHON_HELPER}" -c 'import datetime as d; print(round((d.datetime.now().astimezone().utcoffset().total_seconds()) / 3600))')"
-HL_4H_HOURS="$("${PYTHON_HELPER}" -c 'import sys; off=int(sys.argv[1]); print(",".join(str(x) for x in sorted({(h + off) % 24 for h in (0, 4, 8, 12, 16, 20)})))' "${UTC_OFFSET_H}")"
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  CRON_TZ_HEADER="CRON_TZ=UTC"
-  HL_4H_HOURS="0,4,8,12,16,20"
-else
-  CRON_TZ_HEADER="# CRON_TZ=UTC (hours mapped to local UTC offset ${UTC_OFFSET_H}h for BSD/Vixie cron)"
-fi
-HL_CROSS_DEX_CRON_SCHEDULE="${HL_CROSS_DEX_CRON_SCHEDULE:-17 ${HL_4H_HOURS} * * *}"
-
 EXISTING_CRONTAB="$(crontab -l 2>/dev/null || true)"
 # Refuse to silently re-activate blocks that cutover_local_crons_to_dokploy.py disabled (double-runs vs hl-worker).
 if [[ "${HL_FORCE_LOCAL_CRONS:-0}" != "1" ]] && printf "%s\n" "${EXISTING_CRONTAB}" | grep -qF "(cutover to Dokploy worker)"; then
@@ -47,6 +37,15 @@ if [[ "${HL_FORCE_LOCAL_CRONS:-0}" != "1" ]] && printf "%s\n" "${EXISTING_CRONTA
   echo "Re-installing local crons would double-run jobs alongside the Dokploy hl-worker. Set HL_FORCE_LOCAL_CRONS=1 to override." >&2
   exit 3
 fi
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  CRON_TZ_HEADER="CRON_TZ=UTC"
+  HL_4H_HOURS="0,4,8,12,16,20"
+else
+  read -r UTC_OFFSET_H HL_4H_HOURS <<<"$("${PYTHON_HELPER}" -c 'import datetime as d; off=round(d.datetime.now().astimezone().utcoffset().total_seconds()/3600); h4=",".join(str(x) for x in sorted({(h+off)%24 for h in (0,4,8,12,16,20)})); print(off, h4)')"
+  CRON_TZ_HEADER="# CRON_TZ=UTC (hours mapped to local UTC offset ${UTC_OFFSET_H}h for BSD/Vixie cron)"
+fi
+HL_CROSS_DEX_CRON_SCHEDULE="${HL_CROSS_DEX_CRON_SCHEDULE:-17 ${HL_4H_HOURS} * * *}"
 (umask 077 && printf "%s\n" "${EXISTING_CRONTAB}" > "${BACKUP_PATH}")
 chmod 600 "${BACKUP_PATH}"
 

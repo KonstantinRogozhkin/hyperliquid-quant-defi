@@ -217,7 +217,7 @@ def test_h11_scheduler_publish_status_mm_audit_max_workers_and_dependency_wait(t
     def concurrent_runner(cmd: list[str], _env: dict[str, str], _timeout: int) -> int:
         script = Path(cmd[1]).name
         if script == "run_hl_frontier_persistence_tick.py":
-            time.sleep(0.12)
+            time.sleep(0.04)
             events.append(("frontier_done", time.monotonic()))
         elif script == "run_hl_hip3_paper_tick.py":
             events.append(("hip3_start", time.monotonic()))
@@ -227,7 +227,7 @@ def test_h11_scheduler_publish_status_mm_audit_max_workers_and_dependency_wait(t
         data_dir=tmp_path,
         telegram_enabled=False,
         runner=concurrent_runner,
-        dependency_poll_s=0.01,
+        dependency_poll_s=0.005,
     )
     j_map = {j.name: j for j in sched2.jobs}
     t_front = threading.Thread(target=sched2.run_job, args=(j_map["frontier_persistence"],))
@@ -717,3 +717,32 @@ def test_m4_m5_m6_nginx_security_headers_compose_env_and_workflows():
     assert 'if [ "$current_sha" = "$SHA" ]' in push_step["run"]
     tip_step = next(s for s in rel_wf["jobs"]["deploy-dokploy"]["steps"] if "Confirm SHA" in s.get("name", ""))
     assert "::notice" in tip_step["run"] and "exit 0" in tip_step["run"]
+
+
+def test_ci_release_workflows_and_dockerfiles_cache_and_bytecode_invariants():
+    ci_wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    rel_wf = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+
+    # Bytecode compilation stays enabled (no PYTHONDONTWRITEBYTECODE=1) for fast xdist startup
+    ci_tests_env = ci_wf["jobs"]["tests"]["env"]
+    rel_py_env = rel_wf["jobs"]["verify-python"]["env"]
+    assert ci_tests_env.get("UV_COMPILE_BYTECODE") == "1"
+    assert rel_py_env.get("UV_COMPILE_BYTECODE") == "1"
+    assert "PYTHONDONTWRITEBYTECODE" not in ci_tests_env
+    assert "PYTHONDONTWRITEBYTECODE" not in rel_py_env
+
+    # Release verification runs Python and frontend jobs in parallel before Docker build-and-push
+    assert set(rel_wf["jobs"]["build-and-push"]["needs"]) >= {"gate", "verify-python", "verify-frontend"}
+
+    # Dockerfiles place volatile BUILD_SHA / BUILT_AT metadata after dependency & asset layers
+    be_df = (ROOT / "docker/backend.Dockerfile").read_text(encoding="utf-8")
+    _, _, worker_stage = be_df.partition("FROM base AS worker")
+    assert worker_stage.index("uv sync") < worker_stage.index("ARG BUILD_SHA")
+    assert worker_stage.index("COPY --chown=appuser:appuser src") < worker_stage.index("ARG BUILD_SHA")
+
+    fe_df = (ROOT / "docker/frontend.Dockerfile").read_text(encoding="utf-8")
+    _, _, after_builder = fe_df.partition("AS builder")
+    builder_stage, _, _ = after_builder.partition("\nFROM ")
+    _, _, nginx_stage = fe_df.partition("FROM nginx:")
+    assert "ARG BUILD_SHA" not in builder_stage
+    assert nginx_stage.index("COPY --from=builder") < nginx_stage.index("ARG BUILD_SHA")
