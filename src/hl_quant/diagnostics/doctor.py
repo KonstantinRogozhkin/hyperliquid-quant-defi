@@ -1255,18 +1255,96 @@ def evaluate_system_invariants(
 
     # ------------------------------------------------------------------ INV-08
     # Market Neutral sleeves: max_net_directional_pct_nav < 5%
+    def _windowed_neutrality_peak(
+        sid: str,
+        st_doc: dict[str, Any],
+        folder_name: str | None,
+        min_ts_ms: int,
+    ) -> tuple[float, float] | None:
+        """Return (max_dir_pct, max_dir_usd) from post-cutoff ticks/state when available."""
+        if min_ts_ms <= 0 or sid == "micro_alpha_paper":
+            return None
+        found = False
+        peak_pct = 0.0
+        peak_usd = 0.0
+        if folder_name:
+            ticks_p = data_root / folder_name / "ticks.parquet"
+            if ticks_p.is_file():
+                try:
+                    from hl_quant.hl_analytics_risk import _read_parquet_cached
+
+                    df_t = _read_parquet_cached(ticks_p)
+                    if df_t is not None and not df_t.empty:
+                        ts_col = "ts_ms" if "ts_ms" in df_t.columns else ("tick_ms" if "tick_ms" in df_t.columns else None)
+                        if ts_col:
+                            df_w = df_t[df_t[ts_col].astype(float) >= float(min_ts_ms)]
+                            if not df_w.empty:
+                                found = True
+                                eq_col = "net_equity_usd" if "net_equity_usd" in df_w.columns else ("equity_usd" if "equity_usd" in df_w.columns else None)
+                                for row in df_w.to_dict(orient="records"):
+                                    eq_r = max(_f(row.get(eq_col), 25_000.0) if eq_col else 25_000.0, 1.0)
+                                    nd_u = _opt_f(row.get("net_dollar_exposure_usd"))
+                                    nd_p = _opt_f(row.get("net_delta_pct"))
+                                    if nd_u is not None:
+                                        u_val = abs(nd_u)
+                                        p_val = (u_val / eq_r) * 100.0
+                                    elif nd_p is not None:
+                                        p_val = abs(nd_p)
+                                        u_val = eq_r * (p_val / 100.0)
+                                    else:
+                                        continue
+                                    if p_val > peak_pct:
+                                        peak_pct = p_val
+                                        peak_usd = u_val
+                except Exception:
+                    pass
+        last_ms = int(_f(st_doc.get("last_tick_ms") or st_doc.get("observed_at_ms") or 0))
+        if last_ms >= min_ts_ms:
+            found = True
+            eq_s = max(_f(st_doc.get("equity_usd"), 25_000.0), 1.0)
+            pos_map = st_doc.get("positions")
+            if isinstance(pos_map, dict) and pos_map:
+                signed_sum = 0.0
+                for p in pos_map.values():
+                    if not isinstance(p, dict):
+                        continue
+                    sn = _opt_f(p.get("signed_notional_usd"))
+                    if sn is not None:
+                        signed_sum += sn
+                    else:
+                        ntl = _f(p.get("notional_usd"))
+                        side_s = str(p.get("side") or "").strip().lower()
+                        signed_sum += (-abs(ntl) if side_s in {"short", "sell"} else abs(ntl))
+                u_val = abs(signed_sum)
+                p_val = (u_val / eq_s) * 100.0
+            else:
+                rt_s = st_doc.get("risk_telemetry") if isinstance(st_doc.get("risk_telemetry"), dict) else {}
+                p_val = abs(_f(st_doc.get("net_delta_pct"), _f(rt_s.get("net_delta_pct"), 0.0)))
+                u_val = eq_s * (p_val / 100.0)
+            if p_val > peak_pct:
+                peak_pct = p_val
+                peak_usd = u_val
+        if not found:
+            return None
+        return round(peak_pct, 2), round(peak_usd, 2)
+
     mn_breaches: list[dict[str, Any]] = []
+    folder_map = dict(_ALL_PAPER_SLEEVE_FOLDERS)
     for sid in _MARKET_NEUTRAL_SLEEVES:
         lb_row = lb_by_sid.get(sid)
         na = lb_row.get("neutrality_audit") if isinstance(lb_row, dict) and isinstance(lb_row.get("neutrality_audit"), dict) else None
-        if na is not None:
+        folder = folder_map.get(sid)
+        st = (ov.get(sid) if isinstance(ov.get(sid), dict) else (_read_json(data_root / folder / "state.json") if folder else None)) or {}
+        win_peak = _windowed_neutrality_peak(sid, st, folder, cutoff_ms) if (norm_window == "since_deploy" and cutoff_ms > 0) else None
+        if win_peak is not None:
+            max_dir_pct, max_dir_usd = win_peak
+            hedged = bool(na.get("is_hedged_structure", True)) if na is not None else True
+        elif na is not None:
             max_dir_pct = _f(na.get("max_net_directional_pct_nav"))
             max_dir_usd = _f(na.get("max_net_directional_usd_24h"))
             hedged = bool(na.get("is_hedged_structure", True))
         else:
             # Direct lightweight check when analytics wasn't passed (e.g. direct unit call)
-            folder = dict(_ALL_PAPER_SLEEVE_FOLDERS).get(sid)
-            st = (ov.get(sid) if isinstance(ov.get(sid), dict) else (_read_json(data_root / folder / "state.json") if folder else None)) or {}
             eq_s = max(_f(st.get("equity_usd"), 25_000.0), 1.0)
             max_dir_usd = 0.0
             hedged = True

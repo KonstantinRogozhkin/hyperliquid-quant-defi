@@ -2285,10 +2285,6 @@ def build_gates_diagnostics_payload(
                 c_val = max(0, int(_f(cnt)))
                 if c_val > 0:
                     strat_map[canon] = strat_map.get(canon, 0) + c_val
-                    agg_first_hit[canon] = agg_first_hit.get(canon, 0) + c_val
-                    total_rejections += c_val
-        if strat_map:
-            counts_by_strategy_reason[strat_key] = strat_map
 
         rej_lifetime = sum(strat_map.values())
         raw_rej_field = st.get("recent_gate_rejections")
@@ -2550,15 +2546,31 @@ def build_gates_diagnostics_payload(
             tot_eval = rej_for_rate
             pass_rate = None
 
+        effective_strat_map = strat_map
+        if norm_window == "since_deploy" and cutoff_ms > 0 and rate_scope in {"window", "window_hourly_approx"}:
+            win_events = [ev for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) >= cutoff_ms]
+            if len(win_events) == rej_for_rate:
+                win_strat_map: dict[str, int] = {}
+                for ev in win_events:
+                    canon_r = normalize_gate_reason(str(ev.get("reason") or ev.get("reason_raw") or "other"))
+                    win_strat_map[canon_r] = win_strat_map.get(canon_r, 0) + 1
+                effective_strat_map = win_strat_map
+
+        if effective_strat_map:
+            counts_by_strategy_reason[strat_key] = effective_strat_map
+            for r_k, r_cnt in effective_strat_map.items():
+                agg_first_hit[r_k] = agg_first_hit.get(r_k, 0) + r_cnt
+                total_rejections += r_cnt
+
         what_if: dict[str, Any] = {}
-        if strat_map.get("l2_slippage", 0) > 0:
-            l2_c = strat_map["l2_slippage"]
+        if effective_strat_map.get("l2_slippage", 0) > 0:
+            l2_c = effective_strat_map["l2_slippage"]
             est_unlock = int(round(l2_c * 0.8))
             what_if["if_sliced_clip_2000_usd"] = {
                 "estimated_unlocked_signals": est_unlock,
                 "detail": f"+{est_unlock} signals (l2_slippage drops {l2_c} -> {l2_c - est_unlock})",
             }
-        pb_ewma = strat_map.get("payback_gate", 0) + strat_map.get("ewma_gate", 0)
+        pb_ewma = effective_strat_map.get("payback_gate", 0) + effective_strat_map.get("ewma_gate", 0)
         if pb_ewma > 0:
             est_alo = int(round(pb_ewma * 0.25))
             what_if["if_maker_alo_post_only"] = {
@@ -2575,8 +2587,8 @@ def build_gates_diagnostics_payload(
             "rejected_lifetime": rej_lifetime,
             "pass_rate_pct": pass_rate,
             "pass_rate_scope": rate_scope,
-            "counts_by_reason": strat_map,
-            "first_hit_rejections": dict(strat_map),
+            "counts_by_reason": effective_strat_map,
+            "first_hit_rejections": dict(effective_strat_map),
             "marginal_blocking_rejections": strat_marginal,
             "gate_breakdown": strat_breakdown,
             "passed_but_failed_payback_24h": passed_failed_pb_24h,
