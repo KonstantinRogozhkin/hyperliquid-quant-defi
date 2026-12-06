@@ -989,3 +989,65 @@ def test_stat_arb_live_candle_fetch_includes_stationarity_lookback_bars(
         funding_rates_h={"ETH": 0.0, "BTC": 0.0},
     )
     assert seen_lookbacks and seen_lookbacks[0] >= 168
+
+
+def test_tkan_micro_burst_preserves_model_change_reset_against_stale_persisted_monitor(
+    tmp_path: Path,
+) -> None:
+    mm_cli = _load_script("scripts/analytics/run_hl_mm_paper_tick.py", "run_hl_mm_burst_reset_test")
+    rng = np.random.default_rng(23)
+    X = rng.normal(0.0, 1.0, size=(80, 8))
+    fc_old = tkan.TemporalKANSplineForecaster(n_knots=5, lags=(0, 2))
+    fc_old.fit(X, 0.5 * X[:, 0] + rng.normal(0.0, 0.05, size=80))
+    fc_new = tkan.TemporalKANSplineForecaster(n_knots=5, lags=(0, 2))
+    fc_new.fit(X, -0.5 * X[:, 1] + rng.normal(0.0, 0.05, size=80))
+    assert fc_old.model_fingerprint() != fc_new.model_fingerprint()
+
+    cal_dir = tmp_path / "hl_mm_calibration"
+    out_dir = tmp_path / "hl_mm_paper_queue"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Write NEW model to calibration dir, while summary.json and tkan_monitor_state.json hold OLD decayed history!
+    tkan.save_tkan_models_atomic(cal_dir / "tkan_models.json", {"xyz:GOLD": fc_new})
+    old_eng = tkan.OnlineTKANEngine(fc_old)
+    for k in range(30):
+        old_eng.monitor.update(float(k + 1), float(-(k + 1)))
+    assert old_eng.monitor.snapshot().decayed is True
+    (out_dir / "summary.json").write_text(
+        json.dumps({"summaries": {"xyz:GOLD": {"tkan_state": old_eng.to_dict()}}}),
+        encoding="utf-8",
+    )
+    tkan.save_alpha_decay_monitors_atomic(out_dir / "tkan_monitor_state.json", {"xyz:GOLD": old_eng.monitor})
+
+    def _l2_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "coin": "xyz:GOLD",
+                "time": int(datetime(2026, 12, 7, 15, 0, tzinfo=timezone.utc).timestamp() * 1000),
+                "levels": [
+                    [{"px": "100.00", "sz": "10.0", "n": 1}],
+                    [{"px": "100.06", "sz": "10.0", "n": 1}],
+                ],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(_l2_handler)) as client:
+        updated = mm_cli.warm_up_tkan_micro_burst(
+            tmp_path,
+            client,
+            coins=("xyz:GOLD",),
+            out_subdir="hl_mm_paper_queue",
+            steps=6,
+            step_sleep_s=0.0,
+        )
+    assert updated >= 2
+    saved_sum = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    st = saved_sum["summaries"]["xyz:GOLD"]["tkan_state"]
+    assert st["model_hash"] == fc_new.model_fingerprint()
+    # Must NOT have inherited the 30 decayed pairs from fc_old!
+    assert len(st["monitor"]["pairs"]) < 10
+    saved_mons = tkan.load_alpha_decay_monitors(out_dir / "tkan_monitor_state.json")
+    assert saved_mons["xyz:GOLD"].model_hash == fc_new.model_fingerprint()
+    assert len(saved_mons["xyz:GOLD"]._pairs) < 10

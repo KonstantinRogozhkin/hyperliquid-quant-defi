@@ -351,9 +351,20 @@ def warm_up_tkan_micro_burst(
                 eng.load_state_dict(prev_state)
             except Exception:
                 pass
-        if coin in persisted_monitors and len(persisted_monitors[coin]._pairs) > len(eng.monitor._pairs):
-            eng.monitor = persisted_monitors[coin]
-            eng._last_decay_snap = eng.monitor.snapshot()
+        if (
+            not eng.state_reset_for_new_model
+            and coin in persisted_monitors
+            and len(persisted_monitors[coin]._pairs) > len(eng.monitor._pairs)
+        ):
+            p_mon = persisted_monitors[coin]
+            p_hash = str(getattr(p_mon, "model_hash", "") or "").strip()
+            if not p_hash or not eng.model_hash or p_hash == eng.model_hash:
+                eng.monitor = p_mon
+                if eng.model_hash and not eng.monitor.model_hash:
+                    eng.monitor.model_hash = eng.model_hash
+                eng._last_decay_snap = eng.monitor.snapshot()
+        if eng.model_hash:
+            eng.monitor.model_hash = eng.model_hash
         warmup_pairs = tkan_warmup_map.get(coin)
         if warmup_pairs and len(eng.monitor._pairs) < eng.monitor.min_samples:
             for p_val, r_val in warmup_pairs:
