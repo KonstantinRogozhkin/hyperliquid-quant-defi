@@ -4396,33 +4396,29 @@ def run_spot_perp_paper_tick(
         )
 
         # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
-        _append_parquet(
-            ticks_path,
-            [
-                {
-                    "tick_ms": ts_ms,
-                    "observed_at_utc": obs_utc,
-                    "equity_usd": final_equity,
-                    "share_price": share_price,
-                    "return_pct": ret_pct,
-                    "gross_leverage": gross_leverage,
-                    "net_delta_pct": net_delta_pct,
-                    "active_assets": len(positions),
-                    "hlp_reserve_usd": round(hlp_usd, 2),
-                    "swept_treasury_usd": round(swept_usd, 2),
-                    "blended_portfolio_apr_pct": blended_portfolio_apr_pct,
-                    "tick_funding_usd": round(tick_funding_usd, 4),
-                    "tick_hlp_usd": round(tick_hlp_usd, 4),
-                    "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
-                    "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
-                    "tick_costs_usd": round(tick_costs_usd, 4),
-                    "nav_guard_triggered": nav_guard_triggered,
-                }
-            ],
-        )
+        tick_row = {
+            "tick_ms": ts_ms,
+            "observed_at_utc": obs_utc,
+            "equity_usd": final_equity,
+            "share_price": share_price,
+            "return_pct": ret_pct,
+            "gross_leverage": gross_leverage,
+            "net_delta_pct": net_delta_pct,
+            "active_assets": len(positions),
+            "hlp_reserve_usd": round(hlp_usd, 2),
+            "swept_treasury_usd": round(swept_usd, 2),
+            "blended_portfolio_apr_pct": blended_portfolio_apr_pct,
+            "tick_funding_usd": round(tick_funding_usd, 4),
+            "tick_hlp_usd": round(tick_hlp_usd, 4),
+            "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
+            "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
+            "tick_costs_usd": round(tick_costs_usd, 4),
+            "nav_guard_triggered": nav_guard_triggered,
+        }
         from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
-        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
+        _append_parquet(ticks_path, [tick_row])
         _append_parquet(trades_path, trade_rows)
         _write_json_atomic(state_path, state)
 

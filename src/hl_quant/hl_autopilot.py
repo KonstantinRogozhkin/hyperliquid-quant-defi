@@ -3998,7 +3998,17 @@ def compute_autopilot_target_weights(
     mn_weights = {n: raw[n] / tot * mn_budget for n in eligible_mn}
     capped: set[str] = set()
     for _ in range(12):
+        # 1) Clip sleeves breaching their individual hard cap first (monotonic decrease only).
         over = [n for n, w in mn_weights.items() if n not in capped and w > _sleeve_cap(n) + 1e-9]
+        ind_excess = 0.0
+        for n in over:
+            cap_n = _sleeve_cap(n)
+            if mn_weights[n] > cap_n:
+                ind_excess += mn_weights[n] - cap_n
+                mn_weights[n] = cap_n
+                capped.add(n)
+        # 2) Then trim the combined XS risk cluster if needed; scaling XS weights down preserves
+        # individual caps while locking XS sleeves from absorbing redistributed excess.
         xs_excess = (
             _enforce_xs_cluster_cap_on_weights(mn_weights, max_xs_cluster_weight=cfg.max_xs_cluster_weight)
             if cfg.max_xs_cluster_weight > 0.0
@@ -4006,12 +4016,9 @@ def compute_autopilot_target_weights(
         )
         if xs_excess > 1e-9:
             capped.update(n for n in mn_weights if SLEEVE_RISK_CLUSTERS.get(n) == "xs_momentum_cluster")
-        if not over and xs_excess <= 1e-9:
+        excess = ind_excess + xs_excess
+        if excess <= 1e-9:
             break
-        excess = xs_excess + sum(max(0.0, mn_weights[n] - _sleeve_cap(n)) for n in over)
-        for n in over:
-            mn_weights[n] = _sleeve_cap(n)
-            capped.add(n)
         under = [n for n in mn_weights if n not in capped]
         if not under:
             reserve_w += excess

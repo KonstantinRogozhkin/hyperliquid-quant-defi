@@ -1168,11 +1168,29 @@ def run_paper_tick(
     cum_price_pnl_usd = round(prev_cum_px + price_pnl_usd, 4)
     cum_costs_usd = round(prev_cum_costs + abs(cost_pnl_usd), 4)
 
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    build_sha = current_build_sha()
+    cfg_hash = compute_config_hash(
+        {
+            "sleeves": [{"name": s.spec.name, "weight": s.weight} for s in active_sleeves],
+            "starting_capital_usd": starting_capital_usd,
+        }
+    )
+    tick_row["build_sha"] = build_sha
+    tick_row["config_hash"] = cfg_hash
+    for tr_row in trade_rows:
+        if isinstance(tr_row, dict):
+            tr_row["build_sha"] = build_sha
+            tr_row["config_hash"] = cfg_hash
+
     _append_parquet(ticks_path, pd.DataFrame([tick_row]), dedup_subset=["tick_hour_ms"])
     if trade_rows:
         _append_parquet(trades_path, pd.DataFrame(trade_rows), dedup_subset=["tick_hour_ms", "coin"])
 
     state_out = {
+        "build_sha": build_sha,
+        "config_hash": cfg_hash,
         "starting_capital_usd": _f(state.get("starting_capital_usd"), starting_capital_usd),
         "equity_usd": new_equity,
         "cum_funding_usd": cum_funding_usd,

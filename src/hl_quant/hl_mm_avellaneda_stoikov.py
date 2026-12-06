@@ -6051,8 +6051,10 @@ def _flush_mm_paper_state_atomic(
             tmp_s.unlink(missing_ok=True)
 
     if write_parquet:
+        p_sha = str(payload.get("build_sha") or "").strip()
+        p_cfg = str(payload.get("config_hash") or "").strip()
         rows_payload = (
-            list(tick_rows)
+            [dict(r) for r in tick_rows]
             if tick_rows
             else [
                 {
@@ -6063,6 +6065,12 @@ def _flush_mm_paper_state_atomic(
                 }
             ]
         )
+        if p_sha or p_cfg:
+            for r_item in rows_payload:
+                if p_sha and not r_item.get("build_sha"):
+                    r_item["build_sha"] = p_sha
+                if p_cfg and not r_item.get("config_hash"):
+                    r_item["config_hash"] = p_cfg
         new_row = pd.DataFrame(rows_payload)
         if ticks_path.is_file():
             comb = pd.concat([pd.read_parquet(ticks_path), new_row], ignore_index=True)
@@ -7474,6 +7482,10 @@ async def run_mm_paper_ws_loop(
     eff_flush_sec = max(0.5, float(state_flush_sec))
     eff_parquet_flush_sec = max(eff_flush_sec, float(parquet_flush_sec))
     eff_max_tick_rows = max(1, int(max_tick_rows))
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    ws_build_sha = current_build_sha()
+    ws_config_hash = compute_config_hash(eff_params)
     out_dir = data_root / out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.json"
@@ -8445,6 +8457,8 @@ async def run_mm_paper_ws_loop(
                 pending_parquet_rows.clear()
             payload_snap: dict[str, Any] = {
                 "mode": "paper_ws",
+                "build_sha": ws_build_sha,
+                "config_hash": ws_config_hash,
                 "starting_capital_usd": base_cap,
                 "equity_usd": eq_usd,
                 "net_pnl_usd": round(tot_pnl, 4),

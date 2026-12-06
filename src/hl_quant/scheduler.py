@@ -1165,7 +1165,7 @@ def build_job_specs() -> list[JobSpec]:
         if _env_flag("HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP", True):
             cmd.append("--use-intrahour-high-stop")
         else:
-            cmd.append("--no-use-intrahour-high-stop")
+            cmd.append("--no-intrahour-high-stop")
         return cmd
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

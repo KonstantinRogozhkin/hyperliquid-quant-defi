@@ -2196,7 +2196,7 @@ def run_micro_alpha_paper_tick(
     }
     from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
-    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
+    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
     _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _append_parquet(state_dir / "trades.parquet", trade_rows)
     _write_json_atomic(state_path, state)

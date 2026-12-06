@@ -2891,27 +2891,27 @@ def _run_stat_arb_paper_tick_locked(
         }
     )
 
+    tick_rows_out: list[dict[str, Any]] = []
     if (not exit_only) or bool(trade_rows):
-        _append_parquet(
-            ticks_path,
-            [
-                {
-                    "tick_ms": ts_ms,
-                    "observed_at_utc": obs_utc,
-                    "equity_usd": equity_usd,
-                    "free_cash_usd": _f(state.get("free_cash_usd"), 0.0),
-                    "swept_treasury_usd": _f(state.get("swept_treasury_usd"), 0.0),
-                    "tick_idle_yield_usd": round(tick_idle_yield, 6),
-                    "open_pairs": len(positions),
-                    "tick_mtm_usd": round(tick_mtm_usd, 4),
-                    "tick_costs_usd": round(tick_costs_usd, 4),
-                    "nav_guard_triggered": nav_guard_triggered,
-                }
-            ],
+        tick_rows_out.append(
+            {
+                "tick_ms": ts_ms,
+                "observed_at_utc": obs_utc,
+                "equity_usd": equity_usd,
+                "free_cash_usd": _f(state.get("free_cash_usd"), 0.0),
+                "swept_treasury_usd": _f(state.get("swept_treasury_usd"), 0.0),
+                "tick_idle_yield_usd": round(tick_idle_yield, 6),
+                "open_pairs": len(positions),
+                "tick_mtm_usd": round(tick_mtm_usd, 4),
+                "tick_costs_usd": round(tick_costs_usd, 4),
+                "nav_guard_triggered": nav_guard_triggered,
+            }
         )
     from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
-    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
+    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=tick_rows_out)
+    if tick_rows_out:
+        _append_parquet(ticks_path, tick_rows_out)
     if trade_rows:
         _append_parquet(trades_path, trade_rows)
     if (not exit_only) or (not snap_path.is_file()):

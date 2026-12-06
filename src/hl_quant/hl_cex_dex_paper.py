@@ -3291,31 +3291,27 @@ def run_cex_dex_paper_tick(
             "nav_guard_triggered": nav_guard_triggered,
         }
 
-        _append_parquet(
-            ticks_path,
-            [
-                {
-                    "tick_ms": ts_ms,
-                    "observed_at_utc": obs_utc,
-                    "equity_usd": final_equity,
-                    "return_pct": ret_pct,
-                    "gross_leverage": gross_lev,
-                    "gross_notional_usd": round(gross_ntl, 2),
-                    "active_pairs": len(positions),
-                    "idle_cash_usd": state["idle_cash_usd"],
-                    "swept_treasury_usd": state["swept_treasury_usd"],
-                    "tick_funding_usd": round(tick_funding_usd, 4),
-                    "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
-                    "tick_costs_usd": round(tick_costs_usd, 4),
-                    "tick_reserve_yield_usd": round(tick_idle_yield_usd, 4),
-                    "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
-                    "nav_guard_triggered": nav_guard_triggered,
-                }
-            ],
-        )
+        tick_row = {
+            "tick_ms": ts_ms,
+            "observed_at_utc": obs_utc,
+            "equity_usd": final_equity,
+            "return_pct": ret_pct,
+            "gross_leverage": gross_lev,
+            "gross_notional_usd": round(gross_ntl, 2),
+            "active_pairs": len(positions),
+            "idle_cash_usd": state["idle_cash_usd"],
+            "swept_treasury_usd": state["swept_treasury_usd"],
+            "tick_funding_usd": round(tick_funding_usd, 4),
+            "tick_basis_mtm_usd": round(tick_basis_mtm_usd, 4),
+            "tick_costs_usd": round(tick_costs_usd, 4),
+            "tick_reserve_yield_usd": round(tick_idle_yield_usd, 4),
+            "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
+            "nav_guard_triggered": nav_guard_triggered,
+        }
         from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
-        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms)
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
+        _append_parquet(ticks_path, [tick_row])
         _append_parquet(trades_path, trade_rows)
         all_spread_rates = [
             {

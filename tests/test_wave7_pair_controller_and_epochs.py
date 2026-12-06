@@ -646,3 +646,99 @@ def test_deploy_epoch_trades_only_and_autopilot_fallback(
     assert res_ap["is_clean_post_deploy_sample"] is True
     assert res_ap["current_epoch_net_pnl_usd"] == pytest.approx(500.0)
     assert res_ap["prior_epochs_net_pnl_usd"] == pytest.approx(-200.0)
+
+
+def test_real_strategy_writers_stamp_ticks_and_establish_current_deploy_epoch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real carry, stat-arb, listing-short, and MM writers must stamp build_sha & config_hash onto ticks.parquet."""
+    import httpx
+    import pandas as pd
+
+    from hl_quant import hl_cross_dex_paper as xdp
+    from hl_quant import hl_listing_short_paper as lsp
+    from hl_quant import hl_mm_avellaneda_stoikov as mm_as
+    from hl_quant import hl_stat_arb_paper as sa
+
+    target_sha = "sha_real_writers_wave7"
+    monkeypatch.setenv("HL_BUILD_SHA", target_sha)
+    h_ms = 3_600_000
+    t0 = 1_796_400_000_000
+
+    # 1) Real Cross-DEX carry writer (2 ticks spanning 2h)
+    cd_dir = tmp_path / "hl_cross_dex_paper"
+    cfg_xd = xdp.CrossDexPaperConfig(starting_capital_usd=50_000.0, min_persistence_ticks=1, use_ewma_entry_gate=False)
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=[]))) as client:
+        for step in (0, 2):
+            xdp.run_cross_dex_paper_tick(
+                client,
+                state_dir=cd_dir,
+                cfg=cfg_xd,
+                now_ms=t0 + step * h_ms,
+                hl_quotes={},
+                lighter_quotes={},
+            )
+
+    # 2) Real Stat-Arb writer (2 ticks spanning 2h)
+    sa_dir = tmp_path / "hl_stat_arb_paper"
+    n = 72
+    flat = [100.0 for _ in range(n)]
+    btc_flat = [50_000.0 for _ in range(n)]
+    cfg_sa = sa.StatArbPaperConfig(lookback_bars=60, enable_stationarity_filter=False)
+    for step in (0, 2):
+        sa.run_stat_arb_paper_tick(
+            state_dir=sa_dir,
+            cfg=cfg_sa,
+            now_ms=t0 + step * h_ms,
+            pairs=(("AAA", "BBB"),),
+            candle_closes={"AAA": flat, "BBB": flat, "BTC": btc_flat},
+            live_marks={"AAA": 100.0, "BBB": 100.0, "BTC": 50_000.0},
+            funding_rates_h={"AAA": 0.0, "BBB": 0.0, "BTC": 0.0},
+        )
+
+    # 3) Real Listing-Short writer (2 ticks spanning 2h)
+    ls_dir = tmp_path / "hl_listing_short_paper"
+    cfg_ls = lsp.ListingShortConfig(starting_capital_usd=50_000.0)
+    meta_payload = [{"universe": [{"name": "BTC"}]}, [{"markPx": "50000.0", "funding": "0.0"}]]
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=meta_payload))) as client:
+        for step in (0, 2):
+            lsp.run_listing_short_paper_tick(client, state_dir=ls_dir, cfg=cfg_ls, now_ms=t0 + step * h_ms)
+
+    # 4) Real MM state flush writer (2 ticks spanning 2h)
+    mm_dir = tmp_path / "hl_mm_paper_queue"
+    for step in (0, 2):
+        mm_as._flush_mm_paper_state_atomic(
+            mm_dir,
+            payload={"mode": "paper_queue", "build_sha": target_sha, "config_hash": "mm_cfg_real"},
+            tick_ms=t0 + step * h_ms,
+            obs_utc="2026-12-06 00:00 UTC",
+            equity_usd=10_000.0 + step * 5.0,
+            tick_pnl_total=5.0,
+        )
+
+    # Verify every ticks.parquet actually persisted real build_sha & config_hash columns
+    for folder in ("hl_cross_dex_paper", "hl_stat_arb_paper", "hl_listing_short_paper", "hl_mm_paper_queue"):
+        df_t = pd.read_parquet(tmp_path / folder / "ticks.parquet")
+        assert "build_sha" in df_t.columns and "config_hash" in df_t.columns
+        assert set(df_t["build_sha"].astype(str)) == {target_sha}
+        assert all(str(v) and str(v) != "unknown" for v in df_t["config_hash"])
+
+    # Verify compute_deploy_epoch_comparison establishes non-null current_epoch for every real writer!
+    ep = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+    assert ep["current_build_sha"] == target_sha
+    assert ep["portfolio_summary"]["active_sleeves_in_current_epoch"] == 4
+    for strat_id in ("cross_dex_paper", "stat_arb_paper", "listing_short_paper", "mm_as"):
+        cur = ep["sleeves"][strat_id]["current_epoch"]
+        assert cur is not None, f"{strat_id} failed to establish current_epoch from real ticks.parquet"
+        assert cur["build_sha"] == target_sha
+        assert cur["config_hash"] != "unknown"
+        assert cur["duration_hours"] == pytest.approx(2.0)
+
+    # Also verify stamp_strategy_tick_artifacts stamps tick_rows directly (shared by spot_perp, cex_dex, hip3, boros, micro_alpha)
+    st_mock: dict[str, Any] = {}
+    tr_mock: list[dict[str, Any]] = []
+    tk_mock: list[dict[str, Any]] = [{"tick_ms": t0, "equity_usd": 50_000.0}]
+    td.stamp_strategy_tick_artifacts(st_mock, tr_mock, cfg={"k": 1}, ts_ms=t0, tick_rows=tk_mock)
+    assert tk_mock[0]["build_sha"] == target_sha
+    assert tk_mock[0]["config_hash"] == st_mock["config_hash"] != "unknown"

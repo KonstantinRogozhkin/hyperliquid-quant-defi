@@ -824,7 +824,12 @@ def test_p1_4_autopilot_tick_payback_gate_blocks_young_noisy_and_allows_mature(t
     assert params["payback_min_eff_days"].default.default == pytest.approx(14.0)
 
 
-def test_wave7_scheduler_wires_listing_short_and_autopilot_flags(tmp_path: Path) -> None:
+def test_wave7_scheduler_wires_listing_short_and_autopilot_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typer.testing import CliRunner
+
     from hl_quant import scheduler as sched
 
     jobs = {j.name: j for j in sched.build_job_specs()}
@@ -838,3 +843,233 @@ def test_wave7_scheduler_wires_listing_short_and_autopilot_flags(tmp_path: Path)
     assert "--intrahour-candle-interval" in ls_cmd and "15m" in ls_cmd
     assert "--max-missing-ticks" in ls_cmd and "3" in ls_cmd
     assert "--missing-market-adverse-haircut-pct" in ls_cmd and "10.0" in ls_cmd
+
+    # Roundtrip BOTH HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP=true and =false through the real Typer CLI!
+    cli_mod = _load_script_module("scripts/analytics/run_hl_listing_short_paper_tick.py", "wave7_lsp_cli_sched")
+    captured_cfgs: list[lsp.ListingShortConfig] = []
+
+    def _fake_tick(_client: Any, *, cfg: lsp.ListingShortConfig, **_kw: Any) -> dict[str, Any]:
+        captured_cfgs.append(cfg)
+        return {"skipped": True, "summary": {}}
+
+    monkeypatch.setattr(cli_mod.lsp, "run_listing_short_paper_tick", _fake_tick)
+    runner = CliRunner()
+
+    for env_val, expected_flag, expected_bool in (
+        ("true", "--use-intrahour-high-stop", True),
+        ("false", "--no-intrahour-high-stop", False),
+    ):
+        monkeypatch.setenv("HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP", env_val)
+        cmd = jobs["listing_short_paper"].build_command(ROOT, tmp_path, False)
+        assert expected_flag in cmd
+        assert "--no-use-intrahour-high-stop" not in cmd
+        res = runner.invoke(cli_mod.app, cmd[2:])
+        assert res.exit_code == 0, res.output
+        assert captured_cfgs[-1].use_intrahour_high_stop is expected_bool
+
+
+def test_p0_1_failed_or_empty_candle_fetch_retains_stop_check_watermark(tmp_path: Path) -> None:
+    """If candle retrieval fails or returns empty, last_stop_checked_ms stays pinned so the next tick catches missed squeezes."""
+    hl = _Wave7FakeHL()
+    cfg = lsp.ListingShortConfig(starting_capital_usd=100_000.0, stop_loss_frac=1.0, stop_slippage_bps=50.0)
+    calls: list[tuple[str, int, int]] = []
+    mode = {"behavior": "raise"}
+
+    def _flaky_fetcher(coin: str, start_ms: int, end_ms: int) -> list[dict[str, Any]]:
+        calls.append((coin, start_ms, end_ms))
+        if mode["behavior"] == "raise":
+            raise RuntimeError("upstream candleSnapshot timeout")
+        if mode["behavior"] == "empty":
+            return []
+        # Recovered on tick 3: squeeze happened during tick 1's window [entry_ms + 20m], then retraced!
+        return [
+            _bar(start_ms + 15 * MINUTE, 1.10, 2.50, 1.05, 1.20),
+            _bar(end_ms - 15 * MINUTE, 1.15, 1.25, 1.10, 1.15),
+        ]
+
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        entry_ms = _open_listing_short_position(hl, client, tmp_path, cfg, entry_px=1.0)
+        # Tick 1: upstream timeout -> last_active_tick_ms advances, last_stop_checked_ms stays at entry_ms!
+        hl.marks["NEW"] = 1.15
+        r1 = lsp.run_listing_short_paper_tick(
+            client, state_dir=tmp_path, cfg=cfg, now_ms=entry_ms + HOUR, candle_fetcher=_flaky_fetcher
+        )
+        assert r1["summary"]["open_positions"] == 1
+        st1 = json.loads((tmp_path / "state.json").read_text())
+        assert st1["positions"]["NEW"]["last_active_tick_ms"] == entry_ms + HOUR
+        assert st1["positions"]["NEW"]["last_stop_checked_ms"] == entry_ms
+
+        # Tick 2: upstream returns empty list -> watermark STILL stays pinned at entry_ms!
+        mode["behavior"] = "empty"
+        r2 = lsp.run_listing_short_paper_tick(
+            client, state_dir=tmp_path, cfg=cfg, now_ms=entry_ms + 2 * HOUR, candle_fetcher=_flaky_fetcher
+        )
+        assert r2["summary"]["open_positions"] == 1
+        assert calls[-1] == ("NEW", entry_ms, entry_ms + 2 * HOUR)
+        st2 = json.loads((tmp_path / "state.json").read_text())
+        assert st2["positions"]["NEW"]["last_active_tick_ms"] == entry_ms + 2 * HOUR
+        assert st2["positions"]["NEW"]["last_stop_checked_ms"] == entry_ms
+
+        # Tick 3: upstream recovers -> queries back to entry_ms and catches the missed tick-1 squeeze!
+        mode["behavior"] = "recover"
+        r3 = lsp.run_listing_short_paper_tick(
+            client, state_dir=tmp_path, cfg=cfg, now_ms=entry_ms + 3 * HOUR, candle_fetcher=_flaky_fetcher
+        )
+        assert calls[-1] == ("NEW", entry_ms, entry_ms + 3 * HOUR)
+        assert r3["summary"]["open_positions"] == 0
+        assert r3["closed_trades"][0]["exit_reason"] == "catastrophe_stop"
+        assert r3["closed_trades"][0]["stop_triggered_by"] == "intrahour_high"
+        assert r3["closed_trades"][0]["max_intrahour_high_px"] == pytest.approx(2.50)
+
+
+def test_p0_1_unaligned_entry_candle_checks_post_entry_1m_bridge_without_pre_entry_leak(tmp_path: Path) -> None:
+    """An entry at :38 UTC with 15m interval bridges [:38..:45) with 1m bars and ignores pre-entry :35 spikes."""
+    entry_offset = 38 * MINUTE
+    entry_ts = T0 + 2 * DAY + HOUR + entry_offset  # XX:38:00 UTC (inside :30..:45 15m candle)
+    next_15m = T0 + 2 * DAY + HOUR + 45 * MINUTE  # XX:45:00 UTC
+
+    class _SplitIntervalHL(_Wave7FakeHL):
+        def __init__(self) -> None:
+            super().__init__()
+            self.bars_1m: list[dict[str, Any]] = []
+            self.bars_15m: list[dict[str, Any]] = []
+
+        def handler(self, req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content)
+            if body["type"] == "candleSnapshot" and body["req"]["interval"] in ("1m", "15m"):
+                self.candle_requests.append(body["req"])
+                iv = body["req"]["interval"]
+                src = self.bars_1m if iv == "1m" else self.bars_15m
+                st_t = int(body["req"]["startTime"])
+                en_t = int(body["req"]["endTime"])
+                rows = [b for b in src if int(b["T"]) >= st_t and int(b["t"]) <= en_t]
+                return httpx.Response(200, json=rows)
+            return super().handler(req)
+
+    cfg = lsp.ListingShortConfig(
+        starting_capital_usd=100_000.0,
+        stop_loss_frac=1.0,
+        stop_slippage_bps=50.0,
+        intrahour_candle_interval="15m",
+    )
+
+    # Case A: Pre-entry spike at :35 inside :30..:45 15m bar MUST NOT trigger; calm :38..:45 1m bars stay open
+    hl_a = _SplitIntervalHL()
+    dir_a = tmp_path / "pre_entry_only"
+    with httpx.Client(transport=httpx.MockTransport(hl_a.handler)) as client:
+        lsp.run_listing_short_paper_tick(client, state_dir=dir_a, cfg=cfg, now_ms=T0 - DAY)
+        hl_a.universe.append({"name": "NEW"})
+        hl_a.marks["NEW"] = 1.0
+        hl_a.daily["NEW"] = [_daily_candle(T0, 1.0, 15e6), _daily_candle(T0 + DAY, 1.0, 15e6)]
+        lsp.run_listing_short_paper_tick(client, state_dir=dir_a, cfg=cfg, now_ms=T0 + HOUR)
+        r_open = lsp.run_listing_short_paper_tick(client, state_dir=dir_a, cfg=cfg, now_ms=entry_ts)
+        assert r_open["summary"]["open_positions"] == 1
+
+        hl_a.bars_1m = [
+            _bar(entry_ts - 3 * MINUTE, 1.0, 3.50, 0.95, 1.0, span_ms=MINUTE),  # :35 pre-entry spike!
+            _bar(entry_ts + 0 * MINUTE, 1.0, 1.10, 0.98, 1.05, span_ms=MINUTE),  # :38 post-entry calm
+            _bar(entry_ts + 2 * MINUTE, 1.05, 1.15, 1.00, 1.08, span_ms=MINUTE),  # :40 post-entry calm
+        ]
+        hl_a.bars_15m = [
+            _bar(next_15m - 15 * MINUTE, 1.0, 3.50, 0.95, 1.05, span_ms=15 * MINUTE),  # :30..:45 pre-entry wick
+            _bar(next_15m, 1.05, 1.20, 1.00, 1.10, span_ms=15 * MINUTE),
+            _bar(next_15m + 45 * MINUTE, 1.10, 1.15, 1.05, 1.10, span_ms=15 * MINUTE),
+        ]
+        hl_a.candle_requests.clear()
+        hl_a.marks["NEW"] = 1.10
+        r_calm = lsp.run_listing_short_paper_tick(client, state_dir=dir_a, cfg=cfg, now_ms=entry_ts + HOUR)
+        assert r_calm["summary"]["open_positions"] == 1
+        assert [r["interval"] for r in hl_a.candle_requests] == ["1m", "15m"]
+        assert hl_a.candle_requests[0]["startTime"] == entry_ts
+        assert hl_a.candle_requests[0]["endTime"] == next_15m - 1
+        assert hl_a.candle_requests[1]["startTime"] == next_15m
+
+    # Case B: Post-entry squeeze at :40 inside :38..:45 bridge MUST trigger even if :45..:38 retraces!
+    hl_b = _SplitIntervalHL()
+    dir_b = tmp_path / "post_entry_squeeze"
+    with httpx.Client(transport=httpx.MockTransport(hl_b.handler)) as client:
+        lsp.run_listing_short_paper_tick(client, state_dir=dir_b, cfg=cfg, now_ms=T0 - DAY)
+        hl_b.universe.append({"name": "NEW"})
+        hl_b.marks["NEW"] = 1.0
+        hl_b.daily["NEW"] = [_daily_candle(T0, 1.0, 15e6), _daily_candle(T0 + DAY, 1.0, 15e6)]
+        lsp.run_listing_short_paper_tick(client, state_dir=dir_b, cfg=cfg, now_ms=T0 + HOUR)
+        lsp.run_listing_short_paper_tick(client, state_dir=dir_b, cfg=cfg, now_ms=entry_ts)
+
+        hl_b.bars_1m = [
+            _bar(entry_ts + 0 * MINUTE, 1.0, 1.15, 0.98, 1.10, span_ms=MINUTE),  # :38
+            _bar(entry_ts + 2 * MINUTE, 1.50, 2.65, 1.45, 1.60, span_ms=MINUTE),  # :40 post-entry squeeze!
+            _bar(entry_ts + 5 * MINUTE, 1.20, 1.25, 1.05, 1.10, span_ms=MINUTE),  # :43 retraced
+        ]
+        hl_b.bars_15m = [
+            _bar(next_15m, 1.10, 1.20, 1.02, 1.08, span_ms=15 * MINUTE),
+            _bar(next_15m + 45 * MINUTE, 1.08, 1.12, 1.00, 1.05, span_ms=15 * MINUTE),
+        ]
+        hl_b.marks["NEW"] = 1.05
+        r_stop = lsp.run_listing_short_paper_tick(client, state_dir=dir_b, cfg=cfg, now_ms=entry_ts + HOUR)
+        assert r_stop["summary"]["open_positions"] == 0
+        assert r_stop["closed_trades"][0]["exit_reason"] == "catastrophe_stop"
+        assert r_stop["closed_trades"][0]["stop_triggered_by"] == "intrahour_high"
+        assert r_stop["closed_trades"][0]["max_intrahour_high_px"] == pytest.approx(2.65)
+
+
+def test_p1_3_xs_cluster_cap_does_not_dilute_non_xs_sleeves_when_individual_and_cluster_caps_coincide() -> None:
+    """Reproduces exact Codex finding: individual cap + XS cluster cap must yield exact 25% XS + 40% Cross-DEX (zero dilution)."""
+    def _mk_active() -> dict[str, Any]:
+        return {
+            "active": True,
+            "equity_usd": 50_000.0,
+            "starting_capital_usd": 50_000.0,
+            "positions_count": 4,
+            "deployed_frac": 0.6,
+            "trailing_dd_pct": 0.0,
+            "realized_net_apr_pct": 12.0,
+            "observation_days": 20.0,
+            "tick_returns": [],
+            "tick_returns_dt_h": [],
+            "leverage": 1.0,
+        }
+
+    sleeves = {
+        "xsec_alpha_paper": _mk_active(),
+        "xs_funding_shock_paper": _mk_active(),
+        "cross_dex_paper": _mk_active(),
+    }
+    cfg = ap.AutopilotConfig(
+        max_xs_cluster_weight=0.25,
+        min_tier0_reserve_weight=0.0,
+        max_hlp_reserve_weight=0.0,
+        target_hlp_reserve_weight=0.0,
+        max_yield_stack_weight=0.0,
+    )
+    weights = ap.compute_autopilot_target_weights(
+        sleeves,
+        cta_active=False,
+        cfg=cfg,
+    )
+    xs_sum = weights["xsec_alpha_paper"] + weights["xs_funding_shock_paper"]
+    assert xs_sum == pytest.approx(0.25, abs=1e-4)
+    assert weights["cross_dex_paper"] == pytest.approx(0.40, abs=1e-4)
+    assert sum(weights.values()) == pytest.approx(1.0, abs=1e-4)
+    assert weights["xsec_alpha_paper"] <= cfg.max_xsec_alpha_weight + 1e-4
+    assert weights["xs_funding_shock_paper"] <= cfg.max_xs_funding_shock_weight + 1e-4
+
+    # Asymmetric individual cap case: one XS sleeve has 0.10 individual cap while cluster cap is 0.25
+    cfg_asym = ap.AutopilotConfig(
+        max_xs_cluster_weight=0.25,
+        max_xsec_alpha_weight=0.10,
+        max_xs_funding_shock_weight=0.20,
+        min_tier0_reserve_weight=0.0,
+        max_hlp_reserve_weight=0.0,
+        target_hlp_reserve_weight=0.0,
+        max_yield_stack_weight=0.0,
+    )
+    w_asym = ap.compute_autopilot_target_weights(
+        sleeves,
+        cta_active=False,
+        cfg=cfg_asym,
+    )
+    assert w_asym["xsec_alpha_paper"] <= 0.10 + 1e-4
+    assert w_asym["xs_funding_shock_paper"] <= 0.20 + 1e-4
+    assert w_asym["xsec_alpha_paper"] + w_asym["xs_funding_shock_paper"] == pytest.approx(0.25, abs=1e-4)
+    assert w_asym["cross_dex_paper"] == pytest.approx(0.40, abs=1e-4)
+    assert sum(w_asym.values()) == pytest.approx(1.0, abs=1e-4)

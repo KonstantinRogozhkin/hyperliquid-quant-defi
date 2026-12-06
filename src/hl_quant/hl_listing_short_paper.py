@@ -109,6 +109,7 @@ class ListingPosition:
     missing_ticks: int = 0
     stale_price: bool = False
     last_active_tick_ms: int = 0
+    last_stop_checked_ms: int = 0
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -304,7 +305,18 @@ def extract_intrahour_stop_signal(
     trigger_open_px = 0.0
     trigger_high_px = 0.0
     trigger_close_px = 0.0
+    latest_bar_end_ms = 0
     for _sk, bar in valid_bars:
+        t_open_b = int(_f(bar.get("t"), -1.0)) if bar.get("t") is not None else -1
+        t_close_b = int(_f(bar.get("T"), -1.0)) if bar.get("T") is not None else -1
+        if t_close_b >= 0:
+            bar_end_ms = t_close_b + 1
+        elif t_open_b >= 0:
+            bar_end_ms = t_open_b
+        else:
+            bar_end_ms = now_ms
+        if bar_end_ms > latest_bar_end_ms:
+            latest_bar_end_ms = bar_end_ms
         h_px = _f(bar.get("h", bar.get("high")))
         if h_px > max_high_px:
             max_high_px = h_px
@@ -325,6 +337,7 @@ def extract_intrahour_stop_signal(
         "trigger_high_px": trigger_high_px,
         "trigger_close_px": trigger_close_px,
         "gap_through_stop": bool(triggered and trigger_open_px > stop_trigger_px),
+        "latest_bar_end_ms": min(now_ms, latest_bar_end_ms) if latest_bar_end_ms > 0 else 0,
     }
 
 
@@ -557,25 +570,56 @@ def fetch_intrahour_candles(
 
     Automatically widens ``1m`` to ``15m`` if the span exceeds Hyperliquid's single-snapshot window
     (~3.1 days at 1m) so long catch-up ticks never silently truncate the start of the window.
+    When ``start_ms`` is not aligned to a boundary of ``interval`` (e.g. a ``:38`` UTC entry inside
+    a ``15m`` candle), bridges ``[start_ms, next_boundary)`` with ``1m`` candles so post-entry price
+    action inside the overlapping coarse candle is checked without admitting pre-entry highs.
     """
-    if end_ms <= start_ms:
+    start_i = int(start_ms)
+    end_i = int(end_ms)
+    if end_i <= start_i:
         return []
     eff_interval = str(interval or "15m").strip()
     if eff_interval not in _INTRAHOUR_INTERVAL_MS:
         eff_interval = "15m"
     step_ms = _INTRAHOUR_INTERVAL_MS[eff_interval]
-    span_ms = int(end_ms) - int(start_ms)
+    span_ms = end_i - start_i
     if eff_interval == "1m" and span_ms > _MAX_CANDLES_PER_SNAPSHOT * MINUTE_MS:
         eff_interval = "15m"
         step_ms = _INTRAHOUR_INTERVAL_MS[eff_interval]
-    # Align start_ms back by one candle boundary so partially elapsed bars overlapping start_ms are included.
-    req_start = max(0, (int(start_ms) // step_ms) * step_ms)
-    body = {
-        "type": "candleSnapshot",
-        "req": {"coin": coin, "interval": eff_interval, "startTime": req_start, "endTime": int(end_ms)},
-    }
-    rows = _info(client, body, info_url)
-    return rows if isinstance(rows, list) else []
+
+    combined: list[dict[str, Any]] = []
+    coarse_start = start_i
+    if eff_interval != "1m" and (start_i % step_ms) != 0:
+        next_boundary = ((start_i // step_ms) + 1) * step_ms
+        bridge_end = min(end_i, next_boundary)
+        bridge_req_end = bridge_end - 1 if (end_i > next_boundary and bridge_end - 1 >= start_i) else bridge_end
+        bridge_body = {
+            "type": "candleSnapshot",
+            "req": {"coin": coin, "interval": "1m", "startTime": start_i, "endTime": bridge_req_end},
+        }
+        bridge_rows = _info(client, bridge_body, info_url)
+        if isinstance(bridge_rows, list):
+            combined.extend(r for r in bridge_rows if isinstance(r, dict))
+        coarse_start = next_boundary
+
+    if end_i > coarse_start:
+        req_start = max(0, (coarse_start // step_ms) * step_ms)
+        body = {
+            "type": "candleSnapshot",
+            "req": {"coin": coin, "interval": eff_interval, "startTime": req_start, "endTime": end_i},
+        }
+        rows = _info(client, body, info_url)
+        if isinstance(rows, list):
+            combined.extend(r for r in rows if isinstance(r, dict))
+
+    if len(combined) <= 1:
+        return combined
+    dedup: dict[tuple[int, int], dict[str, Any]] = {}
+    for row in combined:
+        t_k = int(_f(row.get("t"), -1.0))
+        T_k = int(_f(row.get("T"), -1.0))
+        dedup[(t_k, T_k)] = row
+    return [dedup[k] for k in sorted(dedup)]
 
 
 def funding_usd_per_unit(events: list[tuple[int, float]], hourly_opens: dict[int, float], fallback_px: float) -> float:
@@ -802,38 +846,51 @@ def run_listing_short_paper_tick(
             "trigger_high_px": 0.0,
             "trigger_close_px": 0.0,
             "gap_through_stop": False,
+            "latest_bar_end_ms": 0,
         }
-        if m_status == "active" and cfg.use_intrahour_high_stop:
-            win_start = max(pos.entry_ms, pos.last_active_tick_ms or prev_tick_ms)
-            raw_candles: list[dict[str, Any]] = []
-            if candle_highs_by_coin is not None:
-                raw_candles = list(candle_highs_by_coin.get(coin) or [])
-            elif candle_fetcher is not None:
-                try:
-                    raw_candles = list(candle_fetcher(coin, win_start, ts) or [])
-                except Exception:
-                    raw_candles = []
-            elif ts > win_start:
-                try:
-                    raw_candles = fetch_intrahour_candles(
-                        client,
-                        coin,
-                        win_start,
-                        ts,
-                        interval=cfg.intrahour_candle_interval,
-                        info_url=info_url,
+        if m_status == "active":
+            win_start = max(pos.entry_ms, pos.last_stop_checked_ms or pos.last_active_tick_ms or prev_tick_ms)
+            if pos.last_stop_checked_ms <= 0:
+                # Anchor legacy positions before last_active_tick_ms advances so failed candle fetches retain win_start.
+                pos.last_stop_checked_ms = win_start
+            if not cfg.use_intrahour_high_stop:
+                pos.last_stop_checked_ms = max(pos.last_stop_checked_ms, ts)
+            elif ts <= win_start:
+                pos.last_stop_checked_ms = max(pos.last_stop_checked_ms, ts)
+            else:
+                raw_candles: list[dict[str, Any]] = []
+                if candle_highs_by_coin is not None:
+                    raw_candles = list(candle_highs_by_coin.get(coin) or [])
+                elif candle_fetcher is not None:
+                    try:
+                        raw_candles = list(candle_fetcher(coin, win_start, ts) or [])
+                    except Exception:
+                        raw_candles = []
+                else:
+                    try:
+                        raw_candles = fetch_intrahour_candles(
+                            client,
+                            coin,
+                            win_start,
+                            ts,
+                            interval=cfg.intrahour_candle_interval,
+                            info_url=info_url,
+                        )
+                    except Exception:
+                        raw_candles = []
+                if raw_candles:
+                    stop_sig = extract_intrahour_stop_signal(
+                        raw_candles,
+                        entry_px=pos.entry_px,
+                        entry_ms=pos.entry_ms,
+                        window_start_ms=win_start,
+                        now_ms=ts,
+                        cfg=cfg,
                     )
-                except Exception:
-                    raw_candles = []
-            if raw_candles:
-                stop_sig = extract_intrahour_stop_signal(
-                    raw_candles,
-                    entry_px=pos.entry_px,
-                    entry_ms=pos.entry_ms,
-                    window_start_ms=win_start,
-                    now_ms=ts,
-                    cfg=cfg,
-                )
+                    if stop_sig["bars_checked"] > 0:
+                        covered_ms = int(stop_sig.get("latest_bar_end_ms") or 0)
+                        if covered_ms > pos.last_stop_checked_ms:
+                            pos.last_stop_checked_ms = min(ts, covered_ms)
 
         max_high_opt = stop_sig["max_high_px"] if stop_sig["max_high_px"] > 0.0 else None
         reason = exit_reason(
@@ -996,6 +1053,7 @@ def run_listing_short_paper_tick(
             missing_ticks=0,
             stale_price=False,
             last_active_tick_ms=ts,
+            last_stop_checked_ms=ts,
         )
         st["costs_usd"] = _f(st.get("costs_usd")) + entry_cost
         pending.pop(coin, None)
@@ -1066,24 +1124,31 @@ def run_listing_short_paper_tick(
             "summary": summary,
         }
     )
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    build_sha = current_build_sha()
+    cfg_hash = compute_config_hash(cfg)
+    st["build_sha"] = build_sha
+    st["config_hash"] = cfg_hash
+    for tr_row in trades_out:
+        tr_row["build_sha"] = build_sha
+        tr_row["config_hash"] = cfg_hash
+    tick_row = {
+        "ts_ms": ts,
+        "equity_usd": summary["equity_usd"],
+        "return_pct": summary["return_pct"],
+        "open_positions": summary["open_positions"],
+        "gross_notional_usd": summary["gross_notional_usd"],
+        "net_dollar_exposure_usd": summary["net_dollar_exposure_usd"],
+        "net_delta_pct": summary["net_delta_pct"],
+        "funding_pnl_usd": summary["funding_pnl_usd"],
+        "costs_usd": summary["costs_usd"],
+        "current_dd_pct": summary["current_dd_pct"],
+        "build_sha": build_sha,
+        "config_hash": cfg_hash,
+    }
     state_dir.mkdir(parents=True, exist_ok=True)
     _append_parquet(state_dir / "trades.parquet", trades_out)
-    _append_parquet(
-        state_dir / "ticks.parquet",
-        [
-            {
-                "ts_ms": ts,
-                "equity_usd": summary["equity_usd"],
-                "return_pct": summary["return_pct"],
-                "open_positions": summary["open_positions"],
-                "gross_notional_usd": summary["gross_notional_usd"],
-                "net_dollar_exposure_usd": summary["net_dollar_exposure_usd"],
-                "net_delta_pct": summary["net_delta_pct"],
-                "funding_pnl_usd": summary["funding_pnl_usd"],
-                "costs_usd": summary["costs_usd"],
-                "current_dd_pct": summary["current_dd_pct"],
-            }
-        ],
-    )
+    _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _write_json_atomic(state_path, st)
     return {"skipped": False, "summary": summary, "closed_trades": trades_out}

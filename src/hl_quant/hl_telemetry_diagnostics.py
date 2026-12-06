@@ -643,8 +643,9 @@ def stamp_strategy_tick_artifacts(
     cfg: Any = None,
     build_sha: str | None = None,
     ts_ms: int | None = None,
+    tick_rows: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Stamp ``build_sha`` & ``config_hash`` onto strategy state, positions, and trades, log OPEN passes, and append hourly timelines."""
+    """Stamp ``build_sha`` & ``config_hash`` onto strategy state, positions, ticks, and trades, log OPEN passes, and append hourly timelines."""
     from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
     from hl_quant.hl_position_spread import extract_leg_marks
 
@@ -713,6 +714,10 @@ def stamp_strategy_tick_artifacts(
                 or row.get("funding_apr_pct")
             )
             record_gate_pass(state, ts_ms=ev_ts, symbol=sym, venue=ven, apr_pct=apr)
+    for tick_row in tick_rows or ():
+        if isinstance(tick_row, dict):
+            tick_row["build_sha"] = sha
+            tick_row["config_hash"] = cfg_h
 
 
 def update_position_excursion(pos: dict[str, Any], *, notional_usd: float, pnl_usd: float) -> None:
@@ -4477,7 +4482,7 @@ def _compute_sleeve_deploy_epochs(
 
     tick_records: list[dict[str, Any]] = []
     if ticks_df is not None and not ticks_df.empty:
-        ts_col = next((c for c in ("ts_ms", "tick_ms", "time_ms") if c in ticks_df.columns), None)
+        ts_col = next((c for c in ("ts_ms", "tick_ms", "tick_hour_ms", "time_ms") if c in ticks_df.columns), None)
         eq_col = next((c for c in ("net_equity_usd", "equity_usd", "gross_equity_usd") if c in ticks_df.columns), None)
         if ts_col is not None and eq_col is not None:
             for row_idx, rec in enumerate(ticks_df.to_dict(orient="records")):
