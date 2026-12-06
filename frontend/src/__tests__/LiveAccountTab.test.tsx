@@ -541,7 +541,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     await screen.findByText(/Updated:/i);
 
     await user.click(screen.getByRole("tab", { name: /Strategies/i }));
-    await user.click(screen.getByRole("button", { name: /Details →/i }));
+    await user.click(await screen.findByRole("button", { name: /Details →/i }));
 
     expect(requestedStrategyUrls).toContain("/api/v1/strategies/spot_perp");
     const dialog = await screen.findByRole("dialog");

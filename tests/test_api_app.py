@@ -227,3 +227,87 @@ def test_api_endpoints_handle_empty_and_populated_data_root(tmp_path: Path):
         assert 'hl_build_info{service="hl-backend",sha="deadbeef"} 1' in r_m.text
         assert "hl_hip3_paper_equity_usd 50012.5" in r_m.text
         assert "hl_testnet_equity_usd 995.5" in r_m.text
+
+
+def test_overview_heartbeat_only_update_reuses_base_cache_and_job_failure_invalidates(tmp_path: Path, monkeypatch):
+    import concurrent.futures
+    import time
+
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+
+    def _write_ws(heartbeat: str, state: str = "ok") -> None:
+        (data_root / "hl_worker_status.json").write_text(
+            json.dumps(
+                {
+                    "service": "hl-worker",
+                    "heartbeat_utc": heartbeat,
+                    "jobs": [
+                        {"name": "snapshot", "state": state, "enabled": True},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    _write_ws("2026-12-05T20:00:00Z", state="ok")
+
+    dashboard_calls = 0
+    orig_collect = api_app_mod.collect_dashboard_payload
+
+    def _counted_collect(root: Path):
+        nonlocal dashboard_calls
+        dashboard_calls += 1
+        return orig_collect(root)
+
+    monkeypatch.setattr(api_app_mod, "collect_dashboard_payload", _counted_collect)
+
+    analytics_calls = 0
+    orig_analytics = api_app_mod.build_desk_analytics_payload
+
+    def _counted_analytics(root: Path, **kwargs):
+        nonlocal analytics_calls
+        analytics_calls += 1
+        time.sleep(0.05)
+        return orig_analytics(root, **kwargs)
+
+    monkeypatch.setattr(api_app_mod, "build_desk_analytics_payload", _counted_analytics)
+
+    app = create_app(data_root=data_root, build_sha="perfsha", warmup=False)
+    client = TestClient(app)
+
+    # Concurrent cold requests to /overview and /analytics should trigger single-flight analytics build (1 call)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [
+            pool.submit(client.get, "/api/v1/overview"),
+            pool.submit(client.get, "/api/v1/analytics"),
+            pool.submit(client.get, "/api/v1/analytics"),
+        ]
+        results = [f.result() for f in futs]
+    assert all(r.status_code == 200 for r in results)
+    assert dashboard_calls == 1
+    assert analytics_calls == 1
+    assert results[0].json()["worker_status"]["heartbeat_utc"] == "2026-12-05T20:00:00Z"
+
+    # Heartbeat-only update (different size/mtime, same job states) updates overlay without recomputing base
+    _write_ws("2026-12-05T20:01:00.123Z", state="ok")
+    r_hb = client.get("/api/v1/overview")
+    assert r_hb.status_code == 200
+    assert r_hb.json()["worker_status"]["heartbeat_utc"] == "2026-12-05T20:01:00.123Z"
+    assert dashboard_calls == 1
+
+    # Job state transition ("ok" -> "failed") MUST invalidate base cache so payback/status stay accurate
+    _write_ws("2026-12-05T20:02:00Z", state="failed")
+    r_fail = client.get("/api/v1/overview")
+    assert r_fail.status_code == 200
+    assert r_fail.json()["worker_status"]["jobs"][0]["state"] == "failed"
+    assert dashboard_calls == 2
+
+
+def test_nginx_conf_enables_gzip_for_proxied_api_responses():
+    nginx_conf = (Path(__file__).resolve().parents[1] / "docker" / "nginx.conf").read_text(encoding="utf-8")
+    assert "gzip on;" in nginx_conf
+    assert "gzip_proxied any;" in nginx_conf
+    assert "gzip_vary on;" in nginx_conf

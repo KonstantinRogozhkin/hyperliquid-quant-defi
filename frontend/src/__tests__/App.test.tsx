@@ -494,32 +494,32 @@ function enableProMode() {
 
 async function openLab(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
-  await user.click(screen.getByRole("button", { name: /R&D Lab|Лаборатория R&D/i }));
+  await user.click(await screen.findByRole("button", { name: /R&D Lab|Лаборатория R&D/i }));
 }
 
 async function openAnalytics(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
-  await user.click(screen.getByRole("button", { name: /Comparison & Risk|Сравнение и риски/i }));
+  await user.click(await screen.findByRole("button", { name: /Comparison & Risk|Сравнение и риски/i }));
 }
 
 async function openExecution(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
-  await user.click(screen.getByRole("button", { name: /Testnet & Market Making|Боевой тест/i }));
+  await user.click(await screen.findByRole("button", { name: /Testnet & Market Making|Боевой тест/i }));
 }
 
 async function openRadarSpreads(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
-  await user.click(screen.getByRole("button", { name: /Cross-Exchange Spreads|Межбиржевые спреды/i }));
+  await user.click(await screen.findByRole("button", { name: /Cross-Exchange Spreads|Межбиржевые спреды/i }));
 }
 
 async function openRadarYield(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
-  await user.click(screen.getByRole("button", { name: /Equities & Fixed Yield|Акции и фикс/i }));
+  await user.click(await screen.findByRole("button", { name: /Equities & Fixed Yield|Акции и фикс/i }));
 }
 
 async function openRadarSignals(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
-  await user.click(screen.getByRole("button", { name: /Market Signals & Whales|Сигналы рынка/i }));
+  await user.click(await screen.findByRole("button", { name: /Market Signals & Whales|Сигналы рынка/i }));
 }
 
 async function openSystem(user: ReturnType<typeof userEvent.setup>) {
@@ -876,7 +876,7 @@ describe("App", () => {
 
     // System workspace: surfaces last_error on failed job
     await openSystem(user);
-    expect(screen.getByText(/Paradex orderbook timeout/)).toBeInTheDocument();
+    expect(await screen.findByText(/Paradex orderbook timeout/)).toBeInTheDocument();
   });
 
   it("sorts :00 Settlement rows by net_maker_bps descending before slicing so star OOS buckets are top-ranked", async () => {
@@ -3041,5 +3041,59 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
 
     await user.click(screen.getByRole("button", { name: /Show experiments/i }));
     expect(chartSvg.querySelectorAll("polyline")).toHaveLength(2);
+  });
+
+  it("renders Portfolio immediately when /api/v1/overview resolves even while /api/v1/analytics is still pending", async () => {
+    let resolveAnalytics!: (res: Response) => void;
+    const analyticsDeferred = new Promise<Response>((resolve) => {
+      resolveAnalytics = resolve;
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/analytics")) {
+        return analyticsDeferred;
+      }
+      if (url.includes("/api/v1/overview")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(makeOverview()), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ service: "hl-frontend", sha: BASE_SHA, built_at: "" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Portfolio renders immediately while /api/v1/analytics is still pending
+    expect(await screen.findByTestId("portfolio-workspace")).toBeInTheDocument();
+    expect(screen.queryByText(/Loading Hyperliquid live desk telemetry/i)).not.toBeInTheDocument();
+
+    // Resolve analytics later and confirm Strategies -> Comparison & Risk renders cleanly without error
+    await act(async () => {
+      resolveAnalytics(
+        new Response(
+          JSON.stringify({
+            generated_at_utc: "2026-12-05 19:00 UTC",
+            leaderboard: [],
+            curves: {},
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+
+    await openAnalytics(user);
+    await waitFor(() => {
+      expect(screen.queryByText(/Backend \/api\/v1\/analytics returned/i)).not.toBeInTheDocument();
+    });
   });
 });

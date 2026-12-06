@@ -7,6 +7,7 @@ plus immutable ``/build-info.json`` and ``/healthz`` probes for Dokploy CI/CD ve
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -590,6 +591,40 @@ def _enforce_same_origin(request: Request, expected_host: str, allowed_cors_orig
         raise HTTPException(status_code=403, detail="Cross-origin auth request rejected")
 
 
+def _worker_job_states_signature(worker_doc: dict[str, Any] | None) -> tuple[tuple[str, str, bool], ...]:
+    """Return a sorted signature of (job_name, state, enabled) ignoring heartbeat timestamps."""
+    if not isinstance(worker_doc, dict):
+        return ()
+    raw_jobs = worker_doc.get("jobs")
+    entries: list[tuple[str, str, bool]] = []
+    if isinstance(raw_jobs, list):
+        for job in raw_jobs:
+            if isinstance(job, dict):
+                jname = str(job.get("name") or "").strip()
+                if jname:
+                    entries.append(
+                        (
+                            jname,
+                            str(job.get("state") or "").strip().lower(),
+                            bool(job.get("enabled", True)),
+                        )
+                    )
+    elif isinstance(raw_jobs, dict):
+        for jname_k, job in raw_jobs.items():
+            if isinstance(job, dict):
+                jname = str(job.get("name") or jname_k).strip()
+                if jname:
+                    entries.append(
+                        (
+                            jname,
+                            str(job.get("state") or "").strip().lower(),
+                            bool(job.get("enabled", True)),
+                        )
+                    )
+    entries.sort()
+    return tuple(entries)
+
+
 def create_app(
     *,
     data_root: Path | None = None,
@@ -597,6 +632,7 @@ def create_app(
     built_at: str | None = None,
     auth_manager: SiweAuthManager | None = None,
     live_service: LiveDeskService | None = None,
+    warmup: bool | None = None,
 ) -> FastAPI:
     """Create the configured read-only FastAPI application."""
     resolved_data_root = Path(
@@ -607,6 +643,41 @@ def create_app(
     siwe_auth = auth_manager if auth_manager is not None else SiweAuthManager()
     live_desk = live_service if live_service is not None else LiveDeskService()
 
+    if warmup is None:
+        should_warmup = (
+            resolved_data_root.is_dir()
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and os.environ.get("HL_WARMUP_ON_STARTUP", "true").strip().lower() not in {"0", "false", "no", "off"}
+        )
+    else:
+        should_warmup = bool(warmup)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if should_warmup:
+
+            def _run_warmup() -> None:
+                try:
+                    ov_full = _build_overview_payload(sanitized=True)
+                    an_raw = _build_analytics_cached(sanitized=False)
+                    _build_analytics_cached(sanitized=True)
+                    _cached_subroute(
+                        "overview_health_flags",
+                        lambda: build_doctor_diagnostics_payload(
+                            resolved_data_root,
+                            build_sha=resolved_sha,
+                            built_at=resolved_built_at,
+                            overview=ov_full,
+                            analytics=an_raw,
+                        ),
+                        include_freshness=True,
+                    )
+                except Exception:
+                    logger.exception("startup warmup failed; continuing with lazy cache")
+
+            threading.Thread(target=_run_warmup, name="hl-api-warmup", daemon=True).start()
+        yield
+
     enable_api_docs = os.environ.get("HL_ENABLE_API_DOCS", "").strip().lower() in {"1", "true", "yes", "on"}
     app = FastAPI(
         title="Hyperliquid Quant DeFi API",
@@ -615,6 +686,7 @@ def create_app(
         swagger_ui_oauth2_redirect_url="/api/docs/oauth2-redirect" if enable_api_docs else None,
         redoc_url=None,
         openapi_url="/api/openapi.json" if enable_api_docs else None,
+        lifespan=lifespan,
     )
 
     cors_raw = os.environ.get("HL_CORS_ORIGINS", "").strip()
@@ -657,15 +729,30 @@ def create_app(
         return dict(build_payload)
 
     cache_lock = threading.Lock()
+    overview_base_build_lock = threading.Lock()
+    overview_build_lock = threading.Lock()
+    analytics_build_lock = threading.Lock()
+    subroute_build_locks: dict[str, threading.Lock] = {}
+    overview_base_cache: dict[str, Any] = {"fp": None, "payload": None}
     overview_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
-    analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
+    overview_response_cache: dict[str, Any] = {"etag": None, "json_bytes": None}
+    analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None, "json_bytes": None}
     subroute_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
+
+    def _get_subroute_lock(route_key: str) -> threading.Lock:
+        with cache_lock:
+            lock = subroute_build_locks.get(route_key)
+            if lock is None:
+                lock = threading.Lock()
+                subroute_build_locks[route_key] = lock
+            return lock
 
     def _artifact_fingerprint(
         extra_id: int,
         *,
         ttl_seconds: int = 30,
         include_worker_status: bool = True,
+        include_ttl_bucket: bool = True,
     ) -> tuple[Any, ...]:
         dir_exists = resolved_data_root.is_dir()
         stats: list[tuple[str, int, int]] = []
@@ -681,7 +768,7 @@ def create_app(
                 except OSError:
                     stats.append((rel, -1, -1))
         expose_flag = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
-        bucket = int(time.monotonic() // max(1, int(ttl_seconds)))
+        bucket = int(time.monotonic() // max(1, int(ttl_seconds))) if include_ttl_bucket else 0
         return (dir_exists, bucket, extra_id, expose_flag, tuple(stats))
 
     def _freshness_validator(
@@ -736,11 +823,10 @@ def create_app(
                 )
         return None
 
-    def _build_overview_uncached() -> dict[str, Any]:
+    def _build_overview_base_uncached(worker_doc: dict[str, Any] | None) -> dict[str, Any]:
         payload = collect_dashboard_payload(resolved_data_root)
         payload["build_info"] = dict(build_payload)
-        payload["worker_status"] = _read_json(resolved_data_root / "hl_worker_status.json")
-        payload["artifact_freshness"] = collect_artifact_freshness(resolved_data_root)
+        payload["worker_status"] = worker_doc
         payload["paper_positions"] = _read_metamodel_positions(resolved_data_root)
         payload["testnet_audit_recent"] = _read_testnet_audit_tail(resolved_data_root, limit=15)
         payload["testnet_risk"] = _read_json(resolved_data_root / "hl_testnet_risk" / "latest.json")
@@ -782,6 +868,14 @@ def create_app(
             )
             payload["mm_paper_queue"] = {**payload["mm_paper_queue"], "feature_health": mm_pq_fh}
 
+        payload["payback"] = build_payback_payload(resolved_data_root, overview=payload)
+        return payload
+
+    def _apply_overview_overlay(base_payload: dict[str, Any], worker_doc: dict[str, Any] | None) -> dict[str, Any]:
+        payload = dict(base_payload)
+        payload["worker_status"] = worker_doc
+        payload["artifact_freshness"] = collect_artifact_freshness(resolved_data_root)
+
         # Enrich testnet_alo_live & attribution with execution_blockers / concentration_risk diagnostics
         tn_diag_bundle = build_testnet_alo_diagnostics(resolved_data_root, overview=payload)
         tn_diag_public = {
@@ -811,13 +905,11 @@ def create_app(
             }
             if attr_doc is not None:
                 payload["attribution"] = {**attr_doc, "diagnostics": tn_diag_public}
-
-        payload["payback"] = build_payback_payload(resolved_data_root, overview=payload)
         return payload
 
     def _build_overview_payload(*, sanitized: bool = False) -> dict[str, Any]:
-        base_fp = _artifact_fingerprint(id(collect_dashboard_payload))
-        fp = (base_fp, _freshness_validator(base_fp, max_age_bucket_s=120))
+        full_fp = _artifact_fingerprint(id(collect_dashboard_payload), include_ttl_bucket=False)
+        fp = (full_fp, _freshness_validator(full_fp, max_age_bucket_s=120))
         cached_raw: dict[str, Any] | None = None
         with cache_lock:
             if overview_cache["fp"] == fp and overview_cache["raw"] is not None:
@@ -832,19 +924,58 @@ def create_app(
                 if overview_cache["fp"] == fp:
                     overview_cache["sanitized"] = clean_cached
             return clean_cached
-        built = _build_overview_uncached()
-        clean = sanitize_json(built) if sanitized else None
-        with cache_lock:
-            overview_cache["fp"] = fp
-            overview_cache["raw"] = built
-            overview_cache["sanitized"] = clean
-        return clean if sanitized and clean is not None else built
+
+        with overview_build_lock:
+            with cache_lock:
+                if overview_cache["fp"] == fp and overview_cache["raw"] is not None:
+                    if not sanitized:
+                        return overview_cache["raw"]
+                    if overview_cache["sanitized"] is not None:
+                        return overview_cache["sanitized"]
+                    cached_raw = overview_cache["raw"]
+            if cached_raw is not None:
+                clean_cached = sanitize_json(cached_raw)
+                with cache_lock:
+                    if overview_cache["fp"] == fp:
+                        overview_cache["sanitized"] = clean_cached
+                return clean_cached
+
+            worker_doc = _read_json(resolved_data_root / "hl_worker_status.json")
+            data_fp = _artifact_fingerprint(
+                id(collect_dashboard_payload),
+                include_worker_status=False,
+                include_ttl_bucket=False,
+            )
+            base_fp = (data_fp, worker_doc is not None, _worker_job_states_signature(worker_doc))
+            base_payload: dict[str, Any] | None = None
+            with cache_lock:
+                if overview_base_cache["fp"] == base_fp and overview_base_cache["payload"] is not None:
+                    base_payload = overview_base_cache["payload"]
+            if base_payload is None:
+                with overview_base_build_lock:
+                    with cache_lock:
+                        if overview_base_cache["fp"] == base_fp and overview_base_cache["payload"] is not None:
+                            base_payload = overview_base_cache["payload"]
+                    if base_payload is None:
+                        base_payload = _build_overview_base_uncached(worker_doc)
+                        with cache_lock:
+                            overview_base_cache["fp"] = base_fp
+                            overview_base_cache["payload"] = base_payload
+
+            built = _apply_overview_overlay(base_payload, worker_doc)
+            clean = sanitize_json(built) if sanitized else None
+            with cache_lock:
+                overview_cache["fp"] = fp
+                overview_cache["raw"] = built
+                overview_cache["sanitized"] = clean
+            return clean if sanitized and clean is not None else built
 
     def _build_analytics_cached(*, sanitized: bool = False) -> dict[str, Any]:
         fp = _artifact_fingerprint(
             id(build_desk_analytics_payload),
-            ttl_seconds=60,
+            ttl_seconds=300,
             include_worker_status=False,
+            include_ttl_bucket=False,
         )
         cached_raw: dict[str, Any] | None = None
         with cache_lock:
@@ -856,17 +987,43 @@ def create_app(
                 cached_raw = analytics_cache["raw"]
         if cached_raw is not None:
             clean_cached = sanitize_json(cached_raw)
+            json_bytes = json.dumps(clean_cached, allow_nan=False, separators=(",", ":")).encode("utf-8")
             with cache_lock:
                 if analytics_cache["fp"] == fp:
                     analytics_cache["sanitized"] = clean_cached
+                    analytics_cache["json_bytes"] = json_bytes
             return clean_cached
-        built = build_desk_analytics_payload(resolved_data_root)
-        clean = sanitize_json(built) if sanitized else None
-        with cache_lock:
-            analytics_cache["fp"] = fp
-            analytics_cache["raw"] = built
-            analytics_cache["sanitized"] = clean
-        return clean if sanitized and clean is not None else built
+
+        with analytics_build_lock:
+            with cache_lock:
+                if analytics_cache["fp"] == fp and analytics_cache["raw"] is not None:
+                    if not sanitized:
+                        return analytics_cache["raw"]
+                    if analytics_cache["sanitized"] is not None:
+                        return analytics_cache["sanitized"]
+                    cached_raw = analytics_cache["raw"]
+            if cached_raw is not None:
+                clean_cached = sanitize_json(cached_raw)
+                json_bytes = json.dumps(clean_cached, allow_nan=False, separators=(",", ":")).encode("utf-8")
+                with cache_lock:
+                    if analytics_cache["fp"] == fp:
+                        analytics_cache["sanitized"] = clean_cached
+                        analytics_cache["json_bytes"] = json_bytes
+                return clean_cached
+
+            built = build_desk_analytics_payload(resolved_data_root)
+            clean = sanitize_json(built) if sanitized else None
+            json_bytes = (
+                json.dumps(clean, allow_nan=False, separators=(",", ":")).encode("utf-8")
+                if clean is not None
+                else None
+            )
+            with cache_lock:
+                analytics_cache["fp"] = fp
+                analytics_cache["raw"] = built
+                analytics_cache["sanitized"] = clean
+                analytics_cache["json_bytes"] = json_bytes
+            return clean if sanitized and clean is not None else built
 
     @app.get("/metrics")
     @app.get("/api/v1/metrics")
@@ -945,7 +1102,7 @@ def create_app(
     def overview(request: Request, response: Response, include: str | None = None) -> Any:
         _no_store(response)
         inc_raw = str(include or "").strip().lower()
-        ov_fp = _artifact_fingerprint(id(collect_dashboard_payload), ttl_seconds=30)
+        ov_fp = _artifact_fingerprint(id(collect_dashboard_payload), ttl_seconds=30, include_ttl_bucket=False)
         ov_etag = _weak_etag(
             f"overview:{inc_raw or 'all'}",
             ov_fp,
@@ -954,6 +1111,14 @@ def create_app(
         not_mod = _maybe_not_modified(request, response, ov_etag)
         if not_mod is not None:
             return not_mod
+        if not inc_raw or inc_raw == "all":
+            with cache_lock:
+                if overview_response_cache["etag"] == ov_etag and overview_response_cache["json_bytes"] is not None:
+                    return Response(
+                        content=overview_response_cache["json_bytes"],
+                        media_type="application/json",
+                        headers={"Cache-Control": "no-store", "ETag": ov_etag},
+                    )
         full = _build_overview_payload(sanitized=True)
         doc_flags = _cached_subroute(
             "overview_health_flags",
@@ -978,7 +1143,16 @@ def create_app(
         }
         active_anomalies = list((doc_flags or {}).get("active_anomalies") or [])
         if not inc_raw or inc_raw == "all":
-            return {**full, "system_health_flags": health_flags, "active_anomalies": active_anomalies}
+            combined = {**full, "system_health_flags": health_flags, "active_anomalies": active_anomalies}
+            serialized = json.dumps(combined, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            with cache_lock:
+                overview_response_cache["etag"] = ov_etag
+                overview_response_cache["json_bytes"] = serialized
+            return Response(
+                content=serialized,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store", "ETag": ov_etag},
+            )
         requested = {part.strip() for part in inc_raw.split(",") if part.strip()}
         filtered: dict[str, Any] = {
             "build_info": full.get("build_info"),
@@ -1023,7 +1197,7 @@ def create_app(
         return filtered
 
     def _cached_subroute(route_key: str, builder: Any, *, include_freshness: bool = False) -> Any:
-        base_fp = _artifact_fingerprint(hash(route_key))
+        base_fp = _artifact_fingerprint(hash(route_key), include_ttl_bucket=False)
         fp: tuple[Any, ...] = (
             (base_fp, _freshness_validator(base_fp, max_age_bucket_s=120))
             if include_freshness
@@ -1033,15 +1207,21 @@ def create_app(
             hit = subroute_cache.get(route_key)
             if hit is not None and hit[0] == fp:
                 return hit[1]
-        raw_built = builder()
-        if raw_built is None:
-            return None
-        built = sanitize_json(raw_built)
-        with cache_lock:
-            if len(subroute_cache) >= 128:
-                subroute_cache.clear()
-            subroute_cache[route_key] = (fp, built)
-        return built
+        sub_lock = _get_subroute_lock(route_key)
+        with sub_lock:
+            with cache_lock:
+                hit = subroute_cache.get(route_key)
+                if hit is not None and hit[0] == fp:
+                    return hit[1]
+            raw_built = builder()
+            if raw_built is None:
+                return None
+            built = sanitize_json(raw_built)
+            with cache_lock:
+                if len(subroute_cache) >= 128:
+                    subroute_cache.clear()
+                subroute_cache[route_key] = (fp, built)
+            return built
 
     @app.get("/api/v1/metamodel/positions")
     def metamodel_positions(response: Response) -> dict[str, Any]:
@@ -1121,8 +1301,9 @@ def create_app(
             f"analytics:{w_clean}:{e_clean or ''}",
             _artifact_fingerprint(
                 id(build_desk_analytics_payload),
-                ttl_seconds=60 if use_base_an else 30,
+                ttl_seconds=300 if use_base_an else 30,
                 include_worker_status=(not use_base_an) and (not has_deploy_epoch),
+                include_ttl_bucket=False,
             ),
         )
         not_mod = _maybe_not_modified(request, response, an_etag)
@@ -1131,6 +1312,14 @@ def create_app(
         if use_base_an:
             base_an = _build_analytics_cached(sanitized=True)
             if w_clean == "itd":
+                with cache_lock:
+                    cached_bytes = analytics_cache.get("json_bytes")
+                if cached_bytes is not None:
+                    return Response(
+                        content=cached_bytes,
+                        media_type="application/json",
+                        headers={"Cache-Control": "no-store", "ETag": an_etag},
+                    )
                 return base_an
             return {**base_an, "window": w_clean}
         return _cached_subroute(
