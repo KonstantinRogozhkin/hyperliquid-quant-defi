@@ -916,16 +916,20 @@ def _build_causal_probe_records(
             sig_arr[i] = float(np.std(rets_bps[i - win : i + 1])) * scale_h
 
     horizon_ms = int(max(500.0, horizon_sec * 1000.0))
+    last_ts = int(ts_arr[-1])
     step = max(1, n // max_probe_ticks)
     records: list[dict[str, Any]] = []
     for i in range(0, n - 2, step):
         t0 = int(ts_arr[i])
+        # Exclude right-censored quote windows whose full horizon_sec is not observed in df.
+        if t0 + horizon_ms > last_ts:
+            break
         mid0 = float(mid_arr[i])
         if mid0 <= 0.0 or not math.isfinite(mid0):
             continue
         end_idx = int(np.searchsorted(ts_arr, t0 + horizon_ms, side="right"))
         if end_idx <= i + 1:
-            end_idx = min(n, i + 2)
+            continue
         if end_idx > n:
             end_idx = n
         win_ba = ba_arr[i + 1 : end_idx]
@@ -941,10 +945,14 @@ def _build_causal_probe_records(
             hit_b = np.flatnonzero(win_ba <= bid_q)
             if len(hit_b) > 0:
                 fill_idx = i + 1 + int(hit_b[0])
-                mk_idx = int(np.searchsorted(ts_arr, int(ts_arr[fill_idx]) + markout_horizon_ms, side="left"))
-                if mk_idx >= n:
-                    mk_idx = n - 1
-                adv_b = (mid0 - float(mid_arr[mk_idx])) / mid0 * 1e4
+                target_mk_ts = int(ts_arr[fill_idx]) + markout_horizon_ms
+                if target_mk_ts <= last_ts:
+                    mk_idx = int(np.searchsorted(ts_arr, target_mk_ts, side="left"))
+                    adv_b: float | None = (mid0 - float(mid_arr[mk_idx])) / mid0 * 1e4 if mk_idx < n else None
+                else:
+                    # Markout horizon extends past end of training slice: keep unbiased fill outcome,
+                    # omit censored markout rather than clamping to a shorter horizon.
+                    adv_b = None
                 records.append(
                     {
                         "coin": coin,
@@ -977,10 +985,12 @@ def _build_causal_probe_records(
             hit_a = np.flatnonzero(win_bb >= ask_q)
             if len(hit_a) > 0:
                 fill_idx = i + 1 + int(hit_a[0])
-                mk_idx = int(np.searchsorted(ts_arr, int(ts_arr[fill_idx]) + markout_horizon_ms, side="left"))
-                if mk_idx >= n:
-                    mk_idx = n - 1
-                adv_a = (float(mid_arr[mk_idx]) - mid0) / mid0 * 1e4
+                target_mk_ts = int(ts_arr[fill_idx]) + markout_horizon_ms
+                if target_mk_ts <= last_ts:
+                    mk_idx = int(np.searchsorted(ts_arr, target_mk_ts, side="left"))
+                    adv_a: float | None = (float(mid_arr[mk_idx]) - mid0) / mid0 * 1e4 if mk_idx < n else None
+                else:
+                    adv_a = None
                 records.append(
                     {
                         "coin": coin,

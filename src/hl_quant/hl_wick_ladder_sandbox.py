@@ -478,11 +478,13 @@ def compute_ex_top_k_cascade_pnl(
 ) -> ExTopKCascadeReport:
     """Audit Diagnostic 1: Verify profitability is NOT an artifact of just the top-``k`` cascades.
 
-    Strips the ``k`` largest-PnL trades from total net PnL and flags concentration whenever
-    ``total_trades <= k``, ``ex_top_k_net_pnl_usd <= 0.0``, or ``top_k_profit_share > 0.70``.
+    Aggregates multi-coin trade PnL by ``event_id`` first, strips the ``k`` largest-PnL cascade
+    events (removing every trade belonging to those events), and flags concentration whenever
+    ``unique_events <= k``, ``ex_top_k_net_pnl_usd <= 0.0``, or ``top_k_profit_share > 0.70``.
     """
     k_eff = max(0, int(k))
-    parsed: list[tuple[float, str]] = []
+    event_pnl: dict[str, float] = {}
+    n_trades = 0
     for idx, t in enumerate(trades):
         rungs_filled = _extract_trade_field(t, "rungs_filled", None)
         exit_reason = str(_extract_trade_field(t, "exit_reason", "") or "")
@@ -490,10 +492,11 @@ def compute_ex_top_k_cascade_pnl(
             continue
         pnl = _finite_f(_extract_trade_field(t, "net_pnl_usd", 0.0), 0.0)
         ev_id = str(_extract_trade_field(t, "event_id", f"event_{idx}") or f"event_{idx}")
-        parsed.append((pnl, ev_id))
+        event_pnl[ev_id] = event_pnl.get(ev_id, 0.0) + pnl
+        n_trades += 1
 
-    n_trades = len(parsed)
-    if n_trades == 0:
+    n_events = len(event_pnl)
+    if n_trades == 0 or n_events == 0:
         return ExTopKCascadeReport(
             k=k_eff,
             total_trades=0,
@@ -506,9 +509,9 @@ def compute_ex_top_k_cascade_pnl(
             passes_gate=False,
         )
 
-    ranked = sorted(parsed, key=lambda x: x[0], reverse=True)
-    top_slice = ranked[: min(k_eff, n_trades)]
-    total_pnl = sum(p for p, _ in ranked)
+    ranked_events = sorted(((pnl, ev_id) for ev_id, pnl in event_pnl.items()), key=lambda x: x[0], reverse=True)
+    top_slice = ranked_events[: min(k_eff, n_events)]
+    total_pnl = sum(p for p, _ in ranked_events)
     top_k_pnl = sum(p for p, _ in top_slice)
     ex_top_k_pnl = total_pnl - top_k_pnl
 
@@ -519,7 +522,7 @@ def compute_ex_top_k_cascade_pnl(
     else:
         profit_share = 0.0
 
-    passes_gate = bool(n_trades > k_eff and total_pnl > 0.0 and ex_top_k_pnl > 0.0)
+    passes_gate = bool(n_events > k_eff and total_pnl > 0.0 and ex_top_k_pnl > 0.0)
     is_artifact = bool((not passes_gate) or profit_share > 0.70)
 
     return ExTopKCascadeReport(
@@ -813,7 +816,16 @@ def evaluate_wick_ladder_sandbox(
         blocking_reasons.append("ex_top_k_concentration_failed")
     if clustering.multi_wave_stop_risk_flagged:
         blocking_reasons.append("multi_wave_cascade_stop_clustering")
-    if corr_report is not None and corr_report.high_corr_pairs:
+    distinct_trade_coins = {
+        str(_extract_trade_field(t, "coin", "") or "").strip().upper()
+        for t in trades
+        if str(_extract_trade_field(t, "coin", "") or "").strip()
+    }
+    if corr_report is None:
+        blocking_reasons.append("missing_cross_coin_reversal_correlation")
+    elif len(distinct_trade_coins) >= 2 and len(corr_report.coins) < 2:
+        blocking_reasons.append("insufficient_cross_coin_reversal_correlation")
+    elif corr_report.high_corr_pairs:
         blocking_reasons.append("high_cross_coin_reversal_correlation")
 
     return {

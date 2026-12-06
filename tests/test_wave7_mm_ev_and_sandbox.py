@@ -1324,3 +1324,96 @@ def test_codex_proxy_borrow_exclusion_and_size_qualified_borrow_quote_recheck(tm
     assert pos_ok["borrow_apr_pct"] == pytest.approx(18.0)
     assert pos_ok["borrow_venue"] == "moderate_deep"
     assert res_ok["trades_this_tick"][0]["borrow_apr_pct"] == pytest.approx(18.0)
+
+
+def test_codex_probe_excludes_incomplete_quote_and_markout_horizons() -> None:
+    """Right-censored quote windows must be excluded, and fills whose 5s markout exceeds training end must emit adverse_bps=None."""
+    t0 = _ts_utc(2026, 7, 8, 21, 0)
+    # 16 ticks spaced 500ms apart -> total span = 7.5s.
+    # For horizon_sec=5.0 (5,000ms), ONLY ticks with t0 <= last_ts - 5,000ms (0..2.5s -> indices 0..5) have full quote windows!
+    # A sharp drop occurs at t=3.5s (idx 7) -> fills bid probes, but 3.5s + 5.0s = 8.5s > 7.5s -> markout is right-censored!
+    rows = []
+    for i in range(16):
+        ts = t0 + i * 500
+        mid = 100.0 if i < 7 else 99.80
+        rows.append({"recv_ms": ts, "best_bid": mid - 0.01, "best_ask": mid + 0.01})
+    df = pd.DataFrame(rows)
+    recs = evm._build_causal_probe_records(
+        df,
+        "HYPE",
+        ts_col="recv_ms",
+        horizon_sec=5.0,
+        markout_horizon_ms=5_000,
+        probe_half_spreads_bps=(5.0,),
+    )
+    assert len(recs) > 0
+    last_ts = int(df["recv_ms"].iloc[-1])
+    # 1) Every probe record must have a fully observed 5s quote window inside df!
+    assert all(int(r["ts_ms"]) + 5_000 <= last_ts for r in recs)
+    # 2) Bid probes that filled at t=3.5s (markout at 8.5s > 7.5s) MUST have adverse_bps=None (never clamped to last row!)
+    filled_bids = [r for r in recs if r["side"] == "bid" and r["filled"]]
+    assert len(filled_bids) > 0
+    assert all(r["adverse_bps"] is None for r in filled_bids)
+
+    # 3) If total span < horizon_sec (e.g. 2s span for 5s horizon), zero truncated probes are emitted!
+    df_tiny = df.iloc[:5].copy()
+    assert evm._build_causal_probe_records(df_tiny, "HYPE", ts_col="recv_ms", horizon_sec=5.0) == []
+
+
+def test_codex_ex_top_k_aggregates_by_event_and_missing_correlation_blocks_stress_gate() -> None:
+    """Codex P2: (1) ex-top-k aggregates multi-coin trades by event_id before stripping top K; (2) missing correlation blocks oos_stress_gates_passed."""
+    # Exact Codex concentration example: 4 profitable cascades with 3x $100 trades each + 10 separate -$10 losing cascades
+    multi_coin_trades: list[dict[str, Any]] = []
+    t_base = _ts_utc(2026, 7, 1, 0, 0)
+    for c_idx in range(4):
+        for coin in ("BTC", "ETH", "SOL"):
+            multi_coin_trades.append(
+                {
+                    "event_id": f"cascade_{c_idx}",
+                    "coin": coin,
+                    "ts_ms": t_base + c_idx * 48 * 3_600_000,
+                    "rungs_filled": 2,
+                    "net_pnl_usd": 100.0,
+                    "stopped_out": False,
+                }
+            )
+    for l_idx in range(10):
+        multi_coin_trades.append(
+            {
+                "event_id": f"loss_{l_idx}",
+                "coin": "BTC",
+                "ts_ms": t_base + (5 + l_idx) * 48 * 3_600_000,
+                "rungs_filled": 1,
+                "net_pnl_usd": -10.0,
+                "stopped_out": True,
+            }
+        )
+    rep = wick.compute_ex_top_k_cascade_pnl(multi_coin_trades, k=5)
+    assert rep.total_net_pnl_usd == pytest.approx(1_100.0)
+    # Stripping the top 5 cascade EVENTS removes all 4 profitable cascades ($1,200) + 1 loss (-$10) -> remaining = -$90 <= 0!
+    assert rep.ex_top_k_net_pnl_usd == pytest.approx(-90.0)
+    assert rep.passes_gate is False
+    assert rep.is_concentrated_artifact is True
+
+    # Exact Codex missing-correlation example: 12 profitable BTC/ETH events spaced 2 days apart, coin_returns_by_event=None
+    clean_multi_coin = [
+        {
+            "event_id": f"ev_{i}",
+            "coin": "BTC" if i % 2 == 0 else "ETH",
+            "ts_ms": t_base + i * 48 * 3_600_000,
+            "rungs_filled": 2,
+            "net_pnl_usd": 50.0,
+            "stopped_out": False,
+        }
+        for i in range(12)
+    ]
+    eval_missing = wick.evaluate_wick_ladder_sandbox(clean_multi_coin, coin_returns_by_event=None)
+    assert eval_missing["reversal_correlation_report"] is None
+    assert eval_missing["oos_stress_gates_passed"] is False
+    assert "missing_cross_coin_reversal_correlation" in eval_missing["blocking_reasons"]
+
+    # Providing orthogonal BTC/ETH returns allows all 3 mandatory stress gates to pass!
+    orth_2coin = [{"BTC": 1.0, "ETH": 0.0}, {"BTC": -1.0, "ETH": 0.0}, {"BTC": 0.0, "ETH": 1.0}, {"BTC": 0.0, "ETH": -1.0}]
+    eval_complete = wick.evaluate_wick_ladder_sandbox(clean_multi_coin, coin_returns_by_event=orth_2coin)
+    assert eval_complete["oos_stress_gates_passed"] is True
+    assert eval_complete["blocking_reasons"] == []
