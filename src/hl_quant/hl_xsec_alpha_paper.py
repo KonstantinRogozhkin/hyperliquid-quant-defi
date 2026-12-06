@@ -1252,16 +1252,14 @@ def _project_post_deadband_targets(
     frozen_net_beta_usd: float = 0.0,
     max_net_beta: float = 0.0,
     max_single_notional_usd: float | None = None,
+    max_notional_by_coin: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """Ensure post-deadband/post-dust target notionals stay dollar- and BTC-beta-neutral.
 
     Accounts for any unpriced/frozen open exposure (``frozen_net_dollar_usd``, ``frozen_net_beta_usd``)
-    so missing live contexts cannot leak directional bias past INV-08.
-    Step 1 un-skips deadband-held coins whose neutral target moves portfolio net delta toward zero.
-    Step 2 iteratively trims overweight slack above ``min_position_notional_usd`` (or drops one
-    overweight leg discretely, or offsets frozen exposure using opposite-side liquid legs).
-    Step 3 applies dollar-neutral pair beta transfers when ``max_net_beta > 0`` to bring
-    portfolio BTC-beta within ``[-max_net_beta, +max_net_beta]``.
+    so missing live contexts cannot leak directional bias past INV-08, while respecting per-coin
+    NAV and OI notional ceilings (``max_notional_by_coin``) when adding neutrality hedges or
+    performing same-side beta swaps.
     """
     if (max_net_delta_frac <= 0.0 and max_net_beta <= 0.0) or equity_usd <= 0.0 or not planned:
         return planned
@@ -1271,6 +1269,13 @@ def _project_post_deadband_targets(
     max_allowed = float(max_net_delta_frac) * float(equity_usd) if max_net_delta_frac > 0.0 else 0.0
     tol_usd = 0.25 * max_allowed
     remaining_skipped = list(skipped_coins)
+
+    def _coin_cap(c: str) -> float:
+        if max_notional_by_coin and c in max_notional_by_coin:
+            c_lim = float(max_notional_by_coin[c])
+            if math.isfinite(c_lim) and c_lim >= 0.0:
+                return min(max_leg_cap, c_lim)
+        return max_leg_cap
 
     def _recenter_dollar() -> None:
         if max_allowed <= 0.0:
@@ -1327,7 +1332,7 @@ def _project_post_deadband_targets(
             # All priced overweight legs are 0 (only frozen/unpriced exposure remains): offset via opposite-side liquid legs
             opp_sign = -ow_sign
             opp_room = {
-                c: max(0.0, max_leg_cap - abs(v))
+                c: max(0.0, _coin_cap(c) - abs(v))
                 for c, v in out.items()
                 if v * opp_sign > 1e-6 or (abs(v) <= 1e-6 and c == "BTC")
             }
@@ -1401,19 +1406,19 @@ def _project_post_deadband_targets(
                     cands: list[tuple[str, str, float, float]] = []
                     if len(longs) >= 2:
                         hi_l = max(longs, key=lambda x: x[2])
-                        lo_l_opts = [x for x in longs if x[0] != hi_l[0] and (max_leg_cap - x[1]) > 1e-3]
+                        lo_l_opts = [x for x in longs if x[0] != hi_l[0] and (_coin_cap(x[0]) - x[1]) > 1e-3]
                         if lo_l_opts:
                             lo_l = min(lo_l_opts, key=lambda x: x[2])
                             if hi_l[2] - lo_l[2] > 0.05:
-                                cands.append((hi_l[0], lo_l[0], min(hi_l[1] - min_ntl, max_leg_cap - lo_l[1]), hi_l[2] - lo_l[2]))
+                                cands.append((hi_l[0], lo_l[0], min(hi_l[1] - min_ntl, _coin_cap(lo_l[0]) - lo_l[1]), hi_l[2] - lo_l[2]))
                     if len(shorts) >= 2:
                         lo_s = min(shorts, key=lambda x: x[2])
-                        hi_s_opts = [x for x in shorts if x[0] != lo_s[0] and (max_leg_cap - abs(x[1])) > 1e-3]
+                        hi_s_opts = [x for x in shorts if x[0] != lo_s[0] and (_coin_cap(x[0]) - abs(x[1])) > 1e-3]
                         if hi_s_opts:
                             hi_s = max(hi_s_opts, key=lambda x: x[2])
                             if hi_s[2] - lo_s[2] > 0.05:
                                 # Making hi_s MORE negative (-d) and lo_s LESS negative (+d): c_dec=hi_s, c_inc=lo_s
-                                cands.append((hi_s[0], lo_s[0], min(abs(lo_s[1]) - min_ntl, max_leg_cap - abs(hi_s[1])), hi_s[2] - lo_s[2]))
+                                cands.append((hi_s[0], lo_s[0], min(abs(lo_s[1]) - min_ntl, _coin_cap(hi_s[0]) - abs(hi_s[1])), hi_s[2] - lo_s[2]))
                     if cands:
                         best_pair = max(cands, key=lambda t: t[3] * t[2])
             else:
@@ -1431,19 +1436,19 @@ def _project_post_deadband_targets(
                     cands = []
                     if len(longs) >= 2:
                         lo_l = min(longs, key=lambda x: x[2])
-                        hi_l_opts = [x for x in longs if x[0] != lo_l[0] and (max_leg_cap - x[1]) > 1e-3]
+                        hi_l_opts = [x for x in longs if x[0] != lo_l[0] and (_coin_cap(x[0]) - x[1]) > 1e-3]
                         if hi_l_opts:
                             hi_l = max(hi_l_opts, key=lambda x: x[2])
                             if hi_l[2] - lo_l[2] > 0.05:
-                                cands.append((lo_l[0], hi_l[0], min(lo_l[1] - min_ntl, max_leg_cap - hi_l[1]), hi_l[2] - lo_l[2]))
+                                cands.append((lo_l[0], hi_l[0], min(lo_l[1] - min_ntl, _coin_cap(hi_l[0]) - hi_l[1]), hi_l[2] - lo_l[2]))
                     if len(shorts) >= 2:
                         hi_s = max(shorts, key=lambda x: x[2])
-                        lo_s_opts = [x for x in shorts if x[0] != hi_s[0] and (max_leg_cap - abs(x[1])) > 1e-3]
+                        lo_s_opts = [x for x in shorts if x[0] != hi_s[0] and (_coin_cap(x[0]) - abs(x[1])) > 1e-3]
                         if lo_s_opts:
                             lo_s = min(lo_s_opts, key=lambda x: x[2])
                             if hi_s[2] - lo_s[2] > 0.05:
                                 # Making lo_s MORE negative (-d) and hi_s LESS negative (+d): c_dec=lo_s, c_inc=hi_s
-                                cands.append((lo_s[0], hi_s[0], min(abs(hi_s[1]) - min_ntl, max_leg_cap - abs(lo_s[1])), hi_s[2] - lo_s[2]))
+                                cands.append((lo_s[0], hi_s[0], min(abs(hi_s[1]) - min_ntl, _coin_cap(lo_s[0]) - abs(lo_s[1])), hi_s[2] - lo_s[2]))
                     if cands:
                         best_pair = max(cands, key=lambda t: t[3] * t[2])
 
@@ -1861,13 +1866,20 @@ def run_xsec_alpha_paper_tick(
                 )
                 eff_coin_deadband_usd = max(deadband_usd, rel_deadband_usd)
                 imp_bps_cur = _opt_f(c_ctx.get("impact_spread_bps"))
+                in_spread_hysteresis = bool(
+                    imp_bps_cur is not None and imp_bps_cur > cfg.max_impact_spread_bps
+                )
                 in_spread_hysteresis_expand = bool(
                     cur_pos is not None
-                    and imp_bps_cur is not None
-                    and imp_bps_cur > cfg.max_impact_spread_bps
+                    and in_spread_hysteresis
                     and abs(raw_t) > abs(cur_signed_ntl) + 1e-6
                 )
-                if (
+                if cur_pos is not None and is_flip and in_spread_hysteresis:
+                    # Exit-only hysteresis band: permit closing the existing leg, but suppress
+                    # opening a fresh opposite-side position until live spread returns within entry cap.
+                    raw_targets_map[coin] = 0.0
+                    planned_targets_map[coin] = 0.0
+                elif (
                     (not is_closing)
                     and (not is_opening)
                     and (not is_flip)
@@ -1905,6 +1917,14 @@ def run_xsec_alpha_paper_tick(
                     c: _f(sig_betas.get(c), _f((positions.get(c) or {}).get("btc_beta"), 1.0))
                     for c in planned_targets_map
                 }
+                proj_coin_caps: dict[str, float] = {}
+                for c in planned_targets_map:
+                    nav_cap_c = cfg.max_single_coin_weight * mid_equity
+                    c_oi_p = _f((ctxs.get(c) or {}).get("oi_usd"), 0.0)
+                    if cfg.max_coin_oi_share > 0.0 and c_oi_p > 0.0:
+                        proj_coin_caps[c] = min(nav_cap_c, c_oi_p * cfg.max_coin_oi_share)
+                    else:
+                        proj_coin_caps[c] = nav_cap_c
                 planned_targets_map = _project_post_deadband_targets(
                     planned_targets_map,
                     raw_targets_map,
@@ -1917,6 +1937,7 @@ def run_xsec_alpha_paper_tick(
                     frozen_net_beta_usd=frozen_net_beta_usd,
                     max_net_beta=(cfg.max_post_deadband_net_beta if cfg.btc_beta_neutralize else 0.0),
                     max_single_notional_usd=cfg.max_single_coin_weight * mid_equity,
+                    max_notional_by_coin=proj_coin_caps,
                 )
             exec_planned_targets = planned_targets_map
             exec_valid_coins = valid_exec_coins
@@ -1941,6 +1962,14 @@ def run_xsec_alpha_paper_tick(
             rc_planned[coin] = cur_signed_ntl
             rc_betas[coin] = cur_beta
         if rc_planned:
+            rc_coin_caps: dict[str, float] = {}
+            for c in rc_planned:
+                nav_cap_rc = cfg.max_single_coin_weight * mid_equity
+                c_oi_rc = _f((ctxs.get(c) or {}).get("oi_usd"), 0.0)
+                if cfg.max_coin_oi_share > 0.0 and c_oi_rc > 0.0:
+                    rc_coin_caps[c] = min(nav_cap_rc, c_oi_rc * cfg.max_coin_oi_share)
+                else:
+                    rc_coin_caps[c] = nav_cap_rc
             recentered = _project_post_deadband_targets(
                 rc_planned,
                 rc_planned,
@@ -1953,6 +1982,7 @@ def run_xsec_alpha_paper_tick(
                 frozen_net_beta_usd=rc_frozen_beta,
                 max_net_beta=(cfg.max_post_deadband_net_beta if cfg.btc_beta_neutralize else 0.0),
                 max_single_notional_usd=cfg.max_single_coin_weight * mid_equity,
+                max_notional_by_coin=rc_coin_caps,
             )
             if any(abs(recentered.get(c, 0.0) - rc_planned.get(c, 0.0)) > 1e-6 for c in rc_valid):
                 did_drift_recenter = True

@@ -694,3 +694,280 @@ def test_autopilot_max_step_clamp_and_portable_alpha_deadband(tmp_path: Path) ->
     # Clamped to 0.05 + 0.06 = 0.11 instead of jumping +20% in one tick!
     assert st["actual_weights"]["stat_arb_paper"] <= 0.1105
     assert st["actual_weights"]["stat_arb_paper"] >= 0.1095
+
+
+# ---------------------------------------------------------------------------
+# 3. Regression Tests for All 5 Codex PR #146 Review Findings
+# ---------------------------------------------------------------------------
+
+
+def test_xs_project_post_deadband_respects_per_coin_oi_caps() -> None:
+    # Frozen +$200k on $1M NAV: liquid short ETH has $10M OI -> 1% cap = $100k (cannot expand past -$100k!)
+    planned = {"SOL": 100_000.0, "ETH": -100_000.0, "BTC": -50_000.0}
+    projected = xsec._project_post_deadband_targets(
+        planned,
+        planned,
+        [],
+        equity_usd=1_000_000.0,
+        max_net_delta_frac=0.0075,
+        min_position_notional_usd=250.0,
+        frozen_net_dollar_usd=200_000.0,
+        max_single_notional_usd=250_000.0,
+        max_notional_by_coin={"SOL": 100_000.0, "ETH": 100_000.0, "BTC": 250_000.0},
+    )
+    # ETH must remain strictly capped at its 1% OI limit ($100k); BTC absorbs the extra short hedge within its $250k cap.
+    assert abs(projected["ETH"]) <= 100_000.0 + 1e-6
+    assert abs(projected["BTC"]) <= 250_000.0 + 1e-6
+    assert abs(200_000.0 + sum(projected.values())) <= 7_500.0 + 1.0
+
+
+def test_xs_spread_hysteresis_blocks_opposite_side_open_on_flip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s_dir = tmp_path / "hl_xsec_flip_hyst"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    h_ms = 3_600_000
+    t0 = 500_000 * h_ms
+    t1 = t0 + 12 * h_ms
+    _write_json(
+        s_dir / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": 50_000.0,
+            "hwm_equity_usd": 50_000.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0,
+            "rebalance_count": 1,
+            "positions": {
+                "WIDE": {"coin": "WIDE", "side": "long", "qty": 100.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 10_000.0, "signed_notional_usd": 10_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "ETH": {"coin": "ETH", "side": "short", "qty": -100.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 10_000.0, "signed_notional_usd": -10_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+            },
+        },
+    )
+    live_ctxs = {
+        "WIDE": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 18.0},
+        "ETH": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 3.0},
+        "SOL": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 3.0},
+    }
+    # Signal wants to flip WIDE from +10k long to -10k short while WIDE spread is 18 bps (> 12 bps entry cap)
+    monkeypatch.setattr(
+        xsec,
+        "compute_xsec_target_weights",
+        lambda **_kw: ({"WIDE": -0.20, "ETH": 0.10, "SOL": 0.10}, {"betas": {"WIDE": 1.0, "ETH": 1.0, "SOL": 1.0}}),
+    )
+    cfg = xsec.XSecAlphaConfig(max_impact_spread_bps=12.0, exit_impact_spread_mult=1.75, idle_cash_lending_apr_pct=0.0)
+    res = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t1,
+        live_ctxs=live_ctxs,
+        candles_by_coin={},
+    )
+    # WIDE must close cleanly to flat (0) and MUST NOT open a new short at 18 bps spread!
+    assert "WIDE" not in res["state"]["positions"]
+    assert any(tr["coin"] == "WIDE" and tr["action"] == "CLOSE" for tr in res["trades"])
+    assert not any(tr["coin"] == "WIDE" and tr["action"] == "OPEN" for tr in res["trades"])
+
+
+def test_hlp_lockup_waterfall_skips_exhausted_entries_and_preserves_tier0_floor() -> None:
+    # 30% locked HLP deficit: 5% exhausted low-APR increase + 10% Yield Stack + 25% higher-APR increase -> Tier-0 5% floor MUST survive!
+    target = {
+        "hlp_savings_reserve": 0.0,
+        "tier0_lending_reserve": 0.05,
+        "hyperevm_yield_stack": 0.10,
+        "cex_dex_paper": 0.15,  # +0.05 increase (lower APR than YS)
+        "stat_arb_paper": 0.70,  # +0.25 increase (higher APR than YS)
+    }
+    actual = {
+        "hlp_savings_reserve": 0.30,
+        "tier0_lending_reserve": 0.05,
+        "hyperevm_yield_stack": 0.10,
+        "cex_dex_paper": 0.10,
+        "stat_arb_paper": 0.45,
+    }
+    expected_apr = {
+        "tier0_lending_reserve": 7.0,
+        "hyperevm_yield_stack": 13.7,
+        "cex_dex_paper": 9.0,
+        "stat_arb_paper": 24.0,
+    }
+    constrained, blocked = ap._apply_hlp_lockup_constraint(
+        target,
+        actual,
+        hlp_lockup_active=True,
+        locked_hlp_weight=0.30,
+        sleeve_expected_apr=expected_apr,
+        zero_position_sleeves=set(),
+        min_tier0_floor_under_lockup=0.05,
+    )
+    assert blocked == pytest.approx(0.30, abs=1e-4)
+    # Phase 1 exhausts cex_dex (+0.05 -> 0.10), Phase 2 drains YS (0.10 -> 0.0), Phase 3 trims stat_arb (+0.15 -> 0.55)
+    assert constrained["tier0_lending_reserve"] >= 0.0499
+    assert constrained["cex_dex_paper"] == pytest.approx(0.10, abs=1e-4)
+    assert constrained["hyperevm_yield_stack"] == pytest.approx(0.0, abs=1e-4)
+    assert constrained["stat_arb_paper"] == pytest.approx(0.55, abs=1e-4)
+
+
+def test_autopilot_balanced_step_clamp_applied_when_residuals_cancel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    for folder in ("hl_stat_arb_paper", "hl_cex_dex_paper"):
+        _write_json(
+            data_root / folder / "state.json",
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 101_000.0,
+                "positions": {"A": {"notional_usd": 50_000.0}},
+                "apr_pct": 22.0,
+                "trailing_dd_pct": 0.1,
+            },
+        )
+    t_now = 1_796_750_000_000
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 72 * 3_600_000,
+            "last_rebalance_ms": t_now - 72 * 3_600_000,
+            "rebalances_count": 1,
+            "sleeve_allocations_usd": {
+                "stat_arb_paper": 20_000.0,
+                "cex_dex_paper": 40_000.0,
+                "tier0_lending_reserve": 40_000.0,
+            },
+            "actual_weights": {
+                "stat_arb_paper": 0.20,
+                "cex_dex_paper": 0.40,
+                "tier0_lending_reserve": 0.40,
+            },
+            "target_weights": {
+                "stat_arb_paper": 0.20,
+                "cex_dex_paper": 0.40,
+                "tier0_lending_reserve": 0.40,
+            },
+            "cta_state": {},
+        },
+    )
+    # Balanced rotation: stat_arb 20% -> 40% (+20%), cex_dex 40% -> 20% (-20%), residuals cancel to 0!
+    monkeypatch.setattr(
+        ap,
+        "compute_autopilot_target_weights",
+        lambda *_a, **_kw: {
+            "stat_arb_paper": 0.40,
+            "cex_dex_paper": 0.20,
+            "tier0_lending_reserve": 0.40,
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        max_rebalance_step_weight=0.06,
+        target_weight_ewma_alpha=1.0,
+        rebalance_deadband_pct=5.0,
+        min_rebalance_interval_hours=24.0,
+        max_directional_weight=0.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    st = res["state"]
+    assert st["risk_telemetry"]["rebalanced_this_tick"] is True
+    # Must clamp to 26% / 34%, NOT skip clamping and jump to 40% / 20%!
+    assert st["actual_weights"]["stat_arb_paper"] == pytest.approx(0.26, abs=0.002)
+    assert st["actual_weights"]["cex_dex_paper"] == pytest.approx(0.34, abs=0.002)
+
+
+def test_portable_alpha_deadband_never_blocks_safety_governor_reduction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _write_json(
+        data_root / "hl_stat_arb_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 101_000.0,
+            "positions": {"A/B": {"notional_a_usd": 40_000.0, "notional_b_usd": 40_000.0}},
+            "apr_pct": 25.0,
+            "trailing_dd_pct": 0.1,
+        },
+    )
+    t_now = 1_796_800_000_000
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 3_600_000,
+            "last_rebalance_ms": t_now - 3_600_000,
+            "rebalances_count": 1,
+            "portable_alpha_overlay_usd": {"stat_arb_paper": 6_000.0},
+            "sleeve_allocations_usd": {
+                "stat_arb_paper": 50_000.0,
+                "tier0_lending_reserve": 50_000.0,
+            },
+            "actual_weights": {
+                "stat_arb_paper": 0.50,
+                "tier0_lending_reserve": 0.50,
+            },
+            "target_weights": {
+                "stat_arb_paper": 0.50,
+                "tier0_lending_reserve": 0.50,
+            },
+            "cta_state": {},
+        },
+    )
+    # Governor tightens zero_netting_margin_mult < 1.0 requiring a 1% reduction ($6k -> $5k < 1.5% deadband)
+    monkeypatch.setattr(
+        ap,
+        "compute_portable_alpha_overlay",
+        lambda *_a, **_kw: {
+            "enabled": True,
+            "active": True,
+            "reason": "active",
+            "overlay_total_weight_pct": 5.0,
+            "overlay_total_usd": 5_000.0,
+            "overlay_weights": {"stat_arb_paper": 0.05},
+            "overlay_usd": {"stat_arb_paper": 5_000.0},
+            "per_sleeve_overlay_margin_usd": {"stat_arb_paper": 1_500.0},
+            "governor_mult": 0.8333,
+            "vol_governor_mult": 1.0,
+            "dd_brake_mult": 1.0,
+            "zero_netting_margin_mult": 0.8333,
+            "mmr_guard_mult": 1.0,
+            "portfolio_dd_pct": 0.0,
+            "ex_ante_port_vol_pct": 3.0,
+            "target_port_vol_pct": 4.5,
+            "zero_netting_margin_util_pct": 45.0,
+            "zero_netting_stressed_mmr_x": 12.0,
+            "partition_check_sum_pct": 100.0,
+            "liquid_tier0_share_pct": 50.0,
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        enable_portable_alpha_overlay=True,
+        portable_alpha_rebal_deadband_pct=1.5,
+        rebalance_deadband_pct=20.0,
+        min_rebalance_interval_hours=48.0,
+        max_directional_weight=0.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    pa = res["state"]["risk_telemetry"]["portable_alpha"]
+    # Safety reduction MUST execute immediately (5000.0, NOT held at unsafe 6000.0)!
+    assert pa["overlay_usd"]["stat_arb_paper"] == pytest.approx(5_000.0, abs=1.0)
+    assert not pa.get("deadband_held")

@@ -4156,8 +4156,10 @@ def _apply_hlp_lockup_constraint(
             # 3) Trim remaining higher-APR alpha increases in ascending-APR waterfall order
             if need > 1e-9:
                 for k in sorted(inc_avail.keys(), key=_waterfall_priority):
-                    if need <= 1e-9 or inc_avail[k] <= 1e-9:
+                    if need <= 1e-9:
                         break
+                    if inc_avail[k] <= 1e-9:
+                        continue
                     delta_k = min(need, inc_avail[k])
                     out[k] = max(0.0, out[k] - delta_k)
                     need -= delta_k
@@ -6440,6 +6442,7 @@ def run_autopilot_tick(
                 step_cap = max(0.005, float(cfg.max_rebalance_step_weight))
                 clamped = dict(eff_target_weights)
                 step_delta_sum = 0.0
+                any_step_clamped = False
                 for k_st in list(clamped.keys()):
                     if k_st in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
                         continue
@@ -6451,30 +6454,32 @@ def run_autopilot_tick(
                         new_st = act_st + (step_cap if tgt_st > act_st else -step_cap)
                         step_delta_sum += tgt_st - new_st
                         clamped[k_st] = max(0.0, new_st)
-                if abs(step_delta_sum) > 1e-9:
-                    # Absorb residual into liquid reserves (Yield Stack / Tier-0), never breaking HLP lockup
-                    t0_new = clamped.get("tier0_lending_reserve", 0.0) + step_delta_sum
-                    if t0_new >= 0.0:
-                        clamped["tier0_lending_reserve"] = t0_new
-                    else:
-                        clamped["tier0_lending_reserve"] = 0.0
-                        rem_def = -t0_new
-                        ys_avail_st = clamped.get("hyperevm_yield_stack", 0.0)
-                        take_ys_st = min(rem_def, ys_avail_st)
-                        clamped["hyperevm_yield_stack"] = max(0.0, ys_avail_st - take_ys_st)
-                        rem_def -= take_ys_st
-                        if rem_def > 1e-9:
-                            # Scale down non-reserve increases proportionally to restore sum == 1.0
-                            inc_st = {
-                                k_i: max(0.0, clamped[k_i] - _f(actual_weights.get(k_i), 0.0))
-                                for k_i in clamped
-                                if k_i not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
-                            }
-                            inc_st_tot = sum(inc_st.values())
-                            if inc_st_tot > 1e-9:
-                                sc_i = min(1.0, rem_def / inc_st_tot)
-                                for k_i, d_i in inc_st.items():
-                                    clamped[k_i] = max(0.0, clamped[k_i] - d_i * sc_i)
+                        any_step_clamped = True
+                if any_step_clamped:
+                    if abs(step_delta_sum) > 1e-9:
+                        # Absorb residual into liquid reserves (Yield Stack / Tier-0), never breaking HLP lockup
+                        t0_new = clamped.get("tier0_lending_reserve", 0.0) + step_delta_sum
+                        if t0_new >= 0.0:
+                            clamped["tier0_lending_reserve"] = t0_new
+                        else:
+                            clamped["tier0_lending_reserve"] = 0.0
+                            rem_def = -t0_new
+                            ys_avail_st = clamped.get("hyperevm_yield_stack", 0.0)
+                            take_ys_st = min(rem_def, ys_avail_st)
+                            clamped["hyperevm_yield_stack"] = max(0.0, ys_avail_st - take_ys_st)
+                            rem_def -= take_ys_st
+                            if rem_def > 1e-9:
+                                # Scale down non-reserve increases proportionally to restore sum == 1.0
+                                inc_st = {
+                                    k_i: max(0.0, clamped[k_i] - _f(actual_weights.get(k_i), 0.0))
+                                    for k_i in clamped
+                                    if k_i not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+                                }
+                                inc_st_tot = sum(inc_st.values())
+                                if inc_st_tot > 1e-9:
+                                    sc_i = min(1.0, rem_def / inc_st_tot)
+                                    for k_i, d_i in inc_st.items():
+                                        clamped[k_i] = max(0.0, clamped[k_i] - d_i * sc_i)
                     s_cl = sum(clamped.values()) or 1.0
                     eff_target_weights = {k_c: round(v_c / s_cl, 4) for k_c, v_c in clamped.items()}
                     diff_cl = round(1.0 - sum(eff_target_weights.values()), 4)
@@ -6870,13 +6875,31 @@ def run_autopilot_tick(
             cb_halted=cb_halted,
         )
         pa_post_overlay_usd = dict(pa_telemetry.get("overlay_usd") or {})
-        # Suppress 4h Portable Alpha Overlay micro-churn when L1 overlay drift stays inside deadband
-        # and no safety brake (CB, DD brake, or forced zero exit) requires an immediate cut.
+        # Suppress 4h Portable Alpha Overlay micro-churn when L1 overlay drift stays inside deadband,
+        # while NEVER suppressing any safety-driven reduction (CB halt, forced exit, or tightening of
+        # vol / DD / zero-netting margin / stressed-MMR governors).
+        _any_gov_tight = min(
+            _f(pa_telemetry.get("vol_governor_mult"), 1.0),
+            _f(pa_telemetry.get("dd_brake_mult"), 1.0),
+            _f(pa_telemetry.get("zero_netting_margin_mult"), 1.0),
+            _f(pa_telemetry.get("mmr_guard_mult"), 1.0),
+        ) < (1.0 - 1e-9)
+        _has_safety_reduction = _any_gov_tight and (
+            sum(pa_post_overlay_usd.values()) < sum(prev_overlay_usd.values()) - 1e-2
+            or any(
+                _f(pa_post_overlay_usd.get(k_p)) < _f(prev_overlay_usd.get(k_p)) - 1e-2
+                for k_p in prev_overlay_usd
+            )
+        )
+        _prev_ov_tot = sum(_f(v) for v in prev_overlay_usd.values())
+        _prev_exceeds_cap = _prev_ov_tot > (eff_cfg.max_portable_alpha_overlay_weight * max(pre_ov_gross, 1.0) + 1e-2)
         if (
             cfg.portable_alpha_rebal_deadband_pct > 0.0
             and prev_overlay_usd
             and not cb_halted
             and port_dd_for_pa < cfg.portable_alpha_dd_brake_start_pct
+            and not _has_safety_reduction
+            and not _prev_exceeds_cap
             and not any(
                 _f(prev_overlay_usd.get(k_p)) > 1.0 and _f(pa_post_overlay_usd.get(k_p)) <= 1.0
                 for k_p in prev_overlay_usd
@@ -6890,6 +6913,11 @@ def run_autopilot_tick(
             if ov_l1_pct < float(cfg.portable_alpha_rebal_deadband_pct):
                 pa_post_overlay_usd = dict(prev_overlay_usd)
                 pa_telemetry["overlay_usd"] = pa_post_overlay_usd
+                pa_telemetry["overlay_weights"] = {
+                    k_o: round(v_o / max(pre_ov_gross, 1.0), 6)
+                    for k_o, v_o in pa_post_overlay_usd.items()
+                    if v_o > 1e-5
+                }
                 pa_telemetry["overlay_total_usd"] = round(sum(pa_post_overlay_usd.values()), 2)
                 pa_telemetry["overlay_total_weight_pct"] = round(
                     sum(pa_post_overlay_usd.values()) / max(pre_ov_gross, 1.0) * 100.0, 2
