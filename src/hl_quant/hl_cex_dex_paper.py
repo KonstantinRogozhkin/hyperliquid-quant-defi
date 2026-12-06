@@ -176,6 +176,7 @@ class CexDexPaperConfig:
     ewma_alpha: float = 0.35
     use_ewma_entry_gate: bool = True
     ewma_entry_gate_ratio: float = 1.0  # Allow calibrated persistent EWMA >= ratio * entry_apr_pct (e.g. 0.85)
+    require_ewma_6h_spot_ratio: float = 0.0  # Opt-in (>0, e.g. 0.70): block raw 1h spikes when ewma < ratio * spot_apr
     enable_dynamic_slip_payback_gate: bool = False  # Replace rigid static 4-5 bps L2 slip cap with <=24h dynamic payback gate
     max_dynamic_l2_slip_bps: float = 16.0
     max_dynamic_slip_payback_hours: float = 24.0
@@ -387,7 +388,7 @@ def _sanitize_cex_dex_position(raw_pos: dict[str, Any], cfg: CexDexPaperConfig) 
     pos["opened_ms"] = max(0, _int_safe(pos.get("opened_ms"), 0))
     pos["last_accrual_ms"] = max(0, _int_safe(pos.get("last_accrual_ms"), 0))
     pos["missing_quote_ticks"] = max(0, _int_safe(pos.get("missing_quote_ticks"), 0))
-    for streak_k in ("missing_streak", "hard_flip_streak", "ewma_exit_streak", "low_apr_streak"):
+    for streak_k in ("missing_streak", "hard_flip_streak", "ewma_exit_streak", "low_apr_streak", "underwater_roe_streak"):
         if streak_k in pos:
             pos[streak_k] = _sanitize_streak_val(pos.get(streak_k))
     for opt_k in ("limit_px", "entry_hl_limit_px", "entry_cex_limit_px", "entry_alo_fill_prob", "mae_bps", "mfe_bps"):
@@ -1649,6 +1650,11 @@ def run_cex_dex_paper_tick(
                     "funding_pnl_usd": round(_f(c_pos.get("cum_funding_usd")), 4),
                     "basis_pnl_usd": round(_f(c_pos.get("cum_basis_mtm_usd")), 4),
                     "entry_spread_apr_pct": _f(c_pos.get("entry_spread_apr_pct")),
+                    "ewma_24h_apr_at_entry": _f(c_pos.get("ewma_24h_apr_at_entry")),
+                    "signal_source": str(
+                        c_pos.get("signal_source")
+                        or ("ewma_24h_funding" if _f(c_pos.get("ewma_24h_apr_at_entry")) != 0.0 else "spot_1h_funding")
+                    ),
                     "spread_apr_pct": _f(c_pos.get("live_spread_apr_pct")),
                     "mae_bps": c_pos.get("mae_bps"),
                     "mfe_bps": c_pos.get("mfe_bps"),
@@ -1888,10 +1894,13 @@ def run_cex_dex_paper_tick(
                             * (14.0 / 365.0)
                             * locked_cap_uw
                         )
+                        uw_cost_ok = paid_back_now or (
+                            shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
+                        )
                         uw_base_qualifies = (
                             hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours))
                             and live_roe_uw < (t0_bench_uw - float(cfg.underwater_roe_exit_gap_apr_pct))
-                            and shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
+                            and uw_cost_ok
                         )
                         if uw_base_qualifies:
                             if not eff_defer_soft_cex_exit:
@@ -1992,6 +2001,7 @@ def run_cex_dex_paper_tick(
 
         # 4. Update persistence streaks & open new entries respecting <=25% single CEX cap
         ewma_apr_by_key: dict[str, float] = dict(state.get("ewma_apr_by_key") or {})
+        warmed_ewma_keys: set[str] = set()
         spread_hist_by_key: dict[str, list[list[float]]] = {
             str(k): [[float(pt_row[0]), float(pt_row[1])] for pt_row in (v or []) if isinstance(pt_row, (list, tuple)) and len(pt_row) >= 2]
             for k, v in (state.get("spread_history_by_key") or {}).items()
@@ -2008,6 +2018,8 @@ def run_cex_dex_paper_tick(
                 if not math.isfinite(live_r_apr):
                     continue
                 prev_e = ewma_apr_by_key.get(s_key)
+                if prev_e is not None:
+                    warmed_ewma_keys.add(s_key)
                 ewma_v = live_r_apr if prev_e is None else (alpha * live_r_apr + (1.0 - alpha) * float(prev_e))
                 ewma_apr_by_key[s_key] = round(ewma_v, 4)
 
@@ -2178,7 +2190,15 @@ def run_cex_dex_paper_tick(
                 eff_ewma_floor = venue_entry_apr * max(0.5, min(1.0, float(cfg.ewma_entry_gate_ratio)))
                 venue_min_persist = cfg.min_persistence_ticks_for(v)
                 req_streak = 1 if fast_track_ok else venue_min_persist
-                ewma_failed = bool(cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok)
+                ewma_spot_ratio_failed = bool(
+                    cfg.require_ewma_6h_spot_ratio > 0.0
+                    and apr_cand > 0.0
+                    and ewma_apr < float(cfg.require_ewma_6h_spot_ratio) * apr_cand
+                )
+                ewma_failed = bool(
+                    (cfg.use_ewma_entry_gate and ewma_apr < eff_ewma_floor and not fast_track_ok)
+                    or ewma_spot_ratio_failed
+                )
                 persist_failed = streak_count(spread_streaks.get(s_key)) < req_streak
                 basis_prem_failed = False
                 hl_prem_bps = 0.0
@@ -2217,6 +2237,11 @@ def run_cex_dex_paper_tick(
                     pre_failed.append("timing_gate")
 
                 if ewma_failed:
+                    ewma_detail = (
+                        f"ewma_spot_ratio={ewma_apr / max(apr_cand, 1e-6):.2f}<{cfg.require_ewma_6h_spot_ratio:.2f}"
+                        if (ewma_spot_ratio_failed and ewma_apr >= eff_ewma_floor)
+                        else f"ewma={ewma_apr:.1f}%<{eff_ewma_floor:.1f}%"
+                    )
                     record_gate_rejection(
                         state,
                         ts_ms=ts_ms,
@@ -2224,7 +2249,7 @@ def run_cex_dex_paper_tick(
                         venue=v,
                         apr_pct=apr_cand,
                         reason="ewma_gate",
-                        detail=f"ewma={ewma_apr:.1f}%<{eff_ewma_floor:.1f}%",
+                        detail=ewma_detail,
                         direction=cand_dir,
                         short_hl=cand_short_hl,
                         failed_gates=pre_failed,
@@ -3125,6 +3150,11 @@ def run_cex_dex_paper_tick(
                 tick_costs_usd += entry_cost
                 free_cash = round(free_cash - pair_margin - entry_cost, 4)
                 per_cex_locked[v] = per_cex_locked.get(v, 0.0) + leg_margin
+                signal_source = (
+                    "spot_1h_funding"
+                    if (fast_track_ok or not cfg.use_ewma_entry_gate or s_key not in warmed_ewma_keys)
+                    else "ewma_24h_funding"
+                )
                 positions[coin] = {
                     "coin": coin,
                     "cex_venue": v,
@@ -3150,6 +3180,7 @@ def run_cex_dex_paper_tick(
                     "live_spread_apr_pct": r["spread_apr_pct"],
                     "ewma_24h_apr_at_entry": round(float(ewma_apr), 4),
                     "ewma_spread_apr_pct": round(float(ewma_apr), 4),
+                    "signal_source": signal_source,
                     "entry_l2_slip_bps": round(l2_slip, 2),
                     "entry_exec_slip_bps": round(exec_slip_bps, 4),
                     "concave_slice_count": int(concave_slice_count),
@@ -3206,6 +3237,8 @@ def run_cex_dex_paper_tick(
                         "entry_cex_limit_px": entry_cex_limit_px,
                         "post_only_safe": entry_alo_post_only_safe,
                         "notional_usd": eff_clip_usd,
+                        "ewma_24h_apr_at_entry": round(float(ewma_apr), 4),
+                        "signal_source": signal_source,
                         "cost_usd": round(entry_cost, 4),
                         "final_net_pnl_usd": round(-entry_cost, 4),
                         "paid_back": False,

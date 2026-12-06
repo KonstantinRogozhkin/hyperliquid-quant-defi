@@ -502,6 +502,7 @@ def _prioritize_calibrated_coins(
     hip3_growth_mode: bool,
     max_calibration_age_hours: float,
     now_ms: int | None = None,
+    require_fresh_calibration: bool = False,
 ) -> tuple[str, ...]:
     """Order freshly calibrated coins ahead of newly discovered uncalibrated ones to keep MM universe synced."""
     if not discovered:
@@ -516,20 +517,18 @@ def _prioritize_calibrated_coins(
     if not isinstance(cal_doc, dict) or not cal_doc:
         return tuple(discovered)
     eff_now = int(now_ms if now_ms and now_ms > 0 else time.time() * 1000.0)
-    max_age_ms = max(0.0, float(max_calibration_age_hours)) * 3_600_000.0
-    fresh_calibrated: list[str] = []
-    for coin, row in cal_doc.items():
-        if not isinstance(row, dict) or not row.get("calibration_ok"):
-            continue
-        c_str = str(coin).strip()
-        if not c_str:
-            continue
-        if hip3_growth_mode and not mm.is_hip3_growth_market(c_str):
-            continue
-        obs_ms = int(row.get("observed_at_ms") or 0)
-        if obs_ms <= 0 or (max_age_ms > 0.0 and (eff_now - obs_ms) > max_age_ms):
-            continue
-        fresh_calibrated.append(c_str)
+    uni = mm.resolve_mm_universe(
+        data_root=data_root,
+        discovered_coins=discovered,
+        cal_map=cal_doc,
+        hip3_growth_mode=hip3_growth_mode,
+        hip3_growth_only=hip3_growth_mode,
+        max_calibration_age_hours=max_calibration_age_hours,
+        require_fresh_calibration=require_fresh_calibration,
+        now_ms=eff_now,
+        allow_fresh_fallback=False,
+    )
+    fresh_calibrated = list(uni["fresh_calibrated_coins"])
     if not fresh_calibrated:
         return tuple(discovered)
     # Load T-KAN IC & calibration spread/vol metrics BEFORE slicing [:len(discovered)]
@@ -597,10 +596,11 @@ def _prioritize_calibrated_coins(
             ic_tier = 2
         else:
             ic_tier = 1
-        return (bad_tier, uncal_tier, ic_tier)
+        return (uncal_tier, bad_tier, ic_tier)
 
     ordered = sorted(pool, key=_ic_and_quality_key)
-    return tuple(ordered[: len(discovered)])
+    eff_limit = max(len(discovered), len(fresh_set))
+    return tuple(ordered[:eff_limit])
 
 
 @app.command()
@@ -746,6 +746,41 @@ def main(
         envvar="HL_MM_ENABLE_BTC_DVOL_GUARD",
         help="Apply fail-open Deribit BTC DVOL regime guard (MM-only: widen 2x & 0.25x inv cap above 60, halt above 75)",
     ),
+    asset_vol_warn_sigma_1s_bps: float = typer.Option(
+        0.0,
+        "--asset-vol-warn-sigma-1s-bps",
+        min=0.0,
+        envvar="HL_MM_ASSET_VOL_WARN_SIGMA_1S_BPS",
+        help="Non-crypto HIP-3 1s vol warn threshold (bps) -> 2.0x spread + 0.25x inv cap (0 = disabled)",
+    ),
+    asset_vol_halt_sigma_1s_bps: float = typer.Option(
+        0.0,
+        "--asset-vol-halt-sigma-1s-bps",
+        min=0.0,
+        envvar="HL_MM_ASSET_VOL_HALT_SIGMA_1S_BPS",
+        help="Non-crypto HIP-3 1s vol halt threshold (bps) -> asset_vol_halt (0 = disabled)",
+    ),
+    asia_toxicity_mult: float = typer.Option(
+        1.0,
+        "--asia-toxicity-mult",
+        min=1.0,
+        envvar="HL_MM_ASIA_TOXICITY_MULT",
+        help="Spread toxicity multiplier during Asia session (00:00-08:00 UTC)",
+    ),
+    weekend_spread_mult: float = typer.Option(
+        1.0,
+        "--weekend-spread-mult",
+        min=1.0,
+        envvar="HL_MM_WEEKEND_SPREAD_MULT",
+        help="Spread multiplier during weekend session",
+    ),
+    max_quote_age_sec: float = typer.Option(
+        0.0,
+        "--max-quote-age-sec",
+        min=0.0,
+        envvar="HL_MM_MAX_QUOTE_AGE_SEC",
+        help="Maximum quote age ceiling in seconds (clamped <= 2.0s when > 0)",
+    ),
 ) -> None:
     raw_coins = coins.strip()
     if not raw_coins:
@@ -759,7 +794,10 @@ def main(
         if hip3_growth_only is None
         else bool(hip3_growth_only)
     )
+    eff_max_quote_age_sec = min(2.0, float(max_quote_age_sec)) if max_quote_age_sec > 0.0 else 0.0
     eff_refresh_ms = max(50.0, min(500.0, float(quote_refresh_ms)))
+    if eff_max_quote_age_sec > 0.0:
+        eff_refresh_ms = min(eff_refresh_ms, eff_max_quote_age_sec * 1000.0)
     eff_us_open_mult = (
         max(1.0, float(us_open_toxicity_mult))
         if us_open_toxicity_mult is not None
@@ -785,6 +823,11 @@ def main(
         "tighten_unloading_quote_on_inventory": True,
         "continuous_funding_skew_beta": 0.50,
         "require_book_half_spread_ge_calibrated": bool(require_book_half_spread_ge_calibrated),
+        "asset_vol_warn_sigma_1s_bps": max(0.0, float(asset_vol_warn_sigma_1s_bps)),
+        "asset_vol_halt_sigma_1s_bps": max(0.0, float(asset_vol_halt_sigma_1s_bps)),
+        "asia_toxicity_mult": max(1.0, float(asia_toxicity_mult)),
+        "weekend_spread_mult": max(1.0, float(weekend_spread_mult)),
+        "max_quote_age_sec": eff_max_quote_age_sec,
     }
     params = (
         mm.ASParams.mm_v31_hip3_growth(**common_param_kwargs)
@@ -873,9 +916,24 @@ def main(
                 coin_tuple,
                 hip3_growth_mode=bool(hip3_growth_mode and eff_maker_fee > 0.0),
                 max_calibration_age_hours=max_calibration_age_hours,
+                require_fresh_calibration=bool(require_fresh_calibration),
             )
         else:
-            coin_tuple = tuple(c.strip() for c in raw_coins.split(",") if c.strip())
+            req_coins = tuple(c.strip() for c in raw_coins.split(",") if c.strip())
+            if require_fresh_calibration and req_coins:
+                uni_cli = mm.resolve_mm_universe(
+                    data_root=data_root,
+                    requested_coins=req_coins,
+                    hip3_growth_mode=hip3_growth_mode,
+                    hip3_growth_only=eff_hip3_only,
+                    maker_fee_bps=eff_maker_fee,
+                    require_fresh_calibration=True,
+                    max_calibration_age_hours=max_calibration_age_hours,
+                    persist=True,
+                )
+                coin_tuple = tuple(uni_cli["active_coins"])
+            else:
+                coin_tuple = req_coins
         if not coin_tuple:
             if not is_auto:
                 raise typer.BadParameter("coins must be non-empty")

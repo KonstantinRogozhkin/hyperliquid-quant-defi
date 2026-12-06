@@ -174,9 +174,12 @@ class RiskLimits:
     # to the actual confirmed fill (cancelling unfilled first leg with zero orphan delta).
     two_leg_sequential_mode: bool = False
     two_leg_first_leg_timeout_s: float = 12.0
+    two_leg_second_leg_timeout_s: float = 0.0
+    leg_chase_mid_shift_bps: float = 5.0
     # Controlled IOC crossing slippage collar (bps) for leg-chase, reduce-only unwind, and
     # residual beta fallback hedges (always clamped by oracle deviation / exit collar bounds).
     ioc_chase_slippage_bps: float = 5.0
+    max_ioc_slippage_bps: float = 15.0
 
     @classmethod
     def strict_testnet_alo(cls, **overrides: Any) -> "RiskLimits":
@@ -4804,18 +4807,6 @@ def _execute_two_leg_sequential(
 
         slot_notional = max(planned_a_ntl, planned_b_ntl, 1e-9)
         if hasattr(adapter, "place_ioc_order") and slot_notional > 1e-6:
-            if scaled_b:
-                cur_acct = fetch_account_fn()
-                resting_b = [
-                    o
-                    for o in cur_acct.open_orders
-                    if str(o.get("coin") or "") in leg_b_coins
-                    and safe_int(o.get("oid")) not in f_oids
-                    and not bool(o.get("reduceOnly"))
-                ]
-                if resting_b and poll_s > 0.0:
-                    sleep_fn(min(poll_s, max(0.05, timeout_s * 0.25)))
-                    cur_acct = fetch_account_fn()
             def _post_trade_imbalance_usd(acct_snap: AccountSnapshot) -> float:
                 imb = 0.0
                 seen_imb_coins: set[str] = set()
@@ -4833,6 +4824,64 @@ def _execute_two_leg_sequential(
                     cur_sz_i = float(acct_snap.positions_sz.get(o_imb.coin, 0.0) or 0.0)
                     imb += (cur_sz_i - intended_sz_i) * mid_i
                 return imb
+
+            if scaled_b:
+                second_timeout_s = max(0.0, float(limits.two_leg_second_leg_timeout_s))
+                mid_shift_bps_cap = max(0.0, float(limits.leg_chase_mid_shift_bps))
+                cur_acct = fetch_account_fn()
+                resting_b = [
+                    o
+                    for o in cur_acct.open_orders
+                    if str(o.get("coin") or "") in leg_b_coins
+                    and safe_int(o.get("oid")) not in f_oids
+                    and not bool(o.get("reduceOnly"))
+                ]
+                if second_timeout_s > 0.0 and resting_b:
+                    init_mid_b = {
+                        c_b: 0.5 * (cur_bbo[c_b][0] + cur_bbo[c_b][1])
+                        for c_b in leg_b_coins
+                        if c_b in cur_bbo and (cur_bbo[c_b][0] + cur_bbo[c_b][1]) > 0.0
+                    }
+                    b_start = monotonic_fn()
+                    while resting_b and abs(_post_trade_imbalance_usd(cur_acct)) > 0.015 * slot_notional:
+                        elapsed_b = monotonic_fn() - b_start
+                        if elapsed_b >= second_timeout_s:
+                            break
+                        if fetch_bbo_fn is not None and init_mid_b and mid_shift_bps_cap > 0.0:
+                            fresh_bbo_b = fetch_bbo_fn(sorted(init_mid_b.keys()))
+                            for c_b, m0 in init_mid_b.items():
+                                if c_b in fresh_bbo_b:
+                                    cur_bbo[c_b] = fresh_bbo_b[c_b]
+                                    m1 = 0.5 * (fresh_bbo_b[c_b][0] + fresh_bbo_b[c_b][1])
+                                    if m0 > 0.0 and m1 > 0.0:
+                                        shift_bps = abs(m1 - m0) / m0 * 10_000.0
+                                        if shift_bps >= mid_shift_bps_cap:
+                                            events.append(
+                                                {
+                                                    "unit": unit_label,
+                                                    "phase": "second_leg_mid_shift_triggered",
+                                                    "coin": c_b,
+                                                    "shift_bps": round(shift_bps, 4),
+                                                    "limit_bps": mid_shift_bps_cap,
+                                                }
+                                            )
+                                            resting_b = []
+                                            break
+                            if not resting_b:
+                                break
+                        step_b = min(poll_s if poll_s > 0.0 else 0.1, max(0.01, second_timeout_s - elapsed_b))
+                        sleep_fn(step_b)
+                        cur_acct = fetch_account_fn()
+                        resting_b = [
+                            o
+                            for o in cur_acct.open_orders
+                            if str(o.get("coin") or "") in leg_b_coins
+                            and safe_int(o.get("oid")) not in f_oids
+                            and not bool(o.get("reduceOnly"))
+                        ]
+                elif resting_b and poll_s > 0.0:
+                    sleep_fn(min(poll_s, max(0.05, timeout_s * 0.25)))
+                    cur_acct = fetch_account_fn()
 
             def _ioc_passes_stp(ord_cand: PlannedOrder) -> bool:
                 if not sibling_open_orders_by_subaccount:
@@ -4894,6 +4943,29 @@ def _execute_two_leg_sequential(
                 if not still_resting_b and abs(unhedged_delta_usd) > 0.015 * slot_notional:
                     ioc_submitted = False
                     child_cap_usd = float(limits.max_child_usd) if float(limits.max_child_usd) > 0.0 else float("inf")
+                    eff_ioc_collar_bps = (
+                        min(float(limits.ioc_chase_slippage_bps), float(limits.max_ioc_slippage_bps))
+                        if float(limits.max_ioc_slippage_bps) > 0.0
+                        else float(limits.ioc_chase_slippage_bps)
+                    )
+
+                    def _ioc_oracle_ok(coin_chk: str, mid_chk: float) -> bool:
+                        r_chk = float(cur_ref_px.get(coin_chk) or 0.0)
+                        if r_chk > 0.0 and mid_chk > 0.0:
+                            dev_bps = abs(mid_chk - r_chk) / r_chk * 10_000.0
+                            if dev_bps >= 50.0:
+                                events.append(
+                                    {
+                                        "unit": unit_label,
+                                        "phase": "ioc_oracle_guard_blocked",
+                                        "coin": coin_chk,
+                                        "dev_bps": round(dev_bps, 4),
+                                        "limit_bps": 50.0,
+                                    }
+                                )
+                                return False
+                        return True
+
                     # Prefer completing liquid leg_b coins whose remaining target reduces abs(unhedged_delta_usd)
                     if abs(unhedged_delta_usd) >= float(limits.min_order_usd):
                         seen_comp_coins: set[str] = set()
@@ -4906,7 +4978,7 @@ def _execute_two_leg_sequential(
                             seen_comp_coins.add(o_b.coin)
                             bid_b, ask_b, _ = cur_bbo[o_b.coin]
                             mid_b = 0.5 * (bid_b + ask_b)
-                            if mid_b <= 0.0:
+                            if mid_b <= 0.0 or not _ioc_oracle_ok(o_b.coin, mid_b):
                                 continue
                             base_b = float(entry_base_pos_b.get(o_b.coin, 0.0) or 0.0)
                             intended_b = base_b + float(expected_signed_sz_b.get(o_b.coin, 0.0) or 0.0)
@@ -4924,7 +4996,7 @@ def _execute_two_leg_sequential(
                                 bid_b,
                                 ask_b,
                                 spec_b.sz_decimals,
-                                collar_bps=limits.ioc_chase_slippage_bps,
+                                collar_bps=eff_ioc_collar_bps,
                                 ref_px=float(cur_ref_px.get(o_b.coin) or 0.0),
                                 max_oracle_dev_pct=_effective_entry_oracle_dev_cap(o_b.coin, limits),
                             )
@@ -4987,7 +5059,7 @@ def _execute_two_leg_sequential(
                             close_side = "sell" if cur_sz_ex > 0.0 else "buy"
                             bid_ex, ask_ex, _ = cur_bbo[o_ex.coin]
                             mid_ex = 0.5 * (bid_ex + ask_ex)
-                            if mid_ex <= 0.0:
+                            if mid_ex <= 0.0 or not _ioc_oracle_ok(o_ex.coin, mid_ex):
                                 continue
                             spec_ex = meta[o_ex.coin]
                             ioc_px = _ioc_cross_price(
@@ -4995,7 +5067,7 @@ def _execute_two_leg_sequential(
                                 bid_ex,
                                 ask_ex,
                                 spec_ex.sz_decimals,
-                                collar_bps=limits.ioc_chase_slippage_bps,
+                                collar_bps=eff_ioc_collar_bps,
                                 ref_px=float(cur_ref_px.get(o_ex.coin) or 0.0),
                                 max_oracle_dev_pct=float(limits.max_exit_oracle_collar_pct),
                             )
@@ -6651,6 +6723,8 @@ def reconcile_unhedged_leg_imbalance(
     initial_bbo: dict[str, tuple[float, float, int]] | None = None,
     pair_groups: Sequence[dict[str, float]] | None = None,
     cancel_unconfirmed_coins: set[str] | None = None,
+    sibling_open_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None = None,
+    own_subaccount: str | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -6662,6 +6736,27 @@ def reconcile_unhedged_leg_imbalance(
     """
     eff_limits = limits or RiskLimits()
     foreign = set(foreign_coins or ())
+
+    def _reconcile_ioc_passes_stp(ord_cand: PlannedOrder) -> bool:
+        if not sibling_open_orders_by_subaccount:
+            return True
+        from hl_quant.hl_portfolio_netting import check_subaccount_stp_conflicts
+
+        kept, conflicts = check_subaccount_stp_conflicts(
+            [ord_cand],
+            sibling_open_orders_by_subaccount,
+            own_subaccount=own_subaccount,
+        )
+        if conflicts or not kept:
+            actions.append(
+                {
+                    "action": "ioc_stp_blocked",
+                    "order": ord_cand.to_dict(),
+                    "conflicts": len(conflicts),
+                }
+            )
+            return False
+        return True
     unconfirmed_cancel_set = {str(c) for c in (cancel_unconfirmed_coins or set()) if c and str(c) not in foreign}
     has_long = any(float(w) > 1e-9 for c, w in target_weights.items() if c not in foreign)
     has_short = any(float(w) < -1e-9 for c, w in target_weights.items() if c not in foreign)
@@ -6910,6 +7005,8 @@ def reconcile_unhedged_leg_imbalance(
             tif="Ioc",
             reduce_only=False,
         )
+        if not _reconcile_ioc_passes_stp(ord_ioc):
+            continue
         resp = adapter.place_ioc_order(ord_ioc)
         actions.append({"action": "chase_ioc", "order": ord_ioc.to_dict(), "response": resp})
         if _order_record_succeeded(resp):
@@ -6978,6 +7075,8 @@ def reconcile_unhedged_leg_imbalance(
                 tif="Ioc",
                 reduce_only=True,
             )
+            if not _reconcile_ioc_passes_stp(ord_ro):
+                continue
             resp = adapter.place_ioc_order(ord_ro)
             kind = "unwind_ioc"
         else:
@@ -7178,6 +7277,9 @@ def reconcile_unhedged_leg_imbalance(
             ord_fb = _next_fallback_order(imbalance_usd)
             if ord_fb is None:
                 break
+            if not _reconcile_ioc_passes_stp(ord_fb):
+                failed_fb_coins.add(ord_fb.coin)
+                continue
             resp = adapter.place_ioc_order(ord_fb)
             actions.append({"action": "fallback_hedge_ioc", "order": ord_fb.to_dict(), "response": resp})
             if _order_record_succeeded(resp):

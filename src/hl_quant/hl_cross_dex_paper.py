@@ -1589,10 +1589,13 @@ def run_cross_dex_paper_tick(
                     * (14.0 / 365.0)
                     * locked_cap_uw
                 )
+                uw_cost_ok = paid_back_now or (
+                    shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
+                )
                 uw_qualifies = (
                     hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours), payback_min_hold_h)
                     and live_roe_uw < (t0_bench_uw - float(cfg.underwater_roe_exit_gap_apr_pct))
-                    and shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
+                    and uw_cost_ok
                 )
                 if uw_qualifies:
                     pos["underwater_roe_streak"] = pc.advance_streak(

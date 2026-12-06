@@ -114,6 +114,7 @@ class BorosPaperConfig:
     use_market_cost_model: bool = False
     enable_settle_fee_accrual: bool = False
     htm_catastrophic_stop_nav_pct: float = 2.5
+    child_clip_usd: float = 0.0  # Opt-in child clip size (USD) for concave impact + inter-clip decay modeling
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -191,14 +192,42 @@ def _coin_margin_hedge_leg_bps(mkt_or_pos: dict[str, Any] | None, cfg: BorosPape
     return 4.5 * eff_mr
 
 
+def _concave_child_sliced_impact_bps(
+    base_impact_bps: float,
+    total_notional_usd: float,
+    child_clip_usd: float,
+    *,
+    decay_rho: float = 0.25,
+) -> float:
+    """Compute realistic concave child-sliced book impact with residual inter-clip decay."""
+    if child_clip_usd <= 0.0 or total_notional_usd <= child_clip_usd:
+        return max(0.0, float(base_impact_bps))
+    eff_base = max(0.25, float(base_impact_bps))
+    n_clips = max(1, math.ceil(total_notional_usd / child_clip_usd))
+    eff_clip = total_notional_usd / n_clips
+    clip_imp = eff_base * ((eff_clip / total_notional_usd) ** 0.5)
+    rho = max(0.0, min(0.8, float(decay_rho)))
+    total_imp = sum(
+        clip_imp * sum(rho ** (i - j) for j in range(i + 1))
+        for i in range(n_clips)
+    )
+    return round(total_imp / n_clips, 4)
+
+
 def _effective_boros_cost_bps(
     days_to_maturity: float,
     cfg: BorosPaperConfig,
     *,
     mkt: dict[str, Any] | None = None,
     used_l2_vwap_entry: bool | None = None,
+    total_notional_usd: float | None = None,
 ) -> tuple[float, float, float, float, float]:
     """Return ``(rt_cost_bps, entry_cost_bps, exit_cost_bps, eff_perp_rt_bps, eff_boros_rt_bps)``."""
+    eff_tot_ntl = (
+        float(total_notional_usd)
+        if (total_notional_usd is not None and total_notional_usd > 0.0)
+        else float(cfg.slot_notional_usd)
+    )
     eff_perp_rt = max(0.0, float(cfg.perp_round_trip_cost_bps)) if cfg.include_perp_hedge_cost else 0.0
     raw_boros = max(0.0, float(cfg.boros_fee_bps))
     if cfg.use_market_cost_model and isinstance(mkt, dict):
@@ -220,6 +249,14 @@ def _effective_boros_cost_bps(
         )
         entry_book_bps = 0.0 if (cfg.use_maker_entry_order or vwap_entry_used) else l2_half_bps
         exit_book_bps = (0.5 if cfg.use_limit_exit_order else 1.0) * l2_half_bps
+        if cfg.child_clip_usd > 0.0:
+            if not cfg.use_maker_entry_order:
+                entry_book_bps = _concave_child_sliced_impact_bps(
+                    entry_book_bps if entry_book_bps > 0.0 else l2_half_bps,
+                    eff_tot_ntl,
+                    cfg.child_clip_usd,
+                )
+            exit_book_bps = _concave_child_sliced_impact_bps(exit_book_bps, eff_tot_ntl, cfg.child_clip_usd)
         coin_hedge_leg_bps = _coin_margin_hedge_leg_bps(mkt, cfg)
         entry_bps = 0.5 * eff_perp_rt + entry_fee_bps + entry_book_bps + coin_hedge_leg_bps
         exit_bps = 0.5 * eff_perp_rt + exit_fee_bps + exit_book_bps + coin_hedge_leg_bps
@@ -241,6 +278,10 @@ def _effective_boros_cost_bps(
     # Include a realistic 0.5 bps/leg YU book-crossing floor when perp hedge cost is excluded or TTM-scaled.
     book_entry_bps = 0.0 if cfg.use_maker_entry_order else 0.5
     book_exit_bps = 0.25 if cfg.use_limit_exit_order else 0.5
+    if cfg.child_clip_usd > 0.0:
+        if not cfg.use_maker_entry_order:
+            book_entry_bps = _concave_child_sliced_impact_bps(book_entry_bps, eff_tot_ntl, cfg.child_clip_usd)
+        book_exit_bps = _concave_child_sliced_impact_bps(book_exit_bps, eff_tot_ntl, cfg.child_clip_usd)
     entry_boros = 0.0 if cfg.use_maker_entry_order else 0.5 * eff_boros_rt
     entry_bps = 0.5 * eff_perp_rt + entry_boros + book_entry_bps
     exit_boros = (0.25 if cfg.use_limit_exit_order else 0.5) * eff_boros_rt
@@ -1212,7 +1253,9 @@ def run_boros_paper_tick(
                 for cost_k in ("l2_half_spread_apr_pct", "taker_fee_bps", "settle_fee_apr_pct", "collateral_symbol"):
                     if live_mkt_exit.get(cost_k) is not None:
                         exit_cost_mkt[cost_k] = live_mkt_exit[cost_k]
-            _, _, pos_exit_cost_bps, _, _ = _effective_boros_cost_bps(rem_days, cfg, mkt=exit_cost_mkt)
+            _, _, pos_exit_cost_bps, _, _ = _effective_boros_cost_bps(
+                rem_days, cfg, mkt=exit_cost_mkt, total_notional_usd=notional
+            )
             # At maturity settlement, Boros book/taker exit fees are waived, while coin-margined
             # collateral delta hedges still incur their closing trading fee leg.
             maturity_exit_bps = _coin_margin_hedge_leg_bps(pos, cfg)
@@ -1587,7 +1630,9 @@ def run_boros_paper_tick(
             sym_u = str(cand.get("symbol") or "").strip().upper()
             if mid in positions or mid in closed_this_tick or (sym_u and (sym_u in open_symbols or sym_u in closed_symbols_this_tick)):
                 continue
-            _, cand_entry_bps, _, _, _ = _effective_boros_cost_bps(cand["days_to_maturity"], cfg, mkt=cand)
+            _, cand_entry_bps, _, _, _ = _effective_boros_cost_bps(
+                cand["days_to_maturity"], cfg, mkt=cand, total_notional_usd=eff_slot_notional
+            )
             entry_cost = eff_slot_notional * cand_entry_bps * 1e-4
             tick_costs_usd += entry_cost
             free_collateral = max(0.0, free_collateral - req_collateral - entry_cost)

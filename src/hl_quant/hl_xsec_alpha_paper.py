@@ -19,6 +19,7 @@ Design invariants:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
@@ -37,6 +38,7 @@ from hl_quant.hl_payback import (
     accrue_idle_cash_reserve_yield,
     apply_idle_cash_reserve_sweep_to_state,
 )
+from hl_quant.hl_portfolio_netting import SleeveOrderIntent
 from hl_quant.hl_telemetry_diagnostics import (
     finalize_closed_position_timeline,
     record_gate_rejection,
@@ -146,6 +148,74 @@ class XSecAlphaConfig:
     @property
     def base_fee_bps(self) -> float:
         return self.maker_fee_bps if self.use_maker_alo else self.taker_fee_bps
+
+
+def _compute_one_way_cost_bps(cfg: XSecAlphaConfig, imp_bps: float) -> tuple[float, float, float]:
+    """Return ``(fee_bps, slippage_bps, one_way_bps)`` for ALO maker or IOC taker execution."""
+    fee_bps = float(cfg.base_fee_bps)
+    if cfg.use_maker_alo:
+        slippage_bps = (
+            min(float(cfg.min_slippage_bps), 0.25 * imp_bps)
+            if imp_bps > 0.0
+            else float(cfg.min_slippage_bps)
+        )
+    else:
+        slippage_bps = max(float(cfg.min_slippage_bps), 0.5 * imp_bps)
+    return fee_bps, slippage_bps, fee_bps + slippage_bps
+
+
+def _compute_coin_btc_betas(
+    candles_by_coin: dict[str, list[dict[str, Any]]] | None,
+    coins: Iterable[str],
+    *,
+    now_ms: int,
+    beta_lookback_hours: int = 168,
+) -> dict[str, float]:
+    """Compute trailing rolling OLS BTC betas for ``coins`` from closed hourly candles."""
+    if not candles_by_coin:
+        return {}
+    btc_series = _extract_closed_hourly_closes(candles_by_coin.get("BTC") or [], now_ms=now_ms)
+    btc_ret_by_ts: dict[int, float] = {}
+    for i in range(1, len(btc_series)):
+        t_prev, p_prev = btc_series[i - 1]
+        t_cur, p_cur = btc_series[i]
+        if t_cur - t_prev == MS_PER_HOUR and p_prev > 0.0 and p_cur > 0.0:
+            btc_ret_by_ts[t_cur] = math.log(p_cur / p_prev)
+    if len(btc_ret_by_ts) < 24:
+        return {}
+
+    lb_beta = max(48, int(beta_lookback_hours))
+    out: dict[str, float] = {}
+    for coin in coins:
+        if coin == "BTC":
+            out["BTC"] = 1.0
+            continue
+        series = _extract_closed_hourly_closes(candles_by_coin.get(coin) or [], now_ms=now_ms)
+        if len(series) < 26:
+            continue
+        coin_rets: list[tuple[int, float]] = []
+        for i in range(1, len(series)):
+            t_p, p_p = series[i - 1]
+            t_c, p_c = series[i]
+            if t_c - t_p == MS_PER_HOUR and p_p > 0.0 and p_c > 0.0:
+                coin_rets.append((t_c, math.log(p_c / p_p)))
+        paired_x: list[float] = []
+        paired_y: list[float] = []
+        for t_c, r_c in coin_rets[-lb_beta:]:
+            r_b = btc_ret_by_ts.get(t_c)
+            if r_b is not None:
+                paired_x.append(r_b)
+                paired_y.append(r_c)
+        if len(paired_x) >= 24:
+            x_arr = np.array(paired_x, dtype=np.float64)
+            y_arr = np.array(paired_y, dtype=np.float64)
+            var_x = float(np.var(x_arr))
+            if var_x > 1e-12:
+                cov_xy = float(np.mean((x_arr - np.mean(x_arr)) * (y_arr - np.mean(y_arr))))
+                out[coin] = max(0.0, min(3.0, cov_xy / var_x))
+            else:
+                out[coin] = 1.0
+    return out
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -1552,7 +1622,7 @@ def _project_post_deadband_targets(
     return out
 
 
-def run_xsec_alpha_paper_tick(
+def plan_xsec_alpha_tick_intents(
     client: httpx.Client | None = None,
     *,
     state_dir: Path,
@@ -1566,7 +1636,7 @@ def run_xsec_alpha_paper_tick(
     exit_only: bool = False,
     info_url: str = HL_INFO_URL,
 ) -> dict[str, Any]:
-    """Run one idempotent HyperCore Cross-Sectional Alpha paper tick."""
+    """Plan one idempotent HyperCore Cross-Sectional Alpha tick and return target intents."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
@@ -1583,6 +1653,7 @@ def run_xsec_alpha_paper_tick(
             "summary": build_summary(state),
             "tick": None,
             "trades": [],
+            "intents": [],
         }
 
     if live_ctxs is None or candles_by_coin is None:
@@ -1748,6 +1819,18 @@ def run_xsec_alpha_paper_tick(
         tick_funding_pnl = 0.0
         tick_idle_yield_usd = 0.0
 
+    fresh_betas: dict[str, float] = {}
+    if (not nav_guard_triggered) and positions and candles:
+        fresh_betas = _compute_coin_btc_betas(
+            candles,
+            positions.keys(),
+            now_ms=ts_ms,
+            beta_lookback_hours=cfg.beta_lookback_hours,
+        )
+        for coin_b, pos_b in positions.items():
+            if coin_b in fresh_betas:
+                pos_b["btc_beta"] = round(float(fresh_betas[coin_b]), 4)
+
     mid_equity = max(1.0, prev_equity + tick_price_pnl + tick_funding_pnl + tick_idle_yield_usd)
     hwm_cur = max(_f(state.get("hwm_equity_usd"), cfg.starting_capital_usd), mid_equity)
     dd_cur = max(0.0, (hwm_cur - mid_equity) / max(hwm_cur, 1.0) * 100.0)
@@ -1762,7 +1845,8 @@ def run_xsec_alpha_paper_tick(
     drift_recenter_needed = (
         (not nav_guard_triggered)
         and (not exit_only)
-        and len(positions) >= 2
+        and len(positions) >= 1
+        and (len(positions) >= 2 or bool(candles))
         and (
             (abs(pre_net_dollar) / mid_equity) > 0.025
             or (
@@ -1995,7 +2079,8 @@ def run_xsec_alpha_paper_tick(
                         vol_c = max(1e-4, _f((sig_meta.get("vols") or {}).get(coin), 0.01))
                         exp_edge_bps = score_c * vol_c * math.sqrt(max(1.0, float(cfg.rebalance_interval_hours))) * 1e4 * 0.05
                         eff_imp_c = imp_bps_cur if (imp_bps_cur is not None and imp_bps_cur >= 0.0) else cfg.max_impact_spread_bps
-                        rt_cost_bps_c = 2.0 * (cfg.base_fee_bps + max(cfg.min_slippage_bps, 0.5 * eff_imp_c))
+                        _, _, one_way_bps_c = _compute_one_way_cost_bps(cfg, eff_imp_c)
+                        rt_cost_bps_c = 2.0 * one_way_bps_c
                         if exp_edge_bps < float(cfg.min_expected_edge_to_cost_ratio) * max(rt_cost_bps_c, 1e-6):
                             edge_cost_blocked = True
                             record_gate_rejection(
@@ -2138,6 +2223,116 @@ def run_xsec_alpha_paper_tick(
                 exec_planned_targets = recentered
                 exec_valid_coins = rc_valid
 
+    intents: list[SleeveOrderIntent] = []
+    if exec_planned_targets is not None:
+        for coin in exec_valid_coins:
+            raw_target_ntl = exec_planned_targets.get(coin, 0.0)
+            cur_pos = positions.get(coin)
+            cur_signed_ntl = _f(cur_pos.get("signed_notional_usd"), 0.0) if cur_pos else 0.0
+            delta_ntl = raw_target_ntl - cur_signed_ntl
+            if abs(delta_ntl) > 1e-6:
+                intents.append(
+                    SleeveOrderIntent(
+                        intent_id=f"{cfg.strategy_id}:{ts_ms}:{coin}",
+                        sleeve_id=cfg.strategy_id,
+                        venue="hypercore",
+                        coin=coin,
+                        target_signed_notional_usd=raw_target_ntl,
+                        current_signed_notional_usd=cur_signed_ntl,
+                        delta_usd=delta_ntl,
+                        urgency="batch_hourly",
+                        max_slip_bps=cfg.max_impact_spread_bps,
+                        tif="Alo" if cfg.use_maker_alo else "Ioc",
+                        ts_ms=ts_ms,
+                    )
+                )
+
+    return {
+        "skipped": False,
+        "ts_ms": ts_ms,
+        "state_dir": state_dir,
+        "state_path": state_path,
+        "ticks_path": ticks_path,
+        "trades_path": trades_path,
+        "cfg": cfg,
+        "state": state,
+        "positions": positions,
+        "ctxs": ctxs,
+        "sig_meta": sig_meta,
+        "fresh_betas": fresh_betas,
+        "exec_planned_targets": exec_planned_targets,
+        "exec_valid_coins": exec_valid_coins,
+        "did_rebalance": did_rebalance,
+        "did_drift_recenter": did_drift_recenter,
+        "dd_cur": dd_cur,
+        "dt_hours": dt_hours,
+        "prev_equity": prev_equity,
+        "prev_swept": prev_swept,
+        "prev_last_idle_ms": prev_last_idle_ms,
+        "eff_idle_apr_pct": eff_idle_apr_pct,
+        "tick_price_pnl": tick_price_pnl,
+        "tick_funding_pnl": tick_funding_pnl,
+        "tick_idle_yield_usd": tick_idle_yield_usd,
+        "tick_costs": tick_costs,
+        "rebal_turnover_usd": rebal_turnover_usd,
+        "trade_rows": trade_rows,
+        "closed_returns_bps": closed_returns_bps,
+        "nav_guard_triggered": nav_guard_triggered,
+        "build_sha": build_sha,
+        "cfg_hash": cfg_hash,
+        "intents": intents,
+    }
+
+
+def apply_xsec_alpha_fills(
+    plan: dict[str, Any],
+    *,
+    fee_override_by_coin: dict[str, float | dict[str, float]] | None = None,
+) -> dict[str, Any]:
+    """Commit planned cross-sectional fills (with optional pre-trade netted cost overrides) and persist ledgers."""
+    if plan.get("skipped"):
+        return {
+            "skipped": True,
+            "reason": plan.get("reason", "min_tick_interval"),
+            "state": plan["state"],
+            "summary": plan["summary"],
+            "tick": None,
+            "trades": [],
+        }
+
+    ts_ms: int = int(plan["ts_ms"])
+    state_dir: Path = plan["state_dir"]
+    state_path: Path = plan["state_path"]
+    ticks_path: Path = plan["ticks_path"]
+    trades_path: Path = plan["trades_path"]
+    cfg: XSecAlphaConfig = plan["cfg"]
+    state: dict[str, Any] = plan["state"]
+    positions: dict[str, dict[str, Any]] = plan["positions"]
+    ctxs: dict[str, dict[str, Any]] = plan["ctxs"]
+    sig_meta: dict[str, Any] = plan["sig_meta"]
+    fresh_betas: dict[str, float] = plan.get("fresh_betas") or {}
+    exec_planned_targets: dict[str, float] | None = plan["exec_planned_targets"]
+    exec_valid_coins: list[str] = plan["exec_valid_coins"]
+    did_rebalance: bool = bool(plan["did_rebalance"])
+    did_drift_recenter: bool = bool(plan["did_drift_recenter"])
+    dd_cur: float = float(plan["dd_cur"])
+    dt_hours: float = float(plan["dt_hours"])
+    prev_equity: float = float(plan["prev_equity"])
+    prev_swept: float = float(plan["prev_swept"])
+    prev_last_idle_ms: int = int(plan["prev_last_idle_ms"])
+    eff_idle_apr_pct: float = float(plan["eff_idle_apr_pct"])
+    tick_price_pnl: float = float(plan["tick_price_pnl"])
+    tick_funding_pnl: float = float(plan["tick_funding_pnl"])
+    tick_idle_yield_usd: float = float(plan["tick_idle_yield_usd"])
+    tick_costs: float = float(plan["tick_costs"])
+    rebal_turnover_usd: float = float(plan["rebal_turnover_usd"])
+    trade_rows: list[dict[str, Any]] = list(plan["trade_rows"])
+    closed_returns_bps: list[float] = list(plan["closed_returns_bps"])
+    nav_guard_triggered: bool = bool(plan["nav_guard_triggered"])
+    build_sha: str = str(plan["build_sha"])
+    cfg_hash: str = str(plan["cfg_hash"])
+    sig_betas = sig_meta.get("betas") if isinstance(sig_meta.get("betas"), dict) else {}
+
     # Phase C: execute finalized planned orders (full rebalance OR neutrality-only drift re-center)
     if exec_planned_targets is not None:
         for coin in exec_valid_coins:
@@ -2145,7 +2340,7 @@ def run_xsec_alpha_paper_tick(
             cur_px = _f(c_ctx.get("mark_px"), 0.0)
             imp_bps_opt = _opt_f(c_ctx.get("impact_spread_bps"))
             imp_bps = imp_bps_opt if (imp_bps_opt is not None and imp_bps_opt >= 0.0) else cfg.max_impact_spread_bps
-            one_way_bps = cfg.base_fee_bps + max(cfg.min_slippage_bps, 0.5 * imp_bps)
+            fee_bps, slippage_bps, one_way_bps = _compute_one_way_cost_bps(cfg, imp_bps)
 
             raw_target_ntl = exec_planned_targets.get(coin, 0.0)
             cur_pos = positions.get(coin)
@@ -2156,8 +2351,35 @@ def run_xsec_alpha_paper_tick(
 
             trade_ntl = abs(delta_ntl)
             if trade_ntl <= 1e-6:
+                if cur_pos is not None:
+                    if coin in sig_betas:
+                        cur_pos["btc_beta"] = round(float(sig_betas[coin]), 4)
+                    elif coin in fresh_betas:
+                        cur_pos["btc_beta"] = round(float(fresh_betas[coin]), 4)
                 continue
-            fee_usd = trade_ntl * (one_way_bps * 1e-4)
+
+            if fee_override_by_coin is not None and coin in fee_override_by_coin:
+                ov = fee_override_by_coin[coin]
+                if isinstance(ov, dict):
+                    fee_part_usd = max(0.0, _f(ov.get("fee_usd"), 0.0))
+                    slip_part_usd = max(0.0, _f(ov.get("slippage_usd"), 0.0))
+                    fee_usd = max(0.0, _f(ov.get("cost_usd"), fee_part_usd + slip_part_usd))
+                    eff_slippage_bps = _f(
+                        ov.get("slippage_bps"),
+                        (slip_part_usd / trade_ntl * 1e4) if trade_ntl > 1e-9 else 0.0,
+                    )
+                else:
+                    fee_usd = max(0.0, _f(ov, 0.0))
+                    fee_share = (fee_bps / one_way_bps) if one_way_bps > 1e-9 else 0.5
+                    fee_part_usd = fee_usd * fee_share
+                    slip_part_usd = max(0.0, fee_usd - fee_part_usd)
+                    eff_slippage_bps = (slip_part_usd / trade_ntl * 1e4) if trade_ntl > 1e-9 else 0.0
+            else:
+                fee_part_usd = trade_ntl * (fee_bps * 1e-4)
+                slip_part_usd = trade_ntl * (slippage_bps * 1e-4)
+                fee_usd = fee_part_usd + slip_part_usd
+                eff_slippage_bps = slippage_bps
+
             tick_costs += fee_usd
             rebal_turnover_usd += trade_ntl
 
@@ -2165,8 +2387,13 @@ def run_xsec_alpha_paper_tick(
                 assert cur_pos is not None
                 # Split exit vs new-side open fee cleanly on sign flip
                 close_ntl = abs(cur_signed_ntl)
-                close_fee = close_ntl * (one_way_bps * 1e-4)
-                open_fee = max(0.0, fee_usd - close_fee)
+                close_ratio = min(1.0, max(0.0, close_ntl / trade_ntl)) if trade_ntl > 1e-9 else 1.0
+                close_fee_part = fee_part_usd * close_ratio
+                close_slip_part = slip_part_usd * close_ratio
+                close_fee = close_fee_part + close_slip_part
+                open_fee_part = max(0.0, fee_part_usd - close_fee_part)
+                open_slip_part = max(0.0, slip_part_usd - close_slip_part)
+                open_fee = open_fee_part + open_slip_part
                 tot_cost = _f(cur_pos.get("cum_cost_usd")) + close_fee
                 tot_fund = _f(cur_pos.get("cum_funding_usd"))
                 tot_price = _f(cur_pos.get("cum_price_pnl_usd"))
@@ -2208,6 +2435,11 @@ def run_xsec_alpha_paper_tick(
                         "notional_usd": round(close_ntl, 2),
                         "price": cur_px,
                         "cost_usd": round(close_fee, 4),
+                        "entry_fee_usd": round(_f(cur_pos.get("entry_fee_usd"), 0.0), 4),
+                        "entry_slippage_usd": round(_f(cur_pos.get("entry_slippage_usd"), 0.0), 4),
+                        "exit_fee_usd": round(close_fee_part, 4),
+                        "exit_slippage_usd": round(close_slip_part, 4),
+                        "slippage_bps": round(eff_slippage_bps, 4),
                         "round_trip_cost_usd": round(tot_cost, 4),
                         "funding_pnl_usd": round(tot_fund, 4),
                         "basis_pnl_usd": round(tot_price, 4),
@@ -2235,11 +2467,15 @@ def run_xsec_alpha_paper_tick(
                         "last_accrual_ms": ts_ms,
                         "hours_held": 0.0,
                         "entry_cost_usd": round(open_fee, 4),
+                        "entry_fee_usd": round(open_fee_part, 4),
+                        "entry_slippage_usd": round(open_slip_part, 4),
+                        "cum_fee_usd": round(open_fee_part, 4),
+                        "cum_slippage_usd": round(open_slip_part, 4),
                         "cum_cost_usd": round(open_fee, 4),
                         "cum_funding_usd": 0.0,
                         "cum_price_pnl_usd": 0.0,
                         "net_pnl_usd": round(-open_fee, 4),
-                        "btc_beta": round(float((sig_meta.get("betas") or {}).get(coin, 1.0)), 4),
+                        "btc_beta": round(float(sig_betas.get(coin, fresh_betas.get(coin, 1.0))), 4),
                         "build_sha": build_sha,
                         "config_hash": cfg_hash,
                     }
@@ -2254,6 +2490,11 @@ def run_xsec_alpha_paper_tick(
                             "notional_usd": round(abs(raw_target_ntl), 2),
                             "price": cur_px,
                             "cost_usd": round(open_fee, 4),
+                            "entry_fee_usd": round(open_fee_part, 4),
+                            "entry_slippage_usd": round(open_slip_part, 4),
+                            "exit_fee_usd": 0.0,
+                            "exit_slippage_usd": 0.0,
+                            "slippage_bps": round(eff_slippage_bps, 4),
                             "exit_reason": "signal_flip_open",
                             "build_sha": build_sha,
                             "config_hash": cfg_hash,
@@ -2275,11 +2516,15 @@ def run_xsec_alpha_paper_tick(
                     "last_accrual_ms": ts_ms,
                     "hours_held": 0.0,
                     "entry_cost_usd": round(fee_usd, 4),
+                    "entry_fee_usd": round(fee_part_usd, 4),
+                    "entry_slippage_usd": round(slip_part_usd, 4),
+                    "cum_fee_usd": round(fee_part_usd, 4),
+                    "cum_slippage_usd": round(slip_part_usd, 4),
                     "cum_cost_usd": round(fee_usd, 4),
                     "cum_funding_usd": 0.0,
                     "cum_price_pnl_usd": 0.0,
                     "net_pnl_usd": round(-fee_usd, 4),
-                    "btc_beta": round(float((sig_meta.get("betas") or {}).get(coin, 1.0)), 4),
+                    "btc_beta": round(float(sig_betas.get(coin, fresh_betas.get(coin, 1.0))), 4),
                     "build_sha": build_sha,
                     "config_hash": cfg_hash,
                 }
@@ -2294,6 +2539,11 @@ def run_xsec_alpha_paper_tick(
                         "notional_usd": round(abs(raw_target_ntl), 2),
                         "price": cur_px,
                         "cost_usd": round(fee_usd, 4),
+                        "entry_fee_usd": round(fee_part_usd, 4),
+                        "entry_slippage_usd": round(slip_part_usd, 4),
+                        "exit_fee_usd": 0.0,
+                        "exit_slippage_usd": 0.0,
+                        "slippage_bps": round(eff_slippage_bps, 4),
                         "exit_reason": "neutrality_recenter" if (did_drift_recenter and not did_rebalance) else "rebalance_open",
                         "build_sha": build_sha,
                         "config_hash": cfg_hash,
@@ -2301,17 +2551,23 @@ def run_xsec_alpha_paper_tick(
                 )
             elif cur_pos is not None:
                 # Same-side resize
+                is_trim = abs(raw_target_ntl) < abs(cur_signed_ntl)
                 cur_pos["qty"] = raw_target_ntl / cur_px
                 cur_pos["last_mark_px"] = cur_px
                 cur_pos["notional_usd"] = round(abs(raw_target_ntl), 2)
                 cur_pos["signed_notional_usd"] = round(raw_target_ntl, 2)
                 cur_pos["margin_locked_usd"] = _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage)
+                cur_pos["cum_fee_usd"] = round(_f(cur_pos.get("cum_fee_usd")) + fee_part_usd, 4)
+                cur_pos["cum_slippage_usd"] = round(_f(cur_pos.get("cum_slippage_usd")) + slip_part_usd, 4)
                 cur_pos["cum_cost_usd"] = round(_f(cur_pos.get("cum_cost_usd")) + fee_usd, 4)
                 cur_pos["net_pnl_usd"] = round(
                     _f(cur_pos.get("cum_price_pnl_usd")) + _f(cur_pos.get("cum_funding_usd")) - cur_pos["cum_cost_usd"],
                     4,
                 )
-                cur_pos["btc_beta"] = round(float((sig_meta.get("betas") or {}).get(coin, cur_pos.get("btc_beta", 1.0))), 4)
+                cur_pos["btc_beta"] = round(
+                    float(sig_betas.get(coin, fresh_betas.get(coin, cur_pos.get("btc_beta", 1.0)))),
+                    4,
+                )
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
@@ -2322,6 +2578,11 @@ def run_xsec_alpha_paper_tick(
                         "notional_usd": round(trade_ntl, 2),
                         "price": cur_px,
                         "cost_usd": round(fee_usd, 4),
+                        "entry_fee_usd": 0.0 if is_trim else round(fee_part_usd, 4),
+                        "entry_slippage_usd": 0.0 if is_trim else round(slip_part_usd, 4),
+                        "exit_fee_usd": round(fee_part_usd, 4) if is_trim else 0.0,
+                        "exit_slippage_usd": round(slip_part_usd, 4) if is_trim else 0.0,
+                        "slippage_bps": round(eff_slippage_bps, 4),
                         "exit_reason": "neutrality_recenter" if (did_drift_recenter and not did_rebalance) else "rebalance_resize",
                         "build_sha": cur_pos.get("build_sha") or build_sha,
                         "config_hash": cur_pos.get("config_hash") or cfg_hash,
@@ -2407,3 +2668,34 @@ def run_xsec_alpha_paper_tick(
         "tick": tick_row,
         "trades": trade_rows,
     }
+
+
+def run_xsec_alpha_paper_tick(
+    client: httpx.Client | None = None,
+    *,
+    state_dir: Path,
+    cfg: XSecAlphaConfig = XSecAlphaConfig(),
+    now_ms: int | None = None,
+    live_ctxs: dict[str, dict[str, Any]] | None = None,
+    candles_by_coin: dict[str, list[dict[str, Any]]] | None = None,
+    funding_by_coin: dict[str, list[dict[str, Any]]] | None = None,
+    btc_dvol_snap: dict[str, Any] | None = None,
+    force_rebalance: bool = False,
+    exit_only: bool = False,
+    info_url: str = HL_INFO_URL,
+) -> dict[str, Any]:
+    """Run one idempotent HyperCore Cross-Sectional Alpha paper tick."""
+    plan = plan_xsec_alpha_tick_intents(
+        client,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=now_ms,
+        live_ctxs=live_ctxs,
+        candles_by_coin=candles_by_coin,
+        funding_by_coin=funding_by_coin,
+        btc_dvol_snap=btc_dvol_snap,
+        force_rebalance=force_rebalance,
+        exit_only=exit_only,
+        info_url=info_url,
+    )
+    return apply_xsec_alpha_fills(plan)

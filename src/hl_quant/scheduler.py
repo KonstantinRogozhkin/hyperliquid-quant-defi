@@ -249,6 +249,10 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", "0.35"),
             "--leg-chase-timeout-s",
             "20.0",
+            "--two-leg-second-leg-timeout-s",
+            os.environ.get("HL_TESTNET_SECOND_LEG_TIMEOUT_S", "15.0"),
+            "--max-ioc-slippage-bps",
+            os.environ.get("HL_TESTNET_MAX_IOC_SLIPPAGE_BPS", "15.0"),
             "--neutralize-net",
         ]
         if _env_flag("HL_TESTNET_TWO_LEG_SEQUENTIAL", True):
@@ -382,6 +386,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
             "--underwater-roe-exit-gap-apr-pct",
             os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
+            "--require-ewma-6h-spot-ratio",
+            os.environ.get("HL_CEX_DEX_REQUIRE_EWMA_6H_SPOT_RATIO", "0.70"),
         ]
         if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True):
             cmd.append("--streak-decay-hysteresis")
@@ -453,6 +459,8 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--variational-rwa")
         else:
             cmd.append("--no-variational-rwa")
+        if _env_flag("HL_HIP3_ALLOW_WEEKEND_EXTREME_CARRY", True):
+            cmd.append("--allow-weekend-extreme-carry-entries")
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -629,6 +637,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_PORTABLE_ALPHA_REBAL_DEADBAND_PCT", "1.5"),
             "--max-xs-cluster-weight",
             os.environ.get("HL_AP_MAX_XS_CLUSTER_WEIGHT", "0.32"),
+            "--max-daily-hlp-inflow-weight",
+            os.environ.get("HL_AP_MAX_DAILY_HLP_INFLOW_WEIGHT", "0.025"),
         ]
         if _env_flag("HL_AP_UNCERTAINTY_ADJUSTED_PAYBACK", True):
             cmd.append("--uncertainty-adjusted-payback")
@@ -688,6 +698,12 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--scale-bootstrap-by-deployed-frac")
         if _env_flag("HL_AP_USE_MAKER_REBAL_COSTS", True):
             cmd.append("--use-sleeve-maker-rebalance-costs")
+        if _env_flag("HL_AP_ENABLE_CTA_REGIME_GATE", True):
+            cmd.append("--enable-cta-regime-gate")
+        if _env_flag("HL_AP_CTA_DISABLE_ALT_LONGS", True):
+            cmd.append("--cta-disable-alt-longs")
+        if _env_flag("HL_AP_EXCLUDE_NEG_ACTIVE_SPOT_PERP", True):
+            cmd.append("--exclude-negative-active-alpha-spot-perp")
         if _env_flag("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", False):
             cmd.append("--enforce-readiness-caps")
         else:
@@ -851,6 +867,10 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_STAT_ARB_STATIONARITY_LOOKBACK_BARS", "168"),
             "--target-risk-usd",
             os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "1900"),
+            "--treasury-margin-buffer-share",
+            os.environ.get("HL_STAT_ARB_TREASURY_MARGIN_BUFFER_SHARE", "0.02"),
+            "--min-cash-buffer-share",
+            os.environ.get("HL_STAT_ARB_MIN_CASH_BUFFER_SHARE", "0.02"),
         ]
         if _env_flag("HL_STAT_ARB_VOL_ADAPTIVE_ENTRY_Z", True):
             cmd.append("--enable-vol-adaptive-entry-z")
@@ -909,6 +929,14 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper"),
             "--min-book-spread-bps",
             os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "4.0"),
+            "--asset-vol-warn-sigma-1s-bps",
+            os.environ.get("HL_MM_ASSET_VOL_WARN_SIGMA_1S_BPS", "10.0"),
+            "--asset-vol-halt-sigma-1s-bps",
+            os.environ.get("HL_MM_ASSET_VOL_HALT_SIGMA_1S_BPS", "18.0"),
+            "--asia-toxicity-mult",
+            os.environ.get("HL_MM_ASIA_TOXICITY_MULT", "1.5"),
+            "--max-quote-age-sec",
+            os.environ.get("HL_MM_MAX_QUOTE_AGE_SEC", "2.0"),
         ]
         mm_coins = os.environ.get("HL_MM_COINS", "").strip()
         if mm_coins:
@@ -974,6 +1002,9 @@ def build_job_specs() -> list[JobSpec]:
             "--use-maker-entry-order",
             "--underwater-require-nonpositive-edge",
             "--use-market-margin-ratio",
+            "--child-clip-usd",
+            os.environ.get("HL_BOROS_CHILD_CLIP_USD", "5000"),
+            "--limit-exit",
         ]
 
     def _micro_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -1012,6 +1043,8 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
             "--enforce-entry-window",
         ]
+        if _env_flag("HL_MICRO_ALPHA_OI_SCALED_CLIP_GATE", True):
+            cmd.append("--enable-oi-scaled-clip-gate")
         if _env_flag("HL_MICRO_ALPHA_ECONOMIC_SPREAD_GATE", True):
             cmd.append("--economic-spread-gate")
         else:
@@ -1048,6 +1081,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_XSEC_ALPHA_FSHOCK_WEIGHT", "0.0"),
             "--premium-disloc-weight",
             os.environ.get("HL_XSEC_ALPHA_PDISLOC_WEIGHT", "0.0"),
+            "--margin-buffer-share",
+            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
         ]
 
@@ -1075,6 +1110,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_XS_FSHOCK_EMA_ALPHA", "0.08"),
             "--rebalance-deadband-frac",
             os.environ.get("HL_XS_FSHOCK_DEADBAND_FRAC", "0.03"),
+            "--margin-buffer-share",
+            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
         ]
 
@@ -1102,6 +1139,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_XS_SVOL_EMA_ALPHA", "0.04"),
             "--rebalance-deadband-frac",
             os.environ.get("HL_XS_SVOL_DEADBAND_FRAC", "0.03"),
+            "--margin-buffer-share",
+            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
             "--dvol-spike-guard",
         ]
@@ -1129,7 +1168,9 @@ def build_job_specs() -> list[JobSpec]:
             "--weight-ema-alpha",
             os.environ.get("HL_XS_CLV_EMA_ALPHA", "0.03"),
             "--rebalance-deadband-frac",
-            os.environ.get("HL_XS_CLV_DEADBAND_FRAC", "0.03"),
+            os.environ.get("HL_XS_CLV_DEADBAND_FRAC", "0.06"),
+            "--margin-buffer-share",
+            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
         ]
 
@@ -1157,6 +1198,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_XS_FVR_EMA_ALPHA", "0.025"),
             "--rebalance-deadband-frac",
             os.environ.get("HL_XS_FVR_DEADBAND_FRAC", "0.03"),
+            "--margin-buffer-share",
+            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
         ]
 

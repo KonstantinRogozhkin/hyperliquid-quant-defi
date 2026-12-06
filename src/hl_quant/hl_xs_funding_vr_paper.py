@@ -52,6 +52,7 @@ def default_xs_funding_vr_config(
     rebalance_deadband_frac: float = 0.03,
     use_maker_alo: bool = True,
     idle_cash_lending_apr_pct: float | None = None,
+    margin_buffer_share: float = 0.05,
     blacklisted_coins: tuple[str, ...] = (),
 ) -> xsec.XSecAlphaConfig:
     """Return the validated ``W4_NFRC30_VR14_Z`` configuration for ``xs_funding_vr_paper``."""
@@ -97,7 +98,7 @@ def default_xs_funding_vr_config(
         dd_half_leverage_pct=8.0,
         dd_halt_entries_pct=12.0,
         idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
-        margin_buffer_share=0.05,
+        margin_buffer_share=margin_buffer_share,
         blacklisted_coins=blacklisted_coins,
         strategy_id=STRATEGY_ID,
     )

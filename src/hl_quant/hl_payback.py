@@ -71,6 +71,72 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
+_HYPEREVM_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
+    ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
+    ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
+    ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
+    ("morpho_feusdt0_apy_pct", "morpho_feusdt0_tvl_usd"),
+    ("hyperbeat_usdc_apy_pct", "hyperbeat_usdc_tvl_usd"),
+    ("felix_feusd_stability_apy_pct", "felix_feusd_stability_tvl_usd"),
+    ("hyperliquid_earn_usdc_apy_pct", "hyperliquid_earn_usdc_tvl_usd"),
+)
+
+_CROSS_CHAIN_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
+    ("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),
+    ("eth_fluid_lite_usdc_apy_pct", "eth_fluid_lite_usdc_tvl_usd"),
+)
+
+
+def compute_tier0_lending_apr_from_snapshots(
+    ys_doc: dict[str, Any] | None,
+    evm_doc: dict[str, Any] | None = None,
+    *,
+    default_tier0_apr_pct: float = 10.42,
+    min_tvl_usd: float = 1_000_000.0,
+) -> float | None:
+    """Resolve live Tier-0 lending APR across all 7 HyperEVM pools + cross-chain Tier-0 top-3 average."""
+    from hl_quant.hl_hyperevm_yield_stack import is_tier0_lending_pool_eligible
+
+    tier0_candidates: list[float] = []
+    cross_chain_tier0: list[float] = []
+    if isinstance(ys_doc, dict):
+        ys_in = ys_doc.get("inputs") if isinstance(ys_doc.get("inputs"), dict) else ys_doc
+        for apy_key, tvl_key in _HYPEREVM_TIER0_POOL_KEYS:
+            if not is_tier0_lending_pool_eligible(ys_in, apy_key):
+                continue
+            apy_v = _sf(ys_in.get(apy_key), 0.0)
+            tvl_v = ys_in.get(tvl_key)
+            if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= min_tvl_usd):
+                tier0_candidates.append(min(25.0, apy_v))
+        for apy_key, tvl_key in _CROSS_CHAIN_TIER0_POOL_KEYS:
+            apy_v = _sf(ys_in.get(apy_key), 0.0)
+            tvl_v = ys_in.get(tvl_key)
+            if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= max(min_tvl_usd, 5_000_000.0)):
+                cross_chain_tier0.append(min(25.0, apy_v))
+
+    if not tier0_candidates and isinstance(evm_doc, dict):
+        for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
+            val = _sf(evm_doc.get(key), 0.0)
+            if val > 0.0:
+                tier0_candidates.append(min(25.0, val))
+        evm_in = evm_doc.get("inputs") if isinstance(evm_doc.get("inputs"), dict) else evm_doc
+        for apy_key, tvl_key in _HYPEREVM_TIER0_POOL_KEYS:
+            if not is_tier0_lending_pool_eligible(evm_in, apy_key):
+                continue
+            apy_v = _sf(evm_in.get(apy_key), 0.0)
+            tvl_v = evm_in.get(tvl_key)
+            if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= min_tvl_usd):
+                tier0_candidates.append(min(25.0, apy_v))
+
+    if cross_chain_tier0:
+        hevm_best = max(tier0_candidates) if tier0_candidates else float(default_tier0_apr_pct)
+        top_pools = sorted([hevm_best, *cross_chain_tier0], reverse=True)[:3]
+        return sum(top_pools) / len(top_pools)
+    if tier0_candidates:
+        return max(tier0_candidates)
+    return None
+
+
 def resolve_live_reserve_benchmark_apr(
     data_root: Path | None,
     *,
@@ -88,49 +154,17 @@ def resolve_live_reserve_benchmark_apr(
     if paper_sub != data_root:
         roots.append(paper_sub)
 
-    from hl_quant.hl_hyperevm_yield_stack import is_tier0_lending_pool_eligible
-
     for root in roots:
-        evm_doc = _read_json(root / "hl_hyperevm_defi" / "snapshot.json")
-        if evm_doc:
-            t0_cands: list[float] = []
-            for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
-                val = _sf(evm_doc.get(key), 0.0)
-                if val > 0.0:
-                    t0_cands.append(min(25.0, val))
-            inputs_doc = evm_doc.get("inputs") if isinstance(evm_doc.get("inputs"), dict) else evm_doc
-            for apy_key, tvl_key in (
-                ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
-                ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
-                ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
-            ):
-                if not is_tier0_lending_pool_eligible(inputs_doc, apy_key):
-                    continue
-                apy_v = _sf(inputs_doc.get(apy_key), 0.0)
-                tvl_v = inputs_doc.get(tvl_key)
-                if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= 1_000_000.0):
-                    t0_cands.append(min(25.0, apy_v))
-            if t0_cands:
-                tier0_apr = max(t0_cands)
-                break
         ys_doc = _read_json(root / "hl_hyperevm_yield_stack" / "snapshot.json")
-        if ys_doc:
-            ys_in = ys_doc.get("inputs") if isinstance(ys_doc.get("inputs"), dict) else ys_doc
-            t0_cands = []
-            for apy_key, tvl_key in (
-                ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
-                ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
-                ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
-            ):
-                if not is_tier0_lending_pool_eligible(ys_in, apy_key):
-                    continue
-                apy_v = _sf(ys_in.get(apy_key), 0.0)
-                tvl_v = ys_in.get(tvl_key)
-                if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= 1_000_000.0):
-                    t0_cands.append(min(25.0, apy_v))
-            if t0_cands:
-                tier0_apr = max(t0_cands)
-                break
+        evm_doc = _read_json(root / "hl_hyperevm_defi" / "snapshot.json")
+        resolved_t0 = compute_tier0_lending_apr_from_snapshots(
+            ys_doc,
+            evm_doc,
+            default_tier0_apr_pct=float(default_tier0_apr_pct),
+        )
+        if resolved_t0 is not None:
+            tier0_apr = resolved_t0
+            break
 
     for root in roots:
         oc_doc = _read_json(root / "hl_onchain_events" / "latest_snapshot.json")

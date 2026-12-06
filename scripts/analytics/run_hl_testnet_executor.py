@@ -323,9 +323,21 @@ def main(
         12.0,
         help="Seconds to wait for the less-liquid ALO leg to fill before cancelling in two-leg sequential mode",
     ),
+    two_leg_second_leg_timeout_s: float = typer.Option(
+        0.0,
+        help="Seconds to poll the second ALO leg before IOC completion/unwind (0.0 preserves legacy single-poll)",
+    ),
+    leg_chase_mid_shift_bps: float = typer.Option(
+        5.0,
+        help="Mid-price shift (bps) on second ALO leg that triggers immediate chase/completion",
+    ),
     ioc_chase_slippage_bps: float | None = typer.Option(
         None,
         help="Controlled IOC crossing slippage collar in bps for leg chase/unwind (default: HL_TESTNET_IOC_SLIPPAGE_BPS or 5.0)",
+    ),
+    max_ioc_slippage_bps: float = typer.Option(
+        15.0,
+        help="Maximum allowed IOC crossing slippage collar in bps for leg completion/unwind",
     ),
     watchdog_only: bool = typer.Option(
         False,
@@ -568,7 +580,10 @@ def main(
         enforce_paper_universe_parity=True,
         two_leg_sequential_mode=eff_two_leg_seq,
         two_leg_first_leg_timeout_s=max(0.0, float(two_leg_first_leg_timeout_s)),
+        two_leg_second_leg_timeout_s=max(0.0, float(two_leg_second_leg_timeout_s)),
+        leg_chase_mid_shift_bps=max(0.0, float(leg_chase_mid_shift_bps)),
         ioc_chase_slippage_bps=eff_ioc_slippage_bps,
+        max_ioc_slippage_bps=max(0.0, float(max_ioc_slippage_bps)),
     )
     adapter: ex.ExchangeAdapter | None = None
     spot_transfer_result: dict[str, object] | None = None

@@ -87,6 +87,7 @@ def main(
     use_market_cost_model: bool = typer.Option(True, "--use-market-cost-model/--legacy-cost-model", help="Price market-specific Boros takerFee, L2 half-spread, and coin-margin hedge costs"),
     enable_settle_fee_accrual: bool = typer.Option(True, "--enable-settle-fee-accrual/--no-settle-fee-accrual", help="Deduct continuous Boros settleFeeRate (0.10%/yr single-venue, 0.20%/yr spread) in hourly accrual"),
     htm_catastrophic_stop_nav_pct: float = typer.Option(2.5, help="Catastrophic HTM loss stop as % of sleeve starting NAV (0 = disabled)"),
+    child_clip_usd: float = typer.Option(0.0, "--child-clip-usd", help="Opt-in child clip size (USD) for concave impact + inter-clip decay modeling"),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without new entries"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -135,6 +136,7 @@ def main(
         use_market_cost_model=use_market_cost_model,
         enable_settle_fee_accrual=enable_settle_fee_accrual,
         htm_catastrophic_stop_nav_pct=htm_catastrophic_stop_nav_pct,
+        child_clip_usd=max(0.0, float(child_clip_usd)),
     )
     res = bp.run_boros_paper_tick(
         state_dir=state_dir,
