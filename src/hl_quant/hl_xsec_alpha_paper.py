@@ -1834,6 +1834,7 @@ def run_xsec_alpha_paper_tick(
             raw_targets_map: dict[str, float] = {}
             planned_targets_map: dict[str, float] = {}
             skipped_deadband_coins: list[str] = []
+            spread_capped_coins: dict[str, float] = {}
             valid_exec_coins: list[str] = []
             frozen_net_dollar_usd = 0.0
             frozen_net_beta_usd = 0.0
@@ -1879,17 +1880,26 @@ def run_xsec_alpha_paper_tick(
                     # opening a fresh opposite-side position until live spread returns within entry cap.
                     raw_targets_map[coin] = 0.0
                     planned_targets_map[coin] = 0.0
+                    spread_capped_coins[coin] = 0.0
+                elif (not is_closing) and (not is_opening) and (not is_flip) and in_spread_hysteresis_expand:
+                    # Keep liquidity-blocked expansions out of skipped_deadband_coins so neutrality
+                    # projection can never un-skip and expand a wide-spread coin past its held size.
+                    raw_targets_map[coin] = cur_signed_ntl
+                    planned_targets_map[coin] = cur_signed_ntl
+                    spread_capped_coins[coin] = abs(cur_signed_ntl)
                 elif (
                     (not is_closing)
                     and (not is_opening)
                     and (not is_flip)
                     and (not is_defensive_trim)
-                    and (abs(delta_ntl) < eff_coin_deadband_usd or in_spread_hysteresis_expand)
+                    and abs(delta_ntl) < eff_coin_deadband_usd
                 ):
                     planned_targets_map[coin] = cur_signed_ntl
                     skipped_deadband_coins.append(coin)
                 else:
                     planned_targets_map[coin] = raw_t
+                    if in_spread_hysteresis:
+                        spread_capped_coins[coin] = abs(raw_t)
 
             # Enforce guarded gross leverage ceiling when defensive DVOL / DD cut is active
             if defensive_gross_cut and eff_gross > 0.0:
@@ -1921,10 +1931,10 @@ def run_xsec_alpha_paper_tick(
                 for c in planned_targets_map:
                     nav_cap_c = cfg.max_single_coin_weight * mid_equity
                     c_oi_p = _f((ctxs.get(c) or {}).get("oi_usd"), 0.0)
-                    if cfg.max_coin_oi_share > 0.0 and c_oi_p > 0.0:
-                        proj_coin_caps[c] = min(nav_cap_c, c_oi_p * cfg.max_coin_oi_share)
-                    else:
-                        proj_coin_caps[c] = nav_cap_c
+                    cap_c = min(nav_cap_c, c_oi_p * cfg.max_coin_oi_share) if (cfg.max_coin_oi_share > 0.0 and c_oi_p > 0.0) else nav_cap_c
+                    if c in spread_capped_coins:
+                        cap_c = min(cap_c, spread_capped_coins[c])
+                    proj_coin_caps[c] = cap_c
                 planned_targets_map = _project_post_deadband_targets(
                     planned_targets_map,
                     raw_targets_map,

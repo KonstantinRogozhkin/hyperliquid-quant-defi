@@ -971,3 +971,148 @@ def test_portable_alpha_deadband_never_blocks_safety_governor_reduction(
     # Safety reduction MUST execute immediately (5000.0, NOT held at unsafe 6000.0)!
     assert pa["overlay_usd"]["stat_arb_paper"] == pytest.approx(5_000.0, abs=1.0)
     assert not pa.get("deadband_held")
+
+
+def test_xs_spread_blocked_expansion_never_unskipped_by_neutrality_projector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s_dir = tmp_path / "hl_xsec_spread_no_expand"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    h_ms = 3_600_000
+    t0 = 500_000 * h_ms
+    t1 = t0 + 12 * h_ms
+    _write_json(
+        s_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "hwm_equity_usd": 100_000.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0,
+            "rebalance_count": 1,
+            "positions": {
+                "WIDE": {"coin": "WIDE", "side": "short", "qty": -100.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 10_000.0, "signed_notional_usd": -10_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "ETH": {"coin": "ETH", "side": "long", "qty": 100.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 10_000.0, "signed_notional_usd": 10_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+            },
+        },
+    )
+    live_ctxs = {
+        "WIDE": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 18.0},
+        "ETH": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 3.0},
+    }
+    # Signal wants to expand WIDE from -$10k to -$20k while WIDE spread is 18 bps (> 12 bps entry cap)
+    monkeypatch.setattr(
+        xsec,
+        "compute_xsec_target_weights",
+        lambda **_kw: ({"WIDE": -0.20, "ETH": 0.20}, {"betas": {"WIDE": 1.0, "ETH": 1.0}}),
+    )
+    cfg = xsec.XSecAlphaConfig(max_impact_spread_bps=12.0, exit_impact_spread_mult=1.75, idle_cash_lending_apr_pct=0.0)
+    res = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t1,
+        live_ctxs=live_ctxs,
+        candles_by_coin={},
+    )
+    # WIDE must NOT expand past $10k; neutrality is restored by trimming ETH instead!
+    assert abs(res["state"]["positions"]["WIDE"]["signed_notional_usd"]) <= 10_000.0 + 1e-2
+    assert abs(res["state"]["net_delta_pct"]) <= 0.85
+
+
+def test_autopilot_payback_gate_rechecks_after_step_clamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _write_json(
+        data_root / "hl_stat_arb_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 101_000.0,
+            "positions": {"A/B": {"notional_a_usd": 40_000.0, "notional_b_usd": 40_000.0}},
+            "apr_pct": 25.0,
+            "trailing_dd_pct": 0.1,
+        },
+    )
+    _write_json(
+        data_root / "hl_cex_dex_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 101_000.0,
+            "positions": {"BTC": {"notional_usd": 50_000.0}},
+            "apr_pct": 40.0,
+            "trailing_dd_pct": 0.1,
+        },
+    )
+    t_now = 1_796_850_000_000
+    # Actual: stat_arb 0% (25% APR), cex_dex 40% (40% APR), tier0 60% (7% APR) -> 20.2% APR.
+    # Unclamped target: 40% / 34% / 26% -> 25.42% APR (positive),
+    # BUT after 6% step clamp: 6% / 34% / 60% -> 19.3% APR (NEGATIVE carry uplift!) -> MUST be rejected!
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 72 * 3_600_000,
+            "last_rebalance_ms": t_now - 72 * 3_600_000,
+            "rebalances_count": 1,
+            "sleeve_allocations_usd": {
+                "stat_arb_paper": 0.0,
+                "cex_dex_paper": 40_000.0,
+                "tier0_lending_reserve": 60_000.0,
+            },
+            "actual_weights": {
+                "stat_arb_paper": 0.0,
+                "cex_dex_paper": 0.40,
+                "tier0_lending_reserve": 0.60,
+            },
+            "target_weights": {
+                "stat_arb_paper": 0.0,
+                "cex_dex_paper": 0.40,
+                "tier0_lending_reserve": 0.60,
+            },
+            "cta_state": {},
+        },
+    )
+    monkeypatch.setattr(
+        ap,
+        "estimate_sleeve_expected_apr_pct",
+        lambda k_name, *_a, **_kw: {
+            "stat_arb_paper": 25.0,
+            "cex_dex_paper": 40.0,
+            "tier0_lending_reserve": 7.0,
+        }.get(k_name, 7.0),
+    )
+    monkeypatch.setattr(
+        ap,
+        "compute_autopilot_target_weights",
+        lambda *_a, **_kw: {
+            "stat_arb_paper": 0.40,
+            "cex_dex_paper": 0.34,
+            "tier0_lending_reserve": 0.26,
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        default_tier0_lending_apr_pct=7.0,
+        max_rebalance_step_weight=0.06,
+        target_weight_ewma_alpha=1.0,
+        rebalance_deadband_pct=5.0,
+        min_rebalance_interval_hours=24.0,
+        min_rebalance_gain_to_cost_ratio=3.0,
+        max_directional_weight=0.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    rt = res["state"]["risk_telemetry"]
+    assert rt["delta_expected_daily_net_carry_usd"] < 0.0
+    assert rt["rebalanced_this_tick"] is False
+    assert rt["rebalance_skip_reason"] == "payback_hurdle_failed"

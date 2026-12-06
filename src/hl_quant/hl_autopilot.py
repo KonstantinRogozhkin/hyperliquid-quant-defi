@@ -6099,6 +6099,82 @@ def run_autopilot_tick(
     def _est_sleeve_apr_pct(k_name: str) -> float:
         return estimate_sleeve_expected_apr_pct(k_name, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_cta)
 
+    # Finalize the non-breach executable target (including single-step unwind & symmetric step clamp)
+    # BEFORE flow-netting, cost estimation, and carry/payback gating so a step-clamped rotation with
+    # negative carry uplift is rejected before execution instead of slipping past the payback check.
+    planned_exec_weights = dict(exec_target_weights)
+    planned_dust_unwinds: list[str] = []
+    if not is_initial and not hard_breach:
+        planned_exec_weights, planned_dust_unwinds = _apply_single_step_unwind_cap(
+            planned_exec_weights,
+            actual_weights,
+            max_single_step_unwind_frac=cfg.max_single_step_unwind_frac,
+            dust_unwind_full_threshold_weight=cfg.dust_unwind_full_threshold_weight,
+            hlp_lockup_active=hlp_lockup_active,
+            locked_floor_weights={"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None,
+        )
+        if cfg.max_rebalance_step_weight > 0.0:
+            step_cap = max(0.005, float(cfg.max_rebalance_step_weight))
+            clamped = dict(planned_exec_weights)
+            step_delta_sum = 0.0
+            any_step_clamped = False
+            for k_st in list(clamped.keys()):
+                if k_st in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
+                    continue
+                if k_st in planned_dust_unwinds:
+                    continue
+                act_st = max(0.0, _f(actual_weights.get(k_st), 0.0))
+                tgt_st = max(0.0, _f(clamped.get(k_st), 0.0))
+                if abs(tgt_st - act_st) > step_cap + 1e-9:
+                    new_st = act_st + (step_cap if tgt_st > act_st else -step_cap)
+                    step_delta_sum += tgt_st - new_st
+                    clamped[k_st] = max(0.0, new_st)
+                    any_step_clamped = True
+            if any_step_clamped:
+                if abs(step_delta_sum) > 1e-9:
+                    t0_new = clamped.get("tier0_lending_reserve", 0.0) + step_delta_sum
+                    if t0_new >= 0.0:
+                        clamped["tier0_lending_reserve"] = t0_new
+                    else:
+                        clamped["tier0_lending_reserve"] = 0.0
+                        rem_def = -t0_new
+                        ys_avail_st = clamped.get("hyperevm_yield_stack", 0.0)
+                        take_ys_st = min(rem_def, ys_avail_st)
+                        clamped["hyperevm_yield_stack"] = max(0.0, ys_avail_st - take_ys_st)
+                        rem_def -= take_ys_st
+                        if rem_def > 1e-9:
+                            inc_st = {
+                                k_i: max(0.0, clamped[k_i] - _f(actual_weights.get(k_i), 0.0))
+                                for k_i in clamped
+                                if k_i not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+                            }
+                            inc_st_tot = sum(inc_st.values())
+                            if inc_st_tot > 1e-9:
+                                sc_i = min(1.0, rem_def / inc_st_tot)
+                                for k_i, d_i in inc_st.items():
+                                    clamped[k_i] = max(0.0, clamped[k_i] - d_i * sc_i)
+                s_cl = sum(clamped.values()) or 1.0
+                planned_exec_weights = {k_c: round(v_c / s_cl, 4) for k_c, v_c in clamped.items()}
+                diff_cl = round(1.0 - sum(planned_exec_weights.values()), 4)
+                if abs(diff_cl) > 0.0:
+                    planned_exec_weights["tier0_lending_reserve"] = round(
+                        max(0.0, planned_exec_weights.get("tier0_lending_reserve", 0.0) + diff_cl), 4
+                    )
+                if hlp_lockup_active:
+                    planned_exec_weights, _ = _apply_hlp_lockup_constraint(
+                        planned_exec_weights,
+                        actual_weights,
+                        hlp_lockup_active=hlp_lockup_active,
+                        max_hlp_reserve_weight=eff_cfg.max_hlp_reserve_weight,
+                        internal_hlp_share=internal_hlp_share,
+                        locked_hlp_weight=locked_hlp_weight,
+                        min_crisis_cta_floor_weight=eff_cfg.min_crisis_cta_floor_weight,
+                        cta_active=cta_active_now,
+                        sleeve_expected_apr=lockup_expected_apr,
+                        zero_position_sleeves=lockup_zero_pos,
+                        min_tier0_floor_under_lockup=lockup_t0_floor,
+                    )
+
     # Compute genuine current-rebalance cross-sleeve coin flow netting (never from stale prior-holdings overlap)
     flow_netting: dict[str, Any] = {
         "gross_flow_notional_usd": 0.0,
@@ -6112,7 +6188,7 @@ def run_autopilot_tick(
     }
     if not is_initial and gross_before_rebal > 0.0:
         try:
-            cand_target_alloc = {k: gross_before_rebal * w for k, w in exec_target_weights.items()}
+            cand_target_alloc = {k: gross_before_rebal * w for k, w in planned_exec_weights.items()}
             flow_netting = compute_rebalance_flow_netting(
                 data_root,
                 prev_alloc_usd=alloc_usd,
@@ -6174,10 +6250,10 @@ def run_autopilot_tick(
         0.5
         * sum(
             gross_before_rebal
-            * abs(exec_target_weights[k] - actual_weights.get(k, 0.0))
+            * abs(planned_exec_weights[k] - actual_weights.get(k, 0.0))
             * max(_min_cost_dep, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
             * (_sleeve_rebal_bps(k) / 1e4)
-            for k in exec_target_weights
+            for k in planned_exec_weights
             if k not in _reserve_leg_keys
         )
         if not is_initial
@@ -6185,7 +6261,7 @@ def run_autopilot_tick(
     )
     est_flow_netting_savings_usd = _compute_netting_savings_on_cost_basis(
         naive_cost_usd=est_naive_cost_usd,
-        tgt_w=exec_target_weights,
+        tgt_w=planned_exec_weights,
         act_w=actual_weights,
         netting_doc=flow_netting,
     )
@@ -6195,11 +6271,11 @@ def run_autopilot_tick(
     if not is_initial and gross_before_rebal > 0.0:
         cur_daily_c = sum(
             gross_before_rebal * actual_weights.get(k, 0.0) * (_est_sleeve_apr_pct(k) / 100.0) / 365.0
-            for k in exec_target_weights
+            for k in planned_exec_weights
         )
         new_daily_c = sum(
-            gross_before_rebal * exec_target_weights[k] * (_est_sleeve_apr_pct(k) / 100.0) / 365.0
-            for k in exec_target_weights
+            gross_before_rebal * planned_exec_weights[k] * (_est_sleeve_apr_pct(k) / 100.0) / 365.0
+            for k in planned_exec_weights
         )
         delta_expected_daily_net_carry_usd = new_daily_c - cur_daily_c
     expected_7d_yield_uplift_usd = round(delta_expected_daily_net_carry_usd * 7.0, 4)
@@ -6430,77 +6506,18 @@ def run_autopilot_tick(
                 cta_active=cta_active_now,
             )
         if not is_initial:
-            eff_target_weights, dust_unwound_sleeves = _apply_single_step_unwind_cap(
-                eff_target_weights,
-                actual_weights,
-                max_single_step_unwind_frac=1.0 if hard_breach else cfg.max_single_step_unwind_frac,
-                dust_unwind_full_threshold_weight=cfg.dust_unwind_full_threshold_weight,
-                hlp_lockup_active=hlp_lockup_active,
-                locked_floor_weights={"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None,
-            )
-            if (not hard_breach) and cfg.max_rebalance_step_weight > 0.0:
-                step_cap = max(0.005, float(cfg.max_rebalance_step_weight))
-                clamped = dict(eff_target_weights)
-                step_delta_sum = 0.0
-                any_step_clamped = False
-                for k_st in list(clamped.keys()):
-                    if k_st in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
-                        continue
-                    if k_st in dust_unwound_sleeves:
-                        continue
-                    act_st = max(0.0, _f(actual_weights.get(k_st), 0.0))
-                    tgt_st = max(0.0, _f(clamped.get(k_st), 0.0))
-                    if abs(tgt_st - act_st) > step_cap + 1e-9:
-                        new_st = act_st + (step_cap if tgt_st > act_st else -step_cap)
-                        step_delta_sum += tgt_st - new_st
-                        clamped[k_st] = max(0.0, new_st)
-                        any_step_clamped = True
-                if any_step_clamped:
-                    if abs(step_delta_sum) > 1e-9:
-                        # Absorb residual into liquid reserves (Yield Stack / Tier-0), never breaking HLP lockup
-                        t0_new = clamped.get("tier0_lending_reserve", 0.0) + step_delta_sum
-                        if t0_new >= 0.0:
-                            clamped["tier0_lending_reserve"] = t0_new
-                        else:
-                            clamped["tier0_lending_reserve"] = 0.0
-                            rem_def = -t0_new
-                            ys_avail_st = clamped.get("hyperevm_yield_stack", 0.0)
-                            take_ys_st = min(rem_def, ys_avail_st)
-                            clamped["hyperevm_yield_stack"] = max(0.0, ys_avail_st - take_ys_st)
-                            rem_def -= take_ys_st
-                            if rem_def > 1e-9:
-                                # Scale down non-reserve increases proportionally to restore sum == 1.0
-                                inc_st = {
-                                    k_i: max(0.0, clamped[k_i] - _f(actual_weights.get(k_i), 0.0))
-                                    for k_i in clamped
-                                    if k_i not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
-                                }
-                                inc_st_tot = sum(inc_st.values())
-                                if inc_st_tot > 1e-9:
-                                    sc_i = min(1.0, rem_def / inc_st_tot)
-                                    for k_i, d_i in inc_st.items():
-                                        clamped[k_i] = max(0.0, clamped[k_i] - d_i * sc_i)
-                    s_cl = sum(clamped.values()) or 1.0
-                    eff_target_weights = {k_c: round(v_c / s_cl, 4) for k_c, v_c in clamped.items()}
-                    diff_cl = round(1.0 - sum(eff_target_weights.values()), 4)
-                    if abs(diff_cl) > 0.0:
-                        eff_target_weights["tier0_lending_reserve"] = round(
-                            max(0.0, eff_target_weights.get("tier0_lending_reserve", 0.0) + diff_cl), 4
-                        )
-                    if hlp_lockup_active:
-                        eff_target_weights, _ = _apply_hlp_lockup_constraint(
-                            eff_target_weights,
-                            actual_weights,
-                            hlp_lockup_active=hlp_lockup_active,
-                            max_hlp_reserve_weight=eff_cfg.max_hlp_reserve_weight,
-                            internal_hlp_share=internal_hlp_share,
-                            locked_hlp_weight=locked_hlp_weight,
-                            min_crisis_cta_floor_weight=eff_cfg.min_crisis_cta_floor_weight,
-                            cta_active=cta_active_now,
-                            sleeve_expected_apr=lockup_expected_apr,
-                            zero_position_sleeves=lockup_zero_pos,
-                            min_tier0_floor_under_lockup=lockup_t0_floor,
-                        )
+            if not hard_breach:
+                eff_target_weights = dict(planned_exec_weights)
+                dust_unwound_sleeves = list(planned_dust_unwinds)
+            else:
+                eff_target_weights, dust_unwound_sleeves = _apply_single_step_unwind_cap(
+                    eff_target_weights,
+                    actual_weights,
+                    max_single_step_unwind_frac=1.0,
+                    dust_unwind_full_threshold_weight=cfg.dust_unwind_full_threshold_weight,
+                    hlp_lockup_active=hlp_lockup_active,
+                    locked_floor_weights={"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None,
+                )
         rebal_turnover = 0.5 * sum(abs(eff_target_weights[k] - actual_weights.get(k, 0.0)) for k in eff_target_weights)
         if is_initial:
             # Bootstrap turnover into trading sleeves (sized off full initial gross capital; optionally
