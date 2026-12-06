@@ -40,6 +40,7 @@ def main(
     weight_ema_alpha: float = typer.Option(0.025, help="Hourly EMA smoothing alpha (controls turnover)"),
     rebalance_deadband_frac: float = typer.Option(0.03, help="Deadband weight delta fraction before resizing"),
     use_maker_alo: bool = typer.Option(True, "--maker-alo/--taker", help="Use Maker ALO + half-impact spread cost model"),
+    margin_buffer_share: float = typer.Option(0.05, help="Operational variation-margin buffer share (0.05 = 5%)"),
     force_rebalance: bool = typer.Option(False, help="Force an immediate rebalance regardless of interval"),
     exit_only: bool = typer.Option(False, help="Only accrue MTM & funding without new rebalance trades"),
     report_path: Path | None = typer.Option(None, help="Optional Markdown summary report output path"),
@@ -59,6 +60,7 @@ def main(
         weight_ema_alpha=weight_ema_alpha,
         rebalance_deadband_frac=rebalance_deadband_frac,
         use_maker_alo=use_maker_alo,
+        margin_buffer_share=margin_buffer_share,
     )
     with httpx.Client(timeout=12.0) as client:
         res = xfvr.run_xs_funding_vr_paper_tick(

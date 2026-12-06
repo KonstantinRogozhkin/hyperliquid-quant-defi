@@ -149,6 +149,11 @@ class Hip3PaperConfig:
     allow_liquid_us_overnight_entries: bool = False  # Opt-in: allow US_OVERNIGHT entries on non-KRX liquid equities with tight oracle & strong carry
     liquid_us_overnight_max_oracle_div_bps: float = 10.0
     liquid_us_overnight_min_spread_apr_pct: float = 50.0
+    allow_weekend_extreme_carry_entries: bool = False  # Opt-in: allow 0.35x US_WEEKEND entries on extreme persistent carry with tight oracle
+    weekend_slot_scale: float = 0.35
+    weekend_max_oracle_div_bps: float = 8.0
+    weekend_min_persistent_spread_apr_pct: float = 120.0
+    weekend_min_persistence_hours: float = 6.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -1763,6 +1768,7 @@ def run_hip3_paper_tick(
                     gated_stats["skipped_oi"] += 1
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="min_oi", detail=f"s_oi={s_oi:.0f},l_oi={l_oi:.0f}<{cfg.min_leg_oi_usd:.0f}", direction=opp_dir)
                     continue
+            allow_us_wknd = False
             if cfg.block_off_hours_entries and hip3.is_hip3_underlying_off_hours(
                 opp.base_symbol, ts_ms, ny_session=ny_session
             ):
@@ -1775,7 +1781,37 @@ def run_hip3_paper_tick(
                     and float(opp.oracle_divergence_bps) <= float(cfg.liquid_us_overnight_max_oracle_div_bps)
                     and float(opp.spread_apr_pct) >= float(cfg.liquid_us_overnight_min_spread_apr_pct)
                 )
-                if not allow_us_ovn:
+                # Measure weekend persistence strictly against weekend_min_persistent_spread_apr_pct
+                # (never let ordinary 20-30% carry streaks qualify a transient spike >120%).
+                wk_hist = apr_hist_by_key.get(key) or []
+                wk_run_cnt = 0
+                wk_earliest_ms = ts_ms
+                for pt in reversed(wk_hist):
+                    if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                        continue
+                    pt_ms = int(_f(pt[0], 0.0))
+                    pt_apr = _f(pt[1], 0.0)
+                    if pt_apr > float(cfg.weekend_min_persistent_spread_apr_pct):
+                        wk_run_cnt += 1
+                        if pt_ms > 0:
+                            wk_earliest_ms = min(wk_earliest_ms, pt_ms)
+                    else:
+                        break
+                wk_persist_hours = (ts_ms - wk_earliest_ms) / 3_600_000.0 if wk_run_cnt >= 2 else 0.0
+                wk_persist_ok = (
+                    wk_run_cnt >= max(2, int(cfg.min_clean_streak))
+                    and wk_persist_hours >= float(cfg.weekend_min_persistence_hours)
+                )
+                allow_us_wknd = (
+                    cfg.allow_weekend_extreme_carry_entries
+                    and eff_ny_sess == "US_WEEKEND"
+                    and opp.base_symbol.strip().upper() not in hip3.KRX_EQUITY_BASES
+                    and not opp.oracle_risk_warning
+                    and float(opp.oracle_divergence_bps) < float(cfg.weekend_max_oracle_div_bps)
+                    and float(opp.spread_apr_pct) > float(cfg.weekend_min_persistent_spread_apr_pct)
+                    and wk_persist_ok
+                )
+                if not (allow_us_ovn or allow_us_wknd):
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="off_hours", detail="underlying_cash_closed", direction=opp_dir)
                     continue
             if opp.oracle_risk_warning or opp.oracle_divergence_bps > cfg.max_oracle_div_bps:
@@ -1826,8 +1862,9 @@ def run_hip3_paper_tick(
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="persistence", detail=f"streak={eff_streak}<{cfg.min_clean_streak}", direction=opp_dir)
                 continue
 
+            wknd_scale = max(0.05, min(1.0, float(cfg.weekend_slot_scale))) if allow_us_wknd else 1.0
             leg_notional = round(
-                cfg.slot_notional_usd * (cfg.isolated_slot_scale if opp.any_only_isolated else 1.0), 2
+                cfg.slot_notional_usd * (cfg.isolated_slot_scale if opp.any_only_isolated else 1.0) * wknd_scale, 2
             )
             if cfg.max_leg_oi_share > 0.0:
                 leg_ois = [

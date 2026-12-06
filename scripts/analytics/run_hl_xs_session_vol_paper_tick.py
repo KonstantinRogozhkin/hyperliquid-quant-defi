@@ -44,6 +44,7 @@ def main(
     dvol_spike_level: float = typer.Option(65.0, help="Deribit BTC DVOL spike cut threshold"),
     dvol_spike_24h_ratio: float = typer.Option(1.12, help="Deribit BTC DVOL 24h ratio spike cut threshold"),
     dvol_spike_gross_scale: float = typer.Option(0.40, help="Target gross multiplier during BTC DVOL spikes"),
+    margin_buffer_share: float = typer.Option(0.05, help="Operational variation-margin buffer share (0.05 = 5%)"),
     force_rebalance: bool = typer.Option(False, help="Force an immediate rebalance regardless of interval"),
     exit_only: bool = typer.Option(False, help="Only accrue MTM & funding without new rebalance trades"),
     report_path: Path | None = typer.Option(None, help="Optional Markdown summary report output path"),
@@ -67,6 +68,7 @@ def main(
         dvol_spike_level=dvol_spike_level,
         dvol_spike_24h_ratio=dvol_spike_24h_ratio,
         dvol_spike_gross_scale=dvol_spike_gross_scale,
+        margin_buffer_share=margin_buffer_share,
     )
     with httpx.Client(timeout=12.0) as client:
         res = xsv.run_xs_session_vol_paper_tick(

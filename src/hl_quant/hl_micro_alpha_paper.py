@@ -116,6 +116,11 @@ class MicroAlphaPaperConfig:
     settlement_stop_loss_bps: float = 0.0
     settlement_stop_loss_rvol_mult: float = 2.0
     losing_coin_cooldown_hours: float = 4.0  # Per-coin cooldown (hours) after a losing :00 settlement close
+    # Wave-13 opt-in clip-scaled OI gate: lower floor to $1.5M, cap notional <= 0.25% OI, enforce <= 5 bps BBO/L2 slip
+    enable_oi_scaled_clip_gate: bool = False
+    settlement_oi_scaled_min_oi_usd: float = 1_500_000.0
+    settlement_max_clip_oi_share: float = 0.0025
+    settlement_oi_scaled_max_slippage_bps: float = 5.0
 
     @property
     def effective_settlement_rt_cost_bps(self) -> float:
@@ -1514,6 +1519,8 @@ def run_micro_alpha_paper_tick(
             eff_oi_usd = live_oi_map.get(coin, _f(r.get("open_interest_usd")))
             tier2_enabled = 0.0 < cfg.settlement_tier2_min_oi_usd < cfg.settlement_min_oi_usd
             eff_min_oi = cfg.settlement_tier2_min_oi_usd if tier2_enabled else cfg.settlement_min_oi_usd
+            if cfg.enable_oi_scaled_clip_gate and cfg.settlement_oi_scaled_min_oi_usd > 0.0:
+                eff_min_oi = min(eff_min_oi, float(cfg.settlement_oi_scaled_min_oi_usd))
             if eff_oi_usd < eff_min_oi or eff_mark_px <= 0.0:
                 record_gate_rejection(
                     state,
@@ -1531,6 +1538,27 @@ def run_micro_alpha_paper_tick(
                 if is_tier2_oi
                 else 1.0
             )
+            if cfg.enable_oi_scaled_clip_gate and cfg.settlement_oi_scaled_max_slippage_bps > 0.0:
+                oi_scaled_bbo = live_bbo_map.get(coin)
+                if oi_scaled_bbo is None:
+                    oi_scaled_bbo = _opt_f(r.get("l2_slip_bps"))
+                if oi_scaled_bbo is None:
+                    oi_scaled_bbo = _opt_f(r.get("bbo_spread_bps"))
+                if (
+                    oi_scaled_bbo is not None
+                    and math.isfinite(oi_scaled_bbo)
+                    and oi_scaled_bbo > float(cfg.settlement_oi_scaled_max_slippage_bps)
+                ):
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue="hyperliquid",
+                        apr_pct=abs(_f(r.get("funding_hourly_bps")) * 87.6),
+                        reason="l2_slippage",
+                        detail=f"oi={eff_oi_usd:.0f} bbo_slip={oi_scaled_bbo:.2f}bps>{cfg.settlement_oi_scaled_max_slippage_bps:.1f}bps",
+                    )
+                    continue
             if (not cfg.enable_economic_spread_gate) and is_tier2_oi and cfg.settlement_tier2_max_spread_bps > 0.0:
                 coin_bbo_sp = live_bbo_map.get(coin)
                 if coin_bbo_sp is not None and coin_bbo_sp > cfg.settlement_tier2_max_spread_bps:
@@ -1791,6 +1819,10 @@ def run_micro_alpha_paper_tick(
             entry_px = _f(mark_by_coin.get(coin), _f(r.get("mark_px")))
             vol_scale = compute_settlement_residual_vol_scale(rvol_18m, cfg)
             notional = round(cfg.settlement_slot_notional_usd * vol_scale * tier_slot_scale, 2)
+            if cfg.enable_oi_scaled_clip_gate and cfg.settlement_max_clip_oi_share > 0.0:
+                eff_oi_open = live_oi_map.get(coin, _f(r.get("open_interest_usd")))
+                if eff_oi_open > 0.0:
+                    notional = min(notional, round(eff_oi_open * float(cfg.settlement_max_clip_oi_share), 2))
             use_maker = bool(cfg.settlement_use_maker_alo)
             entry_fee_bps = eff_settlement_maker_one_way_bps if use_maker else cfg.taker_fee_bps
             entry_fee = notional * entry_fee_bps * 1e-4

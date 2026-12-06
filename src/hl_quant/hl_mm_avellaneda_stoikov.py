@@ -659,6 +659,11 @@ class ASParams:
     tkan_asymmetric_widen_mult: float = 0.0  # > 0 asymmetrically widens the vulnerable side proportional to |tkan_shift|
     enable_hip3_growth_lead_widening: bool = False  # Enable soft cross-builder/oracle lead-lag widening on HIP-3 Growth markets
     enable_ws_queue_touch_fills: bool = False  # Enable non-adverse passive queue-touch fills in run_mm_paper_ws_loop
+    asset_vol_warn_sigma_1s_bps: float = 0.0  # Non-crypto HIP-3 1s vol warn threshold (bps) -> 2.0x spread + 0.25x inv cap (0 = disabled)
+    asset_vol_halt_sigma_1s_bps: float = 0.0  # Non-crypto HIP-3 1s vol halt threshold (bps) -> asset_vol_halt (0 = disabled)
+    asia_toxicity_mult: float = 1.0  # > 1.0 widens spreads during Asia session (00:00-08:00 UTC)
+    weekend_spread_mult: float = 1.0  # > 1.0 widens spreads during weekend session
+    max_quote_age_sec: float = 0.0  # > 0 enforces ceiling (<= 2.0s) on quote_refresh_ms / quote lifetime
 
     @classmethod
     def retargeted_hip3_growth(cls, **overrides: Any) -> ASParams:
@@ -1495,6 +1500,7 @@ def compute_as_quotes(
     conditional_ev_cal: ConditionalMMCalibration | None = None,
     conditional_ev_use_adverse: bool = True,
     conditional_ev_grid_points: int = 9,
+    ewma_sigma_1s_bps: float | None = None,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -1609,6 +1615,38 @@ def compute_as_quotes(
         if (dvol_ok and btc_dvol > 60.0) or (ratio_ok and btc_dvol_24h_ratio > 1.15):  # type: ignore[operator]
             dvol_spread_mult = 2.0
             dvol_inv_scale = 0.25
+
+    warn_sig1s = params.asset_vol_warn_sigma_1s_bps
+    halt_sig1s = params.asset_vol_halt_sigma_1s_bps
+    if (halt_sig1s > 0.0 or warn_sig1s > 0.0) and not is_crypto_dvol_sensitive_coin(book_coin):
+        if ewma_sigma_1s_bps is not None and ewma_sigma_1s_bps > 0.0 and ewma_sigma_1s_bps - ewma_sigma_1s_bps == 0.0:
+            sig_1s = ewma_sigma_1s_bps
+        else:
+            h_s = params.horizon_sec if params.horizon_sec > 0.0 else 30.0
+            sig_1s = sigma_tau_bps / math.sqrt(h_s)
+        if halt_sig1s > 0.0 and sig_1s > halt_sig1s:
+            inv_u_halt = inventory_sz * mid_px
+            max_i_halt = params.max_inventory_usd
+            return MMQuoteDecision(
+                coin=book_coin,
+                mid_px=mid_px,
+                fair_px=micro_px,
+                reservation_px=micro_px,
+                sigma_tau_bps=sigma_tau_bps,
+                q_norm=inv_u_halt / (max_i_halt if max_i_halt > 1.0 else 1.0),
+                skew_bps=0.0,
+                half_spread_bps=0.0,
+                bid_px=None,
+                bid_sz=0.0,
+                ask_px=None,
+                ask_sz=0.0,
+                halt_reason=f"asset_vol_halt:{sig_1s:.2f}>{halt_sig1s:.2f}",
+            )
+        if warn_sig1s > 0.0 and sig_1s > warn_sig1s:
+            if dvol_spread_mult < 2.0:
+                dvol_spread_mult = 2.0
+            if dvol_inv_scale > 0.25:
+                dvol_inv_scale = 0.25
 
     inv_usd = inventory_sz * mid_px
     eff_inv_usd = inv_usd if other_inv == 0.0 else (inv_usd + params.portfolio_beta_coupling * other_inv)
@@ -6332,6 +6370,21 @@ def _is_us_equity_open_window(ts_ms: int) -> bool:
     return 810 <= mod_min < 930
 
 
+def _is_weekend_window(ts_ms: int) -> bool:
+    """Return True when ``ts_ms`` falls on Saturday/Sunday in America/New_York (or UTC fallback)."""
+    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    dt_ny = dt_utc.astimezone(_US_EASTERN_TZ) if _US_EASTERN_TZ is not None else dt_utc
+    return dt_ny.weekday() >= 5
+
+
+def _is_asia_window(ts_ms: int) -> bool:
+    """Return True during Asia session (00:00-08:00 UTC) on non-weekend days."""
+    if _is_weekend_window(ts_ms):
+        return False
+    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    return 0 <= dt_utc.hour < 8
+
+
 def _resolve_session_vol_throttle(
     ts_ms: int,
     sigma_tau_bps: float,
@@ -6342,6 +6395,8 @@ def _resolve_session_vol_throttle(
 ) -> tuple[float, str | None]:
     """Return ``(toxicity_mult, pause_reason)`` for UTC session and scale-invariant volatility regime."""
     is_us_open = _is_us_equity_open_window(ts_ms)
+    is_weekend = _is_weekend_window(ts_ms)
+    is_asia = _is_asia_window(ts_ms)
     rel_mult = float(params.high_vol_relative_mult)
     rel_base = (
         float(baseline_sigma_tau_bps)
@@ -6370,6 +6425,12 @@ def _resolve_session_vol_throttle(
             return 1.0, "us_open_session_pause"
         if params.us_open_toxicity_mult > 1.0:
             mult *= float(params.us_open_toxicity_mult)
+    elif is_weekend:
+        if params.weekend_spread_mult > 1.0:
+            mult *= float(params.weekend_spread_mult)
+    elif is_asia:
+        if params.asia_toxicity_mult > 1.0:
+            mult *= float(params.asia_toxicity_mult)
     if vol_regime == "high_vol":
         if params.pause_on_high_vol:
             if rel_high_triggered and rel_base is not None:
@@ -6690,6 +6751,176 @@ def _update_model_challengers(
     return out
 
 
+def resolve_mm_universe(
+    *,
+    data_root: Path | None = None,
+    requested_coins: Sequence[str] | None = None,
+    discovered_coins: Sequence[str] = (),
+    cal_map: Mapping[str, Mapping[str, Any]] | None = None,
+    summaries: Mapping[str, Mapping[str, Any]] | None = None,
+    hip3_growth_mode: bool = True,
+    hip3_growth_only: bool = False,
+    maker_fee_bps: float = 1.5,
+    require_fresh_calibration: bool = False,
+    max_calibration_age_hours: float = 3.0,
+    growth_mode_by_coin: Mapping[str, bool] | None = None,
+    now_ms: int | None = None,
+    max_coins: int = 16,
+    allow_fresh_fallback: bool = True,
+    persist: bool = False,
+    universe_path: Path | None = None,
+) -> dict[str, Any]:
+    """Canonical MM universe resolver shared by calibration, paper tick, and queue tick.
+
+    Enforces ``is_hip3_growth_market`` when ``hip3_growth_only=True``, ranks freshly calibrated
+    eligible coins ahead of uncalibrated ones without ``len(discovered)==1`` truncation, and
+    applies the fresh-calibrated fallback even when ``requested_coins`` is passed from the CLI.
+    """
+    eff_now = int(now_ms if (now_ms is not None and now_ms > 0) else time.time() * 1000.0)
+    eff_cal_map: dict[str, Mapping[str, Any]] = dict(cal_map or {})
+    if not eff_cal_map and data_root is not None:
+        cal_p = data_root / "hl_mm_calibration" / "calibration.json"
+        if cal_p.is_file():
+            try:
+                loaded = json.loads(cal_p.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    eff_cal_map = {str(k): v for k, v in loaded.items() if isinstance(v, dict)}
+            except Exception:
+                eff_cal_map = {}
+
+    eff_summaries: dict[str, Mapping[str, Any]] = dict(summaries or {})
+    active_universe_doc: list[str] = []
+    if not eff_summaries and data_root is not None:
+        for rel in ("hl_mm_paper_queue/summary.json", "hl_mm_testnet/summary.json"):
+            sp = data_root / rel
+            if not sp.is_file():
+                continue
+            try:
+                sdoc = json.loads(sp.read_text(encoding="utf-8"))
+                if isinstance(sdoc, dict):
+                    if isinstance(sdoc.get("active_universe"), list):
+                        active_universe_doc = [str(x).strip() for x in sdoc["active_universe"] if str(x or "").strip()]
+                    if isinstance(sdoc.get("summaries"), dict):
+                        eff_summaries = {str(k): v for k, v in sdoc["summaries"].items() if isinstance(v, dict)}
+                    if eff_summaries or active_universe_doc:
+                        break
+            except Exception:
+                continue
+
+    def _is_eligible(coin_name: str) -> bool:
+        c = str(coin_name or "").strip()
+        if not c:
+            return False
+        gm = growth_mode_by_coin.get(c) if growth_mode_by_coin is not None else None
+        if hip3_growth_only and maker_fee_bps > 0.0:
+            return is_hip3_growth_market(c, growth_mode=gm)
+        if hip3_growth_mode and ":" in c:
+            return is_hip3_growth_market(c, growth_mode=gm)
+        return True
+
+    max_age_min = max(0.0, float(max_calibration_age_hours) * 60.0)
+    fresh_candidates: list[tuple[float, float, str]] = []
+    for c_cal, cm in eff_cal_map.items():
+        if not isinstance(cm, dict) or cm.get("calibration_ok") is not True:
+            continue
+        c_str = str(c_cal).strip()
+        if not c_str:
+            continue
+        if hip3_growth_only and maker_fee_bps > 0.0 and not _is_eligible(c_str):
+            continue
+        if hip3_growth_mode and not hip3_growth_only and not is_hip3_growth_market(
+            c_str, growth_mode=(growth_mode_by_coin.get(c_str) if growth_mode_by_coin else None)
+        ):
+            # When hip3_growth_mode=True (e.g. _prioritize_calibrated_coins), keep HIP-3 growth eligible coins.
+            if ":" in c_str or hip3_growth_mode:
+                continue
+        cal_obs_ms_c = int(cm.get("observed_at_ms") or cm.get("calibrated_at_ms") or 0)
+        raw_age = cm.get("calibration_age_min")
+        if raw_age is not None:
+            age_min_c = float(raw_age)
+        elif cal_obs_ms_c > 0 and eff_now >= cal_obs_ms_c:
+            age_min_c = (eff_now - cal_obs_ms_c) / 60_000.0
+        else:
+            continue
+        if max_age_min > 0.0 and age_min_c > max_age_min:
+            continue
+        r2_v = float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
+        min_sp_v = float(cm.get("implied_min_half_spread_bps") or 0.0)
+        fresh_candidates.append((-r2_v, min_sp_v, c_str))
+    fresh_candidates.sort()
+    fresh_calibrated_coins = tuple(c for _, _, c in fresh_candidates)
+    fresh_set = set(fresh_calibrated_coins)
+
+    active_paper_list: list[str] = []
+    seen_active: set[str] = set()
+    for c in active_universe_doc:
+        if c not in seen_active:
+            seen_active.add(c)
+            active_paper_list.append(c)
+    for c_k, s_row in eff_summaries.items():
+        c_name = str(s_row.get("coin") or c_k).strip()
+        if not c_name or c_name in seen_active:
+            continue
+        hr = str(s_row.get("halt_reason") or "").strip()
+        if hr == "dropped_from_universe_unwind" or hr.startswith("non_hip3_growth_fee_excluded:"):
+            continue
+        if active_universe_doc:
+            try:
+                inv_u = abs(float(s_row.get("inventory_usd") or 0.0))
+            except (TypeError, ValueError):
+                inv_u = 0.0
+            if inv_u <= 1e-6:
+                continue
+        seen_active.add(c_name)
+        active_paper_list.append(c_name)
+
+    base_coins = tuple(str(c).strip() for c in (requested_coins if requested_coins is not None else discovered_coins) if str(c).strip())
+    eff_coins = base_coins
+    used_fresh_fallback = False
+    if allow_fresh_fallback and require_fresh_calibration and fresh_calibrated_coins:
+        if not any(c in fresh_set for c in eff_coins):
+            eff_coins = tuple(fresh_calibrated_coins[: max(1, min(4, int(max_coins)))])
+            used_fresh_fallback = True
+
+    candidates: list[str] = []
+    seen_cand: set[str] = set()
+    for c in (*eff_coins, *active_paper_list, *fresh_calibrated_coins, *discovered_coins):
+        c_s = str(c or "").strip()
+        if not c_s or c_s in seen_cand:
+            continue
+        seen_cand.add(c_s)
+        candidates.append(c_s)
+
+    out = {
+        "observed_at_ms": eff_now,
+        "active_coins": tuple(eff_coins),
+        "fresh_calibrated_coins": fresh_calibrated_coins,
+        "active_paper_coins": tuple(active_paper_list),
+        "candidate_coins": tuple(candidates),
+        "used_fresh_fallback": used_fresh_fallback,
+        "hip3_growth_mode": bool(hip3_growth_mode),
+        "hip3_growth_only": bool(hip3_growth_only),
+        "require_fresh_calibration": bool(require_fresh_calibration),
+    }
+    target_path = universe_path or ((data_root / "hl_mm_universe.json") if data_root is not None else None)
+    if persist and target_path is not None:
+        serializable = {
+            **out,
+            "active_coins": list(eff_coins),
+            "fresh_calibrated_coins": list(fresh_calibrated_coins),
+            "active_paper_coins": list(active_paper_list),
+            "candidate_coins": list(candidates),
+        }
+        try:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_u = target_path.with_suffix(target_path.suffix + ".tmp")
+            tmp_u.write_text(json.dumps(serializable, indent=2, sort_keys=True), encoding="utf-8")
+            tmp_u.replace(target_path)
+        except Exception:
+            pass
+    return out
+
+
 def run_mm_paper_queue_tick(
     data_root: Path,
     *,
@@ -6767,9 +6998,9 @@ def run_mm_paper_queue_tick(
     tick_fill_samples: list[tuple[str, int, float, float]] = []
     try:
         if coins is not None:
-            eff_coins = tuple(coins)
+            base_coins = tuple(coins)
         elif snapshots is not None:
-            eff_coins = tuple(snapshots.keys())
+            base_coins = tuple(snapshots.keys())
         else:
             if params.hip3_growth_mode and params.maker_fee_bps > 0.0:
                 eff_sp_floor = max(2.5, float(params.min_book_spread_bps))
@@ -6788,7 +7019,7 @@ def run_mm_paper_queue_tick(
                     for c, cm in cal_map.items()
                     if isinstance(cm, dict) and ("r2_fit" in cm or "calibration_ok" in cm)
                 }
-                eff_coins = discover_mm_target_coins(
+                base_coins = discover_mm_target_coins(
                     http_client,
                     include_hip3_growth=True,
                     include_mid_liq_alts=False,
@@ -6805,11 +7036,28 @@ def run_mm_paper_queue_tick(
                     for c, cm in cal_map.items()
                     if isinstance(cm, dict) and ("r2_fit" in cm or "calibration_ok" in cm)
                 }
-                eff_coins = discover_mm_target_coins(
+                base_coins = discover_mm_target_coins(
                     http_client,
                     r2_fit_by_coin=r2_fit_map or None,
                     min_r2_ok=0.5,
                 )
+        uni = resolve_mm_universe(
+            data_root=data_root,
+            requested_coins=base_coins if coins is not None else None,
+            discovered_coins=base_coins if coins is None else (),
+            cal_map=cal_map,
+            summaries=summaries,
+            hip3_growth_mode=params.hip3_growth_mode,
+            hip3_growth_only=params.hip3_growth_only,
+            maker_fee_bps=params.maker_fee_bps,
+            require_fresh_calibration=params.require_fresh_calibration,
+            max_calibration_age_hours=max_calibration_age_hours,
+            growth_mode_by_coin=growth_mode_by_coin,
+            now_ms=ts_ms,
+            allow_fresh_fallback=(snapshots is None),
+            persist=True,
+        )
+        eff_coins = tuple(uni["active_coins"])
         held_dropped = tuple(
             c
             for c, s in summaries.items()
@@ -7098,6 +7346,7 @@ def run_mm_paper_queue_tick(
                 btc_dvol=btc_dvol,
                 btc_dvol_24h_ratio=btc_dvol_24h_ratio,
                 h6_stress_bias=coin_h6_bias,
+                ewma_sigma_1s_bps=new_ewma_sig_1s,
             )
             bid_quote_dist_bps = (
                 max(0.0, (mid - dec.bid_px) / mid * 1e4) if (dec.bid_px is not None and mid > 0.0) else None
@@ -7250,6 +7499,12 @@ def run_mm_paper_queue_tick(
                 tick_coin_pnl = inv_mtm_pnl + spread_cap_delta + maker_fee_delta + funding_pnl
             else:
                 _, _, dvol_inv_scale_q, _ = evaluate_dvol_mm_guard(btc_dvol, btc_dvol_24h_ratio, coin=coin)
+                if (
+                    coin_params.asset_vol_warn_sigma_1s_bps > 0.0
+                    and not is_crypto_dvol_sensitive_coin(coin)
+                    and new_ewma_sig_1s > coin_params.asset_vol_warn_sigma_1s_bps
+                ):
+                    dvol_inv_scale_q = min(dvol_inv_scale_q, 0.25)
                 eff_max_inv_q = coin_params.max_inventory_usd * dvol_inv_scale_q
                 bid_q_usd = (
                     (float(dec.bid_sz) * float(dec.bid_px))
@@ -7437,15 +7692,25 @@ def run_mm_paper_queue_tick(
                 had_resting_q
                 and (fills_delta > 0 or pause_reason is not None or lead_pulled or is_dropped or bid_requoted or ask_requoted)
             )
-            if quote_refresh_ms is not None and math.isfinite(quote_refresh_ms) and quote_refresh_ms > 0.0:
+            eff_max_age_ms = (
+                min(2.0, float(coin_params.max_quote_age_sec)) * 1000.0
+                if coin_params.max_quote_age_sec > 0.0
+                else horizon_s * 1000.0
+            )
+            eff_q_refresh_ms = (
+                min(float(quote_refresh_ms), eff_max_age_ms)
+                if (quote_refresh_ms is not None and math.isfinite(quote_refresh_ms) and quote_refresh_ms > 0.0)
+                else None
+            )
+            if eff_q_refresh_ms is not None:
                 if had_resting_q and prev_placed_ms > 0 and ts_ms > prev_placed_ms:
-                    tick_life_ms = min(float(ts_ms - prev_placed_ms), float(quote_refresh_ms), horizon_s * 1000.0)
+                    tick_life_ms = min(float(ts_ms - prev_placed_ms), eff_q_refresh_ms, eff_max_age_ms)
                 else:
-                    tick_life_ms = min(float(quote_refresh_ms), horizon_s * 1000.0)
+                    tick_life_ms = min(eff_q_refresh_ms, eff_max_age_ms)
                 hist_lifetimes.append(round(tick_life_ms, 1))
                 next_quote_placed_ms: int | None = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
             elif quote_lifecycle_event and prev_placed_ms > 0 and ts_ms > prev_placed_ms:
-                tick_life_ms = float(ts_ms - prev_placed_ms)
+                tick_life_ms = min(float(ts_ms - prev_placed_ms), eff_max_age_ms)
                 hist_lifetimes.append(round(tick_life_ms, 1))
                 next_quote_placed_ms = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
             elif had_resting_q and pause_reason is None and not is_dropped and prev_placed_ms > 0:
@@ -7456,7 +7721,7 @@ def run_mm_paper_queue_tick(
             quote_lifetime_p50_ms = (
                 round(float(np.median(hist_lifetimes)), 1)
                 if hist_lifetimes
-                else round(min(max(50.0, float(coin_params.quote_refresh_ms)), horizon_s * 1000.0), 1)
+                else round(min(max(50.0, float(coin_params.quote_refresh_ms)), eff_max_age_ms), 1)
             )
 
             ticks_total_c = int(prev_s.get("ticks_total") or 0) + 1
@@ -7751,6 +8016,8 @@ async def run_mm_paper_ws_loop(
     eff_params = params if params is not None else ASParams.retargeted_hip3_growth(hip3_growth_only=True)
     horizon_s = max(3.0, float(eff_params.horizon_sec))
     eff_refresh_ms = max(50.0, min(500.0, float(quote_refresh_ms)))
+    if params.max_quote_age_sec > 0.0:
+        eff_refresh_ms = min(eff_refresh_ms, min(2.0, float(params.max_quote_age_sec)) * 1000.0)
     eff_flush_sec = max(0.5, float(state_flush_sec))
     eff_parquet_flush_sec = max(eff_flush_sec, float(parquet_flush_sec))
     eff_max_tick_rows = max(1, int(max_tick_rows))

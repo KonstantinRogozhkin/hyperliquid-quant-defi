@@ -2234,7 +2234,7 @@ def _run_stat_arb_paper_tick_locked(
                 if pair_id in positions or pair_id in closed_this_tick or abs(z) < eff_entry_z:
                     continue
                 if pair_id.strip().upper() in blacklisted_set:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="other", detail="blacklisted_pair")
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="blacklisted_pair", detail=pair_id)
                     continue
                 if hl_q and (cfg.min_pair_oi_usd > 0.0 or cfg.max_pair_impact_spread_bps > 0.0):
                     qa_liq = hl_q.get(s["coin_a"])

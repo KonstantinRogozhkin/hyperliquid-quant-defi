@@ -750,6 +750,31 @@ def build_autopilot_netting_snapshot(
     report["pretrade_net_deltas"] = pretrade_plan
     report["pretrade_netting_efficiency_pct"] = pretrade_plan["netting_efficiency_pct"]
     report["pretrade_estimated_fee_savings_usd"] = pretrade_plan["estimated_fee_savings_usd"]
+    xs_mc_st = _read_json(data_root / "hl_xs_meta_combiner" / "state.json")
+    if isinstance(xs_mc_st, dict) and _f(xs_mc_st.get("ts_ms")) > 0.0:
+        mc_ts_ms = int(_f(xs_mc_st.get("ts_ms")))
+        is_fresh_mc = now_ms is None or abs(int(now_ms) - mc_ts_ms) <= 24 * 3_600_000
+        if is_fresh_mc:
+            mc_eff = _f(xs_mc_st.get("pretrade_netting_efficiency_pct"))
+            mc_sav = _f(xs_mc_st.get("fee_savings_usd"))
+            report["xs_meta_combiner_netting"] = {
+                "ts_ms": mc_ts_ms,
+                "pretrade_netting_efficiency_pct": round(mc_eff, 2),
+                "gross_flow_usd": round(_f(xs_mc_st.get("gross_flow_usd")), 2),
+                "net_flow_usd": round(_f(xs_mc_st.get("net_flow_usd")), 2),
+                "internal_matched_one_way_usd": round(_f(xs_mc_st.get("internal_matched_one_way_usd")), 2),
+                "fee_savings_usd": round(mc_sav, 4),
+                "cum_fee_savings_usd": round(_f(xs_mc_st.get("cum_fee_savings_usd")), 4),
+            }
+            if _f(xs_mc_st.get("gross_flow_usd")) > 0.0:
+                report["pretrade_netting_efficiency_pct"] = round(
+                    max(_f(report.get("pretrade_netting_efficiency_pct")), mc_eff),
+                    2,
+                )
+                report["pretrade_estimated_fee_savings_usd"] = round(
+                    _f(report.get("pretrade_estimated_fee_savings_usd")) + mc_sav,
+                    4,
+                )
     # Standing cross-sleeve margin netting economics on unified HyperCore cross-margin:
     # Separate accounts lock (A + B) / L while unified cross-margin locks |A - B| / L,
     # releasing 2 * min(A, B) / L == netted_offset_usd / L (both offsetting legs' margin!).

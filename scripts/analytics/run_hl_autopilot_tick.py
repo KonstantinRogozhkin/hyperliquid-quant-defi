@@ -64,6 +64,7 @@ def main(
     max_hlp_reserve_weight: float = typer.Option(0.20, help="Max HLP reserve weight (auto-clamped to unhedged_hlp_reserve_cap if delta hedge snapshot missing or |net_delta_pct| > 5%)"),
     unhedged_hlp_reserve_cap: float = typer.Option(0.20, help="Unhedged HLP reserve cap when delta hedge snapshot is missing or |net_delta_pct| > 5%"),
     hlp_lockup_hours: float = typer.Option(96.0, help="HLP 4-day (96h) vault lockup blocking HLP weight reduction after deposits"),
+    max_daily_hlp_inflow_weight: float = typer.Option(0.0, help="Max new HLP deposit weight in any 24h rolling window (0 = disabled)"),
     max_single_step_unwind_frac: float = typer.Option(1.0, help="Max single-step unwind fraction for large exits (<=5.5% zero-target dust always unwinds 100%)"),
     dust_unwind_full_threshold_weight: float = typer.Option(0.055, help="Zero-target sleeves at or below this NAV fraction bypass partial unwind caps and unwind 100%"),
     max_tier0_reserve_weight: float = typer.Option(0.60, help="Max Tier-0 lending reserve weight (allows holding Tier-0 when Yield Stack < Tier-0)"),
@@ -167,6 +168,23 @@ def main(
     portable_alpha_min_stressed_mmr_x: float = typer.Option(8.0, help="Minimum stressed MMR coverage (x) at 0% netting required for Portable Alpha Overlay"),
     portable_alpha_zero_netting_margin_cap: float = typer.Option(0.45, help="Hard margin utilization ceiling at 0% cross-sleeve netting for Portable Alpha Overlay"),
     portable_alpha_rebal_deadband_pct: float = typer.Option(0.0, help="L1 NAV drift deadband (%) before resizing Portable Alpha Overlay (1.5 in prod; 0 = disabled)"),
+    enable_cta_regime_gate: bool = typer.Option(
+        False,
+        "--enable-cta-regime-gate/--no-cta-regime-gate",
+        help="Gate Crisis-CTA activation to BTC DVOL > threshold OR BTC close < 20d EMA",
+    ),
+    cta_regime_min_btc_dvol: float = typer.Option(75.0, help="Minimum BTC DVOL required by Crisis-CTA regime gate"),
+    cta_regime_ema_days: int = typer.Option(20, help="BTC EMA lookback days for Crisis-CTA regime gate"),
+    cta_disable_alt_longs: bool = typer.Option(
+        False,
+        "--cta-disable-alt-longs/--no-cta-disable-alt-longs",
+        help="Clamp Crisis-CTA long weights on non-major alts (DOGE,LINK,AAVE,SUI,AVAX,TAO,BNB,XRP) to <= 0.0",
+    ),
+    exclude_negative_active_alpha_spot_perp: bool = typer.Option(
+        False,
+        "--exclude-negative-active-alpha-spot-perp/--no-exclude-negative-active-alpha-spot-perp",
+        help="Gate spot_perp_paper to 0% when >=5 closed pairs and active net PnL (funding + basis - fees) < 0",
+    ),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     parsed_cta_universe = tuple(
@@ -223,6 +241,7 @@ def main(
         max_hlp_reserve_weight=max_hlp_reserve_weight,
         unhedged_hlp_reserve_cap=unhedged_hlp_reserve_cap,
         hlp_lockup_hours=hlp_lockup_hours,
+        max_daily_hlp_inflow_weight=max(0.0, min(1.0, float(max_daily_hlp_inflow_weight))),
         max_single_step_unwind_frac=max_single_step_unwind_frac,
         dust_unwind_full_threshold_weight=dust_unwind_full_threshold_weight,
         max_tier0_reserve_weight=max_tier0_reserve_weight,
@@ -286,6 +305,11 @@ def main(
         portable_alpha_min_stressed_mmr_x=max(4.0, float(portable_alpha_min_stressed_mmr_x)),
         portable_alpha_zero_netting_margin_cap=max(0.05, min(0.65, float(portable_alpha_zero_netting_margin_cap))),
         portable_alpha_rebal_deadband_pct=max(0.0, float(portable_alpha_rebal_deadband_pct)),
+        enable_cta_regime_gate=enable_cta_regime_gate,
+        cta_regime_min_btc_dvol=max(0.0, float(cta_regime_min_btc_dvol)),
+        cta_regime_ema_days=max(2, int(cta_regime_ema_days)),
+        cta_disable_alt_longs=cta_disable_alt_longs,
+        exclude_negative_active_alpha_spot_perp=exclude_negative_active_alpha_spot_perp,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:

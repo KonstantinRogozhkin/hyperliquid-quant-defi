@@ -209,13 +209,35 @@ def load_active_paper_mm_coins(
     *,
     hip3_growth_mode: bool = True,
 ) -> list[str]:
-    """Read active non-dropped coins from ``hl_mm_paper_queue/summary.json`` for calibration sync."""
+    """Read active non-dropped coins from ``hl_mm_universe.json`` and ``hl_mm_paper_queue/summary.json``."""
+    active: list[str] = []
+    seen: set[str] = set()
+    uni_path = capture_dir.parent / "hl_mm_universe.json"
+    if uni_path.is_file():
+        try:
+            udoc = json.loads(uni_path.read_text(encoding="utf-8"))
+            if isinstance(udoc, dict):
+                for key in ("active_coins", "active_paper_coins", "candidate_coins"):
+                    raw_list = udoc.get(key)
+                    if not isinstance(raw_list, list):
+                        continue
+                    for raw_c in raw_list:
+                        coin = str(raw_c or "").strip()
+                        if not coin or coin in seen:
+                            continue
+                        if hip3_growth_mode and (
+                            not mm.is_hip3_growth_market(coin)
+                            or coin.split(":", 1)[-1].upper() in mm._DEFAULT_COMPRESSED_HIP3_INDICES
+                        ):
+                            continue
+                        seen.add(coin)
+                        active.append(coin)
+        except Exception:
+            pass
     candidates = (
         capture_dir.parent / "hl_mm_paper_queue" / "summary.json",
         capture_dir.parent / "hl_mm_testnet" / "summary.json",
     )
-    active: list[str] = []
-    seen: set[str] = set()
     for path in candidates:
         if not path.is_file():
             continue
@@ -326,9 +348,18 @@ def resolve_calibration_coins(
                 ]
             else:
                 discovered = list(mm.DEFAULT_MM_RETARGET_COINS)
+        uni = mm.resolve_mm_universe(
+            data_root=capture_dir.parent,
+            requested_coins=active_paper or None,
+            discovered_coins=discovered,
+            hip3_growth_mode=hip3_growth_mode,
+            hip3_growth_only=hip3_growth_mode,
+            max_coins=max_coins,
+            allow_fresh_fallback=False,
+        )
         merged: list[str] = []
         seen: set[str] = set()
-        for c in (*active_paper, *discovered):
+        for c in (*active_paper, *uni["candidate_coins"], *discovered):
             if hip3_growth_mode and not mm.is_hip3_growth_market(c):
                 continue
             if c not in seen:

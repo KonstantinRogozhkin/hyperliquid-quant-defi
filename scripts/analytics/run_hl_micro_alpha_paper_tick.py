@@ -470,6 +470,14 @@ def main(
     settlement_tier2_slot_scale: float = typer.Option(0.45, help="Slot notional scale for Tier-2 ($5M-$10M OI) settlement trades"),
     settlement_tier2_min_snr: float = typer.Option(0.18, help="Minimum SNR required for Tier-2 mid-cap settlement trades"),
     settlement_tier2_max_spread_bps: float = typer.Option(10.0, help="Max impact/BBO spread (bps) for Tier-2 mid-cap settlement trades"),
+    enable_oi_scaled_clip_gate: bool = typer.Option(
+        False,
+        "--oi-scaled-clip-gate/--no-oi-scaled-clip-gate",
+        help="Opt-in: lower :00 settlement OI floor to $1.5M, cap clip <= 0.25% OI, and enforce BBO/L2 slip <= 5 bps",
+    ),
+    settlement_oi_scaled_min_oi_usd: float = typer.Option(1_500_000.0, help="Min OI ($) when clip-scaled OI gate is enabled"),
+    settlement_max_clip_oi_share: float = typer.Option(0.0025, help="Max clip notional as share of coin OI when clip-scaled OI gate is enabled"),
+    settlement_oi_scaled_max_slippage_bps: float = typer.Option(5.0, help="Max BBO/L2 slippage (bps) when clip-scaled OI gate is enabled"),
     enable_economic_spread_gate: bool = typer.Option(
         True,
         "--economic-spread-gate/--no-economic-spread-gate",
@@ -541,6 +549,10 @@ def main(
         settlement_tier2_slot_scale=settlement_tier2_slot_scale,
         settlement_tier2_min_snr=settlement_tier2_min_snr,
         settlement_tier2_max_spread_bps=settlement_tier2_max_spread_bps,
+        enable_oi_scaled_clip_gate=enable_oi_scaled_clip_gate,
+        settlement_oi_scaled_min_oi_usd=max(0.0, float(settlement_oi_scaled_min_oi_usd)),
+        settlement_max_clip_oi_share=max(0.0, float(settlement_max_clip_oi_share)),
+        settlement_oi_scaled_max_slippage_bps=max(0.0, float(settlement_oi_scaled_max_slippage_bps)),
         enable_economic_spread_gate=bool(enable_economic_spread_gate),
         settlement_max_spread_bps=max(0.0, float(settlement_max_spread_bps)),
         settlement_spread_ev_mult=max(0.0, float(settlement_spread_ev_mult)),
@@ -570,6 +582,8 @@ def main(
         if (0.0 < cfg.settlement_tier2_min_oi_usd < cfg.settlement_min_oi_usd)
         else cfg.settlement_min_oi_usd
     )
+    if cfg.enable_oi_scaled_clip_gate and cfg.settlement_oi_scaled_min_oi_usd > 0.0:
+        eff_min_oi_scan = min(eff_min_oi_scan, float(cfg.settlement_oi_scaled_min_oi_usd))
     live_micro_rows: list[dict[str, Any]] = []
     if enable_live_settlement_scan and not exit_only and in_entry_window:
         live_micro_rows = _fetch_live_settlement_micro_rows(

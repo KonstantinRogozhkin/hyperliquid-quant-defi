@@ -343,6 +343,7 @@ class AutopilotConfig:
     hlp_lockup_hours: float = 96.0
     hlp_deposit_min_delta_weight: float = 0.005
     hlp_yield_floor_exit_hysteresis_pct: float = 1.0
+    max_daily_hlp_inflow_weight: float = 0.0  # > 0 caps new HLP deposits in any 24h rolling window (0 = disabled)
     max_single_step_unwind_frac: float = 1.0  # < 1.0 (e.g. 0.70) limits large unwinds per rebalance
     dust_unwind_full_threshold_weight: float = 0.05  # Zero-target sleeves < 5% NAV unwind 100% in 1 step
     carry_tilt_strength: float = 0.0  # > 0 tilts Ledoit-Wolf / ERC weights by shrunk excess APR over Tier-0
@@ -400,6 +401,12 @@ class AutopilotConfig:
     portable_alpha_min_stressed_mmr_x: float = 8.0
     portable_alpha_zero_netting_margin_cap: float = 0.45
     portable_alpha_rebal_deadband_pct: float = 0.0  # > 0 (e.g. 1.5 in prod) skips sub-threshold 4h overlay micro-resizes
+    # Opt-in CTA regime gate, alt-long disable, and negative-alpha spot_perp gating (Wave 13)
+    enable_cta_regime_gate: bool = False
+    cta_regime_min_btc_dvol: float = 75.0
+    cta_regime_ema_days: int = 20
+    cta_disable_alt_longs: bool = False
+    exclude_negative_active_alpha_spot_perp: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -737,6 +744,33 @@ def _compute_donchian_signal(
     return 0.0
 
 
+CTA_ALT_COINS: frozenset[str] = frozenset({"DOGE", "LINK", "AAVE", "SUI", "AVAX", "TAO", "BNB", "XRP"})
+
+
+def _is_cta_regime_active(
+    daily_closes: dict[str, list[float]] | None,
+    *,
+    cfg: AutopilotConfig,
+    btc_dvol: float | None = None,
+) -> bool:
+    """Return True when CTA regime gate is disabled OR BTC DVOL > threshold OR BTC close < EMA."""
+    if not cfg.enable_cta_regime_gate:
+        return True
+    if btc_dvol is not None and math.isfinite(float(btc_dvol)) and float(btc_dvol) > cfg.cta_regime_min_btc_dvol:
+        return True
+    btc_closes = (daily_closes or {}).get("BTC") or []
+    arr = [float(x) for x in btc_closes if math.isfinite(_f(x, float("nan"))) and float(x) > 0.0]
+    span = max(2, int(cfg.cta_regime_ema_days))
+    if len(arr) >= span:
+        alpha = 2.0 / (span + 1.0)
+        ema = sum(arr[:span]) / float(span)
+        for px in arr[span:]:
+            ema = alpha * px + (1.0 - alpha) * ema
+        if arr[-1] < ema:
+            return True
+    return False
+
+
 def compute_crisis_cta_weights(
     daily_closes: dict[str, list[float]],
     *,
@@ -941,6 +975,9 @@ def compute_crisis_cta_weights(
         if coin in chandelier_stop_coins:
             w = 0.0
             cap_c = 0.0
+        if cfg.cta_disable_alt_longs and coin.split(":", 1)[-1].upper() in CTA_ALT_COINS and w > 0.0:
+            w = 0.0
+            cap_c = 0.0
         target_w[coin] = w
         max_allowed_abs_by_coin[coin] = cap_c
 
@@ -1047,6 +1084,9 @@ def compute_crisis_cta_weights(
             unchanged_coins.add(coin)
         else:
             final_w[coin] = round(tw, 4)
+        if cfg.cta_disable_alt_longs and coin.split(":", 1)[-1].upper() in CTA_ALT_COINS and final_w[coin] > 0.0:
+            final_w[coin] = 0.0
+            unchanged_coins.discard(coin)
 
     for coin in held_missing:
         pw = _f(prev.get(coin), 0.0)
@@ -1374,6 +1414,16 @@ def collect_desk_sleeve_metrics(
             "leverage": _f(rt.get("gross_leverage"), 1.25),
             "net_exposure_frac": _f(rt.get("net_delta_pct")) / 100.0,
             "positions_count": len(sp_pos),
+            "closed_pairs_count": _int_safe(
+                sp_st.get(
+                    "closed_pairs_count",
+                    sp_st.get("closed_positions_count", sp_st.get("closed_trades_count")),
+                ),
+                0,
+            ),
+            "cum_funding_usd": _f(sp_st.get("cum_funding_usd"), 0.0),
+            "cum_basis_mtm_usd": _f(sp_st.get("cum_basis_mtm_usd", sp_st.get("cum_basis_usd")), 0.0),
+            "cum_costs_usd": _f(sp_st.get("cum_costs_usd", sp_st.get("cum_fees_usd")), 0.0),
             "deployed_frac": sp_dep,
             "free_cash_usd": round(sp_free, 2),
             "swept_treasury_usd": round(sp_swept, 2),
@@ -3665,8 +3715,12 @@ def compute_autopilot_target_weights(
     prev_hlp_weight: float = 0.0,
     hlp_lockup_active: bool = False,
     locked_hlp_weight: float = 0.0,
+    btc_dvol: float | None = None,
+    daily_closes: dict[str, list[float]] | None = None,
 ) -> dict[str, float]:
     """Compute Neutral-Autopilot-style target weights honoring hard risk & diversification bounds."""
+    if cfg.enable_cta_regime_gate and not _is_cta_regime_active(daily_closes, cfg=cfg, btc_dvol=btc_dvol):
+        cta_active = False
     cta_w = cfg.max_directional_weight if cta_active else 0.0
     mn_candidates = [
         "spot_perp_paper",
@@ -3747,6 +3801,18 @@ def compute_autopilot_target_weights(
             s_eq_v = _f(info.get("equity_usd"), 0.0)
             s_start_v = _f(info.get("starting_capital_usd"), 0.0)
             if closed_cnt >= 5 and paid_cnt is not None and paid_cnt == 0 and s_start_v > 0.0 and s_eq_v < s_start_v:
+                continue
+        if cfg.exclude_negative_active_alpha_spot_perp and name == "spot_perp_paper":
+            sp_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
+            if info.get("active_net_pnl_usd") is not None:
+                sp_active_pnl = _f(info.get("active_net_pnl_usd"), 0.0)
+            else:
+                sp_active_pnl = (
+                    _f(info.get("cum_funding_usd"), 0.0)
+                    + _f(info.get("cum_basis_mtm_usd", info.get("cum_basis_usd")), 0.0)
+                    - _f(info.get("cum_costs_usd", info.get("cum_fees_usd")), 0.0)
+                )
+            if sp_closed >= 5 and sp_active_pnl < 0.0:
                 continue
         if name == "boros_paper" and cfg.boros_min_closed_trades > 0:
             b_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
@@ -4185,7 +4251,11 @@ def compute_autopilot_target_weights(
                             final["hyperevm_yield_stack"] = cur_ys_sw + ys_add_sw
                             rem_sweep -= ys_add_sw
                     sp_after = final["spot_perp_paper"]
-                    direct_hlp_cap_now = max(0.0, cfg.max_hlp_reserve_weight - sp_after * internal_hlp_share)
+                    direct_hlp_cap_now = (
+                        0.0
+                        if cfg.target_hlp_reserve_weight <= 0.0
+                        else max(0.0, cfg.max_hlp_reserve_weight - sp_after * internal_hlp_share)
+                    )
                     if rem_sweep > 1e-6 and hlp_sweep_eligible and final["hlp_savings_reserve"] < direct_hlp_cap_now:
                         hlp_add = min(rem_sweep, max(0.0, direct_hlp_cap_now - final["hlp_savings_reserve"]))
                         final["hlp_savings_reserve"] += hlp_add
@@ -4519,6 +4589,159 @@ def compute_autopilot_target_weights(
 
 
 # --------------------------------------------------------------------------- Master Tick Engine
+
+
+def _build_projection_caps(
+    weights: dict[str, float],
+    sleeves: dict[str, dict[str, Any]],
+    *,
+    cfg: AutopilotConfig,
+    internal_hlp_share: float,
+) -> dict[str, float]:
+    """Build per-key upper weight caps for capped-simplex projection."""
+    eff_gate = sleeves.get("_go_live_gate") if isinstance(sleeves.get("_go_live_gate"), dict) else None
+    sa_confirmed = _is_14d_track_confirmed(
+        "stat_arb_paper", sleeves.get("stat_arb_paper") or {}, cfg=cfg, go_live_gate=eff_gate
+    )
+    ma_confirmed = _is_14d_track_confirmed(
+        "micro_alpha_paper", sleeves.get("micro_alpha_paper") or {}, cfg=cfg, go_live_gate=eff_gate
+    )
+    non_sleeve_keys = {
+        "tier0_lending_reserve",
+        "hlp_savings_reserve",
+        "hyperevm_yield_stack",
+        "crisis_cta",
+    }
+    caps: dict[str, float] = {
+        "crisis_cta": max(0.0, float(cfg.max_directional_weight)),
+        "hyperevm_yield_stack": _effective_yield_stack_cap(cfg, sleeves.get("tier0_lending_reserve") or {}),
+    }
+    for k in weights:
+        if k not in non_sleeve_keys:
+            caps[k] = _compute_sleeve_hard_cap(
+                k,
+                sleeves,
+                cfg=cfg,
+                internal_hlp_share=internal_hlp_share,
+                sa_confirmed=sa_confirmed,
+                ma_confirmed=ma_confirmed,
+            )
+    if internal_hlp_share > 1e-6 and "spot_perp_paper" in weights:
+        sp_hlp_cap = cfg.max_hlp_reserve_weight / max(internal_hlp_share, 1e-6)
+        caps["spot_perp_paper"] = min(caps.get("spot_perp_paper", sp_hlp_cap), sp_hlp_cap)
+    return caps
+
+
+def _project_capped_simplex_weights(
+    weights: dict[str, float],
+    *,
+    caps: dict[str, float] | None = None,
+    floors: dict[str, float] | None = None,
+    fixed_keys: set[str] | None = None,
+    max_xs_cluster_weight: float = 0.0,
+) -> dict[str, float]:
+    """Project weights onto the capped simplex ``sum == 1.0`` honoring floors and hard caps."""
+    out = {k: max(0.0, _f(v, 0.0)) for k, v in weights.items()}
+    if "tier0_lending_reserve" not in out:
+        out["tier0_lending_reserve"] = 0.0
+    floor_map = {k: max(0.0, _f(v, 0.0)) for k, v in (floors or {}).items()}
+    cap_map = {k: max(0.0, _f(v, 0.0)) for k, v in (caps or {}).items()}
+    fixed = set(fixed_keys or ())
+
+    for k, fl in floor_map.items():
+        out[k] = max(out.get(k, 0.0), fl)
+    for k, cap_v in cap_map.items():
+        if k in out and k not in fixed:
+            out[k] = min(out[k], max(floor_map.get(k, 0.0), cap_v))
+    if max_xs_cluster_weight > 0.0:
+        _enforce_xs_cluster_cap_on_weights(out, max_xs_cluster_weight=max_xs_cluster_weight)
+
+    gap = 1.0 - sum(out.values())
+    if gap > 1e-12:
+        for rk in ("hyperevm_yield_stack", "tier0_lending_reserve"):
+            if gap <= 1e-12:
+                break
+            if rk in fixed:
+                continue
+            if rk == "hyperevm_yield_stack" and (rk not in cap_map or out.get(rk, 0.0) <= 1e-12):
+                continue
+            r_cap = max(floor_map.get(rk, 0.0), cap_map.get(rk, 1.0))
+            add = min(gap, max(0.0, r_cap - out.get(rk, 0.0)))
+            if add > 1e-12:
+                out[rk] = out.get(rk, 0.0) + add
+                gap -= add
+        for _ in range(12):
+            if gap <= 1e-12:
+                break
+            elig = [
+                k
+                for k in out
+                if k not in fixed
+                and k != "crisis_cta"
+                and out[k] < max(floor_map.get(k, 0.0), cap_map.get(k, 1.0)) - 1e-12
+            ]
+            if not elig:
+                break
+            elig_w = sum(out[k] for k in elig)
+            added_tot = 0.0
+            for k in elig:
+                k_cap = max(floor_map.get(k, 0.0), cap_map.get(k, 1.0))
+                share = (out[k] / elig_w) if elig_w > 1e-12 else (1.0 / len(elig))
+                add_k = min(gap * share, max(0.0, k_cap - out[k]))
+                out[k] += add_k
+                added_tot += add_k
+            gap -= added_tot
+            if added_tot <= 1e-12:
+                break
+        if gap > 1e-12:
+            out["tier0_lending_reserve"] = out.get("tier0_lending_reserve", 0.0) + gap
+    elif gap < -1e-12:
+        excess = -gap
+        for rk in ("tier0_lending_reserve", "hyperevm_yield_stack"):
+            if excess <= 1e-12:
+                break
+            if rk in fixed or rk not in out:
+                continue
+            cut_r = min(excess, max(0.0, out[rk] - floor_map.get(rk, 0.0)))
+            out[rk] -= cut_r
+            excess -= cut_r
+        for _ in range(12):
+            if excess <= 1e-12:
+                break
+            elig = [k for k in out if k not in fixed and out[k] > floor_map.get(k, 0.0) + 1e-12]
+            if not elig:
+                break
+            elig_avail = sum(out[k] - floor_map.get(k, 0.0) for k in elig)
+            if elig_avail <= 1e-12:
+                break
+            scale = min(1.0, excess / elig_avail)
+            cut_tot = 0.0
+            for k in elig:
+                cut_k = (out[k] - floor_map.get(k, 0.0)) * scale
+                out[k] -= cut_k
+                cut_tot += cut_k
+            excess -= cut_tot
+            if cut_tot <= 1e-12:
+                break
+
+    rounded = {k: round(max(0.0, v), 4) for k, v in out.items()}
+    for k, cap_v in cap_map.items():
+        if k in rounded and k not in fixed:
+            eff_cap = max(floor_map.get(k, 0.0), cap_v)
+            if rounded[k] > eff_cap + 1e-12:
+                rounded[k] = math.floor(eff_cap * 10_000.0 + 1e-12) / 10_000.0
+    if max_xs_cluster_weight > 0.0:
+        _trim_rounded_xs_cluster_overflow(rounded, max_xs_cluster_weight=max_xs_cluster_weight)
+    diff = round(1.0 - sum(rounded.values()), 4)
+    if abs(diff) > 0.0:
+        if "tier0_lending_reserve" not in fixed:
+            rounded["tier0_lending_reserve"] = round(
+                max(floor_map.get("tier0_lending_reserve", 0.0), rounded.get("tier0_lending_reserve", 0.0) + diff), 4
+            )
+        else:
+            fallback_k = next((k for k in rounded if k not in fixed and k != "crisis_cta"), "tier0_lending_reserve")
+            rounded[fallback_k] = round(max(0.0, rounded[fallback_k] + diff), 4)
+    return rounded
 
 
 def _apply_hlp_lockup_constraint(
@@ -5164,6 +5387,7 @@ def run_autopilot_tick(
     now_ms: int | None = None,
     daily_closes: dict[str, list[float]] | None = None,
     info_url: str = HL_INFO_URL,
+    btc_dvol: float | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Neutral-Autopilot multi-strategy portfolio tick with deadband rebalancing."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -5718,8 +5942,28 @@ def run_autopilot_tick(
             if math.isfinite(r_v) and math.isfinite(dt_v) and dt_v > 0.0:
                 cta_hist_rets.append(r_v)
                 cta_hist_dts.append(dt_v)
+    eff_btc_dvol = btc_dvol
+    if cfg.enable_cta_regime_gate and eff_btc_dvol is None:
+        mm_sum = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or {}
+        raw_dvol = mm_sum.get("btc_dvol")
+        if raw_dvol is None:
+            xs_sv_st = _read_json(data_root / "hl_xs_session_vol_paper" / "state.json") or {}
+            raw_dvol = xs_sv_st.get("btc_dvol") or xs_sv_st.get("last_btc_dvol")
+        if raw_dvol is None and daily_closes is None:
+            try:
+                from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
+
+                raw_dvol = fetch_deribit_btc_dvol(timeout_s=3.0)
+            except Exception:
+                raw_dvol = None
+        if raw_dvol is not None:
+            cand_dv = _f(raw_dvol, float("nan"))
+            if math.isfinite(cand_dv) and cand_dv > 0.0:
+                eff_btc_dvol = cand_dv
+    cta_regime_active = _is_cta_regime_active(closes_map, cfg=cfg, btc_dvol=eff_btc_dvol)
+    cta_active_tick = any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values()) and cta_regime_active
     sleeves["crisis_cta"] = {
-        "active": any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values()),
+        "active": cta_active_tick,
         "idle_collateral_swept_share": round(cta_idle_share_live, 4),
         "returns": cta_hist_rets,
         "returns_dt_hours": cta_hist_dts,
@@ -5786,11 +6030,13 @@ def run_autopilot_tick(
     _pre_hlp_lockup_active = bool((not _pre_is_initial) and _pre_locked_hlp_w > 1e-6)
     target_weights = compute_autopilot_target_weights(
         sleeves,
-        cta_active=any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values()),
+        cta_active=cta_active_tick,
         cfg=eff_cfg,
         prev_hlp_weight=prev_hlp_w,
         hlp_lockup_active=_pre_hlp_lockup_active,
         locked_hlp_weight=_pre_locked_hlp_w,
+        btc_dvol=eff_btc_dvol,
+        daily_closes=closes_map,
     )
 
     alloc_usd: dict[str, float] = dict(state.get("sleeve_allocations_usd") or {})
@@ -7047,21 +7293,18 @@ def run_autopilot_tick(
                     freed_w -= add_ys_sc
                 if freed_w > 1e-6:
                     scoped["tier0_lending_reserve"] = scoped.get("tier0_lending_reserve", 0.0) + freed_w
-            tot_sc = sum(scoped.values()) or 1.0
-            eff_target_weights = {k: round(v / tot_sc, 4) for k, v in scoped.items()}
-            if eff_cfg.max_xs_cluster_weight > 0.0:
-                xs_round_trim_sc = _trim_rounded_xs_cluster_overflow(
-                    eff_target_weights, max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight
-                )
-                if xs_round_trim_sc > 0.0:
-                    eff_target_weights["tier0_lending_reserve"] = round(
-                        eff_target_weights.get("tier0_lending_reserve", 0.0) + xs_round_trim_sc, 4
-                    )
-            diff_sc = round(1.0 - sum(eff_target_weights.values()), 4)
-            if abs(diff_sc) > 0.0:
-                eff_target_weights["tier0_lending_reserve"] = round(
-                    max(0.0, eff_target_weights.get("tier0_lending_reserve", 0.0) + diff_sc), 4
-                )
+            t0_info_sc_p = sleeves.get("tier0_lending_reserve") or {}
+            sc_caps = {
+                "crisis_cta": max(0.0, float(eff_cfg.max_directional_weight)),
+                "hyperevm_yield_stack": _effective_yield_stack_cap(eff_cfg, t0_info_sc_p),
+            }
+            sc_floors = {"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None
+            eff_target_weights = _project_capped_simplex_weights(
+                scoped,
+                caps=sc_caps,
+                floors=sc_floors,
+                max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight if xs_cluster_cap_breach else 0.0,
+            )
         if cb_halted and hard_breach and not is_initial:
             # Never increase trading-sleeve allocations while circuit breaker is halted
             for tk in _trading_sleeve_keys:
@@ -7118,7 +7361,7 @@ def run_autopilot_tick(
                         exempt_decrease_keys=breach_exempt_dec,
                         skip_keys=set(dust_unwound_sleeves),
                     )
-            # Cap any single-step HLP inflow strictly to <= target_hlp_reserve_weight
+            # Cap any single-step HLP inflow strictly to <= target_hlp_reserve_weight and 24h rolling inflow cap
             cur_hlp_w_rebal = max(0.0, _f(actual_weights.get("hlp_savings_reserve"), 0.0))
             tgt_hlp_w_rebal = max(0.0, _f(eff_target_weights.get("hlp_savings_reserve"), 0.0))
             if tgt_hlp_w_rebal > cur_hlp_w_rebal + 1e-9:
@@ -7130,10 +7373,25 @@ def run_autopilot_tick(
                         max(0.0, eff_cfg.max_hlp_reserve_weight - sp_hlp_used),
                     ),
                 )
+                daily_capped_hlp_w = tgt_hlp_w_rebal
+                if eff_cfg.max_daily_hlp_inflow_weight > 0.0:
+                    recent_24h_hlp_usd = sum(
+                        max(0.0, _f(t.get("amount_usd")))
+                        for t in hlp_tranches
+                        if isinstance(t, dict)
+                        and _int_safe(t.get("ts_ms"), 0) > 0
+                        and (ts_ms - _int_safe(t.get("ts_ms"), 0)) < 86_400_000
+                    )
+                    rem_daily_hlp_usd = max(
+                        0.0,
+                        eff_cfg.max_daily_hlp_inflow_weight * max(gross_before_rebal, 1.0) - recent_24h_hlp_usd,
+                    )
+                    daily_capped_hlp_w = cur_hlp_w_rebal + rem_daily_hlp_usd / max(gross_before_rebal, 1.0)
                 capped_hlp_w = min(
                     tgt_hlp_w_rebal,
                     cur_hlp_w_rebal + max(0.0, eff_cfg.target_hlp_reserve_weight),
                     max_hlp_target_inflow,
+                    daily_capped_hlp_w,
                 )
                 if tgt_hlp_w_rebal > capped_hlp_w + 1e-9:
                     hlp_overflow_w = round(tgt_hlp_w_rebal - capped_hlp_w, 4)
@@ -7141,6 +7399,14 @@ def run_autopilot_tick(
                     eff_target_weights["tier0_lending_reserve"] = round(
                         eff_target_weights.get("tier0_lending_reserve", 0.0) + hlp_overflow_w, 4
                     )
+        elif eff_cfg.max_daily_hlp_inflow_weight > 0.0:
+            init_hlp_w = max(0.0, _f(eff_target_weights.get("hlp_savings_reserve"), 0.0))
+            if init_hlp_w > eff_cfg.max_daily_hlp_inflow_weight + 1e-9:
+                init_cap_w = round(eff_cfg.max_daily_hlp_inflow_weight, 4)
+                eff_target_weights["hlp_savings_reserve"] = init_cap_w
+                eff_target_weights["tier0_lending_reserve"] = round(
+                    eff_target_weights.get("tier0_lending_reserve", 0.0) + (init_hlp_w - init_cap_w), 4
+                )
         rebal_turnover = 0.5 * sum(abs(eff_target_weights[k] - actual_weights.get(k, 0.0)) for k in eff_target_weights)
         if is_initial:
             # Bootstrap turnover into trading sleeves (sized off full initial gross capital; optionally
@@ -7203,6 +7469,29 @@ def run_autopilot_tick(
                 hlp_tranches = [{"ts_ms": ts_ms, "amount_usd": round(hlp_dep_init, 4)}]
         else:
             post_eq = max(gross_before_rebal - rebal_cost_usd, 1.0)
+            def _allocate_with_pinned_hlp(pinned_usd: float) -> tuple[dict[str, float], dict[str, float]]:
+                pinned_w = min(1.0, max(0.0, pinned_usd / max(post_eq, 1.0)))
+                rem_eq = max(0.0, post_eq - pinned_usd)
+                proj_caps = _build_projection_caps(
+                    eff_target_weights, sleeves, cfg=eff_cfg, internal_hlp_share=internal_hlp_share
+                )
+                proj_w = _project_capped_simplex_weights(
+                    {**eff_target_weights, "hlp_savings_reserve": pinned_w},
+                    caps=proj_caps,
+                    floors={"hlp_savings_reserve": pinned_w},
+                    fixed_keys={"hlp_savings_reserve"},
+                    max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight,
+                )
+                other_w = {k: max(0.0, float(v)) for k, v in proj_w.items() if k != "hlp_savings_reserve"}
+                other_sum = sum(other_w.values())
+                if rem_eq > 0.0 and other_sum > 0.0:
+                    norm_other = {k: v / other_sum for k, v in other_w.items()}
+                    out_usd = _allocate_exact_usd(rem_eq, norm_other)
+                else:
+                    out_usd = {k: 0.0 for k in other_w}
+                out_usd["hlp_savings_reserve"] = pinned_usd
+                return out_usd, proj_w
+
             if (
                 hlp_lockup_active
                 and _f(target_weights.get("hlp_savings_reserve")) < actual_weights.get("hlp_savings_reserve", 0.0)
@@ -7211,40 +7500,14 @@ def run_autopilot_tick(
                 # Hold locked HLP at its exact pre-rebalance USD balance so 4dp weight rounding
                 # never synthesizes a tiny deposit that would falsely restart the 96h vault lockup.
                 pinned_hlp_usd = round(min(post_eq, max(0.0, prev_hlp_usd_before_rebal)), 2)
-                rem_eq = max(0.0, post_eq - pinned_hlp_usd)
-                other_w = {k: max(0.0, float(v)) for k, v in eff_target_weights.items() if k != "hlp_savings_reserve"}
-                other_sum = sum(other_w.values())
-                if rem_eq > 0.0 and other_sum > 0.0:
-                    norm_other = {k: v / other_sum for k, v in other_w.items()}
-                    alloc_usd = _allocate_exact_usd(rem_eq, norm_other)
-                else:
-                    alloc_usd = {k: 0.0 for k in other_w}
-                alloc_usd["hlp_savings_reserve"] = pinned_hlp_usd
-                eff_target_weights = {
-                    k: round(max(0.0, _f(v)) / max(post_eq, 1.0), 4) for k, v in alloc_usd.items()
-                }
+                alloc_usd, eff_target_weights = _allocate_with_pinned_hlp(pinned_hlp_usd)
             else:
                 alloc_usd = _allocate_exact_usd(post_eq, eff_target_weights)
                 if hlp_lockup_active and locked_hlp_usd > 0.0:
                     locked_floor_usd = min(post_eq, locked_hlp_usd)
                     if _f(alloc_usd.get("hlp_savings_reserve")) < locked_floor_usd - 1e-4:
                         pinned_hlp_usd = round(min(post_eq, max(locked_floor_usd, 0.0)), 2)
-                        rem_eq = max(0.0, post_eq - pinned_hlp_usd)
-                        other_w = {
-                            k: max(0.0, float(v))
-                            for k, v in eff_target_weights.items()
-                            if k != "hlp_savings_reserve"
-                        }
-                        other_sum = sum(other_w.values())
-                        if rem_eq > 0.0 and other_sum > 0.0:
-                            norm_other = {k: v / other_sum for k, v in other_w.items()}
-                            alloc_usd = _allocate_exact_usd(rem_eq, norm_other)
-                        else:
-                            alloc_usd = {k: 0.0 for k in other_w}
-                        alloc_usd["hlp_savings_reserve"] = pinned_hlp_usd
-                        eff_target_weights = {
-                            k: round(max(0.0, _f(v)) / max(post_eq, 1.0), 4) for k, v in alloc_usd.items()
-                        }
+                        alloc_usd, eff_target_weights = _allocate_with_pinned_hlp(pinned_hlp_usd)
         before_weights_snap = dict(actual_weights)
         actual_weights = dict(eff_target_weights)
         prev_target_snap = state.get("last_target_weights") if isinstance(state.get("last_target_weights"), dict) else None
@@ -7430,6 +7693,19 @@ def run_autopilot_tick(
                 rem_sweep_usd -= to_ys_tail
             # Never deposit tail dust into HLP while 96h lockup is active (would restart lockup)
             # or when Yield Stack priority sweep is enabled with Yield Stack out-yielding HLP.
+            if eff_cfg.max_daily_hlp_inflow_weight > 0.0:
+                recent_24h_tail_usd = sum(
+                    max(0.0, _f(t.get("amount_usd")))
+                    for t in hlp_tranches
+                    if isinstance(t, dict)
+                    and _int_safe(t.get("ts_ms"), 0) > 0
+                    and (ts_ms - _int_safe(t.get("ts_ms"), 0)) < 86_400_000
+                )
+                rem_daily_tail_usd = max(
+                    0.0,
+                    eff_cfg.max_daily_hlp_inflow_weight * max(gross_before_rebal, 1.0) - recent_24h_tail_usd,
+                )
+                hlp_room_usd = min(hlp_room_usd, rem_daily_tail_usd)
             hlp_can_receive = (
                 (not cb_halted)
                 and (not hlp_lockup_active)

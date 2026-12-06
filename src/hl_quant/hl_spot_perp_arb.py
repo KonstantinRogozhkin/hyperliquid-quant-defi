@@ -37,7 +37,10 @@ from hl_quant.hl_mm_avellaneda_stoikov import (
     PassiveLegExecutionQuote,
     compute_passive_execution_quote,
 )
-from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
+from hl_quant.hl_payback import (
+    compute_tier0_lending_apr_from_snapshots,
+    resolve_live_reserve_benchmark_apr,
+)
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection, update_position_excursion
 from hl_quant.persistence_clock import advance_streak, streak_count, update_streak_map
 
@@ -668,41 +671,34 @@ def _load_yield_benchmarks(
                 ys_doc = raw
         except Exception:
             ys_doc = None
+    evm_path = data_root / "hl_hyperevm_defi" / "snapshot.json"
+    evm_doc: dict[str, Any] | None = None
+    if evm_path.is_file():
+        try:
+            raw_evm = json.loads(evm_path.read_text(encoding="utf-8"))
+            if isinstance(raw_evm, dict):
+                evm_doc = raw_evm
+        except Exception:
+            evm_doc = None
+    resolved_t0 = compute_tier0_lending_apr_from_snapshots(
+        ys_doc,
+        evm_doc,
+        default_tier0_apr_pct=float(cfg.tier0_lending_apr_pct),
+    )
+    if resolved_t0 is not None:
+        tier0_apr = resolved_t0
     if isinstance(ys_doc, dict):
-        from hl_quant.hl_hyperevm_yield_stack import (
-            is_allocatable_yield_stack_strategy,
-            is_tier0_lending_pool_eligible,
-        )
+        from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
 
         raw_in = ys_doc.get("inputs")
         if isinstance(raw_in, dict):
             ys_inputs = raw_in
-        tier0_cands: list[float] = []
-        for apy_key, tvl_key in (
-            ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
-            ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
-            ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
-        ):
-            if not is_tier0_lending_pool_eligible(ys_inputs, apy_key):
-                continue
-            cand_apy = _f(ys_inputs.get(apy_key))
-            cand_tvl = ys_inputs.get(tvl_key)
-            if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= 1_000_000.0):
-                tier0_cands.append(min(25.0, cand_apy))
-        if tier0_cands:
-            tier0_apr = max(tier0_cands)
 
         peg_healthy = ys_doc.get("peg_healthy") is not False
-        evm_path = data_root / "hl_hyperevm_defi" / "snapshot.json"
-        if evm_path.is_file():
-            try:
-                evm_doc = json.loads(evm_path.read_text(encoding="utf-8"))
-                if isinstance(evm_doc, dict):
-                    evm_chain = evm_doc.get("chain") if isinstance(evm_doc.get("chain"), dict) else evm_doc
-                    if evm_doc.get("peg_healthy") is False or abs(_f(evm_chain.get("usdt0_peg_discount_bps"), 0.0)) > 50.0:
-                        peg_healthy = False
-            except Exception:
-                pass
+        if isinstance(evm_doc, dict):
+            evm_chain = evm_doc.get("chain") if isinstance(evm_doc.get("chain"), dict) else evm_doc
+            if evm_doc.get("peg_healthy") is False or abs(_f(evm_chain.get("usdt0_peg_discount_bps"), 0.0)) > 50.0:
+                peg_healthy = False
         if peg_healthy:
             strat_cands = [
                 _f(s.get("net_deposit_apr_pct"))
