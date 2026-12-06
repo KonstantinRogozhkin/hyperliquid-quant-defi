@@ -1,0 +1,323 @@
+"""Offline unit tests for hl_quant.strategy_sandbox and run_hl_neutral_sandbox CLI."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from hl_quant import alpha_families as af
+from hl_quant import strategy_sandbox as ss
+
+HOUR_MS = 3_600_000
+
+
+def _make_synthetic_bundle(
+    *,
+    hours: int = 240,
+    coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "ARB", "DOGE", "LINK"),
+    seed: int = 42,
+) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    base_ts = 1_700_000_000_000
+    hour_grid = [base_ts + i * HOUR_MS for i in range(hours)]
+
+    btc_noise = rng.normal(0.0, 0.004, size=hours)
+    rows: list[dict[str, float | int | str]] = []
+    for c_idx, coin in enumerate(coins):
+        if coin == "BTC":
+            rets = btc_noise
+        else:
+            # Mean-reverting idiosyncratic component + mild BTC beta
+            idio = np.zeros(hours, dtype=float)
+            for t in range(1, hours):
+                idio[t] = -0.35 * idio[t - 1] + rng.normal(0.0, 0.005)
+            rets = 0.4 * btc_noise + idio
+
+        hl_px = 100.0 * np.exp(np.cumsum(rets))
+        by_px = hl_px * (1.0 + rng.normal(0.0, 0.0005, size=hours))
+        hl_rate = rng.normal(0.0001 * (1 if c_idx % 2 == 0 else -1), 0.00005, size=hours)
+        by_rate = rng.normal(0.0, 0.00003, size=hours)
+
+        for t, h_ms in enumerate(hour_grid):
+            hl_next = float(hl_rate[t + 1]) if t + 1 < hours else 0.0
+            by_next = float(by_rate[t + 1]) if t + 1 < hours else 0.0
+            rows.append(
+                {
+                    "hour_ms": h_ms,
+                    "coin": coin,
+                    "hl_close": float(hl_px[t]),
+                    "hl_notional_usd": 5_000_000.0,
+                    "hl_rate_h": float(hl_rate[t]),
+                    "hl_fund_next": hl_next,
+                    "bybit_close": float(by_px[t]),
+                    "bybit_notional_usd": 5_000_000.0,
+                    "bybit_rate_h": float(by_rate[t]),
+                    "bybit_fund_next": by_next,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+VALID_NEUTRAL_STRATEGY = """
+import numpy as np
+import pandas as pd
+
+STRATEGY_MODE = "hl_single_venue"
+
+def generate_weights(market, config):
+    close = market.hl_close
+    ret_1h = close.pct_change().fillna(0.0)
+    # Strictly causal: use shift(1) so decision at t depends only on <= t-1
+    sig = -ret_1h.shift(1).fillna(0.0)
+    demeaned = sig.sub(sig.mean(axis=1), axis=0)
+    abs_sum = demeaned.abs().sum(axis=1).replace(0.0, np.nan)
+    w = demeaned.div(abs_sum, axis=0).fillna(0.0) * 0.6
+    w = w.clip(-0.20, 0.20)
+    return w.sub(w.mean(axis=1), axis=0)
+"""
+
+
+def test_valid_dollar_neutral_strategy_passes_sandbox() -> None:
+    market = af.build_wide_market(_make_synthetic_bundle(hours=240))
+    report, stress_ret = ss.evaluate_strategy_with_returns(VALID_NEUTRAL_STRATEGY, market)
+
+    assert report.mode == "hl_single_venue"
+    assert report.anti_leakage_ok is True
+    assert report.anti_leakage_max_diff <= 1e-6
+    assert report.neutrality_ok is True
+    assert report.neutrality_violations == []
+    assert report.base_metrics["hours"] == 240
+    assert "sharpe" in report.stressed_metrics
+    assert "sharpe" in report.lag1h_stressed_metrics
+    assert "sharpe" in report.ex_top1_stressed_metrics
+    assert len(stress_ret) == 240
+
+
+def test_lookahead_strategy_fails_anti_leakage() -> None:
+    lookahead_src = """
+import numpy as np
+import pandas as pd
+
+def generate_weights(market, config):
+    # Uses future close via shift(-1)
+    fut_ret = (market.hl_close.shift(-1) / market.hl_close - 1.0).fillna(0.0)
+    demeaned = fut_ret.sub(fut_ret.mean(axis=1), axis=0)
+    abs_sum = demeaned.abs().sum(axis=1).replace(0.0, np.nan)
+    return demeaned.div(abs_sum, axis=0).fillna(0.0).clip(-0.20, 0.20)
+"""
+    market = af.build_wide_market(_make_synthetic_bundle(hours=240))
+    report = ss.evaluate_strategy_source(lookahead_src, market, truncation_hours=48)
+
+    assert report.anti_leakage_ok is False
+    assert report.anti_leakage_max_diff > 1e-6
+    assert report.passed_dev_gates is False
+    assert any(r.startswith("anti_leakage_failed") for r in report.gate_reasons)
+
+
+def test_non_neutral_long_only_fails_neutrality() -> None:
+    long_only_src = """
+import pandas as pd
+
+def generate_weights(market, config):
+    w = pd.DataFrame(0.10, index=market.hours, columns=market.coins)
+    return w
+"""
+    market = af.build_wide_market(_make_synthetic_bundle(hours=120))
+    report = ss.evaluate_strategy_source(long_only_src, market)
+
+    assert report.neutrality_ok is False
+    assert any(v.startswith("net_exposure_exceeded") for v in report.neutrality_violations)
+    assert report.passed_dev_gates is False
+
+
+def test_over_concentrated_and_excess_gross_fail_neutrality() -> None:
+    over_src = """
+import pandas as pd
+
+def generate_weights(market, config):
+    w = pd.DataFrame(0.0, index=market.hours, columns=market.coins)
+    w["BTC"] = 0.60
+    w["ETH"] = -0.60
+    return w
+"""
+    market = af.build_wide_market(_make_synthetic_bundle(hours=120))
+    report = ss.evaluate_strategy_source(over_src, market)
+
+    assert report.neutrality_ok is False
+    assert any(v.startswith("gross_leverage_exceeded") for v in report.neutrality_violations)
+    assert any(v.startswith("single_coin_weight_exceeded") for v in report.neutrality_violations)
+
+
+@pytest.mark.parametrize(
+    "bad_source",
+    [
+        "import os\ndef generate_weights(market, config): return market.hl_close * 0",
+        "import httpx\ndef generate_weights(market, config): return market.hl_close * 0",
+        "def generate_weights(market, config):\n    open('/etc/passwd')\n    return market.hl_close * 0",
+        "def generate_weights(market, config):\n    eval('1+1')\n    return market.hl_close * 0",
+        "def helper(market): return market.hl_close * 0",
+    ],
+)
+def test_forbidden_ast_constructs_raise_sandbox_error(bad_source: str) -> None:
+    with pytest.raises(ss.StrategySandboxError):
+        ss.load_strategy_callable(bad_source)
+
+
+def test_cross_venue_mode_evaluates_cleanly() -> None:
+    cross_src = """
+import numpy as np
+import pandas as pd
+
+STRATEGY_MODE = "cross_venue"
+
+def generate_weights(market, config):
+    spread = (market.hl_rate_h - market.bybit_rate_h).shift(1).fillna(0.0)
+    w = np.sign(spread) * 0.15
+    return w.fillna(0.0)
+"""
+    market = af.build_wide_market(_make_synthetic_bundle(hours=160))
+    report = ss.evaluate_strategy_source(cross_src, market)
+
+    assert report.mode == "cross_venue"
+    assert report.anti_leakage_ok is True
+    assert report.neutrality_ok is True
+    assert report.base_metrics["hours"] == 160
+
+
+def test_ex_top1_coin_drops_when_pnl_concentrated_in_one_coin() -> None:
+    # Construct a bundle where SOL trends steadily upward and all other coins are flat
+    hours = 168
+    base_ts = 1_700_000_000_000
+    coins = ("BTC", "ETH", "SOL", "ARB")
+    rows = []
+    for coin in coins:
+        for t in range(hours):
+            px = 100.0 * (1.01**t) if coin == "SOL" else 100.0
+            rows.append(
+                {
+                    "hour_ms": base_ts + t * HOUR_MS,
+                    "coin": coin,
+                    "hl_close": px,
+                    "hl_notional_usd": 5_000_000.0,
+                    "hl_rate_h": 0.0,
+                    "hl_fund_next": 0.0,
+                }
+            )
+    market = af.build_wide_market(pd.DataFrame(rows))
+    sol_only_neutral = """
+import pandas as pd
+
+def generate_weights(market, config):
+    w = pd.DataFrame(0.0, index=market.hours, columns=market.coins)
+    w["SOL"] = 0.20
+    w["ARB"] = -0.20
+    return w
+"""
+    report = ss.evaluate_strategy_source(sol_only_neutral, market, truncation_hours=24)
+
+    assert report.stressed_metrics["total_return"] > 0.05
+    assert report.ex_top1_stressed_metrics["total_return"] < 0.0
+
+
+def test_forward_hold_slicing_and_judge_verdicts() -> None:
+    bundle = _make_synthetic_bundle(hours=360)
+    market = af.build_wide_market(bundle)
+    t0_ms = int(market.hours[192])  # last 168h (7 days) as future hold
+    t_end_ms = int(market.hours[-1])
+
+    report, stress_ret = ss.evaluate_strategy_with_returns(
+        VALID_NEUTRAL_STRATEGY,
+        market,
+        eval_start_ms=t0_ms,
+        eval_end_ms=t_end_ms,
+    )
+    assert report.stressed_metrics["hours"] == 168
+
+    # Accepted (+) when forward metrics pass thresholds
+    passing_report = ss.StrategyEvalReport(
+        code_sha256=report.code_sha256,
+        mode=report.mode,
+        anti_leakage_ok=True,
+        anti_leakage_max_diff=0.0,
+        neutrality_ok=True,
+        neutrality_violations=[],
+        base_metrics={"hours": 168, "sharpe": 2.0, "total_return": 0.03, "max_drawdown": -0.01},
+        stressed_metrics={"hours": 168, "sharpe": 1.4, "total_return": 0.02, "max_drawdown": -0.015},
+        lag1h_stressed_metrics={"hours": 168, "sharpe": 1.1, "total_return": 0.015, "max_drawdown": -0.02},
+        ex_top1_stressed_metrics={"hours": 168, "sharpe": 0.9, "total_return": 0.01, "max_drawdown": -0.02},
+        btc_corr=0.05,
+        eval_start_ms=t0_ms,
+        eval_end_ms=t_end_ms,
+        passed_dev_gates=True,
+    )
+    verdict_ok = ss.judge_forward_hold(passing_report)
+    assert verdict_ok.passed is True
+    assert verdict_ok.status == "accepted"
+    assert verdict_ok.reasons == []
+
+    # Rejected (-) cases
+    neg_report = ss.StrategyEvalReport(
+        **{**passing_report.to_dict(), "stressed_metrics": {"hours": 168, "sharpe": -0.4, "total_return": -0.02, "max_drawdown": -0.03}}
+    )
+    assert "forward_negative_stressed" in ss.judge_forward_hold(neg_report).reasons
+
+    beta_report = ss.StrategyEvalReport(**{**passing_report.to_dict(), "btc_corr": 0.35})
+    assert "forward_beta_drift" in ss.judge_forward_hold(beta_report).reasons
+
+    dd_report = ss.StrategyEvalReport(
+        **{**passing_report.to_dict(), "stressed_metrics": {"hours": 168, "sharpe": 0.8, "total_return": 0.01, "max_drawdown": -0.12}}
+    )
+    assert "forward_dd_breach" in ss.judge_forward_hold(dd_report).reasons
+
+    short_report = ss.StrategyEvalReport(
+        **{**passing_report.to_dict(), "stressed_metrics": {"hours": 48, "sharpe": 1.5, "total_return": 0.01, "max_drawdown": -0.01}}
+    )
+    assert "forward_too_short" in ss.judge_forward_hold(short_report).reasons
+
+    # High portfolio correlation rejection
+    idx = pd.Index([t0_ms + i * HOUR_MS for i in range(168)])
+    s_ret = pd.Series(np.sin(np.arange(168) / 3.0) * 0.01, index=idx)
+    existing = pd.DataFrame({"existing_alpha": s_ret * 2.0}, index=idx)
+    corr_verdict = ss.judge_forward_hold(passing_report, stressed_returns=s_ret, existing_returns=existing)
+    assert corr_verdict.passed is False
+    assert "forward_high_portfolio_corr" in corr_verdict.reasons
+
+
+def test_cli_evaluate_smoke(tmp_path: Path) -> None:
+    bundle_path = tmp_path / "dataset_bundle.parquet"
+    strategy_path = tmp_path / "strategy.py"
+    out_path = tmp_path / "result.json"
+
+    _make_synthetic_bundle(hours=200).to_parquet(bundle_path, index=False)
+    strategy_path.write_text(VALID_NEUTRAL_STRATEGY, encoding="utf-8")
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_neutral_sandbox.py"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "evaluate",
+            "--bundle",
+            str(bundle_path),
+            "--strategy",
+            str(strategy_path),
+            "--forward-judge",
+            "--output",
+            str(out_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(proc.stdout)
+    assert len(data["data_sha256"]) == 64
+    assert data["report"]["anti_leakage_ok"] is True
+    assert data["report"]["neutrality_ok"] is True
+    assert data["forward_verdict"]["status"] in {"accepted", "rejected"}
+    assert out_path.exists()
