@@ -160,9 +160,9 @@ def test_reconciliation_bridge_window_filtering_from_timestamped_records(tmp_pat
     (tmp_path / "hl_testnet_attribution").mkdir(parents=True, exist_ok=True)
     pd.DataFrame(
         [
-            {"ts_ms": now_ms - 36 * 3_600_000, "equity_usd": 1000.0},
-            {"ts_ms": now_ms - 12 * 3_600_000, "equity_usd": 1020.0},
-            {"ts_ms": now_ms - 60_000, "equity_usd": 1050.0},
+            {"ts_ms": now_ms - 36 * 3_600_000, "equity_usd": 1000.0, "net_external_flow_usd": 0.0},
+            {"ts_ms": now_ms - 12 * 3_600_000, "equity_usd": 1020.0, "net_external_flow_usd": 0.0},
+            {"ts_ms": now_ms - 60_000, "equity_usd": 1050.0, "net_external_flow_usd": 0.0},
         ]
     ).to_parquet(tmp_path / "hl_testnet_attribution" / "equity_history.parquet", index=False)
     (tmp_path / "hl_stat_arb_paper").mkdir(parents=True, exist_ok=True)

@@ -7076,7 +7076,7 @@ def run_autopilot_tick(
                     hlp_lockup_active=hlp_lockup_active,
                     locked_floor_weights={"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None,
                 )
-                if cfg.max_rebalance_step_weight > 0.0:
+                if cfg.max_rebalance_step_weight > 0.0 and not (cb_halted or reserve_floor_breach):
                     breach_exempt_dec = {
                         sk
                         for sk in eff_target_weights

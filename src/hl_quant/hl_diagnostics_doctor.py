@@ -863,7 +863,17 @@ def build_live_reconciliation_bridge_payload(
     )
     if win_slice is None and norm_window in {"24h", "7d"} and cutoff_ms > 0:
         # Fallback: compute bounded window from timestamped equity_history + paper ticks when available
-        eq_pts: list[tuple[int, float]] = []
+        def _flow_opt(rec: dict[str, Any]) -> float | None:
+            raw_fl = rec.get("net_external_flow_usd")
+            if raw_fl is None:
+                return None
+            try:
+                v_fl = float(raw_fl)
+                return v_fl if math.isfinite(v_fl) else None
+            except (TypeError, ValueError):
+                return None
+
+        eq_pts: list[tuple[int, float, float | None]] = []
         raw_eh = attr.get("equity_history")
         if isinstance(raw_eh, list):
             for er in raw_eh:
@@ -871,7 +881,7 @@ def build_live_reconciliation_bridge_payload(
                     ts_e = int(_f(er.get("ts_ms"), _f(er.get("observed_at_ms"), 0.0)))
                     val_e = _f(er.get("equity_usd"), 0.0)
                     if ts_e > 0 and val_e > 0.0:
-                        eq_pts.append((ts_e, val_e))
+                        eq_pts.append((ts_e, val_e, _flow_opt(er)))
         eh_pq = data_root / "hl_testnet_attribution" / "equity_history.parquet"
         if not eq_pts and eh_pq.is_file():
             try:
@@ -885,15 +895,20 @@ def build_live_reconciliation_bridge_payload(
                             ts_e = int(_f(er.get(ts_c), 0.0))
                             val_e = _f(er.get("equity_usd"), 0.0)
                             if ts_e > 0 and val_e > 0.0:
-                                eq_pts.append((ts_e, val_e))
+                                eq_pts.append((ts_e, val_e, _flow_opt(er)))
             except Exception:
                 pass
         eq_pts.sort(key=lambda x: x[0])
         if len(eq_pts) >= 2 and eq_pts[0][0] <= cutoff_ms < eq_pts[-1][0]:
-            start_eq_live = next((v for t, v in reversed(eq_pts) if t <= cutoff_ms), eq_pts[0][1])
+            start_idx = max((i for i, (t, _, _) in enumerate(eq_pts) if t <= cutoff_ms), default=0)
+            start_eq_live = eq_pts[start_idx][1]
             end_eq_live = eq_pts[-1][1]
-            if start_eq_live > 0.0:
-                live_ret_w = ((end_eq_live / start_eq_live) - 1.0) * 100.0
+            win_flows = [fl for _, _, fl in eq_pts[start_idx + 1 :]]
+            flows_known = all(fl is not None for fl in win_flows)
+            net_flow_win = sum(float(fl) for fl in win_flows if fl is not None) if flows_known else 0.0
+            denom_live = start_eq_live + 0.5 * net_flow_win
+            if flows_known and start_eq_live > 0.0 and denom_live > 0.0:
+                live_ret_w = ((end_eq_live - start_eq_live - net_flow_win) / denom_live) * 100.0
                 raw_ps = str(pc.get("paper_source") or attr.get("paper_source") or "").strip().lower()
                 p_folder = "hl_metamodel" if "metamodel" in raw_ps else ("hl_stat_arb_paper" if (data_root / "hl_stat_arb_paper" / "ticks.parquet").is_file() else "hl_metamodel")
                 p_ticks_path = data_root / p_folder / "ticks.parquet"

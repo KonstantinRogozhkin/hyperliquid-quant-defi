@@ -4825,6 +4825,7 @@ def _execute_two_leg_sequential(
                     and safe_int(o.get("oid")) not in f_oids
                     and not bool(o.get("reduceOnly"))
                 ]
+                still_resting_b: list[dict[str, Any]] = []
                 if resting_b:
                     try:
                         adapter.cancel_all_open_orders(resting_b, fast=True)
@@ -4834,8 +4835,25 @@ def _execute_two_leg_sequential(
                     leg_a_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz, entry_base_pos, leg_a)
                     leg_b_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz_b, entry_base_pos_b, leg_b)
                     unhedged_delta_usd = leg_a_filled_ntl - leg_b_filled_ntl
-                if abs(unhedged_delta_usd) > 0.015 * slot_notional:
+                    still_resting_b = [
+                        o
+                        for o in cur_acct.open_orders
+                        if str(o.get("coin") or "") in leg_b_coins
+                        and safe_int(o.get("oid")) not in f_oids
+                        and not bool(o.get("reduceOnly"))
+                    ]
+                    if still_resting_b:
+                        events.append(
+                            {
+                                "unit": unit_label,
+                                "phase": "ioc_hedge_deferred_unconfirmed_cancel_b",
+                                "remaining_resting_b": len(still_resting_b),
+                                "unhedged_delta_usd": round(unhedged_delta_usd, 4),
+                            }
+                        )
+                if not still_resting_b and abs(unhedged_delta_usd) > 0.015 * slot_notional:
                     ioc_submitted = False
+                    child_cap_usd = float(limits.max_child_usd) if float(limits.max_child_usd) > 0.0 else float("inf")
                     # Prefer completing the liquid leg_b hedge when unhedged_delta_usd > 0 and above min_order_usd
                     if unhedged_delta_usd > 0.0 and unhedged_delta_usd >= float(limits.min_order_usd):
                         for o_b in leg_b:
@@ -4855,8 +4873,14 @@ def _execute_two_leg_sequential(
                                 ref_px=float(cur_ref_px.get(o_b.coin) or 0.0),
                                 max_oracle_dev_pct=_effective_entry_oracle_dev_cap(o_b.coin, limits),
                             )
-                            ioc_sz = round_hl_size(unhedged_delta_usd / mid_b, spec_b.sz_decimals)
-                            if ioc_px > 0.0 and ioc_sz > 0.0 and ioc_sz * mid_b >= float(limits.min_order_usd):
+                            if ioc_px <= 0.0:
+                                continue
+                            rem_usd = unhedged_delta_usd
+                            while rem_usd >= float(limits.min_order_usd):
+                                slice_usd = min(rem_usd, child_cap_usd)
+                                ioc_sz = round_hl_size(slice_usd / mid_b, spec_b.sz_decimals)
+                                if ioc_sz <= 0.0 or ioc_sz * mid_b < float(limits.min_order_usd):
+                                    break
                                 ioc_ord = PlannedOrder(
                                     coin=o_b.coin,
                                     side=o_b.side,
@@ -4870,6 +4894,7 @@ def _execute_two_leg_sequential(
                                 submitted.append(ioc_ord)
                                 placed.append(ioc_resp)
                                 ioc_submitted = True
+                                rem_usd -= ioc_sz * mid_b
                                 events.append(
                                     {
                                         "unit": unit_label,
@@ -4877,10 +4902,12 @@ def _execute_two_leg_sequential(
                                         "coin": o_b.coin,
                                         "side": o_b.side,
                                         "reduce_only": False,
+                                        "slice_notional_usd": round(ioc_sz * ioc_px, 2),
                                         "unhedged_delta_usd": round(unhedged_delta_usd, 4),
                                         "unhedged_pct_of_slot": round((unhedged_delta_usd / slot_notional) * 100.0, 4),
                                     }
                                 )
+                            if ioc_submitted:
                                 break
                     # Otherwise (or if over-hedged), submit canonical reduce_only IOC unwind on the filled excess leg
                     if not ioc_submitted:
@@ -4906,9 +4933,15 @@ def _execute_two_leg_sequential(
                                 ref_px=float(cur_ref_px.get(o_ex.coin) or 0.0),
                                 max_oracle_dev_pct=float(limits.max_exit_oracle_collar_pct),
                             )
-                            target_close_sz = min(abs(cur_sz_ex), abs(unhedged_delta_usd) / mid_ex)
-                            ioc_sz = round_hl_size(target_close_sz, spec_ex.sz_decimals)
-                            if ioc_px > 0.0 and ioc_sz > 0.0:
+                            if ioc_px <= 0.0:
+                                continue
+                            rem_close_sz = min(abs(cur_sz_ex), abs(unhedged_delta_usd) / mid_ex)
+                            max_child_sz = (child_cap_usd / mid_ex) if math.isfinite(child_cap_usd) else rem_close_sz
+                            while rem_close_sz > 1e-12:
+                                slice_sz = min(rem_close_sz, max_child_sz)
+                                ioc_sz = round_hl_size(slice_sz, spec_ex.sz_decimals)
+                                if ioc_sz <= 0.0:
+                                    break
                                 ioc_ord = PlannedOrder(
                                     coin=o_ex.coin,
                                     side=close_side,
@@ -4921,6 +4954,7 @@ def _execute_two_leg_sequential(
                                 ioc_resp = adapter.place_ioc_order(ioc_ord)
                                 submitted.append(ioc_ord)
                                 placed.append(ioc_resp)
+                                rem_close_sz -= ioc_sz
                                 events.append(
                                     {
                                         "unit": unit_label,

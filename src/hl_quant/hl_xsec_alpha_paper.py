@@ -452,27 +452,37 @@ def _clamp_directional_exposure_targets(
     out = dict(targets)
     eq = max(1.0, float(equity_usd))
     max_net_usd = max(0.0, float(max_net_frac)) * eq
-    net_dollar = sum(out.values()) + float(frozen_net_dollar_usd)
-    if abs(net_dollar) <= max_net_usd + 1e-6:
-        return out
-    if net_dollar > max_net_usd:
-        excess = net_dollar - max_net_usd
-        long_sum = sum(v for v in out.values() if v > 0.0)
-        if long_sum > 1e-6:
-            scale = max(0.0, (long_sum - excess) / long_sum)
-            for c, v in list(out.items()):
-                if v > 0.0:
-                    nv = v * scale
-                    out[c] = nv if abs(nv) >= min_position_notional_usd else 0.0
-    elif net_dollar < -max_net_usd:
-        excess = -net_dollar - max_net_usd
-        short_sum = sum(-v for v in out.values() if v < 0.0)
-        if short_sum > 1e-6:
-            scale = max(0.0, (short_sum - excess) / short_sum)
-            for c, v in list(out.items()):
-                if v < 0.0:
-                    nv = v * scale
-                    out[c] = nv if abs(nv) >= min_position_notional_usd else 0.0
+    for _ in range(6):
+        net_dollar = sum(out.values()) + float(frozen_net_dollar_usd)
+        if abs(net_dollar) <= max_net_usd + 1e-6:
+            break
+        changed = False
+        if net_dollar > max_net_usd:
+            excess = net_dollar - max_net_usd
+            long_sum = sum(v for v in out.values() if v > 0.0)
+            if long_sum > 1e-6:
+                scale = max(0.0, (long_sum - excess) / long_sum)
+                for c, v in list(out.items()):
+                    if v > 0.0:
+                        nv = v * scale
+                        nv_clamped = nv if abs(nv) >= min_position_notional_usd else 0.0
+                        if nv_clamped != v:
+                            out[c] = nv_clamped
+                            changed = True
+        elif net_dollar < -max_net_usd:
+            excess = -net_dollar - max_net_usd
+            short_sum = sum(-v for v in out.values() if v < 0.0)
+            if short_sum > 1e-6:
+                scale = max(0.0, (short_sum - excess) / short_sum)
+                for c, v in list(out.items()):
+                    if v < 0.0:
+                        nv = v * scale
+                        nv_clamped = nv if abs(nv) >= min_position_notional_usd else 0.0
+                        if nv_clamped != v:
+                            out[c] = nv_clamped
+                            changed = True
+        if not changed:
+            break
     return out
 
 
