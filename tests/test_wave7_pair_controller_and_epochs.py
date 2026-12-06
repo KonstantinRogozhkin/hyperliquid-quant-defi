@@ -1258,3 +1258,17 @@ def test_metamodel_config_hash_stable_across_dynamic_alo_throttle_changes(tmp_pa
     s1 = json.loads((tmp_path / "mm1" / "state.json").read_text())
     s2 = json.loads((tmp_path / "mm2" / "state.json").read_text())
     assert s1["config_hash"] == s2["config_hash"]
+
+    # Changing a static execution setting (e.g. hl_fee_bps) MUST produce a distinct config_hash!
+    r3 = pt.run_paper_tick(
+        market,
+        quotes,
+        state_dir=tmp_path / "mm3",
+        sleeves=throttled_80,
+        hl_fee_bps=2.5,
+        config_sleeves=base_sleeves,
+        static_config_overrides={"apply_testnet_alo_throttle": True, "xs_turnover_scale": 0.0},
+    )
+    assert r3["status"] == "ok"
+    s3 = json.loads((tmp_path / "mm3" / "state.json").read_text())
+    assert s3["config_hash"] != s1["config_hash"]

@@ -1175,8 +1175,28 @@ def run_paper_tick(
     build_sha = current_build_sha()
     hash_sleeves = config_sleeves if config_sleeves is not None else active_sleeves
     cfg_payload: dict[str, Any] = {
-        "sleeves": [{"name": s.spec.name, "weight": s.weight} for s in hash_sleeves],
+        "sleeves": [
+            {
+                "name": s.spec.name,
+                "family": s.spec.family,
+                "venue_mode": s.spec.venue_mode,
+                "params": s.spec.params,
+                "weight": s.weight,
+            }
+            for s in hash_sleeves
+        ],
         "starting_capital_usd": starting_capital_usd,
+        "hl_fee_bps": hl_fee_bps,
+        "cex_fee_bps": cex_fee_bps,
+        "l2_spread_fraction": l2_spread_fraction,
+        "hl_spread_fraction": hl_spread_fraction,
+        "rebalance_deadband_weight": rebalance_deadband_weight,
+        "min_position_weight": min_position_weight,
+        "max_entry_l2_spread_bps": max_entry_l2_spread_bps,
+        "max_adverse_xs_funding_apr_pct": max_adverse_xs_funding_apr_pct,
+        "prune_legacy_positions": prune_legacy_positions,
+        "max_tick_nav_jump_pct": max_tick_nav_jump_pct,
+        "max_held_missing_ticks": max_held_missing_ticks,
     }
     if static_config_overrides:
         cfg_payload["static_config_overrides"] = dict(static_config_overrides)
