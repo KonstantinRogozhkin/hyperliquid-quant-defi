@@ -687,16 +687,15 @@ def _chronological_is_oos_split(
     n = len(ordered)
     if n == 0:
         return [], []
-    if n == 1:
-        return [], ordered
-
-    frac = min(0.95, max(0.05, _sf(train_frac, 0.6)))
-    target_is = frac * n
 
     unique_ts = sorted({r.ts_ms for r in ordered})
     if len(unique_ts) < 2:
-        split_idx = max(1, min(n - 1, int(math.floor(target_is))))
-        return ordered[:split_idx], ordered[split_idx:]
+        # Degenerate single-timestamp batch has no temporal holdout: keep all records in IS
+        # and leave OOS empty so same-batch cross-sectional rows can never pass as chronological OOS.
+        return ordered, []
+
+    frac = min(0.95, max(0.05, _sf(train_frac, 0.6)))
+    target_is = frac * n
 
     # Choose the strict timestamp boundary (max(IS.ts_ms) < min(OOS.ts_ms)) closest to target_is
     counts_by_ts: dict[int, int] = {}
