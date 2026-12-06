@@ -26,39 +26,26 @@ import html
 import math
 import time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import httpx
 
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.instrument_registry import (
+    COMMODITY_AND_PREIPO_24X7_BASES as COMMODITY_AND_PREIPO_24X7_BASES,
+    CRYPTO_24X7_BASES as CRYPTO_24X7_BASES,
+    KRX_EQUITY_BASES as KRX_EQUITY_BASES,
+    LIGHTER_RWA_BASE_ALIASES as _LIGHTER_RWA_BASE_ALIASES,
+    NY_TZ as NY_TZ,
+    SEOUL_TZ as SEOUL_TZ,
+    US_23X5_START_ET as US_23X5_START_ET,
+    VARIATIONAL_RWA_BASE_ALIASES as _VARIATIONAL_RWA_BASE_ALIASES,
+    classify_ny_tradfi_session as classify_ny_tradfi_session,
+    compute_hip3_builder_fees_bps as compute_hip3_builder_fees_bps,
+    is_hip3_underlying_off_hours as is_hip3_underlying_off_hours,
+)
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 HOURS_PER_YEAR = 8760.0
-NY_TZ = ZoneInfo("America/New_York")
-SEOUL_TZ = ZoneInfo("Asia/Seoul")
-US_23X5_START_ET = datetime(2026, 12, 6, 21, 0, tzinfo=NY_TZ)
-KRX_EQUITY_BASES: frozenset[str] = frozenset({"SKHX", "SMSN", "HYNIX", "SAMSUNG", "000660", "005930"})
-CRYPTO_24X7_BASES: frozenset[str] = frozenset(
-    {"BTC", "ETH", "SOL", "HYPE", "XRP", "DOGE", "SUI", "ARB", "OP", "AVAX", "LINK", "PAXG"}
-)
-COMMODITY_AND_PREIPO_24X7_BASES: frozenset[str] = frozenset(
-    {
-        "GOLD",
-        "SILVER",
-        "XAU",
-        "XAG",
-        "SPCX",
-        "ANT",
-        "ANTH",
-        "BRENTOIL",
-        "BRENT",
-        "NATGAS",
-        "WTI",
-        "CL",
-        "COPPER",
-        "PLATINUM",
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,66 +177,6 @@ def compute_growth_mode_lock_days_left(
         return None
 
 
-def classify_ny_tradfi_session(ts_ms: int) -> str:
-    """Classify timestamp into US equity market session (America/New_York).
-
-    Supports both the legacy pre-Dec 6, 2026 schedule and the US 23x5 schedule
-    starting 2026-12-06 21:00 ET (Sun 21:00 ET – Fri 20:00 ET, with a daily
-    Mon–Thu 20:00–21:00 ET ``US_MAINTENANCE`` pause).
-    """
-    dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=NY_TZ)
-    hm = dt.hour * 60 + dt.minute
-    if dt < US_23X5_START_ET:
-        if dt.weekday() >= 5:
-            return "US_WEEKEND"
-        if 9 * 60 + 30 <= hm < 16 * 60:
-            return "NY_REGULAR"
-        if 4 * 60 <= hm < 9 * 60 + 30:
-            return "US_PREMARKET"
-        if 16 * 60 <= hm < 20 * 60:
-            return "US_AFTERHOURS"
-        return "US_OVERNIGHT"
-
-    wd = dt.weekday()
-    if (wd == 4 and hm >= 20 * 60) or wd == 5 or (wd == 6 and hm < 21 * 60):
-        return "US_WEEKEND"
-    if wd == 6:
-        return "US_OVERNIGHT"
-    if 9 * 60 + 30 <= hm < 16 * 60:
-        return "NY_REGULAR"
-    if 4 * 60 <= hm < 9 * 60 + 30:
-        return "US_PREMARKET"
-    if 16 * 60 <= hm < 20 * 60:
-        return "US_AFTERHOURS"
-    if 20 * 60 <= hm < 21 * 60:
-        return "US_MAINTENANCE"
-    return "US_OVERNIGHT"
-
-
-def is_hip3_underlying_off_hours(base_symbol: str, ts_ms: int, ny_session: str | None = None) -> bool:
-    """Return True when the underlying primary exchange for ``base_symbol`` is closed/off-hours."""
-    sym = str(base_symbol or "").strip().upper()
-    if sym in CRYPTO_24X7_BASES or sym in COMMODITY_AND_PREIPO_24X7_BASES:
-        return False
-    if sym in KRX_EQUITY_BASES:
-        dt_kr = datetime.fromtimestamp(ts_ms / 1000.0, tz=SEOUL_TZ)
-        if dt_kr.weekday() >= 5:
-            return True
-        hm_kr = dt_kr.hour * 60 + dt_kr.minute
-        return not (9 * 60 <= hm_kr < 15 * 60 + 30)
-    sess = ny_session or classify_ny_tradfi_session(ts_ms)
-    return sess in ("US_OVERNIGHT", "US_WEEKEND", "US_MAINTENANCE")
-
-
-def compute_hip3_builder_fees_bps(*, is_growth: bool, fee_scale: float) -> tuple[float, float]:
-    """Return ``(taker_bps, maker_bps)`` per Hyperliquid HIP-3 deployerFeeScale & Growth Mode spec."""
-    fs = max(0.0, float(fee_scale))
-    scale_mult = (1.0 + fs) if fs <= 1.0 else (2.0 * fs)
-    taker_bps = round((0.45 if is_growth else 4.5) * scale_mult, 2)
-    maker_bps = round((0.15 if is_growth else 1.5) * scale_mult, 2)
-    return taker_bps, maker_bps
-
-
 def fetch_hip3_builders_and_markets(
     client: httpx.Client,
     *,
@@ -342,26 +269,6 @@ def fetch_hip3_builders_and_markets(
         except Exception:
             continue
     return len(builders), markets
-
-
-_LIGHTER_RWA_BASE_ALIASES: dict[str, str] = {
-    "XAU": "GOLD",
-    "XAG": "SILVER",
-    "SKHY": "SKHX",
-    "SKHYNIX": "SKHX",
-    "BRENTOIL": "BRENT",
-}
-
-_VARIATIONAL_RWA_BASE_ALIASES: dict[str, str] = {
-    "XAU": "GOLD",
-    "XAG": "SILVER",
-    "US500": "SP500",
-    "SPX": "SP500",
-    "NDX": "XYZ100",
-    "SKHY": "SKHX",
-    "SKHYNIX": "SKHX",
-    "BRENTOIL": "BRENT",
-}
 
 
 def fetch_variational_rwa_as_hip3_markets(

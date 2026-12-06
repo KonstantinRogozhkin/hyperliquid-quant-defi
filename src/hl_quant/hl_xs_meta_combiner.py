@@ -28,6 +28,7 @@ from hl_quant import hl_xs_funding_vr_paper as xfvr
 from hl_quant import hl_xs_session_vol_paper as xssv
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.hl_diagnostics_doctor import current_build_sha
+from hl_quant.instrument_registry import FactorStore
 
 STRATEGY_ID = "xs_meta_combiner"
 
@@ -257,10 +258,32 @@ def run_xs_meta_combiner_tick(
         except Exception:
             dvol_snap = {"ok": False}
 
+    # 1b. Compute shared causal rolling BTC betas once per tick via FactorStore
+    factor_store = FactorStore()
+    if ctxs:
+        factor_store.ingest_ctxs(ctxs, now_ms=ts_ms)
+    beta_coins = sorted(set(ctxs.keys()) | set(candles.keys()))
+    primary_beta_lb = int(cfgs["xsec_alpha_paper"].beta_lookback_hours)
+    shared_betas = factor_store.refresh_btc_betas(
+        candles,
+        beta_coins,
+        now_ms=ts_ms,
+        beta_lookback_hours=primary_beta_lb,
+    )
+    betas_by_lb: dict[int, dict[str, float]] = {primary_beta_lb: shared_betas}
+
     # 2. Plan target intents for all 5 XS sleeves synchronously at ts_ms
     plans: dict[str, dict[str, Any]] = {}
     all_intents: list[pn.SleeveOrderIntent] = []
     for sid, folder, _factory in XS_SLEEVE_SPECS:
+        lb_s = int(cfgs[sid].beta_lookback_hours)
+        if lb_s not in betas_by_lb:
+            betas_by_lb[lb_s] = factor_store.refresh_btc_betas(
+                candles,
+                beta_coins,
+                now_ms=ts_ms,
+                beta_lookback_hours=lb_s,
+            )
         plan = xsec.plan_xsec_alpha_tick_intents(
             client,
             state_dir=data_root / folder,
@@ -273,6 +296,7 @@ def run_xs_meta_combiner_tick(
             force_rebalance=force_rebalance,
             exit_only=exit_only,
             info_url=info_url,
+            precomputed_betas=betas_by_lb[lb_s],
         )
         plans[sid] = plan
         if not plan.get("skipped"):
@@ -343,6 +367,7 @@ def run_xs_meta_combiner_tick(
         "tick_count": int(prev_meta.get("tick_count") or 0) + 1,
         "sleeve_results": sleeve_results,
         "allocations": batch_res.get("allocations") or [],
+        "factor_store_betas_count": len(shared_betas),
         "build_sha": current_build_sha(),
     }
     _atomic_write_json(meta_state_path, meta_state)

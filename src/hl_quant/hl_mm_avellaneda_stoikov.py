@@ -63,10 +63,20 @@ from hl_quant.hl_testnet_executor import (
 )
 
 
+from hl_quant.instrument_registry import (
+    CRYPTO_DVOL_SENSITIVE_HIP3_BASES as _CRYPTO_DVOL_SENSITIVE_HIP3_BASES,  # noqa: F401
+    HIP3_GROWTH_MAKER_FEE_BPS as HIP3_GROWTH_MAKER_FEE_BPS,
+    HIP3_NON_US_EQUITY_BASES as _HIP3_NON_US_EQUITY_BASES,  # noqa: F401
+    KNOWN_HIP3_STANDARD_FEE_MARKETS as _KNOWN_HIP3_STANDARD_FEE_MARKETS,  # noqa: F401
+    is_crypto_dvol_sensitive_coin as is_crypto_dvol_sensitive_coin,
+    is_hip3_growth_market as is_hip3_growth_market,
+    is_hip3_us_equity as _is_hip3_us_equity_ticker,
+)
+
+
 # --------------------------------------------------------------------------- Data models
 
 
-HIP3_GROWTH_MAKER_FEE_BPS = 0.30
 DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
     "xyz:NVDA",
     "xyz:TSLA",
@@ -76,110 +86,6 @@ DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
 )
 _DEFAULT_COMPRESSED_MAJORS: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")
 _DEFAULT_COMPRESSED_HIP3_INDICES: tuple[str, ...] = ("SP500", "XYZ100", "USTECH", "US500")
-# HIP-3 builder markets known to run on Standard fee tier (deployerFeeScale=1.0 -> 3.0/9.0 bps, NOT Growth Mode)
-_KNOWN_HIP3_STANDARD_FEE_MARKETS: frozenset[str] = frozenset(
-    {"XYZ:GOLD", "XYZ:MSTR", "XYZ:STRC", "XYZ:PURRDAT", "MKTS:BVIV"}
-)
-_HIP3_NON_US_EQUITY_BASES: frozenset[str] = frozenset(
-    {
-        "BTC",
-        "ETH",
-        "SOL",
-        "HYPE",
-        "XRP",
-        "DOGE",
-        "BNB",
-        "AVAX",
-        "LINK",
-        "SUI",
-        "TAO",
-        "PAXG",
-        "GOLD",
-        "SILVER",
-        "CL",
-        "BRENTOIL",
-        "NATGAS",
-        "COPPER",
-        "PLATINUM",
-        "EUR",
-        "JPY",
-        "GBP",
-        "AUD",
-        "CHF",
-        "CAD",
-        "DXY",
-        "SP500",
-        "XYZ100",
-        "USTECH",
-        "US500",
-        "BVIV",
-        "SKHX",
-        "SKHY",
-        "SMSN",
-        "EWY",
-        "EWT",
-    }
-)
-
-
-def is_hip3_growth_market(coin: str, *, growth_mode: bool | None = None) -> bool:
-    """Return True only for HIP-3 builder markets confirmed (or expected) to run in Growth Mode (0.30 bps maker).
-
-    When ``growth_mode`` metadata from live ``metaAndAssetCtxs`` is passed, it is authoritative.
-    Otherwise falls back to rejecting native HyperCore symbols and known Standard-fee HIP-3 markets
-    (e.g. ``xyz:GOLD``, ``xyz:MSTR``, ``xyz:STRC``, ``xyz:PURRDAT``, ``mkts:BVIV``).
-    """
-    c = str(coin or "").strip()
-    if ":" not in c:
-        return False
-    if growth_mode is not None:
-        return bool(growth_mode)
-    return c.upper() not in _KNOWN_HIP3_STANDARD_FEE_MARKETS
-
-
-_CRYPTO_DVOL_SENSITIVE_HIP3_BASES: frozenset[str] = frozenset(
-    {
-        "BTC",
-        "ETH",
-        "SOL",
-        "HYPE",
-        "XRP",
-        "DOGE",
-        "SUI",
-        "ARB",
-        "OP",
-        "AVAX",
-        "LINK",
-        "PAXG",
-        "MSTR",
-        "COIN",
-        "STRC",
-    }
-)
-
-
-def is_crypto_dvol_sensitive_coin(coin: str) -> bool:
-    """Return True when ``coin`` is crypto or a crypto-proxy equity sensitive to BTC DVOL.
-
-    Native HyperCore crypto perps (no ``:`` prefix) and HIP-3 crypto / crypto-proxy tickers
-    (``MSTR``, ``COIN``, ``STRC``, ``BTC``, ``ETH``, etc.) remain guarded by Deribit
-    BTC DVOL; non-crypto TradFi equities, commodities, FX, and indices (including ``xyz:CRCL``,
-    ``io:*``, ``para:*``) are never halted by BTC DVOL.
-    """
-    c = str(coin or "").strip()
-    if not c or ":" not in c:
-        return True
-    base = c.split(":", 1)[-1].strip().upper()
-    return base in _CRYPTO_DVOL_SENSITIVE_HIP3_BASES
-
-
-def _is_hip3_us_equity_ticker(coin: str) -> bool:
-    """Return True for HIP-3 single-name US equity perp tickers (e.g. ``xyz:NVDA``, ``xyz:TSLA``)."""
-    c = str(coin or "").strip()
-    if ":" not in c:
-        return False
-    base = c.split(":", 1)[-1].strip().upper()
-    return bool(base) and base not in _HIP3_NON_US_EQUITY_BASES
 
 
 DERIBIT_BTC_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"

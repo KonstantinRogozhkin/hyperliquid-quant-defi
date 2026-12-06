@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import sqlite3
 import time
 from typing import Any
 
@@ -178,11 +179,25 @@ def _is_live_audit_record(rec: dict[str, Any]) -> bool:
     return False
 
 
+def _read_order_ledger_known_coins(data_root: Path) -> set[str]:
+    from hl_quant.order_ledger import OrderLedger, default_order_ledger_path
+
+    ledger_path = default_order_ledger_path(data_root)
+    if not ledger_path.is_file():
+        return set()
+    try:
+        with OrderLedger(ledger_path, read_only=True) as ledger:
+            return ledger.get_known_coins()
+    except (sqlite3.Error, OSError):
+        return set()
+
+
 def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
     """Return coins owned by live executor/MM audit ledgers, or None if no live audit exists."""
+    ledger_coins = _read_order_ledger_known_coins(data_root)
     audit_path = data_root / "hl_testnet_audit.jsonl"
     if not audit_path.is_file():
-        return None
+        return set(ledger_coins) if ledger_coins else None
     live_records: list[dict[str, Any]] = []
     try:
         for line in audit_path.read_text(encoding="utf-8").splitlines():
@@ -193,9 +208,9 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
             if isinstance(rec, dict) and _is_live_audit_record(rec):
                 live_records.append(rec)
     except Exception:
-        return None
+        return set(ledger_coins) if ledger_coins else None
     if not live_records:
-        return None
+        return set(ledger_coins) if ledger_coins else None
     latest_live = live_records[-1]
     known: set[str] = set()
     # 1. Any coin submitted or targeted by any historical live executor cycle remains executor-known.
@@ -256,6 +271,8 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
                         known.update(_extract_order_record_coins(mrec))
         except Exception:
             pass
+    if ledger_coins:
+        known.update(ledger_coins)
     return known
 
 

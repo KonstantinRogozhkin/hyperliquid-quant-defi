@@ -35,6 +35,11 @@ import httpx
 import numpy as np
 import pandas as pd
 
+from hl_quant.instrument_registry import (
+    KNOWN_HIP3_STANDARD_FEE_MARKETS,
+    canonicalize_coin,
+)
+
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 3_600_000
 HOURS_PER_YEAR = 8760.0
@@ -69,7 +74,7 @@ CTA_HIP3_GROWTH_MACRO_UNIVERSE: tuple[str, ...] = (
 )
 CTA_UNIVERSE_V3: tuple[str, ...] = CTA_UNIVERSE_V2 + CTA_HIP3_GROWTH_MACRO_UNIVERSE
 CTA_HIP3_STANDARD_FEE_COINS: frozenset[str] = frozenset(
-    {"xyz:GOLD", "xyz:MSTR", "xyz:STRC", "xyz:PURRDAT", "mkts:BVIV"}
+    canonicalize_coin(sym) for sym in KNOWN_HIP3_STANDARD_FEE_MARKETS
 )
 SLEEVE_REBALANCE_COST_BPS: dict[str, float] = {
     "spot_perp_paper": 2.0,

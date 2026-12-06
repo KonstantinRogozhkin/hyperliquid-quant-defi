@@ -321,9 +321,13 @@ class PlannedOrder:
     child_index: int = 0
     recommended_pause_sec: float = 0.0
     est_concave_impact_bps: float = 0.0
+    cloid: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        doc = asdict(self)
+        if self.cloid is None:
+            doc.pop("cloid", None)
+        return doc
 
 
 def compute_resilience_child_slice_plan(
@@ -3339,26 +3343,81 @@ class HyperliquidTestnetSDKAdapter:
         self.api_url = TESTNET_API_URL
         self._exchange = Exchange(wallet, base_url=TESTNET_API_URL, account_address=account_address, timeout=10.0)
 
+    @staticmethod
+    def _build_sdk_cloid(cloid_str: str | None) -> Any:
+        if not cloid_str:
+            return None
+        try:
+            from hyperliquid.utils.types import Cloid
+
+            return Cloid.from_str(str(cloid_str))
+        except Exception:
+            return None
+
     def place_alo_order(self, order: PlannedOrder) -> dict[str, Any]:
-        resp = self._exchange.order(
-            name=order.coin,
-            is_buy=(order.side == "buy"),
-            sz=order.sz,
-            limit_px=order.limit_px,
-            order_type={"limit": {"tif": "Alo"}},
-            reduce_only=order.reduce_only,
-        )
+        cloid_obj = self._build_sdk_cloid(order.cloid)
+        if cloid_obj is not None:
+            try:
+                resp = self._exchange.order(
+                    name=order.coin,
+                    is_buy=(order.side == "buy"),
+                    sz=order.sz,
+                    limit_px=order.limit_px,
+                    order_type={"limit": {"tif": "Alo"}},
+                    reduce_only=order.reduce_only,
+                    cloid=cloid_obj,
+                )
+            except TypeError:
+                resp = self._exchange.order(
+                    name=order.coin,
+                    is_buy=(order.side == "buy"),
+                    sz=order.sz,
+                    limit_px=order.limit_px,
+                    order_type={"limit": {"tif": "Alo"}},
+                    reduce_only=order.reduce_only,
+                )
+        else:
+            resp = self._exchange.order(
+                name=order.coin,
+                is_buy=(order.side == "buy"),
+                sz=order.sz,
+                limit_px=order.limit_px,
+                order_type={"limit": {"tif": "Alo"}},
+                reduce_only=order.reduce_only,
+            )
         return {"mode": "testnet_live", "order": order.to_dict(), "response": resp}
 
     def place_ioc_order(self, order: PlannedOrder) -> dict[str, Any]:
-        resp = self._exchange.order(
-            name=order.coin,
-            is_buy=(order.side == "buy"),
-            sz=order.sz,
-            limit_px=order.limit_px,
-            order_type={"limit": {"tif": "Ioc"}},
-            reduce_only=order.reduce_only,
-        )
+        cloid_obj = self._build_sdk_cloid(order.cloid)
+        if cloid_obj is not None:
+            try:
+                resp = self._exchange.order(
+                    name=order.coin,
+                    is_buy=(order.side == "buy"),
+                    sz=order.sz,
+                    limit_px=order.limit_px,
+                    order_type={"limit": {"tif": "Ioc"}},
+                    reduce_only=order.reduce_only,
+                    cloid=cloid_obj,
+                )
+            except TypeError:
+                resp = self._exchange.order(
+                    name=order.coin,
+                    is_buy=(order.side == "buy"),
+                    sz=order.sz,
+                    limit_px=order.limit_px,
+                    order_type={"limit": {"tif": "Ioc"}},
+                    reduce_only=order.reduce_only,
+                )
+        else:
+            resp = self._exchange.order(
+                name=order.coin,
+                is_buy=(order.side == "buy"),
+                sz=order.sz,
+                limit_px=order.limit_px,
+                order_type={"limit": {"tif": "Ioc"}},
+                reduce_only=order.reduce_only,
+            )
         return {"mode": "testnet_live", "order": {**order.to_dict(), "tif": "Ioc"}, "response": resp}
 
     def cancel_all_open_orders(self, open_orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]:
@@ -3385,8 +3444,9 @@ class HyperliquidTestnetSDKAdapter:
             raise ValueError("place_bulk_alo_orders requires a pure ALO batch (mixing GTC/IOC forfeits HyperCore mempool priority)")
         if len(orders) == 1:
             return [self.place_alo_order(orders[0])]
-        reqs = [
-            {
+        reqs: list[dict[str, Any]] = []
+        for o in orders:
+            req: dict[str, Any] = {
                 "coin": o.coin,
                 "is_buy": o.side == "buy",
                 "sz": o.sz,
@@ -3394,8 +3454,10 @@ class HyperliquidTestnetSDKAdapter:
                 "order_type": {"limit": {"tif": "Alo"}},
                 "reduce_only": o.reduce_only,
             }
-            for o in orders
-        ]
+            cloid_obj = self._build_sdk_cloid(o.cloid)
+            if cloid_obj is not None:
+                req["cloid"] = cloid_obj
+            reqs.append(req)
         resp = self._exchange.bulk_orders(reqs)
         statuses, err_msg = extract_hl_order_statuses(resp)
         out: list[dict[str, Any]] = []

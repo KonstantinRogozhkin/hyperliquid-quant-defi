@@ -44,6 +44,7 @@ from hl_quant.hl_telemetry_diagnostics import (
     record_gate_rejection,
     update_position_excursion,
 )
+from hl_quant.instrument_registry import compute_rolling_btc_betas
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 300_000
@@ -172,50 +173,12 @@ def _compute_coin_btc_betas(
     beta_lookback_hours: int = 168,
 ) -> dict[str, float]:
     """Compute trailing rolling OLS BTC betas for ``coins`` from closed hourly candles."""
-    if not candles_by_coin:
-        return {}
-    btc_series = _extract_closed_hourly_closes(candles_by_coin.get("BTC") or [], now_ms=now_ms)
-    btc_ret_by_ts: dict[int, float] = {}
-    for i in range(1, len(btc_series)):
-        t_prev, p_prev = btc_series[i - 1]
-        t_cur, p_cur = btc_series[i]
-        if t_cur - t_prev == MS_PER_HOUR and p_prev > 0.0 and p_cur > 0.0:
-            btc_ret_by_ts[t_cur] = math.log(p_cur / p_prev)
-    if len(btc_ret_by_ts) < 24:
-        return {}
-
-    lb_beta = max(48, int(beta_lookback_hours))
-    out: dict[str, float] = {}
-    for coin in coins:
-        if coin == "BTC":
-            out["BTC"] = 1.0
-            continue
-        series = _extract_closed_hourly_closes(candles_by_coin.get(coin) or [], now_ms=now_ms)
-        if len(series) < 26:
-            continue
-        coin_rets: list[tuple[int, float]] = []
-        for i in range(1, len(series)):
-            t_p, p_p = series[i - 1]
-            t_c, p_c = series[i]
-            if t_c - t_p == MS_PER_HOUR and p_p > 0.0 and p_c > 0.0:
-                coin_rets.append((t_c, math.log(p_c / p_p)))
-        paired_x: list[float] = []
-        paired_y: list[float] = []
-        for t_c, r_c in coin_rets[-lb_beta:]:
-            r_b = btc_ret_by_ts.get(t_c)
-            if r_b is not None:
-                paired_x.append(r_b)
-                paired_y.append(r_c)
-        if len(paired_x) >= 24:
-            x_arr = np.array(paired_x, dtype=np.float64)
-            y_arr = np.array(paired_y, dtype=np.float64)
-            var_x = float(np.var(x_arr))
-            if var_x > 1e-12:
-                cov_xy = float(np.mean((x_arr - np.mean(x_arr)) * (y_arr - np.mean(y_arr))))
-                out[coin] = max(0.0, min(3.0, cov_xy / var_x))
-            else:
-                out[coin] = 1.0
-    return out
+    return compute_rolling_btc_betas(
+        candles_by_coin,
+        coins,
+        now_ms=now_ms,
+        beta_lookback_hours=beta_lookback_hours,
+    )
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -567,6 +530,7 @@ def compute_xsec_target_weights(
     effective_gross_leverage: float | None = None,
     equity_usd: float | None = None,
     held_coins: set[str] | frozenset[str] | None = None,
+    precomputed_betas: dict[str, float] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Compute strictly causal cross-sectional target weights and diagnostic metadata."""
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
@@ -684,6 +648,8 @@ def compute_xsec_target_weights(
         # Rolling OLS beta vs BTC over trailing beta_lookback_hours
         if coin == "BTC":
             beta_i = 1.0
+        elif precomputed_betas is not None and coin in precomputed_betas:
+            beta_i = float(precomputed_betas[coin])
         else:
             paired_x: list[float] = []
             paired_y: list[float] = []
@@ -1635,6 +1601,7 @@ def plan_xsec_alpha_tick_intents(
     force_rebalance: bool = False,
     exit_only: bool = False,
     info_url: str = HL_INFO_URL,
+    precomputed_betas: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Plan one idempotent HyperCore Cross-Sectional Alpha tick and return target intents."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -1821,12 +1788,25 @@ def plan_xsec_alpha_tick_intents(
 
     fresh_betas: dict[str, float] = {}
     if (not nav_guard_triggered) and positions and candles:
-        fresh_betas = _compute_coin_btc_betas(
-            candles,
-            positions.keys(),
-            now_ms=ts_ms,
-            beta_lookback_hours=cfg.beta_lookback_hours,
-        )
+        if precomputed_betas is not None:
+            fresh_betas = {c: float(precomputed_betas[c]) for c in positions if c in precomputed_betas}
+            missing_pos_coins = [c for c in positions if c not in fresh_betas]
+            if missing_pos_coins:
+                fresh_betas.update(
+                    _compute_coin_btc_betas(
+                        candles,
+                        missing_pos_coins,
+                        now_ms=ts_ms,
+                        beta_lookback_hours=cfg.beta_lookback_hours,
+                    )
+                )
+        else:
+            fresh_betas = _compute_coin_btc_betas(
+                candles,
+                positions.keys(),
+                now_ms=ts_ms,
+                beta_lookback_hours=cfg.beta_lookback_hours,
+            )
         for coin_b, pos_b in positions.items():
             if coin_b in fresh_betas:
                 pos_b["btc_beta"] = round(float(fresh_betas[coin_b]), 4)
@@ -1949,6 +1929,7 @@ def plan_xsec_alpha_tick_intents(
                 effective_gross_leverage=eff_gross,
                 equity_usd=mid_equity,
                 held_coins=frozenset(positions.keys()),
+                precomputed_betas=precomputed_betas,
             )
             if cfg.enable_dvol_spike_guard:
                 sig_meta = {**sig_meta, "dvol_guard": dvol_guard_info}
@@ -2683,6 +2664,7 @@ def run_xsec_alpha_paper_tick(
     force_rebalance: bool = False,
     exit_only: bool = False,
     info_url: str = HL_INFO_URL,
+    precomputed_betas: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent HyperCore Cross-Sectional Alpha paper tick."""
     plan = plan_xsec_alpha_tick_intents(

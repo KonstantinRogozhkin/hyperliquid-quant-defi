@@ -17,16 +17,10 @@ import pandas as pd
 from hl_quant import cex_perp_public as cex
 from hl_quant import funding_arb as fa
 from hl_quant import hyperliquid as hl
+from hl_quant.instrument_registry import cex_symbol
 
 DAY_MS = 24 * fa.HOUR_MS
 RankMetric = Literal["best_sharpe", "mean_sharpe", "mean_apr"]
-
-
-def cex_symbol(coin: str) -> str:
-    """HL ``kPEPE`` / ``kFloki`` thousand-unit coins trade as ``1000PEPEUSDT`` / ``1000FLOKIUSDT`` on CEXs."""
-    if len(coin) > 1 and coin.startswith("k") and coin[1].isupper():
-        return f"1000{coin[1:].upper()}USDT"
-    return f"{coin}USDT"
 
 
 @dataclass(frozen=True, slots=True)
