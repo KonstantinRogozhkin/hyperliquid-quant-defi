@@ -1190,6 +1190,23 @@ def test_pair_controller_accounts_for_offsetting_shared_leg_when_exchange_nets_t
     assert by_id[eth_btc_pid]["action"] == ex.PAIR_ACTION_CHASE_SECOND_LEG
     assert by_id[eth_btc_pid]["residual_usd"] == pytest.approx(500.0)
 
+    # Parity audit must also recognize netted shared legs (ETH=500, SOL=-500, BTC=0) as 100% covered!
+    parity_both = ex.audit_paired_universe_parity(
+        {"ETH": 500.0, "SOL": -500.0},
+        [{"ETH": 0.5, "BTC": -0.5}, {"BTC": 0.5, "SOL": -0.5}],
+    )
+    assert parity_both["parity_ok"] is True
+    assert parity_both["paired_coverage_ratio"] == pytest.approx(1.0)
+    assert parity_both["unpaired_coins"] == []
+
+    # And when only ETH=500 is held (SOL=0, BTC=0), parity audit still flags ETH as unpaired!
+    parity_single = ex.audit_paired_universe_parity(
+        {"ETH": 500.0},
+        [{"ETH": 0.5, "BTC": -0.5}, {"BTC": 0.5, "SOL": -0.5}],
+    )
+    assert parity_single["parity_ok"] is False
+    assert parity_single["unpaired_coins"] == ["ETH"]
+
 
 def test_metamodel_config_hash_stable_across_dynamic_alo_throttle_changes(tmp_path: Path) -> None:
     """Codex P2: dynamic live ALO fill-rate throttle scaling must NOT change config_hash across metamodel ticks."""

@@ -2175,15 +2175,19 @@ def audit_paired_universe_parity(
 
     live_by_upper = {c.upper(): v for c, v in active_live.items()}
     covered_upper: set[str] = set()
-    for pw in valid_pairs:
-        pw_upper = {c.upper(): w for c, w in pw.items()}
-        held_in_pair = [cu for cu in pw_upper if cu in live_by_upper]
-        if len(held_in_pair) < 2:
-            continue
-        has_live_long = any(live_by_upper[cu] > 0.0 for cu in held_in_pair)
-        has_live_short = any(live_by_upper[cu] < 0.0 for cu in held_in_pair)
-        if has_live_long and has_live_short:
-            covered_upper.update(held_in_pair)
+    if valid_pairs and live_by_upper:
+        ref_eq = max(sum(abs(v) for v in live_by_upper.values()), 1.0)
+        valid_pairs_upper = [{c.upper(): float(w) for c, w in pw.items()} for pw in valid_pairs]
+        parity_ctrl = PairExecutionController.from_pair_groups(valid_pairs_upper, equity_usd=ref_eq)
+        allocated_by_pair = parity_ctrl._allocate_positions_to_pairs(live_by_upper)
+        for alloc_map in allocated_by_pair.values():
+            held_in_pair = [cu for cu, v in alloc_map.items() if abs(v) > 1e-6]
+            if len(held_in_pair) < 2:
+                continue
+            has_live_long = any(alloc_map[cu] > 1e-6 for cu in held_in_pair)
+            has_live_short = any(alloc_map[cu] < -1e-6 for cu in held_in_pair)
+            if has_live_long and has_live_short:
+                covered_upper.update(held_in_pair)
 
     orphan_coins: list[str] = []
     unpaired_coins: list[str] = []
