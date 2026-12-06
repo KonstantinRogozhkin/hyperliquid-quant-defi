@@ -39,6 +39,18 @@ def main(
     rebalance_gain_horizon_days: float = typer.Option(7.0, help="Forward yield horizon (days) compared against N * rebalance cost"),
     reserve_to_alpha_gain_horizon_days: float = typer.Option(0.0, help="Wider payback horizon (days) for Tier-0 reserve -> alpha deployments only (0 = use rebalance_gain_horizon_days)"),
     target_weight_ewma_alpha: float = typer.Option(0.25, help="EWMA smoothing alpha for autopilot target weights (1.0 = no smoothing)"),
+    enable_alpha_ewma_accelerator: bool = typer.Option(
+        True,
+        "--enable-alpha-ewma-accelerator/--no-alpha-ewma-accelerator",
+        help="Apply 0.75 upward EWMA accelerator on alpha sleeves (disable in prod to suppress chasing churn)",
+    ),
+    enable_scoped_cap_remediation: bool = typer.Option(
+        False,
+        "--enable-scoped-cap-remediation/--no-scoped-cap-remediation",
+        help="Scope non-emergency cta_cap/hlp_cap breaches strictly to breaching sleeve(s) without snapping unrelated sleeves",
+    ),
+    max_rebalance_step_weight: float = typer.Option(0.0, help="Max single-rebalance non-breach step per non-reserve sleeve (0.06 in prod; 0 = unlimited)"),
+    min_rebalance_cost_deployed_frac: float = typer.Option(0.0, help="Minimum deployed_frac floor used in payback gate cost estimate (0.25 in prod; 0 = legacy)"),
     min_risk_parity_days: float = typer.Option(30.0, help="Minimum calendar days of sleeve history before switching from prior to risk-parity"),
     target_reserve_weight: float = typer.Option(0.19, help="Target total reserve weight (Tier-0 + HLP)"),
     target_hlp_reserve_weight: float = typer.Option(0.19, help="Target HLP reserve weight (within 4d lockup stress limits)"),
@@ -146,6 +158,7 @@ def main(
     portable_alpha_dd_brake_zero_pct: float = typer.Option(2.5, help="Trailing portfolio DD (%) where Portable Alpha Overlay hits 0.0"),
     portable_alpha_min_stressed_mmr_x: float = typer.Option(8.0, help="Minimum stressed MMR coverage (x) at 0% netting required for Portable Alpha Overlay"),
     portable_alpha_zero_netting_margin_cap: float = typer.Option(0.45, help="Hard margin utilization ceiling at 0% cross-sleeve netting for Portable Alpha Overlay"),
+    portable_alpha_rebal_deadband_pct: float = typer.Option(0.0, help="L1 NAV drift deadband (%) before resizing Portable Alpha Overlay (1.5 in prod; 0 = disabled)"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     parsed_cta_universe = tuple(
@@ -189,6 +202,10 @@ def main(
         rebalance_gain_horizon_days=rebalance_gain_horizon_days,
         reserve_to_alpha_gain_horizon_days=reserve_to_alpha_gain_horizon_days,
         target_weight_ewma_alpha=target_weight_ewma_alpha,
+        enable_alpha_ewma_accelerator=enable_alpha_ewma_accelerator,
+        enable_scoped_cap_remediation=enable_scoped_cap_remediation,
+        max_rebalance_step_weight=max(0.0, min(1.0, float(max_rebalance_step_weight))),
+        min_rebalance_cost_deployed_frac=max(0.0, min(1.0, float(min_rebalance_cost_deployed_frac))),
         min_risk_parity_days=min_risk_parity_days,
         target_reserve_weight=target_reserve_weight,
         target_hlp_reserve_weight=target_hlp_reserve_weight,
@@ -256,6 +273,7 @@ def main(
         portable_alpha_dd_brake_zero_pct=max(0.1, float(portable_alpha_dd_brake_zero_pct)),
         portable_alpha_min_stressed_mmr_x=max(4.0, float(portable_alpha_min_stressed_mmr_x)),
         portable_alpha_zero_netting_margin_cap=max(0.05, min(0.65, float(portable_alpha_zero_netting_margin_cap))),
+        portable_alpha_rebal_deadband_pct=max(0.0, float(portable_alpha_rebal_deadband_pct)),
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:

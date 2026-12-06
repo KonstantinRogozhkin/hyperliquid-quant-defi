@@ -139,10 +139,12 @@ def test_xs_funding_shock_sleeve_signal_neutrality_and_full_wiring(tmp_path: Pat
 
     jobs = {j.name: j for j in scheduler.build_job_specs()}
     assert "xs_funding_shock_paper" in jobs
-    # Verify upgraded 80/20/0 factor blend on xsec_alpha_paper scheduler command
+    # Verify xsec_alpha_paper deduplicates funding-shock (delegated to dedicated xs_funding_shock_paper sleeve)
     xsec_cmd = jobs["xsec_alpha_paper"].build_command(Path("/app"), tmp_path, False)
-    assert "--funding-shock-weight" in xsec_cmd and "0.20" in xsec_cmd
-    assert "--premium-disloc-weight" in xsec_cmd and "0.0" in xsec_cmd
+    assert "--funding-shock-weight" in xsec_cmd
+    assert xsec_cmd[xsec_cmd.index("--funding-shock-weight") + 1] == "0.0"
+    assert "--premium-disloc-weight" in xsec_cmd
+    assert xsec_cmd[xsec_cmd.index("--premium-disloc-weight") + 1] == "0.0"
 
     # Verify CLI roundtrip for xs_funding_shock_paper
     captured: dict[str, Any] = {}

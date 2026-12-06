@@ -33,6 +33,9 @@ def main(
     rev_weight: float = typer.Option(0.80, help="Weight on 24h BTC-residual reversal factor"),
     funding_shock_weight: float = typer.Option(0.10, help="Weight on 8h-168h funding shock tilt"),
     premium_disloc_weight: float = typer.Option(0.10, help="Weight on 4h-72h mark-oracle premium dislocation tilt"),
+    weight_ema_alpha: float = typer.Option(0.45, help="EMA smoothing alpha on target weights"),
+    rebalance_deadband_frac: float = typer.Option(0.025, help="Absolute NAV deadband fraction before resizing"),
+    relative_no_trade_buffer_frac: float = typer.Option(0.25, help="Relative per-position no-trade buffer fraction"),
     use_maker_alo: bool = typer.Option(True, "--maker-alo/--taker", help="Use Maker ALO + half-impact spread cost model"),
     force_rebalance: bool = typer.Option(False, help="Force an immediate rebalance regardless of interval"),
     exit_only: bool = typer.Option(False, help="Only accrue MTM & funding without new rebalance trades"),
@@ -49,6 +52,9 @@ def main(
         rev_weight=rev_weight,
         funding_shock_weight=funding_shock_weight,
         premium_disloc_weight=premium_disloc_weight,
+        weight_ema_alpha=weight_ema_alpha,
+        rebalance_deadband_frac=rebalance_deadband_frac,
+        relative_no_trade_buffer_frac=relative_no_trade_buffer_frac,
         use_maker_alo=use_maker_alo,
     )
     with httpx.Client(timeout=10.0) as client:
