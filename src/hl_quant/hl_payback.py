@@ -7,6 +7,7 @@ payback anatomy, and a Churn-vs-Carry / thin-book outlier detector across all de
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -16,6 +17,13 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
+from hl_quant.hl_funding_survival import (
+    HORIZONS_H as SURVIVAL_HORIZONS_H,
+    CarryLifetimeEV as CarryLifetimeEV,
+    FundingSurvivalResult as FundingSurvivalResult,
+    compute_expected_lifetime_carry_ev as compute_expected_lifetime_carry_ev,
+    estimate_funding_survival_curve as estimate_funding_survival_curve,
+)
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 
 EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
@@ -169,6 +177,54 @@ def compute_carry_net_roe_apr(
     gross_annual = float(leg_notional_usd) * ((float(spread_apr_pct) + float(collateral_yield_apr_pct)) / 100.0)
     amort_cost_annual = float(leg_notional_usd) * (float(rt_cost_bps) / 1e4) * (365.0 / max(1.0, float(amort_days)))
     return ((gross_annual - amort_cost_annual) / max(float(total_locked_capital_usd), 1e-9)) * 100.0
+
+
+def evaluate_carry_survival_ev(
+    spread_history_apr_pct: Sequence[float] | Any,
+    *,
+    current_spread_apr_pct: float,
+    rt_fee_bps: float,
+    est_slippage_bps: float,
+    exit_threshold_apr_pct: float = 0.0,
+    horizons_h: Sequence[float] = SURVIVAL_HORIZONS_H,
+    prior_half_life_hours: float = 24.0,
+    expected_basis_decay_bps: float = 0.0,
+    reserve_opportunity_apr_pct: float | None = 6.5,
+    capital_lock_mult: float = 1.0,
+    mean_reversion_decay_rate: float = 0.0,
+    min_breakeven_survival_prob: float = 0.5,
+    step_hours: float = 1.0,
+    data_root: Path | None = None,
+) -> CarryLifetimeEV:
+    """Opt-in convenience wrapper combining survival estimation and lifetime carry EV gating.
+
+    When ``reserve_opportunity_apr_pct`` is ``None``, resolves live Tier-0 reserve APR from
+    ``data_root`` via :func:`resolve_live_reserve_benchmark_apr`.
+    """
+    eff_reserve_apr = (
+        resolve_live_reserve_benchmark_apr(data_root)[0]
+        if reserve_opportunity_apr_pct is None
+        else float(reserve_opportunity_apr_pct)
+    )
+    survival = estimate_funding_survival_curve(
+        spread_history_apr_pct,
+        current_spread_apr_pct=current_spread_apr_pct,
+        exit_threshold_apr_pct=exit_threshold_apr_pct,
+        horizons_h=horizons_h,
+        prior_half_life_hours=prior_half_life_hours,
+        step_hours=step_hours,
+    )
+    return compute_expected_lifetime_carry_ev(
+        current_spread_apr_pct=current_spread_apr_pct,
+        survival=survival,
+        rt_fee_bps=rt_fee_bps,
+        est_slippage_bps=est_slippage_bps,
+        expected_basis_decay_bps=expected_basis_decay_bps,
+        reserve_opportunity_apr_pct=eff_reserve_apr,
+        capital_lock_mult=capital_lock_mult,
+        mean_reversion_decay_rate=mean_reversion_decay_rate,
+        min_breakeven_survival_prob=min_breakeven_survival_prob,
+    )
 
 
 def accrue_idle_cash_reserve_yield(
