@@ -100,9 +100,16 @@ jobs:
           zsh_pid=""
           if ! command -v zsh >/dev/null 2>&1; then
             (
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends \
-                -o Dpkg::Options::="--force-unsafe-io" zsh
+              apt_opts=()
+              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+                apt_tmp="$(mktemp -d)"
+                trap 'rm -rf "$apt_tmp"' EXIT
+                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_tmp/ubuntu.sources"
+                apt_opts=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$apt_tmp")
+              fi
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq "${apt_opts[@]}"
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends "${apt_opts[@]}" \
+                -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--path-exclude=/usr/share/man/*" zsh
             ) &
             zsh_pid=$!
           fi
@@ -202,11 +209,5 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
-          npm test &
-          pid_test=$!
-          npm run build &
-          pid_build=$!
-          wait_status=0
-          wait "$pid_test" || wait_status=$?
-          wait "$pid_build" || wait_status=$?
-          test "$wait_status" -eq 0
+          npm test
+          npm run build
