@@ -48,6 +48,28 @@ def _redact_worker_error(raw: str) -> str:
     return s
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_BOX_BORDER_ONLY_RE = re.compile(r"^[\s─━═╭╮╰╯┌┐└┘┏┓┗┛╔╗╚╝+\-=_*│┃║]+$")
+_ERROR_LINE_RE = re.compile(r"(Error:|Exception:|BadParameter|Invalid|No such option|Missing|UsageError|Traceback)")
+
+
+def _extract_meaningful_stderr(raw_err: str, max_len: int = 240) -> str:
+    """Strip ANSI escapes and Rich/Typer box borders so last_error shows the real failure."""
+    cleaned: list[str] = []
+    for raw_line in _ANSI_ESCAPE_RE.sub("", raw_err).splitlines():
+        line = raw_line.strip().strip("│┃║").strip()
+        if not line or _BOX_BORDER_ONLY_RE.match(line):
+            continue
+        cleaned.append(line)
+    if not cleaned:
+        return ""
+    for line in reversed(cleaned):
+        if _ERROR_LINE_RE.search(line):
+            return _redact_worker_error(line)[:max_len]
+    summary = " | ".join(cleaned[-2:]) if len(cleaned) >= 2 else cleaned[-1]
+    return _redact_worker_error(summary)[:max_len]
+
+
 def _env_float(name: str, default: float) -> float:
     raw = os.environ.get(name, "").strip()
     try:
@@ -498,7 +520,7 @@ def build_job_specs() -> list[JobSpec]:
             "--min-xs-session-vol-weight",
             os.environ.get("HL_AP_MIN_XS_SESSION_VOL_WEIGHT", "0.04"),
             "--min-xs-clv-pressure-weight",
-            os.environ.get("HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT", "0.03"),
+            os.environ.get("HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT", "0.0"),
             "--min-xs-funding-vr-weight",
             os.environ.get("HL_AP_MIN_XS_FUNDING_VR_WEIGHT", "0.03"),
             "--min-xsec-alpha-weight",
@@ -546,7 +568,7 @@ def build_job_specs() -> list[JobSpec]:
             "--min-crisis-cta-floor-weight",
             os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.0"),
             "--max-directional-weight",
-            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.10"),
+            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.05"),
             "--cta-universe",
             os.environ.get(
                 "HL_AP_CTA_UNIVERSE",
@@ -1971,9 +1993,9 @@ class WorkerScheduler:
                     sys.stderr.write(_redact_worker_error(raw_err))
                     sys.stderr.flush()
                     if rc_final != 0:
-                        lines = [ln.strip() for ln in raw_err.splitlines() if ln.strip()]
-                        if lines:
-                            self._thread_local.last_stderr = _redact_worker_error(lines[-1])[:240]
+                        extracted = _extract_meaningful_stderr(raw_err, max_len=240)
+                        if extracted:
+                            self._thread_local.last_stderr = extracted
             finally:
                 err_file.close()
         return rc_final

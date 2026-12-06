@@ -546,9 +546,8 @@ def main(
 
     now_ms = int(time.time() * 1000)
     preserve_max_age_ms = 48 * 3_600_000
-    for coin in coin_list:
-        if coin not in calibrations and coin in prior_calibrations:
-            prev_row = prior_calibrations[coin]
+    for coin, prev_row in prior_calibrations.items():
+        if coin not in calibrations:
             prev_obs_ms = int(prev_row.get("observed_at_ms") or 0)
             prev_ticks = int(prev_row.get("l2_ticks") or 0)
             if prev_ticks > 0 and prev_obs_ms > 0 and (now_ms - prev_obs_ms) <= preserve_max_age_ms:
@@ -556,9 +555,13 @@ def main(
                 if coin not in tkan_models and coin in prior_tkan_models:
                     tkan_models[coin] = prior_tkan_models[coin]
 
+    if not calibrations and prior_calibrations:
+        calibrations = dict(prior_calibrations)
+
     md = "\n".join(md_lines + sweep_blocks) + "\n"
     capture_dir.mkdir(parents=True, exist_ok=True)
-    _atomic_write_text(capture_dir / "calibration.json", json.dumps(calibrations, indent=2))
+    if calibrations or not prior_cal_path.is_file():
+        _atomic_write_text(capture_dir / "calibration.json", json.dumps(calibrations, indent=2))
     if tkan_models:
         _atomic_write_text(capture_dir / "tkan_models.json", json.dumps(tkan_models, indent=2))
     _atomic_write_text(capture_dir / "calibration_report.md", md)

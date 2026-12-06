@@ -877,7 +877,19 @@ def main(
         else:
             coin_tuple = tuple(c.strip() for c in raw_coins.split(",") if c.strip())
         if not coin_tuple:
-            raise typer.BadParameter("coins must be non-empty")
+            if not is_auto:
+                raise typer.BadParameter("coins must be non-empty")
+            prev_eq = 10_000.0
+            sum_path = data_root / out_subdir / "summary.json"
+            if sum_path.is_file():
+                try:
+                    prev_doc = json.loads(sum_path.read_text(encoding="utf-8"))
+                    if isinstance(prev_doc, dict) and prev_doc.get("equity_usd") is not None:
+                        prev_eq = float(prev_doc["equity_usd"])
+                except Exception:
+                    pass
+            typer.echo(json.dumps({"equity_usd": prev_eq, "coins": 0, "status": "no_eligible_coins"}))
+            return
         has_hip3_coins = any(":" in c for c in coin_tuple)
         if has_hip3_coins and not hip3_fetch_attempted:
             hip3_snapshot_mono = time.monotonic()

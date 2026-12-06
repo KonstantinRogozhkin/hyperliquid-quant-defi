@@ -2285,10 +2285,6 @@ def build_gates_diagnostics_payload(
                 c_val = max(0, int(_f(cnt)))
                 if c_val > 0:
                     strat_map[canon] = strat_map.get(canon, 0) + c_val
-                    agg_first_hit[canon] = agg_first_hit.get(canon, 0) + c_val
-                    total_rejections += c_val
-        if strat_map:
-            counts_by_strategy_reason[strat_key] = strat_map
 
         rej_lifetime = sum(strat_map.values())
         raw_rej_field = st.get("recent_gate_rejections")
@@ -2296,6 +2292,40 @@ def build_gates_diagnostics_payload(
             raw_rej_field = st.get("rejected_candidates")
         raw_recent_rej = [e for e in (raw_rej_field or []) if isinstance(e, dict)]
         raw_recent_pass = [e for e in (st.get("recent_gate_passes") or []) if isinstance(e, dict)]
+
+        def _breakdown_from_events(
+            events: list[dict[str, Any]],
+            fallback_map: dict[str, int],
+            *,
+            allow_maskless_events: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            bd: dict[str, dict[str, Any]] = {}
+            has_masks = any(isinstance(ev.get("failed_gates"), list) and ev["failed_gates"] for ev in events)
+            if has_masks or (allow_maskless_events and events):
+                for ev in events:
+                    raw_fg = ev.get("failed_gates")
+                    if not isinstance(raw_fg, list) or not raw_fg:
+                        raw_fg = [ev.get("reason") or ev.get("reason_raw") or "other"]
+                    norm_fg = list(dict.fromkeys(normalize_gate_reason(str(x)) for x in raw_fg))
+                    is_sole = len(norm_fg) == 1
+                    for fg in norm_fg:
+                        dst = bd.setdefault(fg, {"failed_total": 0, "sole_blocker_count": 0})
+                        dst["failed_total"] += 1
+                        if is_sole:
+                            dst["sole_blocker_count"] += 1
+                        else:
+                            for og in norm_fg:
+                                if og != fg:
+                                    co_key = f"co_failed_with_{og}"
+                                    dst[co_key] = int(dst.get(co_key, 0)) + 1
+            elif fallback_map:
+                single_reason_only = len(fallback_map) == 1
+                for g_k, g_cnt in fallback_map.items():
+                    bd[g_k] = {
+                        "failed_total": g_cnt,
+                        "sole_blocker_count": g_cnt if single_reason_only else None,
+                    }
+            return bd
 
         # Build per-strategy multi-gate breakdown (first_hit vs sole_blocker vs co_failed)
         strat_breakdown: dict[str, dict[str, Any]] = {}
@@ -2316,45 +2346,7 @@ def build_gates_diagnostics_payload(
                         if c_n > 0:
                             dst[co_key] = int(dst.get(co_key, 0)) + c_n
         else:
-            has_masks = any(isinstance(ev.get("failed_gates"), list) and ev["failed_gates"] for ev in raw_recent_rej)
-            if has_masks:
-                for ev in raw_recent_rej:
-                    raw_fg = ev.get("failed_gates")
-                    if not isinstance(raw_fg, list) or not raw_fg:
-                        raw_fg = [ev.get("reason") or "other"]
-                    norm_fg = list(dict.fromkeys(normalize_gate_reason(str(x)) for x in raw_fg))
-                    is_sole = len(norm_fg) == 1
-                    for fg in norm_fg:
-                        dst = strat_breakdown.setdefault(fg, {"failed_total": 0, "sole_blocker_count": 0})
-                        dst["failed_total"] += 1
-                        if is_sole:
-                            dst["sole_blocker_count"] += 1
-                        else:
-                            for og in norm_fg:
-                                if og != fg:
-                                    co_key = f"co_failed_with_{og}"
-                                    dst[co_key] = int(dst.get(co_key, 0)) + 1
-            elif strat_map:
-                single_reason_only = len(strat_map) == 1
-                for g_k, g_cnt in strat_map.items():
-                    strat_breakdown[g_k] = {
-                        "failed_total": g_cnt,
-                        "sole_blocker_count": g_cnt if single_reason_only else None,
-                    }
-
-        strat_marginal: dict[str, int] = {}
-        for g_k, g_d in strat_breakdown.items():
-            sb = g_d.get("sole_blocker_count")
-            if isinstance(sb, int):
-                strat_marginal[g_k] = sb
-                agg_marginal[g_k] = agg_marginal.get(g_k, 0) + sb
-            agg_d = agg_breakdown.setdefault(g_k, {"failed_total": 0, "sole_blocker_count": 0})
-            agg_d["failed_total"] += max(0, int(_f(g_d.get("failed_total"))))
-            if isinstance(sb, int):
-                agg_d["sole_blocker_count"] += max(0, sb)
-            for sub_k, sub_v in g_d.items():
-                if str(sub_k).startswith("co_failed_with_"):
-                    agg_d[sub_k] = int(agg_d.get(sub_k, 0)) + max(0, int(_f(sub_v)))
+            strat_breakdown = _breakdown_from_events(raw_recent_rej, strat_map)
 
         # False-Positive Audit: trades that passed gates yet failed payback / exited prematurely
         passed_failed_pb_24h = 0
@@ -2550,15 +2542,46 @@ def build_gates_diagnostics_payload(
             tot_eval = rej_for_rate
             pass_rate = None
 
+        effective_strat_map = strat_map
+        if norm_window == "since_deploy" and cutoff_ms > 0 and rate_scope in {"window", "window_hourly_approx"}:
+            win_events = [ev for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) >= cutoff_ms]
+            if len(win_events) == rej_for_rate:
+                win_strat_map: dict[str, int] = {}
+                for ev in win_events:
+                    canon_r = normalize_gate_reason(str(ev.get("reason") or ev.get("reason_raw") or "other"))
+                    win_strat_map[canon_r] = win_strat_map.get(canon_r, 0) + 1
+                effective_strat_map = win_strat_map
+                strat_breakdown = _breakdown_from_events(win_events, win_strat_map, allow_maskless_events=True)
+
+        strat_marginal: dict[str, int] = {}
+        for g_k, g_d in strat_breakdown.items():
+            sb = g_d.get("sole_blocker_count")
+            if isinstance(sb, int):
+                strat_marginal[g_k] = sb
+                agg_marginal[g_k] = agg_marginal.get(g_k, 0) + sb
+            agg_d = agg_breakdown.setdefault(g_k, {"failed_total": 0, "sole_blocker_count": 0})
+            agg_d["failed_total"] += max(0, int(_f(g_d.get("failed_total"))))
+            if isinstance(sb, int):
+                agg_d["sole_blocker_count"] += max(0, sb)
+            for sub_k, sub_v in g_d.items():
+                if str(sub_k).startswith("co_failed_with_"):
+                    agg_d[sub_k] = int(agg_d.get(sub_k, 0)) + max(0, int(_f(sub_v)))
+
+        if effective_strat_map:
+            counts_by_strategy_reason[strat_key] = effective_strat_map
+            for r_k, r_cnt in effective_strat_map.items():
+                agg_first_hit[r_k] = agg_first_hit.get(r_k, 0) + r_cnt
+                total_rejections += r_cnt
+
         what_if: dict[str, Any] = {}
-        if strat_map.get("l2_slippage", 0) > 0:
-            l2_c = strat_map["l2_slippage"]
+        if effective_strat_map.get("l2_slippage", 0) > 0:
+            l2_c = effective_strat_map["l2_slippage"]
             est_unlock = int(round(l2_c * 0.8))
             what_if["if_sliced_clip_2000_usd"] = {
                 "estimated_unlocked_signals": est_unlock,
                 "detail": f"+{est_unlock} signals (l2_slippage drops {l2_c} -> {l2_c - est_unlock})",
             }
-        pb_ewma = strat_map.get("payback_gate", 0) + strat_map.get("ewma_gate", 0)
+        pb_ewma = effective_strat_map.get("payback_gate", 0) + effective_strat_map.get("ewma_gate", 0)
         if pb_ewma > 0:
             est_alo = int(round(pb_ewma * 0.25))
             what_if["if_maker_alo_post_only"] = {
@@ -2575,8 +2598,8 @@ def build_gates_diagnostics_payload(
             "rejected_lifetime": rej_lifetime,
             "pass_rate_pct": pass_rate,
             "pass_rate_scope": rate_scope,
-            "counts_by_reason": strat_map,
-            "first_hit_rejections": dict(strat_map),
+            "counts_by_reason": effective_strat_map,
+            "first_hit_rejections": dict(effective_strat_map),
             "marginal_blocking_rejections": strat_marginal,
             "gate_breakdown": strat_breakdown,
             "passed_but_failed_payback_24h": passed_failed_pb_24h,
