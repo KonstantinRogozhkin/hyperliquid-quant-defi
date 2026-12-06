@@ -605,14 +605,20 @@ def evaluate_strategy_with_returns(
         enforce_liquid_mask=enforce_liquid_mask,
     )
 
-    # Anti-leakage truncation test: verify weights up to T-k do not change when last k hours are removed.
+    # Anti-leakage truncation test across multiple non-aligned cutoffs so grouped day/8h lookahead cannot hide.
     total_hours = len(market.hours)
     anti_leakage_ok = True
     anti_leakage_max_diff = 0.0
     if total_hours > 24 and truncation_hours > 0:
-        k = min(truncation_hours, max(12, total_hours // 6))
-        if 0 < k < total_hours:
-            trunc_market = slice_market(market, total_hours - k)
+        base_k = min(truncation_hours, max(12, total_hours // 6))
+        raw_cutoffs = [
+            total_hours - base_k,
+            total_hours - (base_k + 7),
+            total_hours - max(13, base_k // 2 + 11),
+        ]
+        cutoffs = sorted({c for c in raw_cutoffs if 24 < c < total_hours})
+        for cutoff in cutoffs:
+            trunc_market = slice_market(market, cutoff)
             raw_trunc, _ = _run_strategy_subprocess(source, trunc_market, cfg, timeout_seconds=timeout_seconds)
             w_trunc = _normalize_weights(
                 raw_trunc,
@@ -620,10 +626,13 @@ def evaluate_strategy_with_returns(
                 active_mode=active_mode,
                 enforce_liquid_mask=enforce_liquid_mask,
             )
-            w_prefix = weights.iloc[: total_hours - k]
+            w_prefix = weights.iloc[:cutoff]
             diff = np.abs(w_prefix.to_numpy(dtype=float) - w_trunc.to_numpy(dtype=float))
-            anti_leakage_max_diff = float(diff.max()) if diff.size > 0 else 0.0
-            anti_leakage_ok = anti_leakage_max_diff <= 1e-6
+            max_diff = float(diff.max()) if diff.size > 0 else 0.0
+            anti_leakage_max_diff = max(anti_leakage_max_diff, max_diff)
+            if anti_leakage_max_diff > 1e-6:
+                anti_leakage_ok = False
+                break
 
     neutrality_ok, neutrality_violations = check_neutrality_invariants(weights, mode=active_mode, limits=limits)
 

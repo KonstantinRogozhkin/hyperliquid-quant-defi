@@ -99,6 +99,36 @@ def _collect_hl_coin_frame(
     return merged[["hour_ms", "coin", "hl_close", "hl_notional_usd", "hl_rate_h", "hl_fund_next"]]
 
 
+def _compute_cex_funding_columns(k_df: pd.DataFrame, f_df: pd.DataFrame, venue: str) -> pd.DataFrame:
+    """Attach smooth hourly-equivalent ``*_rate_h`` signal and discrete ``*_fund_next`` settlement."""
+    out = k_df[["hour_ms", f"{venue}_close", f"{venue}_notional_usd"]].sort_values("hour_ms").copy()
+    if f_df.empty:
+        out[f"{venue}_rate_h"] = 0.0
+        out[f"{venue}_fund_next"] = 0.0
+        return out
+
+    f_clean = f_df.copy()
+    f_clean["hour_ms"] = (f_clean["time_ms"].astype("int64") // HOUR_MS) * HOUR_MS
+    f_clean = f_clean.groupby("hour_ms", as_index=False)["funding_rate"].last().sort_values("hour_ms")
+
+    diffs_h = f_clean["hour_ms"].diff().dropna() / float(HOUR_MS)
+    pos_diffs = diffs_h[diffs_h > 0]
+    interval_h = float(pos_diffs.median()) if not pos_diffs.empty else 8.0
+    interval_h = max(1.0, min(24.0, interval_h))
+
+    f_clean[f"{venue}_settled"] = f_clean["funding_rate"].astype(float)
+    f_clean[f"{venue}_rate_h_obs"] = f_clean[f"{venue}_settled"] / interval_h
+
+    merged = out.merge(
+        f_clean[["hour_ms", f"{venue}_settled", f"{venue}_rate_h_obs"]],
+        on="hour_ms",
+        how="left",
+    )
+    merged[f"{venue}_rate_h"] = merged[f"{venue}_rate_h_obs"].ffill().fillna(0.0)
+    merged[f"{venue}_fund_next"] = merged[f"{venue}_settled"].fillna(0.0).shift(-1).fillna(0.0)
+    return merged[["hour_ms", f"{venue}_close", f"{venue}_notional_usd", f"{venue}_rate_h", f"{venue}_fund_next"]]
+
+
 def _attach_cex_venue(
     bundle: pd.DataFrame,
     venue: str,
@@ -129,19 +159,7 @@ def _attach_cex_venue(
                 k_df = k_df.sort_values("hour_ms").drop_duplicates("hour_ms", keep="last")
                 k_df[f"{venue}_close"] = k_df["close"].astype(float)
                 k_df[f"{venue}_notional_usd"] = k_df[f"{venue}_close"] * k_df["volume"].astype(float)
-                if not f_res.empty:
-                    f_df = f_res.copy()
-                    f_df["hour_ms"] = (f_df["time_ms"].astype("int64") // HOUR_MS) * HOUR_MS
-                    f_df = f_df.groupby("hour_ms", as_index=False)["funding_rate"].last()
-                    f_df[f"{venue}_rate_h"] = f_df["funding_rate"].astype(float)
-                    m = k_df[["hour_ms", f"{venue}_close", f"{venue}_notional_usd"]].merge(
-                        f_df[["hour_ms", f"{venue}_rate_h"]], on="hour_ms", how="left"
-                    )
-                else:
-                    m = k_df[["hour_ms", f"{venue}_close", f"{venue}_notional_usd"]].copy()
-                    m[f"{venue}_rate_h"] = 0.0
-                m[f"{venue}_rate_h"] = m[f"{venue}_rate_h"].fillna(0.0)
-                m[f"{venue}_fund_next"] = m[f"{venue}_rate_h"].shift(-1).fillna(0.0)
+                m = _compute_cex_funding_columns(k_df, f_res, venue)
                 m["coin"] = coin
                 rows.append(m)
     except Exception:

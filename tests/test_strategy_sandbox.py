@@ -410,3 +410,44 @@ def test_cli_parse_coins_preserves_kilo_prefix() -> None:
     spec.loader.exec_module(mod)
 
     assert mod._parse_coins("btc, kPEPE, KSHIB, eth") == ["BTC", "kPEPE", "kSHIB", "ETH"]
+
+
+def test_grouped_day_lookahead_fails_multi_cutoff_causality() -> None:
+    grouped_lookahead_src = """
+import pandas as pd
+
+def generate_weights(market, config):
+    # Groups by UTC day and broadcasts each day's last observed close to earlier hours of that day
+    day_last = market.hl_close.groupby(market.hours // 86_400_000).transform("last")
+    sig = (day_last / market.hl_close - 1.0).fillna(0.0)
+    demeaned = sig.sub(sig.mean(axis=1), axis=0)
+    abs_sum = demeaned.abs().sum(axis=1).replace(0.0, 1.0)
+    return (demeaned.div(abs_sum, axis=0) * 0.6).clip(-0.20, 0.20)
+"""
+    market = af.build_wide_market(_make_synthetic_bundle(hours=240))
+    report = ss.evaluate_strategy_source(grouped_lookahead_src, market, truncation_hours=48)
+    assert report.anti_leakage_ok is False
+    assert any(r.startswith("anti_leakage_failed") for r in report.gate_reasons)
+
+
+def test_cex_funding_separates_hourly_signal_from_discrete_settlements() -> None:
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_neutral_sandbox.py"
+    spec = importlib.util.spec_from_file_location("run_hl_neutral_sandbox", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    hours = [i * HOUR_MS for i in range(16)]
+    k_df = pd.DataFrame({"hour_ms": hours, "bybit_close": [100.0] * 16, "bybit_notional_usd": [1e6] * 16})
+    f_df = pd.DataFrame({"time_ms": [0, 8 * HOUR_MS], "funding_rate": [0.0008, 0.0016]})
+    out = mod._compute_cex_funding_columns(k_df, f_df, "bybit")
+
+    # Hourly-equivalent signal is rate / 8.0 and forward-filled across the 8h interval
+    assert out.loc[0, "bybit_rate_h"] == pytest.approx(0.0001)
+    assert out.loc[5, "bybit_rate_h"] == pytest.approx(0.0001)
+    assert out.loc[8, "bybit_rate_h"] == pytest.approx(0.0002)
+    # Discrete settlement cash flow lands only on the settlement boundary (hour 7 -> next bar 8)
+    assert out.loc[0, "bybit_fund_next"] == pytest.approx(0.0)
+    assert out.loc[7, "bybit_fund_next"] == pytest.approx(0.0016)
