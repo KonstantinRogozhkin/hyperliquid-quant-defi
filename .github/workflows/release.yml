@@ -85,15 +85,16 @@ jobs:
           zsh_pid=""
           if ! command -v zsh >/dev/null 2>&1; then
             (
+              apt_opts=()
               if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq \
-                  -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
-                  -o Dir::Etc::sourceparts=-
-              else
-                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq
+                apt_tmp="$(mktemp -d)"
+                trap 'rm -rf "$apt_tmp"' EXIT
+                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_tmp/ubuntu.sources"
+                apt_opts=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$apt_tmp")
               fi
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends \
-                -o Dpkg::Options::="--force-unsafe-io" zsh
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq "${apt_opts[@]}"
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends "${apt_opts[@]}" \
+                -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--path-exclude=/usr/share/man/*" zsh
             ) &
             zsh_pid=$!
           fi
