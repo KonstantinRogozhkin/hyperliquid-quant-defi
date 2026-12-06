@@ -85,7 +85,13 @@ jobs:
           zsh_pid=""
           if ! command -v zsh >/dev/null 2>&1; then
             (
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq
+              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq \
+                  -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
+                  -o Dir::Etc::sourceparts=-
+              else
+                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq
+              fi
               sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends \
                 -o Dpkg::Options::="--force-unsafe-io" zsh
             ) &
@@ -121,14 +127,8 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
-          npm run typecheck &
-          pid_tc=$!
-          npm test &
-          pid_test=$!
-          wait_status=0
-          wait "$pid_tc" || wait_status=$?
-          wait "$pid_test" || wait_status=$?
-          test "$wait_status" -eq 0
+          npm run typecheck
+          npm test
 
   build-and-push:
     needs: [gate, verify-python, verify-frontend]
