@@ -4236,6 +4236,7 @@ def _apply_single_step_unwind_cap(
     dust_unwind_full_threshold_weight: float = 0.05,
     hlp_lockup_active: bool = False,
     locked_floor_weights: dict[str, float] | None = None,
+    exempt_keys: set[str] | frozenset[str] | None = None,
 ) -> tuple[dict[str, float], list[str]]:
     """Cap large single-step unwinds while allowing 100% single-step exits for <5% dust sleeves.
 
@@ -4272,6 +4273,8 @@ def _apply_single_step_unwind_cap(
         if tgt_w <= 1e-6 and 0.001 < cur_w <= dust_thresh + 1e-9:
             out[k] = 0.0
             dust_full_unwinds.append(k)
+            continue
+        if exempt_keys and k in exempt_keys:
             continue
         if 0.0 < cap_frac < 1.0 and k != "tier0_lending_reserve":
             max_drop = (cur_w - tgt_w) * cap_frac
@@ -6105,6 +6108,15 @@ def run_autopilot_tick(
     planned_exec_weights = dict(exec_target_weights)
     planned_dust_unwinds: list[str] = []
     if not is_initial and not risk_emergency_breach:
+        cap_exempt_keys = frozenset(
+            k_ex
+            for k_ex, breached in (
+                ("crisis_cta", cta_cap_breach),
+                ("hlp_savings_reserve", hlp_cap_breach),
+                ("spot_perp_paper", hlp_cap_breach),
+            )
+            if breached
+        )
         planned_exec_weights, planned_dust_unwinds = _apply_single_step_unwind_cap(
             planned_exec_weights,
             actual_weights,
@@ -6112,6 +6124,7 @@ def run_autopilot_tick(
             dust_unwind_full_threshold_weight=cfg.dust_unwind_full_threshold_weight,
             hlp_lockup_active=hlp_lockup_active,
             locked_floor_weights={"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None,
+            exempt_keys=cap_exempt_keys,
         )
         if cfg.max_rebalance_step_weight > 0.0:
             step_cap = max(0.005, float(cfg.max_rebalance_step_weight))
@@ -6915,7 +6928,14 @@ def run_autopilot_tick(
             )
         )
         _prev_ov_tot = sum(_f(v) for v in prev_overlay_usd.values())
-        _prev_exceeds_cap = _prev_ov_tot > (eff_cfg.max_portable_alpha_overlay_weight * max(pre_ov_gross, 1.0) + 1e-2)
+        _max_ov_cap_eff = min(0.35, max(0.0, float(eff_cfg.max_portable_alpha_overlay_weight)))
+        _prev_exceeds_cap = _prev_ov_tot > (_max_ov_cap_eff * max(pre_ov_gross, 1.0) + 1e-2)
+        _prev_exceeds_per_sleeve_cap = any(
+            _f(prev_overlay_usd.get(k_p))
+            > min(0.50 * max(0.0, _f(alloc_usd.get(k_p))), 0.06 * max(pre_ov_gross, 1.0)) + 1e-2
+            for k_p in prev_overlay_usd
+            if _f(prev_overlay_usd.get(k_p)) > 1.0
+        )
         if (
             cfg.portable_alpha_rebal_deadband_pct > 0.0
             and prev_overlay_usd
@@ -6923,6 +6943,7 @@ def run_autopilot_tick(
             and port_dd_for_pa < cfg.portable_alpha_dd_brake_start_pct
             and not _has_safety_reduction
             and not _prev_exceeds_cap
+            and not _prev_exceeds_per_sleeve_cap
             and not any(
                 _f(prev_overlay_usd.get(k_p)) > 1.0 and _f(pa_post_overlay_usd.get(k_p)) <= 1.0
                 for k_p in prev_overlay_usd

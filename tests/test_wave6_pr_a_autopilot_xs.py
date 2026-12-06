@@ -1330,3 +1330,183 @@ def test_scoped_cap_remediation_still_runs_when_post_cooldown_payback_fails(
     assert st["actual_weights"]["crisis_cta"] <= 0.1001
     assert st["actual_weights"]["cex_dex_paper"] == pytest.approx(0.40, abs=0.002)
     assert st["actual_weights"]["stat_arb_paper"] == pytest.approx(0.30, abs=0.002)
+
+
+def test_cap_breach_exempt_from_partial_unwind_limiter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _write_json(
+        data_root / "hl_stat_arb_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 101_000.0,
+            "positions": {"A/B": {"notional_a_usd": 40_000.0, "notional_b_usd": 40_000.0}},
+            "apr_pct": 25.0,
+            "trailing_dd_pct": 0.1,
+        },
+    )
+    t_now = 1_796_950_000_000
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 72 * 3_600_000,
+            "last_rebalance_ms": t_now - 72 * 3_600_000,
+            "rebalances_count": 1,
+            "sleeve_allocations_usd": {
+                "crisis_cta": 12_000.0,
+                "stat_arb_paper": 20_000.0,
+                "tier0_lending_reserve": 68_000.0,
+            },
+            "actual_weights": {
+                "crisis_cta": 0.12,
+                "stat_arb_paper": 0.20,
+                "tier0_lending_reserve": 0.68,
+            },
+            "target_weights": {
+                "crisis_cta": 0.12,
+                "stat_arb_paper": 0.20,
+                "tier0_lending_reserve": 0.68,
+            },
+            "cta_state": {},
+        },
+    )
+    monkeypatch.setattr(
+        ap,
+        "estimate_sleeve_expected_apr_pct",
+        lambda k_name, *_a, **_kw: {
+            "crisis_cta": 10.0,
+            "stat_arb_paper": 35.0,
+            "tier0_lending_reserve": 7.0,
+        }.get(k_name, 7.0),
+    )
+    monkeypatch.setattr(
+        ap,
+        "compute_autopilot_target_weights",
+        lambda *_a, **_kw: {
+            "crisis_cta": 0.10,
+            "stat_arb_paper": 0.30,
+            "tier0_lending_reserve": 0.60,
+        },
+    )
+    # Ordinary rebalance passes payback + max_single_step_unwind_frac=0.70 must NOT hold crisis_cta at 10.6%!
+    cfg = ap.AutopilotConfig(
+        max_directional_weight=0.10,
+        enable_scoped_cap_remediation=True,
+        max_single_step_unwind_frac=0.70,
+        max_rebalance_step_weight=0.06,
+        min_rebalance_interval_hours=24.0,
+        rebalance_deadband_pct=5.0,
+        min_rebalance_gain_to_cost_ratio=2.0,
+        target_weight_ewma_alpha=1.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    st = res["state"]
+    assert st["risk_telemetry"]["rebalanced_this_tick"] is True
+    # crisis_cta MUST hit <= 10.0% cap (NOT partially held at 10.6%) while stat_arb obeys 6% step clamp!
+    assert st["actual_weights"]["crisis_cta"] <= 0.1001
+    assert st["actual_weights"]["stat_arb_paper"] == pytest.approx(0.26, abs=0.002)
+
+
+def test_portable_alpha_deadband_checks_per_sleeve_50pct_physical_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    _write_json(
+        data_root / "hl_stat_arb_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 101_000.0,
+            "positions": {"A/B": {"notional_a_usd": 40_000.0, "notional_b_usd": 40_000.0}},
+            "apr_pct": 25.0,
+            "trailing_dd_pct": 0.1,
+        },
+    )
+    t_now = 1_796_980_000_000
+    # Physical stat_arb is $6,000 -> 50% per-sleeve ceiling is $3,000, while prev_overlay was $4,000!
+    # Diff is $1,000 (1.0% NAV < 1.5% deadband) and all governors == 1.0, yet deadband MUST NOT preserve unsafe $4,000!
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 3_600_000,
+            "last_rebalance_ms": t_now - 3_600_000,
+            "rebalances_count": 1,
+            "portable_alpha_overlay_usd": {"stat_arb_paper": 4_000.0},
+            "sleeve_allocations_usd": {
+                "stat_arb_paper": 6_000.0,
+                "tier0_lending_reserve": 94_000.0,
+            },
+            "actual_weights": {
+                "stat_arb_paper": 0.06,
+                "tier0_lending_reserve": 0.94,
+            },
+            "target_weights": {
+                "stat_arb_paper": 0.06,
+                "tier0_lending_reserve": 0.94,
+            },
+            "cta_state": {},
+        },
+    )
+    monkeypatch.setattr(
+        ap,
+        "compute_portable_alpha_overlay",
+        lambda *_a, **_kw: {
+            "enabled": True,
+            "active": True,
+            "reason": "active",
+            "overlay_total_weight_pct": 3.0,
+            "overlay_total_usd": 3_000.0,
+            "overlay_weights": {"stat_arb_paper": 0.03},
+            "overlay_usd": {"stat_arb_paper": 3_000.0},
+            "per_sleeve_overlay_margin_usd": {"stat_arb_paper": 900.0},
+            "governor_mult": 1.0,
+            "vol_governor_mult": 1.0,
+            "dd_brake_mult": 1.0,
+            "zero_netting_margin_mult": 1.0,
+            "mmr_guard_mult": 1.0,
+            "portfolio_dd_pct": 0.0,
+            "ex_ante_port_vol_pct": 2.0,
+            "target_port_vol_pct": 4.5,
+            "zero_netting_margin_util_pct": 10.0,
+            "zero_netting_stressed_mmr_x": 30.0,
+            "partition_check_sum_pct": 100.0,
+            "liquid_tier0_share_pct": 94.0,
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        enable_portable_alpha_overlay=True,
+        portable_alpha_rebal_deadband_pct=1.5,
+        rebalance_deadband_pct=20.0,
+        min_rebalance_interval_hours=48.0,
+        max_directional_weight=0.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    pa = res["state"]["risk_telemetry"]["portable_alpha"]
+    assert pa["overlay_usd"]["stat_arb_paper"] == pytest.approx(3_000.0, abs=1.0)
+    assert not pa.get("deadband_held")
