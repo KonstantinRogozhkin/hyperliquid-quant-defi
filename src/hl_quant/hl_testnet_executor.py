@@ -4912,9 +4912,14 @@ def _execute_two_leg_sequential(
                     # Otherwise (or if over-hedged), submit canonical reduce_only IOC unwind on the filled excess leg
                     if not ioc_submitted:
                         excess_orders = leg_a if unhedged_delta_usd > 0.0 else leg_b
+                        seen_excess_coins: set[str] = set()
+                        rem_unwind_usd = abs(unhedged_delta_usd)
                         for o_ex in excess_orders:
-                            if o_ex.coin not in meta or o_ex.coin not in cur_bbo:
+                            if rem_unwind_usd <= 0.015 * slot_notional:
+                                break
+                            if o_ex.coin in seen_excess_coins or o_ex.coin not in meta or o_ex.coin not in cur_bbo:
                                 continue
+                            seen_excess_coins.add(o_ex.coin)
                             cur_sz_ex = float(cur_acct.positions_sz.get(o_ex.coin, 0.0) or 0.0)
                             if abs(cur_sz_ex) <= 1e-12:
                                 continue
@@ -4935,9 +4940,9 @@ def _execute_two_leg_sequential(
                             )
                             if ioc_px <= 0.0:
                                 continue
-                            rem_close_sz = min(abs(cur_sz_ex), abs(unhedged_delta_usd) / mid_ex)
+                            rem_close_sz = min(abs(cur_sz_ex), rem_unwind_usd / mid_ex)
                             max_child_sz = (child_cap_usd / mid_ex) if math.isfinite(child_cap_usd) else rem_close_sz
-                            while rem_close_sz > 1e-12:
+                            while rem_close_sz > 1e-12 and rem_unwind_usd > 0.015 * slot_notional:
                                 slice_sz = min(rem_close_sz, max_child_sz)
                                 ioc_sz = round_hl_size(slice_sz, spec_ex.sz_decimals)
                                 if ioc_sz <= 0.0:
@@ -4955,6 +4960,7 @@ def _execute_two_leg_sequential(
                                 submitted.append(ioc_ord)
                                 placed.append(ioc_resp)
                                 rem_close_sz -= ioc_sz
+                                rem_unwind_usd = max(0.0, rem_unwind_usd - ioc_sz * mid_ex)
                                 events.append(
                                     {
                                         "unit": unit_label,

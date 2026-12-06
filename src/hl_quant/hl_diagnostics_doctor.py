@@ -930,8 +930,7 @@ def build_live_reconciliation_bridge_payload(
                                         raw_pc = [c for c in (attr.get("per_coin") or []) if isinstance(c, dict)]
                                         filtered_pc = [
                                             c for c in raw_pc
-                                            if int(_f(c.get("ts_ms") or c.get("last_fill_ms") or 0.0)) == 0
-                                            or int(_f(c.get("ts_ms") or c.get("last_fill_ms") or 0.0)) >= cutoff_ms
+                                            if int(_f(c.get("ts_ms") or c.get("last_fill_ms") or 0.0)) >= cutoff_ms
                                         ]
                                         win_slice = {
                                             "paper_return_pct": paper_ret_w,
