@@ -145,79 +145,131 @@ def test_mm_feature_health_excludes_uncalibrated_kappa_fit_from_calibrated_but_h
     assert fh["calibrated_but_halted"] == ["ETH"]
 
 
-def test_autopilot_dd_stop_breach_is_scoped_soft_cap_breach(tmp_path: Path) -> None:
-    """When enable_scoped_cap_remediation=True, sleeve_dd_stop cuts only the breaching sleeve during cooldown."""
-    now_ms = 1_800_000_000_000
-    # Seed state with an active rebalance 2h ago (inside 72h cooldown) and one sleeve hitting dd_stop
-    state = {
-        "starting_capital_usd": 100_000.0,
-        "gross_equity_usd": 100_000.0,
-        "net_equity_usd": 100_000.0,
-        "gross_share_price": 1.0,
-        "net_share_price": 1.0,
-        "hwm_net_share_price": 1.0,
-        "last_tick_ms": now_ms - 3_600_000,
-        "last_rebalance_ms": now_ms - 2 * 3_600_000,
-        "actual_weights": {
-            "xsec_alpha_paper": 0.15,
-            "cex_dex_paper": 0.10,
-            "tier0_lending_reserve": 0.75,
-        },
-        "target_weights": {
-            "xsec_alpha_paper": 0.0,
-            "cex_dex_paper": 0.25,
-            "tier0_lending_reserve": 0.75,
-        },
-        "sleeve_allocations_usd": {
-            "xsec_alpha_paper": 15_000.0,
-            "cex_dex_paper": 10_000.0,
-            "tier0_lending_reserve": 75_000.0,
-        },
-        "rebalances_count": 1,
+def test_autopilot_dd_stop_breach_scoped_cooldown_and_normal_rebal_exempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dd_stop_breach cuts only the stopped sleeve during cooldown AND bypasses unwind/step clamps when normal_rebal_due."""
+    t_now = 1_796_950_000_000
+    flat_closes = {
+        "BTC": [100.0] * 30,
+        "ETH": [100.0] * 30,
+        "SOL": [100.0] * 30,
+        "HYPE": [100.0] * 30,
     }
-    _write_json(tmp_path / "hl_autopilot" / "state.json", state)
 
-    # Verify the classification directly via AutopilotConfig defaults
+    def _seed_case(case_dir: Path, *, hours_since_rebal: float) -> tuple[Path, Path]:
+        data_root = case_dir / "paper"
+        state_dir = data_root / "hl_autopilot"
+        _write_json(
+            data_root / "hl_xsec_alpha_paper" / "state.json",
+            {
+                "starting_capital_usd": 50_000.0,
+                "equity_usd": 47_000.0,
+                "positions": {"BTC": {"notional_usd": 10_000.0}},
+                "apr_pct": 5.0,
+                "trailing_dd_pct": 6.5,
+            },
+        )
+        _write_json(
+            data_root / "hl_stat_arb_paper" / "state.json",
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 101_000.0,
+                "positions": {"A/B": {"notional_a_usd": 40_000.0, "notional_b_usd": 40_000.0}},
+                "apr_pct": 25.0,
+                "trailing_dd_pct": 0.1,
+            },
+        )
+        _write_json(
+            state_dir / "state.json",
+            {
+                "starting_capital_usd": 100_000.0,
+                "gross_equity_usd": 100_000.0,
+                "net_equity_usd": 100_000.0,
+                "pre_perf_net_equity_usd": 100_000.0,
+                "hwm_net_share_price": 1.0,
+                "last_tick_ms": t_now - 3_600_000,
+                "last_rebalance_ms": t_now - int(hours_since_rebal * 3_600_000),
+                "rebalances_count": 1,
+                "sleeve_allocations_usd": {
+                    "xsec_alpha_paper": 15_000.0,
+                    "stat_arb_paper": 10_000.0,
+                    "tier0_lending_reserve": 75_000.0,
+                },
+                "actual_weights": {
+                    "xsec_alpha_paper": 0.15,
+                    "stat_arb_paper": 0.10,
+                    "tier0_lending_reserve": 0.75,
+                },
+                "target_weights": {
+                    "xsec_alpha_paper": 0.15,
+                    "stat_arb_paper": 0.10,
+                    "tier0_lending_reserve": 0.75,
+                },
+                "cta_state": {},
+            },
+        )
+        return data_root, state_dir
+
+    monkeypatch.setattr(
+        ap,
+        "estimate_sleeve_expected_apr_pct",
+        lambda k_name, *_a, **_kw: {
+            "xsec_alpha_paper": 0.0,
+            "stat_arb_paper": 35.0,
+            "tier0_lending_reserve": 7.0,
+        }.get(k_name, 7.0),
+    )
+    monkeypatch.setattr(
+        ap,
+        "compute_autopilot_target_weights",
+        lambda *_a, **_kw: {
+            "xsec_alpha_paper": 0.0,
+            "stat_arb_paper": 0.25,
+            "tier0_lending_reserve": 0.75,
+        },
+    )
     cfg = ap.AutopilotConfig(
-        min_rebalance_interval_hours=72.0,
         enable_sleeve_dd_brake=True,
         sleeve_dd_stop_pct=5.0,
         enable_scoped_cap_remediation=True,
+        max_single_step_unwind_frac=0.70,
+        max_rebalance_step_weight=0.05,
+        min_rebalance_interval_hours=24.0,
+        rebalance_deadband_pct=5.0,
+        min_rebalance_gain_to_cost_ratio=2.0,
+        target_weight_ewma_alpha=1.0,
+        min_tick_spacing_min=0.0,
     )
-    assert cfg.enable_scoped_cap_remediation is True
 
-    # Simulate the scoped remediation block on a dd_stop_breach during cooldown
-    actual_weights = dict(state["actual_weights"])
-    exec_target_weights = dict(state["target_weights"])
-    sleeves = {
-        "xsec_alpha_paper": {"trailing_dd_pct": 6.5},
-        "cex_dex_paper": {"trailing_dd_pct": 0.5},
-        "tier0_lending_reserve": {"trailing_dd_pct": 0.0},
-    }
-    dd_stop_breach = any(
-        actual_weights.get(s, 0.0) > 0.005
-        and float((sleeves.get(s) or {}).get("trailing_dd_pct", 0.0)) >= cfg.sleeve_dd_stop_pct
-        for s in sleeves
-        if s not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+    # 1) Inside cooldown (2h < 24h): xsec_alpha_paper is cut to 0.0, stat_arb_paper stays at 0.10
+    dr_cool, sd_cool = _seed_case(tmp_path / "cool", hours_since_rebal=2.0)
+    res_cool = ap.run_autopilot_tick(
+        data_root=dr_cool,
+        state_dir=sd_cool,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=flat_closes,
     )
-    assert dd_stop_breach is True
+    st_cool = res_cool["state"]
+    assert st_cool["risk_telemetry"]["rebalanced_this_tick"] is True
+    assert st_cool["actual_weights"]["xsec_alpha_paper"] == pytest.approx(0.0, abs=1e-4)
+    assert st_cool["actual_weights"]["stat_arb_paper"] == pytest.approx(0.10, abs=1e-4)
 
-    # Scoped cut: only xsec_alpha_paper is reduced; cex_dex_paper is NOT expanded during cooldown
-    scoped = dict(actual_weights)
-    freed_w = 0.0
-    for sk in list(scoped.keys()):
-        if sk in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
-            continue
-        cur_sk = scoped[sk]
-        if cur_sk > 0.005 and float((sleeves.get(sk) or {}).get("trailing_dd_pct", 0.0)) >= cfg.sleeve_dd_stop_pct:
-            tgt_sk = min(cur_sk, max(0.0, exec_target_weights.get(sk, 0.0)))
-            if cur_sk > tgt_sk + 1e-6:
-                scoped[sk] = tgt_sk
-                freed_w += cur_sk - tgt_sk
-    scoped["tier0_lending_reserve"] += freed_w
-    assert scoped["xsec_alpha_paper"] == 0.0
-    assert scoped["cex_dex_paper"] == pytest.approx(0.10)
-    assert scoped["tier0_lending_reserve"] == pytest.approx(0.90)
+    # 2) Normal rebalance due (72h >= 24h): xsec_alpha_paper is STILL cut to 0.0 (exempt from 0.70 unwind / 0.05 step clamps),
+    #    while stat_arb_paper steps up by at most +0.05 (0.10 -> 0.15).
+    dr_norm, sd_norm = _seed_case(tmp_path / "norm", hours_since_rebal=72.0)
+    res_norm = ap.run_autopilot_tick(
+        data_root=dr_norm,
+        state_dir=sd_norm,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=flat_closes,
+    )
+    st_norm = res_norm["state"]
+    assert st_norm["risk_telemetry"]["rebalanced_this_tick"] is True
+    assert st_norm["actual_weights"]["xsec_alpha_paper"] == pytest.approx(0.0, abs=1e-4)
+    assert st_norm["actual_weights"]["stat_arb_paper"] == pytest.approx(0.15, abs=0.002)
 
 
 def test_xsec_and_xs_clv_defaults_tightened_against_inv06_and_inv08() -> None:

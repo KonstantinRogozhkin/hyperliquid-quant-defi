@@ -6686,6 +6686,17 @@ def run_autopilot_tick(
             if xs_cluster_cap_breach
             else set()
         )
+        dd_exempt_keys = (
+            {
+                s_name
+                for s_name in sleeves
+                if s_name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+                and actual_weights.get(s_name, 0.0) > 0.005
+                and _f((sleeves.get(s_name) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct
+            }
+            if dd_stop_breach
+            else set()
+        )
         cap_exempt_keys = frozenset(
             {
                 k_ex
@@ -6697,6 +6708,7 @@ def run_autopilot_tick(
                 if breached
             }
             | xs_exempt_keys
+            | dd_exempt_keys
         )
         planned_exec_weights, planned_dust_unwinds = _apply_single_step_unwind_cap(
             planned_exec_weights,
