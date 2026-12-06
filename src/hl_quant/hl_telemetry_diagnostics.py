@@ -880,6 +880,8 @@ def _extract_strategy_trades(
                     "min_payback_hours_at_entry": _opt_f(rec.get("min_payback_hours_at_entry")),
                     "spot_notional_usd": _opt_f(rec.get("spot_notional_usd")),
                     "margin_locked_usd": _first_opt_f(rec.get("margin_locked_usd"), rec.get("perp_margin_usd")),
+                    "mae_bps": _first_opt_f(rec.get("mae_bps"), rec.get("max_adverse_excursion_bps")),
+                    "mfe_bps": _first_opt_f(rec.get("mfe_bps"), rec.get("max_favorable_excursion_bps")),
                 }
                 continue
             if act == "PARTIAL_CLOSE":
@@ -1207,6 +1209,18 @@ def _extract_strategy_trades(
                     eda_sig_src = "zscore_pairs"
                 elif strategy == "micro_alpha_paper":
                     eda_sig_src = "settlement_00" if is_settlement_trade else "h2_liq_wall"
+                elif strategy == "xsec_alpha_paper":
+                    eda_sig_src = "xsec_24h_btc_resid_rev"
+                elif strategy == "xs_funding_shock_paper":
+                    eda_sig_src = "xs_funding_shock_8h_168h"
+                elif strategy == "xs_session_vol_paper":
+                    eda_sig_src = "xs_us_session_14d_vol_surge_12h"
+                elif strategy == "xs_clv_pressure_paper":
+                    eda_sig_src = "xs_clv_14d_rank"
+                elif strategy == "xs_funding_vr_paper":
+                    eda_sig_src = "xs_nfrc_30d_var_ratio_14d"
+                elif strategy.startswith("xs_"):
+                    eda_sig_src = strategy
                 elif strategy == "listing_short_paper":
                     eda_sig_src = "listing_short_vol20m_btc15"
                 else:
@@ -1255,6 +1269,15 @@ def _extract_strategy_trades(
                 eda_ttm_h is not None and eda_ttm_h > 0.0 and min_payback_h is not None and min_payback_h > eda_ttm_h
             )
 
+            known_cost_sum = (
+                round(entry_fee, 4)
+                + round(exit_fee, 4)
+                + round(entry_slip, 4)
+                + round(exit_slip, 4)
+                + (round(settle_fee_usd, 4) if settle_fee_usd > 0.0 else 0.0)
+            )
+            rebalance_or_other_fee = round(max(0.0, round(rt_cost_usd, 4) - known_cost_sum), 4)
+
             closed_rows.append(
                 {
                     "trade_id": trade_id,
@@ -1297,6 +1320,7 @@ def _extract_strategy_trades(
                         "entry_slippage": round(entry_slip, 4),
                         "exit_slippage": round(exit_slip, 4),
                         **({"settle_fee": round(settle_fee_usd, 4)} if settle_fee_usd > 0.0 else {}),
+                        **({"rebalance_or_other_fee": rebalance_or_other_fee} if rebalance_or_other_fee > 0.0 else {}),
                     },
                     "slippage_audit_bps": {
                         "modeled_rt_bps": modeled_rt_bps,
@@ -1336,8 +1360,18 @@ def _extract_strategy_trades(
                         "would_have_earned_4h_usd": cf_4h,
                         "would_have_earned_24h_usd": cf_24h,
                     },
-                    "max_adverse_excursion_bps": _opt_f(rec.get("mae_bps")),
-                    "max_favorable_excursion_bps": _opt_f(rec.get("mfe_bps")),
+                    "max_adverse_excursion_bps": _first_opt_f(
+                        rec.get("mae_bps"),
+                        rec.get("max_adverse_excursion_bps"),
+                        prev_open.get("mae_bps"),
+                        prev_open.get("max_adverse_excursion_bps"),
+                    ),
+                    "max_favorable_excursion_bps": _first_opt_f(
+                        rec.get("mfe_bps"),
+                        rec.get("max_favorable_excursion_bps"),
+                        prev_open.get("mfe_bps"),
+                        prev_open.get("max_favorable_excursion_bps"),
+                    ),
                 }
             )
 
@@ -1461,6 +1495,8 @@ def _extract_strategy_trades(
                     o_sig_src = "xs_clv_14d_rank"
                 elif strategy == "xs_funding_vr_paper":
                     o_sig_src = "xs_nfrc_30d_var_ratio_14d"
+                elif strategy.startswith("xs_"):
+                    o_sig_src = strategy
                 elif strategy == "listing_short_paper":
                     o_sig_src = "listing_short_vol20m_btc15"
                 else:
@@ -1646,8 +1682,8 @@ def _extract_strategy_trades(
                     "distance_to_exit_trigger_apr": dist_exit_apr,
                     "nearest_exit_rule": nearest_rule_out,
                 },
-                "max_adverse_excursion_bps": _opt_f(pos.get("mae_bps")),
-                "max_favorable_excursion_bps": _opt_f(pos.get("mfe_bps")),
+                "max_adverse_excursion_bps": _first_opt_f(pos.get("mae_bps"), pos.get("max_adverse_excursion_bps")),
+                "max_favorable_excursion_bps": _first_opt_f(pos.get("mfe_bps"), pos.get("max_favorable_excursion_bps")),
             }
             if open_event_timing is not None:
                 open_row["event_timing"] = open_event_timing

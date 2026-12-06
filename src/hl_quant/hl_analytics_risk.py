@@ -3528,13 +3528,19 @@ def _compute_row_pnl_bridge(
     slip_abs = 0.0
     net_total_pnl = 0.0
 
+    mgmt_fee_abs = 0.0
+    perf_fee_abs = 0.0
+    rebal_cost = 0.0
+
     if rid == "autopilot":
         st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
         sc = _f(st.get("starting_capital_usd"), 250_000.0)
         gross_eq = _f(st.get("gross_equity_usd"), _f(st.get("equity_usd"), sc))
         net_eq = _f(st.get("net_equity_usd"), gross_eq)
         rebal_cost = abs(_f(st.get("cum_rebalance_cost_usd")))
-        mgmt_perf = abs(_f(st.get("cum_mgmt_fee_usd"))) + abs(_f(st.get("cum_perf_fee_usd"))) + abs(_f(st.get("accrued_perf_fee_usd")))
+        mgmt_fee_abs = abs(_f(st.get("cum_mgmt_fee_usd")))
+        perf_fee_abs = abs(_f(st.get("cum_perf_fee_usd"))) + abs(_f(st.get("accrued_perf_fee_usd")))
+        mgmt_perf = mgmt_fee_abs + perf_fee_abs
         fees_abs = rebal_cost + mgmt_perf
         idle_reserve_yield = max(0.0, _f(st.get("cum_tier0_lending_yield_usd"))) + max(0.0, _f(st.get("cum_hlp_savings_yield_usd")))
         cta_pnl = _f((st.get("cta_state") or {}).get("cum_pnl_usd")) if isinstance(st.get("cta_state"), dict) else 0.0
@@ -3605,8 +3611,15 @@ def _compute_row_pnl_bridge(
             "xs_session_vol_paper",
             "xs_clv_pressure_paper",
             "xs_funding_vr_paper",
-        ):
-            gross_basis_mtm = _f(st.get("cum_price_pnl_usd"))
+        ) or rid.startswith("xs_"):
+            if st.get("cum_price_pnl_usd") is not None:
+                gross_basis_mtm = _f(st.get("cum_price_pnl_usd"))
+            elif st.get("cum_dispersion_pnl_usd") is not None:
+                gross_basis_mtm = _f(st.get("cum_dispersion_pnl_usd"))
+            elif isinstance(st.get("summary"), dict) and st["summary"].get("price_pnl_usd") is not None:
+                gross_basis_mtm = _f(st["summary"].get("price_pnl_usd"))
+            else:
+                gross_basis_mtm = 0.0
         elif rid == "metamodel":
             ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if gross_funding == 0.0 and ticks_df is not None and not ticks_df.empty and "fund_pnl_usd" in ticks_df.columns:
@@ -3666,6 +3679,14 @@ def _compute_row_pnl_bridge(
                 slip_abs = 0.0
 
         total_costs_eff = fees_abs + slip_abs
+        if (
+            (rid == "xsec_alpha_paper" or rid.startswith("xs_"))
+            and st.get("cum_price_pnl_usd") is None
+            and st.get("cum_dispersion_pnl_usd") is None
+            and not (isinstance(st.get("summary"), dict) and st["summary"].get("price_pnl_usd") is not None)
+            and sc > 0.0
+        ):
+            gross_basis_mtm = (eq - sc) + total_costs_eff - gross_funding - idle_reserve_yield
         if sc > 0.0:
             net_total_pnl = eq - sc
         else:
@@ -3681,7 +3702,7 @@ def _compute_row_pnl_bridge(
     else:
         cost_ratio = None
 
-    return {
+    out: dict[str, Any] = {
         "gross_funding_usd": round(gross_funding, 2),
         "gross_basis_or_pair_mtm_usd": round(gross_basis_mtm, 2),
         "idle_reserve_yield_usd": round(idle_reserve_yield, 2),
@@ -3692,6 +3713,11 @@ def _compute_row_pnl_bridge(
         "net_total_pnl_usd": round(net_total_pnl, 2),
         "cost_to_gross_alpha_ratio": cost_ratio,
     }
+    if rid == "autopilot":
+        out["mgmt_fee_usd"] = _clean_zero(round(-mgmt_fee_abs, 2))
+        out["perf_fee_usd"] = _clean_zero(round(-perf_fee_abs, 2))
+        out["rebalance_cost_usd"] = _clean_zero(round(-rebal_cost, 2))
+    return out
 
 
 def _compute_row_neutrality_audit(

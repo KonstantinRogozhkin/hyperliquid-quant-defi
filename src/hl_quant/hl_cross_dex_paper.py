@@ -167,7 +167,7 @@ class CrossDexPaperConfig:
     max_slice_exec_sec: float = 180.0
     enable_settlement_timing_overlay: bool = False  # Free :00 UTC entry/soft-exit timing overlay when |HL funding| >= 40%
     settlement_overlay_min_apr_pct: float = 40.0
-    # Passive underwater ROE exit parity with CEXxDEX/HIP-3 (CLI enables True)
+    # Passive underwater ROE exit parity with CEXxDEX/HIP-3
     enable_underwater_roe_exit: bool = False
     underwater_roe_exit_min_hold_hours: float = 12.0
     underwater_roe_exit_gap_apr_pct: float = 3.0
@@ -1576,7 +1576,8 @@ def run_cross_dex_paper_tick(
                     1.0,
                     _f(pos.get("margin_locked_usd"), 2.0 * leg_ntl_chk / max(cfg.per_leg_leverage, 1.0)),
                 )
-                live_roe_uw = (pos_ewma * leg_ntl_chk) / locked_cap_uw
+                eff_uw_apr = max(pos_ewma, live_dir_apr)
+                live_roe_uw = (eff_uw_apr * leg_ntl_chk) / locked_cap_uw
                 t0_bench_uw = (
                     float(cfg.reserve_benchmark_apr_pct)
                     if cfg.reserve_benchmark_apr_pct > 0.0
@@ -2583,15 +2584,32 @@ def run_cross_dex_paper_tick(
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="payback_gate", detail=f"be={be_hours:.1f}h>{eff_max_be:.1f}h", direction=direction, short_hl=short_hl)
                 continue
 
-            if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
-                total_locked_capital_usd = 2.0 * (eff_clip_usd / max(cfg.per_leg_leverage, 1.0))
-                expected_net_roe_apr = compute_carry_net_roe_apr(
-                    spread_apr_pct=spread_apr,
-                    leg_notional_usd=eff_clip_usd,
-                    total_locked_capital_usd=total_locked_capital_usd,
-                    rt_cost_bps=est_rt_cost_bps,
-                    amort_days=cfg.roe_hurdle_amort_days,
+            full_rt_cost_bps = max(
+                est_rt_cost_bps,
+                venue_rt_fee_bps + 2.0 * exec_slip_bps + extra_bm_div_cost_bps - max(-50.0, min(0.0, float(credited_basis))),
+            )
+            total_locked_capital_usd = 2.0 * (eff_clip_usd / max(cfg.per_leg_leverage, 1.0))
+            expected_net_roe_apr = compute_carry_net_roe_apr(
+                spread_apr_pct=spread_apr,
+                leg_notional_usd=eff_clip_usd,
+                total_locked_capital_usd=total_locked_capital_usd,
+                rt_cost_bps=full_rt_cost_bps,
+                amort_days=cfg.roe_hurdle_amort_days,
+            )
+            if expected_net_roe_apr <= 0.0:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue=other_dex,
+                    apr_pct=expected_net_roe_apr,
+                    reason="roe_hurdle",
+                    detail=f"net_roe={expected_net_roe_apr:.2f}%<=0.0%(rt={full_rt_cost_bps:.1f}bps)",
+                    direction=direction,
+                    short_hl=short_hl,
                 )
+                continue
+            if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
                 reserve_bench = (
                     float(cfg.reserve_benchmark_apr_pct)
                     if cfg.reserve_benchmark_apr_pct > 0.0

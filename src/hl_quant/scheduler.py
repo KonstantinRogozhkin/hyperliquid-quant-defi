@@ -518,7 +518,7 @@ def build_job_specs() -> list[JobSpec]:
             "--max-single-protocol-yield-stack-weight",
             os.environ.get("HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT", "0.05"),
             "--min-lookthrough-tier0-weight",
-            os.environ.get("HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT", "0.25"),
+            os.environ.get("HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT", "0.15"),
             "--min-tier0-lockup-floor-weight",
             os.environ.get("HL_AP_MIN_TIER0_LOCKUP_FLOOR_WEIGHT", "0.05"),
             "--idle-sleeve-max-deployed-frac",
@@ -538,13 +538,13 @@ def build_job_specs() -> list[JobSpec]:
             "--reserve-to-alpha-gain-horizon-days",
             os.environ.get("HL_AP_RESERVE_TO_ALPHA_GAIN_HORIZON_DAYS", "14.0"),
             "--target-weight-ewma-alpha",
-            os.environ.get("HL_AP_TARGET_WEIGHT_EWMA_ALPHA", "0.3"),
+            os.environ.get("HL_AP_TARGET_WEIGHT_EWMA_ALPHA", "0.15"),
             "--reserve-to-alpha-deadband-pct",
             os.environ.get("HL_AP_RESERVE_TO_ALPHA_DEADBAND_PCT", "3.0"),
             "--reserve-to-alpha-cooldown-hours",
             os.environ.get("HL_AP_RESERVE_TO_ALPHA_COOLDOWN_HOURS", "4.0"),
             "--min-crisis-cta-floor-weight",
-            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.08"),
+            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.0"),
             "--max-directional-weight",
             os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.10"),
             "--cta-universe",
@@ -606,7 +606,7 @@ def build_job_specs() -> list[JobSpec]:
             "--portable-alpha-rebal-deadband-pct",
             os.environ.get("HL_AP_PORTABLE_ALPHA_REBAL_DEADBAND_PCT", "1.5"),
             "--max-xs-cluster-weight",
-            os.environ.get("HL_AP_MAX_XS_CLUSTER_WEIGHT", "0.25"),
+            os.environ.get("HL_AP_MAX_XS_CLUSTER_WEIGHT", "0.32"),
         ]
         if _env_flag("HL_AP_UNCERTAINTY_ADJUSTED_PAYBACK", True):
             cmd.append("--uncertainty-adjusted-payback")
@@ -934,9 +934,9 @@ def build_job_specs() -> list[JobSpec]:
             "--min-payback-hold-mult",
             os.environ.get("HL_BOROS_MIN_PAYBACK_HOLD_MULT", "1.5"),
             "--min-entry-edge-apr-pct",
-            os.environ.get("HL_BOROS_MIN_ENTRY_EDGE_APR_PCT", "1.5"),
+            os.environ.get("HL_BOROS_MIN_ENTRY_EDGE_APR_PCT", "6.0"),
             "--cex-min-entry-edge-apr-pct",
-            os.environ.get("HL_BOROS_CEX_MIN_ENTRY_EDGE_APR_PCT", "1.0"),
+            os.environ.get("HL_BOROS_CEX_MIN_ENTRY_EDGE_APR_PCT", "5.0"),
             "--min-spread-apr-pct",
             os.environ.get("HL_BOROS_MIN_SPREAD_APR_PCT", "1.0"),
             "--max-payback-ttm-share",
@@ -988,12 +988,13 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_MICRO_ALPHA_H2_MAX_WALL_DIST_PCT", "5.0"),
             "--onchain-snapshot-path",
             str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
+            "--enforce-entry-window",
         ]
         if _env_flag("HL_MICRO_ALPHA_ECONOMIC_SPREAD_GATE", True):
             cmd.append("--economic-spread-gate")
         else:
             cmd.append("--no-economic-spread-gate")
-        if _env_flag("HL_MICRO_ALPHA_POSITIVE_ONLY", True):
+        if _env_flag("HL_MICRO_ALPHA_POSITIVE_ONLY", False):
             cmd.append("--settlement-short-positive-funding-only")
         else:
             cmd.append("--allow-negative-funding-settlement")
