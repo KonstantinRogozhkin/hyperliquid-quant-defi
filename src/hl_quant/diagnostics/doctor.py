@@ -1331,8 +1331,11 @@ def evaluate_system_invariants(
                             signed_sum += abs(_f(p.get("notional_a_usd"))) - abs(_f(p.get("notional_b_usd")))
                         elif "long_notional_usd" in p or "short_notional_usd" in p:
                             signed_sum += abs(_f(p.get("long_notional_usd"))) - abs(_f(p.get("short_notional_usd")))
-                        elif "hl_notional_usd" in p or "cex_notional_usd" in p:
-                            signed_sum += abs(_f(p.get("hl_notional_usd"))) - abs(_f(p.get("cex_notional_usd")))
+                        elif "hl_notional_usd" in p or "other_notional_usd" in p or "cex_notional_usd" in p:
+                            hl_s = _f(p.get("hl_sign"), 1.0)
+                            hl_s = 1.0 if hl_s >= 0 else -1.0
+                            hedge_leg = p.get("other_notional_usd") if "other_notional_usd" in p else p.get("cex_notional_usd")
+                            signed_sum += hl_s * (abs(_f(p.get("hl_notional_usd"))) - abs(_f(hedge_leg)))
                         else:
                             ntl = _f(p.get("notional_usd"))
                             side_s = str(p.get("side") or "").strip().lower()
