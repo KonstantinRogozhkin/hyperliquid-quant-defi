@@ -1188,3 +1188,145 @@ def test_xs_drift_recenter_never_expands_wide_spread_leg(tmp_path: Path) -> None
     assert "ETH" not in res["state"]["positions"]
     # WIDE stays capped at -$10k, NEVER expanded to -$19.8k at 18 bps spread!
     assert abs(res["state"]["positions"]["WIDE"]["signed_notional_usd"]) <= 10_000.0 + 1e-2
+
+
+def test_xs_deadband_held_wide_spread_leg_never_expanded_for_frozen_offset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s_dir = tmp_path / "hl_xsec_db_wide_no_expand"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    h_ms = 3_600_000
+    t0 = 500_000 * h_ms
+    t1 = t0 + 12 * h_ms
+    _write_json(
+        s_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "hwm_equity_usd": 100_000.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0,
+            "rebalance_count": 1,
+            "positions": {
+                "FROZEN": {"coin": "FROZEN", "side": "long", "qty": 200.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 20_000.0, "signed_notional_usd": 20_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "WIDE": {"coin": "WIDE", "side": "short", "qty": -100.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 10_000.0, "signed_notional_usd": -10_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "ETH": {"coin": "ETH", "side": "long", "qty": 100.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 10_000.0, "signed_notional_usd": 10_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+            },
+        },
+    )
+    # FROZEN is missing from ctxs; WIDE is 18 bps (> 12 bps) and raw target (-$9k) is inside deadband vs held -$10k!
+    live_ctxs = {
+        "WIDE": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 18.0},
+        "ETH": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 3.0},
+    }
+    monkeypatch.setattr(
+        xsec,
+        "compute_xsec_target_weights",
+        lambda **_kw: ({"WIDE": -0.09, "ETH": 0.09}, {"betas": {"WIDE": 1.0, "ETH": 1.0}}),
+    )
+    cfg = xsec.XSecAlphaConfig(max_impact_spread_bps=12.0, exit_impact_spread_mult=1.75, idle_cash_lending_apr_pct=0.0)
+    res = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t1,
+        live_ctxs=live_ctxs,
+        candles_by_coin={},
+    )
+    # Deadband-held WIDE MUST stay capped at <= $10k (never expanded to -$19.8k at 18 bps spread)!
+    assert abs(res["state"]["positions"]["WIDE"]["signed_notional_usd"]) <= 10_000.0 + 1e-2
+
+
+def test_scoped_cap_remediation_still_runs_when_post_cooldown_payback_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    for folder in ("hl_stat_arb_paper", "hl_cex_dex_paper"):
+        _write_json(
+            data_root / folder / "state.json",
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 101_000.0,
+                "positions": {"A": {"notional_usd": 50_000.0}},
+                "apr_pct": 25.0,
+                "trailing_dd_pct": 0.1,
+            },
+        )
+    t_now = 1_796_900_000_000
+    # Post-cooldown (72h elapsed) + CTA cap breach (12% > 10% cap) + uneconomic portfolio-wide target (negative carry)!
+    _write_json(
+        state_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "gross_equity_usd": 100_000.0,
+            "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": t_now - 72 * 3_600_000,
+            "last_rebalance_ms": t_now - 72 * 3_600_000,
+            "rebalances_count": 1,
+            "sleeve_allocations_usd": {
+                "crisis_cta": 12_000.0,
+                "stat_arb_paper": 30_000.0,
+                "cex_dex_paper": 40_000.0,
+                "tier0_lending_reserve": 18_000.0,
+            },
+            "actual_weights": {
+                "crisis_cta": 0.12,
+                "stat_arb_paper": 0.30,
+                "cex_dex_paper": 0.40,
+                "tier0_lending_reserve": 0.18,
+            },
+            "target_weights": {
+                "crisis_cta": 0.12,
+                "stat_arb_paper": 0.30,
+                "cex_dex_paper": 0.40,
+                "tier0_lending_reserve": 0.18,
+            },
+            "cta_state": {},
+        },
+    )
+    monkeypatch.setattr(
+        ap,
+        "estimate_sleeve_expected_apr_pct",
+        lambda k_name, *_a, **_kw: {
+            "crisis_cta": 10.0,
+            "stat_arb_paper": 10.0,
+            "cex_dex_paper": 40.0,
+            "tier0_lending_reserve": 7.0,
+        }.get(k_name, 7.0),
+    )
+    # Model wants to slash high-APR cex_dex (40%) into low-APR stat_arb (10%) -> negative carry!
+    monkeypatch.setattr(
+        ap,
+        "compute_autopilot_target_weights",
+        lambda *_a, **_kw: {
+            "crisis_cta": 0.10,
+            "stat_arb_paper": 0.50,
+            "cex_dex_paper": 0.10,
+            "tier0_lending_reserve": 0.30,
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        max_directional_weight=0.10,
+        enable_scoped_cap_remediation=True,
+        max_rebalance_step_weight=0.06,
+        min_rebalance_interval_hours=24.0,
+        rebalance_deadband_pct=5.0,
+        min_rebalance_gain_to_cost_ratio=3.0,
+        target_weight_ewma_alpha=1.0,
+        min_tick_spacing_min=0.0,
+    )
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t_now,
+        daily_closes=_flat_closes(),
+    )
+    st = res["state"]
+    assert st["risk_telemetry"]["rebalance_payback_ok"] is False
+    # Payback failed -> ONLY scoped CTA cap repair runs (12% -> 10%); cex_dex (40%) & stat_arb (30%) stay untouched!
+    assert st["actual_weights"]["crisis_cta"] <= 0.1001
+    assert st["actual_weights"]["cex_dex_paper"] == pytest.approx(0.40, abs=0.002)
+    assert st["actual_weights"]["stat_arb_paper"] == pytest.approx(0.30, abs=0.002)

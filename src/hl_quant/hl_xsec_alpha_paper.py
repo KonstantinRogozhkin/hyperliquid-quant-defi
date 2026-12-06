@@ -1964,10 +1964,16 @@ def run_xsec_alpha_paper_tick(
                 proj_coin_caps: dict[str, float] = {}
                 for c in planned_targets_map:
                     nav_cap_c = cfg.max_single_coin_weight * mid_equity
-                    c_oi_p = _f((ctxs.get(c) or {}).get("oi_usd"), 0.0)
+                    c_ctx_p = ctxs.get(c) or {}
+                    c_oi_p = _f(c_ctx_p.get("oi_usd"), 0.0)
                     cap_c = min(nav_cap_c, c_oi_p * cfg.max_coin_oi_share) if (cfg.max_coin_oi_share > 0.0 and c_oi_p > 0.0) else nav_cap_c
                     if c in spread_capped_coins:
                         cap_c = min(cap_c, spread_capped_coins[c])
+                    imp_bps_p = _opt_f(c_ctx_p.get("impact_spread_bps"))
+                    if imp_bps_p is None or imp_bps_p < 0.0 or imp_bps_p > cfg.max_impact_spread_bps:
+                        # Universally cap every exit-only / wide-spread leg (including deadband-held legs)
+                        # so neutrality projection can never expand it beyond its planned/held notional.
+                        cap_c = min(cap_c, abs(planned_targets_map[c]))
                     proj_coin_caps[c] = cap_c
                 planned_targets_map = _project_post_deadband_targets(
                     planned_targets_map,

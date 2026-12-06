@@ -6104,7 +6104,7 @@ def run_autopilot_tick(
     # negative carry uplift is rejected before execution instead of slipping past the payback check.
     planned_exec_weights = dict(exec_target_weights)
     planned_dust_unwinds: list[str] = []
-    if not is_initial and not hard_breach:
+    if not is_initial and not risk_emergency_breach:
         planned_exec_weights, planned_dust_unwinds = _apply_single_step_unwind_cap(
             planned_exec_weights,
             actual_weights,
@@ -6125,6 +6125,12 @@ def run_autopilot_tick(
                     continue
                 act_st = max(0.0, _f(actual_weights.get(k_st), 0.0))
                 tgt_st = max(0.0, _f(clamped.get(k_st), 0.0))
+                # Never step-clamp a cap-breaching reduction on crisis_cta / spot_perp_paper
+                if (
+                    (k_st == "crisis_cta" and cta_cap_breach and tgt_st < act_st)
+                    or (k_st == "spot_perp_paper" and hlp_cap_breach and tgt_st < act_st)
+                ):
+                    continue
                 if abs(tgt_st - act_st) > step_cap + 1e-9:
                     new_st = act_st + (step_cap if tgt_st > act_st else -step_cap)
                     step_delta_sum += tgt_st - new_st
@@ -6288,7 +6294,7 @@ def run_autopilot_tick(
     rebal_payback_ok = True
     if (
         not is_initial
-        and not hard_breach
+        and not risk_emergency_breach
         and (cfg.max_rebalance_payback_days > 0.0 or cfg.min_rebalance_gain_to_cost_ratio > 0.0)
         and deadband_triggered
     ):
@@ -6506,7 +6512,7 @@ def run_autopilot_tick(
                 cta_active=cta_active_now,
             )
         if not is_initial:
-            if not hard_breach:
+            if (not hard_breach) or (soft_cap_breach and normal_rebal_due):
                 eff_target_weights = dict(planned_exec_weights)
                 dust_unwound_sleeves = list(planned_dust_unwinds)
             else:
