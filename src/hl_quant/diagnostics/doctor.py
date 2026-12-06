@@ -1302,25 +1302,49 @@ def evaluate_system_invariants(
         if last_ms >= min_ts_ms:
             found = True
             eq_s = max(_f(st_doc.get("equity_usd"), 25_000.0), 1.0)
-            pos_map = st_doc.get("positions")
-            if isinstance(pos_map, dict) and pos_map:
-                signed_sum = 0.0
-                for p in pos_map.values():
-                    if not isinstance(p, dict):
-                        continue
-                    sn = _opt_f(p.get("signed_notional_usd"))
-                    if sn is not None:
-                        signed_sum += sn
-                    else:
-                        ntl = _f(p.get("notional_usd"))
-                        side_s = str(p.get("side") or "").strip().lower()
-                        signed_sum += (-abs(ntl) if side_s in {"short", "sell"} else abs(ntl))
-                u_val = abs(signed_sum)
+            rt_s = st_doc.get("risk_telemetry") if isinstance(st_doc.get("risk_telemetry"), dict) else {}
+            state_nd_u = _opt_f(st_doc.get("net_dollar_exposure_usd"))
+            state_nd_p = _opt_f(st_doc.get("net_delta_pct"))
+            rt_nd_p = _opt_f(rt_s.get("net_delta_pct"))
+            if state_nd_u is not None:
+                u_val = abs(state_nd_u)
                 p_val = (u_val / eq_s) * 100.0
-            else:
-                rt_s = st_doc.get("risk_telemetry") if isinstance(st_doc.get("risk_telemetry"), dict) else {}
-                p_val = abs(_f(st_doc.get("net_delta_pct"), _f(rt_s.get("net_delta_pct"), 0.0)))
+            elif state_nd_p is not None:
+                p_val = abs(state_nd_p)
                 u_val = eq_s * (p_val / 100.0)
+            elif rt_nd_p is not None:
+                p_val = abs(rt_nd_p)
+                u_val = eq_s * (p_val / 100.0)
+            else:
+                pos_map = st_doc.get("positions")
+                if isinstance(pos_map, dict) and pos_map:
+                    signed_sum = 0.0
+                    for p in pos_map.values():
+                        if not isinstance(p, dict):
+                            continue
+                        sn = _opt_f(p.get("signed_notional_usd"))
+                        if sn is not None:
+                            signed_sum += sn
+                        elif "spot_notional_usd" in p or "perp_notional_usd" in p:
+                            signed_sum += abs(_f(p.get("spot_notional_usd"))) - abs(_f(p.get("perp_notional_usd")))
+                        elif "notional_a_usd" in p or "notional_b_usd" in p:
+                            signed_sum += abs(_f(p.get("notional_a_usd"))) - abs(_f(p.get("notional_b_usd")))
+                        elif "long_notional_usd" in p or "short_notional_usd" in p:
+                            signed_sum += abs(_f(p.get("long_notional_usd"))) - abs(_f(p.get("short_notional_usd")))
+                        elif "hl_notional_usd" in p or "cex_notional_usd" in p:
+                            signed_sum += abs(_f(p.get("hl_notional_usd"))) - abs(_f(p.get("cex_notional_usd")))
+                        else:
+                            ntl = _f(p.get("notional_usd"))
+                            side_s = str(p.get("side") or "").strip().lower()
+                            if side_s in {"short", "sell"}:
+                                signed_sum -= abs(ntl)
+                            elif side_s in {"long", "buy"}:
+                                signed_sum += abs(ntl)
+                    u_val = abs(signed_sum)
+                    p_val = (u_val / eq_s) * 100.0
+                else:
+                    p_val = 0.0
+                    u_val = 0.0
             if p_val > peak_pct:
                 peak_pct = p_val
                 peak_usd = u_val

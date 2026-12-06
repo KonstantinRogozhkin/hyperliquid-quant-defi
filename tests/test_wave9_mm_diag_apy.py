@@ -175,3 +175,35 @@ def test_doctor_inv08_since_deploy_ignores_pre_deploy_24h_peak(tmp_path: Path) -
     inv08 = next(x for x in invariants if x["id"] == "INV-08")
     assert inv08["status"] == "PASS"
     assert inv08["metric_value"] < 5.0
+
+
+def test_doctor_inv08_since_deploy_catches_paired_carry_imbalance(tmp_path: Path) -> None:
+    now_ms = int(time.time() * 1000)
+    cutoff_ms = now_ms - 600_000
+    (tmp_path / "deploy_epoch.json").write_text(
+        json.dumps({"build_sha": "abc123", "epoch_id": "abc123", "cutoff_ms": cutoff_ms}),
+        encoding="utf-8",
+    )
+    sp_dir = tmp_path / "hl_spot_perp_paper"
+    sp_dir.mkdir(parents=True, exist_ok=True)
+    (sp_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 25_000.0,
+                "last_tick_ms": now_ms,
+                "positions": {
+                    "ETH": {"spot_notional_usd": 12_000.0, "perp_notional_usd": 10_000.0},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    invariants, _, _ = evaluate_system_invariants(
+        tmp_path,
+        window="since_deploy",
+        now_ms=now_ms,
+        build_sha="abc123",
+    )
+    inv08 = next(x for x in invariants if x["id"] == "INV-08")
+    assert inv08["status"] == "FAIL"
+    assert inv08["metric_value"] == pytest.approx(8.0)
