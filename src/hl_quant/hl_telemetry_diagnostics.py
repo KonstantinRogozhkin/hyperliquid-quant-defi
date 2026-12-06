@@ -4500,7 +4500,8 @@ def _compute_sleeve_deploy_epochs(
                         tick_fee = abs(fv)
                         break
                 tick_closed = max(0, int(_f(rec.get("closed_count"))))
-                cum_costs = _opt_f(rec.get("costs_usd"))
+                cum_costs = _first_opt_f(rec.get("costs_usd"), rec.get("cum_maker_fees_usd"))
+                cum_fills_raw = _opt_f(rec.get("fills_count"))
                 start_cap_row = _opt_f(rec.get("starting_capital_usd"))
                 tick_records.append(
                     {
@@ -4511,6 +4512,7 @@ def _compute_sleeve_deploy_epochs(
                         "config_hash": cfg_h,
                         "tick_fee_usd": tick_fee,
                         "cum_costs_usd": abs(cum_costs) if cum_costs is not None else None,
+                        "cum_fills_count": max(0, int(cum_fills_raw)) if cum_fills_raw is not None else None,
                         "starting_capital_usd": start_cap_row,
                         "capital_reset": bool(rec.get("capital_reset")),
                         "tick_closed_count": tick_closed,
@@ -4558,6 +4560,7 @@ def _compute_sleeve_deploy_epochs(
                         "prev_ts_ms": prev_tk["ts_ms"] if prev_tk is not None else None,
                         "prev_eq": prev_tk["eq"] if prev_tk is not None else None,
                         "prev_cum_costs_usd": prev_tk.get("cum_costs_usd") if prev_tk is not None else None,
+                        "prev_cum_fills_count": prev_tk.get("cum_fills_count") if prev_tk is not None else None,
                         "prev_starting_capital_usd": prev_tk.get("starting_capital_usd") if prev_tk is not None else None,
                     }
                 )
@@ -4702,7 +4705,18 @@ def _compute_sleeve_deploy_epochs(
             elif fees_usd <= 1e-12 and tick_fees > 0.0:
                 fees_usd = tick_fees
             if trades_count == 0:
-                trades_count = sum(int(t["tick_closed_count"]) for t in seg_ticks)
+                cum_fills_vals = [int(t["cum_fills_count"]) for t in seg_ticks if t.get("cum_fills_count") is not None]
+                if cum_fills_vals:
+                    prev_cum_f = seg.get("prev_cum_fills_count")
+                    if used_prev_anchor and prev_cum_f is not None:
+                        anchor_fills = int(prev_cum_f)
+                    elif len(cum_fills_vals) >= 2:
+                        anchor_fills = cum_fills_vals[0]
+                    else:
+                        anchor_fills = 0
+                    trades_count = max(0, cum_fills_vals[-1] - anchor_fills)
+                else:
+                    trades_count = sum(int(t["tick_closed_count"]) for t in seg_ticks)
         else:
             pnl_rows = close_like if close_like else seg_trades
             tr_pnls = [

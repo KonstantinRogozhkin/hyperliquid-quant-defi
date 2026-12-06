@@ -1272,3 +1272,31 @@ def test_metamodel_config_hash_stable_across_dynamic_alo_throttle_changes(tmp_pa
     assert r3["status"] == "ok"
     s3 = json.loads((tmp_path / "mm3" / "state.json").read_text())
     assert s3["config_hash"] != s1["config_hash"]
+
+
+def test_deploy_epoch_consumes_mm_cum_maker_fees_and_fills_count(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex P2: hl_mm_paper_queue ticks with cum_maker_fees_usd and fills_count must populate epoch fees_usd and trades_count."""
+    monkeypatch.setenv("HL_BUILD_SHA", "sha_v2")
+    h_ms = 3_600_000
+    t0 = 1_796_000_000_000
+
+    _write_sleeve_artifacts(
+        tmp_path / "hl_mm_paper_queue",
+        [
+            {"tick_ms": t0 + 0 * h_ms, "equity_usd": 10_000.0, "cum_maker_fees_usd": 0.0, "fills_count": 0, "build_sha": "sha_v1", "config_hash": "q1"},
+            {"tick_ms": t0 + 2 * h_ms, "equity_usd": 10_040.0, "cum_maker_fees_usd": 12.0, "fills_count": 20, "build_sha": "sha_v1", "config_hash": "q1"},
+            {"tick_ms": t0 + 3 * h_ms, "equity_usd": 10_070.0, "cum_maker_fees_usd": 20.0, "fills_count": 35, "build_sha": "sha_v2", "config_hash": "q2"},
+            {"tick_ms": t0 + 5 * h_ms, "equity_usd": 10_120.0, "cum_maker_fees_usd": 30.0, "fills_count": 55, "build_sha": "sha_v2", "config_hash": "q2"},
+        ],
+    )
+
+    res = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+    mm_ep = res["sleeves"]["mm_as"]
+    assert mm_ep["prior_epochs"][0]["fees_usd"] == pytest.approx(12.0)
+    assert mm_ep["prior_epochs"][0]["trades_count"] == 20
+    assert mm_ep["current_epoch"]["fees_usd"] == pytest.approx(18.0)  # 30.0 - 12.0
+    assert mm_ep["current_epoch"]["trades_count"] == 35  # 55 - 20
+    assert mm_ep["current_epoch"]["fee_to_gross_ratio"] == pytest.approx(18.0 / (80.0 + 18.0), rel=1e-3)

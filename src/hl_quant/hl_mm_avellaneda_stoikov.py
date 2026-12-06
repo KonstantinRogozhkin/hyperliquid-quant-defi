@@ -6053,6 +6053,14 @@ def _flush_mm_paper_state_atomic(
     if write_parquet:
         p_sha = str(payload.get("build_sha") or "").strip()
         p_cfg = str(payload.get("config_hash") or "").strip()
+        p_summaries = payload.get("summaries") if isinstance(payload.get("summaries"), dict) else {}
+        p_tot_fees = round(
+            sum(abs(float(s.get("cum_maker_fees_usd") or 0.0)) for s in p_summaries.values() if isinstance(s, dict)),
+            4,
+        )
+        p_tot_fills = sum(
+            max(0, int(float(s.get("fills_count") or 0))) for s in p_summaries.values() if isinstance(s, dict)
+        )
         rows_payload = (
             [dict(r) for r in tick_rows]
             if tick_rows
@@ -6062,6 +6070,8 @@ def _flush_mm_paper_state_atomic(
                     "observed_at_utc": obs_utc,
                     "equity_usd": float(equity_usd),
                     "tick_pnl_usd": round(float(tick_pnl_total), 4),
+                    "cum_maker_fees_usd": p_tot_fees,
+                    "fills_count": p_tot_fills,
                 }
             ]
         )
@@ -8441,12 +8451,16 @@ async def run_mm_paper_ws_loop(
             obs_utc = datetime.fromtimestamp(snap_ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
             snap_tick_pnl = float(pending_pnl_total)
             pending_pnl_total = 0.0
+            tot_fees = sum(abs(float(s.get("cum_maker_fees_usd") or 0.0)) for s in summaries.values() if isinstance(s, dict))
+            tot_fills = sum(max(0, int(float(s.get("fills_count") or 0))) for s in summaries.values() if isinstance(s, dict))
             pending_parquet_rows.append(
                 {
                     "tick_ms": snap_ts_ms,
                     "observed_at_utc": obs_utc,
                     "equity_usd": float(eq_usd),
                     "tick_pnl_usd": round(snap_tick_pnl, 4),
+                    "cum_maker_fees_usd": round(tot_fees, 4),
+                    "fills_count": tot_fills,
                 }
             )
             if len(pending_parquet_rows) > eff_max_tick_rows:
