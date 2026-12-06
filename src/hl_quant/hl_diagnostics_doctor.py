@@ -759,7 +759,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             "min_profitable_half_spread_bps": min_profitable_hs,
             "universe_coins_count": hypercore_universe_count,
             "active_coins_count": hypercore_quoting_count,
-            "viable": bool(hc_med_hs is None or hc_med_hs > hc_maker_fee),
+            "viable": bool(hc_med_hs is not None and hc_med_hs >= min_profitable_hs),
         },
         "hip3_growth": {
             "maker_fee_bps": hip3_maker_fee,
@@ -768,7 +768,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             "min_profitable_half_spread_bps": hip3_min_profitable_hs,
             "universe_coins_count": hip3_universe_count,
             "active_coins_count": hip3_quoting_count,
-            "viable": bool(hip3_med_hs is None or hip3_med_hs > hip3_maker_fee),
+            "viable": bool(hip3_med_hs is not None and hip3_med_hs >= hip3_min_profitable_hs),
         },
     }
 
@@ -783,14 +783,19 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         "status": "WARN" if (h_ratio is not None and h_ratio > 2.0) else "OK",
     }
 
-    # 4. Fill toxicity matrix
-    mk5_vals = [_f(s.get("vw_markout_5s_bps")) for s in summaries.values() if isinstance(s, dict) and s.get("vw_markout_5s_bps") is not None]
-    mk30_vals = [_f(s.get("vw_markout_30s_bps")) for s in summaries.values() if isinstance(s, dict) and s.get("vw_markout_30s_bps") is not None]
+    # 4. Fill toxicity matrix (only coins with actual fills; exclude 0-fill synthetic fallback coins)
+    filled_summaries = [
+        s
+        for s in summaries.values()
+        if isinstance(s, dict) and int(_f(s.get("fills_count"), _f(s.get("fills")))) > 0
+    ]
+    mk5_vals = [_f(s.get("vw_markout_5s_bps")) for s in filled_summaries if s.get("vw_markout_5s_bps") is not None]
+    mk30_vals = [_f(s.get("vw_markout_30s_bps")) for s in filled_summaries if s.get("vw_markout_30s_bps") is not None]
     fill_toxicity_matrix = {
         "overall": {
             "vw_markout_5s_bps": round(sum(mk5_vals) / len(mk5_vals), 3) if mk5_vals else None,
             "vw_markout_30s_bps": round(sum(mk30_vals) / len(mk30_vals), 3) if mk30_vals else None,
-            "coins_sampled": len(summaries),
+            "coins_sampled": len(filled_summaries),
         },
         "by_session": sess.get("toxicity_by_session") if isinstance(sess.get("toxicity_by_session"), dict) else {},
         "by_btc_vol_regime": sess.get("toxicity_by_vol_regime") if isinstance(sess.get("toxicity_by_vol_regime"), dict) else {},

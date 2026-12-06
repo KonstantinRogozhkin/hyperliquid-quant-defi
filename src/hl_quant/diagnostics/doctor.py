@@ -466,12 +466,13 @@ def build_testnet_alo_diagnostics(
     if explicitly_disabled:
         execution_blockers.append("testnet_execution_disabled")
     zero_orders_benign = False
+    cb_halted_24h = False
     if orders_24h == 0 and (testnet_enabled or bool(live_audits)):
         if perps_eq > 50.0 and spot_trapped <= 0.0 and live_cycles_24h > 0:
             if book_blocked_cycles_24h > 0:
                 execution_blockers.append("testnet_book_or_oracle_blocked_24h")
             elif cb_halted_cycles_24h > 0 and non_empty_target_cycles_24h == 0:
-                zero_orders_benign = True
+                cb_halted_24h = True
             elif non_empty_target_cycles_24h == 0:
                 zero_orders_benign = True
             else:
@@ -494,7 +495,7 @@ def build_testnet_alo_diagnostics(
         idle_reason = "testnet_book_or_oracle_blocked_24h"
     elif "no_orders_placed_24h" in execution_blockers:
         idle_reason = "no_orders_placed_24h"
-    elif zero_orders_benign and cb_halted_cycles_24h > 0:
+    elif cb_halted_24h:
         idle_reason = "circuit_breaker_halted_24h"
     elif zero_orders_benign:
         idle_reason = "no_active_signals_flat_24h"
@@ -1463,7 +1464,9 @@ def evaluate_system_invariants(
     )
     uncal_active = feat_health["uncalibrated_active"]
     cal_halted = feat_health["calibrated_but_halted"]
-    inv09_fail = bool(uncal_active)
+    has_mm_sums = bool(isinstance(mm_sess.get("summaries"), dict) and mm_sess["summaries"])
+    cal_starved = bool(has_mm_sums and float(feat_health["calibrated_active_coverage_pct"]) == 0.0 and not cal_halted)
+    inv09_fail = bool(uncal_active) or cal_starved
     invariants.append(
         _make_invariant(
             "INV-09",
@@ -1591,6 +1594,13 @@ def evaluate_system_invariants(
         and tn_diag["orders_24h"] <= 0
         and tn_diag.get("idle_reason") == "testnet_book_or_oracle_blocked_24h"
     )
+    tn_cb_halted_warn = bool(
+        tn_enforced
+        and tn_diag["perps_equity_usd"] > 50.0
+        and tn_diag["spot_usdc_trapped_usd"] <= 0.0
+        and tn_diag["orders_24h"] <= 0
+        and tn_diag.get("idle_reason") == "circuit_breaker_halted_24h"
+    )
     tn_benign_idle = bool(
         tn_enforced
         and tn_diag["perps_equity_usd"] > 50.0
@@ -1600,7 +1610,7 @@ def evaluate_system_invariants(
     )
     inv12_fail = tn_enforced and (
         tn_diag["perps_equity_usd"] <= 50.0
-        or (tn_diag["orders_24h"] <= 0 and not tn_benign_idle and not tn_book_only_warn)
+        or (tn_diag["orders_24h"] <= 0 and not tn_benign_idle and not tn_book_only_warn and not tn_cb_halted_warn)
     )
     dd_peak_12 = tn_diag.get("drawdown_from_peak_pct")
     dd_hwm_12 = tn_diag.get("drawdown_pct")
@@ -1626,6 +1636,13 @@ def evaluate_system_invariants(
         inv12_msg = (
             f"Testnet ALO funded (${tn_diag['perps_equity_usd']:.2f}), entries gated by Testnet L2/oracle guards "
             f"({', '.join(tn_diag.get('book_blocked_coins_24h') or []) or 'thin_book'}){dd_suffix_12}"
+        )
+    elif tn_cb_halted_warn:
+        inv12_status = "WARN"
+        inv12_severity = "warning"
+        inv12_msg = (
+            f"Testnet ALO halted by circuit breaker in last 24h (${tn_diag['perps_equity_usd']:.2f} funded, "
+            f"orders_24h={tn_diag['orders_24h']}){dd_suffix_12}"
         )
     elif tn_benign_idle:
         inv12_status = "PASS"
