@@ -313,21 +313,43 @@ def simulate_wick_ladder_event(
         last_close = close_px
         last_sec = t_sec
 
-        # 1. Passive ALO rung fills
+        # 1. Process rung fills and stop crossings in conservative price-path order
+        # (shallowest rung -> deeper rungs): if an already-open position crosses its
+        # active stop BEFORE reaching a deeper unfilled rung, stop out first so averaging
+        # down on a cascade bar can never erase an already-crossed stop.
         bar_had_new_fill = False
+        stopped_in_path = False
+        triggered_stop_px = 0.0
         for idx, rung in enumerate(rungs):
             if filled_flags[idx]:
                 continue
             touched = (low_px <= rung.limit_px) if side_norm == "buy" else (high_px >= rung.limit_px)
-            if touched:
-                filled_flags[idx] = True
-                filled_indices.append(idx)
-                filled_qty += rung.qty
-                filled_notional += rung.notional_usd
-                entry_fees_usd += rung.notional_usd * (cfg.maker_fee_bps / 1e4)
-                bar_had_new_fill = True
-                if first_fill_sec is None:
-                    first_fill_sec = t_sec
+            if not touched:
+                continue
+            if filled_qty > 0.0:
+                cur_avg = filled_notional / filled_qty
+                cur_stop = (
+                    cur_avg * (1.0 - cfg.stop_loss_pct / 100.0)
+                    if side_norm == "buy"
+                    else cur_avg * (1.0 + cfg.stop_loss_pct / 100.0)
+                )
+                crossed_stop_before_rung = (
+                    (cur_stop >= rung.limit_px and low_px <= cur_stop)
+                    if side_norm == "buy"
+                    else (cur_stop <= rung.limit_px and high_px >= cur_stop)
+                )
+                if crossed_stop_before_rung:
+                    stopped_in_path = True
+                    triggered_stop_px = cur_stop
+                    break
+            filled_flags[idx] = True
+            filled_indices.append(idx)
+            filled_qty += rung.qty
+            filled_notional += rung.notional_usd
+            entry_fees_usd += rung.notional_usd * (cfg.maker_fee_bps / 1e4)
+            bar_had_new_fill = True
+            if first_fill_sec is None:
+                first_fill_sec = t_sec
 
         if filled_qty <= 0.0 or first_fill_sec is None:
             continue
@@ -335,7 +357,12 @@ def simulate_wick_ladder_event(
         avg_entry = filled_notional / filled_qty
         elapsed_hold = max(0.0, t_sec - first_fill_sec)
 
-        if side_norm == "buy":
+        if stopped_in_path:
+            stop_px = triggered_stop_px
+            stop_hit = True
+            tp_px = 0.0
+            tp_hit = False
+        elif side_norm == "buy":
             stop_px = avg_entry * (1.0 - cfg.stop_loss_pct / 100.0)
             tp_px = avg_entry * (1.0 + cfg.take_profit_pct / 100.0)
             stop_hit = low_px <= stop_px

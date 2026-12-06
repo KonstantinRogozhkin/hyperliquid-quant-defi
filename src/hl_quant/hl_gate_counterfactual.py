@@ -471,33 +471,56 @@ def _simulate_two_leg_horizon_outcome(
         leg1_slip_bps = 0.5 * total_slip_bps
         leg2_slip_bps = 0.5 * total_slip_bps
 
-    # 5. Executability & leg-2 fill check
+    # 5. Executability & depth-bounded execution across BOTH legs
     raw_l1_exec = obs.get("leg1_filled", obs.get("leg1_executable", record.leg1_executable))
     raw_l2_exec = obs.get("leg2_filled", obs.get("leg2_executable", record.leg2_executable))
     leg1_filled = bool(raw_l1_exec)
     leg2_filled = bool(raw_l2_exec)
 
+    obs_l1_ratio = _opt_f(obs.get("leg1_fill_ratio"))
+    if not leg1_filled:
+        leg1_fill_ratio = 0.0
+    elif obs_l1_ratio is not None:
+        leg1_fill_ratio = min(1.0, max(0.0, obs_l1_ratio))
+    else:
+        leg1_fill_ratio = 1.0
+
     l1_depth = _opt_f(obs.get("leg1_depth_usd"))
-    if l1_depth is not None and l1_depth <= 0.0:
+    if l1_depth is not None:
+        if l1_depth <= 0.0:
+            leg1_fill_ratio = 0.0
+            leg1_filled = False
+        elif record.notional_usd > 0.0 and l1_depth < record.notional_usd:
+            leg1_fill_ratio = min(leg1_fill_ratio, l1_depth / record.notional_usd)
+
+    if leg1_fill_ratio <= 0.0:
         leg1_filled = False
 
     obs_fill_ratio = _opt_f(obs.get("leg2_fill_ratio"))
     if not leg2_filled:
-        fill_ratio = 0.0
+        leg2_exec_prob = 0.0
     elif obs_fill_ratio is not None:
-        fill_ratio = min(1.0, max(0.0, obs_fill_ratio))
+        leg2_exec_prob = min(1.0, max(0.0, obs_fill_ratio))
     else:
-        fill_ratio = min(1.0, max(0.0, record.leg2_fill_prob))
+        leg2_exec_prob = min(1.0, max(0.0, record.leg2_fill_prob))
 
     l2_depth = _opt_f(obs.get("leg2_depth_usd"))
     if l2_depth is not None:
         if l2_depth <= 0.0:
-            fill_ratio = 0.0
+            leg2_exec_prob = 0.0
             leg2_filled = False
-        elif record.notional_usd > 0.0 and l2_depth < record.notional_usd:
-            fill_ratio = min(fill_ratio, l2_depth / record.notional_usd)
+            hedged_ratio = 0.0
+        elif record.notional_usd > 0.0:
+            l2_depth_cap = min(1.0, l2_depth / record.notional_usd)
+            hedged_ratio = min(leg1_fill_ratio * leg2_exec_prob, l2_depth_cap)
+        else:
+            hedged_ratio = leg1_fill_ratio * leg2_exec_prob
+    else:
+        hedged_ratio = leg1_fill_ratio * leg2_exec_prob
 
-    if fill_ratio <= 0.0:
+    unmatched_ratio = max(0.0, leg1_fill_ratio - hedged_ratio)
+    fill_ratio = (hedged_ratio / leg1_fill_ratio) if leg1_fill_ratio > 0.0 else 0.0
+    if hedged_ratio <= 0.0:
         leg2_filled = False
 
     # 6. Combine hedged portion + realistic single-leg unwind penalty for unhedged leg-2 miss
@@ -515,8 +538,8 @@ def _simulate_two_leg_horizon_outcome(
         adverse_scratch_bps = max(0.0, -scratch_ret_bps) if scratch_ret_bps is not None else 0.0
         single_leg_pnl_bps = -(leg1_fee_bps + leg1_slip_bps + unwind_pen_bps + adverse_scratch_bps)
 
-        net_pnl_bps = fill_ratio * hedged_pnl_bps + (1.0 - fill_ratio) * single_leg_pnl_bps
-        single_leg_penalized = fill_ratio < 1.0 - 1e-9
+        net_pnl_bps = hedged_ratio * hedged_pnl_bps + unmatched_ratio * single_leg_pnl_bps
+        single_leg_penalized = unmatched_ratio > 1e-9
 
     detail = {
         "horizon_h": h,
@@ -525,8 +548,11 @@ def _simulate_two_leg_horizon_outcome(
         "total_fee_bps": round(total_fee_bps, 6),
         "total_slippage_bps": round(total_slip_bps, 6),
         "leg1_filled": bool(leg1_filled),
+        "leg1_fill_ratio": round(leg1_fill_ratio, 6),
         "leg2_filled": bool(leg2_filled),
         "leg2_fill_ratio": round(fill_ratio, 6),
+        "hedged_fill_ratio": round(hedged_ratio, 6),
+        "unmatched_fill_ratio": round(unmatched_ratio, 6),
         "single_leg_penalized": bool(single_leg_penalized),
         "net_pnl_bps": round(net_pnl_bps, 6),
     }

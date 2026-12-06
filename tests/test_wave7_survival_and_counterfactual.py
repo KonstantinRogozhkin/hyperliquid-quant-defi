@@ -893,3 +893,71 @@ def test_oos_gate_ablation_deduplicates_and_handles_empty_records() -> None:
     assert rep.oos_count == 1
     assert rep.gates_by_name["payback_gate"].exclusively_blocked_oos == 1
     assert rep.gates_by_name["payback_gate"].verdict == VERDICT_INSUFFICIENT_OOS_DATA
+
+
+def test_counterfactual_bounds_first_leg_execution_by_available_depth() -> None:
+    """Codex P2: positive leg1_depth_usd below notional_usd must cap executed fraction rather than crediting full size."""
+    def _eval_obs(obs: dict[str, float]) -> tuple[float, dict[str, object]]:
+        rec = SignalAuditRecord(
+            sleeve="cross_dex_paper",
+            symbol="SOL",
+            direction="short_hl",
+            ts_ms=1_760_000_000_000,
+            ts_bucket_ms=1_760_000_000_000,
+            passed=True,
+            notional_usd=10_000.0,
+            rt_fee_bps=10.0,
+            est_slippage_bps=0.0,
+            leg1_executable=True,
+            leg2_executable=True,
+            leg2_fill_prob=1.0,
+        )
+        out = attach_fixed_horizon_outcomes([rec], lambda _r, _h: obs, horizons_h=(24.0,))
+        return float(out[0].outcomes_net_pnl_bps[24.0]), dict(out[0].outcome_details[24.0])
+
+    # Full depth on both legs -> full 90 bps net
+    full_pnl, full_det = _eval_obs(
+        {
+            "realized_funding_bps": 100.0,
+            "rt_fee_bps": 10.0,
+            "l2_slippage_bps": 0.0,
+            "leg1_depth_usd": 10_000.0,
+            "leg2_depth_usd": 10_000.0,
+        }
+    )
+    assert full_pnl == pytest.approx(90.0)
+    assert full_det["leg1_fill_ratio"] == pytest.approx(1.0)
+    assert full_det["hedged_fill_ratio"] == pytest.approx(1.0)
+
+    # Codex exact example: $10,000 target signal with leg1_depth_usd=$1 -> 0.0001 executed fraction -> 0.009 bps, NOT 90 bps!
+    tiny_pnl, tiny_det = _eval_obs(
+        {
+            "realized_funding_bps": 100.0,
+            "rt_fee_bps": 10.0,
+            "l2_slippage_bps": 0.0,
+            "leg1_depth_usd": 1.0,
+            "leg2_depth_usd": 10_000.0,
+        }
+    )
+    assert tiny_pnl == pytest.approx(0.009, rel=1e-6)
+    assert tiny_det["leg1_fill_ratio"] == pytest.approx(0.0001)
+    assert tiny_det["hedged_fill_ratio"] == pytest.approx(0.0001)
+    assert tiny_det["unmatched_fill_ratio"] == pytest.approx(0.0)
+
+    # Partial leg-1 ($4,000) + smaller leg-2 ($2,000) -> 0.2 hedged + 0.2 unmatched single-leg penalty
+    part_pnl, part_det = _eval_obs(
+        {
+            "realized_funding_bps": 100.0,
+            "rt_fee_bps": 10.0,
+            "l2_slippage_bps": 0.0,
+            "leg1_depth_usd": 4_000.0,
+            "leg2_depth_usd": 2_000.0,
+            "single_leg_unwind_penalty_bps": 15.0,
+        }
+    )
+    # 0.2 * 90.0 + 0.2 * -(5.0 + 15.0) = 18.0 - 4.0 = 14.0 bps
+    assert part_pnl == pytest.approx(14.0, rel=1e-6)
+    assert part_det["leg1_fill_ratio"] == pytest.approx(0.4)
+    assert part_det["hedged_fill_ratio"] == pytest.approx(0.2)
+    assert part_det["unmatched_fill_ratio"] == pytest.approx(0.2)
+    assert part_det["single_leg_penalized"] is True

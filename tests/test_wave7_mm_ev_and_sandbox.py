@@ -578,25 +578,28 @@ def test_wick_ladder_event_simulation_bounce_stop_and_time_stop():
     assert res_tp.net_pnl_usd > 0.0
     assert res_tp.sandbox_only is True and res_tp.autopilot_eligible is False
 
-    # 2. Multi-wave crash breaching stop-loss (exits via taker IOC with taker fee + stop slippage)
+    # 2. Multi-wave crash breaching stop-loss (exits via taker IOC with taker fee + stop slippage).
+    # In conservative price-path order, rungs 0 (97.5) & 1 (96.0) fill (avg ~96.59, stop ~94.66),
+    # which triggers BEFORE the deeper rung 2 (94.0) can fill during the drop to 93.8.
     res_sl = wick.simulate_wick_ladder_event(
         event_id="ev_sl",
         coin="SOL",
         ts_ms=t0 + 60_000,
         anchor_px=100.0,
         price_path=[
-            (10.0, 93.8, 98.0, 94.0),  # fills all 3 rungs (avg ~ 95.30, stop ~ 93.39)
-            (30.0, 91.5, 94.2, 92.0),  # blows through stop-loss
+            (10.0, 93.8, 98.0, 94.0),  # fills rungs 0 & 1 then crosses stop ~94.66 before rung 2 (94.0)
+            (30.0, 91.5, 94.2, 92.0),
         ],
         cfg=cfg,
     )
-    assert res_sl.rungs_filled == 3
+    assert res_sl.rungs_filled == 2
+    assert res_sl.filled_rung_indices == (0, 1)
     assert res_sl.exit_reason == "stop_loss"
     assert res_sl.exit_order_type == "Ioc"
     assert res_sl.stopped_out is True
     assert res_sl.net_pnl_usd < 0.0
-    # Fees include maker entry (1.5 bps) + taker exit (4.5 bps) + stop slippage (8.0 bps)
-    assert res_sl.fees_and_slippage_usd > 1.0
+    # Fees include maker entry (1.5 bps) + taker exit (4.5 bps) + stop slippage (8.0 bps) on rungs 0 & 1
+    assert res_sl.fees_and_slippage_usd > 0.5
 
     # 3. Stagnant wick hitting strict time-stop
     res_ts = wick.simulate_wick_ladder_event(
@@ -989,3 +992,335 @@ def test_reverse_carry_scan_and_paper_tick_strict_live_borrow_gate(tmp_path: Pat
     assert pos1["borrow_apr_pct"] == pytest.approx(18.0)
     expected_4h_borrow = pos1["spot_notional_usd"] * (18.0 / 100.0 / spa.HOURS_PER_YEAR) * 4.0
     assert pos1["cum_borrow_usd"] == pytest.approx(expected_4h_borrow, rel=0.02)
+
+
+# --------------------------------------------------------------------------- Codex PR #151 Regression Tests
+
+
+def test_codex_all_filled_quote_outcome_logs_use_quote_outcome_estimator() -> None:
+    """30 explicit filled=True quotes without timestamps must use the quote-outcome estimator (~98%), not fills-only (~39%)."""
+    all_true = [
+        {
+            "coin": "HYPE",
+            "side": "bid",
+            "session_bucket": "off_hours",
+            "vol_regime": "normal_vol",
+            "half_spread_bps": 4.0,
+            "horizon_sec": 5.0,
+            "filled": True,
+            "adverse_bps": 1.0,
+        }
+        for _ in range(30)
+    ]
+    one_false = list(all_true[:-1]) + [{**all_true[-1], "filled": False}]
+    ctx = evm.ConditionalMMContext("HYPE", "bid", "off_hours", "normal_vol")
+
+    cal_all = evm.fit_conditional_mm_calibration(all_true, min_context_samples=30, default_horizon_sec=5.0)
+    cal_one = evm.fit_conditional_mm_calibration(one_false, min_context_samples=30, default_horizon_sec=5.0)
+
+    cell_all = cal_all.resolve(ctx)
+    cell_one = cal_one.resolve(ctx)
+    p_all = 1.0 - math.exp(-cell_all.a_fill * math.exp(-cell_all.k_fill * 4.0) * 5.0)
+    p_one = 1.0 - math.exp(-cell_one.a_fill * math.exp(-cell_one.k_fill * 4.0) * 5.0)
+    assert p_all > 0.95
+    assert p_all > p_one > 0.90
+
+
+def test_codex_short_l2_input_never_trains_on_evaluation_slice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inputs shorter than 40 rows must never fit calibration or T-KAN on the evaluation slice (strictly leak-free)."""
+    l2_full, tr_full = _make_two_regime_l2_and_trades()
+    l2_short = l2_full.iloc[:35].copy()
+    t_end = int(l2_short["recv_ms"].iloc[-1])
+    tr_short = tr_full[tr_full["recv_ms"] <= t_end].copy()
+    spec = AssetSpec("HYPE", sz_decimals=2, max_leverage=10)
+
+    def _forbid_fit(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("Automatic fitting must never run on the evaluation slice when len < 40!")
+
+    monkeypatch.setattr(evm, "_build_causal_probe_records", _forbid_fit)
+    monkeypatch.setattr(evm, "_fit_causal_tkan_on_l2", _forbid_fit)
+
+    rep_auto = evm.compare_mm_model_variants(l2_short, spec, trades_df=tr_short)
+    assert rep_auto["causal_split_applied"] is False
+    assert rep_auto["ticks_evaluated"] == 35
+
+    # Must match an explicit unfitted global-prior calibration identically (proving zero fitting on eval_df!)
+    unfitted_prior = evm.fit_conditional_mm_calibration([], default_horizon_sec=mm.ASParams().horizon_sec)
+    rep_prior = evm.compare_mm_model_variants(
+        l2_short,
+        spec,
+        trades_df=tr_short,
+        calibration=unfitted_prior,
+    )
+    for k in ("net_pnl_usd", "fills", "vw_markout_5s_bps", "positive_ev_quote_share", "max_abs_inv_usd", "sharpe_proxy"):
+        assert rep_auto["variants"]["as_plus_conditional_markout"][k] == rep_prior["variants"]["as_plus_conditional_markout"][k]
+        assert rep_auto["variants"]["as_plus_tkan"][k] == rep_prior["variants"]["as_plus_tkan"][k]
+
+
+def test_codex_compute_as_quotes_rechecks_conditional_ev_at_emitted_price() -> None:
+    """Recheck conditional EV after inventory skew, BBO clamping, and tick rounding (exact Codex scenario)."""
+    const_as_cell = evm.ConditionalMMCellParams(
+        a_fill=0.80,
+        k_fill=0.20,
+        as_base_bps=5.0,
+        as_decay_per_bp=0.0,  # constant 5 bps adverse selection
+        sample_count=100,
+        shrinkage_weight=1.0,
+        source="context",
+    )
+    cal = evm.ConditionalMMCalibration(
+        cells={},
+        coin_priors={},
+        global_prior=const_as_cell,
+        min_context_samples=30,
+        raw_cells={},
+        total_samples=100,
+    )
+    spec = AssetSpec("HYPE", sz_decimals=2, max_leverage=10)
+    book = mm.L2BookSnapshot(
+        coin="HYPE",
+        observed_ms=_ts_utc(2026, 7, 8, 21, 0),
+        best_bid=99.99,
+        best_ask=100.01,
+        bid_sz1=100.0,
+        ask_sz1=100.0,
+        imbalance5=0.0,
+        mid_px=100.0,
+        microprice=100.0,
+        book_spread_bps=2.0,
+    )
+    params = mm.ASParams()
+    # inventory_frac = +0.8 -> inventory_sz = 0.8 * max_inventory_usd / 100.0
+    inv_sz = 0.8 * params.max_inventory_usd / 100.0
+    dec = mm.compute_as_quotes(
+        book,
+        spec,
+        inventory_sz=inv_sz,
+        sigma_tau_bps=20.0,
+        params=params,
+        conditional_ev_cal=cal,
+        conditional_ev_use_adverse=True,
+    )
+    # Ask clamped to 100.01 (1 bp from mid 100.0) has EV = P_fill*(1 - 1.5 - 5) < 0 -> MUST NOT be emitted!
+    assert dec.ask_px is None and dec.ask_sz == 0.0
+    # Any emitted bid must ALSO have strictly positive conditional EV at its actual mid-relative distance!
+    if dec.bid_px is not None:
+        actual_bid_delta = (100.0 - dec.bid_px) / 100.0 * 1e4
+        ev_chk = evm.optimize_quote_ev_half_spread(
+            cal,
+            evm.ConditionalMMContext("HYPE", "bid", "off_hours", "high_vol"),
+            maker_fee_bps=params.effective_maker_fee_bps(),
+            sigma_tau_bps=20.0,
+            inventory_frac=dec.q_norm,
+            gamma=params.gamma,
+            horizon_sec=params.horizon_sec,
+            min_half_spread_bps=actual_bid_delta,
+            max_half_spread_bps=actual_bid_delta,
+            grid_points=1,
+            use_conditional_adverse=True,
+        )
+        assert ev_chk.should_quote is True
+
+
+def test_codex_wick_ladder_evaluates_stop_before_filling_deeper_rungs() -> None:
+    """Exact Codex path [(0, 97.5), (1, 94.0), (2, 96.0)] must stop out before filling the 94 rung."""
+    cfg = wick.WickLadderConfig()
+    res = wick.simulate_wick_ladder_event(
+        event_id="codex-stop-order-buy",
+        coin="SOL",
+        ts_ms=_ts_utc(2026, 7, 8, 12, 0),
+        anchor_px=100.0,
+        price_path=[(0.0, 97.5), (1.0, 94.0), (2.0, 96.0)],
+        side="buy",
+        cfg=cfg,
+    )
+    assert res.exit_reason == "stop_loss"
+    assert res.stopped_out is True
+    assert res.filled_rung_indices == (0, 1)  # rung 2 at 94.0 NEVER fills after stop ~94.64 is crossed!
+    assert res.net_pnl_usd < 0.0
+
+    # Symmetric sell-side cascade: [(0, 102.5), (1, 106.0), (2, 104.0)] must stop before 106 rung fills!
+    res_sell = wick.simulate_wick_ladder_event(
+        event_id="codex-stop-order-sell",
+        coin="SOL",
+        ts_ms=_ts_utc(2026, 7, 8, 12, 0),
+        anchor_px=100.0,
+        price_path=[(0.0, 102.5), (1.0, 106.0), (2.0, 104.0)],
+        side="sell",
+        cfg=cfg,
+    )
+    assert res_sell.exit_reason == "stop_loss"
+    assert res_sell.stopped_out is True
+    assert res_sell.filled_rung_indices == (0, 1)
+    assert res_sell.net_pnl_usd < 0.0
+
+
+def test_codex_proxy_borrow_exclusion_and_size_qualified_borrow_quote_recheck(tmp_path: Path) -> None:
+    """1) Cross-issuer proxies (XAUT0->PAXG) never satisfy borrow equivalence; 2) Opening applies size-qualified borrow quote & rechecks hurdles."""
+    now_ms = _ts_utc(2026, 7, 10, 12, 0)
+
+    # 1. Proxy asset XAUT0 MUST NOT verify against a PAXG borrow quote (whereas UBTC <-> BTC still verifies!)
+    paxg_only = [
+        spa.BorrowQuote(
+            asset="PAXG",
+            venue="hyperlend",
+            borrow_apr_pct=4.0,
+            available_liquidity_usd=500_000.0,
+            observed_at_ms=now_ms - 5_000,
+        )
+    ]
+    v_proxy = spa.verify_live_borrow_availability(
+        "XAUT0",
+        required_notional_usd=10_000.0,
+        borrow_quotes=paxg_only,
+        now_ms=now_ms,
+    )
+    assert v_proxy.verified is False
+    assert v_proxy.reason == "no_borrow_quotes"
+
+    # Also verify scanner does NOT fall back from XAUT0 to base_symbol=PAXG!
+    proxy_markets = [
+        {
+            "base_symbol": "PAXG",
+            "spot_pair": "XAUT0/USDC",
+            "spot_token": "XAUT0",
+            "is_proxy_hedge": True,
+            "only_isolated": False,
+            "max_leverage": 10,
+            "spot_mid_px": 2500.0,
+            "perp_mark_px": 2500.0,
+            "perp_oracle_px": 2500.0,
+            "funding_rate_h": -36.0 / (spa.HOURS_PER_YEAR * 100.0),
+            "spot_day_vol_usd": 5_000_000.0,
+            "perp_day_vol_usd": 20_000_000.0,
+            "perp_oi_usd": 15_000_000.0,
+        }
+    ]
+    cfg_proxy = spa.SpotPerpPaperConfig(
+        starting_capital_usd=100_000.0,
+        slot_equity_usd=10_000.0,
+        enable_reverse_carry=True,
+        allow_proxy_hedges=True,
+        require_verified_live_borrow=True,
+        entry_apr_pct=8.0,
+        min_clean_streak=1,
+        enforce_settlement_window=False,
+        use_24h_ewma_roe_hurdle=False,
+        require_hlp_hurdle=False,
+        require_capital_adjusted_hurdle=False,
+        require_7d_funding_stability=False,
+        enforce_half_life_gate=False,
+        use_alo_maker_execution=False,
+        use_maker_fees=False,
+    )
+    snap_proxy = spa.scan_spot_perp_opportunities(
+        cfg=cfg_proxy,
+        markets=proxy_markets,
+        book_fetcher=lambda _s: _flat_book(2500.0, spread_bps=2.0, depth_usd=500_000.0),
+        hlp_summary=(8.0, 100_000_000.0),
+        now_ms=now_ms,
+        borrow_quotes=paxg_only,
+    )
+    assert snap_proxy.opportunities[0].borrow_verified is False
+    assert snap_proxy.opportunities[0].eligible is False
+    assert "unverified_live_borrow:no_borrow_quotes" in snap_proxy.opportunities[0].reject_reason
+
+    # 2. Size-qualified borrow quote re-check at opening (exact Codex scenario):
+    # Slot = $14,000 scanned at default 2x (clip=$9,333) accepts cheap 5% quote ($10,000 liquidity),
+    # while opening at 3.75x tier leverage requires ~$11,053 notional -> falls through to expensive 45% quote!
+    btc_rev_markets = [
+        {
+            "base_symbol": "BTC",
+            "spot_pair": "UBTC/USDC",
+            "spot_token": "UBTC",
+            "is_proxy_hedge": False,
+            "only_isolated": False,
+            "max_leverage": 40,
+            "spot_mid_px": 100_000.0,
+            "perp_mark_px": 100_000.0,
+            "perp_oracle_px": 100_000.0,
+            "funding_rate_h": -36.0 / (spa.HOURS_PER_YEAR * 100.0),
+            "spot_day_vol_usd": 50_000_000.0,
+            "perp_day_vol_usd": 200_000_000.0,
+            "perp_oi_usd": 100_000_000.0,
+        }
+    ]
+    cfg_size = spa.SpotPerpPaperConfig(
+        starting_capital_usd=100_000.0,
+        slot_equity_usd=14_000.0,
+        target_perp_leverage=2.0,
+        use_tier_based_leverage=True,
+        enable_reverse_carry=True,
+        require_verified_live_borrow=True,
+        entry_apr_pct=8.0,
+        min_clean_streak=1,
+        enforce_settlement_window=False,
+        use_24h_ewma_roe_hurdle=False,
+        require_hlp_hurdle=False,
+        require_capital_adjusted_hurdle=False,
+        require_7d_funding_stability=False,
+        enforce_half_life_gate=False,
+        use_alo_maker_execution=False,
+        use_maker_fees=False,
+        min_roe_excess_over_reserve_apr_pct=0.0,
+    )
+    # Case 2A: Larger size forces 45% borrow APR (> 36% funding) -> MUST reject instead of opening at 5%!
+    expensive_quotes = [
+        spa.BorrowQuote(
+            asset="BTC",
+            venue="cheap_small",
+            borrow_apr_pct=5.0,
+            available_liquidity_usd=10_000.0,
+            observed_at_ms=now_ms - 5_000,
+        ),
+        spa.BorrowQuote(
+            asset="BTC",
+            venue="expensive_deep",
+            borrow_apr_pct=45.0,
+            available_liquidity_usd=500_000.0,
+            observed_at_ms=now_ms - 5_000,
+        ),
+    ]
+    res_rej = spa.run_spot_perp_paper_tick(
+        state_dir=tmp_path / "size_rej",
+        cfg=cfg_size,
+        now_ms=now_ms,
+        markets=btc_rev_markets,
+        book_fetcher=lambda _s: _flat_book(100_000.0, spread_bps=2.0, depth_usd=500_000.0),
+        hlp_summary=(8.0, 100_000_000.0),
+        borrow_quotes=expensive_quotes,
+    )
+    assert "BTC" not in res_rej["state"]["positions"]
+    assert any("size_borrow_apr=45.00%" in str(r.get("detail") or "") for r in res_rej["state"]["recent_gate_rejections"])
+
+    # Case 2B: Larger size selects an 18% quote that still passes hurdles -> MUST persist 18% & deep venue (NOT 5%)!
+    moderate_quotes = [
+        spa.BorrowQuote(
+            asset="BTC",
+            venue="cheap_small",
+            borrow_apr_pct=5.0,
+            available_liquidity_usd=10_000.0,
+            observed_at_ms=now_ms - 5_000,
+        ),
+        spa.BorrowQuote(
+            asset="BTC",
+            venue="moderate_deep",
+            borrow_apr_pct=18.0,
+            available_liquidity_usd=500_000.0,
+            observed_at_ms=now_ms - 5_000,
+        ),
+    ]
+    res_ok = spa.run_spot_perp_paper_tick(
+        state_dir=tmp_path / "size_ok",
+        cfg=cfg_size,
+        now_ms=now_ms,
+        markets=btc_rev_markets,
+        book_fetcher=lambda _s: _flat_book(100_000.0, spread_bps=2.0, depth_usd=500_000.0),
+        hlp_summary=(8.0, 100_000_000.0),
+        borrow_quotes=moderate_quotes,
+    )
+    assert "BTC" in res_ok["state"]["positions"]
+    pos_ok = res_ok["state"]["positions"]["BTC"]
+    assert pos_ok["borrow_apr_pct"] == pytest.approx(18.0)
+    assert pos_ok["borrow_venue"] == "moderate_deep"
+    assert res_ok["trades_this_tick"][0]["borrow_apr_pct"] == pytest.approx(18.0)

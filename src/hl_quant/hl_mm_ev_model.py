@@ -555,10 +555,10 @@ def fit_conditional_mm_calibration(
     vols_list: list[str] = []
     deltas_list: list[float] = []
     filled_list: list[float] = []
+    has_fill_flag_list: list[bool] = []
     adverse_list: list[float] = []
     horizons_list: list[float] = []
     ts_list: list[int] = []
-    saw_unfilled = False
 
     for rec in rows:
         coin_raw = str(rec.get("coin", "UNKNOWN") or "UNKNOWN").strip().upper()
@@ -594,10 +594,10 @@ def fit_conditional_mm_calibration(
         filled_raw = rec.get("filled")
         if filled_raw is None:
             is_filled = 1.0
+            has_fill_flag = False
         else:
             is_filled = 1.0 if bool(filled_raw) else 0.0
-            if is_filled < 0.5:
-                saw_unfilled = True
+            has_fill_flag = True
 
         adv_f = _finite_float(rec.get("adverse_bps", rec.get("adverse_selection_bps")))
         if adv_f is None:
@@ -622,6 +622,7 @@ def fit_conditional_mm_calibration(
         vols_list.append(vol_reg)
         deltas_list.append(delta_val)
         filled_list.append(is_filled)
+        has_fill_flag_list.append(has_fill_flag)
         adverse_list.append(adv_val)
         horizons_list.append(h_val)
         ts_list.append(ts_int)
@@ -639,6 +640,7 @@ def fit_conditional_mm_calibration(
 
     deltas_arr = np.asarray(deltas_list, dtype=np.float64)
     filled_arr = np.asarray(filled_list, dtype=np.float64)
+    has_fill_flag_arr = np.asarray(has_fill_flag_list, dtype=bool)
     adverse_arr = np.asarray(adverse_list, dtype=np.float64)
     horizons_arr = np.asarray(horizons_list, dtype=np.float64)
     ts_arr = np.asarray(ts_list, dtype=np.int64)
@@ -647,7 +649,7 @@ def fit_conditional_mm_calibration(
     raw_global = _fit_empirical_cell(
         deltas_arr,
         filled_arr,
-        saw_unfilled,
+        bool(np.any(has_fill_flag_arr)),
         adverse_arr,
         horizons_arr,
         ts_arr,
@@ -685,7 +687,7 @@ def fit_conditional_mm_calibration(
         raw_c = _fit_empirical_cell(
             deltas_arr[idx_arr],
             filled_arr[idx_arr],
-            saw_unfilled,
+            bool(np.any(has_fill_flag_arr[idx_arr])),
             adverse_arr[idx_arr],
             horizons_arr[idx_arr],
             ts_arr[idx_arr],
@@ -724,7 +726,7 @@ def fit_conditional_mm_calibration(
         raw_cell = _fit_empirical_cell(
             deltas_arr[idx_arr],
             filled_arr[idx_arr],
-            saw_unfilled,
+            bool(np.any(has_fill_flag_arr[idx_arr])),
             adverse_arr[idx_arr],
             horizons_arr[idx_arr],
             ts_arr[idx_arr],
@@ -1130,31 +1132,42 @@ def compare_mm_model_variants(
         tr_col_name = "trade_time_ms" if (trades_df is not None and "trade_time_ms" in trades_df.columns) else "recv_ms"
 
     df_all = l2_df.sort_values(ts_col).reset_index(drop=True)
-    need_causal_fit = (calibration is None or tkan_forecaster is None) and len(df_all) >= 40 and 0.0 < train_split_frac < 0.8
+    needs_auto_fit = calibration is None or tkan_forecaster is None
+    need_causal_fit = needs_auto_fit and len(df_all) >= 40 and 0.0 < train_split_frac < 0.8
     if need_causal_fit:
         split_idx = max(20, int(len(df_all) * float(train_split_frac)))
-        train_df = df_all.iloc[:split_idx].reset_index(drop=True)
+        train_df: pd.DataFrame | None = df_all.iloc[:split_idx].reset_index(drop=True)
         eval_df = df_all.iloc[split_idx:].reset_index(drop=True)
     else:
-        train_df = df_all
+        # Never fit models on the evaluation slice: if history is too short for a disjoint
+        # training prefix, fall back to the unfitted global prior / unfitted T-KAN so the
+        # comparison stays strictly leak-free.
+        train_df = None
         eval_df = df_all
 
     eff_cal = calibration
     if eff_cal is None:
-        probe_recs = _build_causal_probe_records(
-            train_df,
-            spec.coin,
-            ts_col=ts_col,
-            horizon_sec=eff_params.horizon_sec,
-        )
-        eff_cal = fit_conditional_mm_calibration(
-            probe_recs,
-            min_context_samples=min_context_samples,
-            default_horizon_sec=eff_params.horizon_sec,
-        )
+        if train_df is not None:
+            probe_recs = _build_causal_probe_records(
+                train_df,
+                spec.coin,
+                ts_col=ts_col,
+                horizon_sec=eff_params.horizon_sec,
+            )
+            eff_cal = fit_conditional_mm_calibration(
+                probe_recs,
+                min_context_samples=min_context_samples,
+                default_horizon_sec=eff_params.horizon_sec,
+            )
+        else:
+            eff_cal = fit_conditional_mm_calibration(
+                [],
+                min_context_samples=min_context_samples,
+                default_horizon_sec=eff_params.horizon_sec,
+            )
 
     eff_tkan = tkan_forecaster
-    if eff_tkan is None:
+    if eff_tkan is None and train_df is not None:
         eff_tkan = _fit_causal_tkan_on_l2(train_df, ts_col=ts_col)
 
     # Pre-bin trades once onto eval_df so every variant sees the exact same trade stream.

@@ -183,17 +183,24 @@ class BorrowVerificationResult:
 
 
 def _borrow_asset_aliases(asset: str) -> set[str]:
-    """Return uppercase asset symbol plus HyperCore Unit-bridge spot/perp alias equivalents."""
+    """Return uppercase asset symbol plus 1:1 interchangeable HyperCore bridge equivalents.
+
+    Cross-issuer proxy hedge pairs (``PROXY_HEDGE_PAIRS``, e.g. ``XAUT0 -> PAXG``, ``XMR2 -> XMR``)
+    are explicitly excluded because borrowing the proxy perp underlying cannot deliver the distinct
+    spot token required by a reverse spot-short leg.
+    """
     key = str(asset or "").strip().upper()
     if not key:
         return set()
     aliases = {key}
     mapped = SPOT_TO_PERP_ALIASES.get(key)
-    if mapped:
+    if mapped and (key, mapped.upper()) not in PROXY_HEDGE_PAIRS:
         aliases.add(mapped.upper())
     for spot_k, perp_v in SPOT_TO_PERP_ALIASES.items():
-        if perp_v.upper() == key:
-            aliases.add(spot_k.upper())
+        spot_u = spot_k.upper()
+        perp_u = perp_v.upper()
+        if perp_u == key and (spot_u, perp_u) not in PROXY_HEDGE_PAIRS:
+            aliases.add(spot_u)
     return aliases
 
 
@@ -1438,7 +1445,12 @@ def scan_spot_perp_opportunities(
                     now_ms=ts_ms,
                     max_utilization_pct=cfg.max_borrow_utilization_pct,
                 )
-                if not b_ver.verified and b_ver.reason == "no_borrow_quotes" and spot_tok.upper() != base.upper():
+                if (
+                    not b_ver.verified
+                    and b_ver.reason == "no_borrow_quotes"
+                    and not is_proxy
+                    and spot_tok.upper() != base.upper()
+                ):
                     b_ver = verify_live_borrow_availability(
                         base,
                         required_notional_usd=target_clip,
@@ -4202,7 +4214,12 @@ def run_spot_perp_paper_tick(
                     own_perp_margin = alloc_eq - notional
                     khype_borrowed_open = 0.0
                     perp_margin = own_perp_margin
-                if opp.direction == "reverse" and cfg.require_verified_live_borrow:
+                open_borrow_apr = float(opp.borrow_apr_pct)
+                open_borrow_verified = opp.borrow_verified
+                open_borrow_venue = opp.borrow_venue
+                open_ewma24_dir = ewma24_dir_open
+                open_expected_roe = expected_roe
+                if opp.direction == "reverse" and (cfg.require_verified_live_borrow or borrow_quotes is not None):
                     b_open_ver = verify_live_borrow_availability(
                         opp.spot_token,
                         required_notional_usd=notional,
@@ -4214,6 +4231,7 @@ def run_spot_perp_paper_tick(
                     if (
                         not b_open_ver.verified
                         and b_open_ver.reason == "no_borrow_quotes"
+                        and not opp.is_proxy_hedge
                         and opp.spot_token.upper() != opp.base_symbol.upper()
                     ):
                         b_open_ver = verify_live_borrow_availability(
@@ -4225,18 +4243,97 @@ def run_spot_perp_paper_tick(
                             max_utilization_pct=cfg.max_borrow_utilization_pct,
                         )
                     if not b_open_ver.verified or b_open_ver.borrow_apr_pct is None:
-                        record_gate_rejection(
-                            state,
-                            ts_ms=ts_ms,
-                            symbol=opp.base_symbol,
-                            venue="hyperliquid",
-                            apr_pct=expected_roe,
-                            reason="other",
-                            detail=f"unverified_live_borrow:{b_open_ver.reason}",
-                            direction=opp.direction,
-                            borrow_apr_pct=opp.borrow_apr_pct,
-                        )
-                        continue
+                        if cfg.require_verified_live_borrow:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=opp.base_symbol,
+                                venue="hyperliquid",
+                                apr_pct=open_expected_roe,
+                                reason="other",
+                                detail=f"unverified_live_borrow:{b_open_ver.reason}",
+                                direction=opp.direction,
+                                borrow_apr_pct=open_borrow_apr,
+                            )
+                            continue
+                    else:
+                        open_borrow_apr = float(b_open_ver.borrow_apr_pct)
+                        open_borrow_verified = True
+                        open_borrow_venue = b_open_ver.venue
+                        borrow_delta_apr = open_borrow_apr - float(opp.borrow_apr_pct)
+                        if abs(borrow_delta_apr) > 1e-9:
+                            open_ewma24_dir = ewma24_dir_open - borrow_delta_apr
+                            open_eff_opp_apr = eff_opp_apr - borrow_delta_apr
+                            open_hurdle_nom = (
+                                (eff_ewma_hurdle_apr - borrow_delta_apr)
+                                if cfg.use_24h_ewma_roe_hurdle
+                                else open_eff_opp_apr
+                            )
+                            open_expected_roe = open_hurdle_nom * eff_cap_eff_open + col_bonus_apr
+                            if borrow_delta_apr > 1e-9:
+                                open_dir_fund_apr = -float(opp.funding_apr_pct) - open_borrow_apr
+                                size_reject_detail: str | None = None
+                                if open_dir_fund_apr < cfg.entry_apr_pct and not basis_fast_track_open:
+                                    size_reject_detail = (
+                                        f"size_borrow_apr={open_borrow_apr:.2f}%>scanned={opp.borrow_apr_pct:.2f}%,"
+                                        f"net_apr={open_dir_fund_apr:.2f}%<{cfg.entry_apr_pct:.1f}%"
+                                    )
+                                elif not basis_fast_track_open:
+                                    eff_carry_h = open_dir_fund_apr / (HOURS_PER_YEAR * 100.0)
+                                    recalc_pb_h = (
+                                        (rt_cost_bps_hurdle / 1e4) / eff_carry_h
+                                        if eff_carry_h > 0.0
+                                        else None
+                                    )
+                                    if recalc_pb_h is None or recalc_pb_h > cfg.max_payback_hours:
+                                        size_reject_detail = (
+                                            f"size_borrow_apr={open_borrow_apr:.2f}%,payback>{cfg.max_payback_hours:.0f}h"
+                                        )
+                                if size_reject_detail is None:
+                                    if cfg.use_24h_ewma_roe_hurdle and cfg.require_capital_adjusted_hurdle:
+                                        if open_hurdle_nom < req_nominal_funding:
+                                            size_reject_detail = (
+                                                f"size_borrow_apr={open_borrow_apr:.2f}%,"
+                                                f"ewma24={open_hurdle_nom:.2f}%<req_nom={req_nominal_funding:.2f}%"
+                                            )
+                                    elif cfg.require_capital_adjusted_hurdle and not basis_fast_track_open:
+                                        if open_expected_roe <= cap_hurdle_floor:
+                                            size_reject_detail = (
+                                                f"size_borrow_apr={open_borrow_apr:.2f}%,"
+                                                f"roe={open_expected_roe:.2f}%<=cap_hurdle={cap_hurdle_floor:.2f}%"
+                                            )
+                                if size_reject_detail is None and not basis_fast_track_open:
+                                    if overflow_only_cap is None:
+                                        if open_expected_roe < hurdle_apr or (
+                                            cfg.min_roe_excess_over_reserve_apr_pct > 0.0
+                                            and open_expected_roe
+                                            <= max(hlp_apr, tier0_apr_eff) + cfg.min_roe_excess_over_reserve_apr_pct
+                                        ):
+                                            size_reject_detail = (
+                                                f"size_borrow_apr={open_borrow_apr:.2f}%,"
+                                                f"roe={open_expected_roe:.2f}%<hurdle={hurdle_apr:.2f}%"
+                                            )
+                                    elif (
+                                        cfg.min_roe_excess_over_reserve_apr_pct > 0.0
+                                        and open_expected_roe <= tier0_apr_eff + 1.0
+                                    ):
+                                        size_reject_detail = (
+                                            f"size_borrow_apr={open_borrow_apr:.2f}%,"
+                                            f"roe={open_expected_roe:.2f}%<=floor={tier0_apr_eff + 1.0:.1f}%"
+                                        )
+                                if size_reject_detail is not None:
+                                    record_gate_rejection(
+                                        state,
+                                        ts_ms=ts_ms,
+                                        symbol=opp.base_symbol,
+                                        venue="hyperliquid",
+                                        apr_pct=open_expected_roe,
+                                        reason="roe_hurdle",
+                                        detail=size_reject_detail,
+                                        direction=opp.direction,
+                                        borrow_apr_pct=open_borrow_apr,
+                                    )
+                                    continue
                 entry_slip = (
                     float(boosted_entry_slip)
                     if boosted_entry_slip is not None
@@ -4394,9 +4491,9 @@ def run_spot_perp_paper_tick(
                     "khype_net_collateral_apr_pct": round(net_col_yield_on_notional, 2) if use_khype_loop_open else 0.0,
                     "cum_khype_borrow_cost_usd": 0.0,
                     "cum_net_collateral_yield_usd": 0.0,
-                    "ewma_24h_funding_apr_pct": round(ewma24_dir_open, 4),
-                    "gross_locked_roe_apr_pct": round(expected_roe, 2),
-                    "live_locked_roe_apr_pct": round(expected_roe, 2),
+                    "ewma_24h_funding_apr_pct": round(open_ewma24_dir, 4),
+                    "gross_locked_roe_apr_pct": round(open_expected_roe, 2),
+                    "live_locked_roe_apr_pct": round(open_expected_roe, 2),
                     "portfolio_margin": use_pm_open,
                     "pm_collateral_haircut": hc_open,
                     "pm_collateral_credit_usd": round(pm_credit_open, 4),
@@ -4422,9 +4519,9 @@ def run_spot_perp_paper_tick(
                     "last_accrual_ms": ts_ms,
                     "payback_achieved": False,
                     "direction": opp.direction,
-                    "borrow_apr_pct": opp.borrow_apr_pct,
-                    "borrow_verified": opp.borrow_verified,
-                    "borrow_venue": opp.borrow_venue,
+                    "borrow_apr_pct": open_borrow_apr,
+                    "borrow_verified": open_borrow_verified,
+                    "borrow_venue": open_borrow_venue,
                     "cum_borrow_usd": 0.0,
                     "opened_at_utc": obs_utc,
                     "execution_mode": open_exec_mode,
@@ -4436,8 +4533,8 @@ def run_spot_perp_paper_tick(
                     "alo_used_l2_fallback": open_alo_fb,
                     "signal_source": "ewma_24h_funding" if cfg.use_24h_ewma_roe_hurdle else "spot_1h_funding",
                     "spot_apr_at_entry": round(float(opp.funding_apr_pct), 2),
-                    "ewma_24h_apr_at_entry": round(float(ewma24_dir_open), 2),
-                    "locked_roe_at_entry_pct": round(float(expected_roe), 2),
+                    "ewma_24h_apr_at_entry": round(float(open_ewma24_dir), 2),
+                    "locked_roe_at_entry_pct": round(float(open_expected_roe), 2),
                     "benchmark_tier0_apr_at_entry": round(float(tier0_apr_eff), 2),
                 }
                 trade_rows.append(
@@ -4448,16 +4545,16 @@ def run_spot_perp_paper_tick(
                         "base_symbol": opp.base_symbol,
                         "spot_pair": opp.spot_pair,
                         "direction": opp.direction,
-                        "borrow_apr_pct": round(_f(opp.borrow_apr_pct, 0.0), 4),
+                        "borrow_apr_pct": round(_f(open_borrow_apr, 0.0), 4),
                         "notional_usd": round(notional, 2),
                         "spot_notional_usd": round(notional, 2),
                         "margin_locked_usd": round(max(0.0, perp_margin_after_fee - khype_borrowed_open), 2),
                         "funding_apr_pct": opp.funding_apr_pct,
                         "signal_source": "ewma_24h_funding" if cfg.use_24h_ewma_roe_hurdle else "spot_1h_funding",
                         "spot_apr_at_entry": round(float(opp.funding_apr_pct), 2),
-                        "ewma_24h_apr_at_entry": round(float(ewma24_dir_open), 2),
+                        "ewma_24h_apr_at_entry": round(float(open_ewma24_dir), 2),
                         "capital_lock_multiplier": round(float(cap_lock_mult_open), 4),
-                        "locked_roe_at_entry_pct": round(float(expected_roe), 2),
+                        "locked_roe_at_entry_pct": round(float(open_expected_roe), 2),
                         "benchmark_tier0_apr_at_entry": round(float(tier0_apr_eff), 2),
                         "cost_usd": round(entry_cost, 4),
                         "reason": f"streak={streak_count(clean_streaks[opp.base_symbol])},basis={opp.exec_basis_bps}bps",

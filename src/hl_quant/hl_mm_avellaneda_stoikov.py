@@ -2199,12 +2199,74 @@ def compute_as_quotes(
         ask_px = None
         ask_sz = 0.0
     if conditional_ev_cal is not None:
+        # Recheck conditional EV at the actual emitted mid-relative quote prices after
+        # reservation-price skew, BBO clamping, and tick rounding so the opt-in negative-EV
+        # gate governs the exact orders actually emitted.
+        if ev_bid_allowed and bid_px is not None:
+            actual_bid_delta_bps = (mid_px - bid_px) / mid_px * 1e4
+            if actual_bid_delta_bps <= 0.0:
+                ev_bid_allowed = False
+            else:
+                ev_bid_final = optimize_quote_ev_half_spread(
+                    conditional_ev_cal,
+                    ConditionalMMContext(book_coin, "bid", ev_sess, ev_vol),
+                    maker_fee_bps=eff_maker_fee,
+                    sigma_tau_bps=eff_sigma,
+                    inventory_frac=q_norm,
+                    gamma=gamma,
+                    horizon_sec=params.horizon_sec,
+                    min_half_spread_bps=actual_bid_delta_bps,
+                    max_half_spread_bps=actual_bid_delta_bps,
+                    tkan_tilt_bps=tkan_shift,
+                    grid_points=1,
+                    use_conditional_adverse=conditional_ev_use_adverse,
+                )
+                ev_bid_allowed = ev_bid_final.should_quote
+        if ev_ask_allowed and ask_px is not None:
+            actual_ask_delta_bps = (ask_px - mid_px) / mid_px * 1e4
+            if actual_ask_delta_bps <= 0.0:
+                ev_ask_allowed = False
+            else:
+                ev_ask_final = optimize_quote_ev_half_spread(
+                    conditional_ev_cal,
+                    ConditionalMMContext(book_coin, "ask", ev_sess, ev_vol),
+                    maker_fee_bps=eff_maker_fee,
+                    sigma_tau_bps=eff_sigma,
+                    inventory_frac=q_norm,
+                    gamma=gamma,
+                    horizon_sec=params.horizon_sec,
+                    min_half_spread_bps=actual_ask_delta_bps,
+                    max_half_spread_bps=actual_ask_delta_bps,
+                    tkan_tilt_bps=tkan_shift,
+                    grid_points=1,
+                    use_conditional_adverse=conditional_ev_use_adverse,
+                )
+                ev_ask_allowed = ev_ask_final.should_quote
         if not ev_bid_allowed:
             bid_px = None
             bid_sz = 0.0
         if not ev_ask_allowed:
             ask_px = None
             ask_sz = 0.0
+        if not ev_bid_allowed and not ev_ask_allowed:
+            return MMQuoteDecision(
+                coin=book_coin,
+                mid_px=mid_px,
+                fair_px=fair_px,
+                reservation_px=reservation_px,
+                sigma_tau_bps=sigma_tau_bps,
+                q_norm=q_norm,
+                skew_bps=skew_bps,
+                half_spread_bps=half_spread_bps,
+                bid_px=None,
+                bid_sz=0.0,
+                ask_px=None,
+                ask_sz=0.0,
+                halt_reason="negative_conditional_ev",
+                bid_half_spread_bps=bid_half_spread_bps,
+                ask_half_spread_bps=ask_half_spread_bps,
+                alpha_tox=alpha_tox,
+            )
 
     return MMQuoteDecision(
         coin=book_coin,
