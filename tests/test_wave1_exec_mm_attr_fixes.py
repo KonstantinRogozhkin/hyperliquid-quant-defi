@@ -506,6 +506,8 @@ def test_m7_mm_maker_rebate_sub10_flatten_leadlag_sub50ms_dms_warning_and_ws_rec
     import websockets
 
     conn_attempts = {"n": 0}
+    real_monotonic = mm.time.monotonic
+    clock_offset = {"dt": 0.0}
 
     class _FakeWS:
         def __init__(self, idx: int) -> None:
@@ -530,7 +532,8 @@ def test_m7_mm_maker_rebate_sub10_flatten_leadlag_sub50ms_dms_warning_and_ws_rec
                 return json.dumps(
                     {"channel": "bbo", "data": {"coin": "ETH", "time": NOW, "bbo": [{"px": "2500.0", "sz": "5"}, {"px": "2500.5", "sz": "5"}]}}
                 )
-            await asyncio.sleep(0.03)
+            clock_offset["dt"] += 0.6
+            await asyncio.sleep(0.001)
             return json.dumps({"channel": "pong"})
 
     def fake_connect(*_a, **_kw):
@@ -540,8 +543,9 @@ def test_m7_mm_maker_rebate_sub10_flatten_leadlag_sub50ms_dms_warning_and_ws_rec
     real_asleep = asyncio.sleep
 
     async def _fast_asleep(delay: float, *a, **kw):
-        await real_asleep(min(float(delay), 0.01), *a, **kw)
+        await real_asleep(min(float(delay), 0.001), *a, **kw)
 
+    monkeypatch.setattr(mm.time, "monotonic", lambda: real_monotonic() + clock_offset["dt"])
     monkeypatch.setattr(mm.asyncio, "sleep", _fast_asleep)
     monkeypatch.setattr(websockets, "connect", fake_connect)
     with httpx.Client(transport=httpx.MockTransport(meta_handler)) as client:

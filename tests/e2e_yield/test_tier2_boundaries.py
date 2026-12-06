@@ -4221,7 +4221,7 @@ def test_f18_fast_rpc_selection_and_healthy_latency_under_threshold(
 ) -> None:
     fast_url = "https://local-rpc.internal/evm"
     slow_url = "https://slow-rpc.internal/evm"
-    client = h.make_hyperevm_rpc_client(rpc_latencies_ms={fast_url: 5.0, slow_url: 80.0})
+    client = h.make_hyperevm_rpc_client(rpc_latencies_ms={fast_url: 0.0, slow_url: 35.0})
     try:
         monkeypatch.setenv("HL_HYPEREVM_RPC_URLS", f"{slow_url},{fast_url}")
         monkeypatch.setenv("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", "100")
@@ -4242,9 +4242,9 @@ def test_f18_slow_rpc_above_max_latency_env_skips_spot_arb(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     slow_url = "https://slow-rpc.internal/evm"
-    client = h.make_hyperevm_rpc_client(rpc_latencies_ms={slow_url: 40.0})
+    client = h.make_hyperevm_rpc_client(rpc_latencies_ms={slow_url: 25.0})
     try:
-        monkeypatch.setenv("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", "30")
+        monkeypatch.setenv("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", "10")
         snap_skip = evm.run_hyperevm_defi_scan(client=client, rpc_url=slow_url, info_url="https://mock-core.local/info")
         assert snap_skip.spot_arb_skipped_reason == "high_rpc_latency"
         assert snap_skip.evm_arb == []

@@ -426,11 +426,14 @@ def test_arb_depth_http_route_allows_new_venues_and_ema_accumulates_across_deadb
 
 def test_pr137_round2_mexc_deadline_nonblocking_and_btc_gap_excluded() -> None:
     """PR #137 round-2 Codex regressions: MEXC funding metadata honors deadline without blocking shutdown, and missing BTC candles are excluded from US session residual momentum."""
+    import threading
     import time
 
     from hl_quant import hl_xsec_alpha_paper as xsec
 
     # 1. MEXC metadata deadline: slow stragglers must NOT block executor exit past budget; fast 4h responses are preserved!
+    release_stragglers = threading.Event()
+
     def slow_mexc_handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
         if url.endswith("/detail"):
@@ -443,14 +446,17 @@ def test_pr137_round2_mexc_deadline_nonblocking_and_btc_gap_excluded() -> None:
         if "/funding_rate/C0_USDT" in url:
             return httpx.Response(200, json={"data": {"symbol": "C0_USDT", "fundingRate": 0.0005, "collectCycle": 4, "nextSettleTime": 1_796_500_000_000}})
         if "/funding_rate/" in url:
-            time.sleep(0.25)
+            release_stragglers.wait(timeout=0.25)
             return httpx.Response(200, json={"data": {"symbol": url.rsplit("/", 1)[-1], "fundingRate": 0.0005, "collectCycle": 4}})
         return httpx.Response(404)
 
     t0_m = time.monotonic()
-    with httpx.Client(transport=httpx.MockTransport(slow_mexc_handler)) as c_slow:
-        mq_slow = cex.fetch_mexc_live_quotes(c_slow, funding_meta_budget_sec=0.06)
-    elapsed_s = time.monotonic() - t0_m
+    try:
+        with httpx.Client(transport=httpx.MockTransport(slow_mexc_handler)) as c_slow:
+            mq_slow = cex.fetch_mexc_live_quotes(c_slow, funding_meta_budget_sec=0.06)
+        elapsed_s = time.monotonic() - t0_m
+    finally:
+        release_stragglers.set()
     assert elapsed_s < 0.20, f"fetch_mexc_live_quotes blocked on executor shutdown ({elapsed_s:.3f}s)"
     assert mq_slow["C0"].funding_interval_h == pytest.approx(4.0)
 

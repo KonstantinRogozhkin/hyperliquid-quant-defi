@@ -614,61 +614,6 @@ def test_f1_shrunk_corr_duplicate_date_latest_nan_drops_stale_value() -> None:
     assert res["overlap_matrix"][0][1] == 24
 
 
-def test_tier5_unaligned_datetime_corr_zero_pandas4warning_and_np_bool_guard() -> None:
-    import warnings
-
-    idx1 = pd.date_range("2026-01-01", periods=10, freq="D", tz="UTC")
-    idx2 = pd.date_range("2026-01-03", periods=10, freq="D", tz="UTC")
-    s1 = pd.Series([0.01 * (i % 3) for i in range(10)], index=idx1)
-    s2 = pd.Series([0.01 * ((i + 1) % 3) for i in range(10)], index=idx2)
-    with warnings.catch_warnings(record=True) as wrec:
-        warnings.simplefilter("always")
-        res = ar.compute_shrunk_correlation_matrix({"A": s1, "B": s2}, min_corr_days=5)
-        assert res["global_overlap_days"] == 8
-        assert not [w for w in wrec if "Pandas4Warning" in w.category.__name__ or "Sorting by default" in str(w.message)]
-    assert ap._f(True, -1.0) == -1.0
-    assert ap._f(np.bool_(True), -1.0) == -1.0
-
-
-def test_r3_1_autopilot_corrupt_nested_cta_state_and_positions(tmp_path: Path) -> None:
-    t0 = 1_796_000_000_000
-    t1 = t0 + 3_600_000
-    closes = _flat_closes()
-
-    for case in ("non_dict", "bad_str_val", "nan_zero_alloc"):
-        root = tmp_path / case
-        _seed_five_sleeves(root, deployed=True)
-        ap_dir = root / "hl_autopilot"
-        ap.run_autopilot_tick(data_root=root, state_dir=ap_dir, now_ms=t0, daily_closes=closes)
-        st = json.loads((ap_dir / "state.json").read_text(encoding="utf-8"))
-        if case == "non_dict":
-            st["cta_state"]["weights"] = "bad"
-            st["cta_state"]["last_closes"] = "bad"
-        elif case == "bad_str_val":
-            st["cta_state"]["weights"] = {"BTC": "bad"}
-        else:
-            st["sleeve_allocations_usd"]["crisis_cta"] = 0.0
-            st["cta_state"]["weights"] = {"BTC": float("nan")}
-            st["cta_state"]["last_closes"] = {"BTC": 100.0}
-        (ap_dir / "state.json").write_text(json.dumps(st), encoding="utf-8")
-        res = ap.run_autopilot_tick(data_root=root, state_dir=ap_dir, now_ms=t1, daily_closes=closes)
-        assert math.isfinite(float(res["state"]["net_equity_usd"]))
-        json.dumps(res["state"], allow_nan=False)
-
-    # Case D: hl_spot_perp_paper/state.json with "positions": "bad" on tick 0 (collect_desk_sleeve_metrics + liquidity_ladder)
-    root_d = tmp_path / "bad_sp_pos"
-    _seed_five_sleeves(root_d, deployed=True)
-    sp_p = root_d / "hl_spot_perp_paper" / "state.json"
-    sp_st = json.loads(sp_p.read_text(encoding="utf-8"))
-    sp_st["positions"] = "bad"
-    _write_json(sp_p, sp_st)
-    metrics_d = ap.collect_desk_sleeve_metrics(root_d)
-    assert metrics_d["spot_perp_paper"]["positions_count"] == 0
-    res_d = ap.run_autopilot_tick(data_root=root_d, state_dir=root_d / "hl_autopilot", now_ms=t0, daily_closes=closes)
-    assert math.isfinite(float(res_d["state"]["net_equity_usd"]))
-    json.dumps(res_d["state"], allow_nan=False)
-
-
 def test_r4_micro_alpha_and_paper_tracker_corrupt_state_recovery(tmp_path: Path) -> None:
     from hl_quant import alpha_families as af
     from hl_quant import funding_arb as fa

@@ -342,6 +342,12 @@ def fetch_boros_collateral_assets(
             resp.raise_for_status()
             body = resp.json()
             break
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response is not None else 0
+            if 400 <= status_code < 500 and status_code not in (408, 429):
+                break
+            if attempt == 0:
+                time.sleep(0.2)
         except Exception:
             if attempt == 0:
                 time.sleep(0.2)

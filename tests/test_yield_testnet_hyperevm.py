@@ -201,10 +201,10 @@ def test_run_hyperevm_defi_scan_wires_rpc_urls_and_max_arb_latency_env(monkeypat
             return httpx.Response(200, json=[])
 
         rpc_calls.append(url)
-        if "slow.rpc" in url:
-            time.sleep(0.025)
         body = json.loads(req.content)
         m = body["method"]
+        if "slow.rpc" in url and m == "eth_blockNumber":
+            time.sleep(0.025)
         if m == "eth_chainId":
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": "0x3e7"})
         if m == "eth_blockNumber":

@@ -1834,7 +1834,7 @@ def test_pair_f18_f13_hyperevm_fast_rpc_racing_and_testnet_security_invariants(
     monkeypatch.setenv("HL_HYPEREVM_RPC_URLS", ",".join(candidates))
     client = h.make_hyperevm_rpc_client(
         failing_urls={"https://dead-rpc.local/evm"},
-        rpc_latencies_ms={"https://slow-rpc.local/evm": 80.0, "https://fast-rpc.local/evm": 2.0},
+        rpc_latencies_ms={"https://slow-rpc.local/evm": 35.0, "https://fast-rpc.local/evm": 0.0},
     )
     try:
         winner_url, lat_ms = evm.resolve_hyperevm_rpc_url(client, primary_url="https://dead-rpc.local/evm")

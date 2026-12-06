@@ -1326,13 +1326,13 @@ def test_tier4_s10_hyperevm_rpc_scanner_and_as_mm_tkan_retargeting_cli(
         httpx.Client = orig_client_cls  # type: ignore[misc]
         try:
             return h.make_hyperevm_rpc_client(
-                rpc_latencies_ms={"https://fast.local/evm": 5.0, "https://slow.local/evm": 350.0},
+                rpc_latencies_ms={"https://fast.local/evm": 0.0, "https://slow.local/evm": 40.0},
             )
         finally:
             httpx.Client = cur  # type: ignore[misc]
 
     # Verify RPC racing directly
-    probe_c = h.make_hyperevm_rpc_client(rpc_latencies_ms={"https://fast.local/evm": 5.0, "https://slow.local/evm": 350.0})
+    probe_c = h.make_hyperevm_rpc_client(rpc_latencies_ms={"https://fast.local/evm": 0.0, "https://slow.local/evm": 40.0})
     try:
         win_url, win_lat = evm.resolve_hyperevm_rpc_url(
             probe_c,

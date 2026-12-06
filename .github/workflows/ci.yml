@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 12
     env:
       UV_NO_PROGRESS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
+      UV_COMPILE_BYTECODE: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,16 +48,29 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "run_py=true" >> "$GITHUB_OUTPUT"
             echo "run_docker=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -n "$BASE_SHA" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
+            elif git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              CHANGED="$(git diff --name-only HEAD^1 HEAD)"
+            else
+              echo "run_py=true" >> "$GITHUB_OUTPUT"
+              echo "run_docker=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --name-only "$BEFORE_SHA" HEAD)"
           else
-            CHANGED="$(git diff --name-only HEAD^1 HEAD)"
+            echo "run_py=true" >> "$GITHUB_OUTPUT"
+            echo "run_docker=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "Changed files:"
           printf '%s\n' "$CHANGED"
@@ -67,7 +80,7 @@ jobs:
             echo "run_py=false" >> "$GITHUB_OUTPUT"
             echo "No Python/config changes: skipping Python setup and tests."
           fi
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$)'; then
+          if [ "$EVENT_NAME" = "pull_request" ] && printf '%s\n' "$CHANGED" | grep -Eq '^(\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$)'; then
             echo "run_docker=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_docker=false" >> "$GITHUB_OUTPUT"
@@ -83,8 +96,21 @@ jobs:
       - name: Install dev dependencies
         if: steps.changes.outputs.run_py == 'true'
         run: |
-          command -v zsh >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh)
-          uv sync --locked --no-install-project --extra dev --extra testnet
+          set -euo pipefail
+          zsh_pid=""
+          if ! command -v zsh >/dev/null 2>&1; then
+            (
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends \
+                -o Dpkg::Options::="--force-unsafe-io" zsh
+            ) &
+            zsh_pid=$!
+          fi
+          uv sync --locked --no-install-project --extra dev --extra testnet --compile-bytecode
+          .venv/bin/python -m compileall -q -j 0 src scripts
+          if [ -n "$zsh_pid" ]; then
+            wait "$zsh_pid"
+          fi
 
       - name: Run checks and unit tests
         if: steps.changes.outputs.run_py == 'true'
@@ -100,14 +126,26 @@ jobs:
           set -euo pipefail
           docker compose -f docker-compose.yml config -q
           DEPLOY_SHA=0000000000000000000000000000000000000000 docker compose -f docker-compose.dokploy.yml config -q
-          docker build -f docker/backend.Dockerfile --target backend --build-arg BUILD_SHA=ci-smoke -t hl-backend:ci-smoke .
-          docker build -f docker/backend.Dockerfile --target worker --build-arg BUILD_SHA=ci-smoke -t hl-worker:ci-smoke .
-          docker build -f docker/frontend.Dockerfile --target frontend --build-arg BUILD_SHA=ci-smoke -t hl-frontend:ci-smoke .
+          (
+            docker build -f docker/backend.Dockerfile --target backend --build-arg BUILD_SHA=ci-smoke -t hl-backend:ci-smoke .
+            docker build -f docker/backend.Dockerfile --target worker --build-arg BUILD_SHA=ci-smoke -t hl-worker:ci-smoke .
+          ) &
+          pid_be=$!
+          docker build -f docker/frontend.Dockerfile --target frontend --build-arg BUILD_SHA=ci-smoke -t hl-frontend:ci-smoke . &
+          pid_fe=$!
+          wait_status=0
+          wait "$pid_be" || wait_status=$?
+          wait "$pid_fe" || wait_status=$?
+          test "$wait_status" -eq 0
           docker run -d --name fe-ci-smoke -p 127.0.0.1:18081:80 hl-frontend:ci-smoke
           trap 'docker rm -f fe-ci-smoke >/dev/null 2>&1 || true' EXIT
-          sleep 2
+          for _ in $(seq 1 40); do
+            curl -fsS http://127.0.0.1:18081/nginx-health >/dev/null 2>&1 && break
+            sleep 0.1
+          done
           test "$(curl -fsS http://127.0.0.1:18081/nginx-health)" = "ok"
           curl -fsSI http://127.0.0.1:18081/index.html | grep -qi "content-security-policy:"
+          curl -fsS http://127.0.0.1:18081/build-info.json | python3 -c "import json, sys; d=json.load(sys.stdin); assert d['sha']=='ci-smoke', d"
 
   frontend:
     runs-on: ubuntu-latest
@@ -123,15 +161,26 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "run_fe=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -n "$BASE_SHA" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
+            elif git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              CHANGED="$(git diff --name-only HEAD^1 HEAD)"
+            else
+              echo "run_fe=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --name-only "$BEFORE_SHA" HEAD)"
           else
-            CHANGED="$(git diff --name-only HEAD^1 HEAD)"
+            echo "run_fe=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           if printf '%s\n' "$CHANGED" | grep -Eq '^(frontend/|Makefile$|\.dockerignore$|docker/frontend\.Dockerfile$|docker/nginx\.conf$|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
             echo "run_fe=true" >> "$GITHUB_OUTPUT"
@@ -151,6 +200,13 @@ jobs:
         if: steps.changes.outputs.run_fe == 'true'
         working-directory: frontend
         run: |
+          set -euo pipefail
           npm ci --no-audit --no-fund
-          npm test
-          npm run build
+          npm test &
+          pid_test=$!
+          npm run build &
+          pid_build=$!
+          wait_status=0
+          wait "$pid_test" || wait_status=$?
+          wait "$pid_build" || wait_status=$?
+          test "$wait_status" -eq 0

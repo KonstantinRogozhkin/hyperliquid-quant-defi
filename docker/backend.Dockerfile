@@ -8,6 +8,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    HL_DATA_DIR=/app/data \
+    HL_DATA_ROOT=/app/data/paper \
+    PYTHONPATH=/app/src \
     PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
@@ -16,30 +19,26 @@ COPY --from=uv-bin /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock README.md ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-install-project --no-dev
+    uv sync --locked --no-install-project --no-dev \
+    && useradd --create-home --uid 1000 appuser \
+    && mkdir -p /app/data/paper /app/data/raw \
+    && chown -R appuser:appuser /app/data
 
 FROM base AS backend
+
+COPY --chown=appuser:appuser config ./config
+COPY --chown=appuser:appuser scripts ./scripts
+COPY --chown=appuser:appuser src ./src
 
 ARG BUILD_SHA=dev
 ARG BUILT_AT=""
 
 ENV HL_BUILD_SHA=$BUILD_SHA \
-    HL_BUILT_AT=$BUILT_AT \
-    HL_DATA_DIR=/app/data \
-    HL_DATA_ROOT=/app/data/paper \
-    PYTHONPATH=/app/src
+    HL_BUILT_AT=$BUILT_AT
 
 LABEL org.opencontainers.image.revision=$BUILD_SHA \
       org.opencontainers.image.created=$BUILT_AT \
       org.opencontainers.image.title="hyperliquid-quant-defi-backend"
-
-RUN useradd --create-home --uid 1000 appuser \
-    && mkdir -p /app/data/paper /app/data/raw \
-    && chown -R appuser:appuser /app/data
-
-COPY --chown=appuser:appuser src ./src
-COPY --chown=appuser:appuser config ./config
-COPY --chown=appuser:appuser scripts ./scripts
 
 USER appuser
 EXPOSE 8000
@@ -51,29 +50,22 @@ CMD ["uvicorn", "hl_quant.api.app:app", "--host", "0.0.0.0", "--port", "8000", "
 
 FROM base AS worker
 
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-install-project --no-dev --extra testnet
+
+COPY --chown=appuser:appuser config ./config
+COPY --chown=appuser:appuser scripts ./scripts
+COPY --chown=appuser:appuser src ./src
+
 ARG BUILD_SHA=dev
 ARG BUILT_AT=""
 
 ENV HL_BUILD_SHA=$BUILD_SHA \
-    HL_BUILT_AT=$BUILT_AT \
-    HL_DATA_DIR=/app/data \
-    HL_DATA_ROOT=/app/data/paper \
-    PYTHONPATH=/app/src
+    HL_BUILT_AT=$BUILT_AT
 
 LABEL org.opencontainers.image.revision=$BUILD_SHA \
       org.opencontainers.image.created=$BUILT_AT \
       org.opencontainers.image.title="hyperliquid-quant-defi-worker"
-
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-install-project --no-dev --extra testnet
-
-RUN useradd --create-home --uid 1000 appuser \
-    && mkdir -p /app/data/paper /app/data/raw \
-    && chown -R appuser:appuser /app/data
-
-COPY --chown=appuser:appuser src ./src
-COPY --chown=appuser:appuser config ./config
-COPY --chown=appuser:appuser scripts ./scripts
 
 USER appuser
 
