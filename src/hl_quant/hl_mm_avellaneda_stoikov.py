@@ -2055,6 +2055,32 @@ def compute_as_quotes(
             if ask_half_spread_bps > eff_max_half_sp:
                 ask_half_spread_bps = eff_max_half_sp
 
+        # Re-evaluate wide_spread_adverse_pause after conditional EV spread replacement
+        # so opting into the EV optimizer cannot bypass max_quoting_half_spread_bps.
+        if (
+            eff_quote_pause_cap > 0.0
+            and (not ev_bid_allowed or (bid_half_spread_bps / sv_mult) > eff_quote_pause_cap)
+            and (not ev_ask_allowed or (ask_half_spread_bps / sv_mult) > eff_quote_pause_cap)
+        ):
+            return MMQuoteDecision(
+                coin=book_coin,
+                mid_px=mid_px,
+                fair_px=fair_px,
+                reservation_px=reservation_px,
+                sigma_tau_bps=sigma_tau_bps,
+                q_norm=q_norm,
+                skew_bps=skew_bps,
+                half_spread_bps=0.5 * (bid_half_spread_bps + ask_half_spread_bps),
+                bid_px=None,
+                bid_sz=0.0,
+                ask_px=None,
+                ask_sz=0.0,
+                halt_reason="wide_spread_adverse_pause",
+                bid_half_spread_bps=bid_half_spread_bps,
+                ask_half_spread_bps=ask_half_spread_bps,
+                alpha_tox=alpha_tox,
+            )
+
     half_spread_bps = 0.5 * (bid_half_spread_bps + ask_half_spread_bps)
 
     raw_bid = reservation_px * (1.0 - bid_half_spread_bps * 1e-4)

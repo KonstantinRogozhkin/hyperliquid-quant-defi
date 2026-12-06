@@ -1183,14 +1183,22 @@ def compare_mm_model_variants(
     # Pre-bin trades once onto eval_df so every variant sees the exact same trade stream.
     trades_by_idx: dict[int, list[tuple[str, float, float]]] = {}
     if trades_df is not None and not trades_df.empty:
-        t_ts = pd.to_numeric(trades_df[tr_col_name], errors="coerce").fillna(0).to_numpy(dtype=np.int64)
-        l2_ts = eval_df[ts_col].to_numpy(dtype=np.int64)
-        min_eval_ts = int(l2_ts[0])
-        max_eval_ts = int(l2_ts[-1])
-        bins = np.searchsorted(l2_ts, t_ts, side="left")
-        for b_idx, t_t, row in zip(bins, t_ts, trades_df.itertuples(index=False), strict=False):
-            if min_eval_ts <= int(t_t) <= max_eval_ts and 0 <= int(b_idx) < len(eval_df):
-                trades_by_idx.setdefault(int(b_idx), []).append((str(row.side), float(row.px), float(row.sz)))
+        tdf_sim = trades_df
+        if "book_time_ms" in eval_df.columns and "trade_time_ms" in tdf_sim.columns:
+            valid_bt = pd.to_numeric(eval_df["book_time_ms"], errors="coerce")
+            valid_bt = valid_bt[valid_bt > 0]
+            if not valid_bt.empty:
+                min_bt_ms = int(valid_bt.min()) - 1_000
+                tdf_sim = tdf_sim[pd.to_numeric(tdf_sim["trade_time_ms"], errors="coerce").fillna(0) >= min_bt_ms]
+        if not tdf_sim.empty:
+            t_ts = pd.to_numeric(tdf_sim[tr_col_name], errors="coerce").fillna(0).to_numpy(dtype=np.int64)
+            l2_ts = eval_df[ts_col].to_numpy(dtype=np.int64)
+            min_eval_ts = int(l2_ts[0])
+            max_eval_ts = int(l2_ts[-1])
+            bins = np.searchsorted(l2_ts, t_ts, side="left")
+            for b_idx, t_t, row in zip(bins, t_ts, tdf_sim.itertuples(index=False), strict=False):
+                if min_eval_ts <= int(t_t) <= max_eval_ts and 0 <= int(b_idx) < len(eval_df):
+                    trades_by_idx.setdefault(int(b_idx), []).append((str(row.side), float(row.px), float(row.sz)))
 
     eff_maker_fee = eff_params.effective_maker_fee_bps()
 

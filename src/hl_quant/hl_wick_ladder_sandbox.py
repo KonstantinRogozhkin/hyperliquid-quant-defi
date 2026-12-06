@@ -18,7 +18,7 @@ verified and approved.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import math
 from typing import Any, Mapping, Sequence
 
@@ -202,6 +202,8 @@ class ReversalCorrelationReport:
     effective_independent_bets: float
     recommended_max_concurrent_coins: int
     recommended_exposure_scale: float
+    insufficient_pairs: list[tuple[str, str]] = field(default_factory=list)
+    has_incomplete_evidence: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -310,6 +312,33 @@ def simulate_wick_ladder_event(
         t_sec, low_px, high_px, close_px = _parse_path_bar(raw_bar)
         if close_px <= 0.0 or low_px <= 0.0 or high_px <= 0.0:
             continue
+
+        # 0. Enforce holding deadline BEFORE processing any post-deadline rung fills or maker TP:
+        # an expired ladder must exit immediately via IOC stop/time-stop instead of acquiring
+        # new exposure or taking favorable maker exits past cfg.time_stop_sec.
+        if filled_qty > 0.0 and first_fill_sec is not None:
+            elapsed_hold = max(0.0, t_sec - first_fill_sec)
+            if elapsed_hold >= cfg.time_stop_sec:
+                cur_avg = filled_notional / filled_qty
+                cur_stop = (
+                    cur_avg * (1.0 - cfg.stop_loss_pct / 100.0)
+                    if side_norm == "buy"
+                    else cur_avg * (1.0 + cfg.stop_loss_pct / 100.0)
+                )
+                hit_stop = (low_px <= cur_stop) if side_norm == "buy" else (high_px >= cur_stop)
+                if hit_stop:
+                    exit_px = cur_stop
+                    exit_reason = "stop_loss"
+                    exit_order_type = cfg.stop_order_type
+                    exit_fee_slip_usd = (filled_qty * exit_px) * ((cfg.taker_fee_bps + cfg.stop_slippage_bps) / 1e4)
+                else:
+                    exit_px = close_px
+                    exit_reason = "time_stop"
+                    exit_order_type = cfg.stop_order_type
+                    exit_fee_slip_usd = (filled_qty * exit_px) * (cfg.taker_fee_bps / 1e4)
+                hold_sec = elapsed_hold
+                break
+
         last_close = close_px
         last_sec = t_sec
 
@@ -741,6 +770,7 @@ def compute_reversal_correlation_matrix(
     corr_mat: dict[str, dict[str, float]] = {c: {c2: (1.0 if c == c2 else 0.0) for c2 in coins} for c in coins}
     off_diag: list[float] = []
     high_pairs: list[tuple[str, str, float]] = []
+    insufficient_pairs: list[tuple[str, str]] = []
 
     for i in range(n_coins):
         ci = coins[i]
@@ -751,12 +781,14 @@ def compute_reversal_correlation_matrix(
             m_len = min(len(xi), len(xj))
             if m_len < 2:
                 rho = 0.0
+                insufficient_pairs.append((ci, cj))
             else:
                 a = xi[:m_len]
                 b = xj[:m_len]
                 mask = np.isfinite(a) & np.isfinite(b)
                 if int(np.sum(mask)) < 2:
                     rho = 0.0
+                    insufficient_pairs.append((ci, cj))
                 else:
                     av = a[mask]
                     bv = b[mask]
@@ -789,6 +821,8 @@ def compute_reversal_correlation_matrix(
         effective_independent_bets=round(n_eff, 4),
         recommended_max_concurrent_coins=rec_max_coins,
         recommended_exposure_scale=rec_scale,
+        insufficient_pairs=insufficient_pairs,
+        has_incomplete_evidence=bool(insufficient_pairs),
     )
 
 
@@ -823,7 +857,7 @@ def evaluate_wick_ladder_sandbox(
     }
     if corr_report is None:
         blocking_reasons.append("missing_cross_coin_reversal_correlation")
-    elif len(distinct_trade_coins) >= 2 and len(corr_report.coins) < 2:
+    elif (len(distinct_trade_coins) >= 2 and len(corr_report.coins) < 2) or corr_report.has_incomplete_evidence:
         blocking_reasons.append("insufficient_cross_coin_reversal_correlation")
     elif corr_report.high_corr_pairs:
         blocking_reasons.append("high_cross_coin_reversal_correlation")

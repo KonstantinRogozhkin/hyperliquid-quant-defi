@@ -1451,3 +1451,142 @@ def test_verify_live_borrow_falls_back_to_equivalent_alias_when_exact_quote_stal
     assert res.venue == "fresh_hyperlend"
     assert res.reason == "ok"
     assert res.borrow_apr_pct == pytest.approx(9.5)
+
+
+def test_wick_ladder_enforces_time_stop_before_post_deadline_fills_and_take_profit() -> None:
+    """Codex P2: observations arriving after time_stop_sec must close via time_stop before post-deadline fills or TP."""
+    cfg = wick.WickLadderConfig(
+        rungs_pct=(2.0, 4.0),
+        take_profit_pct=1.0,
+        stop_loss_pct=5.0,
+        time_stop_sec=900.0,
+    )
+    res_tp = wick.simulate_wick_ladder_event(
+        event_id="ev_tp_after_expiry",
+        coin="BTC",
+        ts_ms=1_760_000_000_000,
+        anchor_px=100.0,
+        price_path=[(0.0, 97.5), (901.0, 99.5)],
+        cfg=cfg,
+    )
+    assert res_tp.exit_reason == "time_stop"
+    assert res_tp.rungs_filled == 1
+    assert res_tp.hold_sec == pytest.approx(901.0)
+
+    res_fill = wick.simulate_wick_ladder_event(
+        event_id="ev_fill_after_expiry",
+        coin="BTC",
+        ts_ms=1_760_000_000_000,
+        anchor_px=100.0,
+        price_path=[(0.0, 97.5), (901.0, 96.0)],
+        cfg=cfg,
+    )
+    assert res_fill.exit_reason == "time_stop"
+    assert res_fill.rungs_filled == 1  # Rung 2 at 96.0 must NOT fill after expiry!
+
+
+def test_wick_ladder_sandbox_blocks_empty_or_single_obs_correlation_vectors() -> None:
+    """Codex P2: empty/single-obs coin vectors must be flagged as incomplete evidence, not zero correlation."""
+    t_base = 1_760_000_000_000
+    clean_multi_coin = [
+        {
+            "event_id": f"ev_{i}",
+            "coin": "BTC" if i % 2 == 0 else "ETH",
+            "ts_ms": t_base + i * 48 * 3_600_000,
+            "rungs_filled": 2,
+            "net_pnl_usd": 50.0,
+            "stopped_out": False,
+        }
+        for i in range(12)
+    ]
+    eval_empty = wick.evaluate_wick_ladder_sandbox(
+        clean_multi_coin,
+        coin_returns_by_event={"BTC": [], "ETH": []},
+    )
+    assert eval_empty["oos_stress_gates_passed"] is False
+    assert "insufficient_cross_coin_reversal_correlation" in eval_empty["blocking_reasons"]
+    assert eval_empty["reversal_correlation_report"]["has_incomplete_evidence"] is True
+
+
+def test_conditional_ev_reapplies_wide_spread_adverse_pause() -> None:
+    """Codex P1: conditional EV spread replacement must not bypass max_quoting_half_spread_bps pause."""
+    params = mm.ASParams(
+        horizon_sec=5.0,
+        default_sigma_bps=10.0,
+        max_quoting_half_spread_bps=8.0,
+    )
+    book = mm.L2BookSnapshot(
+        coin="ETH",
+        observed_ms=1_760_000_000_000,
+        best_bid=2_000.0,
+        best_ask=2_000.2,
+        bid_sz1=10.0,
+        ask_sz1=10.0,
+        imbalance5=0.0,
+        mid_px=2_000.1,
+        microprice=2_000.1,
+        book_spread_bps=1.0,
+    )
+    cal = evm.ConditionalMMCalibration(
+        global_prior=evm.ConditionalMMCellParams(
+            a_fill=0.4,
+            k_fill=0.05,
+            as_base_bps=10.0,
+            as_decay_per_bp=0.0,
+            sample_count=100,
+        ),
+    )
+    dec = mm.compute_as_quotes(
+        book=book,
+        spec=AssetSpec("ETH", sz_decimals=3, max_leverage=20),
+        params=params,
+        inventory_sz=0.0,
+        sigma_tau_bps=10.0,
+        conditional_ev_cal=cal,
+        conditional_ev_use_adverse=True,
+    )
+    assert dec.halt_reason == "wide_spread_adverse_pause"
+    assert dec.bid_px is None
+    assert dec.ask_px is None
+
+
+def test_compare_mm_model_variants_filters_historical_trades_before_recording_start() -> None:
+    """Codex P2: delayed historical trades (trade_time_ms < min(book_time_ms)-1000) must not create fills."""
+    eval_df = pd.DataFrame(
+        [
+            {
+                "recv_ms": 10_000,
+                "book_time_ms": 9_000,
+                "best_bid": 100.0,
+                "best_ask": 100.2,
+                "bid_sz1": 10.0,
+                "ask_sz1": 10.0,
+            },
+            {
+                "recv_ms": 12_000,
+                "book_time_ms": 11_000,
+                "best_bid": 100.0,
+                "best_ask": 100.2,
+                "bid_sz1": 10.0,
+                "ask_sz1": 10.0,
+            },
+        ]
+    )
+    trades_df = pd.DataFrame(
+        [
+            {
+                "recv_ms": 11_000,
+                "trade_time_ms": 1_000,  # historical trade before recording started!
+                "side": "A",
+                "px": 99.0,
+                "sz": 5.0,
+            }
+        ]
+    )
+    rep = evm.compare_mm_model_variants(
+        eval_df,
+        trades_df=trades_df,
+        spec=AssetSpec("ETH", sz_decimals=3, max_leverage=20),
+        params=mm.ASParams(horizon_sec=5.0),
+    )
+    assert rep["variants"]["as_baseline"]["fills"] == 0
