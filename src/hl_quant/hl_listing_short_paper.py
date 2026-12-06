@@ -622,6 +622,48 @@ def fetch_intrahour_candles(
     return [dedup[k] for k in sorted(dedup)]
 
 
+def _resolve_btc_price_at_ms(
+    client: httpx.Client,
+    target_ms: int,
+    fallback_btc_px: float,
+    *,
+    interval: str = "15m",
+    info_url: str = HL_INFO_URL,
+    candle_highs_by_coin: dict[str, list[dict[str, Any]]] | None = None,
+) -> float:
+    """Resolve BTC perp price at a historical intrahour stop timestamp (falls back to ``fallback_btc_px``)."""
+    eff_iv = str(interval or "15m").strip()
+    step_ms = _INTRAHOUR_INTERVAL_MS.get(eff_iv, 15 * MINUTE_MS)
+    bars: list[dict[str, Any]] = []
+    if candle_highs_by_coin is not None and candle_highs_by_coin.get("BTC"):
+        bars = list(candle_highs_by_coin.get("BTC") or [])
+    else:
+        win_lo = max(0, int(target_ms) - step_ms)
+        win_hi = int(target_ms) + step_ms
+        try:
+            bars = fetch_intrahour_candles(client, "BTC", win_lo, win_hi, interval=eff_iv, info_url=info_url)
+        except Exception:
+            bars = []
+    best_px = 0.0
+    best_dist: int | None = None
+    for b in bars:
+        if not isinstance(b, dict):
+            continue
+        t_open = int(_f(b.get("t"), -1.0)) if b.get("t") is not None else -1
+        t_close = int(_f(b.get("T"), -1.0)) if b.get("T") is not None else -1
+        px = _f(b.get("o", b.get("open"))) or _f(b.get("c", b.get("close")))
+        if px <= 0.0 or t_open < 0:
+            continue
+        if t_close >= 0 and t_open <= target_ms <= t_close:
+            return px
+        if t_open <= target_ms:
+            dist = target_ms - t_open
+            if best_dist is None or dist < best_dist:
+                best_dist = dist
+                best_px = px
+    return best_px if best_px > 0.0 else fallback_btc_px
+
+
 def funding_usd_per_unit(events: list[tuple[int, float]], hourly_opens: dict[int, float], fallback_px: float) -> float:
     """Sum ``rate x price at settlement`` over funding events (USD per 1 base unit, longs pay +rate).
 
@@ -787,41 +829,14 @@ def run_listing_short_paper_tick(
         if coin in live_names and coin not in confirmed_delisted and coin not in positions and coin not in pending:
             pending[coin] = {"first_seen_ms": ts, "status": "pending", "seeded": True}
 
-    # 2) Funding accrual since each position's last settled timestamp (short receives +rate, BTC hedge long pays +rate).
-    # Per-position watermarks only advance to actual settled timestamps so a tick right after :00 (before HL indexes
-    # the settlement) never permanently drops that hour's funding.
+    # 2) Market-status evaluation, intrahour stop detection, and stop-time-aligned funding & exits.
+    # Resolve intrahour stop timestamps BEFORE accruing funding so a position stopped at e.g. 10:45
+    # and discovered at 11:38 neither accrues the 11:00 funding settlement nor values its BTC hedge
+    # at the later 11:38 BTC price.
     last_funding_ms = int(st.get("last_funding_ms") or 0)
-    btc_cache: dict[int, tuple[float, int]] = {}
+    btc_funding_cache: dict[tuple[int, int], tuple[float, int]] = {}
     max_settled_ms = last_funding_ms
-    for coin, pos in positions.items():
-        coin_start = pos.last_coin_funding_ms or max(last_funding_ms, pos.entry_ms)
-        btc_start = pos.last_btc_funding_ms or max(last_funding_ms, pos.entry_ms)
-        pos.last_coin_funding_ms = coin_start
-        pos.last_btc_funding_ms = btc_start
-        fallback = pos.last_mark_px or pos.entry_px
-        coin_is_live = coin in live_names and coin not in confirmed_delisted and marks.get(coin, 0.0) > 0.0
-        coin_usd, coin_max_t = (
-            _fetch_funding_usd_per_unit(client, coin, coin_start, ts, fallback, info_url)
-            if coin_is_live
-            else (0.0, 0)
-        )
-        if btc_start not in btc_cache:
-            btc_cache[btc_start] = _fetch_funding_usd_per_unit(
-                client, "BTC", btc_start, ts, pos.last_btc_px or pos.btc_entry_px, info_url
-            )
-        btc_usd, btc_max_t = btc_cache[btc_start]
-        if coin_max_t > coin_start:
-            pos.last_coin_funding_ms = coin_max_t
-            max_settled_ms = max(max_settled_ms, coin_max_t)
-        if btc_max_t > btc_start:
-            pos.last_btc_funding_ms = btc_max_t
-            max_settled_ms = max(max_settled_ms, btc_max_t)
-        accrued = coin_usd * pos.size - btc_usd * pos.btc_size
-        pos.funding_usd += accrued
-        st["funding_pnl_usd"] = _f(st.get("funding_pnl_usd")) + accrued
-    st["last_funding_ms"] = max_settled_ms if positions else ts
 
-    # 3) Market-status state machine & exits (intra-hour high stop + missing-market vs confirmed-delisting).
     for coin in list(positions):
         pos = positions[coin]
         live_mark = marks.get(coin, 0.0)
@@ -902,6 +917,55 @@ def run_listing_short_paper_tick(
             max_high_px=max_high_opt,
             market_status=m_status,
         )
+
+        # Effective exit time & BTC hedge valuation price (aligned with intrahour stop time when triggered).
+        eff_exit_ms = ts
+        eff_btc_exit_px = btc_px
+        trig_ms_raw = stop_sig.get("trigger_ms")
+        if (
+            reason == "catastrophe_stop"
+            and stop_sig["triggered"]
+            and trig_ms_raw is not None
+            and pos.entry_ms <= int(trig_ms_raw) < ts
+        ):
+            eff_exit_ms = int(trig_ms_raw)
+            eff_btc_exit_px = _resolve_btc_price_at_ms(
+                client,
+                eff_exit_ms,
+                btc_px,
+                interval=cfg.intrahour_candle_interval,
+                info_url=info_url,
+                candle_highs_by_coin=candle_highs_by_coin,
+            )
+
+        # Accrue funding strictly through eff_exit_ms (never past an intrahour stop timestamp).
+        coin_start = pos.last_coin_funding_ms or max(last_funding_ms, pos.entry_ms)
+        btc_start = pos.last_btc_funding_ms or max(last_funding_ms, pos.entry_ms)
+        pos.last_coin_funding_ms = coin_start
+        pos.last_btc_funding_ms = btc_start
+        fallback = pos.last_mark_px or pos.entry_px
+        coin_is_live = coin in live_names and coin not in confirmed_delisted and live_mark > 0.0
+        coin_usd, coin_max_t = (
+            _fetch_funding_usd_per_unit(client, coin, coin_start, eff_exit_ms, fallback, info_url)
+            if coin_is_live
+            else (0.0, 0)
+        )
+        btc_cache_key = (btc_start, eff_exit_ms)
+        if btc_cache_key not in btc_funding_cache:
+            btc_funding_cache[btc_cache_key] = _fetch_funding_usd_per_unit(
+                client, "BTC", btc_start, eff_exit_ms, pos.last_btc_px or pos.btc_entry_px, info_url
+            )
+        btc_usd, btc_max_t = btc_funding_cache[btc_cache_key]
+        if coin_max_t > coin_start:
+            pos.last_coin_funding_ms = coin_max_t
+            max_settled_ms = max(max_settled_ms, coin_max_t)
+        if btc_max_t > btc_start:
+            pos.last_btc_funding_ms = btc_max_t
+            max_settled_ms = max(max_settled_ms, btc_max_t)
+        accrued = coin_usd * pos.size - btc_usd * pos.btc_size
+        pos.funding_usd += accrued
+        st["funding_pnl_usd"] = _f(st.get("funding_pnl_usd")) + accrued
+
         if reason is None:
             continue
 
@@ -930,8 +994,8 @@ def run_listing_short_paper_tick(
             exit_px = live_mark if live_mark > 0.0 else (pos.last_mark_px or pos.entry_px)
             exit_px_source = "live_mark"
 
-        exit_cost = leg_costs_usd(pos.size * exit_px, pos.btc_size * btc_px, cfg)
-        price_pnl = position_mtm(pos, exit_px, btc_px)
+        exit_cost = leg_costs_usd(pos.size * exit_px, pos.btc_size * eff_btc_exit_px, cfg)
+        price_pnl = position_mtm(pos, exit_px, eff_btc_exit_px)
         net = price_pnl + pos.funding_usd - pos.costs_usd - exit_cost
         st["realized_pnl_usd"] = _f(st.get("realized_pnl_usd")) + price_pnl
         st["costs_usd"] = _f(st.get("costs_usd")) + exit_cost
@@ -943,7 +1007,7 @@ def run_listing_short_paper_tick(
                 "action": "CLOSE_SHORT",
                 "coin": coin,
                 "entry_ms": pos.entry_ms,
-                "exit_ms": ts,
+                "exit_ms": eff_exit_ms,
                 "exit_reason": reason,
                 "market_status": m_status,
                 "missing_ticks": pos.missing_ticks,
@@ -955,7 +1019,7 @@ def run_listing_short_paper_tick(
                 "exit_px": round(exit_px, 8),
                 "notional_usd": round(pos.notional_usd, 2),
                 "btc_entry_px": pos.btc_entry_px,
-                "btc_exit_px": btc_px,
+                "btc_exit_px": eff_btc_exit_px,
                 "price_pnl_usd": round(price_pnl, 2),
                 "funding_usd": round(pos.funding_usd, 2),
                 "costs_usd": round(pos.costs_usd + exit_cost, 2),
@@ -966,6 +1030,7 @@ def run_listing_short_paper_tick(
             }
         )
         del positions[coin]
+    st["last_funding_ms"] = max_settled_ms if positions else ts
 
     # Equity / drawdown before entries (entries are sized off current equity).
     def _valuation_mark(c: str, p: ListingPosition) -> float:

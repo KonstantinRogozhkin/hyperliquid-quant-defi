@@ -727,7 +727,10 @@ def test_real_strategy_writers_stamp_ticks_and_establish_current_deploy_epoch(
     # Verify compute_deploy_epoch_comparison establishes non-null current_epoch for every real writer!
     ep = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
     assert ep["current_build_sha"] == target_sha
-    assert ep["portfolio_summary"]["active_sleeves_in_current_epoch"] == 4
+    # cross_dex_paper & stat_arb_paper are capital-eligible production sleeves;
+    # unallocated listing_short_paper & mm_as stay in sleeves[*] but are excluded from headline portfolio totals!
+    assert ep["portfolio_summary"]["active_sleeves_in_current_epoch"] == 2
+    assert sorted(ep["portfolio_summary"]["excluded_experimental_sleeves"]) == ["listing_short_paper", "mm_as"]
     for strat_id in ("cross_dex_paper", "stat_arb_paper", "listing_short_paper", "mm_as"):
         cur = ep["sleeves"][strat_id]["current_epoch"]
         assert cur is not None, f"{strat_id} failed to establish current_epoch from real ticks.parquet"
@@ -742,3 +745,149 @@ def test_real_strategy_writers_stamp_ticks_and_establish_current_deploy_epoch(
     td.stamp_strategy_tick_artifacts(st_mock, tr_mock, cfg={"k": 1}, ts_ms=t0, tick_rows=tk_mock)
     assert tk_mock[0]["build_sha"] == target_sha
     assert tk_mock[0]["config_hash"] == st_mock["config_hash"] != "unknown"
+
+
+def test_pair_controller_reconciles_retired_pairs_on_shared_leg_rotation() -> None:
+    """Codex P2: rotating ETH/BTC into SOL/BTC must not allocate SOL/BTC's shared BTC hedge to retired ETH/BTC."""
+    t0 = 1_796_400_000_000
+    ctrl = ex.PairExecutionController.from_pair_groups(
+        [{"ETH": 0.5, "BTC": -0.5}],
+        equity_usd=1_000.0,
+        opened_ms=t0,
+        unhedged_ttl_s=60.0,
+        max_residual_usd=25.0,
+    )
+    # Rotate to SOL/BTC sharing the BTC short leg
+    ctrl.sync_pair_groups([{"SOL": 0.5, "BTC": -0.5}], equity_usd=1_000.0, opened_ms=t0 + 10_000)
+
+    # Fully hedged book for SOL/BTC (ETH flat, SOL=+500, BTC=-500) -> ONLY SOL/BTC hedged, ETH/BTC pruned!
+    evals = ctrl.evaluate_pair_states(t0 + 20_000, {"SOL": 500.0, "BTC": -500.0})
+    assert len(evals) == 1
+    assert evals[0]["pair_id"] == ex.canonical_pair_id({"SOL": 0.5, "BTC": -0.5})
+    assert evals[0]["action"] == ex.PAIR_ACTION_HOLD
+    assert evals[0]["status"] == ex.PAIR_STATUS_HEDGED
+    assert evals[0]["residual_usd"] == pytest.approx(0.0)
+    assert len(ctrl.pairs) == 1
+
+    # Also verify a retired pair with genuine leftover non-shared exposure requests unwind (NEVER chase) while active pair stays hedged!
+    ctrl2 = ex.PairExecutionController.from_pair_groups(
+        [{"ETH": 0.5, "BTC": -0.5}],
+        equity_usd=1_000.0,
+        opened_ms=t0,
+        unhedged_ttl_s=60.0,
+        max_residual_usd=25.0,
+    )
+    ctrl2.sync_pair_groups([{"SOL": 0.5, "BTC": -0.5}], equity_usd=1_000.0, opened_ms=t0 + 10_000)
+    evals2 = ctrl2.evaluate_pair_states(t0 + 20_000, {"SOL": 500.0, "BTC": -500.0, "ETH": 200.0})
+    by_id = {e["pair_id"]: e for e in evals2}
+    sol_pid = ex.canonical_pair_id({"SOL": 0.5, "BTC": -0.5})
+    eth_pid = ex.canonical_pair_id({"ETH": 0.5, "BTC": -0.5})
+    assert by_id[sol_pid]["action"] == ex.PAIR_ACTION_HOLD
+    assert by_id[sol_pid]["status"] == ex.PAIR_STATUS_HEDGED
+    assert by_id[eth_pid]["retired"] is True
+    assert by_id[eth_pid]["action"] == ex.PAIR_ACTION_TTL_UNWIND_FIRST_LEG
+    assert by_id[eth_pid]["unwind_coin"] == "ETH"
+    assert by_id[eth_pid]["chase_coin"] is None
+
+
+def test_deploy_epoch_listing_short_costs_valuation_apr_and_sandbox_exclusion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex P2: verify (1) Listing Short costs_usd trades & cumulative ticks, (2) full valuation-interval APR, (3) Sandbox exclusion & graduation."""
+    monkeypatch.setenv("HL_BUILD_SHA", "sha_new")
+    h_ms = 3_600_000
+    t0 = 1_796_000_000_000
+
+    # 1) Codex exact APR example: $100,000 (old SHA, 0h) -> $100,001 (new SHA, 1h) -> $100,002 (new SHA, 2h)
+    # 2h valuation span for +0.002% return -> 8.76% APR (NOT 17.52%!)
+    _write_sleeve_artifacts(
+        tmp_path / "hl_cross_dex_paper",
+        [
+            {"ts_ms": t0, "equity_usd": 100_000.0, "build_sha": "sha_old", "config_hash": "c0"},
+            {"ts_ms": t0 + 1 * h_ms, "equity_usd": 100_001.0, "build_sha": "sha_new", "config_hash": "c1"},
+            {"ts_ms": t0 + 2 * h_ms, "equity_usd": 100_002.0, "build_sha": "sha_new", "config_hash": "c1"},
+        ],
+    )
+
+    # 2) Listing Short persisted costs_usd (both CLOSE_SHORT trade row AND cumulative ticks.parquet)
+    _write_sleeve_artifacts(
+        tmp_path / "hl_listing_short_paper",
+        [
+            {"ts_ms": t0, "equity_usd": 50_000.0, "costs_usd": 0.0, "build_sha": "sha_old", "config_hash": "l0"},
+            {"ts_ms": t0 + 1 * h_ms, "equity_usd": 50_080.0, "costs_usd": 20.0, "build_sha": "sha_new", "config_hash": "l1"},
+            {"ts_ms": t0 + 3 * h_ms, "equity_usd": 50_155.0, "costs_usd": 45.0, "build_sha": "sha_new", "config_hash": "l1"},
+        ],
+        [
+            {
+                "ts_ms": t0 + 3 * h_ms,
+                "action": "CLOSE_SHORT",
+                "coin": "NEW",
+                "costs_usd": 45.0,
+                "net_pnl_usd": 155.0,
+                "build_sha": "sha_new",
+                "config_hash": "l1",
+            }
+        ],
+    )
+
+    # 3) Unallocated Sandbox metamodel & mm_as running 30h with big virtual P&L must NOT pollute portfolio totals or cleanliness!
+    _write_sleeve_artifacts(
+        tmp_path / "hl_metamodel",
+        [
+            {"tick_hour_ms": t0, "equity_usd": 10_000.0, "build_sha": "sha_new", "config_hash": "m1"},
+            {"tick_hour_ms": t0 + 30 * h_ms, "equity_usd": 10_500.0, "build_sha": "sha_new", "config_hash": "m1"},
+        ],
+    )
+    _write_sleeve_artifacts(
+        tmp_path / "hl_mm_paper_queue",
+        [
+            {"tick_ms": t0, "equity_usd": 10_000.0, "build_sha": "sha_new", "config_hash": "q1"},
+            {"tick_ms": t0 + 30 * h_ms, "equity_usd": 10_300.0, "build_sha": "sha_new", "config_hash": "q1"},
+        ],
+    )
+
+    res = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+
+    # Check (1) APR uses full 2h valuation interval -> 8.76%
+    cd_cur = res["sleeves"]["cross_dex_paper"]["current_epoch"]
+    assert cd_cur["net_pnl_usd"] == pytest.approx(2.0)
+    assert cd_cur["annualized_apr_pct"] == pytest.approx(8.76, abs=0.02)
+
+    # Check (2) Listing Short fees & fee_to_gross_ratio recognized from costs_usd (45 / (155 + 45) = 0.225)
+    ls_cur = res["sleeves"]["listing_short_paper"]["current_epoch"]
+    assert ls_cur["fees_usd"] == pytest.approx(45.0)
+    assert ls_cur["fee_to_gross_ratio"] == pytest.approx(45.0 / 200.0, rel=1e-3)
+
+    # Also verify cumulative tick-cost delta works when trades.parquet is empty!
+    (tmp_path / "hl_listing_short_paper" / "trades.parquet").unlink()
+    res_ticks_only = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+    assert res_ticks_only["sleeves"]["listing_short_paper"]["current_epoch"]["fees_usd"] == pytest.approx(45.0)
+
+    # Check (3) Unallocated Sandbox sleeves visible per-sleeve, excluded from headline portfolio totals & 24h cleanliness
+    assert res["sleeves"]["metamodel"]["current_epoch"]["duration_hours"] == pytest.approx(30.0)
+    assert res["sleeves"]["mm_as"]["current_epoch"]["duration_hours"] == pytest.approx(30.0)
+    assert res["current_epoch_hours"] == pytest.approx(1.0)  # only cross_dex_paper (1h) is eligible!
+    assert res["is_clean_post_deploy_sample"] is False
+    assert res["current_epoch_net_pnl_usd"] == pytest.approx(2.0)
+    assert sorted(res["portfolio_summary"]["excluded_experimental_sleeves"]) == [
+        "listing_short_paper",
+        "metamodel",
+        "mm_as",
+    ]
+
+    # Once Autopilot allocates capital to mm_as_sleeve, it graduates into portfolio totals!
+    ap_dir = tmp_path / "hl_autopilot"
+    ap_dir.mkdir(parents=True, exist_ok=True)
+    (ap_dir / "state.json").write_text(
+        json.dumps({"sleeve_allocations_usd": {"mm_as_sleeve": 5_000.0}}),
+        encoding="utf-8",
+    )
+    res_grad = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+    assert sorted(res_grad["portfolio_summary"]["excluded_experimental_sleeves"]) == [
+        "listing_short_paper",
+        "metamodel",
+    ]
+    assert res_grad["current_epoch_hours"] == pytest.approx(30.0)
+    assert res_grad["is_clean_post_deploy_sample"] is True
+    assert res_grad["current_epoch_net_pnl_usd"] == pytest.approx(302.0)

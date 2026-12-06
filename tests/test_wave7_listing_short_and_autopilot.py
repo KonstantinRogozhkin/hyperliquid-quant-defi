@@ -1073,3 +1073,143 @@ def test_p1_3_xs_cluster_cap_does_not_dilute_non_xs_sleeves_when_individual_and_
     assert w_asym["xsec_alpha_paper"] + w_asym["xs_funding_shock_paper"] == pytest.approx(0.25, abs=1e-4)
     assert w_asym["cross_dex_paper"] == pytest.approx(0.40, abs=1e-4)
     assert sum(w_asym.values()) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_p1_3_xs_cluster_cap_breach_triggers_scoped_remediation_bypassing_payback_gate(tmp_path: Path) -> None:
+    """An existing portfolio above max_xs_cluster_weight must trigger xs_cluster_cap remediation even when trimming profitable XS sleeves fails carry payback."""
+    now_ms = T0 + 10 * DAY
+    run_root = tmp_path / "xs_breach"
+    ap_dir = run_root / "hl_autopilot"
+    ap_dir.mkdir(parents=True, exist_ok=True)
+
+    # Seed two profitable XS sleeves (each 25% APR >> 5% Tier-0)
+    for folder, sid in (
+        ("hl_xsec_alpha_paper", "xsec_alpha_paper"),
+        ("hl_xs_funding_shock_paper", "xs_funding_shock_paper"),
+    ):
+        s_dir = run_root / folder
+        s_dir.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {"ts_ms": now_ms - (30 - i) * DAY, "equity_usd": 50_000.0 * ((1.0007) ** i)}
+            for i in range(31)
+        ]
+        pd.DataFrame(rows).to_parquet(s_dir / "ticks.parquet", index=False)
+        (s_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "strategy_id": sid,
+                    "starting_capital_usd": 50_000.0,
+                    "equity_usd": rows[-1]["equity_usd"],
+                    "gross_notional_usd": 35_000.0,
+                    "positions": {"BTC": {"notional_usd": 10_000.0}},
+                    "last_tick_ms": now_ms - HOUR,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    # Existing Autopilot state holds 50% combined XS (25% + 25% > 25% cluster cap!)
+    prior_weights = {
+        "xsec_alpha_paper": 0.25,
+        "xs_funding_shock_paper": 0.25,
+        "tier0_lending_reserve": 0.50,
+    }
+    (ap_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "gross_equity_usd": 100_000.0,
+                "net_equity_usd": 100_000.0,
+                "actual_weights": prior_weights,
+                "target_weights": prior_weights,
+                "last_target_weights": prior_weights,
+                "last_post_rebal_weights": prior_weights,
+                "sleeve_allocations_usd": {
+                    "xsec_alpha_paper": 25_000.0,
+                    "xs_funding_shock_paper": 25_000.0,
+                    "tier0_lending_reserve": 50_000.0,
+                },
+                "last_tick_ms": now_ms - HOUR,
+                "last_rebalance_ms": now_ms - 48 * HOUR,
+                "sleeve_last_equity": {
+                    "xsec_alpha_paper": 50_000.0 * ((1.0007) ** 30),
+                    "xs_funding_shock_paper": 50_000.0 * ((1.0007) ** 30),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = ap.AutopilotConfig(
+        max_xs_cluster_weight=0.25,
+        enable_scoped_cap_remediation=True,
+        min_rebalance_gain_to_cost_ratio=2.0,
+        max_hlp_reserve_weight=0.0,
+        target_hlp_reserve_weight=0.0,
+        max_yield_stack_weight=0.0,
+        default_tier0_lending_apr_pct=5.0,
+    )
+    flat_closes = {c: [100.0] * 45 for c in ap.CTA_UNIVERSE}
+    with httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(200, json=[]))) as client:
+        res = ap.run_autopilot_tick(
+            client,
+            data_root=run_root,
+            state_dir=ap_dir,
+            cfg=cfg,
+            now_ms=now_ms,
+            daily_closes=flat_closes,
+        )
+    st = res["state"]
+    rt = st["risk_telemetry"]
+    assert "xs_cluster_cap" in rt["emergency_breach_triggers"]
+    assert rt["rebalanced_this_tick"] is True
+    aw = st["actual_weights"]
+    xs_after = aw.get("xsec_alpha_paper", 0.0) + aw.get("xs_funding_shock_paper", 0.0)
+    assert xs_after <= 0.25 + 1e-4
+
+
+def test_p0_1_intrahour_stop_aligns_exit_time_btc_hedge_and_funding(tmp_path: Path) -> None:
+    """An intrahour stop at 10:45 discovered at 11:38 must close BTC hedge at 10:45 price and exclude 11:00 funding."""
+    hl = _Wave7FakeHL()
+    cfg = lsp.ListingShortConfig(starting_capital_usd=100_000.0, stop_loss_frac=1.0, stop_slippage_bps=50.0)
+    with httpx.Client(transport=httpx.MockTransport(hl.handler)) as client:
+        entry_ms = _open_listing_short_position(hl, client, tmp_path, cfg, entry_px=1.0)
+        # Entry was at T0 + 2d + 01:00; stop triggers at +45m (01:45), tick arrives at +98m (02:38)
+        stop_ts = entry_ms + 45 * MINUTE
+        tick_ts = entry_ms + 98 * MINUTE
+        post_stop_funding_ts = entry_ms + HOUR  # 02:00 funding occurs AFTER 01:45 stop!
+
+        # 02:00 funding settlement on NEW and BTC (must NOT be accrued to the position stopped at 01:45!)
+        hl.funding["NEW"] = [{"time": post_stop_funding_ts, "fundingRate": "0.05"}]
+        hl.funding["BTC"] = [{"time": post_stop_funding_ts, "fundingRate": "0.02"}]
+
+        # Live marks at 02:38: NEW retraced to $1.10, BTC dropped to $46,000 (whereas BTC was $52,000 at 01:45!)
+        hl.marks["NEW"] = 1.10
+        hl.marks["BTC"] = 46_000.0
+        candles = {
+            "NEW": [
+                _bar(entry_ms + 15 * MINUTE, 1.05, 1.30, 1.00, 1.20),
+                _bar(stop_ts, 1.80, 2.50, 1.50, 1.60),  # stop triggered at 01:45!
+                _bar(entry_ms + 75 * MINUTE, 1.20, 1.25, 1.05, 1.10),
+            ],
+            "BTC": [
+                _bar(stop_ts, 52_000.0, 52_200.0, 51_900.0, 52_100.0),  # BTC was $52,000 at 01:45!
+                _bar(entry_ms + 75 * MINUTE, 46_500.0, 46_600.0, 46_000.0, 46_000.0),
+            ],
+        }
+        r_stop = lsp.run_listing_short_paper_tick(
+            client,
+            state_dir=tmp_path,
+            cfg=cfg,
+            now_ms=tick_ts,
+            candle_highs_by_coin=candles,
+        )
+
+    assert r_stop["summary"]["open_positions"] == 0
+    tr = r_stop["closed_trades"][0]
+    assert tr["exit_reason"] == "catastrophe_stop"
+    assert tr["exit_ms"] == stop_ts
+    assert tr["btc_exit_px"] == pytest.approx(52_000.0)
+    assert tr["funding_usd"] == pytest.approx(0.0, abs=1e-6)
+    # Short leg loss: 10,000 * (1.0 - 2.01) = -$10,100; BTC long hedge gain: 0.3 * (52,000 - 50,000) = +$600 -> -$9,500
+    assert tr["price_pnl_usd"] == pytest.approx(-9_500.0, abs=1.0)

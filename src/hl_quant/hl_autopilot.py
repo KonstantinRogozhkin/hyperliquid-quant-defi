@@ -6220,6 +6220,15 @@ def run_autopilot_tick(
         or (actual_weights.get("spot_perp_paper", 0.0) * internal_hlp_share > 0.005)
     )
     hlp_cap_breach = (hlp_cap_excess > 0.0) and hlp_cap_reducible
+    actual_xs_cluster_w = sum(
+        max(0.0, _f(actual_weights.get(k), 0.0))
+        for k in actual_weights
+        if SLEEVE_RISK_CLUSTERS.get(k) == "xs_momentum_cluster"
+    )
+    xs_cluster_cap_breach = bool(
+        eff_cfg.max_xs_cluster_weight > 0.0
+        and actual_xs_cluster_w > eff_cfg.max_xs_cluster_weight + 0.005
+    )
     dd_stop_breach = bool(
         cfg.enable_sleeve_dd_brake
         and any(
@@ -6244,6 +6253,8 @@ def run_autopilot_tick(
         emergency_breach_triggers.append("reserve_floor")
     if hlp_cap_breach:
         emergency_breach_triggers.append("hlp_cap")
+    if xs_cluster_cap_breach:
+        emergency_breach_triggers.append("xs_cluster_cap")
     if dd_stop_breach:
         emergency_breach_triggers.append("sleeve_dd_stop")
     if cb_derisk_breach:
@@ -6256,7 +6267,7 @@ def run_autopilot_tick(
     )
     soft_cap_breach = bool(
         cfg.enable_scoped_cap_remediation
-        and (cta_cap_breach or hlp_cap_breach)
+        and (cta_cap_breach or hlp_cap_breach or xs_cluster_cap_breach)
         and not risk_emergency_breach
     )
 
@@ -6916,6 +6927,11 @@ def run_autopilot_tick(
                     sp_cut = min(scoped["spot_perp_paper"], excess_hlp / internal_hlp_share)
                     scoped["spot_perp_paper"] -= sp_cut
                     freed_w += sp_cut
+            if xs_cluster_cap_breach and eff_cfg.max_xs_cluster_weight > 0.0:
+                xs_cut = _enforce_xs_cluster_cap_on_weights(
+                    scoped, max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight
+                )
+                freed_w += xs_cut
             if freed_w > 1e-6:
                 t0_info_sc = sleeves.get("tier0_lending_reserve") or {}
                 eff_ys_cap_sc = _effective_yield_stack_cap(eff_cfg, t0_info_sc)
@@ -6933,6 +6949,14 @@ def run_autopilot_tick(
                     scoped["tier0_lending_reserve"] = scoped.get("tier0_lending_reserve", 0.0) + freed_w
             tot_sc = sum(scoped.values()) or 1.0
             eff_target_weights = {k: round(v / tot_sc, 4) for k, v in scoped.items()}
+            if eff_cfg.max_xs_cluster_weight > 0.0:
+                xs_round_trim_sc = _trim_rounded_xs_cluster_overflow(
+                    eff_target_weights, max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight
+                )
+                if xs_round_trim_sc > 0.0:
+                    eff_target_weights["tier0_lending_reserve"] = round(
+                        eff_target_weights.get("tier0_lending_reserve", 0.0) + xs_round_trim_sc, 4
+                    )
             diff_sc = round(1.0 - sum(eff_target_weights.values()), 4)
             if abs(diff_sc) > 0.0:
                 eff_target_weights["tier0_lending_reserve"] = round(

@@ -1073,6 +1073,7 @@ class PairExecutionState:
     residual_usd: float = 0.0
     unhedged_exposure_usd: float = 0.0
     unhedged_age_s: float = 0.0
+    retired: bool = False
 
     def __post_init__(self) -> None:
         raw_legs: Any = self.legs
@@ -1156,6 +1157,7 @@ class PairExecutionState:
             "residual_usd": round(self.residual_usd, 4),
             "unhedged_exposure_usd": round(self.unhedged_exposure_usd, 4),
             "unhedged_age_s": round(self.unhedged_age_s, 3),
+            "retired": bool(self.retired),
         }
 
     @classmethod
@@ -1180,6 +1182,7 @@ class PairExecutionState:
             residual_usd=float(data.get("residual_usd", 0.0) or 0.0),
             unhedged_exposure_usd=float(data.get("unhedged_exposure_usd", 0.0) or 0.0),
             unhedged_age_s=float(data.get("unhedged_age_s", 0.0) or 0.0),
+            retired=bool(data.get("retired", False)),
         )
 
 
@@ -1278,6 +1281,7 @@ class PairExecutionController:
                 existing.target_notional_by_leg = target_by_leg
             existing.unhedged_ttl_s = eff_ttl
             existing.max_residual_usd = eff_res
+            existing.retired = False
             return existing
 
         st = PairExecutionState(
@@ -1325,6 +1329,12 @@ class PairExecutionController:
             else:
                 for c, w in clean_pw.items():
                     aggregated[pid][c] = aggregated[pid].get(c, 0.0) + w
+        incoming_pids = set(aggregated)
+        for old_pid, old_st in list(self.pairs.items()):
+            if old_pid not in incoming_pids:
+                old_st.retired = True
+                old_st.target_notional_usd = 0.0
+                old_st.target_notional_by_leg = {c: 0.0 for c in old_st.legs}
         registered: list[str] = []
         for pid in sorted(aggregated):
             self.register_pair(
@@ -1337,7 +1347,7 @@ class PairExecutionController:
         return registered
 
     def _allocate_positions_to_pairs(self, positions_usd: dict[str, float]) -> dict[str, dict[str, float]]:
-        """Allocate live signed USD positions across registered pairs (exact 1:1 when disjoint)."""
+        """Allocate live signed USD positions across active pairs first, then leftover to retired pairs."""
         clean_pos: dict[str, float] = {}
         for raw_c, raw_v in (positions_usd or {}).items():
             c = str(raw_c or "").strip()
@@ -1355,33 +1365,61 @@ class PairExecutionController:
             for c in st.legs:
                 coin_memberships.setdefault(c, []).append(st)
 
+        def _distribute(sts: list[PairExecutionState], coin: str, amount: float) -> None:
+            if not sts or abs(amount) <= 1e-6:
+                return
+            if len(sts) == 1:
+                allocated[sts[0].pair_id][coin] = amount
+                return
+            aligned = [
+                (st, abs(float(st.target_notional_by_leg.get(coin, 0.0) or 0.0)))
+                for st in sts
+                if float(st.target_notional_by_leg.get(coin, 0.0) or 0.0) * amount > 0.0
+            ]
+            if not aligned:
+                aligned = [
+                    (st, max(abs(float(st.target_notional_by_leg.get(coin, 0.0) or 0.0)), float(st.target_notional_usd or 1.0)))
+                    for st in sts
+                ]
+            tot_w = sum(w for _, w in aligned)
+            if tot_w > 1e-12:
+                for st, w in aligned:
+                    allocated[st.pair_id][coin] = amount * (w / tot_w)
+            else:
+                share = amount / len(sts)
+                for st in sts:
+                    allocated[st.pair_id][coin] = share
+
         allocated: dict[str, dict[str, float]] = {pid: {c: 0.0 for c in st.legs} for pid, st in self.pairs.items()}
         for c, st_list in coin_memberships.items():
             pos_val = clean_pos.get(c, 0.0)
             if abs(pos_val) <= 1e-6:
                 continue
-            if len(st_list) == 1:
-                allocated[st_list[0].pair_id][c] = pos_val
-                continue
-            # Shared leg across multiple pairs: allocate proportionally to signed target weights aligned with pos_val.
-            aligned = [
-                (st, abs(float(st.target_notional_by_leg.get(c, 0.0) or 0.0)))
-                for st in st_list
-                if float(st.target_notional_by_leg.get(c, 0.0) or 0.0) * pos_val > 0.0
-            ]
-            if not aligned:
-                aligned = [
-                    (st, max(abs(float(st.target_notional_by_leg.get(c, 0.0) or 0.0)), float(st.target_notional_usd or 1.0)))
-                    for st in st_list
+            active_sts = [st for st in st_list if not st.retired]
+            retired_sts = [st for st in st_list if st.retired]
+            if active_sts and not retired_sts:
+                _distribute(active_sts, c, pos_val)
+            elif active_sts and retired_sts:
+                # Active pairs claim shared-leg exposure first up to their aligned target notionals;
+                # only genuine excess beyond active targets remains attributable to retired pairs.
+                aligned_active = [
+                    (st, abs(float(st.target_notional_by_leg.get(c, 0.0) or 0.0)))
+                    for st in active_sts
+                    if float(st.target_notional_by_leg.get(c, 0.0) or 0.0) * pos_val > 0.0
                 ]
-            tot_w = sum(w for _, w in aligned)
-            if tot_w > 1e-12:
-                for st, w in aligned:
-                    allocated[st.pair_id][c] = pos_val * (w / tot_w)
+                aligned_target_sum = sum(w for _, w in aligned_active)
+                if aligned_target_sum > 1e-6:
+                    active_claim_mag = min(abs(pos_val), aligned_target_sum)
+                    active_claim = math.copysign(active_claim_mag, pos_val)
+                    _distribute([st for st, _ in aligned_active], c, active_claim)
+                    rem_val = pos_val - active_claim
+                    if abs(rem_val) > 1e-6:
+                        _distribute(retired_sts, c, rem_val)
+                else:
+                    # Live position sign does not match any active target -> attribute to retired pairs.
+                    _distribute(retired_sts, c, pos_val)
             else:
-                share = pos_val / len(st_list)
-                for st in st_list:
-                    allocated[st.pair_id][c] = share
+                _distribute(retired_sts, c, pos_val)
         return allocated
 
     @staticmethod
@@ -1425,6 +1463,7 @@ class PairExecutionController:
         allocated = self._allocate_positions_to_pairs(positions_usd)
         results: list[dict[str, Any]] = []
 
+        pruned_retired: list[str] = []
         for pid in sorted(self.pairs):
             st = self.pairs[pid]
             leg_fills = allocated.get(pid, {c: 0.0 for c in st.legs})
@@ -1432,6 +1471,9 @@ class PairExecutionController:
                 st.filled_notional_by_leg[c] = round(float(leg_fills.get(c, 0.0) or 0.0), 4)
 
             gross_filled = sum(abs(st.filled_notional_by_leg.get(c, 0.0)) for c in st.legs)
+            if st.retired and gross_filled <= 1e-6:
+                pruned_retired.append(pid)
+                continue
             active_legs = [c for c in st.legs if abs(st.filled_notional_by_leg.get(c, 0.0)) > 1e-6]
 
             chase_coin: str | None = None
@@ -1516,7 +1558,21 @@ class PairExecutionController:
                         and chase_spread_bps > float(self.max_chase_spread_bps)
                     )
 
-                    if age_s >= float(st.unhedged_ttl_s):
+                    if st.retired:
+                        # Retired pair still holding stray exposure must unwind rather than chase a new second leg.
+                        chase_coin = None
+                        chase_side = None
+                        chase_notional_usd = 0.0
+                        chase_spread_bps = None
+                        if not within_residual or age_s >= float(st.unhedged_ttl_s):
+                            st.status = PAIR_STATUS_TTL_EXPIRED_UNWIND
+                            action = PAIR_ACTION_TTL_UNWIND_FIRST_LEG
+                            reason = "retired_pair_unwind"
+                        else:
+                            st.status = PAIR_STATUS_PARTIAL_UNHEDGED
+                            action = PAIR_ACTION_HOLD
+                            reason = "retired_within_residual"
+                    elif age_s >= float(st.unhedged_ttl_s):
                         st.status = PAIR_STATUS_TTL_EXPIRED_UNWIND
                         action = PAIR_ACTION_TTL_UNWIND_FIRST_LEG
                         reason = "unhedged_ttl_expired"
@@ -1548,6 +1604,8 @@ class PairExecutionController:
                     "unwind_notional_usd": unwind_notional_usd,
                 }
             )
+        for pid in pruned_retired:
+            self.pairs.pop(pid, None)
         return results
 
     def summary(self, evaluations: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -5661,7 +5719,7 @@ def execute_rebalance_cycle(
                 opened_ms=ts_now,
                 foreign_coins=foreign,
             )
-        elif pair_groups:
+        elif pair_groups is not None:
             eff_ctrl.sync_pair_groups(
                 pair_groups,
                 equity_usd=effective_perp_equity_usd(account),

@@ -4410,9 +4410,10 @@ def _extract_trade_row_fee_usd(rec: dict[str, Any], *, has_open_rows: bool) -> f
         if val is not None:
             return abs(val)
     if not has_open_rows:
-        rt_val = _opt_f(rec.get("round_trip_cost_usd"))
-        if rt_val is not None:
-            return abs(rt_val)
+        for k_rt in ("round_trip_cost_usd", "costs_usd"):
+            rt_val = _opt_f(rec.get(k_rt))
+            if rt_val is not None:
+                return abs(rt_val)
     return 0.0
 
 
@@ -4499,6 +4500,7 @@ def _compute_sleeve_deploy_epochs(
                         tick_fee = abs(fv)
                         break
                 tick_closed = max(0, int(_f(rec.get("closed_count"))))
+                cum_costs = _opt_f(rec.get("costs_usd"))
                 tick_records.append(
                     {
                         "ts_ms": int(ts_v),
@@ -4507,6 +4509,7 @@ def _compute_sleeve_deploy_epochs(
                         "build_sha": sha,
                         "config_hash": cfg_h,
                         "tick_fee_usd": tick_fee,
+                        "cum_costs_usd": abs(cum_costs) if cum_costs is not None else None,
                         "tick_closed_count": tick_closed,
                     }
                 )
@@ -4551,6 +4554,7 @@ def _compute_sleeve_deploy_epochs(
                         "trades": [],
                         "prev_ts_ms": prev_tk["ts_ms"] if prev_tk is not None else None,
                         "prev_eq": prev_tk["eq"] if prev_tk is not None else None,
+                        "prev_cum_costs_usd": prev_tk.get("cum_costs_usd") if prev_tk is not None else None,
                     }
                 )
             else:
@@ -4606,6 +4610,7 @@ def _compute_sleeve_deploy_epochs(
                         "trades": [rec],
                         "prev_ts_ms": None,
                         "prev_eq": None,
+                        "prev_cum_costs_usd": None,
                     }
                 )
             else:
@@ -4637,16 +4642,12 @@ def _compute_sleeve_deploy_epochs(
         has_open_rows = bool(open_like)
         fees_usd = sum(_extract_trade_row_fee_usd(r, has_open_rows=has_open_rows) for r in seg_trades)
 
+        valuation_dur_h = dur_h
         if seg_ticks:
-            tick_fees = sum(float(t["tick_fee_usd"]) for t in seg_ticks)
-            if fees_usd <= 1e-12 and tick_fees > 0.0:
-                fees_usd = tick_fees
-            if trades_count == 0:
-                trades_count = sum(int(t["tick_closed_count"]) for t in seg_ticks)
-
             first_eq = float(seg_ticks[0]["eq"])
             prev_eq = seg.get("prev_eq")
             prev_ts = seg.get("prev_ts_ms")
+            used_prev_anchor = False
             points: list[tuple[int, float]] = []
             if (
                 prev_eq is not None
@@ -4655,9 +4656,27 @@ def _compute_sleeve_deploy_epochs(
             ):
                 anchor_ts = int(prev_ts) if (prev_ts is not None and int(prev_ts) < int(seg_ticks[0]["ts_ms"])) else int(seg_ticks[0]["ts_ms"])
                 points.append((anchor_ts, float(prev_eq)))
+                used_prev_anchor = True
             for tk in seg_ticks:
                 points.append((int(tk["ts_ms"]), float(tk["eq"])))
             net_pnl_usd, ret_pct, sharpe, max_dd_pct = _compute_epoch_curve_metrics(points)
+            if len(points) >= 2:
+                valuation_dur_h = max(0.0, (points[-1][0] - points[0][0]) / 3_600_000.0)
+
+            tick_fees = sum(float(t["tick_fee_usd"]) for t in seg_ticks)
+            if tick_fees <= 1e-12:
+                cum_vals = [float(t["cum_costs_usd"]) for t in seg_ticks if t.get("cum_costs_usd") is not None]
+                if cum_vals:
+                    prev_cum_c = seg.get("prev_cum_costs_usd")
+                    if used_prev_anchor and prev_cum_c is not None:
+                        anchor_cum_c = float(prev_cum_c)
+                    else:
+                        anchor_cum_c = cum_vals[0]
+                    tick_fees = max(0.0, cum_vals[-1] - anchor_cum_c)
+            if fees_usd <= 1e-12 and tick_fees > 0.0:
+                fees_usd = tick_fees
+            if trades_count == 0:
+                trades_count = sum(int(t["tick_closed_count"]) for t in seg_ticks)
         else:
             pnl_rows = close_like if close_like else seg_trades
             tr_pnls = [
@@ -4678,8 +4697,8 @@ def _compute_sleeve_deploy_epochs(
                 max_dd_pct = 0.0
 
         meets_min = dur_h >= max(min_h, 1e-9) if min_h > 0.0 else (dur_h > 0.0)
-        if meets_min and dur_h > 0.0:
-            raw_apr = ret_pct * (8760.0 / dur_h)
+        if meets_min and valuation_dur_h > 0.0:
+            raw_apr = ret_pct * (8760.0 / valuation_dur_h)
             ann_apr: float | None = round(max(-9999.0, min(9999.0, raw_apr)), 2)
         else:
             ann_apr = None
@@ -4823,9 +4842,28 @@ def compute_deploy_epoch_comparison(
         min_epoch_hours=eff_min_hours,
     )
 
-    # Aggregate portfolio summary across individual strategy sleeves (never double-counting autopilot).
-    # If only autopilot artifacts exist, fall back cleanly to autopilot's epoch summary.
-    agg_sources = list(sleeves_out.values()) if sleeves_out else ([autopilot_ep] if autopilot_ep is not None else [])
+    # Aggregate portfolio summary across capital-eligible production sleeves (never double-counting
+    # autopilot and excluding unallocated Sandbox/experimental sleeves while keeping their per-sleeve
+    # diagnostics visible under ``sleeves``).
+    from hl_quant.hl_analytics_risk import _effective_experimental_analytics_ids
+
+    exp_ids = _effective_experimental_analytics_ids(data_root)
+    _exp_alias = {"mm_as": "mm_paper_queue"}
+    eligible_sleeves_out = [
+        ep
+        for s_name, ep in sleeves_out.items()
+        if _exp_alias.get(s_name, s_name) not in exp_ids
+    ]
+    excluded_experimental_sleeves = sorted(
+        s_name
+        for s_name in sleeves_out
+        if _exp_alias.get(s_name, s_name) in exp_ids
+    )
+    agg_sources = (
+        eligible_sleeves_out
+        if eligible_sleeves_out
+        else ([autopilot_ep] if autopilot_ep is not None else [])
+    )
     cur_net_pnl = 0.0
     prior_net_pnl = 0.0
     cur_fees = 0.0
@@ -4867,6 +4905,7 @@ def compute_deploy_epoch_comparison(
         "prior_epochs_trades_count": prior_trades,
         "active_sleeves_in_current_epoch": active_cur_sleeves,
         "sleeves_with_prior_epochs": sleeves_with_priors,
+        "excluded_experimental_sleeves": excluded_experimental_sleeves,
         "is_clean_post_deploy_sample": is_clean,
     }
 
