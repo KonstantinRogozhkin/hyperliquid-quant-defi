@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 
@@ -113,6 +114,7 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
     audit_path.write_text(
         "\n".join(
             [
+                "{malformed_json_line",
                 json.dumps(
                     {
                         "ts_ms": now_ms - 48 * 3_600_000,
@@ -122,8 +124,17 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
                 json.dumps(
                     {
                         "ts_ms": now_ms - 2 * 3_600_000,
+                        "mode": "dry_run",
+                        "oracle_band_blocked_coins": ["DRYRUN_COIN"],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "ts_ms": now_ms - 2 * 3_600_000,
+                        "mode": "testnet_alo",
+                        "filled_count": 0,
                         "oracle_band_blocked_coins": ["AVAX"],
-                        "allowlist_blocked_coins": ["TRUMP", "WLFI"],
+                        "allowlist_blocked_coins": ["AVAX", "TRUMP", "WLFI"],
                         "thin_book_blocked_coins": ["INIT", "SEI"],
                         "l2_liquidity_rejections": {
                             "INIT": ["spread_bps=62.0 > 45.0"],
@@ -147,3 +158,15 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
         "liquidity_gate": 2,
     }
     assert tn["pass_rate_pct"] == 0.0
+
+    # since_deploy must also use post-deploy fills from audit (0), not lifetime total_fills (282)
+    built_at_iso = datetime.fromtimestamp((now_ms - 6 * 3_600_000) / 1000.0, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    gates_sd = build_gates_diagnostics_payload(
+        tmp_path, window="since_deploy", build_sha="test_sha", built_at=built_at_iso
+    )
+    tn_sd = gates_sd["by_strategy"]["testnet_executor"]
+    assert tn_sd["passed"] == 0
+    assert tn_sd["rejected"] == 5
+    assert tn_sd["pass_rate_pct"] == 0.0

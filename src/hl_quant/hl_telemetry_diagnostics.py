@@ -2210,6 +2210,8 @@ def build_gates_diagnostics_payload(
         tn_rej: dict[str, int] = {}
         tn_recent_rej: list[dict[str, Any]] = []
         if norm_window in {"24h", "7d", "since_deploy"}:
+            from hl_quant.hl_analytics_risk import is_dry_run_audit_rec
+
             if norm_window == "since_deploy":
                 tn_cut_ms = abs_cutoff_ms
             else:
@@ -2224,81 +2226,91 @@ def build_gates_diagnostics_payload(
                 passed_tn: float | None = _opt_f(tn_win.get("fills_count"))
                 if passed_tn is None:
                     passed_tn = 0.0
+            elif norm_window == "since_deploy" and abs_cutoff_ms > 0:
+                passed_tn = None
             else:
                 passed_tn = _opt_f(tn_attr.get("total_fills"))
                 if passed_tn is None:
                     passed_tn = _opt_f(tn_attr.get("fills_count"))
             audit_path = data_root / "hl_testnet_audit.jsonl"
             if audit_path.is_file():
+                since_deploy_fills = 0
                 try:
-                    for raw_line in audit_path.read_text(encoding="utf-8").splitlines():
-                        raw_line = raw_line.strip()
-                        if not raw_line:
-                            continue
-                        rec = json.loads(raw_line)
-                        if not isinstance(rec, dict):
-                            continue
-                        r_ts = int(_f(rec.get("ts_ms") or rec.get("observed_at_ms"), 0.0))
-                        if tn_cut_ms > 0 and r_ts > 0 and r_ts < tn_cut_ms:
-                            continue
-                        l2_liq = rec.get("l2_liquidity_rejections") if isinstance(rec.get("l2_liquidity_rejections"), dict) else {}
-                        l2_handled: set[str] = set()
-                        for l2_coin, l2_reasons in l2_liq.items():
-                            coin_s = str(l2_coin or "").strip()
-                            if not coin_s:
-                                continue
-                            l2_handled.add(coin_s)
-                            r_list = [str(x).lower() for x in (l2_reasons if isinstance(l2_reasons, list) else [l2_reasons]) if x]
-                            canon_r = "spread_gate" if any("spread" in r for r in r_list) else "l2_slippage"
-                            tn_rej[canon_r] = tn_rej.get(canon_r, 0) + 1
-                            tn_recent_rej.append(
-                                {
-                                    "ts_ms": r_ts or tn_obs_ms,
-                                    "symbol": coin_s,
-                                    "reason": canon_r,
-                                    "reason_raw": ",".join(r_list) or "l2_liquidity_rejections",
-                                }
-                            )
-                        thin_coins = rec.get("thin_book_blocked_coins")
-                        if isinstance(thin_coins, list):
-                            for cb in thin_coins:
-                                coin_s = str(cb or "").strip()
-                                if not coin_s or coin_s in l2_handled:
-                                    continue
-                                tn_rej["l2_slippage"] = tn_rej.get("l2_slippage", 0) + 1
-                                tn_recent_rej.append(
-                                    {
-                                        "ts_ms": r_ts or tn_obs_ms,
-                                        "symbol": coin_s,
-                                        "reason": "l2_slippage",
-                                        "reason_raw": "thin_book_blocked_coins",
-                                    }
-                                )
-                        block_groups = (
-                            ("oracle_band_blocked_coins", "book_mark_div"),
-                            ("allowlist_blocked_coins", "liquidity_gate"),
-                            ("toxic_asset_blocked_coins", "other"),
-                        )
-                        for fld, canon_r in block_groups:
-                            coins_b = rec.get(fld)
-                            if not isinstance(coins_b, list):
-                                continue
-                            for cb in coins_b:
-                                coin_s = str(cb or "").strip()
-                                if not coin_s:
-                                    continue
-                                tn_rej[canon_r] = tn_rej.get(canon_r, 0) + 1
-                                tn_recent_rej.append(
-                                    {
-                                        "ts_ms": r_ts or tn_obs_ms,
-                                        "symbol": coin_s,
-                                        "reason": canon_r,
-                                        "reason_raw": fld,
-                                    }
-                                )
+                    raw_lines = audit_path.read_text(encoding="utf-8").splitlines()
                 except Exception:
-                    pass
-            if not tn_rej and isinstance(tn_attr.get("gate_rejections"), dict) and norm_window == "since_deploy":
+                    raw_lines = []
+                for raw_line in raw_lines:
+                    raw_line = raw_line.strip()
+                    if not raw_line:
+                        continue
+                    try:
+                        rec = json.loads(raw_line)
+                    except Exception:
+                        continue
+                    if not isinstance(rec, dict) or is_dry_run_audit_rec(rec):
+                        continue
+                    r_ts = int(_f(rec.get("ts_ms") or rec.get("observed_at_ms"), 0.0))
+                    if tn_cut_ms > 0 and r_ts > 0 and r_ts < tn_cut_ms:
+                        continue
+                    if norm_window == "since_deploy" and abs_cutoff_ms > 0:
+                        fc = _opt_f(rec.get("filled_count"))
+                        if fc is not None:
+                            since_deploy_fills += max(0, int(fc))
+                        elif isinstance(rec.get("fills"), list):
+                            since_deploy_fills += len(rec["fills"])
+                    per_coin_gates: dict[str, list[str]] = {}
+                    per_coin_raw: dict[str, list[str]] = {}
+
+                    def _add_coin_gate(c_name: str, gate: str, raw_r: str) -> None:
+                        gs = per_coin_gates.setdefault(c_name, [])
+                        if gate not in gs:
+                            gs.append(gate)
+                        rs = per_coin_raw.setdefault(c_name, [])
+                        if raw_r not in rs:
+                            rs.append(raw_r)
+
+                    l2_liq = rec.get("l2_liquidity_rejections") if isinstance(rec.get("l2_liquidity_rejections"), dict) else {}
+                    for l2_coin, l2_reasons in l2_liq.items():
+                        coin_s = str(l2_coin or "").strip()
+                        if not coin_s:
+                            continue
+                        r_list = [str(x).lower() for x in (l2_reasons if isinstance(l2_reasons, list) else [l2_reasons]) if x]
+                        canon_r = "spread_gate" if any("spread" in r for r in r_list) else "l2_slippage"
+                        _add_coin_gate(coin_s, canon_r, ",".join(r_list) or "l2_liquidity_rejections")
+                    thin_coins = rec.get("thin_book_blocked_coins")
+                    if isinstance(thin_coins, list):
+                        for cb in thin_coins:
+                            coin_s = str(cb or "").strip()
+                            if coin_s:
+                                _add_coin_gate(coin_s, "l2_slippage", "thin_book_blocked_coins")
+                    block_groups = (
+                        ("oracle_band_blocked_coins", "book_mark_div"),
+                        ("allowlist_blocked_coins", "liquidity_gate"),
+                        ("toxic_asset_blocked_coins", "other"),
+                    )
+                    for fld, canon_r in block_groups:
+                        coins_b = rec.get(fld)
+                        if not isinstance(coins_b, list):
+                            continue
+                        for cb in coins_b:
+                            coin_s = str(cb or "").strip()
+                            if coin_s:
+                                _add_coin_gate(coin_s, canon_r, fld)
+                    for coin_s, gates_list in per_coin_gates.items():
+                        primary_gate = gates_list[0]
+                        tn_rej[primary_gate] = tn_rej.get(primary_gate, 0) + 1
+                        tn_recent_rej.append(
+                            {
+                                "ts_ms": r_ts or tn_obs_ms,
+                                "symbol": coin_s,
+                                "reason": primary_gate,
+                                "reason_raw": ",".join(per_coin_raw.get(coin_s, [])),
+                                "failed_gates": gates_list,
+                            }
+                        )
+                if norm_window == "since_deploy" and abs_cutoff_ms > 0:
+                    passed_tn = float(since_deploy_fills)
+            if not tn_rej and isinstance(tn_attr.get("gate_rejections"), dict) and norm_window == "since_deploy" and abs_cutoff_ms <= 0:
                 tn_rej = dict(tn_attr["gate_rejections"])
         else:
             if isinstance(tn_attr.get("gate_rejections"), dict):
