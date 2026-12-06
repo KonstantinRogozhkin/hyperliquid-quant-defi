@@ -4856,12 +4856,24 @@ def _execute_two_leg_sequential(
                     child_cap_usd = float(limits.max_child_usd) if float(limits.max_child_usd) > 0.0 else float("inf")
                     # Prefer completing the liquid leg_b hedge when unhedged_delta_usd > 0 and above min_order_usd
                     if unhedged_delta_usd > 0.0 and unhedged_delta_usd >= float(limits.min_order_usd):
+                        seen_comp_coins: set[str] = set()
+                        rem_comp_usd = unhedged_delta_usd
                         for o_b in leg_b:
-                            if o_b.coin not in meta or o_b.coin not in cur_bbo:
+                            if rem_comp_usd <= 0.015 * slot_notional or rem_comp_usd < float(limits.min_order_usd):
+                                break
+                            if o_b.coin in seen_comp_coins or o_b.coin not in meta or o_b.coin not in cur_bbo:
                                 continue
+                            seen_comp_coins.add(o_b.coin)
                             bid_b, ask_b, _ = cur_bbo[o_b.coin]
                             mid_b = 0.5 * (bid_b + ask_b)
                             if mid_b <= 0.0:
+                                continue
+                            exp_b = float(expected_signed_sz_b.get(o_b.coin, 0.0) or 0.0)
+                            base_b = float(entry_base_pos_b.get(o_b.coin, 0.0) or 0.0)
+                            cur_b = float(cur_acct.positions_sz.get(o_b.coin, 0.0) or 0.0)
+                            coin_rem_sz = max(0.0, abs(exp_b) - abs(cur_b - base_b))
+                            coin_rem_usd = min(rem_comp_usd, coin_rem_sz * mid_b)
+                            if coin_rem_usd < float(limits.min_order_usd):
                                 continue
                             spec_b = meta[o_b.coin]
                             ioc_px = _ioc_cross_price(
@@ -4875,9 +4887,9 @@ def _execute_two_leg_sequential(
                             )
                             if ioc_px <= 0.0:
                                 continue
-                            rem_usd = unhedged_delta_usd
-                            while rem_usd >= float(limits.min_order_usd):
-                                slice_usd = min(rem_usd, child_cap_usd)
+                            rem_coin_usd = coin_rem_usd
+                            while rem_coin_usd >= float(limits.min_order_usd):
+                                slice_usd = min(rem_coin_usd, child_cap_usd)
                                 ioc_sz = round_hl_size(slice_usd / mid_b, spec_b.sz_decimals)
                                 if ioc_sz <= 0.0 or ioc_sz * mid_b < float(limits.min_order_usd):
                                     break
@@ -4894,7 +4906,9 @@ def _execute_two_leg_sequential(
                                 submitted.append(ioc_ord)
                                 placed.append(ioc_resp)
                                 ioc_submitted = True
-                                rem_usd -= ioc_sz * mid_b
+                                filled_slice_usd = ioc_sz * mid_b
+                                rem_coin_usd -= filled_slice_usd
+                                rem_comp_usd = max(0.0, rem_comp_usd - filled_slice_usd)
                                 events.append(
                                     {
                                         "unit": unit_label,
@@ -4907,8 +4921,6 @@ def _execute_two_leg_sequential(
                                         "unhedged_pct_of_slot": round((unhedged_delta_usd / slot_notional) * 100.0, 4),
                                     }
                                 )
-                            if ioc_submitted:
-                                break
                     # Otherwise (or if over-hedged), submit canonical reduce_only IOC unwind on the filled excess leg
                     if not ioc_submitted:
                         excess_orders = leg_a if unhedged_delta_usd > 0.0 else leg_b

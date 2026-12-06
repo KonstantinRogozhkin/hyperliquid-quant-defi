@@ -903,9 +903,10 @@ def build_live_reconciliation_bridge_payload(
             start_idx = max((i for i, (t, _, _) in enumerate(eq_pts) if t <= cutoff_ms), default=0)
             start_eq_live = eq_pts[start_idx][1]
             end_eq_live = eq_pts[-1][1]
-            win_flows = [fl for _, _, fl in eq_pts[start_idx + 1 :]]
-            flows_known = all(fl is not None for fl in win_flows)
-            net_flow_win = sum(float(fl) for fl in win_flows if fl is not None) if flows_known else 0.0
+            start_flow = eq_pts[start_idx][2]
+            end_flow = eq_pts[-1][2]
+            flows_known = (start_flow is not None) and (end_flow is not None)
+            net_flow_win = (float(end_flow) - float(start_flow)) if (start_flow is not None and end_flow is not None) else 0.0
             denom_live = start_eq_live + 0.5 * net_flow_win
             if flows_known and start_eq_live > 0.0 and denom_live > 0.0:
                 live_ret_w = ((end_eq_live - start_eq_live - net_flow_win) / denom_live) * 100.0

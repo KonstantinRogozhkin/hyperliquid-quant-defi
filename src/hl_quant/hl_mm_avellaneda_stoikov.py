@@ -433,9 +433,7 @@ def discover_mm_target_coins(
                     reverse=True,
                 )
             return tuple(fb[:limit])
-        if not include_mid_liq_alts:
-            return ()
-        return tuple(list(DEFAULT_MM_RETARGET_COINS)[:limit])
+        return ()
 
     if client is None:
         return _fallback()
