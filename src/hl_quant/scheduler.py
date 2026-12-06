@@ -27,7 +27,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import typer
 
@@ -85,6 +85,9 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+VALID_WORKER_PLANES: tuple[str, ...] = ("all", "execution", "batch")
+
+
 @dataclass(frozen=True)
 class JobSpec:
     name: str
@@ -102,6 +105,7 @@ class JobSpec:
     minute_seconds: tuple[tuple[int, int], ...] = ()
     minute_max_catchup_lag_s: tuple[tuple[int, int], ...] = ()
     ledger_lock_name: str | None = None
+    plane: str = "batch"
 
     def second_for_minute(self, minute: int) -> int:
         for m, sec in self.minute_seconds:
@@ -136,6 +140,19 @@ class JobSpec:
                     return cand
             cursor += timedelta(minutes=1)
         return cursor
+
+
+ScheduledJob = JobSpec
+
+
+def filter_jobs_by_plane(jobs: Sequence[JobSpec], plane: str = "all") -> list[JobSpec]:
+    """Filter scheduled jobs by process plane (``all``, ``execution``, or ``batch``)."""
+    eff = (plane or "all").strip().lower() or "all"
+    if eff not in VALID_WORKER_PLANES:
+        raise ValueError(f"Invalid worker plane {plane!r}; expected one of {VALID_WORKER_PLANES}")
+    if eff == "all":
+        return list(jobs)
+    return [j for j in jobs if j.plane == eff]
 
 
 def _default_enabled() -> tuple[bool, str]:
@@ -1311,6 +1328,7 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_testnet_exec_enabled,
             has_required_credentials=_testnet_exec_creds,
             ledger_lock_name="testnet_executor",
+            plane="execution",
         ),
         JobSpec(
             name="testnet_orphan_watchdog",
@@ -1325,6 +1343,7 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_testnet_exec_enabled,
             has_required_credentials=_testnet_exec_creds,
             ledger_lock_name="testnet_executor",
+            plane="execution",
         ),
         JobSpec(
             name="cex_dex_paper",
@@ -1431,6 +1450,7 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
             ledger_lock_name="stat_arb_paper",
+            plane="execution",
         ),
         JobSpec(
             name="hlp_delta_hedge",
@@ -1457,6 +1477,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_mm_paper_queue_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            plane="execution",
         ),
         JobSpec(
             name="hyperevm_defi_scan",
@@ -1496,6 +1517,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_carry_risk_monitor_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            plane="execution",
         ),
         JobSpec(
             name="autopilot_allocator",
@@ -1550,6 +1572,7 @@ def build_job_specs() -> list[JobSpec]:
             has_required_credentials=_default_enabled,
             minute_seconds=((1, 0), (5, 0), (15, 0), (56, 30)),
             minute_max_catchup_lag_s=((56, 180), (1, 90), (5, 90)),
+            plane="execution",
         ),
         JobSpec(
             name="xsec_alpha_paper",
@@ -1676,6 +1699,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_risk_probe_cmd,
             is_enabled=_testnet_attr_enabled,
             has_required_credentials=_testnet_attr_enabled,
+            plane="execution",
         ),
         JobSpec(
             name="testnet_reconciliation",
@@ -1689,6 +1713,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_reconciliation_cmd,
             is_enabled=_testnet_attr_enabled,
             has_required_credentials=_testnet_attr_enabled,
+            plane="execution",
         ),
     ]
 
@@ -1785,6 +1810,7 @@ class WorkerScheduler:
         dependency_poll_s: float = 0.25,
         startup_catchup_minutes: int | None = None,
         single_job_mode: str | None = None,
+        plane: str | None = None,
     ) -> None:
         self.root_dir = Path(root_dir)
         self.data_dir = Path(
@@ -1796,7 +1822,14 @@ class WorkerScheduler:
         # Append-only per-run ledger feeding the Live Desk "Activity Log" (`/api/v1/activity`).
         self.runs_log_path = self.paper_dir / "hl_worker_runs.jsonl"
         self.runs_log_lock_path = self.paper_dir / "hl_worker_runs.lock"
-        self.jobs = jobs if jobs is not None else build_job_specs()
+        eff_plane = (plane if plane is not None else os.environ.get("HL_WORKER_PLANE", "all")).strip().lower() or "all"
+        if eff_plane not in VALID_WORKER_PLANES:
+            raise ValueError(f"Invalid worker plane {eff_plane!r}; expected one of {VALID_WORKER_PLANES}")
+        self.plane = eff_plane
+        if jobs is not None:
+            self.jobs = filter_jobs_by_plane(jobs, plane=eff_plane) if plane is not None else list(jobs)
+        else:
+            self.jobs = filter_jobs_by_plane(build_job_specs(), plane=eff_plane)
         self.max_workers = max(1, int(max_workers))
         self.readonly_retries = max(0, int(readonly_retries))
         self.readonly_retry_delay_s = max(0.0, float(readonly_retry_delay_s))
@@ -1926,6 +1959,7 @@ class WorkerScheduler:
                 "name": job.name,
                 "description": job.description,
                 "cron_expr": job.cron_expr,
+                "plane": job.plane,
                 "readonly": job.readonly,
                 "enabled": enabled,
                 "status_reason": reason,
@@ -2239,6 +2273,7 @@ class WorkerScheduler:
                                         self._last_failure_alert_mono.pop(jn, None)
                     payload = {
                         "service": "hl-worker",
+                        "plane": self.plane,
                         "build_sha": os.environ.get("HL_BUILD_SHA", "dev"),
                         "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
                         "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -2976,12 +3011,26 @@ def main(
     force: bool = typer.Option(False, "--force", help="Allow running a disabled opt-in job with --run-once"),
     bootstrap_only: bool = typer.Option(False, "--bootstrap-only", help="Run read-only bootstrap jobs and exit"),
     no_bootstrap: bool = typer.Option(False, "--no-bootstrap", help="Skip fresh-volume bootstrap on startup"),
+    plane: str | None = typer.Option(
+        None,
+        "--plane",
+        help="Worker process plane: all, execution, or batch (default: $HL_WORKER_PLANE or all)",
+    ),
 ) -> None:
-    sched = WorkerScheduler(data_dir=data_dir, single_job_mode=run_once)
+    eff_plane = (plane if plane is not None else os.environ.get("HL_WORKER_PLANE", "all")).strip().lower() or "all"
+    if eff_plane not in VALID_WORKER_PLANES:
+        typer.echo(
+            f"Invalid --plane '{eff_plane}'. Valid planes: {', '.join(VALID_WORKER_PLANES)}",
+            err=True,
+        )
+        raise typer.Exit(2)
+    sched = WorkerScheduler(data_dir=data_dir, single_job_mode=run_once, plane=eff_plane)
     if list_jobs:
         for job in sched.jobs:
             enabled, reason = job.is_enabled()
-            typer.echo(f"{job.name:22s} | {job.cron_expr:12s} | enabled={str(enabled):5s} | {reason}")
+            typer.echo(
+                f"{job.name:22s} | {job.plane:9s} | {job.cron_expr:12s} | enabled={str(enabled):5s} | {reason}"
+            )
         raise typer.Exit(0)
     if run_once is not None:
         match = next((j for j in sched.jobs if j.name == run_once), None)

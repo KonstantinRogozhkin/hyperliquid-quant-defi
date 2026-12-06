@@ -1,0 +1,561 @@
+"""Event-driven LowLatencyExecutionRunner consuming MarketDataBus snapshots (ADR-002).
+
+Eliminates the 30-second batch quote-lifetime bottleneck by refreshing Avellaneda-Stoikov MM
+quotes on millisecond WebSocket ticks with strict fail-closed safety:
+
+1. Global ``circuit_breaker.json`` latch check (:func:`~hl_quant.hl_circuit_breaker.is_entries_halted`)
+   and feed staleness / WS disconnect checks run FIRST — cancelling resting quotes and halting
+   immediately on any breach.
+2. Per-coin active quote age enforcement (``max_quote_age_ms = 1500.0`` default) with pure-ALO
+   repricing via :func:`~hl_quant.hl_mm_avellaneda_stoikov.compute_as_quotes`, honoring
+   :class:`~hl_quant.instrument_registry.InstrumentRegistry` Growth Mode (``0.30 bps`` maker)
+   and :func:`~hl_quant.instrument_registry.is_crypto_dvol_sensitive_coin` (ensuring BTC DVOL
+   never halts non-crypto TradFi HIP-3 markets).
+3. ``INV-07``-compliant ``:00`` pre-settlement window detection (``[-300s, -5s]`` before UTC
+   top-of-hour, deduplicated once per UTC settlement hour).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+import math
+from pathlib import Path
+import time
+from typing import Any
+
+from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter
+from hl_quant.hl_circuit_breaker import is_entries_halted
+from hl_quant.hl_mm_avellaneda_stoikov import (
+    ASParams,
+    MMQuoteDecision,
+    compute_as_quotes,
+)
+from hl_quant.hl_testnet_executor import (
+    AssetSpec,
+    PlannedOrder,
+    extract_hl_order_statuses,
+    safe_int,
+)
+from hl_quant.instrument_registry import (
+    FactorStore,
+    InstrumentRegistry,
+    is_crypto_dvol_sensitive_coin,
+    is_hip3_growth_market,
+)
+from hl_quant.market_data_bus import MarketDataBus, MarketDataSnapshot
+
+
+# --------------------------------------------------------------------------- Config & Report
+
+
+@dataclass(frozen=True, slots=True)
+class LowLatencyRunnerConfig:
+    """Configuration for :class:`LowLatencyExecutionRunner`."""
+
+    max_quote_age_ms: float = 1_500.0
+    max_feed_stale_ms: float = 5_000.0
+    settlement_window_start_s: int = 300
+    settlement_window_end_s: int = 5
+    hip3_growth_only: bool = True
+    dry_run: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class LowLatencyTickReport:
+    """Per-snapshot telemetry returned by :meth:`LowLatencyExecutionRunner.on_snapshot`."""
+
+    ts_ms: int
+    seq: int
+    halted: bool
+    halt_reason: str | None
+    mm_quotes_refreshed: int
+    stale_quotes_cancelled: int
+    pre_settlement_triggered: bool
+    orders_submitted: int
+    cycle_latency_us: float
+
+
+@dataclass(slots=True)
+class _ActiveQuoteState:
+    coin: str
+    quoted_ts_ms: int
+    bid_px: float | None
+    ask_px: float | None
+    bid_sz: float
+    ask_sz: float
+    resting_orders: list[tuple[int, str]]  # (oid, cloid)
+
+
+# --------------------------------------------------------------------------- Pure Helpers
+
+
+def is_in_pre_settlement_window(
+    ts_ms: int,
+    *,
+    start_s: int = 300,
+    end_s: int = 5,
+) -> bool:
+    """True when ``ts_ms`` falls in ``[-start_s, -end_s]`` before UTC top-of-hour (INV-07)."""
+    if ts_ms < 0:
+        return False
+    sec_in_hour = (int(ts_ms) / 1000.0) % 3600.0
+    secs_to_hour = 3600.0 - sec_in_hour
+    lo = float(max(0, int(end_s)))
+    hi = float(max(lo, int(start_s)))
+    return lo <= secs_to_hour <= hi
+
+
+def _price_moved_beyond_deadband(
+    old_px: float | None,
+    new_px: float | None,
+    deadband_bps: float,
+) -> bool:
+    if old_px is None and new_px is None:
+        return False
+    if old_px is None or new_px is None:
+        return True
+    if old_px <= 0.0:
+        return True
+    move_bps = abs(new_px - old_px) / old_px * 1e4
+    return move_bps >= max(0.0, float(deadband_bps))
+
+
+def _extract_resting_oid(envelope: dict[str, Any]) -> int | None:
+    statuses, err = extract_hl_order_statuses(envelope.get("response"))
+    if err is not None:
+        return None
+    for st in statuses:
+        if isinstance(st, dict) and isinstance(st.get("resting"), dict):
+            return safe_int(st["resting"].get("oid"))
+    return None
+
+
+# --------------------------------------------------------------------------- Event-Driven Runner
+
+
+class LowLatencyExecutionRunner:
+    """Fast zero-blocking event-driven execution runner consuming :class:`MarketDataSnapshot` ticks."""
+
+    def __init__(
+        self,
+        *,
+        config: LowLatencyRunnerConfig = LowLatencyRunnerConfig(),
+        data_root: Path | None = None,
+        execution_core: ExecutionCore | None = None,
+        registry: InstrumentRegistry | None = None,
+        factor_store: FactorStore | None = None,
+        mm_coins: Sequence[str] | None = None,
+        as_params: ASParams | None = None,
+        as_params_by_coin: Mapping[str, ASParams] | None = None,
+        on_pre_settlement: Callable[[MarketDataSnapshot], Any] | None = None,
+        btc_dvol: float | None = None,
+        btc_dvol_24h_ratio: float | None = None,
+        default_sigma_1s_bps: float = 1.5,
+    ) -> None:
+        self.config: LowLatencyRunnerConfig = config
+        self.data_root: Path | None = Path(data_root) if data_root is not None else None
+        self.execution_core: ExecutionCore | None = execution_core
+        self.registry: InstrumentRegistry | None = (
+            registry if registry is not None else (execution_core.registry if execution_core is not None else None)
+        )
+        self.factor_store: FactorStore | None = (
+            factor_store
+            if factor_store is not None
+            else (execution_core.factor_store if execution_core is not None else None)
+        )
+        self.mm_coins: tuple[str, ...] | None = (
+            tuple(dict.fromkeys(str(c).strip() for c in mm_coins if str(c).strip()))
+            if mm_coins is not None
+            else None
+        )
+        self.as_params: ASParams | None = as_params
+        self.as_params_by_coin: dict[str, ASParams] = dict(as_params_by_coin or {})
+        self.on_pre_settlement: Callable[[MarketDataSnapshot], Any] | None = on_pre_settlement
+        self.btc_dvol: float | None = btc_dvol
+        self.btc_dvol_24h_ratio: float | None = btc_dvol_24h_ratio
+        self.default_sigma_1s_bps: float = max(0.05, float(default_sigma_1s_bps))
+
+        self._active_quotes: dict[str, _ActiveQuoteState] = {}
+        self._triggered_settlement_hours: set[int] = set()
+        self.last_decisions: dict[str, MMQuoteDecision] = {}
+
+    @property
+    def active_quotes(self) -> dict[str, dict[str, Any]]:
+        """Read-only view of currently tracked resting quotes per coin."""
+        return {
+            coin: {
+                "coin": st.coin,
+                "quoted_ts_ms": st.quoted_ts_ms,
+                "bid_px": st.bid_px,
+                "ask_px": st.ask_px,
+                "bid_sz": st.bid_sz,
+                "ask_sz": st.ask_sz,
+                "oids": [oid for oid, _ in st.resting_orders],
+            }
+            for coin, st in self._active_quotes.items()
+        }
+
+    def _cancel_coin_quote(self, coin: str) -> int:
+        state = self._active_quotes.pop(coin, None)
+        if state is None:
+            return 0
+        if (
+            not self.config.dry_run
+            and self.execution_core is not None
+            and state.resting_orders
+        ):
+            payload = [
+                {"coin": coin, "oid": oid, "cloid": cloid}
+                for oid, cloid in state.resting_orders
+            ]
+            self.execution_core.adapter.cancel_all_open_orders(payload, fast=True)
+        return 1
+
+    def cancel_all_active_quotes(self) -> int:
+        """Cancel every currently tracked active quote (fail-closed safety cleanup)."""
+        cancelled = 0
+        for coin in list(self._active_quotes.keys()):
+            cancelled += self._cancel_coin_quote(coin)
+        return cancelled
+
+    def _resolve_coin_spec_and_params(self, coin: str) -> tuple[AssetSpec, ASParams]:
+        reg = self.registry
+        inst_spec = reg.get(coin) if reg is not None else None
+        if inst_spec is not None:
+            is_growth = bool(inst_spec.growth_mode)
+            dfs: float | None = float(inst_spec.deployer_fee_scale) if is_growth else None
+            asset_spec = AssetSpec(
+                coin=coin,
+                sz_decimals=int(inst_spec.sz_decimals),
+                max_leverage=int(inst_spec.max_leverage),
+                only_isolated=bool(inst_spec.only_isolated),
+                growth_mode=is_growth,
+            )
+            spec_maker_bps = float(inst_spec.maker_fee_bps)
+        else:
+            is_growth = is_hip3_growth_market(coin)
+            dfs = 1.0 if is_growth else None
+            asset_spec = AssetSpec(
+                coin=coin,
+                sz_decimals=4,
+                max_leverage=20,
+                only_isolated=(":" in coin),
+                growth_mode=is_growth,
+            )
+            spec_maker_bps = 0.30 if is_growth else 1.5
+
+        base_params = self.as_params_by_coin.get(coin) or self.as_params
+        if base_params is None:
+            base_params = ASParams.retargeted_hip3_growth(
+                hip3_growth_mode=is_growth,
+                hip3_growth_only=self.config.hip3_growth_only,
+                deployer_fee_scale=dfs,
+                maker_fee_bps=spec_maker_bps,
+                min_book_spread_bps=0.0,
+                max_quoting_half_spread_bps=0.0,
+                exclude_compressed_majors=False,
+                max_quote_age_sec=self.config.max_quote_age_ms / 1000.0,
+            )
+        else:
+            base_params = replace(
+                base_params,
+                hip3_growth_mode=is_growth,
+                hip3_growth_only=self.config.hip3_growth_only,
+                deployer_fee_scale=dfs if is_growth else base_params.deployer_fee_scale,
+                maker_fee_bps=spec_maker_bps if (inst_spec is not None and not is_growth) else base_params.maker_fee_bps,
+                max_quote_age_sec=self.config.max_quote_age_ms / 1000.0,
+            )
+        return asset_spec, base_params
+
+    def _current_inventory(self, coin: str, inventory_by_coin: Mapping[str, float] | None) -> float:
+        if inventory_by_coin is not None and coin in inventory_by_coin:
+            val = float(inventory_by_coin[coin])
+            return val if math.isfinite(val) else 0.0
+        if self.execution_core is not None and isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+            return float(self.execution_core.adapter.positions.get(coin, 0.0))
+        return 0.0
+
+    def _submit_mm_orders(
+        self,
+        coin: str,
+        decision: MMQuoteDecision,
+        *,
+        seq: int,
+        ts_ms: int,
+    ) -> tuple[int, list[tuple[int, str]]]:
+        planned: list[PlannedOrder] = []
+        if decision.bid_px is not None and decision.bid_sz > 0.0:
+            planned.append(
+                PlannedOrder(
+                    coin=coin,
+                    side="buy",
+                    sz=decision.bid_sz,
+                    limit_px=decision.bid_px,
+                    notional_usd=round(decision.bid_px * decision.bid_sz, 2),
+                    tif="Alo",
+                    reduce_only=bool(decision.bid_reduce_only),
+                    child_index=0,
+                )
+            )
+        if decision.ask_px is not None and decision.ask_sz > 0.0:
+            planned.append(
+                PlannedOrder(
+                    coin=coin,
+                    side="sell",
+                    sz=decision.ask_sz,
+                    limit_px=decision.ask_px,
+                    notional_usd=round(decision.ask_px * decision.ask_sz, 2),
+                    tif="Alo",
+                    reduce_only=bool(decision.ask_reduce_only),
+                    child_index=len(planned),
+                )
+            )
+
+        if not planned or self.config.dry_run or self.execution_core is None:
+            return 0, []
+
+        stamped = self.execution_core.attach_deterministic_cloids(
+            planned,
+            cycle_id=f"ll_mm_{seq}_{ts_ms}",
+        )
+        envelopes = self.execution_core.adapter.place_bulk_alo_orders(stamped)
+        resting: list[tuple[int, str]] = []
+        for order, env in zip(stamped, envelopes, strict=False):
+            oid = _extract_resting_oid(env)
+            if oid is not None:
+                resting.append((oid, str(order.cloid or "")))
+        return len(stamped), resting
+
+    def _make_halt_report(
+        self,
+        *,
+        t0_ns: int,
+        ts_ms: int,
+        seq: int,
+        reason: str,
+        stale_cancelled: int,
+    ) -> LowLatencyTickReport:
+        return LowLatencyTickReport(
+            ts_ms=ts_ms,
+            seq=seq,
+            halted=True,
+            halt_reason=reason,
+            mm_quotes_refreshed=0,
+            stale_quotes_cancelled=stale_cancelled,
+            pre_settlement_triggered=False,
+            orders_submitted=0,
+            cycle_latency_us=round((time.perf_counter_ns() - t0_ns) / 1000.0, 2),
+        )
+
+    def on_snapshot(
+        self,
+        snap: MarketDataSnapshot,
+        *,
+        now_ms: int | None = None,
+        inventory_by_coin: Mapping[str, float] | None = None,
+        btc_dvol: float | None = None,
+        btc_dvol_24h_ratio: float | None = None,
+    ) -> LowLatencyTickReport:
+        """Process one :class:`MarketDataSnapshot` tick in a fast, zero-blocking pass."""
+        t0_ns = time.perf_counter_ns()
+        ts_ms = int(now_ms if now_ms is not None else (snap.ts_ms if snap.ts_ms > 0 else time.time() * 1000))
+
+        # 1. Fail-closed safety checks: circuit breaker, WS disconnect, feed staleness
+        cb_halted, cb_reason = is_entries_halted(self.data_root, now_ms=ts_ms)
+        if cb_halted:
+            cancelled = self.cancel_all_active_quotes()
+            return self._make_halt_report(
+                t0_ns=t0_ns,
+                ts_ms=ts_ms,
+                seq=snap.seq,
+                reason=f"circuit_breaker:{cb_reason or 'tripped'}",
+                stale_cancelled=cancelled,
+            )
+
+        if not snap.ws_connected:
+            cancelled = self.cancel_all_active_quotes()
+            return self._make_halt_report(
+                t0_ns=t0_ns,
+                ts_ms=ts_ms,
+                seq=snap.seq,
+                reason="ws_disconnected",
+                stale_cancelled=cancelled,
+            )
+
+        if snap.ts_ms > 0 and (ts_ms - snap.ts_ms) > self.config.max_feed_stale_ms:
+            cancelled = self.cancel_all_active_quotes()
+            return self._make_halt_report(
+                t0_ns=t0_ns,
+                ts_ms=ts_ms,
+                seq=snap.seq,
+                reason=f"feed_stale:{ts_ms - snap.ts_ms}ms",
+                stale_cancelled=cancelled,
+            )
+
+        target_coins = (
+            list(self.mm_coins)
+            if self.mm_coins is not None
+            else sorted(snap.books_by_coin.keys())
+        )
+        snap_stale_set = set(snap.stale_coins)
+        stale_hits: list[str] = []
+        if self.mm_coins is None and snap_stale_set:
+            stale_hits.extend(sorted(snap_stale_set))
+        for coin in target_coins:
+            if coin in snap_stale_set and coin not in stale_hits:
+                stale_hits.append(coin)
+                continue
+            bk = snap.books_by_coin.get(coin)
+            if bk is not None and bk.ts_ms > 0 and (ts_ms - bk.ts_ms) > self.config.max_feed_stale_ms:
+                if coin not in stale_hits:
+                    stale_hits.append(coin)
+
+        if stale_hits:
+            cancelled = self.cancel_all_active_quotes()
+            return self._make_halt_report(
+                t0_ns=t0_ns,
+                ts_ms=ts_ms,
+                seq=snap.seq,
+                reason=f"stale_feed:{','.join(sorted(stale_hits))}",
+                stale_cancelled=cancelled,
+            )
+
+        # 2. Sub-2s MM quote refresh loop
+        eff_dvol = btc_dvol if btc_dvol is not None else self.btc_dvol
+        eff_dvol_ratio = btc_dvol_24h_ratio if btc_dvol_24h_ratio is not None else self.btc_dvol_24h_ratio
+        mm_refreshed = 0
+        stale_cancelled = 0
+        orders_submitted = 0
+
+        for coin in target_coins:
+            active = self._active_quotes.get(coin)
+            if active is not None and (ts_ms - active.quoted_ts_ms) > self.config.max_quote_age_ms:
+                stale_cancelled += self._cancel_coin_quote(coin)
+                active = None
+
+            book = snap.books_by_coin.get(coin)
+            if book is None:
+                continue
+
+            asset_spec, eff_params = self._resolve_coin_spec_and_params(coin)
+            dvol_sensitive = is_crypto_dvol_sensitive_coin(coin)
+            coin_dvol = eff_dvol if dvol_sensitive else None
+            coin_dvol_ratio = eff_dvol_ratio if dvol_sensitive else None
+
+            sig_1s = (
+                self.factor_store.get_sigma_1s_bps(coin)
+                if self.factor_store is not None
+                else None
+            )
+            eff_sig_1s = sig_1s if (sig_1s is not None and sig_1s > 0.0) else self.default_sigma_1s_bps
+            sigma_tau = eff_sig_1s * math.sqrt(max(1.0, float(eff_params.horizon_sec)))
+            inv_sz = self._current_inventory(coin, inventory_by_coin)
+
+            decision = compute_as_quotes(
+                book.to_mm_l2_snapshot(),
+                asset_spec,
+                inventory_sz=inv_sz,
+                sigma_tau_bps=sigma_tau,
+                params=eff_params,
+                btc_dvol=coin_dvol,
+                btc_dvol_24h_ratio=coin_dvol_ratio,
+                ewma_sigma_1s_bps=eff_sig_1s,
+            )
+            self.last_decisions[coin] = decision
+
+            if decision.halt_reason is not None or (decision.bid_px is None and decision.ask_px is None):
+                if active is not None:
+                    stale_cancelled += self._cancel_coin_quote(coin)
+                continue
+
+            needs_refresh = active is None or (
+                _price_moved_beyond_deadband(active.bid_px, decision.bid_px, eff_params.requote_threshold_bps)
+                or _price_moved_beyond_deadband(active.ask_px, decision.ask_px, eff_params.requote_threshold_bps)
+            )
+            if not needs_refresh:
+                continue
+
+            if active is not None:
+                self._cancel_coin_quote(coin)
+
+            submitted_count, resting = self._submit_mm_orders(
+                coin,
+                decision,
+                seq=snap.seq,
+                ts_ms=ts_ms,
+            )
+            orders_submitted += submitted_count
+            self._active_quotes[coin] = _ActiveQuoteState(
+                coin=coin,
+                quoted_ts_ms=ts_ms,
+                bid_px=decision.bid_px,
+                ask_px=decision.ask_px,
+                bid_sz=decision.bid_sz,
+                ask_sz=decision.ask_sz,
+                resting_orders=resting,
+            )
+            mm_refreshed += 1
+
+        # 3. :00 Pre-settlement window detection [-300s, -5s] (INV-07)
+        pre_settlement_triggered = False
+        if is_in_pre_settlement_window(
+            ts_ms,
+            start_s=self.config.settlement_window_start_s,
+            end_s=self.config.settlement_window_end_s,
+        ):
+            settlement_hour_epoch = (ts_ms // 3_600_000) + 1
+            if settlement_hour_epoch not in self._triggered_settlement_hours:
+                self._triggered_settlement_hours.add(settlement_hour_epoch)
+                if len(self._triggered_settlement_hours) > 48:
+                    cutoff_epoch = settlement_hour_epoch - 24
+                    self._triggered_settlement_hours = {
+                        h for h in self._triggered_settlement_hours if h >= cutoff_epoch
+                    }
+                pre_settlement_triggered = True
+                if self.on_pre_settlement is not None:
+                    cb_res = self.on_pre_settlement(snap)
+                    if isinstance(cb_res, int) and cb_res > 0:
+                        orders_submitted += cb_res
+                    elif isinstance(cb_res, list):
+                        orders_submitted += len(cb_res)
+
+        return LowLatencyTickReport(
+            ts_ms=ts_ms,
+            seq=snap.seq,
+            halted=False,
+            halt_reason=None,
+            mm_quotes_refreshed=mm_refreshed,
+            stale_quotes_cancelled=stale_cancelled,
+            pre_settlement_triggered=pre_settlement_triggered,
+            orders_submitted=orders_submitted,
+            cycle_latency_us=round((time.perf_counter_ns() - t0_ns) / 1000.0, 2),
+        )
+
+    async def run(
+        self,
+        bus: MarketDataBus,
+        stop_event: asyncio.Event | None = None,
+        *,
+        queue_maxsize: int = 16,
+        max_ticks: int | None = None,
+    ) -> list[LowLatencyTickReport]:
+        """Subscribe to ``bus`` and run event-driven ticks until ``stop_event`` or ``max_ticks``."""
+        ev = stop_event if stop_event is not None else asyncio.Event()
+        q = bus.subscribe(maxsize=queue_maxsize)
+        reports: list[LowLatencyTickReport] = []
+        try:
+            while not ev.is_set():
+                if max_ticks is not None and len(reports) >= int(max_ticks):
+                    break
+                try:
+                    snap = await asyncio.wait_for(q.get(), timeout=0.25)
+                except asyncio.TimeoutError:
+                    continue
+                rep = self.on_snapshot(snap)
+                reports.append(rep)
+        finally:
+            bus.unsubscribe(q)
+            self.cancel_all_active_quotes()
+        return reports
