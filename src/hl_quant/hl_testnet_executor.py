@@ -4979,10 +4979,7 @@ def _execute_two_leg_sequential(
                             cur_sz_ex = float(cur_acct.positions_sz.get(o_ex.coin, 0.0) or 0.0)
                             if abs(cur_sz_ex) <= 1e-12:
                                 continue
-                            base_ex = float(entry_base_pos.get(o_ex.coin, entry_base_pos_b.get(o_ex.coin, 0.0)) or 0.0)
-                            intended_ex = base_ex + float(expected_signed_sz.get(o_ex.coin, 0.0) or 0.0) + float(expected_signed_sz_b.get(o_ex.coin, 0.0) or 0.0)
-                            excess_sz_ex = cur_sz_ex - intended_ex
-                            if excess_sz_ex * unhedged_delta_usd <= 0.0:
+                            if cur_sz_ex * unhedged_delta_usd <= 0.0:
                                 continue
                             close_side = "sell" if cur_sz_ex > 0.0 else "buy"
                             bid_ex, ask_ex, _ = cur_bbo[o_ex.coin]
@@ -5001,7 +4998,7 @@ def _execute_two_leg_sequential(
                             )
                             if ioc_px <= 0.0:
                                 continue
-                            rem_close_sz = min(abs(cur_sz_ex), abs(excess_sz_ex), rem_unwind_usd / mid_ex)
+                            rem_close_sz = min(abs(cur_sz_ex), rem_unwind_usd / mid_ex)
                             max_child_sz = (child_cap_usd / mid_ex) if math.isfinite(child_cap_usd) else rem_close_sz
                             while rem_close_sz > 1e-12 and rem_unwind_usd > 0.015 * slot_notional:
                                 slice_sz = min(rem_close_sz, max_child_sz)

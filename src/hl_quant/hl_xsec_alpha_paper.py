@@ -2008,7 +2008,9 @@ def run_xsec_alpha_paper_tick(
                                 detail=f"edge={exp_edge_bps:.1f}bps<{cfg.min_expected_edge_to_cost_ratio:.2f}x*{rt_cost_bps_c:.1f}bps",
                             )
                     if edge_cost_blocked:
-                        planned_targets_map[coin] = 0.0 if (is_opening or is_flip) else cur_signed_ntl
+                        held_target = 0.0 if (is_opening or is_flip) else cur_signed_ntl
+                        planned_targets_map[coin] = held_target
+                        spread_capped_coins[coin] = abs(held_target)
                     else:
                         planned_targets_map[coin] = raw_t
                         if in_spread_hysteresis:
