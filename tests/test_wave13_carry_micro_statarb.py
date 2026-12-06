@@ -450,6 +450,13 @@ def test_hip3_conditional_weekend_035x_entry(tmp_path: Path) -> None:
                 "clean_streaks": {
                     key: {"n": 3, "first_ms": t_wknd - int(6.5 * 3_600_000), "last_inc_ms": t_wknd - 3_600_000}
                 },
+                "apr_history_by_key": {
+                    key: [
+                        [t_wknd - int(6.5 * 3_600_000), 130.0],
+                        [t_wknd - int(3.5 * 3_600_000), 138.0],
+                        [t_wknd - int(1.5 * 3_600_000), 145.0],
+                    ]
+                },
                 "ewma_apr_by_key": {key: 140.0},
             }
         ),
@@ -498,6 +505,51 @@ def test_hip3_conditional_weekend_035x_entry(tmp_path: Path) -> None:
             book_fetcher=lambda _s: _flat_book(130.0, spread_bps=2.0),
         )
     assert res_bad["state"]["positions"] == {}
+
+    # Verify strict rejection when prior apr_history_by_key was ordinary 30% carry (not >120% for 6h)
+    d3 = tmp_path / "hip3_spike_only"
+    d3.mkdir(parents=True, exist_ok=True)
+    st3 = json.loads((d / "state.json").read_text())
+    st3["positions"] = {}
+    st3["apr_history_by_key"] = {
+        key: [
+            [t_wknd - int(7.0 * 3_600_000), 30.0],
+            [t_wknd - 3_600_000, 32.0],
+        ]
+    }
+    (d3 / "state.json").write_text(json.dumps(st3), encoding="utf-8")
+    with httpx.Client() as cli:
+        res_spike = hp.run_hip3_paper_tick(
+            cli,
+            state_dir=d3,
+            cfg=cfg,
+            now_ms=t_wknd,
+            markets=[m_short, m_long],
+            book_fetcher=lambda _s: _flat_book(130.0, spread_bps=2.0),
+        )
+    assert res_spike["state"]["positions"] == {}
+
+
+def test_boros_vwap_entry_preserves_zero_book_charge_with_child_slicing() -> None:
+    """When used_l2_vwap_entry=True, entry_book_bps must stay 0.0 even with taker + child_clip_usd > 0."""
+    mkt = {
+        "days_to_maturity": 365.0,
+        "l2_half_spread_apr_pct": 1.0,
+        "taker_fee_bps": 10.0,
+        "used_l2_vwap_entry": True,
+    }
+    cfg = bp.BorosPaperConfig(
+        use_market_cost_model=True,
+        use_maker_entry_order=False,
+        use_limit_exit_order=True,
+        child_clip_usd=5_000.0,
+        slot_notional_usd=25_000.0,
+        include_perp_hedge_cost=False,
+    )
+    _, entry_bps, _, _, _ = bp._effective_boros_cost_bps(
+        365.0, cfg, mkt=mkt, used_l2_vwap_entry=True, total_notional_usd=25_000.0
+    )
+    assert abs(entry_bps - 10.0) < 1e-4
 
 
 def test_boros_concave_child_slicing_and_cli_default() -> None:

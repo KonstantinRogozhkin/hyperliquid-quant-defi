@@ -6983,12 +6983,17 @@ def reconcile_unhedged_leg_imbalance(
                 continue
         side = "buy" if delta_sz > 0 else "sell"
         spec = meta[c]
+        eff_ioc_collar_bps = (
+            min(float(eff_limits.ioc_chase_slippage_bps), float(eff_limits.max_ioc_slippage_bps))
+            if float(eff_limits.max_ioc_slippage_bps) > 0.0
+            else float(eff_limits.ioc_chase_slippage_bps)
+        )
         cross_px = _ioc_cross_price(
             side,
             bid,
             ask,
             spec.sz_decimals,
-            collar_bps=eff_limits.ioc_chase_slippage_bps,
+            collar_bps=eff_ioc_collar_bps,
             ref_px=r_px,
             max_oracle_dev_pct=coin_dev_cap,
         )
@@ -7057,12 +7062,17 @@ def reconcile_unhedged_leg_imbalance(
         tight_spread_bps = eff_limits.max_entry_spread_bps if eff_limits.max_entry_spread_bps > 0.0 else 10.0
         r_px = float(ref_px.get(c, 0.0) or 0.0)
         if spread_bps <= tight_spread_bps:
+            eff_unwind_collar_bps = (
+                min(float(eff_limits.ioc_chase_slippage_bps), float(eff_limits.max_ioc_slippage_bps))
+                if float(eff_limits.max_ioc_slippage_bps) > 0.0
+                else float(eff_limits.ioc_chase_slippage_bps)
+            )
             cross_px = _ioc_cross_price(
                 side,
                 bid,
                 ask,
                 spec.sz_decimals,
-                collar_bps=eff_limits.ioc_chase_slippage_bps,
+                collar_bps=eff_unwind_collar_bps,
                 ref_px=r_px,
                 max_oracle_dev_pct=eff_limits.max_exit_oracle_collar_pct,
             )
@@ -7205,12 +7215,17 @@ def reconcile_unhedged_leg_imbalance(
                 continue
             side = "sell" if cur_imbalance > 0.0 else "buy"
             spec = meta[fb_coin]
+            eff_fb_collar_bps = (
+                min(float(eff_limits.ioc_chase_slippage_bps), float(eff_limits.max_ioc_slippage_bps))
+                if float(eff_limits.max_ioc_slippage_bps) > 0.0
+                else float(eff_limits.ioc_chase_slippage_bps)
+            )
             cross_px = _ioc_cross_price(
                 side,
                 bid,
                 ask,
                 spec.sz_decimals,
-                collar_bps=eff_limits.ioc_chase_slippage_bps,
+                collar_bps=eff_fb_collar_bps,
                 ref_px=r_px,
                 max_oracle_dev_pct=fb_dev_cap,
             )

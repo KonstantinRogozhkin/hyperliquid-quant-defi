@@ -5936,7 +5936,25 @@ def run_autopilot_tick(
             if math.isfinite(r_v) and math.isfinite(dt_v) and dt_v > 0.0:
                 cta_hist_rets.append(r_v)
                 cta_hist_dts.append(dt_v)
-    cta_regime_active = _is_cta_regime_active(closes_map, cfg=cfg, btc_dvol=btc_dvol)
+    eff_btc_dvol = btc_dvol
+    if cfg.enable_cta_regime_gate and eff_btc_dvol is None:
+        mm_sum = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or {}
+        raw_dvol = mm_sum.get("btc_dvol")
+        if raw_dvol is None:
+            xs_sv_st = _read_json(data_root / "hl_xs_session_vol_paper" / "state.json") or {}
+            raw_dvol = xs_sv_st.get("btc_dvol") or xs_sv_st.get("last_btc_dvol")
+        if raw_dvol is None and daily_closes is None:
+            try:
+                from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
+
+                raw_dvol = fetch_deribit_btc_dvol(timeout_s=3.0)
+            except Exception:
+                raw_dvol = None
+        if raw_dvol is not None:
+            cand_dv = _f(raw_dvol, float("nan"))
+            if math.isfinite(cand_dv) and cand_dv > 0.0:
+                eff_btc_dvol = cand_dv
+    cta_regime_active = _is_cta_regime_active(closes_map, cfg=cfg, btc_dvol=eff_btc_dvol)
     cta_active_tick = any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values()) and cta_regime_active
     sleeves["crisis_cta"] = {
         "active": cta_active_tick,
@@ -6011,7 +6029,7 @@ def run_autopilot_tick(
         prev_hlp_weight=prev_hlp_w,
         hlp_lockup_active=_pre_hlp_lockup_active,
         locked_hlp_weight=_pre_locked_hlp_w,
-        btc_dvol=btc_dvol,
+        btc_dvol=eff_btc_dvol,
         daily_closes=closes_map,
     )
 
@@ -7358,8 +7376,11 @@ def run_autopilot_tick(
                         and _int_safe(t.get("ts_ms"), 0) > 0
                         and (ts_ms - _int_safe(t.get("ts_ms"), 0)) < 86_400_000
                     )
-                    recent_24h_w = recent_24h_hlp_usd / max(gross_before_rebal, 1.0)
-                    daily_capped_hlp_w = cur_hlp_w_rebal + max(0.0, eff_cfg.max_daily_hlp_inflow_weight - recent_24h_w)
+                    rem_daily_hlp_usd = max(
+                        0.0,
+                        eff_cfg.max_daily_hlp_inflow_weight * max(gross_before_rebal, 1.0) - recent_24h_hlp_usd,
+                    )
+                    daily_capped_hlp_w = cur_hlp_w_rebal + rem_daily_hlp_usd / max(gross_before_rebal, 1.0)
                 capped_hlp_w = min(
                     tgt_hlp_w_rebal,
                     cur_hlp_w_rebal + max(0.0, eff_cfg.target_hlp_reserve_weight),
@@ -7666,6 +7687,19 @@ def run_autopilot_tick(
                 rem_sweep_usd -= to_ys_tail
             # Never deposit tail dust into HLP while 96h lockup is active (would restart lockup)
             # or when Yield Stack priority sweep is enabled with Yield Stack out-yielding HLP.
+            if eff_cfg.max_daily_hlp_inflow_weight > 0.0:
+                recent_24h_tail_usd = sum(
+                    max(0.0, _f(t.get("amount_usd")))
+                    for t in hlp_tranches
+                    if isinstance(t, dict)
+                    and _int_safe(t.get("ts_ms"), 0) > 0
+                    and (ts_ms - _int_safe(t.get("ts_ms"), 0)) < 86_400_000
+                )
+                rem_daily_tail_usd = max(
+                    0.0,
+                    eff_cfg.max_daily_hlp_inflow_weight * max(gross_before_rebal, 1.0) - recent_24h_tail_usd,
+                )
+                hlp_room_usd = min(hlp_room_usd, rem_daily_tail_usd)
             hlp_can_receive = (
                 (not cb_halted)
                 and (not hlp_lockup_active)

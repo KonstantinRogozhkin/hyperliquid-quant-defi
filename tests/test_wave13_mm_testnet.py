@@ -448,3 +448,40 @@ def test_reconcile_unhedged_leg_imbalance_blocks_ioc_on_stp_conflict() -> None:
     )
     assert adapter.ioc_orders == []
     assert any(a.get("action") == "ioc_stp_blocked" for a in out["actions"])
+
+
+def test_reconcile_unhedged_leg_imbalance_respects_max_ioc_slippage_bps() -> None:
+    """reconcile_unhedged_leg_imbalance must cap IOC collar at min(ioc_chase_slippage_bps, max_ioc_slippage_bps)."""
+    meta = {
+        "AAA": ex.AssetSpec(coin="AAA", sz_decimals=2, max_leverage=10),
+        "BBB": ex.AssetSpec(coin="BBB", sz_decimals=2, max_leverage=10),
+    }
+    adapter = _DummyTwoLegAdapter()
+    acct = ex.AccountSnapshot(
+        equity_usd=1000.0,
+        free_margin_usd=800.0,
+        positions_sz={"AAA": 1.0},
+        open_orders=[],
+        observed_at_ms=1_800_000_000_000,
+        position_notional_usd={"AAA": 100.0},
+    )
+    ex.reconcile_unhedged_leg_imbalance(
+        adapter,  # type: ignore[arg-type]
+        meta,
+        {"AAA": 0.10, "BBB": -0.10},
+        fetch_account_fn=lambda: acct,
+        fetch_bbo_fn=lambda _cs: {"AAA": (99.95, 100.05, 1), "BBB": (100.0, 100.05, 1)},
+        fetch_reference_px_fn=lambda: {"AAA": 100.0, "BBB": 100.0},
+        limits=ex.RiskLimits(
+            min_order_usd=10.0,
+            ioc_chase_slippage_bps=10.0,
+            max_ioc_slippage_bps=2.0,
+            max_entry_oracle_dev_pct=5.0,
+            min_entry_top5_depth_usd=0.0,
+            min_entry_depth_order_mult=0.0,
+        ),
+        leg_chase_timeout_s=0.0,
+        sleep_fn=lambda _s: None,
+    )
+    assert len(adapter.ioc_orders) == 1
+    assert adapter.ioc_orders[0].limit_px >= 99.98 - 1e-6

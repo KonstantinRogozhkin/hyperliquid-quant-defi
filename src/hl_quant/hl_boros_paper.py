@@ -250,9 +250,9 @@ def _effective_boros_cost_bps(
         entry_book_bps = 0.0 if (cfg.use_maker_entry_order or vwap_entry_used) else l2_half_bps
         exit_book_bps = (0.5 if cfg.use_limit_exit_order else 1.0) * l2_half_bps
         if cfg.child_clip_usd > 0.0:
-            if not cfg.use_maker_entry_order:
+            if (not cfg.use_maker_entry_order) and (not vwap_entry_used) and entry_book_bps > 0.0:
                 entry_book_bps = _concave_child_sliced_impact_bps(
-                    entry_book_bps if entry_book_bps > 0.0 else l2_half_bps,
+                    entry_book_bps,
                     eff_tot_ntl,
                     cfg.child_clip_usd,
                 )

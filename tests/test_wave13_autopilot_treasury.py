@@ -282,3 +282,44 @@ def test_master_treasury_sweep_parity_7_pools_and_cross_chain_top3(tmp_path: Pat
     assert sp_t0 == pytest.approx(expected_t0)
     assert sleeves["tier0_lending_reserve"]["apr_pct"] == pytest.approx(expected_t0)
     assert sp_ys == pytest.approx(12.5)
+
+
+def test_cta_regime_gate_reads_snapshot_btc_dvol_when_arg_is_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When enable_cta_regime_gate=True and btc_dvol=None, run_autopilot_tick loads btc_dvol from MM/XS snapshots."""
+    data_root = tmp_path / "paper"
+    state_dir = data_root / "hl_autopilot"
+    (data_root / "hl_mm_paper_queue").mkdir(parents=True, exist_ok=True)
+    (data_root / "hl_mm_paper_queue" / "summary.json").write_text(json.dumps({"btc_dvol": 82.0}), encoding="utf-8")
+    monkeypatch.setattr(
+        ap,
+        "collect_desk_sleeve_metrics",
+        lambda *_a, **_kw: {
+            "tier0_lending_reserve": {"active": True, "apr_pct": 6.8, "deployed_frac": 1.0, "returns": []},
+        },
+    )
+    monkeypatch.setattr(
+        ap,
+        "compute_crisis_cta_weights",
+        lambda *_a, **_kw: {"weights": {"BTC": 0.5}, "assets": {"BTC": {"last_close": 114.5, "mark_px": 114.5}}, "turnover": 0.0, "gross_leverage": 0.5, "net_exposure": 0.5, "carry_tilt_active": False, "vol_regime": "normal"},
+    )
+    cfg = ap.AutopilotConfig(
+        enable_cta_regime_gate=True,
+        cta_regime_min_btc_dvol=75.0,
+        cta_tsmom_horizons=(5, 10),
+        max_directional_weight=0.05,
+        target_hlp_reserve_weight=0.0,
+        max_hlp_reserve_weight=0.05,
+        unhedged_hlp_reserve_cap=0.05,
+        min_tick_spacing_min=0.0,
+    )
+    # BTC is above 20d EMA (trending up), so CTA activates ONLY if snapshot btc_dvol=82.0 > 75.0 is loaded
+    closes = {"BTC": [100.0 + i * 0.5 for i in range(30)], "ETH": [100.0 + i * 0.5 for i in range(30)]}
+    res = ap.run_autopilot_tick(
+        data_root=data_root,
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=1_800_000_000_000,
+        daily_closes=closes,
+        btc_dvol=None,
+    )
+    assert res["state"]["target_weights"]["crisis_cta"] > 0.0

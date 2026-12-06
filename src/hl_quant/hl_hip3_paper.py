@@ -1781,11 +1781,25 @@ def run_hip3_paper_tick(
                     and float(opp.oracle_divergence_bps) <= float(cfg.liquid_us_overnight_max_oracle_div_bps)
                     and float(opp.spread_apr_pct) >= float(cfg.liquid_us_overnight_min_spread_apr_pct)
                 )
-                raw_wk_st = new_streaks.get(key)
-                wk_first_ms = int(raw_wk_st.get("first_ms", 0)) if isinstance(raw_wk_st, dict) else 0
-                wk_persist_hours = (ts_ms - wk_first_ms) / 3_600_000.0 if wk_first_ms > 0 else 0.0
+                # Measure weekend persistence strictly against weekend_min_persistent_spread_apr_pct
+                # (never let ordinary 20-30% carry streaks qualify a transient spike >120%).
+                wk_hist = apr_hist_by_key.get(key) or []
+                wk_run_cnt = 0
+                wk_earliest_ms = ts_ms
+                for pt in reversed(wk_hist):
+                    if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                        continue
+                    pt_ms = int(_f(pt[0], 0.0))
+                    pt_apr = _f(pt[1], 0.0)
+                    if pt_apr > float(cfg.weekend_min_persistent_spread_apr_pct):
+                        wk_run_cnt += 1
+                        if pt_ms > 0:
+                            wk_earliest_ms = min(wk_earliest_ms, pt_ms)
+                    else:
+                        break
+                wk_persist_hours = (ts_ms - wk_earliest_ms) / 3_600_000.0 if wk_run_cnt >= 2 else 0.0
                 wk_persist_ok = (
-                    streak_count(raw_wk_st) >= max(1, int(cfg.min_clean_streak))
+                    wk_run_cnt >= max(2, int(cfg.min_clean_streak))
                     and wk_persist_hours >= float(cfg.weekend_min_persistence_hours)
                 )
                 allow_us_wknd = (
