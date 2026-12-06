@@ -732,7 +732,7 @@ def create_app(
     overview_base_build_lock = threading.Lock()
     overview_build_lock = threading.Lock()
     analytics_build_lock = threading.Lock()
-    subroute_build_locks: dict[str, threading.Lock] = {}
+    subroute_lock_stripes: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(64))
     overview_base_cache: dict[str, Any] = {"fp": None, "payload": None}
     overview_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
     overview_response_cache: dict[str, Any] = {"etag": None, "json_bytes": None}
@@ -740,12 +740,10 @@ def create_app(
     subroute_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
 
     def _get_subroute_lock(route_key: str) -> threading.Lock:
-        with cache_lock:
-            lock = subroute_build_locks.get(route_key)
-            if lock is None:
-                lock = threading.Lock()
-                subroute_build_locks[route_key] = lock
-            return lock
+        idx = int.from_bytes(hashlib.blake2b(route_key.encode("utf-8"), digest_size=4).digest(), "big") % len(
+            subroute_lock_stripes
+        )
+        return subroute_lock_stripes[idx]
 
     def _artifact_fingerprint(
         extra_id: int,
@@ -1196,10 +1194,16 @@ def create_app(
                 filtered[extra_k] = full[extra_k]
         return filtered
 
-    def _cached_subroute(route_key: str, builder: Any, *, include_freshness: bool = False) -> Any:
+    def _cached_subroute(
+        route_key: str,
+        builder: Any,
+        *,
+        include_freshness: bool = False,
+        freshness_bucket_s: int = 120,
+    ) -> Any:
         base_fp = _artifact_fingerprint(hash(route_key), include_ttl_bucket=False)
         fp: tuple[Any, ...] = (
-            (base_fp, _freshness_validator(base_fp, max_age_bucket_s=120))
+            (base_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
             if include_freshness
             else base_fp
         )
@@ -1444,7 +1448,7 @@ def create_app(
                 "artifact_freshness": freshness,
             }
 
-        return _cached_subroute("scheduler_status", _build_sched)
+        return _cached_subroute("scheduler_status", _build_sched, include_freshness=True, freshness_bucket_s=30)
 
     @app.get("/api/v1/trades/{trade_id:path}/timeline", response_model=TradeTimelineResponse)
     def trade_timeline(trade_id: str, response: Response) -> dict[str, Any]:

@@ -311,3 +311,59 @@ def test_nginx_conf_enables_gzip_for_proxied_api_responses():
     assert "gzip on;" in nginx_conf
     assert "gzip_proxied any;" in nginx_conf
     assert "gzip_vary on;" in nginx_conf
+
+
+def test_scheduler_status_refreshes_freshness_when_wall_clock_advances_past_sla(tmp_path: Path, monkeypatch):
+    import os
+
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+    ws_path = data_root / "hl_worker_status.json"
+    ws_path.write_text(
+        json.dumps({"service": "hl-worker", "heartbeat_utc": "2026-12-05T20:00:00Z", "jobs": []}),
+        encoding="utf-8",
+    )
+    base_time = 1_796_500_000.0
+    os.utime(ws_path, (base_time, base_time))
+
+    now_holder = {"t": base_time + 60.0}
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: now_holder["t"])
+
+    app = create_app(data_root=data_root, build_sha="schedsha", warmup=False)
+    client = TestClient(app)
+
+    r1 = client.get("/api/v1/scheduler/status")
+    assert r1.status_code == 200
+    f1 = r1.json()["artifact_freshness"]["worker_status"]
+    assert f1["is_stale"] is False
+    assert f1["age_minutes"] == pytest.approx(1.0)
+
+    # Advance wall clock by 15 minutes (worker_status SLA is 10m) without touching any file on disk
+    now_holder["t"] = base_time + 15 * 60.0
+    r2 = client.get("/api/v1/scheduler/status")
+    assert r2.status_code == 200
+    f2 = r2.json()["artifact_freshness"]["worker_status"]
+    assert f2["is_stale"] is True
+    assert f2["age_minutes"] == pytest.approx(15.0)
+
+
+def test_analytics_many_distinct_epoch_ids_stay_bounded(tmp_path: Path, monkeypatch):
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+    monkeypatch.setattr(
+        api_app_mod,
+        "build_desk_analytics_payload",
+        lambda root, **kwargs: {"window": kwargs.get("window"), "epoch_id": kwargs.get("epoch_id")},
+    )
+
+    app = create_app(data_root=data_root, build_sha="boundsha", warmup=False)
+    client = TestClient(app)
+
+    for idx in range(150):
+        r = client.get(f"/api/v1/analytics?window=since_deploy&epoch_id=ep-{idx}")
+        assert r.status_code == 200
+        assert r.json()["epoch_id"] == f"ep-{idx}"
