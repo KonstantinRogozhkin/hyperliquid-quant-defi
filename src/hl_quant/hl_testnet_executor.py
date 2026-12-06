@@ -4267,6 +4267,8 @@ def _execute_two_leg_sequential(
     pair_groups: Sequence[dict[str, float]] | None = None,
     foreign_coins: set[str] | None = None,
     foreign_oids: set[int] | None = None,
+    sibling_open_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None = None,
+    own_subaccount: str = "",
     poll_interval_s: float = 1.0,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
@@ -4814,9 +4816,49 @@ def _execute_two_leg_sequential(
                 if resting_b and poll_s > 0.0:
                     sleep_fn(min(poll_s, max(0.05, timeout_s * 0.25)))
                     cur_acct = fetch_account_fn()
-            leg_a_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz, entry_base_pos, leg_a)
-            leg_b_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz_b, entry_base_pos_b, leg_b)
-            unhedged_delta_usd = leg_a_filled_ntl - leg_b_filled_ntl
+            def _post_trade_imbalance_usd(acct_snap: AccountSnapshot) -> float:
+                imb = 0.0
+                seen_imb_coins: set[str] = set()
+                for o_imb in list(leg_a) + list(leg_b):
+                    if o_imb.coin in seen_imb_coins or o_imb.coin not in cur_bbo:
+                        continue
+                    seen_imb_coins.add(o_imb.coin)
+                    b_i, a_i, _ = cur_bbo[o_imb.coin]
+                    mid_i = 0.5 * (b_i + a_i)
+                    if mid_i <= 0.0:
+                        continue
+                    base_i = float(entry_base_pos.get(o_imb.coin, entry_base_pos_b.get(o_imb.coin, 0.0)) or 0.0)
+                    exp_i = float(expected_signed_sz.get(o_imb.coin, 0.0) or 0.0) + float(expected_signed_sz_b.get(o_imb.coin, 0.0) or 0.0)
+                    intended_sz_i = base_i + exp_i
+                    cur_sz_i = float(acct_snap.positions_sz.get(o_imb.coin, 0.0) or 0.0)
+                    imb += (cur_sz_i - intended_sz_i) * mid_i
+                return imb
+
+            def _ioc_passes_stp(ord_cand: PlannedOrder) -> bool:
+                if not sibling_open_orders_by_subaccount:
+                    return True
+                from hl_quant.hl_portfolio_netting import check_subaccount_stp_conflicts
+
+                kept, conflicts = check_subaccount_stp_conflicts(
+                    [ord_cand],
+                    sibling_open_orders_by_subaccount,
+                    own_subaccount=own_subaccount,
+                )
+                if conflicts or not kept:
+                    events.append(
+                        {
+                            "unit": unit_label,
+                            "phase": "ioc_stp_blocked",
+                            "coin": ord_cand.coin,
+                            "side": ord_cand.side,
+                            "limit_px": ord_cand.limit_px,
+                            "conflicts": len(conflicts),
+                        }
+                    )
+                    return False
+                return True
+
+            unhedged_delta_usd = _post_trade_imbalance_usd(cur_acct)
             if abs(unhedged_delta_usd) > 0.015 * slot_notional:
                 resting_b = [
                     o
@@ -4832,9 +4874,7 @@ def _execute_two_leg_sequential(
                     except Exception:
                         pass
                     cur_acct = fetch_account_fn()
-                    leg_a_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz, entry_base_pos, leg_a)
-                    leg_b_filled_ntl = _leg_filled_ntl(cur_acct, expected_signed_sz_b, entry_base_pos_b, leg_b)
-                    unhedged_delta_usd = leg_a_filled_ntl - leg_b_filled_ntl
+                    unhedged_delta_usd = _post_trade_imbalance_usd(cur_acct)
                     still_resting_b = [
                         o
                         for o in cur_acct.open_orders
@@ -4854,10 +4894,10 @@ def _execute_two_leg_sequential(
                 if not still_resting_b and abs(unhedged_delta_usd) > 0.015 * slot_notional:
                     ioc_submitted = False
                     child_cap_usd = float(limits.max_child_usd) if float(limits.max_child_usd) > 0.0 else float("inf")
-                    # Prefer completing the liquid leg_b hedge when unhedged_delta_usd > 0 and above min_order_usd
-                    if unhedged_delta_usd > 0.0 and unhedged_delta_usd >= float(limits.min_order_usd):
+                    # Prefer completing liquid leg_b coins whose remaining target reduces abs(unhedged_delta_usd)
+                    if abs(unhedged_delta_usd) >= float(limits.min_order_usd):
                         seen_comp_coins: set[str] = set()
-                        rem_comp_usd = unhedged_delta_usd
+                        rem_comp_usd = abs(unhedged_delta_usd)
                         for o_b in leg_b:
                             if rem_comp_usd <= 0.015 * slot_notional or rem_comp_usd < float(limits.min_order_usd):
                                 break
@@ -4868,11 +4908,14 @@ def _execute_two_leg_sequential(
                             mid_b = 0.5 * (bid_b + ask_b)
                             if mid_b <= 0.0:
                                 continue
-                            exp_b = float(expected_signed_sz_b.get(o_b.coin, 0.0) or 0.0)
                             base_b = float(entry_base_pos_b.get(o_b.coin, 0.0) or 0.0)
+                            intended_b = base_b + float(expected_signed_sz_b.get(o_b.coin, 0.0) or 0.0)
                             cur_b = float(cur_acct.positions_sz.get(o_b.coin, 0.0) or 0.0)
-                            coin_rem_sz = max(0.0, abs(exp_b) - abs(cur_b - base_b))
-                            coin_rem_usd = min(rem_comp_usd, coin_rem_sz * mid_b)
+                            rem_signed_b = intended_b - cur_b
+                            # Only complete if filling rem_signed_b moves net imbalance toward zero
+                            if rem_signed_b * unhedged_delta_usd >= 0.0:
+                                continue
+                            coin_rem_usd = min(rem_comp_usd, abs(rem_signed_b) * mid_b)
                             if coin_rem_usd < float(limits.min_order_usd):
                                 continue
                             spec_b = meta[o_b.coin]
@@ -4902,6 +4945,8 @@ def _execute_two_leg_sequential(
                                     reduce_only=False,
                                     tif="Ioc",
                                 )
+                                if not _ioc_passes_stp(ioc_ord):
+                                    break
                                 ioc_resp = adapter.place_ioc_order(ioc_ord)
                                 submitted.append(ioc_ord)
                                 placed.append(ioc_resp)
@@ -4918,15 +4963,14 @@ def _execute_two_leg_sequential(
                                         "reduce_only": False,
                                         "slice_notional_usd": round(ioc_sz * ioc_px, 2),
                                         "unhedged_delta_usd": round(unhedged_delta_usd, 4),
-                                        "unhedged_pct_of_slot": round((unhedged_delta_usd / slot_notional) * 100.0, 4),
+                                        "unhedged_pct_of_slot": round((abs(unhedged_delta_usd) / slot_notional) * 100.0, 4),
                                     }
                                 )
-                    # Otherwise (or if over-hedged), submit canonical reduce_only IOC unwind on the filled excess leg
+                    # Otherwise, submit canonical reduce_only IOC unwind on excess coins in direction of imbalance
                     if not ioc_submitted:
-                        excess_orders = leg_a if unhedged_delta_usd > 0.0 else leg_b
                         seen_excess_coins: set[str] = set()
                         rem_unwind_usd = abs(unhedged_delta_usd)
-                        for o_ex in excess_orders:
+                        for o_ex in list(leg_a) + list(leg_b):
                             if rem_unwind_usd <= 0.015 * slot_notional:
                                 break
                             if o_ex.coin in seen_excess_coins or o_ex.coin not in meta or o_ex.coin not in cur_bbo:
@@ -4934,6 +4978,11 @@ def _execute_two_leg_sequential(
                             seen_excess_coins.add(o_ex.coin)
                             cur_sz_ex = float(cur_acct.positions_sz.get(o_ex.coin, 0.0) or 0.0)
                             if abs(cur_sz_ex) <= 1e-12:
+                                continue
+                            base_ex = float(entry_base_pos.get(o_ex.coin, entry_base_pos_b.get(o_ex.coin, 0.0)) or 0.0)
+                            intended_ex = base_ex + float(expected_signed_sz.get(o_ex.coin, 0.0) or 0.0) + float(expected_signed_sz_b.get(o_ex.coin, 0.0) or 0.0)
+                            excess_sz_ex = cur_sz_ex - intended_ex
+                            if excess_sz_ex * unhedged_delta_usd <= 0.0:
                                 continue
                             close_side = "sell" if cur_sz_ex > 0.0 else "buy"
                             bid_ex, ask_ex, _ = cur_bbo[o_ex.coin]
@@ -4952,7 +5001,7 @@ def _execute_two_leg_sequential(
                             )
                             if ioc_px <= 0.0:
                                 continue
-                            rem_close_sz = min(abs(cur_sz_ex), rem_unwind_usd / mid_ex)
+                            rem_close_sz = min(abs(cur_sz_ex), abs(excess_sz_ex), rem_unwind_usd / mid_ex)
                             max_child_sz = (child_cap_usd / mid_ex) if math.isfinite(child_cap_usd) else rem_close_sz
                             while rem_close_sz > 1e-12 and rem_unwind_usd > 0.015 * slot_notional:
                                 slice_sz = min(rem_close_sz, max_child_sz)
@@ -4968,6 +5017,8 @@ def _execute_two_leg_sequential(
                                     reduce_only=True,
                                     tif="Ioc",
                                 )
+                                if not _ioc_passes_stp(ioc_ord):
+                                    break
                                 ioc_resp = adapter.place_ioc_order(ioc_ord)
                                 submitted.append(ioc_ord)
                                 placed.append(ioc_resp)
@@ -5972,6 +6023,8 @@ def execute_rebalance_cycle(
                 pair_groups=pair_groups,
                 foreign_coins=foreign,
                 foreign_oids=foreign_oids,
+                sibling_open_orders_by_subaccount=sibling_open_orders_by_subaccount,
+                own_subaccount=subaccount_address or sleeve_id,
                 poll_interval_s=two_leg_poll_interval_s,
                 sleep_fn=sleep_fn,
                 monotonic_fn=monotonic_fn,

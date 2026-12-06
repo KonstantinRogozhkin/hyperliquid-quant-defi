@@ -924,9 +924,17 @@ def build_live_reconciliation_bridge_payload(
                             if p_ts_c and p_eq_c:
                                 p_win = p_df[p_df[p_ts_c].astype(float) >= float(cutoff_ms)].sort_values(p_ts_c)
                                 if len(p_win) >= 2:
+                                    p_start_ts = int(_f(p_win.iloc[0][p_ts_c]))
+                                    p_end_ts = int(_f(p_win.iloc[-1][p_ts_c]))
+                                    max_align_ms = 6 * 3_600_000
+                                    boundaries_aligned = (
+                                        abs(eq_pts[start_idx][0] - cutoff_ms) <= max_align_ms
+                                        and abs(eq_pts[start_idx][0] - p_start_ts) <= max_align_ms
+                                        and abs(eq_pts[-1][0] - p_end_ts) <= max_align_ms
+                                    )
                                     p0 = _f(p_win.iloc[0][p_eq_c])
                                     p1 = _f(p_win.iloc[-1][p_eq_c])
-                                    if p0 > 0.0:
+                                    if boundaries_aligned and p0 > 0.0:
                                         paper_ret_w = ((p1 / p0) - 1.0) * 100.0
                                         raw_pc = [c for c in (attr.get("per_coin") or []) if isinstance(c, dict)]
                                         filtered_pc = [
