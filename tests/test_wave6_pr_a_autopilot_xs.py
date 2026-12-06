@@ -1116,3 +1116,75 @@ def test_autopilot_payback_gate_rechecks_after_step_clamp(
     assert rt["delta_expected_daily_net_carry_usd"] < 0.0
     assert rt["rebalanced_this_tick"] is False
     assert rt["rebalance_skip_reason"] == "payback_hurdle_failed"
+
+
+def test_xs_beta_recenter_closes_min_size_pair_when_continuous_slack_exhausted() -> None:
+    # Exact Codex scenario: $50k equity, four +$5k legs at beta=2.8 and four -$5k legs at beta=0.0.
+    # Continuous trimming stops at eight $250 legs (net beta = 0.056 > 0.05); discrete pair close drops
+    # one long/short pair cleanly to net beta = 0.042 <= 0.05 with $0 net dollar exposure!
+    planned = {
+        "L1": 5_000.0,
+        "L2": 5_000.0,
+        "L3": 5_000.0,
+        "L4": 5_000.0,
+        "S1": -5_000.0,
+        "S2": -5_000.0,
+        "S3": -5_000.0,
+        "S4": -5_000.0,
+    }
+    betas = {"L1": 2.8, "L2": 2.8, "L3": 2.8, "L4": 2.8, "S1": 0.0, "S2": 0.0, "S3": 0.0, "S4": 0.0}
+    projected = xsec._project_post_deadband_targets(
+        planned,
+        planned,
+        [],
+        equity_usd=50_000.0,
+        max_net_delta_frac=0.0075,
+        min_position_notional_usd=250.0,
+        betas=betas,
+        max_net_beta=0.05,
+    )
+    net_dollar = sum(projected.values())
+    net_beta = sum(v * betas[c] for c, v in projected.items()) / 50_000.0
+    assert abs(net_dollar) / 50_000.0 <= 0.0075 + 1e-6
+    assert abs(net_beta) <= 0.05 + 1e-6
+
+
+def test_xs_drift_recenter_never_expands_wide_spread_leg(tmp_path: Path) -> None:
+    s_dir = tmp_path / "hl_xsec_drift_spread_cap"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    h_ms = 3_600_000
+    t0 = 500_000 * h_ms
+    t1 = t0 + 2 * h_ms  # Non-rebalance tick -> triggers 4b drift recentering
+    _write_json(
+        s_dir / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": 100_000.0,
+            "hwm_equity_usd": 100_000.0,
+            "last_tick_ms": t0,
+            "last_rebalance_ms": t0,
+            "rebalance_count": 1,
+            "positions": {
+                "FROZEN": {"coin": "FROZEN", "side": "long", "qty": 200.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 20_000.0, "signed_notional_usd": 20_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "ETH": {"coin": "ETH", "side": "long", "qty": 100.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 10_000.0, "signed_notional_usd": 10_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+                "WIDE": {"coin": "WIDE", "side": "short", "qty": -100.0, "entry_px": 100.0, "last_mark_px": 100.0, "notional_usd": 10_000.0, "signed_notional_usd": -10_000.0, "opened_ms": t0, "last_accrual_ms": t0, "btc_beta": 1.0},
+            },
+        },
+    )
+    # FROZEN is missing from ctxs (unpriced), WIDE has 18 bps spread (> 12 bps entry limit) -> WIDE must NOT expand!
+    live_ctxs = {
+        "ETH": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 3.0},
+        "WIDE": {"mark_px": 100.0, "oracle_px": 100.0, "oi_usd": 50e6, "day_vol_usd": 50e6, "funding_hourly": 0.0, "impact_spread_bps": 18.0},
+    }
+    cfg = xsec.XSecAlphaConfig(rebalance_interval_hours=12.0, max_impact_spread_bps=12.0, idle_cash_lending_apr_pct=0.0)
+    res = xsec.run_xsec_alpha_paper_tick(
+        state_dir=s_dir,
+        cfg=cfg,
+        now_ms=t1,
+        live_ctxs=live_ctxs,
+        candles_by_coin={},
+    )
+    assert res["tick"]["did_drift_recenter"] is True
+    assert "ETH" not in res["state"]["positions"]
+    # WIDE stays capped at -$10k, NEVER expanded to -$19.8k at 18 bps spread!
+    assert abs(res["state"]["positions"]["WIDE"]["signed_notional_usd"]) <= 10_000.0 + 1e-2

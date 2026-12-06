@@ -1453,7 +1453,41 @@ def _project_post_deadband_targets(
                         best_pair = max(cands, key=lambda t: t[3] * t[2])
 
             if best_pair is None:
-                break
+                # Discrete pair-close fallback when continuous trimming hits min_ntl:
+                # close one long/short pair (or trim by min(|v_l|, |v_s|)) that lowers |nb_usd|
+                # while keeping dollar neutrality intact.
+                all_longs = [(c, v, float(betas.get(c, 1.0))) for c, v in out.items() if v > 1e-6]
+                all_shorts = [(c, v, float(betas.get(c, 1.0))) for c, v in out.items() if v < -1e-6]
+                if not all_longs or not all_shorts:
+                    break
+                if b_sign > 0.0:
+                    hi_l = max(all_longs, key=lambda x: (x[2], x[1]))
+                    lo_s = min(all_shorts, key=lambda x: (x[2], -abs(x[1])))
+                    b_diff_d = hi_l[2] - lo_s[2]
+                    if b_diff_d <= 0.05:
+                        break
+                    pair_d = min(hi_l[1], abs(lo_s[1]))
+                    if abs(nb_usd - pair_d * b_diff_d) >= abs(nb_usd) - 1e-6:
+                        break
+                    new_l = hi_l[1] - pair_d
+                    new_s = lo_s[1] + pair_d
+                    out[hi_l[0]] = 0.0 if new_l < min_ntl - 1e-9 else new_l
+                    out[lo_s[0]] = 0.0 if abs(new_s) < min_ntl - 1e-9 else new_s
+                else:
+                    hi_s = max(all_shorts, key=lambda x: (x[2], abs(x[1])))
+                    lo_l = min(all_longs, key=lambda x: (x[2], -x[1]))
+                    b_diff_d = hi_s[2] - lo_l[2]
+                    if b_diff_d <= 0.05:
+                        break
+                    pair_d = min(lo_l[1], abs(hi_s[1]))
+                    if abs(nb_usd + pair_d * b_diff_d) >= abs(nb_usd) - 1e-6:
+                        break
+                    new_l = lo_l[1] - pair_d
+                    new_s = hi_s[1] + pair_d
+                    out[lo_l[0]] = 0.0 if new_l < min_ntl - 1e-9 else new_l
+                    out[hi_s[0]] = 0.0 if abs(new_s) < min_ntl - 1e-9 else new_s
+                _recenter_dollar()
+                continue
             c_dec, c_inc, max_d, b_diff = best_pair
             need_d = max(0.0, (abs(nb_usd) - tol_beta_usd) / max(b_diff, 1e-6))
             step_d = min(max_d, need_d)
@@ -1975,11 +2009,14 @@ def run_xsec_alpha_paper_tick(
             rc_coin_caps: dict[str, float] = {}
             for c in rc_planned:
                 nav_cap_rc = cfg.max_single_coin_weight * mid_equity
-                c_oi_rc = _f((ctxs.get(c) or {}).get("oi_usd"), 0.0)
-                if cfg.max_coin_oi_share > 0.0 and c_oi_rc > 0.0:
-                    rc_coin_caps[c] = min(nav_cap_rc, c_oi_rc * cfg.max_coin_oi_share)
-                else:
-                    rc_coin_caps[c] = nav_cap_rc
+                c_ctx_rc = ctxs.get(c) or {}
+                c_oi_rc = _f(c_ctx_rc.get("oi_usd"), 0.0)
+                cap_rc = min(nav_cap_rc, c_oi_rc * cfg.max_coin_oi_share) if (cfg.max_coin_oi_share > 0.0 and c_oi_rc > 0.0) else nav_cap_rc
+                imp_bps_rc = _opt_f(c_ctx_rc.get("impact_spread_bps"))
+                if imp_bps_rc is None or imp_bps_rc < 0.0 or imp_bps_rc > cfg.max_impact_spread_bps:
+                    # Exit-only spread band: never expand a wide-spread leg during drift recentering.
+                    cap_rc = min(cap_rc, abs(rc_planned[c]))
+                rc_coin_caps[c] = cap_rc
             recentered = _project_post_deadband_targets(
                 rc_planned,
                 rc_planned,
