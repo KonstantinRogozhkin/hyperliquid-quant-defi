@@ -1,16 +1,27 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityWorkspace } from "./components/ActivityWorkspace";
-import { ApiWorkspace } from "./components/ApiWorkspace";
-import { MarketRadarWorkspace } from "./components/MarketRadarWorkspace";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   formatCircuitBreakerReasons,
   isHardCircuitBreakerHalt,
   NotificationCenter,
 } from "./components/NotificationCenter";
 import { PortfolioWorkspace, type AccountScope } from "./components/PortfolioWorkspace";
-import { StrategiesWorkspace } from "./components/StrategiesWorkspace";
-import { SystemWorkspace } from "./components/SystemWorkspace";
 import { Tip } from "./components/Tooltip";
+
+const ActivityWorkspace = lazy(() =>
+  import("./components/ActivityWorkspace").then((m) => ({ default: m.ActivityWorkspace })),
+);
+const ApiWorkspace = lazy(() =>
+  import("./components/ApiWorkspace").then((m) => ({ default: m.ApiWorkspace })),
+);
+const MarketRadarWorkspace = lazy(() =>
+  import("./components/MarketRadarWorkspace").then((m) => ({ default: m.MarketRadarWorkspace })),
+);
+const StrategiesWorkspace = lazy(() =>
+  import("./components/StrategiesWorkspace").then((m) => ({ default: m.StrategiesWorkspace })),
+);
+const SystemWorkspace = lazy(() =>
+  import("./components/SystemWorkspace").then((m) => ({ default: m.SystemWorkspace })),
+);
 import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
 import type { AnalyticsPayload, AuthSessionPayload, BuildInfo, OverviewPayload, WorkspaceId } from "./types";
@@ -130,105 +141,124 @@ function Desk() {
       controller.abort();
     }, FETCH_TIMEOUT_MS);
 
-    try {
-      const ovFetchInit: RequestInit = { cache: "no-store", signal };
-      if (overviewEtagRef.current && overviewBodyRef.current) {
-        ovFetchInit.headers = { "If-None-Match": overviewEtagRef.current };
-      }
-      const anFetchInit: RequestInit = { cache: "no-store", signal };
-      if (analyticsEtagRef.current && analyticsBodyRef.current) {
-        anFetchInit.headers = { "If-None-Match": analyticsEtagRef.current };
-      }
-      const [ovRes, feRes, anOutcome] = await Promise.all([
-        fetch("/api/v1/overview", ovFetchInit),
-        fetch("/build-info.json", { cache: "no-store", signal }).catch(() => null),
-        fetch("/api/v1/analytics", anFetchInit)
-          .then(async (res) => {
-            if (res.status === 304 && analyticsBodyRef.current) {
-              const nextTag = res.headers?.get?.("etag");
-              if (nextTag) analyticsEtagRef.current = nextTag;
-              return { ok: true as const, body: analyticsBodyRef.current };
-            }
-            if (!res.ok) {
-              return {
-                ok: false as const,
-                msg:
-                  langRef.current === "ru"
-                    ? `Бэкенд /api/v1/analytics вернул HTTP ${res.status}`
-                    : `Backend /api/v1/analytics returned HTTP ${res.status}`,
-              };
-            }
-            const parsedAn = (await res.json()) as AnalyticsPayload;
-            const nextTag = res.headers?.get?.("etag");
-            if (nextTag) {
-              analyticsEtagRef.current = nextTag;
-              analyticsBodyRef.current = parsedAn;
-            }
-            return { ok: true as const, body: parsedAn };
-          })
-          .catch((e: unknown) => {
-            if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
-              return { ok: false as const, aborted: true as const, msg: "" };
-            }
-            return {
-              ok: false as const,
-              msg: e instanceof Error ? e.message : String(e),
-            };
-          }),
-      ]);
-      if (seq !== reqSeqRef.current || signal.aborted) return;
-      let ovJson: OverviewPayload;
-      if (ovRes.status === 304 && overviewBodyRef.current) {
-        const nextTag = ovRes.headers?.get?.("etag");
-        if (nextTag) overviewEtagRef.current = nextTag;
-        ovJson = overviewBodyRef.current;
-      } else {
-        if (!ovRes.ok) {
-          throw new Error(
+    const ovFetchInit: RequestInit = { cache: "no-store", signal };
+    if (overviewEtagRef.current && overviewBodyRef.current) {
+      ovFetchInit.headers = { "If-None-Match": overviewEtagRef.current };
+    }
+    const anFetchInit: RequestInit = { cache: "no-store", signal };
+    if (analyticsEtagRef.current && analyticsBodyRef.current) {
+      anFetchInit.headers = { "If-None-Match": analyticsEtagRef.current };
+    }
+
+    const ovPromise = fetch("/api/v1/overview", ovFetchInit)
+      .then(async (ovRes) => {
+        if (seq !== reqSeqRef.current || signal.aborted) return;
+        let ovJson: OverviewPayload;
+        if (ovRes.status === 304 && overviewBodyRef.current) {
+          const nextTag = ovRes.headers?.get?.("etag");
+          if (nextTag) overviewEtagRef.current = nextTag;
+          ovJson = overviewBodyRef.current;
+        } else {
+          if (!ovRes.ok) {
+            throw new Error(
+              langRef.current === "ru"
+                ? `Бэкенд /api/v1/overview вернул HTTP ${ovRes.status}`
+                : `Backend /api/v1/overview returned HTTP ${ovRes.status}`,
+            );
+          }
+          ovJson = (await ovRes.json()) as OverviewPayload;
+          const nextTag = ovRes.headers?.get?.("etag");
+          if (nextTag) {
+            overviewEtagRef.current = nextTag;
+            overviewBodyRef.current = ovJson;
+          }
+        }
+        if (seq !== reqSeqRef.current || signal.aborted) return;
+        setData(ovJson);
+        setError(null);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (timedOut && seq === reqSeqRef.current) {
+          setError(
             langRef.current === "ru"
-              ? `Бэкенд /api/v1/overview вернул HTTP ${ovRes.status}`
-              : `Backend /api/v1/overview returned HTTP ${ovRes.status}`,
+              ? `Превышено время ожидания ответа (${FETCH_TIMEOUT_MS / 1000} с)`
+              : `Request timed out after ${FETCH_TIMEOUT_MS / 1000} s`,
           );
+          setLoading(false);
+          return;
         }
-        ovJson = (await ovRes.json()) as OverviewPayload;
-        const nextTag = ovRes.headers?.get?.("etag");
+        if (signal.aborted || (err instanceof DOMException && err.name === "AbortError") || seq !== reqSeqRef.current) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      });
+
+    const fePromise = fetch("/build-info.json", { cache: "no-store", signal })
+      .then(async (feRes) => {
+        if (!feRes || !feRes.ok || seq !== reqSeqRef.current || signal.aborted) return;
+        const feJson = (await feRes.json()) as BuildInfo;
+        if (seq === reqSeqRef.current && !signal.aborted) setFeBuild(feJson);
+      })
+      .catch(() => {
+        // non-fatal
+      });
+
+    const anPromise = fetch("/api/v1/analytics", anFetchInit)
+      .then(async (res) => {
+        if (res.status === 304 && analyticsBodyRef.current) {
+          const nextTag = res.headers?.get?.("etag");
+          if (nextTag) analyticsEtagRef.current = nextTag;
+          return { ok: true as const, body: analyticsBodyRef.current };
+        }
+        if (!res.ok) {
+          return {
+            ok: false as const,
+            msg:
+              langRef.current === "ru"
+                ? `Бэкенд /api/v1/analytics вернул HTTP ${res.status}`
+                : `Backend /api/v1/analytics returned HTTP ${res.status}`,
+          };
+        }
+        const parsedAn = (await res.json()) as AnalyticsPayload;
+        const nextTag = res.headers?.get?.("etag");
         if (nextTag) {
-          overviewEtagRef.current = nextTag;
-          overviewBodyRef.current = ovJson;
+          analyticsEtagRef.current = nextTag;
+          analyticsBodyRef.current = parsedAn;
         }
-      }
-      if (seq !== reqSeqRef.current || signal.aborted) return;
-      setData(ovJson);
-      if (feRes && feRes.ok) {
-        try {
-          const feJson = (await feRes.json()) as BuildInfo;
-          if (seq === reqSeqRef.current && !signal.aborted) setFeBuild(feJson);
-        } catch {
-          // non-fatal
+        return { ok: true as const, body: parsedAn };
+      })
+      .catch((e: unknown) => {
+        if (timedOut) {
+          return {
+            ok: false as const,
+            msg:
+              langRef.current === "ru"
+                ? `Превышено время ожидания ответа (${FETCH_TIMEOUT_MS / 1000} с)`
+                : `Request timed out after ${FETCH_TIMEOUT_MS / 1000} s`,
+          };
         }
-      }
-      if (seq === reqSeqRef.current && !signal.aborted) {
+        if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
+          return { ok: false as const, aborted: true as const, msg: "" };
+        }
+        return {
+          ok: false as const,
+          msg: e instanceof Error ? e.message : String(e),
+        };
+      })
+      .then((anOutcome) => {
+        if (seq !== reqSeqRef.current || (signal.aborted && !timedOut)) return;
         if (anOutcome.ok) {
           setAnalytics(anOutcome.body);
           setAnalyticsError(null);
         } else if (!("aborted" in anOutcome && anOutcome.aborted)) {
           setAnalyticsError(anOutcome.msg);
         }
-        setError(null);
-      }
-    } catch (err) {
-      if (timedOut && seq === reqSeqRef.current) {
-        setError(
-          langRef.current === "ru"
-            ? `Превышено время ожидания ответа (${FETCH_TIMEOUT_MS / 1000} с)`
-            : `Request timed out after ${FETCH_TIMEOUT_MS / 1000} s`,
-        );
-        return;
-      }
-      if (signal.aborted || (err instanceof DOMException && err.name === "AbortError") || seq !== reqSeqRef.current) {
-        return;
-      }
-      setError(err instanceof Error ? err.message : String(err));
+      });
+
+    try {
+      await Promise.allSettled([ovPromise, fePromise, anPromise]);
     } finally {
       window.clearTimeout(timeoutId);
       if ((timedOut || !signal.aborted) && seq === reqSeqRef.current) {
@@ -410,6 +440,7 @@ function Desk() {
         </div>
       ) : (
         <>
+        <Suspense fallback={<div className="card muted">{t("Loading section...", "Загрузка раздела...")}</div>}>
           {workspace === "portfolio" && (
             <PortfolioWorkspace
               data={data}
@@ -448,6 +479,7 @@ function Desk() {
               onManualRefresh={() => void loadAll()}
             />
           )}
+        </Suspense>
         </>
       )}
     </div>

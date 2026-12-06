@@ -898,10 +898,10 @@ def build_live_reconciliation_bridge_payload(
         sa_tr_path = data_root / "hl_stat_arb_paper" / "trades.parquet"
         if sa_tr_path.is_file():
             try:
-                import pandas as pd
+                from hl_quant.hl_analytics_risk import _read_parquet_cached
 
-                sa_df = pd.read_parquet(sa_tr_path)
-                if not sa_df.empty:
+                sa_df = _read_parquet_cached(sa_tr_path)
+                if sa_df is not None and not sa_df.empty:
                     ts_c = "ts_ms" if "ts_ms" in sa_df.columns else ("tick_ms" if "tick_ms" in sa_df.columns else None)
                     if cutoff_ms > 0 and ts_c:
                         sa_df = sa_df[sa_df[ts_c].astype(float) >= float(cutoff_ms)]

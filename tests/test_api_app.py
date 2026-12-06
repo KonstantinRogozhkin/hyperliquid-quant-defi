@@ -227,3 +227,217 @@ def test_api_endpoints_handle_empty_and_populated_data_root(tmp_path: Path):
         assert 'hl_build_info{service="hl-backend",sha="deadbeef"} 1' in r_m.text
         assert "hl_hip3_paper_equity_usd 50012.5" in r_m.text
         assert "hl_testnet_equity_usd 995.5" in r_m.text
+
+
+def test_overview_heartbeat_only_update_reuses_base_cache_and_job_failure_invalidates(tmp_path: Path, monkeypatch):
+    import concurrent.futures
+    import time
+
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+
+    def _write_ws(heartbeat: str, state: str = "ok") -> None:
+        (data_root / "hl_worker_status.json").write_text(
+            json.dumps(
+                {
+                    "service": "hl-worker",
+                    "heartbeat_utc": heartbeat,
+                    "jobs": [
+                        {"name": "snapshot", "state": state, "enabled": True},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    _write_ws("2026-12-05T20:00:00Z", state="ok")
+
+    dashboard_calls = 0
+    orig_collect = api_app_mod.collect_dashboard_payload
+
+    def _counted_collect(root: Path):
+        nonlocal dashboard_calls
+        dashboard_calls += 1
+        return orig_collect(root)
+
+    monkeypatch.setattr(api_app_mod, "collect_dashboard_payload", _counted_collect)
+
+    analytics_calls = 0
+    orig_analytics = api_app_mod.build_desk_analytics_payload
+
+    def _counted_analytics(root: Path, **kwargs):
+        nonlocal analytics_calls
+        analytics_calls += 1
+        time.sleep(0.05)
+        return orig_analytics(root, **kwargs)
+
+    monkeypatch.setattr(api_app_mod, "build_desk_analytics_payload", _counted_analytics)
+
+    app = create_app(data_root=data_root, build_sha="perfsha", warmup=False)
+    client = TestClient(app)
+
+    # Concurrent cold requests to /overview and /analytics should trigger single-flight analytics build (1 call)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [
+            pool.submit(client.get, "/api/v1/overview"),
+            pool.submit(client.get, "/api/v1/analytics"),
+            pool.submit(client.get, "/api/v1/analytics"),
+        ]
+        results = [f.result() for f in futs]
+    assert all(r.status_code == 200 for r in results)
+    assert dashboard_calls == 1
+    assert analytics_calls == 1
+    assert results[0].json()["worker_status"]["heartbeat_utc"] == "2026-12-05T20:00:00Z"
+
+    # Heartbeat-only update (different size/mtime, same job states) updates overlay without recomputing base
+    _write_ws("2026-12-05T20:01:00.123Z", state="ok")
+    r_hb = client.get("/api/v1/overview")
+    assert r_hb.status_code == 200
+    assert r_hb.json()["worker_status"]["heartbeat_utc"] == "2026-12-05T20:01:00.123Z"
+    assert dashboard_calls == 1
+
+    # Job state transition ("ok" -> "failed") MUST invalidate base cache so payback/status stay accurate
+    _write_ws("2026-12-05T20:02:00Z", state="failed")
+    r_fail = client.get("/api/v1/overview")
+    assert r_fail.status_code == 200
+    assert r_fail.json()["worker_status"]["jobs"][0]["state"] == "failed"
+    assert dashboard_calls == 2
+
+
+def test_nginx_conf_enables_gzip_for_proxied_api_responses():
+    nginx_conf = (Path(__file__).resolve().parents[1] / "docker" / "nginx.conf").read_text(encoding="utf-8")
+    assert "gzip on;" in nginx_conf
+    assert "gzip_proxied any;" in nginx_conf
+    assert "gzip_vary on;" in nginx_conf
+
+
+def test_scheduler_status_refreshes_freshness_when_wall_clock_advances_past_sla(tmp_path: Path, monkeypatch):
+    import os
+
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+    ws_path = data_root / "hl_worker_status.json"
+    ws_path.write_text(
+        json.dumps({"service": "hl-worker", "heartbeat_utc": "2026-12-05T20:00:00Z", "jobs": []}),
+        encoding="utf-8",
+    )
+    base_time = 1_796_500_000.0
+    os.utime(ws_path, (base_time, base_time))
+
+    now_holder = {"t": base_time + 60.0}
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: now_holder["t"])
+
+    app = create_app(data_root=data_root, build_sha="schedsha", warmup=False)
+    client = TestClient(app)
+
+    r1 = client.get("/api/v1/scheduler/status")
+    assert r1.status_code == 200
+    f1 = r1.json()["artifact_freshness"]["worker_status"]
+    assert f1["is_stale"] is False
+    assert f1["age_minutes"] == pytest.approx(1.0)
+
+    # Advance wall clock by 15 minutes (worker_status SLA is 10m) without touching any file on disk
+    now_holder["t"] = base_time + 15 * 60.0
+    r2 = client.get("/api/v1/scheduler/status")
+    assert r2.status_code == 200
+    f2 = r2.json()["artifact_freshness"]["worker_status"]
+    assert f2["is_stale"] is True
+    assert f2["age_minutes"] == pytest.approx(15.0)
+
+
+def test_analytics_many_distinct_epoch_ids_stay_bounded(tmp_path: Path, monkeypatch):
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+    monkeypatch.setattr(
+        api_app_mod,
+        "build_desk_analytics_payload",
+        lambda root, **kwargs: {"window": kwargs.get("window"), "epoch_id": kwargs.get("epoch_id")},
+    )
+
+    app = create_app(data_root=data_root, build_sha="boundsha", warmup=False)
+    client = TestClient(app)
+
+    for idx in range(150):
+        r = client.get(f"/api/v1/analytics?window=since_deploy&epoch_id=ep-{idx}")
+        assert r.status_code == 200
+        assert r.json()["epoch_id"] == f"ep-{idx}"
+
+
+def test_overview_base_payback_revalidates_after_wall_clock_ttl_without_file_changes(tmp_path: Path, monkeypatch):
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+
+    now_holder = {"t": 1_796_500_000.0}
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: now_holder["t"])
+
+    payback_calls = 0
+    orig_payback = api_app_mod.build_payback_payload
+
+    def _counted_payback(root: Path, **kwargs):
+        nonlocal payback_calls
+        payback_calls += 1
+        return orig_payback(root, **kwargs)
+
+    monkeypatch.setattr(api_app_mod, "build_payback_payload", _counted_payback)
+
+    app = create_app(data_root=data_root, build_sha="paybackttl", warmup=False)
+    client = TestClient(app)
+
+    assert client.get("/api/v1/overview").status_code == 200
+    assert payback_calls == 1
+
+    # Within the same 300s bucket, base payback stays cached
+    now_holder["t"] += 30.0
+    assert client.get("/api/v1/overview").status_code == 200
+    assert payback_calls == 1
+
+    # After 300s wall-clock TTL elapses, time-dependent payback calculations refresh without file edits
+    now_holder["t"] += 301.0
+    assert client.get("/api/v1/overview").status_code == 200
+    assert payback_calls == 2
+
+
+def test_rolling_window_subroute_revalidates_after_wall_clock_ttl(tmp_path: Path, monkeypatch):
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+
+    now_holder = {"t": 1_796_500_000.0}
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: now_holder["t"])
+
+    bridge_calls = 0
+    orig_bridge = api_app_mod.build_live_reconciliation_bridge_payload
+
+    def _counted_bridge(root: Path, **kwargs):
+        nonlocal bridge_calls
+        bridge_calls += 1
+        res = orig_bridge(root, **kwargs)
+        res["call_seq"] = bridge_calls
+        return res
+
+    monkeypatch.setattr(api_app_mod, "build_live_reconciliation_bridge_payload", _counted_bridge)
+
+    app = create_app(data_root=data_root, build_sha="rollttl", warmup=False)
+    client = TestClient(app)
+
+    assert client.get("/api/v1/live/reconciliation-bridge?window=7d").status_code == 200
+    assert bridge_calls == 1
+
+    # Within the same 120s bucket, rolling-window subroute stays cached
+    now_holder["t"] += 30.0
+    assert client.get("/api/v1/live/reconciliation-bridge?window=7d").status_code == 200
+    assert bridge_calls == 1
+
+    # After 120s wall-clock TTL elapses, rolling-window cutoff refreshes without file edits
+    now_holder["t"] += 121.0
+    assert client.get("/api/v1/live/reconciliation-bridge?window=7d").status_code == 200
+    assert bridge_calls == 2
