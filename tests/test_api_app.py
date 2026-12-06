@@ -367,3 +367,77 @@ def test_analytics_many_distinct_epoch_ids_stay_bounded(tmp_path: Path, monkeypa
         r = client.get(f"/api/v1/analytics?window=since_deploy&epoch_id=ep-{idx}")
         assert r.status_code == 200
         assert r.json()["epoch_id"] == f"ep-{idx}"
+
+
+def test_overview_base_payback_revalidates_after_wall_clock_ttl_without_file_changes(tmp_path: Path, monkeypatch):
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+
+    now_holder = {"t": 1_796_500_000.0}
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: now_holder["t"])
+
+    payback_calls = 0
+    orig_payback = api_app_mod.build_payback_payload
+
+    def _counted_payback(root: Path, **kwargs):
+        nonlocal payback_calls
+        payback_calls += 1
+        return orig_payback(root, **kwargs)
+
+    monkeypatch.setattr(api_app_mod, "build_payback_payload", _counted_payback)
+
+    app = create_app(data_root=data_root, build_sha="paybackttl", warmup=False)
+    client = TestClient(app)
+
+    assert client.get("/api/v1/overview").status_code == 200
+    assert payback_calls == 1
+
+    # Within the same 300s bucket, base payback stays cached
+    now_holder["t"] += 30.0
+    assert client.get("/api/v1/overview").status_code == 200
+    assert payback_calls == 1
+
+    # After 300s wall-clock TTL elapses, time-dependent payback calculations refresh without file edits
+    now_holder["t"] += 301.0
+    assert client.get("/api/v1/overview").status_code == 200
+    assert payback_calls == 2
+
+
+def test_rolling_window_subroute_revalidates_after_wall_clock_ttl(tmp_path: Path, monkeypatch):
+    from hl_quant.api import app as api_app_mod
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+
+    now_holder = {"t": 1_796_500_000.0}
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: now_holder["t"])
+
+    bridge_calls = 0
+    orig_bridge = api_app_mod.build_live_reconciliation_bridge_payload
+
+    def _counted_bridge(root: Path, **kwargs):
+        nonlocal bridge_calls
+        bridge_calls += 1
+        res = orig_bridge(root, **kwargs)
+        res["call_seq"] = bridge_calls
+        return res
+
+    monkeypatch.setattr(api_app_mod, "build_live_reconciliation_bridge_payload", _counted_bridge)
+
+    app = create_app(data_root=data_root, build_sha="rollttl", warmup=False)
+    client = TestClient(app)
+
+    assert client.get("/api/v1/live/reconciliation-bridge?window=7d").status_code == 200
+    assert bridge_calls == 1
+
+    # Within the same 120s bucket, rolling-window subroute stays cached
+    now_holder["t"] += 30.0
+    assert client.get("/api/v1/live/reconciliation-bridge?window=7d").status_code == 200
+    assert bridge_calls == 1
+
+    # After 120s wall-clock TTL elapses, rolling-window cutoff refreshes without file edits
+    now_holder["t"] += 121.0
+    assert client.get("/api/v1/live/reconciliation-bridge?window=7d").status_code == 200
+    assert bridge_calls == 2

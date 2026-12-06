@@ -944,7 +944,13 @@ def create_app(
                 include_worker_status=False,
                 include_ttl_bucket=False,
             )
-            base_fp = (data_fp, worker_doc is not None, _worker_job_states_signature(worker_doc))
+            base_time_bucket = int(time.time() // 300)
+            base_fp = (
+                data_fp,
+                worker_doc is not None,
+                _worker_job_states_signature(worker_doc),
+                base_time_bucket,
+            )
             base_payload: dict[str, Any] | None = None
             with cache_lock:
                 if overview_base_cache["fp"] == base_fp and overview_base_cache["payload"] is not None:
@@ -969,11 +975,14 @@ def create_app(
             return clean if sanitized and clean is not None else built
 
     def _build_analytics_cached(*, sanitized: bool = False) -> dict[str, Any]:
-        fp = _artifact_fingerprint(
-            id(build_desk_analytics_payload),
-            ttl_seconds=300,
-            include_worker_status=False,
-            include_ttl_bucket=False,
+        fp: tuple[Any, ...] = (
+            _artifact_fingerprint(
+                id(build_desk_analytics_payload),
+                ttl_seconds=300,
+                include_worker_status=False,
+                include_ttl_bucket=False,
+            ),
+            int(time.time() // 300),
         )
         cached_raw: dict[str, Any] | None = None
         with cache_lock:
@@ -1200,12 +1209,13 @@ def create_app(
         *,
         include_freshness: bool = False,
         freshness_bucket_s: int = 120,
+        ttl_seconds: int = 120,
     ) -> Any:
         base_fp = _artifact_fingerprint(hash(route_key), include_ttl_bucket=False)
         fp: tuple[Any, ...] = (
             (base_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
             if include_freshness
-            else base_fp
+            else (base_fp, int(time.time() // max(1, int(ttl_seconds))))
         )
         with cache_lock:
             hit = subroute_cache.get(route_key)
@@ -1309,6 +1319,7 @@ def create_app(
                 include_worker_status=(not use_base_an) and (not has_deploy_epoch),
                 include_ttl_bucket=False,
             ),
+            extra=int(time.time() // (300 if use_base_an else 120)),
         )
         not_mod = _maybe_not_modified(request, response, an_etag)
         if not_mod is not None:
