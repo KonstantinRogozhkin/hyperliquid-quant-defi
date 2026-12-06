@@ -12,11 +12,11 @@
 
 ---
 
-## What It Is & Verified Live Results (`2026-11-26` Snapshot)
+## What It Is & Verified Architecture (`2026-12-06` Snapshot)
 
-Standalone full-stack Hyperliquid quantitative DeFi research, market-making, execution, and live desk suite: Python package **`hl_quant`** (`src/hl_quant/`, **49 reusable modules**, zero external monorepo or DuckDB dependencies, **659 passing `pytest` unit tests** across 97 test modules), **25-route FastAPI backend** (read-only desk telemetry at `/api/v1/analytics`, `/api/v1/overview`, `/api/v1/metrics`, `/metrics` OpenMetrics, `/api/v1/payback`, MetaMask **SIWE** live account inspect & **8-venue Arb Spreads**), **4-Workspace React + Vite + TypeScript Live Desk SPA** (**55 Vitest checks**, EN/RU i18n, `Simple / PRO` & `Real / Demo` modes, **Mainnet Go-Live Gate**, and **Sandbox** isolation for observation-only research), **22-job Docker `worker` scheduler** (including 30m `carry_risk_monitor`, 4h `mm_calibration`, cooldown-gated Telegram alerts, daily payback digest, `Idle HLP Auto-Sweep`, and `Testnet Thin-Book Guards`), and immutable `:sha-<commit>` **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks).
+Standalone full-stack Hyperliquid quantitative DeFi research, market-making, execution, and live desk suite: Python package **`hl_quant`** (`src/hl_quant/`, **70 reusable modules**, zero external monorepo or DuckDB dependencies, **1,999 passing `pytest` unit tests** across 190 test modules), **40-route FastAPI backend** (read-only desk telemetry at `/api/v1/analytics`, `/api/v1/overview`, `/api/v1/metrics`, `/metrics` OpenMetrics, `/api/v1/payback`, `/api/v1/diagnostics/doctor` with 12 system invariants `INV-01..INV-12`, `/api/v1/diagnostics/gates`, `/api/v1/autopilot/attribution`, `/api/v1/live/reconciliation-bridge`, `/api/v1/risk/stress`, MetaMask **SIWE** + Read-Only `hlro_...` Bearer API tokens with `jti` revocation, and **8-venue Arb Spreads**), **4-Workspace React + Vite + TypeScript Live Desk SPA** (**104 Vitest checks**, EN/RU i18n, `Simple / PRO` & `Real / Demo` modes, **Mainnet Go-Live Gate**, and **Anti-Leakage Sandbox + 7-Day Forward Judge**), **32-job Docker `worker` scheduler** (including 5 cross-sectional `xs_*` market-neutral sleeves, `Portable Alpha Overlay`, 30m `carry_risk_monitor`, 4h `mm_calibration`, cooldown-gated Telegram alerts, daily payback digest, `Idle HLP Auto-Sweep`, and `Testnet Thin-Book Guards`), and immutable `:sha-<commit>` **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks).
 
-> **Live Telemetry Note:** The table below records the `2026-11-26` verified point-in-time snapshot; live rolling metrics, readiness scores, and PSR telemetry are served continuously via [`/api/v1/analytics`](https://hl-quant.95-217-163-111.sslip.io/api/v1/analytics), [`/api/v1/overview`](https://hl-quant.95-217-163-111.sslip.io/api/v1/overview), and [`/api/v1/metrics`](https://hl-quant.95-217-163-111.sslip.io/api/v1/metrics).
+> **Live Telemetry Note:** Live rolling metrics, readiness scores, invariants (`INV-01..INV-12`), and PSR telemetry are served continuously at [`https://hl.rogozhkin.com`](https://hl.rogozhkin.com) via [`/api/v1/analytics`](https://hl.rogozhkin.com/api/v1/analytics), [`/api/v1/overview`](https://hl.rogozhkin.com/api/v1/overview), [`/api/v1/diagnostics/doctor`](https://hl.rogozhkin.com/api/v1/diagnostics/doctor), and [`/api/v1/metrics`](https://hl.rogozhkin.com/api/v1/metrics).
 
 | Module | Scope | Verified Result (`2026-11-26`) | Report / Proof |
 |---|---|---|---|
@@ -51,17 +51,17 @@ flowchart LR
         EVM["HyperEVM Chain 999<br/>L1Read · V3 Pools · Boros · HLP"]
     end
 
-    subgraph Worker["Docker Worker (21 UTC Jobs · hl_quant.scheduler)"]
-        MM["A-S MM v3 + T-KAN LOB<br/>Non-Adv κ · asym α_tox · <8µs"]
-        EXEC["Testnet ALO Executor<br/>STP · Concave Slicing · Surveillance"]
-        CARRY["Spot+Perp · 5-DEX · CEXxDEX<br/>Stat-Arb · HIP-3 Split-Margin"]
-        AUTO["Autopilot + Payback Gate<br/>CTA -3σ Guard · HLP Sweep · Netting"]
-        EVENT["15m On-Chain & Risk Probes<br/>H2–H6 · Boros TTM · Recon · Attr"]
+    subgraph Worker["Docker Worker (32 UTC Jobs · hl_quant.scheduler)"]
+        MM["A-S MM v3.1 + T-KAN LOB<br/>Non-Adv κ · asym α_tox · <8µs"]
+        EXEC["Testnet ALO Executor<br/>STP · IOC Hedge · Concave Slicing"]
+        CARRY["Spot+Perp · 5-DEX · CEXxDEX<br/>Stat-Arb · HIP-3 · 5 XS Sleeves"]
+        AUTO["Autopilot + Portable Alpha<br/>CTA -3σ Guard · HLP ≤5% · Netting"]
+        EVENT["15m On-Chain & Doctor Probes<br/>H2–H6 · INV-01..12 · Recon · Sandbox"]
     end
 
     subgraph Web["Dokploy Stack (GHCR Immutable :sha-*)"]
         VOL[("Shared Volume<br/>/app/data (Atomic Parquet/JSON)")]
-        API["FastAPI Backend (:8000)<br/>25 Routes · SIWE · /metrics · /healthz"]
+        API["FastAPI Backend (:8000)<br/>40 Routes · SIWE · Bearer · /metrics"]
         SPA["4-Workspace React/TS SPA (:80)<br/>Portfolio · Strategies · Live Account · Sandbox"]
     end
 
@@ -84,7 +84,7 @@ Requires **Python >= 3.11.5** (and **Node >= 22** or **Docker** for the live web
 # 1. Install Python environment, dev tools & optional Testnet SDK
 uv sync --all-extras
 
-# 2. Run linter, 659 Python unit tests, and 55 Frontend Vitest checks
+# 2. Run linter, 1,999 Python unit tests, and 104 Frontend Vitest checks
 make lint
 make test
 make frontend-test
@@ -105,7 +105,7 @@ For production Dokploy setup with GHCR immutable `:sha-<commit>` images, Grafana
 
 ## Automated Operations & Workspace Agent Skills
 
-Copy `.env.example` to `.env` for optional Testnet/Telegram keys. Production runs all **21 UTC jobs** inside the single `worker` container (`hl_quant.scheduler`); for local macOS cron setups, 7 lock-aware wrappers (`hl_quant.ops_lock`) can be installed via `zsh scripts/ops/install_all_hl_crons.sh` and cleanly cut over to Dokploy via `scripts/ops/cutover_local_crons_to_dokploy.py`.
+Copy `.env.example` to `.env` for optional Testnet/Telegram keys. Production runs all **32 UTC jobs** inside the single `worker` container (`hl_quant.scheduler`); for local macOS cron setups, 7 lock-aware wrappers (`hl_quant.ops_lock`) can be installed via `zsh scripts/ops/install_all_hl_crons.sh` and cleanly cut over to Dokploy via `scripts/ops/cutover_local_crons_to_dokploy.py`.
 
 Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discover **4 specialized project skills** in **[`.agents/skills/`](.agents/skills/)**:
 
