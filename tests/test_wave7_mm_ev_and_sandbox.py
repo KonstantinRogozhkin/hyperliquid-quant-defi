@@ -1681,3 +1681,27 @@ def test_wick_ladder_prices_stop_exit_within_gap_bar_range() -> None:
     assert res_gap.exit_reason == "stop_loss"
     assert res_gap.exit_px == pytest.approx(80.0)
     assert res_gap.return_bps < -1_500.0
+
+
+def test_wick_ladder_sandbox_blocks_zero_variance_correlation_vectors() -> None:
+    """Codex P2: constant zero-variance coin vectors have undefined Pearson correlation and must block the composite gate."""
+    t_base = 1_760_000_000_000
+    clean_multi_coin = [
+        {
+            "event_id": f"ev_{i}",
+            "coin": "BTC" if i % 2 == 0 else "ETH",
+            "ts_ms": t_base + i * 48 * 3_600_000,
+            "rungs_filled": 2,
+            "net_pnl_usd": 50.0,
+            "stopped_out": False,
+        }
+        for i in range(12)
+    ]
+    eval_const = wick.evaluate_wick_ladder_sandbox(
+        clean_multi_coin,
+        coin_returns_by_event={"BTC": [0.0] * 12, "ETH": [0.0] * 12},
+    )
+    assert eval_const["oos_stress_gates_passed"] is False
+    assert "insufficient_cross_coin_reversal_correlation" in eval_const["blocking_reasons"]
+    assert eval_const["reversal_correlation_report"]["has_incomplete_evidence"] is True
+    assert ("BTC", "ETH") in [tuple(p) for p in eval_const["reversal_correlation_report"]["insufficient_pairs"]]

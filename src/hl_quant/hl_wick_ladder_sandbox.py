@@ -795,8 +795,11 @@ def compute_reversal_correlation_matrix(
                     da = av - float(np.mean(av))
                     db = bv - float(np.mean(bv))
                     denom = math.sqrt(float(np.sum(da * da)) * float(np.sum(db * db)))
-                    rho = float(np.sum(da * db) / denom) if denom > 1e-12 else 0.0
-                    rho = max(-1.0, min(1.0, rho))
+                    if denom <= 1e-12:
+                        rho = 0.0
+                        insufficient_pairs.append((ci, cj))
+                    else:
+                        rho = max(-1.0, min(1.0, float(np.sum(da * db) / denom)))
             rho_r = round(rho, 4)
             corr_mat[ci][cj] = rho_r
             corr_mat[cj][ci] = rho_r
