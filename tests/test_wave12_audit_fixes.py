@@ -106,7 +106,7 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
         {
             "observed_at_ms": now_ms,
             "total_fills": 282,
-            "windows": {"24h": {"fills_count": 0}, "7d": {"fills_count": 12}},
+            "windowed_attribution": {"24h": {"fills_count": 0}, "7d": {"fills_count": 12}},
         },
     )
     audit_path = tmp_path / "hl_testnet_audit.jsonl"
@@ -124,6 +124,11 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
                         "ts_ms": now_ms - 2 * 3_600_000,
                         "oracle_band_blocked_coins": ["AVAX"],
                         "allowlist_blocked_coins": ["TRUMP", "WLFI"],
+                        "thin_book_blocked_coins": ["INIT", "SEI"],
+                        "l2_liquidity_rejections": {
+                            "INIT": ["spread_bps=62.0 > 45.0"],
+                            "SEI": ["depth_usd=120.0 < 250.0"],
+                        },
                     }
                 ),
             ]
@@ -134,6 +139,11 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
     gates = build_gates_diagnostics_payload(tmp_path, window="24h")
     tn = gates["by_strategy"]["testnet_executor"]
     assert tn["passed"] == 0
-    assert tn["rejected"] == 3
-    assert tn["counts_by_reason"] == {"book_mark_div": 1, "liquidity_gate": 2}
+    assert tn["rejected"] == 5
+    assert tn["counts_by_reason"] == {
+        "spread_gate": 1,
+        "l2_slippage": 1,
+        "book_mark_div": 1,
+        "liquidity_gate": 2,
+    }
     assert tn["pass_rate_pct"] == 0.0

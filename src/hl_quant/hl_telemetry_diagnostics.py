@@ -2214,7 +2214,11 @@ def build_gates_diagnostics_payload(
                 tn_cut_ms = abs_cutoff_ms
             else:
                 tn_cut_ms = (tn_obs_ms - window_ms) if tn_obs_ms > 0 else abs_cutoff_ms
-            tn_wins = tn_attr.get("windows") if isinstance(tn_attr.get("windows"), dict) else {}
+            tn_wins = (
+                tn_attr.get("windowed_attribution")
+                if isinstance(tn_attr.get("windowed_attribution"), dict)
+                else (tn_attr.get("windows") if isinstance(tn_attr.get("windows"), dict) else {})
+            )
             tn_win = tn_wins.get(norm_window) if (norm_window in {"24h", "7d"} and isinstance(tn_wins.get(norm_window), dict)) else None
             if tn_win is not None:
                 passed_tn: float | None = _opt_f(tn_win.get("fills_count"))
@@ -2237,12 +2241,43 @@ def build_gates_diagnostics_payload(
                         r_ts = int(_f(rec.get("ts_ms") or rec.get("observed_at_ms"), 0.0))
                         if tn_cut_ms > 0 and r_ts > 0 and r_ts < tn_cut_ms:
                             continue
+                        l2_liq = rec.get("l2_liquidity_rejections") if isinstance(rec.get("l2_liquidity_rejections"), dict) else {}
+                        l2_handled: set[str] = set()
+                        for l2_coin, l2_reasons in l2_liq.items():
+                            coin_s = str(l2_coin or "").strip()
+                            if not coin_s:
+                                continue
+                            l2_handled.add(coin_s)
+                            r_list = [str(x).lower() for x in (l2_reasons if isinstance(l2_reasons, list) else [l2_reasons]) if x]
+                            canon_r = "spread_gate" if any("spread" in r for r in r_list) else "l2_slippage"
+                            tn_rej[canon_r] = tn_rej.get(canon_r, 0) + 1
+                            tn_recent_rej.append(
+                                {
+                                    "ts_ms": r_ts or tn_obs_ms,
+                                    "symbol": coin_s,
+                                    "reason": canon_r,
+                                    "reason_raw": ",".join(r_list) or "l2_liquidity_rejections",
+                                }
+                            )
+                        thin_coins = rec.get("thin_book_blocked_coins")
+                        if isinstance(thin_coins, list):
+                            for cb in thin_coins:
+                                coin_s = str(cb or "").strip()
+                                if not coin_s or coin_s in l2_handled:
+                                    continue
+                                tn_rej["l2_slippage"] = tn_rej.get("l2_slippage", 0) + 1
+                                tn_recent_rej.append(
+                                    {
+                                        "ts_ms": r_ts or tn_obs_ms,
+                                        "symbol": coin_s,
+                                        "reason": "l2_slippage",
+                                        "reason_raw": "thin_book_blocked_coins",
+                                    }
+                                )
                         block_groups = (
                             ("oracle_band_blocked_coins", "book_mark_div"),
                             ("allowlist_blocked_coins", "liquidity_gate"),
                             ("toxic_asset_blocked_coins", "other"),
-                            ("spread_blocked_coins", "spread_gate"),
-                            ("book_blocked_coins", "spread_gate"),
                         )
                         for fld, canon_r in block_groups:
                             coins_b = rec.get(fld)
