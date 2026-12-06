@@ -1,1 +1,1 @@
-`hyperliquid-quant-defi` (`hl_quant`) · 659 pytest (97 test modules) + 55 Vitest checks (GitHub Actions CI) · 21 UTC worker jobs · Testnet pinned (`https://api.hyperliquid-testnet.xyz`)
+`hyperliquid-quant-defi` (`hl_quant`) · 1,999 pytest (190 test modules) + 104 Vitest checks (GitHub Actions CI) · 32 UTC worker jobs · 40 FastAPI/ops routes · Testnet pinned (`https://api.hyperliquid-testnet.xyz`)
