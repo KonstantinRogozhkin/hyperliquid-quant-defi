@@ -988,3 +988,119 @@ def test_deploy_epoch_preserves_large_boundary_losses_and_assigns_inherited_trad
     assert xs_prior["fees_usd"] == pytest.approx(0.0)
     assert xs_cur["trades_count"] == 1
     assert xs_cur["fees_usd"] == pytest.approx(7.0)
+
+
+def test_deploy_epoch_prefers_epoch_local_cum_costs_and_parses_metamodel_schema(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex P2: (1) cross-deploy Listing Short prefers epoch-local cum costs ($10 old / $15 new, not $25 new); (2) metamodel tick_hour_ms + trade_cost_usd + cost_pnl_usd are parsed."""
+    monkeypatch.setenv("HL_BUILD_SHA", "sha_v2")
+    h_ms = 3_600_000
+    t0 = 1_796_000_000_000
+
+    # 1) Cross-deploy Listing Short: entry cost $10 in sha_v1, exit cost $15 in sha_v2 (round-trip CLOSE_SHORT.costs_usd=$25)
+    _write_sleeve_artifacts(
+        tmp_path / "hl_listing_short_paper",
+        [
+            {"ts_ms": t0 + 0 * h_ms, "equity_usd": 50_000.0, "costs_usd": 0.0, "build_sha": "sha_v1", "config_hash": "l1"},
+            {"ts_ms": t0 + 2 * h_ms, "equity_usd": 49_990.0, "costs_usd": 10.0, "build_sha": "sha_v1", "config_hash": "l1"},
+            {"ts_ms": t0 + 4 * h_ms, "equity_usd": 50_075.0, "costs_usd": 25.0, "build_sha": "sha_v2", "config_hash": "l2"},
+        ],
+        [
+            {
+                "ts_ms": t0 + 4 * h_ms,
+                "action": "CLOSE_SHORT",
+                "coin": "NEW",
+                "costs_usd": 25.0,
+                "net_pnl_usd": 75.0,
+                "build_sha": "sha_v2",
+                "config_hash": "l2",
+            }
+        ],
+    )
+
+    # 2) Real paper_tracker.run_paper_tick schema for hl_metamodel (tick_hour_ms, cost_pnl_usd, trade_cost_usd)
+    _write_sleeve_artifacts(
+        tmp_path / "hl_metamodel",
+        [
+            {"tick_hour_ms": t0 + 0 * h_ms, "equity_usd": 10_000.0, "cost_pnl_usd": -2.5, "build_sha": "sha_v1", "config_hash": "m1"},
+            {"tick_hour_ms": t0 + 2 * h_ms, "equity_usd": 10_020.0, "cost_pnl_usd": -1.5, "build_sha": "sha_v1", "config_hash": "m1"},
+            {"tick_hour_ms": t0 + 3 * h_ms, "equity_usd": 10_050.0, "cost_pnl_usd": -4.0, "build_sha": "sha_v2", "config_hash": "m2"},
+            {"tick_hour_ms": t0 + 6 * h_ms, "equity_usd": 10_110.0, "cost_pnl_usd": -6.0, "build_sha": "sha_v2", "config_hash": "m2"},
+        ],
+        [
+            {"tick_hour_ms": t0 + 3 * h_ms, "coin": "ETH", "trade_cost_usd": 4.0, "build_sha": "sha_v2", "config_hash": "m2"},
+            {"tick_hour_ms": t0 + 6 * h_ms, "coin": "SOL", "trade_cost_usd": 6.0, "build_sha": "sha_v2", "config_hash": "m2"},
+        ],
+    )
+
+    res = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+    ls = res["sleeves"]["listing_short_paper"]
+    assert ls["prior_epochs"][0]["fees_usd"] == pytest.approx(10.0)
+    assert ls["current_epoch"]["fees_usd"] == pytest.approx(15.0)  # NOT 25.0!
+
+    mm_ep = res["sleeves"]["metamodel"]
+    assert mm_ep["prior_epochs"][0]["fees_usd"] == pytest.approx(4.0)  # |-2.5| + |-1.5| from cost_pnl_usd
+    assert mm_ep["current_epoch"]["trades_count"] == 2
+    assert mm_ep["current_epoch"]["fees_usd"] == pytest.approx(10.0)  # 4.0 + 6.0 from trade_cost_usd
+
+
+def test_execute_rebalance_cycle_persists_pair_controller_ttl_across_invocations(tmp_path: Path) -> None:
+    """Codex P2: scheduled cycles without an in-memory controller must persist unhedged_since_ms so TTL expiry fires 60s later."""
+    t0 = 1_796_400_000_000
+    audit_path = tmp_path / "audit.jsonl"
+    ctrl_state_path = tmp_path / "pair_controller_state.json"
+
+    meta = {
+        "ETH": ex.AssetSpec("ETH", sz_decimals=3, max_leverage=20),
+        "BTC": ex.AssetSpec("BTC", sz_decimals=4, max_leverage=20),
+    }
+    bbo = {
+        "ETH": (2_000.0, 2_001.0, t0),
+        "BTC": (50_000.0, 50_010.0, t0),
+    }
+    # ETH-only single-leg fill ($500 long ETH, $0 BTC) on $1,000 account
+    acct = ex.AccountSnapshot(
+        equity_usd=1_000.0,
+        free_margin_usd=800.0,
+        positions_sz={"ETH": 0.25},
+        position_notional_usd={"ETH": 500.0},
+        open_orders=[],
+        observed_at_ms=t0,
+    )
+    pair_groups = [{"ETH": 0.5, "BTC": -0.5}]
+
+    # Cycle 1 at t0: initializes unhedged_since_ms=t0 -> chase_second_leg (age 0s < 30s default TTL)
+    r1 = ex.execute_rebalance_cycle(
+        acct,
+        {"ETH": 0.5, "BTC": -0.5},
+        meta,
+        bbo,
+        ex.DryRunAdapter(),
+        audit_log_path=audit_path,
+        now_ms=t0,
+        pair_groups=pair_groups,
+        pair_controller_state_path=ctrl_state_path,
+    )
+    assert ctrl_state_path.is_file()
+    p1 = r1["pair_controller_summary"]["pairs"][0]
+    assert p1["action"] == ex.PAIR_ACTION_CHASE_SECOND_LEG
+    assert p1["unhedged_age_s"] == pytest.approx(0.0)
+
+    # Cycle 2 at t0 + 60s (fresh call, NO pair_controller passed): restores state -> ttl_unwind_first_leg!
+    r2 = ex.execute_rebalance_cycle(
+        acct,
+        {"ETH": 0.5, "BTC": -0.5},
+        meta,
+        bbo,
+        ex.DryRunAdapter(),
+        audit_log_path=audit_path,
+        now_ms=t0 + 60_000,
+        pair_groups=pair_groups,
+        pair_controller_state_path=ctrl_state_path,
+    )
+    p2 = r2["pair_controller_summary"]["pairs"][0]
+    assert p2["action"] == ex.PAIR_ACTION_TTL_UNWIND_FIRST_LEG
+    assert p2["reason"] == "unhedged_ttl_expired"
+    assert p2["unhedged_age_s"] == pytest.approx(60.0)

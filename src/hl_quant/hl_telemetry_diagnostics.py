@@ -197,7 +197,7 @@ def _fmt_utc(ts_ms: int) -> str | None:
 
 
 def _row_ts_ms(row: dict[str, Any]) -> int:
-    for key in ("ts_ms", "tick_ms", "time_ms", "closed_at_ms", "exit_ms", "opened_ms"):
+    for key in ("ts_ms", "tick_ms", "tick_hour_ms", "time_ms", "closed_at_ms", "exit_ms", "opened_ms"):
         v = _opt_f(row.get(key))
         if v is not None and v > 0:
             return int(v)
@@ -4400,11 +4400,11 @@ def _extract_trade_row_fee_usd(rec: dict[str, Any], *, has_open_rows: bool) -> f
     """Extract non-negative fee/cost USD from a single ``trades.parquet`` row without double-counting."""
     act = str(rec.get("action") or "").strip().upper()
     if act in _OPENING_TRADE_ACTIONS:
-        cand_keys = ("entry_fee_usd", "fee_usd", "cost_usd")
+        cand_keys = ("entry_fee_usd", "fee_usd", "cost_usd", "trade_cost_usd")
     elif act in _CLOSING_TRADE_ACTIONS or act == "PARTIAL_CLOSE":
-        cand_keys = ("exit_fee_usd", "fee_usd", "cost_usd")
+        cand_keys = ("exit_fee_usd", "fee_usd", "cost_usd", "trade_cost_usd")
     else:
-        cand_keys = ("fee_usd", "cost_usd", "exit_fee_usd", "entry_fee_usd")
+        cand_keys = ("fee_usd", "cost_usd", "trade_cost_usd", "exit_fee_usd", "entry_fee_usd")
     for k in cand_keys:
         val = _opt_f(rec.get(k))
         if val is not None:
@@ -4494,7 +4494,7 @@ def _compute_sleeve_deploy_epochs(
                 sha = _clean_str(rec.get("build_sha"), default="unknown")
                 cfg_h = _clean_str(rec.get("config_hash"), default="unknown")
                 tick_fee = 0.0
-                for fk in ("tick_costs_usd", "rebalance_cost_usd", "fees_usd", "fee_usd"):
+                for fk in ("tick_costs_usd", "rebalance_cost_usd", "cost_pnl_usd", "fees_usd", "fee_usd"):
                     fv = _opt_f(rec.get(fk))
                     if fv is not None:
                         tick_fee = abs(fv)
@@ -4681,16 +4681,25 @@ def _compute_sleeve_deploy_epochs(
                 valuation_dur_h = max(0.0, (points[-1][0] - points[0][0]) / 3_600_000.0)
 
             tick_fees = sum(float(t["tick_fee_usd"]) for t in seg_ticks)
-            if tick_fees <= 1e-12:
-                cum_vals = [float(t["cum_costs_usd"]) for t in seg_ticks if t.get("cum_costs_usd") is not None]
-                if cum_vals:
-                    prev_cum_c = seg.get("prev_cum_costs_usd")
-                    if used_prev_anchor and prev_cum_c is not None:
-                        anchor_cum_c = float(prev_cum_c)
-                    else:
-                        anchor_cum_c = cum_vals[0]
-                    tick_fees = max(0.0, cum_vals[-1] - anchor_cum_c)
-            if fees_usd <= 1e-12 and tick_fees > 0.0:
+            cum_vals = [float(t["cum_costs_usd"]) for t in seg_ticks if t.get("cum_costs_usd") is not None]
+            has_epoch_local_cum_costs = False
+            cum_tick_fees = 0.0
+            if cum_vals:
+                prev_cum_c = seg.get("prev_cum_costs_usd")
+                if used_prev_anchor and prev_cum_c is not None:
+                    anchor_cum_c = float(prev_cum_c)
+                    has_epoch_local_cum_costs = True
+                elif len(cum_vals) >= 2:
+                    anchor_cum_c = cum_vals[0]
+                    has_epoch_local_cum_costs = True
+                else:
+                    anchor_cum_c = cum_vals[0]
+                cum_tick_fees = max(0.0, cum_vals[-1] - anchor_cum_c)
+            if has_epoch_local_cum_costs:
+                # Prefer epoch-local cumulative tick-cost deltas (e.g. Listing Short ticks.costs_usd)
+                # over round-trip close-trade costs that include entry fees paid in a prior epoch.
+                fees_usd = cum_tick_fees
+            elif fees_usd <= 1e-12 and tick_fees > 0.0:
                 fees_usd = tick_fees
             if trades_count == 0:
                 trades_count = sum(int(t["tick_closed_count"]) for t in seg_ticks)

@@ -1679,6 +1679,36 @@ class PairExecutionController:
             ),
         )
 
+    @classmethod
+    def load_state(
+        cls,
+        path: Path,
+        *,
+        default_unhedged_ttl_s: float = DEFAULT_PAIR_UNHEDGED_TTL_S,
+        default_max_residual_usd: float = DEFAULT_PAIR_MAX_RESIDUAL_USD,
+        max_chase_spread_bps: float | None = None,
+    ) -> "PairExecutionController":
+        """Load persisted controller state from ``path`` (fail-safe to an empty controller)."""
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return cls.from_dict(raw)
+            except Exception:
+                pass
+        return cls(
+            default_unhedged_ttl_s=default_unhedged_ttl_s,
+            default_max_residual_usd=default_max_residual_usd,
+            max_chase_spread_bps=max_chase_spread_bps,
+        )
+
+    def save_state(self, path: Path) -> None:
+        """Atomically persist controller state to ``path`` so unhedged TTL timers survive restarts."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp.json")
+        tmp.write_text(json.dumps(self.to_dict(), indent=2, default=str), encoding="utf-8")
+        tmp.replace(path)
+
 
 def compute_execution_shortfall_breakdown(
     paper_target_weights: dict[str, float],
@@ -4781,6 +4811,7 @@ def execute_rebalance_cycle(
     monotonic_fn: Callable[[], float] = time.monotonic,
     watchdog_reduce_only: bool = False,
     pair_controller: PairExecutionController | None = None,
+    pair_controller_state_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -5738,14 +5769,27 @@ def execute_rebalance_cycle(
     }
 
     if pair_groups is not None or pair_controller is not None:
+        eff_ctrl_state_path: Path | None = pair_controller_state_path
+        if eff_ctrl_state_path is None and pair_controller is None and audit_log_path is not None:
+            eff_ctrl_state_path = audit_log_path.with_name("pair_controller_state.json")
         eff_ctrl = pair_controller
         if eff_ctrl is None:
-            eff_ctrl = PairExecutionController.from_pair_groups(
-                pair_groups or (),
-                equity_usd=effective_perp_equity_usd(account),
-                opened_ms=ts_now,
-                foreign_coins=foreign,
-            )
+            if eff_ctrl_state_path is not None:
+                eff_ctrl = PairExecutionController.load_state(eff_ctrl_state_path)
+                if pair_groups is not None:
+                    eff_ctrl.sync_pair_groups(
+                        pair_groups,
+                        equity_usd=effective_perp_equity_usd(account),
+                        opened_ms=ts_now,
+                        foreign_coins=foreign,
+                    )
+            else:
+                eff_ctrl = PairExecutionController.from_pair_groups(
+                    pair_groups or (),
+                    equity_usd=effective_perp_equity_usd(account),
+                    opened_ms=ts_now,
+                    foreign_coins=foreign,
+                )
         elif pair_groups is not None:
             eff_ctrl.sync_pair_groups(
                 pair_groups,
@@ -5767,6 +5811,8 @@ def execute_rebalance_cycle(
             elif reference_px and c_pos in reference_px and float(reference_px[c_pos] or 0.0) > 0.0:
                 live_pos_usd[c_pos] = sz_f * float(reference_px[c_pos])
         pair_evals = eff_ctrl.evaluate_pair_states(ts_now, live_pos_usd, bbo)
+        if eff_ctrl_state_path is not None:
+            eff_ctrl.save_state(eff_ctrl_state_path)
         eff_parity_groups: Sequence[dict[str, float]] | None = pair_groups
         if eff_parity_groups is None:
             eff_parity_groups = [

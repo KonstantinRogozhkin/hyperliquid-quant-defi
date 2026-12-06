@@ -1320,6 +1320,9 @@ def main(
                     blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
                     asset_ctxs=asset_ctxs,
                     pair_groups=sa_final_pairs if uses_stat_arb else None,
+                    pair_controller_state_path=(
+                        eff_audit_log.with_name("pair_controller_state.json") if eff_audit_log is not None else None
+                    ),
                     paper_universe=sorted(all_raw_target_coins) if targets is None else None,
                     **exec_kwargs,
                 )
@@ -1382,6 +1385,9 @@ def main(
                     blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
                     asset_ctxs=asset_ctxs,
                     pair_groups=sa_final_pairs if uses_stat_arb else None,
+                    pair_controller_state_path=(
+                        eff_audit_log.with_name("pair_controller_state.json") if eff_audit_log is not None else None
+                    ),
                     paper_universe=sorted(all_raw_target_coins) if targets is None else None,
                     **exec_kwargs,
                 )
