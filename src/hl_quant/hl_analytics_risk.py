@@ -4459,6 +4459,15 @@ def build_desk_analytics_payload(
         if row.get("is_benchmark") or row.get("id") == "autopilot":
             continue
         rid = str(row["id"])
+        neutrality_audit = _compute_row_neutrality_audit(
+            data_root,
+            rid,
+            row,
+            btc_exposure=btc_exp_by_id.get(rid),
+            net_exposure_pct=net_exp_by_id.get(rid),
+            parquet_cache=parquet_cache,
+        )
+        row["neutrality_audit"] = neutrality_audit
         row_for_rd = (
             {**row, "net_exposure_pct": net_exp_by_id[rid]}
             if rid in net_exp_by_id and row.get("net_delta_pct") is None and row.get("net_exposure_pct") is None
@@ -4486,15 +4495,6 @@ def build_desk_analytics_payload(
         row["pnl_bridge"] = _compute_row_pnl_bridge(
             data_root, rid, row, tier0_apr=tier0_apr, parquet_cache=parquet_cache
         )
-        neutrality_audit = _compute_row_neutrality_audit(
-            data_root,
-            rid,
-            row,
-            btc_exposure=btc_exp_by_id.get(rid),
-            net_exposure_pct=net_exp_by_id.get(rid),
-            parquet_cache=parquet_cache,
-        )
-        row["neutrality_audit"] = neutrality_audit
         if rid == "micro_alpha_paper":
             ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json") or {}
             ma_sum = ma_st.get("summary") if isinstance(ma_st.get("summary"), dict) else {}
@@ -4521,6 +4521,14 @@ def build_desk_analytics_payload(
     tier0_benchmark: dict[str, Any] | None = None
     for row in leaderboard:
         if row.get("id") == "autopilot":
+            row["neutrality_audit"] = _compute_row_neutrality_audit(
+                data_root,
+                "autopilot",
+                row,
+                btc_exposure=btc_exp_by_id.get("autopilot"),
+                net_exposure_pct=net_exp_by_id.get("autopilot"),
+                parquet_cache=parquet_cache,
+            )
             rd, cap = compute_strategy_readiness_and_capacity(
                 data_root,
                 row,
@@ -4538,14 +4546,6 @@ def build_desk_analytics_payload(
             )
             row["pnl_bridge"] = _compute_row_pnl_bridge(
                 data_root, "autopilot", row, tier0_apr=tier0_apr, parquet_cache=parquet_cache
-            )
-            row["neutrality_audit"] = _compute_row_neutrality_audit(
-                data_root,
-                "autopilot",
-                row,
-                btc_exposure=btc_exp_by_id.get("autopilot"),
-                net_exposure_pct=net_exp_by_id.get("autopilot"),
-                parquet_cache=parquet_cache,
             )
             # Compute historical compounding Tier-0 lending benchmark over Autopilot's observed tick span
             ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet", parquet_cache)

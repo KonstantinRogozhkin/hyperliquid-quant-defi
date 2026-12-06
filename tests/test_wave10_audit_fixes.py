@@ -41,6 +41,32 @@ def test_inv09_fails_when_all_mm_coins_paused_missing_calibration(tmp_path: Path
     assert inv09["metric_value"] == 0.0
 
 
+def test_inv09_passes_when_all_mm_coins_paused_by_protective_guard_with_fresh_cal(tmp_path: Path) -> None:
+    now_ms = int(time.time() * 1000)
+    mm_dir = tmp_path / "hl_mm_paper_queue"
+    mm_dir.mkdir(parents=True, exist_ok=True)
+    (mm_dir / "summary.json").write_text(
+        json.dumps(
+            {
+                "active_universe": ["BTC"],
+                "summaries": {
+                    "BTC": {
+                        "coin": "BTC",
+                        "paused": True,
+                        "pause_reason": "wide_spread_adverse_pause",
+                        "calibration_age_min": 1.0,
+                        "fills_count": 0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    invs, _, _ = evaluate_system_invariants(tmp_path, now_ms=now_ms)
+    inv09 = next(x for x in invs if x["id"] == "INV-09")
+    assert inv09["status"] == "PASS"
+
+
 def test_inv12_warns_when_halted_by_circuit_breaker_24h(tmp_path: Path) -> None:
     now_ms = int(time.time() * 1000)
     (tmp_path / "hl_testnet_risk").mkdir(parents=True, exist_ok=True)

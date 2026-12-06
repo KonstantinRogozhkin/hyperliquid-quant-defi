@@ -1465,7 +1465,7 @@ def evaluate_system_invariants(
     uncal_active = feat_health["uncalibrated_active"]
     cal_halted = feat_health["calibrated_but_halted"]
     has_mm_sums = bool(isinstance(mm_sess.get("summaries"), dict) and mm_sess["summaries"])
-    cal_starved = bool(has_mm_sums and float(feat_health["calibrated_active_coverage_pct"]) == 0.0)
+    cal_starved = bool(has_mm_sums and float(feat_health["calibrated_active_coverage_pct"]) == 0.0 and not cal_halted)
     inv09_fail = bool(uncal_active) or cal_starved
     invariants.append(
         _make_invariant(
