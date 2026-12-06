@@ -6318,13 +6318,13 @@ def run_autopilot_tick(
         emergency_breach_triggers.append("circuit_breaker_derisk")
     hard_breach = bool(emergency_breach_triggers)
     risk_emergency_breach = (
-        bool(dd_stop_breach or cb_derisk_breach or reserve_floor_breach)
+        bool(cb_derisk_breach or reserve_floor_breach)
         if cfg.enable_scoped_cap_remediation
         else hard_breach
     )
     soft_cap_breach = bool(
         cfg.enable_scoped_cap_remediation
-        and (cta_cap_breach or hlp_cap_breach or xs_cluster_cap_breach)
+        and (cta_cap_breach or hlp_cap_breach or xs_cluster_cap_breach or dd_stop_breach)
         and not risk_emergency_breach
     )
 
@@ -7010,6 +7010,16 @@ def run_autopilot_tick(
                     scoped, max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight
                 )
                 freed_w += xs_cut
+            if dd_stop_breach:
+                for sk in list(scoped.keys()):
+                    if sk in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
+                        continue
+                    cur_sk = max(0.0, _f(scoped.get(sk), 0.0))
+                    if cur_sk > 0.005 and _f((sleeves.get(sk) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct:
+                        tgt_sk = min(cur_sk, max(0.0, _f(exec_target_weights.get(sk), 0.0)))
+                        if cur_sk > tgt_sk + 1e-6:
+                            scoped[sk] = tgt_sk
+                            freed_w += cur_sk - tgt_sk
             if freed_w > 1e-6:
                 t0_info_sc = sleeves.get("tier0_lending_reserve") or {}
                 eff_ys_cap_sc = _effective_yield_stack_cap(eff_cfg, t0_info_sc)

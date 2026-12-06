@@ -271,9 +271,15 @@ def build_mm_feature_health(
         has_explicit_age = "calibration_age_min" in csum
         cal_age_min = _opt_f(csum.get("calibration_age_min"))
         cal_entry = cal_coins.get(c_name) if isinstance(cal_coins.get(c_name), dict) else None
+        cal_ok_flag = (
+            csum.get("calibration_ok") is not False
+            and str(csum.get("pause_reason") or "") != "uncalibrated_kappa_fit"
+            and (cal_entry is None or cal_entry.get("calibration_ok", True) is not False)
+        )
         if has_explicit_age:
             is_calibrated = (
-                cal_age_min is not None
+                cal_ok_flag
+                and cal_age_min is not None
                 and cal_age_min < 300.0
                 and csum.get("calibration_stale") is not True
             )
@@ -290,8 +296,9 @@ def build_mm_feature_health(
         else:
             is_calibrated = False
 
-        has_cal_artifact = bool(cal_entry is not None and cal_entry.get("calibration_ok", True)) or (
-            has_explicit_age and cal_age_min is not None
+        has_cal_artifact = cal_ok_flag and (
+            bool(cal_entry is not None and cal_entry.get("calibration_ok", True))
+            or (has_explicit_age and cal_age_min is not None)
         )
         if is_paused:
             if is_calibrated or has_cal_artifact:

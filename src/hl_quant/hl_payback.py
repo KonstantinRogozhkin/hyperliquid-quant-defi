@@ -1311,7 +1311,14 @@ def _build_go_live_gate(
         raw_td = bridge_doc.get("total_tracking_diff_bps")
         if raw_td is not None and math.isfinite(_sf(raw_td, float("nan"))):
             bridge_diff_bps = round(_sf(raw_td, 0.0), 2)
+        bridge_comp = (
+            bridge_doc.get("bridge_components_bps")
+            if isinstance(bridge_doc.get("bridge_components_bps"), dict)
+            else {}
+        )
         raw_um = bridge_doc.get("universe_mismatch_bps")
+        if raw_um is None:
+            raw_um = bridge_comp.get("universe_mismatch_bps")
         if raw_um is not None and math.isfinite(_sf(raw_um, float("nan"))):
             bridge_univ_bps = round(_sf(raw_um, 0.0), 2)
     elif isinstance(attr.get("paper_comparison"), dict):
