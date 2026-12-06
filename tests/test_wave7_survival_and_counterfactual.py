@@ -992,30 +992,3 @@ def test_oos_gate_ablation_rejects_single_timestamp_degenerate_split() -> None:
     assert rep.gates_by_name["payback_gate"].exclusively_blocked_oos == 0
     assert rep.gates_by_name["payback_gate"].verdict == VERDICT_INSUFFICIENT_OOS_DATA
     assert rep.gates_by_name["payback_gate"].recommendation == VERDICT_INSUFFICIENT_OOS_DATA
-
-
-def test_oos_gate_ablation_rejects_single_timestamp_degenerate_split() -> None:
-    """Codex P2: 60 distinct-symbol records at one timestamp have zero temporal holdout and must not emit CANDIDATE_RELAX."""
-    same_ts = 1_760_000_000_000
-    records = [
-        SignalAuditRecord(
-            sleeve="cross_dex_paper",
-            symbol=f"SYM{i:02d}",
-            direction="short_hl",
-            ts_ms=same_ts,
-            ts_bucket_ms=same_ts,
-            passed=(i < 20),
-            failed_gates=[] if i < 20 else ["payback_gate"],
-            notional_usd=10_000.0,
-            outcomes_net_pnl_bps={24.0: 5.0 if i < 20 else 80.0},
-        )
-        for i in range(60)
-    ]
-    rep = run_oos_gate_ablation(records, train_frac=0.6, min_oos_samples=15)
-    assert rep.matured_records == 60
-    assert rep.is_count == 60
-    assert rep.oos_count == 0
-    assert rep.oos_min_ts_ms is None
-    assert rep.gates_by_name["payback_gate"].exclusively_blocked_oos == 0
-    assert rep.gates_by_name["payback_gate"].verdict == VERDICT_INSUFFICIENT_OOS_DATA
-    assert rep.gates_by_name["payback_gate"].recommendation == VERDICT_INSUFFICIENT_OOS_DATA

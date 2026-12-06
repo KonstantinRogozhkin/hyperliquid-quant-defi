@@ -1417,3 +1417,37 @@ def test_codex_ex_top_k_aggregates_by_event_and_missing_correlation_blocks_stres
     eval_complete = wick.evaluate_wick_ladder_sandbox(clean_multi_coin, coin_returns_by_event=orth_2coin)
     assert eval_complete["oos_stress_gates_passed"] is True
     assert eval_complete["blocking_reasons"] == []
+
+
+def test_verify_live_borrow_falls_back_to_equivalent_alias_when_exact_quote_stale() -> None:
+    """Codex P2: stale exact-asset UBTC quote must fall back to fresh qualifying BTC alias quote."""
+    now_ms = 1_760_000_000_000
+    quotes = [
+        spa.BorrowQuote(
+            asset="UBTC",
+            venue="stale_venue",
+            borrow_apr_pct=8.0,
+            available_liquidity_usd=250_000.0,
+            observed_at_ms=now_ms - 3_600_000,  # stale (1h old)
+            utilization_pct=45.0,
+        ),
+        spa.BorrowQuote(
+            asset="BTC",
+            venue="fresh_hyperlend",
+            borrow_apr_pct=9.5,
+            available_liquidity_usd=300_000.0,
+            observed_at_ms=now_ms - 10_000,  # fresh (10s old)
+            utilization_pct=50.0,
+        ),
+    ]
+    res = spa.verify_live_borrow_availability(
+        "UBTC",
+        required_notional_usd=50_000.0,
+        borrow_quotes=quotes,
+        now_ms=now_ms,
+        max_quote_age_ms=300_000,
+    )
+    assert res.verified is True
+    assert res.venue == "fresh_hyperlend"
+    assert res.reason == "ok"
+    assert res.borrow_apr_pct == pytest.approx(9.5)

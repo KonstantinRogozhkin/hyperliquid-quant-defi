@@ -269,8 +269,7 @@ def verify_live_borrow_availability(
             if isinstance(item, BorrowQuote):
                 _collect(item)
 
-    candidates = exact_candidates if exact_candidates else alias_candidates
-    if not candidates:
+    if not exact_candidates and not alias_candidates:
         return BorrowVerificationResult(
             asset=asset_u,
             verified=False,
@@ -284,41 +283,59 @@ def verify_live_borrow_availability(
 
     ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
     max_age = max(0, int(max_quote_age_ms))
-    qualifying: list[tuple[float, float, int, BorrowQuote]] = []
-    failure_reasons: set[str] = set()
-    max_seen_liq = 0.0
-    min_seen_age: int | None = None
 
-    for q in candidates:
-        obs_ms = int(q.observed_at_ms)
-        age_ms = ts_now - obs_ms
-        if obs_ms > 0 and age_ms >= 0:
-            min_seen_age = age_ms if min_seen_age is None else min(min_seen_age, age_ms)
-        if math.isfinite(q.available_liquidity_usd) and q.available_liquidity_usd > max_seen_liq:
-            max_seen_liq = float(q.available_liquidity_usd)
+    def _evaluate_pool(
+        pool: Sequence[BorrowQuote],
+    ) -> tuple[list[tuple[float, float, int, BorrowQuote]], set[str], float, int | None]:
+        pool_qualifying: list[tuple[float, float, int, BorrowQuote]] = []
+        pool_reasons: set[str] = set()
+        pool_max_liq = 0.0
+        pool_min_age: int | None = None
 
-        if not q.is_borrowable:
-            failure_reasons.add("borrow_disabled")
-            continue
-        if (
-            not math.isfinite(q.borrow_apr_pct)
-            or q.borrow_apr_pct < 0.0
-            or q.borrow_apr_pct > max_borrow_apr_pct
-        ):
-            failure_reasons.add("invalid_borrow_rate")
-            continue
-        if obs_ms <= 0 or age_ms > max_age or age_ms < -60_000:
-            failure_reasons.add("stale_borrow_quote")
-            continue
-        if q.utilization_pct is not None and (
-            not math.isfinite(q.utilization_pct) or q.utilization_pct >= max_utilization_pct
-        ):
-            failure_reasons.add("borrow_utilization_too_high")
-            continue
-        if not math.isfinite(q.available_liquidity_usd) or q.available_liquidity_usd < required_notional_usd:
-            failure_reasons.add("insufficient_borrow_liquidity")
-            continue
-        qualifying.append((float(q.borrow_apr_pct), -float(q.available_liquidity_usd), max(0, age_ms), q))
+        for q in pool:
+            obs_ms = int(q.observed_at_ms)
+            age_ms = ts_now - obs_ms
+            if obs_ms > 0 and age_ms >= 0:
+                pool_min_age = age_ms if pool_min_age is None else min(pool_min_age, age_ms)
+            if math.isfinite(q.available_liquidity_usd) and q.available_liquidity_usd > pool_max_liq:
+                pool_max_liq = float(q.available_liquidity_usd)
+
+            if not q.is_borrowable:
+                pool_reasons.add("borrow_disabled")
+                continue
+            if (
+                not math.isfinite(q.borrow_apr_pct)
+                or q.borrow_apr_pct < 0.0
+                or q.borrow_apr_pct > max_borrow_apr_pct
+            ):
+                pool_reasons.add("invalid_borrow_rate")
+                continue
+            if obs_ms <= 0 or age_ms > max_age or age_ms < -60_000:
+                pool_reasons.add("stale_borrow_quote")
+                continue
+            if q.utilization_pct is not None and (
+                not math.isfinite(q.utilization_pct) or q.utilization_pct >= max_utilization_pct
+            ):
+                pool_reasons.add("borrow_utilization_too_high")
+                continue
+            if not math.isfinite(q.available_liquidity_usd) or q.available_liquidity_usd < required_notional_usd:
+                pool_reasons.add("insufficient_borrow_liquidity")
+                continue
+            pool_qualifying.append((float(q.borrow_apr_pct), -float(q.available_liquidity_usd), max(0, age_ms), q))
+        return pool_qualifying, pool_reasons, pool_max_liq, pool_min_age
+
+    qualifying, failure_reasons, max_seen_liq, min_seen_age = (
+        _evaluate_pool(exact_candidates) if exact_candidates else ([], set(), 0.0, None)
+    )
+    if not qualifying and alias_candidates:
+        alias_qualifying, alias_reasons, alias_max_liq, alias_min_age = _evaluate_pool(alias_candidates)
+        if alias_qualifying:
+            qualifying = alias_qualifying
+        else:
+            failure_reasons.update(alias_reasons)
+            max_seen_liq = max(max_seen_liq, alias_max_liq)
+            if alias_min_age is not None:
+                min_seen_age = alias_min_age if min_seen_age is None else min(min_seen_age, alias_min_age)
 
     if qualifying:
         qualifying.sort(key=lambda row: (row[0], row[1], row[2]))
