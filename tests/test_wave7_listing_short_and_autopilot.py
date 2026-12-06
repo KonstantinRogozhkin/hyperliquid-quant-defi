@@ -1213,3 +1213,37 @@ def test_p0_1_intrahour_stop_aligns_exit_time_btc_hedge_and_funding(tmp_path: Pa
     assert tr["funding_usd"] == pytest.approx(0.0, abs=1e-6)
     # Short leg loss: 10,000 * (1.0 - 2.01) = -$10,100; BTC long hedge gain: 0.3 * (52,000 - 50,000) = +$600 -> -$9,500
     assert tr["price_pnl_usd"] == pytest.approx(-9_500.0, abs=1.0)
+
+
+def test_p0_1_minute_replay_identifies_hourly_close_at_59_minute_boundary() -> None:
+    """Codex P2: 10:59 minute bar closing at 210 (T+1 == 11:00) followed by 11:00 bar closing at 190 is NOT missed by hourly close."""
+    entry_ms = T0 + 2 * DAY + 10 * HOUR
+    candles = [
+        _bar(entry_ms + 59 * MINUTE, 195.0, 215.0, 195.0, 210.0, span_ms=MINUTE),  # 10:59..10:59:59.999 -> hourly close = 210 >= 200!
+        _bar(entry_ms + 60 * MINUTE, 210.0, 210.0, 185.0, 190.0, span_ms=MINUTE),  # 11:00..11:00:59.999 -> first minute of next hour
+    ]
+    rep = lsp.simulate_listing_short_minute_stop_replay(
+        entry_px=100.0,
+        entry_ms=entry_ms,
+        candles=candles,
+        notional_usd=10_000.0,
+        btc_entry_px=50_000.0,
+    )
+    assert rep["exit_reason"] == "catastrophe_stop"
+    assert rep["missed_by_hourly_close_check"] is False
+
+    # Conversely, a mid-hour wick at 10:20 that retraces to 190 by 10:59 IS missed by hourly close!
+    candles_wick = [
+        _bar(entry_ms + 20 * MINUTE, 180.0, 240.0, 175.0, 220.0, span_ms=MINUTE),
+        _bar(entry_ms + 59 * MINUTE, 195.0, 198.0, 188.0, 190.0, span_ms=MINUTE),
+        _bar(entry_ms + 60 * MINUTE, 190.0, 192.0, 185.0, 188.0, span_ms=MINUTE),
+    ]
+    rep_wick = lsp.simulate_listing_short_minute_stop_replay(
+        entry_px=100.0,
+        entry_ms=entry_ms,
+        candles=candles_wick,
+        notional_usd=10_000.0,
+        btc_entry_px=50_000.0,
+    )
+    assert rep_wick["exit_reason"] == "catastrophe_stop"
+    assert rep_wick["missed_by_hourly_close_check"] is True

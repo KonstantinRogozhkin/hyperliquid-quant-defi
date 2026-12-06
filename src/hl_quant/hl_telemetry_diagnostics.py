@@ -4501,6 +4501,7 @@ def _compute_sleeve_deploy_epochs(
                         break
                 tick_closed = max(0, int(_f(rec.get("closed_count"))))
                 cum_costs = _opt_f(rec.get("costs_usd"))
+                start_cap_row = _opt_f(rec.get("starting_capital_usd"))
                 tick_records.append(
                     {
                         "ts_ms": int(ts_v),
@@ -4510,6 +4511,8 @@ def _compute_sleeve_deploy_epochs(
                         "config_hash": cfg_h,
                         "tick_fee_usd": tick_fee,
                         "cum_costs_usd": abs(cum_costs) if cum_costs is not None else None,
+                        "starting_capital_usd": start_cap_row,
+                        "capital_reset": bool(rec.get("capital_reset")),
                         "tick_closed_count": tick_closed,
                     }
                 )
@@ -4555,6 +4558,7 @@ def _compute_sleeve_deploy_epochs(
                         "prev_ts_ms": prev_tk["ts_ms"] if prev_tk is not None else None,
                         "prev_eq": prev_tk["eq"] if prev_tk is not None else None,
                         "prev_cum_costs_usd": prev_tk.get("cum_costs_usd") if prev_tk is not None else None,
+                        "prev_starting_capital_usd": prev_tk.get("starting_capital_usd") if prev_tk is not None else None,
                     }
                 )
             else:
@@ -4562,28 +4566,38 @@ def _compute_sleeve_deploy_epochs(
                 seg["ticks"].append(tk)
                 seg["end_ms"] = tk["ts_ms"]
 
-        # Assign every trade row deterministically to at most one contiguous segment.
+        # Assign every trade row deterministically to its execution epoch segment.
+        # Inherited positions (e.g. XS sleeves) can preserve their opening build_sha on later
+        # CLOSE/REBALANCE rows; therefore execution-timestamp containment takes precedence over
+        # position-origin build_sha equality.
         for tr in trade_records:
             t_ms = tr["ts_ms"]
             t_key = (tr["build_sha"], tr["config_hash"])
-            exact_matches = [s for s in segments if (s["build_sha"], s["config_hash"]) == t_key]
             target_seg: dict[str, Any] | None = None
-            if len(exact_matches) == 1:
-                target_seg = exact_matches[0]
-            elif len(exact_matches) > 1:
-                containing = [s for s in exact_matches if s["start_ms"] <= t_ms <= s["end_ms"]]
-                if containing:
-                    target_seg = containing[-1]
-                else:
+
+            containing = [s for s in segments if s["start_ms"] <= t_ms <= s["end_ms"]]
+            if containing:
+                matched_c = [s for s in containing if (s["build_sha"], s["config_hash"]) == t_key]
+                target_seg = matched_c[-1] if matched_c else containing[-1]
+            else:
+                for seg_i in range(1, len(segments)):
+                    prev_s = segments[seg_i - 1]
+                    cur_s = segments[seg_i]
+                    if prev_s["end_ms"] < t_ms < cur_s["start_ms"]:
+                        if (cur_s["build_sha"], cur_s["config_hash"]) == t_key:
+                            target_seg = cur_s
+                        elif (prev_s["build_sha"], prev_s["config_hash"]) == t_key:
+                            target_seg = prev_s
+                        else:
+                            target_seg = cur_s
+                        break
+            if target_seg is None:
+                exact_matches = [s for s in segments if (s["build_sha"], s["config_hash"]) == t_key]
+                if exact_matches:
                     target_seg = min(
                         exact_matches,
                         key=lambda s: min(abs(t_ms - s["start_ms"]), abs(t_ms - s["end_ms"])),
                     )
-            else:
-                # Fallback by timestamp window when legacy rows lack build_sha/config_hash.
-                containing = [s for s in segments if s["start_ms"] <= t_ms <= s["end_ms"]]
-                if containing:
-                    target_seg = containing[-1]
                 elif t_key == ("unknown", "unknown") or all(
                     (s["build_sha"], s["config_hash"]) == ("unknown", "unknown") for s in segments
                 ):
@@ -4644,16 +4658,19 @@ def _compute_sleeve_deploy_epochs(
 
         valuation_dur_h = dur_h
         if seg_ticks:
-            first_eq = float(seg_ticks[0]["eq"])
             prev_eq = seg.get("prev_eq")
             prev_ts = seg.get("prev_ts_ms")
+            first_cap = seg_ticks[0].get("starting_capital_usd")
+            prev_cap = seg.get("prev_starting_capital_usd")
+            explicit_reset = bool(seg_ticks[0].get("capital_reset")) or (
+                first_cap is not None
+                and prev_cap is not None
+                and float(prev_cap) > 0.0
+                and abs(float(first_cap) - float(prev_cap)) / float(prev_cap) > 1e-6
+            )
             used_prev_anchor = False
             points: list[tuple[int, float]] = []
-            if (
-                prev_eq is not None
-                and prev_eq > 0.0
-                and abs(first_eq - float(prev_eq)) / float(prev_eq) < 0.20
-            ):
+            if prev_eq is not None and float(prev_eq) > 0.0 and not explicit_reset:
                 anchor_ts = int(prev_ts) if (prev_ts is not None and int(prev_ts) < int(seg_ticks[0]["ts_ms"])) else int(seg_ticks[0]["ts_ms"])
                 points.append((anchor_ts, float(prev_eq)))
                 used_prev_anchor = True

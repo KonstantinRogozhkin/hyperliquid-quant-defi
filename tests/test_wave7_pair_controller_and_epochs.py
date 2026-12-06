@@ -891,3 +891,100 @@ def test_deploy_epoch_listing_short_costs_valuation_apr_and_sandbox_exclusion(
     assert res_grad["current_epoch_hours"] == pytest.approx(30.0)
     assert res_grad["is_clean_post_deploy_sample"] is True
     assert res_grad["current_epoch_net_pnl_usd"] == pytest.approx(302.0)
+
+
+def test_pair_controller_unwinds_balanced_retired_pair_until_closed() -> None:
+    """Codex P2: retiring a fully balanced pair (ETH=500, BTC=-500) must emit closing unwind actions instead of staying hedged/hold."""
+    t0 = 1_796_400_000_000
+    ctrl = ex.PairExecutionController.from_pair_groups(
+        [{"ETH": 0.5, "BTC": -0.5}],
+        equity_usd=1_000.0,
+        opened_ms=t0,
+        unhedged_ttl_s=60.0,
+        max_residual_usd=25.0,
+    )
+    # Confirm active ETH/BTC is hedged
+    e0 = ctrl.evaluate_pair_states(t0 + 5_000, {"ETH": 500.0, "BTC": -500.0})
+    assert e0[0]["status"] == ex.PAIR_STATUS_HEDGED
+    assert e0[0]["action"] == ex.PAIR_ACTION_HOLD
+
+    # Now rotate completely to disjoint SOL/AVAX while ETH=500, BTC=-500 still sit balanced on the book!
+    ctrl.sync_pair_groups([{"SOL": 0.5, "AVAX": -0.5}], equity_usd=1_000.0, opened_ms=t0 + 10_000)
+    e1 = ctrl.evaluate_pair_states(t0 + 15_000, {"ETH": 500.0, "BTC": -500.0, "SOL": 500.0, "AVAX": -500.0})
+    by_id = {row["pair_id"]: row for row in e1}
+    eth_pid = ex.canonical_pair_id({"ETH": 0.5, "BTC": -0.5})
+    sol_pid = ex.canonical_pair_id({"SOL": 0.5, "AVAX": -0.5})
+
+    assert by_id[sol_pid]["status"] == ex.PAIR_STATUS_HEDGED
+    assert by_id[sol_pid]["action"] == ex.PAIR_ACTION_HOLD
+    assert by_id[eth_pid]["retired"] is True
+    assert by_id[eth_pid]["action"] == ex.PAIR_ACTION_TTL_UNWIND_FIRST_LEG
+    assert by_id[eth_pid]["reason"] == "retired_pair_unwind"
+    assert by_id[eth_pid]["unwind_notional_usd"] == pytest.approx(500.0)
+    assert len(by_id[eth_pid]["unwind_legs"]) == 2
+    assert {u["coin"]: (u["side"], u["notional_usd"]) for u in by_id[eth_pid]["unwind_legs"]} == {
+        "ETH": ("sell", 500.0),
+        "BTC": ("buy", 500.0),
+    }
+
+    # Once both retired legs close, ETH/BTC is pruned cleanly!
+    e2 = ctrl.evaluate_pair_states(t0 + 25_000, {"SOL": 500.0, "AVAX": -500.0})
+    assert [row["pair_id"] for row in e2] == [sol_pid]
+
+
+def test_deploy_epoch_preserves_large_boundary_losses_and_assigns_inherited_trades_to_execution_epoch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex P2: (1) >20% genuine loss across deploy boundary is preserved (only explicit capital_reset breaks continuity); (2) inherited XS close rows belong to their execution epoch."""
+    monkeypatch.setenv("HL_BUILD_SHA", "sha_v2")
+    h_ms = 3_600_000
+    t0 = 1_796_000_000_000
+
+    # 1) Exact Codex boundary crash: $100,000 (old SHA) -> $75,000 (new SHA) -> $76,000 (new SHA)
+    _write_sleeve_artifacts(
+        tmp_path / "hl_spot_perp_paper",
+        [
+            {"ts_ms": t0, "equity_usd": 100_000.0, "build_sha": "sha_v1", "config_hash": "c1"},
+            {"ts_ms": t0 + 1 * h_ms, "equity_usd": 75_000.0, "build_sha": "sha_v2", "config_hash": "c2"},
+            {"ts_ms": t0 + 2 * h_ms, "equity_usd": 76_000.0, "build_sha": "sha_v2", "config_hash": "c2"},
+        ],
+    )
+
+    # 2) Exact Codex inherited-position trade event: XS position opened under sha_v1 closes at 8h during sha_v2 with inherited build_sha="sha_v1" and fee_usd=7.0
+    _write_sleeve_artifacts(
+        tmp_path / "hl_xsec_alpha_paper",
+        [
+            {"ts_ms": t0 + 0 * h_ms, "equity_usd": 50_000.0, "tick_costs_usd": 0.0, "build_sha": "sha_v1", "config_hash": "x1"},
+            {"ts_ms": t0 + 4 * h_ms, "equity_usd": 50_100.0, "tick_costs_usd": 0.0, "build_sha": "sha_v1", "config_hash": "x1"},
+            {"ts_ms": t0 + 6 * h_ms, "equity_usd": 50_100.0, "tick_costs_usd": 0.0, "build_sha": "sha_v2", "config_hash": "x2"},
+            {"ts_ms": t0 + 8 * h_ms, "equity_usd": 50_193.0, "tick_costs_usd": 7.0, "build_sha": "sha_v2", "config_hash": "x2"},
+            {"ts_ms": t0 + 10 * h_ms, "equity_usd": 50_193.0, "tick_costs_usd": 0.0, "build_sha": "sha_v2", "config_hash": "x2"},
+        ],
+        [
+            {
+                "ts_ms": t0 + 8 * h_ms,
+                "action": "CLOSE",
+                "fee_usd": 7.0,
+                "net_pnl_usd": 93.0,
+                "build_sha": "sha_v1",  # inherited opening metadata!
+                "config_hash": "x1",
+            }
+        ],
+    )
+
+    res = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+
+    # Check (1): -$24,000 net loss and 25% drawdown preserved across deploy boundary!
+    sp_cur = res["sleeves"]["spot_perp_paper"]["current_epoch"]
+    assert sp_cur["net_pnl_usd"] == pytest.approx(-24_000.0)
+    assert sp_cur["max_dd_pct"] == pytest.approx(25.0)
+
+    # Check (2): Inherited CLOSE at 8h is assigned to sha_v2 (execution epoch), NOT double-counted into sha_v1!
+    xs = res["sleeves"]["xsec_alpha_paper"]
+    xs_prior = xs["prior_epochs"][0]
+    xs_cur = xs["current_epoch"]
+    assert xs_prior["trades_count"] == 0
+    assert xs_prior["fees_usd"] == pytest.approx(0.0)
+    assert xs_cur["trades_count"] == 1
+    assert xs_cur["fees_usd"] == pytest.approx(7.0)

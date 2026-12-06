@@ -1493,14 +1493,46 @@ class PairExecutionController:
                 st.unhedged_exposure_usd = 0.0
                 action = PAIR_ACTION_HOLD
                 reason = "pair_flat"
+                unwind_legs_payload: list[dict[str, Any]] = []
             else:
                 res_usd = self._pair_residual_usd(st)
                 st.residual_usd = round(res_usd, 4)
                 st.unhedged_exposure_usd = round(abs(res_usd), 4)
                 both_legs_filled = len(active_legs) >= min(2, len(st.legs))
                 within_residual = abs(res_usd) <= float(st.max_residual_usd) + 1e-9
+                unwind_legs_payload = []
 
-                if both_legs_filled and within_residual:
+                if st.retired:
+                    # Retired pair still holding exposure (even if balanced across legs) must
+                    # generate closing unwind actions for all remaining gross legs rather than
+                    # staying in the hedged/hold shortcut forever.
+                    rem_legs = sorted(
+                        (
+                            (c, float(st.filled_notional_by_leg.get(c, 0.0)))
+                            for c in st.legs
+                            if abs(float(st.filled_notional_by_leg.get(c, 0.0))) > 1e-6
+                        ),
+                        key=lambda kv: (-abs(kv[1]), kv[0]),
+                    )
+                    unwind_legs_payload = [
+                        {
+                            "coin": c,
+                            "side": "sell" if pos_v > 0.0 else "buy",
+                            "notional_usd": round(abs(pos_v), 4),
+                        }
+                        for c, pos_v in rem_legs
+                    ]
+                    if rem_legs:
+                        unwind_coin, unwind_pos = rem_legs[0]
+                        unwind_side = "sell" if unwind_pos > 0.0 else "buy"
+                        unwind_notional_usd = round(abs(unwind_pos), 4)
+                    if st.unhedged_since_ms is None:
+                        st.unhedged_since_ms = eval_ms
+                    st.unhedged_age_s = round(max(0.0, (eval_ms - int(st.unhedged_since_ms)) / 1000.0), 3)
+                    st.status = PAIR_STATUS_TTL_EXPIRED_UNWIND
+                    action = PAIR_ACTION_TTL_UNWIND_FIRST_LEG
+                    reason = "retired_pair_unwind"
+                elif both_legs_filled and within_residual:
                     st.status = PAIR_STATUS_HEDGED
                     st.unhedged_since_ms = None
                     st.unhedged_age_s = 0.0
@@ -1558,21 +1590,7 @@ class PairExecutionController:
                         and chase_spread_bps > float(self.max_chase_spread_bps)
                     )
 
-                    if st.retired:
-                        # Retired pair still holding stray exposure must unwind rather than chase a new second leg.
-                        chase_coin = None
-                        chase_side = None
-                        chase_notional_usd = 0.0
-                        chase_spread_bps = None
-                        if not within_residual or age_s >= float(st.unhedged_ttl_s):
-                            st.status = PAIR_STATUS_TTL_EXPIRED_UNWIND
-                            action = PAIR_ACTION_TTL_UNWIND_FIRST_LEG
-                            reason = "retired_pair_unwind"
-                        else:
-                            st.status = PAIR_STATUS_PARTIAL_UNHEDGED
-                            action = PAIR_ACTION_HOLD
-                            reason = "retired_within_residual"
-                    elif age_s >= float(st.unhedged_ttl_s):
+                    if age_s >= float(st.unhedged_ttl_s):
                         st.status = PAIR_STATUS_TTL_EXPIRED_UNWIND
                         action = PAIR_ACTION_TTL_UNWIND_FIRST_LEG
                         reason = "unhedged_ttl_expired"
@@ -1589,6 +1607,14 @@ class PairExecutionController:
                         st.status = PAIR_STATUS_PARTIAL_UNHEDGED
                         action = PAIR_ACTION_HOLD
                         reason = "partial_within_ttl_and_residual"
+                    if action == PAIR_ACTION_TTL_UNWIND_FIRST_LEG and unwind_coin is not None and unwind_side is not None:
+                        unwind_legs_payload = [
+                            {
+                                "coin": unwind_coin,
+                                "side": unwind_side,
+                                "notional_usd": unwind_notional_usd,
+                            }
+                        ]
 
             results.append(
                 {
@@ -1602,6 +1628,7 @@ class PairExecutionController:
                     "unwind_coin": unwind_coin,
                     "unwind_side": unwind_side,
                     "unwind_notional_usd": unwind_notional_usd,
+                    "unwind_legs": unwind_legs_payload,
                 }
             )
         for pid in pruned_retired:

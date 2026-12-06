@@ -375,21 +375,39 @@ def simulate_listing_short_minute_stop_replay(
     hourly_close_breached = False
     trigger_bar: dict[str, Any] | None = None
     last_bar: dict[str, Any] | None = None
+    # Track exact hourly closing prices by UTC hour bucket (t // HOUR_MS) and explicit closing boundary (T + 1).
+    hourly_bucket_last: dict[int, tuple[float, bool]] = {}
     for bar in in_horizon:
         h_px = _f(bar.get("h", bar.get("high")))
         c_px = _f(bar.get("c", bar.get("close")))
         t_ms = int(_f(bar.get("t"), 0.0))
+        t_close_raw = bar.get("T")
+        t_close_ms = int(_f(t_close_raw, -1.0)) if t_close_raw is not None else -1
         if h_px <= 0.0 and c_px <= 0.0:
             continue
         last_bar = bar
         if h_px > max_high_px:
             max_high_px = h_px
-        if (t_ms % HOUR_MS == 0 or int(_f(bar.get("T"), 0.0)) % HOUR_MS == 0) and c_px >= stop_trigger_px:
-            hourly_close_breached = True
+        if c_px > 0.0:
+            h_bucket = t_ms // HOUR_MS
+            at_hour_boundary = (
+                ((t_close_ms + 1) % HOUR_MS == 0 or t_close_ms % HOUR_MS == 0)
+                if t_close_ms >= 0
+                else (t_ms % HOUR_MS == 0)
+            )
+            hourly_bucket_last[h_bucket] = (c_px, at_hour_boundary)
         if trigger_bar is None and cfg.use_intrahour_high_stop and h_px >= stop_trigger_px:
             trigger_bar = bar
         elif trigger_bar is None and (not cfg.use_intrahour_high_stop) and c_px >= stop_trigger_px:
             trigger_bar = bar
+
+    if hourly_bucket_last:
+        max_h_bucket = max(hourly_bucket_last)
+        for h_b, (close_v, at_boundary) in hourly_bucket_last.items():
+            # Every bucket strictly before the final hour is completed; the final bucket counts if it hits an hour boundary.
+            if (h_b < max_h_bucket or at_boundary) and close_v >= stop_trigger_px:
+                hourly_close_breached = True
+                break
 
     if trigger_bar is not None:
         reason = "catastrophe_stop"
