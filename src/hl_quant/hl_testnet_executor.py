@@ -5032,7 +5032,6 @@ def _execute_two_leg_sequential(
                                         "unhedged_pct_of_slot": round((abs(unhedged_delta_usd) / slot_notional) * 100.0, 4),
                                     }
                                 )
-                                break
 
     return submitted, placed, {"enabled": True, "units": len(units), "events": events}
 
