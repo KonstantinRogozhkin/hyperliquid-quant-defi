@@ -4966,8 +4966,11 @@ def _execute_two_leg_sequential(
                                         "unhedged_pct_of_slot": round((abs(unhedged_delta_usd) / slot_notional) * 100.0, 4),
                                     }
                                 )
-                    # Otherwise, submit canonical reduce_only IOC unwind on excess coins in direction of imbalance
-                    if not ioc_submitted:
+                    if ioc_submitted:
+                        cur_acct = fetch_account_fn()
+                        unhedged_delta_usd = _post_trade_imbalance_usd(cur_acct)
+                    # Otherwise (or if completion IOC was rejected/partial), submit canonical reduce_only IOC unwind
+                    if abs(unhedged_delta_usd) > 0.015 * slot_notional:
                         seen_excess_coins: set[str] = set()
                         rem_unwind_usd = abs(unhedged_delta_usd)
                         for o_ex in list(leg_a) + list(leg_b):
