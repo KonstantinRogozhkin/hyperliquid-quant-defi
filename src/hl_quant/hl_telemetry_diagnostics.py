@@ -4761,13 +4761,13 @@ def _compute_sleeve_deploy_epochs(
             }
         )
 
-    # Identify current_epoch (latest contiguous segment matching current_sha) vs prior_epochs.
+    # Identify current_epoch ONLY when the latest contiguous segment matches current_sha.
+    # After a rollback (A -> B -> A) before any post-rollback tick under A, the final
+    # segment belongs to B, so we must NOT resurrect the stale pre-B segment of A.
     cur_idx: int | None = None
-    if current_sha and current_sha != "unknown":
-        for idx in range(len(evaluated_epochs) - 1, -1, -1):
-            if evaluated_epochs[idx]["build_sha"] == current_sha:
-                cur_idx = idx
-                break
+    if current_sha and current_sha != "unknown" and evaluated_epochs:
+        if str(evaluated_epochs[-1].get("build_sha") or "").strip() == current_sha:
+            cur_idx = len(evaluated_epochs) - 1
 
     current_epoch = evaluated_epochs[cur_idx] if cur_idx is not None else None
     raw_priors = [ep for idx, ep in enumerate(evaluated_epochs) if idx != cur_idx]
@@ -4885,10 +4885,14 @@ def compute_deploy_epoch_comparison(
         for s_name in sleeves_out
         if _exp_alias.get(s_name, s_name) in exp_ids
     )
+    # Prefer Autopilot as the authoritative portfolio-level source when available so
+    # Crisis-CTA, Tier-0, HLP, yield-stack returns, portfolio fees, and Autopilot
+    # capital weights are preserved; fall back to eligible sleeves only when Autopilot
+    # has no recorded epoch artifacts.
     agg_sources = (
-        eligible_sleeves_out
-        if eligible_sleeves_out
-        else ([autopilot_ep] if autopilot_ep is not None else [])
+        [autopilot_ep]
+        if autopilot_ep is not None
+        else eligible_sleeves_out
     )
     cur_net_pnl = 0.0
     prior_net_pnl = 0.0

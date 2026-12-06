@@ -544,6 +544,8 @@ def run_paper_tick(
     prune_legacy_positions: bool = False,
     max_tick_nav_jump_pct: float = 8.0,
     max_held_missing_ticks: int = 3,
+    config_sleeves: list[MetamodelSleeve] | None = None,
+    static_config_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute one idempotent paper-trading tick and persist updated ledger."""
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -1171,12 +1173,14 @@ def run_paper_tick(
     from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
 
     build_sha = current_build_sha()
-    cfg_hash = compute_config_hash(
-        {
-            "sleeves": [{"name": s.spec.name, "weight": s.weight} for s in active_sleeves],
-            "starting_capital_usd": starting_capital_usd,
-        }
-    )
+    hash_sleeves = config_sleeves if config_sleeves is not None else active_sleeves
+    cfg_payload: dict[str, Any] = {
+        "sleeves": [{"name": s.spec.name, "weight": s.weight} for s in hash_sleeves],
+        "starting_capital_usd": starting_capital_usd,
+    }
+    if static_config_overrides:
+        cfg_payload["static_config_overrides"] = dict(static_config_overrides)
+    cfg_hash = compute_config_hash(cfg_payload)
     tick_row["build_sha"] = build_sha
     tick_row["config_hash"] = cfg_hash
     for tr_row in trade_rows:

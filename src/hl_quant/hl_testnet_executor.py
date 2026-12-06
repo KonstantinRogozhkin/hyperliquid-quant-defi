@@ -1384,26 +1384,89 @@ class PairExecutionController:
             tot_w = sum(w for _, w in aligned)
             if tot_w > 1e-12:
                 for st, w in aligned:
-                    allocated[st.pair_id][coin] = amount * (w / tot_w)
+                    allocated[st.pair_id][coin] += amount * (w / tot_w)
             else:
                 share = amount / len(sts)
                 for st in sts:
-                    allocated[st.pair_id][coin] = share
+                    allocated[st.pair_id][coin] += share
 
         allocated: dict[str, dict[str, float]] = {pid: {c: 0.0 for c in st.legs} for pid, st in self.pairs.items()}
         for c, st_list in coin_memberships.items():
             pos_val = clean_pos.get(c, 0.0)
-            if abs(pos_val) <= 1e-6:
-                continue
             active_sts = [st for st in st_list if not st.retired]
             retired_sts = [st for st in st_list if st.retired]
+
+            # Virtually credit opposing shared-leg fills across active pairs when the exchange nets them out.
+            long_active: list[tuple[PairExecutionState, float]] = []
+            short_active: list[tuple[PairExecutionState, float]] = []
+            for st in active_sts:
+                t_c = float(st.target_notional_by_leg.get(c, 0.0) or 0.0)
+                if abs(t_c) <= 1e-6:
+                    continue
+                other_progs: list[float] = []
+                for other_c, other_t_raw in st.target_notional_by_leg.items():
+                    if other_c == c:
+                        continue
+                    other_t = float(other_t_raw or 0.0)
+                    if abs(other_t) <= 1e-6:
+                        continue
+                    live_other = clean_pos.get(other_c, 0.0)
+                    other_progs.append(max(0.0, min(1.0, live_other / other_t)) if live_other * other_t > 0.0 else 0.0)
+                pair_prog = min(other_progs) if other_progs else 0.0
+                ready_usd = pair_prog * abs(t_c)
+                if t_c > 0.0:
+                    long_active.append((st, ready_usd))
+                else:
+                    short_active.append((st, ready_usd))
+
+            long_ready = sum(r for _, r in long_active)
+            short_ready = sum(r for _, r in short_active)
+            offset_mag = min(long_ready, short_ready)
+            if offset_mag > 1e-6:
+                for st, ready in long_active:
+                    if ready > 1e-9:
+                        allocated[st.pair_id][c] += offset_mag * (ready / long_ready)
+                for st, ready in short_active:
+                    if ready > 1e-9:
+                        allocated[st.pair_id][c] -= offset_mag * (ready / short_ready)
+
+            if abs(pos_val) <= 1e-6:
+                continue
             if active_sts and not retired_sts:
-                _distribute(active_sts, c, pos_val)
+                if offset_mag > 1e-6:
+                    rem_aligned = [
+                        (
+                            st,
+                            max(
+                                0.0,
+                                abs(float(st.target_notional_by_leg.get(c, 0.0) or 0.0))
+                                - abs(allocated[st.pair_id][c]),
+                            ),
+                        )
+                        for st in active_sts
+                        if float(st.target_notional_by_leg.get(c, 0.0) or 0.0) * pos_val > 0.0
+                    ]
+                    rem_cap = sum(w for _, w in rem_aligned)
+                    if rem_cap > 1e-6:
+                        for st, w in rem_aligned:
+                            if w > 1e-9:
+                                allocated[st.pair_id][c] += pos_val * (w / rem_cap)
+                    else:
+                        _distribute(active_sts, c, pos_val)
+                else:
+                    _distribute(active_sts, c, pos_val)
             elif active_sts and retired_sts:
-                # Active pairs claim shared-leg exposure first up to their aligned target notionals;
+                # Active pairs claim shared-leg exposure first up to their remaining aligned target notionals;
                 # only genuine excess beyond active targets remains attributable to retired pairs.
                 aligned_active = [
-                    (st, abs(float(st.target_notional_by_leg.get(c, 0.0) or 0.0)))
+                    (
+                        st,
+                        max(
+                            0.0,
+                            abs(float(st.target_notional_by_leg.get(c, 0.0) or 0.0))
+                            - (abs(allocated[st.pair_id][c]) if float(st.target_notional_by_leg.get(c, 0.0) or 0.0) * allocated[st.pair_id][c] > 0.0 else 0.0),
+                        ),
+                    )
                     for st in active_sts
                     if float(st.target_notional_by_leg.get(c, 0.0) or 0.0) * pos_val > 0.0
                 ]
@@ -1411,7 +1474,9 @@ class PairExecutionController:
                 if aligned_target_sum > 1e-6:
                     active_claim_mag = min(abs(pos_val), aligned_target_sum)
                     active_claim = math.copysign(active_claim_mag, pos_val)
-                    _distribute([st for st, _ in aligned_active], c, active_claim)
+                    for st, w in aligned_active:
+                        if w > 1e-9:
+                            allocated[st.pair_id][c] += active_claim * (w / aligned_target_sum)
                     rem_val = pos_val - active_claim
                     if abs(rem_val) > 1e-6:
                         _distribute(retired_sts, c, rem_val)

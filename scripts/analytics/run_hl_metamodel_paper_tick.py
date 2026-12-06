@@ -325,12 +325,13 @@ def main(
             for v_name, v_fut in venue_futs.items():
                 cex_mid_prices[v_name] = v_fut.result()
 
-    sleeves = pt.scale_high_turnover_sleeves(pt.default_frozen_metamodel(), xs_scale=xs_turnover_scale)
+    base_sleeves = pt.scale_high_turnover_sleeves(pt.default_frozen_metamodel(), xs_scale=xs_turnover_scale)
+    sleeves = base_sleeves
     if apply_testnet_alo_throttle and attribution_json.is_file():
         try:
             obs_fill = json.loads(attribution_json.read_text()).get("real_alo_fill_rate_pct")
             if obs_fill is not None:
-                sleeves = pt.apply_alo_fill_rate_throttle(sleeves, float(obs_fill))
+                sleeves = pt.apply_alo_fill_rate_throttle(base_sleeves, float(obs_fill))
         except Exception:  # noqa: BLE001
             pass
 
@@ -351,6 +352,11 @@ def main(
         max_adverse_xs_funding_apr_pct=max_adverse_xs_funding_apr_pct,
         prune_legacy_positions=prune_legacy_positions,
         max_tick_nav_jump_pct=max_tick_nav_jump_pct,
+        config_sleeves=base_sleeves,
+        static_config_overrides={
+            "apply_testnet_alo_throttle": apply_testnet_alo_throttle,
+            "xs_turnover_scale": xs_turnover_scale,
+        },
     )
     if telegram and result.get("status") == "ok":
         state = json.loads((state_dir / "state.json").read_text())

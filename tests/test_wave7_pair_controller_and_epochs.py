@@ -1104,3 +1104,157 @@ def test_execute_rebalance_cycle_persists_pair_controller_ttl_across_invocations
     assert p2["action"] == ex.PAIR_ACTION_TTL_UNWIND_FIRST_LEG
     assert p2["reason"] == "unhedged_ttl_expired"
     assert p2["unhedged_age_s"] == pytest.approx(60.0)
+
+
+def test_deploy_epoch_prefers_autopilot_portfolio_accounting_over_sleeve_sum(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex P2: when Autopilot ticks exist, portfolio totals must reflect Autopilot (CTA/Tier-0/HLP/weights), not raw sleeve sum."""
+    monkeypatch.setenv("HL_BUILD_SHA", "sha_v2")
+    h_ms = 3_600_000
+    t0 = 1_796_000_000_000
+
+    # Flat cross-DEX sleeve ($0 P&L)
+    _write_sleeve_artifacts(
+        tmp_path / "hl_cross_dex_paper",
+        [
+            {"ts_ms": t0, "equity_usd": 50_000.0, "build_sha": "sha_v2", "config_hash": "c1"},
+            {"ts_ms": t0 + 2 * h_ms, "equity_usd": 50_000.0, "build_sha": "sha_v2", "config_hash": "c1"},
+        ],
+    )
+    # Autopilot has -$1,000 net loss (e.g. from Crisis-CTA sleeve)
+    _write_sleeve_artifacts(
+        tmp_path / "hl_autopilot",
+        [
+            {"ts_ms": t0, "equity_usd": 250_000.0, "build_sha": "sha_v2", "config_hash": "a1"},
+            {"ts_ms": t0 + 2 * h_ms, "equity_usd": 249_000.0, "build_sha": "sha_v2", "config_hash": "a1"},
+        ],
+    )
+
+    res = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+    assert res["current_epoch_net_pnl_usd"] == pytest.approx(-1_000.0)
+    assert res["portfolio_summary"]["current_epoch_net_pnl_usd"] == pytest.approx(-1_000.0)
+    assert res["sleeves"]["cross_dex_paper"]["current_epoch"]["net_pnl_usd"] == pytest.approx(0.0)
+
+
+def test_deploy_epoch_rollback_does_not_reuse_pre_rollback_segment_as_current(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex P2: rollback A -> B -> A before any post-rollback tick must NOT promote stale pre-B segment A as current_epoch."""
+    monkeypatch.setenv("HL_BUILD_SHA", "sha_A")
+    h_ms = 3_600_000
+    t0 = 1_796_000_000_000
+
+    _write_sleeve_artifacts(
+        tmp_path / "hl_cross_dex_paper",
+        [
+            {"ts_ms": t0 + 0 * h_ms, "equity_usd": 100_000.0, "build_sha": "sha_A", "config_hash": "ca"},
+            {"ts_ms": t0 + 2 * h_ms, "equity_usd": 100_100.0, "build_sha": "sha_A", "config_hash": "ca"},
+            {"ts_ms": t0 + 3 * h_ms, "equity_usd": 100_100.0, "build_sha": "sha_B", "config_hash": "cb"},
+            {"ts_ms": t0 + 5 * h_ms, "equity_usd": 100_250.0, "build_sha": "sha_B", "config_hash": "cb"},
+        ],
+    )
+
+    res = td.compute_deploy_epoch_comparison(tmp_path, min_epoch_hours=1.0)
+    ep = res["sleeves"]["cross_dex_paper"]
+    assert ep["current_epoch"] is None
+    assert len(ep["prior_epochs"]) == 2
+    assert ep["prior_epochs"][0]["build_sha"] == "sha_A"
+    assert ep["prior_epochs"][1]["build_sha"] == "sha_B"
+
+
+def test_pair_controller_accounts_for_offsetting_shared_leg_when_exchange_nets_to_zero() -> None:
+    """Codex P2: opposing shared legs (ETH=+500/BTC=-500 & BTC=+500/SOL=-500) netting BTC=0 must evaluate hedged when ETH/SOL are filled, and still flag single-leg when only ETH is filled."""
+    t0 = 1_796_400_000_000
+    ctrl = ex.PairExecutionController.from_pair_groups(
+        [{"ETH": 0.5, "BTC": -0.5}, {"BTC": 0.5, "SOL": -0.5}],
+        equity_usd=1_000.0,
+        opened_ms=t0,
+        unhedged_ttl_s=60.0,
+        max_residual_usd=25.0,
+    )
+
+    # Case 1: Both ETH=+500 and SOL=-500 are filled; BTC nets to 0 on exchange -> both pairs hedged/hold!
+    both_filled = ctrl.evaluate_pair_states(t0 + 5_000, {"ETH": 500.0, "SOL": -500.0})
+    assert all(row["status"] == ex.PAIR_STATUS_HEDGED for row in both_filled)
+    assert all(row["action"] == ex.PAIR_ACTION_HOLD for row in both_filled)
+    assert all(row["residual_usd"] == pytest.approx(0.0) for row in both_filled)
+
+    # Case 2: Only ETH=+500 filled (SOL=0, BTC=0) -> Pair 1 must STILL report unhedged +$500 residual!
+    eth_only = ctrl.evaluate_pair_states(t0 + 6_000, {"ETH": 500.0})
+    by_id = {row["pair_id"]: row for row in eth_only}
+    eth_btc_pid = ex.canonical_pair_id({"ETH": 0.5, "BTC": -0.5})
+    assert by_id[eth_btc_pid]["status"] == ex.PAIR_STATUS_PARTIAL_UNHEDGED
+    assert by_id[eth_btc_pid]["action"] == ex.PAIR_ACTION_CHASE_SECOND_LEG
+    assert by_id[eth_btc_pid]["residual_usd"] == pytest.approx(500.0)
+
+
+def test_metamodel_config_hash_stable_across_dynamic_alo_throttle_changes(tmp_path: Path) -> None:
+    """Codex P2: dynamic live ALO fill-rate throttle scaling must NOT change config_hash across metamodel ticks."""
+    import numpy as np
+    from hl_quant import alpha_families as af
+    from hl_quant import paper_tracker as pt
+
+    t0 = 1_796_000_000_000
+    h_ms = 3_600_000
+    hours = np.array([t0 + i * h_ms for i in range(48)], dtype="int64")
+    idx = pd.Index(hours, name="hour_ms")
+
+    def _df(val: float) -> pd.DataFrame:
+        return pd.DataFrame({"ETH": np.full(len(hours), val), "BTC": np.full(len(hours), val)}, index=idx)
+
+    market = af.WideMarket(
+        hours=hours,
+        coins=["ETH", "BTC"],
+        hl_close=_df(2_000.0),
+        hl_ret_next=_df(0.0),
+        hl_fund_next=_df(0.0001),
+        hl_rate_h=_df(0.0001),
+        hl_notional=_df(10_000_000.0),
+        bybit_close=_df(2_000.0),
+        bybit_ret_next=_df(0.0),
+        bybit_fund_next=_df(0.0),
+        bybit_rate_h=_df(0.0),
+        bybit_notional=_df(10_000_000.0),
+        binance_close=_df(2_000.0),
+        binance_ret_next=_df(0.0),
+        binance_fund_next=_df(0.0),
+        binance_rate_h=_df(0.0),
+        binance_notional=_df(10_000_000.0),
+        okx_close=_df(2_000.0),
+        okx_ret_next=_df(0.0),
+        okx_fund_next=_df(0.0),
+        okx_rate_h=_df(0.0),
+        okx_notional=_df(10_000_000.0),
+    )
+    quotes = {
+        "ETH": pt.L2Quote(coin="ETH", best_bid=1_999.9, best_ask=2_000.1, mid_px=2_000.0, spread_bps=1.0, top5_bid_usd=100_000.0, top5_ask_usd=100_000.0),
+        "BTC": pt.L2Quote(coin="BTC", best_bid=49_999.0, best_ask=50_001.0, mid_px=50_000.0, spread_bps=0.4, top5_bid_usd=200_000.0, top5_ask_usd=200_000.0),
+    }
+
+    base_sleeves = pt.scale_high_turnover_sleeves(pt.default_frozen_metamodel(), xs_scale=0.0)
+    throttled_80 = pt.apply_alo_fill_rate_throttle(base_sleeves, 80.0)
+    throttled_50 = pt.apply_alo_fill_rate_throttle(base_sleeves, 50.0)
+
+    r1 = pt.run_paper_tick(
+        market,
+        quotes,
+        state_dir=tmp_path / "mm1",
+        sleeves=throttled_80,
+        config_sleeves=base_sleeves,
+        static_config_overrides={"apply_testnet_alo_throttle": True, "xs_turnover_scale": 0.0},
+    )
+    r2 = pt.run_paper_tick(
+        market,
+        quotes,
+        state_dir=tmp_path / "mm2",
+        sleeves=throttled_50,
+        config_sleeves=base_sleeves,
+        static_config_overrides={"apply_testnet_alo_throttle": True, "xs_turnover_scale": 0.0},
+    )
+    assert r1["status"] == "ok" and r2["status"] == "ok"
+    s1 = json.loads((tmp_path / "mm1" / "state.json").read_text())
+    s2 = json.loads((tmp_path / "mm2" / "state.json").read_text())
+    assert s1["config_hash"] == s2["config_hash"]
