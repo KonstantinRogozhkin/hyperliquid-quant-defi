@@ -2798,7 +2798,14 @@ def compute_strategy_readiness_and_capacity(
                 raw_nd = abs(_f(unhedged_beta)) / eq_usd * 100.0
         if raw_nd is not None and math.isfinite(_f(raw_nd, float("nan"))):
             live_net_delta_pct = round(float(raw_nd), 2)
-            delta_pts = max(0.0, min(100.0, 100.0 - abs(float(raw_nd)) * 2.0))
+            na_row = row.get("neutrality_audit") if isinstance(row.get("neutrality_audit"), dict) else {}
+            max_dir_24h = na_row.get("max_net_directional_pct_nav")
+            eff_delta = (
+                max(abs(float(raw_nd)), abs(float(max_dir_24h)))
+                if max_dir_24h is not None and math.isfinite(_f(max_dir_24h, float("nan")))
+                else abs(float(raw_nd))
+            )
+            delta_pts = max(0.0, min(100.0, 100.0 - eff_delta * 2.0))
             ex_ante_beta = st.get("ex_ante_beta_btc", rt_nd.get("ex_ante_beta_btc")) if isinstance(st, dict) else None
             if ex_ante_beta is not None and math.isfinite(_f(ex_ante_beta, float("nan"))):
                 live_ex_ante_beta = round(float(ex_ante_beta), 4)

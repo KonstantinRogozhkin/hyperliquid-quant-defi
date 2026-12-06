@@ -2668,7 +2668,20 @@ def build_gates_diagnostics_payload(
 
     window_events.sort(key=lambda r: (-_f(r.get("apr_pct")), -int(r.get("ts_ms") or 0)))
     top_rejected = window_events[:eff_limit]
-    shadow_items = [e for e in top_rejected if e.get("shadow_net_pnl_24h_bps") is not None]
+    shadow_items: list[dict[str, Any]] = []
+    seen_shadow_triples: set[tuple[str, str, str]] = set()
+    for e in top_rejected:
+        if e.get("shadow_net_pnl_24h_bps") is None:
+            continue
+        triple = (
+            canonical_strategy_id(str(e.get("strategy_id") or e.get("strategy") or "")),
+            str(e.get("symbol") or "").strip().upper(),
+            str(e.get("venue") or "").strip().lower(),
+        )
+        if triple in seen_shadow_triples:
+            continue
+        seen_shadow_triples.add(triple)
+        shadow_items.append(e)
     seen_shadow_keys = {
         _gate_counterfactual_key(
             str(e.get("strategy_id") or ""),
@@ -2696,6 +2709,14 @@ def build_gates_diagnostics_payload(
         if cutoff_ms > 0 and eval_ts > 0 and eval_ts < cutoff_ms and ev_ts < cutoff_ms:
             continue
         sid_cf = str(cf_v.get("strategy_id") or "")
+        cf_triple = (
+            canonical_strategy_id(sid_cf),
+            str(cf_v.get("symbol") or "").strip().upper(),
+            str(cf_v.get("venue") or "").strip().lower(),
+        )
+        if cf_triple in seen_shadow_triples:
+            continue
+        seen_shadow_triples.add(cf_triple)
         shadow_items.append(
             {
                 "strategy": sid_cf,
@@ -2730,7 +2751,7 @@ def build_gates_diagnostics_payload(
         "gate_breakdown": agg_breakdown,
         "by_strategy": by_strategy,
         "top_rejected": top_rejected,
-        "top_missed_opportunities": top_rejected,
+        "top_missed_opportunities": [e for e in top_rejected if _f(e.get("apr_pct")) > 0.0],
         "rejected_counterfactual_24h": {
             "items": shadow_items,
             "evaluated_count": len(shadow_items),
@@ -4795,7 +4816,7 @@ def _compute_sleeve_deploy_epochs(
                 sharpe = None
                 max_dd_pct = 0.0
 
-        meets_min = dur_h >= max(min_h, 1e-9) if min_h > 0.0 else (dur_h > 0.0)
+        meets_min = dur_h >= max(min_h - (5.0 / 3600.0), 1e-9) if min_h > 0.0 else (dur_h > 0.0)
         if meets_min and valuation_dur_h > 0.0:
             raw_apr = ret_pct * (8760.0 / valuation_dur_h)
             ann_apr: float | None = round(max(-9999.0, min(9999.0, raw_apr)), 2)

@@ -32,12 +32,21 @@ def test_extract_meaningful_stderr_strips_rich_box_and_ansi() -> None:
 def test_autopilot_cmd_defaults_zero_xs_clv_and_5pct_directional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT", raising=False)
     monkeypatch.delenv("HL_AP_MAX_DIRECTIONAL_WEIGHT", raising=False)
+    monkeypatch.delenv("HL_AP_TARGET_HLP_WEIGHT", raising=False)
+    monkeypatch.delenv("HL_AP_MAX_HLP_WEIGHT", raising=False)
+    monkeypatch.delenv("HL_AP_UNHEDGED_HLP_CAP", raising=False)
     ap_job = next(j for j in sched.build_job_specs() if j.name == "autopilot_allocator")
     cmd = ap_job.build_command(tmp_path, tmp_path, False)
     idx_clv = cmd.index("--min-xs-clv-pressure-weight")
     idx_dir = cmd.index("--max-directional-weight")
+    idx_hlp_t = cmd.index("--target-hlp-reserve-weight")
+    idx_hlp_m = cmd.index("--max-hlp-reserve-weight")
+    idx_hlp_u = cmd.index("--unhedged-hlp-reserve-cap")
     assert cmd[idx_clv + 1] == "0.0"
     assert cmd[idx_dir + 1] == "0.05"
+    assert cmd[idx_hlp_t + 1] == "0.0"
+    assert cmd[idx_hlp_m + 1] == "0.05"
+    assert cmd[idx_hlp_u + 1] == "0.05"
 
 
 def test_mm_paper_tick_empty_auto_universe_exits_cleanly(

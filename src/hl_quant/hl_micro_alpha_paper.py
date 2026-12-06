@@ -1575,7 +1575,7 @@ def run_micro_alpha_paper_tick(
                     ts_ms=ts_ms,
                     symbol=coin,
                     venue="hyperliquid",
-                    apr_pct=abs(eff_fund_apr_pct),
+                    apr_pct=eff_fund_apr_pct,
                     reason="neg_funding_blocked",
                     detail=f"apr={eff_fund_apr_pct:+.1f}%<=0 (short_positive_funding_only)",
                 )
