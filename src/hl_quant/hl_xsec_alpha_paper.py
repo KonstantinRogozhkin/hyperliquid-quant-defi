@@ -90,7 +90,7 @@ class XSecAlphaConfig:
     min_day_vol_usd: float = 10_000_000.0
     max_impact_spread_bps: float = 12.0
     min_active_coins: int = 8
-    max_single_coin_weight: float = 0.25  # max |notional| / equity per coin (before gross cap)
+    max_single_coin_weight: float = 0.15  # max |notional| / equity per coin (before gross cap)
     max_coin_oi_share: float = 0.01  # never exceed 1% of coin OI
     rebalance_interval_hours: float = 12.0  # 12h sweet spot: Sh 4.19 Tr / 3.08 OOS / 3.85 1h-lag
     signal_lookback_hours: int = 24
@@ -1764,7 +1764,7 @@ def run_xsec_alpha_paper_tick(
         and (not exit_only)
         and len(positions) >= 2
         and (
-            (abs(pre_net_dollar) / mid_equity) > 0.035
+            (abs(pre_net_dollar) / mid_equity) > 0.025
             or (
                 cfg.drift_recenter_net_delta_frac > 0.0
                 and (abs(pre_net_dollar) / mid_equity) >= cfg.drift_recenter_net_delta_frac

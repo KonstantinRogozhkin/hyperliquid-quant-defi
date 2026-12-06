@@ -1201,9 +1201,19 @@ def build_doctor_diagnostics_payload(
         for pkey, pos in positions.items():
             if not isinstance(pos, dict):
                 continue
-            nom_apr = extract_position_nominal_apr(pos)
+            pos_hours_held = max(0.0, _f(pos.get("hours_held"), 0.0))
+            nom_apr = extract_position_nominal_apr(pos, prefer_ewma=(pos_hours_held >= 6.0))
             spot_l = max(0.0, _f(pos.get("spot_notional_usd")))
-            marg_l = max(0.0, _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd"))))
+            marg_l = max(
+                0.0,
+                _f(
+                    pos.get("margin_locked_usd"),
+                    _f(
+                        pos.get("perp_margin_usd"),
+                        _f(pos.get("collateral_posted_usd"), _f(pos.get("boros_margin_usd"))),
+                    ),
+                ),
+            )
             ntl = max(0.0, _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("perp_notional_usd") or spot_l))
             ce = compute_capital_efficiency(
                 notional_usd=ntl,
@@ -1585,7 +1595,22 @@ def build_doctor_diagnostics_payload(
     crit_cnt = sum(1 for c in checks if c["status"] == "CRIT")
     warn_cnt = sum(1 for c in checks if c["status"] == "WARN")
     ok_cnt = sum(1 for c in checks if c["status"] == "OK")
-    overall = "CRIT" if crit_cnt > 0 else ("WARN" if warn_cnt > 0 else "OK")
+    inv_crit_cnt = sum(
+        1
+        for inv in invariants
+        if inv.get("status") == "FAIL" and inv.get("severity") == "critical"
+    )
+    inv_warn_cnt = sum(
+        1
+        for inv in invariants
+        if inv.get("status") == "WARN"
+        or (inv.get("status") == "FAIL" and inv.get("severity") != "critical")
+    )
+    overall = (
+        "CRIT"
+        if (crit_cnt > 0 or inv_crit_cnt > 0)
+        else ("WARN" if (warn_cnt > 0 or inv_warn_cnt > 0) else "OK")
+    )
 
     return {
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
