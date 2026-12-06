@@ -72,9 +72,8 @@ STRATEGY_MODE = "hl_single_venue"
 
 def generate_weights(market, config):
     close = market.hl_close
-    ret_1h = close.pct_change().fillna(0.0)
-    # Strictly causal: use shift(1) so decision at t depends only on <= t-1
-    sig = -ret_1h.shift(1).fillna(0.0)
+    # WideMarketView already shifts all observables by 1 bar so row t only sees <= t-1.
+    sig = -close.pct_change().fillna(0.0)
     demeaned = sig.sub(sig.mean(axis=1), axis=0)
     abs_sum = demeaned.abs().sum(axis=1).replace(0.0, np.nan)
     w = demeaned.div(abs_sum, axis=0).fillna(0.0) * 0.6
@@ -161,6 +160,7 @@ def generate_weights(market, config):
         "import httpx\ndef generate_weights(market, config): return market.hl_close * 0",
         "def generate_weights(market, config):\n    open('/etc/passwd')\n    return market.hl_close * 0",
         "def generate_weights(market, config):\n    eval('1+1')\n    return market.hl_close * 0",
+        "def generate_weights(market, config):\n    getattr(generate_weights, '__globals__')\n    return market.hl_close * 0",
         "def helper(market): return market.hl_close * 0",
     ],
 )
@@ -321,3 +321,92 @@ def test_cli_evaluate_smoke(tmp_path: Path) -> None:
     assert data["report"]["neutrality_ok"] is True
     assert data["forward_verdict"]["status"] in {"accepted", "rejected"}
     assert out_path.exists()
+
+
+def test_wide_market_view_shifts_observables_causally() -> None:
+    market = af.build_wide_market(_make_synthetic_bundle(hours=40))
+    view = ss.WideMarketView(market)
+    assert view.hl_close.iloc[0].isna().all()
+    pd.testing.assert_frame_equal(view.hl_close.iloc[1:], market.hl_close.iloc[:-1].set_axis(view.hl_close.index[1:]))
+
+
+def test_cross_venue_rejects_hl_only_bundle() -> None:
+    bundle = _make_synthetic_bundle(hours=60).drop(columns=["bybit_close", "bybit_notional_usd", "bybit_rate_h", "bybit_fund_next"])
+    market = af.build_wide_market(bundle)
+    cross_src = """
+STRATEGY_MODE = "cross_venue"
+def generate_weights(market, config):
+    return market.hl_close * 0.0 + 0.1
+"""
+    with pytest.raises(ss.StrategySandboxError, match="hedge venue data"):
+        ss.evaluate_strategy_source(cross_src, market)
+
+
+def test_ex_top1_ranks_by_stressed_net_pnl() -> None:
+    hours = 120
+    base_ts = 1_700_000_000_000
+    coins = ("BTC", "ETH", "SOL", "ARB")
+    rows = []
+    for coin in coins:
+        for t in range(hours):
+            if coin == "SOL":
+                # Steady upward drift with zero turnover -> positive net PnL
+                px = 100.0 * (1.003**t)
+            elif coin == "ETH":
+                # Mild drift, high turnover will make net PnL negative under 5 bps stress
+                px = 100.0 * (1.0005**t)
+            else:
+                px = 100.0
+            rows.append(
+                {
+                    "hour_ms": base_ts + t * HOUR_MS,
+                    "coin": coin,
+                    "hl_close": px,
+                    "hl_notional_usd": 5_000_000.0,
+                    "hl_rate_h": 0.0,
+                    "hl_fund_next": 0.0,
+                }
+            )
+    market = af.build_wide_market(pd.DataFrame(rows))
+    strat = """
+import pandas as pd
+
+def generate_weights(market, config):
+    w = pd.DataFrame(0.0, index=market.hours, columns=market.coins)
+    # SOL held steadily (+0.20)
+    w["SOL"] = 0.20
+    # ETH flips +/-0.20 every hour -> high gross turnover cost, negative net PnL
+    flip = pd.Series([0.20 if i % 2 == 0 else -0.20 for i in range(len(market.hours))], index=market.hours)
+    w["ETH"] = flip
+    w["ARB"] = -(w["SOL"] + w["ETH"])
+    return w
+"""
+    report = ss.evaluate_strategy_source(strat, market, truncation_hours=24)
+    # Removing SOL (the actual net profit contributor) must drop total_return below stressed_metrics
+    assert report.ex_top1_stressed_metrics["total_return"] < report.stressed_metrics["total_return"]
+
+
+def test_missing_btc_benchmark_fails_gates_and_forward_judge() -> None:
+    bundle = _make_synthetic_bundle(hours=200, coins=("ETH", "SOL", "ARB", "DOGE"))
+    market = af.build_wide_market(bundle)
+    report = ss.evaluate_strategy_source(VALID_NEUTRAL_STRATEGY, market)
+
+    assert report.btc_corr is None
+    assert report.passed_dev_gates is False
+    assert "btc_benchmark_unavailable" in report.gate_reasons
+
+    verdict = ss.judge_forward_hold(report)
+    assert verdict.passed is False
+    assert "forward_btc_benchmark_unavailable" in verdict.reasons
+
+
+def test_cli_parse_coins_preserves_kilo_prefix() -> None:
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_neutral_sandbox.py"
+    spec = importlib.util.spec_from_file_location("run_hl_neutral_sandbox", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod._parse_coins("btc, kPEPE, KSHIB, eth") == ["BTC", "kPEPE", "kSHIB", "ETH"]

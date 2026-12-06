@@ -48,8 +48,15 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _canon_hl_coin(raw: str) -> str:
+    token = raw.strip()
+    if len(token) >= 2 and token[0] in ("k", "K") and token[1:].isalpha() and token[1:].isupper():
+        return "k" + token[1:]
+    return token.upper()
+
+
 def _parse_coins(raw: str) -> list[str]:
-    coins = [c.strip().upper() for c in raw.split(",") if c.strip()]
+    coins = [_canon_hl_coin(c) for c in raw.split(",") if c.strip()]
     if not coins:
         raise typer.BadParameter("at least one coin must be provided")
     return list(dict.fromkeys(coins))

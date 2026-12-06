@@ -9,7 +9,13 @@ import ast
 import builtins as _py_builtins
 from dataclasses import asdict, dataclass, field
 import hashlib
+import json
 import math
+from pathlib import Path
+import pickle
+import subprocess
+import sys
+import tempfile
 from typing import Any, Callable
 
 import numpy as np
@@ -47,6 +53,9 @@ FORBIDDEN_BUILTINS: frozenset[str] = frozenset(
         "locals",
         "breakpoint",
         "input",
+        "getattr",
+        "setattr",
+        "delattr",
     }
 )
 
@@ -72,8 +81,6 @@ SAFE_BUILTIN_NAMES: tuple[str, ...] = (
     "filter",
     "float",
     "frozenset",
-    "getattr",
-    "hasattr",
     "hash",
     "int",
     "isinstance",
@@ -85,7 +92,6 @@ SAFE_BUILTIN_NAMES: tuple[str, ...] = (
     "max",
     "min",
     "next",
-    "object",
     "pow",
     "print",
     "range",
@@ -98,7 +104,6 @@ SAFE_BUILTIN_NAMES: tuple[str, ...] = (
     "str",
     "sum",
     "tuple",
-    "type",
     "zip",
     "Exception",
     "ValueError",
@@ -108,6 +113,34 @@ SAFE_BUILTIN_NAMES: tuple[str, ...] = (
     "RuntimeError",
     "ZeroDivisionError",
 )
+
+DEFAULT_EXECUTION_TIMEOUT_SEC = 60.0
+
+_SUBPROCESS_BOOTSTRAP = """
+import json
+import pickle
+import sys
+from pathlib import Path
+
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
+except Exception:
+    pass
+
+src_root, in_pkl, src_py, cfg_json, out_pkl = sys.argv[1:6]
+if src_root not in sys.path:
+    sys.path.insert(0, src_root)
+
+from hl_quant import strategy_sandbox as ss
+
+market = pickle.loads(Path(in_pkl).read_bytes())
+source = Path(src_py).read_text(encoding="utf-8")
+config = json.loads(cfg_json)
+fn, mode = ss.load_strategy_callable(source)
+weights = fn(ss.WideMarketView(market), config)
+Path(out_pkl).write_bytes(pickle.dumps({"mode": mode, "weights": weights}))
+"""
 
 
 class StrategySandboxError(ValueError):
@@ -153,7 +186,7 @@ class StrategyEvalReport:
     stressed_metrics: dict[str, float]
     lag1h_stressed_metrics: dict[str, float]
     ex_top1_stressed_metrics: dict[str, float]
-    btc_corr: float
+    btc_corr: float | None
     eval_start_ms: int
     eval_end_ms: int
     passed_dev_gates: bool
@@ -175,24 +208,28 @@ class ForwardVerdict:
 
 
 class WideMarketView:
-    """Read-only causal view of ``WideMarket`` without future ``*_ret_next`` or ``*_fund_next`` fields."""
+    """Read-only strictly causal view of ``WideMarket`` (all observables shifted by 1 bar).
+
+    Row ``t`` only exposes completed market data from ``<= t-1`` so unshifted
+    ``market.hl_close.pct_change()`` cannot leak ``hl_ret_next[t]``.
+    """
 
     def __init__(self, market: af.WideMarket) -> None:
         self._hours = np.array(market.hours, copy=True)
         self._hours.setflags(write=False)
         self._coins = tuple(market.coins)
-        self._hl_close = market.hl_close.copy()
-        self._hl_rate_h = market.hl_rate_h.copy()
-        self._hl_notional = market.hl_notional.copy()
-        self._bybit_close = market.bybit_close.copy()
-        self._bybit_rate_h = market.bybit_rate_h.copy()
-        self._bybit_notional = market.bybit_notional.copy()
-        self._binance_close = market.binance_close.copy()
-        self._binance_rate_h = market.binance_rate_h.copy()
-        self._binance_notional = market.binance_notional.copy()
-        self._okx_close = market.okx_close.copy()
-        self._okx_rate_h = market.okx_rate_h.copy()
-        self._okx_notional = market.okx_notional.copy()
+        self._hl_close = market.hl_close.shift(1)
+        self._hl_rate_h = market.hl_rate_h.shift(1)
+        self._hl_notional = market.hl_notional.shift(1)
+        self._bybit_close = market.bybit_close.shift(1)
+        self._bybit_rate_h = market.bybit_rate_h.shift(1)
+        self._bybit_notional = market.bybit_notional.shift(1)
+        self._binance_close = market.binance_close.shift(1)
+        self._binance_rate_h = market.binance_rate_h.shift(1)
+        self._binance_notional = market.binance_notional.shift(1)
+        self._okx_close = market.okx_close.shift(1)
+        self._okx_rate_h = market.okx_rate_h.shift(1)
+        self._okx_notional = market.okx_notional.shift(1)
 
     @property
     def hours(self) -> np.ndarray:
@@ -357,6 +394,55 @@ def load_strategy_callable(source: str) -> tuple[Callable[[WideMarketView, dict[
     return fn, mode
 
 
+def _run_strategy_subprocess(
+    source: str,
+    market: af.WideMarket,
+    config: dict[str, Any],
+    *,
+    timeout_seconds: float = DEFAULT_EXECUTION_TIMEOUT_SEC,
+) -> tuple[pd.DataFrame, str]:
+    """Execute untrusted strategy code in an isolated child Python process."""
+    validate_strategy_source(source)
+    src_root = str(Path(__file__).resolve().parents[1])
+    with tempfile.TemporaryDirectory(prefix="hl_sandbox_") as tmp:
+        tmp_dir = Path(tmp)
+        in_pkl = tmp_dir / "market.pkl"
+        src_py = tmp_dir / "strategy.py"
+        out_pkl = tmp_dir / "output.pkl"
+        in_pkl.write_bytes(pickle.dumps(market))
+        src_py.write_text(source, encoding="utf-8")
+
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    _SUBPROCESS_BOOTSTRAP,
+                    src_root,
+                    str(in_pkl),
+                    str(src_py),
+                    json.dumps(config),
+                    str(out_pkl),
+                ],
+                env={"PATH": "", "PYTHONNOUSERSITE": "1"},
+                cwd=tmp_dir,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise StrategySandboxError(f"strategy execution timed out after {timeout_seconds:.1f}s") from exc
+
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip().splitlines()
+            tail = err[-1] if err else f"exit code {proc.returncode}"
+            raise StrategySandboxError(f"strategy execution failed: {tail}")
+
+        result = pickle.loads(out_pkl.read_bytes())
+        return result["weights"], result["mode"]
+
+
 def check_neutrality_invariants(
     weights: pd.DataFrame,
     *,
@@ -401,6 +487,7 @@ def _normalize_weights(
     raw_weights: Any,
     market: af.WideMarket,
     *,
+    active_mode: str,
     enforce_liquid_mask: bool,
 ) -> pd.DataFrame:
     if not isinstance(raw_weights, pd.DataFrame):
@@ -410,8 +497,13 @@ def _normalize_weights(
         raise StrategySandboxError("returned weights contain +/-inf")
 
     w = raw_weights.reindex(index=market.hours, columns=market.coins).fillna(0.0).astype(float)
+    if active_mode == "cross_venue":
+        hedge_valid = market.hl_close.shift(1).notna() & market.bybit_close.shift(1).notna()
+        if not bool(hedge_valid.to_numpy().any()):
+            raise StrategySandboxError("cross_venue mode requires valid hedge venue data")
+        w = w.where(hedge_valid, 0.0)
     if enforce_liquid_mask:
-        mask = af.causal_liquid_mask(market, require_bybit=False)
+        mask = af.causal_liquid_mask(market, require_bybit=(active_mode == "cross_venue"))
         w = w.where(mask, 0.0)
     return w
 
@@ -430,14 +522,16 @@ def _simulate_mode(
     raise StrategySandboxError(f"unsupported mode: {mode}")
 
 
-def _compute_btc_corr(market: af.WideMarket, ret_slice: pd.Series) -> float:
+def _compute_btc_corr(market: af.WideMarket, ret_slice: pd.Series) -> float | None:
     if "BTC" not in market.coins or len(ret_slice) < 3:
-        return 0.0
+        return None
     btc_ret = market.hl_ret_next["BTC"].reindex(ret_slice.index).fillna(0.0)
-    if float(ret_slice.std(ddof=1)) <= 1e-12 or float(btc_ret.std(ddof=1)) <= 1e-12:
+    if float(btc_ret.std(ddof=1)) <= 1e-12:
+        return None
+    if float(ret_slice.std(ddof=1)) <= 1e-12:
         return 0.0
     corr = float(ret_slice.corr(btc_ret))
-    return corr if math.isfinite(corr) else 0.0
+    return corr if math.isfinite(corr) else None
 
 
 def _top_contributing_coin(
@@ -445,24 +539,39 @@ def _top_contributing_coin(
     weights: pd.DataFrame,
     *,
     mode: str,
+    stress_bps: float,
     eval_index: pd.Index,
 ) -> str | None:
+    """Identify the single coin contributing the highest stressed net PnL on ``eval_index``."""
     if not market.coins or len(eval_index) == 0:
         return None
-    w_eval = weights.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
+
+    w_full = weights.reindex(index=market.hours, columns=market.coins).fillna(0.0).to_numpy(dtype=float, copy=True)
+    if len(w_full) == 0:
+        return None
+    w_full[-1, :] = 0.0
+    prev_full = np.vstack([np.zeros((1, w_full.shape[1])), w_full[:-1, :]])
+    dw_full = np.abs(w_full - prev_full)
+
+    eval_mask = pd.Index(market.hours).isin(eval_index)
+    w_eval = w_full[eval_mask]
+    dw_eval = dw_full[eval_mask]
+
+    hl_r = market.hl_ret_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
+    hl_f = market.hl_fund_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
+
     if mode == "hl_single_venue":
-        hl_r = market.hl_ret_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
-        hl_f = market.hl_fund_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
-        coin_pnl = (w_eval * hl_r - w_eval * hl_f).sum(axis=0)
+        gross_pnl = w_eval * hl_r - w_eval * hl_f
+        cost_pnl = -(dw_eval * (stress_bps / 1e4))
     else:
-        hl_r = market.hl_ret_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
-        hl_f = market.hl_fund_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
         by_r = market.bybit_ret_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
         by_f = market.bybit_fund_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
-        coin_pnl = (0.5 * w_eval * ((hl_f - by_f) + (by_r - hl_r))).sum(axis=0)
+        gross_pnl = 0.5 * w_eval * ((hl_f - by_f) + (by_r - hl_r))
+        cost_pnl = -0.5 * dw_eval * (stress_bps / 1e4)
 
-    best_idx = int(np.argmax(coin_pnl))
-    if float(coin_pnl[best_idx]) <= 0.0:
+    net_pnl = (gross_pnl + cost_pnl).sum(axis=0)
+    best_idx = int(np.argmax(net_pnl))
+    if float(net_pnl[best_idx]) <= 0.0:
         return None
     return market.coins[best_idx]
 
@@ -479,17 +588,22 @@ def evaluate_strategy_with_returns(
     eval_start_ms: int | None = None,
     eval_end_ms: int | None = None,
     enforce_liquid_mask: bool = False,
+    timeout_seconds: float = DEFAULT_EXECUTION_TIMEOUT_SEC,
 ) -> tuple[StrategyEvalReport, pd.Series]:
     """Evaluate a strategy source on ``market`` and return ``(StrategyEvalReport, stressed_returns_slice)``."""
     code_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    fn, declared_mode = load_strategy_callable(source)
+    cfg = dict(config or {})
+    raw_weights, declared_mode = _run_strategy_subprocess(source, market, cfg, timeout_seconds=timeout_seconds)
     active_mode = mode if mode is not None else declared_mode
     if active_mode not in SUPPORTED_MODES:
         raise StrategySandboxError(f"unsupported mode {active_mode!r}")
 
-    cfg = dict(config or {})
-    raw_weights = fn(WideMarketView(market), cfg)
-    weights = _normalize_weights(raw_weights, market, enforce_liquid_mask=enforce_liquid_mask)
+    weights = _normalize_weights(
+        raw_weights,
+        market,
+        active_mode=active_mode,
+        enforce_liquid_mask=enforce_liquid_mask,
+    )
 
     # Anti-leakage truncation test: verify weights up to T-k do not change when last k hours are removed.
     total_hours = len(market.hours)
@@ -499,8 +613,13 @@ def evaluate_strategy_with_returns(
         k = min(truncation_hours, max(12, total_hours // 6))
         if 0 < k < total_hours:
             trunc_market = slice_market(market, total_hours - k)
-            raw_trunc = fn(WideMarketView(trunc_market), dict(cfg))
-            w_trunc = _normalize_weights(raw_trunc, trunc_market, enforce_liquid_mask=enforce_liquid_mask)
+            raw_trunc, _ = _run_strategy_subprocess(source, trunc_market, cfg, timeout_seconds=timeout_seconds)
+            w_trunc = _normalize_weights(
+                raw_trunc,
+                trunc_market,
+                active_mode=active_mode,
+                enforce_liquid_mask=enforce_liquid_mask,
+            )
             w_prefix = weights.iloc[: total_hours - k]
             diff = np.abs(w_prefix.to_numpy(dtype=float) - w_trunc.to_numpy(dtype=float))
             anti_leakage_max_diff = float(diff.max()) if diff.size > 0 else 0.0
@@ -528,7 +647,13 @@ def evaluate_strategy_with_returns(
     stressed_metrics = af.series_metrics(stress_ret, stress_sim)
     lag1h_stressed_metrics = af.series_metrics(lag1h_ret, lag1h_sim)
 
-    top_coin = _top_contributing_coin(market, weights, mode=active_mode, eval_index=stress_ret.index)
+    top_coin = _top_contributing_coin(
+        market,
+        weights,
+        mode=active_mode,
+        stress_bps=stress_bps,
+        eval_index=stress_ret.index,
+    )
     if top_coin is not None:
         ex_top1_weights = weights.copy()
         ex_top1_weights[top_coin] = 0.0
@@ -545,7 +670,9 @@ def evaluate_strategy_with_returns(
         gate_reasons.append(f"anti_leakage_failed:max_diff={anti_leakage_max_diff:.6g}")
     if not neutrality_ok:
         gate_reasons.extend(neutrality_violations)
-    if abs(btc_corr) > limits.max_abs_btc_corr:
+    if btc_corr is None:
+        gate_reasons.append("btc_benchmark_unavailable")
+    elif abs(btc_corr) > limits.max_abs_btc_corr:
         gate_reasons.append(f"btc_corr_exceeded:{btc_corr:+.4f}")
     if stressed_metrics["sharpe"] <= 0.0:
         gate_reasons.append(f"stressed_sharpe_non_positive:{stressed_metrics['sharpe']:.4f}")
@@ -584,6 +711,7 @@ def evaluate_strategy_source(
     eval_start_ms: int | None = None,
     eval_end_ms: int | None = None,
     enforce_liquid_mask: bool = False,
+    timeout_seconds: float = DEFAULT_EXECUTION_TIMEOUT_SEC,
 ) -> StrategyEvalReport:
     """Evaluate a strategy source on ``market`` and return a serializable ``StrategyEvalReport``."""
     report, _ = evaluate_strategy_with_returns(
@@ -597,6 +725,7 @@ def evaluate_strategy_source(
         eval_start_ms=eval_start_ms,
         eval_end_ms=eval_end_ms,
         enforce_liquid_mask=enforce_liquid_mask,
+        timeout_seconds=timeout_seconds,
     )
     return report
 
@@ -615,7 +744,6 @@ def judge_forward_hold(
     stressed_ret = float(report.stressed_metrics.get("total_return", 0.0))
     max_dd = float(report.stressed_metrics.get("max_drawdown", 0.0))
     ex_top1_ret = float(report.ex_top1_stressed_metrics.get("total_return", 0.0))
-    abs_btc_corr = abs(float(report.btc_corr))
 
     if not report.anti_leakage_ok:
         reasons.append("forward_anti_leakage_failed")
@@ -627,7 +755,9 @@ def judge_forward_hold(
         reasons.append("forward_negative_stressed")
     if max_dd < thresholds.max_drawdown:
         reasons.append("forward_dd_breach")
-    if abs_btc_corr > thresholds.max_abs_btc_corr:
+    if report.btc_corr is None:
+        reasons.append("forward_btc_benchmark_unavailable")
+    elif abs(float(report.btc_corr)) > thresholds.max_abs_btc_corr:
         reasons.append("forward_beta_drift")
     if ex_top1_ret < thresholds.min_ex_top1_return:
         reasons.append("forward_single_coin_luck")
@@ -659,7 +789,7 @@ def judge_forward_hold(
             "stressed_sharpe": stressed_sharpe,
             "stressed_total_return": stressed_ret,
             "max_drawdown": max_dd,
-            "btc_corr": float(report.btc_corr),
+            "btc_corr": float(report.btc_corr) if report.btc_corr is not None else None,
             "ex_top1_total_return": ex_top1_ret,
             "max_portfolio_corr": max_port_corr,
         },
