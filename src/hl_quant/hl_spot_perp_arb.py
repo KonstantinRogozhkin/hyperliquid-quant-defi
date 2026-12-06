@@ -19,7 +19,7 @@ import json
 import math
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 import httpx
 import pandas as pd
@@ -150,6 +150,229 @@ def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 @dataclass(frozen=True, slots=True)
+class BorrowQuote:
+    """Read-only live spot-borrow rate and availability quote from a lending/margin venue."""
+
+    asset: str
+    venue: str
+    borrow_apr_pct: float
+    available_liquidity_usd: float
+    observed_at_ms: int
+    utilization_pct: float | None = None
+    is_borrowable: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class BorrowVerificationResult:
+    """Result of verifying live spot-borrow rate and liquidity for reverse carry."""
+
+    asset: str
+    verified: bool
+    borrow_apr_pct: float | None
+    available_liquidity_usd: float
+    venue: str | None
+    quote_age_ms: int | None
+    reason: str
+    selected_quote: BorrowQuote | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _borrow_asset_aliases(asset: str) -> set[str]:
+    """Return uppercase asset symbol plus 1:1 interchangeable HyperCore bridge equivalents.
+
+    Cross-issuer proxy hedge pairs (``PROXY_HEDGE_PAIRS``, e.g. ``XAUT0 -> PAXG``, ``XMR2 -> XMR``)
+    are explicitly excluded because borrowing the proxy perp underlying cannot deliver the distinct
+    spot token required by a reverse spot-short leg.
+    """
+    key = str(asset or "").strip().upper()
+    if not key:
+        return set()
+    aliases = {key}
+    mapped = SPOT_TO_PERP_ALIASES.get(key)
+    if mapped and (key, mapped.upper()) not in PROXY_HEDGE_PAIRS:
+        aliases.add(mapped.upper())
+    for spot_k, perp_v in SPOT_TO_PERP_ALIASES.items():
+        spot_u = spot_k.upper()
+        perp_u = perp_v.upper()
+        if perp_u == key and (spot_u, perp_u) not in PROXY_HEDGE_PAIRS:
+            aliases.add(spot_u)
+    return aliases
+
+
+def verify_live_borrow_availability(
+    asset: str,
+    *,
+    required_notional_usd: float,
+    borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None,
+    max_quote_age_ms: int = 300_000,
+    now_ms: int | None = None,
+    max_utilization_pct: float = 95.0,
+    max_borrow_apr_pct: float = 200.0,
+) -> BorrowVerificationResult:
+    """Verify fresh live spot-borrow availability and select the cheapest qualifying borrow APR.
+
+    Strictly read-only. Checks quote freshness (``<= max_quote_age_ms``), venue borrowable flag,
+    finite non-negative APR (``<= max_borrow_apr_pct``), utilization ceiling, and sufficient
+    ``available_liquidity_usd >= required_notional_usd``.
+    """
+    asset_u = str(asset or "").strip().upper()
+    if not math.isfinite(required_notional_usd) or required_notional_usd <= 0.0:
+        return BorrowVerificationResult(
+            asset=asset_u,
+            verified=False,
+            borrow_apr_pct=None,
+            available_liquidity_usd=0.0,
+            venue=None,
+            quote_age_ms=None,
+            reason="invalid_required_notional",
+            selected_quote=None,
+        )
+    if not borrow_quotes or not asset_u:
+        return BorrowVerificationResult(
+            asset=asset_u,
+            verified=False,
+            borrow_apr_pct=None,
+            available_liquidity_usd=0.0,
+            venue=None,
+            quote_age_ms=None,
+            reason="no_borrow_quotes",
+            selected_quote=None,
+        )
+
+    aliases = _borrow_asset_aliases(asset_u)
+    exact_candidates: list[BorrowQuote] = []
+    alias_candidates: list[BorrowQuote] = []
+
+    def _collect(item: BorrowQuote, key_hint: str | None = None) -> None:
+        q_asset = str(item.asset or key_hint or "").strip().upper()
+        if q_asset == asset_u:
+            exact_candidates.append(item)
+        elif q_asset in aliases:
+            alias_candidates.append(item)
+
+    if isinstance(borrow_quotes, Mapping):
+        for k, v in borrow_quotes.items():
+            k_u = str(k or "").strip().upper()
+            if isinstance(v, BorrowQuote):
+                _collect(v, key_hint=k_u)
+            elif isinstance(v, Sequence) and not isinstance(v, (str, bytes)):
+                for sub in v:
+                    if isinstance(sub, BorrowQuote):
+                        _collect(sub, key_hint=k_u)
+    else:
+        for item in borrow_quotes:
+            if isinstance(item, BorrowQuote):
+                _collect(item)
+
+    if not exact_candidates and not alias_candidates:
+        return BorrowVerificationResult(
+            asset=asset_u,
+            verified=False,
+            borrow_apr_pct=None,
+            available_liquidity_usd=0.0,
+            venue=None,
+            quote_age_ms=None,
+            reason="no_borrow_quotes",
+            selected_quote=None,
+        )
+
+    ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
+    max_age = max(0, int(max_quote_age_ms))
+
+    def _evaluate_pool(
+        pool: Sequence[BorrowQuote],
+    ) -> tuple[list[tuple[float, float, int, BorrowQuote]], set[str], float, int | None]:
+        pool_qualifying: list[tuple[float, float, int, BorrowQuote]] = []
+        pool_reasons: set[str] = set()
+        pool_max_liq = 0.0
+        pool_min_age: int | None = None
+
+        for q in pool:
+            obs_ms = int(q.observed_at_ms)
+            age_ms = ts_now - obs_ms
+            if obs_ms > 0 and age_ms >= 0:
+                pool_min_age = age_ms if pool_min_age is None else min(pool_min_age, age_ms)
+            if math.isfinite(q.available_liquidity_usd) and q.available_liquidity_usd > pool_max_liq:
+                pool_max_liq = float(q.available_liquidity_usd)
+
+            if not q.is_borrowable:
+                pool_reasons.add("borrow_disabled")
+                continue
+            if (
+                not math.isfinite(q.borrow_apr_pct)
+                or q.borrow_apr_pct < 0.0
+                or q.borrow_apr_pct > max_borrow_apr_pct
+            ):
+                pool_reasons.add("invalid_borrow_rate")
+                continue
+            if obs_ms <= 0 or age_ms > max_age or age_ms < -60_000:
+                pool_reasons.add("stale_borrow_quote")
+                continue
+            if q.utilization_pct is not None and (
+                not math.isfinite(q.utilization_pct) or q.utilization_pct >= max_utilization_pct
+            ):
+                pool_reasons.add("borrow_utilization_too_high")
+                continue
+            if not math.isfinite(q.available_liquidity_usd) or q.available_liquidity_usd < required_notional_usd:
+                pool_reasons.add("insufficient_borrow_liquidity")
+                continue
+            pool_qualifying.append((float(q.borrow_apr_pct), -float(q.available_liquidity_usd), max(0, age_ms), q))
+        return pool_qualifying, pool_reasons, pool_max_liq, pool_min_age
+
+    qualifying, failure_reasons, max_seen_liq, min_seen_age = (
+        _evaluate_pool(exact_candidates) if exact_candidates else ([], set(), 0.0, None)
+    )
+    if not qualifying and alias_candidates:
+        alias_qualifying, alias_reasons, alias_max_liq, alias_min_age = _evaluate_pool(alias_candidates)
+        if alias_qualifying:
+            qualifying = alias_qualifying
+        else:
+            failure_reasons.update(alias_reasons)
+            max_seen_liq = max(max_seen_liq, alias_max_liq)
+            if alias_min_age is not None:
+                min_seen_age = alias_min_age if min_seen_age is None else min(min_seen_age, alias_min_age)
+
+    if qualifying:
+        qualifying.sort(key=lambda row: (row[0], row[1], row[2]))
+        best_apr, _, best_age, best_q = qualifying[0]
+        return BorrowVerificationResult(
+            asset=asset_u,
+            verified=True,
+            borrow_apr_pct=round(best_apr, 4),
+            available_liquidity_usd=round(float(best_q.available_liquidity_usd), 2),
+            venue=str(best_q.venue),
+            quote_age_ms=best_age,
+            reason="ok",
+            selected_quote=best_q,
+        )
+
+    reason_priority = (
+        "insufficient_borrow_liquidity",
+        "borrow_utilization_too_high",
+        "stale_borrow_quote",
+        "borrow_disabled",
+        "invalid_borrow_rate",
+        "no_borrow_quotes",
+    )
+    chosen_reason = next((r for r in reason_priority if r in failure_reasons), "no_borrow_quotes")
+    return BorrowVerificationResult(
+        asset=asset_u,
+        verified=False,
+        borrow_apr_pct=None,
+        available_liquidity_usd=round(max_seen_liq, 2),
+        venue=None,
+        quote_age_ms=min_seen_age,
+        reason=chosen_reason,
+        selected_quote=None,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class SpotPerpOpportunity:
     base_symbol: str  # HyperCore perp symbol (e.g. "BTC", "HYPE", "PAXG")
     spot_pair: str  # HyperCore spot l2Book coin key (e.g. "@142", "@107", "PURR/USDC")
@@ -189,6 +412,9 @@ class SpotPerpOpportunity:
     alo_perp_limit_px: float | None = None
     alo_post_only_safe: bool | None = None
     alo_used_l2_fallback: bool | None = None
+    borrow_verified: bool | None = None
+    borrow_venue: str | None = None
+    borrow_available_usd: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -307,6 +533,9 @@ class SpotPerpPaperConfig:
     # Opt-in Reverse Carry (short spot borrow + long perp when funding <= -entry_apr_pct)
     enable_reverse_carry: bool = False
     default_spot_borrow_apr_pct: float = 5.0
+    require_verified_live_borrow: bool = False  # Prod strict gate: require live verified borrow quote & APR instead of flat default
+    max_borrow_quote_age_ms: int = 300_000
+    max_borrow_utilization_pct: float = 95.0
     min_roe_excess_over_reserve_apr_pct: float = 0.0
     tier0_lending_apr_pct: float = 5.79
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
@@ -1140,6 +1369,7 @@ def scan_spot_perp_opportunities(
     now_ms: int | None = None,
     funding_history_map: dict[str, Any] | None = None,
     funding_history_cache: dict[str, list[float]] | None = None,
+    borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None = None,
 ) -> SpotPerpScanSnapshot:
     """Scan all matched HyperCore Spot+Perp pairs with L2 VWAP slippage, fees, and payback."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -1219,6 +1449,44 @@ def scan_spot_perp_opportunities(
             is_reverse = bool(cfg.enable_reverse_carry and fund_apr <= -cfg.entry_apr_pct)
             direction = "reverse" if is_reverse else "forward"
             borrow_apr = float(cfg.default_spot_borrow_apr_pct) if is_reverse else 0.0
+            borrow_verified: bool | None = None
+            borrow_venue: str | None = None
+            borrow_available_usd: float | None = None
+            borrow_reject_reason: str | None = None
+            if is_reverse and (cfg.require_verified_live_borrow or borrow_quotes is not None):
+                b_ver = verify_live_borrow_availability(
+                    spot_tok,
+                    required_notional_usd=target_clip,
+                    borrow_quotes=borrow_quotes,
+                    max_quote_age_ms=cfg.max_borrow_quote_age_ms,
+                    now_ms=ts_ms,
+                    max_utilization_pct=cfg.max_borrow_utilization_pct,
+                )
+                if (
+                    not b_ver.verified
+                    and b_ver.reason == "no_borrow_quotes"
+                    and not is_proxy
+                    and spot_tok.upper() != base.upper()
+                ):
+                    b_ver = verify_live_borrow_availability(
+                        base,
+                        required_notional_usd=target_clip,
+                        borrow_quotes=borrow_quotes,
+                        max_quote_age_ms=cfg.max_borrow_quote_age_ms,
+                        now_ms=ts_ms,
+                        max_utilization_pct=cfg.max_borrow_utilization_pct,
+                    )
+                if b_ver.verified and b_ver.borrow_apr_pct is not None:
+                    borrow_apr = float(b_ver.borrow_apr_pct)
+                    borrow_verified = True
+                    borrow_venue = b_ver.venue
+                    borrow_available_usd = b_ver.available_liquidity_usd
+                else:
+                    borrow_verified = False
+                    if b_ver.available_liquidity_usd > 0.0:
+                        borrow_available_usd = b_ver.available_liquidity_usd
+                    if cfg.require_verified_live_borrow:
+                        borrow_reject_reason = f"unverified_live_borrow:{b_ver.reason}"
             dir_fund_apr = (-fund_apr - borrow_apr) if is_reverse else fund_apr
             spot_vol = _f(m.get("spot_day_vol_usd"), 0.0)
             perp_vol = _f(m.get("perp_day_vol_usd"), 0.0)
@@ -1404,6 +1672,8 @@ def scan_spot_perp_opportunities(
                 reasons.append(f"proxy_basis>{cfg.max_proxy_basis_bps:.0f}bps")
             if dir_fund_apr < cfg.entry_apr_pct and not basis_fast_track_ok:
                 reasons.append(f"apr<{cfg.entry_apr_pct:.1f}%")
+            if borrow_reject_reason is not None:
+                reasons.append(borrow_reject_reason)
             if fetch_l2:
                 alo_maker_gate_active = bool(
                     cfg.use_maker_fees
@@ -1503,6 +1773,9 @@ def scan_spot_perp_opportunities(
                     alo_perp_limit_px=alo_perp_px,
                     alo_post_only_safe=alo_safe,
                     alo_used_l2_fallback=alo_fb,
+                    borrow_verified=borrow_verified,
+                    borrow_venue=borrow_venue,
+                    borrow_available_usd=borrow_available_usd,
                 )
             )
 
@@ -1990,6 +2263,7 @@ def run_spot_perp_paper_tick(
     exit_only: bool = False,
     data_root: Path | None = None,
     info_url: str = HL_INFO_URL,
+    borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent single-venue HyperCore Spot+Perp + 10% HLP paper tick."""
     squeeze_coins = _extract_upside_squeeze_coins(liq_signals)
@@ -2078,6 +2352,7 @@ def run_spot_perp_paper_tick(
             now_ms=ts_ms,
             funding_history_map=state.get("funding_history_by_symbol") or {},
             funding_history_cache=fh_cache,
+            borrow_quotes=borrow_quotes,
         )
 
         def _default_book(coin_key: str) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
@@ -2295,6 +2570,19 @@ def run_spot_perp_paper_tick(
 
             borrow_fee_usd = 0.0
             if is_rev and pos_dt_hours > 0.0:
+                if borrow_quotes is not None:
+                    b_acc_ver = verify_live_borrow_availability(
+                        str(pos.get("spot_token") or base),
+                        required_notional_usd=max(spot_notional, 1.0),
+                        borrow_quotes=borrow_quotes,
+                        max_quote_age_ms=cfg.max_borrow_quote_age_ms,
+                        now_ms=ts_ms,
+                        max_utilization_pct=cfg.max_borrow_utilization_pct,
+                    )
+                    if b_acc_ver.verified and b_acc_ver.borrow_apr_pct is not None:
+                        pos["borrow_apr_pct"] = float(b_acc_ver.borrow_apr_pct)
+                        pos["borrow_verified"] = True
+                        pos["borrow_venue"] = b_acc_ver.venue
                 b_apr = _f(pos.get("borrow_apr_pct"), cfg.default_spot_borrow_apr_pct)
                 borrow_fee_usd = spot_notional * (b_apr / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
                 free_cash = round(free_cash - borrow_fee_usd, 4)
@@ -3542,6 +3830,24 @@ def run_spot_perp_paper_tick(
                             direction=opp.direction,
                             borrow_apr_pct=opp.borrow_apr_pct,
                         )
+                    elif (
+                        cfg.require_verified_live_borrow
+                        and opp.direction == "reverse"
+                        and opp.base_symbol not in positions
+                        and opp.base_symbol not in closed_this_tick
+                        and "unverified_live_borrow:" in opp.reject_reason
+                    ):
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=opp.base_symbol,
+                            venue="hyperliquid",
+                            apr_pct=opp.net_deposit_apr_pct,
+                            reason="other",
+                            detail=opp.reject_reason,
+                            direction=opp.direction,
+                            borrow_apr_pct=opp.borrow_apr_pct,
+                        )
                     continue
                 if opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
                     continue
@@ -3925,6 +4231,126 @@ def run_spot_perp_paper_tick(
                     own_perp_margin = alloc_eq - notional
                     khype_borrowed_open = 0.0
                     perp_margin = own_perp_margin
+                open_borrow_apr = float(opp.borrow_apr_pct)
+                open_borrow_verified = opp.borrow_verified
+                open_borrow_venue = opp.borrow_venue
+                open_ewma24_dir = ewma24_dir_open
+                open_expected_roe = expected_roe
+                if opp.direction == "reverse" and (cfg.require_verified_live_borrow or borrow_quotes is not None):
+                    b_open_ver = verify_live_borrow_availability(
+                        opp.spot_token,
+                        required_notional_usd=notional,
+                        borrow_quotes=borrow_quotes,
+                        max_quote_age_ms=cfg.max_borrow_quote_age_ms,
+                        now_ms=ts_ms,
+                        max_utilization_pct=cfg.max_borrow_utilization_pct,
+                    )
+                    if (
+                        not b_open_ver.verified
+                        and b_open_ver.reason == "no_borrow_quotes"
+                        and not opp.is_proxy_hedge
+                        and opp.spot_token.upper() != opp.base_symbol.upper()
+                    ):
+                        b_open_ver = verify_live_borrow_availability(
+                            opp.base_symbol,
+                            required_notional_usd=notional,
+                            borrow_quotes=borrow_quotes,
+                            max_quote_age_ms=cfg.max_borrow_quote_age_ms,
+                            now_ms=ts_ms,
+                            max_utilization_pct=cfg.max_borrow_utilization_pct,
+                        )
+                    if not b_open_ver.verified or b_open_ver.borrow_apr_pct is None:
+                        if cfg.require_verified_live_borrow:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=opp.base_symbol,
+                                venue="hyperliquid",
+                                apr_pct=open_expected_roe,
+                                reason="other",
+                                detail=f"unverified_live_borrow:{b_open_ver.reason}",
+                                direction=opp.direction,
+                                borrow_apr_pct=open_borrow_apr,
+                            )
+                            continue
+                    else:
+                        open_borrow_apr = float(b_open_ver.borrow_apr_pct)
+                        open_borrow_verified = True
+                        open_borrow_venue = b_open_ver.venue
+                        borrow_delta_apr = open_borrow_apr - float(opp.borrow_apr_pct)
+                        if abs(borrow_delta_apr) > 1e-9:
+                            open_ewma24_dir = ewma24_dir_open - borrow_delta_apr
+                            open_eff_opp_apr = eff_opp_apr - borrow_delta_apr
+                            open_hurdle_nom = (
+                                (eff_ewma_hurdle_apr - borrow_delta_apr)
+                                if cfg.use_24h_ewma_roe_hurdle
+                                else open_eff_opp_apr
+                            )
+                            open_expected_roe = open_hurdle_nom * eff_cap_eff_open + col_bonus_apr
+                            if borrow_delta_apr > 1e-9:
+                                open_dir_fund_apr = -float(opp.funding_apr_pct) - open_borrow_apr
+                                size_reject_detail: str | None = None
+                                if open_dir_fund_apr < cfg.entry_apr_pct and not basis_fast_track_open:
+                                    size_reject_detail = (
+                                        f"size_borrow_apr={open_borrow_apr:.2f}%>scanned={opp.borrow_apr_pct:.2f}%,"
+                                        f"net_apr={open_dir_fund_apr:.2f}%<{cfg.entry_apr_pct:.1f}%"
+                                    )
+                                elif not basis_fast_track_open:
+                                    eff_carry_h = open_dir_fund_apr / (HOURS_PER_YEAR * 100.0)
+                                    recalc_pb_h = (
+                                        (rt_cost_bps_hurdle / 1e4) / eff_carry_h
+                                        if eff_carry_h > 0.0
+                                        else None
+                                    )
+                                    if recalc_pb_h is None or recalc_pb_h > cfg.max_payback_hours:
+                                        size_reject_detail = (
+                                            f"size_borrow_apr={open_borrow_apr:.2f}%,payback>{cfg.max_payback_hours:.0f}h"
+                                        )
+                                if size_reject_detail is None:
+                                    if cfg.use_24h_ewma_roe_hurdle and cfg.require_capital_adjusted_hurdle:
+                                        if open_hurdle_nom < req_nominal_funding:
+                                            size_reject_detail = (
+                                                f"size_borrow_apr={open_borrow_apr:.2f}%,"
+                                                f"ewma24={open_hurdle_nom:.2f}%<req_nom={req_nominal_funding:.2f}%"
+                                            )
+                                    elif cfg.require_capital_adjusted_hurdle and not basis_fast_track_open:
+                                        if open_expected_roe <= cap_hurdle_floor:
+                                            size_reject_detail = (
+                                                f"size_borrow_apr={open_borrow_apr:.2f}%,"
+                                                f"roe={open_expected_roe:.2f}%<=cap_hurdle={cap_hurdle_floor:.2f}%"
+                                            )
+                                if size_reject_detail is None and not basis_fast_track_open:
+                                    if overflow_only_cap is None:
+                                        if open_expected_roe < hurdle_apr or (
+                                            cfg.min_roe_excess_over_reserve_apr_pct > 0.0
+                                            and open_expected_roe
+                                            <= max(hlp_apr, tier0_apr_eff) + cfg.min_roe_excess_over_reserve_apr_pct
+                                        ):
+                                            size_reject_detail = (
+                                                f"size_borrow_apr={open_borrow_apr:.2f}%,"
+                                                f"roe={open_expected_roe:.2f}%<hurdle={hurdle_apr:.2f}%"
+                                            )
+                                    elif (
+                                        cfg.min_roe_excess_over_reserve_apr_pct > 0.0
+                                        and open_expected_roe <= tier0_apr_eff + 1.0
+                                    ):
+                                        size_reject_detail = (
+                                            f"size_borrow_apr={open_borrow_apr:.2f}%,"
+                                            f"roe={open_expected_roe:.2f}%<=floor={tier0_apr_eff + 1.0:.1f}%"
+                                        )
+                                if size_reject_detail is not None:
+                                    record_gate_rejection(
+                                        state,
+                                        ts_ms=ts_ms,
+                                        symbol=opp.base_symbol,
+                                        venue="hyperliquid",
+                                        apr_pct=open_expected_roe,
+                                        reason="roe_hurdle",
+                                        detail=size_reject_detail,
+                                        direction=opp.direction,
+                                        borrow_apr_pct=open_borrow_apr,
+                                    )
+                                    continue
                 entry_slip = (
                     float(boosted_entry_slip)
                     if boosted_entry_slip is not None
@@ -4082,9 +4508,9 @@ def run_spot_perp_paper_tick(
                     "khype_net_collateral_apr_pct": round(net_col_yield_on_notional, 2) if use_khype_loop_open else 0.0,
                     "cum_khype_borrow_cost_usd": 0.0,
                     "cum_net_collateral_yield_usd": 0.0,
-                    "ewma_24h_funding_apr_pct": round(ewma24_dir_open, 4),
-                    "gross_locked_roe_apr_pct": round(expected_roe, 2),
-                    "live_locked_roe_apr_pct": round(expected_roe, 2),
+                    "ewma_24h_funding_apr_pct": round(open_ewma24_dir, 4),
+                    "gross_locked_roe_apr_pct": round(open_expected_roe, 2),
+                    "live_locked_roe_apr_pct": round(open_expected_roe, 2),
                     "portfolio_margin": use_pm_open,
                     "pm_collateral_haircut": hc_open,
                     "pm_collateral_credit_usd": round(pm_credit_open, 4),
@@ -4110,7 +4536,9 @@ def run_spot_perp_paper_tick(
                     "last_accrual_ms": ts_ms,
                     "payback_achieved": False,
                     "direction": opp.direction,
-                    "borrow_apr_pct": opp.borrow_apr_pct,
+                    "borrow_apr_pct": open_borrow_apr,
+                    "borrow_verified": open_borrow_verified,
+                    "borrow_venue": open_borrow_venue,
                     "cum_borrow_usd": 0.0,
                     "opened_at_utc": obs_utc,
                     "execution_mode": open_exec_mode,
@@ -4122,8 +4550,8 @@ def run_spot_perp_paper_tick(
                     "alo_used_l2_fallback": open_alo_fb,
                     "signal_source": "ewma_24h_funding" if cfg.use_24h_ewma_roe_hurdle else "spot_1h_funding",
                     "spot_apr_at_entry": round(float(opp.funding_apr_pct), 2),
-                    "ewma_24h_apr_at_entry": round(float(ewma24_dir_open), 2),
-                    "locked_roe_at_entry_pct": round(float(expected_roe), 2),
+                    "ewma_24h_apr_at_entry": round(float(open_ewma24_dir), 2),
+                    "locked_roe_at_entry_pct": round(float(open_expected_roe), 2),
                     "benchmark_tier0_apr_at_entry": round(float(tier0_apr_eff), 2),
                 }
                 trade_rows.append(
@@ -4134,16 +4562,16 @@ def run_spot_perp_paper_tick(
                         "base_symbol": opp.base_symbol,
                         "spot_pair": opp.spot_pair,
                         "direction": opp.direction,
-                        "borrow_apr_pct": round(_f(opp.borrow_apr_pct, 0.0), 4),
+                        "borrow_apr_pct": round(_f(open_borrow_apr, 0.0), 4),
                         "notional_usd": round(notional, 2),
                         "spot_notional_usd": round(notional, 2),
                         "margin_locked_usd": round(max(0.0, perp_margin_after_fee - khype_borrowed_open), 2),
                         "funding_apr_pct": opp.funding_apr_pct,
                         "signal_source": "ewma_24h_funding" if cfg.use_24h_ewma_roe_hurdle else "spot_1h_funding",
                         "spot_apr_at_entry": round(float(opp.funding_apr_pct), 2),
-                        "ewma_24h_apr_at_entry": round(float(ewma24_dir_open), 2),
+                        "ewma_24h_apr_at_entry": round(float(open_ewma24_dir), 2),
                         "capital_lock_multiplier": round(float(cap_lock_mult_open), 4),
-                        "locked_roe_at_entry_pct": round(float(expected_roe), 2),
+                        "locked_roe_at_entry_pct": round(float(open_expected_roe), 2),
                         "benchmark_tier0_apr_at_entry": round(float(tier0_apr_eff), 2),
                         "cost_usd": round(entry_cost, 4),
                         "reason": f"streak={streak_count(clean_streaks[opp.base_symbol])},basis={opp.exec_basis_bps}bps",
