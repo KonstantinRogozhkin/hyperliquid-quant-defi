@@ -853,3 +853,139 @@ def test_testnet_reconcile_cancel_confirm_major_oracle_cap_and_fallback_allowlis
     wd_cmd = jobs["testnet_orphan_watchdog"].build_command(ROOT, tmp_path, False)
     assert "--max-entry-spread-bps" in wd_cmd and "15.0" in wd_cmd
     assert "--max-major-oracle-dev-pct" in wd_cmd and "0.35" in wd_cmd
+
+
+# ---------------------------------------------------------------------------
+# Codex PR #148 Review Regressions
+# ---------------------------------------------------------------------------
+
+
+def test_tkan_fingerprint_includes_feat_scale_and_max_pred_bps() -> None:
+    rng = np.random.default_rng(19)
+    X = rng.normal(0.0, 1.0, size=(60, 8))
+    y = 0.4 * X[:, 0] + rng.normal(0.0, 0.1, size=60)
+    fc_a = tkan.TemporalKANSplineForecaster(n_knots=5, lags=(0, 2), max_pred_bps=5.0)
+    fc_a.fit(X, y)
+    d_scale = fc_a.to_dict()
+    d_scale["feat_scale"] = [float(v) * 10.0 for v in d_scale["feat_scale"]]
+    fc_scale = tkan.TemporalKANSplineForecaster.from_dict(d_scale)
+    assert fc_scale.model_fingerprint() != fc_a.model_fingerprint()
+
+    d_clip = fc_a.to_dict()
+    d_clip["max_pred_bps"] = 2.0
+    fc_clip = tkan.TemporalKANSplineForecaster.from_dict(d_clip)
+    assert fc_clip.model_fingerprint() != fc_a.model_fingerprint()
+
+
+def test_spot_perp_reverse_payback_hold_floor_subtracts_borrow_cost(tmp_path: Path) -> None:
+    t0 = 1_796_000_000_000
+    d = tmp_path / "sp_rev_pb"
+    d.mkdir(parents=True, exist_ok=True)
+    # Reverse carry receiving 30% funding (raw -30%) while paying 20% borrow APR -> net 10% APR!
+    # With $8 RT cost on $10,000 notional, economic payback is ~70.1h -> 1.5x caps at 72h (NOT 35h).
+    seed = {
+        "starting_capital_usd": 100_000.0,
+        "equity_usd": 100_000.0,
+        "free_cash_usd": 80_000.0,
+        "hlp_reserve_usd": 0.0,
+        "last_tick_ms": t0,
+        "positions": {
+            "SOL": {
+                "base_symbol": "SOL",
+                "spot_token": "SOL",
+                "spot_pair": "@143",
+                "perp_coin": "SOL",
+                "direction": "reverse",
+                "qty": 100.0,
+                "entry_spot_px": 100.0,
+                "entry_perp_px": 100.0,
+                "last_spot_px": 100.0,
+                "last_perp_px": 100.0,
+                "spot_notional_usd": 10_000.0,
+                "perp_notional_usd": 10_000.0,
+                "perp_margin_usd": 5_000.0,
+                "entry_funding_apr_pct": -30.0,
+                "borrow_apr_pct": 20.0,
+                "entry_cost_usd": 4.0,
+                "est_exit_cost_usd": 4.0,
+                "cum_cost_usd": 4.0,
+                "hours_held": 40.0,
+                "opened_ms": t0 - 40 * 3_600_000,
+                "last_accrual_ms": t0,
+                "payback_achieved": False,
+            }
+        },
+        "ewma_exit_apr_by_symbol": {"SOL": {"val": -15.0, "last_ms": t0, "samples": 3}},
+    }
+    (d / "state.json").write_text(json.dumps(seed), encoding="utf-8")
+    mkt = {
+        "base_symbol": "SOL",
+        "spot_pair": "@143",
+        "spot_token": "SOL",
+        "quote_token": "USDC",
+        "is_proxy_hedge": False,
+        "only_isolated": False,
+        "max_leverage": 10,
+        "spot_mid_px": 100.0,
+        "perp_mark_px": 100.0,
+        "perp_oracle_px": 100.0,
+        "funding_rate_h": 15.0 / 100.0 / 8760.0,  # directional carry for reverse = -15% APR
+        "spot_day_vol_usd": 2e7,
+        "perp_day_vol_usd": 1e8,
+        "perp_oi_usd": 5e7,
+    }
+    cfg = spa.SpotPerpPaperConfig(
+        enable_reverse_carry=True,
+        default_spot_borrow_apr_pct=20.0,
+        min_hold_hours_before_soft_exit=16.0,
+        min_payback_hold_mult=1.5,
+        ewma_exit_apr_pct=-10.0,
+        hard_flip_apr_pct=-40.0,
+        emergency_flip_apr_pct=-80.0,
+        enable_two_tier_exit_hysteresis=False,
+        payback_bleed_exit_cost_ratio=0.0,
+        require_capital_adjusted_hurdle=False,
+        enable_passive_underwater_roe_exit=False,
+        require_hlp_hurdle=False,
+    )
+    res = spa.run_spot_perp_paper_tick(
+        state_dir=d,
+        cfg=cfg,
+        now_ms=t0 + 4 * 3_600_000,
+        markets=[mkt],
+        book_fetcher=lambda _s: ([(99.99, 1000.0)], [(100.01, 1000.0)]),
+        hlp_summary=(8.0, 1e8),
+        exit_only=True,
+    )
+    # 44h held > 35h naive floor, but < 72h borrow-adjusted floor -> must stay open!
+    assert "SOL" in res["state"]["positions"]
+
+
+def test_stat_arb_live_candle_fetch_includes_stationarity_lookback_bars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_lookbacks: list[int] = []
+
+    def _fake_fetch(_c: Any, _coins: Any, *, lookback_bars: int, **_kw: Any) -> dict[str, dict[int, float]]:
+        seen_lookbacks.append(int(lookback_bars))
+        return {}
+
+    monkeypatch.setattr(sa, "_fetch_hourly_closes_by_ts", _fake_fetch)
+    cfg = sa.StatArbPaperConfig(
+        lookback_bars=60,
+        stationarity_lookback_bars=168,
+        enable_vol_parity_sizing=False,
+        enable_reversion_prob_model=False,
+        max_drift_divergence_ann_pct=0.0,
+        enable_vol_normalized_drift_filter=False,
+    )
+    sa._run_stat_arb_paper_tick_locked(
+        client=httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(404))),
+        state_dir=tmp_path / "sa_fetch_168",
+        cfg=cfg,
+        now_ms=1_796_000_000_000,
+        pairs=(("ETH", "BTC"),),
+        live_marks={"ETH": 3000.0, "BTC": 60000.0},
+        funding_rates_h={"ETH": 0.0, "BTC": 0.0},
+    )
+    assert seen_lookbacks and seen_lookbacks[0] >= 168

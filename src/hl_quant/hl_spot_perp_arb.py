@@ -2941,12 +2941,17 @@ def run_spot_perp_paper_tick(
                         pos.pop("neg_carry_bleed_usd", None)
                     bleed_8h_usd = ntl_chk * (abs(min(0.0, live_dir_apr)) / 100.0) * (8.0 / HOURS_PER_YEAR)
                     est_rt_cost_pb = max(0.0, _f(pos.get("entry_cost_usd"), 0.0) + est_exit_chk)
-                    entry_apr_pb = abs(_f(pos.get("entry_funding_apr_pct"), 0.0))
-                    exp_hr_carry_pb = ntl_chk * (entry_apr_pb / 100.0) / HOURS_PER_YEAR
+                    raw_entry_apr_pb = _f(pos.get("entry_funding_apr_pct"), 0.0)
+                    if is_rev_exit:
+                        borrow_apr_pb = max(0.0, _f(pos.get("borrow_apr_pct"), cfg.default_spot_borrow_apr_pct))
+                        net_entry_apr_pb = (-raw_entry_apr_pb) - borrow_apr_pb
+                    else:
+                        net_entry_apr_pb = raw_entry_apr_pb
+                    exp_hr_carry_pb = ntl_chk * (max(0.0, net_entry_apr_pb) / 100.0) / HOURS_PER_YEAR
                     est_pb_h = (
                         (est_rt_cost_pb / exp_hr_carry_pb)
                         if (est_rt_cost_pb > 0.0 and exp_hr_carry_pb > 1e-9)
-                        else 0.0
+                        else (72.0 if (est_rt_cost_pb > 0.0 and raw_entry_apr_pb != 0.0) else 0.0)
                     )
                     payback_min_hold_h = (
                         min(72.0, float(cfg.min_payback_hold_mult) * est_pb_h)

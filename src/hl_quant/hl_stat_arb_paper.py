@@ -1476,6 +1476,7 @@ def _run_stat_arb_paper_tick_locked(
                     cfg.lookback_bars,
                     cfg.vol_parity_lookback_bars if (cfg.enable_vol_parity_sizing or cfg.enable_reversion_prob_model) else cfg.lookback_bars,
                     1440 if need_drift_fetch else cfg.lookback_bars,
+                    max(0, int(cfg.stationarity_lookback_bars)),
                 )
                 closes_by_ts = _fetch_hourly_closes_by_ts(
                     http_client, need_coins, lookback_bars=eff_fetch_bars, now_ms=ts_ms, info_url=info_url
