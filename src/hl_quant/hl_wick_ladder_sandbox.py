@@ -327,7 +327,7 @@ def simulate_wick_ladder_event(
                 )
                 hit_stop = (low_px <= cur_stop) if side_norm == "buy" else (high_px >= cur_stop)
                 if hit_stop:
-                    exit_px = cur_stop
+                    exit_px = min(cur_stop, high_px) if side_norm == "buy" else max(cur_stop, low_px)
                     exit_reason = "stop_loss"
                     exit_order_type = cfg.stop_order_type
                     exit_fee_slip_usd = (filled_qty * exit_px) * ((cfg.taker_fee_bps + cfg.stop_slippage_bps) / 1e4)
@@ -405,7 +405,7 @@ def simulate_wick_ladder_event(
 
         # 2. Strict stop-loss evaluated BEFORE take-profit (conservative intra-bar ordering)
         if stop_hit:
-            exit_px = stop_px
+            exit_px = min(stop_px, high_px) if side_norm == "buy" else max(stop_px, low_px)
             exit_reason = "stop_loss"
             exit_order_type = cfg.stop_order_type
             exit_notional = filled_qty * exit_px

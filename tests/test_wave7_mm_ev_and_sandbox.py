@@ -1660,3 +1660,24 @@ def test_conditional_ev_preserves_stress_widening_overlays() -> None:
     )
     assert dec_stress.bid_px is not None and dec_stress.ask_px is not None
     assert dec_stress.half_spread_bps > dec_base.half_spread_bps * 2.0
+
+
+def test_wick_ladder_prices_stop_exit_within_gap_bar_range() -> None:
+    """Codex P2: when an OHLC bar gaps past stop_px (e.g. 94.64 -> bar [80, 80, 80]), stop exit must be bounded by bar range."""
+    cfg = wick.WickLadderConfig(
+        rungs_pct=(2.0, 4.0),
+        take_profit_pct=1.8,
+        stop_loss_pct=3.0,
+        time_stop_sec=900.0,
+    )
+    res_gap = wick.simulate_wick_ladder_event(
+        event_id="ev_gap_stop",
+        coin="BTC",
+        ts_ms=1_760_000_000_000,
+        anchor_px=100.0,
+        price_path=[(0.0, 97.5), (1.0, 80.0, 80.0, 80.0)],
+        cfg=cfg,
+    )
+    assert res_gap.exit_reason == "stop_loss"
+    assert res_gap.exit_px == pytest.approx(80.0)
+    assert res_gap.return_bps < -1_500.0

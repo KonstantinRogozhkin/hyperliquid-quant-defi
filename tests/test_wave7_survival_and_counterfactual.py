@@ -992,3 +992,37 @@ def test_oos_gate_ablation_rejects_single_timestamp_degenerate_split() -> None:
     assert rep.gates_by_name["payback_gate"].exclusively_blocked_oos == 0
     assert rep.gates_by_name["payback_gate"].verdict == VERDICT_INSUFFICIENT_OOS_DATA
     assert rep.gates_by_name["payback_gate"].recommendation == VERDICT_INSUFFICIENT_OOS_DATA
+
+
+def test_counterfactual_honors_explicit_leg_signs_in_funding_accrual() -> None:
+    """Codex P2: explicit leg1_sign=-1, leg2_sign=1 on reverse carry must apply to funding accrual too."""
+    from hl_quant.hl_gate_counterfactual import _simulate_two_leg_horizon_outcome
+
+    rec = SignalAuditRecord(
+        sleeve="spot_perp_paper",
+        symbol="BTC",
+        direction="reverse",
+        ts_ms=1_760_000_000_000,
+        ts_bucket_ms=1_760_000_000_000,
+        passed=True,
+        notional_usd=10_000.0,
+        rt_fee_bps=0.0,
+        est_slippage_bps=0.0,
+    )
+    net_bps, details = _simulate_two_leg_horizon_outcome(
+        rec,
+        24.0,
+        {
+            "leg1_sign": -1.0,
+            "leg2_sign": 1.0,
+            "leg1_funding_apr_pct": 0.0,
+            "leg2_funding_apr_pct": -100.0,
+            "leg1_entry_px": 100.0,
+            "leg1_exit_px": 100.0,
+            "leg2_entry_px": 100.0,
+            "leg2_exit_px": 100.0,
+        },
+    )
+    # Long perp (leg2_sign=1) with -100% funding APR receives +100% APR * (24 / 8760) * 100 = +27.397 bps!
+    assert details["realized_funding_bps"] == pytest.approx(100.0 * 100.0 / 8760.0 * 24.0, rel=1e-4)
+    assert net_bps == pytest.approx(details["realized_funding_bps"], rel=1e-4)

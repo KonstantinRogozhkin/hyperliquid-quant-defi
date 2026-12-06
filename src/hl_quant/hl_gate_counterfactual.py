@@ -387,6 +387,9 @@ def _simulate_two_leg_horizon_outcome(
 ) -> tuple[float, dict[str, Any]]:
     """Simulate realized forward net PnL (bps) across BOTH legs at ``horizon_h``."""
     h = max(0.0, float(horizon_h))
+    s1_def, s2_def = _default_leg_signs(record.direction)
+    s1 = _sf(obs.get("leg1_sign"), s1_def)
+    s2 = _sf(obs.get("leg2_sign"), s2_def)
 
     # 1. Funding accrual (bps)
     realized_funding_bps = _opt_f(obs.get("realized_funding_bps"))
@@ -403,9 +406,8 @@ def _simulate_two_leg_horizon_outcome(
                 l1_apr = _opt_f(obs.get("leg1_funding_apr_pct"))
                 l2_apr = _opt_f(obs.get("leg2_funding_apr_pct"))
                 if l1_apr is not None and l2_apr is not None:
-                    s1_def, s2_def = _default_leg_signs(record.direction)
                     # Short perp (-1) receives positive funding (+l1_apr); long perp (+1) pays (-l2_apr)
-                    apr = (-s1_def) * l1_apr + (-s2_def) * l2_apr
+                    apr = (-s1) * l1_apr + (-s2) * l2_apr
             realized_funding_bps = ((apr or 0.0) * 100.0 / HOURS_PER_YEAR) * h
 
     # 2. Price / basis MTM (bps) across both legs
@@ -428,9 +430,6 @@ def _simulate_two_leg_horizon_outcome(
                 and p1_in > 0.0
                 and p2_in > 0.0
             ):
-                s1_def, s2_def = _default_leg_signs(record.direction)
-                s1 = _sf(obs.get("leg1_sign"), s1_def)
-                s2 = _sf(obs.get("leg2_sign"), s2_def)
                 r1 = s1 * ((p1_out - p1_in) / p1_in) * 10_000.0
                 r2 = s2 * ((p2_out - p2_in) / p2_in) * 10_000.0
                 basis_pnl_bps = r1 + r2
