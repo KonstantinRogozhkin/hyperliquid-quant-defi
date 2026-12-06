@@ -1247,3 +1247,92 @@ def test_p0_1_minute_replay_identifies_hourly_close_at_59_minute_boundary() -> N
     )
     assert rep_wick["exit_reason"] == "catastrophe_stop"
     assert rep_wick["missed_by_hourly_close_check"] is True
+
+
+def test_p1_3_xs_cap_remediation_exempt_from_step_and_unwind_limits_on_normal_rebalance(
+    tmp_path: Path,
+) -> None:
+    """Codex P2: when normal_rebal_due passes cooldown & payback, XS cluster cap reduction must bypass step/unwind clamps."""
+    now_ms = T0 + 10 * DAY
+    run_root = tmp_path / "xs_normal_rebal"
+    ap_dir = run_root / "hl_autopilot"
+    ap_dir.mkdir(parents=True, exist_ok=True)
+
+    # Seed two XS sleeves (low APR so rotating to Tier-0 passes carry payback!)
+    for folder, sid in (
+        ("hl_xsec_alpha_paper", "xsec_alpha_paper"),
+        ("hl_xs_funding_shock_paper", "xs_funding_shock_paper"),
+    ):
+        s_dir = run_root / folder
+        s_dir.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {"ts_ms": now_ms - (30 - i) * DAY, "equity_usd": 50_000.0}
+            for i in range(31)
+        ]
+        pd.DataFrame(rows).to_parquet(s_dir / "ticks.parquet", index=False)
+        (s_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "strategy_id": sid,
+                    "starting_capital_usd": 50_000.0,
+                    "equity_usd": 50_000.0,
+                    "gross_notional_usd": 35_000.0,
+                    "positions": {"BTC": {"notional_usd": 10_000.0}},
+                    "last_tick_ms": now_ms - HOUR,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    # Existing portfolio holds 50% combined XS (25% + 25% > 25% cap)
+    prior_weights = {
+        "xsec_alpha_paper": 0.25,
+        "xs_funding_shock_paper": 0.25,
+        "tier0_lending_reserve": 0.50,
+    }
+    (ap_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "gross_equity_usd": 100_000.0,
+                "net_equity_usd": 100_000.0,
+                "actual_weights": prior_weights,
+                "target_weights": prior_weights,
+                "last_target_weights": prior_weights,
+                "last_post_rebal_weights": prior_weights,
+                "sleeve_allocations_usd": {
+                    "xsec_alpha_paper": 25_000.0,
+                    "xs_funding_shock_paper": 25_000.0,
+                    "tier0_lending_reserve": 50_000.0,
+                },
+                "last_tick_ms": now_ms - HOUR,
+                "last_rebalance_ms": now_ms - 48 * HOUR,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = ap.AutopilotConfig(
+        max_xs_cluster_weight=0.25,
+        max_rebalance_step_weight=0.06,
+        max_single_step_unwind_frac=0.50,
+        target_weight_ewma_alpha=1.0,
+        enable_scoped_cap_remediation=True,
+        max_hlp_reserve_weight=0.0,
+        target_hlp_reserve_weight=0.0,
+        max_yield_stack_weight=0.0,
+        default_tier0_lending_apr_pct=8.0,
+    )
+    flat_closes = {c: [100.0] * 45 for c in ap.CTA_UNIVERSE}
+    with httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(200, json=[]))) as client:
+        res = ap.run_autopilot_tick(
+            client,
+            data_root=run_root,
+            state_dir=ap_dir,
+            cfg=cfg,
+            now_ms=now_ms,
+            daily_closes=flat_closes,
+        )
+    w_out = res["state"]["actual_weights"]
+    combined_xs = w_out.get("xsec_alpha_paper", 0.0) + w_out.get("xs_funding_shock_paper", 0.0)
+    assert combined_xs <= 0.25 + 1e-4

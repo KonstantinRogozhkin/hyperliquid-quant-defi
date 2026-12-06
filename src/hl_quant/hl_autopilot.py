@@ -6551,14 +6551,22 @@ def run_autopilot_tick(
     planned_exec_weights = dict(exec_target_weights)
     planned_dust_unwinds: list[str] = []
     if not is_initial and not risk_emergency_breach:
+        xs_exempt_keys = (
+            {k_xs for k_xs, cl_name in SLEEVE_RISK_CLUSTERS.items() if cl_name == "xs_momentum_cluster"}
+            if xs_cluster_cap_breach
+            else set()
+        )
         cap_exempt_keys = frozenset(
-            k_ex
-            for k_ex, breached in (
-                ("crisis_cta", cta_cap_breach),
-                ("hlp_savings_reserve", hlp_cap_breach),
-                ("spot_perp_paper", hlp_cap_breach),
-            )
-            if breached
+            {
+                k_ex
+                for k_ex, breached in (
+                    ("crisis_cta", cta_cap_breach),
+                    ("hlp_savings_reserve", hlp_cap_breach),
+                    ("spot_perp_paper", hlp_cap_breach),
+                )
+                if breached
+            }
+            | xs_exempt_keys
         )
         planned_exec_weights, planned_dust_unwinds = _apply_single_step_unwind_cap(
             planned_exec_weights,
@@ -6581,10 +6589,11 @@ def run_autopilot_tick(
                     continue
                 act_st = max(0.0, _f(actual_weights.get(k_st), 0.0))
                 tgt_st = max(0.0, _f(clamped.get(k_st), 0.0))
-                # Never step-clamp a cap-breaching reduction on crisis_cta / spot_perp_paper
+                # Never step-clamp a cap-breaching reduction on crisis_cta / spot_perp_paper / XS cluster
                 if (
                     (k_st == "crisis_cta" and cta_cap_breach and tgt_st < act_st)
                     or (k_st == "spot_perp_paper" and hlp_cap_breach and tgt_st < act_st)
+                    or (k_st in xs_exempt_keys and tgt_st < act_st)
                 ):
                     continue
                 if abs(tgt_st - act_st) > step_cap + 1e-9:
