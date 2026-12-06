@@ -30,6 +30,13 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
 def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = None) -> list[tuple[str, list[str]]]:
     """Return ordered ``(sleeve_id, argv)`` pairs for ``--exit-only`` risk checks."""
     py = python_exe or sys.executable
@@ -41,6 +48,10 @@ def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = 
                 str(root / "scripts/analytics/run_hl_spot_perp_paper_tick.py"),
                 "--state-dir",
                 str(data_root / "hl_spot_perp_paper"),
+                "--min-streak-spacing-hours",
+                os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "1.0"),
+                "--min-payback-hold-mult",
+                os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
                 "--exit-only",
             ],
         ),
@@ -51,6 +62,10 @@ def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = 
                 str(root / "scripts/analytics/run_hl_cross_dex_paper_tick.py"),
                 "--state-dir",
                 str(data_root / "hl_cross_dex_paper"),
+                "--min-streak-spacing-hours",
+                os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "1.0"),
+                "--min-payback-hold-mult",
+                os.environ.get("HL_CROSS_DEX_MIN_PAYBACK_HOLD_MULT", "1.5"),
                 "--exit-only",
             ],
         ),
@@ -63,6 +78,13 @@ def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = 
                 str(data_root / "hl_hip3_paper"),
                 "--frontier-summary",
                 str(data_root / "hl_frontier_history/latest_summary.json"),
+                "--min-streak-spacing-hours",
+                os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "1.0"),
+                (
+                    "--underwater-roe-exit"
+                    if _env_flag("HL_HIP3_UNDERWATER_ROE_EXIT", True)
+                    else "--no-underwater-roe-exit"
+                ),
                 "--exit-only",
             ],
         ),
@@ -73,12 +95,25 @@ def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = 
                 str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
                 "--state-dir",
                 str(data_root / "hl_cex_dex_paper"),
-                "--exit-only",
+                "--cex-entry-blackout-min",
+                os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
+                "--cex-soft-exit-blackout-min",
+                os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
+                "--min-streak-spacing-hours",
+                os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
+                "--underwater-roe-exit-gap-apr-pct",
+                os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
                 (
-                    "--no-use-discrete-settlement-accrual"
-                    if os.environ.get("HL_CEX_DEX_DISCRETE_SETTLEMENT", "true").strip().lower() in {"0", "false", "no", "off"}
-                    else "--use-discrete-settlement-accrual"
+                    "--streak-decay-hysteresis"
+                    if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True)
+                    else "--no-streak-decay-hysteresis"
                 ),
+                (
+                    "--use-discrete-settlement-accrual"
+                    if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True)
+                    else "--no-use-discrete-settlement-accrual"
+                ),
+                "--exit-only",
             ],
         ),
     ]

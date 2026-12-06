@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 import httpx
 import numpy as np
@@ -225,12 +226,16 @@ def load_active_paper_mm_coins(
         if not isinstance(doc, dict):
             continue
         raw_universe = doc.get("active_universe")
-        if isinstance(raw_universe, list):
+        has_active_universe = isinstance(raw_universe, list)
+        if has_active_universe:
             for raw_c in raw_universe:
                 coin = str(raw_c or "").strip()
                 if not coin or coin in seen:
                     continue
-                if hip3_growth_mode and not mm.is_hip3_growth_market(coin):
+                if hip3_growth_mode and (
+                    not mm.is_hip3_growth_market(coin)
+                    or coin.split(":", 1)[-1].upper() in mm._DEFAULT_COMPRESSED_HIP3_INDICES
+                ):
                     continue
                 seen.add(coin)
                 active.append(coin)
@@ -245,7 +250,17 @@ def load_active_paper_mm_coins(
                 halt_reason = str(c_sum.get("halt_reason") or "").strip()
                 if halt_reason == "dropped_from_universe_unwind" or halt_reason.startswith("non_hip3_growth_fee_excluded:"):
                     continue
-                if hip3_growth_mode and not mm.is_hip3_growth_market(coin):
+                if has_active_universe:
+                    try:
+                        inv_usd = abs(float(c_sum.get("inventory_usd") or 0.0))
+                    except (TypeError, ValueError):
+                        inv_usd = 0.0
+                    if inv_usd <= 1e-6:
+                        continue
+                if hip3_growth_mode and (
+                    not mm.is_hip3_growth_market(coin)
+                    or coin.split(":", 1)[-1].upper() in mm._DEFAULT_COMPRESSED_HIP3_INDICES
+                ):
                     continue
                 seen.add(coin)
                 active.append(coin)
@@ -261,6 +276,7 @@ def resolve_calibration_coins(
     hip3_growth_mode: bool = True,
     sync_paper_universe: bool = True,
     max_coins: int = 16,
+    min_book_spread_bps: float = 2.5,
 ) -> list[str]:
     """Resolve calibration coins synced to active HIP-3 Growth Mode markets (never wasted on dropped majors)."""
     cleaned = raw_coins.strip()
@@ -279,6 +295,7 @@ def resolve_calibration_coins(
 
     if cleaned.upper() == "AUTO" or is_legacy_majors_only:
         discovered: list[str] = []
+        eff_min_sp = max(0.0, float(min_book_spread_bps))
         try:
             with httpx.Client(timeout=10.0) as client:
                 if hip3_growth_mode:
@@ -287,12 +304,18 @@ def resolve_calibration_coins(
                             client,
                             include_hip3_growth=True,
                             include_mid_liq_alts=False,
-                            min_book_spread_bps=2.5,
-                            hip3_min_book_spread_bps=2.5,
+                            min_book_spread_bps=eff_min_sp,
+                            hip3_min_book_spread_bps=eff_min_sp,
                         )
                     )
                 else:
-                    discovered = list(mm.discover_mm_target_coins(client))
+                    discovered = list(
+                        mm.discover_mm_target_coins(
+                            client,
+                            min_book_spread_bps=eff_min_sp,
+                            hip3_min_book_spread_bps=eff_min_sp,
+                        )
+                    )
         except Exception:
             if hip3_growth_mode:
                 discovered = [
@@ -349,12 +372,19 @@ def main(
         envvar="HL_MM_CALIBRATION_SYNC_PAPER_UNIVERSE",
         help="Sync calibration coins with active HIP-3 Growth Mode coins in hl_mm_paper_queue/summary.json and skip dropped majors",
     ),
+    min_book_spread_bps: float = typer.Option(
+        2.5,
+        "--min-book-spread-bps",
+        envvar="HL_MM_MIN_BOOK_SPREAD_BPS",
+        help="Minimum median book spread (bps) passed to MM coin discovery so calibration matches paper queue",
+    ),
 ) -> None:
     coin_list = resolve_calibration_coins(
         coins,
         capture_dir=capture_dir,
         hip3_growth_mode=hip3_growth_mode,
         sync_paper_universe=sync_paper_universe,
+        min_book_spread_bps=min_book_spread_bps,
     )
     if not coin_list:
         raise typer.BadParameter("coins must be non-empty")
@@ -379,6 +409,29 @@ def main(
                 online_summaries = loaded_qs["summaries"]
         except Exception:
             online_summaries = {}
+
+    prior_calibrations: dict[str, dict] = {}
+    prior_cal_path = capture_dir / "calibration.json"
+    if prior_cal_path.is_file():
+        try:
+            loaded_prior_cal = json.loads(prior_cal_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_prior_cal, dict):
+                prior_calibrations = {
+                    str(k): v for k, v in loaded_prior_cal.items() if isinstance(v, dict)
+                }
+        except Exception:
+            prior_calibrations = {}
+    prior_tkan_models: dict[str, dict] = {}
+    prior_tkan_path = capture_dir / "tkan_models.json"
+    if prior_tkan_path.is_file():
+        try:
+            loaded_prior_tkan = json.loads(prior_tkan_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_prior_tkan, dict):
+                prior_tkan_models = {
+                    str(k): v for k, v in loaded_prior_tkan.items() if isinstance(v, dict)
+                }
+        except Exception:
+            prior_tkan_models = {}
 
     calibrations: dict[str, dict] = {}
     tkan_models: dict[str, dict] = {}
@@ -490,6 +543,18 @@ def main(
                 f"{r.avg_half_spread_bps:.2f} б.п. | ${r.max_abs_inv_usd:,.0f} | {r.spread_pnl_usd:+.4f}$ | "
                 f"{r.mtm_pnl_usd:+.4f}$ | {r.fees_usd:+.4f}$ | **{r.net_pnl_usd:+.4f}$** | {mk5} |"
             )
+
+    now_ms = int(time.time() * 1000)
+    preserve_max_age_ms = 48 * 3_600_000
+    for coin in coin_list:
+        if coin not in calibrations and coin in prior_calibrations:
+            prev_row = prior_calibrations[coin]
+            prev_obs_ms = int(prev_row.get("observed_at_ms") or 0)
+            prev_ticks = int(prev_row.get("l2_ticks") or 0)
+            if prev_ticks > 0 and prev_obs_ms > 0 and (now_ms - prev_obs_ms) <= preserve_max_age_ms:
+                calibrations[coin] = prev_row
+                if coin not in tkan_models and coin in prior_tkan_models:
+                    tkan_models[coin] = prior_tkan_models[coin]
 
     md = "\n".join(md_lines + sweep_blocks) + "\n"
     capture_dir.mkdir(parents=True, exist_ok=True)

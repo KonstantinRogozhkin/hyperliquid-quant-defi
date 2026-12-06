@@ -6743,9 +6743,13 @@ def run_mm_paper_queue_tick(
                         eng.load_state_dict({k: v for k, v in prev_tkan_state.items() if k != "monitor"})
                     else:
                         eng.load_state_dict(prev_tkan_state)
-                if tkan_mon is None and coin in persisted_monitors:
+                if tkan_mon is None and coin in persisted_monitors and not eng.state_reset_for_new_model:
                     p_mon = persisted_monitors[coin]
-                    if len(p_mon._pairs) > len(eng.monitor._pairs):
+                    p_mon_hash = str(getattr(p_mon, "model_hash", "") or "").strip()
+                    p_mon_compatible = not (p_mon_hash and eng.model_hash and p_mon_hash != eng.model_hash)
+                    if p_mon_compatible and len(p_mon._pairs) > len(eng.monitor._pairs):
+                        if eng.model_hash:
+                            p_mon.model_hash = eng.model_hash
                         eng.monitor = p_mon
                         eng._last_decay_snap = p_mon.snapshot()
                 warmup_pairs = tkan_warmup_map.get(coin)
@@ -6753,6 +6757,8 @@ def run_mm_paper_queue_tick(
                     for p_val, r_val in warmup_pairs:
                         eng.monitor.update(p_val, r_val)
                     eng._last_decay_snap = eng.monitor.snapshot()
+                if eng.model_hash:
+                    eng.monitor.model_hash = eng.model_hash
                 if tkan_gap_ms > eng.max_horizon_ms:
                     # Sparse snapshot (e.g. 15m paper tick): skip +5s inference/decay update to avoid horizon mismatch.
                     eng._pending.clear()
@@ -7339,12 +7345,18 @@ def run_mm_paper_queue_tick(
 
     from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
 
-    # Update rolling fill toxicity buckets by UTC trading session and volatility regime
+    # Update rolling fill toxicity buckets by America/New_York equity session (DST-aware) and volatility regime
     dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
-    hh_mm = dt_utc.hour * 60 + dt_utc.minute
-    if 13 * 60 + 30 <= hh_mm < 21 * 60:
+    dt_ny = dt_utc.astimezone(_US_EASTERN_TZ) if _US_EASTERN_TZ is not None else dt_utc
+    ny_hm = dt_ny.hour * 60 + dt_ny.minute
+    utc_hm = dt_utc.hour * 60 + dt_utc.minute
+    if dt_ny.weekday() >= 5:
+        session_bucket = "weekend"
+    elif 9 * 60 + 30 <= ny_hm < 10 * 60 + 30:
         session_bucket = "us_open"
-    elif 0 <= hh_mm < 8 * 60:
+    elif 10 * 60 + 30 <= ny_hm < 16 * 60:
+        session_bucket = "us_regular"
+    elif 0 <= utc_hm < 8 * 60:
         session_bucket = "asia"
     else:
         session_bucket = "off_hours"
@@ -7584,14 +7596,22 @@ async def run_mm_paper_ws_loop(
                     eng.load_state_dict({k: v for k, v in prev_tkan_state.items() if k != "monitor"})
                 else:
                     eng.load_state_dict(prev_tkan_state)
-            if ext_mon is None and coin in persisted_monitors and len(persisted_monitors[coin]._pairs) > len(eng.monitor._pairs):
-                eng.monitor = persisted_monitors[coin]
-                eng._last_decay_snap = eng.monitor.snapshot()
+            if ext_mon is None and coin in persisted_monitors and not eng.state_reset_for_new_model:
+                p_mon = persisted_monitors[coin]
+                p_mon_hash = str(getattr(p_mon, "model_hash", "") or "").strip()
+                p_mon_compatible = not (p_mon_hash and eng.model_hash and p_mon_hash != eng.model_hash)
+                if p_mon_compatible and len(p_mon._pairs) > len(eng.monitor._pairs):
+                    if eng.model_hash:
+                        p_mon.model_hash = eng.model_hash
+                    eng.monitor = p_mon
+                    eng._last_decay_snap = eng.monitor.snapshot()
             wp = tkan_warmup_map.get(coin)
             if wp and len(eng.monitor._pairs) < eng.monitor.min_samples:
                 for p_v, r_v in wp:
                     eng.monitor.update(p_v, r_v)
                 eng._last_decay_snap = eng.monitor.snapshot()
+            if eng.model_hash:
+                eng.monitor.model_hash = eng.model_hash
             engines[coin] = eng
 
     def _record_quote_lifetime(coin: str, life_ms: float) -> float:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import hashlib
 import json
 import math
 import os
@@ -68,6 +69,7 @@ class TemporalKANSplineForecaster:
         self._weights_list: list[list[float]] = []
         self._pred_specs: tuple[tuple[float, float, tuple[float, ...]], ...] = ()
         self._n_knots_m1_int: int = self.n_knots - 1
+        self._cached_fingerprint: str = ""
 
     def _sync_python_cache(self) -> None:
         if self._feat_center is None or self._feat_scale is None or self._weights_dm is None:
@@ -75,6 +77,7 @@ class TemporalKANSplineForecaster:
             self._inv_scales_list = []
             self._weights_list = []
             self._pred_specs = ()
+            self._cached_fingerprint = ""
             return
         self._centers_list = [float(v) for v in self._feat_center.tolist()]
         self._inv_scales_list = [
@@ -86,6 +89,25 @@ class TemporalKANSplineForecaster:
             (c, inv_s, tuple(w))
             for c, inv_s, w in zip(self._centers_list, self._inv_scales_list, self._weights_list, strict=True)
         )
+        fp_payload = json.dumps(
+            {
+                "n_knots": self.n_knots,
+                "lags": list(self.lags),
+                "lag_grid_sec": round(float(self.lag_grid_sec), 6),
+                "max_pred_bps": round(float(self.max_pred_bps), 6),
+                "bias": round(float(self._bias), 8),
+                "feat_center": [round(float(v), 8) for v in self._centers_list],
+                "feat_scale": [round(float(v), 8) for v in self._feat_scale.tolist()],
+                "weights": [[round(float(w), 8) for w in row] for row in self._weights_list],
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        self._cached_fingerprint = hashlib.sha256(fp_payload.encode("utf-8")).hexdigest()[:16]
+
+    def model_fingerprint(self) -> str:
+        """Return deterministic lightweight SHA-256 fingerprint of fitted model parameters (cached, zero hot-path cost)."""
+        return self._cached_fingerprint
 
     @property
     def is_fitted(self) -> bool:
@@ -298,6 +320,7 @@ class RollingAlphaDecayMonitor:
         self._peak_sum_pp: float = 0.0
         self._peak_sum_rr: float = 0.0
         self._updates_since_resync: int = 0
+        self.model_hash: str = ""
 
     def _resync_sums(self) -> None:
         sp = sr = spp = srr = spr = 0.0
@@ -426,7 +449,7 @@ class RollingAlphaDecayMonitor:
         return self._compute_snapshot()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "window_size": self.window_size,
             "min_samples": self.min_samples,
             "full_ic_threshold": self.full_ic_threshold,
@@ -434,6 +457,9 @@ class RollingAlphaDecayMonitor:
             "cold_start_scale": self.cold_start_scale,
             "pairs": [[float(p), float(r)] for p, r in self._pairs],
         }
+        if self.model_hash:
+            out["model_hash"] = self.model_hash
+        return out
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> RollingAlphaDecayMonitor:
@@ -449,6 +475,7 @@ class RollingAlphaDecayMonitor:
             zero_ic_threshold=eff_zero,
             cold_start_scale=0.0,
         )
+        mon.model_hash = str(payload.get("model_hash") or "").strip()
         for item in payload.get("pairs") or []:
             if isinstance(item, (list, tuple)) and len(item) == 2:
                 p, r = float(item[0]), float(item[1])
@@ -524,6 +551,10 @@ class OnlineTKANEngine:
         self._lags = self.forecaster.lags
         self._lag_neg_idx: tuple[int, ...] = tuple(-1 - lg for lg in self._lags)
         self._x_buf: list[float] = [0.0] * (4 * len(self._lags))
+        self.model_hash: str = self.forecaster.model_fingerprint()
+        self.state_reset_for_new_model: bool = False
+        if self.model_hash and not self.monitor.model_hash:
+            self.monitor.model_hash = self.model_hash
 
     @property
     def last_decay_snapshot(self) -> AlphaDecaySnapshot:
@@ -704,7 +735,7 @@ class OnlineTKANEngine:
         return eff_tilt, snap
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "horizon_ms": self.horizon_ms,
             "last_tick_ms": self._last_tick_ms,
             "last_lag_bucket": self._last_lag_bucket,
@@ -713,6 +744,9 @@ class OnlineTKANEngine:
             "pending": [[int(t), float(m), float(p)] for t, m, p in self._pending],
             "monitor": self.monitor.to_dict(),
         }
+        if self.model_hash:
+            out["model_hash"] = self.model_hash
+        return out
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         self._last_tick_ms = int(state.get("last_tick_ms") or 0)
@@ -730,14 +764,33 @@ class OnlineTKANEngine:
                 vals = [float(v) for v in row]
                 self._lag_buf.append([v if math.isfinite(v) else 0.0 for v in vals])
         self._pending.clear()
+        prev_hash = str(state.get("model_hash") or "").strip()
+        mon_state = state.get("monitor")
+        if not prev_hash and isinstance(mon_state, dict):
+            prev_hash = str(mon_state.get("model_hash") or "").strip()
+        model_changed = bool(prev_hash and self.model_hash and prev_hash != self.model_hash)
+        self.state_reset_for_new_model = model_changed
+        if model_changed:
+            # New T-KAN weights were fitted -> drop obsolete predictions & decayed IC history so the new model starts fresh.
+            self.monitor = RollingAlphaDecayMonitor(
+                window_size=self.monitor.window_size,
+                min_samples=self.monitor.min_samples,
+                full_ic_threshold=self.monitor.full_ic_threshold,
+                zero_ic_threshold=self.monitor.zero_ic_threshold,
+                cold_start_scale=self.monitor.cold_start_scale,
+            )
+            self.monitor.model_hash = self.model_hash
+            self._last_decay_snap = self.monitor.snapshot()
+            return
         for item in state.get("pending") or []:
             if isinstance(item, (list, tuple)) and len(item) == 3:
                 t_i, m_f, p_f = int(item[0]), float(item[1]), float(item[2])
                 if math.isfinite(m_f) and m_f > 0.0 and math.isfinite(p_f):
                     self._pending.append((t_i, m_f, p_f))
-        mon_state = state.get("monitor")
         if isinstance(mon_state, dict):
             restored_mon = RollingAlphaDecayMonitor.from_dict(mon_state)
+            if self.model_hash:
+                restored_mon.model_hash = self.model_hash
             self.monitor = restored_mon
             self._last_decay_snap = restored_mon.snapshot()
 

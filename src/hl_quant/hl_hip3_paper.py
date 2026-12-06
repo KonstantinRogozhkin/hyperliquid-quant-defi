@@ -146,6 +146,9 @@ class Hip3PaperConfig:
     allowed_dexes: tuple[str, ...] = ()  # Non-empty restricts candidate scan to allowed builder DEXes (e.g. ("xyz", "io", "para"))
     alo_adverse_selection_half_spread_mult: float = 0.0  # > 0 (e.g. 0.5) charges mult * (s_half_sp + l_half_sp) on ALO entries/exits
     payback_funding_only: bool = False  # True requires pure cum_funding_usd (excluding noisy basis MTM) for payback_achieved
+    allow_liquid_us_overnight_entries: bool = False  # Opt-in: allow US_OVERNIGHT entries on non-KRX liquid equities with tight oracle & strong carry
+    liquid_us_overnight_max_oracle_div_bps: float = 10.0
+    liquid_us_overnight_min_spread_apr_pct: float = 50.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -1745,8 +1748,18 @@ def run_hip3_paper_tick(
             if cfg.block_off_hours_entries and hip3.is_hip3_underlying_off_hours(
                 opp.base_symbol, ts_ms, ny_session=ny_session
             ):
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="off_hours", detail="underlying_cash_closed", direction=opp_dir)
-                continue
+                eff_ny_sess = ny_session or hip3.classify_ny_tradfi_session(ts_ms)
+                allow_us_ovn = (
+                    cfg.allow_liquid_us_overnight_entries
+                    and eff_ny_sess == "US_OVERNIGHT"
+                    and opp.base_symbol.strip().upper() not in hip3.KRX_EQUITY_BASES
+                    and not opp.oracle_risk_warning
+                    and float(opp.oracle_divergence_bps) <= float(cfg.liquid_us_overnight_max_oracle_div_bps)
+                    and float(opp.spread_apr_pct) >= float(cfg.liquid_us_overnight_min_spread_apr_pct)
+                )
+                if not allow_us_ovn:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="off_hours", detail="underlying_cash_closed", direction=opp_dir)
+                    continue
             if opp.oracle_risk_warning or opp.oracle_divergence_bps > cfg.max_oracle_div_bps:
                 gated_stats["skipped_oracle"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="oracle_div", detail=f"ora={opp.oracle_divergence_bps:.2f}bps>{cfg.max_oracle_div_bps:.1f}", direction=opp_dir)

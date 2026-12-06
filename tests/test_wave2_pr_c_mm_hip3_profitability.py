@@ -459,8 +459,10 @@ def test_scheduler_wires_wave2_pr_c_mm_and_hip3_flags(tmp_path: Path) -> None:
     assert "--allowed-dexes" in hip3_cmd and "xyz,io,para" in hip3_cmd
     assert "--lighter-rwa" in hip3_cmd
     assert "--variational-rwa" in hip3_cmd
-    assert "--no-underwater-roe-exit" in hip3_cmd
-    assert "--cap-to-child-clip" in hip3_cmd
+    assert "--underwater-roe-exit" in hip3_cmd
+    assert "--concave-child-slicing" in hip3_cmd
+    assert "--allow-liquid-us-overnight-entries" in hip3_cmd
+    assert "--child-clip-usd" in hip3_cmd and "2000" in hip3_cmd
     assert "--payback-funding-only" in hip3_cmd
     assert "--default-expected-half-life-hours" in hip3_cmd and "6.0" in hip3_cmd
     assert "--min-clean-streak" in hip3_cmd and "3" in hip3_cmd

@@ -323,8 +323,11 @@ def test_stat_arb_v3_live_liquidity_floor_and_scheduler_cli_roundtrip(tmp_path: 
     assert pcfg.target_risk_usd == pytest.approx(1900.0)
     assert pcfg.enable_adaptive_hl_exit is True
     assert pcfg.time_stop_half_life_mult == pytest.approx(3.5)
-    assert pcfg.require_non_negative_funding is True
-    assert pcfg.max_entry_z_accel == pytest.approx(0.0)
+    assert pcfg.require_non_negative_funding is False
+    assert pcfg.max_adverse_funding_apr_pct == pytest.approx(15.0)
+    assert pcfg.max_entry_z_accel == pytest.approx(0.05)
+    assert pcfg.stationarity_lookback_bars == 168
+    assert pcfg.enable_vol_adaptive_entry_z is True
     assert pcfg.pos_funding_apr_thresh == pytest.approx(15.0)
     assert pcfg.pos_funding_exit_z == pytest.approx(-0.15)
     assert pcfg.min_pair_oi_usd == pytest.approx(3_500_000.0)

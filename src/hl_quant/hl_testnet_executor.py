@@ -2620,6 +2620,17 @@ def cancel_failed_coins(records: list[dict[str, Any]], requested: list[dict[str,
     return failed
 
 
+def _effective_entry_oracle_dev_cap(coin: str, limits: RiskLimits) -> float:
+    """Return effective entry oracle deviation cap (%) accounting for LIQUID_MAJOR_COINS allowance."""
+    base_cap = float(limits.max_entry_oracle_dev_pct)
+    if base_cap <= 0.0:
+        return 0.0
+    major_dev = float(limits.max_major_entry_oracle_dev_pct)
+    if major_dev > 0.0 and str(coin or "").strip().upper() in LIQUID_MAJOR_COINS:
+        return max(base_cap, major_dev)
+    return base_cap
+
+
 def oracle_band_blocked_coins(
     bbo: dict[str, tuple[float, float, int]], reference_px: dict[str, float] | None, limits: RiskLimits
 ) -> set[str]:
@@ -2627,18 +2638,12 @@ def oracle_band_blocked_coins(
     out: set[str] = set()
     if not reference_px or limits.max_entry_oracle_dev_pct <= 0:
         return out
-    major_dev = float(limits.max_major_entry_oracle_dev_pct)
     for coin, (bid, ask, _) in bbo.items():
         ref = reference_px.get(coin)
         mid = 0.5 * (bid + ask)
         if ref is None or not (math.isfinite(float(ref)) and float(ref) > 0) or mid <= 0:
             continue
-        is_major = str(coin or "").strip().upper() in LIQUID_MAJOR_COINS
-        coin_dev_cap = (
-            max(float(limits.max_entry_oracle_dev_pct), major_dev)
-            if (is_major and major_dev > 0.0)
-            else float(limits.max_entry_oracle_dev_pct)
-        )
+        coin_dev_cap = _effective_entry_oracle_dev_cap(coin, limits)
         if abs(mid / float(ref) - 1.0) * 100.0 > coin_dev_cap:
             out.add(coin)
     return out
@@ -5235,9 +5240,22 @@ def reconcile_unhedged_leg_imbalance(
         if balanced_pair_coins:
             preserved_pair_coins = set(balanced_pair_coins)
             managed_open = [o for o in managed_open if str(o.get("coin") or "") not in preserved_pair_coins]
+    cancel_unconfirmed_coins: set[str] = set()
     if managed_open:
+        managed_open_coins = {
+            str(o.get("coin") or "")
+            for o in managed_open
+            if str(o.get("coin") or "") and not bool(o.get("reduceOnly"))
+        }
         adapter.cancel_all_open_orders(managed_open, fast=True)
         acct = fetch_account_fn()
+        cancel_unconfirmed_coins = {
+            str(o.get("coin") or "")
+            for o in acct.open_orders
+            if str(o.get("coin") or "") in managed_open_coins and not bool(o.get("reduceOnly"))
+        }
+        if cancel_unconfirmed_coins:
+            unconfirmed_still_resting = True
 
     bbo_coins = sorted(
         set(managed_coins)
@@ -5260,7 +5278,7 @@ def reconcile_unhedged_leg_imbalance(
             break
         if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
             break
-        if c in foreign or c in preserved_pair_coins or c not in meta or c not in bbo_snap:
+        if c in foreign or c in preserved_pair_coins or c in cancel_unconfirmed_coins or c not in meta or c not in bbo_snap:
             continue
         bid, ask, _ = bbo_snap[c]
         mid = 0.5 * (bid + ask)
@@ -5279,8 +5297,9 @@ def reconcile_unhedged_leg_imbalance(
         if eff_limits.max_entry_spread_bps > 0.0 and spread_bps > eff_limits.max_entry_spread_bps:
             continue
         r_px = float(ref_px.get(c, 0.0) or 0.0)
-        if eff_limits.max_entry_oracle_dev_pct > 0.0 and r_px > 0.0:
-            if abs(mid - r_px) / r_px * 100.0 > eff_limits.max_entry_oracle_dev_pct:
+        coin_dev_cap = _effective_entry_oracle_dev_cap(c, eff_limits)
+        if coin_dev_cap > 0.0 and r_px > 0.0:
+            if abs(mid - r_px) / r_px * 100.0 > coin_dev_cap:
                 continue
         if depth_snap is not None and (eff_limits.min_entry_top5_depth_usd > 0.0 or eff_limits.min_entry_depth_order_mult > 0.0):
             if c not in depth_snap:
@@ -5298,7 +5317,7 @@ def reconcile_unhedged_leg_imbalance(
             spec.sz_decimals,
             collar_bps=eff_limits.ioc_chase_slippage_bps,
             ref_px=r_px,
-            max_oracle_dev_pct=eff_limits.max_entry_oracle_dev_pct,
+            max_oracle_dev_pct=coin_dev_cap,
         )
         sz_denom = max(mid, cross_px) if side == "buy" else mid
         sz_rounded = round_hl_size(chase_usd / sz_denom, spec.sz_decimals)
@@ -5478,9 +5497,18 @@ def reconcile_unhedged_leg_imbalance(
                         resting_alo_unwind_coins.add(c)
 
     failed_fb_coins: set[str] = set()
+    allowed_entry_upper = {
+        str(x).strip().upper() for x in (eff_limits.allowed_entry_coins or ()) if str(x).strip()
+    }
+    blocked_entry_upper = {
+        str(x).strip().upper() for x in (eff_limits.blocked_coins or ()) if str(x).strip()
+    }
 
     def _next_fallback_order(cur_imbalance: float) -> PlannedOrder | None:
         for fb_coin in residual_hedge_fallback_coins:
+            fb_up = str(fb_coin or "").strip().upper()
+            if (allowed_entry_upper and fb_up not in allowed_entry_upper) or fb_up in blocked_entry_upper:
+                continue
             if fb_coin in foreign or fb_coin in failed_fb_coins or fb_coin not in meta or fb_coin not in bbo_snap:
                 continue
             bid, ask, _ = bbo_snap[fb_coin]
@@ -5491,8 +5519,9 @@ def reconcile_unhedged_leg_imbalance(
             if eff_limits.max_entry_spread_bps > 0.0 and spread_bps > eff_limits.max_entry_spread_bps:
                 continue
             r_px = float(ref_px.get(fb_coin, 0.0) or 0.0)
-            if eff_limits.max_entry_oracle_dev_pct > 0.0 and r_px > 0.0:
-                if abs(mid - r_px) / r_px * 100.0 > eff_limits.max_entry_oracle_dev_pct:
+            fb_dev_cap = _effective_entry_oracle_dev_cap(fb_coin, eff_limits)
+            if fb_dev_cap > 0.0 and r_px > 0.0:
+                if abs(mid - r_px) / r_px * 100.0 > fb_dev_cap:
                     continue
             hedge_usd = min(abs(cur_imbalance), float(eff_limits.max_child_usd))
             if hedge_usd < eff_limits.min_order_usd:
@@ -5506,7 +5535,7 @@ def reconcile_unhedged_leg_imbalance(
                 spec.sz_decimals,
                 collar_bps=eff_limits.ioc_chase_slippage_bps,
                 ref_px=r_px,
-                max_oracle_dev_pct=eff_limits.max_entry_oracle_dev_pct,
+                max_oracle_dev_pct=fb_dev_cap,
             )
             sz_denom = max(mid, cross_px) if side == "buy" else mid
             sz_rounded = round_hl_size(hedge_usd / sz_denom, spec.sz_decimals)

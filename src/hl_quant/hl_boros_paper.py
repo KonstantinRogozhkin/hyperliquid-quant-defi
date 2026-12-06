@@ -74,6 +74,7 @@ class BorosPaperConfig:
     floating_ewma_tau_hours: float = 72.0
     exit_inversion_hysteresis_hours: float | None = None
     min_hold_hours_before_exit: float = 0.0
+    min_payback_hold_mult: float = 0.0  # > 0 (e.g. 1.5 in prod) floors early hold at min(72h, mult * min_payback_hours_at_entry)
     min_cum_neg_bleed_bps_for_exit: float = 0.0
     min_abs_fixed_apr_pct: float = 0.0
     require_exit_beats_cost: bool = True
@@ -1199,7 +1200,14 @@ def run_boros_paper_tick(
                 else live_float
             )
             live_edge = side_sign * (ref_float - entry_fixed)
-            held_ok = _f(pos.get("hours_held")) >= cfg.min_hold_hours_before_exit
+            est_boros_pb_h = max(0.0, _f(pos.get("min_payback_hours_at_entry"), 0.0))
+            boros_payback_min_hold_h = (
+                min(72.0, float(cfg.min_payback_hold_mult) * est_boros_pb_h)
+                if (cfg.min_payback_hold_mult > 0.0 and est_boros_pb_h > 0.0)
+                else 0.0
+            )
+            eff_min_hold_h = max(float(cfg.min_hold_hours_before_exit), boros_payback_min_hold_h)
+            held_ok = _f(pos.get("hours_held")) >= eff_min_hold_h
             bleed_ok = (
                 cfg.min_cum_neg_bleed_bps_for_exit <= 0.0
                 or _f(pos.get("cum_neg_bleed_bps")) >= cfg.min_cum_neg_bleed_bps_for_exit

@@ -351,9 +351,20 @@ def warm_up_tkan_micro_burst(
                 eng.load_state_dict(prev_state)
             except Exception:
                 pass
-        if coin in persisted_monitors and len(persisted_monitors[coin]._pairs) > len(eng.monitor._pairs):
-            eng.monitor = persisted_monitors[coin]
-            eng._last_decay_snap = eng.monitor.snapshot()
+        if (
+            not eng.state_reset_for_new_model
+            and coin in persisted_monitors
+            and len(persisted_monitors[coin]._pairs) > len(eng.monitor._pairs)
+        ):
+            p_mon = persisted_monitors[coin]
+            p_hash = str(getattr(p_mon, "model_hash", "") or "").strip()
+            if not p_hash or not eng.model_hash or p_hash == eng.model_hash:
+                eng.monitor = p_mon
+                if eng.model_hash and not eng.monitor.model_hash:
+                    eng.monitor.model_hash = eng.model_hash
+                eng._last_decay_snap = eng.monitor.snapshot()
+        if eng.model_hash:
+            eng.monitor.model_hash = eng.model_hash
         warmup_pairs = tkan_warmup_map.get(coin)
         if warmup_pairs and len(eng.monitor._pairs) < eng.monitor.min_samples:
             for p_val, r_val in warmup_pairs:
@@ -574,8 +585,9 @@ def _prioritize_calibrated_coins(
             seen.add(c)
             pool.append(c)
 
-    def _ic_and_quality_key(coin_name: str) -> tuple[int, int]:
+    def _ic_and_quality_key(coin_name: str) -> tuple[int, int, int]:
         bad_tier = 1 if _is_toxic_or_compressed(coin_name) else 0
+        uncal_tier = 0 if coin_name in fresh_set else 1
         ic_v = ic_by_coin.get(coin_name)
         if ic_v is None:
             ic_tier = 1
@@ -585,7 +597,7 @@ def _prioritize_calibrated_coins(
             ic_tier = 2
         else:
             ic_tier = 1
-        return (bad_tier, ic_tier)
+        return (bad_tier, uncal_tier, ic_tier)
 
     ordered = sorted(pool, key=_ic_and_quality_key)
     return tuple(ordered[: len(discovered)])

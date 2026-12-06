@@ -483,13 +483,14 @@ def test_scheduler_wires_all_9_lever_production_flags(tmp_path: Path) -> None:
     assert "--child-clip-usd" in cx_cmd and "2500" in cx_cmd
     assert "--allow-calendar-normalized-squeeze" in cx_cmd
     assert "--margin-buffer-share" in cx_cmd and "0.0075" in cx_cmd
-    assert "--min-leg-oi-usd" in hp_cmd and "0" in hp_cmd
+    assert "--min-leg-oi-usd" in hp_cmd and "150000" in hp_cmd
+    assert "--child-clip-usd" in hp_cmd and "2000" in hp_cmd
     assert "--max-leg-oi-share" in hp_cmd and "0.025" in hp_cmd
     assert "--max-payback-ttm-share" in br_cmd and "0.35" in br_cmd
     assert "--no-enable-hip3-growth-pairs" in sa_cmd
     assert "--target-risk-usd" in sa_cmd and "1900" in sa_cmd
     assert "--entry-z" in sa_cmd and "2.2" in sa_cmd
-    assert "--require-non-negative-funding" in sa_cmd
+    assert "--allow-negative-funding" in sa_cmd
     assert "--per-leg-leverage" in sa_cmd and "3.0" in sa_cmd
     assert "--enable-vol-normalized-drift-filter" in sa_cmd
     assert "--no-enforce-readiness-caps" in ap_cmd
