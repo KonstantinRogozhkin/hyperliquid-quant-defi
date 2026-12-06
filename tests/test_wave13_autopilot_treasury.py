@@ -323,3 +323,22 @@ def test_cta_regime_gate_reads_snapshot_btc_dvol_when_arg_is_none(tmp_path: Path
         btc_dvol=None,
     )
     assert res["state"]["target_weights"]["crisis_cta"] > 0.0
+
+
+def test_collect_desk_sleeve_metrics_reads_spot_perp_closed_positions_count(tmp_path: Path) -> None:
+    """collect_desk_sleeve_metrics must read hl_spot_perp_paper's closed_positions_count key."""
+    sp_dir = tmp_path / "hl_spot_perp_paper"
+    sp_dir.mkdir(parents=True, exist_ok=True)
+    sp_state = {
+        "equity_usd": 100_000.0,
+        "starting_capital_usd": 100_000.0,
+        "positions": {},
+        "closed_positions_count": 7,
+        "cum_funding_usd": 120.0,
+        "cum_costs_usd": 15.0,
+    }
+    (sp_dir / "state.json").write_text(json.dumps(sp_state), encoding="utf-8")
+
+    sleeves = ap.collect_desk_sleeve_metrics(tmp_path, default_tier0_lending_apr_pct=3.0)
+    assert sleeves["spot_perp_paper"]["closed_pairs_count"] == 7
+

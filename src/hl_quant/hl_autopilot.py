@@ -1414,7 +1414,13 @@ def collect_desk_sleeve_metrics(
             "leverage": _f(rt.get("gross_leverage"), 1.25),
             "net_exposure_frac": _f(rt.get("net_delta_pct")) / 100.0,
             "positions_count": len(sp_pos),
-            "closed_pairs_count": _int_safe(sp_st.get("closed_pairs_count", sp_st.get("closed_trades_count")), 0),
+            "closed_pairs_count": _int_safe(
+                sp_st.get(
+                    "closed_pairs_count",
+                    sp_st.get("closed_positions_count", sp_st.get("closed_trades_count")),
+                ),
+                0,
+            ),
             "cum_funding_usd": _f(sp_st.get("cum_funding_usd"), 0.0),
             "cum_basis_mtm_usd": _f(sp_st.get("cum_basis_mtm_usd", sp_st.get("cum_basis_usd")), 0.0),
             "cum_costs_usd": _f(sp_st.get("cum_costs_usd", sp_st.get("cum_fees_usd")), 0.0),

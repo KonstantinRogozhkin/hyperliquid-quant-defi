@@ -332,3 +332,68 @@ def test_xs_meta_combiner_shared_fetch_internal_crossing_and_ledgers(
     assert "xs_meta_combiner_netting" in snap
     assert snap["xs_meta_combiner_netting"]["gross_flow_usd"] == pytest.approx(st["gross_flow_usd"])
     assert snap["pretrade_estimated_fee_savings_usd"] >= st["fee_savings_usd"]
+
+
+def test_apply_xsec_alpha_fills_prefers_fresh_betas_over_stale_sig_betas(tmp_path: Path) -> None:
+    """Drift-recentering ticks must persist fresh_betas rather than stale sig_betas on zero-delta and resized legs."""
+    now_ms = 1_796_500_000_000
+    ctxs, candles, funding = _make_synthetic_market(now_ms, n_hours=400)
+    cfg = xsec.XSecAlphaConfig(strategy_id="xsec_alpha_paper")
+    s_dir = tmp_path / "hl_xsec_alpha_paper"
+    s_dir.mkdir(parents=True, exist_ok=True)
+    # Seed state with stale sig_betas in last_signal_meta and existing ETH (zero-delta) + SOL (resized) positions
+    seed_state = {
+        "strategy": cfg.strategy_id,
+        "equity_usd": 100_000.0,
+        "peak_equity_usd": 100_000.0,
+        "last_rebalance_ms": now_ms - 60_000,
+        "last_signal_meta": {"betas": {"ETH": 0.42, "SOL": 0.55}},
+        "positions": {
+            "ETH": {
+                "coin": "ETH",
+                "side": "long",
+                "qty": 2000.0 / float(ctxs["ETH"]["mark_px"]),
+                "entry_px": float(ctxs["ETH"]["mark_px"]),
+                "last_mark_px": float(ctxs["ETH"]["mark_px"]),
+                "notional_usd": 2000.0,
+                "signed_notional_usd": 2000.0,
+                "btc_beta": 0.42,
+                "opened_ms": now_ms - 3_600_000,
+                "last_accrual_ms": now_ms - 60_000,
+            },
+            "SOL": {
+                "coin": "SOL",
+                "side": "short",
+                "qty": -1500.0 / float(ctxs["SOL"]["mark_px"]),
+                "entry_px": float(ctxs["SOL"]["mark_px"]),
+                "last_mark_px": float(ctxs["SOL"]["mark_px"]),
+                "notional_usd": 1500.0,
+                "signed_notional_usd": -1500.0,
+                "btc_beta": 0.55,
+                "opened_ms": now_ms - 3_600_000,
+                "last_accrual_ms": now_ms - 60_000,
+            },
+        },
+    }
+    (s_dir / "state.json").write_text(json.dumps(seed_state), encoding="utf-8")
+
+    plan = xsec.plan_xsec_alpha_tick_intents(
+        state_dir=s_dir,
+        cfg=cfg,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        now_ms=now_ms,
+    )
+    # Simulate a drift-recentering tick where ETH has zero delta and SOL is resized
+    plan["fresh_betas"] = {"ETH": 1.37, "SOL": 1.64}
+    plan["exec_valid_coins"] = ["ETH", "SOL"]
+    plan["exec_planned_targets"] = {"ETH": 2000.0, "SOL": -2500.0}
+    plan["did_drift_recenter"] = True
+    plan["did_rebalance"] = False
+
+    res = xsec.apply_xsec_alpha_fills(plan)
+    positions = res["state"]["positions"]
+    assert positions["ETH"]["btc_beta"] == pytest.approx(1.37)
+    assert positions["SOL"]["btc_beta"] == pytest.approx(1.64)
+

@@ -2352,10 +2352,10 @@ def apply_xsec_alpha_fills(
             trade_ntl = abs(delta_ntl)
             if trade_ntl <= 1e-6:
                 if cur_pos is not None:
-                    if coin in sig_betas:
-                        cur_pos["btc_beta"] = round(float(sig_betas[coin]), 4)
-                    elif coin in fresh_betas:
+                    if coin in fresh_betas:
                         cur_pos["btc_beta"] = round(float(fresh_betas[coin]), 4)
+                    elif coin in sig_betas:
+                        cur_pos["btc_beta"] = round(float(sig_betas[coin]), 4)
                 continue
 
             if fee_override_by_coin is not None and coin in fee_override_by_coin:
@@ -2475,7 +2475,7 @@ def apply_xsec_alpha_fills(
                         "cum_funding_usd": 0.0,
                         "cum_price_pnl_usd": 0.0,
                         "net_pnl_usd": round(-open_fee, 4),
-                        "btc_beta": round(float(sig_betas.get(coin, fresh_betas.get(coin, 1.0))), 4),
+                        "btc_beta": round(float(fresh_betas.get(coin, sig_betas.get(coin, 1.0))), 4),
                         "build_sha": build_sha,
                         "config_hash": cfg_hash,
                     }
@@ -2524,7 +2524,7 @@ def apply_xsec_alpha_fills(
                     "cum_funding_usd": 0.0,
                     "cum_price_pnl_usd": 0.0,
                     "net_pnl_usd": round(-fee_usd, 4),
-                    "btc_beta": round(float(sig_betas.get(coin, fresh_betas.get(coin, 1.0))), 4),
+                    "btc_beta": round(float(fresh_betas.get(coin, sig_betas.get(coin, 1.0))), 4),
                     "build_sha": build_sha,
                     "config_hash": cfg_hash,
                 }
@@ -2565,7 +2565,7 @@ def apply_xsec_alpha_fills(
                     4,
                 )
                 cur_pos["btc_beta"] = round(
-                    float(sig_betas.get(coin, fresh_betas.get(coin, cur_pos.get("btc_beta", 1.0)))),
+                    float(fresh_betas.get(coin, sig_betas.get(coin, cur_pos.get("btc_beta", 1.0)))),
                     4,
                 )
                 trade_rows.append(
