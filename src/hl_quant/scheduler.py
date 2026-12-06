@@ -605,7 +605,13 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_AP_PORTABLE_ALPHA_ZERO_NET_CAP", "0.45"),
             "--portable-alpha-rebal-deadband-pct",
             os.environ.get("HL_AP_PORTABLE_ALPHA_REBAL_DEADBAND_PCT", "1.5"),
+            "--max-xs-cluster-weight",
+            os.environ.get("HL_AP_MAX_XS_CLUSTER_WEIGHT", "0.25"),
         ]
+        if _env_flag("HL_AP_UNCERTAINTY_ADJUSTED_PAYBACK", True):
+            cmd.append("--uncertainty-adjusted-payback")
+        else:
+            cmd.append("--no-uncertainty-adjusted-payback")
         if _env_flag("HL_AP_ENABLE_ALPHA_EWMA_ACCELERATOR", False):
             cmd.append("--enable-alpha-ewma-accelerator")
         else:
@@ -1132,7 +1138,7 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _listing_short_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_listing_short_paper_tick.py"),
             "--state-dir",
@@ -1147,7 +1153,20 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_LISTING_SHORT_BTC_BETA", "1.5"),
             "--min-first-days-volume-usd",
             os.environ.get("HL_LISTING_SHORT_MIN_VOL_USD", "20000000"),
+            "--stop-slippage-bps",
+            os.environ.get("HL_LISTING_SHORT_STOP_SLIPPAGE_BPS", "50.0"),
+            "--intrahour-candle-interval",
+            os.environ.get("HL_LISTING_SHORT_STOP_INTERVAL", "15m"),
+            "--max-missing-ticks",
+            os.environ.get("HL_LISTING_SHORT_MAX_MISSING_TICKS", "3"),
+            "--missing-market-adverse-haircut-pct",
+            os.environ.get("HL_LISTING_SHORT_MISSING_HAIRCUT_PCT", "10.0"),
         ]
+        if _env_flag("HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP", True):
+            cmd.append("--use-intrahour-high-stop")
+        else:
+            cmd.append("--no-use-intrahour-high-stop")
+        return cmd
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd = [

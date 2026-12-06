@@ -822,3 +822,19 @@ def test_p1_4_autopilot_tick_payback_gate_blocks_young_noisy_and_allows_mature(t
     assert params["enable_uncertainty_adjusted_payback"].default.default is True
     assert params["payback_uncertainty_z"].default.default == pytest.approx(1.0)
     assert params["payback_min_eff_days"].default.default == pytest.approx(14.0)
+
+
+def test_wave7_scheduler_wires_listing_short_and_autopilot_flags(tmp_path: Path) -> None:
+    from hl_quant import scheduler as sched
+
+    jobs = {j.name: j for j in sched.build_job_specs()}
+    ap_cmd = jobs["autopilot_allocator"].build_command(ROOT, tmp_path, False)
+    assert "--max-xs-cluster-weight" in ap_cmd and "0.25" in ap_cmd
+    assert "--uncertainty-adjusted-payback" in ap_cmd
+
+    ls_cmd = jobs["listing_short_paper"].build_command(ROOT, tmp_path, False)
+    assert "--use-intrahour-high-stop" in ls_cmd
+    assert "--stop-slippage-bps" in ls_cmd and "50.0" in ls_cmd
+    assert "--intrahour-candle-interval" in ls_cmd and "15m" in ls_cmd
+    assert "--max-missing-ticks" in ls_cmd and "3" in ls_cmd
+    assert "--missing-market-adverse-haircut-pct" in ls_cmd and "10.0" in ls_cmd
