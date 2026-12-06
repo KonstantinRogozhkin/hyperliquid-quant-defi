@@ -132,7 +132,6 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
                     {
                         "ts_ms": now_ms - 2 * 3_600_000,
                         "mode": "testnet_alo",
-                        "filled_count": 0,
                         "oracle_band_blocked_coins": ["AVAX"],
                         "allowlist_blocked_coins": ["AVAX", "TRUMP", "WLFI"],
                         "thin_book_blocked_coins": ["INIT", "SEI"],
@@ -157,9 +156,11 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
         "book_mark_div": 1,
         "liquidity_gate": 2,
     }
+    # Spread-only rejection INIT must be a sole blocker for spread_gate (no synthetic l2_slippage co-failure)
+    assert tn["gate_breakdown"]["spread_gate"]["sole_blocker_count"] == 1
     assert tn["pass_rate_pct"] == 0.0
 
-    # since_deploy must also use post-deploy fills from audit (0), not lifetime total_fills (282)
+    # since_deploy without explicit fill evidence keeps passed=None and pass_rate_pct=None (never 0/282)
     built_at_iso = datetime.fromtimestamp((now_ms - 6 * 3_600_000) / 1000.0, tz=timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
@@ -167,6 +168,6 @@ def test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks(tmp_path: Path) 
         tmp_path, window="since_deploy", build_sha="test_sha", built_at=built_at_iso
     )
     tn_sd = gates_sd["by_strategy"]["testnet_executor"]
-    assert tn_sd["passed"] == 0
+    assert tn_sd["passed"] is None
     assert tn_sd["rejected"] == 5
-    assert tn_sd["pass_rate_pct"] == 0.0
+    assert tn_sd["pass_rate_pct"] is None
