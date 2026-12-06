@@ -2293,10 +2293,15 @@ def build_gates_diagnostics_payload(
         raw_recent_rej = [e for e in (raw_rej_field or []) if isinstance(e, dict)]
         raw_recent_pass = [e for e in (st.get("recent_gate_passes") or []) if isinstance(e, dict)]
 
-        def _breakdown_from_events(events: list[dict[str, Any]], fallback_map: dict[str, int]) -> dict[str, dict[str, Any]]:
+        def _breakdown_from_events(
+            events: list[dict[str, Any]],
+            fallback_map: dict[str, int],
+            *,
+            allow_maskless_events: bool = False,
+        ) -> dict[str, dict[str, Any]]:
             bd: dict[str, dict[str, Any]] = {}
             has_masks = any(isinstance(ev.get("failed_gates"), list) and ev["failed_gates"] for ev in events)
-            if has_masks or events:
+            if has_masks or (allow_maskless_events and events):
                 for ev in events:
                     raw_fg = ev.get("failed_gates")
                     if not isinstance(raw_fg, list) or not raw_fg:
@@ -2546,7 +2551,7 @@ def build_gates_diagnostics_payload(
                     canon_r = normalize_gate_reason(str(ev.get("reason") or ev.get("reason_raw") or "other"))
                     win_strat_map[canon_r] = win_strat_map.get(canon_r, 0) + 1
                 effective_strat_map = win_strat_map
-                strat_breakdown = _breakdown_from_events(win_events, win_strat_map)
+                strat_breakdown = _breakdown_from_events(win_events, win_strat_map, allow_maskless_events=True)
 
         strat_marginal: dict[str, int] = {}
         for g_k, g_d in strat_breakdown.items():
