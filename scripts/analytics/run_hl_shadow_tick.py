@@ -10,6 +10,7 @@ Persists atomic reports to ``<data-root>/hl_shadow/report.json``.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 import json
 import math
 import os
@@ -26,6 +27,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.config_loader import build_promotion_policy_from_config  # noqa: E402
 from hl_quant.execution_core import L2TopBook  # noqa: E402
 from hl_quant.hl_testnet_executor import AssetSpec  # noqa: E402
 from hl_quant.instrument_registry import InstrumentRegistry  # noqa: E402
@@ -177,13 +179,19 @@ def run_shadow_evaluation_tick(
     strategy_id: str = "xs_meta",
     candidate_bundles: list[ParameterBundle] | None = None,
     promote: bool = False,
-    policy: PromotionPolicy = PromotionPolicy(),
+    policy: PromotionPolicy | None = None,
     now_ms: int | None = None,
     signal_fn: SignalCallback | None = None,
+    config_root: Path | None = None,
 ) -> dict[str, Any]:
     """Evaluate shadow candidate bundle(s) against active control and write ``hl_shadow/report.json``."""
     root = Path(data_root)
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    eff_policy = (
+        policy
+        if policy is not None
+        else build_promotion_policy_from_config(config_root=config_root)
+    )
     store = ParameterStore(root)
 
     active = store.get_active(strategy_id)
@@ -245,7 +253,7 @@ def run_shadow_evaluation_tick(
 
         promoter = ForwardJudgePromoter()
         evaluated = [
-            (cid, promoter.evaluate(runner, cid, policy=policy, now_ms=ts_ms))
+            (cid, promoter.evaluate(runner, cid, policy=eff_policy, now_ms=ts_ms))
             for cid in runner.candidate_ids
         ]
         decisions_out = [dec.to_dict() for _, dec in evaluated]
@@ -259,7 +267,7 @@ def run_shadow_evaluation_tick(
                     runner,
                     best_cid,
                     store,
-                    policy=policy,
+                    policy=eff_policy,
                     dry_run=False,
                     now_ms=ts_ms,
                 )
@@ -287,6 +295,9 @@ def run_shadow_evaluation_tick(
     }
     _atomic_write_json(_report_path(root), report)
     return report
+
+
+_DEFAULT_PROMO_POLICY = build_promotion_policy_from_config()
 
 
 @app.command()
@@ -317,25 +328,25 @@ def main(
         help="Optional strategy_id to atomically roll back to its previous config_version without changing build_sha",
     ),
     min_clean_hours: float = typer.Option(
-        PromotionPolicy().min_clean_hours,
+        _DEFAULT_PROMO_POLICY.min_clean_hours,
         "--min-clean-hours",
         min=0.0,
         help="Minimum clean shadow observation hours required for promotion",
     ),
     min_closed_trades: int = typer.Option(
-        PromotionPolicy().min_closed_trades,
+        _DEFAULT_PROMO_POLICY.min_closed_trades,
         "--min-closed-trades",
         min=0,
         help="Minimum closed trades required for promotion",
     ),
     min_sharpe_delta: float = typer.Option(
-        PromotionPolicy().min_sharpe_delta,
+        _DEFAULT_PROMO_POLICY.min_sharpe_delta,
         "--min-sharpe-delta",
         min=0.0,
         help="Minimum Sharpe delta over control required for promotion",
     ),
     min_paired_tstat: float = typer.Option(
-        PromotionPolicy().min_paired_tstat,
+        _DEFAULT_PROMO_POLICY.min_paired_tstat,
         "--min-paired-tstat",
         min=0.0,
         help="Minimum paired excess-return t-statistic required for promotion",
@@ -369,7 +380,8 @@ def main(
             typer.echo(f"Invalid candidate bundle JSON: {exc}", err=True)
             raise typer.Exit(2) from exc
 
-    policy = PromotionPolicy(
+    policy = replace(
+        build_promotion_policy_from_config(),
         min_clean_hours=float(min_clean_hours),
         min_closed_trades=int(min_closed_trades),
         min_sharpe_delta=float(min_sharpe_delta),

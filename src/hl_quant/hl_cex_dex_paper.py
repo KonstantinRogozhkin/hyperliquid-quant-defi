@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import time
@@ -22,6 +23,18 @@ import pandas as pd
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.data.fx_usdt_usdc import (
+    USDT_QUOTED_CEX_VENUES,
+    UsdtUsdcFxQuote,
+    fetch_usdt_usdc_fx_rate,
+    normalize_cex_l2_book_to_usdc,
+    normalize_usdt_price_to_usdc,
+    resolve_usdt_per_usdc,
+)
+from hl_quant.data.market_data_bus import (
+    extract_mids_and_ctxs_from_bus,
+    load_fresh_bus_snapshot,
+)
 from hl_quant.execution_stress import (
     compute_top5_book_depth_usd,
     evaluate_settlement_timing_overlay,
@@ -989,6 +1002,84 @@ def _resolve_discrete_coupon_sum(
     return float(expected_crossings) * fallback_coupon_rate
 
 
+def _bus_enabled() -> bool:
+    return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def load_hyperliquid_quotes_from_bus(
+    *,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
+    max_age_s: float = 30.0,
+    now_ms: int | None = None,
+) -> dict[str, cds.DexMarketQuote] | None:
+    """Try building Hyperliquid perp quotes from a fresh shared MarketDataBus snapshot (or ``None``)."""
+    if bus_snapshot is None and bus_data_root is None and not _bus_enabled():
+        return None
+    snap = bus_snapshot
+    if snap is None:
+        snap = load_fresh_bus_snapshot(bus_data_root, max_age_s=max_age_s, now_ms=now_ms)
+        if snap is None and bus_data_root is not None and _bus_enabled():
+            snap = load_fresh_bus_snapshot(None, max_age_s=max_age_s, now_ms=now_ms)
+    if snap is None:
+        return None
+    mids, ctxs = extract_mids_and_ctxs_from_bus(snap)
+    ref_sec = int((now_ms / 1000.0) if now_ms is not None else time.time())
+    next_funding_ms = ((ref_sec // 3600) + 1) * 3_600_000
+    out: dict[str, cds.DexMarketQuote] = {}
+    for raw_coin, ctx in ctxs.items():
+        mark = _f(ctx.get("mark_px"), _f(mids.get(raw_coin)))
+        funding_raw = ctx.get("funding_rate_h", ctx.get("funding"))
+        oi_raw = ctx.get("oi_usd")
+        vol_raw = ctx.get("day_vol_usd")
+        if mark <= 0 or funding_raw is None or oi_raw is None or vol_raw is None:
+            continue
+        oi_usd = _f(oi_raw)
+        day_vol_usd = _f(vol_raw)
+        if oi_usd <= 0 or day_vol_usd <= 0:
+            continue
+        rate_h = _f(funding_raw)
+        coin = cds._normalize_coin(raw_coin)
+        oracle_px = _f(ctx.get("oracle_px"))
+        spread_raw = ctx.get("spread_bps")
+        out[coin] = cds.DexMarketQuote(
+            dex="hyperliquid",
+            coin=coin,
+            raw_symbol=raw_coin,
+            mark_px=mark,
+            funding_rate_h=rate_h,
+            funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+            day_vol_usd=day_vol_usd,
+            oi_usd=oi_usd,
+            spread_bps=_f(spread_raw) if spread_raw is not None else None,
+            oracle_px=oracle_px if oracle_px > 0 else None,
+            funding_interval_h=1.0,
+            next_funding_ms=next_funding_ms,
+        )
+    return out or None
+
+
+def fetch_hyperliquid_quotes_with_bus(
+    client: httpx.Client | None,
+    *,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
+    max_age_s: float = 30.0,
+    now_ms: int | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Read Hyperliquid perp quotes from a fresh shared MarketDataBus snapshot, falling back to REST."""
+    from_bus = load_hyperliquid_quotes_from_bus(
+        bus_snapshot=bus_snapshot,
+        bus_data_root=bus_data_root,
+        max_age_s=max_age_s,
+        now_ms=now_ms,
+    )
+    if from_bus is not None:
+        return from_bus
+    assert client is not None
+    return cds.fetch_hyperliquid_quotes(client)
+
+
 def run_cex_dex_paper_tick(
     client: httpx.Client | None = None,
     *,
@@ -1000,6 +1091,10 @@ def run_cex_dex_paper_tick(
     book_fetcher: Any = None,
     settled_funding_fetcher: Any = None,
     exit_only: bool = False,
+    usdt_usdc_fx: UsdtUsdcFxQuote | float | None = None,
+    fetch_live_fx: bool = False,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent CEX x DEX paper tick across Hyperliquid x {OKX, Bybit, Binance}."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -1047,15 +1142,27 @@ def run_cex_dex_paper_tick(
     if same_prev_hour or same_clamped_hour:
         return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
 
-    own_client = client is None and (hl_quotes is None or cex_quotes_by_venue is None or book_fetcher is None)
+    bus_hl_map: dict[str, cds.DexMarketQuote] | None = None
+    if hl_quotes is None:
+        bus_hl_map = load_hyperliquid_quotes_from_bus(
+            bus_snapshot=bus_snapshot,
+            bus_data_root=bus_data_root or (state_dir.parent if _bus_enabled() else None),
+            now_ms=ts_ms,
+        )
+
+    own_client = client is None and (
+        (hl_quotes is None and bus_hl_map is None) or cex_quotes_by_venue is None or book_fetcher is None
+    )
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     try:
         from hl_quant.hl_mm_avellaneda_stoikov import compute_passive_execution_quote
-        if hl_quotes is None:
+        if hl_quotes is not None:
+            hl_map = dict(hl_quotes)
+        elif bus_hl_map is not None:
+            hl_map = bus_hl_map
+        else:
             assert http_client is not None
             hl_map = cds.fetch_hyperliquid_quotes(http_client)
-        else:
-            hl_map = dict(hl_quotes)
 
         active_cex_venues: tuple[str, ...] = tuple(
             dict.fromkeys(str(v).strip().lower() for v in cfg.enabled_cex_venues if str(v).strip())
@@ -1176,6 +1283,56 @@ def run_cex_dex_paper_tick(
                 return raw_book[0], raw_book[1]
             return [], []
 
+        if isinstance(usdt_usdc_fx, UsdtUsdcFxQuote):
+            fx_quote = usdt_usdc_fx
+        elif usdt_usdc_fx is not None:
+            fx_rate_val = resolve_usdt_per_usdc(usdt_usdc_fx)
+            fx_quote = UsdtUsdcFxQuote(
+                usdt_per_usdc=round(fx_rate_val, 8),
+                usdc_per_usdt=round(1.0 / fx_rate_val, 8),
+                peg_deviation_bps=round((fx_rate_val - 1.0) * 1e4, 4),
+                sources={"override": round(fx_rate_val, 8)},
+                is_fallback=False,
+                ts_ms=ts_ms,
+            )
+        elif fetch_live_fx or (hl_quotes is None and cex_quotes_by_venue is None):
+            try:
+                fx_quote = fetch_usdt_usdc_fx_rate(client=http_client, now_ms=ts_ms)
+            except Exception:
+                fx_quote = UsdtUsdcFxQuote(
+                    usdt_per_usdc=1.0,
+                    usdc_per_usdt=1.0,
+                    peg_deviation_bps=0.0,
+                    sources={},
+                    is_fallback=True,
+                    ts_ms=ts_ms,
+                )
+        else:
+            fx_quote = UsdtUsdcFxQuote(
+                usdt_per_usdc=1.0,
+                usdc_per_usdt=1.0,
+                peg_deviation_bps=0.0,
+                sources={},
+                is_fallback=True,
+                ts_ms=ts_ms,
+            )
+
+        def _norm_cex_px(venue: str, raw_px: float) -> float:
+            if (
+                str(venue or "").strip().lower() in USDT_QUOTED_CEX_VENUES
+                and abs(fx_quote.usdt_per_usdc - 1.0) > 1e-12
+            ):
+                return normalize_usdt_price_to_usdc(raw_px, fx_quote)
+            return raw_px
+
+        def _norm_cex_book(venue: str, bids_l: Any, asks_l: Any) -> tuple[Any, Any]:
+            if (
+                str(venue or "").strip().lower() in USDT_QUOTED_CEX_VENUES
+                and abs(fx_quote.usdt_per_usdc - 1.0) > 1e-12
+            ):
+                return normalize_cex_l2_book_to_usdc(bids_l, asks_l, fx_quote)
+            return bids_l, asks_l
+
         # Build candidate pairs per coin across all CEX venues
         candidates: list[dict[str, Any]] = []
         pair_by_key: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1195,8 +1352,9 @@ def run_cex_dex_paper_tick(
                     and math.isfinite(cq.funding_apr_pct)
                 ):
                     continue
+                cex_mark_usdc = _norm_cex_px(v, cq.mark_px)
                 # Global cross-venue mark-price parity guard (kills 120x ticker collisions like Bybit PURRUSDT)
-                if not cds.is_mark_price_parity_ok(hl_q.mark_px, cq.mark_px):
+                if not cds.is_mark_price_parity_ok(hl_q.mark_px, cex_mark_usdc):
                     continue
                 # Reject unverified funding interval symbols (e.g. MEXC unverified collectCycle)
                 if getattr(cq, "interval_verified", True) is False:
@@ -1217,7 +1375,9 @@ def run_cex_dex_paper_tick(
                     "cex_apr_pct": round(cq.funding_apr_pct, 2),
                     "spread_apr_pct": round(spread_apr, 2),
                     "hl_mark_px": hl_q.mark_px,
-                    "cex_mark_px": cq.mark_px,
+                    "cex_mark_px": cex_mark_usdc,
+                    "usdt_usdc_fx_rate": round(fx_quote.usdt_per_usdc, 6),
+                    "fx_peg_deviation_bps": round(fx_quote.peg_deviation_bps, 4),
                     "hl_vol_usd": hl_q.day_vol_usd,
                     "cex_vol_usd": cq.day_vol_usd,
                     "other_oi_usd": float(getattr(cq, "oi_usd", 0.0) or 0.0),
@@ -1285,7 +1445,7 @@ def run_cex_dex_paper_tick(
             p0_hl = _f(pos.get("last_hl_px"), 0.0)
             p0_cex = _f(pos.get("last_cex_px"), 0.0)
             cur_hl_px = hl_q.mark_px if (math.isfinite(hl_q.mark_px) and hl_q.mark_px > 0.0) else p0_hl
-            cur_cex_px = cq.mark_px if (math.isfinite(cq.mark_px) and cq.mark_px > 0.0) else p0_cex
+            cur_cex_px = _norm_cex_px(v, cq.mark_px) if (math.isfinite(cq.mark_px) and cq.mark_px > 0.0) else p0_cex
             if cur_hl_px <= 0.0 or cur_cex_px <= 0.0:
                 continue
             if p0_hl <= 0.0:
@@ -1567,7 +1727,13 @@ def run_cex_dex_paper_tick(
                         raw_cex_book_e = get_book(cv, cex_raw_sym, close_coin)
                     except Exception:
                         raw_cex_book_e = None
-                    cex_mid_e = cex_q_exit_mkt.mark_px if cex_q_exit_mkt else _f(c_pos.get("last_cex_px"))
+                    cex_mid_e = (
+                        _norm_cex_px(cv, cex_q_exit_mkt.mark_px)
+                        if cex_q_exit_mkt
+                        else _f(c_pos.get("last_cex_px"))
+                    )
+                    if isinstance(raw_cex_book_e, (tuple, list)) and len(raw_cex_book_e) == 2:
+                        raw_cex_book_e = _norm_cex_book(cv, raw_cex_book_e[0], raw_cex_book_e[1])
                     has_nonempty_cex_book = (
                         raw_cex_book_e is not None
                         and raw_cex_book_e != ([], [])
@@ -2306,6 +2472,8 @@ def run_cex_dex_paper_tick(
                     continue
                 hb, ha = _split_raw_l2_book(raw_hl_book)
                 cb, ca = _split_raw_l2_book(raw_cex_book)
+                cb, ca = _norm_cex_book(v, cb, ca)
+                eff_cex_book_alo = (cb, ca) if (cb or ca) else raw_cex_book
                 max_entry_clip_usd = (
                     min(cfg.slot_notional_usd, cfg.child_clip_usd)
                     if (cfg.child_clip_usd > 0.0 and not cfg.enable_concave_child_slicing)
@@ -2696,7 +2864,7 @@ def run_cex_dex_paper_tick(
                         cex_q_alo_pre = compute_passive_execution_quote(
                             coin,
                             "buy" if bool(r["short_hl"]) else "sell",
-                            l2_book=raw_cex_book,
+                            l2_book=eff_cex_book_alo,
                             mid_px=r["cex_mark_px"],
                             notional_usd=alo_clip_usd,
                             max_inventory_usd=max(alo_clip_usd, 10_000.0),
@@ -2878,7 +3046,7 @@ def run_cex_dex_paper_tick(
                         cex_q_alo = cex_q_alo_pre or compute_passive_execution_quote(
                             coin,
                             "buy" if bool(r["short_hl"]) else "sell",
-                            l2_book=raw_cex_book,
+                            l2_book=eff_cex_book_alo,
                             mid_px=r["cex_mark_px"],
                             notional_usd=alo_clip_usd,
                             max_inventory_usd=max(eff_clip_usd, 10_000.0),
@@ -3276,6 +3444,9 @@ def run_cex_dex_paper_tick(
                 "nav_guard_reason": nav_guard_reason,
                 "nav_guard_pending_ms": nav_guard_pending if nav_guard_triggered else None,
                 "nav_guard_pending_ret_pct": nav_guard_pending_ret if nav_guard_triggered else None,
+                "usdt_usdc_fx_rate": round(fx_quote.usdt_per_usdc, 6),
+                "fx_peg_deviation_bps": round(fx_quote.peg_deviation_bps, 4),
+                "usdt_usdc_fx_is_fallback": bool(fx_quote.is_fallback),
             }
         )
         post_sweep_out = apply_idle_cash_reserve_sweep_to_state(
@@ -3322,6 +3493,8 @@ def run_cex_dex_paper_tick(
             "active_pairs": len(positions),
             "venue_breakdown_usd": venue_breakdown,
             "nav_guard_triggered": nav_guard_triggered,
+            "usdt_usdc_fx_rate": round(fx_quote.usdt_per_usdc, 6),
+            "fx_peg_deviation_bps": round(fx_quote.peg_deviation_bps, 4),
         }
 
         tick_row = {
@@ -3340,6 +3513,8 @@ def run_cex_dex_paper_tick(
             "tick_reserve_yield_usd": round(tick_idle_yield_usd, 4),
             "tick_idle_yield_usd": round(tick_idle_yield_usd, 4),
             "nav_guard_triggered": nav_guard_triggered,
+            "usdt_usdc_fx_rate": round(fx_quote.usdt_per_usdc, 6),
+            "fx_peg_deviation_bps": round(fx_quote.peg_deviation_bps, 4),
         }
         from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
@@ -3362,6 +3537,10 @@ def run_cex_dex_paper_tick(
             {
                 "observed_at_ms": ts_ms,
                 "observed_at_utc": obs_utc,
+                "usdt_usdc_fx_rate": round(fx_quote.usdt_per_usdc, 6),
+                "fx_peg_deviation_bps": round(fx_quote.peg_deviation_bps, 4),
+                "usdt_usdc_fx_is_fallback": bool(fx_quote.is_fallback),
+                "usdt_usdc_fx_sources": dict(fx_quote.sources),
                 "candidates": candidates[:40],
                 "all_spread_rates": all_spread_rates,
             },

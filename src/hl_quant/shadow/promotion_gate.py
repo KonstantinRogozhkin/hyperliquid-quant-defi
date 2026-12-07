@@ -1,0 +1,391 @@
+"""Formal Unified Portfolio cutover promotion gate (Architecture v2.2 / Track A).
+
+Pure deterministic evaluation logic with zero network or filesystem I/O:
+assesses whether the shadow Unified Portfolio Optimizer + Central Treasury
+pipeline has accumulated sufficient clean observation history, internal netting
+efficiency, fee savings, latency headroom, weight parity, and accounting
+invariants to authorize cutover from legacy Autopilot allocation.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import math
+from typing import Any, Literal
+
+__all__ = [
+    "PromotionGateStatus",
+    "UnifiedPortfolioPromotionPolicy",
+    "UnifiedPortfolioPromotionVerdict",
+    "evaluate_unified_portfolio_promotion_gate",
+]
+
+PromotionGateStatus = Literal["READY", "NOT_READY", "BLOCKED"]
+
+_HARD_HLP_WEIGHT_CAP: float = 0.05 + 1e-6
+
+
+@dataclass(frozen=True, slots=True)
+class UnifiedPortfolioPromotionPolicy:
+    """Quantitative cutover thresholds for the Unified Portfolio shadow gate."""
+
+    min_clean_shadow_ticks: int = 168
+    min_clean_hours: float = 168.0
+    min_pretrade_netting_efficiency_pct: float = 5.0
+    min_cumulative_fee_savings_usd: float = 0.0
+    max_optimizer_latency_p99_ms: float = 5.0
+    max_weight_l1_drift_vs_autopilot: float = 0.35
+    require_zero_hard_violations: bool = True
+    require_reconciliation_parity: bool = True
+
+    def __post_init__(self) -> None:
+        if self.min_clean_shadow_ticks < 0:
+            raise ValueError("min_clean_shadow_ticks must be >= 0")
+        for name in (
+            "min_clean_hours",
+            "min_pretrade_netting_efficiency_pct",
+            "min_cumulative_fee_savings_usd",
+            "max_weight_l1_drift_vs_autopilot",
+        ):
+            val = float(getattr(self, name))
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"{name} must be finite and >= 0")
+        if not math.isfinite(self.max_optimizer_latency_p99_ms) or self.max_optimizer_latency_p99_ms <= 0.0:
+            raise ValueError("max_optimizer_latency_p99_ms must be finite and > 0")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class UnifiedPortfolioPromotionVerdict:
+    """Structured promotion verdict emitted by :func:`evaluate_unified_portfolio_promotion_gate`."""
+
+    status: PromotionGateStatus
+    eligible_for_cutover: bool
+    checks: list[dict[str, Any]]
+    failed_reasons: list[str]
+    summary_metrics: dict[str, float | int | bool]
+    evaluated_at_utc: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "eligible_for_cutover": bool(self.eligible_for_cutover),
+            "checks": [dict(chk) for chk in self.checks],
+            "failed_reasons": list(self.failed_reasons),
+            "summary_metrics": dict(self.summary_metrics),
+            "evaluated_at_utc": self.evaluated_at_utc,
+        }
+
+
+# --------------------------------------------------------------------------- Pure Helpers
+
+
+def _opt_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        return None
+    return fval if math.isfinite(fval) else None
+
+
+def _opt_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _percentile(values: Sequence[float], pct: float) -> float:
+    """Deterministic linear-interpolated percentile (0..100) without external deps."""
+    if not values:
+        return 0.0
+    ordered = sorted(float(v) for v in values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = (max(0.0, min(100.0, float(pct))) / 100.0) * (len(ordered) - 1)
+    lo, hi = int(math.floor(rank)), int(math.ceil(rank))
+    if lo == hi:
+        return ordered[lo]
+    frac = rank - lo
+    return ordered[lo] * (1.0 - frac) + ordered[hi] * frac
+
+
+def _format_utc(ts_ms: float | None) -> str:
+    if ts_ms is not None and math.isfinite(ts_ms) and ts_ms > 0.0:
+        dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    else:
+        dt = datetime.now(tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _extract_row_hard_violations(row: Mapping[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    for key, label in (
+        ("circuit_breaker_tripped", "circuit_breaker_tripped"),
+        ("hard_limit_breached", "hard_limit_breached"),
+    ):
+        if row.get(key) is True:
+            reasons.append(label)
+    if row.get("converged") is False:
+        reasons.append("optimizer_not_converged")
+    raw_v = row.get("hard_violations")
+    if isinstance(raw_v, Sequence) and not isinstance(raw_v, (str, bytes)):
+        reasons.extend(f"hard_violation:{item}" for item in raw_v)
+    if (cnt := _opt_int(row.get("hard_violations_count"))) is not None and cnt > len(reasons):
+        reasons.extend(["hard_violation"] * (cnt - len(reasons)))
+    if (crit := _opt_int(row.get("critical_breaches"))) is not None and crit > 0:
+        reasons.append(f"critical_breaches:{crit}")
+    for k in ("equity_usd", "net_dollar_frac", "net_btc_beta", "gross_leverage", "solve_ms"):
+        if k in row and row[k] is not None and _opt_float(row[k]) is None:
+            reasons.append(f"non_finite_{k}")
+    treasury = row.get("treasury")
+    if isinstance(treasury, Mapping):
+        if (hlp_w := _opt_float(treasury.get("hlp_weight"))) is not None and hlp_w > _HARD_HLP_WEIGHT_CAP:
+            reasons.append(f"hlp_weight_cap_breach:{hlp_w:.4f}")
+        if (unswept := _opt_float(treasury.get("unswept_cash_pct"))) is not None and unswept < -1e-6:
+            reasons.append(f"negative_unswept_cash_pct:{unswept:.4f}")
+    return reasons
+
+
+def _check_row_reconciliation_parity(row: Mapping[str, Any]) -> bool:
+    for key in ("reconciliation_parity", "reconciliation_ok"):
+        if isinstance(row.get(key), bool):
+            return bool(row[key])
+
+    rec_block = row.get("reconciliation")
+    if isinstance(rec_block, Mapping):
+        for key in ("parity_ok", "ok", "passed"):
+            if isinstance(rec_block.get(key), bool):
+                return bool(rec_block[key])
+
+    equity = _opt_float(row.get("equity_usd"))
+    treasury = row.get("treasury")
+    if equity is None or equity <= 0.0 or not isinstance(treasury, Mapping):
+        return True
+
+    tol = max(1.0, equity * 1e-4)
+    req_margin = _opt_float(treasury.get("required_margin_usd"))
+    free_collat = _opt_float(treasury.get("free_collateral_usd"))
+    if req_margin is not None and free_collat is not None and abs((req_margin + free_collat) - equity) > tol:
+        return False
+
+    tier0 = _opt_float(treasury.get("tier0_lending_usd"))
+    ystack = _opt_float(treasury.get("yield_stack_usd"))
+    hlp = _opt_float(treasury.get("hlp_vault_usd"))
+    if free_collat is not None and tier0 is not None and ystack is not None and hlp is not None:
+        if abs((tier0 + ystack + hlp) - free_collat) > tol:
+            return False
+
+    return True
+
+
+def _compute_weight_l1_drift(snapshot: Mapping[str, Any]) -> tuple[float, bool]:
+    direct = _opt_float(snapshot.get("weight_l1_drift_vs_autopilot"))
+    if direct is not None:
+        return max(0.0, direct), True
+
+    up_w, ap_w = snapshot.get("target_weights"), snapshot.get("autopilot_weights")
+    if isinstance(up_w, Mapping) and isinstance(ap_w, Mapping):
+        keys = set(up_w.keys()) | set(ap_w.keys())
+        drift = sum(abs((_opt_float(up_w.get(k)) or 0.0) - (_opt_float(ap_w.get(k)) or 0.0)) for k in keys)
+        return float(drift), True
+
+    return 0.0, False
+
+
+def _merge_observation_rows(
+    latest_snapshot: Mapping[str, Any],
+    history_rows: Sequence[Mapping[str, Any]] | None,
+) -> list[Mapping[str, Any]]:
+    rows: list[Mapping[str, Any]] = []
+    seen_ts: set[int] = set()
+    for row in history_rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        rows.append(row)
+        if (ts := _opt_int(row.get("observed_at_ms"))) is not None:
+            seen_ts.add(ts)
+
+    if isinstance(latest_snapshot, Mapping) and latest_snapshot:
+        latest_ts = _opt_int(latest_snapshot.get("observed_at_ms"))
+        if not rows or latest_ts is None or latest_ts not in seen_ts:
+            rows.append(latest_snapshot)
+    return rows
+
+
+# --------------------------------------------------------------------------- Public Gate
+
+
+def evaluate_unified_portfolio_promotion_gate(
+    latest_snapshot: Mapping[str, Any],
+    history_rows: Sequence[Mapping[str, Any]] | None = None,
+    policy: UnifiedPortfolioPromotionPolicy | None = None,
+) -> UnifiedPortfolioPromotionVerdict:
+    """Evaluate shadow telemetry against :class:`UnifiedPortfolioPromotionPolicy`.
+
+    Returns ``READY`` when all blocking and readiness checks pass, ``BLOCKED`` when any
+    safety/latency/drift/parity check fails, and ``NOT_READY`` when safety checks pass
+    but observation window or economic thresholds are not yet met.
+    """
+    pol = policy if policy is not None else UnifiedPortfolioPromotionPolicy()
+    snap: Mapping[str, Any] = latest_snapshot if isinstance(latest_snapshot, Mapping) else {}
+    has_history = bool(history_rows)
+    rows = _merge_observation_rows(snap, history_rows)
+
+    hard_violations_count = 0
+    clean_rows: list[Mapping[str, Any]] = []
+    reconciliation_parity = True
+    for row in rows:
+        violations = _extract_row_hard_violations(row)
+        if violations:
+            hard_violations_count += len(violations)
+        else:
+            clean_rows.append(row)
+        if not _check_row_reconciliation_parity(row):
+            reconciliation_parity = False
+
+    if not has_history and _opt_int(snap.get("clean_shadow_ticks")) is not None:
+        clean_shadow_ticks = max(0, int(snap["clean_shadow_ticks"]))
+    else:
+        clean_shadow_ticks = len(clean_rows)
+
+    if not has_history and _opt_float(snap.get("clean_hours")) is not None:
+        clean_hours = max(0.0, float(snap["clean_hours"]))
+    else:
+        clean_ts = [float(ts) for r in clean_rows if (ts := _opt_float(r.get("observed_at_ms"))) and ts > 0.0]
+        clean_hours = (max(clean_ts) - min(clean_ts)) / 3_600_000.0 if len(clean_ts) >= 2 else 0.0
+
+    netting_samples = [
+        eff
+        for r in (clean_rows or rows)
+        if (eff := _opt_float(r.get("pretrade_netting_efficiency_pct"))) is not None
+        and ((gf := _opt_float(r.get("gross_intent_flow_usd"))) is None or gf > 0.0)
+    ]
+    avg_netting_pct = (sum(netting_samples) / len(netting_samples)) if netting_samples else 0.0
+
+    if not has_history and _opt_float(snap.get("cumulative_fee_savings_usd")) is not None:
+        cum_fee_savings_usd = float(snap["cumulative_fee_savings_usd"])
+    else:
+        cum_fee_savings_usd = sum(
+            val for r in rows if (val := _opt_float(r.get("estimated_fee_savings_usd"))) is not None
+        )
+
+    if not has_history and _opt_float(snap.get("optimizer_latency_p99_ms")) is not None:
+        latency_p99_ms = max(0.0, float(snap["optimizer_latency_p99_ms"]))
+    else:
+        solve_samples = [max(0.0, v) for r in rows if (v := _opt_float(r.get("solve_ms"))) is not None]
+        latency_p99_ms = _percentile(solve_samples, 99.0) if solve_samples else 0.0
+
+    weight_l1_drift, weight_drift_measured = _compute_weight_l1_drift(snap)
+    if not weight_drift_measured and has_history:
+        row_drifts = [d for r in rows if (d := _opt_float(r.get("weight_l1_drift_vs_autopilot"))) is not None]
+        if row_drifts:
+            weight_l1_drift = max(0.0, row_drifts[-1])
+            weight_drift_measured = True
+
+    gate_specs: list[tuple[str, bool, Literal["blocking", "readiness"], float | int | bool, float | int | bool, str]] = [
+        (
+            "zero_hard_violations",
+            (hard_violations_count == 0) if pol.require_zero_hard_violations else True,
+            "blocking",
+            hard_violations_count,
+            0,
+            f"hard_violations_detected:{hard_violations_count}",
+        ),
+        (
+            "reconciliation_parity",
+            reconciliation_parity if pol.require_reconciliation_parity else True,
+            "blocking",
+            reconciliation_parity,
+            pol.require_reconciliation_parity,
+            "reconciliation_parity_failed",
+        ),
+        (
+            "optimizer_latency_p99_ms",
+            latency_p99_ms <= pol.max_optimizer_latency_p99_ms + 1e-9,
+            "blocking",
+            round(latency_p99_ms, 4),
+            pol.max_optimizer_latency_p99_ms,
+            f"optimizer_latency_p99_breach:{latency_p99_ms:.3f}ms>{pol.max_optimizer_latency_p99_ms:.3f}ms",
+        ),
+        (
+            "weight_l1_drift_vs_autopilot",
+            weight_l1_drift <= pol.max_weight_l1_drift_vs_autopilot + 1e-9,
+            "blocking",
+            round(weight_l1_drift, 6),
+            pol.max_weight_l1_drift_vs_autopilot,
+            f"weight_l1_drift_breach:{weight_l1_drift:.4f}>{pol.max_weight_l1_drift_vs_autopilot:.4f}",
+        ),
+        (
+            "min_clean_shadow_ticks",
+            clean_shadow_ticks >= pol.min_clean_shadow_ticks,
+            "readiness",
+            clean_shadow_ticks,
+            pol.min_clean_shadow_ticks,
+            f"insufficient_clean_shadow_ticks:{clean_shadow_ticks}<{pol.min_clean_shadow_ticks}",
+        ),
+        (
+            "min_clean_hours",
+            clean_hours + 1e-9 >= pol.min_clean_hours,
+            "readiness",
+            round(clean_hours, 4),
+            pol.min_clean_hours,
+            f"insufficient_clean_hours:{clean_hours:.2f}<{pol.min_clean_hours:.2f}",
+        ),
+        (
+            "min_pretrade_netting_efficiency_pct",
+            avg_netting_pct + 1e-9 >= pol.min_pretrade_netting_efficiency_pct,
+            "readiness",
+            round(avg_netting_pct, 4),
+            pol.min_pretrade_netting_efficiency_pct,
+            f"low_pretrade_netting_efficiency:{avg_netting_pct:.2f}%<{pol.min_pretrade_netting_efficiency_pct:.2f}%",
+        ),
+        (
+            "min_cumulative_fee_savings_usd",
+            cum_fee_savings_usd + 1e-9 >= pol.min_cumulative_fee_savings_usd,
+            "readiness",
+            round(cum_fee_savings_usd, 4),
+            pol.min_cumulative_fee_savings_usd,
+            f"insufficient_cumulative_fee_savings:{cum_fee_savings_usd:.2f}<{pol.min_cumulative_fee_savings_usd:.2f}",
+        ),
+    ]
+
+    checks: list[dict[str, Any]] = []
+    blocking_reasons: list[str] = []
+    readiness_reasons: list[str] = []
+    for name, passed, severity, actual, threshold, fail_reason in gate_specs:
+        checks.append({
+            "name": name, "passed": bool(passed), "severity": severity,
+            "actual": actual, "threshold": threshold, "reason": "" if passed else fail_reason,
+        })
+        if not passed:
+            (blocking_reasons if severity == "blocking" else readiness_reasons).append(fail_reason)
+
+    status: PromotionGateStatus = "BLOCKED" if blocking_reasons else ("NOT_READY" if readiness_reasons else "READY")
+    return UnifiedPortfolioPromotionVerdict(
+        status=status,
+        eligible_for_cutover=(status == "READY"),
+        checks=checks,
+        failed_reasons=[*blocking_reasons, *readiness_reasons],
+        summary_metrics={
+            "clean_shadow_ticks": int(clean_shadow_ticks),
+            "total_shadow_ticks": int(len(rows)),
+            "clean_hours": round(float(clean_hours), 4),
+            "avg_pretrade_netting_efficiency_pct": round(float(avg_netting_pct), 4),
+            "cumulative_fee_savings_usd": round(float(cum_fee_savings_usd), 4),
+            "optimizer_latency_p99_ms": round(float(latency_p99_ms), 4),
+            "weight_l1_drift_vs_autopilot": round(float(weight_l1_drift), 6),
+            "weight_drift_measured": bool(weight_drift_measured),
+            "hard_violations_count": int(hard_violations_count),
+            "reconciliation_parity": bool(reconciliation_parity),
+        },
+        evaluated_at_utc=_format_utc(_opt_float(snap.get("observed_at_ms"))),
+    )

@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 import html
 import json
 import math
+import os
 from pathlib import Path
 import time
 from typing import Any, Mapping, Sequence
@@ -28,6 +29,16 @@ from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import persistence_clock as pc
+from hl_quant.data.borrow_rates_public import (
+    BorrowGateDecision,
+    BorrowReserveState,
+    evaluate_borrow_gate,
+    fetch_live_borrow_reserves,
+)
+from hl_quant.data.market_data_bus import (
+    extract_mids_and_ctxs_from_bus,
+    load_fresh_bus_snapshot,
+)
 from hl_quant.hl_autopilot import (
     accrue_treasury_yield,
     apply_treasury_auto_sweep_to_state,
@@ -418,6 +429,8 @@ class SpotPerpOpportunity:
     borrow_verified: bool | None = None
     borrow_venue: str | None = None
     borrow_available_usd: float | None = None
+    borrow_rate_source: str | None = None
+    borrow_utilization_pct: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -537,8 +550,11 @@ class SpotPerpPaperConfig:
     enable_reverse_carry: bool = False
     default_spot_borrow_apr_pct: float = 5.0
     require_verified_live_borrow: bool = False  # Prod strict gate: require live verified borrow quote & APR instead of flat default
+    use_live_borrow_rates: bool = False  # Query HyperCore allBorrowLendReserveStates + fail-closed utilization gate
     max_borrow_quote_age_ms: int = 300_000
-    max_borrow_utilization_pct: float = 95.0
+    max_borrow_utilization_pct: float = 85.0
+    min_borrow_available_usd: float = 50_000.0
+    borrow_fail_closed_on_missing: bool = False
     min_roe_excess_over_reserve_apr_pct: float = 0.0
     tier0_lending_apr_pct: float = 5.79
     min_tick_interval_ms: int = 0  # 0 preserves hourly idempotency; >0 enables sub-hourly cadence
@@ -1241,12 +1257,66 @@ def fetch_boros_hl_fixed_rates(client: httpx.Client) -> dict[str, float]:
     return out
 
 
+def _bus_enabled() -> bool:
+    return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def load_perp_contexts_from_bus(
+    *,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
+    max_age_s: float = 30.0,
+    now_ms: int | None = None,
+) -> tuple[dict[str, dict[str, Any]] | None, dict[str, Any] | None]:
+    """Extract HyperCore perp contexts from a fresh shared MarketDataBus snapshot (or ``(None, None)``)."""
+    if bus_snapshot is None and bus_data_root is None and not _bus_enabled():
+        return None, None
+    snap = bus_snapshot
+    if snap is None:
+        snap = load_fresh_bus_snapshot(bus_data_root, max_age_s=max_age_s, now_ms=now_ms)
+        if snap is None and bus_data_root is not None and _bus_enabled():
+            snap = load_fresh_bus_snapshot(None, max_age_s=max_age_s, now_ms=now_ms)
+    if snap is None:
+        return None, None
+    mids, ctxs = extract_mids_and_ctxs_from_bus(snap)
+    perps: dict[str, dict[str, Any]] = {}
+    for coin, ctx in ctxs.items():
+        mark = _f(ctx.get("mark_px"), _f(mids.get(coin)))
+        funding_raw = ctx.get("funding_rate_h", ctx.get("funding"))
+        oi_usd_raw = ctx.get("oi_usd")
+        day_vol_raw = ctx.get("day_vol_usd")
+        if mark <= 0 or funding_raw is None or oi_usd_raw is None or day_vol_raw is None:
+            continue
+        oi_usd = _f(oi_usd_raw)
+        day_vol = _f(day_vol_raw)
+        if oi_usd <= 0 or day_vol <= 0:
+            continue
+        oracle = _f(ctx.get("oracle_px"))
+        perps[coin] = {
+            "coin": coin,
+            "mark_px": mark,
+            "oracle_px": oracle if oracle > 0 else mark,
+            "funding_rate_h": _f(funding_raw),
+            "day_vol_usd": day_vol,
+            "oi_usd": oi_usd,
+            "only_isolated": bool(ctx.get("only_isolated", False)),
+            "max_leverage": int(ctx.get("max_leverage") or 10),
+        }
+    if not perps:
+        return None, None
+    return perps, snap
+
+
 def fetch_matched_spot_perp_markets(
     client: httpx.Client,
     *,
     info_url: str = HL_INFO_URL,
     min_spot_vol_usd: float = 10_000.0,
     include_bases: set[str] | None = None,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
+    bus_max_age_s: float = 30.0,
+    now_ms: int | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch HyperCore USDC spot pairs matched cleanly via ``ctx['coin']`` to HyperCore perps.
 
@@ -1257,32 +1327,48 @@ def fetch_matched_spot_perp_markets(
     """
     held_bases = set(include_bases or set())
     held_upper = {b.upper() for b in held_bases}
-    p_resp = client.post(info_url, json={"type": "metaAndAssetCtxs"})
-    p_resp.raise_for_status()
-    p_meta, p_ctxs = p_resp.json()
-    perps: dict[str, dict[str, Any]] = {}
-    for u, ctx in zip(p_meta.get("universe") or [], p_ctxs or [], strict=False):
-        if u.get("isDelisted"):
-            continue
-        coin = str(u.get("name") or "").strip()
-        mark = _f(ctx.get("markPx"))
-        if not coin or mark <= 0:
-            continue
-        perps[coin] = {
-            "coin": coin,
-            "mark_px": mark,
-            "oracle_px": _f(ctx.get("oraclePx")) if _f(ctx.get("oraclePx")) > 0 else mark,
-            "funding_rate_h": _f(ctx.get("funding")),
-            "day_vol_usd": _f(ctx.get("dayNtlVlm")),
-            "oi_usd": _f(ctx.get("openInterest")) * mark,
-            "only_isolated": bool(u.get("onlyIsolated", False))
-            or str(u.get("marginMode") or "") in {"strictIsolated", "noCross", "onlyIsolated"},
-            "max_leverage": int(u.get("maxLeverage") or 10),
-        }
+    bus_perps, resolved_snap = load_perp_contexts_from_bus(
+        bus_snapshot=bus_snapshot,
+        bus_data_root=bus_data_root,
+        max_age_s=bus_max_age_s,
+        now_ms=now_ms,
+    )
+    if bus_perps is not None:
+        perps = bus_perps
+    else:
+        p_resp = client.post(info_url, json={"type": "metaAndAssetCtxs"})
+        p_resp.raise_for_status()
+        p_meta, p_ctxs = p_resp.json()
+        perps = {}
+        for u, ctx in zip(p_meta.get("universe") or [], p_ctxs or [], strict=False):
+            if u.get("isDelisted"):
+                continue
+            coin = str(u.get("name") or "").strip()
+            mark = _f(ctx.get("markPx"))
+            if not coin or mark <= 0:
+                continue
+            perps[coin] = {
+                "coin": coin,
+                "mark_px": mark,
+                "oracle_px": _f(ctx.get("oraclePx")) if _f(ctx.get("oraclePx")) > 0 else mark,
+                "funding_rate_h": _f(ctx.get("funding")),
+                "day_vol_usd": _f(ctx.get("dayNtlVlm")),
+                "oi_usd": _f(ctx.get("openInterest")) * mark,
+                "only_isolated": bool(u.get("onlyIsolated", False))
+                or str(u.get("marginMode") or "") in {"strictIsolated", "noCross", "onlyIsolated"},
+                "max_leverage": int(u.get("maxLeverage") or 10),
+            }
 
-    s_resp = client.post(info_url, json={"type": "spotMetaAndAssetCtxs"})
-    s_resp.raise_for_status()
-    s_meta, s_ctxs = s_resp.json()
+    if (
+        resolved_snap is not None
+        and isinstance(resolved_snap.get("spot_meta_and_ctxs"), list)
+        and len(resolved_snap["spot_meta_and_ctxs"]) == 2
+    ):
+        s_meta, s_ctxs = resolved_snap["spot_meta_and_ctxs"]
+    else:
+        s_resp = client.post(info_url, json={"type": "spotMetaAndAssetCtxs"})
+        s_resp.raise_for_status()
+        s_meta, s_ctxs = s_resp.json()
     tokens_by_idx = {int(t["index"]): t for t in (s_meta.get("tokens") or [])}
     univ_by_name = {str(u.get("name")): u for u in (s_meta.get("universe") or [])}
 
@@ -1350,6 +1436,55 @@ def fetch_matched_spot_perp_markets(
     return rows
 
 
+def _evaluate_spot_perp_live_borrow(
+    spot_token: str,
+    base_symbol: str,
+    *,
+    is_proxy_hedge: bool,
+    notional_usd: float,
+    reserves: Mapping[str, BorrowReserveState] | None,
+    cfg: SpotPerpPaperConfig,
+    now_ms: int,
+    fail_closed_override: bool | None = None,
+) -> BorrowGateDecision:
+    fail_closed = (
+        bool(cfg.borrow_fail_closed_on_missing or cfg.require_verified_live_borrow)
+        if fail_closed_override is None
+        else bool(fail_closed_override)
+    )
+    max_age_s = max(1.0, float(cfg.max_borrow_quote_age_ms) / 1000.0)
+    decision = evaluate_borrow_gate(
+        spot_token,
+        notional_usd,
+        reserves,
+        default_borrow_apr_pct=cfg.default_spot_borrow_apr_pct,
+        max_utilization_pct=cfg.max_borrow_utilization_pct,
+        min_available_usd=cfg.min_borrow_available_usd,
+        max_age_s=max_age_s,
+        now_ms=now_ms,
+        fail_closed_on_missing=fail_closed,
+    )
+    if (
+        decision.source in {"missing", "default_fallback"}
+        and not is_proxy_hedge
+        and str(spot_token).strip().upper() != str(base_symbol).strip().upper()
+    ):
+        alt = evaluate_borrow_gate(
+            base_symbol,
+            notional_usd,
+            reserves,
+            default_borrow_apr_pct=cfg.default_spot_borrow_apr_pct,
+            max_utilization_pct=cfg.max_borrow_utilization_pct,
+            min_available_usd=cfg.min_borrow_available_usd,
+            max_age_s=max_age_s,
+            now_ms=now_ms,
+            fail_closed_on_missing=fail_closed,
+        )
+        if alt.source not in {"missing", "default_fallback"}:
+            return alt
+    return decision
+
+
 def scan_spot_perp_opportunities(
     client: httpx.Client | None = None,
     *,
@@ -1366,6 +1501,9 @@ def scan_spot_perp_opportunities(
     funding_history_map: dict[str, Any] | None = None,
     funding_history_cache: dict[str, list[float]] | None = None,
     borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None = None,
+    borrow_reserves: Mapping[str, BorrowReserveState] | None = None,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
 ) -> SpotPerpScanSnapshot:
     """Scan all matched HyperCore Spot+Perp pairs with L2 VWAP slippage, fees, and payback."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -1391,6 +1529,9 @@ def scan_spot_perp_opportunities(
                 info_url=info_url,
                 min_spot_vol_usd=10_000.0,
                 include_bases=held_bases,
+                bus_snapshot=bus_snapshot,
+                bus_data_root=bus_data_root,
+                now_ms=ts_ms,
             )
         else:
             raw_markets = list(markets)
@@ -1407,6 +1548,19 @@ def scan_spot_perp_opportunities(
         boros_rates: dict[str, float] = {}
         if fetch_boros and http_client is not None:
             boros_rates = fetch_boros_hl_fixed_rates(http_client)
+
+        live_borrow_reserves: Mapping[str, BorrowReserveState] | None = borrow_reserves
+        if (
+            live_borrow_reserves is None
+            and cfg.use_live_borrow_rates
+            and cfg.enable_reverse_carry
+            and http_client is not None
+        ):
+            live_borrow_reserves = fetch_live_borrow_reserves(
+                http_client,
+                info_url=info_url,
+                now_ms=ts_ms,
+            )
 
         def _default_book(coin_key: str) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
             assert http_client is not None
@@ -1448,8 +1602,31 @@ def scan_spot_perp_opportunities(
             borrow_verified: bool | None = None
             borrow_venue: str | None = None
             borrow_available_usd: float | None = None
+            borrow_rate_source: str | None = None
+            borrow_utilization_pct: float | None = None
             borrow_reject_reason: str | None = None
-            if is_reverse and (cfg.require_verified_live_borrow or borrow_quotes is not None):
+            if is_reverse and borrow_quotes is None and (cfg.use_live_borrow_rates or live_borrow_reserves is not None):
+                b_dec = _evaluate_spot_perp_live_borrow(
+                    spot_tok,
+                    base,
+                    is_proxy_hedge=is_proxy,
+                    notional_usd=target_clip,
+                    reserves=live_borrow_reserves,
+                    cfg=cfg,
+                    now_ms=ts_ms,
+                )
+                borrow_apr = float(b_dec.borrow_apr_pct)
+                borrow_rate_source = b_dec.source
+                borrow_utilization_pct = b_dec.utilization_pct
+                if b_dec.available_liquidity_usd > 0.0:
+                    borrow_available_usd = b_dec.available_liquidity_usd
+                if b_dec.blocked:
+                    borrow_verified = False
+                    borrow_reject_reason = f"live_borrow_blocked:{b_dec.block_reason}"
+                elif b_dec.source not in {"default_fallback", "stale_fallback", "missing"}:
+                    borrow_verified = True
+                    borrow_venue = b_dec.source
+            elif is_reverse and (cfg.require_verified_live_borrow or borrow_quotes is not None):
                 b_ver = verify_live_borrow_availability(
                     spot_tok,
                     required_notional_usd=target_clip,
@@ -1476,7 +1653,10 @@ def scan_spot_perp_opportunities(
                     borrow_apr = float(b_ver.borrow_apr_pct)
                     borrow_verified = True
                     borrow_venue = b_ver.venue
+                    borrow_rate_source = b_ver.venue
                     borrow_available_usd = b_ver.available_liquidity_usd
+                    if b_ver.selected_quote is not None:
+                        borrow_utilization_pct = b_ver.selected_quote.utilization_pct
                 else:
                     borrow_verified = False
                     if b_ver.available_liquidity_usd > 0.0:
@@ -1772,6 +1952,8 @@ def scan_spot_perp_opportunities(
                     borrow_verified=borrow_verified,
                     borrow_venue=borrow_venue,
                     borrow_available_usd=borrow_available_usd,
+                    borrow_rate_source=borrow_rate_source,
+                    borrow_utilization_pct=borrow_utilization_pct,
                 )
             )
 
@@ -1824,7 +2006,7 @@ def _sanitize_spot_perp_position(raw_pos: dict[str, Any], cfg: SpotPerpPaperConf
     for streak_k in ("missing_streak", "hard_flip_streak", "underwater_roe_streak"):
         if streak_k in pos:
             pos[streak_k] = _sanitize_streak_val(pos.get(streak_k))
-    for opt_k in ("boros_locked_apr_pct", "spot_limit_px", "perp_limit_px", "alo_effective_cost_bps", "mae_bps", "mfe_bps"):
+    for opt_k in ("boros_locked_apr_pct", "spot_limit_px", "perp_limit_px", "alo_effective_cost_bps", "mae_bps", "mfe_bps", "borrow_utilization_pct"):
         if opt_k in pos:
             pos[opt_k] = _opt_f(pos.get(opt_k))
     float_defaults: dict[str, float] = {
@@ -2260,6 +2442,9 @@ def run_spot_perp_paper_tick(
     data_root: Path | None = None,
     info_url: str = HL_INFO_URL,
     borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None = None,
+    borrow_reserves: Mapping[str, BorrowReserveState] | None = None,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent single-venue HyperCore Spot+Perp + 10% HLP paper tick."""
     squeeze_coins = _extract_upside_squeeze_coins(liq_signals)
@@ -2335,6 +2520,19 @@ def run_spot_perp_paper_tick(
             for _m in markets:
                 if isinstance(_m, dict) and isinstance(_m.get("funding_history"), (list, tuple)):
                     raw_m_hist_by_base[str(_m.get("base_symbol") or "")] = _coerce_rate_list(_m["funding_history"])
+        eff_borrow_reserves: Mapping[str, BorrowReserveState] | None = borrow_reserves
+        if (
+            eff_borrow_reserves is None
+            and cfg.use_live_borrow_rates
+            and cfg.enable_reverse_carry
+            and http_client is not None
+        ):
+            eff_borrow_reserves = fetch_live_borrow_reserves(
+                http_client,
+                info_url=info_url,
+                cache_path=eff_data_root / "hl_borrow_reserves_cache.json",
+                now_ms=ts_ms,
+            )
         scan = scan_spot_perp_opportunities(
             http_client,
             cfg=cfg,
@@ -2349,6 +2547,9 @@ def run_spot_perp_paper_tick(
             funding_history_map=state.get("funding_history_by_symbol") or {},
             funding_history_cache=fh_cache,
             borrow_quotes=borrow_quotes,
+            borrow_reserves=eff_borrow_reserves,
+            bus_snapshot=bus_snapshot,
+            bus_data_root=bus_data_root or (eff_data_root if _bus_enabled() else None),
         )
 
         def _default_book(coin_key: str) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
@@ -2566,7 +2767,23 @@ def run_spot_perp_paper_tick(
 
             borrow_fee_usd = 0.0
             if is_rev and pos_dt_hours > 0.0:
-                if borrow_quotes is not None:
+                if borrow_quotes is None and (cfg.use_live_borrow_rates or eff_borrow_reserves is not None):
+                    b_acc_dec = _evaluate_spot_perp_live_borrow(
+                        str(pos.get("spot_token") or base),
+                        base,
+                        is_proxy_hedge=bool(pos.get("is_proxy_hedge", False)),
+                        notional_usd=max(spot_notional, 1.0),
+                        reserves=eff_borrow_reserves,
+                        cfg=cfg,
+                        now_ms=ts_ms,
+                        fail_closed_override=False,
+                    )
+                    if b_acc_dec.source not in {"default_fallback", "stale_fallback", "missing"}:
+                        pos["borrow_apr_pct"] = float(b_acc_dec.borrow_apr_pct)
+                        pos["borrow_rate_source"] = b_acc_dec.source
+                        pos["borrow_utilization_pct"] = float(b_acc_dec.utilization_pct)
+                        pos["borrow_venue"] = b_acc_dec.source
+                elif borrow_quotes is not None:
                     b_acc_ver = verify_live_borrow_availability(
                         str(pos.get("spot_token") or base),
                         required_notional_usd=max(spot_notional, 1.0),
@@ -2579,6 +2796,9 @@ def run_spot_perp_paper_tick(
                         pos["borrow_apr_pct"] = float(b_acc_ver.borrow_apr_pct)
                         pos["borrow_verified"] = True
                         pos["borrow_venue"] = b_acc_ver.venue
+                        pos["borrow_rate_source"] = b_acc_ver.venue
+                        if b_acc_ver.selected_quote is not None:
+                            pos["borrow_utilization_pct"] = b_acc_ver.selected_quote.utilization_pct
                 b_apr = _f(pos.get("borrow_apr_pct"), cfg.default_spot_borrow_apr_pct)
                 borrow_fee_usd = spot_notional * (b_apr / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
                 free_cash = round(free_cash - borrow_fee_usd, 4)
@@ -4250,9 +4470,44 @@ def run_spot_perp_paper_tick(
                 open_borrow_apr = float(opp.borrow_apr_pct)
                 open_borrow_verified = opp.borrow_verified
                 open_borrow_venue = opp.borrow_venue
+                open_borrow_rate_source = opp.borrow_rate_source
+                open_borrow_utilization_pct = opp.borrow_utilization_pct
                 open_ewma24_dir = ewma24_dir_open
                 open_expected_roe = expected_roe
-                if opp.direction == "reverse" and (cfg.require_verified_live_borrow or borrow_quotes is not None):
+                if (
+                    opp.direction == "reverse"
+                    and borrow_quotes is None
+                    and (cfg.use_live_borrow_rates or eff_borrow_reserves is not None)
+                ):
+                    b_open_dec = _evaluate_spot_perp_live_borrow(
+                        opp.spot_token,
+                        opp.base_symbol,
+                        is_proxy_hedge=opp.is_proxy_hedge,
+                        notional_usd=notional,
+                        reserves=eff_borrow_reserves,
+                        cfg=cfg,
+                        now_ms=ts_ms,
+                    )
+                    open_borrow_rate_source = b_open_dec.source
+                    open_borrow_utilization_pct = b_open_dec.utilization_pct
+                    if b_open_dec.blocked:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=opp.base_symbol,
+                            venue="hyperliquid",
+                            apr_pct=open_expected_roe,
+                            reason="other",
+                            detail=f"live_borrow_blocked:{b_open_dec.block_reason}",
+                            direction=opp.direction,
+                            borrow_apr_pct=float(b_open_dec.borrow_apr_pct),
+                        )
+                        continue
+                    open_borrow_apr = float(b_open_dec.borrow_apr_pct)
+                    if b_open_dec.source not in {"default_fallback", "stale_fallback", "missing"}:
+                        open_borrow_verified = True
+                        open_borrow_venue = b_open_dec.source
+                elif opp.direction == "reverse" and (cfg.require_verified_live_borrow or borrow_quotes is not None):
                     b_open_ver = verify_live_borrow_availability(
                         opp.spot_token,
                         required_notional_usd=notional,
@@ -4555,6 +4810,8 @@ def run_spot_perp_paper_tick(
                     "borrow_apr_pct": open_borrow_apr,
                     "borrow_verified": open_borrow_verified,
                     "borrow_venue": open_borrow_venue,
+                    "borrow_rate_source": open_borrow_rate_source,
+                    "borrow_utilization_pct": open_borrow_utilization_pct,
                     "cum_borrow_usd": 0.0,
                     "opened_at_utc": obs_utc,
                     "execution_mode": open_exec_mode,
@@ -4579,6 +4836,8 @@ def run_spot_perp_paper_tick(
                         "spot_pair": opp.spot_pair,
                         "direction": opp.direction,
                         "borrow_apr_pct": round(_f(open_borrow_apr, 0.0), 4),
+                        "borrow_rate_source": open_borrow_rate_source,
+                        "borrow_utilization_pct": open_borrow_utilization_pct,
                         "notional_usd": round(notional, 2),
                         "spot_notional_usd": round(notional, 2),
                         "margin_locked_usd": round(max(0.0, perp_margin_after_fee - khype_borrowed_open), 2),

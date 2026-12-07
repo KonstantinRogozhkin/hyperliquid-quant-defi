@@ -1,0 +1,308 @@
+# Neutral Autopilot Allocator declarative CLI defaults & env-override mapping.
+# Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
+version: "2.2.0"
+strategy_id: "autopilot"
+
+value_flags:
+  min-stat-arb-weight:
+    env: "HL_AP_MIN_STAT_ARB_WEIGHT"
+    default: "0.18"
+  stat-arb-pre-gate-cap-weight:
+    env: "HL_AP_STAT_ARB_PRE_CAP"
+    default: "0.24"
+  stat-arb-post-gate-target-weight:
+    env: "HL_AP_STAT_ARB_POST_TARGET"
+    default: "0.24"
+  stat-arb-post-gate-cap-weight:
+    env: "HL_AP_STAT_ARB_POST_CAP"
+    default: "0.28"
+  min-micro-alpha-weight:
+    env: "HL_AP_MIN_MICRO_ALPHA_WEIGHT"
+    default: "0.02"
+  micro-alpha-pre-gate-cap-weight:
+    env: "HL_AP_MICRO_ALPHA_PRE_CAP"
+    default: "0.05"
+  micro-alpha-post-gate-target-weight:
+    env: "HL_AP_MICRO_ALPHA_POST_TARGET"
+    default: "0.08"
+  micro-alpha-post-gate-cap-weight:
+    env: "HL_AP_MICRO_ALPHA_POST_CAP"
+    default: "0.10"
+  min-healthy-cex-dex-weight:
+    env: "HL_AP_MIN_CEX_DEX_WEIGHT"
+    default: "0.12"
+  min-xs-funding-shock-weight:
+    env: "HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT"
+    default: "0.04"
+  min-xs-session-vol-weight:
+    env: "HL_AP_MIN_XS_SESSION_VOL_WEIGHT"
+    default: "0.04"
+  min-xs-clv-pressure-weight:
+    env: "HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT"
+    default: "0.0"
+  min-xs-funding-vr-weight:
+    env: "HL_AP_MIN_XS_FUNDING_VR_WEIGHT"
+    default: "0.03"
+  min-xsec-alpha-weight:
+    env: "HL_AP_MIN_XSEC_ALPHA_WEIGHT"
+    default: "0.03"
+  max-tier0-reserve-weight:
+    env: "HL_AP_MAX_TIER0_WEIGHT"
+    default: "0.16"
+  carry-tilt-strength:
+    env: "HL_AP_CARRY_TILT"
+    default: "1.0"
+  target-hlp-reserve-weight:
+    env: "HL_AP_TARGET_HLP_WEIGHT"
+    default: "0.0"
+  max-hlp-reserve-weight:
+    env: "HL_AP_MAX_HLP_WEIGHT"
+    default: "0.05"
+  unhedged-hlp-reserve-cap:
+    env: "HL_AP_UNHEDGED_HLP_CAP"
+    default: "0.05"
+  max-yield-stack-weight:
+    env: "HL_AP_MAX_YIELD_STACK_WEIGHT"
+    default: "0.20"
+  max-single-protocol-yield-stack-weight:
+    env: "HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT"
+    default: "0.05"
+  min-lookthrough-tier0-weight:
+    env: "HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT"
+    default: "0.15"
+  min-tier0-lockup-floor-weight:
+    env: "HL_AP_MIN_TIER0_LOCKUP_FLOOR_WEIGHT"
+    default: "0.05"
+  idle-sleeve-max-deployed-frac:
+    env: "HL_AP_IDLE_SLEEVE_MAX_DEPLOYED_FRAC"
+    default: "0.30"
+  rebalance-deadband-pct:
+    env: "HL_AP_REBALANCE_DEADBAND_PCT"
+    default: "8.0"
+  rebalance-l1-deadband-pct:
+    env: "HL_AP_REBALANCE_L1_DEADBAND_PCT"
+    default: "10.0"
+  min-rebalance-interval-hours:
+    env: "HL_AP_MIN_REBAL_INTERVAL_HOURS"
+    default: "48.0"
+  max-rebalance-step-weight:
+    env: "HL_AP_MAX_REBALANCE_STEP_WEIGHT"
+    default: "0.06"
+  min-rebalance-cost-deployed-frac:
+    env: "HL_AP_MIN_REBAL_COST_DEPLOYED_FRAC"
+    default: "0.25"
+  min-rebalance-gain-to-cost-ratio:
+    env: "HL_AP_MIN_REBAL_GAIN_COST_RATIO"
+    default: "3.0"
+  reserve-to-alpha-gain-horizon-days:
+    env: "HL_AP_RESERVE_TO_ALPHA_GAIN_HORIZON_DAYS"
+    default: "14.0"
+  target-weight-ewma-alpha:
+    env: "HL_AP_TARGET_WEIGHT_EWMA_ALPHA"
+    default: "0.15"
+  reserve-to-alpha-deadband-pct:
+    env: "HL_AP_RESERVE_TO_ALPHA_DEADBAND_PCT"
+    default: "3.0"
+  reserve-to-alpha-cooldown-hours:
+    env: "HL_AP_RESERVE_TO_ALPHA_COOLDOWN_HOURS"
+    default: "4.0"
+  min-crisis-cta-floor-weight:
+    env: "HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT"
+    default: "0.0"
+  max-directional-weight:
+    env: "HL_AP_MAX_DIRECTIONAL_WEIGHT"
+    default: "0.05"
+  cta-universe:
+    env: "HL_AP_CTA_UNIVERSE"
+    default: "BTC,ETH,SOL,HYPE,PAXG,DOGE,LINK,AAVE,SUI,AVAX,TAO,BNB,XRP,xyz:SILVER,xyz:CL,xyz:BRENTOIL,xyz:PLATINUM,xyz:COPPER,xyz:EUR,xyz:JPY,xyz:SP500,xyz:XYZ100"
+  cta-tsmom-horizons:
+    env: "HL_AP_CTA_TSMOM_HORIZONS"
+    default: "10,20,40,60"
+  cta-hip3-tsmom-horizons:
+    env: "HL_AP_CTA_HIP3_TSMOM_HORIZONS"
+    default: "10,20,40,60"
+  cta-hip3-macro-bucket-share:
+    env: "HL_AP_CTA_HIP3_MACRO_BUCKET_SHARE"
+    default: "0.30"
+  cta-bucket-split-mode:
+    env: "HL_AP_CTA_BUCKET_SPLIT_MODE"
+    default: "risk_budget"
+  cta-carry-tilt-mode:
+    env: "HL_AP_CTA_CARRY_TILT_MODE"
+    default: "symmetric"
+  cta-min-open-weight:
+    env: "HL_AP_CTA_MIN_OPEN_WEIGHT"
+    default: "0.004"
+  cta-weight-deadband:
+    env: "HL_AP_CTA_WEIGHT_DEADBAND"
+    default: "0.015"
+  cta-short-confirm-z:
+    env: "HL_AP_CTA_SHORT_CONFIRM_Z"
+    default: "0.0"
+  cta-turnover-cost-bps:
+    env: "HL_AP_CTA_TURNOVER_COST_BPS"
+    default: "1.5"
+  cta-target-ann-vol:
+    env: "HL_AP_CTA_TARGET_ANN_VOL"
+    default: "0.15"
+  cta-chandelier-atr-mult:
+    env: "HL_AP_CTA_CHANDELIER_ATR_MULT"
+    default: "0.0"
+  cta-short-trailing-stop-pct:
+    env: "HL_AP_CTA_SHORT_TRAILING_STOP_PCT"
+    default: "0.0"
+  micro-alpha-unproven-cap-weight:
+    env: "HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT"
+    default: "0.03"
+  boros-min-closed-trades:
+    env: "HL_AP_BOROS_MIN_CLOSED_TRADES"
+    default: "15"
+  hip3-min-closed-trades:
+    env: "HL_AP_HIP3_MIN_CLOSED_TRADES"
+    default: "10"
+  max-hip3-weight:
+    env: "HL_AP_MAX_HIP3_WEIGHT"
+    default: "0.02"
+  yield-collateral-usdh-apr-pct:
+    env: "HL_AP_YIELD_COLLATERAL_USDH_APR_PCT"
+    default: "2.55"
+  yield-collateral-susde-apr-pct:
+    env: "HL_AP_YIELD_COLLATERAL_SUSDE_APR_PCT"
+    default: "5.14"
+  yield-collateral-max-susde-nav-share:
+    env: "HL_AP_MAX_SUSDE_NAV_SHARE"
+    default: "0.15"
+  max-portable-alpha-overlay-weight:
+    env: "HL_AP_MAX_PORTABLE_ALPHA_OVERLAY_WEIGHT"
+    default: "0.22"
+  portable-alpha-target-port-vol-pct:
+    env: "HL_AP_PORTABLE_ALPHA_TARGET_VOL_PCT"
+    default: "4.5"
+  portable-alpha-dd-brake-start-pct:
+    env: "HL_AP_PORTABLE_ALPHA_DD_START_PCT"
+    default: "1.5"
+  portable-alpha-dd-brake-zero-pct:
+    env: "HL_AP_PORTABLE_ALPHA_DD_ZERO_PCT"
+    default: "2.5"
+  portable-alpha-min-stressed-mmr-x:
+    env: "HL_AP_PORTABLE_ALPHA_MIN_MMR_X"
+    default: "8.0"
+  portable-alpha-zero-netting-margin-cap:
+    env: "HL_AP_PORTABLE_ALPHA_ZERO_NET_CAP"
+    default: "0.45"
+  portable-alpha-rebal-deadband-pct:
+    env: "HL_AP_PORTABLE_ALPHA_REBAL_DEADBAND_PCT"
+    default: "1.5"
+  max-xs-cluster-weight:
+    env: "HL_AP_MAX_XS_CLUSTER_WEIGHT"
+    default: "0.32"
+  max-daily-hlp-inflow-weight:
+    env: "HL_AP_MAX_DAILY_HLP_INFLOW_WEIGHT"
+    default: "0.025"
+
+bool_flags:
+  uncertainty_adjusted_payback:
+    env: "HL_AP_UNCERTAINTY_ADJUSTED_PAYBACK"
+    default: true
+    true_flag: "--uncertainty-adjusted-payback"
+    false_flag: "--no-uncertainty-adjusted-payback"
+  enable_alpha_ewma_accelerator:
+    env: "HL_AP_ENABLE_ALPHA_EWMA_ACCELERATOR"
+    default: false
+    true_flag: "--enable-alpha-ewma-accelerator"
+    false_flag: "--no-alpha-ewma-accelerator"
+  enable_scoped_cap_remediation:
+    env: "HL_AP_ENABLE_SCOPED_CAP_REMEDIATION"
+    default: true
+    true_flag: "--enable-scoped-cap-remediation"
+    false_flag: "--no-scoped-cap-remediation"
+  sweep_all_idle_cash:
+    env: "HL_AP_SWEEP_ALL_IDLE_CASH"
+    default: false
+    true_flag: "--sweep-all-idle-cash"
+    false_flag: "--no-sweep-all-idle-cash"
+  enable_yield_stack_priority_sweep:
+    env: "HL_AP_ENABLE_YIELD_STACK_PRIORITY_SWEEP"
+    default: true
+    true_flag: "--enable-yield-stack-priority-sweep"
+    false_flag: "--no-yield-stack-priority-sweep"
+  enable_policy_floor_fast_path:
+    env: "HL_AP_ENABLE_POLICY_FLOOR_FAST_PATH"
+    default: true
+    true_flag: "--enable-policy-floor-fast-path"
+    false_flag: "--no-policy-floor-fast-path"
+  cta_funding_carry_tilt:
+    env: "HL_AP_CTA_FUNDING_CARRY_TILT"
+    default: true
+    true_flag: "--enable-cta-funding-carry-tilt"
+    false_flag: "--no-cta-funding-carry-tilt"
+  cta_hip3_equities:
+    env: "HL_AP_CTA_HIP3_EQUITIES"
+    default: false
+    true_flag: "--enable-cta-hip3-equities"
+    false_flag: "--no-cta-hip3-equities"
+  enable_yield_collateral:
+    env: "HL_AP_ENABLE_YIELD_COLLATERAL"
+    default: true
+    true_flag: "--enable-yield-bearing-margin-collateral"
+    false_flag: "--no-yield-bearing-margin-collateral"
+  enable_margin_netting_recycle:
+    env: "HL_AP_ENABLE_MARGIN_NETTING_RECYCLE"
+    default: true
+    true_flag: "--enable-standing-margin-netting-recycle"
+    false_flag: "--no-standing-margin-netting-recycle"
+  enable_portable_alpha_overlay:
+    env: "HL_AP_ENABLE_PORTABLE_ALPHA_OVERLAY"
+    default: true
+    true_flag: "--enable-portable-alpha-overlay"
+    false_flag: "--no-portable-alpha-overlay"
+  cta_cov_vol_target:
+    env: "HL_AP_CTA_COV_VOL_TARGET"
+    default: true
+    true_flag: "--enable-cta-cov-vol-target"
+    false_flag: null
+  cta_donchian_blend:
+    env: "HL_AP_CTA_DONCHIAN_BLEND"
+    default: false
+    true_flag: "--enable-cta-donchian-blend"
+    false_flag: "--no-cta-donchian-blend"
+  cta_squeeze_guard:
+    env: "HL_AP_CTA_SQUEEZE_GUARD"
+    default: false
+    true_flag: "--enable-cta-squeeze-guard"
+    false_flag: "--no-cta-squeeze-guard"
+  scale_bootstrap_by_deployed:
+    env: "HL_AP_SCALE_BOOTSTRAP_BY_DEPLOYED"
+    default: true
+    true_flag: "--scale-bootstrap-by-deployed-frac"
+    false_flag: null
+  use_maker_rebal_costs:
+    env: "HL_AP_USE_MAKER_REBAL_COSTS"
+    default: true
+    true_flag: "--use-sleeve-maker-rebalance-costs"
+    false_flag: null
+  enable_cta_regime_gate:
+    env: "HL_AP_ENABLE_CTA_REGIME_GATE"
+    default: true
+    true_flag: "--enable-cta-regime-gate"
+    false_flag: null
+  cta_disable_alt_longs:
+    env: "HL_AP_CTA_DISABLE_ALT_LONGS"
+    default: true
+    true_flag: "--cta-disable-alt-longs"
+    false_flag: null
+  exclude_neg_active_spot_perp:
+    env: "HL_AP_EXCLUDE_NEG_ACTIVE_SPOT_PERP"
+    default: true
+    true_flag: "--exclude-negative-active-alpha-spot-perp"
+    false_flag: null
+  enforce_readiness_caps:
+    env: "HL_AUTOPILOT_ENFORCE_READINESS_CAPS"
+    default: false
+    true_flag: "--enforce-readiness-caps"
+    false_flag: "--no-enforce-readiness-caps"
+  perf_fee_hurdle_tier0:
+    env: "HL_AP_PERF_FEE_HURDLE_TIER0"
+    default: true
+    true_flag: "--perf-fee-hurdle-tier0"
+    false_flag: "--no-perf-fee-hurdle-tier0"

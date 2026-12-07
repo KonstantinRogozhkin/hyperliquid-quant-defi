@@ -25,6 +25,7 @@ import pandas as pd
 
 from hl_quant import alpha_families as af
 from hl_quant import hyperliquid as hl
+from hl_quant.alpha.markout import MarkoutConfig, compute_passive_markout_cost_bps
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +407,10 @@ def _sanitize_paper_position(raw_pos: dict[str, Any]) -> dict[str, Any]:
         pos["last_cex_px"] = _opt_f(pos.get("last_cex_px"))
     if "l2_spread_bps" in pos:
         pos["l2_spread_bps"] = _opt_f(pos.get("l2_spread_bps"))
+    if "adverse_markout_bps" in pos:
+        pos["adverse_markout_bps"] = max(0.0, _f(pos.get("adverse_markout_bps"), 0.0))
+    if "adverse_markout_usd" in pos:
+        pos["adverse_markout_usd"] = max(0.0, _f(pos.get("adverse_markout_usd"), 0.0))
     pos["cum_pnl_usd"] = _f(pos.get("cum_pnl_usd"), 0.0)
     for k, v in list(pos.items()):
         if isinstance(v, float) and not math.isfinite(v):
@@ -433,7 +438,7 @@ def _load_or_init_paper_state(state_path: Path, starting_capital_usd: float) -> 
             state["nav_guard_reason"] = str(state.get("nav_guard_reason") or "")
             state["nav_guard_pending_tick_hour_ms"] = _opt_int_safe(state.get("nav_guard_pending_tick_hour_ms"))
             state["nav_guard_pending_ret_pct"] = _opt_f(state.get("nav_guard_pending_ret_pct"))
-            for cum_k in ("cum_funding_usd", "cum_price_pnl_usd", "cum_costs_usd"):
+            for cum_k in ("cum_funding_usd", "cum_price_pnl_usd", "cum_costs_usd", "cum_adverse_markout_usd"):
                 if cum_k in state:
                     state[cum_k] = _f(state.get(cum_k), 0.0)
             raw_positions = state.get("positions")
@@ -546,6 +551,9 @@ def run_paper_tick(
     max_held_missing_ticks: int = 3,
     config_sleeves: list[MetamodelSleeve] | None = None,
     static_config_overrides: dict[str, Any] | None = None,
+    enable_passive_markout: bool = False,
+    markout_horizon_s: int = 60,
+    markout_config: MarkoutConfig | None = None,
 ) -> dict[str, Any]:
     """Execute one idempotent paper-trading tick and persist updated ledger."""
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -873,6 +881,7 @@ def run_paper_tick(
         price_pnl_usd = 0.0
         fund_pnl_usd = 0.0
         cost_pnl_usd = 0.0
+        tick_adverse_markout_usd = 0.0
         total_turnover = 0.0
         trade_rows: list[dict[str, Any]] = []
         new_positions: dict[str, dict[str, Any]] = {c: _sanitize_paper_position(p) for c, p in prev_pos_full.items()}
@@ -993,8 +1002,11 @@ def run_paper_tick(
 
         all_coins = sorted(set(prev_pos.keys()) | set(targets.keys()))
         cost_pnl_usd = 0.0
+        tick_adverse_markout_usd = 0.0
         total_turnover = 0.0
         coin_trade_cost: dict[str, float] = {}
+        coin_markout_bps: dict[str, float] = {}
+        coin_markout_usd: dict[str, float] = {}
         trade_rows = []
         hl_frac = l2_spread_fraction if hl_spread_fraction is None else hl_spread_fraction
 
@@ -1008,7 +1020,20 @@ def run_paper_tick(
             q_s = quotes.get(coin)
             raw_stale_sp = _opt_f(stale_p.get("l2_spread_bps"))
             l2_sp_s = q_s.spread_bps if q_s is not None else (raw_stale_sp if raw_stale_sp is not None else 10.0)
-            hl_eff_s = hl_fee_bps + hl_frac * l2_sp_s
+            adv_mk_bps_s = 0.0
+            adv_mk_usd_s = 0.0
+            if enable_passive_markout and dhw_s > 0.0:
+                mk_est_s = compute_passive_markout_cost_bps(
+                    coin,
+                    maker_fee_bps=hl_fee_bps,
+                    horizon_s=markout_horizon_s,
+                    half_spread_bps=0.5 * l2_sp_s,
+                    config=markout_config,
+                )
+                adv_mk_bps_s = mk_est_s.adverse_markout_bps
+                adv_mk_usd_s = mtm_equity * (dhw_s * adv_mk_bps_s) / 1e4
+                tick_adverse_markout_usd += adv_mk_usd_s
+            hl_eff_s = hl_fee_bps + hl_frac * l2_sp_s + adv_mk_bps_s
             cex_eff_s = cex_fee_bps + l2_spread_fraction * l2_sp_s
             stale_cost_usd = -mtm_equity * (dhw_s * hl_eff_s + dcw_s * cex_eff_s) / 1e4
             cost_pnl_usd += stale_cost_usd
@@ -1025,6 +1050,8 @@ def run_paper_tick(
                     "l2_spread_bps": round(l2_sp_s, 3),
                     "l2_top5_bid_usd": round(q_s.top5_bid_usd, 1) if q_s is not None else np.nan,
                     "l2_top5_ask_usd": round(q_s.top5_ask_usd, 1) if q_s is not None else np.nan,
+                    "adverse_markout_bps": round(adv_mk_bps_s, 4),
+                    "adverse_markout_usd": round(adv_mk_usd_s, 4),
                     "trade_cost_usd": round(stale_cost_usd, 4),
                 }
             )
@@ -1048,9 +1075,24 @@ def run_paper_tick(
 
             q = quotes.get(coin)
             l2_sp_bps = q.spread_bps if q is not None else 2.0
-            hl_eff_bps = hl_fee_bps + hl_frac * l2_sp_bps
-            cex_eff_bps = cex_fee_bps + l2_spread_fraction * l2_sp_bps
             cost_base = mtm_equity if has_persisted_qty.get(coin, not bool(prev_pos)) else equity
+            adv_mk_bps = 0.0
+            adv_mk_usd = 0.0
+            if enable_passive_markout and dhw > 0.0:
+                mk_est = compute_passive_markout_cost_bps(
+                    coin,
+                    maker_fee_bps=hl_fee_bps,
+                    horizon_s=markout_horizon_s,
+                    half_spread_bps=0.5 * l2_sp_bps,
+                    config=markout_config,
+                )
+                adv_mk_bps = mk_est.adverse_markout_bps
+                adv_mk_usd = cost_base * (dhw * adv_mk_bps) / 1e4
+                tick_adverse_markout_usd += adv_mk_usd
+                coin_markout_bps[coin] = adv_mk_bps
+                coin_markout_usd[coin] = adv_mk_usd
+            hl_eff_bps = hl_fee_bps + hl_frac * l2_sp_bps + adv_mk_bps
+            cex_eff_bps = cex_fee_bps + l2_spread_fraction * l2_sp_bps
             trade_cost_usd = -cost_base * (dhw * hl_eff_bps + dcw * cex_eff_bps) / 1e4
             cost_pnl_usd += trade_cost_usd
             coin_trade_cost[coin] = trade_cost_usd
@@ -1067,6 +1109,8 @@ def run_paper_tick(
                     "l2_spread_bps": round(l2_sp_bps, 3),
                     "l2_top5_bid_usd": round(q.top5_bid_usd, 1) if q is not None else np.nan,
                     "l2_top5_ask_usd": round(q.top5_ask_usd, 1) if q is not None else np.nan,
+                    "adverse_markout_bps": round(adv_mk_bps, 4),
+                    "adverse_markout_usd": round(adv_mk_usd, 4),
                     "trade_cost_usd": round(trade_cost_usd, 4),
                 }
             )
@@ -1108,6 +1152,10 @@ def run_paper_tick(
                 pos_weights = dict(t)
             prev_cum = _f(prev_pos.get(coin, {}).get("cum_pnl_usd"), 0.0) if coin in prev_pos else 0.0
             cum_pnl = prev_cum + coin_tick_pnl.get(coin, 0.0) + coin_trade_cost.get(coin, 0.0)
+            prev_mk_usd = _f(prev_pos.get(coin, {}).get("adverse_markout_usd"), 0.0) if coin in prev_pos else 0.0
+            prev_mk_bps = _f(prev_pos.get(coin, {}).get("adverse_markout_bps"), 0.0) if coin in prev_pos else 0.0
+            pos_mk_bps = coin_markout_bps.get(coin, prev_mk_bps)
+            pos_mk_usd = prev_mk_usd + coin_markout_usd.get(coin, 0.0)
             safe_hl_px = cur_hl_px if (math.isfinite(cur_hl_px) and cur_hl_px > 0) else 0.0
             safe_sp_bps = _opt_f(quotes[coin].spread_bps) if coin in quotes else None
             new_positions[coin] = _sanitize_paper_position(
@@ -1119,6 +1167,8 @@ def run_paper_tick(
                     "last_cex_px_by_venue": cex_px_by_venue,
                     "last_cex_px": cex_px_by_venue.get(pos_weights["cex_venue"]) if pos_weights["cex_venue"] else None,
                     "l2_spread_bps": round(safe_sp_bps, 3) if safe_sp_bps is not None else None,
+                    "adverse_markout_bps": round(pos_mk_bps, 4),
+                    "adverse_markout_usd": round(pos_mk_usd, 4),
                     "cum_pnl_usd": round(_f(cum_pnl, 0.0), 4),
                 }
             )
@@ -1136,6 +1186,7 @@ def run_paper_tick(
         "price_pnl_usd": price_pnl_usd,
         "fund_pnl_usd": fund_pnl_usd,
         "cost_pnl_usd": cost_pnl_usd,
+        "adverse_markout_usd": round(tick_adverse_markout_usd, 4),
         "turnover": total_turnover,
         "gross_hl": gross_hl,
         "gross_cex": gross_cex,
@@ -1169,6 +1220,7 @@ def run_paper_tick(
     cum_funding_usd = round(prev_cum_fund + fund_pnl_usd, 4)
     cum_price_pnl_usd = round(prev_cum_px + price_pnl_usd, 4)
     cum_costs_usd = round(prev_cum_costs + abs(cost_pnl_usd), 4)
+    cum_adverse_markout_usd = round(_f(state.get("cum_adverse_markout_usd"), 0.0) + tick_adverse_markout_usd, 4)
 
     from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
 
@@ -1198,6 +1250,9 @@ def run_paper_tick(
         "max_tick_nav_jump_pct": max_tick_nav_jump_pct,
         "max_held_missing_ticks": max_held_missing_ticks,
     }
+    if enable_passive_markout:
+        cfg_payload["enable_passive_markout"] = True
+        cfg_payload["markout_horizon_s"] = int(markout_horizon_s)
     if static_config_overrides:
         cfg_payload["static_config_overrides"] = dict(static_config_overrides)
     cfg_hash = compute_config_hash(cfg_payload)
@@ -1220,6 +1275,7 @@ def run_paper_tick(
         "cum_funding_usd": cum_funding_usd,
         "cum_price_pnl_usd": cum_price_pnl_usd,
         "cum_costs_usd": cum_costs_usd,
+        "cum_adverse_markout_usd": cum_adverse_markout_usd,
         # A clamped tick keeps the previous clock so the confirming tick covers the full interval.
         "last_tick_hour_ms": prev_hour_ms if nav_guard_triggered else tick_hour_ms,
         "last_clamped_tick_hour_ms": tick_hour_ms if nav_guard_triggered else None,

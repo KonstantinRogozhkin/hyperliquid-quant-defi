@@ -11,6 +11,7 @@ collateral & idle-yield sweeps, optionally simulates shadow fills in an isolated
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 import json
 import math
 import os
@@ -31,6 +32,12 @@ from hl_quant.central_treasury import (  # noqa: E402
     CentralTreasuryConfig,
     CentralTreasuryEngine,
 )
+from hl_quant.common.config_loader import (  # noqa: E402
+    build_eligibility_policy_from_config,
+    build_optimizer_config_from_config,
+    build_treasury_config_from_config,
+    build_unified_portfolio_promotion_policy_from_config,
+)
 from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter  # noqa: E402
 from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits  # noqa: E402
 from hl_quant.instrument_registry import (  # noqa: E402
@@ -48,6 +55,10 @@ from hl_quant.portfolio_optimizer import (  # noqa: E402
     TargetIntent,
     UnifiedPortfolioOptimizer,
     to_execution_target_weights,
+)
+from hl_quant.shadow.promotion_gate import (  # noqa: E402
+    UnifiedPortfolioPromotionPolicy,
+    evaluate_unified_portfolio_promotion_gate,
 )
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -529,6 +540,59 @@ def _simulate_shadow_paper_execution(
 DEFAULT_SHADOW_BLACKLIST: frozenset[str] = frozenset(
     {"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"}
 )
+_SHADOW_HISTORY_MAX_ROWS: int = 2_000
+
+
+def _load_shadow_history(history_path: Path) -> list[dict[str, Any]]:
+    if not history_path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    try:
+        for line in history_path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                continue
+            if isinstance(parsed, Mapping):
+                rows.append(dict(parsed))
+    except Exception:
+        return []
+    return rows
+
+
+def _append_shadow_history(history_path: Path, state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    rows = _load_shadow_history(history_path)
+    compact_row: dict[str, Any] = {
+        "observed_at_ms": state.get("observed_at_ms"),
+        "equity_usd": state.get("equity_usd"),
+        "gross_intent_flow_usd": state.get("gross_intent_flow_usd"),
+        "pretrade_netting_efficiency_pct": state.get("pretrade_netting_efficiency_pct"),
+        "estimated_fee_savings_usd": state.get("estimated_fee_savings_usd"),
+        "net_dollar_frac": state.get("net_dollar_frac"),
+        "net_btc_beta": state.get("net_btc_beta"),
+        "gross_leverage": state.get("gross_leverage"),
+        "solve_ms": state.get("solve_ms"),
+        "converged": state.get("converged"),
+        "treasury": state.get("treasury"),
+    }
+    rows.append(compact_row)
+    if len(rows) > _SHADOW_HISTORY_MAX_ROWS:
+        rows = rows[-_SHADOW_HISTORY_MAX_ROWS:]
+
+    target = Path(history_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp")
+    try:
+        body = "\n".join(json.dumps(r, sort_keys=True, allow_nan=False) for r in rows) + "\n"
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(target)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return rows
 
 
 def run_unified_portfolio_tick(
@@ -536,16 +600,35 @@ def run_unified_portfolio_tick(
     *,
     equity_usd: float = 250_000.0,
     now_ms: int | None = None,
-    optimizer_cfg: PortfolioOptimizerConfig = PortfolioOptimizerConfig(cap_to_intent_notional=True),
-    treasury_cfg: CentralTreasuryConfig = CentralTreasuryConfig(),
+    optimizer_cfg: PortfolioOptimizerConfig | None = None,
+    treasury_cfg: CentralTreasuryConfig | None = None,
     registry: InstrumentRegistry | None = None,
     factor_store: FactorStore | None = None,
     eligibility_policy: EligibilityPolicy | None = None,
+    promotion_policy: UnifiedPortfolioPromotionPolicy | None = None,
+    config_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run one shadow unified portfolio optimization + Central Treasury sweep tick without mutating legacy state."""
     root = Path(data_root)
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     state_path = root / "hl_unified_portfolio" / "state.json"
+    history_path = root / "hl_unified_portfolio" / "history.jsonl"
+
+    eff_opt_cfg = (
+        optimizer_cfg
+        if optimizer_cfg is not None
+        else build_optimizer_config_from_config(config_root=config_root)
+    )
+    eff_treasury_cfg = (
+        treasury_cfg
+        if treasury_cfg is not None
+        else build_treasury_config_from_config(config_root=config_root)
+    )
+    eff_promo_policy = (
+        promotion_policy
+        if promotion_policy is not None
+        else build_unified_portfolio_promotion_policy_from_config(config_root=config_root)
+    )
 
     reg, fs, snap = _seed_registry_and_factors(
         root,
@@ -560,23 +643,23 @@ def run_unified_portfolio_tick(
     # Always enforce canonical toxic/illiquid blacklist through InstrumentRegistry; apply full OI/vol/spread
     # thresholds when a hydrated registry snapshot is present.
     has_hydrated_specs = bool(reg.all_specs())
-    eff_policy = (
-        eligibility_policy
-        if eligibility_policy is not None
-        else (
-            EligibilityPolicy(blacklist=DEFAULT_SHADOW_BLACKLIST)
+    if eligibility_policy is not None:
+        eff_policy = eligibility_policy
+    else:
+        yaml_elig = build_eligibility_policy_from_config(config_root=config_root)
+        eff_policy = (
+            yaml_elig
             if has_hydrated_specs
-            else EligibilityPolicy(
+            else replace(
+                yaml_elig,
                 min_oi_usd=0.0,
                 min_day_vol_usd=0.0,
                 max_impact_spread_bps=1_000.0,
                 require_impact_spread=False,
-                blacklist=DEFAULT_SHADOW_BLACKLIST,
             )
         )
-    )
     optimizer = UnifiedPortfolioOptimizer(
-        cfg=optimizer_cfg,
+        cfg=eff_opt_cfg,
         registry=reg,
         factor_store=fs,
         eligibility_policy=eff_policy,
@@ -588,7 +671,7 @@ def run_unified_portfolio_tick(
         ts_ms=ts_ms,
     )
 
-    treasury = CentralTreasuryEngine(cfg=treasury_cfg, registry=reg)
+    treasury = CentralTreasuryEngine(cfg=eff_treasury_cfg, registry=reg)
     alloc = treasury.allocate(
         equity_usd=float(equity_usd),
         net_positions_usd=opt_res.target_notionals_usd,
@@ -636,8 +719,19 @@ def run_unified_portfolio_tick(
         },
         "shadow_execution": shadow_exec,
     }
+    history_rows = _append_shadow_history(history_path, state)
+    verdict = evaluate_unified_portfolio_promotion_gate(
+        state,
+        history_rows=history_rows,
+        policy=eff_promo_policy,
+    )
+    state["promotion_gate"] = verdict.to_dict()
     _atomic_write_json(state_path, state)
     return state
+
+
+_DEFAULT_OPT_CFG = build_optimizer_config_from_config()
+_DEFAULT_TREASURY_CFG = build_treasury_config_from_config()
 
 
 @app.command()
@@ -654,52 +748,57 @@ def main(
         help="Unified portfolio shadow desk equity in USD",
     ),
     max_coin_weight: float = typer.Option(
-        PortfolioOptimizerConfig().max_coin_weight,
+        _DEFAULT_OPT_CFG.max_coin_weight,
         "--max-coin-weight",
         min=0.01,
         max=1.0,
         help="Per-instrument absolute weight cap",
     ),
     max_gross_leverage: float = typer.Option(
-        PortfolioOptimizerConfig().max_gross_leverage,
+        _DEFAULT_OPT_CFG.max_gross_leverage,
         "--max-gross-leverage",
         min=0.05,
         help="Gross leverage cap",
     ),
     max_net_dollar_frac: float = typer.Option(
-        PortfolioOptimizerConfig().max_net_dollar_frac,
+        _DEFAULT_OPT_CFG.max_net_dollar_frac,
         "--max-net-dollar-frac",
         min=0.0,
         help="Maximum absolute net dollar exposure fraction",
     ),
     max_net_beta: float = typer.Option(
-        PortfolioOptimizerConfig().max_net_beta,
+        _DEFAULT_OPT_CFG.max_net_beta,
         "--max-net-beta",
         min=0.0,
         help="Maximum absolute net BTC beta",
     ),
     min_trade_notional_usd: float = typer.Option(
-        PortfolioOptimizerConfig().min_trade_notional_usd,
+        _DEFAULT_OPT_CFG.min_trade_notional_usd,
         "--min-trade-notional-usd",
         min=0.0,
         help="Minimum trade delta notional USD (dust filter)",
     ),
     max_hlp_weight: float = typer.Option(
-        CentralTreasuryConfig().max_hlp_weight,
+        _DEFAULT_TREASURY_CFG.max_hlp_weight,
         "--max-hlp-weight",
         min=0.0,
         max=0.05,
         help="HLP reserve weight cap (hard-capped at 0.05)",
     ),
 ) -> None:
-    opt_cfg = PortfolioOptimizerConfig(
+    base_opt_cfg = build_optimizer_config_from_config()
+    opt_cfg = replace(
+        base_opt_cfg,
         max_coin_weight=float(max_coin_weight),
         max_gross_leverage=float(max_gross_leverage),
         max_net_dollar_frac=float(max_net_dollar_frac),
         max_net_beta=float(max_net_beta),
         min_trade_notional_usd=float(min_trade_notional_usd),
     )
-    treasury_cfg = CentralTreasuryConfig(max_hlp_weight=float(max_hlp_weight))
+    treasury_cfg = replace(
+        build_treasury_config_from_config(),
+        max_hlp_weight=float(max_hlp_weight),
+    )
     state = run_unified_portfolio_tick(
         data_root,
         equity_usd=float(equity_usd),

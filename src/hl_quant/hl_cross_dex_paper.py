@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import html
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import time
@@ -32,6 +33,10 @@ import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
+from hl_quant.data.market_data_bus import (
+    extract_mids_and_ctxs_from_bus,
+    load_fresh_bus_snapshot,
+)
 from hl_quant.execution_stress import (
     compute_top5_book_depth_usd,
     evaluate_settlement_timing_overlay,
@@ -653,6 +658,66 @@ def settled_funding_by_position(
     return out
 
 
+def _bus_enabled() -> bool:
+    return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def fetch_hyperliquid_quotes_with_bus(
+    client: httpx.Client | None,
+    *,
+    info_url: str = cds.HL_INFO_URL,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
+    max_age_s: float = 30.0,
+    now_ms: int | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Read Hyperliquid perp quotes from a fresh shared MarketDataBus snapshot, falling back to REST."""
+    if bus_snapshot is not None or bus_data_root is not None or _bus_enabled():
+        snap = bus_snapshot
+        if snap is None:
+            snap = load_fresh_bus_snapshot(bus_data_root, max_age_s=max_age_s, now_ms=now_ms)
+            if snap is None and bus_data_root is not None and _bus_enabled():
+                snap = load_fresh_bus_snapshot(None, max_age_s=max_age_s, now_ms=now_ms)
+        if snap is not None:
+            mids, ctxs = extract_mids_and_ctxs_from_bus(snap)
+            ref_sec = int((now_ms / 1000.0) if now_ms is not None else time.time())
+            next_funding_ms = ((ref_sec // 3600) + 1) * 3_600_000
+            out: dict[str, cds.DexMarketQuote] = {}
+            for raw_coin, ctx in ctxs.items():
+                mark = _f(ctx.get("mark_px"), _f(mids.get(raw_coin)))
+                funding_raw = ctx.get("funding_rate_h", ctx.get("funding"))
+                oi_raw = ctx.get("oi_usd")
+                vol_raw = ctx.get("day_vol_usd")
+                if mark <= 0 or funding_raw is None or oi_raw is None or vol_raw is None:
+                    continue
+                oi_usd = _f(oi_raw)
+                day_vol_usd = _f(vol_raw)
+                if oi_usd <= 0 or day_vol_usd <= 0:
+                    continue
+                rate_h = _f(funding_raw)
+                coin = cds._normalize_coin(raw_coin)
+                oracle_px = _f(ctx.get("oracle_px"))
+                spread_raw = ctx.get("spread_bps")
+                out[coin] = cds.DexMarketQuote(
+                    dex="hyperliquid",
+                    coin=coin,
+                    raw_symbol=raw_coin,
+                    mark_px=mark,
+                    funding_rate_h=rate_h,
+                    funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+                    day_vol_usd=day_vol_usd,
+                    oi_usd=oi_usd,
+                    spread_bps=_f(spread_raw) if spread_raw is not None else None,
+                    oracle_px=oracle_px if oracle_px > 0 else None,
+                    funding_interval_h=1.0,
+                    next_funding_ms=next_funding_ms,
+                )
+            if out:
+                return out
+    assert client is not None
+    return cds.fetch_hyperliquid_quotes(client, info_url=info_url)
+
+
 def run_cross_dex_paper_tick(
     client: httpx.Client,
     *,
@@ -670,6 +735,8 @@ def run_cross_dex_paper_tick(
     book_fetcher: Any = None,
     exit_only: bool = False,
     info_url: str = cds.HL_INFO_URL,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Hyperliquid × Lighter × Extended L2 paper tick and update the ledger."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -732,7 +799,17 @@ def run_cross_dex_paper_tick(
 
     from hl_quant.hl_mm_avellaneda_stoikov import compute_passive_execution_quote
 
-    hl_q = hl_quotes if hl_quotes is not None else cds.fetch_hyperliquid_quotes(client, info_url=info_url)
+    hl_q = (
+        hl_quotes
+        if hl_quotes is not None
+        else fetch_hyperliquid_quotes_with_bus(
+            client,
+            info_url=info_url,
+            bus_snapshot=bus_snapshot,
+            bus_data_root=bus_data_root or (state_dir.parent if _bus_enabled() else None),
+            now_ms=ts_ms,
+        )
+    )
     lt_q = lighter_quotes if lighter_quotes is not None else cds.fetch_lighter_quotes(client)
     if extended_quotes is not None:
         ext_q = extended_quotes

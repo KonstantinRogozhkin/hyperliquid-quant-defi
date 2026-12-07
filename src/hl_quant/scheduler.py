@@ -32,6 +32,11 @@ from typing import Any, Callable, Sequence
 import typer
 
 from hl_quant import paper_tracker as pt
+from hl_quant.apps.inprocess_worker import InProcessLoopRunner
+from hl_quant.common.config_loader import (
+    build_autopilot_cli_args_from_config,
+    load_env_config,
+)
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -86,6 +91,22 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 
 VALID_WORKER_PLANES: tuple[str, ...] = ("all", "execution", "batch")
+
+
+def _load_scheduler_env_profile(
+    config_root: Path | None = None,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Optionally load declarative ``config/envs/<HL_ENV_PROFILE>.yaml`` when configured.
+
+    Returns ``(None, None)`` when ``HL_ENV_PROFILE`` is unset or blank. Never weakens
+    runtime execution opt-in guards (``load_env_config`` enforces ``enable_testnet_execution: false``
+    and ``enable_mainnet_execution: false``).
+    """
+    profile_name = os.environ.get("HL_ENV_PROFILE", "").strip().lower()
+    if not profile_name:
+        return None, None
+    doc = load_env_config(profile_name, config_root=config_root)
+    return profile_name, doc
 
 
 @dataclass(frozen=True)
@@ -517,218 +538,15 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _autopilot_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+        cfg_root = root / "config"
+        eff_cfg_root = cfg_root if (cfg_root / "strategies" / "autopilot.yaml").is_file() else None
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_autopilot_tick.py"),
             "--data-root",
             str(data_dir / "paper"),
-            "--min-stat-arb-weight",
-            os.environ.get("HL_AP_MIN_STAT_ARB_WEIGHT", "0.18"),
-            "--stat-arb-pre-gate-cap-weight",
-            os.environ.get("HL_AP_STAT_ARB_PRE_CAP", "0.24"),
-            "--stat-arb-post-gate-target-weight",
-            os.environ.get("HL_AP_STAT_ARB_POST_TARGET", "0.24"),
-            "--stat-arb-post-gate-cap-weight",
-            os.environ.get("HL_AP_STAT_ARB_POST_CAP", "0.28"),
-            "--min-micro-alpha-weight",
-            os.environ.get("HL_AP_MIN_MICRO_ALPHA_WEIGHT", "0.02"),
-            "--micro-alpha-pre-gate-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_PRE_CAP", "0.05"),
-            "--micro-alpha-post-gate-target-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_POST_TARGET", "0.08"),
-            "--micro-alpha-post-gate-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_POST_CAP", "0.10"),
-            "--min-healthy-cex-dex-weight",
-            os.environ.get("HL_AP_MIN_CEX_DEX_WEIGHT", "0.12"),
-            "--min-xs-funding-shock-weight",
-            os.environ.get("HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT", "0.04"),
-            "--min-xs-session-vol-weight",
-            os.environ.get("HL_AP_MIN_XS_SESSION_VOL_WEIGHT", "0.04"),
-            "--min-xs-clv-pressure-weight",
-            os.environ.get("HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT", "0.0"),
-            "--min-xs-funding-vr-weight",
-            os.environ.get("HL_AP_MIN_XS_FUNDING_VR_WEIGHT", "0.03"),
-            "--min-xsec-alpha-weight",
-            os.environ.get("HL_AP_MIN_XSEC_ALPHA_WEIGHT", "0.03"),
-            "--max-tier0-reserve-weight",
-            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.16"),
-            "--carry-tilt-strength",
-            os.environ.get("HL_AP_CARRY_TILT", "1.0"),
-            "--target-hlp-reserve-weight",
-            os.environ.get("HL_AP_TARGET_HLP_WEIGHT", "0.0"),
-            "--max-hlp-reserve-weight",
-            os.environ.get("HL_AP_MAX_HLP_WEIGHT", "0.05"),
-            "--unhedged-hlp-reserve-cap",
-            os.environ.get("HL_AP_UNHEDGED_HLP_CAP", "0.05"),
-            "--max-yield-stack-weight",
-            os.environ.get("HL_AP_MAX_YIELD_STACK_WEIGHT", "0.20"),
-            "--max-single-protocol-yield-stack-weight",
-            os.environ.get("HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT", "0.05"),
-            "--min-lookthrough-tier0-weight",
-            os.environ.get("HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT", "0.15"),
-            "--min-tier0-lockup-floor-weight",
-            os.environ.get("HL_AP_MIN_TIER0_LOCKUP_FLOOR_WEIGHT", "0.05"),
-            "--idle-sleeve-max-deployed-frac",
-            os.environ.get("HL_AP_IDLE_SLEEVE_MAX_DEPLOYED_FRAC", "0.30"),
-            "--rebalance-deadband-pct",
-            os.environ.get("HL_AP_REBALANCE_DEADBAND_PCT", "8.0"),
-            "--rebalance-l1-deadband-pct",
-            os.environ.get("HL_AP_REBALANCE_L1_DEADBAND_PCT", "10.0"),
-            "--min-rebalance-interval-hours",
-            os.environ.get("HL_AP_MIN_REBAL_INTERVAL_HOURS", "48.0"),
-            "--max-rebalance-step-weight",
-            os.environ.get("HL_AP_MAX_REBALANCE_STEP_WEIGHT", "0.06"),
-            "--min-rebalance-cost-deployed-frac",
-            os.environ.get("HL_AP_MIN_REBAL_COST_DEPLOYED_FRAC", "0.25"),
-            "--min-rebalance-gain-to-cost-ratio",
-            os.environ.get("HL_AP_MIN_REBAL_GAIN_COST_RATIO", "3.0"),
-            "--reserve-to-alpha-gain-horizon-days",
-            os.environ.get("HL_AP_RESERVE_TO_ALPHA_GAIN_HORIZON_DAYS", "14.0"),
-            "--target-weight-ewma-alpha",
-            os.environ.get("HL_AP_TARGET_WEIGHT_EWMA_ALPHA", "0.15"),
-            "--reserve-to-alpha-deadband-pct",
-            os.environ.get("HL_AP_RESERVE_TO_ALPHA_DEADBAND_PCT", "3.0"),
-            "--reserve-to-alpha-cooldown-hours",
-            os.environ.get("HL_AP_RESERVE_TO_ALPHA_COOLDOWN_HOURS", "4.0"),
-            "--min-crisis-cta-floor-weight",
-            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.0"),
-            "--max-directional-weight",
-            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.05"),
-            "--cta-universe",
-            os.environ.get(
-                "HL_AP_CTA_UNIVERSE",
-                "BTC,ETH,SOL,HYPE,PAXG,DOGE,LINK,AAVE,SUI,AVAX,TAO,BNB,XRP,"
-                "xyz:SILVER,xyz:CL,xyz:BRENTOIL,xyz:PLATINUM,xyz:COPPER,xyz:EUR,xyz:JPY,xyz:SP500,xyz:XYZ100",
-            ),
-            "--cta-tsmom-horizons",
-            os.environ.get("HL_AP_CTA_TSMOM_HORIZONS", "10,20,40,60"),
-            "--cta-hip3-tsmom-horizons",
-            os.environ.get("HL_AP_CTA_HIP3_TSMOM_HORIZONS", "10,20,40,60"),
-            "--cta-hip3-macro-bucket-share",
-            os.environ.get("HL_AP_CTA_HIP3_MACRO_BUCKET_SHARE", "0.30"),
-            "--cta-bucket-split-mode",
-            os.environ.get("HL_AP_CTA_BUCKET_SPLIT_MODE", "risk_budget"),
-            "--cta-carry-tilt-mode",
-            os.environ.get("HL_AP_CTA_CARRY_TILT_MODE", "symmetric"),
-            "--cta-min-open-weight",
-            os.environ.get("HL_AP_CTA_MIN_OPEN_WEIGHT", "0.004"),
-            "--cta-weight-deadband",
-            os.environ.get("HL_AP_CTA_WEIGHT_DEADBAND", "0.015"),
-            "--cta-short-confirm-z",
-            os.environ.get("HL_AP_CTA_SHORT_CONFIRM_Z", "0.0"),
-            "--cta-turnover-cost-bps",
-            os.environ.get("HL_AP_CTA_TURNOVER_COST_BPS", "1.5"),
-            "--cta-target-ann-vol",
-            os.environ.get("HL_AP_CTA_TARGET_ANN_VOL", "0.15"),
-            "--cta-chandelier-atr-mult",
-            os.environ.get("HL_AP_CTA_CHANDELIER_ATR_MULT", "0.0"),
-            "--cta-short-trailing-stop-pct",
-            os.environ.get("HL_AP_CTA_SHORT_TRAILING_STOP_PCT", "0.0"),
-            "--micro-alpha-unproven-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.03"),
-            "--boros-min-closed-trades",
-            os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "15"),
-            "--hip3-min-closed-trades",
-            os.environ.get("HL_AP_HIP3_MIN_CLOSED_TRADES", "10"),
-            "--max-hip3-weight",
-            os.environ.get("HL_AP_MAX_HIP3_WEIGHT", "0.02"),
-            "--yield-collateral-usdh-apr-pct",
-            os.environ.get("HL_AP_YIELD_COLLATERAL_USDH_APR_PCT", "2.55"),
-            "--yield-collateral-susde-apr-pct",
-            os.environ.get("HL_AP_YIELD_COLLATERAL_SUSDE_APR_PCT", "5.14"),
-            "--yield-collateral-max-susde-nav-share",
-            os.environ.get("HL_AP_MAX_SUSDE_NAV_SHARE", "0.15"),
-            "--max-portable-alpha-overlay-weight",
-            os.environ.get("HL_AP_MAX_PORTABLE_ALPHA_OVERLAY_WEIGHT", "0.22"),
-            "--portable-alpha-target-port-vol-pct",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_TARGET_VOL_PCT", "4.5"),
-            "--portable-alpha-dd-brake-start-pct",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_DD_START_PCT", "1.5"),
-            "--portable-alpha-dd-brake-zero-pct",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_DD_ZERO_PCT", "2.5"),
-            "--portable-alpha-min-stressed-mmr-x",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_MIN_MMR_X", "8.0"),
-            "--portable-alpha-zero-netting-margin-cap",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_ZERO_NET_CAP", "0.45"),
-            "--portable-alpha-rebal-deadband-pct",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_REBAL_DEADBAND_PCT", "1.5"),
-            "--max-xs-cluster-weight",
-            os.environ.get("HL_AP_MAX_XS_CLUSTER_WEIGHT", "0.32"),
-            "--max-daily-hlp-inflow-weight",
-            os.environ.get("HL_AP_MAX_DAILY_HLP_INFLOW_WEIGHT", "0.025"),
+            *build_autopilot_cli_args_from_config(environ=os.environ, config_root=eff_cfg_root),
         ]
-        if _env_flag("HL_AP_UNCERTAINTY_ADJUSTED_PAYBACK", True):
-            cmd.append("--uncertainty-adjusted-payback")
-        else:
-            cmd.append("--no-uncertainty-adjusted-payback")
-        if _env_flag("HL_AP_ENABLE_ALPHA_EWMA_ACCELERATOR", False):
-            cmd.append("--enable-alpha-ewma-accelerator")
-        else:
-            cmd.append("--no-alpha-ewma-accelerator")
-        if _env_flag("HL_AP_ENABLE_SCOPED_CAP_REMEDIATION", True):
-            cmd.append("--enable-scoped-cap-remediation")
-        else:
-            cmd.append("--no-scoped-cap-remediation")
-        if _env_flag("HL_AP_SWEEP_ALL_IDLE_CASH", False):
-            cmd.append("--sweep-all-idle-cash")
-        else:
-            cmd.append("--no-sweep-all-idle-cash")
-        if _env_flag("HL_AP_ENABLE_YIELD_STACK_PRIORITY_SWEEP", True):
-            cmd.append("--enable-yield-stack-priority-sweep")
-        else:
-            cmd.append("--no-yield-stack-priority-sweep")
-        if _env_flag("HL_AP_ENABLE_POLICY_FLOOR_FAST_PATH", True):
-            cmd.append("--enable-policy-floor-fast-path")
-        else:
-            cmd.append("--no-policy-floor-fast-path")
-        if _env_flag("HL_AP_CTA_FUNDING_CARRY_TILT", True):
-            cmd.append("--enable-cta-funding-carry-tilt")
-        else:
-            cmd.append("--no-cta-funding-carry-tilt")
-        if _env_flag("HL_AP_CTA_HIP3_EQUITIES", False):
-            cmd.append("--enable-cta-hip3-equities")
-        else:
-            cmd.append("--no-cta-hip3-equities")
-        if _env_flag("HL_AP_ENABLE_YIELD_COLLATERAL", True):
-            cmd.append("--enable-yield-bearing-margin-collateral")
-        else:
-            cmd.append("--no-yield-bearing-margin-collateral")
-        if _env_flag("HL_AP_ENABLE_MARGIN_NETTING_RECYCLE", True):
-            cmd.append("--enable-standing-margin-netting-recycle")
-        else:
-            cmd.append("--no-standing-margin-netting-recycle")
-        if _env_flag("HL_AP_ENABLE_PORTABLE_ALPHA_OVERLAY", True):
-            cmd.append("--enable-portable-alpha-overlay")
-        else:
-            cmd.append("--no-portable-alpha-overlay")
-        if _env_flag("HL_AP_CTA_COV_VOL_TARGET", True):
-            cmd.append("--enable-cta-cov-vol-target")
-        if _env_flag("HL_AP_CTA_DONCHIAN_BLEND", False):
-            cmd.append("--enable-cta-donchian-blend")
-        else:
-            cmd.append("--no-cta-donchian-blend")
-        if _env_flag("HL_AP_CTA_SQUEEZE_GUARD", False):
-            cmd.append("--enable-cta-squeeze-guard")
-        else:
-            cmd.append("--no-cta-squeeze-guard")
-        if _env_flag("HL_AP_SCALE_BOOTSTRAP_BY_DEPLOYED", True):
-            cmd.append("--scale-bootstrap-by-deployed-frac")
-        if _env_flag("HL_AP_USE_MAKER_REBAL_COSTS", True):
-            cmd.append("--use-sleeve-maker-rebalance-costs")
-        if _env_flag("HL_AP_ENABLE_CTA_REGIME_GATE", True):
-            cmd.append("--enable-cta-regime-gate")
-        if _env_flag("HL_AP_CTA_DISABLE_ALT_LONGS", True):
-            cmd.append("--cta-disable-alt-longs")
-        if _env_flag("HL_AP_EXCLUDE_NEG_ACTIVE_SPOT_PERP", True):
-            cmd.append("--exclude-negative-active-alpha-spot-perp")
-        if _env_flag("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", False):
-            cmd.append("--enforce-readiness-caps")
-        else:
-            cmd.append("--no-enforce-readiness-caps")
-        if _env_flag("HL_AP_PERF_FEE_HURDLE_TIER0", True):
-            cmd.append("--perf-fee-hurdle-tier0")
-        else:
-            cmd.append("--no-perf-fee-hurdle-tier0")
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -1908,6 +1726,7 @@ class WorkerScheduler:
         startup_catchup_minutes: int | None = None,
         single_job_mode: str | None = None,
         plane: str | None = None,
+        inprocess_fast_jobs: bool | None = None,
     ) -> None:
         self.root_dir = Path(root_dir)
         self.data_dir = Path(
@@ -1919,7 +1738,22 @@ class WorkerScheduler:
         # Append-only per-run ledger feeding the Live Desk "Activity Log" (`/api/v1/activity`).
         self.runs_log_path = self.paper_dir / "hl_worker_runs.jsonl"
         self.runs_log_lock_path = self.paper_dir / "hl_worker_runs.lock"
-        eff_plane = (plane if plane is not None else os.environ.get("HL_WORKER_PLANE", "all")).strip().lower() or "all"
+        env_cfg_root = self.root_dir / "config"
+        self.env_profile_name, self.env_profile = _load_scheduler_env_profile(
+            config_root=env_cfg_root if (env_cfg_root / "envs").is_dir() else None
+        )
+        env_plane = os.environ.get("HL_WORKER_PLANE", "").strip().lower()
+        profile_plane = (
+            str(self.env_profile.get("worker_plane") or "").strip().lower()
+            if self.env_profile is not None
+            else ""
+        )
+        eff_plane = (
+            (plane.strip().lower() if plane is not None else "")
+            or env_plane
+            or profile_plane
+            or "all"
+        )
         if eff_plane not in VALID_WORKER_PLANES:
             raise ValueError(f"Invalid worker plane {eff_plane!r}; expected one of {VALID_WORKER_PLANES}")
         self.plane = eff_plane
@@ -1982,6 +1816,19 @@ class WorkerScheduler:
         self._state: dict[str, dict[str, Any]] = {}
         self._last_slot_run: dict[str, str] = {}
         self._last_checked_minute: datetime | None = None
+        self.inprocess_fast_jobs_enabled = (
+            bool(inprocess_fast_jobs)
+            if inprocess_fast_jobs is not None
+            else _env_flag("HL_SCHEDULER_INPROCESS_FAST_JOBS", False)
+        )
+        self._inprocess_runner: InProcessLoopRunner | None = (
+            InProcessLoopRunner(
+                data_dir=self.paper_dir,
+                plane="execution" if self.plane == "execution" else self.plane,
+            )
+            if (self.inprocess_fast_jobs_enabled and self.plane in {"execution", "all"})
+            else None
+        )
         self._load_existing_state()
 
     def _load_existing_state(self) -> None:
@@ -2390,7 +2237,7 @@ class WorkerScheduler:
                                     if isinstance(d, dict)
                                     and d.get("name")
                                     and str(d["name"]) not in own_names
-                                    and str(d.get("plane") or "") != self.plane
+                                    and (str(d.get("plane") or "") != self.plane or bool(d.get("in_process")))
                                 ]
                                 merged_jobs_out = own_jobs_list + other_plane_jobs
                         planes_meta[self.plane] = {
@@ -2398,6 +2245,19 @@ class WorkerScheduler:
                             "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
                             "jobs_count": len(self.jobs),
                         }
+                    elif self._inprocess_runner is not None and isinstance(disk_doc, dict):
+                        own_names = {j.name for j in self.jobs}
+                        disk_jobs_raw = disk_doc.get("jobs")
+                        if isinstance(disk_jobs_raw, list):
+                            inproc_jobs = [
+                                dict(d)
+                                for d in disk_jobs_raw
+                                if isinstance(d, dict)
+                                and d.get("name")
+                                and str(d["name"]) not in own_names
+                                and bool(d.get("in_process"))
+                            ]
+                            merged_jobs_out = own_jobs_list + inproc_jobs
                     payload = {
                         "service": "hl-worker",
                         "plane": "multi" if len(planes_meta) > 1 else self.plane,
@@ -2410,6 +2270,8 @@ class WorkerScheduler:
                     }
                     if planes_meta:
                         payload["planes"] = planes_meta
+                    if self.env_profile_name is not None:
+                        payload["env_profile"] = self.env_profile_name
                 _write_json_atomic(self.status_path, payload)
                 if not target_only:
                     try:
@@ -3089,6 +2951,13 @@ class WorkerScheduler:
             )
             bootstrap_thread.start()
 
+        if self._inprocess_runner is not None:
+            self._inprocess_runner.start_background(stop_event=self._stop_event)
+            print(
+                f"[hl-worker] in-process fast jobs active (plane={self.plane}, jobs={len(self._inprocess_runner.jobs)})",
+                flush=True,
+            )
+
         print(
             f"[hl-worker] scheduler active (data_dir={self.data_dir}, jobs={len(self.jobs)}, workers={self.max_workers})",
             flush=True,
@@ -3118,6 +2987,8 @@ class WorkerScheduler:
                     wait_s = self._next_poll_wait_seconds(datetime.now(tz=timezone.utc), poll_seconds)
                     self._stop_event.wait(timeout=wait_s)
             finally:
+                if self._inprocess_runner is not None:
+                    self._inprocess_runner.stop(timeout_s=5.0)
                 self.terminate_active_children(grace_sec=15.0)
                 if bootstrap_thread is not None and bootstrap_thread.is_alive():
                     bootstrap_thread.join(timeout=5.0)
@@ -3146,7 +3017,19 @@ def main(
         help="Worker process plane: all, execution, or batch (default: $HL_WORKER_PLANE or all)",
     ),
 ) -> None:
-    eff_plane = (plane if plane is not None else os.environ.get("HL_WORKER_PLANE", "all")).strip().lower() or "all"
+    _, env_profile_doc = _load_scheduler_env_profile()
+    env_plane_raw = os.environ.get("HL_WORKER_PLANE", "").strip().lower()
+    profile_plane_raw = (
+        str(env_profile_doc.get("worker_plane") or "").strip().lower()
+        if env_profile_doc is not None
+        else ""
+    )
+    eff_plane = (
+        (plane.strip().lower() if plane is not None else "")
+        or env_plane_raw
+        or profile_plane_raw
+        or "all"
+    )
     if eff_plane not in VALID_WORKER_PLANES:
         typer.echo(
             f"Invalid --plane '{eff_plane}'. Valid planes: {', '.join(VALID_WORKER_PLANES)}",

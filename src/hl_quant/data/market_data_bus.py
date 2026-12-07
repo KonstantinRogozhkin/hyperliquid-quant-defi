@@ -39,6 +39,8 @@ from hl_quant.hl_mm_avellaneda_stoikov import L2BookSnapshot
 __all__ = [
     "HL_PUBLIC_WS_URL",
     "default_market_snapshot_path",
+    "load_fresh_bus_snapshot",
+    "extract_mids_and_ctxs_from_bus",
     "BookSnapshot",
     "MarketDataSnapshot",
     "SharedMarketSnapshotStore",
@@ -975,3 +977,156 @@ class MarketDataDaemon:
             "dropped_messages": self.bus.dropped_messages,
             "flushes": flushes,
         }
+
+
+# --------------------------------------------------------------------------- Shared Bus Snapshot Readers
+
+
+_BUS_MAP_KEYS: tuple[str, ...] = (
+    "bbo_by_coin", "books_by_coin", "oracle_by_coin", "funding_by_coin",
+    "mids_by_coin", "mids", "ctxs_by_coin", "asset_ctxs",
+)
+
+
+def load_fresh_bus_snapshot(
+    data_root: Path | None = None,
+    *,
+    max_age_s: float = 30.0,
+    now_ms: int | None = None,
+) -> dict[str, Any] | None:
+    """Load and validate a fresh shared ``MarketDataBus`` snapshot dict (``None`` if missing/stale/corrupt)."""
+    if max_age_s < 0.0:
+        return None
+    candidates: list[Path] = []
+    if data_root is not None:
+        root = Path(data_root)
+        candidates = [root] if root.suffix == ".json" else [
+            default_market_snapshot_path(root),
+            default_market_snapshot_path(root / "paper"),
+        ]
+    else:
+        for env_key in ("HL_DATA_ROOT", "HL_DATA_DIR"):
+            raw_env = os.environ.get(env_key, "").strip()
+            if raw_env:
+                env_root = Path(raw_env)
+                candidates.extend((default_market_snapshot_path(env_root), default_market_snapshot_path(env_root / "paper")))
+
+    ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    seen: set[Path] = set()
+    for path in candidates:
+        if path in seen or not path.is_file():
+            seen.add(path)
+            continue
+        seen.add(path)
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(raw, dict) or _safe_int(raw.get("ts_ms"), 0) <= 0:
+            continue
+        if any(raw.get(k) is not None and not isinstance(raw.get(k), Mapping) for k in _BUS_MAP_KEYS):
+            continue
+        if ((ref_ms - _safe_int(raw.get("ts_ms"), 0)) / 1000.0) > float(max_age_s):
+            continue
+        return raw
+    return None
+
+
+def _first_val(fn: Callable[[Any], float | None], *vals: Any) -> float | None:
+    for v in vals:
+        out = fn(v)
+        if out is not None:
+            return out
+    return None
+
+
+def extract_mids_and_ctxs_from_bus(
+    snapshot: dict[str, Any],
+) -> tuple[dict[str, float], dict[str, dict[str, Any]]]:
+    """Extract normalized per-coin mids and funding/OI/mark/oracle context dicts from a bus snapshot."""
+    if not isinstance(snapshot, Mapping):
+        return {}, {}
+
+    def _m(key: str) -> Mapping[str, Any]:
+        v = snapshot.get(key)
+        return v if isinstance(v, Mapping) else {}
+
+    books, bbo, oracle_map, funding_map = _m("books_by_coin"), _m("bbo_by_coin"), _m("oracle_by_coin"), _m("funding_by_coin")
+    mids_raw = _m("mids_by_coin") or _m("mids")
+    ctxs_raw = _m("ctxs_by_coin") or _m("asset_ctxs")
+    mark_map, oi_map, vol_map = _m("mark_by_coin"), _m("oi_by_coin"), _m("day_vol_by_coin")
+    snap_ts_ms = max(0, _safe_int(snapshot.get("ts_ms"), 0))
+
+    coins = list(dict.fromkeys(
+        str(c).strip()
+        for src in (books, bbo, mids_raw, ctxs_raw, oracle_map, funding_map, mark_map, oi_map, vol_map)
+        for c in src
+        if str(c or "").strip()
+    ))
+
+    mids: dict[str, float] = {}
+    ctxs: dict[str, dict[str, Any]] = {}
+    for coin in coins:
+        bk = books.get(coin) if isinstance(books.get(coin), Mapping) else {}
+        rc = ctxs_raw.get(coin) if isinstance(ctxs_raw.get(coin), Mapping) else {}
+        bbo_e = bbo.get(coin)
+        best_bid, best_ask = _opt_pos_float(bk.get("best_bid")), _opt_pos_float(bk.get("best_ask"))
+        coin_ts = max(0, _safe_int(bk.get("ts_ms"), 0))
+        if (best_bid is None or best_ask is None) and isinstance(bbo_e, (list, tuple)) and len(bbo_e) >= 2:
+            bb, ba = _opt_pos_float(bbo_e[0]), _opt_pos_float(bbo_e[1])
+            if bb is not None and ba is not None and ba >= bb:
+                best_bid, best_ask = bb, ba
+                if coin_ts <= 0 and len(bbo_e) >= 3:
+                    coin_ts = max(0, _safe_int(bbo_e[2], 0))
+
+        bbo_mid = (0.5 * (best_bid + best_ask)) if (best_bid and best_ask and best_ask >= best_bid) else None
+        mid_px = _first_val(
+            _opt_pos_float, bk.get("mid_px"), bbo_mid, mids_raw.get(coin),
+            rc.get("midPx"), rc.get("mid_px"), mark_map.get(coin), rc.get("markPx"), rc.get("mark_px"), oracle_map.get(coin),
+        )
+        mark_px = _first_val(
+            _opt_pos_float, mark_map.get(coin), rc.get("markPx"), rc.get("mark_px"), mid_px, oracle_map.get(coin),
+        )
+        oracle_px = _first_val(_opt_pos_float, oracle_map.get(coin), rc.get("oraclePx"), rc.get("oracle_px"), mark_px)
+        funding = _first_val(_opt_finite_float, funding_map.get(coin), rc.get("funding"), rc.get("funding_rate_h"))
+        oi_usd = _first_val(_opt_nonneg_float, oi_map.get(coin), rc.get("oi_usd"))
+        if oi_usd is None and mark_px is not None:
+            raw_oi = _opt_nonneg_float(rc.get("openInterest"))
+            if raw_oi is not None:
+                oi_usd = raw_oi * mark_px
+        day_vol_usd = _first_val(_opt_nonneg_float, vol_map.get(coin), rc.get("day_vol_usd"), rc.get("dayNtlVlm"))
+
+        spread_bps = _first_val(
+            _opt_nonneg_float,
+            bk.get("spread_bps"),
+            (((best_ask - best_bid) / bbo_mid) * 1e4) if (bbo_mid and best_bid and best_ask) else None,
+            rc.get("spread_bps"),
+        )
+        if spread_bps is None:
+            imp = rc.get("impactPxs")
+            if isinstance(imp, Sequence) and not isinstance(imp, (str, bytes)) and len(imp) >= 2:
+                ib, ia = _opt_pos_float(imp[0]), _opt_pos_float(imp[1])
+                if ib and ia and ia >= ib:
+                    spread_bps = ((ia - ib) / (0.5 * (ia + ib))) * 1e4
+
+        if mid_px is not None:
+            mids[coin] = mid_px
+        if mid_px is None and mark_px is None and oracle_px is None and funding is None:
+            continue
+
+        entry: dict[str, Any] = {"coin": coin, "ts_ms": coin_ts or snap_ts_ms}
+        for k, v in (
+            ("mid_px", mid_px), ("mark_px", mark_px), ("oracle_px", oracle_px),
+            ("funding", funding), ("funding_rate_h", funding),
+            ("oi_usd", oi_usd), ("day_vol_usd", day_vol_usd), ("spread_bps", spread_bps),
+            ("best_bid", best_bid), ("best_ask", best_ask), ("top5_depth_usd", _opt_nonneg_float(bk.get("top5_depth_usd"))),
+        ):
+            if v is not None:
+                entry[k] = v
+        if "only_isolated" in rc:
+            entry["only_isolated"] = bool(rc.get("only_isolated"))
+        if "max_leverage" in rc:
+            entry["max_leverage"] = max(1, _safe_int(rc.get("max_leverage"), 10))
+        ctxs[coin] = entry
+
+    return mids, ctxs

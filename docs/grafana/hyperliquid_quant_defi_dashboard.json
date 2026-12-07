@@ -7710,6 +7710,431 @@
         "overrides": []
       },
       "description": "Текущий Information Coefficient (IC) T-KAN микропрайса по каждой монете MM."
+    },
+    {
+      "id": 114,
+      "type": "row",
+      "title": "10. Execution & Paper-vs-Live SLOs (Контроль скрытой деградации)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 197
+      }
+    },
+    {
+      "id": 115,
+      "type": "stat",
+      "title": "Paper vs Live Shortfall (bps)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 198
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_quant_paper_vs_live_shortfall_bps",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 10.0
+              },
+              {
+                "color": "red",
+                "value": 15.0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Отставание живого исполнения от бумажной модели (Implementation Shortfall, bps). Алерт при |shortfall| > 15 bps."
+    },
+    {
+      "id": 116,
+      "type": "stat",
+      "title": "Execution Signal-to-ACK p95 (ms)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 198
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_quant_execution_signal_to_ack_ms{stat=\"p95\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 250.0
+              },
+              {
+                "color": "red",
+                "value": 500.0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "95-й перцентиль задержки от генерации сигнала до подтверждения ордера биржей (Signal-to-ACK, мс). Алерт > 500 мс."
+    },
+    {
+      "id": 117,
+      "type": "stat",
+      "title": "ALO Reject / Cancel Ratio",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 198
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_quant_alo_reject_cancel_ratio",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.2
+              },
+              {
+                "color": "red",
+                "value": 0.35
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Доля отклонённых или отменённых Post-Only (ALO) ордеров в диапазоне [0, 1]. Алерт > 35% (0.35)."
+    },
+    {
+      "id": 118,
+      "type": "stat",
+      "title": "Unified Portfolio Promotion Ready",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 198
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_quant_unified_portfolio_promotion_ready",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "READY",
+                  "color": "green"
+                },
+                "0": {
+                  "text": "SHADOW",
+                  "color": "yellow"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "yellow",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Статус гейта перевода Unified Portfolio из теневого режима в боевой (1 = READY, 0 = SHADOW)."
+    },
+    {
+      "id": 119,
+      "type": "timeseries",
+      "title": "Execution Signal-to-ACK Latency SLO (p50 / p95 / latest, ms)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 202
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_quant_execution_signal_to_ack_ms{stat=\"p50\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "p50 (ms)"
+        },
+        {
+          "refId": "B",
+          "expr": "hl_quant_execution_signal_to_ack_ms{stat=\"p95\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "p95 (ms)"
+        },
+        {
+          "refId": "C",
+          "expr": "hl_quant_execution_signal_to_ack_ms{stat=\"latest\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "latest (ms)"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "ms",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "description": "Динамика задержки исполнения ордеров Signal-to-ACK (p50, p95, latest) в миллисекундах для раннего выявления деградации тракта."
+    },
+    {
+      "id": 120,
+      "type": "timeseries",
+      "title": "Paper-vs-Live Shortfall (bps) & ALO Reject/Cancel Ratio (%)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 202
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hl_quant_paper_vs_live_shortfall_bps",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "Paper vs Live Shortfall (bps)"
+        },
+        {
+          "refId": "B",
+          "expr": "hl_quant_alo_reject_cancel_ratio * 100",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "ALO Reject/Cancel (%)"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "description": "Совместный график расхождения Paper vs Live (bps) и доли отклонённых/отменённых ALO-ордеров (%) для обнаружения скрытой деградации исполнения."
     }
   ]
 }

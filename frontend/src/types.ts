@@ -1661,3 +1661,135 @@ export interface ScannerPairPayload {
   };
   warnings: string[];
 }
+
+export interface TradeStrategySummary {
+  strategy_id: string;
+  mode: string;
+  closed_count: number;
+  open_count: number;
+  payback_rate_pct: number | null;
+  premature_exits_count: number;
+  avg_hold_hours: number | null;
+  realized_net_pnl_usd: number;
+  missing_net_pnl_count: number;
+}
+
+export interface TradesPayload {
+  window: string;
+  deploy_epoch: DeployEpochInfo;
+  status: "closed" | "open" | "all" | string;
+  strategy: string | null;
+  count: number;
+  total_available: number;
+  duplicate_trade_ids_disambiguated: number;
+  summary_by_strategy: Record<string, TradeStrategySummary>;
+  trades: Array<Record<string, unknown>>;
+}
+
+export type PromotionGateStatus = "READY" | "NOT_READY" | "BLOCKED";
+
+export interface UnifiedPortfolioPromotionCheck {
+  name: string;
+  passed: boolean;
+  severity: "blocking" | "readiness" | string;
+  actual: number | boolean;
+  threshold: number | boolean;
+  reason: string;
+}
+
+export interface UnifiedPortfolioPromotionGate {
+  status: PromotionGateStatus | string;
+  eligible_for_cutover: boolean;
+  checks: UnifiedPortfolioPromotionCheck[];
+  failed_reasons: string[];
+  summary_metrics: Record<string, number | boolean>;
+  evaluated_at_utc: string;
+}
+
+export interface V2OrderLedgerSummary {
+  present: boolean;
+  observed_at_ms: number | null;
+  total_events: number;
+  open_orders_count: number;
+  net_positions_count: number;
+  last_reconciliation_ok: boolean | null;
+  last_reconciliation_breaches_count: number;
+}
+
+export interface V2MarketDataBusSummary {
+  present: boolean;
+  seq: number;
+  ts_ms: number | null;
+  ws_connected: boolean;
+  reconnect_count: number;
+  dropped_messages: number;
+  coins_count: number;
+  stale_coins_count: number;
+  stale_coins: string[];
+}
+
+export interface V2LowLatencyRunnerSummary {
+  present: boolean;
+  observed_at_ms: number | null;
+  status: string | null;
+  halted: boolean;
+  halt_reason: string | null;
+  mm_quotes_refreshed: number;
+  stale_quotes_cancelled: number;
+  cycle_latency_us: number | null;
+  active_quotes_count: number;
+}
+
+export interface V2UnifiedPortfolioTreasurySummary {
+  hlp_weight: number | null;
+  unswept_cash_pct: number | null;
+  blended_idle_apr_pct: number | null;
+  free_collateral_usd: number | null;
+}
+
+export interface V2UnifiedPortfolioSummary {
+  present: boolean;
+  observed_at_ms: number | null;
+  equity_usd: number | null;
+  intents_count: number;
+  pretrade_netting_efficiency_pct: number | null;
+  estimated_fee_savings_usd: number | null;
+  net_dollar_frac: number | null;
+  net_btc_beta: number | null;
+  gross_leverage: number | null;
+  solve_ms: number | null;
+  converged: boolean | null;
+  treasury: V2UnifiedPortfolioTreasurySummary;
+  promotion_gate?: UnifiedPortfolioPromotionGate | null;
+}
+
+export interface V2ShadowDecision {
+  candidate_id?: string;
+  verdict?: string;
+  approved?: boolean;
+  reasons?: string[];
+  paired_tstat?: number | null;
+  sharpe_delta?: number | null;
+  [key: string]: unknown;
+}
+
+export interface V2ShadowRunnerSummary {
+  present: boolean;
+  observed_at_ms: number | null;
+  strategy_id: string | null;
+  active_config_version: string | null;
+  active_config_sha256: string | null;
+  build_sha: string | null;
+  candidates_count: number;
+  approved_count: number;
+  decisions: V2ShadowDecision[];
+}
+
+export interface V2ArchitecturePayload {
+  observed_at_utc: string;
+  order_ledger: V2OrderLedgerSummary;
+  market_data_bus: V2MarketDataBusSummary;
+  low_latency_runner: V2LowLatencyRunnerSummary;
+  unified_portfolio: V2UnifiedPortfolioSummary;
+  shadow_runner: V2ShadowRunnerSummary;
+}

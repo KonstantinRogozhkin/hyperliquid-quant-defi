@@ -22,6 +22,11 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.config_loader import (  # noqa: E402
+    build_eligibility_policy_from_config,
+    load_strategy_config,
+)
+from hl_quant.instrument_registry import canonicalize_coin  # noqa: E402
 from hl_quant.market_data_bus import (  # noqa: E402
     HL_PUBLIC_WS_URL,
     MarketDataBus,
@@ -30,6 +35,28 @@ from hl_quant.market_data_bus import (  # noqa: E402
 )
 
 DEFAULT_DAEMON_COINS = "BTC,ETH,SOL,HYPE,xyz:NVDA,xyz:TSLA,xyz:SILVER,PENDLE,ENA,WIF"
+
+
+def load_market_data_daemon_defaults(
+    config_root: Path | None = None,
+) -> dict[str, object]:
+    """Load declarative defaults for the public WS MarketDataDaemon from ``config/``."""
+    mm_cfg = load_strategy_config("mm_hip3", config_root=config_root)
+    elig = build_eligibility_policy_from_config(config_root=config_root)
+    max_stale_ms = max(100, int(float(mm_cfg.get("max_feed_stale_ms", 10_000.0))))
+    default_coins = [
+        c
+        for c in (x.strip() for x in DEFAULT_DAEMON_COINS.split(","))
+        if c and canonicalize_coin(c) not in elig.blacklist
+    ]
+    return {
+        "max_stale_ms": max_stale_ms,
+        "default_coins": ",".join(default_coins),
+        "blacklist": elig.blacklist,
+    }
+
+
+_DAEMON_DEFAULTS = load_market_data_daemon_defaults()
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -120,7 +147,7 @@ def main(
         help="Data root directory (writes hl_market_data_bus/snapshot.json underneath)",
     ),
     coins: str = typer.Option(
-        os.environ.get("HL_MARKET_DATA_COINS", DEFAULT_DAEMON_COINS),
+        os.environ.get("HL_MARKET_DATA_COINS", str(_DAEMON_DEFAULTS["default_coins"])),
         "--coins",
         help="Comma-separated list of Hyperliquid coins to subscribe to",
     ),
@@ -136,7 +163,7 @@ def main(
         help="Periodic atomic snapshot flush interval in seconds",
     ),
     max_stale_ms: int = typer.Option(
-        10_000,
+        int(_DAEMON_DEFAULTS["max_stale_ms"]),
         "--max-stale-ms",
         min=100,
         help="Per-coin feed staleness threshold in milliseconds",

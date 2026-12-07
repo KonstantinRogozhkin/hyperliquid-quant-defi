@@ -10,6 +10,7 @@ Persists atomic runner telemetry to ``<data-root>/hl_low_latency_runner/state.js
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.config_loader import load_strategy_config  # noqa: E402
 from hl_quant.execution_core import (  # noqa: E402
     ExecutionCore,
     PaperL2QueueAdapter,
@@ -120,23 +122,52 @@ def _state_path(data_root: Path) -> Path:
     return Path(data_root) / "hl_low_latency_runner" / "state.json"
 
 
+def load_low_latency_config_from_yaml(
+    config_root: Path | None = None,
+) -> LowLatencyRunnerConfig:
+    """Build :class:`LowLatencyRunnerConfig` defaults from ``config/strategies/mm_hip3.yaml``.
+
+    Always keeps ``dry_run=True`` fail-closed regardless of YAML content.
+    """
+    mm_cfg = load_strategy_config("mm_hip3", config_root=config_root)
+    d = LowLatencyRunnerConfig()
+    return LowLatencyRunnerConfig(
+        max_quote_age_ms=float(mm_cfg.get("max_quote_age_ms", d.max_quote_age_ms)),
+        max_feed_stale_ms=float(mm_cfg.get("max_feed_stale_ms", d.max_feed_stale_ms)),
+        settlement_window_start_s=int(
+            mm_cfg.get("settlement_window_start_s", d.settlement_window_start_s)
+        ),
+        settlement_window_end_s=int(
+            mm_cfg.get("settlement_window_end_s", d.settlement_window_end_s)
+        ),
+        hip3_growth_only=bool(mm_cfg.get("hip3_growth_only", d.hip3_growth_only)),
+        dry_run=True,
+    )
+
+
 def run_low_latency_once(
     data_root: Path,
     *,
     coins: Sequence[str] | None = None,
-    config: LowLatencyRunnerConfig = LowLatencyRunnerConfig(),
+    config: LowLatencyRunnerConfig | None = None,
     btc_dvol: float | None = None,
     now_ms: int | None = None,
     runner: LowLatencyExecutionRunner | None = None,
     execution_core: ExecutionCore | None = None,
+    config_root: Path | None = None,
 ) -> dict[str, Any]:
     """Read the latest IPC market snapshot, run one low-latency tick, and atomically write ``state.json``."""
     t0_ns = time.perf_counter_ns()
     root = Path(data_root)
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    eff_config = (
+        config
+        if config is not None
+        else load_low_latency_config_from_yaml(config_root=config_root)
+    )
 
     store = SharedMarketSnapshotStore(default_market_snapshot_path(root))
-    max_age_ms = max(1, int(config.max_feed_stale_ms))
+    max_age_ms = max(1, int(eff_config.max_feed_stale_ms))
     snap = store.read_latest(max_age_ms=max_age_ms, now_ms=ts_ms)
 
     if snap is None:
@@ -154,7 +185,7 @@ def run_low_latency_once(
             "cycle_latency_us": round((time.perf_counter_ns() - t0_ns) / 1000.0, 2),
             "active_quotes_count": 0,
             "active_coins": [],
-            "dry_run": bool(config.dry_run),
+            "dry_run": bool(eff_config.dry_run),
         }
         _atomic_write_json(_state_path(root), payload)
         return payload
@@ -162,7 +193,7 @@ def run_low_latency_once(
     if runner is None:
         registry, factor_store = _load_registry_and_factors(root, now_ms=ts_ms)
         active_runner = LowLatencyExecutionRunner(
-            config=config,
+            config=eff_config,
             data_root=root,
             execution_core=execution_core,
             registry=registry,
@@ -193,7 +224,7 @@ def run_low_latency_once(
         "cycle_latency_us": float(report.cycle_latency_us),
         "active_quotes_count": len(active_coins),
         "active_coins": active_coins,
-        "dry_run": bool(config.dry_run),
+        "dry_run": bool(eff_config.dry_run),
     }
     _atomic_write_json(_state_path(root), payload)
     return payload
@@ -269,6 +300,9 @@ def _build_execution_core_for_cli(
     raise typer.Exit(2)
 
 
+_DEFAULT_LL_CFG = load_low_latency_config_from_yaml()
+
+
 @app.command()
 def main(
     data_root: Path = typer.Option(
@@ -282,19 +316,19 @@ def main(
         help="Optional comma-separated list of Hyperliquid coins to quote",
     ),
     max_quote_age_ms: float = typer.Option(
-        1500.0,
+        _DEFAULT_LL_CFG.max_quote_age_ms,
         "--max-quote-age-ms",
         min=10.0,
         help="Maximum resting quote age in milliseconds before forced cancel/refresh",
     ),
     max_feed_stale_ms: float = typer.Option(
-        5000.0,
+        _DEFAULT_LL_CFG.max_feed_stale_ms,
         "--max-feed-stale-ms",
         min=100.0,
         help="Maximum market data snapshot age in milliseconds before fail-closed halt",
     ),
     hip3_growth_only: bool = typer.Option(
-        True,
+        _DEFAULT_LL_CFG.hip3_growth_only,
         "--hip3-growth-only/--no-hip3-growth-only",
         help="Restrict HIP-3 quoting to Growth Mode (0.30 bps maker) markets",
     ),
@@ -337,7 +371,8 @@ def main(
     ),
 ) -> None:
     coin_list = _parse_coins(coins)
-    cfg = LowLatencyRunnerConfig(
+    cfg = replace(
+        load_low_latency_config_from_yaml(),
         max_quote_age_ms=float(max_quote_age_ms),
         max_feed_stale_ms=float(max_feed_stale_ms),
         hip3_growth_only=bool(hip3_growth_only),

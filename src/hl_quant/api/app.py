@@ -295,7 +295,15 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
 
 def build_v2_architecture_payload(data_root: Path) -> dict[str, Any]:
     """Build read-only Architecture v2.1/v2.2 summary strictly from worker-exported atomic JSON files."""
-    return read_v2_architecture_summary(Path(data_root), json_reader=_read_json)
+    root = Path(data_root)
+    payload = read_v2_architecture_summary(root, json_reader=_read_json)
+    up_state = _read_json(root / "hl_unified_portfolio" / "state.json")
+    if isinstance(up_state, dict) and "promotion_gate" in up_state:
+        up_block = payload.get("unified_portfolio")
+        if isinstance(up_block, dict):
+            raw_gate = up_state.get("promotion_gate")
+            up_block["promotion_gate"] = dict(raw_gate) if isinstance(raw_gate, dict) else None
+    return payload
 
 
 def _read_parquet_tail(path: Path, limit: int = 100) -> list[dict[str, Any]]:

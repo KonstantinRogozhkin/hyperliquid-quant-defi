@@ -1,0 +1,416 @@
+"""In-process fast job runner for the ``worker-exec`` plane (zero subprocess overhead).
+
+Executes lightweight health/watchdog loops directly inside the scheduler process without
+forking Python or re-importing ``numpy``, while recording run telemetry into
+``hl_worker_runs.jsonl`` and lock-merging status updates into ``hl_worker_status.json``
+under the exact same ``flock`` discipline as :mod:`hl_quant.scheduler`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import threading
+import time
+from typing import Any
+
+from hl_quant.data.market_data_bus import default_market_snapshot_path, load_fresh_bus_snapshot
+
+__all__ = [
+    "InProcessJobSpec",
+    "InProcessRunResult",
+    "InProcessLoopRunner",
+    "bus_health_probe",
+    "worker_watchdog_fast",
+    "default_inprocess_job_specs",
+]
+
+_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+_EVM40_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+
+
+def _redact_error(raw: str, max_len: int = 240) -> str:
+    s = _BOT_TOKEN_RE.sub("bot[REDACTED]", raw)
+    s = _HEX64_RE.sub("0x[REDACTED_KEY]", s)
+    return _EVM40_RE.sub(lambda m: f"{m.group(0)[:6]}...{m.group(0)[-4:]}", s)[:max_len]
+
+
+def _acquire_file_lock(lock_path: Path) -> int:
+    try:
+        import fcntl
+
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    except (ImportError, OSError):
+        return -1
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+    except OSError:
+        os.close(fd)
+        return -1
+
+
+def _release_file_lock(fd: int | None) -> None:
+    if fd is not None and fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+@dataclass(frozen=True, slots=True)
+class InProcessJobSpec:
+    """Declarative specification for a fast in-process job executed inside ``worker-exec``."""
+
+    name: str
+    interval_s: float
+    handler: Callable[[Path], dict[str, Any]]
+    timeout_s: float = 15.0
+    plane: str = "execution"
+
+
+@dataclass(frozen=True, slots=True)
+class InProcessRunResult:
+    """Outcome of a single in-process fast job execution."""
+
+    job: str
+    ok: bool
+    duration_s: float
+    detail: str
+    error: str | None
+    ts_ms: int
+
+
+def bus_health_probe(data_dir: Path, *, max_age_s: float = 30.0) -> dict[str, Any]:
+    """Verify freshness and integrity of the shared ``MarketDataBus`` snapshot."""
+    now_ms = int(time.time() * 1000)
+    snap = load_fresh_bus_snapshot(data_dir, max_age_s=max_age_s, now_ms=now_ms)
+    if snap is not None:
+        age_s = round(max(0.0, (now_ms - int(snap.get("ts_ms") or 0)) / 1000.0), 3)
+        coins = len(snap.get("books_by_coin") or {}) or len(snap.get("oracle_by_coin") or {})
+        seq = int(snap.get("seq") or 0)
+        return {
+            "ok": True,
+            "fresh": True,
+            "age_s": age_s,
+            "ws_connected": bool(snap.get("ws_connected", False)),
+            "coins": coins,
+            "seq": seq,
+            "detail": f"bus_fresh age_s={age_s:.2f} coins={coins} seq={seq}",
+        }
+    exists = default_market_snapshot_path(data_dir).is_file() or default_market_snapshot_path(data_dir / "paper").is_file()
+    reason = "bus_snapshot_stale_or_corrupt" if exists else "bus_snapshot_missing"
+    return {"ok": False, "fresh": False, "exists": exists, "detail": reason, "error": reason}
+
+
+def worker_watchdog_fast(data_dir: Path, *, stale_lock_age_s: float = 3600.0) -> dict[str, Any]:
+    """Verify ``data_dir`` writability and prune unlocked stale ``locks/*.lock`` files."""
+    root = Path(data_dir)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = root / f".watchdog_probe.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+    except OSError as exc:
+        err = _redact_error(f"data_dir_unwritable: {exc}")
+        return {"ok": False, "writable": False, "cleaned_locks": 0, "checked_locks": 0, "detail": err, "error": err}
+
+    locks_dir = root / "locks"
+    cleaned = checked = 0
+    now_s = time.time()
+    if locks_dir.is_dir():
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None  # type: ignore[assignment]
+        for lock_file in sorted(locks_dir.glob("*.lock")):
+            if not lock_file.is_file():
+                continue
+            checked += 1
+            try:
+                if (now_s - lock_file.stat().st_mtime) < float(stale_lock_age_s) or fcntl is None:
+                    continue
+            except OSError:
+                continue
+            fd = -1
+            try:
+                fd = os.open(lock_file, os.O_RDWR)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file.unlink(missing_ok=True)
+                cleaned += 1
+            except (BlockingIOError, OSError):
+                continue
+            finally:
+                _release_file_lock(fd)
+
+    return {
+        "ok": True,
+        "writable": True,
+        "cleaned_locks": cleaned,
+        "checked_locks": checked,
+        "detail": f"writable=true cleaned_locks={cleaned}/{checked}",
+    }
+
+
+def default_inprocess_job_specs(*, plane: str = "execution") -> list[InProcessJobSpec]:
+    """Return built-in lightweight in-process fast jobs for ``worker-exec``."""
+    eff_plane = str(plane or "execution").strip().lower() or "execution"
+    return [
+        InProcessJobSpec(name="bus_health_probe", interval_s=30.0, handler=bus_health_probe, timeout_s=5.0, plane=eff_plane),
+        InProcessJobSpec(
+            name="worker_watchdog_fast", interval_s=60.0, handler=worker_watchdog_fast, timeout_s=10.0, plane=eff_plane
+        ),
+    ]
+
+
+class InProcessLoopRunner:
+    """Executes registered fast jobs in-process with scheduler-compatible telemetry and lock-merge."""
+
+    RUNS_LOG_MAX_BYTES = 2_000_000
+    RUNS_LOG_KEEP_LINES = 5_000
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path,
+        jobs: Sequence[InProcessJobSpec] | None = None,
+        plane: str = "execution",
+        build_sha: str | None = None,
+    ) -> None:
+        self.data_dir = Path(data_dir)
+        self.plane = str(plane or "execution").strip().lower() or "execution"
+        self.jobs: list[InProcessJobSpec] = (
+            list(jobs) if jobs is not None else default_inprocess_job_specs(plane=self.plane)
+        )
+        self.status_path = self.data_dir / "hl_worker_status.json"
+        self.status_lock_path = self.data_dir / "hl_worker_status.lock"
+        self.runs_log_path = self.data_dir / "hl_worker_runs.jsonl"
+        self.runs_log_lock_path = self.data_dir / "hl_worker_runs.lock"
+        self.build_sha = build_sha or os.environ.get("HL_BUILD_SHA", "dev")
+        self.started_at_utc = datetime.now(tz=timezone.utc)
+        self._last_run_mono: dict[str, float] = {}
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._runs_lock = threading.Lock()
+        self._status_lock = threading.Lock()
+
+    def register(self, job: InProcessJobSpec) -> None:
+        """Register or replace an in-process job spec by name."""
+        self.jobs = [j for j in self.jobs if j.name != job.name]
+        self.jobs.append(job)
+
+    def _append_run_record(self, record: dict[str, Any]) -> None:
+        try:
+            line = json.dumps(record, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            return
+        with self._runs_lock:
+            lock_fd = _acquire_file_lock(self.runs_log_lock_path)
+            try:
+                self.runs_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.runs_log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+                if self.runs_log_path.stat().st_size > self.RUNS_LOG_MAX_BYTES:
+                    lines = self.runs_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    keep = [ln for ln in lines if ln.strip()][-self.RUNS_LOG_KEEP_LINES :]
+                    fd, tmp = tempfile.mkstemp(dir=str(self.runs_log_path.parent), prefix=".hl_worker_runs.", suffix=".tmp")
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as out:
+                            out.write("\n".join(keep) + "\n")
+                        os.replace(tmp, self.runs_log_path)
+                    except OSError:
+                        Path(tmp).unlink(missing_ok=True)
+            except OSError:
+                pass
+            finally:
+                _release_file_lock(lock_fd)
+
+    def _merge_status_entry(
+        self,
+        job: InProcessJobSpec,
+        result: InProcessRunResult,
+        *,
+        start_dt: datetime,
+        end_dt: datetime,
+    ) -> None:
+        start_str = start_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+        end_str = end_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+        next_str = (end_dt + timedelta(seconds=max(0.0, float(job.interval_s)))).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        with self._status_lock:
+            lock_fd = _acquire_file_lock(self.status_lock_path)
+            try:
+                disk_doc: dict[str, Any] = {}
+                if self.status_path.is_file():
+                    try:
+                        parsed = json.loads(self.status_path.read_text(encoding="utf-8"))
+                        if isinstance(parsed, dict):
+                            disk_doc = parsed
+                    except (OSError, ValueError, TypeError):
+                        disk_doc = {}
+
+                raw_jobs = disk_doc.get("jobs")
+                existing_jobs = (
+                    [dict(it) for it in raw_jobs if isinstance(it, dict) and it.get("name")]
+                    if isinstance(raw_jobs, list)
+                    else []
+                )
+                prev = next((it for it in existing_jobs if str(it["name"]) == job.name), {})
+                entry: dict[str, Any] = {
+                    "name": job.name,
+                    "description": f"In-process fast job ({job.interval_s:g}s): {job.name}",
+                    "cron_expr": f"every {job.interval_s:g}s (in-process)",
+                    "plane": job.plane,
+                    "readonly": True,
+                    "enabled": True,
+                    "status_reason": "active",
+                    "state": "ok" if result.ok else "failed",
+                    "last_started_at_utc": start_str,
+                    "last_finished_at_utc": end_str,
+                    "last_exit_code": 0 if result.ok else 1,
+                    "last_duration_s": result.duration_s,
+                    "last_error": result.error,
+                    "runs_ok": int(prev.get("runs_ok", 0)) + (1 if result.ok else 0),
+                    "runs_failed": int(prev.get("runs_failed", 0)) + (0 if result.ok else 1),
+                    "alerted_failed": False,
+                    "last_failure_alert_utc": None,
+                    "next_run_utc": next_str,
+                    "in_process": True,
+                    "detail": result.detail,
+                }
+                merged_jobs = [entry if str(it["name"]) == job.name else it for it in existing_jobs]
+                if not any(str(it["name"]) == job.name for it in existing_jobs):
+                    merged_jobs.append(entry)
+
+                raw_planes = disk_doc.get("planes")
+                planes_meta: dict[str, dict[str, Any]] = (
+                    {str(pk): dict(pv) for pk, pv in raw_planes.items() if isinstance(pv, dict)}
+                    if isinstance(raw_planes, dict)
+                    else {}
+                )
+                cur_plane = dict(planes_meta.get(job.plane) or {})
+                cur_plane.setdefault("started_at_utc", self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"))
+                cur_plane.setdefault("heartbeat_utc", end_str)
+                cur_plane["in_process_heartbeat_utc"] = end_str
+                planes_meta[job.plane] = cur_plane
+
+                payload: dict[str, Any] = {
+                    **disk_doc,
+                    "service": str(disk_doc.get("service") or "hl-worker"),
+                    "plane": str(disk_doc.get("plane") or ("multi" if len(planes_meta) > 1 else self.plane)),
+                    "build_sha": str(disk_doc.get("build_sha") or self.build_sha),
+                    "started_at_utc": str(
+                        disk_doc.get("started_at_utc") or self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC")
+                    ),
+                    "heartbeat_utc": str(disk_doc.get("heartbeat_utc") or end_str),
+                    "jobs": merged_jobs,
+                    "planes": planes_meta,
+                }
+                _write_json_atomic(self.status_path, payload)
+            finally:
+                _release_file_lock(lock_fd)
+
+    def run_job(self, job: InProcessJobSpec, *, now_utc: datetime | None = None) -> InProcessRunResult:
+        """Execute one registered job directly in-process and persist run/status telemetry."""
+        start_dt = now_utc or datetime.now(tz=timezone.utc)
+        t0 = time.monotonic()
+        ok = True
+        detail = ""
+        error: str | None = None
+        try:
+            out = job.handler(self.data_dir)
+            if isinstance(out, dict):
+                ok = bool(out.get("ok", True))
+                detail = str(out.get("detail") or "")
+                if not ok:
+                    error = _redact_error(str(out.get("error") or detail or "handler_returned_not_ok"))
+            else:
+                detail = str(out) if out is not None else "ok"
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            error = _redact_error(f"{type(exc).__name__}: {exc}")
+            detail = error
+
+        duration_s = round(max(0.0, time.monotonic() - t0), 4)
+        end_dt = now_utc or datetime.now(tz=timezone.utc)
+        ts_ms = int(end_dt.timestamp() * 1000)
+        result = InProcessRunResult(
+            job=job.name, ok=ok, duration_s=duration_s, detail=detail, error=error, ts_ms=ts_ms
+        )
+        self._last_run_mono[job.name] = time.monotonic()
+        self._append_run_record(
+            {
+                "ts_ms": ts_ms,
+                "finished_at_utc": end_dt.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "job": job.name,
+                "state": "ok" if ok else "failed",
+                "exit_code": 0 if ok else 1,
+                "duration_s": duration_s,
+                "attempts": 1,
+                "last_error": error,
+                "in_process": True,
+                "detail": detail,
+            }
+        )
+        self._merge_status_entry(job, result, start_dt=start_dt, end_dt=end_dt)
+        return result
+
+    def run_once(
+        self,
+        *,
+        force: bool = False,
+        now_mono: float | None = None,
+        now_utc: datetime | None = None,
+    ) -> list[InProcessRunResult]:
+        """Run all due registered fast jobs synchronously in-process."""
+        ref_mono = float(now_mono if now_mono is not None else time.monotonic())
+        results: list[InProcessRunResult] = []
+        for job in list(self.jobs):
+            last_mono = self._last_run_mono.get(job.name)
+            if force or last_mono is None or (ref_mono - last_mono) >= max(0.0, float(job.interval_s)):
+                results.append(self.run_job(job, now_utc=now_utc))
+        return results
+
+    def start_background(self, *, stop_event: threading.Event | None = None, poll_s: float = 1.0) -> threading.Thread:
+        """Start a daemon background loop executing due in-process fast jobs until stopped."""
+        ev = stop_event if stop_event is not None else self._stop_event
+        sleep_s = max(0.05, float(poll_s))
+
+        def _loop() -> None:
+            while not ev.is_set() and not self._stop_event.is_set():
+                try:
+                    self.run_once()
+                except Exception:
+                    pass
+                if ev.wait(timeout=sleep_s):
+                    break
+
+        th = threading.Thread(target=_loop, name=f"hl-inprocess-{self.plane}", daemon=True)
+        self._thread = th
+        th.start()
+        return th
+
+    def stop(self, *, timeout_s: float = 5.0) -> None:
+        """Signal the background loop to stop and wait up to ``timeout_s`` seconds."""
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=max(0.1, float(timeout_s)))

@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from hl_quant.shadow.promotion_gate import (
+    PromotionGateStatus,
+    UnifiedPortfolioPromotionPolicy,
+    UnifiedPortfolioPromotionVerdict,
+    evaluate_unified_portfolio_promotion_gate,
+)
 from hl_quant.shadow.runner import (
     CONTROL_VARIANT_ID,
     SECURITY_PROTECTED_KEYS,
@@ -26,4 +32,8 @@ __all__ = [
     "PromotionPolicy",
     "PromotionDecision",
     "ForwardJudgePromoter",
+    "PromotionGateStatus",
+    "UnifiedPortfolioPromotionPolicy",
+    "UnifiedPortfolioPromotionVerdict",
+    "evaluate_unified_portfolio_promotion_gate",
 ]

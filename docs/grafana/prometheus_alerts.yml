@@ -404,3 +404,33 @@ groups:
         annotations:
           summary: "Worker job {{ $labels.worker_job }} domain cron phase lag is {{ $value }}s (>120s)"
           description: "Job ran outside its target market window (e.g. :00 settlement capture). Inspect GET /api/v1/scheduler/status domain_sla_status."
+
+      - alert: HLQuantPaperVsLiveShortfallHigh
+        expr: abs(hl_quant_paper_vs_live_shortfall_bps) > 15
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Paper vs Live implementation shortfall exceeded 15 bps ({{ $value | humanize }} bps)"
+          description: "abs(hl_quant_paper_vs_live_shortfall_bps) has exceeded 15 bps for 15m. Inspect GET /api/v1/live/reconciliation-bridge for adverse fills, universe mismatch, or partial ALO drift."
+
+      - alert: HLQuantSignalToAckLatencyHigh
+        expr: hl_quant_execution_signal_to_ack_ms{stat="p95"} > 500
+        for: 10m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Execution signal-to-ACK p95 latency exceeded 500 ms ({{ $value | humanize }} ms)"
+          description: "hl_quant_execution_signal_to_ack_ms{stat=\"p95\"} exceeded 500 ms for 10m. Inspect hl_order_ledger, hl_low_latency_runner, and exchange connectivity."
+
+      - alert: HLQuantAloRejectCancelRatioHigh
+        expr: hl_quant_alo_reject_cancel_ratio > 0.35
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "ALO post-only reject/cancel ratio exceeded 35% ({{ $value | humanizePercentage }})"
+          description: "hl_quant_alo_reject_cancel_ratio stayed above 0.35 for 15m. Inspect BBO crossing rate, stale quote timeouts, and ALO repricing cadence."

@@ -323,7 +323,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
     assert len(crit_rules) == 15
-    assert len(warn_rules) == 23
+    assert len(warn_rules) == 26
     for grp in groups:
         for rule in grp["rules"]:
             assert rule.get("alert") and rule.get("expr")
@@ -332,7 +332,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
     assert len(graf["groups"][0]["rules"]) == 15
-    assert len(graf["groups"][1]["rules"]) == 23
+    assert len(graf["groups"][1]["rules"]) == 26
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]
     assert len(uids) == len(set(uids)), "Grafana alert rule uids must be unique"
@@ -348,6 +348,9 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
         "hl-warn-testnet-attr-stale",
         "hl-warn-testnet-executor-stale",
         "hl-warn-onchain-events-stale",
+        "hl-warn-paper-vs-live-shortfall",
+        "hl-warn-signal-to-ack-latency",
+        "hl-warn-alo-reject-cancel-ratio",
     ):
         assert required in uids
     prom_names = {r["alert"] for grp in groups for r in grp["rules"]}
@@ -360,6 +363,9 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
         "HLTestnetAttributionStale",
         "HLTestnetExecutorStale",
         "HLOnchainEventsStale",
+        "HLQuantPaperVsLiveShortfallHigh",
+        "HLQuantSignalToAckLatencyHigh",
+        "HLQuantAloRejectCancelRatioHigh",
     ):
         assert required in prom_names
     # Freshness alerts must also fire when the artifact was never written (no age sample at all).

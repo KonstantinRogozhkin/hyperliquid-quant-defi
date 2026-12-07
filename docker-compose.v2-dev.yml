@@ -148,6 +148,8 @@ services:
       HL_WORKER_PLANE: execution
       HL_WORKER_BOOTSTRAP_READONLY: "true"
       HL_WORKER_STARTUP_CATCHUP_MIN: "5"
+      HL_MARKET_DATA_BUS_ENABLED: "true"
+      HL_SCHEDULER_INPROCESS_FAST_JOBS: "true"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:
@@ -171,6 +173,7 @@ services:
       HL_WORKER_PLANE: batch
       HL_WORKER_BOOTSTRAP_READONLY: "true"
       HL_WORKER_STARTUP_CATCHUP_MIN: "10"
+      HL_MARKET_DATA_BUS_ENABLED: "true"
       HL_USE_XS_META_COMBINER: "true"
       HL_ENABLE_V2_SHADOW_JOBS: "true"
       HL_TELEGRAM_ENABLED: "false"

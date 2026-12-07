@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import math
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -22,6 +23,7 @@ import yaml
 from hl_quant.central_treasury import CentralTreasuryConfig
 from hl_quant.instrument_registry import EligibilityPolicy, canonicalize_coin
 from hl_quant.portfolio_optimizer import PortfolioOptimizerConfig
+from hl_quant.shadow.promotion_gate import UnifiedPortfolioPromotionPolicy
 from hl_quant.shadow_runner import PromotionPolicy
 
 __all__ = [
@@ -39,6 +41,8 @@ __all__ = [
     "build_optimizer_config_from_config",
     "build_treasury_config_from_config",
     "build_promotion_policy_from_config",
+    "build_unified_portfolio_promotion_policy_from_config",
+    "build_autopilot_cli_args_from_config",
 ]
 
 
@@ -68,7 +72,7 @@ EXECUTION_TOGGLE_KEYS: frozenset[str] = frozenset(
     {"enable_testnet_execution", "enable_mainnet_execution"}
 )
 ALLOWED_STRATEGY_CONFIGS: frozenset[str] = frozenset(
-    {"mm_hip3", "unified_portfolio", "shadow_promotion"}
+    {"autopilot", "mm_hip3", "unified_portfolio", "shadow_promotion"}
 )
 ALLOWED_ENV_CONFIGS: frozenset[str] = frozenset({"paper", "testnet", "mainnet"})
 
@@ -302,3 +306,96 @@ def build_promotion_policy_from_config(config_root: Path | None = None) -> Promo
             sec, "require_zero_critical_breaches", d.require_zero_critical_breaches
         ),
     )
+
+
+def build_unified_portfolio_promotion_policy_from_config(
+    config_root: Path | None = None,
+) -> UnifiedPortfolioPromotionPolicy:
+    """Build :class:`UnifiedPortfolioPromotionPolicy` from ``config/strategies/unified_portfolio.yaml``."""
+    sec = _req_mapping(
+        load_strategy_config("unified_portfolio", config_root=config_root), "promotion_gate"
+    )
+    d = UnifiedPortfolioPromotionPolicy()
+    return UnifiedPortfolioPromotionPolicy(
+        min_clean_shadow_ticks=_req_int(sec, "min_clean_shadow_ticks", d.min_clean_shadow_ticks),
+        min_clean_hours=_req_float(sec, "min_clean_hours", d.min_clean_hours),
+        min_pretrade_netting_efficiency_pct=_req_float(
+            sec, "min_pretrade_netting_efficiency_pct", d.min_pretrade_netting_efficiency_pct
+        ),
+        min_cumulative_fee_savings_usd=_req_float(
+            sec, "min_cumulative_fee_savings_usd", d.min_cumulative_fee_savings_usd
+        ),
+        max_optimizer_latency_p99_ms=_req_float(
+            sec, "max_optimizer_latency_p99_ms", d.max_optimizer_latency_p99_ms
+        ),
+        max_weight_l1_drift_vs_autopilot=_req_float(
+            sec, "max_weight_l1_drift_vs_autopilot", d.max_weight_l1_drift_vs_autopilot
+        ),
+        require_zero_hard_violations=_req_bool(
+            sec, "require_zero_hard_violations", d.require_zero_hard_violations
+        ),
+        require_reconciliation_parity=_req_bool(
+            sec, "require_reconciliation_parity", d.require_reconciliation_parity
+        ),
+    )
+
+
+def _normalize_cli_flag(raw_flag: str) -> str:
+    flag = raw_flag.strip()
+    if not flag:
+        raise ValueError("empty_cli_flag")
+    return flag if flag.startswith("--") else f"--{flag}"
+
+
+def _resolve_env_bool(env: Mapping[str, str], env_key: str | None, default: bool) -> bool:
+    if not env_key:
+        return default
+    raw = env.get(env_key)
+    if raw is None:
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def build_autopilot_cli_args_from_config(
+    environ: Mapping[str, str] | None = None,
+    config_root: Path | None = None,
+) -> list[str]:
+    """Build Autopilot Typer CLI flag/value tokens from ``config/strategies/autopilot.yaml``.
+
+    Preserves exact env-var override precedence:
+    - ``value_flags``: ``environ.get(spec['env'], str(spec['default']))``
+    - ``bool_flags``: ``_resolve_env_bool(environ, spec.get('env'), bool(spec['default']))``
+    """
+    doc = load_strategy_config("autopilot", config_root=config_root)
+    value_flags = _req_mapping(doc, "value_flags")
+    bool_flags = _req_mapping(doc, "bool_flags")
+    env: Mapping[str, str] = os.environ if environ is None else environ
+
+    args: list[str] = []
+
+    for flag_name, raw_spec in value_flags.items():
+        if not isinstance(raw_spec, Mapping) or "default" not in raw_spec:
+            raise ValueError(f"invalid_autopilot_value_flag:{flag_name}")
+        default_val = raw_spec["default"]
+        if default_val is None or isinstance(default_val, (Mapping, list)):
+            raise ValueError(f"invalid_autopilot_value_default:{flag_name}={default_val!r}")
+        default_str = str(default_val)
+        env_key_raw = raw_spec.get("env")
+        env_key = str(env_key_raw).strip() if env_key_raw is not None else ""
+        resolved = str(env.get(env_key, default_str)) if env_key else default_str
+        args.extend([_normalize_cli_flag(str(flag_name)), resolved])
+
+    for flag_name, raw_spec in bool_flags.items():
+        if not isinstance(raw_spec, Mapping):
+            raise ValueError(f"invalid_autopilot_bool_flag:{flag_name}")
+        default_bool = _req_bool(raw_spec, "default", False)
+        env_key_raw = raw_spec.get("env")
+        env_key = str(env_key_raw).strip() if env_key_raw is not None else None
+        enabled = _resolve_env_bool(env, env_key, default_bool)
+        chosen_flag = raw_spec.get("true_flag") if enabled else raw_spec.get("false_flag")
+        if chosen_flag is not None:
+            if not isinstance(chosen_flag, str) or not chosen_flag.strip():
+                raise ValueError(f"invalid_autopilot_bool_flag_token:{flag_name}={chosen_flag!r}")
+            args.append(_normalize_cli_flag(chosen_flag))
+
+    return args

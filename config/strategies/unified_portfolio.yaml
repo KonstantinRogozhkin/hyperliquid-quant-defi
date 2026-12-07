@@ -24,3 +24,13 @@ treasury:
   hlp_lockup_hours: 96.0
   max_yield_stack_weight: 0.35
   min_yield_stack_liq_buffer_pct: 25.0
+
+promotion_gate:
+  min_clean_shadow_ticks: 168
+  min_clean_hours: 168.0
+  min_pretrade_netting_efficiency_pct: 5.0
+  min_cumulative_fee_savings_usd: 0.0
+  max_optimizer_latency_p99_ms: 5.0
+  max_weight_l1_drift_vs_autopilot: 0.35
+  require_zero_hard_violations: true
+  require_reconciliation_parity: true

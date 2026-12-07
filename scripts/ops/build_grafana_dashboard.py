@@ -1883,6 +1883,107 @@ def build_dashboard() -> dict[str, Any]:
         )
     )
 
+    # Row 10: Execution & Paper-vs-Live SLOs (Silent-Degradation Guardrails) (y=197..209)
+    panels.append(_row(next_id(), "10. Execution & Paper-vs-Live SLOs (Контроль скрытой деградации)", 197))
+    panels.append(
+        _stat(
+            next_id(),
+            "Paper vs Live Shortfall (bps)",
+            "hl_quant_paper_vs_live_shortfall_bps",
+            0,
+            198,
+            6,
+            decimals=2,
+            description="Отставание живого исполнения от бумажной модели (Implementation Shortfall, bps). Алерт при |shortfall| > 15 bps.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 10.0}, {"color": "red", "value": 15.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Execution Signal-to-ACK p95 (ms)",
+            'hl_quant_execution_signal_to_ack_ms{stat="p95"}',
+            6,
+            198,
+            6,
+            unit="ms",
+            decimals=1,
+            description="95-й перцентиль задержки от генерации сигнала до подтверждения ордера биржей (Signal-to-ACK, мс). Алерт > 500 мс.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 250.0}, {"color": "red", "value": 500.0}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "ALO Reject / Cancel Ratio",
+            "hl_quant_alo_reject_cancel_ratio",
+            12,
+            198,
+            6,
+            unit="percentunit",
+            decimals=1,
+            description="Доля отклонённых или отменённых Post-Only (ALO) ордеров в диапазоне [0, 1]. Алерт > 35% (0.35).",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 0.2}, {"color": "red", "value": 0.35}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Unified Portfolio Promotion Ready",
+            "hl_quant_unified_portfolio_promotion_ready",
+            18,
+            198,
+            6,
+            decimals=0,
+            description="Статус гейта перевода Unified Portfolio из теневого режима в боевой (1 = READY, 0 = SHADOW).",
+            mappings=[
+                {
+                    "type": "value",
+                    "options": {
+                        "1": {"text": "READY", "color": "green"},
+                        "0": {"text": "SHADOW", "color": "yellow"},
+                    },
+                }
+            ],
+            thresholds=[{"color": "yellow", "value": None}, {"color": "green", "value": 1}],
+            color_mode="background",
+        )
+    )
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Execution Signal-to-ACK Latency SLO (p50 / p95 / latest, ms)",
+            [
+                _target("A", 'hl_quant_execution_signal_to_ack_ms{stat="p50"}', legend="p50 (ms)"),
+                _target("B", 'hl_quant_execution_signal_to_ack_ms{stat="p95"}', legend="p95 (ms)"),
+                _target("C", 'hl_quant_execution_signal_to_ack_ms{stat="latest"}', legend="latest (ms)"),
+            ],
+            0,
+            202,
+            12,
+            h=7,
+            unit="ms",
+            decimals=1,
+            description="Динамика задержки исполнения ордеров Signal-to-ACK (p50, p95, latest) в миллисекундах для раннего выявления деградации тракта.",
+        )
+    )
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Paper-vs-Live Shortfall (bps) & ALO Reject/Cancel Ratio (%)",
+            [
+                _target("A", "hl_quant_paper_vs_live_shortfall_bps", legend="Paper vs Live Shortfall (bps)"),
+                _target("B", "hl_quant_alo_reject_cancel_ratio * 100", legend="ALO Reject/Cancel (%)"),
+            ],
+            12,
+            202,
+            12,
+            h=7,
+            decimals=2,
+            description="Совместный график расхождения Paper vs Live (bps) и доли отклонённых/отменённых ALO-ордеров (%) для обнаружения скрытой деградации исполнения.",
+        )
+    )
+
     for _p in panels:
         if _p.get("type") != "row":
             _ru = PANEL_RU_DESCRIPTIONS.get(str(_p.get("title") or ""))
