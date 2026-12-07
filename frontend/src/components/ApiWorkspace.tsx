@@ -138,6 +138,13 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/v2/architecture",
+    auth: "public",
+    summaryEn: "Read-only Architecture v2.1/v2.2 telemetry summary: SQLite WAL OrderLedger status, WS MarketDataBus freshness, LowLatency runner, Unified Portfolio Optimizer & Central Treasury, and Shadow Runner promotion reports.",
+    summaryRu: "Read-only сводка архитектуры v2.1/v2.2: статус SQLite WAL OrderLedger, свежесть WS MarketDataBus, LowLatency-раннер, Unified Portfolio Optimizer & Central Treasury и отчёты Shadow Runner.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/risk/stress",
     auth: "public",
     summaryEn: "Per-venue margin headroom % and 6 deterministic stress scenarios (BTC +/-20%, Alts -35%, Funding inversion, HLP lockup, USDT0 depeg).",

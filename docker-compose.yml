@@ -70,3 +70,100 @@ services:
       - ./data:/app/data:rw
     stop_grace_period: 30s
     restart: unless-stopped
+
+  # Optional Architecture v2.2 3-plane process split (`--profile v2-planes`):
+  # isolates read-only WS MarketData, low-latency MM/execution, and heavy batch calibration/analytics.
+  market-data:
+    profiles: ["v2-planes"]
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-local}
+        BUILT_AT: ${BUILT_AT:-}
+    command: ["python", "scripts/ops/run_hl_market_data_daemon.py", "--data-root", "/app/data/paper"]
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-local}
+    volumes:
+      - ./data:/app/data:rw
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  low-latency-runner:
+    profiles: ["v2-planes"]
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-local}
+        BUILT_AT: ${BUILT_AT:-}
+    command: ["python", "scripts/ops/run_hl_low_latency_runner.py", "--data-root", "/app/data/paper", "--dry-run"]
+    depends_on:
+      - market-data
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-local}
+      HL_ENABLE_TESTNET_EXECUTION: ${HL_ENABLE_TESTNET_EXECUTION:-false}
+    volumes:
+      - ./data:/app/data:rw
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  worker-exec:
+    profiles: ["v2-planes"]
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-local}
+        BUILT_AT: ${BUILT_AT:-}
+    command: ["python", "-m", "hl_quant.scheduler", "--plane", "execution"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-local}
+      HL_WORKER_PLANE: execution
+      HL_WORKER_BOOTSTRAP_READONLY: "false"
+      HL_WORKER_STARTUP_CATCHUP_MIN: ${HL_WORKER_STARTUP_CATCHUP_MIN:-10}
+      HL_TELEGRAM_ENABLED: ${HL_TELEGRAM_ENABLED:-false}
+      HL_ENABLE_TESTNET_EXECUTION: ${HL_ENABLE_TESTNET_EXECUTION:-false}
+    volumes:
+      - ./data:/app/data:rw
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  worker-batch:
+    profiles: ["v2-planes"]
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-local}
+        BUILT_AT: ${BUILT_AT:-}
+    command: ["python", "-m", "hl_quant.scheduler", "--plane", "batch"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-local}
+      HL_WORKER_PLANE: batch
+      HL_WORKER_BOOTSTRAP_READONLY: ${HL_WORKER_BOOTSTRAP_READONLY:-true}
+      HL_WORKER_STARTUP_CATCHUP_MIN: ${HL_WORKER_STARTUP_CATCHUP_MIN:-20}
+      HL_TELEGRAM_ENABLED: ${HL_TELEGRAM_ENABLED:-false}
+      HL_ENABLE_TESTNET_EXECUTION: "false"
+    volumes:
+      - ./data:/app/data:rw
+    stop_grace_period: 30s
+    restart: unless-stopped

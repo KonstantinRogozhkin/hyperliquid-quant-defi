@@ -354,10 +354,10 @@ def test_optimizer_50_assets_deterministic_and_sub_5ms_latency() -> None:
     assert abs(res1.net_btc_beta) <= 0.03 + 1e-6
     assert res1.gross_leverage <= 1.40 + 1e-6
     assert all(abs(w) <= 0.10 + 1e-6 for w in res1.target_weights.values())
-    # Latency SLA: < 5 ms locally for 50 assets (15 ms ceiling under shared CI xdist runners)
+    # Latency SLA: < 5 ms standalone for 50 assets (15 ms ceiling under parallel xdist/CI CPU contention)
     import os
 
-    sla_ms = 15.0 if os.environ.get("CI") else 5.0
+    sla_ms = 15.0 if (os.environ.get("CI") or os.environ.get("PYTEST_XDIST_WORKER")) else 5.0
     assert median_ms < sla_ms, f"50-asset median solve latency {median_ms:.3f} ms exceeded {sla_ms:.1f} ms SLA"
 
 

@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Run the event-driven LowLatencyExecutionRunner against SharedMarketSnapshotStore (ADR-002).
+
+Strictly fail-closed by default (``--dry-run``): refuses ``--no-dry-run`` unless
+``--execute-paper`` or explicit Testnet opt-in (``--execute-testnet`` with
+``HL_ENABLE_TESTNET_EXECUTION=true`` and hard-pinned ``TESTNET_API_URL``) is provided.
+Persists atomic runner telemetry to ``<data-root>/hl_low_latency_runner/state.json``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import threading
+import time
+from typing import Any
+
+import typer
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from hl_quant.execution_core import (  # noqa: E402
+    ExecutionCore,
+    PaperL2QueueAdapter,
+    TestnetExecutorVenueAdapter,
+)
+from hl_quant.hl_testnet_executor import AssetSpec, HyperliquidTestnetSDKAdapter  # noqa: E402
+from hl_quant.instrument_registry import FactorStore, InstrumentRegistry  # noqa: E402
+from hl_quant.low_latency_runner import (  # noqa: E402
+    LowLatencyExecutionRunner,
+    LowLatencyRunnerConfig,
+)
+from hl_quant.market_data_bus import (  # noqa: E402
+    MarketDataSnapshot,
+    SharedMarketSnapshotStore,
+    default_market_snapshot_path,
+)
+
+app = typer.Typer(add_completion=False, help=__doc__)
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_coins(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    coins = [c.strip() for c in raw.split(",") if c.strip()]
+    return coins if coins else None
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> Path:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(target)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return target
+
+
+def _load_registry_and_factors(data_root: Path, *, now_ms: int) -> tuple[InstrumentRegistry, FactorStore]:
+    reg_path = Path(data_root) / "hl_instrument_registry" / "registry.json"
+    try:
+        registry = InstrumentRegistry.load_json(reg_path)
+    except Exception:
+        registry = InstrumentRegistry()
+
+    factor_store = FactorStore()
+    cal_path = Path(data_root) / "hl_mm_calibration" / "calibration.json"
+    if cal_path.is_file():
+        try:
+            cal_doc = json.loads(cal_path.read_text(encoding="utf-8"))
+            if isinstance(cal_doc, Mapping):
+                factor_store.ingest_mm_calibration(cal_doc, now_ms=now_ms)
+        except Exception:
+            pass
+    return registry, factor_store
+
+
+def _sync_paper_adapter_from_snapshot(
+    adapter: PaperL2QueueAdapter,
+    snap: MarketDataSnapshot,
+    registry: InstrumentRegistry,
+) -> None:
+    books = {}
+    for coin, bk in snap.books_by_coin.items():
+        books[coin] = bk.to_l2_top_book()
+        if coin not in adapter.meta:
+            spec = registry.resolve(coin)
+            adapter.meta[coin] = AssetSpec(
+                coin=coin,
+                sz_decimals=int(spec.sz_decimals),
+                max_leverage=int(spec.max_leverage),
+                only_isolated=bool(spec.only_isolated),
+                growth_mode=bool(spec.growth_mode),
+            )
+    if books:
+        adapter.update_books(books)
+
+
+def _state_path(data_root: Path) -> Path:
+    return Path(data_root) / "hl_low_latency_runner" / "state.json"
+
+
+def run_low_latency_once(
+    data_root: Path,
+    *,
+    coins: Sequence[str] | None = None,
+    config: LowLatencyRunnerConfig = LowLatencyRunnerConfig(),
+    btc_dvol: float | None = None,
+    now_ms: int | None = None,
+    runner: LowLatencyExecutionRunner | None = None,
+    execution_core: ExecutionCore | None = None,
+) -> dict[str, Any]:
+    """Read the latest IPC market snapshot, run one low-latency tick, and atomically write ``state.json``."""
+    t0_ns = time.perf_counter_ns()
+    root = Path(data_root)
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+
+    store = SharedMarketSnapshotStore(default_market_snapshot_path(root))
+    max_age_ms = max(1, int(config.max_feed_stale_ms))
+    snap = store.read_latest(max_age_ms=max_age_ms, now_ms=ts_ms)
+
+    if snap is None:
+        cancelled = runner.cancel_all_active_quotes() if runner is not None else 0
+        payload: dict[str, Any] = {
+            "observed_at_ms": ts_ms,
+            "seq": 0,
+            "status": "no_snapshot",
+            "halted": True,
+            "halt_reason": "no_snapshot",
+            "mm_quotes_refreshed": 0,
+            "stale_quotes_cancelled": int(cancelled),
+            "pre_settlement_triggered": False,
+            "orders_submitted": 0,
+            "cycle_latency_us": round((time.perf_counter_ns() - t0_ns) / 1000.0, 2),
+            "active_quotes_count": 0,
+            "active_coins": [],
+            "dry_run": bool(config.dry_run),
+        }
+        _atomic_write_json(_state_path(root), payload)
+        return payload
+
+    if runner is None:
+        registry, factor_store = _load_registry_and_factors(root, now_ms=ts_ms)
+        active_runner = LowLatencyExecutionRunner(
+            config=config,
+            data_root=root,
+            execution_core=execution_core,
+            registry=registry,
+            factor_store=factor_store,
+            mm_coins=list(coins) if coins is not None else None,
+            btc_dvol=btc_dvol,
+        )
+    else:
+        active_runner = runner
+        registry = active_runner.registry if active_runner.registry is not None else InstrumentRegistry()
+
+    eff_core = active_runner.execution_core
+    if eff_core is not None and isinstance(eff_core.adapter, PaperL2QueueAdapter):
+        _sync_paper_adapter_from_snapshot(eff_core.adapter, snap, registry)
+
+    report = active_runner.on_snapshot(snap, now_ms=ts_ms, btc_dvol=btc_dvol)
+    active_coins = sorted(active_runner.active_quotes.keys())
+    payload = {
+        "observed_at_ms": int(report.ts_ms),
+        "seq": int(report.seq),
+        "status": "halted" if report.halted else "ok",
+        "halted": bool(report.halted),
+        "halt_reason": report.halt_reason,
+        "mm_quotes_refreshed": int(report.mm_quotes_refreshed),
+        "stale_quotes_cancelled": int(report.stale_quotes_cancelled),
+        "pre_settlement_triggered": bool(report.pre_settlement_triggered),
+        "orders_submitted": int(report.orders_submitted),
+        "cycle_latency_us": float(report.cycle_latency_us),
+        "active_quotes_count": len(active_coins),
+        "active_coins": active_coins,
+        "dry_run": bool(config.dry_run),
+    }
+    _atomic_write_json(_state_path(root), payload)
+    return payload
+
+
+def _build_execution_core_for_cli(
+    *,
+    data_root: Path,
+    dry_run: bool,
+    execute_paper: bool,
+    execute_testnet: bool,
+    registry: InstrumentRegistry,
+    factor_store: FactorStore,
+) -> ExecutionCore | None:
+    if dry_run:
+        return None
+
+    if execute_paper and execute_testnet:
+        typer.echo("Cannot specify both --execute-paper and --execute-testnet.", err=True)
+        raise typer.Exit(2)
+
+    if execute_paper:
+        paper_adapter = PaperL2QueueAdapter(
+            initial_equity_usd=100_000.0,
+            strategy_id="low_latency_runner_paper",
+        )
+        return ExecutionCore(
+            adapter=paper_adapter,
+            registry=registry,
+            factor_store=factor_store,
+            strategy_id="low_latency_runner_paper",
+            namespace="ll_paper",
+        )
+
+    if execute_testnet:
+        if not _env_flag("HL_ENABLE_TESTNET_EXECUTION", False):
+            typer.echo(
+                "Refusing --no-dry-run --execute-testnet: set HL_ENABLE_TESTNET_EXECUTION=true "
+                "(execution stays hard-pinned to https://api.hyperliquid-testnet.xyz).",
+                err=True,
+            )
+            raise typer.Exit(2)
+        priv_key = os.environ.get("HL_TESTNET_PRIVATE_KEY", "").strip()
+        acct_addr = os.environ.get("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
+        if not priv_key or not acct_addr:
+            typer.echo(
+                "Refusing --no-dry-run --execute-testnet: missing HL_TESTNET_PRIVATE_KEY or HL_TESTNET_ACCOUNT_ADDRESS.",
+                err=True,
+            )
+            raise typer.Exit(2)
+        sdk_adapter = HyperliquidTestnetSDKAdapter(
+            private_key=priv_key,
+            account_address=acct_addr,
+            require_agent_wallet=True,
+        )
+        venue_adapter = TestnetExecutorVenueAdapter(
+            sdk_adapter,
+            strategy_id="low_latency_runner_testnet",
+        )
+        return ExecutionCore(
+            adapter=venue_adapter,
+            registry=registry,
+            factor_store=factor_store,
+            strategy_id="low_latency_runner_testnet",
+            namespace="ll_testnet",
+        )
+
+    typer.echo(
+        "Refusing --no-dry-run without explicit --execute-paper or --execute-testnet "
+        "(with HL_ENABLE_TESTNET_EXECUTION=true).",
+        err=True,
+    )
+    raise typer.Exit(2)
+
+
+@app.command()
+def main(
+    data_root: Path = typer.Option(
+        Path("data/paper"),
+        "--data-root",
+        help="Paper data root directory (reads hl_market_data_bus/snapshot.json, writes hl_low_latency_runner/state.json)",
+    ),
+    coins: str | None = typer.Option(
+        None,
+        "--coins",
+        help="Optional comma-separated list of Hyperliquid coins to quote",
+    ),
+    max_quote_age_ms: float = typer.Option(
+        1500.0,
+        "--max-quote-age-ms",
+        min=10.0,
+        help="Maximum resting quote age in milliseconds before forced cancel/refresh",
+    ),
+    max_feed_stale_ms: float = typer.Option(
+        5000.0,
+        "--max-feed-stale-ms",
+        min=100.0,
+        help="Maximum market data snapshot age in milliseconds before fail-closed halt",
+    ),
+    hip3_growth_only: bool = typer.Option(
+        True,
+        "--hip3-growth-only/--no-hip3-growth-only",
+        help="Restrict HIP-3 quoting to Growth Mode (0.30 bps maker) markets",
+    ),
+    dry_run: bool = typer.Option(
+        True,
+        "--dry-run/--no-dry-run",
+        help="Dry-run mode (default: True; --no-dry-run requires --execute-paper or explicit Testnet opt-in)",
+    ),
+    execute_paper: bool = typer.Option(
+        False,
+        "--execute-paper",
+        help="Explicit opt-in to route --no-dry-run orders into PaperL2QueueAdapter",
+    ),
+    execute_testnet: bool = typer.Option(
+        False,
+        "--execute-testnet",
+        help="Explicit opt-in to route --no-dry-run orders to Testnet (requires HL_ENABLE_TESTNET_EXECUTION=true)",
+    ),
+    poll_interval_ms: int = typer.Option(
+        250,
+        "--poll-interval-ms",
+        min=10,
+        help="Snapshot polling interval in milliseconds when not running with --once",
+    ),
+    duration_sec: float = typer.Option(
+        0.0,
+        "--duration-sec",
+        min=0.0,
+        help="Run duration in seconds when not --once (0.0 = run until SIGTERM/SIGINT)",
+    ),
+    once: bool = typer.Option(
+        False,
+        "--once",
+        help="Run a single snapshot tick and exit immediately",
+    ),
+    btc_dvol: float | None = typer.Option(
+        None,
+        "--btc-dvol",
+        help="Optional BTC DVOL index level (halts crypto coins above threshold without halting TradFi HIP-3)",
+    ),
+) -> None:
+    coin_list = _parse_coins(coins)
+    cfg = LowLatencyRunnerConfig(
+        max_quote_age_ms=float(max_quote_age_ms),
+        max_feed_stale_ms=float(max_feed_stale_ms),
+        hip3_growth_only=bool(hip3_growth_only),
+        dry_run=bool(dry_run),
+    )
+
+    now_ms = int(time.time() * 1000)
+    registry, factor_store = _load_registry_and_factors(data_root, now_ms=now_ms)
+    execution_core = _build_execution_core_for_cli(
+        data_root=data_root,
+        dry_run=bool(dry_run),
+        execute_paper=bool(execute_paper),
+        execute_testnet=bool(execute_testnet),
+        registry=registry,
+        factor_store=factor_store,
+    )
+
+    runner = LowLatencyExecutionRunner(
+        config=cfg,
+        data_root=data_root,
+        execution_core=execution_core,
+        registry=registry,
+        factor_store=factor_store,
+        mm_coins=coin_list,
+        btc_dvol=btc_dvol,
+    )
+
+    if once:
+        state = run_low_latency_once(
+            data_root,
+            coins=coin_list,
+            config=cfg,
+            btc_dvol=btc_dvol,
+            runner=runner,
+            execution_core=execution_core,
+        )
+        typer.echo(json.dumps(state, indent=2, sort_keys=True))
+        return
+
+    stop_event = threading.Event()
+    prev_handlers: dict[int, Any] = {}
+
+    def _handle_stop(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            prev_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, _handle_stop)
+        except (ValueError, OSError):
+            pass
+
+    deadline = (time.monotonic() + float(duration_sec)) if float(duration_sec) > 0.0 else None
+    sleep_s = max(0.01, float(poll_interval_ms) / 1000.0)
+    ticks = 0
+    last_state: dict[str, Any] = {}
+
+    try:
+        while not stop_event.is_set():
+            last_state = run_low_latency_once(
+                data_root,
+                coins=coin_list,
+                config=cfg,
+                btc_dvol=btc_dvol,
+                runner=runner,
+                execution_core=execution_core,
+            )
+            ticks += 1
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            wait_s = sleep_s if deadline is None else min(sleep_s, max(0.0, deadline - time.monotonic()))
+            if wait_s > 0.0:
+                stop_event.wait(wait_s)
+    finally:
+        runner.cancel_all_active_quotes()
+        for sig, handler in prev_handlers.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+
+    summary = dict(last_state)
+    summary["ticks_executed"] = ticks
+    typer.echo(json.dumps(summary, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    app()

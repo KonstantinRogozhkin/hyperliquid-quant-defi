@@ -77,7 +77,7 @@ from hl_quant.live_desk import (
     list_authorized_accounts,
     normalize_evm_address,
 )
-from hl_quant.metrics import PROMETHEUS_CONTENT_TYPE, render_prometheus_metrics
+from hl_quant.metrics import PROMETHEUS_CONTENT_TYPE, read_v2_architecture_summary, render_prometheus_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +128,7 @@ _ADDRESS_KEYS = frozenset(
     {"account_address", "user_address", "wallet_address", "subaccount_address", "conflicting_subaccount"}
 )
 _ERROR_TEXT_KEYS = frozenset(
-    {"last_error", "error", "stderr", "traceback", "halt_reason", "reason", "warnings", "violations"}
+    {"last_error", "error", "stderr", "traceback", "halt_reason", "reason", "reasons", "warnings", "violations"}
 )
 
 
@@ -285,7 +285,17 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_mm_calibration/tkan_models.json",
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",
+    "hl_order_ledger/summary.json",
+    "hl_market_data_bus/snapshot.json",
+    "hl_low_latency_runner/state.json",
+    "hl_unified_portfolio/state.json",
+    "hl_shadow/report.json",
 )
+
+
+def build_v2_architecture_payload(data_root: Path) -> dict[str, Any]:
+    """Build read-only Architecture v2.1/v2.2 summary strictly from worker-exported atomic JSON files."""
+    return read_v2_architecture_summary(Path(data_root), json_reader=_read_json)
 
 
 def _read_parquet_tail(path: Path, limit: int = 100) -> list[dict[str, Any]]:
@@ -1138,17 +1148,32 @@ def create_app(
             diagnostics_bundle = None
             render_errors += 1
         try:
+            v2_arch_payload: dict[str, Any] | None = _cached_subroute(
+                "v2_architecture",
+                lambda: build_v2_architecture_payload(resolved_data_root),
+            )
+        except Exception:
+            logger.exception("metrics: build_v2_architecture_payload failed; emitting default v2 gauges")
+            v2_arch_payload = None
+            render_errors += 1
+        try:
             body = render_prometheus_metrics(
                 overview_payload,
                 analytics=analytics_payload,
                 diagnostics=diagnostics_bundle,
+                v2_architecture=v2_arch_payload,
             )
         except Exception:
-            if analytics_payload is None and diagnostics_bundle is None:
+            if analytics_payload is None and diagnostics_bundle is None and v2_arch_payload is None:
                 raise
             logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
             render_errors += 1
-            body = render_prometheus_metrics(overview_payload, analytics=None, diagnostics=None)
+            body = render_prometheus_metrics(
+                overview_payload,
+                analytics=None,
+                diagnostics=None,
+                v2_architecture=None,
+            )
         if body and not body.endswith("\n"):
             body += "\n"
         body += (
@@ -1293,6 +1318,14 @@ def create_app(
                     subroute_cache.clear()
                 subroute_cache[route_key] = (fp, built)
             return built
+
+    @app.get("/api/v1/v2/architecture")
+    def v2_architecture(response: Response) -> dict[str, Any]:
+        _no_store(response)
+        return _cached_subroute(
+            "v2_architecture",
+            lambda: build_v2_architecture_payload(resolved_data_root),
+        )
 
     @app.get("/api/v1/metamodel/positions")
     def metamodel_positions(response: Response) -> dict[str, Any]:
