@@ -409,14 +409,32 @@ class _ShadowLedgerRecorder:
         ts_ms: int,
     ) -> None:
         _ = prev_quotes
-        if self.shadow_dry_run and isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+        adapter = self.execution_core.adapter
+        if self.shadow_dry_run and isinstance(adapter, PaperL2QueueAdapter):
             if report.halted:
                 self.cancel_all_resting()
                 return
+
+            live_resting = adapter._resting_orders
+            for coin_k in list(self.resting_by_coin.keys()):
+                orig = self.resting_by_coin[coin_k]
+                kept = [(oid, cloid) for oid, cloid in orig if oid in live_resting]
+                if len(kept) != len(orig):
+                    self.dirty = True
+                    self.last_quote_by_coin.pop(coin_k, None)
+                    if kept:
+                        self.resting_by_coin[coin_k] = kept
+                    else:
+                        self.resting_by_coin.pop(coin_k, None)
+
+            curr_quotes = runner.active_quotes
+            orphaned_coins = sorted(c for c in self.resting_by_coin if c not in curr_quotes)
+            if orphaned_coins:
+                self._cancel_coins(orphaned_coins)
+
             if report.mm_quotes_refreshed <= 0 and report.stale_quotes_cancelled <= 0:
                 return
 
-            curr_quotes = runner.active_quotes
             desired_by_coin: dict[str, tuple[float | None, float, bool, float | None, float, bool]] = {}
             for coin, curr in curr_quotes.items():
                 decision = runner.last_decisions.get(coin)
@@ -739,9 +757,15 @@ def run_low_latency_once(
 
     if snap is None:
         cancelled = runner.cancel_all_active_quotes() if runner is not None else 0
-        if shadow_recorder is not None and cancelled > 0:
-            shadow_recorder.cancel_all_resting()
-            if write_state and shadow_recorder.dirty:
+        if shadow_recorder is not None:
+            if cancelled > 0:
+                shadow_recorder.cancel_all_resting()
+            boot_unflushed = (
+                not shadow_recorder.flushed_once
+                and runner is not None
+                and runner.last_boot_reconciliation is not None
+            )
+            if write_state and (shadow_recorder.dirty or boot_unflushed):
                 shadow_recorder.export_summary(now_ms=ts_ms)
         payload: dict[str, Any] = {
             "observed_at_ms": ts_ms,
@@ -1095,6 +1119,10 @@ def main(
         mm_coins=coin_list,
         btc_dvol=btc_dvol,
     )
+    if shadow_recorder is not None and runner.last_boot_reconciliation is not None:
+        shadow_recorder.export_summary(now_ms=now_ms)
+        if not once:
+            shadow_recorder.flushed_once = False
 
     snapshot_store = SharedMarketSnapshotStore(default_market_snapshot_path(data_root), prefer_hot=True)
 

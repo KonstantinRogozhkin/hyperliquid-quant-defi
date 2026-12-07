@@ -1979,20 +1979,28 @@ def run_cex_dex_paper_tick(
                 else:
                     live_apr = _f(pos.get("live_spread_apr_pct"))
                     raw_bsg = pos.get("basis_stop_guard_bps")
-                    if raw_bsg is not None and cq.mark_px > 0.0:
-                        hl_sign_pos = _f(pos.get("hl_sign"), -1.0)
-                        live_signed_spread_bps = hl_sign_pos * (hl_q.mark_px - cq.mark_px) / cq.mark_px * 1e4
-                        raw_entry_spread = pos.get("entry_signed_spread_bps")
-                        if raw_entry_spread is not None:
-                            entry_signed_spread_bps = _f(raw_entry_spread, live_signed_spread_bps)
-                        elif _f(pos.get("entry_cex_mark_px")) > 0.0 and _f(pos.get("entry_hl_mark_px")) > 0.0:
-                            e_hl = _f(pos.get("entry_hl_mark_px"))
-                            e_cx = _f(pos.get("entry_cex_mark_px"))
-                            entry_signed_spread_bps = hl_sign_pos * (e_hl - e_cx) / e_cx * 1e4
-                        else:
-                            entry_signed_spread_bps = live_signed_spread_bps
-                        if (live_signed_spread_bps - entry_signed_spread_bps) <= _f(raw_bsg):
-                            exit_reason = "basis_stop_guard"
+                    if (
+                        raw_bsg is not None
+                        and math.isfinite(hl_q.mark_px)
+                        and hl_q.mark_px > 0.0
+                        and math.isfinite(cq.mark_px)
+                        and cq.mark_px > 0.0
+                    ):
+                        cq_mark_usdc = _norm_cex_px(v, cq.mark_px)
+                        if math.isfinite(cq_mark_usdc) and cq_mark_usdc > 0.0:
+                            hl_sign_pos = _f(pos.get("hl_sign"), -1.0)
+                            live_signed_spread_bps = hl_sign_pos * (hl_q.mark_px - cq_mark_usdc) / cq_mark_usdc * 1e4
+                            raw_entry_spread = pos.get("entry_signed_spread_bps")
+                            if raw_entry_spread is not None and math.isfinite(_f(raw_entry_spread, float("nan"))):
+                                entry_signed_spread_bps = _f(raw_entry_spread, live_signed_spread_bps)
+                            elif _f(pos.get("entry_cex_mark_px")) > 0.0 and _f(pos.get("entry_hl_mark_px")) > 0.0:
+                                e_hl = _f(pos.get("entry_hl_mark_px"))
+                                e_cx = _f(pos.get("entry_cex_mark_px"))
+                                entry_signed_spread_bps = hl_sign_pos * (e_hl - e_cx) / e_cx * 1e4
+                            else:
+                                entry_signed_spread_bps = live_signed_spread_bps
+                            if (live_signed_spread_bps - entry_signed_spread_bps) <= _f(raw_bsg):
+                                exit_reason = "basis_stop_guard"
                     pos_ewma = _f(pos.get("ewma_spread_apr_pct"), live_apr)
                     hours_held = _f(pos.get("hours_held"))
                     pos_cex_iv_h = _f(pos.get("cex_funding_interval_hours"), 8.0)
@@ -2246,11 +2254,14 @@ def run_cex_dex_paper_tick(
                     key=lambda item: (_f(item[1].get("live_spread_apr_pct")), item[0]),
                 )
                 leg_ntl = 0.5 * (_f(trim_pos.get("hl_notional_usd")) + _f(trim_pos.get("cex_notional_usd")))
-                exit_cost = leg_ntl * (cfg.one_way_total_bps_for(breached_venue) + 2.0) / 1e4
+                exit_fee_bps = cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps_for(breached_venue) + cfg.rebalance_drag_bps
+                exit_cost = leg_ntl * (exit_fee_bps + 2.0) / 1e4
                 tick_costs_usd += exit_cost
                 released = _f(trim_pos.get("margin_locked_usd")) - exit_cost
                 free_cash = round(free_cash + released, 4)
-                tot_cost = _f(trim_pos.get("cum_cost_usd")) + exit_cost
+                entry_cost_acc = _f(trim_pos.get("cum_cost_usd"))
+                tot_cost = entry_cost_acc + exit_cost
+                trim_pos["cum_cost_usd"] = round(tot_cost, 4)
                 gross_cb = _f(trim_pos.get("cum_funding_usd")) + _f(trim_pos.get("cum_basis_mtm_usd"))
                 paid_back = gross_cb >= tot_cost
                 state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
@@ -2263,14 +2274,45 @@ def run_cex_dex_paper_tick(
                         "action": "CLOSE",
                         "coin": trim_coin,
                         "cex_venue": breached_venue,
+                        "execution_tif": "Ioc",
+                        "limit_px": None,
+                        "exit_hl_limit_px": None,
+                        "exit_cex_limit_px": None,
+                        "post_only_safe": False,
                         "notional_usd": round(leg_ntl, 2),
                         "cost_usd": round(exit_cost, 4),
+                        "entry_fee_usd": round(entry_cost_acc, 4),
+                        "exit_fee_usd": round(exit_cost, 4),
                         "round_trip_cost_usd": round(tot_cost, 4),
                         "hours_held": round(_f(trim_pos.get("hours_held")), 2),
                         "final_net_pnl_usd": round(gross_cb - tot_cost, 4),
+                        "funding_pnl_usd": round(_f(trim_pos.get("cum_funding_usd")), 4),
+                        "basis_pnl_usd": round(_f(trim_pos.get("cum_basis_mtm_usd")), 4),
+                        "entry_spread_apr_pct": _f(trim_pos.get("entry_spread_apr_pct")),
+                        "ewma_24h_apr_at_entry": _f(trim_pos.get("ewma_24h_apr_at_entry")),
+                        "signal_source": str(
+                            trim_pos.get("signal_source")
+                            or ("ewma_24h_funding" if _f(trim_pos.get("ewma_24h_apr_at_entry")) != 0.0 else "spot_1h_funding")
+                        ),
+                        "spread_apr_pct": _f(trim_pos.get("live_spread_apr_pct")),
+                        "mae_bps": trim_pos.get("mae_bps"),
+                        "mfe_bps": trim_pos.get("mfe_bps"),
                         "paid_back": paid_back,
                         "reason": "cex_venue_cap_rebalance",
                     }
+                )
+                finalize_closed_position_timeline(
+                    state_dir,
+                    strategy_id="cex_dex_paper",
+                    pair=f"{trim_coin}@{breached_venue}" if breached_venue else trim_coin,
+                    pos=trim_pos,
+                    ts_ms=ts_ms,
+                    exit_reason="cex_venue_cap_rebalance",
+                    spot_1h_apr=_f(trim_pos.get("live_spread_apr_pct")),
+                    ewma_24h_apr=_f(trim_pos.get("ewma_spread_apr_pct")) if trim_pos.get("ewma_spread_apr_pct") is not None else None,
+                    cum_funding_usd=_f(trim_pos.get("cum_funding_usd")),
+                    cum_fees_usd=tot_cost,
+                    net_pnl_usd=round(gross_cb - tot_cost, 4),
                 )
                 del positions[trim_coin]
                 closed_this_tick.add(trim_coin)
@@ -3031,7 +3073,9 @@ def run_cex_dex_paper_tick(
                             )
                             if pb_h_dyn <= eff_dyn_pb_cap:
                                 eff_clip_usd = cand_clip
+                                concave_slice_count = 1
                                 concave_child_clip_usd = cand_clip
+                                concave_exec_sec = 0.0
                                 exec_basis, l2_slip, full_ok = cand_exec, cand_slip, cand_ok
                                 eff_l2_slip_cap = max(cfg.max_l2_slip_bps, float(cand_slip))
                                 break

@@ -552,9 +552,31 @@ def leg_costs_usd(listing_notional: float, btc_notional: float, cfg: ListingShor
 
 
 def _info(client: httpx.Client, body: dict[str, Any], info_url: str) -> Any:
-    resp = client.post(info_url, json=body)
-    resp.raise_for_status()
-    return resp.json()
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            resp = client.post(info_url, json=body)
+            status = getattr(resp, "status_code", 200)
+            if isinstance(status, int) and (status == 429 or 500 <= status < 600) and attempt < 2:
+                time.sleep(0.5 * (2**attempt))
+                continue
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.TransportError as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.5 * (2**attempt))
+                continue
+            raise
+        except httpx.HTTPStatusError as exc:
+            last_exc = exc
+            status = exc.response.status_code if exc.response is not None else 0
+            if (status == 429 or 500 <= status < 600) and attempt < 2:
+                time.sleep(0.5 * (2**attempt))
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def _fetch_universe_and_marks(client: httpx.Client, info_url: str) -> tuple[list[dict[str, Any]], dict[str, float]]:

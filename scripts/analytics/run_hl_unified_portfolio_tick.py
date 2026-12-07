@@ -42,6 +42,7 @@ from hl_quant.common.config_loader import (  # noqa: E402
 )
 from hl_quant.execution_core import (  # noqa: E402
     ExecutionCore,
+    L2TopBook,
     PaperL2QueueAdapter,
     _PaperRestingOrder,
 )
@@ -852,6 +853,95 @@ def _save_shadow_exec_adapter(
     _atomic_write_json(state_path, payload)
 
 
+def _resolve_cached_marks_for_non_bus(
+    data_root: Path | None,
+    *,
+    registry: InstrumentRegistry,
+    snap: Any,
+    coins: set[str],
+    live_books: Mapping[str, Any],
+    entry_prices: Mapping[str, float] | None = None,
+) -> dict[str, float]:
+    """Resolve best available mark price from snap ctxs/oracle/BBO, InstrumentRegistry, or cached closes."""
+    marks: dict[str, float] = {}
+    oracle_map = getattr(snap, "oracle_by_coin", None) or {}
+    bbo_map = getattr(snap, "bbo_by_coin", None) or {}
+
+    bench_closes: dict[str, float] = {}
+    cta_closes: dict[str, float] = {}
+    sleeve_marks: dict[str, float] = {}
+    if data_root is not None:
+        root_p = Path(data_root)
+        bench_doc = _read_json_mapping(root_p / "hl_benchmarks" / "daily_closes.json")
+        raw_bench = bench_doc.get("benchmarks") if isinstance(bench_doc, Mapping) else None
+        if isinstance(raw_bench, Mapping):
+            for bc, pts in raw_bench.items():
+                if isinstance(pts, list) and pts:
+                    last_pt = pts[-1]
+                    px = _opt_finite_float(last_pt.get("close") if isinstance(last_pt, Mapping) else last_pt)
+                    if px is not None and px > 0.0:
+                        bench_closes[canonicalize_coin(str(bc))] = px
+        ap_doc = _read_json_mapping(root_p / "hl_autopilot" / "state.json")
+        raw_cta = (
+            (ap_doc.get("cta_state") or {}).get("last_closes")
+            if isinstance(ap_doc, Mapping) and isinstance(ap_doc.get("cta_state"), Mapping)
+            else None
+        )
+        if isinstance(raw_cta, Mapping):
+            for cc, cv in raw_cta.items():
+                px = _opt_finite_float(cv)
+                if px is not None and px > 0.0:
+                    cta_closes[canonicalize_coin(str(cc))] = px
+        for folder in STRATEGY_STATE_FOLDERS:
+            s_doc = _read_json_mapping(root_p / folder / "state.json")
+            if s_doc is None:
+                continue
+            for _pk, pos in _iter_position_entries(s_doc.get("positions")):
+                if pos.get("coin_a") or pos.get("coin_b"):
+                    for c_k, px_k in (("coin_a", ("cur_px_a", "px_a", "entry_px_a")), ("coin_b", ("cur_px_b", "px_b", "entry_px_b"))):
+                        cn = _canon_hl_symbol(pos.get(c_k))
+                        if cn and cn not in sleeve_marks:
+                            for pk in px_k:
+                                pv = _opt_finite_float(pos.get(pk))
+                                if pv is not None and pv > 0.0:
+                                    sleeve_marks[cn] = pv
+                                    break
+                    continue
+                cn = _canon_hl_symbol(pos.get("coin") or pos.get("base_symbol") or pos.get("symbol") or _pk)
+                if cn and cn not in sleeve_marks:
+                    for pk in ("cur_px", "mark_px", "hl_mark_px", "last_px", "entry_px"):
+                        pv = _opt_finite_float(pos.get(pk))
+                        if pv is not None and pv > 0.0:
+                            sleeve_marks[cn] = pv
+                            break
+
+    for coin in coins:
+        if not coin or coin in live_books:
+            continue
+        px = _opt_finite_float(oracle_map.get(coin))
+        if px is None or px <= 0.0:
+            bbo_tup = bbo_map.get(coin)
+            if isinstance(bbo_tup, (list, tuple)) and len(bbo_tup) >= 2:
+                b0 = _opt_finite_float(bbo_tup[0])
+                a0 = _opt_finite_float(bbo_tup[1])
+                if b0 is not None and a0 is not None and b0 > 0.0 and a0 >= b0:
+                    px = 0.5 * (b0 + a0)
+        if px is None or px <= 0.0:
+            spec = registry.resolve(coin)
+            spec_mark = _opt_finite_float(getattr(spec, "mark_px", None))
+            if spec_mark is not None and spec_mark > 0.0:
+                px = spec_mark
+        if px is None or px <= 0.0:
+            px = bench_closes.get(coin) or cta_closes.get(coin) or sleeve_marks.get(coin)
+        if (px is None or px <= 0.0) and entry_prices is not None:
+            ep = _opt_finite_float(entry_prices.get(coin))
+            if ep is not None and ep > 0.0:
+                px = ep
+        if px is not None and px > 0.0:
+            marks[coin] = float(px)
+    return marks
+
+
 def _simulate_shadow_paper_execution(
     *,
     opt_res: Any,
@@ -861,12 +951,38 @@ def _simulate_shadow_paper_execution(
     equity_usd: float,
     now_ms: int,
     state_path: Path | None = None,
+    data_root: Path | None = None,
 ) -> dict[str, Any]:
     if snap is None or not snap.books_by_coin:
         return {"enabled": False, "reason": "no_market_snapshot", "orders_planned": 0, "fills_count": 0}
 
     target_weights = to_execution_target_weights(opt_res)
-    books = {c: bk.to_l2_top_book() for c, bk in snap.books_by_coin.items()}
+    live_books = {c: bk.to_l2_top_book() for c, bk in snap.books_by_coin.items()}
+    books: dict[str, L2TopBook] = dict(live_books)
+
+    non_bus_candidates = {c for c, w in target_weights.items() if abs(w) > 1e-12 and c not in live_books}
+    fallback_marks = _resolve_cached_marks_for_non_bus(
+        data_root,
+        registry=registry,
+        snap=snap,
+        coins=non_bus_candidates,
+        live_books=live_books,
+    )
+    snap_ts = int(getattr(snap, "ts_ms", 0) or now_ms)
+    non_bus_coins: set[str] = set()
+    for coin, mark_px in fallback_marks.items():
+        spec = registry.resolve(coin)
+        half_spr_bps = max(1.0, min(25.0, 0.5 * float(spec.impact_spread_bps or 6.0)))
+        books[coin] = L2TopBook(
+            coin=coin,
+            best_bid=mark_px * (1.0 - half_spr_bps * 1e-4),
+            best_ask=mark_px * (1.0 + half_spr_bps * 1e-4),
+            bid_usd1=50_000.0,
+            ask_usd1=50_000.0,
+            top5_depth_usd=100_000.0,
+            ts_ms=snap_ts,
+        )
+        non_bus_coins.add(coin)
 
     meta: dict[str, AssetSpec] = {}
     for coin in books:
@@ -884,10 +1000,43 @@ def _simulate_shadow_paper_execution(
         equity_usd=float(equity_usd),
         meta=meta,
     )
+    # Also mark any open shadow positions on non-bus coins that dropped out of target_weights
+    missing_open_coins = {
+        c for c, sz in adapter.positions.items() if abs(sz) > 1e-12 and c not in books
+    }
+    if missing_open_coins:
+        extra_marks = _resolve_cached_marks_for_non_bus(
+            data_root,
+            registry=registry,
+            snap=snap,
+            coins=missing_open_coins,
+            live_books=live_books,
+            entry_prices=adapter.entry_prices,
+        )
+        for coin, mark_px in extra_marks.items():
+            spec = registry.resolve(coin)
+            half_spr_bps = max(1.0, min(25.0, 0.5 * float(spec.impact_spread_bps or 6.0)))
+            books[coin] = L2TopBook(
+                coin=coin,
+                best_bid=mark_px * (1.0 - half_spr_bps * 1e-4),
+                best_ask=mark_px * (1.0 + half_spr_bps * 1e-4),
+                bid_usd1=50_000.0,
+                ask_usd1=50_000.0,
+                top5_depth_usd=100_000.0,
+                ts_ms=snap_ts,
+            )
+            meta[coin] = AssetSpec(
+                coin=coin,
+                sz_decimals=int(spec.sz_decimals),
+                max_leverage=int(spec.max_leverage),
+                only_isolated=bool(spec.only_isolated),
+                growth_mode=bool(spec.growth_mode),
+            )
+            non_bus_coins.add(coin)
     adapter.update_books(books)
 
     actionable_weights = {c: w for c, w in target_weights.items() if c in books and abs(w) > 1e-12}
-    # Ensure existing shadow positions on quoted coins whose target dropped to 0 can unwind cleanly
+    # Ensure existing shadow positions on marked coins whose target dropped to 0 can unwind cleanly
     for open_c, open_sz in adapter.positions.items():
         if abs(open_sz) > 1e-12 and open_c in books and open_c not in actionable_weights:
             actionable_weights[open_c] = 0.0
@@ -902,11 +1051,11 @@ def _simulate_shadow_paper_execution(
             "equity_usd": round(float(adapter.equity_usd), 2),
         }
 
-    # 1. Advance persisted resting ALO orders against post-last-tick live trades & BBO trade-throughs
+    # 1. Advance persisted resting ALO orders strictly against live bus books & trades
     fills_before = len(adapter.fills)
     prev_ts_ms: int | None = meta_state.get("last_ts_ms")
     raw_trades = getattr(snap, "recent_trades_by_coin", None) or {}
-    resting_coins = sorted({ro.coin for ro in adapter.resting_orders.values()})
+    resting_coins = sorted({ro.coin for ro in adapter.resting_orders.values() if ro.coin in live_books})
     for coin in resting_coins:
         coin_trades: list[dict[str, Any]] = []
         for tr in raw_trades.get(coin) or ():
@@ -916,7 +1065,7 @@ def _simulate_shadow_paper_execution(
             if prev_ts_ms is not None and tr_ts is not None and tr_ts > 0.0 and tr_ts < prev_ts_ms:
                 continue
             coin_trades.append(dict(tr))
-        book = books.get(coin)
+        book = live_books.get(coin)
         if book is not None:
             for ro in adapter.resting_orders.values():
                 if ro.coin != coin or ro.remaining_sz <= 1e-12:
@@ -970,6 +1119,7 @@ def _simulate_shadow_paper_execution(
         "tick_fills_count": new_fills,
         "resting_orders_count": len(adapter.resting_orders),
         "open_positions_count": sum(1 for sz in adapter.positions.values() if abs(sz) > 1e-12),
+        "marked_non_bus_coins_count": len(non_bus_coins),
         "equity_usd": round(cur_equity, 2),
         "realized_pnl_usd": round(float(adapter.realized_pnl_usd), 2),
         "fees_paid_usd": round(float(adapter.fees_paid_usd), 4),
@@ -1261,23 +1411,39 @@ def _extract_sleeve_smart_inputs(
             entry["raw_sharpe"] = raw_sharpe
         sleeve_metrics[folder] = entry
 
-    # Enrich base floors / deployment telemetry from Autopilot YAML + state if available
+    # Enrich base floors / deployment telemetry from Autopilot YAML + state + HL_AP_MIN_* env overrides
     floor_cfg_map = {
-        "hl_stat_arb_paper": ("min_stat_arb_weight", "min-stat-arb-weight"),
-        "hl_micro_alpha_paper": ("min_micro_alpha_weight", "min-micro-alpha-weight"),
-        "hl_cex_dex_paper": ("min_healthy_cex_dex_weight", "min-healthy-cex-dex-weight"),
-        "hl_xsec_alpha_paper": ("min_xsec_alpha_weight", "min-xsec-alpha-weight"),
-        "hl_xs_funding_shock_paper": ("min_xs_funding_shock_weight", "min-xs-funding-shock-weight"),
-        "hl_xs_session_vol_paper": ("min_xs_session_vol_weight", "min-xs-session-vol-weight"),
-        "hl_xs_clv_pressure_paper": ("min_xs_clv_pressure_weight", "min-xs-clv-pressure-weight"),
-        "hl_xs_funding_vr_paper": ("min_xs_funding_vr_weight", "min-xs-funding-vr-weight"),
+        "hl_stat_arb_paper": ("min_stat_arb_weight", "min-stat-arb-weight", "HL_AP_MIN_STAT_ARB_WEIGHT"),
+        "hl_micro_alpha_paper": ("min_micro_alpha_weight", "min-micro-alpha-weight", "HL_AP_MIN_MICRO_ALPHA_WEIGHT"),
+        "hl_cex_dex_paper": ("min_healthy_cex_dex_weight", "min-healthy-cex-dex-weight", "HL_AP_MIN_CEX_DEX_WEIGHT"),
+        "hl_xsec_alpha_paper": ("min_xsec_alpha_weight", "min-xsec-alpha-weight", "HL_AP_MIN_XSEC_ALPHA_WEIGHT"),
+        "hl_xs_funding_shock_paper": (
+            "min_xs_funding_shock_weight",
+            "min-xs-funding-shock-weight",
+            "HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT",
+        ),
+        "hl_xs_session_vol_paper": (
+            "min_xs_session_vol_weight",
+            "min-xs-session-vol-weight",
+            "HL_AP_MIN_XS_SESSION_VOL_WEIGHT",
+        ),
+        "hl_xs_clv_pressure_paper": (
+            "min_xs_clv_pressure_weight",
+            "min-xs-clv-pressure-weight",
+            "HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT",
+        ),
+        "hl_xs_funding_vr_paper": (
+            "min_xs_funding_vr_weight",
+            "min-xs-funding-vr-weight",
+            "HL_AP_MIN_XS_FUNDING_VR_WEIGHT",
+        ),
     }
     try:
         from hl_quant.common.config_loader import load_strategy_config
 
         ap_yaml = load_strategy_config("autopilot")
         vflags = ap_yaml.get("value_flags") if isinstance(ap_yaml.get("value_flags"), Mapping) else {}
-        for folder, (_cfg_key, flag_key) in floor_cfg_map.items():
+        for folder, (_cfg_key, flag_key, _env_key) in floor_cfg_map.items():
             if folder not in open_positions_by_sleeve:
                 continue
             spec = vflags.get(flag_key)
@@ -1291,7 +1457,7 @@ def _extract_sleeve_smart_inputs(
     ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
     if ap_doc is not None:
         ap_cfg = ap_doc.get("config") if isinstance(ap_doc.get("config"), Mapping) else {}
-        for folder, (cfg_key, _flag_key) in floor_cfg_map.items():
+        for folder, (cfg_key, _flag_key, _env_key) in floor_cfg_map.items():
             fl_v = _opt_finite_float(ap_cfg.get(cfg_key))
             if fl_v is not None and fl_v > 0.0:
                 base_floors[folder] = fl_v
@@ -1317,6 +1483,19 @@ def _extract_sleeve_smart_inputs(
                 df_v = _opt_finite_float(s_info.get("deployed_frac"))
                 if df_v is not None:
                     deployed_frac_by_sleeve[full_key] = max(0.0, min(1.0, df_v))
+
+    for folder, (_cfg_key, _flag_key, env_key) in floor_cfg_map.items():
+        if folder not in open_positions_by_sleeve:
+            continue
+        raw_env = os.environ.get(env_key, "").strip()
+        if not raw_env:
+            continue
+        env_v = _opt_finite_float(raw_env)
+        if env_v is not None:
+            if env_v > 0.0:
+                base_floors[folder] = env_v
+            else:
+                base_floors.pop(folder, None)
 
     # Measured Paper -> Live implementation shortfall from reconciliation / testnet attribution
     for sf_path in (
@@ -1406,10 +1585,11 @@ def _extract_counterfactual_series(
         except Exception:
             pass
 
-    # Fallback: check unified portfolio history.jsonl for persisted counterfactual_bps rows
+    # Fallback: check unified portfolio history.jsonl for persisted counterfactual_bps rows,
+    # or derive honest equity-delta periods when counterfactual_bps is not populated yet.
     hist_rows = _load_shadow_history(history_path)
     if hist_rows:
-        out: dict[str, list[float]] = {k: [] for k in keys}
+        out = {k: [] for k in keys}
         for row in hist_rows[-60:]:
             cf_row = row.get("counterfactual_bps")
             if isinstance(cf_row, Mapping):
@@ -1420,6 +1600,46 @@ def _extract_counterfactual_series(
                         out[k].append(v)
         if min(len(v) for v in out.values()) > 0:
             return out
+
+        if len(hist_rows) >= 2:
+            eq_out: dict[str, list[float]] = {k: [] for k in keys}
+            recent = hist_rows[-61:]
+            for idx in range(1, len(recent)):
+                prev_r, cur_r = recent[idx - 1], recent[idx]
+                prev_se = prev_r.get("shadow_execution") if isinstance(prev_r.get("shadow_execution"), Mapping) else {}
+                cur_se = cur_r.get("shadow_execution") if isinstance(cur_r.get("shadow_execution"), Mapping) else {}
+                prev_eq = _opt_finite_float(prev_se.get("equity_usd"))
+                if prev_eq is None or prev_eq <= 0.0:
+                    prev_eq = _opt_finite_float(prev_r.get("equity_usd"))
+                cur_eq = _opt_finite_float(cur_se.get("equity_usd"))
+                if cur_eq is None or cur_eq <= 0.0:
+                    cur_eq = _opt_finite_float(cur_r.get("equity_usd"))
+                if prev_eq is None or cur_eq is None or prev_eq <= 0.0 or cur_eq <= 0.0:
+                    continue
+                t0_ms = _opt_finite_float(prev_r.get("observed_at_ms"))
+                t1_ms = _opt_finite_float(cur_r.get("observed_at_ms"))
+                dt_h = (
+                    max(1e-3, (t1_ms - t0_ms) / 3_600_000.0)
+                    if (t0_ms is not None and t1_ms is not None and t1_ms > t0_ms)
+                    else 1.0
+                )
+                active_bps = ((cur_eq - prev_eq) / prev_eq) * 1e4
+                prev_fee = max(0.0, _opt_finite_float(prev_se.get("fees_paid_usd")) or 0.0)
+                cur_fee = max(0.0, _opt_finite_float(cur_se.get("fees_paid_usd")) or 0.0)
+                fee_bps = (max(0.0, cur_fee - prev_fee) / prev_eq) * 1e4
+                no_trade_bps = active_bps + fee_bps
+                tr_map = cur_r.get("treasury") if isinstance(cur_r.get("treasury"), Mapping) else {}
+                idle_apr = _opt_finite_float(tr_map.get("blended_idle_apr_pct"))
+                if idle_apr is None or idle_apr < 0.0:
+                    idle_apr = 5.0
+                tier0_hlp_bps = (idle_apr / 100.0) * (dt_h / 8_760.0) * 1e4
+                eq_w_bps = 0.5 * (active_bps + tier0_hlp_bps)
+                eq_out["active_net_returns_bps"].append(round(active_bps, 6))
+                eq_out["no_trade_returns_bps"].append(round(no_trade_bps, 6))
+                eq_out["equal_weight_returns_bps"].append(round(eq_w_bps, 6))
+                eq_out["tier0_hlp_returns_bps"].append(round(tier0_hlp_bps, 6))
+            if min(len(v) for v in eq_out.values()) > 0:
+                return eq_out
 
     return {k: [] for k in keys}
 
@@ -1527,6 +1747,77 @@ def _estimate_netting_turnover_ratio(
     return 0.10
 
 
+def _resolve_idle_floor_exempt_sleeves(data_root: Path, *, now_ms: int) -> tuple[str, ...]:
+    """Return event-driven sleeves (e.g. ``hl_micro_alpha_paper``) that are healthy and recently ticked."""
+    root = Path(data_root)
+    exempt: list[str] = []
+    grace_window_ms = 2 * 3_600_000
+    for folder in ("hl_micro_alpha_paper",):
+        doc = _read_json_mapping(root / folder / "state.json")
+        if doc is None:
+            continue
+        dd = _opt_finite_float(doc.get("trailing_dd_pct"))
+        if dd is not None and dd >= 2.5:
+            continue
+        eq = _opt_finite_float(doc.get("equity_usd"))
+        start_eq = _opt_finite_float(doc.get("starting_capital_usd"))
+        if eq is not None and start_eq is not None and start_eq > 0.0 and eq < start_eq * 0.98:
+            continue
+        raw_lt = doc.get("last_tick_ms")
+        if raw_lt is None:
+            raw_lt = doc.get("observed_at_ms")
+        if raw_lt is not None:
+            lt_ms = _opt_finite_float(raw_lt)
+            if lt_ms is None or lt_ms <= 0.0 or (float(now_ms) - lt_ms) > float(grace_window_ms):
+                continue
+        short = folder[3:] if folder.startswith("hl_") else folder
+        exempt.extend((folder, short))
+    return tuple(exempt)
+
+
+def _extract_autopilot_cusum_braked_sleeves(data_root: Path) -> frozenset[str]:
+    """Return canonical sleeve IDs already CUSUM-braked in ``hl_autopilot/state.json``."""
+    ap_doc = _read_json_mapping(Path(data_root) / "hl_autopilot" / "state.json")
+    if ap_doc is None:
+        return frozenset()
+    rt = ap_doc.get("risk_telemetry")
+    if not isinstance(rt, Mapping):
+        return frozenset()
+    brake = rt.get("cusum_decay_brake")
+    if not isinstance(brake, Mapping) or not bool(brake.get("enabled", False)):
+        return frozenset()
+    scales = brake.get("budget_scales")
+    if not isinstance(scales, Mapping):
+        return frozenset()
+    ap_alloc = ap_doc.get("sleeve_allocations_usd") if isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping) else {}
+    ap_tw = ap_doc.get("target_weights") if isinstance(ap_doc.get("target_weights"), Mapping) else {}
+    ap_eq = _opt_finite_float(ap_doc.get("equity_usd")) or 250_000.0
+    braked: set[str] = set()
+    for raw_k, raw_sc in scales.items():
+        sc = _opt_finite_float(raw_sc)
+        if sc is None or sc >= 1.0 - 1e-9:
+            continue
+        short = str(raw_k or "").strip()
+        if not short:
+            continue
+        folder = short if short.startswith("hl_") else f"hl_{short}"
+        al_v = _opt_finite_float(ap_alloc.get(short))
+        if al_v is None:
+            al_v = _opt_finite_float(ap_alloc.get(folder))
+        tw_v = _opt_finite_float(ap_tw.get(short))
+        if tw_v is None:
+            tw_v = _opt_finite_float(ap_tw.get(folder))
+        # Only skip Smart Autopilot CUSUM scaling when Autopilot's budget used by
+        # _scale_intents_by_autopilot_budget already reflects the CUSUM brake.
+        if tw_v is not None and (al_v is None or al_v <= max(0.0, tw_v) * ap_eq * 1.15 + 1.0):
+            braked.add(folder)
+            braked.add(short)
+        elif al_v is not None and tw_v is None:
+            braked.add(folder)
+            braked.add(short)
+    return frozenset(braked)
+
+
 def _load_autopilot_coin_weights(
     data_root: Path,
     *,
@@ -1539,30 +1830,95 @@ def _load_autopilot_coin_weights(
     ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
     ap_eq = _opt_finite_float(ap_doc.get("equity_usd")) if ap_doc is not None else None
     eff_eq = ap_eq if (ap_eq is not None and ap_eq > 0.0) else max(1.0, float(equity_usd))
+    ap_alloc = (
+        ap_doc.get("sleeve_allocations_usd")
+        if (ap_doc is not None and isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping))
+        else {}
+    )
+    ap_tw = (
+        ap_doc.get("target_weights")
+        if (ap_doc is not None and isinstance(ap_doc.get("target_weights"), Mapping))
+        else {}
+    )
+
+    def _add_crisis_cta_weights(dest: dict[str, float]) -> None:
+        if ap_doc is None:
+            return
+        cta_state = ap_doc.get("cta_state")
+        if not isinstance(cta_state, Mapping):
+            return
+        cta_weights = cta_state.get("weights")
+        if not isinstance(cta_weights, Mapping) or not cta_weights:
+            return
+        cta_tw = _opt_finite_float(ap_tw.get("crisis_cta"))
+        cta_al = _opt_finite_float(ap_alloc.get("crisis_cta"))
+        cta_w_nav = (
+            max(0.0, cta_tw)
+            if cta_tw is not None
+            else (max(0.0, cta_al) / eff_eq if cta_al is not None else 0.0)
+        )
+        if cta_w_nav <= 1e-9:
+            return
+        for raw_c, raw_cw in cta_weights.items():
+            coin = canonicalize_coin(str(raw_c))
+            cw = _opt_finite_float(raw_cw)
+            if coin and cw is not None and abs(cw * cta_w_nav) > 1e-9:
+                dest[coin] = round(dest.get(coin, 0.0) + cw * cta_w_nav, 6)
+
+    ap_cusum_scales: dict[str, float] = {}
+    if ap_doc is not None and isinstance(ap_doc.get("risk_telemetry"), Mapping):
+        brake = ap_doc["risk_telemetry"].get("cusum_decay_brake")
+        if isinstance(brake, Mapping) and bool(brake.get("enabled", False)) and isinstance(brake.get("budget_scales"), Mapping):
+            for bk, bv in brake["budget_scales"].items():
+                sc_f = _opt_finite_float(bv)
+                if sc_f is not None and sc_f < 1.0 - 1e-9:
+                    ap_cusum_scales[str(bk)] = max(0.0, min(1.0, sc_f))
 
     ns_doc = _read_json_mapping(root / "hl_autopilot" / "netting_snapshot.json")
     if ns_doc is not None:
         out_ns: dict[str, float] = {}
         raw_per_coin = ns_doc.get("per_coin")
+        raw_st = ns_doc.get("sleeve_targets_usd")
+        has_unbraked_cusum_in_ns = False
+        if isinstance(raw_st, Mapping) and raw_st and ap_cusum_scales:
+            for sname in raw_st:
+                if sname in ap_cusum_scales:
+                    al_s = _opt_finite_float(ap_alloc.get(sname))
+                    tw_s = _opt_finite_float(ap_tw.get(sname))
+                    if al_s is not None and tw_s is not None and al_s > max(0.0, tw_s) * eff_eq * 1.05 + 1.0:
+                        has_unbraked_cusum_in_ns = True
+                        break
+        if isinstance(raw_st, Mapping) and raw_st and (has_unbraked_cusum_in_ns or not (isinstance(raw_per_coin, list) and raw_per_coin)):
+            for sname, cmap in raw_st.items():
+                if not isinstance(cmap, Mapping):
+                    continue
+                s_ratio = 1.0
+                if sname in ap_cusum_scales:
+                    al_s = _opt_finite_float(ap_alloc.get(sname))
+                    tw_s = _opt_finite_float(ap_tw.get(sname))
+                    if al_s is not None and al_s > 1e-6 and tw_s is not None and al_s > max(0.0, tw_s) * eff_eq * 1.05 + 1.0:
+                        s_ratio = max(0.0, min(1.0, (max(0.0, tw_s) * eff_eq) / al_s))
+                for raw_c, raw_v in cmap.items():
+                    coin = canonicalize_coin(str(raw_c))
+                    ntl = _opt_finite_float(raw_v)
+                    if coin and ntl is not None and abs(ntl * s_ratio) > 1e-9:
+                        out_ns[coin] = round(out_ns.get(coin, 0.0) + (ntl * s_ratio) / eff_eq, 6)
+            if "crisis_cta" not in raw_st:
+                _add_crisis_cta_weights(out_ns)
+            return out_ns
         if isinstance(raw_per_coin, list) and raw_per_coin:
+            has_cta_in_pc = isinstance(raw_st, Mapping) and "crisis_cta" in raw_st
             for item in raw_per_coin:
                 if not isinstance(item, Mapping):
                     continue
+                if isinstance(item.get("sleeves"), Mapping) and "crisis_cta" in item["sleeves"]:
+                    has_cta_in_pc = True
                 coin = canonicalize_coin(str(item.get("coin") or ""))
                 ntl = _opt_finite_float(item.get("net_notional_usd"))
                 if coin and ntl is not None and abs(ntl) > 1e-9:
                     out_ns[coin] = round(out_ns.get(coin, 0.0) + ntl / eff_eq, 6)
-            return out_ns
-        raw_st = ns_doc.get("sleeve_targets_usd")
-        if isinstance(raw_st, Mapping) and raw_st:
-            for cmap in raw_st.values():
-                if not isinstance(cmap, Mapping):
-                    continue
-                for raw_c, raw_v in cmap.items():
-                    coin = canonicalize_coin(str(raw_c))
-                    ntl = _opt_finite_float(raw_v)
-                    if coin and ntl is not None and abs(ntl) > 1e-9:
-                        out_ns[coin] = round(out_ns.get(coin, 0.0) + ntl / eff_eq, 6)
+            if not has_cta_in_pc:
+                _add_crisis_cta_weights(out_ns)
             return out_ns
 
     if ap_doc is None:
@@ -1579,8 +1935,6 @@ def _load_autopilot_coin_weights(
                     out_cw[coin] = round(out_cw.get(coin, 0.0) + w, 6)
             return out_cw
 
-    ap_alloc = ap_doc.get("sleeve_allocations_usd") if isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping) else {}
-    ap_tw = ap_doc.get("target_weights") if isinstance(ap_doc.get("target_weights"), Mapping) else {}
     if not ap_alloc and not ap_tw:
         return None
 
@@ -1613,6 +1967,7 @@ def _load_autopilot_coin_weights(
             ntl = _opt_finite_float(raw_v)
             if coin and ntl is not None and abs(ntl) > 1e-9:
                 out_proj[coin] = round(out_proj.get(coin, 0.0) + (ntl * scale) / eff_eq, 6)
+    _add_crisis_cta_weights(out_proj)
     return out_proj
 
 
@@ -1838,10 +2193,32 @@ def run_unified_portfolio_tick(
         root,
         equity_usd=float(equity_usd),
     )
+    # Always enforce canonical toxic/illiquid blacklist through InstrumentRegistry; apply full OI/vol/spread
+    # thresholds when a hydrated registry snapshot is present.
+    has_hydrated_specs = bool(reg.all_specs())
+    if eligibility_policy is not None:
+        eff_policy = eligibility_policy
+    else:
+        yaml_elig = build_eligibility_policy_from_config(config_root=config_root)
+        eff_policy = (
+            yaml_elig
+            if has_hydrated_specs
+            else replace(
+                yaml_elig,
+                min_oi_usd=0.0,
+                min_day_vol_usd=0.0,
+                max_impact_spread_bps=1_000.0,
+                require_impact_spread=False,
+            )
+        )
+    stress_blacklist = DEFAULT_SHADOW_BLACKLIST | frozenset(
+        str(c).strip().upper() for c in (getattr(eff_policy, "blacklist", None) or ()) if str(c).strip()
+    )
     stress_bundle = load_stress_alpha_intents(
         root,
         equity_usd=float(equity_usd),
         max_total_weight=0.08,
+        blacklist=stress_blacklist,
     )
     if stress_bundle.intents:
         intents.extend(stress_bundle.intents)
@@ -1856,6 +2233,8 @@ def run_unified_portfolio_tick(
         deployed_frac_by_sleeve,
         open_positions_by_sleeve,
     ) = _extract_sleeve_smart_inputs(root)
+    idle_floor_exempt_sleeves = _resolve_idle_floor_exempt_sleeves(root, now_ms=ts_ms)
+    already_cusum_braked_sleeves = _extract_autopilot_cusum_braked_sleeves(root)
     counterfactual_series = _extract_counterfactual_series(root, history_path)
     cov_coins, base_cov = _build_base_covariance_for_smart_autopilot(
         intents,
@@ -1879,27 +2258,10 @@ def run_unified_portfolio_tick(
         current_gamma=float(eff_opt_cfg.tc_aversion_gamma),
         current_deadband_pct=float(eff_smart_cfg.counterfactual.base_rebalance_deadband_pct),
         isolated_coins=isolated_coins,
+        idle_floor_exempt_sleeves=idle_floor_exempt_sleeves,
+        already_cusum_braked_sleeves=already_cusum_braked_sleeves,
         config=eff_smart_cfg,
     )
-
-    # Always enforce canonical toxic/illiquid blacklist through InstrumentRegistry; apply full OI/vol/spread
-    # thresholds when a hydrated registry snapshot is present.
-    has_hydrated_specs = bool(reg.all_specs())
-    if eligibility_policy is not None:
-        eff_policy = eligibility_policy
-    else:
-        yaml_elig = build_eligibility_policy_from_config(config_root=config_root)
-        eff_policy = (
-            yaml_elig
-            if has_hydrated_specs
-            else replace(
-                yaml_elig,
-                min_oi_usd=0.0,
-                min_day_vol_usd=0.0,
-                max_impact_spread_bps=1_000.0,
-                require_impact_spread=False,
-            )
-        )
     reconciled_prev_positions = _reconcile_prev_positions_with_intent_envelope(
         prev_positions,
         adjusted_intents,
@@ -1942,6 +2304,7 @@ def run_unified_portfolio_tick(
         equity_usd=float(equity_usd),
         now_ms=ts_ms,
         state_path=root / "hl_unified_portfolio" / "shadow_exec_state.json",
+        data_root=root,
     )
 
     sleeve_weights, sleeve_expected_apr_pct, negative_realized_sleeves = _extract_yield_target_sleeve_inputs(

@@ -43,6 +43,7 @@ def default_xs_funding_shock_config(
     use_maker_alo: bool = True,
     idle_cash_lending_apr_pct: float | None = None,
     margin_buffer_share: float = 0.05,
+    per_coin_stop_loss_bps: float = 1200.0,
     blacklisted_coins: tuple[str, ...] | None = None,
 ) -> xsec.XSecAlphaConfig:
     """Return the validated ``FS_8_168_LIQ30_1hEMA08`` configuration for ``xs_funding_shock_paper``."""
@@ -83,6 +84,7 @@ def default_xs_funding_shock_config(
         dd_halt_entries_pct=12.0,
         idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
         margin_buffer_share=margin_buffer_share,
+        per_coin_stop_loss_bps=per_coin_stop_loss_bps,
         blacklisted_coins=eff_blacklist,
         strategy_id=STRATEGY_ID,
     )

@@ -229,9 +229,21 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
         if not coin_a or not coin_b:
             parts = symbol.split("/")
             coin_a, coin_b = (parts[0], parts[1]) if len(parts) == 2 else (coin_a, coin_b)
-        leg_a = {"symbol": coin_a, "fetch_symbol": coin_a, "last_px": pos.get("last_px_a"), "entry_px": pos.get("entry_px_a")}
-        leg_b = {"symbol": coin_b, "fetch_symbol": coin_b, "last_px": pos.get("last_px_b"), "entry_px": pos.get("entry_px_b")}
         long_a = (_f(pos.get("sign_a"), 1.0) or 1.0) >= 0.0
+        entry_a = _pos_px(pos.get("entry_px_a"))
+        entry_b = _pos_px(pos.get("entry_px_b"))
+        if entry_a is None or entry_b is None:
+            snaps = pos.get("timeline_snapshots")
+            if isinstance(snaps, list) and snaps and isinstance(snaps[0], dict):
+                snap0 = snaps[0]
+                snap_long = _pos_px(snap0.get("px_long"))
+                snap_short = _pos_px(snap0.get("px_short"))
+                if entry_a is None:
+                    entry_a = snap_long if long_a else snap_short
+                if entry_b is None:
+                    entry_b = snap_short if long_a else snap_long
+        leg_a = {"symbol": coin_a, "fetch_symbol": coin_a, "last_px": pos.get("last_px_a"), "entry_px": entry_a}
+        leg_b = {"symbol": coin_b, "fetch_symbol": coin_b, "last_px": pos.get("last_px_b"), "entry_px": entry_b}
         lg, sh = (leg_a, leg_b) if long_a else (leg_b, leg_a)
         # Beta-neutral sizing: notional_b = beta * notional_a. Weights are relative to the average leg notional,
         # which is what the payback row reports as ``notional_usd``, so ``bps * notional_usd / 1e4`` is dollars.

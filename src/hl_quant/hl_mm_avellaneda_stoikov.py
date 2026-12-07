@@ -7054,8 +7054,8 @@ async def run_mm_paper_ws_loop(
     eff_params = params if params is not None else ASParams.retargeted_hip3_growth(hip3_growth_only=True)
     horizon_s = max(3.0, float(eff_params.horizon_sec))
     eff_refresh_ms = max(50.0, min(500.0, float(quote_refresh_ms)))
-    if params.max_quote_age_sec > 0.0:
-        eff_refresh_ms = min(eff_refresh_ms, min(2.0, float(params.max_quote_age_sec)) * 1000.0)
+    if eff_params.max_quote_age_sec > 0.0:
+        eff_refresh_ms = min(eff_refresh_ms, min(2.0, float(eff_params.max_quote_age_sec)) * 1000.0)
     eff_flush_sec = max(0.5, float(state_flush_sec))
     eff_parquet_flush_sec = max(eff_flush_sec, float(parquet_flush_sec))
     eff_max_tick_rows = max(1, int(max_tick_rows))

@@ -822,25 +822,18 @@ class UnifiedPortfolioOptimizer:
 
         # 1. Validate intents & Registry eligibility
         valid_intents, rejected_intents, forced_unwinds = self._validate_and_filter_intents(
-            list(intents),
-            current_pos=current_pos,
-            ts_ms=ts_ms,
+            list(intents), current_pos=current_pos, ts_ms=ts_ms,
         )
-
-        # Normalize directional sleeve gross desire (hard cap e.g. CTA <= max_directional_sleeve_weight)
         dir_gross_by_strat: dict[str, float] = {}
         for intent, _sym, side, _eff_alpha in valid_intents:
             if _is_directional_strategy(intent.strategy_id):
                 desired_ntl = self._effective_desired_notional(intent, side, eq)
-                dir_gross_by_strat[intent.strategy_id] = (
-                    dir_gross_by_strat.get(intent.strategy_id, 0.0) + abs(desired_ntl)
-                )
-        dir_scale_by_strat: dict[str, float] = {}
+                dir_gross_by_strat[intent.strategy_id] = dir_gross_by_strat.get(intent.strategy_id, 0.0) + abs(desired_ntl)
         dir_cap_usd = max(0.0, float(cfg.max_directional_sleeve_weight)) * eq
-        for strat_id, gross_d in dir_gross_by_strat.items():
-            dir_scale_by_strat[strat_id] = (
-                min(1.0, dir_cap_usd / gross_d) if gross_d > dir_cap_usd and gross_d > 0.0 else 1.0
-            )
+        dir_scale_by_strat = {
+            sid: (min(1.0, dir_cap_usd / gd) if gd > dir_cap_usd and gd > 0.0 else 1.0)
+            for sid, gd in dir_gross_by_strat.items()
+        }
 
         # 2. Aggregate eligible intents per symbol
         intent_entries_by_coin: dict[str, list[dict[str, Any]]] = {}
@@ -850,32 +843,18 @@ class UnifiedPortfolioOptimizer:
             raw_budget = float(intent.risk_budget_usd) * scale
             if raw_budget <= 0.0:
                 raw_budget = abs(desired_ntl) if abs(desired_ntl) > 0.0 else 1.0
-            intent_entries_by_coin.setdefault(sym, []).append(
-                {
-                    "strategy_id": intent.strategy_id,
-                    "signed_alpha_bps": eff_alpha_bps,
-                    "horizon_hours": float(intent.horizon_hours),
-                    "budget": raw_budget,
-                    "desired_notional_usd": desired_ntl,
-                    "is_directional": _is_directional_strategy(intent.strategy_id),
-                }
-            )
+            intent_entries_by_coin.setdefault(sym, []).append({
+                "strategy_id": intent.strategy_id, "signed_alpha_bps": eff_alpha_bps,
+                "horizon_hours": float(intent.horizon_hours), "budget": raw_budget,
+                "desired_notional_usd": desired_ntl, "is_directional": _is_directional_strategy(intent.strategy_id),
+            })
 
-        eligible_open_coins = [
-            sym
-            for sym, val in current_pos.items()
-            if abs(val) > 1e-12 and sym not in forced_unwinds
-        ]
+        eligible_open_coins = [sym for sym, val in current_pos.items() if abs(val) > 1e-12 and sym not in forced_unwinds]
         coins = sorted(set(intent_entries_by_coin.keys()) | set(eligible_open_coins))
-
-        # Early return when no eligible symbols exist (only possible forced unwinds)
         if not coins:
             return self._finalize_unwind_only_result(
-                equity_usd=eq,
-                forced_unwinds=forced_unwinds,
-                rejected_intents=rejected_intents,
-                cost_bps_by_coin=cost_bps_by_coin,
-                t0=t0,
+                equity_usd=eq, forced_unwinds=forced_unwinds, rejected_intents=rejected_intents,
+                cost_bps_by_coin=cost_bps_by_coin, t0=t0,
             )
 
         n = len(coins)
@@ -957,76 +936,95 @@ class UnifiedPortfolioOptimizer:
 
         # 3. Covariance matrix construction
         sigma = self._build_covariance(
-            coins,
-            betas=betas_vec,
-            horizon_hours_by_coin=horizon_hours_by_coin,
-            cov_matrix=cov_matrix,
-            cov_symbols=cov_symbols,
+            coins, betas=betas_vec, horizon_hours_by_coin=horizon_hours_by_coin,
+            cov_matrix=cov_matrix, cov_symbols=cov_symbols,
         )
-
-        # Convert alpha and costs to fractional return units
-        alpha_frac = alpha_bps_vec * 1e-4
-        costs_frac = costs_bps_vec * 1e-4
-        enforce_neutrality = n >= 2
+        alpha_frac, costs_frac, enforce_neutrality = alpha_bps_vec * 1e-4, costs_bps_vec * 1e-4, n >= 2
 
         # 4. Solve TC-aware convex objective
         w_opt, converged, iterations = self._solve_proximal_al(
-            alpha=alpha_frac,
-            sigma=sigma,
-            costs=costs_frac,
-            w_prev=w_prev,
-            betas=betas_vec,
-            box_cap=box_cap,
-            enforce_neutrality=enforce_neutrality,
+            alpha=alpha_frac, sigma=sigma, costs=costs_frac, w_prev=w_prev,
+            betas=betas_vec, box_cap=box_cap, enforce_neutrality=enforce_neutrality,
         )
 
-        # Enforce aggregate directional sleeve gross weight cap on purely directional coins
-        if pure_directional_indices:
-            dir_idx = np.array(pure_directional_indices, dtype=np.intp)
-            dir_cap_w = max(0.0, float(cfg.max_directional_sleeve_weight))
-            if float(np.sum(np.abs(w_opt[dir_idx]))) > dir_cap_w + 1e-12:
-                w_opt[dir_idx] = _project_l1_ball(w_opt[dir_idx], dir_cap_w)
-
-        # Exact feasibility projection (preserving deadband coins when active-only projection suffices)
+        # Enforce directional cap + exact feasibility projection (preferring active/traded coins)
         max_g, max_nd, max_nb = max(0.0, float(cfg.max_gross_leverage)), max(0.0, float(cfg.max_net_dollar_frac)), max(0.0, float(cfg.max_net_beta))
-        if not _check_feasible(w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec, max_net_dollar=max_nd, max_net_beta=max_nb, enforce_neutrality=enforce_neutrality):
-            active_mask = np.abs(w_opt - w_prev) > 1e-10
-            if int(np.sum(active_mask)) >= 2:
-                w_proj, ok_act = _project_box_l1_slab(
-                    w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec,
-                    max_net_dollar=max_nd, max_net_beta=max_nb,
-                    enforce_neutrality=enforce_neutrality, active_mask=active_mask, fixed_base=w_prev,
-                )
-            else:
-                w_proj, ok_act = w_opt, False
-            if ok_act:
-                w_opt = w_proj
-            else:
-                w_opt, _ = _project_box_l1_slab(
-                    w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec,
-                    max_net_dollar=max_nd, max_net_beta=max_nb, enforce_neutrality=enforce_neutrality,
-                )
+        dir_idx = np.array(pure_directional_indices, dtype=np.intp) if pure_directional_indices else None
+        dir_cap_w = max(0.0, float(cfg.max_directional_sleeve_weight))
 
-        # 5. Minimum trade filter (drop dust trades < min_trade_notional_usd)
+        def _dir_ok(v: np.ndarray) -> bool:
+            return dir_idx is None or float(np.sum(np.abs(v[dir_idx]))) <= dir_cap_w + 1e-12
+
+        def _project_all(vec: np.ndarray, *, prefer_mask: np.ndarray | None) -> np.ndarray:
+            slab_kw: dict[str, Any] = {
+                "box_cap": box_cap, "max_gross": max_g, "betas": betas_vec,
+                "max_net_dollar": max_nd, "max_net_beta": max_nb, "enforce_neutrality": enforce_neutrality,
+            }
+            w_cur = vec.copy()
+            if not _dir_ok(w_cur):
+                assert dir_idx is not None
+                w_cur[dir_idx] = _project_l1_ball(w_cur[dir_idx], dir_cap_w)
+            if _check_feasible(w_cur, **slab_kw):
+                return w_cur
+            if prefer_mask is not None and int(np.sum(prefer_mask)) >= (2 if enforce_neutrality else 1):
+                w_act, ok_act = _project_box_l1_slab(w_cur, **slab_kw, active_mask=prefer_mask, fixed_base=w_prev)
+                if ok_act and _dir_ok(w_act):
+                    return w_act
+            if dir_idx is None:
+                w_full, _ = _project_box_l1_slab(w_cur, **slab_kw)
+                return w_full
+            non_dir_mask = np.ones(n, dtype=bool)
+            non_dir_mask[dir_idx] = False
+            n_nd = int(np.sum(non_dir_mask))
+            for _ in range(12):
+                if not _dir_ok(w_cur):
+                    w_cur[dir_idx] = _project_l1_ball(w_cur[dir_idx], dir_cap_w)
+                if n_nd >= 2:
+                    w_nd, ok_nd = _project_box_l1_slab(w_cur, **slab_kw, active_mask=non_dir_mask, fixed_base=w_cur)
+                    if ok_nd and _dir_ok(w_nd):
+                        return w_nd
+                elif n_nd == 1 and enforce_neutrality:
+                    j = int(np.flatnonzero(non_dir_mask)[0])
+                    d_dir = float(np.sum(w_cur[dir_idx]))
+                    b_dir = float(np.dot(betas_vec[dir_idx], w_cur[dir_idx]))
+                    lim_j = min(float(box_cap[j]), max(0.0, max_g - float(np.sum(np.abs(w_cur[dir_idx])))))
+                    lo, hi = max(-lim_j, -max_nd - d_dir), min(lim_j, max_nd - d_dir)
+                    bj = float(betas_vec[j])
+                    if abs(bj) > 1e-12:
+                        b_lo, b_hi = (-max_nb - b_dir) / bj, (max_nb - b_dir) / bj
+                        lo, hi = max(lo, min(b_lo, b_hi)), min(hi, max(b_lo, b_hi))
+                    elif abs(b_dir) > max_nb + 1e-8:
+                        lo, hi = 1.0, -1.0
+                    if lo <= hi + 1e-12:
+                        w_cur[j] = min(max(hi if lo > hi else lo, float(w_cur[j])), max(lo, hi))
+                        if _check_feasible(w_cur, **slab_kw) and _dir_ok(w_cur):
+                            return w_cur
+                w_cur, _ = _project_box_l1_slab(w_cur, **slab_kw)
+                if _dir_ok(w_cur) and _check_feasible(w_cur, **slab_kw):
+                    return w_cur
+            w_cur[dir_idx] = _project_l1_ball(w_cur[dir_idx], dir_cap_w)
+            for _ in range(8):
+                if _check_feasible(w_cur, **slab_kw):
+                    return w_cur
+                w_cur[dir_idx] *= 0.5
+                if n_nd >= 2:
+                    w_nd, ok_nd = _project_box_l1_slab(w_cur, **slab_kw, active_mask=non_dir_mask, fixed_base=w_cur)
+                    if ok_nd:
+                        return w_nd
+            w_cur[dir_idx] = 0.0
+            w_cur, _ = _project_box_l1_slab(w_cur, **slab_kw, active_mask=non_dir_mask, fixed_base=w_cur)
+            return w_cur
+
+        w_opt = _project_all(w_opt, prefer_mask=(np.abs(w_opt - w_prev) > 1e-10))
+
+        # 5. Minimum trade filter (drop dust trades < min_trade_notional_usd, then re-verify all constraints)
         min_trade_usd = max(0.0, float(cfg.min_trade_notional_usd))
         if min_trade_usd > 0.0:
             deltas_usd = (w_opt - w_prev) * eq
             dust_mask = (np.abs(deltas_usd) > 0.0) & (np.abs(deltas_usd) < min_trade_usd)
             if bool(np.any(dust_mask)):
                 w_opt[dust_mask] = w_prev[dust_mask]
-                # Re-project only non-dust traded coins if dropping dust nudged constraints
-                traded_mask = np.abs(w_opt - w_prev) > 1e-10
-                if enforce_neutrality and int(np.sum(traded_mask)) >= 2 and not _check_feasible(
-                    w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec,
-                    max_net_dollar=max_nd, max_net_beta=max_nb, enforce_neutrality=True,
-                ):
-                    w_adj, ok_adj = _project_box_l1_slab(
-                        w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec,
-                        max_net_dollar=max_nd, max_net_beta=max_nb,
-                        enforce_neutrality=True, active_mask=traded_mask, fixed_base=w_prev,
-                    )
-                    if ok_adj:
-                        w_opt = w_adj
+                w_opt = _project_all(w_opt, prefer_mask=(np.abs(w_opt - w_prev) > 1e-10))
 
         # Compute exact primal objective value
         lam = max(0.0, float(cfg.risk_aversion_lambda))
@@ -1046,24 +1044,16 @@ class UnifiedPortfolioOptimizer:
         estimated_fee_savings_usd = 0.0
 
         for i, coin in enumerate(coins):
-            w_i = float(w_opt[i])
-            if abs(w_i) < 1e-12:
-                w_i = 0.0
+            w_i = 0.0 if abs(float(w_opt[i])) < 1e-12 else float(w_opt[i])
             ntl_i = w_i * eq
-            cur_i = current_pos.get(coin, 0.0)
-            delta_i = ntl_i - cur_i
+            delta_i = ntl_i - current_pos.get(coin, 0.0)
             if abs(delta_i) < 1e-9:
                 delta_i = 0.0
-
-            target_weights[coin] = w_i
-            target_notionals_usd[coin] = ntl_i
-            net_deltas_usd[coin] = delta_i
-
+            target_weights[coin], target_notionals_usd[coin], net_deltas_usd[coin] = w_i, ntl_i, delta_i
             g_flow_i = gross_intent_flow_by_coin.get(coin, 0.0)
             gross_intent_flow_usd += g_flow_i
             net_delta_flow_usd += abs(delta_i)
-            saved_i = max(0.0, g_flow_i - abs(delta_i))
-            estimated_fee_savings_usd += saved_i * (float(costs_bps_vec[i]) * 1e-4)
+            estimated_fee_savings_usd += max(0.0, g_flow_i - abs(delta_i)) * (float(costs_bps_vec[i]) * 1e-4)
 
         if prev_strat_by_coin is not None:
             coin_set = set(coins)
@@ -1077,9 +1067,7 @@ class UnifiedPortfolioOptimizer:
                     estimated_fee_savings_usd += g_closed * (c_bps * 1e-4)
 
         for sym, cur_usd in sorted(forced_unwinds.items()):
-            target_weights[sym] = 0.0
-            target_notionals_usd[sym] = 0.0
-            net_deltas_usd[sym] = -cur_usd
+            target_weights[sym], target_notionals_usd[sym], net_deltas_usd[sym] = 0.0, 0.0, -cur_usd
             net_delta_flow_usd += abs(cur_usd)
 
         pretrade_netting_efficiency_pct = (
@@ -1096,9 +1084,7 @@ class UnifiedPortfolioOptimizer:
             estimated_fee_savings_usd = min(estimated_fee_savings_usd, net_saved_usd * (avg_cost_bps * 1e-4))
 
         per_strategy_attribution = self._compute_strategy_attribution(
-            coins=coins,
-            target_notionals_usd=target_notionals_usd,
-            intent_entries_by_coin=intent_entries_by_coin,
+            coins=coins, target_notionals_usd=target_notionals_usd, intent_entries_by_coin=intent_entries_by_coin,
         )
 
         return PortfolioOptimizationResult(
@@ -1169,24 +1155,14 @@ class UnifiedPortfolioOptimizer:
         return attribution
 
     def _finalize_unwind_only_result(
-        self,
-        *,
-        equity_usd: float,
-        forced_unwinds: dict[str, float],
-        rejected_intents: dict[str, str],
-        cost_bps_by_coin: dict[str, float] | None,
-        t0: float,
+        self, *, equity_usd: float, forced_unwinds: dict[str, float], rejected_intents: dict[str, str],
+        cost_bps_by_coin: dict[str, float] | None, t0: float,
     ) -> PortfolioOptimizationResult:
         del cost_bps_by_coin
-        target_weights: dict[str, float] = {}
-        target_notionals_usd: dict[str, float] = {}
-        net_deltas_usd: dict[str, float] = {}
+        target_weights, target_notionals_usd, net_deltas_usd = {}, {}, {}
         net_delta_flow_usd = 0.0
-
         for sym, cur_usd in sorted(forced_unwinds.items()):
-            target_weights[sym] = 0.0
-            target_notionals_usd[sym] = 0.0
-            net_deltas_usd[sym] = -cur_usd
+            target_weights[sym], target_notionals_usd[sym], net_deltas_usd[sym] = 0.0, 0.0, -cur_usd
             net_delta_flow_usd += abs(cur_usd)
 
         return PortfolioOptimizationResult(

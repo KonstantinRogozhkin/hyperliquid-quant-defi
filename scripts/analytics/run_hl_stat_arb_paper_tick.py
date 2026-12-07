@@ -41,9 +41,16 @@ def main(
     min_half_life_hours: float = typer.Option(6.0, help="Minimum OU AR(1) mean-reversion half-life (hours)"),
     max_half_life_hours: float = typer.Option(72.0, help="Maximum OU AR(1) mean-reversion half-life (hours)"),
     use_beta_neutral_sizing: bool = typer.Option(True, help="Use Kalman hedge ratio beta in [0.5, 2.0] for spread & leg sizing"),
-    enable_stationarity_filter: bool = typer.Option(True, help="Require ADF <= -2.86 or Hurst <= 0.45 before entry"),
+    enable_stationarity_filter: bool = typer.Option(
+        True,
+        help="Require simultaneous ADF <= max_adf_tstat and reversion_prob >= stationarity_min_reversion_prob (0.58) before entry",
+    ),
     max_adf_tstat: float = typer.Option(-2.86, help="Max ADF t-statistic for stationary spread entry"),
     max_hurst: float = typer.Option(0.45, help="Max Hurst exponent for mean-reverting spread entry"),
+    stationarity_min_reversion_prob: float = typer.Option(
+        0.58,
+        help="Minimum MeanReversionProbabilityModel score required by stationarity filter",
+    ),
     max_funding_drag_share: float = typer.Option(0.25, help="Max fraction of expected convergence PnL eaten by negative funding"),
     max_adverse_funding_apr_pct: float = typer.Option(10.0, help="Max annualized net adverse funding drag (% APR)"),
     require_non_negative_funding: bool = typer.Option(
@@ -129,6 +136,10 @@ def main(
     vol_adaptive_entry_z_min: float = typer.Option(1.9, help="Lower clamp for vol-adaptive entry_z"),
     vol_adaptive_entry_z_max: float = typer.Option(2.5, help="Upper clamp for vol-adaptive entry_z"),
     target_risk_usd: float = typer.Option(0.0, help="Target 24h risk USD for vol-parity sizing (0 = legacy slot_equity_frac)"),
+    max_single_pair_equity_share: float | None = typer.Option(
+        None,
+        help="Optional explicit per-leg equity share cap (None derives from max_pair_gross_equity_frac=0.25)",
+    ),
     enable_realistic_alo_slippage: bool = typer.Option(
         False,
         "--enable-realistic-alo-slippage/--no-enable-realistic-alo-slippage",
@@ -167,6 +178,7 @@ def main(
         enable_stationarity_filter=enable_stationarity_filter,
         max_adf_tstat=max_adf_tstat,
         max_hurst=max_hurst,
+        stationarity_min_reversion_prob=stationarity_min_reversion_prob,
         max_funding_drag_share=max_funding_drag_share,
         max_adverse_funding_apr_pct=max_adverse_funding_apr_pct,
         require_non_negative_funding=require_non_negative_funding,
@@ -220,6 +232,7 @@ def main(
         vol_adaptive_entry_z_min=max(0.5, float(vol_adaptive_entry_z_min)),
         vol_adaptive_entry_z_max=max(0.5, float(vol_adaptive_entry_z_max)),
         target_risk_usd=target_risk_usd,
+        max_single_pair_equity_share=max_single_pair_equity_share,
         enable_realistic_alo_slippage=enable_realistic_alo_slippage,
         realistic_hl_min_alo_cost_bps=realistic_hl_min_alo_cost_bps,
     )

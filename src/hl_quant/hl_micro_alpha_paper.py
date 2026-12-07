@@ -88,6 +88,8 @@ class MicroAlphaPaperConfig:
     settlement_default_beta: float = 1.0
     settlement_blocked_coins: tuple[str, ...] = ()
     settlement_margin_ratio: float = 0.25
+    bounce_margin_ratio: float | None = None
+    min_free_cash_share: float = 0.05
     settlement_enable_residual_vol_sizing: bool = False
     settlement_target_residual_vol_18m_bps: float = 35.0
     settlement_min_vol_scale: float = 0.25
@@ -750,13 +752,30 @@ def _compute_locked_margin_usd(
     settlement_positions: dict[str, dict[str, Any]],
     cfg: MicroAlphaPaperConfig,
 ) -> float:
-    """Compute conservative margin locked across open H2 bounce & beta-hedged :00 settlement legs."""
+    """Compute conservative margin locked across open/resting H2 bounce & beta-hedged :00 settlement legs."""
     margin_ratio = max(0.05, min(1.0, _f(cfg.settlement_margin_ratio, 0.25)))
+    bounce_ratio = max(
+        0.05,
+        min(
+            1.0,
+            _f(
+                cfg.bounce_margin_ratio if cfg.bounce_margin_ratio is not None else cfg.settlement_margin_ratio,
+                margin_ratio,
+            ),
+        ),
+    )
     locked = 0.0
     for pos in positions.values():
-        if isinstance(pos, dict) and pos.get("status") == "open":
+        if not isinstance(pos, dict):
+            continue
+        status = pos.get("status")
+        if status == "open":
             m = _f(pos.get("margin_locked_usd"), 0.0)
-            locked += m if m > 0.0 else max(0.0, _f(pos.get("notional_usd"))) * margin_ratio
+            locked += m if m > 0.0 else max(0.0, _f(pos.get("notional_usd"))) * bounce_ratio
+        elif status == "resting_alo":
+            m = _f(pos.get("margin_locked_usd"), 0.0)
+            if m > 0.0:
+                locked += m
     for spos in settlement_positions.values():
         if not isinstance(spos, dict):
             continue
@@ -1318,10 +1337,23 @@ def run_micro_alpha_paper_tick(
                 qty = notional / limit_px if limit_px > 0 else 0.0
                 mtm = side_sign * qty * (mark_px - limit_px)
                 tick_bounce_pnl_usd += mtm
+                bounce_mr = max(
+                    0.05,
+                    min(
+                        1.0,
+                        _f(
+                            cfg.bounce_margin_ratio
+                            if cfg.bounce_margin_ratio is not None
+                            else cfg.settlement_margin_ratio,
+                            0.25,
+                        ),
+                    ),
+                )
                 pos["status"] = "open"
                 pos["entry_px"] = limit_px
                 pos["last_px"] = mark_px
                 pos["qty"] = round(qty, 8)
+                pos["margin_locked_usd"] = round(notional * bounce_mr, 2)
                 pos["cum_pnl_usd"] = round(mtm, 4)
                 pos["cum_cost_usd"] = round(entry_fee, 4)
                 pos["net_pnl_usd"] = round(mtm - entry_fee, 4)
@@ -2115,6 +2147,7 @@ def run_micro_alpha_paper_tick(
         )
         target_ev_open_str = datetime.fromtimestamp(settle_hour_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         opened_lag_open = round((ts_ms - settle_hour_ms) / 1000.0, 1)
+        eff_min_free_cash_share = max(0.0, min(0.95, _f(cfg.min_free_cash_share, 0.05)))
         for (
             selected_cap,
             exit_horizon_min,
@@ -2129,7 +2162,9 @@ def run_micro_alpha_paper_tick(
             adaptive_clip_scale,
             adaptive_l2_resized,
             entry_l2_slip_bps,
-        ) in qual_micro[: cfg.max_slots]:
+        ) in qual_micro:
+            if len(settlement_positions) + len(positions) >= cfg.max_slots:
+                break
             if cfg.enforce_settlement_entry_window and ts_ms >= settle_hour_ms:
                 # Fail-closed invariant: never open a :00 settlement position at or after :00:00 UTC!
                 break
@@ -2190,6 +2225,31 @@ def run_micro_alpha_paper_tick(
             )
             margin_ratio = max(0.05, min(1.0, _f(cfg.settlement_margin_ratio, 0.25)))
             pos_margin_locked = round((notional + (hedge_notional if beta_hedged else 0.0)) * margin_ratio, 2)
+            cur_eq_settle = (
+                prev_equity_start
+                + tick_funding_usd
+                + tick_settlement_price_pnl_usd
+                + tick_bounce_pnl_usd
+                + tick_reserve_yield_usd
+                - tick_costs_usd
+            )
+            locked_settle = _compute_locked_margin_usd(positions, settlement_positions, cfg)
+            free_cash_settle = cur_eq_settle - locked_settle
+            min_free_cash_settle = max(0.0, cur_eq_settle) * eff_min_free_cash_share
+            if pos_margin_locked <= 0.0 or (free_cash_settle - pos_margin_locked - entry_fee) < min_free_cash_settle:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=abs(eff_fund_apr_pct),
+                    reason="margin_cap",
+                    detail=(
+                        f"free_cash={free_cash_settle:.2f}-req={pos_margin_locked + entry_fee:.2f}"
+                        f"<min={min_free_cash_settle:.2f}"
+                    ),
+                )
+                continue
             exec_mode = "maker_alo" if use_maker else "taker"
             tick_costs_usd += entry_fee
             settlement_opened += 1
@@ -2413,7 +2473,12 @@ def run_micro_alpha_paper_tick(
                 closed_this_tick.add(coin)
 
     # 5. Place new H2 Liquidation-Wall Bounce passive ALO orders
-    if cfg.h2_bounce_enabled and not exit_only and not nav_guard_triggered and len(positions) < cfg.max_slots:
+    if (
+        cfg.h2_bounce_enabled
+        and not exit_only
+        and not nav_guard_triggered
+        and (len(settlement_positions) + len(positions)) < cfg.max_slots
+    ):
         bounce_cands: list[dict[str, Any]] = []
         for c in clusters:
             setup = detect_h2_bounce_setup(c, cfg)
@@ -2421,16 +2486,54 @@ def run_micro_alpha_paper_tick(
                 bounce_cands.append(setup)
         bounce_cands.sort(key=lambda s: -s["wall_usd"])
 
+        bounce_margin_ratio = max(
+            0.05,
+            min(
+                1.0,
+                _f(
+                    cfg.bounce_margin_ratio if cfg.bounce_margin_ratio is not None else cfg.settlement_margin_ratio,
+                    0.25,
+                ),
+            ),
+        )
+        eff_min_free_cash_bounce = max(0.0, min(0.95, _f(cfg.min_free_cash_share, 0.05)))
         for setup in bounce_cands:
-            if len(positions) >= cfg.max_slots:
+            if (len(settlement_positions) + len(positions)) >= cfg.max_slots:
                 break
             coin = setup["coin"]
+            req_bounce_margin = round(cfg.bounce_slot_notional_usd * bounce_margin_ratio, 2)
+            cur_eq_bounce = (
+                prev_equity_start
+                + tick_funding_usd
+                + tick_settlement_price_pnl_usd
+                + tick_bounce_pnl_usd
+                + tick_reserve_yield_usd
+                - tick_costs_usd
+            )
+            locked_bounce = _compute_locked_margin_usd(positions, settlement_positions, cfg)
+            free_cash_bounce = cur_eq_bounce - locked_bounce
+            min_free_cash_bounce = max(0.0, cur_eq_bounce) * eff_min_free_cash_bounce
+            if req_bounce_margin <= 0.0 or (free_cash_bounce - req_bounce_margin) < min_free_cash_bounce:
+                record_gate_rejection(
+                    state,
+                    ts_ms=ts_ms,
+                    symbol=coin,
+                    venue="hyperliquid",
+                    apr_pct=None,
+                    reason="margin_cap",
+                    detail=(
+                        f"free_cash={free_cash_bounce:.2f}-req={req_bounce_margin:.2f}"
+                        f"<min={min_free_cash_bounce:.2f}"
+                    ),
+                )
+                continue
             positions[coin] = {
                 "coin": coin,
                 "sleeve": "h2_bounce",
                 "status": "resting_alo",
                 "side": setup["side"],
                 "notional_usd": cfg.bounce_slot_notional_usd,
+                "margin_locked_usd": req_bounce_margin,
                 "wall_usd": setup["wall_usd"],
                 "wall_dist_pct": setup["wall_dist_pct"],
                 "bounce_offset_pct": setup["bounce_offset_pct"],

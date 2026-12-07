@@ -608,6 +608,7 @@ def test_stat_arb_treasury_sweep_preserves_negative_working_cash(tmp_path: Path)
         use_alo_maker=False,
         enable_cointegration_break_exit=False,
         enable_vol_jump_exit=False,
+        max_pair_gross_equity_frac=0.0,
     )
     res = sa.run_stat_arb_paper_tick(
         state_dir=sdir,

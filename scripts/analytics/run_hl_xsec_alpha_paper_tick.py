@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
 
+import click
 import httpx
 import typer
 
@@ -43,28 +45,87 @@ def main(
         help="Use verified 4-champion multi-family orthogonal neutral alpha ensemble",
     ),
     margin_buffer_share: float = typer.Option(0.05, help="Operational variation-margin buffer share (0.05 = 5%)"),
+    per_coin_stop_loss_bps: float = typer.Option(1200.0, help="Per-coin BTC-residual stop-loss threshold (bps)"),
+    per_coin_stop_cooldown_hours: float = typer.Option(6.0, help="Cooldown hours before re-entering a stopped-out coin"),
     force_rebalance: bool = typer.Option(False, help="Force an immediate rebalance regardless of interval"),
     exit_only: bool = typer.Option(False, help="Only accrue MTM & funding without new rebalance trades"),
     report_path: Path | None = typer.Option(None, help="Optional Markdown summary report output path"),
 ) -> None:
-    cfg = xsec.XSecAlphaConfig(
-        starting_capital_usd=starting_capital_usd,
-        target_gross_leverage=target_gross_leverage,
-        per_leg_margin_leverage=per_leg_margin_leverage,
-        min_oi_usd=min_oi_usd,
-        min_day_vol_usd=min_day_vol_usd,
-        max_impact_spread_bps=max_impact_spread_bps,
-        rebalance_interval_hours=rebalance_interval_hours,
-        rev_weight=rev_weight,
-        funding_shock_weight=funding_shock_weight,
-        premium_disloc_weight=premium_disloc_weight,
-        weight_ema_alpha=weight_ema_alpha,
-        rebalance_deadband_frac=rebalance_deadband_frac,
-        relative_no_trade_buffer_frac=relative_no_trade_buffer_frac,
-        use_maker_alo=use_maker_alo,
-        use_rl_alpha_ensemble=use_rl_alpha_ensemble,
-        margin_buffer_share=margin_buffer_share,
-    )
+    if use_rl_alpha_ensemble:
+        base_rl = xsec.default_rl_alpha_ensemble_config()
+        click_ctx = click.get_current_context(silent=True)
+
+        def _is_explicit(param_name: str, current_val: float, cli_default: float) -> bool:
+            if click_ctx is not None:
+                return click_ctx.get_parameter_source(param_name) == click.core.ParameterSource.COMMANDLINE
+            return current_val != cli_default
+
+        cfg = replace(
+            base_rl,
+            starting_capital_usd=starting_capital_usd,
+            target_gross_leverage=(
+                target_gross_leverage
+                if _is_explicit("target_gross_leverage", target_gross_leverage, 1.5)
+                else base_rl.target_gross_leverage
+            ),
+            per_leg_margin_leverage=per_leg_margin_leverage,
+            min_oi_usd=min_oi_usd,
+            min_day_vol_usd=min_day_vol_usd,
+            max_impact_spread_bps=max_impact_spread_bps,
+            rebalance_interval_hours=(
+                rebalance_interval_hours
+                if _is_explicit("rebalance_interval_hours", rebalance_interval_hours, 12.0)
+                else base_rl.rebalance_interval_hours
+            ),
+            rev_weight=rev_weight,
+            funding_shock_weight=funding_shock_weight,
+            premium_disloc_weight=premium_disloc_weight,
+            weight_ema_alpha=(
+                weight_ema_alpha
+                if _is_explicit("weight_ema_alpha", weight_ema_alpha, 0.45)
+                else base_rl.weight_ema_alpha
+            ),
+            rebalance_deadband_frac=rebalance_deadband_frac,
+            relative_no_trade_buffer_frac=relative_no_trade_buffer_frac,
+            use_maker_alo=use_maker_alo,
+            use_rl_alpha_ensemble=True,
+            margin_buffer_share=(
+                margin_buffer_share
+                if _is_explicit("margin_buffer_share", margin_buffer_share, 0.05)
+                else base_rl.margin_buffer_share
+            ),
+            per_coin_stop_loss_bps=(
+                per_coin_stop_loss_bps
+                if _is_explicit("per_coin_stop_loss_bps", per_coin_stop_loss_bps, 1200.0)
+                else base_rl.per_coin_stop_loss_bps
+            ),
+            per_coin_stop_cooldown_hours=(
+                per_coin_stop_cooldown_hours
+                if _is_explicit("per_coin_stop_cooldown_hours", per_coin_stop_cooldown_hours, 6.0)
+                else base_rl.per_coin_stop_cooldown_hours
+            ),
+        )
+    else:
+        cfg = xsec.XSecAlphaConfig(
+            starting_capital_usd=starting_capital_usd,
+            target_gross_leverage=target_gross_leverage,
+            per_leg_margin_leverage=per_leg_margin_leverage,
+            min_oi_usd=min_oi_usd,
+            min_day_vol_usd=min_day_vol_usd,
+            max_impact_spread_bps=max_impact_spread_bps,
+            rebalance_interval_hours=rebalance_interval_hours,
+            rev_weight=rev_weight,
+            funding_shock_weight=funding_shock_weight,
+            premium_disloc_weight=premium_disloc_weight,
+            weight_ema_alpha=weight_ema_alpha,
+            rebalance_deadband_frac=rebalance_deadband_frac,
+            relative_no_trade_buffer_frac=relative_no_trade_buffer_frac,
+            use_maker_alo=use_maker_alo,
+            use_rl_alpha_ensemble=False,
+            margin_buffer_share=margin_buffer_share,
+            per_coin_stop_loss_bps=per_coin_stop_loss_bps,
+            per_coin_stop_cooldown_hours=per_coin_stop_cooldown_hours,
+        )
     with httpx.Client(timeout=10.0) as client:
         res = xsec.run_xsec_alpha_paper_tick(
             client,

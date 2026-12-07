@@ -115,6 +115,7 @@ class BorosPaperConfig:
     enable_settle_fee_accrual: bool = False
     htm_catastrophic_stop_nav_pct: float = 2.5
     child_clip_usd: float = 0.0  # Opt-in child clip size (USD) for concave impact + inter-clip decay modeling
+    max_snapshot_age_hours: float = 6.0  # Guard against stale scanner snapshots (>0 blocks new entries & decays TTM)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1015,6 +1016,17 @@ def run_boros_paper_tick(
     )
 
     snap_obs_ms, markets = _load_snapshot(snapshot, snapshot_path, state_dir)
+    prev_snap_obs_ms = _int_safe(state.get("snapshot_observed_at_ms"), 0)
+    snapshot_stale = (
+        cfg.max_snapshot_age_hours > 0.0
+        and snap_obs_ms > 0
+        and (ts_ms - snap_obs_ms) > float(cfg.max_snapshot_age_hours) * 3_600_000.0
+    )
+    snapshot_frozen = snap_obs_ms > 0 and (
+        snapshot_stale
+        or (prev_snap_obs_ms > 0 and snap_obs_ms <= prev_snap_obs_ms)
+        or (prev_ms > 0 and snap_obs_ms <= prev_ms)
+    )
     mkt_by_id = {str(m.get("market_id") or m.get("symbol") or m.get("name")): m for m in markets}
 
     dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
@@ -1114,7 +1126,10 @@ def run_boros_paper_tick(
                 if live_v is not None:
                     pos[live_k] = live_v
             live_mark = _f(mkt.get("mark_apr_pct"), live_float)
-            rem_days = max(0.0, _f(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
+            if snapshot_frozen:
+                rem_days = max(0.0, prev_rem_days - (dt_hours / 24.0))
+            else:
+                rem_days = max(0.0, _f(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
 
         carry_apr = side_sign * (live_float - entry_fixed)
         fund_pnl = notional * (carry_apr / 100.0) * (accrual_hours / HOURS_PER_YEAR) if accrual_hours > 0 else 0.0
@@ -1246,6 +1261,7 @@ def run_boros_paper_tick(
     )
     if not nav_guard_triggered:
         for mid, pos in list(positions.items()):
+            pos_notional = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
             rem_days = _f(pos.get("days_to_maturity"))
             live_mkt_exit = mkt_by_id.get(mid)
             exit_cost_mkt: dict[str, Any] = dict(pos)
@@ -1254,7 +1270,7 @@ def run_boros_paper_tick(
                     if live_mkt_exit.get(cost_k) is not None:
                         exit_cost_mkt[cost_k] = live_mkt_exit[cost_k]
             _, _, pos_exit_cost_bps, _, _ = _effective_boros_cost_bps(
-                rem_days, cfg, mkt=exit_cost_mkt, total_notional_usd=notional
+                rem_days, cfg, mkt=exit_cost_mkt, total_notional_usd=pos_notional
             )
             # At maturity settlement, Boros book/taker exit fees are waived, while coin-margined
             # collateral delta hedges still incur their closing trading fee leg.
@@ -1485,47 +1501,60 @@ def run_boros_paper_tick(
         if not isinstance(raw_detail_counts, dict):
             raw_detail_counts = {}
             state["boros_gate_rejections_detail"] = raw_detail_counts
-        for mkt in markets:
-            mk_id = str(mkt.get("market_id") or mkt.get("symbol") or mkt.get("name"))
-            if mk_id in positions or mk_id in closed_this_tick:
-                continue
-            state["total_evaluated"] = _int_safe(state.get("total_evaluated"), 0) + 1
-            is_spread_c = _is_spread_market_row(mkt)
-            ext_ew_c = _extract_external_ewma_float(
-                mkt,
-                is_spread_row=is_spread_c,
-                prefer_14d=cfg.prefer_ewma_14d,
+        if snapshot_stale:
+            age_h = (ts_ms - snap_obs_ms) / 3_600_000.0
+            raw_detail_counts["stale_snapshot"] = _int_safe(raw_detail_counts.get("stale_snapshot"), 0) + 1
+            record_gate_rejection(
+                state,
+                ts_ms=ts_ms,
+                symbol="ALL",
+                venue="boros",
+                apr_pct=None,
+                reason="stale_snapshot",
+                detail=f"age={age_h:.2f}h>{cfg.max_snapshot_age_hours:.2f}h",
             )
-            ew_rec_c = ewma_map.get(mk_id)
-            ew_val_c = (
-                ext_ew_c
-                if ext_ew_c is not None
-                else (
-                    _opt_f(ew_rec_c.get("val"))
-                    if isinstance(ew_rec_c, dict) and _int_safe(ew_rec_c.get("samples"), 0) >= 2
-                    else None
+        else:
+            for mkt in markets:
+                mk_id = str(mkt.get("market_id") or mkt.get("symbol") or mkt.get("name"))
+                if mk_id in positions or mk_id in closed_this_tick:
+                    continue
+                state["total_evaluated"] = _int_safe(state.get("total_evaluated"), 0) + 1
+                is_spread_c = _is_spread_market_row(mkt)
+                ext_ew_c = _extract_external_ewma_float(
+                    mkt,
+                    is_spread_row=is_spread_c,
+                    prefer_14d=cfg.prefer_ewma_14d,
                 )
-            )
-            cand, rej_reason, rej_detail, failed_gates = _evaluate_candidate_full(
-                mkt,
-                cfg,
-                ewma_floating_apr_pct=ew_val_c,
-                tier0_apr_pct=tier0_hurdle_apr_pct,
-            )
-            if cand is not None:
-                cands.append(cand)
-            elif rej_reason is not None:
-                raw_detail_counts[rej_reason] = _int_safe(raw_detail_counts.get(rej_reason), 0) + 1
-                record_gate_rejection(
-                    state,
-                    ts_ms=ts_ms,
-                    symbol=str(mkt.get("symbol") or mkt.get("underlying") or mk_id),
-                    venue="boros",
-                    apr_pct=_opt_f(mkt.get("mark_apr_pct")),
-                    reason=rej_reason,
-                    detail=rej_detail,
-                    failed_gates=failed_gates,
+                ew_rec_c = ewma_map.get(mk_id)
+                ew_val_c = (
+                    ext_ew_c
+                    if ext_ew_c is not None
+                    else (
+                        _opt_f(ew_rec_c.get("val"))
+                        if isinstance(ew_rec_c, dict) and _int_safe(ew_rec_c.get("samples"), 0) >= 2
+                        else None
+                    )
                 )
+                cand, rej_reason, rej_detail, failed_gates = _evaluate_candidate_full(
+                    mkt,
+                    cfg,
+                    ewma_floating_apr_pct=ew_val_c,
+                    tier0_apr_pct=tier0_hurdle_apr_pct,
+                )
+                if cand is not None:
+                    cands.append(cand)
+                elif rej_reason is not None:
+                    raw_detail_counts[rej_reason] = _int_safe(raw_detail_counts.get(rej_reason), 0) + 1
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=str(mkt.get("symbol") or mkt.get("underlying") or mk_id),
+                        venue="boros",
+                        apr_pct=_opt_f(mkt.get("mark_apr_pct")),
+                        reason=rej_reason,
+                        detail=rej_detail,
+                        failed_gates=failed_gates,
+                    )
         # Deduplicate duplicate (venue, underlying, maturity) markets across coin-margined vs USDT0 pools,
         # preferring stable-margined (USDT0) collateral to avoid 4.5 bps collateral delta-hedge drag.
         def _vum_key(item: dict[str, Any]) -> tuple[str, str, int] | None:

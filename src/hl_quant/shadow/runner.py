@@ -733,12 +733,12 @@ class ShadowRunner:
         rets = [r for _, r in state.returns]
         sharpe = 0.0
         sortino = 0.0
-        if len(rets) >= 2:
+        if len(rets) >= 2 and clean_hours >= 1.0:
             arr = np.asarray(rets, dtype=np.float64)
             mean_r = float(np.mean(arr))
             std_r = float(np.std(arr, ddof=1))
-            avg_step_hours = (clean_hours / len(rets)) if clean_hours > 0.0 else 1.0
-            ann_factor = math.sqrt(8_760.0 / max(avg_step_hours, 1e-6))
+            avg_step_hours = max(1.0, clean_hours / len(rets))
+            ann_factor = math.sqrt(8_760.0 / avg_step_hours)
             if math.isfinite(std_r) and std_r > 1e-12:
                 sharpe = (mean_r / std_r) * ann_factor
             downside = np.minimum(arr, 0.0)

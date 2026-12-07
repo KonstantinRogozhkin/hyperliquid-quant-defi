@@ -219,9 +219,10 @@ class StatArbPaperConfig:
     min_half_life_hours: float = 0.0  # > 0 requires OU AR(1) half-life >= min hours
     max_half_life_hours: float = 0.0  # > 0 requires mean-reverting slope (beta < 0) and half-life <= max hours
     use_beta_neutral_sizing: bool = False  # Kalman hedge ratio beta in [0.5, 2.0] for spread & leg sizing
-    enable_stationarity_filter: bool = False  # Require (adf_tstat <= max_adf_tstat or hurst <= max_hurst)
+    enable_stationarity_filter: bool = False  # Require simultaneous (adf_tstat <= max_adf_tstat and reversion_prob >= stationarity_min_reversion_prob)
     max_adf_tstat: float = -2.86
     max_hurst: float = 0.45
+    stationarity_min_reversion_prob: float = 0.58
     accrue_funding: bool = True  # Accrue hourly HL perp funding on both pair legs when quotes are available
     max_funding_drag_share: float = 0.0  # > 0 skips entries if negative net funding over half-life eats > share of expected edge
     max_adverse_funding_apr_pct: float = 0.0  # > 0 skips entries if annualized net funding drag > N% APR
@@ -255,6 +256,7 @@ class StatArbPaperConfig:
     max_vol_scale: float = 1.0
     max_effective_vol_scale: float = 1.25  # Hard ceiling on effective vol-parity multiplier even when callers pass higher max_vol_scale (<= 0 disables)
     max_pair_gross_equity_frac: float = 0.25  # Cap single-pair gross notional (2 * leg_notional) to <= 25% of sleeve equity (<= 0 disables)
+    max_single_pair_equity_share: float | None = None  # Optional explicit per-leg equity share cap (None derives from max_pair_gross_equity_frac)
     enable_vol_parity_sizing: bool = False  # Normalize slot notional inversely to 14d realized spread vol across universe
     vol_parity_lookback_bars: int = 336  # 14d hourly realized spread volatility window
     enable_breakout_divergence_filter: bool = False  # Skip fading violent directional momentum/liquidation breakouts
@@ -306,6 +308,25 @@ class StatArbPaperConfig:
     enable_vol_adaptive_entry_z: bool = False  # Scale entry_z by sqrt(btc_vol_regime) clamped to [vol_adaptive_entry_z_min, vol_adaptive_entry_z_max]
     vol_adaptive_entry_z_min: float = 1.9
     vol_adaptive_entry_z_max: float = 2.5
+
+    @property
+    def effective_max_leg_equity_share(self) -> float:
+        """Return effective per-leg equity cap fraction (<= 0 disables)."""
+        if self.max_single_pair_equity_share is not None:
+            return max(0.0, float(self.max_single_pair_equity_share))
+        gross_cap = max(0.0, float(self.max_pair_gross_equity_frac))
+        return min(0.25, gross_cap) if gross_cap > 0.0 else 0.0
+
+    @property
+    def effective_max_pair_gross_equity_frac(self) -> float:
+        """Return effective pair gross equity cap fraction (<= 0 disables)."""
+        gross_cap = max(0.0, float(self.max_pair_gross_equity_frac))
+        if self.max_single_pair_equity_share is not None:
+            leg_cap = max(0.0, float(self.max_single_pair_equity_share))
+            if gross_cap <= 0.0:
+                return 2.0 * leg_cap
+            return min(gross_cap, 2.0 * leg_cap)
+        return gross_cap
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1000,7 +1021,7 @@ def compute_hurst_exponent(spread: list[float] | np.ndarray, *, max_lag: int = 1
             taus.append(sd)
             valid_lags.append(lag)
     if len(valid_lags) < 3:
-        return 0.0
+        return None
     try:
         slope = float(np.polyfit(np.log(valid_lags), np.log(taus), 1)[0])
         if not math.isfinite(slope):
@@ -1168,16 +1189,17 @@ def compute_vol_parity_notional_usd(
         if float(cfg.max_effective_vol_scale) > 0.0
         else float(cfg.max_vol_scale)
     )
-    eq_leg_cap = (
-        0.5 * float(cfg.max_pair_gross_equity_frac) * float(equity_usd)
-        if (
-            equity_usd is not None
-            and math.isfinite(float(equity_usd))
-            and float(equity_usd) > 0.0
-            and float(cfg.max_pair_gross_equity_frac) > 0.0
-        )
-        else 0.0
-    )
+    eff_gross_cap_frac = cfg.effective_max_pair_gross_equity_frac
+    eff_leg_cap_frac = cfg.effective_max_leg_equity_share
+    eq_leg_cap = 0.0
+    if equity_usd is not None and math.isfinite(float(equity_usd)) and float(equity_usd) > 0.0:
+        eq_caps: list[float] = []
+        if eff_gross_cap_frac > 0.0:
+            eq_caps.append(0.5 * eff_gross_cap_frac * float(equity_usd))
+        if eff_leg_cap_frac > 0.0:
+            eq_caps.append(eff_leg_cap_frac * float(equity_usd))
+        if eq_caps:
+            eq_leg_cap = min(eq_caps)
     if cfg.target_risk_usd > 0.0 and math.isfinite(sigma_spread_24h) and sigma_spread_24h > 1e-8:
         raw_ntl = float(cfg.target_risk_usd) / float(sigma_spread_24h)
         lo_clip = (
@@ -1697,10 +1719,13 @@ def _run_stat_arb_paper_tick_locked(
                     cfg.max_drift_divergence_ann_pct > 0.0
                     or (cfg.enable_vol_normalized_drift_filter and cfg.max_drift_divergence_z > 0.0)
                     or cfg.enable_reversion_prob_model
+                    or cfg.enable_stationarity_filter
                 )
                 eff_fetch_bars = max(
                     cfg.lookback_bars,
-                    cfg.vol_parity_lookback_bars if (cfg.enable_vol_parity_sizing or cfg.enable_reversion_prob_model) else cfg.lookback_bars,
+                    cfg.vol_parity_lookback_bars
+                    if (cfg.enable_vol_parity_sizing or cfg.enable_reversion_prob_model or cfg.enable_stationarity_filter)
+                    else cfg.lookback_bars,
                     1440 if need_drift_fetch else cfg.lookback_bars,
                     max(0, int(cfg.stationarity_lookback_bars)),
                 )
@@ -1780,7 +1805,7 @@ def _run_stat_arb_paper_tick_locked(
             max_hist_bars = max(
                 cfg.lookback_bars,
                 cfg.vol_parity_lookback_bars if cfg.enable_vol_parity_sizing else cfg.lookback_bars,
-                (cfg.lookback_bars + 24) if cfg.enable_reversion_prob_model else cfg.lookback_bars,
+                (cfg.lookback_bars + 24) if (cfg.enable_reversion_prob_model or cfg.enable_stationarity_filter) else cfg.lookback_bars,
                 cfg.stationarity_lookback_bars if cfg.stationarity_lookback_bars > 0 else cfg.lookback_bars,
             )
             if closes_by_ts is not None:
@@ -2276,7 +2301,110 @@ def _run_stat_arb_paper_tick_locked(
                     if eff_vol_ratio >= cfg.vol_jump_exit_mult:
                         exit_reason = f"vol_jump_stop(ratio={eff_vol_ratio:.2f}x)"
 
-                if not exit_reason and cfg.enable_mfe_partial_tp and not bool(pos.get("partial_tp_taken", False)):
+                cap_trimmed_this_tick = False
+                eff_gross_cap_frac = cfg.effective_max_pair_gross_equity_frac
+                eff_leg_cap_frac = cfg.effective_max_leg_equity_share
+                if (
+                    not exit_reason
+                    and post_mtm_eq > 0.0
+                    and (eff_gross_cap_frac > 0.0 or eff_leg_cap_frac > 0.0)
+                ):
+                    cur_gross = ntl_a + ntl_b
+                    max_leg_ntl = max(ntl_a, ntl_b)
+                    gross_ceiling = (eff_gross_cap_frac * post_mtm_eq) if eff_gross_cap_frac > 0.0 else float("inf")
+                    leg_ceiling = (eff_leg_cap_frac * post_mtm_eq) if eff_leg_cap_frac > 0.0 else float("inf")
+                    if (cur_gross > gross_ceiling * 1.005) or (max_leg_ntl > leg_ceiling * 1.005):
+                        scale_factor = min(
+                            (gross_ceiling / cur_gross) if (cur_gross > 0.0 and math.isfinite(gross_ceiling)) else 1.0,
+                            (leg_ceiling / max_leg_ntl) if (max_leg_ntl > 0.0 and math.isfinite(leg_ceiling)) else 1.0,
+                        )
+                        if scale_factor < 0.01:
+                            exit_reason = "cap_trim_full_close"
+                        elif scale_factor < 1.0:
+                            keep_frac = min(1.0, scale_factor)
+                            trim_frac = 1.0 - keep_frac
+                            trim_ntl_a = ntl_a * trim_frac
+                            trim_ntl_b = ntl_b * trim_frac
+                            trim_leg_ntl = 0.5 * (trim_ntl_a + trim_ntl_b)
+                            if cfg.use_alo_maker and (has_live_marks or has_books):
+                                if alo_exit_safe:
+                                    trim_exit_cost = alo_exit_cost * trim_frac
+                                    trim_exit_slippage = alo_exit_slippage_usd * trim_frac
+                                    trim_mode = "ALO"
+                                    trim_tif = "Alo"
+                                else:
+                                    trim_exit_cost = 2.0 * trim_leg_ntl * (cfg.one_way_cost_bps / 1e4)
+                                    trim_exit_slippage = 0.0
+                                    trim_mode = "ALO_PROTECTIVE_FALLBACK"
+                                    trim_tif = "Alo"
+                            else:
+                                trim_exit_cost = 2.0 * trim_leg_ntl * (cfg.one_way_cost_bps / 1e4)
+                                trim_exit_slippage = 0.0
+                                trim_mode = "TAKER"
+                                trim_tif = "Ioc"
+                            tick_costs_usd += trim_exit_cost
+                            tick_slippage_usd += trim_exit_slippage
+                            realized_margin = _f(pos.get("margin_locked_usd")) * trim_frac
+                            free_cash = round(free_cash + realized_margin - trim_exit_cost, 4)
+                            trim_gross = _f(pos.get("cum_pair_pnl_usd")) * trim_frac
+                            trim_fund = _f(pos.get("cum_funding_usd")) * trim_frac
+                            trim_entry_cost = _f(pos.get("cum_cost_usd")) * trim_frac
+                            trim_entry_slip = _f(pos.get("cum_slippage_usd")) * trim_frac
+                            pos["notional_a_usd"] = round(ntl_a * keep_frac, 4)
+                            pos["notional_b_usd"] = round(ntl_b * keep_frac, 4)
+                            pos["margin_locked_usd"] = round(_f(pos.get("margin_locked_usd")) - realized_margin, 4)
+                            pos["cum_pair_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) - trim_gross, 4)
+                            pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) - trim_fund, 4)
+                            pos["cum_cost_usd"] = round(_f(pos.get("cum_cost_usd")) - trim_entry_cost, 4)
+                            pos["cum_slippage_usd"] = round(_f(pos.get("cum_slippage_usd")) - trim_entry_slip, 4)
+                            pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_cost_usd"], 4)
+                            pos["partial_realized_gross_pnl_usd"] = round(
+                                _f(pos.get("partial_realized_gross_pnl_usd")) + trim_gross, 4
+                            )
+                            pos["partial_realized_funding_usd"] = round(
+                                _f(pos.get("partial_realized_funding_usd")) + trim_fund, 4
+                            )
+                            pos["partial_realized_cost_usd"] = round(
+                                _f(pos.get("partial_realized_cost_usd")) + trim_entry_cost + trim_exit_cost, 4
+                            )
+                            pos["vol_scale"] = round(_f(pos.get("vol_scale"), 1.0) * keep_frac, 4)
+                            new_gross = pos["notional_a_usd"] + pos["notional_b_usd"]
+                            cap_lbl = (
+                                f"${gross_ceiling:.0f}"
+                                if math.isfinite(gross_ceiling)
+                                else f"leg=${leg_ceiling:.0f}"
+                            )
+                            trade_rows.append(
+                                {
+                                    "tick_ms": ts_ms,
+                                    "observed_at_utc": obs_utc,
+                                    "action": "PARTIAL_CLOSE",
+                                    "pair": pair_id,
+                                    "notional_usd": round(trim_leg_ntl, 2),
+                                    "cost_usd": round(trim_exit_cost, 4),
+                                    "slippage_usd": round(trim_exit_slippage, 4),
+                                    "round_trip_cost_usd": round(trim_entry_cost + trim_exit_cost, 4),
+                                    "hours_held": round(_f(pos.get("hours_held")), 2),
+                                    "final_net_pnl_usd": round(trim_gross - trim_entry_cost - trim_exit_cost, 4),
+                                    "funding_pnl_usd": round(trim_fund, 4),
+                                    "mae_bps": pos.get("mae_bps"),
+                                    "mfe_bps": pos.get("mfe_bps"),
+                                    "paid_back": trim_gross >= (trim_entry_cost + trim_exit_cost),
+                                    "execution_mode": trim_mode,
+                                    "tif": trim_tif,
+                                    "exit_limit_px_a": round(float(q_exit_a.limit_px), 6) if q_exit_a is not None else None,
+                                    "exit_limit_px_b": round(float(q_exit_b.limit_px), 6) if q_exit_b is not None else None,
+                                    "reason": f"cap_trim(gross=${cur_gross:.0f}->${new_gross:.0f},cap={cap_lbl})",
+                                }
+                            )
+                            cap_trimmed_this_tick = True
+
+                if (
+                    not exit_reason
+                    and not cap_trimmed_this_tick
+                    and cfg.enable_mfe_partial_tp
+                    and not bool(pos.get("partial_tp_taken", False))
+                ):
                     mfe_val = _opt_f(pos.get("mfe_bps"))
                     entry_z_val = _f(pos.get("entry_z"))
                     mfe_hit = cfg.mfe_partial_tp_bps > 0.0 and mfe_val is not None and mfe_val >= cfg.mfe_partial_tp_bps
@@ -2320,6 +2448,9 @@ def _run_stat_arb_paper_tick_locked(
                         pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_cost_usd"], 4)
                         pos["partial_realized_gross_pnl_usd"] = round(
                             _f(pos.get("partial_realized_gross_pnl_usd")) + partial_gross, 4
+                        )
+                        pos["partial_realized_funding_usd"] = round(
+                            _f(pos.get("partial_realized_funding_usd")) + partial_fund, 4
                         )
                         pos["partial_realized_cost_usd"] = round(
                             _f(pos.get("partial_realized_cost_usd")) + partial_entry_cost + partial_exit_cost, 4
@@ -2373,8 +2504,13 @@ def _run_stat_arb_paper_tick_locked(
                     free_cash = round(free_cash + released, 4)
                     tot_cost = _f(pos.get("cum_cost_usd")) + exit_cost
                     gross_pnl = _f(pos.get("cum_pair_pnl_usd"))
+                    whole_cum_funding = round(
+                        _f(pos.get("cum_funding_usd")) + _f(pos.get("partial_realized_funding_usd")),
+                        4,
+                    )
                     whole_gross_pnl = gross_pnl + _f(pos.get("partial_realized_gross_pnl_usd"))
                     whole_tot_cost = tot_cost + _f(pos.get("partial_realized_cost_usd"))
+                    whole_net_pnl = round(whole_gross_pnl - whole_tot_cost, 4)
                     paid_back = whole_gross_pnl >= whole_tot_cost
                     state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
                     if paid_back:
@@ -2410,9 +2546,9 @@ def _run_stat_arb_paper_tick_locked(
                         ts_ms=ts_ms,
                         exit_reason=exit_reason or "mean_reverted",
                         spot_1h_apr=_opt_f(pos.get("live_funding_apr_pct")),
-                        cum_funding_usd=_f(pos.get("cum_funding_usd")),
-                        cum_fees_usd=tot_cost,
-                        net_pnl_usd=round(gross_pnl - tot_cost, 4),
+                        cum_funding_usd=whole_cum_funding,
+                        cum_fees_usd=round(whole_tot_cost, 4),
+                        net_pnl_usd=whole_net_pnl,
                     )
                     del positions[pair_id]
                     closed_this_tick.add(pair_id)
@@ -2673,11 +2809,54 @@ def _run_stat_arb_paper_tick_locked(
                         continue
                 adf_val = s.get("adf_tstat")
                 hurst_v = s.get("hurst")
+                hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
+                # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
+                sign_a = 1.0 if z < 0.0 else -1.0
+                # Compute scale-invariant net funding APR before stationarity/sizing/margin check so prob overlay can use it causally
+                w_a_beta = (2.0 / (1.0 + hedge_beta)) if cfg.use_beta_neutral_sizing else 1.0
+                w_b_beta = ((2.0 * hedge_beta) / (1.0 + hedge_beta)) if cfg.use_beta_neutral_sizing else 1.0
+                rate_a_ent = float(rates_h.get(s["coin_a"], 0.0)) if rates_h else 0.0
+                rate_b_ent = float(rates_h.get(s["coin_b"], 0.0)) if rates_h else 0.0
+                net_rate_h = (-sign_a) * w_a_beta * rate_a_ent + sign_a * w_b_beta * rate_b_ent
+                net_fund_apr_pct = net_rate_h * 8760.0 * 100.0
+                entry_reversion_prob: float | None = None
+                entry_conf_scale = 1.0
+                if cfg.enable_stationarity_filter or cfg.enable_reversion_prob_model:
+                    prev_z_m = _opt_f(s.get("prev_zscore"))
+                    z_acc_m = max(-3.0, min(3.0, abs(z) - abs(prev_z_m))) if prev_z_m is not None else 0.0
+                    bza_m = float(s.get("breakout_z_a") or 0.0)
+                    bzb_m = float(s.get("breakout_z_b") or 0.0)
+                    adv_brk_m = max(-4.0, min(6.0, max(bza_m, -bzb_m) if z > 0.0 else max(-bza_m, bzb_m)))
+                    feat_dict = {
+                        "z_score": min(5.0, abs(z)),
+                        "ou_half_life": min(168.0, max(2.0, float(hl_val))) if hl_val is not None else 168.0,
+                        "half_life_change_24h": float(s.get("half_life_change_24h", 0.5)),
+                        "adf_tstat": max(-8.0, min(2.0, float(adf_val))) if adf_val is not None else 0.0,
+                        "hurst": max(0.0, min(1.0, float(hurst_v))) if hurst_v is not None else 0.55,
+                        "spread_vol_ratio": max(0.2, min(5.0, float(s.get("vol_jump_ratio") or 1.0))),
+                        "net_funding_apr": max(-100.0, min(100.0, net_fund_apr_pct)),
+                        "btc_vol_regime": max(0.25, min(4.0, float(s.get("btc_vol_regime") or 1.0))),
+                        "leg_breakout_z": adv_brk_m,
+                        "z_accel": z_acc_m,
+                        "drift_z": max(0.0, min(6.0, float(s["drift_divergence_z"]))) if s.get("drift_divergence_z") is not None else 1.0,
+                    }
+                    entry_reversion_prob = DEFAULT_REVERSION_PROB_MODEL.predict_probability(feat_dict)
                 if cfg.enable_stationarity_filter:
-                    adf_ok = adf_val is not None and float(adf_val) <= cfg.max_adf_tstat
-                    hurst_ok = hurst_v is not None and float(hurst_v) <= cfg.max_hurst
-                    if not (adf_ok or hurst_ok):
-                        record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="persistence", detail="stationarity_fail")
+                    adf_ok = adf_val is not None and float(adf_val) <= float(cfg.max_adf_tstat)
+                    prob_ok = (
+                        entry_reversion_prob is not None
+                        and float(entry_reversion_prob) >= float(cfg.stationarity_min_reversion_prob)
+                    )
+                    if not (adf_ok and prob_ok):
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=pair_id,
+                            venue="hyperliquid",
+                            apr_pct=net_fund_apr_pct,
+                            reason="persistence",
+                            detail=f"stationarity_fail(adf={adf_val},prob={entry_reversion_prob})",
+                        )
                         continue
                 if s["px_a"] <= 0.0 or s["px_b"] <= 0.0:
                     continue
@@ -2732,16 +2911,6 @@ def _run_stat_arb_paper_tick_locked(
                 )
                 if hook_extended_entry:
                     eff_slot_ntl = round(eff_slot_ntl * max(0.1, min(1.0, float(cfg.hook_extended_slot_scale))), 4)
-                hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
-                # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
-                sign_a = 1.0 if z < 0.0 else -1.0
-                # Compute scale-invariant net funding APR before sizing/margin check so prob overlay can use it causally
-                w_a_beta = (2.0 / (1.0 + hedge_beta)) if cfg.use_beta_neutral_sizing else 1.0
-                w_b_beta = ((2.0 * hedge_beta) / (1.0 + hedge_beta)) if cfg.use_beta_neutral_sizing else 1.0
-                rate_a_ent = float(rates_h.get(s["coin_a"], 0.0)) if rates_h else 0.0
-                rate_b_ent = float(rates_h.get(s["coin_b"], 0.0)) if rates_h else 0.0
-                net_rate_h = (-sign_a) * w_a_beta * rate_a_ent + sign_a * w_b_beta * rate_b_ent
-                net_fund_apr_pct = net_rate_h * 8760.0 * 100.0
                 if rates_h and (
                     cfg.require_non_negative_funding
                     or cfg.max_funding_drag_share > 0.0
@@ -2788,28 +2957,8 @@ def _run_stat_arb_paper_tick_locked(
                         continue
 
                 # Wave-2 Pure-NumPy MeanReversionProbabilityModel overlay gate + confidence-proportional sizer
-                entry_reversion_prob: float | None = None
-                entry_conf_scale = 1.0
                 if cfg.enable_reversion_prob_model:
-                    prev_z_m = _opt_f(s.get("prev_zscore"))
-                    z_acc_m = max(-3.0, min(3.0, abs(z) - abs(prev_z_m))) if prev_z_m is not None else 0.0
-                    bza_m = float(s.get("breakout_z_a") or 0.0)
-                    bzb_m = float(s.get("breakout_z_b") or 0.0)
-                    adv_brk_m = max(-4.0, min(6.0, max(bza_m, -bzb_m) if z > 0.0 else max(-bza_m, bzb_m)))
-                    feat_dict = {
-                        "z_score": min(5.0, abs(z)),
-                        "ou_half_life": min(168.0, max(2.0, float(hl_val))) if hl_val is not None else 168.0,
-                        "half_life_change_24h": float(s.get("half_life_change_24h", 0.5)),
-                        "adf_tstat": max(-8.0, min(2.0, float(adf_val))) if adf_val is not None else 0.0,
-                        "hurst": max(0.0, min(1.0, float(hurst_v))) if hurst_v is not None else 0.55,
-                        "spread_vol_ratio": max(0.2, min(5.0, float(s.get("vol_jump_ratio") or 1.0))),
-                        "net_funding_apr": max(-100.0, min(100.0, net_fund_apr_pct)),
-                        "btc_vol_regime": max(0.25, min(4.0, float(s.get("btc_vol_regime") or 1.0))),
-                        "leg_breakout_z": adv_brk_m,
-                        "z_accel": z_acc_m,
-                        "drift_z": max(0.0, min(6.0, float(s["drift_divergence_z"]))) if s.get("drift_divergence_z") is not None else 1.0,
-                    }
-                    entry_reversion_prob = DEFAULT_REVERSION_PROB_MODEL.predict_probability(feat_dict)
+                    assert entry_reversion_prob is not None
                     if entry_reversion_prob < float(cfg.reversion_prob_min_threshold):
                         record_gate_rejection(
                             state,
@@ -2831,14 +2980,32 @@ def _run_stat_arb_paper_tick_locked(
                     eff_slot_ntl = eff_slot_ntl * entry_conf_scale
                     if cfg.min_slot_notional_usd > 0.0 and not hook_extended_entry:
                         eff_slot_ntl = max(float(cfg.min_slot_notional_usd), eff_slot_ntl)
-                    if cfg.max_slot_notional_usd > 0.0:
-                        eff_slot_ntl = min(float(cfg.max_slot_notional_usd), eff_slot_ntl)
-                    if float(cfg.max_pair_gross_equity_frac) > 0.0 and cur_eq > 0.0:
-                        eff_slot_ntl = min(eff_slot_ntl, 0.5 * float(cfg.max_pair_gross_equity_frac) * cur_eq)
-                    eff_slot_ntl = round(eff_slot_ntl, 4)
+
+                if cfg.max_slot_notional_usd > 0.0:
+                    eff_slot_ntl = min(float(cfg.max_slot_notional_usd), eff_slot_ntl)
+                eff_gross_cap_frac = cfg.effective_max_pair_gross_equity_frac
+                eff_leg_cap_frac = cfg.effective_max_leg_equity_share
+                if eff_gross_cap_frac > 0.0 and cur_eq > 0.0:
+                    eff_slot_ntl = min(eff_slot_ntl, 0.5 * eff_gross_cap_frac * cur_eq)
+                if eff_leg_cap_frac > 0.0 and cur_eq > 0.0:
+                    eff_slot_ntl = min(eff_slot_ntl, eff_leg_cap_frac * cur_eq)
+                eff_slot_ntl = round(eff_slot_ntl, 4)
 
                 notional_a = round((2.0 * eff_slot_ntl) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
                 notional_b = round(hedge_beta * notional_a, 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl
+                if cur_eq > 0.0:
+                    cap_ratio = 1.0
+                    cur_pair_gross = notional_a + notional_b
+                    cur_max_leg = max(notional_a, notional_b)
+                    if eff_gross_cap_frac > 0.0 and cur_pair_gross > eff_gross_cap_frac * cur_eq:
+                        cap_ratio = min(cap_ratio, (eff_gross_cap_frac * cur_eq) / cur_pair_gross)
+                    if eff_leg_cap_frac > 0.0 and cur_max_leg > eff_leg_cap_frac * cur_eq:
+                        cap_ratio = min(cap_ratio, (eff_leg_cap_frac * cur_eq) / cur_max_leg)
+                    if cap_ratio < 1.0:
+                        notional_a = round(notional_a * cap_ratio, 4)
+                        notional_b = round(notional_b * cap_ratio, 4)
+                        eff_slot_ntl = round(0.5 * (notional_a + notional_b), 4)
+                vol_scale = round((0.5 * (notional_a + notional_b)) / max(base_slot_ntl, 1.0), 4)
                 pair_margin = (notional_a + notional_b) / max(cfg.per_leg_leverage, 1.0)
                 if free_cash - pair_margin < min_free:
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=pair_id, venue="hyperliquid", apr_pct=0.0, reason="margin_cap", detail="free_cash_low")
@@ -2935,6 +3102,8 @@ def _run_stat_arb_paper_tick_locked(
                     "entry_limit_px_b": round(float(q_ent_b.limit_px), 6) if q_ent_b is not None else None,
                     "used_l2_fallback": bool(q_ent_a.used_l2_fallback or q_ent_b.used_l2_fallback) if (q_ent_a and q_ent_b) else False,
                     "margin_locked_usd": round(pair_margin, 4),
+                    "entry_px_a": s["px_a"],
+                    "entry_px_b": s["px_b"],
                     "last_px_a": s["px_a"],
                     "last_px_b": s["px_b"],
                     "entry_z": round(z, 3),

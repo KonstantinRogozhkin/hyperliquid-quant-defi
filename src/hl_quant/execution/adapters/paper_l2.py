@@ -10,6 +10,7 @@ Strict boundary: never imports network clients, WebSocket transports, or live SD
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, replace
 import math
 import time
@@ -113,6 +114,20 @@ class PaperL2QueueAdapter:
         self._next_oid: int = 1
         self._next_tid: int = 1
         self._cloid_seq: int = 0
+        if ledger is not None and not getattr(ledger, "read_only", False) and hasattr(ledger, "_require_conn"):
+            lock_ctx = ledger._file_lock(shared=True) if hasattr(ledger, "_file_lock") else contextlib.nullcontext()
+            with lock_ctx:
+                conn = ledger._require_conn()
+                oid_row = conn.execute("SELECT COALESCE(MAX(oid), 0) AS max_oid FROM order_events").fetchone()
+                tid_row = conn.execute(
+                    "SELECT COALESCE(MAX(CAST(SUBSTR(dedup_key, 5) AS INTEGER)), 0) AS max_tid "
+                    "FROM order_events "
+                    "WHERE dedup_key GLOB 'tid:[0-9]*' AND SUBSTR(dedup_key, 5) NOT GLOB '*[^0-9]*'"
+                ).fetchone()
+            max_oid = int(oid_row[0]) if oid_row is not None and oid_row[0] is not None else 0
+            max_tid = int(tid_row[0]) if tid_row is not None and tid_row[0] is not None else 0
+            self._next_oid = max(1, max_oid + 1)
+            self._next_tid = max(1, max_tid + 1)
 
     @property
     def resting_orders(self) -> dict[int, _PaperRestingOrder]:

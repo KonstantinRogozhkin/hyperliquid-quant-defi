@@ -565,25 +565,54 @@ class OrderLedger:
             complete = bool(is_complete) or (order_sz is not None and order_sz > 0.0 and cum_filled >= order_sz - 1e-9)
             ev_type = OrderEventType.ORDER_FILLED if complete else OrderEventType.ORDER_PARTIAL_FILL
 
-            return self.append_event(
-                ev_type,
-                cloid=cloid,
-                venue=venue,
-                strategy_id=strategy_id,
-                coin=coin,
-                side=side,
-                tif=existing.tif if existing is not None else "Alo",
-                reduce_only=existing.reduce_only if existing is not None else False,
-                oid=effective_oid,
-                limit_px=existing.limit_px if existing is not None else None,
-                order_sz=order_sz,
-                fill_sz=f_sz,
-                fill_px=f_px,
-                fee_usd=fee_v,
-                dedup_key=dkey,
-                payload=fill_payload,
-                ts_ms=effective_ts,
-            )
+            event_kwargs: dict[str, Any] = {
+                "cloid": cloid,
+                "venue": venue,
+                "strategy_id": strategy_id,
+                "coin": coin,
+                "side": side,
+                "tif": existing.tif if existing is not None else "Alo",
+                "reduce_only": existing.reduce_only if existing is not None else False,
+                "oid": effective_oid,
+                "limit_px": existing.limit_px if existing is not None else None,
+                "order_sz": order_sz,
+                "fill_sz": f_sz,
+                "fill_px": f_px,
+                "fee_usd": fee_v,
+                "payload": fill_payload,
+                "ts_ms": effective_ts,
+            }
+            seq = self.append_event(ev_type, dedup_key=dkey, **event_kwargs)
+            if seq is None and venue == "paper_l2":
+                conn = self._require_conn()
+                colliding = conn.execute(
+                    "SELECT cloid FROM order_events WHERE dedup_key = ? LIMIT 1",
+                    (dkey,),
+                ).fetchone()
+                if colliding is not None and str(colliding["cloid"]) != str(cloid):
+                    oid_tok = effective_oid if effective_oid is not None else ""
+                    fb_key = f"fb:{coin}|{oid_tok}|{side}|{round(f_sz, 8)}|{effective_ts}|{cloid}"
+                    _logger.warning(
+                        "OrderLedger.record_fill paper_l2 dedup_key collision on %r (existing cloid=%s != %s); retrying with %r",
+                        dkey,
+                        colliding["cloid"],
+                        cloid,
+                        fb_key,
+                    )
+                    seq = self.append_event(ev_type, dedup_key=fb_key, **event_kwargs)
+                    if seq is None and tid is not None and str(tid).strip() != "":
+                        fb_row = conn.execute(
+                            "SELECT payload_json FROM order_events WHERE dedup_key = ? LIMIT 1",
+                            (fb_key,),
+                        ).fetchone()
+                        if fb_row is not None:
+                            try:
+                                prev_tid = json.loads(str(fb_row["payload_json"])).get("tid")
+                            except Exception:
+                                prev_tid = None
+                            if str(prev_tid) != str(tid):
+                                seq = self.append_event(ev_type, dedup_key=f"{fb_key}|{tid}", **event_kwargs)
+            return seq
 
     def get_order(self, cloid: str) -> OrderRecord | None:
         """Fold all lifecycle events for ``cloid`` into an immutable ``OrderRecord``."""

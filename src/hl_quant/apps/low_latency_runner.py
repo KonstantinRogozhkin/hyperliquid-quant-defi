@@ -292,6 +292,7 @@ class LowLatencyExecutionRunner:
         self._coin_params_cache: dict[str, tuple[tuple[int, int, bool, float, float], AssetSpec, ASParams]] = {}
         self._decision_cache: dict[str, tuple[tuple[Any, ...], MMQuoteDecision]] = {}
         self._cb_stat_cache: tuple[tuple[int, int, int] | None, tuple[bool, str]] | None = None
+        self._book_last_seen_ms: dict[str, int] = {}
         self.last_decisions: dict[str, MMQuoteDecision] = {}
 
         if not self._explicit_mm_coins and self.data_root is not None:
@@ -866,9 +867,12 @@ class LowLatencyExecutionRunner:
 
             book = snap.books_by_coin.get(coin)
             if book is None:
-                if is_aged:
-                    stale_cancelled += self._cancel_coin_quote(coin)
+                if active is not None:
+                    last_seen = self._book_last_seen_ms.get(coin, active.quoted_ts_ms)
+                    if is_aged or (ts_ms - last_seen) > max_feed_stale_ms:
+                        stale_cancelled += self._cancel_coin_quote(coin)
                 continue
+            self._book_last_seen_ms[coin] = int(book.ts_ms or ts_ms)
 
             asset_spec, eff_params = self._resolve_coin_spec_and_params(coin)
             dvol_sensitive = is_crypto_dvol_sensitive_coin(coin)

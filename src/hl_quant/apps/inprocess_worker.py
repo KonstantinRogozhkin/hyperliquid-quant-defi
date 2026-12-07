@@ -104,20 +104,30 @@ def bus_health_probe(data_dir: Path, *, max_age_s: float = 30.0) -> dict[str, An
     """Verify freshness and integrity of the shared ``MarketDataBus`` snapshot."""
     now_ms = int(time.time() * 1000)
     snap = load_fresh_bus_snapshot(data_dir, max_age_s=max_age_s, now_ms=now_ms)
+    exists = default_market_snapshot_path(data_dir).is_file() or default_market_snapshot_path(data_dir / "paper").is_file()
+    if snap is None and exists:
+        # Short single retry to absorb atomic rename/read races while market-data flushes snapshot.json
+        time.sleep(0.05)
+        now_ms = int(time.time() * 1000)
+        snap = load_fresh_bus_snapshot(data_dir, max_age_s=max_age_s, now_ms=now_ms)
     if snap is not None:
         age_s = round(max(0.0, (now_ms - int(snap.get("ts_ms") or 0)) / 1000.0), 3)
         coins = len(snap.get("books_by_coin") or {}) or len(snap.get("oracle_by_coin") or {})
         seq = int(snap.get("seq") or 0)
+        warn_threshold_s = max(10.0, 0.75 * max(0.0, float(max_age_s)))
+        warn = age_s > warn_threshold_s
+        detail = f"bus_fresh age_s={age_s:.2f} coins={coins} seq={seq}" + (" warn=high_age" if warn else "")
         return {
             "ok": True,
             "fresh": True,
+            "warn": warn,
             "age_s": age_s,
             "ws_connected": bool(snap.get("ws_connected", False)),
             "coins": coins,
             "seq": seq,
-            "detail": f"bus_fresh age_s={age_s:.2f} coins={coins} seq={seq}",
+            "detail": detail,
         }
-    exists = default_market_snapshot_path(data_dir).is_file() or default_market_snapshot_path(data_dir / "paper").is_file()
+    exists = exists or default_market_snapshot_path(data_dir).is_file() or default_market_snapshot_path(data_dir / "paper").is_file()
     reason = "bus_snapshot_stale_or_corrupt" if exists else "bus_snapshot_missing"
     return {"ok": False, "fresh": False, "exists": exists, "detail": reason, "error": reason}
 
@@ -175,7 +185,7 @@ def default_inprocess_job_specs(*, plane: str = "execution") -> list[InProcessJo
     """Return built-in lightweight in-process fast jobs for ``worker-exec``."""
     eff_plane = str(plane or "execution").strip().lower() or "execution"
     return [
-        InProcessJobSpec(name="bus_health_probe", interval_s=30.0, handler=bus_health_probe, timeout_s=5.0, plane=eff_plane),
+        InProcessJobSpec(name="bus_health_probe", interval_s=20.0, handler=bus_health_probe, timeout_s=5.0, plane=eff_plane),
         InProcessJobSpec(
             name="worker_watchdog_fast", interval_s=60.0, handler=worker_watchdog_fast, timeout_s=10.0, plane=eff_plane
         ),

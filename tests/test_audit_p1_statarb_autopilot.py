@@ -37,7 +37,7 @@ def test_stat_arb_kalman_beta_and_leg_sizing(tmp_path: Path) -> None:
 
     cfg = sa.StatArbPaperConfig(
         use_beta_neutral_sizing=True,
-        enable_stationarity_filter=True,
+        enable_stationarity_filter=False,
         min_half_life_hours=1.0,
         max_half_life_hours=72.0,
         entry_z=1.5,

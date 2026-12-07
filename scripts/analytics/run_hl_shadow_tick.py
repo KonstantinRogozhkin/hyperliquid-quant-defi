@@ -254,11 +254,17 @@ def discover_live_shadow_candidates(
     # 2. XS Meta-Combiner Netted v2 candidate
     xs_state = _read_json_mapping(root / "hl_xs_meta_combiner" / "state.json")
     if xs_state is not None:
-        xs_weights = _extract_finite_weights(
-            xs_state.get("combined_target_weights") or xs_state.get("target_weights"),
-            max_abs=0.15,
-        )
-        if not xs_weights and isinstance(xs_state.get("allocations"), list):
+        raw_combined = xs_state.get("combined_target_weights")
+        raw_target = xs_state.get("target_weights")
+        has_combined_map = isinstance(raw_combined, Mapping)
+        has_target_map = isinstance(raw_target, Mapping)
+        if has_combined_map:
+            xs_weights = _extract_finite_weights(raw_combined, max_abs=0.15)
+        elif has_target_map:
+            xs_weights = _extract_finite_weights(raw_target, max_abs=0.15)
+        else:
+            xs_weights = {}
+        if not has_combined_map and not xs_weights and isinstance(xs_state.get("allocations"), list):
             sleeve_results = xs_state.get("sleeve_results")
             total_xs_eq = 0.0
             if isinstance(sleeve_results, Mapping):

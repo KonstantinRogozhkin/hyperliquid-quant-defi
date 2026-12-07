@@ -271,6 +271,8 @@ def transform_intents_with_smart_autopilot(
     current_gamma: float = 1.0,
     current_deadband_pct: float = 8.0,
     isolated_coins: frozenset[str] | set[str] = frozenset(),
+    idle_floor_exempt_sleeves: Sequence[str] | set[str] | frozenset[str] = (),
+    already_cusum_braked_sleeves: Sequence[str] | set[str] | frozenset[str] = (),
     config: SmartAutopilotConfig | None = None,
 ) -> tuple[list[TargetIntent], np.ndarray | None, SmartAutopilotEvaluation]:
     """Transform strategy ``TargetIntent``s and covariance with the full Smart Autopilot stack.
@@ -332,6 +334,12 @@ def transform_intents_with_smart_autopilot(
     # 3. Transform each intent immutably
     iso_exact = {str(c).strip() for c in isolated_coins if str(c).strip()}
     iso_upper = {c.upper() for c in iso_exact}
+    braked_already: set[str] = set()
+    for raw_b in already_cusum_braked_sleeves:
+        sb = str(raw_b or "").strip()
+        if sb:
+            braked_already.add(sb)
+            braked_already.add(sb[3:] if sb.startswith("hl_") else f"hl_{sb}")
     shortfall_applied: dict[str, float] = {}
     rosm_iso_count = 0
     adjusted_intents: list[TargetIntent] = []
@@ -355,7 +363,7 @@ def transform_intents_with_smart_autopilot(
                 alpha *= eb_est.confidence_scale
 
         # (c) Page CUSUM alpha-decay brake + warn/quarantine budget compression
-        if cfg.enable_cusum_brake:
+        if cfg.enable_cusum_brake and strat_id not in braked_already:
             c_state = _lookup_sleeve_entry(cusum_by_sleeve, strat_id)
             if isinstance(c_state, CusumDecayState):
                 alpha *= c_state.budget_scale
@@ -410,13 +418,37 @@ def transform_intents_with_smart_autopilot(
             )
         )
 
-    # 4. Dynamic idle-floor release diagnostics
+    # 4. Dynamic idle-floor release diagnostics (exempt healthy active event-driven sleeves)
+    exempt_floor_keys: set[str] = set()
+    for raw_ex in idle_floor_exempt_sleeves:
+        se = str(raw_ex or "").strip()
+        if se:
+            exempt_floor_keys.add(se)
+            exempt_floor_keys.add(se[3:] if se.startswith("hl_") else f"hl_{se}")
+    raw_floors_map = dict(base_floors or {})
+    non_exempt_floors = {
+        k: v for k, v in raw_floors_map.items() if str(k) not in exempt_floor_keys
+    }
     idle_floor_release = compute_dynamic_idle_floor_release(
-        base_floors or {},
+        non_exempt_floors,
         deployed_frac_by_sleeve or {},
         open_positions_by_sleeve or {},
         config=cfg.capacity_shortfall,
     )
+    if exempt_floor_keys and raw_floors_map:
+        adj_fl = dict(idle_floor_release.get("adjusted_floors") or {})
+        rel_fl = dict(idle_floor_release.get("released_by_sleeve") or {})
+        for k, raw_v in raw_floors_map.items():
+            sk = str(k)
+            if sk in exempt_floor_keys:
+                adj_fl[sk] = float(max(0.0, _finite(raw_v, 0.0)))
+                rel_fl[sk] = 0.0
+        idle_floor_release = {
+            **idle_floor_release,
+            "adjusted_floors": adj_fl,
+            "released_by_sleeve": rel_fl,
+            "released_total_weight": float(sum(rel_fl.values())),
+        }
 
     # 5. Counterfactual benchmark & bounded turnover-aversion calibration
     cf_map = counterfactual_series or {}

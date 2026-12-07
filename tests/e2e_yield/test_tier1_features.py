@@ -2202,6 +2202,7 @@ def test_f12_stat_arb_cointegration_break_filter(
         enable_stationarity_filter=True,
         max_adf_tstat=-2.86,
         max_hurst=0.45,
+        stationarity_min_reversion_prob=0.50,
     )
     c_a, c_b = h.make_cointegrated_candles(n_bars=90, shock_z=2.3, seed=7)
     d_a, d_b = h.make_divergent_candles(n_bars=90, drift_per_bar=0.008, seed=42)
@@ -2228,6 +2229,7 @@ def test_f12_stat_arb_rolling_vol_jump_filter(
     cfg = h.build_config_if_supported(
         sa.StatArbPaperConfig,
         enable_stationarity_filter=True,
+        stationarity_min_reversion_prob=0.50,
         enable_vol_jump_exit=True,
         vol_jump_exit_mult=2.5,
         one_way_cost_bps=1.5,

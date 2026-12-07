@@ -1706,7 +1706,17 @@ class WorkerScheduler:
         "testnet_executor": (("stat_arb_paper", "metamodel_paper"), 750.0),
         "hip3_paper": ("frontier_persistence", 510.0),
         "autopilot_allocator": (
-            ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "stat_arb_paper", "hip3_paper", "metamodel_paper"),
+            (
+                "spot_perp_paper",
+                "cross_dex_paper",
+                "cex_dex_paper",
+                "stat_arb_paper",
+                "hip3_paper",
+                "metamodel_paper",
+                "xs_meta_combiner",
+                "boros_paper",
+                "frontier_persistence",
+            ),
             750.0,
         ),
     }

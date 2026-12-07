@@ -170,7 +170,7 @@ def classify_violations(violations: list[str]) -> tuple[bool, bool, bool]:
     """Return ``(data_integrity, account_risk, drawdown)`` flags for kill-switch reasons."""
     data_integrity = any(v.startswith(DATA_INTEGRITY_VIOLATIONS) for v in violations)
     account_risk = any(v.startswith(ACCOUNT_RISK_VIOLATIONS) for v in violations)
-    drawdown = any(v.startswith("drawdown_limit") for v in violations)
+    drawdown = any(v.startswith(FLATTEN_VIOLATIONS) for v in violations)
     return data_integrity, account_risk, drawdown
 
 

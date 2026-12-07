@@ -1052,24 +1052,27 @@ def load_h2_liq_wall_biases(
         return {}
     out: dict[str, float] = {}
     eff_max_pct = max(1e-6, float(max_wall_pct))
+    def _parse_wall_pct(raw_val: object) -> float | None:
+        if raw_val is None or isinstance(raw_val, bool):
+            return None
+        try:
+            v = float(raw_val)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        return v if math.isfinite(v) else None
+
     for ev in events:
         if not isinstance(ev, dict):
             continue
         coin = str(ev.get("coin") or "").strip()
         if not coin:
             continue
-        try:
-            wall_pct = float(ev.get("nearest_wall_pct"))
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(wall_pct) or wall_pct < 0.0 or wall_pct >= eff_max_pct:
-            continue
-        severity = max(0.25, min(1.0, 1.0 - (wall_pct / eff_max_pct)))
         bias_str = str(ev.get("cascade_bias") or "balanced").strip()
+        direction_sign = 0
         if bias_str == "downside_cascade":
-            signed = -severity
+            direction_sign = -1
         elif bias_str == "upside_squeeze":
-            signed = severity
+            direction_sign = 1
         else:
             try:
                 long_0_5 = float(ev.get("long_0_5_usd") or 0.0)
@@ -1077,11 +1080,29 @@ def load_h2_liq_wall_biases(
             except (TypeError, ValueError):
                 long_0_5, short_0_5 = 0.0, 0.0
             if long_0_5 > short_0_5:
-                signed = -severity
+                direction_sign = -1
             elif short_0_5 > long_0_5:
-                signed = severity
+                direction_sign = 1
             else:
                 continue
+
+        has_side_walls = any(
+            k in ev for k in ("long_wall_pct", "short_wall_pct", "nearest_long_dist_pct", "nearest_short_dist_pct")
+        )
+        if direction_sign < 0:
+            wall_pct = _parse_wall_pct(ev.get("long_wall_pct"))
+            if wall_pct is None:
+                wall_pct = _parse_wall_pct(ev.get("nearest_long_dist_pct"))
+        else:
+            wall_pct = _parse_wall_pct(ev.get("short_wall_pct"))
+            if wall_pct is None:
+                wall_pct = _parse_wall_pct(ev.get("nearest_short_dist_pct"))
+        if wall_pct is None and not has_side_walls:
+            wall_pct = _parse_wall_pct(ev.get("nearest_wall_pct"))
+        if wall_pct is None or not math.isfinite(wall_pct) or wall_pct < 0.0 or wall_pct >= eff_max_pct:
+            continue
+        severity = max(0.25, min(1.0, 1.0 - (wall_pct / eff_max_pct)))
+        signed = -severity if direction_sign < 0 else severity
         prev = out.get(coin)
         if prev is None or abs(signed) > abs(prev):
             out[coin] = round(signed, 4)

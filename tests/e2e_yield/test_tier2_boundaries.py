@@ -2907,6 +2907,7 @@ def test_f12_stat_arb_cointegration_break_adf_hurst_and_vol_jump_rejection(
         enable_stationarity_filter=True,
         max_adf_tstat=-2.86,
         max_hurst=0.45,
+        stationarity_min_reversion_prob=0.50,
         vol_jump_exit_mult=2.5,
     )
     div_a, div_b = h.make_divergent_candles(n_bars=90, seed=1)

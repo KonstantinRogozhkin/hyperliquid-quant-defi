@@ -124,6 +124,19 @@ def _project_vector_dollar_beta_neutral(
     return out
 
 
+def _index_epoch_hours(index: pd.Index) -> np.ndarray:
+    """Return UTC epoch hours for DatetimeIndex or epoch-ms index, falling back to bar position."""
+    if isinstance(index, pd.DatetimeIndex):
+        return (index.as_unit("ns").asi8 // 3_600_000_000_000).astype(np.int64)
+    try:
+        vals = index.to_numpy(dtype=np.int64)
+        if len(vals) > 0 and int(np.max(np.abs(vals))) > 10_000_000:
+            return (vals // MS_PER_HOUR).astype(np.int64)
+    except (TypeError, ValueError):
+        pass
+    return np.arange(len(index), dtype=np.int64)
+
+
 def _finalize_frame(w: pd.DataFrame, *, max_w: float, gross_cap: float = 1.0) -> pd.DataFrame:
     """Sanitize NaN/Inf and enforce dollar-neutrality, per-coin cap, and gross cap."""
     out = w.replace([np.inf, -np.inf], np.nan).fillna(0.0)
@@ -199,9 +212,10 @@ def compute_crowded_shock_rev12_weights(
     beta_vals = beta.to_numpy(dtype=float)
     valid_vals = valid.to_numpy(dtype=bool)
     smooth_vals = smooth.to_numpy(dtype=float)
+    epoch_hours = _index_epoch_hours(c.index)
     for i in range(len(c.index)):
         elig = valid_vals[i]
-        if i % rebal_h == 0 or np.any((previous != 0.0) & (~elig)):
+        if (int(epoch_hours[i]) % rebal_h) == 0 or np.any((previous != 0.0) & (~elig)):
             candidate = np.zeros(c.shape[1], dtype=float)
             if int(elig.sum()) >= min_assets:
                 x = smooth_vals[i, elig].copy()
@@ -295,7 +309,8 @@ def compute_funding_breadth_risk_weights(
     target = target.mul(gross_target * risk_mult, axis=0)
     target = target.mul((mask.sum(axis=1) >= 4.0).astype(float), axis=0)
 
-    scheduled = pd.Series(np.arange(len(c)) % rebal_h == 0, index=c.index)
+    epoch_hours = _index_epoch_hours(c.index)
+    scheduled = pd.Series((epoch_hours % rebal_h) == 0, index=c.index)
     target.loc[~scheduled, :] = np.nan
     target = target.ffill().fillna(0.0)
     w = target.ewm(halflife=smooth_h, adjust=False).mean()
@@ -432,9 +447,11 @@ def compute_divergence_activity_staggered_weights(
     sig_vals = signal.to_numpy(dtype=float)
     beta_vals = beta.to_numpy(dtype=float)
     mask_vals = eligible.to_numpy(dtype=bool)
+    epoch_hours = _index_epoch_hours(c.index)
     for t in range(len(c.index)):
+        ep_h = int(epoch_hours[t])
         for j, phase in enumerate(phases):
-            if t % hold_h == phase:
+            if ep_h % hold_h == phase:
                 states[j] = _project_vector_dollar_beta_neutral(
                     sig_vals[t],
                     beta_vals[t],
@@ -642,9 +659,12 @@ def _build_live_wide_frames(
                 continue
             if t_f > now_ms or not math.isfinite(fr):
                 continue
-            hr_ms = (t_f // MS_PER_HOUR) * MS_PER_HOUR
+            hr_ms = ((t_f + 300_000) // MS_PER_HOUR) * MS_PER_HOUR
             f_pts[hr_ms] = fr
         if f_pts:
+            max_c_hr = max(c_pts.keys())
+            if max(f_pts) > max_c_hr:
+                f_pts = {h - MS_PER_HOUR: v for h, v in f_pts.items()}
             f_hrs = sorted(f_pts.keys())
             rate_cols[coin] = pd.Series([f_pts[h] for h in f_hrs], index=f_hrs, dtype=float)
 

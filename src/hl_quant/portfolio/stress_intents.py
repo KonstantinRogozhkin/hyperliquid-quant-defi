@@ -21,10 +21,15 @@ from hl_quant.domain.contracts import TargetIntent
 from hl_quant.domain.instruments import canonicalize_coin
 
 __all__ = [
+    "DEFAULT_SHADOW_BLACKLIST",
     "StressAlphaIntentBundle",
     "build_stress_alpha_intents_from_snapshots",
     "load_stress_alpha_intents",
 ]
+
+DEFAULT_SHADOW_BLACKLIST: frozenset[str] = frozenset(
+    {"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"}
+)
 
 _MIN_SETTLEMENTS, _MIN_MICRO_OI_USD, _MIN_NET_CAPTURE_5M_BPS = 5, 5_000_000.0, 10.0
 _MICRO_PER_COIN_W, _MICRO_TOTAL_W, _MICRO_MAX_ALPHA_BPS = 0.025, 0.05, 25.0
@@ -133,8 +138,20 @@ class StressAlphaIntentBundle:
         }
 
 
+def _is_blacklisted_coin(coin: str, blacklist: frozenset[str]) -> bool:
+    c = str(coin or "").strip().upper()
+    if not c:
+        return False
+    base = c.split(":", 1)[-1]
+    return c in blacklist or base in blacklist
+
+
 def _extract_funding_micro_intents(
-    liq_snap: Mapping[str, Any], *, equity_usd: float, ts_ms: int
+    liq_snap: Mapping[str, Any],
+    *,
+    equity_usd: float,
+    ts_ms: int,
+    blacklist: frozenset[str] = DEFAULT_SHADOW_BLACKLIST,
 ) -> list[TargetIntent]:
     rows = liq_snap.get("funding_micro")
     if not isinstance(rows, list):
@@ -153,6 +170,7 @@ def _extract_funding_micro_intents(
         side = str(row.get("receiver_side") or "").strip().lower()
         if (
             not coin
+            or _is_blacklisted_coin(coin, blacklist)
             or settlements < _MIN_SETTLEMENTS
             or oi_usd < _MIN_MICRO_OI_USD
             or net_5m < _MIN_NET_CAPTURE_5M_BPS
@@ -171,7 +189,11 @@ def _extract_funding_micro_intents(
 
 
 def _extract_cluster_intents(
-    liq_snap: Mapping[str, Any], *, equity_usd: float, ts_ms: int
+    liq_snap: Mapping[str, Any],
+    *,
+    equity_usd: float,
+    ts_ms: int,
+    blacklist: frozenset[str] = DEFAULT_SHADOW_BLACKLIST,
 ) -> list[TargetIntent]:
     rows = liq_snap.get("clusters")
     if not isinstance(rows, list):
@@ -184,7 +206,11 @@ def _extract_cluster_intents(
         coin = canonicalize_coin(str(row.get("coin") or ""))
         short_liq = max(0.0, _finite(row.get("short_liq_0_2_usd"), 0.0))
         long_liq = max(0.0, _finite(row.get("long_liq_0_2_usd"), 0.0))
-        if not coin or (short_liq < _MIN_CLUSTER_0_2_USD and long_liq < _MIN_CLUSTER_0_2_USD):
+        if (
+            not coin
+            or _is_blacklisted_coin(coin, blacklist)
+            or (short_liq < _MIN_CLUSTER_0_2_USD and long_liq < _MIN_CLUSTER_0_2_USD)
+        ):
             continue
         if short_liq >= _MIN_CLUSTER_0_2_USD and short_liq >= _MIN_CLUSTER_ASYM * long_liq:
             side, dom_usd, opp_usd = "long", short_liq, long_liq
@@ -205,7 +231,11 @@ def _extract_cluster_intents(
 
 
 def _extract_defi_arb_intents(
-    defi_snap: Mapping[str, Any], *, equity_usd: float, ts_ms: int
+    defi_snap: Mapping[str, Any],
+    *,
+    equity_usd: float,
+    ts_ms: int,
+    blacklist: frozenset[str] = DEFAULT_SHADOW_BLACKLIST,
 ) -> list[TargetIntent]:
     per_opp_cap = equity_usd * _DEFI_PER_OPP_W
     out: list[TargetIntent] = []
@@ -218,6 +248,8 @@ def _extract_defi_arb_intents(
         if net_edge < _MIN_STABLE_NET_BPS or v_depth < _MIN_STABLE_DEPTH_USD:
             continue
         symbol, side = _parse_stable_symbol_side(row)
+        if _is_blacklisted_coin(symbol, blacklist):
+            continue
         budget = min(per_opp_cap, max(0.0, v_depth * 0.002))
         if budget > 0.0:
             out.append(
@@ -233,7 +265,7 @@ def _extract_defi_arb_intents(
         net_edge = _finite(row.get("nav_discount_bps"), 0.0) - _finite(row.get("pool_fee_bps"), 0.0) - slip_25k
         tvl_usd = _finite(row.get("onchain_tvl_usd"), 0.0)
         symbol = canonicalize_coin(str(row.get("base_symbol") or "KHYPE"))
-        if not symbol or net_edge < _MIN_LST_NET_BPS or tvl_usd < _MIN_LST_TVL_USD:
+        if not symbol or _is_blacklisted_coin(symbol, blacklist) or net_edge < _MIN_LST_NET_BPS or tvl_usd < _MIN_LST_TVL_USD:
             continue
         budget = min(per_opp_cap, max(0.0, tvl_usd * 0.02))
         if budget > 0.0:
@@ -252,20 +284,32 @@ def build_stress_alpha_intents_from_snapshots(
     *,
     equity_usd: float = 250_000.0,
     max_total_weight: float = 0.08,
+    blacklist: frozenset[str] | set[str] | None = None,
 ) -> StressAlphaIntentBundle:
     """Translate in-memory read-only snapshots into strictly risk-capped stress-alpha intents."""
     eq, total_w = max(0.0, _finite(equity_usd, 0.0)), max(0.0, _finite(max_total_weight, 0.0))
     if eq <= 0.0 or total_w <= 0.0:
         return StressAlphaIntentBundle([], 0, 0, 0.0, 0.0)
 
+    eff_blacklist = (
+        frozenset(str(c).strip().upper() for c in blacklist if str(c).strip())
+        if blacklist is not None
+        else DEFAULT_SHADOW_BLACKLIST
+    )
     raw_intents: list[TargetIntent] = []
     if isinstance(liq_snap, Mapping):
         liq_ts = _int_safe(liq_snap.get("observed_at_ms"), 0)
-        raw_intents.extend(_extract_funding_micro_intents(liq_snap, equity_usd=eq, ts_ms=liq_ts))
-        raw_intents.extend(_extract_cluster_intents(liq_snap, equity_usd=eq, ts_ms=liq_ts))
+        raw_intents.extend(
+            _extract_funding_micro_intents(liq_snap, equity_usd=eq, ts_ms=liq_ts, blacklist=eff_blacklist)
+        )
+        raw_intents.extend(
+            _extract_cluster_intents(liq_snap, equity_usd=eq, ts_ms=liq_ts, blacklist=eff_blacklist)
+        )
     if isinstance(defi_snap, Mapping):
         defi_ts = _int_safe(defi_snap.get("observed_at_ms"), 0)
-        raw_intents.extend(_extract_defi_arb_intents(defi_snap, equity_usd=eq, ts_ms=defi_ts))
+        raw_intents.extend(
+            _extract_defi_arb_intents(defi_snap, equity_usd=eq, ts_ms=defi_ts, blacklist=eff_blacklist)
+        )
 
     combined = _scale_intent_group(raw_intents, eq * total_w)
     total_notional = round(sum(abs(i.target_signed_notional_usd) for i in combined), 2)
@@ -302,6 +346,7 @@ def load_stress_alpha_intents(
     *,
     equity_usd: float = 250_000.0,
     max_total_weight: float = 0.08,
+    blacklist: frozenset[str] | set[str] | None = None,
 ) -> StressAlphaIntentBundle:
     """Load read-only snapshots under ``data_root`` and emit risk-capped stress-alpha intents."""
     root = Path(data_root)
@@ -310,4 +355,5 @@ def load_stress_alpha_intents(
         _read_snapshot_json(root, "hl_hyperevm_defi"),
         equity_usd=equity_usd,
         max_total_weight=max_total_weight,
+        blacklist=blacklist,
     )

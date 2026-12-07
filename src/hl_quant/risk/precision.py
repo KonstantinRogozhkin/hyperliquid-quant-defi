@@ -143,6 +143,16 @@ def compute_resilience_child_slice_plan(
     return round(adaptive_cap, 2), pause_sec, impact_bps
 
 
+def _minimal_hl_tick(px: float, sz_decimals: int) -> float:
+    max_dec = max(0, 6 - int(sz_decimals))
+    dec_step = 10.0 ** (-max_dec)
+    if px >= 100_000.0:
+        return max(1.0, dec_step)
+    sig_exp = int(math.floor(math.log10(px))) - 4
+    sig_step = 10.0**sig_exp
+    return max(dec_step, sig_step)
+
+
 def compute_kappa_alo_passive_px(
     side: str,
     bid: float,
@@ -153,7 +163,7 @@ def compute_kappa_alo_passive_px(
     sigma_1s_bps: float | None = None,
 ) -> float:
     """Compute a post-only ALO price cushioned behind BBO using empirical ``kappa_per_bp``."""
-    anchor = bid if side == "buy" else ask
+    anchor = min(bid, ask) if side == "buy" else max(bid, ask)
     if kappa_per_bp is not None and math.isfinite(kappa_per_bp) and kappa_per_bp > 0.0:
         base_bps = 1.0 / max(float(kappa_per_bp), 0.25)
         vol_adj = (
@@ -167,11 +177,27 @@ def compute_kappa_alo_passive_px(
     else:
         raw_px = anchor
     px = round_hl_price(raw_px, sz_decimals, side=side)
-    # Never cross opposite BBO (post-only ALO safety)
+    # Never cross or lock opposite BBO (post-only ALO safety)
     if side == "buy" and px >= ask:
-        px = round_hl_price(bid, sz_decimals, side="buy")
+        cur = min(px, ask)
+        for _ in range(16):
+            step = _minimal_hl_tick(cur, sz_decimals)
+            cand_raw = cur - step
+            if cand_raw <= 0.0:
+                break
+            cand = round_hl_price(cand_raw, sz_decimals, side="buy")
+            if cand < ask:
+                return cand
+            cur = cand if cand < cur else cand_raw
     elif side == "sell" and px <= bid:
-        px = round_hl_price(ask, sz_decimals, side="sell")
+        cur = max(px, bid)
+        for _ in range(16):
+            step = _minimal_hl_tick(cur, sz_decimals)
+            cand_raw = cur + step
+            cand = round_hl_price(cand_raw, sz_decimals, side="sell")
+            if cand > bid:
+                return cand
+            cur = cand if cand > cur else cand_raw
     return px
 
 
