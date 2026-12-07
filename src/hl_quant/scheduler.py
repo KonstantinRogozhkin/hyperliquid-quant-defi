@@ -1061,7 +1061,9 @@ def build_job_specs() -> list[JobSpec]:
             "--enforce-entry-window",
         ]
         if _env_flag("HL_MICRO_ALPHA_OI_SCALED_CLIP_GATE", True):
-            cmd.append("--enable-oi-scaled-clip-gate")
+            cmd.append("--oi-scaled-clip-gate")
+        else:
+            cmd.append("--no-oi-scaled-clip-gate")
         if _env_flag("HL_MICRO_ALPHA_ECONOMIC_SPREAD_GATE", True):
             cmd.append("--economic-spread-gate")
         else:

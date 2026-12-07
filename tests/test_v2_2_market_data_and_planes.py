@@ -787,3 +787,52 @@ def test_scheduler_multi_plane_status_merge_and_v2_opt_in_jobs(tmp_path: Path, m
     assert {j.name for j in sched_exec.jobs}.issubset(merged_names)
     assert batch_names.issubset(merged_names)
 
+
+def test_all_scheduler_job_cli_flags_match_target_typer_scripts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every CLI flag passed by scheduler.py must exist on its target Typer CLI command."""
+    import importlib.util
+    import typer.main
+    from hl_quant.scheduler import _apply_optional_v2_scheduler_jobs
+
+    monkeypatch.setenv("HL_USE_XS_META_COMBINER", "true")
+    monkeypatch.setenv("HL_ENABLE_V2_SHADOW_JOBS", "true")
+    root = Path(__file__).resolve().parents[1]
+    all_jobs = list(build_job_specs()) + _apply_optional_v2_scheduler_jobs(build_job_specs())
+    seen: set[str] = set()
+    mismatches: list[tuple[str, str, str]] = []
+    for job in all_jobs:
+        if job.name in seen:
+            continue
+        seen.add(job.name)
+        cmd = job.build_command(root, root / "data", False)
+        if len(cmd) < 2 or not str(cmd[1]).endswith(".py"):
+            continue
+        script = Path(cmd[1])
+        spec = importlib.util.spec_from_file_location(f"cli_check_{job.name}", script)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        app_obj = getattr(mod, "app", None)
+        if app_obj is None:
+            continue
+        click_cmd = typer.main.get_command(app_obj)
+        # Support multi-subcommand Typer apps (e.g. `collect_hyperliquid_market_data.py snapshot ...`)
+        args_tail = [str(a) for a in cmd[2:]]
+        target_cmd = click_cmd
+        if hasattr(click_cmd, "commands") and args_tail and not args_tail[0].startswith("-"):
+            sub = click_cmd.commands.get(args_tail[0])
+            if sub is not None:
+                target_cmd = sub
+                args_tail = args_tail[1:]
+        valid_opts: set[str] = set()
+        for p in getattr(target_cmd, "params", []):
+            valid_opts.update(getattr(p, "opts", []))
+            valid_opts.update(getattr(p, "secondary_opts", []))
+        for arg in args_tail:
+            if arg.startswith("--"):
+                flag = arg.split("=")[0]
+                if flag not in valid_opts:
+                    mismatches.append((job.name, str(script), flag))
+    assert mismatches == [], f"Scheduler CLI flag mismatches: {mismatches}"
+
+
