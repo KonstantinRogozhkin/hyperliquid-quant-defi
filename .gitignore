@@ -5,10 +5,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .neira/
-data/
-data-v2-dev/
-logs/
-outputs/
+/data/
+/data-v2-dev/
+/logs/
+/outputs/
 .env
 docs/reports/*/*
 !docs/reports/*/*.md

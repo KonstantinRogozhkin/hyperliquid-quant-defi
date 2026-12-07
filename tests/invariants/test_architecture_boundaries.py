@@ -369,3 +369,48 @@ def test_alpha_and_risk_have_no_io_storage_or_adapter_imports() -> None:
     violations = _collect_import_violations([*alpha_files, *risk_files], forbidden)
     assert not violations, "Alpha/Risk purity boundary violations:\n" + "\n".join(violations)
 
+
+# --------------------------------------------------------------------------- Rule 9
+
+
+def test_source_packages_are_not_git_ignored() -> None:
+    """Rule 9: ``.gitignore`` must root-anchor runtime dirs (e.g. ``/data/``) so ``src/hl_quant/data/`` is never ignored."""
+    import subprocess
+
+    gitignore_lines = [
+        line.strip()
+        for line in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert "data/" not in gitignore_lines, (
+        "Unanchored 'data/' in .gitignore silently ignores src/hl_quant/data/; use '/data/' instead"
+    )
+    assert "/data/" in gitignore_lines, ".gitignore must root-anchor '/data/'"
+
+    bus_path = PKG_ROOT / "data" / "market_data_bus.py"
+    assert bus_path.is_file(), f"Missing canonical data package module: {bus_path}"
+
+    if (REPO_ROOT / ".git").exists():
+        sample_paths = [
+            str(p.relative_to(REPO_ROOT))
+            for p in [
+                *PKG_ROOT.rglob("*.py"),
+                *CONFIG_ROOT.rglob("*.yaml"),
+            ]
+            if "__pycache__" not in p.parts
+        ]
+        proc = subprocess.run(
+            ["git", "check-ignore", "--stdin"],
+            input="\n".join(sample_paths) + "\n",
+            cwd=REPO_ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        ignored = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        assert not ignored, (
+            "Tracked source/config files must never be matched by .gitignore:\n"
+            + "\n".join(ignored)
+        )
+
+
