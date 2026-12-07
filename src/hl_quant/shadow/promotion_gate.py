@@ -25,6 +25,7 @@ __all__ = [
 PromotionGateStatus = Literal["READY", "NOT_READY", "BLOCKED"]
 
 _HARD_HLP_WEIGHT_CAP: float = 0.05 + 1e-6
+_GROSS_SCALE_MISMATCH_RATIO: float = 1.25
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,7 +196,22 @@ def _compute_weight_l1_drift(snapshot: Mapping[str, Any]) -> tuple[float, bool]:
     up_w, ap_w = snapshot.get("target_weights"), snapshot.get("autopilot_weights")
     if isinstance(up_w, Mapping) and isinstance(ap_w, Mapping):
         keys = set(up_w.keys()) | set(ap_w.keys())
-        drift = sum(abs((_opt_float(up_w.get(k)) or 0.0) - (_opt_float(ap_w.get(k)) or 0.0)) for k in keys)
+        w_up = {k: (_opt_float(up_w.get(k)) or 0.0) for k in keys}
+        w_ap = {k: (_opt_float(ap_w.get(k)) or 0.0) for k in keys}
+        gross_up = sum(abs(v) for v in w_up.values())
+        gross_ap = sum(abs(v) for v in w_ap.values())
+        if (
+            gross_up > 1e-6
+            and gross_ap > 1e-6
+            and (max(gross_up, gross_ap) / min(gross_up, gross_ap)) > _GROSS_SCALE_MISMATCH_RATIO
+        ):
+            # When gross leverage scales differ materially between the shadow optimizer
+            # and Autopilot, compare unit-gross directional portfolios so pure leverage
+            # scaling does not trigger a false L1 breach while genuine directional
+            # divergence still blocks cutover.
+            drift = sum(abs((w_up[k] / gross_up) - (w_ap[k] / gross_ap)) for k in keys)
+        else:
+            drift = sum(abs(w_up[k] - w_ap[k]) for k in keys)
         return float(drift), True
 
     return 0.0, False

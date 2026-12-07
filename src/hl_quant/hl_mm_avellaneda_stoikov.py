@@ -89,11 +89,15 @@ from hl_quant.hl_testnet_executor import (
 )
 
 
+from hl_quant.domain.mm_universe import (
+    DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS as DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS,
+)
 from hl_quant.instrument_registry import (
     CRYPTO_DVOL_SENSITIVE_HIP3_BASES as _CRYPTO_DVOL_SENSITIVE_HIP3_BASES,  # noqa: F401
     HIP3_GROWTH_MAKER_FEE_BPS as HIP3_GROWTH_MAKER_FEE_BPS,
     HIP3_NON_US_EQUITY_BASES as _HIP3_NON_US_EQUITY_BASES,  # noqa: F401
     KNOWN_HIP3_STANDARD_FEE_MARKETS as _KNOWN_HIP3_STANDARD_FEE_MARKETS,  # noqa: F401
+    canonicalize_coin as _canonicalize_coin,
     is_crypto_dvol_sensitive_coin as is_crypto_dvol_sensitive_coin,
     is_hip3_growth_market as is_hip3_growth_market,
     is_hip3_us_equity as _is_hip3_us_equity_ticker,
@@ -5622,21 +5626,126 @@ def run_mm_paper_queue_tick(
             allow_fresh_fallback=(snapshots is None),
             persist=True,
         )
-        eff_coins = tuple(uni["active_coins"])
+        eff_coins_list: list[str] = list(uni["active_coins"])
         held_dropped = tuple(
             c
             for c, s in summaries.items()
-            if c not in eff_coins
+            if c not in eff_coins_list
             and isinstance(s, dict)
             and abs(float(s.get("inventory_usd") or 0.0)) > 1e-6
         )
         dropped_set = set(held_dropped)
-        eval_coins = eff_coins + held_dropped
-        for coin in eval_coins:
+        eval_queue: list[str] = [*eff_coins_list, *held_dropped]
+        evaluated_canon: set[str] = set()
+        backfilled_liquid_fallbacks: set[str] = set()
+        cached_fallback_books: dict[str, tuple[list[tuple[float, float]], list[tuple[float, float]]]] = {}
+        fallback_cursor = 0
+        min_active_mm_coins = 2
+        idx = 0
+        while True:
+            if idx >= len(eval_queue):
+                if not toxic_eviction_enabled:
+                    break
+                healthy_active_count = sum(
+                    1
+                    for c in eff_coins_list
+                    if c not in toxic_evicted_coins
+                    and isinstance(summaries.get(c), dict)
+                    and not bool(summaries[c].get("paused"))
+                )
+                if healthy_active_count >= min_active_mm_coins:
+                    break
+                if fallback_cursor >= len(DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS):
+                    break
+                blocked_toxic_canon: set[str] = {_canonicalize_coin(c).upper() for c in toxic_evicted_coins}
+                for prev_c, prev_row in summaries.items():
+                    if not isinstance(prev_row, Mapping):
+                        continue
+                    prev_name = str(prev_row.get("coin") or prev_c).strip()
+                    if not prev_name:
+                        continue
+                    prev_mk60 = prev_row.get("vw_markout_60s_bps")
+                    if prev_mk60 is None:
+                        prev_mk60 = prev_row.get("realized_vw_markout_60s_bps")
+                    prev_tox = evaluate_toxic_coin_eviction(
+                        prev_name,
+                        vw_markout_60s_bps=float(prev_mk60) if prev_mk60 is not None else 0.0,
+                        vw_markout_1s_bps=float(prev_row.get("vw_markout_1s_bps") or 0.0),
+                        fills=int(prev_row.get("fills_count") or 0),
+                        adverse_fills=int(prev_row.get("adverse_fills_count") or 0),
+                    )
+                    if prev_tox.evicted:
+                        blocked_toxic_canon.add(_canonicalize_coin(prev_name).upper())
+                for cal_c, cal_row in cal_map.items():
+                    if isinstance(cal_row, Mapping) and cal_row.get("toxic_at_calibration") is True:
+                        blocked_toxic_canon.add(_canonicalize_coin(str(cal_c)).upper())
+                added_fb = False
+                while fallback_cursor < len(DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS):
+                    fb_coin = DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS[fallback_cursor]
+                    fallback_cursor += 1
+                    fb_key = _canonicalize_coin(fb_coin).upper()
+                    if not fb_key or fb_key in evaluated_canon or fb_key in blocked_toxic_canon:
+                        continue
+                    fb_live_gm = growth_mode_by_coin.get(fb_coin) if growth_mode_by_coin is not None else None
+                    if not is_hip3_growth_market(fb_coin, growth_mode=fb_live_gm):
+                        continue
+                    if snapshots is not None:
+                        if fb_coin not in snapshots:
+                            continue
+                        fb_bids, fb_asks = snapshots[fb_coin]
+                    else:
+                        if http_client is None:
+                            continue
+                        try:
+                            fb_resp = http_client.post(info_url, json={"type": "l2Book", "coin": fb_coin})
+                            if fb_resp.status_code != 200 or not isinstance(fb_resp.json(), dict):
+                                continue
+                            fb_levels = fb_resp.json().get("levels") or [[], []]
+                            fb_bids = [
+                                (float(lv["px"]), float(lv["sz"]))
+                                for lv in (fb_levels[0] or [])[:5]
+                                if float(lv.get("px", 0)) > 0
+                            ]
+                            fb_asks = [
+                                (float(lv["px"]), float(lv["sz"]))
+                                for lv in (fb_levels[1] or [])[:5]
+                                if float(lv.get("px", 0)) > 0
+                            ]
+                        except Exception:
+                            continue
+                    if not fb_bids or not fb_asks:
+                        continue
+                    fb_bid, fb_ask = fb_bids[0][0], fb_asks[0][0]
+                    fb_mid = 0.5 * (fb_bid + fb_ask)
+                    if fb_mid <= 0.0 or fb_ask <= fb_bid:
+                        continue
+                    fb_spread_bps = (fb_ask - fb_bid) / fb_mid * 1e4
+                    fb_half_sp_bps = 0.5 * fb_spread_bps
+                    fb_maker_fee = (
+                        params.effective_maker_fee_bps() if params.hip3_growth_mode else HIP3_GROWTH_MAKER_FEE_BPS
+                    )
+                    min_healthy_spread_bps = max(0.8, 2.0 * fb_maker_fee + 0.5)
+                    max_healthy_half_bps = max(25.0, float(params.max_quoting_half_spread_hard_cap_bps or 20.0))
+                    if fb_spread_bps < min_healthy_spread_bps or fb_half_sp_bps > max_healthy_half_bps:
+                        continue
+                    cached_fallback_books[fb_coin] = (fb_bids, fb_asks)
+                    backfilled_liquid_fallbacks.add(fb_coin)
+                    if fb_coin not in eff_coins_list:
+                        eff_coins_list.append(fb_coin)
+                    eval_queue.append(fb_coin)
+                    added_fb = True
+                    break
+                if not added_fb:
+                    break
+            coin = eval_queue[idx]
+            idx += 1
+            evaluated_canon.add(_canonicalize_coin(coin).upper())
+            is_liquid_fallback = coin in backfilled_liquid_fallbacks
             is_dropped = coin in dropped_set
             coin_live_gm = growth_mode_by_coin.get(coin) if growth_mode_by_coin is not None else None
             coin_hip3_growth = bool(
-                params.hip3_growth_mode and is_hip3_growth_market(coin, growth_mode=coin_live_gm)
+                (params.hip3_growth_mode or is_liquid_fallback)
+                and is_hip3_growth_market(coin, growth_mode=coin_live_gm)
             )
             coin_dfs = (
                 float(deployer_fee_scale_by_coin[coin])
@@ -5655,7 +5764,9 @@ def run_mm_paper_queue_tick(
                 if (coin_hip3_growth and eff_fee_floor <= coin_params.min_half_spread_bps)
                 else max(coin_params.min_half_spread_bps, eff_fee_floor)
             )
-            if snapshots is not None:
+            if coin in cached_fallback_books:
+                bids, asks = cached_fallback_books[coin]
+            elif snapshots is not None:
                 if coin not in snapshots:
                     continue
                 bids, asks = snapshots[coin]
@@ -5971,11 +6082,11 @@ def run_mm_paper_queue_tick(
                 pause_reason = "dropped_from_universe_unwind"
             elif tox_evict_reason is not None:
                 pause_reason = tox_evict_reason
-            elif coin_params.require_fresh_calibration and (cal_coin is None or cal_age_min is None):
+            elif coin_params.require_fresh_calibration and (not is_liquid_fallback) and (cal_coin is None or cal_age_min is None):
                 pause_reason = "missing_calibration"
-            elif coin_params.require_fresh_calibration and cal_stale:
+            elif coin_params.require_fresh_calibration and (not is_liquid_fallback) and cal_stale:
                 pause_reason = f"stale_calibration:{cal_age_min:.1f}m>{max_calibration_age_hours * 60.0:.0f}m"
-            elif coin_params.require_fresh_calibration and not cal_ok:
+            elif coin_params.require_fresh_calibration and (not is_liquid_fallback) and not cal_ok:
                 pause_reason = "uncalibrated_kappa_fit"
             elif dec.halt_reason:
                 pause_reason = dec.halt_reason
@@ -6553,9 +6664,17 @@ def run_mm_paper_queue_tick(
     tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))
     eq_usd = round(base_cap + tot_pnl, 2)
     eff_active_universe = (
-        [c for c in eff_coins if c not in toxic_evicted_coins]
+        [
+            c
+            for c in eff_coins_list
+            if c not in toxic_evicted_coins
+            and (
+                c not in backfilled_liquid_fallbacks
+                or (isinstance(summaries.get(c), dict) and not bool(summaries[c].get("paused")))
+            )
+        ]
         if toxic_eviction_enabled
-        else list(eff_coins)
+        else list(eff_coins_list)
     )
     payload = {
         "mode": "paper_queue",

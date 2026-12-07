@@ -89,6 +89,24 @@ def _soft_persistence_env_enabled() -> bool:
     }
 
 
+def _resolve_soft_persistence_tier0_roe_floor_pct(
+    eff_idle_apr_pct: float,
+    data_root: Path,
+    *,
+    fallback_floor_pct: float = 7.0,
+) -> float:
+    """Return strict Tier-0 ROE floor (%) for soft-persistence starter entries (INV-04 guard)."""
+    tier0_apr = float(eff_idle_apr_pct) if eff_idle_apr_pct > 0.0 else 0.0
+    if tier0_apr <= 0.0:
+        tier0_apr = float(
+            resolve_live_reserve_benchmark_apr(
+                data_root,
+                default_tier0_apr_pct=fallback_floor_pct,
+            )[0]
+        )
+    return max(tier0_apr, float(fallback_floor_pct))
+
+
 def _f(v: object, default: float = 0.0) -> float:
     if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
         return default
@@ -2469,9 +2487,10 @@ def run_cex_dex_paper_tick(
                     )
                     continue
                 soft_persistence_starter_used = False
+                starter_roe_floor_pct = 0.0
                 if persist_failed:
                     cur_streak_val = streak_count(spread_streaks.get(s_key))
-                    can_soft_persist = (
+                    soft_persist_base_ok = (
                         eff_soft_persist_enabled
                         and len(positions) < cfg.max_slots
                         and (not ewma_failed)
@@ -2482,8 +2501,28 @@ def run_cex_dex_paper_tick(
                         and ((not cfg.use_ewma_entry_gate) or ewma_apr >= eff_ewma_floor)
                         and (cur_streak_val >= 1 or apr_cand >= eff_soft_persist_hurdle_mult * venue_entry_apr)
                     )
-                    if can_soft_persist:
-                        soft_persistence_starter_used = True
+                    if soft_persist_base_ok:
+                        starter_roe_floor_pct = _resolve_soft_persistence_tier0_roe_floor_pct(
+                            eff_idle_apr_pct, state_dir.parent
+                        )
+                        starter_eff_spread_pre = min(apr_cand, ewma_apr) if ewma_apr > 0.0 else apr_cand
+                        starter_locked_roe_pre = starter_eff_spread_pre * (max(float(cfg.per_leg_leverage), 1.0) / 2.0)
+                        if starter_locked_roe_pre >= starter_roe_floor_pct:
+                            soft_persistence_starter_used = True
+                        else:
+                            record_gate_rejection(
+                                state,
+                                ts_ms=ts_ms,
+                                symbol=coin,
+                                venue=v,
+                                apr_pct=starter_locked_roe_pre,
+                                reason="roe_hurdle",
+                                detail=f"soft_persistence_below_tier0_roe({starter_locked_roe_pre:.2f}%<{starter_roe_floor_pct:.2f}%)",
+                                direction=cand_dir,
+                                short_hl=cand_short_hl,
+                                failed_gates=[*pre_failed, "roe_hurdle"],
+                            )
+                            continue
                     else:
                         record_gate_rejection(
                             state,
@@ -3202,22 +3241,33 @@ def run_cex_dex_paper_tick(
 
                 if soft_persistence_starter_used:
                     starter_locked_cap = max(1.0, 2.0 * (eff_clip_usd / max(cfg.per_leg_leverage, 1.0)))
+                    starter_eff_spread = min(apr_cand, ewma_apr) if ewma_apr > 0.0 else apr_cand
+                    starter_locked_roe_pct = starter_eff_spread * (eff_clip_usd / starter_locked_cap)
+                    if starter_roe_floor_pct <= 0.0:
+                        starter_roe_floor_pct = _resolve_soft_persistence_tier0_roe_floor_pct(
+                            eff_idle_apr_pct, state_dir.parent
+                        )
                     starter_net_roe = compute_carry_net_roe_apr(
-                        spread_apr_pct=min(apr_cand, ewma_apr) if ewma_apr > 0.0 else apr_cand,
+                        spread_apr_pct=starter_eff_spread,
                         leg_notional_usd=eff_clip_usd,
                         total_locked_capital_usd=starter_locked_cap,
                         rt_cost_bps=net_rt_bps,
                         amort_days=cfg.roe_hurdle_amort_days,
                     )
-                    if starter_net_roe < 0.0:
+                    if starter_locked_roe_pct < starter_roe_floor_pct or starter_net_roe < 0.0:
+                        below_tier0 = starter_locked_roe_pct < starter_roe_floor_pct
                         record_gate_rejection(
                             state,
                             ts_ms=ts_ms,
                             symbol=coin,
                             venue=v,
-                            apr_pct=apr_cand,
-                            reason="persistence",
-                            detail=f"soft_persistence_neg_net_carry({starter_net_roe:.2f}%)",
+                            apr_pct=starter_locked_roe_pct if below_tier0 else apr_cand,
+                            reason="roe_hurdle" if below_tier0 else "persistence",
+                            detail=(
+                                f"soft_persistence_below_tier0_roe({starter_locked_roe_pct:.2f}%<{starter_roe_floor_pct:.2f}%)"
+                                if below_tier0
+                                else f"soft_persistence_neg_net_carry({starter_net_roe:.2f}%)"
+                            ),
                             direction=cand_dir,
                             short_hl=cand_short_hl,
                             l2_slip_bps=l2_slip,

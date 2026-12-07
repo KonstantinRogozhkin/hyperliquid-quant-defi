@@ -75,6 +75,231 @@ def _default_build_sha() -> str:
     return "local"
 
 
+def _opt_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _read_json_mapping(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return dict(raw) if isinstance(raw, Mapping) else None
+
+
+def _read_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                continue
+            if isinstance(parsed, Mapping):
+                rows.append(dict(parsed))
+    except Exception:
+        return []
+    return rows
+
+
+def _extract_finite_weights(raw: Any, *, max_abs: float = 1.0) -> dict[str, float]:
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for coin, val in raw.items():
+        w = _opt_finite_float(val)
+        c = str(coin or "").strip()
+        if c and w is not None and abs(w) > 1e-6:
+            clipped = max(-max_abs, min(max_abs, w))
+            out[c] = round(clipped, 6)
+    return out
+
+
+def _read_autopilot_ticks_stats(data_root: Path) -> dict[str, Any]:
+    ticks_path = Path(data_root) / "hl_autopilot" / "ticks.parquet"
+    if not ticks_path.is_file():
+        return {}
+    try:
+        import pandas as pd
+
+        df = pd.read_parquet(ticks_path)
+    except Exception:
+        return {}
+    if df is None or df.empty:
+        return {}
+
+    stats: dict[str, Any] = {"autopilot_ticks": int(len(df))}
+    ts_col = next((c for c in ("tick_ms", "ts_ms", "timestamp_ms") if c in df.columns), None)
+    if ts_col is not None:
+        ts_vals = [v for raw_v in df[ts_col].tolist() if (v := _opt_finite_float(raw_v)) is not None and v > 0.0]
+        if len(ts_vals) >= 2:
+            stats["autopilot_observed_hours"] = round((max(ts_vals) - min(ts_vals)) / 3_600_000.0, 4)
+
+    eq_col = next((c for c in ("net_equity_usd", "equity_usd") if c in df.columns), None)
+    if eq_col is not None:
+        eq_vals = [v for raw_v in df[eq_col].tolist() if (v := _opt_finite_float(raw_v)) is not None and v > 0.0]
+        if eq_vals:
+            stats["autopilot_equity_usd"] = round(eq_vals[-1], 2)
+            if len(eq_vals) >= 2:
+                stats["autopilot_net_return_pct"] = round(((eq_vals[-1] / eq_vals[0]) - 1.0) * 100.0, 4)
+    return stats
+
+
+def discover_live_shadow_candidates(
+    data_root: Path,
+    *,
+    strategy_id: str,
+    build_sha: str,
+    ts_ms: int,
+) -> tuple[list[ParameterBundle], dict[str, dict[str, Any]]]:
+    """Auto-construct live shadow candidate bundles from local read-only paper artifacts.
+
+    Discovers:
+    - ``unified_portfolio_smart_v2`` from ``hl_unified_portfolio/history.jsonl`` (or ``state.json``)
+      plus ``hl_autopilot/ticks.parquet`` telemetry;
+    - ``xs_meta_netted_v2`` from ``hl_xs_meta_combiner/state.json``.
+
+    Returns empty lists/dicts when neither artifact exists under ``data_root``.
+    """
+    root = Path(data_root)
+    bundles: list[ParameterBundle] = []
+    live_stats: dict[str, dict[str, Any]] = {}
+
+    # 1. Unified Portfolio Smart v2 candidate
+    up_hist = _read_jsonl_rows(root / "hl_unified_portfolio" / "history.jsonl")
+    up_state = _read_json_mapping(root / "hl_unified_portfolio" / "state.json")
+    if up_hist or up_state is not None:
+        up_weights = _extract_finite_weights((up_state or {}).get("target_weights"))
+        if not up_weights and up_hist:
+            up_weights = _extract_finite_weights(up_hist[-1].get("target_weights"))
+
+        up_params: dict[str, Any] = {
+            "source": "hl_unified_portfolio",
+            "mode": "unified_portfolio_smart_v2",
+        }
+        if up_weights:
+            up_params["target_weights"] = up_weights
+        else:
+            up_params["scale"] = 0.05
+            up_params["direction"] = 1.0
+
+        ts_vals = [
+            ts
+            for r in up_hist
+            if (ts := _opt_finite_float(r.get("observed_at_ms"))) is not None and ts > 0.0
+        ]
+        netting_vals = [
+            v
+            for r in up_hist
+            if (v := _opt_finite_float(r.get("pretrade_netting_efficiency_pct"))) is not None
+        ]
+        fee_savings = sum(
+            v for r in up_hist if (v := _opt_finite_float(r.get("estimated_fee_savings_usd"))) is not None
+        )
+        latest_up = up_state if up_state is not None else (up_hist[-1] if up_hist else {})
+        up_stat: dict[str, Any] = {
+            "source": "hl_unified_portfolio",
+            "history_ticks": len(up_hist),
+            "observed_hours": round((max(ts_vals) - min(ts_vals)) / 3_600_000.0, 4) if len(ts_vals) >= 2 else 0.0,
+            "avg_pretrade_netting_efficiency_pct": (
+                round(sum(netting_vals) / len(netting_vals), 4) if netting_vals else 0.0
+            ),
+            "cumulative_fee_savings_usd": round(fee_savings, 4),
+            "target_coins_count": len(up_weights),
+        }
+        if (gl := _opt_finite_float(latest_up.get("gross_leverage"))) is not None:
+            up_stat["gross_leverage"] = round(gl, 6)
+        up_stat.update(_read_autopilot_ticks_stats(root))
+
+        bundles.append(
+            ParameterBundle(
+                strategy_id=strategy_id,
+                config_version="unified_portfolio_smart_v2",
+                params=up_params,
+                description="Auto-discovered live Unified Portfolio Smart v2 shadow candidate",
+                created_at_ms=ts_ms,
+                build_sha=build_sha,
+            )
+        )
+        live_stats["unified_portfolio_smart_v2"] = up_stat
+
+    # 2. XS Meta-Combiner Netted v2 candidate
+    xs_state = _read_json_mapping(root / "hl_xs_meta_combiner" / "state.json")
+    if xs_state is not None:
+        xs_weights = _extract_finite_weights(
+            xs_state.get("combined_target_weights") or xs_state.get("target_weights"),
+            max_abs=0.15,
+        )
+        if not xs_weights and isinstance(xs_state.get("allocations"), list):
+            sleeve_results = xs_state.get("sleeve_results")
+            total_xs_eq = 0.0
+            if isinstance(sleeve_results, Mapping):
+                for s_res in sleeve_results.values():
+                    if isinstance(s_res, Mapping):
+                        eq_v = _opt_finite_float(s_res.get("equity_usd"))
+                        if eq_v is not None and eq_v > 0.0:
+                            total_xs_eq += eq_v
+            denom = total_xs_eq if total_xs_eq > 1.0 else 250_000.0
+            net_by_coin: dict[str, float] = {}
+            for item in xs_state["allocations"]:
+                if not isinstance(item, Mapping):
+                    continue
+                coin = str(item.get("coin") or "").strip()
+                net_usd = _opt_finite_float(item.get("external_net_delta_usd"))
+                if coin and net_usd is not None and abs(net_usd) > 1e-6:
+                    net_by_coin[coin] = net_by_coin.get(coin, 0.0) + (net_usd / denom)
+            xs_weights = _extract_finite_weights(net_by_coin, max_abs=0.15)
+
+        xs_params: dict[str, Any] = {
+            "source": "hl_xs_meta_combiner",
+            "mode": "xs_meta_netted_v2",
+        }
+        if xs_weights:
+            xs_params["target_weights"] = xs_weights
+        else:
+            xs_params["scale"] = 0.03
+            xs_params["direction"] = 1.0
+
+        tick_cnt_raw = _opt_finite_float(xs_state.get("tick_count"))
+        xs_stat: dict[str, Any] = {
+            "source": "hl_xs_meta_combiner",
+            "tick_count": max(0, int(tick_cnt_raw)) if tick_cnt_raw is not None else 0,
+            "pretrade_netting_efficiency_pct": round(
+                _opt_finite_float(xs_state.get("pretrade_netting_efficiency_pct")) or 0.0, 4
+            ),
+            "cum_fee_savings_usd": round(_opt_finite_float(xs_state.get("cum_fee_savings_usd")) or 0.0, 4),
+            "cum_gross_flow_usd": round(_opt_finite_float(xs_state.get("cum_gross_flow_usd")) or 0.0, 2),
+            "cum_net_flow_usd": round(_opt_finite_float(xs_state.get("cum_net_flow_usd")) or 0.0, 2),
+            "target_coins_count": len(xs_weights),
+        }
+        bundles.append(
+            ParameterBundle(
+                strategy_id=strategy_id,
+                config_version="xs_meta_netted_v2",
+                params=xs_params,
+                description="Auto-discovered live XS Meta-Combiner netted v2 shadow candidate",
+                created_at_ms=ts_ms,
+                build_sha=build_sha,
+            )
+        )
+        live_stats["xs_meta_netted_v2"] = xs_stat
+
+    return bundles, live_stats
+
+
 def _default_shadow_signal(
     bundle: ParameterBundle,
     books: dict[str, L2TopBook],
@@ -206,7 +431,19 @@ def run_shadow_evaluation_tick(
         )
         active = store.set_active(baseline, reason="default_baseline_init", now_ms=ts_ms)
 
-    candidates = list(candidate_bundles or [])
+    if candidate_bundles is None:
+        candidates, live_candidate_stats = discover_live_shadow_candidates(
+            root,
+            strategy_id=strategy_id,
+            build_sha=active.build_sha,
+            ts_ms=ts_ms,
+        )
+        auto_discovered = bool(candidates)
+    else:
+        candidates = list(candidate_bundles)
+        live_candidate_stats = {}
+        auto_discovered = False
+
     decisions_out: list[dict[str, Any]] = []
     variants_out: dict[str, dict[str, Any]] = {}
     promoted_flag = False
@@ -290,6 +527,8 @@ def run_shadow_evaluation_tick(
         "promoted": promoted_flag,
         "promoted_config_version": promoted_version,
         "snapshot_used": snapshot_used,
+        "auto_discovered_candidates": auto_discovered,
+        "live_candidate_stats": live_candidate_stats,
         "decisions": decisions_out,
         "variants": variants_out,
     }

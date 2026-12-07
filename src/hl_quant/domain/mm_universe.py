@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import json
 import math
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,10 +23,30 @@ from hl_quant.domain.instruments import (
 if TYPE_CHECKING:
     from hl_quant.alpha.mm.toxicity import ToxicCoinEvictionConfig
 
+DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS: tuple[str, ...] = (
+    "xyz:NVDA",
+    "xyz:TSLA",
+    "xyz:SP500",
+    "xyz:XYZ100",
+    "xyz:SILVER",
+    "xyz:CL",
+    "xyz:PLTR",
+)
+
 __all__ = [
+    "DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS",
     "UnifiedMMUniverseResult",
     "resolve_unified_mm_universe",
 ]
+
+
+def _liquid_fallback_env_enabled() -> bool:
+    return str(os.environ.get("HL_MM_LIQUID_FALLBACK_ENABLED", "")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +163,9 @@ def resolve_unified_mm_universe(
     fallback_coins: Sequence[str] = (),
     eviction_config: ToxicCoinEvictionConfig | None = None,
     max_coins: int = 6,
+    min_active_coins: int = 2,
+    liquid_fallback_coins: Sequence[str] = DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS,
+    supplement_liquid_fallbacks: bool | None = None,
 ) -> UnifiedMMUniverseResult:
     """Reconcile calibration, rolling 60s markout toxicity, and InstrumentRegistry into one MM universe."""
     from hl_quant.alpha.mm.toxicity import evaluate_toxic_coin_eviction
@@ -215,7 +239,9 @@ def resolve_unified_mm_universe(
             candidates.append(c)
 
     selected_coins: list[str] = []
+    selected_canon: set[str] = set()
     registry_filtered_out: list[str] = []
+    filtered_canon: set[str] = set()
     cap = max(0, int(max_coins))
 
     for coin in candidates:
@@ -223,11 +249,38 @@ def resolve_unified_mm_universe(
         if key in evicted_canon_keys:
             continue
         if not _is_registry_allowed(coin, registry):
-            registry_filtered_out.append(coin)
+            if key not in filtered_canon:
+                filtered_canon.add(key)
+                registry_filtered_out.append(coin)
             continue
         if cap == 0 or len(selected_coins) < cap:
             if cap > 0:
                 selected_coins.append(coin)
+                selected_canon.add(key)
+
+    eff_supplement = (
+        bool(supplement_liquid_fallbacks)
+        if supplement_liquid_fallbacks is not None
+        else _liquid_fallback_env_enabled()
+    )
+    target_min = min(max(0, int(min_active_coins)), cap) if cap > 0 else 0
+    if eff_supplement and target_min > 0 and len(selected_coins) < target_min:
+        for raw_fb in liquid_fallback_coins:
+            fb_coin = str(raw_fb or "").strip()
+            if not fb_coin:
+                continue
+            key = canonicalize_coin(fb_coin).upper()
+            if not key or key in selected_canon or key in evicted_canon_keys:
+                continue
+            if not _is_registry_allowed(fb_coin, registry):
+                if key not in filtered_canon:
+                    filtered_canon.add(key)
+                    registry_filtered_out.append(fb_coin)
+                continue
+            selected_coins.append(fb_coin)
+            selected_canon.add(key)
+            if len(selected_coins) >= target_min:
+                break
 
     return UnifiedMMUniverseResult(
         selected_coins=selected_coins,

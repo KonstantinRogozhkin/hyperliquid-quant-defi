@@ -41,6 +41,7 @@ from hl_quant.common.config_loader import (  # noqa: E402
     load_strategy_config,
 )
 from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter  # noqa: E402
+from hl_quant.hl_autopilot import extract_ticks_parquet_z_returns  # noqa: E402
 from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits  # noqa: E402
 from hl_quant.instrument_registry import (  # noqa: E402
     EligibilityPolicy,
@@ -420,6 +421,86 @@ def collect_strategy_target_intents(
         intents.extend(_extract_intents_for_strategy(folder, state_doc, ts_ms=ts_ms))
 
     return intents
+
+
+def _scale_intents_by_autopilot_budget(
+    intents: list[TargetIntent],
+    data_root: Path,
+    *,
+    equity_usd: float,
+) -> tuple[list[TargetIntent], set[str]]:
+    """Scale standalone sandbox sleeve intents by Autopilot's ``sleeve_allocations_usd / sleeve_equity_usd``.
+
+    Ensures ``UnifiedPortfolioOptimizer`` receives desk-scaled sleeve budgets matching the
+    ``equity_usd`` master desk instead of raw unscaled standalone sandboxes. Sleeves not present
+    in Autopilot's allocation table (or when Autopilot state is absent) pass through unchanged.
+    """
+    root = Path(data_root)
+    ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
+    if ap_doc is None:
+        return list(intents), set()
+
+    ap_alloc = ap_doc.get("sleeve_allocations_usd") if isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping) else {}
+    ap_tw = ap_doc.get("target_weights") if isinstance(ap_doc.get("target_weights"), Mapping) else {}
+    if not ap_alloc and not ap_tw:
+        return list(intents), set()
+
+    ap_eq = _opt_finite_float(ap_doc.get("equity_usd"))
+    eff_ap_eq = ap_eq if (ap_eq is not None and ap_eq > 0.0) else max(1.0, float(equity_usd))
+    eq_ratio = (float(equity_usd) / eff_ap_eq) if (equity_usd > 0.0 and eff_ap_eq > 0.0) else 1.0
+    last_eq_map = ap_doc.get("last_sleeve_equities") if isinstance(ap_doc.get("last_sleeve_equities"), Mapping) else {}
+
+    sleeve_eq_cache: dict[str, float | None] = {}
+    scaled_intents: list[TargetIntent] = []
+    scaled_sleeves: set[str] = set()
+
+    for it in intents:
+        folder = str(it.strategy_id or "")
+        if not folder or folder in _STRESS_ALPHA_STRATEGY_IDS:
+            scaled_intents.append(it)
+            continue
+        short = folder[3:] if folder.startswith("hl_") else folder
+        alloc_usd = _opt_finite_float(ap_alloc.get(short))
+        if alloc_usd is None:
+            alloc_usd = _opt_finite_float(ap_alloc.get(folder))
+        if alloc_usd is None:
+            tw = _opt_finite_float(ap_tw.get(short))
+            if tw is None:
+                tw = _opt_finite_float(ap_tw.get(folder))
+            if tw is not None:
+                alloc_usd = max(0.0, tw) * eff_ap_eq
+        if alloc_usd is None:
+            scaled_intents.append(it)
+            continue
+
+        scaled_sleeves.add(folder)
+        if alloc_usd <= 1e-9:
+            continue
+
+        if folder not in sleeve_eq_cache:
+            s_doc = _read_json_mapping(root / folder / "state.json")
+            s_eq = _opt_finite_float(s_doc.get("equity_usd")) if s_doc is not None else None
+            if s_eq is None or s_eq <= 0.0:
+                s_eq = _opt_finite_float(last_eq_map.get(short))
+            sleeve_eq_cache[folder] = s_eq
+        s_eq = sleeve_eq_cache[folder]
+        if s_eq is None or s_eq <= 0.0:
+            scaled_intents.append(it)
+            continue
+
+        scale = max(0.0, min(5.0, (alloc_usd * eq_ratio) / s_eq))
+        new_ntl = float(it.target_signed_notional_usd) * scale
+        if not math.isfinite(new_ntl) or abs(new_ntl) <= 1e-6:
+            continue
+        scaled_intents.append(
+            replace(
+                it,
+                risk_budget_usd=abs(new_ntl),
+                target_signed_notional_usd=new_ntl,
+            )
+        )
+
+    return scaled_intents, scaled_sleeves
 
 
 def _seed_registry_and_factors(
@@ -897,6 +978,12 @@ def _extract_sleeve_smart_inputs(
                 std_r = float(np.std(raw_r))
                 if std_r > 1e-9:
                     z_returns = [float(r / std_r) for r in raw_r]
+        if not z_returns:
+            z_returns = extract_ticks_parquet_z_returns(
+                root / folder / "ticks.parquet",
+                max_obs=168,
+                vol_floor=0.001,
+            )
 
         positions_entries = _iter_position_entries(doc.get("positions"))
         pos_cnt_raw = _opt_finite_float(doc.get("positions_count"))
@@ -1193,6 +1280,7 @@ def _load_autopilot_coin_weights(
     *,
     equity_usd: float,
     strategy_positions_usd: Mapping[str, Mapping[str, float]],
+    already_scaled_sleeves: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, float] | None:
     """Load Autopilot net per-coin weights from netting_snapshot.json or hl_autopilot/state.json."""
     root = Path(data_root)
@@ -1260,11 +1348,14 @@ def _load_autopilot_coin_weights(
         if alloc_usd is None or alloc_usd <= 1e-9:
             continue
 
-        s_doc = _read_json_mapping(root / folder / "state.json")
-        s_eq = _opt_finite_float(s_doc.get("equity_usd")) if s_doc is not None else None
-        if s_eq is None or s_eq <= 0.0:
-            s_eq = _opt_finite_float(last_eq_map.get(short))
-        scale = (alloc_usd / s_eq) if (s_eq is not None and s_eq > 0.0) else (alloc_usd / eff_eq)
+        if folder in already_scaled_sleeves:
+            scale = 1.0
+        else:
+            s_doc = _read_json_mapping(root / folder / "state.json")
+            s_eq = _opt_finite_float(s_doc.get("equity_usd")) if s_doc is not None else None
+            if s_eq is None or s_eq <= 0.0:
+                s_eq = _opt_finite_float(last_eq_map.get(short))
+            scale = (alloc_usd / s_eq) if (s_eq is not None and s_eq > 0.0) else (alloc_usd / eff_eq)
         for raw_c, raw_v in coin_map.items():
             coin = canonicalize_coin(str(raw_c))
             ntl = _opt_finite_float(raw_v)
@@ -1476,7 +1567,12 @@ def run_unified_portfolio_tick(
     )
     prev_positions = _load_previous_shadow_positions(state_path)
     prev_strategy_positions = _load_previous_strategy_positions(state_path)
-    intents = collect_strategy_target_intents(root, now_ms=ts_ms)
+    raw_intents = collect_strategy_target_intents(root, now_ms=ts_ms)
+    intents, autopilot_scaled_sleeves = _scale_intents_by_autopilot_budget(
+        raw_intents,
+        root,
+        equity_usd=float(equity_usd),
+    )
     stress_bundle = load_stress_alpha_intents(
         root,
         equity_usd=float(equity_usd),
@@ -1634,6 +1730,7 @@ def run_unified_portfolio_tick(
         root,
         equity_usd=float(opt_res.equity_usd),
         strategy_positions_usd=strategy_positions_usd,
+        already_scaled_sleeves=autopilot_scaled_sleeves,
     )
 
     state: dict[str, Any] = {

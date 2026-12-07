@@ -50,6 +50,11 @@ from hl_quant.alpha.cta.crisis_cta import (
     compute_tsmom_signal_with_zscore as compute_tsmom_signal_with_zscore,
     is_cta_regime_active as is_cta_regime_active,
 )
+from hl_quant.portfolio.bayes_cusum import (
+    CusumDecayConfig as CusumDecayConfig,
+    CusumDecayState as CusumDecayState,
+    evaluate_cusum_alpha_decay as evaluate_cusum_alpha_decay,
+)
 from hl_quant.portfolio.capacity_shortfall import (
     compute_dynamic_idle_floor_release as compute_dynamic_idle_floor_release,
 )
@@ -375,6 +380,7 @@ class AutopilotConfig:
     cta_disable_alt_longs: bool = False
     exclude_negative_active_alpha_spot_perp: bool = False
     enable_dynamic_idle_floor_release: bool = False
+    enable_cusum_alpha_brake: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -474,6 +480,102 @@ def _resolve_dynamic_idle_floor_release(
         return True
     raw_env = os.environ.get("HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE", "").strip().lower()
     return raw_env in {"1", "true", "yes", "on"}
+
+
+def _resolve_cusum_alpha_brake(
+    cfg: AutopilotConfig,
+    override: bool | None = None,
+) -> bool:
+    """Resolve opt-in CUSUM alpha-decay brake (explicit override > config > env > False)."""
+    if override is not None:
+        return bool(override)
+    if bool(cfg.enable_cusum_alpha_brake):
+        return True
+    raw_env = os.environ.get("HL_AP_ENABLE_CUSUM_BRAKE", "").strip().lower()
+    return raw_env in {"1", "true", "yes", "on"}
+
+
+def standardize_returns_for_cusum(
+    returns: list[float] | tuple[float, ...] | np.ndarray,
+    *,
+    max_obs: int = 168,
+    vol_floor: float = 0.001,
+) -> list[float]:
+    """Standardize raw tick/hourly returns around 0.0 using robust MAD/std scale with floor.
+
+    Centering at 0.0 (rather than sample mean) preserves persistent downward drift so one-sided
+    Page CUSUM detects steady alpha bleed, while ``vol_floor`` (default 10 bps = 0.001) prevents
+    flat carry sleeves from dividing by zero or false-triggering on dust ticks.
+    """
+    arr = np.asarray(
+        [float(v) for v in returns if not isinstance(v, bool) and math.isfinite(float(v))],
+        dtype=np.float64,
+    )
+    if arr.size == 0:
+        return []
+    limit = max(1, int(max_obs))
+    if arr.size > limit:
+        arr = arr[-limit:]
+    med = float(np.median(arr))
+    mad_sigma = 1.4826 * float(np.median(np.abs(arr - med)))
+    std_r = float(np.std(arr, ddof=1)) if arr.size >= 2 else 0.0
+    robust_vol = max(
+        mad_sigma if math.isfinite(mad_sigma) else 0.0,
+        std_r if math.isfinite(std_r) else 0.0,
+    )
+    scale = max(robust_vol, float(vol_floor), 1e-4)
+    return [float(r / scale) for r in arr.tolist()]
+
+
+def extract_ticks_parquet_z_returns(
+    ticks_path: Path,
+    *,
+    max_obs: int = 168,
+    vol_floor: float = 0.001,
+) -> list[float]:
+    """Safely read ``<sleeve>/ticks.parquet`` and return standardized tick/hourly returns (<= ``max_obs``)."""
+    path = Path(ticks_path)
+    if not path.is_file():
+        return []
+    try:
+        df = pd.read_parquet(path)
+    except Exception:
+        return []
+    if df is None or df.empty:
+        return []
+
+    work = df
+    ts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
+    if ts_col is not None:
+        try:
+            ts_series = pd.to_numeric(work[ts_col], errors="coerce")
+            valid_ts = ts_series.notna()
+            if valid_ts.any():
+                work = work.loc[valid_ts].copy()
+                work["_cusum_ts"] = ts_series.loc[valid_ts].astype("int64")
+                work = work.sort_values("_cusum_ts").drop_duplicates(subset=["_cusum_ts"], keep="last")
+        except Exception:
+            pass
+
+    val_col: str | None = None
+    vals: np.ndarray | None = None
+    for cand in ("share_price_net", "net_share_price", "share_price", "equity_usd", "net_equity_usd"):
+        if cand not in work.columns:
+            continue
+        series = pd.to_numeric(work[cand], errors="coerce").dropna().to_numpy(dtype=np.float64)
+        series = series[np.isfinite(series) & (series > 0.0)]
+        if series.size >= 2:
+            val_col = cand
+            vals = series
+            break
+    if val_col is None or vals is None or vals.size < 2:
+        return []
+
+    rets = np.diff(vals) / vals[:-1]
+    rets = rets[np.isfinite(rets)]
+    if rets.size == 0:
+        return []
+    return standardize_returns_for_cusum(rets, max_obs=max_obs, vol_floor=vol_floor)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1671,6 +1773,8 @@ def collect_desk_sleeve_metrics(
         out[s_name].setdefault("daily_returns", daily_rets)
         out[s_name].setdefault("days_tracked", days_tracked)
         out[s_name].setdefault("elapsed_days", round(elapsed_days, 3))
+        if "cusum_z_returns" not in out[s_name]:
+            out[s_name]["cusum_z_returns"] = extract_ticks_parquet_z_returns(t_path)
     return out
 
 
@@ -2972,6 +3076,8 @@ def compute_autopilot_target_weights(
     daily_closes: dict[str, list[float]] | None = None,
     enable_dynamic_idle_floor_release: bool | None = None,
     idle_floor_release_telemetry_out: dict[str, Any] | None = None,
+    enable_cusum_alpha_brake: bool | None = None,
+    cusum_decay_telemetry_out: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Compute Neutral-Autopilot-style target weights honoring hard risk & diversification bounds."""
     if cfg.enable_cta_regime_gate and not _is_cta_regime_active(daily_closes, cfg=cfg, btc_dvol=btc_dvol):
@@ -3343,9 +3449,30 @@ def compute_autopilot_target_weights(
 
     internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
 
+    # Opt-in CUSUM alpha-decay brake (default False): evaluates one-sided Page CUSUM per active sleeve
+    # and smoothly scales down raw weight, cap, and floor by ``budget_scale`` on ``warn`` / ``quarantine``.
+    eff_cusum_alpha_brake = _resolve_cusum_alpha_brake(cfg, enable_cusum_alpha_brake)
+    cusum_states: dict[str, CusumDecayState] = {}
+    cusum_scale_by_sleeve: dict[str, float] = {}
+    if eff_cusum_alpha_brake:
+        for n in eligible_mn:
+            s_inf = sleeves.get(n) or {}
+            z_src = s_inf.get("standardized_returns") or s_inf.get("cusum_z_returns")
+            if isinstance(z_src, (list, tuple)) and z_src:
+                z_rets = [float(v) for v in z_src if not isinstance(v, bool) and math.isfinite(float(v))]
+            else:
+                z_rets = standardize_returns_for_cusum(rets_map.get(n) or [])
+            cs = evaluate_cusum_alpha_decay(n, z_rets)
+            cusum_states[n] = cs
+            if cs.status in {"warn", "quarantine"} and cs.budget_scale < 1.0 - 1e-9:
+                cusum_scale_by_sleeve[n] = max(0.0, min(1.0, float(cs.budget_scale)))
+        for n, b_scale in cusum_scale_by_sleeve.items():
+            if n in raw:
+                raw[n] = max(0.0, float(raw[n]) * b_scale)
+
     # Normalize & iteratively water-fill clip to per-sleeve cap (preserving already-capped sleeves)
     def _sleeve_cap(name: str) -> float:
-        return _compute_sleeve_hard_cap(
+        base_cap = _compute_sleeve_hard_cap(
             name,
             sleeves,
             cfg=cfg,
@@ -3353,6 +3480,9 @@ def compute_autopilot_target_weights(
             sa_confirmed=sa_confirmed,
             ma_confirmed=ma_confirmed,
         )
+        if name in cusum_scale_by_sleeve:
+            return base_cap * cusum_scale_by_sleeve[name]
+        return base_cap
 
     tot = sum(raw.values()) or 1.0
     mn_weights = {n: raw[n] / tot * mn_budget for n in eligible_mn}
@@ -3379,7 +3509,7 @@ def compute_autopilot_target_weights(
         excess = ind_excess + xs_excess
         if excess <= 1e-9:
             break
-        under = [n for n in mn_weights if n not in capped]
+        under = [n for n in mn_weights if n not in capped and n not in cusum_scale_by_sleeve]
         if not under:
             reserve_w += excess
             break
@@ -3485,6 +3615,17 @@ def compute_autopilot_target_weights(
         dynamic_floor_specs_base.append(
             ("xsec_alpha_paper", min(cfg.min_xsec_alpha_weight, _sleeve_cap("xsec_alpha_paper")), 0.98)
         )
+    if cusum_scale_by_sleeve:
+        dynamic_floor_specs_base = [
+            (
+                s_name,
+                min(s_fl * cusum_scale_by_sleeve[s_name], _sleeve_cap(s_name))
+                if s_name in cusum_scale_by_sleeve
+                else s_fl,
+                eq_m,
+            )
+            for s_name, s_fl, eq_m in dynamic_floor_specs_base
+        ]
 
     dynamic_adjusted_floors: dict[str, float] = {}
     dynamic_released_by_sleeve: dict[str, float] = {}
@@ -3782,6 +3923,7 @@ def compute_autopilot_target_weights(
                 n
                 for n in eligible_mn
                 if n not in idle_released_sleeves
+                and n not in cusum_scale_by_sleeve
                 and (
                     _int_safe((sleeves.get(n) or {}).get("positions_count"), 0) > 0
                     or _f((sleeves.get(n) or {}).get("deployed_frac"), 0.0) >= 0.05
@@ -3958,7 +4100,7 @@ def compute_autopilot_target_weights(
             for n in sorted(eligible_mn, key=lambda k: (est_apr_by_mn[k], final.get(k, 0.0)), reverse=True):
                 if excess_t0 <= 1e-6:
                     break
-                if n in idle_released_sleeves:
+                if n in idle_released_sleeves or n in cusum_scale_by_sleeve:
                     continue
                 if n not in _EVENT_ALPHA_SLEEVES and est_apr_by_mn[n] < t0_apr_cap:
                     continue
@@ -4021,6 +4163,24 @@ def compute_autopilot_target_weights(
                     k: round(float(v), 6) for k, v in sorted(dynamic_released_by_sleeve.items())
                 },
                 "reallocated_weight": round(float(idle_floor_reallocated_w), 6),
+            }
+        )
+    if cusum_decay_telemetry_out is not None:
+        cusum_decay_telemetry_out.clear()
+        cusum_decay_telemetry_out.update(
+            {
+                "enabled": bool(eff_cusum_alpha_brake),
+                "braked_sleeves": sorted(cusum_scale_by_sleeve.keys()),
+                "quarantined_sleeves": sorted(
+                    k for k, st in cusum_states.items() if st.status == "quarantine"
+                ),
+                "warn_sleeves": sorted(
+                    k for k, st in cusum_states.items() if st.status == "warn"
+                ),
+                "budget_scales": {
+                    k: round(float(v), 6) for k, v in sorted(cusum_scale_by_sleeve.items())
+                },
+                "sleeves": {k: st.to_dict() for k, st in sorted(cusum_states.items())},
             }
         )
     return final
@@ -4389,6 +4549,7 @@ def run_autopilot_tick(
     info_url: str = HL_INFO_URL,
     btc_dvol: float | None = None,
     enable_dynamic_idle_floor_release: bool | None = None,
+    enable_cusum_alpha_brake: bool | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Neutral-Autopilot multi-strategy portfolio tick with deadband rebalancing."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -5036,6 +5197,7 @@ def run_autopilot_tick(
         closes_map=closes_map,
     )
     dynamic_idle_floor_telemetry: dict[str, Any] = {}
+    cusum_decay_telemetry: dict[str, Any] = {}
     target_weights = compute_autopilot_target_weights(
         sleeves,
         cta_active=cta_active_tick,
@@ -5047,6 +5209,8 @@ def run_autopilot_tick(
         daily_closes=closes_map,
         enable_dynamic_idle_floor_release=enable_dynamic_idle_floor_release,
         idle_floor_release_telemetry_out=dynamic_idle_floor_telemetry,
+        enable_cusum_alpha_brake=enable_cusum_alpha_brake,
+        cusum_decay_telemetry_out=cusum_decay_telemetry,
     )
 
     alloc_usd: dict[str, float] = dict(state.get("sleeve_allocations_usd") or {})
@@ -7590,6 +7754,7 @@ def run_autopilot_tick(
                 "liquidity_ladder": liquidity_ladder,
                 "dd_brake_actions": dd_brake_actions,
                 "dynamic_idle_floor_release": dynamic_idle_floor_telemetry,
+                "cusum_decay_brake": cusum_decay_telemetry,
                 "smart_autopilot": smart_autopilot_regime_summary,
             },
         }

@@ -245,6 +245,24 @@ def _soft_persistence_env_enabled() -> bool:
     }
 
 
+def _resolve_soft_persistence_tier0_roe_floor_pct(
+    eff_idle_apr_pct: float,
+    data_root: Path,
+    *,
+    fallback_floor_pct: float = 7.0,
+) -> float:
+    """Return strict Tier-0 ROE floor (%) for soft-persistence starter entries (INV-04 guard)."""
+    tier0_apr = float(eff_idle_apr_pct) if eff_idle_apr_pct > 0.0 else 0.0
+    if tier0_apr <= 0.0:
+        tier0_apr = float(
+            resolve_live_reserve_benchmark_apr(
+                data_root,
+                default_tier0_apr_pct=fallback_floor_pct,
+            )[0]
+        )
+    return max(tier0_apr, float(fallback_floor_pct))
+
+
 def _f(v: object, default: float = 0.0) -> float:
     if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
         return default
@@ -1951,7 +1969,7 @@ def run_cross_dex_paper_tick(
                 and mark_basis_dir >= (cfg.combo_min_exec_basis_bps - 2.0)
             )
             passes_persist = spread_apr >= cfg.entry_apr_pct and streak >= cfg.min_persistence_ticks
-            soft_persistence_starter_used = (
+            soft_persist_base_ok = (
                 eff_soft_persist_enabled
                 and (not passes_persist)
                 and (not could_be_combo)
@@ -1961,8 +1979,31 @@ def run_cross_dex_paper_tick(
                 and ((not cfg.use_ewma_entry_gate) or ewma_apr >= cfg.entry_apr_pct)
                 and (streak >= 1 or spread_apr >= eff_soft_persist_hurdle_mult * cfg.entry_apr_pct)
             )
+            starter_roe_floor_pct = (
+                _resolve_soft_persistence_tier0_roe_floor_pct(eff_idle_apr_pct, state_dir.parent)
+                if soft_persist_base_ok
+                else 0.0
+            )
+            starter_eff_spread_pre = min(spread_apr, ewma_apr) if ewma_apr > 0.0 else spread_apr
+            starter_locked_roe_pre = starter_eff_spread_pre * (max(float(cfg.per_leg_leverage), 1.0) / 2.0)
+            soft_persistence_starter_used = (
+                soft_persist_base_ok and starter_locked_roe_pre >= starter_roe_floor_pct
+            )
             if not (passes_persist or could_be_combo or soft_persistence_starter_used):
-                if spread_apr >= cfg.entry_apr_pct or (
+                if soft_persist_base_ok and starter_locked_roe_pre < starter_roe_floor_pct:
+                    gated_stats["skipped_persistence"] += 1
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=starter_locked_roe_pre,
+                        reason="roe_hurdle",
+                        detail=f"soft_persistence_below_tier0_roe({starter_locked_roe_pre:.2f}%<{starter_roe_floor_pct:.2f}%)",
+                        direction=direction,
+                        short_hl=short_hl,
+                    )
+                elif spread_apr >= cfg.entry_apr_pct or (
                     cfg.enable_basis_carry_combo and spread_apr >= cfg.combo_min_apr_pct and not combo_persist_ok
                 ):
                     gated_stats["skipped_persistence"] += 1
@@ -2751,23 +2792,31 @@ def run_cross_dex_paper_tick(
                 )
                 continue
             if soft_persistence_starter_used:
+                starter_eff_spread = min(spread_apr, ewma_apr) if ewma_apr > 0.0 else spread_apr
+                starter_locked_cap = max(1.0, total_locked_capital_usd)
+                starter_locked_roe_pct = starter_eff_spread * (eff_clip_usd / starter_locked_cap)
                 starter_net_roe = compute_carry_net_roe_apr(
-                    spread_apr_pct=min(spread_apr, ewma_apr) if ewma_apr > 0.0 else spread_apr,
+                    spread_apr_pct=starter_eff_spread,
                     leg_notional_usd=eff_clip_usd,
-                    total_locked_capital_usd=max(1.0, total_locked_capital_usd),
+                    total_locked_capital_usd=starter_locked_cap,
                     rt_cost_bps=full_rt_cost_bps,
                     amort_days=cfg.roe_hurdle_amort_days,
                 )
-                if starter_net_roe < 0.0:
+                if starter_locked_roe_pct < starter_roe_floor_pct or starter_net_roe < 0.0:
                     gated_stats["skipped_persistence"] += 1
+                    below_tier0 = starter_locked_roe_pct < starter_roe_floor_pct
                     record_gate_rejection(
                         state,
                         ts_ms=ts_ms,
                         symbol=coin,
                         venue=other_dex,
-                        apr_pct=spread_apr,
-                        reason="persistence",
-                        detail=f"soft_persistence_neg_net_carry({starter_net_roe:.2f}%)",
+                        apr_pct=starter_locked_roe_pct if below_tier0 else spread_apr,
+                        reason="roe_hurdle" if below_tier0 else "persistence",
+                        detail=(
+                            f"soft_persistence_below_tier0_roe({starter_locked_roe_pct:.2f}%<{starter_roe_floor_pct:.2f}%)"
+                            if below_tier0
+                            else f"soft_persistence_neg_net_carry({starter_net_roe:.2f}%)"
+                        ),
                         direction=direction,
                         short_hl=short_hl,
                     )
