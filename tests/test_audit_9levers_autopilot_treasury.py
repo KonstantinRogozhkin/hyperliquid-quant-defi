@@ -476,7 +476,7 @@ def test_scheduler_wires_all_9_lever_production_flags(tmp_path: Path) -> None:
 
     assert "--target-hlp-reserve-weight" in ap_cmd and "0.08" in ap_cmd
     assert "--max-hlp-reserve-weight" in ap_cmd and "0.15" in ap_cmd
-    assert "--max-yield-stack-weight" in ap_cmd and "0.20" in ap_cmd
+    assert "--max-yield-stack-weight" in ap_cmd and ap_cmd[ap_cmd.index("--max-yield-stack-weight") + 1] == "0.35"
     assert "--reserve-to-alpha-cooldown-hours" in ap_cmd and "4.0" in ap_cmd
     assert "--min-crisis-cta-floor-weight" in ap_cmd and "0.08" in ap_cmd
     assert "--micro-alpha-unproven-cap-weight" in ap_cmd and "0.0" in ap_cmd

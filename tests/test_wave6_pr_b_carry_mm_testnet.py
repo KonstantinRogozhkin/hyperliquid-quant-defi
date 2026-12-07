@@ -422,7 +422,7 @@ def test_boros_payback_hold_mult_and_scheduler_28d_maturity(tmp_path: Path) -> N
     jobs = {j.name: j for j in sched.build_job_specs()}
     br_cmd = jobs["boros_paper"].build_command(ROOT, tmp_path, False)
     idx_ttm = br_cmd.index("--min-days-to-maturity")
-    assert br_cmd[idx_ttm + 1] == "28.0"
+    assert br_cmd[idx_ttm + 1] == "10.0"
     idx_pb = br_cmd.index("--min-payback-hold-mult")
     assert br_cmd[idx_pb + 1] == "1.5"
 

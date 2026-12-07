@@ -17,6 +17,7 @@ import math
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -53,8 +54,11 @@ from hl_quant.market_data_bus import (  # noqa: E402
     default_market_snapshot_path,
 )
 from hl_quant.order_ledger import (  # noqa: E402
+    NON_TERMINAL_STATES,
     OrderEventType,
     OrderLedger,
+    OrderRecord,
+    OrderState,
     default_order_ledger_path,
 )
 
@@ -115,6 +119,8 @@ def _sync_paper_adapter_from_snapshot(
     snap: MarketDataSnapshot,
     registry: InstrumentRegistry,
 ) -> None:
+    if snap.seq > 0 and getattr(adapter, "_last_synced_bus_seq", None) == snap.seq and adapter.books:
+        return
     books = {}
     for coin, bk in snap.books_by_coin.items():
         books[coin] = bk.to_l2_top_book()
@@ -129,6 +135,8 @@ def _sync_paper_adapter_from_snapshot(
             )
     if books:
         adapter.update_books(books)
+    if snap.seq > 0:
+        adapter._last_synced_bus_seq = snap.seq  # type: ignore[attr-defined]
 
 
 def _state_path(data_root: Path) -> Path:
@@ -161,6 +169,172 @@ def _extract_resting_oid(envelope: Mapping[str, Any]) -> int | None:
     return None
 
 
+_BUY_SIDES = frozenset({"buy", "b", "long", "bid"})
+_SELL_SIDES = frozenset({"sell", "s", "a", "short", "ask"})
+_UNTRACKED_EVENTS = frozenset(
+    {
+        OrderEventType.UNTRACKED_EXCHANGE_ORDER.value,
+        OrderEventType.UNTRACKED_EXCHANGE_POSITION.value,
+    }
+)
+
+
+def _side_sign_local(side: str) -> float:
+    s = str(side or "").strip().lower()
+    if s in _BUY_SIDES:
+        return 1.0
+    if s in _SELL_SIDES:
+        return -1.0
+    return 0.0
+
+
+def _order_record_to_state(rec: OrderRecord) -> dict[str, Any]:
+    fill_notional = (rec.avg_fill_px * rec.filled_sz) if (rec.avg_fill_px is not None and rec.filled_sz > 0.0) else 0.0
+    weighted_fill_sz = rec.filled_sz if (rec.avg_fill_px is not None and rec.filled_sz > 0.0) else 0.0
+    return {
+        "cloid": rec.cloid,
+        "oid": rec.oid,
+        "venue": rec.venue,
+        "strategy_id": rec.strategy_id,
+        "coin": rec.coin,
+        "side": rec.side,
+        "tif": rec.tif,
+        "reduce_only": rec.reduce_only,
+        "state": rec.state,
+        "limit_px": rec.limit_px,
+        "order_sz": rec.order_sz,
+        "filled_sz": rec.filled_sz,
+        "fill_notional": fill_notional,
+        "weighted_fill_sz": weighted_fill_sz,
+        "cum_fee_usd": rec.cum_fee_usd,
+        "created_ms": rec.created_ms,
+        "updated_ms": rec.updated_ms,
+        "event_count": rec.event_count,
+    }
+
+
+def _apply_row_to_order_state(st: dict[str, Any] | None, row: sqlite3.Row) -> dict[str, Any]:
+    ev = OrderEventType(str(row["event_type"]))
+    ts_v = int(row["ts_ms"])
+    if st is None:
+        st = {
+            "cloid": str(row["cloid"]),
+            "oid": None,
+            "venue": str(row["venue"]),
+            "strategy_id": str(row["strategy_id"]),
+            "coin": str(row["coin"]),
+            "side": str(row["side"]),
+            "tif": str(row["tif"]),
+            "reduce_only": bool(row["reduce_only"]),
+            "state": OrderState.PENDING_SUBMIT,
+            "limit_px": None,
+            "order_sz": None,
+            "filled_sz": 0.0,
+            "fill_notional": 0.0,
+            "weighted_fill_sz": 0.0,
+            "cum_fee_usd": 0.0,
+            "created_ms": ts_v,
+            "updated_ms": ts_v,
+            "event_count": 0,
+        }
+    st["event_count"] = int(st["event_count"]) + 1
+    if ts_v < int(st["created_ms"]):
+        st["created_ms"] = ts_v
+    if ts_v > int(st["updated_ms"]):
+        st["updated_ms"] = ts_v
+    if row["oid"] is not None:
+        st["oid"] = int(row["oid"])
+    if not st["venue"] and row["venue"]:
+        st["venue"] = str(row["venue"])
+    if not st["strategy_id"] and row["strategy_id"]:
+        st["strategy_id"] = str(row["strategy_id"])
+    if not st["coin"] and row["coin"]:
+        st["coin"] = str(row["coin"])
+    if not st["side"] and row["side"]:
+        st["side"] = str(row["side"])
+    if ev in {OrderEventType.INTENT_CREATED, OrderEventType.ORDER_SUBMITTED, OrderEventType.ORDER_ACK_RESTING}:
+        if row["tif"]:
+            st["tif"] = str(row["tif"])
+        st["reduce_only"] = bool(row["reduce_only"])
+    if row["limit_px"] is not None:
+        st["limit_px"] = float(row["limit_px"])
+    if row["order_sz"] is not None:
+        st["order_sz"] = float(row["order_sz"])
+
+    f_sz = float(row["fill_sz"] or 0.0)
+    f_px = float(row["fill_px"]) if row["fill_px"] is not None else None
+    fee_v = float(row["fee_usd"] or 0.0)
+    if f_sz > 0.0:
+        st["filled_sz"] = float(st["filled_sz"]) + f_sz
+        if f_px is not None:
+            st["fill_notional"] = float(st["fill_notional"]) + f_sz * f_px
+            st["weighted_fill_sz"] = float(st["weighted_fill_sz"]) + f_sz
+    st["cum_fee_usd"] = float(st["cum_fee_usd"]) + fee_v
+
+    state: OrderState = st["state"]
+    filled_sz = float(st["filled_sz"])
+    order_sz = st["order_sz"]
+    if ev == OrderEventType.INTENT_CREATED:
+        state = OrderState.PENDING_SUBMIT
+    elif ev == OrderEventType.ORDER_SUBMITTED:
+        if state == OrderState.PENDING_SUBMIT:
+            state = OrderState.SUBMITTED
+    elif ev == OrderEventType.ORDER_ACK_RESTING:
+        if state in {OrderState.PENDING_SUBMIT, OrderState.SUBMITTED}:
+            state = OrderState.PARTIALLY_FILLED if filled_sz > 0.0 else OrderState.OPEN
+    elif ev == OrderEventType.ORDER_PARTIAL_FILL:
+        if order_sz is not None and order_sz > 0.0 and filled_sz >= order_sz - 1e-9:
+            state = OrderState.FILLED
+        elif state in NON_TERMINAL_STATES:
+            state = OrderState.PARTIALLY_FILLED
+    elif ev == OrderEventType.ORDER_FILLED:
+        state = OrderState.FILLED
+    elif ev == OrderEventType.ORDER_REJECTED:
+        state = OrderState.REJECTED
+    elif ev == OrderEventType.CANCEL_REQUESTED:
+        if state in NON_TERMINAL_STATES:
+            state = OrderState.CANCEL_PENDING
+    elif ev == OrderEventType.ORDER_CANCELLED:
+        state = OrderState.CANCELLED
+    elif ev == OrderEventType.RECONCILED_OPEN:
+        if filled_sz > 0.0 and (order_sz is None or filled_sz < order_sz - 1e-9):
+            state = OrderState.PARTIALLY_FILLED
+        else:
+            state = OrderState.OPEN
+    elif ev == OrderEventType.RECONCILED_FILLED:
+        state = OrderState.FILLED
+    elif ev == OrderEventType.RECONCILED_CANCELLED:
+        state = OrderState.CANCELLED
+    elif ev == OrderEventType.LOST_IN_FLIGHT:
+        state = OrderState.LOST_IN_FLIGHT
+    st["state"] = state
+    return st
+
+
+def _order_state_to_dict(st: Mapping[str, Any]) -> dict[str, Any]:
+    w_sz = float(st["weighted_fill_sz"])
+    avg_fill_px = (float(st["fill_notional"]) / w_sz) if w_sz > 0.0 else None
+    return {
+        "cloid": st["cloid"],
+        "oid": st["oid"],
+        "venue": st["venue"],
+        "strategy_id": st["strategy_id"],
+        "coin": st["coin"],
+        "side": st["side"],
+        "tif": st["tif"],
+        "reduce_only": bool(st["reduce_only"]),
+        "state": st["state"].value,
+        "limit_px": st["limit_px"],
+        "order_sz": st["order_sz"],
+        "filled_sz": float(st["filled_sz"]),
+        "avg_fill_px": avg_fill_px,
+        "cum_fee_usd": float(st["cum_fee_usd"]),
+        "created_ms": int(st["created_ms"]),
+        "updated_ms": int(st["updated_ms"]),
+        "event_count": int(st["event_count"]),
+    }
+
+
 class _ShadowLedgerRecorder:
     """Records offline shadow/paper quote lifecycle events & SLO telemetry into ``OrderLedger``.
 
@@ -178,15 +352,30 @@ class _ShadowLedgerRecorder:
         shadow_dry_run: bool,
         owns_ledger: bool = False,
         max_latency_samples: int = 256,
+        summary_interval_ms: int = 15_000,
+        checkpoint_interval_sec: float = 60.0,
+        checkpoint_every_writes: int = 200,
     ) -> None:
         self.execution_core = execution_core
         self.summary_path = Path(summary_path)
         self.shadow_dry_run = bool(shadow_dry_run)
         self._owns_ledger = bool(owns_ledger)
         self.resting_by_coin: dict[str, list[tuple[int, str]]] = {}
+        self.last_quote_by_coin: dict[str, tuple[float | None, float, bool, float | None, float, bool]] = {}
         self.latencies_ms: deque[float] = deque(maxlen=max(16, int(max_latency_samples)))
+        self.summary_interval_ms: int = max(0, int(summary_interval_ms))
+        self.checkpoint_interval_sec: float = max(1.0, float(checkpoint_interval_sec))
+        self.checkpoint_every_writes: int = max(1, int(checkpoint_every_writes))
         self.dirty: bool = False
         self.flushed_once: bool = False
+
+        self._cache_initialized: bool = False
+        self._last_scanned_seq: int = 0
+        self._counts_by_type: dict[str, int] = {}
+        self._open_orders_by_cloid: dict[str, dict[str, Any]] = {}
+        self._net_positions: dict[str, float] = {}
+        self._writes_since_checkpoint: int = 0
+        self._last_checkpoint_mono: float = time.monotonic()
 
     def _cancel_coins(self, coins: Sequence[str]) -> int:
         adapter = self.execution_core.adapter
@@ -194,6 +383,7 @@ class _ShadowLedgerRecorder:
             return 0
         payload: list[dict[str, Any]] = []
         for coin in coins:
+            self.last_quote_by_coin.pop(coin, None)
             resting = self.resting_by_coin.pop(coin, None)
             if resting:
                 for oid, cloid in resting:
@@ -218,6 +408,7 @@ class _ShadowLedgerRecorder:
         t0_ns: int,
         ts_ms: int,
     ) -> None:
+        _ = prev_quotes
         if self.shadow_dry_run and isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
             if report.halted:
                 self.cancel_all_resting()
@@ -226,55 +417,54 @@ class _ShadowLedgerRecorder:
                 return
 
             curr_quotes = runner.active_quotes
+            desired_by_coin: dict[str, tuple[float | None, float, bool, float | None, float, bool]] = {}
+            for coin, curr in curr_quotes.items():
+                decision = runner.last_decisions.get(coin)
+                raw_bid_px = decision.bid_px if decision is not None else curr.get("bid_px")
+                bid_px = float(raw_bid_px) if raw_bid_px is not None else None
+                bid_sz = float(decision.bid_sz if decision is not None else (curr.get("bid_sz") or 0.0))
+                bid_ro = bool(decision.bid_reduce_only) if decision is not None else False
+                raw_ask_px = decision.ask_px if decision is not None else curr.get("ask_px")
+                ask_px = float(raw_ask_px) if raw_ask_px is not None else None
+                ask_sz = float(decision.ask_sz if decision is not None else (curr.get("ask_sz") or 0.0))
+                ask_ro = bool(decision.ask_reduce_only) if decision is not None else False
+                desired_by_coin[coin] = (bid_px, bid_sz, bid_ro, ask_px, ask_sz, ask_ro)
+
             coins_to_cancel: list[str] = []
             for coin in sorted(self.resting_by_coin.keys()):
-                curr = curr_quotes.get(coin)
-                prev = prev_quotes.get(coin)
-                if curr is None:
-                    coins_to_cancel.append(coin)
-                elif prev is None or int(curr.get("quoted_ts_ms", 0)) != int(prev.get("quoted_ts_ms", 0)):
+                sig = desired_by_coin.get(coin)
+                if sig is None or self.last_quote_by_coin.get(coin) != sig:
                     coins_to_cancel.append(coin)
             if coins_to_cancel:
                 self._cancel_coins(coins_to_cancel)
 
             for coin in sorted(curr_quotes.keys()):
-                curr = curr_quotes[coin]
-                prev = prev_quotes.get(coin)
-                refreshed = (
-                    prev is None
-                    or int(curr.get("quoted_ts_ms", 0)) != int(prev.get("quoted_ts_ms", 0))
-                )
-                if not refreshed:
+                sig = desired_by_coin[coin]
+                if coin in self.resting_by_coin and self.last_quote_by_coin.get(coin) == sig:
                     continue
-                decision = runner.last_decisions.get(coin)
+                bid_px, bid_sz, bid_ro, ask_px, ask_sz, ask_ro = sig
                 planned: list[PlannedOrder] = []
-                bid_px = decision.bid_px if decision is not None else curr.get("bid_px")
-                bid_sz = float(decision.bid_sz if decision is not None else (curr.get("bid_sz") or 0.0))
-                bid_ro = bool(decision.bid_reduce_only) if decision is not None else False
                 if bid_px is not None and bid_sz > 0.0:
                     planned.append(
                         PlannedOrder(
                             coin=coin,
                             side="buy",
                             sz=bid_sz,
-                            limit_px=float(bid_px),
-                            notional_usd=round(float(bid_px) * bid_sz, 2),
+                            limit_px=bid_px,
+                            notional_usd=round(bid_px * bid_sz, 2),
                             tif="Alo",
                             reduce_only=bid_ro,
                             child_index=0,
                         )
                     )
-                ask_px = decision.ask_px if decision is not None else curr.get("ask_px")
-                ask_sz = float(decision.ask_sz if decision is not None else (curr.get("ask_sz") or 0.0))
-                ask_ro = bool(decision.ask_reduce_only) if decision is not None else False
                 if ask_px is not None and ask_sz > 0.0:
                     planned.append(
                         PlannedOrder(
                             coin=coin,
                             side="sell",
                             sz=ask_sz,
-                            limit_px=float(ask_px),
-                            notional_usd=round(float(ask_px) * ask_sz, 2),
+                            limit_px=ask_px,
+                            notional_usd=round(ask_px * ask_sz, 2),
                             tif="Alo",
                             reduce_only=ask_ro,
                             child_index=len(planned),
@@ -294,6 +484,9 @@ class _ShadowLedgerRecorder:
                         resting.append((oid, str(order.cloid or "")))
                 if resting:
                     self.resting_by_coin[coin] = resting
+                    self.last_quote_by_coin[coin] = sig
+                else:
+                    self.last_quote_by_coin.pop(coin, None)
                 ack_ms = max(0.0, (time.perf_counter_ns() - t0_ns) / 1_000_000.0)
                 if math.isfinite(ack_ms):
                     self.latencies_ms.append(round(ack_ms, 3))
@@ -310,20 +503,88 @@ class _ShadowLedgerRecorder:
                 self.latencies_ms.append(round(ack_ms, 3))
             self.dirty = True
 
+    def _sync_incremental_ledger_state(self, ledger: OrderLedger) -> None:
+        conn = ledger._require_conn()
+        if not self._cache_initialized:
+            max_row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM order_events").fetchone()
+            self._last_scanned_seq = int(max_row["max_seq"]) if max_row is not None else 0
+            counts_rows = conn.execute(
+                "SELECT event_type, COUNT(*) AS cnt FROM order_events GROUP BY event_type"
+            ).fetchall()
+            self._counts_by_type = {str(r["event_type"]): int(r["cnt"]) for r in counts_rows}
+            self._open_orders_by_cloid = {
+                rec.cloid: _order_record_to_state(rec) for rec in ledger.get_open_orders()
+            }
+            self._net_positions = dict(ledger.get_net_positions())
+            self._cache_initialized = True
+            return
+
+        new_rows = conn.execute(
+            "SELECT * FROM order_events WHERE seq > ? ORDER BY seq ASC",
+            (self._last_scanned_seq,),
+        ).fetchall()
+        for row in new_rows:
+            self._last_scanned_seq = int(row["seq"])
+            ev_str = str(row["event_type"])
+            self._counts_by_type[ev_str] = self._counts_by_type.get(ev_str, 0) + 1
+            self._writes_since_checkpoint += 1
+
+            f_sz = float(row["fill_sz"] or 0.0)
+            if f_sz > 0.0:
+                sign = _side_sign_local(str(row["side"]))
+                if sign != 0.0:
+                    coin = str(row["coin"])
+                    self._net_positions[coin] = self._net_positions.get(coin, 0.0) + sign * f_sz
+
+            if ev_str in _UNTRACKED_EVENTS:
+                continue
+            cloid = str(row["cloid"])
+            st = self._open_orders_by_cloid.get(cloid)
+            if st is None and ev_str == OrderEventType.RECONCILED_OPEN.value:
+                rec = ledger.get_order(cloid)
+                if rec is not None and rec.state in NON_TERMINAL_STATES:
+                    self._open_orders_by_cloid[cloid] = _order_record_to_state(rec)
+                continue
+            updated = _apply_row_to_order_state(st, row)
+            if updated["state"] in NON_TERMINAL_STATES:
+                self._open_orders_by_cloid[cloid] = updated
+            else:
+                self._open_orders_by_cloid.pop(cloid, None)
+
+    def _maybe_checkpoint_wal(self, ledger: OrderLedger, *, force: bool = False) -> None:
+        now_mono = time.monotonic()
+        if not force:
+            if self._writes_since_checkpoint <= 0:
+                return
+            due_writes = self._writes_since_checkpoint >= self.checkpoint_every_writes
+            due_time = (now_mono - self._last_checkpoint_mono) >= self.checkpoint_interval_sec
+            if not (due_writes or due_time):
+                return
+        try:
+            ledger.wal_checkpoint("TRUNCATE")
+        except sqlite3.DatabaseError:
+            pass
+        self._writes_since_checkpoint = 0
+        self._last_checkpoint_mono = now_mono
+
     def export_summary(self, *, now_ms: int) -> dict[str, Any]:
         ledger = self.execution_core.ledger
         if ledger is None:
             return {}
         conn = ledger._require_conn()
-        counts_rows = conn.execute(
-            "SELECT event_type, COUNT(*) AS cnt FROM order_events GROUP BY event_type"
-        ).fetchall()
-        counts_by_type: dict[str, int] = {
-            str(r["event_type"]): int(r["cnt"]) for r in counts_rows
-        }
+        self._sync_incremental_ledger_state(ledger)
+        self._maybe_checkpoint_wal(ledger)
+
+        counts_by_type = self._counts_by_type
         total_events = sum(counts_by_type.values())
-        open_orders_list = [rec.to_dict() for rec in ledger.get_open_orders()]
-        net_positions = {c: round(q, 10) for c, q in ledger.get_net_positions().items()}
+        open_states = sorted(
+            self._open_orders_by_cloid.values(),
+            key=lambda st: (int(st["created_ms"]), str(st["cloid"])),
+        )
+        open_orders_list = [_order_state_to_dict(st) for st in open_states]
+        net_positions = {
+            c: round(q, 10) for c, q in sorted(self._net_positions.items()) if abs(q) > 1e-12
+        }
 
         last_row = conn.execute(
             "SELECT run_id, ts_ms, ok, breaches_json, summary_json FROM reconciliation_runs ORDER BY run_id DESC LIMIT 1"
@@ -383,6 +644,8 @@ class _ShadowLedgerRecorder:
 
     def close(self) -> None:
         if self._owns_ledger and self.execution_core.ledger is not None:
+            if self._writes_since_checkpoint > 0:
+                self._maybe_checkpoint_wal(self.execution_core.ledger, force=True)
             self.execution_core.ledger.close()
 
 
@@ -914,9 +1177,14 @@ def main(
                 prev_flushed_state = last_state
                 last_state_flush_mono = now_mono
             if shadow_recorder is not None and shadow_recorder.dirty:
+                ledger_flush_ms = (
+                    max(shadow_recorder.summary_interval_ms, int(state_flush_interval_ms))
+                    if int(state_flush_interval_ms) > 0
+                    else 0
+                )
                 ledger_interval_elapsed = (
-                    int(state_flush_interval_ms) <= 0
-                    or (now_mono - last_ledger_flush_mono) * 1000.0 >= float(state_flush_interval_ms)
+                    ledger_flush_ms <= 0
+                    or (now_mono - last_ledger_flush_mono) * 1000.0 >= float(ledger_flush_ms)
                 )
                 if (not shadow_recorder.flushed_once) or ledger_interval_elapsed:
                     shadow_recorder.export_summary(

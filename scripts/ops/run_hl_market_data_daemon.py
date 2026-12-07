@@ -9,6 +9,7 @@ zero order execution. Persists atomic cross-process snapshots to
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 import json
 import os
 from pathlib import Path
@@ -65,6 +66,20 @@ def _parse_coins(raw: str) -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
+def resolve_daemon_coins(data_root: Path, base_coins: Sequence[str]) -> list[str]:
+    """Combine base/CLI coins with active non-toxic unified MM universe coins."""
+    merged = list(dict.fromkeys(str(c).strip() for c in base_coins if str(c).strip()))
+    try:
+        from hl_quant.domain.mm_universe import resolve_unified_mm_universe
+
+        uni = resolve_unified_mm_universe(Path(data_root))
+        if uni.selected_coins:
+            merged = list(dict.fromkeys([*merged, *uni.selected_coins]))
+    except Exception:
+        pass
+    return merged
+
+
 async def _run_daemon_async(
     *,
     data_root: Path,
@@ -73,16 +88,11 @@ async def _run_daemon_async(
     flush_interval_sec: float,
     full_snapshot_interval_sec: float = 2.5,
     max_stale_ms: int,
+    coin_refresh_interval_sec: float = 60.0,
 ) -> dict[str, object]:
     # Also subscribe to unified non-toxic MM coins so low-latency-runner never starves for L2 books.
-    try:
-        from hl_quant.domain.mm_universe import resolve_unified_mm_universe
-
-        uni = resolve_unified_mm_universe(Path(data_root))
-        if uni.selected_coins:
-            coins = list(dict.fromkeys([*coins, *uni.selected_coins]))
-    except Exception:
-        pass
+    base_coins = list(coins)
+    coins = resolve_daemon_coins(data_root, base_coins)
 
     store = SharedMarketSnapshotStore(data_root)
     bus = MarketDataBus(
@@ -96,6 +106,8 @@ async def _run_daemon_async(
         ws_url=HL_PUBLIC_WS_URL,
         flush_interval_sec=flush_interval_sec,
         full_snapshot_interval_sec=full_snapshot_interval_sec,
+        coin_refresh_fn=lambda: resolve_daemon_coins(data_root, base_coins),
+        coin_refresh_interval_sec=coin_refresh_interval_sec,
     )
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

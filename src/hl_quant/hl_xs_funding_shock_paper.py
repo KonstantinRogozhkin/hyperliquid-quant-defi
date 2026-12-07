@@ -36,16 +36,21 @@ def default_xs_funding_shock_config(
     min_day_vol_usd: float = 5_000_000.0,
     max_impact_spread_bps: float = 16.0,
     min_active_coins: int = 10,
-    max_single_coin_weight: float = 0.20,
+    max_single_coin_weight: float = 0.12,
     rebalance_interval_hours: float = 1.0,
     weight_ema_alpha: float = 0.08,
     rebalance_deadband_frac: float = 0.03,
     use_maker_alo: bool = True,
     idle_cash_lending_apr_pct: float | None = None,
     margin_buffer_share: float = 0.05,
-    blacklisted_coins: tuple[str, ...] = (),
+    blacklisted_coins: tuple[str, ...] | None = None,
 ) -> xsec.XSecAlphaConfig:
     """Return the validated ``FS_8_168_LIQ30_1hEMA08`` configuration for ``xs_funding_shock_paper``."""
+    eff_blacklist = (
+        xsec.DEFAULT_XS_BLACKLISTED_COINS
+        if blacklisted_coins is None
+        else tuple(blacklisted_coins)
+    )
     return xsec.XSecAlphaConfig(
         starting_capital_usd=starting_capital_usd,
         target_gross_leverage=target_gross_leverage,
@@ -78,7 +83,7 @@ def default_xs_funding_shock_config(
         dd_halt_entries_pct=12.0,
         idle_cash_lending_apr_pct=idle_cash_lending_apr_pct,
         margin_buffer_share=margin_buffer_share,
-        blacklisted_coins=blacklisted_coins,
+        blacklisted_coins=eff_blacklist,
         strategy_id=STRATEGY_ID,
     )
 

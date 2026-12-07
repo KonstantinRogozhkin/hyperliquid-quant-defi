@@ -56,6 +56,10 @@ _DIRECTIONAL_SLEEVE_TOKENS: tuple[str, ...] = ("cta", "directional")
 
 
 def _is_finite_number(val: object) -> bool:
+    if type(val) is float:
+        return math.isfinite(val)
+    if type(val) is int:
+        return True
     if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
         return False
     try:
@@ -124,13 +128,12 @@ def _project_l1_ball(v: np.ndarray, radius: float) -> np.ndarray:
     if r <= 0.0:
         return np.zeros_like(v)
     abs_v = np.abs(v)
-    if float(np.sum(abs_v)) <= r + 1e-12:
+    if float(abs_v.sum()) <= r + 1e-12:
         return v.copy()
     u = np.sort(abs_v)[::-1]
     cssv = np.cumsum(u) - r
     ind = np.arange(1, len(u) + 1, dtype=np.float64)
-    cond = u - cssv / ind > 0.0
-    rho = int(np.nonzero(cond)[0][-1])
+    rho = int(np.count_nonzero(u * ind > cssv)) - 1
     theta = float(cssv[rho] / (rho + 1))
     return np.sign(v) * np.maximum(abs_v - theta, 0.0)
 
@@ -245,10 +248,12 @@ def _project_box_l1_slab(
     d_rem = 0.0 if active_mask is None else float(np.sum(fixed[~mask]))
     b_rem = 0.0 if active_mask is None else float(np.dot(betas[~mask], fixed[~mask]))
     eps_tol = 1e-9
+    neg_box_cap = -box_cap
 
     for _ in range(max_iters):
         # 1. Box constraints
-        np.clip(x, -box_cap, box_cap, out=x)
+        np.minimum(x, box_cap, out=x)
+        np.maximum(x, neg_box_cap, out=x)
         if active_mask is not None:
             x[~mask] = fixed[~mask]
 
@@ -273,7 +278,8 @@ def _project_box_l1_slab(
             )
 
         # Re-clip box before feasibility check
-        np.clip(x, -box_cap, box_cap, out=x)
+        np.minimum(x, box_cap, out=x)
+        np.maximum(x, neg_box_cap, out=x)
         if active_mask is not None:
             x[~mask] = fixed[~mask]
 
@@ -385,6 +391,7 @@ class UnifiedPortfolioOptimizer:
         rejected: dict[str, str] = {}
         valid: list[tuple[TargetIntent, str, str, float]] = []
         ineligible_cache: dict[str, tuple[bool, str | None]] = {}
+        sym_cache: dict[str, str] = {}
 
         def _check_elig(sym: str) -> tuple[bool, str | None]:
             if self.registry is None:
@@ -401,7 +408,11 @@ class UnifiedPortfolioOptimizer:
             return res
 
         for idx, intent in enumerate(intents):
-            sym = canonicalize_coin(intent.symbol)
+            raw_sym = intent.symbol
+            sym = sym_cache.get(raw_sym)
+            if sym is None:
+                sym = canonicalize_coin(raw_sym)
+                sym_cache[raw_sym] = sym
             if not sym:
                 rejected[f"{intent.strategy_id or 'unknown'}:invalid_{idx}"] = "invalid_symbol"
                 continue
@@ -507,25 +518,34 @@ class UnifiedPortfolioOptimizer:
         fallback_sigma = var_btc * np.outer(betas, betas) + np.diag(idio_var)
 
         if cov_matrix is None:
-            return fallback_sigma + ridge * np.eye(n, dtype=np.float64)
+            fallback_sigma[np.diag_indices(n)] += ridge
+            return fallback_sigma
 
         arr = np.asarray(cov_matrix, dtype=np.float64)
         if arr.ndim != 2 or arr.shape[0] != arr.shape[1] or not np.all(np.isfinite(arr)):
             raise ValueError("cov_matrix must be a finite square 2D numpy array")
 
         sym_arr = 0.5 * (arr + arr.T)
-        # Project symmetrized custom covariance onto PSD cone before adding ridge
-        eigvals, eigvecs = np.linalg.eigh(sym_arr)
-        if float(np.min(eigvals)) < 0.0:
-            sym_arr = (eigvecs * np.maximum(eigvals, 0.0)) @ eigvecs.T
-            sym_arr = 0.5 * (sym_arr + sym_arr.T)
+        # Fast Cholesky PSD check; only fall back to eigh projection when negative eigenvalues exist
+        m_dim = sym_arr.shape[0]
+        psd_probe = sym_arr.copy()
+        psd_probe[np.diag_indices(m_dim)] += 1e-12
+        try:
+            np.linalg.cholesky(psd_probe)
+        except np.linalg.LinAlgError:
+            eigvals, eigvecs = np.linalg.eigh(sym_arr)
+            if float(np.min(eigvals)) < 0.0:
+                sym_arr = (eigvecs * np.maximum(eigvals, 0.0)) @ eigvecs.T
+                sym_arr = 0.5 * (sym_arr + sym_arr.T)
 
         if cov_symbols is None:
             if sym_arr.shape[0] != n:
                 raise ValueError(
                     f"cov_matrix shape {sym_arr.shape} does not match {n} coins when cov_symbols is omitted"
                 )
-            return sym_arr + ridge * np.eye(n, dtype=np.float64)
+            res = sym_arr.copy()
+            res[np.diag_indices(n)] += ridge
+            return res
 
         if len(cov_symbols) != sym_arr.shape[0]:
             raise ValueError("len(cov_symbols) must match cov_matrix dimension")
@@ -539,17 +559,22 @@ class UnifiedPortfolioOptimizer:
                 present_pos.append((i, src_idx))
 
         if present_pos:
-            dst_idx = np.array([p[0] for p in present_pos], dtype=np.intp)
-            src_idx_arr = np.array([p[1] for p in present_pos], dtype=np.intp)
-            # Clear cross-terms between provided-cov coins and fallback coins to keep PSD
-            if len(present_pos) < n:
-                present_mask = np.zeros(n, dtype=bool)
-                present_mask[dst_idx] = True
-                sigma[np.ix_(present_mask, ~present_mask)] = 0.0
-                sigma[np.ix_(~present_mask, present_mask)] = 0.0
-            sigma[np.ix_(dst_idx, dst_idx)] = sym_arr[np.ix_(src_idx_arr, src_idx_arr)]
+            if len(present_pos) == n and all(d == s for d, s in present_pos):
+                sigma = sym_arr.copy()
+            else:
+                dst_idx = np.array([p[0] for p in present_pos], dtype=np.intp)
+                src_idx_arr = np.array([p[1] for p in present_pos], dtype=np.intp)
+                # Clear cross-terms between provided-cov coins and fallback coins to keep PSD
+                if len(present_pos) < n:
+                    present_mask = np.zeros(n, dtype=bool)
+                    present_mask[dst_idx] = True
+                    sigma[np.ix_(present_mask, ~present_mask)] = 0.0
+                    sigma[np.ix_(~present_mask, present_mask)] = 0.0
+                sigma[np.ix_(dst_idx, dst_idx)] = sym_arr[np.ix_(src_idx_arr, src_idx_arr)]
 
-        return 0.5 * (sigma + sigma.T) + ridge * np.eye(n, dtype=np.float64)
+        res = 0.5 * (sigma + sigma.T)
+        res[np.diag_indices(n)] += ridge
+        return res
 
     def _solve_proximal_al(
         self,
@@ -573,61 +598,84 @@ class UnifiedPortfolioOptimizer:
         max_iters = max(1, int(cfg.max_iterations))
         tol = max(1e-12, float(cfg.tol))
 
-        # Fast spectral norm estimate of H = 2 * lam * Sigma via deterministic power iteration
+        # Warm-start w_prev feasibility + KKT optimality pre-check (0 iterations when already optimal)
         h_mat = (2.0 * lam) * sigma
+        if _check_feasible(
+            w_prev, box_cap=box_cap, max_gross=max_gross, betas=betas,
+            max_net_dollar=max_net_d, max_net_beta=max_net_b,
+            enforce_neutrality=enforce_neutrality, tol=1e-10,
+        ):
+            g0 = alpha - h_mat @ w_prev
+            tc_band = gam * costs
+            at_pos = w_prev >= box_cap - 1e-10
+            at_neg = w_prev <= -box_cap + 1e-10
+            if float(np.abs(w_prev).sum()) < max_gross - 1e-9 and bool(
+                np.all((np.abs(g0) <= tc_band + 1e-12) | (at_pos & (g0 >= -tc_band - 1e-12)) | (at_neg & (g0 <= tc_band + 1e-12)))
+            ):
+                return w_prev.copy(), True, 0
+
+        # Fast spectral norm estimate of H = 2 * lam * Sigma via deterministic power iteration
         if lam > 0.0:
-            v = np.ones(n, dtype=np.float64) / math.sqrt(float(n))
-            for _ in range(8):
-                hv = h_mat @ v
+            v = np.full(n, 1.0 / math.sqrt(float(n)), dtype=np.float64)
+            hv = np.empty(n, dtype=np.float64)
+            for _ in range(6):
+                np.matmul(h_mat, v, out=hv)
                 nrm = float(np.linalg.norm(hv))
                 if nrm <= 1e-12:
                     break
-                v = hv / nrm
-            hess_norm = max(float(v @ (h_mat @ v)), 1e-6)
+                np.multiply(hv, 1.0 / nrm, out=v)
+            np.matmul(h_mat, v, out=hv)
+            hess_norm = max(float(np.dot(v, hv)), 1e-6)
         else:
             hess_norm = 1e-6
 
         # Gram-preconditioned penalty in span(1, beta): A^T G^{-1} A has exact spectral norm 1.0
-        use_2x2 = False
-        ig11 = 1.0 / float(n)
-        ig12 = 0.0
-        ig22 = 0.0
-        eff_collinear_d = max_net_d
+        use_2x2, ig11, ig12, ig22, eff_collinear_d = False, 1.0 / float(n), 0.0, 0.0, max_net_d
         if enforce_neutrality:
-            g11 = float(n)
-            g12 = float(np.sum(betas))
-            g22 = float(np.dot(betas, betas))
+            g11, g12, g22 = float(n), float(np.sum(betas)), float(np.dot(betas, betas))
             det = g11 * g22 - g12 * g12
             if det > 1e-10 * g11 * max(g22, 1e-12):
                 use_2x2 = True
                 inv_det = 1.0 / det
-                ig11 = g22 * inv_det
-                ig12 = -g12 * inv_det
-                ig22 = g11 * inv_det
-            else:
-                c_mean = abs(g12 / g11)
-                if c_mean > 1e-12:
-                    eff_collinear_d = min(max_net_d, max_net_b / c_mean)
+                ig11, ig12, ig22 = g22 * inv_det, -g12 * inv_det, g11 * inv_det
+            elif (c_mean := abs(g12 / g11)) > 1e-12:
+                eff_collinear_d = min(max_net_d, max_net_b / c_mean)
 
-        rho = (1.5 * hess_norm) if enforce_neutrality else 0.0
+        if enforce_neutrality:
+            alpha_scale = float(np.max(np.abs(alpha))) if n > 0 else 0.0
+            rho_dual = alpha_scale / max(0.05, max_net_d + max_net_b)
+            rho = max(1.5 * hess_norm, min(4.0 * hess_norm, 0.25 * rho_dual))
+        else:
+            rho = 0.0
         lip = max((hess_norm + rho) * 1.02, 1e-8)
         inv_lip = 1.0 / lip
         thresh = (gam * costs) * inv_lip
+        max_adaptive_rho = max(16.0 * hess_norm, 1.0)
 
         w = w_prev.copy()
         y = w.copy()
-        grad = np.empty(n, dtype=np.float64)
-        z_raw = np.empty(n, dtype=np.float64)
-        w_next = np.empty(n, dtype=np.float64)
-        step_vec = np.empty(n, dtype=np.float64)
-        y_minus_w = np.empty(n, dtype=np.float64)
-        t_fista = 1.0
-        mu_d = 0.0
-        mu_b = 0.0
-        dual_update_period = 8
-        converged = False
-        iters_used = 0
-        neg_box_cap = -box_cap
+        grad, z_raw, w_next = np.empty(n, dtype=np.float64), np.empty(n, dtype=np.float64), np.empty(n, dtype=np.float64)
+        step_vec, y_minus_w, tmp_vec = np.empty(n, dtype=np.float64), np.empty(n, dtype=np.float64), np.empty(n, dtype=np.float64)
+        sign_buf, sort_buf, cssv_buf = np.empty(n, dtype=np.float64), np.empty(n, dtype=np.float64), np.empty(n, dtype=np.float64)
+        ind_buf = np.arange(1, n + 1, dtype=np.float64)
+        t_fista, mu_d, mu_b, dual_update_period = 1.0, 0.0, 0.0, 4
+        converged, iters_used, neg_box_cap = False, 0, -box_cap
+        viol_tol, step_diff, last_obj = max(tol * 10.0, 1e-6), 1.0, -math.inf
+
+        def _try_polish(vec: np.ndarray, dv_lim: float, bv_lim: float) -> tuple[np.ndarray, bool]:
+            if not enforce_neutrality:
+                return vec, True
+            d_viol = abs(_slab_excess(float(vec.sum()), max_net_d))
+            b_viol = abs(_slab_excess(float(np.dot(betas, vec)), max_net_b))
+            if d_viol > dv_lim or b_viol > bv_lim:
+                return vec, False
+            if d_viol <= viol_tol and b_viol <= viol_tol:
+                return vec, True
+            w_pol, ok_pol = _project_box_l1_slab(
+                vec, box_cap=box_cap, max_gross=max_gross, betas=betas,
+                max_net_dollar=max_net_d, max_net_beta=max_net_b, enforce_neutrality=True,
+            )
+            return (w_pol, True) if ok_pol else (vec, False)
 
         for it in range(1, max_iters + 1):
             iters_used = it
@@ -638,62 +686,91 @@ class UnifiedPortfolioOptimizer:
                     ed = _slab_excess(float(y.sum()) + mu_d / rho, max_net_d)
                     eb = _slab_excess(float(np.dot(betas, y)) + mu_b / rho, max_net_b)
                     if ed != 0.0 or eb != 0.0:
-                        pd = ig11 * ed + ig12 * eb
-                        pb = ig12 * ed + ig22 * eb
-                        grad -= rho * pd
-                        grad -= (rho * pb) * betas
-                else:
-                    ed = _slab_excess(float(y.sum()) + mu_d / rho, eff_collinear_d)
-                    if ed != 0.0:
-                        grad -= rho * ig11 * ed
+                        grad -= rho * (ig11 * ed + ig12 * eb)
+                        np.multiply(betas, rho * (ig12 * ed + ig22 * eb), out=tmp_vec)
+                        grad -= tmp_vec
+                elif (ed := _slab_excess(float(y.sum()) + mu_d / rho, eff_collinear_d)) != 0.0:
+                    grad -= rho * ig11 * ed
 
             np.subtract(y, w_prev, out=z_raw)
-            z_raw += grad * inv_lip
-            # In-place soft-threshold around w_prev
+            np.multiply(grad, inv_lip, out=tmp_vec)
+            z_raw += tmp_vec
             np.abs(z_raw, out=w_next)
             w_next -= thresh
             np.maximum(w_next, 0.0, out=w_next)
             np.copysign(w_next, z_raw, out=w_next)
             w_next += w_prev
-            np.clip(w_next, neg_box_cap, box_cap, out=w_next)
+            np.minimum(w_next, box_cap, out=w_next)
+            np.maximum(w_next, neg_box_cap, out=w_next)
 
-            if float(np.abs(w_next).sum()) > max_gross + 1e-12:
-                w_next[:] = _project_l1_ball(w_next, max_gross)
-                np.clip(w_next, neg_box_cap, box_cap, out=w_next)
+            np.abs(w_next, out=tmp_vec)
+            if float(tmp_vec.sum()) > max_gross + 1e-12:
+                if max_gross <= 0.0:
+                    w_next.fill(0.0)
+                else:
+                    np.sign(w_next, out=sign_buf)
+                    np.copyto(sort_buf, tmp_vec)
+                    sort_buf.sort()
+                    u = sort_buf[::-1]
+                    np.cumsum(u, out=cssv_buf)
+                    cssv_buf -= max_gross
+                    k_rho = int(np.count_nonzero(u * ind_buf > cssv_buf)) - 1
+                    tmp_vec -= float(cssv_buf[k_rho] / (k_rho + 1))
+                    np.maximum(tmp_vec, 0.0, out=tmp_vec)
+                    np.multiply(sign_buf, tmp_vec, out=w_next)
+                    np.minimum(w_next, box_cap, out=w_next)
+                    np.maximum(w_next, neg_box_cap, out=w_next)
 
             np.subtract(w_next, w, out=step_vec)
-            step_diff = float(np.abs(step_vec).max())
-
-            # Adaptive restart (O'Donoghue & Candes): reset momentum when momentum opposes step
+            step_diff = max(float(step_vec.max()), -float(step_vec.min()))
             np.subtract(y, w_next, out=y_minus_w)
             if float(np.dot(y_minus_w, step_vec)) > 0.0:
                 t_next = 1.0
                 np.copyto(y, w_next)
             else:
                 t_next = 0.5 * (1.0 + math.sqrt(1.0 + 4.0 * t_fista * t_fista))
-                mom = (t_fista - 1.0) / t_next
-                np.multiply(step_vec, mom, out=y)
+                np.multiply(step_vec, (t_fista - 1.0) / t_next, out=y)
                 y += w_next
-
             np.copyto(w, w_next)
             t_fista = t_next
 
-            if enforce_neutrality and rho > 0.0 and (it % dual_update_period == 0 or step_diff <= tol):
+            if enforce_neutrality and rho > 0.0 and (it % dual_update_period == 0 or step_diff <= max(tol, 1e-9)):
                 if use_2x2:
                     mu_d = rho * _slab_excess(float(w.sum()) + mu_d / rho, max_net_d)
                     mu_b = rho * _slab_excess(float(np.dot(betas, w)) + mu_b / rho, max_net_b)
                 else:
                     mu_d = rho * _slab_excess(float(w.sum()) + mu_d / rho, eff_collinear_d)
+                if it in (24, 48, 80, 120) and rho < max_adaptive_rho:
+                    dv_now = abs(_slab_excess(float(w.sum()), max_net_d if use_2x2 else eff_collinear_d))
+                    bv_now = abs(_slab_excess(float(np.dot(betas, w)), max_net_b)) if use_2x2 else 0.0
+                    if dv_now > 5e-4 or bv_now > 5e-4:
+                        rho *= 2.0
+                        lip = max((hess_norm + rho) * 1.02, 1e-8)
+                        inv_lip = 1.0 / lip
+                        thresh = (gam * costs) * inv_lip
+                        t_fista = 1.0
+                        np.copyto(y, w)
 
             if step_diff <= tol:
-                if not enforce_neutrality:
-                    converged = True
+                w, converged = _try_polish(w, viol_tol, viol_tol)
+                if converged:
                     break
-                d_viol = abs(_slab_excess(float(np.sum(w)), max_net_d))
-                b_viol = abs(_slab_excess(float(np.dot(betas, w)), max_net_b))
-                if d_viol <= max(tol * 10.0, 1e-6) and b_viol <= max(tol * 10.0, 1e-6):
-                    converged = True
-                    break
+
+            if it >= 100 and it % 20 == 0 and step_diff <= 2e-4:
+                np.matmul(h_mat, w, out=tmp_vec)
+                obj_now = float(np.dot(alpha, w)) - 0.5 * float(np.dot(w, tmp_vec))
+                if gam > 0.0:
+                    np.subtract(w, w_prev, out=step_vec)
+                    np.abs(step_vec, out=step_vec)
+                    obj_now -= gam * float(np.dot(costs, step_vec))
+                if abs(obj_now - last_obj) <= max(1e-10, abs(obj_now) * 1e-6):
+                    w, converged = _try_polish(w, 5e-4, 5e-4)
+                    if converged:
+                        break
+                last_obj = obj_now
+
+        if not converged and step_diff <= 1e-3:
+            w, converged = _try_polish(w, 5e-3, 5e-3)
 
         return w, converged, iters_used
 
@@ -911,42 +988,23 @@ class UnifiedPortfolioOptimizer:
                 w_opt[dir_idx] = _project_l1_ball(w_opt[dir_idx], dir_cap_w)
 
         # Exact feasibility projection (preserving deadband coins when active-only projection suffices)
-        if not _check_feasible(
-            w_opt,
-            box_cap=box_cap,
-            max_gross=max(0.0, float(cfg.max_gross_leverage)),
-            betas=betas_vec,
-            max_net_dollar=max(0.0, float(cfg.max_net_dollar_frac)),
-            max_net_beta=max(0.0, float(cfg.max_net_beta)),
-            enforce_neutrality=enforce_neutrality,
-        ):
+        max_g, max_nd, max_nb = max(0.0, float(cfg.max_gross_leverage)), max(0.0, float(cfg.max_net_dollar_frac)), max(0.0, float(cfg.max_net_beta))
+        if not _check_feasible(w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec, max_net_dollar=max_nd, max_net_beta=max_nb, enforce_neutrality=enforce_neutrality):
             active_mask = np.abs(w_opt - w_prev) > 1e-10
             if int(np.sum(active_mask)) >= 2:
                 w_proj, ok_act = _project_box_l1_slab(
-                    w_opt,
-                    box_cap=box_cap,
-                    max_gross=max(0.0, float(cfg.max_gross_leverage)),
-                    betas=betas_vec,
-                    max_net_dollar=max(0.0, float(cfg.max_net_dollar_frac)),
-                    max_net_beta=max(0.0, float(cfg.max_net_beta)),
-                    enforce_neutrality=enforce_neutrality,
-                    active_mask=active_mask,
-                    fixed_base=w_prev,
+                    w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec,
+                    max_net_dollar=max_nd, max_net_beta=max_nb,
+                    enforce_neutrality=enforce_neutrality, active_mask=active_mask, fixed_base=w_prev,
                 )
             else:
                 w_proj, ok_act = w_opt, False
-
             if ok_act:
                 w_opt = w_proj
             else:
                 w_opt, _ = _project_box_l1_slab(
-                    w_opt,
-                    box_cap=box_cap,
-                    max_gross=max(0.0, float(cfg.max_gross_leverage)),
-                    betas=betas_vec,
-                    max_net_dollar=max(0.0, float(cfg.max_net_dollar_frac)),
-                    max_net_beta=max(0.0, float(cfg.max_net_beta)),
-                    enforce_neutrality=enforce_neutrality,
+                    w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec,
+                    max_net_dollar=max_nd, max_net_beta=max_nb, enforce_neutrality=enforce_neutrality,
                 )
 
         # 5. Minimum trade filter (drop dust trades < min_trade_notional_usd)
@@ -958,29 +1016,14 @@ class UnifiedPortfolioOptimizer:
                 w_opt[dust_mask] = w_prev[dust_mask]
                 # Re-project only non-dust traded coins if dropping dust nudged constraints
                 traded_mask = np.abs(w_opt - w_prev) > 1e-10
-                if (
-                    enforce_neutrality
-                    and int(np.sum(traded_mask)) >= 2
-                    and not _check_feasible(
-                        w_opt,
-                        box_cap=box_cap,
-                        max_gross=max(0.0, float(cfg.max_gross_leverage)),
-                        betas=betas_vec,
-                        max_net_dollar=max(0.0, float(cfg.max_net_dollar_frac)),
-                        max_net_beta=max(0.0, float(cfg.max_net_beta)),
-                        enforce_neutrality=True,
-                    )
+                if enforce_neutrality and int(np.sum(traded_mask)) >= 2 and not _check_feasible(
+                    w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec,
+                    max_net_dollar=max_nd, max_net_beta=max_nb, enforce_neutrality=True,
                 ):
                     w_adj, ok_adj = _project_box_l1_slab(
-                        w_opt,
-                        box_cap=box_cap,
-                        max_gross=max(0.0, float(cfg.max_gross_leverage)),
-                        betas=betas_vec,
-                        max_net_dollar=max(0.0, float(cfg.max_net_dollar_frac)),
-                        max_net_beta=max(0.0, float(cfg.max_net_beta)),
-                        enforce_neutrality=True,
-                        active_mask=traded_mask,
-                        fixed_base=w_prev,
+                        w_opt, box_cap=box_cap, max_gross=max_g, betas=betas_vec,
+                        max_net_dollar=max_nd, max_net_beta=max_nb,
+                        enforce_neutrality=True, active_mask=traded_mask, fixed_base=w_prev,
                     )
                     if ok_adj:
                         w_opt = w_adj
@@ -1058,29 +1101,15 @@ class UnifiedPortfolioOptimizer:
             intent_entries_by_coin=intent_entries_by_coin,
         )
 
-        net_dollar_frac = float(np.sum(w_opt))
-        net_btc_beta = float(np.dot(betas_vec, w_opt))
-        gross_leverage = float(np.sum(np.abs(w_opt)))
-        solve_ms = (time.perf_counter() - t0) * 1000.0
-
         return PortfolioOptimizationResult(
-            equity_usd=eq,
-            target_weights=target_weights,
-            target_notionals_usd=target_notionals_usd,
-            net_deltas_usd=net_deltas_usd,
-            gross_intent_flow_usd=gross_intent_flow_usd,
-            net_delta_flow_usd=net_delta_flow_usd,
-            pretrade_netting_efficiency_pct=pretrade_netting_efficiency_pct,
-            estimated_fee_savings_usd=estimated_fee_savings_usd,
-            net_dollar_frac=net_dollar_frac,
-            net_btc_beta=net_btc_beta,
-            gross_leverage=gross_leverage,
-            objective_value=obj_val,
-            rejected_intents=rejected_intents,
-            per_strategy_attribution=per_strategy_attribution,
-            converged=converged,
-            iterations=iterations,
-            solve_ms=solve_ms,
+            equity_usd=eq, target_weights=target_weights, target_notionals_usd=target_notionals_usd,
+            net_deltas_usd=net_deltas_usd, gross_intent_flow_usd=gross_intent_flow_usd,
+            net_delta_flow_usd=net_delta_flow_usd, pretrade_netting_efficiency_pct=pretrade_netting_efficiency_pct,
+            estimated_fee_savings_usd=estimated_fee_savings_usd, net_dollar_frac=float(np.sum(w_opt)),
+            net_btc_beta=float(np.dot(betas_vec, w_opt)), gross_leverage=float(np.sum(np.abs(w_opt))),
+            objective_value=obj_val, rejected_intents=rejected_intents,
+            per_strategy_attribution=per_strategy_attribution, converged=converged,
+            iterations=iterations, solve_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
     def _effective_desired_notional(self, intent: TargetIntent, side: str, equity_usd: float) -> float:
@@ -1161,21 +1190,10 @@ class UnifiedPortfolioOptimizer:
             net_delta_flow_usd += abs(cur_usd)
 
         return PortfolioOptimizationResult(
-            equity_usd=equity_usd,
-            target_weights=target_weights,
-            target_notionals_usd=target_notionals_usd,
-            net_deltas_usd=net_deltas_usd,
-            gross_intent_flow_usd=0.0,
-            net_delta_flow_usd=net_delta_flow_usd,
-            pretrade_netting_efficiency_pct=0.0,
-            estimated_fee_savings_usd=0.0,
-            net_dollar_frac=0.0,
-            net_btc_beta=0.0,
-            gross_leverage=0.0,
-            objective_value=0.0,
-            rejected_intents=rejected_intents,
-            per_strategy_attribution={},
-            converged=True,
-            iterations=0,
-            solve_ms=(time.perf_counter() - t0) * 1000.0,
+            equity_usd=equity_usd, target_weights=target_weights, target_notionals_usd=target_notionals_usd,
+            net_deltas_usd=net_deltas_usd, gross_intent_flow_usd=0.0, net_delta_flow_usd=net_delta_flow_usd,
+            pretrade_netting_efficiency_pct=0.0, estimated_fee_savings_usd=0.0,
+            net_dollar_frac=0.0, net_btc_beta=0.0, gross_leverage=0.0, objective_value=0.0,
+            rejected_intents=rejected_intents, per_strategy_attribution={},
+            converged=True, iterations=0, solve_ms=(time.perf_counter() - t0) * 1000.0,
         )

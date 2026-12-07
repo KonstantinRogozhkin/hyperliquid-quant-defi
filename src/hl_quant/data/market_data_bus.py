@@ -460,6 +460,7 @@ class MarketDataBus:
         self._oracle: dict[str, float] = {}
         self._funding: dict[str, float] = {}
         self._subscribers: set[asyncio.Queue[MarketDataSnapshot]] = set()
+        self._subscribed_coins: set[str] | None = None
 
         self._seq: int = 0
         self._last_ts_ms: int = 0
@@ -481,6 +482,17 @@ class MarketDataBus:
 
     def unsubscribe(self, q: asyncio.Queue[MarketDataSnapshot]) -> None:
         self._subscribers.discard(q)
+
+    def set_subscribed_coins(self, coins: Sequence[str] | None) -> None:
+        """Restrict per-coin book/trade/ctx ingestion to active coins (``None`` disables filtering)."""
+        self._subscribed_coins = None if coins is None else {str(c).strip() for c in coins if str(c).strip()}
+
+    def drop_coin_book(self, coin: str) -> None:
+        """Remove a coin's cached book/depth when dynamically unsubscribed."""
+        self._books.pop(coin, None)
+        self._depth_cache.pop(coin, None)
+        if self._subscribed_coins is not None:
+            self._subscribed_coins.discard(coin)
 
     def _store_book(
         self,
@@ -512,7 +524,7 @@ class MarketDataBus:
     def _ingest_l2_book(self, data: Mapping[str, Any], recv_ms: int) -> bool:
         coin = str(data.get("coin") or "").strip()
         levels = data.get("levels")
-        if not coin or not (isinstance(levels, list) and len(levels) >= 2 and levels[0] and levels[1]):
+        if not coin or (self._subscribed_coins is not None and coin not in self._subscribed_coins) or not (isinstance(levels, list) and len(levels) >= 2 and levels[0] and levels[1]):
             return False
         raw_bids, raw_asks = levels[0][:5], levels[1][:5]
         if not (isinstance(raw_bids, list) and isinstance(raw_asks, list) and raw_bids and raw_asks):
@@ -554,7 +566,7 @@ class MarketDataBus:
     def _ingest_bbo(self, data: Mapping[str, Any], recv_ms: int) -> bool:
         coin = str(data.get("coin") or "").strip()
         bbo = data.get("bbo")
-        if not coin or not (isinstance(bbo, list) and len(bbo) >= 2 and bbo[0] and bbo[1]):
+        if not coin or (self._subscribed_coins is not None and coin not in self._subscribed_coins) or not (isinstance(bbo, list) and len(bbo) >= 2 and bbo[0] and bbo[1]):
             return False
         bid_lv, ask_lv = _extract_level_px_sz(bbo[0]), _extract_level_px_sz(bbo[1])
         if bid_lv is None or ask_lv is None:
@@ -587,7 +599,7 @@ class MarketDataBus:
             if not isinstance(item, Mapping):
                 continue
             coin = str(item.get("coin") or "").strip()
-            if not coin:
+            if not coin or (self._subscribed_coins is not None and coin not in self._subscribed_coins):
                 continue
             px = _opt_pos_float(item.get("px"))
             sz = _opt_pos_float(item.get("sz"))
@@ -636,7 +648,7 @@ class MarketDataBus:
     def _ingest_active_asset_ctx(self, data: Mapping[str, Any], recv_ms: int) -> bool:
         coin = str(data.get("coin") or "").strip()
         ctx = data.get("ctx") if isinstance(data.get("ctx"), Mapping) else data
-        if not coin or not isinstance(ctx, Mapping):
+        if not coin or (self._subscribed_coins is not None and coin not in self._subscribed_coins) or not isinstance(ctx, Mapping):
             return False
         updated = False
         oracle_px = _opt_pos_float(ctx.get("oraclePx"))
@@ -833,6 +845,8 @@ class MarketDataDaemon:
         subscribe_all_mids: bool = True,
         subscribe_active_asset_ctx: bool = False,
         ws_connect_fn: Callable[..., Any] | None = None,
+        coin_refresh_fn: Callable[[], Sequence[str]] | None = None,
+        coin_refresh_interval_sec: float = 60.0,
     ) -> None:
         clean_url = str(ws_url or HL_PUBLIC_WS_URL).strip()
         if not clean_url.startswith("wss://"):
@@ -848,6 +862,8 @@ class MarketDataDaemon:
         self.subscribe_all_mids: bool = bool(subscribe_all_mids)
         self.subscribe_active_asset_ctx: bool = bool(subscribe_active_asset_ctx)
         self._ws_connect_fn: Callable[..., Any] | None = ws_connect_fn
+        self.coin_refresh_fn: Callable[[], Sequence[str]] | None = coin_refresh_fn
+        self.coin_refresh_interval_sec: float = max(0.05, float(coin_refresh_interval_sec))
 
     def _open_connection(self) -> Any:
         connect_fn = self._ws_connect_fn
@@ -857,27 +873,43 @@ class MarketDataDaemon:
             connect_fn = websockets.connect
         return connect_fn(self.ws_url, ping_interval=20, ping_timeout=20, max_size=4 * 1024 * 1024)
 
+    async def _send_coin_sub(self, ws: Any, coin: str, *, method: str = "subscribe") -> None:
+        channels = ("bbo", "l2Book", "trades", "activeAssetCtx") if self.subscribe_active_asset_ctx else ("bbo", "l2Book", "trades")
+        for sub_type in channels:
+            await ws.send(json.dumps({"method": method, "subscription": {"type": sub_type, "coin": coin}}))
+
     async def _send_subscriptions(self, ws: Any) -> None:
         if self.subscribe_all_mids:
             await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "allMids"}}))
         for coin in self.coins:
-            await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "bbo", "coin": coin}}))
-            await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2Book", "coin": coin}}))
-            await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "trades", "coin": coin}}))
-            if self.subscribe_active_asset_ctx:
-                await ws.send(
-                    json.dumps({"method": "subscribe", "subscription": {"type": "activeAssetCtx", "coin": coin}})
-                )
+            await self._send_coin_sub(ws, coin, method="subscribe")
 
-    async def _sleep_interruptible(
-        self,
-        delay_sec: float,
-        stop_event: asyncio.Event,
-        deadline: float | None,
-    ) -> None:
-        wait_s = max(0.0, float(delay_sec))
-        if deadline is not None:
-            wait_s = min(wait_s, max(0.0, deadline - time.monotonic()))
+    async def _refresh_coins(self, ws: Any | None) -> None:
+        if self.coin_refresh_fn is None:
+            return
+        try:
+            raw = self.coin_refresh_fn()
+            if inspect.isawaitable(raw):
+                raw = await raw
+        except Exception:
+            return
+        new_coins = tuple(dict.fromkeys(str(c).strip() for c in raw if str(c).strip()))
+        if not new_coins or new_coins == self.coins:
+            return
+        old_set, new_set = set(self.coins), set(new_coins)
+        self.bus.set_subscribed_coins(new_coins)
+        for coin in self.coins:
+            if coin not in new_set:
+                self.bus.drop_coin_book(coin)
+                if ws is not None:
+                    await self._send_coin_sub(ws, coin, method="unsubscribe")
+        for coin in new_coins:
+            if coin not in old_set and ws is not None:
+                await self._send_coin_sub(ws, coin, method="subscribe")
+        self.coins = new_coins
+
+    async def _sleep_interruptible(self, delay_sec: float, stop_event: asyncio.Event, deadline: float | None) -> None:
+        wait_s = min(max(0.0, float(delay_sec)), max(0.0, deadline - time.monotonic())) if deadline is not None else max(0.0, float(delay_sec))
         if wait_s <= 0.0 or stop_event.is_set():
             return
         try:
@@ -885,12 +917,7 @@ class MarketDataDaemon:
         except asyncio.TimeoutError:
             pass
 
-    async def run(
-        self,
-        stop_event: asyncio.Event | None = None,
-        *,
-        duration_sec: float | None = None,
-    ) -> dict[str, Any]:
+    async def run(self, stop_event: asyncio.Event | None = None, *, duration_sec: float | None = None) -> dict[str, Any]:
         """Run the async WebSocket receive/reconnect/flush loop until ``stop_event`` or ``duration_sec``."""
         ev = stop_event if stop_event is not None else asyncio.Event()
         started = time.monotonic()
@@ -915,11 +942,7 @@ class MarketDataDaemon:
             last_flush = now_m
 
         def _should_stop() -> bool:
-            if ev.is_set():
-                return True
-            if deadline is not None and time.monotonic() >= deadline:
-                return True
-            return False
+            return ev.is_set() or (deadline is not None and time.monotonic() >= deadline)
 
         try:
             while not _should_stop():
@@ -929,12 +952,15 @@ class MarketDataDaemon:
                         conn_obj = await conn_obj
                     async with conn_obj as ws:
                         self.bus.ws_connected = True
+                        await self._refresh_coins(None)
+                        self.bus.set_subscribed_coins(self.coins)
                         await self._send_subscriptions(ws)
                         if last_full_flush is None and self.bus.flush_to_store(force=True) is not None:
                             flushes += 1
                             last_full_flush = time.monotonic()
                             last_flush = last_full_flush
                         last_ping = time.monotonic()
+                        last_coin_refresh = last_ping
                         got_message_this_conn = False
 
                         while not _should_stop():
@@ -942,6 +968,9 @@ class MarketDataDaemon:
                             if (now_mono - last_ping) >= self.ping_interval_sec:
                                 await ws.send(json.dumps({"method": "ping"}))
                                 last_ping = now_mono
+                            if self.coin_refresh_fn is not None and (now_mono - last_coin_refresh) >= self.coin_refresh_interval_sec:
+                                await self._refresh_coins(ws)
+                                last_coin_refresh = now_mono
 
                             _maybe_flush(now_mono)
 

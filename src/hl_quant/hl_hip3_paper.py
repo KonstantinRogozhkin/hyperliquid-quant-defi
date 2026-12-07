@@ -2011,11 +2011,76 @@ def run_hip3_paper_tick(
                     leg_notional = round(min(leg_notional, cfg.child_clip_usd), 2)
                     pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
                     l2_eval_clip = leg_notional
+            eff_max_l2_slip = (
+                min(15.0, cfg.max_l2_slip_bps * 2.0)
+                if high_apr_carry
+                else cfg.max_l2_slip_bps
+            )
             exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                 sb, sa, lb, la, short_hl=True, clip_usd=l2_eval_clip
             )
             if concave_impact_bps > 0.0 and l2_slip is not None and math.isfinite(l2_slip):
                 l2_slip = round(max(float(l2_slip), concave_impact_bps), 4)
+            # High-APR both_growth_mode pairs (e.g. NBIS, UNITREE) failing L2 slip at >= $2k (or $1k)
+            # engage concave child slicing / smaller starter clips ($1,000 / $500) before rejecting.
+            if (
+                opp.both_growth_mode
+                and float(opp.spread_apr_pct) >= max(float(cfg.entry_apr_pct), 25.0)
+                and (
+                    not full_ok
+                    or l2_slip is None
+                    or exec_basis is None
+                    or not math.isfinite(l2_slip)
+                    or not math.isfinite(exec_basis)
+                    or l2_slip > eff_max_l2_slip
+                )
+                and (l2_eval_clip > 1000.0 + 1e-6 or (cfg.enable_concave_child_slicing and l2_eval_clip > 500.0 + 1e-6))
+            ):
+                min_d5_fb = min(compute_top5_book_depth_usd(sb), compute_top5_book_depth_usd(la))
+                min_starter_floor = max(500.0, float(cfg.min_oi_scaled_notional_usd))
+                for sub_clip in (1000.0, 500.0):
+                    if sub_clip >= l2_eval_clip - 1e-6 or sub_clip < min_starter_floor - 1e-6:
+                        continue
+                    eff_sub_clip = min(leg_notional, sub_clip)
+                    sub_basis, sub_slip, sub_full_ok = cds.compute_executable_cross_dex_entry_bps(
+                        sb, sa, lb, la, short_hl=True, clip_usd=eff_sub_clip
+                    )
+                    if (
+                        not sub_full_ok
+                        or sub_slip is None
+                        or sub_basis is None
+                        or not math.isfinite(sub_slip)
+                        or not math.isfinite(sub_basis)
+                    ):
+                        continue
+                    if cfg.enable_concave_child_slicing and leg_notional > eff_sub_clip and min_d5_fb > 0.0:
+                        sl_sub = plan_concave_child_slices(
+                            leg_notional,
+                            min_d5_fb,
+                            eta=cfg.concave_impact_eta,
+                            replenishment_half_life_sec=cfg.replenishment_half_life_sec,
+                            max_exec_sec=cfg.max_slice_exec_sec,
+                            min_slice_usd=min(eff_sub_clip, 500.0),
+                            max_slice_impact_bps=eff_max_l2_slip,
+                        )
+                        if (
+                            sl_sub.feasible
+                            and sl_sub.child_clip_usd > 0.0
+                            and sl_sub.total_exec_sec <= cfg.max_slice_exec_sec + 1e-6
+                        ):
+                            eff_sub_slip = round(
+                                max(float(sub_slip), max(0.0, float(sl_sub.concave_impact_bps))), 4
+                            )
+                            if eff_sub_slip <= eff_max_l2_slip:
+                                l2_eval_clip = min(leg_notional, float(sl_sub.child_clip_usd), eff_sub_clip)
+                                exec_basis, l2_slip, full_ok = sub_basis, eff_sub_slip, True
+                                break
+                    if float(sub_slip) <= eff_max_l2_slip:
+                        leg_notional = round(eff_sub_clip, 2)
+                        pair_margin = round((2.0 * leg_notional) / max(cfg.per_leg_leverage, 1.0), 2)
+                        l2_eval_clip = leg_notional
+                        exec_basis, l2_slip, full_ok = sub_basis, float(sub_slip), True
+                        break
             use_alo_entry = cfg.use_alo_maker_active
             s_is_rfq = _is_rfq_venue_market(s_mkt)
             l_is_rfq = _is_rfq_venue_market(l_mkt)
@@ -2079,11 +2144,6 @@ def run_hip3_paper_tick(
                         direction=opp_dir,
                     )
                     continue
-            eff_max_l2_slip = (
-                min(15.0, cfg.max_l2_slip_bps * 2.0)
-                if high_apr_carry
-                else cfg.max_l2_slip_bps
-            )
             if (
                 not full_ok
                 or l2_slip is None

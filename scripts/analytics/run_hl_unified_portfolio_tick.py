@@ -1123,17 +1123,171 @@ def _build_base_covariance_for_smart_autopilot(
     return coins, 0.5 * (cov + cov.T)
 
 
+def _resolve_elapsed_hours(data_root: Path, now_ms: int) -> float:
+    """Resolve paper run elapsed hours from deploy_epoch.json (with 24h fallback)."""
+    root = Path(data_root)
+    de = _read_json_mapping(root / "deploy_epoch.json")
+    if de is not None:
+        start_ms = _opt_finite_float(de.get("cutoff_ms"))
+        hist = de.get("history")
+        if isinstance(hist, list) and hist:
+            first = hist[0]
+            if isinstance(first, Mapping):
+                h_start = _opt_finite_float(first.get("cutoff_ms"))
+                if h_start is not None and h_start > 0.0:
+                    start_ms = h_start
+        end_ms = _opt_finite_float(de.get("last_seen_ms")) or float(now_ms)
+        if start_ms is not None and start_ms > 0.0 and end_ms > start_ms:
+            return max(1.0, (end_ms - start_ms) / 3_600_000.0)
+    return 24.0
+
+
+def _estimate_netting_turnover_ratio(
+    data_root: Path,
+    structural_netting: Mapping[str, float],
+    history_rows: list[dict[str, Any]],
+) -> float:
+    """Estimate daily opposing-book turnover ratio in [0, 1] from measured rebalance flows."""
+    root = Path(data_root)
+    gross_book = max(0.0, _safe_float(structural_netting.get("gross_book_notional_usd"), 0.0))
+    xs_gross_book = max(0.0, _safe_float(structural_netting.get("xs_gross_book_usd"), 0.0))
+    ratios: list[float] = []
+
+    xs_doc = _read_json_mapping(root / "hl_xs_meta_combiner" / "state.json")
+    if xs_doc is not None and xs_gross_book > 1e-6:
+        ticks = _opt_finite_float(xs_doc.get("tick_count"))
+        cum_flow = _opt_finite_float(xs_doc.get("cum_gross_flow_usd"))
+        last_flow = _opt_finite_float(xs_doc.get("gross_flow_usd"))
+        if ticks is not None and ticks > 0.0 and cum_flow is not None:
+            ratios.append(max(0.0, min(1.0, (cum_flow / ticks) / xs_gross_book)))
+        elif last_flow is not None:
+            ratios.append(max(0.0, min(1.0, last_flow / xs_gross_book)))
+
+    ns_doc = _read_json_mapping(root / "hl_autopilot" / "netting_snapshot.json")
+    if ns_doc is not None and gross_book > 1e-6:
+        reb = ns_doc.get("rebalance_flow_netting")
+        if isinstance(reb, Mapping):
+            reb_flow = _opt_finite_float(reb.get("gross_flow_notional_usd"))
+            if reb_flow is not None:
+                ratios.append(max(0.0, min(1.0, reb_flow / gross_book)))
+
+    if gross_book > 1e-6 and len(history_rows) >= 5:
+        steady_flows = [
+            gf
+            for r in history_rows[-100:]
+            if (gf := _opt_finite_float(r.get("gross_intent_flow_usd"))) is not None
+            and 0.0 <= gf < 0.75 * gross_book
+        ]
+        if steady_flows:
+            med_flow = float(np.median(steady_flows))
+            ratios.append(max(0.0, min(1.0, med_flow / gross_book)))
+
+    if ratios:
+        return round(float(np.median(ratios)), 6)
+    # Conservative structural daily turnover fallback when no rebalance history exists yet
+    return 0.10
+
+
+def _load_autopilot_coin_weights(
+    data_root: Path,
+    *,
+    equity_usd: float,
+    strategy_positions_usd: Mapping[str, Mapping[str, float]],
+) -> dict[str, float] | None:
+    """Load Autopilot net per-coin weights from netting_snapshot.json or hl_autopilot/state.json."""
+    root = Path(data_root)
+    ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
+    ap_eq = _opt_finite_float(ap_doc.get("equity_usd")) if ap_doc is not None else None
+    eff_eq = ap_eq if (ap_eq is not None and ap_eq > 0.0) else max(1.0, float(equity_usd))
+
+    ns_doc = _read_json_mapping(root / "hl_autopilot" / "netting_snapshot.json")
+    if ns_doc is not None:
+        out_ns: dict[str, float] = {}
+        raw_per_coin = ns_doc.get("per_coin")
+        if isinstance(raw_per_coin, list) and raw_per_coin:
+            for item in raw_per_coin:
+                if not isinstance(item, Mapping):
+                    continue
+                coin = canonicalize_coin(str(item.get("coin") or ""))
+                ntl = _opt_finite_float(item.get("net_notional_usd"))
+                if coin and ntl is not None and abs(ntl) > 1e-9:
+                    out_ns[coin] = round(out_ns.get(coin, 0.0) + ntl / eff_eq, 6)
+            return out_ns
+        raw_st = ns_doc.get("sleeve_targets_usd")
+        if isinstance(raw_st, Mapping) and raw_st:
+            for cmap in raw_st.values():
+                if not isinstance(cmap, Mapping):
+                    continue
+                for raw_c, raw_v in cmap.items():
+                    coin = canonicalize_coin(str(raw_c))
+                    ntl = _opt_finite_float(raw_v)
+                    if coin and ntl is not None and abs(ntl) > 1e-9:
+                        out_ns[coin] = round(out_ns.get(coin, 0.0) + ntl / eff_eq, 6)
+            return out_ns
+
+    if ap_doc is None:
+        return None
+
+    for ckey in ("coin_weights", "net_coin_weights"):
+        raw_cw = ap_doc.get(ckey)
+        if isinstance(raw_cw, Mapping) and raw_cw:
+            out_cw: dict[str, float] = {}
+            for raw_c, raw_w in raw_cw.items():
+                coin = canonicalize_coin(str(raw_c))
+                w = _opt_finite_float(raw_w)
+                if coin and w is not None and abs(w) > 1e-9:
+                    out_cw[coin] = round(out_cw.get(coin, 0.0) + w, 6)
+            return out_cw
+
+    ap_alloc = ap_doc.get("sleeve_allocations_usd") if isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping) else {}
+    ap_tw = ap_doc.get("target_weights") if isinstance(ap_doc.get("target_weights"), Mapping) else {}
+    if not ap_alloc and not ap_tw:
+        return None
+
+    last_eq_map = ap_doc.get("last_sleeve_equities") if isinstance(ap_doc.get("last_sleeve_equities"), Mapping) else {}
+    out_proj: dict[str, float] = {}
+    for folder, coin_map in strategy_positions_usd.items():
+        short = folder[3:] if folder.startswith("hl_") else folder
+        alloc_usd = _opt_finite_float(ap_alloc.get(short))
+        if alloc_usd is None:
+            alloc_usd = _opt_finite_float(ap_alloc.get(folder))
+        if alloc_usd is None:
+            tw = _opt_finite_float(ap_tw.get(short))
+            if tw is None:
+                tw = _opt_finite_float(ap_tw.get(folder))
+            if tw is not None:
+                alloc_usd = max(0.0, tw) * eff_eq
+        if alloc_usd is None or alloc_usd <= 1e-9:
+            continue
+
+        s_doc = _read_json_mapping(root / folder / "state.json")
+        s_eq = _opt_finite_float(s_doc.get("equity_usd")) if s_doc is not None else None
+        if s_eq is None or s_eq <= 0.0:
+            s_eq = _opt_finite_float(last_eq_map.get(short))
+        scale = (alloc_usd / s_eq) if (s_eq is not None and s_eq > 0.0) else (alloc_usd / eff_eq)
+        for raw_c, raw_v in coin_map.items():
+            coin = canonicalize_coin(str(raw_c))
+            ntl = _opt_finite_float(raw_v)
+            if coin and ntl is not None and abs(ntl) > 1e-9:
+                out_proj[coin] = round(out_proj.get(coin, 0.0) + (ntl * scale) / eff_eq, 6)
+    return out_proj
+
+
 def _extract_yield_target_sleeve_inputs(
     data_root: Path,
     strategy_positions_usd: Mapping[str, Mapping[str, float]],
     equity_usd: float,
-) -> tuple[dict[str, float], dict[str, float]]:
-    """Extract honest active sleeve weights and expected APRs without double-counting stress or reserve sleeves."""
+    *,
+    now_ms: int | None = None,
+) -> tuple[dict[str, float], dict[str, float], set[str]]:
+    """Extract honest active sleeve weights, realized/calibrated APRs, and negative-realized sleeves."""
     eq = max(0.0, _safe_float(equity_usd, 0.0))
     if eq <= 0.0:
-        return {}, {}
+        return {}, {}, set()
 
     root = Path(data_root)
+    eff_now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    elapsed_hours = _resolve_elapsed_hours(root, eff_now_ms)
     folder_set = set(STRATEGY_STATE_FOLDERS)
 
     def _canon_sleeve(raw_name: str) -> str:
@@ -1156,11 +1310,18 @@ def _extract_yield_target_sleeve_inputs(
     ap_aprs: dict[str, float] = {}
     ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
     if ap_doc is not None:
-        ap_sleeves = ap_doc.get("sleeves") if isinstance(ap_doc.get("sleeves"), Mapping) else {}
-        for raw_name, s_info in ap_sleeves.items():
-            if not isinstance(s_info, Mapping):
-                continue
-            canon = _canon_sleeve(str(raw_name))
+        raw_ap_sleeves = ap_doc.get("sleeves")
+        ap_sleeve_items: list[tuple[str, Mapping[str, Any]]] = []
+        if isinstance(raw_ap_sleeves, Mapping):
+            ap_sleeve_items = [(str(k), v) for k, v in raw_ap_sleeves.items() if isinstance(v, Mapping)]
+        elif isinstance(raw_ap_sleeves, list):
+            ap_sleeve_items = [
+                (str(item.get("name") or ""), item)
+                for item in raw_ap_sleeves
+                if isinstance(item, Mapping) and str(item.get("name") or "").strip()
+            ]
+        for raw_name, s_info in ap_sleeve_items:
+            canon = _canon_sleeve(raw_name)
             if not canon:
                 continue
             for key in ("expected_apr_pct", "apr_pct", "net_apr_pct", "net_deposit_apr_pct"):
@@ -1182,20 +1343,47 @@ def _extract_yield_target_sleeve_inputs(
                 sleeve_weights[canon] = w
 
     sleeve_expected_apr_pct: dict[str, float] = {}
+    negative_realized_sleeves: set[str] = set()
     for folder in STRATEGY_STATE_FOLDERS:
         doc = _read_json_mapping(root / folder / "state.json")
-        live_apr: float | None = None
+        explicit_apr: float | None = None
+        carry_apr: float | None = None
+        realized_apr: float | None = None
         if doc is not None:
             for key in ("expected_apr_pct", "apr_pct", "net_apr_pct", "net_deposit_apr_pct", "annualized_return_pct"):
                 v = _opt_finite_float(doc.get(key))
                 if v is not None:
-                    live_apr = v
+                    explicit_apr = v
                     break
-            if live_apr is None:
+
+            eq_val = _opt_finite_float(doc.get("equity_usd"))
+            start_val = _opt_finite_float(doc.get("starting_capital_usd"))
+            if eq_val is not None and start_val is not None and start_val > 0.0:
+                ret_pct = ((eq_val / start_val) - 1.0) * 100.0
+                # Bayesian posterior mean under 30d (720h) zero-mean prior; capped to [-35%, +35%]
+                shrunk_apr = ret_pct * (8760.0 / (elapsed_hours + 720.0))
+                realized_apr = max(-35.0, min(35.0, shrunk_apr))
+                if eq_val < start_val - 1e-6:
+                    negative_realized_sleeves.add(folder)
+            for skey in ("sharpe", "rolling_sharpe", "live_sharpe", "sharpe_30d", "sharpe_ex_outliers"):
+                sv = _opt_finite_float(doc.get(skey))
+                if sv is not None and sv < 0.0:
+                    negative_realized_sleeves.add(folder)
+                    break
+
+            if explicit_apr is None:
                 w_sum, apr_w_sum = 0.0, 0.0
                 for _pk, pos in _iter_position_entries(doc.get("positions")):
                     p_apr: float | None = None
-                    for pkey in ("net_apr_pct", "expected_apr_pct", "net_deposit_apr_pct", "funding_apr_pct"):
+                    for pkey in (
+                        "net_apr_pct",
+                        "expected_apr_pct",
+                        "net_deposit_apr_pct",
+                        "funding_apr_pct",
+                        "ewma_spread_apr_pct",
+                        "live_spread_apr_pct",
+                        "entry_spread_apr_pct",
+                    ):
                         pv = _opt_finite_float(pos.get(pkey))
                         if pv is not None:
                             p_apr = pv
@@ -1217,9 +1405,18 @@ def _extract_yield_target_sleeve_inputs(
                         w_sum += w_i
                         apr_w_sum += w_i * p_apr
                 if w_sum > 1e-9:
-                    live_apr = apr_w_sum / w_sum
-        if live_apr is not None:
-            sleeve_expected_apr_pct[folder] = live_apr
+                    carry_apr = apr_w_sum / w_sum
+
+        if explicit_apr is not None:
+            sleeve_expected_apr_pct[folder] = explicit_apr
+        elif carry_apr is not None:
+            if realized_apr is not None:
+                w_real = elapsed_hours / (elapsed_hours + 168.0)
+                sleeve_expected_apr_pct[folder] = round((1.0 - w_real) * carry_apr + w_real * realized_apr, 4)
+            else:
+                sleeve_expected_apr_pct[folder] = round(carry_apr, 4)
+        elif realized_apr is not None:
+            sleeve_expected_apr_pct[folder] = round(realized_apr, 4)
         elif folder in ap_aprs:
             sleeve_expected_apr_pct[folder] = ap_aprs[folder]
 
@@ -1227,7 +1424,7 @@ def _extract_yield_target_sleeve_inputs(
         if canon in sleeve_weights and canon not in sleeve_expected_apr_pct:
             sleeve_expected_apr_pct[canon] = apr_val
 
-    return sleeve_weights, sleeve_expected_apr_pct
+    return sleeve_weights, sleeve_expected_apr_pct, negative_realized_sleeves
 
 
 def run_unified_portfolio_tick(
@@ -1380,17 +1577,19 @@ def run_unified_portfolio_tick(
         now_ms=ts_ms,
     )
 
-    sleeve_weights, sleeve_expected_apr_pct = _extract_yield_target_sleeve_inputs(
+    sleeve_weights, sleeve_expected_apr_pct, negative_realized_sleeves = _extract_yield_target_sleeve_inputs(
         root,
         strategy_positions_usd,
         float(opt_res.equity_usd),
+        now_ms=ts_ms,
     )
-    # Fallback honest annualized APR from active strategy intents when state.json has no top-level APR field
+    # Fallback annualized APR from active strategy intents ONLY when neither realized/carry APR
+    # nor negative realized Sharpe/equity is observed for that sleeve.
     intent_apr_num: dict[str, float] = {}
     intent_apr_den: dict[str, float] = {}
     for it in adjusted_intents:
         sid = str(it.strategy_id or "")
-        if sid in _STRESS_ALPHA_STRATEGY_IDS:
+        if sid in _STRESS_ALPHA_STRATEGY_IDS or sid in negative_realized_sleeves:
             continue
         ntl = abs(float(it.target_signed_notional_usd))
         if ntl <= 1e-6:
@@ -1403,6 +1602,9 @@ def run_unified_portfolio_tick(
     for sid, den in intent_apr_den.items():
         if den > 1e-6 and sid not in sleeve_expected_apr_pct:
             sleeve_expected_apr_pct[sid] = round(intent_apr_num[sid] / den, 4)
+
+    existing_history = _load_shadow_history(history_path)
+    netting_turnover_ratio = _estimate_netting_turnover_ratio(root, structural_netting, existing_history)
     swept_idle_usd = max(
         0.0,
         float(alloc.tier0_lending_usd) + float(alloc.yield_stack_usd) + float(alloc.hlp_vault_usd),
@@ -1419,6 +1621,7 @@ def run_unified_portfolio_tick(
         idle_base_apr_pct=0.0,
         reallocation_target_apr_pct=float(alloc.blended_idle_apr_pct),
         opposing_sleeve_flow_usd=_safe_float(structural_netting.get("opposing_sleeve_flow_usd"), 0.0),
+        netting_turnover_ratio=netting_turnover_ratio,
         stress_alpha_bundle=stress_bundle,
         config=YieldTargetConfig(
             target_net_apy_pct=30.0,
@@ -1426,6 +1629,11 @@ def run_unified_portfolio_tick(
             assumed_rebalances_per_year=365.0,
             one_way_cost_bps=float(eff_opt_cfg.default_one_way_cost_bps),
         ),
+    )
+    autopilot_weights = _load_autopilot_coin_weights(
+        root,
+        equity_usd=float(opt_res.equity_usd),
+        strategy_positions_usd=strategy_positions_usd,
     )
 
     state: dict[str, Any] = {
@@ -1464,6 +1672,8 @@ def run_unified_portfolio_tick(
         "stress_alpha": stress_bundle.to_dict(),
         "yield_target": yield_target.to_dict(),
     }
+    if autopilot_weights is not None:
+        state["autopilot_weights"] = autopilot_weights
     history_rows = _append_shadow_history(history_path, state)
     verdict = evaluate_unified_portfolio_promotion_gate(
         state,

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -44,6 +45,23 @@ __all__ = [
 
 _BUY_SIDES = frozenset({"buy", "b", "long", "bid"})
 _SELL_SIDES = frozenset({"sell", "s", "a", "short", "ask"})
+
+_logger = logging.getLogger(__name__)
+_WAL_CHECKPOINT_MODES = frozenset({"PASSIVE", "FULL", "RESTART", "TRUNCATE"})
+_CORRUPTION_ERR_TOKENS = (
+    "file is not a database",
+    "database disk image is malformed",
+    "malformed",
+    "corrupt",
+    "not a valid sqlite",
+)
+
+
+def _is_corruption_error(exc: sqlite3.DatabaseError) -> bool:
+    if not isinstance(exc, sqlite3.OperationalError):
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in _CORRUPTION_ERR_TOKENS)
 
 _UNTRACKED_EVENT_TYPES: frozenset[str] = frozenset(
     {
@@ -362,15 +380,84 @@ class OrderLedger:
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA busy_timeout=5000;")
         else:
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            self._conn.row_factory = sqlite3.Row
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.execute("PRAGMA synchronous=FULL;")
-            self._conn.execute("PRAGMA busy_timeout=5000;")
-            self._conn.execute("PRAGMA foreign_keys=ON;")
-            self._conn.executescript(_SCHEMA_SQL)
-            self._conn.commit()
+            self._conn = self._open_rw_with_recovery()
+
+    def _open_rw(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=FULL;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            conn.executescript(_SCHEMA_SQL)
+            conn.execute("SELECT seq FROM order_events LIMIT 1;").fetchone()
+            conn.execute("SELECT run_id FROM reconciliation_runs LIMIT 1;").fetchone()
+            conn.commit()
+            return conn
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise
+
+    def _quarantine_corrupt_files(self, exc: BaseException) -> list[Path]:
+        ts_ms = int(time.time() * 1000)
+        quarantined: list[Path] = []
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            src = Path(f"{self.db_path}{suffix}")
+            if not src.exists():
+                continue
+            dst = Path(f"{src}.corrupt.{ts_ms}")
+            idx = 1
+            while dst.exists():
+                dst = Path(f"{src}.corrupt.{ts_ms}.{idx}")
+                idx += 1
+            try:
+                src.replace(dst)
+                quarantined.append(dst)
+            except FileNotFoundError:
+                continue
+        if quarantined:
+            _logger.warning(
+                "Quarantined corrupt OrderLedger SQLite file(s) %s after error: %s",
+                [str(p) for p in quarantined],
+                exc,
+            )
+        return quarantined
+
+    def _open_rw_with_recovery(self) -> sqlite3.Connection:
+        try:
+            if self.db_path.is_file():
+                st_size = self.db_path.stat().st_size
+                if st_size > 0:
+                    with self.db_path.open("rb") as fh:
+                        header = fh.read(16)
+                    if header != b"SQLite format 3\x00":
+                        raise sqlite3.DatabaseError(
+                            f"file is not a database (invalid header size={st_size})"
+                        )
+            return self._open_rw()
+        except sqlite3.DatabaseError as exc:
+            if not _is_corruption_error(exc):
+                raise
+            self._quarantine_corrupt_files(exc)
+            return self._open_rw()
+
+    def wal_checkpoint(self, mode: str = "TRUNCATE") -> tuple[int, int, int] | None:
+        """Execute ``PRAGMA wal_checkpoint(<mode>)`` on a read-write ledger connection."""
+        if self.read_only:
+            return None
+        mode_norm = str(mode or "TRUNCATE").strip().upper()
+        if mode_norm not in _WAL_CHECKPOINT_MODES:
+            raise ValueError(f"Unsupported WAL checkpoint mode: {mode!r}")
+        conn = self._require_conn()
+        row = conn.execute(f"PRAGMA wal_checkpoint({mode_norm});").fetchone()
+        if row is None:
+            return None
+        return (int(row[0]), int(row[1]), int(row[2]))
 
     def _require_conn(self) -> sqlite3.Connection:
         if self._conn is None:

@@ -6,6 +6,7 @@ operate in O(1) per tick (or small bounded sliding window) using pure Python ``m
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 import math
 from typing import Any
@@ -13,14 +14,18 @@ from typing import Any
 from hl_quant.domain.instruments import is_crypto_dvol_sensitive_coin
 
 __all__ = [
+    "CalibrationToxicityConfig",
+    "CalibrationToxicityDecision",
     "EWMAVolatilityEstimator",
     "OrderFlowToxicityEstimator",
     "ToxicCoinEvictionConfig",
     "ToxicCoinEvictionDecision",
     "compute_informed_flow_surcharge",
+    "evaluate_calibration_toxicity",
     "evaluate_dvol_mm_guard",
     "evaluate_toxic_coin_eviction",
     "interpolate_depth_toxicity_bps",
+    "is_calibration_entry_healthy",
 ]
 
 
@@ -317,3 +322,157 @@ def evaluate_toxic_coin_eviction(
         adverse_fill_share=adv_share,
         cooldown_minutes=cooldown if evicted else 0,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationToxicityConfig:
+    """Thresholds for rejecting toxic or unprofitable MM markets at calibration time."""
+
+    max_adverse_fill_share: float = 0.75
+    min_r2_ok: float = 0.5
+    max_implied_to_book_spread_ratio: float = 1.0
+    max_spread_deficit_bps: float = 2.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationToxicityDecision:
+    """Deterministic calibration-time toxicity and profitability evaluation."""
+
+    coin: str
+    toxic_at_calibration: bool
+    calibration_ok: bool
+    reason: str
+    adverse_fill_share: float
+    r2_fit: float
+    implied_min_half_spread_bps: float
+    median_book_spread_bps: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _opt_finite_float(val: object) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        x = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def evaluate_calibration_toxicity(
+    coin: str,
+    *,
+    adverse_fill_share: float = 0.0,
+    r2_fit: float = 1.0,
+    implied_min_half_spread_bps: float = 0.0,
+    median_book_spread_bps: float = 0.0,
+    n_windows: int = 0,
+    fit_points: int = 0,
+    min_windows_ok: int = 50,
+    min_fit_points_ok: int = 4,
+    config: CalibrationToxicityConfig | None = None,
+) -> CalibrationToxicityDecision:
+    """Evaluate whether a calibrated MM coin is structurally healthy enough to enter live quoting.
+
+    Rejects a market at calibration time when:
+    1. ``adverse_fill_share >= config.max_adverse_fill_share`` (default ``0.75``) — directional
+       sweep toxicity dominates passive touches;
+    2. ``median_book_spread_bps > 0`` and ``implied_min_half_spread_bps`` exceeds both
+       ``config.max_implied_to_book_spread_ratio * median_book_spread_bps`` and
+       ``0.5 * median_book_spread_bps + config.max_spread_deficit_bps`` — adverse selection
+       forces quoting well behind the full book spread;
+    3. Sample sufficiency (``n_windows >= min_windows_ok``, ``fit_points >= min_fit_points_ok``)
+       or arrival-intensity fit quality (``r2_fit >= config.min_r2_ok``) fails.
+    """
+    cfg = config if config is not None else CalibrationToxicityConfig()
+    coin_clean = str(coin or "").strip()
+    adv_share = float(adverse_fill_share) if math.isfinite(adverse_fill_share) else 0.0
+    adv_share = max(0.0, min(1.0, round(adv_share, 4)))
+    r2_val = float(r2_fit) if math.isfinite(r2_fit) else 0.0
+    imp_half = max(0.0, float(implied_min_half_spread_bps)) if math.isfinite(implied_min_half_spread_bps) else 0.0
+    med_book = max(0.0, float(median_book_spread_bps)) if math.isfinite(median_book_spread_bps) else 0.0
+    wins = max(0, int(n_windows))
+    pts = max(0, int(fit_points))
+
+    toxic = False
+    reasons: list[str] = []
+
+    if adv_share >= float(cfg.max_adverse_fill_share):
+        toxic = True
+        reasons.append(f"high_adverse_fill_share:{adv_share:.4f}>={cfg.max_adverse_fill_share:.2f}")
+
+    if med_book > 0.0 and imp_half > 0.0:
+        half_book = 0.5 * med_book
+        spread_deficit = imp_half - half_book
+        if (
+            imp_half > float(cfg.max_implied_to_book_spread_ratio) * med_book
+            and spread_deficit > float(cfg.max_spread_deficit_bps)
+        ):
+            toxic = True
+            reasons.append(
+                f"adverse_exceeds_book_spread:{imp_half:.2f}bps>{med_book:.2f}bps"
+            )
+
+    fit_ok = wins >= max(0, int(min_windows_ok)) and pts >= max(0, int(min_fit_points_ok)) and r2_val >= float(cfg.min_r2_ok)
+    if wins < max(0, int(min_windows_ok)):
+        reasons.append(f"insufficient_windows:{wins}<{max(0, int(min_windows_ok))}")
+    if pts < max(0, int(min_fit_points_ok)):
+        reasons.append(f"insufficient_fit_points:{pts}<{max(0, int(min_fit_points_ok))}")
+    if r2_val < float(cfg.min_r2_ok):
+        reasons.append(f"low_r2_fit:{r2_val:.4f}<{cfg.min_r2_ok:.2f}")
+
+    cal_ok = bool(fit_ok and not toxic)
+    return CalibrationToxicityDecision(
+        coin=coin_clean,
+        toxic_at_calibration=toxic,
+        calibration_ok=cal_ok,
+        reason=";".join(reasons) if reasons else "ok",
+        adverse_fill_share=adv_share,
+        r2_fit=round(r2_val, 4),
+        implied_min_half_spread_bps=round(imp_half, 4),
+        median_book_spread_bps=round(med_book, 4),
+    )
+
+
+def is_calibration_entry_healthy(
+    entry: Mapping[str, Any] | None,
+    *,
+    config: CalibrationToxicityConfig | None = None,
+) -> bool:
+    """Validate a persisted ``calibration.json`` entry for toxicity and fit quality.
+
+    Backward-compatible with minimal synthetic calibration fixtures that omit optional
+    fields such as ``adverse_fill_share``, ``median_book_spread_bps``, or ``r2_fit``.
+    """
+    if not isinstance(entry, Mapping):
+        return False
+    if entry.get("calibration_ok") is not True:
+        return False
+    if entry.get("toxic_at_calibration") is True:
+        return False
+
+    cfg = config if config is not None else CalibrationToxicityConfig()
+    adv_share = _opt_finite_float(entry.get("adverse_fill_share"))
+    if adv_share is not None and adv_share >= float(cfg.max_adverse_fill_share):
+        return False
+
+    if "r2_fit" in entry and entry.get("r2_fit") is not None:
+        r2_val = _opt_finite_float(entry.get("r2_fit"))
+        if r2_val is None or r2_val < float(cfg.min_r2_ok):
+            return False
+
+    med_book = _opt_finite_float(entry.get("median_book_spread_bps"))
+    imp_half = _opt_finite_float(entry.get("implied_min_half_spread_bps"))
+    if med_book is not None and med_book > 0.0 and imp_half is not None and imp_half > 0.0:
+        half_book = 0.5 * med_book
+        if (
+            imp_half > float(cfg.max_implied_to_book_spread_ratio) * med_book
+            and (imp_half - half_book) > float(cfg.max_spread_deficit_bps)
+        ):
+            return False
+    return True

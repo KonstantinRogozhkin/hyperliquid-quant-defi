@@ -45,7 +45,7 @@ def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest
     # Baseline (clean env)
     base_args = build_autopilot_cli_args_from_config(environ={})
     assert "--min-stat-arb-weight" in base_args
-    assert base_args[base_args.index("--min-stat-arb-weight") + 1] == "0.18"
+    assert base_args[base_args.index("--min-stat-arb-weight") + 1] == "0.06"
     assert "--max-hlp-reserve-weight" in base_args
     assert base_args[base_args.index("--max-hlp-reserve-weight") + 1] == "0.05"
     assert "--uncertainty-adjusted-payback" in base_args

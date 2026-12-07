@@ -6,7 +6,7 @@ strategy_id: "autopilot"
 value_flags:
   min-stat-arb-weight:
     env: "HL_AP_MIN_STAT_ARB_WEIGHT"
-    default: "0.18"
+    default: "0.06"
   stat-arb-pre-gate-cap-weight:
     env: "HL_AP_STAT_ARB_PRE_CAP"
     default: "0.24"
@@ -30,22 +30,22 @@ value_flags:
     default: "0.10"
   min-healthy-cex-dex-weight:
     env: "HL_AP_MIN_CEX_DEX_WEIGHT"
-    default: "0.12"
+    default: "0.18"
   min-xs-funding-shock-weight:
     env: "HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT"
-    default: "0.04"
+    default: "0.025"
   min-xs-session-vol-weight:
     env: "HL_AP_MIN_XS_SESSION_VOL_WEIGHT"
-    default: "0.04"
+    default: "0.025"
   min-xs-clv-pressure-weight:
     env: "HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT"
     default: "0.0"
   min-xs-funding-vr-weight:
     env: "HL_AP_MIN_XS_FUNDING_VR_WEIGHT"
-    default: "0.03"
+    default: "0.04"
   min-xsec-alpha-weight:
     env: "HL_AP_MIN_XSEC_ALPHA_WEIGHT"
-    default: "0.03"
+    default: "0.01"
   max-tier0-reserve-weight:
     env: "HL_AP_MAX_TIER0_WEIGHT"
     default: "0.16"
@@ -63,7 +63,7 @@ value_flags:
     default: "0.05"
   max-yield-stack-weight:
     env: "HL_AP_MAX_YIELD_STACK_WEIGHT"
-    default: "0.20"
+    default: "0.35"
   max-single-protocol-yield-stack-weight:
     env: "HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT"
     default: "0.05"
@@ -78,13 +78,13 @@ value_flags:
     default: "0.30"
   rebalance-deadband-pct:
     env: "HL_AP_REBALANCE_DEADBAND_PCT"
-    default: "8.0"
+    default: "5.0"
   rebalance-l1-deadband-pct:
     env: "HL_AP_REBALANCE_L1_DEADBAND_PCT"
     default: "10.0"
   min-rebalance-interval-hours:
     env: "HL_AP_MIN_REBAL_INTERVAL_HOURS"
-    default: "48.0"
+    default: "12.0"
   max-rebalance-step-weight:
     env: "HL_AP_MAX_REBALANCE_STEP_WEIGHT"
     default: "0.06"

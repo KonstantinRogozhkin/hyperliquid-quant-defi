@@ -53,6 +53,10 @@ from hl_quant.alpha.cta.crisis_cta import (
 from hl_quant.portfolio.capacity_shortfall import (
     compute_dynamic_idle_floor_release as compute_dynamic_idle_floor_release,
 )
+from hl_quant.portfolio.regimes import (
+    RegimeFeatures as RegimeFeatures,
+    classify_market_regime as classify_market_regime,
+)
 from hl_quant.portfolio.projection import (
     SLEEVE_RISK_CLUSTERS as SLEEVE_RISK_CLUSTERS,
     XS_MOMENTUM_CLUSTER_SLEEVES as XS_MOMENTUM_CLUSTER_SLEEVES,
@@ -374,6 +378,89 @@ class AutopilotConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _build_autopilot_smart_regime_summary(
+    data_root: Path,
+    *,
+    btc_dvol: float | None,
+    cta_snap: dict[str, Any] | None = None,
+    closes_map: dict[str, list[float]] | None = None,
+) -> dict[str, Any]:
+    """Compute pure-math Smart Autopilot 4-regime posterior summary from local artifacts."""
+    defaults = RegimeFeatures()
+    eff_dvol = (
+        float(btc_dvol)
+        if (btc_dvol is not None and math.isfinite(float(btc_dvol)) and float(btc_dvol) > 0.0)
+        else defaults.btc_dvol
+    )
+    funding_map = _load_local_funding_apr_map(data_root)
+    if not funding_map and isinstance(cta_snap, dict):
+        raw_fmap = cta_snap.get("funding_apr_by_coin")
+        if isinstance(raw_fmap, dict):
+            for ck, cv in raw_fmap.items():
+                fv = _f(cv, float("nan"))
+                if math.isfinite(fv):
+                    funding_map[str(ck)] = fv
+    f_vals = [float(v) for v in funding_map.values() if math.isfinite(float(v))]
+    median_funding = float(np.median(f_vals)) if f_vals else defaults.median_funding_apr_pct
+    funding_disp = float(np.std(f_vals)) if len(f_vals) >= 2 else defaults.funding_dispersion_apr_pct
+
+    xvol_pct: float | None = None
+    cal_doc = _read_json(data_root / "hl_mm_calibration" / "calibration.json")
+    if isinstance(cal_doc, dict):
+        ann_scale = 1e-4 * math.sqrt(31_536_000.0) * 100.0
+        ann_vols: list[float] = []
+        for row in cal_doc.values():
+            if isinstance(row, dict):
+                sig1s = _f(row.get("empirical_sigma_1s_bps"), float("nan"))
+                if math.isfinite(sig1s) and sig1s > 0.0:
+                    ann_vols.append(max(5.0, min(250.0, sig1s * ann_scale)))
+        if ann_vols:
+            xvol_pct = float(np.median(ann_vols))
+    if xvol_pct is None and isinstance(closes_map, dict):
+        close_vols: list[float] = []
+        for pts in closes_map.values():
+            if isinstance(pts, list) and len(pts) >= 10:
+                arr = np.asarray([_f(x, 0.0) for x in pts[-21:]], dtype=float)
+                arr = arr[arr > 0.0]
+                if len(arr) >= 10:
+                    rets = np.diff(np.log(arr))
+                    if len(rets) >= 5:
+                        close_vols.append(max(5.0, min(250.0, float(np.std(rets)) * math.sqrt(365.0) * 100.0)))
+        if close_vols:
+            xvol_pct = float(np.median(close_vols))
+
+    liq_z: float | None = None
+    liq_snap = _read_json(data_root / "hl_liq_funding_alpha" / "snapshot.json")
+    if isinstance(liq_snap, dict):
+        liq_sub = liq_snap.get("summary") if isinstance(liq_snap.get("summary"), dict) else {}
+        for cand in (
+            liq_snap.get("liquidation_impulse_z"),
+            liq_snap.get("liq_impulse_z"),
+            liq_snap.get("impulse_z"),
+            liq_snap.get("cascade_z"),
+            liq_snap.get("z_score"),
+            liq_sub.get("liquidation_impulse_z"),
+            liq_sub.get("liq_impulse_z"),
+        ):
+            fv = _f(cand, float("nan"))
+            if math.isfinite(fv):
+                liq_z = fv
+                break
+
+    features = RegimeFeatures(
+        btc_dvol=eff_dvol,
+        median_funding_apr_pct=median_funding,
+        funding_dispersion_apr_pct=funding_disp,
+        cross_sectional_vol_pct=xvol_pct if xvol_pct is not None else defaults.cross_sectional_vol_pct,
+        liquidation_impulse_z=liq_z if liq_z is not None else defaults.liquidation_impulse_z,
+    )
+    posterior = classify_market_regime(features)
+    return {
+        "features": features.to_dict(),
+        "regime": posterior.to_dict(),
+    }
 
 
 def _resolve_dynamic_idle_floor_release(
@@ -3127,6 +3214,18 @@ def compute_autopilot_target_weights(
     )
 
     def _sleeve_prior(name: str) -> float:
+        if name == "stat_arb_paper":
+            sa_info = sleeves.get("stat_arb_paper") or {}
+            sa_pos = _int_safe(sa_info.get("positions_count"), 0)
+            sa_dep = max(0.0, _f(sa_info.get("deployed_frac"), 0.0))
+            sa_eq = _f(sa_info.get("equity_usd"), 0.0)
+            sa_start = _f(sa_info.get("starting_capital_usd"), 0.0)
+            sa_rets = rets_map.get("stat_arb_paper") or []
+            sa_neg_perf = (sa_start > 0.0 and sa_eq < sa_start) or (
+                len(sa_rets) >= 3 and sharpe_map.get("stat_arb_paper", 0.0) < 0.0
+            )
+            if sa_pos == 0 and sa_dep <= 0.05 and sa_neg_perf:
+                return max(cfg.min_stat_arb_weight, 0.01)
         if cfg.enable_go_live_gate_scaling:
             if name == "stat_arb_paper":
                 return cfg.stat_arb_post_gate_target_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight
@@ -4930,6 +5029,12 @@ def run_autopilot_tick(
         else 0.0
     )
     _pre_hlp_lockup_active = bool((not _pre_is_initial) and _pre_locked_hlp_w > 1e-6)
+    smart_autopilot_regime_summary = _build_autopilot_smart_regime_summary(
+        data_root,
+        btc_dvol=eff_btc_dvol,
+        cta_snap=cta_snap,
+        closes_map=closes_map,
+    )
     dynamic_idle_floor_telemetry: dict[str, Any] = {}
     target_weights = compute_autopilot_target_weights(
         sleeves,
@@ -7485,6 +7590,7 @@ def run_autopilot_tick(
                 "liquidity_ladder": liquidity_ladder,
                 "dd_brake_actions": dd_brake_actions,
                 "dynamic_idle_floor_release": dynamic_idle_floor_telemetry,
+                "smart_autopilot": smart_autopilot_regime_summary,
             },
         }
     )

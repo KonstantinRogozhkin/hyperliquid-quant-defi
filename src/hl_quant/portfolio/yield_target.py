@@ -102,6 +102,7 @@ def evaluate_portfolio_yield_target(
     idle_base_apr_pct: float = 0.0,
     reallocation_target_apr_pct: float | None = None,
     opposing_sleeve_flow_usd: float = 0.0,
+    netting_turnover_ratio: float = 1.0,
     stress_alpha_bundle: object | None = None,
     stress_alpha_notional_usd: float | None = None,
     stress_alpha_expected_bps: float | None = None,
@@ -177,7 +178,9 @@ def evaluate_portfolio_yield_target(
     idle_gain_apy = round(eff_freed_w * uplift_apr, 4)
 
     opp_flow = max(0.0, _finite(opposing_sleeve_flow_usd, 0.0))
-    netting_savings_apy = round(((opp_flow * (cost_bps * 1e-4) * rebal_yr) / eq) * 100.0, 4)
+    turnover_ratio = max(0.0, _finite(netting_turnover_ratio, 1.0))
+    eff_opp_flow = opp_flow * turnover_ratio
+    netting_savings_apy = round(((eff_opp_flow * (cost_bps * 1e-4) * rebal_yr) / eq) * 100.0, 4)
 
     current_apy = round(baseline_apy + yield_stack_apy + idle_gain_apy + netting_savings_apy + stress_apy, 4)
     gap_apy = round(max(0.0, target_apy - current_apy), 4)
@@ -204,7 +207,11 @@ def evaluate_portfolio_yield_target(
             "category": "execution_efficiency",
             "contribution_apy_pct": netting_savings_apy,
             "status": "active" if netting_savings_apy > 0.0 else "idle",
-            "detail": f"Opposing flow=${opp_flow:,.0f} @ {cost_bps:.1f}bps x {rebal_yr:.0f}/yr",
+            "detail": (
+                f"Opposing flow=${opp_flow:,.0f} @ {cost_bps:.1f}bps x {rebal_yr:.0f}/yr"
+                if abs(turnover_ratio - 1.0) <= 1e-9
+                else f"Opposing flow=${opp_flow:,.0f} x {turnover_ratio:.2%} turnover @ {cost_bps:.1f}bps x {rebal_yr:.0f}/yr"
+            ),
         },
         {
             "lever": "idle_floor_reallocation",

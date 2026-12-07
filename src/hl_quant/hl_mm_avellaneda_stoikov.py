@@ -53,14 +53,18 @@ from hl_quant.alpha.mm.quoting import (
     reduce_only_is_valid as reduce_only_is_valid,
 )
 from hl_quant.alpha.mm.toxicity import (
+    CalibrationToxicityConfig as CalibrationToxicityConfig,
+    CalibrationToxicityDecision as CalibrationToxicityDecision,
     EWMAVolatilityEstimator as EWMAVolatilityEstimator,
     OrderFlowToxicityEstimator as OrderFlowToxicityEstimator,
     ToxicCoinEvictionConfig as ToxicCoinEvictionConfig,
     ToxicCoinEvictionDecision as ToxicCoinEvictionDecision,
     compute_informed_flow_surcharge as compute_informed_flow_surcharge,
+    evaluate_calibration_toxicity as evaluate_calibration_toxicity,
     evaluate_dvol_mm_guard as evaluate_dvol_mm_guard,
     evaluate_toxic_coin_eviction as evaluate_toxic_coin_eviction,
     interpolate_depth_toxicity_bps as interpolate_depth_toxicity_bps,
+    is_calibration_entry_healthy as is_calibration_entry_healthy,
 )
 from hl_quant.hl_microstructure import MAINNET_WS_URL, TESTNET_WS_URL
 from hl_quant.hl_mm_ev_model import (
@@ -254,12 +258,17 @@ def discover_mm_target_coins(
     min_tkan_ic: float | None = None,
     r2_fit_by_coin: Mapping[str, float] | None = None,
     min_r2_ok: float = 0.5,
+    adverse_fill_share_by_coin: Mapping[str, float] | None = None,
+    max_adverse_fill_share: float = 0.75,
+    toxic_coins: Iterable[str] | None = None,
 ) -> tuple[str, ...]:
     """Discover HIP-3 Growth Mode (0.30 bps maker) + mid-liq alt MM targets excluding compressed majors."""
     limit = max(0, int(max_coins))
     if limit == 0:
         return ()
     excluded = {c.strip().upper() for c in excluded_coins if c.strip()}
+    if toxic_coins is not None:
+        excluded |= {str(c).strip().upper() for c in toxic_coins if str(c).strip()}
     hip3_excluded = excluded | (
         set(_DEFAULT_COMPRESSED_HIP3_INDICES) if hip3_min_book_spread_bps is not None else set()
     )
@@ -273,6 +282,13 @@ def discover_mm_target_coins(
     )
 
     def _passes_v4_quality_gates(sym: str, eff_full_sp_bps: float | None) -> bool:
+        if adverse_fill_share_by_coin is not None and sym in adverse_fill_share_by_coin:
+            try:
+                adv_v = float(adverse_fill_share_by_coin[sym])
+            except (TypeError, ValueError):
+                adv_v = 0.0
+            if math.isfinite(adv_v) and adv_v >= float(max_adverse_fill_share):
+                return False
         if r2_fit_by_coin is not None and sym in r2_fit_by_coin:
             raw_r2 = r2_fit_by_coin[sym]
             try:
@@ -560,6 +576,8 @@ class ArrivalCalibrationResult:
     toxicity_by_depth_bps: dict[str, float] = field(default_factory=dict)
     adverse_horizon_sec: float = 0.0
     is_growth_mode: bool = False
+    toxic_at_calibration: bool = False
+    calibration_reject_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -2417,6 +2435,22 @@ def calibrate_as_arrival_intensity(
         for row in raw_curve
     ]
 
+    eff_med_book_sp = round(float(np.median(spreads_bps)), 3)
+    eff_implied_min_half = round(eff_adv_term + max(0.0, maker_fee_bps), 2)
+    fit_pts = int(sum(1 for row in raw_curve if row["hits"] > 0))
+    eff_adv_share = round(adv_share, 4)
+    cal_tox = evaluate_calibration_toxicity(
+        coin,
+        adverse_fill_share=eff_adv_share,
+        r2_fit=round(r2, 4),
+        implied_min_half_spread_bps=eff_implied_min_half,
+        median_book_spread_bps=eff_med_book_sp,
+        n_windows=len(bid_excursions_bps),
+        fit_points=fit_pts,
+        min_windows_ok=min_windows_ok,
+        config=CalibrationToxicityConfig(min_r2_ok=min_r2_ok),
+    )
+
     return ArrivalCalibrationResult(
         coin=coin,
         duration_sec=round(duration_sec, 2),
@@ -2425,27 +2459,23 @@ def calibrate_as_arrival_intensity(
         empirical_sigma_1s_bps=round(sigma_1s, 3),
         empirical_sigma_tau_bps=round(sigma_tau, 2),
         horizon_sec=float(horizon_sec),
-        median_book_spread_bps=round(float(np.median(spreads_bps)), 3),
+        median_book_spread_bps=eff_med_book_sp,
         kappa_per_bp=round(kappa, 4),
         arrival_a_per_sec=round(a_rate, 4),
         r2_fit=round(r2, 4),
         # Minimum profitable half-spread: adverse-selection term plus the maker fee paid
         # on each fill (the inventory term 0.5*gamma*sigma^2*tau is added by the quoting engine).
-        implied_min_half_spread_bps=round(eff_adv_term + max(0.0, maker_fee_bps), 2),
+        implied_min_half_spread_bps=eff_implied_min_half,
         depth_curve=depth_curve,
         adverse_term_bps=eff_adv_term,
         maker_fee_bps=float(maker_fee_bps),
         n_windows=len(bid_excursions_bps),
-        fit_points=int(sum(1 for row in raw_curve if row["hits"] > 0)),
+        fit_points=fit_pts,
         observed_at_ms=int(ts[-1]),
-        calibration_ok=bool(
-            len(bid_excursions_bps) >= min_windows_ok
-            and r2 >= min_r2_ok
-            and sum(1 for row in raw_curve if row["hits"] > 0) >= 4
-        ),
+        calibration_ok=cal_tox.calibration_ok,
         kappa_non_adverse_per_bp=round(kappa_non_adv, 4),
         arrival_a_non_adverse_per_sec=round(a_non_adv, 4),
-        adverse_fill_share=round(adv_share, 4),
+        adverse_fill_share=eff_adv_share,
         toxicity_by_depth_bps=toxicity_by_depth_bps,
         adverse_horizon_sec=round(adv_ms / 1000.0, 2),
         is_growth_mode=(
@@ -2453,6 +2483,8 @@ def calibrate_as_arrival_intensity(
             if is_growth_mode is not None
             else bool(is_hip3_growth_market(coin) and float(maker_fee_bps) <= HIP3_GROWTH_MAKER_FEE_BPS + 1e-9)
         ),
+        toxic_at_calibration=cal_tox.toxic_at_calibration,
+        calibration_reject_reason=None if cal_tox.calibration_ok else cal_tox.reason,
     )
 
 
@@ -5322,7 +5354,7 @@ def resolve_mm_universe(
     max_age_min = max(0.0, float(max_calibration_age_hours) * 60.0)
     fresh_candidates: list[tuple[float, float, str]] = []
     for c_cal, cm in eff_cal_map.items():
-        if not isinstance(cm, dict) or cm.get("calibration_ok") is not True:
+        if not isinstance(cm, dict) or not is_calibration_entry_healthy(cm):
             continue
         c_str = str(c_cal).strip()
         if not c_str:
@@ -5520,6 +5552,17 @@ def run_mm_paper_queue_tick(
         elif snapshots is not None:
             base_coins = tuple(snapshots.keys())
         else:
+            adv_share_map = {
+                c: float(cm["adverse_fill_share"])
+                for c, cm in cal_map.items()
+                if isinstance(cm, dict) and cm.get("adverse_fill_share") is not None
+            }
+            toxic_cal_coins = {
+                c
+                for c, cm in cal_map.items()
+                if isinstance(cm, dict)
+                and (cm.get("toxic_at_calibration") is True or (cm.get("calibration_ok") is True and not is_calibration_entry_healthy(cm)))
+            }
             if params.hip3_growth_mode and params.maker_fee_bps > 0.0:
                 eff_sp_floor = max(2.5, float(params.min_book_spread_bps))
                 tkan_ic_map = {
@@ -5530,7 +5573,7 @@ def run_mm_paper_queue_tick(
                 as_min_map = {
                     c: float(cm.get("implied_min_half_spread_bps") or 0.0)
                     for c, cm in cal_map.items()
-                    if isinstance(cm, dict) and cm.get("calibration_ok")
+                    if isinstance(cm, dict) and is_calibration_entry_healthy(cm)
                 }
                 r2_fit_map = {
                     c: float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
@@ -5547,6 +5590,8 @@ def run_mm_paper_queue_tick(
                     as_min_half_spread_by_coin=as_min_map or None,
                     r2_fit_by_coin=r2_fit_map or None,
                     min_r2_ok=0.5,
+                    adverse_fill_share_by_coin=adv_share_map or None,
+                    toxic_coins=toxic_cal_coins or None,
                 )
             else:
                 r2_fit_map = {
@@ -5558,6 +5603,8 @@ def run_mm_paper_queue_tick(
                     http_client,
                     r2_fit_by_coin=r2_fit_map or None,
                     min_r2_ok=0.5,
+                    adverse_fill_share_by_coin=adv_share_map or None,
+                    toxic_coins=toxic_cal_coins or None,
                 )
         uni = resolve_mm_universe(
             data_root=data_root,
@@ -5628,7 +5675,7 @@ def run_mm_paper_queue_tick(
                 continue
             book_half_sp_bps = (best_ask - best_bid) / mid * 1e4 * 0.5
             cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
-            cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
+            cal_ok = bool(cal_coin and is_calibration_entry_healthy(cal_coin))
             cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
             raw_cal_adv = float((cal_coin or {}).get("adverse_term_bps") or 0.0)
             cal_adverse_cap = raw_cal_adv if (cal_ok or (cal_coin is not None and raw_cal_adv > 0.0)) else 1.0
@@ -6822,7 +6869,7 @@ async def run_mm_paper_ws_loop(
         )
 
         cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
-        cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
+        cal_ok = bool(cal_coin and is_calibration_entry_healthy(cal_coin))
         cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
         raw_cal_adv = float((cal_coin or {}).get("adverse_term_bps") or 0.0)
         cal_adverse_cap = raw_cal_adv if (cal_ok or (cal_coin is not None and raw_cal_adv > 0.0)) else 1.0

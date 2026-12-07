@@ -174,7 +174,7 @@ class CrossDexPaperConfig:
     settlement_overlay_min_apr_pct: float = 40.0
     # Passive underwater ROE exit parity with CEXxDEX/HIP-3
     enable_underwater_roe_exit: bool = False
-    underwater_roe_exit_min_hold_hours: float = 12.0
+    underwater_roe_exit_min_hold_hours: float = 6.0
     underwater_roe_exit_gap_apr_pct: float = 3.0
     underwater_roe_exit_cost_mult: float = 1.5
     # Opt-in H3 stepped soft-persistence starter clip (default False; honors HL_ENABLE_SOFT_PERSISTENCE_ENTRY)
@@ -1710,11 +1710,15 @@ def run_cross_dex_paper_tick(
                     * (14.0 / 365.0)
                     * locked_cap_uw
                 )
-                uw_cost_ok = paid_back_now or (
+                uw_shortfall_exceeds_cost = (
                     shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
                 )
+                uw_cost_ok = paid_back_now or uw_shortfall_exceeds_cost
+                eff_uw_min_hold_h = max(1.0, float(cfg.underwater_roe_exit_min_hold_hours))
+                if not (paid_back_now or uw_shortfall_exceeds_cost):
+                    eff_uw_min_hold_h = max(eff_uw_min_hold_h, payback_min_hold_h)
                 uw_qualifies = (
-                    hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours), payback_min_hold_h)
+                    hours_held >= eff_uw_min_hold_h
                     and live_roe_uw < (t0_bench_uw - float(cfg.underwater_roe_exit_gap_apr_pct))
                     and uw_cost_ok
                 )

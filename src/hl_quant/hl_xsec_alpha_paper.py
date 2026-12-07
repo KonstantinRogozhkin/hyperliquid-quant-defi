@@ -53,6 +53,14 @@ HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 300_000
 MS_PER_HOUR = 3_600_000
 DEFAULT_XSEC_CACHE_FRESH_TTL_MS = 600_000
+DEFAULT_XS_BLACKLISTED_COINS: tuple[str, ...] = (
+    "WLFI",
+    "TRUMP",
+    "FARTCOIN",
+    "PUMP",
+    "MELANIA",
+    "LIT",
+)
 
 
 def _f(val: object, default: float = 0.0) -> float:
@@ -98,7 +106,11 @@ class XSecAlphaConfig:
     max_impact_spread_bps: float = 12.0
     min_active_coins: int = 8
     max_single_coin_weight: float = 0.15  # max |notional| / equity per coin (before gross cap)
+    max_effective_coin_weight: float = 0.12  # hardened NAV cap on >=15-coin live baskets & liquidity-scaled tier
     max_coin_oi_share: float = 0.01  # never exceed 1% of coin OI
+    max_coin_adv_share: float = 0.002  # never exceed 0.2% of 24h ADV
+    liquidity_cap_oi_usd: float = 20_000_000.0  # full-weight OI floor ($20M) for liquidity-scaled cap
+    liquidity_cap_day_vol_usd: float = 20_000_000.0  # full-weight 24h ADV floor ($20M) for liquidity-scaled cap
     rebalance_interval_hours: float = 12.0  # 12h sweet spot: Sh 4.19 Tr / 3.08 OOS / 3.85 1h-lag
     signal_lookback_hours: int = 24
     beta_lookback_hours: int = 168
@@ -146,13 +158,47 @@ class XSecAlphaConfig:
     dd_halt_entries_pct: float = 12.0
     idle_cash_lending_apr_pct: float | None = None
     margin_buffer_share: float = 0.05
-    blacklisted_coins: tuple[str, ...] = ()
+    blacklisted_coins: tuple[str, ...] = DEFAULT_XS_BLACKLISTED_COINS
     min_expected_edge_to_cost_ratio: float = 0.0
     strategy_id: str = "xsec_alpha_paper"
+
+    def __post_init__(self) -> None:
+        if self.blacklisted_coins is None:
+            object.__setattr__(self, "blacklisted_coins", DEFAULT_XS_BLACKLISTED_COINS)
 
     @property
     def base_fee_bps(self) -> float:
         return self.maker_fee_bps if self.use_maker_alo else self.taker_fee_bps
+
+
+def _compute_coin_liquidity_cap(
+    ctx: dict[str, Any] | None,
+    *,
+    cfg: XSecAlphaConfig,
+    equity_usd: float | None = None,
+    n_eligible: int = 0,
+) -> float:
+    """Resolve effective per-coin weight cap combining NAV cap, $20M OI/ADV liquidity scaling, and OI/ADV share."""
+    cap_w = max(0.0, float(cfg.max_single_coin_weight))
+    eff_cap_w = max(0.0, float(cfg.max_effective_coin_weight))
+    if eff_cap_w > 0.0 and n_eligible >= 15:
+        cap_w = min(cap_w, eff_cap_w)
+    if isinstance(ctx, dict):
+        c_oi = _f(ctx.get("oi_usd"), 0.0)
+        c_vol = _f(ctx.get("day_vol_usd"), 0.0)
+        oi_floor = float(cfg.liquidity_cap_oi_usd)
+        vol_floor = float(cfg.liquidity_cap_day_vol_usd)
+        oi_ratio = min(1.0, c_oi / oi_floor) if (c_oi > 0.0 and oi_floor > 0.0) else 1.0
+        vol_ratio = min(1.0, c_vol / vol_floor) if (c_vol > 0.0 and vol_floor > 0.0) else 1.0
+        liq_scale = max(0.25, min(oi_ratio, vol_ratio))
+        if liq_scale < 1.0 and eff_cap_w > 0.0:
+            cap_w = min(cap_w, eff_cap_w * liq_scale)
+        if equity_usd is not None and equity_usd > 0.0:
+            if cfg.max_coin_oi_share > 0.0 and c_oi > 0.0:
+                cap_w = min(cap_w, (c_oi * cfg.max_coin_oi_share) / float(equity_usd))
+            if cfg.max_coin_adv_share > 0.0 and c_vol > 0.0:
+                cap_w = min(cap_w, (c_vol * cfg.max_coin_adv_share) / float(equity_usd))
+    return cap_w
 
 
 def _compute_one_way_cost_bps(cfg: XSecAlphaConfig, imp_bps: float) -> tuple[float, float, float]:
@@ -957,19 +1003,23 @@ def compute_xsec_target_weights(
         scores_by_coin[c] = round(score, 6)
         raw_w[c] = score / max(vols.get(c, 0.01), 0.002)
 
-    per_coin_caps: dict[str, float] | None = None
-    if equity_usd is not None and equity_usd > 0.0 and cfg.max_coin_oi_share > 0.0:
-        per_coin_caps = {}
-        for c in eligible_coins:
-            c_oi = _f((live_ctxs.get(c) or {}).get("oi_usd"), 0.0)
-            oi_w_cap = (c_oi * cfg.max_coin_oi_share) / float(equity_usd) if c_oi > 0.0 else cfg.max_single_coin_weight
-            per_coin_caps[c] = min(cfg.max_single_coin_weight, oi_w_cap)
+    n_elig = len(eligible_coins)
+    per_coin_caps: dict[str, float] = {
+        c: _compute_coin_liquidity_cap(
+            live_ctxs.get(c),
+            cfg=cfg,
+            equity_usd=equity_usd,
+            n_eligible=n_elig,
+        )
+        for c in eligible_coins
+    }
+    eff_max_single_w = min(cfg.max_single_coin_weight, cfg.max_effective_coin_weight) if n_elig >= 15 else cfg.max_single_coin_weight
 
     fresh_weights = _project_dollar_and_beta_neutral(
         raw_w,
         betas,
         target_gross=target_gross,
-        max_single_weight=cfg.max_single_coin_weight,
+        max_single_weight=eff_max_single_w,
         btc_beta_neutralize=cfg.btc_beta_neutralize,
         allow_btc_hedge=btc_eligible,
         per_coin_caps=per_coin_caps,
@@ -996,7 +1046,7 @@ def compute_xsec_target_weights(
             blended,
             betas,
             target_gross=target_gross,
-            max_single_weight=cfg.max_single_coin_weight,
+            max_single_weight=eff_max_single_w,
             btc_beta_neutralize=cfg.btc_beta_neutralize,
             allow_btc_hedge=btc_eligible,
             per_coin_caps=per_coin_caps,
@@ -2324,11 +2374,15 @@ def plan_xsec_alpha_tick_intents(
                     for c in planned_targets_map
                 }
                 proj_coin_caps: dict[str, float] = {}
+                n_elig_p = _int_safe(sig_meta.get("eligible_count"), len(planned_targets_map))
                 for c in planned_targets_map:
-                    nav_cap_c = cfg.max_single_coin_weight * mid_equity
                     c_ctx_p = ctxs.get(c) or {}
-                    c_oi_p = _f(c_ctx_p.get("oi_usd"), 0.0)
-                    cap_c = min(nav_cap_c, c_oi_p * cfg.max_coin_oi_share) if (cfg.max_coin_oi_share > 0.0 and c_oi_p > 0.0) else nav_cap_c
+                    cap_c = _compute_coin_liquidity_cap(
+                        c_ctx_p,
+                        cfg=cfg,
+                        equity_usd=mid_equity,
+                        n_eligible=n_elig_p,
+                    ) * mid_equity
                     if c in spread_capped_coins:
                         cap_c = min(cap_c, spread_capped_coins[c])
                     imp_bps_p = _opt_f(c_ctx_p.get("impact_spread_bps"))
@@ -2384,10 +2438,13 @@ def plan_xsec_alpha_tick_intents(
         if rc_planned:
             rc_coin_caps: dict[str, float] = {}
             for c in rc_planned:
-                nav_cap_rc = cfg.max_single_coin_weight * mid_equity
                 c_ctx_rc = ctxs.get(c) or {}
-                c_oi_rc = _f(c_ctx_rc.get("oi_usd"), 0.0)
-                cap_rc = min(nav_cap_rc, c_oi_rc * cfg.max_coin_oi_share) if (cfg.max_coin_oi_share > 0.0 and c_oi_rc > 0.0) else nav_cap_rc
+                cap_rc = _compute_coin_liquidity_cap(
+                    c_ctx_rc,
+                    cfg=cfg,
+                    equity_usd=mid_equity,
+                    n_eligible=len(rc_planned),
+                ) * mid_equity
                 imp_bps_rc = _opt_f(c_ctx_rc.get("impact_spread_bps"))
                 if imp_bps_rc is None or imp_bps_rc < 0.0 or imp_bps_rc > cfg.max_impact_spread_bps:
                     # Exit-only spread band: never expand a wide-spread leg during drift recentering.

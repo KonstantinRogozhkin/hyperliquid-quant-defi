@@ -103,7 +103,7 @@ services:
       - --data-root
       - /app/data/paper
       - --max-quote-age-ms
-      - "1500.0"
+      - "15000.0"
       - --max-feed-stale-ms
       - "10000.0"
       - --poll-interval-ms
@@ -162,6 +162,8 @@ services:
       HL_MM_TOXIC_EVICTION_ENABLED: "true"
       HL_MM_FAST_SCRATCH_SEC: "12.0"
       HL_AP_MAX_YIELD_STACK_WEIGHT: "0.35"
+      HL_BOROS_MIN_DAYS_TO_MATURITY: "10.0"
+      HL_HIP3_MIN_CLEAN_STREAK: "2"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:
@@ -197,6 +199,8 @@ services:
       HL_MM_TOXIC_EVICTION_ENABLED: "true"
       HL_MM_FAST_SCRATCH_SEC: "12.0"
       HL_AP_MAX_YIELD_STACK_WEIGHT: "0.35"
+      HL_BOROS_MIN_DAYS_TO_MATURITY: "10.0"
+      HL_HIP3_MIN_CLEAN_STREAK: "2"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:

@@ -55,6 +55,8 @@ from hl_quant.hl_testnet_executor import (
     safe_int,
 )
 
+_ORIG_IS_ENTRIES_HALTED = is_entries_halted
+
 __all__ = [
     "LowLatencyRunnerConfig",
     "LowLatencyTickReport",
@@ -222,11 +224,17 @@ class LowLatencyExecutionRunner:
         self._use_unified_mm_universe: bool = bool(config.use_unified_mm_universe) or _env_flag(
             "HL_MM_UNIFIED_UNIVERSE"
         )
+        self._explicit_mm_coins: bool = mm_coins is not None
+        self._fallback_mm_coins: tuple[str, ...] = self.mm_coins or ()
+        self._last_universe_refresh_ms: int | None = None
+        self._universe_refresh_interval_ms: int = 60_000
         self.last_unified_universe: UnifiedMMUniverseResult | None = None
         self._coin_params_cache: dict[str, tuple[tuple[int, int, bool, float, float], AssetSpec, ASParams]] = {}
+        self._decision_cache: dict[str, tuple[tuple[Any, ...], MMQuoteDecision]] = {}
+        self._cb_stat_cache: tuple[tuple[int, int, int] | None, tuple[bool, str]] | None = None
         self.last_decisions: dict[str, MMQuoteDecision] = {}
 
-        if self._use_unified_mm_universe and self.data_root is not None:
+        if self._use_unified_mm_universe and not self._explicit_mm_coins and self.data_root is not None:
             self.refresh_unified_universe()
 
     def refresh_unified_universe(self, *, max_coins: int = 6) -> UnifiedMMUniverseResult | None:
@@ -236,7 +244,7 @@ class LowLatencyExecutionRunner:
         res = resolve_unified_mm_universe(
             self.data_root,
             self.registry,
-            fallback_coins=self.mm_coins or (),
+            fallback_coins=self._fallback_mm_coins,
             max_coins=max_coins,
         )
         self.last_unified_universe = res
@@ -459,6 +467,22 @@ class LowLatencyExecutionRunner:
             cycle_latency_us=round((time.perf_counter_ns() - t0_ns) / 1000.0, 2),
         )
 
+    def _check_circuit_breaker(self, ts_ms: int) -> tuple[bool, str]:
+        if is_entries_halted is not _ORIG_IS_ENTRIES_HALTED or self.data_root is None:
+            return is_entries_halted(self.data_root, now_ms=ts_ms)
+        cb_path = self.data_root / "circuit_breaker.json"
+        try:
+            st = cb_path.stat()
+            sig: tuple[int, int, int] | None = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            sig = None
+        cached = self._cb_stat_cache
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+        res = (False, "") if sig is None else is_entries_halted(self.data_root, now_ms=ts_ms)
+        self._cb_stat_cache = (sig, res)
+        return res
+
     def on_snapshot(
         self,
         snap: MarketDataSnapshot,
@@ -473,7 +497,7 @@ class LowLatencyExecutionRunner:
         ts_ms = int(now_ms if now_ms is not None else (snap.ts_ms if snap.ts_ms > 0 else time.time() * 1000))
 
         # 1. Fail-closed safety checks: circuit breaker, WS disconnect, feed staleness
-        cb_halted, cb_reason = is_entries_halted(self.data_root, now_ms=ts_ms)
+        cb_halted, cb_reason = self._check_circuit_breaker(ts_ms)
         if cb_halted:
             cancelled = self.cancel_all_active_quotes()
             return self._make_halt_report(
@@ -504,8 +528,27 @@ class LowLatencyExecutionRunner:
                 stale_cancelled=cancelled,
             )
 
-        target_coins = (
-            list(self.mm_coins)
+        if (
+            self._use_unified_mm_universe
+            and not self._explicit_mm_coins
+            and self.data_root is not None
+            and (
+                self._last_universe_refresh_ms is None
+                or abs(ts_ms - self._last_universe_refresh_ms) >= self._universe_refresh_interval_ms
+            )
+        ):
+            prev_mm_coins = self.mm_coins
+            self.refresh_unified_universe()
+            self._last_universe_refresh_ms = ts_ms
+            if prev_mm_coins is not None and self.mm_coins is not None and self.mm_coins != prev_mm_coins:
+                new_set = set(self.mm_coins)
+                for dropped_coin in prev_mm_coins:
+                    if dropped_coin not in new_set:
+                        self._cancel_coin_quote(dropped_coin)
+                        self._decision_cache.pop(dropped_coin, None)
+
+        target_coins: Sequence[str] = (
+            self.mm_coins
             if self.mm_coins is not None
             else sorted(snap.books_by_coin.keys())
         )
@@ -523,16 +566,17 @@ class LowLatencyExecutionRunner:
             fallback_live = [c for c in sorted(snap.books_by_coin.keys()) if c not in evicted]
             if fallback_live:
                 target_coins = fallback_live
-        snap_stale_set = set(snap.stale_coins)
+        snap_stale_set = set(snap.stale_coins) if snap.stale_coins else None
         stale_hits: list[str] = []
         if self.mm_coins is None and snap_stale_set:
             stale_hits.extend(sorted(snap_stale_set))
+        max_feed_stale_ms = self.config.max_feed_stale_ms
         for coin in target_coins:
-            if coin in snap_stale_set and coin not in stale_hits:
+            if snap_stale_set is not None and coin in snap_stale_set and coin not in stale_hits:
                 stale_hits.append(coin)
                 continue
             bk = snap.books_by_coin.get(coin)
-            if bk is not None and bk.ts_ms > 0 and (ts_ms - bk.ts_ms) > self.config.max_feed_stale_ms:
+            if bk is not None and bk.ts_ms > 0 and (ts_ms - bk.ts_ms) > max_feed_stale_ms:
                 if coin not in stale_hits:
                     stale_hits.append(coin)
 
@@ -552,10 +596,11 @@ class LowLatencyExecutionRunner:
         mm_refreshed = 0
         stale_cancelled = 0
         orders_submitted = 0
+        max_quote_age_ms = self.config.max_quote_age_ms
 
         for coin in target_coins:
             active = self._active_quotes.get(coin)
-            if active is not None and (ts_ms - active.quoted_ts_ms) > self.config.max_quote_age_ms:
+            if active is not None and (ts_ms - active.quoted_ts_ms) > max_quote_age_ms:
                 stale_cancelled += self._cancel_coin_quote(coin)
                 active = None
 
@@ -574,21 +619,48 @@ class LowLatencyExecutionRunner:
                 else None
             )
             eff_sig_1s = sig_1s if (sig_1s is not None and sig_1s > 0.0) else self.default_sigma_1s_bps
-            sigma_tau = eff_sig_1s * math.sqrt(max(1.0, float(eff_params.horizon_sec)))
             inv_sz = self._current_inventory(coin, inventory_by_coin)
             inv_age_sec = self._update_inventory_age_sec(coin, inv_sz, ts_ms)
-
-            decision = compute_as_quotes(
-                book.to_mm_l2_snapshot(),
-                asset_spec,
-                inventory_sz=inv_sz,
-                sigma_tau_bps=sigma_tau,
-                params=eff_params,
-                btc_dvol=coin_dvol,
-                btc_dvol_24h_ratio=coin_dvol_ratio,
-                ewma_sigma_1s_bps=eff_sig_1s,
-                inventory_age_sec=inv_age_sec,
+            scratch_age = eff_params.fast_scratch_age_sec
+            eff_inv_age = (
+                inv_age_sec
+                if (scratch_age > 0.0 and abs(inv_sz) > 1e-12 and inv_age_sec >= scratch_age)
+                else 0.0
             )
+            decision_key = (
+                id(asset_spec),
+                id(eff_params),
+                book.best_bid,
+                book.best_ask,
+                book.bid_sz1,
+                book.ask_sz1,
+                book.imbalance5,
+                book.mid_px,
+                book.spread_bps,
+                book.ts_ms,
+                eff_sig_1s,
+                coin_dvol,
+                coin_dvol_ratio,
+                inv_sz,
+                eff_inv_age,
+            )
+            cached_dec = self._decision_cache.get(coin)
+            if cached_dec is not None and cached_dec[0] == decision_key:
+                decision = cached_dec[1]
+            else:
+                sigma_tau = eff_sig_1s * math.sqrt(max(1.0, float(eff_params.horizon_sec)))
+                decision = compute_as_quotes(
+                    book.to_mm_l2_snapshot(),
+                    asset_spec,
+                    inventory_sz=inv_sz,
+                    sigma_tau_bps=sigma_tau,
+                    params=eff_params,
+                    btc_dvol=coin_dvol,
+                    btc_dvol_24h_ratio=coin_dvol_ratio,
+                    ewma_sigma_1s_bps=eff_sig_1s,
+                    inventory_age_sec=inv_age_sec,
+                )
+                self._decision_cache[coin] = (decision_key, decision)
             self.last_decisions[coin] = decision
 
             if decision.halt_reason is not None or (decision.bid_px is None and decision.ask_px is None):

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -620,3 +621,39 @@ def test_backup_hl_data_hot_backups_active_wal_sqlite_without_sidecars(tmp_path:
         assert rec_btc.state == OrderState.FILLED
         assert rec_btc.filled_sz == pytest.approx(0.05)
         assert restored.get_net_positions(venue="testnet") == {"BTC": pytest.approx(0.05)}
+
+
+def test_open_rw_does_not_quarantine_valid_readonly_database(tmp_path: Path):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root bypasses POSIX file mode 0444 write restriction")
+    src_db = default_order_ledger_path(tmp_path / "src")
+    bak_db = tmp_path / "ro" / "order_ledger.sqlite3"
+    cloid = generate_cloid("hl", "exec", "BTC", "buy", 99)
+
+    with OrderLedger(src_db) as ledger:
+        ledger.append_event(
+            OrderEventType.ORDER_ACK_RESTING,
+            cloid=cloid,
+            oid=9001,
+            venue="testnet",
+            strategy_id="exec",
+            coin="BTC",
+            side="buy",
+            limit_px=90_000.0,
+            order_sz=0.1,
+            ts_ms=1_796_000_000_000,
+        )
+        ledger.hot_backup(bak_db)
+
+    os.chmod(bak_db, 0o444)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            OrderLedger(bak_db)
+        assert not list(bak_db.parent.glob("*.corrupt.*"))
+        with OrderLedger(bak_db, read_only=True) as ro_ledger:
+            rec_btc = ro_ledger.get_order(cloid)
+            assert rec_btc is not None
+            assert rec_btc.oid == 9001
+    finally:
+        if bak_db.exists():
+            os.chmod(bak_db, 0o644)

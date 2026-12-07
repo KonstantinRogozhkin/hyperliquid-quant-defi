@@ -77,11 +77,13 @@ def _safe_int(val: object, default: int = 0) -> int:
 
 
 def _load_ranked_calibration_coins(cal_doc: Mapping[str, Any]) -> list[str]:
+    from hl_quant.alpha.mm.toxicity import is_calibration_entry_healthy
+
     ranked: list[tuple[float, float, str]] = []
     for raw_coin, meta in cal_doc.items():
         if not isinstance(meta, Mapping):
             continue
-        if meta.get("calibration_ok") is False:
+        if not is_calibration_entry_healthy(meta):
             continue
         coin = str(raw_coin or "").strip()
         if not coin:
