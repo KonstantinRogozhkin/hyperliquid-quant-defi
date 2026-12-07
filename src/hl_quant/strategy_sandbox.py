@@ -609,16 +609,18 @@ def _compute_loco_min_sharpe(
     stress_bps: float,
     eval_index: pd.Index,
 ) -> tuple[float, str | None]:
-    """Compute minimum stressed Sharpe across leaving each coin out (LOCO)."""
+    """Compute minimum stressed Sharpe across leaving each altcoin out (LOCO; keeps BTC market hedge intact)."""
     if len(market.coins) < 2 or len(eval_index) < 24:
         return 0.0, None
     coin_pnl = _per_coin_net_pnl(market, weights, mode=mode, stress_bps=stress_bps, eval_index=eval_index)
     if coin_pnl.shape[0] < 24 or coin_pnl.shape[1] < 2:
         return 0.0, None
     total = coin_pnl.sum(axis=1)
+    non_btc = [(idx, coin) for idx, coin in enumerate(market.coins) if coin != "BTC"]
+    candidates = non_btc if len(non_btc) >= 2 else list(enumerate(market.coins))
     min_sr = float("inf")
     worst_coin: str | None = None
-    for idx, coin in enumerate(market.coins):
+    for idx, coin in candidates:
         sr = _series_sharpe(total - coin_pnl[:, idx])
         if sr < min_sr:
             min_sr = sr
