@@ -21,6 +21,7 @@ import threading
 import time
 from typing import Any
 
+import numpy as np
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +38,7 @@ from hl_quant.common.config_loader import (  # noqa: E402
     build_optimizer_config_from_config,
     build_treasury_config_from_config,
     build_unified_portfolio_promotion_policy_from_config,
+    load_strategy_config,
 )
 from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter  # noqa: E402
 from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits  # noqa: E402
@@ -49,6 +51,11 @@ from hl_quant.instrument_registry import (  # noqa: E402
 from hl_quant.market_data_bus import (  # noqa: E402
     SharedMarketSnapshotStore,
     default_market_snapshot_path,
+)
+from hl_quant.portfolio import (  # noqa: E402
+    RegimeFeatures,
+    SmartAutopilotConfig,
+    transform_intents_with_smart_autopilot,
 )
 from hl_quant.portfolio_optimizer import (  # noqa: E402
     PortfolioOptimizerConfig,
@@ -694,6 +701,390 @@ def _append_shadow_history(history_path: Path, state: Mapping[str, Any]) -> list
     return rows
 
 
+def _load_smart_autopilot_config(config_root: Path | None) -> SmartAutopilotConfig:
+    try:
+        doc = load_strategy_config("unified_portfolio", config_root=config_root)
+    except Exception:
+        return SmartAutopilotConfig()
+    sec = doc.get("smart_autopilot")
+    return SmartAutopilotConfig.from_mapping(sec if isinstance(sec, Mapping) else None)
+
+
+def _extract_regime_features(data_root: Path, snap: Any) -> RegimeFeatures:
+    """Extract observable market regime features from local read-only paper artifacts."""
+    root = Path(data_root)
+    defaults = RegimeFeatures()
+
+    # 1. BTC DVOL from MM paper queue, Autopilot, or Low-Latency Runner state
+    btc_dvol: float | None = None
+    for rel_path in (
+        "hl_mm_paper_queue/state.json",
+        "hl_autopilot/state.json",
+        "hl_low_latency_runner/state.json",
+    ):
+        doc = _read_json_mapping(root / rel_path)
+        if doc is None:
+            continue
+        for cand in (
+            doc.get("btc_dvol"),
+            (doc.get("risk_telemetry") or {}).get("btc_dvol") if isinstance(doc.get("risk_telemetry"), Mapping) else None,
+            (doc.get("cta_state") or {}).get("btc_dvol") if isinstance(doc.get("cta_state"), Mapping) else None,
+        ):
+            v = _opt_finite_float(cand)
+            if v is not None and v > 0.0:
+                btc_dvol = v
+                break
+        if btc_dvol is not None:
+            break
+
+    # 2. Median funding APR (%) & cross-sectional funding dispersion (%)
+    funding_aprs: list[float] = []
+    bus_raw = _read_json_mapping(default_market_snapshot_path(root))
+    if bus_raw is not None:
+        for map_key in ("funding_apr_by_coin", "funding_rates_apr_pct"):
+            fmap = bus_raw.get(map_key)
+            if isinstance(fmap, Mapping):
+                for val in fmap.values():
+                    fv = _opt_finite_float(val)
+                    if fv is not None:
+                        funding_aprs.append(fv)
+        raw_books = bus_raw.get("books_by_coin")
+        if isinstance(raw_books, Mapping) and not funding_aprs:
+            for bk in raw_books.values():
+                if isinstance(bk, Mapping):
+                    fv = _opt_finite_float(bk.get("funding_apr_pct"))
+                    if fv is not None:
+                        funding_aprs.append(fv)
+    sp_snap = _read_json_mapping(root / "hl_spot_perp_paper" / "snapshot.json")
+    if sp_snap is not None and isinstance(sp_snap.get("opportunities"), list):
+        for row in sp_snap["opportunities"]:
+            if isinstance(row, Mapping):
+                fv = _opt_finite_float(row.get("funding_apr_pct"))
+                if fv is not None:
+                    funding_aprs.append(fv)
+    for hip3_rel in ("hl_hip3_arb/snapshot.json", "hl_hip3/snapshot.json"):
+        h_snap = _read_json_mapping(root / hip3_rel)
+        if h_snap is not None and isinstance(h_snap.get("top_tradfi_markets"), list):
+            for row in h_snap["top_tradfi_markets"]:
+                if isinstance(row, Mapping):
+                    fv = _opt_finite_float(row.get("funding_apr_pct"))
+                    if fv is not None:
+                        funding_aprs.append(fv)
+            break
+    if not funding_aprs:
+        ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
+        if ap_doc is not None and isinstance(ap_doc.get("cta_state"), Mapping):
+            fmap = ap_doc["cta_state"].get("funding_apr_by_coin")
+            if isinstance(fmap, Mapping):
+                for val in fmap.values():
+                    fv = _opt_finite_float(val)
+                    if fv is not None:
+                        funding_aprs.append(fv)
+
+    median_funding = float(np.median(funding_aprs)) if funding_aprs else defaults.median_funding_apr_pct
+    funding_disp = (
+        float(np.std(funding_aprs)) if len(funding_aprs) >= 2 else defaults.funding_dispersion_apr_pct
+    )
+
+    # 3. Cross-sectional annualized volatility (%) from MM calibration sigma_1s or Autopilot
+    xvol_pct: float | None = None
+    cal_doc = _read_json_mapping(root / "hl_mm_calibration" / "calibration.json")
+    if cal_doc is not None:
+        ann_vols: list[float] = []
+        ann_scale = 1e-4 * math.sqrt(31_536_000.0) * 100.0
+        for row in cal_doc.values():
+            if isinstance(row, Mapping):
+                sig1s = _opt_finite_float(row.get("empirical_sigma_1s_bps"))
+                if sig1s is not None and sig1s > 0.0:
+                    ann_vols.append(max(5.0, min(250.0, sig1s * ann_scale)))
+        if ann_vols:
+            xvol_pct = float(np.median(ann_vols))
+    if xvol_pct is None:
+        ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
+        if ap_doc is not None and isinstance(ap_doc.get("risk_telemetry"), Mapping):
+            v = _opt_finite_float(ap_doc["risk_telemetry"].get("realized_ann_vol_pct"))
+            if v is not None and v > 0.0:
+                xvol_pct = v
+
+    # 4. Liquidation impulse z-score from hl_liq_funding_alpha/snapshot.json
+    liq_z: float | None = None
+    liq_snap = _read_json_mapping(root / "hl_liq_funding_alpha" / "snapshot.json")
+    if liq_snap is not None:
+        summary_sub = liq_snap.get("summary") if isinstance(liq_snap.get("summary"), Mapping) else {}
+        for cand in (
+            liq_snap.get("liquidation_impulse_z"),
+            liq_snap.get("liq_impulse_z"),
+            liq_snap.get("impulse_z"),
+            liq_snap.get("cascade_z"),
+            liq_snap.get("z_score"),
+            summary_sub.get("liquidation_impulse_z"),
+            summary_sub.get("liq_impulse_z"),
+        ):
+            v = _opt_finite_float(cand)
+            if v is not None:
+                liq_z = v
+                break
+
+    _ = snap
+    return RegimeFeatures(
+        btc_dvol=btc_dvol if btc_dvol is not None else defaults.btc_dvol,
+        median_funding_apr_pct=median_funding,
+        funding_dispersion_apr_pct=funding_disp,
+        cross_sectional_vol_pct=xvol_pct if xvol_pct is not None else defaults.cross_sectional_vol_pct,
+        liquidation_impulse_z=liq_z if liq_z is not None else defaults.liquidation_impulse_z,
+    )
+
+
+def _extract_sleeve_smart_inputs(
+    data_root: Path,
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, float],
+    dict[str, float],
+    dict[str, float],
+    dict[str, int],
+]:
+    """Read per-sleeve Sharpe, CUSUM z-returns, deployment, open positions, and measured shortfall."""
+    root = Path(data_root)
+    sleeve_metrics: dict[str, dict[str, Any]] = {}
+    shortfall_by_sleeve: dict[str, float] = {}
+    base_floors: dict[str, float] = {}
+    deployed_frac_by_sleeve: dict[str, float] = {}
+    open_positions_by_sleeve: dict[str, int] = {}
+
+    for folder in STRATEGY_STATE_FOLDERS:
+        doc = _read_json_mapping(root / folder / "state.json")
+        if doc is None:
+            continue
+
+        raw_sharpe: float | None = None
+        for skey in ("sharpe", "rolling_sharpe", "live_sharpe", "sharpe_30d", "sharpe_ex_outliers"):
+            sv = _opt_finite_float(doc.get(skey))
+            if sv is not None:
+                raw_sharpe = sv
+                break
+
+        n_eff = 0.0
+        for nkey in ("n_eff_trades", "closed_trades", "closed_trades_count", "closed_pairs_count", "ticks"):
+            nv = _opt_finite_float(doc.get(nkey))
+            if nv is not None and nv > 0.0:
+                n_eff = nv
+                break
+
+        z_returns: list[float] = []
+        for zkey in ("standardized_returns", "z_returns", "recent_z_returns"):
+            raw_z = doc.get(zkey)
+            if isinstance(raw_z, list):
+                z_returns = [v for item in raw_z if (v := _opt_finite_float(item)) is not None]
+                if z_returns:
+                    break
+        if not z_returns and isinstance(doc.get("recent_returns"), list):
+            raw_r = [v for item in doc["recent_returns"] if (v := _opt_finite_float(item)) is not None]
+            if len(raw_r) >= 2:
+                std_r = float(np.std(raw_r))
+                if std_r > 1e-9:
+                    z_returns = [float(r / std_r) for r in raw_r]
+
+        positions_entries = _iter_position_entries(doc.get("positions"))
+        pos_cnt_raw = _opt_finite_float(doc.get("positions_count"))
+        pos_cnt = max(0, int(pos_cnt_raw)) if pos_cnt_raw is not None else len(positions_entries)
+
+        dep_raw = _opt_finite_float(doc.get("deployed_frac"))
+        if dep_raw is None:
+            eq_v = _opt_finite_float(doc.get("equity_usd"))
+            locked_v = _opt_finite_float(doc.get("locked_capital_usd"))
+            if eq_v is not None and eq_v > 0.0 and locked_v is not None:
+                dep_raw = locked_v / eq_v
+            else:
+                dep_raw = 1.0 if pos_cnt > 0 else 0.0
+        dep_frac = max(0.0, min(1.0, float(dep_raw)))
+
+        open_positions_by_sleeve[folder] = pos_cnt
+        deployed_frac_by_sleeve[folder] = dep_frac
+        entry: dict[str, Any] = {
+            "n_eff_trades": n_eff,
+            "standardized_returns": z_returns,
+        }
+        if raw_sharpe is not None:
+            entry["raw_sharpe"] = raw_sharpe
+        sleeve_metrics[folder] = entry
+
+    # Enrich base floors / deployment telemetry from Autopilot state if available
+    ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
+    if ap_doc is not None:
+        ap_cfg = ap_doc.get("config") if isinstance(ap_doc.get("config"), Mapping) else {}
+        floor_cfg_map = {
+            "hl_stat_arb_paper": "min_stat_arb_weight",
+            "hl_micro_alpha_paper": "min_micro_alpha_weight",
+            "hl_cex_dex_paper": "min_healthy_cex_dex_weight",
+            "hl_xsec_alpha_paper": "min_xsec_alpha_weight",
+            "hl_xs_funding_shock_paper": "min_xs_funding_shock_weight",
+            "hl_xs_session_vol_paper": "min_xs_session_vol_weight",
+            "hl_xs_clv_pressure_paper": "min_xs_clv_pressure_weight",
+            "hl_xs_funding_vr_paper": "min_xs_funding_vr_weight",
+        }
+        for folder, cfg_key in floor_cfg_map.items():
+            fl_v = _opt_finite_float(ap_cfg.get(cfg_key))
+            if fl_v is not None and fl_v > 0.0:
+                base_floors[folder] = fl_v
+        ap_sleeves = ap_doc.get("sleeves") if isinstance(ap_doc.get("sleeves"), Mapping) else {}
+        for short_name, s_info in ap_sleeves.items():
+            if not isinstance(s_info, Mapping):
+                continue
+            full_key = short_name if str(short_name).startswith("hl_") else f"hl_{short_name}"
+            if full_key not in open_positions_by_sleeve:
+                pc = _opt_finite_float(s_info.get("positions_count"))
+                if pc is not None:
+                    open_positions_by_sleeve[full_key] = max(0, int(pc))
+            if full_key not in deployed_frac_by_sleeve:
+                df_v = _opt_finite_float(s_info.get("deployed_frac"))
+                if df_v is not None:
+                    deployed_frac_by_sleeve[full_key] = max(0.0, min(1.0, df_v))
+
+    # Measured Paper -> Live implementation shortfall from reconciliation / testnet attribution
+    for sf_path in (
+        root / "hl_reconciliation" / "latest.json",
+        root / "hl_testnet_attribution" / "attribution.json",
+    ):
+        sf_doc = _read_json_mapping(sf_path)
+        if sf_doc is None:
+            continue
+        for map_key in ("shortfall_bps_by_sleeve", "per_strategy", "by_strategy"):
+            sub = sf_doc.get(map_key)
+            if isinstance(sub, Mapping):
+                for strat_k, val in sub.items():
+                    if isinstance(val, Mapping):
+                        fv = _opt_finite_float(
+                            val.get(
+                                "implementation_shortfall_bps",
+                                val.get("shortfall_bps", val.get("median_slippage_bps", val.get("slippage_bps"))),
+                            )
+                        )
+                    else:
+                        fv = _opt_finite_float(val)
+                    if fv is not None and fv > 0.0:
+                        key_s = str(strat_k)
+                        shortfall_by_sleeve[key_s] = max(shortfall_by_sleeve.get(key_s, 0.0), fv)
+        global_sf: float | None = None
+        for gkey in (
+            "implementation_shortfall_bps",
+            "shortfall_bps",
+            "median_slippage_bps",
+            "mean_slippage_bps",
+        ):
+            gv = _opt_finite_float(sf_doc.get(gkey))
+            if gv is not None and gv > 0.0:
+                global_sf = gv
+                break
+        if global_sf is not None and not shortfall_by_sleeve:
+            for folder in sleeve_metrics:
+                shortfall_by_sleeve[folder] = global_sf
+
+    return (
+        sleeve_metrics,
+        shortfall_by_sleeve,
+        base_floors,
+        deployed_frac_by_sleeve,
+        open_positions_by_sleeve,
+    )
+
+
+def _extract_counterfactual_series(
+    data_root: Path,
+    history_path: Path,
+) -> dict[str, list[float]]:
+    """Extract aligned counterfactual return series (bps) with safe empty fallback (< 7 periods)."""
+    root = Path(data_root)
+    keys = (
+        "active_net_returns_bps",
+        "no_trade_returns_bps",
+        "equal_weight_returns_bps",
+        "tier0_hlp_returns_bps",
+    )
+
+    cf_doc = _read_json_mapping(root / "hl_counterfactual" / "latest.json")
+    if cf_doc is not None:
+        parsed = {
+            k: [v for item in (cf_doc.get(k) or []) if (v := _opt_finite_float(item)) is not None]
+            for k in keys
+            if isinstance(cf_doc.get(k), list)
+        }
+        if len(parsed) == 4 and min(len(v) for v in parsed.values()) > 0:
+            return parsed
+
+    # Optional parquet inspection from hl_autopilot/ticks.parquet
+    ap_ticks = root / "hl_autopilot" / "ticks.parquet"
+    if ap_ticks.is_file():
+        try:
+            import pandas as pd
+
+            df = pd.read_parquet(ap_ticks)
+            if not df.empty and all(c in df.columns for c in keys):
+                out = {
+                    k: [v for item in df[k].tail(60).tolist() if (v := _opt_finite_float(item)) is not None]
+                    for k in keys
+                }
+                if min(len(v) for v in out.values()) > 0:
+                    return out
+        except Exception:
+            pass
+
+    # Fallback: check unified portfolio history.jsonl for persisted counterfactual_bps rows
+    hist_rows = _load_shadow_history(history_path)
+    if hist_rows:
+        out: dict[str, list[float]] = {k: [] for k in keys}
+        for row in hist_rows[-60:]:
+            cf_row = row.get("counterfactual_bps")
+            if isinstance(cf_row, Mapping):
+                vals = [_opt_finite_float(cf_row.get(k)) for k in keys]
+                if all(v is not None for v in vals):
+                    for k, v in zip(keys, vals):
+                        assert v is not None
+                        out[k].append(v)
+        if min(len(v) for v in out.values()) > 0:
+            return out
+
+    return {k: [] for k in keys}
+
+
+def _build_base_covariance_for_smart_autopilot(
+    intents: list[TargetIntent],
+    prev_positions: Mapping[str, float],
+    factor_store: FactorStore,
+    *,
+    cov_ridge: float = 1e-4,
+) -> tuple[list[str], np.ndarray | None]:
+    """Construct lightweight FactorStore PSD covariance for regime blending."""
+    coins_set = {canonicalize_coin(it.symbol) for it in intents if canonicalize_coin(it.symbol)}
+    coins_set.update(
+        canonicalize_coin(sym)
+        for sym, val in prev_positions.items()
+        if abs(float(val)) > 1e-12 and canonicalize_coin(sym)
+    )
+    coins = sorted(coins_set)
+    if not coins:
+        return [], None
+
+    n = len(coins)
+    ridge = max(1e-9, float(cov_ridge))
+    betas = np.array([float(factor_store.get_beta(c, 1.0)) for c in coins], dtype=np.float64)
+    btc_sig = factor_store.get_sigma_1s_bps("BTC")
+    eff_btc_sig = float(btc_sig) if (btc_sig is not None and math.isfinite(btc_sig) and btc_sig > 0.0) else 1.5
+    horizon_sec = _DEFAULT_HORIZON_HOURS * 3600.0
+    var_btc = ((eff_btc_sig * 1e-4) ** 2) * horizon_sec
+
+    idio_var = np.empty(n, dtype=np.float64)
+    for i, coin in enumerate(coins):
+        sig_opt = factor_store.get_sigma_1s_bps(coin)
+        sig_1s = float(sig_opt) if (sig_opt is not None and math.isfinite(sig_opt) and sig_opt > 0.0) else 1.5
+        tot_var = ((sig_1s * 1e-4) ** 2) * horizon_sec
+        sys_var = (float(betas[i]) ** 2) * var_btc
+        idio_var[i] = max(0.25 * tot_var, tot_var - sys_var, ridge)
+
+    cov = var_btc * np.outer(betas, betas) + np.diag(idio_var)
+    return coins, 0.5 * (cov + cov.T)
+
+
 def run_unified_portfolio_tick(
     data_root: Path,
     *,
@@ -706,6 +1097,7 @@ def run_unified_portfolio_tick(
     eligibility_policy: EligibilityPolicy | None = None,
     promotion_policy: UnifiedPortfolioPromotionPolicy | None = None,
     config_root: Path | None = None,
+    smart_autopilot_cfg: SmartAutopilotConfig | None = None,
 ) -> dict[str, Any]:
     """Run one shadow unified portfolio optimization + Central Treasury sweep tick without mutating legacy state."""
     root = Path(data_root)
@@ -728,6 +1120,11 @@ def run_unified_portfolio_tick(
         if promotion_policy is not None
         else build_unified_portfolio_promotion_policy_from_config(config_root=config_root)
     )
+    eff_smart_cfg = (
+        smart_autopilot_cfg
+        if smart_autopilot_cfg is not None
+        else _load_smart_autopilot_config(config_root=config_root)
+    )
 
     reg, fs, snap = _seed_registry_and_factors(
         root,
@@ -739,6 +1136,41 @@ def run_unified_portfolio_tick(
     prev_strategy_positions = _load_previous_strategy_positions(state_path)
     intents = collect_strategy_target_intents(root, now_ms=ts_ms)
     strategies_contributing = sorted({it.strategy_id for it in intents})
+
+    # Smart Autopilot pre-optimization transformation (regime blend, EB, CUSUM, shortfall, RoSM, counterfactual)
+    regime_features = _extract_regime_features(root, snap)
+    (
+        sleeve_metrics,
+        shortfall_by_sleeve,
+        base_floors,
+        deployed_frac_by_sleeve,
+        open_positions_by_sleeve,
+    ) = _extract_sleeve_smart_inputs(root)
+    counterfactual_series = _extract_counterfactual_series(root, history_path)
+    cov_coins, base_cov = _build_base_covariance_for_smart_autopilot(
+        intents,
+        prev_positions,
+        fs,
+        cov_ridge=eff_opt_cfg.cov_ridge,
+    )
+    isolated_coins = frozenset(
+        spec.coin for spec in reg.all_specs() if getattr(spec, "only_isolated", False)
+    )
+    adjusted_intents, blended_cov, smart_eval = transform_intents_with_smart_autopilot(
+        intents,
+        regime_features=regime_features,
+        base_cov=base_cov,
+        sleeve_metrics=sleeve_metrics,
+        shortfall_bps_by_sleeve=shortfall_by_sleeve,
+        base_floors=base_floors,
+        deployed_frac_by_sleeve=deployed_frac_by_sleeve,
+        open_positions_by_sleeve=open_positions_by_sleeve,
+        counterfactual_series=counterfactual_series,
+        current_gamma=float(eff_opt_cfg.tc_aversion_gamma),
+        current_deadband_pct=float(eff_smart_cfg.counterfactual.base_rebalance_deadband_pct),
+        isolated_coins=isolated_coins,
+        config=eff_smart_cfg,
+    )
 
     # Always enforce canonical toxic/illiquid blacklist through InstrumentRegistry; apply full OI/vol/spread
     # thresholds when a hydrated registry snapshot is present.
@@ -765,17 +1197,19 @@ def run_unified_portfolio_tick(
         eligibility_policy=eff_policy,
     )
     opt_res = optimizer.optimize(
-        intents,
+        adjusted_intents,
         equity_usd=float(equity_usd),
         current_positions_usd=prev_positions,
         previous_strategy_positions_usd=prev_strategy_positions,
+        cov_matrix=blended_cov,
+        cov_symbols=cov_coins if blended_cov is not None else None,
         ts_ms=ts_ms,
     )
     strategy_positions_usd = _build_strategy_positions_usd(
-        intents,
+        adjusted_intents,
         rejected_symbols=set(opt_res.rejected_intents),
     )
-    structural_netting = _compute_structural_netting(intents)
+    structural_netting = _compute_structural_netting(adjusted_intents)
 
     treasury = CentralTreasuryEngine(cfg=eff_treasury_cfg, registry=reg)
     alloc = treasury.allocate(
@@ -797,7 +1231,7 @@ def run_unified_portfolio_tick(
     state: dict[str, Any] = {
         "observed_at_ms": ts_ms,
         "equity_usd": round(float(opt_res.equity_usd), 2),
-        "intents_count": len(intents),
+        "intents_count": len(adjusted_intents),
         "strategies_contributing": strategies_contributing,
         "target_weights": {k: round(float(v), 6) for k, v in sorted(opt_res.target_weights.items())},
         "target_notionals_usd": {k: round(float(v), 2) for k, v in sorted(opt_res.target_notionals_usd.items())},
@@ -826,6 +1260,7 @@ def run_unified_portfolio_tick(
             "blended_total_apr_pct": round(float(alloc.blended_total_apr_pct), 4),
         },
         "shadow_execution": shadow_exec,
+        "smart_autopilot": smart_eval.to_dict(),
     }
     history_rows = _append_shadow_history(history_path, state)
     verdict = evaluate_unified_portfolio_promotion_gate(

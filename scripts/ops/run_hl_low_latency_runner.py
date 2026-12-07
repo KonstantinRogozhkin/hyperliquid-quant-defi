@@ -145,6 +145,38 @@ def load_low_latency_config_from_yaml(
     )
 
 
+def _should_flush_runner_state(
+    state: Mapping[str, Any],
+    prev_flushed_state: Mapping[str, Any] | None,
+    *,
+    ticks: int,
+    now_mono: float,
+    last_flush_mono: float,
+    flush_interval_ms: int,
+) -> bool:
+    """Return True when ``state.json`` should be flushed for the current daemon tick.
+
+    Flushes immediately on the first tick, on any quote/order/settlement activity, or on any
+    status/halt/active-quote transition, and throttles unchanged heartbeat writes to
+    ``flush_interval_ms``.
+    """
+    if ticks == 0 or prev_flushed_state is None:
+        return True
+    if (
+        int(state.get("mm_quotes_refreshed") or 0) > 0
+        or int(state.get("stale_quotes_cancelled") or 0) > 0
+        or int(state.get("orders_submitted") or 0) > 0
+        or bool(state.get("pre_settlement_triggered"))
+    ):
+        return True
+    for key in ("status", "halted", "halt_reason", "active_quotes_count", "active_coins"):
+        if state.get(key) != prev_flushed_state.get(key):
+            return True
+    if flush_interval_ms <= 0:
+        return True
+    return (float(now_mono) - float(last_flush_mono)) * 1000.0 >= float(flush_interval_ms)
+
+
 def run_low_latency_once(
     data_root: Path,
     *,
@@ -156,8 +188,9 @@ def run_low_latency_once(
     execution_core: ExecutionCore | None = None,
     config_root: Path | None = None,
     snapshot_store: SharedMarketSnapshotStore | None = None,
+    write_state: bool = True,
 ) -> dict[str, Any]:
-    """Read the latest IPC market snapshot, run one low-latency tick, and atomically write ``state.json``."""
+    """Read the latest IPC market snapshot, run one low-latency tick, and optionally write ``state.json``."""
     t0_ns = time.perf_counter_ns()
     root = Path(data_root)
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -192,7 +225,8 @@ def run_low_latency_once(
             "active_coins": [],
             "dry_run": bool(eff_config.dry_run),
         }
-        _atomic_write_json(_state_path(root), payload)
+        if write_state:
+            _atomic_write_json(_state_path(root), payload)
         return payload
 
     if runner is None:
@@ -231,7 +265,8 @@ def run_low_latency_once(
         "active_coins": active_coins,
         "dry_run": bool(eff_config.dry_run),
     }
-    _atomic_write_json(_state_path(root), payload)
+    if write_state:
+        _atomic_write_json(_state_path(root), payload)
     return payload
 
 
@@ -358,6 +393,12 @@ def main(
         min=10,
         help="Snapshot polling interval in milliseconds when not running with --once",
     ),
+    state_flush_interval_ms: int = typer.Option(
+        2000,
+        "--state-flush-interval-ms",
+        min=0,
+        help="Heartbeat interval in milliseconds between unchanged state.json flushes (0 = flush every tick)",
+    ),
     duration_sec: float = typer.Option(
         0.0,
         "--duration-sec",
@@ -435,14 +476,18 @@ def main(
 
     deadline = (time.monotonic() + float(duration_sec)) if float(duration_sec) > 0.0 else None
     sleep_s = max(0.01, float(poll_interval_ms) / 1000.0)
+    state_path = _state_path(data_root)
     ticks = 0
     last_state: dict[str, Any] = {}
-    last_hb_mono = time.monotonic()
+    prev_flushed_state: dict[str, Any] | None = None
+    last_state_flush_mono = time.monotonic()
+    last_hb_mono = last_state_flush_mono
     daemon_logging = deadline is None
     if daemon_logging:
         print(
             f"[low-latency-runner] starting (data_root={data_root}, dry_run={cfg.dry_run}, "
-            f"max_quote_age_ms={cfg.max_quote_age_ms}, poll_ms={poll_interval_ms})",
+            f"max_quote_age_ms={cfg.max_quote_age_ms}, poll_ms={poll_interval_ms}, "
+            f"state_flush_ms={state_flush_interval_ms})",
             file=sys.stderr,
             flush=True,
         )
@@ -457,9 +502,21 @@ def main(
                 runner=runner,
                 execution_core=execution_core,
                 snapshot_store=snapshot_store,
+                write_state=False,
             )
-            ticks += 1
             now_mono = time.monotonic()
+            if _should_flush_runner_state(
+                last_state,
+                prev_flushed_state,
+                ticks=ticks,
+                now_mono=now_mono,
+                last_flush_mono=last_state_flush_mono,
+                flush_interval_ms=int(state_flush_interval_ms),
+            ):
+                _atomic_write_json(state_path, last_state)
+                prev_flushed_state = last_state
+                last_state_flush_mono = now_mono
+            ticks += 1
             if daemon_logging and (ticks == 1 or (now_mono - last_hb_mono) >= 60.0):
                 last_hb_mono = now_mono
                 print(
@@ -475,7 +532,19 @@ def main(
             if wait_s > 0.0:
                 stop_event.wait(wait_s)
     finally:
-        runner.cancel_all_active_quotes()
+        cancelled = runner.cancel_all_active_quotes()
+        if last_state and (cancelled > 0 or last_state is not prev_flushed_state):
+            final_state = dict(last_state)
+            if cancelled > 0:
+                final_state["stale_quotes_cancelled"] = (
+                    int(final_state.get("stale_quotes_cancelled", 0)) + int(cancelled)
+                )
+                final_state["active_quotes_count"] = 0
+                final_state["active_coins"] = []
+            try:
+                _atomic_write_json(state_path, final_state)
+            except Exception:
+                pass
         for sig, handler in prev_handlers.items():
             try:
                 signal.signal(sig, handler)

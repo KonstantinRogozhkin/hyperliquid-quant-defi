@@ -1,7 +1,27 @@
-"""Portfolio optimization & projection layer (pure-NumPy TC-aware optimizer + capped simplex)."""
+"""Portfolio optimization, projection, and Smart Autopilot math layer."""
 
 from __future__ import annotations
 
+from hl_quant.portfolio.bayes_cusum import (
+    CusumDecayConfig,
+    CusumDecayState,
+    EmpiricalBayesConfig,
+    EmpiricalBayesEstimate,
+    compute_empirical_bayes_sharpe,
+    evaluate_cusum_alpha_decay,
+)
+from hl_quant.portfolio.capacity_shortfall import (
+    CapacityShortfallConfig,
+    apply_shortfall_haircut_bps,
+    compute_dynamic_idle_floor_release,
+    compute_marginal_capacity_apr_pct,
+    compute_rosm_hurdle_adjusted_alpha_bps,
+)
+from hl_quant.portfolio.counterfactual_calibrator import (
+    CounterfactualCalibratorConfig,
+    CounterfactualReport,
+    evaluate_counterfactual_calibration,
+)
 from hl_quant.portfolio.optimizer import (
     PortfolioOptimizationResult,
     PortfolioOptimizerConfig,
@@ -17,6 +37,21 @@ from hl_quant.portfolio.projection import (
     project_capped_simplex_weights,
     solve_erc_tilt_scores,
 )
+from hl_quant.portfolio.regimes import (
+    REGIME_NAMES,
+    SLEEVE_FAMILIES,
+    RegimeFeatures,
+    RegimePosterior,
+    blend_regime_alpha,
+    blend_regime_covariance,
+    classify_market_regime,
+)
+from hl_quant.portfolio.smart_coordinator import (
+    SmartAutopilotConfig,
+    SmartAutopilotEvaluation,
+    map_strategy_to_sleeve_family,
+    transform_intents_with_smart_autopilot,
+)
 
 __all__ = [
     "TargetIntent",
@@ -30,4 +65,29 @@ __all__ = [
     "ledoit_wolf_shrink_cov",
     "ledoit_wolf_shrink_corr",
     "solve_erc_tilt_scores",
+    "REGIME_NAMES",
+    "SLEEVE_FAMILIES",
+    "RegimeFeatures",
+    "RegimePosterior",
+    "classify_market_regime",
+    "blend_regime_covariance",
+    "blend_regime_alpha",
+    "EmpiricalBayesConfig",
+    "EmpiricalBayesEstimate",
+    "compute_empirical_bayes_sharpe",
+    "CusumDecayConfig",
+    "CusumDecayState",
+    "evaluate_cusum_alpha_decay",
+    "CapacityShortfallConfig",
+    "compute_marginal_capacity_apr_pct",
+    "apply_shortfall_haircut_bps",
+    "compute_rosm_hurdle_adjusted_alpha_bps",
+    "compute_dynamic_idle_floor_release",
+    "CounterfactualCalibratorConfig",
+    "CounterfactualReport",
+    "evaluate_counterfactual_calibration",
+    "SmartAutopilotConfig",
+    "SmartAutopilotEvaluation",
+    "map_strategy_to_sleeve_family",
+    "transform_intents_with_smart_autopilot",
 ]

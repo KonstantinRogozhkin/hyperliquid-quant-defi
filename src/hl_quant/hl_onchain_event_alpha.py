@@ -18,7 +18,8 @@ H2, H5, and H6 events (`grade_forward_outcomes`) so the 15-minute cron builds an
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
 import html
 import json
@@ -513,11 +514,17 @@ def _post_json_with_retry(
     raise last_exc
 
 
+def _is_live_http_client(client: httpx.Client) -> bool:
+    """Return True only for real network ``httpx.Client`` instances (not ``MockTransport``/fakes)."""
+    return isinstance(getattr(client, "_transport", None), httpx.HTTPTransport)
+
+
 def fetch_hlp_vault_telemetry(
     client: httpx.Client,
     *,
     vault_address: str = evm.HLP_VAULT_ADDRESS,
     info_url: str = evm.HYPERCORE_INFO_URL,
+    max_workers: int | None = None,
 ) -> tuple[list[dict[str, Any]], float, float | None]:
     """Fetch HLP child clearinghouse states, TVL, and deposit-clean ``allTime.pnlHistory`` latest PnL."""
     r = _post_json_with_retry(client, info_url, {"type": "vaultDetails", "vaultAddress": vault_address})
@@ -536,14 +543,32 @@ def fetch_hlp_vault_telemetry(
     rel = vd.get("relationship") or {}
     child_addrs = list((rel.get("data") or {}).get("childAddresses") or [])
     addrs = child_addrs if child_addrs else [vault_address]
-    states: list[dict[str, Any]] = []
-    for addr in addrs:
+
+    def _fetch_child_state(addr: str) -> dict[str, Any] | None:
         try:
             cr = _post_json_with_retry(client, info_url, {"type": "clearinghouseState", "user": addr})
-            if cr.status_code == 200 and isinstance(cr.json(), dict):
-                states.append(cr.json())
+            if cr.status_code == 200:
+                payload = cr.json()
+                if isinstance(payload, dict):
+                    return payload
         except Exception:
-            continue
+            return None
+        return None
+
+    if max_workers is not None:
+        eff_workers = max(1, min(int(max_workers), len(addrs), 6))
+    elif len(addrs) > 1 and _is_live_http_client(client):
+        eff_workers = min(6, len(addrs))
+    else:
+        eff_workers = 1
+
+    if eff_workers > 1:
+        with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            fetched = list(pool.map(_fetch_child_state, addrs))
+    else:
+        fetched = [_fetch_child_state(addr) for addr in addrs]
+
+    states = [st for st in fetched if st is not None]
     # Fail closed if any HLP child vault failed to respond: partial child books would fabricate multi-$M net skew!
     if len(states) < len(addrs):
         return [], tvl, cum_pnl
@@ -561,6 +586,63 @@ def fetch_hlp_child_clearinghouse_states(
     return states, tvl
 
 
+def _load_fresh_hyperevm_snapshot(
+    state_dir: Path,
+    *,
+    max_age_sec: float = 300.0,
+    now_ms: int | None = None,
+) -> evm.HyperEVMDefiSnapshot | None:
+    """Load and reconstruct a fresh sibling ``hl_hyperevm_defi/snapshot.json`` if valid and < ``max_age_sec`` old."""
+    if max_age_sec <= 0:
+        return None
+    snap_path = state_dir.parent / "hl_hyperevm_defi" / "snapshot.json"
+    if not snap_path.is_file():
+        return None
+    try:
+        st = snap_path.stat()
+        mtime_age = time.time() - st.st_mtime
+        if mtime_age < -60.0 or mtime_age >= float(max_age_sec):
+            return None
+        doc = json.loads(snap_path.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not isinstance(doc.get("chain"), dict):
+            return None
+        obs_ms = int(doc.get("observed_at_ms") or 0)
+        if obs_ms > 0:
+            ref_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+            if (ref_ms - obs_ms) >= int(float(max_age_sec) * 1000):
+                return None
+        else:
+            obs_ms = int(st.st_mtime * 1000)
+
+        def _build_dc(cls: type[Any], raw: Any) -> Any:
+            if not isinstance(raw, dict):
+                raise TypeError(f"Expected dict for {cls.__name__}")
+            allowed = {f.name for f in fields(cls)}
+            return cls(**{k: v for k, v in raw.items() if k in allowed})
+
+        def _build_list(cls: type[Any], raw_items: Any) -> list[Any]:
+            if raw_items is None:
+                return []
+            if not isinstance(raw_items, list):
+                raise TypeError(f"Expected list for {cls.__name__}")
+            return [_build_dc(cls, item) for item in raw_items]
+
+        return evm.HyperEVMDefiSnapshot(
+            observed_at_ms=obs_ms,
+            chain=_build_dc(evm.HyperEVMChainHealth, doc["chain"]),
+            l1_read_oracles=_build_list(evm.L1ReadOracleRow, doc.get("l1_read_oracles")),
+            evm_arb=_build_list(evm.EvmPoolArbOpportunity, doc.get("evm_arb")),
+            spot_perp_basis=_build_list(evm.SpotPerpBasisRow, doc.get("spot_perp_basis")),
+            vaults=_build_list(evm.VaultIntelRow, doc.get("vaults")),
+            extreme_funding=_build_list(evm.FundingExtremumRow, doc.get("extreme_funding")),
+            spot_arb_skipped_reason=doc.get("spot_arb_skipped_reason"),
+            stable_peg_arb=_build_list(evm.StablePegSweepOpportunity, doc.get("stable_peg_arb")),
+            lst_depeg_arb=_build_list(evm.LstDepegOpportunity, doc.get("lst_depeg_arb")),
+        )
+    except Exception:
+        return None
+
+
 # --------------------------------------------------------------------------- Orchestrator
 
 
@@ -576,6 +658,8 @@ def run_onchain_event_tick(
     hlp_cum_pnl_usd: float | None = None,
     mark_prices: dict[str, float] | None = None,
     perps_raw: dict[str, dict[str, Any]] | None = None,
+    force_live_evm: bool = False,
+    evm_snapshot_max_age_sec: float = 300.0,
 ) -> dict[str, Any]:
     """Run one read-only H2 + H4 + H5 + H6 + MM PnL Inversion scan, grade outcomes, and persist ledgers."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -589,32 +673,26 @@ def run_onchain_event_tick(
         except Exception:
             prev_snapshot = None
 
-    with httpx.Client(timeout=20.0) as client:
-        if mark_prices is None or perps_raw is None:
-            fetched_perps, _ = evm.fetch_hypercore_markets(client)
-            perps = dict(perps_raw) if perps_raw is not None else fetched_perps
-            marks = (
-                dict(mark_prices)
-                if mark_prices is not None
-                else {coin: _f(info.get("mark_px")) for coin, info in fetched_perps.items() if _f(info.get("mark_px")) > 0}
-            )
-        else:
-            perps = dict(perps_raw)
-            marks = dict(mark_prices)
+    if evm_snap is None and not force_live_evm and evm_snapshot_max_age_sec > 0:
+        evm_snap = _load_fresh_hyperevm_snapshot(
+            state_dir,
+            max_age_sec=evm_snapshot_max_age_sec,
+            now_ms=ts_ms,
+        )
 
-        if evm_snap is None:
-            evm_snap = evm.run_hyperevm_defi_scan(client)
+    need_markets = mark_prices is None or perps_raw is None
+    need_evm = evm_snap is None
+    need_hlp = hlp_child_states is None
+    need_liq = liq_snap is None
+    live_task_count = int(need_markets) + int(need_evm) + int(need_hlp) + int(need_liq)
 
-        if hlp_child_states is None:
-            child_states, tvl_val, cum_pnl_val = fetch_hlp_vault_telemetry(client)
-        else:
-            child_states = hlp_child_states
-            tvl_val = float(hlp_tvl_usd if hlp_tvl_usd is not None else 150_000_000.0)
-            cum_pnl_val = hlp_cum_pnl_usd
-
-    if liq_snap is None:
-        shared_cache = (state_dir.parent / "whales_cache.json") if state_dir.parent.exists() else (state_dir / "whales_cache.json")
-        liq_snap = asyncio.run(
+    def _run_liq_scan() -> liq.LiquidationAndFundingAlphaSnapshot:
+        shared_cache = (
+            (state_dir.parent / "whales_cache.json")
+            if state_dir.parent.exists()
+            else (state_dir / "whales_cache.json")
+        )
+        return asyncio.run(
             liq.run_liquidation_and_funding_alpha_scan(
                 top_whales=cfg.top_whales,
                 top_funding_coins=1,
@@ -622,6 +700,83 @@ def run_onchain_event_tick(
                 whale_cache_ttl_sec=cfg.whale_cache_ttl_sec,
             )
         )
+
+    if live_task_count == 0:
+        perps = dict(perps_raw or {})
+        marks = dict(mark_prices or {})
+        child_states = list(hlp_child_states or [])
+        tvl_val = float(hlp_tvl_usd if hlp_tvl_usd is not None else 150_000_000.0)
+        cum_pnl_val = hlp_cum_pnl_usd
+    else:
+        with httpx.Client(
+            timeout=20.0,
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        ) as client:
+            if live_task_count > 1:
+                with ThreadPoolExecutor(max_workers=min(4, live_task_count)) as pool:
+                    f_mkts = pool.submit(evm.fetch_hypercore_markets, client) if need_markets else None
+                    f_evm = pool.submit(evm.run_hyperevm_defi_scan) if need_evm else None
+                    f_hlp = pool.submit(fetch_hlp_vault_telemetry, client) if need_hlp else None
+                    f_liq = pool.submit(_run_liq_scan) if need_liq else None
+
+                    if f_mkts is not None:
+                        fetched_perps, _ = f_mkts.result()
+                        perps = dict(perps_raw) if perps_raw is not None else fetched_perps
+                        marks = (
+                            dict(mark_prices)
+                            if mark_prices is not None
+                            else {
+                                coin: _f(info.get("mark_px"))
+                                for coin, info in fetched_perps.items()
+                                if _f(info.get("mark_px")) > 0
+                            }
+                        )
+                    else:
+                        perps = dict(perps_raw or {})
+                        marks = dict(mark_prices or {})
+
+                    if f_evm is not None:
+                        evm_snap = f_evm.result()
+                    if f_hlp is not None:
+                        child_states, tvl_val, cum_pnl_val = f_hlp.result()
+                    else:
+                        child_states = list(hlp_child_states or [])
+                        tvl_val = float(hlp_tvl_usd if hlp_tvl_usd is not None else 150_000_000.0)
+                        cum_pnl_val = hlp_cum_pnl_usd
+                    if f_liq is not None:
+                        liq_snap = f_liq.result()
+            else:
+                if need_markets:
+                    fetched_perps, _ = evm.fetch_hypercore_markets(client)
+                    perps = dict(perps_raw) if perps_raw is not None else fetched_perps
+                    marks = (
+                        dict(mark_prices)
+                        if mark_prices is not None
+                        else {
+                            coin: _f(info.get("mark_px"))
+                            for coin, info in fetched_perps.items()
+                            if _f(info.get("mark_px")) > 0
+                        }
+                    )
+                else:
+                    perps = dict(perps_raw or {})
+                    marks = dict(mark_prices or {})
+
+                if need_evm:
+                    evm_snap = evm.run_hyperevm_defi_scan()
+
+                if need_hlp:
+                    child_states, tvl_val, cum_pnl_val = fetch_hlp_vault_telemetry(client)
+                else:
+                    child_states = list(hlp_child_states or [])
+                    tvl_val = float(hlp_tvl_usd if hlp_tvl_usd is not None else 150_000_000.0)
+                    cum_pnl_val = hlp_cum_pnl_usd
+
+                if need_liq:
+                    liq_snap = _run_liq_scan()
+
+    assert evm_snap is not None
+    assert liq_snap is not None
 
     h2_path = state_dir / "h2_liq_events.parquet"
     h4_path = state_dir / "h4_evm_dislocations.parquet"

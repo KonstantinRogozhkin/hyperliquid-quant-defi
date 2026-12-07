@@ -302,16 +302,49 @@ _BATCH_EXTRA_CACHE_PATHS: tuple[str, ...] = (
 _EXTRA_CACHE_PATHS: tuple[str, ...] = (*_BATCH_EXTRA_CACHE_PATHS, *_REALTIME_V2_CACHE_PATHS)
 
 
+def _compact_smart_autopilot_summary(raw_sa: dict[str, Any]) -> dict[str, Any]:
+    regime = raw_sa.get("regime") if isinstance(raw_sa.get("regime"), dict) else {}
+    raw_probs = regime.get("probabilities") if isinstance(regime.get("probabilities"), dict) else {}
+    probabilities = {
+        str(k): round(fv, 6)
+        for k, v in raw_probs.items()
+        if (fv := _opt_float(v)) is not None
+    }
+    idle_rel = raw_sa.get("idle_floor_release") if isinstance(raw_sa.get("idle_floor_release"), dict) else {}
+    cf = raw_sa.get("counterfactual") if isinstance(raw_sa.get("counterfactual"), dict) else {}
+    raw_quar = raw_sa.get("quarantined_sleeves")
+    if not isinstance(raw_quar, list):
+        cusum = raw_sa.get("cusum_decay") if isinstance(raw_sa.get("cusum_decay"), dict) else {}
+        raw_quar = cusum.get("quarantined_sleeves") if isinstance(cusum.get("quarantined_sleeves"), list) else []
+    dom = regime.get("dominant_regime")
+    cf_act = cf.get("action")
+    return {
+        "dominant_regime": str(dom) if dom is not None else None,
+        "probabilities": probabilities,
+        "cov_stress_multiplier": _opt_float(regime.get("cov_stress_multiplier")),
+        "quarantined_sleeves": [str(s) for s in raw_quar],
+        "idle_floor_released_weight": _opt_float(idle_rel.get("released_total_weight")),
+        "counterfactual_action": str(cf_act) if cf_act is not None else None,
+        "recommended_tc_aversion_gamma": _opt_float(cf.get("recommended_tc_aversion_gamma")),
+    }
+
+
 def build_v2_architecture_payload(data_root: Path) -> dict[str, Any]:
     """Build read-only Architecture v2.1/v2.2 summary strictly from worker-exported atomic JSON files."""
     root = Path(data_root)
     payload = read_v2_architecture_summary(root, json_reader=_read_json)
     up_state = _read_json(root / "hl_unified_portfolio" / "state.json")
-    if isinstance(up_state, dict) and "promotion_gate" in up_state:
+    if isinstance(up_state, dict):
         up_block = payload.get("unified_portfolio")
         if isinstance(up_block, dict):
-            raw_gate = up_state.get("promotion_gate")
-            up_block["promotion_gate"] = dict(raw_gate) if isinstance(raw_gate, dict) else None
+            if "promotion_gate" in up_state:
+                raw_gate = up_state.get("promotion_gate")
+                up_block["promotion_gate"] = dict(raw_gate) if isinstance(raw_gate, dict) else None
+            if "smart_autopilot" in up_state:
+                raw_sa = up_state.get("smart_autopilot")
+                up_block["smart_autopilot"] = (
+                    _compact_smart_autopilot_summary(raw_sa) if isinstance(raw_sa, dict) else None
+                )
     return payload
 
 

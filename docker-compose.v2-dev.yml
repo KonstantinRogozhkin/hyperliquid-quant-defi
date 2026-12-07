@@ -152,6 +152,7 @@ services:
       HL_SCHEDULER_INPROCESS_FAST_JOBS: "true"
       HL_USE_LIVE_BORROW_RATES: "true"
       HL_FETCH_LIVE_USDT_USDC_FX: "true"
+      HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE: "true"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:
@@ -180,6 +181,7 @@ services:
       HL_ENABLE_V2_SHADOW_JOBS: "true"
       HL_USE_LIVE_BORROW_RATES: "true"
       HL_FETCH_LIVE_USDT_USDC_FX: "true"
+      HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE: "true"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:

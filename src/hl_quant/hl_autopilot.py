@@ -50,6 +50,9 @@ from hl_quant.alpha.cta.crisis_cta import (
     compute_tsmom_signal_with_zscore as compute_tsmom_signal_with_zscore,
     is_cta_regime_active as is_cta_regime_active,
 )
+from hl_quant.portfolio.capacity_shortfall import (
+    compute_dynamic_idle_floor_release as compute_dynamic_idle_floor_release,
+)
 from hl_quant.portfolio.projection import (
     SLEEVE_RISK_CLUSTERS as SLEEVE_RISK_CLUSTERS,
     XS_MOMENTUM_CLUSTER_SLEEVES as XS_MOMENTUM_CLUSTER_SLEEVES,
@@ -367,9 +370,23 @@ class AutopilotConfig:
     cta_regime_ema_days: int = 20
     cta_disable_alt_longs: bool = False
     exclude_negative_active_alpha_spot_perp: bool = False
+    enable_dynamic_idle_floor_release: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _resolve_dynamic_idle_floor_release(
+    cfg: AutopilotConfig,
+    override: bool | None = None,
+) -> bool:
+    """Resolve opt-in dynamic idle-floor release (explicit override > config > env > False)."""
+    if override is not None:
+        return bool(override)
+    if bool(cfg.enable_dynamic_idle_floor_release):
+        return True
+    raw_env = os.environ.get("HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE", "").strip().lower()
+    return raw_env in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -2866,6 +2883,8 @@ def compute_autopilot_target_weights(
     locked_hlp_weight: float = 0.0,
     btc_dvol: float | None = None,
     daily_closes: dict[str, list[float]] | None = None,
+    enable_dynamic_idle_floor_release: bool | None = None,
+    idle_floor_release_telemetry_out: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Compute Neutral-Autopilot-style target weights honoring hard risk & diversification bounds."""
     if cfg.enable_cta_regime_gate and not _is_cta_regime_active(daily_closes, cfg=cfg, btc_dvol=btc_dvol):
@@ -3299,6 +3318,106 @@ def compute_autopilot_target_weights(
     for n, w in mn_weights.items():
         final[n] = w
 
+    def _is_healthy_sleeve(s_name: str, eq_mult: float = 0.98) -> bool:
+        s_inf = sleeves.get(s_name) or {}
+        return _f(s_inf.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+            _f(s_inf.get("equity_usd"), 1.0) >= _f(s_inf.get("starting_capital_usd"), 1.0) * eq_mult
+        )
+
+    eff_dynamic_idle_floor_release = _resolve_dynamic_idle_floor_release(
+        cfg, enable_dynamic_idle_floor_release
+    )
+    dynamic_floor_specs_base: list[tuple[str, float, float]] = []
+    if cfg.min_stat_arb_weight > 0.0 and "stat_arb_paper" in eligible_mn:
+        req_sa_dyn = (
+            max(cfg.min_stat_arb_weight, cfg.stat_arb_post_gate_target_weight)
+            if sa_confirmed
+            else cfg.min_stat_arb_weight
+        )
+        dynamic_floor_specs_base.append(
+            ("stat_arb_paper", min(req_sa_dyn, _sleeve_cap("stat_arb_paper")), 0.98)
+        )
+    if cfg.min_micro_alpha_weight > 0.0 and "micro_alpha_paper" in eligible_mn:
+        req_ma_dyn = (
+            max(cfg.min_micro_alpha_weight, cfg.micro_alpha_post_gate_target_weight)
+            if ma_confirmed
+            else cfg.min_micro_alpha_weight
+        )
+        dynamic_floor_specs_base.append(
+            ("micro_alpha_paper", min(req_ma_dyn, _sleeve_cap("micro_alpha_paper")), 0.98)
+        )
+    if cfg.min_healthy_cex_dex_weight > 0.0 and "cex_dex_paper" in eligible_mn:
+        dynamic_floor_specs_base.append(
+            ("cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper")), 0.99)
+        )
+    if cfg.min_xs_funding_shock_weight > 0.0 and "xs_funding_shock_paper" in eligible_mn:
+        dynamic_floor_specs_base.append(
+            (
+                "xs_funding_shock_paper",
+                min(cfg.min_xs_funding_shock_weight, _sleeve_cap("xs_funding_shock_paper")),
+                0.98,
+            )
+        )
+    if cfg.min_xs_session_vol_weight > 0.0 and "xs_session_vol_paper" in eligible_mn:
+        dynamic_floor_specs_base.append(
+            (
+                "xs_session_vol_paper",
+                min(cfg.min_xs_session_vol_weight, _sleeve_cap("xs_session_vol_paper")),
+                0.98,
+            )
+        )
+    if cfg.min_xs_clv_pressure_weight > 0.0 and "xs_clv_pressure_paper" in eligible_mn:
+        dynamic_floor_specs_base.append(
+            (
+                "xs_clv_pressure_paper",
+                min(cfg.min_xs_clv_pressure_weight, _sleeve_cap("xs_clv_pressure_paper")),
+                0.98,
+            )
+        )
+    if cfg.min_xs_funding_vr_weight > 0.0 and "xs_funding_vr_paper" in eligible_mn:
+        dynamic_floor_specs_base.append(
+            (
+                "xs_funding_vr_paper",
+                min(cfg.min_xs_funding_vr_weight, _sleeve_cap("xs_funding_vr_paper")),
+                0.98,
+            )
+        )
+    if cfg.min_xsec_alpha_weight > 0.0 and "xsec_alpha_paper" in eligible_mn:
+        dynamic_floor_specs_base.append(
+            ("xsec_alpha_paper", min(cfg.min_xsec_alpha_weight, _sleeve_cap("xsec_alpha_paper")), 0.98)
+        )
+
+    dynamic_adjusted_floors: dict[str, float] = {}
+    dynamic_released_by_sleeve: dict[str, float] = {}
+    dynamic_released_total_w = 0.0
+    idle_released_sleeves: set[str] = set()
+    idle_floor_reallocated_w = 0.0
+    if eff_dynamic_idle_floor_release and dynamic_floor_specs_base:
+        raw_base_floors = {
+            s_name: s_fl
+            for s_name, s_fl, eq_m in dynamic_floor_specs_base
+            if s_fl > 0.0 and _is_healthy_sleeve(s_name, eq_m)
+        }
+        dep_by_floor_sleeve = {
+            k: max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 0.0)))
+            for k in raw_base_floors
+        }
+        pos_by_floor_sleeve = {
+            k: max(0, _int_safe((sleeves.get(k) or {}).get("positions_count"), 0))
+            for k in raw_base_floors
+        }
+        idle_rel = compute_dynamic_idle_floor_release(
+            raw_base_floors,
+            dep_by_floor_sleeve,
+            pos_by_floor_sleeve,
+        )
+        dynamic_adjusted_floors = dict(idle_rel.get("adjusted_floors") or {})
+        dynamic_released_by_sleeve = dict(idle_rel.get("released_by_sleeve") or {})
+        dynamic_released_total_w = float(idle_rel.get("released_total_weight") or 0.0)
+        idle_released_sleeves = {
+            k for k, v in dynamic_released_by_sleeve.items() if float(v) > 1e-9
+        }
+
     idle_sweep_on = cfg.enable_idle_sleeve_hlp_sweep or cfg.enable_idle_sleeve_lending_sweep
     total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"] + final.get("hyperevm_yield_stack", 0.0)
     if idle_sweep_on and total_res_now < cfg.max_idle_reserve_weight:
@@ -3345,7 +3464,10 @@ def compute_autopilot_target_weights(
                     _f(sa_info.get("equity_usd"), 1.0) >= _f(sa_info.get("starting_capital_usd"), 1.0) * 0.98
                 )
                 if sa_healthy:
-                    min_retained = max(min_retained, min(cfg.min_stat_arb_weight, _sleeve_cap("stat_arb_paper")))
+                    sa_fl_sw = dynamic_adjusted_floors.get(
+                        "stat_arb_paper", min(cfg.min_stat_arb_weight, _sleeve_cap("stat_arb_paper"))
+                    )
+                    min_retained = max(min_retained, sa_fl_sw)
             elif n == "micro_alpha_paper" and cfg.min_micro_alpha_weight > 0.0:
                 ma_info = sleeves.get("micro_alpha_paper") or {}
                 ma_healthy = _f(ma_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
@@ -3354,14 +3476,20 @@ def compute_autopilot_target_weights(
                 if ma_healthy:
                     # Micro-Alpha holds only :56:30..:15:00 UTC and is flat at :40 UTC when Autopilot runs,
                     # while sweeping its own idle cash internally into Tier-0. Retain its healthy floor.
-                    min_retained = max(min_retained, min(cfg.min_micro_alpha_weight, _sleeve_cap("micro_alpha_paper")))
+                    ma_fl_sw = dynamic_adjusted_floors.get(
+                        "micro_alpha_paper", min(cfg.min_micro_alpha_weight, _sleeve_cap("micro_alpha_paper"))
+                    )
+                    min_retained = max(min_retained, ma_fl_sw)
             elif n == "cex_dex_paper" and cfg.min_healthy_cex_dex_weight > 0.0:
                 cx_info = sleeves.get("cex_dex_paper") or {}
                 cx_healthy = _f(cx_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
                     _f(cx_info.get("equity_usd"), 1.0) >= _f(cx_info.get("starting_capital_usd"), 1.0) * 0.99
                 )
                 if cx_healthy:
-                    min_retained = max(min_retained, min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper")))
+                    cx_fl_sw = dynamic_adjusted_floors.get(
+                        "cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper"))
+                    )
+                    min_retained = max(min_retained, cx_fl_sw)
             elif n in (
                 "xsec_alpha_paper",
                 "xs_funding_shock_paper",
@@ -3382,7 +3510,8 @@ def compute_autopilot_target_weights(
                 }[n]
                 if xs_healthy:
                     if xs_floor_cfg > 0.0:
-                        min_retained = max(min_retained, min(xs_floor_cfg, _sleeve_cap(n)))
+                        xs_fl_sw = dynamic_adjusted_floors.get(n, min(xs_floor_cfg, _sleeve_cap(n)))
+                        min_retained = max(min_retained, xs_fl_sw)
                     # Margin-leveraged XS baskets (1.5x gross at 3x per-leg) structurally hold ~50% equity
                     # as perp margin and ~50% as maintenance/Tier-0 collateral buffer; do not strip active XS sleeves.
                     if int(_f(xs_info.get("positions_count"), 0.0)) > 0 and dep_f >= 0.35:
@@ -3455,31 +3584,10 @@ def compute_autopilot_target_weights(
 
     # Pre-compute healthy protected floors across all active MN sleeves so floor enforcement never cannibalizes
     # another healthy floor-configured sleeve (fixes xsec_alpha & xs_funding_shock starvation to 1.0%).
-    def _is_healthy_sleeve(s_name: str, eq_mult: float = 0.98) -> bool:
-        s_inf = sleeves.get(s_name) or {}
-        return _f(s_inf.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-            _f(s_inf.get("equity_usd"), 1.0) >= _f(s_inf.get("starting_capital_usd"), 1.0) * eq_mult
-        )
-
-    floor_specs: list[tuple[str, float, float]] = []
-    if cfg.min_stat_arb_weight > 0.0 and "stat_arb_paper" in eligible_mn:
-        req_sa = max(cfg.min_stat_arb_weight, cfg.stat_arb_post_gate_target_weight) if sa_confirmed else cfg.min_stat_arb_weight
-        floor_specs.append(("stat_arb_paper", min(req_sa, _sleeve_cap("stat_arb_paper")), 0.98))
-    if cfg.min_micro_alpha_weight > 0.0 and "micro_alpha_paper" in eligible_mn:
-        req_ma = max(cfg.min_micro_alpha_weight, cfg.micro_alpha_post_gate_target_weight) if ma_confirmed else cfg.min_micro_alpha_weight
-        floor_specs.append(("micro_alpha_paper", min(req_ma, _sleeve_cap("micro_alpha_paper")), 0.98))
-    if cfg.min_healthy_cex_dex_weight > 0.0 and "cex_dex_paper" in eligible_mn:
-        floor_specs.append(("cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper")), 0.99))
-    if cfg.min_xs_funding_shock_weight > 0.0 and "xs_funding_shock_paper" in eligible_mn:
-        floor_specs.append(("xs_funding_shock_paper", min(cfg.min_xs_funding_shock_weight, _sleeve_cap("xs_funding_shock_paper")), 0.98))
-    if cfg.min_xs_session_vol_weight > 0.0 and "xs_session_vol_paper" in eligible_mn:
-        floor_specs.append(("xs_session_vol_paper", min(cfg.min_xs_session_vol_weight, _sleeve_cap("xs_session_vol_paper")), 0.98))
-    if cfg.min_xs_clv_pressure_weight > 0.0 and "xs_clv_pressure_paper" in eligible_mn:
-        floor_specs.append(("xs_clv_pressure_paper", min(cfg.min_xs_clv_pressure_weight, _sleeve_cap("xs_clv_pressure_paper")), 0.98))
-    if cfg.min_xs_funding_vr_weight > 0.0 and "xs_funding_vr_paper" in eligible_mn:
-        floor_specs.append(("xs_funding_vr_paper", min(cfg.min_xs_funding_vr_weight, _sleeve_cap("xs_funding_vr_paper")), 0.98))
-    if cfg.min_xsec_alpha_weight > 0.0 and "xsec_alpha_paper" in eligible_mn:
-        floor_specs.append(("xsec_alpha_paper", min(cfg.min_xsec_alpha_weight, _sleeve_cap("xsec_alpha_paper")), 0.98))
+    floor_specs: list[tuple[str, float, float]] = [
+        (s_name, dynamic_adjusted_floors.get(s_name, s_fl), eq_m)
+        for s_name, s_fl, eq_m in dynamic_floor_specs_base
+    ]
 
     protected_floors: dict[str, float] = {
         s_name: s_fl for s_name, s_fl, eq_m in floor_specs if s_fl > 0.0 and _is_healthy_sleeve(s_name, eq_m)
@@ -3554,6 +3662,71 @@ def compute_autopilot_target_weights(
                 final["hyperevm_yield_stack"] -= take_ys
                 final[s_name] = final.get(s_name, 0.0) + take_ys
                 need_s -= take_ys
+
+    # Dynamic idle-floor release reallocation: route unused weight from empty (<5% deployed, 0 positions)
+    # floor-configured sleeves into active deployed carry/MN sleeves and yield-collateral reserves.
+    if eff_dynamic_idle_floor_release and idle_released_sleeves:
+        freed_total = 0.0
+        for s_name in sorted(idle_released_sleeves):
+            adj_fl = dynamic_adjusted_floors.get(s_name, 0.0)
+            if final.get(s_name, 0.0) > adj_fl + 1e-6:
+                freed_s = final[s_name] - adj_fl
+                final[s_name] = adj_fl
+                freed_total += freed_s
+        if freed_total > 1e-6:
+            idle_floor_reallocated_w = freed_total
+            rem_freed = freed_total
+            _carry_pref = {"spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper", "boros_paper"}
+            t0_info_rel = sleeves.get("tier0_lending_reserve") or {}
+            t0_apr_rel = _f(t0_info_rel.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+            active_recipients = [
+                n
+                for n in eligible_mn
+                if n not in idle_released_sleeves
+                and (
+                    _int_safe((sleeves.get(n) or {}).get("positions_count"), 0) > 0
+                    or _f((sleeves.get(n) or {}).get("deployed_frac"), 0.0) >= 0.05
+                )
+            ]
+            active_recipients.sort(
+                key=lambda n: (
+                    1 if n in _carry_pref else 0,
+                    estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_rel),
+                    final.get(n, 0.0),
+                ),
+                reverse=True,
+            )
+            for n in active_recipients:
+                if rem_freed <= 1e-6:
+                    break
+                cap_n = _sleeve_cap(n)
+                room_n = max(0.0, cap_n - final.get(n, 0.0))
+                if cfg.max_xs_cluster_weight > 0.0 and SLEEVE_RISK_CLUSTERS.get(n) == "xs_momentum_cluster":
+                    xs_tot = sum(
+                        final.get(xk, 0.0)
+                        for xk in eligible_mn
+                        if SLEEVE_RISK_CLUSTERS.get(xk) == "xs_momentum_cluster"
+                    )
+                    room_n = min(room_n, max(0.0, cfg.max_xs_cluster_weight - xs_tot))
+                if room_n > 1e-6:
+                    add_n = min(rem_freed, room_n)
+                    final[n] = final.get(n, 0.0) + add_n
+                    rem_freed -= add_n
+            if rem_freed > 1e-6 and cfg.max_yield_stack_weight > 0.0:
+                eff_ys_cap_rel = _effective_yield_stack_cap(cfg, t0_info_rel)
+                ys_apr_rel = _f(t0_info_rel.get("yield_stack_apr_pct"), 0.0)
+                if (
+                    bool(t0_info_rel.get("yield_stack_healthy", False))
+                    and ys_apr_rel > max(cfg.yield_stack_min_apr_pct, t0_apr_rel)
+                    and eff_ys_cap_rel > 0.0
+                ):
+                    cur_ys_rel = final.get("hyperevm_yield_stack", 0.0)
+                    ys_add_rel = min(rem_freed, max(0.0, eff_ys_cap_rel - cur_ys_rel))
+                    if ys_add_rel > 1e-6:
+                        final["hyperevm_yield_stack"] = cur_ys_rel + ys_add_rel
+                        rem_freed -= ys_add_rel
+            if rem_freed > 1e-6:
+                final["tier0_lending_reserve"] += rem_freed
 
     # Recompute look-through master Tier-0 floor AFTER donor reallocations so trimming a child
     # sleeve that held swept Tier-0 cash cannot leave look-through Tier-0 below the floor.
@@ -3686,6 +3859,8 @@ def compute_autopilot_target_weights(
             for n in sorted(eligible_mn, key=lambda k: (est_apr_by_mn[k], final.get(k, 0.0)), reverse=True):
                 if excess_t0 <= 1e-6:
                     break
+                if n in idle_released_sleeves:
+                    continue
                 if n not in _EVENT_ALPHA_SLEEVES and est_apr_by_mn[n] < t0_apr_cap:
                     continue
                 cap_n = _sleeve_cap(n)
@@ -3734,6 +3909,21 @@ def compute_autopilot_target_weights(
             fallback_pool = non_xs_mn if non_xs_mn else eligible_mn
             largest_mn = max(fallback_pool, key=lambda n: final.get(n, 0.0))
             final[largest_mn] = round(max(0.0, final[largest_mn] + diff), 4)
+    if idle_floor_release_telemetry_out is not None:
+        idle_floor_release_telemetry_out.clear()
+        idle_floor_release_telemetry_out.update(
+            {
+                "enabled": bool(eff_dynamic_idle_floor_release),
+                "adjusted_floors": {
+                    k: round(float(v), 6) for k, v in sorted(dynamic_adjusted_floors.items())
+                },
+                "released_total_weight": round(float(dynamic_released_total_w), 6),
+                "released_by_sleeve": {
+                    k: round(float(v), 6) for k, v in sorted(dynamic_released_by_sleeve.items())
+                },
+                "reallocated_weight": round(float(idle_floor_reallocated_w), 6),
+            }
+        )
     return final
 
 
@@ -4099,6 +4289,7 @@ def run_autopilot_tick(
     daily_closes: dict[str, list[float]] | None = None,
     info_url: str = HL_INFO_URL,
     btc_dvol: float | None = None,
+    enable_dynamic_idle_floor_release: bool | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Neutral-Autopilot multi-strategy portfolio tick with deadband rebalancing."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -4739,6 +4930,7 @@ def run_autopilot_tick(
         else 0.0
     )
     _pre_hlp_lockup_active = bool((not _pre_is_initial) and _pre_locked_hlp_w > 1e-6)
+    dynamic_idle_floor_telemetry: dict[str, Any] = {}
     target_weights = compute_autopilot_target_weights(
         sleeves,
         cta_active=cta_active_tick,
@@ -4748,6 +4940,8 @@ def run_autopilot_tick(
         locked_hlp_weight=_pre_locked_hlp_w,
         btc_dvol=eff_btc_dvol,
         daily_closes=closes_map,
+        enable_dynamic_idle_floor_release=enable_dynamic_idle_floor_release,
+        idle_floor_release_telemetry_out=dynamic_idle_floor_telemetry,
     )
 
     alloc_usd: dict[str, float] = dict(state.get("sleeve_allocations_usd") or {})
@@ -7290,6 +7484,7 @@ def run_autopilot_tick(
                 "circuit_breaker_reason": cb_halt_reason,
                 "liquidity_ladder": liquidity_ladder,
                 "dd_brake_actions": dd_brake_actions,
+                "dynamic_idle_floor_release": dynamic_idle_floor_telemetry,
             },
         }
     )
