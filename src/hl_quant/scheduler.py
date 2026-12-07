@@ -897,7 +897,7 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _xsec_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_xsec_alpha_paper_tick.py"),
             "--state-dir",
@@ -905,7 +905,7 @@ def build_job_specs() -> list[JobSpec]:
             "--report-path",
             str(data_dir / "paper/hl_xsec_alpha_paper/report.md"),
             "--target-gross-leverage",
-            os.environ.get("HL_XSEC_ALPHA_GROSS_LEV", "1.5"),
+            os.environ.get("HL_XSEC_ALPHA_GROSS_LEV", "1.8"),
             "--per-leg-margin-leverage",
             os.environ.get("HL_XSEC_ALPHA_MARGIN_LEV", "3.0"),
             "--min-oi-usd",
@@ -913,7 +913,7 @@ def build_job_specs() -> list[JobSpec]:
             "--min-day-vol-usd",
             os.environ.get("HL_XSEC_ALPHA_MIN_VOL_USD", "10000000"),
             "--rebalance-interval-hours",
-            os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "12.0"),
+            os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "6.0"),
             "--funding-shock-weight",
             os.environ.get("HL_XSEC_ALPHA_FSHOCK_WEIGHT", "0.0"),
             "--premium-disloc-weight",
@@ -922,6 +922,9 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
         ]
+        if _env_flag("HL_XSEC_USE_RL_ENSEMBLE", True):
+            cmd.append("--rl-ensemble")
+        return cmd
 
     def _xs_funding_shock_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [

@@ -305,7 +305,8 @@ def test_docker_compose_v2_dev_activates_optimization_flags_and_preserves_all_sa
         "HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP": "true",
         "HL_MM_TOXIC_EVICTION_ENABLED": "true",
         "HL_MM_FAST_SCRATCH_SEC": "12.0",
-        "HL_AP_MAX_YIELD_STACK_WEIGHT": "0.35",
+        "HL_XSEC_USE_RL_ENSEMBLE": "true",
+        "HL_AP_MAX_YIELD_STACK_WEIGHT": "0.50",
     }
     for svc_name in ("worker-exec", "worker-batch"):
         env = services[svc_name]["environment"]

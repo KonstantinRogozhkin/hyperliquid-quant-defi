@@ -1946,14 +1946,24 @@ def run_cex_dex_paper_tick(
             return True
 
         if not nav_guard_triggered:
+            exit_blacklist = _resolve_canonical_blacklist(cfg)
             for coin in list(positions.keys()):
                 pos = positions[coin]
                 v = str(pos.get("cex_venue") or "")
                 hl_q = hl_map.get(coin)
                 cq = (cex_maps.get(v) or {}).get(coin)
                 exit_reason = ""
+                coin_upper_ex = str(coin).strip().upper()
+                coin_canon_ex = canonicalize_coin(coin_upper_ex).upper()
+                pair_tag_ex = f"{coin_upper_ex}@{v.strip().upper()}"
                 if bool(pos.get("split_margin_leg_liquidated")):
                     exit_reason = "split_margin_leg_liquidation"
+                elif (
+                    coin_upper_ex in exit_blacklist
+                    or coin_canon_ex in exit_blacklist
+                    or pair_tag_ex in exit_blacklist
+                ):
+                    exit_reason = "blacklisted_coin"
                 elif hl_q is None or cq is None:
                     if hl_map and (cex_maps.get(v) or {}):
                         pos["missing_streak"] = advance_streak(

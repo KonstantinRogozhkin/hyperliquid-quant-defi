@@ -42,6 +42,10 @@ from hl_quant.hl_payback import (
     apply_idle_cash_reserve_sweep_to_state,
 )
 from hl_quant.hl_portfolio_netting import SleeveOrderIntent
+from hl_quant.hl_rl_alpha_ensemble import (
+    RLAlphaEnsembleConfig,
+    compute_rl_alpha_ensemble_snapshot,
+)
 from hl_quant.hl_telemetry_diagnostics import (
     finalize_closed_position_timeline,
     record_gate_rejection,
@@ -163,6 +167,8 @@ class XSecAlphaConfig:
     margin_buffer_share: float = 0.05
     blacklisted_coins: tuple[str, ...] = DEFAULT_XS_BLACKLISTED_COINS
     min_expected_edge_to_cost_ratio: float = 0.0
+    use_rl_alpha_ensemble: bool = False  # Opt-in verified 4-champion multi-family orthogonal neutral alpha ensemble
+    rl_ensemble_lookback_hours: int = 408  # 17d lookback so 336h funding-factor & beta windows warm up cleanly
     strategy_id: str = "xsec_alpha_paper"
 
     def __post_init__(self) -> None:
@@ -172,6 +178,21 @@ class XSecAlphaConfig:
     @property
     def base_fee_bps(self) -> float:
         return self.maker_fee_bps if self.use_maker_alo else self.taker_fee_bps
+
+
+def default_rl_alpha_ensemble_config() -> XSecAlphaConfig:
+    """Live-calibrated config upgrading ``xsec_alpha_paper`` to the 4-champion neutral alpha ensemble."""
+    return XSecAlphaConfig(
+        target_gross_leverage=1.8,
+        rebalance_interval_hours=6.0,
+        weight_ema_alpha=0.55,
+        margin_buffer_share=0.02,
+        per_coin_stop_loss_bps=1200.0,
+        per_coin_stop_cooldown_hours=4.0,
+        use_rl_alpha_ensemble=True,
+        rl_ensemble_lookback_hours=408,
+        strategy_id="xsec_alpha_paper",
+    )
 
 
 def _compute_coin_liquidity_cap(
@@ -655,7 +676,7 @@ def compute_xsec_target_weights(
         coin = str(raw_coin).strip()
         if not coin or ":" in coin or coin.upper() in bl:
             continue
-        if coin.upper() in cd_set:
+        if coin.upper() in cd_set and not (cfg.btc_beta_neutralize and coin.upper() == "BTC"):
             rejected[coin] = "stop_loss_cooldown"
             continue
         mark_px = _f(ctx.get("mark_px"), 0.0)
@@ -1023,6 +1044,24 @@ def compute_xsec_target_weights(
     }
     eff_max_single_w = min(cfg.max_single_coin_weight, cfg.max_effective_coin_weight) if n_elig >= 15 else cfg.max_single_coin_weight
 
+    rl_snap = None
+    if cfg.use_rl_alpha_ensemble:
+        rl_cfg = RLAlphaEnsembleConfig(
+            target_gross=float(target_gross),
+            max_single_coin_weight=float(eff_max_single_w),
+            min_assets=max(4, min(int(cfg.min_active_coins), n_elig)),
+        )
+        rl_snap = compute_rl_alpha_ensemble_snapshot(
+            candles_by_coin,
+            funding_by_coin,
+            eligible_coins=eligible_coins,
+            now_ms=now_ms,
+            config=rl_cfg,
+        )
+        if rl_snap.weights:
+            raw_w = dict(rl_snap.weights)
+            scores_by_coin = {c: round(float(v), 6) for c, v in rl_snap.weights.items()}
+
     fresh_weights = _project_dollar_and_beta_neutral(
         raw_w,
         betas,
@@ -1076,6 +1115,11 @@ def compute_xsec_target_weights(
         "used_clv_pressure": use_clv_pressure,
         "used_nfrc": use_nfrc,
         "used_var_ratio": use_var_ratio,
+        "used_rl_alpha_ensemble": bool(rl_snap is not None and bool(rl_snap.weights)),
+        "rl_ensemble_active_components": int(rl_snap.active_components) if rl_snap is not None else 0,
+        "rl_ensemble_internal_netting_pct": float(rl_snap.internal_netting_pct) if rl_snap is not None else 0.0,
+        "rl_ensemble_component_gross": dict(rl_snap.component_gross) if rl_snap is not None else {},
+        "alpha_bps_by_coin": dict(rl_snap.alpha_bps_by_coin) if rl_snap is not None else {},
         "gross_leverage": round(gross_lev, 4),
         "net_dollar_exposure": round(net_dollar, 6),
         "net_btc_beta": round(net_beta, 6),
@@ -2013,6 +2057,8 @@ def plan_xsec_alpha_tick_intents(
             req_lookback_h = max(req_lookback_h, int(cfg.var_ratio_lookback_hours) + 48)
         if cfg.nfrc_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(cfg.nfrc_lookback_hours) + 48)
+        if cfg.use_rl_alpha_ensemble:
+            req_lookback_h = max(req_lookback_h, int(cfg.rl_ensemble_lookback_hours) + 24)
         f_cache_dir = state_dir.parent / "xsec_funding_cache"
         c_cache_dir = state_dir.parent / "xsec_candle_cache"
         f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
@@ -2186,16 +2232,27 @@ def plan_xsec_alpha_tick_intents(
 
     # 3b. Per-coin tail stop-loss & cooldown enforcement (runs on every tick, including inter-rebalance)
     raw_cooldowns = state.get("stop_loss_cooldowns")
-    stop_loss_cooldowns: dict[str, int] = {
-        str(c): _int_safe(exp_ms, 0)
-        for c, exp_ms in (raw_cooldowns.items() if isinstance(raw_cooldowns, dict) else ())
-        if str(c).strip() and _int_safe(exp_ms, 0) > ts_ms
-    }
+    prev_cfg_hash_sl = str(state.get("config_hash") or "")
+    clear_stale_cd = bool(prev_cfg_hash_sl and prev_cfg_hash_sl != cfg_hash)
+    stop_loss_cooldowns: dict[str, int] = (
+        {}
+        if clear_stale_cd
+        else {
+            str(c): _int_safe(exp_ms, 0)
+            for c, exp_ms in (raw_cooldowns.items() if isinstance(raw_cooldowns, dict) else ())
+            if str(c).strip()
+            and _int_safe(exp_ms, 0) > ts_ms
+            and not (cfg.btc_beta_neutralize and str(c).strip().upper() == "BTC")
+        }
+    )
     stopped_coins: dict[str, float] = {}
     if (not nav_guard_triggered) and cfg.per_coin_stop_loss_bps > 0.0 and positions:
         stop_thresh_bps = float(cfg.per_coin_stop_loss_bps)
         cd_ms = int(max(0.0, float(cfg.per_coin_stop_cooldown_hours)) * MS_PER_HOUR)
         for coin_sl, pos_sl in positions.items():
+            # Never stop-loss or cooldown BTC when it serves as the portfolio's beta hedge leg.
+            if cfg.btc_beta_neutralize and str(coin_sl).strip().upper() == "BTC":
+                continue
             c_ctx_sl = ctxs.get(coin_sl)
             if not isinstance(c_ctx_sl, dict):
                 continue
@@ -2865,6 +2922,7 @@ def apply_xsec_alpha_fills(
     cfg_hash: str = str(plan["cfg_hash"])
     stopped_coins: dict[str, float] = dict(plan.get("stopped_coins") or {})
     sig_betas = sig_meta.get("betas") if isinstance(sig_meta.get("betas"), dict) else {}
+    sig_alpha_bps = sig_meta.get("alpha_bps_by_coin") if isinstance(sig_meta.get("alpha_bps_by_coin"), dict) else {}
 
     # Phase C: execute finalized planned orders (full rebalance OR neutrality-only drift re-center)
     if exec_planned_targets is not None:
@@ -3017,6 +3075,8 @@ def apply_xsec_alpha_fills(
                         "cum_price_pnl_usd": 0.0,
                         "net_pnl_usd": round(-open_fee, 4),
                         "btc_beta": round(float(fresh_betas.get(coin, sig_betas.get(coin, 1.0))), 4),
+                        "alpha_bps": round(float(sig_alpha_bps.get(coin, 0.0)), 2),
+                        "horizon_hours": 24.0,
                         "build_sha": build_sha,
                         "config_hash": cfg_hash,
                     }
@@ -3066,6 +3126,8 @@ def apply_xsec_alpha_fills(
                     "cum_price_pnl_usd": 0.0,
                     "net_pnl_usd": round(-fee_usd, 4),
                     "btc_beta": round(float(fresh_betas.get(coin, sig_betas.get(coin, 1.0))), 4),
+                    "alpha_bps": round(float(sig_alpha_bps.get(coin, 0.0)), 2),
+                    "horizon_hours": 24.0,
                     "build_sha": build_sha,
                     "config_hash": cfg_hash,
                 }

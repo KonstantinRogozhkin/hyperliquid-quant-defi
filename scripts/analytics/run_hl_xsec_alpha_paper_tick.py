@@ -37,6 +37,11 @@ def main(
     rebalance_deadband_frac: float = typer.Option(0.025, help="Absolute NAV deadband fraction before resizing"),
     relative_no_trade_buffer_frac: float = typer.Option(0.25, help="Relative per-position no-trade buffer fraction"),
     use_maker_alo: bool = typer.Option(True, "--maker-alo/--taker", help="Use Maker ALO + half-impact spread cost model"),
+    use_rl_alpha_ensemble: bool = typer.Option(
+        False,
+        "--rl-ensemble/--no-rl-ensemble",
+        help="Use verified 4-champion multi-family orthogonal neutral alpha ensemble",
+    ),
     margin_buffer_share: float = typer.Option(0.05, help="Operational variation-margin buffer share (0.05 = 5%)"),
     force_rebalance: bool = typer.Option(False, help="Force an immediate rebalance regardless of interval"),
     exit_only: bool = typer.Option(False, help="Only accrue MTM & funding without new rebalance trades"),
@@ -57,6 +62,7 @@ def main(
         rebalance_deadband_frac=rebalance_deadband_frac,
         relative_no_trade_buffer_frac=relative_no_trade_buffer_frac,
         use_maker_alo=use_maker_alo,
+        use_rl_alpha_ensemble=use_rl_alpha_ensemble,
         margin_buffer_share=margin_buffer_share,
     )
     with httpx.Client(timeout=10.0) as client:

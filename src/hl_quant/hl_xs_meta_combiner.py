@@ -33,7 +33,7 @@ from hl_quant.instrument_registry import FactorStore
 STRATEGY_ID = "xs_meta_combiner"
 
 XS_SLEEVE_SPECS: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...] = (
-    ("xsec_alpha_paper", "hl_xsec_alpha_paper", xsec.XSecAlphaConfig),
+    ("xsec_alpha_paper", "hl_xsec_alpha_paper", xsec.default_rl_alpha_ensemble_config),
     ("xs_funding_shock_paper", "hl_xs_funding_shock_paper", xsfs.default_xs_funding_shock_config),
     ("xs_session_vol_paper", "hl_xs_session_vol_paper", xssv.default_xs_session_vol_config),
     ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper", xclv.default_xs_clv_pressure_config),
@@ -118,6 +118,8 @@ def _compute_shared_fetch_cfg(cfgs: dict[str, xsec.XSecAlphaConfig]) -> tuple[xs
             req_lookback_h = max(req_lookback_h, int(c.var_ratio_lookback_hours) + 48)
         if c.nfrc_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(c.nfrc_lookback_hours) + 48)
+        if c.use_rl_alpha_ensemble:
+            req_lookback_h = max(req_lookback_h, int(c.rl_ensemble_lookback_hours) + 24)
     return union_cfg, req_lookback_h
 
 

@@ -1642,13 +1642,17 @@ def _extract_yield_target_sleeve_inputs(
         pref = f"hl_{s}"
         return pref if pref in folder_set else s
 
+    _TWO_VENUE_CARRY_SLEEVES: frozenset[str] = frozenset({"hl_cex_dex_paper", "hl_cross_dex_paper"})
     sleeve_weights: dict[str, float] = {}
     for strat_id, coin_map in strategy_positions_usd.items():
         if strat_id in _STRESS_ALPHA_STRATEGY_IDS or not isinstance(coin_map, Mapping):
             continue
         gross_usd = sum(abs(_safe_float(v)) for v in coin_map.values())
         if gross_usd > 1e-9:
-            sleeve_weights[str(strat_id)] = gross_usd / eq
+            # Two-venue delta-neutral carry sleeves hold an equal-sized offsetting leg on the
+            # external venue while ``strategy_positions_usd`` only tracks the Hyperliquid leg.
+            leg_mult = 2.0 if str(strat_id) in _TWO_VENUE_CARRY_SLEEVES else 1.0
+            sleeve_weights[str(strat_id)] = (gross_usd * leg_mult) / eq
 
     ap_aprs: dict[str, float] = {}
     ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
@@ -1693,7 +1697,16 @@ def _extract_yield_target_sleeve_inputs(
         carry_apr: float | None = None
         realized_apr: float | None = None
         if doc is not None:
-            for key in ("expected_apr_pct", "apr_pct", "net_apr_pct", "net_deposit_apr_pct", "annualized_return_pct"):
+            has_open_pos = bool(_iter_position_entries(doc.get("positions")))
+            apr_keys = (
+                "expected_apr_pct",
+                "apr_pct",
+                "net_apr_pct",
+                "net_deposit_apr_pct",
+                "annualized_return_pct",
+                *(("blended_portfolio_apr_pct",) if has_open_pos else ()),
+            )
+            for key in apr_keys:
                 v = _opt_finite_float(doc.get(key))
                 if v is not None:
                     explicit_apr = v
