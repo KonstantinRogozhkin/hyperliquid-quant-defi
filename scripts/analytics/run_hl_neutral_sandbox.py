@@ -234,6 +234,8 @@ def evaluate(
     eval_start_ms: int | None = typer.Option(None, help="Evaluation slice start timestamp (ms)"),
     eval_end_ms: int | None = typer.Option(None, help="Evaluation slice end timestamp (ms)"),
     forward_judge: bool = typer.Option(False, help="Run 7-day forward hold verdict on the report"),
+    deep_gates: bool = typer.Option(False, help="Enforce deep stability, gross, 10bp, lag+2h, LOCO, and OOU gates"),
+    oou_bundle: Path | None = typer.Option(None, exists=True, readable=True, help="Optional held-out OOU dataset_bundle.parquet"),
     save_series: Path | None = typer.Option(None, help="Optional output .npz path for hourly returns and weights"),
     output: Path | None = typer.Option(None, help="Optional JSON output file"),
 ) -> None:
@@ -244,6 +246,7 @@ def evaluate(
 
     df = pd.read_parquet(bundle)
     market = af.build_wide_market(df)
+    oou_market = af.build_wide_market(pd.read_parquet(oou_bundle)) if oou_bundle is not None else None
     source = strategy.read_text(encoding="utf-8")
 
     report, stressed_ret, weights_slice = ss.evaluate_strategy_full(
@@ -253,6 +256,8 @@ def evaluate(
         mode=mode,
         eval_start_ms=eval_start_ms,
         eval_end_ms=eval_end_ms,
+        deep_gates=ss.DeepQualityGates() if deep_gates else None,
+        oou_market=oou_market,
     )
 
     payload: dict[str, Any] = {

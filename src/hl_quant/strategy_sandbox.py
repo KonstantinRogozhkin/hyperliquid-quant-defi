@@ -175,6 +175,28 @@ class ForwardVerdictThresholds:
 
 
 @dataclass(frozen=True, slots=True)
+class DeepQualityGates:
+    """Calibrated anti-overfitting, cost/lag stress, stability, LOCO, and OOU quality gates."""
+
+    min_stressed_sharpe: float = 0.50
+    min_lag1h_sharpe: float = 0.25
+    min_lag2h_sharpe: float = 0.15
+    min_stress10bp_sharpe: float = 0.25
+    min_mean_gross: float = 0.25
+    min_active_hours_frac: float = 0.50
+    min_stressed_apr: float = 0.05
+    min_h1_sharpe: float = 0.50
+    min_h2_sharpe: float = 0.75
+    min_positive_months: int = 2
+    min_month_sharpe: float = -1.50
+    min_ex_top1_return: float = 0.0
+    min_loco_sharpe: float = 0.25
+    min_oou_stressed_sharpe: float = 0.35
+    min_oou_lag1h_sharpe: float = 0.10
+    min_oou_mean_gross: float = 0.20
+
+
+@dataclass(frozen=True, slots=True)
 class StrategyEvalReport:
     code_sha256: str
     mode: str
@@ -191,6 +213,7 @@ class StrategyEvalReport:
     eval_end_ms: int
     passed_dev_gates: bool
     gate_reasons: list[str] = field(default_factory=list)
+    deep_metrics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -534,21 +557,28 @@ def _compute_btc_corr(market: af.WideMarket, ret_slice: pd.Series) -> float | No
     return corr if math.isfinite(corr) else None
 
 
-def _top_contributing_coin(
+def _series_sharpe(arr: np.ndarray) -> float:
+    if len(arr) < 24:
+        return 0.0
+    sd = float(np.std(arr, ddof=1))
+    if not math.isfinite(sd) or sd <= 1e-12:
+        return 0.0
+    sr = float(np.mean(arr) / sd * math.sqrt(8760.0))
+    return sr if math.isfinite(sr) else 0.0
+
+
+def _per_coin_net_pnl(
     market: af.WideMarket,
     weights: pd.DataFrame,
     *,
     mode: str,
     stress_bps: float,
     eval_index: pd.Index,
-) -> str | None:
-    """Identify the single coin contributing the highest stressed net PnL on ``eval_index``."""
-    if not market.coins or len(eval_index) == 0:
-        return None
-
+) -> np.ndarray:
+    """Return `(T_eval, N_coins)` matrix of hourly per-coin stressed net PnL."""
     w_full = weights.reindex(index=market.hours, columns=market.coins).fillna(0.0).to_numpy(dtype=float, copy=True)
     if len(w_full) == 0:
-        return None
+        return np.zeros((0, len(market.coins)), dtype=float)
     w_full[-1, :] = 0.0
     prev_full = np.vstack([np.zeros((1, w_full.shape[1])), w_full[:-1, :]])
     dw_full = np.abs(w_full - prev_full)
@@ -568,8 +598,49 @@ def _top_contributing_coin(
         by_f = market.bybit_fund_next.reindex(index=eval_index, columns=market.coins).fillna(0.0).to_numpy(dtype=float)
         gross_pnl = 0.5 * w_eval * ((hl_f - by_f) + (by_r - hl_r))
         cost_pnl = -0.5 * dw_eval * (stress_bps / 1e4)
+    return gross_pnl + cost_pnl
 
-    net_pnl = (gross_pnl + cost_pnl).sum(axis=0)
+
+def _compute_loco_min_sharpe(
+    market: af.WideMarket,
+    weights: pd.DataFrame,
+    *,
+    mode: str,
+    stress_bps: float,
+    eval_index: pd.Index,
+) -> tuple[float, str | None]:
+    """Compute minimum stressed Sharpe across leaving each coin out (LOCO)."""
+    if len(market.coins) < 2 or len(eval_index) < 24:
+        return 0.0, None
+    coin_pnl = _per_coin_net_pnl(market, weights, mode=mode, stress_bps=stress_bps, eval_index=eval_index)
+    if coin_pnl.shape[0] < 24 or coin_pnl.shape[1] < 2:
+        return 0.0, None
+    total = coin_pnl.sum(axis=1)
+    min_sr = float("inf")
+    worst_coin: str | None = None
+    for idx, coin in enumerate(market.coins):
+        sr = _series_sharpe(total - coin_pnl[:, idx])
+        if sr < min_sr:
+            min_sr = sr
+            worst_coin = coin
+    return (round(min_sr, 4) if math.isfinite(min_sr) else 0.0), worst_coin
+
+
+def _top_contributing_coin(
+    market: af.WideMarket,
+    weights: pd.DataFrame,
+    *,
+    mode: str,
+    stress_bps: float,
+    eval_index: pd.Index,
+) -> str | None:
+    """Identify the single coin contributing the highest stressed net PnL on ``eval_index``."""
+    if not market.coins or len(eval_index) == 0:
+        return None
+    coin_pnl = _per_coin_net_pnl(market, weights, mode=mode, stress_bps=stress_bps, eval_index=eval_index)
+    if coin_pnl.shape[0] == 0:
+        return None
+    net_pnl = coin_pnl.sum(axis=0)
     best_idx = int(np.argmax(net_pnl))
     if float(net_pnl[best_idx]) <= 0.0:
         return None
@@ -589,6 +660,8 @@ def evaluate_strategy_full(
     eval_end_ms: int | None = None,
     enforce_liquid_mask: bool = False,
     timeout_seconds: float = DEFAULT_EXECUTION_TIMEOUT_SEC,
+    deep_gates: DeepQualityGates | None = None,
+    oou_market: af.WideMarket | None = None,
 ) -> tuple[StrategyEvalReport, pd.Series, pd.DataFrame]:
     """Evaluate a strategy source on ``market`` and return ``(report, stressed_returns_slice, weights_slice)``."""
     code_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()
@@ -673,6 +746,77 @@ def evaluate_strategy_full(
         ex_top1_stressed_metrics = dict(stressed_metrics)
 
     btc_corr = _compute_btc_corr(market, stress_ret)
+    weights_slice = weights.loc[stress_ret.index]
+
+    # Deep robustness telemetry (gross deployment, 10bp cost stress, +2h lag, H1/H2/M1-M3, LOCO, optional OOU).
+    deep_metrics: dict[str, Any] = {}
+    n_eval = len(stress_ret)
+    if n_eval >= 24:
+        gross_series = weights_slice.abs().sum(axis=1).to_numpy(dtype=float)
+        ret_arr = stress_ret.to_numpy(dtype=float)
+        stress10_sim = _simulate_mode(market, weights, mode=active_mode, one_way_cost_bps=max(10.0, stress_bps * 2.0))
+        lag2h_sim = _simulate_mode(market, weights.shift(2).fillna(0.0), mode=active_mode, one_way_cost_bps=stress_bps)
+        stress10_m = af.series_metrics(stress10_sim.loc[eval_mask, "ret"], stress10_sim)
+        lag2h_m = af.series_metrics(lag2h_sim.loc[eval_mask, "ret"], lag2h_sim)
+
+        h1_sr = _series_sharpe(ret_arr[: n_eval // 2])
+        h2_sr = _series_sharpe(ret_arr[n_eval // 2 :])
+        b1 = n_eval // 3
+        b2 = (2 * n_eval) // 3
+        m_srs = [_series_sharpe(ret_arr[:b1]), _series_sharpe(ret_arr[b1:b2]), _series_sharpe(ret_arr[b2:])]
+        loco_min_sr, loco_worst = _compute_loco_min_sharpe(
+            market, weights, mode=active_mode, stress_bps=stress_bps, eval_index=stress_ret.index
+        )
+        eq_end = float(np.prod(1.0 + ret_arr)) if len(ret_arr) else 1.0
+        stressed_apr = (eq_end ** (8760.0 / max(1, n_eval)) - 1.0) if eq_end > 0.0 else -1.0
+        deep_metrics = {
+            "mean_gross": round(float(np.mean(gross_series)), 4),
+            "active_hours_frac": round(float(np.mean(gross_series >= 0.10)), 4),
+            "stressed_apr": round(float(stressed_apr), 4),
+            "stress10bp_sharpe": round(float(stress10_m["sharpe"]), 4),
+            "lag2h_sharpe": round(float(lag2h_m["sharpe"]), 4),
+            "h1_sharpe": round(h1_sr, 4),
+            "h2_sharpe": round(h2_sr, 4),
+            "m1_sharpe": round(m_srs[0], 4),
+            "m2_sharpe": round(m_srs[1], 4),
+            "m3_sharpe": round(m_srs[2], 4),
+            "positive_months": int(sum(1 for m in m_srs if m > 0.0)),
+            "min_month_sharpe": round(float(min(m_srs)), 4),
+            "ex_top1_return": round(float(ex_top1_stressed_metrics["total_return"]), 4),
+            "loco_min_sharpe": loco_min_sr,
+            "loco_worst_coin": loco_worst,
+        }
+
+    if oou_market is not None and len(oou_market.hours) >= 72:
+        try:
+            oou_raw_w, _ = _run_strategy_subprocess(source, oou_market, cfg, timeout_seconds=timeout_seconds)
+            oou_w = _normalize_weights(
+                oou_raw_w,
+                oou_market,
+                active_mode=active_mode,
+                enforce_liquid_mask=enforce_liquid_mask,
+            )
+            oou_neut_ok, oou_neut_viol = check_neutrality_invariants(oou_w, mode=active_mode, limits=limits)
+            oou_stress_sim = _simulate_mode(oou_market, oou_w, mode=active_mode, one_way_cost_bps=stress_bps)
+            oou_lag1_sim = _simulate_mode(oou_market, oou_w.shift(1).fillna(0.0), mode=active_mode, one_way_cost_bps=stress_bps)
+            oou_stress_m = af.series_metrics(oou_stress_sim["ret"], oou_stress_sim)
+            oou_lag1_m = af.series_metrics(oou_lag1_sim["ret"], oou_lag1_sim)
+            oou_gross = float(oou_w.abs().sum(axis=1).mean())
+            deep_metrics.update({
+                "oou_n_coins": len(oou_market.coins),
+                "oou_neutrality_ok": oou_neut_ok,
+                "oou_neutrality_violations": oou_neut_viol,
+                "oou_stressed_sharpe": round(float(oou_stress_m["sharpe"]), 4),
+                "oou_lag1h_sharpe": round(float(oou_lag1_m["sharpe"]), 4),
+                "oou_mean_gross": round(oou_gross, 4),
+                "oou_total_return": round(float(oou_stress_m["total_return"]), 4),
+            })
+        except Exception as exc:
+            deep_metrics.update({
+                "oou_n_coins": len(oou_market.coins),
+                "oou_neutrality_ok": False,
+                "oou_error": f"{type(exc).__name__}: {str(exc)[:180]}",
+            })
 
     gate_reasons: list[str] = []
     if not anti_leakage_ok:
@@ -683,10 +827,60 @@ def evaluate_strategy_full(
         gate_reasons.append("btc_benchmark_unavailable")
     elif abs(btc_corr) > limits.max_abs_btc_corr:
         gate_reasons.append(f"btc_corr_exceeded:{btc_corr:+.4f}")
-    if stressed_metrics["sharpe"] <= 0.0:
-        gate_reasons.append(f"stressed_sharpe_non_positive:{stressed_metrics['sharpe']:.4f}")
-    if lag1h_stressed_metrics["sharpe"] <= 0.0:
-        gate_reasons.append(f"lag1h_stressed_sharpe_non_positive:{lag1h_stressed_metrics['sharpe']:.4f}")
+    if deep_gates is None:
+        if stressed_metrics["sharpe"] <= 0.0:
+            gate_reasons.append(f"stressed_sharpe_non_positive:{stressed_metrics['sharpe']:.4f}")
+        if lag1h_stressed_metrics["sharpe"] <= 0.0:
+            gate_reasons.append(f"lag1h_stressed_sharpe_non_positive:{lag1h_stressed_metrics['sharpe']:.4f}")
+    else:
+        if stressed_metrics["sharpe"] < deep_gates.min_stressed_sharpe:
+            gate_reasons.append(f"stressed_sharpe_low:{stressed_metrics['sharpe']:.3f}<{deep_gates.min_stressed_sharpe}")
+        if lag1h_stressed_metrics["sharpe"] < deep_gates.min_lag1h_sharpe:
+            gate_reasons.append(f"lag1h_sharpe_low:{lag1h_stressed_metrics['sharpe']:.3f}<{deep_gates.min_lag1h_sharpe}")
+        if deep_metrics and n_eval >= 360:
+            if deep_metrics["mean_gross"] < deep_gates.min_mean_gross:
+                gate_reasons.append(f"mean_gross_low:{deep_metrics['mean_gross']:.3f}<{deep_gates.min_mean_gross}")
+            if deep_metrics["active_hours_frac"] < deep_gates.min_active_hours_frac:
+                gate_reasons.append(f"active_hours_low:{deep_metrics['active_hours_frac']:.2f}<{deep_gates.min_active_hours_frac}")
+            if deep_metrics["stressed_apr"] < deep_gates.min_stressed_apr:
+                gate_reasons.append(f"stressed_apr_low:{deep_metrics['stressed_apr']:.3f}<{deep_gates.min_stressed_apr}")
+            if deep_metrics["stress10bp_sharpe"] < deep_gates.min_stress10bp_sharpe:
+                gate_reasons.append(f"stress10bp_sharpe_low:{deep_metrics['stress10bp_sharpe']:.3f}<{deep_gates.min_stress10bp_sharpe}")
+            if deep_metrics["lag2h_sharpe"] < deep_gates.min_lag2h_sharpe:
+                gate_reasons.append(f"lag2h_sharpe_low:{deep_metrics['lag2h_sharpe']:.3f}<{deep_gates.min_lag2h_sharpe}")
+            if deep_metrics["h1_sharpe"] < deep_gates.min_h1_sharpe:
+                gate_reasons.append(f"h1_sharpe_low:{deep_metrics['h1_sharpe']:.3f}<{deep_gates.min_h1_sharpe}")
+            if deep_metrics["h2_sharpe"] < deep_gates.min_h2_sharpe:
+                gate_reasons.append(f"h2_sharpe_low:{deep_metrics['h2_sharpe']:.3f}<{deep_gates.min_h2_sharpe}")
+            if (
+                deep_metrics["positive_months"] < deep_gates.min_positive_months
+                or deep_metrics["min_month_sharpe"] < deep_gates.min_month_sharpe
+            ):
+                gate_reasons.append(
+                    f"monthly_stability_failed:pos={deep_metrics['positive_months']}/3,min={deep_metrics['min_month_sharpe']:.2f}"
+                )
+            if deep_metrics["ex_top1_return"] <= deep_gates.min_ex_top1_return:
+                gate_reasons.append(f"ex_top1_return_non_positive:{deep_metrics['ex_top1_return']:.4f}")
+            if deep_metrics["loco_min_sharpe"] < deep_gates.min_loco_sharpe:
+                gate_reasons.append(
+                    f"loco_min_sharpe_low:{deep_metrics['loco_min_sharpe']:.3f}<{deep_gates.min_loco_sharpe}({deep_metrics['loco_worst_coin']})"
+                )
+        if oou_market is not None and len(oou_market.hours) >= 72:
+            if deep_metrics.get("oou_error"):
+                gate_reasons.append(f"oou_error:{deep_metrics['oou_error']}")
+            else:
+                if not deep_metrics.get("oou_neutrality_ok"):
+                    gate_reasons.append("oou_neutrality_failed")
+                if float(deep_metrics.get("oou_mean_gross", 0.0)) < deep_gates.min_oou_mean_gross:
+                    gate_reasons.append(f"oou_mean_gross_low:{deep_metrics.get('oou_mean_gross', 0.0):.3f}<{deep_gates.min_oou_mean_gross}")
+                if float(deep_metrics.get("oou_stressed_sharpe", 0.0)) < deep_gates.min_oou_stressed_sharpe:
+                    gate_reasons.append(
+                        f"oou_stressed_sharpe_low:{deep_metrics.get('oou_stressed_sharpe', 0.0):.3f}<{deep_gates.min_oou_stressed_sharpe}"
+                    )
+                if float(deep_metrics.get("oou_lag1h_sharpe", 0.0)) < deep_gates.min_oou_lag1h_sharpe:
+                    gate_reasons.append(
+                        f"oou_lag1h_sharpe_low:{deep_metrics.get('oou_lag1h_sharpe', 0.0):.3f}<{deep_gates.min_oou_lag1h_sharpe}"
+                    )
 
     report = StrategyEvalReport(
         code_sha256=code_sha256,
@@ -704,8 +898,8 @@ def evaluate_strategy_full(
         eval_end_ms=end_ms,
         passed_dev_gates=len(gate_reasons) == 0,
         gate_reasons=gate_reasons,
+        deep_metrics=deep_metrics,
     )
-    weights_slice = weights.loc[stress_ret.index]
     return report, stress_ret, weights_slice
 
 
