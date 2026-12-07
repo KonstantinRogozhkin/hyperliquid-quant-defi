@@ -922,29 +922,54 @@ def _extract_sleeve_smart_inputs(
             entry["raw_sharpe"] = raw_sharpe
         sleeve_metrics[folder] = entry
 
-    # Enrich base floors / deployment telemetry from Autopilot state if available
+    # Enrich base floors / deployment telemetry from Autopilot YAML + state if available
+    floor_cfg_map = {
+        "hl_stat_arb_paper": ("min_stat_arb_weight", "min-stat-arb-weight"),
+        "hl_micro_alpha_paper": ("min_micro_alpha_weight", "min-micro-alpha-weight"),
+        "hl_cex_dex_paper": ("min_healthy_cex_dex_weight", "min-healthy-cex-dex-weight"),
+        "hl_xsec_alpha_paper": ("min_xsec_alpha_weight", "min-xsec-alpha-weight"),
+        "hl_xs_funding_shock_paper": ("min_xs_funding_shock_weight", "min-xs-funding-shock-weight"),
+        "hl_xs_session_vol_paper": ("min_xs_session_vol_weight", "min-xs-session-vol-weight"),
+        "hl_xs_clv_pressure_paper": ("min_xs_clv_pressure_weight", "min-xs-clv-pressure-weight"),
+        "hl_xs_funding_vr_paper": ("min_xs_funding_vr_weight", "min-xs-funding-vr-weight"),
+    }
+    try:
+        from hl_quant.common.config_loader import load_strategy_config
+
+        ap_yaml = load_strategy_config("autopilot")
+        vflags = ap_yaml.get("value_flags") if isinstance(ap_yaml.get("value_flags"), Mapping) else {}
+        for folder, (_cfg_key, flag_key) in floor_cfg_map.items():
+            if folder not in open_positions_by_sleeve:
+                continue
+            spec = vflags.get(flag_key)
+            if isinstance(spec, Mapping):
+                fl_v = _opt_finite_float(spec.get("default"))
+                if fl_v is not None and fl_v > 0.0:
+                    base_floors[folder] = fl_v
+    except Exception:
+        pass
+
     ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
     if ap_doc is not None:
         ap_cfg = ap_doc.get("config") if isinstance(ap_doc.get("config"), Mapping) else {}
-        floor_cfg_map = {
-            "hl_stat_arb_paper": "min_stat_arb_weight",
-            "hl_micro_alpha_paper": "min_micro_alpha_weight",
-            "hl_cex_dex_paper": "min_healthy_cex_dex_weight",
-            "hl_xsec_alpha_paper": "min_xsec_alpha_weight",
-            "hl_xs_funding_shock_paper": "min_xs_funding_shock_weight",
-            "hl_xs_session_vol_paper": "min_xs_session_vol_weight",
-            "hl_xs_clv_pressure_paper": "min_xs_clv_pressure_weight",
-            "hl_xs_funding_vr_paper": "min_xs_funding_vr_weight",
-        }
-        for folder, cfg_key in floor_cfg_map.items():
+        for folder, (cfg_key, _flag_key) in floor_cfg_map.items():
             fl_v = _opt_finite_float(ap_cfg.get(cfg_key))
             if fl_v is not None and fl_v > 0.0:
                 base_floors[folder] = fl_v
-        ap_sleeves = ap_doc.get("sleeves") if isinstance(ap_doc.get("sleeves"), Mapping) else {}
-        for short_name, s_info in ap_sleeves.items():
-            if not isinstance(s_info, Mapping):
-                continue
-            full_key = short_name if str(short_name).startswith("hl_") else f"hl_{short_name}"
+        raw_ap_sleeves = ap_doc.get("sleeves")
+        ap_sleeves_iter: list[tuple[str, Mapping[str, Any]]] = []
+        if isinstance(raw_ap_sleeves, Mapping):
+            ap_sleeves_iter = [
+                (str(k), v) for k, v in raw_ap_sleeves.items() if isinstance(v, Mapping)
+            ]
+        elif isinstance(raw_ap_sleeves, list):
+            ap_sleeves_iter = [
+                (str(item.get("name") or ""), item)
+                for item in raw_ap_sleeves
+                if isinstance(item, Mapping) and str(item.get("name") or "").strip()
+            ]
+        for short_name, s_info in ap_sleeves_iter:
+            full_key = short_name if short_name.startswith("hl_") else f"hl_{short_name}"
             if full_key not in open_positions_by_sleeve:
                 pc = _opt_finite_float(s_info.get("positions_count"))
                 if pc is not None:
@@ -1360,6 +1385,24 @@ def run_unified_portfolio_tick(
         strategy_positions_usd,
         float(opt_res.equity_usd),
     )
+    # Fallback honest annualized APR from active strategy intents when state.json has no top-level APR field
+    intent_apr_num: dict[str, float] = {}
+    intent_apr_den: dict[str, float] = {}
+    for it in adjusted_intents:
+        sid = str(it.strategy_id or "")
+        if sid in _STRESS_ALPHA_STRATEGY_IDS:
+            continue
+        ntl = abs(float(it.target_signed_notional_usd))
+        if ntl <= 1e-6:
+            continue
+        h_hrs = max(1.0, float(it.horizon_hours))
+        # Conservative annualized alpha (capped at 35% per sleeve to prevent noisy short-horizon extrapolation)
+        ann_apr = min(35.0, abs(float(it.alpha_bps)) * min(120.0, 8760.0 / h_hrs) / 100.0)
+        intent_apr_num[sid] = intent_apr_num.get(sid, 0.0) + ntl * ann_apr
+        intent_apr_den[sid] = intent_apr_den.get(sid, 0.0) + ntl
+    for sid, den in intent_apr_den.items():
+        if den > 1e-6 and sid not in sleeve_expected_apr_pct:
+            sleeve_expected_apr_pct[sid] = round(intent_apr_num[sid] / den, 4)
     swept_idle_usd = max(
         0.0,
         float(alloc.tier0_lending_usd) + float(alloc.yield_stack_usd) + float(alloc.hlp_vault_usd),

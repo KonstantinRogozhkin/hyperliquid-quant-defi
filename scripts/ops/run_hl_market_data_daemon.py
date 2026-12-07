@@ -74,6 +74,16 @@ async def _run_daemon_async(
     full_snapshot_interval_sec: float = 2.5,
     max_stale_ms: int,
 ) -> dict[str, object]:
+    # Also subscribe to unified non-toxic MM coins so low-latency-runner never starves for L2 books.
+    try:
+        from hl_quant.domain.mm_universe import resolve_unified_mm_universe
+
+        uni = resolve_unified_mm_universe(Path(data_root))
+        if uni.selected_coins:
+            coins = list(dict.fromkeys([*coins, *uni.selected_coins]))
+    except Exception:
+        pass
+
     store = SharedMarketSnapshotStore(data_root)
     bus = MarketDataBus(
         snapshot_store=store,

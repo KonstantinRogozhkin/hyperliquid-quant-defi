@@ -509,6 +509,20 @@ class LowLatencyExecutionRunner:
             if self.mm_coins is not None
             else sorted(snap.books_by_coin.keys())
         )
+        if (
+            self._use_unified_mm_universe
+            and target_coins
+            and snap.books_by_coin
+            and not any(c in snap.books_by_coin for c in target_coins)
+        ):
+            evicted = (
+                set(self.last_unified_universe.evicted_toxic_coins.keys())
+                if self.last_unified_universe is not None
+                else set()
+            )
+            fallback_live = [c for c in sorted(snap.books_by_coin.keys()) if c not in evicted]
+            if fallback_live:
+                target_coins = fallback_live
         snap_stale_set = set(snap.stale_coins)
         stale_hits: list[str] = []
         if self.mm_coins is None and snap_stale_set:
