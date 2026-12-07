@@ -88,6 +88,9 @@ class LowLatencyRunnerConfig:
     dry_run: bool = True
     fast_scratch_age_sec: float = 0.0
     use_unified_mm_universe: bool = False
+    min_quote_reprice_interval_ms: float = 0.0
+    min_requote_deadband_bps: float = 0.0
+    emergency_reprice_bps: float = 12.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,6 +415,14 @@ class LowLatencyExecutionRunner:
                 if cap == 0 or len(clean_selected) < cap:
                     if cap > 0:
                         clean_selected.append(c)
+            if not clean_selected and _env_flag("HL_MM_LIQUID_FALLBACK_ENABLED"):
+                for c in res.selected_coins:
+                    c_key = canonicalize_coin(c).upper()
+                    if c_key in evicted_keys or c_key in filtered_keys:
+                        continue
+                    if cap == 0 or len(clean_selected) < cap:
+                        if cap > 0:
+                            clean_selected.append(c)
             res = UnifiedMMUniverseResult(
                 selected_coins=clean_selected,
                 evicted_toxic_coins=merged_evicted,
@@ -814,9 +825,11 @@ class LowLatencyExecutionRunner:
         )
         if (
             self._use_unified_mm_universe
-            and target_coins
             and snap.books_by_coin
-            and not any(c in snap.books_by_coin for c in target_coins)
+            and (
+                (not target_coins and _env_flag("HL_MM_LIQUID_FALLBACK_ENABLED"))
+                or (target_coins and not any(c in snap.books_by_coin for c in target_coins))
+            )
         ):
             evicted = (
                 set(self.last_unified_universe.evicted_toxic_coins.keys())
@@ -947,10 +960,29 @@ class LowLatencyExecutionRunner:
                 if len(active.resting_orders) < expected_legs:
                     resting_filled_or_missing = True
 
-            price_moved = active is None or resting_filled_or_missing or (
-                _price_moved_beyond_deadband(active.bid_px, decision.bid_px, eff_params.requote_threshold_bps)
-                or _price_moved_beyond_deadband(active.ask_px, decision.ask_px, eff_params.requote_threshold_bps)
+            eff_deadband_bps = max(
+                float(eff_params.requote_threshold_bps),
+                max(0.0, float(self.config.min_requote_deadband_bps)),
             )
+            moved_normal = active is None or resting_filled_or_missing or (
+                _price_moved_beyond_deadband(active.bid_px, decision.bid_px, eff_deadband_bps)
+                or _price_moved_beyond_deadband(active.ask_px, decision.ask_px, eff_deadband_bps)
+            )
+            if (
+                moved_normal
+                and active is not None
+                and not resting_filled_or_missing
+                and float(self.config.min_quote_reprice_interval_ms) > 0.0
+                and (ts_ms - active.quoted_ts_ms) < float(self.config.min_quote_reprice_interval_ms)
+            ):
+                emerg_bps = max(eff_deadband_bps, float(self.config.emergency_reprice_bps))
+                emerg_moved = (
+                    _price_moved_beyond_deadband(active.bid_px, decision.bid_px, emerg_bps)
+                    or _price_moved_beyond_deadband(active.ask_px, decision.ask_px, emerg_bps)
+                )
+                price_moved = emerg_moved
+            else:
+                price_moved = moved_normal
             if not price_moved and not is_aged:
                 continue
 

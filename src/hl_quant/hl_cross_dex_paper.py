@@ -33,6 +33,7 @@ import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
+from hl_quant.common.config_loader import build_eligibility_policy_from_config
 from hl_quant.data.market_data_bus import (
     extract_mids_and_ctxs_from_bus,
     load_fresh_bus_snapshot,
@@ -53,10 +54,14 @@ from hl_quant.hl_telemetry_diagnostics import (
     record_gate_rejection,
     update_position_excursion,
 )
+from hl_quant.instrument_registry import canonicalize_coin
 from hl_quant.persistence_clock import streak_count, update_streak_map
 
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
+DEFAULT_TOXIC_BLACKLIST: frozenset[str] = frozenset(
+    {"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +158,7 @@ class CrossDexPaperConfig:
     idle_cash_lending_apr_pct: float | None = None  # None auto-resolves live Tier-0 APR via resolve_live_reserve_benchmark_apr
     margin_buffer_share: float = 0.10  # F4: retain <= 10% free cash buffer when positions open
     blacklisted_pairs: tuple[str, ...] = ()
+    enforce_canonical_blacklist: bool = False  # Live CLI enables True to enforce config/instruments.yaml canonical blacklist
     enable_two_tier_exit_hysteresis: bool = False
     exit_ewma_apr_threshold: float = -5.0
     exit_ewma_half_life_hours: float = 12.0
@@ -370,6 +376,30 @@ def _sanitize_cross_dex_position(raw_pos: dict[str, Any], cfg: CrossDexPaperConf
         if isinstance(v, float) and not math.isfinite(v):
             pos[k] = 0.0
     return pos
+
+
+def _resolve_canonical_blacklist(cfg: CrossDexPaperConfig) -> frozenset[str]:
+    """Resolve canonical toxic/illiquid blacklist from ``config/instruments.yaml`` + ``cfg.blacklisted_pairs``."""
+    coins: set[str] = set()
+    if cfg.enforce_canonical_blacklist:
+        try:
+            policy = build_eligibility_policy_from_config()
+            if policy.blacklist:
+                coins.update(str(b).strip().upper() for b in policy.blacklist if str(b).strip())
+            else:
+                coins.update(DEFAULT_TOXIC_BLACKLIST)
+        except Exception:
+            coins.update(DEFAULT_TOXIC_BLACKLIST)
+    for raw in cfg.blacklisted_pairs:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        coins.add(s.upper())
+        if "@" not in s:
+            canon = canonicalize_coin(s)
+            if canon:
+                coins.add(canon.upper())
+    return frozenset(coins)
 
 
 def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str, Any]:
@@ -1495,6 +1525,7 @@ def run_cross_dex_paper_tick(
         closed_this_tick.add(close_coin)
         return True
 
+    exit_blacklist = _resolve_canonical_blacklist(cfg)
     for coin in (list(positions.keys()) if not nav_guard_triggered else []):
         pos = positions[coin]
         other_dex = str(pos.get("other_dex") or "lighter")
@@ -1502,9 +1533,19 @@ def run_cross_dex_paper_tick(
         h = hl_q.get(coin)
         oth = (venue_quotes.get(other_dex) or {}).get(coin)
         exit_reason = ""
+        coin_upper_ex = str(coin).strip().upper()
+        coin_canon_ex = canonicalize_coin(coin_upper_ex).upper()
+        pair_tag_ex = f"{coin_upper_ex}@{other_dex.strip().upper()}"
         if bool(pos.get("split_margin_leg_liquidated")):
             should_exit = True
             exit_reason = "split_margin_leg_liquidation"
+        elif (
+            coin_upper_ex in exit_blacklist
+            or coin_canon_ex in exit_blacklist
+            or pair_tag_ex in exit_blacklist
+        ):
+            should_exit = True
+            exit_reason = "blacklisted_pair"
         elif not h or not oth:
             if not venue_online:
                 # Venue feed outage: hold position untouched rather than force-closing on synthetic slippage.
@@ -1946,8 +1987,14 @@ def run_cross_dex_paper_tick(
             spread_apr = float(r.spread_apr_pct)
             if coin in positions or coin in closed_this_tick:
                 continue
-            cd_blacklist = {str(p).strip().lower() for p in cfg.blacklisted_pairs if str(p).strip()}
-            if coin.lower() in cd_blacklist or f"{coin}@{other_dex}".lower() in cd_blacklist:
+            coin_upper = str(coin).strip().upper()
+            coin_canon = canonicalize_coin(coin_upper).upper()
+            pair_tag_upper = f"{coin_upper}@{str(other_dex).strip().upper()}"
+            if (
+                coin_upper in exit_blacklist
+                or coin_canon in exit_blacklist
+                or pair_tag_upper in exit_blacklist
+            ):
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="other", detail="blacklisted_pair", direction=direction, short_hl=short_hl)
                 continue
 

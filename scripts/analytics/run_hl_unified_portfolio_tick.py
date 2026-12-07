@@ -2069,10 +2069,40 @@ def _extract_yield_target_sleeve_inputs(
 
             eq_val = _opt_finite_float(doc.get("equity_usd"))
             start_val = _opt_finite_float(doc.get("starting_capital_usd"))
+            eff_elapsed_h = elapsed_hours
+            cur_cfg_h = str(doc.get("config_hash") or "").strip()
+            t_pq = root / folder / "ticks.parquet"
+            if cur_cfg_h and t_pq.is_file():
+                try:
+                    import pandas as _pd
+
+                    t_df = _pd.read_parquet(t_pq)
+                    if t_df is not None and not t_df.empty and "config_hash" in t_df.columns and "equity_usd" in t_df.columns:
+                        ts_c = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in t_df.columns), None)
+                        if ts_c is not None:
+                            t_df = t_df.sort_values(ts_c)
+                        h_list = t_df["config_hash"].fillna("").astype(str).str.strip().tolist()
+                        h_dist = {h for h in h_list if h}
+                        if len(h_dist) > 1 and cur_cfg_h in h_dist:
+                            s_idx = len(h_list)
+                            while s_idx > 0 and h_list[s_idx - 1] == cur_cfg_h:
+                                s_idx -= 1
+                            if s_idx < len(h_list):
+                                ep_df = t_df.iloc[s_idx:]
+                                ep_eq = _pd.to_numeric(ep_df["equity_usd"], errors="coerce").dropna()
+                                ep_eq = ep_eq[ep_eq > 0.0]
+                                if len(ep_eq) >= 1:
+                                    start_val = float(ep_eq.iloc[0])
+                                    if ts_c is not None:
+                                        ep_ts = _pd.to_numeric(ep_df[ts_c], errors="coerce").dropna()
+                                        if len(ep_ts) >= 2:
+                                            eff_elapsed_h = max(1.0, (float(ep_ts.iloc[-1]) - float(ep_ts.iloc[0])) / 3_600_000.0)
+                except Exception:
+                    pass
             if eq_val is not None and start_val is not None and start_val > 0.0:
                 ret_pct = ((eq_val / start_val) - 1.0) * 100.0
                 # Bayesian posterior mean under 30d (720h) zero-mean prior; capped to [-35%, +35%]
-                shrunk_apr = ret_pct * (8760.0 / (elapsed_hours + 720.0))
+                shrunk_apr = ret_pct * (8760.0 / (eff_elapsed_h + 720.0))
                 realized_apr = max(-35.0, min(35.0, shrunk_apr))
                 if eq_val < start_val - 1e-6:
                     negative_realized_sleeves.add(folder)

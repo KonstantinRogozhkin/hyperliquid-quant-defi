@@ -707,6 +707,9 @@ def build_job_specs() -> list[JobSpec]:
             "--min-cash-buffer-share",
             os.environ.get("HL_STAT_ARB_MIN_CASH_BUFFER_SHARE", "0.02"),
         ]
+        rev_prob_env = os.environ.get("HL_STAT_ARB_STATIONARITY_MIN_REV_PROB", "").strip()
+        if rev_prob_env:
+            cmd.extend(["--stationarity-min-reversion-prob", rev_prob_env])
         if _env_flag("HL_STAT_ARB_VOL_ADAPTIVE_ENTRY_Z", True):
             cmd.append("--enable-vol-adaptive-entry-z")
         else:

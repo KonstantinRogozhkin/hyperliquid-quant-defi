@@ -527,6 +527,35 @@ def standardize_returns_for_cusum(
     return [float(r / scale) for r in arr.tolist()]
 
 
+def _slice_current_config_epoch(df: pd.DataFrame, sleeve_dir: Path) -> pd.DataFrame:
+    """When ``ticks.parquet`` spans multiple ``config_hash`` epochs, return the trailing block matching ``state.json``."""
+    if df is None or df.empty or "config_hash" not in df.columns:
+        return df
+    state_p = Path(sleeve_dir) / "state.json"
+    if not state_p.is_file():
+        return df
+    try:
+        st = json.loads(state_p.read_text(encoding="utf-8"))
+    except Exception:
+        return df
+    if not isinstance(st, dict):
+        return df
+    cur_hash = str(st.get("config_hash") or "").strip()
+    if not cur_hash:
+        return df
+    hashes = df["config_hash"].fillna("").astype(str).str.strip().tolist()
+    distinct = {h for h in hashes if h}
+    if len(distinct) <= 1 or cur_hash not in distinct:
+        return df
+    # Find contiguous trailing block matching cur_hash
+    start_idx = len(hashes)
+    while start_idx > 0 and hashes[start_idx - 1] == cur_hash:
+        start_idx -= 1
+    if start_idx >= len(hashes):
+        return df
+    return df.iloc[start_idx:].copy()
+
+
 def extract_ticks_parquet_z_returns(
     ticks_path: Path,
     *,
@@ -556,6 +585,7 @@ def extract_ticks_parquet_z_returns(
                 work = work.sort_values("_cusum_ts").drop_duplicates(subset=["_cusum_ts"], keep="last")
         except Exception:
             pass
+    work = _slice_current_config_epoch(work, path.parent)
 
     val_col: str | None = None
     vals: np.ndarray | None = None
@@ -913,6 +943,14 @@ def _read_sleeve_tick_returns_with_dt(ticks_path: Path, eq_col: str = "equity_us
         if df.empty or eq_col not in df.columns:
             return [], []
         work = df.copy()
+        ts_col_dd = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
+        if ts_col_dd is not None:
+            ts_num_dd = pd.to_numeric(work[ts_col_dd], errors="coerce")
+            if ts_num_dd.notna().any():
+                work = work.loc[ts_num_dd.notna()].copy()
+                work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
+                work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
+        work = _slice_current_config_epoch(work, ticks_path.parent)
         if "nav_guard_triggered" in work.columns:
             clamped = work["nav_guard_triggered"].fillna(False).astype(bool)
             work = work[~clamped]
@@ -950,6 +988,14 @@ def _read_sleeve_trailing_dd_pct(ticks_path: Path) -> float:
         if eq_col is None:
             return 0.0
         work = df.copy()
+        ts_col_dd = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
+        if ts_col_dd is not None:
+            ts_num_dd = pd.to_numeric(work[ts_col_dd], errors="coerce")
+            if ts_num_dd.notna().any():
+                work = work.loc[ts_num_dd.notna()].copy()
+                work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
+                work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
+        work = _slice_current_config_epoch(work, ticks_path.parent)
         if "nav_guard_triggered" in work.columns:
             work = work[~work["nav_guard_triggered"].fillna(False).astype(bool)]
         eq = pd.to_numeric(work[eq_col], errors="coerce").dropna()
@@ -981,6 +1027,14 @@ def _read_sleeve_daily_returns_and_days(
         if eff_eq_col is None or ts_col is None:
             return {}, 0, 0.0
         work = df.copy()
+        ts_col_dd = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
+        if ts_col_dd is not None:
+            ts_num_dd = pd.to_numeric(work[ts_col_dd], errors="coerce")
+            if ts_num_dd.notna().any():
+                work = work.loc[ts_num_dd.notna()].copy()
+                work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
+                work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
+        work = _slice_current_config_epoch(work, ticks_path.parent)
         if "nav_guard_triggered" in work.columns:
             work = work[~work["nav_guard_triggered"].fillna(False).astype(bool)]
         work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")

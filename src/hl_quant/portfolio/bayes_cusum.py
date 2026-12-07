@@ -222,6 +222,21 @@ def extract_ticks_parquet_sharpe_stats(
                 except Exception:
                     ts_col = None
 
+            # Epoch-aware filtering: when ticks.parquet spans multiple config_hash epochs,
+            # evaluate the contiguous trailing block matching state.json's active config_hash.
+            if "config_hash" in work.columns:
+                st_cur = _read_state_json_mapping(sleeve_dir / "state.json")
+                cur_cfg_h = str((st_cur or {}).get("config_hash") or "").strip()
+                if cur_cfg_h:
+                    h_list = work["config_hash"].fillna("").astype(str).str.strip().tolist()
+                    h_distinct = {h for h in h_list if h}
+                    if len(h_distinct) > 1 and cur_cfg_h in h_distinct:
+                        s_idx = len(h_list)
+                        while s_idx > 0 and h_list[s_idx - 1] == cur_cfg_h:
+                            s_idx -= 1
+                        if s_idx < len(h_list):
+                            work = work.iloc[s_idx:].copy()
+
             for val_col in ("share_price_net", "net_share_price", "share_price", "equity_usd", "net_equity_usd"):
                 if val_col not in work.columns:
                     continue

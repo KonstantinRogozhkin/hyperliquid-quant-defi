@@ -580,7 +580,16 @@ class _ShadowLedgerRecorder:
                 return
         try:
             ledger.wal_checkpoint("TRUNCATE")
-        except sqlite3.DatabaseError:
+            max_db_mb = float(os.environ.get("HL_ORDER_LEDGER_MAX_MB", "25") or "25")
+            if max_db_mb > 0.0:
+                rotated = ledger.rotate_if_oversized(
+                    max_db_bytes=int(max_db_mb * 1024 * 1024),
+                    max_archives=2,
+                )
+                if rotated is not None:
+                    self._cache_initialized = False
+                    self._last_scanned_seq = 0
+        except (sqlite3.DatabaseError, ValueError):
             pass
         self._writes_since_checkpoint = 0
         self._last_checkpoint_mono = now_mono
@@ -591,7 +600,9 @@ class _ShadowLedgerRecorder:
             return {}
         conn = ledger._require_conn()
         self._sync_incremental_ledger_state(ledger)
-        self._maybe_checkpoint_wal(ledger)
+        self._maybe_checkpoint_wal(ledger, force=not self.flushed_once)
+        if not self._cache_initialized:
+            self._sync_incremental_ledger_state(ledger)
 
         counts_by_type = self._counts_by_type
         total_events = sum(counts_by_type.values())
@@ -676,6 +687,8 @@ def load_low_latency_config_from_yaml(
     """
     mm_cfg = load_strategy_config("mm_hip3", config_root=config_root)
     d = LowLatencyRunnerConfig()
+    min_reprice_ms = float(os.environ.get("HL_LL_MIN_QUOTE_REPRICE_MS", "0") or "0")
+    min_deadband_bps = float(os.environ.get("HL_LL_MIN_REQUOTE_DEADBAND_BPS", "0") or "0")
     return LowLatencyRunnerConfig(
         max_quote_age_ms=float(mm_cfg.get("max_quote_age_ms", d.max_quote_age_ms)),
         max_feed_stale_ms=float(mm_cfg.get("max_feed_stale_ms", d.max_feed_stale_ms)),
@@ -687,6 +700,8 @@ def load_low_latency_config_from_yaml(
         ),
         hip3_growth_only=bool(mm_cfg.get("hip3_growth_only", d.hip3_growth_only)),
         dry_run=True,
+        min_quote_reprice_interval_ms=max(0.0, min_reprice_ms),
+        min_requote_deadband_bps=max(0.0, min_deadband_bps),
     )
 
 
