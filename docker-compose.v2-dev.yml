@@ -1,0 +1,179 @@
+# Isolated local Architecture v2.2 (3-plane) dev stack for `dev` branch.
+# Runs completely isolated from production (`main`) and local `./data`:
+#   - Frontend Live Desk UI: http://127.0.0.1:8082
+#   - Backend Read-Only API: http://127.0.0.1:8002
+#   - Data directory:        ./data-v2-dev (mounted :ro on backend, :rw on worker planes)
+#   - Safety:                HL_ENABLE_TESTNET_EXECUTION=false & HL_TELEGRAM_ENABLED=false hard-pinned.
+#
+# Launch:  docker compose -f docker-compose.v2-dev.yml up -d --build
+# Stop:    docker compose -f docker-compose.v2-dev.yml down
+
+name: hyperliquid-quant-defi-v2-dev
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: backend
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_CORS_ORIGINS: ${HL_CORS_ORIGINS:-}
+      HL_METRICS_BEARER_TOKEN: ${HL_METRICS_BEARER_TOKEN:-}
+      HL_REQUIRE_METRICS_AUTH: "false"
+      HL_EXPOSE_ACCOUNT_ADDRESS: "false"
+      HL_ENABLE_API_DOCS: "true"
+      HL_LIVE_CACHE_TTL_S: "4"
+    volumes:
+      - ./data-v2-dev:/app/data:ro
+    ports:
+      - "127.0.0.1:8002:8000"
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      target: frontend
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8082:80"
+    restart: unless-stopped
+
+  market-data:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    command:
+      - python
+      - scripts/ops/run_hl_market_data_daemon.py
+      - --data-root
+      - /app/data/paper
+      - --coins
+      - BTC,ETH,SOL,HYPE,AVAX,xyz:NVDA,xyz:TSLA
+      - --flush-interval-sec
+      - "1.0"
+      - --max-stale-ms
+      - "10000"
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+    volumes:
+      - ./data-v2-dev:/app/data:rw
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_market_data_bus/snapshot.json')); sys.exit(0 if (time.time()*1000 - int(s.get('ts_ms', 0))) < 60000 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  low-latency-runner:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    command:
+      - python
+      - scripts/ops/run_hl_low_latency_runner.py
+      - --data-root
+      - /app/data/paper
+      - --max-quote-age-ms
+      - "1500.0"
+      - --max-feed-stale-ms
+      - "10000.0"
+      - --poll-interval-ms
+      - "500"
+      - --dry-run
+    depends_on:
+      market-data:
+        condition: service_healthy
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_ENABLE_TESTNET_EXECUTION: "false"
+    volumes:
+      - ./data-v2-dev:/app/data:rw
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_low_latency_runner/state.json')); sys.exit(0 if (time.time()*1000 - int(s.get('observed_at_ms', 0))) < 60000 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  worker-exec:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    command: ["python", "-m", "hl_quant.scheduler", "--plane", "execution"]
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_WORKER_PLANE: execution
+      HL_WORKER_BOOTSTRAP_READONLY: "false"
+      HL_WORKER_STARTUP_CATCHUP_MIN: "5"
+      HL_TELEGRAM_ENABLED: "false"
+      HL_ENABLE_TESTNET_EXECUTION: "false"
+    volumes:
+      - ./data-v2-dev:/app/data:rw
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  worker-batch:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    command: ["python", "-m", "hl_quant.scheduler", "--plane", "batch"]
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_WORKER_PLANE: batch
+      HL_WORKER_BOOTSTRAP_READONLY: "true"
+      HL_WORKER_STARTUP_CATCHUP_MIN: "10"
+      HL_TELEGRAM_ENABLED: "false"
+      HL_ENABLE_TESTNET_EXECUTION: "false"
+    volumes:
+      - ./data-v2-dev:/app/data:rw
+    stop_grace_period: 30s
+    restart: unless-stopped
