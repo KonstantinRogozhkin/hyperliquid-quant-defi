@@ -253,6 +253,8 @@ class StatArbPaperConfig:
     target_spread_vol: float = 0.015
     min_vol_scale: float = 0.35
     max_vol_scale: float = 1.0
+    max_effective_vol_scale: float = 1.25  # Hard ceiling on effective vol-parity multiplier even when callers pass higher max_vol_scale (<= 0 disables)
+    max_pair_gross_equity_frac: float = 0.25  # Cap single-pair gross notional (2 * leg_notional) to <= 25% of sleeve equity (<= 0 disables)
     enable_vol_parity_sizing: bool = False  # Normalize slot notional inversely to 14d realized spread vol across universe
     vol_parity_lookback_bars: int = 336  # 14d hourly realized spread volatility window
     enable_breakout_divergence_filter: bool = False  # Skip fading violent directional momentum/liquidation breakouts
@@ -284,8 +286,10 @@ class StatArbPaperConfig:
     enable_hip3_growth_pairs: bool = False  # Include HIP3_GROWTH_PAIRS (0.30 bps maker, off-hours guarded)
     hip3_growth_maker_fee_bps: float = HIP3_GROWTH_MAKER_FEE_BPS
     respect_hip3_off_hours: bool = True
-    enable_realistic_alo_slippage: bool = False  # Enforce 4.0 bps RT HL ALO floor + L2 depth slippage
+    enable_realistic_alo_slippage: bool = False  # Enforce 4.0 bps RT HL ALO floor + capped passive ALO maker slippage
     realistic_hl_min_alo_cost_bps: float = 1.0  # 1.0 bps/leg/side (= 4.0 bps RT) for standard HL pairs
+    alo_maker_slippage_fraction: float = 0.25  # Passive ALO adverse-selection/queue-reprice fraction of raw L2 book-walk slippage
+    alo_maker_max_slippage_bps: float = 2.5  # Cap passive ALO maker slippage per leg one-way (bps)
     # Wave-2 Stat-Arb V3: Ultra-liquid universe, MeanReversionProbabilityModel overlay + confidence sizer,
     # positive-carry asymmetric exit, and live pre-trade liquidity floor (opt-in defaults for backward test compat)
     use_v3_ultra_liq_universe: bool = False  # Use STAT_ARB_V3_ULTRA_LIQ_PAIRS when default pairs passed
@@ -1141,7 +1145,12 @@ def compute_vol_scaled_slot_scale(
         return 1.0
     raw = ref_vol / float(spread_vol)
     lo = max(0.05, float(cfg.min_vol_scale))
-    hi = max(lo, float(cfg.max_vol_scale))
+    eff_max_vs = (
+        min(float(cfg.max_vol_scale), float(cfg.max_effective_vol_scale))
+        if float(cfg.max_effective_vol_scale) > 0.0
+        else float(cfg.max_vol_scale)
+    )
+    hi = max(lo, eff_max_vs)
     return round(max(lo, min(hi, raw)), 4)
 
 
@@ -1151,8 +1160,24 @@ def compute_vol_parity_notional_usd(
     *,
     base_slot_ntl: float,
     fallback_vol_scale: float = 1.0,
+    equity_usd: float | None = None,
 ) -> tuple[float, float]:
-    """Size pair leg notional as ``target_risk_usd / sigma_spread_24h`` clamped to safe clip bounds."""
+    """Size pair leg notional as ``target_risk_usd / sigma_spread_24h`` clamped to safe clip & equity bounds."""
+    eff_max_vs = (
+        min(float(cfg.max_vol_scale), float(cfg.max_effective_vol_scale))
+        if float(cfg.max_effective_vol_scale) > 0.0
+        else float(cfg.max_vol_scale)
+    )
+    eq_leg_cap = (
+        0.5 * float(cfg.max_pair_gross_equity_frac) * float(equity_usd)
+        if (
+            equity_usd is not None
+            and math.isfinite(float(equity_usd))
+            and float(equity_usd) > 0.0
+            and float(cfg.max_pair_gross_equity_frac) > 0.0
+        )
+        else 0.0
+    )
     if cfg.target_risk_usd > 0.0 and math.isfinite(sigma_spread_24h) and sigma_spread_24h > 1e-8:
         raw_ntl = float(cfg.target_risk_usd) / float(sigma_spread_24h)
         lo_clip = (
@@ -1163,13 +1188,25 @@ def compute_vol_parity_notional_usd(
         hi_clip = (
             float(cfg.max_slot_notional_usd)
             if cfg.max_slot_notional_usd > 0.0
-            else base_slot_ntl * max(float(cfg.min_vol_scale), float(cfg.max_vol_scale))
+            else base_slot_ntl * max(float(cfg.min_vol_scale), eff_max_vs)
         )
+        if eq_leg_cap > 0.0:
+            hi_clip = min(hi_clip, eq_leg_cap)
+            lo_clip = min(lo_clip, hi_clip)
         hi_clip = max(lo_clip, hi_clip)
         eff_ntl = round(max(lo_clip, min(hi_clip, raw_ntl)), 4)
         scale = round(eff_ntl / max(base_slot_ntl, 1.0), 4)
         return eff_ntl, scale
-    return round(base_slot_ntl * fallback_vol_scale, 4), fallback_vol_scale
+    capped_scale = (
+        min(float(fallback_vol_scale), eff_max_vs)
+        if float(cfg.max_effective_vol_scale) > 0.0
+        else float(fallback_vol_scale)
+    )
+    eff_ntl = round(base_slot_ntl * capped_scale, 4)
+    if eq_leg_cap > 0.0 and eff_ntl > eq_leg_cap:
+        eff_ntl = round(eq_leg_cap, 4)
+        capped_scale = round(eff_ntl / max(base_slot_ntl, 1.0), 4)
+    return eff_ntl, capped_scale
 
 
 def compute_single_leg_breakout_divergence(
@@ -1485,11 +1522,17 @@ def _quote_alo_pair_legs(
             eff_bps_out.append(float(cfg.one_way_cost_bps))
             continue
         ref_mid = float(q.mid_px) if float(q.mid_px) > 0.0 else px
-        l2_slip_bps = (
+        raw_l2_slip_bps = (
             _estimate_l2_book_slippage_bps(book, side, max(0.0, float(ntl)), ref_mid)
             if cfg.enable_realistic_alo_slippage and not q.used_fallback
             else 0.0
         )
+        if cfg.enable_realistic_alo_slippage and raw_l2_slip_bps > 0.0:
+            maker_frac = max(0.0, min(1.0, float(cfg.alo_maker_slippage_fraction)))
+            maker_cap = max(0.0, float(cfg.alo_maker_max_slippage_bps))
+            l2_slip_bps = round(min(raw_l2_slip_bps * maker_frac, maker_cap), 4)
+        else:
+            l2_slip_bps = 0.0
         if cfg.enable_realistic_alo_slippage:
             base_eff = (
                 max(leg_min_alo, float(q.maker_fee_bps))
@@ -2685,6 +2728,7 @@ def _run_stat_arb_paper_tick_locked(
                     cfg,
                     base_slot_ntl=base_slot_ntl,
                     fallback_vol_scale=fallback_vol_scale,
+                    equity_usd=cur_eq,
                 )
                 if hook_extended_entry:
                     eff_slot_ntl = round(eff_slot_ntl * max(0.1, min(1.0, float(cfg.hook_extended_slot_scale))), 4)
@@ -2789,6 +2833,8 @@ def _run_stat_arb_paper_tick_locked(
                         eff_slot_ntl = max(float(cfg.min_slot_notional_usd), eff_slot_ntl)
                     if cfg.max_slot_notional_usd > 0.0:
                         eff_slot_ntl = min(float(cfg.max_slot_notional_usd), eff_slot_ntl)
+                    if float(cfg.max_pair_gross_equity_frac) > 0.0 and cur_eq > 0.0:
+                        eff_slot_ntl = min(eff_slot_ntl, 0.5 * float(cfg.max_pair_gross_equity_frac) * cur_eq)
                     eff_slot_ntl = round(eff_slot_ntl, 4)
 
                 notional_a = round((2.0 * eff_slot_ntl) / (1.0 + hedge_beta), 4) if cfg.use_beta_neutral_sizing else eff_slot_ntl

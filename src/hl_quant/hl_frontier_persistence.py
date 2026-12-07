@@ -230,7 +230,7 @@ def run_frontier_persistence_tick(
 ) -> dict[str, Any]:
     """Run one read-only HIP-3 + Pendle Boros + HyperEVM Yield Stack persistence logging tick."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-    hist_dir = data_root / "hl_frontier_history"
+    hist_dir = data_root if data_root.name == "hl_frontier_history" else data_root / "hl_frontier_history"
     hist_dir.mkdir(parents=True, exist_ok=True)
     latest_summary_path = hist_dir / "latest_summary.json"
     prior_ticks: list[int] = []

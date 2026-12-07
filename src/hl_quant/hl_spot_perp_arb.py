@@ -613,6 +613,9 @@ class SpotPerpPaperConfig:
     # H1: Opt-in structural baseline floor carry override for liquid majors at HyperCore's 10.95% floor
     allow_baseline_floor_carry: bool = False
     min_net_apr_pct: float = 7.5
+    # Blue-chip soft-persistence starter (BTC/ETH/SOL/HYPE) on streak=1 at reduced slot scale when carry & basis are clean
+    enable_bluechip_soft_starter: bool = True
+    bluechip_soft_starter_scale: float = 0.50
 
     @property
     def one_way_fee_bps(self) -> float:
@@ -3982,6 +3985,7 @@ def run_spot_perp_paper_tick(
                 now_ms=ts_ms,
                 min_spacing_hours=cfg.min_streak_spacing_hours,
                 keep_non_qualifying=True,
+                decay_step=1,
             )
             for b_sym, b_dir in opp_dir_by_base.items():
                 if isinstance(clean_streaks.get(b_sym), dict):
@@ -4015,11 +4019,23 @@ def run_spot_perp_paper_tick(
                 pm_buf_share_q = max(0.02, min(0.50, float(cfg.portfolio_margin_buffer_share)))
 
                 def _opp_qualifies_for_hlp_release(o: SpotPerpOpportunity) -> bool:
+                    o_streak = streak_count(clean_streaks.get(o.base_symbol))
+                    o_bluechip_starter = (
+                        cfg.enable_bluechip_soft_starter
+                        and cfg.use_tier_based_leverage
+                        and o.direction == "forward"
+                        and not o.is_proxy_hedge
+                        and not o.only_isolated
+                        and _is_liquid_pair(o.base_symbol, cfg)
+                        and o_streak >= 1
+                        and o.funding_apr_pct >= cfg.entry_apr_pct
+                        and o.mark_basis_bps >= 0.0
+                    )
                     if (
                         not o.eligible
                         or o.base_symbol in positions
                         or o.base_symbol in closed_this_tick
-                        or streak_count(clean_streaks.get(o.base_symbol)) < cfg.min_clean_streak
+                        or (o_streak < cfg.min_clean_streak and not o_bluechip_starter)
                     ):
                         return False
                     is_sq_o = o.base_symbol.upper() in squeeze_coins
@@ -4188,9 +4204,27 @@ def run_spot_perp_paper_tick(
                     and ewma_ent_dir_ft >= 20.0
                     and dir_mark_ft >= 0.0
                 )
-                req_sp_streak = 1 if high_funding_fast_track else cfg.min_clean_streak
-                if streak_count(clean_streaks.get(opp.base_symbol)) < req_sp_streak:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="persistence", detail=f"streak={streak_count(clean_streaks.get(opp.base_symbol))}", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
+                cur_sp_streak = streak_count(clean_streaks.get(opp.base_symbol))
+                bluechip_soft_starter = (
+                    cfg.enable_bluechip_soft_starter
+                    and cfg.use_tier_based_leverage
+                    and opp.direction == "forward"
+                    and not opp.is_proxy_hedge
+                    and not opp.only_isolated
+                    and _is_liquid_pair(opp.base_symbol, cfg)
+                    and cur_sp_streak >= 1
+                    and live_dir_ft >= cfg.entry_apr_pct
+                    and ewma_ent_dir_ft >= cfg.entry_apr_pct
+                    and dir_mark_ft >= 0.0
+                )
+                req_sp_streak = 1 if (high_funding_fast_track or bluechip_soft_starter) else cfg.min_clean_streak
+                is_bluechip_starter_entry = bool(
+                    bluechip_soft_starter
+                    and not high_funding_fast_track
+                    and cur_sp_streak < cfg.min_clean_streak
+                )
+                if cur_sp_streak < req_sp_streak:
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="persistence", detail=f"streak={cur_sp_streak}", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                     continue
 
                 # F10: Per-coin pre-settlement (< 45m before :00) 4-6h EWMA confirmation filter
@@ -4230,6 +4264,8 @@ def run_spot_perp_paper_tick(
                         continue
 
                 slot_eq = cfg.slot_equity_usd
+                if is_bluechip_starter_entry:
+                    slot_eq *= max(0.25, min(1.0, float(cfg.bluechip_soft_starter_scale)))
                 if opp.is_proxy_hedge:
                     slot_eq *= cfg.proxy_slot_scale
                 if opp.only_isolated:
@@ -4440,9 +4476,17 @@ def run_spot_perp_paper_tick(
                         )
                         continue
 
-                needs_overflow_bypass = (expected_roe < hurdle_apr) and not basis_fast_track_open
+                passed_exact_locked_roe_hurdle = bool(
+                    cfg.use_24h_ewma_roe_hurdle and cfg.require_capital_adjusted_hurdle
+                )
+                needs_overflow_bypass = (
+                    (not passed_exact_locked_roe_hurdle)
+                    and (expected_roe < hurdle_apr)
+                    and not basis_fast_track_open
+                )
                 if (
-                    not needs_overflow_bypass
+                    not passed_exact_locked_roe_hurdle
+                    and not needs_overflow_bypass
                     and not basis_fast_track_open
                     and cfg.min_roe_excess_over_reserve_apr_pct > 0.0
                     and expected_roe

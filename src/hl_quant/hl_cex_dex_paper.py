@@ -23,6 +23,7 @@ import pandas as pd
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.common.config_loader import build_eligibility_policy_from_config
 from hl_quant.data.fx_usdt_usdc import (
     USDT_QUOTED_CEX_VENUES,
     UsdtUsdcFxQuote,
@@ -35,6 +36,7 @@ from hl_quant.data.market_data_bus import (
     extract_mids_and_ctxs_from_bus,
     load_fresh_bus_snapshot,
 )
+from hl_quant.domain.instruments import canonicalize_coin
 from hl_quant.execution_stress import (
     compute_top5_book_depth_usd,
     evaluate_settlement_timing_overlay,
@@ -54,6 +56,9 @@ from hl_quant.hl_telemetry_diagnostics import (
 from hl_quant.persistence_clock import advance_streak, streak_count, update_streak_map
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
+DEFAULT_TOXIC_BLACKLIST: frozenset[str] = frozenset(
+    {"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"}
+)
 CEX_VENUES: tuple[str, ...] = ("okx", "bybit", "binance")
 ALL_CEX_VENUES: tuple[str, ...] = (
     "okx",
@@ -300,7 +305,13 @@ class CexDexPaperConfig:
     cex_soft_exit_blackout_min: float = 0.0  # Prod sets 25.0: defer non-protective soft exits within [T-0m, T+25m] post-settlement
     enable_soft_persistence_entry: bool | None = None  # Opt-in H3 stepped soft-persistence starter clip (default False; honors HL_ENABLE_SOFT_PERSISTENCE_ENTRY)
     soft_persistence_starter_scale: float = 0.35
+    soft_persistence_thin_venue_starter_scale: float = 0.25  # Reduced starter clip on Tier-2 / thin CEX venues (gate, bitget, mexc, kraken_futures, phemex, deribit_usdc)
     soft_persistence_hurdle_mult: float = 1.25
+    soft_persistence_require_warmed_ewma_on_thin_venues: bool = True  # Disallow un-warmed spot_1h_funding-only starters on thin CEX venues
+    soft_persistence_min_exec_basis_bps: float = -3.0  # Reject adverse entry basis on starter entries (no payback-amortization bypass)
+    soft_persistence_basis_stop_guard_bps: float = -15.0  # Attach protective basis stop guard (bps) to all starter positions
+    enforce_canonical_blacklist: bool = True  # Enforce canonical toxic/illiquid blacklist from config/instruments.yaml
+    blacklisted_coins: tuple[str, ...] = ()  # Optional extra blacklisted coins or coin@venue pairs
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -424,6 +435,30 @@ def _sanitize_streak_val(raw_s: object) -> Any:
             "last_inc_ms": max(0, _int_safe(raw_s.get("last_inc_ms"), 0)),
         }
     return max(0, _int_safe(raw_s, 0))
+
+
+def _resolve_canonical_blacklist(cfg: CexDexPaperConfig) -> frozenset[str]:
+    """Resolve canonical toxic/illiquid blacklist from ``config/instruments.yaml`` + ``cfg.blacklisted_coins``."""
+    coins: set[str] = set()
+    if cfg.enforce_canonical_blacklist:
+        try:
+            policy = build_eligibility_policy_from_config()
+            if policy.blacklist:
+                coins.update(str(b).strip().upper() for b in policy.blacklist if str(b).strip())
+            else:
+                coins.update(DEFAULT_TOXIC_BLACKLIST)
+        except Exception:
+            coins.update(DEFAULT_TOXIC_BLACKLIST)
+    for raw in cfg.blacklisted_coins:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        coins.add(s.upper())
+        if "@" not in s:
+            canon = canonicalize_coin(s)
+            if canon:
+                coins.add(canon.upper())
+    return frozenset(coins)
 
 
 def _sanitize_cex_dex_position(raw_pos: dict[str, Any], cfg: CexDexPaperConfig) -> dict[str, Any]:
@@ -2290,6 +2325,7 @@ def run_cex_dex_paper_tick(
 
             # Evaluate every candidate inside the loop so 1h/continuous venues (Kraken, Deribit USDC)
             # and post-settlement calendar squeezes are never starved by the 8h CEX settlement clock.
+            effective_blacklist = _resolve_canonical_blacklist(cfg)
             allow_loop = not exit_only
             for r in (candidates if allow_loop else []):
                 if len(positions) >= cfg.max_slots and not has_paid_back_slot:
@@ -2297,6 +2333,27 @@ def run_cex_dex_paper_tick(
                 coin = r["coin"]
                 v = r["cex_venue"]
                 if coin in positions or coin in closed_this_tick:
+                    continue
+                coin_upper = str(coin).strip().upper()
+                coin_canon = canonicalize_coin(coin_upper).upper()
+                pair_tag_upper = f"{coin_upper}@{str(v).strip().upper()}"
+                if (
+                    coin_upper in effective_blacklist
+                    or coin_canon in effective_blacklist
+                    or pair_tag_upper in effective_blacklist
+                ):
+                    cand_short_bl = bool(r["short_hl"])
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=float(r["spread_apr_pct"]),
+                        reason="other",
+                        detail="blacklisted",
+                        direction="short_hl" if cand_short_bl else "long_hl",
+                        short_hl=cand_short_bl,
+                    )
                     continue
                 venue_min_oi = cfg.min_other_oi_usd_for(v)
                 if venue_min_oi > 0.0:
@@ -2487,15 +2544,26 @@ def run_cex_dex_paper_tick(
                     )
                     continue
                 soft_persistence_starter_used = False
+                cand_soft_persist_scale = eff_soft_persist_scale
                 starter_roe_floor_pct = 0.0
                 if persist_failed:
                     cur_streak_val = streak_count(spread_streaks.get(s_key))
+                    is_thin_cex_venue = str(v).strip().lower() not in CEX_VENUES
+                    thin_venue_ewma_ok = (
+                        (not is_thin_cex_venue)
+                        or (not cfg.soft_persistence_require_warmed_ewma_on_thin_venues)
+                        or (
+                            s_key in warmed_ewma_keys
+                            and ewma_apr >= eff_soft_persist_hurdle_mult * venue_entry_apr
+                        )
+                    )
                     soft_persist_base_ok = (
                         eff_soft_persist_enabled
                         and len(positions) < cfg.max_slots
                         and (not ewma_failed)
                         and (not basis_prem_failed)
                         and (not defer_en)
+                        and thin_venue_ewma_ok
                         and apr_cand >= eff_soft_persist_hurdle_mult * venue_entry_apr
                         and ewma_apr > 0.0
                         and ((not cfg.use_ewma_entry_gate) or ewma_apr >= eff_ewma_floor)
@@ -2509,6 +2577,12 @@ def run_cex_dex_paper_tick(
                         starter_locked_roe_pre = starter_eff_spread_pre * (max(float(cfg.per_leg_leverage), 1.0) / 2.0)
                         if starter_locked_roe_pre >= starter_roe_floor_pct:
                             soft_persistence_starter_used = True
+                            if is_thin_cex_venue:
+                                thin_scale = max(
+                                    0.05,
+                                    min(1.0, float(cfg.soft_persistence_thin_venue_starter_scale)),
+                                )
+                                cand_soft_persist_scale = min(eff_soft_persist_scale, thin_scale)
                         else:
                             record_gate_rejection(
                                 state,
@@ -2524,6 +2598,16 @@ def run_cex_dex_paper_tick(
                             )
                             continue
                     else:
+                        persist_detail = (
+                            f"soft_persistence_thin_venue_unwarmed_ewma({v})"
+                            if (
+                                eff_soft_persist_enabled
+                                and is_thin_cex_venue
+                                and cfg.soft_persistence_require_warmed_ewma_on_thin_venues
+                                and not thin_venue_ewma_ok
+                            )
+                            else f"streak={cur_streak_val}<{req_streak}"
+                        )
                         record_gate_rejection(
                             state,
                             ts_ms=ts_ms,
@@ -2531,7 +2615,7 @@ def run_cex_dex_paper_tick(
                             venue=v,
                             apr_pct=apr_cand,
                             reason="persistence",
-                            detail=f"streak={cur_streak_val}<{req_streak}",
+                            detail=persist_detail,
                             direction=cand_dir,
                             short_hl=cand_short_hl,
                             failed_gates=pre_failed,
@@ -2591,7 +2675,7 @@ def run_cex_dex_paper_tick(
                 if calendar_squeeze_used and cfg.squeeze_mismatch_clip_usd > 0.0:
                     max_entry_clip_usd = min(max_entry_clip_usd, float(cfg.squeeze_mismatch_clip_usd))
                 if soft_persistence_starter_used:
-                    starter_notional = round(cfg.slot_notional_usd * eff_soft_persist_scale, 2)
+                    starter_notional = round(cfg.slot_notional_usd * cand_soft_persist_scale, 2)
                     max_entry_clip_usd = min(max_entry_clip_usd, starter_notional)
                 eff_min_adaptive_clip = (
                     min(cfg.min_adaptive_clip_usd, max_entry_clip_usd)
@@ -3024,6 +3108,24 @@ def run_cex_dex_paper_tick(
                         apr_pct=apr_cand,
                         reason="basis_gate",
                         detail=f"exec_basis={exec_basis:.2f}bps<floor={cfg.max_adverse_exec_basis_bps:.2f}bps",
+                        direction=cand_dir,
+                        short_hl=cand_short_hl,
+                        l2_slip_bps=l2_slip,
+                        exec_basis_bps=exec_basis,
+                    )
+                    continue
+                if (
+                    soft_persistence_starter_used
+                    and exec_basis < float(cfg.soft_persistence_min_exec_basis_bps)
+                ):
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=v,
+                        apr_pct=apr_cand,
+                        reason="basis_gate",
+                        detail=f"soft_persistence_exec_basis={exec_basis:.2f}bps<{cfg.soft_persistence_min_exec_basis_bps:.2f}bps",
                         direction=cand_dir,
                         short_hl=cand_short_hl,
                         l2_slip_bps=l2_slip,
@@ -3475,7 +3577,7 @@ def run_cex_dex_paper_tick(
                     "cex_raw_symbol": r["cex_raw_symbol"],
                     "direction": r["direction"],
                     "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
-                    "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
+                    "slot_scale": round(cand_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                     "hl_sign": r["hl_sign"],
                     "execution_tif": entry_tif,
                     "limit_px": entry_hl_limit_px if entry_hl_limit_px is not None else entry_cex_limit_px,
@@ -3517,7 +3619,27 @@ def run_cex_dex_paper_tick(
                     "entry_hl_to_breakeven_ratio": round(hl_to_be_ratio, 3),
                     "interval_mismatch_aligned": bool(calendar_squeeze_used),
                     "basis_stop_guard_bps": (
-                        float(cfg.squeeze_basis_stop_guard_bps) if calendar_squeeze_used else None
+                        max(
+                            float(cfg.squeeze_basis_stop_guard_bps),
+                            float(cfg.soft_persistence_basis_stop_guard_bps),
+                        )
+                        if (
+                            calendar_squeeze_used
+                            and soft_persistence_starter_used
+                            and float(cfg.soft_persistence_basis_stop_guard_bps) < 0.0
+                        )
+                        else (
+                            float(cfg.squeeze_basis_stop_guard_bps)
+                            if calendar_squeeze_used
+                            else (
+                                float(cfg.soft_persistence_basis_stop_guard_bps)
+                                if (
+                                    soft_persistence_starter_used
+                                    and float(cfg.soft_persistence_basis_stop_guard_bps) < 0.0
+                                )
+                                else None
+                            )
+                        )
                     ),
                     "cex_funding_interval_hours": round(float(cex_interval_h_cand), 2),
                     "cex_next_funding_ms": int(next_cex_ms_cand),
@@ -3548,7 +3670,7 @@ def run_cex_dex_paper_tick(
                         "coin": coin,
                         "cex_venue": v,
                         "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
-                        "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
+                        "slot_scale": round(cand_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                         "execution_tif": entry_tif,
                         "limit_px": entry_hl_limit_px if entry_hl_limit_px is not None else entry_cex_limit_px,
                         "entry_hl_limit_px": entry_hl_limit_px,

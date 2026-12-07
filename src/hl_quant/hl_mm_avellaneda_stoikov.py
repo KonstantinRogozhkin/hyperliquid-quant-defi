@@ -14,6 +14,7 @@ Implements a scale-invariant (bps-space) Avellaneda–Stoikov / GLFT quoting mod
 from __future__ import annotations
 
 import asyncio
+from bisect import bisect_left
 import copy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -5047,6 +5048,176 @@ def _resolve_adverse_markout_pause_state(
     return True, pause_since_ms, prev_mk, 1.0, 1.0, None
 
 
+def _extract_price_points_from_records(records: Sequence[Any]) -> list[tuple[int, float]]:
+    """Normalize ``(ts_ms, px)`` tuples, trade dicts, or 1m candle dicts into sorted ``(ts_ms, px)`` points."""
+    pts: list[tuple[int, float]] = []
+    for item in records:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            try:
+                ts_v = int(item[0])
+                px_v = float(item[1])
+            except (TypeError, ValueError):
+                continue
+        elif isinstance(item, Mapping):
+            # Candle dict: {"t": open_ms, "T": close_ms, "c": close_px}
+            if "c" in item and ("T" in item or "t" in item):
+                try:
+                    raw_t = item.get("T")
+                    ts_v = int(raw_t) if raw_t is not None else (int(item["t"]) + 60_000)
+                    px_v = float(item["c"])
+                except (TypeError, ValueError):
+                    continue
+            # Trade or price point dict: {"time": ts_ms, "px": px} or {"ts_ms": ..., "mid_px": ...}
+            elif ("px" in item or "mid_px" in item or "price" in item) and (
+                "time" in item or "ts_ms" in item or "ts" in item
+            ):
+                try:
+                    raw_ts = item.get("time")
+                    if raw_ts is None:
+                        raw_ts = item.get("ts_ms")
+                    if raw_ts is None:
+                        raw_ts = item.get("ts")
+                    raw_px = item.get("px")
+                    if raw_px is None:
+                        raw_px = item.get("mid_px")
+                    if raw_px is None:
+                        raw_px = item.get("price")
+                    ts_v = int(raw_ts)  # type: ignore[arg-type]
+                    px_v = float(raw_px)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+            else:
+                continue
+        else:
+            continue
+        if ts_v > 0 and math.isfinite(px_v) and px_v > 0.0:
+            pts.append((ts_v, px_v))
+    pts.sort(key=lambda pair: pair[0])
+    return pts
+
+
+def _make_historical_price_lookup_from_points(
+    points: Sequence[tuple[int, float]],
+    *,
+    max_forward_slack_ms: int = 120_000,
+) -> Callable[[int], float | None] | None:
+    """Return a strictly causal lookup finding earliest price in ``[target_ts, target_ts + max_forward_slack_ms]``."""
+    clean = sorted((int(ts), float(px)) for ts, px in points if int(ts) > 0 and math.isfinite(float(px)) and float(px) > 0.0)
+    if not clean:
+        return None
+    ts_list = [p[0] for p in clean]
+    px_list = [p[1] for p in clean]
+    slack = max(0, int(max_forward_slack_ms))
+
+    def _lookup(target_ts_ms: int) -> float | None:
+        idx = bisect_left(ts_list, int(target_ts_ms))
+        if idx < len(ts_list) and ts_list[idx] <= int(target_ts_ms) + slack:
+            return px_list[idx]
+        return None
+
+    return _lookup
+
+
+def _build_historical_60s_price_lookup(
+    prev_s: Mapping[str, Any],
+    *,
+    coin: str,
+    now_ms: int,
+    data_root: Path | None,
+    http_client: httpx.Client | None,
+    info_url: str,
+    explicit_history: Sequence[Any] | None = None,
+    bus_trades_cache: dict[str, list[tuple[int, float]]] | None = None,
+    horizon_ms: int = 60_000,
+    max_age_ms: int = 75_000,
+    max_historical_age_ms: int = 3_600_000,
+    max_forward_slack_ms: int = 120_000,
+) -> Callable[[int], float | None] | None:
+    """Build a ``target_ts_ms -> px`` lookup for aged pending fills (> ``max_age_ms``) from local bus or 1m candles."""
+    raw_pending = prev_s.get("pending_60s_markouts")
+    if not isinstance(raw_pending, list) or not raw_pending:
+        return None
+
+    aged_targets: list[int] = []
+    for item in raw_pending:
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            f_ts = int(item.get("ts_ms") or 0)
+        except (TypeError, ValueError):
+            continue
+        if f_ts <= 0:
+            continue
+        age_ms = int(now_ms) - f_ts
+        if max_age_ms < age_ms <= max_historical_age_ms:
+            aged_targets.append(f_ts + int(horizon_ms))
+    if not aged_targets:
+        return None
+
+    pts: list[tuple[int, float]] = []
+    if explicit_history:
+        pts.extend(_extract_price_points_from_records(explicit_history))
+
+    # Check local MarketDataBus snapshot.json recent_trades_by_coin (zero network overhead)
+    if data_root is not None:
+        cached_pts: list[tuple[int, float]] | None = None
+        if bus_trades_cache is not None and coin in bus_trades_cache:
+            cached_pts = bus_trades_cache[coin]
+        elif bus_trades_cache is None or "__loaded__" not in bus_trades_cache:
+            snap_path = Path(data_root) / "hl_market_data_bus" / "snapshot.json"
+            if snap_path.is_file():
+                try:
+                    snap_doc = json.loads(snap_path.read_text(encoding="utf-8"))
+                    trades_map = snap_doc.get("recent_trades_by_coin") if isinstance(snap_doc, dict) else None
+                    if isinstance(trades_map, dict):
+                        if bus_trades_cache is not None:
+                            for c_k, tr_list in trades_map.items():
+                                if isinstance(tr_list, list):
+                                    bus_trades_cache[str(c_k)] = _extract_price_points_from_records(tr_list)
+                        elif isinstance(trades_map.get(coin), list):
+                            cached_pts = _extract_price_points_from_records(trades_map[coin])
+                except Exception:
+                    pass
+            if bus_trades_cache is not None:
+                bus_trades_cache["__loaded__"] = []
+                cached_pts = bus_trades_cache.get(coin)
+        if cached_pts:
+            pts.extend(cached_pts)
+
+    lookup = _make_historical_price_lookup_from_points(pts, max_forward_slack_ms=max_forward_slack_ms)
+    missing_targets = [t for t in aged_targets if lookup is None or lookup(t) is None]
+
+    # Fetch 1m candles from Hyperliquid /info only for targets not yet covered by local data
+    if missing_targets and http_client is not None:
+        start_ms = max(0, min(missing_targets) - 60_000)
+        end_ms = min(int(now_ms), max(missing_targets) + max(180_000, int(max_forward_slack_ms) + 60_000))
+        if end_ms > start_ms:
+            try:
+                resp = http_client.post(
+                    info_url,
+                    json={
+                        "type": "candleSnapshot",
+                        "req": {
+                            "coin": coin,
+                            "interval": "1m",
+                            "startTime": start_ms,
+                            "endTime": end_ms,
+                        },
+                    },
+                )
+                if resp.status_code == 200:
+                    candles = resp.json()
+                    if isinstance(candles, list) and candles:
+                        pts.extend(_extract_price_points_from_records(candles))
+                        lookup = _make_historical_price_lookup_from_points(
+                            pts, max_forward_slack_ms=max_forward_slack_ms
+                        )
+            except Exception:
+                pass
+
+    return lookup
+
+
 def _resolve_and_record_pending_60s_markouts(
     prev_s: dict[str, Any],
     *,
@@ -5057,14 +5228,19 @@ def _resolve_and_record_pending_60s_markouts(
     horizon_ms: int = 60_000,
     max_age_ms: int = 75_000,
     max_pending: int = 200,
+    historical_price_lookup: Callable[[int], float | None] | None = None,
+    max_historical_age_ms: int = 3_600_000,
+    total_fills_count: int | None = None,
 ) -> dict[str, Any]:
-    """Resolve matured real ``+60s`` post-fill markouts against live ``mid_px`` and queue new fills.
+    """Resolve matured real ``+60s`` post-fill markouts against live ``mid_px`` or historical ``+60s`` prices.
 
     Aggregates pending fills into exact 1-second ``(bucket_sec, side)`` harmonic-mean buckets so
     high-frequency WebSocket bursts (>1 fill/s) NEVER evict older fills before they mature at ``+60s``,
     while keeping state strictly bounded (<= ``2 * (max_age_ms/1000 + 2)`` buckets). Enforces a bounded
-    ``[horizon_ms, max_age_ms]`` tolerance window (default ``60s..75s``) so stale/sparse observations
-    expire cleanly instead of contaminating the ``+60s`` horizon metric.
+    ``[horizon_ms, max_age_ms]`` live tolerance window (default ``60s..75s``); for sparse cron ticks
+    (e.g. 15m cadence where ``age_ms > max_age_ms``), resolves strictly via ``historical_price_lookup``
+    at ``fill_ts + horizon_ms`` (never substituting ``now``'s stale ``mid_px``!) and expires truly stale
+    unresolvable fills cleanly.
     """
     real_vol = max(0.0, float(prev_s.get("realized_60s_fill_notional_usd") or 0.0))
     real_cnt = max(0, int(prev_s.get("realized_60s_fills_count") or 0))
@@ -5108,9 +5284,22 @@ def _resolve_and_record_pending_60s_markouts(
             if f_ts <= 0 or f_px <= 0.0 or f_ntl <= 0.0 or f_side not in {"bid", "ask"}:
                 continue
             age_ms = now_ms - f_ts
-            if age_ms > max_age_ms or age_ms < 0:
+            if age_ms < 0:
                 continue
-            if age_ms >= horizon_ms and mid_px > 0.0 and math.isfinite(mid_px):
+            if age_ms > max_age_ms:
+                if historical_price_lookup is None or age_ms > max_historical_age_ms:
+                    continue
+                eval_px = historical_price_lookup(f_ts + horizon_ms)
+                if eval_px is None or not (math.isfinite(eval_px) and eval_px > 0.0):
+                    continue
+                side_sgn = 1.0 if f_side == "bid" else -1.0
+                mk_real = side_sgn * ((eval_px - f_px) / f_px) * 1e4 - f_fee
+                if math.isfinite(mk_real):
+                    new_vol = real_vol + f_ntl
+                    real_vw = ((real_vw * real_vol) + (mk_real * f_ntl)) / max(new_vol, 1e-9)
+                    real_vol = new_vol
+                    real_cnt += f_cnt
+            elif age_ms >= horizon_ms and mid_px > 0.0 and math.isfinite(mid_px):
                 side_sgn = 1.0 if f_side == "bid" else -1.0
                 mk_real = side_sgn * ((mid_px - f_px) / f_px) * 1e4 - f_fee
                 if math.isfinite(mk_real):
@@ -5147,15 +5336,21 @@ def _resolve_and_record_pending_60s_markouts(
 
     if real_cnt > 0:
         eff_60s = round(real_vw, 3)
+        synth_out = round(float(synthetic_vw_60s_bps), 3)
         source = "realized_60s"
+    elif total_fills_count is not None and int(total_fills_count) == 0:
+        eff_60s = 0.0
+        synth_out = 0.0
+        source = "no_fills"
     else:
         eff_60s = round(float(synthetic_vw_60s_bps), 3)
+        synth_out = round(float(synthetic_vw_60s_bps), 3)
         source = "synthetic_sqrt_fallback"
 
     return {
         "vw_markout_60s_bps": eff_60s,
         "realized_vw_markout_60s_bps": round(real_vw, 3) if real_cnt > 0 else None,
-        "synthetic_vw_markout_60s_bps": round(float(synthetic_vw_60s_bps), 3),
+        "synthetic_vw_markout_60s_bps": synth_out,
         "realized_60s_fills_count": real_cnt,
         "realized_60s_fill_notional_usd": round(real_vol, 4),
         "markout_60s_source": source,
@@ -5288,6 +5483,20 @@ def _update_model_challengers(
     return out
 
 
+def _write_mm_universe_atomic(target_path: Path, payload: Mapping[str, Any]) -> None:
+    try:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_u = target_path.with_name(f".{target_path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+        try:
+            tmp_u.write_text(json.dumps(dict(payload), indent=2, sort_keys=True), encoding="utf-8")
+            tmp_u.replace(target_path)
+        finally:
+            if tmp_u.exists():
+                tmp_u.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def resolve_mm_universe(
     *,
     data_root: Path | None = None,
@@ -5306,6 +5515,7 @@ def resolve_mm_universe(
     allow_fresh_fallback: bool = True,
     persist: bool = False,
     universe_path: Path | None = None,
+    toxic_evicted_coins: Mapping[str, str] | Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Canonical MM universe resolver shared by calibration, paper tick, and queue tick.
 
@@ -5399,7 +5609,11 @@ def resolve_mm_universe(
         if not c_name or c_name in seen_active:
             continue
         hr = str(s_row.get("halt_reason") or "").strip()
-        if hr == "dropped_from_universe_unwind" or hr.startswith("non_hip3_growth_fee_excluded:"):
+        if (
+            hr == "dropped_from_universe_unwind"
+            or hr.startswith("non_hip3_growth_fee_excluded:")
+            or hr.startswith("toxic_coin_evicted:")
+        ):
             continue
         if active_universe_doc:
             try:
@@ -5428,12 +5642,27 @@ def resolve_mm_universe(
         seen_cand.add(c_s)
         candidates.append(c_s)
 
+    evicted_map: dict[str, str] = {}
+    if isinstance(toxic_evicted_coins, Mapping):
+        evicted_map = {str(k).strip(): str(v) for k, v in toxic_evicted_coins.items() if str(k).strip()}
+    elif toxic_evicted_coins is not None:
+        evicted_map = {str(k).strip(): "toxic_evicted" for k in toxic_evicted_coins if str(k).strip()}
+    evicted_keys = {_canonicalize_coin(c).upper() for c in evicted_map}
+    if evicted_keys:
+        eff_coins = tuple(c for c in eff_coins if _canonicalize_coin(c).upper() not in evicted_keys)
+        fresh_calibrated_coins = tuple(
+            c for c in fresh_calibrated_coins if _canonicalize_coin(c).upper() not in evicted_keys
+        )
+        active_paper_list = [c for c in active_paper_list if _canonicalize_coin(c).upper() not in evicted_keys]
+        candidates = [c for c in candidates if _canonicalize_coin(c).upper() not in evicted_keys]
+
     out = {
         "observed_at_ms": eff_now,
         "active_coins": tuple(eff_coins),
         "fresh_calibrated_coins": fresh_calibrated_coins,
         "active_paper_coins": tuple(active_paper_list),
         "candidate_coins": tuple(candidates),
+        "toxic_evicted_coins": evicted_map,
         "used_fresh_fallback": used_fresh_fallback,
         "hip3_growth_mode": bool(hip3_growth_mode),
         "hip3_growth_only": bool(hip3_growth_only),
@@ -5447,14 +5676,9 @@ def resolve_mm_universe(
             "fresh_calibrated_coins": list(fresh_calibrated_coins),
             "active_paper_coins": list(active_paper_list),
             "candidate_coins": list(candidates),
+            "toxic_evicted_coins": dict(evicted_map),
         }
-        try:
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_u = target_path.with_suffix(target_path.suffix + ".tmp")
-            tmp_u.write_text(json.dumps(serializable, indent=2, sort_keys=True), encoding="utf-8")
-            tmp_u.replace(target_path)
-        except Exception:
-            pass
+        _write_mm_universe_atomic(target_path, serializable)
     return out
 
 
@@ -5482,6 +5706,7 @@ def run_mm_paper_queue_tick(
     h6_stress_biases: Mapping[str, float] | None = None,
     btc_dvol: float | None = None,
     btc_dvol_24h_ratio: float | None = None,
+    price_history_by_coin: Mapping[str, Sequence[Any]] | None = None,
 ) -> dict[str, Any]:
     """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -5550,6 +5775,7 @@ def run_mm_paper_queue_tick(
     http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
     tick_pnl_total = 0.0
     tick_fill_samples: list[tuple[str, int, float, float]] = []
+    bus_trades_cache: dict[str, list[tuple[int, float]]] = {}
     try:
         if coins is not None:
             base_coins = tuple(coins)
@@ -6272,18 +6498,18 @@ def run_mm_paper_queue_tick(
             prev_fills = int(prev_s.get("fills_count") or 0)
             prev_adv_fills = int(prev_s.get("adverse_fills_count") or 0)
             prev_non_adv_fills = int(prev_s.get("non_adverse_fills_count") or 0)
-            prev_mk = float(prev_s.get("vw_markout_5s_bps") or 0.0)
+            prev_mk = float(prev_s.get("vw_markout_5s_bps") or 0.0) if prev_fills > 0 else 0.0
             new_fills = prev_fills + fills_delta
             new_mk = (
                 ((prev_mk * prev_fills) + (realized_markout_bps * fills_delta)) / new_fills
                 if (fills_delta > 0 and new_fills > 0)
-                else prev_mk
+                else (prev_mk if new_fills > 0 else 0.0)
             )
             # Multi-horizon markout curve (1s, 5s, 15s, 30s, 60s): 1s captures immediate spread,
             # longer horizons reflect sqrt(T/5s) toxicity decay unless non-adverse.
             prev_half_sp = float(prev_s.get("avg_half_spread_bps") or half_sp_bps)
             prev_fee = float(prev_s.get("maker_fee_bps") or eff_maker_fee)
-            hist_adv_bps = max(0.0, prev_half_sp - prev_fee - prev_mk)
+            hist_adv_bps = max(0.0, prev_half_sp - prev_fee - prev_mk) if prev_fills > 0 else 0.0
             markouts_collapsed = prev_fills > 0 and hist_adv_bps > 0.05 and (
                 prev_s.get("vw_markout_1s_bps") is None
                 or all(
@@ -6291,10 +6517,10 @@ def run_mm_paper_queue_tick(
                     for k in ("vw_markout_1s_bps", "vw_markout_15s_bps", "vw_markout_30s_bps", "vw_markout_60s_bps")
                 )
             )
-            base_1s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(1.0 / 5.0))
-            base_15s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(15.0 / 5.0))
-            base_30s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(30.0 / 5.0))
-            base_60s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(60.0 / 5.0))
+            base_1s = (prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(1.0 / 5.0))) if prev_fills > 0 else 0.0
+            base_15s = (prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(15.0 / 5.0))) if prev_fills > 0 else 0.0
+            base_30s = (prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(30.0 / 5.0))) if prev_fills > 0 else 0.0
+            base_60s = (prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(60.0 / 5.0))) if prev_fills > 0 else 0.0
 
             mk_1s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
             mk_15s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
@@ -6302,9 +6528,11 @@ def run_mm_paper_queue_tick(
             mk_60s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
 
             def _upd_mk(key: str, cur_v: float, fallback_base: float | None = None) -> float:
+                if new_fills <= 0:
+                    return 0.0
                 if markouts_collapsed and fallback_base is not None:
                     pv = fallback_base
-                elif prev_s.get(key) is not None:
+                elif prev_fills > 0 and prev_s.get(key) is not None:
                     pv = float(prev_s.get(key))
                 else:
                     pv = fallback_base if fallback_base is not None else prev_mk
@@ -6473,12 +6701,24 @@ def run_mm_paper_queue_tick(
                         else (float(dec.ask_px) if dec.ask_px is not None else mid * (1.0 + fill_half_sp_bps / 1e4))
                     )
                     new_pending_60s.append(("ask", f_px_a, coin_params.base_order_usd * ask_fill_d, eff_maker_fee, int(ask_fill_d)))
+            hist_60s_lookup = _build_historical_60s_price_lookup(
+                prev_s,
+                coin=coin,
+                now_ms=ts_ms,
+                data_root=data_root,
+                http_client=http_client,
+                info_url=info_url,
+                explicit_history=(price_history_by_coin.get(coin) if price_history_by_coin is not None else None),
+                bus_trades_cache=bus_trades_cache,
+            )
             mk60_fields = _resolve_and_record_pending_60s_markouts(
                 prev_s,
                 now_ms=ts_ms,
                 mid_px=mid,
                 new_fills=new_pending_60s,
                 synthetic_vw_60s_bps=synth_vw_60s,
+                historical_price_lookup=hist_60s_lookup,
+                total_fills_count=new_fills,
             )
             challengers_c = _update_model_challengers(
                 prev_s,
@@ -6660,6 +6900,23 @@ def run_mm_paper_queue_tick(
             vol_key = "high_vol" if sig_tau >= 20.0 else ("normal_vol" if sig_tau >= 8.0 else "low_vol")
             _upd_tox_bucket(tox_by_vol, vol_key, tick_mk5, tick_mk30, d_fills)
 
+    for _coin_k, _row in summaries.items():
+        if not isinstance(_row, dict):
+            continue
+        if int(_row.get("fills_count") or 0) <= 0 and int(_row.get("realized_60s_fills_count") or 0) <= 0:
+            for _mk_key in (
+                "vw_markout_1s_bps",
+                "vw_markout_5s_bps",
+                "vw_markout_15s_bps",
+                "vw_markout_30s_bps",
+                "vw_markout_60s_bps",
+                "synthetic_vw_markout_60s_bps",
+            ):
+                if _mk_key in _row:
+                    _row[_mk_key] = 0.0
+            _row["realized_vw_markout_60s_bps"] = None
+            _row["markout_60s_source"] = "no_fills"
+
     base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
     tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))
     eq_usd = round(base_cap + tot_pnl, 2)
@@ -6675,6 +6932,44 @@ def run_mm_paper_queue_tick(
         ]
         if toxic_eviction_enabled
         else list(eff_coins_list)
+    )
+    # Synchronize hl_mm_universe.json atomically AFTER toxic eviction & liquid fallback backfilling
+    evicted_keys_post = {_canonicalize_coin(c).upper() for c in toxic_evicted_coins}
+    synced_active_paper: list[str] = []
+    seen_sync_paper: set[str] = set()
+    for c_p in (*eff_active_universe, *uni.get("active_paper_coins", ())):
+        c_key = _canonicalize_coin(str(c_p)).upper()
+        if not c_key or c_key in evicted_keys_post or c_key in seen_sync_paper:
+            continue
+        seen_sync_paper.add(c_key)
+        synced_active_paper.append(str(c_p))
+    synced_candidates: list[str] = []
+    seen_sync_cand: set[str] = set()
+    for c_k in (*eff_active_universe, *uni.get("candidate_coins", ())):
+        c_key = _canonicalize_coin(str(c_k)).upper()
+        if not c_key or c_key in evicted_keys_post or c_key in seen_sync_cand:
+            continue
+        seen_sync_cand.add(c_key)
+        synced_candidates.append(str(c_k))
+    synced_fresh = [
+        str(c_f)
+        for c_f in uni.get("fresh_calibrated_coins", ())
+        if _canonicalize_coin(str(c_f)).upper() not in evicted_keys_post
+    ]
+    _write_mm_universe_atomic(
+        data_root / "hl_mm_universe.json",
+        {
+            "observed_at_ms": ts_ms,
+            "active_coins": list(eff_active_universe),
+            "fresh_calibrated_coins": synced_fresh,
+            "active_paper_coins": synced_active_paper,
+            "candidate_coins": synced_candidates,
+            "toxic_evicted_coins": dict(toxic_evicted_coins),
+            "used_fresh_fallback": bool(uni.get("used_fresh_fallback", False)),
+            "hip3_growth_mode": bool(params.hip3_growth_mode),
+            "hip3_growth_only": bool(params.hip3_growth_only),
+            "require_fresh_calibration": bool(params.require_fresh_calibration),
+        },
     )
     payload = {
         "mode": "paper_queue",
@@ -6781,6 +7076,23 @@ async def run_mm_paper_ws_loop(
         except Exception:
             prev_doc = {}
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
+    for _coin_k, _row in summaries.items():
+        if not isinstance(_row, dict):
+            continue
+        if int(_row.get("fills_count") or 0) <= 0 and int(_row.get("realized_60s_fills_count") or 0) <= 0:
+            for _mk_key in (
+                "vw_markout_1s_bps",
+                "vw_markout_5s_bps",
+                "vw_markout_15s_bps",
+                "vw_markout_30s_bps",
+                "vw_markout_60s_bps",
+                "synthetic_vw_markout_60s_bps",
+            ):
+                if _mk_key in _row:
+                    _row[_mk_key] = 0.0
+            _row["realized_vw_markout_60s_bps"] = None
+            _row["markout_60s_source"] = "no_fills"
+
     base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
 
     cal_map: dict[str, dict[str, Any]] = {}
@@ -7518,7 +7830,7 @@ async def run_mm_paper_ws_loop(
         new_mk = (
             ((prev_mk * prev_fill_vol) + (realized_markout_bps * fill_notional)) / new_fill_vol
             if (fill_notional > 0.0 and new_fill_vol > 0.0)
-            else prev_mk
+            else (prev_mk if new_fills > 0 else 0.0)
         )
         mk_1s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
         mk_15s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
@@ -7526,6 +7838,8 @@ async def run_mm_paper_ws_loop(
         mk_60s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
 
         def _upd_ws_mk(key: str, cur_v: float) -> float:
+            if new_fills <= 0:
+                return 0.0
             raw_prev = prev_s.get(key)
             if raw_prev is not None:
                 pv = float(raw_prev)
@@ -7566,6 +7880,7 @@ async def run_mm_paper_ws_loop(
             mid_px=mid,
             new_fills=ws_new_pending_60s,
             synthetic_vw_60s_bps=synth_ws_60s,
+            total_fills_count=new_fills,
         )
         ws_challengers = _update_model_challengers(
             prev_s,

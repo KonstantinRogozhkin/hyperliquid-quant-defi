@@ -18,8 +18,10 @@ quotes on millisecond WebSocket ticks with strict fail-closed safety:
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+import json
 import math
 import os
 from pathlib import Path
@@ -34,6 +36,7 @@ from hl_quant.data.market_data_bus import (
 from hl_quant.domain.factors import FactorStore
 from hl_quant.domain.instruments import (
     InstrumentRegistry,
+    canonicalize_coin,
     is_crypto_dvol_sensitive_coin,
     is_hip3_growth_market,
 )
@@ -53,6 +56,11 @@ from hl_quant.hl_testnet_executor import (
     PlannedOrder,
     extract_hl_order_statuses,
     safe_int,
+)
+from hl_quant.order_ledger import (
+    BootReconciliationReport,
+    OrderEventType,
+    OrderState,
 )
 
 _ORIG_IS_ENTRIES_HALTED = is_entries_halted
@@ -167,6 +175,54 @@ def _extract_resting_oid(envelope: dict[str, Any]) -> int | None:
     return None
 
 
+def _read_mm_universe_file(data_root: Path) -> tuple[list[str], dict[str, str]] | None:
+    """Read synchronized post-eviction ``active_coins`` and ``toxic_evicted_coins`` from ``hl_mm_universe.json``."""
+    uni_path = Path(data_root) / "hl_mm_universe.json"
+    if not uni_path.is_file():
+        return None
+    try:
+        doc = json.loads(uni_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(doc, Mapping):
+        return None
+    raw_active = doc.get("active_coins")
+    if not isinstance(raw_active, list):
+        return None
+
+    evicted_map: dict[str, str] = {}
+    raw_evicted = doc.get("toxic_evicted_coins")
+    if isinstance(raw_evicted, Mapping):
+        evicted_map = {str(k).strip(): str(v) for k, v in raw_evicted.items() if str(k).strip()}
+    elif isinstance(raw_evicted, list):
+        evicted_map = {str(k).strip(): "toxic_evicted" for k in raw_evicted if str(k).strip()}
+    evicted_keys = {canonicalize_coin(c).upper() for c in evicted_map}
+
+    clean_active: list[str] = []
+    seen: set[str] = set()
+    for raw_c in raw_active:
+        c = str(raw_c or "").strip()
+        if not c:
+            continue
+        k = canonicalize_coin(c).upper()
+        if not k or k in seen or k in evicted_keys:
+            continue
+        seen.add(k)
+        clean_active.append(c)
+
+    if not clean_active and not evicted_map:
+        return None
+    return clean_active, evicted_map
+
+
+def _trade_dedup_key(coin: str, tr: Mapping[str, Any]) -> str:
+    tid = tr.get("tid")
+    if tid is not None and str(tid).strip() != "":
+        return f"tid:{coin}:{tid}"
+    tx_hash = str(tr.get("hash") or "").strip()
+    return f"fb:{coin}:{tr.get('time')}:{tr.get('side')}:{tr.get('px')}:{tr.get('sz')}:{tx_hash}"
+
+
 # --------------------------------------------------------------------------- Event-Driven Runner
 
 
@@ -228,29 +284,233 @@ class LowLatencyExecutionRunner:
         self._fallback_mm_coins: tuple[str, ...] = self.mm_coins or ()
         self._last_universe_refresh_ms: int | None = None
         self._universe_refresh_interval_ms: int = 60_000
+        self._universe_file_stat_cache: tuple[int, int, int] | None = None
         self.last_unified_universe: UnifiedMMUniverseResult | None = None
+        self.last_boot_reconciliation: BootReconciliationReport | None = None
+        self._seen_trade_keys: dict[str, set[str]] = {}
+        self._seen_trade_order: dict[str, deque[str]] = {}
         self._coin_params_cache: dict[str, tuple[tuple[int, int, bool, float, float], AssetSpec, ASParams]] = {}
         self._decision_cache: dict[str, tuple[tuple[Any, ...], MMQuoteDecision]] = {}
         self._cb_stat_cache: tuple[tuple[int, int, int] | None, tuple[bool, str]] | None = None
         self.last_decisions: dict[str, MMQuoteDecision] = {}
 
-        if self._use_unified_mm_universe and not self._explicit_mm_coins and self.data_root is not None:
-            self.refresh_unified_universe()
+        if not self._explicit_mm_coins and self.data_root is not None:
+            uni_path = self.data_root / "hl_mm_universe.json"
+            if self._use_unified_mm_universe or uni_path.is_file():
+                self.refresh_unified_universe()
 
-    def refresh_unified_universe(self, *, max_coins: int = 6) -> UnifiedMMUniverseResult | None:
-        """Reconcile MM coins via :func:`resolve_unified_mm_universe` when ``data_root`` is configured."""
+        if (
+            self.execution_core is not None
+            and self.execution_core.ledger is not None
+            and not self.execution_core.ledger.read_only
+            and isinstance(self.execution_core.adapter, PaperL2QueueAdapter)
+        ):
+            self.reconcile_on_boot()
+
+    def _universe_file_stat_sig(self) -> tuple[int, int, int] | None:
         if self.data_root is None:
             return None
+        uni_path = self.data_root / "hl_mm_universe.json"
+        try:
+            st = uni_path.stat()
+            return (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return None
+
+    def reconcile_on_boot(self, *, now_ms: int | None = None) -> BootReconciliationReport | None:
+        """Run clean startup reconciliation on ``OrderLedger`` against in-memory paper/shadow adapter state."""
+        if (
+            self.execution_core is None
+            or self.execution_core.ledger is None
+            or self.execution_core.ledger.read_only
+            or not isinstance(self.execution_core.adapter, PaperL2QueueAdapter)
+        ):
+            return None
+        ledger = self.execution_core.ledger
+        adapter = self.execution_core.adapter
+        venue = adapter.mode
+        ts_v = int(now_ms if now_ms is not None else time.time() * 1000)
+
+        # Cleanly transition stale prior-process paper_l2 resting orders to CANCEL_PENDING before boot reconciliation
+        live_oids = set(adapter._resting_orders.keys())
+        live_cloids = {ro.cloid for ro in adapter._resting_orders.values()}
+        for rec in ledger.get_open_orders(venue=venue):
+            in_adapter = (rec.cloid in live_cloids) or (rec.oid is not None and rec.oid in live_oids)
+            if not in_adapter and rec.state != OrderState.CANCEL_PENDING:
+                ledger.append_event(
+                    OrderEventType.CANCEL_REQUESTED,
+                    cloid=rec.cloid,
+                    oid=rec.oid,
+                    venue=rec.venue,
+                    strategy_id=rec.strategy_id,
+                    coin=rec.coin,
+                    side=rec.side,
+                    tif=rec.tif,
+                    reduce_only=rec.reduce_only,
+                    limit_px=rec.limit_px,
+                    order_sz=rec.order_sz,
+                    payload={"reason": "paper_boot_stale_cleanup"},
+                    ts_ms=ts_v,
+                )
+
+        # Restore persisted paper positions into a cold-booted empty adapter so restarts stay drift-free
+        last_px_map = ledger._last_fill_prices(venue=venue)
+        if not adapter.positions:
+            persisted_pos = ledger.get_net_positions(venue=venue)
+            for coin, qty in persisted_pos.items():
+                if abs(qty) > 1e-12:
+                    adapter.positions[coin] = float(qty)
+                    ref_px = last_px_map.get(coin)
+                    if ref_px is not None and ref_px > 0.0:
+                        adapter.entry_prices[coin] = ref_px
+
+        acct = adapter.fetch_account(ts_ms=ts_v)
+        all_pos_coins = set(acct.positions_sz.keys()) | set(ledger.get_net_positions(venue=venue).keys())
+        mark_prices: dict[str, float] = {}
+        for coin in all_pos_coins:
+            px = adapter._mark_px(coin)
+            if px <= 0.0:
+                px = last_px_map.get(coin, 1.0)
+            if px > 0.0 and math.isfinite(px):
+                mark_prices[coin] = px
+
+        report = ledger.reconcile_on_boot(
+            exchange_open_orders=list(acct.open_orders),
+            exchange_positions=dict(acct.positions_sz),
+            recent_fills=adapter.fetch_fills(),
+            venue=venue,
+            mark_prices=mark_prices or None,
+            now_ms=ts_v,
+        )
+        self.last_boot_reconciliation = report
+        return report
+
+    def refresh_unified_universe(self, *, max_coins: int = 6) -> UnifiedMMUniverseResult | None:
+        """Reconcile MM coins via ``hl_mm_universe.json`` and :func:`resolve_unified_mm_universe`."""
+        if self.data_root is None:
+            return None
+        self._universe_file_stat_cache = self._universe_file_stat_sig()
         res = resolve_unified_mm_universe(
             self.data_root,
             self.registry,
             fallback_coins=self._fallback_mm_coins,
             max_coins=max_coins,
         )
+        uni_file = _read_mm_universe_file(self.data_root)
+        if uni_file is not None:
+            uni_active, uni_evicted = uni_file
+            merged_evicted = {**uni_evicted, **res.evicted_toxic_coins}
+            evicted_keys = {canonicalize_coin(c).upper() for c in merged_evicted}
+            filtered_keys = {canonicalize_coin(c).upper() for c in res.registry_filtered_out}
+            cap = max(0, int(max_coins))
+            clean_selected: list[str] = []
+            for c in uni_active:
+                c_key = canonicalize_coin(c).upper()
+                if c_key in evicted_keys or c_key in filtered_keys:
+                    continue
+                if cap == 0 or len(clean_selected) < cap:
+                    if cap > 0:
+                        clean_selected.append(c)
+            res = UnifiedMMUniverseResult(
+                selected_coins=clean_selected,
+                evicted_toxic_coins=merged_evicted,
+                source_calibration_coins=res.source_calibration_coins,
+                registry_filtered_out=res.registry_filtered_out,
+            )
+            self.last_unified_universe = res
+            self.mm_coins = tuple(clean_selected)
+            return res
+
         self.last_unified_universe = res
         if res.selected_coins or res.evicted_toxic_coins or res.registry_filtered_out:
             self.mm_coins = tuple(res.selected_coins)
         return res
+
+    def _advance_paper_fills(
+        self,
+        snap: MarketDataSnapshot,
+        ts_ms: int,
+    ) -> int:
+        """Match live trades and L2 BBO crossings against resting ``PaperL2QueueAdapter`` orders."""
+        if self.execution_core is None or not isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+            return 0
+        adapter = self.execution_core.adapter
+        if not adapter._resting_orders:
+            return 0
+
+        resting_coins: dict[str, int] = {}
+        for ro in adapter._resting_orders.values():
+            prev_min = resting_coins.get(ro.coin)
+            if prev_min is None or ro.created_ms < prev_min:
+                resting_coins[ro.coin] = ro.created_ms
+
+        total_fills = 0
+        for coin, min_created_ms in resting_coins.items():
+            # 1. Advance unseen post-placement live trades from snapshot
+            raw_trades = snap.recent_trades_by_coin.get(coin)
+            if raw_trades:
+                seen_set = self._seen_trade_keys.setdefault(coin, set())
+                seen_q = self._seen_trade_order.setdefault(coin, deque(maxlen=256))
+                unseen: list[dict[str, Any]] = []
+                for tr in raw_trades:
+                    if not isinstance(tr, Mapping):
+                        continue
+                    tr_ts = safe_int(tr.get("time"))
+                    if tr_ts is not None and tr_ts > 0 and tr_ts < min_created_ms:
+                        continue
+                    tkey = _trade_dedup_key(coin, tr)
+                    if tkey in seen_set:
+                        continue
+                    if len(seen_q) == seen_q.maxlen:
+                        evicted_k = seen_q.popleft()
+                        seen_set.discard(evicted_k)
+                    seen_q.append(tkey)
+                    seen_set.add(tkey)
+                    unseen.append(dict(tr))
+                if unseen:
+                    fills = adapter.advance_trades(coin, unseen, ts_ms=ts_ms)
+                    total_fills += len(fills)
+
+            # 2. Check live L2 BBO crossing against remaining resting orders placed on an earlier tick
+            book = snap.books_by_coin.get(coin)
+            if book is None:
+                continue
+            synth_crossings: list[dict[str, Any]] = []
+            for ro in list(adapter._resting_orders.values()):
+                if ro.coin != coin or ro.remaining_sz <= 1e-12:
+                    continue
+                if ro.created_ms >= ts_ms:
+                    continue
+                tol = max(1e-9, 1e-7 * ro.limit_px)
+                if ro.side == "buy" and book.best_ask > 0.0 and book.best_ask <= ro.limit_px + tol:
+                    synth_crossings.append(
+                        {
+                            "px": float(book.best_ask),
+                            "sz": float(ro.remaining_sz),
+                            "side": "A",
+                            "time": ts_ms,
+                        }
+                    )
+                elif ro.side == "sell" and book.best_bid > 0.0 and book.best_bid >= ro.limit_px - tol:
+                    synth_crossings.append(
+                        {
+                            "px": float(book.best_bid),
+                            "sz": float(ro.remaining_sz),
+                            "side": "B",
+                            "time": ts_ms,
+                        }
+                    )
+            if synth_crossings:
+                fills = adapter.advance_trades(coin, synth_crossings, ts_ms=ts_ms)
+                total_fills += len(fills)
+
+        # Prune filled resting order references from active quote tracking
+        if total_fills > 0:
+            live_oids = adapter._resting_orders
+            for coin, st in list(self._active_quotes.items()):
+                if st.resting_orders:
+                    st.resting_orders = [(oid, cloid) for oid, cloid in st.resting_orders if oid in live_oids]
+        return total_fills
 
     def read_latest_snapshot(
         self,
@@ -528,24 +788,23 @@ class LowLatencyExecutionRunner:
                 stale_cancelled=cancelled,
             )
 
-        if (
-            self._use_unified_mm_universe
-            and not self._explicit_mm_coins
-            and self.data_root is not None
-            and (
+        if not self._explicit_mm_coins and self.data_root is not None:
+            uni_sig = self._universe_file_stat_sig()
+            uni_file_changed = uni_sig is not None and uni_sig != self._universe_file_stat_cache
+            interval_due = self._use_unified_mm_universe and (
                 self._last_universe_refresh_ms is None
                 or abs(ts_ms - self._last_universe_refresh_ms) >= self._universe_refresh_interval_ms
             )
-        ):
-            prev_mm_coins = self.mm_coins
-            self.refresh_unified_universe()
-            self._last_universe_refresh_ms = ts_ms
-            if prev_mm_coins is not None and self.mm_coins is not None and self.mm_coins != prev_mm_coins:
-                new_set = set(self.mm_coins)
-                for dropped_coin in prev_mm_coins:
-                    if dropped_coin not in new_set:
-                        self._cancel_coin_quote(dropped_coin)
-                        self._decision_cache.pop(dropped_coin, None)
+            if uni_file_changed or interval_due:
+                prev_mm_coins = self.mm_coins
+                self.refresh_unified_universe()
+                self._last_universe_refresh_ms = ts_ms
+                if prev_mm_coins is not None and self.mm_coins is not None and self.mm_coins != prev_mm_coins:
+                    new_set = set(self.mm_coins)
+                    for dropped_coin in prev_mm_coins:
+                        if dropped_coin not in new_set:
+                            self._cancel_coin_quote(dropped_coin)
+                            self._decision_cache.pop(dropped_coin, None)
 
         target_coins: Sequence[str] = (
             self.mm_coins
@@ -590,7 +849,10 @@ class LowLatencyExecutionRunner:
                 stale_cancelled=cancelled,
             )
 
-        # 2. Sub-2s MM quote refresh loop
+        # 2. Match resting paper L2 quotes against live trades & BBO crossings BEFORE repricing
+        self._advance_paper_fills(snap, ts_ms)
+
+        # 3. Sub-2s MM quote refresh loop
         eff_dvol = btc_dvol if btc_dvol is not None else self.btc_dvol
         eff_dvol_ratio = btc_dvol_24h_ratio if btc_dvol_24h_ratio is not None else self.btc_dvol_24h_ratio
         mm_refreshed = 0
@@ -600,12 +862,12 @@ class LowLatencyExecutionRunner:
 
         for coin in target_coins:
             active = self._active_quotes.get(coin)
-            if active is not None and (ts_ms - active.quoted_ts_ms) > max_quote_age_ms:
-                stale_cancelled += self._cancel_coin_quote(coin)
-                active = None
+            is_aged = active is not None and (ts_ms - active.quoted_ts_ms) > max_quote_age_ms
 
             book = snap.books_by_coin.get(coin)
             if book is None:
+                if is_aged:
+                    stale_cancelled += self._cancel_coin_quote(coin)
                 continue
 
             asset_spec, eff_params = self._resolve_coin_spec_and_params(coin)
@@ -668,15 +930,47 @@ class LowLatencyExecutionRunner:
                     stale_cancelled += self._cancel_coin_quote(coin)
                 continue
 
-            needs_refresh = active is None or (
+            resting_filled_or_missing = False
+            if (
+                active is not None
+                and not self.config.dry_run
+                and self.execution_core is not None
+                and isinstance(self.execution_core.adapter, PaperL2QueueAdapter)
+            ):
+                expected_legs = (1 if (active.bid_px is not None and active.bid_sz > 0.0) else 0) + (
+                    1 if (active.ask_px is not None and active.ask_sz > 0.0) else 0
+                )
+                if len(active.resting_orders) < expected_legs:
+                    resting_filled_or_missing = True
+
+            price_moved = active is None or resting_filled_or_missing or (
                 _price_moved_beyond_deadband(active.bid_px, decision.bid_px, eff_params.requote_threshold_bps)
                 or _price_moved_beyond_deadband(active.ask_px, decision.ask_px, eff_params.requote_threshold_bps)
             )
-            if not needs_refresh:
+            if not price_moved and not is_aged:
+                continue
+
+            if not price_moved and is_aged and active is not None:
+                # Quote aged past max_quote_age_ms, but fair price stayed within requote deadband:
+                # renew quote timestamp in-place without churning OrderLedger cancel/resubmit writes.
+                stale_cancelled += 1
+                mm_refreshed += 1
+                active.quoted_ts_ms = ts_ms
+                if eff_inv_age <= 0.0:
+                    self.last_decisions[coin] = replace(
+                        decision,
+                        bid_px=active.bid_px,
+                        ask_px=active.ask_px,
+                        bid_sz=active.bid_sz,
+                        ask_sz=active.ask_sz,
+                    )
                 continue
 
             if active is not None:
-                self._cancel_coin_quote(coin)
+                if is_aged:
+                    stale_cancelled += self._cancel_coin_quote(coin)
+                else:
+                    self._cancel_coin_quote(coin)
 
             submitted_count, resting = self._submit_mm_orders(
                 coin,

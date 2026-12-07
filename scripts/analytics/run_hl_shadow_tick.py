@@ -67,12 +67,30 @@ def _report_path(data_root: Path) -> Path:
     return Path(data_root) / "hl_shadow" / "report.json"
 
 
+def _checkpoint_path(data_root: Path) -> Path:
+    return Path(data_root) / "hl_shadow" / "runner_state.json"
+
+
 def _default_build_sha() -> str:
     for env_key in ("HL_BUILD_SHA", "GIT_SHA", "SOURCE_COMMIT"):
         val = os.environ.get(env_key, "").strip()
         if val:
             return val
     return "local"
+
+
+def _resolve_live_build_sha(data_root: Path, *, fallback: str = "") -> str:
+    for env_key in ("HL_BUILD_SHA", "GIT_SHA", "SOURCE_COMMIT"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    de = _read_json_mapping(Path(data_root) / "deploy_epoch.json")
+    if de is not None:
+        epoch_sha = str(de.get("build_sha") or "").strip()
+        if epoch_sha:
+            return epoch_sha
+    fb = str(fallback or "").strip()
+    return fb if fb else "local"
 
 
 def _opt_finite_float(val: Any) -> float | None:
@@ -190,11 +208,6 @@ def discover_live_shadow_candidates(
             "source": "hl_unified_portfolio",
             "mode": "unified_portfolio_smart_v2",
         }
-        if up_weights:
-            up_params["target_weights"] = up_weights
-        else:
-            up_params["scale"] = 0.05
-            up_params["direction"] = 1.0
 
         ts_vals = [
             ts
@@ -220,6 +233,8 @@ def discover_live_shadow_candidates(
             "cumulative_fee_savings_usd": round(fee_savings, 4),
             "target_coins_count": len(up_weights),
         }
+        if up_weights:
+            up_stat["live_target_weights"] = up_weights
         if (gl := _opt_finite_float(latest_up.get("gross_leverage"))) is not None:
             up_stat["gross_leverage"] = round(gl, 6)
         up_stat.update(_read_autopilot_ticks_stats(root))
@@ -267,11 +282,6 @@ def discover_live_shadow_candidates(
             "source": "hl_xs_meta_combiner",
             "mode": "xs_meta_netted_v2",
         }
-        if xs_weights:
-            xs_params["target_weights"] = xs_weights
-        else:
-            xs_params["scale"] = 0.03
-            xs_params["direction"] = 1.0
 
         tick_cnt_raw = _opt_finite_float(xs_state.get("tick_count"))
         xs_stat: dict[str, Any] = {
@@ -285,6 +295,8 @@ def discover_live_shadow_candidates(
             "cum_net_flow_usd": round(_opt_finite_float(xs_state.get("cum_net_flow_usd")) or 0.0, 2),
             "target_coins_count": len(xs_weights),
         }
+        if xs_weights:
+            xs_stat["live_target_weights"] = xs_weights
         bundles.append(
             ParameterBundle(
                 strategy_id=strategy_id,
@@ -398,6 +410,78 @@ def run_shadow_rollback(
     return report
 
 
+def _make_live_shadow_signal(
+    live_candidate_stats: Mapping[str, Mapping[str, Any]],
+) -> SignalCallback:
+    live_weights_by_mode: dict[str, dict[str, float]] = {}
+    for mode, stat in live_candidate_stats.items():
+        raw_w = stat.get("live_target_weights")
+        if isinstance(raw_w, Mapping) and raw_w:
+            live_weights_by_mode[str(mode)] = {str(k): float(v) for k, v in raw_w.items()}
+
+    def _signal(
+        bundle: ParameterBundle,
+        books: dict[str, L2TopBook],
+        positions: dict[str, float],
+        ts_ms: int,
+    ) -> dict[str, float]:
+        mode = str(bundle.params.get("mode") or "").strip()
+        if mode and mode in live_weights_by_mode:
+            return {
+                coin: w
+                for coin, w in live_weights_by_mode[mode].items()
+                if coin in books and math.isfinite(w)
+            }
+        return _default_shadow_signal(bundle, books, positions, ts_ms)
+
+    return _signal
+
+
+def _build_trades_with_book_crosses(
+    runner: ShadowRunner,
+    books: dict[str, L2TopBook],
+    raw_trades_by_coin: Mapping[str, list[dict[str, Any]]] | None,
+    *,
+    ts_ms: int,
+    prev_ts_ms: int | None,
+) -> dict[str, list[dict[str, Any]]] | None:
+    """Filter live snapshot trades to post-previous-tick prints and add honest BBO trade-throughs."""
+    merged: dict[str, list[dict[str, Any]]] = {}
+    if raw_trades_by_coin:
+        for coin, trades in raw_trades_by_coin.items():
+            if not trades:
+                continue
+            filtered: list[dict[str, Any]] = []
+            for tr in trades:
+                if not isinstance(tr, Mapping):
+                    continue
+                tr_ts = _opt_finite_float(tr.get("time"))
+                if prev_ts_ms is not None and tr_ts is not None and tr_ts > 0.0 and tr_ts < prev_ts_ms:
+                    continue
+                filtered.append(dict(tr))
+            if filtered:
+                merged[str(coin)] = filtered
+
+    # If the live BBO strictly crossed a persisted resting ALO order between 30-min cron runs,
+    # synthesize an honest trade-through print at the crossing touch so passive fills accrue.
+    for vid in runner.variant_ids:
+        adapter = runner.get_adapter(vid)
+        for ro in adapter.resting_orders.values():
+            book = books.get(ro.coin)
+            if book is None or ro.remaining_sz <= 1e-12:
+                continue
+            tol = max(1e-9, 1e-7 * ro.limit_px)
+            if ro.side == "buy" and book.best_ask > 0.0 and book.best_ask < ro.limit_px - tol:
+                merged.setdefault(ro.coin, []).append(
+                    {"px": float(book.best_ask), "sz": float(ro.remaining_sz), "side": "A", "time": ts_ms}
+                )
+            elif ro.side == "sell" and book.best_bid > 0.0 and book.best_bid > ro.limit_px + tol:
+                merged.setdefault(ro.coin, []).append(
+                    {"px": float(book.best_bid), "sz": float(ro.remaining_sz), "side": "B", "time": ts_ms}
+                )
+    return merged or None
+
+
 def run_shadow_evaluation_tick(
     data_root: Path,
     *,
@@ -475,10 +559,17 @@ def run_shadow_evaluation_tick(
                 growth_mode=bool(spec.growth_mode),
             )
 
-        runner = ShadowRunner(
+        eff_signal_fn = (
+            signal_fn
+            if signal_fn is not None
+            else (_make_live_shadow_signal(live_candidate_stats) if live_candidate_stats else _default_shadow_signal)
+        )
+        cp_path = _checkpoint_path(root)
+        runner = ShadowRunner.from_checkpoint(
+            cp_path,
             control_bundle=active,
             candidate_bundles=candidates,
-            signal_fn=signal_fn if signal_fn is not None else _default_shadow_signal,
+            signal_fn=eff_signal_fn,
             meta=meta,
             initial_equity_usd=100_000.0,
             registry=registry if registry.all_specs() else None,
@@ -486,7 +577,17 @@ def run_shadow_evaluation_tick(
 
         if books:
             snapshot_used = True
-            runner.step(books, trades_by_coin=trades_by_coin, ts_ms=ts_ms)
+            prev_runner_ts = runner._last_ts_ms
+            step_ts = max(ts_ms, prev_runner_ts) if prev_runner_ts is not None else ts_ms
+            eff_trades = _build_trades_with_book_crosses(
+                runner,
+                books,
+                trades_by_coin,
+                ts_ms=step_ts,
+                prev_ts_ms=prev_runner_ts,
+            )
+            runner.step(books, trades_by_coin=eff_trades, ts_ms=step_ts)
+            runner.save_checkpoint(cp_path)
 
         promoter = ForwardJudgePromoter()
         evaluated = [
@@ -513,14 +614,20 @@ def run_shadow_evaluation_tick(
                     promoted_version = promo_dec.candidate_config_version
 
     active_after = store.get_active(strategy_id) or active
+    live_build_sha = _resolve_live_build_sha(root, fallback=active_after.build_sha)
     approved_count = sum(1 for d in decisions_out if bool(d.get("approved", False)))
+    # Keep live_candidate_stats compact in report.json (strip internal live_target_weights dict)
+    report_live_stats = {
+        k: {sk: sv for sk, sv in v.items() if sk != "live_target_weights"}
+        for k, v in live_candidate_stats.items()
+    }
     report: dict[str, Any] = {
         "observed_at_ms": ts_ms,
         "action": "evaluate",
         "strategy_id": strategy_id,
         "active_config_version": active_after.config_version,
         "active_config_sha256": active_after.config_sha256,
-        "build_sha": active_after.build_sha,
+        "build_sha": live_build_sha,
         "candidates_count": len(candidates),
         "approved_count": approved_count,
         "promote_requested": bool(promote),
@@ -528,7 +635,7 @@ def run_shadow_evaluation_tick(
         "promoted_config_version": promoted_version,
         "snapshot_used": snapshot_used,
         "auto_discovered_candidates": auto_discovered,
-        "live_candidate_stats": live_candidate_stats,
+        "live_candidate_stats": report_live_stats,
         "decisions": decisions_out,
         "variants": variants_out,
     }

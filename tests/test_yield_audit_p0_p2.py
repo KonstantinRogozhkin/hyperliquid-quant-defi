@@ -444,6 +444,7 @@ def test_cex_dex_positive_basis_fast_track_and_squeeze_interval_guard(tmp_path: 
         require_funding_interval_match_on_squeeze=True,
         min_persistence_ticks=2,
         entry_apr_pct=10.5,
+        enforce_canonical_blacklist=False,
     )
     res = cxp.run_cex_dex_paper_tick(
         state_dir=cx_dir,

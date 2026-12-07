@@ -91,11 +91,11 @@ def test_typed_builders_produce_valid_dataclasses() -> None:
     assert opt.tc_aversion_gamma == pytest.approx(1.0)
     assert opt.default_one_way_cost_bps == pytest.approx(3.0)
     assert opt.max_coin_weight == pytest.approx(0.15)
-    assert opt.max_gross_leverage == pytest.approx(1.50)
+    assert opt.max_gross_leverage == pytest.approx(2.50)
     assert opt.max_net_dollar_frac == pytest.approx(0.02)
     assert opt.max_net_beta == pytest.approx(0.03)
     assert opt.max_directional_sleeve_weight == pytest.approx(0.05)
-    assert opt.min_trade_notional_usd == pytest.approx(25.0)
+    assert opt.min_trade_notional_usd == pytest.approx(50.0)
     assert opt.cap_to_intent_notional is True
 
     treasury = build_treasury_config_from_config()
@@ -107,7 +107,7 @@ def test_typed_builders_produce_valid_dataclasses() -> None:
     assert treasury.target_hlp_weight == pytest.approx(0.03)
     assert treasury.max_daily_hlp_inflow_weight == pytest.approx(0.015)
     assert treasury.hlp_lockup_hours == pytest.approx(96.0)
-    assert treasury.max_yield_stack_weight == pytest.approx(0.35)
+    assert treasury.max_yield_stack_weight == pytest.approx(0.50)
     assert treasury.min_yield_stack_liq_buffer_pct == pytest.approx(25.0)
 
     promo = build_promotion_policy_from_config()

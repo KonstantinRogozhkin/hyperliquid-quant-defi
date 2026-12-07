@@ -72,9 +72,9 @@ class Hip3PaperConfig:
     oracle_div_history_window: int = 24  # rolling window for median oracle divergence
     oracle_div_allowlist: tuple[str, ...] = ("SKHX", "AAOI", "UNITREE", "TTWO")  # F6 allowlist
     exit_oracle_div_bps: float = 35.0  # emergency exit if oracles diverge > 35 bps while held
-    max_l2_slip_bps: float = 6.0  # reject thin builder books with > 6 bps L2 VWAP slip
+    max_l2_slip_bps: float = 6.0  # reject thin builder books with > 6 bps L2 VWAP slip (ALO Growth Mode >=25% APR scales to 10 bps)
     min_exec_basis_bps: float = -5.0  # refuse entries starting deep underwater on L2 basis
-    max_book_mark_divergence_bps: float = 10.0  # reject stale/async L2 book vs mark basis divergence
+    max_book_mark_divergence_bps: float = 15.0  # reject stale/async L2 book vs mark basis divergence
     max_payback_hours: float = 72.0  # Live runner sets 24.0h; 72h default preserves unit-test compatibility
     use_taker_fees: bool = False  # F11: default to passive ALO maker fees
     use_passive_alo: bool = True  # F11: route entry & normal exit through Post-Only Maker (ALO)
@@ -159,6 +159,13 @@ class Hip3PaperConfig:
     enable_soft_persistence_entry: bool | None = None
     soft_persistence_starter_scale: float = 0.35
     soft_persistence_hurdle_mult: float = 1.25
+    # Clean ALO Growth-Mode soft-persistence starter (streak=1 at 0.35x when APR >= 20% & basis/liquidity clean)
+    enable_alo_soft_starter: bool = True
+    alo_soft_starter_scale: float = 0.35
+    alo_soft_starter_min_apr_pct: float = 20.0
+    # Calibrated oracle-div cap (never > 15.0 bps) for illiquid equity/commodity HIP-3 perps at >= 25% APR
+    equity_carry_oracle_div_cap_bps: float = 15.0
+    equity_carry_oracle_div_min_apr_pct: float = 25.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -522,13 +529,43 @@ def _resolve_hip3_data_root(state_dir: Path) -> Path:
     return parent
 
 
-def _is_oracle_median_blocked(base_symbol: str, med_oracle_div_bps: float, cfg: Hip3PaperConfig) -> bool:
-    if cfg.max_median_oracle_div_bps <= 0.0:
+def _is_oracle_median_blocked(
+    base_symbol: str,
+    med_oracle_div_bps: float,
+    cfg: Hip3PaperConfig,
+    *,
+    effective_cap_bps: float | None = None,
+) -> bool:
+    cap = float(effective_cap_bps) if effective_cap_bps is not None else float(cfg.max_median_oracle_div_bps)
+    if cap <= 0.0:
         return False
     allow = {str(s).strip().upper() for s in cfg.oracle_div_allowlist if str(s).strip()}
     if str(base_symbol or "").strip().upper() in allow:
         return False
-    return med_oracle_div_bps > cfg.max_median_oracle_div_bps
+    return med_oracle_div_bps > cap
+
+
+def _effective_hip3_oracle_caps(
+    opp: hip3.Hip3BuilderArbOpp,
+    cfg: Hip3PaperConfig,
+) -> tuple[float, float]:
+    """Resolve effective ``(max_oracle_div_bps, max_median_oracle_div_bps)`` never exceeding 15.0 bps."""
+    base_ora = float(cfg.max_oracle_div_bps)
+    base_med = float(cfg.max_median_oracle_div_bps)
+    is_equity_or_cmdty = str(opp.base_symbol or "").strip().upper() not in hip3.CRYPTO_24X7_BASES
+    if (
+        cfg.use_alo_maker_active
+        and cfg.require_growth_mode
+        and is_equity_or_cmdty
+        and not opp.oracle_risk_warning
+        and float(opp.spread_apr_pct) >= float(cfg.equity_carry_oracle_div_min_apr_pct)
+        and float(cfg.equity_carry_oracle_div_cap_bps) > base_ora
+    ):
+        cap_15 = min(15.0, float(cfg.equity_carry_oracle_div_cap_bps))
+        eff_ora = max(base_ora, cap_15)
+        eff_med = min(eff_ora, max(base_med, cap_15)) if base_med > 0.0 else base_med
+        return eff_ora, eff_med
+    return base_ora, base_med
 
 
 def estimate_carry_half_life_hours(
@@ -1718,18 +1755,22 @@ def run_hip3_paper_tick(
                 ewma_v = float(ewma_apr_by_key.get(k_opp, opp.spread_apr_pct))
                 med_ora = float(med_ora_by_key.get(k_opp, opp.oracle_divergence_bps))
             eff_gate_apr = ewma_v if cfg.use_ewma_entry_gate else opp.spread_apr_pct
+            eff_ora_cap_c, eff_med_base_c = _effective_hip3_oracle_caps(opp, cfg)
             high_apr_c = float(opp.spread_apr_pct) >= 100.0
             eff_med_cap_c = (
-                min(cfg.max_oracle_div_bps, max(cfg.max_median_oracle_div_bps, 12.0))
-                if (high_apr_c and cfg.max_median_oracle_div_bps > 0.0)
-                else cfg.max_median_oracle_div_bps
+                min(eff_ora_cap_c, max(eff_med_base_c, 12.0))
+                if (high_apr_c and eff_med_base_c > 0.0)
+                else eff_med_base_c
             )
             if (
                 opp.spread_apr_pct >= cfg.entry_apr_pct
                 and eff_gate_apr >= cfg.entry_apr_pct
                 and not opp.oracle_risk_warning
-                and opp.oracle_divergence_bps <= cfg.max_oracle_div_bps
-                and (not _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg) or (high_apr_c and med_ora <= eff_med_cap_c))
+                and opp.oracle_divergence_bps <= eff_ora_cap_c
+                and (
+                    not _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg, effective_cap_bps=eff_med_base_c)
+                    or (high_apr_c and med_ora <= eff_med_cap_c)
+                )
             ):
                 clean_keys.append(k_opp)
         if not nav_guard_triggered:
@@ -1859,18 +1900,19 @@ def run_hip3_paper_tick(
                 if not (allow_us_ovn or allow_us_wknd):
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="off_hours", detail="underlying_cash_closed", direction=opp_dir)
                     continue
-            if opp.oracle_risk_warning or opp.oracle_divergence_bps > cfg.max_oracle_div_bps:
+            eff_ora_cap_entry, eff_med_base_entry = _effective_hip3_oracle_caps(opp, cfg)
+            if opp.oracle_risk_warning or opp.oracle_divergence_bps > eff_ora_cap_entry:
                 gated_stats["skipped_oracle"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="oracle_div", detail=f"ora={opp.oracle_divergence_bps:.2f}bps>{cfg.max_oracle_div_bps:.1f}", direction=opp_dir)
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="oracle_div", detail=f"ora={opp.oracle_divergence_bps:.2f}bps>{eff_ora_cap_entry:.1f}", direction=opp_dir)
                 continue
             med_ora = float(med_ora_by_key.get(key, opp.oracle_divergence_bps))
             high_apr_carry = float(opp.spread_apr_pct) >= 100.0
             eff_med_ora_cap = (
-                min(cfg.max_oracle_div_bps, max(cfg.max_median_oracle_div_bps, 12.0))
-                if (high_apr_carry and cfg.max_median_oracle_div_bps > 0.0)
-                else cfg.max_median_oracle_div_bps
+                min(eff_ora_cap_entry, max(eff_med_base_entry, 12.0))
+                if (high_apr_carry and eff_med_base_entry > 0.0)
+                else eff_med_base_entry
             )
-            if _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg) and (not high_apr_carry or med_ora > eff_med_ora_cap):
+            if _is_oracle_median_blocked(opp.base_symbol, med_ora, cfg, effective_cap_bps=eff_med_base_entry) and (not high_apr_carry or med_ora > eff_med_ora_cap):
                 gated_stats["skipped_oracle"] += 1
                 gated_stats["skipped_oracle_median"] += 1
                 record_gate_rejection(
@@ -1880,7 +1922,7 @@ def run_hip3_paper_tick(
                     venue="hip3",
                     apr_pct=opp.spread_apr_pct,
                     reason="oracle_div_median",
-                    detail=f"med_ora={med_ora:.2f}bps>{cfg.max_median_oracle_div_bps:.1f}",
+                    detail=f"med_ora={med_ora:.2f}bps>{eff_med_base_entry:.1f}",
                     direction=opp_dir,
                 )
                 continue
@@ -1903,6 +1945,7 @@ def run_hip3_paper_tick(
             else:
                 eff_streak = local_streak
             soft_persistence_starter_used = False
+            chosen_soft_scale = eff_soft_persist_scale
             if eff_streak < cfg.min_clean_streak:
                 can_soft_persist = (
                     eff_soft_persist_enabled
@@ -1912,8 +1955,27 @@ def run_hip3_paper_tick(
                     and ((not cfg.use_ewma_entry_gate) or ewma_apr >= cfg.entry_apr_pct)
                     and (eff_streak >= 1 or float(opp.spread_apr_pct) >= eff_soft_persist_hurdle_mult * float(cfg.entry_apr_pct))
                 )
+                can_alo_soft_starter = (
+                    enable_soft_persistence_entry is not False
+                    and cfg.enable_soft_persistence_entry is not False
+                    and cfg.enable_alo_soft_starter
+                    and cfg.use_alo_maker_active
+                    and cfg.require_growth_mode
+                    and opp.both_growth_mode
+                    and len(positions) < cfg.max_slots
+                    and eff_streak >= 1
+                    and float(opp.spread_apr_pct) >= max(float(cfg.entry_apr_pct), float(cfg.alo_soft_starter_min_apr_pct))
+                    and ewma_apr > 0.0
+                    and ((not cfg.use_ewma_entry_gate) or ewma_apr >= cfg.entry_apr_pct)
+                    and float(opp.mark_basis_bps) >= float(cfg.min_exec_basis_bps)
+                    and not opp.oracle_risk_warning
+                )
                 if can_soft_persist:
                     soft_persistence_starter_used = True
+                    chosen_soft_scale = eff_soft_persist_scale
+                elif can_alo_soft_starter:
+                    soft_persistence_starter_used = True
+                    chosen_soft_scale = max(0.05, min(1.0, float(cfg.alo_soft_starter_scale)))
                 else:
                     gated_stats["skipped_streak"] += 1
                     record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="persistence", detail=f"streak={eff_streak}<{cfg.min_clean_streak}", direction=opp_dir)
@@ -1921,7 +1983,7 @@ def run_hip3_paper_tick(
 
             wknd_scale = max(0.05, min(1.0, float(cfg.weekend_slot_scale))) if allow_us_wknd else 1.0
             iso_scale = cfg.isolated_slot_scale if opp.any_only_isolated else 1.0
-            soft_scale = eff_soft_persist_scale if soft_persistence_starter_used else 1.0
+            soft_scale = chosen_soft_scale if soft_persistence_starter_used else 1.0
             eff_slot_scale = round(iso_scale * wknd_scale * soft_scale, 4)
             leg_notional = round(
                 cfg.slot_notional_usd * iso_scale * wknd_scale * soft_scale, 2
@@ -2014,7 +2076,17 @@ def run_hip3_paper_tick(
             eff_max_l2_slip = (
                 min(15.0, cfg.max_l2_slip_bps * 2.0)
                 if high_apr_carry
-                else cfg.max_l2_slip_bps
+                else (
+                    max(cfg.max_l2_slip_bps, 10.0)
+                    if (
+                        cfg.use_alo_maker_active
+                        and cfg.require_growth_mode
+                        and cfg.max_l2_slip_bps >= 6.0
+                        and float(opp.spread_apr_pct) >= 25.0
+                        and float(cfg.max_payback_hours) <= 72.0
+                    )
+                    else cfg.max_l2_slip_bps
+                )
             )
             exec_basis, l2_slip, full_ok = cds.compute_executable_cross_dex_entry_bps(
                 sb, sa, lb, la, short_hl=True, clip_usd=l2_eval_clip

@@ -41,7 +41,12 @@ from typing import Any
 import numpy as np
 
 from hl_quant.domain.instruments import EligibilityPolicy, InstrumentRegistry
-from hl_quant.execution_core import ExecutionCore, L2TopBook, PaperL2QueueAdapter
+from hl_quant.execution_core import (
+    ExecutionCore,
+    L2TopBook,
+    PaperL2QueueAdapter,
+    _PaperRestingOrder,
+)
 from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits
 
 __all__ = [
@@ -807,6 +812,178 @@ class ShadowRunner:
         }
         _atomic_write_json(Path(path), report)
         return report
+
+    def to_checkpoint(self, *, max_history: int = 5_000) -> dict[str, Any]:
+        """Serialize deterministic, JSON-safe runner state for multi-cron persistence."""
+        cap = max(1, int(max_history))
+        variants_doc: dict[str, Any] = {}
+        for vid, st in self._variants.items():
+            ad = st.adapter
+            fills_all = list(ad.fills)
+            dropped = max(0, len(fills_all) - cap)
+            saved_fills = fills_all[dropped:]
+            proc_idx = max(0, min(len(saved_fills), int(st.processed_fills_idx) - dropped))
+            resting_doc = [
+                {
+                    "oid": int(ro.oid), "cloid": str(ro.cloid), "coin": str(ro.coin), "side": str(ro.side),
+                    "limit_px": float(ro.limit_px), "orig_sz": float(ro.orig_sz),
+                    "remaining_sz": float(ro.remaining_sz), "filled_sz": float(ro.filled_sz),
+                    "queue_ahead_usd": float(ro.queue_ahead_usd), "reduce_only": bool(ro.reduce_only),
+                    "tif": str(ro.tif), "created_ms": int(ro.created_ms), "updated_ms": int(ro.updated_ms),
+                }
+                for _, ro in sorted(ad._resting_orders.items())
+            ]
+            variants_doc[vid] = {
+                "variant_id": st.variant_id, "config_version": st.bundle.config_version,
+                "config_sha256": st.bundle.config_sha256, "initial_equity_usd": float(st.initial_equity_usd),
+                "high_water_mark_usd": float(st.high_water_mark_usd), "last_equity_usd": float(st.last_equity_usd),
+                "max_drawdown_pct": float(st.max_drawdown_pct), "total_turnover_usd": float(st.total_turnover_usd),
+                "closed_trades_count": int(st.closed_trades_count),
+                "critical_invariant_breaches": int(st.critical_invariant_breaches),
+                "ticks": int(st.ticks), "first_ts_ms": st.first_ts_ms, "last_ts_ms": st.last_ts_ms,
+                "processed_fills_idx": proc_idx,
+                "tracked_positions": {str(k): float(v) for k, v in sorted((st.tracked_positions or {}).items())},
+                "returns": [[int(t), float(r)] for t, r in (st.returns or [])[-cap:]],
+                "adapter": {
+                    "cash_usd": float(ad.cash_usd), "realized_pnl_usd": float(ad.realized_pnl_usd),
+                    "fees_paid_usd": float(ad.fees_paid_usd),
+                    "positions": {str(k): float(v) for k, v in sorted(ad.positions.items())},
+                    "entry_prices": {str(k): float(v) for k, v in sorted(ad.entry_prices.items())},
+                    "fills": saved_fills, "resting_orders": resting_doc,
+                    "next_oid": int(ad._next_oid), "next_tid": int(ad._next_tid), "cloid_seq": int(ad._cloid_seq),
+                },
+            }
+        return {
+            "schema_version": 1, "strategy_id": self.control_bundle.strategy_id,
+            "control_config_version": self.control_bundle.config_version,
+            "control_config_sha256": self.control_bundle.config_sha256,
+            "candidate_hashes": {cid: self._variants[cid].bundle.config_sha256 for cid in self._candidate_ids},
+            "initial_equity_usd": float(self.initial_equity_usd),
+            "maker_fee_bps": float(self.maker_fee_bps), "taker_fee_bps": float(self.taker_fee_bps),
+            "step_seq": int(self._step_seq), "last_ts_ms": self._last_ts_ms, "variants": variants_doc,
+        }
+
+    def save_checkpoint(self, path: Path | str) -> Path:
+        """Atomically persist runner checkpoint JSON to ``path``."""
+        target = Path(path)
+        _atomic_write_json(target, self.to_checkpoint())
+        return target
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        checkpoint: Mapping[str, Any] | Path | str | None,
+        *,
+        control_bundle: ParameterBundle,
+        candidate_bundles: list[ParameterBundle],
+        signal_fn: SignalCallback,
+        meta: dict[str, AssetSpec],
+        initial_equity_usd: float = 100_000.0,
+        maker_fee_bps: float = 1.5,
+        taker_fee_bps: float = 4.5,
+        registry: InstrumentRegistry | None = None,
+        eligibility_policy: EligibilityPolicy | None = None,
+        risk_limits: RiskLimits | None = None,
+    ) -> ShadowRunner:
+        """Restore a persisted :class:`ShadowRunner`, resetting cleanly on bundle hash mismatch."""
+        def _fresh() -> ShadowRunner:
+            return cls(
+                control_bundle=control_bundle, candidate_bundles=candidate_bundles,
+                signal_fn=signal_fn, meta=meta, initial_equity_usd=initial_equity_usd,
+                maker_fee_bps=maker_fee_bps, taker_fee_bps=taker_fee_bps,
+                registry=registry, eligibility_policy=eligibility_policy, risk_limits=risk_limits,
+            )
+
+        runner = _fresh()
+        raw_doc: Any = checkpoint
+        if isinstance(checkpoint, (Path, str)):
+            cp_path = Path(checkpoint)
+            if not cp_path.is_file():
+                return runner
+            try:
+                raw_doc = json.loads(cp_path.read_text(encoding="utf-8"))
+            except Exception:
+                return runner
+        if (
+            not isinstance(raw_doc, Mapping)
+            or int(raw_doc.get("schema_version") or 0) != 1
+            or str(raw_doc.get("strategy_id") or "") != control_bundle.strategy_id
+            or str(raw_doc.get("control_config_sha256") or "") != control_bundle.config_sha256
+        ):
+            return runner
+        expected_cands = {cid: runner._variants[cid].bundle.config_sha256 for cid in runner._candidate_ids}
+        raw_cands = raw_doc.get("candidate_hashes")
+        if not isinstance(raw_cands, Mapping) or {str(k): str(v) for k, v in raw_cands.items()} != expected_cands:
+            return runner
+        try:
+            saved_eq = float(raw_doc.get("initial_equity_usd", -1.0))
+        except (TypeError, ValueError):
+            return runner
+        raw_variants = raw_doc.get("variants")
+        if not math.isfinite(saved_eq) or abs(saved_eq - runner.initial_equity_usd) > 1e-6 or not isinstance(raw_variants, Mapping):
+            return runner
+
+        try:
+            step_seq = max(0, int(raw_doc.get("step_seq") or 0))
+            last_ts_raw = raw_doc.get("last_ts_ms")
+            last_ts_ms = int(last_ts_raw) if last_ts_raw is not None else None
+            for vid, st in runner._variants.items():
+                vdoc = raw_variants.get(vid)
+                if not isinstance(vdoc, Mapping) or str(vdoc.get("config_sha256") or "") != st.bundle.config_sha256:
+                    return _fresh()
+                st.high_water_mark_usd = float(vdoc["high_water_mark_usd"])
+                st.last_equity_usd = float(vdoc["last_equity_usd"])
+                st.max_drawdown_pct = max(0.0, float(vdoc["max_drawdown_pct"]))
+                st.total_turnover_usd = max(0.0, float(vdoc["total_turnover_usd"]))
+                st.closed_trades_count = max(0, int(vdoc["closed_trades_count"]))
+                st.critical_invariant_breaches = max(0, int(vdoc["critical_invariant_breaches"]))
+                st.ticks = max(0, int(vdoc["ticks"]))
+                st.first_ts_ms = int(vdoc["first_ts_ms"]) if vdoc.get("first_ts_ms") is not None else None
+                st.last_ts_ms = int(vdoc["last_ts_ms"]) if vdoc.get("last_ts_ms") is not None else None
+                st.tracked_positions = {
+                    str(k): float(v) for k, v in (vdoc.get("tracked_positions") or {}).items()
+                    if math.isfinite(float(v)) and abs(float(v)) > 1e-12
+                }
+                st.returns = [
+                    (int(pair[0]), float(pair[1])) for pair in (vdoc.get("returns") or [])
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2 and math.isfinite(float(pair[1]))
+                ]
+                adoc = vdoc.get("adapter")
+                if not isinstance(adoc, Mapping):
+                    return _fresh()
+                ad = st.adapter
+                ad.cash_usd = float(adoc["cash_usd"])
+                ad.realized_pnl_usd = float(adoc["realized_pnl_usd"])
+                ad.fees_paid_usd = max(0.0, float(adoc["fees_paid_usd"]))
+                ad.positions = {
+                    str(k): float(v) for k, v in (adoc.get("positions") or {}).items()
+                    if math.isfinite(float(v)) and abs(float(v)) > 1e-12
+                }
+                ad.entry_prices = {
+                    str(k): float(v) for k, v in (adoc.get("entry_prices") or {}).items()
+                    if math.isfinite(float(v)) and float(v) > 0.0
+                }
+                ad.fills = [dict(f) for f in (adoc.get("fills") or []) if isinstance(f, Mapping)]
+                st.processed_fills_idx = max(0, min(len(ad.fills), int(vdoc.get("processed_fills_idx", len(ad.fills)))))
+                ad._resting_orders = {
+                    int(ro_d["oid"]): _PaperRestingOrder(
+                        oid=int(ro_d["oid"]), cloid=str(ro_d["cloid"]), coin=str(ro_d["coin"]),
+                        side=str(ro_d["side"]), limit_px=float(ro_d["limit_px"]), orig_sz=float(ro_d["orig_sz"]),
+                        remaining_sz=float(ro_d["remaining_sz"]), filled_sz=float(ro_d["filled_sz"]),
+                        queue_ahead_usd=float(ro_d["queue_ahead_usd"]), reduce_only=bool(ro_d["reduce_only"]),
+                        tif=str(ro_d.get("tif") or "Alo"), created_ms=int(ro_d["created_ms"]),
+                        updated_ms=int(ro_d["updated_ms"]),
+                    )
+                    for ro_d in (adoc.get("resting_orders") or []) if isinstance(ro_d, Mapping)
+                }
+                ad._next_oid = max(1, int(adoc.get("next_oid") or (max(ad._resting_orders, default=0) + 1)))
+                ad._next_tid = max(1, int(adoc.get("next_tid") or (len(ad.fills) + 1)))
+                ad._cloid_seq = max(0, int(adoc.get("cloid_seq") or 0))
+            runner._step_seq = step_seq
+            runner._last_ts_ms = last_ts_ms
+        except (KeyError, TypeError, ValueError):
+            return _fresh()
+        return runner
 
 
 # --------------------------------------------------------------------------- 3. ForwardJudgePromoter

@@ -115,6 +115,10 @@ class CrossDexPaperConfig:
     hard_flip_apr_pct: float = -20.0  # F7: confirmed negative funding flip threshold (%)
     emergency_flip_apr_pct: float = -50.0  # F7: 1-tick immediate exit on deep negative funding flip
     hard_flip_confirm_ticks: int = 2  # F7: consecutive negative-flip ticks when > emergency_flip_apr_pct
+    sustained_negative_apr_pct: float = -10.0  # Close clearly negative carry after consecutive ticks once EWMA collapses
+    sustained_negative_confirm_ticks: int = 2  # Consecutive spaced ticks at <= sustained_negative_apr_pct with collapsed EWMA
+    sustained_negative_min_hold_hours: float = 8.0  # Min hold/bleed hours (>6h dip guard) before sustained-negative-spread exit fires
+    sustained_negative_ewma_max_apr_pct: float = 0.0  # Require EWMA spread <= this ceiling so transient 1-tick noise is ignored
     ewma_exit_apr_pct: float = -18.0  # F7: EWMA(8h) sustained inversion exit threshold (%)
     exit_review_window_hours: float = 12.0  # F7: review window (8-12h) for holding loss vs exit cost
     exit_cost_bleed_ratio: float = 1.0  # F7: close soft exit only if holding loss > ratio * exit_cost
@@ -317,7 +321,7 @@ def _sanitize_cross_dex_position(raw_pos: dict[str, Any], cfg: CrossDexPaperConf
     pos["persistence_streak"] = max(0, _int_safe(pos.get("persistence_streak"), 0))
     pos["combo_persistence_streak"] = max(0, _int_safe(pos.get("combo_persistence_streak"), 0))
     pos["missing_quote_ticks"] = max(0, _int_safe(pos.get("missing_quote_ticks"), 0))
-    for streak_k in ("missing_streak", "hard_flip_streak", "ewma_exit_streak", "low_apr_streak", "underwater_roe_streak"):
+    for streak_k in ("missing_streak", "hard_flip_streak", "sustained_neg_streak", "ewma_exit_streak", "low_apr_streak", "underwater_roe_streak"):
         if streak_k in pos:
             pos[streak_k] = _sanitize_streak_val(pos.get(streak_k))
     for opt_k in ("limit_px", "entry_hl_limit_px", "entry_other_limit_px", "entry_alo_fill_prob", "mae_bps", "mfe_bps"):
@@ -1339,6 +1343,7 @@ def run_cross_dex_paper_tick(
             is_forced_liq
             or r_low.startswith("hard_")
             or r_low.startswith("emergency_")
+            or r_low.startswith("sustained_neg_")
             or "liq" in r_low
             or "oracle_div" in r_low
             or "missing" in r_low
@@ -1709,6 +1714,38 @@ def run_cross_dex_paper_tick(
                         pos.pop("low_apr_streak", None)
                         should_exit = False
 
+            # Sustained-negative-spread exit: prevent positions from bleeding clearly negative carry
+            # (e.g. <= -10% APR) behind 24h soft-exit / hysteresis guards or slow 24h-half-life EWMA inertia.
+            if not should_exit and float(cfg.sustained_negative_apr_pct) < 0.0:
+                if live_dir_apr <= float(cfg.sustained_negative_apr_pct):
+                    pos["sustained_neg_streak"] = pc.advance_streak(
+                        pos.get("sustained_neg_streak"),
+                        qualifies=True,
+                        now_ms=ts_ms,
+                        min_spacing_hours=cfg.min_streak_spacing_hours,
+                    )
+                    neg_streak_h = float(pos.get("neg_carry_streak_hours", 0.0))
+                    sustained_ewma_collapsed = pos_ewma <= float(cfg.sustained_negative_ewma_max_apr_pct)
+                    sustained_hyst_bleed_h = bool(
+                        cfg.enable_two_tier_exit_hysteresis
+                        and neg_streak_h
+                        >= max(
+                            float(cfg.sustained_negative_min_hold_hours),
+                            float(cfg.hysteresis_min_neg_hours),
+                        )
+                    )
+                    if (
+                        streak_count(pos["sustained_neg_streak"]) >= max(1, int(cfg.sustained_negative_confirm_ticks))
+                        and hours_held >= max(0.0, float(cfg.sustained_negative_min_hold_hours))
+                        and (sustained_ewma_collapsed or sustained_hyst_bleed_h)
+                    ):
+                        should_exit = True
+                        exit_reason = f"sustained_neg_spread({live_dir_apr:+.1f}%,ewma={pos_ewma:+.1f}%)"
+                else:
+                    pos.pop("sustained_neg_streak", None)
+            elif should_exit:
+                pos.pop("sustained_neg_streak", None)
+
             # Passive underwater ROE exit (evaluated uniformly across live_dir_apr regimes; resets on non-qualifying ticks)
             if not should_exit and cfg.enable_underwater_roe_exit:
                 locked_cap_uw = max(
@@ -1758,7 +1795,7 @@ def run_cross_dex_paper_tick(
             if (
                 cfg.enable_settlement_timing_overlay
                 and h is not None
-                and not str(exit_reason or "").startswith(("hard_", "split_margin_", "missing_"))
+                and not str(exit_reason or "").startswith(("hard_", "split_margin_", "missing_", "sustained_neg_"))
             ):
                 defer_exit, _defer_rsn = evaluate_settlement_timing_overlay(
                     ts_ms,
@@ -3058,6 +3095,44 @@ def run_cross_dex_paper_tick(
             positions[coin]["est_exit_cost_usd"] = round(est_exit, 4)
             positions[coin]["liquidation_net_pnl_usd"] = round(-entry_cost_usd - est_exit, 4)
             opened_coins.append(f"{coin}@{other_dex}")
+            hl_lim_valid = (
+                float(entry_hl_limit_px)
+                if (
+                    entry_hl_limit_px is not None
+                    and math.isfinite(float(entry_hl_limit_px))
+                    and float(entry_hl_limit_px) > 0.0
+                )
+                else None
+            )
+            oth_lim_valid = (
+                float(entry_other_limit_px)
+                if (
+                    entry_other_limit_px is not None
+                    and math.isfinite(float(entry_other_limit_px))
+                    and float(entry_other_limit_px) > 0.0
+                )
+                else None
+            )
+            if entry_tif == "Alo":
+                hl_mark_fb = _f(h.mark_px, 0.0)
+                oth_mark_fb = _f(oth.mark_px, 0.0)
+                trade_hl_limit_px = hl_lim_valid if hl_lim_valid is not None else (hl_mark_fb if hl_mark_fb > 0.0 else None)
+                trade_other_limit_px = (
+                    oth_lim_valid if oth_lim_valid is not None else (oth_mark_fb if oth_mark_fb > 0.0 else None)
+                )
+                trade_limit_px = (
+                    hl_lim_valid
+                    if hl_lim_valid is not None
+                    else (
+                        oth_lim_valid
+                        if oth_lim_valid is not None
+                        else (trade_hl_limit_px if trade_hl_limit_px is not None else trade_other_limit_px)
+                    )
+                )
+            else:
+                trade_hl_limit_px = hl_lim_valid
+                trade_other_limit_px = oth_lim_valid
+                trade_limit_px = hl_lim_valid if hl_lim_valid is not None else oth_lim_valid
             trade_rows.append(
                 {
                     "ts_ms": ts_ms,
@@ -3068,9 +3143,9 @@ def run_cross_dex_paper_tick(
                     "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
                     "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                     "execution_tif": entry_tif,
-                    "limit_px": entry_hl_limit_px,
-                    "entry_hl_limit_px": entry_hl_limit_px,
-                    "entry_other_limit_px": entry_other_limit_px,
+                    "limit_px": trade_limit_px,
+                    "entry_hl_limit_px": trade_hl_limit_px,
+                    "entry_other_limit_px": trade_other_limit_px,
                     "post_only_safe": entry_alo_post_only_safe,
                     "direction": direction,
                     "leg_notional_usd": eff_clip_usd,

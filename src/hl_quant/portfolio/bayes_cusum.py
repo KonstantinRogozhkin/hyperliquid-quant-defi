@@ -16,15 +16,19 @@ Pure stdlib math module (zero I/O, zero network, zero storage/SDK dependencies):
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 __all__ = [
     "EmpiricalBayesConfig",
     "EmpiricalBayesEstimate",
     "compute_empirical_bayes_sharpe",
+    "extract_ticks_parquet_sharpe",
+    "extract_ticks_parquet_sharpe_stats",
     "CusumDecayConfig",
     "CusumDecayState",
     "evaluate_cusum_alpha_decay",
@@ -115,6 +119,241 @@ def compute_empirical_bayes_sharpe(
         posterior_sharpe=float(posterior),
         confidence_scale=float(confidence_scale),
     )
+
+
+def _compute_annualized_sharpe_from_returns(
+    rets: Sequence[float],
+    *,
+    dt_hours: float,
+    annualization_hours: float = 8760.0,
+    vol_floor_hourly: float = 0.001,
+    clip_abs: float = 6.0,
+) -> float | None:
+    clean = [float(r) for r in rets if _is_finite_number(r)]
+    n = len(clean)
+    if n < 2:
+        return None
+    mean_r = sum(clean) / n
+    var_r = sum((r - mean_r) ** 2 for r in clean) / (n - 1)
+    std_r = math.sqrt(max(0.0, var_r))
+    dt_h = max(1.0 / 60.0, min(168.0, _finite(dt_hours, 1.0)))
+    ann_h = max(1.0, _finite(annualization_hours, 8760.0))
+    v_floor = max(1e-9, _finite(vol_floor_hourly, 0.001)) * math.sqrt(dt_h)
+    eff_std = max(std_r, v_floor)
+    sharpe = (mean_r / eff_std) * math.sqrt(ann_h / dt_h)
+    if not math.isfinite(sharpe):
+        return None
+    cap = max(0.5, _finite(clip_abs, 6.0))
+    return max(-cap, min(cap, float(sharpe)))
+
+
+def _median_positive_diff_hours(ts_ms: Sequence[float]) -> tuple[float, float]:
+    """Return ``(median_step_hours, total_span_hours)`` from sorted millisecond timestamps."""
+    clean = [float(t) for t in ts_ms if _is_finite_number(t) and float(t) > 0.0]
+    if len(clean) < 2:
+        return 1.0, 0.0
+    diffs = sorted(clean[i] - clean[i - 1] for i in range(1, len(clean)) if clean[i] > clean[i - 1])
+    span_h = max(0.0, (clean[-1] - clean[0]) / 3_600_000.0)
+    if not diffs:
+        return 1.0, span_h
+    mid = len(diffs) // 2
+    med_ms = diffs[mid] if len(diffs) % 2 == 1 else 0.5 * (diffs[mid - 1] + diffs[mid])
+    return max(1.0 / 60.0, min(168.0, med_ms / 3_600_000.0)), span_h
+
+
+def _read_state_json_mapping(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return dict(raw) if isinstance(raw, Mapping) else None
+
+
+def extract_ticks_parquet_sharpe_stats(
+    ticks_path: Path | str,
+    *,
+    max_obs: int = 168,
+    annualization_hours: float = 8760.0,
+    min_obs: int = 6,
+    vol_floor: float = 0.001,
+    clip_abs: float = 6.0,
+) -> tuple[float | None, float]:
+    """Compute honest annualized Sharpe and effective observation count from sleeve artifacts.
+
+    Priority order:
+    1. ``ticks.parquet`` equity / share-price return series (requires ``>= min_obs`` returns)
+       annualized using actual median timestamp spacing with a time-scaled volatility floor.
+    2. Sibling ``trades.parquet`` realized trade return series when ``ticks.parquet`` is missing
+       or too short.
+    3. Sibling ``state.json`` realized equity return vs ``starting_capital_usd`` (conservatively
+       shrunk) when neither parquet has ``>= min_obs`` observations; otherwise ``(None, 0.0)``.
+    """
+    path = Path(ticks_path)
+    sleeve_dir = path.parent
+    eff_max = max(2, int(max_obs))
+    eff_min = max(2, int(min_obs))
+    eff_ann = max(1.0, _finite(annualization_hours, 8760.0))
+    eff_vf = max(1e-9, _finite(vol_floor, 0.001))
+    eff_clip = max(0.5, _finite(clip_abs, 6.0))
+    observed_span_h = 0.0
+
+    # 1. Primary: ticks.parquet equity / share-price curve
+    if path.is_file():
+        try:
+            import pandas as pd
+
+            df = pd.read_parquet(path)
+        except Exception:
+            df = None
+        if df is not None and not df.empty:
+            work = df
+            ts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
+            if ts_col is not None:
+                try:
+                    ts_num = pd.to_numeric(work[ts_col], errors="coerce")
+                    valid_ts = ts_num.notna()
+                    if valid_ts.any():
+                        work = work.loc[valid_ts].copy()
+                        work["_eb_ts"] = ts_num.loc[valid_ts].astype("int64")
+                        work = work.sort_values("_eb_ts").drop_duplicates(subset=["_eb_ts"], keep="last")
+                        ts_col = "_eb_ts"
+                except Exception:
+                    ts_col = None
+
+            for val_col in ("share_price_net", "net_share_price", "share_price", "equity_usd", "net_equity_usd"):
+                if val_col not in work.columns:
+                    continue
+                vals_s = pd.to_numeric(work[val_col], errors="coerce")
+                valid_mask = vals_s.notna() & (vals_s > 0.0)
+                if int(valid_mask.sum()) < 2:
+                    continue
+                sub = work.loc[valid_mask].tail(eff_max + 1)
+                vals = [float(v) for v in pd.to_numeric(sub[val_col], errors="coerce").tolist() if _is_finite_number(v) and float(v) > 0.0]
+                ts_list = (
+                    [float(t) for t in pd.to_numeric(sub[ts_col], errors="coerce").tolist() if _is_finite_number(t)]
+                    if ts_col is not None and ts_col in sub.columns
+                    else []
+                )
+                dt_h, span_h = _median_positive_diff_hours(ts_list)
+                observed_span_h = max(observed_span_h, span_h)
+                rets = [
+                    (vals[i] - vals[i - 1]) / vals[i - 1]
+                    for i in range(1, len(vals))
+                    if vals[i - 1] > 0.0
+                ]
+                if len(rets) >= eff_min:
+                    sharpe = _compute_annualized_sharpe_from_returns(
+                        rets,
+                        dt_hours=dt_h,
+                        annualization_hours=eff_ann,
+                        vol_floor_hourly=eff_vf,
+                        clip_abs=eff_clip,
+                    )
+                    if sharpe is not None:
+                        eff_obs = min(float(len(rets)), max(1.0, span_h)) if span_h > 0.0 else float(len(rets))
+                        return sharpe, eff_obs
+                break
+
+    state_doc = _read_state_json_mapping(sleeve_dir / "state.json")
+
+    # 2. Fallback: sibling trades.parquet realized returns
+    trades_path = sleeve_dir / "trades.parquet"
+    if trades_path.is_file():
+        try:
+            import pandas as pd
+
+            tdf = pd.read_parquet(trades_path)
+        except Exception:
+            tdf = None
+        if tdf is not None and not tdf.empty:
+            t_rets: list[float] = []
+            for rcol, scale in (
+                ("return_pct", 0.01),
+                ("net_return_pct", 0.01),
+                ("pnl_pct", 0.01),
+                ("ret_bps", 1e-4),
+                ("return_bps", 1e-4),
+                ("net_return_bps", 1e-4),
+            ):
+                if rcol in tdf.columns:
+                    raw_s = pd.to_numeric(tdf[rcol], errors="coerce").dropna().tail(eff_max).tolist()
+                    t_rets = [float(v) * scale for v in raw_s if _is_finite_number(v)]
+                    if len(t_rets) >= eff_min:
+                        break
+            if len(t_rets) < eff_min:
+                pnl_col = next((c for c in ("net_pnl_usd", "realized_pnl_usd", "pnl_usd") if c in tdf.columns), None)
+                if pnl_col is not None:
+                    base_cap = (
+                        _finite(state_doc.get("starting_capital_usd"), 0.0)
+                        if state_doc is not None
+                        else 0.0
+                    )
+                    if base_cap <= 0.0 and state_doc is not None:
+                        base_cap = _finite(state_doc.get("equity_usd"), 0.0)
+                    ntl_col = next((c for c in ("notional_usd", "entry_notional_usd", "capital_usd") if c in tdf.columns), None)
+                    sub_t = tdf.tail(eff_max)
+                    pnls = pd.to_numeric(sub_t[pnl_col], errors="coerce").tolist()
+                    ntls = pd.to_numeric(sub_t[ntl_col], errors="coerce").tolist() if ntl_col else [base_cap] * len(pnls)
+                    cand_r: list[float] = []
+                    for p_v, d_v in zip(pnls, ntls):
+                        denom = float(d_v) if (_is_finite_number(d_v) and float(d_v) > 0.0) else base_cap
+                        if _is_finite_number(p_v) and denom > 0.0:
+                            cand_r.append(float(p_v) / denom)
+                    if len(cand_r) >= eff_min:
+                        t_rets = cand_r
+            if len(t_rets) >= eff_min:
+                ts_c = next((c for c in ("ts_ms", "close_ts_ms", "exit_ts_ms", "timestamp_ms") if c in tdf.columns), None)
+                dt_h = 24.0
+                if ts_c is not None:
+                    ts_vals = pd.to_numeric(tdf[ts_c], errors="coerce").dropna().tail(eff_max).tolist()
+                    dt_h, _ = _median_positive_diff_hours(sorted(float(v) for v in ts_vals if _is_finite_number(v)))
+                sharpe = _compute_annualized_sharpe_from_returns(
+                    t_rets,
+                    dt_hours=dt_h,
+                    annualization_hours=eff_ann,
+                    vol_floor_hourly=eff_vf,
+                    clip_abs=eff_clip,
+                )
+                if sharpe is not None:
+                    return sharpe, float(len(t_rets))
+
+    # 3. Fallback: sibling state.json cumulative return vs starting_capital_usd (shrunk conservatively)
+    if state_doc is not None:
+        eq_val = _finite(state_doc.get("equity_usd"), 0.0)
+        start_val = _finite(state_doc.get("starting_capital_usd"), 0.0)
+        if eq_val > 0.0 and start_val > 0.0 and abs(eq_val - start_val) > 1e-6:
+            ret = (eq_val / start_val) - 1.0
+            elapsed_h = observed_span_h
+            if elapsed_h <= 0.0:
+                end_ms = _finite(state_doc.get("last_tick_ms") or state_doc.get("ts_ms"), 0.0)
+                start_ms = _finite(state_doc.get("started_at_ms") or state_doc.get("created_at_ms"), 0.0)
+                if end_ms > start_ms > 0.0:
+                    elapsed_h = (end_ms - start_ms) / 3_600_000.0
+            if elapsed_h <= 0.0:
+                elapsed_h = 24.0
+            ann_ret = ret * (eff_ann / max(24.0, elapsed_h + 168.0))
+            sharpe = max(-eff_clip, min(eff_clip, ann_ret / 0.15))
+            if math.isfinite(sharpe):
+                return float(sharpe), max(1.0, min(6.0, elapsed_h / 24.0))
+
+    return None, 0.0
+
+
+def extract_ticks_parquet_sharpe(
+    ticks_path: Path | str,
+    *,
+    max_obs: int = 168,
+    annualization_hours: float = 8760.0,
+) -> float | None:
+    """Compute honest annualized Sharpe from ``ticks.parquet`` with safe fallbacks to ``trades.parquet``/``state.json``."""
+    sharpe, _ = extract_ticks_parquet_sharpe_stats(
+        ticks_path,
+        max_obs=max_obs,
+        annualization_hours=annualization_hours,
+    )
+    return sharpe
 
 
 @dataclass(frozen=True, slots=True)

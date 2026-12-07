@@ -13,7 +13,13 @@ Design invariants (ADR-001 v2.1):
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import contextlib
 from dataclasses import dataclass
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 import json
 import logging
 import math
@@ -29,6 +35,45 @@ from hl_quant.domain.contracts import (
     OrderState,
     fill_dedup_key,
     generate_cloid,
+)
+from hl_quant.storage.ledger_sqlite import (
+    DEFAULT_BUSY_TIMEOUT_MS as _DEFAULT_BUSY_TIMEOUT_MS,
+)
+from hl_quant.storage.ledger_sqlite import (
+    DEFAULT_CHECKPOINT_INTERVAL_SEC as _DEFAULT_CHECKPOINT_INTERVAL_SEC,
+)
+from hl_quant.storage.ledger_sqlite import (
+    DEFAULT_CHECKPOINT_WRITES as _DEFAULT_CHECKPOINT_WRITES,
+)
+from hl_quant.storage.ledger_sqlite import (
+    DEFAULT_WAL_AUTOCHECKPOINT as _DEFAULT_WAL_AUTOCHECKPOINT,
+)
+from hl_quant.storage.ledger_sqlite import (
+    SCHEMA_SQL as _SCHEMA_SQL,
+)
+from hl_quant.storage.ledger_sqlite import (
+    WAL_CHECKPOINT_MODES as _WAL_CHECKPOINT_MODES,
+)
+from hl_quant.storage.ledger_sqlite import (
+    compact_and_rollover_db,
+    fold_order_rows,
+    open_rw_connection,
+    quarantine_corrupt_files,
+)
+from hl_quant.storage.ledger_sqlite import (
+    env_nonneg_float as _env_nonneg_float,
+)
+from hl_quant.storage.ledger_sqlite import (
+    env_nonneg_int as _env_nonneg_int,
+)
+from hl_quant.storage.ledger_sqlite import (
+    get_path_rlock as _get_path_rlock,
+)
+from hl_quant.storage.ledger_sqlite import (
+    is_corruption_error as _is_corruption_error,
+)
+from hl_quant.storage.ledger_sqlite import (
+    resolve_synchronous_mode as _resolve_synchronous_mode,
 )
 
 __all__ = [
@@ -47,21 +92,6 @@ _BUY_SIDES = frozenset({"buy", "b", "long", "bid"})
 _SELL_SIDES = frozenset({"sell", "s", "a", "short", "ask"})
 
 _logger = logging.getLogger(__name__)
-_WAL_CHECKPOINT_MODES = frozenset({"PASSIVE", "FULL", "RESTART", "TRUNCATE"})
-_CORRUPTION_ERR_TOKENS = (
-    "file is not a database",
-    "database disk image is malformed",
-    "malformed",
-    "corrupt",
-    "not a valid sqlite",
-)
-
-
-def _is_corruption_error(exc: sqlite3.DatabaseError) -> bool:
-    if not isinstance(exc, sqlite3.OperationalError):
-        return True
-    msg = str(exc).lower()
-    return any(tok in msg for tok in _CORRUPTION_ERR_TOKENS)
 
 _UNTRACKED_EVENT_TYPES: frozenset[str] = frozenset(
     {
@@ -188,263 +218,141 @@ def _side_sign(side: str) -> float:
     return 0.0
 
 
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS order_events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts_ms INTEGER NOT NULL,
-    event_type TEXT NOT NULL,
-    cloid TEXT NOT NULL,
-    oid INTEGER,
-    venue TEXT NOT NULL,
-    strategy_id TEXT NOT NULL,
-    coin TEXT NOT NULL,
-    side TEXT NOT NULL,
-    tif TEXT NOT NULL,
-    reduce_only INTEGER NOT NULL DEFAULT 0,
-    limit_px REAL,
-    order_sz REAL,
-    fill_sz REAL NOT NULL DEFAULT 0.0,
-    fill_px REAL,
-    fee_usd REAL NOT NULL DEFAULT 0.0,
-    dedup_key TEXT UNIQUE,
-    payload_json TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS reconciliation_runs (
-    run_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts_ms INTEGER NOT NULL,
-    ok INTEGER NOT NULL,
-    breaches_json TEXT NOT NULL,
-    summary_json TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_order_events_cloid_seq ON order_events (cloid, seq);
-CREATE INDEX IF NOT EXISTS idx_order_events_oid ON order_events (oid);
-CREATE INDEX IF NOT EXISTS idx_order_events_coin_ts ON order_events (coin, ts_ms);
-CREATE INDEX IF NOT EXISTS idx_order_events_event_type ON order_events (event_type);
-
-CREATE TRIGGER IF NOT EXISTS trg_order_events_no_update
-BEFORE UPDATE ON order_events
-BEGIN
-    SELECT RAISE(ABORT, 'order_events is append-only');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_order_events_no_delete
-BEFORE DELETE ON order_events
-BEGIN
-    SELECT RAISE(ABORT, 'order_events is append-only');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_reconciliation_runs_no_update
-BEFORE UPDATE ON reconciliation_runs
-BEGIN
-    SELECT RAISE(ABORT, 'reconciliation_runs is append-only');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_reconciliation_runs_no_delete
-BEFORE DELETE ON reconciliation_runs
-BEGIN
-    SELECT RAISE(ABORT, 'reconciliation_runs is append-only');
-END;
-"""
-
-
 def _fold_rows(rows: list[sqlite3.Row]) -> OrderRecord | None:
-    lifecycle_rows = [r for r in rows if str(r["event_type"]) not in _UNTRACKED_EVENT_TYPES]
-    if not lifecycle_rows:
-        return None
-
-    first = lifecycle_rows[0]
-    cloid = str(first["cloid"])
-    oid: int | None = None
-    venue = str(first["venue"])
-    strategy_id = str(first["strategy_id"])
-    coin = str(first["coin"])
-    side = str(first["side"])
-    tif = str(first["tif"])
-    reduce_only = bool(first["reduce_only"])
-    limit_px: float | None = None
-    order_sz: float | None = None
-    filled_sz = 0.0
-    fill_notional = 0.0
-    weighted_fill_sz = 0.0
-    cum_fee_usd = 0.0
-    created_ms = int(first["ts_ms"])
-    updated_ms = created_ms
-    state = OrderState.PENDING_SUBMIT
-
-    for row in lifecycle_rows:
-        ev = OrderEventType(str(row["event_type"]))
-        ts_v = int(row["ts_ms"])
-        if ts_v < created_ms:
-            created_ms = ts_v
-        if ts_v > updated_ms:
-            updated_ms = ts_v
-
-        if row["oid"] is not None:
-            oid = int(row["oid"])
-        if not venue and row["venue"]:
-            venue = str(row["venue"])
-        if not strategy_id and row["strategy_id"]:
-            strategy_id = str(row["strategy_id"])
-        if not coin and row["coin"]:
-            coin = str(row["coin"])
-        if not side and row["side"]:
-            side = str(row["side"])
-        if ev in {OrderEventType.INTENT_CREATED, OrderEventType.ORDER_SUBMITTED, OrderEventType.ORDER_ACK_RESTING}:
-            if row["tif"]:
-                tif = str(row["tif"])
-            reduce_only = bool(row["reduce_only"])
-        if row["limit_px"] is not None:
-            limit_px = float(row["limit_px"])
-        if row["order_sz"] is not None:
-            order_sz = float(row["order_sz"])
-
-        f_sz = float(row["fill_sz"] or 0.0)
-        f_px = float(row["fill_px"]) if row["fill_px"] is not None else None
-        fee_v = float(row["fee_usd"] or 0.0)
-        if f_sz > 0.0:
-            filled_sz += f_sz
-            if f_px is not None:
-                fill_notional += f_sz * f_px
-                weighted_fill_sz += f_sz
-        cum_fee_usd += fee_v
-
-        if ev == OrderEventType.INTENT_CREATED:
-            state = OrderState.PENDING_SUBMIT
-        elif ev == OrderEventType.ORDER_SUBMITTED:
-            if state == OrderState.PENDING_SUBMIT:
-                state = OrderState.SUBMITTED
-        elif ev == OrderEventType.ORDER_ACK_RESTING:
-            if state in {OrderState.PENDING_SUBMIT, OrderState.SUBMITTED}:
-                state = OrderState.PARTIALLY_FILLED if filled_sz > 0.0 else OrderState.OPEN
-        elif ev == OrderEventType.ORDER_PARTIAL_FILL:
-            if order_sz is not None and order_sz > 0.0 and filled_sz >= order_sz - 1e-9:
-                state = OrderState.FILLED
-            elif state in NON_TERMINAL_STATES:
-                state = OrderState.PARTIALLY_FILLED
-        elif ev == OrderEventType.ORDER_FILLED:
-            state = OrderState.FILLED
-        elif ev == OrderEventType.ORDER_REJECTED:
-            state = OrderState.REJECTED
-        elif ev == OrderEventType.CANCEL_REQUESTED:
-            if state in NON_TERMINAL_STATES:
-                state = OrderState.CANCEL_PENDING
-        elif ev == OrderEventType.ORDER_CANCELLED:
-            state = OrderState.CANCELLED
-        elif ev == OrderEventType.RECONCILED_OPEN:
-            if filled_sz > 0.0 and (order_sz is None or filled_sz < order_sz - 1e-9):
-                state = OrderState.PARTIALLY_FILLED
-            else:
-                state = OrderState.OPEN
-        elif ev == OrderEventType.RECONCILED_FILLED:
-            state = OrderState.FILLED
-        elif ev == OrderEventType.RECONCILED_CANCELLED:
-            state = OrderState.CANCELLED
-        elif ev == OrderEventType.LOST_IN_FLIGHT:
-            state = OrderState.LOST_IN_FLIGHT
-
-    avg_fill_px = (fill_notional / weighted_fill_sz) if weighted_fill_sz > 0.0 else None
-    return OrderRecord(
-        cloid=cloid,
-        oid=oid,
-        venue=venue,
-        strategy_id=strategy_id,
-        coin=coin,
-        side=side,
-        tif=tif,
-        reduce_only=reduce_only,
-        state=state,
-        limit_px=limit_px,
-        order_sz=order_sz,
-        filled_sz=filled_sz,
-        avg_fill_px=avg_fill_px,
-        cum_fee_usd=cum_fee_usd,
-        created_ms=created_ms,
-        updated_ms=updated_ms,
-        event_count=len(lifecycle_rows),
-    )
+    return fold_order_rows(rows, OrderRecord)
 
 
 class OrderLedger:
     """Append-only SQLite WAL order event store and startup reconciler."""
 
-    def __init__(self, db_path: Path | str, *, read_only: bool = False) -> None:
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        read_only: bool = False,
+        synchronous: str | None = None,
+        busy_timeout_ms: int = _DEFAULT_BUSY_TIMEOUT_MS,
+        wal_autocheckpoint: int = _DEFAULT_WAL_AUTOCHECKPOINT,
+        checkpoint_every_writes: int | None = None,
+        checkpoint_interval_sec: float | None = None,
+        max_db_bytes: int | None = None,
+    ) -> None:
         self.db_path = Path(db_path)
+        self.lock_path = Path(f"{self.db_path}.lock")
         self.read_only = bool(read_only)
+        self._synchronous_mode = _resolve_synchronous_mode(synchronous)
+        self._busy_timeout_ms = max(1_000, int(busy_timeout_ms))
+        self._wal_autocheckpoint = max(100, int(wal_autocheckpoint))
+        self._checkpoint_every_writes = (
+            max(1, int(checkpoint_every_writes))
+            if checkpoint_every_writes is not None
+            else max(1, _env_nonneg_int("HL_LEDGER_CHECKPOINT_WRITES", _DEFAULT_CHECKPOINT_WRITES))
+        )
+        self._checkpoint_interval_sec = (
+            max(1.0, float(checkpoint_interval_sec))
+            if checkpoint_interval_sec is not None
+            else max(1.0, _env_nonneg_float("HL_LEDGER_CHECKPOINT_SEC", _DEFAULT_CHECKPOINT_INTERVAL_SEC))
+        )
+        if max_db_bytes is not None:
+            self._max_db_bytes = max(0, int(max_db_bytes))
+        else:
+            env_mb = _env_nonneg_float("HL_LEDGER_MAX_DB_MB", 0.0)
+            self._max_db_bytes = int(env_mb * 1024 * 1024) if env_mb > 0.0 else 0
+
+        self._rlock = _get_path_rlock(self.lock_path)
+        self._lock_depth = 0
+        self._lock_fd: int | None = None
+        self._writes_since_checkpoint = 0
+        self._last_checkpoint_mono = time.monotonic()
         self._conn: sqlite3.Connection | None = None
 
         if self.read_only:
             uri = f"file:{self.db_path.resolve()}?mode=ro"
-            self._conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+            self._conn = sqlite3.connect(uri, uri=True, timeout=self._busy_timeout_ms / 1000.0)
             self._conn.row_factory = sqlite3.Row
-            self._conn.execute("PRAGMA busy_timeout=5000;")
+            self._conn.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms};")
         else:
             self._conn = self._open_rw_with_recovery()
 
-    def _open_rw(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-        try:
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=FULL;")
-            conn.execute("PRAGMA busy_timeout=5000;")
-            conn.execute("PRAGMA foreign_keys=ON;")
-            conn.executescript(_SCHEMA_SQL)
-            conn.execute("SELECT seq FROM order_events LIMIT 1;").fetchone()
-            conn.execute("SELECT run_id FROM reconciliation_runs LIMIT 1;").fetchone()
-            conn.commit()
-            return conn
-        except Exception:
+    @contextlib.contextmanager
+    def _file_lock(self, *, shared: bool = False) -> Iterator[None]:
+        """Acquire re-entrant thread RLock + POSIX advisory ``fcntl.flock`` on ``<db_path>.lock``."""
+        with self._rlock:
+            if self._lock_depth > 0:
+                self._lock_depth += 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth -= 1
+                return
+
+            fd: int | None = None
+            if fcntl is not None:
+                try:
+                    if not self.read_only:
+                        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+                    flags = os.O_RDONLY if (self.read_only and shared) else (os.O_CREAT | os.O_RDWR)
+                    fd = os.open(str(self.lock_path), flags, 0o644)
+                    lock_op = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+                    fcntl.flock(fd, lock_op)
+                except OSError:
+                    if fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                        fd = None
+                    if not self.read_only:
+                        raise
+
+            self._lock_fd = fd
+            self._lock_depth = 1
             try:
-                conn.close()
-            except Exception:
-                pass
-            raise
+                yield
+            finally:
+                self._lock_depth = 0
+                self._lock_fd = None
+                if fd is not None:
+                    try:
+                        if fcntl is not None:
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+    def _open_rw(self) -> sqlite3.Connection:
+        return open_rw_connection(
+            self.db_path,
+            schema_sql=_SCHEMA_SQL,
+            busy_timeout_ms=self._busy_timeout_ms,
+            wal_autocheckpoint=self._wal_autocheckpoint,
+            synchronous_mode=self._synchronous_mode,
+        )
 
     def _quarantine_corrupt_files(self, exc: BaseException) -> list[Path]:
-        ts_ms = int(time.time() * 1000)
-        quarantined: list[Path] = []
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            src = Path(f"{self.db_path}{suffix}")
-            if not src.exists():
-                continue
-            dst = Path(f"{src}.corrupt.{ts_ms}")
-            idx = 1
-            while dst.exists():
-                dst = Path(f"{src}.corrupt.{ts_ms}.{idx}")
-                idx += 1
-            try:
-                src.replace(dst)
-                quarantined.append(dst)
-            except FileNotFoundError:
-                continue
-        if quarantined:
-            _logger.warning(
-                "Quarantined corrupt OrderLedger SQLite file(s) %s after error: %s",
-                [str(p) for p in quarantined],
-                exc,
-            )
-        return quarantined
+        return quarantine_corrupt_files(self.db_path, exc)
 
     def _open_rw_with_recovery(self) -> sqlite3.Connection:
-        try:
-            if self.db_path.is_file():
-                st_size = self.db_path.stat().st_size
-                if st_size > 0:
-                    with self.db_path.open("rb") as fh:
-                        header = fh.read(16)
-                    if header != b"SQLite format 3\x00":
-                        raise sqlite3.DatabaseError(
-                            f"file is not a database (invalid header size={st_size})"
-                        )
-            return self._open_rw()
-        except sqlite3.DatabaseError as exc:
-            if not _is_corruption_error(exc):
-                raise
-            self._quarantine_corrupt_files(exc)
-            return self._open_rw()
+        with self._file_lock():
+            try:
+                if self.db_path.is_file():
+                    st_size = self.db_path.stat().st_size
+                    if st_size > 0:
+                        with self.db_path.open("rb") as fh:
+                            header = fh.read(16)
+                        if header != b"SQLite format 3\x00":
+                            raise sqlite3.DatabaseError(
+                                f"file is not a database (invalid header size={st_size})"
+                            )
+                return self._open_rw()
+            except sqlite3.DatabaseError as exc:
+                if not _is_corruption_error(exc):
+                    raise
+                self._quarantine_corrupt_files(exc)
+                return self._open_rw()
 
     def wal_checkpoint(self, mode: str = "TRUNCATE") -> tuple[int, int, int] | None:
         """Execute ``PRAGMA wal_checkpoint(<mode>)`` on a read-write ledger connection."""
@@ -453,11 +361,67 @@ class OrderLedger:
         mode_norm = str(mode or "TRUNCATE").strip().upper()
         if mode_norm not in _WAL_CHECKPOINT_MODES:
             raise ValueError(f"Unsupported WAL checkpoint mode: {mode!r}")
-        conn = self._require_conn()
-        row = conn.execute(f"PRAGMA wal_checkpoint({mode_norm});").fetchone()
-        if row is None:
+        with self._file_lock():
+            conn = self._require_conn()
+            row = conn.execute(f"PRAGMA wal_checkpoint({mode_norm});").fetchone()
+            self._writes_since_checkpoint = 0
+            self._last_checkpoint_mono = time.monotonic()
+            if row is None:
+                return None
+            return (int(row[0]), int(row[1]), int(row[2]))
+
+    def _maybe_auto_checkpoint(self) -> None:
+        if self.read_only or self._writes_since_checkpoint <= 0:
+            return
+        now_mono = time.monotonic()
+        due_writes = self._writes_since_checkpoint >= self._checkpoint_every_writes
+        due_time = (now_mono - self._last_checkpoint_mono) >= self._checkpoint_interval_sec
+        if not (due_writes or due_time):
+            return
+        try:
+            self.wal_checkpoint("TRUNCATE")
+        except sqlite3.DatabaseError:
+            self._writes_since_checkpoint = 0
+            self._last_checkpoint_mono = now_mono
+        if self._max_db_bytes > 0:
+            try:
+                self.rotate_if_oversized(max_db_bytes=self._max_db_bytes)
+            except Exception:
+                pass
+
+    def rotate_if_oversized(
+        self,
+        *,
+        max_db_bytes: int,
+        max_archives: int = 2,
+        now_ms: int | None = None,
+    ) -> Path | None:
+        """Archive and rollover an oversized DB while preserving append-only immutability."""
+        if self.read_only or max_db_bytes <= 0:
             return None
-        return (int(row[0]), int(row[1]), int(row[2]))
+        with self._file_lock():
+            conn = self._require_conn()
+            archive_path, new_conn = compact_and_rollover_db(
+                db_path=self.db_path,
+                conn=conn,
+                schema_sql=_SCHEMA_SQL,
+                busy_timeout_ms=self._busy_timeout_ms,
+                wal_autocheckpoint=self._wal_autocheckpoint,
+                synchronous_mode=self._synchronous_mode,
+                max_db_bytes=max_db_bytes,
+                max_archives=max_archives,
+                now_ms=now_ms,
+                hot_backup_fn=self.hot_backup,
+                open_orders=self.get_open_orders(),
+                get_net_positions_fn=lambda v: self.get_net_positions(venue=v),
+                last_fill_prices_fn=lambda v: self._last_fill_prices(venue=v),
+                side_sign_fn=_side_sign,
+            )
+            self._conn = new_conn
+            if archive_path is not None:
+                self._writes_since_checkpoint = 0
+                self._last_checkpoint_mono = time.monotonic()
+            return archive_path
 
     def _require_conn(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -472,6 +436,11 @@ class OrderLedger:
 
     def close(self) -> None:
         if self._conn is not None:
+            if not self.read_only and self._writes_since_checkpoint > 0:
+                try:
+                    self.wal_checkpoint("TRUNCATE")
+                except Exception:
+                    pass
             self._conn.close()
             self._conn = None
 
@@ -514,35 +483,38 @@ class OrderLedger:
         payload_json = json.dumps(payload if payload is not None else {}, allow_nan=False, default=str)
 
         try:
-            with conn:
-                cur = conn.execute(
-                    """
-                    INSERT INTO order_events (
-                        ts_ms, event_type, cloid, oid, venue, strategy_id, coin, side, tif,
-                        reduce_only, limit_px, order_sz, fill_sz, fill_px, fee_usd, dedup_key, payload_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ts_v,
-                        ev,
-                        str(cloid),
-                        oid_v,
-                        str(venue),
-                        str(strategy_id),
-                        str(coin),
-                        str(side),
-                        str(tif),
-                        1 if reduce_only else 0,
-                        lim_px_v,
-                        ord_sz_v,
-                        fill_sz_v,
-                        fill_px_v,
-                        fee_v,
-                        dedup_v,
-                        payload_json,
-                    ),
-                )
-            return int(cur.lastrowid) if cur.lastrowid is not None else None
+            with self._file_lock():
+                with conn:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO order_events (
+                            ts_ms, event_type, cloid, oid, venue, strategy_id, coin, side, tif,
+                            reduce_only, limit_px, order_sz, fill_sz, fill_px, fee_usd, dedup_key, payload_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ts_v,
+                            ev,
+                            str(cloid),
+                            oid_v,
+                            str(venue),
+                            str(strategy_id),
+                            str(coin),
+                            str(side),
+                            str(tif),
+                            1 if reduce_only else 0,
+                            lim_px_v,
+                            ord_sz_v,
+                            fill_sz_v,
+                            fill_px_v,
+                            fee_v,
+                            dedup_v,
+                            payload_json,
+                        ),
+                    )
+                self._writes_since_checkpoint += 1
+                self._maybe_auto_checkpoint()
+                return int(cur.lastrowid) if cur.lastrowid is not None else None
         except sqlite3.IntegrityError:
             if dedup_v is not None:
                 return None
@@ -576,41 +548,42 @@ class OrderLedger:
             fill_payload["tid"] = tid
         effective_ts = int(ts_ms) if ts_ms is not None else int(fill_payload.get("time") or int(time.time() * 1000))
 
-        existing = self.get_order(cloid)
-        effective_oid = oid if oid is not None else (existing.oid if existing is not None else None)
-        dkey = fill_dedup_key(
-            fill_payload,
-            coin=coin,
-            oid=effective_oid,
-            side=side,
-            sz=f_sz,
-            ts_ms=effective_ts,
-        )
+        with self._file_lock():
+            existing = self.get_order(cloid)
+            effective_oid = oid if oid is not None else (existing.oid if existing is not None else None)
+            dkey = fill_dedup_key(
+                fill_payload,
+                coin=coin,
+                oid=effective_oid,
+                side=side,
+                sz=f_sz,
+                ts_ms=effective_ts,
+            )
 
-        cum_filled = (existing.filled_sz if existing is not None else 0.0) + f_sz
-        order_sz = existing.order_sz if existing is not None else None
-        complete = bool(is_complete) or (order_sz is not None and order_sz > 0.0 and cum_filled >= order_sz - 1e-9)
-        ev_type = OrderEventType.ORDER_FILLED if complete else OrderEventType.ORDER_PARTIAL_FILL
+            cum_filled = (existing.filled_sz if existing is not None else 0.0) + f_sz
+            order_sz = existing.order_sz if existing is not None else None
+            complete = bool(is_complete) or (order_sz is not None and order_sz > 0.0 and cum_filled >= order_sz - 1e-9)
+            ev_type = OrderEventType.ORDER_FILLED if complete else OrderEventType.ORDER_PARTIAL_FILL
 
-        return self.append_event(
-            ev_type,
-            cloid=cloid,
-            venue=venue,
-            strategy_id=strategy_id,
-            coin=coin,
-            side=side,
-            tif=existing.tif if existing is not None else "Alo",
-            reduce_only=existing.reduce_only if existing is not None else False,
-            oid=effective_oid,
-            limit_px=existing.limit_px if existing is not None else None,
-            order_sz=order_sz,
-            fill_sz=f_sz,
-            fill_px=f_px,
-            fee_usd=fee_v,
-            dedup_key=dkey,
-            payload=fill_payload,
-            ts_ms=effective_ts,
-        )
+            return self.append_event(
+                ev_type,
+                cloid=cloid,
+                venue=venue,
+                strategy_id=strategy_id,
+                coin=coin,
+                side=side,
+                tif=existing.tif if existing is not None else "Alo",
+                reduce_only=existing.reduce_only if existing is not None else False,
+                oid=effective_oid,
+                limit_px=existing.limit_px if existing is not None else None,
+                order_sz=order_sz,
+                fill_sz=f_sz,
+                fill_px=f_px,
+                fee_usd=fee_v,
+                dedup_key=dkey,
+                payload=fill_payload,
+                ts_ms=effective_ts,
+            )
 
     def get_order(self, cloid: str) -> OrderRecord | None:
         """Fold all lifecycle events for ``cloid`` into an immutable ``OrderRecord``."""
@@ -744,6 +717,35 @@ class OrderLedger:
         ts_v = int(now_ms if now_ms is not None else time.time() * 1000)
         foreign_c = {str(c) for c in (foreign_coins or set()) if c}
         foreign_oids = {int(o) for o in (foreign_order_oids or set())}
+
+        with self._file_lock():
+            return self._reconcile_on_boot_locked(
+                conn=conn,
+                exchange_open_orders=exchange_open_orders,
+                exchange_positions=exchange_positions,
+                recent_fills=recent_fills,
+                venue=venue,
+                foreign_c=foreign_c,
+                foreign_oids=foreign_oids,
+                max_pos_drift_usd=max_pos_drift_usd,
+                mark_prices=mark_prices,
+                ts_v=ts_v,
+            )
+
+    def _reconcile_on_boot_locked(
+        self,
+        *,
+        conn: sqlite3.Connection,
+        exchange_open_orders: list[dict[str, Any]],
+        exchange_positions: dict[str, float],
+        recent_fills: list[dict[str, Any]] | None,
+        venue: str,
+        foreign_c: set[str],
+        foreign_oids: set[int],
+        max_pos_drift_usd: float,
+        mark_prices: dict[str, float] | None,
+        ts_v: int,
+    ) -> BootReconciliationReport:
 
         # Track orders known before fill ingestion so orders completed by recent_fills are reported cleanly.
         pre_orders = self._get_all_orders(venue=venue)
@@ -1029,6 +1031,8 @@ class OrderLedger:
                     json.dumps(report.to_dict(), allow_nan=False),
                 ),
             )
+        self._writes_since_checkpoint += 1
+        self._maybe_auto_checkpoint()
         return report
 
     def export_summary_json(self, path: Path, *, now_ms: int | None = None) -> dict[str, Any]:
@@ -1036,15 +1040,19 @@ class OrderLedger:
         conn = self._require_conn()
         ts_v = int(now_ms if now_ms is not None else time.time() * 1000)
 
-        total_row = conn.execute("SELECT COUNT(*) AS cnt FROM order_events").fetchone()
-        total_events = int(total_row["cnt"]) if total_row is not None else 0
+        with self._file_lock(shared=True):
+            total_row = conn.execute("SELECT COUNT(*) AS cnt FROM order_events").fetchone()
+            total_events = int(total_row["cnt"]) if total_row is not None else 0
 
-        open_orders_list = [rec.to_dict() for rec in self.get_open_orders()]
-        net_positions = {c: round(q, 10) for c, q in self.get_net_positions().items()}
+            recon_cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM reconciliation_runs").fetchone()
+            recon_runs_count = int(recon_cnt_row["cnt"]) if recon_cnt_row is not None else 0
 
-        last_row = conn.execute(
-            "SELECT run_id, ts_ms, ok, breaches_json, summary_json FROM reconciliation_runs ORDER BY run_id DESC LIMIT 1"
-        ).fetchone()
+            open_orders_list = [rec.to_dict() for rec in self.get_open_orders()]
+            net_positions = {c: round(q, 10) for c, q in self.get_net_positions().items()}
+
+            last_row = conn.execute(
+                "SELECT run_id, ts_ms, ok, breaches_json, summary_json FROM reconciliation_runs ORDER BY run_id DESC LIMIT 1"
+            ).fetchone()
         last_recon: dict[str, Any] | None = None
         if last_row is not None:
             last_recon = {
@@ -1061,6 +1069,7 @@ class OrderLedger:
             "open_orders_count": len(open_orders_list),
             "open_orders": open_orders_list,
             "net_positions": net_positions,
+            "reconciliation_runs_count": recon_runs_count,
             "last_reconciliation": last_recon,
         }
 
@@ -1077,23 +1086,24 @@ class OrderLedger:
 
     def hot_backup(self, dest_path: Path) -> Path:
         """Create an online consistent single-file SQLite snapshot via ``Connection.backup()``."""
-        conn = self._require_conn()
-        dest = Path(dest_path)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{time.time_ns()}.tmp")
-        try:
-            dst_conn = sqlite3.connect(str(tmp), timeout=5.0)
+        with self._file_lock(shared=True):
+            conn = self._require_conn()
+            dest = Path(dest_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{time.time_ns()}.tmp")
             try:
-                conn.backup(dst_conn)
-                dst_conn.execute("PRAGMA journal_mode=DELETE;")
-                dst_conn.commit()
+                dst_conn = sqlite3.connect(str(tmp), timeout=self._busy_timeout_ms / 1000.0)
+                try:
+                    conn.backup(dst_conn)
+                    dst_conn.execute("PRAGMA journal_mode=DELETE;")
+                    dst_conn.commit()
+                finally:
+                    dst_conn.close()
+                for suffix in ("-wal", "-shm", "-journal"):
+                    Path(f"{tmp}{suffix}").unlink(missing_ok=True)
+                tmp.replace(dest)
             finally:
-                dst_conn.close()
-            for suffix in ("-wal", "-shm", "-journal"):
-                Path(f"{tmp}{suffix}").unlink(missing_ok=True)
-            tmp.replace(dest)
-        finally:
-            tmp.unlink(missing_ok=True)
-            for suffix in ("-wal", "-shm", "-journal"):
-                Path(f"{tmp}{suffix}").unlink(missing_ok=True)
-        return dest
+                tmp.unlink(missing_ok=True)
+                for suffix in ("-wal", "-shm", "-journal"):
+                    Path(f"{tmp}{suffix}").unlink(missing_ok=True)
+            return dest

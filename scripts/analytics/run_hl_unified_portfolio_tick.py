@@ -40,7 +40,11 @@ from hl_quant.common.config_loader import (  # noqa: E402
     build_unified_portfolio_promotion_policy_from_config,
     load_strategy_config,
 )
-from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter  # noqa: E402
+from hl_quant.execution_core import (  # noqa: E402
+    ExecutionCore,
+    PaperL2QueueAdapter,
+    _PaperRestingOrder,
+)
 from hl_quant.hl_autopilot import extract_ticks_parquet_z_returns  # noqa: E402
 from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits  # noqa: E402
 from hl_quant.instrument_registry import (  # noqa: E402
@@ -61,6 +65,7 @@ from hl_quant.portfolio import (  # noqa: E402
     load_stress_alpha_intents,
     transform_intents_with_smart_autopilot,
 )
+from hl_quant.portfolio.bayes_cusum import extract_ticks_parquet_sharpe_stats  # noqa: E402
 from hl_quant.portfolio_optimizer import (  # noqa: E402
     PortfolioOptimizerConfig,
     TargetIntent,
@@ -676,6 +681,177 @@ def _compute_structural_netting(intents: list[TargetIntent]) -> dict[str, float]
     }
 
 
+def _reconcile_prev_positions_with_intent_envelope(
+    prev_positions: Mapping[str, float],
+    intents: list[TargetIntent],
+    *,
+    cap_to_intent_notional: bool,
+) -> dict[str, float]:
+    """Clamp stale or over-scaled ``prev_positions`` to the active net intent envelope when capping is enabled.
+
+    Preserves exact ``prev_positions`` on steady/hold ticks (zero turnover disturbance when prior
+    positions already fit inside ``1.15 * |net_intent|``), while preventing stale bloated positions
+    from earlier unscaled epochs, exited sleeves, or CUSUM-quarantined sleeves from ratcheting
+    ``UnifiedPortfolioOptimizer``'s per-coin ``box_cap`` indefinitely.
+    """
+    if not cap_to_intent_notional or not prev_positions:
+        return dict(prev_positions)
+
+    net_intent_by_coin: dict[str, float] = {}
+    for it in intents:
+        sym = canonicalize_coin(it.symbol)
+        ntl = _opt_finite_float(it.target_signed_notional_usd)
+        if sym and ntl is not None and abs(ntl) > 1e-9:
+            net_intent_by_coin[sym] = net_intent_by_coin.get(sym, 0.0) + ntl
+
+    reconciled: dict[str, float] = {}
+    for coin, prev_val in prev_positions.items():
+        pv = _opt_finite_float(prev_val)
+        if pv is None or abs(pv) <= 1e-9:
+            continue
+        env_usd = abs(net_intent_by_coin.get(coin, 0.0)) * 1.15
+        if env_usd <= 1e-6:
+            # All sleeves exited this instrument -> do not keep a zombie position trapped in box_cap.
+            continue
+        reconciled[coin] = math.copysign(env_usd, pv) if abs(pv) > env_usd + 1e-6 else pv
+    return reconciled
+
+
+_SHADOW_EXEC_MAX_FILLS: int = 5_000
+
+
+def _restore_shadow_exec_adapter(
+    state_path: Path | None,
+    *,
+    equity_usd: float,
+    meta: dict[str, AssetSpec],
+) -> tuple[PaperL2QueueAdapter, dict[str, Any]]:
+    adapter = PaperL2QueueAdapter(
+        initial_equity_usd=equity_usd,
+        meta=meta,
+        strategy_id="unified_portfolio_shadow",
+    )
+    meta_state: dict[str, Any] = {
+        "ticks": 0,
+        "last_ts_ms": None,
+        "total_fills_count": 0,
+        "high_water_mark_usd": float(equity_usd),
+    }
+    if state_path is None:
+        return adapter, meta_state
+    saved = _read_json_mapping(state_path)
+    if saved is None or int(saved.get("schema_version") or 0) != 1:
+        return adapter, meta_state
+    saved_init_eq = _opt_finite_float(saved.get("initial_equity_usd"))
+    if saved_init_eq is None or abs(saved_init_eq - float(equity_usd)) > 1e-2:
+        return adapter, meta_state
+    try:
+        adapter.cash_usd = float(saved["cash_usd"])
+        adapter.realized_pnl_usd = float(saved.get("realized_pnl_usd", 0.0))
+        adapter.fees_paid_usd = max(0.0, float(saved.get("fees_paid_usd", 0.0)))
+        adapter.positions = {
+            str(k): float(v)
+            for k, v in (saved.get("positions") or {}).items()
+            if _opt_finite_float(v) is not None and abs(float(v)) > 1e-12
+        }
+        adapter.entry_prices = {
+            str(k): float(v)
+            for k, v in (saved.get("entry_prices") or {}).items()
+            if _opt_finite_float(v) is not None and float(v) > 0.0
+        }
+        adapter.fills = [dict(f) for f in (saved.get("fills") or []) if isinstance(f, Mapping)]
+        adapter._resting_orders = {
+            int(ro_d["oid"]): _PaperRestingOrder(
+                oid=int(ro_d["oid"]),
+                cloid=str(ro_d["cloid"]),
+                coin=str(ro_d["coin"]),
+                side=str(ro_d["side"]),
+                limit_px=float(ro_d["limit_px"]),
+                orig_sz=float(ro_d["orig_sz"]),
+                remaining_sz=float(ro_d["remaining_sz"]),
+                filled_sz=float(ro_d["filled_sz"]),
+                queue_ahead_usd=float(ro_d["queue_ahead_usd"]),
+                reduce_only=bool(ro_d["reduce_only"]),
+                tif=str(ro_d.get("tif") or "Alo"),
+                created_ms=int(ro_d["created_ms"]),
+                updated_ms=int(ro_d["updated_ms"]),
+            )
+            for ro_d in (saved.get("resting_orders") or [])
+            if isinstance(ro_d, Mapping)
+        }
+        adapter._next_oid = max(1, int(saved.get("next_oid") or (max(adapter._resting_orders, default=0) + 1)))
+        adapter._next_tid = max(1, int(saved.get("next_tid") or (len(adapter.fills) + 1)))
+        adapter._cloid_seq = max(0, int(saved.get("cloid_seq") or 0))
+        meta_state["ticks"] = max(0, int(saved.get("ticks") or 0))
+        last_ts = saved.get("last_ts_ms")
+        meta_state["last_ts_ms"] = int(last_ts) if last_ts is not None else None
+        meta_state["total_fills_count"] = max(len(adapter.fills), int(saved.get("total_fills_count") or len(adapter.fills)))
+        hwm = _opt_finite_float(saved.get("high_water_mark_usd"))
+        meta_state["high_water_mark_usd"] = max(float(equity_usd), hwm) if hwm is not None else float(equity_usd)
+    except (KeyError, TypeError, ValueError):
+        return (
+            PaperL2QueueAdapter(
+                initial_equity_usd=equity_usd,
+                meta=meta,
+                strategy_id="unified_portfolio_shadow",
+            ),
+            {
+                "ticks": 0,
+                "last_ts_ms": None,
+                "total_fills_count": 0,
+                "high_water_mark_usd": float(equity_usd),
+            },
+        )
+    return adapter, meta_state
+
+
+def _save_shadow_exec_adapter(
+    state_path: Path | None,
+    adapter: PaperL2QueueAdapter,
+    meta_state: Mapping[str, Any],
+) -> None:
+    if state_path is None:
+        return
+    saved_fills = list(adapter.fills[-_SHADOW_EXEC_MAX_FILLS:])
+    resting_doc = [
+        {
+            "oid": int(ro.oid),
+            "cloid": str(ro.cloid),
+            "coin": str(ro.coin),
+            "side": str(ro.side),
+            "limit_px": float(ro.limit_px),
+            "orig_sz": float(ro.orig_sz),
+            "remaining_sz": float(ro.remaining_sz),
+            "filled_sz": float(ro.filled_sz),
+            "queue_ahead_usd": float(ro.queue_ahead_usd),
+            "reduce_only": bool(ro.reduce_only),
+            "tif": str(ro.tif),
+            "created_ms": int(ro.created_ms),
+            "updated_ms": int(ro.updated_ms),
+        }
+        for _, ro in sorted(adapter._resting_orders.items())
+    ]
+    payload: dict[str, Any] = {
+        "schema_version": 1,
+        "initial_equity_usd": float(adapter.initial_equity_usd),
+        "ticks": int(meta_state.get("ticks") or 0),
+        "last_ts_ms": meta_state.get("last_ts_ms"),
+        "total_fills_count": int(meta_state.get("total_fills_count") or len(adapter.fills)),
+        "high_water_mark_usd": float(meta_state.get("high_water_mark_usd") or adapter.equity_usd),
+        "cash_usd": float(adapter.cash_usd),
+        "realized_pnl_usd": float(adapter.realized_pnl_usd),
+        "fees_paid_usd": float(adapter.fees_paid_usd),
+        "positions": {str(k): float(v) for k, v in sorted(adapter.positions.items())},
+        "entry_prices": {str(k): float(v) for k, v in sorted(adapter.entry_prices.items())},
+        "fills": saved_fills,
+        "resting_orders": resting_doc,
+        "next_oid": int(adapter._next_oid),
+        "next_tid": int(adapter._next_tid),
+        "cloid_seq": int(adapter._cloid_seq),
+    }
+    _atomic_write_json(state_path, payload)
+
+
 def _simulate_shadow_paper_execution(
     *,
     opt_res: Any,
@@ -684,15 +860,13 @@ def _simulate_shadow_paper_execution(
     factor_store: FactorStore,
     equity_usd: float,
     now_ms: int,
+    state_path: Path | None = None,
 ) -> dict[str, Any]:
     if snap is None or not snap.books_by_coin:
         return {"enabled": False, "reason": "no_market_snapshot", "orders_planned": 0, "fills_count": 0}
 
     target_weights = to_execution_target_weights(opt_res)
     books = {c: bk.to_l2_top_book() for c, bk in snap.books_by_coin.items()}
-    actionable_weights = {c: w for c, w in target_weights.items() if c in books and abs(w) > 1e-12}
-    if not actionable_weights:
-        return {"enabled": True, "reason": "no_matching_books", "orders_planned": 0, "fills_count": 0}
 
     meta: dict[str, AssetSpec] = {}
     for coin in books:
@@ -705,12 +879,61 @@ def _simulate_shadow_paper_execution(
             growth_mode=bool(spec.growth_mode),
         )
 
-    adapter = PaperL2QueueAdapter(
-        initial_equity_usd=equity_usd,
+    adapter, meta_state = _restore_shadow_exec_adapter(
+        state_path,
+        equity_usd=float(equity_usd),
         meta=meta,
-        strategy_id="unified_portfolio_shadow",
     )
     adapter.update_books(books)
+
+    actionable_weights = {c: w for c, w in target_weights.items() if c in books and abs(w) > 1e-12}
+    # Ensure existing shadow positions on quoted coins whose target dropped to 0 can unwind cleanly
+    for open_c, open_sz in adapter.positions.items():
+        if abs(open_sz) > 1e-12 and open_c in books and open_c not in actionable_weights:
+            actionable_weights[open_c] = 0.0
+
+    if not actionable_weights and not adapter.resting_orders:
+        return {
+            "enabled": True,
+            "reason": "no_matching_books",
+            "orders_planned": 0,
+            "placed_count": 0,
+            "fills_count": int(meta_state["total_fills_count"]),
+            "equity_usd": round(float(adapter.equity_usd), 2),
+        }
+
+    # 1. Advance persisted resting ALO orders against post-last-tick live trades & BBO trade-throughs
+    fills_before = len(adapter.fills)
+    prev_ts_ms: int | None = meta_state.get("last_ts_ms")
+    raw_trades = getattr(snap, "recent_trades_by_coin", None) or {}
+    resting_coins = sorted({ro.coin for ro in adapter.resting_orders.values()})
+    for coin in resting_coins:
+        coin_trades: list[dict[str, Any]] = []
+        for tr in raw_trades.get(coin) or ():
+            if not isinstance(tr, Mapping):
+                continue
+            tr_ts = _opt_finite_float(tr.get("time"))
+            if prev_ts_ms is not None and tr_ts is not None and tr_ts > 0.0 and tr_ts < prev_ts_ms:
+                continue
+            coin_trades.append(dict(tr))
+        book = books.get(coin)
+        if book is not None:
+            for ro in adapter.resting_orders.values():
+                if ro.coin != coin or ro.remaining_sz <= 1e-12:
+                    continue
+                tol = max(1e-9, 1e-7 * ro.limit_px)
+                if ro.side == "buy" and book.best_ask > 0.0 and book.best_ask < ro.limit_px - tol:
+                    coin_trades.append(
+                        {"px": float(book.best_ask), "sz": float(ro.remaining_sz), "side": "A", "time": now_ms}
+                    )
+                elif ro.side == "sell" and book.best_bid > 0.0 and book.best_bid > ro.limit_px + tol:
+                    coin_trades.append(
+                        {"px": float(book.best_bid), "sz": float(ro.remaining_sz), "side": "B", "time": now_ms}
+                    )
+        if coin_trades:
+            adapter.advance_trades(coin, coin_trades, ts_ms=now_ms)
+
+    # 2. Execute net rebalance deltas against updated account & live BBO
     eff_reg = registry if registry.all_specs() else None
     core = ExecutionCore(
         adapter=adapter,
@@ -725,15 +948,32 @@ def _simulate_shadow_paper_execution(
         meta=meta,
         bbo=adapter.fetch_bbo(),
         limits=RiskLimits(max_child_usd=50_000.0, min_order_usd=15.0, two_leg_sequential_mode=False),
+        high_water_mark_usd=float(meta_state["high_water_mark_usd"]),
         cycle_id=f"up_shadow_{now_ms}",
         now_ms=now_ms,
     )
+
+    new_fills = max(0, len(adapter.fills) - fills_before)
+    total_fills = int(meta_state["total_fills_count"]) + new_fills
+    cur_equity = float(adapter.equity_usd)
+    meta_state["ticks"] = int(meta_state["ticks"]) + 1
+    meta_state["last_ts_ms"] = int(now_ms)
+    meta_state["total_fills_count"] = total_fills
+    meta_state["high_water_mark_usd"] = max(float(meta_state["high_water_mark_usd"]), cur_equity)
+    _save_shadow_exec_adapter(state_path, adapter, meta_state)
+
     return {
         "enabled": True,
         "orders_planned": len(summary.get("orders") or ()),
         "placed_count": int(summary.get("placed_count") or 0),
-        "fills_count": len(adapter.fills),
-        "equity_usd": round(float(adapter.equity_usd), 2),
+        "fills_count": total_fills,
+        "tick_fills_count": new_fills,
+        "resting_orders_count": len(adapter.resting_orders),
+        "open_positions_count": sum(1 for sz in adapter.positions.values() if abs(sz) > 1e-12),
+        "equity_usd": round(cur_equity, 2),
+        "realized_pnl_usd": round(float(adapter.realized_pnl_usd), 2),
+        "fees_paid_usd": round(float(adapter.fees_paid_usd), 4),
+        "ticks": int(meta_state["ticks"]),
     }
 
 
@@ -951,6 +1191,13 @@ def _extract_sleeve_smart_inputs(
         if doc is None:
             continue
 
+        n_eff = 0.0
+        for nkey in ("n_eff_trades", "closed_trades", "closed_trades_count", "closed_pairs_count", "ticks"):
+            nv = _opt_finite_float(doc.get(nkey))
+            if nv is not None and nv > 0.0:
+                n_eff = nv
+                break
+
         raw_sharpe: float | None = None
         for skey in ("sharpe", "rolling_sharpe", "live_sharpe", "sharpe_30d", "sharpe_ex_outliers"):
             sv = _opt_finite_float(doc.get(skey))
@@ -958,12 +1205,17 @@ def _extract_sleeve_smart_inputs(
                 raw_sharpe = sv
                 break
 
-        n_eff = 0.0
-        for nkey in ("n_eff_trades", "closed_trades", "closed_trades_count", "closed_pairs_count", "ticks"):
-            nv = _opt_finite_float(doc.get(nkey))
-            if nv is not None and nv > 0.0:
-                n_eff = nv
-                break
+        # Most paper sleeves do not persist rolling Sharpe in state.json (or initialize it to 0.0
+        # with n_eff == 0): derive an honest annualized Sharpe from ticks.parquet / trades.parquet.
+        if raw_sharpe is None or (abs(raw_sharpe) <= 1e-12 and n_eff <= 0.0):
+            pq_sharpe, pq_obs = extract_ticks_parquet_sharpe_stats(
+                root / folder / "ticks.parquet",
+                max_obs=168,
+                annualization_hours=8760.0,
+            )
+            if pq_sharpe is not None:
+                raw_sharpe = pq_sharpe
+                n_eff = max(n_eff, pq_obs)
 
         z_returns: list[float] = []
         for zkey in ("standardized_returns", "z_returns", "recent_z_returns"):
@@ -1635,6 +1887,11 @@ def run_unified_portfolio_tick(
                 require_impact_spread=False,
             )
         )
+    reconciled_prev_positions = _reconcile_prev_positions_with_intent_envelope(
+        prev_positions,
+        adjusted_intents,
+        cap_to_intent_notional=bool(eff_opt_cfg.cap_to_intent_notional),
+    )
     optimizer = UnifiedPortfolioOptimizer(
         cfg=eff_opt_cfg,
         registry=reg,
@@ -1644,7 +1901,7 @@ def run_unified_portfolio_tick(
     opt_res = optimizer.optimize(
         adjusted_intents,
         equity_usd=float(equity_usd),
-        current_positions_usd=prev_positions,
+        current_positions_usd=reconciled_prev_positions,
         previous_strategy_positions_usd=prev_strategy_positions,
         cov_matrix=blended_cov,
         cov_symbols=cov_coins if blended_cov is not None else None,
@@ -1671,6 +1928,7 @@ def run_unified_portfolio_tick(
         factor_store=fs,
         equity_usd=float(equity_usd),
         now_ms=ts_ms,
+        state_path=root / "hl_unified_portfolio" / "shadow_exec_state.json",
     )
 
     sleeve_weights, sleeve_expected_apr_pct, negative_realized_sleeves = _extract_yield_target_sleeve_inputs(

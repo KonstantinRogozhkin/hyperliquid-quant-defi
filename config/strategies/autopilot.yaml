@@ -30,7 +30,7 @@ value_flags:
     default: "0.10"
   min-healthy-cex-dex-weight:
     env: "HL_AP_MIN_CEX_DEX_WEIGHT"
-    default: "0.18"
+    default: "0.22"
   min-xs-funding-shock-weight:
     env: "HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT"
     default: "0.025"
@@ -42,16 +42,16 @@ value_flags:
     default: "0.0"
   min-xs-funding-vr-weight:
     env: "HL_AP_MIN_XS_FUNDING_VR_WEIGHT"
-    default: "0.04"
+    default: "0.08"
   min-xsec-alpha-weight:
     env: "HL_AP_MIN_XSEC_ALPHA_WEIGHT"
-    default: "0.01"
+    default: "0.0"
   max-tier0-reserve-weight:
     env: "HL_AP_MAX_TIER0_WEIGHT"
-    default: "0.16"
+    default: "0.15"
   carry-tilt-strength:
     env: "HL_AP_CARRY_TILT"
-    default: "1.0"
+    default: "1.5"
   target-hlp-reserve-weight:
     env: "HL_AP_TARGET_HLP_WEIGHT"
     default: "0.0"
@@ -63,10 +63,10 @@ value_flags:
     default: "0.05"
   max-yield-stack-weight:
     env: "HL_AP_MAX_YIELD_STACK_WEIGHT"
-    default: "0.35"
+    default: "0.50"
   max-single-protocol-yield-stack-weight:
     env: "HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT"
-    default: "0.05"
+    default: "0.10"
   min-lookthrough-tier0-weight:
     env: "HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT"
     default: "0.15"
@@ -75,7 +75,7 @@ value_flags:
     default: "0.05"
   idle-sleeve-max-deployed-frac:
     env: "HL_AP_IDLE_SLEEVE_MAX_DEPLOYED_FRAC"
-    default: "0.30"
+    default: "0.25"
   rebalance-deadband-pct:
     env: "HL_AP_REBALANCE_DEADBAND_PCT"
     default: "5.0"
@@ -99,7 +99,7 @@ value_flags:
     default: "14.0"
   target-weight-ewma-alpha:
     env: "HL_AP_TARGET_WEIGHT_EWMA_ALPHA"
-    default: "0.15"
+    default: "0.30"
   reserve-to-alpha-deadband-pct:
     env: "HL_AP_RESERVE_TO_ALPHA_DEADBAND_PCT"
     default: "3.0"
@@ -159,10 +159,10 @@ value_flags:
     default: "15"
   hip3-min-closed-trades:
     env: "HL_AP_HIP3_MIN_CLOSED_TRADES"
-    default: "10"
+    default: "5"
   max-hip3-weight:
     env: "HL_AP_MAX_HIP3_WEIGHT"
-    default: "0.02"
+    default: "0.08"
   yield-collateral-usdh-apr-pct:
     env: "HL_AP_YIELD_COLLATERAL_USDH_APR_PCT"
     default: "2.55"
@@ -174,10 +174,10 @@ value_flags:
     default: "0.15"
   max-portable-alpha-overlay-weight:
     env: "HL_AP_MAX_PORTABLE_ALPHA_OVERLAY_WEIGHT"
-    default: "0.22"
+    default: "0.30"
   portable-alpha-target-port-vol-pct:
     env: "HL_AP_PORTABLE_ALPHA_TARGET_VOL_PCT"
-    default: "4.5"
+    default: "6.0"
   portable-alpha-dd-brake-start-pct:
     env: "HL_AP_PORTABLE_ALPHA_DD_START_PCT"
     default: "1.5"
@@ -195,7 +195,7 @@ value_flags:
     default: "1.5"
   max-xs-cluster-weight:
     env: "HL_AP_MAX_XS_CLUSTER_WEIGHT"
-    default: "0.32"
+    default: "0.40"
   max-daily-hlp-inflow-weight:
     env: "HL_AP_MAX_DAILY_HLP_INFLOW_WEIGHT"
     default: "0.025"

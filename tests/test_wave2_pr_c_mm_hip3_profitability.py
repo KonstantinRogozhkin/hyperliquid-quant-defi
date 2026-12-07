@@ -471,8 +471,8 @@ def test_scheduler_wires_wave2_pr_c_mm_and_hip3_flags(tmp_path: Path) -> None:
     assert "--min-leg-oi-usd" in hip3_cmd and "150000" in hip3_cmd
 
     ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
-    assert "--hip3-min-closed-trades" in ap_cmd and "10" in ap_cmd
-    assert "--max-hip3-weight" in ap_cmd and "0.02" in ap_cmd
+    assert "--hip3-min-closed-trades" in ap_cmd and ap_cmd[ap_cmd.index("--hip3-min-closed-trades") + 1] == "5"
+    assert "--max-hip3-weight" in ap_cmd and ap_cmd[ap_cmd.index("--max-hip3-weight") + 1] == "0.08"
 
     mm_cmd = jobs["mm_paper_queue"].build_command(Path("/app"), tmp_path, False)
     assert "--pause-on-us-open-equities" in mm_cmd
