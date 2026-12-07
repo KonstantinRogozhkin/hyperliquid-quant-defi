@@ -39,9 +39,11 @@ MAINNET_API_URL_LITERAL = "https://api.hyperliquid.xyz"
 V2_DOMAIN_PACKAGES: tuple[str, ...] = (
     "domain",
     "data",
+    "alpha",
     "portfolio",
     "treasury",
     "execution",
+    "risk",
     "storage",
     "shadow",
     "apps",
@@ -339,3 +341,31 @@ def test_v2_domain_modules_stay_under_line_budget() -> None:
 
     assert checked > 0, "Expected at least one module under v2 domain packages"
     assert not oversized, "v2 domain module line-budget violations:\n" + "\n".join(oversized)
+
+
+# --------------------------------------------------------------------------- Rule 8
+
+
+def test_alpha_and_risk_have_no_io_storage_or_adapter_imports() -> None:
+    """Rule 8: ``alpha/**`` and ``risk/**`` remain pure math/signal/risk modules (zero I/O, adapters, storage, or API)."""
+    alpha_files = _iter_py_files(PKG_ROOT / "alpha")
+    risk_files = _iter_py_files(PKG_ROOT / "risk")
+    assert alpha_files, f"Expected pure alpha modules under {PKG_ROOT / 'alpha'}"
+    assert risk_files, f"Expected pure risk modules under {PKG_ROOT / 'risk'}"
+
+    forbidden = (
+        "httpx",
+        "websockets",
+        "sqlite3",
+        "fastapi",
+        "uvicorn",
+        "hyperliquid",
+        "hl_quant.execution",
+        "hl_quant.storage",
+        "hl_quant.api",
+        "hl_quant.scheduler",
+        "scripts",
+    )
+    violations = _collect_import_violations([*alpha_files, *risk_files], forbidden)
+    assert not violations, "Alpha/Risk purity boundary violations:\n" + "\n".join(violations)
+

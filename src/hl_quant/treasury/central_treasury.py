@@ -10,7 +10,7 @@ unified pool instead of 12 siloed per-sleeve cash buffers:
 - Resolves live Tier-0 lending, HyperEVM Yield Stack, and HLP APRs via
   :func:`~hl_quant.hl_payback.resolve_live_reserve_benchmark_apr`;
 - Projects idle-capital weights via
-  :func:`~hl_quant.hl_autopilot._project_capped_simplex_weights` while strictly enforcing
+  :func:`~hl_quant.portfolio.projection.project_capped_simplex_weights` while strictly enforcing
   locked HLP floors, the ``<= 5%`` HLP hard cap, the 24h HLP inflow cap, Yield Stack
   liquidity-buffer gating, and sweeping all residual free collateral into Tier-0 lending.
 """
@@ -24,8 +24,8 @@ from pathlib import Path
 import time
 
 from hl_quant.domain.instruments import InstrumentRegistry, canonicalize_coin
-from hl_quant.hl_autopilot import _project_capped_simplex_weights
 from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
+from hl_quant.portfolio.projection import _project_capped_simplex_weights
 
 __all__ = [
     "HARD_MAX_HLP_WEIGHT",
@@ -353,7 +353,7 @@ class CentralTreasuryEngine:
             init_unswept_w = rem_after_ys_w
             unswept_cap_w = rem_after_ys_w
 
-        # 6. Project onto capped simplex via proven hl_autopilot._project_capped_simplex_weights
+        # 6. Project onto capped simplex via proven portfolio.projection._project_capped_simplex_weights
         raw_weights = {
             "required_margin": req_margin_w_proj,
             "tier0_lending_reserve": init_tier0_w,
