@@ -576,7 +576,7 @@ def _top_contributing_coin(
     return market.coins[best_idx]
 
 
-def evaluate_strategy_with_returns(
+def evaluate_strategy_full(
     source: str,
     market: af.WideMarket,
     *,
@@ -589,8 +589,8 @@ def evaluate_strategy_with_returns(
     eval_end_ms: int | None = None,
     enforce_liquid_mask: bool = False,
     timeout_seconds: float = DEFAULT_EXECUTION_TIMEOUT_SEC,
-) -> tuple[StrategyEvalReport, pd.Series]:
-    """Evaluate a strategy source on ``market`` and return ``(StrategyEvalReport, stressed_returns_slice)``."""
+) -> tuple[StrategyEvalReport, pd.Series, pd.DataFrame]:
+    """Evaluate a strategy source on ``market`` and return ``(report, stressed_returns_slice, weights_slice)``."""
     code_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()
     cfg = dict(config or {})
     raw_weights, declared_mode = _run_strategy_subprocess(source, market, cfg, timeout_seconds=timeout_seconds)
@@ -704,6 +704,38 @@ def evaluate_strategy_with_returns(
         eval_end_ms=end_ms,
         passed_dev_gates=len(gate_reasons) == 0,
         gate_reasons=gate_reasons,
+    )
+    weights_slice = weights.loc[stress_ret.index]
+    return report, stress_ret, weights_slice
+
+
+def evaluate_strategy_with_returns(
+    source: str,
+    market: af.WideMarket,
+    *,
+    config: dict[str, Any] | None = None,
+    mode: str | None = None,
+    costs: SandboxCosts = SandboxCosts(),
+    limits: NeutralityLimits = NeutralityLimits(),
+    truncation_hours: int = 168,
+    eval_start_ms: int | None = None,
+    eval_end_ms: int | None = None,
+    enforce_liquid_mask: bool = False,
+    timeout_seconds: float = DEFAULT_EXECUTION_TIMEOUT_SEC,
+) -> tuple[StrategyEvalReport, pd.Series]:
+    """Evaluate a strategy source on ``market`` and return ``(StrategyEvalReport, stressed_returns_slice)``."""
+    report, stress_ret, _ = evaluate_strategy_full(
+        source,
+        market,
+        config=config,
+        mode=mode,
+        costs=costs,
+        limits=limits,
+        truncation_hours=truncation_hours,
+        eval_start_ms=eval_start_ms,
+        eval_end_ms=eval_end_ms,
+        enforce_liquid_mask=enforce_liquid_mask,
+        timeout_seconds=timeout_seconds,
     )
     return report, stress_ret
 
