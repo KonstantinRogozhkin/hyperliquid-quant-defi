@@ -394,6 +394,15 @@ def main(
     sleep_s = max(0.01, float(poll_interval_ms) / 1000.0)
     ticks = 0
     last_state: dict[str, Any] = {}
+    last_hb_mono = time.monotonic()
+    daemon_logging = deadline is None
+    if daemon_logging:
+        print(
+            f"[low-latency-runner] starting (data_root={data_root}, dry_run={cfg.dry_run}, "
+            f"max_quote_age_ms={cfg.max_quote_age_ms}, poll_ms={poll_interval_ms})",
+            file=sys.stderr,
+            flush=True,
+        )
 
     try:
         while not stop_event.is_set():
@@ -406,6 +415,16 @@ def main(
                 execution_core=execution_core,
             )
             ticks += 1
+            now_mono = time.monotonic()
+            if daemon_logging and (ticks == 1 or (now_mono - last_hb_mono) >= 60.0):
+                last_hb_mono = now_mono
+                print(
+                    f"[low-latency-runner] heartbeat ticks={ticks} status={last_state.get('status')} "
+                    f"seq={last_state.get('seq')} active_quotes={last_state.get('active_quotes_count')} "
+                    f"cycle_us={last_state.get('cycle_latency_us')} halted={last_state.get('halted')}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             if deadline is not None and time.monotonic() >= deadline:
                 break
             wait_s = sleep_s if deadline is None else min(sleep_s, max(0.0, deadline - time.monotonic()))

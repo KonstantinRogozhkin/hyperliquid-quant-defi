@@ -34,6 +34,7 @@ from hl_quant.central_treasury import (  # noqa: E402
 from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter  # noqa: E402
 from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits  # noqa: E402
 from hl_quant.instrument_registry import (  # noqa: E402
+    EligibilityPolicy,
     FactorStore,
     InstrumentRegistry,
     canonicalize_coin,
@@ -525,15 +526,21 @@ def _simulate_shadow_paper_execution(
     }
 
 
+DEFAULT_SHADOW_BLACKLIST: frozenset[str] = frozenset(
+    {"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"}
+)
+
+
 def run_unified_portfolio_tick(
     data_root: Path,
     *,
     equity_usd: float = 250_000.0,
     now_ms: int | None = None,
-    optimizer_cfg: PortfolioOptimizerConfig = PortfolioOptimizerConfig(),
+    optimizer_cfg: PortfolioOptimizerConfig = PortfolioOptimizerConfig(cap_to_intent_notional=True),
     treasury_cfg: CentralTreasuryConfig = CentralTreasuryConfig(),
     registry: InstrumentRegistry | None = None,
     factor_store: FactorStore | None = None,
+    eligibility_policy: EligibilityPolicy | None = None,
 ) -> dict[str, Any]:
     """Run one shadow unified portfolio optimization + Central Treasury sweep tick without mutating legacy state."""
     root = Path(data_root)
@@ -550,13 +557,29 @@ def run_unified_portfolio_tick(
     intents = collect_strategy_target_intents(root, now_ms=ts_ms)
     strategies_contributing = sorted({it.strategy_id for it in intents})
 
-    # Enforce Registry eligibility whenever a hydrated registry snapshot is present;
-    # otherwise allow shadow optimization across all observed legacy strategy intents.
-    opt_registry = reg if reg.all_specs() else None
+    # Always enforce canonical toxic/illiquid blacklist through InstrumentRegistry; apply full OI/vol/spread
+    # thresholds when a hydrated registry snapshot is present.
+    has_hydrated_specs = bool(reg.all_specs())
+    eff_policy = (
+        eligibility_policy
+        if eligibility_policy is not None
+        else (
+            EligibilityPolicy(blacklist=DEFAULT_SHADOW_BLACKLIST)
+            if has_hydrated_specs
+            else EligibilityPolicy(
+                min_oi_usd=0.0,
+                min_day_vol_usd=0.0,
+                max_impact_spread_bps=1_000.0,
+                require_impact_spread=False,
+                blacklist=DEFAULT_SHADOW_BLACKLIST,
+            )
+        )
+    )
     optimizer = UnifiedPortfolioOptimizer(
         cfg=optimizer_cfg,
-        registry=opt_registry,
+        registry=reg,
         factor_store=fs,
+        eligibility_policy=eff_policy,
     )
     opt_res = optimizer.optimize(
         intents,

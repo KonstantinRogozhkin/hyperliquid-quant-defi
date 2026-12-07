@@ -97,6 +97,7 @@ class PortfolioOptimizerConfig:
     max_iterations: int = 250
     tol: float = 1e-7
     cov_ridge: float = 1e-4
+    cap_to_intent_notional: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -841,9 +842,16 @@ class UnifiedPortfolioOptimizer:
                 if all(e["is_directional"] for e in entries):
                     pure_directional_indices.append(i)
                     box_cap[i] = min(box_cap[i], max(0.0, float(cfg.max_directional_sleeve_weight)))
+                if cfg.cap_to_intent_notional:
+                    # Respect aggregated net strategy intent notional (with 15% slack for neutrality projection)
+                    # while keeping completely cancelled pairs (d_net == 0) capped at 0.
+                    intent_cap_w = (abs(d_net) * 1.15 / eq) if abs(d_net) > 1e-9 else 0.0
+                    box_cap[i] = min(box_cap[i], max(abs(w_prev[i]), intent_cap_w))
             else:
                 horizon_hours_by_coin[coin] = _DEFAULT_HORIZON_HOURS
                 gross_intent_flow_by_coin[coin] = 0.0
+                if cfg.cap_to_intent_notional:
+                    box_cap[i] = min(box_cap[i], abs(w_prev[i]))
 
         # 3. Covariance matrix construction
         sigma = self._build_covariance(
@@ -1000,6 +1008,13 @@ class UnifiedPortfolioOptimizer:
             if gross_intent_flow_usd > 1e-12
             else 0.0
         )
+        # Keep fee savings mathematically consistent with aggregate net flow reduction
+        if gross_intent_flow_usd <= 1e-12 or net_delta_flow_usd >= gross_intent_flow_usd:
+            estimated_fee_savings_usd = 0.0
+        else:
+            net_saved_usd = max(0.0, gross_intent_flow_usd - net_delta_flow_usd)
+            avg_cost_bps = float(np.mean(costs_bps_vec)) if costs_bps_vec.size > 0 else float(cfg.default_one_way_cost_bps)
+            estimated_fee_savings_usd = min(estimated_fee_savings_usd, net_saved_usd * (avg_cost_bps * 1e-4))
 
         per_strategy_attribution = self._compute_strategy_attribution(
             coins=coins,

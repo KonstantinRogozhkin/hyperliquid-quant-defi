@@ -760,3 +760,30 @@ def test_scheduler_plane_separation_and_backward_compatibility(tmp_path: Path, m
 
     res_bad = cli.invoke(scheduler_app, ["--data-dir", str(tmp_path), "--plane", "bogus", "--list"])
     assert res_bad.exit_code == 2
+
+
+def test_scheduler_multi_plane_status_merge_and_v2_opt_in_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Running execution and batch schedulers on the same data_dir merges hl_worker_status.json cleanly."""
+    monkeypatch.setenv("HL_USE_XS_META_COMBINER", "true")
+    monkeypatch.setenv("HL_ENABLE_V2_SHADOW_JOBS", "true")
+
+    sched_exec = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False, plane="execution")
+    sched_batch = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False, plane="batch")
+
+    batch_names = {j.name for j in sched_batch.jobs}
+    assert "xs_meta_combiner" in batch_names
+    assert "xsec_alpha_paper" not in batch_names
+    assert "unified_portfolio_shadow" in batch_names
+    assert "shadow_runner_eval" in batch_names
+
+    st1 = sched_exec.publish_status()
+    assert st1["plane"] == "execution"
+    assert len(st1["jobs"]) == len(sched_exec.jobs)
+
+    st2 = sched_batch.publish_status()
+    assert st2["plane"] == "multi"
+    assert set(st2["planes"].keys()) == {"execution", "batch"}
+    merged_names = {j["name"] for j in st2["jobs"]}
+    assert {j.name for j in sched_exec.jobs}.issubset(merged_names)
+    assert batch_names.issubset(merged_names)
+

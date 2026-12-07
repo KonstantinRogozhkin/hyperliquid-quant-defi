@@ -698,3 +698,27 @@ def test_end_to_end_optimizer_to_execution_core_and_central_treasury() -> None:
     assert plan.free_collateral_usd > 80_000.0
     assert plan.unswept_cash_pct == pytest.approx(0.0, abs=1e-6)
     assert sum(plan.weights.values()) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_optimizer_cap_to_intent_notional_and_consistent_netting_metrics() -> None:
+    """cap_to_intent_notional prevents oversizing beyond net strategy intent and keeps netting/savings consistent."""
+    opt = UnifiedPortfolioOptimizer(
+        cfg=PortfolioOptimizerConfig(
+            cap_to_intent_notional=True,
+            max_coin_weight=0.15,
+            max_gross_leverage=1.50,
+        )
+    )
+    intents = [
+        TargetIntent("s1", "ETH", "long", 25.0, 12.0, 10_000.0, 10_000.0),
+        TargetIntent("s2", "ETH", "short", -15.0, 12.0, 6_000.0, -6_000.0),
+        TargetIntent("s1", "SOL", "short", -25.0, 12.0, 4_000.0, -4_000.0),
+    ]
+    res = opt.optimize(intents, equity_usd=250_000.0, betas_by_coin={"ETH": 1.0, "SOL": 1.0})
+    # Net ETH intent is +$4k (1.15x slack = $4.6k), never inflated to $37.5k (15% of $250k)!
+    assert abs(res.target_notionals_usd["ETH"]) <= 4_600.0 + 1e-3
+    assert abs(res.target_notionals_usd["SOL"]) <= 4_600.0 + 1e-3
+    assert res.net_delta_flow_usd < res.gross_intent_flow_usd
+    assert res.pretrade_netting_efficiency_pct > 25.0
+    assert res.estimated_fee_savings_usd > 0.0
+

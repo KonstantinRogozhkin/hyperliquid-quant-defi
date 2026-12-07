@@ -69,7 +69,39 @@ async def _run_daemon_async(
             signal.signal(sig, lambda _s, _f: loop.call_soon_threadsafe(stop_event.set))
 
     try:
-        summary = await daemon.run(stop_event=stop_event, duration_sec=duration_sec)
+        daemon_logging = duration_sec is None
+        if daemon_logging:
+            print(
+                f"[market-data] starting public WS daemon (coins={len(coins)}, flush={flush_interval_sec}s, max_stale_ms={max_stale_ms}, snapshot={store.path})",
+                file=sys.stderr,
+                flush=True,
+            )
+
+        async def _heartbeat_logger() -> None:
+            while not stop_event.is_set():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=60.0)
+                    break
+                except asyncio.TimeoutError:
+                    snap = bus.snapshot()
+                    print(
+                        f"[market-data] heartbeat seq={snap.seq} ws_connected={snap.ws_connected} "
+                        f"coins={len(snap.books_by_coin)} stale={len(snap.stale_coins)} "
+                        f"reconnects={snap.reconnect_count} dropped={snap.dropped_messages}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
+        hb_task = asyncio.create_task(_heartbeat_logger()) if daemon_logging else None
+        try:
+            summary = await daemon.run(stop_event=stop_event, duration_sec=duration_sec)
+        finally:
+            if hb_task is not None:
+                hb_task.cancel()
+                try:
+                    await hb_task
+                except asyncio.CancelledError:
+                    pass
         summary["snapshot_path"] = str(store.path)
         return summary
     finally:

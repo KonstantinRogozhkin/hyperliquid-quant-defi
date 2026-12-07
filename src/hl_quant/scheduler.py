@@ -1781,6 +1781,101 @@ def format_worker_alert_rich_html(
     )
 
 
+def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+    return [
+        sys.executable,
+        str(root / "scripts" / "analytics" / "run_hl_xs_meta_combiner_tick.py"),
+        "--data-root",
+        str(data_dir / "paper"),
+    ]
+
+
+def _unified_portfolio_shadow_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+    return [
+        sys.executable,
+        str(root / "scripts" / "analytics" / "run_hl_unified_portfolio_tick.py"),
+        "--data-root",
+        str(data_dir / "paper"),
+    ]
+
+
+def _shadow_runner_eval_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+    return [
+        sys.executable,
+        str(root / "scripts" / "analytics" / "run_hl_shadow_tick.py"),
+        "--data-root",
+        str(data_dir / "paper"),
+    ]
+
+
+_XS_INDIVIDUAL_JOB_NAMES: frozenset[str] = frozenset(
+    {
+        "xsec_alpha_paper",
+        "xs_funding_shock_paper",
+        "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
+    }
+)
+
+
+def _apply_optional_v2_scheduler_jobs(jobs: list[JobSpec]) -> list[JobSpec]:
+    """Apply opt-in Architecture v2.2 scheduler options without altering default 32-job build_job_specs()."""
+    out = list(jobs)
+    if _env_flag("HL_USE_XS_META_COMBINER", False):
+        out = [j for j in out if j.name not in _XS_INDIVIDUAL_JOB_NAMES]
+        out.append(
+            JobSpec(
+                name="xs_meta_combiner",
+                description="Synchronous 5-sleeve XS Meta-Combiner (shared fetch + internal crossing + FactorStore betas)",
+                cron_expr="5 * * * *",
+                minutes=(5,),
+                hours=tuple(range(24)),
+                timeout_s=240.0,
+                readonly=True,
+                bootstrap_eligible=True,
+                build_command=_xs_meta_combiner_cmd,
+                is_enabled=_default_enabled,
+                has_required_credentials=_default_enabled,
+                plane="batch",
+            )
+        )
+    if _env_flag("HL_ENABLE_V2_SHADOW_JOBS", False):
+        out.append(
+            JobSpec(
+                name="unified_portfolio_shadow",
+                description="v2.2 Shadow Unified Portfolio Optimizer + Central Treasury tick (15m)",
+                cron_expr="*/15 * * * *",
+                minutes=(0, 15, 30, 45),
+                hours=tuple(range(24)),
+                timeout_s=120.0,
+                readonly=True,
+                bootstrap_eligible=True,
+                build_command=_unified_portfolio_shadow_cmd,
+                is_enabled=_default_enabled,
+                has_required_credentials=_default_enabled,
+                plane="batch",
+            )
+        )
+        out.append(
+            JobSpec(
+                name="shadow_runner_eval",
+                description="v2.2 ShadowRunner + ForwardJudgePromoter dry-run evaluation (30m)",
+                cron_expr="7,37 * * * *",
+                minutes=(7, 37),
+                hours=tuple(range(24)),
+                timeout_s=120.0,
+                readonly=True,
+                bootstrap_eligible=True,
+                build_command=_shadow_runner_eval_cmd,
+                is_enabled=_default_enabled,
+                has_required_credentials=_default_enabled,
+                plane="batch",
+            )
+        )
+    return out
+
+
 class WorkerScheduler:
     """UTC scheduler executing isolated subprocess ticks with non-overlapping per-job concurrency."""
 
@@ -1829,7 +1924,7 @@ class WorkerScheduler:
         if jobs is not None:
             self.jobs = filter_jobs_by_plane(jobs, plane=eff_plane) if plane is not None else list(jobs)
         else:
-            self.jobs = filter_jobs_by_plane(build_job_specs(), plane=eff_plane)
+            self.jobs = filter_jobs_by_plane(_apply_optional_v2_scheduler_jobs(build_job_specs()), plane=eff_plane)
         self.max_workers = max(1, int(max_workers))
         self.readonly_retries = max(0, int(readonly_retries))
         self.readonly_retry_delay_s = max(0.0, float(readonly_retry_delay_s))
@@ -2271,19 +2366,48 @@ class WorkerScheduler:
                                         self._alerted_failed_jobs.discard(jn)
                                         self._last_failure_alert_dt.pop(jn, None)
                                         self._last_failure_alert_mono.pop(jn, None)
+                    own_jobs_list = [
+                        dict(ext_running_overrides.get(j.name) or self._state[j.name])
+                        for j in self.jobs
+                    ]
+                    merged_jobs_out = own_jobs_list
+                    planes_meta: dict[str, dict[str, Any]] = {}
+                    if self.plane != "all":
+                        own_names = {j.name for j in self.jobs}
+                        if isinstance(disk_doc, dict):
+                            existing_planes = disk_doc.get("planes")
+                            if isinstance(existing_planes, dict):
+                                for pk, pv in existing_planes.items():
+                                    if isinstance(pv, dict):
+                                        planes_meta[str(pk)] = dict(pv)
+                            disk_jobs_raw = disk_doc.get("jobs")
+                            if isinstance(disk_jobs_raw, list):
+                                other_plane_jobs = [
+                                    dict(d)
+                                    for d in disk_jobs_raw
+                                    if isinstance(d, dict)
+                                    and d.get("name")
+                                    and str(d["name"]) not in own_names
+                                    and str(d.get("plane") or "") != self.plane
+                                ]
+                                merged_jobs_out = own_jobs_list + other_plane_jobs
+                        planes_meta[self.plane] = {
+                            "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
+                            "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                            "jobs_count": len(self.jobs),
+                        }
                     payload = {
                         "service": "hl-worker",
-                        "plane": self.plane,
+                        "plane": "multi" if len(planes_meta) > 1 else self.plane,
                         "build_sha": os.environ.get("HL_BUILD_SHA", "dev"),
                         "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
                         "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
                         "telegram_enabled": self.telegram_enabled,
                         "testnet_execution_enabled": _testnet_exec_enabled()[0],
-                        "jobs": [
-                            dict(ext_running_overrides.get(j.name) or self._state[j.name])
-                            for j in self.jobs
-                        ],
+                        "jobs": merged_jobs_out,
                     }
+                    if planes_meta:
+                        payload["planes"] = planes_meta
                 _write_json_atomic(self.status_path, payload)
                 if not target_only:
                     try:
@@ -2733,6 +2857,9 @@ class WorkerScheduler:
             "xs_clv_pressure_paper": self.paper_dir / "hl_xs_clv_pressure_paper" / "state.json",
             "xs_funding_vr_paper": self.paper_dir / "hl_xs_funding_vr_paper" / "state.json",
             "listing_short_paper": self.paper_dir / "hl_listing_short_paper" / "state.json",
+            "xs_meta_combiner": self.paper_dir / "hl_xs_meta_combiner" / "state.json",
+            "unified_portfolio_shadow": self.paper_dir / "hl_unified_portfolio" / "state.json",
+            "shadow_runner_eval": self.paper_dir / "hl_shadow" / "report.json",
         }
         return sentinels.get(job_name)
 

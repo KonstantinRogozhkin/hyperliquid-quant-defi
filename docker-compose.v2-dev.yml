@@ -146,7 +146,7 @@ services:
       HL_DATA_ROOT: /app/data/paper
       HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
       HL_WORKER_PLANE: execution
-      HL_WORKER_BOOTSTRAP_READONLY: "false"
+      HL_WORKER_BOOTSTRAP_READONLY: "true"
       HL_WORKER_STARTUP_CATCHUP_MIN: "5"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
@@ -171,6 +171,8 @@ services:
       HL_WORKER_PLANE: batch
       HL_WORKER_BOOTSTRAP_READONLY: "true"
       HL_WORKER_STARTUP_CATCHUP_MIN: "10"
+      HL_USE_XS_META_COMBINER: "true"
+      HL_ENABLE_V2_SHADOW_JOBS: "true"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:
