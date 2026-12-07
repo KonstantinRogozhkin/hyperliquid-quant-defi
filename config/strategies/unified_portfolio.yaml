@@ -1,0 +1,26 @@
+# Unified TC-aware Portfolio Optimizer & Central Treasury desk-wide parameters.
+# Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
+version: "2.2.0"
+
+optimizer:
+  risk_aversion_lambda: 2.0
+  tc_aversion_gamma: 1.0
+  default_one_way_cost_bps: 3.0
+  max_coin_weight: 0.15
+  max_gross_leverage: 1.50
+  max_net_dollar_frac: 0.02
+  max_net_beta: 0.03
+  max_directional_sleeve_weight: 0.05
+  min_trade_notional_usd: 25.0
+  cap_to_intent_notional: true
+
+treasury:
+  default_cross_leverage: 3.0
+  hip3_isolated_leverage: 2.0
+  margin_safety_buffer_frac: 0.02
+  max_hlp_weight: 0.05
+  target_hlp_weight: 0.03
+  max_daily_hlp_inflow_weight: 0.015
+  hlp_lockup_hours: 96.0
+  max_yield_stack_weight: 0.35
+  min_yield_stack_liq_buffer_pct: 25.0

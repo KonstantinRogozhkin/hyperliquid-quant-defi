@@ -1,0 +1,12 @@
+# Mainnet environment profile — STRICTLY READ-ONLY OBSERVATION ONLY.
+# SAFETY: Mainnet automated order execution is DISABLED by design. Both
+# read_only: true and enable_mainnet_execution: false are mandatory invariants;
+# versioned YAML can NEVER unlock Mainnet or Testnet execution.
+version: "2.2.0"
+mode: "mainnet"
+read_only: true
+enable_testnet_execution: false
+enable_mainnet_execution: false
+equity_usd: 50000.0
+max_child_usd: 0.0
+worker_plane: "batch"

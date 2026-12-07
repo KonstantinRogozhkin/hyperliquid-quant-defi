@@ -1,0 +1,30 @@
+# Canonical Hyperliquid instrument metadata & fail-closed eligibility defaults.
+# Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
+version: "2.2.0"
+
+# HIP-3 builder markets confirmed to run on Standard fee tier (3.0/9.0 bps, NOT Growth Mode).
+hip3_standard_fee_markets:
+  - "XYZ:GOLD"
+  - "XYZ:MSTR"
+  - "XYZ:STRC"
+  - "XYZ:PURRDAT"
+  - "MKTS:BVIV"
+
+# Permanently excluded toxic / adverse-selection symbols (unified across Paper & Testnet).
+toxic_blacklist:
+  - "WLFI"
+  - "TRUMP"
+  - "FARTCOIN"
+  - "PUMP"
+  - "MELANIA"
+  - "LIT"
+
+# Default fail-closed eligibility policy mapped to EligibilityPolicy.
+default_eligibility_policy:
+  min_oi_usd: 10000000.0
+  min_day_vol_usd: 10000000.0
+  max_impact_spread_bps: 12.0
+  require_impact_spread: true
+  allow_hip3: true
+  hip3_growth_only: false
+  block_off_hours_tradfi: false

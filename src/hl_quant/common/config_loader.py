@@ -1,0 +1,304 @@
+"""Safe, typed declarative YAML configuration loader (ADR-003).
+
+Loads versioned YAML profiles from ``config/`` using strictly ``yaml.safe_load``
+and enforces immutable security guards:
+- Rejects protected keys overriding endpoints, signing/auth secrets, risk hard-stops,
+  or runtime execution opt-in env flags (:data:`SECURITY_PROTECTED_CONFIG_KEYS`).
+- Rejects any non-``False`` value for ``enable_testnet_execution`` or
+  ``enable_mainnet_execution`` (:data:`EXECUTION_TOGGLE_KEYS`).
+- Enforces strict allowlists and canonical path containment on profile names.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+import math
+from pathlib import Path
+import re
+from typing import Any
+
+import yaml
+
+from hl_quant.central_treasury import CentralTreasuryConfig
+from hl_quant.instrument_registry import EligibilityPolicy, canonicalize_coin
+from hl_quant.portfolio_optimizer import PortfolioOptimizerConfig
+from hl_quant.shadow_runner import PromotionPolicy
+
+__all__ = [
+    "ALLOWED_ENV_CONFIGS",
+    "ALLOWED_STRATEGY_CONFIGS",
+    "EXECUTION_TOGGLE_KEYS",
+    "SECURITY_PROTECTED_CONFIG_KEYS",
+    "ConfigSecurityError",
+    "default_config_root",
+    "load_yaml_config",
+    "load_instruments_config",
+    "load_strategy_config",
+    "load_env_config",
+    "build_eligibility_policy_from_config",
+    "build_optimizer_config_from_config",
+    "build_treasury_config_from_config",
+    "build_promotion_policy_from_config",
+]
+
+
+class ConfigSecurityError(ValueError):
+    """Raised when a declarative YAML config violates an immutable security guard."""
+
+
+SECURITY_PROTECTED_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "testnet_api_url",
+        "api_url",
+        "base_url",
+        "hl_enable_testnet_execution",
+        "hl_allow_mainnet_micro_execution",
+        "require_agent_wallet",
+        "manual_ack_required",
+        "max_capital_loss_pct",
+        "private_key",
+        "hl_auth_secret",
+        "hl_admin_wallets",
+        "hl_metrics_bearer_token",
+        "account_address",
+        "bot_token",
+    }
+)
+EXECUTION_TOGGLE_KEYS: frozenset[str] = frozenset(
+    {"enable_testnet_execution", "enable_mainnet_execution"}
+)
+ALLOWED_STRATEGY_CONFIGS: frozenset[str] = frozenset(
+    {"mm_hip3", "unified_portfolio", "shadow_promotion"}
+)
+ALLOWED_ENV_CONFIGS: frozenset[str] = frozenset({"paper", "testnet", "mainnet"})
+
+_VALID_WORKER_PLANES: frozenset[str] = frozenset({"all", "execution", "batch"})
+_SAFE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_HEX_SECRET_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+_BOT_TOKEN_RE = re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b")
+
+
+def default_config_root() -> Path:
+    """Return the canonical repository ``config/`` directory."""
+    return Path(__file__).resolve().parents[3] / "config"
+
+
+def _resolve_root(config_root: Path | None) -> Path:
+    return Path(config_root) if config_root is not None else default_config_root()
+
+
+def _matches_any(norm_key: str, tokens: frozenset[str]) -> bool:
+    return norm_key in tokens or any(tok in norm_key for tok in tokens)
+
+
+def _validate_yaml_tree(val: Any, path: str = "") -> Any:
+    """Recursively enforce security keys, execution-toggle false invariants, and finiteness."""
+    if val is None or isinstance(val, (bool, int)):
+        return val
+    if isinstance(val, float):
+        if not math.isfinite(val):
+            raise ValueError(f"non_finite_config_value:{path}")
+        return val
+    if isinstance(val, str):
+        if _HEX_SECRET_RE.search(val) or _BOT_TOKEN_RE.search(val):
+            raise ConfigSecurityError(f"secret_like_config_value:{path}")
+        return val
+    if isinstance(val, Mapping):
+        clean: dict[str, Any] = {}
+        for raw_key, child in val.items():
+            if not isinstance(raw_key, str) or not raw_key.strip():
+                raise ValueError(f"invalid_config_key:{path}:{raw_key!r}")
+            norm_key = raw_key.strip().lower()
+            child_path = f"{path}.{raw_key}" if path else raw_key
+            if _matches_any(norm_key, SECURITY_PROTECTED_CONFIG_KEYS):
+                raise ConfigSecurityError(f"security_protected_config_key:{child_path}")
+            if _matches_any(norm_key, EXECUTION_TOGGLE_KEYS) and child is not False:
+                raise ConfigSecurityError(f"execution_toggle_must_be_false:{child_path}={child!r}")
+            clean[raw_key] = _validate_yaml_tree(child, child_path)
+        return clean
+    if isinstance(val, list):
+        return [_validate_yaml_tree(item, f"{path}[{idx}]") for idx, item in enumerate(val)]
+    raise ValueError(f"unsupported_config_type:{path}:{type(val).__name__}")
+
+
+def _validate_safe_name(name: str, *, allowlist: frozenset[str], kind: str) -> str:
+    if not isinstance(name, str):
+        raise ValueError(f"invalid_{kind}_name:{name!r}")
+    if ".." in name or "/" in name or "\\" in name or "\x00" in name:
+        raise ValueError(f"path_traversal_rejected:{kind}:{name!r}")
+    if not _SAFE_NAME_RE.match(name) or name not in allowlist:
+        raise ValueError(f"disallowed_{kind}_name:{name!r} (allowed: {sorted(allowlist)})")
+    return name
+
+
+def _resolve_contained_yaml(base_dir: Path, stem: str) -> Path:
+    resolved_dir = base_dir.resolve()
+    candidate = (resolved_dir / f"{stem}.yaml").resolve()
+    if candidate.parent != resolved_dir:
+        raise ValueError(f"path_escape_rejected:{candidate}")
+    return candidate
+
+
+def _req_mapping(parent: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    raw = parent.get(key)
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"missing_or_invalid_section:{key}")
+    return raw
+
+
+def _req_float(section: Mapping[str, Any], key: str, default: float) -> float:
+    raw = section.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"invalid_float_field:{key}={raw!r}")
+    fval = float(raw)
+    if not math.isfinite(fval):
+        raise ValueError(f"non_finite_float_field:{key}={raw!r}")
+    return fval
+
+
+def _req_int(section: Mapping[str, Any], key: str, default: int) -> int:
+    raw = section.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"invalid_int_field:{key}={raw!r}")
+    return int(raw)
+
+
+def _req_bool(section: Mapping[str, Any], key: str, default: bool) -> bool:
+    raw = section.get(key, default)
+    if not isinstance(raw, bool):
+        raise ValueError(f"invalid_bool_field:{key}={raw!r}")
+    return raw
+
+
+# --------------------------------------------------------------------------- Public Loaders
+
+
+def load_yaml_config(path: Path) -> dict[str, Any]:
+    """Safely load and security-validate a single YAML mapping file."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"config file not found: {file_path}")
+    parsed = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError(f"YAML root must be a mapping: {file_path}")
+    validated = _validate_yaml_tree(parsed)
+    assert isinstance(validated, dict)
+    return validated
+
+
+def load_instruments_config(config_root: Path | None = None) -> dict[str, Any]:
+    """Load ``config/instruments.yaml``."""
+    return load_yaml_config(_resolve_contained_yaml(_resolve_root(config_root), "instruments"))
+
+
+def load_strategy_config(name: str, config_root: Path | None = None) -> dict[str, Any]:
+    """Load an allowlisted strategy YAML from ``config/strategies/<name>.yaml``."""
+    safe_name = _validate_safe_name(name, allowlist=ALLOWED_STRATEGY_CONFIGS, kind="strategy")
+    return load_yaml_config(_resolve_contained_yaml(_resolve_root(config_root) / "strategies", safe_name))
+
+
+def load_env_config(env_name: str, config_root: Path | None = None) -> dict[str, Any]:
+    """Load an allowlisted environment profile from ``config/envs/<env_name>.yaml``."""
+    safe_env = _validate_safe_name(env_name, allowlist=ALLOWED_ENV_CONFIGS, kind="env")
+    doc = load_yaml_config(_resolve_contained_yaml(_resolve_root(config_root) / "envs", safe_env))
+    mode = str(doc.get("mode") or "").strip().lower()
+    if mode != safe_env:
+        raise ValueError(f"env_mode_mismatch: expected {safe_env!r}, got {mode!r}")
+    plane = str(doc.get("worker_plane") or "all").strip().lower()
+    if plane not in _VALID_WORKER_PLANES:
+        raise ValueError(f"invalid_worker_plane:{plane!r}")
+    if doc.get("enable_testnet_execution") is not False:
+        raise ConfigSecurityError("env_config_requires_enable_testnet_execution_false")
+    if doc.get("enable_mainnet_execution") is not False:
+        raise ConfigSecurityError("env_config_requires_enable_mainnet_execution_false")
+    if safe_env == "mainnet" and doc.get("read_only") is not True:
+        raise ConfigSecurityError("mainnet_env_config_requires_read_only_true")
+    return doc
+
+
+# --------------------------------------------------------------------------- Typed Builders
+
+
+def build_eligibility_policy_from_config(config_root: Path | None = None) -> EligibilityPolicy:
+    """Build a canonical :class:`EligibilityPolicy` from ``config/instruments.yaml``."""
+    doc = load_instruments_config(config_root=config_root)
+    sec = _req_mapping(doc, "default_eligibility_policy")
+    raw_bl = list(doc.get("toxic_blacklist") or [])
+    if isinstance(sec.get("blacklist"), list):
+        raw_bl.extend(sec["blacklist"])
+    blacklist = frozenset(canon for sym in raw_bl if (canon := canonicalize_coin(str(sym))))
+    d = EligibilityPolicy()
+    return EligibilityPolicy(
+        min_oi_usd=_req_float(sec, "min_oi_usd", d.min_oi_usd),
+        min_day_vol_usd=_req_float(sec, "min_day_vol_usd", d.min_day_vol_usd),
+        max_impact_spread_bps=_req_float(sec, "max_impact_spread_bps", d.max_impact_spread_bps),
+        require_impact_spread=_req_bool(sec, "require_impact_spread", d.require_impact_spread),
+        allow_hip3=_req_bool(sec, "allow_hip3", d.allow_hip3),
+        hip3_growth_only=_req_bool(sec, "hip3_growth_only", d.hip3_growth_only),
+        block_off_hours_tradfi=_req_bool(sec, "block_off_hours_tradfi", d.block_off_hours_tradfi),
+        blacklist=blacklist,
+    )
+
+
+def build_optimizer_config_from_config(config_root: Path | None = None) -> PortfolioOptimizerConfig:
+    """Build :class:`PortfolioOptimizerConfig` from ``config/strategies/unified_portfolio.yaml``."""
+    sec = _req_mapping(load_strategy_config("unified_portfolio", config_root=config_root), "optimizer")
+    d = PortfolioOptimizerConfig()
+    return PortfolioOptimizerConfig(
+        risk_aversion_lambda=_req_float(sec, "risk_aversion_lambda", d.risk_aversion_lambda),
+        tc_aversion_gamma=_req_float(sec, "tc_aversion_gamma", d.tc_aversion_gamma),
+        default_one_way_cost_bps=_req_float(sec, "default_one_way_cost_bps", d.default_one_way_cost_bps),
+        max_coin_weight=_req_float(sec, "max_coin_weight", d.max_coin_weight),
+        max_gross_leverage=_req_float(sec, "max_gross_leverage", d.max_gross_leverage),
+        max_net_dollar_frac=_req_float(sec, "max_net_dollar_frac", d.max_net_dollar_frac),
+        max_net_beta=_req_float(sec, "max_net_beta", d.max_net_beta),
+        max_directional_sleeve_weight=_req_float(
+            sec, "max_directional_sleeve_weight", d.max_directional_sleeve_weight
+        ),
+        min_trade_notional_usd=_req_float(sec, "min_trade_notional_usd", d.min_trade_notional_usd),
+        max_iterations=_req_int(sec, "max_iterations", d.max_iterations),
+        tol=_req_float(sec, "tol", d.tol),
+        cov_ridge=_req_float(sec, "cov_ridge", d.cov_ridge),
+        cap_to_intent_notional=_req_bool(sec, "cap_to_intent_notional", d.cap_to_intent_notional),
+    )
+
+
+def build_treasury_config_from_config(config_root: Path | None = None) -> CentralTreasuryConfig:
+    """Build :class:`CentralTreasuryConfig` from ``config/strategies/unified_portfolio.yaml``."""
+    sec = _req_mapping(load_strategy_config("unified_portfolio", config_root=config_root), "treasury")
+    d = CentralTreasuryConfig()
+    return CentralTreasuryConfig(
+        default_cross_leverage=_req_float(sec, "default_cross_leverage", d.default_cross_leverage),
+        hip3_isolated_leverage=_req_float(sec, "hip3_isolated_leverage", d.hip3_isolated_leverage),
+        margin_safety_buffer_frac=_req_float(sec, "margin_safety_buffer_frac", d.margin_safety_buffer_frac),
+        max_hlp_weight=_req_float(sec, "max_hlp_weight", d.max_hlp_weight),
+        target_hlp_weight=_req_float(sec, "target_hlp_weight", d.target_hlp_weight),
+        max_daily_hlp_inflow_weight=_req_float(
+            sec, "max_daily_hlp_inflow_weight", d.max_daily_hlp_inflow_weight
+        ),
+        hlp_lockup_hours=_req_float(sec, "hlp_lockup_hours", d.hlp_lockup_hours),
+        max_yield_stack_weight=_req_float(sec, "max_yield_stack_weight", d.max_yield_stack_weight),
+        min_yield_stack_liq_buffer_pct=_req_float(
+            sec, "min_yield_stack_liq_buffer_pct", d.min_yield_stack_liq_buffer_pct
+        ),
+        default_tier0_apr_pct=_req_float(sec, "default_tier0_apr_pct", d.default_tier0_apr_pct),
+        default_hlp_apr_pct=_req_float(sec, "default_hlp_apr_pct", d.default_hlp_apr_pct),
+    )
+
+
+def build_promotion_policy_from_config(config_root: Path | None = None) -> PromotionPolicy:
+    """Build :class:`PromotionPolicy` from ``config/strategies/shadow_promotion.yaml``."""
+    sec = _req_mapping(
+        load_strategy_config("shadow_promotion", config_root=config_root), "promotion_policy"
+    )
+    d = PromotionPolicy()
+    return PromotionPolicy(
+        min_clean_hours=_req_float(sec, "min_clean_hours", d.min_clean_hours),
+        min_closed_trades=_req_int(sec, "min_closed_trades", d.min_closed_trades),
+        min_sharpe_delta=_req_float(sec, "min_sharpe_delta", d.min_sharpe_delta),
+        min_paired_tstat=_req_float(sec, "min_paired_tstat", d.min_paired_tstat),
+        max_dd_degradation_pct=_req_float(sec, "max_dd_degradation_pct", d.max_dd_degradation_pct),
+        require_zero_critical_breaches=_req_bool(
+            sec, "require_zero_critical_breaches", d.require_zero_critical_breaches
+        ),
+    )

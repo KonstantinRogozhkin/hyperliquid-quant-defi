@@ -1,0 +1,11 @@
+# Paper environment profile (simulated L2 queue execution only).
+# SAFETY: Execution toggles MUST remain false in versioned YAML; live execution can
+# never be enabled from declarative config files.
+version: "2.2.0"
+mode: "paper"
+read_only: false
+enable_testnet_execution: false
+enable_mainnet_execution: false
+equity_usd: 10000.0
+max_child_usd: 2500.0
+worker_plane: "all"
