@@ -1261,6 +1261,18 @@ def _bus_enabled() -> bool:
     return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _live_borrow_rates_enabled(
+    cfg: SpotPerpPaperConfig,
+    *,
+    explicit_override: bool | None = None,
+) -> bool:
+    if explicit_override is not None:
+        return bool(explicit_override)
+    if cfg.use_live_borrow_rates:
+        return True
+    return os.environ.get("HL_USE_LIVE_BORROW_RATES", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def load_perp_contexts_from_bus(
     *,
     bus_snapshot: dict[str, Any] | None = None,
@@ -1502,6 +1514,7 @@ def scan_spot_perp_opportunities(
     funding_history_cache: dict[str, list[float]] | None = None,
     borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None = None,
     borrow_reserves: Mapping[str, BorrowReserveState] | None = None,
+    use_live_borrow_rates: bool | None = None,
     bus_snapshot: dict[str, Any] | None = None,
     bus_data_root: Path | None = None,
 ) -> SpotPerpScanSnapshot:
@@ -1549,10 +1562,11 @@ def scan_spot_perp_opportunities(
         if fetch_boros and http_client is not None:
             boros_rates = fetch_boros_hl_fixed_rates(http_client)
 
+        eff_use_live_borrow = _live_borrow_rates_enabled(cfg, explicit_override=use_live_borrow_rates)
         live_borrow_reserves: Mapping[str, BorrowReserveState] | None = borrow_reserves
         if (
             live_borrow_reserves is None
-            and cfg.use_live_borrow_rates
+            and eff_use_live_borrow
             and cfg.enable_reverse_carry
             and http_client is not None
         ):
@@ -1605,7 +1619,7 @@ def scan_spot_perp_opportunities(
             borrow_rate_source: str | None = None
             borrow_utilization_pct: float | None = None
             borrow_reject_reason: str | None = None
-            if is_reverse and borrow_quotes is None and (cfg.use_live_borrow_rates or live_borrow_reserves is not None):
+            if is_reverse and borrow_quotes is None and (eff_use_live_borrow or live_borrow_reserves is not None):
                 b_dec = _evaluate_spot_perp_live_borrow(
                     spot_tok,
                     base,
@@ -2443,6 +2457,7 @@ def run_spot_perp_paper_tick(
     info_url: str = HL_INFO_URL,
     borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None = None,
     borrow_reserves: Mapping[str, BorrowReserveState] | None = None,
+    use_live_borrow_rates: bool | None = None,
     bus_snapshot: dict[str, Any] | None = None,
     bus_data_root: Path | None = None,
 ) -> dict[str, Any]:
@@ -2520,10 +2535,11 @@ def run_spot_perp_paper_tick(
             for _m in markets:
                 if isinstance(_m, dict) and isinstance(_m.get("funding_history"), (list, tuple)):
                     raw_m_hist_by_base[str(_m.get("base_symbol") or "")] = _coerce_rate_list(_m["funding_history"])
+        eff_use_live_borrow = _live_borrow_rates_enabled(cfg, explicit_override=use_live_borrow_rates)
         eff_borrow_reserves: Mapping[str, BorrowReserveState] | None = borrow_reserves
         if (
             eff_borrow_reserves is None
-            and cfg.use_live_borrow_rates
+            and eff_use_live_borrow
             and cfg.enable_reverse_carry
             and http_client is not None
         ):
@@ -2548,6 +2564,7 @@ def run_spot_perp_paper_tick(
             funding_history_cache=fh_cache,
             borrow_quotes=borrow_quotes,
             borrow_reserves=eff_borrow_reserves,
+            use_live_borrow_rates=eff_use_live_borrow,
             bus_snapshot=bus_snapshot,
             bus_data_root=bus_data_root or (eff_data_root if _bus_enabled() else None),
         )
@@ -2767,7 +2784,7 @@ def run_spot_perp_paper_tick(
 
             borrow_fee_usd = 0.0
             if is_rev and pos_dt_hours > 0.0:
-                if borrow_quotes is None and (cfg.use_live_borrow_rates or eff_borrow_reserves is not None):
+                if borrow_quotes is None and (eff_use_live_borrow or eff_borrow_reserves is not None):
                     b_acc_dec = _evaluate_spot_perp_live_borrow(
                         str(pos.get("spot_token") or base),
                         base,
@@ -4477,7 +4494,7 @@ def run_spot_perp_paper_tick(
                 if (
                     opp.direction == "reverse"
                     and borrow_quotes is None
-                    and (cfg.use_live_borrow_rates or eff_borrow_reserves is not None)
+                    and (eff_use_live_borrow or eff_borrow_reserves is not None)
                 ):
                     b_open_dec = _evaluate_spot_perp_live_borrow(
                         opp.spot_token,

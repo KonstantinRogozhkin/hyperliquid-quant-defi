@@ -155,6 +155,7 @@ def run_low_latency_once(
     runner: LowLatencyExecutionRunner | None = None,
     execution_core: ExecutionCore | None = None,
     config_root: Path | None = None,
+    snapshot_store: SharedMarketSnapshotStore | None = None,
 ) -> dict[str, Any]:
     """Read the latest IPC market snapshot, run one low-latency tick, and atomically write ``state.json``."""
     t0_ns = time.perf_counter_ns()
@@ -166,9 +167,13 @@ def run_low_latency_once(
         else load_low_latency_config_from_yaml(config_root=config_root)
     )
 
-    store = SharedMarketSnapshotStore(default_market_snapshot_path(root))
+    store = (
+        snapshot_store
+        if snapshot_store is not None
+        else SharedMarketSnapshotStore(default_market_snapshot_path(root), prefer_hot=True)
+    )
     max_age_ms = max(1, int(eff_config.max_feed_stale_ms))
-    snap = store.read_latest(max_age_ms=max_age_ms, now_ms=ts_ms)
+    snap = store.read_latest(max_age_ms=max_age_ms, now_ms=ts_ms, prefer_hot=True)
 
     if snap is None:
         cancelled = runner.cancel_all_active_quotes() if runner is not None else 0
@@ -400,6 +405,8 @@ def main(
         btc_dvol=btc_dvol,
     )
 
+    snapshot_store = SharedMarketSnapshotStore(default_market_snapshot_path(data_root), prefer_hot=True)
+
     if once:
         state = run_low_latency_once(
             data_root,
@@ -408,6 +415,7 @@ def main(
             btc_dvol=btc_dvol,
             runner=runner,
             execution_core=execution_core,
+            snapshot_store=snapshot_store,
         )
         typer.echo(json.dumps(state, indent=2, sort_keys=True))
         return
@@ -448,6 +456,7 @@ def main(
                 btc_dvol=btc_dvol,
                 runner=runner,
                 execution_core=execution_core,
+                snapshot_store=snapshot_store,
             )
             ticks += 1
             now_mono = time.monotonic()

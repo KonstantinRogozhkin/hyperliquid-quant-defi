@@ -703,6 +703,7 @@ class UnifiedPortfolioOptimizer:
         *,
         equity_usd: float,
         current_positions_usd: dict[str, float] | None = None,
+        previous_strategy_positions_usd: dict[str, dict[str, float]] | None = None,
         cov_matrix: np.ndarray | None = None,
         cov_symbols: list[str] | None = None,
         cost_bps_by_coin: dict[str, float] | None = None,
@@ -725,6 +726,22 @@ class UnifiedPortfolioOptimizer:
             canon = canonicalize_coin(str(raw_sym))
             if canon:
                 current_pos[canon] = current_pos.get(canon, 0.0) + float(raw_val)
+
+        # Normalize optional per-strategy previous desired notionals for exact incremental netting
+        prev_strat_by_coin: dict[str, dict[str, float]] | None = None
+        if previous_strategy_positions_usd is not None:
+            prev_strat_by_coin = {}
+            for raw_strat, coin_map in previous_strategy_positions_usd.items():
+                strat_id = str(raw_strat)
+                for raw_sym, raw_val in (coin_map or {}).items():
+                    if not _is_finite_number(raw_val):
+                        raise ValueError(
+                            f"previous_strategy_positions_usd[{raw_strat!r}][{raw_sym!r}] must be finite, got {raw_val!r}"
+                        )
+                    canon = canonicalize_coin(str(raw_sym))
+                    if canon:
+                        coin_prev = prev_strat_by_coin.setdefault(canon, {})
+                        coin_prev[strat_id] = coin_prev.get(strat_id, 0.0) + float(raw_val)
 
         # 1. Validate intents & Registry eligibility
         valid_intents, rejected_intents, forced_unwinds = self._validate_and_filter_intents(
@@ -827,9 +844,21 @@ class UnifiedPortfolioOptimizer:
                     horizon_hours_by_coin[coin] = _DEFAULT_HORIZON_HOURS
 
                 d_net = sum(e["desired_notional_usd"] for e in entries)
-                d_gross = sum(abs(e["desired_notional_usd"]) for e in entries)
-                # Gross intent flow = net desired move from current position + internal cross-strategy cancellation
-                gross_intent_flow_by_coin[coin] = abs(d_net - cur_usd) + max(0.0, d_gross - abs(d_net))
+                if prev_strat_by_coin is not None:
+                    cur_by_strat: dict[str, float] = {}
+                    for e in entries:
+                        s_id = str(e["strategy_id"])
+                        cur_by_strat[s_id] = cur_by_strat.get(s_id, 0.0) + float(e["desired_notional_usd"])
+                    prev_s = prev_strat_by_coin.get(coin, {})
+                    gross_intent_flow_by_coin[coin] = sum(
+                        abs(d)
+                        for s_id in (set(cur_by_strat) | set(prev_s))
+                        if abs(d := cur_by_strat.get(s_id, 0.0) - prev_s.get(s_id, 0.0)) > 1e-5
+                    )
+                else:
+                    d_gross = sum(abs(e["desired_notional_usd"]) for e in entries)
+                    # Gross intent flow = net desired move from current position + internal cross-strategy cancellation
+                    gross_intent_flow_by_coin[coin] = abs(d_net - cur_usd) + max(0.0, d_gross - abs(d_net))
 
                 if all(e["is_directional"] for e in entries):
                     pure_directional_indices.append(i)
@@ -841,7 +870,11 @@ class UnifiedPortfolioOptimizer:
                     box_cap[i] = min(box_cap[i], max(abs(w_prev[i]), intent_cap_w))
             else:
                 horizon_hours_by_coin[coin] = _DEFAULT_HORIZON_HOURS
-                gross_intent_flow_by_coin[coin] = 0.0
+                if prev_strat_by_coin is not None:
+                    prev_s = prev_strat_by_coin.get(coin, {})
+                    gross_intent_flow_by_coin[coin] = sum(abs(v) for v in prev_s.values() if abs(v) > 1e-5)
+                else:
+                    gross_intent_flow_by_coin[coin] = 0.0
                 if cfg.cap_to_intent_notional:
                     box_cap[i] = min(box_cap[i], abs(w_prev[i]))
 
@@ -988,6 +1021,17 @@ class UnifiedPortfolioOptimizer:
             net_delta_flow_usd += abs(delta_i)
             saved_i = max(0.0, g_flow_i - abs(delta_i))
             estimated_fee_savings_usd += saved_i * (float(costs_bps_vec[i]) * 1e-4)
+
+        if prev_strat_by_coin is not None:
+            coin_set = set(coins)
+            for p_coin, prev_s in prev_strat_by_coin.items():
+                if p_coin in coin_set or p_coin in forced_unwinds or p_coin in rejected_intents:
+                    continue
+                g_closed = sum(abs(v) for v in prev_s.values() if abs(v) > 1e-5)
+                if g_closed > 0.0:
+                    gross_intent_flow_usd += g_closed
+                    c_bps = canon_costs.get(p_coin, max(0.0, float(cfg.default_one_way_cost_bps)))
+                    estimated_fee_savings_usd += g_closed * (c_bps * 1e-4)
 
         for sym, cur_usd in sorted(forced_unwinds.items()):
             target_weights[sym] = 0.0

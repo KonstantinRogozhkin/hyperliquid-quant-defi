@@ -228,7 +228,15 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
-_EXTRA_CACHE_PATHS: tuple[str, ...] = (
+# High-frequency v2 daemon artifacts rewritten every 0.25-0.5s. Kept out of the default
+# _artifact_fingerprint() path set so /overview, /analytics, and /diagnostics/doctor retain ~100%
+# cache hit rates; explicitly included by /api/v1/v2/architecture and /api/v1/metrics.
+_REALTIME_V2_CACHE_PATHS: tuple[str, ...] = (
+    "hl_market_data_bus/snapshot.json",
+    "hl_low_latency_runner/state.json",
+)
+
+_BATCH_EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_autopilot/ticks.parquet",
     "hl_autopilot/rebalances.parquet",
     "hl_spot_perp_paper/ticks.parquet",
@@ -286,11 +294,12 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",
     "hl_order_ledger/summary.json",
-    "hl_market_data_bus/snapshot.json",
-    "hl_low_latency_runner/state.json",
     "hl_unified_portfolio/state.json",
     "hl_shadow/report.json",
 )
+
+# Full non-SLA cache catalog (union of batch + realtime v2 paths) preserved for contract checks.
+_EXTRA_CACHE_PATHS: tuple[str, ...] = (*_BATCH_EXTRA_CACHE_PATHS, *_REALTIME_V2_CACHE_PATHS)
 
 
 def build_v2_architecture_payload(data_root: Path) -> dict[str, Any]:
@@ -780,11 +789,15 @@ def create_app(
     overview_base_build_lock = threading.Lock()
     overview_build_lock = threading.Lock()
     analytics_build_lock = threading.Lock()
+    metrics_diag_build_lock = threading.Lock()
+    metrics_build_lock = threading.Lock()
     subroute_lock_stripes: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(64))
     overview_base_cache: dict[str, Any] = {"fp": None, "payload": None}
     overview_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
     overview_response_cache: dict[str, Any] = {"etag": None, "json_bytes": None}
     analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None, "json_bytes": None}
+    metrics_diag_cache: dict[str, Any] = {"fp": None, "bundle": None}
+    metrics_response_cache: dict[str, Any] = {"fp": None, "body": None}
     subroute_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
 
     def _get_subroute_lock(route_key: str) -> threading.Lock:
@@ -793,18 +806,32 @@ def create_app(
         )
         return subroute_lock_stripes[idx]
 
+    def _realtime_v2_stat_sig() -> tuple[tuple[str, int, int, int], ...]:
+        if not resolved_data_root.is_dir():
+            return ()
+        stats: list[tuple[str, int, int, int]] = []
+        for rel in _REALTIME_V2_CACHE_PATHS:
+            target = resolved_data_root / rel
+            try:
+                st = target.stat()
+                stats.append((rel, st.st_mtime_ns, st.st_size, st.st_ino))
+            except OSError:
+                stats.append((rel, -1, -1, -1))
+        return tuple(stats)
+
     def _artifact_fingerprint(
         extra_id: int,
         *,
         ttl_seconds: int = 30,
         include_worker_status: bool = True,
         include_ttl_bucket: bool = True,
+        include_realtime_v2: bool = False,
     ) -> tuple[Any, ...]:
         dir_exists = resolved_data_root.is_dir()
-        stats: list[tuple[str, int, int]] = []
+        stats: list[tuple[Any, ...]] = []
         ws_rel_fp = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
         if dir_exists:
-            for rel in (*ARTIFACT_FILES.values(), *_EXTRA_CACHE_PATHS):
+            for rel in (*ARTIFACT_FILES.values(), *_BATCH_EXTRA_CACHE_PATHS):
                 if (not include_worker_status) and rel == ws_rel_fp:
                     continue
                 target = resolved_data_root / rel
@@ -813,6 +840,8 @@ def create_app(
                     stats.append((rel, st.st_mtime_ns, st.st_size))
                 except OSError:
                     stats.append((rel, -1, -1))
+            if include_realtime_v2:
+                stats.extend(_realtime_v2_stat_sig())
         expose_flag = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
         bucket = int(time.monotonic() // max(1, int(ttl_seconds))) if include_ttl_bucket else 0
         return (dir_exists, bucket, extra_id, expose_flag, tuple(stats))
@@ -1130,70 +1159,135 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
         sanitize_metrics_inputs = not bool(expected_token)
-        render_errors = 0
-        try:
-            overview_payload = _build_overview_payload(sanitized=sanitize_metrics_inputs)
-        except Exception:
-            logger.exception("metrics: _build_overview_payload failed; emitting fallback empty overview")
-            overview_payload = {}
-            render_errors += 1
-        # Analytics-derived gauges are best-effort: a failure there must not turn the whole scrape into a 500
-        # (that would also fire HLWorkerDown via absent(hl_worker_up)).
-        try:
-            analytics_payload: dict[str, Any] | None = _build_analytics_cached(sanitized=sanitize_metrics_inputs)
-        except Exception:
-            logger.exception("metrics: build_desk_analytics_payload failed; emitting overview-only metrics")
-            analytics_payload = None
-            render_errors += 1
-        try:
-            diagnostics_bundle: dict[str, Any] | None = build_metrics_diagnostics_bundle(
-                resolved_data_root,
-                overview=overview_payload,
-                analytics=analytics_payload,
-            )
-        except Exception:
-            logger.exception("metrics: build_metrics_diagnostics_bundle failed; omitting extended diagnostics")
-            diagnostics_bundle = None
-            render_errors += 1
-        try:
-            v2_arch_payload: dict[str, Any] | None = _cached_subroute(
-                "v2_architecture",
-                lambda: build_v2_architecture_payload(resolved_data_root),
-            )
-        except Exception:
-            logger.exception("metrics: build_v2_architecture_payload failed; emitting default v2 gauges")
-            v2_arch_payload = None
-            render_errors += 1
-        try:
-            body = render_prometheus_metrics(
-                overview_payload,
-                analytics=analytics_payload,
-                diagnostics=diagnostics_bundle,
-                v2_architecture=v2_arch_payload,
-            )
-        except Exception:
-            if analytics_payload is None and diagnostics_bundle is None and v2_arch_payload is None:
-                raise
-            logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
-            render_errors += 1
-            body = render_prometheus_metrics(
-                overview_payload,
-                analytics=None,
-                diagnostics=None,
-                v2_architecture=None,
-            )
-        if body and not body.endswith("\n"):
-            body += "\n"
-        body += (
-            "# HELP hl_metrics_render_errors Analytics sections that failed during this /metrics render\n"
-            "# TYPE hl_metrics_render_errors gauge\n"
-            f"hl_metrics_render_errors {render_errors}\n"
+        ov_full_fp = _artifact_fingerprint(id(collect_dashboard_payload), include_ttl_bucket=False)
+        overview_fp = (ov_full_fp, _freshness_validator(ov_full_fp, max_age_bucket_s=120))
+        analytics_fp = (
+            _artifact_fingerprint(
+                id(build_desk_analytics_payload),
+                ttl_seconds=300,
+                include_worker_status=False,
+                include_ttl_bucket=False,
+            ),
+            int(time.time() // 300),
         )
-        return PlainTextResponse(
-            content=body,
-            media_type=PROMETHEUS_CONTENT_TYPE,
-            headers={"Cache-Control": "no-store"},
+        realtime_stat_sig = _realtime_v2_stat_sig()
+        metrics_fp = (
+            overview_fp,
+            analytics_fp,
+            sanitize_metrics_inputs,
+            realtime_stat_sig,
+            id(build_metrics_diagnostics_bundle),
+            id(build_v2_architecture_payload),
+            id(render_prometheus_metrics),
         )
+        with cache_lock:
+            if metrics_response_cache["fp"] == metrics_fp and metrics_response_cache["body"] is not None:
+                return PlainTextResponse(
+                    content=metrics_response_cache["body"],
+                    media_type=PROMETHEUS_CONTENT_TYPE,
+                    headers={"Cache-Control": "no-store"},
+                )
+
+        with metrics_build_lock:
+            with cache_lock:
+                if metrics_response_cache["fp"] == metrics_fp and metrics_response_cache["body"] is not None:
+                    return PlainTextResponse(
+                        content=metrics_response_cache["body"],
+                        media_type=PROMETHEUS_CONTENT_TYPE,
+                        headers={"Cache-Control": "no-store"},
+                    )
+
+            render_errors = 0
+            try:
+                overview_payload = _build_overview_payload(sanitized=sanitize_metrics_inputs)
+            except Exception:
+                logger.exception("metrics: _build_overview_payload failed; emitting fallback empty overview")
+                overview_payload = {}
+                render_errors += 1
+            # Analytics-derived gauges are best-effort: a failure there must not turn the whole scrape into a 500
+            # (that would also fire HLWorkerDown via absent(hl_worker_up)).
+            try:
+                analytics_payload: dict[str, Any] | None = _build_analytics_cached(sanitized=sanitize_metrics_inputs)
+            except Exception:
+                logger.exception("metrics: build_desk_analytics_payload failed; emitting overview-only metrics")
+                analytics_payload = None
+                render_errors += 1
+            try:
+                diag_fp = (
+                    overview_fp,
+                    analytics_fp,
+                    sanitize_metrics_inputs,
+                    id(build_metrics_diagnostics_bundle),
+                )
+                diagnostics_bundle: dict[str, Any] | None = None
+                if render_errors == 0:
+                    with cache_lock:
+                        if metrics_diag_cache["fp"] == diag_fp:
+                            diagnostics_bundle = metrics_diag_cache["bundle"]
+                if diagnostics_bundle is None:
+                    with metrics_diag_build_lock:
+                        if render_errors == 0:
+                            with cache_lock:
+                                if metrics_diag_cache["fp"] == diag_fp:
+                                    diagnostics_bundle = metrics_diag_cache["bundle"]
+                        if diagnostics_bundle is None:
+                            diagnostics_bundle = build_metrics_diagnostics_bundle(
+                                resolved_data_root,
+                                overview=overview_payload,
+                                analytics=analytics_payload,
+                            )
+                            if render_errors == 0:
+                                with cache_lock:
+                                    metrics_diag_cache["fp"] = diag_fp
+                                    metrics_diag_cache["bundle"] = diagnostics_bundle
+            except Exception:
+                logger.exception("metrics: build_metrics_diagnostics_bundle failed; omitting extended diagnostics")
+                diagnostics_bundle = None
+                render_errors += 1
+            try:
+                v2_arch_payload: dict[str, Any] | None = _cached_subroute(
+                    "v2_architecture",
+                    lambda: build_v2_architecture_payload(resolved_data_root),
+                    include_realtime_v2=True,
+                )
+            except Exception:
+                logger.exception("metrics: build_v2_architecture_payload failed; emitting default v2 gauges")
+                v2_arch_payload = None
+                render_errors += 1
+            try:
+                body = render_prometheus_metrics(
+                    overview_payload,
+                    analytics=analytics_payload,
+                    diagnostics=diagnostics_bundle,
+                    v2_architecture=v2_arch_payload,
+                )
+            except Exception:
+                if analytics_payload is None and diagnostics_bundle is None and v2_arch_payload is None:
+                    raise
+                logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
+                render_errors += 1
+                body = render_prometheus_metrics(
+                    overview_payload,
+                    analytics=None,
+                    diagnostics=None,
+                    v2_architecture=None,
+                )
+            if body and not body.endswith("\n"):
+                body += "\n"
+            body += (
+                "# HELP hl_metrics_render_errors Analytics sections that failed during this /metrics render\n"
+                "# TYPE hl_metrics_render_errors gauge\n"
+                f"hl_metrics_render_errors {render_errors}\n"
+            )
+            if render_errors == 0:
+                with cache_lock:
+                    metrics_response_cache["fp"] = metrics_fp
+                    metrics_response_cache["body"] = body
+            return PlainTextResponse(
+                content=body,
+                media_type=PROMETHEUS_CONTENT_TYPE,
+                headers={"Cache-Control": "no-store"},
+            )
 
     @app.get("/api/v1/overview")
     def overview(request: Request, response: Response, include: str | None = None) -> Any:
@@ -1300,8 +1394,13 @@ def create_app(
         include_freshness: bool = False,
         freshness_bucket_s: int = 120,
         ttl_seconds: int = 120,
+        include_realtime_v2: bool = False,
     ) -> Any:
-        base_fp = _artifact_fingerprint(hash(route_key), include_ttl_bucket=False)
+        base_fp = _artifact_fingerprint(
+            hash(route_key),
+            include_ttl_bucket=False,
+            include_realtime_v2=include_realtime_v2,
+        )
         fp: tuple[Any, ...] = (
             (base_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
             if include_freshness
@@ -1333,6 +1432,7 @@ def create_app(
         return _cached_subroute(
             "v2_architecture",
             lambda: build_v2_architecture_payload(resolved_data_root),
+            include_realtime_v2=True,
         )
 
     @app.get("/api/v1/metamodel/positions")

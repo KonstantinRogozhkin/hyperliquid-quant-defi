@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Run fast 30-minute read-only carry risk monitor across paper carry sleeves.
 
-Invokes ``--exit-only`` sequentially on Spot+Perp, Cross-DEX, HIP-3, and CEXxDEX
+Invokes ``--exit-only`` concurrently on Spot+Perp, Cross-DEX, HIP-3, and CEXxDEX
 paper tick runners with per-subprocess timeout and isolated error capture so one
 failing or slow venue never blocks exit/risk checks on the remaining sleeves.
 """
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -25,9 +27,16 @@ app = typer.Typer(add_completion=False, help=__doc__)
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -127,12 +136,11 @@ def run_carry_risk_monitor(
     output_json: Path | None = None,
     runner: Any = None,
 ) -> dict[str, Any]:
-    """Execute ``--exit-only`` sequentially across all 4 carry sleeves with isolated error capture."""
+    """Execute ``--exit-only`` concurrently across all 4 carry sleeves with isolated error capture."""
     exec_fn = runner or subprocess.run
-    results: list[dict[str, Any]] = []
-    errors_count = 0
+    cmds = build_sleeve_commands(root, data_root)
 
-    for sleeve_id, cmd in build_sleeve_commands(root, data_root):
+    def _run_one(sleeve_id: str, cmd: list[str]) -> dict[str, Any]:
         t0 = time.monotonic()
         entry: dict[str, Any] = {
             "sleeve": sleeve_id,
@@ -158,16 +166,19 @@ def run_carry_risk_monitor(
             if stdout:
                 entry["stdout_tail"] = stdout.splitlines()[-1][:400]
             if rc != 0:
-                errors_count += 1
                 entry["error"] = (stderr.splitlines()[-1][:400] if stderr else f"exit_code_{rc}")
         except subprocess.TimeoutExpired:
-            errors_count += 1
             entry["error"] = f"timeout_after_{timeout_s:.0f}s"
         except Exception as exc:  # noqa: BLE001
-            errors_count += 1
             entry["error"] = str(exc)[:400]
         entry["duration_s"] = round(time.monotonic() - t0, 3)
-        results.append(entry)
+        return entry
+
+    max_workers = min(6, max(1, len(cmds)))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_run_one, sleeve_id, cmd) for sleeve_id, cmd in cmds]
+        results = [fut.result() for fut in futures]
+    errors_count = sum(1 for entry in results if not entry["ok"])
 
     cf_summary: dict[str, Any] | None = None
     try:

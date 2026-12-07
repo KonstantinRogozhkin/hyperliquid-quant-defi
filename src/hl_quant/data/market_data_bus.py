@@ -39,6 +39,7 @@ from hl_quant.hl_mm_avellaneda_stoikov import L2BookSnapshot
 __all__ = [
     "HL_PUBLIC_WS_URL",
     "default_market_snapshot_path",
+    "default_hot_market_snapshot_path",
     "load_fresh_bus_snapshot",
     "extract_mids_and_ctxs_from_bus",
     "BookSnapshot",
@@ -131,6 +132,11 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> Path:
 def default_market_snapshot_path(data_root: Path) -> Path:
     """Return canonical cross-process snapshot path ``data_root / hl_market_data_bus / snapshot.json``."""
     return Path(data_root) / "hl_market_data_bus" / "snapshot.json"
+
+
+def default_hot_market_snapshot_path(data_root: Path) -> Path:
+    """Return compact subscribed-books snapshot path ``data_root / hl_market_data_bus / hot_snapshot.json``."""
+    return Path(data_root) / "hl_market_data_bus" / "hot_snapshot.json"
 
 
 # --------------------------------------------------------------------------- Immutable Snapshots
@@ -351,6 +357,7 @@ class SharedMarketSnapshotStore:
         data_root: Path | None = None,
         *,
         path: Path | None = None,
+        prefer_hot: bool = False,
     ) -> None:
         if path is not None:
             self.path: Path = Path(path)
@@ -359,57 +366,69 @@ class SharedMarketSnapshotStore:
             self.path = p if p.suffix == ".json" else default_market_snapshot_path(p)
         else:
             raise ValueError("SharedMarketSnapshotStore requires data_root or path")
-        self._cache_stat: tuple[int, int, int] | None = None
-        self._cache_snapshot: MarketDataSnapshot | None = None
+        self.hot_path: Path = self.path.with_name("hot_snapshot.json")
+        self.prefer_hot: bool = bool(prefer_hot)
+        self._caches: dict[Path, tuple[tuple[int, int, int], MarketDataSnapshot]] = {}
 
-    def publish(self, snapshot: MarketDataSnapshot) -> Path:
-        """Atomically persist ``snapshot`` via temp-file-and-replace."""
-        out = _atomic_write_json(self.path, snapshot.to_dict())
+    def _publish_to(self, target: Path, snapshot: MarketDataSnapshot) -> Path:
+        out = _atomic_write_json(target, snapshot.to_dict())
         try:
             st = out.stat()
-            self._cache_stat = (st.st_mtime_ns, st.st_size, st.st_ino)
-            self._cache_snapshot = snapshot
+            self._caches[target] = ((st.st_mtime_ns, st.st_size, st.st_ino), snapshot)
         except OSError:
-            self._cache_stat = None
-            self._cache_snapshot = None
+            self._caches.pop(target, None)
         return out
 
-    def read_latest(
-        self,
-        *,
-        max_age_ms: int | None = None,
-        now_ms: int | None = None,
-    ) -> MarketDataSnapshot | None:
-        """Read latest persisted snapshot using ``stat()`` cache; returns ``None`` if missing, corrupt, or stale."""
+    def publish(self, snapshot: MarketDataSnapshot) -> Path:
+        """Atomically persist full ``snapshot`` via temp-file-and-replace."""
+        return self._publish_to(self.path, snapshot)
+
+    def publish_hot(self, snapshot: MarketDataSnapshot) -> Path:
+        """Atomically persist compact subscribed-coins ``snapshot`` to ``hot_snapshot.json``."""
+        return self._publish_to(self.hot_path, snapshot)
+
+    def _read_path(self, target: Path, *, max_age_ms: int | None, now_ms: int | None) -> MarketDataSnapshot | None:
         try:
-            st = self.path.stat()
+            st = target.stat()
         except OSError:
-            self._cache_stat = None
-            self._cache_snapshot = None
+            self._caches.pop(target, None)
             return None
 
         sig = (st.st_mtime_ns, st.st_size, st.st_ino)
-        snap: MarketDataSnapshot | None
-        if self._cache_stat == sig and self._cache_snapshot is not None:
-            snap = self._cache_snapshot
+        hit = self._caches.get(target)
+        if hit is not None and hit[0] == sig:
+            snap = hit[1]
         else:
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                raw = json.loads(target.read_text(encoding="utf-8"))
                 if not isinstance(raw, Mapping):
                     return None
                 snap = MarketDataSnapshot.from_dict(raw)
             except (OSError, ValueError, TypeError, KeyError):
-                self._cache_stat = None
-                self._cache_snapshot = None
+                self._caches.pop(target, None)
                 return None
-            self._cache_stat = sig
-            self._cache_snapshot = snap
+            self._caches[target] = (sig, snap)
 
         if max_age_ms is not None:
             ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
             if (ref_ms - snap.ts_ms) > int(max_age_ms):
                 return None
         return snap
+
+    def read_latest(
+        self,
+        *,
+        max_age_ms: int | None = None,
+        now_ms: int | None = None,
+        prefer_hot: bool | None = None,
+    ) -> MarketDataSnapshot | None:
+        """Read latest persisted snapshot using ``stat()`` cache; returns ``None`` if missing, corrupt, or stale."""
+        use_hot = self.prefer_hot if prefer_hot is None else bool(prefer_hot)
+        if use_hot and self.hot_path != self.path:
+            hot = self._read_path(self.hot_path, max_age_ms=max_age_ms, now_ms=now_ms)
+            if hot is not None:
+                return hot
+        return self._read_path(self.path, max_age_ms=max_age_ms, now_ms=now_ms)
 
 
 # --------------------------------------------------------------------------- In-Process Pub/Sub MarketDataBus
@@ -423,13 +442,17 @@ class MarketDataBus:
         *,
         factor_store: FactorStore | None = None,
         snapshot_store: SharedMarketSnapshotStore | None = None,
+        hot_snapshot_store: SharedMarketSnapshotStore | None = None,
         max_stale_ms: int = 10_000,
         max_trades_per_coin: int = 200,
+        ignore_spot_index_mids: bool = False,
     ) -> None:
         self.factor_store: FactorStore | None = factor_store
         self.snapshot_store: SharedMarketSnapshotStore | None = snapshot_store
+        self.hot_snapshot_store: SharedMarketSnapshotStore | None = hot_snapshot_store
         self.max_stale_ms: int = max(1, int(max_stale_ms))
         self.max_trades_per_coin: int = max(1, int(max_trades_per_coin))
+        self.ignore_spot_index_mids: bool = bool(ignore_spot_index_mids)
 
         self._books: dict[str, BookSnapshot] = {}
         self._depth_cache: dict[str, tuple[float, float, float]] = {}  # coin -> (bid_usd5, ask_usd5, imbalance5)
@@ -440,6 +463,8 @@ class MarketDataBus:
 
         self._seq: int = 0
         self._last_ts_ms: int = 0
+        self._last_flushed_seq: int = -1
+        self._last_hot_flushed_seq: int = -1
         self.ws_connected: bool = False
         self.reconnect_count: int = 0
         self.dropped_messages: int = 0
@@ -457,13 +482,39 @@ class MarketDataBus:
     def unsubscribe(self, q: asyncio.Queue[MarketDataSnapshot]) -> None:
         self._subscribers.discard(q)
 
+    def _store_book(
+        self,
+        coin: str,
+        *,
+        best_bid: float,
+        best_ask: float,
+        bid_sz1: float,
+        ask_sz1: float,
+        bid_usd1: float,
+        ask_usd1: float,
+        top5_depth_usd: float,
+        mid_px: float,
+        spread_bps: float,
+        imb5: float,
+        ts_ms: int,
+    ) -> bool:
+        self._books[coin] = BookSnapshot(
+            coin=coin, best_bid=best_bid, best_ask=best_ask, bid_sz1=bid_sz1, ask_sz1=ask_sz1,
+            bid_usd1=bid_usd1, ask_usd1=ask_usd1, top5_depth_usd=top5_depth_usd,
+            mid_px=mid_px, spread_bps=spread_bps, imbalance5=imb5, ts_ms=ts_ms,
+        )
+        if self.factor_store is not None:
+            self.factor_store.update(
+                coin, ts_ms=ts_ms, bbo_spread_bps=spread_bps, top5_depth_usd=top5_depth_usd, source="market_data_bus",
+            )
+        return True
+
     def _ingest_l2_book(self, data: Mapping[str, Any], recv_ms: int) -> bool:
         coin = str(data.get("coin") or "").strip()
         levels = data.get("levels")
         if not coin or not (isinstance(levels, list) and len(levels) >= 2 and levels[0] and levels[1]):
             return False
-        raw_bids = levels[0][:5]
-        raw_asks = levels[1][:5]
+        raw_bids, raw_asks = levels[0][:5], levels[1][:5]
         if not (isinstance(raw_bids, list) and isinstance(raw_asks, list) and raw_bids and raw_asks):
             return False
 
@@ -487,48 +538,25 @@ class MarketDataBus:
 
         mid_px = 0.5 * (best_bid + best_ask)
         spread_bps = ((best_ask - best_bid) / mid_px) * 1e4
-        bid_usd1 = best_bid * bid_sz1
-        ask_usd1 = best_ask * ask_sz1
+        bid_usd1, ask_usd1 = best_bid * bid_sz1, best_ask * ask_sz1
         bid_usd5 = sum(px * sz for px, sz in bids)
         ask_usd5 = sum(px * sz for px, sz in asks)
         tot5 = bid_usd5 + ask_usd5
         imb5 = (bid_usd5 - ask_usd5) / tot5 if tot5 > 0.0 else 0.0
-        top5_depth_usd = min(bid_usd5, ask_usd5)
         raw_ts = _safe_int(data.get("time"), 0)
-        ts_ms = raw_ts if raw_ts > 0 else recv_ms
-
         self._depth_cache[coin] = (bid_usd5, ask_usd5, imb5)
-        self._books[coin] = BookSnapshot(
-            coin=coin,
-            best_bid=best_bid,
-            best_ask=best_ask,
-            bid_sz1=bid_sz1,
-            ask_sz1=ask_sz1,
-            bid_usd1=bid_usd1,
-            ask_usd1=ask_usd1,
-            top5_depth_usd=top5_depth_usd,
-            mid_px=mid_px,
-            spread_bps=spread_bps,
-            imbalance5=imb5,
-            ts_ms=ts_ms,
+        return self._store_book(
+            coin, best_bid=best_bid, best_ask=best_ask, bid_sz1=bid_sz1, ask_sz1=ask_sz1,
+            bid_usd1=bid_usd1, ask_usd1=ask_usd1, top5_depth_usd=min(bid_usd5, ask_usd5),
+            mid_px=mid_px, spread_bps=spread_bps, imb5=imb5, ts_ms=raw_ts if raw_ts > 0 else recv_ms,
         )
-        if self.factor_store is not None:
-            self.factor_store.update(
-                coin,
-                ts_ms=ts_ms,
-                bbo_spread_bps=spread_bps,
-                top5_depth_usd=top5_depth_usd,
-                source="market_data_bus",
-            )
-        return True
 
     def _ingest_bbo(self, data: Mapping[str, Any], recv_ms: int) -> bool:
         coin = str(data.get("coin") or "").strip()
         bbo = data.get("bbo")
         if not coin or not (isinstance(bbo, list) and len(bbo) >= 2 and bbo[0] and bbo[1]):
             return False
-        bid_lv = _extract_level_px_sz(bbo[0])
-        ask_lv = _extract_level_px_sz(bbo[1])
+        bid_lv, ask_lv = _extract_level_px_sz(bbo[0]), _extract_level_px_sz(bbo[1])
         if bid_lv is None or ask_lv is None:
             return False
         best_bid, bid_sz1 = bid_lv
@@ -538,46 +566,20 @@ class MarketDataBus:
 
         mid_px = 0.5 * (best_bid + best_ask)
         spread_bps = ((best_ask - best_bid) / mid_px) * 1e4
-        bid_usd1 = best_bid * bid_sz1
-        ask_usd1 = best_ask * ask_sz1
-
+        bid_usd1, ask_usd1 = best_bid * bid_sz1, best_ask * ask_sz1
         cached = self._depth_cache.get(coin)
         if cached is not None:
-            bid_usd5 = max(bid_usd1, cached[0])
-            ask_usd5 = max(ask_usd1, cached[1])
-            imb5 = cached[2]
+            bid_usd5, ask_usd5, imb5 = max(bid_usd1, cached[0]), max(ask_usd1, cached[1]), cached[2]
         else:
-            bid_usd5 = bid_usd1
-            ask_usd5 = ask_usd1
+            bid_usd5, ask_usd5 = bid_usd1, ask_usd1
             tot1 = bid_sz1 + ask_sz1
             imb5 = (bid_sz1 - ask_sz1) / tot1 if tot1 > 0.0 else 0.0
-        top5_depth_usd = min(bid_usd5, ask_usd5)
         raw_ts = _safe_int(data.get("time"), 0)
-        ts_ms = raw_ts if raw_ts > 0 else recv_ms
-
-        self._books[coin] = BookSnapshot(
-            coin=coin,
-            best_bid=best_bid,
-            best_ask=best_ask,
-            bid_sz1=bid_sz1,
-            ask_sz1=ask_sz1,
-            bid_usd1=bid_usd1,
-            ask_usd1=ask_usd1,
-            top5_depth_usd=top5_depth_usd,
-            mid_px=mid_px,
-            spread_bps=spread_bps,
-            imbalance5=imb5,
-            ts_ms=ts_ms,
+        return self._store_book(
+            coin, best_bid=best_bid, best_ask=best_ask, bid_sz1=bid_sz1, ask_sz1=ask_sz1,
+            bid_usd1=bid_usd1, ask_usd1=ask_usd1, top5_depth_usd=min(bid_usd5, ask_usd5),
+            mid_px=mid_px, spread_bps=spread_bps, imb5=imb5, ts_ms=raw_ts if raw_ts > 0 else recv_ms,
         )
-        if self.factor_store is not None:
-            self.factor_store.update(
-                coin,
-                ts_ms=ts_ms,
-                bbo_spread_bps=spread_bps,
-                top5_depth_usd=top5_depth_usd,
-                source="market_data_bus",
-            )
-        return True
 
     def _ingest_trades(self, items: Sequence[Any], recv_ms: int) -> bool:
         updated = False
@@ -622,8 +624,10 @@ class MarketDataBus:
         updated = False
         for raw_coin, raw_px in raw_mids.items():
             coin = str(raw_coin or "").strip()
+            if not coin or (self.ignore_spot_index_mids and coin.startswith("@")):
+                continue
             px = _opt_pos_float(raw_px)
-            if not coin or px is None:
+            if px is None or self._oracle.get(coin) == px:
                 continue
             self._oracle[coin] = px
             updated = True
@@ -720,44 +724,66 @@ class MarketDataBus:
         self._publish_to_subscribers(recv_ms)
         return True
 
-    def snapshot(self, *, now_ms: int | None = None) -> MarketDataSnapshot:
-        """Build a consistent point-in-time :class:`MarketDataSnapshot`."""
+    def snapshot(self, *, now_ms: int | None = None, hot_only: bool = False) -> MarketDataSnapshot:
+        """Build a consistent point-in-time :class:`MarketDataSnapshot` (compact when ``hot_only=True``)."""
         ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-        bbo_by_coin = {
-            coin: (bk.best_bid, bk.best_ask, bk.ts_ms)
-            for coin, bk in self._books.items()
-        }
+        bbo_by_coin = {c: (bk.best_bid, bk.best_ask, bk.ts_ms) for c, bk in self._books.items()}
         books_by_coin = dict(self._books)
-        recent_trades_by_coin = {
-            coin: [dict(tr) for tr in dq]
-            for coin, dq in self._trades.items()
-        }
-        stale_coins = tuple(
-            sorted(
-                coin
-                for coin, bk in self._books.items()
-                if (ref_ms - bk.ts_ms) > self.max_stale_ms
-            )
-        )
+        if hot_only:
+            recent_trades: dict[str, list[dict[str, Any]]] = {}
+            oracle_map = {c: self._oracle[c] for c in self._books if c in self._oracle}
+            funding_map = {c: self._funding[c] for c in self._books if c in self._funding}
+        else:
+            recent_trades = {c: [dict(tr) for tr in dq] for c, dq in self._trades.items()}
+            oracle_map = dict(self._oracle)
+            funding_map = dict(self._funding)
+        stale_coins = tuple(sorted(c for c, bk in self._books.items() if (ref_ms - bk.ts_ms) > self.max_stale_ms))
         return MarketDataSnapshot(
             seq=self._seq,
             ts_ms=ref_ms,
             bbo_by_coin=bbo_by_coin,
             books_by_coin=books_by_coin,
-            recent_trades_by_coin=recent_trades_by_coin,
-            oracle_by_coin=dict(self._oracle),
-            funding_by_coin=dict(self._funding),
+            recent_trades_by_coin=recent_trades,
+            oracle_by_coin=oracle_map,
+            funding_by_coin=funding_map,
             stale_coins=stale_coins,
             ws_connected=self.ws_connected,
             reconnect_count=self.reconnect_count,
             dropped_messages=self.dropped_messages,
         )
 
-    def flush_to_store(self, *, now_ms: int | None = None) -> Path | None:
-        """Persist latest snapshot atomically to attached :class:`SharedMarketSnapshotStore`."""
+    def flush_hot_to_store(self, *, now_ms: int | None = None, force: bool = False) -> Path | None:
+        """Persist compact subscribed-books snapshot to ``hot_snapshot.json`` when dirty."""
+        if self.hot_snapshot_store is None and self.snapshot_store is None:
+            return None
+        if not force and self._seq == self._last_hot_flushed_seq:
+            return None
+        hot = self.snapshot(now_ms=now_ms, hot_only=True)
+        out = (
+            self.hot_snapshot_store.publish(hot)
+            if self.hot_snapshot_store is not None
+            else self.snapshot_store.publish_hot(hot)  # type: ignore[union-attr]
+        )
+        self._last_hot_flushed_seq = self._seq
+        return out
+
+    def flush_to_store(
+        self,
+        *,
+        now_ms: int | None = None,
+        force: bool = False,
+        include_hot: bool = True,
+    ) -> Path | None:
+        """Persist latest snapshot atomically to attached :class:`SharedMarketSnapshotStore` when dirty."""
         if self.snapshot_store is None:
             return None
-        return self.snapshot_store.publish(self.snapshot(now_ms=now_ms))
+        if not force and self._seq == self._last_flushed_seq:
+            return None
+        out = self.snapshot_store.publish(self.snapshot(now_ms=now_ms))
+        self._last_flushed_seq = self._seq
+        if include_hot:
+            self.flush_hot_to_store(now_ms=now_ms, force=force)
+        return out
 
     def sync_paper_adapter(
         self,
@@ -800,6 +826,7 @@ class MarketDataDaemon:
         *,
         ws_url: str = HL_PUBLIC_WS_URL,
         flush_interval_sec: float = 0.5,
+        full_snapshot_interval_sec: float = 2.5,
         reconnect_base_sec: float = 1.0,
         reconnect_max_sec: float = 30.0,
         ping_interval_sec: float = 20.0,
@@ -814,6 +841,7 @@ class MarketDataDaemon:
         self.coins: tuple[str, ...] = tuple(dict.fromkeys(str(c).strip() for c in coins if str(c).strip()))
         self.ws_url: str = clean_url
         self.flush_interval_sec: float = max(0.05, float(flush_interval_sec))
+        self.full_snapshot_interval_sec: float = max(self.flush_interval_sec, float(full_snapshot_interval_sec))
         self.reconnect_base_sec: float = max(0.01, float(reconnect_base_sec))
         self.reconnect_max_sec: float = max(self.reconnect_base_sec, float(reconnect_max_sec))
         self.ping_interval_sec: float = max(1.0, float(ping_interval_sec))
@@ -822,21 +850,12 @@ class MarketDataDaemon:
         self._ws_connect_fn: Callable[..., Any] | None = ws_connect_fn
 
     def _open_connection(self) -> Any:
-        if self._ws_connect_fn is not None:
-            return self._ws_connect_fn(
-                self.ws_url,
-                ping_interval=20,
-                ping_timeout=20,
-                max_size=4 * 1024 * 1024,
-            )
-        import websockets
+        connect_fn = self._ws_connect_fn
+        if connect_fn is None:
+            import websockets
 
-        return websockets.connect(
-            self.ws_url,
-            ping_interval=20,
-            ping_timeout=20,
-            max_size=4 * 1024 * 1024,
-        )
+            connect_fn = websockets.connect
+        return connect_fn(self.ws_url, ping_interval=20, ping_timeout=20, max_size=4 * 1024 * 1024)
 
     async def _send_subscriptions(self, ws: Any) -> None:
         if self.subscribe_all_mids:
@@ -880,6 +899,20 @@ class MarketDataDaemon:
         messages_ingested = 0
         flushes = 0
         last_flush = started
+        last_full_flush: float | None = None
+
+        def _maybe_flush(now_m: float) -> None:
+            nonlocal flushes, last_flush, last_full_flush
+            if (now_m - last_flush) < self.flush_interval_sec:
+                return
+            need_full = last_full_flush is None or (now_m - last_full_flush) >= self.full_snapshot_interval_sec
+            if need_full:
+                if self.bus.flush_to_store() is not None:
+                    flushes += 1
+                    last_full_flush = now_m
+            elif self.bus.flush_hot_to_store() is not None:
+                flushes += 1
+            last_flush = now_m
 
         def _should_stop() -> bool:
             if ev.is_set():
@@ -897,6 +930,10 @@ class MarketDataDaemon:
                     async with conn_obj as ws:
                         self.bus.ws_connected = True
                         await self._send_subscriptions(ws)
+                        if last_full_flush is None and self.bus.flush_to_store(force=True) is not None:
+                            flushes += 1
+                            last_full_flush = time.monotonic()
+                            last_flush = last_full_flush
                         last_ping = time.monotonic()
                         got_message_this_conn = False
 
@@ -906,10 +943,7 @@ class MarketDataDaemon:
                                 await ws.send(json.dumps({"method": "ping"}))
                                 last_ping = now_mono
 
-                            if (now_mono - last_flush) >= self.flush_interval_sec:
-                                if self.bus.flush_to_store() is not None:
-                                    flushes += 1
-                                last_flush = now_mono
+                            _maybe_flush(now_mono)
 
                             recv_timeout = min(self.flush_interval_sec, 0.5)
                             if deadline is not None:
@@ -946,11 +980,7 @@ class MarketDataDaemon:
                                     got_message_this_conn = True
                                     backoff = self.reconnect_base_sec
 
-                            now_post = time.monotonic()
-                            if (now_post - last_flush) >= self.flush_interval_sec:
-                                if self.bus.flush_to_store() is not None:
-                                    flushes += 1
-                                last_flush = now_post
+                            _maybe_flush(time.monotonic())
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -964,7 +994,7 @@ class MarketDataDaemon:
                     self.bus.ws_connected = False
         finally:
             self.bus.ws_connected = False
-            if self.bus.flush_to_store() is not None:
+            if self.bus.flush_to_store(force=True) is not None:
                 flushes += 1
 
         return {

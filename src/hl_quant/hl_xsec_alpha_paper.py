@@ -19,12 +19,15 @@ Design invariants:
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
+import threading
 import time
 from typing import Any
 
@@ -49,6 +52,7 @@ from hl_quant.instrument_registry import compute_rolling_btc_betas
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 300_000
 MS_PER_HOUR = 3_600_000
+DEFAULT_XSEC_CACHE_FRESH_TTL_MS = 600_000
 
 
 def _f(val: object, default: float = 0.0) -> float:
@@ -1131,61 +1135,143 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _safe_cache_coin_name(coin: str) -> str:
+    return "".join(ch for ch in coin if ch.isalnum() or ch in ("_", "-")) or "coin"
+
+
+def _candle_row_ts_ms(row: dict[str, Any]) -> int:
+    return _int_safe(row.get("t") if "t" in row else row.get("ts_ms"), 0)
+
+
+def _funding_row_ts_ms(row: dict[str, Any]) -> int:
+    return _int_safe(row.get("time"), 0)
+
+
+def _load_ts_cache(
+    cache_path: Path,
+    *,
+    keep_min_ms: int,
+    ts_extractor: Callable[[dict[str, Any]], int],
+) -> tuple[dict[int, dict[str, Any]], int, int]:
+    """Load an on-disk timestamped cache (supports both legacy list and envelope dict formats)."""
+    by_ts: dict[int, dict[str, Any]] = {}
+    fetched_start_ms = 0
+    fetched_end_ms = 0
+    if not cache_path.is_file():
+        return by_ts, fetched_start_ms, fetched_end_ms
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            rows = raw.get("rows")
+            fetched_start_ms = _int_safe(raw.get("fetched_start_ms"), 0)
+            fetched_end_ms = _int_safe(raw.get("fetched_end_ms"), 0)
+            if fetched_start_ms > 0:
+                fetched_start_ms = max(fetched_start_ms, keep_min_ms)
+        elif isinstance(raw, list):
+            rows = raw
+        else:
+            rows = None
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict):
+                    ts = ts_extractor(row)
+                    if ts >= keep_min_ms:
+                        by_ts[ts] = row
+    except Exception:
+        return {}, 0, 0
+    return by_ts, fetched_start_ms, fetched_end_ms
+
+
+def _write_ts_cache_atomic(
+    cache_path: Path,
+    *,
+    rows: list[dict[str, Any]],
+    fetched_start_ms: int,
+    fetched_end_ms: int,
+) -> None:
+    """Atomically write timestamped cache using a PID+TID-unique temp file."""
+    tmp = cache_path.with_name(f"{cache_path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "fetched_start_ms": int(fetched_start_ms),
+            "fetched_end_ms": int(fetched_end_ms),
+            "rows": rows,
+        }
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(cache_path)
+    except Exception:
+        pass
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 def _fetch_paginated_funding_history(
     client: httpx.Client,
-    *,
     coin: str,
     start_ms: int,
     end_ms: int,
-    info_url: str,
+    *,
+    info_url: str = HL_INFO_URL,
     cache_dir: Path | None = None,
+    fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
 ) -> list[dict[str, Any]]:
-    """Fetch HyperCore hourly fundingHistory across >500h windows using <=3 paginated chunks + optional 35d disk cache."""
-    by_ts: dict[int, dict[str, Any]] = {}
-    keep_min_ms = max(0, int(end_ms) - 35 * 24 * MS_PER_HOUR)
+    """Fetch HyperCore hourly fundingHistory across arbitrary windows with incremental 35d disk cache."""
+    start_i = int(start_ms)
+    end_i = int(end_ms)
+    keep_min_ms = max(0, end_i - 35 * 24 * MS_PER_HOUR)
     cache_path: Path | None = None
+    by_ts: dict[int, dict[str, Any]] = {}
+    prev_start_ms = 0
+    prev_end_ms = 0
     if cache_dir is not None:
-        safe_coin = "".join(ch for ch in coin if ch.isalnum() or ch in ("_", "-")) or "coin"
-        cache_path = cache_dir / f"{safe_coin}.json"
-        if cache_path.is_file():
-            try:
-                cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(cached, list):
-                    for row in cached:
-                        if isinstance(row, dict):
-                            ts = _int_safe(row.get("time"), 0)
-                            if keep_min_ms <= ts <= end_ms:
-                                by_ts[ts] = row
-            except Exception:
-                pass
+        cache_path = cache_dir / f"{_safe_cache_coin_name(coin)}.json"
+        by_ts, prev_start_ms, prev_end_ms = _load_ts_cache(
+            cache_path, keep_min_ms=keep_min_ms, ts_extractor=_funding_row_ts_ms
+        )
 
-    # If cache already spans start_ms (within 6h tolerance), only fetch incremental last 48h!
-    fetch_cursor = int(start_ms)
+    covers_start = False
+    max_cached = 0
     if by_ts:
         min_cached = min(by_ts.keys())
         max_cached = max(by_ts.keys())
-        if min_cached <= int(start_ms) + 6 * MS_PER_HOUR and max_cached >= int(end_ms) - 48 * MS_PER_HOUR:
-            fetch_cursor = max(int(start_ms), max_cached - 2 * MS_PER_HOUR)
+        covers_start = min_cached <= start_i + 6 * MS_PER_HOUR or (prev_start_ms > 0 and prev_start_ms <= start_i)
+        fresh_ref = max(max_cached, prev_end_ms)
+        if covers_start and int(fresh_ttl_ms) > 0 and fresh_ref >= end_i - int(fresh_ttl_ms):
+            return [by_ts[t] for t in sorted(by_ts.keys()) if start_i <= t <= end_i]
 
+    # If cache already spans start_ms (within 6h tolerance), only fetch incremental tail!
+    fetch_cursor = start_i
+    if by_ts and covers_start and max_cached >= end_i - 48 * MS_PER_HOUR:
+        fetch_cursor = max(start_i, max_cached - 2 * MS_PER_HOUR)
+
+    fetched_ok = False
     for _ in range(3):
-        if fetch_cursor >= int(end_ms):
+        if fetch_cursor >= end_i:
             break
         try:
             f_resp = client.post(
                 info_url,
-                json={"type": "fundingHistory", "coin": coin, "startTime": fetch_cursor, "endTime": int(end_ms)},
+                json={"type": "fundingHistory", "coin": coin, "startTime": fetch_cursor, "endTime": end_i},
                 timeout=8.0,
             )
             if f_resp.status_code != 200:
                 break
             chunk = f_resp.json()
-            if not isinstance(chunk, list) or not chunk:
+            if not isinstance(chunk, list):
+                break
+            fetched_ok = True
+            if not chunk:
                 break
             max_ts_chunk = 0
             for row in chunk:
                 if isinstance(row, dict):
-                    ts = _int_safe(row.get("time"), 0)
-                    if keep_min_ms <= ts <= int(end_ms):
+                    ts = _funding_row_ts_ms(row)
+                    if ts >= keep_min_ms:
                         by_ts[ts] = row
                     if ts > max_ts_chunk:
                         max_ts_chunk = ts
@@ -1196,34 +1282,116 @@ def _fetch_paginated_funding_history(
             break
 
     merged = [by_ts[t] for t in sorted(by_ts.keys())]
-    if cache_path is not None and merged:
-        try:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = cache_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(merged), encoding="utf-8")
-            tmp.replace(cache_path)
-        except Exception:
-            pass
-    return [row for row in merged if _int_safe(row.get("time"), 0) >= int(start_ms)]
+    if cache_path is not None and merged and fetched_ok:
+        new_start_ms = (
+            min(prev_start_ms, start_i)
+            if (prev_start_ms > 0 and (covers_start or fetch_cursor <= prev_start_ms))
+            else start_i
+        )
+        _write_ts_cache_atomic(
+            cache_path,
+            rows=merged,
+            fetched_start_ms=max(keep_min_ms, new_start_ms),
+            fetched_end_ms=max(prev_end_ms, end_i),
+        )
+    return [row for row in merged if start_i <= _funding_row_ts_ms(row) <= end_i]
 
 
-def fetch_xsec_live_inputs(
+fetch_hypercore_funding_history_paginated = _fetch_paginated_funding_history
+
+
+def fetch_hypercore_candles_cached(
     client: httpx.Client,
+    coin: str,
+    start_ms: int,
+    end_ms: int,
     *,
-    now_ms: int,
-    cfg: XSecAlphaConfig,
+    cache_dir: Path | None = None,
     info_url: str = HL_INFO_URL,
-    max_fetch_coins: int = 45,
-    lookback_hours: int = 192,
-    extra_coins: list[str] | tuple[str, ...] | set[str] | None = None,
-    funding_cache_dir: Path | None = None,
-) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
-    """Fetch public read-only HyperCore meta, 1h candles, and 1h funding history."""
-    resp = client.post(info_url, json={"type": "metaAndAssetCtxs"}, timeout=10.0)
-    resp.raise_for_status()
-    body = resp.json()
+    fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
+) -> list[dict[str, Any]]:
+    """Fetch HyperCore 1h candleSnapshot with shared incremental 35d disk cache and freshness TTL."""
+    start_i = int(start_ms)
+    end_i = int(end_ms)
+    keep_min_ms = max(0, end_i - 35 * 24 * MS_PER_HOUR)
+    cache_path: Path | None = None
+    by_ts: dict[int, dict[str, Any]] = {}
+    prev_start_ms = 0
+    prev_end_ms = 0
+    if cache_dir is not None:
+        cache_path = cache_dir / f"{_safe_cache_coin_name(coin)}.json"
+        by_ts, prev_start_ms, prev_end_ms = _load_ts_cache(
+            cache_path, keep_min_ms=keep_min_ms, ts_extractor=_candle_row_ts_ms
+        )
+
+    covers_start = False
+    max_cached = 0
+    if by_ts:
+        min_cached = min(by_ts.keys())
+        max_cached = max(by_ts.keys())
+        covers_start = min_cached <= start_i + 6 * MS_PER_HOUR or (prev_start_ms > 0 and prev_start_ms <= start_i)
+        fresh_ref = max(max_cached, prev_end_ms)
+        if covers_start and int(fresh_ttl_ms) > 0 and fresh_ref >= end_i - int(fresh_ttl_ms):
+            return [by_ts[t] for t in sorted(by_ts.keys()) if t + MS_PER_HOUR > start_i and t <= end_i]
+
+    fetch_cursor = start_i
+    if by_ts and covers_start and max_cached >= end_i - 48 * MS_PER_HOUR:
+        fetch_cursor = max(start_i, max_cached - 2 * MS_PER_HOUR)
+
+    fetched_ok = False
+    for _ in range(2):
+        if fetch_cursor >= end_i:
+            break
+        try:
+            c_resp = client.post(
+                info_url,
+                json={
+                    "type": "candleSnapshot",
+                    "req": {"coin": coin, "interval": "1h", "startTime": fetch_cursor, "endTime": end_i},
+                },
+                timeout=8.0,
+            )
+            if c_resp.status_code != 200:
+                break
+            chunk = c_resp.json()
+            if not isinstance(chunk, list):
+                break
+            fetched_ok = True
+            if not chunk:
+                break
+            max_ts_chunk = 0
+            for row in chunk:
+                if isinstance(row, dict):
+                    ts = _candle_row_ts_ms(row)
+                    if ts >= keep_min_ms:
+                        by_ts[ts] = row
+                    if ts > max_ts_chunk:
+                        max_ts_chunk = ts
+            if len(chunk) < 4500 or max_ts_chunk <= fetch_cursor:
+                break
+            fetch_cursor = max_ts_chunk + 1
+        except Exception:
+            break
+
+    merged = [by_ts[t] for t in sorted(by_ts.keys())]
+    if cache_path is not None and merged and fetched_ok:
+        new_start_ms = (
+            min(prev_start_ms, start_i)
+            if (prev_start_ms > 0 and (covers_start or fetch_cursor <= prev_start_ms))
+            else start_i
+        )
+        _write_ts_cache_atomic(
+            cache_path,
+            rows=merged,
+            fetched_start_ms=max(keep_min_ms, new_start_ms),
+            fetched_end_ms=max(prev_end_ms, end_i),
+        )
+    return [row for row in merged if _candle_row_ts_ms(row) + MS_PER_HOUR > start_i and _candle_row_ts_ms(row) <= end_i]
+
+
+def _parse_meta_and_asset_ctxs(body: Any) -> dict[str, dict[str, Any]]:
     if not (isinstance(body, list) and len(body) >= 2 and isinstance(body[0], dict) and isinstance(body[1], list)):
-        return {}, {}, {}
+        return {}
     universe = body[0].get("universe") or []
     ctxs = body[1]
     live_ctxs: dict[str, dict[str, Any]] = {}
@@ -1258,58 +1426,115 @@ def fetch_xsec_live_inputs(
                 "funding_apr_pct": fund_h * 8760.0 * 100.0,
                 "impact_spread_bps": imp_bps,
             }
+    return live_ctxs
 
-    # Fetch 1h candles & funding history ONLY for BTC + top liquid coins (+ any currently open positions)
-    cand_coins = sorted(
-        [
-            c
-            for c, d in live_ctxs.items()
-            if c == "BTC"
-            or (d["oi_usd"] >= 0.5 * cfg.min_oi_usd and d["day_vol_usd"] >= 0.5 * cfg.min_day_vol_usd)
-        ],
-        key=lambda c: (0 if c == "BTC" else 1, -live_ctxs[c]["oi_usd"]),
-    )[: max(12, int(max_fetch_coins))]
-    for ec in sorted(extra_coins or ()):
-        if ec in live_ctxs and ec not in cand_coins:
-            cand_coins.append(ec)
 
+def fetch_xsec_live_inputs(
+    client: httpx.Client | None,
+    *,
+    now_ms: int,
+    cfg: XSecAlphaConfig,
+    info_url: str = HL_INFO_URL,
+    max_fetch_coins: int = 45,
+    lookback_hours: int = 192,
+    extra_coins: list[str] | tuple[str, ...] | set[str] | None = None,
+    funding_cache_dir: Path | None = None,
+    candle_cache_dir: Path | None = None,
+    fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
+    max_workers: int = 6,
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """Fetch public read-only HyperCore meta, 1h candles, and 1h funding history.
+
+    When ``client is None``, opens a pooled thread-safe ``httpx.Client`` and fetches per-coin
+    candles + funding concurrently with bounded ``ThreadPoolExecutor(max_workers=6)``.
+    When an explicit ``client`` is provided (e.g. unit test mocks), runs strictly sequentially.
+    """
     start_ms = max(0, int(now_ms) - max(72, int(lookback_hours)) * MS_PER_HOUR)
+
+    def _fetch_one_coin(http_client: httpx.Client, coin: str) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+        rows_c = fetch_hypercore_candles_cached(
+            http_client,
+            coin,
+            start_ms,
+            int(now_ms),
+            cache_dir=candle_cache_dir,
+            info_url=info_url,
+            fresh_ttl_ms=fresh_ttl_ms,
+        )
+        rows_f = _fetch_paginated_funding_history(
+            http_client,
+            coin,
+            start_ms,
+            int(now_ms),
+            info_url=info_url,
+            cache_dir=funding_cache_dir,
+            fresh_ttl_ms=fresh_ttl_ms,
+        )
+        return coin, rows_c, rows_f
+
+    def _select_coins(live_ctxs: dict[str, dict[str, Any]]) -> list[str]:
+        cand_coins = sorted(
+            [
+                c
+                for c, d in live_ctxs.items()
+                if c == "BTC"
+                or (d["oi_usd"] >= 0.5 * cfg.min_oi_usd and d["day_vol_usd"] >= 0.5 * cfg.min_day_vol_usd)
+            ],
+            key=lambda c: (0 if c == "BTC" else 1, -live_ctxs[c]["oi_usd"]),
+        )[: max(12, int(max_fetch_coins))]
+        for ec in sorted(extra_coins or ()):
+            if ec in live_ctxs and ec not in cand_coins:
+                cand_coins.append(ec)
+        return cand_coins
+
     candles_by_coin: dict[str, list[dict[str, Any]]] = {}
     funding_by_coin: dict[str, list[dict[str, Any]]] = {}
+
+    if client is None:
+        workers = max(1, min(int(max_workers), 6))
+        limits = httpx.Limits(max_connections=workers + 4, max_keepalive_connections=workers + 2)
+        with httpx.Client(timeout=12.0, limits=limits) as own_client:
+            resp = own_client.post(info_url, json={"type": "metaAndAssetCtxs"}, timeout=10.0)
+            resp.raise_for_status()
+            live_ctxs = _parse_meta_and_asset_ctxs(resp.json())
+            if not live_ctxs:
+                return {}, {}, {}
+            cand_coins = _select_coins(live_ctxs)
+            eff_workers = max(1, min(workers, len(cand_coins)))
+            if eff_workers > 1:
+                with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+                    futures = [pool.submit(_fetch_one_coin, own_client, coin) for coin in cand_coins]
+                    for fut in futures:
+                        coin, rows_c, rows_f = fut.result()
+                        if rows_c:
+                            candles_by_coin[coin] = rows_c
+                        if rows_f:
+                            funding_by_coin[coin] = rows_f
+            else:
+                for coin in cand_coins:
+                    _, rows_c, rows_f = _fetch_one_coin(own_client, coin)
+                    if rows_c:
+                        candles_by_coin[coin] = rows_c
+                    if rows_f:
+                        funding_by_coin[coin] = rows_f
+        return live_ctxs, candles_by_coin, funding_by_coin
+
+    resp = client.post(info_url, json={"type": "metaAndAssetCtxs"}, timeout=10.0)
+    resp.raise_for_status()
+    live_ctxs = _parse_meta_and_asset_ctxs(resp.json())
+    if not live_ctxs:
+        return {}, {}, {}
+    cand_coins = _select_coins(live_ctxs)
     for coin in cand_coins:
-        try:
-            c_resp = client.post(
-                info_url,
-                json={"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h", "startTime": start_ms, "endTime": now_ms}},
-                timeout=8.0,
-            )
-            if c_resp.status_code == 200 and isinstance(c_resp.json(), list):
-                candles_by_coin[coin] = c_resp.json()
-        except Exception:
-            pass
-        if int(lookback_hours) > 480:
-            rows_f = _fetch_paginated_funding_history(
-                client,
-                coin=coin,
-                start_ms=start_ms,
-                end_ms=now_ms,
-                info_url=info_url,
-                cache_dir=funding_cache_dir,
-            )
-            if rows_f:
-                funding_by_coin[coin] = rows_f
-        else:
-            try:
-                f_resp = client.post(
-                    info_url,
-                    json={"type": "fundingHistory", "coin": coin, "startTime": start_ms, "endTime": now_ms},
-                    timeout=8.0,
-                )
-                if f_resp.status_code == 200 and isinstance(f_resp.json(), list):
-                    funding_by_coin[coin] = f_resp.json()
-            except Exception:
-                pass
+        _, rows_c, rows_f = _fetch_one_coin(client, coin)
+        if rows_c:
+            candles_by_coin[coin] = rows_c
+        if rows_f:
+            funding_by_coin[coin] = rows_f
     return live_ctxs, candles_by_coin, funding_by_coin
+
+
+fetch_hypercore_xsec_panel = fetch_xsec_live_inputs
 
 
 def _normalize_dvol_snapshot(raw: Any) -> dict[str, Any]:
@@ -1634,28 +1859,18 @@ def plan_xsec_alpha_tick_intents(
             req_lookback_h = max(req_lookback_h, int(cfg.var_ratio_lookback_hours) + 48)
         if cfg.nfrc_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(cfg.nfrc_lookback_hours) + 48)
-        f_cache_dir = state_dir.parent / "xsec_funding_cache" if req_lookback_h > 480 else None
-        if client is None:
-            with httpx.Client(timeout=10.0) as own_client:
-                f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
-                    own_client,
-                    now_ms=ts_ms,
-                    cfg=cfg,
-                    info_url=info_url,
-                    lookback_hours=req_lookback_h,
-                    extra_coins=open_pos_coins,
-                    funding_cache_dir=f_cache_dir,
-                )
-        else:
-            f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
-                client,
-                now_ms=ts_ms,
-                cfg=cfg,
-                info_url=info_url,
-                lookback_hours=req_lookback_h,
-                extra_coins=open_pos_coins,
-                funding_cache_dir=f_cache_dir,
-            )
+        f_cache_dir = state_dir.parent / "xsec_funding_cache"
+        c_cache_dir = state_dir.parent / "xsec_candle_cache"
+        f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
+            client,
+            now_ms=ts_ms,
+            cfg=cfg,
+            info_url=info_url,
+            lookback_hours=req_lookback_h,
+            extra_coins=open_pos_coins,
+            funding_cache_dir=f_cache_dir,
+            candle_cache_dir=c_cache_dir,
+        )
         ctxs = live_ctxs if live_ctxs is not None else f_ctxs
         candles = candles_by_coin if candles_by_coin is not None else f_candles
         fund_hist = funding_by_coin if funding_by_coin is not None else f_fund

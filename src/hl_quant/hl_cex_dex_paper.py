@@ -1006,6 +1006,10 @@ def _bus_enabled() -> bool:
     return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _fetch_live_fx_env_enabled() -> bool:
+    return os.environ.get("HL_FETCH_LIVE_USDT_USDC_FX", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def load_hyperliquid_quotes_from_bus(
     *,
     bus_snapshot: dict[str, Any] | None = None,
@@ -1295,7 +1299,7 @@ def run_cex_dex_paper_tick(
                 is_fallback=False,
                 ts_ms=ts_ms,
             )
-        elif fetch_live_fx or (hl_quotes is None and cex_quotes_by_venue is None):
+        elif fetch_live_fx or _fetch_live_fx_env_enabled() or (hl_quotes is None and cex_quotes_by_venue is None):
             try:
                 fx_quote = fetch_usdt_usdc_fx_rate(client=http_client, now_ms=ts_ms)
             except Exception:

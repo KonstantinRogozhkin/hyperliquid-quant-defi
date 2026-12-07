@@ -334,42 +334,82 @@ def _daily_closes(dates_dt: list[datetime], shares: list[float]) -> list[float]:
     return _daily_close_series(dates_dt, shares).tolist()
 
 
+def _consecutive_day_step_mask(idx: pd.Index) -> np.ndarray | None:
+    """Return boolean mask of length ``len(idx) - 1`` marking consecutive ~1-day steps, or ``None`` on NaT."""
+    if isinstance(idx, pd.DatetimeIndex):
+        if idx.isna().any():
+            return None
+        utc_idx = idx.tz_convert("UTC").tz_localize(None) if idx.tz is not None else idx
+        us = utc_idx.to_numpy(dtype="datetime64[us]").astype(np.int64)
+        day_steps = np.diff(us) / 86_400_000_000.0
+        return (day_steps >= 0.95) & (day_steps <= 1.05)
+
+    first = idx[0]
+    if isinstance(first, str) and len(first) == 10 and first[4] == "-" and first[7] == "-":
+        idx_list = idx.tolist()
+        if all(isinstance(k, str) and len(k) == 10 and k[4] == "-" and k[7] == "-" for k in idx_list):
+            try:
+                days = np.asarray(idx_list, dtype="datetime64[D]").astype(np.int64)
+                return np.diff(days) == 1
+            except (ValueError, TypeError):
+                pass
+
+    idx_dt = pd.to_datetime(idx, utc=True, errors="coerce")
+    if idx_dt.isna().any():
+        return None
+    us = idx_dt.tz_convert(None).to_numpy(dtype="datetime64[us]").astype(np.int64)
+    day_steps = np.diff(us) / 86_400_000_000.0
+    return (day_steps >= 0.95) & (day_steps <= 1.05)
+
+
+def _consecutive_daily_returns(series: pd.Series, *, log: bool) -> pd.Series:
+    if series is None or len(series) == 0:
+        return pd.Series(dtype=float)
+    if series.dtype.kind in ("f", "i", "u"):
+        raw_vals = series.to_numpy(dtype=np.float64, copy=False)
+    else:
+        raw_vals = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64, copy=False)
+    pos_mask = (~np.isnan(raw_vals)) & (raw_vals > 0.0)
+    if int(np.count_nonzero(pos_mask)) < 2:
+        return pd.Series(dtype=float)
+    vals = raw_vals[pos_mask]
+    idx = series.index[pos_mask]
+    if not idx.is_monotonic_increasing:
+        order = idx.argsort(kind="mergesort")
+        idx = idx.take(order)
+        vals = vals[order]
+    rets = np.diff(np.log(vals)) if log else (vals[1:] - vals[:-1]) / vals[:-1]
+    valid = _consecutive_day_step_mask(idx)
+    keep = (valid & (~np.isnan(rets))) if valid is not None else (~np.isnan(rets))
+    return pd.Series(rets[keep], index=idx[1:][keep], dtype=float)
+
+
+def _consecutive_ordinal_log_returns(day_ords: np.ndarray, vals: np.ndarray) -> np.ndarray:
+    """Compute consecutive 1-calendar-day log returns directly from sorted UTC ordinal/value arrays."""
+    if len(vals) < 2:
+        return np.empty(0, dtype=np.float64)
+    pos = (~np.isnan(vals)) & (vals > 0.0)
+    if int(np.count_nonzero(pos)) < 2:
+        return np.empty(0, dtype=np.float64)
+    v = vals[pos]
+    o = day_ords[pos]
+    lr = np.diff(np.log(v))
+    keep = (np.diff(o) == 1) & (~np.isnan(lr))
+    return lr[keep]
+
+
 def _consecutive_daily_log_returns(series: pd.Series) -> pd.Series:
     """Compute daily log returns strictly across consecutive 1-calendar-day intervals.
 
     Multi-day gaps (e.g. a 3-day worker outage) are masked out rather than treated as a single
     1-day return, preventing distorted Sharpe/Sortino variance and misaligned OLS beta regressions.
     """
-    if series is None or series.empty:
-        return pd.Series(dtype=float)
-    clean = pd.to_numeric(series, errors="coerce")
-    clean = clean[clean > 0].dropna().sort_index()
-    if len(clean) < 2:
-        return pd.Series(dtype=float)
-    lr = np.log(clean.astype(float)).diff()
-    idx_dt = pd.to_datetime(clean.index, utc=True, errors="coerce")
-    if idx_dt.isna().any():
-        return lr.dropna()
-    day_steps = pd.Series(idx_dt, index=clean.index).diff().dt.total_seconds() / 86_400.0
-    valid = day_steps.between(0.95, 1.05)
-    return lr[valid].dropna()
+    return _consecutive_daily_returns(series, log=True)
 
 
 def _consecutive_daily_simple_returns(series: pd.Series) -> pd.Series:
     """Compute daily simple returns strictly across consecutive 1-calendar-day intervals."""
-    if series is None or series.empty:
-        return pd.Series(dtype=float)
-    clean = pd.to_numeric(series, errors="coerce")
-    clean = clean[clean > 0].dropna().sort_index()
-    if len(clean) < 2:
-        return pd.Series(dtype=float)
-    sr = clean.astype(float).pct_change()
-    idx_dt = pd.to_datetime(clean.index, utc=True, errors="coerce")
-    if idx_dt.isna().any():
-        return sr.dropna()
-    day_steps = pd.Series(idx_dt, index=clean.index).diff().dt.total_seconds() / 86_400.0
-    valid = day_steps.between(0.95, 1.05)
-    return sr[valid].dropna()
+    return _consecutive_daily_returns(series, log=False)
 
 
 def _compute_drawdown_stats(
@@ -515,31 +555,48 @@ def compute_series_performance(
     psr_g = psr_n = None
     pos_days_pct = pos_days_net_pct = None
     win_streak = loss_streak = win_streak_net = loss_streak_net = 0
-    unique_cal_days = len({d.astimezone(timezone.utc).strftime("%Y-%m-%d") for d in dates_dt})
+    utc_ords = [d.astimezone(timezone.utc).toordinal() for d in dates_dt]
+    unique_cal_days = len(set(utc_ords))
     elapsed_days = max((dates_dt[-1] - dates_dt[0]).total_seconds() / 86_400.0, 0.0) if dates_dt else 0.0
+    cutoff_90d_ord = (utc_ords[-1] - 90) if utc_ords else 0
 
-    def _ratios(series: list[float]) -> tuple[float | None, float | None, float | None]:
-        if unique_cal_days < min_sharpe_days or elapsed_days < float(min_sharpe_days) or len(series) < 5:
+    def _daily_arrays(series: list[float]) -> tuple[np.ndarray, np.ndarray]:
+        by_day: dict[int, float] = {}
+        for o, v in zip(utc_ords, series, strict=False):
+            by_day[o] = float(v)
+        if not by_day:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+        keys = sorted(by_day)
+        return (
+            np.asarray(keys, dtype=np.int64),
+            np.fromiter((by_day[k] for k in keys), dtype=np.float64, count=len(keys)),
+        )
+
+    def _ratios(
+        series_len: int,
+        full_ords: np.ndarray,
+        full_vals: np.ndarray,
+    ) -> tuple[float | None, float | None, float | None]:
+        if unique_cal_days < min_sharpe_days or elapsed_days < float(min_sharpe_days) or series_len < 5:
             return None, None, None
         # Always resample to real observed UTC calendar-day closes (never raw 4h intraday ticks),
         # slice the trailing 90d calendar window, and drop non-consecutive gaps.
-        full_daily = _daily_close_series(dates_dt, series)
-        cutoff_90d = (dates_dt[-1].astimezone(timezone.utc) - pd.Timedelta(days=90)).strftime("%Y-%m-%d")
-        daily_ser = full_daily[full_daily.index >= cutoff_90d]
-        lr_ser = _consecutive_daily_log_returns(daily_ser)
-        lr = lr_ser.to_numpy(dtype=float)
+        mask_90d = full_ords >= cutoff_90d_ord
+        sub_ords = full_ords[mask_90d]
+        sub_vals = full_vals[mask_90d]
+        lr = _consecutive_ordinal_log_returns(sub_ords, sub_vals)
         if (
             inception_share is not None
             and math.isfinite(inception_share)
             and inception_share > 0.0
             and not is_benchmark
-            and len(full_daily) > 0
-            and len(daily_ser) > 0
-            and daily_ser.index[0] == full_daily.index[0]
-            and float(daily_ser.iloc[0]) > 0.0
-            and abs(float(full_daily.iloc[0]) - float(inception_share)) > 1e-9
+            and len(full_ords) > 0
+            and len(sub_ords) > 0
+            and int(sub_ords[0]) == int(full_ords[0])
+            and float(sub_vals[0]) > 0.0
+            and abs(float(full_vals[0]) - float(inception_share)) > 1e-9
         ):
-            day1_lr = math.log(float(daily_ser.iloc[0]) / float(inception_share))
+            day1_lr = math.log(float(sub_vals[0]) / float(inception_share))
             lr = np.concatenate(([day1_lr], lr))
         if len(lr) < 2:
             return None, None, None
@@ -568,18 +625,26 @@ def compute_series_performance(
 
     # Positive-days % and win/loss streaks are computed strictly on consecutive real observed UTC
     # calendar-day closes (never on synthetic pre-inception anchors, intraday ticks, or outage jumps).
+    daily_ords_g: np.ndarray | None = None
+    daily_vals_g: np.ndarray | None = None
+    daily_ords_n: np.ndarray | None = None
+    daily_vals_n: np.ndarray | None = None
     if unique_cal_days >= 2:
-        daily_g = _daily_close_series(dates_dt, gross_shares)
-        lr_g = _consecutive_daily_log_returns(daily_g).to_numpy(dtype=float)
+        daily_ords_g, daily_vals_g = _daily_arrays(gross_shares)
+        lr_g = _consecutive_ordinal_log_returns(daily_ords_g, daily_vals_g)
         if len(lr_g) >= 1:
             pos_days_pct, win_streak, loss_streak = _compute_streaks(lr_g)
-        daily_n = _daily_close_series(dates_dt, net_s)
-        lr_n = _consecutive_daily_log_returns(daily_n).to_numpy(dtype=float)
+        daily_ords_n, daily_vals_n = _daily_arrays(net_s)
+        lr_n = _consecutive_ordinal_log_returns(daily_ords_n, daily_vals_n)
         if len(lr_n) >= 1:
             pos_days_net_pct, win_streak_net, loss_streak_net = _compute_streaks(lr_n)
     if len(gross_shares) >= 2:
-        sharpe_g, sortino_g, psr_g = _ratios(gross_shares)
-        sharpe_n, sortino_n, psr_n = _ratios(net_s)
+        if daily_ords_g is None or daily_vals_g is None:
+            daily_ords_g, daily_vals_g = _daily_arrays(gross_shares)
+        if daily_ords_n is None or daily_vals_n is None:
+            daily_ords_n, daily_vals_n = _daily_arrays(net_s)
+        sharpe_g, sortino_g, psr_g = _ratios(len(gross_shares), daily_ords_g, daily_vals_g)
+        sharpe_n, sortino_n, psr_n = _ratios(len(net_s), daily_ords_n, daily_vals_n)
 
     max_dd_g, dd_rec_days, underwater_days = _compute_drawdown_stats(
         dates_dt, gross_shares, inception_share=inception_share
@@ -672,10 +737,16 @@ def compute_monthly_returns(
     """
     if len(dates_dt) != len(shares) or not dates_dt or (len(dates_dt) < 2 and inception_share is None):
         return []
-    df = pd.DataFrame({"dt": dates_dt, "share": shares})
-    df["year"] = [d.year for d in dates_dt]
-    df["month"] = [d.month for d in dates_dt]
-    month_end = df.groupby(["year", "month"], as_index=False).last().sort_values(["year", "month"])
+
+    month_last: dict[tuple[int, int], float] = {}
+    month_counts: dict[tuple[int, int], int] = {}
+    for d, v in zip(dates_dt, shares, strict=False):
+        ym = (d.year, d.month)
+        month_counts[ym] = month_counts.get(ym, 0) + 1
+        fv = float(v) if v is not None else float("nan")
+        if ym not in month_last or not math.isnan(fv):
+            month_last[ym] = fv
+    sorted_yms = sorted(month_last.keys())
 
     rows_by_year: dict[int, dict[str, Any]] = {}
     has_anchor = inception_share is not None and inception_share > 0
@@ -683,24 +754,20 @@ def compute_monthly_returns(
     first_dt = dates_dt[0]
     # Year-start reference (unrounded): prior year-end close, or the inception anchor. Without an
     # anchor the first year's YTD is only defined if history starts on Jan 1 (mirrors _window_return).
-    year_start: dict[int, float | None] = {}
-    first_year = int(month_end.iloc[0]["year"])
-    if has_anchor or (first_dt.month == 1 and first_dt.day == 1):
-        year_start[first_year] = prev_val
-    else:
-        year_start[first_year] = None
+    first_year = sorted_yms[0][0]
+    year_start: dict[int, float | None] = {
+        first_year: prev_val if (has_anchor or (first_dt.month == 1 and first_dt.day == 1)) else None
+    }
     year_last: dict[int, float] = {}
-    for row_idx, (_, rec) in enumerate(month_end.iterrows()):
-        yr = int(rec["year"])
-        mo = int(rec["month"])
-        cur_val = float(rec["share"])
+    for row_idx, ym in enumerate(sorted_yms):
+        yr, mo = ym
+        cur_val = month_last[ym]
         if yr not in year_start:
             year_start[yr] = prev_val
         if yr not in rows_by_year:
             rows_by_year[yr] = {"year": yr, "months": {}, "ytd": None, "partial_first_month": None}
         if row_idx == 0 and not has_anchor and first_dt.day > 1:
-            mo_cnt = int(((df["year"] == yr) & (df["month"] == mo)).sum())
-            if mo_cnt < 2:
+            if month_counts[ym] < 2:
                 prev_val = cur_val
                 year_last[yr] = cur_val
                 continue

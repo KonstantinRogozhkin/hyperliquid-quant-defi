@@ -78,6 +78,16 @@ STRATEGY_STATE_FOLDERS: tuple[str, ...] = (
     "hl_micro_alpha_paper",
 )
 
+XS_STRATEGY_FOLDERS: frozenset[str] = frozenset(
+    {
+        "hl_xsec_alpha_paper",
+        "hl_xs_funding_vr_paper",
+        "hl_xs_funding_shock_paper",
+        "hl_xs_clv_pressure_paper",
+        "hl_xs_session_vol_paper",
+    }
+)
+
 _EXTERNAL_NON_HL_PREFIXES: tuple[str, ...] = ("lighter:", "extended:", "paradex:", "dydx:")
 _DEFAULT_ALPHA_BPS: float = 15.0
 _DEFAULT_HORIZON_HOURS: float = 24.0
@@ -476,6 +486,95 @@ def _load_previous_shadow_positions(state_path: Path) -> dict[str, float]:
     return out
 
 
+def _load_previous_strategy_positions(state_path: Path) -> dict[str, dict[str, float]] | None:
+    prev = _read_json_mapping(state_path)
+    if prev is None:
+        return {}
+    if "strategy_positions_usd" not in prev:
+        return None
+    raw_map = prev.get("strategy_positions_usd")
+    if not isinstance(raw_map, Mapping):
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for raw_strat, raw_coins in raw_map.items():
+        if not isinstance(raw_coins, Mapping):
+            continue
+        strat_id = str(raw_strat)
+        coin_out: dict[str, float] = {}
+        for raw_coin, raw_val in raw_coins.items():
+            v = _opt_finite_float(raw_val)
+            sym = canonicalize_coin(str(raw_coin))
+            if sym and v is not None and abs(v) > 1e-9:
+                coin_out[sym] = coin_out.get(sym, 0.0) + v
+        if coin_out:
+            out[strat_id] = coin_out
+    return out
+
+
+def _build_strategy_positions_usd(
+    intents: list[TargetIntent],
+    *,
+    rejected_symbols: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, dict[str, float]]:
+    agg: dict[str, dict[str, float]] = {}
+    for it in intents:
+        sym = canonicalize_coin(it.symbol)
+        if not sym or sym in rejected_symbols:
+            continue
+        ntl = _opt_finite_float(it.target_signed_notional_usd)
+        if ntl is None or abs(ntl) <= 1e-9:
+            continue
+        strat_book = agg.setdefault(str(it.strategy_id), {})
+        strat_book[sym] = strat_book.get(sym, 0.0) + ntl
+    out: dict[str, dict[str, float]] = {}
+    for strat_id in sorted(agg):
+        cleaned = {
+            coin: round(float(val), 6)
+            for coin, val in sorted(agg[strat_id].items())
+            if abs(val) > 1e-9
+        }
+        if cleaned:
+            out[strat_id] = cleaned
+    return out
+
+
+def _compute_structural_netting(intents: list[TargetIntent]) -> dict[str, float]:
+    all_gross = 0.0
+    all_net_by_coin: dict[str, float] = {}
+    xs_gross = 0.0
+    xs_net_by_coin: dict[str, float] = {}
+
+    for it in intents:
+        sym = canonicalize_coin(it.symbol)
+        ntl = _opt_finite_float(it.target_signed_notional_usd)
+        if not sym or ntl is None or abs(ntl) <= 1e-9:
+            continue
+        all_gross += abs(ntl)
+        all_net_by_coin[sym] = all_net_by_coin.get(sym, 0.0) + ntl
+        if str(it.strategy_id) in XS_STRATEGY_FOLDERS:
+            xs_gross += abs(ntl)
+            xs_net_by_coin[sym] = xs_net_by_coin.get(sym, 0.0) + ntl
+
+    all_net = sum(abs(v) for v in all_net_by_coin.values())
+    all_opp = max(0.0, all_gross - all_net)
+    all_eff = (all_opp / all_gross) * 100.0 if all_gross > 1e-12 else 0.0
+
+    xs_net = sum(abs(v) for v in xs_net_by_coin.values())
+    xs_opp = max(0.0, xs_gross - xs_net)
+    xs_eff = (xs_opp / xs_gross) * 100.0 if xs_gross > 1e-12 else 0.0
+
+    return {
+        "gross_book_notional_usd": round(all_gross, 2),
+        "net_book_notional_usd": round(all_net, 2),
+        "opposing_sleeve_flow_usd": round(all_opp, 2),
+        "structural_netting_efficiency_pct": round(all_eff, 4),
+        "xs_gross_book_usd": round(xs_gross, 2),
+        "xs_net_book_usd": round(xs_net, 2),
+        "xs_opposing_flow_usd": round(xs_opp, 2),
+        "xs_structural_netting_pct": round(xs_eff, 4),
+    }
+
+
 def _simulate_shadow_paper_execution(
     *,
     opt_res: Any,
@@ -637,6 +736,7 @@ def run_unified_portfolio_tick(
         factor_store=factor_store,
     )
     prev_positions = _load_previous_shadow_positions(state_path)
+    prev_strategy_positions = _load_previous_strategy_positions(state_path)
     intents = collect_strategy_target_intents(root, now_ms=ts_ms)
     strategies_contributing = sorted({it.strategy_id for it in intents})
 
@@ -668,8 +768,14 @@ def run_unified_portfolio_tick(
         intents,
         equity_usd=float(equity_usd),
         current_positions_usd=prev_positions,
+        previous_strategy_positions_usd=prev_strategy_positions,
         ts_ms=ts_ms,
     )
+    strategy_positions_usd = _build_strategy_positions_usd(
+        intents,
+        rejected_symbols=set(opt_res.rejected_intents),
+    )
+    structural_netting = _compute_structural_netting(intents)
 
     treasury = CentralTreasuryEngine(cfg=eff_treasury_cfg, registry=reg)
     alloc = treasury.allocate(
@@ -695,11 +801,13 @@ def run_unified_portfolio_tick(
         "strategies_contributing": strategies_contributing,
         "target_weights": {k: round(float(v), 6) for k, v in sorted(opt_res.target_weights.items())},
         "target_notionals_usd": {k: round(float(v), 2) for k, v in sorted(opt_res.target_notionals_usd.items())},
+        "strategy_positions_usd": strategy_positions_usd,
         "net_deltas_usd": {k: round(float(v), 2) for k, v in sorted(opt_res.net_deltas_usd.items())},
         "gross_intent_flow_usd": round(float(opt_res.gross_intent_flow_usd), 2),
         "net_delta_flow_usd": round(float(opt_res.net_delta_flow_usd), 2),
         "pretrade_netting_efficiency_pct": round(float(opt_res.pretrade_netting_efficiency_pct), 4),
         "estimated_fee_savings_usd": round(float(opt_res.estimated_fee_savings_usd), 4),
+        "structural_netting": structural_netting,
         "net_dollar_frac": round(float(opt_res.net_dollar_frac), 6),
         "net_btc_beta": round(float(opt_res.net_btc_beta), 6),
         "gross_leverage": round(float(opt_res.gross_leverage), 6),

@@ -71,15 +71,21 @@ async def _run_daemon_async(
     coins: list[str],
     duration_sec: float | None,
     flush_interval_sec: float,
+    full_snapshot_interval_sec: float = 2.5,
     max_stale_ms: int,
 ) -> dict[str, object]:
     store = SharedMarketSnapshotStore(data_root)
-    bus = MarketDataBus(snapshot_store=store, max_stale_ms=max_stale_ms)
+    bus = MarketDataBus(
+        snapshot_store=store,
+        max_stale_ms=max_stale_ms,
+        ignore_spot_index_mids=True,
+    )
     daemon = MarketDataDaemon(
         bus,
         coins,
         ws_url=HL_PUBLIC_WS_URL,
         flush_interval_sec=flush_interval_sec,
+        full_snapshot_interval_sec=full_snapshot_interval_sec,
     )
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -99,7 +105,8 @@ async def _run_daemon_async(
         daemon_logging = duration_sec is None
         if daemon_logging:
             print(
-                f"[market-data] starting public WS daemon (coins={len(coins)}, flush={flush_interval_sec}s, max_stale_ms={max_stale_ms}, snapshot={store.path})",
+                f"[market-data] starting public WS daemon (coins={len(coins)}, flush={flush_interval_sec}s, "
+                f"full_flush={full_snapshot_interval_sec}s, max_stale_ms={max_stale_ms}, snapshot={store.path})",
                 file=sys.stderr,
                 flush=True,
             )
@@ -130,6 +137,7 @@ async def _run_daemon_async(
                 except asyncio.CancelledError:
                     pass
         summary["snapshot_path"] = str(store.path)
+        summary["hot_snapshot_path"] = str(store.hot_path)
         return summary
     finally:
         for sig in installed_signals:
@@ -160,7 +168,13 @@ def main(
         0.5,
         "--flush-interval-sec",
         min=0.05,
-        help="Periodic atomic snapshot flush interval in seconds",
+        help="Periodic atomic hot_snapshot.json flush interval in seconds",
+    ),
+    full_snapshot_interval_sec: float = typer.Option(
+        2.5,
+        "--full-snapshot-interval-sec",
+        min=0.1,
+        help="Periodic atomic full snapshot.json flush interval in seconds",
     ),
     max_stale_ms: int = typer.Option(
         int(_DAEMON_DEFAULTS["max_stale_ms"]),
@@ -180,6 +194,7 @@ def main(
             coins=coin_list,
             duration_sec=duration_sec,
             flush_interval_sec=flush_interval_sec,
+            full_snapshot_interval_sec=full_snapshot_interval_sec,
             max_stale_ms=max_stale_ms,
         )
     )

@@ -25,7 +25,11 @@ from pathlib import Path
 import time
 from typing import Any
 
-from hl_quant.data.market_data_bus import MarketDataBus, MarketDataSnapshot
+from hl_quant.data.market_data_bus import (
+    MarketDataBus,
+    MarketDataSnapshot,
+    SharedMarketSnapshotStore,
+)
 from hl_quant.domain.factors import FactorStore
 from hl_quant.domain.instruments import (
     InstrumentRegistry,
@@ -186,7 +190,21 @@ class LowLatencyExecutionRunner:
 
         self._active_quotes: dict[str, _ActiveQuoteState] = {}
         self._triggered_settlement_hours: set[int] = set()
+        self._coin_params_cache: dict[str, tuple[tuple[int, int, bool, float], AssetSpec, ASParams]] = {}
         self.last_decisions: dict[str, MMQuoteDecision] = {}
+
+    def read_latest_snapshot(
+        self,
+        store: SharedMarketSnapshotStore,
+        *,
+        now_ms: int | None = None,
+    ) -> MarketDataSnapshot | None:
+        """Read latest IPC snapshot preferring compact ``hot_snapshot.json`` with fallback to ``snapshot.json``."""
+        return store.read_latest(
+            max_age_ms=max(1, int(self.config.max_feed_stale_ms)),
+            now_ms=now_ms,
+            prefer_hot=True,
+        )
 
     @property
     def active_quotes(self) -> dict[str, dict[str, Any]]:
@@ -230,6 +248,17 @@ class LowLatencyExecutionRunner:
     def _resolve_coin_spec_and_params(self, coin: str) -> tuple[AssetSpec, ASParams]:
         reg = self.registry
         inst_spec = reg.get(coin) if reg is not None else None
+        override_params = self.as_params_by_coin.get(coin) or self.as_params
+        cache_key = (
+            id(inst_spec),
+            id(override_params),
+            self.config.hip3_growth_only,
+            self.config.max_quote_age_ms,
+        )
+        cached = self._coin_params_cache.get(coin)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1], cached[2]
+
         if inst_spec is not None:
             is_growth = bool(inst_spec.growth_mode)
             dfs: float | None = float(inst_spec.deployer_fee_scale) if is_growth else None
@@ -253,7 +282,7 @@ class LowLatencyExecutionRunner:
             )
             spec_maker_bps = 0.30 if is_growth else 1.5
 
-        base_params = self.as_params_by_coin.get(coin) or self.as_params
+        base_params = override_params
         if base_params is None:
             base_params = ASParams.retargeted_hip3_growth(
                 hip3_growth_mode=is_growth,
@@ -274,6 +303,7 @@ class LowLatencyExecutionRunner:
                 maker_fee_bps=spec_maker_bps if (inst_spec is not None and not is_growth) else base_params.maker_fee_bps,
                 max_quote_age_sec=self.config.max_quote_age_ms / 1000.0,
             )
+        self._coin_params_cache[coin] = (cache_key, asset_spec, base_params)
         return asset_spec, base_params
 
     def _current_inventory(self, coin: str, inventory_by_coin: Mapping[str, float] | None) -> float:

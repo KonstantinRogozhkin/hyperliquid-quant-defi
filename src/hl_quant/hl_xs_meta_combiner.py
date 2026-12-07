@@ -215,28 +215,18 @@ def run_xs_meta_combiner_tick(
     if live_ctxs is None or candles_by_coin is None or funding_by_coin is None:
         union_cfg, req_lookback_h = _compute_shared_fetch_cfg(cfgs)
         extra_coins = _collect_open_coins(data_root)
-        f_cache_dir = data_root / "xsec_funding_cache" if req_lookback_h > 480 else None
-        if client is None:
-            with httpx.Client(timeout=12.0) as own_client:
-                f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
-                    own_client,
-                    now_ms=ts_ms,
-                    cfg=union_cfg,
-                    info_url=info_url,
-                    lookback_hours=req_lookback_h,
-                    extra_coins=extra_coins,
-                    funding_cache_dir=f_cache_dir,
-                )
-        else:
-            f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
-                client,
-                now_ms=ts_ms,
-                cfg=union_cfg,
-                info_url=info_url,
-                lookback_hours=req_lookback_h,
-                extra_coins=extra_coins,
-                funding_cache_dir=f_cache_dir,
-            )
+        f_cache_dir = data_root / "xsec_funding_cache"
+        c_cache_dir = data_root / "xsec_candle_cache"
+        f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
+            client,
+            now_ms=ts_ms,
+            cfg=union_cfg,
+            info_url=info_url,
+            lookback_hours=req_lookback_h,
+            extra_coins=extra_coins,
+            funding_cache_dir=f_cache_dir,
+            candle_cache_dir=c_cache_dir,
+        )
         ctxs = live_ctxs if live_ctxs is not None else f_ctxs
         candles = candles_by_coin if candles_by_coin is not None else f_candles
         fund_hist = funding_by_coin if funding_by_coin is not None else f_fund
