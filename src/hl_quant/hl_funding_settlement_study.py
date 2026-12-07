@@ -19,7 +19,12 @@ import asyncio
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import html
+import json
 import math
+import os
+from pathlib import Path
+import sys
+import threading
 import time
 from typing import Any
 
@@ -31,6 +36,9 @@ HYPERCORE_INFO_URL = "https://api.hyperliquid.xyz/info"
 HOUR_MS = 3_600_000
 FIVE_MIN_MS = 300_000
 FIFTEEN_MIN_MS = 900_000
+DEFAULT_CHECKPOINT_TTL_HOURS = 12.0
+DEFAULT_FUNDING_CACHE_FRESH_TTL_MS = 10 * 60 * 1000
+_SHARED_FUNDING_CACHE_RETENTION_DAYS = 35
 
 
 @dataclass(frozen=True, slots=True)
@@ -494,6 +502,251 @@ def evaluate_settlement_strategies(
     return pd.DataFrame(out_rows)
 
 
+# --------------------------------------------------------------------------- Checkpointing & Shared Funding Cache
+
+
+def _safe_cache_coin_name(coin: str) -> str:
+    return "".join(ch for ch in str(coin) if ch.isalnum() or ch in ("_", "-")) or "coin"
+
+
+def _int_safe(v: object, default: int = 0) -> int:
+    try:
+        return int(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _study_window_bucket(bar_interval: str, lookback_days: int, now_ms: int, ttl_hours: float) -> str:
+    ttl_ms = max(HOUR_MS, int(max(1.0, float(ttl_hours)) * HOUR_MS))
+    bucket_idx = int(max(0, int(now_ms)) // ttl_ms)
+    return f"{bar_interval}:{int(lookback_days)}d:{bucket_idx}"
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    """Atomically write JSON via a PID+TID-scoped temporary file."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
+        tmp.replace(target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _resolve_default_output_dir(output_dir: Path | str | None) -> Path | None:
+    """Resolve optional checkpoint directory without affecting isolated library/test calls."""
+    if output_dir is not None:
+        return Path(output_dir)
+    env_dir = os.environ.get("HL_SETTLEMENT_CHECKPOINT_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    if sys.argv and Path(sys.argv[0]).name == "run_hl_funding_settlement_study.py":
+        argv = sys.argv[1:]
+        for idx, arg in enumerate(argv):
+            if arg == "--output-dir" and idx + 1 < len(argv) and argv[idx + 1].strip():
+                return Path(argv[idx + 1].strip())
+            if arg.startswith("--output-dir="):
+                val = arg.split("=", 1)[1].strip()
+                if val:
+                    return Path(val)
+        hl_data = os.environ.get("HL_DATA_DIR", "").strip()
+        if hl_data:
+            return Path(hl_data) / "paper" / "hl_funding_settlement_study"
+    return None
+
+
+def _is_entry_fresh(entry: Any, *, now_ms: int, ttl_ms: int) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    saved_at = _int_safe(entry.get("saved_at_ms"), -1)
+    if saved_at <= 0 or saved_at > now_ms:
+        return False
+    if (now_ms - saved_at) > ttl_ms:
+        return False
+    events = entry.get("events")
+    return isinstance(events, list) and len(events) > 0
+
+
+def _load_settlement_checkpoint(
+    checkpoint_path: Path,
+    *,
+    now_ms: int,
+    ttl_ms: int,
+) -> dict[str, dict[str, Any]]:
+    """Load non-expired checkpoint entries keyed by ``<study_window_bucket>|<coin>``."""
+    if not checkpoint_path.is_file():
+        return {}
+    try:
+        raw = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    raw_entries = raw.get("entries")
+    if not isinstance(raw_entries, dict):
+        return {}
+    fresh: dict[str, dict[str, Any]] = {}
+    for key, entry in raw_entries.items():
+        if isinstance(key, str) and _is_entry_fresh(entry, now_ms=now_ms, ttl_ms=ttl_ms):
+            fresh[key] = entry
+    return fresh
+
+
+def _lookup_checkpoint_events(
+    entries: dict[str, dict[str, Any]],
+    *,
+    study_window_bucket: str,
+    bar_interval: str,
+    lookback_days: int,
+    coin: str,
+    now_ms: int,
+    ttl_ms: int,
+) -> list[dict[str, Any]] | None:
+    exact_key = f"{study_window_bucket}|{coin}"
+    exact = entries.get(exact_key)
+    if _is_entry_fresh(exact, now_ms=now_ms, ttl_ms=ttl_ms):
+        assert isinstance(exact, dict)
+        return list(exact["events"])
+    # Also resume cleanly if a crash crossed an arbitrary epoch-bucket boundary within TTL.
+    best_saved = -1
+    best_events: list[dict[str, Any]] | None = None
+    for entry in entries.values():
+        if not _is_entry_fresh(entry, now_ms=now_ms, ttl_ms=ttl_ms):
+            continue
+        if (
+            str(entry.get("coin") or "") == coin
+            and str(entry.get("bar_interval") or "") == bar_interval
+            and _int_safe(entry.get("lookback_days"), -1) == int(lookback_days)
+        ):
+            saved = _int_safe(entry.get("saved_at_ms"), -1)
+            if saved > best_saved:
+                best_saved = saved
+                best_events = list(entry["events"])
+    return best_events
+
+
+def prune_stale_checkpoints(
+    checkpoint_path: Path | str,
+    *,
+    now_ms: int | None = None,
+    ttl_hours: float = DEFAULT_CHECKPOINT_TTL_HOURS,
+    keep_bucket: str | None = None,
+) -> int:
+    """Remove expired (or superseded) entries from ``checkpoint.json``; unlink file if empty.
+
+    Returns the number of stale entries removed.
+    """
+    path = Path(checkpoint_path)
+    if not path.is_file():
+        return 0
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    ttl_ms = max(HOUR_MS, int(max(1.0, float(ttl_hours)) * HOUR_MS))
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return 0
+    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), dict):
+        return 0
+
+    raw_entries: dict[str, Any] = raw["entries"]
+    kept: dict[str, dict[str, Any]] = {}
+    removed = 0
+    for key, entry in raw_entries.items():
+        if not isinstance(key, str) or not _is_entry_fresh(entry, now_ms=ts_ms, ttl_ms=ttl_ms):
+            removed += 1
+            continue
+        if keep_bucket is not None and str(entry.get("study_window_bucket") or "") != keep_bucket:
+            removed += 1
+            continue
+        kept[key] = entry
+
+    if not kept:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return removed
+
+    if removed > 0:
+        updated = {
+            "version": 1,
+            "study_window_bucket": keep_bucket or raw.get("study_window_bucket", ""),
+            "updated_at_ms": ts_ms,
+            "entries": kept,
+        }
+        _atomic_write_json(path, updated)
+    return removed
+
+
+def _load_shared_funding_cache(
+    cache_dir: Path,
+    coin: str,
+    *,
+    keep_min_ms: int,
+) -> tuple[dict[int, dict[str, Any]], int, int]:
+    """Read shared ``xsec_funding_cache/<coin>.json`` (compatible with ``hl_xsec_alpha_paper``)."""
+    cache_path = cache_dir / f"{_safe_cache_coin_name(coin)}.json"
+    if not cache_path.is_file():
+        return {}, 0, 0
+    by_ts: dict[int, dict[str, Any]] = {}
+    fetched_start_ms = 0
+    fetched_end_ms = 0
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            rows = raw.get("rows")
+            fetched_start_ms = _int_safe(raw.get("fetched_start_ms"), 0)
+            fetched_end_ms = _int_safe(raw.get("fetched_end_ms"), 0)
+        elif isinstance(raw, list):
+            rows = raw
+        else:
+            rows = None
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict):
+                    ts = _int_safe(row.get("time"), 0)
+                    if ts >= keep_min_ms and ts > 0:
+                        by_ts[ts] = row
+    except Exception:
+        return {}, 0, 0
+    return by_ts, fetched_start_ms, fetched_end_ms
+
+
+def _save_shared_funding_cache(
+    cache_dir: Path,
+    coin: str,
+    *,
+    by_ts: dict[int, dict[str, Any]],
+    fetched_start_ms: int,
+    fetched_end_ms: int,
+    now_ms: int,
+) -> None:
+    """Write back 35d funding history window to shared ``xsec_funding_cache/<coin>.json``."""
+    retention_floor = max(0, int(now_ms) - _SHARED_FUNDING_CACHE_RETENTION_DAYS * 24 * HOUR_MS)
+    rows = [by_ts[t] for t in sorted(by_ts.keys()) if t >= retention_floor]
+    if not rows:
+        return
+    cache_path = cache_dir / f"{_safe_cache_coin_name(coin)}.json"
+    payload = {
+        "fetched_start_ms": int(max(retention_floor, fetched_start_ms)),
+        "fetched_end_ms": int(fetched_end_ms),
+        "rows": rows,
+    }
+    try:
+        _atomic_write_json(cache_path, payload)
+    except Exception:
+        pass
+
+
 # --------------------------------------------------------------------------- Live Mainnet Collector
 
 
@@ -506,12 +759,44 @@ async def fetch_settlement_dataset(
     lookback_days: int | None = None,
     info_url: str = HYPERCORE_INFO_URL,
     weight_budget_per_min: float = 900.0,
+    output_dir: Path | str | None = None,
+    checkpoint_ttl_hours: float = DEFAULT_CHECKPOINT_TTL_HOURS,
+    funding_cache_dir: Path | str | None = None,
+    funding_cache_fresh_ttl_ms: int = DEFAULT_FUNDING_CACHE_FRESH_TTL_MS,
+    now_ms: int | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Concurrently collect 5m (~17.4d) or 15m (~52.1d) candles + paginated ``fundingHistory``."""
+    """Concurrently collect 5m (~17.4d) or 15m (~52.1d) candles + paginated ``fundingHistory``.
+
+    When ``output_dir`` is provided (or resolved via ``HL_SETTLEMENT_CHECKPOINT_DIR`` / CLI
+    ``--output-dir``), persists completed per-coin settlement events atomically to
+    ``<output_dir>/checkpoint.json`` keyed by ``(study_window_bucket, coin)`` with a 12h TTL
+    so mid-study worker restarts resume seamlessly with zero redundant HTTP calls for completed
+    coins, and reuses the shared ``xsec_funding_cache`` to avoid redundant ``fundingHistory`` weight.
+    """
     iv = bar_interval if bar_interval in ("5m", "15m") else "5m"
     days = lookback_days if lookback_days is not None else (55 if iv == "15m" else 18)
-    now_ms = int(time.time() * 1000)
-    start_ms = now_ms - days * 24 * HOUR_MS
+    ts_now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    start_ms = ts_now_ms - days * 24 * HOUR_MS
+
+    eff_output_dir = _resolve_default_output_dir(output_dir)
+    ckpt_path = (eff_output_dir / "checkpoint.json") if eff_output_dir is not None else None
+    ttl_ms = max(HOUR_MS, int(max(1.0, float(checkpoint_ttl_hours)) * HOUR_MS))
+    window_bucket = _study_window_bucket(iv, days, ts_now_ms, checkpoint_ttl_hours)
+
+    eff_funding_cache_dir: Path | None = (
+        Path(funding_cache_dir)
+        if funding_cache_dir is not None
+        else ((eff_output_dir.parent / "xsec_funding_cache") if eff_output_dir is not None else None)
+    )
+
+    ckpt_entries: dict[str, dict[str, Any]] = (
+        _load_settlement_checkpoint(ckpt_path, now_ms=ts_now_ms, ttl_ms=ttl_ms)
+        if ckpt_path is not None
+        else {}
+    )
+    ckpt_lock = asyncio.Lock()
+    resumed_from_checkpoint = 0
+    funding_cache_hits = 0
 
     async with httpx.AsyncClient(timeout=25.0) as client:
         r = await client.post(info_url, json={"type": "metaAndAssetCtxs"})
@@ -588,12 +873,15 @@ async def fetch_settlement_dataset(
                 return None
             return None
 
-        async def _fetch_paginated_funding(coin: str, c_start: int) -> list[dict[str, Any]] | None:
+        async def _fetch_funding_range(coin: str, range_start: int, range_end: int) -> list[dict[str, Any]] | None:
             all_rows: list[dict[str, Any]] = []
-            cursor = c_start
+            cursor = int(range_start)
+            end_i = int(range_end)
             for _ in range(5):  # up to 2,500 hours (~104 days)
+                if cursor >= end_i:
+                    break
                 page = await _post_with_retry(
-                    {"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": now_ms}
+                    {"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": end_i}
                 )
                 if page is None:
                     return None
@@ -608,12 +896,137 @@ async def fetch_settlement_dataset(
                 cursor = last_t + 1
             return all_rows
 
+        async def _fetch_paginated_funding(coin: str, c_start: int) -> list[dict[str, Any]] | None:
+            nonlocal funding_cache_hits
+            if eff_funding_cache_dir is None:
+                return await _fetch_funding_range(coin, c_start, ts_now_ms)
+
+            cached_by_ts, prev_start_ms, prev_end_ms = _load_shared_funding_cache(
+                eff_funding_cache_dir,
+                coin,
+                keep_min_ms=0,
+            )
+            if cached_by_ts:
+                min_cached = min(cached_by_ts.keys())
+                max_cached = max(cached_by_ts.keys())
+                covers_start = (
+                    min_cached <= c_start + 6 * HOUR_MS
+                    or (prev_start_ms > 0 and prev_start_ms <= c_start)
+                )
+                fresh_ref = max(max_cached, prev_end_ms)
+                covers_end = (
+                    int(funding_cache_fresh_ttl_ms) > 0
+                    and fresh_ref >= ts_now_ms - int(funding_cache_fresh_ttl_ms)
+                )
+                if covers_start and covers_end:
+                    funding_cache_hits += 1
+                    return [cached_by_ts[t] for t in sorted(cached_by_ts.keys()) if c_start <= t <= ts_now_ms]
+
+                # Partial reuse: fetch only missing older prefix and/or stale tail.
+                fetched_any = False
+                if not covers_start and min_cached > c_start:
+                    prefix_rows = await _fetch_funding_range(coin, c_start, min_cached - 1)
+                    if prefix_rows is None:
+                        return None
+                    fetched_any = True
+                    for row in prefix_rows:
+                        if isinstance(row, dict):
+                            ts_r = _int_safe(row.get("time"), 0)
+                            if ts_r > 0:
+                                cached_by_ts[ts_r] = row
+                if not covers_end:
+                    tail_start = max(c_start, max_cached - 2 * HOUR_MS)
+                    tail_rows = await _fetch_funding_range(coin, tail_start, ts_now_ms)
+                    if tail_rows is None:
+                        return None
+                    fetched_any = True
+                    for row in tail_rows:
+                        if isinstance(row, dict):
+                            ts_r = _int_safe(row.get("time"), 0)
+                            if ts_r > 0:
+                                cached_by_ts[ts_r] = row
+                if fetched_any and cached_by_ts:
+                    _save_shared_funding_cache(
+                        eff_funding_cache_dir,
+                        coin,
+                        by_ts=cached_by_ts,
+                        fetched_start_ms=min(prev_start_ms, c_start) if prev_start_ms > 0 else c_start,
+                        fetched_end_ms=max(prev_end_ms, ts_now_ms),
+                        now_ms=ts_now_ms,
+                    )
+                return [cached_by_ts[t] for t in sorted(cached_by_ts.keys()) if c_start <= t <= ts_now_ms]
+
+            # Cold miss: full paginated fetch, then warm shared cache for downstream XS sleeves.
+            rows = await _fetch_funding_range(coin, c_start, ts_now_ms)
+            if rows is None:
+                return None
+            if rows:
+                by_ts = {
+                    _int_safe(row.get("time"), 0): row
+                    for row in rows
+                    if isinstance(row, dict) and _int_safe(row.get("time"), 0) > 0
+                }
+                if by_ts:
+                    _save_shared_funding_cache(
+                        eff_funding_cache_dir,
+                        coin,
+                        by_ts=by_ts,
+                        fetched_start_ms=c_start,
+                        fetched_end_ms=ts_now_ms,
+                        now_ms=ts_now_ms,
+                    )
+            return rows
+
+        async def _persist_coin_checkpoint(coin: str, coin_df: pd.DataFrame) -> None:
+            if ckpt_path is None or coin_df.empty:
+                return
+            records = coin_df.to_dict(orient="records")
+            entry_key = f"{window_bucket}|{coin}"
+            async with ckpt_lock:
+                ckpt_entries[entry_key] = {
+                    "study_window_bucket": window_bucket,
+                    "bar_interval": iv,
+                    "lookback_days": int(days),
+                    "coin": coin,
+                    "saved_at_ms": ts_now_ms,
+                    "events": records,
+                }
+                _atomic_write_json(
+                    ckpt_path,
+                    {
+                        "version": 1,
+                        "study_window_bucket": window_bucket,
+                        "bar_interval": iv,
+                        "lookback_days": int(days),
+                        "updated_at_ms": ts_now_ms,
+                        "entries": ckpt_entries,
+                    },
+                )
+
         async def _collect_one(item: dict[str, Any]) -> tuple[str, pd.DataFrame]:
+            nonlocal resumed_from_checkpoint
             coin = item["coin"]
+            if ckpt_path is not None:
+                cached_events = _lookup_checkpoint_events(
+                    ckpt_entries,
+                    study_window_bucket=window_bucket,
+                    bar_interval=iv,
+                    lookback_days=days,
+                    coin=coin,
+                    now_ms=ts_now_ms,
+                    ttl_ms=ttl_ms,
+                )
+                if cached_events:
+                    resumed_from_checkpoint += 1
+                    return coin, pd.DataFrame(cached_events)
+
             async with sem:
                 try:
                     candles = await _post_with_retry(
-                        {"type": "candleSnapshot", "req": {"coin": coin, "interval": iv, "startTime": start_ms, "endTime": now_ms}},
+                        {
+                            "type": "candleSnapshot",
+                            "req": {"coin": coin, "interval": iv, "startTime": start_ms, "endTime": ts_now_ms},
+                        },
                         items_per_weight=60,
                     )
                     if not candles:
@@ -623,12 +1036,16 @@ async def fetch_settlement_dataset(
                     if not f_hist:
                         return coin, pd.DataFrame()
                     if iv == "15m":
-                        return coin, build_coin_settlement_events_15m(
-                            coin, candles, f_hist, day_vol_usd=item["vol_usd"], oi_usd=item["oi_usd"], now_ms=now_ms
+                        coin_df = build_coin_settlement_events_15m(
+                            coin, candles, f_hist, day_vol_usd=item["vol_usd"], oi_usd=item["oi_usd"], now_ms=ts_now_ms
                         )
-                    return coin, build_coin_settlement_events(
-                        coin, candles, f_hist, day_vol_usd=item["vol_usd"], oi_usd=item["oi_usd"], now_ms=now_ms
-                    )
+                    else:
+                        coin_df = build_coin_settlement_events(
+                            coin, candles, f_hist, day_vol_usd=item["vol_usd"], oi_usd=item["oi_usd"], now_ms=ts_now_ms
+                        )
+                    if not coin_df.empty:
+                        await _persist_coin_checkpoint(coin, coin_df)
+                    return coin, coin_df
                 except Exception:
                     return coin, pd.DataFrame()
 
@@ -643,11 +1060,13 @@ async def fetch_settlement_dataset(
         else 0.0
     )
     meta = {
-        "observed_at_ms": now_ms,
+        "observed_at_ms": ts_now_ms,
         "bar_interval": iv,
         "coins_requested": len(selected),
         "coins_collected": int(combined["coin"].nunique()) if not combined.empty else 0,
         "coins_failed": coins_failed,
+        "coins_resumed_from_checkpoint": resumed_from_checkpoint,
+        "funding_cache_hits": funding_cache_hits,
         "total_settlement_events": int(len(combined)),
         "span_days": span_days,
     }
@@ -656,6 +1075,14 @@ async def fetch_settlement_dataset(
     meta["collection_ratio"] = round(ratio, 4)
     # A run that silently lost most of its universe (HTTP 429 etc.) must not publish as healthy.
     meta["degraded"] = bool(ratio < MIN_COLLECTION_RATIO)
+
+    if ckpt_path is not None and not meta["degraded"]:
+        prune_stale_checkpoints(
+            ckpt_path,
+            now_ms=ts_now_ms,
+            ttl_hours=checkpoint_ttl_hours,
+            keep_bucket=window_bucket,
+        )
     return combined, meta
 
 
@@ -666,6 +1093,10 @@ async def fetch_17d_settlement_dataset(
     min_vol_usd: float = 500_000.0,
     lookback_days: int = 18,
     info_url: str = HYPERCORE_INFO_URL,
+    output_dir: Path | str | None = None,
+    checkpoint_ttl_hours: float = DEFAULT_CHECKPOINT_TTL_HOURS,
+    funding_cache_dir: Path | str | None = None,
+    now_ms: int | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Backward-compatible wrapper for 17-day 5m collection."""
     return await fetch_settlement_dataset(
@@ -675,6 +1106,10 @@ async def fetch_17d_settlement_dataset(
         min_vol_usd=min_vol_usd,
         lookback_days=lookback_days,
         info_url=info_url,
+        output_dir=output_dir,
+        checkpoint_ttl_hours=checkpoint_ttl_hours,
+        funding_cache_dir=funding_cache_dir,
+        now_ms=now_ms,
     )
 
 

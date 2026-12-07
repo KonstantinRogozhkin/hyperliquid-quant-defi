@@ -52,6 +52,16 @@ from hl_quant.portfolio.smart_coordinator import (
     map_strategy_to_sleeve_family,
     transform_intents_with_smart_autopilot,
 )
+from hl_quant.portfolio.stress_intents import (
+    StressAlphaIntentBundle,
+    build_stress_alpha_intents_from_snapshots,
+    load_stress_alpha_intents,
+)
+from hl_quant.portfolio.yield_target import (
+    YieldTargetBreakdown,
+    YieldTargetConfig,
+    evaluate_portfolio_yield_target,
+)
 
 __all__ = [
     "TargetIntent",
@@ -90,4 +100,10 @@ __all__ = [
     "SmartAutopilotEvaluation",
     "map_strategy_to_sleeve_family",
     "transform_intents_with_smart_autopilot",
+    "StressAlphaIntentBundle",
+    "build_stress_alpha_intents_from_snapshots",
+    "load_stress_alpha_intents",
+    "YieldTargetConfig",
+    "YieldTargetBreakdown",
+    "evaluate_portfolio_yield_target",
 ]

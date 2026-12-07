@@ -329,6 +329,52 @@ def _compact_smart_autopilot_summary(raw_sa: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _compact_stress_alpha_summary(raw_stress: dict[str, Any]) -> dict[str, Any]:
+    raw_intents = raw_stress.get("intents")
+    liq_raw = _opt_float(raw_stress.get("liq_funding_count"))
+    defi_raw = _opt_float(raw_stress.get("defi_arb_count"))
+    liq_cnt = max(0, int(liq_raw)) if liq_raw is not None else 0
+    defi_cnt = max(0, int(defi_raw)) if defi_raw is not None else 0
+    intents_cnt = len(raw_intents) if isinstance(raw_intents, list) else (liq_cnt + defi_cnt)
+    return {
+        "intents_count": max(0, intents_cnt),
+        "liq_funding_count": liq_cnt,
+        "defi_arb_count": defi_cnt,
+        "total_notional_usd": _opt_float(raw_stress.get("total_notional_usd")),
+        "expected_weighted_alpha_bps": _opt_float(raw_stress.get("expected_weighted_alpha_bps")),
+    }
+
+
+def _compact_yield_target_summary(raw_yt: dict[str, Any]) -> dict[str, Any]:
+    raw_levers = raw_yt.get("top_levers")
+    top_levers: list[dict[str, Any]] = []
+    if isinstance(raw_levers, list):
+        for item in raw_levers[:10]:
+            if not isinstance(item, dict):
+                continue
+            top_levers.append(
+                {
+                    "lever": str(item.get("lever") or ""),
+                    "category": str(item.get("category") or ""),
+                    "contribution_apy_pct": _opt_float(item.get("contribution_apy_pct")),
+                    "status": str(item.get("status") or ""),
+                    "detail": str(item.get("detail") or ""),
+                }
+            )
+    raw_on_track = raw_yt.get("on_track_for_target")
+    return {
+        "target_net_apy_pct": _opt_float(raw_yt.get("target_net_apy_pct")),
+        "current_expected_net_apy_pct": _opt_float(raw_yt.get("current_expected_net_apy_pct")),
+        "gap_to_target_apy_pct": _opt_float(raw_yt.get("gap_to_target_apy_pct")),
+        "progress_pct": _opt_float(raw_yt.get("progress_pct")),
+        "cross_sleeve_netting_savings_apy_pct": _opt_float(raw_yt.get("cross_sleeve_netting_savings_apy_pct")),
+        "idle_floor_reallocation_gain_apy_pct": _opt_float(raw_yt.get("idle_floor_reallocation_gain_apy_pct")),
+        "stress_alpha_gain_apy_pct": _opt_float(raw_yt.get("stress_alpha_gain_apy_pct")),
+        "on_track_for_target": bool(raw_on_track) if isinstance(raw_on_track, bool) else False,
+        "top_levers": top_levers,
+    }
+
+
 def build_v2_architecture_payload(data_root: Path) -> dict[str, Any]:
     """Build read-only Architecture v2.1/v2.2 summary strictly from worker-exported atomic JSON files."""
     root = Path(data_root)
@@ -344,6 +390,16 @@ def build_v2_architecture_payload(data_root: Path) -> dict[str, Any]:
                 raw_sa = up_state.get("smart_autopilot")
                 up_block["smart_autopilot"] = (
                     _compact_smart_autopilot_summary(raw_sa) if isinstance(raw_sa, dict) else None
+                )
+            if "stress_alpha" in up_state:
+                raw_stress = up_state.get("stress_alpha")
+                up_block["stress_alpha"] = (
+                    _compact_stress_alpha_summary(raw_stress) if isinstance(raw_stress, dict) else None
+                )
+            if "yield_target" in up_state:
+                raw_yt = up_state.get("yield_target")
+                up_block["yield_target"] = (
+                    _compact_yield_target_summary(raw_yt) if isinstance(raw_yt, dict) else None
                 )
     return payload
 

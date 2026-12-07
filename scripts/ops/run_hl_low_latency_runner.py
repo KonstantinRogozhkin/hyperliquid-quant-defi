@@ -9,9 +9,11 @@ Persists atomic runner telemetry to ``<data-root>/hl_low_latency_runner/state.js
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -33,7 +35,13 @@ from hl_quant.execution_core import (  # noqa: E402
     PaperL2QueueAdapter,
     TestnetExecutorVenueAdapter,
 )
-from hl_quant.hl_testnet_executor import AssetSpec, HyperliquidTestnetSDKAdapter  # noqa: E402
+from hl_quant.hl_testnet_executor import (  # noqa: E402
+    AssetSpec,
+    HyperliquidTestnetSDKAdapter,
+    PlannedOrder,
+    extract_hl_order_statuses,
+    safe_int,
+)
 from hl_quant.instrument_registry import FactorStore, InstrumentRegistry  # noqa: E402
 from hl_quant.low_latency_runner import (  # noqa: E402
     LowLatencyExecutionRunner,
@@ -43,6 +51,11 @@ from hl_quant.market_data_bus import (  # noqa: E402
     MarketDataSnapshot,
     SharedMarketSnapshotStore,
     default_market_snapshot_path,
+)
+from hl_quant.order_ledger import (  # noqa: E402
+    OrderEventType,
+    OrderLedger,
+    default_order_ledger_path,
 )
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -122,6 +135,257 @@ def _state_path(data_root: Path) -> Path:
     return Path(data_root) / "hl_low_latency_runner" / "state.json"
 
 
+def _order_ledger_summary_path(data_root: Path) -> Path:
+    return default_order_ledger_path(data_root).parent / "summary.json"
+
+
+def _percentile_sorted(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return float(sorted_vals[0])
+    pos = max(0.0, min(1.0, float(pct))) * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - lo
+    return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
+
+
+def _extract_resting_oid(envelope: Mapping[str, Any]) -> int | None:
+    statuses, err = extract_hl_order_statuses(envelope.get("response"))
+    if err is not None:
+        return None
+    for st in statuses:
+        if isinstance(st, dict) and isinstance(st.get("resting"), dict):
+            return safe_int(st["resting"].get("oid"))
+    return None
+
+
+class _ShadowLedgerRecorder:
+    """Records offline shadow/paper quote lifecycle events & SLO telemetry into ``OrderLedger``.
+
+    In ``dry_run=True`` mode, mirrors refreshed/cancelled quotes into an offline
+    :class:`PaperL2QueueAdapter` wired to :class:`OrderLedger` (zero network/exchange calls)
+    so ``hl_order_ledger/summary.json`` emits live ``total_events``, ``signal_to_ack_ms``,
+    and ``alo_reject_cancel_ratio`` SLO telemetry.
+    """
+
+    def __init__(
+        self,
+        *,
+        execution_core: ExecutionCore,
+        summary_path: Path,
+        shadow_dry_run: bool,
+        owns_ledger: bool = False,
+        max_latency_samples: int = 256,
+    ) -> None:
+        self.execution_core = execution_core
+        self.summary_path = Path(summary_path)
+        self.shadow_dry_run = bool(shadow_dry_run)
+        self._owns_ledger = bool(owns_ledger)
+        self.resting_by_coin: dict[str, list[tuple[int, str]]] = {}
+        self.latencies_ms: deque[float] = deque(maxlen=max(16, int(max_latency_samples)))
+        self.dirty: bool = False
+        self.flushed_once: bool = False
+
+    def _cancel_coins(self, coins: Sequence[str]) -> int:
+        adapter = self.execution_core.adapter
+        if not isinstance(adapter, PaperL2QueueAdapter):
+            return 0
+        payload: list[dict[str, Any]] = []
+        for coin in coins:
+            resting = self.resting_by_coin.pop(coin, None)
+            if resting:
+                for oid, cloid in resting:
+                    payload.append({"coin": coin, "oid": oid, "cloid": cloid})
+        if not payload:
+            return 0
+        adapter.cancel_all_open_orders(payload, fast=True)
+        self.dirty = True
+        return len(payload)
+
+    def cancel_all_resting(self) -> int:
+        if not self.shadow_dry_run or not self.resting_by_coin:
+            return 0
+        return self._cancel_coins(sorted(self.resting_by_coin.keys()))
+
+    def record_tick(
+        self,
+        *,
+        runner: LowLatencyExecutionRunner,
+        report: Any,
+        prev_quotes: Mapping[str, Mapping[str, Any]],
+        t0_ns: int,
+        ts_ms: int,
+    ) -> None:
+        if self.shadow_dry_run and isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+            if report.halted:
+                self.cancel_all_resting()
+                return
+            if report.mm_quotes_refreshed <= 0 and report.stale_quotes_cancelled <= 0:
+                return
+
+            curr_quotes = runner.active_quotes
+            coins_to_cancel: list[str] = []
+            for coin in sorted(self.resting_by_coin.keys()):
+                curr = curr_quotes.get(coin)
+                prev = prev_quotes.get(coin)
+                if curr is None:
+                    coins_to_cancel.append(coin)
+                elif prev is None or int(curr.get("quoted_ts_ms", 0)) != int(prev.get("quoted_ts_ms", 0)):
+                    coins_to_cancel.append(coin)
+            if coins_to_cancel:
+                self._cancel_coins(coins_to_cancel)
+
+            for coin in sorted(curr_quotes.keys()):
+                curr = curr_quotes[coin]
+                prev = prev_quotes.get(coin)
+                refreshed = (
+                    prev is None
+                    or int(curr.get("quoted_ts_ms", 0)) != int(prev.get("quoted_ts_ms", 0))
+                )
+                if not refreshed:
+                    continue
+                decision = runner.last_decisions.get(coin)
+                planned: list[PlannedOrder] = []
+                bid_px = decision.bid_px if decision is not None else curr.get("bid_px")
+                bid_sz = float(decision.bid_sz if decision is not None else (curr.get("bid_sz") or 0.0))
+                bid_ro = bool(decision.bid_reduce_only) if decision is not None else False
+                if bid_px is not None and bid_sz > 0.0:
+                    planned.append(
+                        PlannedOrder(
+                            coin=coin,
+                            side="buy",
+                            sz=bid_sz,
+                            limit_px=float(bid_px),
+                            notional_usd=round(float(bid_px) * bid_sz, 2),
+                            tif="Alo",
+                            reduce_only=bid_ro,
+                            child_index=0,
+                        )
+                    )
+                ask_px = decision.ask_px if decision is not None else curr.get("ask_px")
+                ask_sz = float(decision.ask_sz if decision is not None else (curr.get("ask_sz") or 0.0))
+                ask_ro = bool(decision.ask_reduce_only) if decision is not None else False
+                if ask_px is not None and ask_sz > 0.0:
+                    planned.append(
+                        PlannedOrder(
+                            coin=coin,
+                            side="sell",
+                            sz=ask_sz,
+                            limit_px=float(ask_px),
+                            notional_usd=round(float(ask_px) * ask_sz, 2),
+                            tif="Alo",
+                            reduce_only=ask_ro,
+                            child_index=len(planned),
+                        )
+                    )
+                if not planned:
+                    continue
+                stamped = self.execution_core.attach_deterministic_cloids(
+                    planned,
+                    cycle_id=f"ll_shadow_{report.seq}_{ts_ms}",
+                )
+                envelopes = self.execution_core.adapter.place_bulk_alo_orders(stamped)
+                resting: list[tuple[int, str]] = []
+                for order, env in zip(stamped, envelopes, strict=False):
+                    oid = _extract_resting_oid(env)
+                    if oid is not None:
+                        resting.append((oid, str(order.cloid or "")))
+                if resting:
+                    self.resting_by_coin[coin] = resting
+                ack_ms = max(0.0, (time.perf_counter_ns() - t0_ns) / 1_000_000.0)
+                if math.isfinite(ack_ms):
+                    self.latencies_ms.append(round(ack_ms, 3))
+                self.dirty = True
+            return
+
+        if (
+            int(report.mm_quotes_refreshed) > 0
+            or int(report.stale_quotes_cancelled) > 0
+            or int(report.orders_submitted) > 0
+        ):
+            ack_ms = max(0.0, (time.perf_counter_ns() - t0_ns) / 1_000_000.0)
+            if math.isfinite(ack_ms):
+                self.latencies_ms.append(round(ack_ms, 3))
+            self.dirty = True
+
+    def export_summary(self, *, now_ms: int) -> dict[str, Any]:
+        ledger = self.execution_core.ledger
+        if ledger is None:
+            return {}
+        conn = ledger._require_conn()
+        counts_rows = conn.execute(
+            "SELECT event_type, COUNT(*) AS cnt FROM order_events GROUP BY event_type"
+        ).fetchall()
+        counts_by_type: dict[str, int] = {
+            str(r["event_type"]): int(r["cnt"]) for r in counts_rows
+        }
+        total_events = sum(counts_by_type.values())
+        open_orders_list = [rec.to_dict() for rec in ledger.get_open_orders()]
+        net_positions = {c: round(q, 10) for c, q in ledger.get_net_positions().items()}
+
+        last_row = conn.execute(
+            "SELECT run_id, ts_ms, ok, breaches_json, summary_json FROM reconciliation_runs ORDER BY run_id DESC LIMIT 1"
+        ).fetchone()
+        last_recon: dict[str, Any] | None = None
+        if last_row is not None:
+            last_recon = {
+                "run_id": int(last_row["run_id"]),
+                "ts_ms": int(last_row["ts_ms"]),
+                "ok": bool(last_row["ok"]),
+                "breaches": json.loads(str(last_row["breaches_json"])),
+                "summary": json.loads(str(last_row["summary_json"])),
+            }
+
+        alo_submitted = counts_by_type.get(OrderEventType.ORDER_SUBMITTED.value, 0)
+        alo_rejected = counts_by_type.get(OrderEventType.ORDER_REJECTED.value, 0)
+        alo_cancelled = counts_by_type.get(OrderEventType.ORDER_CANCELLED.value, 0)
+        filled_count = (
+            counts_by_type.get(OrderEventType.ORDER_FILLED.value, 0)
+            + counts_by_type.get(OrderEventType.ORDER_PARTIAL_FILL.value, 0)
+        )
+        bad_count = alo_rejected + alo_cancelled
+        denom = max(alo_submitted, filled_count + bad_count, bad_count)
+        alo_reject_cancel_ratio = round(min(1.0, bad_count / denom), 6) if denom > 0 else 0.0
+
+        lat_list = [round(v, 3) for v in self.latencies_ms if math.isfinite(v) and v >= 0.0]
+        if lat_list:
+            sorted_lats = sorted(lat_list)
+            signal_to_ack_ms = {
+                "p50": round(_percentile_sorted(sorted_lats, 0.50), 3),
+                "p95": round(_percentile_sorted(sorted_lats, 0.95), 3),
+                "latest": round(lat_list[-1], 3),
+            }
+        else:
+            signal_to_ack_ms = {"p50": 0.0, "p95": 0.0, "latest": 0.0}
+
+        summary: dict[str, Any] = {
+            "observed_at_ms": int(now_ms),
+            "total_events": int(total_events),
+            "open_orders_count": len(open_orders_list),
+            "open_orders": open_orders_list,
+            "net_positions": net_positions,
+            "last_reconciliation": last_recon,
+            "alo_submitted_count": int(alo_submitted),
+            "alo_rejected_count": int(alo_rejected),
+            "alo_cancelled_count": int(alo_cancelled),
+            "filled_count": int(filled_count),
+            "alo_reject_cancel_ratio": float(alo_reject_cancel_ratio),
+            "signal_to_ack_latencies_ms": lat_list,
+            "signal_to_ack_ms": signal_to_ack_ms,
+            "shadow_mode": bool(self.shadow_dry_run),
+        }
+        _atomic_write_json(self.summary_path, summary)
+        self.dirty = False
+        self.flushed_once = True
+        return summary
+
+    def close(self) -> None:
+        if self._owns_ledger and self.execution_core.ledger is not None:
+            self.execution_core.ledger.close()
+
+
 def load_low_latency_config_from_yaml(
     config_root: Path | None = None,
 ) -> LowLatencyRunnerConfig:
@@ -189,6 +453,8 @@ def run_low_latency_once(
     config_root: Path | None = None,
     snapshot_store: SharedMarketSnapshotStore | None = None,
     write_state: bool = True,
+    record_shadow_ledger: bool = False,
+    shadow_recorder: _ShadowLedgerRecorder | None = None,
 ) -> dict[str, Any]:
     """Read the latest IPC market snapshot, run one low-latency tick, and optionally write ``state.json``."""
     t0_ns = time.perf_counter_ns()
@@ -210,6 +476,10 @@ def run_low_latency_once(
 
     if snap is None:
         cancelled = runner.cancel_all_active_quotes() if runner is not None else 0
+        if shadow_recorder is not None and cancelled > 0:
+            shadow_recorder.cancel_all_resting()
+            if write_state and shadow_recorder.dirty:
+                shadow_recorder.export_summary(now_ms=ts_ms)
         payload: dict[str, Any] = {
             "observed_at_ms": ts_ms,
             "seq": 0,
@@ -229,45 +499,116 @@ def run_low_latency_once(
             _atomic_write_json(_state_path(root), payload)
         return payload
 
-    if runner is None:
-        registry, factor_store = _load_registry_and_factors(root, now_ms=ts_ms)
-        active_runner = LowLatencyExecutionRunner(
-            config=eff_config,
-            data_root=root,
-            execution_core=execution_core,
-            registry=registry,
-            factor_store=factor_store,
-            mm_coins=list(coins) if coins is not None else None,
-            btc_dvol=btc_dvol,
+    temp_recorder: _ShadowLedgerRecorder | None = None
+    active_recorder = shadow_recorder
+    eff_exec_core = execution_core
+
+    try:
+        if runner is None:
+            registry, factor_store = _load_registry_and_factors(root, now_ms=ts_ms)
+            if record_shadow_ledger and active_recorder is None:
+                if eff_exec_core is None or eff_exec_core.ledger is None:
+                    eff_exec_core = _build_execution_core_for_cli(
+                        data_root=root,
+                        dry_run=bool(eff_config.dry_run),
+                        execute_paper=not bool(eff_config.dry_run),
+                        execute_testnet=False,
+                        registry=registry,
+                        factor_store=factor_store,
+                        record_shadow_ledger=True,
+                    )
+                    owns_temp = True
+                else:
+                    owns_temp = False
+                assert eff_exec_core is not None
+                temp_recorder = _ShadowLedgerRecorder(
+                    execution_core=eff_exec_core,
+                    summary_path=_order_ledger_summary_path(root),
+                    shadow_dry_run=bool(eff_config.dry_run),
+                    owns_ledger=owns_temp,
+                )
+                active_recorder = temp_recorder
+
+            active_runner = LowLatencyExecutionRunner(
+                config=eff_config,
+                data_root=root,
+                execution_core=eff_exec_core,
+                registry=registry,
+                factor_store=factor_store,
+                mm_coins=list(coins) if coins is not None else None,
+                btc_dvol=btc_dvol,
+            )
+        else:
+            active_runner = runner
+            registry = active_runner.registry if active_runner.registry is not None else InstrumentRegistry()
+            if record_shadow_ledger and active_recorder is None:
+                cand_core = active_runner.execution_core or eff_exec_core
+                if cand_core is None or cand_core.ledger is None:
+                    _, factor_store = _load_registry_and_factors(root, now_ms=ts_ms)
+                    cand_core = _build_execution_core_for_cli(
+                        data_root=root,
+                        dry_run=True,
+                        execute_paper=False,
+                        execute_testnet=False,
+                        registry=registry,
+                        factor_store=factor_store,
+                        record_shadow_ledger=True,
+                    )
+                    owns_temp = True
+                else:
+                    owns_temp = False
+                assert cand_core is not None
+                temp_recorder = _ShadowLedgerRecorder(
+                    execution_core=cand_core,
+                    summary_path=_order_ledger_summary_path(root),
+                    shadow_dry_run=bool(eff_config.dry_run),
+                    owns_ledger=owns_temp,
+                )
+                active_recorder = temp_recorder
+
+        eff_core = (
+            active_recorder.execution_core
+            if active_recorder is not None
+            else active_runner.execution_core
         )
-    else:
-        active_runner = runner
-        registry = active_runner.registry if active_runner.registry is not None else InstrumentRegistry()
+        if eff_core is not None and isinstance(eff_core.adapter, PaperL2QueueAdapter):
+            _sync_paper_adapter_from_snapshot(eff_core.adapter, snap, registry)
 
-    eff_core = active_runner.execution_core
-    if eff_core is not None and isinstance(eff_core.adapter, PaperL2QueueAdapter):
-        _sync_paper_adapter_from_snapshot(eff_core.adapter, snap, registry)
+        prev_quotes = active_runner.active_quotes if active_recorder is not None else {}
+        report = active_runner.on_snapshot(snap, now_ms=ts_ms, btc_dvol=btc_dvol)
+        if active_recorder is not None:
+            active_recorder.record_tick(
+                runner=active_runner,
+                report=report,
+                prev_quotes=prev_quotes,
+                t0_ns=t0_ns,
+                ts_ms=int(report.ts_ms),
+            )
+            if write_state and (active_recorder.dirty or not active_recorder.flushed_once):
+                active_recorder.export_summary(now_ms=int(report.ts_ms))
 
-    report = active_runner.on_snapshot(snap, now_ms=ts_ms, btc_dvol=btc_dvol)
-    active_coins = sorted(active_runner.active_quotes.keys())
-    payload = {
-        "observed_at_ms": int(report.ts_ms),
-        "seq": int(report.seq),
-        "status": "halted" if report.halted else "ok",
-        "halted": bool(report.halted),
-        "halt_reason": report.halt_reason,
-        "mm_quotes_refreshed": int(report.mm_quotes_refreshed),
-        "stale_quotes_cancelled": int(report.stale_quotes_cancelled),
-        "pre_settlement_triggered": bool(report.pre_settlement_triggered),
-        "orders_submitted": int(report.orders_submitted),
-        "cycle_latency_us": float(report.cycle_latency_us),
-        "active_quotes_count": len(active_coins),
-        "active_coins": active_coins,
-        "dry_run": bool(eff_config.dry_run),
-    }
-    if write_state:
-        _atomic_write_json(_state_path(root), payload)
-    return payload
+        active_coins = sorted(active_runner.active_quotes.keys())
+        payload = {
+            "observed_at_ms": int(report.ts_ms),
+            "seq": int(report.seq),
+            "status": "halted" if report.halted else "ok",
+            "halted": bool(report.halted),
+            "halt_reason": report.halt_reason,
+            "mm_quotes_refreshed": int(report.mm_quotes_refreshed),
+            "stale_quotes_cancelled": int(report.stale_quotes_cancelled),
+            "pre_settlement_triggered": bool(report.pre_settlement_triggered),
+            "orders_submitted": int(report.orders_submitted),
+            "cycle_latency_us": float(report.cycle_latency_us),
+            "active_quotes_count": len(active_coins),
+            "active_coins": active_coins,
+            "dry_run": bool(eff_config.dry_run),
+        }
+        if write_state:
+            _atomic_write_json(_state_path(root), payload)
+        return payload
+    finally:
+        if temp_recorder is not None:
+            temp_recorder.close()
 
 
 def _build_execution_core_for_cli(
@@ -278,23 +619,42 @@ def _build_execution_core_for_cli(
     execute_testnet: bool,
     registry: InstrumentRegistry,
     factor_store: FactorStore,
+    record_shadow_ledger: bool = False,
 ) -> ExecutionCore | None:
     if dry_run:
-        return None
+        if not record_shadow_ledger:
+            return None
+        ledger = OrderLedger(default_order_ledger_path(data_root))
+        shadow_adapter = PaperL2QueueAdapter(
+            initial_equity_usd=100_000.0,
+            ledger=ledger,
+            strategy_id="low_latency_runner_shadow",
+        )
+        return ExecutionCore(
+            adapter=shadow_adapter,
+            registry=registry,
+            factor_store=factor_store,
+            ledger=ledger,
+            strategy_id="low_latency_runner_shadow",
+            namespace="ll_shadow",
+        )
 
     if execute_paper and execute_testnet:
         typer.echo("Cannot specify both --execute-paper and --execute-testnet.", err=True)
         raise typer.Exit(2)
 
     if execute_paper:
+        ledger = OrderLedger(default_order_ledger_path(data_root)) if record_shadow_ledger else None
         paper_adapter = PaperL2QueueAdapter(
             initial_equity_usd=100_000.0,
+            ledger=ledger,
             strategy_id="low_latency_runner_paper",
         )
         return ExecutionCore(
             adapter=paper_adapter,
             registry=registry,
             factor_store=factor_store,
+            ledger=ledger,
             strategy_id="low_latency_runner_paper",
             namespace="ll_paper",
         )
@@ -320,14 +680,17 @@ def _build_execution_core_for_cli(
             account_address=acct_addr,
             require_agent_wallet=True,
         )
+        ledger = OrderLedger(default_order_ledger_path(data_root)) if record_shadow_ledger else None
         venue_adapter = TestnetExecutorVenueAdapter(
             sdk_adapter,
+            ledger=ledger,
             strategy_id="low_latency_runner_testnet",
         )
         return ExecutionCore(
             adapter=venue_adapter,
             registry=registry,
             factor_store=factor_store,
+            ledger=ledger,
             strategy_id="low_latency_runner_testnet",
             namespace="ll_testnet",
         )
@@ -415,7 +778,20 @@ def main(
         "--btc-dvol",
         help="Optional BTC DVOL index level (halts crypto coins above threshold without halting TradFi HIP-3)",
     ),
+    record_shadow_ledger: bool | None = typer.Option(
+        None,
+        "--record-shadow-ledger/--no-record-shadow-ledger",
+        help=(
+            "Opt-in shadow/paper OrderLedger telemetry recording into hl_order_ledger/order_ledger.sqlite3 "
+            "and hl_order_ledger/summary.json (honors HL_LL_RECORD_SHADOW_LEDGER env var; default: False)"
+        ),
+    ),
 ) -> None:
+    eff_record_shadow_ledger = (
+        bool(record_shadow_ledger)
+        if record_shadow_ledger is not None
+        else _env_flag("HL_LL_RECORD_SHADOW_LEDGER", False)
+    )
     coin_list = _parse_coins(coins)
     cfg = replace(
         load_low_latency_config_from_yaml(),
@@ -434,6 +810,17 @@ def main(
         execute_testnet=bool(execute_testnet),
         registry=registry,
         factor_store=factor_store,
+        record_shadow_ledger=eff_record_shadow_ledger,
+    )
+    shadow_recorder: _ShadowLedgerRecorder | None = (
+        _ShadowLedgerRecorder(
+            execution_core=execution_core,
+            summary_path=_order_ledger_summary_path(data_root),
+            shadow_dry_run=bool(dry_run),
+            owns_ledger=True,
+        )
+        if (eff_record_shadow_ledger and execution_core is not None and execution_core.ledger is not None)
+        else None
     )
 
     runner = LowLatencyExecutionRunner(
@@ -449,17 +836,23 @@ def main(
     snapshot_store = SharedMarketSnapshotStore(default_market_snapshot_path(data_root), prefer_hot=True)
 
     if once:
-        state = run_low_latency_once(
-            data_root,
-            coins=coin_list,
-            config=cfg,
-            btc_dvol=btc_dvol,
-            runner=runner,
-            execution_core=execution_core,
-            snapshot_store=snapshot_store,
-        )
-        typer.echo(json.dumps(state, indent=2, sort_keys=True))
-        return
+        try:
+            state = run_low_latency_once(
+                data_root,
+                coins=coin_list,
+                config=cfg,
+                btc_dvol=btc_dvol,
+                runner=runner,
+                execution_core=execution_core,
+                snapshot_store=snapshot_store,
+                record_shadow_ledger=eff_record_shadow_ledger,
+                shadow_recorder=shadow_recorder,
+            )
+            typer.echo(json.dumps(state, indent=2, sort_keys=True))
+            return
+        finally:
+            if shadow_recorder is not None:
+                shadow_recorder.close()
 
     stop_event = threading.Event()
     prev_handlers: dict[int, Any] = {}
@@ -481,11 +874,13 @@ def main(
     last_state: dict[str, Any] = {}
     prev_flushed_state: dict[str, Any] | None = None
     last_state_flush_mono = time.monotonic()
+    last_ledger_flush_mono = last_state_flush_mono
     last_hb_mono = last_state_flush_mono
     daemon_logging = deadline is None
     if daemon_logging:
         print(
             f"[low-latency-runner] starting (data_root={data_root}, dry_run={cfg.dry_run}, "
+            f"record_shadow_ledger={eff_record_shadow_ledger}, "
             f"max_quote_age_ms={cfg.max_quote_age_ms}, poll_ms={poll_interval_ms}, "
             f"state_flush_ms={state_flush_interval_ms})",
             file=sys.stderr,
@@ -503,6 +898,8 @@ def main(
                 execution_core=execution_core,
                 snapshot_store=snapshot_store,
                 write_state=False,
+                record_shadow_ledger=eff_record_shadow_ledger,
+                shadow_recorder=shadow_recorder,
             )
             now_mono = time.monotonic()
             if _should_flush_runner_state(
@@ -516,6 +913,16 @@ def main(
                 _atomic_write_json(state_path, last_state)
                 prev_flushed_state = last_state
                 last_state_flush_mono = now_mono
+            if shadow_recorder is not None and shadow_recorder.dirty:
+                ledger_interval_elapsed = (
+                    int(state_flush_interval_ms) <= 0
+                    or (now_mono - last_ledger_flush_mono) * 1000.0 >= float(state_flush_interval_ms)
+                )
+                if (not shadow_recorder.flushed_once) or ledger_interval_elapsed:
+                    shadow_recorder.export_summary(
+                        now_ms=int(last_state.get("observed_at_ms") or time.time() * 1000)
+                    )
+                    last_ledger_flush_mono = now_mono
             ticks += 1
             if daemon_logging and (ticks == 1 or (now_mono - last_hb_mono) >= 60.0):
                 last_hb_mono = now_mono
@@ -533,6 +940,17 @@ def main(
                 stop_event.wait(wait_s)
     finally:
         cancelled = runner.cancel_all_active_quotes()
+        if shadow_recorder is not None:
+            try:
+                shadow_recorder.cancel_all_resting()
+                if shadow_recorder.dirty or not shadow_recorder.flushed_once:
+                    shadow_recorder.export_summary(
+                        now_ms=int(last_state.get("observed_at_ms") or time.time() * 1000)
+                    )
+            except Exception:
+                pass
+            finally:
+                shadow_recorder.close()
         if last_state and (cancelled > 0 or last_state is not prev_flushed_state):
             final_state = dict(last_state)
             if cancelled > 0:

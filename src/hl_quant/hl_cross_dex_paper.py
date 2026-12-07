@@ -177,6 +177,10 @@ class CrossDexPaperConfig:
     underwater_roe_exit_min_hold_hours: float = 12.0
     underwater_roe_exit_gap_apr_pct: float = 3.0
     underwater_roe_exit_cost_mult: float = 1.5
+    # Opt-in H3 stepped soft-persistence starter clip (default False; honors HL_ENABLE_SOFT_PERSISTENCE_ENTRY)
+    enable_soft_persistence_entry: bool | None = None
+    soft_persistence_starter_scale: float = 0.35
+    soft_persistence_hurdle_mult: float = 1.25
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -230,6 +234,15 @@ class CrossDexPaperConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _soft_persistence_env_enabled() -> bool:
+    return os.environ.get("HL_ENABLE_SOFT_PERSISTENCE_ENTRY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -737,8 +750,39 @@ def run_cross_dex_paper_tick(
     info_url: str = cds.HL_INFO_URL,
     bus_snapshot: dict[str, Any] | None = None,
     bus_data_root: Path | None = None,
+    enable_soft_persistence_entry: bool | None = None,
+    soft_persistence_starter_scale: float | None = None,
+    soft_persistence_hurdle_mult: float | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Hyperliquid × Lighter × Extended L2 paper tick and update the ledger."""
+    eff_soft_persist_enabled = (
+        bool(enable_soft_persistence_entry)
+        if enable_soft_persistence_entry is not None
+        else (
+            bool(cfg.enable_soft_persistence_entry)
+            if cfg.enable_soft_persistence_entry is not None
+            else _soft_persistence_env_enabled()
+        )
+    )
+    eff_soft_persist_scale = max(
+        0.05,
+        min(
+            1.0,
+            float(
+                soft_persistence_starter_scale
+                if soft_persistence_starter_scale is not None
+                else cfg.soft_persistence_starter_scale
+            ),
+        ),
+    )
+    eff_soft_persist_hurdle_mult = max(
+        1.0,
+        float(
+            soft_persistence_hurdle_mult
+            if soft_persistence_hurdle_mult is not None
+            else cfg.soft_persistence_hurdle_mult
+        ),
+    )
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
@@ -1903,7 +1947,17 @@ def run_cross_dex_paper_tick(
                 and mark_basis_dir >= (cfg.combo_min_exec_basis_bps - 2.0)
             )
             passes_persist = spread_apr >= cfg.entry_apr_pct and streak >= cfg.min_persistence_ticks
-            if not (passes_persist or could_be_combo):
+            soft_persistence_starter_used = (
+                eff_soft_persist_enabled
+                and (not passes_persist)
+                and (not could_be_combo)
+                and len(positions) < cfg.max_slots
+                and spread_apr >= eff_soft_persist_hurdle_mult * cfg.entry_apr_pct
+                and ewma_apr > 0.0
+                and ((not cfg.use_ewma_entry_gate) or ewma_apr >= cfg.entry_apr_pct)
+                and (streak >= 1 or spread_apr >= eff_soft_persist_hurdle_mult * cfg.entry_apr_pct)
+            )
+            if not (passes_persist or could_be_combo or soft_persistence_starter_used):
                 if spread_apr >= cfg.entry_apr_pct or (
                     cfg.enable_basis_carry_combo and spread_apr >= cfg.combo_min_apr_pct and not combo_persist_ok
                 ):
@@ -1948,6 +2002,9 @@ def run_cross_dex_paper_tick(
                     else cfg.slot_notional_usd
                 )
             )
+            if soft_persistence_starter_used:
+                starter_notional = round(cfg.slot_notional_usd * eff_soft_persist_scale, 2)
+                max_entry_clip_usd = min(max_entry_clip_usd, starter_notional)
             if cfg.max_leg_oi_share > 0.0:
                 hl_oi_c = float(getattr(h, "oi_usd", 0.0) or 0.0)
                 oth_oi_c = float(getattr(oth, "oi_usd", 0.0) or 0.0)
@@ -2488,7 +2545,7 @@ def run_cross_dex_paper_tick(
                         failed_gates=_post_fg,
                     )
                     continue
-                if not passes_persist:
+                if (not passes_persist) and (not soft_persistence_starter_used):
                     gated_stats["skipped_persistence"] += 1
                     record_gate_rejection(
                         state,
@@ -2689,6 +2746,28 @@ def run_cross_dex_paper_tick(
                     short_hl=short_hl,
                 )
                 continue
+            if soft_persistence_starter_used:
+                starter_net_roe = compute_carry_net_roe_apr(
+                    spread_apr_pct=min(spread_apr, ewma_apr) if ewma_apr > 0.0 else spread_apr,
+                    leg_notional_usd=eff_clip_usd,
+                    total_locked_capital_usd=max(1.0, total_locked_capital_usd),
+                    rt_cost_bps=full_rt_cost_bps,
+                    amort_days=cfg.roe_hurdle_amort_days,
+                )
+                if starter_net_roe < 0.0:
+                    gated_stats["skipped_persistence"] += 1
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=spread_apr,
+                        reason="persistence",
+                        detail=f"soft_persistence_neg_net_carry({starter_net_roe:.2f}%)",
+                        direction=direction,
+                        short_hl=short_hl,
+                    )
+                    continue
             if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
                 reserve_bench = (
                     float(cfg.reserve_benchmark_apr_pct)
@@ -2849,6 +2928,8 @@ def run_cross_dex_paper_tick(
                 "raw_hl_symbol": h.raw_symbol,
                 "other_dex": other_dex,
                 "entry_type": entry_type,
+                "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                 "direction": direction,
                 "hl_sign": -1.0 if short_hl else 1.0,
                 "leg_notional_usd": eff_clip_usd,
@@ -2931,6 +3012,8 @@ def run_cross_dex_paper_tick(
                     "coin": coin,
                     "other_dex": other_dex,
                     "entry_type": entry_type,
+                    "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                    "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                     "execution_tif": entry_tif,
                     "limit_px": entry_hl_limit_px,
                     "entry_hl_limit_px": entry_hl_limit_px,

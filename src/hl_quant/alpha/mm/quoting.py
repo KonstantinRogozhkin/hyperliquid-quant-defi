@@ -183,6 +183,8 @@ class ASParams:
     asia_toxicity_mult: float = 1.0  # > 1.0 widens spreads during Asia session (00:00-08:00 UTC)
     weekend_spread_mult: float = 1.0  # > 1.0 widens spreads during weekend session
     max_quote_age_sec: float = 0.0  # > 0 enforces ceiling (<= 2.0s) on quote_refresh_ms / quote lifetime
+    fast_scratch_age_sec: float = 0.0  # > 0 ramps inventory skew once held >= age_sec (e.g. 12.0s)
+    fast_scratch_skew_mult: float = 2.5  # Max inventory reservation skew multiplier under fast-scratch
 
     @classmethod
     def retargeted_hip3_growth(cls, **overrides: Any) -> ASParams:
@@ -534,6 +536,7 @@ def compute_as_quotes(
     conditional_ev_use_adverse: bool = True,
     conditional_ev_grid_points: int = 9,
     ewma_sigma_1s_bps: float | None = None,
+    inventory_age_sec: float = 0.0,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -739,7 +742,24 @@ def compute_as_quotes(
     liq_bias = -1.0 if liq_bias < -1.0 else (1.0 if liq_bias > 1.0 else liq_bias)
     eff_sigma2 = eff_sigma * eff_sigma
     max_half_sp = params.max_half_spread_bps
-    skew_bps = -q_lots_clamped * gamma * eff_sigma2 + liq_bias * 3.0
+    scratch_age = params.fast_scratch_age_sec
+    if (
+        scratch_age > 0.0
+        and inventory_age_sec >= scratch_age
+        and (inventory_age_sec - inventory_age_sec == 0.0)
+        and (inv_usd > 1e-6 or inv_usd < -1e-6)
+    ):
+        target_mult = params.fast_scratch_skew_mult
+        if target_mult > 1.0 and (target_mult - target_mult == 0.0):
+            capped_mult = 10.0 if target_mult > 10.0 else target_mult
+            age_excess = (inventory_age_sec - scratch_age) / scratch_age
+            ramp_frac = 0.5 + 0.5 * (1.0 if age_excess > 1.0 else age_excess)
+            scratch_mult = 1.0 + (capped_mult - 1.0) * ramp_frac
+        else:
+            scratch_mult = 1.0
+        skew_bps = -q_lots_clamped * gamma * eff_sigma2 * scratch_mult + liq_bias * 3.0
+    else:
+        skew_bps = -q_lots_clamped * gamma * eff_sigma2 + liq_bias * 3.0
     skew_bps = max_half_sp if skew_bps > max_half_sp else (-max_half_sp if skew_bps < -max_half_sp else skew_bps)
     reservation_px = fair_px * (1.0 + skew_bps * 1e-4)
 

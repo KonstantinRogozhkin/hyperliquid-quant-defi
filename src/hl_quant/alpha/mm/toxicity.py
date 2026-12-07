@@ -6,15 +6,20 @@ operate in O(1) per tick (or small bounded sliding window) using pure Python ``m
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 import math
+from typing import Any
 
 from hl_quant.domain.instruments import is_crypto_dvol_sensitive_coin
 
 __all__ = [
     "EWMAVolatilityEstimator",
     "OrderFlowToxicityEstimator",
+    "ToxicCoinEvictionConfig",
+    "ToxicCoinEvictionDecision",
     "compute_informed_flow_surcharge",
     "evaluate_dvol_mm_guard",
+    "evaluate_toxic_coin_eviction",
     "interpolate_depth_toxicity_bps",
 ]
 
@@ -230,3 +235,85 @@ def interpolate_depth_toxicity_bps(
             t = (depth_bps - d0) / (d1 - d0)
             return v0 + t * (v1 - v0)
     return pts[-1][1]
+
+
+@dataclass(frozen=True, slots=True)
+class ToxicCoinEvictionConfig:
+    """Thresholds for rolling 60s markout toxic-coin auto-eviction."""
+
+    max_negative_markout_60s_bps: float = -10.0
+    min_fills: int = 2
+    max_adverse_fill_share: float = 0.75
+    cooldown_minutes: int = 240
+    severe_markout_60s_bps: float = -30.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class ToxicCoinEvictionDecision:
+    """Deterministic auto-eviction evaluation result for a single MM market."""
+
+    coin: str
+    evicted: bool
+    reason: str
+    vw_markout_60s_bps: float
+    vw_markout_1s_bps: float
+    fills: int
+    adverse_fill_share: float
+    cooldown_minutes: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def evaluate_toxic_coin_eviction(
+    coin: str,
+    *,
+    vw_markout_60s_bps: float,
+    vw_markout_1s_bps: float = 0.0,
+    fills: int = 0,
+    adverse_fills: int = 0,
+    config: ToxicCoinEvictionConfig | None = None,
+) -> ToxicCoinEvictionDecision:
+    """Evaluate whether a coin should be evicted from MM quoting due to 60s adverse drift.
+
+    Evicts when any of the following hold:
+    1. ``fills >= 1`` and ``vw_markout_60s_bps <= config.severe_markout_60s_bps``
+    2. ``fills >= config.min_fills`` and ``vw_markout_60s_bps <= config.max_negative_markout_60s_bps``
+    3. ``fills >= config.min_fills`` and ``adverse_fills / fills >= config.max_adverse_fill_share``
+       with ``vw_markout_60s_bps < 0.0``
+    """
+    cfg = config if config is not None else ToxicCoinEvictionConfig()
+    coin_clean = str(coin or "").strip()
+    n_fills = max(0, int(fills))
+    n_adv = max(0, min(n_fills, int(adverse_fills))) if n_fills > 0 else 0
+    adv_share = round(n_adv / n_fills, 4) if n_fills > 0 else 0.0
+    mk60 = float(vw_markout_60s_bps) if math.isfinite(vw_markout_60s_bps) else 0.0
+    mk1 = float(vw_markout_1s_bps) if math.isfinite(vw_markout_1s_bps) else 0.0
+    min_fills = max(1, int(cfg.min_fills))
+    cooldown = max(0, int(cfg.cooldown_minutes))
+
+    evicted = False
+    reason = "ok"
+    if n_fills >= 1 and mk60 <= cfg.severe_markout_60s_bps:
+        evicted = True
+        reason = f"severe_markout_60s:{mk60:.2f}bps<={cfg.severe_markout_60s_bps:.1f}bps"
+    elif n_fills >= min_fills and mk60 <= cfg.max_negative_markout_60s_bps:
+        evicted = True
+        reason = f"toxic_markout_60s:{mk60:.2f}bps<={cfg.max_negative_markout_60s_bps:.1f}bps"
+    elif n_fills >= min_fills and adv_share >= cfg.max_adverse_fill_share and mk60 < 0.0:
+        evicted = True
+        reason = f"high_adverse_fill_share:{adv_share:.2f}>={cfg.max_adverse_fill_share:.2f}"
+
+    return ToxicCoinEvictionDecision(
+        coin=coin_clean,
+        evicted=evicted,
+        reason=reason,
+        vw_markout_60s_bps=round(mk60, 4),
+        vw_markout_1s_bps=round(mk1, 4),
+        fills=n_fills,
+        adverse_fill_share=adv_share,
+        cooldown_minutes=cooldown if evicted else 0,
+    )

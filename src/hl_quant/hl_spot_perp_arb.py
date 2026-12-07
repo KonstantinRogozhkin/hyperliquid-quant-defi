@@ -431,6 +431,7 @@ class SpotPerpOpportunity:
     borrow_available_usd: float | None = None
     borrow_rate_source: str | None = None
     borrow_utilization_pct: float | None = None
+    baseline_floor_carry_override: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -609,6 +610,9 @@ class SpotPerpPaperConfig:
     khype_loop_own_margin_floor: float = 0.10
     default_khype_staking_apr_pct: float = 3.0
     default_khype_borrow_apr_pct: float = 4.5
+    # H1: Opt-in structural baseline floor carry override for liquid majors at HyperCore's 10.95% floor
+    allow_baseline_floor_carry: bool = False
+    min_net_apr_pct: float = 7.5
 
     @property
     def one_way_fee_bps(self) -> float:
@@ -1273,6 +1277,23 @@ def _live_borrow_rates_enabled(
     return os.environ.get("HL_USE_LIVE_BORROW_RATES", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _baseline_floor_carry_enabled(
+    cfg: SpotPerpPaperConfig,
+    *,
+    explicit_override: bool | None = None,
+) -> bool:
+    if explicit_override is not None:
+        return bool(explicit_override)
+    if cfg.allow_baseline_floor_carry:
+        return True
+    return os.environ.get("HL_SPOT_PERP_ALLOW_BASELINE_CARRY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def load_perp_contexts_from_bus(
     *,
     bus_snapshot: dict[str, Any] | None = None,
@@ -1515,6 +1536,7 @@ def scan_spot_perp_opportunities(
     borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None = None,
     borrow_reserves: Mapping[str, BorrowReserveState] | None = None,
     use_live_borrow_rates: bool | None = None,
+    allow_baseline_floor_carry: bool | None = None,
     bus_snapshot: dict[str, Any] | None = None,
     bus_data_root: Path | None = None,
 ) -> SpotPerpScanSnapshot:
@@ -1563,6 +1585,10 @@ def scan_spot_perp_opportunities(
             boros_rates = fetch_boros_hl_fixed_rates(http_client)
 
         eff_use_live_borrow = _live_borrow_rates_enabled(cfg, explicit_override=use_live_borrow_rates)
+        eff_allow_baseline_carry = _baseline_floor_carry_enabled(
+            cfg,
+            explicit_override=allow_baseline_floor_carry,
+        )
         live_borrow_reserves: Mapping[str, BorrowReserveState] | None = borrow_reserves
         if (
             live_borrow_reserves is None
@@ -1901,20 +1927,6 @@ def scan_spot_perp_opportunities(
                     and abs(book_mid_basis - dir_mark_basis_bps) > cfg.max_book_mark_divergence_bps
                 ):
                     reasons.append(f"book_mark_div>{cfg.max_book_mark_divergence_bps:.0f}bps")
-            eff_pb_check = (
-                raw_alo_payback_h
-                if (cfg.use_maker_fees and cfg.use_alo_maker_execution and raw_alo_payback_h is not None)
-                else raw_payback_h
-            )
-            if not basis_fast_track_ok and (eff_pb_check is None or eff_pb_check > cfg.max_payback_hours):
-                reasons.append(f"payback>{cfg.max_payback_hours:.0f}h")
-            if cfg.enforce_half_life_gate and not basis_fast_track_ok:
-                if raw_expected_hl is None:
-                    if cfg.strict_half_life_history_required:
-                        reasons.append("half_life_missing")
-                elif raw_hl_ratio is None or raw_hl_ratio < cfg.min_half_life_breakeven_ratio:
-                    reasons.append(f"half_life_ratio<{cfg.min_half_life_breakeven_ratio:.1f}")
-
             asset_tier = classify_asset_tier(base)
             max_lev_mkt = int(m.get("max_leverage", 10))
             eff_lev_opp = resolve_tier_perp_leverage(
@@ -1923,6 +1935,48 @@ def scan_spot_perp_opportunities(
             opp_cap_eff = eff_lev_opp / (eff_lev_opp + 1.0)
             eff_fund_apr = dir_fund_apr - (cfg.proxy_apr_discount_pct if is_proxy else 0.0)
             net_dep_apr = round(max(0.0, eff_fund_apr) * opp_cap_eff, 2)
+
+            eff_pb_check = (
+                raw_alo_payback_h
+                if (cfg.use_maker_fees and cfg.use_alo_maker_execution and raw_alo_payback_h is not None)
+                else raw_payback_h
+            )
+            if not basis_fast_track_ok and (eff_pb_check is None or eff_pb_check > cfg.max_payback_hours):
+                reasons.append(f"payback>{cfg.max_payback_hours:.0f}h")
+
+            min_net_apr_floor = max(0.0, _f(getattr(cfg, "min_net_apr_pct", 7.5), 7.5))
+            baseline_floor_carry_ok = bool(
+                eff_allow_baseline_carry
+                and not is_reverse
+                and not is_proxy
+                and perp_oi >= 50_000_000.0
+                and spot_vol >= 5_000_000.0
+                and full_ok is True
+                and fund_apr >= 10.0
+                and net_dep_apr >= min_net_apr_floor
+                and eff_pb_check is not None
+                and math.isfinite(eff_pb_check)
+                and eff_pb_check <= 120.0
+                and raw_payback_h is not None
+                and math.isfinite(raw_payback_h)
+                and raw_payback_h <= 120.0
+                and math.isfinite(mark_basis_bps)
+                and mark_basis_bps >= 0.0
+            )
+            baseline_floor_carry_override = False
+            if cfg.enforce_half_life_gate and not basis_fast_track_ok:
+                if raw_expected_hl is None:
+                    if cfg.strict_half_life_history_required:
+                        if baseline_floor_carry_ok:
+                            baseline_floor_carry_override = True
+                        else:
+                            reasons.append("half_life_missing")
+                elif raw_hl_ratio is None or raw_hl_ratio < cfg.min_half_life_breakeven_ratio:
+                    if baseline_floor_carry_ok:
+                        baseline_floor_carry_override = True
+                    else:
+                        reasons.append(f"half_life_ratio<{cfg.min_half_life_breakeven_ratio:.1f}")
+
             opps.append(
                 SpotPerpOpportunity(
                     base_symbol=base,
@@ -1968,6 +2022,7 @@ def scan_spot_perp_opportunities(
                     borrow_available_usd=borrow_available_usd,
                     borrow_rate_source=borrow_rate_source,
                     borrow_utilization_pct=borrow_utilization_pct,
+                    baseline_floor_carry_override=baseline_floor_carry_override,
                 )
             )
 
@@ -2458,6 +2513,7 @@ def run_spot_perp_paper_tick(
     borrow_quotes: Mapping[str, BorrowQuote | Sequence[BorrowQuote]] | Sequence[BorrowQuote] | None = None,
     borrow_reserves: Mapping[str, BorrowReserveState] | None = None,
     use_live_borrow_rates: bool | None = None,
+    allow_baseline_floor_carry: bool | None = None,
     bus_snapshot: dict[str, Any] | None = None,
     bus_data_root: Path | None = None,
 ) -> dict[str, Any]:
@@ -2536,6 +2592,10 @@ def run_spot_perp_paper_tick(
                 if isinstance(_m, dict) and isinstance(_m.get("funding_history"), (list, tuple)):
                     raw_m_hist_by_base[str(_m.get("base_symbol") or "")] = _coerce_rate_list(_m["funding_history"])
         eff_use_live_borrow = _live_borrow_rates_enabled(cfg, explicit_override=use_live_borrow_rates)
+        eff_allow_baseline_carry = _baseline_floor_carry_enabled(
+            cfg,
+            explicit_override=allow_baseline_floor_carry,
+        )
         eff_borrow_reserves: Mapping[str, BorrowReserveState] | None = borrow_reserves
         if (
             eff_borrow_reserves is None
@@ -2565,6 +2625,7 @@ def run_spot_perp_paper_tick(
             borrow_quotes=borrow_quotes,
             borrow_reserves=eff_borrow_reserves,
             use_live_borrow_rates=eff_use_live_borrow,
+            allow_baseline_floor_carry=eff_allow_baseline_carry,
             bus_snapshot=bus_snapshot,
             bus_data_root=bus_data_root or (eff_data_root if _bus_enabled() else None),
         )

@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import html
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import time
@@ -154,6 +155,10 @@ class Hip3PaperConfig:
     weekend_max_oracle_div_bps: float = 8.0
     weekend_min_persistent_spread_apr_pct: float = 120.0
     weekend_min_persistence_hours: float = 6.0
+    # Opt-in H3 stepped soft-persistence starter clip (default False; honors HL_ENABLE_SOFT_PERSISTENCE_ENTRY)
+    enable_soft_persistence_entry: bool | None = None
+    soft_persistence_starter_scale: float = 0.35
+    soft_persistence_hurdle_mult: float = 1.25
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -161,6 +166,15 @@ class Hip3PaperConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _soft_persistence_env_enabled() -> bool:
+    return os.environ.get("HL_ENABLE_SOFT_PERSISTENCE_ENTRY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -710,8 +724,39 @@ def run_hip3_paper_tick(
     frontier_summary_path: Path | None = None,
     exit_only: bool = False,
     info_url: str = hip3.HL_INFO_URL,
+    enable_soft_persistence_entry: bool | None = None,
+    soft_persistence_starter_scale: float | None = None,
+    soft_persistence_hurdle_mult: float | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent HIP-3 cross-builder L2 paper tick and update the split-margin ledger."""
+    eff_soft_persist_enabled = (
+        bool(enable_soft_persistence_entry)
+        if enable_soft_persistence_entry is not None
+        else (
+            bool(cfg.enable_soft_persistence_entry)
+            if cfg.enable_soft_persistence_entry is not None
+            else _soft_persistence_env_enabled()
+        )
+    )
+    eff_soft_persist_scale = max(
+        0.05,
+        min(
+            1.0,
+            float(
+                soft_persistence_starter_scale
+                if soft_persistence_starter_scale is not None
+                else cfg.soft_persistence_starter_scale
+            ),
+        ),
+    )
+    eff_soft_persist_hurdle_mult = max(
+        1.0,
+        float(
+            soft_persistence_hurdle_mult
+            if soft_persistence_hurdle_mult is not None
+            else cfg.soft_persistence_hurdle_mult
+        ),
+    )
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     ny_session = hip3.classify_ny_tradfi_session(ts_ms)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -1857,14 +1902,29 @@ def run_hip3_paper_tick(
                 eff_streak = max(local_streak, int(external_streaks.get(key, 0)))
             else:
                 eff_streak = local_streak
+            soft_persistence_starter_used = False
             if eff_streak < cfg.min_clean_streak:
-                gated_stats["skipped_streak"] += 1
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="persistence", detail=f"streak={eff_streak}<{cfg.min_clean_streak}", direction=opp_dir)
-                continue
+                can_soft_persist = (
+                    eff_soft_persist_enabled
+                    and len(positions) < cfg.max_slots
+                    and float(opp.spread_apr_pct) >= eff_soft_persist_hurdle_mult * float(cfg.entry_apr_pct)
+                    and ewma_apr > 0.0
+                    and ((not cfg.use_ewma_entry_gate) or ewma_apr >= cfg.entry_apr_pct)
+                    and (eff_streak >= 1 or float(opp.spread_apr_pct) >= eff_soft_persist_hurdle_mult * float(cfg.entry_apr_pct))
+                )
+                if can_soft_persist:
+                    soft_persistence_starter_used = True
+                else:
+                    gated_stats["skipped_streak"] += 1
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="persistence", detail=f"streak={eff_streak}<{cfg.min_clean_streak}", direction=opp_dir)
+                    continue
 
             wknd_scale = max(0.05, min(1.0, float(cfg.weekend_slot_scale))) if allow_us_wknd else 1.0
+            iso_scale = cfg.isolated_slot_scale if opp.any_only_isolated else 1.0
+            soft_scale = eff_soft_persist_scale if soft_persistence_starter_used else 1.0
+            eff_slot_scale = round(iso_scale * wknd_scale * soft_scale, 4)
             leg_notional = round(
-                cfg.slot_notional_usd * (cfg.isolated_slot_scale if opp.any_only_isolated else 1.0) * wknd_scale, 2
+                cfg.slot_notional_usd * iso_scale * wknd_scale * soft_scale, 2
             )
             if cfg.max_leg_oi_share > 0.0:
                 leg_ois = [
@@ -2184,6 +2244,28 @@ def run_hip3_paper_tick(
                 gated_stats["skipped_payback"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="payback_gate", detail=f"be={be_hours:.1f}h", direction=opp_dir)
                 continue
+            if soft_persistence_starter_used:
+                starter_locked_cap = max(1.0, 2.0 * (leg_notional / max(cfg.per_leg_leverage, 1.0)))
+                starter_net_roe = compute_carry_net_roe_apr(
+                    spread_apr_pct=min(float(opp.spread_apr_pct), ewma_apr) if ewma_apr > 0.0 else float(opp.spread_apr_pct),
+                    leg_notional_usd=leg_notional,
+                    total_locked_capital_usd=starter_locked_cap,
+                    rt_cost_bps=est_rt_cost_bps,
+                    amort_days=cfg.roe_hurdle_amort_days,
+                )
+                if starter_net_roe < 0.0:
+                    gated_stats["skipped_streak"] += 1
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=opp.base_symbol,
+                        venue="hip3",
+                        apr_pct=opp.spread_apr_pct,
+                        reason="persistence",
+                        detail=f"soft_persistence_neg_net_carry({starter_net_roe:.2f}%)",
+                        direction=opp_dir,
+                    )
+                    continue
             if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
                 total_locked_capital_usd = 2.0 * (leg_notional / max(cfg.per_leg_leverage, 1.0))
                 expected_net_roe_apr = compute_carry_net_roe_apr(
@@ -2301,6 +2383,8 @@ def run_hip3_paper_tick(
                 "both_growth_mode": bool(opp.both_growth_mode),
                 "any_only_isolated": bool(opp.any_only_isolated),
                 "margin_mode": "isolated" if opp.any_only_isolated else "cross",
+                "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                "slot_scale": eff_slot_scale,
                 "execution_tif": entry_tif,
                 "limit_px": entry_short_limit_px,
                 "entry_short_limit_px": entry_short_limit_px,
@@ -2361,6 +2445,8 @@ def run_hip3_paper_tick(
                     "long_symbol": opp.long_symbol,
                     "any_only_isolated": bool(opp.any_only_isolated),
                     "both_growth_mode": bool(opp.both_growth_mode),
+                    "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                    "slot_scale": eff_slot_scale,
                     "execution_tif": entry_tif,
                     "limit_px": entry_short_limit_px,
                     "entry_short_limit_px": entry_short_limit_px,

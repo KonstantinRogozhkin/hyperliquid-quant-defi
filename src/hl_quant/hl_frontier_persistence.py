@@ -12,9 +12,12 @@ refreshes each sub-module's ``snapshot.json`` so the offline HTML desk dashboard
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import threading
 import time
 from typing import Any
 
@@ -25,12 +28,21 @@ from hl_quant import hl_boros_fixed_funding as boros_mod
 from hl_quant import hl_hip3_builder_arb as hip3_mod
 from hl_quant import hl_hyperevm_yield_stack as ys_mod
 
+DEFAULT_MAX_WORKERS = 6
+
 
 def _write_parquet_atomic(path: Path, df: pd.DataFrame) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.parquet")
-    df.to_parquet(tmp, index=False)
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.parquet")
+    try:
+        df.to_parquet(tmp, index=False)
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> pd.DataFrame:
@@ -48,9 +60,73 @@ def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> pd.DataFrame:
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.json")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _fetch_frontier_snapshots(
+    client: httpx.Client | None,
+    *,
+    hip3_snap: hip3_mod.Hip3ScannerSnapshot | None,
+    boros_snap: boros_mod.BorosScannerSnapshot | None,
+    yield_snap: ys_mod.HyperEvmYieldSnapshot | None,
+    max_workers: int = DEFAULT_MAX_WORKERS,
+) -> tuple[
+    hip3_mod.Hip3ScannerSnapshot,
+    boros_mod.BorosScannerSnapshot,
+    ys_mod.HyperEvmYieldSnapshot,
+]:
+    """Fetch any missing frontier snapshots concurrently when live (``client is None``).
+
+    Preserves deterministic execution and output ordering:
+    - When all snapshots are pre-supplied, skips HTTP client creation entirely.
+    - When an explicit ``client`` is supplied (e.g. unit-test mocks), runs strictly sequentially
+      on the caller thread without spawning worker threads.
+    - When ``client is None`` (live run), opens a pooled ``httpx.Client`` and fans out independent
+      scanners across a bounded ``ThreadPoolExecutor(max_workers<=6)``.
+    """
+    tasks: list[tuple[str, Any]] = []
+    if hip3_snap is None:
+        tasks.append(("hip3", hip3_mod.run_hip3_builder_scan))
+    if boros_snap is None:
+        tasks.append(("boros", boros_mod.run_boros_fixed_funding_scan))
+    if yield_snap is None:
+        tasks.append(("yield", ys_mod.run_hyperevm_yield_stack_scan))
+
+    fetched: dict[str, Any] = {}
+    if tasks:
+        if client is not None:
+            for key, fn in tasks:
+                fetched[key] = fn(client)
+        else:
+            workers = max(1, min(int(max_workers), DEFAULT_MAX_WORKERS))
+            eff_workers = max(1, min(workers, len(tasks)))
+            limits = httpx.Limits(
+                max_connections=workers + 4,
+                max_keepalive_connections=workers + 2,
+            )
+            with httpx.Client(timeout=25.0, limits=limits) as own_client:
+                if eff_workers > 1:
+                    with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+                        futures = [(key, pool.submit(fn, own_client)) for key, fn in tasks]
+                        for key, fut in futures:
+                            fetched[key] = fut.result()
+                else:
+                    for key, fn in tasks:
+                        fetched[key] = fn(own_client)
+
+    eff_hip3 = hip3_snap if hip3_snap is not None else fetched["hip3"]
+    eff_boros = boros_snap if boros_snap is not None else fetched["boros"]
+    eff_yield = yield_snap if yield_snap is not None else fetched["yield"]
+    return eff_hip3, eff_boros, eff_yield
 
 
 def compute_hip3_persistence_summary(
@@ -149,6 +225,8 @@ def run_frontier_persistence_tick(
     boros_snap: boros_mod.BorosScannerSnapshot | None = None,
     yield_snap: ys_mod.HyperEvmYieldSnapshot | None = None,
     min_tick_spacing_min: float = 55.0,
+    client: httpx.Client | None = None,
+    max_workers: int = DEFAULT_MAX_WORKERS,
 ) -> dict[str, Any]:
     """Run one read-only HIP-3 + Pendle Boros + HyperEVM Yield Stack persistence logging tick."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -171,13 +249,13 @@ def run_frontier_persistence_tick(
         except Exception:
             prior_ticks = []
 
-    with httpx.Client(timeout=25.0) as client:
-        if hip3_snap is None:
-            hip3_snap = hip3_mod.run_hip3_builder_scan(client)
-        if boros_snap is None:
-            boros_snap = boros_mod.run_boros_fixed_funding_scan(client)
-        if yield_snap is None:
-            yield_snap = ys_mod.run_hyperevm_yield_stack_scan(client)
+    hip3_snap, boros_snap, yield_snap = _fetch_frontier_snapshots(
+        client,
+        hip3_snap=hip3_snap,
+        boros_snap=boros_snap,
+        yield_snap=yield_snap,
+        max_workers=max_workers,
+    )
 
     # Refresh module snapshots used by HTML desk dashboard
     _write_json_atomic(data_root / "hl_hip3_arb" / "snapshot.json", hip3_snap.to_dict())

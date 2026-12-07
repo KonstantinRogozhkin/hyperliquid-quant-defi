@@ -55,6 +55,9 @@ from hl_quant.market_data_bus import (  # noqa: E402
 from hl_quant.portfolio import (  # noqa: E402
     RegimeFeatures,
     SmartAutopilotConfig,
+    YieldTargetConfig,
+    evaluate_portfolio_yield_target,
+    load_stress_alpha_intents,
     transform_intents_with_smart_autopilot,
 )
 from hl_quant.portfolio_optimizer import (  # noqa: E402
@@ -96,6 +99,16 @@ XS_STRATEGY_FOLDERS: frozenset[str] = frozenset(
 )
 
 _EXTERNAL_NON_HL_PREFIXES: tuple[str, ...] = ("lighter:", "extended:", "paradex:", "dydx:")
+_STRESS_ALPHA_STRATEGY_IDS: frozenset[str] = frozenset({"liq_funding_alpha", "hyperevm_defi_arb"})
+_YIELD_RESERVE_TOKENS: tuple[str, ...] = (
+    "yield_stack",
+    "tier0",
+    "lending",
+    "hlp",
+    "reserve",
+    "treasury",
+    "savings",
+)
 _DEFAULT_ALPHA_BPS: float = 15.0
 _DEFAULT_HORIZON_HOURS: float = 24.0
 
@@ -1085,6 +1098,113 @@ def _build_base_covariance_for_smart_autopilot(
     return coins, 0.5 * (cov + cov.T)
 
 
+def _extract_yield_target_sleeve_inputs(
+    data_root: Path,
+    strategy_positions_usd: Mapping[str, Mapping[str, float]],
+    equity_usd: float,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Extract honest active sleeve weights and expected APRs without double-counting stress or reserve sleeves."""
+    eq = max(0.0, _safe_float(equity_usd, 0.0))
+    if eq <= 0.0:
+        return {}, {}
+
+    root = Path(data_root)
+    folder_set = set(STRATEGY_STATE_FOLDERS)
+
+    def _canon_sleeve(raw_name: str) -> str:
+        s = str(raw_name or "").strip()
+        if not s:
+            return ""
+        if s in folder_set or s.startswith("hl_"):
+            return s
+        pref = f"hl_{s}"
+        return pref if pref in folder_set else s
+
+    sleeve_weights: dict[str, float] = {}
+    for strat_id, coin_map in strategy_positions_usd.items():
+        if strat_id in _STRESS_ALPHA_STRATEGY_IDS or not isinstance(coin_map, Mapping):
+            continue
+        gross_usd = sum(abs(_safe_float(v)) for v in coin_map.values())
+        if gross_usd > 1e-9:
+            sleeve_weights[str(strat_id)] = gross_usd / eq
+
+    ap_aprs: dict[str, float] = {}
+    ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
+    if ap_doc is not None:
+        ap_sleeves = ap_doc.get("sleeves") if isinstance(ap_doc.get("sleeves"), Mapping) else {}
+        for raw_name, s_info in ap_sleeves.items():
+            if not isinstance(s_info, Mapping):
+                continue
+            canon = _canon_sleeve(str(raw_name))
+            if not canon:
+                continue
+            for key in ("expected_apr_pct", "apr_pct", "net_apr_pct", "net_deposit_apr_pct"):
+                v = _opt_finite_float(s_info.get(key))
+                if v is not None:
+                    ap_aprs[canon] = v
+                    break
+
+        ap_weights = ap_doc.get("target_weights") if isinstance(ap_doc.get("target_weights"), Mapping) else {}
+        for raw_name, raw_w in ap_weights.items():
+            low = str(raw_name or "").strip().lower()
+            if any(tok in low for tok in _YIELD_RESERVE_TOKENS):
+                continue
+            w = _opt_finite_float(raw_w)
+            if w is None or w <= 0.0:
+                continue
+            canon = _canon_sleeve(str(raw_name))
+            if canon and canon not in _STRESS_ALPHA_STRATEGY_IDS and canon not in sleeve_weights:
+                sleeve_weights[canon] = w
+
+    sleeve_expected_apr_pct: dict[str, float] = {}
+    for folder in STRATEGY_STATE_FOLDERS:
+        doc = _read_json_mapping(root / folder / "state.json")
+        live_apr: float | None = None
+        if doc is not None:
+            for key in ("expected_apr_pct", "apr_pct", "net_apr_pct", "net_deposit_apr_pct", "annualized_return_pct"):
+                v = _opt_finite_float(doc.get(key))
+                if v is not None:
+                    live_apr = v
+                    break
+            if live_apr is None:
+                w_sum, apr_w_sum = 0.0, 0.0
+                for _pk, pos in _iter_position_entries(doc.get("positions")):
+                    p_apr: float | None = None
+                    for pkey in ("net_apr_pct", "expected_apr_pct", "net_deposit_apr_pct", "funding_apr_pct"):
+                        pv = _opt_finite_float(pos.get(pkey))
+                        if pv is not None:
+                            p_apr = pv
+                            break
+                    if p_apr is not None:
+                        p_ntl = abs(
+                            _safe_float(
+                                pos.get("signed_notional_usd"),
+                                _safe_float(
+                                    pos.get("perp_notional_usd"),
+                                    _safe_float(
+                                        pos.get("notional_usd"),
+                                        _safe_float(pos.get("leg_notional_usd"), 1.0),
+                                    ),
+                                ),
+                            )
+                        )
+                        w_i = p_ntl if p_ntl > 1e-9 else 1.0
+                        w_sum += w_i
+                        apr_w_sum += w_i * p_apr
+                if w_sum > 1e-9:
+                    live_apr = apr_w_sum / w_sum
+        if live_apr is not None:
+            sleeve_expected_apr_pct[folder] = live_apr
+        elif folder in ap_aprs:
+            sleeve_expected_apr_pct[folder] = ap_aprs[folder]
+
+    for canon, apr_val in ap_aprs.items():
+        if canon in sleeve_weights and canon not in sleeve_expected_apr_pct:
+            sleeve_expected_apr_pct[canon] = apr_val
+
+    return sleeve_weights, sleeve_expected_apr_pct
+
+
 def run_unified_portfolio_tick(
     data_root: Path,
     *,
@@ -1135,6 +1255,13 @@ def run_unified_portfolio_tick(
     prev_positions = _load_previous_shadow_positions(state_path)
     prev_strategy_positions = _load_previous_strategy_positions(state_path)
     intents = collect_strategy_target_intents(root, now_ms=ts_ms)
+    stress_bundle = load_stress_alpha_intents(
+        root,
+        equity_usd=float(equity_usd),
+        max_total_weight=0.08,
+    )
+    if stress_bundle.intents:
+        intents.extend(stress_bundle.intents)
     strategies_contributing = sorted({it.strategy_id for it in intents})
 
     # Smart Autopilot pre-optimization transformation (regime blend, EB, CUSUM, shortfall, RoSM, counterfactual)
@@ -1228,6 +1355,36 @@ def run_unified_portfolio_tick(
         now_ms=ts_ms,
     )
 
+    sleeve_weights, sleeve_expected_apr_pct = _extract_yield_target_sleeve_inputs(
+        root,
+        strategy_positions_usd,
+        float(opt_res.equity_usd),
+    )
+    swept_idle_usd = max(
+        0.0,
+        float(alloc.tier0_lending_usd) + float(alloc.yield_stack_usd) + float(alloc.hlp_vault_usd),
+    )
+    swept_idle_weight = (swept_idle_usd / float(opt_res.equity_usd)) if float(opt_res.equity_usd) > 0.0 else 0.0
+    freed_idle_weight = _safe_float((smart_eval.idle_floor_release or {}).get("released_total_weight"), 0.0)
+    yield_target = evaluate_portfolio_yield_target(
+        equity_usd=float(opt_res.equity_usd),
+        sleeve_weights=sleeve_weights,
+        sleeve_expected_apr_pct=sleeve_expected_apr_pct,
+        yield_stack_weight=swept_idle_weight,
+        yield_stack_apr_pct=float(alloc.blended_idle_apr_pct),
+        freed_idle_weight=freed_idle_weight,
+        idle_base_apr_pct=0.0,
+        reallocation_target_apr_pct=float(alloc.blended_idle_apr_pct),
+        opposing_sleeve_flow_usd=_safe_float(structural_netting.get("opposing_sleeve_flow_usd"), 0.0),
+        stress_alpha_bundle=stress_bundle,
+        config=YieldTargetConfig(
+            target_net_apy_pct=30.0,
+            max_gross_leverage=max(2.0, float(eff_opt_cfg.max_gross_leverage)),
+            assumed_rebalances_per_year=365.0,
+            one_way_cost_bps=float(eff_opt_cfg.default_one_way_cost_bps),
+        ),
+    )
+
     state: dict[str, Any] = {
         "observed_at_ms": ts_ms,
         "equity_usd": round(float(opt_res.equity_usd), 2),
@@ -1261,6 +1418,8 @@ def run_unified_portfolio_tick(
         },
         "shadow_execution": shadow_exec,
         "smart_autopilot": smart_eval.to_dict(),
+        "stress_alpha": stress_bundle.to_dict(),
+        "yield_target": yield_target.to_dict(),
     }
     history_rows = _append_shadow_history(history_path, state)
     verdict = evaluate_unified_portfolio_promotion_gate(

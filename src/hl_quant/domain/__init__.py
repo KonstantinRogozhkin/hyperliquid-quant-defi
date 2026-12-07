@@ -51,6 +51,10 @@ from hl_quant.domain.instruments import (
     is_hip3_underlying_off_hours,
     is_hip3_us_equity,
 )
+from hl_quant.domain.mm_universe import (
+    UnifiedMMUniverseResult,
+    resolve_unified_mm_universe,
+)
 
 __all__ = [
     "OrderState",
@@ -96,4 +100,6 @@ __all__ = [
     "FactorSnapshot",
     "compute_rolling_btc_betas",
     "FactorStore",
+    "UnifiedMMUniverseResult",
+    "resolve_unified_mm_universe",
 ]

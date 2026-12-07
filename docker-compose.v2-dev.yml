@@ -116,6 +116,9 @@ services:
       HL_DATA_DIR: /app/data
       HL_DATA_ROOT: /app/data/paper
       HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_MM_FAST_SCRATCH_SEC: "12.0"
+      HL_MM_UNIFIED_UNIVERSE: "true"
+      HL_LL_RECORD_SHADOW_LEDGER: "true"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:
       - ./data-v2-dev:/app/data:rw
@@ -153,6 +156,12 @@ services:
       HL_USE_LIVE_BORROW_RATES: "true"
       HL_FETCH_LIVE_USDT_USDC_FX: "true"
       HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE: "true"
+      HL_SPOT_PERP_ALLOW_BASELINE_CARRY: "true"
+      HL_ENABLE_SOFT_PERSISTENCE_ENTRY: "true"
+      HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP: "true"
+      HL_MM_TOXIC_EVICTION_ENABLED: "true"
+      HL_MM_FAST_SCRATCH_SEC: "12.0"
+      HL_AP_MAX_YIELD_STACK_WEIGHT: "0.35"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:
@@ -182,6 +191,12 @@ services:
       HL_USE_LIVE_BORROW_RATES: "true"
       HL_FETCH_LIVE_USDT_USDC_FX: "true"
       HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE: "true"
+      HL_SPOT_PERP_ALLOW_BASELINE_CARRY: "true"
+      HL_ENABLE_SOFT_PERSISTENCE_ENTRY: "true"
+      HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP: "true"
+      HL_MM_TOXIC_EVICTION_ENABLED: "true"
+      HL_MM_FAST_SCRATCH_SEC: "12.0"
+      HL_AP_MAX_YIELD_STACK_WEIGHT: "0.35"
       HL_TELEGRAM_ENABLED: "false"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:

@@ -55,8 +55,11 @@ from hl_quant.alpha.mm.quoting import (
 from hl_quant.alpha.mm.toxicity import (
     EWMAVolatilityEstimator as EWMAVolatilityEstimator,
     OrderFlowToxicityEstimator as OrderFlowToxicityEstimator,
+    ToxicCoinEvictionConfig as ToxicCoinEvictionConfig,
+    ToxicCoinEvictionDecision as ToxicCoinEvictionDecision,
     compute_informed_flow_surcharge as compute_informed_flow_surcharge,
     evaluate_dvol_mm_guard as evaluate_dvol_mm_guard,
+    evaluate_toxic_coin_eviction as evaluate_toxic_coin_eviction,
     interpolate_depth_toxicity_bps as interpolate_depth_toxicity_bps,
 )
 from hl_quant.hl_microstructure import MAINNET_WS_URL, TESTNET_WS_URL
@@ -5458,6 +5461,23 @@ def run_mm_paper_queue_tick(
             else ASParams()
         )
 
+    toxic_eviction_enabled = str(os.environ.get("HL_MM_TOXIC_EVICTION_ENABLED", "")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    raw_fast_scratch = str(os.environ.get("HL_MM_FAST_SCRATCH_SEC", "")).strip()
+    try:
+        env_fast_scratch_sec = float(raw_fast_scratch) if raw_fast_scratch else 0.0
+    except ValueError:
+        env_fast_scratch_sec = 0.0
+    if not math.isfinite(env_fast_scratch_sec) or env_fast_scratch_sec < 0.0:
+        env_fast_scratch_sec = 0.0
+    if env_fast_scratch_sec > 0.0 and params.fast_scratch_age_sec <= 0.0:
+        params = replace(params, fast_scratch_age_sec=env_fast_scratch_sec)
+    toxic_evicted_coins: dict[str, str] = {}
+
     prev_doc: dict[str, Any] = {}
     if summary_path.is_file():
         try:
@@ -5823,6 +5843,16 @@ def run_mm_paper_queue_tick(
                 coin_params = replace(coin_params, base_order_usd=eff_order_usd)
 
             coin_h6_bias = float((h6_stress_biases or {}).get(coin) or 0.0)
+            prev_inv_open_ms = (
+                int(prev_s.get("inventory_open_ts_ms") or prev_s.get("observed_at_ms") or prev_obs_ms or 0)
+                if abs(prev_inv_usd) > 1e-6
+                else 0
+            )
+            inv_age_sec = (
+                max(0.0, (ts_ms - prev_inv_open_ms) / 1000.0)
+                if (abs(prev_inv_usd) > 1e-6 and prev_inv_open_ms > 0 and ts_ms >= prev_inv_open_ms)
+                else 0.0
+            )
             dec = compute_as_quotes(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
@@ -5845,6 +5875,7 @@ def run_mm_paper_queue_tick(
                 btc_dvol_24h_ratio=btc_dvol_24h_ratio,
                 h6_stress_bias=coin_h6_bias,
                 ewma_sigma_1s_bps=new_ewma_sig_1s,
+                inventory_age_sec=inv_age_sec,
             )
             bid_quote_dist_bps = (
                 max(0.0, (mid - dec.bid_px) / mid * 1e4) if (dec.bid_px is not None and mid > 0.0) else None
@@ -5872,9 +5903,27 @@ def run_mm_paper_queue_tick(
             if non_hip3_excluded and abs(prev_inv_usd) > 1e-6:
                 is_dropped = True
 
+            tox_evict_reason: str | None = None
+            if toxic_eviction_enabled:
+                prev_mk60_raw = prev_s.get("vw_markout_60s_bps")
+                if prev_mk60_raw is None:
+                    prev_mk60_raw = prev_s.get("realized_vw_markout_60s_bps")
+                tox_dec = evaluate_toxic_coin_eviction(
+                    coin,
+                    vw_markout_60s_bps=float(prev_mk60_raw) if prev_mk60_raw is not None else 0.0,
+                    vw_markout_1s_bps=float(prev_s.get("vw_markout_1s_bps") or 0.0),
+                    fills=int(prev_s.get("fills_count") or 0),
+                    adverse_fills=int(prev_s.get("adverse_fills_count") or 0),
+                )
+                if tox_dec.evicted:
+                    toxic_evicted_coins[coin] = tox_dec.reason
+                    tox_evict_reason = f"toxic_coin_evicted:{tox_dec.reason}"
+
             pause_reason: str | None = None
             if is_dropped:
                 pause_reason = "dropped_from_universe_unwind"
+            elif tox_evict_reason is not None:
+                pause_reason = tox_evict_reason
             elif coin_params.require_fresh_calibration and (cal_coin is None or cal_age_min is None):
                 pause_reason = "missing_calibration"
             elif coin_params.require_fresh_calibration and cal_stale:
@@ -6289,6 +6338,13 @@ def run_mm_paper_queue_tick(
                 quote_replaced=True,
             )
 
+            if abs(new_inv_usd) <= 1e-6:
+                next_inv_open_ms: int | None = None
+            elif abs(prev_inv_usd) <= 1e-6 or (prev_inv_usd * new_inv_usd < 0.0):
+                next_inv_open_ms = ts_ms
+            else:
+                next_inv_open_ms = prev_inv_open_ms if prev_inv_open_ms > 0 else ts_ms
+
             summaries[coin] = {
                 "coin": coin,
                 "fills_count": new_fills,
@@ -6322,6 +6378,7 @@ def run_mm_paper_queue_tick(
                 "avg_half_spread_bps": round(half_sp_bps, 2),
                 "median_book_spread_bps": round(book_half_sp_bps * 2.0, 2),
                 "inventory_usd": round(new_inv_usd, 2),
+                **({"inventory_open_ts_ms": next_inv_open_ms} if next_inv_open_ms is not None else {}),
                 "arrival_progress": round(new_progress, 4),
                 "calibrated_adverse_bps": round(cal_adverse_cap, 3),
                 "depth_toxicity_bps": round(depth_tox_bps, 4),
@@ -6382,6 +6439,22 @@ def run_mm_paper_queue_tick(
                 ),
                 **({"tkan_state": tkan_state_out} if tkan_state_out is not None else {}),
             }
+            if toxic_eviction_enabled and coin not in toxic_evicted_coins:
+                upd_row = summaries[coin]
+                upd_mk60_raw = upd_row.get("vw_markout_60s_bps")
+                if upd_mk60_raw is None:
+                    upd_mk60_raw = upd_row.get("realized_vw_markout_60s_bps")
+                post_tox = evaluate_toxic_coin_eviction(
+                    coin,
+                    vw_markout_60s_bps=float(upd_mk60_raw) if upd_mk60_raw is not None else 0.0,
+                    vw_markout_1s_bps=float(upd_row.get("vw_markout_1s_bps") or 0.0),
+                    fills=int(upd_row.get("fills_count") or 0),
+                    adverse_fills=int(upd_row.get("adverse_fills_count") or 0),
+                )
+                if post_tox.evicted:
+                    toxic_evicted_coins[coin] = post_tox.reason
+                    summaries[coin]["paused"] = True
+                    summaries[coin]["halt_reason"] = f"toxic_coin_evicted:{post_tox.reason}"
     finally:
         if own_client and http_client is not None:
             http_client.close()
@@ -6432,6 +6505,11 @@ def run_mm_paper_queue_tick(
     base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
     tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))
     eq_usd = round(base_cap + tot_pnl, 2)
+    eff_active_universe = (
+        [c for c in eff_coins if c not in toxic_evicted_coins]
+        if toxic_eviction_enabled
+        else list(eff_coins)
+    )
     payload = {
         "mode": "paper_queue",
         "build_sha": current_build_sha(),
@@ -6441,7 +6519,8 @@ def run_mm_paper_queue_tick(
         "net_pnl_usd": round(tot_pnl, 4),
         "observed_at_ms": ts_ms,
         "observed_at_utc": obs_utc,
-        "active_universe": list(eff_coins),
+        "active_universe": eff_active_universe,
+        "toxic_evicted_coins": toxic_evicted_coins,
         "tkan_weights_loaded": any(bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)),
         "toxicity_by_session": tox_by_session,
         "toxicity_by_vol_regime": tox_by_vol,

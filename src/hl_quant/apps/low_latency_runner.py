@@ -21,6 +21,7 @@ import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
+import os
 from pathlib import Path
 import time
 from typing import Any
@@ -35,6 +36,10 @@ from hl_quant.domain.instruments import (
     InstrumentRegistry,
     is_crypto_dvol_sensitive_coin,
     is_hip3_growth_market,
+)
+from hl_quant.domain.mm_universe import (
+    UnifiedMMUniverseResult,
+    resolve_unified_mm_universe,
 )
 from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter
 from hl_quant.hl_circuit_breaker import is_entries_halted
@@ -71,6 +76,8 @@ class LowLatencyRunnerConfig:
     settlement_window_end_s: int = 5
     hip3_growth_only: bool = True
     dry_run: bool = True
+    fast_scratch_age_sec: float = 0.0
+    use_unified_mm_universe: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +140,21 @@ def _price_moved_beyond_deadband(
     return move_bps >= max(0.0, float(deadband_bps))
 
 
+def _env_flag(name: str) -> bool:
+    return str(os.environ.get(name, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_nonneg_float(name: str, default: float = 0.0) -> float:
+    raw = str(os.environ.get(name, "")).strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        return default
+    return val if (math.isfinite(val) and val >= 0.0) else default
+
+
 def _extract_resting_oid(envelope: dict[str, Any]) -> int | None:
     statuses, err = extract_hl_order_statuses(envelope.get("response"))
     if err is not None:
@@ -190,8 +212,37 @@ class LowLatencyExecutionRunner:
 
         self._active_quotes: dict[str, _ActiveQuoteState] = {}
         self._triggered_settlement_hours: set[int] = set()
-        self._coin_params_cache: dict[str, tuple[tuple[int, int, bool, float], AssetSpec, ASParams]] = {}
+        self._inventory_open_ts_ms: dict[str, int] = {}
+        self._inventory_open_sign: dict[str, int] = {}
+        self._fast_scratch_age_sec: float = (
+            float(config.fast_scratch_age_sec)
+            if (math.isfinite(config.fast_scratch_age_sec) and config.fast_scratch_age_sec > 0.0)
+            else _env_nonneg_float("HL_MM_FAST_SCRATCH_SEC", 0.0)
+        )
+        self._use_unified_mm_universe: bool = bool(config.use_unified_mm_universe) or _env_flag(
+            "HL_MM_UNIFIED_UNIVERSE"
+        )
+        self.last_unified_universe: UnifiedMMUniverseResult | None = None
+        self._coin_params_cache: dict[str, tuple[tuple[int, int, bool, float, float], AssetSpec, ASParams]] = {}
         self.last_decisions: dict[str, MMQuoteDecision] = {}
+
+        if self._use_unified_mm_universe and self.data_root is not None:
+            self.refresh_unified_universe()
+
+    def refresh_unified_universe(self, *, max_coins: int = 6) -> UnifiedMMUniverseResult | None:
+        """Reconcile MM coins via :func:`resolve_unified_mm_universe` when ``data_root`` is configured."""
+        if self.data_root is None:
+            return None
+        res = resolve_unified_mm_universe(
+            self.data_root,
+            self.registry,
+            fallback_coins=self.mm_coins or (),
+            max_coins=max_coins,
+        )
+        self.last_unified_universe = res
+        if res.selected_coins or res.evicted_toxic_coins or res.registry_filtered_out:
+            self.mm_coins = tuple(res.selected_coins)
+        return res
 
     def read_latest_snapshot(
         self,
@@ -254,6 +305,7 @@ class LowLatencyExecutionRunner:
             id(override_params),
             self.config.hip3_growth_only,
             self.config.max_quote_age_ms,
+            self._fast_scratch_age_sec,
         )
         cached = self._coin_params_cache.get(coin)
         if cached is not None and cached[0] == cache_key:
@@ -293,8 +345,14 @@ class LowLatencyExecutionRunner:
                 max_quoting_half_spread_bps=0.0,
                 exclude_compressed_majors=False,
                 max_quote_age_sec=self.config.max_quote_age_ms / 1000.0,
+                fast_scratch_age_sec=self._fast_scratch_age_sec,
             )
         else:
+            eff_fast_scratch = (
+                base_params.fast_scratch_age_sec
+                if base_params.fast_scratch_age_sec > 0.0
+                else self._fast_scratch_age_sec
+            )
             base_params = replace(
                 base_params,
                 hip3_growth_mode=is_growth,
@@ -302,6 +360,7 @@ class LowLatencyExecutionRunner:
                 deployer_fee_scale=dfs if is_growth else base_params.deployer_fee_scale,
                 maker_fee_bps=spec_maker_bps if (inst_spec is not None and not is_growth) else base_params.maker_fee_bps,
                 max_quote_age_sec=self.config.max_quote_age_ms / 1000.0,
+                fast_scratch_age_sec=eff_fast_scratch,
             )
         self._coin_params_cache[coin] = (cache_key, asset_spec, base_params)
         return asset_spec, base_params
@@ -313,6 +372,20 @@ class LowLatencyExecutionRunner:
         if self.execution_core is not None and isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
             return float(self.execution_core.adapter.positions.get(coin, 0.0))
         return 0.0
+
+    def _update_inventory_age_sec(self, coin: str, inv_sz: float, ts_ms: int) -> float:
+        if abs(inv_sz) <= 1e-12:
+            self._inventory_open_ts_ms.pop(coin, None)
+            self._inventory_open_sign.pop(coin, None)
+            return 0.0
+        cur_sign = 1 if inv_sz > 0.0 else -1
+        prev_ts = self._inventory_open_ts_ms.get(coin)
+        prev_sign = self._inventory_open_sign.get(coin)
+        if prev_ts is None or prev_sign != cur_sign:
+            self._inventory_open_ts_ms[coin] = ts_ms
+            self._inventory_open_sign[coin] = cur_sign
+            return 0.0
+        return max(0.0, (ts_ms - prev_ts) / 1000.0)
 
     def _submit_mm_orders(
         self,
@@ -489,6 +562,7 @@ class LowLatencyExecutionRunner:
             eff_sig_1s = sig_1s if (sig_1s is not None and sig_1s > 0.0) else self.default_sigma_1s_bps
             sigma_tau = eff_sig_1s * math.sqrt(max(1.0, float(eff_params.horizon_sec)))
             inv_sz = self._current_inventory(coin, inventory_by_coin)
+            inv_age_sec = self._update_inventory_age_sec(coin, inv_sz, ts_ms)
 
             decision = compute_as_quotes(
                 book.to_mm_l2_snapshot(),
@@ -499,6 +573,7 @@ class LowLatencyExecutionRunner:
                 btc_dvol=coin_dvol,
                 btc_dvol_24h_ratio=coin_dvol_ratio,
                 ewma_sigma_1s_bps=eff_sig_1s,
+                inventory_age_sec=inv_age_sec,
             )
             self.last_decisions[coin] = decision
 

@@ -80,6 +80,15 @@ VENUE_DISPLAY: dict[str, str] = {
 }
 
 
+def _soft_persistence_env_enabled() -> bool:
+    return os.environ.get("HL_ENABLE_SOFT_PERSISTENCE_ENTRY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def _f(v: object, default: float = 0.0) -> float:
     if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
         return default
@@ -271,6 +280,9 @@ class CexDexPaperConfig:
     use_streak_decay_hysteresis: bool = False  # Optional decay-by-1 hysteresis instead of binary wipe-to-0
     cex_entry_blackout_min: float = 0.0  # Prod sets 15.0: block new CEXxDEX entry within [T-15m, T-0m] pre-settlement
     cex_soft_exit_blackout_min: float = 0.0  # Prod sets 25.0: defer non-protective soft exits within [T-0m, T+25m] post-settlement
+    enable_soft_persistence_entry: bool | None = None  # Opt-in H3 stepped soft-persistence starter clip (default False; honors HL_ENABLE_SOFT_PERSISTENCE_ENTRY)
+    soft_persistence_starter_scale: float = 0.35
+    soft_persistence_hurdle_mult: float = 1.25
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -1099,8 +1111,39 @@ def run_cex_dex_paper_tick(
     fetch_live_fx: bool = False,
     bus_snapshot: dict[str, Any] | None = None,
     bus_data_root: Path | None = None,
+    enable_soft_persistence_entry: bool | None = None,
+    soft_persistence_starter_scale: float | None = None,
+    soft_persistence_hurdle_mult: float | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent CEX x DEX paper tick across Hyperliquid x {OKX, Bybit, Binance}."""
+    eff_soft_persist_enabled = (
+        bool(enable_soft_persistence_entry)
+        if enable_soft_persistence_entry is not None
+        else (
+            bool(cfg.enable_soft_persistence_entry)
+            if cfg.enable_soft_persistence_entry is not None
+            else _soft_persistence_env_enabled()
+        )
+    )
+    eff_soft_persist_scale = max(
+        0.05,
+        min(
+            1.0,
+            float(
+                soft_persistence_starter_scale
+                if soft_persistence_starter_scale is not None
+                else cfg.soft_persistence_starter_scale
+            ),
+        ),
+    )
+    eff_soft_persist_hurdle_mult = max(
+        1.0,
+        float(
+            soft_persistence_hurdle_mult
+            if soft_persistence_hurdle_mult is not None
+            else cfg.soft_persistence_hurdle_mult
+        ),
+    )
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -2425,20 +2468,36 @@ def run_cex_dex_paper_tick(
                         failed_gates=pre_failed,
                     )
                     continue
+                soft_persistence_starter_used = False
                 if persist_failed:
-                    record_gate_rejection(
-                        state,
-                        ts_ms=ts_ms,
-                        symbol=coin,
-                        venue=v,
-                        apr_pct=apr_cand,
-                        reason="persistence",
-                        detail=f"streak={streak_count(spread_streaks.get(s_key))}<{req_streak}",
-                        direction=cand_dir,
-                        short_hl=cand_short_hl,
-                        failed_gates=pre_failed,
+                    cur_streak_val = streak_count(spread_streaks.get(s_key))
+                    can_soft_persist = (
+                        eff_soft_persist_enabled
+                        and len(positions) < cfg.max_slots
+                        and (not ewma_failed)
+                        and (not basis_prem_failed)
+                        and (not defer_en)
+                        and apr_cand >= eff_soft_persist_hurdle_mult * venue_entry_apr
+                        and ewma_apr > 0.0
+                        and ((not cfg.use_ewma_entry_gate) or ewma_apr >= eff_ewma_floor)
+                        and (cur_streak_val >= 1 or apr_cand >= eff_soft_persist_hurdle_mult * venue_entry_apr)
                     )
-                    continue
+                    if can_soft_persist:
+                        soft_persistence_starter_used = True
+                    else:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue=v,
+                            apr_pct=apr_cand,
+                            reason="persistence",
+                            detail=f"streak={cur_streak_val}<{req_streak}",
+                            direction=cand_dir,
+                            short_hl=cand_short_hl,
+                            failed_gates=pre_failed,
+                        )
+                        continue
                 if basis_prem_failed:
                     record_gate_rejection(
                         state,
@@ -2492,6 +2551,14 @@ def run_cex_dex_paper_tick(
                     )
                 if calendar_squeeze_used and cfg.squeeze_mismatch_clip_usd > 0.0:
                     max_entry_clip_usd = min(max_entry_clip_usd, float(cfg.squeeze_mismatch_clip_usd))
+                if soft_persistence_starter_used:
+                    starter_notional = round(cfg.slot_notional_usd * eff_soft_persist_scale, 2)
+                    max_entry_clip_usd = min(max_entry_clip_usd, starter_notional)
+                eff_min_adaptive_clip = (
+                    min(cfg.min_adaptive_clip_usd, max_entry_clip_usd)
+                    if soft_persistence_starter_used
+                    else cfg.min_adaptive_clip_usd
+                )
                 # Enforce per-leg OI sizing cap across ALL execution paths (normal L2, concave, adaptive, maker-first, dual-maker, dynamic).
                 if cfg.max_leg_oi_share > 0.0:
                     oi_caps = [
@@ -2501,7 +2568,7 @@ def run_cex_dex_paper_tick(
                     ]
                     if oi_caps:
                         oi_cap_usd = round(min(oi_caps), 2)
-                        min_oi_clip = min(cfg.min_adaptive_clip_usd, max_entry_clip_usd)
+                        min_oi_clip = min(eff_min_adaptive_clip, max_entry_clip_usd)
                         if oi_cap_usd < min_oi_clip or oi_cap_usd <= 0.0:
                             record_gate_rejection(
                                 state,
@@ -2591,7 +2658,7 @@ def run_cex_dex_paper_tick(
                                 and math.isfinite(sc_slip)
                                 and math.isfinite(sc_exec)
                                 and sc_slip <= cfg.max_l2_slip_bps
-                                and planned_target >= cfg.min_adaptive_clip_usd
+                                and planned_target >= eff_min_adaptive_clip
                             ):
                                 eff_clip_usd = planned_target
                                 exec_basis = sc_exec
@@ -2611,11 +2678,11 @@ def run_cex_dex_paper_tick(
                 ) and cfg.enable_adaptive_clip_sizing:
                     seen_clips: set[float] = set()
                     adaptive_cands = [
-                        max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * scale, 2))
+                        max(eff_min_adaptive_clip, round(max_entry_clip_usd * scale, 2))
                         for scale in (0.75, 0.50, 0.35, 0.25)
                     ] + [2_500.0, 2_000.0, 1_500.0]
                     for cand_clip in adaptive_cands:
-                        cand_clip = max(cfg.min_adaptive_clip_usd, min(max_entry_clip_usd, cand_clip))
+                        cand_clip = max(eff_min_adaptive_clip, min(max_entry_clip_usd, cand_clip))
                         if cand_clip > max_entry_clip_usd or cand_clip in seen_clips:
                             continue
                         seen_clips.add(cand_clip)
@@ -2676,7 +2743,7 @@ def run_cex_dex_paper_tick(
                         mf_clips = [eff_clip_usd]
                         if cfg.enable_adaptive_clip_sizing:
                             for sc in (0.75, 0.50, 0.35, 0.25):
-                                c_cl = max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * sc, 2))
+                                c_cl = max(eff_min_adaptive_clip, round(max_entry_clip_usd * sc, 2))
                                 if c_cl <= max_entry_clip_usd and c_cl not in mf_clips:
                                     mf_clips.append(c_cl)
                         for mf_clip in mf_clips:
@@ -2795,7 +2862,7 @@ def run_cex_dex_paper_tick(
                             cand_clip = (
                                 max_entry_clip_usd
                                 if scale >= 1.0
-                                else max(cfg.min_adaptive_clip_usd, round(max_entry_clip_usd * scale, 2))
+                                else max(eff_min_adaptive_clip, round(max_entry_clip_usd * scale, 2))
                             )
                             if cand_clip > max_entry_clip_usd:
                                 continue
@@ -3133,6 +3200,31 @@ def run_cex_dex_paper_tick(
                     )
                     continue
 
+                if soft_persistence_starter_used:
+                    starter_locked_cap = max(1.0, 2.0 * (eff_clip_usd / max(cfg.per_leg_leverage, 1.0)))
+                    starter_net_roe = compute_carry_net_roe_apr(
+                        spread_apr_pct=min(apr_cand, ewma_apr) if ewma_apr > 0.0 else apr_cand,
+                        leg_notional_usd=eff_clip_usd,
+                        total_locked_capital_usd=starter_locked_cap,
+                        rt_cost_bps=net_rt_bps,
+                        amort_days=cfg.roe_hurdle_amort_days,
+                    )
+                    if starter_net_roe < 0.0:
+                        record_gate_rejection(
+                            state,
+                            ts_ms=ts_ms,
+                            symbol=coin,
+                            venue=v,
+                            apr_pct=apr_cand,
+                            reason="persistence",
+                            detail=f"soft_persistence_neg_net_carry({starter_net_roe:.2f}%)",
+                            direction=cand_dir,
+                            short_hl=cand_short_hl,
+                            l2_slip_bps=l2_slip,
+                            exec_basis_bps=exec_basis,
+                        )
+                        continue
+
                 if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
                     total_locked_capital_usd = 2.0 * (eff_clip_usd / max(cfg.per_leg_leverage, 1.0))
                     expected_net_roe_apr = compute_carry_net_roe_apr(
@@ -3332,6 +3424,8 @@ def run_cex_dex_paper_tick(
                     "cex_venue": v,
                     "cex_raw_symbol": r["cex_raw_symbol"],
                     "direction": r["direction"],
+                    "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                    "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                     "hl_sign": r["hl_sign"],
                     "execution_tif": entry_tif,
                     "limit_px": entry_hl_limit_px if entry_hl_limit_px is not None else entry_cex_limit_px,
@@ -3403,6 +3497,8 @@ def run_cex_dex_paper_tick(
                         "action": "OPEN",
                         "coin": coin,
                         "cex_venue": v,
+                        "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                        "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                         "execution_tif": entry_tif,
                         "limit_px": entry_hl_limit_px if entry_hl_limit_px is not None else entry_cex_limit_px,
                         "entry_hl_limit_px": entry_hl_limit_px,
