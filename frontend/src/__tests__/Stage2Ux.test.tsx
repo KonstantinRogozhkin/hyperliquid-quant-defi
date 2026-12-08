@@ -1,0 +1,298 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { PortfolioWorkspace } from "../components/PortfolioWorkspace";
+import { LangProvider } from "../i18n";
+import type { OverviewPayload, PaybackOpenPositionRow } from "../types";
+
+function makeDeal(overrides: Partial<PaybackOpenPositionRow> = {}): PaybackOpenPositionRow {
+  return {
+    strategy_id: "spot_perp_paper",
+    strategy_label_en: "Spot + Perp Carry",
+    strategy_label_ru: "Спот + Перп",
+    symbol: "HYPE",
+    direction: "Long Spot / Short Perp",
+    notional_usd: 30_000,
+    hours_held: 18,
+    entry_plus_exit_cost_usd: 28,
+    earned_carry_usd: 110,
+    basis_mtm_usd: 12,
+    net_pnl_usd: 94,
+    payback_pct: 100,
+    eta_breakeven_hours: null,
+    carry_per_day_usd: 24.5,
+    live_apr_pct: 29.8,
+    status_code: "in_profit",
+    status_en: "In profit",
+    status_ru: "В плюсе",
+    ...overrides,
+  };
+}
+
+function makeRichOverview(): OverviewPayload {
+  return {
+    generated_at_utc: "2026-12-08 12:00 UTC",
+    build_info: { service: "hl-backend", sha: "abc12345", built_at: "2026-12-08T11:50:00Z" },
+    autopilot: {
+      starting_capital_usd: 250_000,
+      gross_equity_usd: 252_600,
+      net_equity_usd: 252_410,
+      gross_share_price: 1.0104,
+      net_share_price: 1.0096,
+      hwm_net_share_price: 1.0096,
+      gross_return_pct: 1.04,
+      net_return_pct: 0.96,
+      cum_mgmt_fee_usd: 80,
+      cum_perf_fee_usd: 0,
+      cum_rebalance_cost_usd: 110,
+      sleeves: [
+        {
+          name: "spot_perp",
+          category: "Carry",
+          target_weight_pct: 40,
+          actual_weight_pct: 40,
+          drift_pct: 0,
+          allocation_usd: 100_000,
+          tick_pnl_usd: 25,
+        },
+        {
+          name: "hip3_paper",
+          category: "Carry",
+          target_weight_pct: 30,
+          actual_weight_pct: 30,
+          drift_pct: 0,
+          allocation_usd: 75_000,
+          tick_pnl_usd: 19,
+        },
+        {
+          name: "hlp_savings_reserve",
+          category: "Reserve",
+          target_weight_pct: 30,
+          actual_weight_pct: 30,
+          drift_pct: 0,
+          allocation_usd: 75_000,
+          tick_pnl_usd: 11,
+        },
+      ],
+    },
+    payback: {
+      generated_at_utc: "2026-12-08 12:00 UTC",
+      primary_strategy_id: "autopilot",
+      strategies: [
+        {
+          strategy_id: "autopilot",
+          label_en: "Capital Autopilot ($250k)",
+          label_ru: "Автопилот капитала ($250k)",
+          category: "Master",
+          is_live: false,
+          starting_capital_usd: 250_000,
+          current_equity_usd: 252_410,
+          net_delta_usd: 2_410,
+          net_delta_pct: 0.96,
+          gap_to_start_usd: 0,
+          profit_above_start_usd: 2_410,
+          sunk_entry_fees_usd: 120,
+          est_exit_cost_usd: 40,
+          total_fee_budget_usd: 160,
+          breakeven_required_usd: 0,
+          earned_carry_usd: 2_570,
+          basis_mtm_usd: 0,
+          fees_recovered_pct: 100,
+          raw_fees_recovered_pct: 100,
+          gross_carry_per_day_usd: 150,
+          mgmt_fee_per_day_usd: 6.8,
+          net_carry_per_day_usd: 143.2,
+          net_carry_per_month_usd: 4_296,
+          current_net_apr_pct: 20.9,
+          target_working_apr_pct: 22,
+          conservative_apr_pct: 12,
+          open_positions_count: 3,
+          active_notional_usd: 175_000,
+          reserve_notional_usd: 75_000,
+          eta_breakeven_days: 0,
+          eta_breakeven_date_utc: null,
+          eta_target_mode_days: 0,
+          status_code: "in_profit",
+          status_en: "In profit (+$2,410)",
+          status_ru: "В плюсе (+$2,410)",
+          history: [
+            { ts_utc: "2026-12-06T00:00:00Z", equity_usd: 250_000, net_delta_usd: 0 },
+            { ts_utc: "2026-12-07T00:00:00Z", equity_usd: 251_200, net_delta_usd: 1_200 },
+            { ts_utc: "2026-12-08T00:00:00Z", equity_usd: 252_410, net_delta_usd: 2_410 },
+          ],
+          forecast_30d: [],
+          forecast_90d: [],
+        },
+        {
+          strategy_id: "spot_perp_paper",
+          label_en: "Spot + Perp Carry",
+          label_ru: "Спот + Перп",
+          category: "Carry",
+          is_live: false,
+          starting_capital_usd: 100_000,
+          current_equity_usd: 101_100,
+          net_delta_usd: 1_100,
+          net_delta_pct: 1.1,
+          gap_to_start_usd: 0,
+          profit_above_start_usd: 1_100,
+          sunk_entry_fees_usd: 40,
+          est_exit_cost_usd: 15,
+          total_fee_budget_usd: 55,
+          breakeven_required_usd: 0,
+          earned_carry_usd: 1_155,
+          basis_mtm_usd: 0,
+          fees_recovered_pct: 100,
+          raw_fees_recovered_pct: 100,
+          gross_carry_per_day_usd: 50,
+          mgmt_fee_per_day_usd: 0,
+          net_carry_per_day_usd: 50,
+          net_carry_per_month_usd: 1_500,
+          current_net_apr_pct: 18.2,
+          target_working_apr_pct: 18,
+          conservative_apr_pct: 10,
+          open_positions_count: 1,
+          active_notional_usd: 30_000,
+          reserve_notional_usd: 70_000,
+          eta_breakeven_days: 0,
+          eta_breakeven_date_utc: null,
+          eta_target_mode_days: 0,
+          status_code: "in_profit",
+          status_en: "In profit",
+          status_ru: "В плюсе",
+          history: [],
+          forecast_30d: [],
+          forecast_90d: [],
+        },
+      ],
+      open_positions: [
+        makeDeal(),
+        makeDeal({
+          strategy_id: "hip3_paper",
+          strategy_label_en: "HIP-3 Cross-Builder",
+          strategy_label_ru: "HIP-3 Билдеры",
+          symbol: "NVDA",
+          direction: "Short xyz:NVDA / Long flx:NVDA",
+          notional_usd: 50_000,
+          carry_per_day_usd: 42.0,
+          live_apr_pct: 31.2,
+          net_pnl_usd: 215,
+          payback_pct: 85,
+          status_en: "Recovering",
+          status_ru: "Отбивается",
+        }),
+        makeDeal({
+          strategy_id: "autopilot",
+          strategy_label_en: "HLP Reserve",
+          strategy_label_ru: "Резерв HLP",
+          symbol: "HLP Vault",
+          direction: "HLP Passive Reserve",
+          notional_usd: 75_000,
+          carry_per_day_usd: 22.0,
+          live_apr_pct: 10.7,
+          net_pnl_usd: 40,
+          payback_pct: 100,
+          status_en: "Active",
+          status_ru: "Активна",
+        }),
+      ],
+      churn_detectors: [],
+    },
+  } as unknown as OverviewPayload;
+}
+
+describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Portfolio Deals", () => {
+  it("opens Command Palette via Cmd+K, searches bilingual routes/deals, and navigates via keyboard", async () => {
+    const overview = makeRichOverview();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/overview")) {
+        return new Response(JSON.stringify(overview), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/build-info.json")) {
+        return new Response(JSON.stringify({ service: "hl-frontend", sha: "abc12345", built_at: "" }), { status: 200 });
+      }
+      if (url.includes("/api/v1/analytics")) {
+        return new Response(JSON.stringify({ generated_at_utc: overview.generated_at_utc, leaderboard: [], curves: {} }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ authenticated: false }), { status: 200 });
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByTestId("home-workspace");
+
+    // Home Overview renders equity sparkline, active fund engines, and human sleeve names (no raw snake_case)
+    expect(screen.getByRole("img", { name: "Autopilot fund equity trend" })).toBeInTheDocument();
+    const enginesSec = screen.getByTestId("home-active-engines");
+    expect(within(enginesSec).getByText("Spot + Perp Cash-and-Carry")).toBeInTheDocument();
+    expect(within(enginesSec).getByText("HLP Community Vault Reserve")).toBeInTheDocument();
+    expect(within(enginesSec).queryByText("hlp_savings_reserve")).not.toBeInTheDocument();
+
+    // Open Command Palette via Ctrl+K
+    await user.keyboard("{Control>}k{/Control}");
+    const palette = await screen.findByTestId("command-palette");
+    const searchInput = within(palette).getByRole("searchbox");
+    expect(searchInput).toHaveFocus();
+
+    // Search for System Health & navigate via Enter
+    await user.type(searchInput, "cron");
+    expect(within(palette).getByText("System Health & Background Jobs")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+
+    expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("system-workspace")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/ops/system");
+
+    // Reopen via topbar button and close on Escape
+    await user.click(screen.getByTestId("cmdk-trigger"));
+    expect(await screen.findByTestId("command-palette")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument();
+  });
+
+  it("filters, searches, sorts Active Deals and updates Totals footer in PortfolioWorkspace", async () => {
+    const overview = makeRichOverview();
+    const user = userEvent.setup();
+    render(
+      <LangProvider>
+        <PortfolioWorkspace
+          data={overview}
+          proMode={false}
+          accountScope="demo"
+          standaloneFundMode
+          onAccountScopeChange={() => undefined}
+          onNavigateRadar={() => undefined}
+          onNavigateStrategies={() => undefined}
+        />
+      </LangProvider>,
+    );
+
+    const toolbar = screen.getByTestId("deals-toolbar");
+    const totalRow = screen.getByTestId("deals-total-row");
+    expect(totalRow).toHaveTextContent("Total (3 deals)");
+    expect(totalRow).toHaveTextContent("$155,000");
+
+    // Sort by Net PnL descending -> NVDA ($215) moves to row 0
+    await user.selectOptions(within(toolbar).getByLabelText("Sort open deals"), "pnl_desc");
+    let dealRows = document.querySelectorAll("tr.deal-row");
+    expect(dealRows[0]).toHaveTextContent("NVDA");
+
+    // Filter by Reserves category -> only HLP Vault remains
+    await user.click(within(toolbar).getByRole("button", { name: /Reserves \(1\)/i }));
+    dealRows = document.querySelectorAll("tr.deal-row");
+    expect(dealRows).toHaveLength(1);
+    expect(dealRows[0]).toHaveTextContent("HLP Vault");
+
+    // Reset restores all 3 deals, then text search narrows to HYPE
+    await user.click(within(toolbar).getByRole("button", { name: "Reset" }));
+    expect(document.querySelectorAll("tr.deal-row")).toHaveLength(3);
+
+    await user.type(within(toolbar).getByRole("searchbox", { name: "Search open deals" }), "hype");
+    dealRows = document.querySelectorAll("tr.deal-row");
+    expect(dealRows).toHaveLength(1);
+    expect(dealRows[0]).toHaveTextContent("HYPE");
+  });
+});

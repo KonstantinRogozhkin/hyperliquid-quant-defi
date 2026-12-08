@@ -1,14 +1,37 @@
 import { useMemo } from "react";
 import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow, WorkspaceId } from "../types";
+import { getStrategyGuide } from "../strategyGuides";
+import type {
+  AnalyticsPayload,
+  AuthSessionPayload,
+  OverviewPayload,
+  PaybackOpenPositionRow,
+  WorkspaceId,
+} from "../types";
 
-const EXPERIMENTAL_HOME_STRATEGIES = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
+const EXPERIMENTAL_HOME_STRATEGIES = new Set([
+  "metamodel_paper",
+  "metamodel",
+  "testnet_alo_live",
+  "mm_paper_queue",
+  "listing_short_paper",
+]);
 const SLEEVE_COLORS = ["#38bdf8", "#10b981", "#a855f7", "#f59e0b", "#ec4899", "#22d3ee", "#94a3b8"];
 
 function shortWallet(addr: string | null | undefined): string {
   if (!addr) return "";
   return addr.length >= 12 ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : addr;
+}
+
+function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
+  const guide = getStrategyGuide(rawName);
+  if (guide) {
+    const full = lang === "ru" ? guide.title.ru : guide.title.en;
+    // Strip long parenthetical explanations so legend chips stay crisp
+    return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
+  }
+  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
 }
 
 function isExpDealHome(d: PaybackOpenPositionRow, data: OverviewPayload | null): boolean {
@@ -33,18 +56,59 @@ function isExpDealHome(d: PaybackOpenPositionRow, data: OverviewPayload | null):
   return EXPERIMENTAL_HOME_STRATEGIES.has(d.strategy_id);
 }
 
+function FundEquitySparkline({ values }: { values: number[] }) {
+  const { t } = useLang();
+  if (values.length < 2) return null;
+  const w = 360;
+  const h = 56;
+  const padX = 2;
+  const padY = 5;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = Math.max(max - min, 1e-6);
+  const up = values[values.length - 1] >= values[0] - 1e-9;
+  const stroke = up ? "#10b981" : "#ef4444";
+  const coords = values.map((v, i) => {
+    const x = padX + ((w - padX * 2) * i) / (values.length - 1);
+    const y = h - padY - ((h - padY * 2) * (v - min)) / span;
+    return [x, y] as const;
+  });
+  const line = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const area = `${line} L${coords[coords.length - 1][0].toFixed(1)},${(h - 1).toFixed(1)} L${coords[0][0].toFixed(1)},${(h - 1).toFixed(1)} Z`;
+  const lastPt = coords[coords.length - 1];
+
+  return (
+    <div className="home-spark-wrap">
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className="home-spark-svg"
+        role="img"
+        aria-label={t("Autopilot fund equity trend", "Динамика капитала Автопилот-фонда")}
+      >
+        <path d={area} fill={stroke} fillOpacity={0.13} />
+        <path d={line} fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx={lastPt[0]} cy={lastPt[1]} r="3" fill={stroke} />
+      </svg>
+    </div>
+  );
+}
+
 export function HomeWorkspace({
   data,
+  analytics,
   proMode,
   walletSession,
   onNavigate,
+  onOpenStrategy,
 }: {
   data: OverviewPayload | null;
+  analytics?: AnalyticsPayload | null;
   proMode: boolean;
   walletSession: AuthSessionPayload | null;
   onNavigate: (ws: WorkspaceId, sub?: string) => void;
+  onOpenStrategy?: (strategyId: string) => void;
 }) {
-  const { t } = useLang();
+  const { lang, t } = useLang();
 
   const primaryPayback = useMemo(() => {
     const pb = data?.payback;
@@ -64,6 +128,16 @@ export function HomeWorkspace({
     demoDelta !== null && demoStart !== null && demoStart > 0 ? (demoDelta / demoStart) * 100 : null;
   const feesRecoveredPct = Math.min(100, Math.max(0, num(primaryPayback?.fees_recovered_pct) ?? 0));
 
+  const sparkValues = useMemo(() => {
+    const hist = (primaryPayback?.history ?? [])
+      .map((pt) => pt.equity_usd)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    if (hist.length >= 2) return hist.slice(-40);
+    const apCurve = analytics?.curves?.autopilot?.net_shares ?? [];
+    const clean = apCurve.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
+    return clean.length >= 2 ? clean.slice(-40) : [];
+  }, [primaryPayback, analytics]);
+
   const allocatedSleeves = useMemo(() => {
     const sleeves = data?.autopilot?.sleeves ?? [];
     return sleeves
@@ -71,6 +145,29 @@ export function HomeWorkspace({
       .sort((a, b) => (num(b.actual_weight_pct) ?? 0) - (num(a.actual_weight_pct) ?? 0))
       .slice(0, 6);
   }, [data]);
+
+  const activeEngines = useMemo(() => {
+    const pbMap = new Map((data?.payback?.strategies ?? []).map((s) => [s.strategy_id, s]));
+    const lbMap = new Map((analytics?.leaderboard ?? []).map((r) => [r.id, r]));
+    return allocatedSleeves.slice(0, 4).map((sl, idx) => {
+      const guide = getStrategyGuide(sl.name);
+      const canonicalId = guide?.id ?? sl.name;
+      const aliases = [sl.name, canonicalId, ...(guide?.aliases ?? [])];
+      const pb = aliases.map((k) => pbMap.get(k)).find(Boolean);
+      const lb = aliases.map((k) => lbMap.get(k)).find(Boolean);
+      return {
+        id: canonicalId,
+        name: humanSleeveName(sl.name, lang),
+        color: SLEEVE_COLORS[idx % SLEEVE_COLORS.length],
+        weightPct: num(sl.actual_weight_pct) ?? 0,
+        allocationUsd: num(sl.allocation_usd),
+        aprPct: pb?.current_net_apr_pct ?? lb?.net_apy?.all_time ?? null,
+        dailyUsd: pb?.net_carry_per_day_usd ?? null,
+        positions: pb?.open_positions_count ?? null,
+        hasDetail: Boolean(guide?.hasDetailModal),
+      };
+    });
+  }, [allocatedSleeves, data, analytics, lang]);
 
   const topCrossDex = useMemo(() => {
     const rows = data?.cross_dex_all ?? [];
@@ -134,11 +231,7 @@ export function HomeWorkspace({
             </>
           )}
         </div>
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() => onNavigate("radar", "signals")}
-        >
+        <button type="button" className="btn btn-sm" onClick={() => onNavigate("radar", "signals")}>
           {t("Market Signals & Whales →", "Сигналы рынка и киты →")}
         </button>
       </section>
@@ -187,7 +280,9 @@ export function HomeWorkspace({
             </div>
           </div>
 
-          <div className="progress-track" aria-hidden="true" style={{ marginTop: 10 }}>
+          {sparkValues.length >= 2 && <FundEquitySparkline values={sparkValues} />}
+
+          <div className="progress-track" aria-hidden="true" style={{ marginTop: 4 }}>
             <div className="progress-fill" style={{ width: `${feesRecoveredPct}%` }} />
           </div>
 
@@ -202,7 +297,7 @@ export function HomeWorkspace({
                       width: `${Math.max(2, num(sl.actual_weight_pct) ?? 0)}%`,
                       background: SLEEVE_COLORS[idx % SLEEVE_COLORS.length],
                     }}
-                    title={`${sl.name}: ${fx(sl.actual_weight_pct, 1, "%")}`}
+                    title={`${humanSleeveName(sl.name, lang)}: ${fx(sl.actual_weight_pct, 1, "%")}`}
                   />
                 ))}
               </div>
@@ -214,7 +309,7 @@ export function HomeWorkspace({
                       style={{ background: SLEEVE_COLORS[idx % SLEEVE_COLORS.length] }}
                       aria-hidden="true"
                     />
-                    {sl.name.replace(/_paper$/, "").replace(/_/g, " ")} {fx(sl.actual_weight_pct, 0, "%")}
+                    {humanSleeveName(sl.name, lang)} {fx(sl.actual_weight_pct, 0, "%")}
                   </span>
                 ))}
               </div>
@@ -229,11 +324,7 @@ export function HomeWorkspace({
               )}
             </span>
             <div className="controls">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => onNavigate("portfolio", "payback")}
-              >
+              <button type="button" className="btn btn-sm" onClick={() => onNavigate("portfolio", "payback")}>
                 {t("Payback 30/90d", "Окупаемость")}
               </button>
               <button
@@ -280,21 +371,19 @@ export function HomeWorkspace({
                   "Подпишите бесплатное сообщение SIWE в MetaMask, чтобы видеть свои живые позиции, запас маржи, ордера и волты. Только чтение: сайт никогда не просит приватный ключ и не может торговать.",
                 )}
               </p>
+              <div className="home-trust-pills">
+                <span className="home-trust-pill">✓ EIP-191 SIWE</span>
+                <span className="home-trust-pill">✓ {t("Zero Gas", "0 газа")}</span>
+                <span className="home-trust-pill">✓ {t("No Order Signing", "Без торговых подписей")}</span>
+              </div>
             </div>
           )}
 
           <div className="home-pillar-footer">
             <span className="section-sub">
-              {t(
-                "Completely separate from the $250k demo fund",
-                "Не смешивается с демо-фондом $250k",
-              )}
+              {t("Completely separate from the $250k demo fund", "Не смешивается с демо-фондом $250k")}
             </span>
-            <button
-              type="button"
-              className="btn btn-sm tab-active"
-              onClick={() => onNavigate("wallet")}
-            >
+            <button type="button" className="btn btn-sm tab-active" onClick={() => onNavigate("wallet")}>
               {walletSession?.authenticated
                 ? t("Open My Wallet →", "Открыть мой кошелёк →")
                 : t("🦊 Connect MetaMask →", "🦊 Подключить кошелёк →")}
@@ -302,6 +391,67 @@ export function HomeWorkspace({
           </div>
         </section>
       </div>
+
+      {/* Active Strategy Engines (Allocated in Autopilot) */}
+      {activeEngines.length > 0 && (
+        <section className="card" data-testid="home-active-engines">
+          <div className="section-header">
+            <div>
+              <h2 className="section-title">
+                {t("Active Fund Engines", "Активные двигатели фонда")}
+              </h2>
+              <div className="section-sub">
+                {t(
+                  "Top capital-allocated sleeves working inside Autopilot right now",
+                  "Ключевые стратегии с живой аллокацией капитала в Автопилоте прямо сейчас",
+                )}
+              </div>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => onNavigate("strategies", "showcase")}>
+              {t("🤖 All Strategies Table →", "🤖 Таблица всех стратегий →")}
+            </button>
+          </div>
+
+          <div className="home-engines-grid">
+            {activeEngines.map((eng) => (
+              <button
+                key={eng.id}
+                type="button"
+                className="home-engine-card"
+                onClick={() => {
+                  if (eng.hasDetail && onOpenStrategy) {
+                    onOpenStrategy(eng.id);
+                  } else {
+                    onNavigate("strategies", "showcase");
+                  }
+                }}
+              >
+                <div className="home-opp-top">
+                  <span className="home-engine-name">
+                    <span className="home-alloc-swatch" style={{ background: eng.color }} aria-hidden="true" />
+                    <strong>{eng.name}</strong>
+                  </span>
+                  <span className="badge badge-cyan mono">{fx(eng.weightPct, 1, "%")}</span>
+                </div>
+                <div className="home-engine-metrics mono">
+                  <span className={signCls(eng.aprPct, 1)}>
+                    {eng.aprPct !== null ? `${fmtPct(eng.aprPct, 1)} APR` : "—"}
+                  </span>
+                  <span className="muted">
+                    {eng.allocationUsd !== null ? fmtUsd(eng.allocationUsd, 0) : "—"}
+                  </span>
+                </div>
+                <div className="section-sub mono">
+                  {eng.dailyUsd !== null
+                    ? `${eng.dailyUsd >= 0 ? "+" : ""}${fmtUsd(eng.dailyUsd)}/${t("d", "д")}`
+                    : t("Passive reserve / steady yield", "Пассивный резерв / базовая доходность")}
+                  {eng.positions !== null ? ` · ${eng.positions} ${t("pos", "поз.")}` : ""}
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Top Live Market Opportunities Right Now */}
       <section className="card">
@@ -317,21 +467,13 @@ export function HomeWorkspace({
               )}
             </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => onNavigate("radar", "spreads")}
-          >
+          <button type="button" className="btn btn-sm" onClick={() => onNavigate("radar", "spreads")}>
             {t("⚡ Full Market Scanner →", "⚡ Весь сканер рынка →")}
           </button>
         </div>
 
         <div className="home-opp-grid">
-          <button
-            type="button"
-            className="home-opp-card"
-            onClick={() => onNavigate("radar", "spreads")}
-          >
+          <button type="button" className="home-opp-card" onClick={() => onNavigate("radar", "spreads")}>
             <div className="home-opp-top">
               <span className="section-sub">{t("Cross-Exchange Funding", "Межбиржевой фандинг")}</span>
               <span className={`mono ${signCls(topCrossDex?.spread_apr_pct, 1)}`} style={{ fontWeight: 700 }}>
@@ -350,11 +492,7 @@ export function HomeWorkspace({
             </div>
           </button>
 
-          <button
-            type="button"
-            className="home-opp-card"
-            onClick={() => onNavigate("radar", "yield")}
-          >
+          <button type="button" className="home-opp-card" onClick={() => onNavigate("radar", "yield")}>
             <div className="home-opp-top">
               <span className="section-sub">{t("HIP-3 Equities (Zero Bridge)", "HIP-3 Акции (без моста)")}</span>
               <span className={`mono ${signCls(topHip3?.latest_apr_pct, 1)}`} style={{ fontWeight: 700 }}>
@@ -373,11 +511,7 @@ export function HomeWorkspace({
             </div>
           </button>
 
-          <button
-            type="button"
-            className="home-opp-card"
-            onClick={() => onNavigate("radar", "yield")}
-          >
+          <button type="button" className="home-opp-card" onClick={() => onNavigate("radar", "yield")}>
             <div className="home-opp-top">
               <span className="section-sub">{t("Fixed Yield (Pendle Boros)", "Фикс. ставка (Pendle Boros)")}</span>
               <span className="mono" style={{ fontWeight: 700, color: "var(--cyan)" }}>
@@ -402,8 +536,8 @@ export function HomeWorkspace({
           <div className="home-guide-title">🤖 {t("Strategy Catalog & Guide", "Каталог стратегий и гайд")}</div>
           <div className="section-sub">
             {t(
-              "Plain-language explanations of every engine: how it earns, trade examples, and risk guards.",
-              "Понятное описание каждой стратегии: на чём зарабатывает, живой пример сделки и защита от просадок.",
+              "Interactive strategy table, live Autopilot weights, plain-language mechanics & trade examples.",
+              "Интерактивная таблица стратегий, веса Автопилота, понятное описание механики и примеры сделок.",
             )}
           </div>
         </button>

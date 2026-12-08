@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { CommandPalette } from "./components/CommandPalette";
 import { HomeWorkspace } from "./components/HomeWorkspace";
 import {
   formatCircuitBreakerReasons,
@@ -40,6 +41,9 @@ const PortfolioWorkspace = lazy(() =>
 );
 const StrategiesWorkspace = lazy(() =>
   import("./components/StrategiesWorkspace").then((m) => ({ default: m.StrategiesWorkspace })),
+);
+const StrategyDetailModal = lazy(() =>
+  import("./components/StrategyDetailModal").then((m) => ({ default: m.StrategyDetailModal })),
 );
 const SystemWorkspace = lazy(() =>
   import("./components/SystemWorkspace").then((m) => ({ default: m.SystemWorkspace })),
@@ -166,6 +170,9 @@ function Desk() {
   const { lang, t, g } = useLang();
   const [route, setRoute] = useState<DeskRoute>(readCurrentRoute);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [quickStrategyId, setQuickStrategyId] = useState<string | null>(null);
+  const [pendingDealKey, setPendingDealKey] = useState<string | null>(null);
   const [uiMode, setUiModeState] = useState<UiMode>(detectInitialUiMode);
   const [walletSession, setWalletSession] = useState<AuthSessionPayload | null>(null);
 
@@ -204,6 +211,17 @@ function Desk() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   const setUiMode = useCallback((next: UiMode) => {
@@ -553,6 +571,17 @@ function Desk() {
           </div>
 
           <div className="controls">
+            <button
+              type="button"
+              className="btn btn-sm cmdk-trigger"
+              data-testid="cmdk-trigger"
+              aria-label={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
+              onClick={() => setPaletteOpen(true)}
+            >
+              <span>🔍 {t("Search…", "Поиск…")}</span>
+              <kbd className="cmdk-kbd">⌘K</kbd>
+            </button>
+
             {/* Simple vs PRO toggle */}
             <div className="segmented" role="group" aria-label={t("Interface detail mode", "Режим детализации")}>
               <button
@@ -653,9 +682,11 @@ function Desk() {
               {workspace === "home" && (
                 <HomeWorkspace
                   data={data}
+                  analytics={analytics}
                   proMode={proMode}
                   walletSession={walletSession}
                   onNavigate={navigate}
+                  onOpenStrategy={(id) => setQuickStrategyId(id)}
                 />
               )}
 
@@ -703,6 +734,8 @@ function Desk() {
                   standaloneFundMode
                   demoSubTab={fundSub}
                   onDemoSubTabChange={(next) => navigate("portfolio", next)}
+                  initialDealKey={pendingDealKey}
+                  onInitialDealConsumed={() => setPendingDealKey(null)}
                   onAccountScopeChange={(next) => navigate(next === "real" ? "wallet" : "portfolio")}
                   onSessionChange={setWalletSession}
                   onNavigateRadar={() => navigate("radar", "spreads")}
@@ -778,6 +811,30 @@ function Desk() {
           )}
         </main>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        data={data}
+        proMode={proMode}
+        onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
+        onRefresh={() => void loadAll()}
+        onNavigate={navigate}
+        onSelectDeal={(deal) => {
+          setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
+          navigate("portfolio", "summary");
+        }}
+        onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
+      />
+
+      {quickStrategyId && (
+        <Suspense fallback={null}>
+          <StrategyDetailModal
+            strategyId={quickStrategyId}
+            onClose={() => setQuickStrategyId(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
